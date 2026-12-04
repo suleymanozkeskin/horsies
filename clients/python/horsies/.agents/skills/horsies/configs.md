@@ -1196,7 +1196,7 @@ When `True` on `AppConfig`, enables automatic resend of transient `ENQUEUE_FAILE
 
 Only resends `ENQUEUE_FAILED` errors with `retryable=True`. Permanent errors (validation, serialization) and an `IDEMPOTENCY_KEY_CONFLICT` return immediately.
 
-`app.workflow()` copies this setting onto each `WorkflowSpec` automatically.
+`app.workflow()` copies this setting onto each `GraphWorkflowSpec` automatically.
 
 ## `horsies check` — Phased Validation
 
@@ -1210,10 +1210,10 @@ Phases are fail-fast: errors in phase N stop later phases.
 |---|---|---|
 | 1 — Config | `AppConfig` Pydantic validators, every worker profile (implicit — already validated at construction) | HRS-200–HRS-209, HRS-213, HRS-215, HRS-216, HRS-218 |
 | 2 — Imports | Import each discovered module | ImportError, HRS-210 |
-| 3 — Workflows | `WorkflowSpec` DAG validation during imports | HRS-001–HRS-031, HRS-033–HRS-039 |
+| 3 — Workflows | `GraphWorkflowSpec` DAG validation during imports | HRS-001–HRS-031, HRS-033–HRS-039 |
 | 3.1 — Definitions | Validate imported `WorkflowDefinition` classes (each declares `definition_key`) | HRS-016 |
 | 3.2 — Builders | Execute `@app.check_workflow_builder` functions | HRS-027–HRS-030 |
-| 3.3 — Undecorated | Scan for functions returning WorkflowSpec without decorator | HRS-030 |
+| 3.3 — Undecorated | Scan for functions returning GraphWorkflowSpec without decorator | HRS-030 |
 | 3.5 — Policies | Re-validate exception_mapper after imports | HRS-209 |
 | 3.6 — Schedules | Validate timezone, task registration, queue and kwargs wire contract of each enabled schedule (not run for workers) | — |
 | 4 — Broker | `SELECT 1` against PostgreSQL (`--live` only) | HRS-211, Connection error |

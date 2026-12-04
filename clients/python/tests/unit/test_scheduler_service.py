@@ -24,7 +24,7 @@ from horsies.core.models.schedule import (
 from horsies.core.models.payload import PayloadPolicy
 from horsies.core.models.outcome import Succeeded, TaskOutcome
 from horsies.core.models.tasks import TaskError
-from horsies.core.models.workflow import WorkflowContext
+from horsies.core.models.workflow import GraphContext
 from horsies.core.scheduler.service import Scheduler
 from horsies.core.scheduler.validation import (
     _encode_schedule_kwargs,
@@ -236,11 +236,11 @@ class TestEncodeScheduleKwargs:
         assert result == dumps_json({'value': 5})
 
     def test_engine_injected_kwarg_rejected(self) -> None:
-        def f(x: int, workflow_context: WorkflowContext | None = None) -> str:
+        def f(x: int, graph_context: GraphContext | None = None) -> str:
             return str(x)
 
         app = self._make_app_with_task(_make_task_mock(f))
-        result = _encode_schedule_kwargs(app, self._schedule({'x': 1, 'workflow_context': None}))
+        result = _encode_schedule_kwargs(app, self._schedule({'x': 1, 'graph_context': None}))
         assert is_err(result)
         assert result.err_value.code == HorsiesErrorCode.CONFIG_INVALID_SCHEDULE
         assert 'not encodable' in result.err_value.message

@@ -24,13 +24,13 @@ from horsies.core.errors import (
     WorkflowValidationError,
 )
 
-from .no_output import NoWorkflowOutput
+from .no_output import NoGraphOutput
 from .nodes import TaskNode, SubWorkflowNode
 
 if TYPE_CHECKING:
     from horsies.core.models.tasks import CustomCodeType
     from .definition import WorkflowDefinition
-    from .spec import WorkflowSpec
+    from .spec import GraphWorkflowSpec
 
 
 NODE_ID_PATTERN = re.compile(r'^[A-Za-z0-9_\-:.]+$')
@@ -61,13 +61,13 @@ def _get_inspect_target(function: Callable[..., Any]) -> Callable[..., Any]:
     return inspect_target
 
 
-def _task_accepts_workflow_ctx(function: Callable[..., Any]) -> bool:
+def _task_accepts_graph_context(function: Callable[..., Any]) -> bool:
     inspect_target: Callable[..., Any] = _get_inspect_target(function)
     try:
         sig = inspect.signature(inspect_target)
     except (TypeError, ValueError):
         return False
-    return 'workflow_context' in sig.parameters
+    return 'graph_context' in sig.parameters
 
 
 def _get_signature(function: Callable[..., Any]) -> inspect.Signature | None:
@@ -326,7 +326,7 @@ def _resolve_source_node_ok_type(node: TaskNode[Any, Any] | SubWorkflowNode[Any]
 
 def validate_workflow_generic_output_match(
     workflow_cls: type[WorkflowDefinition[Any]],
-    spec: WorkflowSpec[Any],
+    spec: GraphWorkflowSpec[Any],
 ) -> None:
     """Validate that the declared WorkflowDefinition[OkT] matches the actual spec output type.
 
@@ -335,14 +335,14 @@ def validate_workflow_generic_output_match(
     a TaskNode[str].
 
     Raises WorkflowValidationError (HRS-025) on mismatch.
-    With no config.output, only WorkflowDefinition[NoWorkflowOutput] is
+    With no config.output, only WorkflowDefinition[NoGraphOutput] is
     accepted: no generic parameter and Any are refused too. With a
     config.output, validation is skipped when either side is unresolvable or
     Any.
     """
     declared_ok = _resolve_workflow_def_ok_type(workflow_cls)
     if spec.output is None:
-        if declared_ok is NoWorkflowOutput:
+        if declared_ok is NoGraphOutput:
             return
         declared_text = (
             'no generic parameter'
@@ -357,11 +357,11 @@ def validate_workflow_generic_output_match(
             ),
             notes=[
                 f'declared generic: {declared_text}',
-                'actual output type: NoWorkflowOutput',
+                'actual output type: NoGraphOutput',
             ],
             help_text=(
                 'set config.output to a node that produces the declared type, '
-                'or declare WorkflowDefinition[NoWorkflowOutput] for an '
+                'or declare WorkflowDefinition[NoGraphOutput] for an '
                 'outputless orchestration workflow'
             ),
         )

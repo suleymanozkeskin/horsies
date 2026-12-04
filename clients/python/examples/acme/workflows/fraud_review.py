@@ -23,7 +23,7 @@ from horsies import (
     OnError,
     TaskNode,
     WorkflowDefinition,
-    WorkflowSpec,
+    GraphWorkflowSpec,
 )
 
 from ..app import app
@@ -45,7 +45,7 @@ class FraudReview(WorkflowDefinition[PaymentRefund]):
         amount_cents: int,
         *_args: Any,
         **_kwargs: Any,
-    ) -> WorkflowSpec[PaymentRefund]:
+    ) -> GraphWorkflowSpec[PaymentRefund]:
         """Build a fresh spec for one disputed order."""
         reconcile = TaskNode(
             function=reconcile_payments,
@@ -74,6 +74,6 @@ def build_fraud_review(
     *,
     order_id: str,
     amount_cents: int,
-) -> WorkflowSpec[PaymentRefund]:
+) -> GraphWorkflowSpec[PaymentRefund]:
     """Build the fraud-review DAG."""
     return FraudReview.build_with(app, order_id=order_id, amount_cents=amount_cents)

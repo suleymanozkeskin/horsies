@@ -1,4 +1,4 @@
-"""Unit tests for WorkflowSpec deep-freeze (Phase B).
+"""Unit tests for GraphWorkflowSpec deep-freeze (Phase B).
 
 Verifies that nodes and specs are immutable after construction:
 _frozen guards, container conversions (MappingProxyType, tuple),
@@ -22,11 +22,11 @@ from horsies.core.task_decorator import TaskHandle, TaskFunction, NodeFactory, T
 from .task_function_fakes import NoSendInFake
 from horsies.core.types.result import Ok, Result
 from horsies.core.models.workflow import (
-    NoWorkflowOutput,
+    NoGraphOutput,
     TaskNode,
     SubWorkflowNode,
-    WorkflowSpec,
-    WorkflowContext,
+    GraphWorkflowSpec,
+    GraphContext,
     WorkflowDefinition,
     SuccessPolicy,
     SuccessCase,
@@ -71,7 +71,7 @@ class MockFn(NoSendInFake, TaskFunction[Any, Any]):
 
 @dataclass
 class MockFnWithCtx(NoSendInFake, TaskFunction[Any, Any]):
-    """MockFn that accepts workflow_context (passes HRS-010 validator)."""
+    """MockFn that accepts graph_context (passes HRS-010 validator)."""
 
     task_name: str
     queue: str | None = None
@@ -81,7 +81,7 @@ class MockFnWithCtx(NoSendInFake, TaskFunction[Any, Any]):
     def __call__(
         self,
         *args: Any,
-        workflow_context: WorkflowContext | None = None,
+        graph_context: GraphContext | None = None,
         **kwargs: Any,
     ) -> Result[Any, TaskError]:
         return Ok(None)
@@ -124,7 +124,7 @@ def _target_b(
 def _target_c(
     *,
     data: TaskOutcome[Any, TaskError] | None = None,
-    workflow_context: WorkflowContext | None = None,
+    graph_context: GraphContext | None = None,
 ) -> Result[Any, TaskError]:
     return Ok(None)
 
@@ -176,8 +176,8 @@ def _make_spec(
     with_success_policy: bool = False,
     with_kwargs: bool = False,
     with_workflow_ctx: bool = False,
-) -> WorkflowSpec[Any]:
-    """Build a WorkflowSpec with configurable complexity."""
+) -> GraphWorkflowSpec[Any]:
+    """Build a GraphWorkflowSpec with configurable complexity."""
     a = TaskNode(function=fn_a, kwargs={'url': 'https://example.com'} if with_kwargs else {})
     deps: list[TaskNode[Any] | SubWorkflowNode[Any]] = [a] if with_deps else []
     args_from_map: dict[str, TaskNode[Any] | SubWorkflowNode[Any]] = (
@@ -190,7 +190,7 @@ def _make_spec(
         function=b_fn,
         waits_for=deps,
         args_from=args_from_map,
-        workflow_context_from=ctx_from,
+        graph_context_from=ctx_from,
     )
 
     tasks: list[TaskNode[Any] | SubWorkflowNode[Any]] = [a, b]
@@ -200,7 +200,7 @@ def _make_spec(
         optional=[b],
     ) if with_success_policy else None
 
-    return WorkflowSpec(
+    return GraphWorkflowSpec(
         name='test_wf',
         nodes=tasks,
         output=output,
@@ -247,30 +247,30 @@ class TestFrozenNodeRejectsAttributeDelete:
 
 
 class TestFrozenSpecRejectsAttributeWrite:
-    """Frozen WorkflowSpec rejects attribute writes."""
+    """Frozen GraphWorkflowSpec rejects attribute writes."""
 
     def test_spec_name(self) -> None:
         spec = _make_spec()
-        with pytest.raises(AttributeError, match='frozen WorkflowSpec'):
+        with pytest.raises(AttributeError, match='frozen GraphWorkflowSpec'):
             spec.name = 'overwrite'
 
     def test_spec_tasks(self) -> None:
         spec = _make_spec()
-        with pytest.raises(AttributeError, match='frozen WorkflowSpec'):
+        with pytest.raises(AttributeError, match='frozen GraphWorkflowSpec'):
             spec.nodes = []  # type: ignore[assignment]
 
     def test_spec_definition_key(self) -> None:
         spec = _make_spec()
-        with pytest.raises(AttributeError, match='frozen WorkflowSpec'):
+        with pytest.raises(AttributeError, match='frozen GraphWorkflowSpec'):
             spec.definition_key = 'some.workflow.v1'
 
 
 class TestFrozenSpecRejectsAttributeDelete:
-    """Frozen WorkflowSpec rejects attribute deletes."""
+    """Frozen GraphWorkflowSpec rejects attribute deletes."""
 
     def test_spec_del(self) -> None:
         spec = _make_spec()
-        with pytest.raises(AttributeError, match='frozen WorkflowSpec'):
+        with pytest.raises(AttributeError, match='frozen GraphWorkflowSpec'):
             del spec.name
 
 
@@ -310,8 +310,8 @@ class TestFrozenContainers:
 
     def test_workflow_context_from_is_tuple(self) -> None:
         spec = _make_spec(with_deps=True, with_workflow_ctx=True)
-        assert spec.nodes[1].workflow_context_from is not None
-        assert isinstance(spec.nodes[1].workflow_context_from, tuple)
+        assert spec.nodes[1].graph_context_from is not None
+        assert isinstance(spec.nodes[1].graph_context_from, tuple)
 
     def test_tasks_is_tuple(self) -> None:
         spec = _make_spec()
@@ -377,8 +377,8 @@ class TestCrossRefRemapping:
 
     def test_workflow_context_from_points_to_spec_copy(self) -> None:
         spec = _make_spec(with_deps=True, with_workflow_ctx=True)
-        assert spec.nodes[1].workflow_context_from is not None
-        assert spec.nodes[1].workflow_context_from[0] is spec.nodes[0]
+        assert spec.nodes[1].graph_context_from is not None
+        assert spec.nodes[1].graph_context_from[0] is spec.nodes[0]
 
 
 # ===========================================================================
@@ -391,13 +391,13 @@ class TestOriginalsNotMutated:
 
     def test_original_kwargs_stays_dict(self) -> None:
         a = TaskNode(function=fn_a, kwargs={'url': 'https://example.com'})
-        _ = WorkflowSpec(name='wf', nodes=[a])
+        _ = GraphWorkflowSpec(name='wf', nodes=[a])
         # Original should still be a plain dict, not MappingProxyType
         assert type(a.kwargs) is dict
 
     def test_original_not_frozen(self) -> None:
         a = TaskNode(function=fn_a)
-        _ = WorkflowSpec(name='wf', nodes=[a])
+        _ = GraphWorkflowSpec(name='wf', nodes=[a])
         # Original node should still be mutable
         a.queue = 'new_queue'
         assert a.queue == 'new_queue'
@@ -409,19 +409,19 @@ class TestOriginalsNotMutated:
 
 
 class TestPreConstructionMutability:
-    """Nodes are mutable before being passed to WorkflowSpec."""
+    """Nodes are mutable before being passed to GraphWorkflowSpec."""
 
     def test_can_set_waits_for_before_construction(self) -> None:
         a = TaskNode(function=fn_a)
         b = TaskNode(function=fn_b)
         b.waits_for = [a]
-        spec = WorkflowSpec(name='wf', nodes=[a, b])
+        spec = GraphWorkflowSpec(name='wf', nodes=[a, b])
         assert spec.nodes[1].waits_for[0] is spec.nodes[0]
 
     def test_can_set_kwargs_before_construction(self) -> None:
         a = TaskNode(function=fn_a)
         a.kwargs = {'url': 'val'}
-        spec = WorkflowSpec(name='wf', nodes=[a])
+        spec = GraphWorkflowSpec(name='wf', nodes=[a])
         assert spec.nodes[0].kwargs['url'] == 'val'
 
 
@@ -436,7 +436,7 @@ class TestKwargsSnapshotAndFreeze:
     def test_nested_mutable_value_is_snapshotted_and_frozen(self) -> None:
         inner_list: list[int] = [1, 2, 3]
         a = TaskNode(function=fn_a, kwargs={'data': {'nums': inner_list}})
-        spec = WorkflowSpec(name='wf', nodes=[a])
+        spec = GraphWorkflowSpec(name='wf', nodes=[a])
 
         data = spec.nodes[0].kwargs['data']
         assert isinstance(data, MappingProxyType)
@@ -452,7 +452,7 @@ class TestKwargsSnapshotAndFreeze:
     def test_dataclass_payload_is_isolated_from_caller(self) -> None:
         payload = SnapshotPayload(items=[1, 2, 3])
         a = TaskNode(function=fn_a, kwargs={'payload': payload})
-        spec = WorkflowSpec(name='wf', nodes=[a])
+        spec = GraphWorkflowSpec(name='wf', nodes=[a])
 
         snap_payload = spec.nodes[0].kwargs['payload']
         assert isinstance(snap_payload, SnapshotPayload)
@@ -469,7 +469,7 @@ class TestKwargsSnapshotAndFreeze:
             kwargs={'payload': object()},
         )
         with pytest.raises(WorkflowValidationError) as exc:
-            WorkflowSpec(name='wf_bad', nodes=[a])
+            GraphWorkflowSpec(name='wf_bad', nodes=[a])
         assert exc.value.code == HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE
 
     def test_nan_kwargs_value_fails_construction(self) -> None:
@@ -479,7 +479,7 @@ class TestKwargsSnapshotAndFreeze:
             kwargs={'payload': float('nan')},
         )
         with pytest.raises(WorkflowValidationError) as exc:
-            WorkflowSpec(name='wf_nan', nodes=[a])
+            GraphWorkflowSpec(name='wf_nan', nodes=[a])
         assert exc.value.code == HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE
 
     def test_colliding_mapping_keys_fail_construction(self) -> None:
@@ -489,7 +489,7 @@ class TestKwargsSnapshotAndFreeze:
             kwargs={'payload': {1: 'a', '1': 'b'}},
         )
         with pytest.raises(WorkflowValidationError) as exc:
-            WorkflowSpec(name='wf_key_collision', nodes=[a])
+            GraphWorkflowSpec(name='wf_key_collision', nodes=[a])
         assert exc.value.code == HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE
 
 
@@ -505,11 +505,11 @@ class TestFrozenNodeReuse:
         """tasks=list(old_spec.tasks) must not raise AttributeError."""
         a = TaskNode(function=fn_a)
         b = TaskNode(function=fn_b, waits_for=[a])
-        old_spec = WorkflowSpec(name='wf_old', nodes=[a, b])
+        old_spec = GraphWorkflowSpec(name='wf_old', nodes=[a, b])
         assert all(getattr(t, '_frozen', False) for t in old_spec.nodes)
 
         # This previously raised AttributeError during back-propagation.
-        new_spec = WorkflowSpec(name='wf_new', nodes=list(old_spec.nodes))
+        new_spec = GraphWorkflowSpec(name='wf_new', nodes=list(old_spec.nodes))
         assert len(new_spec.nodes) == 2
         # New spec's copies are independent frozen nodes
         assert new_spec.nodes[0] is not old_spec.nodes[0]
@@ -517,11 +517,11 @@ class TestFrozenNodeReuse:
     def test_frozen_originals_not_mutated_by_new_spec(self) -> None:
         """Back-propagation must skip frozen originals."""
         a = TaskNode(function=fn_a, node_id='original_id')
-        old_spec = WorkflowSpec(name='wf_old', nodes=[a])
+        old_spec = GraphWorkflowSpec(name='wf_old', nodes=[a])
         frozen_a = old_spec.nodes[0]
         old_node_id = frozen_a.node_id
 
-        _ = WorkflowSpec(name='wf_new', nodes=[frozen_a])
+        _ = GraphWorkflowSpec(name='wf_new', nodes=[frozen_a])
         # Frozen original's node_id must not be overwritten
         assert frozen_a.node_id == old_node_id
 
@@ -537,16 +537,16 @@ class TestCachedSpecRejection:
 
     def test_cached_spec_rejected(self) -> None:
         """Prebuilt spec returned from build_with() raises WorkflowValidationError."""
-        prebuilt = WorkflowSpec(name='cached', nodes=[TaskNode(function=fn_a)])
+        prebuilt = GraphWorkflowSpec(name='cached', nodes=[TaskNode(function=fn_a)])
         assert prebuilt.definition_key is None
 
-        class CachedWorkflow(WorkflowDefinition[NoWorkflowOutput]):
+        class CachedWorkflow(WorkflowDefinition[NoGraphOutput]):
             name = 'cached'
             definition_key = _definition_key('cached')
             fetch = TaskNode(function=fn_a)
 
             @classmethod
-            def build_with(cls, app: Any, **params: Any) -> WorkflowSpec[Any]:
+            def build_with(cls, app: Any, **params: Any) -> GraphWorkflowSpec[Any]:
                 _ = params
                 return prebuilt  # returns cached spec
 
@@ -555,25 +555,25 @@ class TestCachedSpecRejection:
 
     def test_shared_cached_spec_rejected_for_both_classes(self) -> None:
         """Shared cached spec is rejected regardless of which class returns it."""
-        shared = WorkflowSpec(name='shared', nodes=[TaskNode(function=fn_a)])
+        shared = GraphWorkflowSpec(name='shared', nodes=[TaskNode(function=fn_a)])
 
-        class WorkflowA(WorkflowDefinition[NoWorkflowOutput]):
+        class WorkflowA(WorkflowDefinition[NoGraphOutput]):
             name = 'a'
             definition_key = _definition_key('workflow_a')
             fetch = TaskNode(function=fn_a)
 
             @classmethod
-            def build_with(cls, app: Any, **params: Any) -> WorkflowSpec[Any]:
+            def build_with(cls, app: Any, **params: Any) -> GraphWorkflowSpec[Any]:
                 _ = app, params
                 return shared
 
-        class WorkflowB(WorkflowDefinition[NoWorkflowOutput]):
+        class WorkflowB(WorkflowDefinition[NoGraphOutput]):
             name = 'b'
             definition_key = _definition_key('workflow_b')
             fetch = TaskNode(function=fn_a)
 
             @classmethod
-            def build_with(cls, app: Any, **params: Any) -> WorkflowSpec[Any]:
+            def build_with(cls, app: Any, **params: Any) -> GraphWorkflowSpec[Any]:
                 _ = app, params
                 return shared
 
@@ -585,21 +585,21 @@ class TestCachedSpecRejection:
 
     def test_same_class_cached_spec_rejected(self) -> None:
         """Same-class cached spec is rejected via construction token mismatch."""
-        cached: list[WorkflowSpec[Any]] = []
+        cached: list[GraphWorkflowSpec[Any]] = []
 
         class _MockApp:
-            def workflow(self, name: str, nodes: list[Any], **kwargs: Any) -> WorkflowSpec[Any]:
-                return WorkflowSpec(name=name, nodes=nodes, **kwargs)
+            def workflow(self, name: str, nodes: list[Any], **kwargs: Any) -> GraphWorkflowSpec[Any]:
+                return GraphWorkflowSpec(name=name, nodes=nodes, **kwargs)
             def get_broker(self) -> None:
                 return None
 
-        class SelfCachingWorkflow(WorkflowDefinition[NoWorkflowOutput]):
+        class SelfCachingWorkflow(WorkflowDefinition[NoGraphOutput]):
             name = 'self_caching'
             definition_key = _definition_key('self_caching')
             fetch = TaskNode(function=fn_a)
 
             @classmethod
-            def build_with(cls, app: Any, **params: Any) -> WorkflowSpec[Any]:
+            def build_with(cls, app: Any, **params: Any) -> GraphWorkflowSpec[Any]:
                 _ = params
                 if cached:
                     return cached[0]  # return spec from previous call

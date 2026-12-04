@@ -1,6 +1,6 @@
 """Tasks + workflow for the subworkflow priority-binding claim-order e2e.
 
-The child workflow's ``build_with`` returns a direct ``WorkflowSpec(...)`` (the
+The child workflow's ``build_with`` returns a direct ``GraphWorkflowSpec(...)`` (the
 documented parameterized-subworkflow pattern) so its scrape node reaches the
 engine unbound — the exact path the priority-binding fix corrects. The scrape
 node and a direct-send task both target the 'serial' queue (priority 30); under
@@ -23,7 +23,7 @@ from horsies.core.models.workflow import (
     SubWorkflowNode,
     TaskNode,
     WorkflowDefinition,
-    WorkflowSpec,
+    GraphWorkflowSpec,
 )
 
 from tests.e2e.tasks.instance_priority_binding import app
@@ -57,18 +57,18 @@ def direct_task() -> Result[int, TaskError]:
 
 
 class PriorityChildWorkflow(WorkflowDefinition[int]):
-    """Child workflow built via a DIRECT WorkflowSpec — the unbound path."""
+    """Child workflow built via a DIRECT GraphWorkflowSpec — the unbound path."""
 
     name = 'pb_priority_child'
     definition_key = 'tests.e2e.pb.priority_child.v1'
 
     @classmethod
-    def build_with(cls, app: Horsies, **params: Any) -> WorkflowSpec[int]:
-        # Direct WorkflowSpec(...) — bypasses app.workflow() binding, exactly
+    def build_with(cls, app: Horsies, **params: Any) -> GraphWorkflowSpec[int]:
+        # Direct GraphWorkflowSpec(...) — bypasses app.workflow() binding, exactly
         # like the documented parameterized-subworkflow pattern. The scrape node
         # carries queue=None, priority=None until the engine binds it.
         scrape = TaskNode(function=scrape_task, node_id='scrape')
-        return WorkflowSpec(
+        return GraphWorkflowSpec(
             name=cls.name,
             nodes=[scrape],
             output=scrape,

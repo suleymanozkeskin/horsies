@@ -2,7 +2,7 @@
 
 # Re-export all public symbols for backward compatibility.
 # External code can continue to use:
-#   from horsies.core.models.workflow import TaskNode, WorkflowSpec, ...
+#   from horsies.core.models.workflow import TaskNode, GraphWorkflowSpec, ...
 
 from horsies.core.models.workflow.enums import (
     OkT as OkT,
@@ -22,22 +22,22 @@ from horsies.core.models.workflow.nodes import (
     SuccessCase,
     SuccessPolicy,
 )
-from horsies.core.models.workflow.no_output import NoWorkflowOutput
+from horsies.core.models.workflow.no_output import NoGraphOutput
 from horsies.core.models.workflow.typing_utils import (
     NODE_ID_PATTERN as NODE_ID_PATTERN,
     node_id_from_text,
     validate_workflow_generic_output_match,
 )
 from horsies.core.models.workflow.context import (
-    SubWorkflowSummary,
-    WorkflowMetadata,
+    ChildRunSummary,
+    GraphMetadata,
     GraphContextMissingId,
     NodeNotInContext,
-    WorkflowContext,
+    GraphContext,
 )
 from horsies.core.models.workflow.handle import (
-    WorkflowNodeInfo,
-    WorkflowHandle,
+    GraphNodeInfo,
+    GraphWorkflowHandle,
 )
 from horsies.core.models.workflow.handle_types import (
     WorkflowHandleAsyncContext,
@@ -50,7 +50,7 @@ from horsies.core.models.workflow.handle_types import (
     WorkflowHandleStoredDataInvalid,
     WorkflowHandleNotFound,
 )
-from horsies.core.models.workflow.spec import WorkflowSpec
+from horsies.core.models.workflow.spec import GraphWorkflowSpec
 from horsies.core.models.workflow.definition import (
     WorkflowDefinitionMeta as WorkflowDefinitionMeta,
     WorkflowDefinition,
@@ -77,20 +77,20 @@ __all__ = [
     'AnyNode',
     'SuccessCase',
     'SuccessPolicy',
-    'NoWorkflowOutput',
+    'NoGraphOutput',
     # typing utils
     'NODE_ID_PATTERN',
     'node_id_from_text',
     'validate_workflow_generic_output_match',
     # context
-    'SubWorkflowSummary',
-    'WorkflowMetadata',
+    'ChildRunSummary',
+    'GraphMetadata',
     'GraphContextMissingId',
     'NodeNotInContext',
-    'WorkflowContext',
+    'GraphContext',
     # handle
-    'WorkflowNodeInfo',
-    'WorkflowHandle',
+    'GraphNodeInfo',
+    'GraphWorkflowHandle',
     # handle types
     'WorkflowHandleAsyncContext',
     'WorkflowHandleDatabaseOperationFailed',
@@ -102,7 +102,7 @@ __all__ = [
     'WorkflowHandleStoredDataInvalid',
     'WorkflowHandleNotFound',
     # spec
-    'WorkflowSpec',
+    'GraphWorkflowSpec',
     # definition
     'WorkflowDefinition',
     'WorkflowDefinitionConfig',

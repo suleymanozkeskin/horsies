@@ -1,6 +1,6 @@
-"""Unit tests for WorkflowSpec input isolation (BUG 2 regression).
+"""Unit tests for GraphWorkflowSpec input isolation (BUG 2 regression).
 
-Verifies that WorkflowSpec.__post_init__ copies the input node graph
+Verifies that GraphWorkflowSpec.__post_init__ copies the input node graph
 so each spec has independent nodes. Covers identity checks,
 cross-reference remapping, kwargs isolation, explicit node_id preservation,
 and validator preservation for invalid refs.
@@ -27,9 +27,9 @@ from horsies.core.types.result import Ok, Result
 from horsies.core.errors import MultipleValidationErrors
 from horsies.core.models.workflow import (
     TaskNode,
-    WorkflowSpec,
-    WorkflowContext,
-    NoWorkflowOutput,
+    GraphWorkflowSpec,
+    GraphContext,
+    NoGraphOutput,
     WorkflowDefinition,
     WorkflowValidationError,
     SuccessPolicy,
@@ -70,7 +70,7 @@ class MockFn(NoSendInFake, TaskFunction[Any, Any]):
 
 @dataclass
 class MockFnWithCtx(NoSendInFake, TaskFunction[Any, Any]):
-    """MockFn that accepts workflow_context (passes HRS-010 validator)."""
+    """MockFn that accepts graph_context (passes HRS-010 validator)."""
 
     task_name: str
     queue: str | None = None
@@ -80,7 +80,7 @@ class MockFnWithCtx(NoSendInFake, TaskFunction[Any, Any]):
     def __call__(
         self,
         *args: Any,
-        workflow_context: WorkflowContext | None = None,
+        graph_context: GraphContext | None = None,
         **kwargs: Any,
     ) -> Result[Any, TaskError]:
         return Ok(None)
@@ -123,7 +123,7 @@ fn_ctx = MockFnWithCtx(task_name='task_ctx')
 
 @pytest.mark.unit
 class TestSpecIsolation:
-    """WorkflowSpec.__post_init__ copies the input node graph."""
+    """GraphWorkflowSpec.__post_init__ copies the input node graph."""
 
     # ------------------------------------------------------------------
     # Identity: spec holds copies, not originals
@@ -134,7 +134,7 @@ class TestSpecIsolation:
         a = TaskNode(function=fn_a)
         b = TaskNode(function=fn_b, waits_for=[a])
 
-        spec = WorkflowSpec(name='wf', nodes=[a, b])
+        spec = GraphWorkflowSpec(name='wf', nodes=[a, b])
 
         assert spec.nodes[0] is not a
         assert spec.nodes[1] is not b
@@ -148,7 +148,7 @@ class TestSpecIsolation:
         a = TaskNode(function=fn_a)
         b = TaskNode(function=fn_b, waits_for=[a])
 
-        spec = WorkflowSpec(name='wf', nodes=[a, b])
+        spec = GraphWorkflowSpec(name='wf', nodes=[a, b])
 
         assert spec.nodes[1].waits_for[0] is spec.nodes[0]
         assert spec.nodes[1].waits_for[0] is not a
@@ -158,27 +158,27 @@ class TestSpecIsolation:
         a = TaskNode(function=fn_a)
         b = TaskNode(function=fn_b, waits_for=[a], args_from={'data': a})
 
-        spec = WorkflowSpec(name='wf', nodes=[a, b])
+        spec = GraphWorkflowSpec(name='wf', nodes=[a, b])
 
         assert spec.nodes[1].args_from['data'] is spec.nodes[0]
         assert spec.nodes[1].args_from['data'] is not a
 
     def test_workflow_context_from_remapped_to_copies(self) -> None:
-        """workflow_context_from refs point at the spec's own copies."""
+        """graph_context_from refs point at the spec's own copies."""
         a = TaskNode(function=fn_a)
-        b = TaskNode(function=fn_ctx, waits_for=[a], workflow_context_from=[a])
+        b = TaskNode(function=fn_ctx, waits_for=[a], graph_context_from=[a])
 
-        spec = WorkflowSpec(name='wf', nodes=[a, b])
+        spec = GraphWorkflowSpec(name='wf', nodes=[a, b])
 
-        assert spec.nodes[1].workflow_context_from is not None
-        assert spec.nodes[1].workflow_context_from[0] is spec.nodes[0]
-        assert spec.nodes[1].workflow_context_from[0] is not a
+        assert spec.nodes[1].graph_context_from is not None
+        assert spec.nodes[1].graph_context_from[0] is spec.nodes[0]
+        assert spec.nodes[1].graph_context_from[0] is not a
 
     def test_output_remapped_to_copy(self) -> None:
         """output ref points at the spec's own copy."""
         a = TaskNode(function=fn_a)
 
-        spec = WorkflowSpec(name='wf', nodes=[a], output=a)
+        spec = GraphWorkflowSpec(name='wf', nodes=[a], output=a)
 
         assert spec.output is spec.nodes[0]
         assert spec.output is not a
@@ -192,7 +192,7 @@ class TestSpecIsolation:
             cases=[SuccessCase(required=[a])],
             optional=[b],
         )
-        spec = WorkflowSpec(name='wf', nodes=[a, b], success_policy=policy)
+        spec = GraphWorkflowSpec(name='wf', nodes=[a, b], success_policy=policy)
 
         assert spec.success_policy is not None
         assert spec.success_policy.cases[0].required[0] is spec.nodes[0]
@@ -210,7 +210,7 @@ class TestSpecIsolation:
         original_kwargs = {'url': 'https://example.com'}
         a = TaskNode(function=fn_a, kwargs=original_kwargs)
 
-        spec = WorkflowSpec(name='wf', nodes=[a])
+        spec = GraphWorkflowSpec(name='wf', nodes=[a])
 
         assert spec.nodes[0].kwargs is not original_kwargs
         assert spec.nodes[0].kwargs == {'url': 'https://example.com'}
@@ -231,8 +231,8 @@ class TestSpecIsolation:
         """
         node = TaskNode(function=fn_a)
 
-        spec1 = WorkflowSpec(name='alpha', nodes=[node])
-        spec2 = WorkflowSpec(name='beta', nodes=[node])
+        spec1 = GraphWorkflowSpec(name='alpha', nodes=[node])
+        spec2 = GraphWorkflowSpec(name='beta', nodes=[node])
 
         # Each spec has independent, correct node_id
         assert spec1.nodes[0].node_id == 'alpha:0'
@@ -243,8 +243,8 @@ class TestSpecIsolation:
         """User-provided explicit node_id survives reuse across multiple specs."""
         node = TaskNode(function=fn_a, node_id='custom-stable-id')
 
-        spec1 = WorkflowSpec(name='alpha', nodes=[node])
-        spec2 = WorkflowSpec(name='beta', nodes=[node])
+        spec1 = GraphWorkflowSpec(name='alpha', nodes=[node])
+        spec2 = GraphWorkflowSpec(name='beta', nodes=[node])
 
         assert spec1.nodes[0].node_id == 'custom-stable-id'
         assert spec2.nodes[0].node_id == 'custom-stable-id'
@@ -259,13 +259,13 @@ class TestSpecIsolation:
         """
         node = TaskNode(function=fn_a)
 
-        spec1 = WorkflowSpec(name='alpha', nodes=[node])
+        spec1 = GraphWorkflowSpec(name='alpha', nodes=[node])
         assert spec1.nodes[0].node_id == 'alpha:0'
 
         # User manually overrides node_id between spec constructions
         node.node_id = 'manual-after-first-spec'
 
-        spec2 = WorkflowSpec(name='beta', nodes=[node])
+        spec2 = GraphWorkflowSpec(name='beta', nodes=[node])
         assert spec2.nodes[0].node_id == 'manual-after-first-spec'
 
     # ------------------------------------------------------------------
@@ -281,14 +281,14 @@ class TestSpecIsolation:
         for this lookup to succeed.
         """
         a = TaskNode(function=fn_a)
-        b = TaskNode(function=fn_ctx, waits_for=[a], workflow_context_from=[a])
+        b = TaskNode(function=fn_ctx, waits_for=[a], graph_context_from=[a])
 
-        spec = WorkflowSpec(name='wf', nodes=[a, b])
+        spec = GraphWorkflowSpec(name='wf', nodes=[a, b])
 
-        # Build a WorkflowContext the way the engine would: keyed by
+        # Build a GraphContext the way the engine would: keyed by
         # the spec copy's node_id.
         expected_result = Succeeded(42)
-        ctx = WorkflowContext(
+        ctx = GraphContext(
             workflow_id='test-wf-id',
             node_index=1,
             task_name='task_ctx',
@@ -310,7 +310,7 @@ class TestSpecIsolation:
         orphan = TaskNode(function=fn_b)
 
         with pytest.raises((WorkflowValidationError, MultipleValidationErrors)):
-            WorkflowSpec(name='wf', nodes=[a], output=orphan)
+            GraphWorkflowSpec(name='wf', nodes=[a], output=orphan)
 
     def test_invalid_success_policy_ref_preserved_for_validator(self) -> None:
         """SuccessPolicy with ref outside tasks still raises validation error after copy."""
@@ -321,7 +321,7 @@ class TestSpecIsolation:
             cases=[SuccessCase(required=[orphan])],
         )
         with pytest.raises((WorkflowValidationError, MultipleValidationErrors)):
-            WorkflowSpec(name='wf', nodes=[a], success_policy=policy)
+            GraphWorkflowSpec(name='wf', nodes=[a], success_policy=policy)
 
     # ------------------------------------------------------------------
     # Callables shared, not copied
@@ -333,10 +333,10 @@ class TestSpecIsolation:
         b = TaskNode(
             function=fn_ctx,
             waits_for=[a],
-            workflow_context_from=[a],
+            graph_context_from=[a],
         )
 
-        spec = WorkflowSpec(name='wf', nodes=[a, b])
+        spec = GraphWorkflowSpec(name='wf', nodes=[a, b])
 
         assert spec.nodes[0].function is fn_a
         assert spec.nodes[1].function is fn_ctx
@@ -346,7 +346,7 @@ class TestSpecIsolation:
     # ------------------------------------------------------------------
 
     def test_failed_spec_does_not_mutate_originals(self) -> None:
-        """A WorkflowSpec that fails validation must not back-propagate to originals.
+        """A GraphWorkflowSpec that fails validation must not back-propagate to originals.
 
         Regression: back-propagation ran before validation, so even invalid
         specs mutated the caller's node objects with index/node_id values.
@@ -358,7 +358,7 @@ class TestSpecIsolation:
         assert a.index is None
 
         with pytest.raises((WorkflowValidationError, MultipleValidationErrors)):
-            WorkflowSpec(name='wf', nodes=[a], output=orphan)
+            GraphWorkflowSpec(name='wf', nodes=[a], output=orphan)
 
         # Originals must be untouched after a failed spec
         assert a.node_id is None
@@ -387,7 +387,7 @@ class _MetaStampWorkflow(WorkflowDefinition[int]):
 
 
 # Closure captures the module-level node — the fresh-worker scenario
-def _meta_closure_condition(ctx: WorkflowContext) -> bool:
+def _meta_closure_condition(ctx: GraphContext) -> bool:
     result = ctx.result_for(_meta_node_a)
     return isinstance(result, Succeeded)
 
@@ -421,12 +421,12 @@ class TestMetaclassStamping:
         the metaclass stamps node_id at import time, so closures captured
         at module level always have a valid node_id for lookup.
         """
-        # Build a WorkflowContext keyed by the metaclass-stamped node_id
+        # Build a GraphContext keyed by the metaclass-stamped node_id
         node_id = _meta_node_a.node_id
         assert node_id is not None
 
         expected_result = Succeeded(42)
-        ctx = WorkflowContext(
+        ctx = GraphContext(
             workflow_id='test-wf-id',
             node_index=1,
             task_name='task_ctx',
@@ -451,7 +451,7 @@ class _MockApp:
         name: str,
         nodes: list[Any],
         **kwargs: Any,
-    ) -> WorkflowSpec[Any]:
+    ) -> GraphWorkflowSpec[Any]:
         # Simulate the enrichment app.workflow() does (app.py:939,943)
         for node in nodes:
             if isinstance(node, TaskNode):
@@ -459,7 +459,7 @@ class _MockApp:
                     node.queue = 'default'
                 if node.priority is None:
                     node.priority = 5
-        return WorkflowSpec(name=name, nodes=nodes, **kwargs)
+        return GraphWorkflowSpec(name=name, nodes=nodes, **kwargs)
 
     def get_broker(self) -> None:
         return None
@@ -472,7 +472,7 @@ class TestCopyOnBuild:
     def test_class_level_nodes_not_enriched_by_build(self) -> None:
         """Queue/priority enrichment in app.workflow() must not reach class-level nodes."""
 
-        class MyWorkflow(WorkflowDefinition[NoWorkflowOutput]):
+        class MyWorkflow(WorkflowDefinition[NoGraphOutput]):
             name = 'copy_on_build_test'
             definition_key = 'tests.unit.copy_on_build.v1'
             fetch = TaskNode(function=fn_a)
@@ -496,7 +496,7 @@ class TestCopyOnBuild:
     def test_build_twice_produces_independent_specs(self) -> None:
         """Two build() calls must not share node identity."""
 
-        class MyWorkflow(WorkflowDefinition[NoWorkflowOutput]):
+        class MyWorkflow(WorkflowDefinition[NoGraphOutput]):
             name = 'double_build_test'
             definition_key = 'tests.unit.double_build.v1'
             step = TaskNode(function=fn_a)

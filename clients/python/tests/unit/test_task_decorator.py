@@ -918,23 +918,23 @@ class TestReadOfRecord:
 
     def test_err_fast_path_polymorphic_sub_workflow_error(self) -> None:
         """End-to-end: a parent task's err slot carrying a
-        ``SubWorkflowFailure`` shape (the engine's emit) round-trips
-        through ``read_of_record`` as a ``SubWorkflowFailure``,
+        ``ChildRunFailure`` shape (the engine's emit) round-trips
+        through ``read_of_record`` as a ``ChildRunFailure``,
         not a plain ``TaskError``."""
         from horsies.core.models.tasks import (
             OperationalCode as _OpCode,
-            SubWorkflowFailure,
+            ChildRunFailure,
         )
-        from horsies.core.models.workflow.context import SubWorkflowSummary
+        from horsies.core.models.workflow.context import ChildRunSummary
         from horsies.core.models.workflow.enums import WorkflowStatus
         from horsies.core.types.result import Ok
         from horsies.core.types.status import TaskStatus
 
-        original = SubWorkflowFailure(
+        original = ChildRunFailure(
             code=_OpCode.UNHANDLED_EXCEPTION,
             message='child failed',
-            sub_workflow_id='wf-1',
-            sub_workflow_summary=SubWorkflowSummary(
+            child_run_id='wf-1',
+            child_run_summary=ChildRunSummary(
                 status=WorkflowStatus.FAILED,
                 output=None,
                 total_nodes=1,
@@ -956,11 +956,11 @@ class TestReadOfRecord:
         result = read_of_record(self._TASK_ID, broker_result, int, None, TextCodes())
 
         match result:
-            case Ok(ok_value=Failed(error=SubWorkflowFailure() as sub)):
-                assert sub.sub_workflow_id == 'wf-1'
-                assert sub.sub_workflow_summary.error_summary == 'downstream'
+            case Ok(ok_value=Failed(error=ChildRunFailure() as sub)):
+                assert sub.child_run_id == 'wf-1'
+                assert sub.child_run_summary.error_summary == 'downstream'
             case _:
-                pytest.fail(f'expected a failed outcome with a SubWorkflowFailure, got {result!r}')
+                pytest.fail(f'expected a failed outcome with a ChildRunFailure, got {result!r}')
 
 
 # =============================================================================

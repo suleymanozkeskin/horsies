@@ -1,4 +1,4 @@
-"""Unit tests for WorkflowSpec.resend_start / resend_start_async.
+"""Unit tests for GraphWorkflowSpec.resend_start / resend_start_async.
 
 Tests that _validate_start_retry accepts the ``WorkflowStartResendable``
 variants, fails an assertion on another variant, refuses another workflow's
@@ -13,7 +13,7 @@ from unittest.mock import MagicMock, patch, AsyncMock
 
 import pytest
 
-from horsies.core.models.workflow.spec import WorkflowSpec
+from horsies.core.models.workflow.spec import GraphWorkflowSpec
 from horsies.core.types.error_detail import NoCause
 from horsies.core.types.result import Ok, is_ok, is_err
 from horsies.core.workflows.start_types import (
@@ -28,9 +28,9 @@ from horsies.core.workflows.start_types import (
 )
 
 
-def _make_spec(name: str = 'test-wf') -> WorkflowSpec[Any]:
-    """Create a minimal WorkflowSpec bypassing __post_init__ validation."""
-    spec = object.__new__(WorkflowSpec)
+def _make_spec(name: str = 'test-wf') -> GraphWorkflowSpec[Any]:
+    """Create a minimal GraphWorkflowSpec bypassing __post_init__ validation."""
+    spec = object.__new__(GraphWorkflowSpec)
     # Set only the fields needed for resend_start / _validate_start_retry
     object.__setattr__(spec, 'name', name)
     object.__setattr__(spec, 'broker', MagicMock())
@@ -139,7 +139,7 @@ class TestValidateStartRetry:
 
 @pytest.mark.unit
 class TestRetryStart:
-    """Tests for WorkflowSpec.resend_start sync method."""
+    """Tests for GraphWorkflowSpec.resend_start sync method."""
 
     @pytest.mark.parametrize(
         'error', _retryable_variants('wf-retry-123'), ids=_variant_id,
@@ -176,7 +176,7 @@ class TestRetryStart:
 
 @pytest.mark.unit
 class TestRetryStartAsync:
-    """Tests for WorkflowSpec.resend_start_async method."""
+    """Tests for GraphWorkflowSpec.resend_start_async method."""
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(

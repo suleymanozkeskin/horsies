@@ -12,8 +12,8 @@ from typing import TYPE_CHECKING, Any, TypeVar, assert_never, cast
 from horsies.core.types.result import Ok, Err, Result
 from horsies.core.logging import get_logger
 from horsies.core.models.workflow import (
-    NoWorkflowOutput,
-    WorkflowHandle,
+    NoGraphOutput,
+    GraphWorkflowHandle,
     SubWorkflowNode,
     validate_workflow_generic_output_match,
 )
@@ -69,7 +69,7 @@ if TYPE_CHECKING:
         WorkflowStarted,
         WorkflowStartRequest,
     )
-    from horsies.core.models.workflow import WorkflowSpec
+    from horsies.core.models.workflow import GraphWorkflowSpec
     from horsies.core.brokers.postgres import PostgresBroker
     from horsies.core.types.core_failure import CoreCallRefusal
 
@@ -109,13 +109,13 @@ def subworkflow_params_of(node: SubWorkflowNode[Any]) -> SubWorkflowParams:
 
 
 async def start_workflow_async(
-    spec: 'WorkflowSpec[OutT]',
+    spec: 'GraphWorkflowSpec[OutT]',
     broker: 'PostgresBroker',
     workflow_id: str | None = None,
     sent_at: datetime | None = None,
     *,
     resend_on_transient_error: bool = False,
-) -> WorkflowStartResult[WorkflowHandle[OutT]]:
+) -> WorkflowStartResult[GraphWorkflowHandle[OutT]]:
     """Start a workflow asynchronously.
 
     The spec goes to the core as data (``workflow_spec_data``), and the core
@@ -151,7 +151,7 @@ async def start_workflow_async(
             statement), after 200 ms, doubling up to 2 s.
 
     Returns:
-        ``Ok(WorkflowHandle)`` on success.
+        ``Ok(GraphWorkflowHandle)`` on success.
         ``Err(WorkflowStartError)`` on failure; match on the variant. A
         ``WorkflowValidationError`` from prevalidation, and spec data that
         does not encode (a text with a lone surrogate), are
@@ -192,7 +192,7 @@ async def start_workflow_async(
     wf_id = workflow_id or str(uuid.uuid4())
     workflow_sent_at = sent_at or datetime.now(timezone.utc)
 
-    async def start(trace: TraceArgument) -> WorkflowStartResult[WorkflowHandle[OutT]]:
+    async def start(trace: TraceArgument) -> WorkflowStartResult[GraphWorkflowHandle[OutT]]:
         return await _start_async_with_trace(
             spec, broker, workflow_id, wf_id, workflow_sent_at,
             resend_on_transient_error, trace,
@@ -224,14 +224,14 @@ def _start_telemetry(broker: 'PostgresBroker') -> SendTelemetry:
 
 
 async def _start_async_with_trace(
-    spec: 'WorkflowSpec[OutT]',
+    spec: 'GraphWorkflowSpec[OutT]',
     broker: 'PostgresBroker',
     workflow_id: str | None,
     wf_id: str,
     sent_at: datetime,
     resend_on_transient_error: bool,
     trace: TraceArgument,
-) -> WorkflowStartResult[WorkflowHandle[OutT]]:
+) -> WorkflowStartResult[GraphWorkflowHandle[OutT]]:
     """The start of ``start_workflow_async`` under ``wf_id``, with the trace
     ``trace``."""
     from horsies._core import CoreError
@@ -254,7 +254,7 @@ async def _start_async_with_trace(
 
 
 def _start_request(
-    spec: 'WorkflowSpec[OutT]',
+    spec: 'GraphWorkflowSpec[OutT]',
     broker: 'PostgresBroker',
     workflow_id: str | None,
     wf_id: str,
@@ -299,7 +299,7 @@ def _start_request(
         if spec.workflow_definition is not None:
             validate_workflow_generic_output_match(spec.workflow_definition, spec)
 
-        # Validate that WorkflowSpec was created via app.workflow()
+        # Validate that GraphWorkflowSpec was created via app.workflow()
         # TaskNodes must have resolved queue and priority (SubWorkflowNodes don't have these)
         for node in spec.nodes:
             if isinstance(node, SubWorkflowNode):
@@ -310,14 +310,14 @@ def _start_request(
                     message='TaskNode has unresolved queue',
                     code=HorsiesErrorCode.WORKFLOW_UNRESOLVED_QUEUE,
                     notes=[f"TaskNode '{task.task_name}' has queue=None"],
-                    help_text='use app.workflow() to create WorkflowSpec with proper validation',
+                    help_text='use app.workflow() to create GraphWorkflowSpec with proper validation',
                 )
             if task.priority is None:
                 raise WorkflowValidationError(
                     message='TaskNode has unresolved priority',
                     code=HorsiesErrorCode.WORKFLOW_UNRESOLVED_PRIORITY,
                     notes=[f"TaskNode '{task.task_name}' has priority=None"],
-                    help_text='use app.workflow() to create WorkflowSpec with proper validation',
+                    help_text='use app.workflow() to create GraphWorkflowSpec with proper validation',
                 )
     except WorkflowValidationError as exc:
         # The checks above raise only WorkflowValidationError on purpose.
@@ -356,7 +356,7 @@ def _start_request(
 
 
 def _start_call_failed(
-    spec: 'WorkflowSpec[OutT]',
+    spec: 'GraphWorkflowSpec[OutT]',
     wf_id: str,
     exc: 'CoreCallRefusal',
 ) -> WorkflowStartEnqueueFailed:
@@ -375,7 +375,7 @@ def _start_call_failed(
 
 
 def _start_answer(
-    spec: 'WorkflowSpec[OutT]',
+    spec: 'GraphWorkflowSpec[OutT]',
     broker: 'PostgresBroker',
     wf_id: str,
     workflow_key: uuid.UUID,
@@ -386,7 +386,7 @@ def _start_answer(
         | WorkflowStartCommandConflict
         | WorkflowStartEnqueueFailed
     ),
-) -> WorkflowStartResult[WorkflowHandle[OutT]]:
+) -> WorkflowStartResult[GraphWorkflowHandle[OutT]]:
     """The answer of ``start_workflow`` and ``start_workflow_async`` for the
     core's answer. Pure apart from the WARNING log of an existing workflow
     and the type lookups of the handle's output type. The handle holds
@@ -424,27 +424,27 @@ def _start_answer(
             assert_never(unreachable)
 
     return Ok(cast(
-        'WorkflowHandle[OutT]',
-        WorkflowHandle(
+        'GraphWorkflowHandle[OutT]',
+        GraphWorkflowHandle(
             workflow_id=workflow_key,
             broker=broker,
             output_type=(
                 _resolve_source_node_ok_type(spec.output)
                 if spec.output is not None
-                else NoWorkflowOutput
+                else NoGraphOutput
             ),
         ),
     ))
 
 
 def start_workflow(
-    spec: 'WorkflowSpec[OutT]',
+    spec: 'GraphWorkflowSpec[OutT]',
     broker: 'PostgresBroker',
     workflow_id: str | None = None,
     sent_at: datetime | None = None,
     *,
     resend_on_transient_error: bool = False,
-) -> WorkflowStartResult[WorkflowHandle[OutT]]:
+) -> WorkflowStartResult[GraphWorkflowHandle[OutT]]:
     """Start a workflow synchronously.
 
     The blocking form of ``start_workflow_async()``: the same checks and the
@@ -461,7 +461,7 @@ def start_workflow(
     On a thread that runs an event loop it returns ``ASYNC_CONTEXT`` and
     writes nothing; ``resend_start_async(err)`` completes the start with the
     error's id.
-    ``WorkflowSpec.start()`` and ``resend_start()`` check first, so their
+    ``GraphWorkflowSpec.start()`` and ``resend_start()`` check first, so their
     message names their own async form.
 
     Args:
@@ -472,14 +472,14 @@ def start_workflow(
         resend_on_transient_error: As for ``start_workflow_async()``.
 
     Returns:
-        ``Ok(WorkflowHandle)`` on success, ``Err(WorkflowStartError)`` on failure.
+        ``Ok(GraphWorkflowHandle)`` on success, ``Err(WorkflowStartError)`` on failure.
 
     Raises:
         As ``start_workflow_async()``.
     """
     wf_id = workflow_id or str(uuid.uuid4())
 
-    def start(trace: TraceArgument) -> WorkflowStartResult[WorkflowHandle[OutT]]:
+    def start(trace: TraceArgument) -> WorkflowStartResult[GraphWorkflowHandle[OutT]]:
         return _start_with_trace(
             spec, broker, workflow_id, wf_id, sent_at, resend_on_transient_error, trace,
         )
@@ -500,14 +500,14 @@ def start_workflow(
 
 
 def _start_with_trace(
-    spec: 'WorkflowSpec[OutT]',
+    spec: 'GraphWorkflowSpec[OutT]',
     broker: 'PostgresBroker',
     workflow_id: str | None,
     wf_id: str,
     sent_at: datetime | None,
     resend_on_transient_error: bool,
     trace: TraceArgument,
-) -> WorkflowStartResult[WorkflowHandle[OutT]]:
+) -> WorkflowStartResult[GraphWorkflowHandle[OutT]]:
     """The start of ``start_workflow`` under ``wf_id``, with the trace
     ``trace``: ``ASYNC_CONTEXT`` on a thread that runs an event loop, else
     the blocking core call."""
@@ -613,7 +613,7 @@ def pause_workflow_blocking(
     outcome is unknown.
 
     The caller returns ``ASYNC_CONTEXT`` first on a thread that runs an
-    event loop (``pause_workflow``, ``WorkflowHandle.pause``).
+    event loop (``pause_workflow``, ``GraphWorkflowHandle.pause``).
     """
     from horsies._core import CoreError
     from horsies.core.types.core_failure import call_refusal_or_raise
@@ -781,7 +781,7 @@ def resume_workflow_blocking(
     ``CoreCallTimedOut``; its outcome is unknown.
 
     The caller returns ``ASYNC_CONTEXT`` first on a thread that runs an
-    event loop (``resume_workflow``, ``WorkflowHandle.resume``).
+    event loop (``resume_workflow``, ``GraphWorkflowHandle.resume``).
     """
     from horsies._core import CoreError
     from horsies.core.types.core_failure import call_refusal_or_raise

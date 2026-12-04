@@ -32,7 +32,7 @@ from enum import Enum
 
 if TYPE_CHECKING:
     from horsies.core.models.outcome import TaskOutcome
-    from horsies.core.models.workflow import SubWorkflowSummary
+    from horsies.core.models.workflow import ChildRunSummary
 
 from horsies._catalog.task_bounds import (
     MAX_TASK_TIMEOUT_MS as MAX_TASK_TIMEOUT_MS,
@@ -171,7 +171,7 @@ class TaskError(BaseModel, Generic[C]):
 
     **Unknown keys**: refused at construction and at decode. A stored value
     with a key that this class does not declare is stored data that does not
-    parse. Subclasses inherit the rule, so ``SubWorkflowFailure`` accepts its
+    parse. Subclasses inherit the rule, so ``ChildRunFailure`` accepts its
     own fields and no others.
     """
 
@@ -375,7 +375,7 @@ def custom_code_type_of(annot: object) -> CustomCodeType | NotATaskErrorType:
             return NotATaskErrorType()
 
 
-class SubWorkflowFailure(TaskError):
+class ChildRunFailure(TaskError):
     """
     Error representing a failed subworkflow.
 
@@ -383,16 +383,16 @@ class SubWorkflowFailure(TaskError):
     task failures via pattern matching:
 
         match outcome:
-            case Failed(SubWorkflowFailure() as e):
-                print(f"Subworkflow {e.sub_workflow_id} failed")
+            case Failed(ChildRunFailure() as e):
+                print(f"Subworkflow {e.child_run_id} failed")
             case Failed(e):
                 print(f"Task error: {e.message}")
             case Succeeded(value):
                 print(value)
     """
 
-    sub_workflow_id: str
-    sub_workflow_summary: 'SubWorkflowSummary[Any]'
+    child_run_id: str
+    child_run_summary: 'ChildRunSummary[Any]'
 
 
 @dataclass
@@ -731,14 +731,14 @@ class TaskOptions(BaseModel):
         return value
 
 
-# Rebuild SubWorkflowFailure to resolve forward reference to SubWorkflowSummary
+# Rebuild ChildRunFailure to resolve forward reference to ChildRunSummary
 def _rebuild_subworkflow_error() -> None:
-    """Rebuild SubWorkflowFailure after SubWorkflowSummary is importable."""
-    from horsies.core.models.workflow import SubWorkflowSummary  # noqa: F811
+    """Rebuild ChildRunFailure after ChildRunSummary is importable."""
+    from horsies.core.models.workflow import ChildRunSummary  # noqa: F811
 
-    _ = SubWorkflowSummary  # keep in scope for model_rebuild forward ref resolution
+    _ = ChildRunSummary  # keep in scope for model_rebuild forward ref resolution
 
-    SubWorkflowFailure.model_rebuild()
+    ChildRunFailure.model_rebuild()
 
 
 _rebuild_subworkflow_error()

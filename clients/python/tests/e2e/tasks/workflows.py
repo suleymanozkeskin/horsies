@@ -1,6 +1,6 @@
 """Workflow task definitions for e2e tests (Layer 4-6).
 
-IMPORTANT: TaskNode and WorkflowSpec instances MUST be at module scope
+IMPORTANT: TaskNode and GraphWorkflowSpec instances MUST be at module scope
 for the worker process to resolve TaskNode.index correctly.
 """
 
@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 
 from horsies.core.codec.json_value import JsonValue
 from horsies.core.models.outcome import Failed, Succeeded, TaskOutcome
-from horsies.core.models.tasks import SubWorkflowFailure, TaskError
+from horsies.core.models.tasks import ChildRunFailure, TaskError
 from horsies.core.types.result import Err, Ok, Result
 from horsies.core.models.workflow import TaskNode, SuccessPolicy, SuccessCase
 
@@ -333,7 +333,7 @@ spec_slow_linear = _workflow(
 # L5: Workflow Data Flow Tasks
 # =============================================================================
 
-from horsies.core.models.workflow import WorkflowContext
+from horsies.core.models.workflow import GraphContext
 
 
 @app.task(name='e2e_wf_produce_int')
@@ -384,15 +384,15 @@ def fail_with_task(*, error_code: str) -> Result[int, TaskError]:
 
 @app.task(name='e2e_wf_ctx_reader')
 def ctx_reader_task(
-    *, workflow_context: WorkflowContext | None = None,
+    *, graph_context: GraphContext | None = None,
 ) -> Result[int, TaskError]:
     """Reads integer value from workflow context."""
     time.sleep(0.05)
-    if workflow_context is None:
+    if graph_context is None:
         return Err(
-            TaskError(code='NO_CTX', message='WorkflowContext not provided')
+            TaskError(code='NO_CTX', message='GraphContext not provided')
         )
-    match workflow_context.result_for(node_ctx_a.key()):
+    match graph_context.result_for(node_ctx_a.key()):
         case Succeeded(value):
             return Ok(value)
         case Failed(error):
@@ -401,16 +401,16 @@ def ctx_reader_task(
 
 @app.task(name='e2e_wf_ctx_reader_str')
 def ctx_reader_str_task(
-    *, workflow_context: WorkflowContext | None = None,
+    *, graph_context: GraphContext | None = None,
 ) -> Result[str, TaskError]:
     """Reads string value from workflow context."""
     time.sleep(0.05)
-    if workflow_context is None:
+    if graph_context is None:
         return Err(
-            TaskError(code='NO_CTX', message='WorkflowContext not provided')
+            TaskError(code='NO_CTX', message='GraphContext not provided')
         )
-    for node_id in workflow_context._results_by_id:
-        match workflow_context._results_by_id[node_id]:
+    for node_id in graph_context._results_by_id:
+        match graph_context._results_by_id[node_id]:
             case Succeeded(value):
                 return Ok(str(value))
             case Failed(error):
@@ -422,16 +422,16 @@ def ctx_reader_str_task(
 
 @app.task(name='e2e_wf_ctx_sum')
 def ctx_sum_task(
-    *, workflow_context: WorkflowContext | None = None,
+    *, graph_context: GraphContext | None = None,
 ) -> Result[int, TaskError]:
     """Sums all integer results from workflow context."""
     time.sleep(0.05)
-    if workflow_context is None:
+    if graph_context is None:
         return Err(
-            TaskError(code='NO_CTX', message='WorkflowContext not provided')
+            TaskError(code='NO_CTX', message='GraphContext not provided')
         )
-    first = workflow_context.result_for(node_ctx_multi_a.key())
-    second = workflow_context.result_for(node_ctx_multi_b.key())
+    first = graph_context.result_for(node_ctx_multi_a.key())
+    second = graph_context.result_for(node_ctx_multi_b.key())
     match first:
         case Failed(error):
             return Err(error)
@@ -469,9 +469,9 @@ def passthrough_task(*, value: int) -> Result[int, TaskError]:
 @app.task(name='e2e_wf_mixed_reader')
 def mixed_reader_task(
     *, from_args: TaskOutcome[int, TaskError],
-    workflow_context: WorkflowContext | None = None,
+    graph_context: GraphContext | None = None,
 ) -> Result[dict[str, int], TaskError]:
-    """Reads from both args_from and workflow_context."""
+    """Reads from both args_from and graph_context."""
     time.sleep(0.05)
     result: dict[str, int] = {}
 
@@ -482,14 +482,14 @@ def mixed_reader_task(
         case Succeeded(value):
             result['from_args'] = value
 
-    # Get value from workflow_context
-    if workflow_context is None:
+    # Get value from graph_context
+    if graph_context is None:
         return Err(
-            TaskError(code='NO_CTX', message='WorkflowContext not provided')
+            TaskError(code='NO_CTX', message='GraphContext not provided')
         )
 
-    for node_id in workflow_context._results_by_id:
-        match workflow_context._results_by_id[node_id]:
+    for node_id in graph_context._results_by_id:
+        match graph_context._results_by_id[node_id]:
             case Succeeded(value):
                 result['from_ctx'] = value
                 break
@@ -522,9 +522,9 @@ def receive_dict_task(
 @app.task(name='e2e_wf_dual_reader')
 def dual_reader_task(
     *, from_args: TaskOutcome[int, TaskError],
-    workflow_context: WorkflowContext | None = None,
+    graph_context: GraphContext | None = None,
 ) -> Result[dict[str, int], TaskError]:
-    """Reads same node's result via both args_from and workflow_context."""
+    """Reads same node's result via both args_from and graph_context."""
     time.sleep(0.05)
     match from_args:
         case Failed(error):
@@ -532,11 +532,11 @@ def dual_reader_task(
         case Succeeded(args_value):
             pass
 
-    if workflow_context is None:
+    if graph_context is None:
         return Err(
-            TaskError(code='NO_CTX', message='WorkflowContext not provided'),
+            TaskError(code='NO_CTX', message='GraphContext not provided'),
         )
-    match workflow_context.result_for(node_dual_a.key()):
+    match graph_context.result_for(node_dual_a.key()):
         case Failed(error):
             return Err(error)
         case Succeeded(ctx_value):
@@ -581,7 +581,7 @@ spec_args_from_multi = _workflow(
 
 
 # =============================================================================
-# L5.3: workflow_context result_for (A → B)
+# L5.3: graph_context result_for (A → B)
 # =============================================================================
 
 node_ctx_a = TaskNode(function=produce_int_task, kwargs={"value": 42})
@@ -589,7 +589,7 @@ node_ctx_b = TaskNode(
     function=ctx_reader_task,
     node_id='e2e_wf_ctx_reader',
     waits_for=[node_ctx_a],
-    workflow_context_from=[node_ctx_a],
+    graph_context_from=[node_ctx_a],
 )
 
 spec_ctx_single = _workflow(
@@ -599,7 +599,7 @@ spec_ctx_single = _workflow(
 
 
 # =============================================================================
-# L5.4: workflow_context with multiple deps (A, B → C)
+# L5.4: graph_context with multiple deps (A, B → C)
 # =============================================================================
 
 node_ctx_multi_a = TaskNode(function=produce_int_task, kwargs={"value": 100})
@@ -608,7 +608,7 @@ node_ctx_multi_c = TaskNode(
     function=ctx_sum_task,
     node_id='e2e_wf_ctx_sum',
     waits_for=[node_ctx_multi_a, node_ctx_multi_b],
-    workflow_context_from=[node_ctx_multi_a, node_ctx_multi_b],
+    graph_context_from=[node_ctx_multi_a, node_ctx_multi_b],
 )
 
 spec_ctx_multi = _workflow(
@@ -680,7 +680,7 @@ node_join_ctx_c = TaskNode(
     function=ctx_reader_str_task,  # Use string reader since slow_step_task returns strings
     node_id='e2e_wf_ctx_reader_str',
     waits_for=[node_join_ctx_a, node_join_ctx_b],
-    workflow_context_from=[node_join_ctx_b],  # C needs B's result
+    graph_context_from=[node_join_ctx_b],  # C needs B's result
     join='any',
 )
 
@@ -710,7 +710,7 @@ node_mixed_d = TaskNode(
     node_id='e2e_wf_mixed_reader',
     waits_for=[node_mixed_b, node_mixed_c],
     args_from={'from_args': node_mixed_b},
-    workflow_context_from=[node_mixed_c],
+    graph_context_from=[node_mixed_c],
 )
 
 spec_mixed_dataflow = _workflow(
@@ -779,7 +779,7 @@ spec_args_from_dict = _workflow(
 
 
 # =============================================================================
-# L5.12: Same node via both args_from and workflow_context (dual injection)
+# L5.12: Same node via both args_from and graph_context (dual injection)
 # =============================================================================
 
 node_dual_a = TaskNode(function=produce_int_task, kwargs={"value": 77})
@@ -788,7 +788,7 @@ node_dual_b = TaskNode(
     node_id='e2e_wf_dual_reader',
     waits_for=[node_dual_a],
     args_from={'from_args': node_dual_a},
-    workflow_context_from=[node_dual_a],
+    graph_context_from=[node_dual_a],
 )
 
 spec_dual_injection = _workflow(
@@ -816,11 +816,11 @@ class WorkflowRetryCode(str, Enum):
 @app.task(name='e2e_wf_mark')
 def mark_task(
     *, value: str,
-    workflow_context: WorkflowContext | None = None,
+    graph_context: GraphContext | None = None,
 ) -> Result[str, TaskError]:
     """Returns the provided value."""
     time.sleep(0.05)
-    _ = workflow_context
+    _ = graph_context
     return Ok(value)
 
 
@@ -884,7 +884,7 @@ node_quorum_c = TaskNode(function=slow_mark_task, kwargs={"value": 'C', 'delay_m
 node_quorum_d = TaskNode(
     function=ctx_reader_str_task,  # Use string-aware ctx reader
     waits_for=[node_quorum_a, node_quorum_b, node_quorum_c],
-    workflow_context_from=[node_quorum_c],  # D needs C's result for ctx
+    graph_context_from=[node_quorum_c],  # D needs C's result for ctx
     join='quorum',
     min_success=2,
 )
@@ -1102,7 +1102,7 @@ def e2e_sub_report_input_task(
 @app.task(name='e2e_sub_probe_failed_child')
 def e2e_sub_probe_failed_child_task(
     *, child_result: TaskOutcome[int, TaskError],
-    workflow_context: WorkflowContext | None = None,
+    graph_context: GraphContext | None = None,
 ) -> Result[dict[str, JsonValue], TaskError]:
     time.sleep(0.05)
 
@@ -1119,9 +1119,9 @@ def e2e_sub_probe_failed_child_task(
     ctx_lookup_ok = False
     summary_lookup_ok = False
 
-    if workflow_context is not None:
+    if graph_context is not None:
         try:
-            ctx_result = workflow_context.result_for(node_e2e_sub_failure_probe_child.key())
+            ctx_result = graph_context.result_for(node_e2e_sub_failure_probe_child.key())
             ctx_lookup_ok = True
             match ctx_result:
                 case Failed(error):
@@ -1135,7 +1135,7 @@ def e2e_sub_probe_failed_child_task(
             )
 
         try:
-            summary = workflow_context.summary_for(node_e2e_sub_failure_probe_child)
+            summary = graph_context.summary_for(node_e2e_sub_failure_probe_child)
             summary_lookup_ok = True
             summary_status = summary.status.value
             summary_failed_tasks = summary.failed_nodes
@@ -1145,19 +1145,19 @@ def e2e_sub_probe_failed_child_task(
 
     return Ok({
         'args_lookup_ok': True,
-        'args_is_subworkflow_error': isinstance(args_err, SubWorkflowFailure),
+        'args_is_subworkflow_error': isinstance(args_err, ChildRunFailure),
         'args_sub_workflow_id': (
-            args_err.sub_workflow_id if isinstance(args_err, SubWorkflowFailure) else None
+            args_err.child_run_id if isinstance(args_err, ChildRunFailure) else None
         ),
         'ctx_lookup_ok': ctx_lookup_ok,
-        'ctx_is_subworkflow_error': isinstance(ctx_err, SubWorkflowFailure),
+        'ctx_is_subworkflow_error': isinstance(ctx_err, ChildRunFailure),
         'ctx_sub_workflow_id': (
-            ctx_err.sub_workflow_id if isinstance(ctx_err, SubWorkflowFailure) else None
+            ctx_err.child_run_id if isinstance(ctx_err, ChildRunFailure) else None
         ),
         'ids_match': (
-            isinstance(args_err, SubWorkflowFailure)
-            and isinstance(ctx_err, SubWorkflowFailure)
-            and args_err.sub_workflow_id == ctx_err.sub_workflow_id
+            isinstance(args_err, ChildRunFailure)
+            and isinstance(ctx_err, ChildRunFailure)
+            and args_err.child_run_id == ctx_err.child_run_id
         ),
         'summary_lookup_ok': summary_lookup_ok,
         'summary_status': summary_status,
@@ -1168,7 +1168,7 @@ def e2e_sub_probe_failed_child_task(
 
 @app.task(name='e2e_sub_probe_success_ctx')
 def e2e_sub_probe_success_ctx_task(
-    *, workflow_context: WorkflowContext | None = None,
+    *, graph_context: GraphContext | None = None,
 ) -> Result[dict[str, JsonValue], TaskError]:
     time.sleep(0.05)
 
@@ -1180,13 +1180,13 @@ def e2e_sub_probe_success_ctx_task(
     summary_completed_tasks: int | None = None
     summary_lookup_ok = False
 
-    if workflow_context is None:
+    if graph_context is None:
         return Err(
-            TaskError(code='NO_CTX', message='WorkflowContext not provided'),
+            TaskError(code='NO_CTX', message='GraphContext not provided'),
         )
 
     try:
-        match workflow_context.result_for(node_e2e_sub_success_ctx_child.key()):
+        match graph_context.result_for(node_e2e_sub_success_ctx_child.key()):
             case Succeeded(value):
                 result_ok = True
                 result_value = value
@@ -1197,7 +1197,7 @@ def e2e_sub_probe_success_ctx_task(
         result_error_code = f'{type(exc).__name__}: {exc}'
 
     try:
-        summary = workflow_context.summary_for(node_e2e_sub_success_ctx_child)
+        summary = graph_context.summary_for(node_e2e_sub_success_ctx_child)
         summary_lookup_ok = True
         summary_status = summary.status.value
         summary_output = summary.output
@@ -1499,7 +1499,7 @@ node_e2e_sub_success_ctx_probe = TaskNode(
     function=e2e_sub_probe_success_ctx_task,
     node_id='e2e_sub_success_ctx_probe',
     waits_for=[node_e2e_sub_success_ctx_child],
-    workflow_context_from=[node_e2e_sub_success_ctx_child],
+    graph_context_from=[node_e2e_sub_success_ctx_child],
 )
 spec_subworkflow_success_ctx_probe = _workflow(
     name='e2e_subworkflow_success_ctx_probe',
@@ -1517,7 +1517,7 @@ node_e2e_sub_failure_probe = TaskNode(
     node_id='e2e_sub_failure_probe',
     waits_for=[node_e2e_sub_failure_probe_child],
     args_from={'child_result': node_e2e_sub_failure_probe_child},
-    workflow_context_from=[node_e2e_sub_failure_probe_child],
+    graph_context_from=[node_e2e_sub_failure_probe_child],
     allow_failed_dependencies=True,
 )
 spec_subworkflow_failure_args_ctx_probe = _workflow(

@@ -58,7 +58,7 @@ from horsies.core.models.app import AppConfig
 from horsies.core.models.broker import PostgresConfig
 from horsies.core.models.schedule import IntervalSchedule, TaskSchedule
 from horsies.core.models.tasks import Execution, TaskError
-from horsies.core.models.workflow import TaskNode, WorkflowSpec
+from horsies.core.models.workflow import TaskNode, GraphWorkflowSpec
 from horsies.core.scheduler.validation import _signature_error
 from horsies.core.task_runtime import (
     FIRST_ATTEMPT,
@@ -500,7 +500,7 @@ class TestProducerPaths:
             decode_kwargs(underlying_task_fn(token_task), {'order_id': 'o-1', 'runtime': 1})
 
     def test_a_workflow_node_does_not_miss_the_runtime(self) -> None:
-        spec: WorkflowSpec[Any] = WorkflowSpec(
+        spec: GraphWorkflowSpec[Any] = GraphWorkflowSpec(
             name='runtime_node',
             nodes=[TaskNode(function=token_task, kwargs={'order_id': 'o-1'})],
         )
@@ -509,7 +509,7 @@ class TestProducerPaths:
 
     def test_a_workflow_node_kwarg_that_names_the_runtime_is_refused(self) -> None:
         with pytest.raises(WorkflowValidationError) as refused:
-            WorkflowSpec(
+            GraphWorkflowSpec(
                 name='runtime_node_kwarg',
                 nodes=[
                     TaskNode(function=token_task, kwargs={'order_id': 'o-1', 'runtime': 1}),

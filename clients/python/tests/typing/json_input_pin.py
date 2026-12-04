@@ -22,10 +22,10 @@ from horsies import (
     JsonValue,
     Ok,
     Result,
-    SubWorkflowFailure,
+    ChildRunFailure,
     TaskError,
 )
-from horsies.core.models.workflow import SubWorkflowSummary
+from horsies.core.models.workflow import ChildRunSummary
 
 
 _ids: list[str] = ['a']
@@ -100,18 +100,18 @@ def writes_that_are_flagged(mapping: Mapping[str, int]) -> list[TaskError]:
     ]
 
 
-def a_subclass_has_both_types(summary: SubWorkflowSummary[int]) -> list[SubWorkflowFailure]:
+def a_subclass_has_both_types(summary: ChildRunSummary[int]) -> list[ChildRunFailure]:
     return [
-        SubWorkflowFailure(
+        ChildRunFailure(
             code='X',
-            sub_workflow_id='s',
-            sub_workflow_summary=summary,
+            child_run_id='s',
+            child_run_summary=summary,
             data=_ids,
         ),
-        SubWorkflowFailure(
+        ChildRunFailure(
             code='X',
-            sub_workflow_id='s',
-            sub_workflow_summary=summary,
+            child_run_id='s',
+            child_run_summary=summary,
             data=_pair,  # pyright: ignore[reportArgumentType]
         ),
     ]
@@ -137,7 +137,7 @@ def a_read_is_exact_and_exhaustive(err: TaskError) -> int:
             assert_never(unreachable)
 
 
-def a_read_of_a_subclass_is_exact(err: SubWorkflowFailure) -> JsonValue:
+def a_read_of_a_subclass_is_exact(err: ChildRunFailure) -> JsonValue:
     if isinstance(err.data, dict):
         return err.data['a']
     return err.data

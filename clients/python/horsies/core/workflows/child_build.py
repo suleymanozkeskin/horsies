@@ -68,7 +68,7 @@ from horsies.core.workflows.sql import (
 if TYPE_CHECKING:
     from horsies.core.app import Horsies
     from horsies.core.brokers.postgres import PostgresBroker
-    from horsies.core.models.workflow import WorkflowSpec
+    from horsies.core.models.workflow import GraphWorkflowSpec
 
 logger = get_logger('workflow.engine')
 
@@ -140,7 +140,7 @@ class NodeRow:
     dependencies: tuple[int, ...]
     args_from: tuple[tuple[str, int], ...]
     """``args_from`` keys and the index of the node each names, in spec order."""
-    workflow_context_from: tuple[str, ...] | None
+    graph_context_from: tuple[str, ...] | None
     """Node ids of the context nodes; ``None`` when the node takes no context."""
     allow_failed_dependencies: bool
     join_type: str
@@ -171,7 +171,7 @@ class ChildOfNode:
 class ChildBuilt:
     """The child spec, its depth, and the rows of its nodes."""
 
-    spec: WorkflowSpec[Any]
+    spec: GraphWorkflowSpec[Any]
     depth: int
     nodes: tuple[NodeRow, ...]
 
@@ -409,7 +409,7 @@ def _built_spec(
     workflow_def: type[WorkflowDefinition[Any]],
     kwargs: dict[str, Any],
     app: Horsies | None,
-) -> WorkflowSpec[Any] | ChildBuildFailed:
+) -> GraphWorkflowSpec[Any] | ChildBuildFailed:
     """``build_with`` of the child and the check of its output type.
 
     An exception from user code fails the node; ``asyncio.CancelledError``
@@ -517,7 +517,7 @@ def _serialized(value: object, context: str) -> str:
 
 def _index_of(node: TaskNode[Any, Any] | SubWorkflowNode[Any]) -> int:
     assert node.index is not None, (
-        f'node {node_target_name(node)!r} has no index; a WorkflowSpec assigns one to every node'
+        f'node {node_target_name(node)!r} has no index; a GraphWorkflowSpec assigns one to every node'
     )
     return node.index
 
@@ -529,10 +529,10 @@ def _graph_columns(
     dependencies = tuple(_index_of(dependency) for dependency in node.waits_for)
     args_from = tuple((key, _index_of(source)) for key, source in node.args_from.items())
     context: tuple[str, ...] | None = None
-    if node.workflow_context_from:
+    if node.graph_context_from:
         context = tuple(
             context_node.node_id
-            for context_node in node.workflow_context_from
+            for context_node in node.graph_context_from
             if context_node.node_id is not None
         )
     return dependencies, args_from, context
@@ -558,7 +558,7 @@ def subworkflow_node_row(node: SubWorkflowNode[Any], owner: NodeOwner) -> NodeRo
         priority=SUBWORKFLOW_NODE_PRIORITY,
         dependencies=dependencies,
         args_from=args_from,
-        workflow_context_from=context,
+        graph_context_from=context,
         allow_failed_dependencies=node.allow_failed_dependencies,
         join_type=node.join,
         min_success=node.min_success,
@@ -642,7 +642,7 @@ def task_node_row(
         priority=priority,
         dependencies=dependencies,
         args_from=args_from,
-        workflow_context_from=context,
+        graph_context_from=context,
         allow_failed_dependencies=node.allow_failed_dependencies,
         join_type=node.join,
         min_success=node.min_success,
@@ -654,7 +654,7 @@ def task_node_row(
 def child_node_rows(
     broker: PostgresBroker,
     node: ChildOfNode,
-    child_spec: WorkflowSpec[Any],
+    child_spec: GraphWorkflowSpec[Any],
 ) -> tuple[NodeRow, ...] | ChildBuildFailed:
     """The rows of the nodes of a built child, in spec order.
 

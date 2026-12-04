@@ -40,7 +40,7 @@ from horsies.core.models.tasks import (
     ResultSlotNotRequested,
     ResultSlotNotStored,
     ResultSlotStored,
-    SubWorkflowFailure,
+    ChildRunFailure,
 )
 from horsies.core.task_read import is_final_read
 from horsies.core.types.result import Err, Ok, is_err, is_ok
@@ -262,18 +262,18 @@ class TestHorsiesGetResultEnvelopeGuards:
 
     @pytest.mark.asyncio
     async def test_err_fast_path_polymorphic_sub_workflow_error(self) -> None:
-        """End-to-end: a valid envelope carrying a SubWorkflowFailure dump
+        """End-to-end: a valid envelope carrying a ChildRunFailure dump
         in the err slot round-trips through `Horsies.get_result_async`
         as the concrete subclass — not a downgraded TaskError."""
         app = _make_app()
-        from horsies.core.models.workflow.context import SubWorkflowSummary
+        from horsies.core.models.workflow.context import ChildRunSummary
         from horsies.core.models.workflow.enums import WorkflowStatus
 
-        original = SubWorkflowFailure(
+        original = ChildRunFailure(
             code=OperationalCode.UNHANDLED_EXCEPTION,
             message='child died',
-            sub_workflow_id='wf-abc',
-            sub_workflow_summary=SubWorkflowSummary(
+            child_run_id='wf-abc',
+            child_run_summary=ChildRunSummary(
                 status=WorkflowStatus.FAILED,
                 output=None,
                 total_nodes=2,
@@ -299,11 +299,11 @@ class TestHorsiesGetResultEnvelopeGuards:
         result = await app.get_result_async('parent-task')
 
         match result:
-            case Ok(Failed(SubWorkflowFailure() as sub)):
-                assert sub.sub_workflow_id == 'wf-abc'
-                assert sub.sub_workflow_summary.failed_nodes == 2
+            case Ok(Failed(ChildRunFailure() as sub)):
+                assert sub.child_run_id == 'wf-abc'
+                assert sub.child_run_summary.failed_nodes == 2
             case _:
-                pytest.fail(f'expected Ok(Failed(SubWorkflowFailure)), got {result!r}')
+                pytest.fail(f'expected Ok(Failed(ChildRunFailure)), got {result!r}')
 
 
 def _patch_broker_task_info(app: Horsies, task_info_result: Any) -> MagicMock:
@@ -391,17 +391,17 @@ class TestHorsiesGetTaskInfoErrFastPath:
 
     @pytest.mark.asyncio
     async def test_err_only_preserves_sub_workflow_error_subclass(self) -> None:
-        """Polymorphic decode path: SubWorkflowFailure survives via
+        """Polymorphic decode path: ChildRunFailure survives via
         ``decode_task_error``, even for an unregistered task."""
         app = _make_app()
-        from horsies.core.models.workflow.context import SubWorkflowSummary
+        from horsies.core.models.workflow.context import ChildRunSummary
         from horsies.core.models.workflow.enums import WorkflowStatus
 
-        original = SubWorkflowFailure(
+        original = ChildRunFailure(
             code=OperationalCode.UNHANDLED_EXCEPTION,
             message='child died',
-            sub_workflow_id='wf-xyz',
-            sub_workflow_summary=SubWorkflowSummary(
+            child_run_id='wf-xyz',
+            child_run_summary=ChildRunSummary(
                 status=WorkflowStatus.FAILED,
                 output=None,
                 total_nodes=1,
@@ -427,10 +427,10 @@ class TestHorsiesGetTaskInfoErrFastPath:
         decoded_info = result.unwrap()
         assert decoded_info is not None
         match decoded_info.result:
-            case ResultSlotStored(value=Failed(SubWorkflowFailure() as sub)):
-                assert sub.sub_workflow_id == 'wf-xyz'
+            case ResultSlotStored(value=Failed(ChildRunFailure() as sub)):
+                assert sub.child_run_id == 'wf-xyz'
             case other:
-                pytest.fail(f'expected Failed(SubWorkflowFailure), got {other!r}')
+                pytest.fail(f'expected Failed(ChildRunFailure), got {other!r}')
 
     @pytest.mark.asyncio
     async def test_ok_only_unregistered_task_gives_the_plain_json_value(

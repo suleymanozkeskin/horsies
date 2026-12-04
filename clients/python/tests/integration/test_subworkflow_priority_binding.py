@@ -1,7 +1,7 @@
 """Integration regression: subworkflow tasks bind to their queue priority.
 
 Pins the fix for the priority-binding bug: a parameterized subworkflow whose
-``build_with`` returns a direct ``WorkflowSpec(...)`` (the documented pattern)
+``build_with`` returns a direct ``GraphWorkflowSpec(...)`` (the documented pattern)
 never passes through ``app.workflow()``, so its TaskNodes arrive at the engine
 unresolved. Before the fix the engine persisted them at a hardcoded priority
 100 regardless of the queue's configured priority; the queue routed correctly
@@ -32,7 +32,7 @@ from horsies.core.models.workflow import (
     SubWorkflowNode,
     TaskNode,
     WorkflowDefinition,
-    WorkflowSpec,
+    GraphWorkflowSpec,
 )
 from horsies.core.types.result import Ok, Result, is_err
 from horsies.core.workflows.lifecycle import start_workflow_async
@@ -83,13 +83,13 @@ class TestSubworkflowPriorityBinding:
             definition_key = f'client-sync-{suffix}'
 
             @classmethod
-            def build_with(cls, app: Horsies, **params: Any) -> WorkflowSpec[int]:
-                # Direct WorkflowSpec — bypasses app.workflow() binding, exactly
+            def build_with(cls, app: Horsies, **params: Any) -> GraphWorkflowSpec[int]:
+                # Direct GraphWorkflowSpec — bypasses app.workflow() binding, exactly
                 # like the documented parameterized-subworkflow pattern.
                 scrape = TaskNode(
                     function=scrape_task, kwargs={'run_postproc': False}, node_id='scrape',
                 )
-                return WorkflowSpec(name=cls.name, nodes=[scrape], output=scrape)
+                return GraphWorkflowSpec(name=cls.name, nodes=[scrape], output=scrape)
 
         parent = app.workflow(
             f'parent_{suffix}',

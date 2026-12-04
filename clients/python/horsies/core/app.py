@@ -45,11 +45,11 @@ from horsies.core.task_decorator import (
 from horsies.core.models.workflow import (
     TaskNode,
     SubWorkflowNode,
-    WorkflowSpec,
-    NoWorkflowOutput,
+    GraphWorkflowSpec,
+    NoGraphOutput,
     OnError,
     SuccessPolicy,
-    WorkflowHandle,
+    GraphWorkflowHandle,
     WorkflowHandleInvalidWorkflowId,
 )
 from horsies.core.brokers.postgres import MonitoringCommandBroker, PostgresBroker
@@ -336,7 +336,7 @@ _NO_CHECK_ATTR = '__horsies_no_check__'
 class _ChildBuilt:
     """A child spec that ``horsies check`` built from static kwargs."""
 
-    spec: WorkflowSpec[Any]
+    spec: GraphWorkflowSpec[Any]
 
 
 @dataclass(frozen=True, slots=True)
@@ -1411,7 +1411,7 @@ class Horsies:
 
         Phase 1: Config — already validated at construction (implicit pass).
         Phase 2: Task module imports — import each module, collect errors.
-        Phase 3: Workflow validation — happens during imports (WorkflowSpec construction).
+        Phase 3: Workflow validation — happens during imports (GraphWorkflowSpec construction).
         Phase 3.1: WorkflowDefinition class validation — imported definitions must
             declare definition_key.
         Phase 3.2: Workflow builder execution — run registered builders under send suppression.
@@ -1505,7 +1505,7 @@ class Horsies:
         if all_errors:
             return all_errors
 
-        # Phase 3.3: detect undecorated top-level WorkflowSpec-returning functions
+        # Phase 3.3: detect undecorated top-level GraphWorkflowSpec-returning functions
         all_errors.extend(self._check_undecorated_builders())
         if all_errors:
             return all_errors
@@ -2375,7 +2375,7 @@ class Horsies:
 
     def workflow_handle(
         self, workflow_id: str,
-    ) -> Result[WorkflowHandle[Any], WorkflowHandleInvalidWorkflowId]:
+    ) -> Result[GraphWorkflowHandle[Any], WorkflowHandleInvalidWorkflowId]:
         """The handle of the workflow whose id is ``workflow_id``, read
         through this app's broker (``get_broker``), or why ``workflow_id`` is
         not a workflow id. The handle reads nothing until one of its methods
@@ -2401,7 +2401,7 @@ class Horsies:
                 workflow_id_text=workflow_id,
                 cause=exc,
             ))
-        handle: WorkflowHandle[Any] = WorkflowHandle(
+        handle: GraphWorkflowHandle[Any] = GraphWorkflowHandle(
             workflow_id=workflow_key, broker=self.get_broker(),
         )
         return Ok(handle)
@@ -3253,7 +3253,7 @@ class Horsies:
         *,
         definition_key: str | None = None,
         workflow_definition: type[Any] | None = None,
-    ) -> WorkflowSpec[OutT]: ...
+    ) -> GraphWorkflowSpec[OutT]: ...
 
     @overload
     def workflow(
@@ -3266,7 +3266,7 @@ class Horsies:
         success_policy: SuccessPolicy | None = None,
         definition_key: str | None = None,
         workflow_definition: type[Any] | None = None,
-    ) -> WorkflowSpec[OutT]: ...
+    ) -> GraphWorkflowSpec[OutT]: ...
 
     @overload
     def workflow(
@@ -3279,7 +3279,7 @@ class Horsies:
         *,
         definition_key: str | None = None,
         workflow_definition: type[Any] | None = None,
-    ) -> WorkflowSpec[NoWorkflowOutput]: ...
+    ) -> GraphWorkflowSpec[NoGraphOutput]: ...
 
     def workflow(
         self,
@@ -3291,9 +3291,9 @@ class Horsies:
         *,
         definition_key: str | None = None,
         workflow_definition: type[Any] | None = None,
-    ) -> WorkflowSpec[OutT] | WorkflowSpec[NoWorkflowOutput]:
+    ) -> GraphWorkflowSpec[OutT] | GraphWorkflowSpec[NoGraphOutput]:
         """
-        Create a validated WorkflowSpec with proper queue and priority resolution.
+        Create a validated GraphWorkflowSpec with proper queue and priority resolution.
 
         Validates queues against app config and resolves priorities using
         effective_priority() to match non-workflow task behavior.
@@ -3306,11 +3306,11 @@ class Horsies:
             success_policy: Custom success policy for workflow completion (optional)
 
         Returns:
-            WorkflowSpec ready to start
+            GraphWorkflowSpec ready to start
 
         Raises:
             MultipleValidationErrors: queue/mode violations collected here,
-                or graph violations collected by WorkflowSpec construction.
+                or graph violations collected by GraphWorkflowSpec construction.
             HorsiesError: broker initialization failure (``get_broker``),
                 spec validation (WorkflowValidationError), or a missing
                 ``definition_key`` on a definition-backed spec.
@@ -3318,7 +3318,7 @@ class Horsies:
                 built must crash where it is declared, not at send time.
         """
         report = ValidationReport('workflow')
-        # WorkflowSpec shallow-copies each node, so the resolved queue/priority
+        # GraphWorkflowSpec shallow-copies each node, so the resolved queue/priority
         # is captured from the original at copy time. We set it on the original
         # here and restore it after construction (see the try/finally below) so
         # app.workflow() never leaves a persistent side effect on the caller's
@@ -3365,7 +3365,7 @@ class Horsies:
             # Create spec with validated tasks and broker. The spec
             # shallow-copies each node, capturing the resolved queue/priority
             # set above.
-            spec = WorkflowSpec(
+            spec = GraphWorkflowSpec(
                 name=name,
                 nodes=nodes,
                 on_error=on_error,
@@ -3384,7 +3384,7 @@ class Horsies:
                 original.priority = saved_priority
 
         if output is None:
-            return cast('WorkflowSpec[NoWorkflowOutput]', spec)
+            return cast('GraphWorkflowSpec[NoGraphOutput]', spec)
         return spec
 
     # -------- workflow builder contract --------
@@ -3395,7 +3395,7 @@ class Horsies:
     ) -> Callable[[_F], _F]:
         """Decorator registering a workflow builder for check-phase validation.
 
-        Builders are functions that return WorkflowSpec. During `horsies check`,
+        Builders are functions that return GraphWorkflowSpec. During `horsies check`,
         registered builders are executed under send suppression to validate the
         workflows they produce.
 
@@ -3565,11 +3565,11 @@ class Horsies:
                 errors.append(
                     _no_location(
                         ConfigurationError(
-                            message=f"builder '{function_name}' returned non-WorkflowSpec{case_summary}",
+                            message=f"builder '{function_name}' returned non-GraphWorkflowSpec{case_summary}",
                             code=HorsiesErrorCode.WORKFLOW_CHECK_BUILDER_EXCEPTION,
                             location=location,
                             notes=[f'got {type(result).__name__}'],
-                            help_text='workflow builders must return a WorkflowSpec instance',
+                            help_text='workflow builders must return a GraphWorkflowSpec instance',
                         ),
                     ),
                 )
@@ -3736,7 +3736,7 @@ class Horsies:
         return _ChildBuilt(child_spec)
 
     def _check_undecorated_builders(self) -> list[HorsiesError]:
-        """Detect top-level functions returning WorkflowSpec without decorator.
+        """Detect top-level functions returning GraphWorkflowSpec without decorator.
 
         For package modules (those with __path__), also scans already-loaded
         sub-modules from sys.modules so that builders defined in sub-modules
@@ -3765,7 +3765,7 @@ class Horsies:
         self,
         module: Any,
     ) -> list[HorsiesError]:
-        """Check a single module for undecorated WorkflowSpec-returning functions."""
+        """Check a single module for undecorated GraphWorkflowSpec-returning functions."""
         errors: list[HorsiesError] = []
 
         try:
@@ -3793,7 +3793,7 @@ class Horsies:
                         code=HorsiesErrorCode.WORKFLOW_CHECK_UNDECORATED_BUILDER,
                         location=location,
                         notes=[
-                            f"function '{fn_name}' returns WorkflowSpec but is not decorated with @app.check_workflow_builder",
+                            f"function '{fn_name}' returns GraphWorkflowSpec but is not decorated with @app.check_workflow_builder",
                         ],
                         help_text=(
                             'add @app.check_workflow_builder() to register this builder for check validation;\n'
@@ -3874,20 +3874,20 @@ class Horsies:
 
     @staticmethod
     def _hint_is_workflow_spec(hint: Any) -> bool:
-        """Check if a type hint resolves to WorkflowSpec[...] or bare WorkflowSpec."""
+        """Check if a type hint resolves to GraphWorkflowSpec[...] or bare GraphWorkflowSpec."""
         from typing import get_origin
 
-        if hint is WorkflowSpec:
+        if hint is GraphWorkflowSpec:
             return True
         origin = get_origin(hint)
-        if origin is WorkflowSpec:
+        if origin is GraphWorkflowSpec:
             return True
         return False
 
     @staticmethod
     def _is_workflow_spec_like(value: Any) -> bool:
-        """Return True for WorkflowSpec instances and test doubles with spec shape."""
-        if isinstance(value, WorkflowSpec):
+        """Return True for GraphWorkflowSpec instances and test doubles with spec shape."""
+        if isinstance(value, GraphWorkflowSpec):
             return True
         required_attrs = ('name', 'nodes', 'on_error', 'broker')
         return all(hasattr(value, attr) for attr in required_attrs)

@@ -39,7 +39,7 @@ from horsies.core.types.result import Ok, Result, is_err
 from horsies.core.types.status import TaskStatus
 from horsies.core.models.tasks import TaskError
 from horsies.core.models.workflow import TaskNode as WorkflowTaskNode
-from horsies.core.models.workflow import WorkflowDefinition, WorkflowSpec
+from horsies.core.models.workflow import WorkflowDefinition, GraphWorkflowSpec
 from horsies.core.workflows.registry import register_workflow_definition
 from horsies.web import INTENT_HEADER, INTENT_VALUE, Actions, AllowAll, create_monitoring_app
 from horsies.core.utils.url import to_psycopg_url
@@ -913,7 +913,7 @@ def _register_child_with_a_corrupt_root(app: Horsies) -> str:
         definition_key = f'web.corrupt_child.{suffix}.v1'
 
         @classmethod
-        def build_with(cls, app: Horsies, *args: Any, **params: Any) -> WorkflowSpec[int]:
+        def build_with(cls, app: Horsies, *args: Any, **params: Any) -> GraphWorkflowSpec[int]:
             _ = (args, params)
             node = WorkflowTaskNode(
                 function=corrupt_root,

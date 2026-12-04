@@ -40,7 +40,7 @@ from horsies.core.errors import HorsiesErrorCode, TaskDefinitionError
 from horsies.core.models.payload import PayloadPolicy
 from horsies.core.models.task_send_types import TaskSendValidationFailed
 from horsies.core.models.tasks import ContractCode, OperationalCode
-from horsies.core.models.workflow import TaskNode, WorkflowContext, WorkflowSpec
+from horsies.core.models.workflow import TaskNode, GraphContext, GraphWorkflowSpec
 from horsies.core.models.workflow.typing_utils import _is_ok_type_compatible
 from horsies.core.task_decorator import create_task_wrapper
 from horsies.core.types.error_detail import NoCause
@@ -116,14 +116,14 @@ class TestMissingRequiredKwargs:
         assert missing_required_kwargs(charge, ()) == MissingKwargs((), ())
 
     def test_a_required_workflow_ctx_needs_a_workflow(self) -> None:
-        def step(*, workflow_context: WorkflowContext) -> Result[int, TaskError]:
+        def step(*, graph_context: GraphContext) -> Result[int, TaskError]:
             return Ok(1)
 
         app = _mock_app()
         result = create_task_wrapper(step, app, 'test.step').send()
 
         assert is_err(result)
-        assert 'workflow_context' in result.err_value.message
+        assert 'graph_context' in result.err_value.message
         assert 'workflow node' in result.err_value.message
         app.get_broker.assert_not_called()
 
@@ -367,7 +367,7 @@ class TestWiringCompare:
         first = TaskNode(function=source)
         second = TaskNode(function=target, waits_for=[first], args_from={'value': first})
 
-        spec = WorkflowSpec(name='wiring', nodes=[first, second])
+        spec = GraphWorkflowSpec(name='wiring', nodes=[first, second])
 
         assert len(spec.nodes) == 2
 

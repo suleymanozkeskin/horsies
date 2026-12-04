@@ -18,14 +18,14 @@ from .task_function_fakes import NoSendInFake
 from horsies.core.types.result import Ok, Result
 from horsies.core.models.workflow import (
     NODE_ID_PATTERN,
-    NoWorkflowOutput,
+    NoGraphOutput,
     NodeKey,
     TaskNode,
     SubWorkflowNode,
-    SubWorkflowSummary,
-    WorkflowSpec,
-    WorkflowContext,
-    WorkflowMetadata,
+    ChildRunSummary,
+    GraphWorkflowSpec,
+    GraphContext,
+    GraphMetadata,
     WorkflowStatus,
     WorkflowNodeStatus,
     OnError,
@@ -70,7 +70,7 @@ def _open_target(
 def _ctx_target(
     *,
     input: TaskOutcome[Any, TaskError] | None = None,
-    workflow_context: WorkflowContext | None = None,
+    graph_context: GraphContext | None = None,
 ) -> Result[Any, TaskError]:
     return Ok(None)
 
@@ -116,7 +116,7 @@ class MockTaskWrapper(NoSendInFake, TaskFunction[Any, Any]):
         self,
         *,
         waits_for: Any = None,
-        workflow_context_from: Any = None,
+        graph_context_from: Any = None,
         args_from: Any = None,
         queue: Any = None,
         priority: Any = None,
@@ -129,7 +129,7 @@ class MockTaskWrapper(NoSendInFake, TaskFunction[Any, Any]):
         return NodeFactory(
             function=self,  # type: ignore[arg-type]
             waits_for=waits_for,
-            workflow_context_from=workflow_context_from,
+            graph_context_from=graph_context_from,
             args_from=args_from,
             queue=queue,
             priority=priority,
@@ -143,7 +143,7 @@ class MockTaskWrapper(NoSendInFake, TaskFunction[Any, Any]):
 
 @dataclass
 class MockTaskWrapperWithCtx(NoSendInFake, TaskFunction[Any, Any]):
-    """Mock TaskWrapper that accepts workflow_context."""
+    """Mock TaskWrapper that accepts graph_context."""
 
     _original_function = staticmethod(_ctx_target)
 
@@ -154,7 +154,7 @@ class MockTaskWrapperWithCtx(NoSendInFake, TaskFunction[Any, Any]):
 
     def __call__(
         self,
-        workflow_context: WorkflowContext | None = None,
+        graph_context: GraphContext | None = None,
         *args: Any,
         **kwargs: Any,
     ) -> Result[Any, TaskError]:
@@ -179,7 +179,7 @@ class MockTaskWrapperWithCtx(NoSendInFake, TaskFunction[Any, Any]):
         self,
         *,
         waits_for: Any = None,
-        workflow_context_from: Any = None,
+        graph_context_from: Any = None,
         args_from: Any = None,
         queue: Any = None,
         priority: Any = None,
@@ -192,7 +192,7 @@ class MockTaskWrapperWithCtx(NoSendInFake, TaskFunction[Any, Any]):
         return NodeFactory(
             function=self,  # type: ignore[arg-type]
             waits_for=waits_for,
-            workflow_context_from=workflow_context_from,
+            graph_context_from=graph_context_from,
             args_from=args_from,
             queue=queue,
             priority=priority,
@@ -242,7 +242,7 @@ class MockTaskWrapperWithParams(NoSendInFake, TaskFunction[Any, Any]):
         self,
         *,
         waits_for: Any = None,
-        workflow_context_from: Any = None,
+        graph_context_from: Any = None,
         args_from: Any = None,
         queue: Any = None,
         priority: Any = None,
@@ -255,7 +255,7 @@ class MockTaskWrapperWithParams(NoSendInFake, TaskFunction[Any, Any]):
         return NodeFactory(
             function=self,  # type: ignore[arg-type]
             waits_for=waits_for,
-            workflow_context_from=workflow_context_from,
+            graph_context_from=graph_context_from,
             args_from=args_from,
             queue=queue,
             priority=priority,
@@ -301,7 +301,7 @@ class MockTaskWrapperWithOptionalParam(NoSendInFake, TaskFunction[Any, Any]):
         self,
         *,
         waits_for: Any = None,
-        workflow_context_from: Any = None,
+        graph_context_from: Any = None,
         args_from: Any = None,
         queue: Any = None,
         priority: Any = None,
@@ -314,7 +314,7 @@ class MockTaskWrapperWithOptionalParam(NoSendInFake, TaskFunction[Any, Any]):
         return NodeFactory(
             function=self,  # type: ignore[arg-type]
             waits_for=waits_for,
-            workflow_context_from=workflow_context_from,
+            graph_context_from=graph_context_from,
             args_from=args_from,
             queue=queue,
             priority=priority,
@@ -358,7 +358,7 @@ class MockTaskWrapperWithKwargs(NoSendInFake, TaskFunction[Any, Any]):
         self,
         *,
         waits_for: Any = None,
-        workflow_context_from: Any = None,
+        graph_context_from: Any = None,
         args_from: Any = None,
         queue: Any = None,
         priority: Any = None,
@@ -371,7 +371,7 @@ class MockTaskWrapperWithKwargs(NoSendInFake, TaskFunction[Any, Any]):
         return NodeFactory(
             function=self,  # type: ignore[arg-type]
             waits_for=waits_for,
-            workflow_context_from=workflow_context_from,
+            graph_context_from=graph_context_from,
             args_from=args_from,
             queue=queue,
             priority=priority,
@@ -385,7 +385,7 @@ class MockTaskWrapperWithKwargs(NoSendInFake, TaskFunction[Any, Any]):
 
 @dataclass
 class MockTaskWrapperWithRequiredMeta(NoSendInFake, TaskFunction[Any, Any]):
-    """Mock TaskWrapper with required workflow_meta for signature validation."""
+    """Mock TaskWrapper with required graph_metadata for signature validation."""
 
     task_name: str
     queue: str | None = None
@@ -394,9 +394,9 @@ class MockTaskWrapperWithRequiredMeta(NoSendInFake, TaskFunction[Any, Any]):
 
     def __call__(
         self,
-        workflow_meta: WorkflowMetadata,
+        graph_metadata: GraphMetadata,
     ) -> Result[Any, TaskError]:
-        _ = workflow_meta
+        _ = graph_metadata
         return Ok(None)
 
     def send(self, *args: Any, **kwargs: Any) -> TaskSendResult[TaskHandle[Any]]:
@@ -418,7 +418,7 @@ class MockTaskWrapperWithRequiredMeta(NoSendInFake, TaskFunction[Any, Any]):
         self,
         *,
         waits_for: Any = None,
-        workflow_context_from: Any = None,
+        graph_context_from: Any = None,
         args_from: Any = None,
         queue: Any = None,
         priority: Any = None,
@@ -431,7 +431,7 @@ class MockTaskWrapperWithRequiredMeta(NoSendInFake, TaskFunction[Any, Any]):
         return NodeFactory(
             function=self,  # type: ignore[arg-type]
             waits_for=waits_for,
-            workflow_context_from=workflow_context_from,
+            graph_context_from=graph_context_from,
             args_from=args_from,
             queue=queue,
             priority=priority,
@@ -476,7 +476,7 @@ class MockTaskWrapperInt(NoSendInFake, TaskFunction[Any, int]):
         self,
         *,
         waits_for: Any = None,
-        workflow_context_from: Any = None,
+        graph_context_from: Any = None,
         args_from: Any = None,
         queue: Any = None,
         priority: Any = None,
@@ -489,7 +489,7 @@ class MockTaskWrapperInt(NoSendInFake, TaskFunction[Any, int]):
         return NodeFactory(
             function=self,  # type: ignore[arg-type]
             waits_for=waits_for,
-            workflow_context_from=workflow_context_from,
+            graph_context_from=graph_context_from,
             args_from=args_from,
             queue=queue,
             priority=priority,
@@ -539,7 +539,7 @@ class MockTaskWrapperWithStringResultParam(NoSendInFake, TaskFunction[Any, Any])
         self,
         *,
         waits_for: Any = None,
-        workflow_context_from: Any = None,
+        graph_context_from: Any = None,
         args_from: Any = None,
         queue: Any = None,
         priority: Any = None,
@@ -552,7 +552,7 @@ class MockTaskWrapperWithStringResultParam(NoSendInFake, TaskFunction[Any, Any])
         return NodeFactory(
             function=self,  # type: ignore[arg-type]
             waits_for=waits_for,
-            workflow_context_from=workflow_context_from,
+            graph_context_from=graph_context_from,
             args_from=args_from,
             queue=queue,
             priority=priority,
@@ -602,7 +602,7 @@ class MockTaskWrapperWithRawParam(NoSendInFake, TaskFunction[Any, Any]):
         self,
         *,
         waits_for: Any = None,
-        workflow_context_from: Any = None,
+        graph_context_from: Any = None,
         args_from: Any = None,
         queue: Any = None,
         priority: Any = None,
@@ -615,7 +615,7 @@ class MockTaskWrapperWithRawParam(NoSendInFake, TaskFunction[Any, Any]):
         return NodeFactory(
             function=self,  # type: ignore[arg-type]
             waits_for=waits_for,
-            workflow_context_from=workflow_context_from,
+            graph_context_from=graph_context_from,
             args_from=args_from,
             queue=queue,
             priority=priority,
@@ -670,7 +670,7 @@ class TestTaskNode:
         assert node.kwargs == {}
         assert node.waits_for == []
         assert node.args_from == {}
-        assert node.workflow_context_from is None
+        assert node.graph_context_from is None
         assert node.queue is None
         assert node.priority is None
         assert node.index is None
@@ -691,18 +691,18 @@ class TestTaskNode:
 
 
 # =============================================================================
-# WorkflowSpec Validation Tests
+# GraphWorkflowSpec Validation Tests
 # =============================================================================
 
 
 @pytest.mark.unit
 class TestWorkflowSpecValidation:
-    """Tests for WorkflowSpec DAG validation."""
+    """Tests for GraphWorkflowSpec DAG validation."""
 
     def test_empty_tasks_raises_no_nodes(self) -> None:
-        """WorkflowSpec with tasks=[] raises WORKFLOW_NO_NODES."""
+        """GraphWorkflowSpec with tasks=[] raises WORKFLOW_NO_NODES."""
         with pytest.raises(WorkflowValidationError, match='has no nodes') as exc_info:
-            WorkflowSpec(name='empty', nodes=[])
+            GraphWorkflowSpec(name='empty', nodes=[])
         assert exc_info.value.code == HorsiesErrorCode.WORKFLOW_NO_NODES
 
     def test_valid_linear_dag(self) -> None:
@@ -716,7 +716,7 @@ class TestWorkflowSpecValidation:
         node_c = TaskNode(function=fn_c, waits_for=[node_b])
 
         # Should not raise
-        spec = WorkflowSpec(name='linear', nodes=[node_a, node_b, node_c])
+        spec = GraphWorkflowSpec(name='linear', nodes=[node_a, node_b, node_c])
         assert len(spec.nodes) == 3
 
     def test_valid_diamond_dag(self) -> None:
@@ -731,7 +731,7 @@ class TestWorkflowSpecValidation:
         node_c = TaskNode(function=fn_c, waits_for=[node_a])
         node_d = TaskNode(function=fn_d, waits_for=[node_b, node_c])
 
-        spec = WorkflowSpec(name='diamond', nodes=[node_a, node_b, node_c, node_d])
+        spec = GraphWorkflowSpec(name='diamond', nodes=[node_a, node_b, node_c, node_d])
         assert len(spec.nodes) == 4
 
     def test_no_roots_raises(self) -> None:
@@ -749,7 +749,7 @@ class TestWorkflowSpecValidation:
 
         # Mutual deps trigger both no_roots and cycle → MultipleValidationErrors
         with pytest.raises(MultipleValidationErrors) as exc_info:
-            WorkflowSpec(name='no_roots', nodes=[node_a, node_b])
+            GraphWorkflowSpec(name='no_roots', nodes=[node_a, node_b])
 
         codes = [e.code for e in exc_info.value.report.refusals]
         assert HorsiesErrorCode.WORKFLOW_NO_ROOT_TASKS in codes
@@ -767,7 +767,7 @@ class TestWorkflowSpecValidation:
         node_a.waits_for = [node_b]
 
         with pytest.raises(MultipleValidationErrors) as exc_info:
-            WorkflowSpec(name='cycle', nodes=[node_a, node_b])
+            GraphWorkflowSpec(name='cycle', nodes=[node_a, node_b])
 
         errors = exc_info.value.report.refusals
         codes = [e.code for e in errors]
@@ -792,7 +792,7 @@ class TestWorkflowSpecValidation:
         node_a.waits_for = [node_c]
 
         with pytest.raises(MultipleValidationErrors) as exc_info:
-            WorkflowSpec(name='indirect_cycle', nodes=[node_a, node_b, node_c])
+            GraphWorkflowSpec(name='indirect_cycle', nodes=[node_a, node_b, node_c])
 
         errors = exc_info.value.report.refusals
         codes = [e.code for e in errors]
@@ -816,7 +816,7 @@ class TestWorkflowSpecValidation:
         node_a = TaskNode(function=fn_a)
         node_b = TaskNode(function=fn_b, waits_for=[node_a, node_a])
 
-        spec = WorkflowSpec(name='duplicate_dep', nodes=[node_a, node_b])
+        spec = GraphWorkflowSpec(name='duplicate_dep', nodes=[node_a, node_b])
 
         assert len(spec.nodes[1].waits_for) == 1
         assert spec.nodes[1].waits_for[0] is spec.nodes[0]
@@ -831,7 +831,7 @@ class TestWorkflowSpecValidation:
         node_b = TaskNode(function=fn_b)
         node_c = TaskNode(function=fn_c, waits_for=[node_a, node_b, node_a])
 
-        spec = WorkflowSpec(name='ordered_dupes', nodes=[node_a, node_b, node_c])
+        spec = GraphWorkflowSpec(name='ordered_dupes', nodes=[node_a, node_b, node_c])
 
         deps = spec.nodes[2].waits_for
         assert len(deps) == 2
@@ -851,7 +851,7 @@ class TestWorkflowSpecValidation:
         node_a = TaskNode(function=fn_a)
         node_b = TaskNode(function=fn_b, waits_for=[node_a])
 
-        spec = WorkflowSpec(name='post_construction_dupe', nodes=[node_a, node_b])
+        spec = GraphWorkflowSpec(name='post_construction_dupe', nodes=[node_a, node_b])
 
         # Bypass _freeze_graph + unique_node_refs to expose the algorithm
         # to duplicates directly.
@@ -877,7 +877,7 @@ class TestWorkflowSpecValidation:
 
         # node_external is NOT in tasks list
         with pytest.raises(WorkflowValidationError, match='not in workflow') as exc_info:
-            WorkflowSpec(name='invalid_dep', nodes=[node_a, node_b])
+            GraphWorkflowSpec(name='invalid_dep', nodes=[node_a, node_b])
 
         assert exc_info.value.code == HorsiesErrorCode.WORKFLOW_INVALID_DEPENDENCY
 
@@ -897,7 +897,7 @@ class TestWorkflowSpecValidation:
         )
 
         with pytest.raises(WorkflowValidationError, match='not in waits_for') as exc_info:
-            WorkflowSpec(name='bad_args_from', nodes=[node_a, node_b, node_c])
+            GraphWorkflowSpec(name='bad_args_from', nodes=[node_a, node_b, node_c])
 
         assert exc_info.value.code == HorsiesErrorCode.WORKFLOW_INVALID_ARGS_FROM
 
@@ -906,25 +906,25 @@ class TestWorkflowSpecValidation:
         fn_a = MockTaskWrapper(task_name='task_a')
         fn_b = MockTaskWrapper(task_name='task_b')
         # Use MockTaskWrapperWithCtx so only the waits_for check fires
-        # (not also CTX_PARAM_MISSING for lacking workflow_context param)
+        # (not also CTX_PARAM_MISSING for lacking graph_context param)
         fn_c = MockTaskWrapperWithCtx(task_name='task_c')
 
         node_a = TaskNode(function=fn_a)
         node_b = TaskNode(function=fn_b)
-        # node_c has workflow_context_from pointing to node_a, but only waits_for node_b
+        # node_c has graph_context_from pointing to node_a, but only waits_for node_b
         node_c = TaskNode(
             function=fn_c,
             waits_for=[node_b],
-            workflow_context_from=[node_a],
+            graph_context_from=[node_a],
         )
 
         with pytest.raises(WorkflowValidationError, match='not in waits_for') as exc_info:
-            WorkflowSpec(name='bad_ctx_from', nodes=[node_a, node_b, node_c])
+            GraphWorkflowSpec(name='bad_ctx_from', nodes=[node_a, node_b, node_c])
 
         assert exc_info.value.code == HorsiesErrorCode.WORKFLOW_INVALID_CONTEXT_FROM
 
     def test_workflow_context_from_requires_workflow_ctx_param(self) -> None:
-        """workflow_context_from requires workflow_context param → WORKFLOW_CONTEXT_PARAMETER_MISSING."""
+        """graph_context_from requires graph_context param → WORKFLOW_CONTEXT_PARAMETER_MISSING."""
         fn_a = MockTaskWrapper(task_name='task_a')
         fn_with_ctx = MockTaskWrapperWithCtx(task_name='task_with_ctx')
         fn_b = MockTaskWrapper(task_name='task_b')
@@ -933,20 +933,20 @@ class TestWorkflowSpecValidation:
         node_b = TaskNode(
             function=fn_with_ctx,
             waits_for=[node_a],
-            workflow_context_from=[node_a],
+            graph_context_from=[node_a],
         )
-        WorkflowSpec(name='ctx_param_ok', nodes=[node_a, node_b])
+        GraphWorkflowSpec(name='ctx_param_ok', nodes=[node_a, node_b])
 
         node_c = TaskNode(
             function=fn_b,
             waits_for=[node_a],
-            workflow_context_from=[node_a],
+            graph_context_from=[node_a],
         )
 
         with pytest.raises(
-            WorkflowValidationError, match='missing workflow_context param',
+            WorkflowValidationError, match='missing graph_context param',
         ) as exc_info:
-            WorkflowSpec(name='ctx_param_missing', nodes=[node_a, node_c])
+            GraphWorkflowSpec(name='ctx_param_missing', nodes=[node_a, node_c])
 
         assert exc_info.value.code == HorsiesErrorCode.WORKFLOW_CONTEXT_PARAMETER_MISSING
 
@@ -1003,7 +1003,7 @@ class TestWorkflowSpecValidation:
         )
 
         with pytest.raises(WorkflowValidationError) as exc:
-            WorkflowSpec(name='subworkflow_default_build_with_kwargs', nodes=[child_node])
+            GraphWorkflowSpec(name='subworkflow_default_build_with_kwargs', nodes=[child_node])
 
         assert exc.value.code == HorsiesErrorCode.WORKFLOW_SUBWORKFLOW_PARAMS_REQUIRE_BUILD_WITH
 
@@ -1031,7 +1031,7 @@ class TestWorkflowSpecValidation:
         )
 
         with pytest.raises(WorkflowValidationError) as exc:
-            WorkflowSpec(
+            GraphWorkflowSpec(
                 name='subworkflow_inherited_default_build_with_kwargs',
                 nodes=[child_node],
             )
@@ -1051,7 +1051,7 @@ class TestWorkflowSpecValidation:
 
         child_node = SubWorkflowNode(workflow_definition=ChildWorkflow)
 
-        spec = WorkflowSpec(name='subworkflow_default_build_with_no_params_ok', nodes=[child_node])
+        spec = GraphWorkflowSpec(name='subworkflow_default_build_with_no_params_ok', nodes=[child_node])
         assert len(spec.nodes) == 1
 
     def test_subworkflow_inherited_custom_build_with_missing_param_rejected(self) -> None:
@@ -1066,7 +1066,7 @@ class TestWorkflowSpecValidation:
             config = WorkflowDefinitionConfig(output=child)
 
             @classmethod
-            def build_with(cls, app: Any, value: int) -> WorkflowSpec:
+            def build_with(cls, app: Any, value: int) -> GraphWorkflowSpec:
                 _ = value
                 return cls.build(app)
 
@@ -1083,7 +1083,7 @@ class TestWorkflowSpecValidation:
         )
 
         with pytest.raises(WorkflowValidationError) as exc:
-            WorkflowSpec(
+            GraphWorkflowSpec(
                 name='subworkflow_inherited_custom_build_with_missing',
                 nodes=[child_node],
             )
@@ -1102,7 +1102,7 @@ class TestWorkflowSpecValidation:
             config = WorkflowDefinitionConfig(output=child)
 
             @classmethod
-            def build_with(cls, app: Any, value: int) -> WorkflowSpec:
+            def build_with(cls, app: Any, value: int) -> GraphWorkflowSpec:
                 _ = value
                 return cls.build(app)
 
@@ -1119,7 +1119,7 @@ class TestWorkflowSpecValidation:
         )
 
         with pytest.raises(WorkflowValidationError) as exc:
-            WorkflowSpec(
+            GraphWorkflowSpec(
                 name='subworkflow_inherited_custom_build_with_invalid_key',
                 nodes=[child_node],
             )
@@ -1149,7 +1149,7 @@ class TestWorkflowSpecValidation:
         child_node = SubWorkflowNode(workflow_definition=InheritedKeyWorkflow)
 
         with pytest.raises(WorkflowValidationError) as exc:
-            WorkflowSpec(name='subworkflow_inherited_definition_key', nodes=[child_node])
+            GraphWorkflowSpec(name='subworkflow_inherited_definition_key', nodes=[child_node])
 
         assert exc.value.code == HorsiesErrorCode.WORKFLOW_NO_DEFINITION_KEY
 
@@ -1165,7 +1165,7 @@ class TestWorkflowSpecValidation:
             config = WorkflowDefinitionConfig(output=child)
 
             @classmethod
-            def build_with(cls, app: Any, value: int) -> WorkflowSpec:
+            def build_with(cls, app: Any, value: int) -> GraphWorkflowSpec:
                 _ = value
                 return cls.build(app)
 
@@ -1188,7 +1188,7 @@ class TestWorkflowSpecValidation:
             config = WorkflowDefinitionConfig(output=child)
 
             @classmethod
-            def build_with(cls, app: Any, value: int) -> WorkflowSpec:
+            def build_with(cls, app: Any, value: int) -> GraphWorkflowSpec:
                 _ = value
                 return cls.build(app)
 
@@ -1196,7 +1196,7 @@ class TestWorkflowSpecValidation:
         child_node.args = (1,)  # defensive validation path
 
         with pytest.raises(WorkflowValidationError) as exc:
-            WorkflowSpec(name='subworkflow_mutated_positional', nodes=[child_node])
+            GraphWorkflowSpec(name='subworkflow_mutated_positional', nodes=[child_node])
 
         assert exc.value.code == HorsiesErrorCode.WORKFLOW_POSITIONAL_ARGS_NOT_SUPPORTED
 
@@ -1214,7 +1214,7 @@ class TestWorkflowSpecValidation:
         )
 
         with pytest.raises(WorkflowValidationError) as exc:
-            WorkflowSpec(name='invalid_args_from_key', nodes=[node_a, node_b])
+            GraphWorkflowSpec(name='invalid_args_from_key', nodes=[node_a, node_b])
 
         assert exc.value.code == HorsiesErrorCode.WORKFLOW_INVALID_KWARG_KEY
 
@@ -1232,7 +1232,7 @@ class TestWorkflowSpecValidation:
         )
 
         with pytest.raises(WorkflowValidationError) as exc:
-            WorkflowSpec(name='overlap_rejected', nodes=[node_a, node_b])
+            GraphWorkflowSpec(name='overlap_rejected', nodes=[node_a, node_b])
 
         assert exc.value.code == HorsiesErrorCode.WORKFLOW_KWARGS_ARGS_FROM_OVERLAP
 
@@ -1249,7 +1249,7 @@ class TestWorkflowSpecValidation:
             args_from={'required': node_a},
         )
 
-        spec = WorkflowSpec(name='disjoint_ok', nodes=[node_a, node_b])
+        spec = GraphWorkflowSpec(name='disjoint_ok', nodes=[node_a, node_b])
         assert len(spec.nodes) == 2
 
     def test_args_from_type_mismatch_rejected(self) -> None:
@@ -1266,7 +1266,7 @@ class TestWorkflowSpecValidation:
         )
 
         with pytest.raises(WorkflowValidationError) as exc:
-            WorkflowSpec(name='args_from_type_mismatch', nodes=[node_a, node_b])
+            GraphWorkflowSpec(name='args_from_type_mismatch', nodes=[node_a, node_b])
 
         assert exc.value.code == HorsiesErrorCode.WORKFLOW_ARGS_FROM_TYPE_MISMATCH
 
@@ -1284,7 +1284,7 @@ class TestWorkflowSpecValidation:
         )
 
         with pytest.raises(WorkflowValidationError) as exc:
-            WorkflowSpec(name='args_from_raw_param', nodes=[node_a, node_b])
+            GraphWorkflowSpec(name='args_from_raw_param', nodes=[node_a, node_b])
 
         assert exc.value.code == HorsiesErrorCode.WORKFLOW_ARGS_FROM_TYPE_MISMATCH
 
@@ -1301,7 +1301,7 @@ class TestWorkflowSpecValidation:
             args_from={'required': node_a},
         )
 
-        spec = WorkflowSpec(name='args_from_type_match', nodes=[node_a, node_b])
+        spec = GraphWorkflowSpec(name='args_from_type_match', nodes=[node_a, node_b])
         assert len(spec.nodes) == 2
 
     def test_subworkflow_kwargs_args_from_overlap_rejected(self) -> None:
@@ -1316,7 +1316,7 @@ class TestWorkflowSpecValidation:
             config = WorkflowDefinitionConfig(output=child)
 
             @classmethod
-            def build_with(cls, app: Any, *, value: int) -> WorkflowSpec:
+            def build_with(cls, app: Any, *, value: int) -> GraphWorkflowSpec:
                 _ = value
                 return cls.build(app)
 
@@ -1329,7 +1329,7 @@ class TestWorkflowSpecValidation:
         )
 
         with pytest.raises(WorkflowValidationError) as exc:
-            WorkflowSpec(
+            GraphWorkflowSpec(
                 name='subworkflow_overlap',
                 nodes=[node_a, child_node],
             )
@@ -1349,7 +1349,7 @@ class TestWorkflowSpecValidation:
         node_a.args = (1,)  # defensive validation path
 
         with pytest.raises(WorkflowValidationError) as exc:
-            WorkflowSpec(name='mutated_positional_args', nodes=[node_a])
+            GraphWorkflowSpec(name='mutated_positional_args', nodes=[node_a])
 
         assert exc.value.code == HorsiesErrorCode.WORKFLOW_POSITIONAL_ARGS_NOT_SUPPORTED
 
@@ -1366,7 +1366,7 @@ class TestWorkflowSpecValidation:
         )
 
         with pytest.raises(WorkflowValidationError) as exc:
-            WorkflowSpec(name='marker_in_kwargs', nodes=[node_a, node_b])
+            GraphWorkflowSpec(name='marker_in_kwargs', nodes=[node_a, node_b])
 
         assert exc.value.code == HorsiesErrorCode.WORKFLOW_INVALID_ARGS_FROM
 
@@ -1376,17 +1376,17 @@ class TestWorkflowSpecValidation:
         node_a = TaskNode(function=fn_a)
 
         with pytest.raises(WorkflowValidationError) as exc:
-            WorkflowSpec(name='missing_required', nodes=[node_a])
+            GraphWorkflowSpec(name='missing_required', nodes=[node_a])
 
         assert exc.value.code == HorsiesErrorCode.WORKFLOW_MISSING_REQUIRED_PARAMS
 
     def test_required_workflow_meta_treated_as_injected(self) -> None:
-        """Required workflow_meta is treated as auto-injected by validator."""
+        """Required graph_metadata is treated as auto-injected by validator."""
         fn_a = MockTaskWrapperWithRequiredMeta(task_name='task_requires_meta')
         node_a = TaskNode(function=fn_a)
 
         # Should not raise WORKFLOW_MISSING_REQUIRED_PARAMS
-        spec = WorkflowSpec(name='required_workflow_meta_ok', nodes=[node_a])
+        spec = GraphWorkflowSpec(name='required_workflow_meta_ok', nodes=[node_a])
         assert len(spec.nodes) == 1
 
     def test_subworkflow_missing_required_params_rejected(self) -> None:
@@ -1401,7 +1401,7 @@ class TestWorkflowSpecValidation:
             config = WorkflowDefinitionConfig(output=child)
 
             @classmethod
-            def build_with(cls, app, *, source: str) -> WorkflowSpec:
+            def build_with(cls, app, *, source: str) -> GraphWorkflowSpec:
                 _ = source
                 return cls.build(app)
 
@@ -1410,7 +1410,7 @@ class TestWorkflowSpecValidation:
         )
 
         with pytest.raises(WorkflowValidationError) as exc:
-            WorkflowSpec(name='subworkflow_missing_required', nodes=[child_node])
+            GraphWorkflowSpec(name='subworkflow_missing_required', nodes=[child_node])
 
         assert exc.value.code == HorsiesErrorCode.WORKFLOW_MISSING_REQUIRED_PARAMS
 
@@ -1426,7 +1426,7 @@ class TestWorkflowSpecValidation:
             config = WorkflowDefinitionConfig(output=child)
 
             @classmethod
-            def build_with(cls, app, *, source: str) -> WorkflowSpec:
+            def build_with(cls, app, *, source: str) -> GraphWorkflowSpec:
                 _ = source
                 return cls.build(app)
 
@@ -1436,7 +1436,7 @@ class TestWorkflowSpecValidation:
         )
 
         with pytest.raises(WorkflowValidationError) as exc:
-            WorkflowSpec(name='subworkflow_invalid_kwargs', nodes=[child_node])
+            GraphWorkflowSpec(name='subworkflow_invalid_kwargs', nodes=[child_node])
 
         assert exc.value.code == HorsiesErrorCode.WORKFLOW_INVALID_KWARG_KEY
 
@@ -1452,7 +1452,7 @@ class TestWorkflowSpecValidation:
             config = WorkflowDefinitionConfig(output=child)
 
             @classmethod
-            def build_with(cls, app, *, source: str) -> WorkflowSpec:
+            def build_with(cls, app, *, source: str) -> GraphWorkflowSpec:
                 _ = source
                 return cls.build(app)
 
@@ -1465,7 +1465,7 @@ class TestWorkflowSpecValidation:
         )
 
         with pytest.raises(WorkflowValidationError) as exc:
-            WorkflowSpec(name='subworkflow_invalid_args_from', nodes=[node_a, child_node])
+            GraphWorkflowSpec(name='subworkflow_invalid_args_from', nodes=[node_a, child_node])
 
         assert exc.value.code == HorsiesErrorCode.WORKFLOW_INVALID_KWARG_KEY
 
@@ -1483,7 +1483,7 @@ class TestWorkflowSpecValidation:
             @classmethod
             def build_with(
                 cls, app: Any, *, source: TaskOutcome[str, TaskError]
-            ) -> WorkflowSpec:
+            ) -> GraphWorkflowSpec:
                 _ = source
                 return cls.build(app)
 
@@ -1495,7 +1495,7 @@ class TestWorkflowSpecValidation:
         )
 
         with pytest.raises(WorkflowValidationError) as exc:
-            WorkflowSpec(name='subworkflow_args_from_type_mismatch', nodes=[node_a, child_node])
+            GraphWorkflowSpec(name='subworkflow_args_from_type_mismatch', nodes=[node_a, child_node])
 
         assert exc.value.code == HorsiesErrorCode.WORKFLOW_ARGS_FROM_TYPE_MISMATCH
 
@@ -1508,7 +1508,7 @@ class TestWorkflowSpecValidation:
         )
 
         with pytest.raises(WorkflowValidationError) as exc:
-            WorkflowSpec(name='kwargs_task', nodes=[node_a])
+            GraphWorkflowSpec(name='kwargs_task', nodes=[node_a])
 
         assert exc.value.code == HorsiesErrorCode.WORKFLOW_INVALID_KWARG_KEY
 
@@ -1525,7 +1525,7 @@ class TestWorkflowSpecValidation:
             config = WorkflowDefinitionConfig(output=child)
 
             @classmethod
-            def build_with(cls, app, **kwargs: Any) -> WorkflowSpec:
+            def build_with(cls, app, **kwargs: Any) -> GraphWorkflowSpec:
                 _ = kwargs
                 return cls.build(app)
 
@@ -1536,7 +1536,7 @@ class TestWorkflowSpecValidation:
         )
 
         with pytest.raises(WorkflowValidationError) as exc:
-            WorkflowSpec(name='subworkflow_kwargs_ok', nodes=[child_node])
+            GraphWorkflowSpec(name='subworkflow_kwargs_ok', nodes=[child_node])
         assert exc.value.code == HorsiesErrorCode.WORKFLOW_INVALID_KWARG_KEY
 
     def test_subworkflow_cycle_detection_allows_same_name_distinct_definitions(self) -> None:
@@ -1555,7 +1555,7 @@ class TestWorkflowSpecValidation:
 
         parent_node = SubWorkflowNode(workflow_definition=SameNameParentWorkflow)
 
-        WorkflowSpec(name='same_name_distinct_definitions', nodes=[parent_node])
+        GraphWorkflowSpec(name='same_name_distinct_definitions', nodes=[parent_node])
 
     def test_subworkflow_cycle_detection_does_not_skip_same_name_cycle(self) -> None:
         """Visited same-name definitions must not hide a real later cycle."""
@@ -1583,7 +1583,7 @@ class TestWorkflowSpecValidation:
         cyclic_node = SubWorkflowNode(workflow_definition=CyclicSharedNameWorkflow)
 
         with pytest.raises(WorkflowValidationError) as exc_info:
-            WorkflowSpec(name='same_name_cycle_not_skipped', nodes=[safe_node, cyclic_node])
+            GraphWorkflowSpec(name='same_name_cycle_not_skipped', nodes=[safe_node, cyclic_node])
 
         assert exc_info.value.code == HorsiesErrorCode.WORKFLOW_CYCLE_DETECTED
 
@@ -1596,7 +1596,7 @@ class TestWorkflowSpecValidation:
         node_external = TaskNode(function=fn_external)
 
         with pytest.raises(WorkflowValidationError, match='not in workflow') as exc_info:
-            WorkflowSpec(name='bad_output', nodes=[node_a], output=node_external)
+            GraphWorkflowSpec(name='bad_output', nodes=[node_a], output=node_external)
 
         assert exc_info.value.code == HorsiesErrorCode.WORKFLOW_INVALID_OUTPUT
 
@@ -1610,7 +1610,7 @@ class TestWorkflowSpecValidation:
         node_b = TaskNode(function=fn_b, waits_for=[node_a])
         node_c = TaskNode(function=fn_c, waits_for=[node_b])
 
-        spec = WorkflowSpec(name='indexed', nodes=[node_a, node_b, node_c])
+        spec = GraphWorkflowSpec(name='indexed', nodes=[node_a, node_b, node_c])
 
         assert spec.nodes[0].index == 0
         assert spec.nodes[1].index == 1
@@ -1624,7 +1624,7 @@ class TestWorkflowSpecValidation:
         node_a = TaskNode(function=fn_a)
         node_b = TaskNode(function=fn_b, waits_for=[node_a])
 
-        spec = WorkflowSpec(name='node_id_auto', nodes=[node_a, node_b])
+        spec = GraphWorkflowSpec(name='node_id_auto', nodes=[node_a, node_b])
         assert spec.nodes[0].node_id == 'node_id_auto:0'
         assert spec.nodes[1].node_id == 'node_id_auto:1'
 
@@ -1637,7 +1637,7 @@ class TestWorkflowSpecValidation:
         node_b = TaskNode(function=fn_b, node_id='dup')
 
         with pytest.raises(WorkflowValidationError, match='duplicate node_id') as exc_info:
-            WorkflowSpec(name='dup_ids', nodes=[node_a, node_b])
+            GraphWorkflowSpec(name='dup_ids', nodes=[node_a, node_b])
 
         assert exc_info.value.code == HorsiesErrorCode.WORKFLOW_DUPLICATE_NODE_ID
 
@@ -1649,7 +1649,7 @@ class TestWorkflowSpecValidation:
         with pytest.raises(
             WorkflowValidationError, match='contains invalid characters',
         ) as exc_info:
-            WorkflowSpec(name='bad_id', nodes=[node_a])
+            GraphWorkflowSpec(name='bad_id', nodes=[node_a])
 
         assert exc_info.value.code == HorsiesErrorCode.WORKFLOW_INVALID_NODE_ID
 
@@ -1661,7 +1661,7 @@ class TestWorkflowSpecValidation:
         policy = SuccessPolicy(cases=[])
 
         with pytest.raises(WorkflowValidationError, match='at least one SuccessCase') as exc_info:
-            WorkflowSpec(name='empty_cases', nodes=[node_a], success_policy=policy)
+            GraphWorkflowSpec(name='empty_cases', nodes=[node_a], success_policy=policy)
 
         assert exc_info.value.code == HorsiesErrorCode.WORKFLOW_INVALID_SUCCESS_POLICY
 
@@ -1673,7 +1673,7 @@ class TestWorkflowSpecValidation:
         policy = SuccessPolicy(cases=[SuccessCase(required=[])])
 
         with pytest.raises(WorkflowValidationError, match='has no required tasks') as exc_info:
-            WorkflowSpec(name='empty_required', nodes=[node_a], success_policy=policy)
+            GraphWorkflowSpec(name='empty_required', nodes=[node_a], success_policy=policy)
 
         assert exc_info.value.code == HorsiesErrorCode.WORKFLOW_INVALID_SUCCESS_POLICY
 
@@ -1688,7 +1688,7 @@ class TestWorkflowSpecValidation:
         policy = SuccessPolicy(cases=[SuccessCase(required=[node_b])])
 
         with pytest.raises(WorkflowValidationError, match='not in workflow') as exc_info:
-            WorkflowSpec(
+            GraphWorkflowSpec(
                 name='invalid_policy_task', nodes=[node_a], success_policy=policy
             )
 
@@ -1707,7 +1707,7 @@ class TestWorkflowSpecValidation:
             optional=[node_b],
         )
 
-        spec = WorkflowSpec(
+        spec = GraphWorkflowSpec(
             name='valid_policy',
             nodes=[node_a, node_b],
             success_policy=policy,
@@ -1729,7 +1729,7 @@ class TestWorkflowSpecValidation:
         )
 
         with pytest.raises(WorkflowValidationError, match='min_success is not set') as exc_info:
-            WorkflowSpec(name='quorum_no_min', nodes=[node_a, node_b])
+            GraphWorkflowSpec(name='quorum_no_min', nodes=[node_a, node_b])
         assert exc_info.value.code == HorsiesErrorCode.WORKFLOW_INVALID_JOIN
 
     def test_quorum_min_success_too_high_raises(self) -> None:
@@ -1746,7 +1746,7 @@ class TestWorkflowSpecValidation:
         )
 
         with pytest.raises(WorkflowValidationError, match='exceeds dependency count') as exc_info:
-            WorkflowSpec(name='quorum_too_high', nodes=[node_a, node_b])
+            GraphWorkflowSpec(name='quorum_too_high', nodes=[node_a, node_b])
         assert exc_info.value.code == HorsiesErrorCode.WORKFLOW_INVALID_JOIN
 
     def test_quorum_min_success_zero_raises(self) -> None:
@@ -1763,7 +1763,7 @@ class TestWorkflowSpecValidation:
         )
 
         with pytest.raises(WorkflowValidationError, match='must be >= 1') as exc_info:
-            WorkflowSpec(name='quorum_zero', nodes=[node_a, node_b])
+            GraphWorkflowSpec(name='quorum_zero', nodes=[node_a, node_b])
         assert exc_info.value.code == HorsiesErrorCode.WORKFLOW_INVALID_JOIN
 
     def test_all_join_with_min_success_raises(self) -> None:
@@ -1782,7 +1782,7 @@ class TestWorkflowSpecValidation:
         with pytest.raises(
             WorkflowValidationError, match="only used with join='quorum'"
         ) as exc_info:
-            WorkflowSpec(name='all_with_min', nodes=[node_a, node_b])
+            GraphWorkflowSpec(name='all_with_min', nodes=[node_a, node_b])
         assert exc_info.value.code == HorsiesErrorCode.WORKFLOW_INVALID_JOIN
 
     def test_any_join_with_min_success_raises(self) -> None:
@@ -1801,7 +1801,7 @@ class TestWorkflowSpecValidation:
         with pytest.raises(
             WorkflowValidationError, match="only used with join='quorum'"
         ) as exc_info:
-            WorkflowSpec(name='any_with_min', nodes=[node_a, node_b])
+            GraphWorkflowSpec(name='any_with_min', nodes=[node_a, node_b])
         assert exc_info.value.code == HorsiesErrorCode.WORKFLOW_INVALID_JOIN
 
     def test_any_join_args_from_without_default_raises(self) -> None:
@@ -1828,7 +1828,7 @@ class TestWorkflowSpecValidation:
         with pytest.raises(
             WorkflowValidationError, match='has no default'
         ) as exc_info:
-            WorkflowSpec(
+            GraphWorkflowSpec(
                 name='any_args_from_no_default',
                 nodes=[node_a, node_c, node_b],
             )
@@ -1848,7 +1848,7 @@ class TestWorkflowSpecValidation:
             join='any',
         )
 
-        spec = WorkflowSpec(
+        spec = GraphWorkflowSpec(
             name='any_args_from_with_default',
             nodes=[node_a, node_c, node_b],
         )
@@ -1871,7 +1871,7 @@ class TestWorkflowSpecValidation:
             min_success=2,  # 2 out of 3
         )
 
-        spec = WorkflowSpec(name='valid_quorum', nodes=[node_a, node_b, node_c, node_d])
+        spec = GraphWorkflowSpec(name='valid_quorum', nodes=[node_a, node_b, node_c, node_d])
         assert spec.nodes[3].join == 'quorum'
         assert spec.nodes[3].min_success == 2
 
@@ -1889,26 +1889,26 @@ class TestWorkflowSpecValidation:
             join='any',
         )
 
-        spec = WorkflowSpec(name='valid_any', nodes=[node_a, node_b, node_c])
+        spec = GraphWorkflowSpec(name='valid_any', nodes=[node_a, node_b, node_c])
         assert spec.nodes[2].join == 'any'
         assert spec.nodes[2].min_success is None
 
 
 # =============================================================================
-# WorkflowContext Tests
+# GraphContext Tests
 # =============================================================================
 
 
 @pytest.mark.unit
 class TestWorkflowContext:
-    """Tests for WorkflowContext with type-safe result_for(node) access."""
+    """Tests for GraphContext with type-safe result_for(node) access."""
 
     def test_from_serialized_reconstruction(self) -> None:
-        """from_serialized() creates valid WorkflowContext."""
+        """from_serialized() creates valid GraphContext."""
         result_0: TaskOutcome[int, TaskError] = Succeeded(42)
         results_by_node_id: dict[str, TaskOutcome[Any, TaskError]] = {'node-0': result_0}
 
-        ctx = WorkflowContext.from_serialized(
+        ctx = GraphContext.from_serialized(
             workflow_id='wf-123',
             node_index=2,
             task_name='my_task',
@@ -1924,7 +1924,7 @@ class TestWorkflowContext:
         result_0: TaskOutcome[int, TaskError] = Succeeded(42)
         results_by_node_id: dict[str, TaskOutcome[Any, TaskError]] = {'node-0': result_0}
 
-        ctx = WorkflowContext.from_serialized(
+        ctx = GraphContext.from_serialized(
             workflow_id='wf-123',
             node_index=1,
             task_name='consumer',
@@ -1934,7 +1934,7 @@ class TestWorkflowContext:
         # Create a mock node with node_id set
         mock_task = MockTaskWrapper('producer')
         node: TaskNode[int] = TaskNode(function=mock_task)
-        node.node_id = 'node-0'  # Simulate WorkflowSpec having assigned node_id
+        node.node_id = 'node-0'  # Simulate GraphWorkflowSpec having assigned node_id
 
         result = ctx.result_for(node)
         assert result == Succeeded(42)
@@ -1942,7 +1942,7 @@ class TestWorkflowContext:
     def test_result_for_node_key(self) -> None:
         """result_for(NodeKey) returns the correct TaskOutcome."""
         result_0: TaskOutcome[int, TaskError] = Succeeded(7)
-        ctx = WorkflowContext.from_serialized(
+        ctx = GraphContext.from_serialized(
             workflow_id='wf-123',
             node_index=1,
             task_name='consumer',
@@ -1958,7 +1958,7 @@ class TestWorkflowContext:
         outcome (the type signature must allow it — pyright previously
         refused what the runtime accepts)."""
         result_0: TaskOutcome[int, TaskError] = Succeeded(99)
-        ctx = WorkflowContext.from_serialized(
+        ctx = GraphContext.from_serialized(
             workflow_id='wf-123',
             node_index=1,
             task_name='consumer',
@@ -1984,7 +1984,7 @@ class TestWorkflowContext:
     def test_model_dump_round_trips_results(self) -> None:
         """model_dump() preserves dependency results through model_validate()."""
         result_0: TaskOutcome[int, TaskError] = Succeeded(42)
-        ctx = WorkflowContext.from_serialized(
+        ctx = GraphContext.from_serialized(
             workflow_id='wf-123',
             node_index=1,
             task_name='consumer',
@@ -1994,19 +1994,19 @@ class TestWorkflowContext:
         dumped = ctx.model_dump()
         assert dumped['results_by_node_id']['node-0'] is result_0
 
-        restored = WorkflowContext.model_validate(dumped)
+        restored = GraphContext.model_validate(dumped)
         restored_result = restored.result_for(NodeKey[int]('node-0'))
         assert restored_result == Succeeded(42)
 
     def test_model_dump_json_mode_raises_not_implemented(self) -> None:
         """Strict-serde phase 7: model_dump(mode='json') is dropped.
 
-        WorkflowContext can't carry a wire form because per-result
+        GraphContext can't carry a wire form because per-result
         ok_type lives at the engine/worker boundary, not on the model.
         Reconstruction is via from_serialized with pre-typed TaskOutcome
         values.
         """
-        ctx = WorkflowContext.from_serialized(
+        ctx = GraphContext.from_serialized(
             workflow_id='wf-123',
             node_index=1,
             task_name='consumer',
@@ -2021,7 +2021,7 @@ class TestWorkflowContext:
 
     def test_result_for_raises_on_missing_id(self) -> None:
         """result_for(node) raises RuntimeError if node has no node_id."""
-        ctx = WorkflowContext.from_serialized(
+        ctx = GraphContext.from_serialized(
             workflow_id='wf-123',
             node_index=1,
             task_name='consumer',
@@ -2041,7 +2041,7 @@ class TestWorkflowContext:
     def test_result_for_raises_on_missing_result(self) -> None:
         """result_for(node) raises NodeNotInContext (NODE_NOT_IN_CONTEXT) if the
         node has an id and its result is not in context."""
-        ctx = WorkflowContext.from_serialized(
+        ctx = GraphContext.from_serialized(
             workflow_id='wf-123',
             node_index=1,
             task_name='consumer',
@@ -2059,7 +2059,7 @@ class TestWorkflowContext:
     def test_has_result(self) -> None:
         """has_result(node) returns True if result exists."""
         result_0: TaskOutcome[int, TaskError] = Succeeded(42)
-        ctx = WorkflowContext.from_serialized(
+        ctx = GraphContext.from_serialized(
             workflow_id='wf-123',
             node_index=1,
             task_name='consumer',
@@ -2082,17 +2082,17 @@ class TestWorkflowContext:
 
 
 # =============================================================================
-# WorkflowMetadata Tests
+# GraphMetadata Tests
 # =============================================================================
 
 
 @pytest.mark.unit
 class TestWorkflowMetadata:
-    """Tests for WorkflowMetadata dataclass."""
+    """Tests for GraphMetadata dataclass."""
 
     def test_workflow_meta_creation(self) -> None:
-        """WorkflowMetadata can be created with all fields."""
-        meta = WorkflowMetadata(
+        """GraphMetadata can be created with all fields."""
+        meta = GraphMetadata(
             workflow_id='wf-123',
             node_index=5,
             task_name='my_task',
@@ -2146,7 +2146,7 @@ class TestWorkflowDefinition:
     """Tests for WorkflowDefinition class-based workflow definition."""
 
     def test_basic_workflow_definition(self) -> None:
-        """Basic class-based workflow definition builds WorkflowSpec."""
+        """Basic class-based workflow definition builds GraphWorkflowSpec."""
         from horsies.core.models.workflow import WorkflowDefinition
         from horsies.core.app import Horsies
         from horsies.core.models.app import AppConfig
@@ -2155,7 +2155,7 @@ class TestWorkflowDefinition:
         fn_a = MockTaskWrapper(task_name='task_a')
         fn_b = MockTaskWrapper(task_name='task_b')
 
-        class SimpleWorkflow(WorkflowDefinition[NoWorkflowOutput]):
+        class SimpleWorkflow(WorkflowDefinition[NoGraphOutput]):
             name = 'simple'
             definition_key = _definition_key('simple_workflow')
             fetch = TaskNode(function=fn_a, kwargs={'payload': 1})
@@ -2188,7 +2188,7 @@ class TestWorkflowDefinition:
         fn_a = MockTaskWrapper(task_name='task_a')
         fn_b = MockTaskWrapper(task_name='task_b')
 
-        class NodeIdWorkflow(WorkflowDefinition[NoWorkflowOutput]):
+        class NodeIdWorkflow(WorkflowDefinition[NoGraphOutput]):
             name = 'node_id_test'
             definition_key = _definition_key('node_id_workflow')
             fetch = TaskNode(function=fn_a)
@@ -2219,7 +2219,7 @@ class TestWorkflowDefinition:
 
         fn_a = MockTaskWrapper(task_name='task_a')
 
-        class ExplicitIdWorkflow(WorkflowDefinition[NoWorkflowOutput]):
+        class ExplicitIdWorkflow(WorkflowDefinition[NoGraphOutput]):
             name = 'explicit_id'
             definition_key = _definition_key('explicit_id_workflow')
             fetch = TaskNode(function=fn_a, node_id='my_custom_id')
@@ -2280,7 +2280,7 @@ class TestWorkflowDefinition:
 
         fn_a = MockTaskWrapper(task_name='task_a')
 
-        class PauseWorkflow(WorkflowDefinition[NoWorkflowOutput]):
+        class PauseWorkflow(WorkflowDefinition[NoGraphOutput]):
             name = 'pause_test'
             definition_key = _definition_key('pause_workflow')
             fetch = TaskNode(function=fn_a)
@@ -2310,7 +2310,7 @@ class TestWorkflowDefinition:
 
         fn_a = MockTaskWrapper(task_name='task_a')
 
-        class NoNameWorkflow(WorkflowDefinition[NoWorkflowOutput]):
+        class NoNameWorkflow(WorkflowDefinition[NoGraphOutput]):
             definition_key = _definition_key('no_name_workflow')
             # name not defined
             fetch = TaskNode(function=fn_a)
@@ -2336,7 +2336,7 @@ class TestWorkflowDefinition:
         from horsies.core.models.app import AppConfig
         from horsies.core.models.broker import PostgresConfig
 
-        class EmptyWorkflow(WorkflowDefinition[NoWorkflowOutput]):
+        class EmptyWorkflow(WorkflowDefinition[NoGraphOutput]):
             name = 'empty'
             definition_key = _definition_key('empty_workflow')
             # No TaskNode attributes
@@ -2364,7 +2364,7 @@ class TestWorkflowDefinition:
 
         fn_a = MockTaskWrapper(task_name='task_a')
 
-        class MissingTypeWorkflow(WorkflowDefinition[NoWorkflowOutput]):
+        class MissingTypeWorkflow(WorkflowDefinition[NoGraphOutput]):
             name = 'missing_type'
             fetch = TaskNode(function=fn_a)
 
@@ -2391,7 +2391,7 @@ class TestWorkflowDefinition:
 
         fn_fetch = MockTaskWrapper(task_name='fetch')
 
-        class MultiFetchWorkflow(WorkflowDefinition[NoWorkflowOutput]):
+        class MultiFetchWorkflow(WorkflowDefinition[NoGraphOutput]):
             name = 'multi_fetch'
             definition_key = _definition_key('multi_fetch_workflow')
             fetch_a = TaskNode(function=fn_fetch, kwargs={'url': 'url_a'})
@@ -2417,27 +2417,27 @@ class TestWorkflowDefinition:
         assert spec.nodes[2].node_id == 'fetch_c'
 
     def test_workflow_context_from_supported(self) -> None:
-        """workflow_context_from works in class-based definition."""
+        """graph_context_from works in class-based definition."""
         from horsies.core.app import Horsies
         from horsies.core.models.app import AppConfig
         from horsies.core.models.broker import PostgresConfig
 
         fn_a = MockTaskWrapper(task_name='task_a')
         fn_b = MockTaskWrapper(task_name='task_b')
-        # fn_c must accept workflow_context since audit_node uses workflow_context_from
+        # fn_c must accept graph_context since audit_node uses graph_context_from
         fn_c = MockTaskWrapperWithCtx(task_name='task_c')
 
-        # Define nodes outside so we can reference them in waits_for and workflow_context_from
+        # Define nodes outside so we can reference them in waits_for and graph_context_from
         fetch_node = TaskNode(function=fn_a)
         parse_node = TaskNode(function=fn_b, waits_for=[fetch_node])
-        # audit waits for both fetch and parse so workflow_context_from is valid
+        # audit waits for both fetch and parse so graph_context_from is valid
         audit_node = TaskNode(
             function=fn_c,
             waits_for=[fetch_node, parse_node],
-            workflow_context_from=[fetch_node, parse_node],
+            graph_context_from=[fetch_node, parse_node],
         )
 
-        class CtxWorkflow(WorkflowDefinition[NoWorkflowOutput]):
+        class CtxWorkflow(WorkflowDefinition[NoGraphOutput]):
             name = 'ctx_test'
             definition_key = _definition_key('ctx_workflow')
             fetch = fetch_node
@@ -2456,8 +2456,8 @@ class TestWorkflowDefinition:
 
         spec = CtxWorkflow.build(app)
 
-        assert spec.nodes[2].workflow_context_from is not None
-        assert len(spec.nodes[2].workflow_context_from) == 2
+        assert spec.nodes[2].graph_context_from is not None
+        assert len(spec.nodes[2].graph_context_from) == 2
 
 
 # =============================================================================
@@ -2572,11 +2572,11 @@ class TestWorkflowOutputTypeMismatch:
         assert 'int' in err.message
 
     def test_no_workflow_output_type_allows_outputless_definition(self) -> None:
-        """WorkflowDefinition[NoWorkflowOutput] may omit config.output."""
+        """WorkflowDefinition[NoGraphOutput] may omit config.output."""
         fn_a = MockTaskWrapper(task_name='task_a')
         app = self._make_app()
 
-        class NoOutputWorkflow(WorkflowDefinition[NoWorkflowOutput]):
+        class NoOutputWorkflow(WorkflowDefinition[NoGraphOutput]):
             name = 'no_workflow_output_workflow'
             definition_key = _definition_key('no_workflow_output_workflow')
             task_a = TaskNode(function=fn_a)
@@ -2599,7 +2599,7 @@ class TestWorkflowOutputTypeMismatch:
 
         assert exc.value.code == HorsiesErrorCode.WORKFLOW_OUTPUT_TYPE_MISMATCH
         assert exc.value.help_text is not None
-        assert 'NoWorkflowOutput' in exc.value.help_text
+        assert 'NoGraphOutput' in exc.value.help_text
 
     def test_any_output_type_is_refused_for_an_outputless_definition(self) -> None:
         """WorkflowDefinition[Any] without config.output is refused."""
@@ -2617,7 +2617,7 @@ class TestWorkflowOutputTypeMismatch:
         assert exc.value.code == HorsiesErrorCode.WORKFLOW_OUTPUT_TYPE_MISMATCH
         assert 'Any' in exc.value.message
         assert exc.value.help_text is not None
-        assert 'NoWorkflowOutput' in exc.value.help_text
+        assert 'NoGraphOutput' in exc.value.help_text
 
     def test_no_generic_is_refused_for_an_outputless_definition(self) -> None:
         """A subclass with no generic parameter and no config.output is refused."""
@@ -2635,7 +2635,7 @@ class TestWorkflowOutputTypeMismatch:
         assert exc.value.code == HorsiesErrorCode.WORKFLOW_OUTPUT_TYPE_MISMATCH
         assert 'no generic parameter' in exc.value.message
         assert exc.value.help_text is not None
-        assert 'NoWorkflowOutput' in exc.value.help_text
+        assert 'NoGraphOutput' in exc.value.help_text
 
     def test_subclass_compatible_output_accepted(self) -> None:
         """Subclass of declared type is compatible."""
@@ -2693,7 +2693,7 @@ class TestWorkflowDefinitionConfig:
         """A class without config gets the default WorkflowDefinitionConfig."""
         fn_a = MockTaskWrapper(task_name='task_a')
 
-        class DefaultWorkflow(WorkflowDefinition[NoWorkflowOutput]):
+        class DefaultWorkflow(WorkflowDefinition[NoGraphOutput]):
             name = 'default_config'
             definition_key = _definition_key('default_config')
             fetch = TaskNode(function=fn_a)
@@ -2709,7 +2709,7 @@ class TestWorkflowDefinitionConfig:
         """A subclass without its own config uses the parent's config."""
         fn_a = MockTaskWrapper(task_name='task_a')
 
-        class ParentWorkflow(WorkflowDefinition[NoWorkflowOutput]):
+        class ParentWorkflow(WorkflowDefinition[NoGraphOutput]):
             name = 'parent_config'
             definition_key = _definition_key('parent_config')
             fetch = TaskNode(function=fn_a)
@@ -2818,7 +2818,7 @@ class TestWorkflowDefinitionConfig:
 
 @pytest.mark.unit
 class TestMultiErrorWorkflowCollection:
-    """Tests for phase-gated error collection in WorkflowSpec."""
+    """Tests for phase-gated error collection in GraphWorkflowSpec."""
 
     def test_cycle_collects_no_roots_and_cycle(self) -> None:
         """Circular DAG collects both 'no roots' and 'cycle' errors."""
@@ -2830,7 +2830,7 @@ class TestMultiErrorWorkflowCollection:
         node_b.waits_for = [node_a]
 
         with pytest.raises(MultipleValidationErrors) as exc_info:
-            WorkflowSpec(name='cycle_test', nodes=[node_a, node_b])
+            GraphWorkflowSpec(name='cycle_test', nodes=[node_a, node_b])
 
         errors = exc_info.value.report.refusals
         assert len(errors) == 2
@@ -2848,7 +2848,7 @@ class TestMultiErrorWorkflowCollection:
         node_b = TaskNode(function=fn_b, waits_for=[root], join='all', min_success=3)  # min_success on 'all'
 
         with pytest.raises(MultipleValidationErrors) as exc_info:
-            WorkflowSpec(name='bad_joins', nodes=[root, node_a, node_b])
+            GraphWorkflowSpec(name='bad_joins', nodes=[root, node_a, node_b])
 
         errors = exc_info.value.report.refusals
         assert len(errors) == 2
@@ -2860,7 +2860,7 @@ class TestMultiErrorWorkflowCollection:
         node_a = TaskNode(function=fn_a, node_id='invalid chars!')
 
         with pytest.raises(WorkflowValidationError, match='invalid characters'):
-            WorkflowSpec(name='bad_id', nodes=[node_a])
+            GraphWorkflowSpec(name='bad_id', nodes=[node_a])
 
     def test_duplicate_node_ids_collected(self) -> None:
         """Multiple duplicate node_id errors are collected."""
@@ -2872,7 +2872,7 @@ class TestMultiErrorWorkflowCollection:
         node_c = TaskNode(function=fn_c, node_id='shared')
 
         with pytest.raises(HorsiesError, match='duplicate node_id'):
-            WorkflowSpec(name='dup_ids', nodes=[node_a, node_b, node_c])
+            GraphWorkflowSpec(name='dup_ids', nodes=[node_a, node_b, node_c])
 
     def test_single_error_preserves_original_type(self) -> None:
         """Single workflow validation error preserves original type."""
@@ -2889,7 +2889,7 @@ class TestMultiErrorWorkflowCollection:
         )
 
         with pytest.raises(WorkflowValidationError, match='not in waits_for'):
-            WorkflowSpec(name='single_err', nodes=[node_a, node_b, node_c])
+            GraphWorkflowSpec(name='single_err', nodes=[node_a, node_b, node_c])
 
     def test_kwargs_args_from_overlap_does_not_mask_type_errors(self) -> None:
         """A kwargs/args_from overlap must not suppress type-checking of other keys.
@@ -2911,7 +2911,7 @@ class TestMultiErrorWorkflowCollection:
         )
 
         with pytest.raises(MultipleValidationErrors) as exc_info:
-            WorkflowSpec(name='overlap_no_mask', nodes=[node_a, node_b])
+            GraphWorkflowSpec(name='overlap_no_mask', nodes=[node_a, node_b])
 
         codes = {e.code for e in exc_info.value.report.refusals}
         assert HorsiesErrorCode.WORKFLOW_KWARGS_ARGS_FROM_OVERLAP in codes
@@ -2939,7 +2939,7 @@ class TestMultiErrorWorkflowCollection:
         )
 
         with pytest.raises(MultipleValidationErrors) as exc_info:
-            WorkflowSpec(name='nondep_no_mask', nodes=[node_dep, node_orphan, node_b])
+            GraphWorkflowSpec(name='nondep_no_mask', nodes=[node_dep, node_orphan, node_b])
 
         codes = {e.code for e in exc_info.value.report.refusals}
         assert HorsiesErrorCode.WORKFLOW_INVALID_ARGS_FROM in codes
@@ -3036,7 +3036,7 @@ class TestSubWorkflowNode:
         assert node.kwargs == {}
         assert node.waits_for == []
         assert node.args_from == {}
-        assert node.workflow_context_from is None
+        assert node.graph_context_from is None
         assert node.join == 'all'
         assert node.min_success is None
         assert node.allow_failed_dependencies is False
@@ -3060,17 +3060,17 @@ class TestSubWorkflowNode:
 
 
 # =============================================================================
-# WorkflowContext summary_for / has_summary Tests
+# GraphContext summary_for / has_summary Tests
 # =============================================================================
 
 
 @pytest.mark.unit
 class TestWorkflowContextSummary:
-    """Tests for WorkflowContext.summary_for() and has_summary()."""
+    """Tests for GraphContext.summary_for() and has_summary()."""
 
     def test_summary_for_returns_correct_summary(self) -> None:
-        """summary_for(node) returns the correct SubWorkflowSummary."""
-        summary = SubWorkflowSummary(
+        """summary_for(node) returns the correct ChildRunSummary."""
+        summary = ChildRunSummary(
             status=WorkflowStatus.COMPLETED,
             output=42,
             total_nodes=3,
@@ -3079,7 +3079,7 @@ class TestWorkflowContextSummary:
             skipped_nodes=0,
         )
 
-        ctx = WorkflowContext.from_serialized(
+        ctx = GraphContext.from_serialized(
             workflow_id='wf-123',
             node_index=1,
             task_name='consumer',
@@ -3121,7 +3121,7 @@ class TestWorkflowContextSummary:
 
         # Raw output as the engine would store it (JSON-decoded dict).
         raw_output: dict[str, Any] = {'count': 3, 'label': 'done'}
-        summary = SubWorkflowSummary(
+        summary = ChildRunSummary(
             status=WorkflowStatus.COMPLETED,
             output=raw_output,
             total_nodes=1,
@@ -3130,7 +3130,7 @@ class TestWorkflowContextSummary:
             skipped_nodes=0,
         )
 
-        ctx = WorkflowContext.from_serialized(
+        ctx = GraphContext.from_serialized(
             workflow_id='wf-decode-pydantic',
             node_index=0,
             task_name='consumer',
@@ -3161,7 +3161,7 @@ class TestWorkflowContextSummary:
     def test_summary_for_passes_through_when_ok_type_is_any(self) -> None:
         """``WorkflowDefinition[Any]`` keeps the legacy raw passthrough."""
         raw_output: dict[str, Any] = {'arbitrary': 'value'}
-        summary = SubWorkflowSummary(
+        summary = ChildRunSummary(
             status=WorkflowStatus.COMPLETED,
             output=raw_output,
             total_nodes=1,
@@ -3170,7 +3170,7 @@ class TestWorkflowContextSummary:
             skipped_nodes=0,
         )
 
-        ctx = WorkflowContext.from_serialized(
+        ctx = GraphContext.from_serialized(
             workflow_id='wf-any-output',
             node_index=0,
             task_name='consumer',
@@ -3198,7 +3198,7 @@ class TestWorkflowContextSummary:
         """``summary_for`` must not mutate the stored raw summary.
 
         The decoded typed value lives on the returned instance only;
-        callers reading the underlying ``WorkflowContext._summaries_by_id``
+        callers reading the underlying ``GraphContext._summaries_by_id``
         afterward still see the raw payload.
         """
         from pydantic import BaseModel
@@ -3207,7 +3207,7 @@ class TestWorkflowContextSummary:
             count: int
 
         raw_output: dict[str, Any] = {'count': 7}
-        summary = SubWorkflowSummary(
+        summary = ChildRunSummary(
             status=WorkflowStatus.COMPLETED,
             output=raw_output,
             total_nodes=1,
@@ -3216,7 +3216,7 @@ class TestWorkflowContextSummary:
             skipped_nodes=0,
         )
 
-        ctx = WorkflowContext.from_serialized(
+        ctx = GraphContext.from_serialized(
             workflow_id='wf-no-mutation',
             node_index=0,
             task_name='consumer',
@@ -3253,7 +3253,7 @@ class TestWorkflowContextSummary:
         class ChildOutput(BaseModel):
             count: int
 
-        summary = SubWorkflowSummary(
+        summary = ChildRunSummary(
             status=WorkflowStatus.FAILED,
             output=None,
             total_nodes=1,
@@ -3263,7 +3263,7 @@ class TestWorkflowContextSummary:
             error_summary='child failed',
         )
 
-        ctx = WorkflowContext.from_serialized(
+        ctx = GraphContext.from_serialized(
             workflow_id='wf-none-output',
             node_index=0,
             task_name='consumer',
@@ -3290,7 +3290,7 @@ class TestWorkflowContextSummary:
 
     def test_model_dump_round_trips_summaries(self) -> None:
         """model_dump() preserves subworkflow summaries through model_validate()."""
-        summary = SubWorkflowSummary(
+        summary = ChildRunSummary(
             status=WorkflowStatus.COMPLETED,
             output=42,
             total_nodes=3,
@@ -3299,7 +3299,7 @@ class TestWorkflowContextSummary:
             skipped_nodes=0,
         )
 
-        ctx = WorkflowContext.from_serialized(
+        ctx = GraphContext.from_serialized(
             workflow_id='wf-123',
             node_index=1,
             task_name='consumer',
@@ -3320,7 +3320,7 @@ class TestWorkflowContextSummary:
             config = WorkflowDefinitionConfig(output=child)
 
         node = SubWorkflowNode(workflow_definition=ChildWorkflow, node_id='sub-node')
-        restored = WorkflowContext.model_validate(dumped)
+        restored = GraphContext.model_validate(dumped)
 
         restored_summary = restored.summary_for(node)
         assert restored_summary.status == WorkflowStatus.COMPLETED
@@ -3329,13 +3329,13 @@ class TestWorkflowContextSummary:
 
     def test_model_dump_json_summaries_raises_not_implemented(self) -> None:
         """Strict-serde phase 7: model_dump(mode='json') drops legacy
-        ``__dataclass__`` envelope emission for SubWorkflowSummary too.
+        ``__dataclass__`` envelope emission for ChildRunSummary too.
 
-        The summary side previously round-tripped via SubWorkflowSummary.from_json
+        The summary side previously round-tripped via ChildRunSummary.from_json
         on a legacy ``__dataclass__`` envelope. Reconstruction now happens
-        via from_serialized with pre-typed SubWorkflowSummary instances.
+        via from_serialized with pre-typed ChildRunSummary instances.
         """
-        summary = SubWorkflowSummary(
+        summary = ChildRunSummary(
             status=WorkflowStatus.COMPLETED,
             output=42,
             total_nodes=3,
@@ -3344,7 +3344,7 @@ class TestWorkflowContextSummary:
             skipped_nodes=0,
         )
 
-        ctx = WorkflowContext.from_serialized(
+        ctx = GraphContext.from_serialized(
             workflow_id='wf-123',
             node_index=1,
             task_name='consumer',
@@ -3370,7 +3370,7 @@ class TestWorkflowContextSummary:
             config = WorkflowDefinitionConfig(output=child)
 
         node = SubWorkflowNode(workflow_definition=ChildWorkflow, node_id='sub-node')
-        restored = WorkflowContext.model_validate(dumped)
+        restored = GraphContext.model_validate(dumped)
 
         restored_summary = restored.summary_for(node)
         assert restored_summary.status == WorkflowStatus.COMPLETED
@@ -3379,7 +3379,7 @@ class TestWorkflowContextSummary:
 
     def test_summary_for_raises_on_missing_node_id(self) -> None:
         """summary_for(node) raises RuntimeError if node_id is None."""
-        ctx = WorkflowContext.from_serialized(
+        ctx = GraphContext.from_serialized(
             workflow_id='wf-123',
             node_index=1,
             task_name='consumer',
@@ -3404,7 +3404,7 @@ class TestWorkflowContextSummary:
     def test_summary_for_raises_on_missing_summary(self) -> None:
         """summary_for(node) raises NodeNotInContext if the summary is not in
         context."""
-        ctx = WorkflowContext.from_serialized(
+        ctx = GraphContext.from_serialized(
             workflow_id='wf-123',
             node_index=1,
             task_name='consumer',
@@ -3429,7 +3429,7 @@ class TestWorkflowContextSummary:
 
     def test_has_summary_true(self) -> None:
         """has_summary returns True when summary exists."""
-        summary = SubWorkflowSummary(
+        summary = ChildRunSummary(
             status=WorkflowStatus.COMPLETED,
             output=1,
             total_nodes=1,
@@ -3438,7 +3438,7 @@ class TestWorkflowContextSummary:
             skipped_nodes=0,
         )
 
-        ctx = WorkflowContext.from_serialized(
+        ctx = GraphContext.from_serialized(
             workflow_id='wf-123',
             node_index=1,
             task_name='consumer',
@@ -3461,7 +3461,7 @@ class TestWorkflowContextSummary:
 
     def test_has_summary_false_missing(self) -> None:
         """has_summary returns False when summary does not exist."""
-        ctx = WorkflowContext.from_serialized(
+        ctx = GraphContext.from_serialized(
             workflow_id='wf-123',
             node_index=1,
             task_name='consumer',
@@ -3484,7 +3484,7 @@ class TestWorkflowContextSummary:
 
     def test_has_summary_false_no_node_id(self) -> None:
         """has_summary returns False when node_id is None."""
-        ctx = WorkflowContext.from_serialized(
+        ctx = GraphContext.from_serialized(
             workflow_id='wf-123',
             node_index=1,
             task_name='consumer',
@@ -3506,7 +3506,7 @@ class TestWorkflowContextSummary:
 
 
 # =============================================================================
-# SubWorkflowSummary.from_json Tests
+# ChildRunSummary.from_json Tests
 # =============================================================================
 
 
@@ -3516,7 +3516,7 @@ class TestSubWorkflowSummaryFromJson:
 
     def test_valid_status_string_parsed(self) -> None:
         """A recognized status string round-trips into the enum."""
-        summary = SubWorkflowSummary.from_json({
+        summary = ChildRunSummary.from_json({
             'status': 'COMPLETED',
             'output': 42,
             'total_nodes': 3,
@@ -3530,7 +3530,7 @@ class TestSubWorkflowSummaryFromJson:
 
     def test_valid_status_enum_instance_parsed(self) -> None:
         """An already-typed WorkflowStatus value is accepted as-is."""
-        summary = SubWorkflowSummary.from_json({
+        summary = ChildRunSummary.from_json({
             'status': WorkflowStatus.FAILED,
             'total_nodes': 1,
             'completed_nodes': 0,
@@ -3541,7 +3541,7 @@ class TestSubWorkflowSummaryFromJson:
 
     def test_to_json_from_json_round_trip(self) -> None:
         """to_json emits a bare envelope-free dict that from_json reads back."""
-        original = SubWorkflowSummary(
+        original = ChildRunSummary(
             status=WorkflowStatus.PAUSED,
             output={'k': 'v'},
             total_nodes=2,
@@ -3555,7 +3555,7 @@ class TestSubWorkflowSummaryFromJson:
         assert '__dataclass__' not in payload
         assert payload['status'] == 'PAUSED'
 
-        restored = SubWorkflowSummary.from_json(payload)
+        restored = ChildRunSummary.from_json(payload)
         assert restored.status == WorkflowStatus.PAUSED
         assert restored.output == {'k': 'v'}
         assert restored.total_nodes == 2
@@ -3565,17 +3565,17 @@ class TestSubWorkflowSummaryFromJson:
         """The legacy __dataclass__ envelope is retired — a wrapper dict now
         fails closed (no top-level status) rather than being unwrapped."""
         with pytest.raises(ValueError):
-            SubWorkflowSummary.from_json({
+            ChildRunSummary.from_json({
                 '__dataclass__': True,
                 'module': 'horsies.core.models.workflow.context',
-                'qualname': 'SubWorkflowSummary',
+                'qualname': 'ChildRunSummary',
                 'data': {'status': 'PAUSED', 'total_nodes': 2,
                          'completed_nodes': 1, 'failed_nodes': 0, 'skipped_nodes': 0},
             })
 
     def test_error_summary_string_preserved(self) -> None:
         """A string error_summary is preserved verbatim."""
-        summary = SubWorkflowSummary.from_json({
+        summary = ChildRunSummary.from_json({
             'status': 'FAILED', 'total_nodes': 1, 'completed_nodes': 0,
             'failed_nodes': 1, 'skipped_nodes': 0, 'error_summary': 'boom',
         })
@@ -3583,7 +3583,7 @@ class TestSubWorkflowSummaryFromJson:
 
     def test_error_summary_null_is_none(self) -> None:
         """A missing/null error_summary maps to None."""
-        summary = SubWorkflowSummary.from_json({
+        summary = ChildRunSummary.from_json({
             'status': 'COMPLETED', 'total_nodes': 1, 'completed_nodes': 1,
             'failed_nodes': 0, 'skipped_nodes': 0,
         })
@@ -3592,7 +3592,7 @@ class TestSubWorkflowSummaryFromJson:
     def test_non_string_error_summary_raises(self) -> None:
         """A non-string error_summary is surfaced, not coerced via str()."""
         with pytest.raises(ValueError, match='error_summary must be a string or null'):
-            SubWorkflowSummary.from_json({
+            ChildRunSummary.from_json({
                 'status': 'FAILED', 'total_nodes': 1, 'completed_nodes': 0,
                 'failed_nodes': 1, 'skipped_nodes': 0, 'error_summary': {'code': 5},
             })
@@ -3600,7 +3600,7 @@ class TestSubWorkflowSummaryFromJson:
     def test_missing_count_raises(self) -> None:
         """A missing count is surfaced, not defaulted to 0."""
         with pytest.raises(ValueError, match='total_nodes must be a non-negative integer'):
-            SubWorkflowSummary.from_json({
+            ChildRunSummary.from_json({
                 'status': 'COMPLETED', 'completed_nodes': 0,
                 'failed_nodes': 0, 'skipped_nodes': 0,
             })
@@ -3608,7 +3608,7 @@ class TestSubWorkflowSummaryFromJson:
     def test_non_numeric_count_raises(self) -> None:
         """A non-numeric count is surfaced, not silently coerced to 0."""
         with pytest.raises(ValueError, match='completed_nodes must be a non-negative integer'):
-            SubWorkflowSummary.from_json({
+            ChildRunSummary.from_json({
                 'status': 'COMPLETED', 'total_nodes': 1, 'completed_nodes': 'two',
                 'failed_nodes': 0, 'skipped_nodes': 0,
             })
@@ -3616,7 +3616,7 @@ class TestSubWorkflowSummaryFromJson:
     def test_negative_count_raises(self) -> None:
         """A negative count is rejected."""
         with pytest.raises(ValueError, match='failed_nodes must be a non-negative integer'):
-            SubWorkflowSummary.from_json({
+            ChildRunSummary.from_json({
                 'status': 'COMPLETED', 'total_nodes': 1, 'completed_nodes': 1,
                 'failed_nodes': -1, 'skipped_nodes': 0,
             })
@@ -3624,7 +3624,7 @@ class TestSubWorkflowSummaryFromJson:
     def test_bool_count_raises(self) -> None:
         """A bool count (int subclass) is rejected as not a real count."""
         with pytest.raises(ValueError, match='skipped_nodes must be a non-negative integer'):
-            SubWorkflowSummary.from_json({
+            ChildRunSummary.from_json({
                 'status': 'COMPLETED', 'total_nodes': 1, 'completed_nodes': 1,
                 'failed_nodes': 0, 'skipped_nodes': True,
             })
@@ -3632,22 +3632,22 @@ class TestSubWorkflowSummaryFromJson:
     def test_unrecognized_status_string_raises(self) -> None:
         """An invalid status string is surfaced, not coerced to FAILED."""
         with pytest.raises(ValueError, match='unrecognized status'):
-            SubWorkflowSummary.from_json({'status': 'NOT_A_STATUS', 'total_nodes': 1})
+            ChildRunSummary.from_json({'status': 'NOT_A_STATUS', 'total_nodes': 1})
 
     def test_non_string_status_raises(self) -> None:
         """A non-string, non-enum status is surfaced, not coerced to FAILED."""
         with pytest.raises(ValueError, match='status must be a status string'):
-            SubWorkflowSummary.from_json({'status': 123})
+            ChildRunSummary.from_json({'status': 123})
 
     def test_missing_status_raises(self) -> None:
         """A missing status is surfaced, not coerced to FAILED."""
         with pytest.raises(ValueError, match='status must be a status string'):
-            SubWorkflowSummary.from_json({'total_nodes': 1})
+            ChildRunSummary.from_json({'total_nodes': 1})
 
     def test_non_dict_payload_raises(self) -> None:
         """A non-dict payload is rejected with a clear error (not AttributeError)."""
         with pytest.raises(ValueError, match='must be a string-keyed dict'):
-            SubWorkflowSummary.from_json([1, 2, 3])
+            ChildRunSummary.from_json([1, 2, 3])
 
 
 # =============================================================================
@@ -3700,7 +3700,7 @@ class TestNodeIdLengthValidation:
         node_a = TaskNode(function=fn_a, node_id=long_id)
 
         with pytest.raises(WorkflowValidationError) as exc_info:
-            WorkflowSpec(name='long_id', nodes=[node_a])
+            GraphWorkflowSpec(name='long_id', nodes=[node_a])
 
         assert exc_info.value.code == HorsiesErrorCode.WORKFLOW_INVALID_NODE_ID
 
@@ -3737,7 +3737,7 @@ class TestTaskNodeOptionValidation:
         node = TaskNode(function=MockTaskWrapper(task_name='rank'), priority=priority)
 
         with pytest.raises(WorkflowValidationError) as exc_info:
-            WorkflowSpec(name='bad_priority', nodes=[node])
+            GraphWorkflowSpec(name='bad_priority', nodes=[node])
 
         assert exc_info.value.code == HorsiesErrorCode.WORKFLOW_INVALID_PRIORITY
         assert f"node 'rank' sets priority={priority}" in exc_info.value.notes
@@ -3748,7 +3748,7 @@ class TestTaskNodeOptionValidation:
     ) -> None:
         node = TaskNode(function=MockTaskWrapper(task_name='rank'), priority=priority)
 
-        spec: WorkflowSpec[Any] = WorkflowSpec(name='good_priority', nodes=[node])
+        spec: GraphWorkflowSpec[Any] = GraphWorkflowSpec(name='good_priority', nodes=[node])
 
         built = spec.nodes[0]
         assert isinstance(built, TaskNode)
@@ -3759,7 +3759,7 @@ class TestTaskNodeOptionValidation:
         node = TaskNode(function=MockTaskWrapper(task_name='expire'), good_until=naive)
 
         with pytest.raises(WorkflowValidationError) as exc_info:
-            WorkflowSpec(name='naive_deadline', nodes=[node])
+            GraphWorkflowSpec(name='naive_deadline', nodes=[node])
 
         assert exc_info.value.code == HorsiesErrorCode.WORKFLOW_NAIVE_GOOD_UNTIL
         assert "node 'expire'" in exc_info.value.notes[0]
@@ -3778,7 +3778,7 @@ class TestTaskNodeOptionValidation:
     ) -> None:
         node = TaskNode(function=MockTaskWrapper(task_name='expire'), good_until=good_until)
 
-        spec: WorkflowSpec[Any] = WorkflowSpec(name='aware_deadline', nodes=[node])
+        spec: GraphWorkflowSpec[Any] = GraphWorkflowSpec(name='aware_deadline', nodes=[node])
 
         built = spec.nodes[0]
         assert isinstance(built, TaskNode)
@@ -3791,7 +3791,7 @@ class TestTaskNodeOptionValidation:
         )
 
         with pytest.raises(WorkflowValidationError) as exc_info:
-            WorkflowSpec(name='child_priority', nodes=[root, child])
+            GraphWorkflowSpec(name='child_priority', nodes=[root, child])
 
         assert exc_info.value.code == HorsiesErrorCode.WORKFLOW_INVALID_PRIORITY
         assert "node 'child' sets priority=0" in exc_info.value.notes
@@ -3804,7 +3804,7 @@ class TestTaskNodeOptionValidation:
         )
 
         with pytest.raises(MultipleValidationErrors) as exc_info:
-            WorkflowSpec(name='both_rules', nodes=[node])
+            GraphWorkflowSpec(name='both_rules', nodes=[node])
 
         codes = [error.code for error in exc_info.value.report.refusals]
         assert codes == [
@@ -3827,7 +3827,7 @@ class TestTaskNodeOptionValidation:
     def test_definition_build_refuses_a_naive_good_until(self) -> None:
         fn = MockTaskWrapper(task_name='expire')
 
-        class NaiveDeadlineWorkflow(WorkflowDefinition[NoWorkflowOutput]):
+        class NaiveDeadlineWorkflow(WorkflowDefinition[NoGraphOutput]):
             name = 'definition_naive_deadline'
             definition_key = _definition_key('definition_naive_deadline')
             expire = TaskNode(function=fn, good_until=datetime(2030, 1, 1))
@@ -3861,7 +3861,7 @@ class TestSuccessPolicyOptionalValidation:
         )
 
         with pytest.raises(WorkflowValidationError, match='not in workflow') as exc_info:
-            WorkflowSpec(
+            GraphWorkflowSpec(
                 name='bad_optional', nodes=[node_a], success_policy=policy,
             )
 

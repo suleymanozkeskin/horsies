@@ -17,7 +17,7 @@ import pytest
 
 import horsies._core as core
 from horsies.core.models.workflow.enums import WorkflowNodeStatus, stored_node_status
-from horsies.core.models.workflow.handle import WorkflowHandle
+from horsies.core.models.workflow.handle import GraphWorkflowHandle
 from horsies.core.types.result import is_ok
 from tests.baseline_sql import baseline_sql, chain_sql
 
@@ -92,14 +92,14 @@ def _node_row(status: str) -> MagicMock:
     )
 
 
-def _handle_with_rows(rows: list[MagicMock]) -> WorkflowHandle[Any]:
+def _handle_with_rows(rows: list[MagicMock]) -> GraphWorkflowHandle[Any]:
     """A handle whose core read of the nodes (``workflow_nodes_async``)
     answers ``rows``."""
     broker = MagicMock()
     broker._core_handle.workflow_nodes_async = AsyncMock(
         return_value=_record(core.WorkflowNodesRead, nodes=rows),
     )
-    return WorkflowHandle(workflow_id=uuid.UUID(WORKFLOW_ID), broker=broker)
+    return GraphWorkflowHandle(workflow_id=uuid.UUID(WORKFLOW_ID), broker=broker)
 
 
 class TestTasksAsync:

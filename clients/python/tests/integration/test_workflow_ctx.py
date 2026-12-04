@@ -1,4 +1,4 @@
-"""Integration tests for workflow_context injection."""
+"""Integration tests for graph_context injection."""
 
 from __future__ import annotations
 
@@ -23,8 +23,8 @@ from horsies.core.models.workflow import (
     NodeKey,
     NodeNotInContext,
     TaskNode,
-    WorkflowContext,
-    WorkflowMetadata,
+    GraphContext,
+    GraphMetadata,
     WorkflowValidationError,
 )
 from horsies.core.worker.current import set_current_app
@@ -51,7 +51,7 @@ def _is_str_keyed_dict(value: object) -> TypeGuard[dict[str, Any]]:
 @pytest.mark.integration
 @pytest.mark.asyncio(loop_scope='function')
 class TestWorkflowCtx:
-    """Tests for workflow_context injection."""
+    """Tests for graph_context injection."""
 
     @pytest_asyncio.fixture
     async def setup(
@@ -124,8 +124,8 @@ class TestWorkflowCtx:
         data = loads_json(task_row[0]).unwrap()
         return data if isinstance(data, dict) else {}
 
-    def _build_ctx_from_kwargs(self, kwargs: dict[str, Any]) -> WorkflowContext:
-        """Reconstruct WorkflowContext from injected kwargs.
+    def _build_ctx_from_kwargs(self, kwargs: dict[str, Any]) -> GraphContext:
+        """Reconstruct GraphContext from injected kwargs.
 
         The shape under ``__h_graph_context__``:
             { 'run_id': str,
@@ -140,7 +140,7 @@ class TestWorkflowCtx:
         """
         ctx_data_raw = kwargs.get('__h_graph_context__')
         if not _is_str_keyed_dict(ctx_data_raw):
-            raise AssertionError('workflow_context data missing or invalid')
+            raise AssertionError('graph_context data missing or invalid')
 
         typed_ctx_data = ctx_data_raw
 
@@ -153,7 +153,7 @@ class TestWorkflowCtx:
                         TaskError(
                             code=OperationalCode.RESULT_DESERIALIZATION_ERROR,
                             message=(
-                                f'workflow_context result for node {node_id!r} unavailable '
+                                f'graph_context result for node {node_id!r} unavailable '
                                 f'(engine could not encode at emit time)'
                             ),
                             data={'node_id': node_id},
@@ -162,7 +162,7 @@ class TestWorkflowCtx:
                     continue
                 results_by_id[node_id] = decode_task_result(envelope, Any)
 
-        return WorkflowContext.from_serialized(
+        return GraphContext.from_serialized(
             workflow_id=typed_ctx_data.get('run_id', ''),
             node_index=typed_ctx_data.get('node_index', 0),
             task_name=typed_ctx_data.get('task_name', ''),
@@ -173,17 +173,17 @@ class TestWorkflowCtx:
         self,
         setup: tuple[AsyncSession, PostgresBroker, Horsies],
     ) -> None:
-        """Injected workflow_context supports result_for(node)."""
+        """Injected graph_context supports result_for(node)."""
         session, broker, app = setup
         task_a = make_simple_task(app, 'ctx_inject_a')
 
         @app.task(name='ctx_inject_b')
         def ctx_reader(
-            *, workflow_context: WorkflowContext | None = None,
+            *, graph_context: GraphContext | None = None,
         ) -> Result[int, TaskError]:
-            if workflow_context is None:
+            if graph_context is None:
                 return Err(TaskError(code='NO_CTX', message='missing'))
-            match workflow_context.result_for(node_a):
+            match graph_context.result_for(node_a):
                 case Succeeded(value=value):
                     return Ok(value)
                 case Failed(error=error):
@@ -193,7 +193,7 @@ class TestWorkflowCtx:
         node_b: TaskNode[int] = TaskNode(
             function=ctx_reader,
             waits_for=[node_a],
-            workflow_context_from=[node_a],
+            graph_context_from=[node_a],
         )
 
         spec = make_workflow_spec(
@@ -219,15 +219,15 @@ class TestWorkflowCtx:
         self,
         setup: tuple[AsyncSession, PostgresBroker, Horsies],
     ) -> None:
-        """No workflow_context injected when workflow_context_from is not set."""
+        """No graph_context injected when graph_context_from is not set."""
         session, broker, app = setup
         task_a = make_simple_task(app, 'no_ctx_from_a')
 
         @app.task(name='no_ctx_from_b')
         def ctx_reader(
-            *, workflow_context: WorkflowContext | None = None,
+            *, graph_context: GraphContext | None = None,
         ) -> Result[int, TaskError]:
-            if workflow_context is None:
+            if graph_context is None:
                 return Ok(0)
             return Ok(1)
 
@@ -251,17 +251,17 @@ class TestWorkflowCtx:
         self,
         setup: tuple[AsyncSession, PostgresBroker, Horsies],
     ) -> None:
-        """workflow_meta is injected even when workflow_context_from is not used."""
+        """graph_metadata is injected even when graph_context_from is not used."""
         session, broker, app = setup
         task_a = make_simple_task(app, 'meta_only_a')
 
         @app.task(name='meta_only_b')
         def meta_reader(
-            *, workflow_meta: WorkflowMetadata | None = None,
+            *, graph_metadata: GraphMetadata | None = None,
         ) -> Result[int, TaskError]:
-            if workflow_meta is None:
+            if graph_metadata is None:
                 return Ok(-1)
-            return Ok(workflow_meta.node_index)
+            return Ok(graph_metadata.node_index)
 
         node_a: TaskNode[int] = TaskNode(function=task_a, kwargs={'value': 5})
         node_b: TaskNode[int] = TaskNode(
@@ -286,18 +286,18 @@ class TestWorkflowCtx:
         self,
         setup: tuple[AsyncSession, PostgresBroker, Horsies],
     ) -> None:
-        """workflow_context includes multiple deps and result_for works for each."""
+        """graph_context includes multiple deps and result_for works for each."""
         session, broker, app = setup
         task_a = make_simple_task(app, 'ctx_multi_a')
         task_b = make_simple_task(app, 'ctx_multi_b')
 
         @app.task(name='ctx_multi_c')
         def ctx_reader(
-            *, workflow_context: WorkflowContext | None = None,
+            *, graph_context: GraphContext | None = None,
         ) -> Result[int, TaskError]:
-            if workflow_context is None:
+            if graph_context is None:
                 return Err(TaskError(code='NO_CTX', message='missing'))
-            match (workflow_context.result_for(node_a), workflow_context.result_for(node_b)):
+            match (graph_context.result_for(node_a), graph_context.result_for(node_b)):
                 case (Succeeded(value=first), Succeeded(value=second)):
                     return Ok(first + second)
                 case _:
@@ -310,7 +310,7 @@ class TestWorkflowCtx:
         node_c: TaskNode[int] = TaskNode(
             function=ctx_reader,
             waits_for=[node_a, node_b],
-            workflow_context_from=[node_a, node_b],
+            graph_context_from=[node_a, node_b],
         )
 
         spec = make_workflow_spec(
@@ -331,7 +331,7 @@ class TestWorkflowCtx:
         self,
         setup: tuple[AsyncSession, PostgresBroker, Horsies],
     ) -> None:
-        """SKIPPED dep in workflow_context_from yields UPSTREAM_SKIPPED sentinel."""
+        """SKIPPED dep in graph_context_from yields UPSTREAM_SKIPPED sentinel."""
         session, broker, app = setup
 
         @app.task(name='ctx_skipped_failing')
@@ -342,11 +342,11 @@ class TestWorkflowCtx:
 
         @app.task(name='ctx_skipped_c')
         def ctx_reader(
-            *, workflow_context: WorkflowContext | None = None,
+            *, graph_context: GraphContext | None = None,
         ) -> Result[str, TaskError]:
-            if workflow_context is None:
+            if graph_context is None:
                 return Err(TaskError(code='NO_CTX', message='missing'))
-            match workflow_context.result_for(node_b):
+            match graph_context.result_for(node_b):
                 case Succeeded():
                     return Ok('unexpected')
                 case Failed(error=error):
@@ -357,7 +357,7 @@ class TestWorkflowCtx:
         node_c = TaskNode(
             function=ctx_reader,
             waits_for=[node_b],
-            workflow_context_from=[node_b],
+            graph_context_from=[node_b],
             allow_failed_dependencies=True,
         )
 
@@ -391,7 +391,7 @@ class TestWorkflowCtx:
         self,
         setup: tuple[AsyncSession, PostgresBroker, Horsies],
     ) -> None:
-        """FAILED dep in workflow_context_from yields original TaskError."""
+        """FAILED dep in graph_context_from yields original TaskError."""
         session, broker, app = setup
 
         @app.task(name='ctx_failed_failing')
@@ -400,11 +400,11 @@ class TestWorkflowCtx:
 
         @app.task(name='ctx_failed_c')
         def ctx_reader(
-            *, workflow_context: WorkflowContext | None = None,
+            *, graph_context: GraphContext | None = None,
         ) -> Result[str, TaskError]:
-            if workflow_context is None:
+            if graph_context is None:
                 return Err(TaskError(code='NO_CTX', message='missing'))
-            match workflow_context.result_for(node_a):
+            match graph_context.result_for(node_a):
                 case Succeeded():
                     return Ok('unexpected')
                 case Failed(error=error):
@@ -414,7 +414,7 @@ class TestWorkflowCtx:
         node_c = TaskNode(
             function=ctx_reader,
             waits_for=[node_a],
-            workflow_context_from=[node_a],
+            graph_context_from=[node_a],
             allow_failed_dependencies=True,
         )
 
@@ -447,7 +447,7 @@ class TestWorkflowCtx:
         self,
         setup: tuple[AsyncSession, PostgresBroker, Horsies],
     ) -> None:
-        """Tasks without workflow_context param reject workflow_context_from."""
+        """Tasks without graph_context param reject graph_context_from."""
         session, broker, app = setup
         task_a = make_simple_task(app, 'no_ctx_param_a')
         task_b = make_no_ctx_task(app, 'no_ctx_param_b')
@@ -456,12 +456,12 @@ class TestWorkflowCtx:
         node_b = TaskNode(
             function=task_b,
             waits_for=[node_a],
-            workflow_context_from=[node_a],
+            graph_context_from=[node_a],
         )
 
         with pytest.raises(
             WorkflowValidationError,
-            match='workflow_context_from declared but function missing workflow_context param',
+            match='graph_context_from declared but function missing graph_context param',
         ) as exc_info:
             make_workflow_spec(
                 broker=broker, name='no_ctx_param', tasks=[node_a, node_b]
@@ -472,17 +472,17 @@ class TestWorkflowCtx:
         self,
         setup: tuple[AsyncSession, PostgresBroker, Horsies],
     ) -> None:
-        """Worker reconstructs WorkflowContext and result_for(node) works in task code."""
+        """Worker reconstructs GraphContext and result_for(node) works in task code."""
         session, broker, app = setup
         task_a = make_simple_task(app, 'ctx_worker_a')
 
         @app.task(name='ctx_worker_b')
         def ctx_worker_b(
-            *, workflow_context: WorkflowContext | None = None,
+            *, graph_context: GraphContext | None = None,
         ) -> Result[int, TaskError]:
-            if workflow_context is None:
+            if graph_context is None:
                 return Err(TaskError(code='NO_CTX', message='missing'))
-            match workflow_context.result_for(node_a):
+            match graph_context.result_for(node_a):
                 case Succeeded(value=value):
                     return Ok(value)
                 case Failed(error=error):
@@ -492,7 +492,7 @@ class TestWorkflowCtx:
         node_b: TaskNode[int] = TaskNode(
             function=ctx_worker_b,
             waits_for=[node_a],
-            workflow_context_from=[node_a],
+            graph_context_from=[node_a],
         )
 
         spec = make_workflow_spec(
@@ -549,16 +549,16 @@ class TestWorkflowCtx:
         self,
         setup: tuple[AsyncSession, PostgresBroker, Horsies],
     ) -> None:
-        """Worker injects workflow_meta so required parameter tasks run successfully."""
+        """Worker injects graph_metadata so required parameter tasks run successfully."""
         session, broker, app = setup
         task_a = make_simple_task(app, 'meta_worker_a')
 
         @app.task(name='meta_worker_b')
         def meta_worker_b(
-            *, workflow_meta: WorkflowMetadata,
+            *, graph_metadata: GraphMetadata,
         ) -> Result[str, TaskError]:
             return Ok(
-                f'{workflow_meta.workflow_id}:{workflow_meta.node_index}:{workflow_meta.task_name}'
+                f'{graph_metadata.workflow_id}:{graph_metadata.node_index}:{graph_metadata.task_name}'
             )
 
         node_a: TaskNode[int] = TaskNode(function=task_a, kwargs={'value': 5})
@@ -629,12 +629,12 @@ class TestWorkflowCtx:
 
         @app.task(name='ctx_missing_id_b')
         def ctx_missing_id_b(
-            *, workflow_context: WorkflowContext | None = None,
+            *, graph_context: GraphContext | None = None,
         ) -> Result[int, TaskError]:
-            if workflow_context is None:
+            if graph_context is None:
                 return Err(TaskError(code='NO_CTX', message='missing'))
             # missing_node.node_id is None -> should raise RuntimeError
-            match workflow_context.result_for(missing_node):
+            match graph_context.result_for(missing_node):
                 case Succeeded(value=value):
                     return Ok(value)
                 case Failed(error=error):
@@ -644,7 +644,7 @@ class TestWorkflowCtx:
         node_b: TaskNode[int] = TaskNode(
             function=ctx_missing_id_b,
             waits_for=[node_a],
-            workflow_context_from=[node_a],
+            graph_context_from=[node_a],
         )
 
         spec = make_workflow_spec(
@@ -703,13 +703,13 @@ class TestWorkflowCtx:
         self,
         setup: tuple[AsyncSession, PostgresBroker, Horsies],
     ) -> None:
-        """workflow_context_from referencing a node not in waits_for raises HRS-009."""
+        """graph_context_from referencing a node not in waits_for raises HRS-009."""
         _session, broker, app = setup
         task_a = make_simple_task(app, 'e009_a')
 
         @app.task(name='e009_b')
         def ctx_reader(
-            *, workflow_context: WorkflowContext | None = None,
+            *, graph_context: GraphContext | None = None,
         ) -> Result[int, TaskError]:
             return Ok(0)
 
@@ -717,12 +717,12 @@ class TestWorkflowCtx:
         node_b: TaskNode[int] = TaskNode(
             function=ctx_reader,
             # waits_for intentionally omitted — node_a is NOT a dependency
-            workflow_context_from=[node_a],
+            graph_context_from=[node_a],
         )
 
         with pytest.raises(
             WorkflowValidationError,
-            match='workflow_context_from references task not in waits_for',
+            match='graph_context_from references task not in waits_for',
         ) as exc_info:
             make_workflow_spec(
                 broker=broker, name='e009', tasks=[node_a, node_b],
@@ -739,7 +739,7 @@ class TestWorkflowCtx:
 
         @app.task(name='key_err_b')
         def ctx_reader(
-            *, workflow_context: WorkflowContext | None = None,
+            *, graph_context: GraphContext | None = None,
         ) -> Result[int, TaskError]:
             return Ok(0)
 
@@ -747,7 +747,7 @@ class TestWorkflowCtx:
         node_b: TaskNode[int] = TaskNode(
             function=ctx_reader,
             waits_for=[node_a],
-            workflow_context_from=[node_a],
+            graph_context_from=[node_a],
         )
 
         spec = make_workflow_spec(
@@ -778,7 +778,7 @@ class TestWorkflowCtx:
 
         @app.task(name='has_res_b')
         def ctx_reader(
-            *, workflow_context: WorkflowContext | None = None,
+            *, graph_context: GraphContext | None = None,
         ) -> Result[int, TaskError]:
             return Ok(0)
 
@@ -786,7 +786,7 @@ class TestWorkflowCtx:
         node_b: TaskNode[int] = TaskNode(
             function=ctx_reader,
             waits_for=[node_a],
-            workflow_context_from=[node_a],
+            graph_context_from=[node_a],
         )
 
         spec = make_workflow_spec(
@@ -810,7 +810,7 @@ class TestWorkflowCtx:
 
         @app.task(name='has_res_false_b')
         def ctx_reader(
-            *, workflow_context: WorkflowContext | None = None,
+            *, graph_context: GraphContext | None = None,
         ) -> Result[int, TaskError]:
             return Ok(0)
 
@@ -818,7 +818,7 @@ class TestWorkflowCtx:
         node_b: TaskNode[int] = TaskNode(
             function=ctx_reader,
             waits_for=[node_a],
-            workflow_context_from=[node_a],
+            graph_context_from=[node_a],
         )
 
         spec = make_workflow_spec(
@@ -850,7 +850,7 @@ class TestWorkflowCtx:
 
         @app.task(name='nodekey_b')
         def ctx_reader(
-            *, workflow_context: WorkflowContext | None = None,
+            *, graph_context: GraphContext | None = None,
         ) -> Result[int, TaskError]:
             return Ok(0)
 
@@ -858,7 +858,7 @@ class TestWorkflowCtx:
         node_b: TaskNode[int] = TaskNode(
             function=ctx_reader,
             waits_for=[node_a],
-            workflow_context_from=[node_a],
+            graph_context_from=[node_a],
         )
 
         spec = make_workflow_spec(
@@ -870,7 +870,7 @@ class TestWorkflowCtx:
         kwargs = await self._get_task_kwargs(session, str(handle.workflow_id), 1)
         ctx = self._build_ctx_from_kwargs(kwargs)
 
-        # Use NodeKey with the same node_id that WorkflowSpec assigned to node_a
+        # Use NodeKey with the same node_id that GraphWorkflowSpec assigned to node_a
         assert node_a.node_id is not None
         key: NodeKey[int] = NodeKey(node_id=node_a.node_id)
         assert ctx.result_for(key) == Succeeded(77)
@@ -879,13 +879,13 @@ class TestWorkflowCtx:
         self,
         setup: tuple[AsyncSession, PostgresBroker, Horsies],
     ) -> None:
-        """workflow_context_from=[] behaves like None — no context injected."""
+        """graph_context_from=[] behaves like None — no context injected."""
         session, broker, app = setup
         task_a = make_simple_task(app, 'empty_ctx_a')
 
         @app.task(name='empty_ctx_b')
         def ctx_reader(
-            *, workflow_context: WorkflowContext | None = None,
+            *, graph_context: GraphContext | None = None,
         ) -> Result[int, TaskError]:
             return Ok(0)
 
@@ -893,7 +893,7 @@ class TestWorkflowCtx:
         node_b: TaskNode[int] = TaskNode(
             function=ctx_reader,
             waits_for=[node_a],
-            workflow_context_from=[],
+            graph_context_from=[],
         )
 
         spec = make_workflow_spec(
@@ -909,7 +909,7 @@ class TestWorkflowCtx:
         self,
         setup: tuple[AsyncSession, PostgresBroker, Horsies],
     ) -> None:
-        """Worker silently skips ctx injection when function has no workflow_context param."""
+        """Worker silently skips ctx injection when function has no graph_context param."""
         session, broker, app = setup
         task_a = make_simple_task(app, 'skip_ctx_a')
 
@@ -917,15 +917,15 @@ class TestWorkflowCtx:
         def no_ctx_task(*, value: int = 0) -> Result[int, TaskError]:
             return Ok(value + 100)
 
-        # Build a workflow where node_b has workflow_context_from but the function
-        # does NOT declare workflow_context. Normally WorkflowSpec validation rejects
+        # Build a workflow where node_b has graph_context_from but the function
+        # does NOT declare graph_context. Normally GraphWorkflowSpec validation rejects
         # this (HRS-010), so we bypass validation by manually injecting
         # __h_graph_context__ into the task's kwargs at the DB level.
         node_a: TaskNode[int] = TaskNode(function=task_a, kwargs={'value': 1})
         node_b: TaskNode[int] = TaskNode(
             function=no_ctx_task,
             waits_for=[node_a],
-            # No workflow_context_from — the spec is valid
+            # No graph_context_from — the spec is valid
         )
 
         spec = make_workflow_spec(

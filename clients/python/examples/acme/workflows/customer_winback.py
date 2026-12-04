@@ -19,7 +19,7 @@ from horsies import (
     OnError,
     TaskNode,
     WorkflowDefinition,
-    WorkflowSpec,
+    GraphWorkflowSpec,
 )
 
 from .. import tuning
@@ -43,7 +43,7 @@ class CustomerWinback(WorkflowDefinition[MarketingBlast]):
         older_than_minutes: int,
         *_args: Any,
         **_kwargs: Any,
-    ) -> WorkflowSpec[MarketingBlast]:
+    ) -> GraphWorkflowSpec[MarketingBlast]:
         """Build a fresh spec for one winback campaign."""
         sweep = TaskNode(
             function=abandoned_cart_sweep,
@@ -80,7 +80,7 @@ def build_customer_winback(
     *,
     segment: str,
     older_than_minutes: int,
-) -> WorkflowSpec[MarketingBlast]:
+) -> GraphWorkflowSpec[MarketingBlast]:
     """Build the winback DAG."""
     return CustomerWinback.build_with(
         app,

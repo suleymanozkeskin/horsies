@@ -2,7 +2,7 @@
 
 Each call here is public API of horsies 0.7.0 and of the current release, with
 the same signature in both: ``Horsies``, ``AppConfig``, ``PostgresConfig``,
-``app.task``, ``send``, ``TaskNode``, ``app.workflow``, ``WorkflowSpec.start``,
+``app.task``, ``send``, ``TaskNode``, ``app.workflow``, ``GraphWorkflowSpec.start``,
 ``PostgresBroker.close``. The one difference is that the current ``AppConfig``
 requires ``database_outage_tolerance``, which the v0.7.0 harness leaves out. The harness of each release makes the same calls
 (``crossclient/perf/releases/README.md``), so a comparison of two releases

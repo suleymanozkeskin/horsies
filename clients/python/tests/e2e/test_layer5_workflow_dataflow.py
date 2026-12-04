@@ -1,10 +1,10 @@
-"""Layer 5 e2e tests: workflow data flow (args_from, workflow_context, SKIPPED/FAILED propagation).
+"""Layer 5 e2e tests: workflow data flow (args_from, graph_context, SKIPPED/FAILED propagation).
 
 Tests verify:
 - args_from wiring and serialization across worker boundaries
-- WorkflowContext.result_for() in real execution
+- GraphContext.result_for() in real execution
 - SKIPPED vs FAILED propagation semantics
-- Mixed args_from and workflow_context usage
+- Mixed args_from and graph_context usage
 
 All tests poll the database for the state they wait for.
 """
@@ -19,7 +19,7 @@ import pytest
 from horsies.core.brokers.postgres import PostgresBroker
 from horsies.core.models.outcome import Succeeded, TaskOutcome
 from horsies.core.models.tasks import TaskError
-from horsies.core.models.workflow import NoWorkflowOutput
+from horsies.core.models.workflow import NoGraphOutput
 
 from tests.e2e.helpers.assertions import (
     assert_failed,
@@ -92,7 +92,7 @@ async def test_args_from_single_dependency(broker: PostgresBroker) -> None:
         result = await asyncio.to_thread(handle.get, wait_ms=1000)
 
         # B should have doubled A's value: 5 * 2 = 10
-        assert succeeded_value(result) == NoWorkflowOutput()
+        assert succeeded_value(result) == NoGraphOutput()
         output = await node_outcomes_of(handle)
         # Terminal task is B at index 1
         for key, value in output.items():
@@ -129,7 +129,7 @@ async def test_args_from_multiple_dependencies(broker: PostgresBroker) -> None:
         result = await asyncio.to_thread(handle.get, wait_ms=1000)
 
         # C should have summed A and B: 10 + 20 = 30
-        assert succeeded_value(result) == NoWorkflowOutput()
+        assert succeeded_value(result) == NoGraphOutput()
         output = await node_outcomes_of(handle)
         for key, value in output.items():
             if 'e2e_wf_sum_two' in key:
@@ -141,20 +141,20 @@ async def test_args_from_multiple_dependencies(broker: PostgresBroker) -> None:
 
 
 # =============================================================================
-# T5.3: workflow_context result_for (A → B)
+# T5.3: graph_context result_for (A → B)
 # =============================================================================
 
 
 @pytest.mark.e2e
 @pytest.mark.asyncio(loop_scope='function')
 async def test_workflow_ctx_single_dependency(broker: PostgresBroker) -> None:
-    """T5.3: B accesses A's result via workflow_context.result_for()."""
+    """T5.3: B accesses A's result via graph_context.result_for()."""
     with run_worker(
         DEFAULT_INSTANCE,
         profile='isolated-1',
         ready_check=_make_ready_check(),
     ):
-        # spec_ctx_single: A produces 42, B reads it via workflow_context
+        # spec_ctx_single: A produces 42, B reads it via graph_context
         handle = await start_ok_in_thread(wf_tasks.spec_ctx_single)
 
         status = await wait_for_workflow_completion(
@@ -165,7 +165,7 @@ async def test_workflow_ctx_single_dependency(broker: PostgresBroker) -> None:
         result = await asyncio.to_thread(handle.get, wait_ms=1000)
 
         # B should have read A's value: 42
-        assert succeeded_value(result) == NoWorkflowOutput()
+        assert succeeded_value(result) == NoGraphOutput()
         output = await node_outcomes_of(handle)
         for key, value in output.items():
             if 'e2e_wf_ctx_reader' in key:
@@ -177,14 +177,14 @@ async def test_workflow_ctx_single_dependency(broker: PostgresBroker) -> None:
 
 
 # =============================================================================
-# T5.4: workflow_context with multiple deps (A, B → C)
+# T5.4: graph_context with multiple deps (A, B → C)
 # =============================================================================
 
 
 @pytest.mark.e2e
 @pytest.mark.asyncio(loop_scope='function')
 async def test_workflow_ctx_multiple_dependencies(broker: PostgresBroker) -> None:
-    """T5.4: C accesses both A and B via workflow_context and sums them."""
+    """T5.4: C accesses both A and B via graph_context and sums them."""
     with run_worker(
         DEFAULT_INSTANCE,
         profile='isolated-1',
@@ -201,7 +201,7 @@ async def test_workflow_ctx_multiple_dependencies(broker: PostgresBroker) -> Non
         result = await asyncio.to_thread(handle.get, wait_ms=1000)
 
         # C should have summed A and B via ctx: 100 + 200 = 300
-        assert succeeded_value(result) == NoWorkflowOutput()
+        assert succeeded_value(result) == NoGraphOutput()
         output = await node_outcomes_of(handle)
         for key, value in output.items():
             if 'e2e_wf_ctx_sum' in key:
@@ -250,7 +250,7 @@ async def test_failed_propagation(broker: PostgresBroker) -> None:
 
         # Verify B received A's original error (not UPSTREAM_SKIPPED)
         result = await asyncio.to_thread(handle.get, wait_ms=1000)
-        assert succeeded_value(result) == NoWorkflowOutput()
+        assert succeeded_value(result) == NoGraphOutput()
         output = await node_outcomes_of(handle)
         for key, value in output.items():
             if 'e2e_wf_check_upstream_skipped' in key:
@@ -307,7 +307,7 @@ async def test_skipped_propagation(broker: PostgresBroker) -> None:
 
         # Verify C's result indicates it received UPSTREAM_SKIPPED
         result = await asyncio.to_thread(handle.get, wait_ms=1000)
-        assert succeeded_value(result) == NoWorkflowOutput()
+        assert succeeded_value(result) == NoGraphOutput()
         output = await node_outcomes_of(handle)
         for key, value in output.items():
             if 'e2e_wf_check_upstream_skipped' in key:
@@ -335,7 +335,7 @@ async def test_join_ctx_gating(broker: PostgresBroker) -> None:
         ready_check=_make_ready_check(),
     ):
         # spec_join_ctx_gating: A (100ms), B (300ms), C waits for both with join=any
-        # but workflow_context_from=[B], so C must wait for B
+        # but graph_context_from=[B], so C must wait for B
         handle = await start_ok_in_thread(wf_tasks.spec_join_ctx_gating)
 
         status = await wait_for_workflow_completion(
@@ -363,7 +363,7 @@ async def test_join_ctx_gating(broker: PostgresBroker) -> None:
 
         # Verify C actually received B's result value via ctx
         result = await asyncio.to_thread(handle.get, wait_ms=1000)
-        assert succeeded_value(result) == NoWorkflowOutput()
+        assert succeeded_value(result) == NoGraphOutput()
         output = await node_outcomes_of(handle)
         for key, value in output.items():
             if 'e2e_wf_ctx_reader_str' in key:
@@ -384,14 +384,14 @@ async def test_join_ctx_gating(broker: PostgresBroker) -> None:
 @pytest.mark.e2e
 @pytest.mark.asyncio(loop_scope='function')
 async def test_mixed_args_from_and_ctx(broker: PostgresBroker) -> None:
-    """T5.8: D receives data from both args_from (B) and workflow_context (C)."""
+    """T5.8: D receives data from both args_from (B) and graph_context (C)."""
     with run_worker(
         DEFAULT_INSTANCE,
         profile='isolated-2',
         ready_check=_make_ready_check(),
     ):
         # spec_mixed_dataflow: A produces 7, B doubles (14), C produces 3
-        # D receives B via args_from and C via workflow_context
+        # D receives B via args_from and C via graph_context
         handle = await start_ok_in_thread(wf_tasks.spec_mixed_dataflow)
 
         status = await wait_for_workflow_completion(
@@ -402,7 +402,7 @@ async def test_mixed_args_from_and_ctx(broker: PostgresBroker) -> None:
         result = await asyncio.to_thread(handle.get, wait_ms=1000)
 
         # D should return {"from_args": 14, "from_ctx": 3}
-        assert succeeded_value(result) == NoWorkflowOutput()
+        assert succeeded_value(result) == NoGraphOutput()
         output = await node_outcomes_of(handle)
         for key, value in output.items():
             if 'e2e_wf_mixed_reader' in key:
@@ -447,7 +447,7 @@ async def test_args_from_transitive_chain(broker: PostgresBroker) -> None:
         result = await asyncio.to_thread(handle.get, wait_ms=1000)
 
         # C should have doubled B's doubled value: 3 * 2 * 2 = 12
-        assert succeeded_value(result) == NoWorkflowOutput()
+        assert succeeded_value(result) == NoGraphOutput()
         output = await node_outcomes_of(handle)
         for key, value in output.items():
             if 'e2e_wf_double_chain' in key:
@@ -520,7 +520,7 @@ async def test_args_from_dict_serialization(broker: PostgresBroker) -> None:
 
         result = await asyncio.to_thread(handle.get, wait_ms=1000)
 
-        assert succeeded_value(result) == NoWorkflowOutput()
+        assert succeeded_value(result) == NoGraphOutput()
 
         output = await node_outcomes_of(handle)
         for key, value in output.items():
@@ -545,14 +545,14 @@ async def test_args_from_dict_serialization(broker: PostgresBroker) -> None:
 
 
 # =============================================================================
-# T5.12: Same node via both args_from and workflow_context (dual injection)
+# T5.12: Same node via both args_from and graph_context (dual injection)
 # =============================================================================
 
 
 @pytest.mark.e2e
 @pytest.mark.asyncio(loop_scope='function')
 async def test_dual_injection_same_node(broker: PostgresBroker) -> None:
-    """T5.12: B reads A via both args_from and workflow_context without interference."""
+    """T5.12: B reads A via both args_from and graph_context without interference."""
     with run_worker(
         DEFAULT_INSTANCE,
         profile='isolated-1',
@@ -568,7 +568,7 @@ async def test_dual_injection_same_node(broker: PostgresBroker) -> None:
         result = await asyncio.to_thread(handle.get, wait_ms=1000)
 
         # Both paths should deliver the same value (77)
-        assert succeeded_value(result) == NoWorkflowOutput()
+        assert succeeded_value(result) == NoGraphOutput()
         output = await node_outcomes_of(handle)
         for key, value in output.items():
             if 'e2e_wf_dual_reader' in key:

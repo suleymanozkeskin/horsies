@@ -20,7 +20,7 @@ from horsies import (
     OnError,
     TaskNode,
     WorkflowDefinition,
-    WorkflowSpec,
+    GraphWorkflowSpec,
 )
 
 from ..app import app
@@ -43,7 +43,7 @@ class WarehouseTransfer(WorkflowDefinition[StockRelease]):
         quantity: int,
         *_args: Any,
         **_kwargs: Any,
-    ) -> WorkflowSpec[StockRelease]:
+    ) -> GraphWorkflowSpec[StockRelease]:
         """Build a fresh spec for one transfer."""
         allocate = TaskNode(
             function=allocate_warehouse,
@@ -72,6 +72,6 @@ def build_warehouse_transfer(
     *,
     sku: str,
     quantity: int,
-) -> WorkflowSpec[StockRelease]:
+) -> GraphWorkflowSpec[StockRelease]:
     """Build the transfer DAG."""
     return WarehouseTransfer.build_with(app, sku=sku, quantity=quantity)

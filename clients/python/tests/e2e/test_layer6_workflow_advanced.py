@@ -93,7 +93,7 @@ async def test_quorum_ctx_gating(broker: PostgresBroker) -> None:
         ready_check=_make_ready_check(),
     ):
         # spec_quorum_ctx_gating: A(100ms), B(150ms), C(300ms) -> D
-        # D has join=quorum, min_success=2, workflow_context_from=[C]
+        # D has join=quorum, min_success=2, graph_context_from=[C]
         # A and B complete first (satisfying quorum), but D must wait for C
         handle = await start_ok_in_thread(wf_tasks.spec_quorum_ctx_gating)
 

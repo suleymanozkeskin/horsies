@@ -58,7 +58,7 @@ from horsies.core.models.outcome import (
     ReadUnknownCustomCode,
     ReadWaitInsideTask,
     ReadWaitTimeout,
-    ReadWorkflowNotFound,
+    ReadRunNotFound,
     Succeeded,
     TaskOutcome,
 )
@@ -117,7 +117,7 @@ def _is_final_error(error: ReadError) -> bool:
         case (
             ReadWaitTimeout()
             | ReadTaskNotFound()
-            | ReadWorkflowNotFound()
+            | ReadRunNotFound()
             | ReadNodeNotFound()
             | ReadResultNotReady()
             | ReadWaitInsideTask()

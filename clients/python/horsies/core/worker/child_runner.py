@@ -81,8 +81,8 @@ from horsies.core.codec.validation_errors import ValueValidationError, exception
 # Engine transport keys (strict-serde §8). Pinned here so the worker
 # consumer stays in lockstep with the engine emitters in
 # ``clients/python/horsies/core/workflows/engine.py``.
-_ENGINE_KEY_WORKFLOW_CTX = '__h_graph_context__'
-_ENGINE_KEY_WORKFLOW_META = '__h_graph_meta__'
+_ENGINE_KEY_GRAPH_CONTEXT = '__h_graph_context__'
+_ENGINE_KEY_GRAPH_METADATA = '__h_graph_meta__'
 _ENGINE_KEY_TASKRESULT_ENVELOPE = '__h_taskresult_envelope__'
 from horsies.core.models.boot_failure import ThreadStartRefusedError
 from horsies.core.models.schema_mode import AppRole
@@ -1563,23 +1563,23 @@ def _prepare_task_call(
             case _ as unreachable:
                 assert_never(unreachable)
 
-    # Handle workflow injection payloads (workflow_context / workflow_meta).
-    workflow_ctx_data = kwargs.pop(_ENGINE_KEY_WORKFLOW_CTX, None)
-    workflow_meta_data = kwargs.pop(_ENGINE_KEY_WORKFLOW_META, None)
-    if workflow_ctx_data is not None or workflow_meta_data is not None:
+    # Handle workflow injection payloads (graph_context / graph_metadata).
+    graph_context_data = kwargs.pop(_ENGINE_KEY_GRAPH_CONTEXT, None)
+    graph_metadata_data = kwargs.pop(_ENGINE_KEY_GRAPH_METADATA, None)
+    if graph_context_data is not None or graph_metadata_data is not None:
         import inspect
 
         underlying_fn = underlying_task_fn(task)
         sig = inspect.signature(underlying_fn)
-        if workflow_ctx_data is not None and 'workflow_context' in sig.parameters:
+        if graph_context_data is not None and 'graph_context' in sig.parameters:
             from horsies.core.models.workflow import (
-                WorkflowContext,
-                SubWorkflowSummary,
+                GraphContext,
+                ChildRunSummary,
             )
 
-            results_by_id_raw = workflow_ctx_data.get('results_by_id', {})
-            task_name_by_id = workflow_ctx_data.get('task_name_by_id', {})
-            definition_key_by_id = workflow_ctx_data.get(
+            results_by_id_raw = graph_context_data.get('results_by_id', {})
+            task_name_by_id = graph_context_data.get('task_name_by_id', {})
+            definition_key_by_id = graph_context_data.get(
                 'definition_key_by_id', {},
             )
             results_by_id: dict[str, TaskOutcome[Any, TaskError[Any]]] = {}
@@ -1593,7 +1593,7 @@ def _prepare_task_call(
                         TaskError(
                             code=OperationalCode.RESULT_DESERIALIZATION_ERROR,
                             message=(
-                                f'workflow_context result for node '
+                                f'graph_context result for node '
                                 f'{node_id!r} unavailable (source '
                                 f'task not registered at encode '
                                 f'time)'
@@ -1608,7 +1608,7 @@ def _prepare_task_call(
                         TaskError(
                             code=OperationalCode.RESULT_DESERIALIZATION_ERROR,
                             message=(
-                                f'workflow_context missing task_name for '
+                                f'graph_context missing task_name for '
                                 f'node {node_id!r}; cannot decode'
                             ),
                             data={'node_id': node_id},
@@ -1634,7 +1634,7 @@ def _prepare_task_call(
                         TaskError(
                             code=OperationalCode.RESULT_DESERIALIZATION_ERROR,
                             message=(
-                                f'workflow_context source '
+                                f'graph_context source '
                                 f'{source_task_name!r} not '
                                 f'registered in this process (no task '
                                 f'or workflow definition with this name)'
@@ -1665,7 +1665,7 @@ def _prepare_task_call(
                             code=OperationalCode.RESULT_DESERIALIZATION_ERROR,
                             message=(
                                 f'decode_task_result failed for '
-                                f'workflow_context node {node_id!r}: '
+                                f'graph_context node {node_id!r}: '
                                 f'{exc}'
                             ),
                             data={
@@ -1675,8 +1675,8 @@ def _prepare_task_call(
                         ),
                     )
 
-            summaries_by_id_raw = workflow_ctx_data.get('summaries_by_id', {})
-            summaries_by_id: dict[str, SubWorkflowSummary[Any]] = {}
+            summaries_by_id_raw = graph_context_data.get('summaries_by_id', {})
+            summaries_by_id: dict[str, ChildRunSummary[Any]] = {}
             for node_id, summary_json in summaries_by_id_raw.items():
                 if isinstance(summary_json, str):
                     sj = loads_json(summary_json)
@@ -1685,7 +1685,7 @@ def _prepare_task_call(
                             task_name, sj.err_value
                         )
                     try:
-                        summaries_by_id[node_id] = SubWorkflowSummary.from_json(
+                        summaries_by_id[node_id] = ChildRunSummary.from_json(
                             sj.ok_value,
                         )
                     except ValueError as summary_exc:
@@ -1696,20 +1696,20 @@ def _prepare_task_call(
             # The engine payload keeps its stored keys (`run_id`,
             # `results_by_id`, `summaries_by_id`): SQL writes them. They map
             # here to the API names of the context.
-            kwargs['workflow_context'] = WorkflowContext.from_serialized(
-                workflow_id=workflow_ctx_data.get('run_id', ''),
-                node_index=workflow_ctx_data.get('node_index', 0),
-                task_name=workflow_ctx_data.get('task_name', ''),
+            kwargs['graph_context'] = GraphContext.from_serialized(
+                workflow_id=graph_context_data.get('run_id', ''),
+                node_index=graph_context_data.get('node_index', 0),
+                task_name=graph_context_data.get('task_name', ''),
                 results_by_node_id=results_by_id,
                 summaries_by_node_id=summaries_by_id,
             )
-        # If task doesn't declare workflow_context, silently skip injection.
+        # If task doesn't declare graph_context, silently skip injection.
 
-        if workflow_meta_data is not None and 'workflow_meta' in sig.parameters:
-            from horsies.core.models.workflow import WorkflowMetadata
+        if graph_metadata_data is not None and 'graph_metadata' in sig.parameters:
+            from horsies.core.models.workflow import GraphMetadata
 
-            if isinstance(workflow_meta_data, dict):
-                meta_dict = cast(dict[str, Any], workflow_meta_data)
+            if isinstance(graph_metadata_data, dict):
+                meta_dict = cast(dict[str, Any], graph_metadata_data)
                 task_index_raw: Any = meta_dict.get('node_index', 0)
                 try:
                     task_index_value = int(task_index_raw)
@@ -1718,12 +1718,12 @@ def _prepare_task_call(
 
                 # The stored key `run_id` (written by SQL) maps to the API
                 # name `workflow_id`.
-                kwargs['workflow_meta'] = WorkflowMetadata(
+                kwargs['graph_metadata'] = GraphMetadata(
                     workflow_id=str(meta_dict.get('run_id', '')),
                     node_index=task_index_value,
                     task_name=str(meta_dict.get('task_name', '')),
                 )
-        # If task doesn't declare workflow_meta, silently skip injection.
+        # If task doesn't declare graph_metadata, silently skip injection.
 
     try:
         kwargs = fill_omitted_defaults(underlying_fn, kwargs)
@@ -1763,7 +1763,7 @@ def _context_entry(
         case Err(err_value=unknown):
             return Failed(TaskError(
                 code=OperationalCode.RESULT_DESERIALIZATION_ERROR,
-                message=f'workflow_context node {node_id!r}: {unknown.message}',
+                message=f'graph_context node {node_id!r}: {unknown.message}',
                 data={'node_id': node_id, 'custom_code': unknown.custom_code},
             ))
 

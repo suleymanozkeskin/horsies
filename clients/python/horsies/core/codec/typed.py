@@ -59,7 +59,7 @@ from horsies.core.codec.validation_errors import (
 )
 from horsies.core.logging import get_logger
 from horsies.core.models.outcome import Failed, Succeeded, TaskOutcome
-from horsies.core.models.tasks import SubWorkflowFailure, TaskError
+from horsies.core.models.tasks import ChildRunFailure, TaskError
 from horsies.core.types.result import Err, Ok, Result
 
 logger = get_logger('codec')
@@ -1234,8 +1234,8 @@ def reportable_error(
     read its code. So this function is total: a bad `data` or a bad subclass field
     never costs the code.
 
-    Order: the error as it is; with `data` replaced; for a `SubWorkflowFailure`,
-    with its summary repaired, so that `case SubWorkflowFailure()` still matches;
+    Order: the error as it is; with `data` replaced; for a `ChildRunFailure`,
+    with its summary repaired, so that `case ChildRunFailure()` still matches;
     and last a plain `TaskError`.
 
     A refusal logs at ERROR with subject and cause. A value from a library path
@@ -1269,7 +1269,7 @@ def reportable_error(
     without_data = escaped.model_copy(update={'data': {'data_refused': cause}})
     if _report_refusal(without_data) is None:
         return without_data
-    if isinstance(without_data, SubWorkflowFailure):
+    if isinstance(without_data, ChildRunFailure):
         repaired = _repaired_subworkflow_error(without_data)
         if repaired is not None:
             return repaired
@@ -1370,18 +1370,18 @@ def _report_refusal(err: TaskError) -> str | None:
     return None
 
 
-def _repaired_subworkflow_error(err: SubWorkflowFailure) -> TaskError | None:
-    """Keep the class of a `SubWorkflowFailure`, and drop only what cannot cross.
+def _repaired_subworkflow_error(err: ChildRunFailure) -> TaskError | None:
+    """Keep the class of a `ChildRunFailure`, and drop only what cannot cross.
 
     It runs under a guard: a dataclass does not check its fields, so task code can
     put anything in the summary.
     """
     try:
-        summary = err.sub_workflow_summary
+        summary = err.child_run_summary
         text = summary.error_summary
         repaired = err.model_copy(update={
-            'sub_workflow_id': escape_lone_surrogates(err.sub_workflow_id),
-            'sub_workflow_summary': dataclasses.replace(
+            'child_run_id': escape_lone_surrogates(err.child_run_id),
+            'child_run_summary': dataclasses.replace(
                 summary,
                 output=None,
                 error_summary=None if text is None else escape_lone_surrogates(text),
@@ -1404,14 +1404,13 @@ _MODEL_CODE_FIELD: Final = 'code'
 _STORED_KEY_OF_FIELD: Final[types.MappingProxyType[str, str]] = types.MappingProxyType(
     {
         _MODEL_CODE_FIELD: _STORED_CODE_KEY,
-        'sub_workflow_id': 'child_run_id',
-        'sub_workflow_summary': 'child_run_summary',
     }
 )
-"""The stored key of each field of a ``TaskError`` or ``SubWorkflowFailure``
+"""The stored key of each field of a ``TaskError`` or ``ChildRunFailure``
 whose stored key differs from the field name. The core writes and reads the
 same keys (``core/src/core/task/error.rs``). Every other field is stored
-under its own name."""
+under its own name, the two ``ChildRunFailure`` fields ``child_run_id`` and
+``child_run_summary`` included."""
 
 _FIELD_OF_STORED_KEY: Final[types.MappingProxyType[str, str]] = types.MappingProxyType(
     {stored: field for field, stored in _STORED_KEY_OF_FIELD.items()}
@@ -1449,9 +1448,9 @@ def _model_error_form(err_slot: Json) -> Json:
 
     Raises:
         ValueValidationError: the object holds a field name of
-            ``_STORED_KEY_OF_FIELD`` as a key (for example ``code`` or
-            ``sub_workflow_id``). A stored task error has no such key, so the
-            read does not take it as that field.
+            ``_STORED_KEY_OF_FIELD`` as a key (``code``). A stored task
+            error has no such key, so the read does not take it as that
+            field.
     """
     match err_slot:
         case dict():
@@ -1475,18 +1474,17 @@ def encode_task_error(err: TaskError) -> Json:
 
     Symmetric counterpart to ``decode_task_error``. Routes the encode
     through ``TypeAdapter(type(err))`` so subclass-only fields (notably
-    ``SubWorkflowFailure.sub_workflow_id`` / ``sub_workflow_summary``)
+    ``ChildRunFailure.child_run_id`` / ``child_run_summary``)
     survive the wire round-trip. ``encode_value(err, TaskError)`` would
     silently strip them.
 
     The stored key of the code is ``error_code`` (``_STORED_CODE_KEY``), at
-    the place of the field ``code``; the stored keys of the two
-    ``SubWorkflowFailure`` fields are ``child_run_id`` and
-    ``child_run_summary`` (``_STORED_KEY_OF_FIELD``).
+    the place of the field ``code``; every other field, the two
+    ``ChildRunFailure`` fields included, is stored under its own name.
 
     Args:
         err: A ``TaskError`` instance — may be the base class or any
-            library-known subclass such as ``SubWorkflowFailure``.
+            library-known subclass such as ``ChildRunFailure``.
 
     Returns:
         The encoded JSON payload carrying every field present on the
@@ -1509,20 +1507,18 @@ def decode_task_error(err_slot: Json) -> TaskError:
     rules can never drift between callers.
 
     The strict codec uses ``TypeAdapter(TaskError)`` which drops fields
-    declared only on subclasses (notably ``SubWorkflowFailure``'s
-    ``sub_workflow_id`` / ``sub_workflow_summary``). The core engine
-    writes the stored ``SubWorkflowFailure.model_dump(...)`` of a sub-workflow failure into the parent
+    declared only on subclasses (notably ``ChildRunFailure``'s
+    ``child_run_id`` / ``child_run_summary``). The core engine
+    writes the stored ``ChildRunFailure.model_dump(...)`` of a sub-workflow failure into the parent
     node; without polymorphic decode those subclass fields would be
     silently lost when downstream consumers read the parent node's
     outcome.
 
-    The stored key ``error_code`` becomes the field ``code``, and the
-    stored keys ``child_run_id`` and ``child_run_summary`` become the fields
-    ``sub_workflow_id`` and ``sub_workflow_summary``. A stored object with a
-    field name of them as a key (for example ``code``) is refused: the read
-    takes each field only from its stored key.
+    The stored key ``error_code`` becomes the field ``code``. A stored
+    object with the key ``code`` is refused: the read takes the field only
+    from its stored key.
 
-    Discriminator: inspect the payload's keys. SubWorkflowFailure-specific
+    Discriminator: inspect the payload's keys. ChildRunFailure-specific
     fields (stored key ``child_run_id``) identify the subclass; everything else
     decodes as plain ``TaskError``. The reserved-key scan
     (``_scan_task_error_user_fields``) still applies in both branches
@@ -1532,7 +1528,7 @@ def decode_task_error(err_slot: Json) -> TaskError:
         err_slot: The raw err-slot value from a stored task result envelope.
 
     Returns:
-        A ``TaskError`` (or ``SubWorkflowFailure``) instance.
+        A ``TaskError`` (or ``ChildRunFailure``) instance.
 
     Raises:
         StrictJsonError: on reserved-key smuggling inside the err
@@ -1544,14 +1540,14 @@ def decode_task_error(err_slot: Json) -> TaskError:
     model_form = _model_error_form(err_slot)
     if (
         isinstance(model_form, dict)
-        and 'sub_workflow_id' in cast('dict[str, Json]', model_form)
+        and 'child_run_id' in cast('dict[str, Json]', model_form)
     ):
-        decoded = decode_value(model_form, SubWorkflowFailure)
-        if not isinstance(decoded, SubWorkflowFailure):
+        decoded = decode_value(model_form, ChildRunFailure)
+        if not isinstance(decoded, ChildRunFailure):
             # Defensive: TypeAdapter should always return the concrete
             # class. If it ever doesn't, refuse to silently downgrade.
             raise StrictJsonError(
-                f'SubWorkflowFailure decode returned '
+                f'ChildRunFailure decode returned '
                 f'{type(decoded).__name__!r}',
             )
         return decoded
@@ -1649,8 +1645,8 @@ def decode_task_result(
     ok_slot = envelope.get('ok')
     err_slot = envelope.get('err')
     if err_slot is not None:
-        # Polymorphic decode preserves SubWorkflowFailure subclass fields
-        # (``sub_workflow_id`` / ``sub_workflow_summary``). The core
+        # Polymorphic decode preserves ChildRunFailure subclass fields
+        # (``child_run_id`` / ``child_run_summary``). The core
         # engine stores these in the parent node; without subclass
         # routing TypeAdapter(TaskError) would drop them.
         return Failed(decode_task_error(err_slot))

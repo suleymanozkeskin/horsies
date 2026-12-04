@@ -1,7 +1,7 @@
 """A ``SubWorkflowNode`` is valid in ``SuccessCase.required`` and ``SuccessPolicy.optional``.
 
 Each reader of the success policy accepts the node: spec validation, the copy
-that remaps references to node copies (``WorkflowSpec`` and
+that remaps references to node copies (``GraphWorkflowSpec`` and
 ``WorkflowDefinition.build``), the serializer at workflow start, the
 serializer at child workflow start, and ``evaluate_workflow_success``.
 """
@@ -21,14 +21,14 @@ from horsies.core.models.app import AppConfig
 from horsies.core.models.broker import PostgresConfig
 from horsies.core.models.tasks import TaskError
 from horsies.core.models.workflow import (
-    NoWorkflowOutput,
+    NoGraphOutput,
     SubWorkflowNode,
     SuccessCase,
     SuccessPolicy,
     TaskNode,
     WorkflowDefinition,
     WorkflowDefinitionConfig,
-    WorkflowSpec,
+    GraphWorkflowSpec,
 )
 from horsies.core.task_decorator import TaskFunction
 from horsies.core.types.result import Ok, Result
@@ -117,7 +117,7 @@ class TestSpecCopy:
             optional=[optional_child],
         )
 
-        spec: WorkflowSpec[Any] = WorkflowSpec(
+        spec: GraphWorkflowSpec[Any] = GraphWorkflowSpec(
             name='sp_copy', nodes=[child, optional_child], success_policy=policy,
         )
 
@@ -134,7 +134,7 @@ class TestDefinitionCopy:
         app, work = _app_with_tasks()
         child_definition = _child_definition(work)
 
-        class Parent(WorkflowDefinition[NoWorkflowOutput]):
+        class Parent(WorkflowDefinition[NoGraphOutput]):
             name = 'success_policy_sub_parent'
             definition_key = _key('parent')
             child = SubWorkflowNode(workflow_definition=child_definition)
@@ -147,7 +147,7 @@ class TestDefinitionCopy:
                 ),
             )
 
-        spec: WorkflowSpec[Any] = Parent.build(app)
+        spec: GraphWorkflowSpec[Any] = Parent.build(app)
 
         assert spec.success_policy is not None
         copied_child = next(

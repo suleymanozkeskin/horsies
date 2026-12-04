@@ -1,4 +1,4 @@
-"""Integration tests for WorkflowHandle API."""
+"""Integration tests for GraphWorkflowHandle API."""
 
 from __future__ import annotations
 
@@ -29,14 +29,14 @@ from horsies.core.models.outcome import (
     ReadNodeNotFound,
     ReadResultNotReady,
     ReadWaitTimeout,
-    ReadWorkflowNotFound,
+    ReadRunNotFound,
     Succeeded,
 )
 from horsies.core.models.tasks import TaskError, OutcomeCode
 from horsies.core.models.workflow import (
     NodeKey,
     TaskNode,
-    WorkflowHandle,
+    GraphWorkflowHandle,
     WorkflowStatus,
     WorkflowNodeStatus,
     OnError,
@@ -120,7 +120,7 @@ async def _workflow_completed_at(
 @pytest.mark.integration
 @pytest.mark.asyncio(loop_scope='function')
 class TestWorkflowHandleStatus:
-    """Tests for WorkflowHandle.status()."""
+    """Tests for GraphWorkflowHandle.status()."""
 
     async def test_status_running(
         self,
@@ -153,7 +153,7 @@ class TestWorkflowHandleStatus:
         broker: PostgresBroker,
     ) -> None:
         """status_async() returns Err(WORKFLOW_NOT_FOUND) for nonexistent workflow_id."""
-        handle = WorkflowHandle(
+        handle = GraphWorkflowHandle(
             workflow_id=uuid.uuid4(),
             broker=broker,
         )
@@ -172,7 +172,7 @@ class TestWorkflowHandleStatus:
 @pytest.mark.integration
 @pytest.mark.asyncio(loop_scope='function')
 class TestWorkflowHandleGet:
-    """Tests for WorkflowHandle.get()."""
+    """Tests for GraphWorkflowHandle.get()."""
 
 
     async def test_paused_expiry_sets_completed_at_on_the_skipped_nodes(
@@ -287,14 +287,14 @@ class TestWorkflowHandleGet:
         clean_workflow_tables: None,
         broker: PostgresBroker,
     ) -> None:
-        """get_async() returns Err(ReadWorkflowNotFound) for nonexistent workflow."""
-        handle = WorkflowHandle(
+        """get_async() returns Err(ReadRunNotFound) for nonexistent workflow."""
+        handle = GraphWorkflowHandle(
             workflow_id=uuid.uuid4(),
             broker=broker,
         )
 
         result = await handle.get_async(wait_ms=500)
-        assert isinstance(result, Err) and isinstance(result.err_value, ReadWorkflowNotFound), result
+        assert isinstance(result, Err) and isinstance(result.err_value, ReadRunNotFound), result
 
 
 # =============================================================================
@@ -305,7 +305,7 @@ class TestWorkflowHandleGet:
 @pytest.mark.integration
 @pytest.mark.asyncio(loop_scope='function')
 class TestWorkflowHandleResults:
-    """Tests for WorkflowHandle.results(), result_for(), and tasks()."""
+    """Tests for GraphWorkflowHandle.results(), result_for(), and tasks()."""
 
 
     async def test_result_for_returns_error_when_not_ready(
@@ -353,12 +353,12 @@ class TestWorkflowHandleResults:
         clean_workflow_tables: None,
         broker: PostgresBroker,
     ) -> None:
-        """result_for() returns Err(ReadWorkflowNotFound) when no workflow has the id."""
-        handle = WorkflowHandle(workflow_id=uuid.uuid4(), broker=broker)
+        """result_for() returns Err(ReadRunNotFound) when no workflow has the id."""
+        handle = GraphWorkflowHandle(workflow_id=uuid.uuid4(), broker=broker)
 
         result = await handle.result_for_async(NodeKey(node_id='any_node'))
 
-        assert isinstance(result, Err) and isinstance(result.err_value, ReadWorkflowNotFound), result
+        assert isinstance(result, Err) and isinstance(result.err_value, ReadRunNotFound), result
 
     async def test_result_for_missing_node_id_returns_error(
         self,
@@ -418,7 +418,7 @@ class TestWorkflowHandleResults:
         broker: PostgresBroker,
         app: Horsies,
     ) -> None:
-        """tasks() returns WorkflowNodeInfo list."""
+        """tasks() returns GraphNodeInfo list."""
         task_a = make_simple_task(app, 'tasks_info_a')
         task_b = make_simple_task(app, 'tasks_info_b')
 
@@ -505,7 +505,7 @@ class TestWorkflowHandleResults:
 @pytest.mark.integration
 @pytest.mark.asyncio(loop_scope='function')
 class TestWorkflowHandleSubWorkflowFields:
-    """Tests for sub_workflow_id and sub_workflow_summary fields on WorkflowNodeInfo."""
+    """Tests for child_run_id and child_run_summary fields on GraphNodeInfo."""
 
     async def test_regular_task_has_none_subworkflow_fields(
         self,
@@ -514,7 +514,7 @@ class TestWorkflowHandleSubWorkflowFields:
         broker: PostgresBroker,
         app: Horsies,
     ) -> None:
-        """Regular TaskNode has sub_workflow_id=None and sub_workflow_summary=None."""
+        """Regular TaskNode has child_run_id=None and child_run_summary=None."""
         task_a = make_simple_task(app, 'subwf_regular_a')
         node_a = TaskNode(function=task_a, kwargs={'value': 1})
 
@@ -526,8 +526,8 @@ class TestWorkflowHandleSubWorkflowFields:
         tasks_r = await handle.nodes_async()
         assert is_ok(tasks_r)
         task_info = tasks_r.ok_value[0]
-        assert task_info.sub_workflow_id is None
-        assert task_info.sub_workflow_summary is None
+        assert task_info.child_run_id is None
+        assert task_info.child_run_summary is None
 
     async def test_subworkflow_node_exposes_sub_workflow_id(
         self,
@@ -536,7 +536,7 @@ class TestWorkflowHandleSubWorkflowFields:
         broker: PostgresBroker,
         app: Horsies,
     ) -> None:
-        """When sub_workflow_id is set (child started), tasks_async() exposes it."""
+        """When child_run_id is set (child started), tasks_async() exposes it."""
         task_a = make_simple_task(app, 'subwf_id_a')
         node_a = TaskNode(function=task_a, kwargs={'value': 1})
 
@@ -575,8 +575,8 @@ class TestWorkflowHandleSubWorkflowFields:
         tasks_r = await handle.nodes_async()
         assert is_ok(tasks_r)
         task_info = tasks_r.ok_value[0]
-        assert task_info.sub_workflow_id == child_wf_id
-        assert task_info.sub_workflow_summary is None
+        assert task_info.child_run_id == child_wf_id
+        assert task_info.child_run_summary is None
 
     async def test_subworkflow_node_with_valid_summary(
         self,
@@ -585,7 +585,7 @@ class TestWorkflowHandleSubWorkflowFields:
         broker: PostgresBroker,
         app: Horsies,
     ) -> None:
-        """Completed subworkflow node has both sub_workflow_id and sub_workflow_summary."""
+        """Completed subworkflow node has both child_run_id and child_run_summary."""
         task_a = make_simple_task(app, 'subwf_summary_a')
         node_a = TaskNode(function=task_a, kwargs={'value': 1})
 
@@ -606,7 +606,7 @@ class TestWorkflowHandleSubWorkflowFields:
             """),
             {'child_id': child_wf_id, 'wf_id': handle.workflow_id},
         )
-        # Bare summary dict — the shape SubWorkflowSummary.to_json() now writes
+        # Bare summary dict — the shape ChildRunSummary.to_json() now writes
         # (the legacy __dataclass__ envelope was retired).
         summary_json = (
             '{"status": "COMPLETED", "output": null,'
@@ -636,10 +636,10 @@ class TestWorkflowHandleSubWorkflowFields:
         tasks_r = await handle.nodes_async()
         assert is_ok(tasks_r)
         task_info = tasks_r.ok_value[0]
-        assert task_info.sub_workflow_id == child_wf_id
-        assert task_info.sub_workflow_summary is not None
+        assert task_info.child_run_id == child_wf_id
+        assert task_info.child_run_summary is not None
 
-        summary = task_info.sub_workflow_summary
+        summary = task_info.child_run_summary
         assert summary.status == WorkflowStatus.COMPLETED
         assert summary.total_nodes == 3
         assert summary.completed_nodes == 3
@@ -654,7 +654,7 @@ class TestWorkflowHandleSubWorkflowFields:
         broker: PostgresBroker,
         app: Horsies,
     ) -> None:
-        """Corrupt sub_workflow_summary JSON is Err(WorkflowHandleStoredDataInvalid) with the cause."""
+        """Corrupt child_run_summary JSON is Err(WorkflowHandleStoredDataInvalid) with the cause."""
         task_a = make_simple_task(app, 'subwf_corrupt_a')
         node_a = TaskNode(function=task_a, kwargs={'value': 1})
 
@@ -771,7 +771,7 @@ class TestWorkflowHandleSubWorkflowFields:
 @pytest.mark.integration
 @pytest.mark.asyncio(loop_scope='function')
 class TestWorkflowHandleCancel:
-    """Tests for WorkflowHandle.cancel()."""
+    """Tests for GraphWorkflowHandle.cancel()."""
 
     async def test_cancel_marks_cancelled(
         self,
@@ -1252,7 +1252,7 @@ class TestWorkflowHandleCancel:
         broker: PostgresBroker,
     ) -> None:
         """cancel_async() returns Err(WORKFLOW_NOT_FOUND) for nonexistent workflow."""
-        handle = WorkflowHandle(
+        handle = GraphWorkflowHandle(
             workflow_id=uuid.uuid4(),
             broker=broker,
         )
@@ -1271,7 +1271,7 @@ class TestWorkflowHandleCancel:
 @pytest.mark.integration
 @pytest.mark.asyncio(loop_scope='function')
 class TestWorkflowHandlePauseResume:
-    """Tests for WorkflowHandle.pause() and resume()."""
+    """Tests for GraphWorkflowHandle.pause() and resume()."""
 
     async def test_pause_running_returns_true(
         self,
@@ -1378,7 +1378,7 @@ class TestWorkflowHandlePauseResume:
         broker: PostgresBroker,
     ) -> None:
         """pause_async() returns Err(WORKFLOW_NOT_FOUND) for nonexistent workflow."""
-        handle = WorkflowHandle(
+        handle = GraphWorkflowHandle(
             workflow_id=uuid.uuid4(),
             broker=broker,
         )
@@ -1394,7 +1394,7 @@ class TestWorkflowHandlePauseResume:
         broker: PostgresBroker,
     ) -> None:
         """resume_async() returns Err(WORKFLOW_NOT_FOUND) for nonexistent workflow."""
-        handle = WorkflowHandle(
+        handle = GraphWorkflowHandle(
             workflow_id=uuid.uuid4(),
             broker=broker,
         )
@@ -1475,7 +1475,7 @@ def _assert_failed_connect(
 @pytest.mark.integration
 @pytest.mark.asyncio(loop_scope='function')
 class TestWorkflowHandleInfraErrors:
-    """Tests for infrastructure error handling in WorkflowHandle methods."""
+    """Tests for infrastructure error handling in GraphWorkflowHandle methods."""
 
     async def _started_on_an_unreachable_database(
         self,
@@ -1483,7 +1483,7 @@ class TestWorkflowHandleInfraErrors:
         unreachable_broker: PostgresBroker,
         app: Horsies,
         name: str,
-    ) -> WorkflowHandle[Any]:
+    ) -> GraphWorkflowHandle[Any]:
         """A workflow started on ``broker``, and a handle of it on a broker
         whose core cannot reach the database. The handle's reads and writes
         run in the core; each fails at its first statement, where the core
@@ -1492,7 +1492,7 @@ class TestWorkflowHandleInfraErrors:
         node_a = TaskNode(function=task_a, kwargs={'value': 1})
         spec = make_workflow_spec(broker=broker, name=name, tasks=[node_a])
         started = await start_ok(spec, broker)
-        return WorkflowHandle(workflow_id=started.workflow_id, broker=unreachable_broker)
+        return GraphWorkflowHandle(workflow_id=started.workflow_id, broker=unreachable_broker)
 
     async def test_status_db_error_returns_err_db_operation_failed(
         self,
@@ -1553,7 +1553,7 @@ class TestWorkflowHandleInfraErrors:
             broker=broker, name='result_for_db_err', tasks=[node_a],
         )
         started = await start_ok(spec, broker)
-        handle: WorkflowHandle[Any] = WorkflowHandle(
+        handle: GraphWorkflowHandle[Any] = GraphWorkflowHandle(
             workflow_id=started.workflow_id, broker=unreachable_broker,
         )
         assert node_a.node_id is not None
@@ -1630,7 +1630,7 @@ class TestWorkflowHandleInfraErrors:
         broker: PostgresBroker,
     ) -> None:
         """No handle method leaks exceptions (except result_for with None node_id)."""
-        handle = WorkflowHandle(
+        handle = GraphWorkflowHandle(
             workflow_id=uuid.uuid4(),
             broker=broker,
         )
@@ -1662,7 +1662,7 @@ class TestWorkflowHandleInfraErrors:
 
         # Fold-strategy: get returns typed error
         get_r = await handle.get_async(wait_ms=500)
-        assert isinstance(get_r, Err) and isinstance(get_r.err_value, ReadWorkflowNotFound), get_r
+        assert isinstance(get_r, Err) and isinstance(get_r.err_value, ReadRunNotFound), get_r
 
 
 # =============================================================================
@@ -1690,7 +1690,7 @@ wait limit of these tests, so a wait that does not end fails the test."""
 @pytest.mark.integration
 @pytest.mark.asyncio(loop_scope='function')
 class TestListenerFallbackContract:
-    """The wait of ``WorkflowHandle.get_async`` when its listener cannot
+    """The wait of ``GraphWorkflowHandle.get_async`` when its listener cannot
     subscribe, and a programming error of the wait.
 
     The wait and its listener run in the core
@@ -1707,7 +1707,7 @@ class TestListenerFallbackContract:
         listener_refused_broker: PostgresBroker,
         app: Horsies,
         name: str,
-    ) -> WorkflowHandle[Any]:
+    ) -> GraphWorkflowHandle[Any]:
         """A workflow of one node started on ``broker``, and a handle of it
         on ``listener_refused_broker``. Checks that the workflow is RUNNING:
         that read opens the connection of the handle's core pool."""
@@ -1715,7 +1715,7 @@ class TestListenerFallbackContract:
         node_a = TaskNode(function=task_a, kwargs={'value': 50})
         spec = make_workflow_spec(broker=broker, name=name, tasks=[node_a], output=node_a)
         started = await start_ok(spec, broker)
-        handle: WorkflowHandle[Any] = WorkflowHandle(
+        handle: GraphWorkflowHandle[Any] = GraphWorkflowHandle(
             workflow_id=started.workflow_id,
             broker=listener_refused_broker,
             output_type=started.output_type,

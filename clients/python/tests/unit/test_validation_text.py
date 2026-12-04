@@ -52,7 +52,7 @@ from horsies.core.models.broker import PostgresConfig
 from horsies.core.models.payload import PayloadPolicy
 from horsies.core.models.task_send_types import TaskSendValidationFailed
 from horsies.core.models.tasks import ContractCode, TaskError
-from horsies.core.models.workflow import WorkflowDefinition, WorkflowSpec
+from horsies.core.models.workflow import WorkflowDefinition, GraphWorkflowSpec
 from horsies.core.task_decorator import create_task_wrapper
 from horsies.core.types.result import Err, Ok, Result, is_err
 
@@ -481,7 +481,7 @@ class _TypedSubworkflow(WorkflowDefinition[int]):
     @classmethod
     def build_with(  # pyright: ignore[reportIncompatibleMethodOverride]
         cls, app: Horsies, *, count: int,  # pyright: ignore[reportUnusedParameter]
-    ) -> WorkflowSpec[int]:
+    ) -> GraphWorkflowSpec[int]:
         raise NotImplementedError
 
 

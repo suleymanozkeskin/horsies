@@ -30,26 +30,26 @@ if TYPE_CHECKING:
 
 
 # =============================================================================
-# SubWorkflowSummary
+# ChildRunSummary
 # =============================================================================
 
 
 @dataclass
-class SubWorkflowSummary(Generic[OkT_co]):
+class ChildRunSummary(Generic[OkT_co]):
     """
-    Summary of a child workflow's execution, available via WorkflowContext.summary_for().
+    Summary of a child workflow's execution, available via GraphContext.summary_for().
 
     Provides visibility into child workflow health without exposing internal DAG.
     Useful for conditional logic based on partial success/failure.
 
     Example:
-        def make_report(workflow_context: WorkflowContext | None) -> Result[str, TaskError]:
-            if workflow_context is None:
+        def make_report(graph_context: GraphContext | None) -> Result[str, TaskError]:
+            if graph_context is None:
                 return Err(TaskError(
                     code="NO_CTX",
                     message="make_report ran without a workflow context",
                 ))
-            summary = workflow_context.summary_for(data_pipeline_node)
+            summary = graph_context.summary_for(data_pipeline_node)
             if summary.failed_nodes > 0:
                 return Ok(f"Partial: {summary.completed_nodes}/{summary.total_nodes}")
             return Ok(f"Full: {summary.output}")
@@ -94,8 +94,8 @@ class SubWorkflowSummary(Generic[OkT_co]):
         }
 
     @classmethod
-    def from_json(cls, data: object) -> SubWorkflowSummary[Any]:
-        """Build a SubWorkflowSummary from persisted JSON-like data.
+    def from_json(cls, data: object) -> ChildRunSummary[Any]:
+        """Build a ChildRunSummary from persisted JSON-like data.
 
         Fails closed: raises ValueError when the payload is not a string-keyed
         dict or the status is missing/unrecognized, so corrupt persisted data
@@ -108,7 +108,7 @@ class SubWorkflowSummary(Generic[OkT_co]):
 
         if not _is_str_key_dict(data):
             raise ValueError(
-                'SubWorkflowSummary payload must be a string-keyed dict, '
+                'ChildRunSummary payload must be a string-keyed dict, '
                 f'got {type(data).__name__}'
             )
 
@@ -119,7 +119,7 @@ class SubWorkflowSummary(Generic[OkT_co]):
             # (incl. bool) or negative values mean corrupt persisted data.
             if isinstance(value, bool) or not isinstance(value, int) or value < 0:
                 raise ValueError(
-                    f'SubWorkflowSummary {field_name} must be a non-negative '
+                    f'ChildRunSummary {field_name} must be a non-negative '
                     f'integer, got {value!r}'
                 )
             return value
@@ -132,11 +132,11 @@ class SubWorkflowSummary(Generic[OkT_co]):
                 status = WorkflowStatus(status_val)
             except ValueError:
                 raise ValueError(
-                    f'SubWorkflowSummary has unrecognized status {status_val!r}'
+                    f'ChildRunSummary has unrecognized status {status_val!r}'
                 ) from None
         else:
             raise ValueError(
-                'SubWorkflowSummary status must be a status string, '
+                'ChildRunSummary status must be a status string, '
                 f'got {type(status_val).__name__}'
             )
 
@@ -147,7 +147,7 @@ class SubWorkflowSummary(Generic[OkT_co]):
             error_summary = error_val
         else:
             raise ValueError(
-                'SubWorkflowSummary error_summary must be a string or null, '
+                'ChildRunSummary error_summary must be a string or null, '
                 f'got {type(error_val).__name__}'
             )
 
@@ -163,16 +163,16 @@ class SubWorkflowSummary(Generic[OkT_co]):
 
 
 # =============================================================================
-# WorkflowMetadata (metadata only, no result access)
+# GraphMetadata (metadata only, no result access)
 # =============================================================================
 
 
 @dataclass
-class WorkflowMetadata:
+class GraphMetadata:
     """
     Workflow execution metadata.
 
-    Auto-injected if task declares `workflow_meta: WorkflowMetadata | None` parameter.
+    Auto-injected if task declares `graph_metadata: GraphMetadata | None` parameter.
     Contains only metadata, no result access.
 
     Attributes:
@@ -192,7 +192,7 @@ class WorkflowMetadata:
 
 
 class GraphContextMissingId(RuntimeError):
-    """Raised by ``WorkflowContext.result_for`` and ``summary_for`` when the
+    """Raised by ``GraphContext.result_for`` and ``summary_for`` when the
     node has no ``node_id``.
 
     Attributes:
@@ -205,9 +205,9 @@ class GraphContextMissingId(RuntimeError):
 
 
 class NodeNotInContext(RuntimeError):
-    """Raised by ``WorkflowContext.result_for`` and ``summary_for`` when the
+    """Raised by ``GraphContext.result_for`` and ``summary_for`` when the
     node has a ``node_id`` but the context holds no entry for it: the node is
-    not named in ``workflow_context_from``, or its dependency did not finish.
+    not named in ``graph_context_from``, or its dependency did not finish.
 
     Attributes:
         code: ``ContractCode.NODE_NOT_IN_CONTEXT``.
@@ -219,20 +219,20 @@ class NodeNotInContext(RuntimeError):
 
 
 # =============================================================================
-# WorkflowContext (type-safe result access via result_for)
+# GraphContext (type-safe result access via result_for)
 # =============================================================================
 
 
-class WorkflowContext(BaseModel):
+class GraphContext(BaseModel):
     """
     Context passed to workflow tasks with type-safe access to dependency results.
 
     Only injected if:
-    1. TaskNode has workflow_context_from set, AND
-    2. Task function declares `workflow_context: WorkflowContext | None` parameter
+    1. TaskNode has graph_context_from set, AND
+    2. Task function declares `graph_context: GraphContext | None` parameter
 
     Use result_for(node) to access results in a type-safe manner.
-    Use summary_for(node) to access SubWorkflowSummary for SubWorkflowNodes.
+    Use summary_for(node) to access ChildRunSummary for SubWorkflowNodes.
 
     Attributes:
         workflow_id: UUID of the workflow instance
@@ -249,7 +249,7 @@ class WorkflowContext(BaseModel):
     # Internal storage: results keyed by node_id
     _results_by_id: dict[str, TaskOutcome[Any, TaskError]] = {}
     # Internal storage: subworkflow summaries keyed by node_id
-    _summaries_by_id: dict[str, SubWorkflowSummary[Any]] = {}
+    _summaries_by_id: dict[str, ChildRunSummary[Any]] = {}
 
     def __init__(
         self,
@@ -257,7 +257,7 @@ class WorkflowContext(BaseModel):
         node_index: int,
         task_name: str,
         results_by_node_id: dict[str, TaskOutcome[Any, TaskError]] | None = None,
-        summaries_by_node_id: dict[str, SubWorkflowSummary[Any]] | None = None,
+        summaries_by_node_id: dict[str, ChildRunSummary[Any]] | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(
@@ -277,7 +277,7 @@ class WorkflowContext(BaseModel):
         """Shallow-copy private context payloads for python-mode dump.
 
         Strict-serde phase 7: JSON-mode dump is no longer supported on
-        ``WorkflowContext`` (see ``model_dump`` / ``model_dump_json``
+        ``GraphContext`` (see ``model_dump`` / ``model_dump_json``
         overrides). The legacy ``to_jsonable`` branch is gone — the only
         sanctioned reconstruction path is ``from_serialized`` with
         pre-typed ``TaskOutcome`` values.
@@ -318,7 +318,7 @@ class WorkflowContext(BaseModel):
     ) -> dict[str, TaskOutcome[Any, TaskError]]:
         """Strict-serde phase 6 (design §6 / plan §H).
 
-        ``WorkflowContext`` no longer decodes raw envelopes inside this
+        ``GraphContext`` no longer decodes raw envelopes inside this
         validator — decode happens at the engine/child-runner boundary
         where ``node_id → ok_type`` is known via the workflow spec
         and local task registry. Here we accept only pre-typed
@@ -331,16 +331,16 @@ class WorkflowContext(BaseModel):
         if raw_results is None:
             return {}
         if not isinstance(raw_results, dict):
-            raise ValueError('WorkflowContext results_by_node_id must be a dict')
+            raise ValueError('GraphContext results_by_node_id must be a dict')
 
         results: dict[str, TaskOutcome[Any, TaskError]] = {}
         raw_result_map = cast(dict[Any, Any], raw_results)
         for key, value in raw_result_map.items():
             if not isinstance(key, str):
-                raise ValueError('WorkflowContext results_by_node_id keys must be strings')
+                raise ValueError('GraphContext results_by_node_id keys must be strings')
             if not isinstance(value, Succeeded | Failed):
                 raise ValueError(
-                    f'WorkflowContext results_by_node_id[{key!r}] must be a '
+                    f'GraphContext results_by_node_id[{key!r}] must be a '
                     f'TaskOutcome (Succeeded or Failed); got {type(value).__name__}. '
                     f'Strict-serde decodes raw envelopes at the engine/'
                     f'worker boundary, not inside the model validator.'
@@ -352,23 +352,23 @@ class WorkflowContext(BaseModel):
     def _coerce_summaries_by_id(
         cls,
         raw_summaries: Any,
-    ) -> dict[str, SubWorkflowSummary[Any]]:
+    ) -> dict[str, ChildRunSummary[Any]]:
         if raw_summaries is None:
             return {}
         if not isinstance(raw_summaries, dict):
-            raise ValueError('WorkflowContext summaries_by_node_id must be a dict')
+            raise ValueError('GraphContext summaries_by_node_id must be a dict')
 
-        summaries: dict[str, SubWorkflowSummary[Any]] = {}
+        summaries: dict[str, ChildRunSummary[Any]] = {}
         raw_summary_map = cast(dict[Any, Any], raw_summaries)
         for key, value in raw_summary_map.items():
             if not isinstance(key, str):
-                raise ValueError('WorkflowContext summaries_by_node_id keys must be strings')
-            if isinstance(value, SubWorkflowSummary):
+                raise ValueError('GraphContext summaries_by_node_id keys must be strings')
+            if isinstance(value, ChildRunSummary):
                 summaries[key] = value
                 continue
             if not isinstance(value, dict):
-                raise ValueError(f'Invalid WorkflowContext SubWorkflowSummary for {key!r}')
-            summaries[key] = SubWorkflowSummary.from_json(cast(dict[str, Any], value))
+                raise ValueError(f'Invalid GraphContext ChildRunSummary for {key!r}')
+            summaries[key] = ChildRunSummary.from_json(cast(dict[str, Any], value))
         return summaries
 
     def model_dump(
@@ -391,11 +391,11 @@ class WorkflowContext(BaseModel):
     ) -> dict[str, Any]:
         if mode == 'json':
             raise NotImplementedError(
-                "WorkflowContext.model_dump(mode='json') is not supported "
-                "under strict-serde. WorkflowContext is not wire-encodable "
+                "GraphContext.model_dump(mode='json') is not supported "
+                "under strict-serde. GraphContext is not wire-encodable "
                 "because its per-result ok_type information lives at the "
                 "engine/worker boundary, not on the model. Use "
-                "WorkflowContext.from_serialized(...) with pre-typed "
+                "GraphContext.from_serialized(...) with pre-typed "
                 "TaskOutcome values for in-process reconstruction."
             )
         data = super().model_dump(
@@ -449,9 +449,9 @@ class WorkflowContext(BaseModel):
         serialize_as_any: bool = False,
         polymorphic_serialization: bool | None = None,
     ) -> str:
-        """Refuse wire serialization of WorkflowContext.
+        """Refuse wire serialization of GraphContext.
 
-        Strict-serde phase 7: WorkflowContext can only be reconstructed
+        Strict-serde phase 7: GraphContext can only be reconstructed
         via ``from_serialized`` with pre-typed ``TaskOutcome`` values;
         per-result ``ok_type`` information lives at the engine/worker
         boundary, not on the model, so a JSON form has no sanctioned
@@ -464,7 +464,7 @@ class WorkflowContext(BaseModel):
             serialize_as_any, polymorphic_serialization,
         )
         raise NotImplementedError(
-            'WorkflowContext.model_dump_json() is not supported under '
+            'GraphContext.model_dump_json() is not supported under '
             'strict-serde. See model_dump(mode="json") for the rationale '
             'and migration guidance.'
         )
@@ -551,11 +551,11 @@ class WorkflowContext(BaseModel):
         Accepts SubWorkflowNode as well as TaskNode: a SubWorkflowNode's
         terminal outcome is stored alongside task outcomes (see
         ``has_result``, which also accepts both). Use ``summary_for`` when you
-        need the richer SubWorkflowSummary instead.
+        need the richer ChildRunSummary instead.
 
         Args:
             node: The TaskNode, SubWorkflowNode, or NodeKey whose result to
-                  retrieve. Must have been included in workflow_context_from and
+                  retrieve. Must have been included in graph_context_from and
                   have a node_id assigned.
 
         Returns:
@@ -575,14 +575,14 @@ class WorkflowContext(BaseModel):
 
         if node_id is None:
             raise GraphContextMissingId(
-                'TaskNode node_id is not set. Ensure WorkflowSpec assigns node_id '
+                'TaskNode node_id is not set. Ensure GraphWorkflowSpec assigns node_id '
                 'or provide an explicit node_id.'
             )
 
         if node_id not in self._results_by_id:
             raise NodeNotInContext(
                 f"TaskNode id '{node_id}' not in workflow context. "
-                'Ensure the node is included in workflow_context_from.'
+                'Ensure the node is included in graph_context_from.'
             )
 
         # Cast is safe because the generic parameter ensures type correctness
@@ -597,11 +597,11 @@ class WorkflowContext(BaseModel):
     def summary_for(
         self,
         node: SubWorkflowNode[OkT],
-    ) -> SubWorkflowSummary[OkT]:
+    ) -> ChildRunSummary[OkT]:
         """
-        Get the SubWorkflowSummary for a completed SubWorkflowNode.
+        Get the ChildRunSummary for a completed SubWorkflowNode.
 
-        Type-safe: returns SubWorkflowSummary[T] where T matches the
+        Type-safe: returns ChildRunSummary[T] where T matches the
         node's output type. The summary's ``output`` field is decoded
         against the child workflow's declared ``WorkflowDefinition[OkT]``
         generic when resolvable; raw-JSON-decoded values returned by the
@@ -614,10 +614,10 @@ class WorkflowContext(BaseModel):
 
         Args:
             node: The SubWorkflowNode whose summary to retrieve. Must have been
-                  included in workflow_context_from and have a node_id assigned.
+                  included in graph_context_from and have a node_id assigned.
 
         Returns:
-            A fresh ``SubWorkflowSummary[OkT]`` with the typed ``output``.
+            A fresh ``ChildRunSummary[OkT]`` with the typed ``output``.
             The stored raw summary is not mutated.
 
         Raises:
@@ -630,13 +630,13 @@ class WorkflowContext(BaseModel):
 
         if node_id is None:
             raise GraphContextMissingId(
-                'SubWorkflowNode node_id is not set. Ensure WorkflowSpec assigns node_id.'
+                'SubWorkflowNode node_id is not set. Ensure GraphWorkflowSpec assigns node_id.'
             )
 
         if node_id not in self._summaries_by_id:
             raise NodeNotInContext(
                 f"SubWorkflowNode id '{node_id}' not in workflow context summaries. "
-                'Ensure the node is included in workflow_context_from.'
+                'Ensure the node is included in graph_context_from.'
             )
 
         raw_summary = self._summaries_by_id[node_id]
@@ -649,7 +649,7 @@ class WorkflowContext(BaseModel):
 
         output_type = _resolve_workflow_def_ok_type(node.workflow_definition)
         if output_type is None or output_type is Any:
-            return cast('SubWorkflowSummary[OkT]', raw_summary)
+            return cast('ChildRunSummary[OkT]', raw_summary)
 
         # Typed decode of the output slot. ``None`` (failed / no-output
         # child) passes through unchanged; raw is what the engine stored.
@@ -658,7 +658,7 @@ class WorkflowContext(BaseModel):
         else:
             decoded_output = decode_value(raw_summary.output, output_type)
 
-        return SubWorkflowSummary(
+        return ChildRunSummary(
             status=raw_summary.status,
             output=decoded_output,
             total_nodes=raw_summary.total_nodes,
@@ -681,9 +681,9 @@ class WorkflowContext(BaseModel):
         node_index: int,
         task_name: str,
         results_by_node_id: dict[str, TaskOutcome[Any, TaskError]],
-        summaries_by_node_id: dict[str, SubWorkflowSummary[Any]] | None = None,
-    ) -> WorkflowContext:
-        """Reconstruct WorkflowContext from serialized data."""
+        summaries_by_node_id: dict[str, ChildRunSummary[Any]] | None = None,
+    ) -> GraphContext:
+        """Reconstruct GraphContext from serialized data."""
         return cls(
             workflow_id=workflow_id,
             node_index=node_index,

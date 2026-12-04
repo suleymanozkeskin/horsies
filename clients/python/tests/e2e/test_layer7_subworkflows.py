@@ -19,18 +19,18 @@ from horsies.core.codec.typed import (
 from horsies.core.models.outcome import Succeeded, TaskOutcome
 from horsies.core.models.tasks import (
     OutcomeCode,
-    SubWorkflowFailure,
+    ChildRunFailure,
     TaskError,
 )
 from horsies.core.models.workflow import (
-    NoWorkflowOutput,
+    NoGraphOutput,
     OnError,
     SubWorkflowNode,
-    SubWorkflowSummary,
+    ChildRunSummary,
     SuccessCase,
     SuccessPolicy,
     TaskNode,
-    WorkflowHandle,
+    GraphWorkflowHandle,
     WorkflowStatus,
     WorkflowNodeStatus,
 )
@@ -121,24 +121,24 @@ def _decode_error_column(raw: str | None) -> TaskError:
     return decode_task_error(_load_json(raw))
 
 
-def _decode_summary_column(raw: str | None) -> SubWorkflowSummary[Any]:
+def _decode_summary_column(raw: str | None) -> ChildRunSummary[Any]:
     loaded = _load_json(raw)
     assert isinstance(loaded, dict)
-    return SubWorkflowSummary.from_json(loaded)
+    return ChildRunSummary.from_json(loaded)
 
 
 def _assert_subworkflow_error(
     outcome: TaskOutcome[Any, TaskError] | None,
     *,
     child_id: str | None = None,
-) -> SubWorkflowFailure:
+) -> ChildRunFailure:
     err = outcome_error(outcome)
-    assert isinstance(err, SubWorkflowFailure), f'expected SubWorkflowFailure, got {err}'
+    assert isinstance(err, ChildRunFailure), f'expected ChildRunFailure, got {err}'
     assert err.code == OutcomeCode.CHILD_RUN_FAILED
     if child_id is not None:
-        assert err.sub_workflow_id == child_id
-    assert err.sub_workflow_summary.status == WorkflowStatus.FAILED
-    assert err.sub_workflow_summary.failed_nodes >= 1
+        assert err.child_run_id == child_id
+    assert err.child_run_summary.status == WorkflowStatus.FAILED
+    assert err.child_run_summary.failed_nodes >= 1
     return err
 
 
@@ -396,9 +396,9 @@ async def test_subworkflow_success_full_surface_matrix(
         assert len(task_infos) == 1
         task_info = task_infos[0]
         assert task_info.status == WorkflowNodeStatus.COMPLETED
-        assert task_info.sub_workflow_id == child_id
-        assert task_info.sub_workflow_summary is not None
-        assert task_info.sub_workflow_summary.status == WorkflowStatus.COMPLETED
+        assert task_info.child_run_id == child_id
+        assert task_info.child_run_summary is not None
+        assert task_info.child_run_summary.status == WorkflowStatus.COMPLETED
         assert task_info.result == Succeeded(11)
 
         by_node = await asyncio.to_thread(handle.result_for, wf_tasks.node_e2e_sub_success_child)
@@ -434,8 +434,8 @@ async def test_subworkflow_failure_fail_policy_preserves_error_everywhere(
 
         workflow = await _workflow_row(broker, str(handle.workflow_id))
         workflow_error = _decode_error_column(workflow['error'])
-        assert isinstance(workflow_error, SubWorkflowFailure)
-        assert workflow_error.sub_workflow_id == child_id
+        assert isinstance(workflow_error, ChildRunFailure)
+        assert workflow_error.child_run_id == child_id
 
         handle_result = await asyncio.to_thread(handle.get, wait_ms=2000)
         _assert_subworkflow_error(outcome_of(handle_result), child_id=child_id)
@@ -444,9 +444,9 @@ async def test_subworkflow_failure_fail_policy_preserves_error_everywhere(
         assert len(task_infos) == 1
         task_info = task_infos[0]
         assert task_info.status == WorkflowNodeStatus.FAILED
-        assert task_info.sub_workflow_id == child_id
-        assert task_info.sub_workflow_summary is not None
-        assert task_info.sub_workflow_summary.status == WorkflowStatus.FAILED
+        assert task_info.child_run_id == child_id
+        assert task_info.child_run_summary is not None
+        assert task_info.child_run_summary.status == WorkflowStatus.FAILED
         assert task_info.result is not None
         _assert_subworkflow_error(task_info.result, child_id=child_id)
 
@@ -488,8 +488,8 @@ async def test_subworkflow_failure_pause_policy_preserves_error_after_resume(
 
         workflow = await _workflow_row(broker, str(handle.workflow_id))
         paused_error = _decode_error_column(workflow['error'])
-        assert isinstance(paused_error, SubWorkflowFailure)
-        assert paused_error.sub_workflow_id == child_id
+        assert isinstance(paused_error, ChildRunFailure)
+        assert paused_error.child_run_id == child_id
 
         resume_result = await asyncio.to_thread(handle.resume)
         assert is_ok(resume_result), f'resume failed: {resume_result}'
@@ -581,7 +581,7 @@ async def test_outputless_success_policy_keeps_failed_subworkflow_result(
         assert status == 'COMPLETED'
 
         result = await asyncio.to_thread(handle.get, wait_ms=2000)
-        assert succeeded_value(result) == NoWorkflowOutput()
+        assert succeeded_value(result) == NoGraphOutput()
         terminal_results = await node_outcomes_of(handle)
 
         ok_result = terminal_results[wf_tasks.node_e2e_sub_outputless_ok.node_id]
@@ -692,12 +692,12 @@ async def test_nested_subworkflow_failure_surfaces_each_child_error(
 
         root_result = await asyncio.to_thread(handle.get, wait_ms=2000)
         root_error = _assert_subworkflow_error(outcome_of(root_result), child_id=middle_id)
-        assert root_error.sub_workflow_summary.failed_nodes == 1
+        assert root_error.child_run_summary.failed_nodes == 1
 
         middle = await _workflow_row(broker, middle_id)
         middle_error = _decode_error_column(middle['error'])
-        assert isinstance(middle_error, SubWorkflowFailure)
-        assert middle_error.sub_workflow_summary.failed_nodes == 1
+        assert isinstance(middle_error, ChildRunFailure)
+        assert middle_error.child_run_summary.failed_nodes == 1
 
         middle_tasks = await _workflow_task_rows(broker, middle_id)
         leaf_id = middle_tasks[0]['child_run_id']
@@ -750,7 +750,7 @@ async def test_runtime_built_child_reads_its_shard_nodes_through_workflow_ctx(
 
     ``build_with`` builds one count node per shard from the upstream list, and
     the child's fan-in node reads each count node by ``NodeKey`` through
-    ``workflow_context``. Three shards of ten characters give a total of 30.
+    ``graph_context``. Three shards of ten characters give a total of 30.
     """
     spec = fanout_tasks.TenantReport.build(fanout_tasks.app)
     with run_worker(
@@ -1713,7 +1713,7 @@ async def test_subworkflow_recovery_outputless_recovery(
     ) == 'COMPLETED'
 
     result = await asyncio.to_thread(handle.get, wait_ms=2000)
-    assert succeeded_value(result) == NoWorkflowOutput()
+    assert succeeded_value(result) == NoGraphOutput()
     terminal_results = await node_outcomes_of(handle)
     assert terminal_results[wf_tasks.node_e2e_sub_outputless_ok.node_id] == Succeeded(
         'required_ok',
@@ -2008,7 +2008,7 @@ async def test_subworkflow_reconstructed_handle_status(
         )
         assert status == 'COMPLETED'
 
-    reconstructed: WorkflowHandle[int] = WorkflowHandle(
+    reconstructed: GraphWorkflowHandle[int] = GraphWorkflowHandle(
         workflow_id=handle.workflow_id,
         broker=broker,
         output_type=int,
@@ -2032,7 +2032,7 @@ async def test_subworkflow_reconstructed_handle_nodes(
         )
         assert status == 'COMPLETED'
 
-    reconstructed: WorkflowHandle[int] = WorkflowHandle(
+    reconstructed: GraphWorkflowHandle[int] = GraphWorkflowHandle(
         workflow_id=handle.workflow_id,
         broker=broker,
         output_type=int,
@@ -2041,9 +2041,9 @@ async def test_subworkflow_reconstructed_handle_nodes(
     assert len(task_infos) == 1
     task_info = task_infos[0]
     assert task_info.status == WorkflowNodeStatus.COMPLETED
-    assert isinstance(task_info.sub_workflow_id, str)
-    assert task_info.sub_workflow_summary is not None
-    assert task_info.sub_workflow_summary.status == WorkflowStatus.COMPLETED
+    assert isinstance(task_info.child_run_id, str)
+    assert task_info.child_run_summary is not None
+    assert task_info.child_run_summary.status == WorkflowStatus.COMPLETED
     assert task_info.result == Succeeded(11)
 
 
@@ -2061,7 +2061,7 @@ async def test_subworkflow_reconstructed_handle_results(
         )
         assert status == 'COMPLETED'
 
-    reconstructed: WorkflowHandle[int] = WorkflowHandle(
+    reconstructed: GraphWorkflowHandle[int] = GraphWorkflowHandle(
         workflow_id=handle.workflow_id,
         broker=broker,
         output_type=int,
@@ -2104,7 +2104,7 @@ async def test_subworkflow_deep_outputless_nested_failed_optional(
         assert status == 'COMPLETED'
 
         result = await asyncio.to_thread(handle.get, wait_ms=2000)
-        assert succeeded_value(result) == NoWorkflowOutput()
+        assert succeeded_value(result) == NoGraphOutput()
         terminal_results = await node_outcomes_of(handle)
         assert terminal_results[required.node_id or ''] == Succeeded('required_ok')
         nested_child_id = await _wait_for_subworkflow_id(
@@ -2159,7 +2159,7 @@ async def test_subworkflow_deep_outputless_all_failed_required(
             )
         assert isinstance(
             failed_error(await asyncio.to_thread(handle.get, wait_ms=2000)),
-            SubWorkflowFailure,
+            ChildRunFailure,
         )
 
 
@@ -2207,7 +2207,7 @@ async def test_subworkflow_deep_mixed_paths(
         assert status == 'COMPLETED'
 
         result = await asyncio.to_thread(handle.get, wait_ms=2000)
-        assert succeeded_value(result) == NoWorkflowOutput()
+        assert succeeded_value(result) == NoGraphOutput()
         terminal_results = await node_outcomes_of(handle)
         assert terminal_results[ok_sub.node_id or ''] == Succeeded(11)
 

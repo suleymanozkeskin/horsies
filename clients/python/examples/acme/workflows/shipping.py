@@ -16,7 +16,7 @@ from horsies import (
     OnError,
     TaskNode,
     WorkflowDefinition,
-    WorkflowSpec,
+    GraphWorkflowSpec,
 )
 
 from ..domain import TrackingSeed
@@ -38,7 +38,7 @@ class ShippingWorkflow(WorkflowDefinition[TrackingSeed]):
         express: bool,
         *_args: Any,
         **_kwargs: Any,
-    ) -> WorkflowSpec[TrackingSeed]:
+    ) -> GraphWorkflowSpec[TrackingSeed]:
         """Build a fresh spec for one order's shipment."""
         book = TaskNode(
             function=book_courier,

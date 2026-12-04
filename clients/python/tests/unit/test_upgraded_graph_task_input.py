@@ -34,7 +34,7 @@ from horsies.core.models.broker import PostgresConfig
 from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.models.outcome import Failed, Succeeded
 from horsies.core.models.tasks import TaskError
-from horsies.core.models.workflow import NodeKey, WorkflowContext
+from horsies.core.models.workflow import NodeKey, GraphContext
 from horsies.core.types.result import Err, Ok, Result
 from horsies.core.worker import child_runner
 from horsies.core.worker.child_frames import NoTraceCarrier
@@ -116,13 +116,13 @@ def test_a_graph_task_of_0_8_2_reads_its_context_after_the_upgrade() -> None:
     def reads_context(
         *,
         value: int,
-        workflow_context: WorkflowContext | None = None,
+        graph_context: GraphContext | None = None,
     ) -> Result[str, TaskError]:
-        assert workflow_context is not None
-        match workflow_context.result_for(NodeKey[str](vector.upstream_node_id)):
+        assert graph_context is not None
+        match graph_context.result_for(NodeKey[str](vector.upstream_node_id)):
             case Succeeded(value=upstream_value):
                 return Ok(
-                    f'{workflow_context.workflow_id}:{workflow_context.node_index}'
+                    f'{graph_context.workflow_id}:{graph_context.node_index}'
                     f':{value}:{upstream_value}',
                 )
             case Failed(error=upstream_error):

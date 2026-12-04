@@ -1,7 +1,7 @@
 # pyright: reportPrivateUsage=false
 """The sync workflow facades call the core's blocking forms.
 
-``WorkflowHandle``'s sync methods, ``start_workflow``,
+``GraphWorkflowHandle``'s sync methods, ``start_workflow``,
 ``pause_workflow`` and ``resume_workflow`` share one outcome
 mapping with their async forms. For each catalog outcome of the core's
 record, and for each refusal before the core call, the sync facade returns
@@ -32,12 +32,12 @@ from horsies.core.models.broker import PostgresConfig
 from horsies.core.models.outcome import (
     ReadNodeNotFound,
     ReadResultNotReady,
-    ReadWorkflowNotFound,
+    ReadRunNotFound,
 )
 from horsies.core.models.queues import QueueMode
 from horsies.core.models.tasks import TaskError
-from horsies.core.models.workflow import NodeKey, TaskNode, WorkflowSpec
-from horsies.core.models.workflow.handle import WorkflowHandle
+from horsies.core.models.workflow import NodeKey, TaskNode, GraphWorkflowSpec
+from horsies.core.models.workflow.handle import GraphWorkflowHandle
 from horsies.core.models.workflow.handle_types import (
     WorkflowHandleDatabaseOperationFailed,
     WorkflowHandleResumeRecoveryFailed,
@@ -154,8 +154,8 @@ def _answering(method: str, answer: object) -> CoreAnswers:
     return CoreAnswers(handle=handle)
 
 
-def _workflow_handle() -> WorkflowHandle[int]:
-    return WorkflowHandle(workflow_id=WORKFLOW_KEY, broker=APP.get_broker(), output_type=int)
+def _workflow_handle() -> GraphWorkflowHandle[int]:
+    return GraphWorkflowHandle(workflow_id=WORKFLOW_KEY, broker=APP.get_broker(), output_type=int)
 
 
 async def _awaited(awaitable: Awaitable[object]) -> object:
@@ -168,8 +168,8 @@ class Facade:
     handle that it calls with its arguments, and each record of its
     catalog."""
 
-    blocking: Callable[[WorkflowHandle[int]], object]
-    awaited: Callable[[WorkflowHandle[int]], Awaitable[object]]
+    blocking: Callable[[GraphWorkflowHandle[int]], object]
+    awaited: Callable[[GraphWorkflowHandle[int]], Awaitable[object]]
     blocking_form: str
     arguments: tuple[object, ...]
     keywords: dict[str, object]
@@ -183,7 +183,7 @@ HANDLE_FAILURES: Final[dict[str, object]] = {
 }
 
 FACADES: Final[dict[str, Facade]] = {
-    'WorkflowHandle.status': Facade(
+    'GraphWorkflowHandle.status': Facade(
         blocking=lambda handle: handle.status(),
         awaited=lambda handle: handle.status_async(),
         blocking_form='workflow_status',
@@ -195,7 +195,7 @@ FACADES: Final[dict[str, Facade]] = {
             **HANDLE_FAILURES,
         },
     ),
-    'WorkflowHandle.get': Facade(
+    'GraphWorkflowHandle.get': Facade(
         blocking=lambda handle: handle.get(wait_ms=250),
         awaited=lambda handle: handle.get_async(wait_ms=250),
         blocking_form='wait_workflow_result',
@@ -220,7 +220,7 @@ FACADES: Final[dict[str, Facade]] = {
             'core_cannot_run_the_call': CORE_REFUSAL,
         },
     ),
-    'WorkflowHandle.result_for': Facade(
+    'GraphWorkflowHandle.result_for': Facade(
         blocking=lambda handle: handle.result_for(NODE_KEY),
         awaited=lambda handle: handle.result_for_async(NODE_KEY),
         blocking_form='workflow_node_result',
@@ -250,7 +250,7 @@ FACADES: Final[dict[str, Facade]] = {
             'core_cannot_run_the_call': CORE_REFUSAL,
         },
     ),
-    'WorkflowHandle.results': Facade(
+    'GraphWorkflowHandle.results': Facade(
         blocking=lambda handle: handle.results(),
         awaited=lambda handle: handle.results_async(),
         blocking_form='workflow_node_results',
@@ -283,7 +283,7 @@ FACADES: Final[dict[str, Facade]] = {
             **HANDLE_FAILURES,
         },
     ),
-    'WorkflowHandle.nodes': Facade(
+    'GraphWorkflowHandle.nodes': Facade(
         blocking=lambda handle: handle.nodes(),
         awaited=lambda handle: handle.nodes_async(),
         blocking_form='workflow_nodes',
@@ -333,7 +333,7 @@ FACADES: Final[dict[str, Facade]] = {
             **HANDLE_FAILURES,
         },
     ),
-    'WorkflowHandle.cancel': Facade(
+    'GraphWorkflowHandle.cancel': Facade(
         blocking=lambda handle: handle.cancel(),
         awaited=lambda handle: handle.cancel_async(),
         blocking_form='cancel_workflow',
@@ -346,7 +346,7 @@ FACADES: Final[dict[str, Facade]] = {
             **HANDLE_FAILURES,
         },
     ),
-    'WorkflowHandle.pause': Facade(
+    'GraphWorkflowHandle.pause': Facade(
         blocking=lambda handle: handle.pause(),
         awaited=lambda handle: handle.pause_async(),
         blocking_form='pause_workflow',
@@ -372,7 +372,7 @@ FACADES: Final[dict[str, Facade]] = {
             **HANDLE_FAILURES,
         },
     ),
-    'WorkflowHandle.resume': Facade(
+    'GraphWorkflowHandle.resume': Facade(
         blocking=lambda handle: handle.resume(),
         awaited=lambda handle: handle.resume_async(),
         blocking_form='resume_workflow',
@@ -470,7 +470,7 @@ def test_result_for_refuses_a_node_without_an_id_as_its_async_form() -> None:
 @pytest.mark.parametrize(
     ('record', 'read_class'),
     [
-        (_record(core.WorkflowAbsent), ReadWorkflowNotFound),
+        (_record(core.WorkflowAbsent), ReadRunNotFound),
         (_record(core.NodeAbsent, node_id=NODE_ID), ReadNodeNotFound),
         (_record(core.NodeResultNotStored, node_id=NODE_ID), ReadResultNotReady),
     ],
@@ -498,7 +498,7 @@ def test_result_for_tells_no_workflow_no_node_and_no_result_apart(
 def _spec(
     name: str = 'blocking_forms.flow',
     definition_key: str = 'blocking_forms.flow.v1',
-) -> WorkflowSpec[int]:
+) -> GraphWorkflowSpec[int]:
     node: TaskNode[int] = TaskNode(function=value_task, kwargs={'value': 1})
     return APP.workflow(name, [node], output=node, definition_key=definition_key)
 
@@ -560,7 +560,7 @@ def test_start_workflow_gives_the_outcome_of_start_workflow_async(answer: str) -
     answers.handle.start_workflow.assert_called_once_with(request_class.return_value)
 
 
-START_REFUSALS: Final[dict[str, Callable[[], tuple[WorkflowSpec[int], str]]]] = {
+START_REFUSALS: Final[dict[str, Callable[[], tuple[GraphWorkflowSpec[int], str]]]] = {
     'an_id_that_is_not_a_uuid': lambda: (_spec(), NOT_A_UUID),
     'spec_data_that_does_not_encode': lambda: (
         _spec('blocking_forms.\ud800', 'blocking_forms.surrogate.v1'),

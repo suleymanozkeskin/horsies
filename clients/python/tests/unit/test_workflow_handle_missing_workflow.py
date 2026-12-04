@@ -17,7 +17,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 import horsies._core as core
-from horsies.core.models.workflow.handle import WorkflowHandle
+from horsies.core.models.workflow.handle import GraphWorkflowHandle
 from horsies.core.models.workflow.handle_types import WorkflowHandleNotFound
 from horsies.core.types.result import is_err, is_ok
 
@@ -34,11 +34,11 @@ def _record(record_class: type, **fields: object) -> MagicMock:
     return record
 
 
-def _handle(method: str, answer: object) -> WorkflowHandle[Any]:
+def _handle(method: str, answer: object) -> GraphWorkflowHandle[Any]:
     """A handle whose core handle answers ``method`` with ``answer``."""
     broker = MagicMock()
     setattr(broker._core_handle, method, AsyncMock(return_value=answer))
-    return WorkflowHandle(workflow_id=uuid.UUID(WORKFLOW_ID), broker=broker)
+    return GraphWorkflowHandle(workflow_id=uuid.UUID(WORKFLOW_ID), broker=broker)
 
 
 class TestResults:

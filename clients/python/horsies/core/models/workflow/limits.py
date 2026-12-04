@@ -2,7 +2,7 @@
 
 Both bounds fail closed:
 
-- A ``WorkflowSpec`` with more than ``MAX_WORKFLOW_NODES`` nodes is refused
+- A ``GraphWorkflowSpec`` with more than ``MAX_WORKFLOW_NODES`` nodes is refused
   when it is built, with ``HRS-038``.
 - A child workflow deeper than ``MAX_SUBWORKFLOW_DEPTH`` is not started. Its
   ``SubWorkflowNode`` fails with ``CHILD_GRAPH_DEPTH_LIMIT_REACHED``, and the
@@ -26,4 +26,4 @@ parent plus 1.
 """
 
 MAX_WORKFLOW_NODES = _MAX_WORKFLOW_NODES
-"""The most nodes that one ``WorkflowSpec`` holds, from horsies-core."""
+"""The most nodes that one ``GraphWorkflowSpec`` holds, from horsies-core."""

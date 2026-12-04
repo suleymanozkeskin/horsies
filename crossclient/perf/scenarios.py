@@ -540,7 +540,7 @@ SCENARIOS: tuple[Scenario, ...] = (
         name='workflow-start',
         description=(
             'start of a one-node workflow whose node has one 200-byte text '
-            'argument (`WorkflowSpec.start`): the workflow row, the node row '
+            'argument (`GraphWorkflowSpec.start`): the workflow row, the node row '
             'and the task row of the node per call'
         ),
         p50_budget=PUBLIC_CALL_P50,

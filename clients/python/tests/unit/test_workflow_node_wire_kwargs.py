@@ -16,7 +16,7 @@ from horsies.core.models.workflow import (
     SubWorkflowNode,
     TaskNode,
     WorkflowDefinition,
-    WorkflowSpec,
+    GraphWorkflowSpec,
 )
 from horsies.core.models.workflow.nodes import stored_kwargs
 
@@ -151,7 +151,7 @@ class TestWireForm:
         app = _app()
         node = TaskNode(function=_task(app, 'no_spec', list[int]), kwargs={'value': [1]})
 
-        with pytest.raises(AssertionError, match='did not pass through a WorkflowSpec'):
+        with pytest.raises(AssertionError, match='did not pass through a GraphWorkflowSpec'):
             stored_kwargs(node)
 
     def test_a_task_node_with_no_hints_takes_no_kwarg(self) -> None:
@@ -162,7 +162,7 @@ class TestWireForm:
         node = TaskNode(function=scaffold, kwargs={'value': [1, 2]})
 
         with pytest.raises(WorkflowValidationError) as caught:
-            WorkflowSpec(name='s', nodes=[node])
+            GraphWorkflowSpec(name='s', nodes=[node])
 
         assert caught.value.code == HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE
 
@@ -174,7 +174,7 @@ class TestWireForm:
         node = TaskNode(function=scaffold, kwargs={'value': 1})
 
         with pytest.raises(WorkflowValidationError, match='no readable hints') as caught:
-            WorkflowSpec(name='s', nodes=[node])
+            GraphWorkflowSpec(name='s', nodes=[node])
 
         assert caught.value.code == HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE
 
@@ -183,7 +183,7 @@ class TestWireForm:
             return value
 
         scaffold.task_name = 'scaffold'  # type: ignore[attr-defined]
-        spec = WorkflowSpec(name='s', nodes=[TaskNode(function=scaffold)])
+        spec = GraphWorkflowSpec(name='s', nodes=[TaskNode(function=scaffold)])
 
         assert stored_kwargs(spec.nodes[0]) == {}
 

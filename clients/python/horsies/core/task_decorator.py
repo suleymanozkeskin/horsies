@@ -769,7 +769,7 @@ class NodeFactory(Generic[P, T, C]):
         function: 'TaskFunction[P, T, C] | AsyncTaskFunction[P, T, C] | RuntimeTaskFunction[P, T, C] | AsyncRuntimeTaskFunction[P, T, C]',
         *,
         waits_for: Sequence['TaskNode[Any, Any] | SubWorkflowNode[Any]'] | None,
-        workflow_context_from: Sequence['TaskNode[Any, Any] | SubWorkflowNode[Any]'] | None,
+        graph_context_from: Sequence['TaskNode[Any, Any] | SubWorkflowNode[Any]'] | None,
         args_from: dict[str, 'TaskNode[Any, Any] | SubWorkflowNode[Any]'] | None,
         queue: str | None,
         priority: int | None,
@@ -781,7 +781,7 @@ class NodeFactory(Generic[P, T, C]):
     ) -> None:
         self._function = function
         self._waits_for = waits_for
-        self._workflow_context_from = workflow_context_from
+        self._workflow_context_from = graph_context_from
         self._args_from = args_from
         self._queue = queue
         self._priority = priority
@@ -847,7 +847,7 @@ class NodeFactory(Generic[P, T, C]):
             function=self._function,
             kwargs=static_kwargs,
             waits_for=waits_for,
-            workflow_context_from=list(self._workflow_context_from)
+            graph_context_from=list(self._workflow_context_from)
             if self._workflow_context_from
             else None,
             args_from=merged_args_from,
@@ -967,7 +967,7 @@ class _TaskFunctionMembers(Protocol[P, T, C]):
         self,
         *,
         waits_for: Sequence['TaskNode[Any, Any] | SubWorkflowNode[Any]'] | None = None,
-        workflow_context_from: Sequence['TaskNode[Any, Any] | SubWorkflowNode[Any]'] | None = None,
+        graph_context_from: Sequence['TaskNode[Any, Any] | SubWorkflowNode[Any]'] | None = None,
         args_from: dict[str, 'TaskNode[Any, Any] | SubWorkflowNode[Any]'] | None = None,
         queue: str | None = None,
         priority: int | None = None,
@@ -3305,7 +3305,7 @@ def create_task_wrapper(
             self,
             *,
             waits_for: Sequence['TaskNode[Any, Any] | SubWorkflowNode[Any]'] | None = None,
-            workflow_context_from: Sequence['TaskNode[Any, Any] | SubWorkflowNode[Any]'] | None = None,
+            graph_context_from: Sequence['TaskNode[Any, Any] | SubWorkflowNode[Any]'] | None = None,
             args_from: dict[str, 'TaskNode[Any, Any] | SubWorkflowNode[Any]'] | None = None,
             queue: str | None = None,
             priority: int | None = None,
@@ -3318,7 +3318,7 @@ def create_task_wrapper(
             return NodeFactory(
                 function=self,  # type: ignore[arg-type]
                 waits_for=waits_for,
-                workflow_context_from=workflow_context_from,
+                graph_context_from=graph_context_from,
                 args_from=args_from,
                 queue=queue,
                 priority=priority,

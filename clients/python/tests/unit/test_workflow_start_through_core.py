@@ -36,7 +36,7 @@ from horsies.core.models.workflow import (
     SuccessPolicy,
     TaskNode,
     WorkflowDefinition,
-    WorkflowSpec,
+    GraphWorkflowSpec,
 )
 from horsies.core.codec.json_io import SerializationError
 from horsies.core.types.result import Err, Ok, Result, is_err, is_ok
@@ -79,7 +79,7 @@ class StartCoreChild(WorkflowDefinition[int]):
     definition_key = 'start_core.child.v1'
 
     @classmethod
-    def build_with(cls, app: Horsies, *args: Any, **params: Any) -> WorkflowSpec[int]:
+    def build_with(cls, app: Horsies, *args: Any, **params: Any) -> GraphWorkflowSpec[int]:
         _ = (args, params)
         node = TaskNode(function=value_task, kwargs={'value': 1})
         return app.workflow(cls.name, [node], output=node, definition_key=cls.definition_key)
@@ -91,7 +91,7 @@ def registered_child() -> None:
     register_workflow_definition(StartCoreChild)
 
 
-def _spec() -> WorkflowSpec[Any]:
+def _spec() -> GraphWorkflowSpec[Any]:
     first = TaskNode(function=value_task, kwargs={'value': 1})
     second = TaskNode(function=value_task, kwargs={'value': 2})
     child = SubWorkflowNode(workflow_definition=StartCoreChild, waits_for=[first])
@@ -113,7 +113,7 @@ def _spec() -> WorkflowSpec[Any]:
     )
 
 
-def _spec_json(spec: WorkflowSpec[Any]) -> str:
+def _spec_json(spec: GraphWorkflowSpec[Any]) -> str:
     """The spec data text of ``spec`` with the app's node rows."""
     match workflow_spec_json(spec, top_node_rows(APP.get_broker(), spec)):
         case Ok(ok_value=text):

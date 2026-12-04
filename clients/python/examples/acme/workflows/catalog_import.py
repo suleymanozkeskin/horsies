@@ -18,12 +18,12 @@ from typing import Any, Final
 
 from horsies import (
     Horsies,
-    NoWorkflowOutput,
+    NoGraphOutput,
     OnError,
     SubWorkflowNode,
     TaskNode,
     WorkflowDefinition,
-    WorkflowSpec,
+    GraphWorkflowSpec,
 )
 
 from .. import tuning
@@ -31,11 +31,11 @@ from ..app import app
 from ..tasks.analytics import catalog_import_chunk
 
 
-class CatalogImport(WorkflowDefinition[NoWorkflowOutput]):
+class CatalogImport(WorkflowDefinition[NoGraphOutput]):
     """Fan out a catalog import over many slow chunks.
 
-    Declared `WorkflowDefinition[NoWorkflowOutput]` with no `config.output`: there is no
-    single result worth naming. `handle.get()` returns `NoWorkflowOutput()`, and
+    Declared `WorkflowDefinition[NoGraphOutput]` with no `config.output`: there is no
+    single result worth naming. `handle.get()` returns `NoGraphOutput()`, and
     `handle.results()` returns the outcome of every chunk keyed by node id.
     """
 
@@ -50,10 +50,10 @@ class CatalogImport(WorkflowDefinition[NoWorkflowOutput]):
         chunks: int,
         *_args: Any,
         **_kwargs: Any,
-    ) -> WorkflowSpec[Any]:
+    ) -> GraphWorkflowSpec[Any]:
         """Build a fresh spec with `chunks` independent nodes.
 
-        Returns `WorkflowSpec[Any]`: `build_with` of a definition declares no
+        Returns `GraphWorkflowSpec[Any]`: `build_with` of a definition declares no
         narrower spec type.
         """
         nodes: list[TaskNode[Any] | SubWorkflowNode[Any]] = [
@@ -77,6 +77,6 @@ _CHECK_IMPORT: Final[str] = 'IMPORT-CHECK'
 @app.check_workflow_builder(
     cases=[{'import_id': _CHECK_IMPORT, 'chunks': tuning.CATALOG_IMPORT_CHUNKS}],
 )
-def build_catalog_import(*, import_id: str, chunks: int) -> WorkflowSpec[Any]:
+def build_catalog_import(*, import_id: str, chunks: int) -> GraphWorkflowSpec[Any]:
     """Build the catalog-import fan-out."""
     return CatalogImport.build_with(app, import_id=import_id, chunks=chunks)

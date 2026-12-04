@@ -1,4 +1,4 @@
-"""Typed errors of WorkflowHandle operations.
+"""Typed errors of GraphWorkflowHandle operations.
 
 Two error strategies by return type:
 
@@ -12,7 +12,7 @@ Two error strategies by return type:
 
 2. **Read strategy**: ``get``, ``result_for`` and their ``*_async`` forms
    return ``ReadResult``. A read failure is ``Err(ReadError)``, one class
-   per code (``ReadWaitTimeout``, ``ReadWorkflowNotFound``, ``ReadDatabaseError``, ...),
+   per code (``ReadWaitTimeout``, ``ReadRunNotFound``, ``ReadDatabaseError``, ...),
    apart from the outcome of the workflow or the node.
 
 ``Horsies.workflow_handle`` returns ``WorkflowHandleInvalidWorkflowId``

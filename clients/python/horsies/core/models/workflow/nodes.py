@@ -36,7 +36,7 @@ if TYPE_CHECKING:
 # =============================================================================
 
 _LINK_FIELD_NAMES: frozenset[str] = frozenset(
-    {'waits_for', 'args_from', 'workflow_context_from'},
+    {'waits_for', 'args_from', 'graph_context_from'},
 )
 """The fields that hold other nodes. Equality and repr read them by label, never by value."""
 
@@ -63,7 +63,7 @@ def _node_links_signature(node: AnyNode) -> tuple[Any, ...]:
     return (
         _link_labels(node.waits_for),
         _args_from_labels(node.args_from),
-        _link_labels(node.workflow_context_from),
+        _link_labels(node.graph_context_from),
     )
 
 
@@ -99,7 +99,7 @@ def _node_repr(node: AnyNode) -> str:
     parts.append(f'waits_for={list(waits_for)!r}')
     parts.append(f'args_from={dict(args_from)!r}')
     parts.append(
-        f'workflow_context_from={None if context_from is None else list(context_from)!r}',
+        f'graph_context_from={None if context_from is None else list(context_from)!r}',
     )
     return f'{type(node).__name__}({", ".join(parts)})'
 
@@ -128,7 +128,7 @@ class TaskNode(Generic[OkT_co, CodeT_co]):
     A node in the workflow DAG representing a single task execution.
 
     Generic parameter OkT represents the success type of the task's Result.
-    This enables type-safe access to results via WorkflowContext.result_for(node).
+    This enables type-safe access to results via GraphContext.result_for(node).
 
     Example:
         ```python
@@ -181,10 +181,10 @@ class TaskNode(Generic[OkT_co, CodeT_co]):
     - Task receives: def my_task(validated: TaskOutcome[A, E], transformed: TaskOutcome[B, E])
     """
 
-    workflow_context_from: Sequence[TaskNode[Any, Any] | SubWorkflowNode[Any]] | None = None
+    graph_context_from: Sequence[TaskNode[Any, Any] | SubWorkflowNode[Any]] | None = None
     """
-    - Optional context: subset of dependencies to include in WorkflowContext
-    - Only injected if task declares `workflow_context: WorkflowContext | None` parameter
+    - Optional context: subset of dependencies to include in GraphContext
+    - Only injected if task declares `graph_context: GraphContext | None` parameter
 
     """
     # Queue/priority overrides (if None, use task decorator defaults)
@@ -221,10 +221,10 @@ class TaskNode(Generic[OkT_co, CodeT_co]):
     - Task expiry deadline (task skipped if not claimed by this time)
     """
 
-    # Assigned during WorkflowSpec construction
+    # Assigned during GraphWorkflowSpec construction
     index: int | None = field(default=None, repr=False)
     """
-    - Assigned during WorkflowSpec construction
+    - Assigned during GraphWorkflowSpec construction
     - Index of the task in the workflow
     """
 
@@ -250,14 +250,14 @@ class TaskNode(Generic[OkT_co, CodeT_co]):
         default=None, init=False, repr=False, compare=False,
     )
     """
-    - Set by WorkflowSpec, which proved that a reader gets these values back
+    - Set by GraphWorkflowSpec, which proved that a reader gets these values back
     - The start paths store this form. `kwargs` holds frozen containers, which
       strict validation does not accept
     - None until a spec takes the node
     """
 
     _frozen: bool = field(default=False, init=False, repr=False, compare=False)
-    """Set by WorkflowSpec._freeze_graph() to make this node immutable."""
+    """Set by GraphWorkflowSpec._freeze_graph() to make this node immutable."""
 
     def __eq__(self, other: object) -> bool:
         if other.__class__ is not self.__class__:
@@ -272,7 +272,7 @@ class TaskNode(Generic[OkT_co, CodeT_co]):
         if getattr(self, '_frozen', False):
             raise AttributeError(
                 f"Cannot set '{name}' on frozen {type(self).__name__}. "
-                f"Nodes are immutable after WorkflowSpec construction.",
+                f"Nodes are immutable after GraphWorkflowSpec construction.",
             )
         if name == 'node_id':
             object.__setattr__(self, '_node_id_auto_derived', False)
@@ -294,10 +294,10 @@ class TaskNode(Generic[OkT_co, CodeT_co]):
         """Return a typed NodeKey for this task node."""
         if self.node_id is None:
             raise WorkflowValidationError(
-                'TaskNode node_id is not set. Ensure WorkflowSpec assigns node_id '
+                'TaskNode node_id is not set. Ensure GraphWorkflowSpec assigns node_id '
                 'or provide an explicit node_id.',
                 code=HorsiesErrorCode.WORKFLOW_INVALID_NODE_ID,
-                help_text='set node_id on the node, or read its key after a WorkflowSpec holds it',
+                help_text='set node_id on the node, or read its key after a GraphWorkflowSpec holds it',
             )
         return NodeKey(self.node_id)
 
@@ -317,7 +317,7 @@ class SubWorkflowNode(Generic[OkT_co]):
 
     When the child workflow completes:
     - COMPLETED: parent node receives Succeeded(output), a TaskOutcome[OkT, TaskError]
-    - FAILED: parent node receives Failed(SubWorkflowFailure) with its SubWorkflowSummary
+    - FAILED: parent node receives Failed(ChildRunFailure) with its ChildRunSummary
 
     Example:
         class DataPipeline(WorkflowDefinition[ProcessedData]):
@@ -369,10 +369,10 @@ class SubWorkflowNode(Generic[OkT_co]):
     - Example: args_from={"input_data": fetch_node} → kwargs["input_data"] = TaskOutcome[T, E]
     """
 
-    workflow_context_from: Sequence[TaskNode[Any, Any] | SubWorkflowNode[Any]] | None = None
+    graph_context_from: Sequence[TaskNode[Any, Any] | SubWorkflowNode[Any]] | None = None
     """
-    - Optional context: subset of dependencies to include in WorkflowContext
-    - For SubWorkflowNodes: access via ctx.summary_for(node) → SubWorkflowSummary
+    - Optional context: subset of dependencies to include in GraphContext
+    - For SubWorkflowNodes: access via ctx.summary_for(node) → ChildRunSummary
     """
 
     join: Literal['all', 'any', 'quorum'] = 'all'
@@ -395,7 +395,7 @@ class SubWorkflowNode(Generic[OkT_co]):
 
     index: int | None = field(default=None, repr=False)
     """
-    - Auto-assigned during WorkflowSpec construction
+    - Auto-assigned during GraphWorkflowSpec construction
     """
 
     node_id: str | None = field(default=None, repr=False)
@@ -420,14 +420,14 @@ class SubWorkflowNode(Generic[OkT_co]):
         default=None, init=False, repr=False, compare=False,
     )
     """
-    - Set by WorkflowSpec, which proved that a reader gets these values back
+    - Set by GraphWorkflowSpec, which proved that a reader gets these values back
     - The start paths store this form. `kwargs` holds frozen containers, which
       strict validation does not accept
     - None until a spec takes the node
     """
 
     _frozen: bool = field(default=False, init=False, repr=False, compare=False)
-    """Set by WorkflowSpec._freeze_graph() to make this node immutable."""
+    """Set by GraphWorkflowSpec._freeze_graph() to make this node immutable."""
 
     def __eq__(self, other: object) -> bool:
         if other.__class__ is not self.__class__:
@@ -442,7 +442,7 @@ class SubWorkflowNode(Generic[OkT_co]):
         if getattr(self, '_frozen', False):
             raise AttributeError(
                 f"Cannot set '{name}' on frozen {type(self).__name__}. "
-                f"Nodes are immutable after WorkflowSpec construction.",
+                f"Nodes are immutable after GraphWorkflowSpec construction.",
             )
         if name == 'node_id':
             object.__setattr__(self, '_node_id_auto_derived', False)
@@ -464,10 +464,10 @@ class SubWorkflowNode(Generic[OkT_co]):
         """Return a typed NodeKey for this subworkflow node."""
         if self.node_id is None:
             raise WorkflowValidationError(
-                'SubWorkflowNode node_id is not set. Ensure WorkflowSpec assigns node_id '
+                'SubWorkflowNode node_id is not set. Ensure GraphWorkflowSpec assigns node_id '
                 'or provide an explicit node_id.',
                 code=HorsiesErrorCode.WORKFLOW_INVALID_NODE_ID,
-                help_text='set node_id on the node, or read its key after a WorkflowSpec holds it',
+                help_text='set node_id on the node, or read its key after a GraphWorkflowSpec holds it',
             )
         return NodeKey(self.node_id)
 
@@ -490,13 +490,13 @@ def node_target_name(node: AnyNode) -> str:
 
 
 def stored_kwargs(node: AnyNode) -> dict[str, Any]:
-    """The kwargs that a workflow start writes: the form that `WorkflowSpec` proved.
+    """The kwargs that a workflow start writes: the form that `GraphWorkflowSpec` proved.
 
     A start reads its nodes from a spec, and a spec sets the form on each node, so a
     node without it is a defect.
     """
     assert node.wire_kwargs is not None, (
-        f'node {node_target_name(node)!r} did not pass through a WorkflowSpec'
+        f'node {node_target_name(node)!r} did not pass through a GraphWorkflowSpec'
     )
     return dict(node.wire_kwargs)
 
@@ -528,13 +528,13 @@ class SuccessCase:
     """
 
     _frozen: bool = field(default=False, init=False, repr=False, compare=False)
-    """Set by WorkflowSpec._freeze_graph() to make this case immutable."""
+    """Set by GraphWorkflowSpec._freeze_graph() to make this case immutable."""
 
     def __setattr__(self, name: str, value: Any) -> None:
         if getattr(self, '_frozen', False):
             raise AttributeError(
                 f"Cannot set '{name}' on frozen {type(self).__name__}. "
-                f"Immutable after WorkflowSpec construction.",
+                f"Immutable after GraphWorkflowSpec construction.",
             )
         object.__setattr__(self, name, value)
 
@@ -578,13 +578,13 @@ class SuccessPolicy:
     """
 
     _frozen: bool = field(default=False, init=False, repr=False, compare=False)
-    """Set by WorkflowSpec._freeze_graph() to make this policy immutable."""
+    """Set by GraphWorkflowSpec._freeze_graph() to make this policy immutable."""
 
     def __setattr__(self, name: str, value: Any) -> None:
         if getattr(self, '_frozen', False):
             raise AttributeError(
                 f"Cannot set '{name}' on frozen {type(self).__name__}. "
-                f"Immutable after WorkflowSpec construction.",
+                f"Immutable after GraphWorkflowSpec construction.",
             )
         object.__setattr__(self, name, value)
 

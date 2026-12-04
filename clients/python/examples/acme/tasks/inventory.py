@@ -24,7 +24,7 @@ from horsies import (
     Succeeded,
     TaskError,
     TaskNode,
-    WorkflowContext,
+    GraphContext,
 )
 
 from .. import simulate, store, tuning
@@ -220,7 +220,7 @@ def sync_supplier_feed(*, supplier: str) -> Result[SupplierFeed, TaskError]:
 def _feed_node(node_id: str) -> TaskNode[SupplierFeed]:
     """A lookup handle for one feed node.
 
-    `WorkflowContext.has_result` keys on `node_id` alone, and it is the only
+    `GraphContext.has_result` keys on `node_id` alone, and it is the only
     way to ask whether a result exists without `result_for` raising. A task
     receives node ids as data, not node objects, so it rebuilds the handle.
     """
@@ -238,7 +238,7 @@ def _feed_node(node_id: str) -> TaskNode[SupplierFeed]:
 def update_stock_levels(
     *,
     feed_node_ids: list[str],
-    workflow_context: WorkflowContext | None = None,
+    graph_context: GraphContext | None = None,
 ) -> Result[RestockPlan, TaskError]:
     """Apply whatever supplier feeds reported — the quorum aggregate.
 
@@ -247,7 +247,7 @@ def update_stock_levels(
     feed is missing or failed is simply absent from the context, which is why
     every lookup is guarded rather than assumed.
     """
-    if workflow_context is None:
+    if graph_context is None:
         return Err(
             TaskError(
                 code=NO_WORKFLOW_CONTEXT,
@@ -268,10 +268,10 @@ def update_stock_levels(
 
     for node_id in feed_node_ids:
         node = _feed_node(node_id)
-        if not workflow_context.has_result(node):
+        if not graph_context.has_result(node):
             missing.append(node_id)
             continue
-        match workflow_context.result_for(node):
+        match graph_context.result_for(node):
             case Failed(_):
                 missing.append(node_id)
                 continue

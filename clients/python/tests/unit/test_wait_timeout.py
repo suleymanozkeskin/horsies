@@ -19,7 +19,7 @@ from horsies.core.models.app import AppConfig
 from horsies.core.models.broker import PostgresConfig
 from horsies.core.models.outcome import ReadInvalidInput
 from horsies.core.models.tasks import MAX_TASK_TIMEOUT_MS
-from horsies.core.models.workflow.handle import WorkflowHandle
+from horsies.core.models.workflow.handle import GraphWorkflowHandle
 from horsies.core.task_decorator import TaskHandle
 from horsies.core.types.result import Err, Ok
 from horsies.core.utils.wait_timeout import (
@@ -107,7 +107,7 @@ class TestWorkflowHandle:
         self, wait_ms: Any, message: str,
     ) -> None:
         broker = MagicMock()
-        handle: WorkflowHandle[Any] = WorkflowHandle(
+        handle: GraphWorkflowHandle[Any] = GraphWorkflowHandle(
             workflow_id=uuid.uuid4(), broker=broker,
         )
 

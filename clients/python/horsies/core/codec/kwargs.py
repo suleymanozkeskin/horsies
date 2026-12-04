@@ -7,7 +7,7 @@ the worker's `_run_task_entry`.
 
 Strict binding: every kwarg key must correspond to a named parameter
 the receiver actually declares. Unknown keys, user-supplied
-engine-injected names (`workflow_context` / `workflow_meta`), and
+engine-injected names (`graph_context` / `graph_metadata`), and
 user-supplied TaskOutcome-typed kwargs (the engine populates those via
 `args_from`) all fail closed producer-side. So does a kwarg that names the
 first parameter of a task that takes its `TaskRuntime`: the worker passes the
@@ -113,8 +113,8 @@ def underlying_task_fn(task: Any) -> Callable[..., Any]:
 
 
 _INJECTED_PARAM_NAMES: frozenset[str] = frozenset({
-    'workflow_context',
-    'workflow_meta',
+    'graph_context',
+    'graph_metadata',
 })
 """User-facing parameter names the engine fills in at worker time.
 
@@ -325,12 +325,12 @@ class KwargBinding:
     signature.
 
     Shared by ``encode_kwargs`` (raises ``StrictJsonError`` on
-    ``kind='error'``) and ``WorkflowSpec._snapshot_kwargs_values``
+    ``kind='error'``) and ``GraphWorkflowSpec._snapshot_kwargs_values``
     (collects errors per-key as workflow validation errors). Single
     source of truth so the two paths cannot drift.
 
     Producer-side semantics: engine-injected names
-    (``workflow_context`` / ``workflow_meta``) and TaskOutcome-typed kwargs
+    (``graph_context`` / ``graph_metadata``) and TaskOutcome-typed kwargs
     (engine populates via ``args_from``) are errors here. Decode-side
     treats them differently and uses its own per-key logic.
     """
@@ -353,7 +353,7 @@ def resolve_producer_kwarg_binding(
     error_message=...)`` for invalid producer use:
 
     - kwarg name shadows an engine-injected param
-      (``workflow_context`` / ``workflow_meta``).
+      (``graph_context`` / ``graph_metadata``).
     - kwarg name is the parameter that takes the ``TaskRuntime``: the worker
       passes the runtime on each run.
     - kwarg name not declared on the callable's signature, or the name of its
@@ -418,7 +418,7 @@ def encode_kwargs_read_back(
     For `.send()` and schedules. A workflow stores the form that its spec proved.
 
     Binds strictly: every key must match a declared parameter name on
-    `task_fn`. Engine-injected names (`workflow_context` / `workflow_meta`)
+    `task_fn`. Engine-injected names (`graph_context` / `graph_metadata`)
     and TaskOutcome-typed parameters fail closed when supplied by the
     producer — the engine populates those on the wire itself.
 
@@ -776,7 +776,7 @@ def resolve_build_with_hints(
         Ok with the hints and the signature, or Err with the cause.
     """
     from horsies.core.app import Horsies
-    from horsies.core.models.workflow.spec import WorkflowSpec
+    from horsies.core.models.workflow.spec import GraphWorkflowSpec
 
     build_with = _resolve_build_with(workflow_def)
     source = inspect.unwrap(build_with)
@@ -784,7 +784,7 @@ def resolve_build_with_hints(
     def parameters() -> None: ...
 
     # The return annotation crosses no wire, so a name that only it uses, such
-    # as a `WorkflowSpec[Report]` under `TYPE_CHECKING`, must not refuse.
+    # as a `GraphWorkflowSpec[Report]` under `TYPE_CHECKING`, must not refuse.
     parameters.__annotations__ = {
         name: annotation
         for name, annotation in getattr(source, '__annotations__', {}).items()
@@ -794,7 +794,7 @@ def resolve_build_with_hints(
         hints = get_type_hints(
             parameters,
             globalns=getattr(source, '__globals__', {}),
-            localns={'Horsies': Horsies, 'WorkflowSpec': WorkflowSpec},
+            localns={'Horsies': Horsies, 'GraphWorkflowSpec': GraphWorkflowSpec},
             include_extras=True,
         )
         return Ok((hints, inspect.signature(build_with)))

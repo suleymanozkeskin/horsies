@@ -37,7 +37,7 @@ from horsies.core.models.health_reads import (
 )
 from horsies.core.models.queues import QueueMode
 from horsies.core.models.tasks import TaskError
-from horsies.core.models.workflow import NodeKey, TaskNode, WorkflowHandle, WorkflowSpec
+from horsies.core.models.workflow import NodeKey, TaskNode, GraphWorkflowHandle, GraphWorkflowSpec
 from horsies.core.types.result import Ok, Result
 from horsies.core.workflows.lifecycle import (
     pause_workflow_async,
@@ -371,7 +371,7 @@ class TestAppLiveCheck:
         assert handle.calls.count(step) == 1
 
 
-def _spec() -> WorkflowSpec[int]:
+def _spec() -> GraphWorkflowSpec[int]:
     node = TaskNode(function=value_task, kwargs={'value': 1})
     return _APP.workflow('refusals.flow', [node], output=node, definition_key='refusals.flow.v1')
 
@@ -399,7 +399,7 @@ class TestWorkflowStart:
                 raise AssertionError(f'unknown form: {form}')
 
 
-HandleCall = Callable[[WorkflowHandle[Any]], object]
+HandleCall = Callable[[GraphWorkflowHandle[Any]], object]
 
 _HANDLE_CALLS: Final[dict[str, tuple[str, HandleCall]]] = {
     'status_async': ('workflow_status_async', lambda h: asyncio.run(h.status_async())),
@@ -434,7 +434,7 @@ class TestWorkflowHandle:
     ) -> None:
         method, run = _HANDLE_CALLS[form]
         call = _raising(broker, method, refusal)
-        handle: WorkflowHandle[Any] = WorkflowHandle(workflow_id=uuid.UUID(_WORKFLOW_ID), broker=broker)
+        handle: GraphWorkflowHandle[Any] = GraphWorkflowHandle(workflow_id=uuid.UUID(_WORKFLOW_ID), broker=broker)
 
         _assert_raises_once(refusal, call, lambda: run(handle))
 

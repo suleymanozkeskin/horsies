@@ -19,7 +19,7 @@ from horsies.core.models.outcome import Failed, Succeeded, TaskOutcome
 from horsies.core.models.tasks import TaskError
 from horsies.core.models.workflow import (
     TaskNode,
-    WorkflowSpec,
+    GraphWorkflowSpec,
     OnError,
 )
 from horsies.core.task_decorator import from_node
@@ -358,7 +358,7 @@ class TestWorkflowStart:
         self,
         setup: tuple[AsyncSession, PostgresBroker, Horsies],
     ) -> None:
-        """workflow_context_from node_ids stored correctly."""
+        """graph_context_from node_ids stored correctly."""
         session, broker, app = setup
         task_a = make_simple_task(app, 'ctx_a')
         task_b = make_ctx_receiver_task(app, 'ctx_b')
@@ -367,7 +367,7 @@ class TestWorkflowStart:
         node_b = TaskNode(
             function=task_b,
             waits_for=[node_a],
-            workflow_context_from=[node_a],
+            graph_context_from=[node_a],
         )
 
         spec = make_workflow_spec(
@@ -1101,7 +1101,7 @@ class TestNodeBuilder:
         self,
         setup: tuple[AsyncSession, PostgresBroker, Horsies],
     ) -> None:
-        """.node(workflow_context_from=...) stores ctx_from node references."""
+        """.node(graph_context_from=...) stores ctx_from node references."""
         session, broker, app = setup
 
         @app.task(name='nb_ctx_src')
@@ -1114,7 +1114,7 @@ class TestNodeBuilder:
         recv = ctx_receiver.node(
             node_id='ctx_recv',
             waits_for=[src],
-            workflow_context_from=[src],
+            graph_context_from=[src],
         )()
 
         spec = make_workflow_spec(

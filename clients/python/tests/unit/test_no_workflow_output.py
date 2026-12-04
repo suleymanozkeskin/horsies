@@ -1,7 +1,7 @@
-"""``NoWorkflowOutput``: the value of a sub-workflow node of a child with no output node.
+"""``NoGraphOutput``: the value of a sub-workflow node of a child with no output node.
 
 The core stores the node's result as ``Ok(null)``. A read gives
-``Succeeded(NoWorkflowOutput())``, and a task parameter can receive it.
+``Succeeded(NoGraphOutput())``, and a task parameter can receive it.
 """
 
 from __future__ import annotations
@@ -9,7 +9,7 @@ from __future__ import annotations
 import pytest
 from pydantic import TypeAdapter
 
-from horsies import NoWorkflowOutput
+from horsies import NoGraphOutput
 from horsies.core.codec.signature_check import check_task_signature
 from horsies.core.codec.typed import Json, decode_task_result
 from horsies.core.codec.validation_errors import ValueValidationError
@@ -25,9 +25,9 @@ def _ok_envelope(value: Json) -> dict[str, Json]:
 
 
 def test_a_stored_null_reads_as_no_workflow_output() -> None:
-    outcome = decode_task_result(_ok_envelope(None), NoWorkflowOutput)
+    outcome = decode_task_result(_ok_envelope(None), NoGraphOutput)
 
-    assert outcome == Succeeded(NoWorkflowOutput())
+    assert outcome == Succeeded(NoGraphOutput())
     assert isinstance(outcome, Succeeded)
     assert outcome.value is not None
 
@@ -36,13 +36,13 @@ def test_a_none_output_still_reads_as_none() -> None:
     outcome = decode_task_result(_ok_envelope(None), type(None))
 
     assert outcome == Succeeded(None)
-    assert outcome != Succeeded(NoWorkflowOutput())
+    assert outcome != Succeeded(NoGraphOutput())
 
 
 @pytest.mark.parametrize('stored', [5, 'null', {}, [], False])
 def test_a_stored_value_other_than_null_is_refused(stored: Json) -> None:
     with pytest.raises(ValueValidationError):
-        _ = decode_task_result(_ok_envelope(stored), NoWorkflowOutput)
+        _ = decode_task_result(_ok_envelope(stored), NoGraphOutput)
 
 
 def test_a_stored_error_reads_as_failed() -> None:
@@ -52,7 +52,7 @@ def test_a_stored_error_reads_as_failed() -> None:
             'ok': None,
             'err': {'error_code': 'MY_CODE', 'message': 'broke'},
         },
-        NoWorkflowOutput,
+        NoGraphOutput,
     )
 
     assert isinstance(outcome, Failed)
@@ -60,20 +60,20 @@ def test_a_stored_error_reads_as_failed() -> None:
 
 
 def test_no_workflow_output_is_stored_as_null() -> None:
-    adapter = TypeAdapter(NoWorkflowOutput)
+    adapter = TypeAdapter(NoGraphOutput)
 
-    assert adapter.dump_python(NoWorkflowOutput(), mode='json') is None
-    assert adapter.dump_json(NoWorkflowOutput()) == b'null'
+    assert adapter.dump_python(NoGraphOutput(), mode='json') is None
+    assert adapter.dump_json(NoGraphOutput()) == b'null'
 
 
 def test_every_no_workflow_output_is_equal() -> None:
-    assert NoWorkflowOutput() == NoWorkflowOutput()
-    assert hash(NoWorkflowOutput()) == hash(NoWorkflowOutput())
+    assert NoGraphOutput() == NoGraphOutput()
+    assert hash(NoGraphOutput()) == hash(NoGraphOutput())
 
 
 def test_a_task_takes_the_outcome_of_an_outputless_child() -> None:
     def after_child(
-        *, child: TaskOutcome[NoWorkflowOutput, TaskError],
+        *, child: TaskOutcome[NoGraphOutput, TaskError],
     ) -> Result[None, TaskError]:
         _ = child
         return Ok(None)

@@ -32,9 +32,9 @@ from horsies.core.models.outcome import Failed, Succeeded, TaskOutcome
 from horsies.core.models.tasks import TaskError
 from horsies.core.models.workflow import (
     TaskNode,
-    WorkflowHandle,
-    WorkflowSpec,
-    WorkflowContext,
+    GraphWorkflowHandle,
+    GraphWorkflowSpec,
+    GraphContext,
     OnError,
     SuccessPolicy,
     SuccessCase,
@@ -158,12 +158,12 @@ def make_simple_task(app: Horsies, name: str = 'simple_task') -> Any:
 
 
 def make_simple_ctx_task(app: Horsies, name: str = 'simple_ctx_task') -> Any:
-    """Create a simple task that accepts workflow_context and doubles its input."""
+    """Create a simple task that accepts graph_context and doubles its input."""
 
     @app.task(name=name)
     def simple_ctx_task(
         *, value: int,
-        workflow_context: WorkflowContext | None = None,
+        graph_context: GraphContext | None = None,
     ) -> Result[int, TaskError]:
         return Ok(value * 2)
 
@@ -230,20 +230,20 @@ def make_recovery_task(app: Horsies, name: str = 'recovery_task') -> Any:
 
 
 def make_ctx_receiver_task(app: Horsies, name: str = 'ctx_receiver') -> Any:
-    """Create a task that receives workflow_context."""
+    """Create a task that receives graph_context."""
 
     @app.task(name=name)
     def ctx_receiver(
-        *, workflow_context: WorkflowContext | None = None,
+        *, graph_context: GraphContext | None = None,
     ) -> Result[dict[str, JsonValue], TaskError]:
-        if workflow_context is None:
+        if graph_context is None:
             return Ok({'ctx': None})
         return Ok(
             {
-                'workflow_id': workflow_context.workflow_id,
-                'task_index': workflow_context.node_index,
-                'task_name': workflow_context.task_name,
-                'result_keys': list(workflow_context._results_by_id.keys()),
+                'workflow_id': graph_context.workflow_id,
+                'task_index': graph_context.node_index,
+                'task_name': graph_context.task_name,
+                'result_keys': list(graph_context._results_by_id.keys()),
             }
         )
 
@@ -251,7 +251,7 @@ def make_ctx_receiver_task(app: Horsies, name: str = 'ctx_receiver') -> Any:
 
 
 def make_no_ctx_task(app: Horsies, name: str = 'no_ctx_task') -> Any:
-    """Create a task that does NOT declare workflow_context param."""
+    """Create a task that does NOT declare graph_context param."""
 
     @app.task(name=name)
     def no_ctx_task(*, value: int = 0) -> Result[int, TaskError]:
@@ -310,10 +310,10 @@ def make_retryable_task(
 
 
 async def start_ok(
-    spec: WorkflowSpec[Any],
+    spec: GraphWorkflowSpec[Any],
     broker: PostgresBroker,
     workflow_id: str | None = None,
-) -> WorkflowHandle[Any]:
+) -> GraphWorkflowHandle[Any]:
     """Unwrap start result or fail test with error details."""
     r = await start_workflow_async(spec, broker, workflow_id)
     if is_err(r):
@@ -537,9 +537,9 @@ def make_workflow_spec(
     on_error: OnError = OnError.FAIL,
     output: TaskNode[Any] | None = None,
     success_policy: SuccessPolicy | None = None,
-) -> WorkflowSpec[Any]:
+) -> GraphWorkflowSpec[Any]:
     """
-    Create a WorkflowSpec with resolved queue/priority for testing.
+    Create a GraphWorkflowSpec with resolved queue/priority for testing.
 
     This is a test helper that mimics what app.workflow() does, but without
     needing a full Horsies app for every test.
@@ -551,7 +551,7 @@ def make_workflow_spec(
         if task.priority is None:
             task.priority = 100  # DEFAULT mode priority
 
-    spec = WorkflowSpec(
+    spec = GraphWorkflowSpec(
         name=name,
         nodes=tasks,
         on_error=on_error,

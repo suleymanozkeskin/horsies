@@ -25,11 +25,11 @@ from horsies.core.models.queues import CustomQueueConfig, QueueMode
 from horsies.core.models.outcome import TaskOutcome
 from horsies.core.models.tasks import TaskError
 from horsies.core.models.workflow import (
-    NoWorkflowOutput,
+    NoGraphOutput,
     SubWorkflowNode,
     TaskNode,
     WorkflowDefinition,
-    WorkflowSpec,
+    GraphWorkflowSpec,
 )
 from horsies.core.models.workflow.definition import WorkflowDefinitionMeta
 
@@ -61,7 +61,7 @@ class TestWorkflowBuilderRegistration:
         app = _make_app()
 
         @app.check_workflow_builder()
-        def my_builder() -> WorkflowSpec[Any]:
+        def my_builder() -> GraphWorkflowSpec[Any]:
             raise NotImplementedError  # pragma: no cover
 
         builders = app.get_check_workflow_builders()
@@ -73,7 +73,7 @@ class TestWorkflowBuilderRegistration:
         app = _make_app()
 
         @app.check_workflow_builder()
-        def my_builder() -> WorkflowSpec[Any]:
+        def my_builder() -> GraphWorkflowSpec[Any]:
             raise NotImplementedError  # pragma: no cover
 
         assert getattr(my_builder, _BUILDER_ATTR, False) is True
@@ -82,7 +82,7 @@ class TestWorkflowBuilderRegistration:
         """Decorator returns the original function unchanged."""
         app = _make_app()
 
-        def my_builder() -> WorkflowSpec[Any]:
+        def my_builder() -> GraphWorkflowSpec[Any]:
             raise NotImplementedError  # pragma: no cover
 
         decorated = app.check_workflow_builder()(my_builder)
@@ -93,7 +93,7 @@ class TestWorkflowBuilderRegistration:
         app = _make_app()
 
         @app.check_workflow_builder(cases=[{'x': 1}, {'x': 2}])
-        def my_builder(x: int) -> WorkflowSpec[Any]:
+        def my_builder(x: int) -> GraphWorkflowSpec[Any]:
             raise NotImplementedError  # pragma: no cover
 
         builders = app.get_check_workflow_builders()
@@ -104,7 +104,7 @@ class TestWorkflowBuilderRegistration:
         app = _make_app()
 
         @app.check_workflow_builder()
-        def my_builder() -> WorkflowSpec[Any]:
+        def my_builder() -> GraphWorkflowSpec[Any]:
             raise NotImplementedError  # pragma: no cover
 
         builders = app.get_check_workflow_builders()
@@ -117,11 +117,11 @@ class TestWorkflowBuilderRegistration:
         app = _make_app()
 
         @app.check_workflow_builder()
-        def builder_a() -> WorkflowSpec[Any]:
+        def builder_a() -> GraphWorkflowSpec[Any]:
             raise NotImplementedError  # pragma: no cover
 
         @app.check_workflow_builder()
-        def builder_b() -> WorkflowSpec[Any]:
+        def builder_b() -> GraphWorkflowSpec[Any]:
             raise NotImplementedError  # pragma: no cover
 
         assert len(app.get_check_workflow_builders()) == 2
@@ -141,11 +141,11 @@ class TestCheckWorkflowBuilders:
         call_count = 0
 
         @app.check_workflow_builder()
-        def my_builder() -> WorkflowSpec[Any]:
+        def my_builder() -> GraphWorkflowSpec[Any]:
             nonlocal call_count
             call_count += 1
             # Return a mock spec to avoid real validation
-            return mock.MagicMock(spec=WorkflowSpec)
+            return mock.MagicMock(spec=GraphWorkflowSpec)
 
         errors = app._check_workflow_builders()
         assert errors == []
@@ -157,10 +157,10 @@ class TestCheckWorkflowBuilders:
         call_count = 0
 
         @app.check_workflow_builder()
-        def my_builder(x: int = 5) -> WorkflowSpec[Any]:
+        def my_builder(x: int = 5) -> GraphWorkflowSpec[Any]:
             nonlocal call_count
             call_count += 1
-            return mock.MagicMock(spec=WorkflowSpec)
+            return mock.MagicMock(spec=GraphWorkflowSpec)
 
         errors = app._check_workflow_builders()
         assert errors == []
@@ -173,8 +173,8 @@ class TestCheckWorkflowBuilders:
         app = _make_app()
 
         @app.check_workflow_builder()
-        def my_builder() -> WorkflowSpec[Any]:
-            return mock.MagicMock(spec=WorkflowSpec)
+        def my_builder() -> GraphWorkflowSpec[Any]:
+            return mock.MagicMock(spec=GraphWorkflowSpec)
 
         with mock.patch(
             'horsies.core.app.inspect.signature',
@@ -191,7 +191,7 @@ class TestCheckWorkflowBuilders:
         app = _make_app()
 
         @app.check_workflow_builder()
-        def bad_builder() -> WorkflowSpec[Any]:
+        def bad_builder() -> GraphWorkflowSpec[Any]:
             raise RuntimeError('kaboom')
 
         errors = app._check_workflow_builders()
@@ -200,24 +200,24 @@ class TestCheckWorkflowBuilders:
         assert 'kaboom' in str(errors[0])
 
     def test_builder_returning_non_workflow_spec_wrapped_as_e029(self) -> None:
-        """Builder returning non-WorkflowSpec is reported as HRS-029."""
+        """Builder returning non-GraphWorkflowSpec is reported as HRS-029."""
         app = _make_app()
 
         @app.check_workflow_builder()
-        def bad_builder() -> WorkflowSpec[Any]:
+        def bad_builder() -> GraphWorkflowSpec[Any]:
             return None  # type: ignore[return-value]
 
         errors = app._check_workflow_builders()
         assert len(errors) == 1
         assert errors[0].code == HorsiesErrorCode.WORKFLOW_CHECK_BUILDER_EXCEPTION
-        assert 'returned non-WorkflowSpec' in str(errors[0])
+        assert 'returned non-GraphWorkflowSpec' in str(errors[0])
 
     def test_builder_validation_error_collected(self) -> None:
         """WorkflowValidationError from builder is collected directly."""
         app = _make_app()
 
         @app.check_workflow_builder()
-        def bad_workflow_builder() -> WorkflowSpec[Any]:
+        def bad_workflow_builder() -> GraphWorkflowSpec[Any]:
             raise WorkflowValidationError(
                 message='bad graph',
                 code=HorsiesErrorCode.WORKFLOW_CYCLE_DETECTED,
@@ -232,7 +232,7 @@ class TestCheckWorkflowBuilders:
         app = _make_app()
 
         @app.check_workflow_builder()
-        def my_builder(urls: list[str]) -> WorkflowSpec[Any]:
+        def my_builder(urls: list[str]) -> GraphWorkflowSpec[Any]:
             raise NotImplementedError  # pragma: no cover
 
         errors = app._check_workflow_builders()
@@ -246,9 +246,9 @@ class TestCheckWorkflowBuilders:
         invocations: list[dict[str, Any]] = []
 
         @app.check_workflow_builder(cases=[{'x': 1}, {'x': 2}])
-        def my_builder(x: int) -> WorkflowSpec[Any]:
+        def my_builder(x: int) -> GraphWorkflowSpec[Any]:
             invocations.append({'x': x})
-            return mock.MagicMock(spec=WorkflowSpec)
+            return mock.MagicMock(spec=GraphWorkflowSpec)
 
         errors = app._check_workflow_builders()
         assert errors == []
@@ -259,7 +259,7 @@ class TestCheckWorkflowBuilders:
         app = _make_app()
 
         @app.check_workflow_builder(cases=[{'x': 1, 'bogus': 2}])
-        def my_builder(x: int) -> WorkflowSpec[Any]:
+        def my_builder(x: int) -> GraphWorkflowSpec[Any]:
             raise NotImplementedError  # pragma: no cover
 
         errors = app._check_workflow_builders()
@@ -272,7 +272,7 @@ class TestCheckWorkflowBuilders:
         app = _make_app()
 
         @app.check_workflow_builder(cases=[{'x': 1}])
-        def my_builder(x: int, y: str) -> WorkflowSpec[Any]:
+        def my_builder(x: int, y: str) -> GraphWorkflowSpec[Any]:
             raise NotImplementedError  # pragma: no cover
 
         errors = app._check_workflow_builders()
@@ -285,7 +285,7 @@ class TestCheckWorkflowBuilders:
         app = _make_app()
 
         @app.check_workflow_builder(cases=["not_a_dict"])  # type: ignore[list-item]
-        def my_builder(x: int) -> WorkflowSpec[Any]:
+        def my_builder(x: int) -> GraphWorkflowSpec[Any]:
             raise NotImplementedError  # pragma: no cover
 
         errors = app._check_workflow_builders()
@@ -297,7 +297,7 @@ class TestCheckWorkflowBuilders:
         app = _make_app()
 
         @app.check_workflow_builder(cases=[{'x': 1}])
-        def my_builder(x: int) -> WorkflowSpec[Any]:
+        def my_builder(x: int) -> GraphWorkflowSpec[Any]:
             raise ValueError(f'bad value: {x}')
 
         errors = app._check_workflow_builders()
@@ -311,10 +311,10 @@ class TestCheckWorkflowBuilders:
         suppressed_during_call = False
 
         @app.check_workflow_builder()
-        def my_builder() -> WorkflowSpec[Any]:
+        def my_builder() -> GraphWorkflowSpec[Any]:
             nonlocal suppressed_during_call
             suppressed_during_call = app.are_sends_suppressed()
-            return mock.MagicMock(spec=WorkflowSpec)
+            return mock.MagicMock(spec=GraphWorkflowSpec)
 
         # Ensure sends are NOT suppressed before
         assert not app.are_sends_suppressed()
@@ -328,11 +328,11 @@ class TestCheckWorkflowBuilders:
         app = _make_app()
 
         @app.check_workflow_builder()
-        def builder_a(x: int) -> WorkflowSpec[Any]:
+        def builder_a(x: int) -> GraphWorkflowSpec[Any]:
             raise NotImplementedError  # pragma: no cover
 
         @app.check_workflow_builder()
-        def builder_b(y: str) -> WorkflowSpec[Any]:
+        def builder_b(y: str) -> GraphWorkflowSpec[Any]:
             raise NotImplementedError  # pragma: no cover
 
         errors = app._check_workflow_builders()
@@ -345,7 +345,7 @@ class TestCheckWorkflowBuilders:
         app = _make_app()
 
         @app.check_workflow_builder()
-        def my_builder() -> WorkflowSpec[Any]:
+        def my_builder() -> GraphWorkflowSpec[Any]:
             raise ConfigurationError(
                 message='bad config in builder',
                 code=HorsiesErrorCode.DATABASE_INVALID_URL,
@@ -383,10 +383,10 @@ class TestCheckUndecoratedBuilders:
         sys.modules.pop(name, None)
 
     def test_undecorated_workflow_spec_function_detected(self) -> None:
-        """Top-level function returning WorkflowSpec triggers HRS-030."""
+        """Top-level function returning GraphWorkflowSpec triggers HRS-030."""
         app = _make_app()
 
-        def build_wf() -> WorkflowSpec[Any]:
+        def build_wf() -> GraphWorkflowSpec[Any]:
             raise NotImplementedError  # pragma: no cover
 
         mod_name = '_test_undecorated_mod_1'
@@ -406,7 +406,7 @@ class TestCheckUndecoratedBuilders:
         app = _make_app()
 
         @app.check_workflow_builder()
-        def build_wf() -> WorkflowSpec[Any]:
+        def build_wf() -> GraphWorkflowSpec[Any]:
             raise NotImplementedError  # pragma: no cover
 
         mod_name = '_test_decorated_mod_1'
@@ -422,7 +422,7 @@ class TestCheckUndecoratedBuilders:
         """__horsies_no_check__ = True suppresses HRS-030."""
         app = _make_app()
 
-        def build_wf() -> WorkflowSpec[Any]:
+        def build_wf() -> GraphWorkflowSpec[Any]:
             raise NotImplementedError  # pragma: no cover
 
         setattr(build_wf, _NO_CHECK_ATTR, True)
@@ -472,7 +472,7 @@ class TestCheckUndecoratedBuilders:
         """Function defined in a truly foreign module (re-exported) is not flagged."""
         app = _make_app()
 
-        def foreign_fn() -> WorkflowSpec[Any]:
+        def foreign_fn() -> GraphWorkflowSpec[Any]:
             raise NotImplementedError  # pragma: no cover
 
         # Set __module__ to a different module
@@ -493,7 +493,7 @@ class TestCheckUndecoratedBuilders:
         """Function from a sub-module re-exported via __init__.py is detected."""
         app = _make_app()
 
-        def build_wf() -> WorkflowSpec[Any]:
+        def build_wf() -> GraphWorkflowSpec[Any]:
             raise NotImplementedError  # pragma: no cover
 
         pkg_name = '_test_pkg_reexport'
@@ -520,7 +520,7 @@ class TestCheckUndecoratedBuilders:
         """Function from a truly foreign module is not flagged even in a package."""
         app = _make_app()
 
-        def foreign_fn() -> WorkflowSpec[Any]:
+        def foreign_fn() -> GraphWorkflowSpec[Any]:
             raise NotImplementedError  # pragma: no cover
 
         pkg_name = '_test_pkg_foreign'
@@ -544,7 +544,7 @@ class TestCheckUndecoratedBuilders:
         """Builder in a sub-module is detected even if not re-exported in __init__."""
         app = _make_app()
 
-        def build_pipeline() -> WorkflowSpec[Any]:
+        def build_pipeline() -> GraphWorkflowSpec[Any]:
             raise NotImplementedError  # pragma: no cover
 
         pkg_name = '_test_pkg_submod_scan'
@@ -579,7 +579,7 @@ class TestCheckUndecoratedBuilders:
         app = _make_app()
 
         @app.check_workflow_builder()
-        def build_pipeline() -> WorkflowSpec[Any]:
+        def build_pipeline() -> GraphWorkflowSpec[Any]:
             raise NotImplementedError  # pragma: no cover
 
         pkg_name = '_test_pkg_submod_decorated'
@@ -609,7 +609,7 @@ class TestCheckUndecoratedBuilders:
         """Non-package module does not trigger sub-module scanning."""
         app = _make_app()
 
-        def build_wf() -> WorkflowSpec[Any]:
+        def build_wf() -> GraphWorkflowSpec[Any]:
             raise NotImplementedError  # pragma: no cover
 
         mod_name = '_test_flat_mod'
@@ -651,7 +651,7 @@ class TestCheckIntegration:
         app = _make_app()
 
         @app.check_workflow_builder()
-        def missing_cases_builder(x: int) -> WorkflowSpec[Any]:
+        def missing_cases_builder(x: int) -> GraphWorkflowSpec[Any]:
             raise NotImplementedError  # pragma: no cover
 
         # No modules to import, so import phase passes
@@ -664,8 +664,8 @@ class TestCheckIntegration:
         app = _make_app()
 
         @app.check_workflow_builder()
-        def good_builder() -> WorkflowSpec[Any]:
-            return mock.MagicMock(spec=WorkflowSpec)
+        def good_builder() -> GraphWorkflowSpec[Any]:
+            return mock.MagicMock(spec=GraphWorkflowSpec)
 
         errors = app.check(live=False).refusals
         assert errors == []
@@ -676,10 +676,10 @@ class TestCheckIntegration:
         call_count = 0
 
         @app.check_workflow_builder()
-        def my_builder() -> WorkflowSpec[Any]:
+        def my_builder() -> GraphWorkflowSpec[Any]:
             nonlocal call_count
             call_count += 1
-            return mock.MagicMock(spec=WorkflowSpec)
+            return mock.MagicMock(spec=GraphWorkflowSpec)
 
         # Register a non-existent module
         app.discover_tasks(['/nonexistent/module.py'])
@@ -716,12 +716,12 @@ class TestCheckIntegration:
             sys.modules.pop(mod_name, None)
 
     def test_builder_returning_raw_spec_without_definition_key_fails_check(self) -> None:
-        """Builders returning a raw WorkflowSpec without definition_key fail check()."""
+        """Builders returning a raw GraphWorkflowSpec without definition_key fail check()."""
         app = _make_app()
 
         @app.check_workflow_builder()
-        def missing_key_builder() -> WorkflowSpec[Any]:
-            return WorkflowSpec(
+        def missing_key_builder() -> GraphWorkflowSpec[Any]:
+            return GraphWorkflowSpec(
                 name='missing_key_builder',
                 nodes=[TaskNode(function=mock.MagicMock(task_name='task_a'))],
             )
@@ -751,7 +751,7 @@ def _make_custom_app(*queues: tuple[str, int]) -> Horsies:
 class TestNodeBindingInCheck:
     """check() binds builder-returned spec nodes — the same resolver runtime uses.
 
-    Builders returning a direct WorkflowSpec(...) (the parameterized-subworkflow
+    Builders returning a direct GraphWorkflowSpec(...) (the parameterized-subworkflow
     pattern) bypass app.workflow()'s binding. check() must exercise that binding
     so invalid queues surface at check time, not at enqueue time.
     """
@@ -761,8 +761,8 @@ class TestNodeBindingInCheck:
         app = _make_custom_app(('scraping', 30))
 
         @app.check_workflow_builder()
-        def valid_builder() -> WorkflowSpec[Any]:
-            return WorkflowSpec(
+        def valid_builder() -> GraphWorkflowSpec[Any]:
+            return GraphWorkflowSpec(
                 name='valid_builder',
                 nodes=[
                     TaskNode(
@@ -781,8 +781,8 @@ class TestNodeBindingInCheck:
         app = _make_custom_app(('scraping', 30))
 
         @app.check_workflow_builder()
-        def invalid_builder() -> WorkflowSpec[Any]:
-            return WorkflowSpec(
+        def invalid_builder() -> GraphWorkflowSpec[Any]:
+            return GraphWorkflowSpec(
                 name='invalid_builder',
                 nodes=[
                     TaskNode(
@@ -830,12 +830,12 @@ class TestRecursiveSubworkflowBindingInCheck:
             definition_key = 'child.v1'
 
             @classmethod
-            def build_with(cls, app: Horsies, **p: Any) -> WorkflowSpec[Any]:
+            def build_with(cls, app: Horsies, **p: Any) -> GraphWorkflowSpec[Any]:
                 bad = TaskNode(function=_mock_fn('ghost'), node_id='bad')
-                return WorkflowSpec(name=cls.name, nodes=[bad], output=bad)
+                return GraphWorkflowSpec(name=cls.name, nodes=[bad], output=bad)
 
         @app.check_workflow_builder()
-        def parent_builder() -> WorkflowSpec[Any]:
+        def parent_builder() -> GraphWorkflowSpec[Any]:
             return app.workflow(
                 'parent',
                 [SubWorkflowNode(workflow_definition=Child)],
@@ -855,12 +855,12 @@ class TestRecursiveSubworkflowBindingInCheck:
             definition_key = 'child_ok.v1'
 
             @classmethod
-            def build_with(cls, app: Horsies, **p: Any) -> WorkflowSpec[Any]:
+            def build_with(cls, app: Horsies, **p: Any) -> GraphWorkflowSpec[Any]:
                 ok = TaskNode(function=_mock_fn('scraping'), node_id='ok')
-                return WorkflowSpec(name=cls.name, nodes=[ok], output=ok)
+                return GraphWorkflowSpec(name=cls.name, nodes=[ok], output=ok)
 
         @app.check_workflow_builder()
-        def parent_builder() -> WorkflowSpec[Any]:
+        def parent_builder() -> GraphWorkflowSpec[Any]:
             return app.workflow(
                 'parent_ok',
                 [SubWorkflowNode(workflow_definition=Child)],
@@ -892,17 +892,17 @@ class TestRecursiveSubworkflowBindingInCheck:
                 values: list[int],
                 shape: dict[str, int],
                 label: Annotated[str, AfterValidator(str.upper)] = 'a',
-            ) -> WorkflowSpec[Any]:
+            ) -> GraphWorkflowSpec[Any]:
                 seen.append((values, shape, label))
                 leaf = TaskNode(
                     function=leaf_fn,
                     node_id='leaf',
                     kwargs={'values': values, 'shape': shape},
                 )
-                return WorkflowSpec(name=cls.name, nodes=[leaf], output=leaf)
+                return GraphWorkflowSpec(name=cls.name, nodes=[leaf], output=leaf)
 
         @app.check_workflow_builder()
-        def parent_builder() -> WorkflowSpec[Any]:
+        def parent_builder() -> GraphWorkflowSpec[Any]:
             sub = SubWorkflowNode(
                 workflow_definition=ChildContainers,
                 kwargs={'values': [1, 2], 'shape': {'a': 1}},
@@ -920,7 +920,7 @@ class TestRecursiveSubworkflowBindingInCheck:
         """At run time this fails the parent node, so check reports it."""
         app = _make_custom_app(('scraping', 30))
 
-        class Child(WorkflowDefinition[NoWorkflowOutput]):
+        class Child(WorkflowDefinition[NoGraphOutput]):
             name = 'child_refused_default'
             definition_key = 'child_refused_default.v1'
 
@@ -930,11 +930,11 @@ class TestRecursiveSubworkflowBindingInCheck:
                 app: Horsies,
                 *,
                 x: Annotated[int, AfterValidator(_refuse)] = 1,
-            ) -> WorkflowSpec[Any]:
+            ) -> GraphWorkflowSpec[Any]:
                 raise AssertionError('the check must stop before the build')
 
         @app.check_workflow_builder()
-        def parent_builder() -> WorkflowSpec[Any]:
+        def parent_builder() -> GraphWorkflowSpec[Any]:
             sub = SubWorkflowNode(workflow_definition=Child)
             return app.workflow(
                 'parent_refused_default', [sub], definition_key='parent_refused_default.v1',
@@ -955,7 +955,7 @@ class TestRecursiveSubworkflowBindingInCheck:
         that is down at boot. It does not stop the process, and it is not silent."""
         app = _make_custom_app(('scraping', 30))
 
-        class Child(WorkflowDefinition[NoWorkflowOutput]):
+        class Child(WorkflowDefinition[NoGraphOutput]):
             name = 'child_broken_validator'
             definition_key = 'child_broken_validator.v1'
 
@@ -965,11 +965,11 @@ class TestRecursiveSubworkflowBindingInCheck:
                 app: Horsies,
                 *,
                 x: Annotated[int, AfterValidator(_broken)] = 1,
-            ) -> WorkflowSpec[Any]:
+            ) -> GraphWorkflowSpec[Any]:
                 raise AssertionError('the check must stop before the build')
 
         @app.check_workflow_builder()
-        def parent_builder() -> WorkflowSpec[Any]:
+        def parent_builder() -> GraphWorkflowSpec[Any]:
             sub = SubWorkflowNode(workflow_definition=Child)
             return app.workflow(
                 'parent_broken_validator',
@@ -994,16 +994,16 @@ class TestRecursiveSubworkflowBindingInCheck:
         at run time. It is not a finding of this check."""
         app = _make_custom_app(('scraping', 30))
 
-        class Child(WorkflowDefinition[NoWorkflowOutput]):
+        class Child(WorkflowDefinition[NoGraphOutput]):
             name = 'child_raises'
             definition_key = 'child_raises.v1'
 
             @classmethod
-            def build_with(cls, app: Horsies, *, x: int = 1) -> WorkflowSpec[Any]:
+            def build_with(cls, app: Horsies, *, x: int = 1) -> GraphWorkflowSpec[Any]:
                 raise KeyError('user code')
 
         @app.check_workflow_builder()
-        def parent_builder() -> WorkflowSpec[Any]:
+        def parent_builder() -> GraphWorkflowSpec[Any]:
             sub = SubWorkflowNode(workflow_definition=Child)
             return app.workflow(
                 'parent_raises', [sub], definition_key='parent_raises.v1',
@@ -1021,13 +1021,13 @@ class TestRecursiveSubworkflowBindingInCheck:
             definition_key = 'child_each_kwarg.v1'
 
             @classmethod
-            def build_with(cls, app: Horsies, n: int) -> WorkflowSpec[Any]:
+            def build_with(cls, app: Horsies, n: int) -> GraphWorkflowSpec[Any]:
                 seen.append(n)
                 leaf = TaskNode(function=_mock_fn('scraping'), node_id='leaf')
-                return WorkflowSpec(name=cls.name, nodes=[leaf], output=leaf)
+                return GraphWorkflowSpec(name=cls.name, nodes=[leaf], output=leaf)
 
         @app.check_workflow_builder()
-        def parent_builder() -> WorkflowSpec[Any]:
+        def parent_builder() -> GraphWorkflowSpec[Any]:
             first = SubWorkflowNode(workflow_definition=Child, node_id='a', kwargs={'n': 1})
             second = SubWorkflowNode(workflow_definition=Child, node_id='b', kwargs={'n': 2})
             same = SubWorkflowNode(workflow_definition=Child, node_id='c', kwargs={'n': 1})
@@ -1055,12 +1055,12 @@ class TestRecursiveSubworkflowBindingInCheck:
             @classmethod
             def build_with(
                 cls, app: Horsies, v: TaskOutcome[int, TaskError],
-            ) -> WorkflowSpec[Any]:
+            ) -> GraphWorkflowSpec[Any]:
                 bad = TaskNode(function=_mock_fn('ghost'), node_id='bad')
-                return WorkflowSpec(name=cls.name, nodes=[bad], output=bad)
+                return GraphWorkflowSpec(name=cls.name, nodes=[bad], output=bad)
 
         @app.check_workflow_builder()
-        def parent_builder() -> WorkflowSpec[Any]:
+        def parent_builder() -> GraphWorkflowSpec[Any]:
             source_fn = _mock_fn('scraping')
             source_fn.task_ok_type = int
             src = TaskNode(function=source_fn, node_id='src')
@@ -1078,12 +1078,12 @@ class TestRecursiveSubworkflowBindingInCheck:
         walk, and check reports it: at run time its nesting never ends."""
         app = _make_custom_app(('scraping', 30))
 
-        class Recur(WorkflowDefinition[NoWorkflowOutput]):
+        class Recur(WorkflowDefinition[NoGraphOutput]):
             name = 'recur'
             definition_key = 'recur.v1'
 
             @classmethod
-            def build_with(cls, app: Horsies, **p: Any) -> WorkflowSpec[Any]:
+            def build_with(cls, app: Horsies, **p: Any) -> GraphWorkflowSpec[Any]:
                 t = TaskNode(function=_mock_fn('scraping'), node_id='t')
                 child = SubWorkflowNode(workflow_definition=Recur, node_id='self')
                 return app.workflow(
@@ -1091,7 +1091,7 @@ class TestRecursiveSubworkflowBindingInCheck:
                 )
 
         @app.check_workflow_builder()
-        def parent_builder() -> WorkflowSpec[Any]:
+        def parent_builder() -> GraphWorkflowSpec[Any]:
             return app.workflow(
                 'parent_recur',
                 [SubWorkflowNode(workflow_definition=Recur)],
@@ -1114,12 +1114,12 @@ class TestRecursiveSubworkflowBindingInCheck:
         """
         app = _make_custom_app(('scraping', 30))
 
-        class Recur(WorkflowDefinition[NoWorkflowOutput]):
+        class Recur(WorkflowDefinition[NoGraphOutput]):
             name = 'recur_pv'
             definition_key = 'recur_pv.v1'
 
             @classmethod
-            def build_with(cls, app: Horsies, *, depth: int = 0) -> WorkflowSpec[Any]:
+            def build_with(cls, app: Horsies, *, depth: int = 0) -> GraphWorkflowSpec[Any]:
                 if depth == 0:
                     # Valid at depth 0; recurse into the SAME definition with
                     # different kwargs that bind an invalid queue at depth 1.
@@ -1131,12 +1131,12 @@ class TestRecursiveSubworkflowBindingInCheck:
                         cls.name, [t, deeper], definition_key=cls.definition_key,
                     )
                 bad = TaskNode(function=_mock_fn('ghost'), node_id='bad')
-                return WorkflowSpec(
+                return GraphWorkflowSpec(
                     name=f'{cls.name}_d{depth}', nodes=[bad],
                 )
 
         @app.check_workflow_builder()
-        def parent_builder() -> WorkflowSpec[Any]:
+        def parent_builder() -> GraphWorkflowSpec[Any]:
             return app.workflow(
                 'parent_pv',
                 [SubWorkflowNode(workflow_definition=Recur, kwargs={'depth': 0})],
@@ -1156,16 +1156,16 @@ class TestRecursiveSubworkflowBindingInCheck:
         """
         app = _make_custom_app(('scraping', 30))
 
-        class EmptyChild(WorkflowDefinition[NoWorkflowOutput]):
+        class EmptyChild(WorkflowDefinition[NoGraphOutput]):
             name = 'empty_child'
             definition_key = 'empty_child.v1'
 
             @classmethod
-            def build_with(cls, app: Horsies, **p: Any) -> WorkflowSpec[Any]:
-                return WorkflowSpec(name=cls.name, nodes=[])  # WORKFLOW_NO_NODES
+            def build_with(cls, app: Horsies, **p: Any) -> GraphWorkflowSpec[Any]:
+                return GraphWorkflowSpec(name=cls.name, nodes=[])  # WORKFLOW_NO_NODES
 
         @app.check_workflow_builder()
-        def parent_builder() -> WorkflowSpec[Any]:
+        def parent_builder() -> GraphWorkflowSpec[Any]:
             return app.workflow(
                 'parent_empty',
                 [SubWorkflowNode(workflow_definition=EmptyChild)],
@@ -1179,12 +1179,12 @@ class TestRecursiveSubworkflowBindingInCheck:
         """A nested static child failing with MULTIPLE errors surfaces them all."""
         app = _make_custom_app(('scraping', 30))
 
-        class MultiBadChild(WorkflowDefinition[NoWorkflowOutput]):
+        class MultiBadChild(WorkflowDefinition[NoGraphOutput]):
             name = 'multi_bad'
             definition_key = 'multi_bad.v1'
 
             @classmethod
-            def build_with(cls, app: Horsies, **p: Any) -> WorkflowSpec[Any]:
+            def build_with(cls, app: Horsies, **p: Any) -> GraphWorkflowSpec[Any]:
                 # Two distinct invalid-queue nodes → collected together.
                 a = TaskNode(function=_mock_fn('ghost1'), node_id='a')
                 b = TaskNode(function=_mock_fn('ghost2'), node_id='b')
@@ -1193,7 +1193,7 @@ class TestRecursiveSubworkflowBindingInCheck:
                 )
 
         @app.check_workflow_builder()
-        def parent_builder() -> WorkflowSpec[Any]:
+        def parent_builder() -> GraphWorkflowSpec[Any]:
             return app.workflow(
                 'parent_multi',
                 [SubWorkflowNode(workflow_definition=MultiBadChild)],

@@ -1,7 +1,7 @@
 """Typed errors of workflow start operations.
 
-``start_workflow_async`` / ``start_workflow`` and ``WorkflowSpec.start`` /
-``start_async`` return ``WorkflowStartResult[WorkflowHandle[T]]``. The error
+``start_workflow_async`` / ``start_workflow`` and ``GraphWorkflowSpec.start`` /
+``start_async`` return ``WorkflowStartResult[GraphWorkflowHandle[T]]``. The error
 side is ``WorkflowStartError``: a union with one frozen variant per
 ``WorkflowStartErrorCode`` member. Every variant has ``code``, ``message``,
 ``retryable``, ``workflow_name`` and ``workflow_id``. Callers match on the
@@ -10,7 +10,7 @@ variant.
 ``workflow_id`` is the id that this start used: the caller's id, or the id
 minted for the start when the caller gave none.
 
-The resend methods ``WorkflowSpec.resend_start`` / ``resend_start_async`` take a
+The resend methods ``GraphWorkflowSpec.resend_start`` / ``resend_start_async`` take a
 ``WorkflowStartResendable`` and start the workflow again with its id.
 
 The classes of the core's start catalog are generated from horsies-core into

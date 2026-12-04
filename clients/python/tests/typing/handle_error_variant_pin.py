@@ -25,7 +25,7 @@ from horsies import (
     WorkflowHandleNotFound,
     Horsies,
     NoCause,
-    WorkflowHandle,
+    GraphWorkflowHandle,
 )
 from horsies.core.brokers.postgres import PostgresBroker
 from horsies.core.types.result import Err, Ok, is_err
@@ -77,7 +77,7 @@ def chain_the_matched_cause(error: WorkflowHandleError) -> None:
 
 
 async def async_status_read_has_no_async_context(
-    handle: WorkflowHandle[int],
+    handle: GraphWorkflowHandle[int],
 ) -> None:
     result = await handle._status()
     if is_err(result):
@@ -89,8 +89,8 @@ async def async_status_read_has_no_async_context(
 
 
 def the_handle_id_is_a_uuid(broker: PostgresBroker) -> None:
-    _ = WorkflowHandle[int](workflow_id=uuid.UUID(int=1), broker=broker)
-    _ = WorkflowHandle[int](
+    _ = GraphWorkflowHandle[int](workflow_id=uuid.UUID(int=1), broker=broker)
+    _ = GraphWorkflowHandle[int](
         workflow_id='3c9e1f4a-6b2d-4c58-8e71-0a1b2c3d4e5f',  # pyright: ignore[reportArgumentType]
         broker=broker,
     )

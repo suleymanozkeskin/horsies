@@ -30,7 +30,7 @@ from horsies.core.models.tasks import OperationalCode, TaskError
 from horsies.core.models.workflow import (
     TaskNode,
     WorkflowDefinition,
-    WorkflowSpec,
+    GraphWorkflowSpec,
 )
 from horsies.core.workflows.child_build import (
     ChildBuildFailed,
@@ -69,7 +69,7 @@ class ValueChild(WorkflowDefinition[int]):
     @classmethod
     def build_with(  # pyright: ignore[reportIncompatibleMethodOverride]
         cls, app: Horsies, value: int = 7,
-    ) -> WorkflowSpec[int]:
+    ) -> GraphWorkflowSpec[int]:
         root = TaskNode(function=value_task, kwargs={'value': value})
         dependent = TaskNode(function=value_task, kwargs={'value': value + 1}, waits_for=[root])
         return app.workflow(
@@ -86,7 +86,7 @@ class ResultChild(WorkflowDefinition[int]):
     @classmethod
     def build_with(  # pyright: ignore[reportIncompatibleMethodOverride]
         cls, app: Horsies, source: TaskOutcome[int, TaskError],
-    ) -> WorkflowSpec[int]:
+    ) -> GraphWorkflowSpec[int]:
         assert isinstance(source, Succeeded), f'the tests give a succeeded source, got {source!r}'
         node = TaskNode(function=value_task, kwargs={'value': source.value})
         return app.workflow(cls.name, [node], output=node, definition_key=cls.definition_key)
@@ -99,7 +99,7 @@ class SurrogateNameChild(WorkflowDefinition[int]):
     definition_key = 'child_build.surrogate_name_child.v1'
 
     @classmethod
-    def build_with(cls, app: Horsies, *args: Any, **params: Any) -> WorkflowSpec[int]:
+    def build_with(cls, app: Horsies, *args: Any, **params: Any) -> GraphWorkflowSpec[int]:
         _ = (args, params)
         node = TaskNode(function=value_task, kwargs={'value': 1})
         return app.workflow(
@@ -114,7 +114,7 @@ class BrokenChild(WorkflowDefinition[int]):
     definition_key = 'child_build.broken_child.v1'
 
     @classmethod
-    def build_with(cls, app: Horsies, *args: Any, **params: Any) -> WorkflowSpec[int]:
+    def build_with(cls, app: Horsies, *args: Any, **params: Any) -> GraphWorkflowSpec[int]:
         _ = (app, args, params)
         raise RuntimeError('cannot build')
 

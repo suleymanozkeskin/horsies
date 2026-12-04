@@ -23,15 +23,15 @@ from horsies.core.models.outcome import (
 )
 from horsies.core.models.tasks import TaskError
 from horsies.core.models.task_send_types import TaskSendResult
-from horsies.core.models.workflow import WorkflowHandle, WorkflowSpec
+from horsies.core.models.workflow import GraphWorkflowHandle, GraphWorkflowSpec
 from horsies.core.task_decorator import TaskHandle
 from horsies.core.types.result import Err, Ok, is_err
 
 
 async def start_ok_in_thread(
-    spec: WorkflowSpec[Any],
+    spec: GraphWorkflowSpec[Any],
     workflow_id: str | None = None,
-) -> WorkflowHandle[Any]:
+) -> GraphWorkflowHandle[Any]:
     """Start with the sync ``spec.start()`` and unwrap it, or fail the test.
 
     The sync start blocks its thread, and on the test's event-loop thread it
@@ -71,7 +71,7 @@ def succeeded_value[T](read: ReadResult[T, TaskError]) -> T:
 
 
 async def node_outcomes_of(
-    handle: WorkflowHandle[Any],
+    handle: GraphWorkflowHandle[Any],
 ) -> dict[str, TaskOutcome[Any, TaskError[Any]]]:
     """The outcome of every node that has a stored result, by node id, from
     ``handle.results()``. A failed read fails the test."""

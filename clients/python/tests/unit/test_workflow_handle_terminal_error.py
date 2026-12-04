@@ -25,7 +25,7 @@ from horsies.core.models.tasks import (
     TaskError,
 )
 from horsies.core.models.workflow.enums import WorkflowStatus
-from horsies.core.models.workflow.handle import WorkflowHandle
+from horsies.core.models.workflow.handle import GraphWorkflowHandle
 from horsies.core.types.result import Err, Ok
 
 pytestmark = [pytest.mark.unit]
@@ -40,7 +40,7 @@ TERMINAL_ERROR_STATUSES = [
 ]
 
 
-def _handle(status: WorkflowStatus, error_row: Any) -> WorkflowHandle[Any]:
+def _handle(status: WorkflowStatus, error_row: Any) -> GraphWorkflowHandle[Any]:
     """A handle whose core wait ends with ``status`` and the stored text of
     ``error_row`` (``result`` for ``COMPLETED``, else ``error``)."""
     match status:
@@ -53,7 +53,7 @@ def _handle(status: WorkflowStatus, error_row: Any) -> WorkflowHandle[Any]:
             record.error_json = error_row.error
     broker = MagicMock()
     broker._core_handle.wait_workflow_result_async = AsyncMock(return_value=record)
-    return WorkflowHandle(workflow_id=uuid.UUID(WORKFLOW_ID), broker=broker)
+    return GraphWorkflowHandle(workflow_id=uuid.UUID(WORKFLOW_ID), broker=broker)
 
 
 def _failed_error(result: ReadResult[Any, TaskError]) -> TaskError:

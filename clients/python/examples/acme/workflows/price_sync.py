@@ -24,7 +24,7 @@ from horsies import (
     OnError,
     TaskNode,
     WorkflowDefinition,
-    WorkflowSpec,
+    GraphWorkflowSpec,
 )
 
 from ..app import app
@@ -46,7 +46,7 @@ class PriceSync(WorkflowDefinition[CacheWarm]):
         sku: str,
         *_args: Any,
         **_kwargs: Any,
-    ) -> WorkflowSpec[CacheWarm]:
+    ) -> GraphWorkflowSpec[CacheWarm]:
         """Build a fresh spec for one price sync."""
         cdn = TaskNode(
             function=publish_cdn,
@@ -78,6 +78,6 @@ _CHECK_CAMPAIGN: Final[str] = 'SYNC-CHECK'
 @app.check_workflow_builder(
     cases=[{'campaign_id': _CHECK_CAMPAIGN, 'sku': 'ACME-SKU-0001'}],
 )
-def build_price_sync(*, campaign_id: str, sku: str) -> WorkflowSpec[CacheWarm]:
+def build_price_sync(*, campaign_id: str, sku: str) -> GraphWorkflowSpec[CacheWarm]:
     """Build the routine price-sync DAG."""
     return PriceSync.build_with(app, campaign_id=campaign_id, sku=sku)

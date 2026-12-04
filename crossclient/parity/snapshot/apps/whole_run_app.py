@@ -50,7 +50,7 @@ from horsies.core.models.workflow import (
     SubWorkflowNode,
     TaskNode,
     WorkflowDefinition,
-    WorkflowSpec,
+    GraphWorkflowSpec,
 )
 from horsies.core.models.worker_profile import (
     IsolatedChildren,
@@ -388,7 +388,7 @@ class ChildChain(WorkflowDefinition[int]):
     @classmethod
     def build_with(  # pyright: ignore[reportIncompatibleMethodOverride]
         cls, app: Horsies, value: int,
-    ) -> WorkflowSpec[int]:
+    ) -> GraphWorkflowSpec[int]:
         child = TaskNode(function=double, kwargs={'value': value})
         return app.workflow(
             name=cls.name,
@@ -433,7 +433,7 @@ class ChildFromResult(WorkflowDefinition[int]):
     @classmethod
     def build_with(  # pyright: ignore[reportIncompatibleMethodOverride]
         cls, app: Horsies, doubled: TaskOutcome[int, TaskError],
-    ) -> WorkflowSpec[int]:
+    ) -> GraphWorkflowSpec[int]:
         match doubled:
             case Succeeded(value):
                 pass
@@ -464,7 +464,7 @@ class RefusedChild(WorkflowDefinition[int]):
     @classmethod
     def build_with(  # pyright: ignore[reportIncompatibleMethodOverride]
         cls, app: Horsies, value: int,
-    ) -> WorkflowSpec[int]:
+    ) -> GraphWorkflowSpec[int]:
         raise ValueError(f'{cls.name} refuses value {value}')
 
 

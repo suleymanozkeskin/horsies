@@ -27,7 +27,7 @@ from horsies.core.models.app import AppConfig
 from horsies.core.models.broker import PostgresConfig
 from horsies.core.models.queues import QueueMode
 from horsies.core.models.tasks import TaskError
-from horsies.core.models.workflow.handle import WorkflowHandle
+from horsies.core.models.workflow.handle import GraphWorkflowHandle
 from horsies.core.task_decorator import TaskFunction
 from horsies.core.types.result import Err, Ok, Result, is_ok
 from tests.integration.conftest import DB_URL
@@ -111,7 +111,7 @@ def test_ping_workers_after_sync_workflow_wait(
 ) -> None:
     app = one_connection_app.app
     broker = app.get_broker()
-    handle: WorkflowHandle[Any] = WorkflowHandle(
+    handle: GraphWorkflowHandle[Any] = GraphWorkflowHandle(
         workflow_id=uuid.uuid4(), broker=broker,
     )
 

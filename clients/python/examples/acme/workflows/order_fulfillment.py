@@ -38,7 +38,7 @@ from horsies import (
     SubWorkflowNode,
     TaskNode,
     WorkflowDefinition,
-    WorkflowSpec,
+    GraphWorkflowSpec,
 )
 
 from .. import simulate, tuning
@@ -64,7 +64,7 @@ class OrderFulfillment(WorkflowDefinition[PaymentCapture]):
         order: Order,
         *_args: Any,
         **_kwargs: Any,
-    ) -> WorkflowSpec[PaymentCapture]:
+    ) -> GraphWorkflowSpec[PaymentCapture]:
         """Build a fresh spec shaped by this order's lines."""
         order_id = order.order_id
         validate = TaskNode(
@@ -158,7 +158,7 @@ _CHECK_ORDER: Final[Order] = Order(
 
 
 @app.check_workflow_builder(cases=[{'order': _CHECK_ORDER}])
-def build_order_fulfillment(*, order: Order) -> WorkflowSpec[PaymentCapture]:
+def build_order_fulfillment(*, order: Order) -> GraphWorkflowSpec[PaymentCapture]:
     """Build the fulfillment DAG for one order.
 
     Registered as a workflow builder so `horsies check` executes it and

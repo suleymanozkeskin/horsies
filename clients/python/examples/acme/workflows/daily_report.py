@@ -25,7 +25,7 @@ from __future__ import annotations
 
 from typing import Final
 
-from horsies import OnError, WorkflowSpec, from_node
+from horsies import OnError, GraphWorkflowSpec, from_node
 
 from .. import tuning
 from ..app import app
@@ -43,7 +43,7 @@ def build_daily_report(
     *,
     window: str,
     older_than_minutes: int,
-) -> WorkflowSpec[AbandonedCartSweep]:
+) -> GraphWorkflowSpec[AbandonedCartSweep]:
     """Roll up the day, sweep abandoned carts against it, then mail the segment."""
     rollup = sales_rollup.node()(window=window)
     sweep = abandoned_cart_sweep.node(waits_for=[rollup])(

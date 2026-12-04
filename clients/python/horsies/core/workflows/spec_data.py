@@ -1,6 +1,6 @@
 """A built workflow spec as the data that the core takes.
 
-The DSL builds and checks a ``WorkflowSpec``; the node rows of the spec
+The DSL builds and checks a ``GraphWorkflowSpec``; the node rows of the spec
 (``child_build.NodeRow``) hold what each node row stores, with the queue and
 priority of each task node bound and its deadline merged into its task
 options. ``workflow_spec_data`` turns the spec and its rows into
@@ -48,10 +48,10 @@ from horsies.core.workflows.child_build import NodeRow, SubWorkflowNodeKind, Tas
 from horsies.core.workflows.sql import SubWorkflowParams
 
 if TYPE_CHECKING:
-    from horsies.core.models.workflow import WorkflowSpec
+    from horsies.core.models.workflow import GraphWorkflowSpec
 
 
-def _definition_key(spec: WorkflowSpec[Any]) -> SpecDefinitionKey:
+def _definition_key(spec: GraphWorkflowSpec[Any]) -> SpecDefinitionKey:
     match spec.definition_key:
         case None:
             return SpecDefinitionKeyUnkeyed()
@@ -59,7 +59,7 @@ def _definition_key(spec: WorkflowSpec[Any]) -> SpecDefinitionKey:
             return SpecDefinitionKeyKeyed(key=key)
 
 
-def _on_error(spec: WorkflowSpec[Any]) -> SpecOnError:
+def _on_error(spec: GraphWorkflowSpec[Any]) -> SpecOnError:
     match spec.on_error:
         case OnError.FAIL:
             return 'FAIL'
@@ -69,13 +69,13 @@ def _on_error(spec: WorkflowSpec[Any]) -> SpecOnError:
             assert_never(unreachable)
 
 
-def _output(spec: WorkflowSpec[Any]) -> SpecOutput:
+def _output(spec: GraphWorkflowSpec[Any]) -> SpecOutput:
     if spec.output is None or spec.output.index is None:
         return SpecOutputNoOutput()
     return SpecOutputNode(index=spec.output.index)
 
 
-def _success_policy(spec: WorkflowSpec[Any]) -> SpecSuccessPolicy:
+def _success_policy(spec: GraphWorkflowSpec[Any]) -> SpecSuccessPolicy:
     """The policy in the index form that the workflow row stores
     (``start_tree.success_policy_text``)."""
     policy = spec.success_policy
@@ -148,7 +148,7 @@ def _body(row: NodeRow) -> SpecNodeBody:
 def _node(row: NodeRow) -> SpecNode:
     assert row.node_id is not None, (
         f'node {row.task_index} ({row.task_name}) reached the spec data without a node id; '
-        'a WorkflowSpec assigns one to every node'
+        'a GraphWorkflowSpec assigns one to every node'
     )
     return SpecNode(
         index=row.task_index,
@@ -157,7 +157,7 @@ def _node(row: NodeRow) -> SpecNode:
         input_json=row.input_json,
         dependencies=row.dependencies,
         args_from=dict(row.args_from),
-        workflow_context_from=row.workflow_context_from or (),
+        workflow_context_from=row.graph_context_from or (),
         allow_failed_dependencies=row.allow_failed_dependencies,
         join=_join(row),
         body=_body(row),
@@ -180,7 +180,7 @@ def _queue_classes(rows: Sequence[NodeRow]) -> dict[str, str]:
     return classes
 
 
-def workflow_spec_data(spec: WorkflowSpec[Any], rows: Sequence[NodeRow]) -> WorkflowSpecData:
+def workflow_spec_data(spec: GraphWorkflowSpec[Any], rows: Sequence[NodeRow]) -> WorkflowSpecData:
     """The spec data of ``spec`` with its node rows ``rows`` in index order.
 
     The rows come from ``start_tree.top_node_rows`` for a start and from
@@ -199,7 +199,7 @@ def workflow_spec_data(spec: WorkflowSpec[Any], rows: Sequence[NodeRow]) -> Work
 
 
 def workflow_spec_json(
-    spec: WorkflowSpec[Any], rows: Sequence[NodeRow],
+    spec: GraphWorkflowSpec[Any], rows: Sequence[NodeRow],
 ) -> SerdeResult[str]:
     """The JSON text of ``workflow_spec_data(spec, rows)``. Pure.
 

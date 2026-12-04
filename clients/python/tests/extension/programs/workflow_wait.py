@@ -1,4 +1,4 @@
-"""A sync ``WorkflowHandle.get()`` waits in the core's blocking form, and
+"""A sync ``GraphWorkflowHandle.get()`` waits in the core's blocking form, and
 Ctrl+C ends the wait.
 
 The case starts a workflow of one task node with the sync start; no worker

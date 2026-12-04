@@ -1,4 +1,4 @@
-"""Unit tests for the error mapping of WorkflowHandle's sync methods.
+"""Unit tests for the error mapping of GraphWorkflowHandle's sync methods.
 
 Each sync method calls a blocking form of the core handle. A core boundary
 error of that call (``CoreError``) is the method's own failure: the
@@ -21,7 +21,7 @@ import pytest
 import horsies._core as core
 from horsies.core.models.outcome import ReadDatabaseError, Succeeded
 from horsies.core.models.workflow import NodeKey
-from horsies.core.models.workflow.handle import WorkflowHandle
+from horsies.core.models.workflow.handle import GraphWorkflowHandle
 from horsies.core.models.workflow.handle_types import (
     WorkflowHandleDatabaseOperationFailed,
     WorkflowHandleErrorCode,
@@ -34,8 +34,8 @@ WORKFLOW_KEY: Final = uuid.UUID(WORKFLOW_ID)
 NODE_KEY: Final[NodeKey[Any]] = NodeKey('test-node')
 
 
-def _make_handle(method: str, answer: object) -> tuple[WorkflowHandle[Any], MagicMock]:
-    """A WorkflowHandle, and its broker (a mock) whose blocking ``method``
+def _make_handle(method: str, answer: object) -> tuple[GraphWorkflowHandle[Any], MagicMock]:
+    """A GraphWorkflowHandle, and its broker (a mock) whose blocking ``method``
     answers ``answer``: a record, or an exception that the call raises."""
     broker = MagicMock()
     match answer:
@@ -43,14 +43,14 @@ def _make_handle(method: str, answer: object) -> tuple[WorkflowHandle[Any], Magi
             setattr(broker._core_handle, method, MagicMock(side_effect=answer))
         case _:
             setattr(broker._core_handle, method, MagicMock(return_value=answer))
-    return WorkflowHandle(workflow_id=WORKFLOW_KEY, broker=broker), broker
+    return GraphWorkflowHandle(workflow_id=WORKFLOW_KEY, broker=broker), broker
 
 
 # =============================================================================
 # Wrap strategy
 # =============================================================================
 
-WRAP_METHODS: Final[dict[str, tuple[str, Callable[[WorkflowHandle[Any]], Any]]]] = {
+WRAP_METHODS: Final[dict[str, tuple[str, Callable[[GraphWorkflowHandle[Any]], Any]]]] = {
     'status': ('workflow_status', lambda handle: handle.status()),
     'cancel': ('cancel_workflow', lambda handle: handle.cancel()),
     'pause': ('pause_workflow', lambda handle: handle.pause()),
@@ -108,7 +108,7 @@ class TestWrapStrategy:
 # Read strategy
 # =============================================================================
 
-READ_METHODS: Final[dict[str, tuple[str, Callable[[WorkflowHandle[Any]], Any]]]] = {
+READ_METHODS: Final[dict[str, tuple[str, Callable[[GraphWorkflowHandle[Any]], Any]]]] = {
     'get': ('wait_workflow_result', lambda handle: handle.get(wait_ms=100)),
     'result_for': ('workflow_node_result', lambda handle: handle.result_for(NODE_KEY)),
 }

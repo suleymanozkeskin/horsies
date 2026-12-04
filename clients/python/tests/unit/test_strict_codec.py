@@ -73,10 +73,10 @@ from horsies.core.models.task_send_types import TaskSendValidationFailed
 from horsies.core.models.tasks import (
     ContractCode,
     OperationalCode,
-    SubWorkflowFailure,
+    ChildRunFailure,
 )
 from horsies.core.models.workflow import WorkflowStatus
-from horsies.core.models.workflow.context import SubWorkflowSummary
+from horsies.core.models.workflow.context import ChildRunSummary
 from horsies.core.scheduler.validation import _encode_schedule_kwargs
 from horsies.core.task_decorator import create_task_wrapper
 from horsies.core.types.result import Err, Ok, Result, is_err, is_ok
@@ -952,7 +952,7 @@ class TestEntryPoints:
         )
 
 
-def _summary(**fields: Any) -> SubWorkflowSummary[Any]:
+def _summary(**fields: Any) -> ChildRunSummary[Any]:
     base: dict[str, Any] = {
         'status': WorkflowStatus.FAILED,
         'output': None,
@@ -962,7 +962,7 @@ def _summary(**fields: Any) -> SubWorkflowSummary[Any]:
         'failed_nodes': 1,
         'skipped_nodes': 0,
     }
-    return SubWorkflowSummary(**{**base, **fields})
+    return ChildRunSummary(**{**base, **fields})
 
 
 def _deep(levels: int) -> Any:
@@ -1118,62 +1118,62 @@ class TestReportableError:
     )
     def test_a_bad_sub_workflow_error_keeps_its_class(
         self,
-        summary: SubWorkflowSummary[Any],
+        summary: ChildRunSummary[Any],
     ) -> None:
         read = _stored(
-            SubWorkflowFailure(
+            ChildRunFailure(
                 code='X',
-                sub_workflow_id='wf-1',
-                sub_workflow_summary=summary,
+                child_run_id='wf-1',
+                child_run_summary=summary,
             ),
         )
 
-        assert isinstance(read, SubWorkflowFailure)
-        assert read.sub_workflow_id == 'wf-1'
-        assert read.sub_workflow_summary.failed_nodes == 1
+        assert isinstance(read, ChildRunFailure)
+        assert read.child_run_id == 'wf-1'
+        assert read.child_run_summary.failed_nodes == 1
 
     def test_a_surrogate_in_the_id_keeps_the_class(self) -> None:
         read = _stored(
-            SubWorkflowFailure(
+            ChildRunFailure(
                 code='X',
-                sub_workflow_id='wf-\ud800',
-                sub_workflow_summary=_summary(),
+                child_run_id='wf-\ud800',
+                child_run_summary=_summary(),
             ),
         )
 
-        assert isinstance(read, SubWorkflowFailure)
-        assert read.sub_workflow_id == 'wf-\\ud800'
+        assert isinstance(read, ChildRunFailure)
+        assert read.child_run_id == 'wf-\\ud800'
 
     def test_bad_data_keeps_a_good_output(self) -> None:
         read = _stored(
-            SubWorkflowFailure(
+            ChildRunFailure(
                 code='X',
                 data=_Opaque(),
-                sub_workflow_id='wf-1',
-                sub_workflow_summary=_summary(output={'a': 1}),
+                child_run_id='wf-1',
+                child_run_summary=_summary(output={'a': 1}),
             ),
         )
 
-        assert isinstance(read, SubWorkflowFailure)
-        assert read.sub_workflow_summary.output == {'a': 1}
+        assert isinstance(read, ChildRunFailure)
+        assert read.child_run_summary.output == {'a': 1}
 
     def test_a_good_sub_workflow_error_stays(self) -> None:
-        err = SubWorkflowFailure(
+        err = ChildRunFailure(
             code='X',
-            sub_workflow_id='wf-1',
-            sub_workflow_summary=_summary(output={'a': 1}),
+            child_run_id='wf-1',
+            child_run_summary=_summary(output={'a': 1}),
         )
 
         read = _stored(err)
 
-        assert isinstance(read, SubWorkflowFailure)
+        assert isinstance(read, ChildRunFailure)
         assert read.data is None
 
     def test_damaged_counts_fall_back_to_a_plain_error(self) -> None:
-        err = SubWorkflowFailure(
+        err = ChildRunFailure(
             code='X',
-            sub_workflow_id='wf-1',
-            sub_workflow_summary=_summary(failed_nodes='many'),
+            child_run_id='wf-1',
+            child_run_summary=_summary(failed_nodes='many'),
         )
 
         read = _stored(err)
@@ -1182,7 +1182,7 @@ class TestReportableError:
         assert read.code == 'X'
 
     def test_a_constructed_error_keeps_its_code(self) -> None:
-        err = SubWorkflowFailure.model_construct(code='X')
+        err = ChildRunFailure.model_construct(code='X')
 
         read = _stored(err)
 

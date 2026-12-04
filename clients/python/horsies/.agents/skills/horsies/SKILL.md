@@ -1,6 +1,6 @@
 ---
 name: horsies
-description: Guidance for the horsies Python task queue and workflow engine (PostgreSQL broker). Use when code has `import horsies`, `from horsies import ...`, `@app.task`, `TaskError`, `TaskOutcome`, `ReadResult`, `WorkflowSpec` or `WorkflowDefinition`, or when the user works on horsies tasks, workflows, configuration, scheduling, or monitoring.
+description: Guidance for the horsies Python task queue and workflow engine (PostgreSQL broker). Use when code has `import horsies`, `from horsies import ...`, `@app.task`, `TaskError`, `TaskOutcome`, `ReadResult`, `GraphWorkflowSpec` or `WorkflowDefinition`, or when the user works on horsies tasks, workflows, configuration, scheduling, or monitoring.
 ---
 
 # horsies — Quick Reference
@@ -14,7 +14,7 @@ reference files in this skill folder (open one only when the task needs it):
 | File | When to open |
 |---|---|
 | `tasks.md` | `@app.task`, `TaskRuntime` and the fencing token, `Result[T, TaskError]`, `ReadResult` and `ReadError`, `send()`, `with_options()`, `RetryPolicy`, `ExceptionMapper`, serialization, the cancel of a running task (`TaskRuntime.cancel_state()`) |
-| `workflows.md` | `WorkflowSpec`, `TaskNode`, `WorkflowHandle`, DAG construction, failure semantics |
+| `workflows.md` | `GraphWorkflowSpec`, `TaskNode`, `GraphWorkflowHandle`, DAG construction, failure semantics |
 | `configs.md` | `AppConfig`, `PostgresConfig`, queues, recovery, recurring scheduling including `CronSchedule`, child hooks, event handlers (`@app.on_event`), CLI commands |
 | `monitoring.md` | `horsies.monitoring` query API, `cancel_task`, the `horsies[web]` dashboard, `create_monitoring_app`, `horsies web`, auth policies, schema states |
 
@@ -178,13 +178,13 @@ Best for static, reusable DAGs. Use `build_with(app, **parameters)` for paramete
 
 ### Node options
 
-`waits_for`, `args_from`, `workflow_context_from`, `queue`, `priority`,
+`waits_for`, `args_from`, `graph_context_from`, `queue`, `priority`,
 `allow_failed_dependencies`, `join` (`"all"` | `"any"` | `"quorum"`),
 `min_success`, `good_until`, `node_id`.
 
 ## Start a Workflow
 
-`start()` returns `WorkflowStartResult[WorkflowHandle[T]]`:
+`start()` returns `WorkflowStartResult[GraphWorkflowHandle[T]]`:
 
 ```python
 from horsies import Ok, Err
@@ -225,14 +225,14 @@ Set `resend_on_transient_error=True` on `AppConfig` to auto-retry transient
 `ENQUEUE_FAILED` errors (up to 3 times, exponential backoff) for both
 task sends and workflow starts.
 
-## WorkflowHandle
+## GraphWorkflowHandle
 
 <!-- check: skip partial -- uses names that the page does not define -->
 ```python
 handle.status()          # HandleResult[WorkflowStatus] — unwrap before use
 handle.get(wait_ms=N) # ReadResult[T, TaskError] (blocks for output node)
 handle.results()         # HandleResult[dict[str, TaskOutcome[Any, TaskError]]] — unwrap before use
-handle.nodes()           # HandleResult[list[WorkflowNodeInfo]] — unwrap before use
+handle.nodes()           # HandleResult[list[GraphNodeInfo]] — unwrap before use
 handle.cancel()          # cancel workflow
 handle.pause()           # pause (RUNNING -> PAUSED)
 handle.resume()          # resume (PAUSED -> RUNNING)
@@ -365,18 +365,18 @@ context, so its attempts continue the caller's trace. The module function
 | Task execution | `Result[T, TaskError]` | value `T` | `TaskError` |
 | `get()` / `get_result()` / `result_for()` | `ReadResult[T, TaskError]` | `Succeeded(value)` or `Failed(task_error)` | `ReadError` |
 | `send()` / `resend()` | `TaskSendResult[TaskHandle[T]]` | `TaskHandle` | `TaskSendError` |
-| `start()` | `WorkflowStartResult[WorkflowHandle[T]]` | `WorkflowHandle` | `WorkflowStartError` |
+| `start()` | `WorkflowStartResult[GraphWorkflowHandle[T]]` | `GraphWorkflowHandle` | `WorkflowStartError` |
 | Broker infra | `DatabaseResult[T]` | value `T` | `DatabaseOperationError` |
 | Handle ops | `HandleResult[T]` | value `T` | `WorkflowHandleError` |
 
-Use `is_ok(result)` / `is_err(result)` type guards, or `match Ok / Err`. Read a `ReadResult` with one `match`: `case Ok(Succeeded(value))`, `case Ok(Failed(task_error))`, `case Err(read_error)`. A workflow node input (`args_from`) and `WorkflowContext.result_for()` give a `TaskOutcome[T, TaskError]`: `Succeeded(value)` or `Failed(task_error)`.
+Use `is_ok(result)` / `is_err(result)` type guards, or `match Ok / Err`. Read a `ReadResult` with one `match`: `case Ok(Succeeded(value))`, `case Ok(Failed(task_error))`, `case Err(read_error)`. A workflow node input (`args_from`) and `GraphContext.result_for()` give a `TaskOutcome[T, TaskError]`: `Succeeded(value)` or `Failed(task_error)`.
 
 ### Error Code Enums
 
 - `TaskSendErrorCode`: `SEND_SUPPRESSED`, `ASYNC_CONTEXT`, `VALIDATION_FAILED`, `ENQUEUE_FAILED`, `PAYLOAD_MISMATCH`, `IDEMPOTENCY_KEY_CONFLICT`, `PAYLOAD_TOO_LARGE`, `RELEASE_LINE_NEWER`, `RELEASE_LINE_SUPERSEDED`, `RELEASE_LINE_NOT_YET_ADVANCED`, `RELEASE_LINE_MIGRATION_FAILED`
 - `WorkflowStartErrorCode`: `DATABASE_NOT_CONFIGURED`, `VALIDATION_FAILED`, `WORKFLOW_ID_CONFLICT`, `WORKFLOW_COMMAND_CONFLICT`, `ENQUEUE_FAILED`, `ASYNC_CONTEXT`, `RELEASE_LINE_NEWER`, `RELEASE_LINE_SUPERSEDED`, `RELEASE_LINE_NOT_YET_ADVANCED`, `RELEASE_LINE_MIGRATION_FAILED`
 - `WorkflowHandleErrorCode`: `WORKFLOW_NOT_FOUND`, `DATABASE_OPERATION_FAILED`, `STORED_DATA_INVALID`, `RESUME_RECOVERY_FAILED`, `ASYNC_CONTEXT`, `INVALID_WORKFLOW_ID`
-- `ReadError` (a union, one class per read failure; each has `code` and `message`): `ReadWaitTimeout`, `ReadTaskNotFound`, `ReadWorkflowNotFound`, `ReadNodeNotFound`, `ReadResultNotAvailable`, `ReadResultNotReady`, `ReadWaitInsideTask`, `ReadAsyncContext`, `ReadInvalidInput`, `ReadResultDeserializationError`, `ReadUnknownCustomCode` (a stored custom code that the declared `Enum` does not name; adds `custom_code`), `ReadDatabaseError` (adds `retryable` and `cause`), `ReadNoTypeAvailable`, `ReadGraphContextMissingId`
+- `ReadError` (a union, one class per read failure; each has `code` and `message`): `ReadWaitTimeout`, `ReadTaskNotFound`, `ReadRunNotFound`, `ReadNodeNotFound`, `ReadResultNotAvailable`, `ReadResultNotReady`, `ReadWaitInsideTask`, `ReadAsyncContext`, `ReadInvalidInput`, `ReadResultDeserializationError`, `ReadUnknownCustomCode` (a stored custom code that the declared `Enum` does not name; adds `custom_code`), `ReadDatabaseError` (adds `retryable` and `cause`), `ReadNoTypeAvailable`, `ReadGraphContextMissingId`
 
 `retryable=True` means transient (DB connection blip). `retryable=False` means permanent. On send errors, `TaskSendEnqueueFailed` has the field `retryable` and `TaskSendIdempotencyKeyConflict` the class value `retryable = False`; the other send errors have no `retryable`.
 
@@ -388,7 +388,7 @@ Every call runs on the core of the process: one pool for every thread and event 
 
 ### Raised, never returned: `ForkedAfterCoreStart`, `CoreStopped`
 
-These two core errors (import them from `horsies`) are states of the process, not of one call: the core refuses every later call in the process. Every call that runs on the core raises them, sync and async forms alike: the sends and their resend methods, the task, result and health reads, `check(live=True)`, the workflow start, `WorkflowHandle`, `horsies.monitoring` and the `horsies web` schema probe. No call returns them as a result, and no result type has a variant for them. Nothing ran, and a retry in the same process raises again.
+These two core errors (import them from `horsies`) are states of the process, not of one call: the core refuses every later call in the process. Every call that runs on the core raises them, sync and async forms alike: the sends and their resend methods, the task, result and health reads, `check(live=True)`, the workflow start, `GraphWorkflowHandle`, `horsies.monitoring` and the `horsies web` schema probe. No call returns them as a result, and no result type has a variant for them. Nothing ran, and a retry in the same process raises again.
 
 | Raised | Cause | Fix |
 |---|---|---|

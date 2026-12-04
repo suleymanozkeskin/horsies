@@ -1,4 +1,4 @@
-"""WorkflowSpec: validated DAG specification."""
+"""GraphWorkflowSpec: validated DAG specification."""
 
 # pyright: reportPrivateUsage=false
 
@@ -64,7 +64,7 @@ from .nodes import (
 from .typing_utils import (
     NODE_ID_PATTERN,
     node_id_from_text,
-    _task_accepts_workflow_ctx,
+    _task_accepts_graph_context,
     _get_signature,
     _signature_accepts_kwargs,
     _valid_kwarg_names,
@@ -146,7 +146,7 @@ def unique_node_refs(
 
 if TYPE_CHECKING:
     from horsies.core.brokers.postgres import PostgresBroker
-    from horsies.core.models.workflow.handle import WorkflowHandle
+    from horsies.core.models.workflow.handle import GraphWorkflowHandle
     from horsies.core.types.result import Result
     from horsies.core.workflows.start_types import (
         WorkflowStartResult,
@@ -223,12 +223,12 @@ def _kwargs_target_callable(
 
 
 # =============================================================================
-# WorkflowSpec
+# GraphWorkflowSpec
 # =============================================================================
 
 
 @dataclass
-class WorkflowSpec(Generic[OutT]):
+class GraphWorkflowSpec(Generic[OutT]):
     """
     Specification for a workflow DAG. Created via app.workflow() or WorkflowDefinition.build().
 
@@ -243,7 +243,7 @@ class WorkflowSpec(Generic[OutT]):
             on_error=OnError.PAUSE,
         )
         result = await spec.start_async()  # WorkflowStartResult
-        handle = result.ok_value              # WorkflowHandle
+        handle = result.ok_value              # GraphWorkflowHandle
     """
 
     name: str
@@ -267,8 +267,8 @@ class WorkflowSpec(Generic[OutT]):
 
     output: TaskNode[OutT, Any] | SubWorkflowNode[OutT] | None = None
     """
-    - Explicit output node: WorkflowHandle.get() returns this node's result
-    - If None: get() returns NoWorkflowOutput; results() gives the node values
+    - Explicit output node: GraphWorkflowHandle.get() returns this node's result
+    - If None: get() returns NoGraphOutput; results() gives the node values
     """
 
     success_policy: SuccessPolicy | None = None
@@ -313,7 +313,7 @@ class WorkflowSpec(Generic[OutT]):
         if getattr(self, '_frozen', False):
             raise AttributeError(
                 f"Cannot set '{name}' on frozen {type(self).__name__}. "
-                f"WorkflowSpec is immutable after construction.",
+                f"GraphWorkflowSpec is immutable after construction.",
             )
         object.__setattr__(self, name, value)
 
@@ -332,13 +332,13 @@ class WorkflowSpec(Generic[OutT]):
         """
         if not self.nodes:
             raise WorkflowValidationError(
-                'WorkflowSpec has no nodes',
+                'GraphWorkflowSpec has no nodes',
                 code=HorsiesErrorCode.WORKFLOW_NO_NODES,
                 help_text='add at least one TaskNode or SubWorkflowNode to nodes',
             )
         if len(self.nodes) > MAX_WORKFLOW_NODES:
             raise WorkflowValidationError(
-                f'WorkflowSpec has {len(self.nodes)} nodes, more than the limit of {MAX_WORKFLOW_NODES}',
+                f'GraphWorkflowSpec has {len(self.nodes)} nodes, more than the limit of {MAX_WORKFLOW_NODES}',
                 code=HorsiesErrorCode.WORKFLOW_TOO_MANY_NODES,
                 help_text='split the nodes into SubWorkflowNodes; each child workflow has its own limit',
             )
@@ -400,7 +400,7 @@ class WorkflowSpec(Generic[OutT]):
 
         # Propagate to originals so task-body injection can use
         # ctx.result_for(original_node) — the original module-scope node
-        # objects need node_id assigned for WorkflowContext lookups.
+        # objects need node_id assigned for GraphContext lookups.
         # Gated behind validation: invalid specs must not mutate caller nodes.
         # Skip frozen originals — they already carry valid stamps from a
         # prior spec construction (e.g. nodes=list(old_spec.nodes)).
@@ -427,7 +427,7 @@ class WorkflowSpec(Generic[OutT]):
         Refs pointing outside the task list are preserved as-is for validator detection.
 
         Returns the original task list (for propagation of stamps back to
-        originals — needed for task-body WorkflowContext injection).
+        originals — needed for task-body GraphContext injection).
         """
         originals = list(self.nodes)
         old_to_new: dict[int, TaskNode[Any, Any] | SubWorkflowNode[Any]] = {}
@@ -460,13 +460,13 @@ class WorkflowSpec(Generic[OutT]):
                 k: old_to_new.get(id(v), v)
                 for k, v in node_copy.args_from.items()
             }
-            if node_copy.workflow_context_from is not None:
+            if node_copy.graph_context_from is not None:
                 # Dedupe for symmetry with waits_for. Downstream validators
                 # already tolerate duplicates via set(id(...)), so this is
                 # cosmetic — guards against future readers expecting uniqueness.
-                node_copy.workflow_context_from = unique_node_refs([
+                node_copy.graph_context_from = unique_node_refs([
                     old_to_new.get(id(ref), ref)
-                    for ref in node_copy.workflow_context_from
+                    for ref in node_copy.graph_context_from
                 ])
 
         self.nodes = copied_tasks
@@ -495,7 +495,7 @@ class WorkflowSpec(Generic[OutT]):
             )
 
         # Read ContextVar for definition_key if not explicitly provided.
-        # Covers build_with() returning WorkflowSpec(...) directly.
+        # Covers build_with() returning GraphWorkflowSpec(...) directly.
         if self.definition_key is None:
             from .definition import _workflow_def_context  # noqa: F811
             ctx = _workflow_def_context.get()
@@ -529,7 +529,7 @@ class WorkflowSpec(Generic[OutT]):
 
         Producer-side rules apply (see
         ``codec.kwargs.resolve_producer_kwarg_binding``): engine-injected
-        names (``workflow_context`` / ``workflow_meta``) and TaskOutcome-typed
+        names (``graph_context`` / ``graph_metadata``) and TaskOutcome-typed
         kwargs (engine-populated via ``args_from``) fail closed here as
         workflow validation errors, with per-key context preserved.
 
@@ -578,7 +578,7 @@ class WorkflowSpec(Generic[OutT]):
                         help_text=(
                             'every kwarg must bind to a declared, typed '
                             'parameter on the node\'s callable; '
-                            'workflow_context / workflow_meta / TaskOutcome-'
+                            'graph_context / graph_metadata / TaskOutcome-'
                             'typed kwargs are engine-populated'
                         ),
                     ))
@@ -664,9 +664,9 @@ class WorkflowSpec(Generic[OutT]):
             object.__setattr__(node, 'kwargs', MappingProxyType(frozen_kwargs))
             object.__setattr__(node, 'waits_for', tuple(node.waits_for))
             object.__setattr__(node, 'args_from', MappingProxyType(dict(node.args_from)))
-            if node.workflow_context_from is not None:
+            if node.graph_context_from is not None:
                 object.__setattr__(
-                    node, 'workflow_context_from', tuple(node.workflow_context_from),
+                    node, 'graph_context_from', tuple(node.graph_context_from),
                 )
             object.__setattr__(node, '_frozen', True)
 
@@ -938,21 +938,21 @@ class WorkflowSpec(Generic[OutT]):
         return errors
 
     def _collect_workflow_context_from_errors(self) -> list[WorkflowValidationError]:
-        """Validate workflow_context_from references are valid dependencies. Returns all errors."""
+        """Validate graph_context_from references are valid dependencies. Returns all errors."""
         errors: list[WorkflowValidationError] = []
         for node in self.nodes:
-            if node.workflow_context_from is None:
+            if node.graph_context_from is None:
                 continue
             deps_ids = set(id(d) for d in node.waits_for)
-            for ctx_node in node.workflow_context_from:
+            for ctx_node in node.graph_context_from:
                 if id(ctx_node) not in deps_ids:
                     errors.append(
                         WorkflowValidationError(
-                            message='workflow_context_from references task not in waits_for',
+                            message='graph_context_from references task not in waits_for',
                             code=HorsiesErrorCode.WORKFLOW_INVALID_CONTEXT_FROM,
                             notes=[
                                 f"node '{node_target_name(node)}' references '{node_target_name(ctx_node)}'",
-                                f"'{node_target_name(ctx_node)}' must be in waits_for to use in workflow_context_from",
+                                f"'{node_target_name(ctx_node)}' must be in waits_for to use in graph_context_from",
                             ],
                             help_text=f"add '{node_target_name(ctx_node)}' to waits_for list",
                         )
@@ -963,25 +963,25 @@ class WorkflowSpec(Generic[OutT]):
                 continue
 
             task = node
-            if not _task_accepts_workflow_ctx(task.function):
+            if not _task_accepts_graph_context(task.function):
                 # Get the original function for accurate source location
                 original_function = getattr(task.function, '_original_function', task.function)
                 function_location = SourceLocation.from_function(original_function)
 
                 errors.append(
                     WorkflowValidationError(
-                        message='workflow_context_from declared but function missing workflow_context param',
+                        message='graph_context_from declared but function missing graph_context param',
                         code=HorsiesErrorCode.WORKFLOW_CONTEXT_PARAMETER_MISSING,
                         location=function_location,  # May be None for non-function callables
                         notes=[
                             f"workflow '{self.name}'\n"
-                            f"TaskNode '{node_target_name(task)}' declares workflow_context_from=[...]\n"
-                            f"but function '{node_target_name(task)}' has no workflow_context parameter",
+                            f"TaskNode '{node_target_name(task)}' declares graph_context_from=[...]\n"
+                            f"but function '{node_target_name(task)}' has no graph_context parameter",
                         ],
                         help_text=(
                             'either:\n'
-                            '  1. add `workflow_context: WorkflowContext | None` param to the function above if needs context\n'
-                            '  2. remove `workflow_context_from` from the TaskNode definition if this was a mistake'
+                            '  1. add `graph_context: GraphContext | None` param to the function above if needs context\n'
+                            '  2. remove `graph_context_from` from the TaskNode definition if this was a mistake'
                         ),
                     )
                 )
@@ -1420,13 +1420,13 @@ class WorkflowSpec(Generic[OutT]):
 
             provided_kwargs = set(node.kwargs.keys()) | set(node.args_from.keys())
 
-            # Auto-injected workflow context for TaskNode when workflow_context_from is set
+            # Auto-injected workflow context for TaskNode when graph_context_from is set
             if isinstance(node, TaskNode):
-                if node.workflow_context_from is not None and 'workflow_context' in sig.parameters:
-                    injected_kwargs.add('workflow_context')
-                # WorkflowMetadata is auto-injected if declared
-                if 'workflow_meta' in sig.parameters:
-                    injected_kwargs.add('workflow_meta')
+                if node.graph_context_from is not None and 'graph_context' in sig.parameters:
+                    injected_kwargs.add('graph_context')
+                # GraphMetadata is auto-injected if declared
+                if 'graph_metadata' in sig.parameters:
+                    injected_kwargs.add('graph_metadata')
 
             provided_kwargs |= injected_kwargs
 
@@ -1741,7 +1741,7 @@ class WorkflowSpec(Generic[OutT]):
         definition_key = self.definition_key
         if not isinstance(definition_key, str) or not definition_key.strip():
             raise WorkflowValidationError(
-                message='WorkflowSpec is missing definition_key',
+                message='GraphWorkflowSpec is missing definition_key',
                 code=HorsiesErrorCode.WORKFLOW_NO_DEFINITION_KEY,
                 notes=[
                     f"workflow '{self.name}' has no stable definition_key",
@@ -1750,7 +1750,7 @@ class WorkflowSpec(Generic[OutT]):
             )
         return definition_key
 
-    def start(self, workflow_id: str | None = None) -> WorkflowStartResult[WorkflowHandle[OutT]]:
+    def start(self, workflow_id: str | None = None) -> WorkflowStartResult[GraphWorkflowHandle[OutT]]:
         """Start workflow execution: ``start_workflow``, a blocking call of the
         core on the calling thread with the GIL released.
 
@@ -1758,7 +1758,7 @@ class WorkflowSpec(Generic[OutT]):
             workflow_id: Optional custom workflow ID. Auto-generated if not provided.
 
         Returns:
-            ``Ok(WorkflowHandle)`` on success,
+            ``Ok(GraphWorkflowHandle)`` on success,
             ``Err(WorkflowStartError)`` on failure. On a thread that runs an
             event loop: ``Err(ASYNC_CONTEXT)``, nothing written; use
             ``start_async()`` there.
@@ -1772,7 +1772,7 @@ class WorkflowSpec(Generic[OutT]):
             from horsies.core.types.result import Err as _Err
 
             return _Err(WorkflowStartDatabaseNotConfigured(
-                message='WorkflowSpec requires a broker. Use app.workflow() or set broker.',
+                message='GraphWorkflowSpec requires a broker. Use app.workflow() or set broker.',
                 workflow_name=self.name,
                 workflow_id=workflow_id or str(_uuid.uuid4()),
             ))
@@ -1793,14 +1793,14 @@ class WorkflowSpec(Generic[OutT]):
 
     async def start_async(
         self, workflow_id: str | None = None,
-    ) -> WorkflowStartResult[WorkflowHandle[OutT]]:
+    ) -> WorkflowStartResult[GraphWorkflowHandle[OutT]]:
         """Start workflow execution (async).
 
         Args:
             workflow_id: Optional custom workflow ID. Auto-generated if not provided.
 
         Returns:
-            ``Ok(WorkflowHandle)`` on success,
+            ``Ok(GraphWorkflowHandle)`` on success,
             ``Err(WorkflowStartError)`` on failure.
         """
         if self.broker is None:
@@ -1812,7 +1812,7 @@ class WorkflowSpec(Generic[OutT]):
             from horsies.core.types.result import Err as _Err
 
             return _Err(WorkflowStartDatabaseNotConfigured(
-                message='WorkflowSpec requires a broker. Use app.workflow() or set broker.',
+                message='GraphWorkflowSpec requires a broker. Use app.workflow() or set broker.',
                 workflow_name=self.name,
                 workflow_id=workflow_id or str(_uuid.uuid4()),
             ))
@@ -1830,7 +1830,7 @@ class WorkflowSpec(Generic[OutT]):
 
     def _async_context_start_err(
         self, workflow_id: str | None, operation: str,
-    ) -> 'WorkflowStartResult[WorkflowHandle[OutT]]':
+    ) -> 'WorkflowStartResult[GraphWorkflowHandle[OutT]]':
         """Refuse a sync start called inside a running event loop.
 
         Nothing was written. The message names the async form of
@@ -1843,7 +1843,7 @@ class WorkflowSpec(Generic[OutT]):
 
         return _Err(WorkflowStartAsyncContext(
             message=async_context_message(
-                f'WorkflowSpec.{operation}() of workflow {self.name!r}',
+                f'GraphWorkflowSpec.{operation}() of workflow {self.name!r}',
                 f'spec.{operation}_async(...)',
             ),
             workflow_name=self.name,
@@ -1893,7 +1893,7 @@ class WorkflowSpec(Generic[OutT]):
 
     def resend_start(
         self, error: 'WorkflowStartResendable',
-    ) -> 'WorkflowStartResult[WorkflowHandle[OutT]]':
+    ) -> 'WorkflowStartResult[GraphWorkflowHandle[OutT]]':
         """Retry a failed workflow start using the stored workflow_id.
 
         Idempotent by workflow_id and start command. The retry builds the
@@ -1911,7 +1911,7 @@ class WorkflowSpec(Generic[OutT]):
             error: The retryable error from a previous ``start()`` call.
 
         Returns:
-            ``Ok(WorkflowHandle)`` on success,
+            ``Ok(GraphWorkflowHandle)`` on success,
             ``Err(WorkflowStartError)`` on failure. On a thread that runs an
             event loop, a valid retry returns ``Err(ASYNC_CONTEXT)`` and
             writes nothing; use ``resend_start_async()`` there.
@@ -1925,7 +1925,7 @@ class WorkflowSpec(Generic[OutT]):
 
     async def resend_start_async(
         self, error: 'WorkflowStartResendable',
-    ) -> 'WorkflowStartResult[WorkflowHandle[OutT]]':
+    ) -> 'WorkflowStartResult[GraphWorkflowHandle[OutT]]':
         """Async variant of ``resend_start()``.
 
         It completes the start of an ``ASYNC_CONTEXT`` error with the error's
@@ -1936,7 +1936,7 @@ class WorkflowSpec(Generic[OutT]):
                 ``start_async()`` call.
 
         Returns:
-            ``Ok(WorkflowHandle)`` on success,
+            ``Ok(GraphWorkflowHandle)`` on success,
             ``Err(WorkflowStartError)`` on failure.
         """
         v = self._validate_start_retry(error)

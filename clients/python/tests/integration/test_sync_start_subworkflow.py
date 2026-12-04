@@ -1,7 +1,7 @@
 """A sync start of a workflow whose root is a sub-workflow node runs the
 child's ``build_with``.
 
-The sync start (``WorkflowSpec.start``, ``start_workflow``) calls
+The sync start (``GraphWorkflowSpec.start``, ``start_workflow``) calls
 ``CoreHandle.start_workflow`` on the calling thread with the GIL released.
 The core builds the pre-built child of the sub-workflow root through the
 broker's child spec source, which runs ``build_with`` on the core's callback
@@ -34,7 +34,7 @@ from horsies.core.models.workflow import (
     SubWorkflowNode,
     TaskNode,
     WorkflowDefinition,
-    WorkflowSpec,
+    GraphWorkflowSpec,
 )
 from horsies.core.types.result import Ok, Result, is_ok
 from horsies.core.workflows.registry import (
@@ -88,7 +88,7 @@ class SyncStartChild(WorkflowDefinition[int]):
     @classmethod
     def build_with(  # pyright: ignore[reportIncompatibleMethodOverride]
         cls, app: Horsies, *, value: int,
-    ) -> WorkflowSpec[int]:
+    ) -> GraphWorkflowSpec[int]:
         with SEEN_LOCK:
             SEEN.append(BuildSeen(value=value, thread_id=threading.get_ident()))
         node: TaskNode[int] = TaskNode(function=value_task, kwargs={'value': value})
@@ -167,6 +167,6 @@ def test_a_sync_start_with_a_sub_workflow_root_runs_build_with(
     tasks, _ = _on_a_thread(handle.nodes)
     assert is_ok(tasks), tasks
     [node] = tasks.ok_value
-    assert node.sub_workflow_id is not None
+    assert node.child_run_id is not None
     cancelled, _ = _on_a_thread(handle.cancel)
     assert is_ok(cancelled), cancelled

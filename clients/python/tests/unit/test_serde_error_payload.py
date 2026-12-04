@@ -29,10 +29,10 @@ from horsies.core.codec.error_payload import serialize_error_payload
 from horsies.core.models.tasks import (
     ExceptionRecord,
     OperationalCode,
-    SubWorkflowFailure,
+    ChildRunFailure,
     TaskError,
 )
-from horsies.core.models.workflow.context import SubWorkflowSummary
+from horsies.core.models.workflow.context import ChildRunSummary
 from horsies.core.models.workflow.enums import WorkflowStatus
 
 
@@ -157,8 +157,8 @@ class TestSerializeErrorPayloadFlattensException:
         self,
     ) -> None:
         """``serialize_error_payload`` routes through ``encode_task_result``
-        which routes through ``encode_task_error``, so ``SubWorkflowFailure``
-        subclass fields (``sub_workflow_id`` / ``sub_workflow_summary``)
+        which routes through ``encode_task_error``, so ``ChildRunFailure``
+        subclass fields (``child_run_id`` / ``child_run_summary``)
         now survive the encode.
 
         Pre-fix this helper called ``encode_value(_, TaskError)`` which
@@ -169,7 +169,7 @@ class TestSerializeErrorPayloadFlattensException:
         flows through this helper round-trips with its subclass fields
         intact.
         """
-        summary: SubWorkflowSummary[Any] = SubWorkflowSummary(
+        summary: ChildRunSummary[Any] = ChildRunSummary(
             status=WorkflowStatus.FAILED,
             output=None,
             total_nodes=1,
@@ -178,11 +178,11 @@ class TestSerializeErrorPayloadFlattensException:
             skipped_nodes=0,
             error_summary='downstream',
         )
-        error: TaskError = SubWorkflowFailure(
+        error: TaskError = ChildRunFailure(
             code=OperationalCode.UNHANDLED_EXCEPTION,
             message='subworkflow failed',
-            sub_workflow_id='wf-child',
-            sub_workflow_summary=summary,
+            child_run_id='wf-child',
+            child_run_summary=summary,
         )
         wire = serialize_error_payload(error)
         envelope = _decode_envelope(wire)

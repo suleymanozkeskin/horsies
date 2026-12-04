@@ -16,7 +16,7 @@ from horsies import (
     Result,
     RetryPolicy,
     TaskError,
-    WorkflowMetadata,
+    GraphMetadata,
 )
 
 from .. import simulate, store, tuning
@@ -82,7 +82,7 @@ def validate_order(*, order_id: str) -> Result[OrderValidation, TaskError]:
 def pick_pack(
     *,
     order_id: str,
-    workflow_meta: WorkflowMetadata | None = None,
+    graph_metadata: GraphMetadata | None = None,
 ) -> Result[PickPack, TaskError]:
     """Pick and pack the order.
 
@@ -90,7 +90,7 @@ def pick_pack(
     so `on_hand` and `reserved` both drop and a completed order stops
     holding stock. Per-line `consumed` flags make the pass replay-safe.
 
-    Declaring `workflow_meta` is all it takes to receive the workflow id and
+    Declaring `graph_metadata` is all it takes to receive the workflow id and
     node index; they land in the result so the node detail shows which run
     produced this pack.
     """
@@ -126,8 +126,8 @@ def pick_pack(
                     order_id=order_id,
                     station=simulate.choice(tuning.PICK_STATIONS, order_id, 'station'),
                     units_picked=units,
-                    workflow_id=None if workflow_meta is None else workflow_meta.workflow_id,
-                    task_index=None if workflow_meta is None else workflow_meta.node_index,
+                    workflow_id=None if graph_metadata is None else graph_metadata.workflow_id,
+                    task_index=None if graph_metadata is None else graph_metadata.node_index,
                 ),
             )
 

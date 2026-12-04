@@ -18,7 +18,7 @@ from horsies.core.models.broker import PostgresConfig
 from horsies.core.models.schema_mode import SchemaMode
 from horsies.core.models.workflow import (
     TaskNode,
-    WorkflowSpec,
+    GraphWorkflowSpec,
     OnError,
     SubWorkflowNode,
     WorkflowDefinition,
@@ -207,16 +207,16 @@ class TestValidationGuards:
         self,
         setup: _SetupTuple,
     ) -> None:
-        """WorkflowSpec without resolved queue returns Err(VALIDATION_FAILED)."""
+        """GraphWorkflowSpec without resolved queue returns Err(VALIDATION_FAILED)."""
         session, broker, app = setup
         task_a = make_simple_task(app, 'unresolved_queue')
 
         # Create TaskNode without resolving queue (bypasses app.workflow())
         node_a = TaskNode(function=task_a, kwargs={'value': 1})
         # Direct construction - queue is None
-        from horsies.core.models.workflow import WorkflowSpec
+        from horsies.core.models.workflow import GraphWorkflowSpec
 
-        spec = WorkflowSpec(
+        spec = GraphWorkflowSpec(
             name='unresolved',
             nodes=[node_a],
             definition_key='tests.integration.unresolved.v1',
@@ -233,7 +233,7 @@ class TestValidationGuards:
         self,
         setup: _SetupTuple,
     ) -> None:
-        """WorkflowSpec without resolved priority returns Err(VALIDATION_FAILED)."""
+        """GraphWorkflowSpec without resolved priority returns Err(VALIDATION_FAILED)."""
         session, broker, app = setup
         task_a = make_simple_task(app, 'unresolved_priority')
 
@@ -242,9 +242,9 @@ class TestValidationGuards:
         node_a.queue = 'default'  # Set queue manually
         # priority is still None
 
-        from horsies.core.models.workflow import WorkflowSpec
+        from horsies.core.models.workflow import GraphWorkflowSpec
 
-        spec = WorkflowSpec(
+        spec = GraphWorkflowSpec(
             name='unresolved_prio',
             nodes=[node_a],
             definition_key='tests.integration.unresolved_prio.v1',
@@ -283,7 +283,7 @@ class TestWorkflowStartErrors:
         return session, broker, app
 
     async def test_start_broker_not_configured(self) -> None:
-        """WorkflowSpec.start_async without broker returns Err(DATABASE_NOT_CONFIGURED)."""
+        """GraphWorkflowSpec.start_async without broker returns Err(DATABASE_NOT_CONFIGURED)."""
         def task_fn(*, value: int) -> None:
             _ = value
 
@@ -292,7 +292,7 @@ class TestWorkflowStartErrors:
         node = TaskNode(function=task_fn, kwargs={'value': 1})
         node.queue = 'default'
         node.priority = 100
-        spec = WorkflowSpec(
+        spec = GraphWorkflowSpec(
             name='no_broker',
             nodes=[node],
             definition_key='tests.integration.no_broker.v1',
@@ -313,7 +313,7 @@ class TestWorkflowStartErrors:
         session, broker, app = setup
         task_a = make_simple_task(app, 'val_q')
         node_a = TaskNode(function=task_a, kwargs={'value': 1})
-        spec = WorkflowSpec(
+        spec = GraphWorkflowSpec(
             name='val_q_wf',
             nodes=[node_a],
             definition_key='tests.integration.val_q_wf.v1',
@@ -338,7 +338,7 @@ class TestWorkflowStartErrors:
         node_a = TaskNode(function=task_a, kwargs={'value': 1})
         node_a.queue = 'default'
         node_a.priority = 100
-        spec = WorkflowSpec(name='missing_def_key_wf', nodes=[node_a], broker=broker)
+        spec = GraphWorkflowSpec(name='missing_def_key_wf', nodes=[node_a], broker=broker)
 
         r = await start_workflow_async(spec, broker)
         assert is_err(r)
@@ -355,7 +355,7 @@ class TestWorkflowStartErrors:
         task_a = make_simple_task(app, 'val_p')
         node_a = TaskNode(function=task_a, kwargs={'value': 1})
         node_a.queue = 'default'
-        spec = WorkflowSpec(
+        spec = GraphWorkflowSpec(
             name='val_p_wf',
             nodes=[node_a],
             definition_key='tests.integration.val_p_wf.v1',

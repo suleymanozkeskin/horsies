@@ -55,11 +55,11 @@ from horsies.core.codec.wire_shape import (
 from horsies.core.models.outcome import TaskOutcome
 from horsies.core.models.tasks import NotATaskErrorType, TaskError, custom_code_type_of
 from horsies.core.task_runtime import TaskRuntime
-from horsies.core.models.workflow.no_output import NoWorkflowOutput
+from horsies.core.models.workflow.no_output import NoGraphOutput
 from horsies.core.models.workflow.context import (
-    SubWorkflowSummary,
-    WorkflowContext,
-    WorkflowMetadata,
+    ChildRunSummary,
+    GraphContext,
+    GraphMetadata,
 )
 from horsies.core.types.result import (
     Err,
@@ -84,11 +84,11 @@ _DOCS_URL = 'https://suleymanozkeskin.github.io/horsies/internals/serialization/
 _SCHEMA_HOOK = '__get_pydantic_core_schema__'
 
 INTERNAL_CODEC_TYPES: frozenset[type] = frozenset({
-    NoWorkflowOutput,
+    NoGraphOutput,
     TaskError,
-    WorkflowContext,
-    WorkflowMetadata,
-    SubWorkflowSummary,
+    GraphContext,
+    GraphMetadata,
+    ChildRunSummary,
 })
 
 @dataclasses.dataclass(frozen=True)

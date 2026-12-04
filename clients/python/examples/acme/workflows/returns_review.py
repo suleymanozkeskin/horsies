@@ -24,7 +24,7 @@ from horsies import (
     OnError,
     TaskNode,
     WorkflowDefinition,
-    WorkflowSpec,
+    GraphWorkflowSpec,
 )
 
 from ..app import app
@@ -48,7 +48,7 @@ class ReturnsReview(WorkflowDefinition[RestockDecision]):
         quantity: int,
         *_args: Any,
         **_kwargs: Any,
-    ) -> WorkflowSpec[RestockDecision]:
+    ) -> GraphWorkflowSpec[RestockDecision]:
         """Build a fresh spec for one return."""
         receive = TaskNode(
             function=receive_return,
@@ -98,7 +98,7 @@ def build_returns_review(
     order_id: str,
     sku: str,
     quantity: int,
-) -> WorkflowSpec[RestockDecision]:
+) -> GraphWorkflowSpec[RestockDecision]:
     """Build the review DAG for one return."""
     return ReturnsReview.build_with(
         app,

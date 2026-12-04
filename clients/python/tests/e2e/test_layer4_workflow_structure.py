@@ -12,7 +12,7 @@ Tests verify:
 - Task failure cascade (downstream SKIP)
 - Fan-out/fan-in failure isolation
 - Workflow cancellation
-- WorkflowHandle.get() error and timeout behavior
+- GraphWorkflowHandle.get() error and timeout behavior
 
 Critical: Timestamp assertions are strict (>) to validate true dependency ordering.
 Tasks have minimum 50ms execution time to ensure distinguishable timestamps.
@@ -30,7 +30,7 @@ import pytest
 
 from horsies.core.brokers.postgres import PostgresBroker
 from horsies.core.models.outcome import ReadWaitTimeout, Succeeded
-from horsies.core.models.workflow import NoWorkflowOutput, TaskNode
+from horsies.core.models.workflow import NoGraphOutput, TaskNode
 
 from horsies.core.types.result import is_ok
 from tests.e2e.helpers.assertions import (
@@ -490,7 +490,7 @@ async def test_complex_dag(broker: PostgresBroker) -> None:
 @pytest.mark.e2e
 @pytest.mark.asyncio(loop_scope='function')
 async def test_explicit_output_task(broker: PostgresBroker) -> None:
-    """WorkflowHandle.get() returns explicit output task result."""
+    """GraphWorkflowHandle.get() returns explicit output task result."""
     with run_worker(
         DEFAULT_INSTANCE,
         profile='isolated-1',
@@ -515,13 +515,13 @@ async def test_explicit_output_task(broker: PostgresBroker) -> None:
 @pytest.mark.e2e
 @pytest.mark.asyncio(loop_scope='function')
 async def test_default_terminal_results(broker: PostgresBroker) -> None:
-    """Without explicit output, get() returns NoWorkflowOutput; results() gives the node values."""
+    """Without explicit output, get() returns NoGraphOutput; results() gives the node values."""
     with run_worker(
         DEFAULT_INSTANCE,
         profile='isolated-1',
         ready_check=_make_ready_check(),
     ):
-        # spec_fanout has no output= set, so get() returns NoWorkflowOutput
+        # spec_fanout has no output= set, so get() returns NoGraphOutput
         handle = await start_ok_in_thread(wf_tasks.spec_fanout)
 
         # Wait for workflow completion via DB polling
@@ -533,7 +533,7 @@ async def test_default_terminal_results(broker: PostgresBroker) -> None:
         # Get result via sync handle.get() - should work after workflow completes
         result = await asyncio.to_thread(handle.get, wait_ms=1000)
 
-        assert succeeded_value(result) == NoWorkflowOutput()
+        assert succeeded_value(result) == NoGraphOutput()
 
         # results() is keyed by node_id: A, B, C, D (indices 0, 1, 2, 3).
         # Keys should be like "e2e_fanout:1", "e2e_fanout:2", etc.
@@ -721,7 +721,7 @@ async def test_single_node_workflow(broker: PostgresBroker) -> None:
         assert task['completed_at'] is not None
 
         result = await asyncio.to_thread(handle.get, wait_ms=2000)
-        assert succeeded_value(result) == NoWorkflowOutput()
+        assert succeeded_value(result) == NoGraphOutput()
         node_results = list((await node_outcomes_of(handle)).values())
         assert len(node_results) == 1
         assert node_results[0] == Succeeded('completed_ONLY')

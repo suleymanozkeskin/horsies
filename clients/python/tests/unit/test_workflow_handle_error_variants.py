@@ -27,11 +27,11 @@ from horsies.core.models.outcome import (
     ReadDatabaseError,
     ReadError,
     ReadResultDeserializationError,
-    ReadWorkflowNotFound,
+    ReadRunNotFound,
 )
 from horsies.core.models.tasks import OperationalCode
 from horsies.core.models.workflow.enums import WorkflowStatus
-from horsies.core.models.workflow.handle import WorkflowHandle
+from horsies.core.models.workflow.handle import GraphWorkflowHandle
 from horsies.core.models.workflow.handle_types import (
     WorkflowHandleAsyncContext,
     WorkflowHandleDatabaseOperationFailed,
@@ -141,11 +141,11 @@ def _core_record(record_class: type, **fields: object) -> MagicMock:
     return record
 
 
-def _handle_answering(method: str, answer: object) -> WorkflowHandle[Any]:
+def _handle_answering(method: str, answer: object) -> GraphWorkflowHandle[Any]:
     """A handle whose core handle answers ``method`` with ``answer``."""
     broker = MagicMock()
     setattr(broker._core_handle, method, AsyncMock(return_value=answer))
-    return WorkflowHandle(workflow_id=uuid.UUID(WORKFLOW_ID), broker=broker)
+    return GraphWorkflowHandle(workflow_id=uuid.UUID(WORKFLOW_ID), broker=broker)
 
 
 class TestStoredWorkflowStatus:
@@ -210,9 +210,9 @@ def _core_broker(answer: object = None, *, raises: BaseException | None = None) 
 
 def _handle_with_core_answer(
     answer: object = None, *, raises: BaseException | None = None,
-) -> WorkflowHandle[Any]:
+) -> GraphWorkflowHandle[Any]:
     """A handle on ``_core_broker``."""
-    return WorkflowHandle(workflow_id=uuid.UUID(WORKFLOW_ID), broker=_core_broker(answer, raises=raises))
+    return GraphWorkflowHandle(workflow_id=uuid.UUID(WORKFLOW_ID), broker=_core_broker(answer, raises=raises))
 
 
 class TestCancelOutcome:
@@ -224,7 +224,7 @@ class TestCancelOutcome:
     )
     async def test_a_cancelled_or_terminal_workflow_is_ok(self, record_class: type) -> None:
         broker = _core_broker(_cancel_record(record_class))
-        handle: WorkflowHandle[Any] = WorkflowHandle(workflow_id=uuid.UUID(WORKFLOW_ID), broker=broker)
+        handle: GraphWorkflowHandle[Any] = GraphWorkflowHandle(workflow_id=uuid.UUID(WORKFLOW_ID), broker=broker)
 
         result = await handle.cancel_async()
 
@@ -291,7 +291,7 @@ def _wait_failures() -> list[tuple[Any, ReadError]]:
     return [
         (
             _core_record(core.WorkflowAbsent),
-            ReadWorkflowNotFound(message=f'Workflow {WORKFLOW_ID} not found'),
+            ReadRunNotFound(message=f'Workflow {WORKFLOW_ID} not found'),
         ),
         (
             WorkflowHandleDatabaseOperationFailed(
@@ -352,7 +352,7 @@ def _task_row(summary: str | None, result_json: str | None = None) -> MagicMock:
 
 def _tasks_handle(
     summary: str | None, result_json: str | None = None,
-) -> WorkflowHandle[Any]:
+) -> GraphWorkflowHandle[Any]:
     return _handle_answering(
         'workflow_nodes_async',
         _core_record(core.WorkflowNodesRead, nodes=[_task_row(summary, result_json)]),
@@ -373,7 +373,7 @@ class TestStoredSubworkflowSummary:
         result = await handle.nodes_async()
 
         assert is_ok(result)
-        summary = result.ok_value[0].sub_workflow_summary
+        summary = result.ok_value[0].child_run_summary
         assert summary is not None
         assert summary.status is WorkflowStatus.COMPLETED
 
@@ -384,7 +384,7 @@ class TestStoredSubworkflowSummary:
         result = await handle.nodes_async()
 
         assert is_ok(result)
-        assert result.ok_value[0].sub_workflow_summary is None
+        assert result.ok_value[0].child_run_summary is None
 
     @pytest.mark.asyncio
     async def test_an_empty_summary_is_stored_data_invalid(self) -> None:
@@ -504,7 +504,7 @@ class TestStoredWorkflowResult:
             + ',"err":null}'
         )
         broker = MagicMock()
-        handle: WorkflowHandle[Any] = WorkflowHandle(workflow_id=uuid.UUID(WORKFLOW_ID), broker=broker)
+        handle: GraphWorkflowHandle[Any] = GraphWorkflowHandle(workflow_id=uuid.UUID(WORKFLOW_ID), broker=broker)
         handle.output_type = int
 
         result = handle._completed_result(stored)

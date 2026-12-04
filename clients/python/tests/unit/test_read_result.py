@@ -56,7 +56,7 @@ from horsies.core.models.broker import PostgresConfig
 from horsies.core.models.outcome import TaskOutcome
 from horsies.core.models.tasks import OutcomeCode, TaskError
 from horsies.core.models.workflow.handle import (
-    WorkflowHandle,
+    GraphWorkflowHandle,
     _completed_without_stored_result,
     _decode_workflow_envelope,
     _ended_workflow_error,
@@ -257,8 +257,8 @@ def _nothing_ran(app: Horsies) -> bool:
     return core_handle.mock_calls == []
 
 
-def _workflow_handle(app: Horsies) -> WorkflowHandle[int]:
-    return WorkflowHandle(workflow_id=WORKFLOW_ID, broker=app.get_broker())
+def _workflow_handle(app: Horsies) -> GraphWorkflowHandle[int]:
+    return GraphWorkflowHandle(workflow_id=WORKFLOW_ID, broker=app.get_broker())
 
 
 def _task_handle(app: Horsies) -> TaskHandle[int]:
@@ -268,8 +268,8 @@ def _task_handle(app: Horsies) -> TaskHandle[int]:
 READS: dict[str, Callable[[Horsies, int | None], ReadResult[Any, TaskError]]] = {
     'TaskHandle.get': lambda app, wait: _task_handle(app).get(wait_ms=wait),
     'TaskHandle.get_async': lambda app, wait: asyncio.run(_task_handle(app).get_async(wait_ms=wait)),
-    'WorkflowHandle.get': lambda app, wait: _workflow_handle(app).get(wait_ms=wait),
-    'WorkflowHandle.get_async': lambda app, wait: asyncio.run(
+    'GraphWorkflowHandle.get': lambda app, wait: _workflow_handle(app).get(wait_ms=wait),
+    'GraphWorkflowHandle.get_async': lambda app, wait: asyncio.run(
         _workflow_handle(app).get_async(wait_ms=wait),
     ),
     'app.get_result': lambda app, wait: app.get_result(TASK_ID, wait),

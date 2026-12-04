@@ -25,7 +25,7 @@ from horsies.core.models.queues import QueueMode
 from horsies.core.models.outcome import ReadWaitTimeout
 from horsies.core.models.tasks import TaskError
 from horsies.core.models.workflow import TaskNode
-from horsies.core.models.workflow.handle import WorkflowHandle
+from horsies.core.models.workflow.handle import GraphWorkflowHandle
 from horsies.core.types.result import Err, Ok, Result, is_ok
 from horsies.core.workflows.lifecycle import (
     pause_workflow,
@@ -125,7 +125,7 @@ class TestSyncWorkflowFacadesCallTheBlockingForms:
         read = MagicMock(spec=core.WorkflowStatusRead)
         read.status = 'ACTIVE'
         broker._core_handle.workflow_status = _on_this_thread(threads, read)
-        handle: WorkflowHandle[Any] = WorkflowHandle(
+        handle: GraphWorkflowHandle[Any] = GraphWorkflowHandle(
             workflow_id=WORKFLOW_KEY, broker=broker,
         )
 
@@ -142,7 +142,7 @@ class TestSyncWorkflowFacadesCallTheBlockingForms:
         broker._core_handle.wait_workflow_result = _on_this_thread(
             threads, _record(core.WaitTimedOut),
         )
-        handle: WorkflowHandle[Any] = WorkflowHandle(
+        handle: GraphWorkflowHandle[Any] = GraphWorkflowHandle(
             workflow_id=WORKFLOW_KEY, broker=broker,
         )
 

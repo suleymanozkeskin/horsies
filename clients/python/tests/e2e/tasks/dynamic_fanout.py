@@ -3,7 +3,7 @@
 The child workflow ``ShardReport`` is built at run time by
 ``SubWorkflowNode.build_with`` from the result of ``list_shards``. It has one
 count node per shard and a fan-in node that reads the shard results through
-``workflow_context.result_for(NodeKey(...))``. The shapes follow the example in
+``graph_context.result_for(NodeKey(...))``. The shapes follow the example in
 ``website/src/content/docs/concepts/workflows/subworkflows.md``
 ("Dynamic Fan-Out with ``args_from``").
 """
@@ -24,10 +24,10 @@ from horsies import (
     TaskError,
     TaskNode,
     TaskOutcome,
-    WorkflowContext,
+    GraphContext,
     WorkflowDefinition,
     WorkflowDefinitionConfig,
-    WorkflowSpec,
+    GraphWorkflowSpec,
 )
 
 from tests.e2e.tasks.instance_dynamic_fanout import app
@@ -56,15 +56,15 @@ def count_shard_rows(*, shard: str) -> Result[int, TaskError]:
 def sum_shard_rows(
     *,
     shard_count: int,
-    workflow_context: WorkflowContext | None = None,
+    graph_context: GraphContext | None = None,
 ) -> Result[int, TaskError]:
-    if workflow_context is None:
+    if graph_context is None:
         return Err(
-            TaskError(code='NO_CONTEXT', message='workflow_context is missing'),
+            TaskError(code='NO_CONTEXT', message='graph_context is missing'),
         )
     total = 0
     for position in range(shard_count):
-        match workflow_context.result_for(NodeKey[int](f'shard_{position}')):
+        match graph_context.result_for(NodeKey[int](f'shard_{position}')):
             case Failed(error):
                 return Err(error)
             case Succeeded(rows):
@@ -85,7 +85,7 @@ class ShardReport(WorkflowDefinition[int]):
         shards: TaskOutcome[list[str], TaskError],
         *_args: Any,
         **_kwargs: Any,
-    ) -> WorkflowSpec[int]:
+    ) -> GraphWorkflowSpec[int]:
         match shards:
             case Failed():
                 raise ValueError('shard_report needs the shard list')
@@ -98,7 +98,7 @@ class ShardReport(WorkflowDefinition[int]):
         ]
         total = sum_shard_rows.node(
             waits_for=list(count_nodes),
-            workflow_context_from=list(count_nodes),
+            graph_context_from=list(count_nodes),
             node_id='total',
         )(shard_count=len(count_nodes))
         return app.workflow(

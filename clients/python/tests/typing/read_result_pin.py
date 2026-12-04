@@ -32,7 +32,7 @@ from horsies import (
     ReadUnknownCustomCode,
     ReadWaitInsideTask,
     ReadWaitTimeout,
-    ReadWorkflowNotFound,
+    ReadRunNotFound,
     Result,
     Succeeded,
     TaskError,
@@ -95,7 +95,7 @@ def every_read_error(error: ReadError) -> bool:
         case ReadWaitTimeout() | ReadTaskNotFound() | ReadResultNotReady() | ReadDatabaseError():
             return True
         case (
-            ReadWorkflowNotFound()
+            ReadRunNotFound()
             | ReadNodeNotFound()
             | ReadResultNotAvailable()
             | ReadWaitInsideTask()
@@ -116,7 +116,7 @@ def read_error_left_out(error: ReadError) -> bool:
         case ReadWaitTimeout() | ReadTaskNotFound() | ReadResultNotReady() | ReadDatabaseError():
             return True
         case (
-            ReadWorkflowNotFound()
+            ReadRunNotFound()
             | ReadResultNotAvailable()
             | ReadWaitInsideTask()
             | ReadAsyncContext()

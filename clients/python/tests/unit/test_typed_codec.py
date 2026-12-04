@@ -1707,10 +1707,10 @@ class TestTaskResultEnvelopeRoundTrip:
 
 
 class TestDecodeTaskErrorPolymorphic:
-    """`decode_task_error` must preserve SubWorkflowFailure subclass fields.
+    """`decode_task_error` must preserve ChildRunFailure subclass fields.
 
     Plain ``TypeAdapter(TaskError)`` would silently drop
-    ``sub_workflow_id`` / ``sub_workflow_summary`` on read. The
+    ``child_run_id`` / ``child_run_summary`` on read. The
     discriminator-by-payload routing keeps the err-slot useful for
     workflow code that pattern-matches on the subclass.
     """
@@ -1718,7 +1718,7 @@ class TestDecodeTaskErrorPolymorphic:
     def test_plain_task_error_decodes(self) -> None:
         from horsies.core.models.tasks import (
             OperationalCode,
-            SubWorkflowFailure,
+            ChildRunFailure,
             TaskError,
         )
 
@@ -1730,20 +1730,20 @@ class TestDecodeTaskErrorPolymorphic:
         })
         decoded = decode_task_error(payload)
         assert isinstance(decoded, TaskError)
-        assert not isinstance(decoded, SubWorkflowFailure)
+        assert not isinstance(decoded, ChildRunFailure)
         assert decoded.code == OperationalCode.DATABASE_ERROR
         assert decoded.message == 'plain'
 
     def test_sub_workflow_error_preserves_subclass_fields(self) -> None:
         from horsies.core.models.tasks import (
             OperationalCode,
-            SubWorkflowFailure,
+            ChildRunFailure,
             TaskError,
         )
-        from horsies.core.models.workflow.context import SubWorkflowSummary
+        from horsies.core.models.workflow.context import ChildRunSummary
         from horsies.core.models.workflow.enums import WorkflowStatus
 
-        summary: SubWorkflowSummary[Any] = SubWorkflowSummary(
+        summary: ChildRunSummary[Any] = ChildRunSummary(
             status=WorkflowStatus.FAILED,
             output=None,
             total_nodes=3,
@@ -1752,11 +1752,11 @@ class TestDecodeTaskErrorPolymorphic:
             skipped_nodes=0,
             error_summary='child boom',
         )
-        original = SubWorkflowFailure(
+        original = ChildRunFailure(
             code=OperationalCode.UNHANDLED_EXCEPTION,
             message='subworkflow failed',
-            sub_workflow_id='wf-abc',
-            sub_workflow_summary=summary,
+            child_run_id='wf-abc',
+            child_run_summary=summary,
         )
 
         encoded = encode_task_error(original)
@@ -1764,16 +1764,16 @@ class TestDecodeTaskErrorPolymorphic:
 
         # Polymorphic routing must return the concrete subclass, not
         # the base TaskError.
-        assert isinstance(decoded, SubWorkflowFailure)
+        assert isinstance(decoded, ChildRunFailure)
         assert isinstance(decoded, TaskError)
-        assert decoded.sub_workflow_id == 'wf-abc'
-        assert decoded.sub_workflow_summary.status == WorkflowStatus.FAILED
-        assert decoded.sub_workflow_summary.failed_nodes == 2
-        assert decoded.sub_workflow_summary.error_summary == 'child boom'
+        assert decoded.child_run_id == 'wf-abc'
+        assert decoded.child_run_summary.status == WorkflowStatus.FAILED
+        assert decoded.child_run_summary.failed_nodes == 2
+        assert decoded.child_run_summary.error_summary == 'child boom'
 
     def test_sub_workflow_error_round_trips_via_engine_emit_shape(self) -> None:
-        """End-to-end: SubWorkflowFailure survives the engine's emit path
-        through the consumer-side decode used by WorkflowHandle.
+        """End-to-end: ChildRunFailure survives the engine's emit path
+        through the consumer-side decode used by GraphWorkflowHandle.
 
         The core engine writes the stored form of a sub-workflow error
         into the parent node: the key of the code is ``error_code``, and
@@ -1785,7 +1785,7 @@ class TestDecodeTaskErrorPolymorphic:
         """
         from horsies.core.models.tasks import (
             OperationalCode,
-            SubWorkflowFailure,
+            ChildRunFailure,
         )
 
         wire: dict[str, Any] = {
@@ -1814,21 +1814,21 @@ class TestDecodeTaskErrorPolymorphic:
         assert isinstance(err_slot, dict)
         decoded = decode_task_error(cast(Json, err_slot))
 
-        assert isinstance(decoded, SubWorkflowFailure)
+        assert isinstance(decoded, ChildRunFailure)
         assert decoded.code is OperationalCode.UNHANDLED_EXCEPTION
-        assert decoded.sub_workflow_id == 'wf-xyz'
-        assert decoded.sub_workflow_summary.failed_nodes == 1
-        assert decoded.sub_workflow_summary.error_summary == 'child failed'
+        assert decoded.child_run_id == 'wf-xyz'
+        assert decoded.child_run_summary.failed_nodes == 1
+        assert decoded.child_run_summary.error_summary == 'child failed'
 
     def test_encode_task_result_preserves_sub_workflow_error_subclass(self) -> None:
         """``encode_task_result`` routes through ``encode_task_error``
-        so an ``Err(SubWorkflowFailure(...))`` round-trips with
-        ``sub_workflow_id`` / ``sub_workflow_summary`` intact.
+        so an ``Err(ChildRunFailure(...))`` round-trips with
+        ``child_run_id`` / ``child_run_summary`` intact.
 
         Regression: pre-fix the encode side called
         ``encode_value(err, TaskError)`` which silently stripped the
         subclass-only fields, breaking pattern matching on
-        ``SubWorkflowFailure`` for any code path that round-tripped
+        ``ChildRunFailure`` for any code path that round-tripped
         through ``encode_task_result`` (notably ``args_from`` /
         outputless-ctx envelopes and ``serialize_error_payload``).
         """
@@ -1838,12 +1838,12 @@ class TestDecodeTaskErrorPolymorphic:
         )
         from horsies.core.models.tasks import (
             OperationalCode,
-            SubWorkflowFailure,
+            ChildRunFailure,
         )
-        from horsies.core.models.workflow.context import SubWorkflowSummary
+        from horsies.core.models.workflow.context import ChildRunSummary
         from horsies.core.models.workflow.enums import WorkflowStatus
 
-        summary: SubWorkflowSummary[Any] = SubWorkflowSummary(
+        summary: ChildRunSummary[Any] = ChildRunSummary(
             status=WorkflowStatus.FAILED,
             output=None,
             total_nodes=2,
@@ -1852,11 +1852,11 @@ class TestDecodeTaskErrorPolymorphic:
             skipped_nodes=0,
             error_summary='both children boom',
         )
-        original_err = SubWorkflowFailure(
+        original_err = ChildRunFailure(
             code=OperationalCode.UNHANDLED_EXCEPTION,
             message='subworkflow failed',
-            sub_workflow_id='wf-pq',
-            sub_workflow_summary=summary,
+            child_run_id='wf-pq',
+            child_run_summary=summary,
         )
         envelope = encode_task_result(
             Err(original_err),
@@ -1866,12 +1866,12 @@ class TestDecodeTaskErrorPolymorphic:
 
         match decoded:
             case Failed(error=decoded_err):
-                assert isinstance(decoded_err, SubWorkflowFailure)
-                assert decoded_err.sub_workflow_id == 'wf-pq'
-                assert decoded_err.sub_workflow_summary.status == WorkflowStatus.FAILED
-                assert decoded_err.sub_workflow_summary.failed_nodes == 2
+                assert isinstance(decoded_err, ChildRunFailure)
+                assert decoded_err.child_run_id == 'wf-pq'
+                assert decoded_err.child_run_summary.status == WorkflowStatus.FAILED
+                assert decoded_err.child_run_summary.failed_nodes == 2
                 assert (
-                    decoded_err.sub_workflow_summary.error_summary
+                    decoded_err.child_run_summary.error_summary
                     == 'both children boom'
                 )
             case Succeeded():

@@ -41,7 +41,7 @@ def my_task(*, ...) -> Result[T, TaskError]: ...
 - Pre-decorated functions (with `__wrapped__` chain) are rejected — `HRS-104`.
 - The function is `def` or `async def`. A function that yields is rejected — `HRS-101`, for a generator and for an async generator.
 - `exception_mapper` keys must be `BaseException` subclasses, values must be `UPPER_SNAKE_CASE`.
-- `error_codes`: a value that is neither an `Enum` class nor a tuple raises `HRS-102`; a code that is empty, not `UPPER_SNAKE_CASE` or an exception class name raises `HRS-112`; a built-in code or `WORKFLOW_STOPPED` raises `HRS-212`; a code given twice raises `HRS-113`. One error per refused code; several come in one `MultipleValidationErrors`. `TaskError[C]` is generic in its custom code type, default `str`. A task with `error_codes=ChargeCode` that returns `Result[T, TaskError[ChargeCode]]` passes members (`ChargeCode.CARD_DECLINED`), and `TaskHandle.get()` and `args_from` parameters annotated `TaskOutcome[T, TaskError[ChargeCode]]` give members back; so do `WorkflowHandle.result_for(node)` and `WorkflowContext.result_for(node)` for a `TaskNode[T, ChargeCode]` (from `task.node()(...)`), the entries of `results()`, `tasks()` and an outputless `get()` map, and `app.get_result()` (typed `TaskError[Any]`). The error of a workflow from `WorkflowHandle.get()` and a `SubWorkflowNode` keep text: the failed node can be any task. `TaskError[E]` without `error_codes=E` raises `HRS-105`; a mapper or default code that `E` does not name raises `HRS-209`. A task that returns `TaskError` keeps `str` codes (`ChargeCode.CARD_DECLINED.value`).
+- `error_codes`: a value that is neither an `Enum` class nor a tuple raises `HRS-102`; a code that is empty, not `UPPER_SNAKE_CASE` or an exception class name raises `HRS-112`; a built-in code or `WORKFLOW_STOPPED` raises `HRS-212`; a code given twice raises `HRS-113`. One error per refused code; several come in one `MultipleValidationErrors`. `TaskError[C]` is generic in its custom code type, default `str`. A task with `error_codes=ChargeCode` that returns `Result[T, TaskError[ChargeCode]]` passes members (`ChargeCode.CARD_DECLINED`), and `TaskHandle.get()` and `args_from` parameters annotated `TaskOutcome[T, TaskError[ChargeCode]]` give members back; so do `GraphWorkflowHandle.result_for(node)` and `GraphContext.result_for(node)` for a `TaskNode[T, ChargeCode]` (from `task.node()(...)`), the entries of `results()`, `tasks()` and an outputless `get()` map, and `app.get_result()` (typed `TaskError[Any]`). The error of a workflow from `GraphWorkflowHandle.get()` and a `SubWorkflowNode` keep text: the failed node can be any task. `TaskError[E]` without `error_codes=E` raises `HRS-105`; a mapper or default code that `E` does not name raises `HRS-209`. A task that returns `TaskError` keeps `str` codes (`ChargeCode.CARD_DECLINED.value`).
 - `queue` cross-validated against `AppConfig.queue_mode`.
 - `good_until` rejected — raises `HRS-102` with help text directing to `.with_options()` or `.node()`.
 - Top-level `retry_for` kwarg is rejected — it belongs inside `RetryPolicy`.
@@ -168,7 +168,7 @@ The task wrapper validates the returned value against declared `T` using Pydanti
 
 ## Reading a Result: `ReadResult[T, TaskError]`
 
-`TaskHandle.get()`, `WorkflowHandle.get()`, `WorkflowHandle.result_for()`, `app.get_result()` and their `*_async` forms return `ReadResult[T, TaskError]`. The result says whether the read worked. The outcome inside it says how the task ended.
+`TaskHandle.get()`, `GraphWorkflowHandle.get()`, `GraphWorkflowHandle.result_for()`, `app.get_result()` and their `*_async` forms return `ReadResult[T, TaskError]`. The result says whether the read worked. The outcome inside it says how the task ended.
 
 <!-- check: skip elided -- shows the library definition, not user code -->
 ```python
@@ -198,7 +198,7 @@ def show_total(handle: TaskHandle[int]) -> None:
             print(read_error.code, read_error.message)
 ```
 
-`TaskOutcome[T, TaskError]` is also the type of a workflow node input from `args_from`, of `WorkflowContext.result_for()` and of the stored value of `TaskInfo.result` from an app read. Read it with `case Succeeded(value):` and `case Failed(error):`.
+`TaskOutcome[T, TaskError]` is also the type of a workflow node input from `args_from`, of `GraphContext.result_for()` and of the stored value of `TaskInfo.result` from an app read. Read it with `case Succeeded(value):` and `case Failed(error):`.
 
 ### `ReadError`
 
@@ -208,10 +208,10 @@ def show_total(handle: TaskHandle[int]) -> None:
 |---|---|---|
 | `ReadWaitTimeout` | `RetrievalCode.WAIT_TIMEOUT` | The task or the workflow had not ended when the wait limit passed. It may still run |
 | `ReadTaskNotFound` | `RetrievalCode.TASK_NOT_FOUND` | Neither the live table nor the task history holds the task. A handle built by id can race the commit of its send |
-| `ReadWorkflowNotFound` | `RetrievalCode.RUN_NOT_FOUND` | No workflow has the id of the handle |
-| `ReadNodeNotFound` | `RetrievalCode.NODE_NOT_FOUND` | `WorkflowHandle.result_for()`: the workflow has no node of the id |
+| `ReadRunNotFound` | `RetrievalCode.RUN_NOT_FOUND` | No workflow has the id of the handle |
+| `ReadNodeNotFound` | `RetrievalCode.NODE_NOT_FOUND` | `GraphWorkflowHandle.result_for()`: the workflow has no node of the id |
 | `ReadResultNotAvailable` | `RetrievalCode.RESULT_NOT_AVAILABLE` | The task reached a terminal status and stored no result, or a handle with no broker holds no result |
-| `ReadResultNotReady` | `RetrievalCode.RESULT_NOT_READY` | `WorkflowHandle.result_for()`: the node exists and stores no result yet |
+| `ReadResultNotReady` | `RetrievalCode.RESULT_NOT_READY` | `GraphWorkflowHandle.result_for()`: the node exists and stores no result yet |
 | `ReadWaitInsideTask` | `RetrievalCode.WAIT_INSIDE_TASK` | A result wait in a process that runs task bodies. Nothing was read |
 | `ReadAsyncContext` | `RetrievalCode.ASYNC_CONTEXT` | A sync read on a thread that runs an event loop. Nothing was read. Call the `*_async` form |
 | `ReadInvalidInput` | `RetrievalCode.INVALID_INPUT` | `wait_ms` is not `None` or an int from 0 to `MAX_TASK_TIMEOUT_MS`. Nothing was read |
@@ -219,7 +219,7 @@ def show_total(handle: TaskHandle[int]) -> None:
 | `ReadUnknownCustomCode` | `RetrievalCode.UNKNOWN_CUSTOM_CODE` | The stored error has a custom code that the declared `Enum` does not name (a row of another version of the task); `custom_code` is the stored text |
 | `ReadDatabaseError` | `OperationalCode.DATABASE_ERROR` | The database, the connection or the core call failed. A later read may succeed |
 | `ReadNoTypeAvailable` | `ContractCode.NO_TYPE_AVAILABLE` | The stored value succeeded, and this process has no declared type to read it with: the handle was built by id, or the task or workflow is not registered here |
-| `ReadGraphContextMissingId` | `ContractCode.GRAPH_CONTEXT_MISSING_ID` | `WorkflowHandle.result_for()` got a node with no `node_id`. Nothing was read |
+| `ReadGraphContextMissingId` | `ContractCode.GRAPH_CONTEXT_MISSING_ID` | `GraphWorkflowHandle.result_for()` got a node with no `node_id`. Nothing was read |
 
 ## `TaskError`
 
@@ -248,17 +248,17 @@ TaskError(message="card declined")                                          # Va
 
 **Deserialization**: use standard `model_validate()` / `model_validate_json()` everywhere. No special rehydration methods needed — works for nested models too. The stored form (the `err` slot of a stored result) has the key `error_code` in place of `code`: `encode_task_error` writes it and `decode_task_error` reads it.
 
-**Stored data**: `TaskError` refuses a key that it does not declare, at construction and at decode. A stored error with an unknown key, or without the key `error_code` (the stored key of `code`), is stored data that does not parse: `TaskHandle.get()`, `WorkflowHandle.get()` and `app.get_result()` return `Err(ReadResultDeserializationError(...))` with the cause.
+**Stored data**: `TaskError` refuses a key that it does not declare, at construction and at decode. A stored error with an unknown key, or without the key `error_code` (the stored key of `code`), is stored data that does not parse: `TaskHandle.get()`, `GraphWorkflowHandle.get()` and `app.get_result()` return `Err(ReadResultDeserializationError(...))` with the cause.
 
-### `SubWorkflowFailure`
+### `ChildRunFailure`
 
-Extends `TaskError` with `sub_workflow_id: str` and `sub_workflow_summary: SubWorkflowSummary[Any]`. Distinguish via pattern matching on the `Failed` error:
+Extends `TaskError` with `child_run_id: str` and `child_run_summary: ChildRunSummary[Any]`. Distinguish via pattern matching on the `Failed` error:
 
 <!-- check: skip partial -- uses names that the page does not define -->
 ```python
 match outcome:  # a TaskOutcome[T, TaskError]
-    case Failed(SubWorkflowFailure() as error):
-        print(error.sub_workflow_id)  # available
+    case Failed(ChildRunFailure() as error):
+        print(error.child_run_id)  # available
     case Failed(error):
         ...  # regular task error
     case Succeeded(value):
@@ -307,13 +307,13 @@ The `code` of a read error (`read_error.code`) when `handle.get()` / `handle.res
 <!-- members: RetrievalCode -->
 - `WAIT_TIMEOUT` — `ReadWaitTimeout`: `get()` timed out; task may still be running, not cached, re-pollable
 - `TASK_NOT_FOUND` — `ReadTaskNotFound`: task ID does not exist
-- `RUN_NOT_FOUND` — `ReadWorkflowNotFound`: workflow ID does not exist, or retention removed the workflow after `get()` read its terminal status
+- `RUN_NOT_FOUND` — `ReadRunNotFound`: workflow ID does not exist, or retention removed the workflow after `get()` read its terminal status
 - `NODE_NOT_FOUND` — `ReadNodeNotFound`: the workflow has no node of the id that `result_for()` asked for
 - `RESULT_NOT_AVAILABLE` — `ReadResultNotAvailable`: the task reached a terminal status and stored no result
 - `RESULT_NOT_READY` — `ReadResultNotReady`: the workflow node exists and stores no result yet
 - `ASYNC_CONTEXT` — `ReadAsyncContext`: sync `get()` / `result_for()` called on a thread that runs an event loop; nothing ran, not cached — call `get_async()` / `result_for_async()`
 - `INVALID_INPUT` — `ReadInvalidInput`: an argument of `get()` / `get_async()` was refused before any read: `wait_ms` must be None or an int from 0 to `MAX_TASK_TIMEOUT_MS` (4,294,967,295 ms); not cached
-- `WAIT_INSIDE_TASK` — `ReadWaitInsideTask`: a result wait (`TaskHandle.get()` / `get_async()`, `app.get_result()` / `get_result_async()`, `WorkflowHandle.get()` / `get_async()`) was called inside a worker child, also from a thread that the task started; it waited for nothing, not cached. It is the first check of the call, before `timeout_ms` and `ASYNC_CONTEXT`. The raw reads `app.get_raw_result()` and `broker.get_raw_result_record()` (and `*_async`) return `Err(DatabaseWaitInsideTask)` there. A task never waits for another task: compose them as a workflow. `send()`, starting a workflow, `info()` and `workflow_context.result_for()` still work in a task
+- `WAIT_INSIDE_TASK` — `ReadWaitInsideTask`: a result wait (`TaskHandle.get()` / `get_async()`, `app.get_result()` / `get_result_async()`, `GraphWorkflowHandle.get()` / `get_async()`) was called inside a worker child, also from a thread that the task started; it waited for nothing, not cached. It is the first check of the call, before `timeout_ms` and `ASYNC_CONTEXT`. The raw reads `app.get_raw_result()` and `broker.get_raw_result_record()` (and `*_async`) return `Err(DatabaseWaitInsideTask)` there. A task never waits for another task: compose them as a workflow. `send()`, starting a workflow, `info()` and `graph_context.result_for()` still work in a task
 - `UNKNOWN_CUSTOM_CODE` — `ReadUnknownCustomCode`: the stored error has a custom code that the declared code type of the task does not name; the same read gives the same error
 
 ### `OutcomeCode`
@@ -376,7 +376,7 @@ async def resend_async(error: TaskSendResendable) -> TaskSendResult[TaskHandle[T
 def node(
     *,
     waits_for: Sequence[TaskNode | SubWorkflowNode] | None = None,
-    workflow_context_from: Sequence[TaskNode | SubWorkflowNode] | None = None,
+    graph_context_from: Sequence[TaskNode | SubWorkflowNode] | None = None,
     args_from: dict[str, TaskNode | SubWorkflowNode] | None = None,
     queue: str | None = None,
     priority: int | None = None,
@@ -813,7 +813,7 @@ codec. Non-serializable return → `WORKER_SERIALIZATION_ERROR`.
 ### Stored-result decode failure
 
 `app.get_result(task_id, ...)`, `TaskHandle.get(...)` and
-`WorkflowHandle.get(...)` (and their `*_async` forms) return
+`GraphWorkflowHandle.get(...)` (and their `*_async` forms) return
 `Err(ReadResultDeserializationError(...))` when the stored envelope is
 malformed, misses the `__h_task_result__` marker, or does not decode as
 the registered types. The read error is apart from any `TaskError` of
@@ -969,11 +969,11 @@ from horsies import (
     # App and config
     Horsies, AppConfig, PostgresConfig,
     # Task result types
-    TaskError, SubWorkflowFailure, TaskInfo, TaskAttemptInfo,
+    TaskError, ChildRunFailure, TaskInfo, TaskAttemptInfo,
     ResultSlotNotRequested, ResultSlotNotStored, ResultSlotStored,
     # Read result types: the outcome and the read errors
     ReadResult, TaskOutcome, Succeeded, Failed, ReadError,
-    ReadWaitTimeout, ReadTaskNotFound, ReadWorkflowNotFound, ReadNodeNotFound, ReadResultNotAvailable, ReadResultNotReady,
+    ReadWaitTimeout, ReadTaskNotFound, ReadRunNotFound, ReadNodeNotFound, ReadResultNotAvailable, ReadResultNotReady,
     ReadWaitInsideTask, ReadAsyncContext, ReadInvalidInput, ReadResultDeserializationError, ReadUnknownCustomCode,
     ReadDatabaseError, ReadNoTypeAvailable, ReadGraphContextMissingId,
     # The run of a task: cancel state

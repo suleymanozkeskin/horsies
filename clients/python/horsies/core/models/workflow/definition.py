@@ -19,7 +19,7 @@ from horsies.core.errors import HorsiesErrorCode, WorkflowValidationError
 
 from .enums import OkT_co, OnError
 from .nodes import TaskNode, SubWorkflowNode, AnyNode, SuccessPolicy, SuccessCase
-from .spec import WorkflowSpec, unique_node_refs
+from .spec import GraphWorkflowSpec, unique_node_refs
 from .typing_utils import validate_workflow_generic_output_match
 
 if TYPE_CHECKING:
@@ -166,7 +166,7 @@ class WorkflowDefinitionMeta(type):
         cls._original_build_with = unwrapped  # type: ignore[attr-defined]
 
         original_fn = cast(
-            Callable[..., 'WorkflowSpec[Any]'],
+            Callable[..., 'GraphWorkflowSpec[Any]'],
             unwrapped,
         )
 
@@ -176,7 +176,7 @@ class WorkflowDefinitionMeta(type):
             app: Any,
             *bw_args: Any,
             **bw_parameters: Any,
-        ) -> WorkflowSpec[Any]:
+        ) -> GraphWorkflowSpec[Any]:
             call_token = str(uuid_module.uuid4())
             ctx_token = _workflow_def_context.set(
                 (klass._require_definition_key(), klass),
@@ -196,10 +196,10 @@ class WorkflowDefinitionMeta(type):
                 raise WorkflowValidationError(
                     f"build_with() for '{klass.__qualname__}' returned a spec "
                     f"not constructed during this call. "
-                    f"build_with() must return a fresh WorkflowSpec per call — "
+                    f"build_with() must return a fresh GraphWorkflowSpec per call — "
                     f"cached or prebuilt spec reuse is not supported.",
                     code=HorsiesErrorCode.WORKFLOW_CHECK_BUILDER_EXCEPTION,
-                    help_text='build a new WorkflowSpec inside build_with() on each call',
+                    help_text='build a new GraphWorkflowSpec inside build_with() on each call',
                 )
             validate_workflow_generic_output_match(klass, spec)
             return spec
@@ -224,7 +224,7 @@ class WorkflowDefinition(Generic[OkT_co], metaclass=WorkflowDefinitionMeta):
 
     Provides a class-based alternative to app.workflow() for defining workflows.
     TaskNode and SubWorkflowNode instances defined as class attributes are
-    automatically collected and used to build a WorkflowSpec.
+    automatically collected and used to build a GraphWorkflowSpec.
 
     Example:
         class ScrapeWorkflow(WorkflowDefinition[PersistResult]):
@@ -268,18 +268,18 @@ class WorkflowDefinition(Generic[OkT_co], metaclass=WorkflowDefinitionMeta):
         return cast(list[tuple[str, TaskNode[Any, Any] | SubWorkflowNode[Any]]], nodes)
 
     @classmethod
-    def build(cls, app: Horsies) -> WorkflowSpec[OkT_co]:
+    def build(cls, app: Horsies) -> GraphWorkflowSpec[OkT_co]:
         """
-        Build a WorkflowSpec from this workflow definition.
+        Build a GraphWorkflowSpec from this workflow definition.
 
         Collects all TaskNode class attributes, assigns node_ids from attribute
-        names, and creates a WorkflowSpec with the configured options.
+        names, and creates a GraphWorkflowSpec with the configured options.
 
         Args:
             app: Horsies application instance (provides broker).
 
         Returns:
-            WorkflowSpec ready for execution.
+            GraphWorkflowSpec ready for execution.
 
         Raises:
             WorkflowValidationError: If workflow definition is invalid.
@@ -317,8 +317,8 @@ class WorkflowDefinition(Generic[OkT_co], metaclass=WorkflowDefinitionMeta):
             tasks.append(node_copy)
 
         # Remap cross-references to point at copies, not class-level originals.
-        # Dedupe by identity for symmetry with WorkflowSpec._isolate_inputs;
-        # WorkflowSpec re-isolates the tasks list below, so this is belt-and-
+        # Dedupe by identity for symmetry with GraphWorkflowSpec._isolate_inputs;
+        # GraphWorkflowSpec re-isolates the tasks list below, so this is belt-and-
         # suspenders rather than load-bearing.
         for node_copy in tasks:
             node_copy.waits_for = unique_node_refs([
@@ -328,10 +328,10 @@ class WorkflowDefinition(Generic[OkT_co], metaclass=WorkflowDefinitionMeta):
                 k: old_to_new.get(id(v), v)
                 for k, v in node_copy.args_from.items()
             }
-            if node_copy.workflow_context_from is not None:
-                node_copy.workflow_context_from = unique_node_refs([
+            if node_copy.graph_context_from is not None:
+                node_copy.graph_context_from = unique_node_refs([
                     old_to_new.get(id(ref), ref)
-                    for ref in node_copy.workflow_context_from
+                    for ref in node_copy.graph_context_from
                 ])
 
         # Read the config, remapping output/success_policy refs to copies.
@@ -368,11 +368,11 @@ class WorkflowDefinition(Generic[OkT_co], metaclass=WorkflowDefinitionMeta):
                 optional=new_optional,
             )
 
-        # Build WorkflowSpec — split paths for correct type inference.
-        # When output is set, overload resolves WorkflowSpec[OkT_co] directly.
-        # When output is None, app.workflow() returns WorkflowSpec[NoWorkflowOutput].
+        # Build GraphWorkflowSpec — split paths for correct type inference.
+        # When output is set, overload resolves GraphWorkflowSpec[OkT_co] directly.
+        # When output is None, app.workflow() returns GraphWorkflowSpec[NoGraphOutput].
         # The validation only allows this shape for
-        # WorkflowDefinition[NoWorkflowOutput].
+        # WorkflowDefinition[NoGraphOutput].
         if output is not None:
             spec = app.workflow(
                 name=cls.name,
@@ -385,7 +385,7 @@ class WorkflowDefinition(Generic[OkT_co], metaclass=WorkflowDefinitionMeta):
             )
         else:
             spec = cast(
-                'WorkflowSpec[OkT_co]',
+                'GraphWorkflowSpec[OkT_co]',
                 app.workflow(
                     name=cls.name,
                     nodes=tasks,
@@ -403,9 +403,9 @@ class WorkflowDefinition(Generic[OkT_co], metaclass=WorkflowDefinitionMeta):
         cls,
         app: Horsies,
         **parameters: Any,
-    ) -> WorkflowSpec[OkT_co]:
+    ) -> GraphWorkflowSpec[OkT_co]:
         """
-        Build a WorkflowSpec with runtime parameters.
+        Build a GraphWorkflowSpec with runtime parameters.
 
         Subclasses can override this to apply keyword parameters to TaskNodes.
         Default implementation forwards to build().

@@ -3,7 +3,7 @@
 Covers the strict producer/worker binding:
 
 - Unknown kwarg names rejected (encode + decode).
-- User-supplied engine-injected names (workflow_context / workflow_meta)
+- User-supplied engine-injected names (graph_context / graph_metadata)
   rejected at encode.
 - User-supplied TaskOutcome-typed kwargs rejected at encode; engine
   envelopes for TaskOutcome-typed params pass through at decode.
@@ -32,7 +32,7 @@ def _task_a(value: int) -> Result[int, TaskError]:  # pyright: ignore[reportUnus
     ...
 
 
-def _task_with_ctx(value: int, workflow_context: object) -> Result[int, TaskError]:  # pyright: ignore[reportUnusedParameter]
+def _task_with_ctx(value: int, graph_context: object) -> Result[int, TaskError]:  # pyright: ignore[reportUnusedParameter]
     ...
 
 
@@ -97,16 +97,16 @@ class TestEncodeStrictBinding:
     def test_workflow_ctx_user_supplied_rejected(self) -> None:
         with pytest.raises(
             StrictJsonError,
-            match="kwarg 'workflow_context' is engine-injected",
+            match="kwarg 'graph_context' is engine-injected",
         ):
-            encode_kwargs_read_back(_task_with_ctx, {'value': 1, 'workflow_context': 'x'})
+            encode_kwargs_read_back(_task_with_ctx, {'value': 1, 'graph_context': 'x'})
 
     def test_workflow_meta_user_supplied_rejected(self) -> None:
         with pytest.raises(
             StrictJsonError,
-            match="kwarg 'workflow_meta' is engine-injected",
+            match="kwarg 'graph_metadata' is engine-injected",
         ):
-            encode_kwargs_read_back(_task_a, {'value': 1, 'workflow_meta': 'x'})
+            encode_kwargs_read_back(_task_a, {'value': 1, 'graph_metadata': 'x'})
 
     def test_outcome_typed_kwarg_user_supplied_rejected(self) -> None:
         # TaskOutcome-typed kwargs come from the engine's args_from path,
@@ -355,7 +355,7 @@ from horsies.core.models.workflow import (  # noqa: E402
     SubWorkflowNode,
     TaskNode,
     WorkflowDefinition,
-    WorkflowSpec,
+    GraphWorkflowSpec,
 )
 
 
@@ -376,7 +376,7 @@ class _TypedNamedParamWorkflow(WorkflowDefinition[int]):
     definition_key = 'tests.unit.typed_named_param.v1'
 
     @classmethod
-    def build_with(cls, app: Horsies, *, value: int) -> WorkflowSpec[int]:  # pyright: ignore[reportUnusedParameter]
+    def build_with(cls, app: Horsies, *, value: int) -> GraphWorkflowSpec[int]:  # pyright: ignore[reportUnusedParameter]
         raise NotImplementedError
 
 
@@ -389,7 +389,7 @@ class _TypedPydanticParamWorkflow(WorkflowDefinition[int]):
     @classmethod
     def build_with(  # pyright: ignore[reportUnusedParameter]
         cls, app: Horsies, *, payload: '_RoundTripEnvelope',
-    ) -> WorkflowSpec[int]:
+    ) -> GraphWorkflowSpec[int]:
         raise NotImplementedError
 
 
@@ -402,7 +402,7 @@ class _OpaqueParamsWorkflow(WorkflowDefinition[int]):
     @classmethod
     def build_with(  # pyright: ignore[reportUnusedParameter]
         cls, app: Horsies, *args: Any, **params: Any,
-    ) -> WorkflowSpec[int]:
+    ) -> GraphWorkflowSpec[int]:
         raise NotImplementedError
 
 
@@ -415,7 +415,7 @@ class _PureKwargsWorkflow(WorkflowDefinition[int]):
     @classmethod
     def build_with(  # pyright: ignore[reportUnusedParameter]
         cls, app: Horsies, **kwargs: Any,
-    ) -> WorkflowSpec[int]:
+    ) -> GraphWorkflowSpec[int]:
         raise NotImplementedError
 
 
@@ -428,7 +428,7 @@ class _NamedAppWorkflow(WorkflowDefinition[int]):
     @classmethod
     def build_with(  # pyright: ignore[reportUnusedParameter]
         cls, horsies_app: Any, *, x: int,
-    ) -> WorkflowSpec[int]:
+    ) -> GraphWorkflowSpec[int]:
         raise NotImplementedError
 
 
@@ -452,7 +452,7 @@ class _OpenBagWorkflow(WorkflowDefinition[int]):
     @classmethod
     def build_with(  # pyright: ignore[reportUnusedParameter]
         cls, app: Horsies, params: dict[str, JsonValue],
-    ) -> WorkflowSpec[int]:
+    ) -> GraphWorkflowSpec[int]:
         raise NotImplementedError
 
 
@@ -469,7 +469,7 @@ class _OutcomeParamWorkflow(WorkflowDefinition[int]):
     @classmethod
     def build_with(  # pyright: ignore[reportUnusedParameter]
         cls, app: Horsies, *, dep_result: TaskOutcome[int, TaskError],
-    ) -> WorkflowSpec[int]:
+    ) -> GraphWorkflowSpec[int]:
         raise NotImplementedError
 
 
@@ -480,7 +480,7 @@ class _UnannotatedParamWorkflow(WorkflowDefinition[int]):
     definition_key = 'tests.unit.unannotated_param.v1'
 
     @classmethod
-    def build_with(cls, app, *, value) -> WorkflowSpec[int]:  # type: ignore[no-untyped-def]  # pyright: ignore[reportUnknownParameterType,reportMissingParameterType,reportUnusedParameter]
+    def build_with(cls, app, *, value) -> GraphWorkflowSpec[int]:  # type: ignore[no-untyped-def]  # pyright: ignore[reportUnknownParameterType,reportMissingParameterType,reportUnusedParameter]
         raise NotImplementedError
 
 
@@ -492,7 +492,7 @@ def _node_wire(
     node: SubWorkflowNode[int] = SubWorkflowNode(
         workflow_definition=workflow_def, kwargs=kwargs,
     )
-    wire = WorkflowSpec(name='wire', nodes=[node]).nodes[0].wire_kwargs
+    wire = GraphWorkflowSpec(name='wire', nodes=[node]).nodes[0].wire_kwargs
     assert wire is not None
     return dict(wire)
 
@@ -563,7 +563,7 @@ class TestSubworkflowNodeKwargs:
         )
 
         with pytest.raises(WorkflowValidationError) as caught:
-            WorkflowSpec(name='wire', nodes=[source, node])
+            GraphWorkflowSpec(name='wire', nodes=[source, node])
 
         assert caught.value.code == HorsiesErrorCode.WORKFLOW_INVALID_KWARG_KEY
 
@@ -589,7 +589,7 @@ class TestSubworkflowNodeKwargs:
         )
 
         with pytest.raises(WorkflowValidationError) as caught:
-            WorkflowSpec(name='wire', nodes=[source, node])
+            GraphWorkflowSpec(name='wire', nodes=[source, node])
 
         assert caught.value.code == HorsiesErrorCode.WORKFLOW_INVALID_KWARG_KEY
 

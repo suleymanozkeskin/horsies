@@ -17,7 +17,7 @@ from horsies.core.models.app import AppConfig
 from horsies.core.models.broker import PostgresConfig
 from horsies.core.models.outcome import Failed, Succeeded, TaskOutcome
 from horsies.core.models.tasks import TaskError
-from horsies.core.models.workflow import TaskNode, WorkflowContext
+from horsies.core.models.workflow import TaskNode, GraphContext
 from horsies.core.models.workflow.nodes import stored_kwargs
 from horsies.core.task_decorator import from_node
 from horsies.core.types.result import Err, Ok, Result
@@ -136,7 +136,7 @@ class TestAsyncTaskNodes:
             return Ok(1)
 
         first = first_task.node()()
-        second = without_ctx.node(waits_for=[first], workflow_context_from=[first])()
+        second = without_ctx.node(waits_for=[first], graph_context_from=[first])()
 
         with pytest.raises(WorkflowValidationError) as exc_info:
             app.workflow(
@@ -159,12 +159,12 @@ class TestAsyncTaskNodes:
         @app.task('async_with_ctx')
         async def with_ctx(
             *,
-            workflow_context: WorkflowContext | None = None,
+            graph_context: GraphContext | None = None,
         ) -> Result[int, TaskError]:
             return Ok(1)
 
         first = first_task.node()()
-        second = with_ctx.node(waits_for=[first], workflow_context_from=[first])()
+        second = with_ctx.node(waits_for=[first], graph_context_from=[first])()
         spec = app.workflow(
             name='ctx_present',
             nodes=[first, second],
@@ -174,5 +174,5 @@ class TestAsyncTaskNodes:
         node = spec.nodes[1]
         assert isinstance(node, TaskNode)
         assert node.function is with_ctx
-        assert node.workflow_context_from is not None
-        assert len(node.workflow_context_from) == 1
+        assert node.graph_context_from is not None
+        assert len(node.graph_context_from) == 1

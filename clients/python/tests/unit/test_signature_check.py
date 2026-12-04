@@ -56,9 +56,9 @@ from horsies.core.codec.signature_check import (
 from horsies.core.models.outcome import Failed, Succeeded, TaskOutcome
 from horsies.core.models.tasks import TaskError
 from horsies.core.models.workflow.context import (
-    SubWorkflowSummary,
-    WorkflowContext,
-    WorkflowMetadata,
+    ChildRunSummary,
+    GraphContext,
+    GraphMetadata,
 )
 from horsies.core.types.result import Err, Ok, Result
 
@@ -379,18 +379,18 @@ class TestAllowedReturnAndJsonValue:
 
 class TestInternalTypesExempt:
     def test_workflow_context_param(self) -> None:
-        def f(*, ctx: WorkflowContext) -> Result[int, TaskError]: ...
+        def f(*, ctx: GraphContext) -> Result[int, TaskError]: ...
         _check(f)
 
     def test_workflow_meta_param(self) -> None:
-        def f(*, meta: WorkflowMetadata) -> Result[int, TaskError]: ...
+        def f(*, meta: GraphMetadata) -> Result[int, TaskError]: ...
         _check(f)
 
     def test_internal_codec_types_contains_expected(self) -> None:
         assert TaskError in INTERNAL_CODEC_TYPES
-        assert WorkflowContext in INTERNAL_CODEC_TYPES
-        assert WorkflowMetadata in INTERNAL_CODEC_TYPES
-        assert SubWorkflowSummary in INTERNAL_CODEC_TYPES
+        assert GraphContext in INTERNAL_CODEC_TYPES
+        assert GraphMetadata in INTERNAL_CODEC_TYPES
+        assert ChildRunSummary in INTERNAL_CODEC_TYPES
 
     def test_internal_codec_types_does_not_contain_result_or_outcome(self) -> None:
         # Result (Ok / Err) and TaskOutcome (Succeeded / Failed) are
@@ -742,7 +742,7 @@ class TestRecursiveFieldWalk:
         _check(f)
 
     def test_workflow_context_walk_skipped(self) -> None:
-        def f(*, ctx: WorkflowContext) -> Result[int, TaskError]: ...
+        def f(*, ctx: GraphContext) -> Result[int, TaskError]: ...
         _check(f)
 
 

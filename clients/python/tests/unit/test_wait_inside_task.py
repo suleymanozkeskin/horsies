@@ -42,7 +42,7 @@ from horsies.core.models.outcome import (
     Succeeded,
 )
 from horsies.core.models.tasks import TaskError
-from horsies.core.models.workflow.handle import WorkflowHandle
+from horsies.core.models.workflow.handle import GraphWorkflowHandle
 from horsies.core.process_role import (
     ProcessRole,
     mark_process_runs_task_bodies,
@@ -99,8 +99,8 @@ def _read_error(result: ReadResult[Any, TaskError]) -> ReadError:
     return result.err_value
 
 
-def _workflow_handle(app: Horsies) -> WorkflowHandle[Any]:
-    return WorkflowHandle(workflow_id=uuid.UUID(WORKFLOW_ID), broker=app.get_broker())
+def _workflow_handle(app: Horsies) -> GraphWorkflowHandle[Any]:
+    return GraphWorkflowHandle(workflow_id=uuid.UUID(WORKFLOW_ID), broker=app.get_broker())
 
 
 def _task_get(app: Horsies, wait_ms: int | None) -> ReadResult[Any, TaskError]:
@@ -136,10 +136,10 @@ WAITS: dict[str, Callable[[Horsies, int | None], ReadResult[Any, TaskError]]] = 
     'TaskHandle.get_async': _task_get_async,
     'app.get_result': _app_get_result,
     'app.get_result_async': _app_get_result_async,
-    'WorkflowHandle.get': _workflow_get,
-    'WorkflowHandle.get_async': _workflow_get_async,
+    'GraphWorkflowHandle.get': _workflow_get,
+    'GraphWorkflowHandle.get_async': _workflow_get_async,
 }
-SYNC_WAITS = ('TaskHandle.get', 'app.get_result', 'WorkflowHandle.get')
+SYNC_WAITS = ('TaskHandle.get', 'app.get_result', 'GraphWorkflowHandle.get')
 
 
 def _app_get_raw_result(app: Horsies, wait_ms: int | None) -> DatabaseResult[Any]:

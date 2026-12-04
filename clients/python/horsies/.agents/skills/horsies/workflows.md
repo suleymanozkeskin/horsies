@@ -3,7 +3,7 @@
 Detailed reference for building, starting, and managing workflow DAGs.
 Covers spec construction, node types, handle operations, failure semantics, and validation.
 
-## WorkflowSpec Construction
+## GraphWorkflowSpec Construction
 
 Two approaches: functional (inline) and class-based.
 
@@ -19,11 +19,11 @@ spec = app.workflow(
     success_policy: SuccessPolicy | None = None,
     *,
     definition_key: str | None = None,  # required; None raises HRS-016
-) -> WorkflowSpec[OutT] | WorkflowSpec[NoWorkflowOutput]
+) -> GraphWorkflowSpec[OutT] | GraphWorkflowSpec[NoGraphOutput]
 ```
 
-- When `output` is provided: returns `WorkflowSpec[OutT]` typed to that node's ok-type.
-- When `output=None`: returns `WorkflowSpec[NoWorkflowOutput]`. On success `handle.get()` returns `Ok(Succeeded(NoWorkflowOutput()))`. The value of each node comes from `handle.results()`, `handle.nodes()` or `handle.result_for(node)`.
+- When `output` is provided: returns `GraphWorkflowSpec[OutT]` typed to that node's ok-type.
+- When `output=None`: returns `GraphWorkflowSpec[NoGraphOutput]`. On success `handle.get()` returns `Ok(Succeeded(NoGraphOutput()))`. The value of each node comes from `handle.results()`, `handle.nodes()` or `handle.result_for(node)`.
 - Resolves queue/priority for each `TaskNode` using app config. A queue that is not in app config raises HRS-103 (`CUSTOM` mode) or HRS-200 (`DEFAULT` mode).
 - Attaches broker and `resend_on_transient_error` from app config automatically.
 - `definition_key` is required for top-level workflows built with `app.workflow()` and is used for persistence/runtime lookup.
@@ -55,7 +55,7 @@ spec = ETLPipeline.build(app)
 - `definition_key` is required — a stable string key for persistence and runtime lookup. Auto-registered by the metaclass at import time.
 - `config` is a frozen `WorkflowDefinitionConfig(output=None, on_error=OnError.FAIL, success_policy=None)`. The class body can name its own nodes in it. A subclass without its own `config` uses the parent's `config`.
 - A `Meta` attribute (any object, also from a base class) or a `config` that is not a `WorkflowDefinitionConfig` raises HRS-033 when the class is created, before `build()`.
-- Generic parameter `WorkflowDefinition[T]` types the output node result. With no `config.output`, `T` must be `NoWorkflowOutput` (`WorkflowDefinition[NoWorkflowOutput]`). `None`, `Any`, another concrete `T`, or no generic parameter without `config.output` raises HRS-025.
+- Generic parameter `WorkflowDefinition[T]` types the output node result. With no `config.output`, `T` must be `NoGraphOutput` (`WorkflowDefinition[NoGraphOutput]`). `None`, `Any`, another concrete `T`, or no generic parameter without `config.output` raises HRS-025.
 - Nodes are collected in definition order by the metaclass.
 - Spec and all nodes are **frozen** (immutable) after construction.
 
@@ -72,10 +72,10 @@ class ChildPipeline(WorkflowDefinition[ProcessedData]):
     definition_key = "myapp.child_pipeline.v1"
 
     @classmethod
-    def build_with(cls, app: Horsies, source_url: str, *_a: Any, **_kw: Any) -> WorkflowSpec:
+    def build_with(cls, app: Horsies, source_url: str, *_a: Any, **_kw: Any) -> GraphWorkflowSpec:
         fetch = TaskNode(function=fetch_raw, kwargs={"source_url": source_url})
         process = TaskNode(function=process_data, waits_for=[fetch], args_from={"raw": fetch})
-        return WorkflowSpec(
+        return GraphWorkflowSpec(
             name=cls.name, nodes=[fetch, process], output=process,
         )
 
@@ -83,16 +83,16 @@ class ChildPipeline(WorkflowDefinition[ProcessedData]):
 child = SubWorkflowNode(workflow_definition=ChildPipeline, kwargs={"source_url": "https://..."})
 ```
 
-A `WorkflowSpec(...)` built directly has `broker=None` and no bound queue or priority on its `TaskNode` items.
+A `GraphWorkflowSpec(...)` built directly has `broker=None` and no bound queue or priority on its `TaskNode` items.
 
 - `start()` returns `DATABASE_NOT_CONFIGURED` only when `broker` is `None`.
 - With `broker=` passed, the start runs the checks. Each top-level `TaskNode` must have `queue` and `priority` set. If one is `None`, `start()` returns `VALIDATION_FAILED` with `HRS-014` (queue) or `HRS-015` (priority).
 - For a top-level workflow, use `app.workflow()` or `build(app)`. They set the broker and bind the queue and priority.
 
 Requirements:
-- Must return a **fresh** `WorkflowSpec` per call (not cached).
-- Must build the `WorkflowSpec` from its arguments only: no network, database or file-system calls, and no sleep. Put that work in an upstream `TaskNode`, and pass its result to `build_with()` through `args_from`.
-- `definition_key` is auto-populated via ContextVar when returning a `WorkflowSpec` from `build_with()`; manual setting is unnecessary.
+- Must return a **fresh** `GraphWorkflowSpec` per call (not cached).
+- Must build the `GraphWorkflowSpec` from its arguments only: no network, database or file-system calls, and no sleep. Put that work in an upstream `TaskNode`, and pass its result to `build_with()` through `args_from`.
+- `definition_key` is auto-populated via ContextVar when returning a `GraphWorkflowSpec` from `build_with()`; manual setting is unnecessary.
 
 ### `@app.check_workflow_builder` decorator
 
@@ -100,7 +100,7 @@ Registers a function for `horsies check` validation:
 
 ```python
 @app.check_workflow_builder(cases=[{"region": "us-east"}, {"region": "eu-west"}])
-def build_regional_workflow(region: str) -> WorkflowSpec:
+def build_regional_workflow(region: str) -> GraphWorkflowSpec:
     ...
 ```
 
@@ -117,7 +117,7 @@ class TaskNode(Generic[OkT]):
     kwargs: Mapping[str, Any] = {}                                 # static task kwargs (JSON-serializable)
     waits_for: Sequence[TaskNode[Any] | SubWorkflowNode[Any]] = [] # dependencies
     args_from: Mapping[str, TaskNode[Any] | SubWorkflowNode[Any]] = {}  # inject upstream TaskOutcome
-    workflow_context_from: Sequence[TaskNode[Any] | SubWorkflowNode[Any]] | None = None
+    graph_context_from: Sequence[TaskNode[Any] | SubWorkflowNode[Any]] | None = None
     queue: str | None = None                  # override @task decorator queue
     priority: int | None = None               # 1 (highest)..100 (lowest); outside raises HRS-034 at build
     allow_failed_dependencies: bool = False
@@ -125,7 +125,7 @@ class TaskNode(Generic[OkT]):
     min_success: int | None = None            # required when join='quorum'
     good_until: datetime | None = None        # task expiry deadline; naive raises HRS-035 at build
     node_id: str | None = None                # auto-assigned if None
-    # Assigned by WorkflowSpec:
+    # Assigned by GraphWorkflowSpec:
     index: int | None = None                  # position in DAG (0-based)
 ```
 
@@ -142,7 +142,7 @@ Set `node_id` on every node. The docs site recommends it too.
 
 - An auto-assigned id in `app.workflow()` is `{node_id_from_text(name)}:{index}`. It changes when you reorder or insert tasks.
 - In a `WorkflowDefinition`, the auto id is the attribute name. A renamed attribute changes the id.
-- The id is the key of `handle.results()`, the lookup key of `result_for()`, and `WorkflowNodeInfo.node_id`.
+- The id is the key of `handle.results()`, the lookup key of `result_for()`, and `GraphNodeInfo.node_id`.
 - An explicit id stays the same through reorders and renames.
 
 <!-- check: skip partial -- uses names that the page does not define -->
@@ -163,7 +163,7 @@ from horsies import (
     Result,
     Succeeded,
     TaskError,
-    WorkflowContext,
+    GraphContext,
 )
 
 FETCH_NODE_ID = "fetch"  # shared constant; the workflow passes it to node_id=
@@ -172,11 +172,11 @@ FETCH_NODE_ID = "fetch"  # shared constant; the workflow passes it to node_id=
 @app.task("summarize_rows")
 def summarize_rows(
     *,
-    workflow_context: WorkflowContext | None = None,
+    graph_context: GraphContext | None = None,
 ) -> Result[int, TaskError]:
-    if workflow_context is None:
-        return Err(TaskError(code="NO_CONTEXT", message="workflow_context is missing"))
-    match workflow_context.result_for(NodeKey[list[int]](FETCH_NODE_ID)):
+    if graph_context is None:
+        return Err(TaskError(code="NO_CONTEXT", message="graph_context is missing"))
+    match graph_context.result_for(NodeKey[list[int]](FETCH_NODE_ID)):
         case Succeeded(rows):
             return Ok(sum(rows))
         case Failed(error):
@@ -184,7 +184,7 @@ def summarize_rows(
 ```
 
 - The key's type argument (`list[int]`) is not checked against the node. Keep it equal to the node's `TaskNode[T]`.
-- The node must be in `workflow_context_from`. A node with an id that is not in the context raises `NodeNotInContext` (`ContractCode.NODE_NOT_IN_CONTEXT`); a node with no `node_id` raises `GraphContextMissingId` (`ContractCode.GRAPH_CONTEXT_MISSING_ID`).
+- The node must be in `graph_context_from`. A node with an id that is not in the context raises `NodeNotInContext` (`ContractCode.NODE_NOT_IN_CONTEXT`); a node with no `node_id` raises `GraphContextMissingId` (`ContractCode.GRAPH_CONTEXT_MISSING_ID`).
 - `NodeKey("fetch")` for an id that no node has also raises `NodeNotInContext`. Keep the id in one shared constant.
 
 ## SubWorkflowNode
@@ -197,7 +197,7 @@ class SubWorkflowNode(Generic[OkT]):
     kwargs: Mapping[str, Any] = {}                 # forwarded to build_with()
     waits_for: Sequence[TaskNode[Any] | SubWorkflowNode[Any]] = []
     args_from: Mapping[str, TaskNode[Any] | SubWorkflowNode[Any]] = {}
-    workflow_context_from: Sequence[TaskNode[Any] | SubWorkflowNode[Any]] | None = None
+    graph_context_from: Sequence[TaskNode[Any] | SubWorkflowNode[Any]] | None = None
     join: Literal['all', 'any', 'quorum'] = 'all'
     min_success: int | None = None
     allow_failed_dependencies: bool = False
@@ -210,8 +210,8 @@ Differences from `TaskNode`:
 - Property `.workflow_name` → `workflow_definition.name`, in place of `TaskNode.task_name`.
 - `kwargs` forwarded to `workflow_definition.build_with(app, **kwargs)` at execution time.
 - `args_from` injects the upstream `TaskOutcome` into `build_with()`.
-- The node follows the child's output: child COMPLETED with a `Succeeded` output → node COMPLETED with that output; child COMPLETED with a `Failed` output → node FAILED with that error (see SuccessPolicy / SuccessCase); child FAILED → node FAILED with `SubWorkflowFailure`.
-- Outputless child (`WorkflowDefinition[NoWorkflowOutput]`, no `config.output`): the parent node completes with `Succeeded(NoWorkflowOutput())`. `NoWorkflowOutput` is not `None`: a child whose output node returns `None` gives `Succeeded(None)`. A task parameter that receives the node is `TaskOutcome[NoWorkflowOutput, TaskError]`. A top-level `handle.get()` of an outputless workflow gives the same `Succeeded(NoWorkflowOutput())`.
+- The node follows the child's output: child COMPLETED with a `Succeeded` output → node COMPLETED with that output; child COMPLETED with a `Failed` output → node FAILED with that error (see SuccessPolicy / SuccessCase); child FAILED → node FAILED with `ChildRunFailure`.
+- Outputless child (`WorkflowDefinition[NoGraphOutput]`, no `config.output`): the parent node completes with `Succeeded(NoGraphOutput())`. `NoGraphOutput` is not `None`: a child whose output node returns `None` gives `Succeeded(None)`. A task parameter that receives the node is `TaskOutcome[NoGraphOutput, TaskError]`. A top-level `handle.get()` of an outputless workflow gives the same `Succeeded(NoGraphOutput())`.
 - A raise in the child start stops in the reaper's recovery, and the recovery limit bounds it (see Failure Semantics).
 - An exception in `build_with()` fails the node with `RUN_ENQUEUE_FAILED`. The child start parses the task options of each child root and of each child task with `good_until`. Options that do not parse (the `task_options_json` of the task function changed after registration) are a defect: the child start raises `SerializationError` and its transaction rolls back, as in the workflow start transaction.
 - The child start encodes and serializes the kwargs of each child node. Spec construction in `build_with()` already encoded and decoded them (a value that does not fit is `WORKFLOW_KWARGS_NOT_SERIALIZABLE`, and the node fails with `RUN_ENQUEUE_FAILED`), so a refusal at the child start is a defect: it raises `SerializationError` and the transaction rolls back.
@@ -236,7 +236,7 @@ Step 1 sets workflow options (keyword-only). Step 2 passes task kwargs with type
 
 ## Starting a Workflow
 
-`start()` / `start_async()` return `WorkflowStartResult[WorkflowHandle[T]]`:
+`start()` / `start_async()` return `WorkflowStartResult[GraphWorkflowHandle[T]]`:
 
 ```python
 match spec.start():
@@ -294,13 +294,13 @@ The core compares the start command of the start with the stored one:
 - A run started before this release (no stored start command): `Ok(handle)`, no compare.
 - A row that retention deleted: a new workflow starts.
 
-The start command is the workflow name, `definition_key`, `on_error`, output, success policy, and each top-level node: index, `node_id`, task name, kwargs (byte for byte), queue, priority, dependencies, `args_from`, `workflow_context_from`, `allow_failed_dependencies`, join, `min_success`, task options (with `good_until`), retention class, sub-workflow facts. Not in it: `workflow_id`, `sent_at`, trace, `resend_on_transient_error`, pre-built child workflows. A value that changes per call (a `good_until` from now, a timestamp kwarg, a changed spec after a deploy) makes each repeat a conflict. `resend_start` rebuilds the same spec, so a committed first attempt comes back as the existing handle. See `/horsies/guides/start-workflow-once/`.
+The start command is the workflow name, `definition_key`, `on_error`, output, success policy, and each top-level node: index, `node_id`, task name, kwargs (byte for byte), queue, priority, dependencies, `args_from`, `graph_context_from`, `allow_failed_dependencies`, join, `min_success`, task options (with `good_until`), retention class, sub-workflow facts. Not in it: `workflow_id`, `sent_at`, trace, `resend_on_transient_error`, pre-built child workflows. A value that changes per call (a `good_until` from now, a timestamp kwarg, a changed spec after a deploy) makes each repeat a conflict. `resend_start` rebuilds the same spec, so a committed first attempt comes back as the existing handle. See `/horsies/guides/start-workflow-once/`.
 
 ### Auto-retry
 
 `resend_on_transient_error=True` on `AppConfig` retries transient `ENQUEUE_FAILED` up to 3 times with exponential backoff (200ms–2s cap). This is infra retry, not execution retry.
 
-## WorkflowHandle
+## GraphWorkflowHandle
 
 Obtained from `spec.start()`, or from `app.workflow_handle(workflow_id)` to reconnect to an existing workflow by ID.
 
@@ -310,7 +310,7 @@ handle.workflow_id  # uuid.UUID — the workflow's id; str(handle.workflow_id) i
 
 ### Reconnecting to an Existing Workflow
 
-`WorkflowHandle` is a `@dataclass` with `workflow_id: uuid.UUID` and `broker: PostgresBroker`; pyright refuses a `str` id. To reconnect to a workflow whose id you have as text (from a database, an HTTP request, or a previous session), parse it once with `app.workflow_handle(workflow_id)`. The handle reads through the broker of the app:
+`GraphWorkflowHandle` is a `@dataclass` with `workflow_id: uuid.UUID` and `broker: PostgresBroker`; pyright refuses a `str` id. To reconnect to a workflow whose id you have as text (from a database, an HTTP request, or a previous session), parse it once with `app.workflow_handle(workflow_id)`. The handle reads through the broker of the app:
 
 - `Ok(handle)`: the text is a UUID in any spelling that `uuid.UUID` accepts (upper case, braces, `urn:uuid:`, no hyphens); `handle.workflow_id` is the UUID. Nothing is read.
 - `Err(WorkflowHandleInvalidWorkflowId)`: the text is not a UUID. Fields: `message`, `workflow_id_text` (the text as given), `cause` (the `ValueError` of `uuid.UUID`). No handle is built. It is not a `WorkflowHandleError` variant.
@@ -326,7 +326,7 @@ match app.workflow_handle("3c9e1f4a-6b2d-4c58-8e71-0a1b2c3d4e5f"):
         print(invalid.message)         # the text is not a UUID
 ```
 
-All handle methods (`status`, `get`, `result_for`, `cancel`, `pause`, `resume`, `results`, `nodes`) work identically whether the handle came from `spec.start()` or `app.workflow_handle()`. If the `workflow_id` does not exist, `get` and `result_for` return `Err(ReadWorkflowNotFound(...))`. The other methods return `Err(WorkflowHandleNotFound)`. `pause_workflow()`, `resume_workflow()` and their `*_async` forms take the `uuid.UUID` too. The `workflow_id` of every handle error class is the canonical text of the UUID.
+All handle methods (`status`, `get`, `result_for`, `cancel`, `pause`, `resume`, `results`, `nodes`) work identically whether the handle came from `spec.start()` or `app.workflow_handle()`. If the `workflow_id` does not exist, `get` and `result_for` return `Err(ReadRunNotFound(...))`. The other methods return `Err(WorkflowHandleNotFound)`. `pause_workflow()`, `resume_workflow()` and their `*_async` forms take the `uuid.UUID` too. The `workflow_id` of every handle error class is the canonical text of the UUID.
 
 ### Return types
 
@@ -338,10 +338,10 @@ All handle methods (`status`, `get`, `result_for`, `cancel`, `pause`, `resume`, 
 The `*_async` forms have the same return types. Read `get` and `result_for` with one `match`. `Ok(Failed(task_error))` holds the error of the workflow or of the node: `task_error.code` names it (for example `RUN_FAILED`, `RUN_PAUSED`). `Err(read_error)` is a read that gave no outcome. `ReadError` is a closed union of frozen classes, one per catalog code, each with `code` and `message`.
 
 ```python
-from horsies import Err, Failed, Ok, Succeeded, WorkflowHandle
+from horsies import Err, Failed, Ok, Succeeded, GraphWorkflowHandle
 
 
-def report_total(workflow: WorkflowHandle[int]) -> None:
+def report_total(workflow: GraphWorkflowHandle[int]) -> None:
     match workflow.get(wait_ms=30_000):
         case Ok(Succeeded(total)):
             print(f"total: {total}")
@@ -373,8 +373,8 @@ def results(self) -> HandleResult[dict[str, TaskOutcome[Any, TaskError]]]
 async def results_async(self) -> HandleResult[dict[str, TaskOutcome[Any, TaskError]]]
 
 # Task info list. Err(WorkflowHandleNotFound) when no workflow has the id.
-def nodes(self) -> HandleResult[list[WorkflowNodeInfo]]
-async def nodes_async(self) -> HandleResult[list[WorkflowNodeInfo]]
+def nodes(self) -> HandleResult[list[GraphNodeInfo]]
+async def nodes_async(self) -> HandleResult[list[GraphNodeInfo]]
 
 # Cancel — idempotent, no-op if already terminal
 def cancel(self) -> HandleResult[None]
@@ -400,18 +400,18 @@ appearing during a pause are expected, not a fault.
 ### `get()` semantics
 
 - Polls via PostgreSQL `LISTEN` on `horsies_run_done` channel, with 1-second polling fallback.
-- `COMPLETED` → returns `Ok(Succeeded(value))` with the output node's value. With no `output` it returns `Ok(Succeeded(NoWorkflowOutput()))`; `results()`, `nodes()` and `result_for(node)` give the node values. With a success case that does not require the output node: a `SKIPPED` output node → `Ok(Failed(task_error))` with `OutcomeCode.RUN_OUTPUT_SKIPPED`, and a `FAILED` output node → `Ok(Failed(task_error))` with that node's error. A `COMPLETED` row whose result is NULL or empty → `Err(ReadResultDeserializationError(...))`: the library always stores a result with `COMPLETED`.
+- `COMPLETED` → returns `Ok(Succeeded(value))` with the output node's value. With no `output` it returns `Ok(Succeeded(NoGraphOutput()))`; `results()`, `nodes()` and `result_for(node)` give the node values. With a success case that does not require the output node: a `SKIPPED` output node → `Ok(Failed(task_error))` with `OutcomeCode.RUN_OUTPUT_SKIPPED`, and a `FAILED` output node → `Ok(Failed(task_error))` with that node's error. A `COMPLETED` row whose result is NULL or empty → `Err(ReadResultDeserializationError(...))`: the library always stores a result with `COMPLETED`.
 - `FAILED` / `CANCELLED` → returns `Ok(Failed(task_error))`: the stored error, or `OutcomeCode.RUN_FAILED` / `RUN_CANCELLED` when the error is NULL (no error is stored). An empty stored error → `Err(ReadResultDeserializationError(...))`.
 - `EXPIRED` → returns `Ok(Failed(task_error))` with `OutcomeCode.RUN_EXPIRED`. The error `data` holds the policy name and the age.
 - A stored error that is not JSON, is JSON but not an object, or does not decode as a `TaskError` → `Err(ReadResultDeserializationError(...))`, with the cause in the message. Any other exception in the decode is a defect and propagates.
-- The workflow row is removed after `get()` read its terminal status, also `COMPLETED` (retention) → `Err(ReadWorkflowNotFound(...))`.
-- A status read that fails: no workflow has the id → `Err(ReadWorkflowNotFound(...))`; a database failure or a stored status that does not parse → `Err(ReadDatabaseError(...))`.
+- The workflow row is removed after `get()` read its terminal status, also `COMPLETED` (retention) → `Err(ReadRunNotFound(...))`.
+- A status read that fails: no workflow has the id → `Err(ReadRunNotFound(...))`; a database failure or a stored status that does not parse → `Err(ReadDatabaseError(...))`.
 - `PAUSED` → returns immediately with `Ok(Failed(task_error))` with `OutcomeCode.RUN_PAUSED`.
 - Timeout → returns `Err(ReadWaitTimeout(...))`. The workflow can still end; a later `get()` can read its outcome.
 
 ### `result_for()` semantics
 
-Non-blocking single DB query. Returns `Err(ReadWorkflowNotFound(...))` if no workflow has the id of the handle, `Err(ReadNodeNotFound(...))` if the workflow has no node of the node id (the same id gives the same error on every read), and `Err(ReadResultNotReady(...))` if the node exists and has no result yet. A node of a source that this process does not register reads its stored error as a `Failed` outcome; a stored value needs the registered type, so it is `Err(ReadResultDeserializationError(...))`. Always call `handle.get()` first to wait for completion. A node with no `node_id` returns `Err(ReadGraphContextMissingId(...))`.
+Non-blocking single DB query. Returns `Err(ReadRunNotFound(...))` if no workflow has the id of the handle, `Err(ReadNodeNotFound(...))` if the workflow has no node of the node id (the same id gives the same error on every read), and `Err(ReadResultNotReady(...))` if the node exists and has no result yet. A node of a source that this process does not register reads its stored error as a `Failed` outcome; a stored value needs the registered type, so it is `Err(ReadResultDeserializationError(...))`. Always call `handle.get()` first to wait for completion. A node with no `node_id` returns `Err(ReadGraphContextMissingId(...))`.
 
 ### WorkflowHandleError / WorkflowHandleErrorCode
 
@@ -468,12 +468,12 @@ PENDING → READY → ENQUEUED → RUNNING → COMPLETED | FAILED | SKIPPED
 
 `is_terminal` is `True` for `COMPLETED`, `FAILED`, `SKIPPED`.
 
-### WorkflowNodeInfo
+### GraphNodeInfo
 
 <!-- check: skip elided -- shows the library definition, not user code -->
 ```python
 @dataclass
-class WorkflowNodeInfo:
+class GraphNodeInfo:
     node_id: str | None
     index: int
     name: str
@@ -528,64 +528,64 @@ policy = SuccessPolicy(
 - A node is `COMPLETED` only when its result is a success. A `SubWorkflowNode` of a child that is `COMPLETED` with a `Failed` output is `FAILED` and holds the child's error.
   - `on_error` runs. A dependent with `allow_failed_dependencies=False` is `SKIPPED`; with `allow_failed_dependencies=True` it receives `Failed(error)`. `join="any"` and `join="quorum"` do not count the node. A `SuccessCase` that requires the node is not met.
   - `result_for()` returns `Ok(Failed(error))`. `results()` and `tasks()` hold `Failed(error)`. Without a success policy the parent is `FAILED`, and its `get()` returns `Ok(Failed(error))`.
-  - `SubWorkflowSummary.status` is `COMPLETED` on this `FAILED` node. `SubWorkflowSummary.output` is `None`.
+  - `ChildRunSummary.status` is `COMPLETED` on this `FAILED` node. `ChildRunSummary.output` is `None`.
   - A parent can complete when the node is in `optional` or in no case. `OnError.FAIL` stores the node's error on the workflow, and the workflow stays `RUNNING`; the success case then decides. A `COMPLETED` parent keeps that error in its error column, as for a failed `TaskNode`. `OnError.PAUSE` pauses the parent.
   - The next level sees a parent that is `FAILED` as a failed child, with `CHILD_RUN_FAILED`. A parent that is `COMPLETED` with this node as its output stores the error, so the next level is `FAILED` with the same error.
 - A `COMPLETED` child whose stored result is not a well-formed result envelope, or that stores no result, makes a `FAILED` node. The node holds an error envelope with `RESULT_DESERIALIZATION_ERROR` that names the child and the cause, so each reader and the parent's `get()` report that code in `Failed(task_error)`. The stored text stays on the child workflow row.
 
-## WorkflowContext
+## GraphContext
 
-Injected when a task declares `workflow_context: WorkflowContext | None = None`:
+Injected when a task declares `graph_context: GraphContext | None = None`:
 
 <!-- check: skip elided -- pseudo-code or a signature, not valid Python -->
 ```python
-class WorkflowContext(BaseModel):
+class GraphContext(BaseModel):
     workflow_id: str
     node_index: int
     task_name: str
 
     def result_for(self, node: TaskNode[T] | SubWorkflowNode[T] | NodeKey[T]) -> TaskOutcome[T, TaskError]
     def has_result(self, node: TaskNode | SubWorkflowNode) -> bool
-    def summary_for(self, node: SubWorkflowNode[T]) -> SubWorkflowSummary[T]
+    def summary_for(self, node: SubWorkflowNode[T]) -> ChildRunSummary[T]
     def has_summary(self, node: SubWorkflowNode) -> bool
 ```
 
 **Requirements:**
-1. `TaskNode.workflow_context_from` must list the upstream nodes to include.
-2. Every node in `workflow_context_from` must also be in `waits_for` (HRS-009).
-3. If `workflow_context_from` is set but param is missing: HRS-010.
+1. `TaskNode.graph_context_from` must list the upstream nodes to include.
+2. Every node in `graph_context_from` must also be in `waits_for` (HRS-009).
+3. If `graph_context_from` is set but param is missing: HRS-010.
 
-**Scope:** Only nodes in `workflow_context_from` are accessible. Others raise `NodeNotInContext`.
+**Scope:** Only nodes in `graph_context_from` are accessible. Others raise `NodeNotInContext`.
 
 <!-- check: skip partial -- uses names that the page does not define -->
 ```python
 @app.task("aggregate")
-def aggregate(*, workflow_context: WorkflowContext | None = None) -> Result[Report, TaskError]:
-    if workflow_context is None:
+def aggregate(*, graph_context: GraphContext | None = None) -> Result[Report, TaskError]:
+    if graph_context is None:
         return Err(TaskError(
             code="NO_CTX",
             message="aggregate ran without a workflow context",
         ))
-    ra = workflow_context.result_for(ParallelPipeline.a)  # TaskOutcome[int, TaskError]
-    rb = workflow_context.result_for(ParallelPipeline.b)
+    ra = graph_context.result_for(ParallelPipeline.a)  # TaskOutcome[int, TaskError]
+    rb = graph_context.result_for(ParallelPipeline.b)
     ...  # match each outcome: case Succeeded(value) / case Failed(error)
 ```
 
-## WorkflowMetadata
+## GraphMetadata
 
 Lighter alternative — metadata only, no result access:
 
 <!-- check: skip elided -- shows the library definition, not user code -->
 ```python
 @dataclass
-class WorkflowMetadata:
+class GraphMetadata:
     workflow_id: str
     node_index: int
     task_name: str
 ```
 
-Auto-injected when task declares `workflow_meta: WorkflowMetadata | None = None`.
-Does **not** require `workflow_context_from`.
+Auto-injected when task declares `graph_metadata: GraphMetadata | None = None`.
+Does **not** require `graph_context_from`.
 
 ## NodeKey
 
@@ -597,15 +597,15 @@ class NodeKey(Generic[OkT]):
 ```
 
 - Obtained via `node.key()` (raises if `node_id` is None).
-- Accepted by `WorkflowContext.result_for()` and `WorkflowHandle.result_for()`.
+- Accepted by `GraphContext.result_for()` and `GraphWorkflowHandle.result_for()`.
 - Useful for string-based lookup of a node with an explicit `node_id`: `TaskNode(function=fetch_data, node_id="fetch")` → `NodeKey("fetch")`.
 
-## SubWorkflowSummary
+## ChildRunSummary
 
 <!-- check: skip partial -- uses names that the page does not define -->
 ```python
 @dataclass
-class SubWorkflowSummary(Generic[OkT]):
+class ChildRunSummary(Generic[OkT]):
     status: WorkflowStatus
     output: OkT | None
     total_nodes: int
@@ -615,7 +615,7 @@ class SubWorkflowSummary(Generic[OkT]):
     error_summary: str | None = None
 ```
 
-Accessed via `workflow_context.summary_for(subworkflow_node)`.
+Accessed via `graph_context.summary_for(subworkflow_node)`.
 
 ## Failure Semantics
 
@@ -688,15 +688,15 @@ node_b = TaskNode(function=process, waits_for=[node_a], args_from={"data": node_
 | Code | Name | Trigger |
 |---|---|---|
 | HRS-001 | `WORKFLOW_NO_NAME` | Missing `name` |
-| HRS-002 | `WORKFLOW_NO_NODES` | WorkflowSpec has no nodes |
+| HRS-002 | `WORKFLOW_NO_NODES` | GraphWorkflowSpec has no nodes |
 | HRS-003 | `WORKFLOW_INVALID_NODE_ID` | Empty, >128 chars, or invalid chars, or `key()` on a node with no `node_id` |
 | HRS-004 | `WORKFLOW_DUPLICATE_NODE_ID` | Duplicate `node_id` |
 | HRS-005 | `WORKFLOW_NO_ROOT_TASKS` | All tasks have deps |
 | HRS-006 | `WORKFLOW_INVALID_DEPENDENCY` | `waits_for` references node not in task list |
 | HRS-007 | `WORKFLOW_CYCLE_DETECTED` | Cycle in dependency graph |
 | HRS-008 | `WORKFLOW_INVALID_ARGS_FROM` | `args_from` node not in `waits_for` |
-| HRS-009 | `WORKFLOW_INVALID_CONTEXT_FROM` | `workflow_context_from` node not in `waits_for` |
-| HRS-010 | `WORKFLOW_CONTEXT_PARAMETER_MISSING` | `workflow_context_from` set but the function lacks the parameter |
+| HRS-009 | `WORKFLOW_INVALID_CONTEXT_FROM` | `graph_context_from` node not in `waits_for` |
+| HRS-010 | `WORKFLOW_CONTEXT_PARAMETER_MISSING` | `graph_context_from` set but the function lacks the parameter |
 | HRS-011 | `WORKFLOW_INVALID_OUTPUT` | `output` node not in task list |
 | HRS-012 | `WORKFLOW_INVALID_SUCCESS_POLICY` | Policy references unknown nodes |
 | HRS-013 | `WORKFLOW_INVALID_JOIN` | `quorum` without valid `min_success` |
@@ -710,12 +710,12 @@ node_b = TaskNode(function=process, waits_for=[node_a], args_from={"data": node_
 | HRS-021 | `WORKFLOW_KWARGS_ARGS_FROM_OVERLAP` | Same key in kwargs and args_from |
 | HRS-022 | `WORKFLOW_SUBWORKFLOW_PARAMS_REQUIRE_BUILD_WITH` | Child uses default build_with() |
 | HRS-024 | `WORKFLOW_ARGS_FROM_TYPE_MISMATCH` | Incompatible `TaskOutcome` type |
-| HRS-025 | `WORKFLOW_OUTPUT_TYPE_MISMATCH` | Generic param doesn't match output, or `WorkflowDefinition[T]` has no `config.output` and `T` is not `NoWorkflowOutput` (`Any` and no generic included) |
+| HRS-025 | `WORKFLOW_OUTPUT_TYPE_MISMATCH` | Generic param doesn't match output, or `WorkflowDefinition[T]` has no `config.output` and `T` is not `NoGraphOutput` (`Any` and no generic included) |
 | HRS-026 | `WORKFLOW_POSITIONAL_ARGS_NOT_SUPPORTED` | Non-empty positional args |
 | HRS-027 | `WORKFLOW_CHECK_CASES_REQUIRED` | Builder needs cases= |
 | HRS-028 | `WORKFLOW_CHECK_CASE_INVALID` | Invalid case kwarg dict |
 | HRS-029 | `WORKFLOW_CHECK_BUILDER_EXCEPTION` | Builder raised, returned wrong type, or signature not introspectable, or `build_with()` returned a spec that this call did not build |
-| HRS-030 | `WORKFLOW_CHECK_UNDECORATED_BUILDER` | Returns WorkflowSpec without decorator |
+| HRS-030 | `WORKFLOW_CHECK_UNDECORATED_BUILDER` | Returns GraphWorkflowSpec without decorator |
 | HRS-031 | `WORKFLOW_KWARGS_NOT_SERIALIZABLE` | kwargs value fails serialization, also a lone surrogate in a string or a dict key |
 | HRS-032 | `WORKFLOW_INVALID_ID` | supplied `workflow_id` is not a UUID |
 | HRS-033 | `WORKFLOW_INVALID_DEFINITION_CONFIG` | `WorkflowDefinition` class defines `Meta`, or its `config` is not a `WorkflowDefinitionConfig` (raised at class creation) |
@@ -723,17 +723,17 @@ node_b = TaskNode(function=process, waits_for=[node_a], args_from={"data": node_
 | HRS-035 | `WORKFLOW_NAIVE_GOOD_UNTIL` | A `TaskNode` `good_until` is a naive `datetime` (no `tzinfo`) |
 | HRS-036 | `WORKFLOW_SUBWORKFLOW_DEPTH_LIMIT` | `horsies check`: a subworkflow nesting with no `waits_for` on its path would start a child workflow deeper than 32 |
 | HRS-037 | `WORKFLOW_SUBWORKFLOW_SELF_NESTING` | `horsies check`: a subworkflow includes itself with the same kwargs and with no `waits_for` between, so its nesting never ends |
-| HRS-038 | `WORKFLOW_TOO_MANY_NODES` | A `WorkflowSpec` has more than 10,000 nodes (raised when the spec is built) |
+| HRS-038 | `WORKFLOW_TOO_MANY_NODES` | A `GraphWorkflowSpec` has more than 10,000 nodes (raised when the spec is built) |
 | HRS-039 | `WORKFLOW_CHECK_BUILD_LIMIT` | `horsies check`: the nesting walk of one root workflow built 320,000 child workflows (`MAX_CHECK_SUBWORKFLOW_BUILDS`, 10,000 nodes times a depth of 32) and stopped |
 
 ## Known Constraints
 
 - The DAG of a workflow is fixed when it starts. A `SubWorkflowNode` builds its child DAG from upstream results when the node becomes ready (`build_with()` with `args_from`).
 - A child workflow has at most depth 32 (a top-level workflow has depth 0). A deeper child is not started: its `SubWorkflowNode` fails with `CHILD_GRAPH_DEPTH_LIMIT_REACHED`, and `on_error` applies.
-- A `WorkflowSpec` holds at most 10,000 nodes; more raises HRS-038 when the spec is built. Split larger work into `SubWorkflowNode`s.
-- `workflow_context_from` scope is per-task, does not propagate downstream.
+- A `GraphWorkflowSpec` holds at most 10,000 nodes; more raises HRS-038 when the spec is built. Split larger work into `SubWorkflowNode`s.
+- `graph_context_from` scope is per-task, does not propagate downstream.
 - A start with an existing `workflow_id` must send the same start command; another command is `WorkflowStartCommandConflict`. Runs started before this release are not checked. The protection ends when retention deletes the workflow row.
-- WorkflowSpec and all nodes are frozen after construction. Reusing node objects across specs is safe (they are copied internally).
+- GraphWorkflowSpec and all nodes are frozen after construction. Reusing node objects across specs is safe (they are copied internally).
 - `PAUSED` is not terminal. `handle.get()` returns immediately with `Ok(Failed(task_error))` with `RUN_PAUSED`; does not wait for resume.
 
 ## All Public Imports
@@ -741,18 +741,18 @@ node_b = TaskNode(function=process, waits_for=[node_a], args_from={"data": node_
 ```python
 from horsies import (
     # Spec construction
-    WorkflowSpec, WorkflowDefinition, OnError,
+    GraphWorkflowSpec, WorkflowDefinition, OnError,
     # Nodes
     TaskNode, SubWorkflowNode, NodeKey, AnyNode,
     # Success policy
     SuccessPolicy, SuccessCase,
     # Context
-    WorkflowContext, WorkflowMetadata, SubWorkflowSummary,
+    GraphContext, GraphMetadata, ChildRunSummary,
     # Enums
     WorkflowStatus, WorkflowNodeStatus,
     WORKFLOW_TERMINAL_STATES, WORKFLOW_NODE_TERMINAL_STATES,
     # Handle
-    WorkflowHandle, WorkflowNodeInfo,
+    GraphWorkflowHandle, GraphNodeInfo,
     # Handle result types
     HandleResult, WorkflowHandleError, WorkflowHandleErrorCode,
     WorkflowHandleNotFound, WorkflowHandleDatabaseOperationFailed, WorkflowHandleStoredDataInvalid,
@@ -766,7 +766,7 @@ from horsies import (
     Result, Ok, Err, is_ok, is_err,
     # Outcomes and reads
     TaskOutcome, Succeeded, Failed, ReadResult, ReadError,
-    ReadWaitTimeout, ReadWorkflowNotFound, ReadNodeNotFound, ReadResultNotReady, ReadResultDeserializationError,
+    ReadWaitTimeout, ReadRunNotFound, ReadNodeNotFound, ReadResultNotReady, ReadResultDeserializationError,
     ReadDatabaseError, ReadNoTypeAvailable, ReadAsyncContext, ReadWaitInsideTask, ReadInvalidInput,
     ReadGraphContextMissingId,
 )

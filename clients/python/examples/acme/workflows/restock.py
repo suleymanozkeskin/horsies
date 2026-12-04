@@ -9,9 +9,9 @@ The aggregate declares `join='quorum'` with `min_success=2`, so it fires as
 soon as two feeds land rather than waiting for all three, and the workflow
 COMPLETES with a failed branch still showing in the graph.
 
-It reads the feeds through `workflow_context_from` rather than `args_from`. Under a
+It reads the feeds through `graph_context_from` rather than `args_from`. Under a
 quorum join an `args_from` source may not be terminal when the node fires, and
-its kwarg is then simply not injected; `WorkflowContext` makes the same
+its kwarg is then simply not injected; `GraphContext` makes the same
 uncertainty explicit — the aggregate asks `has_result` before reading, and
 reports which suppliers were missing.
 """
@@ -27,7 +27,7 @@ from horsies import (
     SuccessPolicy,
     TaskNode,
     WorkflowDefinition,
-    WorkflowSpec,
+    GraphWorkflowSpec,
 )
 
 from .. import tuning
@@ -54,7 +54,7 @@ class Restock(WorkflowDefinition[RestockPlan]):
         suppliers: list[str],
         *_args: Any,
         **_kwargs: Any,
-    ) -> WorkflowSpec[RestockPlan]:
+    ) -> GraphWorkflowSpec[RestockPlan]:
         """Build a fresh spec with one feed node per supplier."""
         feeds = [
             TaskNode(
@@ -68,7 +68,7 @@ class Restock(WorkflowDefinition[RestockPlan]):
             function=update_stock_levels,
             kwargs={'feed_node_ids': [_feed_node_id(s) for s in suppliers]},
             waits_for=feeds,
-            workflow_context_from=feeds,
+            graph_context_from=feeds,
             join='quorum',
             min_success=min(tuning.RESTOCK_MIN_SUCCESSFUL_FEEDS, len(feeds)),
             node_id='update_stock_levels',
@@ -96,6 +96,6 @@ _CHECK_SUPPLIERS: Final[list[str]] = list(tuning.SUPPLIERS)
 
 
 @app.check_workflow_builder(cases=[{'suppliers': _CHECK_SUPPLIERS}])
-def build_restock(*, suppliers: list[str]) -> WorkflowSpec[RestockPlan]:
+def build_restock(*, suppliers: list[str]) -> GraphWorkflowSpec[RestockPlan]:
     """Build the restock DAG for a set of suppliers."""
     return Restock.build_with(app, suppliers=suppliers)

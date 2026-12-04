@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from horsies import (
     NoCause,
-    WorkflowSpec,
+    GraphWorkflowSpec,
     WorkflowStartAsyncContext,
     WorkflowStartDatabaseNotConfigured,
     WorkflowStartCommandConflict,
@@ -27,7 +27,7 @@ from horsies import (
 
 
 def sync_retries(
-    spec: WorkflowSpec[int],
+    spec: GraphWorkflowSpec[int],
     enqueue_failed: WorkflowStartEnqueueFailed,
     async_context: WorkflowStartAsyncContext,
     broker_not_configured: WorkflowStartDatabaseNotConfigured,
@@ -52,7 +52,7 @@ def sync_retries(
 
 
 async def async_retries(
-    spec: WorkflowSpec[int],
+    spec: GraphWorkflowSpec[int],
     async_context: WorkflowStartAsyncContext,
     id_conflict: WorkflowStartIdConflict,
     command_conflict: WorkflowStartCommandConflict,

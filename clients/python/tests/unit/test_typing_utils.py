@@ -13,11 +13,11 @@ from horsies.core.errors import HorsiesErrorCode, WorkflowValidationError
 from horsies.core.models.outcome import TaskOutcome
 from horsies.core.models.tasks import TaskError
 from horsies.core.types.result import Result
-from horsies.core.models.workflow.no_output import NoWorkflowOutput
+from horsies.core.models.workflow.no_output import NoGraphOutput
 from horsies.core.models.workflow.nodes import TaskNode, SubWorkflowNode
 from horsies.core.models.workflow.typing_utils import (
     _get_inspect_target,
-    _task_accepts_workflow_ctx,
+    _task_accepts_graph_context,
     _get_signature,
     _signature_accepts_kwargs,
     _valid_kwarg_names,
@@ -57,7 +57,7 @@ def _plain_fn(x: int, y: str) -> str:
     return f"{x}{y}"  # pragma: no cover
 
 
-def _fn_with_workflow_ctx(workflow_context: Any, x: int) -> None:
+def _fn_with_workflow_ctx(graph_context: Any, x: int) -> None:
     pass  # pragma: no cover
 
 
@@ -132,14 +132,14 @@ class TestGetInspectTarget:
 
 @pytest.mark.unit
 class TestTaskAcceptsWorkflowCtx:
-    """Tests for _task_accepts_workflow_ctx()."""
+    """Tests for _task_accepts_graph_context()."""
 
     def test_returns_true_when_param_present(self) -> None:
-        result = _task_accepts_workflow_ctx(_fn_with_workflow_ctx)
+        result = _task_accepts_graph_context(_fn_with_workflow_ctx)
         assert result is True
 
     def test_returns_false_when_param_absent(self) -> None:
-        result = _task_accepts_workflow_ctx(_fn_no_workflow_ctx)
+        result = _task_accepts_graph_context(_fn_no_workflow_ctx)
         assert result is False
 
     def test_returns_false_for_uninspectable_callable(self) -> None:
@@ -147,7 +147,7 @@ class TestTaskAcceptsWorkflowCtx:
         uninspectable = _Uninspectable()
 
         # Act
-        result = _task_accepts_workflow_ctx(uninspectable)
+        result = _task_accepts_graph_context(uninspectable)
 
         # Assert
         assert result is False
@@ -763,7 +763,7 @@ class TestValidateWorkflowGenericOutputMatch:
         with patch(
             "horsies.core.models.workflow.typing_utils._resolve_workflow_def_ok_type",
             autospec=True,
-            return_value=NoWorkflowOutput,
+            return_value=NoGraphOutput,
         ):
             validate_workflow_generic_output_match(mock_cls, mock_spec)
 

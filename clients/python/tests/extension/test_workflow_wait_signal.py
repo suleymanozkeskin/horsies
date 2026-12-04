@@ -1,4 +1,4 @@
-"""Ctrl+C ends a blocking ``WorkflowHandle.get()``.
+"""Ctrl+C ends a blocking ``GraphWorkflowHandle.get()``.
 
 The sync ``get()`` waits in ``CoreHandle.wait_workflow_result`` on the
 calling thread. With no limit the wait has no call bound; the blocking form

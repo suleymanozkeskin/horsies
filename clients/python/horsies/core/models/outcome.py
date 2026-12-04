@@ -14,7 +14,7 @@ task ended:
   ``ReadDatabaseError``).
 
 A workflow node input that takes an upstream result (``args_from``) is a
-``TaskOutcome``, and so is the result of ``WorkflowContext.result_for``.
+``TaskOutcome``, and so is the result of ``GraphContext.result_for``.
 
 ``ReadError`` is a closed union of frozen classes, so a ``match`` on it is
 exhaustive under a type checker. Every class has ``code`` (its catalog
@@ -52,7 +52,7 @@ __all__ = [
     'ReadUnknownCustomCode',
     'ReadWaitInsideTask',
     'ReadWaitTimeout',
-    'ReadWorkflowNotFound',
+    'ReadRunNotFound',
     'Succeeded',
     'TaskOutcome',
 ]
@@ -100,7 +100,7 @@ class ReadTaskNotFound:
 
 
 @dataclass(slots=True, frozen=True)
-class ReadWorkflowNotFound:
+class ReadRunNotFound:
     """No workflow has the id of the handle."""
 
     code: ClassVar[Literal[RetrievalCode.RUN_NOT_FOUND]] = (
@@ -252,7 +252,7 @@ class ReadGraphContextMissingId:
 type ReadError = (
     ReadWaitTimeout
     | ReadTaskNotFound
-    | ReadWorkflowNotFound
+    | ReadRunNotFound
     | ReadNodeNotFound
     | ReadResultNotAvailable
     | ReadResultNotReady

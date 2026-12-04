@@ -2,7 +2,7 @@
 
 The priority-binding fix makes a subworkflow child inherit its queue's
 configured priority instead of a hardcoded 100. This exercises the behavioral
-consequence end-to-end: a subworkflow child (built via a direct WorkflowSpec)
+consequence end-to-end: a subworkflow child (built via a direct GraphWorkflowSpec)
 and a direct-send task share the single-slot 'serial' queue (priority 30). With
 both queued behind a blocker, a real worker claims them in (priority, FIFO)
 order.

@@ -15,7 +15,7 @@ from horsies.core.app import Horsies
 from horsies.core.brokers.postgres import PostgresBroker
 from horsies.core.models.outcome import Failed, Succeeded, TaskOutcome
 from horsies.core.models.tasks import TaskError
-from horsies.core.models.workflow import TaskNode, WorkflowSpec
+from horsies.core.models.workflow import TaskNode, GraphWorkflowSpec
 from horsies.core.codec.json_io import loads_json
 from horsies.core.codec.typed import decode_task_result
 from horsies.core.worker.current import set_current_app

@@ -55,7 +55,7 @@ from horsies.core.models.tasks import (
     TaskError,
 )
 from horsies.core.models.workflow import NodeKey
-from horsies.core.models.workflow.handle import WorkflowHandle
+from horsies.core.models.workflow.handle import GraphWorkflowHandle
 from horsies.core.models.workflow.handle_types import (
     WorkflowHandleAsyncContext,
     WorkflowHandleDatabaseOperationFailed,
@@ -304,7 +304,7 @@ def test_workflow_handle_wrap_method_returns_async_context(
     app: Horsies, name: str,
 ) -> None:
     broker = app.get_broker()
-    handle: WorkflowHandle[Any] = WorkflowHandle(
+    handle: GraphWorkflowHandle[Any] = GraphWorkflowHandle(
         workflow_id=uuid.UUID(WORKFLOW_ID), broker=broker,
     )
 
@@ -318,7 +318,7 @@ def test_workflow_handle_wrap_method_returns_async_context(
     _assert_nothing_ran(broker)
 
 
-READ_CALLS: dict[str, Callable[[WorkflowHandle[Any]], ReadResult[Any, TaskError]]] = {
+READ_CALLS: dict[str, Callable[[GraphWorkflowHandle[Any]], ReadResult[Any, TaskError]]] = {
     'get': lambda handle: handle.get(wait_ms=0),
     'result_for': lambda handle: handle.result_for(NodeKey('node-1')),
 }
@@ -329,7 +329,7 @@ def test_workflow_handle_read_method_returns_async_context(
     app: Horsies, name: str,
 ) -> None:
     broker = app.get_broker()
-    handle: WorkflowHandle[Any] = WorkflowHandle(
+    handle: GraphWorkflowHandle[Any] = GraphWorkflowHandle(
         workflow_id=uuid.UUID(WORKFLOW_ID), broker=broker,
     )
 
@@ -462,8 +462,8 @@ def test_live_check_inside_loop_reports_its_own_code(app: Horsies) -> None:
 # =============================================================================
 
 
-def _workflow_handle(broker: PostgresBroker) -> WorkflowHandle[Any]:
-    return WorkflowHandle(workflow_id=uuid.UUID(WORKFLOW_ID), broker=broker)
+def _workflow_handle(broker: PostgresBroker) -> GraphWorkflowHandle[Any]:
+    return GraphWorkflowHandle(workflow_id=uuid.UUID(WORKFLOW_ID), broker=broker)
 
 
 NODE_KEY: NodeKey[Any] = NodeKey('node-1')
@@ -544,42 +544,42 @@ BLOCKING_SITES: dict[str, BlockingSite] = {
         'expired_tasks',
         DatabaseErrorCode.MONITORING_QUERY_FAILED,
     ),
-    'WorkflowHandle.status': BlockingSite(
+    'GraphWorkflowHandle.status': BlockingSite(
         lambda app, broker: _workflow_handle(broker).status(),
         'workflow_status',
         WorkflowHandleErrorCode.DATABASE_OPERATION_FAILED,
     ),
-    'WorkflowHandle.results': BlockingSite(
+    'GraphWorkflowHandle.results': BlockingSite(
         lambda app, broker: _workflow_handle(broker).results(),
         'workflow_node_results',
         WorkflowHandleErrorCode.DATABASE_OPERATION_FAILED,
     ),
-    'WorkflowHandle.nodes': BlockingSite(
+    'GraphWorkflowHandle.nodes': BlockingSite(
         lambda app, broker: _workflow_handle(broker).nodes(),
         'workflow_nodes',
         WorkflowHandleErrorCode.DATABASE_OPERATION_FAILED,
     ),
-    'WorkflowHandle.cancel': BlockingSite(
+    'GraphWorkflowHandle.cancel': BlockingSite(
         lambda app, broker: _workflow_handle(broker).cancel(),
         'cancel_workflow',
         WorkflowHandleErrorCode.DATABASE_OPERATION_FAILED,
     ),
-    'WorkflowHandle.pause': BlockingSite(
+    'GraphWorkflowHandle.pause': BlockingSite(
         lambda app, broker: _workflow_handle(broker).pause(),
         'pause_workflow',
         WorkflowHandleErrorCode.DATABASE_OPERATION_FAILED,
     ),
-    'WorkflowHandle.resume': BlockingSite(
+    'GraphWorkflowHandle.resume': BlockingSite(
         lambda app, broker: _workflow_handle(broker).resume(),
         'resume_workflow',
         WorkflowHandleErrorCode.DATABASE_OPERATION_FAILED,
     ),
-    'WorkflowHandle.get': BlockingSite(
+    'GraphWorkflowHandle.get': BlockingSite(
         lambda app, broker: _workflow_handle(broker).get(wait_ms=0),
         'wait_workflow_result',
         OperationalCode.DATABASE_ERROR,
     ),
-    'WorkflowHandle.result_for': BlockingSite(
+    'GraphWorkflowHandle.result_for': BlockingSite(
         lambda app, broker: _workflow_handle(broker).result_for(NODE_KEY),
         'workflow_node_result',
         OperationalCode.DATABASE_ERROR,
@@ -716,17 +716,17 @@ ASYNC_TWINS: dict[str, tuple[Callable[[Horsies], Any], str]] = {
     'TaskHandle.get': (lambda app: _task_handle(app).get(), 'handle.get_async('),
     'TaskHandle.info': (lambda app: _task_handle(app).info(), 'handle.info_async('),
     **{
-        f'WorkflowHandle.{name}': (
+        f'GraphWorkflowHandle.{name}': (
             lambda app, name=name: getattr(_workflow_handle(app.get_broker()), name)(),
             f'handle.{name}_async(',
         )
         for name in ('status', 'results', 'nodes', 'cancel', 'pause', 'resume')
     },
-    'WorkflowHandle.get': (
+    'GraphWorkflowHandle.get': (
         lambda app: _workflow_handle(app.get_broker()).get(wait_ms=0),
         'handle.get_async(',
     ),
-    'WorkflowHandle.result_for': (_workflow_result_for, 'handle.result_for_async('),
+    'GraphWorkflowHandle.result_for': (_workflow_result_for, 'handle.result_for_async('),
     'pause_workflow': (
         lambda app: pause_workflow(app.get_broker(), uuid.UUID(WORKFLOW_ID)),
         'pause_workflow_async(broker, workflow_id)',
@@ -735,8 +735,8 @@ ASYNC_TWINS: dict[str, tuple[Callable[[Horsies], Any], str]] = {
         lambda app: resume_workflow(app.get_broker(), uuid.UUID(WORKFLOW_ID)),
         'resume_workflow_async(broker, workflow_id)',
     ),
-    'WorkflowSpec.start': (lambda app: _spec(app).start(WORKFLOW_ID), 'spec.start_async('),
-    'WorkflowSpec.resend_start': (
+    'GraphWorkflowSpec.start': (lambda app: _spec(app).start(WORKFLOW_ID), 'spec.start_async('),
+    'GraphWorkflowSpec.resend_start': (
         lambda app: _spec(app).resend_start(_failed_start()),
         'spec.resend_start_async(',
     ),

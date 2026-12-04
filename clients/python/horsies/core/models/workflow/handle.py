@@ -51,7 +51,7 @@ from horsies.core.models.outcome import (
     ReadUnknownCustomCode,
     ReadWaitInsideTask,
     ReadWaitTimeout,
-    ReadWorkflowNotFound,
+    ReadRunNotFound,
     Succeeded,
     TaskOutcome,
 )
@@ -71,7 +71,7 @@ from horsies.core.types.error_detail import NoCause
 from horsies.core.types.json_value import JsonInput
 from horsies.core.types.result import Ok, Err, Result, is_err
 
-from .context import SubWorkflowSummary
+from .context import ChildRunSummary
 from .enums import (
     CodeT,
     OkT,
@@ -88,7 +88,7 @@ from .handle_types import (
     WorkflowHandleStoredDataInvalid,
     WorkflowHandleNotFound,
 )
-from .no_output import NoWorkflowOutput
+from .no_output import NoGraphOutput
 from .nodes import NodeKey
 
 logger = get_logger('workflow.handle')
@@ -117,17 +117,17 @@ if TYPE_CHECKING:
 
 
 # =============================================================================
-# SQL constants for WorkflowHandle
+# SQL constants for GraphWorkflowHandle
 # =============================================================================
 
 
 # =============================================================================
-# WorkflowHandle
+# GraphWorkflowHandle
 # =============================================================================
 
 
 @dataclass
-class WorkflowNodeInfo:
+class GraphNodeInfo:
     """The state of one node of a workflow: a task node or a sub-workflow node."""
 
     node_id: str | None
@@ -137,8 +137,8 @@ class WorkflowNodeInfo:
     result: TaskOutcome[Any, TaskError[Any]] | None
     started_at: datetime | None
     completed_at: datetime | None
-    sub_workflow_id: str | None = None
-    sub_workflow_summary: SubWorkflowSummary[Any] | None = None
+    child_run_id: str | None = None
+    child_run_summary: ChildRunSummary[Any] | None = None
 
 
 def _broker_read_error(
@@ -159,7 +159,7 @@ def _wait_inside_task_result(workflow_id: str, operation: str) -> Err[ReadError]
     Nothing ran, and nothing waited. The result is not cached anywhere.
     """
     return Err(ReadWaitInsideTask(message=wait_inside_task_message(
-        f'WorkflowHandle.{operation}() for workflow {workflow_id}',
+        f'GraphWorkflowHandle.{operation}() for workflow {workflow_id}',
     )))
 
 
@@ -170,7 +170,7 @@ def _async_context_task_result(operation: str) -> Err[ReadError]:
     reads the value.
     """
     return Err(ReadAsyncContext(message=async_context_message(
-        f'WorkflowHandle.{operation}()', f'handle.{operation}_async(...)',
+        f'GraphWorkflowHandle.{operation}()', f'handle.{operation}_async(...)',
     )))
 
 
@@ -252,8 +252,8 @@ def _decode_stored_workflow_error(
     match loads_r.ok_value:
         case dict() as error_object:
             try:
-                # Polymorphic decode preserves SubWorkflowFailure subclass
-                # fields (sub_workflow_id / sub_workflow_summary);
+                # Polymorphic decode preserves ChildRunFailure subclass
+                # fields (child_run_id / child_run_summary);
                 # TaskError.model_validate would silently downcast.
                 validated_err = decode_task_error(error_object)
             except (StrictJsonError, ValueValidationError) as exc:
@@ -540,7 +540,7 @@ def _decode_workflow_envelope(
     - Err slot populated → ``Ok(Failed(task_error))`` (no output_type needed).
     - output_type is set → ``decode_task_result(raw, output_type)``. A
       workflow with no output node stores the plain envelope with ``ok``
-      null, which ``NoWorkflowOutput`` decodes. A result of the form that
+      null, which ``NoGraphOutput`` decodes. A result of the form that
       migrations before 1009 stored for such a workflow (the key
       ``__h_outputless_terminals__``) is not an envelope of the strict form,
       so it is ``Err(ReadResultDeserializationError)``.
@@ -559,8 +559,8 @@ def _decode_workflow_envelope(
 
     err_slot = envelope.get('err')
     if err_slot is not None:
-        # Polymorphic decode preserves SubWorkflowFailure fields
-        # (``sub_workflow_id`` / ``sub_workflow_summary``) emitted by
+        # Polymorphic decode preserves ChildRunFailure fields
+        # (``child_run_id`` / ``child_run_summary``) emitted by
         # the engine for failed parent nodes; plain TaskError decode
         # would drop them.
         try:
@@ -581,7 +581,7 @@ def _decode_workflow_envelope(
 
 
 @dataclass
-class WorkflowHandle(Generic[OutT]):
+class GraphWorkflowHandle(Generic[OutT]):
     """
     Handle for tracking and retrieving workflow results.
 
@@ -622,7 +622,7 @@ class WorkflowHandle(Generic[OutT]):
     # Strict-serde phase 6: declared OutT for typed result decode.
     # Started handles populate this from the workflow spec (see
     # ``_resolve_source_node_ok_type(spec.output)``). For outputless
-    # workflows, it is ``NoWorkflowOutput``. By-id reconstruction without a
+    # workflows, it is ``NoGraphOutput``. By-id reconstruction without a
     # registered spec leaves this ``None`` and ``get()`` folds
     # NO_TYPE_AVAILABLE into the err slot when the ok slot is present.
     output_type: TypeAnnotation | None = None
@@ -634,7 +634,7 @@ class WorkflowHandle(Generic[OutT]):
         runs an event loop. Nothing ran."""
         return Err(WorkflowHandleAsyncContext(
             message=async_context_message(
-                f'WorkflowHandle.{operation}()',
+                f'GraphWorkflowHandle.{operation}()',
                 f'handle.{operation}_async(...)',
             ),
             workflow_id=str(self.workflow_id),
@@ -746,7 +746,7 @@ class WorkflowHandle(Generic[OutT]):
 
         Returns:
             ``Ok(Succeeded(value))``: with an output task, that task's value;
-            without one, ``NoWorkflowOutput()``. ``results()``, ``nodes()``
+            without one, ``NoGraphOutput()``. ``results()``, ``nodes()``
             and ``result_for()`` give the values of the nodes.
             ``Ok(Failed(task_error))``: the workflow failed, was cancelled,
             expired or is paused; a COMPLETED workflow whose output task is
@@ -824,7 +824,7 @@ class WorkflowHandle(Generic[OutT]):
         match wait_timeout_seconds(wait_ms):
             case Err(err_value=refused):
                 return Err(ReadInvalidInput(message=(
-                    f'WorkflowHandle.get() for workflow '
+                    f'GraphWorkflowHandle.get() for workflow '
                     f'{self.workflow_id}: {refused.message}'
                 )))
             case Ok():
@@ -880,7 +880,7 @@ class WorkflowHandle(Generic[OutT]):
                     message=f'Workflow did not complete within {wait_ms}ms',
                 ))
             case WorkflowAbsent():
-                return Err(ReadWorkflowNotFound(
+                return Err(ReadRunNotFound(
                     message=f'Workflow {self.workflow_id} not found',
                 ))
             case (
@@ -939,7 +939,7 @@ class WorkflowHandle(Generic[OutT]):
             - If task completed: ``Ok(Succeeded(value))`` or
               ``Ok(Failed(task_error))``
             - If no workflow has the id of the handle:
-              ``Err(ReadWorkflowNotFound)``
+              ``Err(ReadRunNotFound)``
             - If the workflow has no node of the node id:
               ``Err(ReadNodeNotFound)``
             - If the node exists and has not completed: ``Err(ReadResultNotReady)``
@@ -1013,7 +1013,7 @@ class WorkflowHandle(Generic[OutT]):
 
         if node_id is None:
             return Err(ReadGraphContextMissingId(message=(
-                'TaskNode node_id is not set. Ensure WorkflowSpec assigns '
+                'TaskNode node_id is not set. Ensure GraphWorkflowSpec assigns '
                 'node_id or provide an explicit node_id.'
             )))
         return Ok((self.workflow_id, node_id))
@@ -1054,7 +1054,7 @@ class WorkflowHandle(Generic[OutT]):
 
         match record:
             case WorkflowAbsent():
-                return Err(ReadWorkflowNotFound(
+                return Err(ReadRunNotFound(
                     message=f'Workflow {self.workflow_id} not found',
                 ))
             case NodeAbsent():
@@ -1093,7 +1093,7 @@ class WorkflowHandle(Generic[OutT]):
         Get all task results keyed by unique identifier.
 
         Keys are `node_id` values. If a TaskNode did not specify a node_id,
-        WorkflowSpec auto-assigns one as "{workflow_name}:{task_index}".
+        GraphWorkflowSpec auto-assigns one as "{workflow_name}:{task_index}".
 
         ``Ok({})``: the workflow exists and no node has a stored result yet.
         ``Err(WorkflowHandleNotFound)``: no workflow has this id.
@@ -1128,7 +1128,7 @@ class WorkflowHandle(Generic[OutT]):
         stored result.
 
         Keys are `node_id` values. If a TaskNode did not specify a node_id,
-        WorkflowSpec auto-assigns one as "{workflow_name}:{task_index}".
+        GraphWorkflowSpec auto-assigns one as "{workflow_name}:{task_index}".
         """
         from horsies._core import CoreError
         from horsies.core.workflows.handle_records import (
@@ -1191,14 +1191,14 @@ class WorkflowHandle(Generic[OutT]):
 
     # ─── nodes ───────────────────────────────────────────────────────
 
-    def nodes(self) -> HandleResult[list[WorkflowNodeInfo]]:
+    def nodes(self) -> HandleResult[list[GraphNodeInfo]]:
         """Get the state of every node of the workflow.
 
         ``Ok([])``: the workflow exists and has no node.
         ``Err(WorkflowHandleNotFound)``: no workflow has this id.
         ``Err(WorkflowHandleStoredDataInvalid)``: a stored sub-workflow summary does
         not read, an empty text included. A node without a summary stores
-        NULL and has ``sub_workflow_summary=None``.
+        NULL and has ``child_run_summary=None``.
 
         A node without a result stores NULL and has ``result=None``. A stored
         result that does not read, an empty text included, gives that node a
@@ -1227,7 +1227,7 @@ class WorkflowHandle(Generic[OutT]):
             ))
         return self._nodes_answer(record)
 
-    async def nodes_async(self) -> HandleResult[list[WorkflowNodeInfo]]:
+    async def nodes_async(self) -> HandleResult[list[GraphNodeInfo]]:
         """Async version of nodes(): one read in the core
         (``CoreHandle.workflow_nodes_async``); the handle decodes each stored
         result and summary."""
@@ -1255,7 +1255,7 @@ class WorkflowHandle(Generic[OutT]):
             | WorkflowHandleDatabaseOperationFailed
             | WorkflowHandleStoredDataInvalid
         ),
-    ) -> HandleResult[list[WorkflowNodeInfo]]:
+    ) -> HandleResult[list[GraphNodeInfo]]:
         """The answer of ``nodes`` and ``nodes_async`` for the core's record.
         A failure is the core's class, returned as it is. Pure apart from the
         type lookups of the decode."""
@@ -1274,7 +1274,7 @@ class WorkflowHandle(Generic[OutT]):
             case _ as unreachable:
                 assert_never(unreachable)
 
-        out: list[WorkflowNodeInfo] = []
+        out: list[GraphNodeInfo] = []
         for row in nodes:
             # The column is nullable; every spec assigns a node id, and the
             # read before the switch used the stored value as it is.
@@ -1289,7 +1289,7 @@ class WorkflowHandle(Generic[OutT]):
                 ),
             )
 
-            summary: SubWorkflowSummary[Any] | None
+            summary: ChildRunSummary[Any] | None
             match row.sub_workflow_summary_json:
                 case None:
                     summary = None
@@ -1305,7 +1305,7 @@ class WorkflowHandle(Generic[OutT]):
                             cause=summary_loads_r.err_value,
                         ))
                     try:
-                        summary = SubWorkflowSummary.from_json(summary_loads_r.ok_value)
+                        summary = ChildRunSummary.from_json(summary_loads_r.ok_value)
                     except ValueError as summary_exc:
                         return Err(WorkflowHandleStoredDataInvalid(
                             message=(
@@ -1316,7 +1316,7 @@ class WorkflowHandle(Generic[OutT]):
                             cause=summary_exc,
                         ))
 
-            out.append(WorkflowNodeInfo(
+            out.append(GraphNodeInfo(
                 node_id=row.node_id,
                 index=row.task_index,
                 name=row.task_name,
@@ -1328,10 +1328,10 @@ class WorkflowHandle(Generic[OutT]):
                 result=task_result_value,
                 started_at=row.started_at,
                 completed_at=row.completed_at,
-                sub_workflow_id=(
+                child_run_id=(
                     None if row.sub_workflow_id is None else str(row.sub_workflow_id)
                 ),
-                sub_workflow_summary=summary,
+                child_run_summary=summary,
             ))
         return Ok(out)
 

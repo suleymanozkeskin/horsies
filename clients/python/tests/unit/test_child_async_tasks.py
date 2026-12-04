@@ -39,8 +39,8 @@ from horsies.core.models.tasks import (
     TaskError,
 )
 from horsies.core.models.outcome import Failed, ReadResult, Succeeded, TaskOutcome
-from horsies.core.models.workflow import NodeKey, WorkflowContext
-from horsies.core.models.workflow.handle import WorkflowHandle
+from horsies.core.models.workflow import NodeKey, GraphContext
+from horsies.core.models.workflow.handle import GraphWorkflowHandle
 from horsies.core.process_role import ProcessRole
 from horsies.core.types.result import Err, Ok, Result
 from horsies.core.task_decorator import await_task_call_in_worker
@@ -508,7 +508,7 @@ class TestResultWaitsInsideAnAsyncTask:
                     outcomes.append(_refusal_text(code, message))
                 case other:
                     outcomes.append(f'not refused: {other!r}')
-            workflow: WorkflowHandle[Any] = WorkflowHandle(
+            workflow: GraphWorkflowHandle[Any] = GraphWorkflowHandle(
                 workflow_id=uuid.UUID(WORKFLOW_ID),
                 broker=broker,
             )
@@ -528,7 +528,7 @@ class TestResultWaitsInsideAnAsyncTask:
             'TaskHandle.get_async():WAIT_INSIDE_TASK',
             'app.get_result_async():WAIT_INSIDE_TASK',
             'app.get_raw_result_async():WAIT_INSIDE_TASK',
-            'WorkflowHandle.get_async():WAIT_INSIDE_TASK',
+            'GraphWorkflowHandle.get_async():WAIT_INSIDE_TASK',
         ])
         assert len(enqueued) == 1
 
@@ -836,12 +836,12 @@ class TestWorkflowContext:
         @app.task('async_reads_ctx')
         async def reads_ctx(
             *,
-            workflow_context: WorkflowContext | None = None,
+            graph_context: GraphContext | None = None,
         ) -> Result[str, TaskError]:
-            assert workflow_context is not None
-            match workflow_context.result_for(NodeKey[str]('node_a')):
+            assert graph_context is not None
+            match graph_context.result_for(NodeKey[str]('node_a')):
                 case Succeeded(value=upstream):
-                    return Ok(f'{workflow_context.workflow_id}:{upstream}')
+                    return Ok(f'{graph_context.workflow_id}:{upstream}')
                 case Failed(error=upstream_error):
                     return Err(upstream_error)
 

@@ -63,10 +63,10 @@ from horsies.core.models.tasks import (
     BUILTIN_CODE_REGISTRY,
     BuiltInTaskCode,
     ExceptionRecord,
-    SubWorkflowFailure,
+    ChildRunFailure,
     TaskError,
 )
-from horsies.core.models.workflow import SubWorkflowSummary, WorkflowStatus
+from horsies.core.models.workflow import ChildRunSummary, WorkflowStatus
 from horsies.core.types.json_value import JsonValue
 
 VECTORS_DIR: Final = (
@@ -285,9 +285,9 @@ def _count(fields: dict[str, object], key: str) -> int:
     return value
 
 
-def _summary(notation: object) -> SubWorkflowSummary[object]:
+def _summary(notation: object) -> ChildRunSummary[object]:
     fields = _members(notation, 'summary')
-    return SubWorkflowSummary(
+    return ChildRunSummary(
         status=WorkflowStatus(text_of(fields, 'status')),
         output=fields['output'],
         total_nodes=_count(fields, 'total_nodes'),
@@ -299,7 +299,7 @@ def _summary(notation: object) -> SubWorkflowSummary[object]:
 
 
 def task_error_of(notation: object) -> TaskError:
-    """The ``TaskError`` (or ``SubWorkflowFailure``) of a task error notation."""
+    """The ``TaskError`` (or ``ChildRunFailure``) of a task error notation."""
     fields = _members(notation, 'error')
     code = _error_code(fields['error_code'])
     message = _optional_text(fields, 'message')
@@ -314,11 +314,11 @@ def task_error_of(notation: object) -> TaskError:
             )
         case sub_workflow:
             sub = _members(sub_workflow, 'sub_workflow')
-            return SubWorkflowFailure(
+            return ChildRunFailure(
                 code=code,
                 message=message,
                 data=cast('JsonValue', fields['data']),
                 exception=exception,
-                sub_workflow_id=text_of(sub, 'id'),
-                sub_workflow_summary=_summary(sub['summary']),
+                child_run_id=text_of(sub, 'id'),
+                child_run_summary=_summary(sub['summary']),
             )

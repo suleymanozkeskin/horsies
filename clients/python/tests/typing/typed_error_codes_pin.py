@@ -30,8 +30,8 @@ from horsies import (
     TaskHandle,
     TaskNode,
     TaskOutcome,
-    WorkflowContext,
-    WorkflowHandle,
+    GraphContext,
+    GraphWorkflowHandle,
 )
 
 
@@ -60,15 +60,15 @@ def register(app: Horsies) -> None:
 
 def node_reads(
     node: TaskNode[str, WelcomeCode],
-    ctx: WorkflowContext,
-    workflow: WorkflowHandle[str],
+    ctx: GraphContext,
+    workflow: GraphWorkflowHandle[str],
 ) -> None:
     assert_type(ctx.result_for(node), TaskOutcome[str, TaskError[WelcomeCode]])
     assert_type(workflow.result_for(node), ReadResult[str, TaskError[WelcomeCode]])
     assert_type(workflow.result_for(node.key()), ReadResult[str, TaskError[WelcomeCode]])
 
 
-def context_code_left_out(node: TaskNode[str, WelcomeCode], ctx: WorkflowContext) -> str:
+def context_code_left_out(node: TaskNode[str, WelcomeCode], ctx: GraphContext) -> str:
     match ctx.result_for(node):
         case Succeeded(value):
             return value

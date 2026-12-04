@@ -33,7 +33,7 @@ from horsies import (
     SuccessPolicy,
     TaskNode,
     WorkflowDefinition,
-    WorkflowSpec,
+    GraphWorkflowSpec,
 )
 
 from ..app import app
@@ -55,7 +55,7 @@ class FlashSale(WorkflowDefinition[CacheWarm]):
         sku: str,
         *_args: Any,
         **_kwargs: Any,
-    ) -> WorkflowSpec[CacheWarm]:
+    ) -> GraphWorkflowSpec[CacheWarm]:
         """Build a fresh spec for one campaign."""
         cdn = TaskNode(
             function=publish_cdn,
@@ -100,6 +100,6 @@ _CHECK_CAMPAIGN: Final[str] = 'FLASH-CHECK'
 @app.check_workflow_builder(
     cases=[{'campaign_id': _CHECK_CAMPAIGN, 'sku': 'ACME-SKU-0001'}],
 )
-def build_flash_sale(*, campaign_id: str, sku: str) -> WorkflowSpec[CacheWarm]:
+def build_flash_sale(*, campaign_id: str, sku: str) -> GraphWorkflowSpec[CacheWarm]:
     """Build the flash-sale DAG for one campaign."""
     return FlashSale.build_with(app, campaign_id=campaign_id, sku=sku)

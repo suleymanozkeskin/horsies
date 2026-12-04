@@ -43,7 +43,7 @@ from horsies import (
 )
 from horsies.core.models.outcome import Failed
 from horsies.core.models.tasks import TaskError
-from horsies.core.models.workflow import WorkflowHandle
+from horsies.core.models.workflow import GraphWorkflowHandle
 from horsies.core.types.result import Err, Ok
 from crossclient.parity import app as parity
 from crossclient.parity.scenarios import (
@@ -255,7 +255,7 @@ async def _ping(expected: int) -> str:
     )
 
 
-async def _start_one(workflow_name: str) -> WorkflowHandle[Any]:
+async def _start_one(workflow_name: str) -> GraphWorkflowHandle[Any]:
     """The handle of the started workflow `workflow_name`."""
     match workflow_name:
         case parity.CHAIN_NAME:
@@ -271,7 +271,7 @@ async def _start_one(workflow_name: str) -> WorkflowHandle[Any]:
             raise SendRefused(f'the start of {workflow_name} was refused: {refused}')
 
 
-async def _act(action: WorkflowAction, handles: list[WorkflowHandle[Any]]) -> None:
+async def _act(action: WorkflowAction, handles: list[GraphWorkflowHandle[Any]]) -> None:
     """Run `action` on its started workflow. A pause and a resume must
     answer true."""
     if not 0 <= action.index < len(handles):
@@ -309,7 +309,7 @@ async def _run(scenario_name: str) -> list[str]:
         sent.append(await _rerun_one(rerun, sent))
     for index, task_id in enumerate(sent):
         lines.append(json.dumps({'kind': 'task', 'index': index, 'id': task_id}))
-    handles: list[WorkflowHandle[Any]] = []
+    handles: list[GraphWorkflowHandle[Any]] = []
     for index, workflow_name in enumerate(scenario.workflows):
         handle = await _start_one(workflow_name)
         handles.append(handle)

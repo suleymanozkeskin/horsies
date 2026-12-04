@@ -23,7 +23,7 @@ from horsies.core.models.broker import PostgresConfig
 from horsies.core.models.queues import CustomQueueConfig, QueueMode
 from horsies.core.models.tasks import TaskError
 from horsies.core.types.result import Ok, Result
-from horsies.core.models.workflow import TaskNode, WorkflowSpec
+from horsies.core.models.workflow import TaskNode, GraphWorkflowSpec
 from horsies.core.errors import MultipleValidationErrors
 
 BROKER = PostgresConfig(
@@ -303,7 +303,7 @@ class TestWorkflowValidatesFrozenNodes:
             function=scrape, node_id='n', queue='ghost', priority=7,
         )
         frozen = list(
-            WorkflowSpec(
+            GraphWorkflowSpec(
                 name='d', nodes=[node], output=node, definition_key='d.v1',
             ).nodes
         )
@@ -332,7 +332,7 @@ class TestWorkflowValidatesFrozenNodes:
             function=scrape_ok, node_id='n', queue='scraping', priority=30,
         )
         frozen = list(
-            WorkflowSpec(
+            GraphWorkflowSpec(
                 name='d2', nodes=[node], output=node, definition_key='d2.v1',
             ).nodes
         )

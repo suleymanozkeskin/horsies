@@ -19,7 +19,7 @@ from horsies.core.models.queues import QueueMode, CustomQueueConfig
 from horsies.core.models.recovery import RecoveryConfig
 from horsies.core.models.tasks import OperationalCode, RetryPolicy, TaskError
 from horsies.core.types.result import Ok, Result
-from horsies.core.models.workflow import TaskNode, WorkflowSpec
+from horsies.core.models.workflow import TaskNode, GraphWorkflowSpec
 
 from tests.e2e.helpers.env import e2e_database_url
 from tests.e2e.tasks.profiles import E2E_WORKER_PROFILES
@@ -76,7 +76,7 @@ app._broker = broker
 broker.app = app
 
 
-def _workflow(*, name: str, tasks: list[TaskNode], **kwargs: Any) -> WorkflowSpec[Any]:
+def _workflow(*, name: str, tasks: list[TaskNode], **kwargs: Any) -> GraphWorkflowSpec[Any]:
     return app.workflow(
         name=name,
         nodes=tasks,

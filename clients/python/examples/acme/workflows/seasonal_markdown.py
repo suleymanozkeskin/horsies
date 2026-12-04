@@ -23,7 +23,7 @@ from horsies import (
     SubWorkflowNode,
     TaskNode,
     WorkflowDefinition,
-    WorkflowSpec,
+    GraphWorkflowSpec,
 )
 
 from ..app import app
@@ -46,7 +46,7 @@ class SeasonalMarkdown(WorkflowDefinition[SalesRollup]):
         skus: list[str],
         *_args: Any,
         **_kwargs: Any,
-    ) -> WorkflowSpec[SalesRollup]:
+    ) -> GraphWorkflowSpec[SalesRollup]:
         """Build a fresh spec with one repricing node per SKU."""
         repricings: list[TaskNode[Any] | SubWorkflowNode[Any]] = [
             TaskNode(
@@ -80,6 +80,6 @@ def build_seasonal_markdown(
     *,
     campaign_id: str,
     skus: list[str],
-) -> WorkflowSpec[SalesRollup]:
+) -> GraphWorkflowSpec[SalesRollup]:
     """Build the markdown DAG."""
     return SeasonalMarkdown.build_with(app, campaign_id=campaign_id, skus=skus)

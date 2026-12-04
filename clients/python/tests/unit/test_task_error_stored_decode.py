@@ -37,7 +37,7 @@ from horsies.core.models.tasks import (
     OperationalCode,
     OutcomeCode,
     ResultSlotStored,
-    SubWorkflowFailure,
+    ChildRunFailure,
     TaskError,
     TaskInfo,
 )
@@ -363,9 +363,9 @@ class TestDecodeTaskError:
             'child_run_id': 'wf-child',
             'child_run_summary': _SUMMARY,
         })
-        assert isinstance(decoded, SubWorkflowFailure)
-        assert decoded.sub_workflow_id == 'wf-child'
-        assert decoded.sub_workflow_summary.failed_nodes == 1
+        assert isinstance(decoded, ChildRunFailure)
+        assert decoded.child_run_id == 'wf-child'
+        assert decoded.child_run_summary.failed_nodes == 1
 
     def test_a_subworkflow_error_refuses_an_unknown_key(self) -> None:
         with pytest.raises(ValueValidationError, match='nope'):
@@ -377,26 +377,21 @@ class TestDecodeTaskError:
             })
 
     def test_a_subworkflow_field_without_the_id_is_refused(self) -> None:
-        with pytest.raises(ValueValidationError, match='sub_workflow_summary'):
+        with pytest.raises(ValueValidationError, match='child_run_summary'):
             decode_task_error({**_DECLARED, 'child_run_summary': _SUMMARY})
 
     @pytest.mark.parametrize(
-        ('field', 'stored'),
-        [
-            ('sub_workflow_id', 'child_run_id'),
-            ('sub_workflow_summary', 'child_run_summary'),
-        ],
+        'former_field',
+        ['sub_workflow_id', 'sub_workflow_summary'],
     )
-    def test_a_field_name_of_a_subworkflow_error_is_refused_as_a_stored_key(
+    def test_a_former_field_name_of_a_child_run_error_is_refused_as_a_stored_key(
         self,
-        field: str,
-        stored: str,
+        former_field: str,
     ) -> None:
-        with pytest.raises(
-            ValueValidationError,
-            match=f"unexpected key '{field}'.*the stored key of this field is '{stored}'",
-        ):
-            decode_task_error({**_DECLARED, field: 'wf-child'})
+        """The fields are named as their stored keys; a stored object with a
+        former field name as a key is refused as an unknown key."""
+        with pytest.raises(ValueValidationError, match=former_field):
+            decode_task_error({**_DECLARED, former_field: 'wf-child'})
 
     def test_the_engine_form_of_a_subworkflow_error_decodes(self) -> None:
         """The core engine stores a sub-workflow error in a parent node with
@@ -410,7 +405,7 @@ class TestDecodeTaskError:
             'child_run_id': 'wf-child',
             'child_run_summary': _SUMMARY,
         })
-        assert isinstance(decoded, SubWorkflowFailure)
+        assert isinstance(decoded, ChildRunFailure)
         assert decoded.code == 'MY_CODE'
 
     @pytest.mark.parametrize(

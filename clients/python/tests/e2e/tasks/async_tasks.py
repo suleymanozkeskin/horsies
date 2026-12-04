@@ -1,6 +1,6 @@
 """`async def` task definitions for e2e tests.
 
-IMPORTANT: TaskNode and WorkflowSpec instances MUST be at module scope
+IMPORTANT: TaskNode and GraphWorkflowSpec instances MUST be at module scope
 for the worker process to resolve TaskNode.index correctly.
 """
 

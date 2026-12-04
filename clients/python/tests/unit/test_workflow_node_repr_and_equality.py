@@ -1,7 +1,7 @@
 """Repr and equality of workflow nodes stay linear in the length of a chain.
 
 A node holds its upstream nodes in `waits_for`, `args_from` and
-`workflow_context_from`. Reading those by value makes `repr` and `==` visit every
+`graph_context_from`. Reading those by value makes `repr` and `==` visit every
 path of the graph: the work doubles with each chained node.
 """
 
@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from horsies.core.models.workflow import SubWorkflowNode, TaskNode, WorkflowSpec
+from horsies.core.models.workflow import SubWorkflowNode, TaskNode, GraphWorkflowSpec
 
 from .test_workflow_spec_isolation import (
     MockFnWithCtx,
@@ -21,7 +21,7 @@ from .test_workflow_spec_isolation import (
 )
 from horsies.core.models.outcome import TaskOutcome
 from horsies.core.models.tasks import TaskError
-from horsies.core.models.workflow import WorkflowContext
+from horsies.core.models.workflow import GraphContext
 from horsies.core.types.result import Ok, Result
 
 
@@ -30,7 +30,7 @@ def _context_target(
     *,
     data: TaskOutcome[Any, TaskError] | None = None,
     url: TaskOutcome[Any, TaskError] | None = None,
-    workflow_context: WorkflowContext | None = None,
+    graph_context: GraphContext | None = None,
 ) -> Result[Any, TaskError]:
     return Ok(None)
 
@@ -45,7 +45,7 @@ MAX_EQUALITY_SECONDS = 1.0
 """Linear compare: milliseconds. The exponential form takes minutes at 24 nodes."""
 
 
-def _chain(length: int, *, function: Any = fn_ctx) -> WorkflowSpec[Any]:
+def _chain(length: int, *, function: Any = fn_ctx) -> GraphWorkflowSpec[Any]:
     nodes: list[TaskNode[Any, Any]] = [TaskNode(function=function)]
     for _ in range(length - 1):
         upstream = nodes[-1]
@@ -54,10 +54,10 @@ def _chain(length: int, *, function: Any = fn_ctx) -> WorkflowSpec[Any]:
                 function=function,
                 waits_for=[upstream],
                 args_from={'data': upstream},
-                workflow_context_from=[upstream],
+                graph_context_from=[upstream],
             ),
         )
-    return WorkflowSpec(name='chain', nodes=nodes)
+    return GraphWorkflowSpec(name='chain', nodes=nodes)
 
 
 @pytest.mark.unit
@@ -81,34 +81,34 @@ class TestNodeReprAndEquality:
         assert spec.nodes[0].node_id in text
 
     def test_specs_with_different_links_are_not_equal(self) -> None:
-        def build(link_second_to: int) -> WorkflowSpec[Any]:
+        def build(link_second_to: int) -> GraphWorkflowSpec[Any]:
             first = TaskNode(function=fn_a)
             second = TaskNode(function=fn_a)
             third = TaskNode(function=fn_a, waits_for=[[first, second][link_second_to]])
-            return WorkflowSpec(name='links', nodes=[first, second, third])
+            return GraphWorkflowSpec(name='links', nodes=[first, second, third])
 
         assert build(0) != build(1)
         assert build(0) == build(0)
 
     def test_nodes_with_different_args_from_keys_are_not_equal(self) -> None:
-        def build(key: str) -> WorkflowSpec[Any]:
+        def build(key: str) -> GraphWorkflowSpec[Any]:
             first = TaskNode(function=fn_ctx)
             second = TaskNode(
                 function=fn_ctx, waits_for=[first], args_from={key: first},
             )
-            return WorkflowSpec(name='keys', nodes=[first, second])
+            return GraphWorkflowSpec(name='keys', nodes=[first, second])
 
         assert build('data') != build('url')
 
     def test_nodes_with_different_context_links_are_not_equal(self) -> None:
-        def build(with_context: bool) -> WorkflowSpec[Any]:
+        def build(with_context: bool) -> GraphWorkflowSpec[Any]:
             first = TaskNode(function=fn_ctx)
             second = TaskNode(
                 function=fn_ctx,
                 waits_for=[first],
-                workflow_context_from=[first] if with_context else None,
+                graph_context_from=[first] if with_context else None,
             )
-            return WorkflowSpec(name='context', nodes=[first, second])
+            return GraphWorkflowSpec(name='context', nodes=[first, second])
 
         assert build(True) != build(False)
 

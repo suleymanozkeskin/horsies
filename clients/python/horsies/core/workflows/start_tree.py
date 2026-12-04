@@ -20,11 +20,11 @@ from horsies.core.workflows.child_build import (
 
 if TYPE_CHECKING:
     from horsies.core.brokers.postgres import PostgresBroker
-    from horsies.core.models.workflow import WorkflowSpec
+    from horsies.core.models.workflow import GraphWorkflowSpec
 
 
 def top_node_rows(
-    broker: PostgresBroker, spec: WorkflowSpec[Any],
+    broker: PostgresBroker, spec: GraphWorkflowSpec[Any],
 ) -> tuple[NodeRow, ...]:
     """The node rows of a spec that ``app.workflow()`` built and the start checked.
 

@@ -33,7 +33,7 @@ from horsies import (
     TaskError,
     TaskNode,
     WorkflowDefinition,
-    WorkflowSpec,
+    GraphWorkflowSpec,
 )
 from horsies.core.errors import (
     HorsiesErrorCode,
@@ -243,11 +243,11 @@ def _quorum(*, min_success: int | None, join: Any = 'quorum') -> None:
         join=join,
         min_success=min_success,
     )
-    WorkflowSpec(name='hints_join', nodes=[first, second])
+    GraphWorkflowSpec(name='hints_join', nodes=[first, second])
 
 
 def _quorum_with_no_dependencies(*, min_success: int | None) -> None:
-    WorkflowSpec(
+    GraphWorkflowSpec(
         name='hints_join_empty',
         nodes=[
             TaskNode(
@@ -261,11 +261,11 @@ def _quorum_with_no_dependencies(*, min_success: int | None) -> None:
 
 
 def _no_tasks() -> None:
-    WorkflowSpec(name='hints_empty', nodes=[])
+    GraphWorkflowSpec(name='hints_empty', nodes=[])
 
 
 def _blank_node_id() -> None:
-    WorkflowSpec(name='hints_blank', nodes=[TaskNode(function=_one, node_id=' ')])
+    GraphWorkflowSpec(name='hints_blank', nodes=[TaskNode(function=_one, node_id=' ')])
 
 
 def _skip_index_assignment(_spec: object) -> None:
@@ -273,8 +273,8 @@ def _skip_index_assignment(_spec: object) -> None:
 
 
 def _index_not_set() -> None:
-    with patch.object(WorkflowSpec, '_assign_indices', _skip_index_assignment):
-        WorkflowSpec(name='hints_index', nodes=[TaskNode(function=_one)])
+    with patch.object(GraphWorkflowSpec, '_assign_indices', _skip_index_assignment):
+        GraphWorkflowSpec(name='hints_index', nodes=[TaskNode(function=_one)])
 
 
 def _task_key() -> None:
@@ -329,7 +329,7 @@ def _duplicate_definition_key() -> None:
 
 
 def _cached_spec() -> None:
-    prebuilt: WorkflowSpec[Any] = WorkflowSpec(
+    prebuilt: GraphWorkflowSpec[Any] = GraphWorkflowSpec(
         name='hints_cached',
         nodes=[TaskNode(function=_one)],
     )
@@ -340,7 +340,7 @@ def _cached_spec() -> None:
         only = TaskNode(function=_one)
 
         @classmethod
-        def build_with(cls, app: Any, **params: Any) -> WorkflowSpec[Any]:
+        def build_with(cls, app: Any, **params: Any) -> GraphWorkflowSpec[Any]:
             _ = params
             return prebuilt
 
@@ -348,7 +348,7 @@ def _cached_spec() -> None:
 
 
 def _value_built_past_validation() -> None:
-    WorkflowSpec(
+    GraphWorkflowSpec(
         name='hints_read_back',
         nodes=[
             TaskNode(function=_takes_note, kwargs={'note': _Note.model_construct(n='7')}),
@@ -357,7 +357,7 @@ def _value_built_past_validation() -> None:
 
 
 def _value_with_a_field_the_type_lacks() -> None:
-    WorkflowSpec(
+    GraphWorkflowSpec(
         name='hints_fields',
         nodes=[
             TaskNode(function=_takes_note, kwargs={'note': _SubNote(n=1, secret='kept')}),
@@ -419,7 +419,7 @@ def _broker_that_fails() -> None:
         (
             _cached_spec,
             HorsiesErrorCode.WORKFLOW_CHECK_BUILDER_EXCEPTION,
-            'new WorkflowSpec inside build_with()',
+            'new GraphWorkflowSpec inside build_with()',
         ),
         (
             _value_built_past_validation,
@@ -501,7 +501,7 @@ class TestARefusedSignatureSplitsItsReport:
 
     def test_at_the_spec(self) -> None:
         with pytest.raises(WorkflowValidationError) as refused:
-            WorkflowSpec(
+            GraphWorkflowSpec(
                 name='hints_parent',
                 nodes=[SubWorkflowNode(workflow_definition=_RefusedChild)],
             )
