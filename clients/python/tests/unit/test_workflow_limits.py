@@ -24,10 +24,10 @@ from horsies.core.models.workflow import (
     WorkflowSpec,
 )
 from horsies.core.models.workflow.limits import (
-    MAX_SUBWORKFLOW_DEPTH,
-    MAX_WORKFLOW_NODES,
+    MAX_CHILD_GRAPH_DEPTH,
+    MAX_GRAPH_NODES,
 )
-from horsies._catalog.workflow_bounds import MAX_CHECK_SUBWORKFLOW_BUILDS
+from horsies._catalog.workflow_bounds import MAX_CHECK_CHILD_GRAPH_BUILDS
 from horsies.core.models.workflow.nesting_check import (
     BuildGranted,
     BuildRefusedAgain,
@@ -75,15 +75,15 @@ def _wide_spec(node_count: int) -> WorkflowSpec[Any]:
 
 class TestNodeLimit:
     def test_a_spec_with_the_limit_of_nodes_builds(self) -> None:
-        spec = _wide_spec(MAX_WORKFLOW_NODES)
+        spec = _wide_spec(MAX_GRAPH_NODES)
 
-        assert len(spec.nodes) == MAX_WORKFLOW_NODES
+        assert len(spec.nodes) == MAX_GRAPH_NODES
 
     def test_a_spec_over_the_limit_raises_hrs_038(self) -> None:
         with pytest.raises(WorkflowValidationError) as caught:
-            _wide_spec(MAX_WORKFLOW_NODES + 1)
+            _wide_spec(MAX_GRAPH_NODES + 1)
 
-        assert caught.value.code == HorsiesErrorCode.WORKFLOW_TOO_MANY_NODES
+        assert caught.value.code == HorsiesErrorCode.GRAPH_TOO_MANY_NODES
 
 
 class TestNestingFindingsInCheck:
@@ -115,7 +115,7 @@ class TestNestingFindingsInCheck:
         errors = app.check(live=False).refusals
 
         assert [error.code for error in errors] == [
-            HorsiesErrorCode.WORKFLOW_SUBWORKFLOW_DEPTH_LIMIT
+            HorsiesErrorCode.GRAPH_CHILD_GRAPH_DEPTH_LIMIT
         ]
 
     def test_a_subworkflow_that_includes_itself_with_the_same_kwargs_is_reported(
@@ -146,7 +146,7 @@ class TestNestingFindingsInCheck:
         errors = app.check(live=False).refusals
 
         assert [error.code for error in errors] == [
-            HorsiesErrorCode.WORKFLOW_SUBWORKFLOW_SELF_NESTING
+            HorsiesErrorCode.GRAPH_CHILD_GRAPH_SELF_NESTING
         ]
 
     def test_a_nesting_that_ends_before_the_limit_passes(self) -> None:
@@ -270,7 +270,7 @@ class TestNestingBehindADependency:
         errors = app.check(live=False).refusals
 
         assert [error.code for error in errors] == [
-            HorsiesErrorCode.WORKFLOW_SUBWORKFLOW_SELF_NESTING
+            HorsiesErrorCode.GRAPH_CHILD_GRAPH_SELF_NESTING
         ]
 
     def test_a_dependency_before_a_nesting_past_the_limit_hides_it(self) -> None:
@@ -330,23 +330,23 @@ class TestNestingDecisionAtTheLimit:
 
     def test_a_child_at_the_limit_is_walked(self) -> None:
         decision = decide_nesting(
-            _chain(MAX_SUBWORKFLOW_DEPTH - 1),
+            _chain(MAX_CHILD_GRAPH_DEPTH - 1),
             'node',
-            _next_step(MAX_SUBWORKFLOW_DEPTH - 1),
+            _next_step(MAX_CHILD_GRAPH_DEPTH - 1),
         )
 
         assert isinstance(decision, WalkChild)
-        assert len(decision.path) == MAX_SUBWORKFLOW_DEPTH
+        assert len(decision.path) == MAX_CHILD_GRAPH_DEPTH
 
     def test_a_child_past_the_limit_is_reported(self) -> None:
         decision = decide_nesting(
-            _chain(MAX_SUBWORKFLOW_DEPTH),
+            _chain(MAX_CHILD_GRAPH_DEPTH),
             'node',
-            _next_step(MAX_SUBWORKFLOW_DEPTH),
+            _next_step(MAX_CHILD_GRAPH_DEPTH),
         )
 
         assert isinstance(decision, StopWithFinding)
-        assert decision.finding.code == HorsiesErrorCode.WORKFLOW_SUBWORKFLOW_DEPTH_LIMIT
+        assert decision.finding.code == HorsiesErrorCode.GRAPH_CHILD_GRAPH_DEPTH_LIMIT
 
 
 _SMALL_BUILD_BOUND = 5
@@ -356,7 +356,7 @@ class TestChildBuildBudget:
     """The walk of one root spec builds at most its bound of children."""
 
     def test_the_check_bound_is_the_nodes_of_a_spec_times_the_depth_limit(self) -> None:
-        assert MAX_CHECK_SUBWORKFLOW_BUILDS == MAX_WORKFLOW_NODES * MAX_SUBWORKFLOW_DEPTH
+        assert MAX_CHECK_CHILD_GRAPH_BUILDS == MAX_GRAPH_NODES * MAX_CHILD_GRAPH_DEPTH
 
     def test_the_builds_up_to_the_bound_are_granted(self) -> None:
         budget = ChildBuildBudget(_SMALL_BUILD_BOUND)
@@ -373,7 +373,7 @@ class TestChildBuildBudget:
         decision = budget.take('node')
 
         assert isinstance(decision, BuildRefusedFirst)
-        assert decision.finding.code == HorsiesErrorCode.WORKFLOW_CHECK_BUILD_LIMIT
+        assert decision.finding.code == HorsiesErrorCode.GRAPH_CHECK_BUILD_LIMIT
 
     def test_a_later_build_past_the_bound_gives_no_second_finding(self) -> None:
         budget = ChildBuildBudget(_SMALL_BUILD_BOUND)

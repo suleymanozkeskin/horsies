@@ -55,23 +55,22 @@ pub use crate::core::{
     CronNumericTerm, CronOrdinal, CronSchedule, CustomCode, CustomCodeRefused, CustomQueueConfig,
     CustomQueueConfigError, DailySchedule, DaySelector, DeclaredCodeRefusal, DeclaredCodesRefused,
     DeclaredErrorCode, DeclaredErrorCodes, EnqueueFailureCause, EnqueueRetention, ErrorCodeLabel,
-    Execution, ExecutionClass, HandleOperation, HandleResult, HeldResultsBudget,
+    Execution, ExecutionClass, GraphNodeStatus, HandleOperation, HandleResult, HeldResultsBudget,
     HeldResultsBudgetOverride, HorsiesErrorCategory, HorsiesErrorCode, HourlySchedule,
     IntervalSchedule, JoinType, Month, MonthlySchedule, NodeKey, OnError, OperationalCode,
     OutageDuration, OutageLimit, OutageTolerance, OutageToleranceInvalid, OutcomeCode,
     PausedAgeRefused, PausedWorkflowAge, PayloadPolicy, PostgresConfig, PostgresConfigError,
     QueueMode, RecoveryConfig, RecoveryConfigError, ResilienceConfigError, ResolvedHeldResults,
     ResultSlot, RetentionChoice, RetentionClassKeyRefused, RetentionConfig, RetentionConfigError,
-    RetrievalCode, RetryPolicy, RetryPolicyError, RunState, ScheduleConfig, SchedulePattern,
-    SentKey, StartRefusalCause, SubWorkflowFailure, SubWorkflowParameters, SubWorkflowSummary,
-    SuccessCase, SuccessPolicy, TaskAttemptInfo, TaskAttemptOutcome, TaskError, TaskErrorCode,
-    TaskErrorKind, TaskInfo, TaskOptions, TaskRegistry, TaskResult, TaskSchedule, TaskSendError,
+    RetrievalCode, RetryPolicy, RetryPolicyError, RunHandleError, RunHandleErrorCode,
+    RunStartError, RunStartErrorCode, RunState, ScheduleConfig, SchedulePattern, SentKey,
+    StartRefusalCause, SubWorkflowFailure, SubWorkflowParameters, SubWorkflowSummary, SuccessCase,
+    SuccessPolicy, TaskAttemptInfo, TaskAttemptOutcome, TaskError, TaskErrorCode, TaskErrorKind,
+    TaskInfo, TaskOptions, TaskRegistry, TaskResult, TaskSchedule, TaskSendError,
     TaskSendErrorCode, TaskSendPayload, TaskSendResult, TaskStatus, ValidationReport, Weekday,
-    WeeklySchedule, WorkerResilienceConfig, WorkflowContext, WorkflowHandleError,
-    WorkflowHandleErrorCode, WorkflowMetadata, WorkflowNodeStatus, WorkflowSpec,
-    WorkflowStartError, WorkflowStartErrorCode, WorkflowStartResult, DEFAULT_CANCEL_GRACE_MS,
-    TASK_TERMINAL_STATES, UNDECLARED_LABEL, WF_TASK_TERMINAL_VALUES, WORKFLOW_NODE_TERMINAL_STATES,
-    WORKFLOW_TERMINAL_STATES,
+    WeeklySchedule, WorkerResilienceConfig, WorkflowContext, WorkflowMetadata, WorkflowSpec,
+    WorkflowStartResult, DEFAULT_CANCEL_GRACE_MS, RUN_TERMINAL_STATES, TASK_TERMINAL_STATES,
+    UNDECLARED_LABEL, WF_TASK_TERMINAL_VALUES, WORKFLOW_NODE_TERMINAL_STATES,
 };
 pub use crate::core::{AppConfig, HorsiesError};
 // A user value kept as its stored text: a sub-workflow summary output, the `data` of a task error.
@@ -368,7 +367,7 @@ pub use crate::workflow_engine::args_merge::ChildBuildInput;
 pub use crate::workflow_engine::start::ChildSpecError;
 // The bound of the builds in the nesting walk of a client's `check`; Python gets it
 // from the generated `_catalog`.
-pub use crate::workflow_engine::start::{MAX_CHECK_SUBWORKFLOW_BUILDS, MAX_SUBWORKFLOW_DEPTH};
+pub use crate::workflow_engine::start::{MAX_CHECK_CHILD_GRAPH_BUILDS, MAX_CHILD_GRAPH_DEPTH};
 pub use crate::workflow_engine::start_statement::{
     build_failed_error, merged_child_input, node_failure_result, params_decode_failed_error,
     params_refused_error, subworkflow_load_failed_error, NodeInput, RefusedMember,
@@ -391,5 +390,5 @@ pub use crate::workflow_engine::recovery::{
     RecoveryCaseMetrics, RecoveryMetrics, RecoveryPassFailure, RecoveryReport,
 };
 pub use crate::workflow_engine::spec_data::{
-    parse_workflow_spec_data, SpecDataRefused, WorkflowSpecData, WORKFLOW_SPEC_DATA_VERSION,
+    parse_workflow_spec_data, GraphWorkflowSpecData, SpecDataRefused, WORKFLOW_SPEC_DATA_VERSION,
 };

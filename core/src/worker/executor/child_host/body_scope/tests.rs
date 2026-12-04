@@ -299,7 +299,7 @@ fn scope_workflow() -> RunWorkflow {
 
 /// The span source of a run with the stored trace `trace` whose start gave
 /// [`scope_workflow`].
-fn source(trace: &RunTrace) -> SpanSource<'_> {
+fn source(trace: &TaskTrace) -> SpanSource<'_> {
     SpanSource {
         trace,
         workflow: scope_workflow(),
@@ -324,8 +324,8 @@ fn facts(task_id: Uuid) -> RunFacts {
     }
 }
 
-fn carrier_trace() -> RunTrace {
-    RunTrace::Carrier {
+fn carrier_trace() -> TaskTrace {
+    TaskTrace::Carrier {
         text: TraceCarrierText::new(CARRIER_TEXT.to_owned()).expect("a short carrier"),
     }
 }
@@ -357,7 +357,7 @@ fn a_stored_carrier_reaches_the_client_as_its_map() {
         BodyCarrier::Carrier(carrier_map())
     );
     assert_eq!(
-        BodyCarrier::of_trace(task_id, &RunTrace::NoCarrier),
+        BodyCarrier::of_trace(task_id, &TaskTrace::NoCarrier),
         BodyCarrier::NoCarrier
     );
 }
@@ -513,7 +513,7 @@ async fn isolated_run_with(
     let scope = BodyScope::Spans(Arc::clone(&spans) as Arc<dyn BodySpans>);
     let seen_inside: SeenInside = Arc::new(Mutex::new(Vec::new()));
     let facts = facts(Uuid::new_v4());
-    let open = scope.open(&facts, Execution::Isolated, source(&RunTrace::NoCarrier));
+    let open = scope.open(&facts, Execution::Isolated, source(&TaskTrace::NoCarrier));
     let task = make_task(&seen_inside, result);
     let run_scope = RunScope::new(facts.task_attempt());
     match cancel {

@@ -183,7 +183,7 @@ class TestCheckWorkflowBuilders:
             errors = app._check_workflow_builders()
 
         assert len(errors) == 1
-        assert errors[0].code == HorsiesErrorCode.WORKFLOW_CHECK_BUILDER_EXCEPTION
+        assert errors[0].code == HorsiesErrorCode.GRAPH_BUILDER_EXCEPTION
         assert 'not introspectable' in errors[0].message
 
     def test_zero_arg_builder_exception_wrapped_as_e029(self) -> None:
@@ -196,7 +196,7 @@ class TestCheckWorkflowBuilders:
 
         errors = app._check_workflow_builders()
         assert len(errors) == 1
-        assert errors[0].code == HorsiesErrorCode.WORKFLOW_CHECK_BUILDER_EXCEPTION
+        assert errors[0].code == HorsiesErrorCode.GRAPH_BUILDER_EXCEPTION
         assert 'kaboom' in str(errors[0])
 
     def test_builder_returning_non_workflow_spec_wrapped_as_e029(self) -> None:
@@ -209,7 +209,7 @@ class TestCheckWorkflowBuilders:
 
         errors = app._check_workflow_builders()
         assert len(errors) == 1
-        assert errors[0].code == HorsiesErrorCode.WORKFLOW_CHECK_BUILDER_EXCEPTION
+        assert errors[0].code == HorsiesErrorCode.GRAPH_BUILDER_EXCEPTION
         assert 'returned non-WorkflowSpec' in str(errors[0])
 
     def test_builder_validation_error_collected(self) -> None:
@@ -220,12 +220,12 @@ class TestCheckWorkflowBuilders:
         def bad_workflow_builder() -> WorkflowSpec[Any]:
             raise WorkflowValidationError(
                 message='bad graph',
-                code=HorsiesErrorCode.WORKFLOW_CYCLE_DETECTED,
+                code=HorsiesErrorCode.GRAPH_CYCLE_DETECTED,
             )
 
         errors = app._check_workflow_builders()
         assert len(errors) == 1
-        assert errors[0].code == HorsiesErrorCode.WORKFLOW_CYCLE_DETECTED
+        assert errors[0].code == HorsiesErrorCode.GRAPH_CYCLE_DETECTED
 
     def test_parameterized_builder_without_cases_e027(self) -> None:
         """Parameterized builder missing cases= fails with HRS-027."""
@@ -237,7 +237,7 @@ class TestCheckWorkflowBuilders:
 
         errors = app._check_workflow_builders()
         assert len(errors) == 1
-        assert errors[0].code == HorsiesErrorCode.WORKFLOW_CHECK_CASES_REQUIRED
+        assert errors[0].code == HorsiesErrorCode.GRAPH_CHECK_CASES_REQUIRED
         assert 'urls' in str(errors[0])
 
     def test_parameterized_builder_with_valid_cases(self) -> None:
@@ -264,7 +264,7 @@ class TestCheckWorkflowBuilders:
 
         errors = app._check_workflow_builders()
         assert len(errors) == 1
-        assert errors[0].code == HorsiesErrorCode.WORKFLOW_CHECK_CASE_INVALID
+        assert errors[0].code == HorsiesErrorCode.GRAPH_CHECK_CASE_INVALID
         assert 'bogus' in str(errors[0])
 
     def test_case_missing_required_keys_e028(self) -> None:
@@ -277,7 +277,7 @@ class TestCheckWorkflowBuilders:
 
         errors = app._check_workflow_builders()
         assert len(errors) == 1
-        assert errors[0].code == HorsiesErrorCode.WORKFLOW_CHECK_CASE_INVALID
+        assert errors[0].code == HorsiesErrorCode.GRAPH_CHECK_CASE_INVALID
         assert 'y' in str(errors[0])
 
     def test_case_not_a_dict_e028(self) -> None:
@@ -290,7 +290,7 @@ class TestCheckWorkflowBuilders:
 
         errors = app._check_workflow_builders()
         assert len(errors) == 1
-        assert errors[0].code == HorsiesErrorCode.WORKFLOW_CHECK_CASE_INVALID
+        assert errors[0].code == HorsiesErrorCode.GRAPH_CHECK_CASE_INVALID
 
     def test_case_exception_wrapped_as_e029(self) -> None:
         """Exception during case execution is wrapped with HRS-029."""
@@ -302,7 +302,7 @@ class TestCheckWorkflowBuilders:
 
         errors = app._check_workflow_builders()
         assert len(errors) == 1
-        assert errors[0].code == HorsiesErrorCode.WORKFLOW_CHECK_BUILDER_EXCEPTION
+        assert errors[0].code == HorsiesErrorCode.GRAPH_BUILDER_EXCEPTION
         assert 'bad value: 1' in str(errors[0])
 
     def test_send_suppression_active_during_builder_execution(self) -> None:
@@ -338,7 +338,7 @@ class TestCheckWorkflowBuilders:
         errors = app._check_workflow_builders()
         assert len(errors) == 2
         codes = {e.code for e in errors}
-        assert codes == {HorsiesErrorCode.WORKFLOW_CHECK_CASES_REQUIRED}
+        assert codes == {HorsiesErrorCode.GRAPH_CHECK_CASES_REQUIRED}
 
     def test_builder_horsies_error_collected_directly(self) -> None:
         """HorsiesError from builder is collected as-is (not wrapped)."""
@@ -396,7 +396,7 @@ class TestCheckUndecoratedBuilders:
         try:
             errors = app._check_undecorated_builders()
             assert len(errors) == 1
-            assert errors[0].code == HorsiesErrorCode.WORKFLOW_CHECK_UNDECORATED_BUILDER
+            assert errors[0].code == HorsiesErrorCode.GRAPH_SPEC_OUTSIDE_BUILDER
             assert 'build_wf' in str(errors[0])
         finally:
             self._cleanup_module(mod_name)
@@ -511,7 +511,7 @@ class TestCheckUndecoratedBuilders:
         try:
             errors = app._check_undecorated_builders()
             assert len(errors) == 1
-            assert errors[0].code == HorsiesErrorCode.WORKFLOW_CHECK_UNDECORATED_BUILDER
+            assert errors[0].code == HorsiesErrorCode.GRAPH_SPEC_OUTSIDE_BUILDER
             assert 'build_wf' in str(errors[0])
         finally:
             self._cleanup_module(pkg_name)
@@ -568,7 +568,7 @@ class TestCheckUndecoratedBuilders:
         try:
             errors = app._check_undecorated_builders()
             assert len(errors) == 1
-            assert errors[0].code == HorsiesErrorCode.WORKFLOW_CHECK_UNDECORATED_BUILDER
+            assert errors[0].code == HorsiesErrorCode.GRAPH_SPEC_OUTSIDE_BUILDER
             assert 'build_pipeline' in str(errors[0])
         finally:
             self._cleanup_module(sub_name)
@@ -657,7 +657,7 @@ class TestCheckIntegration:
         # No modules to import, so import phase passes
         errors = app.check(live=False).refusals
         assert len(errors) == 1
-        assert errors[0].code == HorsiesErrorCode.WORKFLOW_CHECK_CASES_REQUIRED
+        assert errors[0].code == HorsiesErrorCode.GRAPH_CHECK_CASES_REQUIRED
 
     def test_check_passes_with_valid_builder(self) -> None:
         """check() passes when builder is valid and produces no errors."""
@@ -943,7 +943,7 @@ class TestRecursiveSubworkflowBindingInCheck:
         errors = app.check(live=False).refusals
 
         assert [error.code for error in errors] == [
-            HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE,
+            HorsiesErrorCode.GRAPH_INPUT_NOT_SERIALIZABLE,
         ]
         assert 'do not fit build_with' in str(errors[0])
 
@@ -1101,7 +1101,7 @@ class TestRecursiveSubworkflowBindingInCheck:
         # Cycle guard: returns without hanging or RecursionError, with HRS-037.
         errors = app.check(live=False).refusals
         assert [error.code for error in errors] == [
-            HorsiesErrorCode.WORKFLOW_SUBWORKFLOW_SELF_NESTING
+            HorsiesErrorCode.GRAPH_CHILD_GRAPH_SELF_NESTING
         ]
 
     def test_param_varying_self_reference_invalid_queue_caught(self) -> None:
@@ -1162,7 +1162,7 @@ class TestRecursiveSubworkflowBindingInCheck:
 
             @classmethod
             def build_with(cls, app: Horsies, **p: Any) -> WorkflowSpec[Any]:
-                return WorkflowSpec(name=cls.name, nodes=[])  # WORKFLOW_NO_NODES
+                return WorkflowSpec(name=cls.name, nodes=[])  # GRAPH_NO_NODES
 
         @app.check_workflow_builder()
         def parent_builder() -> WorkflowSpec[Any]:
@@ -1173,7 +1173,7 @@ class TestRecursiveSubworkflowBindingInCheck:
             )
 
         codes = [e.code for e in app.check(live=False).refusals]
-        assert HorsiesErrorCode.WORKFLOW_NO_NODES in codes
+        assert HorsiesErrorCode.GRAPH_NO_NODES in codes
 
     def test_nested_child_multi_error_surfaces_all(self) -> None:
         """A nested static child failing with MULTIPLE errors surfaces them all."""

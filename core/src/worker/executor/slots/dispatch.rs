@@ -9,8 +9,8 @@ use uuid::Uuid;
 use crate::broker::attempt_writes::RetryPlacement;
 use crate::core::task::error::OperationalCode;
 use crate::events::{
-    AttemptNumber, AttemptStart, LostClaimEnd, MaxRetries, OperatorCancelEnd, RunTrace,
-    SpanEndState,
+    AttemptNumber, AttemptStart, LostClaimEnd, MaxRetries, OperatorCancelEnd, SpanEndState,
+    TaskTrace,
 };
 use crate::telemetry::trace_carrier::StoredTraceId;
 use crate::worker::executor::protocol::{
@@ -95,7 +95,7 @@ pub struct ClaimedTask {
     pub options: StoredOptions,
     /// The trace carrier that the send stored on the row. The run frame
     /// carries it to the child.
-    pub trace: RunTrace,
+    pub trace: TaskTrace,
     /// The trace id that the send stored on the row, for the log records of
     /// the attempt.
     pub trace_id: StoredTraceId,

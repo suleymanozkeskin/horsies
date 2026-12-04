@@ -122,7 +122,7 @@ class TestAsyncTaskNodes:
                 definition_key='mismatch.v1',
             )
 
-        assert exc_info.value.code == HorsiesErrorCode.WORKFLOW_ARGS_FROM_TYPE_MISMATCH
+        assert exc_info.value.code == HorsiesErrorCode.GRAPH_ARGS_FROM_TYPE_MISMATCH
 
     def test_workflow_context_from_needs_the_parameter_on_an_async_task(self) -> None:
         app = _app()
@@ -145,7 +145,7 @@ class TestAsyncTaskNodes:
                 definition_key='ctx_missing.v1',
             )
 
-        assert exc_info.value.code == HorsiesErrorCode.WORKFLOW_CONTEXT_PARAMETER_MISSING
+        assert exc_info.value.code == HorsiesErrorCode.GRAPH_CONTEXT_PARAMETER_MISSING
 
     def test_workflow_context_from_is_accepted_on_an_async_task_that_declares_it(
         self,

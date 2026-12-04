@@ -171,7 +171,7 @@ Queries:
 | `TaskFacetsQuery` | `window`, `statuses`, `errorCategories`, `retriedOnly` |
 | `TaskBreakdownQuery` | `TaskFilters` plus `groupBy` and `limit` (1 to `MAX_BREAKDOWN_LIMIT`, 500) |
 | `TaskListQuery` | `TaskFilters` plus `sort` (`{ field: TaskSortField, direction: "ascending" \| "descending" }`), `offset` (0 or more) and `limit` (1 to `MAX_TASK_PAGE_LIMIT`, 200); `offset + limit` at most `MAX_TASK_PAGE_REACH` (500) |
-| `WorkflowRunsQuery` | `workflowName`, `status` (a workflow status), `limit` (1 to `MAX_WORKFLOW_RUNS_LIMIT`, 200) |
+| `WorkflowRunsQuery` | `workflowName`, `status` (a workflow status), `limit` (1 to `MAX_RUNS_LIMIT`, 200) |
 
 - `MonitoringWindow` is `{ since?, until? }` of `Temporal.Instant`. A bound
   left out takes the core's default: `until` is now, and `since` is
@@ -838,7 +838,7 @@ import {
   type StaleTasksQuery,
   // Monitoring reads
   type Monitoring, MONITORING_WINDOW_DEFAULT, MAX_TASK_PAGE_LIMIT, MAX_TASK_PAGE_REACH, MAX_BREAKDOWN_LIMIT,
-  MAX_WORKFLOW_RUNS_LIMIT, TASK_LIST_BOUND, MonitoringQueryRefusalCode, TaskStatus,
+  MAX_RUNS_LIMIT, TASK_LIST_BOUND, MonitoringQueryRefusalCode, TaskStatus,
   type MonitoringWindow, type TaskFilters, type TaskStatusCountsQuery, type TaskFacetsQuery, type TaskBreakdownQuery,
   type TaskListQuery, type TaskSort, type TaskSortField, type SortDirection, type TaskGroupBy,
   type ErrorCategory, type WorkflowRunsQuery,

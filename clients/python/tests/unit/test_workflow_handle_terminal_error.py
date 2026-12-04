@@ -24,7 +24,7 @@ from horsies.core.models.tasks import (
     OutcomeCode,
     TaskError,
 )
-from horsies.core.models.workflow.enums import WorkflowStatus
+from horsies.core.models.workflow.enums import RunState
 from horsies.core.models.workflow.handle import WorkflowHandle
 from horsies.core.types.result import Err, Ok
 
@@ -34,17 +34,17 @@ WORKFLOW_ID = '0b6f3c1e-9d2a-4e7b-8c5f-1a2b3c4d5e6f'
 LEGACY_EXPIRY_TEXT = 'paused_workflow_cancel_after: 1 day, 0:00:00'
 
 TERMINAL_ERROR_STATUSES = [
-    WorkflowStatus.FAILED,
-    WorkflowStatus.CANCELLED,
-    WorkflowStatus.EXPIRED,
+    RunState.FAILED,
+    RunState.CANCELLED,
+    RunState.EXPIRED,
 ]
 
 
-def _handle(status: WorkflowStatus, error_row: Any) -> WorkflowHandle[Any]:
+def _handle(status: RunState, error_row: Any) -> WorkflowHandle[Any]:
     """A handle whose core wait ends with ``status`` and the stored text of
     ``error_row`` (``result`` for ``COMPLETED``, else ``error``)."""
     match status:
-        case WorkflowStatus.COMPLETED:
+        case RunState.COMPLETED:
             record = MagicMock(spec=core.WorkflowCompletedRead)
             record.result_json = error_row.result
         case _:
@@ -79,15 +79,15 @@ class TestNoStoredError:
     @pytest.mark.parametrize(
         ('status', 'code'),
         [
-            (WorkflowStatus.FAILED, OutcomeCode.RUN_FAILED),
-            (WorkflowStatus.CANCELLED, OutcomeCode.RUN_CANCELLED),
-            (WorkflowStatus.EXPIRED, OutcomeCode.RUN_EXPIRED),
+            (RunState.FAILED, OutcomeCode.RUN_FAILED),
+            (RunState.CANCELLED, OutcomeCode.RUN_CANCELLED),
+            (RunState.EXPIRED, OutcomeCode.RUN_EXPIRED),
         ],
         ids=['FAILED', 'CANCELLED', 'EXPIRED'],
     )
     async def test_the_code_is_the_outcome_code_of_the_read_status(
         self,
-        status: WorkflowStatus,
+        status: RunState,
         code: OutcomeCode,
     ) -> None:
         # The error row has no status field: the error read does not read
@@ -107,7 +107,7 @@ class TestCompletedWithoutStoredResult:
         # The library stores a result in the statement that sets COMPLETED,
         # so a NULL result is stored data that does not parse.
         handle = _handle(
-            WorkflowStatus.COMPLETED, error_row=SimpleNamespace(result=None),
+            RunState.COMPLETED, error_row=SimpleNamespace(result=None),
         )
 
         result = await handle.get_async(wait_ms=0)
@@ -120,7 +120,7 @@ class TestCompletedWithoutStoredResult:
     async def test_an_empty_result_is_a_deserialization_error(self) -> None:
         # No writer stores an empty result: it is a text that does not read.
         handle = _handle(
-            WorkflowStatus.COMPLETED, error_row=SimpleNamespace(result=''),
+            RunState.COMPLETED, error_row=SimpleNamespace(result=''),
         )
 
         result = await handle.get_async(wait_ms=0)
@@ -134,7 +134,7 @@ class TestEmptyStoredError:
     @pytest.mark.asyncio
     @pytest.mark.parametrize('status', TERMINAL_ERROR_STATUSES, ids=str)
     async def test_it_is_a_deserialization_error(
-        self, status: WorkflowStatus,
+        self, status: RunState,
     ) -> None:
         # No library writer stores an empty error. Only NULL is "no stored
         # error" (TestNoStoredError).
@@ -151,7 +151,7 @@ class TestLegacyExpiryText:
     @pytest.mark.asyncio
     async def test_the_read_status_decides_the_legacy_expiry_text(self) -> None:
         handle = _handle(
-            WorkflowStatus.EXPIRED,
+            RunState.EXPIRED,
             error_row=SimpleNamespace(error=LEGACY_EXPIRY_TEXT),
         )
 
@@ -181,7 +181,7 @@ class TestStoredErrorThatIsNotAnObject:
         type_name: str,
     ) -> None:
         handle = _handle(
-            WorkflowStatus.FAILED, error_row=SimpleNamespace(error=stored),
+            RunState.FAILED, error_row=SimpleNamespace(error=stored),
         )
 
         result = await handle.get_async(wait_ms=0)
@@ -209,7 +209,7 @@ class TestStoredErrorObjectThatDoesNotDecode:
         stored: str,
     ) -> None:
         handle = _handle(
-            WorkflowStatus.FAILED, error_row=SimpleNamespace(error=stored),
+            RunState.FAILED, error_row=SimpleNamespace(error=stored),
         )
 
         result = await handle.get_async(wait_ms=0)
@@ -221,7 +221,7 @@ class TestStoredErrorObjectThatDoesNotDecode:
     @pytest.mark.asyncio
     async def test_a_defect_in_the_decode_propagates(self) -> None:
         handle = _handle(
-            WorkflowStatus.FAILED,
+            RunState.FAILED,
             error_row=SimpleNamespace(error='{"message": "boom"}'),
         )
 

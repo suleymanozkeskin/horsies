@@ -182,7 +182,7 @@ pub(crate) enum ChildStartsFailure {
 /// workflow row lock, which every other step of the workflow waits for. The
 /// time share ([`CHILD_START_WINDOW_DIVISOR`]) bounds time only: with 1 ms
 /// per child start and a 30 s bound, half the bound admits every child
-/// start of a fan-out of [`crate::core::workflow::spec::MAX_WORKFLOW_NODES`]
+/// start of a fan-out of [`crate::core::workflow::spec::MAX_GRAPH_NODES`]
 /// in one commit, with the lock held for up to 15 s. A unit after the first
 /// costs 4 round trips of its own (`BEGIN`, the enqueue, the deferral,
 /// `COMMIT`); with 32 child starts per unit that is at most 4 round trips

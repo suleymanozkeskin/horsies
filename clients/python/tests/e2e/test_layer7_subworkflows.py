@@ -31,8 +31,8 @@ from horsies.core.models.workflow import (
     SuccessPolicy,
     TaskNode,
     WorkflowHandle,
-    WorkflowStatus,
-    WorkflowNodeStatus,
+    RunState,
+    GraphNodeStatus,
 )
 from horsies.core.types.result import Ok, Result, is_err, is_ok
 from tests.e2e.helpers.assertions import (
@@ -137,7 +137,7 @@ def _assert_subworkflow_error(
     assert err.code == OutcomeCode.CHILD_RUN_FAILED
     if child_id is not None:
         assert err.sub_workflow_id == child_id
-    assert err.sub_workflow_summary.status == WorkflowStatus.FAILED
+    assert err.sub_workflow_summary.status == RunState.FAILED
     assert err.sub_workflow_summary.failed_nodes >= 1
     return err
 
@@ -380,7 +380,7 @@ async def test_subworkflow_success_full_surface_matrix(
         assert stored_result == Succeeded(11)
 
         summary = _decode_summary_column(parent_task['child_run_summary'])
-        assert summary.status == WorkflowStatus.COMPLETED
+        assert summary.status == RunState.COMPLETED
         assert summary.output == 11
         assert summary.total_nodes == 1
         assert summary.completed_nodes == 1
@@ -395,10 +395,10 @@ async def test_subworkflow_success_full_surface_matrix(
         task_infos = _unwrap_handle_result(await asyncio.to_thread(handle.nodes))
         assert len(task_infos) == 1
         task_info = task_infos[0]
-        assert task_info.status == WorkflowNodeStatus.COMPLETED
+        assert task_info.status == GraphNodeStatus.COMPLETED
         assert task_info.sub_workflow_id == child_id
         assert task_info.sub_workflow_summary is not None
-        assert task_info.sub_workflow_summary.status == WorkflowStatus.COMPLETED
+        assert task_info.sub_workflow_summary.status == RunState.COMPLETED
         assert task_info.result == Succeeded(11)
 
         by_node = await asyncio.to_thread(handle.result_for, wf_tasks.node_e2e_sub_success_child)
@@ -443,10 +443,10 @@ async def test_subworkflow_failure_fail_policy_preserves_error_everywhere(
         task_infos = _unwrap_handle_result(await asyncio.to_thread(handle.nodes))
         assert len(task_infos) == 1
         task_info = task_infos[0]
-        assert task_info.status == WorkflowNodeStatus.FAILED
+        assert task_info.status == GraphNodeStatus.FAILED
         assert task_info.sub_workflow_id == child_id
         assert task_info.sub_workflow_summary is not None
-        assert task_info.sub_workflow_summary.status == WorkflowStatus.FAILED
+        assert task_info.sub_workflow_summary.status == RunState.FAILED
         assert task_info.result is not None
         _assert_subworkflow_error(task_info.result, child_id=child_id)
 
@@ -632,8 +632,8 @@ async def test_parallel_subworkflows_preserve_independent_success_and_failure(
 
         ok_summary = _decode_summary_column(ok_row['child_run_summary'])
         fail_summary = _decode_summary_column(fail_row['child_run_summary'])
-        assert ok_summary.status == WorkflowStatus.COMPLETED
-        assert fail_summary.status == WorkflowStatus.FAILED
+        assert ok_summary.status == RunState.COMPLETED
+        assert fail_summary.status == RunState.FAILED
 
 
 async def test_nested_subworkflow_success_records_depth_root_and_result(
@@ -2014,7 +2014,7 @@ async def test_subworkflow_reconstructed_handle_status(
         output_type=int,
     )
     reconstructed_status = _unwrap_handle_result(await asyncio.to_thread(reconstructed.status))
-    assert reconstructed_status == WorkflowStatus.COMPLETED
+    assert reconstructed_status == RunState.COMPLETED
     assert_succeeded(await asyncio.to_thread(reconstructed.get, wait_ms=2000), expected_value=11)
 
 
@@ -2040,10 +2040,10 @@ async def test_subworkflow_reconstructed_handle_nodes(
     task_infos = _unwrap_handle_result(await asyncio.to_thread(reconstructed.nodes))
     assert len(task_infos) == 1
     task_info = task_infos[0]
-    assert task_info.status == WorkflowNodeStatus.COMPLETED
+    assert task_info.status == GraphNodeStatus.COMPLETED
     assert isinstance(task_info.sub_workflow_id, str)
     assert task_info.sub_workflow_summary is not None
-    assert task_info.sub_workflow_summary.status == WorkflowStatus.COMPLETED
+    assert task_info.sub_workflow_summary.status == RunState.COMPLETED
     assert task_info.result == Succeeded(11)
 
 

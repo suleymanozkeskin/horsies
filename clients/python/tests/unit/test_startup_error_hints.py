@@ -374,42 +374,42 @@ def _broker_that_fails() -> None:
 @pytest.mark.parametrize(
     ('trigger', 'code', 'hint'),
     [
-        (_no_tasks, HorsiesErrorCode.WORKFLOW_NO_NODES, 'add at least one TaskNode'),
-        (_blank_node_id, HorsiesErrorCode.WORKFLOW_INVALID_NODE_ID, 'non-empty string'),
-        (_index_not_set, HorsiesErrorCode.WORKFLOW_INVALID_NODE_ID, 'report this bug'),
+        (_no_tasks, HorsiesErrorCode.GRAPH_NO_NODES, 'add at least one TaskNode'),
+        (_blank_node_id, HorsiesErrorCode.GRAPH_INVALID_NODE_ID, 'non-empty string'),
+        (_index_not_set, HorsiesErrorCode.GRAPH_INVALID_NODE_ID, 'report this bug'),
         (
             lambda: _quorum(min_success=None),
-            HorsiesErrorCode.WORKFLOW_INVALID_JOIN,
+            HorsiesErrorCode.GRAPH_INVALID_JOIN,
             'number of dependencies that must succeed',
         ),
         (
             lambda: _quorum(min_success=0),
-            HorsiesErrorCode.WORKFLOW_INVALID_JOIN,
+            HorsiesErrorCode.GRAPH_INVALID_JOIN,
             '1 or more',
         ),
         (
             lambda: _quorum(min_success=5),
-            HorsiesErrorCode.WORKFLOW_INVALID_JOIN,
+            HorsiesErrorCode.GRAPH_INVALID_JOIN,
             'at most their number',
         ),
         (
             lambda: _quorum_with_no_dependencies(min_success=1),
-            HorsiesErrorCode.WORKFLOW_INVALID_JOIN,
+            HorsiesErrorCode.GRAPH_INVALID_JOIN,
             'add nodes to waits_for',
         ),
         (
             lambda: _quorum(min_success=1, join='all'),
-            HorsiesErrorCode.WORKFLOW_INVALID_JOIN,
+            HorsiesErrorCode.GRAPH_INVALID_JOIN,
             "use join='quorum'",
         ),
-        (_task_key, HorsiesErrorCode.WORKFLOW_INVALID_NODE_ID, 'set node_id on the node'),
+        (_task_key, HorsiesErrorCode.GRAPH_INVALID_NODE_ID, 'set node_id on the node'),
         (
             _subworkflow_key,
-            HorsiesErrorCode.WORKFLOW_INVALID_NODE_ID,
+            HorsiesErrorCode.GRAPH_INVALID_NODE_ID,
             'set node_id on the node',
         ),
-        (_no_name, HorsiesErrorCode.WORKFLOW_NO_NAME, "name = 'my_workflow'"),
-        (_no_nodes, HorsiesErrorCode.WORKFLOW_NO_NODES, 'in place of build()'),
+        (_no_name, HorsiesErrorCode.GRAPH_BUILDER_NO_NAME, "name = 'my_workflow'"),
+        (_no_nodes, HorsiesErrorCode.GRAPH_NO_NODES, 'in place of build()'),
         (_no_definition_key, HorsiesErrorCode.WORKFLOW_NO_DEFINITION_KEY, 'definition_key ='),
         (
             _duplicate_definition_key,
@@ -418,17 +418,17 @@ def _broker_that_fails() -> None:
         ),
         (
             _cached_spec,
-            HorsiesErrorCode.WORKFLOW_CHECK_BUILDER_EXCEPTION,
+            HorsiesErrorCode.GRAPH_BUILDER_EXCEPTION,
             'new WorkflowSpec inside build_with()',
         ),
         (
             _value_built_past_validation,
-            HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE,
+            HorsiesErrorCode.GRAPH_INPUT_NOT_SERIALIZABLE,
             'decodes back to its declared type',
         ),
         (
             _value_with_a_field_the_type_lacks,
-            HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE,
+            HorsiesErrorCode.GRAPH_INPUT_NOT_SERIALIZABLE,
             'declare the field on that type',
         ),
         (_broker_that_fails, HorsiesErrorCode.DATABASE_INIT_FAILED, 'check database_url'),
@@ -506,7 +506,7 @@ class TestARefusedSignatureSplitsItsReport:
                 nodes=[SubWorkflowNode(workflow_definition=_RefusedChild)],
             )
 
-        assert refused.value.code is HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE
+        assert refused.value.code is HorsiesErrorCode.GRAPH_INPUT_NOT_SERIALIZABLE
         self._assert_parts(refused.value)
 
     def test_at_the_boot_check(self) -> None:
@@ -530,6 +530,6 @@ class TestARefusedSignatureSplitsItsReport:
             errors = _app._check_workflow_definitions()
 
         assert [error.code for error in errors] == [
-            HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE,
+            HorsiesErrorCode.GRAPH_INPUT_NOT_SERIALIZABLE,
         ]
         self._assert_parts(errors[0])

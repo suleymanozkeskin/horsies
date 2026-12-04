@@ -4,7 +4,7 @@ The DSL builds and checks a ``WorkflowSpec``; the node rows of the spec
 (``child_build.NodeRow``) hold what each node row stores, with the queue and
 priority of each task node bound and its deadline merged into its task
 options. ``workflow_spec_data`` turns the spec and its rows into
-``WorkflowSpecData`` (``horsies._catalog.workflow_spec``), which crosses to
+``GraphWorkflowSpecData`` (``horsies._catalog.workflow_spec``), which crosses to
 the core as JSON text, written by ``dumps_json`` as every stored form is.
 Pure: no I/O.
 """
@@ -39,8 +39,8 @@ from horsies._catalog.workflow_spec import (
     SpecTaskOptions,
     SpecTaskOptionsEncoded,
     SpecTaskOptionsNoOptions,
-    WorkflowSpecData,
-    dump_workflow_spec_data,
+    GraphWorkflowSpecData,
+    dump_graph_workflow_spec_data,
 )
 from horsies.core.codec.json_io import SerdeResult
 from horsies.core.models.workflow.enums import OnError
@@ -180,13 +180,13 @@ def _queue_classes(rows: Sequence[NodeRow]) -> dict[str, str]:
     return classes
 
 
-def workflow_spec_data(spec: WorkflowSpec[Any], rows: Sequence[NodeRow]) -> WorkflowSpecData:
+def workflow_spec_data(spec: WorkflowSpec[Any], rows: Sequence[NodeRow]) -> GraphWorkflowSpecData:
     """The spec data of ``spec`` with its node rows ``rows`` in index order.
 
     The rows come from ``start_tree.top_node_rows`` for a start and from
     ``child_build.child_node_rows`` for a built child. Pure.
     """
-    return WorkflowSpecData(
+    return GraphWorkflowSpecData(
         data_version=MANIFEST_VERSION,
         name=spec.name,
         definition_key=_definition_key(spec),
@@ -207,4 +207,4 @@ def workflow_spec_json(
     task name, a queue name) holds a lone surrogate, which UTF-8 cannot
     encode. Nothing else of the spec data can fail the encode.
     """
-    return dump_workflow_spec_data(workflow_spec_data(spec, rows))
+    return dump_graph_workflow_spec_data(workflow_spec_data(spec, rows))

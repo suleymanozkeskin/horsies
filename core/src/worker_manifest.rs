@@ -159,12 +159,12 @@ pub use sections::{
     AuditIntervalMs, CapableWorkerGraceMs, CheckIntervalMs, ClaimedStaleThresholdMs,
     DeleteBatchSize, HeartbeatIntervalMs, HeartbeatLeafHorizonHours, HeldResultsBudgetChoice,
     HistoryLeafHorizonDays, MaintenanceIntervalSeconds, OutageToleranceManifest, PausedAgeMicros,
-    PausedWorkflowExpiry, PayloadBytes, PayloadLimit, PayloadManifest, PollIntervalMs,
-    QueueRetention, RecoveryGraceMs, RecoveryManifest, RecoveryPassLimit, ResilienceManifest,
-    RetentionManifest, RetentionPeriodDays, RetryAttemptCount, RetryAttemptLimit, RetryInitialMs,
-    RetryMaxMs, SnapshotIntervalMs, StaleThresholdMs, SweepIntervalSeconds,
-    TerminalRecordRetention, TerminalRecordRetentionHours, WorkerStateRetention,
-    WorkerStateRetentionHours, MAX_PAUSED_AGE_MICROS, MAX_PAYLOAD_BYTES,
+    PausedRunExpiry, PayloadBytes, PayloadLimit, PayloadManifest, PollIntervalMs, QueueRetention,
+    RecoveryGraceMs, RecoveryManifest, RecoveryPassLimit, ResilienceManifest, RetentionManifest,
+    RetentionPeriodDays, RetryAttemptCount, RetryAttemptLimit, RetryInitialMs, RetryMaxMs,
+    SnapshotIntervalMs, StaleThresholdMs, SweepIntervalSeconds, TerminalRecordRetention,
+    TerminalRecordRetentionHours, WorkerStateRetention, WorkerStateRetentionHours,
+    MAX_PAUSED_AGE_MICROS, MAX_PAYLOAD_BYTES,
 };
 
 /// The manifest version. Only the parser constructs it, and it accepts only

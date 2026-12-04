@@ -280,7 +280,7 @@ impl WorkerDecision {
 
 /// The stored trace carrier of a task.
 #[derive(Debug, Clone, PartialEq, Eq, horsies_core_derive::EventSchema)]
-pub enum RunTrace {
+pub enum TaskTrace {
     /// The carrier text that the send stored on the task row.
     Carrier { text: TraceCarrierText },
     /// The task row has no carrier.
@@ -321,7 +321,7 @@ pub enum AttemptEnd {
         error_code: BuiltInTaskCode,
         /// Internal: the trace carrier of the task, the parent of the span.
         #[event_schema(internal)]
-        trace: RunTrace,
+        trace: TaskTrace,
         /// Internal: when the task reached its child (wall clock of the
         /// worker): the start of the span.
         #[event_schema(internal)]

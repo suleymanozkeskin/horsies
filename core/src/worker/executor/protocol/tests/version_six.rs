@@ -30,7 +30,7 @@ fn run_with(run_lease: RunLease) -> ParentFrame {
             claimed_at: whole_second_claim_time(),
             orphan_self_heal: OrphanSelfHeal::Off,
             work: IsolatedWork::Run,
-            trace: crate::events::RunTrace::NoCarrier,
+            trace: crate::events::TaskTrace::NoCarrier,
             input: TaskInputText::new("{}".to_owned()),
         },
         run_lease,
@@ -53,7 +53,7 @@ fn shared_run_with(run_lease: RunLease) -> ParentFrame {
             work: SharedWork::ThreadTask {
                 timeout_ms: TaskTimeoutMs::new(5_000).unwrap(),
             },
-            trace: crate::events::RunTrace::NoCarrier,
+            trace: crate::events::TaskTrace::NoCarrier,
             input: TaskInputText::new("{}".to_owned()),
         },
         run_lease,

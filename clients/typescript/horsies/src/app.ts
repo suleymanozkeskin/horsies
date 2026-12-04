@@ -27,7 +27,7 @@ import type { WorkflowContract } from "./workflow/define.ts";
 import type { WorkflowHandle, WorkflowHandleById } from "./workflow/handle.ts";
 import type { BuildReturn } from "./workflow/node.ts";
 import type { StartOptions } from "./workflow/start.ts";
-import type { RetryableStartError, WorkflowStartError } from "./workflow/start-error.ts";
+import type { RetryableStartError, RunStartError } from "./workflow/start-error.ts";
 import { type ChildStartHook, onChildStartFor, provideFor, type ProviderFactory } from "./child/app-members.ts";
 import type { StateKey } from "./child/state.ts";
 import type { EventTypeName } from "./_catalog/worker_manifest.ts";
@@ -236,14 +236,14 @@ export class Horsies {
     workflow: WorkflowContract<P, R>,
     parameters: NoInfer<SendableInput<P>>,
     options: StartOptions = {},
-  ): Promise<Result<WorkflowHandle<R>, WorkflowStartError<R>>> {
+  ): Promise<Result<WorkflowHandle<R>, RunStartError<R>>> {
     return this.#workflows.start(workflow, parameters, options);
   }
 
   /** Send again the spec of `ENQUEUE_FAILED` or `RELEASE_LINE_NOT_YET_ADVANCED`, under the same workflow id. */
   async resendStart<R extends BuildReturn>(
     error: RetryableStartError<R>,
-  ): Promise<Result<WorkflowHandle<R>, WorkflowStartError<R>>> {
+  ): Promise<Result<WorkflowHandle<R>, RunStartError<R>>> {
     return this.#workflows.resendStart(error);
   }
 

@@ -45,7 +45,7 @@ pub use horsies_core::monitoring::{
     TaskSummary, WindowRefused, WorkerExecutionClassLoad, WorkerHistoryPoint, WorkerPong,
     WorkerStateInfo, WorkflowEdge, WorkflowNodeDetail, WorkflowNodeSummary, WorkflowRunDetail,
     WorkflowRunSummary, WorkflowRunsQuery, INTERNAL_SERVER_ERROR_TEXT, LIST_ROW_BOUND,
-    MAX_BREAKDOWN_LIMIT, MAX_TASK_PAGE_LIMIT, MAX_TASK_PAGE_REACH, MAX_WORKFLOW_RUNS_LIMIT,
+    MAX_BREAKDOWN_LIMIT, MAX_RUNS_LIMIT, MAX_TASK_PAGE_LIMIT, MAX_TASK_PAGE_REACH,
     MONITORING_WINDOW_DEFAULT, MONITORING_WINDOW_MAX, RESUME_RECOVERY_WARNING, STATE_CONFLICT,
 };
 pub use horsies_core::monitoring::{

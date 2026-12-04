@@ -544,7 +544,7 @@ class TestSubworkflowNodeKwargs:
         with pytest.raises(WorkflowValidationError) as caught:
             _node_wire(workflow_def, {'a': 1})
 
-        assert caught.value.code == HorsiesErrorCode.WORKFLOW_INVALID_KWARG_KEY
+        assert caught.value.code == HorsiesErrorCode.GRAPH_UNKNOWN_INPUT
         assert 'takes nothing from a node' in str(caught.value)
 
     @pytest.mark.parametrize(
@@ -565,7 +565,7 @@ class TestSubworkflowNodeKwargs:
         with pytest.raises(WorkflowValidationError) as caught:
             WorkflowSpec(name='wire', nodes=[source, node])
 
-        assert caught.value.code == HorsiesErrorCode.WORKFLOW_INVALID_KWARG_KEY
+        assert caught.value.code == HorsiesErrorCode.GRAPH_UNKNOWN_INPUT
 
     def test_a_declared_catch_all_with_nothing_bound_is_valid(self) -> None:
         assert _node_wire(_OpaqueParamsWorkflow, {}) == {}
@@ -577,7 +577,7 @@ class TestSubworkflowNodeKwargs:
         with pytest.raises(WorkflowValidationError) as caught:
             _node_wire(_NamedAppWorkflow, {'horsies_app': 1, 'x': 1})
 
-        assert caught.value.code == HorsiesErrorCode.WORKFLOW_INVALID_KWARG_KEY
+        assert caught.value.code == HorsiesErrorCode.GRAPH_UNKNOWN_INPUT
 
     def test_the_app_slot_takes_no_args_from_whatever_its_name(self) -> None:
         source: TaskNode[int] = TaskNode(function=_int_source)
@@ -591,7 +591,7 @@ class TestSubworkflowNodeKwargs:
         with pytest.raises(WorkflowValidationError) as caught:
             WorkflowSpec(name='wire', nodes=[source, node])
 
-        assert caught.value.code == HorsiesErrorCode.WORKFLOW_INVALID_KWARG_KEY
+        assert caught.value.code == HorsiesErrorCode.GRAPH_UNKNOWN_INPUT
 
     def test_a_key_that_names_the_catch_all_is_refused(self) -> None:
         with pytest.raises(WorkflowValidationError):

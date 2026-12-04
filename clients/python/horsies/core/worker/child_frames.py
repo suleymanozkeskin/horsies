@@ -131,11 +131,11 @@ class NoTraceCarrier:
     """The task row has no trace carrier: the send carried none."""
 
 
-type RunTrace = StoredTraceCarrier | NoTraceCarrier
+type TaskTrace = StoredTraceCarrier | NoTraceCarrier
 """The trace carrier of a run."""
 
 
-def run_trace_of(trace: core.StoredTraceCarrier | Literal['NO_CARRIER']) -> RunTrace:
+def run_trace_of(trace: core.StoredTraceCarrier | Literal['NO_CARRIER']) -> TaskTrace:
     """The trace carrier of a run frame (``core.RunFrame.trace``,
     ``core.SharedRunFrame.trace``), frozen. Pure."""
     match trace:

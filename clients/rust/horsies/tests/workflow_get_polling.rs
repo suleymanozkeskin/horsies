@@ -17,8 +17,8 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use horsies::{
-    task, AppConfig, Horsies, SchemaMode, TaskError, TaskOutcome, WaitLimit, WorkflowHandle,
-    WorkflowReadError, WorkflowStatus,
+    task, AppConfig, Horsies, RunState, SchemaMode, TaskError, TaskOutcome, WaitLimit,
+    WorkflowHandle, WorkflowReadError,
 };
 use horsies_core::core::lifecycle::{OwnedClaim, WorkflowSuccessOutcome};
 use horsies_core::{
@@ -154,7 +154,7 @@ async fn listener_refused_handle(url: &str, workflow_id: Uuid) -> WorkflowHandle
     let handle = reader.workflow_handle::<u32>(workflow_id);
     let status = handle.status().await;
     assert!(
-        matches!(status, Ok(WorkflowStatus::Active)),
+        matches!(status, Ok(RunState::Active)),
         "the status of workflow {workflow_id}: {status:?}"
     );
     handle

@@ -6,9 +6,9 @@ import pytest
 
 from horsies.core.types.status import TaskStatus, TASK_TERMINAL_STATES
 from horsies.core.models.workflow import (
-    WorkflowStatus,
-    WorkflowNodeStatus,
-    WORKFLOW_TERMINAL_STATES,
+    RunState,
+    GraphNodeStatus,
+    RUN_TERMINAL_STATES,
     WORKFLOW_NODE_TERMINAL_STATES,
 )
 from tests.baseline_sql import installed_function
@@ -63,14 +63,14 @@ class TestTaskStatusTerminal:
 
 @pytest.mark.unit
 class TestWorkflowStatusTerminal:
-    """Tests for WorkflowStatus terminal states."""
+    """Tests for RunState terminal states."""
 
     def test_terminal_members(self) -> None:
         """is_terminal returns True for each terminal member."""
-        assert WorkflowStatus.COMPLETED.is_terminal is True
-        assert WorkflowStatus.FAILED.is_terminal is True
-        assert WorkflowStatus.CANCELLED.is_terminal is True
-        assert WorkflowStatus.EXPIRED.is_terminal is True
+        assert RunState.COMPLETED.is_terminal is True
+        assert RunState.FAILED.is_terminal is True
+        assert RunState.CANCELLED.is_terminal is True
+        assert RunState.EXPIRED.is_terminal is True
 
     def test_expired_status_notifies_result_waiters(self) -> None:
         sql = installed_function('horsies_notify_run_status_change')
@@ -78,78 +78,78 @@ class TestWorkflowStatusTerminal:
 
     def test_non_terminal_members(self) -> None:
         """is_terminal returns False for each non-terminal member."""
-        assert WorkflowStatus.ACTIVE.is_terminal is False
-        assert WorkflowStatus.PAUSED.is_terminal is False
+        assert RunState.ACTIVE.is_terminal is False
+        assert RunState.PAUSED.is_terminal is False
 
     def test_frozenset_contents(self) -> None:
         """Frozenset contains exactly the expected terminal states."""
-        assert WORKFLOW_TERMINAL_STATES == frozenset({
-            WorkflowStatus.COMPLETED,
-            WorkflowStatus.FAILED,
-            WorkflowStatus.CANCELLED,
-            WorkflowStatus.EXPIRED,
+        assert RUN_TERMINAL_STATES == frozenset({
+            RunState.COMPLETED,
+            RunState.FAILED,
+            RunState.CANCELLED,
+            RunState.EXPIRED,
         })
 
     def test_exhaustiveness(self) -> None:
-        """Every WorkflowStatus member is either terminal or non-terminal."""
-        for member in WorkflowStatus:
+        """Every RunState member is either terminal or non-terminal."""
+        for member in RunState:
             assert isinstance(member.is_terminal, bool)
-        terminal = {m for m in WorkflowStatus if m.is_terminal}
-        non_terminal = {m for m in WorkflowStatus if not m.is_terminal}
-        assert terminal | non_terminal == set(WorkflowStatus)
+        terminal = {m for m in RunState if m.is_terminal}
+        non_terminal = {m for m in RunState if not m.is_terminal}
+        assert terminal | non_terminal == set(RunState)
         assert terminal & non_terminal == set()
 
     def test_is_terminal_matches_frozenset(self) -> None:
-        """is_terminal property agrees with WORKFLOW_TERMINAL_STATES membership."""
-        for member in WorkflowStatus:
-            assert member.is_terminal == (member in WORKFLOW_TERMINAL_STATES)
+        """is_terminal property agrees with RUN_TERMINAL_STATES membership."""
+        for member in RunState:
+            assert member.is_terminal == (member in RUN_TERMINAL_STATES)
 
     def test_frozenset_is_immutable(self) -> None:
         """Frozenset cannot be modified."""
         with pytest.raises(AttributeError):
-            WORKFLOW_TERMINAL_STATES.add(WorkflowStatus.ACTIVE)  # type: ignore[attr-defined]
+            RUN_TERMINAL_STATES.add(RunState.ACTIVE)  # type: ignore[attr-defined]
 
 
 @pytest.mark.unit
 class TestWorkflowNodeStatusTerminal:
-    """Tests for WorkflowNodeStatus terminal states."""
+    """Tests for GraphNodeStatus terminal states."""
 
     def test_terminal_members(self) -> None:
         """is_terminal returns True for each terminal member."""
-        assert WorkflowNodeStatus.COMPLETED.is_terminal is True
-        assert WorkflowNodeStatus.FAILED.is_terminal is True
-        assert WorkflowNodeStatus.SKIPPED.is_terminal is True
+        assert GraphNodeStatus.COMPLETED.is_terminal is True
+        assert GraphNodeStatus.FAILED.is_terminal is True
+        assert GraphNodeStatus.SKIPPED.is_terminal is True
 
     def test_non_terminal_members(self) -> None:
         """is_terminal returns False for each non-terminal member."""
-        assert WorkflowNodeStatus.PENDING.is_terminal is False
-        assert WorkflowNodeStatus.READY.is_terminal is False
-        assert WorkflowNodeStatus.ENQUEUED.is_terminal is False
-        assert WorkflowNodeStatus.RUNNING.is_terminal is False
+        assert GraphNodeStatus.PENDING.is_terminal is False
+        assert GraphNodeStatus.READY.is_terminal is False
+        assert GraphNodeStatus.ENQUEUED.is_terminal is False
+        assert GraphNodeStatus.RUNNING.is_terminal is False
 
     def test_frozenset_contents(self) -> None:
         """Frozenset contains exactly the expected terminal states."""
         assert WORKFLOW_NODE_TERMINAL_STATES == frozenset({
-            WorkflowNodeStatus.COMPLETED,
-            WorkflowNodeStatus.FAILED,
-            WorkflowNodeStatus.SKIPPED,
+            GraphNodeStatus.COMPLETED,
+            GraphNodeStatus.FAILED,
+            GraphNodeStatus.SKIPPED,
         })
 
     def test_exhaustiveness(self) -> None:
-        """Every WorkflowNodeStatus member is either terminal or non-terminal."""
-        for member in WorkflowNodeStatus:
+        """Every GraphNodeStatus member is either terminal or non-terminal."""
+        for member in GraphNodeStatus:
             assert isinstance(member.is_terminal, bool)
-        terminal = {m for m in WorkflowNodeStatus if m.is_terminal}
-        non_terminal = {m for m in WorkflowNodeStatus if not m.is_terminal}
-        assert terminal | non_terminal == set(WorkflowNodeStatus)
+        terminal = {m for m in GraphNodeStatus if m.is_terminal}
+        non_terminal = {m for m in GraphNodeStatus if not m.is_terminal}
+        assert terminal | non_terminal == set(GraphNodeStatus)
         assert terminal & non_terminal == set()
 
     def test_is_terminal_matches_frozenset(self) -> None:
         """is_terminal property agrees with WORKFLOW_NODE_TERMINAL_STATES membership."""
-        for member in WorkflowNodeStatus:
+        for member in GraphNodeStatus:
             assert member.is_terminal == (member in WORKFLOW_NODE_TERMINAL_STATES)
 
     def test_frozenset_is_immutable(self) -> None:
         """Frozenset cannot be modified."""
         with pytest.raises(AttributeError):
-            WORKFLOW_NODE_TERMINAL_STATES.add(WorkflowNodeStatus.PENDING)  # type: ignore[attr-defined]
+            WORKFLOW_NODE_TERMINAL_STATES.add(GraphNodeStatus.PENDING)  # type: ignore[attr-defined]

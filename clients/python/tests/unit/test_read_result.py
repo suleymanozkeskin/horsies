@@ -61,7 +61,7 @@ from horsies.core.models.workflow.handle import (
     _decode_workflow_envelope,
     _ended_workflow_error,
 )
-from horsies.core.models.workflow.enums import WorkflowStatus
+from horsies.core.models.workflow.enums import RunState
 from horsies.core.models.workflow.nodes import NodeKey
 from horsies.core.process_role import ProcessRole
 from horsies.core.task_decorator import TaskHandle
@@ -356,7 +356,7 @@ def test_result_for_a_node_with_no_id_is_workflow_ctx_missing_id(app: Horsies) -
 
 
 def test_failed_workflow_without_stored_error_is_failed_workflow_failed() -> None:
-    match _ended_workflow_error(str(WORKFLOW_ID), WorkflowStatus.FAILED, None):
+    match _ended_workflow_error(str(WORKFLOW_ID), RunState.FAILED, None):
         case Ok(Failed(TaskError(code=OutcomeCode.RUN_FAILED))):
             pass
         case other:
@@ -364,7 +364,7 @@ def test_failed_workflow_without_stored_error_is_failed_workflow_failed() -> Non
 
 
 def test_stored_workflow_error_that_does_not_read_is_result_deserialization_error() -> None:
-    read = _ended_workflow_error(str(WORKFLOW_ID), WorkflowStatus.FAILED, 'not json')
+    read = _ended_workflow_error(str(WORKFLOW_ID), RunState.FAILED, 'not json')
     assert isinstance(_read_error(read), ReadResultDeserializationError)
 
 

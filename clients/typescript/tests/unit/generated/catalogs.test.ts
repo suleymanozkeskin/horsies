@@ -5,9 +5,9 @@ import {
   TASK_TERMINAL_STATES,
   TaskStatus,
   WORKFLOW_NODE_TERMINAL_STATES,
-  WORKFLOW_TERMINAL_STATES,
-  WorkflowStatus,
-  WorkflowNodeStatus,
+  RUN_TERMINAL_STATES,
+  RunState,
+  GraphNodeStatus,
 } from "../../../horsies/src/_catalog/status.ts";
 import { RetrievalCode } from "../../../horsies/src/_catalog/task_codes.ts";
 import { TaskSendErrorCode } from "../../../horsies/src/_catalog/task_send.ts";
@@ -15,7 +15,7 @@ import { TaskSendErrorCode } from "../../../horsies/src/_catalog/task_send.ts";
 describe("code catalogs", () => {
   test("a member name maps to its wire value", () => {
     expect(TaskStatus.PENDING).toBe("PENDING");
-    expect(HorsiesErrorCode.WORKFLOW_NO_NAME).toBe("HRS-001");
+    expect(HorsiesErrorCode.GRAPH_BUILDER_NO_NAME).toBe("HRS-001");
   });
 
   test("a member that only a blocking form gives stays in its catalog", () => {
@@ -34,21 +34,21 @@ describe("code catalogs", () => {
   });
 
   test("the workflow terminal set holds the four final statuses", () => {
-    expect([...WORKFLOW_TERMINAL_STATES]).toEqual([
-      WorkflowStatus.COMPLETED,
-      WorkflowStatus.FAILED,
-      WorkflowStatus.CANCELLED,
-      WorkflowStatus.EXPIRED,
+    expect([...RUN_TERMINAL_STATES]).toEqual([
+      RunState.COMPLETED,
+      RunState.FAILED,
+      RunState.CANCELLED,
+      RunState.EXPIRED,
     ]);
-    expect(WORKFLOW_TERMINAL_STATES.has(WorkflowStatus.PAUSED)).toBe(false);
+    expect(RUN_TERMINAL_STATES.has(RunState.PAUSED)).toBe(false);
   });
 
   test("the workflow task terminal set holds the three final statuses", () => {
     expect([...WORKFLOW_NODE_TERMINAL_STATES]).toEqual([
-      WorkflowNodeStatus.COMPLETED,
-      WorkflowNodeStatus.FAILED,
-      WorkflowNodeStatus.SKIPPED,
+      GraphNodeStatus.COMPLETED,
+      GraphNodeStatus.FAILED,
+      GraphNodeStatus.SKIPPED,
     ]);
-    expect(WORKFLOW_NODE_TERMINAL_STATES.has(WorkflowNodeStatus.ENQUEUED)).toBe(false);
+    expect(WORKFLOW_NODE_TERMINAL_STATES.has(GraphNodeStatus.ENQUEUED)).toBe(false);
   });
 });

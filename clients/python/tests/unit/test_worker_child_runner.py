@@ -1674,7 +1674,7 @@ class TestRunTaskEntryWorkflowInjectionErrors:
         """summaries_by_id with valid JSON but unrecognized status → serde error.
 
         Regression: a corrupt persisted status used to be silently coerced to
-        WorkflowStatus.FAILED and injected; it must now surface as a worker
+        RunState.FAILED and injected; it must now surface as a worker
         serialization error instead.
         """
 

@@ -55,6 +55,6 @@ export type {
   TaskOutcome,
 } from "./task-error.ts";
 
-export { WORKFLOW_STATUSES, WorkflowStatus } from "./task-error.ts";
+export { WORKFLOW_STATUSES, RunState } from "./task-error.ts";
 
 export type { Presence, Role, Wire } from "./wire-type.ts";

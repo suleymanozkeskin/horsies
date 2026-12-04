@@ -98,9 +98,9 @@ where
     /// Give or withdraw the child's parameters. `Given(parameters)` replaces every
     /// parameter set before; `NotGiven` also drops the `args_from` members.
     ///
-    /// Errors: `WORKFLOW_KWARGS_NOT_SERIALIZABLE` (HRS-031) for parameters that
+    /// Errors: `GRAPH_INPUT_NOT_SERIALIZABLE` (HRS-031) for parameters that
     /// do not encode or read back as `P`;
-    /// `WORKFLOW_POSITIONAL_ARGS_NOT_SUPPORTED` (HRS-026) for parameters that do
+    /// `GRAPH_POSITIONAL_INPUT_NOT_SUPPORTED` (HRS-026) for parameters that do
     /// not encode as a JSON object.
     pub fn set_parameters(
         mut self,
@@ -121,7 +121,7 @@ where
     /// Give the child one parameter, encoded and read back as a send does. The
     /// node then gives parameters.
     ///
-    /// Errors: `WORKFLOW_KWARGS_NOT_SERIALIZABLE` (HRS-031) for a value that
+    /// Errors: `GRAPH_INPUT_NOT_SERIALIZABLE` (HRS-031) for a value that
     /// does not encode or read back as `F`.
     #[expect(
         clippy::needless_pass_by_value,
@@ -296,7 +296,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             refused.code,
-            Some(HorsiesErrorCode::WorkflowPositionalArgsNotSupported)
+            Some(HorsiesErrorCode::GraphPositionalInputNotSupported)
         );
     }
 }

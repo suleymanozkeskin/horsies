@@ -24,7 +24,7 @@ use std::time::Instant;
 use horsies_core::telemetry::catalog::{MetricId, DURATION_BUCKET_BOUNDS};
 use horsies_core::telemetry::labels::{LabelName, SEND_OK_RESULT};
 use horsies_core::telemetry::trace_carrier::SendTrace;
-use horsies_core::{TaskSendErrorCode, WorkflowStartErrorCode};
+use horsies_core::{RunStartErrorCode, TaskSendErrorCode};
 use opentelemetry::global;
 use opentelemetry::metrics::{Counter, Histogram, Meter};
 use opentelemetry::propagation::TextMapPropagator;
@@ -208,7 +208,7 @@ impl WorkflowStartSpan {
     }
 
     /// End the span with `end`.
-    pub(crate) fn end(self, end: CallEnd<WorkflowStartErrorCode>) {
+    pub(crate) fn end(self, end: CallEnd<RunStartErrorCode>) {
         let span = self.context.span();
         match end {
             CallEnd::Succeeded => {}

@@ -28,7 +28,7 @@ const GOOD_UNTIL_MEMBER: &str = "good_until";
 
 /// The spec data of `spec` in the app of `config`, read by the core.
 ///
-/// Pure. Errors: `WORKFLOW_UNRESOLVED_QUEUE` (HRS-014) for a task node on a
+/// Pure. Errors: `GRAPH_UNRESOLVED_QUEUE` (HRS-014) for a task node on a
 /// queue that the app does not admit; a refusal of the core's parser, with
 /// its field path, for a fact outside the bounds of the spec data (a
 /// configured queue priority outside 1 to 100).
@@ -42,7 +42,7 @@ pub(crate) fn client_spec(
 
 /// The spec data text of `spec` in the app of `config`: the document that
 /// the core's parser reads (`clients/python/tests/fixtures/stored_forms/workflow_spec_data.json`
-/// of the core pins it). Pure. Errors: `WORKFLOW_UNRESOLVED_QUEUE` (HRS-014)
+/// of the core pins it). Pure. Errors: `GRAPH_UNRESOLVED_QUEUE` (HRS-014)
 /// for a task node on a queue that the app does not admit; a task options
 /// text that does not take the node's deadline.
 pub(crate) fn spec_data_text(
@@ -207,7 +207,7 @@ fn unresolved_queue(spec: &WorkflowSpec, node: &SpecNode, refused: &HorsiesError
         "workflow '{}' node '{}' (task '{}') has a queue that the app does not admit",
         spec.name, node.node_id, node.name
     ))
-    .with_code(HorsiesErrorCode::WorkflowUnresolvedQueue)
+    .with_code(HorsiesErrorCode::GraphUnresolvedQueue)
     .with_note(refused.message.clone())
     .with_help("name a queue of the app, or leave the node on the task's queue")
 }
@@ -309,10 +309,7 @@ mod tests {
         add(&mut builder, charge().queue("bulk"));
         let spec = builder.build().unwrap();
         let refused = client_spec(&spec, &config()).unwrap_err();
-        assert_eq!(
-            refused.code,
-            Some(HorsiesErrorCode::WorkflowUnresolvedQueue)
-        );
+        assert_eq!(refused.code, Some(HorsiesErrorCode::GraphUnresolvedQueue));
     }
 
     #[test]

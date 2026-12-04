@@ -79,7 +79,7 @@ impl PostgresBroker {
     ///   their nodes are READY with no task.
     /// - `Ok(false)`: the workflow exists and is not RUNNING; nothing was
     ///   written.
-    /// - `WORKFLOW_NOT_FOUND`: no workflow has this id; nothing was written.
+    /// - `RUN_NOT_FOUND`: no workflow has this id; nothing was written.
     /// - `DATABASE_OPERATION_FAILED`: the client family check refused the handle, or
     ///   the statement failed; retryable by the core's rule. A lost reply may
     ///   have committed. The release line refuses the write before any other
@@ -105,7 +105,7 @@ impl PostgresBroker {
     ///   history as cancelled, and the nodes that did not start are SKIPPED.
     /// - `Ok(false)`: the workflow is COMPLETED, FAILED, CANCELLED or EXPIRED;
     ///   nothing was written.
-    /// - `WORKFLOW_NOT_FOUND`, `DATABASE_OPERATION_FAILED`: as
+    /// - `RUN_NOT_FOUND`, `DATABASE_OPERATION_FAILED`: as
     ///   [`PostgresBroker::pause_workflow`], the release line refusal included.
     ///
     /// Panics: a row outside the function's contract (a defect).
@@ -123,7 +123,7 @@ impl PostgresBroker {
     /// - `Ok(true)`: the workflow was PAUSED and its tree is RUNNING.
     /// - `Ok(false)`: the workflow exists and is not PAUSED; nothing was
     ///   written.
-    /// - `WORKFLOW_NOT_FOUND`: no workflow has this id; nothing was written.
+    /// - `RUN_NOT_FOUND`: no workflow has this id; nothing was written.
     /// - `DATABASE_OPERATION_FAILED`: the client family check, a statement, or a
     ///   child build that `source` did not run; nothing committed, or the
     ///   `COMMIT` reply was lost. The release line refusal of

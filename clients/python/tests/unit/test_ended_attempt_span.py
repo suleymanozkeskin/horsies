@@ -913,12 +913,12 @@ class TestTheFactsOfTheSpan:
         carrier = '{"traceparent":"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"}'
         assert ended_attempt_otel.run_trace_of_event(
             TASK_ID,
-            events.RunTraceCarrier(text=carrier),
+            events.TaskTraceCarrier(text=carrier),
         ) == StoredTraceCarrier(
             carrier={'traceparent': '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01'},
         )
         assert ended_attempt_otel.run_trace_of_event(
-            TASK_ID, events.RunTraceNoCarrier()
+            TASK_ID, events.TaskTraceNoCarrier()
         ) == NoTraceCarrier()
 
     @pytest.mark.parametrize(
@@ -933,7 +933,7 @@ class TestTheFactsOfTheSpan:
         with caplog.at_level(logging.ERROR, logger='horsies.telemetry'):
             read = ended_attempt_otel.run_trace_of_event(
                 TASK_ID,
-                events.RunTraceCarrier(text=text),
+                events.TaskTraceCarrier(text=text),
             )
 
         assert read == NoTraceCarrier()

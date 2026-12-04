@@ -516,7 +516,7 @@ class TestProducerPaths:
                 ],
             )
 
-        assert refused.value.code == HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE
+        assert refused.value.code == HorsiesErrorCode.GRAPH_INPUT_NOT_SERIALIZABLE
 
     def test_a_schedule_binds_without_the_runtime(self) -> None:
         schedule = TaskSchedule(

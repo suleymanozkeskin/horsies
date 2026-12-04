@@ -15,7 +15,7 @@ use crate::core::task::{CustomCode, Execution, TaskErrorCode};
 use crate::core::{BuiltInTaskCode, OutcomeCode};
 use crate::events::{
     self, AttemptErrorCode, AttemptRecord, AttemptStart, ChildResult, LostClaimEnd,
-    OperatorCancelEnd, RetryCount, RunTrace, SlotIndex, SlotRecovered, TraceCarrierText,
+    OperatorCancelEnd, RetryCount, SlotIndex, SlotRecovered, TaskTrace, TraceCarrierText,
     WorkerDecision, WorkerIdText, WorkflowPlace,
 };
 use crate::telemetry::labels::ReleaseReason;
@@ -231,7 +231,7 @@ fn claimed_task(execution: Execution) -> crate::worker::executor::slots::Claimed
             max_retries: 3,
         },
         options: crate::worker::retry::read_stored_options(None),
-        trace: crate::events::RunTrace::NoCarrier,
+        trace: crate::events::TaskTrace::NoCarrier,
         trace_id: crate::telemetry::trace_carrier::StoredTraceId::NoTraceId,
     }
 }
@@ -488,7 +488,7 @@ fn each_end_of_a_run_gives_one_attempt_ended_with_its_outcome_and_code() {
             ExpectedEnd::Decided(reason) => events::AttemptEnd::DecidedByWorker {
                 reason,
                 error_code: BuiltInTaskCode::parse(code).expect("the code of a worker decision"),
-                trace: RunTrace::NoCarrier,
+                trace: TaskTrace::NoCarrier,
                 placed_at: placed.wall,
                 child_execution: Execution::Isolated,
                 worker_id: WorkerIdText::cut("worker-1"),
@@ -530,7 +530,7 @@ const STORED_CARRIER: &str =
 fn traced_task(task_origin: crate::worker::executor::slots::TaskOrigin) -> ClaimedTask {
     ClaimedTask {
         task_origin,
-        trace: RunTrace::Carrier {
+        trace: TaskTrace::Carrier {
             text: TraceCarrierText::new(STORED_CARRIER.to_owned()).unwrap(),
         },
         ..claimed_task(Execution::SharedThread)

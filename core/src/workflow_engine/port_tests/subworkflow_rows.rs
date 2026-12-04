@@ -17,7 +17,7 @@ use crate::core::{
 };
 use crate::test_support::child_specs::{TestBuildRefused, TestChildBuild, TestChildSpecs};
 use crate::test_support::sql::{self, TestPool};
-use crate::workflow_engine::start::MAX_SUBWORKFLOW_DEPTH;
+use crate::workflow_engine::start::MAX_CHILD_GRAPH_DEPTH;
 
 /// A child with one task node that is its output (Python `StartChildWorkflow`).
 fn start_child() -> WorkflowSpec {
@@ -241,7 +241,7 @@ fn dependent_nesting(key: &'static str) -> TestChildBuild {
         move |input: &str| -> Result<WorkflowSpec, TestBuildRefused> {
             let level = nesting_level(input)?;
             let deeper = serde_json::json!({"level": level + 1});
-            let mut nesting = match level < i64::from(MAX_SUBWORKFLOW_DEPTH) {
+            let mut nesting = match level < i64::from(MAX_CHILD_GRAPH_DEPTH) {
                 true => {
                     let mut root = spec(
                         "dependent_nesting_workflow",
@@ -329,10 +329,10 @@ async fn a_root_nesting_stops_at_the_depth_limit() {
     // up to the root workflow before it commits (`horsies_run_start_advance`).
     let root_id = start(&db.pool, &parent, &child_specs).await;
 
-    let deepest = workflows_at_depth(&db.pool, MAX_SUBWORKFLOW_DEPTH).await;
+    let deepest = workflows_at_depth(&db.pool, MAX_CHILD_GRAPH_DEPTH).await;
     assert_eq!(deepest.len(), 1);
     assert_eq!(
-        deeper_workflow_count(&db.pool, MAX_SUBWORKFLOW_DEPTH).await,
+        deeper_workflow_count(&db.pool, MAX_CHILD_GRAPH_DEPTH).await,
         0
     );
     assert_eq!(
@@ -361,7 +361,7 @@ async fn a_dependent_nesting_stops_at_the_depth_limit() {
     parent.output_index = Some(0);
     let _root = start(&db.pool, &parent, &child_specs).await;
 
-    let deepest = workflows_at_depth(&db.pool, MAX_SUBWORKFLOW_DEPTH).await;
+    let deepest = workflows_at_depth(&db.pool, MAX_CHILD_GRAPH_DEPTH).await;
     assert_eq!(deepest.len(), 1);
     let _leaf = finish_node(
         &db.pool,
@@ -373,7 +373,7 @@ async fn a_dependent_nesting_stops_at_the_depth_limit() {
     .await;
 
     assert_eq!(
-        deeper_workflow_count(&db.pool, MAX_SUBWORKFLOW_DEPTH).await,
+        deeper_workflow_count(&db.pool, MAX_CHILD_GRAPH_DEPTH).await,
         0
     );
     assert_eq!(

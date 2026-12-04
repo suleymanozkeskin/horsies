@@ -104,7 +104,7 @@ class TestSpecValidation:
                 definition_key=_key('refuse'),
             )
 
-        assert raised.value.code == HorsiesErrorCode.WORKFLOW_INVALID_SUCCESS_POLICY
+        assert raised.value.code == HorsiesErrorCode.GRAPH_INVALID_SUCCESS_POLICY
 
 
 class TestSpecCopy:

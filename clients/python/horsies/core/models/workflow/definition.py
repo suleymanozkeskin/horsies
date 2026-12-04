@@ -198,7 +198,7 @@ class WorkflowDefinitionMeta(type):
                     f"not constructed during this call. "
                     f"build_with() must return a fresh WorkflowSpec per call — "
                     f"cached or prebuilt spec reuse is not supported.",
-                    code=HorsiesErrorCode.WORKFLOW_CHECK_BUILDER_EXCEPTION,
+                    code=HorsiesErrorCode.GRAPH_BUILDER_EXCEPTION,
                     help_text='build a new WorkflowSpec inside build_with() on each call',
                 )
             validate_workflow_generic_output_match(klass, spec)
@@ -288,7 +288,7 @@ class WorkflowDefinition(Generic[OkT_co], metaclass=WorkflowDefinitionMeta):
         if not hasattr(cls, 'name') or not cls.name:
             raise WorkflowValidationError(
                 f"WorkflowDefinition '{cls.__name__}' must define a 'name' class attribute",
-                code=HorsiesErrorCode.WORKFLOW_NO_NAME,
+                code=HorsiesErrorCode.GRAPH_BUILDER_NO_NAME,
                 help_text="add a class attribute, for example name = 'my_workflow'",
             )
 
@@ -297,7 +297,7 @@ class WorkflowDefinition(Generic[OkT_co], metaclass=WorkflowDefinitionMeta):
         if not nodes:
             raise WorkflowValidationError(
                 f"WorkflowDefinition '{cls.__name__}' has no TaskNode attributes",
-                code=HorsiesErrorCode.WORKFLOW_NO_NODES,
+                code=HorsiesErrorCode.GRAPH_NO_NODES,
                 help_text=(
                     'declare a TaskNode or SubWorkflowNode as a class attribute, '
                     'or override build_with() and call it in place of build()'

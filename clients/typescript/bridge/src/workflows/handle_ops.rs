@@ -11,10 +11,10 @@
 //!   given handle's.
 //! - Each operation installs the schema once per handle first, as the Rust
 //!   client's handle does; a failed connect or install is
-//!   `DATABASE_OPERATION_FAILED` (`WorkflowHandleError::connect_failed`).
+//!   `DATABASE_OPERATION_FAILED` (`RunHandleError::connect_failed`).
 //! - A failed operation is a raw value of the handle catalog
-//!   (`WorkflowHandleNotFound`, `WorkflowHandleDatabaseOperationFailed`,
-//!   `WorkflowHandleStoredDataInvalid`, `WorkflowHandleResumeRecoveryFailed`), as the core
+//!   (`RunHandleNotFound`, `RunHandleDatabaseOperationFailed`,
+//!   `RunHandleStoredDataInvalid`, `RunHandleResumeRecoveryFailed`), as the core
 //!   gives it. It is the value of the envelope, not a throw.
 //! - Every stored text (a node's result envelope, the workflow's result and
 //!   error, a sub-workflow summary) passes the core's strict JSON check
@@ -35,8 +35,8 @@ use std::time::Duration;
 use horsies_core::core::codec::check_json_text;
 use horsies_core::{
     HandleOperation, HandleResult, NodeResultRead as CoreNodeResultRead,
-    NodeResultsRead as CoreNodeResultsRead, NodesRead as CoreNodesRead, PostgresBroker, RunState,
-    StoredNode, StoredNodeResult, TerminalErrorStatus, WorkflowEnd, WorkflowHandleError,
+    NodeResultsRead as CoreNodeResultsRead, NodesRead as CoreNodesRead, PostgresBroker,
+    RunHandleError, RunState, StoredNode, StoredNodeResult, TerminalErrorStatus, WorkflowEnd,
     WorkflowWait,
 };
 use napi::bindgen_prelude::{Object, ToNapiValue};
@@ -359,7 +359,7 @@ pub async fn broker_for(
         .lazy_handle()
         .initialized_broker()
         .await
-        .map_err(|error| WorkflowHandleError::connect_failed(operation, workflow_id, error))
+        .map_err(|error| RunHandleError::connect_failed(operation, workflow_id, error))
 }
 
 /// The change of a pause or a resume `subject`. Pure.
@@ -787,16 +787,16 @@ mod tests {
             }
         );
         let WorkflowStatusRead::Failed { error } =
-            status_read_of(Err(WorkflowHandleError::not_found(workflow())))
+            status_read_of(Err(RunHandleError::not_found(workflow())))
         else {
             panic!("a failed read is a catalog value");
         };
-        assert_eq!(class_of(&error), "WorkflowHandleNotFound");
+        assert_eq!(class_of(&error), "RunHandleNotFound");
     }
 
     #[test]
     fn a_failed_connect_is_db_operation_failed() {
-        let error = WorkflowHandleError::connect_failed(
+        let error = RunHandleError::connect_failed(
             &HandleOperation::Status,
             workflow(),
             BrokerError::ListenerClosed,
@@ -804,7 +804,7 @@ mod tests {
         let WorkflowStatusRead::Failed { error } = status_read_of(Err(error)) else {
             panic!("a failed connect is a catalog value");
         };
-        assert_eq!(class_of(&error), "WorkflowHandleDatabaseOperationFailed");
+        assert_eq!(class_of(&error), "RunHandleDatabaseOperationFailed");
     }
 
     #[test]
@@ -928,8 +928,8 @@ mod tests {
             WorkflowWaitRead::NotFound
         );
         assert!(matches!(
-            wait_read_of(Err(WorkflowHandleError::not_found(workflow()))),
-            WorkflowWaitRead::Failed { error } if class_of(&error) == "WorkflowHandleNotFound"
+            wait_read_of(Err(RunHandleError::not_found(workflow()))),
+            WorkflowWaitRead::Failed { error } if class_of(&error) == "RunHandleNotFound"
         ));
     }
 
@@ -972,8 +972,8 @@ mod tests {
     fn a_failed_node_result_read_gives_its_handle_class() {
         let subject = node_operation("charge").subject();
         assert!(matches!(
-            node_result_read_of(subject, Err(WorkflowHandleError::not_found(workflow()))),
-            NodeResultRead::Failed { error } if class_of(&error) == "WorkflowHandleNotFound"
+            node_result_read_of(subject, Err(RunHandleError::not_found(workflow()))),
+            NodeResultRead::Failed { error } if class_of(&error) == "RunHandleNotFound"
         ));
     }
 
@@ -982,8 +982,8 @@ mod tests {
         assert_eq!(done_of(Ok(false)), HandleDone::Done);
         assert_eq!(done_of(Ok(true)), HandleDone::Done);
         assert!(matches!(
-            done_of(Err(WorkflowHandleError::not_found(workflow()))),
-            HandleDone::Failed { error } if class_of(&error) == "WorkflowHandleNotFound"
+            done_of(Err(RunHandleError::not_found(workflow()))),
+            HandleDone::Failed { error } if class_of(&error) == "RunHandleNotFound"
         ));
         assert_eq!(
             change_of(HandleOperation::Pause.subject(), Ok(true)),
@@ -992,9 +992,9 @@ mod tests {
         assert!(matches!(
             change_of(
                 HandleOperation::Pause.subject(),
-                Err(WorkflowHandleError::not_found(workflow()))
+                Err(RunHandleError::not_found(workflow()))
             ),
-            HandleChange::Failed { error } if class_of(&error) == "WorkflowHandleNotFound"
+            HandleChange::Failed { error } if class_of(&error) == "RunHandleNotFound"
         ));
     }
 

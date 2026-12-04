@@ -19,12 +19,10 @@ use serde::{Deserialize, Serialize};
     Deserialize,
     horsies_core_derive::CodeCatalog,
 )]
-// The client catalog class keeps its name, WorkflowStatus.
 #[code_catalog(
     module = "status",
-    class = "WorkflowStatus",
     values = "equal_text",
-    terminal_states = "WORKFLOW_TERMINAL_STATES"
+    terminal_states = "RUN_TERMINAL_STATES"
 )]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum RunState {
@@ -73,7 +71,7 @@ impl TryFrom<&str> for RunState {
 }
 
 /// Terminal workflow states (no further transitions).
-pub const WORKFLOW_TERMINAL_STATES: &[RunState] = &[
+pub const RUN_TERMINAL_STATES: &[RunState] = &[
     RunState::Completed,
     RunState::Failed,
     RunState::Cancelled,
@@ -116,7 +114,7 @@ impl std::fmt::Display for RunState {
     terminal_states = "WORKFLOW_NODE_TERMINAL_STATES"
 )]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum WorkflowNodeStatus {
+pub enum GraphNodeStatus {
     /// Waiting for dependencies to become terminal.
     Pending,
     /// Dependencies satisfied, waiting to be enqueued.
@@ -136,7 +134,7 @@ pub enum WorkflowNodeStatus {
     Skipped,
 }
 
-impl WorkflowNodeStatus {
+impl GraphNodeStatus {
     /// Whether this status represents a final state (no further transitions).
     pub fn is_terminal(self) -> bool {
         matches!(self, Self::Completed | Self::Failed | Self::Skipped)
@@ -144,16 +142,16 @@ impl WorkflowNodeStatus {
 }
 
 /// Terminal workflow task states (no further transitions).
-pub const WORKFLOW_NODE_TERMINAL_STATES: &[WorkflowNodeStatus] = &[
-    WorkflowNodeStatus::Completed,
-    WorkflowNodeStatus::Failed,
-    WorkflowNodeStatus::Skipped,
+pub const WORKFLOW_NODE_TERMINAL_STATES: &[GraphNodeStatus] = &[
+    GraphNodeStatus::Completed,
+    GraphNodeStatus::Failed,
+    GraphNodeStatus::Skipped,
 ];
 
 /// Terminal workflow task status string values for SQL IN clauses.
 pub const WF_TASK_TERMINAL_VALUES: &[&str] = &["COMPLETED", "FAILED", "SKIPPED"];
 
-impl std::fmt::Display for WorkflowNodeStatus {
+impl std::fmt::Display for GraphNodeStatus {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Pending => write!(f, "PENDING"),
@@ -204,13 +202,13 @@ mod tests {
 
     #[test]
     fn workflow_task_status_terminal() {
-        assert!(WorkflowNodeStatus::Completed.is_terminal());
-        assert!(WorkflowNodeStatus::Failed.is_terminal());
-        assert!(WorkflowNodeStatus::Skipped.is_terminal());
-        assert!(!WorkflowNodeStatus::Pending.is_terminal());
-        assert!(!WorkflowNodeStatus::Ready.is_terminal());
-        assert!(!WorkflowNodeStatus::Enqueued.is_terminal());
-        assert!(!WorkflowNodeStatus::Running.is_terminal());
+        assert!(GraphNodeStatus::Completed.is_terminal());
+        assert!(GraphNodeStatus::Failed.is_terminal());
+        assert!(GraphNodeStatus::Skipped.is_terminal());
+        assert!(!GraphNodeStatus::Pending.is_terminal());
+        assert!(!GraphNodeStatus::Ready.is_terminal());
+        assert!(!GraphNodeStatus::Enqueued.is_terminal());
+        assert!(!GraphNodeStatus::Running.is_terminal());
     }
 
     #[test]
@@ -224,7 +222,7 @@ mod tests {
 
     #[test]
     fn workflow_terminal_states_constant_matches_method() {
-        for &s in WORKFLOW_TERMINAL_STATES {
+        for &s in RUN_TERMINAL_STATES {
             assert!(s.is_terminal(), "{:?} should be terminal", s);
         }
         let all = [
@@ -238,7 +236,7 @@ mod tests {
         for s in all {
             assert_eq!(
                 s.is_terminal(),
-                WORKFLOW_TERMINAL_STATES.contains(&s),
+                RUN_TERMINAL_STATES.contains(&s),
                 "{:?} mismatch",
                 s,
             );

@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 
 import specDataVectors from "../../../../../core/tests/fixtures/stored_forms/workflow_spec_data.json" with { type: "json" };
-import { workflowSpecDataToWire } from "../../../horsies/src/_catalog/workflow_spec.ts";
-import type { SpecNode, WorkflowSpecData } from "../../../horsies/src/_catalog/workflow_spec.ts";
+import { graphWorkflowSpecDataToWire } from "../../../horsies/src/_catalog/workflow_spec.ts";
+import type { SpecNode, GraphWorkflowSpecData } from "../../../horsies/src/_catalog/workflow_spec.ts";
 import { wireText } from "./support/wire-text.ts";
 
 // Each expected text is the text of a vector of the core's stored-form
@@ -35,7 +35,7 @@ const FIRST_NODE: SpecNode = {
   body: { kind: "TASK", queue: "default", priority: 100, task_options: { kind: "NO_OPTIONS" } },
 };
 
-const POLICY_AND_QUORUM: WorkflowSpecData = {
+const POLICY_AND_QUORUM: GraphWorkflowSpecData = {
   data_version: 1,
   name: "checkout",
   definition_key: { kind: "KEYED", key: "tests.checkout.v1" },
@@ -60,7 +60,7 @@ const DAY_INPUT = String.raw`{"day":"2026-11-17"}`;
 
 const FETCH_OPTIONS = String.raw`{"retry_policy":null,"good_until":"2026-11-18T00:00:00+00:00","timeout_ms":5000,"execution":"ISOLATED","cancel_grace_ms":null}`;
 
-const EVERY_KIND: WorkflowSpecData = {
+const EVERY_KIND: GraphWorkflowSpecData = {
   data_version: 1,
   name: "nightly",
   definition_key: { kind: "UNKEYED" },
@@ -113,24 +113,24 @@ const EVERY_KIND: WorkflowSpecData = {
   ],
 };
 
-describe("workflowSpecDataToWire", () => {
+describe("graphWorkflowSpecDataToWire", () => {
   test("gives Python's text of a spec with a success policy and a quorum join", () => {
-    expect(wireText(workflowSpecDataToWire(POLICY_AND_QUORUM))).toBe(
+    expect(wireText(graphWorkflowSpecDataToWire(POLICY_AND_QUORUM))).toBe(
       vectorText("two_nodes_with_a_policy_and_a_quorum"),
     );
   });
 
   test("gives Python's text of a spec with every member kind", () => {
-    expect(wireText(workflowSpecDataToWire(EVERY_KIND))).toBe(vectorText("members_of_every_kind"));
+    expect(wireText(graphWorkflowSpecDataToWire(EVERY_KIND))).toBe(vectorText("members_of_every_kind"));
   });
 
   test("throws a defect for a number that is not a safe integer, with its field", () => {
-    const spec: WorkflowSpecData = {
+    const spec: GraphWorkflowSpecData = {
       ...EVERY_KIND,
       nodes: [{ ...FIRST_NODE, args_from: new Map([["rows", -0.5]]) }],
     };
 
-    expect(() => workflowSpecDataToWire(spec)).toThrow(
+    expect(() => graphWorkflowSpecDataToWire(spec)).toThrow(
       "integerToWire: SpecNode.args_from is -0.5, not a safe integer",
     );
   });

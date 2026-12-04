@@ -245,7 +245,7 @@ fn a_retention_rule_that_is_off_is_a_variant_of_its_own() {
     assert_eq!(hours.0.get(), 43_800);
     assert_eq!(
         retention.paused_workflow_cancel_after,
-        wire::PausedWorkflowExpiry::NoExpiry
+        wire::PausedRunExpiry::NoExpiry
     );
 }
 

@@ -520,11 +520,10 @@ const TASK_ROW_END_OUTCOME: &str = "TaskRowEnded | AttemptAlreadyApplied | Attem
 
 /// A refused or failed start is a generated class of
 /// `horsies._catalog.workflow_start_errors`, built in Rust.
-const START_WORKFLOW_OUTCOME: &str =
-    "WorkflowStarted | WorkflowExists | WorkflowStartIdConflict | \
-     WorkflowStartCommandConflict | WorkflowStartEnqueueFailed | \
-     WorkflowStartReleaseLineNewer | WorkflowStartReleaseLineSuperseded | \
-     WorkflowStartReleaseLineNotYetAdvanced | WorkflowStartReleaseLineMigrationFailed";
+const START_WORKFLOW_OUTCOME: &str = "WorkflowStarted | WorkflowExists | RunStartIdConflict | \
+     RunStartCommandConflict | RunStartEnqueueFailed | \
+     RunStartReleaseLineNewer | RunStartReleaseLineSuperseded | \
+     RunStartReleaseLineNotYetAdvanced | RunStartReleaseLineMigrationFailed";
 const START_WORKFLOW_PARAMETERS: &[StubParameter] =
     &[positional("request", "WorkflowStartRequest")];
 const REGISTER_CHILD_SPEC_SOURCE_PARAMETERS: &[StubParameter] = &[positional(
@@ -544,7 +543,7 @@ const CHILD_SPEC_REFUSED_PARAMETERS: &[StubParameter] =
 /// A failed handle operation is a generated class of
 /// `horsies._catalog.workflow_handle_errors`, built in Rust.
 const RESUME_WORKFLOW_OUTCOME: &str = "WorkflowResumed | WorkflowNotPaused | WorkflowAbsent | \
-     WorkflowHandleDatabaseOperationFailed | WorkflowHandleStoredDataInvalid | WorkflowHandleResumeRecoveryFailed";
+     RunHandleDatabaseOperationFailed | RunHandleStoredDataInvalid | RunHandleResumeRecoveryFailed";
 const FINISH_WORKFLOW_NODE_PARAMETERS: &[StubParameter] =
     &[positional("request", "NodeFinishRequest")];
 const ADVANCE_WORKFLOW_PARENTS_PARAMETERS: &[StubParameter] =
@@ -567,21 +566,21 @@ const RECOVER_WORKFLOW_PHASE2_PARAMETERS: &[StubParameter] = &[
     keyword("quarantine_after_attempts", "int"),
 ];
 const PAUSE_WORKFLOW_OUTCOME: &str = "WorkflowPaused | WorkflowNotRunning | WorkflowAbsent | \
-     WorkflowHandleDatabaseOperationFailed | WorkflowHandleStoredDataInvalid";
+     RunHandleDatabaseOperationFailed | RunHandleStoredDataInvalid";
 const CANCEL_WORKFLOW_OUTCOME: &str = "WorkflowCancelled | WorkflowNotCancellable | \
-     WorkflowAbsent | WorkflowHandleDatabaseOperationFailed | WorkflowHandleStoredDataInvalid";
+     WorkflowAbsent | RunHandleDatabaseOperationFailed | RunHandleStoredDataInvalid";
 const WORKFLOW_STATUS_OUTCOME: &str =
-    "WorkflowStatusRead | WorkflowAbsent | WorkflowHandleDatabaseOperationFailed | WorkflowHandleStoredDataInvalid";
+    "WorkflowStatusRead | WorkflowAbsent | RunHandleDatabaseOperationFailed | RunHandleStoredDataInvalid";
 const WAIT_WORKFLOW_RESULT_OUTCOME: &str = "WorkflowCompletedRead | WorkflowEndedRead | \
-     WorkflowPausedRead | WaitTimedOut | WorkflowAbsent | WorkflowHandleDatabaseOperationFailed | \
-     WorkflowHandleStoredDataInvalid";
+     WorkflowPausedRead | WaitTimedOut | WorkflowAbsent | RunHandleDatabaseOperationFailed | \
+     RunHandleStoredDataInvalid";
 const WORKFLOW_NODE_RESULTS_OUTCOME: &str = "WorkflowNodeResultsRead | WorkflowAbsent | \
-     WorkflowHandleDatabaseOperationFailed | WorkflowHandleStoredDataInvalid";
+     RunHandleDatabaseOperationFailed | RunHandleStoredDataInvalid";
 const WORKFLOW_NODE_RESULT_OUTCOME: &str = "StoredNodeResultRecord | NodeResultNotStored | \
-     NodeAbsent | WorkflowAbsent | WorkflowHandleDatabaseOperationFailed | \
-     WorkflowHandleStoredDataInvalid";
+     NodeAbsent | WorkflowAbsent | RunHandleDatabaseOperationFailed | \
+     RunHandleStoredDataInvalid";
 const WORKFLOW_NODES_OUTCOME: &str =
-    "WorkflowNodesRead | WorkflowAbsent | WorkflowHandleDatabaseOperationFailed | WorkflowHandleStoredDataInvalid";
+    "WorkflowNodesRead | WorkflowAbsent | RunHandleDatabaseOperationFailed | RunHandleStoredDataInvalid";
 
 const START_ATTEMPT_OUTCOME: &str =
     "AttemptStarted | AttemptMissed | DeadlineBeforeStart | StartFailed";
@@ -4855,21 +4854,21 @@ const IMPORTS: &[StubImport] = &[
     StubImport {
         module: "horsies._catalog.workflow_handle_errors",
         names: &[
-            "WorkflowHandleDatabaseOperationFailed",
-            "WorkflowHandleResumeRecoveryFailed",
-            "WorkflowHandleStoredDataInvalid",
+            "RunHandleDatabaseOperationFailed",
+            "RunHandleResumeRecoveryFailed",
+            "RunHandleStoredDataInvalid",
         ],
     },
     StubImport {
         module: "horsies._catalog.workflow_start_errors",
         names: &[
-            "WorkflowStartCommandConflict",
-            "WorkflowStartEnqueueFailed",
-            "WorkflowStartIdConflict",
-            "WorkflowStartReleaseLineMigrationFailed",
-            "WorkflowStartReleaseLineNewer",
-            "WorkflowStartReleaseLineNotYetAdvanced",
-            "WorkflowStartReleaseLineSuperseded",
+            "RunStartCommandConflict",
+            "RunStartEnqueueFailed",
+            "RunStartIdConflict",
+            "RunStartReleaseLineMigrationFailed",
+            "RunStartReleaseLineNewer",
+            "RunStartReleaseLineNotYetAdvanced",
+            "RunStartReleaseLineSuperseded",
         ],
     },
 ];

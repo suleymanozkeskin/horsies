@@ -9,8 +9,8 @@ from typing import Literal, final
 
 from horsies._catalog.broker_errors import DatabaseCoreEnqueueError, DatabaseCoreSchemaInstallError, DatabaseInvalidInput, DatabaseInvalidJsonPayload, DatabaseListenerDisabled, DatabaseOperationFailed
 from horsies._catalog.monitoring_errors import MonitoringQueryCoreError, TaskActionCoreError
-from horsies._catalog.workflow_handle_errors import WorkflowHandleDatabaseOperationFailed, WorkflowHandleResumeRecoveryFailed, WorkflowHandleStoredDataInvalid
-from horsies._catalog.workflow_start_errors import WorkflowStartCommandConflict, WorkflowStartEnqueueFailed, WorkflowStartIdConflict, WorkflowStartReleaseLineMigrationFailed, WorkflowStartReleaseLineNewer, WorkflowStartReleaseLineNotYetAdvanced, WorkflowStartReleaseLineSuperseded
+from horsies._catalog.workflow_handle_errors import RunHandleDatabaseOperationFailed, RunHandleResumeRecoveryFailed, RunHandleStoredDataInvalid
+from horsies._catalog.workflow_start_errors import RunStartCommandConflict, RunStartEnqueueFailed, RunStartIdConflict, RunStartReleaseLineMigrationFailed, RunStartReleaseLineNewer, RunStartReleaseLineNotYetAdvanced, RunStartReleaseLineSuperseded
 
 
 class CoreError(Exception):
@@ -308,21 +308,21 @@ class CoreHandle:
         on the callback thread for each sub-workflow child that an operation builds. A second
         registration raises RuntimeError. Starts nothing.
         """
-    def start_workflow(self, request: WorkflowStartRequest) -> WorkflowStarted | WorkflowExists | WorkflowStartIdConflict | WorkflowStartCommandConflict | WorkflowStartEnqueueFailed | WorkflowStartReleaseLineNewer | WorkflowStartReleaseLineSuperseded | WorkflowStartReleaseLineNotYetAdvanced | WorkflowStartReleaseLineMigrationFailed:
+    def start_workflow(self, request: WorkflowStartRequest) -> WorkflowStarted | WorkflowExists | RunStartIdConflict | RunStartCommandConflict | RunStartEnqueueFailed | RunStartReleaseLineNewer | RunStartReleaseLineSuperseded | RunStartReleaseLineNotYetAdvanced | RunStartReleaseLineMigrationFailed:
         """Start one workflow. Writes; a caller that leaves does not stop it. The children of its
         sub-workflow roots come from the child spec source. A build that raised (KeyboardInterrupt,
         SystemExit, or an Exception such as SerializationError) rolls the start back and raises it
         again. With no child spec source it raises RuntimeError.
         """
-    def start_workflow_async(self, request: WorkflowStartRequest) -> asyncio.Future[WorkflowStarted | WorkflowExists | WorkflowStartIdConflict | WorkflowStartCommandConflict | WorkflowStartEnqueueFailed | WorkflowStartReleaseLineNewer | WorkflowStartReleaseLineSuperseded | WorkflowStartReleaseLineNotYetAdvanced | WorkflowStartReleaseLineMigrationFailed]:
+    def start_workflow_async(self, request: WorkflowStartRequest) -> asyncio.Future[WorkflowStarted | WorkflowExists | RunStartIdConflict | RunStartCommandConflict | RunStartEnqueueFailed | RunStartReleaseLineNewer | RunStartReleaseLineSuperseded | RunStartReleaseLineNotYetAdvanced | RunStartReleaseLineMigrationFailed]:
         """The awaitable form of the method above."""
-    def resume_workflow(self, workflow_id: uuid.UUID) -> WorkflowResumed | WorkflowNotPaused | WorkflowAbsent | WorkflowHandleDatabaseOperationFailed | WorkflowHandleStoredDataInvalid | WorkflowHandleResumeRecoveryFailed:
+    def resume_workflow(self, workflow_id: uuid.UUID) -> WorkflowResumed | WorkflowNotPaused | WorkflowAbsent | RunHandleDatabaseOperationFailed | RunHandleStoredDataInvalid | RunHandleResumeRecoveryFailed:
         """Resume one workflow tree. Writes; a caller that leaves does not stop it. The child starts
         it owes build their children through the child spec source. A build that raised
         KeyboardInterrupt or SystemExit raises it again; one that raised an Exception raises it
         again when the resume failed with it. With no child spec source it raises RuntimeError.
         """
-    def resume_workflow_async(self, workflow_id: uuid.UUID) -> asyncio.Future[WorkflowResumed | WorkflowNotPaused | WorkflowAbsent | WorkflowHandleDatabaseOperationFailed | WorkflowHandleStoredDataInvalid | WorkflowHandleResumeRecoveryFailed]:
+    def resume_workflow_async(self, workflow_id: uuid.UUID) -> asyncio.Future[WorkflowResumed | WorkflowNotPaused | WorkflowAbsent | RunHandleDatabaseOperationFailed | RunHandleStoredDataInvalid | RunHandleResumeRecoveryFailed]:
         """The awaitable form of the method above."""
     def finish_workflow_node_async(self, request: NodeFinishRequest) -> asyncio.Future[NodeFinished | NodeFinishFailed]:
         """Phase 2 of one finished workflow task. Writes; the child starts it owes build their
@@ -354,17 +354,17 @@ class CoreHandle:
         """Settle the claimed workflow tasks of one claim pass. Writes, one statement per 1000
         claims. A request with no claim sends nothing.
         """
-    def pause_workflow(self, workflow_id: uuid.UUID) -> WorkflowPaused | WorkflowNotRunning | WorkflowAbsent | WorkflowHandleDatabaseOperationFailed | WorkflowHandleStoredDataInvalid:
+    def pause_workflow(self, workflow_id: uuid.UUID) -> WorkflowPaused | WorkflowNotRunning | WorkflowAbsent | RunHandleDatabaseOperationFailed | RunHandleStoredDataInvalid:
         """Pause one workflow tree. Writes, in one statement; a caller that leaves does not stop
         it. A row outside the function's contract raises PanicException.
         """
-    def pause_workflow_async(self, workflow_id: uuid.UUID) -> asyncio.Future[WorkflowPaused | WorkflowNotRunning | WorkflowAbsent | WorkflowHandleDatabaseOperationFailed | WorkflowHandleStoredDataInvalid]:
+    def pause_workflow_async(self, workflow_id: uuid.UUID) -> asyncio.Future[WorkflowPaused | WorkflowNotRunning | WorkflowAbsent | RunHandleDatabaseOperationFailed | RunHandleStoredDataInvalid]:
         """The awaitable form of the method above."""
-    def cancel_workflow(self, workflow_id: uuid.UUID) -> WorkflowCancelled | WorkflowNotCancellable | WorkflowAbsent | WorkflowHandleDatabaseOperationFailed | WorkflowHandleStoredDataInvalid:
+    def cancel_workflow(self, workflow_id: uuid.UUID) -> WorkflowCancelled | WorkflowNotCancellable | WorkflowAbsent | RunHandleDatabaseOperationFailed | RunHandleStoredDataInvalid:
         """Cancel one workflow tree. Writes, in one statement; a caller that leaves does not stop
         it. A row outside the function's contract raises PanicException.
         """
-    def cancel_workflow_async(self, workflow_id: uuid.UUID) -> asyncio.Future[WorkflowCancelled | WorkflowNotCancellable | WorkflowAbsent | WorkflowHandleDatabaseOperationFailed | WorkflowHandleStoredDataInvalid]:
+    def cancel_workflow_async(self, workflow_id: uuid.UUID) -> asyncio.Future[WorkflowCancelled | WorkflowNotCancellable | WorkflowAbsent | RunHandleDatabaseOperationFailed | RunHandleStoredDataInvalid]:
         """The awaitable form of the method above."""
     def delete_expired_workflows_async(self, older_than_hours: int, batch_size: int, budget_ms: int) -> asyncio.Future[WorkflowsDeleted | WorkflowDeleteFailed]:
         """One workflow retention pass of the reaper, in batches until one deletes nothing or the
@@ -375,30 +375,30 @@ class CoreHandle:
         """Expire the PAUSED workflows older than older_than_us microseconds, at most batch_size,
         oldest first. Writes; each candidate commits alone.
         """
-    def workflow_status(self, workflow_id: uuid.UUID) -> WorkflowStatusRead | WorkflowAbsent | WorkflowHandleDatabaseOperationFailed | WorkflowHandleStoredDataInvalid:
+    def workflow_status(self, workflow_id: uuid.UUID) -> WorkflowStatusRead | WorkflowAbsent | RunHandleDatabaseOperationFailed | RunHandleStoredDataInvalid:
         """The status of one workflow. Reads only."""
-    def workflow_status_async(self, workflow_id: uuid.UUID) -> asyncio.Future[WorkflowStatusRead | WorkflowAbsent | WorkflowHandleDatabaseOperationFailed | WorkflowHandleStoredDataInvalid]:
+    def workflow_status_async(self, workflow_id: uuid.UUID) -> asyncio.Future[WorkflowStatusRead | WorkflowAbsent | RunHandleDatabaseOperationFailed | RunHandleStoredDataInvalid]:
         """The awaitable form of the method above."""
-    def wait_workflow_result(self, workflow_id: uuid.UUID, *, timeout_ms: int | None) -> WorkflowCompletedRead | WorkflowEndedRead | WorkflowPausedRead | WaitTimedOut | WorkflowAbsent | WorkflowHandleDatabaseOperationFailed | WorkflowHandleStoredDataInvalid:
+    def wait_workflow_result(self, workflow_id: uuid.UUID, *, timeout_ms: int | None) -> WorkflowCompletedRead | WorkflowEndedRead | WorkflowPausedRead | WaitTimedOut | WorkflowAbsent | RunHandleDatabaseOperationFailed | RunHandleStoredDataInvalid:
         """Wait for the end of one workflow, up to timeout_ms (no limit for None). Reads only; a
         caller that leaves drops the wait and its subscription. Bounded by the limit plus the bound
         of a blocking call; not bounded with no limit. A negative timeout raises OverflowError.
         """
-    def wait_workflow_result_async(self, workflow_id: uuid.UUID, *, timeout_ms: int | None) -> asyncio.Future[WorkflowCompletedRead | WorkflowEndedRead | WorkflowPausedRead | WaitTimedOut | WorkflowAbsent | WorkflowHandleDatabaseOperationFailed | WorkflowHandleStoredDataInvalid]:
+    def wait_workflow_result_async(self, workflow_id: uuid.UUID, *, timeout_ms: int | None) -> asyncio.Future[WorkflowCompletedRead | WorkflowEndedRead | WorkflowPausedRead | WaitTimedOut | WorkflowAbsent | RunHandleDatabaseOperationFailed | RunHandleStoredDataInvalid]:
         """The awaitable form of the method above. A cancelled await drops the wait and its
         subscription.
         """
-    def workflow_node_results(self, workflow_id: uuid.UUID) -> WorkflowNodeResultsRead | WorkflowAbsent | WorkflowHandleDatabaseOperationFailed | WorkflowHandleStoredDataInvalid:
+    def workflow_node_results(self, workflow_id: uuid.UUID) -> WorkflowNodeResultsRead | WorkflowAbsent | RunHandleDatabaseOperationFailed | RunHandleStoredDataInvalid:
         """The nodes of one workflow that store a result. Reads only."""
-    def workflow_node_results_async(self, workflow_id: uuid.UUID) -> asyncio.Future[WorkflowNodeResultsRead | WorkflowAbsent | WorkflowHandleDatabaseOperationFailed | WorkflowHandleStoredDataInvalid]:
+    def workflow_node_results_async(self, workflow_id: uuid.UUID) -> asyncio.Future[WorkflowNodeResultsRead | WorkflowAbsent | RunHandleDatabaseOperationFailed | RunHandleStoredDataInvalid]:
         """The awaitable form of the method above."""
-    def workflow_node_result(self, workflow_id: uuid.UUID, node_id: str) -> StoredNodeResultRecord | NodeResultNotStored | NodeAbsent | WorkflowAbsent | WorkflowHandleDatabaseOperationFailed | WorkflowHandleStoredDataInvalid:
+    def workflow_node_result(self, workflow_id: uuid.UUID, node_id: str) -> StoredNodeResultRecord | NodeResultNotStored | NodeAbsent | WorkflowAbsent | RunHandleDatabaseOperationFailed | RunHandleStoredDataInvalid:
         """The stored result of one node. Reads only."""
-    def workflow_node_result_async(self, workflow_id: uuid.UUID, node_id: str) -> asyncio.Future[StoredNodeResultRecord | NodeResultNotStored | NodeAbsent | WorkflowAbsent | WorkflowHandleDatabaseOperationFailed | WorkflowHandleStoredDataInvalid]:
+    def workflow_node_result_async(self, workflow_id: uuid.UUID, node_id: str) -> asyncio.Future[StoredNodeResultRecord | NodeResultNotStored | NodeAbsent | WorkflowAbsent | RunHandleDatabaseOperationFailed | RunHandleStoredDataInvalid]:
         """The awaitable form of the method above."""
-    def workflow_nodes(self, workflow_id: uuid.UUID) -> WorkflowNodesRead | WorkflowAbsent | WorkflowHandleDatabaseOperationFailed | WorkflowHandleStoredDataInvalid:
+    def workflow_nodes(self, workflow_id: uuid.UUID) -> WorkflowNodesRead | WorkflowAbsent | RunHandleDatabaseOperationFailed | RunHandleStoredDataInvalid:
         """The nodes of one workflow in index order. Reads only."""
-    def workflow_nodes_async(self, workflow_id: uuid.UUID) -> asyncio.Future[WorkflowNodesRead | WorkflowAbsent | WorkflowHandleDatabaseOperationFailed | WorkflowHandleStoredDataInvalid]:
+    def workflow_nodes_async(self, workflow_id: uuid.UUID) -> asyncio.Future[WorkflowNodesRead | WorkflowAbsent | RunHandleDatabaseOperationFailed | RunHandleStoredDataInvalid]:
         """The awaitable form of the method above."""
     def task_info(self, task_id: uuid.UUID, *, include_result: bool, include_failed_reason: bool, include_attempts: bool) -> TaskInfoRecord | TaskInfoNotFound | DatabaseOperationFailed | DatabaseInvalidJsonPayload:
         """The info of one task. Installs the schema once per handle first; then reads only."""

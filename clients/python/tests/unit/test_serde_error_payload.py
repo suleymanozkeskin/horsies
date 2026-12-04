@@ -33,7 +33,7 @@ from horsies.core.models.tasks import (
     TaskError,
 )
 from horsies.core.models.workflow.context import SubWorkflowSummary
-from horsies.core.models.workflow.enums import WorkflowStatus
+from horsies.core.models.workflow.enums import RunState
 
 
 def _decode_envelope(wire: str) -> dict[str, Any]:
@@ -170,7 +170,7 @@ class TestSerializeErrorPayloadFlattensException:
         intact.
         """
         summary: SubWorkflowSummary[Any] = SubWorkflowSummary(
-            status=WorkflowStatus.FAILED,
+            status=RunState.FAILED,
             output=None,
             total_nodes=1,
             completed_nodes=0,

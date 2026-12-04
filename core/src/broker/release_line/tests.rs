@@ -459,7 +459,7 @@ async fn a_workflow_pause_resume_or_cancel_while_the_advance_migrates_is_release
         ("resume", resumed.map(|_| ())),
     ] {
         let error = refused.expect_err(operation);
-        let crate::WorkflowHandleError::DatabaseOperationFailed {
+        let crate::RunHandleError::DatabaseOperationFailed {
             retryable,
             cause: crate::workflow_engine::WorkflowError::Broker(cause),
             ..
@@ -508,7 +508,7 @@ async fn a_workflow_pause_resume_or_cancel_that_meets_a_dropped_function_is_rele
         assert!(
             matches!(
                 &error,
-                crate::WorkflowHandleError::DatabaseOperationFailed {
+                crate::RunHandleError::DatabaseOperationFailed {
                     retryable: false,
                     cause: crate::workflow_engine::WorkflowError::Broker(
                         BrokerError::ReleaseLineSuperseded { own_line, .. }
