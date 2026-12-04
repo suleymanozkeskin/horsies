@@ -24,6 +24,7 @@ from horsies import (
 )
 from horsies.monitoring import (
     AttemptPhasesNotCapturedInfo,
+    NodeAllowFailedNone,
     NodeEndpointNotTerminalInfo,
     NodeEndpointTerminalInfo,
     NodeTimingExactInfo,
@@ -632,7 +633,7 @@ def _real_workflow_detail(
                 node_status=status,
                 is_sub_workflow=False,
                 sub_workflow_id=None,
-                allow_failed_dependencies=False,
+                allow_failed_dependencies=NodeAllowFailedNone(),
                 started_at=now,
                 completed_at=now if status == 'COMPLETED' else None,
                 execution_seconds=0.1 if status == 'COMPLETED' else None,
