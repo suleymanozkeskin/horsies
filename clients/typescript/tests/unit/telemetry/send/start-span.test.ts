@@ -102,7 +102,7 @@ describe("the start span", () => {
       "messaging.system": "horsies",
       "messaging.operation.type": "send",
       "messaging.operation.name": "start",
-      "horsies.workflow.id": WORKFLOW_ID,
+      "horsies.run.id": WORKFLOW_ID,
       "horsies.workflow.name": "nightly",
     });
     assert.equal(span.status.code, otel.SpanStatusCode.UNSET);
@@ -254,7 +254,7 @@ describe("Horsies.create and the start span", () => {
 
     assert.ok(first !== undefined && retry !== undefined && others.length === 0, `two spans, not ${String(sdk.spans().length)}`);
     assert.deepEqual(
-      [first.name, first.attributes["error.type"], first.attributes["horsies.workflow.id"]],
+      [first.name, first.attributes["error.type"], first.attributes["horsies.run.id"]],
       ["start hello", "ENQUEUE_FAILED", WORKFLOW_ID],
     );
     assert.deepEqual([retry.name, retry.status.code], ["start hello", otel.SpanStatusCode.UNSET]);

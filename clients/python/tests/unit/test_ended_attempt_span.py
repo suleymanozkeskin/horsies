@@ -498,9 +498,9 @@ class TestTheSpanOfAnAttemptThatTheWorkerEnded:
         assert span.parent is not None and span.parent.span_id == send.context.span_id
         assert dict(span.attributes or {}) == {
             **_expected_attributes(TIMEOUT_KILL),
-            'horsies.workflow.id': str(WORKFLOW_ID),
-            'horsies.workflow.node': 4,
-            'horsies.workflow.root_id': str(ROOT_WORKFLOW_ID),
+            'horsies.run.id': str(WORKFLOW_ID),
+            'horsies.run.node': 4,
+            'horsies.run.root_id': str(ROOT_WORKFLOW_ID),
         }
         assert nodes.reads == [TASK_ID]
         assert spans.read_failures.counts() == NO_SPAN_READS
@@ -646,7 +646,7 @@ class TestTheNodeReader:
         made = traced.named(SPAN_NAME)
         assert len(made) == 3
         assert all(
-            (span.attributes or {}).get('horsies.workflow.node') == 4 for span in made
+            (span.attributes or {}).get('horsies.run.node') == 4 for span in made
         )
         assert nodes.reads == [TASK_ID] * 3
         assert span_read_counts_of(spans) == NO_SPAN_READS

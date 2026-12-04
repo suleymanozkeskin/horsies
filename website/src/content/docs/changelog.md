@@ -13,6 +13,14 @@ there is no migration contract between pre-1.0 versions.
 
 ## Unreleased
 
+- **Breaking: three span attributes are renamed, in every client.** The span
+  attributes `horsies.workflow.id`, `horsies.workflow.node` and
+  `horsies.workflow.root_id` are now `horsies.run.id`, `horsies.run.node` and
+  `horsies.run.root_id` in the Python, Rust and TypeScript clients.
+  `horsies.workflow.name` is unchanged. A trace query or a dashboard that
+  filters on an old name must use the new name. During a rolling deploy, one
+  trace can hold both names until every process runs this build.
+
 - **The texts of a stored exception record are cut, in every client.** The
   `type`, `module`, `message` and `repr` of a stored exception record are at
   most `MAX_EXCEPTION_TEXT_BYTES` (16 KiB) of UTF-8 and the `traceback` at most

@@ -30,7 +30,7 @@ use uuid::Uuid;
 use super::carrier::{attempt_parent_of, AttemptParent};
 use super::{
     ERROR_TYPE_KEY, MESSAGING_DESTINATION_NAME_KEY, MESSAGING_MESSAGE_ID_KEY,
-    MESSAGING_OPERATION_TYPE_KEY, MESSAGING_SYSTEM, MESSAGING_SYSTEM_KEY, WORKFLOW_ID_KEY,
+    MESSAGING_OPERATION_TYPE_KEY, MESSAGING_SYSTEM, MESSAGING_SYSTEM_KEY, RUN_ID_KEY,
 };
 use crate::telemetry::{body_span, ATTEMPT_SPAN_TARGET};
 
@@ -39,9 +39,9 @@ const PROCESS_OPERATION: &str = "process";
 const EXECUTION_KEY: &str = "horsies.task.execution";
 const WORKER_ID_KEY: &str = "horsies.worker.id";
 /// The index of the workflow node that links the task.
-const WORKFLOW_NODE_KEY: &str = "horsies.workflow.node";
+const RUN_NODE_KEY: &str = "horsies.run.node";
 /// The top-level workflow of the tree of the node that links the task.
-const WORKFLOW_ROOT_ID_KEY: &str = "horsies.workflow.root_id";
+const RUN_ROOT_ID_KEY: &str = "horsies.run.root_id";
 
 /// The body scope of a worker child: each task body runs inside its
 /// attempt span.
@@ -120,8 +120,8 @@ fn set_workflow_attributes(span: &tracing::Span, workflow: RunWorkflow) {
     }
 }
 
-/// `horsies.workflow.id`, `horsies.workflow.node` (the node index) and
-/// `horsies.workflow.root_id` for a task that a workflow node links; none
+/// `horsies.run.id`, `horsies.run.node` (the node index) and
+/// `horsies.run.root_id` for a task that a workflow node links; none
 /// for another task. The span of an attempt that the worker ended has the
 /// same set for the node that the handler child read. Pure.
 pub(super) fn workflow_attributes(workflow: RunWorkflow) -> Vec<KeyValue> {
@@ -132,9 +132,9 @@ pub(super) fn workflow_attributes(workflow: RunWorkflow) -> Vec<KeyValue> {
             node_index,
             root_workflow_id,
         } => vec![
-            KeyValue::new(WORKFLOW_ID_KEY, workflow_id.to_string()),
-            KeyValue::new(WORKFLOW_NODE_KEY, i64::from(node_index.get())),
-            KeyValue::new(WORKFLOW_ROOT_ID_KEY, root_workflow_id.to_string()),
+            KeyValue::new(RUN_ID_KEY, workflow_id.to_string()),
+            KeyValue::new(RUN_NODE_KEY, i64::from(node_index.get())),
+            KeyValue::new(RUN_ROOT_ID_KEY, root_workflow_id.to_string()),
         ],
     }
 }

@@ -47,9 +47,9 @@ import {
   TASK_ID_KEY,
   TASK_NAME_KEY,
   WORKER_ID_KEY,
-  WORKFLOW_ID_KEY,
-  WORKFLOW_NODE_KEY,
-  WORKFLOW_ROOT_ID_KEY,
+  RUN_ID_KEY,
+  RUN_NODE_KEY,
+  RUN_ROOT_ID_KEY,
 } from "./attributes.ts";
 import { asciiLowerCase, extractedContextOf } from "./carrier.ts";
 import { flushTracerProvider } from "./flush.ts";
@@ -347,16 +347,16 @@ export function runAttributes(facts: RunSpanFacts): OtelAttributes {
   };
 }
 
-/** `horsies.workflow.id`, `.node` and `.root_id` of a task that a workflow node links; none for another task. Pure. */
+/** `horsies.run.id`, `.node` and `.root_id` of a task that a workflow node links; none for another task. Pure. */
 export function workflowAttributes(workflow: BodyWorkflowRecord): OtelAttributes {
   switch (workflow.kind) {
     case "notInWorkflow":
       return {};
     case "inWorkflow":
       return {
-        [WORKFLOW_ID_KEY]: workflow.workflowId,
-        [WORKFLOW_NODE_KEY]: workflow.nodeIndex,
-        [WORKFLOW_ROOT_ID_KEY]: workflow.rootWorkflowId,
+        [RUN_ID_KEY]: workflow.workflowId,
+        [RUN_NODE_KEY]: workflow.nodeIndex,
+        [RUN_ROOT_ID_KEY]: workflow.rootWorkflowId,
       };
     default:
       return unreachable(workflow, "workflowAttributes");

@@ -322,7 +322,7 @@ ended at the deadline is `AttemptEndReportedByChild` with
 child makes none (one attempt, one span). For a workflow task the
 handler child reads the node by the task id (one bounded core read, only for
 these attempts, on one reader thread with a queue of at most 1,000 spans:
-never on the event path) and sets `horsies.workflow.*`. A failed read, a
+never on the event path) and sets `horsies.run.*`. A failed read, a
 full queue and a span still queued at the stop leave them out; the worker
 metric `horsies.spans.worker_ended.read_failures{reason}` (`read_failed`,
 `not_read`) counts them. The worker then starts the handler child also
@@ -388,7 +388,7 @@ def set_up_child_tracing() -> None:
 - Attempt attributes: `horsies.task.id`, `horsies.task.name`,
   `horsies.task.attempt` (from 1), `horsies.task.execution`,
   `horsies.queue`, `horsies.worker.id`, `messaging.*`; for a workflow task
-  `horsies.workflow.id`, `horsies.workflow.node`, `horsies.workflow.root_id`.
+  `horsies.run.id`, `horsies.run.node`, `horsies.run.root_id`.
   Status: unset for a value; ERROR with `error.type` = the error code;
   ERROR with `TASK_TIMEOUT` when the deadline of a shared run fired in its
   child before the body ended (the end that the child reports); ERROR with

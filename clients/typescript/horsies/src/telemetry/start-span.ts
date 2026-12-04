@@ -24,7 +24,7 @@ import {
   MESSAGING_SYSTEM_KEY,
   SEND_OPERATION,
   START_OPERATION,
-  WORKFLOW_ID_KEY,
+  RUN_ID_KEY,
   WORKFLOW_NAME_KEY,
 } from "./attributes.ts";
 import { NO_CARRIER, sendTraceOf } from "./carrier.ts";
@@ -103,7 +103,7 @@ function openStartSpan(deps: StartTelemetryDeps, facts: StartSpanFacts): OpenedS
           [MESSAGING_SYSTEM_KEY]: MESSAGING_SYSTEM,
           [MESSAGING_OPERATION_TYPE_KEY]: SEND_OPERATION,
           [MESSAGING_OPERATION_NAME_KEY]: START_OPERATION,
-          [WORKFLOW_ID_KEY]: facts.workflowId,
+          [RUN_ID_KEY]: facts.workflowId,
           [WORKFLOW_NAME_KEY]: facts.workflowName,
         },
       },

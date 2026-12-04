@@ -2572,3 +2572,32 @@ replace = ''''''
 command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/testing/run.test.ts'''
 expect = "fail"
 timeout_minutes = 45
+
+# ---- Span attributes: the run id, node and root id of a workflow task keep their horsies.run.* names ----
+
+[[check]]
+id = "python-attempt-span-run-node-attribute-name"
+file = "clients/python/horsies/core/telemetry/attempt_otel.py"
+find = """RUN_NODE_KEY: Final = 'horsies.run.node'"""
+replace = """RUN_NODE_KEY: Final = 'horsies.workflow.node'"""
+command = "cd clients/python && uv run pytest tests/unit/test_attempt_span.py -q"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "typescript-attempt-span-run-node-attribute-name"
+file = "clients/typescript/horsies/src/telemetry/attributes.ts"
+find = '''export const RUN_NODE_KEY = "horsies.run.node";'''
+replace = '''export const RUN_NODE_KEY = "horsies.workflow.node";'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/telemetry/attempt/attempt-span.test.ts'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "rust-attempt-span-run-node-attribute-name"
+file = "clients/rust/horsies/src/otel/attempt.rs"
+find = '''const RUN_NODE_KEY: &str = "horsies.run.node";'''
+replace = '''const RUN_NODE_KEY: &str = "horsies.workflow.node";'''
+command = 'cargo test -p horsies --lib --features otel otel::attempt::tests::the_attempt_span_of_a_workflow_task_names_its_workflow_node_and_root -- --exact'
+expect = "fail"
+timeout_minutes = 45

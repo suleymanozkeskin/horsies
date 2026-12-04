@@ -510,9 +510,9 @@ class TestTheSpanOfEachPlace:
 
         assert isinstance(returned, SetRunning), returned
         attributes = dict(traced.one(f'run {place.task_name}').attributes or {})
-        assert attributes['horsies.workflow.id'] == str(WORKFLOW_ID)
-        assert attributes['horsies.workflow.node'] == 4
-        assert attributes['horsies.workflow.root_id'] == str(ROOT_WORKFLOW_ID)
+        assert attributes['horsies.run.id'] == str(WORKFLOW_ID)
+        assert attributes['horsies.run.node'] == 4
+        assert attributes['horsies.run.root_id'] == str(ROOT_WORKFLOW_ID)
         assert attributes['horsies.task.attempt'] == 2
         assert attributes['horsies.queue'] == QUEUE_NAME
 
@@ -728,13 +728,13 @@ class TestTheAttributesOfASubject:
     def test_a_workflow_task_has_the_workflow_id_the_node_index_and_the_root(self) -> None:
         workflow = InWorkflow(workflow_id=WORKFLOW_ID, node_index=0, root_workflow_id=ROOT_WORKFLOW_ID)
         attributes = attempt_otel.attempt_attributes(_subject(workflow=workflow))
-        assert attributes['horsies.workflow.id'] == str(WORKFLOW_ID)
-        assert attributes['horsies.workflow.node'] == 0
-        assert attributes['horsies.workflow.root_id'] == str(ROOT_WORKFLOW_ID)
+        assert attributes['horsies.run.id'] == str(WORKFLOW_ID)
+        assert attributes['horsies.run.node'] == 0
+        assert attributes['horsies.run.root_id'] == str(ROOT_WORKFLOW_ID)
         assert attempt_otel.workflow_attributes(workflow) == {
-            'horsies.workflow.id': str(WORKFLOW_ID),
-            'horsies.workflow.node': 0,
-            'horsies.workflow.root_id': str(ROOT_WORKFLOW_ID),
+            'horsies.run.id': str(WORKFLOW_ID),
+            'horsies.run.node': 0,
+            'horsies.run.root_id': str(ROOT_WORKFLOW_ID),
         }
         assert attempt_otel.workflow_attributes(NotInWorkflow()) == {}
 

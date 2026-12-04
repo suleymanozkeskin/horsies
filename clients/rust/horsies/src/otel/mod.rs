@@ -47,8 +47,8 @@
 //! `horsies.queue`, `horsies.worker.id`, `messaging.system`,
 //! `messaging.operation.type` (`process`), `messaging.destination.name` (the
 //! queue) and `messaging.message.id`, and, for a task that a workflow node
-//! links, `horsies.workflow.id`, `horsies.workflow.node` (the node index) and
-//! `horsies.workflow.root_id` (the top-level workflow of its tree), as the
+//! links, `horsies.run.id`, `horsies.run.node` (the node index) and
+//! `horsies.run.root_id` (the top-level workflow of its tree), as the
 //! start read them. The task id, the task name and the attempt are fields of
 //! the `tracing` span, so each log record of the body carries them. Its
 //! status stays unset when the body returned a value, and is ERROR with `error.type`
@@ -115,7 +115,7 @@ const MESSAGING_DESTINATION_NAME_KEY: &str = "messaging.destination.name";
 const MESSAGING_MESSAGE_ID_KEY: &str = "messaging.message.id";
 const ERROR_TYPE_KEY: &str = "error.type";
 const TASK_ID_KEY: &str = "horsies.task.id";
-const WORKFLOW_ID_KEY: &str = "horsies.workflow.id";
+const RUN_ID_KEY: &str = "horsies.run.id";
 const WORKFLOW_NAME_KEY: &str = "horsies.workflow.name";
 
 #[cfg(test)]

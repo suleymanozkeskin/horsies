@@ -35,7 +35,7 @@ use super::carrier::send_trace_of;
 use super::{
     instrumentation_scope, ERROR_TYPE_KEY, MESSAGING_DESTINATION_NAME_KEY,
     MESSAGING_MESSAGE_ID_KEY, MESSAGING_OPERATION_NAME_KEY, MESSAGING_OPERATION_TYPE_KEY,
-    MESSAGING_SYSTEM, MESSAGING_SYSTEM_KEY, TASK_ID_KEY, WORKFLOW_ID_KEY, WORKFLOW_NAME_KEY,
+    MESSAGING_SYSTEM, MESSAGING_SYSTEM_KEY, RUN_ID_KEY, TASK_ID_KEY, WORKFLOW_NAME_KEY,
 };
 use crate::telemetry::{CallEnd, TaskSendSubject, WorkflowStartSubject};
 
@@ -236,7 +236,7 @@ where
             KeyValue::new(MESSAGING_SYSTEM_KEY, MESSAGING_SYSTEM),
             KeyValue::new(MESSAGING_OPERATION_TYPE_KEY, SEND_OPERATION),
             KeyValue::new(MESSAGING_OPERATION_NAME_KEY, START_OPERATION),
-            KeyValue::new(WORKFLOW_ID_KEY, subject.workflow_id.to_string()),
+            KeyValue::new(RUN_ID_KEY, subject.workflow_id.to_string()),
             KeyValue::new(WORKFLOW_NAME_KEY, subject.workflow_name.to_owned()),
         ]);
     let context = parent.with_span(tracer.build_with_context(builder, parent));

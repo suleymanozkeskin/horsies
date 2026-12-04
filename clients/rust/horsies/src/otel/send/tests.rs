@@ -321,7 +321,7 @@ fn a_workflow_start_span_carries_the_start_and_its_error() {
         ("messaging.system", "horsies"),
         ("messaging.operation.type", "send"),
         ("messaging.operation.name", "start"),
-        ("horsies.workflow.id", workflow_id_text.as_str()),
+        ("horsies.run.id", workflow_id_text.as_str()),
         ("horsies.workflow.name", WORKFLOW_NAME),
         (LabelName::ErrorCode.attribute_key(), "WORKFLOW_ID_CONFLICT"),
     ] {

@@ -81,7 +81,7 @@ Set the same propagator in each process that sends and in each worker child.
 - A sub-workflow that starts later copies the pair of its parent workflow.
 - Each task row of a workflow node copies the pair of its workflow.
 
-So every attempt of every task of a workflow, at every depth, is a child of the one `start <workflow_name>` span. An attempt span of a task that a workflow node links has `horsies.workflow.id`, `horsies.workflow.node` and `horsies.workflow.root_id`.
+So every attempt of every task of a workflow, at every depth, is a child of the one `start <workflow_name>` span. An attempt span of a task that a workflow node links has `horsies.run.id`, `horsies.run.node` and `horsies.run.root_id`.
 
 ## Scheduled Tasks and Reruns
 
@@ -106,10 +106,10 @@ The `horsies.*` attributes are the names of horsies. The `messaging.*` attribute
 | `horsies.task.attempt` | No | No | Yes | The attempt number, from 1 |
 | `horsies.task.execution` | No | No | Yes | The execution class of the child that ran the attempt: `ISOLATED`, `SHARED_ASYNC` or `SHARED_THREAD` |
 | `horsies.worker.id` | No | No | Yes | The id of the worker that claimed the task |
-| `horsies.workflow.id` | No | Yes | Workflow tasks | The id of the workflow of the node; for a start, the id of the started workflow |
+| `horsies.run.id` | No | Yes | Workflow tasks | The id of the workflow of the node; for a start, the id of the started workflow |
 | `horsies.workflow.name` | No | Yes | No | The workflow name |
-| `horsies.workflow.node` | No | No | Workflow tasks | The index of the node |
-| `horsies.workflow.root_id` | No | No | Workflow tasks | The id of the top-level workflow of the tree |
+| `horsies.run.node` | No | No | Workflow tasks | The index of the node |
+| `horsies.run.root_id` | No | No | Workflow tasks | The id of the top-level workflow of the tree |
 | `error.type` | On error | On error | On error | See [Status](#status) |
 
 ## Status
@@ -161,7 +161,7 @@ Set the tracer provider of the handler child in its start hook (Python `@app.on_
 
 The worker does not know the workflow node of a workflow task: the start write of the child reads it. For an attempt of a workflow task that the worker ended, the handler child reads the node by the task id, with at most 1 second for a connection and 1 second for the statement. The read never holds an event: the span waits in a queue of at most 1,000 spans, and one reader reads the node of each span in turn, then makes it.
 
-- When the read fails or finds no node, or the queue is full, or the worker stops first, the span has no `horsies.workflow.*` attribute. The stored carrier still places it in the trace of the workflow start. `horsies.spans.worker_ended.read_failures{reason}` counts these spans: `read_failed` and `not_read`.
+- When the read fails or finds no node, or the queue is full, or the worker stops first, the span has no `horsies.run.*` attribute. The stored carrier still places it in the trace of the workflow start. `horsies.spans.worker_ended.read_failures{reason}` counts these spans: `read_failed` and `not_read`.
 - The span is made on the thread or task of the handler child that hands out the events. A span processor that exports in `on_end` delays the events by its export: use a batch span processor.
 
 ## The Trace Id of a Task
