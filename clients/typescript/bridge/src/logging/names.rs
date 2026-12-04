@@ -54,12 +54,12 @@ pub enum LoggerName {
     Web,
     #[napi(value = "horsies.worker")]
     Worker,
-    #[napi(value = "horsies.workflow.engine")]
-    WorkflowEngine,
-    #[napi(value = "horsies.workflow.handle")]
-    WorkflowHandle,
-    #[napi(value = "horsies.workflow.recovery")]
-    WorkflowRecovery,
+    #[napi(value = "horsies.run.engine")]
+    RunEngine,
+    #[napi(value = "horsies.run.handle")]
+    RunHandle,
+    #[napi(value = "horsies.run.recovery")]
+    RunRecovery,
 }
 
 impl LoggerName {
@@ -84,9 +84,9 @@ impl LoggerName {
         Self::Telemetry,
         Self::Web,
         Self::Worker,
-        Self::WorkflowEngine,
-        Self::WorkflowHandle,
-        Self::WorkflowRecovery,
+        Self::RunEngine,
+        Self::RunHandle,
+        Self::RunRecovery,
     ];
 
     /// The dotted name of the logger, as a record and an event target name
@@ -109,9 +109,9 @@ impl LoggerName {
             Self::Telemetry => "horsies.telemetry",
             Self::Web => "horsies.web",
             Self::Worker => "horsies.worker",
-            Self::WorkflowEngine => "horsies.workflow.engine",
-            Self::WorkflowHandle => "horsies.workflow.handle",
-            Self::WorkflowRecovery => "horsies.workflow.recovery",
+            Self::RunEngine => "horsies.run.engine",
+            Self::RunHandle => "horsies.run.handle",
+            Self::RunRecovery => "horsies.run.recovery",
         }
     }
 
@@ -145,21 +145,21 @@ const TARGET_ROUTES: [(&str, LoggerName); 21] = [
     ("horsies_core::worker", LoggerName::Worker),
     (
         "horsies_core::workflow_engine::recovery",
-        LoggerName::WorkflowRecovery,
+        LoggerName::RunRecovery,
     ),
     (
         "horsies_core::workflow_engine::recovery_limit",
-        LoggerName::WorkflowRecovery,
+        LoggerName::RunRecovery,
     ),
     (
         "horsies_core::workflow_engine::phase2_recovery",
-        LoggerName::WorkflowRecovery,
+        LoggerName::RunRecovery,
     ),
     (
         "horsies_core::workflow_engine::query",
-        LoggerName::WorkflowHandle,
+        LoggerName::RunHandle,
     ),
-    ("horsies_core::workflow_engine", LoggerName::WorkflowEngine),
+    ("horsies_core::workflow_engine", LoggerName::RunEngine),
     // The explicit targets of the core: the claim pass of the worker, and
     // the listener of the statement layer (`horsies_core::db`).
     ("horsies::claim", LoggerName::Worker),
@@ -228,11 +228,11 @@ mod tests {
             ("horsies_core::worker::worker", LoggerName::Worker),
             (
                 "horsies_core::workflow_engine::recovery_limit",
-                LoggerName::WorkflowRecovery,
+                LoggerName::RunRecovery,
             ),
             (
                 "horsies_core::workflow_engine::engine",
-                LoggerName::WorkflowEngine,
+                LoggerName::RunEngine,
             ),
             (
                 "horsies_core::core::history::maintenance::pruning",

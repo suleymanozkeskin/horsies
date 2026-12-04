@@ -301,7 +301,7 @@ impl WorkflowDefinition for AllRegions {
 - The depth limit of nested children is 32. `check()` reports a nesting
   that reaches it for certain (`HRS-036`) or repeats a definition with the
   same parameters at once (`HRS-037`). The walk of one root builds at most
-  320,000 children (`MAX_CHECK_SUBWORKFLOW_BUILDS`); at the bound it stops
+  320,000 children (`MAX_CHECK_CHILD_GRAPH_BUILDS`); at the bound it stops
   and reports `HRS-039`.
 - A failed child gives its node a `TaskError` whose `sub_workflow()` is the
   `SubWorkflowFailure`.
@@ -388,7 +388,7 @@ async fn run_checkout(
 - Register every definition in `main`, so that each process (the worker
   children included) has it.
 
-### `WorkflowStartError`
+### `RunStartError`
 
 An enum with one variant per state: `ValidationFailed { message,
 workflow_name, workflow_id, cause }`, `IdConflict { message,
@@ -404,7 +404,7 @@ id minted for it before the checks. The `cause` of `ValidationFailed` is a
 the `WorkflowError` that the start met; a failed connect or schema install
 is `WorkflowError::Broker`.
 
-| `WorkflowStartErrorCode` | When |
+| `RunStartErrorCode` | When |
 |---|---|
 | `ValidationFailed` | Before any I/O: no definition key, an output type that is not the handle's (`HRS-025`), a sub-workflow node of a definition that is not registered (`HRS-020`), parameters given to a definition without parameters (`HRS-022`), a template build that refused, or a start before the registration in the process |
 | `WorkflowIdConflict` | The id belongs to another workflow name. Nothing was written |
@@ -425,7 +425,7 @@ with the error's id.
 | `workflow_id()` | `Uuid` |
 | `get(wait)` | `Result<TaskOutcome<T, CustomCode>, WorkflowReadError>`: waits while the workflow runs, up to `wait`. A `WaitLimit::Within` limit above `MAX_WAIT_LIMIT_MS` is `InvalidInput`, as the first check |
 | `result_for::<V, E>(&key)` | `Result<TaskOutcome<V, E>, WorkflowReadError>`: one node, read with its types. Not a wait |
-| `status()` | `HandleResult<WorkflowStatus>` |
+| `status()` | `HandleResult<RunState>` |
 | `results()` | `HandleResult<BTreeMap<String, NodeResult>>`: the stored result of each node with a node id |
 | `tasks()` | `HandleResult<Vec<WorkflowNodeInfo>>`: every node in index order |
 | `cancel()` | `HandleResult<()>`: cancels the workflow and its descendants. An ended workflow stays as it is |
@@ -446,7 +446,7 @@ with the error's id.
 - `NodeResult` is `Outcome(TaskOutcome<JsonText, CustomCode>)` or
   `Unreadable { cause }`.
 - `WorkflowNodeInfo` has `node_id`, `index`, `name`, `status`
-  (`WorkflowNodeStatus`), `result`, `started_at`, `completed_at`,
+  (`GraphNodeStatus`), `result`, `started_at`, `completed_at`,
   `sub_workflow_id`, `sub_workflow_summary`.
 
 | `WorkflowReadError` | Code | When |
@@ -462,7 +462,7 @@ with the error's id.
 | `AsyncContext { message }` | `ASYNC_CONTEXT` | A blocking `get` or `result_for` on a thread that runs a tokio runtime. Nothing was read |
 | `DatabaseError { database_code, message, retryable }` | `DATABASE_ERROR` | The database or the connection failed; `database_code` is the handle code of the failed operation. From `result_for`, the message names the node: `DB query failed for result_for node <node_id> in workflow <id>: <cause>` |
 
-`WorkflowHandleError` (from `status`, `results`, `nodes`, `cancel`,
+`RunHandleError` (from `status`, `results`, `nodes`, `cancel`,
 `pause`, `resume`) is an enum with one variant per state; every variant
 has `message` and `workflow_id`, and `DatabaseOperationFailed` has `retryable`.
 `DatabaseOperationFailed`, `StoredDataInvalid` and `ResumeRecoveryFailed` carry
@@ -501,7 +501,7 @@ fn checkout_policy(
 
 ## Statuses
 
-| `WorkflowStatus` | `WorkflowNodeStatus` |
+| `RunState` | `GraphNodeStatus` |
 |---|---|
 | `Pending`, `Running`, `Completed`, `Failed`, `Paused`, `Cancelled`, `Expired` | `Pending`, `Ready`, `Enqueued`, `Running`, `Completed`, `Failed`, `Skipped` |
 
@@ -605,10 +605,10 @@ use horsies::{
     WorkflowContext, WorkflowContextError, SubWorkflowSummary, WorkflowMetadata,
     // Starts
     WorkflowFunction, WorkflowTemplate, WorkflowCheckBuilderRegistration,
-    WorkflowStartError, WorkflowStartErrorCode,
+    RunStartError, RunStartErrorCode,
     // Handle
-    WorkflowHandle, WorkflowReadError, NodeResult, WorkflowNodeInfo, WorkflowStatus,
-    WorkflowNodeStatus, WorkflowHandleError, WorkflowHandleErrorCode, HandleResult,
+    WorkflowHandle, WorkflowReadError, NodeResult, WorkflowNodeInfo, RunState,
+    GraphNodeStatus, RunHandleError, RunHandleErrorCode, HandleResult,
     TaskOutcome, CustomCode, WaitLimit,
 };
 ```

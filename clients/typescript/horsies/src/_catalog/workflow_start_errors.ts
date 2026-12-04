@@ -2,7 +2,7 @@
 
 import type { CoreCause, NoCause } from "./error_detail.ts";
 
-export interface WorkflowStartValidationFailed {
+export interface RunStartValidationFailed {
   readonly kind: "validationFailed";
   readonly code: "VALIDATION_FAILED";
   readonly retryable: false;
@@ -12,7 +12,7 @@ export interface WorkflowStartValidationFailed {
   readonly cause: CoreCause | NoCause;
 }
 
-export interface WorkflowStartIdConflict {
+export interface RunStartIdConflict {
   readonly kind: "idConflict";
   readonly code: "WORKFLOW_ID_CONFLICT";
   readonly retryable: false;
@@ -22,7 +22,7 @@ export interface WorkflowStartIdConflict {
   readonly existingWorkflowName: string;
 }
 
-export interface WorkflowStartCommandConflict {
+export interface RunStartCommandConflict {
   readonly kind: "commandConflict";
   readonly code: "WORKFLOW_COMMAND_CONFLICT";
   readonly retryable: false;
@@ -31,7 +31,7 @@ export interface WorkflowStartCommandConflict {
   readonly workflowId: string;
 }
 
-export interface WorkflowStartEnqueueFailed {
+export interface RunStartEnqueueFailed {
   readonly kind: "enqueueFailed";
   readonly code: "ENQUEUE_FAILED";
   readonly message: string;
@@ -41,7 +41,7 @@ export interface WorkflowStartEnqueueFailed {
   readonly cause: CoreCause;
 }
 
-export interface WorkflowStartReleaseLineNewer {
+export interface RunStartReleaseLineNewer {
   readonly kind: "releaseLineNewer";
   readonly code: "RELEASE_LINE_NEWER";
   readonly retryable: false;
@@ -52,7 +52,7 @@ export interface WorkflowStartReleaseLineNewer {
   readonly ownLine: number;
 }
 
-export interface WorkflowStartReleaseLineSuperseded {
+export interface RunStartReleaseLineSuperseded {
   readonly kind: "releaseLineSuperseded";
   readonly code: "RELEASE_LINE_SUPERSEDED";
   readonly retryable: false;
@@ -63,7 +63,7 @@ export interface WorkflowStartReleaseLineSuperseded {
   readonly toLine: number;
 }
 
-export interface WorkflowStartReleaseLineNotYetAdvanced {
+export interface RunStartReleaseLineNotYetAdvanced {
   readonly kind: "releaseLineNotYetAdvanced";
   readonly code: "RELEASE_LINE_NOT_YET_ADVANCED";
   readonly retryable: true;
@@ -74,7 +74,7 @@ export interface WorkflowStartReleaseLineNotYetAdvanced {
   readonly ownLine: number;
 }
 
-export interface WorkflowStartReleaseLineMigrationFailed {
+export interface RunStartReleaseLineMigrationFailed {
   readonly kind: "releaseLineMigrationFailed";
   readonly code: "RELEASE_LINE_MIGRATION_FAILED";
   readonly retryable: false;
@@ -90,18 +90,18 @@ export interface WorkflowStartReleaseLineMigrationFailed {
   readonly failedAt: string;
 }
 
-export type WorkflowStartCoreError =
-  | WorkflowStartValidationFailed
-  | WorkflowStartIdConflict
-  | WorkflowStartCommandConflict
-  | WorkflowStartEnqueueFailed
-  | WorkflowStartReleaseLineNewer
-  | WorkflowStartReleaseLineSuperseded
-  | WorkflowStartReleaseLineNotYetAdvanced
-  | WorkflowStartReleaseLineMigrationFailed;
+export type RunStartCoreError =
+  | RunStartValidationFailed
+  | RunStartIdConflict
+  | RunStartCommandConflict
+  | RunStartEnqueueFailed
+  | RunStartReleaseLineNewer
+  | RunStartReleaseLineSuperseded
+  | RunStartReleaseLineNotYetAdvanced
+  | RunStartReleaseLineMigrationFailed;
 
-export interface NativeWorkflowStartValidationFailed {
-  readonly class: "WorkflowStartValidationFailed";
+export interface NativeRunStartValidationFailed {
+  readonly class: "RunStartValidationFailed";
   readonly slots: {
     readonly message: string;
     readonly workflow_name: string;
@@ -110,8 +110,8 @@ export interface NativeWorkflowStartValidationFailed {
   };
 }
 
-export interface NativeWorkflowStartIdConflict {
-  readonly class: "WorkflowStartIdConflict";
+export interface NativeRunStartIdConflict {
+  readonly class: "RunStartIdConflict";
   readonly slots: {
     readonly message: string;
     readonly workflow_name: string;
@@ -120,8 +120,8 @@ export interface NativeWorkflowStartIdConflict {
   };
 }
 
-export interface NativeWorkflowStartCommandConflict {
-  readonly class: "WorkflowStartCommandConflict";
+export interface NativeRunStartCommandConflict {
+  readonly class: "RunStartCommandConflict";
   readonly slots: {
     readonly message: string;
     readonly workflow_name: string;
@@ -129,8 +129,8 @@ export interface NativeWorkflowStartCommandConflict {
   };
 }
 
-export interface NativeWorkflowStartEnqueueFailed {
-  readonly class: "WorkflowStartEnqueueFailed";
+export interface NativeRunStartEnqueueFailed {
+  readonly class: "RunStartEnqueueFailed";
   readonly slots: {
     readonly message: string;
     readonly retryable: boolean;
@@ -140,8 +140,8 @@ export interface NativeWorkflowStartEnqueueFailed {
   };
 }
 
-export interface NativeWorkflowStartReleaseLineNewer {
-  readonly class: "WorkflowStartReleaseLineNewer";
+export interface NativeRunStartReleaseLineNewer {
+  readonly class: "RunStartReleaseLineNewer";
   readonly slots: {
     readonly message: string;
     readonly workflow_name: string;
@@ -151,8 +151,8 @@ export interface NativeWorkflowStartReleaseLineNewer {
   };
 }
 
-export interface NativeWorkflowStartReleaseLineSuperseded {
-  readonly class: "WorkflowStartReleaseLineSuperseded";
+export interface NativeRunStartReleaseLineSuperseded {
+  readonly class: "RunStartReleaseLineSuperseded";
   readonly slots: {
     readonly message: string;
     readonly workflow_name: string;
@@ -162,8 +162,8 @@ export interface NativeWorkflowStartReleaseLineSuperseded {
   };
 }
 
-export interface NativeWorkflowStartReleaseLineNotYetAdvanced {
-  readonly class: "WorkflowStartReleaseLineNotYetAdvanced";
+export interface NativeRunStartReleaseLineNotYetAdvanced {
+  readonly class: "RunStartReleaseLineNotYetAdvanced";
   readonly slots: {
     readonly message: string;
     readonly workflow_name: string;
@@ -173,8 +173,8 @@ export interface NativeWorkflowStartReleaseLineNotYetAdvanced {
   };
 }
 
-export interface NativeWorkflowStartReleaseLineMigrationFailed {
-  readonly class: "WorkflowStartReleaseLineMigrationFailed";
+export interface NativeRunStartReleaseLineMigrationFailed {
+  readonly class: "RunStartReleaseLineMigrationFailed";
   readonly slots: {
     readonly message: string;
     readonly workflow_name: string;
@@ -190,15 +190,15 @@ export interface NativeWorkflowStartReleaseLineMigrationFailed {
 }
 
 /** The value that the bridge gives: the class name and the instance slots by core name. */
-export type NativeWorkflowStartCoreError =
-  | NativeWorkflowStartValidationFailed
-  | NativeWorkflowStartIdConflict
-  | NativeWorkflowStartCommandConflict
-  | NativeWorkflowStartEnqueueFailed
-  | NativeWorkflowStartReleaseLineNewer
-  | NativeWorkflowStartReleaseLineSuperseded
-  | NativeWorkflowStartReleaseLineNotYetAdvanced
-  | NativeWorkflowStartReleaseLineMigrationFailed;
+export type NativeRunStartCoreError =
+  | NativeRunStartValidationFailed
+  | NativeRunStartIdConflict
+  | NativeRunStartCommandConflict
+  | NativeRunStartEnqueueFailed
+  | NativeRunStartReleaseLineNewer
+  | NativeRunStartReleaseLineSuperseded
+  | NativeRunStartReleaseLineNotYetAdvanced
+  | NativeRunStartReleaseLineMigrationFailed;
 
 const MIN_RELEASE_LINE = 1n;
 const MAX_RELEASE_LINE = 65_535n;
@@ -218,10 +218,10 @@ function unknownClass(converter: string, raw: { readonly class: string }): never
 }
 
 /** The frozen value of `raw`. A class name that this build does not know throws. */
-export function workflowStartCoreErrorFromNative(raw: NativeWorkflowStartCoreError): WorkflowStartCoreError {
+export function runStartCoreErrorFromNative(raw: NativeRunStartCoreError): RunStartCoreError {
   switch (raw.class) {
-    case "WorkflowStartValidationFailed": {
-      const value: WorkflowStartValidationFailed = {
+    case "RunStartValidationFailed": {
+      const value: RunStartValidationFailed = {
         kind: "validationFailed",
         code: "VALIDATION_FAILED",
         retryable: false,
@@ -239,8 +239,8 @@ export function workflowStartCoreErrorFromNative(raw: NativeWorkflowStartCoreErr
       );
     }
 
-    case "WorkflowStartIdConflict": {
-      const value: WorkflowStartIdConflict = {
+    case "RunStartIdConflict": {
+      const value: RunStartIdConflict = {
         kind: "idConflict",
         code: "WORKFLOW_ID_CONFLICT",
         retryable: false,
@@ -257,8 +257,8 @@ export function workflowStartCoreErrorFromNative(raw: NativeWorkflowStartCoreErr
       );
     }
 
-    case "WorkflowStartCommandConflict": {
-      const value: WorkflowStartCommandConflict = {
+    case "RunStartCommandConflict": {
+      const value: RunStartCommandConflict = {
         kind: "commandConflict",
         code: "WORKFLOW_COMMAND_CONFLICT",
         retryable: false,
@@ -274,8 +274,8 @@ export function workflowStartCoreErrorFromNative(raw: NativeWorkflowStartCoreErr
       );
     }
 
-    case "WorkflowStartEnqueueFailed": {
-      const value: WorkflowStartEnqueueFailed = {
+    case "RunStartEnqueueFailed": {
+      const value: RunStartEnqueueFailed = {
         kind: "enqueueFailed",
         code: "ENQUEUE_FAILED",
         message: raw.slots.message,
@@ -293,8 +293,8 @@ export function workflowStartCoreErrorFromNative(raw: NativeWorkflowStartCoreErr
       );
     }
 
-    case "WorkflowStartReleaseLineNewer": {
-      const value: WorkflowStartReleaseLineNewer = {
+    case "RunStartReleaseLineNewer": {
+      const value: RunStartReleaseLineNewer = {
         kind: "releaseLineNewer",
         code: "RELEASE_LINE_NEWER",
         retryable: false,
@@ -312,8 +312,8 @@ export function workflowStartCoreErrorFromNative(raw: NativeWorkflowStartCoreErr
       );
     }
 
-    case "WorkflowStartReleaseLineSuperseded": {
-      const value: WorkflowStartReleaseLineSuperseded = {
+    case "RunStartReleaseLineSuperseded": {
+      const value: RunStartReleaseLineSuperseded = {
         kind: "releaseLineSuperseded",
         code: "RELEASE_LINE_SUPERSEDED",
         retryable: false,
@@ -331,8 +331,8 @@ export function workflowStartCoreErrorFromNative(raw: NativeWorkflowStartCoreErr
       );
     }
 
-    case "WorkflowStartReleaseLineNotYetAdvanced": {
-      const value: WorkflowStartReleaseLineNotYetAdvanced = {
+    case "RunStartReleaseLineNotYetAdvanced": {
+      const value: RunStartReleaseLineNotYetAdvanced = {
         kind: "releaseLineNotYetAdvanced",
         code: "RELEASE_LINE_NOT_YET_ADVANCED",
         retryable: true,
@@ -350,8 +350,8 @@ export function workflowStartCoreErrorFromNative(raw: NativeWorkflowStartCoreErr
       );
     }
 
-    case "WorkflowStartReleaseLineMigrationFailed": {
-      const value: WorkflowStartReleaseLineMigrationFailed = {
+    case "RunStartReleaseLineMigrationFailed": {
+      const value: RunStartReleaseLineMigrationFailed = {
         kind: "releaseLineMigrationFailed",
         code: "RELEASE_LINE_MIGRATION_FAILED",
         retryable: false,
@@ -377,7 +377,7 @@ export function workflowStartCoreErrorFromNative(raw: NativeWorkflowStartCoreErr
     default: {
       const unreachable: never = raw;
 
-      return unknownClass("workflowStartCoreErrorFromNative", unreachable);
+      return unknownClass("runStartCoreErrorFromNative", unreachable);
     }
   }
 }

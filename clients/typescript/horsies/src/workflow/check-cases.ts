@@ -2,9 +2,9 @@
 // check case is built and checked, and its child graph nodes are walked down to the depth limit. A nesting is reported only when it
 // fails for certain: a child that includes itself with the same params and no wait between (`HRS-037`), and a nesting
 // past depth 32 with no wait on the path (`HRS-036`). The walk of one root builds at most
-// `MAX_CHECK_SUBWORKFLOW_BUILDS` children; at the bound it stops and reports `HRS-039`. The checks of the Rust client's `check_findings`.
+// `MAX_CHECK_CHILD_GRAPH_BUILDS` children; at the bound it stops and reports `HRS-039`. The checks of the Rust client's `check_findings`.
 
-import { MAX_CHECK_SUBWORKFLOW_BUILDS, MAX_SUBWORKFLOW_DEPTH } from "../_catalog/workflow_bounds.ts";
+import { MAX_CHECK_CHILD_GRAPH_BUILDS, MAX_CHILD_GRAPH_DEPTH } from "../_catalog/workflow_bounds.ts";
 import { HorsiesErrorCode } from "../_catalog/error_codes.ts";
 import { refusal, type HorsiesError } from "../app/refusal.ts";
 import { decodeParameters } from "../codec/reader.ts";
@@ -52,7 +52,7 @@ function takeBuild(budget: ChildBuildBudget): BuildDecision {
 /** The `HRS-039` finding of the root at `rootPath`. */
 function buildLimitRefusal(rootPath: string, bound: number): HorsiesError {
   return refusal(
-    HorsiesErrorCode.WORKFLOW_CHECK_BUILD_LIMIT,
+    HorsiesErrorCode.GRAPH_CHECK_BUILD_LIMIT,
     rootPath,
     "the subworkflow nesting walk reached its bound of builds",
     [
@@ -64,12 +64,12 @@ function buildLimitRefusal(rootPath: string, bound: number): HorsiesError {
 
 /**
  * The refusals of every listed builder, in list order. Effects: the builds of the builders and their children.
- * `buildBound` is the most child builds of one root; the command passes none and gets `MAX_CHECK_SUBWORKFLOW_BUILDS`.
+ * `buildBound` is the most child builds of one root; the command passes none and gets `MAX_CHECK_CHILD_GRAPH_BUILDS`.
  * Only a test passes a smaller one: the module does not export this function to users.
  */
 export function checkWorkflows(
   registry: WorkflowRegistry,
-  buildBound: number = MAX_CHECK_SUBWORKFLOW_BUILDS,
+  buildBound: number = MAX_CHECK_CHILD_GRAPH_BUILDS,
 ): readonly HorsiesError[] {
   return registry.builders.flatMap((entry) => builderRefusals(registry, entry, buildBound));
 }
@@ -88,7 +88,7 @@ function builderRefusals(registry: WorkflowRegistry, entry: ListedBuilder, build
     return params.ok
       ? rootRefusals(registry, entry, params.value, casePath, buildBound)
       : [
-          refusal(HorsiesErrorCode.WORKFLOW_CHECK_CASE_INVALID, casePath, refusalText(params.error), [
+          refusal(HorsiesErrorCode.GRAPH_CHECK_CASE_INVALID, casePath, refusalText(params.error), [
             "give each case the parameters of the builder",
           ]),
         ];
@@ -123,7 +123,7 @@ function checkedSpec(
 
       return err([
         refusal(
-          HorsiesErrorCode.WORKFLOW_CHECK_BUILDER_EXCEPTION,
+          HorsiesErrorCode.GRAPH_BUILDER_EXCEPTION,
           path,
           `the build threw ${facts.name}: ${facts.message}`,
           [],
@@ -133,7 +133,7 @@ function checkedSpec(
 
     case "thenable":
       return err([
-        refusal(HorsiesErrorCode.WORKFLOW_CHECK_BUILDER_EXCEPTION, path, "the build returned a thenable; a build is sync", []),
+        refusal(HorsiesErrorCode.GRAPH_BUILDER_EXCEPTION, path, "the build returned a thenable; a build is sync", []),
       ]);
     case "returned": {
       const checked = checkBuild(record, run, registry.view);
@@ -203,7 +203,7 @@ function walk(
           // Rust client's walk gives the same finding.
           refusals.push(
             refusal(
-              HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE,
+              HorsiesErrorCode.GRAPH_INPUT_NOT_SERIALIZABLE,
               nodePath,
               `the parameters of the child graph node do not decode: ${refusalText(params.error)}`,
               ["make each check of the child's parameters pure"],
@@ -250,7 +250,7 @@ function decideNesting(steps: readonly NestingStep[], step: NestingStep, path: s
       refusals: startsForCertain(walked.slice(earlier + 1))
         ? [
             refusal(
-              HorsiesErrorCode.WORKFLOW_SUBWORKFLOW_SELF_NESTING,
+              HorsiesErrorCode.GRAPH_CHILD_GRAPH_SELF_NESTING,
               path,
               "a child graph includes itself with the same parameters, and no node between the two waits",
               ["change the parameters at each level, so that the nesting ends"],
@@ -260,15 +260,15 @@ function decideNesting(steps: readonly NestingStep[], step: NestingStep, path: s
     };
   }
 
-  if (steps.length >= MAX_SUBWORKFLOW_DEPTH) {
+  if (steps.length >= MAX_CHILD_GRAPH_DEPTH) {
     return {
       kind: "stop",
       refusals: startsForCertain(walked)
         ? [
             refusal(
-              HorsiesErrorCode.WORKFLOW_SUBWORKFLOW_DEPTH_LIMIT,
+              HorsiesErrorCode.GRAPH_CHILD_GRAPH_DEPTH_LIMIT,
               path,
-              `the child graph would have depth ${walked.length}; the limit is ${MAX_SUBWORKFLOW_DEPTH}`,
+              `the child graph would have depth ${walked.length}; the limit is ${MAX_CHILD_GRAPH_DEPTH}`,
               ["nest fewer levels; at run time this node fails with CHILD_GRAPH_DEPTH_LIMIT_REACHED"],
             ),
           ]

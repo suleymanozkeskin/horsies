@@ -1251,7 +1251,7 @@ mod tests {
         let text = decoder_sections(&EVENT_CONTRACT).join("\n\n");
         for check in [
             "  const checkedErrorCode = readBuiltInTaskCode(itemAt(fields, 1));\n",
-            "  const checkedTrace = readRunTrace(itemAt(fields, 2));\n",
+            "  const checkedTrace = readTaskTrace(itemAt(fields, 2));\n",
             "  const checkedPlacedAt = readTime(itemAt(fields, 3));\n",
             "  const checkedChildExecution = readExecution(itemAt(fields, 4));\n",
             "  const checkedWorkerId = readText(itemAt(fields, 5), 255);\n",

@@ -3,7 +3,7 @@
 The core reads the workflow row LEFT JOIN its nodes in one statement and
 answers ``WorkflowAbsent`` when no workflow has the id, or the node records
 (none when the workflow exists and no node matched). The handle maps
-``WorkflowAbsent`` to ``WorkflowHandleNotFound`` and no node to an empty
+``WorkflowAbsent`` to ``RunHandleNotFound`` and no node to an empty
 ``Ok``.
 """
 
@@ -18,7 +18,7 @@ import pytest
 
 import horsies._core as core
 from horsies.core.models.workflow.handle import WorkflowHandle
-from horsies.core.models.workflow.handle_types import WorkflowHandleNotFound
+from horsies.core.models.workflow.handle_types import RunHandleNotFound
 from horsies.core.types.result import is_err, is_ok
 
 pytestmark = [pytest.mark.unit]
@@ -50,8 +50,8 @@ class TestResults:
 
         assert is_err(result)
         error = result.err_value
-        assert isinstance(error, WorkflowHandleNotFound)
-        assert error.workflow_id == WORKFLOW_ID
+        assert isinstance(error, RunHandleNotFound)
+        assert error.run_id == WORKFLOW_ID
 
     @pytest.mark.asyncio
     async def test_a_workflow_without_a_stored_result_is_an_empty_map(self) -> None:
@@ -75,8 +75,8 @@ class TestTasks:
 
         assert is_err(result)
         error = result.err_value
-        assert isinstance(error, WorkflowHandleNotFound)
-        assert error.workflow_id == WORKFLOW_ID
+        assert isinstance(error, RunHandleNotFound)
+        assert error.run_id == WORKFLOW_ID
 
     @pytest.mark.asyncio
     async def test_a_workflow_without_a_node_is_an_empty_list(self) -> None:

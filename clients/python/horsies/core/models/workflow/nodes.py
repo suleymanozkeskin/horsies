@@ -296,7 +296,7 @@ class TaskNode(Generic[OkT_co, CodeT_co]):
             raise WorkflowValidationError(
                 'TaskNode node_id is not set. Ensure WorkflowSpec assigns node_id '
                 'or provide an explicit node_id.',
-                code=HorsiesErrorCode.WORKFLOW_INVALID_NODE_ID,
+                code=HorsiesErrorCode.GRAPH_INVALID_NODE_ID,
                 help_text='set node_id on the node, or read its key after a WorkflowSpec holds it',
             )
         return NodeKey(self.node_id)
@@ -466,7 +466,7 @@ class SubWorkflowNode(Generic[OkT_co]):
             raise WorkflowValidationError(
                 'SubWorkflowNode node_id is not set. Ensure WorkflowSpec assigns node_id '
                 'or provide an explicit node_id.',
-                code=HorsiesErrorCode.WORKFLOW_INVALID_NODE_ID,
+                code=HorsiesErrorCode.GRAPH_INVALID_NODE_ID,
                 help_text='set node_id on the node, or read its key after a WorkflowSpec holds it',
             )
         return NodeKey(self.node_id)

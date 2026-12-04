@@ -53,7 +53,7 @@ export function findingRefusal(path: string, found: SpecFinding): HorsiesError {
 
 /**
  * The create checks of the builder list, in list order: the builder name (`HRS-001` empty, `HRS-033` not storable,
- * `HRS-017` used by an earlier entry), the parameters (`HRS-105`), the check cases rule (`HRS-027`), and for a builder
+ * `HRS-303` used by an earlier entry), the parameters (`HRS-105`), the check cases rule (`HRS-027`), and for a builder
  * with no parameters one build with every spec check. Effects: the builds of the builders with no parameters.
  */
 export function checkBuildersAtCreate(input: BuildersAtCreate): BuildersChecked {
@@ -178,7 +178,7 @@ function nameCheck(name: string): StoredTextCheck {
 /**
  * The refusals of a builder name: an empty name is `HRS-001`; a name with a lone surrogate (the spec data text cannot
  * carry it) or with more than `MAX_BUILDER_NAME_CHARS` characters (the stored column cannot hold it) is `HRS-033`; a
- * valid name that an earlier entry has is `HRS-017`. Records a valid new name in `names`.
+ * valid name that an earlier entry has is `HRS-303`. Records a valid new name in `names`.
  */
 function nameRefusals(path: string, builder: object, name: string, names: Map<string, object>): readonly HorsiesError[] {
   const check = nameCheck(name);
@@ -187,7 +187,7 @@ function nameRefusals(path: string, builder: object, name: string, names: Map<st
     case "valid":
       return uniqueNameRefusals(path, builder, name, names);
     case "empty":
-      return [refusal(HorsiesErrorCode.WORKFLOW_NO_NAME, path, "a builder name must not be empty", [])];
+      return [refusal(HorsiesErrorCode.GRAPH_BUILDER_NO_NAME, path, "a builder name must not be empty", [])];
     case "loneSurrogate":
     case "tooLong":
       return [unstorableNameRefusal(path, check)];
@@ -197,7 +197,7 @@ function nameRefusals(path: string, builder: object, name: string, names: Map<st
 }
 
 /**
- * `HRS-017` for a builder name that an earlier entry has (another builder, or the same builder listed twice): a child
+ * `HRS-303` for a builder name that an earlier entry has (another builder, or the same builder listed twice): a child
  * graph node and a stored run find their builder by the name. Else records the name. Effects: writes `names`.
  */
 function uniqueNameRefusals(path: string, builder: object, name: string, names: Map<string, object>): readonly HorsiesError[] {
@@ -211,7 +211,7 @@ function uniqueNameRefusals(path: string, builder: object, name: string, names: 
 
   const detail = first === builder ? "the builder is listed twice" : `another builder has the name "${name}"`;
 
-  return [refusal(HorsiesErrorCode.WORKFLOW_DUPLICATE_DEFINITION_KEY, path, detail, ["give each builder its own name"])];
+  return [refusal(HorsiesErrorCode.GRAPH_BUILDER_DUPLICATE_NAME, path, detail, ["give each builder its own name"])];
 }
 
 /** The refusals of a record: the name, its uniqueness, the check cases rule. Effects: writes `names`. */
@@ -221,7 +221,7 @@ function recordRefusals(path: string, builder: object, names: Map<string, object
 
   if (record.paramNames.length > 0 && record.checkCases.length === 0) {
     refusals.push(
-      refusal(HorsiesErrorCode.WORKFLOW_CHECK_CASES_REQUIRED, path, "a builder with parameters declares check cases", [
+      refusal(HorsiesErrorCode.GRAPH_CHECK_CASES_REQUIRED, path, "a builder with parameters declares check cases", [
         "add checkCases: one inputs value per case that check builds",
       ]),
     );
@@ -244,7 +244,7 @@ export function buildRefusals(
       const facts = thrownFacts(run.cause);
 
       return [
-        refusal(HorsiesErrorCode.WORKFLOW_CHECK_BUILDER_EXCEPTION, path, `the build threw ${facts.name}: ${facts.message}`, [
+        refusal(HorsiesErrorCode.GRAPH_BUILDER_EXCEPTION, path, `the build threw ${facts.name}: ${facts.message}`, [
           "a build returns { output } and never throws",
         ]),
       ];
@@ -252,7 +252,7 @@ export function buildRefusals(
 
     case "thenable":
       return [
-        refusal(HorsiesErrorCode.WORKFLOW_CHECK_BUILDER_EXCEPTION, path, "the build returned a thenable; a build is sync", []),
+        refusal(HorsiesErrorCode.GRAPH_BUILDER_EXCEPTION, path, "the build returned a thenable; a build is sync", []),
       ];
     case "returned": {
       const checked = checkBuild(entry.record, run, registry.view);

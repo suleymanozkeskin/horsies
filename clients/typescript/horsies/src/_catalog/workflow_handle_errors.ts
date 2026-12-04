@@ -2,89 +2,89 @@
 
 import type { CoreCause } from "./error_detail.ts";
 
-export interface WorkflowHandleNotFound {
+export interface RunHandleNotFound {
   readonly kind: "notFound";
-  readonly code: "WORKFLOW_NOT_FOUND";
+  readonly code: "RUN_NOT_FOUND";
   readonly retryable: false;
   readonly message: string;
-  readonly workflowId: string;
+  readonly runId: string;
 }
 
-export interface WorkflowHandleDatabaseOperationFailed {
+export interface RunHandleDatabaseOperationFailed {
   readonly kind: "databaseOperationFailed";
   readonly code: "DATABASE_OPERATION_FAILED";
   readonly message: string;
   readonly retryable: boolean;
-  readonly workflowId: string;
+  readonly runId: string;
   readonly cause: CoreCause;
 }
 
-export interface WorkflowHandleStoredDataInvalid {
+export interface RunHandleStoredDataInvalid {
   readonly kind: "storedDataInvalid";
   readonly code: "STORED_DATA_INVALID";
   readonly retryable: false;
   readonly message: string;
-  readonly workflowId: string;
+  readonly runId: string;
   readonly cause: CoreCause;
 }
 
-export interface WorkflowHandleResumeRecoveryFailed {
+export interface RunHandleResumeRecoveryFailed {
   readonly kind: "resumeRecoveryFailed";
   readonly code: "RESUME_RECOVERY_FAILED";
   readonly retryable: false;
   readonly message: string;
-  readonly workflowId: string;
+  readonly runId: string;
   readonly cause: CoreCause;
 }
 
 export type HandleCoreError =
-  | WorkflowHandleNotFound
-  | WorkflowHandleDatabaseOperationFailed
-  | WorkflowHandleStoredDataInvalid
-  | WorkflowHandleResumeRecoveryFailed;
+  | RunHandleNotFound
+  | RunHandleDatabaseOperationFailed
+  | RunHandleStoredDataInvalid
+  | RunHandleResumeRecoveryFailed;
 
-export interface NativeWorkflowHandleNotFound {
-  readonly class: "WorkflowHandleNotFound";
+export interface NativeRunHandleNotFound {
+  readonly class: "RunHandleNotFound";
   readonly slots: {
     readonly message: string;
-    readonly workflow_id: string;
+    readonly run_id: string;
   };
 }
 
-export interface NativeWorkflowHandleDatabaseOperationFailed {
-  readonly class: "WorkflowHandleDatabaseOperationFailed";
+export interface NativeRunHandleDatabaseOperationFailed {
+  readonly class: "RunHandleDatabaseOperationFailed";
   readonly slots: {
     readonly message: string;
     readonly retryable: boolean;
-    readonly workflow_id: string;
+    readonly run_id: string;
     readonly cause: CoreCause;
   };
 }
 
-export interface NativeWorkflowHandleStoredDataInvalid {
-  readonly class: "WorkflowHandleStoredDataInvalid";
+export interface NativeRunHandleStoredDataInvalid {
+  readonly class: "RunHandleStoredDataInvalid";
   readonly slots: {
     readonly message: string;
-    readonly workflow_id: string;
+    readonly run_id: string;
     readonly cause: CoreCause;
   };
 }
 
-export interface NativeWorkflowHandleResumeRecoveryFailed {
-  readonly class: "WorkflowHandleResumeRecoveryFailed";
+export interface NativeRunHandleResumeRecoveryFailed {
+  readonly class: "RunHandleResumeRecoveryFailed";
   readonly slots: {
     readonly message: string;
-    readonly workflow_id: string;
+    readonly run_id: string;
     readonly cause: CoreCause;
   };
 }
 
 /** The value that the bridge gives: the class name and the instance slots by core name. */
 export type NativeHandleCoreError =
-  | NativeWorkflowHandleNotFound
-  | NativeWorkflowHandleDatabaseOperationFailed
-  | NativeWorkflowHandleStoredDataInvalid
-  | NativeWorkflowHandleResumeRecoveryFailed;
+  | NativeRunHandleNotFound
+  | NativeRunHandleDatabaseOperationFailed
+  | NativeRunHandleStoredDataInvalid
+  | NativeRunHandleResumeRecoveryFailed;
 
 function unknownClass(converter: string, raw: { readonly class: string }): never {
   throw new Error(`${converter}: unknown class name ${raw.class}`);
@@ -93,13 +93,13 @@ function unknownClass(converter: string, raw: { readonly class: string }): never
 /** The frozen value of `raw`. A class name that this build does not know throws. */
 export function handleCoreErrorFromNative(raw: NativeHandleCoreError): HandleCoreError {
   switch (raw.class) {
-    case "WorkflowHandleNotFound": {
-      const value: WorkflowHandleNotFound = {
+    case "RunHandleNotFound": {
+      const value: RunHandleNotFound = {
         kind: "notFound",
-        code: "WORKFLOW_NOT_FOUND",
+        code: "RUN_NOT_FOUND",
         retryable: false,
         message: raw.slots.message,
-        workflowId: raw.slots.workflow_id,
+        runId: raw.slots.run_id,
       };
 
       return Object.freeze(
@@ -109,13 +109,13 @@ export function handleCoreErrorFromNative(raw: NativeHandleCoreError): HandleCor
       );
     }
 
-    case "WorkflowHandleDatabaseOperationFailed": {
-      const value: WorkflowHandleDatabaseOperationFailed = {
+    case "RunHandleDatabaseOperationFailed": {
+      const value: RunHandleDatabaseOperationFailed = {
         kind: "databaseOperationFailed",
         code: "DATABASE_OPERATION_FAILED",
         message: raw.slots.message,
         retryable: raw.slots.retryable,
-        workflowId: raw.slots.workflow_id,
+        runId: raw.slots.run_id,
         cause: Object.freeze({ ...raw.slots.cause }),
       };
 
@@ -127,13 +127,13 @@ export function handleCoreErrorFromNative(raw: NativeHandleCoreError): HandleCor
       );
     }
 
-    case "WorkflowHandleStoredDataInvalid": {
-      const value: WorkflowHandleStoredDataInvalid = {
+    case "RunHandleStoredDataInvalid": {
+      const value: RunHandleStoredDataInvalid = {
         kind: "storedDataInvalid",
         code: "STORED_DATA_INVALID",
         retryable: false,
         message: raw.slots.message,
-        workflowId: raw.slots.workflow_id,
+        runId: raw.slots.run_id,
         cause: Object.freeze({ ...raw.slots.cause }),
       };
 
@@ -145,13 +145,13 @@ export function handleCoreErrorFromNative(raw: NativeHandleCoreError): HandleCor
       );
     }
 
-    case "WorkflowHandleResumeRecoveryFailed": {
-      const value: WorkflowHandleResumeRecoveryFailed = {
+    case "RunHandleResumeRecoveryFailed": {
+      const value: RunHandleResumeRecoveryFailed = {
         kind: "resumeRecoveryFailed",
         code: "RESUME_RECOVERY_FAILED",
         retryable: false,
         message: raw.slots.message,
-        workflowId: raw.slots.workflow_id,
+        runId: raw.slots.run_id,
         cause: Object.freeze({ ...raw.slots.cause }),
       };
 

@@ -2477,3 +2477,94 @@ replace = '''
 '''
 command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/workflow/checks.test.ts -t "a failure tolerance of true"'''
 expect = "fail"
+
+[[check]]
+id = "ts-returned-on-error-left-out-is-fail"
+file = "clients/typescript/horsies/src/workflow/checks.ts"
+find = '''
+    case undefined:
+    case "fail":
+      return ok("FAIL");
+    case "pause":
+      return ok("PAUSE");
+'''
+replace = '''
+    case "fail":
+      return ok("FAIL");
+    case undefined:
+    case "pause":
+      return ok("PAUSE");
+'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/workflow/spec-data.test.ts -t "the error rule: a builder that leaves out onError"'''
+expect = "fail"
+
+[[check]]
+id = "ts-allow-failed-none-stores-false"
+file = "clients/typescript/horsies/src/workflow/spec-data.ts"
+find = '''
+    case "none":
+      return false;
+'''
+replace = '''
+    case "none":
+      return true;
+'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/workflow/spec-data.test.ts -t "the failure tolerance"'''
+expect = "fail"
+
+[[check]]
+id = "ts-builder-name-empty-refused"
+file = "clients/typescript/horsies/src/workflow/create-checks.ts"
+find = '''
+  if (text.trim() === "") {
+    return { kind: "empty" };
+  }
+'''
+replace = '''
+  if (false) {
+    return { kind: "empty" };
+  }
+'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/workflow/create-checks.test.ts -t "an empty name: HRS-001"'''
+expect = "fail"
+
+[[check]]
+id = "ts-builder-name-lone-surrogate-refused"
+file = "clients/typescript/horsies/src/workflow/create-checks.ts"
+find = '''
+  if (!text.isWellFormed()) {
+'''
+replace = '''
+  if (false) {
+'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/workflow/create-checks.test.ts -t "a name with a lone surrogate"'''
+expect = "fail"
+
+[[check]]
+id = "ts-builder-name-length-bound"
+file = "clients/typescript/horsies/src/workflow/create-checks.ts"
+find = '''
+  return chars <= maxChars ? { kind: "valid" } : { kind: "tooLong", chars, maxChars };
+'''
+replace = '''
+  return chars <= maxChars || true ? { kind: "valid" } : { kind: "tooLong", chars, maxChars };
+'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/workflow/create-checks.test.ts -t "characters: HRS-033; the bound counts code points"'''
+expect = "fail"
+
+# ---- Graph check codes: the numbers and categories of the codes that the graph names add ----
+# The mutation gives HRS-042 another number, so the number test refuses it.
+[[check]]
+id = "graph-check-code-number"
+file = "core/src/core/error/mod.rs"
+find = '''
+    #[code_catalog(value = "HRS-042")]
+    GraphAllowFailedOnlyEmpty,
+'''
+replace = '''
+    #[code_catalog(value = "HRS-043")]
+    GraphAllowFailedOnlyEmpty,
+'''
+command = 'cargo test -p horsies-core --lib -- core::error::tests::graph_check_codes_have_their_numbers_and_categories --exact'
+expect = "fail"
+timeout_minutes = 45

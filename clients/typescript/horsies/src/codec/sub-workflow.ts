@@ -8,7 +8,7 @@ import {
   type ChildRunFailure,
   type ChildRunSummary,
   WORKFLOW_STATUSES,
-  type WorkflowStatus,
+  type RunState,
 } from "../wire/task-error.ts";
 import { decodeJsonNode } from "./json-value.ts";
 import { isTreeObject, type TreeObject, type TreeValue } from "./number-text.ts";
@@ -89,7 +89,7 @@ function uuidText(node: TreeValue | undefined, path: string): Result<string, Env
   return refuse("ErrorFieldInvalid", path, "not a UUID in a form that the core reads");
 }
 
-function isWorkflowStatus(text: string): text is WorkflowStatus {
+function isWorkflowStatus(text: string): text is RunState {
   return STATUSES.has(text);
 }
 

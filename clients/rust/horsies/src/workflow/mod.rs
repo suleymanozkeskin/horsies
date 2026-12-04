@@ -61,16 +61,14 @@ pub(crate) use spec_data::task_options_text;
 /// The start errors and the handle errors of the core's catalogs, with
 /// Python's codes.
 pub use horsies_core::{
-    HandleResult, StartRefusalCause, WorkflowHandleError, WorkflowHandleErrorCode,
-    WorkflowStartError, WorkflowStartErrorCode,
+    HandleResult, RunHandleError, RunHandleErrorCode, RunStartError, RunStartErrorCode,
+    StartRefusalCause,
 };
 
 /// The workflow types of the core: the error policy, the statuses, the
 /// summary of a child workflow and the workflow meta of a task. The run
-/// state of the core (`RunState`) keeps its client name, `WorkflowStatus`.
-pub use horsies_core::{
-    OnError, RunState as WorkflowStatus, SubWorkflowSummary, WorkflowMetadata, WorkflowNodeStatus,
-};
+/// state of the core (`RunState`) keeps its client name, `RunState`.
+pub use horsies_core::{GraphNodeStatus, OnError, RunState, SubWorkflowSummary, WorkflowMetadata};
 
 /// A JSON value kept as its stored text: the `output` of a
 /// [`SubWorkflowSummary`].

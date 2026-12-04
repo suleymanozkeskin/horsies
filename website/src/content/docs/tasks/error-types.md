@@ -232,7 +232,7 @@ When the core ran the call and the call failed, `cause` is the core's class of t
 
 The repr of a variant shows its class name and its other fields. `message` and `cause` are not in the repr.
 
-`err.failure_cause()` returns the exception of the cause of any variant, or `NoCause()` for a variant without one. Every class of `DatabaseOperationError`, `TaskSendError`, `WorkflowStartError`, `WorkflowHandleError`, `MonitoringQueryError` and `TaskActionError` has the method. Match on it before `raise ... from`, `exc_info=` or an error tracker call:
+`err.failure_cause()` returns the exception of the cause of any variant, or `NoCause()` for a variant without one. Every class of `DatabaseOperationError`, `TaskSendError`, `RunStartError`, `RunHandleError`, `MonitoringQueryError` and `TaskActionError` has the method. Match on it before `raise ... from`, `exc_info=` or an error tracker call:
 
 ```python
 from horsies import (
@@ -318,17 +318,17 @@ For a validation failure, the cause names the field, the message and the type, n
 
 ## Workflow Start Errors (WorkflowStartResult)
 
-`spec.start()`, `start_async()`, `resend_start()` and `resend_start_async()` return `WorkflowStartResult[WorkflowHandle[T]]` = `Result[WorkflowHandle[T], WorkflowStartError]`. `WorkflowStartError` is a union with one frozen variant per code; the variants and their fields are on the [Workflow API](/horsies/concepts/workflows/workflow-api/) page.
+`spec.start()`, `start_async()`, `resend_start()` and `resend_start_async()` return `WorkflowStartResult[WorkflowHandle[T]]` = `Result[WorkflowHandle[T], RunStartError]`. `RunStartError` is a union with one frozen variant per code; the variants and their fields are on the [Workflow API](/horsies/concepts/workflows/workflow-api/) page.
 
 `resend_start()` and `resend_start_async()` accept `ENQUEUE_FAILED` and `ASYNC_CONTEXT` (`WorkflowStartResendable`).
 
 ## Workflow Handle Errors (HandleResult)
 
-`WorkflowHandle` methods that read or change the workflow row (`status()`, `results()`, `tasks()`, `cancel()`, `pause()`, `resume()` and their `*_async` forms) and `pause_workflow()` / `resume_workflow()` and their `*_async` forms return `HandleResult[T]` = `Result[T, WorkflowHandleError]`. `get()`, `result_for()` and their `*_async` forms return a `ReadResult` instead: see [Read Errors](#read-errors-readresult).
+`WorkflowHandle` methods that read or change the workflow row (`status()`, `results()`, `tasks()`, `cancel()`, `pause()`, `resume()` and their `*_async` forms) and `pause_workflow()` / `resume_workflow()` and their `*_async` forms return `HandleResult[T]` = `Result[T, RunHandleError]`. `get()`, `result_for()` and their `*_async` forms return a `ReadResult` instead: see [Read Errors](#read-errors-readresult).
 
-`WorkflowHandleError` is a union with one frozen variant per `WorkflowHandleErrorCode` member other than `INVALID_WORKFLOW_ID`. Every variant has `code`, `message`, `retryable` and `workflow_id`. `message` and the cause do not show in `repr()`. Match on the variant. Any other exception, for example a defect in `pause_workflow_async()` or `resume_workflow_async()`, propagates.
+`RunHandleError` is a union with one frozen variant per `RunHandleErrorCode` member other than `INVALID_RUN_ID`. Every variant has `code`, `message`, `retryable` and `workflow_id`. `message` and the cause do not show in `repr()`. Match on the variant. Any other exception, for example a defect in `pause_workflow_async()` or `resume_workflow_async()`, propagates.
 
-`app.workflow_handle(workflow_id)` returns `WorkflowHandleInvalidWorkflowId` for a workflow id text that is not a UUID: `code` (`INVALID_WORKFLOW_ID`), `message`, `workflow_id_text` and `cause` (the `ValueError` of `uuid.UUID`). No handle is built. It is not a `WorkflowHandleError` variant.
+`app.workflow_handle(workflow_id)` returns `WorkflowHandleInvalidWorkflowId` for a workflow id text that is not a UUID: `code` (`INVALID_RUN_ID`), `message`, `workflow_id_text` and `cause` (the `ValueError` of `uuid.UUID`). No handle is built. It is not a `RunHandleError` variant.
 
 ## Custom Error Codes
 
@@ -512,7 +512,7 @@ try:
         definition_key="myapp.order_flow.v1",
     )
 except HorsiesError as e:
-    e.code       # HorsiesErrorCode.WORKFLOW_CYCLE_DETECTED
+    e.code       # HorsiesErrorCode.GRAPH_CYCLE_DETECTED
     e.message    # "cycle detected in workflow DAG"
     e.location   # SourceLocation(file="/app/workflows/order.py", line=12)
     e.notes      # ["workflows must be acyclic directed graphs (DAG)"]

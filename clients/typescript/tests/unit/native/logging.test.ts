@@ -33,10 +33,10 @@ describe("levelsArgument", () => {
   });
 
   test("a dotted parent applies to every logger below it", () => {
-    assert.deepEqual(levelsArgument({ default: "WARNING", loggers: { "horsies.workflow": "DEBUG" } }).loggers, [
-      { logger: "horsies.workflow.engine", level: "DEBUG" },
-      { logger: "horsies.workflow.handle", level: "DEBUG" },
-      { logger: "horsies.workflow.recovery", level: "DEBUG" },
+    assert.deepEqual(levelsArgument({ default: "WARNING", loggers: { "horsies.run": "DEBUG" } }).loggers, [
+      { logger: "horsies.run.engine", level: "DEBUG" },
+      { logger: "horsies.run.handle", level: "DEBUG" },
+      { logger: "horsies.run.recovery", level: "DEBUG" },
     ]);
   });
 
@@ -51,12 +51,12 @@ describe("levelsArgument", () => {
     assert.deepEqual(
       levelsArgument({
         default: "WARNING",
-        loggers: { "horsies.workflow": "DEBUG", "horsies.workflow.engine": "ERROR" },
+        loggers: { "horsies.run": "DEBUG", "horsies.run.engine": "ERROR" },
       }).loggers,
       [
-        { logger: "horsies.workflow.engine", level: "ERROR" },
-        { logger: "horsies.workflow.handle", level: "DEBUG" },
-        { logger: "horsies.workflow.recovery", level: "DEBUG" },
+        { logger: "horsies.run.engine", level: "ERROR" },
+        { logger: "horsies.run.handle", level: "DEBUG" },
+        { logger: "horsies.run.recovery", level: "DEBUG" },
       ],
     );
   });

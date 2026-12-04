@@ -1,6 +1,6 @@
-// expect: TS2724 at 9, TS2724 at 10, TS2724 at 11, TS2305 at 12, TS2339 at 15, TS2322 at 17, TS2339 at 19, TS2339 at 21
+// expect: TS2724 at 9, TS2305 at 10, TS2724 at 11, TS2305 at 12, TS2339 at 15, TS2322 at 17, TS2339 at 19, TS2339 at 21
 // The status counts read is `taskStatusCounts` with `TaskStatusCountsQuery`; the queue sort field is `queue`; the
-// status of a node is `WorkflowNodeStatus`; one attempt row is `TaskAttemptDetail`; the node of a handle is
+// status of a node is `GraphNodeStatus`; one attempt row is `TaskAttemptDetail`; the node of a handle is
 // `GraphNodeInfo`; the child counts of a summary are `totalNodes`, ...; the node of a context is `nodeIndex`.
 
 import type { Horsies, ChildRunSummary, TaskSortField } from "../../../horsies/src/index.ts";

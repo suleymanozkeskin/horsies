@@ -174,7 +174,7 @@ task_breakdown(app, *, window, group_by, ..., limit)         # limit: BreakdownL
 list_tasks(app, *, window, statuses, ..., sort_field, sort_direction, page)  # sort_direction: SortDirection; page: TaskPage
 get_task_detail(app, task_id)                        # task_id: uuid.UUID; TaskDetailRead: TaskDetail, or TaskDetailNotFound when absent; task_row.trace_id: 32 hex digits or None
 list_workflow_names(app)                             # at most 10,000 names; a cut is logged as a warning
-list_workflow_runs(app, *, workflow_name, status, limit)  # status: WorkflowStatus or None (every state); limit: WorkflowRunsLimit
+list_workflow_runs(app, *, workflow_name, status, limit)  # status: RunState or None (every state); limit: WorkflowRunsLimit
 get_workflow_run(app, workflow_id)                   # full DAG: nodes, edges, failed_indices, trace_id of the start, timing
 get_workflow_node(app, workflow_id, node_index)
 list_schedules(app)                                  # next run, then name; at most 10,000; a cut is logged

@@ -39,7 +39,7 @@ from horsies._catalog.workflow_spec import (
     SpecTaskOptions,
     SpecTaskOptionsEncoded,
     SpecTaskOptionsNoOptions,
-    WorkflowSpecData,
+    GraphWorkflowSpecData,
     dump_workflow_spec_data,
 )
 from horsies.core.codec.json_io import SerializationError
@@ -136,9 +136,9 @@ def _node(document: Document) -> SpecNode:
     )
 
 
-def spec_data_of(document: Document) -> WorkflowSpecData:
+def spec_data_of(document: Document) -> GraphWorkflowSpecData:
     """The generated dataclasses of a spec data document."""
-    return WorkflowSpecData(
+    return GraphWorkflowSpecData(
         data_version=document['data_version'],
         name=document['name'],
         definition_key=_definition_key(document['definition_key']),

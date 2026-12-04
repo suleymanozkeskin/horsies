@@ -45,8 +45,8 @@ export type ExistingRunName = "SAME_COMMAND" | "FINGERPRINT_NOT_STORED";
  * The outcome of one workflow start:
  * - `started`: the tree was written;
  * - `exists`: a run with this id exists and the start returns it; nothing was written;
- * - `failed`: a class of the workflow start catalog (`WorkflowStartIdConflict`, `WorkflowStartCommandConflict`,
- *   `WorkflowStartValidationFailed`, `WorkflowStartEnqueueFailed`).
+ * - `failed`: a class of the workflow start catalog (`RunStartIdConflict`, `RunStartCommandConflict`,
+ *   `RunStartValidationFailed`, `RunStartEnqueueFailed`).
  */
 export type WorkflowStartOutcome =
   | { readonly kind: "started" }
@@ -117,7 +117,7 @@ export type NodeResultsRead =
   | { readonly kind: "workflowAbsent" }
   | { readonly kind: "failed"; readonly error: RawCatalogError };
 
-/** One stored node of a workflow. `status` is the stored text: the package maps it to `WorkflowNodeStatus`. */
+/** One stored node of a workflow. `status` is the stored text: the package maps it to `GraphNodeStatus`. */
 export interface StoredNodeRecord {
   readonly nodeId: RecordedText;
   readonly index: number;

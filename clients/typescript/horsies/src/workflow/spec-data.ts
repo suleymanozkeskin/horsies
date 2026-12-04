@@ -12,8 +12,8 @@ import {
   type SpecOutput,
   type SpecSuccessPolicy,
   SPEC_DATA_VERSION_MAX,
-  type WorkflowSpecData,
-  workflowSpecDataToWire,
+  type GraphWorkflowSpecData,
+  graphWorkflowSpecDataToWire,
 } from "../_catalog/workflow_spec.ts";
 import type { Result } from "../wire/result.ts";
 import { unreachable } from "../wire/unreachable.ts";
@@ -41,7 +41,7 @@ export interface ConversionFacts {
 }
 
 /** The spec data document of a checked spec. Pure apart from the facts. */
-export function specDataDocument(spec: CheckedSpec, facts: ConversionFacts): WorkflowSpecData {
+export function specDataDocument(spec: CheckedSpec, facts: ConversionFacts): GraphWorkflowSpecData {
   return {
     data_version: SPEC_DATA_VERSION_MAX,
     name: spec.name,
@@ -57,7 +57,7 @@ export function specDataDocument(spec: CheckedSpec, facts: ConversionFacts): Wor
 
 /** The spec data text of a checked spec, or the refusal of a string that has no text. Pure apart from the facts. */
 export function specDataTextOf(spec: CheckedSpec, facts: ConversionFacts): Result<string, SpecTextRefused> {
-  return specDataText(workflowSpecDataToWire(specDataDocument(spec, facts)));
+  return specDataText(graphWorkflowSpecDataToWire(specDataDocument(spec, facts)));
 }
 
 /** The output of the spec data: the output node's index, or `NO_OUTPUT`. Pure. */

@@ -21,8 +21,7 @@ use crate::core::workflow::context::WORKFLOW_CTX_KWARG;
 use crate::core::workflow::node::{JoinType, SubWorkflowParameters};
 use crate::core::workflow::policy::SuccessPolicy;
 use crate::core::{
-    AnyNode, HorsiesError, RunState, SubWorkflowSummary, TaskResult, WorkflowNodeStatus,
-    WorkflowSpec,
+    AnyNode, GraphNodeStatus, HorsiesError, RunState, SubWorkflowSummary, TaskResult, WorkflowSpec,
 };
 use crate::test_support::child_specs::{TestBuildRefused, TestChildBuild, TestChildSpecs};
 use crate::test_support::sql::{self, TestPool};
@@ -460,7 +459,7 @@ async fn a_child_success_reads_the_same_on_every_surface() {
     assert_eq!(child.root_workflow_id, Some(workflow_id));
     let infos = handle(&pool, workflow_id).tasks().await.expect("tasks()");
     assert_eq!(infos.len(), 1);
-    assert_eq!(infos[0].status, WorkflowNodeStatus::Completed);
+    assert_eq!(infos[0].status, GraphNodeStatus::Completed);
     assert_eq!(infos[0].sub_workflow_id, Some(child_id));
     assert_eq!(
         infos[0]
@@ -501,7 +500,7 @@ async fn a_handle_built_from_the_id_reads_status_tasks_and_results() {
     );
     let infos = rebuilt.tasks().await.expect("tasks()");
     assert_eq!(infos.len(), 1);
-    assert_eq!(infos[0].status, WorkflowNodeStatus::Completed);
+    assert_eq!(infos[0].status, GraphNodeStatus::Completed);
     assert!(infos[0].sub_workflow_id.is_some());
     assert_eq!(
         infos[0]
@@ -560,7 +559,7 @@ async fn a_child_failure_reads_the_same_sub_workflow_error_on_every_surface() {
     let _got = assert_subworkflow_error(&get(&pool, workflow_id).await, Some(child_id));
     let infos = handle(&pool, workflow_id).tasks().await.expect("tasks()");
     assert_eq!(infos.len(), 1);
-    assert_eq!(infos[0].status, WorkflowNodeStatus::Failed);
+    assert_eq!(infos[0].status, GraphNodeStatus::Failed);
     assert_eq!(infos[0].sub_workflow_id, Some(child_id));
     assert_eq!(
         infos[0]

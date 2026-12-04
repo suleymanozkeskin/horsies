@@ -11,10 +11,10 @@ use super::support::{
     shared_pool, spec, start, task_node, unreachable_handle, IsolatedDatabase, NodeSeed,
     ParentLink, WorkflowSeed,
 };
-use crate::core::workflow::handle_types::WorkflowHandleErrorCode;
+use crate::core::workflow::handle_types::RunHandleErrorCode;
 use crate::core::PausedWorkflowAge;
 use crate::core::{
-    OnError, RunState, SubWorkflowSummary, TaskResult, WorkflowNodeStatus, WorkflowSpec,
+    GraphNodeStatus, OnError, RunState, SubWorkflowSummary, TaskResult, WorkflowSpec,
 };
 use crate::test_support::child_specs::TestChildSpecs;
 use crate::test_support::sql::{self, TestPool};
@@ -134,9 +134,9 @@ async fn status_of_an_unknown_id_is_workflow_not_found() {
         .await
         .expect_err("an unknown id has no status");
 
-    assert_eq!(error.code(), WorkflowHandleErrorCode::WorkflowNotFound);
+    assert_eq!(error.code(), RunHandleErrorCode::RunNotFound);
     assert!(!error.retryable());
-    assert_eq!(error.workflow_id(), workflow_id);
+    assert_eq!(error.run_id(), workflow_id);
 }
 
 /// A PAUSED workflow of one failed node, set back an hour so that a paused
@@ -475,8 +475,8 @@ async fn tasks_gives_enqueued_for_a_root_and_pending_for_a_dependent() {
 
     let tasks = handle(&pool, workflow_id).tasks().await.expect("tasks()");
 
-    assert_eq!(tasks[0].status, WorkflowNodeStatus::Enqueued);
-    assert_eq!(tasks[1].status, WorkflowNodeStatus::Pending);
+    assert_eq!(tasks[0].status, GraphNodeStatus::Enqueued);
+    assert_eq!(tasks[1].status, GraphNodeStatus::Pending);
     assert!(tasks[0].result.is_none());
     assert!(tasks[1].result.is_none());
 }
@@ -500,7 +500,7 @@ async fn tasks_gives_the_result_and_times_of_a_finished_node() {
 
     assert_eq!(tasks.len(), 1);
     let info = &tasks[0];
-    assert_eq!(info.status, WorkflowNodeStatus::Completed);
+    assert_eq!(info.status, GraphNodeStatus::Completed);
     let result = info.result.as_ref().expect("a finished node has a result");
     assert_eq!(ok_value(result), &serde_json::json!(42));
     assert!(info.started_at.is_some(), "the node started at its enqueue");
@@ -736,12 +736,9 @@ async fn a_lost_database_makes_status_give_a_retryable_db_operation_failed() {
         .await
         .expect_err("status() with no database");
 
-    assert_eq!(
-        error.code(),
-        WorkflowHandleErrorCode::DatabaseOperationFailed
-    );
+    assert_eq!(error.code(), RunHandleErrorCode::DatabaseOperationFailed);
     assert!(error.retryable());
-    assert_eq!(error.workflow_id(), workflow_id);
+    assert_eq!(error.run_id(), workflow_id);
 }
 
 /// `TestWorkflowHandleInfraErrors.test_get_db_error_returns_taskresult_broker_error`:
@@ -766,10 +763,7 @@ async fn a_lost_database_makes_cancel_give_a_retryable_db_operation_failed() {
         .await
         .expect_err("cancel() with no database");
 
-    assert_eq!(
-        error.code(),
-        WorkflowHandleErrorCode::DatabaseOperationFailed
-    );
+    assert_eq!(error.code(), RunHandleErrorCode::DatabaseOperationFailed);
     assert!(error.retryable());
 }
 
@@ -783,11 +777,8 @@ async fn a_lost_database_makes_results_give_db_operation_failed() {
         .await
         .expect_err("results() with no database");
 
-    assert_eq!(
-        error.code(),
-        WorkflowHandleErrorCode::DatabaseOperationFailed
-    );
-    assert_eq!(error.workflow_id(), workflow_id);
+    assert_eq!(error.code(), RunHandleErrorCode::DatabaseOperationFailed);
+    assert_eq!(error.run_id(), workflow_id);
 }
 
 /// `TestListenerFallbackContract.test_handle_get_async_polls_on_listener_err`:

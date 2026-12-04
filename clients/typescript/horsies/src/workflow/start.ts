@@ -25,14 +25,14 @@ import { type GraphWorkflowHandle, graphWorkflowHandleOf } from "./handle.ts";
 import type { NodeTarget } from "./node-checks.ts";
 import type { BuildReturn } from "./node.ts";
 import { buildParams, type WorkflowRegistry } from "./registry.ts";
-import type { WorkflowStartCoreError } from "../_catalog/workflow_start_errors.ts";
+import type { RunStartCoreError } from "../_catalog/workflow_start_errors.ts";
 import {
   keptRetry,
   type RetryableStartError,
   type StartRetry,
   startErrorOfRaw,
   startValidationFailed,
-  type WorkflowStartError,
+  type RunStartError,
   withRetry,
 } from "./start-error.ts";
 
@@ -73,7 +73,7 @@ export type StartContext = {
   readonly newWorkflowId: () => string;
 };
 
-type StartOutcome<R extends BuildReturn> = Result<GraphWorkflowHandle<R>, WorkflowStartError<R>>;
+type StartOutcome<R extends BuildReturn> = Result<GraphWorkflowHandle<R>, RunStartError<R>>;
 
 /** Start `workflow` with `params`. Effects: the build, the core's prepare, and one start through the core. */
 export async function startWorkflow<R extends BuildReturn>(
@@ -139,7 +139,7 @@ async function startPrepared<R extends BuildReturn>(
 }
 
 /** `VALIDATION_FAILED` of a spec that the conversion to spec data or the core's parse refused. Pure. */
-function specRefused(refusal: SpecRefusal, facts: StartFacts): WorkflowStartError<never> {
+function specRefused(refusal: SpecRefusal, facts: StartFacts): RunStartError<never> {
   const message = specRefusalText(refusal);
 
   return startValidationFailed(message, facts.workflowName, facts.workflowId, ruleRefused(message));
@@ -237,7 +237,7 @@ function startOutcome<R extends BuildReturn>(
  * The start error `error`; one that `resendStart` takes (`ENQUEUE_FAILED`, `RELEASE_LINE_NOT_YET_ADVANCED`) keeps
  * `retry`. Pure apart from the kept retry.
  */
-function startErrorWithRetry<R extends BuildReturn>(error: WorkflowStartCoreError, retry: StartRetry): WorkflowStartError<R> {
+function startErrorWithRetry<R extends BuildReturn>(error: RunStartCoreError, retry: StartRetry): RunStartError<R> {
   switch (error.kind) {
     case "enqueueFailed":
     case "releaseLineNotYetAdvanced":

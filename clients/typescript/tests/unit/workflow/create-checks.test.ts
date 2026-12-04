@@ -29,7 +29,7 @@ function namedWorkflow(name: string): object {
   }));
 }
 
-// The build bound of the walks in these tests. The walk of the command uses `MAX_CHECK_SUBWORKFLOW_BUILDS`
+// The build bound of the walks in these tests. The walk of the command uses `MAX_CHECK_CHILD_GRAPH_BUILDS`
 // (320,000), which these tests do not build; `checkWorkflows` takes the bound as an internal parameter.
 const TEST_BUILD_BOUND = 50;
 
@@ -103,7 +103,7 @@ describe("checkBuildersAtCreate", () => {
     assert.equal(refused?.message, "graphWorkflowBuilders[0]: the builder name has 256 characters; the most is 255");
   });
 
-  test("the name of another builder, and a builder listed twice: HRS-017, at the later entry", () => {
+  test("the name of another builder, and a builder listed twice: HRS-303, at the later entry", () => {
     const sameName = defineGraphWorkflowBuilder({ name: "plain", outputType: h.int(), parameters: {} }, (w) => ({
       output: w.task(ping, {}, { nodeId: "a" }),
     }));
@@ -113,11 +113,11 @@ describe("checkBuildersAtCreate", () => {
 
     assert.deepEqual(
       other.map((one) => ({ code: one.code, message: one.message })),
-      [{ code: "HRS-017", message: 'graphWorkflowBuilders[1] plain: another builder has the name "plain"' }],
+      [{ code: "HRS-303", message: 'graphWorkflowBuilders[1] plain: another builder has the name "plain"' }],
     );
     assert.deepEqual(
       twice.map((one) => ({ code: one.code, message: one.message })),
-      [{ code: "HRS-017", message: "graphWorkflowBuilders[1] plain: the builder is listed twice" }],
+      [{ code: "HRS-303", message: "graphWorkflowBuilders[1] plain: the builder is listed twice" }],
     );
   });
 

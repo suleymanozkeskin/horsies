@@ -37,12 +37,12 @@ from horsies.core.models.workflow import (
     NodeKey,
     TaskNode,
     WorkflowHandle,
-    WorkflowStatus,
-    WorkflowNodeStatus,
+    RunState,
+    GraphNodeStatus,
     OnError,
-    WorkflowHandleDatabaseOperationFailed,
-    WorkflowHandleErrorCode,
-    WorkflowHandleStoredDataInvalid,
+    RunHandleDatabaseOperationFailed,
+    RunHandleErrorCode,
+    RunHandleStoredDataInvalid,
 )
 from horsies.core.codec.json_io import SerializationError, dumps_json
 from horsies.core.codec.typed import encode_task_error
@@ -144,7 +144,7 @@ class TestWorkflowHandleStatus:
 
         status_r = await handle.status_async()
         assert is_ok(status_r)
-        assert status_r.ok_value == WorkflowStatus.ACTIVE
+        assert status_r.ok_value == RunState.ACTIVE
 
 
     async def test_status_nonexistent_returns_not_found(
@@ -152,7 +152,7 @@ class TestWorkflowHandleStatus:
         clean_workflow_tables: None,
         broker: PostgresBroker,
     ) -> None:
-        """status_async() returns Err(WORKFLOW_NOT_FOUND) for nonexistent workflow_id."""
+        """status_async() returns Err(RUN_NOT_FOUND) for nonexistent workflow_id."""
         handle = WorkflowHandle(
             workflow_id=uuid.uuid4(),
             broker=broker,
@@ -160,7 +160,7 @@ class TestWorkflowHandleStatus:
 
         status_r = await handle.status_async()
         assert is_err(status_r)
-        assert status_r.err_value.code == WorkflowHandleErrorCode.WORKFLOW_NOT_FOUND
+        assert status_r.err_value.code == RunHandleErrorCode.RUN_NOT_FOUND
         assert status_r.err_value.retryable is False
 
 
@@ -490,8 +490,8 @@ class TestWorkflowHandleResults:
         assert is_ok(tasks_r)
         tasks = tasks_r.ok_value
         # Root task (A) should be enqueued, dependent task (B) should be pending
-        assert tasks[0].status == WorkflowNodeStatus.ENQUEUED
-        assert tasks[1].status == WorkflowNodeStatus.PENDING
+        assert tasks[0].status == GraphNodeStatus.ENQUEUED
+        assert tasks[1].status == GraphNodeStatus.PENDING
         # Neither has a result yet
         assert tasks[0].result is None
         assert tasks[1].result is None
@@ -640,7 +640,7 @@ class TestWorkflowHandleSubWorkflowFields:
         assert task_info.sub_workflow_summary is not None
 
         summary = task_info.sub_workflow_summary
-        assert summary.status == WorkflowStatus.COMPLETED
+        assert summary.status == RunState.COMPLETED
         assert summary.total_nodes == 3
         assert summary.completed_nodes == 3
         assert summary.failed_nodes == 0
@@ -654,7 +654,7 @@ class TestWorkflowHandleSubWorkflowFields:
         broker: PostgresBroker,
         app: Horsies,
     ) -> None:
-        """Corrupt sub_workflow_summary JSON is Err(WorkflowHandleStoredDataInvalid) with the cause."""
+        """Corrupt sub_workflow_summary JSON is Err(RunHandleStoredDataInvalid) with the cause."""
         task_a = make_simple_task(app, 'subwf_corrupt_a')
         node_a = TaskNode(function=task_a, kwargs={'value': 1})
 
@@ -697,8 +697,8 @@ class TestWorkflowHandleSubWorkflowFields:
         tasks_r = await handle.nodes_async()
         assert is_err(tasks_r)
         err = tasks_r.err_value
-        assert isinstance(err, WorkflowHandleStoredDataInvalid)
-        assert err.code == WorkflowHandleErrorCode.STORED_DATA_INVALID
+        assert isinstance(err, RunHandleStoredDataInvalid)
+        assert err.code == RunHandleErrorCode.STORED_DATA_INVALID
         assert isinstance(err.cause, SerializationError)
         assert 'sub_workflow_summary JSON corrupt' in err.message
 
@@ -712,8 +712,8 @@ class TestWorkflowHandleSubWorkflowFields:
         """Valid-JSON summary with an unrecognized status propagates as Err.
 
         Regression: an invalid persisted status used to be silently coerced to
-        WorkflowStatus.FAILED, masquerading as a genuine child failure. It must
-        now surface as Err(WorkflowHandleStoredDataInvalid) with the ValueError.
+        RunState.FAILED, masquerading as a genuine child failure. It must
+        now surface as Err(RunHandleStoredDataInvalid) with the ValueError.
         """
         task_a = make_simple_task(app, 'subwf_badstatus_a')
         node_a = TaskNode(function=task_a, kwargs={'value': 1})
@@ -757,8 +757,8 @@ class TestWorkflowHandleSubWorkflowFields:
         tasks_r = await handle.nodes_async()
         assert is_err(tasks_r)
         err = tasks_r.err_value
-        assert isinstance(err, WorkflowHandleStoredDataInvalid)
-        assert err.code == WorkflowHandleErrorCode.STORED_DATA_INVALID
+        assert isinstance(err, RunHandleStoredDataInvalid)
+        assert err.code == RunHandleErrorCode.STORED_DATA_INVALID
         assert isinstance(err.cause, ValueError)
         assert 'sub_workflow_summary invalid for node' in err.message
 
@@ -796,7 +796,7 @@ class TestWorkflowHandleCancel:
 
         status_r = await handle.status_async()
         assert is_ok(status_r)
-        assert status_r.ok_value == WorkflowStatus.CANCELLED
+        assert status_r.ok_value == RunState.CANCELLED
 
     async def test_cancel_sets_completed_at_on_every_cancelled_workflow(
         self,
@@ -871,7 +871,7 @@ class TestWorkflowHandleCancel:
         tasks_r = await handle.nodes_async()
         assert is_ok(tasks_r)
         # B should be SKIPPED
-        assert tasks_r.ok_value[1].status == WorkflowNodeStatus.SKIPPED
+        assert tasks_r.ok_value[1].status == GraphNodeStatus.SKIPPED
 
     async def test_cancel_sets_completed_at_on_the_skipped_nodes(
         self,
@@ -971,7 +971,7 @@ class TestWorkflowHandleCancel:
 
         status_r = await handle.status_async()
         assert is_ok(status_r)
-        assert status_r.ok_value == WorkflowStatus.CANCELLED
+        assert status_r.ok_value == RunState.CANCELLED
 
     async def test_cancel_sets_completed_at_on_descendants(
         self,
@@ -1251,7 +1251,7 @@ class TestWorkflowHandleCancel:
         clean_workflow_tables: None,
         broker: PostgresBroker,
     ) -> None:
-        """cancel_async() returns Err(WORKFLOW_NOT_FOUND) for nonexistent workflow."""
+        """cancel_async() returns Err(RUN_NOT_FOUND) for nonexistent workflow."""
         handle = WorkflowHandle(
             workflow_id=uuid.uuid4(),
             broker=broker,
@@ -1259,7 +1259,7 @@ class TestWorkflowHandleCancel:
 
         cancel_r = await handle.cancel_async()
         assert is_err(cancel_r)
-        assert cancel_r.err_value.code == WorkflowHandleErrorCode.WORKFLOW_NOT_FOUND
+        assert cancel_r.err_value.code == RunHandleErrorCode.RUN_NOT_FOUND
         assert cancel_r.err_value.retryable is False
 
 
@@ -1295,7 +1295,7 @@ class TestWorkflowHandlePauseResume:
 
         status_r = await handle.status_async()
         assert is_ok(status_r)
-        assert status_r.ok_value == WorkflowStatus.ACTIVE
+        assert status_r.ok_value == RunState.ACTIVE
 
         pause_r = await handle.pause_async()
         assert is_ok(pause_r)
@@ -1303,7 +1303,7 @@ class TestWorkflowHandlePauseResume:
 
         status_r = await handle.status_async()
         assert is_ok(status_r)
-        assert status_r.ok_value == WorkflowStatus.PAUSED
+        assert status_r.ok_value == RunState.PAUSED
 
 
     async def test_resume_paused_returns_true(
@@ -1337,7 +1337,7 @@ class TestWorkflowHandlePauseResume:
 
         status_r = await handle.status_async()
         assert is_ok(status_r)
-        assert status_r.ok_value == WorkflowStatus.ACTIVE
+        assert status_r.ok_value == RunState.ACTIVE
 
     async def test_resume_non_paused_returns_false(
         self,
@@ -1361,7 +1361,7 @@ class TestWorkflowHandlePauseResume:
 
         status_r = await handle.status_async()
         assert is_ok(status_r)
-        assert status_r.ok_value == WorkflowStatus.ACTIVE
+        assert status_r.ok_value == RunState.ACTIVE
 
         resume_r = await handle.resume_async()
         assert is_ok(resume_r)
@@ -1370,14 +1370,14 @@ class TestWorkflowHandlePauseResume:
         # Status unchanged
         status_r = await handle.status_async()
         assert is_ok(status_r)
-        assert status_r.ok_value == WorkflowStatus.ACTIVE
+        assert status_r.ok_value == RunState.ACTIVE
 
     async def test_pause_nonexistent_returns_not_found(
         self,
         clean_workflow_tables: None,
         broker: PostgresBroker,
     ) -> None:
-        """pause_async() returns Err(WORKFLOW_NOT_FOUND) for nonexistent workflow."""
+        """pause_async() returns Err(RUN_NOT_FOUND) for nonexistent workflow."""
         handle = WorkflowHandle(
             workflow_id=uuid.uuid4(),
             broker=broker,
@@ -1385,7 +1385,7 @@ class TestWorkflowHandlePauseResume:
 
         pause_r = await handle.pause_async()
         assert is_err(pause_r)
-        assert pause_r.err_value.code == WorkflowHandleErrorCode.WORKFLOW_NOT_FOUND
+        assert pause_r.err_value.code == RunHandleErrorCode.RUN_NOT_FOUND
         assert pause_r.err_value.retryable is False
 
     async def test_resume_nonexistent_returns_not_found(
@@ -1393,7 +1393,7 @@ class TestWorkflowHandlePauseResume:
         clean_workflow_tables: None,
         broker: PostgresBroker,
     ) -> None:
-        """resume_async() returns Err(WORKFLOW_NOT_FOUND) for nonexistent workflow."""
+        """resume_async() returns Err(RUN_NOT_FOUND) for nonexistent workflow."""
         handle = WorkflowHandle(
             workflow_id=uuid.uuid4(),
             broker=broker,
@@ -1401,7 +1401,7 @@ class TestWorkflowHandlePauseResume:
 
         resume_r = await handle.resume_async()
         assert is_err(resume_r)
-        assert resume_r.err_value.code == WorkflowHandleErrorCode.WORKFLOW_NOT_FOUND
+        assert resume_r.err_value.code == RunHandleErrorCode.RUN_NOT_FOUND
         assert resume_r.err_value.retryable is False
 
 
@@ -1413,7 +1413,7 @@ class TestWorkflowHandlePauseResume:
 @pytest.mark.integration
 @pytest.mark.asyncio(loop_scope='function')
 class TestUnknownStoredWorkflowStatus:
-    """horsies_runs.status takes only the WorkflowStatus values.
+    """horsies_runs.status takes only the RunState values.
 
     The CHECK horsies_runs_status_known refuses any other value, so a
     handle never reads one; no path writes the row outside the database.
@@ -1445,7 +1445,7 @@ class TestUnknownStoredWorkflowStatus:
         assert raised.value.orig.diag.constraint_name == 'horsies_runs_status_known'
         status_r = await handle.status_async()
         assert is_ok(status_r)
-        assert status_r.ok_value == WorkflowStatus.ACTIVE
+        assert status_r.ok_value == RunState.ACTIVE
 
 
 def _assert_failed_connect(
@@ -1454,11 +1454,11 @@ def _assert_failed_connect(
     """A handle operation whose server refuses the connection, as the core
     builds it. The core pool opens its connection at the first statement, so
     the statement fails and its workflow error wraps the broker error:
-    ``WorkflowHandleDatabaseOperationFailed`` with Python's message (the operation's label,
+    ``RunHandleDatabaseOperationFailed`` with Python's message (the operation's label,
     the workflow id and the workflow error's text, ``broker error: ...``),
     retryable, and the core's class of the cause with the operation as its
     subject and the broker error's own text."""
-    assert type(error) is WorkflowHandleDatabaseOperationFailed
+    assert type(error) is RunHandleDatabaseOperationFailed
     assert error.workflow_id == workflow_id
     assert error.retryable is True
     prefix = f'{label} failed for workflow {workflow_id}: '
@@ -1509,7 +1509,7 @@ class TestWorkflowHandleInfraErrors:
         status_r = await handle.status_async()
 
         assert is_err(status_r)
-        assert status_r.err_value.code == WorkflowHandleErrorCode.DATABASE_OPERATION_FAILED
+        assert status_r.err_value.code == RunHandleErrorCode.DATABASE_OPERATION_FAILED
         assert status_r.err_value.workflow_id == str(handle.workflow_id)
         assert status_r.err_value.retryable is True
         _assert_failed_connect(
@@ -1590,7 +1590,7 @@ class TestWorkflowHandleInfraErrors:
         cancel_r = await handle.cancel_async()
 
         assert is_err(cancel_r)
-        assert cancel_r.err_value.code == WorkflowHandleErrorCode.DATABASE_OPERATION_FAILED
+        assert cancel_r.err_value.code == RunHandleErrorCode.DATABASE_OPERATION_FAILED
         assert cancel_r.err_value.retryable is True
         _assert_failed_connect(
             cancel_r.err_value, 'Cancel', 'cancel_workflow', str(handle.workflow_id),
@@ -1618,7 +1618,7 @@ class TestWorkflowHandleInfraErrors:
         results_r = await handle.results_async()
 
         assert is_err(results_r)
-        assert results_r.err_value.code == WorkflowHandleErrorCode.DATABASE_OPERATION_FAILED
+        assert results_r.err_value.code == RunHandleErrorCode.DATABASE_OPERATION_FAILED
         assert results_r.err_value.workflow_id == str(handle.workflow_id)
         _assert_failed_connect(
             results_r.err_value, 'Results', 'workflow_node_results', str(handle.workflow_id),
@@ -1638,27 +1638,27 @@ class TestWorkflowHandleInfraErrors:
         # All wrap-strategy methods return HandleResult (not raise)
         status_r = await handle.status_async()
         assert is_err(status_r)
-        assert status_r.err_value.code == WorkflowHandleErrorCode.WORKFLOW_NOT_FOUND
+        assert status_r.err_value.code == RunHandleErrorCode.RUN_NOT_FOUND
 
         cancel_r = await handle.cancel_async()
         assert is_err(cancel_r)
-        assert cancel_r.err_value.code == WorkflowHandleErrorCode.WORKFLOW_NOT_FOUND
+        assert cancel_r.err_value.code == RunHandleErrorCode.RUN_NOT_FOUND
 
         pause_r = await handle.pause_async()
         assert is_err(pause_r)
-        assert pause_r.err_value.code == WorkflowHandleErrorCode.WORKFLOW_NOT_FOUND
+        assert pause_r.err_value.code == RunHandleErrorCode.RUN_NOT_FOUND
 
         resume_r = await handle.resume_async()
         assert is_err(resume_r)
-        assert resume_r.err_value.code == WorkflowHandleErrorCode.WORKFLOW_NOT_FOUND
+        assert resume_r.err_value.code == RunHandleErrorCode.RUN_NOT_FOUND
 
         results_r = await handle.results_async()
         assert is_err(results_r)
-        assert results_r.err_value.code == WorkflowHandleErrorCode.WORKFLOW_NOT_FOUND
+        assert results_r.err_value.code == RunHandleErrorCode.RUN_NOT_FOUND
 
         tasks_r = await handle.nodes_async()
         assert is_err(tasks_r)
-        assert tasks_r.err_value.code == WorkflowHandleErrorCode.WORKFLOW_NOT_FOUND
+        assert tasks_r.err_value.code == RunHandleErrorCode.RUN_NOT_FOUND
 
         # Fold-strategy: get returns typed error
         get_r = await handle.get_async(wait_ms=500)
@@ -1722,7 +1722,7 @@ class TestListenerFallbackContract:
         )
         status_r = await handle.status_async()
         assert is_ok(status_r), f'Expected Ok, got {status_r}'
-        assert status_r.ok_value == WorkflowStatus.ACTIVE
+        assert status_r.ok_value == RunState.ACTIVE
         return handle
 
     async def test_get_async_polls_to_the_end_when_the_listener_connect_is_refused(

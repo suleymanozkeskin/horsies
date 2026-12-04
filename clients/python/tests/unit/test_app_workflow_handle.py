@@ -16,9 +16,9 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from horsies import WorkflowHandleInvalidWorkflowId, WorkflowHandleError, Horsies
+from horsies import WorkflowHandleInvalidWorkflowId, RunHandleError, Horsies
 from horsies.core.types.result import is_err, is_ok
-from horsies.core.models.workflow.handle_types import WorkflowHandleErrorCode
+from horsies.core.models.workflow.handle_types import RunHandleErrorCode
 from tests.union_members import union_members
 
 pytestmark = [pytest.mark.unit]
@@ -123,8 +123,8 @@ def test_the_error_is_frozen_and_its_repr_hides_the_message_and_the_cause() -> N
 
 
 def test_the_error_is_not_a_handle_operation_failure() -> None:
-    assert WorkflowHandleInvalidWorkflowId not in union_members(WorkflowHandleError)
+    assert WorkflowHandleInvalidWorkflowId not in union_members(RunHandleError)
     assert (
         WorkflowHandleInvalidWorkflowId.code
-        is WorkflowHandleErrorCode.INVALID_WORKFLOW_ID
+        is RunHandleErrorCode.INVALID_RUN_ID
     )

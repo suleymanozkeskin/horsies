@@ -10,7 +10,7 @@ import type { GraphWorkflowBuilder } from "./define.ts";
 import { type GraphWorkflowHandle, type GraphWorkflowHandleById, graphWorkflowHandleByIdOf } from "./handle.ts";
 import type { BuildReturn } from "./node.ts";
 import { resendStart, type StartContext, type StartOptions, startWorkflow } from "./start.ts";
-import type { RetryableStartError, WorkflowStartError } from "./start-error.ts";
+import type { RetryableStartError, RunStartError } from "./start-error.ts";
 
 /** The members of the graph workflows area. */
 export interface GraphWorkflowArea {
@@ -18,10 +18,10 @@ export interface GraphWorkflowArea {
     builder: GraphWorkflowBuilder<P, R>,
     inputs: NoInfer<SendableInput<P>>,
     options?: StartOptions,
-  ): Promise<Result<GraphWorkflowHandle<R>, WorkflowStartError<R>>>;
+  ): Promise<Result<GraphWorkflowHandle<R>, RunStartError<R>>>;
   resendStart<R extends BuildReturn>(
     error: RetryableStartError<R>,
-  ): Promise<Result<GraphWorkflowHandle<R>, WorkflowStartError<R>>>;
+  ): Promise<Result<GraphWorkflowHandle<R>, RunStartError<R>>>;
   graphWorkflowHandle<P extends ParameterSchemas, R extends BuildReturn>(
     builder: GraphWorkflowBuilder<P, R>,
     runId: RunId,

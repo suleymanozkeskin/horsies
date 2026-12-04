@@ -420,18 +420,18 @@ mod tests {
             enum StartCode {
                 /// The workflow has no name.
                 #[code_catalog(value = "HRS-001")]
-                WorkflowNoName,
+                GraphBuilderNoName,
                 QueueFull,
             }
         })
         .expect("the derive accepts the enum");
         assert!(text.contains(
-            "::horsies_core::catalog::CatalogMember{name:\"WORKFLOW_NO_NAME\",value:\"HRS-001\",doc:\"Theworkflowhasnoname.\",forms:::horsies_core::catalog::CallForms::AnyForm,}"
+            "::horsies_core::catalog::CatalogMember{name:\"GRAPH_BUILDER_NO_NAME\",value:\"HRS-001\",doc:\"Theworkflowhasnoname.\",forms:::horsies_core::catalog::CallForms::AnyForm,}"
         ));
         assert!(text.contains(
             "::horsies_core::catalog::CatalogMember{name:\"QUEUE_FULL\",value:\"QUEUE_FULL\",doc:\"\",forms:::horsies_core::catalog::CallForms::AnyForm,}"
         ));
-        assert!(text.contains("Self::WorkflowNoName=>\"HRS-001\""));
+        assert!(text.contains("Self::GraphBuilderNoName=>\"HRS-001\""));
     }
 
     #[test]

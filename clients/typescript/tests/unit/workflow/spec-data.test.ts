@@ -129,6 +129,31 @@ describe("specDataTextOf", () => {
     );
   });
 
+  test("the error rule: a builder that leaves out onError, or gives undefined or fail, stores FAIL; pause stores PAUSE", () => {
+    const onErrorOf = (returned: { readonly onError?: unknown }): string => {
+      const workflow = defineGraphWorkflowBuilder(
+        { name: "flow", outputType: h.int(), parameters: {} },
+        // SAFETY: the returned object holds an `onError` of any value, as untyped code can give; the checks read it at run time.
+        ((g: GraphWorkflowSpecBuilder) => ({ output: g.task(ping, {}, { nodeId: "ping" }), ...returned })) as never,
+      );
+
+      const text = specDataTextOf(passedSpec(workflow, {}, view), fakeFacts());
+
+      assert(text.ok, text.ok ? "" : text.error.detail);
+
+      const found = /"on_error":"(FAIL|PAUSE)"/.exec(text.value);
+
+      assert(found !== null, text.value);
+
+      return found[1] ?? "";
+    };
+
+    assert.deepEqual(
+      [onErrorOf({}), onErrorOf({ onError: undefined }), onErrorOf({ onError: "fail" }), onErrorOf({ onError: "pause" })],
+      ["FAIL", "FAIL", "FAIL", "PAUSE"],
+    );
+  });
+
   test("ANY and QUORUM joins, and a CASES policy with optional nodes", () => {
     const text = textOf((w) => {
       const first = w.task(ping, {}, { nodeId: "first" });

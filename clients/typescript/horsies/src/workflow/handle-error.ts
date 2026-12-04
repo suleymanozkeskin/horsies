@@ -2,12 +2,12 @@
 // and the errors of a read of an outcome (`get`, `resultFor`). Both are told apart by `kind`.
 
 import { OperationalCode, RetrievalCode } from "../_catalog/task_codes.ts";
-import type { WorkflowHandleErrorCode } from "../_catalog/workflow_handle.ts";
+import type { RunHandleErrorCode } from "../_catalog/workflow_handle.ts";
 import {
   type HandleCoreError,
   handleCoreErrorFromNative,
-  type WorkflowHandleStoredDataInvalid,
-  type WorkflowHandleNotFound,
+  type RunHandleStoredDataInvalid,
+  type RunHandleNotFound,
   type NativeHandleCoreError,
 } from "../_catalog/workflow_handle_errors.ts";
 import type { RawCatalogError } from "../native/values/records.ts";
@@ -23,7 +23,7 @@ import { unreachable } from "../wire/unreachable.ts";
  * The error of a handle call (`state`, `results`, `nodes`, `pause`, `resume`, `cancel`): the handle catalog of the
  * core, or, in a `SHARED_THREAD` body, the seat relay at its bound (nothing was sent).
  */
-export type WorkflowHandleError = HandleCoreError | SeatRelayFull;
+export type RunHandleError = HandleCoreError | SeatRelayFull;
 
 /**
  * Why a read of a graph workflow outcome failed, told apart by `kind`; `code` is the catalog code of the kind
@@ -49,7 +49,7 @@ export type GraphWorkflowReadError =
   | (ReadErrorTag<"noTypeAvailable"> & { readonly workflowName: string })
   /** The database or the connection failed. */
   | (ReadErrorTag<"databaseError"> & {
-      readonly databaseCode: WorkflowHandleErrorCode;
+      readonly databaseCode: RunHandleErrorCode;
       readonly retryable: boolean;
       readonly message: string;
     })
@@ -69,21 +69,21 @@ export function handleErrorOfRaw(raw: RawCatalogError): HandleCoreError {
   return handleCoreErrorFromNative(nativeCatalogValue(raw) as unknown as NativeHandleCoreError);
 }
 
-/** `WORKFLOW_NOT_FOUND`: no workflow has the id. Pure. */
-export function workflowNotFound(workflowId: string): WorkflowHandleNotFound {
+/** `RUN_NOT_FOUND`: no workflow has the id. Pure. */
+export function workflowNotFound(workflowId: string): RunHandleNotFound {
   const error = handleCoreErrorFromNative({
-    class: "WorkflowHandleNotFound",
-    slots: { message: `workflow ${workflowId} not found`, workflow_id: workflowId },
+    class: "RunHandleNotFound",
+    slots: { message: `workflow ${workflowId} not found`, run_id: workflowId },
   });
 
   return error.kind === "notFound" ? error : wrongClass(error);
 }
 
 /** `STORED_DATA_INVALID`: the handle's decode refused a stored value. Not retryable. Pure. */
-export function storedDataInvalid(workflowId: string, message: string): WorkflowHandleStoredDataInvalid {
+export function storedDataInvalid(workflowId: string, message: string): RunHandleStoredDataInvalid {
   const error = handleCoreErrorFromNative({
-    class: "WorkflowHandleStoredDataInvalid",
-    slots: { message, workflow_id: workflowId, cause: { kind: "jsonUnreadable", message } },
+    class: "RunHandleStoredDataInvalid",
+    slots: { message, run_id: workflowId, cause: { kind: "jsonUnreadable", message } },
   });
 
   return error.kind === "storedDataInvalid" ? error : wrongClass(error);

@@ -86,7 +86,7 @@ pub(super) fn task(number: u128, execution: ExecutionClass) -> ClaimedTask {
             max_retries: 0,
         },
         options: read_stored_options(Some("{}")),
-        trace: crate::events::RunTrace::NoCarrier,
+        trace: crate::events::TaskTrace::NoCarrier,
         trace_id: crate::telemetry::trace_carrier::StoredTraceId::NoTraceId,
     }
 }
@@ -179,7 +179,7 @@ pub(super) fn run_frame(task: &ClaimedTask) -> ParentFrame {
             orphan_self_heal: crate::broker::OrphanSelfHeal::Off,
             work: IsolatedWork::Run,
             input: input(),
-            trace: crate::events::RunTrace::NoCarrier,
+            trace: crate::events::TaskTrace::NoCarrier,
         },
         run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
     }

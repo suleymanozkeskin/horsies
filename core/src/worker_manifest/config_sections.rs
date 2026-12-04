@@ -660,8 +660,8 @@ fn retention_manifest(
         },
     };
     let paused_workflow_cancel_after = match config.paused_workflow_cancel_after {
-        None => wire::PausedWorkflowExpiry::NoExpiry,
-        Some(age) => wire::PausedWorkflowExpiry::After {
+        None => wire::PausedRunExpiry::NoExpiry,
+        Some(age) => wire::PausedRunExpiry::After {
             micros: paused_age_micros(age),
         },
     };

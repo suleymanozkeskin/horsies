@@ -200,7 +200,7 @@ fn the_child_decoder_refuses_a_parent_frame() {
                 cancel_grace_ms: CancelGraceMs::new(5_000).unwrap(),
             },
             input: TaskInputText::new("{}".to_owned()),
-            trace: crate::events::RunTrace::NoCarrier,
+            trace: crate::events::TaskTrace::NoCarrier,
         },
         run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
     })

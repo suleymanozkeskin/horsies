@@ -29,7 +29,7 @@ use crate::core::config::socket::{TcpKeepalivesConfig, TcpUserTimeoutConfig};
 use crate::core::config::{PostgresConfig, PostgresConfigError, SessionDatabase};
 use crate::core::mask_database_url;
 use crate::core::task::fencing::TaskAttempt;
-use crate::events::{AttemptNumber, MaxRetries, QueueName, RunTrace, TraceCarrierText};
+use crate::events::{AttemptNumber, MaxRetries, QueueName, TaskTrace, TraceCarrierText};
 
 /// The database URL a child connects with. It holds a password, so it
 /// travels in the init frame (never in argv, which `ps` shows) and its debug
@@ -366,7 +366,7 @@ pub struct RunFrame {
     pub work: IsolatedWork,
     /// The trace carrier that the send stored on the task row. The child
     /// extracts it with the app's propagator.
-    pub trace: RunTrace,
+    pub trace: TaskTrace,
     pub input: TaskInputText,
 }
 
@@ -397,7 +397,7 @@ pub struct SharedRunFrame {
     pub orphan_self_heal: OrphanSelfHeal,
     pub work: SharedWork,
     /// As [`RunFrame::trace`].
-    pub trace: RunTrace,
+    pub trace: TaskTrace,
     pub input: TaskInputText,
 }
 
@@ -800,12 +800,12 @@ fn child_kind_wire(kind: ChildKind) -> ChildKindWire {
     }
 }
 
-fn trace_wire(trace: &RunTrace) -> TraceWire<'_> {
+fn trace_wire(trace: &TaskTrace) -> TraceWire<'_> {
     match trace {
-        RunTrace::Carrier { text } => TraceWire::Carrier {
+        TaskTrace::Carrier { text } => TraceWire::Carrier {
             text: text.as_str(),
         },
-        RunTrace::NoCarrier => TraceWire::NoCarrier,
+        TaskTrace::NoCarrier => TraceWire::NoCarrier,
     }
 }
 
@@ -1296,19 +1296,19 @@ fn decode_shared_work(work: &Fields<'_>) -> Result<SharedWork, MalformedFrame> {
 /// The trace carrier of a run: the stored text, at most
 /// [`crate::events::MAX_EVENT_TRACE_CARRIER_CHARS`] characters, which is one
 /// JSON object of texts, the form that the send stores.
-fn decode_trace(trace: &Fields<'_>) -> Result<RunTrace, MalformedFrame> {
+fn decode_trace(trace: &Fields<'_>) -> Result<TaskTrace, MalformedFrame> {
     match trace.kind()? {
         "carrier" => {
             trace.only(&["kind", "text"])?;
             let text: TraceCarrierText = trace.bounded_text("text")?;
             match is_carrier_object(text.as_str()) {
-                true => Ok(RunTrace::Carrier { text }),
+                true => Ok(TaskTrace::Carrier { text }),
                 false => Err(trace.broken_rule("text", "is not one JSON object of texts")),
             }
         }
         "no_carrier" => {
             trace.only(&["kind"])?;
-            Ok(RunTrace::NoCarrier)
+            Ok(TaskTrace::NoCarrier)
         }
         other => Err(trace.unknown_kind(other)),
     }

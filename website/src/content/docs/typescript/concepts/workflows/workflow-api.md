@@ -2,7 +2,7 @@
 title: Workflow API
 summary: Define a workflow with defineWorkflow, build its nodes with the builder w, list it in Horsies.create, start it with app.start, and read and control it through WorkflowHandle.
 related: [subworkflows, ../../tasks/defining-tasks, ../../tasks/retrieving-results, ../../../concepts/workflows/workflow-semantics]
-tags: [typescript, workflow, defineWorkflow, WorkflowBuilder, WorkflowHandle, WorkflowStartError]
+tags: [typescript, workflow, defineWorkflow, WorkflowBuilder, WorkflowHandle, RunStartError]
 ---
 
 # Workflow API
@@ -137,7 +137,7 @@ A node whose run is a child workflow is on [Subworkflows](/horsies/typescript/co
 | Field | Type | Required | Rule |
 |-------|------|----------|------|
 | `name` | `string` | Yes | The workflow name. Each start stores it. Not empty (`HRS-001`) |
-| `definitionKey` | `string` | Yes | The stable identity. A sub-workflow node finds its child by it. Not empty (`HRS-016`), unique in the app (`HRS-017`) |
+| `definitionKey` | `string` | Yes | The stable identity. A sub-workflow node finds its child by it. Not empty (`HRS-016`), unique in the app (`HRS-303`) |
 | `parameters` | `ParameterSchemas` | Yes | One schema per parameter of the build, with the rules of a task input: `h.*` wire types or zod schemas. `{}` for none. See [Wire Types](/horsies/typescript/tasks/wire-types/) |
 | `outputType` | `OutputSchema` | No | The type of the workflow's result. The output node of every build has this type (`HRS-025`), and every read of the workflow's result decodes with it. Left out: the workflow has no output node. See [A Workflow With No Output](#a-workflow-with-no-output) |
 | `onError` | `"fail" \| "pause"` | No | Left out: `"fail"`, a failed node fails the workflow after the DAG resolves. `"pause"` pauses the workflow at a failed node; `handle.resume()` continues it |
@@ -192,7 +192,7 @@ The types refuse each rule below in typed code. The run-time checks refuse the s
 | A task that the app does not list | `HRS-302` |
 | A sub-workflow nesting that reaches the depth limit | `HRS-036` |
 | A sub-workflow that includes itself with the same parameters | `HRS-037` |
-| The nesting walk of one root built `MAX_CHECK_SUBWORKFLOW_BUILDS` child workflows (`MAX_WORKFLOW_NODES` times `MAX_SUBWORKFLOW_DEPTH`, 320,000) and stopped | `HRS-039` |
+| The nesting walk of one root built `MAX_CHECK_CHILD_GRAPH_BUILDS` child workflows (`MAX_GRAPH_NODES` times `MAX_CHILD_GRAPH_DEPTH`, 320,000) and stopped | `HRS-039` |
 
 The codes are on the [Errors Reference](/horsies/tasks/errors/#workflow-validation-hrs-001-hrs-099).
 
@@ -204,7 +204,7 @@ The `check` command, the worker start and the scheduler start check each workflo
 2. Each build gets the checks of the table above.
 3. The check walks into the sub-workflow nodes of each build. A node with static parameters builds its child with them, and the walk goes on in the child. A node whose parameters come from an upstream node is not walked: its child gets its parameters at run time.
 4. The walk reports a nesting only when it fails for certain, that is, when no node on the path waits for a dependency.
-5. The walk of one root builds at most `MAX_CHECK_SUBWORKFLOW_BUILDS` child workflows. This is `MAX_WORKFLOW_NODES` times `MAX_SUBWORKFLOW_DEPTH`: 10,000 times 32 is 320,000. Past it, the check reports one `HRS-039` for that root and stops the walk of that root. The other roots go on.
+5. The walk of one root builds at most `MAX_CHECK_CHILD_GRAPH_BUILDS` child workflows. This is `MAX_GRAPH_NODES` times `MAX_CHILD_GRAPH_DEPTH`: 10,000 times 32 is 320,000. Past it, the check reports one `HRS-039` for that root and stops the walk of that root. The other roots go on.
 
 | Refused | Code |
 |---------|------|
@@ -213,7 +213,7 @@ The `check` command, the worker start and the scheduler start check each workflo
 | Sub-workflow parameters that do not decode as the child's parameters | `HRS-031` |
 | A nesting past the depth limit (32) | `HRS-036` |
 | A sub-workflow that includes itself with the same parameters | `HRS-037` |
-| The walk of one root built `MAX_CHECK_SUBWORKFLOW_BUILDS` child workflows (`MAX_WORKFLOW_NODES` times `MAX_SUBWORKFLOW_DEPTH`, 320,000) and stopped | `HRS-039` |
+| The walk of one root built `MAX_CHECK_CHILD_GRAPH_BUILDS` child workflows (`MAX_GRAPH_NODES` times `MAX_CHILD_GRAPH_DEPTH`, 320,000) and stopped | `HRS-039` |
 
 Each refusal names its path: `workflow checkout checkCases[1]`, or `workflow checkout > ship > pack` for a node of the walk. The check reports every refusal of the workflows phase, then stops. See [CLI Reference](/horsies/typescript/cli/#check).
 
@@ -390,7 +390,7 @@ export async function refreshed(): Promise<void> {
 |-------|------|
 | An empty name | `HRS-001` |
 | An empty definition key | `HRS-016` |
-| A definition key that an earlier workflow of the list has, or a workflow listed twice | `HRS-017` |
+| A definition key that an earlier workflow of the list has, or a workflow listed twice | `HRS-303` |
 | A name or a definition key that the core cannot store, or an `onError` that is not `"fail"` or `"pause"` | `HRS-033` |
 | A parameter or the declared `outputType` that breaks a rule of a task input or a task output | `HRS-105` |
 | A workflow with parameters and no check case | `HRS-027` |
@@ -405,8 +405,8 @@ List every workflow that a process starts or reads, and every child workflow, in
 
 | Method | Returns |
 |--------|---------|
-| `app.start(workflow, parameters, options?)` | `Promise<Result<WorkflowHandle<R>, WorkflowStartError<R>>>` |
-| `app.resendStart(error)` | `Promise<Result<WorkflowHandle<R>, WorkflowStartError<R>>>`: the start again of an `ENQUEUE_FAILED` or `RELEASE_LINE_NOT_YET_ADVANCED` error |
+| `app.start(workflow, parameters, options?)` | `Promise<Result<WorkflowHandle<R>, RunStartError<R>>>` |
+| `app.resendStart(error)` | `Promise<Result<WorkflowHandle<R>, RunStartError<R>>>`: the start again of an `ENQUEUE_FAILED` or `RELEASE_LINE_NOT_YET_ADVANCED` error |
 | `app.workflowHandle(workflow, workflowId)` | `WorkflowHandleById<R>`: the handle of a stored workflow id. No I/O |
 
 `parameters` takes the plain parameters of the workflow; an optional or a defaulted one may be left out. A workflow with a required `h.taskOutcome` parameter cannot start with `app.start` (type error): only a sub-workflow node runs it. `StartOptions` has one member: `workflowId`, a `WorkflowId` (`WorkflowId.parse(text)`). Left out, the start gives the workflow a new UUID.
@@ -492,9 +492,9 @@ app.implement(startReport, async ({ region, reportId }, { ok, err }) => {
 
 The workflow id comes from the task's input, so the workflow starts once: after a retry of the task, the start finds the workflow and starts nothing. The retry builds the workflow again, so the build must give the same nodes on each attempt. A build that gives other nodes is another start command, and the start is `WORKFLOW_COMMAND_CONFLICT`.
 
-### WorkflowStartError
+### RunStartError
 
-`WorkflowStartError<R>` is a union told apart by `kind`, named after its `code`. Every member has `kind`, `code`, `retryable`, `message` and `workflowId`: the id of the start, the caller's or the new one. Every member but `SEAT_RELAY_FULL` has `workflowName`.
+`RunStartError<R>` is a union told apart by `kind`, named after its `code`. Every member has `kind`, `code`, `retryable`, `message` and `workflowId`: the id of the start, the caller's or the new one. Every member but `SEAT_RELAY_FULL` has `workflowName`.
 
 | `kind` | `code` | `retryable` | Other members | When |
 |--------|--------|-------------|---------------|------|
@@ -554,12 +554,12 @@ export async function startWithRetry(): Promise<void> {
 | `workflowId` | `WorkflowId` |
 | `get(options?)` | `Promise<Result<TaskOutcome<O, string>, WorkflowReadError>>`: waits while the workflow runs, up to `waitMs` |
 | `resultFor(id)` | `Promise<Result<TaskOutcome<NodeOutput, NodeCode>, WorkflowReadError>>`: the outcome of one node, read with the types of its node. Not a wait |
-| `status()` | `Promise<Result<WorkflowStatus, WorkflowHandleError>>` |
-| `results()` | `Promise<Result<ReadonlyMap<string, NodeResult>, WorkflowHandleError>>`: the stored result of each node that has one, by node id. A node stored without a node id is left out |
-| `nodes()` | `Promise<Result<readonly WorkflowNodeInfo[], WorkflowHandleError>>`: every node in index order |
-| `pause()` | `Promise<Result<boolean, WorkflowHandleError>>`: `true` when an ACTIVE workflow paused |
-| `resume()` | `Promise<Result<boolean, WorkflowHandleError>>`: `true` when a PAUSED workflow resumed. The children that the resume owes build from the app's listed workflows |
-| `cancel()` | `Promise<Result<void, WorkflowHandleError>>`: cancels the workflow and its descendants |
+| `status()` | `Promise<Result<RunState, RunHandleError>>` |
+| `results()` | `Promise<Result<ReadonlyMap<string, NodeResult>, RunHandleError>>`: the stored result of each node that has one, by node id. A node stored without a node id is left out |
+| `nodes()` | `Promise<Result<readonly WorkflowNodeInfo[], RunHandleError>>`: every node in index order |
+| `pause()` | `Promise<Result<boolean, RunHandleError>>`: `true` when an ACTIVE workflow paused |
+| `resume()` | `Promise<Result<boolean, RunHandleError>>`: `true` when a PAUSED workflow resumed. The children that the resume owes build from the app's listed workflows |
+| `cancel()` | `Promise<Result<void, RunHandleError>>`: cancels the workflow and its descendants |
 
 `get`:
 
@@ -642,7 +642,7 @@ export async function readStored(text: string): Promise<void> {
 | `nodeId` | `Recorded<string>` |
 | `index` | `number` |
 | `name` | `string`: the task name, or the child's workflow name |
-| `status` | `WorkflowNodeStatus` |
+| `status` | `GraphNodeStatus` |
 | `result` | `Recorded<NodeResult>` |
 | `startedAt`, `completedAt` | `Recorded<Temporal.Instant>` |
 | `subWorkflowId` | `Recorded<string>`: the child of a sub-workflow node |
@@ -663,7 +663,7 @@ export async function readStored(text: string): Promise<void> {
 | `unknownCustomCode` | `UNKNOWN_CUSTOM_CODE` | `storedCode` | The stored error has a custom code that the node's contract does not list |
 | `waitInsideTask` | `WAIT_INSIDE_TASK` | - | A wait in a process that runs task bodies. Nothing was read |
 | `noTypeAvailable` | `NO_TYPE_AVAILABLE` | `workflowName` | The app does not list the workflow, so its output has no type to read with. Nothing was read |
-| `databaseError` | `DATABASE_ERROR` | `databaseCode`, `retryable`, `message` | The database or the connection failed; `databaseCode` is a `WorkflowHandleErrorCode` |
+| `databaseError` | `DATABASE_ERROR` | `databaseCode`, `retryable`, `message` | The database or the connection failed; `databaseCode` is a `RunHandleErrorCode` |
 | `invalidInput` | `INVALID_INPUT` | `maxMs` | A `waitMs` that is not a whole number of milliseconds from 0 to `maxMs`. Nothing was read |
 | `seatRelayFull` | `SEAT_RELAY_FULL` | `retryable: true`, `message` | A `SHARED_THREAD` body only: the seat relay holds its bound of waiting calls. Nothing was read |
 
@@ -673,7 +673,7 @@ export async function readStored(text: string): Promise<void> {
 
 | `kind` | `code` | `retryable` | When |
 |--------|--------|-------------|------|
-| `notFound` | `WORKFLOW_NOT_FOUND` | `false` | No workflow has the id |
+| `notFound` | `RUN_NOT_FOUND` | `false` | No workflow has the id |
 | `databaseOperationFailed` | `DATABASE_OPERATION_FAILED` | The classification of the cause | The connect, a statement or the commit failed. `cause` holds the cause |
 | `storedDataInvalid` | `STORED_DATA_INVALID` | `false` | A stored value does not parse. Nothing changed |
 | `resumeRecoveryFailed` | `RESUME_RECOVERY_FAILED` | `false` | `resume`: the resume committed and the recovery pass after it failed. The workflow is RUNNING |
@@ -682,9 +682,9 @@ The meaning of each code is on the [Errors Reference](/horsies/tasks/errors/#wor
 
 ## Statuses
 
-| `WorkflowStatus` | `WorkflowNodeStatus` |
+| `RunState` | `GraphNodeStatus` |
 |------------------|----------------------|
-| `PENDING`, `RUNNING`, `COMPLETED`, `FAILED`, `PAUSED`, `CANCELLED`, `EXPIRED` (`WORKFLOW_STATUSES`) | `PENDING`, `READY`, `ENQUEUED`, `RUNNING`, `COMPLETED`, `FAILED`, `SKIPPED` (`WorkflowNodeStatus`) |
+| `PENDING`, `RUNNING`, `COMPLETED`, `FAILED`, `PAUSED`, `CANCELLED`, `EXPIRED` (`WORKFLOW_STATUSES`) | `PENDING`, `READY`, `ENQUEUED`, `RUNNING`, `COMPLETED`, `FAILED`, `SKIPPED` (`GraphNodeStatus`) |
 
 The transitions are on [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/#workflow-status-lifecycle).
 

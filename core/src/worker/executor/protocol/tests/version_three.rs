@@ -7,7 +7,7 @@
 use serde_json::{json, Value};
 
 use super::*;
-use crate::events::{decode_event, AttemptStart, RunTrace, TraceCarrierText};
+use crate::events::{decode_event, AttemptStart, TaskTrace, TraceCarrierText};
 
 /// A stored carrier, as the core's encoder writes it.
 const CARRIER: &str =
@@ -17,8 +17,8 @@ const CARRIER: &str =
 const CLAIM_RELEASED: &str = r#"["ClaimReleased",1700000000123456789,"0192f6a1-7b3c-7d4e-8f00-0123456789ab","send_email","default","QUEUE_FULL"]"#;
 const SLOT_RECOVERED: &str = r#"["SlotRecovered",1700000000123456789,"SHARED_ASYNC",1]"#;
 
-fn carrier_trace() -> RunTrace {
-    RunTrace::Carrier {
+fn carrier_trace() -> TaskTrace {
+    TaskTrace::Carrier {
         text: TraceCarrierText::new(CARRIER.to_owned()).unwrap(),
     }
 }
@@ -308,7 +308,7 @@ fn the_run_frames_carry_the_queue_and_the_attempt() {
                 claimed_at: whole_second_claim_time(),
                 orphan_self_heal: OrphanSelfHeal::Off,
                 work: IsolatedWork::Run,
-                trace: RunTrace::NoCarrier,
+                trace: TaskTrace::NoCarrier,
                 input: TaskInputText::new("{}".to_owned()),
             },
             run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
@@ -339,7 +339,7 @@ fn the_run_frames_carry_the_queue_and_the_attempt() {
                 work: SharedWork::ThreadTask {
                     timeout_ms: TaskTimeoutMs::new(5_000).unwrap(),
                 },
-                trace: RunTrace::NoCarrier,
+                trace: TaskTrace::NoCarrier,
                 input: TaskInputText::new("{}".to_owned()),
             },
             run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
@@ -375,7 +375,7 @@ fn the_largest_attempt_and_queue_name_round_trip_in_both_run_frames() {
             claimed_at: claim_time(),
             orphan_self_heal: OrphanSelfHeal::Off,
             work: IsolatedWork::Run,
-            trace: RunTrace::NoCarrier,
+            trace: TaskTrace::NoCarrier,
             input: TaskInputText::new("{}".to_owned()),
         },
         run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
@@ -394,7 +394,7 @@ fn the_largest_attempt_and_queue_name_round_trip_in_both_run_frames() {
             work: SharedWork::ThreadTask {
                 timeout_ms: TaskTimeoutMs::new(5_000).unwrap(),
             },
-            trace: RunTrace::NoCarrier,
+            trace: TaskTrace::NoCarrier,
             input: TaskInputText::new("{}".to_owned()),
         },
         run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,

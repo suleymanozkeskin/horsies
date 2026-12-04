@@ -291,7 +291,7 @@ pub enum TerminalRecordRetention {
     Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
 )]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
-pub enum PausedWorkflowExpiry {
+pub enum PausedRunExpiry {
     /// A workflow paused for longer than `micros` microseconds expires.
     After { micros: PausedAgeMicros },
     /// A paused workflow never expires.
@@ -318,7 +318,7 @@ pub enum QueueRetention {
 pub struct RetentionManifest {
     pub worker_state_retention: WorkerStateRetention,
     pub terminal_record_retention: TerminalRecordRetention,
-    pub paused_workflow_cancel_after: PausedWorkflowExpiry,
+    pub paused_workflow_cancel_after: PausedRunExpiry,
     pub history_leaf_horizon_days: HistoryLeafHorizonDays,
     pub heartbeat_leaf_horizon_hours: HeartbeatLeafHorizonHours,
     /// Finite periods a send may choose besides the default and the mapped
@@ -431,8 +431,8 @@ impl RetentionManifest {
                 TerminalRecordRetention::NoPruning => None,
             },
             paused_workflow_cancel_after: match self.paused_workflow_cancel_after {
-                PausedWorkflowExpiry::After { micros } => Some(micros.as_paused_age()),
-                PausedWorkflowExpiry::NoExpiry => None,
+                PausedRunExpiry::After { micros } => Some(micros.as_paused_age()),
+                PausedRunExpiry::NoExpiry => None,
             },
             history_leaf_horizon_days: self.history_leaf_horizon_days.0.get(),
             heartbeat_leaf_horizon_hours: self.heartbeat_leaf_horizon_hours.0.get(),

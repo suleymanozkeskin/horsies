@@ -32,7 +32,7 @@ import {
   MAX_BREAKDOWN_LIMIT,
   MAX_TASK_PAGE_LIMIT,
   MAX_TASK_PAGE_REACH,
-  MAX_WORKFLOW_RUNS_LIMIT,
+  MAX_RUNS_LIMIT,
   MONITORING_WINDOW_DEFAULT_SECONDS,
   MONITORING_WINDOW_MAX_SECONDS,
 } from "../../../horsies/src/_catalog/monitoring_bounds.ts";
@@ -49,9 +49,9 @@ import {
   MAX_WAIT_LIMIT_MS,
 } from "../../../horsies/src/_catalog/send_bounds.ts";
 import {
-  MAX_CHECK_SUBWORKFLOW_BUILDS,
-  MAX_SUBWORKFLOW_DEPTH,
-  MAX_WORKFLOW_NODES,
+  MAX_CHECK_CHILD_GRAPH_BUILDS,
+  MAX_CHILD_GRAPH_DEPTH,
+  MAX_GRAPH_NODES,
 } from "../../../horsies/src/_catalog/workflow_bounds.ts";
 import { NODE_INDEX_MAX } from "../../../horsies/src/_catalog/workflow_spec.ts";
 import { DEFAULT_QUEUE_ROUTE } from "../../../horsies/src/app/contract-list.ts";
@@ -81,7 +81,7 @@ const bounds = [
   MAX_TASK_PAGE_REACH,
   MAX_TASK_PAGE_LIMIT,
   MAX_BREAKDOWN_LIMIT,
-  MAX_WORKFLOW_RUNS_LIMIT,
+  MAX_RUNS_LIMIT,
   LIST_ROW_BOUND,
   MAX_ATTEMPT,
   MAX_RETRY_COUNT,
@@ -99,9 +99,9 @@ const bounds = [
   DEFAULT_QUEUE_PRIORITY,
   DEFAULT_MAX_CATCH_UP_RUNS,
   DEFAULT_SCHEDULE_CHECK_INTERVAL_SECONDS,
-  MAX_CHECK_SUBWORKFLOW_BUILDS,
-  MAX_SUBWORKFLOW_DEPTH,
-  MAX_WORKFLOW_NODES,
+  MAX_CHECK_CHILD_GRAPH_BUILDS,
+  MAX_CHILD_GRAPH_DEPTH,
+  MAX_GRAPH_NODES,
 ];
 
 describe("generated constant modules", () => {
@@ -121,15 +121,15 @@ describe("generated constant modules", () => {
   });
 
   test("the node bound is the largest node index plus one", () => {
-    expect(MAX_WORKFLOW_NODES).toBe(NODE_INDEX_MAX + 1);
+    expect(MAX_GRAPH_NODES).toBe(NODE_INDEX_MAX + 1);
   });
 
   test("the depth limit of nested children is 32", () => {
-    expect(MAX_SUBWORKFLOW_DEPTH).toBe(32);
+    expect(MAX_CHILD_GRAPH_DEPTH).toBe(32);
   });
 
   test("the build bound of the nesting walk is the node bound times the depth limit", () => {
-    expect(MAX_CHECK_SUBWORKFLOW_BUILDS).toBe(MAX_WORKFLOW_NODES * MAX_SUBWORKFLOW_DEPTH);
+    expect(MAX_CHECK_CHILD_GRAPH_BUILDS).toBe(MAX_GRAPH_NODES * MAX_CHILD_GRAPH_DEPTH);
   });
 
   test("the largest attempt is one more than the largest retry count", () => {

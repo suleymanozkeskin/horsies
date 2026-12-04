@@ -54,7 +54,7 @@ export const allRegions = defineGraphWorkflowBuilder(
 
 - A plain parameter takes a value of its type. An optional or a defaulted one may be left out.
 - A parameter declared `h.taskOutcome(contract)` takes a node of the same build whose output and codes fit those of the contract. A workflow contract takes a sub-workflow node of that workflow. See [Build the Child from a Dependency's Result](#build-the-child-from-a-dependencys-result).
-- A child with `parameters: {}` takes `{}`. A member for it is a type error, and `HRS-022` at run time.
+- A child with `parameters: {}` takes `{}`. A member for it is a type error, and `HRS-019` at run time.
 
 The value of each parameter is encoded and read back as a send does: a value that does not encode is `HRS-031`. The other rules are on [Workflow API](/horsies/typescript/concepts/workflows/workflow-api/#what-the-checks-refuse).
 
@@ -146,7 +146,7 @@ if (!created.ok) {
 const app = created.value;
 ```
 
-- A sub-workflow node of a child that the app does not list is `HRS-020`: a refusal of `Horsies.create` for a parent with no params, and `VALIDATION_FAILED` at a start.
+- A sub-workflow node of a child that the app does not list is `HRS-304`: a refusal of `Horsies.create` for a parent with no params, and `VALIDATION_FAILED` at a start.
 - At run time, a child whose definition key the process does not list fails its node with `CHILD_GRAPH_LOAD_FAILED`.
 - A resume of a PAUSED workflow builds the children that it owes from the workflows of the app of the handle.
 
@@ -205,7 +205,7 @@ A failed child gives its node a `TaskError` with `kind: "builtIn"` and the code 
 
 | Member | Type |
 |--------|------|
-| `status` | `WorkflowStatus`: the status of the ended child |
+| `status` | `RunState`: the status of the ended child |
 | `output` | `JsonValue`: the child's output as stored, with no type; `null` when the child stored none |
 | `totalNodes`, `completedNodes`, `failedNodes`, `skippedNodes` | `number` |
 | `errorSummary` | `string \| null`: the message of the child's stored error |

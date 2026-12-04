@@ -23,11 +23,11 @@ use horsies_core::core::task::StoredErrorRefused;
 use horsies_core::handle::CoreConnection;
 use horsies_core::JsonText;
 use horsies_core::{
-    process_role, wait_inside_task_message, BuiltInTaskCode, CustomCode, HandleOperation,
-    HandleResult, NodeResultRead, NodeResultsRead, NodesRead, OperationalCode, OutcomeCode,
-    PostgresBroker, ProcessRole, RetrievalCode, RunState as WorkflowStatus, StoredNode,
-    SubWorkflowSummary, TaskResult, TerminalErrorStatus, WaitLimit, WorkflowEnd, WorkflowError,
-    WorkflowHandleError, WorkflowHandleErrorCode, WorkflowNodeStatus, WorkflowWait,
+    process_role, wait_inside_task_message, BuiltInTaskCode, CustomCode, GraphNodeStatus,
+    HandleOperation, HandleResult, NodeResultRead, NodeResultsRead, NodesRead, OperationalCode,
+    OutcomeCode, PostgresBroker, ProcessRole, RetrievalCode, RunHandleError, RunHandleErrorCode,
+    RunState, StoredNode, SubWorkflowSummary, TaskResult, TerminalErrorStatus, WaitLimit,
+    WorkflowEnd, WorkflowError, WorkflowWait,
 };
 use serde::de::DeserializeOwned;
 use uuid::Uuid;
@@ -89,7 +89,7 @@ pub enum WorkflowReadError {
     /// `retryable` is the classification of the cause.
     #[error("the read failed ({database_code}): {message}")]
     DatabaseError {
-        database_code: WorkflowHandleErrorCode,
+        database_code: RunHandleErrorCode,
         message: String,
         retryable: bool,
     },
@@ -114,22 +114,23 @@ impl WorkflowReadError {
         }
     }
 
-    fn of_handle_error(error: WorkflowHandleError) -> Self {
+    fn of_handle_error(error: RunHandleError) -> Self {
         match error {
-            WorkflowHandleError::NotFound { workflow_id, .. } => {
-                Self::WorkflowNotFound { workflow_id }
-            }
-            WorkflowHandleError::StoredDataInvalid {
-                workflow_id,
+            RunHandleError::NotFound {
+                run_id: workflow_id,
+                ..
+            } => Self::WorkflowNotFound { workflow_id },
+            RunHandleError::StoredDataInvalid {
+                run_id: workflow_id,
                 message,
                 ..
             } => Self::ResultDeserializationError {
                 workflow_id,
                 cause: message,
             },
-            WorkflowHandleError::AsyncContext { message, .. } => Self::AsyncContext { message },
-            failed @ (WorkflowHandleError::DatabaseOperationFailed { .. }
-            | WorkflowHandleError::ResumeRecoveryFailed { .. }) => Self::DatabaseError {
+            RunHandleError::AsyncContext { message, .. } => Self::AsyncContext { message },
+            failed @ (RunHandleError::DatabaseOperationFailed { .. }
+            | RunHandleError::ResumeRecoveryFailed { .. }) => Self::DatabaseError {
                 database_code: failed.code(),
                 message: failed.message().to_owned(),
                 retryable: failed.retryable(),
@@ -158,7 +159,7 @@ pub struct WorkflowNodeInfo {
     pub index: i32,
     /// The task name, or the child's workflow name.
     pub name: String,
-    pub status: WorkflowNodeStatus,
+    pub status: GraphNodeStatus,
     /// The stored result, when the node has one.
     pub result: Option<NodeResult>,
     pub started_at: Option<DateTime<Utc>>,
@@ -243,16 +244,17 @@ impl<T> WorkflowHandle<T> {
             "WorkflowHandle::{method} of workflow {}",
             self.workflow_id
         ));
-        self.reads.initialized_broker().await.map_err(|error| {
-            WorkflowHandleError::connect_failed(&operation, self.workflow_id, error)
-        })
+        self.reads
+            .initialized_broker()
+            .await
+            .map_err(|error| RunHandleError::connect_failed(&operation, self.workflow_id, error))
     }
 
     /// The status of the workflow (Python `status`).
     ///
-    /// Errors: `WORKFLOW_NOT_FOUND`; `STORED_DATA_INVALID`;
+    /// Errors: `RUN_NOT_FOUND`; `STORED_DATA_INVALID`;
     /// `DATABASE_OPERATION_FAILED`.
-    pub async fn status(&self) -> HandleResult<WorkflowStatus> {
+    pub async fn status(&self) -> HandleResult<RunState> {
         self.broker("status", HandleOperation::Status)
             .await?
             .workflow_status(self.workflow_id)
@@ -262,7 +264,7 @@ impl<T> WorkflowHandle<T> {
     /// The stored result of each node that has one, by node id (Python
     /// `results`). A node stored without a node id is left out.
     ///
-    /// Errors: `WORKFLOW_NOT_FOUND`; `DATABASE_OPERATION_FAILED`.
+    /// Errors: `RUN_NOT_FOUND`; `DATABASE_OPERATION_FAILED`.
     pub async fn results(&self) -> HandleResult<BTreeMap<String, NodeResult>> {
         match self
             .broker("results", HandleOperation::Results)
@@ -283,7 +285,7 @@ impl<T> WorkflowHandle<T> {
 
     /// Every node of the workflow in index order (Python `nodes`).
     ///
-    /// Errors: `WORKFLOW_NOT_FOUND`; `STORED_DATA_INVALID` for a stored
+    /// Errors: `RUN_NOT_FOUND`; `STORED_DATA_INVALID` for a stored
     /// node status or summary that does not read; `DATABASE_OPERATION_FAILED`.
     pub async fn nodes(&self) -> HandleResult<Vec<WorkflowNodeInfo>> {
         match self
@@ -303,7 +305,7 @@ impl<T> WorkflowHandle<T> {
     /// Cancel the workflow and its descendants (Python `cancel`). A
     /// workflow that already ended is left as it is.
     ///
-    /// Errors: `WORKFLOW_NOT_FOUND`; `DATABASE_OPERATION_FAILED`.
+    /// Errors: `RUN_NOT_FOUND`; `DATABASE_OPERATION_FAILED`.
     pub async fn cancel(&self) -> HandleResult<()> {
         self.broker("cancel", HandleOperation::Cancel)
             .await?
@@ -315,7 +317,7 @@ impl<T> WorkflowHandle<T> {
     /// Pause a RUNNING workflow (Python `pause`): `true` when it paused,
     /// `false` when it is not RUNNING.
     ///
-    /// Errors: `WORKFLOW_NOT_FOUND`; `DATABASE_OPERATION_FAILED`.
+    /// Errors: `RUN_NOT_FOUND`; `DATABASE_OPERATION_FAILED`.
     pub async fn pause(&self) -> HandleResult<bool> {
         self.broker("pause", HandleOperation::Pause)
             .await?
@@ -327,7 +329,7 @@ impl<T> WorkflowHandle<T> {
     /// `false` when it is not PAUSED. The children that the resume owes
     /// build from the app's registered definitions.
     ///
-    /// Errors: `WORKFLOW_NOT_FOUND`; `DATABASE_OPERATION_FAILED`;
+    /// Errors: `RUN_NOT_FOUND`; `DATABASE_OPERATION_FAILED`;
     /// `STORED_DATA_INVALID`; `RESUME_RECOVERY_FAILED` (the resume
     /// committed, the work after it failed).
     pub async fn resume(&self) -> HandleResult<bool> {
@@ -379,21 +381,17 @@ impl<T> WorkflowHandle<T> {
         }
     }
 
-    fn not_found(&self) -> WorkflowHandleError {
-        WorkflowHandleError::not_found(self.workflow_id)
+    fn not_found(&self) -> RunHandleError {
+        RunHandleError::not_found(self.workflow_id)
     }
 }
 
 /// `STORED_DATA_INVALID` of `workflow_id` with `message`, not retryable:
 /// the handle's own decode refused a stored value, `cause`.
-fn stored_data_invalid(
-    workflow_id: Uuid,
-    message: String,
-    cause: WorkflowError,
-) -> WorkflowHandleError {
-    WorkflowHandleError::StoredDataInvalid {
+fn stored_data_invalid(workflow_id: Uuid, message: String, cause: WorkflowError) -> RunHandleError {
+    RunHandleError::StoredDataInvalid {
         message,
-        workflow_id,
+        run_id: workflow_id,
         cause,
     }
 }
@@ -404,19 +402,18 @@ fn stored_data_invalid(
 /// statuses, and for a stored sub-workflow summary that does not read. An
 /// empty summary text does not read: a node without a summary stores NULL.
 fn node_info(workflow_id: Uuid, node: StoredNode) -> HandleResult<WorkflowNodeInfo> {
-    let status = serde_json::from_value::<WorkflowNodeStatus>(serde_json::Value::String(
-        node.status.clone(),
-    ))
-    .map_err(|_| {
-        stored_data_invalid(
-            workflow_id,
-            format!(
-                "node {} has the stored status {:?}, which is not a node status",
-                node.task_index, node.status
-            ),
-            WorkflowError::InvalidStatus(node.status.clone()),
-        )
-    })?;
+    let status =
+        serde_json::from_value::<GraphNodeStatus>(serde_json::Value::String(node.status.clone()))
+            .map_err(|_| {
+            stored_data_invalid(
+                workflow_id,
+                format!(
+                    "node {} has the stored status {:?}, which is not a node status",
+                    node.task_index, node.status
+                ),
+                WorkflowError::InvalidStatus(node.status.clone()),
+            )
+        })?;
     let sub_workflow_summary = match node.sub_workflow_summary.as_deref() {
         None => None,
         Some(text) => Some(stored_summary(text).map_err(|cause| {

@@ -195,6 +195,6 @@ class TestKwargsOnlyWrites:
                 output=node,
             )
 
-        assert exc.value.code == HorsiesErrorCode.WORKFLOW_POSITIONAL_ARGS_NOT_SUPPORTED
+        assert exc.value.code == HorsiesErrorCode.GRAPH_POSITIONAL_INPUT_NOT_SUPPORTED
 
 

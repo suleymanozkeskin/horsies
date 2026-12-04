@@ -44,7 +44,7 @@ Where Result stops and exceptions take over (the "stop line"):
 
 * **Workflow start** (``start_workflow_async``, ``start_workflow``) --
   returns ``WorkflowStartResult`` (see ``start_types.py``).  A schema
-  init ``DatabaseOperationFailed`` becomes ``WorkflowStartEnqueueFailed``
+  init ``DatabaseOperationFailed`` becomes ``RunStartEnqueueFailed``
   with the ``retryable`` flag and the cause of the broker error; any
   other exception propagates.
 

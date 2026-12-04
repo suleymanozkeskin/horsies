@@ -7,23 +7,23 @@ from dataclasses import dataclass, field
 from typing import ClassVar
 
 from horsies._catalog.error_detail import NoCause
-from horsies._catalog.workflow_handle import WorkflowHandleErrorCode
+from horsies._catalog.workflow_handle import RunHandleErrorCode
 
-__all__ = ['WorkflowHandleNotFound', 'WorkflowHandleDatabaseOperationFailed', 'WorkflowHandleStoredDataInvalid', 'WorkflowHandleResumeRecoveryFailed', 'WorkflowHandleAsyncContext', 'HandleCoreError']
+__all__ = ['RunHandleNotFound', 'RunHandleDatabaseOperationFailed', 'RunHandleStoredDataInvalid', 'RunHandleResumeRecoveryFailed', 'RunHandleAsyncContext', 'HandleCoreError']
 
 
 @dataclass(slots=True, frozen=True)
-class WorkflowHandleNotFound:
+class RunHandleNotFound:
     """No workflow has this id. Nothing changed.
 
     Not retryable: the same call returns this error until a workflow with
     this id exists. A repeat does not create it.
     """
 
-    code: ClassVar[WorkflowHandleErrorCode] = WorkflowHandleErrorCode.WORKFLOW_NOT_FOUND
+    code: ClassVar[RunHandleErrorCode] = RunHandleErrorCode.RUN_NOT_FOUND
     retryable: ClassVar[bool] = False
     message: str = field(repr=False)
-    workflow_id: str
+    run_id: str
 
     def failure_cause(self) -> BaseException | NoCause:
         """The exception of the cause, or ``NoCause()`` when no exception caused it.
@@ -35,7 +35,7 @@ class WorkflowHandleNotFound:
 
 
 @dataclass(slots=True, frozen=True)
-class WorkflowHandleDatabaseOperationFailed:
+class RunHandleDatabaseOperationFailed:
     """The operation failed with a database or driver error.
 
     ``retryable`` is the core's classification of the cause: ``True`` when
@@ -44,10 +44,10 @@ class WorkflowHandleDatabaseOperationFailed:
     rolled back, or its commit outcome is unknown.
     """
 
-    code: ClassVar[WorkflowHandleErrorCode] = WorkflowHandleErrorCode.DATABASE_OPERATION_FAILED
+    code: ClassVar[RunHandleErrorCode] = RunHandleErrorCode.DATABASE_OPERATION_FAILED
     message: str = field(repr=False)
     retryable: bool
-    workflow_id: str
+    run_id: str
     cause: BaseException = field(repr=False)
 
     def failure_cause(self) -> BaseException | NoCause:
@@ -60,7 +60,7 @@ class WorkflowHandleDatabaseOperationFailed:
 
 
 @dataclass(slots=True, frozen=True)
-class WorkflowHandleStoredDataInvalid:
+class RunHandleStoredDataInvalid:
     """A stored value of the workflow does not parse. Nothing changed.
 
     The value is a workflow status that is not a ``RunState``
@@ -70,10 +70,10 @@ class WorkflowHandleStoredDataInvalid:
     is repaired. A repeat does not repair it.
     """
 
-    code: ClassVar[WorkflowHandleErrorCode] = WorkflowHandleErrorCode.STORED_DATA_INVALID
+    code: ClassVar[RunHandleErrorCode] = RunHandleErrorCode.STORED_DATA_INVALID
     retryable: ClassVar[bool] = False
     message: str = field(repr=False)
-    workflow_id: str
+    run_id: str
     cause: BaseException = field(repr=False)
 
     def failure_cause(self) -> BaseException | NoCause:
@@ -86,7 +86,7 @@ class WorkflowHandleStoredDataInvalid:
 
 
 @dataclass(slots=True, frozen=True)
-class WorkflowHandleResumeRecoveryFailed:
+class RunHandleResumeRecoveryFailed:
     """``resume`` committed, and the recovery pass for the workflow tree failed.
 
     The workflow is ``RUNNING`` and the resume enqueued its ready nodes. The
@@ -100,10 +100,10 @@ class WorkflowHandleResumeRecoveryFailed:
     completes the pass.
     """
 
-    code: ClassVar[WorkflowHandleErrorCode] = WorkflowHandleErrorCode.RESUME_RECOVERY_FAILED
+    code: ClassVar[RunHandleErrorCode] = RunHandleErrorCode.RESUME_RECOVERY_FAILED
     retryable: ClassVar[bool] = False
     message: str = field(repr=False)
-    workflow_id: str
+    run_id: str
     cause: BaseException = field(repr=False)
 
     def failure_cause(self) -> BaseException | NoCause:
@@ -116,17 +116,17 @@ class WorkflowHandleResumeRecoveryFailed:
 
 
 @dataclass(slots=True, frozen=True)
-class WorkflowHandleAsyncContext:
+class RunHandleAsyncContext:
     """A sync method was called on a thread that runs an event loop. Nothing ran.
 
     Its wait would stall that loop. Call the async form; a sync call on
     that thread returns this error again.
     """
 
-    code: ClassVar[WorkflowHandleErrorCode] = WorkflowHandleErrorCode.ASYNC_CONTEXT
+    code: ClassVar[RunHandleErrorCode] = RunHandleErrorCode.ASYNC_CONTEXT
     retryable: ClassVar[bool] = False
     message: str = field(repr=False)
-    workflow_id: str
+    run_id: str
 
     def failure_cause(self) -> BaseException | NoCause:
         """The exception of the cause, or ``NoCause()`` when no exception caused it.
@@ -138,10 +138,10 @@ class WorkflowHandleAsyncContext:
 
 
 type HandleCoreError = (
-    WorkflowHandleNotFound
-    | WorkflowHandleDatabaseOperationFailed
-    | WorkflowHandleStoredDataInvalid
-    | WorkflowHandleResumeRecoveryFailed
-    | WorkflowHandleAsyncContext
+    RunHandleNotFound
+    | RunHandleDatabaseOperationFailed
+    | RunHandleStoredDataInvalid
+    | RunHandleResumeRecoveryFailed
+    | RunHandleAsyncContext
 )
 """Every failure of a workflow handle operation that the core gives: one class per state."""

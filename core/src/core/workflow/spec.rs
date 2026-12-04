@@ -4,7 +4,7 @@ use crate::core::workflow::status::OnError;
 
 /// The most nodes that one workflow spec holds. A larger workflow splits its nodes into sub-workflows; each
 /// child workflow has its own limit.
-pub const MAX_WORKFLOW_NODES: usize = 10_000;
+pub const MAX_GRAPH_NODES: usize = 10_000;
 
 /// A workflow spec, as the core starts it: the facts that the workflow row
 /// and the node rows store.

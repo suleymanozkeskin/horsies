@@ -167,7 +167,7 @@ EXPECTED: Final[dict[str, events.AnyEvent]] = {
         events.AttemptEndDecidedByWorker(
             reason='TIMED_OUT',
             error_code=OutcomeCode.TASK_TIMEOUT,
-            trace=events.RunTraceCarrier(text=CARRIER),
+            trace=events.TaskTraceCarrier(text=CARRIER),
             placed_at=PLACED_AT,
             child_execution='SHARED_ASYNC',
             worker_id=WORKER_ID,
@@ -181,7 +181,7 @@ EXPECTED: Final[dict[str, events.AnyEvent]] = {
         events.AttemptEndDecidedByWorker(
             reason='NEIGHBOUR_BLOCKED_LOOP',
             error_code=OperationalCode.NEIGHBOUR_BLOCKED_LOOP,
-            trace=events.RunTraceNoCarrier(),
+            trace=events.TaskTraceNoCarrier(),
             placed_at=PLACED_AT,
             child_execution='SHARED_ASYNC',
             worker_id=WORKER_ID,
@@ -195,7 +195,7 @@ EXPECTED: Final[dict[str, events.AnyEvent]] = {
         events.AttemptEndDecidedByWorker(
             reason='CHILD_LOST',
             error_code=OperationalCode.WORKER_CRASHED,
-            trace=events.RunTraceCarrier(text=CARRIER),
+            trace=events.TaskTraceCarrier(text=CARRIER),
             placed_at=PLACED_AT,
             child_execution='ISOLATED',
             worker_id=WORKER_ID,

@@ -30,7 +30,7 @@ from typing import Any, AsyncGenerator
 import pytest
 import pytest_asyncio
 
-from horsies import WorkflowStatus
+from horsies import RunState
 from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.monitoring import MonitoringWindow
 from tests.integration.autocommit_support import proxied_url, steady_state_turns, upstream_of
@@ -2445,7 +2445,7 @@ class TestListWorkflowRuns:
         )
 
         result = await list_workflow_runs(
-            app, workflow_name='alpha_flow', status=WorkflowStatus.FAILED, limit=WorkflowRunsLimit(value=30)
+            app, workflow_name='alpha_flow', status=RunState.FAILED, limit=WorkflowRunsLimit(value=30)
         )
 
         assert is_ok(result)
@@ -2462,7 +2462,7 @@ class TestListWorkflowRuns:
         )
 
         result = await list_workflow_runs(
-            app, workflow_name=None, status=WorkflowStatus.ACTIVE, limit=WorkflowRunsLimit(value=30)
+            app, workflow_name=None, status=RunState.ACTIVE, limit=WorkflowRunsLimit(value=30)
         )
 
         assert is_ok(result)
@@ -2474,7 +2474,7 @@ class TestListWorkflowRuns:
         await insert_rows(session, make_workflow(status='ACTIVE'))
 
         result = await list_workflow_runs(
-            app, workflow_name=None, status=WorkflowStatus.PAUSED, limit=WorkflowRunsLimit(value=30)
+            app, workflow_name=None, status=RunState.PAUSED, limit=WorkflowRunsLimit(value=30)
         )
 
         assert is_ok(result)

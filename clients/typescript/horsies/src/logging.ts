@@ -6,7 +6,7 @@
 // whole process; a change applies to later records.
 //
 // Thresholds follow the dotted names, as Python's `logging` does: a threshold set for
-// `horsies.workflow` applies to `horsies.workflow.engine` unless that logger has its own.
+// `horsies.run` applies to `horsies.run.engine` unless that logger has its own.
 //
 // The worker, the scheduler, `check` and each worker child write the stderr lines in the app's `logFormat`
 // (`configureCommandLogging`, `applyLogFormat`).
@@ -38,16 +38,16 @@ export const LOGGER_NAMES = [
   "horsies.telemetry",
   "horsies.web",
   "horsies.worker",
-  "horsies.workflow.engine",
-  "horsies.workflow.handle",
-  "horsies.workflow.recovery",
+  "horsies.run.engine",
+  "horsies.run.handle",
+  "horsies.run.recovery",
 ] as const;
 
 /** A logger of the core. */
 export type LoggerName = (typeof LOGGER_NAMES)[number];
 
 /** The dotted parents of the loggers that are no logger themselves. */
-export const LOGGER_PARENTS = ["horsies", "horsies.workflow"] as const;
+export const LOGGER_PARENTS = ["horsies", "horsies.run"] as const;
 
 /** A key of the thresholds: a logger, or a dotted parent of loggers. */
 export type LoggerKey = LoggerName | (typeof LOGGER_PARENTS)[number];

@@ -22,7 +22,7 @@ import type {
   WorkflowRunsArg,
 } from "../native/facades/monitoring-reads.ts";
 import { err, ok, type Result } from "../wire/result.ts";
-import type { WorkflowStatus } from "../wire/task-error.ts";
+import type { RunState } from "../wire/task-error.ts";
 import { queryRefused, type QueryRefused, type QueryRefusedField } from "./errors.ts";
 
 /** Nanoseconds per microsecond: the core stores instants in microseconds. */
@@ -101,10 +101,10 @@ export interface TaskListQuery extends TaskFilters {
   readonly limit?: number;
 }
 
-/** The workflow runs read. `limit`: 1 to `MAX_WORKFLOW_RUNS_LIMIT`; left out, the core's default. */
+/** The workflow runs read. `limit`: 1 to `MAX_RUNS_LIMIT`; left out, the core's default. */
 export interface WorkflowRunsQuery {
   readonly workflowName?: string;
-  readonly status?: WorkflowStatus;
+  readonly status?: RunState;
   readonly limit?: number;
 }
 

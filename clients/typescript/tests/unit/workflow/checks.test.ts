@@ -7,7 +7,7 @@ import { runInNewContext } from "node:vm";
 
 import { defineTask, type OutputSchema } from "../../../horsies/src/contract/public.ts";
 import { h, type RequiredWire } from "../../../horsies/src/wire/public.ts";
-import { MAX_WORKFLOW_NODES } from "../../../horsies/src/_catalog/workflow_bounds.ts";
+import { MAX_GRAPH_NODES } from "../../../horsies/src/_catalog/workflow_bounds.ts";
 import { runBuild } from "../../../horsies/src/workflow/builder.ts";
 import type { AnyNode, BuildReturn } from "../../../horsies/src/workflow/node.ts";
 import {
@@ -350,7 +350,7 @@ describe("the checks", () => {
   });
 
   test("a build past the node bound: HRS-038 with the made count, and the session keeps one node past the bound", () => {
-    const made = MAX_WORKFLOW_NODES + 50;
+    const made = MAX_GRAPH_NODES + 50;
 
     const run = runBuild((w: GraphWorkflowSpecBuilder) => {
       let last: AnyNode = w.task(ping, {}, { nodeId: "n0" });
@@ -363,7 +363,7 @@ describe("the checks", () => {
     }, {});
 
     assert(run.kind === "returned");
-    assert.equal(run.session.nodes().length, MAX_WORKFLOW_NODES + 1);
+    assert.equal(run.session.nodes().length, MAX_GRAPH_NODES + 1);
     assert.equal(run.session.madeCount(), made);
 
     const outcome = checked(
@@ -383,7 +383,7 @@ describe("the checks", () => {
     assert(!outcome.ok);
     assert.deepEqual(
       outcome.error.map((found) => [found.code, found.detail]),
-      [["HRS-038", `the build made ${made} nodes, more than the limit of ${MAX_WORKFLOW_NODES}`]],
+      [["HRS-038", `the build made ${made} nodes, more than the limit of ${MAX_GRAPH_NODES}`]],
     );
   });
 
@@ -434,7 +434,7 @@ describe("the checks", () => {
     );
   });
 
-  test("a child workflow that the app does not list: HRS-020", () => {
+  test("a child workflow that the app does not list: HRS-304", () => {
     const unlisted = defineGraphWorkflowBuilder(
       { name: "unlisted", outputType: h.int(), parameters: {} },
       (w) => ({
@@ -448,11 +448,11 @@ describe("the checks", () => {
         {},
         view,
       ),
-      ["HRS-020"],
+      ["HRS-304"],
     );
   });
 
-  test("params for a child that takes none: HRS-022", () => {
+  test("params for a child that takes none: HRS-019", () => {
     // SAFETY: the types refuse a member for a child with params: {}; the check refuses it at run time too.
     const codes = findingCodes(
       flow((w) => ({ output: w.graphWorkflow(leaf, { name: "eu" } as never, { nodeId: "a" }) })),
@@ -460,7 +460,7 @@ describe("the checks", () => {
       view,
     );
 
-    assert.deepEqual(codes, ["HRS-022"]);
+    assert.deepEqual(codes, ["HRS-019"]);
   });
 
   test("node inputs: unknown member HRS-019, missing parameter HRS-020, a value of another type HRS-031", () => {

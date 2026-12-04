@@ -48,7 +48,7 @@ use crate::broker::core_rows::{column, one_row, query_in, query_on, roll_back, R
 use crate::broker::release_line::{classify_producer_failure, RELEASE_LINE};
 use crate::broker::{BrokerError, PostgresBroker};
 use crate::core::workflow::node::SubWorkflowParameters;
-use crate::core::workflow::spec::MAX_WORKFLOW_NODES;
+use crate::core::workflow::spec::MAX_GRAPH_NODES;
 use crate::db::{
     BoundStatement, CheckoutClass, CorePool, IsolationLevel, NotSentCause, ParameterType,
     PooledConnection, Row, StatementFailure, TypedStatement, WorkDeadline,
@@ -61,7 +61,7 @@ use crate::workflow_engine::child_start::{
 };
 use crate::workflow_engine::error::WorkflowError;
 use crate::workflow_engine::recovery::{EnqueueReadyDisposition, NODES_ENQUEUE_READY};
-use crate::workflow_engine::start::MAX_SUBWORKFLOW_DEPTH;
+use crate::workflow_engine::start::MAX_CHILD_GRAPH_DEPTH;
 
 // ---------------------------------------------------------------------------
 // Statements
@@ -501,10 +501,10 @@ struct UnitCommitted<D> {
 
 /// The most units that one drive of deferred child starts runs after a
 /// commit ([`start_deferred_child_starts`]). Each unit starts at least one
-/// child or ends one chunk, so a fan-out of [`MAX_WORKFLOW_NODES`] nodes
+/// child or ends one chunk, so a fan-out of [`MAX_GRAPH_NODES`] nodes
 /// needs far fewer units. A drive at the bound leaves the rest READY with
 /// no child, for workflow recovery (case 1.5).
-pub(crate) const MAX_DEFERRED_CHILD_START_UNITS: usize = MAX_WORKFLOW_NODES;
+pub(crate) const MAX_DEFERRED_CHILD_START_UNITS: usize = MAX_GRAPH_NODES;
 
 /// The time that the units after a commit may take in sum
 /// ([`start_deferred_child_starts`]). With each budget, at most
@@ -707,11 +707,11 @@ impl ParentAdvanceFailure {
 }
 
 /// The most parent advance levels that one drive of [`advance_parents`]
-/// runs: the levels of a tree, depth 0 to [`MAX_SUBWORKFLOW_DEPTH`]. A drive
+/// runs: the levels of a tree, depth 0 to [`MAX_CHILD_GRAPH_DEPTH`]. A drive
 /// that reaches the bound with an advance still owed fails closed
 /// ([`StepContractError::ParentChainTooLong`]) and leaves the rest to
 /// workflow recovery (case 1.6: a terminal child under a live parent node).
-pub(crate) const MAX_PARENT_ADVANCES: usize = MAX_SUBWORKFLOW_DEPTH as usize + 1;
+pub(crate) const MAX_PARENT_ADVANCES: usize = MAX_CHILD_GRAPH_DEPTH as usize + 1;
 
 /// The parent advances of one drive of [`advance_parents`]: a stack whose
 /// next advance is the last element, and the count of levels run.

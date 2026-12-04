@@ -32,8 +32,8 @@ from horsies import (
     TaskError,
     WorkflowDefinition,
     WorkflowSpec,
-    WorkflowStartCommandConflict,
-    WorkflowStartIdConflict,
+    RunStartCommandConflict,
+    RunStartIdConflict,
 )
 from instance import app
 
@@ -73,9 +73,9 @@ async def start_onboarding(customer_id: str) -> str:
     match await spec.start_async(workflow_id=onboarding_workflow_id(customer_id)):
         case Ok(handle):
             return f"workflow {handle.workflow_id} is running or finished"
-        case Err(WorkflowStartIdConflict(existing_workflow_name=existing)):
+        case Err(RunStartIdConflict(existing_workflow_name=existing)):
             return f"the id belongs to another workflow: {existing}"
-        case Err(WorkflowStartCommandConflict(workflow_id=existing_id)):
+        case Err(RunStartCommandConflict(workflow_id=existing_id)):
             return f"workflow {existing_id} was started with another start command"
         case Err(start_error):
             return f"start failed: {start_error.code.value}"
@@ -89,20 +89,20 @@ The start inserts the workflow row. When the id exists, the start locks that row
 |---|---|
 | No row | A new workflow starts. `Ok(handle)`. |
 | Row with the same workflow name and the same start command | `Ok(handle)` for the existing workflow. Horsies logs a warning. No node is inserted or enqueued. |
-| Row with the same workflow name and another start command | `Err(WorkflowStartCommandConflict)`, code `WORKFLOW_COMMAND_CONFLICT`. Nothing is written. |
-| Row with another workflow name | `Err(WorkflowStartIdConflict)`, code `WORKFLOW_ID_CONFLICT`. The error has the field `existing_workflow_name`. Nothing is written. |
-| Row of a sub-workflow | `Err(WorkflowStartCommandConflict)`, code `WORKFLOW_COMMAND_CONFLICT`. A sub-workflow has no start command. Nothing is written. |
+| Row with the same workflow name and another start command | `Err(RunStartCommandConflict)`, code `WORKFLOW_COMMAND_CONFLICT`. Nothing is written. |
+| Row with another workflow name | `Err(RunStartIdConflict)`, code `WORKFLOW_ID_CONFLICT`. The error has the field `existing_workflow_name`. Nothing is written. |
+| Row of a sub-workflow | `Err(RunStartCommandConflict)`, code `WORKFLOW_COMMAND_CONFLICT`. A sub-workflow has no start command. Nothing is written. |
 | Row of a run started before this release | `Ok(handle)` for the existing workflow. The row has no stored start command, so the start does not compare it. Horsies logs a warning. |
-| Value that is not a UUID | `Err(WorkflowStartValidationFailed)`. See `HRS-032`. |
+| Value that is not a UUID | `Err(RunStartValidationFailed)`. See `HRS-032`. |
 
-`WorkflowStartCommandConflict` and `WorkflowStartIdConflict` are never retryable. `resend_start()` refuses them. Send the same start command, or use another id.
+`RunStartCommandConflict` and `RunStartIdConflict` are never retryable. `resend_start()` refuses them. Send the same start command, or use another id.
 
 Other rules:
 
 - Horsies accepts any UUID version. The check parses the string as a UUID. It does not look at the version.
 - Runs started before this release are not checked. A start with their id and their name returns their handle.
 - `Ok(handle)` does not tell whether this call created the workflow. The handle can point to a workflow that is already `COMPLETED` or `FAILED`.
-- Two starts with the same id at the same time: the first commit wins. The second start waits for it. Then it returns the existing handle (same start command) or `WorkflowStartCommandConflict` (another start command).
+- Two starts with the same id at the same time: the first commit wins. The second start waits for it. Then it returns the existing handle (same start command) or `RunStartCommandConflict` (another start command).
 - A start that failed before its transaction committed leaves no row. The same id can start again. `resend_start()` builds the same spec again, so a first attempt that committed is found as the same start command. See `resend_start()` in [Workflow API](/horsies/concepts/workflows/workflow-api/).
 
 ## What the Start Command Is

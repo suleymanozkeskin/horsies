@@ -8,7 +8,7 @@
 use std::collections::HashSet;
 
 use super::*;
-use crate::core::WorkflowNodeStatus;
+use crate::core::GraphNodeStatus;
 use crate::test_support::sql::{self, TestPool, TestPoolOptions};
 use crate::test_support::TestDatabase;
 
@@ -43,26 +43,26 @@ const NONTERMINAL_NODE_INDEX: &str = "idx_horsies_graph_nodes_nonterminal";
 
 /// Every node status with the text that the enum writes for it. The match
 /// does not compile when a status is added.
-fn every_node_status() -> Vec<(WorkflowNodeStatus, &'static str)> {
+fn every_node_status() -> Vec<(GraphNodeStatus, &'static str)> {
     [
-        WorkflowNodeStatus::Pending,
-        WorkflowNodeStatus::Ready,
-        WorkflowNodeStatus::Enqueued,
-        WorkflowNodeStatus::Running,
-        WorkflowNodeStatus::Completed,
-        WorkflowNodeStatus::Failed,
-        WorkflowNodeStatus::Skipped,
+        GraphNodeStatus::Pending,
+        GraphNodeStatus::Ready,
+        GraphNodeStatus::Enqueued,
+        GraphNodeStatus::Running,
+        GraphNodeStatus::Completed,
+        GraphNodeStatus::Failed,
+        GraphNodeStatus::Skipped,
     ]
     .into_iter()
     .map(|status| {
         let text = match status {
-            WorkflowNodeStatus::Pending => "PENDING",
-            WorkflowNodeStatus::Ready => "READY",
-            WorkflowNodeStatus::Enqueued => "ENQUEUED",
-            WorkflowNodeStatus::Running => "RUNNING",
-            WorkflowNodeStatus::Completed => "COMPLETED",
-            WorkflowNodeStatus::Failed => "FAILED",
-            WorkflowNodeStatus::Skipped => "SKIPPED",
+            GraphNodeStatus::Pending => "PENDING",
+            GraphNodeStatus::Ready => "READY",
+            GraphNodeStatus::Enqueued => "ENQUEUED",
+            GraphNodeStatus::Running => "RUNNING",
+            GraphNodeStatus::Completed => "COMPLETED",
+            GraphNodeStatus::Failed => "FAILED",
+            GraphNodeStatus::Skipped => "SKIPPED",
         };
         assert_eq!(
             serde_json::to_value(status).expect("a status encodes"),
@@ -136,7 +136,7 @@ async fn seed_node(
 /// case-0 candidate when node 0 is terminal), and a workflow with one node in
 /// that status (a completion candidate when the node is terminal).
 struct StatusWorkflows {
-    status: WorkflowNodeStatus,
+    status: GraphNodeStatus,
     text: &'static str,
     waiting: Uuid,
     single: Uuid,

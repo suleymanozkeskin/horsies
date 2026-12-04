@@ -49,13 +49,13 @@ use crate::catalog::{CodeCatalog, CodeEnum};
 use crate::core::history::ddl::classes::DEFAULT_RETENTION_CLASS_KEY;
 use crate::core::lifecycle::OutcomeDecodeError;
 use crate::core::task::send_types::{TaskSendError, TaskSendPayload};
-use crate::core::workflow::start_types::{StartRefusalCause, WorkflowStartError};
+use crate::core::workflow::start_types::{RunStartError, StartRefusalCause};
 use crate::failure_cause::FailureCause;
 use crate::monitoring::{
     HistoryContractSource, MonitoringQueryError, MonitoringQueryErrorSource, TaskActionError,
 };
 use crate::workflow_engine::error::WorkflowError;
-use crate::{DatabaseOperationError, DatabaseOperationFailedCode, WorkflowHandleError};
+use crate::{DatabaseOperationError, DatabaseOperationFailedCode, RunHandleError};
 
 /// The type of an instance field of a generated class.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -464,11 +464,11 @@ pub struct CodeSubset {
 /// Every error catalog that the clients get, in render order.
 pub const ERROR_CATALOGS: &[ErrorCatalog] = &[
     <DatabaseOperationError as ErrorEnum>::ERROR_CATALOG,
-    <WorkflowHandleError as ErrorEnum>::ERROR_CATALOG,
+    <RunHandleError as ErrorEnum>::ERROR_CATALOG,
     <MonitoringQueryError as ErrorEnum>::ERROR_CATALOG,
     <TaskActionError as ErrorEnum>::ERROR_CATALOG,
     <TaskSendError as ErrorEnum>::ERROR_CATALOG,
-    <WorkflowStartError as ErrorEnum>::ERROR_CATALOG,
+    <RunStartError as ErrorEnum>::ERROR_CATALOG,
 ];
 
 /// The type of a field of a generated record class.
@@ -1552,30 +1552,26 @@ mod tests {
     }
 
     /// One value of each variant of the handle catalog.
-    fn every_handle_error() -> Vec<WorkflowHandleError> {
+    fn every_handle_error() -> Vec<RunHandleError> {
         vec![
-            WorkflowHandleError::not_found(WORKFLOW),
-            WorkflowHandleError::connect_failed(
-                &crate::HandleOperation::Status,
-                WORKFLOW,
-                refused(),
-            ),
-            WorkflowHandleError::StoredDataInvalid {
+            RunHandleError::not_found(WORKFLOW),
+            RunHandleError::connect_failed(&crate::HandleOperation::Status, WORKFLOW, refused()),
+            RunHandleError::StoredDataInvalid {
                 message: format!("Status failed for workflow {WORKFLOW}: invalid status: BOGUS"),
-                workflow_id: WORKFLOW,
+                run_id: WORKFLOW,
                 cause: WorkflowError::InvalidStatus("BOGUS".to_owned()),
             },
-            WorkflowHandleError::ResumeRecoveryFailed {
+            RunHandleError::ResumeRecoveryFailed {
                 message: format!(
                     "Workflow {WORKFLOW} resumed; the recovery pass for its tree failed: \
                      broker error: connection failed: refused"
                 ),
-                workflow_id: WORKFLOW,
+                run_id: WORKFLOW,
                 cause: WorkflowError::Broker(refused()),
             },
-            WorkflowHandleError::AsyncContext {
+            RunHandleError::AsyncContext {
                 message: "sync call inside a loop".to_owned(),
-                workflow_id: WORKFLOW,
+                run_id: WORKFLOW,
             },
         ]
     }
@@ -1584,7 +1580,7 @@ mod tests {
     /// class, in the class's order, and the values cover every class.
     #[test]
     fn the_values_of_each_handle_error_name_the_instance_slots_of_its_class() {
-        let catalog = <WorkflowHandleError as ErrorEnum>::ERROR_CATALOG;
+        let catalog = <RunHandleError as ErrorEnum>::ERROR_CATALOG;
         let errors = every_handle_error();
         for error in &errors {
             let class = catalog
@@ -1604,17 +1600,14 @@ mod tests {
         assert_eq!(covered, classes);
     }
 
-    /// Python's `WorkflowHandleDatabaseOperationFailed` of a failed connect: the message
+    /// Python's `RunHandleDatabaseOperationFailed` of a failed connect: the message
     /// names the operation, the workflow id is its text, and the exception
     /// is the core's class of the broker error with the broker error's own
     /// text.
     #[test]
     fn a_handle_database_failure_builds_its_exception_from_its_cause() {
-        let failed = WorkflowHandleError::connect_failed(
-            &crate::HandleOperation::Status,
-            WORKFLOW,
-            refused(),
-        );
+        let failed =
+            RunHandleError::connect_failed(&crate::HandleOperation::Status, WORKFLOW, refused());
         let message = format!("Status failed for workflow {WORKFLOW}: connection failed: refused");
         assert_eq!(
             failed.slot_values(),
@@ -1628,7 +1621,7 @@ mod tests {
                     value: SlotData::Bool(true),
                 },
                 SlotValue {
-                    name: "workflow_id",
+                    name: "run_id",
                     value: SlotData::UuidText(WORKFLOW),
                 },
                 SlotValue {
@@ -1694,14 +1687,14 @@ mod tests {
         );
     }
 
-    /// Python's `WorkflowHandleResumeRecoveryFailed`: the exception has the text of
+    /// Python's `RunHandleResumeRecoveryFailed`: the exception has the text of
     /// the failure of the recovery pass alone, as in 0.7, not the message
     /// that names the resume.
     #[test]
     fn a_failed_recovery_pass_builds_its_exception_from_its_cause_alone() {
         let failed = every_handle_error()
             .into_iter()
-            .find(|error| matches!(error, WorkflowHandleError::ResumeRecoveryFailed { .. }))
+            .find(|error| matches!(error, RunHandleError::ResumeRecoveryFailed { .. }))
             .expect("the list holds the failed recovery pass");
         assert_eq!(
             failed.slot_values().last(),
@@ -2389,41 +2382,41 @@ mod tests {
     }
 
     /// One value of each workflow start class.
-    fn every_start_error() -> Vec<WorkflowStartError> {
+    fn every_start_error() -> Vec<RunStartError> {
         let name = || "report".to_owned();
         vec![
-            WorkflowStartError::ValidationFailed {
+            RunStartError::ValidationFailed {
                 message: "refused".to_owned(),
                 workflow_name: name(),
                 workflow_id: WORKFLOW,
                 cause: StartRefusalCause::Check,
             },
-            WorkflowStartError::id_conflict("report", WORKFLOW, "other".to_owned()),
-            WorkflowStartError::CommandConflict {
+            RunStartError::id_conflict("report", WORKFLOW, "other".to_owned()),
+            RunStartError::CommandConflict {
                 message: "another command".to_owned(),
                 workflow_name: name(),
                 workflow_id: WORKFLOW,
             },
-            WorkflowStartError::EnqueueFailed {
+            RunStartError::EnqueueFailed {
                 message: "failed".to_owned(),
                 retryable: true,
                 workflow_name: name(),
                 workflow_id: WORKFLOW,
                 cause: Box::new(WorkflowError::Broker(refused())),
             },
-            WorkflowStartError::AsyncContext {
+            RunStartError::AsyncContext {
                 message: "sync call inside a loop".to_owned(),
                 workflow_name: name(),
                 workflow_id: WORKFLOW,
             },
-            WorkflowStartError::ReleaseLineNewer {
+            RunStartError::ReleaseLineNewer {
                 message: "the database admits a newer line".to_owned(),
                 workflow_name: name(),
                 workflow_id: WORKFLOW,
                 stored: newer_stored_line(),
                 own_line: crate::RELEASE_LINE,
             },
-            WorkflowStartError::ReleaseLineSuperseded {
+            RunStartError::ReleaseLineSuperseded {
                 message: "an advance away from this line runs".to_owned(),
                 workflow_name: name(),
                 workflow_id: WORKFLOW,
@@ -2433,7 +2426,7 @@ mod tests {
                 )
                 .expect("the next line is a release line"),
             },
-            WorkflowStartError::ReleaseLineNotYetAdvanced {
+            RunStartError::ReleaseLineNotYetAdvanced {
                 message: "the database does not admit this line yet".to_owned(),
                 workflow_name: name(),
                 workflow_id: WORKFLOW,
@@ -2442,7 +2435,7 @@ mod tests {
             },
             {
                 let failed = migration_failure();
-                WorkflowStartError::ReleaseLineMigrationFailed {
+                RunStartError::ReleaseLineMigrationFailed {
                     message: failed.to_string(),
                     workflow_name: name(),
                     workflow_id: WORKFLOW,

@@ -17,8 +17,8 @@ from horsies._catalog.monitoring import (
 )
 from horsies._catalog.status import (
     TaskAttemptOutcome,
-    WorkflowNodeStatus,
-    WorkflowStatus,
+    GraphNodeStatus,
+    RunState,
 )
 from horsies._catalog.task_codes import (
     ContractCode,
@@ -27,8 +27,8 @@ from horsies._catalog.task_codes import (
     RetrievalCode,
 )
 from horsies._catalog.task_send import SeatRelayCode, TaskSendErrorCode
-from horsies._catalog.workflow_handle import WorkflowHandleErrorCode
-from horsies._catalog.workflow_start import WorkflowStartErrorCode
+from horsies._catalog.workflow_handle import RunHandleErrorCode
+from horsies._catalog.workflow_start import RunStartErrorCode
 
 pytestmark = [pytest.mark.unit]
 
@@ -41,16 +41,16 @@ TEXT_FAMILIES: list[type[StrEnum]] = [
     DatabaseErrorCode,
     TaskSendErrorCode,
     SeatRelayCode,
-    WorkflowStartErrorCode,
-    WorkflowHandleErrorCode,
+    RunStartErrorCode,
+    RunHandleErrorCode,
     MonitoringQueryErrorCode,
     TaskActionErrorCode,
     MonitoringQueryRefusalCode,
     RerunErrorCode,
     TaskAbsenceReason,
     TaskAttemptOutcome,
-    WorkflowStatus,
-    WorkflowNodeStatus,
+    RunState,
+    GraphNodeStatus,
 ]
 
 

@@ -2,8 +2,8 @@
 
 ``start_workflow_async`` / ``start_workflow`` and ``WorkflowSpec.start`` /
 ``start_async`` return ``WorkflowStartResult[WorkflowHandle[T]]``. The error
-side is ``WorkflowStartError``: a union with one frozen variant per
-``WorkflowStartErrorCode`` member. Every variant has ``code``, ``message``,
+side is ``RunStartError``: a union with one frozen variant per
+``RunStartErrorCode`` member. Every variant has ``code``, ``message``,
 ``retryable``, ``workflow_name`` and ``workflow_id``. Callers match on the
 variant.
 
@@ -15,8 +15,8 @@ The resend methods ``WorkflowSpec.resend_start`` / ``resend_start_async`` take a
 
 The classes of the core's start catalog are generated from horsies-core into
 ``horsies._catalog.workflow_start_errors`` and re-exported here.
-``WorkflowStartError`` is the generated union and
-``WorkflowStartDatabaseNotConfigured``, which only this client produces.
+``RunStartError`` is the generated union and
+``RunStartDatabaseNotConfigured``, which only this client produces.
 """
 
 from __future__ import annotations
@@ -25,33 +25,33 @@ from dataclasses import dataclass, field
 from typing import ClassVar
 
 from horsies._catalog.workflow_start import (
-    WorkflowStartErrorCode as WorkflowStartErrorCode,
+    RunStartErrorCode as RunStartErrorCode,
 )
 from horsies._catalog.workflow_start_errors import (
-    WorkflowStartAsyncContext as WorkflowStartAsyncContext,
-    WorkflowStartCommandConflict as WorkflowStartCommandConflict,
-    WorkflowStartCoreError as WorkflowStartCoreError,
-    WorkflowStartEnqueueFailed as WorkflowStartEnqueueFailed,
-    WorkflowStartIdConflict as WorkflowStartIdConflict,
-    WorkflowStartReleaseLineMigrationFailed as WorkflowStartReleaseLineMigrationFailed,
-    WorkflowStartReleaseLineNewer as WorkflowStartReleaseLineNewer,
-    WorkflowStartReleaseLineNotYetAdvanced as WorkflowStartReleaseLineNotYetAdvanced,
-    WorkflowStartReleaseLineSuperseded as WorkflowStartReleaseLineSuperseded,
-    WorkflowStartValidationFailed as WorkflowStartValidationFailed,
+    RunStartAsyncContext as RunStartAsyncContext,
+    RunStartCommandConflict as RunStartCommandConflict,
+    RunStartCoreError as RunStartCoreError,
+    RunStartEnqueueFailed as RunStartEnqueueFailed,
+    RunStartIdConflict as RunStartIdConflict,
+    RunStartReleaseLineMigrationFailed as RunStartReleaseLineMigrationFailed,
+    RunStartReleaseLineNewer as RunStartReleaseLineNewer,
+    RunStartReleaseLineNotYetAdvanced as RunStartReleaseLineNotYetAdvanced,
+    RunStartReleaseLineSuperseded as RunStartReleaseLineSuperseded,
+    RunStartValidationFailed as RunStartValidationFailed,
 )
 from horsies.core.types.error_detail import NoCause
 from horsies.core.types.result import Result
 
 
 @dataclass(slots=True, frozen=True)
-class WorkflowStartDatabaseNotConfigured:
+class RunStartDatabaseNotConfigured:
     """The spec has no broker, so the start cannot run. Nothing ran.
 
     Build the spec with ``app.workflow()`` or set its broker. The retry
     methods refuse this error.
     """
 
-    code: ClassVar[WorkflowStartErrorCode] = WorkflowStartErrorCode.DATABASE_NOT_CONFIGURED
+    code: ClassVar[RunStartErrorCode] = RunStartErrorCode.DATABASE_NOT_CONFIGURED
     retryable: ClassVar[bool] = False
     message: str = field(repr=False)
     workflow_name: str
@@ -66,20 +66,20 @@ class WorkflowStartDatabaseNotConfigured:
         return NoCause()
 
 
-type WorkflowStartError = WorkflowStartCoreError | WorkflowStartDatabaseNotConfigured
-"""Every failure of a workflow start: one variant per ``WorkflowStartErrorCode``.
-The classes of the core's catalog, and ``WorkflowStartDatabaseNotConfigured``,
+type RunStartError = RunStartCoreError | RunStartDatabaseNotConfigured
+"""Every failure of a workflow start: one variant per ``RunStartErrorCode``.
+The classes of the core's catalog, and ``RunStartDatabaseNotConfigured``,
 which only this client produces."""
 
 type WorkflowStartResendable = (
-    WorkflowStartEnqueueFailed
-    | WorkflowStartAsyncContext
-    | WorkflowStartReleaseLineNotYetAdvanced
+    RunStartEnqueueFailed
+    | RunStartAsyncContext
+    | RunStartReleaseLineNotYetAdvanced
 )
 """The variants that the retry methods accept. Each carries the id of its start.
-``WorkflowStartReleaseLineNotYetAdvanced`` starts after the advance to this
-build's release line settles. ``WorkflowStartReleaseLineMigrationFailed`` is
+``RunStartReleaseLineNotYetAdvanced`` starts after the advance to this
+build's release line settles. ``RunStartReleaseLineMigrationFailed`` is
 not among them: the same start is refused until an operator runs
 ``horsies upgrade`` again."""
 
-type WorkflowStartResult[T] = Result[T, WorkflowStartError]
+type WorkflowStartResult[T] = Result[T, RunStartError]

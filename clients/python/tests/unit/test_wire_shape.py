@@ -1346,7 +1346,7 @@ class TestBuildWithBoundary:
                 nodes=[SubWorkflowNode(workflow_definition=_child(annotation, key=key))],
             )
 
-        assert refused.value.code is HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE
+        assert refused.value.code is HorsiesErrorCode.GRAPH_INPUT_NOT_SERIALIZABLE
 
     def test_a_valid_type_passes(self) -> None:
         WorkflowSpec(
@@ -1521,7 +1521,7 @@ class TestBuildWithBoundary:
             errors = app._check_workflow_definitions()
 
         assert [error.code for error in errors] == [
-            HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE,
+            HorsiesErrorCode.GRAPH_INPUT_NOT_SERIALIZABLE,
         ]
 
 
@@ -1555,7 +1555,7 @@ class TestDefinitionOfAny:
         with pytest.raises(WorkflowValidationError) as refused:
             WorkflowSpec(name='parent', nodes=[source, node])
 
-        assert refused.value.code is HorsiesErrorCode.WORKFLOW_ARGS_FROM_TYPE_MISMATCH
+        assert refused.value.code is HorsiesErrorCode.GRAPH_ARGS_FROM_TYPE_MISMATCH
 
     def test_it_cannot_be_an_output(self) -> None:
         node = SubWorkflowNode(workflow_definition=self._child('any_output'))
@@ -1563,7 +1563,7 @@ class TestDefinitionOfAny:
         with pytest.raises(WorkflowValidationError) as refused:
             WorkflowSpec(name='parent', nodes=[node], output=node)
 
-        assert refused.value.code is HorsiesErrorCode.WORKFLOW_OUTPUT_TYPE_MISMATCH
+        assert refused.value.code is HorsiesErrorCode.GRAPH_OUTPUT_TYPE_MISMATCH
 
     def test_annotated_any_cannot_feed_args_from_or_be_an_output(self) -> None:
         class Child(WorkflowDefinition[Annotated[Any, 'note']]):
@@ -1589,12 +1589,12 @@ class TestDefinitionOfAny:
 
         with pytest.raises(WorkflowValidationError) as refused:
             WorkflowSpec(name='parent', nodes=[source, node])
-        assert refused.value.code is HorsiesErrorCode.WORKFLOW_ARGS_FROM_TYPE_MISMATCH
+        assert refused.value.code is HorsiesErrorCode.GRAPH_ARGS_FROM_TYPE_MISMATCH
 
         output = SubWorkflowNode(workflow_definition=Child)
         with pytest.raises(WorkflowValidationError) as refused:
             WorkflowSpec(name='parent', nodes=[output], output=output)
-        assert refused.value.code is HorsiesErrorCode.WORKFLOW_OUTPUT_TYPE_MISMATCH
+        assert refused.value.code is HorsiesErrorCode.GRAPH_OUTPUT_TYPE_MISMATCH
 
     def test_it_can_run_with_no_consumer(self) -> None:
         WorkflowSpec(

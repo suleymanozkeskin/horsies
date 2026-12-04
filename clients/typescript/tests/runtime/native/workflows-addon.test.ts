@@ -156,11 +156,11 @@ describe("the child spec source registration", () => {
 });
 
 describe("the workflow reads of a workflow that does not exist, with a database", () => {
-  test("the status is the class WorkflowHandleNotFound", async () => {
+  test("the status is the class RunHandleNotFound", async () => {
     const handle = testHandle();
     const read = envelopeValue(await workflowsAddon().workflowStatus(handle.native, randomUUID()));
 
-    assert.equal(read.kind === "failed" ? read.error.class : read.kind, "WorkflowHandleNotFound");
+    assert.equal(read.kind === "failed" ? read.error.class : read.kind, "RunHandleNotFound");
     await handle.close();
   });
 
@@ -343,10 +343,10 @@ async function startOutcomeOf(facts: NodeTimeFacts): Promise<WorkflowStartOutcom
   return started;
 }
 
-/** Check that the start refused the node as `WorkflowStartValidationFailed`, with the core's text. */
+/** Check that the start refused the node as `RunStartValidationFailed`, with the core's text. */
 function assertSharedNodeRefused(started: WorkflowStartOutcome, execution: string): void {
   assert(started.kind === "failed", `the start was ${started.kind}`);
-  assert.equal(started.error.class, "WorkflowStartValidationFailed", show(started.error));
+  assert.equal(started.error.class, "RunStartValidationFailed", show(started.error));
   assert(
     show(started.error).includes(
       `workflow node 0 (node_time_task) refused: task_options refused: timeout_ms is absent for execution ${execution}; a shared class requires timeout_ms`,

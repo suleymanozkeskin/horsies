@@ -10,7 +10,7 @@ export const MAX_TASK_PAGE_LIMIT = 200;
 
 export const MAX_BREAKDOWN_LIMIT = 500;
 
-export const MAX_WORKFLOW_RUNS_LIMIT = 200;
+export const MAX_RUNS_LIMIT = 200;
 
 export const LIST_ROW_BOUND = 10_000;
 

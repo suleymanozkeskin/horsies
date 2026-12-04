@@ -8,7 +8,7 @@ import type {
 } from "../../../../horsies/src/_catalog/monitoring_errors.ts";
 import type { TaskSendCoreError } from "../../../../horsies/src/_catalog/task_send_errors.ts";
 import type { HandleCoreError } from "../../../../horsies/src/_catalog/workflow_handle_errors.ts";
-import type { WorkflowStartCoreError } from "../../../../horsies/src/_catalog/workflow_start_errors.ts";
+import type { RunStartCoreError } from "../../../../horsies/src/_catalog/workflow_start_errors.ts";
 
 /** A value of any generated catalog error union. */
 export type CatalogError =
@@ -17,7 +17,7 @@ export type CatalogError =
   | TaskActionCoreError
   | TaskSendCoreError
   | HandleCoreError
-  | WorkflowStartCoreError;
+  | RunStartCoreError;
 
 /** What a converter gives for one sample: the enumerable part, the hidden names, the message and the cause. */
 export interface Converted {

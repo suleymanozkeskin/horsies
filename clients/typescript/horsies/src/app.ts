@@ -27,7 +27,7 @@ import type { GraphWorkflowBuilder } from "./workflow/define.ts";
 import type { GraphWorkflowHandle, GraphWorkflowHandleById } from "./workflow/handle.ts";
 import type { BuildReturn } from "./workflow/node.ts";
 import type { StartOptions } from "./workflow/start.ts";
-import type { RetryableStartError, WorkflowStartError } from "./workflow/start-error.ts";
+import type { RetryableStartError, RunStartError } from "./workflow/start-error.ts";
 import { type ChildStartHook, onChildStartFor, provideFor, type ProviderFactory } from "./child/app-members.ts";
 import type { StateKey } from "./child/state.ts";
 import type { EventTypeName } from "./_catalog/worker_manifest.ts";
@@ -236,14 +236,14 @@ export class Horsies {
     builder: GraphWorkflowBuilder<P, R>,
     inputs: NoInfer<SendableInput<P>>,
     options: StartOptions = {},
-  ): Promise<Result<GraphWorkflowHandle<R>, WorkflowStartError<R>>> {
+  ): Promise<Result<GraphWorkflowHandle<R>, RunStartError<R>>> {
     return this.#graphWorkflows.start(builder, inputs, options);
   }
 
   /** Send again the spec of `ENQUEUE_FAILED` or `RELEASE_LINE_NOT_YET_ADVANCED`, under the same workflow id. */
   async resendStart<R extends BuildReturn>(
     error: RetryableStartError<R>,
-  ): Promise<Result<GraphWorkflowHandle<R>, WorkflowStartError<R>>> {
+  ): Promise<Result<GraphWorkflowHandle<R>, RunStartError<R>>> {
     return this.#graphWorkflows.resendStart(error);
   }
 

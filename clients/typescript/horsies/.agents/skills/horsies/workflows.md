@@ -53,7 +53,7 @@ export const checkout = defineGraphWorkflowBuilder(
 
 | Field | Rule |
 |---|---|
-| `name` | The builder name: the identity of the graph. Each start stores it, and a child graph node and the engine find the builder by it. Not empty (`HRS-001`), at most 255 characters with no lone surrogate (`HRS-033`), unique in the app (`HRS-017`). A function may compute it, so one factory function can make many builders |
+| `name` | The builder name: the identity of the graph. Each start stores it, and a child graph node and the engine find the builder by it. Not empty (`HRS-001`), at most 255 characters with no lone surrogate (`HRS-033`), unique in the app (`HRS-303`). A function may compute it, so one factory function can make many builders |
 | `parameters` | One schema per parameter of the build, with the rules of a task input (`h.*` or zod). `{}` for none |
 | `outputType` | The schema of the workflow's result, with the rules of a task output. The output node of every build has this type (typecheck; `HRS-025`), and every read of the result decodes with it. Optional: left out, the workflow has no output node (see "A Workflow With No Output") |
 | `checkCases` | One parameters value per case. Required when `parameters` has a key (typecheck; `HRS-027`); a workflow with `parameters: {}` takes none. A case that is not parameters of the workflow is `HRS-028` |
@@ -272,7 +272,7 @@ export const allRegions = defineGraphWorkflowBuilder(
 
 - `g.graphWorkflow(builder, inputs, options)` runs the graph of the builder as a child run.
   Its inputs follow the input rules of a node; a child with `parameters: {}`
-  takes `{}` (`HRS-022`). Its options are `nodeId`, `waitsFor`, `join` and
+  takes `{}` (`HRS-019`). Its options are `nodeId`, `waitsFor`, `join` and
   `allowFailedDependencies`.
 - The node's output type is the child's declared `outputType` and its code type
   is `string` (a workflow holds the codes of many tasks), so the node feeds
@@ -281,7 +281,7 @@ export const allRegions = defineGraphWorkflowBuilder(
   (`{ kind: "noGraphOutput" }`): the core stores `null` for the node, as
   Python reads `None`.
 - List the child in `Horsies.create({ graphWorkflowBuilders })`. A start of a parent
-  whose child is not listed is `VALIDATION_FAILED` (`HRS-020`). A child
+  whose child is not listed is `VALIDATION_FAILED` (`HRS-304`). A child
   whose builder name the app of the worker does not list fails its node
   with `CHILD_GRAPH_LOAD_FAILED`.
 - The engine asks the app for the child's spec inside a workflow step and
@@ -294,8 +294,8 @@ export const allRegions = defineGraphWorkflowBuilder(
   `CHILD_GRAPH_DEPTH_LIMIT_REACHED`. `check` reports a nesting that reaches
   it for certain (`HRS-036`) and a child that includes itself with the same
   parameters and no wait between (`HRS-037`). The walk of one root builds at
-  most `MAX_CHECK_SUBWORKFLOW_BUILDS` children (`MAX_WORKFLOW_NODES` times
-  `MAX_SUBWORKFLOW_DEPTH`, 320,000); at the bound it stops and reports
+  most `MAX_CHECK_CHILD_GRAPH_BUILDS` children (`MAX_GRAPH_NODES` times
+  `MAX_CHILD_GRAPH_DEPTH`, 320,000); at the bound it stops and reports
   `HRS-039`.
 - A failed child fails its node with `CHILD_RUN_FAILED`. The node's
   `error.childRun` holds the child's `childRunId` and its `childRunSummary`
@@ -441,7 +441,7 @@ the first refusal. Every refusal before the core's write writes nothing.
 - A workflow with a required `h.taskOutcome` param cannot be started with
   `app.start` (typecheck); only a sub-workflow node runs it.
 
-`WorkflowStartError<R>`, told apart by `kind`, named after its `code`. Every
+`RunStartError<R>`, told apart by `kind`, named after its `code`. Every
 variant has `message`, `workflowName`, `workflowId` (the id of the start:
 the caller's, or the one minted for it) and `retryable`.
 
@@ -468,7 +468,7 @@ instant again. It takes an `ENQUEUE_FAILED` or a
 | `runId` | The `RunId` of the run |
 | `get({ waitMs })` | `Result<TaskOutcome<O, string>, GraphWorkflowReadError>`: waits while the workflow runs, at most `waitMs` (0 to 4,294,967,295; left out: no bound). `O` is `NoGraphOutput` for a workflow with no `outputType` |
 | `resultFor(nodeId)` | `Result<TaskOutcome<O, E>, GraphWorkflowReadError>`: one node of the returned object (the output and the success policy nodes), typed by its contract. Not a wait |
-| `state()` | `Result<WorkflowStatus, HandleCoreError>` |
+| `state()` | `Result<RunState, HandleCoreError>` |
 | `results()` | `Result<ReadonlyMap<string, NodeResult>, HandleCoreError>`: the stored result of each node that has one, by node id |
 | `nodes()` | `Result<readonly GraphNodeInfo[], HandleCoreError>`: every node in index order |
 | `pause()` | `Result<boolean, HandleCoreError>`: `true` when an ACTIVE workflow paused |
@@ -483,7 +483,7 @@ instant again. It takes an `ENQUEUE_FAILED` or a
 - `NodeResult` is `{ kind: "outcome", outcome }` (a
   `TaskOutcome<JsonValue, string>`) or `{ kind: "unreadable", cause }`.
 - `GraphNodeInfo` has `nodeId`, `index`, `name`, `status`
-  (`WorkflowNodeStatus`), `result`, `startedAt`, `completedAt`,
+  (`GraphNodeStatus`), `result`, `startedAt`, `completedAt`,
   `childRunId` and `childRunSummary`; a fact that the row may not hold
   is a `Recorded<T>`.
 
@@ -550,14 +550,14 @@ export async function checkoutState(app: Horsies, text: string): Promise<void> {
 
 | `kind` | `code` | When |
 |---|---|---|
-| `notFound` | `WORKFLOW_NOT_FOUND` | No workflow has the id |
+| `notFound` | `RUN_NOT_FOUND` | No workflow has the id |
 | `databaseOperationFailed` | `DATABASE_OPERATION_FAILED` | The database or the connection failed; `retryable` is the classification of the cause |
 | `storedDataInvalid` | `STORED_DATA_INVALID` | A stored value does not read |
 | `resumeRecoveryFailed` | `RESUME_RECOVERY_FAILED` | `resume` committed and the work after it failed: the workflow is ACTIVE |
 
 ## Statuses
 
-| `WorkflowStatus` (`WORKFLOW_STATUSES`) | `WorkflowNodeStatus` |
+| `RunState` (`WORKFLOW_STATUSES`) | `GraphNodeStatus` |
 |---|---|
 | `ACTIVE`, `COMPLETED`, `FAILED`, `PAUSED`, `CANCELLED`, `EXPIRED` | `PENDING`, `READY`, `ENQUEUED`, `RUNNING`, `COMPLETED`, `FAILED`, `SKIPPED` |
 
@@ -583,8 +583,8 @@ its `HRS-nnn` code; the check fails.
   node is not walked) and reports a nesting only when no node on the path
   waits: past depth 32 (`HRS-036`), or a sub-workflow that includes itself
   with the same parameters (`HRS-037`). The walk of one root builds at most
-  `MAX_CHECK_SUBWORKFLOW_BUILDS` children (`MAX_WORKFLOW_NODES` times
-  `MAX_SUBWORKFLOW_DEPTH`, 320,000); past it, one `HRS-039` for that root and
+  `MAX_CHECK_CHILD_GRAPH_BUILDS` children (`MAX_GRAPH_NODES` times
+  `MAX_CHILD_GRAPH_DEPTH`, 320,000); past it, one `HRS-039` for that root and
   the walk of that root stops. Other roots go on.
 
 ## Validation Codes
@@ -598,10 +598,9 @@ its `HRS-nnn` code; the check fails.
 | `HRS-009`, `HRS-010` | A `graphContextFrom` node that is not a dependency; `graphContextFrom` on a task without `graphContext: true` |
 | `HRS-013` | A quorum outside 1 to the node's dependencies, or a required `h.taskOutcome` parameter under an `any` or quorum join |
 | `HRS-014`, `HRS-034` | A node queue that the app does not admit; a priority outside 1 to 100 |
-| `HRS-017` | Two listed builders with one name, or one builder listed twice |
-| `HRS-019` | An input key that binds to no parameter, or an input that is not a plain object |
-| `HRS-020` | A missing parameter; a child workflow that the app does not list |
-| `HRS-022` | Parameters given to a child with `parameters: {}` |
+| `HRS-303` | Two listed builders with one name, or one builder listed twice |
+| `HRS-019` | An input key that binds to no parameter, or an input that is not a plain object; parameters given to a child with `parameters: {}` |
+| `HRS-020` | A missing parameter |
 | `HRS-024` | A node for a plain parameter |
 | `HRS-025` | An output node whose type is not the declared `outputType`; an output node with no `outputType`, or none with an `outputType` |
 | `HRS-027`, `HRS-028` | A workflow with parameters and no check cases; a case that is not parameters of the workflow |
@@ -610,8 +609,9 @@ its `HRS-nnn` code; the check fails.
 | `HRS-033` | A returned `onError` that is not `"fail"` or `"pause"`; a builder name of more than 255 characters or with a lone surrogate; a `goodUntil` outside the years 1 to 9999; an `allowFailedDependencies` that is not `AllowFailed.none` or `AllowFailed.all` |
 | `HRS-036`, `HRS-037` | A sub-workflow nesting that reaches the depth limit, or includes itself with the same parameters |
 | `HRS-038` | More than 10,000 nodes |
-| `HRS-039` | The nesting walk of one root reached `MAX_CHECK_SUBWORKFLOW_BUILDS` child builds (`MAX_WORKFLOW_NODES` times `MAX_SUBWORKFLOW_DEPTH`, 320,000) |
+| `HRS-039` | The nesting walk of one root reached `MAX_CHECK_CHILD_GRAPH_BUILDS` child builds (`MAX_GRAPH_NODES` times `MAX_CHILD_GRAPH_DEPTH`, 320,000) |
 | `HRS-302` | A node of a task that the app does not list |
+| `HRS-304` | A child graph node whose builder the app does not list |
 
 ## Common Pitfalls
 
@@ -631,7 +631,7 @@ parameter takes a value only.
 join.** Its source may not have ended.
 
 **List every task and child workflow.** A node of an unlisted task is
-`HRS-302`; an unlisted child is `HRS-020`.
+`HRS-302`; an unlisted child is `HRS-304`.
 
 **Give every workflow with parameters its check cases.** `check` builds only
 what the cases reach.
@@ -650,10 +650,10 @@ import {
   type TaskOutcomeWire, type UpstreamValue, type UpstreamCode, AllowFailed,
   type SuccessPolicy, type SuccessCase, type GraphWorkflowOutput,
   // Starts
-  RunId, type StartOptions, type WorkflowStartError, type StartEnqueueFailed,
+  RunId, type StartOptions, type RunStartError, type StartEnqueueFailed,
   // Handles
   type GraphWorkflowHandle, type GraphWorkflowHandleById, type GraphWorkflowReadError, type HandleCoreError,
-  type NodeResult, type GraphNodeInfo, type WorkflowStatus, WorkflowNodeStatus,
+  type NodeResult, type GraphNodeInfo, type RunState, GraphNodeStatus,
   WORKFLOW_STATUSES, type ChildRunSummary, type ChildRunFailure, type TaskOutcome,
   // The graph context of a task
   type RuntimeGraphContext, type GraphContext, type ContextReadError,

@@ -75,7 +75,7 @@ class CallSucceeded:
 @dataclass(frozen=True, slots=True)
 class CallFailed:
     """The send or start returned `Err`. `error_code` is the `code` value of
-    the error variant (`TaskSendErrorCode`, `WorkflowStartErrorCode`)."""
+    the error variant (`TaskSendErrorCode`, `RunStartErrorCode`)."""
 
     error_code: str
 

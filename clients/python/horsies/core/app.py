@@ -1662,7 +1662,7 @@ class Horsies:
                 errors.append(
                     WorkflowValidationError(
                         message='subworkflow build_with cannot cross the wire',
-                        code=HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE,
+                        code=HorsiesErrorCode.GRAPH_INPUT_NOT_SERIALIZABLE,
                         notes=[
                             f"node '{name}'",
                             refusal.detail.headline,
@@ -2379,7 +2379,7 @@ class Horsies:
         """The handle of the workflow whose id is ``workflow_id``, read
         through this app's broker (``get_broker``), or why ``workflow_id`` is
         not a workflow id. The handle reads nothing until one of its methods
-        runs, and a workflow that does not exist is ``WORKFLOW_NOT_FOUND`` of
+        runs, and a workflow that does not exist is ``RUN_NOT_FOUND`` of
         that method.
 
         ``workflow_id`` is any spelling of a UUID that ``uuid.UUID`` accepts
@@ -3453,7 +3453,7 @@ class Horsies:
             errors.append(
                 ConfigurationError(
                     message=f"builder '{function_name}' signature is not introspectable",
-                    code=HorsiesErrorCode.WORKFLOW_CHECK_BUILDER_EXCEPTION,
+                    code=HorsiesErrorCode.GRAPH_BUILDER_EXCEPTION,
                     location=meta.location,
                     notes=[f'inspect.signature failed: {exc}'],
                     help_text='register a plain function (or functools.partial with a resolvable signature) as the builder',
@@ -3484,7 +3484,7 @@ class Horsies:
             errors.append(
                 ConfigurationError(
                     message=f"parameterized builder '{function_name}' missing cases",
-                    code=HorsiesErrorCode.WORKFLOW_CHECK_CASES_REQUIRED,
+                    code=HorsiesErrorCode.GRAPH_CHECK_CASES_REQUIRED,
                     location=meta.location,
                     notes=[
                         f'required params: {[p.name for p in required_params]}',
@@ -3504,7 +3504,7 @@ class Horsies:
                 errors.append(
                     ConfigurationError(
                         message=f"builder '{function_name}' case[{idx}] is not a dict",
-                        code=HorsiesErrorCode.WORKFLOW_CHECK_CASE_INVALID,
+                        code=HorsiesErrorCode.GRAPH_CHECK_CASE_INVALID,
                         location=meta.location,
                         notes=[f'got {type(case).__name__}'],
                         help_text='each case must be a dict of keyword arguments',
@@ -3518,7 +3518,7 @@ class Horsies:
                 errors.append(
                     ConfigurationError(
                         message=f"builder '{function_name}' case[{idx}] has unknown keys",
-                        code=HorsiesErrorCode.WORKFLOW_CHECK_CASE_INVALID,
+                        code=HorsiesErrorCode.GRAPH_CHECK_CASE_INVALID,
                         location=meta.location,
                         notes=[
                             f'unknown: {sorted(unknown_keys)}',
@@ -3535,7 +3535,7 @@ class Horsies:
                 errors.append(
                     ConfigurationError(
                         message=f"builder '{function_name}' case[{idx}] missing required keys",
-                        code=HorsiesErrorCode.WORKFLOW_CHECK_CASE_INVALID,
+                        code=HorsiesErrorCode.GRAPH_CHECK_CASE_INVALID,
                         location=meta.location,
                         notes=[
                             f'missing: {sorted(missing_keys)}',
@@ -3566,7 +3566,7 @@ class Horsies:
                     _no_location(
                         ConfigurationError(
                             message=f"builder '{function_name}' returned non-WorkflowSpec{case_summary}",
-                            code=HorsiesErrorCode.WORKFLOW_CHECK_BUILDER_EXCEPTION,
+                            code=HorsiesErrorCode.GRAPH_BUILDER_EXCEPTION,
                             location=location,
                             notes=[f'got {type(result).__name__}'],
                             help_text='workflow builders must return a WorkflowSpec instance',
@@ -3586,7 +3586,7 @@ class Horsies:
                 _no_location(
                     ConfigurationError(
                         message=f"builder '{function_name}' raised an unexpected exception{case_summary}",
-                        code=HorsiesErrorCode.WORKFLOW_CHECK_BUILDER_EXCEPTION,
+                        code=HorsiesErrorCode.GRAPH_BUILDER_EXCEPTION,
                         location=location,
                         notes=[f'{type(exc).__name__}: {exc}'],
                         help_text='workflow builders must not raise non-horsies exceptions during check',
@@ -3704,7 +3704,7 @@ class Horsies:
             # At run time this fails the parent node, so it is a finding.
             errors.append(WorkflowValidationError(
                 message='subworkflow kwargs do not fit build_with',
-                code=HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE,
+                code=HorsiesErrorCode.GRAPH_INPUT_NOT_SERIALIZABLE,
                 notes=[f"node '{node.workflow_name}': {exc}"],
                 help_text='fix the kwarg, or the default of the parameter',
             ))
@@ -3790,7 +3790,7 @@ class Horsies:
                 errors.append(
                     ConfigurationError(
                         message=f"undecorated workflow builder '{fn_name}'",
-                        code=HorsiesErrorCode.WORKFLOW_CHECK_UNDECORATED_BUILDER,
+                        code=HorsiesErrorCode.GRAPH_SPEC_OUTSIDE_BUILDER,
                         location=location,
                         notes=[
                             f"function '{fn_name}' returns WorkflowSpec but is not decorated with @app.check_workflow_builder",

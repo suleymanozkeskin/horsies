@@ -1067,7 +1067,7 @@ class TestRetention:
             terminal_record_retention=wire.TerminalRecordRetentionHours(
                 hours=24 * 30,
             ),
-            paused_workflow_cancel_after=wire.PausedWorkflowExpiryNoExpiry(),
+            paused_workflow_cancel_after=wire.PausedRunExpiryNoExpiry(),
             history_leaf_horizon_days=3,
             heartbeat_leaf_horizon_hours=6,
             retention_periods=(),
@@ -1091,7 +1091,7 @@ class TestRetention:
             wire.TerminalRecordRetentionNoPruning()
         )
         assert section.paused_workflow_cancel_after == (
-            wire.PausedWorkflowExpiryAfter(micros=2 * 86_400_000_000 + 7)
+            wire.PausedRunExpiryAfter(micros=2 * 86_400_000_000 + 7)
         )
         assert section.retention_periods == (7, 90)
         assert section.queue_retention == {
@@ -1110,7 +1110,7 @@ class TestRetention:
             paused_workflow_cancel_after=PAUSED_WORKFLOW_AGE_MAX,
         )
         assert retention_manifest(config).paused_workflow_cancel_after == (
-            wire.PausedWorkflowExpiryAfter(micros=wire.PAUSED_AGE_MICROS_MAX)
+            wire.PausedRunExpiryAfter(micros=wire.PAUSED_AGE_MICROS_MAX)
         )
 
     def test_a_paused_age_that_validation_refuses_is_a_defect_here(self) -> None:

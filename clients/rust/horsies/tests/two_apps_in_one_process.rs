@@ -15,9 +15,9 @@
 use std::convert::Infallible;
 
 use horsies::{
-    task, AppConfig, Horsies, HorsiesError, HorsiesErrorCode, TaskError, TaskSendError,
-    TaskSendOptions, WholeSeconds, WorkflowDefinition, WorkflowDefinitionConfig, WorkflowSpec,
-    WorkflowSpecBuilder, WorkflowStartError,
+    task, AppConfig, Horsies, HorsiesError, HorsiesErrorCode, RunStartError, TaskError,
+    TaskSendError, TaskSendOptions, WholeSeconds, WorkflowDefinition, WorkflowDefinitionConfig,
+    WorkflowSpec, WorkflowSpecBuilder,
 };
 use horsies_core::{
     BrokerRefusalCause, CoverageOutcome, CoverageRequest, CoverageSerialization, FailureCause,
@@ -162,9 +162,9 @@ fn app_on(url: &str) -> Horsies {
 
 /// `refused` is the refusal of a start whose definition the app does not
 /// register: `VALIDATION_FAILED` with the cause `PreconditionFailed`.
-fn assert_start_not_registered(refused: &WorkflowStartError) {
+fn assert_start_not_registered(refused: &RunStartError) {
     assert!(
-        matches!(refused, WorkflowStartError::ValidationFailed { .. }),
+        matches!(refused, RunStartError::ValidationFailed { .. }),
         "{refused}"
     );
     assert_eq!(
@@ -354,7 +354,7 @@ async fn a_send_and_a_node_of_a_task_that_the_app_does_not_register_write_nothin
     };
     assert_eq!(
         refused.code,
-        Some(HorsiesErrorCode::WorkflowUnregisteredTask),
+        Some(HorsiesErrorCode::GraphUnregisteredTask),
         "{refused}"
     );
     let refused = match app.start_workflow::<Nightly>().await {
