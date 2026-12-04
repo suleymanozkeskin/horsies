@@ -85,7 +85,7 @@ export const MANIFEST: WorkerManifest = {
   retention: {
     worker_state_retention: { kind: "HOURS", hours: 168 },
     terminal_record_retention: { kind: "NO_PRUNING" },
-    paused_workflow_cancel_after: { kind: "AFTER", micros: PAUSED_AGE_MICROS_MAX },
+    paused_run_cancel_after: { kind: "AFTER", micros: PAUSED_AGE_MICROS_MAX },
     history_leaf_horizon_days: 7,
     heartbeat_leaf_horizon_hours: 24,
     retention_periods: [7, 30],

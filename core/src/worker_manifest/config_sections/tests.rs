@@ -233,7 +233,7 @@ fn a_retention_rule_that_is_off_is_a_variant_of_its_own() {
     let mut config = config();
     config.retention.worker_state_retention_hours = None;
     config.retention.terminal_record_retention_hours = Some(43_800);
-    config.retention.paused_workflow_cancel_after = None;
+    config.retention.paused_run_cancel_after = None;
     let retention = sections(&config).retention;
     assert_eq!(
         retention.worker_state_retention,
@@ -244,8 +244,8 @@ fn a_retention_rule_that_is_off_is_a_variant_of_its_own() {
     };
     assert_eq!(hours.0.get(), 43_800);
     assert_eq!(
-        retention.paused_workflow_cancel_after,
-        wire::PausedWorkflowExpiry::NoExpiry
+        retention.paused_run_cancel_after,
+        wire::PausedRunExpiry::NoExpiry
     );
 }
 

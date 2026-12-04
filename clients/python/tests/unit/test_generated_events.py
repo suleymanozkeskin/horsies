@@ -167,11 +167,11 @@ EXPECTED: Final[dict[str, events.AnyEvent]] = {
         events.AttemptEndDecidedByWorker(
             reason='TIMED_OUT',
             error_code=OutcomeCode.TASK_TIMEOUT,
-            trace=events.RunTraceCarrier(text=CARRIER),
+            trace=events.TaskTraceCarrier(text=CARRIER),
             placed_at=PLACED_AT,
             child_execution='SHARED_ASYNC',
             worker_id=WORKER_ID,
-            workflow='NOT_IN_WORKFLOW',
+            workflow='NOT_IN_RUN',
         ),
         timedelta(seconds=30),
     ),
@@ -181,11 +181,11 @@ EXPECTED: Final[dict[str, events.AnyEvent]] = {
         events.AttemptEndDecidedByWorker(
             reason='NEIGHBOUR_BLOCKED_LOOP',
             error_code=OperationalCode.NEIGHBOUR_BLOCKED_LOOP,
-            trace=events.RunTraceNoCarrier(),
+            trace=events.TaskTraceNoCarrier(),
             placed_at=PLACED_AT,
             child_execution='SHARED_ASYNC',
             worker_id=WORKER_ID,
-            workflow='NOT_IN_WORKFLOW',
+            workflow='NOT_IN_RUN',
         ),
         timedelta(seconds=30),
     ),
@@ -195,11 +195,11 @@ EXPECTED: Final[dict[str, events.AnyEvent]] = {
         events.AttemptEndDecidedByWorker(
             reason='CHILD_LOST',
             error_code=OperationalCode.WORKER_CRASHED,
-            trace=events.RunTraceCarrier(text=CARRIER),
+            trace=events.TaskTraceCarrier(text=CARRIER),
             placed_at=PLACED_AT,
             child_execution='ISOLATED',
             worker_id=WORKER_ID,
-            workflow='WORKFLOW_NOT_KNOWN',
+            workflow='RUN_NOT_KNOWN',
         ),
         timedelta(seconds=30),
     ),
@@ -510,7 +510,7 @@ def test_a_worker_ended_attempt_names_its_workflow_place_or_is_refused() -> None
     ended = EXPECTED['attempt_ended_by_worker_in_workflow']
     assert isinstance(ended, events.AttemptEnded)
     assert isinstance(ended.end, events.AttemptEndDecidedByWorker)
-    assert ended.end.workflow == 'WORKFLOW_NOT_KNOWN'
+    assert ended.end.workflow == 'RUN_NOT_KNOWN'
     wire = _sample('attempt_ended_by_worker_in_workflow')
     end = wire[7]
     assert isinstance(end, list)
@@ -518,5 +518,5 @@ def test_a_worker_ended_attempt_names_its_workflow_place_or_is_refused() -> None
     refusal = _refusal(wire)
     assert (refusal.path, refusal.reason) == (
         'end.DecidedByWorker.workflow',
-        "WorkflowPlace has no value 'IN_WORKFLOW'",
+        "RunPlace has no value 'IN_WORKFLOW'",
     )

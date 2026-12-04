@@ -46,7 +46,7 @@ pub enum EndedWorkflowRecord {
     Known { workflow: BodyWorkflowRecord },
     /// A workflow node links the task, and the handler child has no node for
     /// it: the span has no workflow attribute.
-    WorkflowNotKnown,
+    RunNotKnown,
 }
 
 impl EndedWorkflowRecord {
@@ -56,7 +56,7 @@ impl EndedWorkflowRecord {
             EndedWorkflow::Known(run) => Self::Known {
                 workflow: BodyWorkflowRecord::of(run),
             },
-            EndedWorkflow::WorkflowNotKnown => Self::WorkflowNotKnown,
+            EndedWorkflow::RunNotKnown => Self::RunNotKnown,
         }
     }
 }
@@ -178,16 +178,14 @@ mod tests {
     #[test]
     fn a_known_node_keeps_its_record_and_an_unknown_node_has_none() {
         assert_eq!(
-            EndedWorkflowRecord::of(EndedWorkflow::Known(
-                horsies_core::RunWorkflow::NotInWorkflow
-            )),
+            EndedWorkflowRecord::of(EndedWorkflow::Known(horsies_core::RunWorkflow::NotInRun)),
             EndedWorkflowRecord::Known {
-                workflow: BodyWorkflowRecord::NotInWorkflow
+                workflow: BodyWorkflowRecord::NotInRun
             }
         );
         assert_eq!(
-            EndedWorkflowRecord::of(EndedWorkflow::WorkflowNotKnown),
-            EndedWorkflowRecord::WorkflowNotKnown
+            EndedWorkflowRecord::of(EndedWorkflow::RunNotKnown),
+            EndedWorkflowRecord::RunNotKnown
         );
     }
 }

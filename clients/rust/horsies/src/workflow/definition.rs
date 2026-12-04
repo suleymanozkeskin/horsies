@@ -84,7 +84,7 @@ pub trait WorkflowDefinition: 'static {
     /// `on_error`, runs `define`, then `WorkflowSpecBuilder::build`.
     ///
     /// Errors: the refusal of `define`, of the build, and
-    /// `WORKFLOW_OUTPUT_TYPE_MISMATCH` (HRS-025) when the output node's type
+    /// `GRAPH_OUTPUT_TYPE_MISMATCH` (HRS-025) when the output node's type
     /// is not `Output`.
     fn build(mut builder: WorkflowSpecBuilder) -> Result<WorkflowSpec, HorsiesError> {
         builder.definition_key(Self::definition_key());
@@ -254,7 +254,7 @@ mod tests {
             WrongOutput::build(test_builder(WrongOutput::name()))
                 .unwrap_err()
                 .code,
-            Some(HorsiesErrorCode::WorkflowOutputTypeMismatch)
+            Some(HorsiesErrorCode::GraphOutputTypeMismatch)
         );
     }
 

@@ -207,7 +207,7 @@ A failed child gives its node a `TaskError` with `kind: "builtIn"` and the code 
 
 | Member | Type |
 |--------|------|
-| `status` | `WorkflowStatus`: the status of the ended child |
+| `status` | `RunState`: the status of the ended child |
 | `output` | `JsonValue`: the child's output as stored, with no type; `null` when the child stored none |
 | `totalNodes`, `completedNodes`, `failedNodes`, `skippedNodes` | `number` |
 | `errorSummary` | `string \| null`: the message of the child's stored error |

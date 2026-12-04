@@ -14,7 +14,7 @@
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use horsies_core::{StartRefusalCause, WorkflowStartError};
+use horsies_core::{RunStartError, StartRefusalCause};
 use serde::de::DeserializeOwned;
 use uuid::Uuid;
 
@@ -75,8 +75,8 @@ where
 
     /// Start the workflow with a new id.
     ///
-    /// Errors: the start errors of `WorkflowStartErrorCode`.
-    pub async fn start(&self) -> Result<WorkflowHandle<T>, WorkflowStartError> {
+    /// Errors: the start errors of `RunStartErrorCode`.
+    pub async fn start(&self) -> Result<WorkflowHandle<T>, RunStartError> {
         self.starter.start(&self.spec, new_workflow_id()).await
     }
 
@@ -90,7 +90,7 @@ where
     pub async fn start_with_id(
         &self,
         workflow_id: Uuid,
-    ) -> Result<WorkflowHandle<T>, WorkflowStartError> {
+    ) -> Result<WorkflowHandle<T>, RunStartError> {
         self.starter.start(&self.spec, workflow_id).await
     }
 
@@ -102,8 +102,8 @@ where
     /// start errors.
     pub async fn resend_start(
         &self,
-        error: &WorkflowStartError,
-    ) -> Result<WorkflowHandle<T>, WorkflowStartError> {
+        error: &RunStartError,
+    ) -> Result<WorkflowHandle<T>, RunStartError> {
         self.starter.resend_start(&self.spec, error).await
     }
 
@@ -185,7 +185,7 @@ where
     ///
     /// Errors: `VALIDATION_FAILED` for a build that refused; else the start
     /// errors.
-    pub async fn start(&self, parameters: P) -> Result<WorkflowHandle<T>, WorkflowStartError> {
+    pub async fn start(&self, parameters: P) -> Result<WorkflowHandle<T>, RunStartError> {
         self.start_with_id(parameters, new_workflow_id()).await
     }
 
@@ -196,15 +196,15 @@ where
         &self,
         parameters: P,
         workflow_id: Uuid,
-    ) -> Result<WorkflowHandle<T>, WorkflowStartError> {
-        let spec =
-            self.build(parameters)
-                .map_err(|error| WorkflowStartError::ValidationFailed {
-                    message: error.to_string(),
-                    workflow_name: self.name.to_owned(),
-                    workflow_id,
-                    cause: StartRefusalCause::Check,
-                })?;
+    ) -> Result<WorkflowHandle<T>, RunStartError> {
+        let spec = self
+            .build(parameters)
+            .map_err(|error| RunStartError::ValidationFailed {
+                message: error.to_string(),
+                workflow_name: self.name.to_owned(),
+                run_id: workflow_id,
+                cause: StartRefusalCause::Check,
+            })?;
         self.starter.start(&spec, workflow_id).await
     }
 
@@ -247,7 +247,7 @@ where
     /// Register the cases; the app's check builds and checks each, with a
     /// new workflow builder of the app named after this check builder.
     ///
-    /// Errors: `WORKFLOW_CHECK_CASES_REQUIRED` (HRS-027) for a builder with
+    /// Errors: `GRAPH_CHECK_CASES_REQUIRED` (HRS-027) for a builder with
     /// no case.
     pub fn register(self) -> Result<(), HorsiesError> {
         if self.cases.is_empty() {
@@ -255,7 +255,7 @@ where
                 "workflow builder '{}' has no check case",
                 self.name
             ))
-            .with_code(HorsiesErrorCode::WorkflowCheckCasesRequired)
+            .with_code(HorsiesErrorCode::GraphCheckCasesRequired)
             .with_help("add at least one case with .case(...) or .cases(...)"));
         }
         let cases = self
@@ -380,7 +380,7 @@ impl Horsies {
     /// Errors: `VALIDATION_FAILED` with the cause `PreconditionFailed`
     /// (`StartRefusalCause::Check`) when this app does not register `D`
     /// without parameters; nothing is written. Else the start errors.
-    pub async fn start_workflow<D>(&self) -> Result<WorkflowHandle<D::Output>, WorkflowStartError>
+    pub async fn start_workflow<D>(&self) -> Result<WorkflowHandle<D::Output>, RunStartError>
     where
         D: WorkflowDefinition<Parameters = ()>,
         D::Output: DeserializeOwned + Send + Sync,
@@ -393,7 +393,7 @@ impl Horsies {
     pub(crate) async fn start_workflow_as<D>(
         &self,
         workflow_id: Uuid,
-    ) -> Result<WorkflowHandle<D::Output>, WorkflowStartError>
+    ) -> Result<WorkflowHandle<D::Output>, RunStartError>
     where
         D: WorkflowDefinition<Parameters = ()>,
         D::Output: DeserializeOwned + Send + Sync,
@@ -428,7 +428,7 @@ impl Horsies {
     pub async fn start_workflow_with<D>(
         &self,
         parameters: D::Parameters,
-    ) -> Result<WorkflowHandle<D::Output>, WorkflowStartError>
+    ) -> Result<WorkflowHandle<D::Output>, RunStartError>
     where
         D: WorkflowDefinition,
         D::Parameters: Send + Sync,
@@ -444,7 +444,7 @@ impl Horsies {
         &self,
         parameters: D::Parameters,
         workflow_id: Uuid,
-    ) -> Result<WorkflowHandle<D::Output>, WorkflowStartError>
+    ) -> Result<WorkflowHandle<D::Output>, RunStartError>
     where
         D: WorkflowDefinition,
         D::Parameters: Send + Sync,
@@ -497,11 +497,8 @@ impl Horsies {
     /// `WorkflowSpec.start`). The spec needs no registration; its
     /// sub-workflow children must be registered.
     ///
-    /// Errors: the start errors of `WorkflowStartErrorCode`.
-    pub async fn start<T>(
-        &self,
-        spec: &WorkflowSpec,
-    ) -> Result<WorkflowHandle<T>, WorkflowStartError>
+    /// Errors: the start errors of `RunStartErrorCode`.
+    pub async fn start<T>(&self, spec: &WorkflowSpec) -> Result<WorkflowHandle<T>, RunStartError>
     where
         T: DeserializeOwned + 'static,
     {
@@ -515,7 +512,7 @@ impl Horsies {
         &self,
         spec: &WorkflowSpec,
         workflow_id: Uuid,
-    ) -> Result<WorkflowHandle<T>, WorkflowStartError>
+    ) -> Result<WorkflowHandle<T>, RunStartError>
     where
         T: DeserializeOwned + 'static,
     {
@@ -532,14 +529,14 @@ impl Horsies {
 /// The refusal of a start of the definition `name` that the app does not
 /// register in the form of `method`, with the id of that start (Python: the
 /// id is minted before the checks). Pure.
-fn not_registered(name: &str, method: &str, workflow_id: Uuid) -> WorkflowStartError {
-    WorkflowStartError::ValidationFailed {
+fn not_registered(name: &str, method: &str, workflow_id: Uuid) -> RunStartError {
+    RunStartError::ValidationFailed {
         message: format!(
             "workflow '{name}' is not registered on this app; call app.{method}::<...>() on the \
              app that starts it"
         ),
         workflow_name: name.to_owned(),
-        workflow_id,
+        run_id: workflow_id,
         cause: StartRefusalCause::Check,
     }
 }

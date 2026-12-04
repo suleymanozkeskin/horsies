@@ -5,9 +5,9 @@
 //!
 //! The outcome is one class per answer: `WorkflowResumed`,
 //! `WorkflowNotPaused`, `WorkflowAbsent`, or a failure as the generated
-//! class of the core's `WorkflowHandleError`
-//! (`horsies._catalog.workflow_handle_errors`: `WorkflowHandleDatabaseOperationFailed`,
-//! `WorkflowHandleStoredDataInvalid` or `WorkflowHandleResumeRecoveryFailed`), built in Rust
+//! class of the core's `RunHandleError`
+//! (`horsies._catalog.workflow_handle_errors`: `RunHandleDatabaseOperationFailed`,
+//! `RunHandleStoredDataInvalid` or `RunHandleResumeRecoveryFailed`), built in Rust
 //! (`catalog_errors`) with the core's message. The Python client maps the
 //! records to the `HandleResult` of `resume_workflow`, and returns a failure
 //! as it is. A child build that raised `KeyboardInterrupt` or
@@ -20,7 +20,7 @@
 //! function's contract raises `PanicException`, as Python raises
 //! `OutcomeDecodeError`.
 
-use horsies_core::{HandleOperation, HandleResult, WorkflowHandleError};
+use horsies_core::{HandleOperation, HandleResult, RunHandleError};
 use pyo3::prelude::*;
 use pyo3::IntoPyObjectExt;
 use uuid::Uuid;
@@ -78,20 +78,20 @@ impl<'py> IntoPyObject<'py> for WorkflowResumeOutcome {
 ///
 /// Panics: `ASYNC_CONTEXT`, which only a sync or blocking form gives: a
 /// defect of the core.
-fn failed_record(workflow_id: Uuid, error: WorkflowHandleError) -> WorkflowResumeOutcome {
+fn failed_record(workflow_id: Uuid, error: RunHandleError) -> WorkflowResumeOutcome {
     match error {
-        WorkflowHandleError::NotFound { .. } => {
+        RunHandleError::NotFound { .. } => {
             WorkflowResumeOutcome::Absent(WorkflowAbsent { workflow_id })
         }
-        WorkflowHandleError::DatabaseOperationFailed { .. }
-        | WorkflowHandleError::StoredDataInvalid { .. }
-        | WorkflowHandleError::ResumeRecoveryFailed { .. } => {
+        RunHandleError::DatabaseOperationFailed { .. }
+        | RunHandleError::StoredDataInvalid { .. }
+        | RunHandleError::ResumeRecoveryFailed { .. } => {
             WorkflowResumeOutcome::Failed(HandleFailure {
                 operation: HandleOperation::Resume,
                 error,
             })
         }
-        WorkflowHandleError::AsyncContext { .. } => panic!(
+        RunHandleError::AsyncContext { .. } => panic!(
             "a resume of workflow {workflow_id} answered {} (a defect): {}",
             error.code(),
             error.message()
@@ -150,9 +150,9 @@ pub async fn resume_workflow_operation(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use horsies_core::WorkflowHandleErrorCode;
+    use horsies_core::RunHandleErrorCode;
 
-    fn handle_error(code: WorkflowHandleErrorCode, retryable: bool) -> WorkflowHandleError {
+    fn handle_error(code: RunHandleErrorCode, retryable: bool) -> RunHandleError {
         let message = "planned".to_owned();
         let workflow_id = Uuid::nil();
         let cause = || {
@@ -161,35 +161,33 @@ mod tests {
             ))
         };
         match code {
-            WorkflowHandleErrorCode::WorkflowNotFound => WorkflowHandleError::NotFound {
+            RunHandleErrorCode::RunNotFound => RunHandleError::NotFound {
                 message,
-                workflow_id,
+                run_id: workflow_id,
             },
-            WorkflowHandleErrorCode::DatabaseOperationFailed => {
-                WorkflowHandleError::DatabaseOperationFailed {
+            RunHandleErrorCode::DatabaseOperationFailed => {
+                RunHandleError::DatabaseOperationFailed {
                     message,
                     retryable,
-                    workflow_id,
+                    run_id: workflow_id,
                     cause: cause(),
                 }
             }
-            WorkflowHandleErrorCode::StoredDataInvalid => WorkflowHandleError::StoredDataInvalid {
+            RunHandleErrorCode::StoredDataInvalid => RunHandleError::StoredDataInvalid {
                 message,
-                workflow_id,
+                run_id: workflow_id,
                 cause: horsies_core::WorkflowError::InvalidStatus("BOGUS".to_owned()),
             },
-            WorkflowHandleErrorCode::ResumeRecoveryFailed => {
-                WorkflowHandleError::ResumeRecoveryFailed {
-                    message,
-                    workflow_id,
-                    cause: cause(),
-                }
-            }
-            WorkflowHandleErrorCode::AsyncContext => WorkflowHandleError::AsyncContext {
+            RunHandleErrorCode::ResumeRecoveryFailed => RunHandleError::ResumeRecoveryFailed {
                 message,
-                workflow_id,
+                run_id: workflow_id,
+                cause: cause(),
             },
-            WorkflowHandleErrorCode::InvalidWorkflowId => {
+            RunHandleErrorCode::AsyncContext => RunHandleError::AsyncContext {
+                message,
+                run_id: workflow_id,
+            },
+            RunHandleErrorCode::InvalidRunId => {
                 panic!("no handle operation gives {code}")
             }
         }
@@ -209,10 +207,7 @@ mod tests {
         assert!(matches!(
             resume_outcome(
                 id,
-                Err(handle_error(
-                    WorkflowHandleErrorCode::WorkflowNotFound,
-                    false
-                )),
+                Err(handle_error(RunHandleErrorCode::RunNotFound, false)),
                 None,
                 None
             ),
@@ -221,7 +216,7 @@ mod tests {
         match resume_outcome(
             id,
             Err(handle_error(
-                WorkflowHandleErrorCode::DatabaseOperationFailed,
+                RunHandleErrorCode::DatabaseOperationFailed,
                 true,
             )),
             None,
@@ -231,7 +226,7 @@ mod tests {
                 assert_eq!(failed.operation, HandleOperation::Resume);
                 assert_eq!(
                     failed.error.code(),
-                    WorkflowHandleErrorCode::DatabaseOperationFailed
+                    RunHandleErrorCode::DatabaseOperationFailed
                 );
                 assert!(failed.error.retryable());
             }
@@ -240,7 +235,7 @@ mod tests {
         match resume_outcome(
             id,
             Err(handle_error(
-                WorkflowHandleErrorCode::ResumeRecoveryFailed,
+                RunHandleErrorCode::ResumeRecoveryFailed,
                 false,
             )),
             None,
@@ -250,7 +245,7 @@ mod tests {
                 assert_eq!(failed.operation, HandleOperation::Resume);
                 assert_eq!(
                     failed.error.code(),
-                    WorkflowHandleErrorCode::ResumeRecoveryFailed
+                    RunHandleErrorCode::ResumeRecoveryFailed
                 );
                 assert_eq!(failed.error.message(), "planned");
             }
@@ -265,7 +260,7 @@ mod tests {
         let outcome = resume_outcome(
             Uuid::nil(),
             Err(handle_error(
-                WorkflowHandleErrorCode::DatabaseOperationFailed,
+                RunHandleErrorCode::DatabaseOperationFailed,
                 false,
             )),
             interrupt,
@@ -285,7 +280,7 @@ mod tests {
         let outcome = resume_outcome(
             Uuid::nil(),
             Err(handle_error(
-                WorkflowHandleErrorCode::DatabaseOperationFailed,
+                RunHandleErrorCode::DatabaseOperationFailed,
                 false,
             )),
             None,
@@ -311,7 +306,7 @@ mod tests {
     fn a_python_only_code_panics() {
         let _outcome = resume_outcome(
             Uuid::nil(),
-            Err(handle_error(WorkflowHandleErrorCode::AsyncContext, false)),
+            Err(handle_error(RunHandleErrorCode::AsyncContext, false)),
             None,
             None,
         );

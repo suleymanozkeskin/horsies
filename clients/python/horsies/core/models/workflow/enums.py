@@ -1,6 +1,6 @@
 """Workflow status enums and type variables.
 
-`WorkflowStatus`, `WorkflowNodeStatus` and their terminal-state constants
+`RunState`, `GraphNodeStatus` and their terminal-state constants
 are the classes generated from horsies-core (`horsies._catalog.status`).
 """
 
@@ -13,10 +13,10 @@ from horsies._catalog.status import (
     WORKFLOW_NODE_TERMINAL_STATES as WORKFLOW_NODE_TERMINAL_STATES,
 )
 from horsies._catalog.status import (
-    WORKFLOW_TERMINAL_STATES as WORKFLOW_TERMINAL_STATES,
+    RUN_TERMINAL_STATES as RUN_TERMINAL_STATES,
 )
-from horsies._catalog.status import WorkflowStatus as WorkflowStatus
-from horsies._catalog.status import WorkflowNodeStatus as WorkflowNodeStatus
+from horsies._catalog.status import RunState as RunState
+from horsies._catalog.status import GraphNodeStatus as GraphNodeStatus
 
 # TypeVar for TaskNode generic parameter (the "ok" type of its Result)
 OkT = TypeVar('OkT')
@@ -32,18 +32,18 @@ CodeT_co = TypeVar('CodeT_co', covariant=True, default=str)
 # Enums
 # =============================================================================
 
-_NODE_STATUS_BY_STORED_VALUE: dict[str, WorkflowNodeStatus] = {
-    status.value: status for status in WorkflowNodeStatus
+_NODE_STATUS_BY_STORED_VALUE: dict[str, GraphNodeStatus] = {
+    status.value: status for status in GraphNodeStatus
 }
 
 
 def stored_node_status(
     *, workflow_id: str, node_id: str, stored: str,
-) -> WorkflowNodeStatus:
+) -> GraphNodeStatus:
     """Return the node status that the database row stores.
 
     The CHECK ``horsies_graph_nodes_status_known`` allows only the
-    ``WorkflowNodeStatus`` values, so another value means the CHECK is
+    ``GraphNodeStatus`` values, so another value means the CHECK is
     missing or broken. Raises ``AssertionError`` that names the workflow,
     the node and the stored value.
     """
@@ -51,7 +51,7 @@ def stored_node_status(
     if status is None:
         raise AssertionError(
             f'workflow {workflow_id} node {node_id} stores status {stored!r}, '
-            'which is not a WorkflowNodeStatus member; the CHECK '
+            'which is not a GraphNodeStatus member; the CHECK '
             'horsies_graph_nodes_status_known must forbid it'
         )
     return status

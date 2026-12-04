@@ -97,12 +97,12 @@ describe("the monitoring reads and the cancel on sent tasks", () => {
     assert.equal(again.error.currentStatus, "CANCELLED");
   });
 
-  test("a cancel of the task of a workflow node is TASK_IS_WORKFLOW_TASK", async () => {
+  test("a cancel of the task of a workflow node is NOT_A_PLAIN_TASK", async () => {
     const workflowId = await startWorkflow(currentApp(), "cancel");
     const taskId = await nodeTaskId(currentApp(), workflowId);
     const answer = await currentApp().monitoring.cancelTask(taskId, { policy: "pendingOrClaimedOnly" });
 
-    assert.ok(!answer.ok && answer.error.code === "TASK_IS_WORKFLOW_TASK", JSON.stringify(answer));
+    assert.ok(!answer.ok && answer.error.code === "NOT_A_PLAIN_TASK", JSON.stringify(answer));
     assert.equal(answer.error.currentStatus, "PENDING");
   });
 

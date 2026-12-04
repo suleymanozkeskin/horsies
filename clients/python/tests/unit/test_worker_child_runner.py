@@ -75,7 +75,7 @@ from horsies.core.worker.child_runner import (
     attempt_elapsed_ms,
 )
 from horsies.core.worker.run_return import (
-    NotInWorkflow,
+    NotInRun,
     NothingRaised,
     ResultFailed,
     SetRunning,
@@ -97,7 +97,7 @@ TASK_ID = '0b4d8a52-7d0e-4a0e-9d11-6b2f1f7c9e02'
 STARTED_AT: Final = datetime(2026, 11, 17, 10, 0, 1, tzinfo=timezone.utc)
 """The time that the fake start write returns."""
 
-STARTED: Final = StartedRunning(STARTED_AT, NotInWorkflow())
+STARTED: Final = StartedRunning(STARTED_AT, NotInRun())
 """The start that a stubbed ownership confirm returns."""
 
 
@@ -1674,7 +1674,7 @@ class TestRunTaskEntryWorkflowInjectionErrors:
         """summaries_by_id with valid JSON but unrecognized status → serde error.
 
         Regression: a corrupt persisted status used to be silently coerced to
-        WorkflowStatus.FAILED and injected; it must now surface as a worker
+        RunState.FAILED and injected; it must now surface as a worker
         serialization error instead.
         """
 
@@ -1932,7 +1932,7 @@ class TestStartAttempt:
                     core.AttemptStarted,
                     task_id=uuid.UUID(TASK_ID),
                     started_at=STARTED_AT,
-                    workflow='NOT_IN_WORKFLOW',
+                    workflow='NOT_IN_RUN',
                 ),
             ],
         )
@@ -1985,7 +1985,7 @@ class TestStartAttempt:
                     core.AttemptStarted,
                     task_id=uuid.UUID(TASK_ID),
                     started_at=STARTED_AT,
-                    workflow='NOT_IN_WORKFLOW',
+                    workflow='NOT_IN_RUN',
                 ),
             ],
         )

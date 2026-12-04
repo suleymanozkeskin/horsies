@@ -294,7 +294,7 @@ The meaning, the default and the range of each field are on [Recovery Config](/h
 |-------|------|------------|
 | `workerStateRetention` | `{ kind: "hours", hours }` or `{ kind: "noPruning" }` | `worker_state_retention_hours` |
 | `terminalRecordRetention` | `{ kind: "hours", hours }` or `{ kind: "noPruning" }` | `terminal_record_retention_hours` |
-| `pausedWorkflowCancelAfter` | `{ kind: "never" }` or `{ kind: "after", age: Temporal.Duration }` | `paused_workflow_auto_cancel_after` |
+| `pausedRunCancelAfter` | `{ kind: "never" }` or `{ kind: "after", age: Temporal.Duration }` | `paused_workflow_auto_cancel_after` |
 | `historyLeafHorizonDays` | `number` | `history_leaf_horizon_days` |
 | `heartbeatLeafHorizonHours` | `number` | `heartbeat_leaf_horizon_hours` |
 | `retentionPeriods` | `readonly { days: number }[]`: the periods that a send may choose besides the 30-day default and the periods of `queueRetention` | `retention_periods` |
@@ -303,7 +303,7 @@ The meaning, the default and the range of each field are on [Recovery Config](/h
 | `retentionSweepIntervalSeconds` | `number` | `retention_sweep_interval_s` |
 | `retentionDeleteBatchSize` | `number` | `retention_delete_batch_size` |
 
-- The age of `pausedWorkflowCancelAfter` is in whole microseconds and has no years or months: their length is not fixed. Another age is refused with `HRS-216`.
+- The age of `pausedRunCancelAfter` is in whole microseconds and has no years or months: their length is not fixed. Another age is refused with `HRS-216`.
 - A retention period is whole days. A send chooses one with its `retention` option. See [Sending Tasks](/horsies/typescript/tasks/sending-tasks/).
 - `Horsies.create` checks these bounds. A value outside a bound is refused with `HRS-216`, and the message names the field path:
 
@@ -322,7 +322,7 @@ import type { RetentionConfigInput } from "horsies";
 export const retention: RetentionConfigInput = {
   retentionPeriods: [{ days: 7 }, { days: 365 }],
   queueRetention: { critical: { kind: "days", days: 90 } },
-  pausedWorkflowCancelAfter: { kind: "after", age: Temporal.Duration.from({ days: 14 }) },
+  pausedRunCancelAfter: { kind: "after", age: Temporal.Duration.from({ days: 14 }) },
 };
 ```
 

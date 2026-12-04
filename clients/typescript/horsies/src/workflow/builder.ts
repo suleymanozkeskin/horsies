@@ -4,7 +4,7 @@
 // after the build returns, so every finding names its node. A node can name only nodes that the build made before it,
 // so a build has no cycle and its first node is a root.
 
-import { MAX_WORKFLOW_NODES } from "../_catalog/workflow_bounds.ts";
+import { MAX_GRAPH_NODES } from "../_catalog/workflow_bounds.ts";
 import { isFunction, isObjectLike } from "../codec/values.ts";
 import type { Execution } from "../_catalog/monitoring_models.ts";
 import type { ContextUse, TaskContract } from "../contract/define-task.ts";
@@ -82,7 +82,7 @@ export class BuildSession {
   #made = 0;
   #state: "open" | "sealed" = "open";
 
-  /** The recorded nodes: at most `MAX_WORKFLOW_NODES + 1`, so the checks see that a build made too many. */
+  /** The recorded nodes: at most `MAX_GRAPH_NODES + 1`, so the checks see that a build made too many. */
   nodes(): readonly RecordedNode[] {
     return this.#nodes;
   }
@@ -93,7 +93,7 @@ export class BuildSession {
   }
 
   /**
-   * Record a node and give its reference. Past `MAX_WORKFLOW_NODES + 1` nodes the session keeps no more nodes, so a
+   * Record a node and give its reference. Past `MAX_GRAPH_NODES + 1` nodes the session keeps no more nodes, so a
    * build that makes too many holds no growing record; the checks refuse the build (`HRS-038`) before they read a
    * reference. A call after the build returned is a defect: `TypeError`.
    */
@@ -106,7 +106,7 @@ export class BuildSession {
 
     this.#made += 1;
 
-    if (this.#nodes.length <= MAX_WORKFLOW_NODES) {
+    if (this.#nodes.length <= MAX_GRAPH_NODES) {
       this.#nodes.push(node);
     }
 

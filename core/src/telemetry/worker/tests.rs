@@ -15,8 +15,8 @@ use crate::core::task::{CustomCode, Execution, TaskErrorCode};
 use crate::core::{BuiltInTaskCode, OutcomeCode};
 use crate::events::{
     self, AttemptErrorCode, AttemptRecord, AttemptStart, ChildResult, LostClaimEnd,
-    OperatorCancelEnd, RetryCount, RunTrace, SlotIndex, SlotRecovered, TraceCarrierText,
-    WorkerDecision, WorkerIdText, WorkflowPlace,
+    OperatorCancelEnd, RetryCount, RunPlace, SlotIndex, SlotRecovered, TaskTrace, TraceCarrierText,
+    WorkerDecision, WorkerIdText,
 };
 use crate::telemetry::labels::ReleaseReason;
 use crate::telemetry::registry::SampleValue;
@@ -231,7 +231,7 @@ fn claimed_task(execution: Execution) -> crate::worker::executor::slots::Claimed
             max_retries: 3,
         },
         options: crate::worker::retry::read_stored_options(None),
-        trace: crate::events::RunTrace::NoCarrier,
+        trace: crate::events::TaskTrace::NoCarrier,
         trace_id: crate::telemetry::trace_carrier::StoredTraceId::NoTraceId,
     }
 }
@@ -488,11 +488,11 @@ fn each_end_of_a_run_gives_one_attempt_ended_with_its_outcome_and_code() {
             ExpectedEnd::Decided(reason) => events::AttemptEnd::DecidedByWorker {
                 reason,
                 error_code: BuiltInTaskCode::parse(code).expect("the code of a worker decision"),
-                trace: RunTrace::NoCarrier,
+                trace: TaskTrace::NoCarrier,
                 placed_at: placed.wall,
                 child_execution: Execution::Isolated,
                 worker_id: WorkerIdText::cut("worker-1"),
-                workflow: WorkflowPlace::NotInWorkflow,
+                workflow: RunPlace::NotInRun,
             },
         };
         match events.as_slice() {
@@ -530,7 +530,7 @@ const STORED_CARRIER: &str =
 fn traced_task(task_origin: crate::worker::executor::slots::TaskOrigin) -> ClaimedTask {
     ClaimedTask {
         task_origin,
-        trace: RunTrace::Carrier {
+        trace: TaskTrace::Carrier {
             text: TraceCarrierText::new(STORED_CARRIER.to_owned()).unwrap(),
         },
         ..claimed_task(Execution::SharedThread)
@@ -548,8 +548,8 @@ fn traced_task(task_origin: crate::worker::executor::slots::TaskOrigin) -> Claim
 fn an_end_that_the_worker_decided_carries_the_facts_of_its_span() {
     use crate::worker::executor::slots::TaskOrigin;
     let cases = [
-        (TaskOrigin::Plain, WorkflowPlace::NotInWorkflow),
-        (TaskOrigin::GraphNode, WorkflowPlace::WorkflowNotKnown),
+        (TaskOrigin::Plain, RunPlace::NotInRun),
+        (TaskOrigin::GraphNode, RunPlace::RunNotKnown),
     ];
     for (task_origin, workflow) in cases {
         let mut watched = declaring_telemetry();

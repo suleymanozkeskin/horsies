@@ -29,8 +29,8 @@ use crate::core::config::ByteSize;
 use crate::core::task::error::{error_code_label, OperationalCode, OutcomeCode, TaskErrorCode};
 use crate::events::{
     self, AttemptEnded, AttemptErrorCode, AttemptNotStarted, AttemptRecord, AttemptRecorded,
-    AttemptStart, ChildResult, LostClaimEnd, OperatorCancelEnd, RetryCount, WorkerDecision,
-    WorkerIdText, WorkflowPlace,
+    AttemptStart, ChildResult, LostClaimEnd, OperatorCancelEnd, RetryCount, RunPlace,
+    WorkerDecision, WorkerIdText,
 };
 use crate::telemetry::declared::ErrorCodeValue;
 use crate::telemetry::labels::ReleaseReason;
@@ -149,10 +149,10 @@ fn built_in(code: OperationalCode) -> TaskErrorCode {
 /// What the worker knows of the workflow node of a task of `task_origin`. The
 /// claim reads whether a node links the task; the start write of the child
 /// reads the node, and only a reported end could carry it. Pure.
-fn workflow_place(task_origin: TaskOrigin) -> WorkflowPlace {
+fn run_place(task_origin: TaskOrigin) -> RunPlace {
     match task_origin {
-        TaskOrigin::Plain => WorkflowPlace::NotInWorkflow,
-        TaskOrigin::GraphNode => WorkflowPlace::WorkflowNotKnown,
+        TaskOrigin::Plain => RunPlace::NotInRun,
+        TaskOrigin::GraphNode => RunPlace::RunNotKnown,
     }
 }
 
@@ -195,7 +195,7 @@ fn event_end(
             placed_at: placed.wall,
             child_execution: placed.child_execution,
             worker_id: worker_id.clone(),
-            workflow: workflow_place(task.task_origin),
+            workflow: run_place(task.task_origin),
         },
         RanEnd::NotKnown(child_pid) => events::AttemptEnd::NotKnown { child_pid },
         RanEnd::ClaimLost(end) => events::AttemptEnd::ClaimLost { end },

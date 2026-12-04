@@ -190,8 +190,8 @@ describe("app.start", () => {
 
   test("each refusal of the release line with a stored line is its start error, with the stored line and the own line", async () => {
     const expected = [
-      ["WorkflowStartReleaseLineNewer", "releaseLineNewer", "RELEASE_LINE_NEWER", false],
-      ["WorkflowStartReleaseLineNotYetAdvanced", "releaseLineNotYetAdvanced", "RELEASE_LINE_NOT_YET_ADVANCED", true],
+      ["RunStartReleaseLineNewer", "releaseLineNewer", "RELEASE_LINE_NEWER", false],
+      ["RunStartReleaseLineNotYetAdvanced", "releaseLineNotYetAdvanced", "RELEASE_LINE_NOT_YET_ADVANCED", true],
     ] as const;
 
     for (const [className, kind, code, retryable] of expected) {
@@ -200,7 +200,7 @@ describe("app.start", () => {
 
       assert(!started.ok && (started.error.kind === "releaseLineNewer" || started.error.kind === "releaseLineNotYetAdvanced"));
       assert.deepEqual(
-        [started.error.kind, started.error.code, started.error.retryable, started.error.workflowName, started.error.workflowId],
+        [started.error.kind, started.error.code, started.error.retryable, started.error.workflowName, started.error.runId],
         [kind, code, retryable, "hello", WORKFLOW_ID],
       );
       assert.deepEqual([started.error.stored, started.error.ownLine], ["Settled(3)", 2]);
@@ -209,12 +209,12 @@ describe("app.start", () => {
   });
 
   test("a RELEASE_LINE_SUPERSEDED start error has the own line and the target line, and no stored line", async () => {
-    const core = fakeCore({ started: [{ kind: "failed", error: rawStartReleaseLineRefused("hello", "WorkflowStartReleaseLineSuperseded") }] });
+    const core = fakeCore({ started: [{ kind: "failed", error: rawStartReleaseLineRefused("hello", "RunStartReleaseLineSuperseded") }] });
     const started = await createWorkflowArea(contextOf(core)).start(hello, { who: "eu" });
 
     assert(!started.ok && started.error.kind === "releaseLineSuperseded");
     assert.deepEqual(
-      [started.error.code, started.error.retryable, started.error.workflowName, started.error.workflowId, started.error.ownLine, started.error.toLine],
+      [started.error.code, started.error.retryable, started.error.workflowName, started.error.runId, started.error.ownLine, started.error.toLine],
       ["RELEASE_LINE_SUPERSEDED", false, "hello", WORKFLOW_ID, 2, 3],
     );
     assert.deepEqual(Object.keys(started.error).includes("stored"), false);
@@ -295,7 +295,7 @@ describe("app.resendStart", () => {
   test("RELEASE_LINE_NOT_YET_ADVANCED: the retry sends the same text, id and sent instant again, and gives a handle", async () => {
     const core = fakeCore({
       started: [
-        { kind: "failed", error: rawStartReleaseLineRefused("hello", "WorkflowStartReleaseLineNotYetAdvanced") },
+        { kind: "failed", error: rawStartReleaseLineRefused("hello", "RunStartReleaseLineNotYetAdvanced") },
         { kind: "started" },
       ],
     });
@@ -304,7 +304,7 @@ describe("app.resendStart", () => {
     const started = await area.start(hello, { who: "secret-value" });
 
     assert(!started.ok && started.error.code === "RELEASE_LINE_NOT_YET_ADVANCED");
-    assert.deepEqual(Object.keys(started.error), ["kind", "code", "retryable", "workflowName", "workflowId", "stored", "ownLine"]);
+    assert.deepEqual(Object.keys(started.error), ["kind", "code", "retryable", "workflowName", "runId", "stored", "ownLine"]);
 
     const retried = await area.resendStart(started.error);
 
@@ -321,8 +321,8 @@ describe("app.resendStart", () => {
   });
 
   for (const [code, className] of [
-    ["RELEASE_LINE_NEWER", "WorkflowStartReleaseLineNewer"],
-    ["RELEASE_LINE_SUPERSEDED", "WorkflowStartReleaseLineSuperseded"],
+    ["RELEASE_LINE_NEWER", "RunStartReleaseLineNewer"],
+    ["RELEASE_LINE_SUPERSEDED", "RunStartReleaseLineSuperseded"],
   ] as const) {
     test(`${code} keeps no retry: resendStart gives VALIDATION_FAILED, and the core is not called again`, async () => {
       const core = fakeCore({
@@ -352,7 +352,7 @@ describe("app.resendStart", () => {
       retryable: true,
       message: "m",
       workflowName: "hello",
-      workflowId: WORKFLOW_ID,
+      runId: WORKFLOW_ID,
       cause: { kind: "noCause" },
     } as const;
 

@@ -108,22 +108,22 @@ export type WorkerDecision =
   | "KILLED_AFTER_CANCEL"
   | "LOST_AFTER_CANCEL";
 
-export interface RunTraceCarrier {
+export interface TaskTraceCarrier {
   readonly kind: "carrier";
   readonly text: string;
 }
 
-export interface RunTraceNoCarrier {
+export interface TaskTraceNoCarrier {
   readonly kind: "noCarrier";
 }
 
-export type RunTrace =
-  | RunTraceCarrier
-  | RunTraceNoCarrier;
+export type TaskTrace =
+  | TaskTraceCarrier
+  | TaskTraceNoCarrier;
 
-export type WorkflowPlace =
-  | "NOT_IN_WORKFLOW"
-  | "WORKFLOW_NOT_KNOWN";
+export type RunPlace =
+  | "NOT_IN_RUN"
+  | "RUN_NOT_KNOWN";
 
 export interface LostClaimEndReportedByChild {
   readonly kind: "reportedByChild";
@@ -1083,9 +1083,9 @@ function readWorkerDecision(value: WireJson): DecodeResult<WorkerDecision, Value
   return readChoice(value, "WorkerDecision", WORKER_DECISION_VALUES);
 }
 
-function readRunTraceCarrier(
+function readTaskTraceCarrier(
   fields: ReadonlyArray<WireJson>,
-): DecodeResult<RunTraceCarrier, ValueRefusal> {
+): DecodeResult<TaskTraceCarrier, ValueRefusal> {
   if (fields.length !== 1) {
     return refuse({ kind: "itemCount", expected: 1, found: fields.length });
   }
@@ -1104,9 +1104,9 @@ function readRunTraceCarrier(
   );
 }
 
-function readRunTraceNoCarrier(
+function readTaskTraceNoCarrier(
   fields: ReadonlyArray<WireJson>,
-): DecodeResult<RunTraceNoCarrier, ValueRefusal> {
+): DecodeResult<TaskTraceNoCarrier, ValueRefusal> {
   if (fields.length !== 0) {
     return refuse({ kind: "itemCount", expected: 0, found: fields.length });
   }
@@ -1114,8 +1114,8 @@ function readRunTraceNoCarrier(
   return accept(Object.freeze({ kind: "noCarrier" }));
 }
 
-function readRunTrace(value: WireJson): DecodeResult<RunTrace, ValueRefusal> {
-  const variant = readVariant(value, "RunTrace");
+function readTaskTrace(value: WireJson): DecodeResult<TaskTrace, ValueRefusal> {
+  const variant = readVariant(value, "TaskTrace");
 
   if (!variant.ok) {
     return variant;
@@ -1125,21 +1125,21 @@ function readRunTrace(value: WireJson): DecodeResult<RunTrace, ValueRefusal> {
 
   switch (tag) {
     case "Carrier":
-      return within("Carrier", readRunTraceCarrier(fields));
+      return within("Carrier", readTaskTraceCarrier(fields));
     case "NoCarrier":
-      return within("NoCarrier", readRunTraceNoCarrier(fields));
+      return within("NoCarrier", readTaskTraceNoCarrier(fields));
     default:
-      return refuseUnknownName("RunTrace", tag);
+      return refuseUnknownName("TaskTrace", tag);
   }
 }
 
-const WORKFLOW_PLACE_VALUES: ReadonlyArray<WorkflowPlace> = [
-  "NOT_IN_WORKFLOW",
-  "WORKFLOW_NOT_KNOWN",
+const RUN_PLACE_VALUES: ReadonlyArray<RunPlace> = [
+  "NOT_IN_RUN",
+  "RUN_NOT_KNOWN",
 ];
 
-function readWorkflowPlace(value: WireJson): DecodeResult<WorkflowPlace, ValueRefusal> {
-  return readChoice(value, "WorkflowPlace", WORKFLOW_PLACE_VALUES);
+function readRunPlace(value: WireJson): DecodeResult<RunPlace, ValueRefusal> {
+  return readChoice(value, "RunPlace", RUN_PLACE_VALUES);
 }
 
 function readLostClaimEndReportedByChild(
@@ -1251,7 +1251,7 @@ function readAttemptEndDecidedByWorker(
     return refuseInside("error_code", checkedErrorCode.error);
   }
 
-  const checkedTrace = readRunTrace(itemAt(fields, 2));
+  const checkedTrace = readTaskTrace(itemAt(fields, 2));
 
   if (!checkedTrace.ok) {
     return refuseInside("trace", checkedTrace.error);
@@ -1275,7 +1275,7 @@ function readAttemptEndDecidedByWorker(
     return refuseInside("worker_id", checkedWorkerId.error);
   }
 
-  const checkedWorkflow = readWorkflowPlace(itemAt(fields, 6));
+  const checkedWorkflow = readRunPlace(itemAt(fields, 6));
 
   if (!checkedWorkflow.ok) {
     return refuseInside("workflow", checkedWorkflow.error);

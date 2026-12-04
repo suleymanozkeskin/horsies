@@ -93,20 +93,20 @@ pub struct RetentionClassKeyRefused {
 }
 
 /// The age past which a PAUSED workflow expires: a whole number of
-/// microseconds from 1 to [`PausedWorkflowAge::MAX_MICROS`] (Python
-/// `RetentionConfig.paused_workflow_cancel_after`, a positive
+/// microseconds from 1 to [`PausedRunAge::MAX_MICROS`] (Python
+/// `RetentionConfig.paused_run_cancel_after`, a positive
 /// `timedelta`, which holds whole microseconds only).
 ///
-/// Only [`PausedWorkflowAge::parse`] builds it, and the config reader calls
+/// Only [`PausedRunAge::parse`] builds it, and the config reader calls
 /// it when the value enters. The expiry sweep sends the age to the database
 /// as a count of microseconds, so it takes this type and has no refusal of
 /// its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct PausedWorkflowAge {
+pub struct PausedRunAge {
     micros: i64,
 }
 
-impl PausedWorkflowAge {
+impl PausedRunAge {
     /// The longest age, in days: 365,000 days (1,000 years of 365 days).
     ///
     /// The expiry reads `updated_at < now() - <age>`. PostgreSQL's lowest
@@ -116,14 +116,14 @@ impl PausedWorkflowAge {
     /// out-of-range failure.
     pub const MAX_DAYS: i64 = 365_000;
 
-    /// [`PausedWorkflowAge::MAX_DAYS`] in microseconds.
+    /// [`PausedRunAge::MAX_DAYS`] in microseconds.
     pub const MAX_MICROS: i64 = Self::MAX_DAYS * MICROS_PER_DAY;
 
     /// The age of `age`. Pure.
     ///
     /// Errors: [`PausedAgeRefused`] for an age of zero or less, an age with
     /// a part below one microsecond, or an age longer than
-    /// [`PausedWorkflowAge::MAX_DAYS`].
+    /// [`PausedRunAge::MAX_DAYS`].
     pub fn parse(age: Duration) -> Result<Self, PausedAgeRefused> {
         if age <= Duration::zero() {
             return Err(PausedAgeRefused::NotPositive { age });
@@ -148,7 +148,7 @@ impl PausedWorkflowAge {
     }
 }
 
-impl Serialize for PausedWorkflowAge {
+impl Serialize for PausedRunAge {
     /// The duration form that the config reader reads.
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
@@ -167,17 +167,15 @@ const MICROS_PER_DAY: i64 = 86_400_000_000;
 /// Why a duration is not a paused-workflow age. Nothing reads the value.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PausedAgeRefused {
-    #[error(
-        "paused_workflow_cancel_after must be positive, got {age}; use None to disable the sweep"
-    )]
+    #[error("paused_run_cancel_after must be positive, got {age}; use None to disable the sweep")]
     NotPositive { age: Duration },
     #[error(
-        "paused_workflow_cancel_after ({age}) has a part below one microsecond; the expiry compares ages in whole microseconds"
+        "paused_run_cancel_after ({age}) has a part below one microsecond; the expiry compares ages in whole microseconds"
     )]
     NotWholeMicroseconds { age: Duration },
     #[error(
-        "paused_workflow_cancel_after ({age}) is longer than {max_days} days; the expiry subtracts the age from now(), and the result must stay inside PostgreSQL's timestamp range. Use at most {max_days} days, or None to disable the sweep",
-        max_days = PausedWorkflowAge::MAX_DAYS
+        "paused_run_cancel_after ({age}) is longer than {max_days} days; the expiry subtracts the age from now(), and the result must stay inside PostgreSQL's timestamp range. Use at most {max_days} days, or None to disable the sweep",
+        max_days = PausedRunAge::MAX_DAYS
     )]
     TooLong { age: Duration },
 }
@@ -187,7 +185,7 @@ pub struct RetentionConfig {
     pub worker_state_retention_hours: Option<u32>,
     pub terminal_record_retention_hours: Option<u32>,
     /// `None` turns the expiry sweep off.
-    pub paused_workflow_cancel_after: Option<PausedWorkflowAge>,
+    pub paused_run_cancel_after: Option<PausedRunAge>,
     pub history_leaf_horizon_days: u32,
     pub heartbeat_leaf_horizon_hours: u32,
     /// Finite periods a send may choose besides the 30-day default and the
@@ -234,7 +232,7 @@ impl Default for RetentionConfig {
         Self {
             worker_state_retention_hours: default_worker_state_retention_hours(),
             terminal_record_retention_hours: default_terminal_record_retention_hours(),
-            paused_workflow_cancel_after: None,
+            paused_run_cancel_after: None,
             history_leaf_horizon_days: default_history_leaf_horizon_days(),
             heartbeat_leaf_horizon_hours: default_heartbeat_leaf_horizon_hours(),
             retention_periods: Vec::new(),
@@ -260,7 +258,7 @@ struct RetentionConfigWire {
     #[serde(default = "default_terminal_record_retention_hours")]
     terminal_record_retention_hours: Option<u32>,
     #[serde(default)]
-    paused_workflow_cancel_after: Option<Duration>,
+    paused_run_cancel_after: Option<Duration>,
     #[serde(default = "default_history_leaf_horizon_days")]
     history_leaf_horizon_days: u32,
     #[serde(default = "default_heartbeat_leaf_horizon_hours")]
@@ -280,7 +278,7 @@ struct RetentionConfigWire {
 impl<'de> Deserialize<'de> for RetentionConfig {
     /// Refuses `retention_classes`: a configuration that still declares named
     /// classes is corrected, never silently ignored. Refuses a paused age
-    /// that [`PausedWorkflowAge::parse`] refuses
+    /// that [`PausedRunAge::parse`] refuses
     /// ([`RetentionConfigError::PausedExpiryRefused`]).
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
@@ -294,16 +292,16 @@ impl<'de> Deserialize<'de> for RetentionConfig {
             return Err(D::Error::custom(RETENTION_CLASSES_REMOVED));
         }
         let wire: RetentionConfigWire = serde_json::from_value(value).map_err(D::Error::custom)?;
-        let paused_workflow_cancel_after = match wire.paused_workflow_cancel_after {
+        let paused_run_cancel_after = match wire.paused_run_cancel_after {
             None => None,
-            Some(age) => Some(PausedWorkflowAge::parse(age).map_err(|refused| {
+            Some(age) => Some(PausedRunAge::parse(age).map_err(|refused| {
                 D::Error::custom(RetentionConfigError::PausedExpiryRefused { refused })
             })?),
         };
         Ok(Self {
             worker_state_retention_hours: wire.worker_state_retention_hours,
             terminal_record_retention_hours: wire.terminal_record_retention_hours,
-            paused_workflow_cancel_after,
+            paused_run_cancel_after,
             history_leaf_horizon_days: wire.history_leaf_horizon_days,
             heartbeat_leaf_horizon_hours: wire.heartbeat_leaf_horizon_hours,
             retention_periods: wire.retention_periods,
@@ -613,7 +611,7 @@ mod tests {
         assert_eq!(config.partition_maintenance_interval_seconds, 900);
         assert_eq!(config.retention_sweep_interval_seconds, 300);
         assert_eq!(config.retention_delete_batch_size, 500);
-        assert_eq!(config.paused_workflow_cancel_after, None);
+        assert_eq!(config.paused_run_cancel_after, None);
 
         // The paused age is not here: its type holds its bound, and the
         // config reader refuses an age outside it
@@ -643,15 +641,15 @@ mod tests {
             (Duration::hours(1), 3_600_000_000),
             (Duration::days(1), 86_400_000_000),
             (
-                Duration::days(PausedWorkflowAge::MAX_DAYS),
+                Duration::days(PausedRunAge::MAX_DAYS),
                 31_536_000_000_000_000,
             ),
         ] {
-            let parsed = PausedWorkflowAge::parse(age).expect("an age of whole microseconds");
+            let parsed = PausedRunAge::parse(age).expect("an age of whole microseconds");
             assert_eq!(parsed.micros(), micros, "{age}");
             assert_eq!(parsed.duration(), age, "{age}");
         }
-        assert_eq!(PausedWorkflowAge::MAX_MICROS, 31_536_000_000_000_000);
+        assert_eq!(PausedRunAge::MAX_MICROS, 31_536_000_000_000_000);
     }
 
     /// The bound keeps `now() - <age>` inside PostgreSQL's timestamp range
@@ -663,7 +661,7 @@ mod tests {
         let lowest_postgres_date =
             chrono::NaiveDate::from_ymd_opt(-4713, 11, 24).expect("a proleptic Gregorian date");
         let year_one = chrono::NaiveDate::from_ymd_opt(1, 1, 1).expect("a date");
-        let earliest_cutoff = year_one - Duration::days(PausedWorkflowAge::MAX_DAYS);
+        let earliest_cutoff = year_one - Duration::days(PausedRunAge::MAX_DAYS);
         assert!(
             earliest_cutoff > lowest_postgres_date,
             "{earliest_cutoff} is before {lowest_postgres_date}"
@@ -676,7 +674,7 @@ mod tests {
     fn a_paused_age_outside_its_bound_is_refused() {
         for age in [Duration::zero(), Duration::microseconds(-1)] {
             assert_eq!(
-                PausedWorkflowAge::parse(age),
+                PausedRunAge::parse(age),
                 Err(PausedAgeRefused::NotPositive { age }),
             );
         }
@@ -686,17 +684,17 @@ mod tests {
             Duration::hours(1) + Duration::nanoseconds(999),
         ] {
             assert_eq!(
-                PausedWorkflowAge::parse(age),
+                PausedRunAge::parse(age),
                 Err(PausedAgeRefused::NotWholeMicroseconds { age }),
             );
         }
         for age in [
-            Duration::days(PausedWorkflowAge::MAX_DAYS) + Duration::microseconds(1),
-            Duration::days(PausedWorkflowAge::MAX_DAYS + 1),
+            Duration::days(PausedRunAge::MAX_DAYS) + Duration::microseconds(1),
+            Duration::days(PausedRunAge::MAX_DAYS + 1),
             Duration::MAX,
         ] {
             assert_eq!(
-                PausedWorkflowAge::parse(age),
+                PausedRunAge::parse(age),
                 Err(PausedAgeRefused::TooLong { age }),
             );
         }
@@ -710,7 +708,7 @@ mod tests {
     fn a_paused_age_outside_its_bound_is_refused_when_the_config_is_read() {
         // chrono's duration form is [seconds, nanoseconds].
         let refused = serde_json::from_value::<RetentionConfig>(serde_json::json!({
-            "paused_workflow_cancel_after": [3_600, 1],
+            "paused_run_cancel_after": [3_600, 1],
         }))
         .unwrap_err();
         let expected = RetentionConfigError::PausedExpiryRefused {
@@ -728,19 +726,19 @@ mod tests {
         );
 
         let zero = serde_json::from_value::<RetentionConfig>(serde_json::json!({
-            "paused_workflow_cancel_after": [0, 0],
+            "paused_run_cancel_after": [0, 0],
         }))
         .unwrap_err();
         assert!(zero.to_string().contains("must be positive"), "{zero}");
 
         // One microsecond above the bound of 365,000 days.
         let too_long = serde_json::from_value::<RetentionConfig>(serde_json::json!({
-            "paused_workflow_cancel_after": [31_536_000_000_i64, 1_000],
+            "paused_run_cancel_after": [31_536_000_000_i64, 1_000],
         }))
         .unwrap_err();
         let expected = RetentionConfigError::PausedExpiryRefused {
             refused: PausedAgeRefused::TooLong {
-                age: Duration::days(PausedWorkflowAge::MAX_DAYS) + Duration::microseconds(1),
+                age: Duration::days(PausedRunAge::MAX_DAYS) + Duration::microseconds(1),
             },
         };
         assert!(
@@ -752,21 +750,19 @@ mod tests {
             "{too_long}"
         );
         let longest: RetentionConfig = serde_json::from_value(serde_json::json!({
-            "paused_workflow_cancel_after": [31_536_000_000_i64, 0],
+            "paused_run_cancel_after": [31_536_000_000_i64, 0],
         }))
         .expect("the longest age");
         assert_eq!(
-            longest
-                .paused_workflow_cancel_after
-                .map(PausedWorkflowAge::micros),
-            Some(PausedWorkflowAge::MAX_MICROS)
+            longest.paused_run_cancel_after.map(PausedRunAge::micros),
+            Some(PausedRunAge::MAX_MICROS)
         );
 
         let read: RetentionConfig = serde_json::from_value(serde_json::json!({
-            "paused_workflow_cancel_after": [3_600, 250_000],
+            "paused_run_cancel_after": [3_600, 250_000],
         }))
         .expect("an age of whole microseconds");
-        let age = read.paused_workflow_cancel_after.expect("the age is set");
+        let age = read.paused_run_cancel_after.expect("the age is set");
         assert_eq!(age.micros(), 3_600_000_250);
         let written = serde_json::to_value(&read).expect("a config writes");
         let read_again: RetentionConfig =

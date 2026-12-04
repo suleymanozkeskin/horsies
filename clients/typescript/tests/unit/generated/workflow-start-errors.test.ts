@@ -1,20 +1,20 @@
 import { describe, expect, test } from "bun:test";
 
-import { workflowStartCoreErrorFromNative } from "../../../horsies/src/_catalog/workflow_start_errors.ts";
+import { runStartCoreErrorFromNative } from "../../../horsies/src/_catalog/workflow_start_errors.ts";
 import { CONNECTION_FAILURE, expectConverted, NO_CAUSE, WORKFLOW_ID } from "./support/catalog-errors.ts";
 
 const MESSAGE = "the start failed";
 
 const WORKFLOW_NAME = "fulfil_order";
 
-describe("workflowStartCoreErrorFromNative", () => {
-  test("WorkflowStartValidationFailed", () => {
-    const value = workflowStartCoreErrorFromNative({
-      class: "WorkflowStartValidationFailed",
+describe("runStartCoreErrorFromNative", () => {
+  test("RunStartValidationFailed", () => {
+    const value = runStartCoreErrorFromNative({
+      class: "RunStartValidationFailed",
       slots: {
         message: MESSAGE,
         workflow_name: WORKFLOW_NAME,
-        workflow_id: WORKFLOW_ID,
+        run_id: WORKFLOW_ID,
         cause: NO_CAUSE,
       },
     });
@@ -25,7 +25,7 @@ describe("workflowStartCoreErrorFromNative", () => {
         code: "VALIDATION_FAILED",
         retryable: false,
         workflowName: WORKFLOW_NAME,
-        workflowId: WORKFLOW_ID,
+        runId: WORKFLOW_ID,
       },
       hidden: ["message", "cause"],
       message: MESSAGE,
@@ -33,13 +33,13 @@ describe("workflowStartCoreErrorFromNative", () => {
     });
   });
 
-  test("WorkflowStartIdConflict names the other workflow", () => {
-    const value = workflowStartCoreErrorFromNative({
-      class: "WorkflowStartIdConflict",
+  test("RunStartIdConflict names the other workflow", () => {
+    const value = runStartCoreErrorFromNative({
+      class: "RunStartIdConflict",
       slots: {
         message: MESSAGE,
         workflow_name: WORKFLOW_NAME,
-        workflow_id: WORKFLOW_ID,
+        run_id: WORKFLOW_ID,
         existing_workflow_name: "refund_order",
       },
     });
@@ -50,7 +50,7 @@ describe("workflowStartCoreErrorFromNative", () => {
         code: "WORKFLOW_ID_CONFLICT",
         retryable: false,
         workflowName: WORKFLOW_NAME,
-        workflowId: WORKFLOW_ID,
+        runId: WORKFLOW_ID,
         existingWorkflowName: "refund_order",
       },
       hidden: ["message"],
@@ -59,10 +59,10 @@ describe("workflowStartCoreErrorFromNative", () => {
     });
   });
 
-  test("WorkflowStartCommandConflict", () => {
-    const value = workflowStartCoreErrorFromNative({
-      class: "WorkflowStartCommandConflict",
-      slots: { message: MESSAGE, workflow_name: WORKFLOW_NAME, workflow_id: WORKFLOW_ID },
+  test("RunStartCommandConflict", () => {
+    const value = runStartCoreErrorFromNative({
+      class: "RunStartCommandConflict",
+      slots: { message: MESSAGE, workflow_name: WORKFLOW_NAME, run_id: WORKFLOW_ID },
     });
 
     expectConverted(value, {
@@ -71,7 +71,7 @@ describe("workflowStartCoreErrorFromNative", () => {
         code: "WORKFLOW_COMMAND_CONFLICT",
         retryable: false,
         workflowName: WORKFLOW_NAME,
-        workflowId: WORKFLOW_ID,
+        runId: WORKFLOW_ID,
       },
       hidden: ["message"],
       message: MESSAGE,
@@ -79,14 +79,14 @@ describe("workflowStartCoreErrorFromNative", () => {
     });
   });
 
-  test("WorkflowStartEnqueueFailed", () => {
-    const value = workflowStartCoreErrorFromNative({
-      class: "WorkflowStartEnqueueFailed",
+  test("RunStartEnqueueFailed", () => {
+    const value = runStartCoreErrorFromNative({
+      class: "RunStartEnqueueFailed",
       slots: {
         message: MESSAGE,
         retryable: true,
         workflow_name: WORKFLOW_NAME,
-        workflow_id: WORKFLOW_ID,
+        run_id: WORKFLOW_ID,
         cause: CONNECTION_FAILURE,
       },
     });
@@ -97,7 +97,7 @@ describe("workflowStartCoreErrorFromNative", () => {
         code: "ENQUEUE_FAILED",
         retryable: true,
         workflowName: WORKFLOW_NAME,
-        workflowId: WORKFLOW_ID,
+        runId: WORKFLOW_ID,
       },
       hidden: ["message", "cause"],
       message: MESSAGE,
@@ -107,9 +107,9 @@ describe("workflowStartCoreErrorFromNative", () => {
 
   test("the class that only a blocking form gives is not a class of this build", () => {
     expect(() =>
-      workflowStartCoreErrorFromNative(
-        JSON.parse('{"class":"WorkflowStartAsyncContext","slots":{"message":"m"}}'),
+      runStartCoreErrorFromNative(
+        JSON.parse('{"class":"RunStartAsyncContext","slots":{"message":"m"}}'),
       ),
-    ).toThrow("workflowStartCoreErrorFromNative: unknown class name WorkflowStartAsyncContext");
+    ).toThrow("runStartCoreErrorFromNative: unknown class name RunStartAsyncContext");
   });
 });

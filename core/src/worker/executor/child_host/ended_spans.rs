@@ -21,7 +21,7 @@
 //!
 //! The worker does not know the workflow node of a workflow task: the start
 //! write of the child read it, and the event carries
-//! `WorkflowPlace::WorkflowNotKnown`. For such an attempt the handler child
+//! `RunPlace::RunNotKnown`. For such an attempt the handler child
 //! reads the node by the task id through its producer handle
 //! (`PostgresBroker::read_task_workflow_node`, one statement bounded by
 //! [`crate::TASK_WORKFLOW_NODE_READ_END`]), so the span has the workflow
@@ -34,12 +34,12 @@
 //!   [`NODE_READ_QUEUE_SPANS`]), and the event goes to the handlers at
 //!   once. The reader task reads the node of each span in turn, then makes
 //!   it. A full queue makes the span at once with
-//!   [`EndedWorkflow::WorkflowNotKnown`].
+//!   [`EndedWorkflow::RunNotKnown`].
 //! - At the stop, the reader task gets the drain of the handlers; then the
 //!   span whose node it reads and each span left are made with
-//!   [`EndedWorkflow::WorkflowNotKnown`], within [`NODE_READER_STOP_BOUND`].
+//!   [`EndedWorkflow::RunNotKnown`], within [`NODE_READER_STOP_BOUND`].
 //!
-//! A read that finds no node gives [`EndedWorkflow::WorkflowNotKnown`]. A
+//! A read that finds no node gives [`EndedWorkflow::RunNotKnown`]. A
 //! read that fails (`read_failed`) and a span made with no read
 //! (`not_read`) are counted ([`SpanReadFailures`], sent in the
 //! `handler_stats` frames to the metric
@@ -72,8 +72,8 @@ use crate::broker::TaskWorkflowNode;
 use crate::core::task::Execution;
 use crate::core::BuiltInTaskCode;
 use crate::events::{
-    AnyEvent, AttemptEnd, AttemptEnded, AttemptNumber, RunTrace, WorkerDecision, WorkerIdText,
-    WorkflowPlace,
+    AnyEvent, AttemptEnd, AttemptEnded, AttemptNumber, RunPlace, TaskTrace, WorkerDecision,
+    WorkerIdText,
 };
 use crate::handle::CoreConnection;
 use crate::worker::executor::protocol::SpanReadCounts;
@@ -103,13 +103,13 @@ pub trait EndedSpanMaker: Send + Sync {
 /// its span.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EndedWorkflow {
-    /// The node is known: `NotInWorkflow` for a plain task (from the
+    /// The node is known: `NotInRun` for a plain task (from the
     /// claim), or the node that the handler child read for a workflow task.
     Known(RunWorkflow),
     /// A workflow node links the task, and the handler child has no node for
     /// it: the read failed, found no node, or did not run. The span has no
     /// workflow attribute.
-    WorkflowNotKnown,
+    RunNotKnown,
 }
 
 /// The facts of the span of one attempt that the worker ended: the same
@@ -217,7 +217,7 @@ impl NodeReads for ChildNodeReads {
 
 /// The most spans that wait for the node read of their workflow task. The
 /// dispatch never waits for a read: a span that does not fit is made at
-/// once with [`EndedWorkflow::WorkflowNotKnown`] and counted `not_read`.
+/// once with [`EndedWorkflow::RunNotKnown`] and counted `not_read`.
 pub const NODE_READ_QUEUE_SPANS: NonZeroUsize = match NonZeroUsize::new(1_000) {
     Some(spans) => spans,
     None => panic!("1,000 is not zero"),
@@ -429,7 +429,7 @@ impl StartedSpans {
     /// with [`StartedSpans::On`], the span of an `AttemptEnded` whose end is
     /// `DecidedByWorker`. A plain task gets its span at once. A workflow
     /// task goes to the node read queue; a full queue makes its span at
-    /// once with [`EndedWorkflow::WorkflowNotKnown`], counted `not_read`.
+    /// once with [`EndedWorkflow::RunNotKnown`], counted `not_read`.
     /// Never waits.
     pub(super) fn step(&self, event: &AnyEvent) -> EndedSpanStep {
         let reader = match self {
@@ -444,14 +444,14 @@ impl StartedSpans {
             return EndedSpanStep::NotEndedByWorker;
         };
         match facts.workflow {
-            WorkflowPlace::NotInWorkflow => {
+            RunPlace::NotInRun => {
                 return make_span(
                     reader.maker.as_ref(),
                     ended,
-                    EndedWorkflow::Known(RunWorkflow::NotInWorkflow),
+                    EndedWorkflow::Known(RunWorkflow::NotInRun),
                 );
             }
-            WorkflowPlace::WorkflowNotKnown => {}
+            RunPlace::RunNotKnown => {}
         }
         let cause = match reader.queue.try_send(ended.clone()) {
             Ok(()) => return EndedSpanStep::WaitsForNode,
@@ -459,17 +459,13 @@ impl StartedSpans {
             Err(TrySendError::Closed(_)) => NotReadCause::ReaderEnded,
         };
         reader.read_failures.record_not_read(ended.task_id, cause);
-        make_span(
-            reader.maker.as_ref(),
-            ended,
-            EndedWorkflow::WorkflowNotKnown,
-        )
+        make_span(reader.maker.as_ref(), ended, EndedWorkflow::RunNotKnown)
     }
 
     /// At the stop, after the dispatch ended: close the node read queue
     /// and give the reader task `drain` for the spans that wait. Then the
     /// reader task makes the span whose node it reads and each span left
-    /// with [`EndedWorkflow::WorkflowNotKnown`], counted `not_read`, within
+    /// with [`EndedWorkflow::RunNotKnown`], counted `not_read`, within
     /// [`NODE_READER_STOP_BOUND`]; after it the task is aborted. A panic of
     /// the reader task goes on to the caller.
     pub(super) async fn stop(self, drain: Duration) {
@@ -512,7 +508,7 @@ impl StartedSpans {
 /// The reader task: for each span of its queue, read its node (one bounded
 /// read of the core), then make it, until the queue is closed and empty.
 /// At its stop, the span whose node is read and each span left are made
-/// with [`EndedWorkflow::WorkflowNotKnown`], counted `not_read`.
+/// with [`EndedWorkflow::RunNotKnown`], counted `not_read`.
 async fn read_nodes(task: ReaderTask) {
     let ReaderTask {
         mut waiting,
@@ -553,11 +549,11 @@ fn made_with_no_node(parts: &ReaderParts, ended: &AttemptEnded) {
     parts
         .read_failures
         .record_not_read(ended.task_id, NotReadCause::ChildStopped);
-    let _step = make_span(parts.maker.as_ref(), ended, EndedWorkflow::WorkflowNotKnown);
+    let _step = make_span(parts.maker.as_ref(), ended, EndedWorkflow::RunNotKnown);
 }
 
 /// The workflow node of the span of `task_id` that `read` gave:
-/// `WorkflowNotKnown` when the read found no node, or failed (counted
+/// `RunNotKnown` when the read found no node, or failed (counted
 /// `read_failed` in `read_failures`).
 fn workflow_of_read(
     task_id: Uuid,
@@ -566,10 +562,10 @@ fn workflow_of_read(
 ) -> EndedWorkflow {
     match read {
         NodeRead::Linked(node) => EndedWorkflow::Known(*node),
-        NodeRead::NotLinked => EndedWorkflow::WorkflowNotKnown,
+        NodeRead::NotLinked => EndedWorkflow::RunNotKnown,
         NodeRead::Failed(cause) => {
             read_failures.record_read_failed(task_id, cause);
-            EndedWorkflow::WorkflowNotKnown
+            EndedWorkflow::RunNotKnown
         }
     }
 }
@@ -599,11 +595,11 @@ fn make_span(
 struct DecidedFacts<'a> {
     reason: WorkerDecision,
     error_code: &'a BuiltInTaskCode,
-    trace: &'a RunTrace,
+    trace: &'a TaskTrace,
     placed_at: DateTime<Utc>,
     child_execution: Execution,
     worker_id: &'a WorkerIdText,
-    workflow: WorkflowPlace,
+    workflow: RunPlace,
 }
 
 impl<'a> DecidedFacts<'a> {

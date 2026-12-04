@@ -7,7 +7,7 @@
 //   statement that the server refused). `OUTCOME_UNKNOWN` (`outcomeUnknown`, retryable): the statement was sent and its
 //   reply was lost, so the cancel may have committed. A repeat tells which: a committed cancel answers
 //   `TASK_NOT_CANCELLABLE` with `CANCELLED`; a cancel that did not commit cancels the task.
-// - A task of a workflow is refused (`TASK_IS_WORKFLOW_TASK`): use the workflow handle.
+// - A task of a workflow is refused (`NOT_A_PLAIN_TASK`): use the workflow handle.
 
 import { nativeValueAsync } from "../native/call/envelope.ts";
 import { unreachable } from "../native/call/never.ts";

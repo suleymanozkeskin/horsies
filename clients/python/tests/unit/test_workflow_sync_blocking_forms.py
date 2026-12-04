@@ -39,9 +39,9 @@ from horsies.core.models.tasks import TaskError
 from horsies.core.models.workflow import NodeKey, TaskNode, WorkflowSpec
 from horsies.core.models.workflow.handle import WorkflowHandle
 from horsies.core.models.workflow.handle_types import (
-    WorkflowHandleDatabaseOperationFailed,
-    WorkflowHandleResumeRecoveryFailed,
-    WorkflowHandleStoredDataInvalid,
+    RunHandleDatabaseOperationFailed,
+    RunHandleResumeRecoveryFailed,
+    RunHandleStoredDataInvalid,
 )
 from horsies.core.types.result import Err, Ok, Result, is_ok
 from horsies.core.workflows.lifecycle import (
@@ -53,9 +53,9 @@ from horsies.core.workflows.lifecycle import (
     start_workflow_async,
 )
 from horsies.core.workflows.start_types import (
-    WorkflowStartCommandConflict,
-    WorkflowStartEnqueueFailed,
-    WorkflowStartIdConflict,
+    RunStartCommandConflict,
+    RunStartEnqueueFailed,
+    RunStartIdConflict,
 )
 from tests.sync_facade_support import SHAPE_DEPTH_BOUND, outcome_shape
 
@@ -96,34 +96,34 @@ def _record(record_class: type, **fields: object) -> MagicMock:
     return record
 
 
-def _db_operation_failed() -> WorkflowHandleDatabaseOperationFailed:
+def _db_operation_failed() -> RunHandleDatabaseOperationFailed:
     """The core's answer of a read or write whose connection was lost."""
-    return WorkflowHandleDatabaseOperationFailed(
+    return RunHandleDatabaseOperationFailed(
         message=f'Status failed for workflow {WORKFLOW_ID}: connection lost',
         retryable=True,
-        workflow_id=WORKFLOW_ID,
+        run_id=WORKFLOW_ID,
         cause=CONNECTION_LOST,
     )
 
 
-def _stored_data_invalid() -> WorkflowHandleStoredDataInvalid:
+def _stored_data_invalid() -> RunHandleStoredDataInvalid:
     """The core's answer of a stored value that does not parse."""
-    return WorkflowHandleStoredDataInvalid(
+    return RunHandleStoredDataInvalid(
         message=f'Status failed for workflow {WORKFLOW_ID}: invalid status: BOGUS',
-        workflow_id=WORKFLOW_ID,
+        run_id=WORKFLOW_ID,
         cause=core.CoreContractViolation('workflow_status', 'invalid status: BOGUS'),
     )
 
 
-def _recovery_failed() -> WorkflowHandleResumeRecoveryFailed:
+def _recovery_failed() -> RunHandleResumeRecoveryFailed:
     """The core's answer of a resume whose recovery pass failed after the
     commit."""
-    return WorkflowHandleResumeRecoveryFailed(
+    return RunHandleResumeRecoveryFailed(
         message=(
             f'Workflow {WORKFLOW_ID} resumed; the recovery pass for its tree failed: '
             'connection lost'
         ),
-        workflow_id=WORKFLOW_ID,
+        run_id=WORKFLOW_ID,
         cause=CONNECTION_LOST,
     )
 
@@ -506,29 +506,29 @@ def _spec(
 START_ANSWERS: Final[dict[str, object]] = {
     'started': _record(core.WorkflowStarted),
     'exists': _record(core.WorkflowExists),
-    'id_taken': WorkflowStartIdConflict(
+    'id_taken': RunStartIdConflict(
         message=(
             f"workflow_id '{WORKFLOW_ID}' already exists for workflow name "
             "'other.flow', cannot start workflow name 'blocking_forms.flow' with the same id"
         ),
         workflow_name='blocking_forms.flow',
-        workflow_id=WORKFLOW_ID,
+        run_id=WORKFLOW_ID,
         existing_workflow_name='other.flow',
     ),
-    'command_differs': WorkflowStartCommandConflict(
+    'command_differs': RunStartCommandConflict(
         message=(
             f"workflow_id '{WORKFLOW_ID}' already exists for workflow name "
             "'blocking_forms.flow' with another start command; a start with this id must "
             'send the same command'
         ),
         workflow_name='blocking_forms.flow',
-        workflow_id=WORKFLOW_ID,
+        run_id=WORKFLOW_ID,
     ),
-    'start_failed': WorkflowStartEnqueueFailed(
+    'start_failed': RunStartEnqueueFailed(
         message='connection refused',
         retryable=True,
         workflow_name='blocking_forms.flow',
-        workflow_id=WORKFLOW_ID,
+        run_id=WORKFLOW_ID,
         cause=CONNECTION_LOST,
     ),
     'core_cannot_run_the_call': CORE_REFUSAL,

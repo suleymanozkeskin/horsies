@@ -15,7 +15,7 @@ from typing import Final, assert_never
 from horsies.core.worker.run_return import (
     EncodedText,
     CoreStoppedBeforeStart,
-    NotInWorkflow,
+    NotInRun,
     ResultEnvelope,
     RunCancelled,
     RunReturn,
@@ -28,7 +28,7 @@ from horsies.core.worker.run_return import (
 STARTED_AT: Final = datetime(2026, 11, 17, 10, 0, 1, 250000, tzinfo=UTC)
 """The time of the start write of the runs of the tests."""
 
-STARTED: Final = StartedRunning(STARTED_AT, NotInWorkflow())
+STARTED: Final = StartedRunning(STARTED_AT, NotInRun())
 """The start of the runs of the tests: a task that no workflow node links."""
 
 

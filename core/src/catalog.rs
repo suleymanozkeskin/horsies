@@ -23,10 +23,10 @@ use crate::monitoring::{
 };
 use crate::{
     CallerTransactionAfter, ClientFamily, CommandReadErrorCode, ContractCode, DatabaseErrorCode,
-    HorsiesErrorCode, InputDisposition, OperationalCode, OutcomeCode, RerunErrorCode,
-    RerunInErrorCode, RetrievalCode, RunState, SendInRetry, TaskAbsenceReason, TaskAttemptOutcome,
-    TaskSendErrorCode, TaskSendInErrorCode, TaskStatus, TransactionNotUsableReason,
-    WorkflowHandleErrorCode, WorkflowNodeStatus, WorkflowStartErrorCode,
+    GraphNodeStatus, HorsiesErrorCode, InputDisposition, OperationalCode, OutcomeCode,
+    RerunErrorCode, RerunInErrorCode, RetrievalCode, RunHandleErrorCode, RunStartErrorCode,
+    RunState, SendInRetry, TaskAbsenceReason, TaskAttemptOutcome, TaskSendErrorCode,
+    TaskSendInErrorCode, TaskStatus, TransactionNotUsableReason,
 };
 
 /// What the value of a member of a catalog is.
@@ -124,8 +124,8 @@ pub const CODE_CATALOGS: &[CodeCatalog] = &[
     <DatabaseErrorCode as CodeEnum>::CATALOG,
     <TaskSendErrorCode as CodeEnum>::CATALOG,
     <SeatRelayCode as CodeEnum>::CATALOG,
-    <WorkflowStartErrorCode as CodeEnum>::CATALOG,
-    <WorkflowHandleErrorCode as CodeEnum>::CATALOG,
+    <RunStartErrorCode as CodeEnum>::CATALOG,
+    <RunHandleErrorCode as CodeEnum>::CATALOG,
     <OperationalCode as CodeEnum>::CATALOG,
     <ContractCode as CodeEnum>::CATALOG,
     <RetrievalCode as CodeEnum>::CATALOG,
@@ -133,7 +133,7 @@ pub const CODE_CATALOGS: &[CodeCatalog] = &[
     <TaskStatus as CodeEnum>::CATALOG,
     <TaskAttemptOutcome as CodeEnum>::CATALOG,
     <RunState as CodeEnum>::CATALOG,
-    <WorkflowNodeStatus as CodeEnum>::CATALOG,
+    <GraphNodeStatus as CodeEnum>::CATALOG,
     <MonitoringQueryErrorCode as CodeEnum>::CATALOG,
     <TaskActionErrorCode as CodeEnum>::CATALOG,
     <MonitoringQueryRefusalCode as CodeEnum>::CATALOG,
@@ -176,8 +176,8 @@ mod tests {
     fn broker_send_start_and_handle_codes_match_their_display() {
         assert_wire_values::<DatabaseErrorCode>(ToString::to_string);
         assert_wire_values::<TaskSendErrorCode>(ToString::to_string);
-        assert_wire_values::<WorkflowStartErrorCode>(ToString::to_string);
-        assert_wire_values::<WorkflowHandleErrorCode>(ToString::to_string);
+        assert_wire_values::<RunStartErrorCode>(ToString::to_string);
+        assert_wire_values::<RunHandleErrorCode>(ToString::to_string);
     }
 
     #[test]
@@ -193,7 +193,7 @@ mod tests {
         assert_wire_values::<TaskStatus>(ToString::to_string);
         assert_wire_values::<TaskAttemptOutcome>(ToString::to_string);
         assert_wire_values::<RunState>(ToString::to_string);
-        assert_wire_values::<WorkflowNodeStatus>(ToString::to_string);
+        assert_wire_values::<GraphNodeStatus>(ToString::to_string);
     }
 
     #[test]
@@ -468,7 +468,7 @@ mod tests {
             "RELEASE_LINE_MIGRATION_FAILED",
         ]);
         // clients/python/horsies/core/workflows/start_types.py
-        assert_python_members::<WorkflowStartErrorCode>(&[
+        assert_python_members::<RunStartErrorCode>(&[
             "DATABASE_NOT_CONFIGURED",
             "VALIDATION_FAILED",
             "WORKFLOW_ID_CONFLICT",
@@ -489,7 +489,7 @@ mod tests {
         assert_python_members::<TaskActionErrorCode>(&[
             "TASK_NOT_FOUND",
             "TASK_NOT_CANCELLABLE",
-            "TASK_IS_WORKFLOW_TASK",
+            "NOT_A_PLAIN_TASK",
             "DATABASE_OPERATION_FAILED",
             "OUTCOME_UNKNOWN",
             "STORED_DATA_INVALID",
@@ -604,7 +604,7 @@ mod tests {
             "CANCELLED",
             "EXPIRED",
         ]);
-        assert_python_members::<WorkflowNodeStatus>(&[
+        assert_python_members::<GraphNodeStatus>(&[
             "PENDING",
             "READY",
             "ENQUEUED",
@@ -624,13 +624,13 @@ mod tests {
     #[test]
     fn the_handle_catalog_is_python_s() {
         // clients/python/horsies/core/models/workflow/handle_types.py
-        assert_python_members::<WorkflowHandleErrorCode>(&[
-            "WORKFLOW_NOT_FOUND",
+        assert_python_members::<RunHandleErrorCode>(&[
+            "RUN_NOT_FOUND",
             "DATABASE_OPERATION_FAILED",
             "STORED_DATA_INVALID",
             "RESUME_RECOVERY_FAILED",
             "ASYNC_CONTEXT",
-            "INVALID_WORKFLOW_ID",
+            "INVALID_RUN_ID",
         ]);
     }
 
@@ -661,7 +661,7 @@ mod tests {
     fn status_terminal_members_follow_the_core_rule() {
         assert_terminal_members_follow::<TaskStatus>(|status| status.is_terminal());
         assert_terminal_members_follow::<RunState>(|status| status.is_terminal());
-        assert_terminal_members_follow::<WorkflowNodeStatus>(|status| status.is_terminal());
+        assert_terminal_members_follow::<GraphNodeStatus>(|status| status.is_terminal());
     }
 
     #[test]
@@ -672,9 +672,9 @@ mod tests {
         assert_eq!(members, ["COMPLETED", "FAILED", "CANCELLED", "EXPIRED"]);
         // clients/python/horsies/core/models/workflow/enums.py
         let (constant, members) = lifecycle(<RunState as CodeEnum>::CATALOG);
-        assert_eq!(constant, "WORKFLOW_TERMINAL_STATES");
+        assert_eq!(constant, "RUN_TERMINAL_STATES");
         assert_eq!(members, ["COMPLETED", "FAILED", "CANCELLED", "EXPIRED"]);
-        let (constant, members) = lifecycle(<WorkflowNodeStatus as CodeEnum>::CATALOG);
+        let (constant, members) = lifecycle(<GraphNodeStatus as CodeEnum>::CATALOG);
         assert_eq!(constant, "WORKFLOW_NODE_TERMINAL_STATES");
         assert_eq!(members, ["COMPLETED", "FAILED", "SKIPPED"]);
     }
@@ -689,10 +689,7 @@ mod tests {
             })
             .map(|catalog| catalog.type_name)
             .collect();
-        assert_eq!(
-            lifecycles,
-            ["TaskStatus", "WorkflowStatus", "WorkflowNodeStatus"]
-        );
+        assert_eq!(lifecycles, ["TaskStatus", "RunState", "GraphNodeStatus"]);
     }
 
     #[test]
@@ -767,8 +764,8 @@ mod tests {
             [
                 "DatabaseErrorCode",
                 "TaskSendErrorCode",
-                "WorkflowStartErrorCode",
-                "WorkflowHandleErrorCode",
+                "RunStartErrorCode",
+                "RunHandleErrorCode",
                 "RetrievalCode",
                 "TaskSendInErrorCode",
                 "CommandReadErrorCode",
@@ -823,9 +820,9 @@ mod tests {
             marked,
             [
                 "DatabaseAsyncContext",
-                "WorkflowHandleAsyncContext",
+                "RunHandleAsyncContext",
                 "TaskSendAsyncContext",
-                "WorkflowStartAsyncContext",
+                "RunStartAsyncContext",
             ],
         );
     }

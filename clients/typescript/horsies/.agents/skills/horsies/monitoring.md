@@ -171,7 +171,7 @@ Queries:
 | `TaskFacetsQuery` | `window`, `statuses`, `errorCategories`, `retriedOnly` |
 | `TaskBreakdownQuery` | `TaskFilters` plus `groupBy` and `limit` (1 to `MAX_BREAKDOWN_LIMIT`, 500) |
 | `TaskListQuery` | `TaskFilters` plus `sort` (`{ field: TaskSortField, direction: "ascending" \| "descending" }`), `offset` (0 or more) and `limit` (1 to `MAX_TASK_PAGE_LIMIT`, 200); `offset + limit` at most `MAX_TASK_PAGE_REACH` (500) |
-| `WorkflowRunsQuery` | `workflowName`, `status` (a workflow status), `limit` (1 to `MAX_WORKFLOW_RUNS_LIMIT`, 200) |
+| `WorkflowRunsQuery` | `workflowName`, `status` (a workflow status), `limit` (1 to `MAX_RUNS_LIMIT`, 200) |
 
 - `MonitoringWindow` is `{ since?, until? }` of `Temporal.Instant`. A bound
   left out takes the core's default: `until` is now, and `since` is
@@ -245,7 +245,7 @@ export async function cancelPending(app: Horsies, storedId: string): Promise<boo
     case "notFound":
     case "notCancellable":
       return false;
-    case "isWorkflowTask":
+    case "notAPlainTask":
     case "databaseOperationFailed":
     case "outcomeUnknown":
     case "storedDataInvalid":
@@ -285,7 +285,7 @@ export async function cancelPending(app: Horsies, storedId: string): Promise<boo
 |---|---|
 | `TASK_NOT_FOUND` | No live or history row has the id. Nothing changed |
 | `TASK_NOT_CANCELLABLE` | Terminal, or `RUNNING` with `pendingOrClaimedOnly`; `currentStatus` is the status found. Nothing changed |
-| `TASK_IS_WORKFLOW_TASK` | The task belongs to a workflow; `currentStatus` is the status found. Nothing changed |
+| `NOT_A_PLAIN_TASK` | The task belongs to a workflow; `currentStatus` is the status found. Nothing changed |
 | `DATABASE_OPERATION_FAILED` | The connect failed, the statement was not sent, or the server refused it. Nothing changed; `retryable` follows the cause |
 | `OUTCOME_UNKNOWN` | The statement was sent and its reply was lost; `retryable` follows the cause. A repeated cancel tells which: a committed cancel answers `TASK_NOT_CANCELLABLE` with `CANCELLED`, and a cancel that did not commit cancels the task |
 | `STORED_DATA_INVALID` | Stored data does not parse. Nothing changed |
@@ -838,7 +838,7 @@ import {
   type StaleTasksQuery,
   // Monitoring reads
   type Monitoring, MONITORING_WINDOW_DEFAULT, MAX_TASK_PAGE_LIMIT, MAX_TASK_PAGE_REACH, MAX_BREAKDOWN_LIMIT,
-  MAX_WORKFLOW_RUNS_LIMIT, TASK_LIST_BOUND, MonitoringQueryRefusalCode, TaskStatus,
+  MAX_RUNS_LIMIT, TASK_LIST_BOUND, MonitoringQueryRefusalCode, TaskStatus,
   type MonitoringWindow, type TaskFilters, type TaskStatusCountsQuery, type TaskFacetsQuery, type TaskBreakdownQuery,
   type TaskListQuery, type TaskSort, type TaskSortField, type SortDirection, type TaskGroupBy,
   type ErrorCategory, type WorkflowRunsQuery,

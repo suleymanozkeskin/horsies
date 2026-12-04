@@ -1,10 +1,10 @@
 # pyright: reportPrivateUsage=false
 """The handle error variants: one per code, redacted, and the sites that map them.
 
-``WorkflowHandleError`` is a union with one frozen variant per
-``WorkflowHandleErrorCode`` member. A variant's repr hides the message and the
+``RunHandleError`` is a union with one frozen variant per
+``RunHandleErrorCode`` member. A variant's repr hides the message and the
 cause. Every variant carries ``workflow_id``. Stored data that does not
-parse is ``WorkflowHandleStoredDataInvalid`` with its parse error. A failure that
+parse is ``RunHandleStoredDataInvalid`` with its parse error. A failure that
 the core answers is its generated class with the core's message, returned
 as it is. ``get()`` returns a failed wait as a read failure (``ReadError``),
 and the web routes map each variant onto one response.
@@ -30,16 +30,16 @@ from horsies.core.models.outcome import (
     ReadWorkflowNotFound,
 )
 from horsies.core.models.tasks import OperationalCode
-from horsies.core.models.workflow.enums import WorkflowStatus
+from horsies.core.models.workflow.enums import RunState
 from horsies.core.models.workflow.handle import WorkflowHandle
 from horsies.core.models.workflow.handle_types import (
-    WorkflowHandleAsyncContext,
-    WorkflowHandleDatabaseOperationFailed,
-    WorkflowHandleErrorCode,
-    WorkflowHandleError,
-    WorkflowHandleResumeRecoveryFailed,
-    WorkflowHandleStoredDataInvalid,
-    WorkflowHandleNotFound,
+    RunHandleAsyncContext,
+    RunHandleDatabaseOperationFailed,
+    RunHandleErrorCode,
+    RunHandleError,
+    RunHandleResumeRecoveryFailed,
+    RunHandleStoredDataInvalid,
+    RunHandleNotFound,
 )
 from horsies.core.types.result import Err, Ok, is_err, is_ok
 from tests.union_members import union_members
@@ -56,46 +56,46 @@ _UNKNOWN_STATUS_CAUSE = core.CoreContractViolation(
 """The exception of a stored workflow status that does not parse."""
 
 
-def _every_variant(cause: BaseException) -> list[WorkflowHandleError]:
+def _every_variant(cause: BaseException) -> list[RunHandleError]:
     """One value of each variant; each cause field holds ``cause``."""
     message = f'failed: {MESSAGE_MARKER}'
     return [
-        WorkflowHandleNotFound(message=message, workflow_id=WORKFLOW_ID),
-        WorkflowHandleDatabaseOperationFailed(
-            message=message, retryable=True, workflow_id=WORKFLOW_ID, cause=cause,
+        RunHandleNotFound(message=message, run_id=WORKFLOW_ID),
+        RunHandleDatabaseOperationFailed(
+            message=message, retryable=True, run_id=WORKFLOW_ID, cause=cause,
         ),
-        WorkflowHandleStoredDataInvalid(
-            message=message, workflow_id=WORKFLOW_ID, cause=cause,
+        RunHandleStoredDataInvalid(
+            message=message, run_id=WORKFLOW_ID, cause=cause,
         ),
-        WorkflowHandleResumeRecoveryFailed(
-            message=message, workflow_id=WORKFLOW_ID, cause=cause,
+        RunHandleResumeRecoveryFailed(
+            message=message, run_id=WORKFLOW_ID, cause=cause,
         ),
-        WorkflowHandleAsyncContext(message=message, workflow_id=WORKFLOW_ID),
+        RunHandleAsyncContext(message=message, run_id=WORKFLOW_ID),
     ]
 
 
-def _variant_id(error: WorkflowHandleError) -> str:
+def _variant_id(error: RunHandleError) -> str:
     return type(error).__name__
 
 
 class TestVariantCatalog:
     def test_each_code_names_exactly_one_variant(self) -> None:
-        codes = [variant.code for variant in union_members(WorkflowHandleError)]
+        codes = [variant.code for variant in union_members(RunHandleError)]
 
         assert len(codes) == len(set(codes))
         assert set(codes) == (
-            set(WorkflowHandleErrorCode) - {WorkflowHandleErrorCode.INVALID_WORKFLOW_ID}
+            set(RunHandleErrorCode) - {RunHandleErrorCode.INVALID_RUN_ID}
         )
 
     def test_the_fixture_builds_every_variant(self) -> None:
         built = {type(error) for error in _every_variant(RuntimeError('x'))}
 
-        assert built == set(union_members(WorkflowHandleError))
+        assert built == set(union_members(RunHandleError))
 
     @pytest.mark.parametrize(
         'error', _every_variant(RuntimeError(CAUSE_MARKER)), ids=_variant_id,
     )
-    def test_repr_hides_message_and_cause(self, error: WorkflowHandleError) -> None:
+    def test_repr_hides_message_and_cause(self, error: RunHandleError) -> None:
         text = repr(error)
 
         assert MESSAGE_MARKER not in text
@@ -108,21 +108,21 @@ class TestVariantCatalog:
     )
     def test_every_variant_has_code_retryable_and_the_workflow_id(
         self,
-        error: WorkflowHandleError,
+        error: RunHandleError,
     ) -> None:
-        assert isinstance(error.code, WorkflowHandleErrorCode)
+        assert isinstance(error.code, RunHandleErrorCode)
         assert isinstance(error.retryable, bool)
-        assert error.workflow_id == WORKFLOW_ID
+        assert error.run_id == WORKFLOW_ID
 
     @pytest.mark.parametrize(
         'error', _every_variant(RuntimeError('x')), ids=_variant_id,
     )
     def test_only_a_database_failure_can_be_retryable(
         self,
-        error: WorkflowHandleError,
+        error: RunHandleError,
     ) -> None:
         match error:
-            case WorkflowHandleDatabaseOperationFailed():
+            case RunHandleDatabaseOperationFailed():
                 assert error.retryable is True
             case _:
                 assert error.retryable is False
@@ -159,15 +159,15 @@ class TestStoredWorkflowStatus:
         result = await handle.status_async()
 
         assert is_ok(result)
-        assert result.ok_value is WorkflowStatus.ACTIVE
+        assert result.ok_value is RunState.ACTIVE
 
     @pytest.mark.asyncio
     async def test_an_unknown_status_is_stored_data_invalid(self) -> None:
-        invalid = WorkflowHandleStoredDataInvalid(
+        invalid = RunHandleStoredDataInvalid(
             message=(
                 f'Status failed for workflow {WORKFLOW_ID}: invalid status: {UNKNOWN_STATUS}'
             ),
-            workflow_id=WORKFLOW_ID,
+            run_id=WORKFLOW_ID,
             cause=_UNKNOWN_STATUS_CAUSE,
         )
         handle = _handle_answering('workflow_status_async', invalid)
@@ -177,9 +177,9 @@ class TestStoredWorkflowStatus:
         assert is_err(result)
         err = result.err_value
         assert err is invalid
-        assert isinstance(err, WorkflowHandleStoredDataInvalid)
+        assert isinstance(err, RunHandleStoredDataInvalid)
         assert err.cause is _UNKNOWN_STATUS_CAUSE
-        assert err.workflow_id == WORKFLOW_ID
+        assert err.run_id == WORKFLOW_ID
         assert UNKNOWN_STATUS in err.message
 
 
@@ -240,16 +240,16 @@ class TestCancelOutcome:
         result = await handle.cancel_async()
 
         assert is_err(result)
-        assert isinstance(result.err_value, WorkflowHandleNotFound)
-        assert result.err_value.workflow_id == WORKFLOW_ID
+        assert isinstance(result.err_value, RunHandleNotFound)
+        assert result.err_value.run_id == WORKFLOW_ID
 
     @pytest.mark.asyncio
     async def test_a_failure_of_the_core_is_its_class_as_it_is(self) -> None:
         cause = core.CoreConnectionError('cancel_workflow', CAUSE_MARKER, True)
-        failed = WorkflowHandleDatabaseOperationFailed(
+        failed = RunHandleDatabaseOperationFailed(
             message=f'Cancel failed for workflow {WORKFLOW_ID}: {CAUSE_MARKER}',
             retryable=True,
-            workflow_id=WORKFLOW_ID,
+            run_id=WORKFLOW_ID,
             cause=cause,
         )
         handle = _handle_with_core_answer(failed)
@@ -259,7 +259,7 @@ class TestCancelOutcome:
         assert is_err(result)
         err = result.err_value
         assert err is failed
-        assert isinstance(err, WorkflowHandleDatabaseOperationFailed)
+        assert isinstance(err, RunHandleDatabaseOperationFailed)
         assert err.cause is cause
         assert err.retryable is True
         assert CAUSE_MARKER in err.message
@@ -272,7 +272,7 @@ class TestCancelOutcome:
         result = await handle.cancel_async()
 
         assert is_err(result)
-        assert isinstance(result.err_value, WorkflowHandleDatabaseOperationFailed)
+        assert isinstance(result.err_value, RunHandleDatabaseOperationFailed)
         assert result.err_value.cause is not_started
         assert result.err_value.retryable is False
 
@@ -294,18 +294,18 @@ def _wait_failures() -> list[tuple[Any, ReadError]]:
             ReadWorkflowNotFound(message=f'Workflow {WORKFLOW_ID} not found'),
         ),
         (
-            WorkflowHandleDatabaseOperationFailed(
+            RunHandleDatabaseOperationFailed(
                 message=failed_message,
                 retryable=True,
-                workflow_id=WORKFLOW_ID,
+                run_id=WORKFLOW_ID,
                 cause=connection_lost,
             ),
             ReadDatabaseError(message=failed_message, retryable=True, cause=connection_lost),
         ),
         (
-            WorkflowHandleStoredDataInvalid(
+            RunHandleStoredDataInvalid(
                 message=failed_message,
-                workflow_id=WORKFLOW_ID,
+                run_id=WORKFLOW_ID,
                 cause=contract_violated,
             ),
             ReadDatabaseError(message=failed_message, retryable=False, cause=contract_violated),
@@ -375,7 +375,7 @@ class TestStoredSubworkflowSummary:
         assert is_ok(result)
         summary = result.ok_value[0].sub_workflow_summary
         assert summary is not None
-        assert summary.status is WorkflowStatus.COMPLETED
+        assert summary.status is RunState.COMPLETED
 
     @pytest.mark.asyncio
     async def test_a_stored_null_is_no_summary(self) -> None:
@@ -394,8 +394,8 @@ class TestStoredSubworkflowSummary:
 
         assert is_err(result)
         err = result.err_value
-        assert isinstance(err, WorkflowHandleStoredDataInvalid)
-        assert err.code is WorkflowHandleErrorCode.STORED_DATA_INVALID
+        assert isinstance(err, RunHandleStoredDataInvalid)
+        assert err.code is RunHandleErrorCode.STORED_DATA_INVALID
         assert not err.retryable
         assert isinstance(err.cause, EmptyJsonTextError)
         assert err.message == (
@@ -411,7 +411,7 @@ class TestStoredSubworkflowSummary:
 
         assert is_err(result)
         err = result.err_value
-        assert isinstance(err, WorkflowHandleStoredDataInvalid)
+        assert isinstance(err, RunHandleStoredDataInvalid)
         assert isinstance(err.cause, SerializationError)
         assert 'sub_workflow_summary JSON corrupt for node parent:0' in err.message
 
@@ -423,7 +423,7 @@ class TestStoredSubworkflowSummary:
 
         assert is_err(result)
         err = result.err_value
-        assert isinstance(err, WorkflowHandleStoredDataInvalid)
+        assert isinstance(err, RunHandleStoredDataInvalid)
         assert isinstance(err.cause, SerializationError)
         assert 'nested deeper than' in err.message
 
@@ -435,7 +435,7 @@ class TestStoredSubworkflowSummary:
 
         assert is_err(result)
         err = result.err_value
-        assert isinstance(err, WorkflowHandleStoredDataInvalid)
+        assert isinstance(err, RunHandleStoredDataInvalid)
         assert isinstance(err.cause, ValueError)
         assert not isinstance(err.cause, SerializationError)
         assert 'sub_workflow_summary invalid for node parent:0' in err.message

@@ -23,7 +23,7 @@
 //!   attempt), with the kind of the child as `horsies.task.execution`, and
 //!   `horsies.span.source` = `worker`. The workflow node of a workflow task
 //!   is the one that the handler child read (`EndedWorkflow::Known`); with
-//!   `EndedWorkflow::WorkflowNotKnown` (a failed read, no node, or no read)
+//!   `EndedWorkflow::RunNotKnown` (a failed read, no node, or no read)
 //!   the span has no `horsies.workflow.*` attribute.
 //!
 //! The span is made with the OpenTelemetry API directly, not through a
@@ -120,7 +120,7 @@ pub(super) fn make_ended_span<T: Tracer>(
 }
 
 /// The attributes of the span of `attempt`: those of the span of a child,
-/// the workflow attributes of its node (none with `WorkflowNotKnown`), and
+/// the workflow attributes of its node (none with `RunNotKnown`), and
 /// `horsies.span.source`. Pure.
 pub(super) fn ended_span_attributes(attempt: &EndedAttempt<'_>) -> Vec<KeyValue> {
     let mut attributes = vec![
@@ -140,7 +140,7 @@ pub(super) fn ended_span_attributes(attempt: &EndedAttempt<'_>) -> Vec<KeyValue>
     ));
     match attempt.workflow {
         EndedWorkflow::Known(workflow) => attributes.extend(workflow_attributes(workflow)),
-        EndedWorkflow::WorkflowNotKnown => {}
+        EndedWorkflow::RunNotKnown => {}
     }
     attributes
 }

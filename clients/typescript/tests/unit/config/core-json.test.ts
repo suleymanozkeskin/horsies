@@ -77,7 +77,7 @@ const FULL_INPUT: AppConfigInput = {
   retention: {
     workerStateRetention: { kind: "hours", hours: 48 },
     terminalRecordRetention: { kind: "noPruning" },
-    pausedWorkflowCancelAfter: { kind: "after", age: Temporal.Duration.from({ days: 2, microseconds: 1500 }) },
+    pausedRunCancelAfter: { kind: "after", age: Temporal.Duration.from({ days: 2, microseconds: 1500 }) },
     historyLeafHorizonDays: 4,
     heartbeatLeafHorizonHours: 12,
     retentionPeriods: [{ days: 7 }, { days: 90 }],
@@ -148,7 +148,7 @@ const FULL_CORE_OBJECT = {
   retention: {
     worker_state_retention_hours: 48,
     terminal_record_retention_hours: null,
-    paused_workflow_cancel_after: [172_800, 1_500_000],
+    paused_run_cancel_after: [172_800, 1_500_000],
     history_leaf_horizon_days: 4,
     heartbeat_leaf_horizon_hours: 12,
     retention_periods: [

@@ -86,7 +86,7 @@ fn claimed_rows_come_in_claim_order_with_no_short_take() {
             claimed_at: instant(),
             retry_count: 1,
             max_retries: 3,
-            trace: crate::events::RunTrace::NoCarrier,
+            trace: crate::events::TaskTrace::NoCarrier,
             trace_id: crate::telemetry::trace_carrier::StoredTraceId::NoTraceId,
             priority: Priority::try_from(40).unwrap(),
             enqueued_at: due(),
@@ -310,11 +310,11 @@ fn a_claimed_row_carries_its_stored_trace_carrier() {
 
     assert_eq!(
         pass.claimed[0].trace,
-        RunTrace::Carrier {
+        TaskTrace::Carrier {
             text: TraceCarrierText::new(CARRIER_TEXT.to_owned()).expect("a short carrier"),
         }
     );
-    assert_eq!(pass.claimed[1].trace, RunTrace::NoCarrier);
+    assert_eq!(pass.claimed[1].trace, TaskTrace::NoCarrier);
 }
 
 /// A stored text over the carrier bound was not written by a send. It does
@@ -335,7 +335,7 @@ fn a_stored_carrier_over_its_bound_claims_with_no_carrier() {
     .expect("a carrier over its bound does not fail the claim");
 
     assert_eq!(pass.claimed.len(), 1);
-    assert_eq!(pass.claimed[0].trace, RunTrace::NoCarrier);
+    assert_eq!(pass.claimed[0].trace, TaskTrace::NoCarrier);
 }
 
 // --- claim pass arguments -----------------------------------------------------
@@ -485,7 +485,7 @@ fn a_started_row_carries_its_start() {
         ),
         Ok(StartOutcome::Started {
             started_at: instant(),
-            workflow: RunWorkflow::NotInWorkflow,
+            workflow: RunWorkflow::NotInRun,
         })
     );
 }

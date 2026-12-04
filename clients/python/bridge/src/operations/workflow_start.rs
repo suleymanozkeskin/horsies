@@ -6,8 +6,8 @@
 //! The outcome is one class per answer: `WorkflowStarted` or
 //! `WorkflowExists`, or the generated class of the core's start catalog
 //! (`horsies._catalog.workflow_start_errors`, built in Rust):
-//! `WorkflowStartIdConflict`, `WorkflowStartCommandConflict` or
-//! `WorkflowStartEnqueueFailed`. The Python client returns the class as the
+//! `RunStartIdConflict`, `RunStartCommandConflict` or
+//! `RunStartEnqueueFailed`. The Python client returns the class as the
 //! error of the `WorkflowStartResult` of `start_workflow_async`.
 //! A build that raised rolls the start back and the same object is raised
 //! again: `KeyboardInterrupt` or `SystemExit`, or an `Exception` such as
@@ -22,7 +22,7 @@ use chrono::{DateTime, Utc};
 use horsies_core::telemetry::trace_carrier::SendTrace;
 use horsies_core::{
     parse_workflow_spec_data, BrokerError, ChildSpecUnavailable, ClientSpec, ClientStartError,
-    ClientStartOutcome, WorkflowError, WorkflowStartError,
+    ClientStartOutcome, RunStartError, WorkflowError,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -115,7 +115,7 @@ pub enum WorkflowStartOutcome {
     /// build did not run (`EnqueueFailed`: nothing committed, or the commit
     /// outcome is unknown, and a resend with the same id then finds the
     /// workflow). Built as its generated class.
-    Refused(WorkflowStartError),
+    Refused(RunStartError),
     /// A child build raised this `BaseException` (an interrupt or an
     /// `Exception`); the start rolled back.
     BuildRaised(PyErr),
@@ -158,7 +158,7 @@ fn start_outcome(
             return WorkflowStartOutcome::Exists(WorkflowExists { workflow_id })
         }
         Ok(ClientStartOutcome::IdHeld(holder)) => {
-            return WorkflowStartOutcome::Refused(WorkflowStartError::id_held(
+            return WorkflowStartOutcome::Refused(RunStartError::id_held(
                 workflow_name,
                 workflow_id,
                 holder,
@@ -171,7 +171,7 @@ fn start_outcome(
         | ClientStartError::Start(
             WorkflowError::Broker(_)
             | WorkflowError::ChildSpecSource(ChildSpecUnavailable::NotRun { .. }),
-        )) => WorkflowStartOutcome::Refused(WorkflowStartError::start_failed(
+        )) => WorkflowStartOutcome::Refused(RunStartError::start_failed(
             workflow_name,
             workflow_id,
             failed,
@@ -238,13 +238,13 @@ pub async fn start_workflow_operation(
 /// The start `workflow_id` of `workflow_name` could not connect: nothing
 /// was sent. The message is the broker error's text, and the error is the
 /// cause; a release line refusal of the handle is its own class
-/// ([`WorkflowStartError::handle_failed`]). Pure.
+/// ([`RunStartError::handle_failed`]). Pure.
 fn connect_failed(
     workflow_name: &str,
     workflow_id: Uuid,
     error: BrokerError,
 ) -> WorkflowStartOutcome {
-    WorkflowStartOutcome::Refused(WorkflowStartError::handle_failed(
+    WorkflowStartOutcome::Refused(RunStartError::handle_failed(
         workflow_name,
         workflow_id,
         error,
@@ -266,7 +266,7 @@ mod tests {
     const NAME: &str = "nightly";
 
     /// The value of the slot `name` of `error`'s class.
-    fn slot<'e>(error: &'e WorkflowStartError, name: &str) -> Option<SlotData<'e>> {
+    fn slot<'e>(error: &'e RunStartError, name: &str) -> Option<SlotData<'e>> {
         error
             .slot_values()
             .into_iter()
@@ -311,10 +311,10 @@ mod tests {
             WorkflowStartOutcome::Refused(conflict) => {
                 assert_eq!(
                     conflict.code(),
-                    horsies_core::WorkflowStartErrorCode::WorkflowIdConflict
+                    horsies_core::RunStartErrorCode::WorkflowIdConflict
                 );
                 assert_eq!(conflict.workflow_name(), NAME);
-                assert_eq!(conflict.workflow_id(), id);
+                assert_eq!(conflict.run_id(), id);
                 assert_eq!(
                     slot(&conflict, "existing_workflow_name"),
                     Some(SlotData::Str("other"))
@@ -327,12 +327,12 @@ mod tests {
                     )
                 );
             }
-            _ => panic!("an id taken under another name is WorkflowStartIdConflict"),
+            _ => panic!("an id taken under another name is RunStartIdConflict"),
         }
     }
 
     /// An id that a run of this name with another start command holds, or
-    /// that a sub-workflow holds, is `WorkflowStartCommandConflict` with the
+    /// that a sub-workflow holds, is `RunStartCommandConflict` with the
     /// id of that run, never retryable.
     #[test]
     fn an_id_held_by_another_command_or_a_sub_workflow_is_a_command_conflict() {
@@ -363,14 +363,14 @@ mod tests {
                 WorkflowStartOutcome::Refused(conflict) => {
                     assert_eq!(
                         conflict.code(),
-                        horsies_core::WorkflowStartErrorCode::WorkflowCommandConflict
+                        horsies_core::RunStartErrorCode::WorkflowCommandConflict
                     );
                     assert_eq!(conflict.workflow_name(), NAME);
-                    assert_eq!(conflict.workflow_id(), id);
+                    assert_eq!(conflict.run_id(), id);
                     assert!(!conflict.retryable());
                     assert_eq!(conflict.message(), message);
                 }
-                _ => panic!("an id held by another command is WorkflowStartCommandConflict"),
+                _ => panic!("an id held by another command is RunStartCommandConflict"),
             }
         }
     }
@@ -387,7 +387,7 @@ mod tests {
             WorkflowStartOutcome::Refused(failed) => {
                 assert_eq!(
                     failed.code(),
-                    horsies_core::WorkflowStartErrorCode::EnqueueFailed
+                    horsies_core::RunStartErrorCode::EnqueueFailed
                 );
                 assert!(failed.retryable());
                 assert!(
@@ -435,11 +435,11 @@ mod tests {
             WorkflowStartOutcome::Refused(failed) => {
                 assert_eq!(
                     failed.code(),
-                    horsies_core::WorkflowStartErrorCode::EnqueueFailed
+                    horsies_core::RunStartErrorCode::EnqueueFailed
                 );
                 assert_eq!(failed.message(), refused().to_string());
                 assert!(failed.retryable());
-                assert_eq!(failed.workflow_id(), Uuid::from_u128(9));
+                assert_eq!(failed.run_id(), Uuid::from_u128(9));
                 assert_eq!(failed.failure_cause(), FailureCause::Connection);
             }
             _ => panic!("a failed connect fails the start"),

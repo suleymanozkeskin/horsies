@@ -70,27 +70,27 @@ SHAPES: Final[tuple[ClassShape, ...]] = (
     ClassShape(result_types.DatabaseReleaseLineNewer, broker_errors.DatabaseReleaseLineNewer, (('message', False), ('stored', True), ('own_line', True),), 'RELEASE_LINE_NEWER', never_retryable=True),
     ClassShape(result_types.DatabaseReleaseLineSuperseded, broker_errors.DatabaseReleaseLineSuperseded, (('message', False), ('own_line', True), ('to_line', True),), 'RELEASE_LINE_SUPERSEDED', never_retryable=True),
     ClassShape(result_types.DatabaseReleaseLineMigrationFailed, broker_errors.DatabaseReleaseLineMigrationFailed, (('message', False), ('from_line', True), ('to_line', True), ('own_line', True), ('version', True), ('sqlstate', True), ('failure', True), ('failed_at', True),), 'RELEASE_LINE_MIGRATION_FAILED', never_retryable=True),
-    ClassShape(handle_types.WorkflowHandleNotFound, workflow_handle_errors.WorkflowHandleNotFound, (('message', False), ('workflow_id', True),), 'WORKFLOW_NOT_FOUND', never_retryable=True),
-    ClassShape(handle_types.WorkflowHandleDatabaseOperationFailed, workflow_handle_errors.WorkflowHandleDatabaseOperationFailed, (('message', False), ('retryable', True), ('workflow_id', True), ('cause', False),), 'DATABASE_OPERATION_FAILED', never_retryable=False),
-    ClassShape(handle_types.WorkflowHandleStoredDataInvalid, workflow_handle_errors.WorkflowHandleStoredDataInvalid, (('message', False), ('workflow_id', True), ('cause', False),), 'STORED_DATA_INVALID', never_retryable=True),
-    ClassShape(handle_types.WorkflowHandleResumeRecoveryFailed, workflow_handle_errors.WorkflowHandleResumeRecoveryFailed, (('message', False), ('workflow_id', True), ('cause', False),), 'RESUME_RECOVERY_FAILED', never_retryable=True),
-    ClassShape(handle_types.WorkflowHandleAsyncContext, workflow_handle_errors.WorkflowHandleAsyncContext, (('message', False), ('workflow_id', True),), 'ASYNC_CONTEXT', never_retryable=True),
+    ClassShape(handle_types.RunHandleNotFound, workflow_handle_errors.RunHandleNotFound, (('message', False), ('run_id', True),), 'RUN_NOT_FOUND', never_retryable=True),
+    ClassShape(handle_types.RunHandleDatabaseOperationFailed, workflow_handle_errors.RunHandleDatabaseOperationFailed, (('message', False), ('retryable', True), ('run_id', True), ('cause', False),), 'DATABASE_OPERATION_FAILED', never_retryable=False),
+    ClassShape(handle_types.RunHandleStoredDataInvalid, workflow_handle_errors.RunHandleStoredDataInvalid, (('message', False), ('run_id', True), ('cause', False),), 'STORED_DATA_INVALID', never_retryable=True),
+    ClassShape(handle_types.RunHandleResumeRecoveryFailed, workflow_handle_errors.RunHandleResumeRecoveryFailed, (('message', False), ('run_id', True), ('cause', False),), 'RESUME_RECOVERY_FAILED', never_retryable=True),
+    ClassShape(handle_types.RunHandleAsyncContext, workflow_handle_errors.RunHandleAsyncContext, (('message', False), ('run_id', True),), 'ASYNC_CONTEXT', never_retryable=True),
     ClassShape(errors.MonitoringQueryDatabaseOperationFailed, monitoring_errors.MonitoringQueryDatabaseOperationFailed, (('message', False), ('retryable', True), ('cause', False),), 'DATABASE_OPERATION_FAILED', never_retryable=False),
     ClassShape(errors.MonitoringQueryHistoryContractViolation, monitoring_errors.MonitoringQueryHistoryContractViolation, (('message', False), ('cause', False),), 'HISTORY_CONTRACT_VIOLATION', never_retryable=True),
     ClassShape(task_actions.TaskActionNotFound, monitoring_errors.TaskActionNotFound, (('message', False), ('task_id', True),), 'TASK_NOT_FOUND', never_retryable=True),
     ClassShape(task_actions.TaskActionNotCancellable, monitoring_errors.TaskActionNotCancellable, (('message', False), ('task_id', True), ('current_status', True),), 'TASK_NOT_CANCELLABLE', never_retryable=True),
-    ClassShape(task_actions.TaskActionIsWorkflowTask, monitoring_errors.TaskActionIsWorkflowTask, (('message', False), ('task_id', True), ('current_status', True),), 'TASK_IS_WORKFLOW_TASK', never_retryable=True),
+    ClassShape(task_actions.TaskActionNotAPlainTask, monitoring_errors.TaskActionNotAPlainTask, (('message', False), ('task_id', True), ('current_status', True),), 'NOT_A_PLAIN_TASK', never_retryable=True),
     ClassShape(task_actions.TaskActionDatabaseOperationFailed, monitoring_errors.TaskActionDatabaseOperationFailed, (('message', False), ('retryable', True), ('task_id', True), ('cause', False),), 'DATABASE_OPERATION_FAILED', never_retryable=False),
     ClassShape(task_actions.TaskActionOutcomeUnknown, monitoring_errors.TaskActionOutcomeUnknown, (('message', False), ('retryable', True), ('task_id', True), ('cause', False),), 'OUTCOME_UNKNOWN', never_retryable=False),
     ClassShape(task_actions.TaskActionStoredDataInvalid, monitoring_errors.TaskActionStoredDataInvalid, (('message', False), ('task_id', True), ('cause', False),), 'STORED_DATA_INVALID', never_retryable=True),
-    ClassShape(start_types.WorkflowStartValidationFailed, workflow_start_errors.WorkflowStartValidationFailed, (('message', False), ('workflow_name', True), ('workflow_id', True), ('cause', False),), 'VALIDATION_FAILED', never_retryable=True),
-    ClassShape(start_types.WorkflowStartIdConflict, workflow_start_errors.WorkflowStartIdConflict, (('message', False), ('workflow_name', True), ('workflow_id', True), ('existing_workflow_name', True),), 'WORKFLOW_ID_CONFLICT', never_retryable=True),
-    ClassShape(start_types.WorkflowStartCommandConflict, workflow_start_errors.WorkflowStartCommandConflict, (('message', False), ('workflow_name', True), ('workflow_id', True),), 'WORKFLOW_COMMAND_CONFLICT', never_retryable=True),
-    ClassShape(start_types.WorkflowStartEnqueueFailed, workflow_start_errors.WorkflowStartEnqueueFailed, (('message', False), ('retryable', True), ('workflow_name', True), ('workflow_id', True), ('cause', False),), 'ENQUEUE_FAILED', never_retryable=False),
-    ClassShape(start_types.WorkflowStartAsyncContext, workflow_start_errors.WorkflowStartAsyncContext, (('message', False), ('workflow_name', True), ('workflow_id', True),), 'ASYNC_CONTEXT', never_retryable=True),
-    ClassShape(start_types.WorkflowStartReleaseLineMigrationFailed, workflow_start_errors.WorkflowStartReleaseLineMigrationFailed, (('message', False), ('workflow_name', True), ('workflow_id', True), ('from_line', True), ('to_line', True), ('own_line', True), ('version', True), ('sqlstate', True), ('failure', True), ('failed_at', True),), 'RELEASE_LINE_MIGRATION_FAILED', never_retryable=True),
-    ClassShape(start_types.WorkflowStartReleaseLineNewer, workflow_start_errors.WorkflowStartReleaseLineNewer, (('message', False), ('workflow_name', True), ('workflow_id', True), ('stored', True), ('own_line', True),), 'RELEASE_LINE_NEWER', never_retryable=True),
-    ClassShape(start_types.WorkflowStartReleaseLineSuperseded, workflow_start_errors.WorkflowStartReleaseLineSuperseded, (('message', False), ('workflow_name', True), ('workflow_id', True), ('own_line', True), ('to_line', True),), 'RELEASE_LINE_SUPERSEDED', never_retryable=True),
+    ClassShape(start_types.RunStartValidationFailed, workflow_start_errors.RunStartValidationFailed, (('message', False), ('workflow_name', True), ('run_id', True), ('cause', False),), 'VALIDATION_FAILED', never_retryable=True),
+    ClassShape(start_types.RunStartIdConflict, workflow_start_errors.RunStartIdConflict, (('message', False), ('workflow_name', True), ('run_id', True), ('existing_workflow_name', True),), 'WORKFLOW_ID_CONFLICT', never_retryable=True),
+    ClassShape(start_types.RunStartCommandConflict, workflow_start_errors.RunStartCommandConflict, (('message', False), ('workflow_name', True), ('run_id', True),), 'WORKFLOW_COMMAND_CONFLICT', never_retryable=True),
+    ClassShape(start_types.RunStartEnqueueFailed, workflow_start_errors.RunStartEnqueueFailed, (('message', False), ('retryable', True), ('workflow_name', True), ('run_id', True), ('cause', False),), 'ENQUEUE_FAILED', never_retryable=False),
+    ClassShape(start_types.RunStartAsyncContext, workflow_start_errors.RunStartAsyncContext, (('message', False), ('workflow_name', True), ('run_id', True),), 'ASYNC_CONTEXT', never_retryable=True),
+    ClassShape(start_types.RunStartReleaseLineMigrationFailed, workflow_start_errors.RunStartReleaseLineMigrationFailed, (('message', False), ('workflow_name', True), ('run_id', True), ('from_line', True), ('to_line', True), ('own_line', True), ('version', True), ('sqlstate', True), ('failure', True), ('failed_at', True),), 'RELEASE_LINE_MIGRATION_FAILED', never_retryable=True),
+    ClassShape(start_types.RunStartReleaseLineNewer, workflow_start_errors.RunStartReleaseLineNewer, (('message', False), ('workflow_name', True), ('run_id', True), ('stored', True), ('own_line', True),), 'RELEASE_LINE_NEWER', never_retryable=True),
+    ClassShape(start_types.RunStartReleaseLineSuperseded, workflow_start_errors.RunStartReleaseLineSuperseded, (('message', False), ('workflow_name', True), ('run_id', True), ('own_line', True), ('to_line', True),), 'RELEASE_LINE_SUPERSEDED', never_retryable=True),
     ClassShape(task_send_types.TaskSendReleaseLineMigrationFailed, task_send_errors.TaskSendReleaseLineMigrationFailed, (('task_id', True), ('payload', False), ('message', False), ('from_line', True), ('to_line', True), ('own_line', True), ('version', True), ('sqlstate', True), ('failure', True), ('failed_at', True),), 'RELEASE_LINE_MIGRATION_FAILED', never_retryable=True),
     ClassShape(task_send_types.TaskSendReleaseLineNewer, task_send_errors.TaskSendReleaseLineNewer, (('task_id', True), ('payload', False), ('message', False), ('stored', True), ('own_line', True),), 'RELEASE_LINE_NEWER', never_retryable=True),
     ClassShape(task_send_types.TaskSendReleaseLineSuperseded, task_send_errors.TaskSendReleaseLineSuperseded, (('task_id', True), ('payload', False), ('message', False), ('own_line', True), ('to_line', True),), 'RELEASE_LINE_SUPERSEDED', never_retryable=True),
@@ -102,7 +102,7 @@ SHAPES: Final[tuple[ClassShape, ...]] = (
 ALWAYS_RETRYABLE: Final[tuple[tuple[type, type, str], ...]] = (
     (result_types.DatabaseReleaseLineNotYetAdvanced, broker_errors.DatabaseReleaseLineNotYetAdvanced, 'RELEASE_LINE_NOT_YET_ADVANCED'),
     (task_send_types.TaskSendReleaseLineNotYetAdvanced, task_send_errors.TaskSendReleaseLineNotYetAdvanced, 'RELEASE_LINE_NOT_YET_ADVANCED'),
-    (start_types.WorkflowStartReleaseLineNotYetAdvanced, workflow_start_errors.WorkflowStartReleaseLineNotYetAdvanced, 'RELEASE_LINE_NOT_YET_ADVANCED'),
+    (start_types.RunStartReleaseLineNotYetAdvanced, workflow_start_errors.RunStartReleaseLineNotYetAdvanced, 'RELEASE_LINE_NOT_YET_ADVANCED'),
 )
 
 
@@ -217,12 +217,12 @@ def test_each_public_union_is_the_generated_union_and_its_client_only_classes() 
         result_types.DatabaseSchemaInstallError.__value__
         is broker_errors.DatabaseCoreSchemaInstallError
     )
-    assert handle_types.WorkflowHandleError.__value__ is workflow_handle_errors.HandleCoreError
+    assert handle_types.RunHandleError.__value__ is workflow_handle_errors.HandleCoreError
     assert errors.MonitoringQueryError.__value__ is monitoring_errors.MonitoringQueryCoreError
     assert task_actions.TaskActionError.__value__ is monitoring_errors.TaskActionCoreError
-    assert start_types.WorkflowStartError.__value__ == (
-        workflow_start_errors.WorkflowStartCoreError
-        | start_types.WorkflowStartDatabaseNotConfigured
+    assert start_types.RunStartError.__value__ == (
+        workflow_start_errors.RunStartCoreError
+        | start_types.RunStartDatabaseNotConfigured
     )
 
 

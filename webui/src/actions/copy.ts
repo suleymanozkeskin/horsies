@@ -173,7 +173,7 @@ export const FORBIDDEN_MESSAGE = 'Not authorized to perform actions.';
 export const SCHEMA_INCOMPATIBLE_MESSAGE =
   'Actions are disabled: the database schema does not match this UI version.';
 
-/** 400 TASK_IS_WORKFLOW_TASK — the row is managed by its workflow. */
+/** 400 NOT_A_PLAIN_TASK — the row is managed by its workflow. */
 export const WORKFLOW_MANAGED_MESSAGE =
   'This task is managed by its workflow; task-level actions do not apply.';
 

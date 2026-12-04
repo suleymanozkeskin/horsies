@@ -110,7 +110,7 @@ function recordedFacts(attempt: number): BodyFactsRecord {
     attempt,
     workerId: "worker-1",
     execution: "SHARED_ASYNC",
-    workflow: { kind: "notInWorkflow" },
+    workflow: { kind: "notInRun" },
     carrier: { kind: "noCarrier" },
   };
 }

@@ -6,7 +6,7 @@
 
 import assert from "node:assert/strict";
 
-import { TaskId, WORKFLOW_STATUSES, WorkflowId, type WorkflowStatus } from "#horsies";
+import { TaskId, WORKFLOW_STATUSES, WorkflowId, type RunState } from "#horsies";
 import { POLL_INTERVAL_MS, pause } from "./process.ts";
 import { MICROS, pollUntil, type RowTime, rowTime, setTime, sqlText, type TaskRows } from "./rows.ts";
 
@@ -52,13 +52,13 @@ const WORKFLOW_COLUMNS = `id::text, name::text, status::text, result, error, par
   depth::text, root_run_id::text`;
 
 /** The status of a workflow that has a row, or `absent` when it has none. */
-export type WorkflowStatusRead = WorkflowStatus | "absent";
+export type WorkflowStatusRead = RunState | "absent";
 
 /** The status that `text` names; fails the test when `text` is no workflow status. Pure. */
-function workflowStatusOf(text: string): WorkflowStatus {
+function workflowStatusOf(text: string): RunState {
   const found = WORKFLOW_STATUSES.find((status) => status === text);
 
-  assert.ok(found !== undefined, `the stored workflow status ${text} is not a WorkflowStatus`);
+  assert.ok(found !== undefined, `the stored workflow status ${text} is not a RunState`);
 
   return found;
 }
@@ -76,7 +76,7 @@ export async function workflowStatus(rows: TaskRows, workflowId: string): Promis
 }
 
 /** Wait until workflow `workflowId` has `status`. Fails the test when `limitMs` passes first. */
-export async function waitForWorkflowStatus(rows: TaskRows, workflowId: string, status: WorkflowStatus, limitMs: number): Promise<void> {
+export async function waitForWorkflowStatus(rows: TaskRows, workflowId: string, status: RunState, limitMs: number): Promise<void> {
   await pollUntil(limitMs, `workflow ${workflowId} reaches ${status}`, async () => (await workflowStatus(rows, workflowId)) === status);
 }
 

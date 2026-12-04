@@ -1,4 +1,4 @@
-"""The stored node status is a ``WorkflowNodeStatus`` or a crash.
+"""The stored node status is a ``GraphNodeStatus`` or a crash.
 
 The database CHECK ``horsies_workflow_tasks_status_known`` of the baseline
 (``horsies_graph_nodes_status_known`` after the chain) allows only the enum
@@ -16,7 +16,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 import horsies._core as core
-from horsies.core.models.workflow.enums import WorkflowNodeStatus, stored_node_status
+from horsies.core.models.workflow.enums import GraphNodeStatus, stored_node_status
 from horsies.core.models.workflow.handle import WorkflowHandle
 from horsies.core.types.result import is_ok
 from tests.baseline_sql import baseline_sql, chain_sql
@@ -42,7 +42,7 @@ class TestCheckMatchesEnum:
         assert check is not None, 'horsies_workflow_tasks_status_known'
         lists = _STATUS_IN_LIST.findall(check.group(1))
         assert len(lists) == 1, lists
-        expected = frozenset(status.value for status in WorkflowNodeStatus)
+        expected = frozenset(status.value for status in GraphNodeStatus)
         assert _quoted_values(lists[0]) == expected
 
 
@@ -61,7 +61,7 @@ class TestStoredNodeStatus:
 
         assert str(raised.value) == (
             f"workflow {WORKFLOW_ID} node node-9 stores status 'BOGUS', which is "
-            'not a WorkflowNodeStatus member; the CHECK '
+            'not a GraphNodeStatus member; the CHECK '
             'horsies_graph_nodes_status_known must forbid it'
         )
 
@@ -104,9 +104,9 @@ def _handle_with_rows(rows: list[MagicMock]) -> WorkflowHandle[Any]:
 
 class TestTasksAsync:
     @pytest.mark.asyncio
-    @pytest.mark.parametrize('status', list(WorkflowNodeStatus))
+    @pytest.mark.parametrize('status', list(GraphNodeStatus))
     async def test_a_stored_member_value_is_the_node_status(
-        self, status: WorkflowNodeStatus,
+        self, status: GraphNodeStatus,
     ) -> None:
         handle = _handle_with_rows([_node_row(status.value)])
 

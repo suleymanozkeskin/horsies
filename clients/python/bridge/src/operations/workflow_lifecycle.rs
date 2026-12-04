@@ -6,15 +6,15 @@
 //! `WorkflowNotRunning`, `WorkflowAbsent`, or a failure. Cancel:
 //! `WorkflowCancelled`, `WorkflowNotCancellable`, `WorkflowAbsent`, or a
 //! failure. A failure is the generated class of the core's
-//! `WorkflowHandleError` (`horsies._catalog.workflow_handle_errors`:
-//! `WorkflowHandleDatabaseOperationFailed` or `WorkflowHandleStoredDataInvalid`), built in Rust
+//! `RunHandleError` (`horsies._catalog.workflow_handle_errors`:
+//! `RunHandleDatabaseOperationFailed` or `RunHandleStoredDataInvalid`), built in Rust
 //! (`catalog_errors`) with the core's message. The Python client maps the
 //! records to the `HandleResult` of `pause_workflow` and
 //! `WorkflowHandle.cancel_async`, and returns a failure as it is. A row
 //! outside a function's contract panics in the core and raises
 //! `PanicException`, as Python raises `OutcomeDecodeError`.
 
-use horsies_core::{HandleOperation, HandleResult, WorkflowHandleError};
+use horsies_core::{HandleOperation, HandleResult, RunHandleError};
 use pyo3::prelude::*;
 use pyo3::IntoPyObjectExt;
 use uuid::Uuid;
@@ -68,7 +68,7 @@ pub struct WorkflowAbsent {
 #[derive(Debug)]
 pub struct HandleFailure {
     pub operation: HandleOperation,
-    pub error: WorkflowHandleError,
+    pub error: RunHandleError,
 }
 
 impl HandleFailure {
@@ -79,7 +79,7 @@ impl HandleFailure {
         error: horsies_core::BrokerError,
     ) -> Self {
         Self {
-            error: WorkflowHandleError::connect_failed(&operation, workflow_id, error),
+            error: RunHandleError::connect_failed(&operation, workflow_id, error),
             operation,
         }
     }
@@ -148,25 +148,26 @@ impl<'py> IntoPyObject<'py> for WorkflowTransitionOutcome {
 fn failed_record(
     transition: Transition,
     workflow_id: Uuid,
-    error: WorkflowHandleError,
+    error: RunHandleError,
 ) -> WorkflowTransitionOutcome {
     match error {
-        WorkflowHandleError::NotFound { .. } => {
+        RunHandleError::NotFound { .. } => {
             WorkflowTransitionOutcome::Absent(WorkflowAbsent { workflow_id })
         }
-        WorkflowHandleError::DatabaseOperationFailed { .. }
-        | WorkflowHandleError::StoredDataInvalid { .. } => {
+        RunHandleError::DatabaseOperationFailed { .. }
+        | RunHandleError::StoredDataInvalid { .. } => {
             WorkflowTransitionOutcome::Failed(HandleFailure {
                 operation: transition.operation(),
                 error,
             })
         }
-        WorkflowHandleError::ResumeRecoveryFailed { .. }
-        | WorkflowHandleError::AsyncContext { .. } => panic!(
-            "a pause or cancel of workflow {workflow_id} answered {} (a defect): {}",
-            error.code(),
-            error.message()
-        ),
+        RunHandleError::ResumeRecoveryFailed { .. } | RunHandleError::AsyncContext { .. } => {
+            panic!(
+                "a pause or cancel of workflow {workflow_id} answered {} (a defect): {}",
+                error.code(),
+                error.message()
+            )
+        }
     }
 }
 
@@ -242,7 +243,7 @@ pub async fn cancel_workflow_operation(
 
 #[cfg(test)]
 mod tests {
-    use horsies_core::{BrokerError, WorkflowError, WorkflowHandleErrorCode};
+    use horsies_core::{BrokerError, RunHandleErrorCode, WorkflowError};
 
     use super::*;
 
@@ -250,40 +251,38 @@ mod tests {
         Uuid::from_u128(7)
     }
 
-    fn handle_error(code: WorkflowHandleErrorCode, retryable: bool) -> WorkflowHandleError {
+    fn handle_error(code: RunHandleErrorCode, retryable: bool) -> RunHandleError {
         let message = format!("planned {code}");
         let workflow_id = workflow();
         let cause = || WorkflowError::Broker(BrokerError::ConnectionFailed("refused".to_owned()));
         match code {
-            WorkflowHandleErrorCode::WorkflowNotFound => WorkflowHandleError::NotFound {
+            RunHandleErrorCode::RunNotFound => RunHandleError::NotFound {
                 message,
-                workflow_id,
+                run_id: workflow_id,
             },
-            WorkflowHandleErrorCode::DatabaseOperationFailed => {
-                WorkflowHandleError::DatabaseOperationFailed {
+            RunHandleErrorCode::DatabaseOperationFailed => {
+                RunHandleError::DatabaseOperationFailed {
                     message,
                     retryable,
-                    workflow_id,
+                    run_id: workflow_id,
                     cause: cause(),
                 }
             }
-            WorkflowHandleErrorCode::StoredDataInvalid => WorkflowHandleError::StoredDataInvalid {
+            RunHandleErrorCode::StoredDataInvalid => RunHandleError::StoredDataInvalid {
                 message,
-                workflow_id,
+                run_id: workflow_id,
                 cause: WorkflowError::InvalidStatus("BOGUS".to_owned()),
             },
-            WorkflowHandleErrorCode::ResumeRecoveryFailed => {
-                WorkflowHandleError::ResumeRecoveryFailed {
-                    message,
-                    workflow_id,
-                    cause: cause(),
-                }
-            }
-            WorkflowHandleErrorCode::AsyncContext => WorkflowHandleError::AsyncContext {
+            RunHandleErrorCode::ResumeRecoveryFailed => RunHandleError::ResumeRecoveryFailed {
                 message,
-                workflow_id,
+                run_id: workflow_id,
+                cause: cause(),
             },
-            WorkflowHandleErrorCode::InvalidWorkflowId => {
+            RunHandleErrorCode::AsyncContext => RunHandleError::AsyncContext {
+                message,
+                run_id: workflow_id,
+            },
+            RunHandleErrorCode::InvalidRunId => {
                 panic!("no handle operation gives {code}")
             }
         }
@@ -320,10 +319,7 @@ mod tests {
                 transition_outcome(
                     transition,
                     workflow(),
-                    Err(handle_error(
-                        WorkflowHandleErrorCode::WorkflowNotFound,
-                        false
-                    ))
+                    Err(handle_error(RunHandleErrorCode::RunNotFound, false))
                 ),
                 WorkflowTransitionOutcome::Absent(_)
             ));
@@ -338,7 +334,7 @@ mod tests {
             Transition::Pause,
             workflow(),
             Err(handle_error(
-                WorkflowHandleErrorCode::DatabaseOperationFailed,
+                RunHandleErrorCode::DatabaseOperationFailed,
                 true,
             )),
         ) else {
@@ -347,7 +343,7 @@ mod tests {
         assert_eq!(failed.operation, HandleOperation::Pause);
         assert_eq!(
             failed.error.code(),
-            WorkflowHandleErrorCode::DatabaseOperationFailed
+            RunHandleErrorCode::DatabaseOperationFailed
         );
         assert_eq!(failed.error.message(), "planned DATABASE_OPERATION_FAILED");
         assert!(failed.error.retryable());
@@ -355,18 +351,12 @@ mod tests {
         let WorkflowTransitionOutcome::Failed(invalid) = transition_outcome(
             Transition::Cancel,
             workflow(),
-            Err(handle_error(
-                WorkflowHandleErrorCode::StoredDataInvalid,
-                false,
-            )),
+            Err(handle_error(RunHandleErrorCode::StoredDataInvalid, false)),
         ) else {
             panic!("stored data that does not parse gives a failure");
         };
         assert_eq!(invalid.operation, HandleOperation::Cancel);
-        assert_eq!(
-            invalid.error.code(),
-            WorkflowHandleErrorCode::StoredDataInvalid
-        );
+        assert_eq!(invalid.error.code(), RunHandleErrorCode::StoredDataInvalid);
         assert!(!invalid.error.retryable());
     }
 
@@ -392,7 +382,7 @@ mod tests {
         assert!(failed.error.retryable());
         assert!(matches!(
             failed.error,
-            WorkflowHandleError::DatabaseOperationFailed {
+            RunHandleError::DatabaseOperationFailed {
                 cause: WorkflowError::Broker(BrokerError::ConnectionFailed(_)),
                 ..
             }
@@ -406,7 +396,7 @@ mod tests {
             Transition::Pause,
             workflow(),
             Err(handle_error(
-                WorkflowHandleErrorCode::ResumeRecoveryFailed,
+                RunHandleErrorCode::ResumeRecoveryFailed,
                 false,
             )),
         );

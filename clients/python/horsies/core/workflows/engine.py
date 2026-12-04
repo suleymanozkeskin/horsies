@@ -16,7 +16,7 @@ from horsies.core.codec.typed import decode_task_result
 from horsies.core.codec.validation_errors import ValueValidationError
 from horsies.core.logging import get_logger
 from horsies.core.models.tasks import OperationalCode, OutcomeCode
-from horsies.core.models.workflow import WorkflowNodeStatus
+from horsies.core.models.workflow import GraphNodeStatus
 from horsies.core.types.result import is_err
 
 if TYPE_CHECKING:
@@ -24,7 +24,7 @@ if TYPE_CHECKING:
     from horsies.core.models.outcome import TaskOutcome
     from horsies.core.models.tasks import TaskError
 
-logger = get_logger('workflow.engine')
+logger = get_logger('run.engine')
 
 
 def _missing_result_entry(
@@ -183,7 +183,7 @@ def terminal_dependency_result(
     from horsies.core.models.outcome import Failed
     from horsies.core.models.tasks import TaskError
 
-    if status == WorkflowNodeStatus.SKIPPED.value:
+    if status == GraphNodeStatus.SKIPPED.value:
         return Failed(
             TaskError(
                 code=OutcomeCode.UPSTREAM_SKIPPED,

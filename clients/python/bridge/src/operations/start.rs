@@ -39,7 +39,7 @@ use crate::handle::BrokerConnection;
 pub struct AttemptStarted {
     pub task_id: Uuid,
     pub started_at: DateTime<Utc>,
-    /// `RunWorkflowNode`, or `'NOT_IN_WORKFLOW'`.
+    /// `RunWorkflowNode`, or `'NOT_IN_RUN'`.
     pub workflow: StartedWorkflow,
 }
 
@@ -57,8 +57,8 @@ pub struct RunWorkflowNode {
 /// The workflow of a started task, as Python reads it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StartedWorkflow {
-    /// `'NOT_IN_WORKFLOW'`.
-    NotInWorkflow,
+    /// `'NOT_IN_RUN'`.
+    NotInRun,
     /// A `RunWorkflowNode`.
     InWorkflow(RunWorkflowNode),
 }
@@ -67,7 +67,7 @@ impl StartedWorkflow {
     /// The Python form of the workflow of a start. Pure.
     pub fn of(workflow: RunWorkflow) -> Self {
         match workflow {
-            RunWorkflow::NotInWorkflow => Self::NotInWorkflow,
+            RunWorkflow::NotInRun => Self::NotInRun,
             RunWorkflow::InWorkflow {
                 workflow_id,
                 node_index,
@@ -88,7 +88,7 @@ impl<'py> IntoPyObject<'py> for StartedWorkflow {
 
     fn into_pyobject(self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         match self {
-            Self::NotInWorkflow => "NOT_IN_WORKFLOW".into_bound_py_any(py),
+            Self::NotInRun => "NOT_IN_RUN".into_bound_py_any(py),
             Self::InWorkflow(node) => node.into_bound_py_any(py),
         }
     }
@@ -262,12 +262,12 @@ mod tests {
                 task(),
                 Ok(WindowedStart::Ran(StartOutcome::Started {
                     started_at,
-                    workflow: RunWorkflow::NotInWorkflow,
+                    workflow: RunWorkflow::NotInRun,
                 }))
             ),
             StartRecord::Started(AttemptStarted {
                 started_at: at,
-                workflow: StartedWorkflow::NotInWorkflow,
+                workflow: StartedWorkflow::NotInRun,
                 ..
             }) if at == started_at
         ));

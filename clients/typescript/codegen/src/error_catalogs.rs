@@ -190,8 +190,8 @@ struct RenderedCatalog {
 }
 
 /// The words that every class name of `catalog` starts with: the family
-/// prefix of the variant names (`WorkflowHandle` of `WorkflowHandleNotFound`
-/// and `WorkflowHandleAsyncContext`). Pure.
+/// prefix of the variant names (`WorkflowHandle` of `RunHandleNotFound`
+/// and `RunHandleAsyncContext`). Pure.
 ///
 /// A catalog with fewer than two classes, or whose class names share no
 /// first word, is a defect of the model: its prefix is not known.
@@ -224,7 +224,7 @@ fn family_prefix(catalog: &ErrorCatalog) -> String {
     }
 }
 
-/// The words of a PascalCase name: `WorkflowHandleNotFound` gives
+/// The words of a PascalCase name: `RunHandleNotFound` gives
 /// `Workflow`, `Handle`, `Not`, `Found`. Pure.
 fn pascal_words(name: &str) -> Vec<&str> {
     let mut words = Vec::new();

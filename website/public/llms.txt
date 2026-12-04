@@ -176,7 +176,7 @@ making web request, local will cost you less tokens and greater knowledgebase at
 - DatabaseEnqueueError = DatabaseEnqueueFailed | DatabasePayloadMismatch | DatabaseIdempotencyKeyConflict | DatabaseInvalidTaskOptions | DatabaseInvalidInput | DatabaseReleaseLineNewer | DatabaseReleaseLineSuperseded | DatabaseReleaseLineNotYetAdvanced | DatabaseReleaseLineMigrationFailed (every failure of enqueue_async); DatabaseSchemaInstallError = DatabaseOperationFailed (SCHEMA_INIT_FAILED) | DatabaseReleaseLineNewer | DatabaseReleaseLineNotYetAdvanced | DatabaseReleaseLineSuperseded | DatabaseReleaseLineMigrationFailed (every failure of Horsies.install_schema_async, which answers SchemaInstall = SchemaInstalled(version) | SchemaInstallNotRun(); call it at process start, before the first send; it never advances the release line); DatabaseSyncCallError = DatabaseAsyncContext (the failure that a sync form adds; nothing ran)
 - enqueue_async and enqueue require sent_at and send_kind (from horsies import SendKind): SendKind.FIRST for the first send of a task id, SendKind.REPEAT for a resend (reads history first, so a finished task does not run again)
 - DatabaseErrorCode: SCHEMA_INIT_FAILED, ENQUEUE_FAILED, PAYLOAD_MISMATCH, IDEMPOTENCY_KEY_CONFLICT, TASK_INFO_QUERY_FAILED, MONITORING_QUERY_FAILED, DATABASE_PING_FAILED, WORKER_PING_FAILED, CLEANUP_FAILED, CLOSE_FAILED, LISTENER_START_FAILED, LISTENER_SUBSCRIBE_FAILED, NO_DATABASE, NO_TYPE_AVAILABLE, INVALID_JSON_PAYLOAD, INVALID_TASK_OPTIONS, ASYNC_CONTEXT, INVALID_INPUT, LISTENER_DISABLED, WAIT_INSIDE_TASK, RELEASE_LINE_NOT_YET_ADVANCED, RELEASE_LINE_NEWER, RELEASE_LINE_SUPERSEDED, RELEASE_LINE_MIGRATION_FAILED
-- ASYNC_CONTEXT (DatabaseErrorCode, TaskSendErrorCode, WorkflowStartErrorCode, WorkflowHandleErrorCode, RetrievalCode): a sync call was made on a thread that runs an event loop (a coroutine, a Jupyter cell); nothing ran; call the *_async form (not retryable; a read returns Err(ReadAsyncContext(...)), which a TaskHandle does not keep)
+- ASYNC_CONTEXT (DatabaseErrorCode, TaskSendErrorCode, RunStartErrorCode, RunHandleErrorCode, RetrievalCode): a sync call was made on a thread that runs an event loop (a coroutine, a Jupyter cell); nothing ran; call the *_async form (not retryable; a read returns Err(ReadAsyncContext(...)), which a TaskHandle does not keep)
 - Every call runs on the core of the process: one pool for every thread and event loop, so no call has an event loop limit. A sync call runs the core's blocking form on the calling thread; any exception from a sync call that is not a catalog error propagates, as from the *_async form
 - retryable=True: transient (connection blip), retryable=False: permanent (schema drift, code bug)
 - Broker methods: enqueue_async -> Result[str, DatabaseEnqueueError], enqueue (sync) -> Result[str, DatabaseEnqueueError | DatabaseSyncCallError], get_task_info_async -> DatabaseResult[TaskInfo[dict[str, Json]] | None],
@@ -356,12 +356,12 @@ making web request, local will cost you less tokens and greater knowledgebase at
 - .start_async(workflow_id=None) -> WorkflowStartResult[WorkflowHandle[T]]
 - .resend_start(error: WorkflowStartResendable) -> WorkflowStartResult[WorkflowHandle[T]] (start again after a failed start, sync)
 - .resend_start_async(error: WorkflowStartResendable) -> WorkflowStartResult[WorkflowHandle[T]] (start again after a failed start, async)
-- resend_start: builds the same spec again and starts with the error's workflow_id; a committed first attempt comes back as the existing handle; WorkflowStartResendable = WorkflowStartEnqueueFailed | WorkflowStartAsyncContext | WorkflowStartReleaseLineNotYetAdvanced; another variant fails an assertion; another workflow's error returns WorkflowStartValidationFailed
+- resend_start: builds the same spec again and starts with the error's run_id; a committed first attempt comes back as the existing handle; WorkflowStartResendable = RunStartEnqueueFailed | RunStartAsyncContext | RunStartReleaseLineNotYetAdvanced; another variant fails an assertion; another workflow's error returns RunStartValidationFailed
 - Validates DAG on construction (cycles, deps, args_from, node_ids, etc.)
 
 ### WorkflowHandle
 - .workflow_id -> str
-- .status() / .status_async() -> HandleResult[WorkflowStatus]
+- .status() / .status_async() -> HandleResult[RunState]
 - .get(wait_ms=None) / .get_async(...) -> ReadResult[T, TaskError] (blocking; an outputless workflow gives Ok(Succeeded(NoWorkflowOutput())); results(), nodes() and result_for() give the node values)
 - .results() / .results_async() -> HandleResult[dict[str, TaskOutcome[Any, TaskError]]] (keyed by node_id)
 - .result_for(node) / .result_for_async(node) -> ReadResult[T, TaskError] (non-blocking query; Err(ReadWorkflowNotFound(...)) for an id that no workflow has, Err(ReadNodeNotFound(...)) for a node id that the workflow does not have, Err(ReadResultNotReady(...)) before the node has a result)
@@ -370,21 +370,21 @@ making web request, local will cost you less tokens and greater knowledgebase at
 - .cancel() / .cancel_async() -> HandleResult[None]
 - .pause() / .pause_async() -> HandleResult[bool]
 - .resume() / .resume_async() -> HandleResult[bool]
-- `HandleResult[T]` = Result[T, WorkflowHandleError]; WorkflowHandleError is a union of frozen variants, one per WorkflowHandleErrorCode member other than INVALID_WORKFLOW_ID; every variant has code, message, retryable, workflow_id. WorkflowHandleNotFound, WorkflowHandleDatabaseOperationFailed (cause: BaseException; retryable is the core's classification; a write rolled back or its commit outcome is unknown), WorkflowHandleStoredDataInvalid (cause; a stored status or subworkflow summary does not parse; nothing changed), WorkflowHandleResumeRecoveryFailed (cause; resume committed, the recovery pass after the commit failed, the workflow is RUNNING), WorkflowHandleAsyncContext. Match on the variant. A defect in pause or resume propagates
-- WorkflowHandleErrorCode: WORKFLOW_NOT_FOUND, DATABASE_OPERATION_FAILED, STORED_DATA_INVALID, RESUME_RECOVERY_FAILED, ASYNC_CONTEXT, INVALID_WORKFLOW_ID
+- `HandleResult[T]` = Result[T, RunHandleError]; RunHandleError is a union of frozen variants, one per RunHandleErrorCode member other than INVALID_RUN_ID; every variant has code, message, retryable, workflow_id. RunHandleNotFound, RunHandleDatabaseOperationFailed (cause: BaseException; retryable is the core's classification; a write rolled back or its commit outcome is unknown), RunHandleStoredDataInvalid (cause; a stored status or subworkflow summary does not parse; nothing changed), RunHandleResumeRecoveryFailed (cause; resume committed, the recovery pass after the commit failed, the workflow is RUNNING), RunHandleAsyncContext. Match on the variant. A defect in pause or resume propagates
+- RunHandleErrorCode: RUN_NOT_FOUND, DATABASE_OPERATION_FAILED, STORED_DATA_INVALID, RESUME_RECOVERY_FAILED, ASYNC_CONTEXT, INVALID_RUN_ID
 
-### WorkflowStatus (enum)
-- PENDING -> RUNNING -> COMPLETED | FAILED | PAUSED | CANCELLED; PAUSED -> EXPIRED when paused_workflow_cancel_after elapses
+### RunState (enum)
+- PENDING -> RUNNING -> COMPLETED | FAILED | PAUSED | CANCELLED; PAUSED -> EXPIRED when paused_run_cancel_after elapses
 - .is_terminal -> bool
-- WORKFLOW_TERMINAL_STATES: frozenset = {COMPLETED, FAILED, CANCELLED, EXPIRED}
+- RUN_TERMINAL_STATES: frozenset = {COMPLETED, FAILED, CANCELLED, EXPIRED}
 
-### WorkflowNodeStatus (enum)
+### GraphNodeStatus (enum)
 - PENDING -> READY -> ENQUEUED -> RUNNING -> COMPLETED | FAILED | SKIPPED
 - .is_terminal -> bool
 - WORKFLOW_NODE_TERMINAL_STATES: frozenset = {COMPLETED, FAILED, SKIPPED}
 
 ### WorkflowNodeInfo
-- .node_id -> str | None, .index -> int, .name -> str, .status -> WorkflowNodeStatus
+- .node_id -> str | None, .index -> int, .name -> str, .status -> GraphNodeStatus
 - .result -> TaskOutcome[Any, TaskError] | None (COMPLETED/FAILED; SKIPPED often None)
 - .started_at -> datetime | None, .completed_at -> datetime | None
 
@@ -410,7 +410,7 @@ making web request, local will cost you less tokens and greater knowledgebase at
 
 ### SubWorkflowSummary[T]
 - Accessible via WorkflowContext.summary_for(subworkflow_node)
-- .status -> WorkflowStatus (child's final status)
+- .status -> RunState (child's final status)
 - .output -> T | None (child's output value, typed via generic)
 - .total_nodes -> int, .completed_nodes -> int
 - .failed_nodes -> int, .skipped_nodes -> int
@@ -453,17 +453,17 @@ making web request, local will cost you less tokens and greater knowledgebase at
 - start_workflow(spec, broker, workflow_id=None, *, resend_on_transient_error=False) -> WorkflowStartResult[WorkflowHandle[T]]
 - start_workflow_async(spec, broker, workflow_id=None, *, resend_on_transient_error=False) -> WorkflowStartResult[WorkflowHandle[T]]
 - Standalone functions (alternative to spec.start())
-- Returns Ok(WorkflowHandle) on success, Err(WorkflowStartError) on failure
+- Returns Ok(WorkflowHandle) on success, Err(RunStartError) on failure
 - resend_on_transient_error: auto-retry up to 3 times on transient infra errors with exponential backoff
 
 ### WorkflowStartResult[T] (workflow start Result type)
 - spec.start() / start_async() / start_workflow() / start_workflow_async() return WorkflowStartResult[WorkflowHandle[T]]
-- WorkflowStartResult[T] = Result[T, WorkflowStartError]
+- WorkflowStartResult[T] = Result[T, RunStartError]
 - Ok(WorkflowHandle): workflow created and root tasks enqueued
-- Err(WorkflowStartError): start failed; match on the variant
-- WorkflowStartError is a union of frozen variants; every variant has code (WorkflowStartErrorCode), message (str), retryable (bool), workflow_name (str), workflow_id (str, the id this start used)
-- Variants: WorkflowStartDatabaseNotConfigured; WorkflowStartValidationFailed (cause: BaseException | NoCause); WorkflowStartIdConflict (existing_workflow_name: str); WorkflowStartCommandConflict; WorkflowStartEnqueueFailed (retryable = the core's classification, cause: BaseException); WorkflowStartAsyncContext; WorkflowStartReleaseLineNewer (stored, own_line; not retryable); WorkflowStartReleaseLineSuperseded (own_line, to_line; not retryable); WorkflowStartReleaseLineNotYetAdvanced (stored, own_line; retryable); WorkflowStartReleaseLineMigrationFailed (workflow_name, workflow_id, from_line, to_line, own_line, version, sqlstate, failure, failed_at; not retryable)
-- WorkflowStartErrorCode: DATABASE_NOT_CONFIGURED, VALIDATION_FAILED, WORKFLOW_ID_CONFLICT, WORKFLOW_COMMAND_CONFLICT, ENQUEUE_FAILED, ASYNC_CONTEXT, RELEASE_LINE_NEWER, RELEASE_LINE_SUPERSEDED, RELEASE_LINE_NOT_YET_ADVANCED, RELEASE_LINE_MIGRATION_FAILED
+- Err(RunStartError): start failed; match on the variant
+- RunStartError is a union of frozen variants; every variant has code (RunStartErrorCode), message (str), retryable (bool), workflow_name (str), run_id (str, the id this start used)
+- Variants: RunStartDatabaseNotConfigured; RunStartValidationFailed (cause: BaseException | NoCause); RunStartIdConflict (existing_workflow_name: str); RunStartCommandConflict; RunStartEnqueueFailed (retryable = the core's classification, cause: BaseException); RunStartAsyncContext; RunStartReleaseLineNewer (stored, own_line; not retryable); RunStartReleaseLineSuperseded (own_line, to_line; not retryable); RunStartReleaseLineNotYetAdvanced (stored, own_line; retryable); RunStartReleaseLineMigrationFailed (workflow_name, run_id, from_line, to_line, own_line, version, sqlstate, failure, failed_at; not retryable)
+- RunStartErrorCode: DATABASE_NOT_CONFIGURED, VALIDATION_FAILED, WORKFLOW_ID_CONFLICT, WORKFLOW_COMMAND_CONFLICT, ENQUEUE_FAILED, ASYNC_CONTEXT, RELEASE_LINE_NEWER, RELEASE_LINE_SUPERSEDED, RELEASE_LINE_NOT_YET_ADVANCED, RELEASE_LINE_MIGRATION_FAILED
 - RELEASE_LINE_NEWER: the database is at a release line above this build's; nothing was written; a build of the database's line starts it
 - RELEASE_LINE_SUPERSEDED: an advance away from this build's line is migrating; nothing was written; run a build of the target line
 - RELEASE_LINE_NOT_YET_ADVANCED: the database does not admit this build's release line yet; nothing was written; resend_start succeeds after the advance settles
@@ -511,7 +511,7 @@ making web request, local will cost you less tokens and greater knowledgebase at
 
 ### RetentionConfig
 - Reached as AppConfig.retention
-- paused_workflow_cancel_after: timedelta | None (default None; a positive duration of at most 365,000 days, else HRS-216)
+- paused_run_cancel_after: timedelta | None (default None; a positive duration of at most 365,000 days, else HRS-216)
 - worker_state_retention_hours: int | None (default 168 / 7 days, range 1-8760, None disables pruning)
 - terminal_record_retention_hours: int | None (default 720 / 30 days, range 1-43800, None disables pruning; applies to terminal workflow rows)
 - history_leaf_horizon_days: int (default 3, range 2-14)
@@ -616,44 +616,47 @@ making web request, local will cost you less tokens and greater knowledgebase at
 #### HorsiesErrorCode (enum, startup/validation errors HRS-001-HRS-399)
 Workflow validation (HRS-001-HRS-099):
 <!-- members: HorsiesErrorCode part -->
-- HRS-001 WORKFLOW_NO_NAME
-- HRS-002 WORKFLOW_NO_NODES
-- HRS-003 WORKFLOW_INVALID_NODE_ID
-- HRS-004 WORKFLOW_DUPLICATE_NODE_ID
-- HRS-005 WORKFLOW_NO_ROOT_TASKS
-- HRS-006 WORKFLOW_INVALID_DEPENDENCY
-- HRS-007 WORKFLOW_CYCLE_DETECTED
-- HRS-008 WORKFLOW_INVALID_ARGS_FROM
-- HRS-009 WORKFLOW_INVALID_CONTEXT_FROM
-- HRS-010 WORKFLOW_CONTEXT_PARAMETER_MISSING
-- HRS-011 WORKFLOW_INVALID_OUTPUT
-- HRS-012 WORKFLOW_INVALID_SUCCESS_POLICY
-- HRS-013 WORKFLOW_INVALID_JOIN
-- HRS-014 WORKFLOW_UNRESOLVED_QUEUE
-- HRS-015 WORKFLOW_UNRESOLVED_PRIORITY
+- HRS-001 GRAPH_BUILDER_NO_NAME
+- HRS-002 GRAPH_NO_NODES
+- HRS-003 GRAPH_INVALID_NODE_ID
+- HRS-004 GRAPH_DUPLICATE_NODE_ID
+- HRS-005 GRAPH_NO_ROOT_NODES
+- HRS-006 GRAPH_INVALID_DEPENDENCY
+- HRS-007 GRAPH_CYCLE_DETECTED
+- HRS-008 GRAPH_INVALID_ARGS_FROM
+- HRS-009 GRAPH_INVALID_CONTEXT_FROM
+- HRS-010 GRAPH_CONTEXT_PARAMETER_MISSING
+- HRS-011 GRAPH_INVALID_OUTPUT
+- HRS-012 GRAPH_INVALID_SUCCESS_POLICY
+- HRS-013 GRAPH_INVALID_JOIN
+- HRS-014 GRAPH_UNRESOLVED_QUEUE
+- HRS-015 GRAPH_UNRESOLVED_PRIORITY
 - HRS-016 WORKFLOW_NO_DEFINITION_KEY
 - HRS-017 WORKFLOW_DUPLICATE_DEFINITION_KEY
-- HRS-018 WORKFLOW_SUBWORKFLOW_APP_MISSING
-- HRS-019 WORKFLOW_INVALID_KWARG_KEY
-- HRS-020 WORKFLOW_MISSING_REQUIRED_PARAMS
-- HRS-021 WORKFLOW_KWARGS_ARGS_FROM_OVERLAP
+- HRS-018 GRAPH_CHILD_BUILDER_APP_MISSING
+- HRS-019 GRAPH_UNKNOWN_INPUT
+- HRS-020 GRAPH_MISSING_REQUIRED_INPUT
+- HRS-021 GRAPH_INPUT_ARGS_FROM_OVERLAP
 - HRS-022 WORKFLOW_SUBWORKFLOW_PARAMS_REQUIRE_BUILD_WITH
-- HRS-024 WORKFLOW_ARGS_FROM_TYPE_MISMATCH
-- HRS-025 WORKFLOW_OUTPUT_TYPE_MISMATCH
-- HRS-026 WORKFLOW_POSITIONAL_ARGS_NOT_SUPPORTED
-- HRS-027 WORKFLOW_CHECK_CASES_REQUIRED
-- HRS-028 WORKFLOW_CHECK_CASE_INVALID
-- HRS-029 WORKFLOW_CHECK_BUILDER_EXCEPTION
-- HRS-030 WORKFLOW_CHECK_UNDECORATED_BUILDER
-- HRS-031 WORKFLOW_KWARGS_NOT_SERIALIZABLE
+- HRS-024 GRAPH_ARGS_FROM_TYPE_MISMATCH
+- HRS-025 GRAPH_OUTPUT_TYPE_MISMATCH
+- HRS-026 GRAPH_POSITIONAL_INPUT_NOT_SUPPORTED
+- HRS-027 GRAPH_CHECK_CASES_REQUIRED
+- HRS-028 GRAPH_CHECK_CASE_INVALID
+- HRS-029 GRAPH_BUILDER_EXCEPTION
+- HRS-030 GRAPH_SPEC_OUTSIDE_BUILDER
+- HRS-031 GRAPH_INPUT_NOT_SERIALIZABLE
 - HRS-032 WORKFLOW_INVALID_ID
 - HRS-033 WORKFLOW_INVALID_DEFINITION_CONFIG
-- HRS-034 WORKFLOW_INVALID_PRIORITY
-- HRS-035 WORKFLOW_NAIVE_GOOD_UNTIL
-- HRS-036 WORKFLOW_SUBWORKFLOW_DEPTH_LIMIT
-- HRS-037 WORKFLOW_SUBWORKFLOW_SELF_NESTING
-- HRS-038 WORKFLOW_TOO_MANY_NODES
-- HRS-039 WORKFLOW_CHECK_BUILD_LIMIT
+- HRS-034 GRAPH_INVALID_PRIORITY
+- HRS-035 GRAPH_NAIVE_GOOD_UNTIL
+- HRS-036 GRAPH_CHILD_GRAPH_DEPTH_LIMIT
+- HRS-037 GRAPH_CHILD_GRAPH_SELF_NESTING
+- HRS-038 GRAPH_TOO_MANY_NODES
+- HRS-039 GRAPH_CHECK_BUILD_LIMIT
+- HRS-040 GRAPH_ALLOW_FAILED_ONLY_REQUIRES_JOIN_ALL
+- HRS-041 GRAPH_ALLOW_FAILED_ONLY_NOT_A_DEPENDENCY
+- HRS-042 GRAPH_ALLOW_FAILED_ONLY_EMPTY
 Task definition (HRS-100-HRS-199):
 <!-- members: HorsiesErrorCode part -->
 - HRS-100 TASK_NO_RETURN_TYPE
@@ -711,7 +714,9 @@ Registry (HRS-300-HRS-399):
 <!-- members: HorsiesErrorCode part -->
 - HRS-300 TASK_NOT_REGISTERED
 - HRS-301 TASK_DUPLICATE_NAME
-- HRS-302 WORKFLOW_UNREGISTERED_TASK (a workflow node names a task that the app of its workflow builder does not register; the Rust client raises it at builder.task(node), and the node is not added)
+- HRS-302 GRAPH_UNREGISTERED_TASK (a workflow node names a task that the app of its workflow builder does not register; the Rust client raises it at builder.task(node), and the node is not added)
+- HRS-303 GRAPH_BUILDER_DUPLICATE_NAME
+- HRS-304 GRAPH_BUILDER_NOT_REGISTERED
 
 #### HorsiesError (base exception)
 - Rust-style formatted error display (like rustc compiler errors)
@@ -769,8 +774,8 @@ Registry (HRS-300-HRS-399):
 
 ### Terminal State Constants
 - TASK_TERMINAL_STATES: frozenset[TaskStatus] = {COMPLETED, FAILED, CANCELLED, EXPIRED}
-- WORKFLOW_TERMINAL_STATES: frozenset[WorkflowStatus] = {COMPLETED, FAILED, CANCELLED, EXPIRED}
-- WORKFLOW_NODE_TERMINAL_STATES: frozenset[WorkflowNodeStatus] = {COMPLETED, FAILED, SKIPPED}
+- RUN_TERMINAL_STATES: frozenset[RunState] = {COMPLETED, FAILED, CANCELLED, EXPIRED}
+- WORKFLOW_NODE_TERMINAL_STATES: frozenset[GraphNodeStatus] = {COMPLETED, FAILED, SKIPPED}
 
 ### CLI Commands
 - `horsies worker <module> --profile NAME [--log-level LEVEL] [--metrics-listen HOST:PORT]`
@@ -947,7 +952,7 @@ Result, ReadResult, TaskOutcome, Succeeded, Failed, ReadError, error as value ->
 DEFAULT, CUSTOM, priority, queue mode, max_concurrency per queue -> /horsies/concepts/queue-modes/
 QueueMode, CustomQueueConfig, queue_name, HRS-103 -> /horsies/configuration/app-config/#queue-mode-configuration
 WorkflowSpec, DAG, TaskNode, waits_for, args_from -> /horsies/concepts/workflows/workflow-semantics/
-WorkflowHandle, WorkflowNodeInfo, WorkflowStatus -> /horsies/concepts/workflows/workflow-api/
+WorkflowHandle, WorkflowNodeInfo, RunState -> /horsies/concepts/workflows/workflow-api/
 SubWorkflowNode, WorkflowDefinition, build_with, child workflow -> /horsies/concepts/workflows/subworkflows/
 WorkflowContext, workflow_context_from, result_for, NodeKey -> /horsies/concepts/workflows/workflow-examples/
 SuccessPolicy, SuccessCase, partial success -> /horsies/concepts/workflows/workflow-semantics/
@@ -1029,7 +1034,7 @@ Execution, execution mode, ISOLATED, SHARED_ASYNC, SHARED_THREAD, choose a mode,
 SharedAsyncChildren, SharedRecycle, cancel_grace_ms, TASK_BLOCKED_LOOP, NEIGHBOUR_BLOCKED_LOOP, on_shared_async_child_start -> /horsies/workers/shared-async-tasks/
 SharedThreadChildren, seat thread, SharedPool, thread pool sizing -> /horsies/workers/shared-thread-tasks/
 psycopg, libpq, cancel request, pg-binary -> /horsies/configuration/broker-config/
-start once, idempotent start, deterministic workflow_id, uuid5, start command, WORKFLOW_ID_CONFLICT, WorkflowStartIdConflict, WORKFLOW_COMMAND_CONFLICT, WorkflowStartCommandConflict -> /horsies/guides/start-workflow-once/
+start once, idempotent start, deterministic workflow_id, uuid5, start command, WORKFLOW_ID_CONFLICT, RunStartIdConflict, WORKFLOW_COMMAND_CONFLICT, RunStartCommandConflict -> /horsies/guides/start-workflow-once/
 FastAPI, lifespan, ASGI, async framework, close_async, ASYNC_CONTEXT -> /horsies/guides/async-frameworks/
 multi-step task, durable steps, crash-safe, checkout, partial effects, WORKER_CRASHED retry, at-least-once node, external idempotency key -> /horsies/guides/crash-safe-multi-step-work/
 dynamic fan-out, runtime-built child, build_with, args_from, SubWorkflowNode -> /horsies/concepts/workflows/subworkflows/

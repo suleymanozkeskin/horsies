@@ -7,7 +7,7 @@ use super::*;
 use crate::workflow::node::tests::{add, task_node, test_builder};
 use crate::workflow::{NoWorkflowOutput, WorkflowDefinitionConfig, WorkflowSpecBuilder};
 use crate::AppConfig;
-use horsies_core::WorkflowStartErrorCode;
+use horsies_core::RunStartErrorCode;
 
 fn app() -> Horsies {
     Horsies::new(AppConfig::from_database_url(
@@ -212,7 +212,7 @@ fn a_builder_without_a_case_is_refused() {
         .unwrap_err();
     assert_eq!(
         refused.code,
-        Some(HorsiesErrorCode::WorkflowCheckCasesRequired)
+        Some(HorsiesErrorCode::GraphCheckCasesRequired)
     );
 }
 
@@ -230,7 +230,7 @@ fn the_check_builds_each_case() {
     assert_eq!(findings.len(), 1, "{findings:?}");
     assert_eq!(
         findings[0].code,
-        Some(HorsiesErrorCode::WorkflowCheckCaseInvalid)
+        Some(HorsiesErrorCode::GraphCheckCaseInvalid)
     );
 }
 
@@ -266,7 +266,7 @@ async fn a_spec_without_a_definition_key_is_refused_before_any_io() {
     builder.output(tick);
     let spec = builder.build().unwrap();
     let refused = app.start::<u32>(&spec).await.unwrap_err();
-    assert_eq!(refused.code(), WorkflowStartErrorCode::ValidationFailed);
+    assert_eq!(refused.code(), RunStartErrorCode::ValidationFailed);
     assert!(!refused.retryable());
     assert_eq!(refused.workflow_name(), "keyless");
 }
@@ -276,7 +276,7 @@ async fn an_output_type_that_is_not_the_handle_s_is_refused_before_any_io() {
     let app = app();
     let spec = Daily::build(app.workflow_builder(Daily::name())).unwrap();
     let refused = app.start::<String>(&spec).await.unwrap_err();
-    assert_eq!(refused.code(), WorkflowStartErrorCode::ValidationFailed);
+    assert_eq!(refused.code(), RunStartErrorCode::ValidationFailed);
     assert!(refused.message().contains("HRS-025"), "{refused}");
 }
 
@@ -288,28 +288,28 @@ async fn a_spec_with_an_unregistered_child_is_refused_before_any_io() {
     builder.sub_workflow(Daily::node(SubWorkflowParameters::NotGiven).unwrap());
     let spec = builder.build().unwrap();
     let refused = app.start::<NoWorkflowOutput>(&spec).await.unwrap_err();
-    assert_eq!(refused.code(), WorkflowStartErrorCode::ValidationFailed);
+    assert_eq!(refused.code(), RunStartErrorCode::ValidationFailed);
 }
 
 #[tokio::test]
 async fn a_retry_of_an_error_that_is_not_enqueue_failed_is_refused() {
     let mut app = app();
     let function = app.register_workflow_definition::<Daily>().unwrap();
-    let error = WorkflowStartError::ValidationFailed {
+    let error = RunStartError::ValidationFailed {
         message: "earlier".to_owned(),
         workflow_name: "daily".to_owned(),
-        workflow_id: Uuid::nil(),
+        run_id: Uuid::nil(),
         cause: horsies_core::StartRefusalCause::Check,
     };
     let refused = function.resend_start(&error).await.unwrap_err();
-    assert_eq!(refused.code(), WorkflowStartErrorCode::ValidationFailed);
+    assert_eq!(refused.code(), RunStartErrorCode::ValidationFailed);
 }
 
 /// `refused` is the refusal of a start of a definition that the app does
 /// not register in the form of `method`: `VALIDATION_FAILED` with the cause
 /// `PreconditionFailed`.
-fn assert_not_registered(refused: &WorkflowStartError, method: &str) {
-    assert_eq!(refused.code(), WorkflowStartErrorCode::ValidationFailed);
+fn assert_not_registered(refused: &RunStartError, method: &str) {
+    assert_eq!(refused.code(), RunStartErrorCode::ValidationFailed);
     assert!(
         refused.message().contains("is not registered on this app"),
         "{refused}"
@@ -354,8 +354,8 @@ async fn a_refused_start_names_the_id_of_its_start() {
         .start_workflow_as::<Unregistered>(workflow_id)
         .await
         .unwrap_err();
-    assert_eq!(refused.code(), WorkflowStartErrorCode::ValidationFailed);
-    assert_eq!(refused.workflow_id(), workflow_id);
+    assert_eq!(refused.code(), RunStartErrorCode::ValidationFailed);
+    assert_eq!(refused.run_id(), workflow_id);
 }
 
 /// A start by type takes the definition only in the form of its
@@ -384,7 +384,7 @@ async fn a_start_of_a_registered_definition_runs_the_checks_of_its_spec() {
         .start_workflow::<ParentOfUnregistered>()
         .await
         .unwrap_err();
-    assert_eq!(refused.code(), WorkflowStartErrorCode::ValidationFailed);
+    assert_eq!(refused.code(), RunStartErrorCode::ValidationFailed);
     assert!(
         refused.message().contains("references child workflow"),
         "{refused}"
@@ -409,7 +409,7 @@ async fn a_template_start_through_the_app_runs_its_build() {
         })
         .await
         .unwrap_err();
-    assert_eq!(refused.code(), WorkflowStartErrorCode::ValidationFailed);
+    assert_eq!(refused.code(), RunStartErrorCode::ValidationFailed);
     assert!(
         refused.message().contains("bad region: antarctica"),
         "{refused}"
@@ -431,7 +431,7 @@ async fn a_template_start_whose_build_refuses_is_validation_failed_before_any_io
         })
         .await
         .unwrap_err();
-    assert_eq!(refused.code(), WorkflowStartErrorCode::ValidationFailed);
+    assert_eq!(refused.code(), RunStartErrorCode::ValidationFailed);
     assert_eq!(refused.workflow_name(), "refusing_regional");
     assert!(!refused.retryable());
     assert!(

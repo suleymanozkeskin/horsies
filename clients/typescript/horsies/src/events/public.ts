@@ -51,9 +51,9 @@ export type {
   RecoveryAction,
   ReleaseReason,
   ReplaceReason,
-  RunTrace,
-  RunTraceCarrier,
-  RunTraceNoCarrier,
+  TaskTrace,
+  TaskTraceCarrier,
+  TaskTraceNoCarrier,
   SlotDown,
   SlotDownCause,
   SlotDownCauseChildPoolSetupFailed,
@@ -66,7 +66,7 @@ export type {
   TaskClaimed,
   TaskRecovered,
   WorkerDecision,
-  WorkflowPlace,
+  RunPlace,
 } from "../_catalog/events.ts";
 
 export type { ContractCode, OperationalCode, OutcomeCode, RetrievalCode } from "../_catalog/task_codes.ts";

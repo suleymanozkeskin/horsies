@@ -67,11 +67,11 @@ from horsies.core.telemetry.attempt_span import (
     ScopeRaised,
     SpansFlushed,
 )
-from horsies.core.worker.child_frames import NoTraceCarrier, RunTrace, StoredTraceCarrier
+from horsies.core.worker.child_frames import NoTraceCarrier, TaskTrace, StoredTraceCarrier
 from horsies.core.worker.run_return import (
     BodyInterrupted,
     InWorkflow,
-    NotInWorkflow,
+    NotInRun,
     NothingRaised,
     RaisedInRun,
     ResultFailed,
@@ -210,7 +210,7 @@ class PlacedAttempt:
     links: tuple[Link, ...]
 
 
-def context_of_trace(trace: RunTrace) -> Context:
+def context_of_trace(trace: TaskTrace) -> Context:
     """The context that the global propagator extracts from the stored
     carrier `trace`, into an empty context; an empty context with no
     carrier."""
@@ -300,7 +300,7 @@ def workflow_attributes(workflow: RunWorkflow) -> dict[str, AttributeValue]:
                 WORKFLOW_NODE_KEY: node_index,
                 WORKFLOW_ROOT_ID_KEY: str(root_workflow_id),
             }
-        case NotInWorkflow():
+        case NotInRun():
             return {}
         case _ as unreachable:
             assert_never(unreachable)

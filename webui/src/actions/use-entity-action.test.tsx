@@ -237,10 +237,10 @@ describe('distinct failure handling', () => {
     expect(result.current.state.phase).toBe('idle');
   });
 
-  it('400 TASK_IS_WORKFLOW_TASK explains that the workflow owns the row', async () => {
+  it('400 NOT_A_PLAIN_TASK explains that the workflow owns the row', async () => {
     vi.stubGlobal(
       'fetch',
-      vi.fn(async () => jsonResponse(400, { code: 'TASK_IS_WORKFLOW_TASK' }))
+      vi.fn(async () => jsonResponse(400, { code: 'NOT_A_PLAIN_TASK' }))
     );
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const { result } = renderAction();

@@ -21,8 +21,8 @@ use crate::core::config::recovery::{
     NoCapableWorkerGraceMs, WORKER_STATE_SNAPSHOT_INTERVAL_MAX_MS,
 };
 use crate::core::config::{
-    HeldResultsBudget, HeldResultsBudgetOverride, OutageDuration, OutageTolerance,
-    PausedWorkflowAge, PayloadPolicy, RecoveryConfig, RetentionConfig, WorkerResilienceConfig,
+    HeldResultsBudget, HeldResultsBudgetOverride, OutageDuration, OutageTolerance, PausedRunAge,
+    PayloadPolicy, RecoveryConfig, RetentionConfig, WorkerResilienceConfig,
 };
 use crate::core::history::periods::{MAX_RETENTION_DAYS, MIN_RETENTION_DAYS};
 use crate::manifest_schema::{IntBound, ManifestValue, ValueType};
@@ -35,10 +35,10 @@ const SNAPSHOT_INTERVAL_MAX_MS: u32 = {
 };
 
 /// The longest age of a paused workflow, in microseconds: the bound of the
-/// retention config's age, [`PausedWorkflowAge::MAX_MICROS`].
+/// retention config's age, [`PausedRunAge::MAX_MICROS`].
 pub const MAX_PAUSED_AGE_MICROS: u64 = {
-    assert!(PausedWorkflowAge::MAX_MICROS > 0);
-    PausedWorkflowAge::MAX_MICROS as u64
+    assert!(PausedRunAge::MAX_MICROS > 0);
+    PausedRunAge::MAX_MICROS as u64
 };
 
 /// The largest payload threshold, in bytes.
@@ -163,9 +163,9 @@ impl PausedAgeMicros {
 
     /// The age as the paused age of the retention config. Total: 1 to
     /// [`MAX_PAUSED_AGE_MICROS`] whole microseconds is the range that
-    /// [`PausedWorkflowAge::parse`] admits.
-    pub fn as_paused_age(self) -> PausedWorkflowAge {
-        match PausedWorkflowAge::parse(self.as_duration()) {
+    /// [`PausedRunAge::parse`] admits.
+    pub fn as_paused_age(self) -> PausedRunAge {
+        match PausedRunAge::parse(self.as_duration()) {
             Ok(age) => age,
             Err(refused) => unreachable!(
                 "a parsed paused age of {} microseconds is a paused workflow age: {refused}",
@@ -291,7 +291,7 @@ pub enum TerminalRecordRetention {
     Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
 )]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
-pub enum PausedWorkflowExpiry {
+pub enum PausedRunExpiry {
     /// A workflow paused for longer than `micros` microseconds expires.
     After { micros: PausedAgeMicros },
     /// A paused workflow never expires.
@@ -318,7 +318,7 @@ pub enum QueueRetention {
 pub struct RetentionManifest {
     pub worker_state_retention: WorkerStateRetention,
     pub terminal_record_retention: TerminalRecordRetention,
-    pub paused_workflow_cancel_after: PausedWorkflowExpiry,
+    pub paused_run_cancel_after: PausedRunExpiry,
     pub history_leaf_horizon_days: HistoryLeafHorizonDays,
     pub heartbeat_leaf_horizon_hours: HeartbeatLeafHorizonHours,
     /// Finite periods a send may choose besides the default and the mapped
@@ -430,9 +430,9 @@ impl RetentionManifest {
                 TerminalRecordRetention::Hours { hours } => Some(hours.0.get()),
                 TerminalRecordRetention::NoPruning => None,
             },
-            paused_workflow_cancel_after: match self.paused_workflow_cancel_after {
-                PausedWorkflowExpiry::After { micros } => Some(micros.as_paused_age()),
-                PausedWorkflowExpiry::NoExpiry => None,
+            paused_run_cancel_after: match self.paused_run_cancel_after {
+                PausedRunExpiry::After { micros } => Some(micros.as_paused_age()),
+                PausedRunExpiry::NoExpiry => None,
             },
             history_leaf_horizon_days: self.history_leaf_horizon_days.0.get(),
             heartbeat_leaf_horizon_hours: self.heartbeat_leaf_horizon_hours.0.get(),

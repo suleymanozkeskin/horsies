@@ -38,7 +38,7 @@ function endedAttempt(carrier: BodyCarrierRecord, workflow: EndedWorkflowRecord)
   };
 }
 
-const NOT_IN_WORKFLOW: EndedWorkflowRecord = { kind: "known", workflow: { kind: "notInWorkflow" } };
+const NOT_IN_RUN: EndedWorkflowRecord = { kind: "known", workflow: { kind: "notInRun" } };
 
 function makerOf(api: OtelApi = loadedApi()): { readonly make: (attempt: EndedAttemptRecord) => void; readonly written: string[] } {
   const { notMade, written } = recordedNotMade();
@@ -66,7 +66,7 @@ describe("the worker-ended span", () => {
   });
 
   test("a CONSUMER span `run <task_name>` from the placement to the end, ERROR with the code of the attempt row", () => {
-    makerOf().make(endedAttempt({ kind: "noCarrier" }, NOT_IN_WORKFLOW));
+    makerOf().make(endedAttempt({ kind: "noCarrier" }, NOT_IN_RUN));
 
     const span = onlySpan(sdk.spans(), "run resize");
 
@@ -101,7 +101,7 @@ describe("the worker-ended span", () => {
       },
     });
     send.end();
-    makerOf().make(endedAttempt({ kind: "carrier", entries }, NOT_IN_WORKFLOW));
+    makerOf().make(endedAttempt({ kind: "carrier", entries }, NOT_IN_RUN));
 
     assert.equal(onlySpan(sdk.spans(), "run resize").parentSpanContext?.spanId, send.spanContext().spanId);
   });
@@ -110,7 +110,7 @@ describe("the worker-ended span", () => {
     const { make } = makerOf();
 
     make(endedAttempt({ kind: "noCarrier" }, { kind: "known", workflow: { kind: "inWorkflow", workflowId: "wf-1", nodeIndex: 2, rootWorkflowId: "wf-0" } }));
-    make(endedAttempt({ kind: "noCarrier" }, { kind: "workflowNotKnown" }));
+    make(endedAttempt({ kind: "noCarrier" }, { kind: "runNotKnown" }));
 
     assert.deepEqual(
       sdk.spans().map((span) => [span.attributes["horsies.workflow.id"], span.attributes["horsies.workflow.node"]]),
@@ -161,8 +161,8 @@ describe("the worker-ended span with a broken SDK", () => {
     const { make, written } = makerOf(broken);
 
     assert.doesNotThrow(() => {
-      make(endedAttempt({ kind: "noCarrier" }, NOT_IN_WORKFLOW));
-      make(endedAttempt({ kind: "noCarrier" }, NOT_IN_WORKFLOW));
+      make(endedAttempt({ kind: "noCarrier" }, NOT_IN_RUN));
+      make(endedAttempt({ kind: "noCarrier" }, NOT_IN_RUN));
     });
     assert.deepEqual(written, [`workerEnded ${TASK_ID} Error: the SDK is broken`]);
   });

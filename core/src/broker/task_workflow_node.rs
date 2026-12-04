@@ -146,7 +146,7 @@ fn node_columns(row: &Row) -> Result<(Uuid, i32, Uuid), BrokerError> {
 /// Errors: the contract breach as text: more than one row (the task id of a
 /// node is unique), or a node index outside 0 to
 /// [`MAX_WORKFLOW_NODE_INDEX`] (a workflow start writes each index from a
-/// spec of at most `MAX_WORKFLOW_NODES` nodes).
+/// spec of at most `MAX_GRAPH_NODES` nodes).
 pub(crate) fn decode_task_workflow_node(
     rows: &[(Uuid, i32, Uuid)],
 ) -> Result<TaskWorkflowNode, String> {

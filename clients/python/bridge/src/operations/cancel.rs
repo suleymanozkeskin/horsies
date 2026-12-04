@@ -4,7 +4,7 @@
 //! The outcome is `TaskCancelledRecord`, or the refusal or failure as the
 //! generated class of the core's `TaskActionError`
 //! (`horsies._catalog.monitoring_errors`: `TaskActionNotFound`,
-//! `TaskActionNotCancellable`, `TaskActionIsWorkflowTask`,
+//! `TaskActionNotCancellable`, `TaskActionNotAPlainTask`,
 //! `TaskActionDatabaseOperationFailed` or `TaskActionStoredDataInvalid`), built in
 //! Rust (`catalog_errors`). The core gives each class its message, so the
 //! Python client returns it as it is. An outcome that contradicts the

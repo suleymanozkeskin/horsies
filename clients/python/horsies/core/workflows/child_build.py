@@ -5,7 +5,7 @@ its statement; a step that promotes a sub-workflow node builds its child
 before it calls ``horsies_run_child_start``. Both take the same steps,
 in the order of ``enqueue_subworkflow_task`` (``core/workflows/engine.py``):
 
-1. the depth limit (``MAX_SUBWORKFLOW_DEPTH``), which the core checks before
+1. the depth limit (``MAX_CHILD_GRAPH_DEPTH``), which the core checks before
    it asks for the child;
 2. the load of the child definition by its ``definition_key``;
 3. the node input: the stored kwargs, decoded against the child's
@@ -55,7 +55,7 @@ from horsies.core.models.workflow import (
     WorkflowDefinition,
     validate_workflow_generic_output_match,
 )
-from horsies.core.models.workflow.limits import MAX_SUBWORKFLOW_DEPTH
+from horsies.core.models.workflow.limits import MAX_CHILD_GRAPH_DEPTH
 from horsies.core.models.workflow.nodes import node_target_name, stored_kwargs
 from horsies.core.types.result import Err, Ok
 from horsies.core.workflows.retention import queue_retention_class
@@ -70,7 +70,7 @@ if TYPE_CHECKING:
     from horsies.core.brokers.postgres import PostgresBroker
     from horsies.core.models.workflow import WorkflowSpec
 
-logger = get_logger('workflow.engine')
+logger = get_logger('run.engine')
 
 BUILD_FAILURE_TEXT_CHARS: Final = 200
 """Characters of an exception text that a node error keeps."""
@@ -419,7 +419,7 @@ def _built_spec(
         if app is None:
             raise WorkflowValidationError(
                 message='Broker missing app reference for subworkflow',
-                code=HorsiesErrorCode.WORKFLOW_SUBWORKFLOW_APP_MISSING,
+                code=HorsiesErrorCode.GRAPH_CHILD_BUILDER_APP_MISSING,
                 notes=[
                     'Subworkflows require a Horsies app instance to build the child spec',
                     'Ensure broker.app is set (Horsies.get_broker() does this automatically)',
@@ -464,7 +464,7 @@ def build_child_within_depth(
     child_depth: int,
 ) -> ChildBuild:
     """The child of ``node`` at ``child_depth``, which the core checked against
-    ``MAX_SUBWORKFLOW_DEPTH`` before it asks: the load of the definition, the
+    ``MAX_CHILD_GRAPH_DEPTH`` before it asks: the load of the definition, the
     input, ``build_with``, then the node rows. Does no I/O; it runs the child's
     ``build_with``.
 
@@ -478,9 +478,9 @@ def build_child_within_depth(
             the task function and from a spec that ``build_with`` proved, so
             this is a defect.
     """
-    assert child_depth <= MAX_SUBWORKFLOW_DEPTH, (
+    assert child_depth <= MAX_CHILD_GRAPH_DEPTH, (
         f'the child of {node.workflow_name}:{node.task_index} is at depth {child_depth}, '
-        f'past the limit {MAX_SUBWORKFLOW_DEPTH}; the depth check comes first'
+        f'past the limit {MAX_CHILD_GRAPH_DEPTH}; the depth check comes first'
     )
     workflow_def = _load_definition(node.sub_definition_key)
     if workflow_def is None:

@@ -43,7 +43,7 @@ pub enum ClientStartOutcome {
     /// was written.
     Exists(ExistingRun),
     /// The id belongs to a run that this start cannot return. Nothing was
-    /// written. [`WorkflowStartError::id_held`](crate::WorkflowStartError::id_held)
+    /// written. [`RunStartError::id_held`](crate::RunStartError::id_held)
     /// is the start error of each holder.
     IdHeld(IdHolder),
 }
@@ -95,7 +95,7 @@ impl ClientStartError {
 
     /// The error that the start met, as a workflow engine error: the broker
     /// error of a failed install, or the start's own error. The cause of
-    /// `WorkflowStartError::EnqueueFailed`. Pure.
+    /// `RunStartError::EnqueueFailed`. Pure.
     pub fn into_workflow_error(self) -> WorkflowError {
         match self {
             Self::SchemaInstall(error) => WorkflowError::Broker(error),

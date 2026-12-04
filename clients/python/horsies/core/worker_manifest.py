@@ -518,8 +518,8 @@ def retention_manifest(config: RetentionConfig) -> wire.RetentionManifest:
         terminal_record_retention=_terminal_record_retention(
             config.terminal_record_retention_hours,
         ),
-        paused_workflow_cancel_after=_paused_expiry(
-            config.paused_workflow_cancel_after,
+        paused_run_cancel_after=_paused_expiry(
+            config.paused_run_cancel_after,
         ),
         history_leaf_horizon_days=config.history_leaf_horizon_days,
         heartbeat_leaf_horizon_hours=config.heartbeat_leaf_horizon_hours,
@@ -793,7 +793,7 @@ def _queue_concurrency(
             )
 
 
-def _paused_expiry(age: timedelta | None) -> wire.PausedWorkflowExpiry:
+def _paused_expiry(age: timedelta | None) -> wire.PausedRunExpiry:
     """The paused expiry of an age that `RetentionConfig` validation
     accepted.
 
@@ -803,7 +803,7 @@ def _paused_expiry(age: timedelta | None) -> wire.PausedWorkflowExpiry:
     """
     match age:
         case None:
-            return wire.PausedWorkflowExpiryNoExpiry()
+            return wire.PausedRunExpiryNoExpiry()
         case positive:
             micros = positive // _ONE_MICROSECOND
             if not wire.PAUSED_AGE_MICROS_MIN <= micros <= wire.PAUSED_AGE_MICROS_MAX:
@@ -812,7 +812,7 @@ def _paused_expiry(age: timedelta | None) -> wire.PausedWorkflowExpiry:
                     f'{wire.PAUSED_AGE_MICROS_MIN} to '
                     f'{wire.PAUSED_AGE_MICROS_MAX} microseconds, got {micros}',
                 )
-            return wire.PausedWorkflowExpiryAfter(micros=micros)
+            return wire.PausedRunExpiryAfter(micros=micros)
 
 
 def _worker_state_retention(hours: int | None) -> wire.WorkerStateRetention:

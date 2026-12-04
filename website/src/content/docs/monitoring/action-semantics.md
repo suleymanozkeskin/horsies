@@ -29,7 +29,7 @@ timestamp. Waiting result handles unblock and receive `TASK_CANCELLED`.
 | `CLAIMED` | Cancelled. The child's pre-start ownership check fails, it aborts with `CLAIM_LOST`, and writes nothing |
 | `RUNNING` | Cancelled **only when the caller opts in**. The attempt is recorded as `CANCELLED`, and the worker gives the cancel to the task code. See below |
 | `COMPLETED`, `FAILED`, `CANCELLED`, `EXPIRED` | Refused, 409 `TASK_NOT_CANCELLABLE` with the current status |
-| Row is a workflow node | Refused, 400 `TASK_IS_WORKFLOW_TASK` |
+| Row is a workflow node | Refused, 400 `NOT_A_PLAIN_TASK` |
 | Stored row does not parse, for example a history status that is not a task status | Refused, 500 with a `detail` message. Nothing changes |
 | The cancel statement failed before the server committed it (`DATABASE_OPERATION_FAILED`) | 503 when the cause may clear, else 500, with a `detail` message. Nothing changes |
 | The cancel statement was sent and its reply was lost (`OUTCOME_UNKNOWN`) | 503 when the cause may clear, else 500, with a `detail` message. The cancel may have committed: cancel again, and a committed cancel answers 409 `TASK_NOT_CANCELLABLE` with `CANCELLED` |
@@ -208,7 +208,7 @@ Compare-and-swap `PAUSED` → `RUNNING`, then re-enqueue synchronously.
 
 Resume runs a scoped recovery pass in a second transaction after the resume
 itself has committed. That pass can fail on its own. When it does, the resume
-has still happened: `resume_workflow()` returns `WorkflowHandleResumeRecoveryFailed`,
+has still happened: `resume_workflow()` returns `RunHandleResumeRecoveryFailed`,
 and the response is 200 with `warning: "post_resume_recovery_failed"`. Treat
 that as *resumed, check worker logs* — not as a failed resume. The worker
 reaper runs the same recovery pass over all workflows. A database failure

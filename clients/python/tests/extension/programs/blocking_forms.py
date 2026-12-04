@@ -33,14 +33,14 @@ from horsies.core.brokers.result_types import (
     DatabaseOperationFailed,
 )
 from horsies.core.models.workflow.handle_types import (
-    WorkflowHandleDatabaseOperationFailed,
-    WorkflowHandleResumeRecoveryFailed,
-    WorkflowHandleStoredDataInvalid,
+    RunHandleDatabaseOperationFailed,
+    RunHandleResumeRecoveryFailed,
+    RunHandleStoredDataInvalid,
 )
 from horsies.core.types.result import Err, Ok, Result
 from horsies.core.workflows.start_types import (
-    WorkflowStartEnqueueFailed,
-    WorkflowStartIdConflict,
+    RunStartEnqueueFailed,
+    RunStartIdConflict,
 )
 from horsies.core.workflows.spec_data import workflow_spec_json
 from horsies.core.workflows.start_tree import top_node_rows
@@ -124,19 +124,19 @@ def describe(outcome: object) -> JsonValue:
             return [name, status, error_json is None]
         case core.WorkflowCompletedRead(result_json=result_json):
             return [name, result_json]
-        case WorkflowStartIdConflict(existing_workflow_name=existing_name):
+        case RunStartIdConflict(existing_workflow_name=existing_name):
             return [name, existing_name]
         case core.WorkflowNodesRead(nodes=nodes):
             return [name, [[node.node_id, node.task_index, node.status] for node in nodes]]
         case core.WorkflowNodeResultsRead(nodes=nodes):
             return [name, [node.node_id for node in nodes]]
         case (
-            WorkflowHandleDatabaseOperationFailed()
-            | WorkflowHandleStoredDataInvalid()
-            | WorkflowHandleResumeRecoveryFailed()
+            RunHandleDatabaseOperationFailed()
+            | RunHandleStoredDataInvalid()
+            | RunHandleResumeRecoveryFailed()
         ):
             return [name, outcome.code.value, outcome.retryable]
-        case WorkflowStartEnqueueFailed(retryable=retryable):
+        case RunStartEnqueueFailed(retryable=retryable):
             return [name, retryable]
         case (
             DatabaseOperationFailed()

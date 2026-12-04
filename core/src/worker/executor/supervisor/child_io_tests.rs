@@ -108,7 +108,7 @@ async fn a_frame_reaches_the_child_whole_with_a_small_or_a_large_body() {
                 orphan_self_heal: crate::broker::OrphanSelfHeal::Off,
                 work: IsolatedWork::Run,
                 input: TaskInputText::new(format!("\"{}\"", "a".repeat(body_bytes))),
-                trace: crate::events::RunTrace::NoCarrier,
+                trace: crate::events::TaskTrace::NoCarrier,
             },
             run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
         };

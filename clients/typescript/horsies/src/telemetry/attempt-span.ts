@@ -350,7 +350,7 @@ export function runAttributes(facts: RunSpanFacts): OtelAttributes {
 /** `horsies.workflow.id`, `.node` and `.root_id` of a task that a workflow node links; none for another task. Pure. */
 export function workflowAttributes(workflow: BodyWorkflowRecord): OtelAttributes {
   switch (workflow.kind) {
-    case "notInWorkflow":
+    case "notInRun":
       return {};
     case "inWorkflow":
       return {

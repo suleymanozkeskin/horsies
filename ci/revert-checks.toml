@@ -2321,6 +2321,39 @@ command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py::test_t
 expect = "fail"
 timeout_minutes = 10
 
+# ---- Graph check codes: the numbers and categories of the codes that the graph names add ----
+# The mutation gives HRS-042 another number, so the number test refuses it.
+[[check]]
+id = "graph-check-code-number"
+file = "core/src/core/error/mod.rs"
+find = '''
+    #[code_catalog(value = "HRS-042")]
+    GraphAllowFailedOnlyEmpty,
+'''
+replace = '''
+    #[code_catalog(value = "HRS-043")]
+    GraphAllowFailedOnlyEmpty,
+'''
+command = 'cargo test -p horsies-core --lib -- core::error::tests::graph_check_codes_have_their_numbers_and_categories --exact'
+expect = "fail"
+timeout_minutes = 45
+
+# The mutation moves HRS-042 into the Registry category, so the category test refuses it.
+[[check]]
+id = "graph-check-code-category"
+file = "core/src/core/error/mod.rs"
+find = '''
+            | Self::GraphAllowFailedOnlyNotADependency
+            | Self::GraphAllowFailedOnlyEmpty => HorsiesErrorCategory::GraphWorkflow,
+'''
+replace = '''
+            | Self::GraphAllowFailedOnlyNotADependency => HorsiesErrorCategory::GraphWorkflow,
+            Self::GraphAllowFailedOnlyEmpty => HorsiesErrorCategory::Registry,
+'''
+command = 'cargo test -p horsies-core --lib -- core::error::tests::graph_check_codes_have_their_numbers_and_categories --exact'
+expect = "fail"
+timeout_minutes = 45
+
 # ---- Exception texts: the cuts, the mark, the least stored size, and the code that an over-bound error keeps ----
 # Each mutation removes one property: the mark inside the bound, the published sizes, the size of the Python and
 # TypeScript closed bounds, the cut at each writer of an exception record, the refused code in the data of the

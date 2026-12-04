@@ -23,7 +23,7 @@ use crate::workflow_engine::query::{
 impl PostgresBroker {
     /// The status of a workflow: one read (Python `WorkflowHandle.status_async`).
     ///
-    /// Outcomes: the status; `WORKFLOW_NOT_FOUND`; `STORED_DATA_INVALID` (not retryable) for a
+    /// Outcomes: the status; `RUN_NOT_FOUND`; `STORED_DATA_INVALID` (not retryable) for a
     /// stored status outside the enum; `DATABASE_OPERATION_FAILED` for a failed read, retryable by the
     /// core's rule.
     ///

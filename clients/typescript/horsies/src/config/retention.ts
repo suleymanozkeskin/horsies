@@ -40,7 +40,7 @@ import {
 export type HoursRetention = { readonly kind: "hours"; readonly hours: number } | { readonly kind: "noPruning" };
 
 /** The age past which a paused workflow is cancelled, or never. */
-export type PausedWorkflowExpiry = { readonly kind: "never" } | { readonly kind: "after"; readonly age: Temporal.Duration };
+export type PausedRunExpiry = { readonly kind: "never" } | { readonly kind: "after"; readonly age: Temporal.Duration };
 
 /** A retention period of whole days. */
 export type RetentionPeriod = { readonly days: number };
@@ -54,7 +54,7 @@ export interface RetentionConfigInput {
   readonly workerStateRetention?: HoursRetention;
   /** Terminal workflow records. */
   readonly terminalRecordRetention?: HoursRetention;
-  readonly pausedWorkflowCancelAfter?: PausedWorkflowExpiry;
+  readonly pausedRunCancelAfter?: PausedRunExpiry;
   readonly historyLeafHorizonDays?: number;
   readonly heartbeatLeafHorizonHours?: number;
   /** The periods that a send may choose besides the 30-day default and the periods of `queueRetention`. */
@@ -116,8 +116,8 @@ export function retentionJson(input: RetentionConfigInput, path: string): Checke
     optionalEntry("terminal_record_retention_hours", input.terminalRecordRetention, (value) =>
       hoursJson(value, memberPath(path, "terminalRecordRetention.hours")),
     ),
-    optionalEntry("paused_workflow_cancel_after", input.pausedWorkflowCancelAfter, (value) =>
-      pausedExpiryJson(value, memberPath(path, "pausedWorkflowCancelAfter.age")),
+    optionalEntry("paused_run_cancel_after", input.pausedRunCancelAfter, (value) =>
+      pausedExpiryJson(value, memberPath(path, "pausedRunCancelAfter.age")),
     ),
     optionalEntry(
       "history_leaf_horizon_days",
@@ -197,7 +197,7 @@ function queueRetentionValue(retention: QueueRetention, path: string): Checked<C
   }
 }
 
-function pausedExpiryJson(expiry: PausedWorkflowExpiry, path: string): Checked<ConfigJson> {
+function pausedExpiryJson(expiry: PausedRunExpiry, path: string): Checked<ConfigJson> {
   switch (expiry.kind) {
     case "never":
       return accepted(null);
@@ -209,7 +209,7 @@ function pausedExpiryJson(expiry: PausedWorkflowExpiry, path: string): Checked<C
 }
 
 /**
- * The core's form of a paused age, `[seconds, nanoseconds]`, when the age is the core's `PausedWorkflowAge`: whole
+ * The core's form of a paused age, `[seconds, nanoseconds]`, when the age is the core's `PausedRunAge`: whole
  * microseconds from `PAUSED_AGE_MICROS_MIN` to `PAUSED_AGE_MICROS_MAX`, with no years or months (their length is not
  * fixed). Else a retention refusal (`HRS-216`). Pure.
  */

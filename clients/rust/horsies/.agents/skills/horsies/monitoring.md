@@ -153,7 +153,7 @@ Query builders:
 | `TaskFacetsQuery::new(window)` | `.with_filters`, `.with_statuses`, `.with_error_categories` |
 | `TaskBreakdownQuery::new(window, group_by)` | `.with_filters`, `.with_limit(1..=500)` (default 50) |
 | `TaskListQuery::new(window)` | `.with_filters`, `.with_sort(TaskSortField, SortDirection)`, `.with_pagination(offset, limit)`: limit 1 to 200, `offset + limit` at most 500 (`MAX_TASK_PAGE_REACH`) |
-| `WorkflowRunsQuery::new()` | `.with_workflow_name(Option<String>)`, `.with_status(Option<WorkflowStatus>)`, `.with_limit(n)` (default 30); `WorkflowStatus` is `horsies::workflow::WorkflowStatus` |
+| `WorkflowRunsQuery::new()` | `.with_workflow_name(Option<String>)`, `.with_status(Option<RunState>)`, `.with_limit(n)` (default 30); `RunState` is `horsies::workflow::RunState` |
 
 - `TaskFilters` has `statuses`, `task_names`, `queues`, `workers`,
   `error_codes`, `error_categories` and `retried_only`.
@@ -191,7 +191,7 @@ async fn cancel_pending(app: &Horsies, task_id: Uuid) -> Result<bool, String> {
         Ok(_cancelled) => Ok(true),
         Err(TaskActionError::NotCancellable { .. } | TaskActionError::NotFound { .. }) => Ok(false),
         Err(
-            error @ (TaskActionError::IsWorkflowTask { .. }
+            error @ (TaskActionError::NotAPlainTask { .. }
             | TaskActionError::DatabaseOperationFailed { .. }
             | TaskActionError::OutcomeUnknown { .. }
             | TaskActionError::StoredDataInvalid { .. }),
@@ -230,7 +230,7 @@ and `task_id`; `code()`, `message()`, `retryable()`, `task_id()` and
 |---|---|---|
 | `NotFound` | 404 | No live or history row has the id. Nothing changed |
 | `NotCancellable { current_status, .. }` | 409 | Terminal, or RUNNING with `CancelPolicy::PendingOrClaimedOnly`; `current_status` is the status found. Nothing changed |
-| `IsWorkflowTask { current_status, .. }` | 400 | The task belongs to a workflow. Nothing changed |
+| `NotAPlainTask { current_status, .. }` | 400 | The task belongs to a workflow. Nothing changed |
 | `DatabaseOperationFailed { retryable, cause, .. }` | 503 when `retryable`, else 500 | The statement or the connect failed; `cause` is the `Box<BrokerError>`. Nothing was written, or the commit reply was lost. A repeated cancel tells which: a committed cancel answers `NotCancellable` with `CANCELLED` |
 | `StoredDataInvalid { cause, .. }` | 500 | Stored data does not parse; `cause` is the `OutcomeDecodeError`. Nothing changed |
 

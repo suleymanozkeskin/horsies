@@ -926,7 +926,7 @@ class TestReadOfRecord:
             SubWorkflowFailure,
         )
         from horsies.core.models.workflow.context import SubWorkflowSummary
-        from horsies.core.models.workflow.enums import WorkflowStatus
+        from horsies.core.models.workflow.enums import RunState
         from horsies.core.types.result import Ok
         from horsies.core.types.status import TaskStatus
 
@@ -935,7 +935,7 @@ class TestReadOfRecord:
             message='child failed',
             sub_workflow_id='wf-1',
             sub_workflow_summary=SubWorkflowSummary(
-                status=WorkflowStatus.FAILED,
+                status=RunState.FAILED,
                 output=None,
                 total_nodes=1,
                 completed_nodes=0,
@@ -3131,7 +3131,7 @@ class TestFromNodeMarker:
         with pytest.raises(WorkflowValidationError) as exc_info:
             from_node('not_a_node')  # type: ignore[arg-type]
 
-        assert exc_info.value.code == HorsiesErrorCode.WORKFLOW_INVALID_ARGS_FROM
+        assert exc_info.value.code == HorsiesErrorCode.GRAPH_INVALID_ARGS_FROM
 
 
 # =============================================================================
@@ -3163,7 +3163,7 @@ class TestNodeFactoryPositionalRejection:
         with pytest.raises(WorkflowValidationError) as exc_info:
             factory(42)  # positional — forbidden
 
-        assert exc_info.value.code == HorsiesErrorCode.WORKFLOW_POSITIONAL_ARGS_NOT_SUPPORTED
+        assert exc_info.value.code == HorsiesErrorCode.GRAPH_POSITIONAL_INPUT_NOT_SUPPORTED
         assert 'positional' in exc_info.value.message
 
     def test_kwargs_only_succeeds(self) -> None:
@@ -3355,7 +3355,7 @@ class TestNodeFactoryFromNodeConflicts:
         with pytest.raises(WorkflowValidationError) as exc_info:
             factory(data=from_node(producer_node))
 
-        assert exc_info.value.code == HorsiesErrorCode.WORKFLOW_KWARGS_ARGS_FROM_OVERLAP
+        assert exc_info.value.code == HorsiesErrorCode.GRAPH_INPUT_ARGS_FROM_OVERLAP
         assert 'data' in str(exc_info.value)
 
     def test_disjoint_marker_and_explicit_args_from_merges(self) -> None:

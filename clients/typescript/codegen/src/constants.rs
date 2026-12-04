@@ -30,7 +30,7 @@ use horsies_core::core::task::{
     MAX_RESULT_VALUE_BYTES, MAX_TRACEBACK_BYTES, MIN_STORED_SIZE, REFUSED_OUTCOME_KEY,
     REFUSED_OUTCOME_VALUE, RESULT_OVER_BOUND_BYTES_KEY, RESULT_OVER_BOUND_TASK_NAME_KEY,
 };
-use horsies_core::core::workflow::spec::MAX_WORKFLOW_NODES;
+use horsies_core::core::workflow::spec::MAX_GRAPH_NODES;
 use horsies_core::events::{
     MAX_ATTEMPT, MAX_EVENT_CUSTOM_CODE_CHARS, MAX_EVENT_QUEUE_NAME_CHARS,
     MAX_EVENT_TASK_NAME_CHARS, MAX_EVENT_TRACE_CARRIER_CHARS, MAX_EVENT_WORKER_ID_CHARS,
@@ -44,8 +44,8 @@ use horsies_core::frame_protocol::{
     STOPPED_WITH_EXECUTOR_THREADS_EXIT_CODE,
 };
 use horsies_core::monitoring::{
-    LIST_ROW_BOUND, MAX_BREAKDOWN_LIMIT, MAX_TASK_PAGE_LIMIT, MAX_TASK_PAGE_REACH,
-    MAX_WORKFLOW_RUNS_LIMIT, MONITORING_WINDOW_DEFAULT, MONITORING_WINDOW_MAX,
+    LIST_ROW_BOUND, MAX_BREAKDOWN_LIMIT, MAX_RUNS_LIMIT, MAX_TASK_PAGE_LIMIT, MAX_TASK_PAGE_REACH,
+    MONITORING_WINDOW_DEFAULT, MONITORING_WINDOW_MAX,
 };
 use horsies_core::telemetry::labels::DeclaredSource;
 use horsies_core::web::MAX_OPEN_EVENT_STREAMS;
@@ -53,7 +53,7 @@ use horsies_core::{
     DEFAULT_MAX_CATCH_UP_RUNS, DEFAULT_QUEUE_NAME, DEFAULT_QUEUE_PRIORITY,
     DEFAULT_SCHEDULE_CHECK_INTERVAL_SECONDS, DEFAULT_SCHEDULE_ENABLED, DEFAULT_SCHEDULE_TIMEZONE,
     IDEMPOTENCY_KEY_MAX_BYTES, IDEMPOTENCY_WINDOW_MAX_DAYS, LIVENESS_LOCK_LOST_EXIT_CODE,
-    MAX_CHECK_SUBWORKFLOW_BUILDS, MAX_SUBWORKFLOW_DEPTH, MAX_WAIT_LIMIT_MS,
+    MAX_CHECK_CHILD_GRAPH_BUILDS, MAX_CHILD_GRAPH_DEPTH, MAX_WAIT_LIMIT_MS,
     RELEASE_LINE_SUPERSEDED_EXIT_CODE, RUNNER_HEARTBEAT_LOST_EXIT_CODE, TASK_LIST_BOUND,
     WORKER_HISTORY_ROW_BOUND, WORKER_PING_WAIT_BOUND,
 };
@@ -134,8 +134,8 @@ const MONITORING_CONSTANTS: [PublishedConstant; 10] = [
         value: MAX_BREAKDOWN_LIMIT as i128,
     },
     PublishedConstant::Integer {
-        name: "MAX_WORKFLOW_RUNS_LIMIT",
-        value: MAX_WORKFLOW_RUNS_LIMIT as i128,
+        name: "MAX_RUNS_LIMIT",
+        value: MAX_RUNS_LIMIT as i128,
     },
     PublishedConstant::Integer {
         name: "LIST_ROW_BOUND",
@@ -490,16 +490,16 @@ const WORKFLOW_BOUNDS_MODULE: &str = "workflow_bounds";
 
 const WORKFLOW_BOUND_CONSTANTS: [PublishedConstant; 3] = [
     PublishedConstant::Integer {
-        name: "MAX_WORKFLOW_NODES",
-        value: MAX_WORKFLOW_NODES as i128,
+        name: "MAX_GRAPH_NODES",
+        value: MAX_GRAPH_NODES as i128,
     },
     PublishedConstant::Integer {
-        name: "MAX_SUBWORKFLOW_DEPTH",
-        value: MAX_SUBWORKFLOW_DEPTH as i128,
+        name: "MAX_CHILD_GRAPH_DEPTH",
+        value: MAX_CHILD_GRAPH_DEPTH as i128,
     },
     PublishedConstant::Integer {
-        name: "MAX_CHECK_SUBWORKFLOW_BUILDS",
-        value: MAX_CHECK_SUBWORKFLOW_BUILDS as i128,
+        name: "MAX_CHECK_CHILD_GRAPH_BUILDS",
+        value: MAX_CHECK_CHILD_GRAPH_BUILDS as i128,
     },
 ];
 
@@ -775,10 +775,7 @@ mod tests {
             ("MAX_TASK_PAGE_REACH", i128::from(MAX_TASK_PAGE_REACH)),
             ("MAX_TASK_PAGE_LIMIT", i128::from(MAX_TASK_PAGE_LIMIT)),
             ("MAX_BREAKDOWN_LIMIT", i128::from(MAX_BREAKDOWN_LIMIT)),
-            (
-                "MAX_WORKFLOW_RUNS_LIMIT",
-                i128::from(MAX_WORKFLOW_RUNS_LIMIT),
-            ),
+            ("MAX_RUNS_LIMIT", i128::from(MAX_RUNS_LIMIT)),
             ("LIST_ROW_BOUND", LIST_ROW_BOUND as i128),
             (
                 "WORKER_PING_WAIT_BOUND_SECONDS",
@@ -1040,11 +1037,11 @@ mod tests {
             module_of("workflow_bounds"),
             format!(
                 "{GENERATED_HEADER}\n{}{}{}",
-                integer_statement("MAX_WORKFLOW_NODES", MAX_WORKFLOW_NODES as i128),
-                integer_statement("MAX_SUBWORKFLOW_DEPTH", MAX_SUBWORKFLOW_DEPTH as i128),
+                integer_statement("MAX_GRAPH_NODES", MAX_GRAPH_NODES as i128),
+                integer_statement("MAX_CHILD_GRAPH_DEPTH", MAX_CHILD_GRAPH_DEPTH as i128),
                 integer_statement(
-                    "MAX_CHECK_SUBWORKFLOW_BUILDS",
-                    MAX_CHECK_SUBWORKFLOW_BUILDS as i128
+                    "MAX_CHECK_CHILD_GRAPH_BUILDS",
+                    MAX_CHECK_CHILD_GRAPH_BUILDS as i128
                 )
             )
         );

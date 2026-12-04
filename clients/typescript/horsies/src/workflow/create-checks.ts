@@ -184,7 +184,7 @@ function nameRefusals(path: string, name: string): readonly HorsiesError[] {
     case "valid":
       return [];
     case "empty":
-      return [refusal(HorsiesErrorCode.WORKFLOW_NO_NAME, path, "a workflow name must not be empty", [])];
+      return [refusal(HorsiesErrorCode.GRAPH_BUILDER_NO_NAME, path, "a workflow name must not be empty", [])];
     case "loneSurrogate":
     case "tooLong":
       return [unstorableTextRefusal(path, "workflow name", check)];
@@ -252,7 +252,7 @@ function recordRefusals(path: string, workflow: object, keys: Map<string, object
 
   if (record.paramNames.length > 0 && record.checkCases.length === 0) {
     refusals.push(
-      refusal(HorsiesErrorCode.WORKFLOW_CHECK_CASES_REQUIRED, path, "a workflow with parameters declares check cases", [
+      refusal(HorsiesErrorCode.GRAPH_CHECK_CASES_REQUIRED, path, "a workflow with parameters declares check cases", [
         "add checkCases: one parameters value per case that check builds",
       ]),
     );
@@ -275,7 +275,7 @@ export function buildRefusals(
       const facts = thrownFacts(run.cause);
 
       return [
-        refusal(HorsiesErrorCode.WORKFLOW_CHECK_BUILDER_EXCEPTION, path, `the build threw ${facts.name}: ${facts.message}`, [
+        refusal(HorsiesErrorCode.GRAPH_BUILDER_EXCEPTION, path, `the build threw ${facts.name}: ${facts.message}`, [
           "a build returns { output } and never throws",
         ]),
       ];
@@ -283,7 +283,7 @@ export function buildRefusals(
 
     case "thenable":
       return [
-        refusal(HorsiesErrorCode.WORKFLOW_CHECK_BUILDER_EXCEPTION, path, "the build returned a thenable; a build is sync", []),
+        refusal(HorsiesErrorCode.GRAPH_BUILDER_EXCEPTION, path, "the build returned a thenable; a build is sync", []),
       ];
     case "returned": {
       const checked = checkBuild(entry.record, run, registry.view);

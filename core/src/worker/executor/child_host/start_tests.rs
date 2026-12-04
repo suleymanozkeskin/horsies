@@ -376,7 +376,7 @@ async fn a_start_reports_the_started_at_that_it_wrote() {
             workflow,
         } => {
             assert_eq!(started_at, written);
-            assert_eq!(workflow, RunWorkflow::NotInWorkflow);
+            assert_eq!(workflow, RunWorkflow::NotInRun);
         }
         Started::Stopped(reason) => panic!("a held claim starts, not {reason:?}"),
         Started::Refused(refusal) => panic!("a held claim starts: {}", refusal.error),

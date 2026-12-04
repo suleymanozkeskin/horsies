@@ -25,10 +25,10 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use horsies::{
     task, AppConfig, HandleResult, Horsies, HorsiesError, NodeKey, NodeResult, PingTarget,
-    ReadError, ResultSlot, TaskError, TaskFunction, TaskInfoParts, TaskOutcome, TaskSendErrorCode,
-    TaskSendOptions, TaskStatus, WaitLimit, WholeSeconds, WorkerHistoryLimit, WorkflowDefinition,
-    WorkflowDefinitionConfig, WorkflowHandleError, WorkflowReadError, WorkflowSpec,
-    WorkflowSpecBuilder, WorkflowStartErrorCode, WorkflowStatus,
+    ReadError, ResultSlot, RunHandleError, RunStartErrorCode, RunState, TaskError, TaskFunction,
+    TaskInfoParts, TaskOutcome, TaskSendErrorCode, TaskSendOptions, TaskStatus, WaitLimit,
+    WholeSeconds, WorkerHistoryLimit, WorkflowDefinition, WorkflowDefinitionConfig,
+    WorkflowReadError, WorkflowSpec, WorkflowSpecBuilder,
 };
 use horsies_core::core::lifecycle::{OwnedClaim, TerminalizationOutcome, WorkflowSuccessOutcome};
 use horsies_core::{
@@ -480,14 +480,13 @@ fn assert_task_not_found<V: Debug>(read: Result<V, ReadError>, task_id: Uuid) {
     }
 }
 
-/// `answer` is `WORKFLOW_NOT_FOUND` of `workflow_id`.
+/// `answer` is `RUN_NOT_FOUND` of `workflow_id`.
 fn assert_workflow_not_found<V: Debug>(answer: HandleResult<V>, workflow_id: Uuid) {
     match answer {
-        Err(WorkflowHandleError::NotFound {
-            workflow_id: missing,
-            ..
+        Err(RunHandleError::NotFound {
+            run_id: missing, ..
         }) => assert_eq!(missing, workflow_id),
-        other => panic!("expected WORKFLOW_NOT_FOUND of workflow {workflow_id}, got {other:?}"),
+        other => panic!("expected RUN_NOT_FOUND of workflow {workflow_id}, got {other:?}"),
     }
 }
 
@@ -872,10 +871,10 @@ async fn blocking_app_starts_write_find_or_refuse_by_the_workflow_id() {
             Err(refused) => {
                 assert_eq!(
                     refused.code(),
-                    WorkflowStartErrorCode::WorkflowIdConflict,
+                    RunStartErrorCode::WorkflowIdConflict,
                     "{refused}"
                 );
-                assert_eq!(refused.workflow_id(), started);
+                assert_eq!(refused.run_id(), started);
             }
             Ok(handle) => panic!(
                 "the start with a taken id answered workflow {}",
@@ -888,10 +887,10 @@ async fn blocking_app_starts_write_find_or_refuse_by_the_workflow_id() {
             Err(refused) => {
                 assert_eq!(
                     refused.code(),
-                    WorkflowStartErrorCode::WorkflowCommandConflict,
+                    RunStartErrorCode::WorkflowCommandConflict,
                     "{refused}"
                 );
-                assert_eq!(refused.workflow_id(), started);
+                assert_eq!(refused.run_id(), started);
                 assert!(!refused.retryable());
             }
             Ok(handle) => panic!(
@@ -938,9 +937,9 @@ async fn two_concurrent_starts_with_one_id_and_two_commands_write_one_workflow()
 
     let winner_node = match (first_start, second_start) {
         (Ok(_), Err(refused)) | (Err(refused), Ok(_))
-            if refused.code() == WorkflowStartErrorCode::WorkflowCommandConflict =>
+            if refused.code() == RunStartErrorCode::WorkflowCommandConflict =>
         {
-            assert_eq!(refused.workflow_id(), workflow_id);
+            assert_eq!(refused.run_id(), workflow_id);
             node_ids(&database, workflow_id).await
         }
         (first_start, second_start) => panic!(
@@ -1111,17 +1110,13 @@ async fn a_blocking_resend_start_writes_the_refused_start_with_its_workflow_id()
         let refused = thread_runtime()
             .block_on(async { function.blocking().start() })
             .expect_err("a blocking start on a runtime thread is refused");
-        assert_eq!(
-            refused.code(),
-            WorkflowStartErrorCode::AsyncContext,
-            "{refused}"
-        );
+        assert_eq!(refused.code(), RunStartErrorCode::AsyncContext, "{refused}");
         let started = function
             .blocking()
             .resend_start(&refused)
             .expect("the blocking retry of the refused start")
             .workflow_id();
-        assert_eq!(started, refused.workflow_id());
+        assert_eq!(started, refused.run_id());
         started
     })
     .await;
@@ -1151,7 +1146,7 @@ async fn blocking_handle_reads_of_a_running_workflow() {
         let view = handle.blocking();
 
         let status = view.status();
-        assert!(matches!(status, Ok(WorkflowStatus::Active)), "{status:?}");
+        assert!(matches!(status, Ok(RunState::Active)), "{status:?}");
         let nodes = view.nodes().expect("the nodes of the workflow");
         match nodes.as_slice() {
             [node] => {
@@ -1213,7 +1208,7 @@ async fn blocking_pause_and_resume_move_the_workflow_between_running_and_paused(
         let paused = view.pause();
         assert!(matches!(paused, Ok(true)), "{paused:?}");
         let status = view.status();
-        assert!(matches!(status, Ok(WorkflowStatus::Paused)), "{status:?}");
+        assert!(matches!(status, Ok(RunState::Paused)), "{status:?}");
         let paused_again = view.pause();
         assert!(matches!(paused_again, Ok(false)), "{paused_again:?}");
         match view.get(wait_of(ENDED_WAIT)) {
@@ -1223,7 +1218,7 @@ async fn blocking_pause_and_resume_move_the_workflow_between_running_and_paused(
         let resumed = view.resume();
         assert!(matches!(resumed, Ok(true)), "{resumed:?}");
         let status = view.status();
-        assert!(matches!(status, Ok(WorkflowStatus::Active)), "{status:?}");
+        assert!(matches!(status, Ok(RunState::Active)), "{status:?}");
         let resumed_again = view.resume();
         assert!(matches!(resumed_again, Ok(false)), "{resumed_again:?}");
     })
@@ -1246,10 +1241,7 @@ async fn a_blocking_cancel_ends_the_workflow_as_cancelled() {
 
         view.cancel().expect("the blocking cancel");
         let status = view.status();
-        assert!(
-            matches!(status, Ok(WorkflowStatus::Cancelled)),
-            "{status:?}"
-        );
+        assert!(matches!(status, Ok(RunState::Cancelled)), "{status:?}");
         match view.get(wait_of(ENDED_WAIT)) {
             Ok(TaskOutcome::Failed(error)) => {
                 assert_eq!(error.code().as_str(), "RUN_CANCELLED");
@@ -1260,10 +1252,7 @@ async fn a_blocking_cancel_ends_the_workflow_as_cancelled() {
         assert!(matches!(paused, Ok(false)), "{paused:?}");
         view.cancel().expect("a cancel of an ended workflow");
         let status = view.status();
-        assert!(
-            matches!(status, Ok(WorkflowStatus::Cancelled)),
-            "{status:?}"
-        );
+        assert!(matches!(status, Ok(RunState::Cancelled)), "{status:?}");
     })
     .await;
     worker.close().await;
@@ -1289,10 +1278,7 @@ async fn blocking_handle_reads_of_a_completed_workflow_answer_its_result() {
         let view = handle.blocking();
 
         let status = view.status();
-        assert!(
-            matches!(status, Ok(WorkflowStatus::Completed)),
-            "{status:?}"
-        );
+        assert!(matches!(status, Ok(RunState::Completed)), "{status:?}");
         match view.get(WaitLimit::NoLimit) {
             Ok(TaskOutcome::Succeeded(value)) => assert_eq!(value, ANSWER),
             other => panic!("expected the result {ANSWER}, got {other:?}"),
@@ -1316,7 +1302,7 @@ async fn blocking_handle_reads_of_a_completed_workflow_answer_its_result() {
 }
 
 /// A workflow id that no row holds: every handle method is
-/// `WORKFLOW_NOT_FOUND`, and `get` and `result_for` are `RUN_NOT_FOUND`.
+/// `RUN_NOT_FOUND`, and `get` and `result_for` are `RUN_NOT_FOUND`.
 #[tokio::test]
 async fn blocking_handle_methods_of_an_unknown_workflow_are_workflow_not_found() {
     let (database, worker) = covered_database().await;

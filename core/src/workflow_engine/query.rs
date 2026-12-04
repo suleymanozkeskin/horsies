@@ -852,7 +852,7 @@ mod wait_tests {
         let workflow_id = Uuid::new_v4();
         let persisted = TaskError {
             error_code: OutcomeCode::RunExpired.into(),
-            message: Some("paused_workflow_cancel_after elapsed: 3600 seconds".to_owned()),
+            message: Some("paused_run_cancel_after elapsed: 3600 seconds".to_owned()),
             exception: None,
             data: Some(crate::core::codec::JsonText::of_engine_value(
                 &serde_json::json!({

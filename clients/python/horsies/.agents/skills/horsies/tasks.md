@@ -131,7 +131,7 @@ def read_fence(runtime: TaskRuntime, *, order_id: str) -> Result[FencingToken, T
 ```
 
 - Rules: the first parameter, before the `*`; the annotation is exactly `TaskRuntime` (not `TaskRuntime | None`); no default; any name. `TaskRuntime` in any other place (keyword-only, a second positional parameter, a model field, the ok type) raises `HRS-105`.
-- Not part of the wire contract: `.send()`, `.node()()`, a schedule and a workflow node do not supply it. A kwarg with its name is refused (`TaskSendValidationFailed`, `HRS-205` for a schedule, `WORKFLOW_KWARGS_NOT_SERIALIZABLE` for a node).
+- Not part of the wire contract: `.send()`, `.node()()`, a schedule and a workflow node do not supply it. A kwarg with its name is refused (`TaskSendValidationFailed`, `HRS-205` for a schedule, `GRAPH_INPUT_NOT_SERIALIZABLE` for a node).
 - Direct call (tests): `read_fence(TaskRuntime.for_test(task_id=uuid.uuid4(), attempt=second_attempt), order_id='o-1')`. `attempt` is an `AttemptNumber` (default the first attempt). `max_retries` is a `MaxRetries` (default 0; `MaxRetries.parse(3)` returns `Ok(MaxRetries)`, or `Err(MaxRetriesRefused)` outside 0 to 20). `cancel_state` is a `RunCancelState` (default `CancelNotRequested()`). `AttemptNumber.parse(2)` returns `Ok(AttemptNumber)`, or `Err(AttemptNumberRefused)` for a number outside 1 to `2**31`. `for_test` cannot fail.
 - `runtime.fencing_token` is a frozen `FencingToken(task_id: uuid.UUID, value: int)`. Two reads in one attempt give the same token. An attempt that runs after another attempt of the same task gives a strictly greater `value`. No clock. Today `value` is the attempt number (1 to 21); compare values of one task id, do not depend on the number.
 - Pattern: use the task id in the fence key; at the start of the body take the fence (write the token when the stored value is lower or equal; no row changed means a later attempt holds it: stop); make each later write conditional on the stored value (one conditional statement, or a transaction that locks the fence row `FOR SHARE`). A read with no lock, then a write, is not enough.
@@ -325,7 +325,7 @@ Terminal lifecycle outcomes for tasks and workflows:
 - `TASK_EXPIRED` — task's `good_until` deadline passed before execution started (PENDING or CLAIMED)
 - `TASK_TIMEOUT` — task exceeded its `timeout_ms`; child process killed, retry opt-in via `retry_for`
 - `RUN_PAUSED` — workflow is paused
-- `RUN_EXPIRED` — a paused workflow passed `paused_workflow_cancel_after` and expired; `data` holds the policy name and the age
+- `RUN_EXPIRED` — a paused workflow passed `paused_run_cancel_after` and expired; `data` holds the policy name and the age
 - `RUN_FAILED` — workflow has failed
 - `RUN_CANCELLED` — workflow was cancelled
 - `UPSTREAM_SKIPPED` — upstream task was skipped

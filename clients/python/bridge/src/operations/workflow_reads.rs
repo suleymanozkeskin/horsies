@@ -5,8 +5,8 @@
 //! Each read returns the stored values as text, one record class per answer.
 //! The Python `WorkflowHandle` decodes a result envelope with its own output
 //! type, as before the switch. A failed read is the generated class of the
-//! core's `WorkflowHandleError` (`WorkflowHandleDatabaseOperationFailed` or
-//! `WorkflowHandleStoredDataInvalid`, `HandleFailure` in `workflow_lifecycle`) with
+//! core's `RunHandleError` (`RunHandleDatabaseOperationFailed` or
+//! `RunHandleStoredDataInvalid`, `HandleFailure` in `workflow_lifecycle`) with
 //! the core's message; no workflow is `WorkflowAbsent`. A row that does not
 //! decode panics in the core and raises `PanicException`.
 
@@ -16,7 +16,7 @@ use chrono::{DateTime, Utc};
 use horsies_core::catalog::CodeEnum;
 use horsies_core::{
     BrokerError, HandleOperation, HandleResult, NodeResultRead, NodeResultsRead, NodesRead,
-    RunState, StoredNode, StoredNodeResult, WorkflowEnd, WorkflowHandleError, WorkflowWait,
+    RunHandleError, RunState, StoredNode, StoredNodeResult, WorkflowEnd, WorkflowWait,
 };
 use pyo3::prelude::*;
 use pyo3::IntoPyObjectExt;
@@ -224,22 +224,23 @@ impl<'py> IntoPyObject<'py> for WorkflowReadOutcome {
 fn failed_read(
     operation: HandleOperation,
     workflow_id: Uuid,
-    error: WorkflowHandleError,
+    error: RunHandleError,
 ) -> WorkflowReadOutcome {
     match error {
-        WorkflowHandleError::NotFound { .. } => {
+        RunHandleError::NotFound { .. } => {
             WorkflowReadOutcome::Absent(WorkflowAbsent { workflow_id })
         }
-        WorkflowHandleError::DatabaseOperationFailed { .. }
-        | WorkflowHandleError::StoredDataInvalid { .. } => {
+        RunHandleError::DatabaseOperationFailed { .. }
+        | RunHandleError::StoredDataInvalid { .. } => {
             WorkflowReadOutcome::Failed(HandleFailure { operation, error })
         }
-        WorkflowHandleError::ResumeRecoveryFailed { .. }
-        | WorkflowHandleError::AsyncContext { .. } => panic!(
-            "a read of workflow {workflow_id} answered {} (a defect): {}",
-            error.code(),
-            error.message()
-        ),
+        RunHandleError::ResumeRecoveryFailed { .. } | RunHandleError::AsyncContext { .. } => {
+            panic!(
+                "a read of workflow {workflow_id} answered {} (a defect): {}",
+                error.code(),
+                error.message()
+            )
+        }
     }
 }
 
@@ -423,48 +424,46 @@ pub async fn workflow_nodes_operation(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use horsies_core::{TerminalErrorStatus, WorkflowHandleErrorCode};
+    use horsies_core::{RunHandleErrorCode, TerminalErrorStatus};
 
     fn workflow() -> Uuid {
         Uuid::from_u128(11)
     }
 
-    fn handle_error(code: WorkflowHandleErrorCode, retryable: bool) -> WorkflowHandleError {
+    fn handle_error(code: RunHandleErrorCode, retryable: bool) -> RunHandleError {
         let message = format!("planned {code}");
         let workflow_id = workflow();
         let cause = || {
             horsies_core::WorkflowError::Broker(BrokerError::ConnectionFailed("refused".to_owned()))
         };
         match code {
-            WorkflowHandleErrorCode::WorkflowNotFound => WorkflowHandleError::NotFound {
+            RunHandleErrorCode::RunNotFound => RunHandleError::NotFound {
                 message,
-                workflow_id,
+                run_id: workflow_id,
             },
-            WorkflowHandleErrorCode::DatabaseOperationFailed => {
-                WorkflowHandleError::DatabaseOperationFailed {
+            RunHandleErrorCode::DatabaseOperationFailed => {
+                RunHandleError::DatabaseOperationFailed {
                     message,
                     retryable,
-                    workflow_id,
+                    run_id: workflow_id,
                     cause: cause(),
                 }
             }
-            WorkflowHandleErrorCode::StoredDataInvalid => WorkflowHandleError::StoredDataInvalid {
+            RunHandleErrorCode::StoredDataInvalid => RunHandleError::StoredDataInvalid {
                 message,
-                workflow_id,
+                run_id: workflow_id,
                 cause: horsies_core::WorkflowError::InvalidStatus("BOGUS".to_owned()),
             },
-            WorkflowHandleErrorCode::ResumeRecoveryFailed => {
-                WorkflowHandleError::ResumeRecoveryFailed {
-                    message,
-                    workflow_id,
-                    cause: cause(),
-                }
-            }
-            WorkflowHandleErrorCode::AsyncContext => WorkflowHandleError::AsyncContext {
+            RunHandleErrorCode::ResumeRecoveryFailed => RunHandleError::ResumeRecoveryFailed {
                 message,
-                workflow_id,
+                run_id: workflow_id,
+                cause: cause(),
             },
-            WorkflowHandleErrorCode::InvalidWorkflowId => {
+            RunHandleErrorCode::AsyncContext => RunHandleError::AsyncContext {
+                message,
+                run_id: workflow_id,
+            },
+            RunHandleErrorCode::InvalidRunId => {
                 panic!("no handle operation gives {code}")
             }
         }
@@ -568,24 +567,18 @@ mod tests {
     fn a_failure_keeps_the_core_s_value_and_its_operation() {
         let WorkflowReadOutcome::Failed(failed) = status_outcome(
             workflow(),
-            Err(handle_error(
-                WorkflowHandleErrorCode::StoredDataInvalid,
-                false,
-            )),
+            Err(handle_error(RunHandleErrorCode::StoredDataInvalid, false)),
         ) else {
             panic!("a stored status outside the enum gives a failure");
         };
         assert_eq!(failed.operation, HandleOperation::Status);
-        assert_eq!(
-            failed.error.code(),
-            WorkflowHandleErrorCode::StoredDataInvalid
-        );
+        assert_eq!(failed.error.code(), RunHandleErrorCode::StoredDataInvalid);
         assert!(!failed.error.retryable());
         let WorkflowReadOutcome::Failed(failed) = node_result_outcome(
             workflow(),
             "a".to_owned(),
             Err(handle_error(
-                WorkflowHandleErrorCode::DatabaseOperationFailed,
+                RunHandleErrorCode::DatabaseOperationFailed,
                 true,
             )),
         ) else {
@@ -616,10 +609,7 @@ mod tests {
         assert!(matches!(
             status_outcome(
                 workflow(),
-                Err(handle_error(
-                    WorkflowHandleErrorCode::WorkflowNotFound,
-                    false
-                ))
+                Err(handle_error(RunHandleErrorCode::RunNotFound, false))
             ),
             WorkflowReadOutcome::Absent(_)
         ));
@@ -656,7 +646,7 @@ mod tests {
         let _ = nodes_outcome(
             workflow(),
             Err(handle_error(
-                WorkflowHandleErrorCode::ResumeRecoveryFailed,
+                RunHandleErrorCode::ResumeRecoveryFailed,
                 false,
             )),
         );

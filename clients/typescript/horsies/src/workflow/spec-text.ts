@@ -1,4 +1,4 @@
-// The text of a spec data document: the wire value that the generated `workflowSpecDataToWire` gives, written as
+// The text of a spec data document: the wire value that the generated `graphWorkflowSpecDataToWire` gives, written as
 // compact JSON with the codec's string and integer texts (Python's `json.dumps` with `(",", ":")` separators). Map
 // members keep their order, so an integer-like queue name keeps its place.
 

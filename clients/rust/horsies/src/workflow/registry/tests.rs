@@ -300,7 +300,7 @@ fn an_empty_name_or_key_is_refused() {
     };
     assert_eq!(
         registry.register(no_name).unwrap_err().code,
-        Some(HorsiesErrorCode::WorkflowNoName)
+        Some(HorsiesErrorCode::GraphBuilderNoName)
     );
 }
 
@@ -311,7 +311,7 @@ fn a_spec_with_an_unregistered_child_is_refused() {
     let refused = registry.prepare(&spec).unwrap_err();
     assert_eq!(
         refused.code,
-        Some(HorsiesErrorCode::WorkflowMissingRequiredParams)
+        Some(HorsiesErrorCode::GraphMissingRequiredInput)
     );
     registry
         .register(Definition::with_params::<Countdown>(&tasks()))
@@ -644,7 +644,7 @@ fn a_repeat_with_the_same_params_at_once_is_reported() {
         .unwrap();
     assert_eq!(
         codes(&registry.check_findings()),
-        vec![Some(HorsiesErrorCode::WorkflowSubworkflowSelfNesting)]
+        vec![Some(HorsiesErrorCode::GraphChildGraphSelfNesting)]
     );
 }
 
@@ -659,7 +659,7 @@ fn a_nesting_past_the_depth_limit_at_once_is_reported() {
         .unwrap();
     assert_eq!(
         codes(&registry.check_findings()),
-        vec![Some(HorsiesErrorCode::WorkflowSubworkflowDepthLimit)]
+        vec![Some(HorsiesErrorCode::GraphChildGraphDepthLimit)]
     );
 }
 
@@ -677,15 +677,15 @@ fn a_walk_past_the_bound_of_builds_stops_with_one_finding() {
         .unwrap();
     assert_eq!(
         codes(&registry.check_findings_within(SMALL_BUILD_BOUND)),
-        vec![Some(HorsiesErrorCode::WorkflowCheckBuildLimit)]
+        vec![Some(HorsiesErrorCode::GraphCheckBuildLimit)]
     );
 }
 
 #[test]
 fn the_check_bound_is_the_nodes_of_a_spec_times_the_depth_limit() {
     assert_eq!(
-        MAX_CHECK_SUBWORKFLOW_BUILDS,
-        horsies_core::core::workflow::spec::MAX_WORKFLOW_NODES * MAX_SUBWORKFLOW_DEPTH as usize
+        MAX_CHECK_CHILD_GRAPH_BUILDS,
+        horsies_core::core::workflow::spec::MAX_GRAPH_NODES * MAX_CHILD_GRAPH_DEPTH as usize
     );
 }
 
@@ -697,10 +697,7 @@ fn the_budget_grants_the_bound_then_refuses_once_then_again() {
     }
     match budget.take("node") {
         BuildDecision::RefusedFirst(finding) => {
-            assert_eq!(
-                finding.code,
-                Some(HorsiesErrorCode::WorkflowCheckBuildLimit)
-            );
+            assert_eq!(finding.code, Some(HorsiesErrorCode::GraphCheckBuildLimit));
         }
         other => panic!("expected the first refusal, got {other:?}"),
     }
@@ -718,7 +715,7 @@ fn a_check_case_that_its_builder_refuses_is_reported() {
     }]);
     assert_eq!(
         codes(&registry.check_findings()),
-        vec![Some(HorsiesErrorCode::WorkflowCheckCaseInvalid)]
+        vec![Some(HorsiesErrorCode::GraphCheckCaseInvalid)]
     );
 }
 
@@ -736,7 +733,7 @@ fn a_refused_check_case_keeps_the_code_and_the_text_of_its_error() {
     let findings = registry.check_findings();
     assert_eq!(
         codes(&findings),
-        vec![Some(HorsiesErrorCode::WorkflowCheckCaseInvalid)]
+        vec![Some(HorsiesErrorCode::GraphCheckCaseInvalid)]
     );
     let text = findings[0].to_string();
     assert!(text.contains("config_err"), "{text}");
@@ -792,7 +789,7 @@ fn the_decision_stops_at_the_depth_limit() {
         params_text: "{}".to_owned(),
         start,
     };
-    let path: Vec<NestingStep> = (0..MAX_SUBWORKFLOW_DEPTH as usize)
+    let path: Vec<NestingStep> = (0..MAX_CHILD_GRAPH_DEPTH as usize)
         .map(|level| step(&format!("level{level}"), ChildStart::AfterDependencies))
         .collect();
     assert!(matches!(
@@ -859,6 +856,6 @@ fn a_check_case_that_panics_is_reported() {
     }]);
     assert_eq!(
         codes(&registry.check_findings()),
-        vec![Some(HorsiesErrorCode::WorkflowCheckBuilderException)]
+        vec![Some(HorsiesErrorCode::GraphBuilderException)]
     );
 }

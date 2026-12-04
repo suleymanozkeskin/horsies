@@ -98,7 +98,7 @@ describe('submitting', () => {
     expect(actionReducer(submitting, { type: 'not-found' })).toEqual(gone);
   });
 
-  it('returns to idle on 400 TASK_IS_WORKFLOW_TASK', () => {
+  it('returns to idle on 400 NOT_A_PLAIN_TASK', () => {
     expect(actionReducer(submitting, { type: 'workflow-managed' })).toEqual(IDLE);
   });
 

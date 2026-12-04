@@ -39,7 +39,7 @@ from horsies.core.types.result import Err, Ok, Result
 from horsies.core.worker import child_runner
 from horsies.core.worker.child_frames import NoTraceCarrier
 from horsies.core.worker.child_runner import RunTheTask
-from horsies.core.worker.run_return import NotInWorkflow, StartedRunning
+from horsies.core.worker.run_return import NotInRun, StartedRunning
 from horsies.core.worker.task_loop import TaskLoop
 from tests.fixtures.run_return import wire_of
 
@@ -59,7 +59,7 @@ _CLAIMED_AT: Final = datetime(2026, 12, 3, 9, 0, tzinfo=timezone.utc)
 
 _STARTED: Final = StartedRunning(
     datetime(2026, 12, 3, 9, 0, 1, tzinfo=timezone.utc),
-    NotInWorkflow(),
+    NotInRun(),
 )
 """The start that the stubbed RUNNING update returns."""
 

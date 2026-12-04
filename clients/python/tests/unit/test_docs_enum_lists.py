@@ -28,7 +28,7 @@ level: `<!-- members: E -->`, or `{/* members: E */}` in `.mdx`.
 - `members: E subset`: each key is a member of `E`.
 Every row of a marked list has a key. A key that matches a member by a
 value other than its name, followed by an upper snake case token, must be
-followed by that member's name (`HRS-001 WORKFLOW_NO_NAME`).
+followed by that member's name (`HRS-001 GRAPH_BUILDER_NO_NAME`).
 
 Lists that name their enum are checked as full lists without a marker:
 - an inline list `E: a, b, c` (code spans or bare tokens) in a paragraph or

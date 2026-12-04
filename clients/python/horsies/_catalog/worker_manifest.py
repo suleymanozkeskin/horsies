@@ -88,9 +88,9 @@ __all__ = [
     'TerminalRecordRetentionHours',
     'TerminalRecordRetentionNoPruning',
     'TerminalRecordRetention',
-    'PausedWorkflowExpiryAfter',
-    'PausedWorkflowExpiryNoExpiry',
-    'PausedWorkflowExpiry',
+    'PausedRunExpiryAfter',
+    'PausedRunExpiryNoExpiry',
+    'PausedRunExpiry',
     'QueueRetentionDays',
     'QueueRetentionForever',
     'QueueRetention',
@@ -1050,7 +1050,7 @@ type TerminalRecordRetention = TerminalRecordRetentionHours | TerminalRecordRete
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class PausedWorkflowExpiryAfter:
+class PausedRunExpiryAfter:
     """A workflow paused for longer than `micros` microseconds expires."""
 
     kind: Literal['AFTER'] = 'AFTER'
@@ -1059,13 +1059,13 @@ class PausedWorkflowExpiryAfter:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class PausedWorkflowExpiryNoExpiry:
+class PausedRunExpiryNoExpiry:
     """A paused workflow never expires."""
 
     kind: Literal['NO_EXPIRY'] = 'NO_EXPIRY'
 
 
-type PausedWorkflowExpiry = PausedWorkflowExpiryAfter | PausedWorkflowExpiryNoExpiry
+type PausedRunExpiry = PausedRunExpiryAfter | PausedRunExpiryNoExpiry
 """When a paused workflow expires."""
 
 
@@ -1097,7 +1097,7 @@ class RetentionManifest:
 
     terminal_record_retention: TerminalRecordRetention
 
-    paused_workflow_cancel_after: PausedWorkflowExpiry
+    paused_run_cancel_after: PausedRunExpiry
 
     history_leaf_horizon_days: int
 

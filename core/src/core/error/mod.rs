@@ -7,7 +7,7 @@ use crate::catalog::CodeEnum;
 /// Error category corresponding to Python's exception subclass hierarchy.
 ///
 /// Python has four exception subclasses of `HorsiesError`:
-/// - `WorkflowValidationError` -- workflow spec validation failures
+/// - the graph workflow validation error class -- graph spec validation failures
 /// - `TaskDefinitionError` -- task definition problems
 /// - `ConfigurationError` -- app/broker configuration issues
 /// - `RegistryError` -- task/workflow registry operations
@@ -16,8 +16,9 @@ use crate::catalog::CodeEnum;
 /// type-level discrimination via `match error.category()`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum HorsiesErrorCategory {
-    /// Workflow validation errors (HRS-001-HRS-099). Maps to Python's `WorkflowValidationError`.
-    Workflow,
+    /// Graph workflow validation errors (HRS-001-HRS-099). Maps to the Python
+    /// class for graph workflow validation errors.
+    GraphWorkflow,
     /// Task definition errors (HRS-100-HRS-199). Maps to Python's `TaskDefinitionError`.
     Task,
     /// Configuration/broker errors (HRS-200-HRS-299). Maps to Python's `ConfigurationError`.
@@ -29,7 +30,7 @@ pub enum HorsiesErrorCategory {
 impl std::fmt::Display for HorsiesErrorCategory {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Workflow => write!(f, "workflow validation"),
+            Self::GraphWorkflow => write!(f, "graph workflow validation"),
             Self::Task => write!(f, "task definition"),
             Self::Config => write!(f, "configuration"),
             Self::Registry => write!(f, "registry"),
@@ -40,7 +41,7 @@ impl std::fmt::Display for HorsiesErrorCategory {
 /// Error codes for startup/validation errors.
 ///
 /// Organized by category:
-/// - HRS-001-HRS-099: Workflow validation
+/// - HRS-001-HRS-099: Graph workflow validation
 /// - HRS-100-HRS-199: Task definition
 /// - HRS-200-HRS-299: Config/broker
 /// - HRS-300-HRS-399: Registry
@@ -64,53 +65,53 @@ impl std::fmt::Display for HorsiesErrorCategory {
 )]
 #[code_catalog(module = "error_codes", values = "equal_text")]
 pub enum HorsiesErrorCode {
-    // Workflow validation (HRS-001-HRS-099)
+    // Graph workflow validation (HRS-001-HRS-099)
     /// The workflow has no name.
     #[code_catalog(value = "HRS-001")]
-    WorkflowNoName,
+    GraphBuilderNoName,
     /// The workflow has no nodes.
     #[code_catalog(value = "HRS-002")]
-    WorkflowNoNodes,
+    GraphNoNodes,
     /// A node id reference is not valid, or `key()` is called on a node with
     /// no `node_id`.
     #[code_catalog(value = "HRS-003")]
-    WorkflowInvalidNodeId,
+    GraphInvalidNodeId,
     /// Two nodes have the same node id.
     #[code_catalog(value = "HRS-004")]
-    WorkflowDuplicateNodeId,
+    GraphDuplicateNodeId,
     /// The workflow has no root node.
     #[code_catalog(value = "HRS-005")]
-    WorkflowNoRootTasks,
+    GraphNoRootNodes,
     /// A dependency is not valid.
     #[code_catalog(value = "HRS-006")]
-    WorkflowInvalidDependency,
+    GraphInvalidDependency,
     /// The dependencies of the workflow make a cycle.
     #[code_catalog(value = "HRS-007")]
-    WorkflowCycleDetected,
+    GraphCycleDetected,
     /// An `args_from` reference is not valid.
     #[code_catalog(value = "HRS-008")]
-    WorkflowInvalidArgsFrom,
+    GraphInvalidArgsFrom,
     /// A `workflow_context_from` reference is not valid.
     #[code_catalog(value = "HRS-009")]
-    WorkflowInvalidContextFrom,
+    GraphInvalidContextFrom,
     /// The workflow context parameter is missing.
     #[code_catalog(value = "HRS-010")]
-    WorkflowContextParameterMissing,
+    GraphContextParameterMissing,
     /// The output of the workflow is not valid.
     #[code_catalog(value = "HRS-011")]
-    WorkflowInvalidOutput,
+    GraphInvalidOutput,
     /// The success policy is not valid.
     #[code_catalog(value = "HRS-012")]
-    WorkflowInvalidSuccessPolicy,
+    GraphInvalidSuccessPolicy,
     /// The join setting is not valid.
     #[code_catalog(value = "HRS-013")]
-    WorkflowInvalidJoin,
+    GraphInvalidJoin,
     /// The queue of a node is not resolved.
     #[code_catalog(value = "HRS-014")]
-    WorkflowUnresolvedQueue,
+    GraphUnresolvedQueue,
     /// The priority of a node is not resolved.
     #[code_catalog(value = "HRS-015")]
-    WorkflowUnresolvedPriority,
+    GraphUnresolvedPriority,
     /// A workflow definition or spec has no `definition_key`.
     #[code_catalog(value = "HRS-016")]
     WorkflowNoDefinitionKey,
@@ -119,18 +120,18 @@ pub enum HorsiesErrorCode {
     WorkflowDuplicateDefinitionKey,
     /// A sub-workflow has no app reference.
     #[code_catalog(value = "HRS-018")]
-    WorkflowSubworkflowAppMissing,
+    GraphChildBuilderAppMissing,
     /// A node input or an `args_from` names a key that the task or the child
     /// workflow does not take.
     #[code_catalog(value = "HRS-019")]
-    WorkflowInvalidKwargKey,
+    GraphUnknownInput,
     /// A node does not give a required parameter of its task or child
     /// workflow.
     #[code_catalog(value = "HRS-020")]
-    WorkflowMissingRequiredParams,
+    GraphMissingRequiredInput,
     /// A node's input object and its `args_from` name the same member.
     #[code_catalog(value = "HRS-021")]
-    WorkflowKwargsArgsFromOverlap,
+    GraphInputArgsFromOverlap,
     /// A sub-workflow node gives params to a child workflow whose definition
     /// takes none.
     #[code_catalog(value = "HRS-022")]
@@ -138,34 +139,34 @@ pub enum HorsiesErrorCode {
     /// The result type of an `args_from` source does not match the type of
     /// the parameter that it fills.
     #[code_catalog(value = "HRS-024")]
-    WorkflowArgsFromTypeMismatch,
+    GraphArgsFromTypeMismatch,
     /// The type of the output node does not match the output type of the
     /// workflow spec.
     #[code_catalog(value = "HRS-025")]
-    WorkflowOutputTypeMismatch,
+    GraphOutputTypeMismatch,
     /// A node's input is positional (not a JSON object) while the node takes
     /// `args_from` or `workflow_context_from` members, which merge only into an
     /// object.
     #[code_catalog(value = "HRS-026")]
-    WorkflowPositionalArgsNotSupported,
+    GraphPositionalInputNotSupported,
     /// A workflow builder with parameters has no check cases.
     #[code_catalog(value = "HRS-027")]
-    WorkflowCheckCasesRequired,
+    GraphCheckCasesRequired,
     /// A check case of a workflow builder is not valid.
     #[code_catalog(value = "HRS-028")]
-    WorkflowCheckCaseInvalid,
+    GraphCheckCaseInvalid,
     /// A workflow builder raised an exception or returned no workflow spec,
     /// or `build_with()` returned a spec that the call did not build.
     #[code_catalog(value = "HRS-029")]
-    WorkflowCheckBuilderException,
+    GraphBuilderException,
     /// A function returns a workflow spec and is not decorated as a workflow
     /// builder.
     #[code_catalog(value = "HRS-030")]
-    WorkflowCheckUndecoratedBuilder,
+    GraphSpecOutsideBuilder,
     /// A node's static input does not encode, or does not read back with the
     /// input type of its task or child workflow.
     #[code_catalog(value = "HRS-031")]
-    WorkflowKwargsNotSerializable,
+    GraphInputNotSerializable,
     /// A given `workflow_id` is not a UUID.
     #[code_catalog(value = "HRS-032")]
     WorkflowInvalidId,
@@ -175,25 +176,35 @@ pub enum HorsiesErrorCode {
     WorkflowInvalidDefinitionConfig,
     /// A node's priority is outside 1 to 100.
     #[code_catalog(value = "HRS-034")]
-    WorkflowInvalidPriority,
+    GraphInvalidPriority,
     /// A node sets a `good_until` with no time zone.
     #[code_catalog(value = "HRS-035")]
-    WorkflowNaiveGoodUntil,
+    GraphNaiveGoodUntil,
     /// A nesting of sub-workflows passes the depth limit for certain.
     #[code_catalog(value = "HRS-036")]
-    WorkflowSubworkflowDepthLimit,
+    GraphChildGraphDepthLimit,
     /// A sub-workflow includes its own definition with the same params, and
     /// no node between the two waits for other nodes.
     #[code_catalog(value = "HRS-037")]
-    WorkflowSubworkflowSelfNesting,
-    /// A workflow spec has more than `MAX_WORKFLOW_NODES` (10,000) nodes.
+    GraphChildGraphSelfNesting,
+    /// A workflow spec has more than `MAX_GRAPH_NODES` (10,000) nodes.
     #[code_catalog(value = "HRS-038")]
-    WorkflowTooManyNodes,
+    GraphTooManyNodes,
     /// The nesting walk of `check` for one root workflow reached its bound of
-    /// builds of child workflows (`MAX_CHECK_SUBWORKFLOW_BUILDS`), so the
+    /// builds of child workflows (`MAX_CHECK_CHILD_GRAPH_BUILDS`), so the
     /// walk stopped and part of the nesting is not checked.
     #[code_catalog(value = "HRS-039")]
-    WorkflowCheckBuildLimit,
+    GraphCheckBuildLimit,
+    /// `AllowFailed.ONLY` is set on a node whose join is not `all`.
+    #[code_catalog(value = "HRS-040")]
+    GraphAllowFailedOnlyRequiresJoinAll,
+    /// A node that `AllowFailed.ONLY` lists is not a direct dependency of
+    /// the node.
+    #[code_catalog(value = "HRS-041")]
+    GraphAllowFailedOnlyNotADependency,
+    /// `AllowFailed.ONLY` has an empty dependency list.
+    #[code_catalog(value = "HRS-042")]
+    GraphAllowFailedOnlyEmpty,
 
     // Task definition (HRS-100-HRS-199)
     /// The task function has no return type.
@@ -385,7 +396,14 @@ pub enum HorsiesErrorCode {
     /// The Rust client refuses `<task>::node()` before
     /// `<task>::register(&mut app)` with it.
     #[code_catalog(value = "HRS-302")]
-    WorkflowUnregisteredTask,
+    GraphUnregisteredTask,
+    /// Two graph workflow builders are registered under one name.
+    #[code_catalog(value = "HRS-303")]
+    GraphBuilderDuplicateName,
+    /// A child node or a schedule names a graph workflow builder that the
+    /// app does not register.
+    #[code_catalog(value = "HRS-304")]
+    GraphBuilderNotRegistered,
 }
 
 impl HorsiesErrorCode {
@@ -402,44 +420,47 @@ impl HorsiesErrorCode {
     /// to Python's exception subclass hierarchy.
     pub fn category(&self) -> HorsiesErrorCategory {
         match self {
-            Self::WorkflowNoName
-            | Self::WorkflowNoNodes
-            | Self::WorkflowInvalidNodeId
-            | Self::WorkflowDuplicateNodeId
-            | Self::WorkflowNoRootTasks
-            | Self::WorkflowInvalidDependency
-            | Self::WorkflowCycleDetected
-            | Self::WorkflowInvalidArgsFrom
-            | Self::WorkflowInvalidContextFrom
-            | Self::WorkflowContextParameterMissing
-            | Self::WorkflowInvalidOutput
-            | Self::WorkflowInvalidSuccessPolicy
-            | Self::WorkflowInvalidJoin
-            | Self::WorkflowUnresolvedQueue
-            | Self::WorkflowUnresolvedPriority
+            Self::GraphBuilderNoName
+            | Self::GraphNoNodes
+            | Self::GraphInvalidNodeId
+            | Self::GraphDuplicateNodeId
+            | Self::GraphNoRootNodes
+            | Self::GraphInvalidDependency
+            | Self::GraphCycleDetected
+            | Self::GraphInvalidArgsFrom
+            | Self::GraphInvalidContextFrom
+            | Self::GraphContextParameterMissing
+            | Self::GraphInvalidOutput
+            | Self::GraphInvalidSuccessPolicy
+            | Self::GraphInvalidJoin
+            | Self::GraphUnresolvedQueue
+            | Self::GraphUnresolvedPriority
             | Self::WorkflowNoDefinitionKey
             | Self::WorkflowDuplicateDefinitionKey
-            | Self::WorkflowSubworkflowAppMissing
-            | Self::WorkflowInvalidKwargKey
-            | Self::WorkflowMissingRequiredParams
-            | Self::WorkflowKwargsArgsFromOverlap
+            | Self::GraphChildBuilderAppMissing
+            | Self::GraphUnknownInput
+            | Self::GraphMissingRequiredInput
+            | Self::GraphInputArgsFromOverlap
             | Self::WorkflowSubworkflowParamsRequireBuildWith
-            | Self::WorkflowArgsFromTypeMismatch
-            | Self::WorkflowOutputTypeMismatch
-            | Self::WorkflowPositionalArgsNotSupported
-            | Self::WorkflowCheckCasesRequired
-            | Self::WorkflowCheckCaseInvalid
-            | Self::WorkflowCheckBuilderException
-            | Self::WorkflowCheckUndecoratedBuilder
-            | Self::WorkflowKwargsNotSerializable
+            | Self::GraphArgsFromTypeMismatch
+            | Self::GraphOutputTypeMismatch
+            | Self::GraphPositionalInputNotSupported
+            | Self::GraphCheckCasesRequired
+            | Self::GraphCheckCaseInvalid
+            | Self::GraphBuilderException
+            | Self::GraphSpecOutsideBuilder
+            | Self::GraphInputNotSerializable
             | Self::WorkflowInvalidId
             | Self::WorkflowInvalidDefinitionConfig
-            | Self::WorkflowInvalidPriority
-            | Self::WorkflowNaiveGoodUntil
-            | Self::WorkflowSubworkflowDepthLimit
-            | Self::WorkflowSubworkflowSelfNesting
-            | Self::WorkflowTooManyNodes
-            | Self::WorkflowCheckBuildLimit => HorsiesErrorCategory::Workflow,
+            | Self::GraphInvalidPriority
+            | Self::GraphNaiveGoodUntil
+            | Self::GraphChildGraphDepthLimit
+            | Self::GraphChildGraphSelfNesting
+            | Self::GraphTooManyNodes
+            | Self::GraphCheckBuildLimit
+            | Self::GraphAllowFailedOnlyRequiresJoinAll
+            | Self::GraphAllowFailedOnlyNotADependency
+            | Self::GraphAllowFailedOnlyEmpty => HorsiesErrorCategory::GraphWorkflow,
 
             Self::TaskNoReturnType
             | Self::TaskInvalidReturnType
@@ -492,15 +513,17 @@ impl HorsiesErrorCode {
             | Self::KeyHorizonAboveRetention
             | Self::ConfigInvalidAppDatabases => HorsiesErrorCategory::Config,
 
-            Self::TaskNotRegistered | Self::TaskDuplicateName | Self::WorkflowUnregisteredTask => {
-                HorsiesErrorCategory::Registry
-            }
+            Self::TaskNotRegistered
+            | Self::TaskDuplicateName
+            | Self::GraphUnregisteredTask
+            | Self::GraphBuilderDuplicateName
+            | Self::GraphBuilderNotRegistered => HorsiesErrorCategory::Registry,
         }
     }
 
-    /// Returns true if this is a workflow validation error (HRS-001-HRS-099).
-    pub fn is_workflow_error(&self) -> bool {
-        self.category() == HorsiesErrorCategory::Workflow
+    /// Returns true if this is a graph workflow validation error (HRS-001-HRS-099).
+    pub fn is_graph_workflow_error(&self) -> bool {
+        self.category() == HorsiesErrorCategory::GraphWorkflow
     }
 
     /// Returns true if this is a task definition error (HRS-100-HRS-199).
@@ -600,9 +623,9 @@ impl HorsiesError {
         self.category() == Some(category)
     }
 
-    /// Returns true if this is a workflow validation error.
-    pub fn is_workflow_error(&self) -> bool {
-        self.is_category(HorsiesErrorCategory::Workflow)
+    /// Returns true if this is a graph workflow validation error.
+    pub fn is_graph_workflow_error(&self) -> bool {
+        self.is_category(HorsiesErrorCategory::GraphWorkflow)
     }
 
     /// Returns true if this is a task definition error.
@@ -740,12 +763,39 @@ impl From<ValidationReport> for HorsiesError {
 mod tests {
     use super::*;
 
+    /// The codes that the graph names add: their numbers and categories.
+    #[test]
+    fn graph_check_codes_have_their_numbers_and_categories() {
+        let graph = [
+            (
+                HorsiesErrorCode::GraphAllowFailedOnlyRequiresJoinAll,
+                "HRS-040",
+            ),
+            (
+                HorsiesErrorCode::GraphAllowFailedOnlyNotADependency,
+                "HRS-041",
+            ),
+            (HorsiesErrorCode::GraphAllowFailedOnlyEmpty, "HRS-042"),
+        ];
+        for (code, text) in graph {
+            assert_eq!(code.as_code_str(), text);
+            assert_eq!(code.category(), HorsiesErrorCategory::GraphWorkflow);
+            assert!(code.is_graph_workflow_error());
+        }
+        let registry = [
+            (HorsiesErrorCode::GraphUnregisteredTask, "HRS-302"),
+            (HorsiesErrorCode::GraphBuilderDuplicateName, "HRS-303"),
+            (HorsiesErrorCode::GraphBuilderNotRegistered, "HRS-304"),
+        ];
+        for (code, text) in registry {
+            assert_eq!(code.as_code_str(), text);
+            assert_eq!(code.category(), HorsiesErrorCategory::Registry);
+        }
+    }
+
     #[test]
     fn error_code_display() {
-        assert_eq!(
-            HorsiesErrorCode::WorkflowCycleDetected.to_string(),
-            "HRS-007"
-        );
+        assert_eq!(HorsiesErrorCode::GraphCycleDetected.to_string(), "HRS-007");
         assert_eq!(HorsiesErrorCode::TaskNotRegistered.to_string(), "HRS-300");
         assert_eq!(
             HorsiesErrorCode::ConfigInvalidRetention.to_string(),
@@ -797,7 +847,7 @@ mod tests {
     #[test]
     fn horsies_error_builder() {
         let err = HorsiesError::new("cycle detected in workflow DAG")
-            .with_code(HorsiesErrorCode::WorkflowCycleDetected)
+            .with_code(HorsiesErrorCode::GraphCycleDetected)
             .with_note("workflows must be acyclic directed graphs")
             .with_help("remove circular dependencies between tasks");
 
@@ -853,7 +903,7 @@ mod tests {
                 "{code:?}: {text}"
             );
             let hundred = match code.category() {
-                HorsiesErrorCategory::Workflow => '0',
+                HorsiesErrorCategory::GraphWorkflow => '0',
                 HorsiesErrorCategory::Task => '1',
                 HorsiesErrorCategory::Config => '2',
                 HorsiesErrorCategory::Registry => '3',
@@ -883,19 +933,19 @@ mod tests {
     /// `is_registry_error()` alike.
     #[test]
     fn the_unregistered_workflow_task_code_is_a_registry_error() {
-        let code = HorsiesErrorCode::WorkflowUnregisteredTask;
+        let code = HorsiesErrorCode::GraphUnregisteredTask;
         assert_eq!(code.as_code_str(), "HRS-302");
         assert_eq!(code.category(), HorsiesErrorCategory::Registry);
         assert!(code.is_registry_error());
-        assert!(!code.is_workflow_error());
+        assert!(!code.is_graph_workflow_error());
     }
 
     // --- HorsiesErrorCode category helper tests ---
 
     #[test]
-    fn workflow_code_is_workflow_error_only() {
-        let code = HorsiesErrorCode::WorkflowCycleDetected;
-        assert!(code.is_workflow_error());
+    fn workflow_code_is_graph_workflow_error_only() {
+        let code = HorsiesErrorCode::GraphCycleDetected;
+        assert!(code.is_graph_workflow_error());
         assert!(!code.is_task_error());
         assert!(!code.is_config_error());
         assert!(!code.is_registry_error());
@@ -904,7 +954,7 @@ mod tests {
     #[test]
     fn task_code_is_task_error_only() {
         let code = HorsiesErrorCode::TaskInvalidOptions;
-        assert!(!code.is_workflow_error());
+        assert!(!code.is_graph_workflow_error());
         assert!(code.is_task_error());
         assert!(!code.is_config_error());
         assert!(!code.is_registry_error());
@@ -913,7 +963,7 @@ mod tests {
     #[test]
     fn config_code_is_config_error_only() {
         let code = HorsiesErrorCode::ConfigInvalidQueueMode;
-        assert!(!code.is_workflow_error());
+        assert!(!code.is_graph_workflow_error());
         assert!(!code.is_task_error());
         assert!(code.is_config_error());
         assert!(!code.is_registry_error());
@@ -922,7 +972,7 @@ mod tests {
     #[test]
     fn registry_code_is_registry_error_only() {
         let code = HorsiesErrorCode::TaskNotRegistered;
-        assert!(!code.is_workflow_error());
+        assert!(!code.is_graph_workflow_error());
         assert!(!code.is_task_error());
         assert!(!code.is_config_error());
         assert!(code.is_registry_error());
@@ -933,16 +983,16 @@ mod tests {
     #[test]
     fn error_code_category_workflow() {
         assert_eq!(
-            HorsiesErrorCode::WorkflowCycleDetected.category(),
-            HorsiesErrorCategory::Workflow
+            HorsiesErrorCode::GraphCycleDetected.category(),
+            HorsiesErrorCategory::GraphWorkflow
         );
         assert_eq!(
-            HorsiesErrorCode::WorkflowNoName.category(),
-            HorsiesErrorCategory::Workflow
+            HorsiesErrorCode::GraphBuilderNoName.category(),
+            HorsiesErrorCategory::GraphWorkflow
         );
         assert_eq!(
-            HorsiesErrorCode::WorkflowSubworkflowAppMissing.category(),
-            HorsiesErrorCategory::Workflow
+            HorsiesErrorCode::GraphChildBuilderAppMissing.category(),
+            HorsiesErrorCategory::GraphWorkflow
         );
     }
 
@@ -1006,8 +1056,8 @@ mod tests {
     #[test]
     fn error_category_display() {
         assert_eq!(
-            HorsiesErrorCategory::Workflow.to_string(),
-            "workflow validation"
+            HorsiesErrorCategory::GraphWorkflow.to_string(),
+            "graph workflow validation"
         );
         assert_eq!(HorsiesErrorCategory::Task.to_string(), "task definition");
         assert_eq!(HorsiesErrorCategory::Config.to_string(), "configuration");
@@ -1022,23 +1072,23 @@ mod tests {
             HorsiesError::new("bad config").with_code(HorsiesErrorCode::ConfigInvalidQueueMode);
         assert_eq!(err.category(), Some(HorsiesErrorCategory::Config));
         assert!(err.is_config_error());
-        assert!(!err.is_workflow_error());
+        assert!(!err.is_graph_workflow_error());
         assert!(!err.is_task_error());
         assert!(!err.is_registry_error());
     }
 
     #[test]
     fn horsies_error_category_workflow() {
-        let err = HorsiesError::new("cycle").with_code(HorsiesErrorCode::WorkflowCycleDetected);
-        assert_eq!(err.category(), Some(HorsiesErrorCategory::Workflow));
-        assert!(err.is_workflow_error());
+        let err = HorsiesError::new("cycle").with_code(HorsiesErrorCode::GraphCycleDetected);
+        assert_eq!(err.category(), Some(HorsiesErrorCategory::GraphWorkflow));
+        assert!(err.is_graph_workflow_error());
     }
 
     #[test]
     fn horsies_error_category_none_without_code() {
         let err = HorsiesError::new("generic error");
         assert_eq!(err.category(), None);
-        assert!(!err.is_workflow_error());
+        assert!(!err.is_graph_workflow_error());
         assert!(!err.is_task_error());
         assert!(!err.is_config_error());
         assert!(!err.is_registry_error());
@@ -1048,7 +1098,7 @@ mod tests {
     fn horsies_error_is_category() {
         let err = HorsiesError::new("not found").with_code(HorsiesErrorCode::TaskNotRegistered);
         assert!(err.is_category(HorsiesErrorCategory::Registry));
-        assert!(!err.is_category(HorsiesErrorCategory::Workflow));
+        assert!(!err.is_category(HorsiesErrorCategory::GraphWorkflow));
     }
 
     // -- HorsiesError creation and fluent API (ported from Python test_errors.py) --
@@ -1064,8 +1114,8 @@ mod tests {
 
     #[test]
     fn horsies_error_creation_with_code() {
-        let err = HorsiesError::new("bad cycle").with_code(HorsiesErrorCode::WorkflowCycleDetected);
-        assert_eq!(err.code, Some(HorsiesErrorCode::WorkflowCycleDetected));
+        let err = HorsiesError::new("bad cycle").with_code(HorsiesErrorCode::GraphCycleDetected);
+        assert_eq!(err.code, Some(HorsiesErrorCode::GraphCycleDetected));
         assert!(err.notes.is_empty());
         assert!(err.help_text.is_none());
     }
@@ -1073,7 +1123,7 @@ mod tests {
     #[test]
     fn horsies_error_fluent_api_chained() {
         let err = HorsiesError::new("problem")
-            .with_code(HorsiesErrorCode::WorkflowNoNodes)
+            .with_code(HorsiesErrorCode::GraphNoNodes)
             .with_note("first note")
             .with_note("second note")
             .with_help("try adding tasks");
@@ -1093,7 +1143,7 @@ mod tests {
     #[test]
     fn horsies_error_display_with_code() {
         let err =
-            HorsiesError::new("cycle detected").with_code(HorsiesErrorCode::WorkflowCycleDetected);
+            HorsiesError::new("cycle detected").with_code(HorsiesErrorCode::GraphCycleDetected);
         let s = err.to_string();
         assert!(s.contains("cycle detected"));
     }
@@ -1110,7 +1160,7 @@ mod tests {
     #[test]
     fn error_code_display_format() {
         // All error codes should display as "HRS-XXX" format.
-        let code = HorsiesErrorCode::WorkflowNoName;
+        let code = HorsiesErrorCode::GraphBuilderNoName;
         let s = code.to_string();
         assert!(
             s.starts_with("HRS-"),
@@ -1184,8 +1234,8 @@ mod tests {
     #[test]
     fn into_result_two_errors_message_contains_count() {
         let mut report = ValidationReport::new("test");
-        report.add(HorsiesError::new("err1").with_code(HorsiesErrorCode::WorkflowNoName));
-        report.add(HorsiesError::new("err2").with_code(HorsiesErrorCode::WorkflowNoNodes));
+        report.add(HorsiesError::new("err1").with_code(HorsiesErrorCode::GraphBuilderNoName));
+        report.add(HorsiesError::new("err2").with_code(HorsiesErrorCode::GraphNoNodes));
         let result: Result<(), HorsiesError> = report.into_result();
         let err = result.unwrap_err();
         assert!(

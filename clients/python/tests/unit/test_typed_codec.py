@@ -1741,10 +1741,10 @@ class TestDecodeTaskErrorPolymorphic:
             TaskError,
         )
         from horsies.core.models.workflow.context import SubWorkflowSummary
-        from horsies.core.models.workflow.enums import WorkflowStatus
+        from horsies.core.models.workflow.enums import RunState
 
         summary: SubWorkflowSummary[Any] = SubWorkflowSummary(
-            status=WorkflowStatus.FAILED,
+            status=RunState.FAILED,
             output=None,
             total_nodes=3,
             completed_nodes=1,
@@ -1767,7 +1767,7 @@ class TestDecodeTaskErrorPolymorphic:
         assert isinstance(decoded, SubWorkflowFailure)
         assert isinstance(decoded, TaskError)
         assert decoded.sub_workflow_id == 'wf-abc'
-        assert decoded.sub_workflow_summary.status == WorkflowStatus.FAILED
+        assert decoded.sub_workflow_summary.status == RunState.FAILED
         assert decoded.sub_workflow_summary.failed_nodes == 2
         assert decoded.sub_workflow_summary.error_summary == 'child boom'
 
@@ -1841,10 +1841,10 @@ class TestDecodeTaskErrorPolymorphic:
             SubWorkflowFailure,
         )
         from horsies.core.models.workflow.context import SubWorkflowSummary
-        from horsies.core.models.workflow.enums import WorkflowStatus
+        from horsies.core.models.workflow.enums import RunState
 
         summary: SubWorkflowSummary[Any] = SubWorkflowSummary(
-            status=WorkflowStatus.FAILED,
+            status=RunState.FAILED,
             output=None,
             total_nodes=2,
             completed_nodes=0,
@@ -1868,7 +1868,7 @@ class TestDecodeTaskErrorPolymorphic:
             case Failed(error=decoded_err):
                 assert isinstance(decoded_err, SubWorkflowFailure)
                 assert decoded_err.sub_workflow_id == 'wf-pq'
-                assert decoded_err.sub_workflow_summary.status == WorkflowStatus.FAILED
+                assert decoded_err.sub_workflow_summary.status == RunState.FAILED
                 assert decoded_err.sub_workflow_summary.failed_nodes == 2
                 assert (
                     decoded_err.sub_workflow_summary.error_summary

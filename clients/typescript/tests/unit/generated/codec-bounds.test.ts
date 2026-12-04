@@ -15,7 +15,7 @@ import {
   SUMMARY_OUTPUT_DEPTH_LIMIT,
   TASK_RESULT_ENVELOPE_KEY,
 } from "../../../horsies/src/_catalog/codec_bounds.ts";
-import { WorkflowStatus } from "../../../horsies/src/_catalog/status.ts";
+import { RunState } from "../../../horsies/src/_catalog/status.ts";
 import {
   BUILT_IN_TASK_CODES as CATALOG_BUILT_IN_TASK_CODES,
   RESERVED_NON_TASK_CODES as CATALOG_RESERVED_NON_TASK_CODES,
@@ -107,7 +107,7 @@ describe("the codec bounds and spellings of the generated catalog", () => {
   test("the public code and status lists are the lists of the generated catalog", () => {
     expect(BUILT_IN_TASK_CODES).toBe(CATALOG_BUILT_IN_TASK_CODES);
     expect(RESERVED_NON_TASK_CODES).toBe(CATALOG_RESERVED_NON_TASK_CODES);
-    expect(WORKFLOW_STATUSES).toEqual(Object.values(WorkflowStatus));
+    expect(WORKFLOW_STATUSES).toEqual(Object.values(RunState));
     expect(Object.isFrozen(WORKFLOW_STATUSES)).toBe(true);
   });
 });

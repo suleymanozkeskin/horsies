@@ -36,7 +36,7 @@ from horsies.core.worker.child_runner import (
 from horsies.core.worker.run_return import (
     CoreStoppedBeforeStart,
     InWorkflow,
-    NotInWorkflow,
+    NotInRun,
     StartedRunning,
     StoppedBeforeRunning,
 )
@@ -184,12 +184,12 @@ class TestOwnershipGateBehavioral:
         time of the start write; the statement committed alone in
         autocommit."""
         handle = _FakeHandle(
-            _record(core.AttemptStarted, started_at=STARTED_AT, workflow='NOT_IN_WORKFLOW'),
+            _record(core.AttemptStarted, started_at=STARTED_AT, workflow='NOT_IN_RUN'),
         )
 
         result = _start(handle)
 
-        assert result == StartedRunning(STARTED_AT, NotInWorkflow()), 'Ownership confirmed gives its start'
+        assert result == StartedRunning(STARTED_AT, NotInRun()), 'Ownership confirmed gives its start'
         assert len(handle.calls) == 1
 
     def test_the_start_of_a_workflow_task_gives_its_node_and_its_root(self) -> None:
@@ -248,7 +248,7 @@ class TestOwnershipGateBehavioral:
         """The start check runs right before the start. A deadline that fired
         first stops the run there: no RUNNING update, and the row stays
         CLAIMED."""
-        handle = _FakeHandle(_record(core.AttemptStarted, started_at=STARTED_AT, workflow='NOT_IN_WORKFLOW'))
+        handle = _FakeHandle(_record(core.AttemptStarted, started_at=STARTED_AT, workflow='NOT_IN_RUN'))
         checks: list[str] = []
 
         def deadline_fired() -> StartCheck:
@@ -262,22 +262,22 @@ class TestOwnershipGateBehavioral:
         assert handle.calls == []
 
     def test_an_allowed_start_runs_the_update(self) -> None:
-        handle = _FakeHandle(_record(core.AttemptStarted, started_at=STARTED_AT, workflow='NOT_IN_WORKFLOW'))
+        handle = _FakeHandle(_record(core.AttemptStarted, started_at=STARTED_AT, workflow='NOT_IN_RUN'))
 
         result = _start(handle, start_check=StartAllowed)
 
-        assert result == StartedRunning(STARTED_AT, NotInWorkflow())
+        assert result == StartedRunning(STARTED_AT, NotInRun())
         assert len(handle.calls) == 1
         assert handle.calls[0]['deadline_in_ms'] is None
 
     def test_a_start_within_a_deadline_sends_the_time_left(self) -> None:
         """The core checks the time left once the pool gave the connection,
         before the statement."""
-        handle = _FakeHandle(_record(core.AttemptStarted, started_at=STARTED_AT, workflow='NOT_IN_WORKFLOW'))
+        handle = _FakeHandle(_record(core.AttemptStarted, started_at=STARTED_AT, workflow='NOT_IN_RUN'))
 
         result = _start(handle, start_check=lambda: StartWithin(milliseconds=1500))
 
-        assert result == StartedRunning(STARTED_AT, NotInWorkflow())
+        assert result == StartedRunning(STARTED_AT, NotInRun())
         assert handle.calls[0]['deadline_in_ms'] == 1500
 
     def test_a_deadline_that_passes_while_the_pool_waits_runs_no_statement(self) -> None:

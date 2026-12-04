@@ -48,7 +48,7 @@ function endedWorkflowAttributes(workflow: EndedWorkflowRecord): OtelAttributes 
   switch (workflow.kind) {
     case "known":
       return workflowAttributes(workflow.workflow);
-    case "workflowNotKnown":
+    case "runNotKnown":
       return {};
     default:
       return unreachable(workflow, "endedWorkflowAttributes");

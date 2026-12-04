@@ -121,7 +121,7 @@ describe("the workflow operations of a task child", () => {
       await workflowsAddon().startWorkflow(app.native, prepared.spec, randomUUID(), sentAt, NO_CARRIER, false),
     );
 
-    assert.equal(direct.kind === "failed" ? direct.error.class : direct.kind, "WorkflowStartEnqueueFailed");
+    assert.equal(direct.kind === "failed" ? direct.error.class : direct.kind, "RunStartEnqueueFailed");
     assert.equal(envelopeValue(await child.close()), "CLOSED");
   });
 
@@ -201,7 +201,7 @@ describe("the workflow operations of a task child", () => {
 
     const direct = envelopeValue(await workflowsAddon().resumeWorkflow(app.native, workflowId));
 
-    assert.equal(direct.kind === "failed" ? direct.error.class : direct.kind, "WorkflowHandleDatabaseOperationFailed");
+    assert.equal(direct.kind === "failed" ? direct.error.class : direct.kind, "RunHandleDatabaseOperationFailed");
     assert.equal(envelopeValue(await child.close()), "CLOSED");
     await reader.close();
   });
@@ -214,11 +214,11 @@ describe("the workflow operations of a task child", () => {
       await workflowsChildProducerProbeAddon().probeWorkflowStatusInChild(app.native, child, randomUUID()),
     );
 
-    assert.equal(read.kind === "failed" ? read.error.class : read.kind, "WorkflowHandleNotFound");
+    assert.equal(read.kind === "failed" ? read.error.class : read.kind, "RunHandleNotFound");
 
     const direct = envelopeValue(await workflowsAddon().workflowStatus(app.native, randomUUID()));
 
-    assert.equal(direct.kind === "failed" ? direct.error.class : direct.kind, "WorkflowHandleDatabaseOperationFailed");
+    assert.equal(direct.kind === "failed" ? direct.error.class : direct.kind, "RunHandleDatabaseOperationFailed");
     assert.equal(envelopeValue(await child.close()), "CLOSED");
   });
 });

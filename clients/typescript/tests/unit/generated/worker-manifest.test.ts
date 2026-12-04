@@ -68,7 +68,7 @@ const MANIFEST_TEXT = [
   String.raw`"worker_state_snapshot_interval_ms":5000},`,
   String.raw`"retention":{"worker_state_retention":{"kind":"HOURS","hours":168},`,
   String.raw`"terminal_record_retention":{"kind":"NO_PRUNING"},`,
-  String.raw`"paused_workflow_cancel_after":{"kind":"AFTER","micros":31536000000000000},`,
+  String.raw`"paused_run_cancel_after":{"kind":"AFTER","micros":31536000000000000},`,
   String.raw`"history_leaf_horizon_days":7,`,
   String.raw`"heartbeat_leaf_horizon_hours":24,`,
   String.raw`"retention_periods":[7,30],`,

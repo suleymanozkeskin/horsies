@@ -13,7 +13,7 @@ __all__ = [
     'MAX_TASK_PAGE_REACH',
     'MAX_TASK_PAGE_LIMIT',
     'MAX_BREAKDOWN_LIMIT',
-    'MAX_WORKFLOW_RUNS_LIMIT',
+    'MAX_RUNS_LIMIT',
     'LIST_ROW_BOUND',
 ]
 
@@ -32,7 +32,7 @@ MAX_TASK_PAGE_LIMIT: Final = 200
 MAX_BREAKDOWN_LIMIT: Final = 500
 """The most groups of one task breakdown."""
 
-MAX_WORKFLOW_RUNS_LIMIT: Final = 200
+MAX_RUNS_LIMIT: Final = 200
 """The most runs of one workflow runs list."""
 
 LIST_ROW_BOUND: Final = 10000

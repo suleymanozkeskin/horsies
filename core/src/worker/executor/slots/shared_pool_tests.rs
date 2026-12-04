@@ -138,7 +138,7 @@ fn claimed(execution: ExecutionClass) -> ClaimedTask {
             max_retries: 0,
         },
         options: read_stored_options(Some("{}")),
-        trace: crate::events::RunTrace::NoCarrier,
+        trace: crate::events::TaskTrace::NoCarrier,
         trace_id: crate::telemetry::trace_carrier::StoredTraceId::NoTraceId,
     }
 }
@@ -240,7 +240,7 @@ fn scripted_child(kind: SharedChildKindOfTest, frames: &[ChildFrame], after: &st
             orphan_self_heal: crate::broker::OrphanSelfHeal::Off,
             work: work_of(kind),
             input: TaskInputText::new("{}".to_owned()),
-            trace: crate::events::RunTrace::NoCarrier,
+            trace: crate::events::TaskTrace::NoCarrier,
         },
         run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
     })

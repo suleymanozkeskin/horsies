@@ -285,7 +285,7 @@ export const highTrafficConfig: AppConfigInput = {
 | A number field that is not a whole number in the range of its core field | The code of its section, with "must be a whole number from MIN to MAX" |
 | A text with a lone UTF-16 surrogate | The code of its section, with "holds a lone surrogate". The message holds no part of the text |
 | A `fromEnv` secret whose variable is not set | `HRS-203` |
-| `retention.pausedWorkflowCancelAfter` with years or months, or not whole microseconds | `HRS-216` |
+| `retention.pausedRunCancelAfter` with years or months, or not whole microseconds | `HRS-216` |
 
 The code of a section: queues `HRS-200`, `clusterWideCap` `HRS-201`,
 `claim` and `maxClaimRenewAgeMs` `HRS-202`, `database` URLs `HRS-203`,
@@ -310,7 +310,7 @@ The code of a section: queues `HRS-200`, `clusterWideCap` `HRS-201`,
 |---|---|
 | `payload` | `warnBytes` (a send above it logs a warning, once per task name), `rejectBytes` (a send above it is refused with `PAYLOAD_TOO_LARGE`). Each is `{ kind: "bytes", bytes }` or `{ kind: "noBound" }` |
 | `recovery` | `requeueStaleClaimed`, `claimedStaleThresholdMs`, `failStaleRunning`, `terminateOrphanedWorkflowTasks`, `orphanTaskAuditIntervalMs`, `runningStaleThresholdMs`, `finalizingStaleThresholdMs`, `crashedWorkerRecoveryGraceMs`, `finalizationQuarantineAfterAttempts`, `workflowRecoveryFailureLimit`, `noCapableWorkerGraceMs` (0 to 86,400,000; how long a claimed task that no live worker can run waits for one before it fails with `WORKER_RESOLUTION_ERROR`; the returning worker's setting applies, so in a deploy the old workers' setting decides it), `checkIntervalMs`, `runnerHeartbeatIntervalMs`, `claimerHeartbeatIntervalMs`, `workerStateSnapshotIntervalMs` |
-| `retention` | `workerStateRetention`, `terminalRecordRetention` (`HoursRetention`: `{ kind: "hours", hours }` or `{ kind: "noPruning" }`), `pausedWorkflowCancelAfter` (`{ kind: "never" }` or `{ kind: "after", age: Temporal.Duration }`), `historyLeafHorizonDays`, `heartbeatLeafHorizonHours`, `retentionPeriods` (`{ days }[]`), `queueRetention` (by queue name: `{ kind: "days", days }` or `{ kind: "forever" }`), `partitionMaintenanceIntervalSeconds`, `retentionSweepIntervalSeconds`, `retentionDeleteBatchSize` |
+| `retention` | `workerStateRetention`, `terminalRecordRetention` (`HoursRetention`: `{ kind: "hours", hours }` or `{ kind: "noPruning" }`), `pausedRunCancelAfter` (`{ kind: "never" }` or `{ kind: "after", age: Temporal.Duration }`), `historyLeafHorizonDays`, `heartbeatLeafHorizonHours`, `retentionPeriods` (`{ days }[]`), `queueRetention` (by queue name: `{ kind: "days", days }` or `{ kind: "forever" }`), `partitionMaintenanceIntervalSeconds`, `retentionSweepIntervalSeconds`, `retentionDeleteBatchSize` |
 | `resilience` | `databaseRetryInitialMs`, `databaseRetryMaxMs`, `databaseRetryMaxAttempts` (`{ kind: "attempts", attempts }` with at least 1, or `{ kind: "noLimit" }`), `notifyPollIntervalMs` |
 
 The core checks the range of each field. The ranges are on the shared
@@ -513,8 +513,8 @@ I/O and stops at the first phase that refuses:
    built and checked (`HRS-028`, `HRS-029`, the spec checks), and the walk
    into its sub-workflows refuses a nesting that fails for certain
    (`HRS-036`, `HRS-037`). The walk of one root builds at most
-   `MAX_CHECK_SUBWORKFLOW_BUILDS` children (`MAX_WORKFLOW_NODES` times
-   `MAX_SUBWORKFLOW_DEPTH`, 320,000); past it, `HRS-039` and the walk of
+   `MAX_CHECK_CHILD_GRAPH_BUILDS` children (`MAX_GRAPH_NODES` times
+   `MAX_CHILD_GRAPH_DEPTH`, 320,000); past it, `HRS-039` and the walk of
    that root stops. The builds run in the check's process.
 3. Implementations: each listed contract has an implementation in this
    entry (`HRS-300`), so a passing check means that a worker start from the
@@ -677,7 +677,7 @@ import {
   type AppConfigInput, type DatabaseConfigInput, type DatabaseConnection, type SessionDatabase, type Secret,
   type PoolRecycle, type TcpKeepalives, type TcpUserTimeout, type RerunInputDefault, type ClaimMode, type ClusterCapSetting,
   type TaskCap, type CustomQueueInput, type QueueConfigInput, type PayloadPolicyInput, type PayloadBound,
-  type RecoveryConfigInput, type RetentionConfigInput, type HoursRetention, type PausedWorkflowExpiry,
+  type RecoveryConfigInput, type RetentionConfigInput, type HoursRetention, type PausedRunExpiry,
   type RetentionPeriod, type QueueRetention, type ResilienceConfigInput, type RetryAttempts,
   type SchemaMode, type LogFormat,
   // Schema install

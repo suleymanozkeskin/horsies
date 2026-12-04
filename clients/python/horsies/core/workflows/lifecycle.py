@@ -20,24 +20,24 @@ from horsies.core.models.workflow import (
 from horsies.core.models.workflow.typing_utils import _resolve_source_node_ok_type
 from horsies.core.errors import WorkflowValidationError, HorsiesErrorCode
 from horsies.core.models.workflow.handle_types import (
-    WorkflowHandleAsyncContext,
-    WorkflowHandleDatabaseOperationFailed,
+    RunHandleAsyncContext,
+    RunHandleDatabaseOperationFailed,
     HandleResult,
-    WorkflowHandleResumeRecoveryFailed,
-    WorkflowHandleStoredDataInvalid,
-    WorkflowHandleNotFound,
+    RunHandleResumeRecoveryFailed,
+    RunHandleStoredDataInvalid,
+    RunHandleNotFound,
 )
 from horsies.core.workflows.start_types import (
-    WorkflowStartAsyncContext,
-    WorkflowStartCommandConflict,
-    WorkflowStartEnqueueFailed,
-    WorkflowStartIdConflict,
-    WorkflowStartReleaseLineMigrationFailed,
-    WorkflowStartReleaseLineNewer,
-    WorkflowStartReleaseLineNotYetAdvanced,
-    WorkflowStartReleaseLineSuperseded,
+    RunStartAsyncContext,
+    RunStartCommandConflict,
+    RunStartEnqueueFailed,
+    RunStartIdConflict,
+    RunStartReleaseLineMigrationFailed,
+    RunStartReleaseLineNewer,
+    RunStartReleaseLineNotYetAdvanced,
+    RunStartReleaseLineSuperseded,
     WorkflowStartResult,
-    WorkflowStartValidationFailed,
+    RunStartValidationFailed,
 )
 from horsies.core.workflows.sql import SubWorkflowParams
 from horsies.core.telemetry.send_telemetry import (
@@ -53,7 +53,7 @@ from horsies.core.telemetry.send_telemetry import (
     workflow_start_end,
 )
 
-logger = get_logger('workflow.engine')
+logger = get_logger('run.engine')
 
 # Internal retry constants for resend_on_transient_error.
 
@@ -152,12 +152,12 @@ async def start_workflow_async(
 
     Returns:
         ``Ok(WorkflowHandle)`` on success.
-        ``Err(WorkflowStartError)`` on failure; match on the variant. A
+        ``Err(RunStartError)`` on failure; match on the variant. A
         ``WorkflowValidationError`` from prevalidation, and spec data that
         does not encode (a text with a lone surrogate), are
-        ``WorkflowStartValidationFailed``. A failure of the schema install,
+        ``RunStartValidationFailed``. A failure of the schema install,
         the statement, an owed child start, a child build that did not run,
-        or a core boundary error is ``WorkflowStartEnqueueFailed``; nothing
+        or a core boundary error is ``RunStartEnqueueFailed``; nothing
         committed, or the commit outcome is unknown (a resend with the same
         id then finds the workflow).
 
@@ -184,8 +184,8 @@ async def start_workflow_async(
         queue, priority, dependencies, ``args_from``, context, join and task
         options; not the id, the call time or the trace). The same command
         returns the existing handle; another command of the same name, or the
-        id of a sub-workflow, is ``WorkflowStartCommandConflict``; another
-        name is ``WorkflowStartIdConflict``. Both write nothing and are not
+        id of a sub-workflow, is ``RunStartCommandConflict``; another
+        name is ``RunStartIdConflict``. Both write nothing and are not
         retryable. A run that an earlier horsies version started has no stored
         start command: its handle comes back with no compare.
     """
@@ -261,7 +261,7 @@ def _start_request(
     sent_at: datetime,
     resend_on_transient_error: bool,
     trace: TraceArgument,
-) -> Result[tuple[WorkflowStartRequest, uuid.UUID], WorkflowStartValidationFailed]:
+) -> Result[tuple[WorkflowStartRequest, uuid.UUID], RunStartValidationFailed]:
     """The start request of ``spec`` under ``wf_id`` and the UUID that it
     sends, or the validation that refuses it. No I/O. ``workflow_id`` is the
     id that the caller gave, if any: only a given id is checked to be a UUID.
@@ -269,7 +269,7 @@ def _start_request(
 
     The prevalidation and the spec as data of ``start_workflow`` and
     ``start_workflow_async``. A ``WorkflowValidationError`` of the checks,
-    and spec data that does not encode, are ``WorkflowStartValidationFailed``;
+    and spec data that does not encode, are ``RunStartValidationFailed``;
     any other exception is a defect and propagates.
     """
     from horsies._core import WorkflowStartRequest
@@ -308,24 +308,24 @@ def _start_request(
             if task.queue is None:
                 raise WorkflowValidationError(
                     message='TaskNode has unresolved queue',
-                    code=HorsiesErrorCode.WORKFLOW_UNRESOLVED_QUEUE,
+                    code=HorsiesErrorCode.GRAPH_UNRESOLVED_QUEUE,
                     notes=[f"TaskNode '{task.task_name}' has queue=None"],
                     help_text='use app.workflow() to create WorkflowSpec with proper validation',
                 )
             if task.priority is None:
                 raise WorkflowValidationError(
                     message='TaskNode has unresolved priority',
-                    code=HorsiesErrorCode.WORKFLOW_UNRESOLVED_PRIORITY,
+                    code=HorsiesErrorCode.GRAPH_UNRESOLVED_PRIORITY,
                     notes=[f"TaskNode '{task.task_name}' has priority=None"],
                     help_text='use app.workflow() to create WorkflowSpec with proper validation',
                 )
     except WorkflowValidationError as exc:
         # The checks above raise only WorkflowValidationError on purpose.
         # Any other exception is a defect and propagates.
-        return Err(WorkflowStartValidationFailed(
+        return Err(RunStartValidationFailed(
             message=str(exc),
             workflow_name=spec.name,
-            workflow_id=wf_id,
+            run_id=wf_id,
             cause=exc,
         ))
 
@@ -334,10 +334,10 @@ def _start_request(
         case Ok(ok_value=spec_json):
             pass
         case Err(err_value=refused):
-            return Err(WorkflowStartValidationFailed(
+            return Err(RunStartValidationFailed(
                 message=f'the spec data of workflow {spec.name!r} does not encode: {refused}',
                 workflow_name=spec.name,
-                workflow_id=wf_id,
+                run_id=wf_id,
                 cause=refused,
             ))
         case _ as unreachable:
@@ -359,17 +359,17 @@ def _start_call_failed(
     spec: 'WorkflowSpec[OutT]',
     wf_id: str,
     exc: 'CoreCallRefusal',
-) -> WorkflowStartEnqueueFailed:
+) -> RunStartEnqueueFailed:
     """The start's error for a core boundary error of the call: nothing ran,
     or the outcome is unknown (``CoreCallTimedOut``). Retryable by
     ``core_error_retryable``. Pure."""
     from horsies.core.types.core_failure import core_error_retryable
 
-    return WorkflowStartEnqueueFailed(
+    return RunStartEnqueueFailed(
         message=f'start of workflow {spec.name!r}: {type(exc).__name__}: {exc}',
         retryable=core_error_retryable(exc),
         workflow_name=spec.name,
-        workflow_id=wf_id,
+        run_id=wf_id,
         cause=exc,
     )
 
@@ -382,9 +382,9 @@ def _start_answer(
     outcome: (
         WorkflowStarted
         | WorkflowExists
-        | WorkflowStartIdConflict
-        | WorkflowStartCommandConflict
-        | WorkflowStartEnqueueFailed
+        | RunStartIdConflict
+        | RunStartCommandConflict
+        | RunStartEnqueueFailed
     ),
 ) -> WorkflowStartResult[WorkflowHandle[OutT]]:
     """The answer of ``start_workflow`` and ``start_workflow_async`` for the
@@ -393,12 +393,12 @@ def _start_answer(
     ``workflow_key``, the UUID that the start sent.
 
     A refused or failed start is the generated class that the core built
-    (``WorkflowStartIdConflict``, ``WorkflowStartCommandConflict``,
-    ``WorkflowStartEnqueueFailed``, ``WorkflowStartReleaseLineNewer``,
-    ``WorkflowStartReleaseLineSuperseded``,
-    ``WorkflowStartReleaseLineNotYetAdvanced``,
-    ``WorkflowStartReleaseLineMigrationFailed``), returned
-    as it is: its ``workflow_id`` is the canonical text of ``workflow_key``,
+    (``RunStartIdConflict``, ``RunStartCommandConflict``,
+    ``RunStartEnqueueFailed``, ``RunStartReleaseLineNewer``,
+    ``RunStartReleaseLineSuperseded``,
+    ``RunStartReleaseLineNotYetAdvanced``,
+    ``RunStartReleaseLineMigrationFailed``), returned
+    as it is: its ``run_id`` is the canonical text of ``workflow_key``,
     and ``wf_id`` as given when the caller gave that text."""
     from horsies._core import (
         WorkflowExists,
@@ -411,13 +411,13 @@ def _start_answer(
         case WorkflowExists():
             logger.warning(f'Workflow {wf_id} already exists, returning existing handle')
         case (
-            WorkflowStartIdConflict()
-            | WorkflowStartCommandConflict()
-            | WorkflowStartEnqueueFailed()
-            | WorkflowStartReleaseLineNewer()
-            | WorkflowStartReleaseLineSuperseded()
-            | WorkflowStartReleaseLineNotYetAdvanced()
-            | WorkflowStartReleaseLineMigrationFailed()
+            RunStartIdConflict()
+            | RunStartCommandConflict()
+            | RunStartEnqueueFailed()
+            | RunStartReleaseLineNewer()
+            | RunStartReleaseLineSuperseded()
+            | RunStartReleaseLineNotYetAdvanced()
+            | RunStartReleaseLineMigrationFailed()
         ):
             return Err(outcome)
         case _ as unreachable:
@@ -455,7 +455,7 @@ def start_workflow(
     leaves the call: the start runs on to its end, and its outcome is
     unknown to the caller (a resend with the same id then finds the
     workflow). A start that does not end within the core's bound of a
-    blocking call is ``WorkflowStartEnqueueFailed`` with the
+    blocking call is ``RunStartEnqueueFailed`` with the
     ``CoreCallTimedOut``; its outcome is unknown.
 
     On a thread that runs an event loop it returns ``ASYNC_CONTEXT`` and
@@ -472,7 +472,7 @@ def start_workflow(
         resend_on_transient_error: As for ``start_workflow_async()``.
 
     Returns:
-        ``Ok(WorkflowHandle)`` on success, ``Err(WorkflowStartError)`` on failure.
+        ``Ok(WorkflowHandle)`` on success, ``Err(RunStartError)`` on failure.
 
     Raises:
         As ``start_workflow_async()``.
@@ -519,13 +519,13 @@ def _start_with_trace(
     )
 
     if in_running_event_loop():
-        return Err(WorkflowStartAsyncContext(
+        return Err(RunStartAsyncContext(
             message=async_context_message(
                 f'start_workflow() of workflow {spec.name!r}',
                 'start_workflow_async(...)',
             ),
             workflow_name=spec.name,
-            workflow_id=wf_id,
+            run_id=wf_id,
         ))
     workflow_sent_at = sent_at or datetime.now(timezone.utc)
     match _start_request(
@@ -573,11 +573,11 @@ async def pause_workflow_async(
     Returns:
         ``Ok(True)`` if workflow was paused.
         ``Ok(False)`` if workflow exists but is not RUNNING (no-op).
-        ``Err(WorkflowHandleNotFound)`` if workflow does not exist.
-        ``Err(WorkflowHandleDatabaseOperationFailed)`` on a database error or a core
+        ``Err(RunHandleNotFound)`` if workflow does not exist.
+        ``Err(RunHandleDatabaseOperationFailed)`` on a database error or a core
         boundary error; the statement wrote nothing, or its commit outcome
         is unknown.
-        ``Err(WorkflowHandleStoredDataInvalid)`` if a stored value does not parse.
+        ``Err(RunHandleStoredDataInvalid)`` if a stored value does not parse.
 
     Raises:
         ForkedAfterCoreStart, CoreStopped: the core of this process refuses
@@ -609,7 +609,7 @@ def pause_workflow_blocking(
     on the calling thread, with the GIL released, and the same outcomes. A
     raised signal handler (Ctrl+C) leaves the call; the pause runs on to its
     end. A pause that does not end within the core's bound of a blocking
-    call is ``WorkflowHandleDatabaseOperationFailed`` with the ``CoreCallTimedOut``; its
+    call is ``RunHandleDatabaseOperationFailed`` with the ``CoreCallTimedOut``; its
     outcome is unknown.
 
     The caller returns ``ASYNC_CONTEXT`` first on a thread that runs an
@@ -637,8 +637,8 @@ def _pause_answer(
         WorkflowPaused
         | WorkflowNotRunning
         | WorkflowAbsent
-        | WorkflowHandleDatabaseOperationFailed
-        | WorkflowHandleStoredDataInvalid
+        | RunHandleDatabaseOperationFailed
+        | RunHandleStoredDataInvalid
     ),
 ) -> HandleResult[bool]:
     """The answer of a pause for the core's record. A failure is the core's
@@ -658,11 +658,11 @@ def _pause_answer(
         case WorkflowNotRunning():
             return Ok(False)
         case WorkflowAbsent():
-            return Err(WorkflowHandleNotFound(
+            return Err(RunHandleNotFound(
                 message=f'Workflow {workflow_id} not found',
-                workflow_id=str(workflow_id),
+                run_id=str(workflow_id),
             ))
-        case WorkflowHandleDatabaseOperationFailed() | WorkflowHandleStoredDataInvalid():
+        case RunHandleDatabaseOperationFailed() | RunHandleStoredDataInvalid():
             return Err(record)
         case _ as unreachable:
             assert_never(unreachable)
@@ -676,7 +676,7 @@ def pause_workflow(
 
     The blocking form of ``pause_workflow_async()`` (``pause_workflow_blocking``):
     the same outcomes, on the calling thread. On a thread that runs an event
-    loop it returns ``WorkflowHandleAsyncContext`` and changes nothing.
+    loop it returns ``RunHandleAsyncContext`` and changes nothing.
 
     Args:
         broker: PostgreSQL broker for database operations.
@@ -686,7 +686,7 @@ def pause_workflow(
     Returns:
         ``Ok(True)`` if workflow was paused.
         ``Ok(False)`` if workflow exists but is not RUNNING (no-op).
-        ``Err(...)`` on failure — see ``WorkflowHandleError``.
+        ``Err(...)`` on failure — see ``RunHandleError``.
     """
     from horsies.core.utils.loop_runner import (
         async_context_message,
@@ -694,12 +694,12 @@ def pause_workflow(
     )
 
     if in_running_event_loop():
-        return Err(WorkflowHandleAsyncContext(
+        return Err(RunHandleAsyncContext(
             message=async_context_message(
                 f'pause_workflow for workflow {workflow_id}',
                 'pause_workflow_async(broker, workflow_id)',
             ),
-            workflow_id=str(workflow_id),
+            run_id=str(workflow_id),
         ))
     return pause_workflow_blocking(broker, workflow_id)
 
@@ -730,13 +730,13 @@ async def resume_workflow_async(
     Returns:
         ``Ok(True)`` if workflow was resumed.
         ``Ok(False)`` if workflow exists but is not PAUSED (no-op).
-        ``Err(WorkflowHandleNotFound)`` if workflow does not exist.
-        ``Err(WorkflowHandleDatabaseOperationFailed)`` on a database error before the
+        ``Err(RunHandleNotFound)`` if workflow does not exist.
+        ``Err(RunHandleDatabaseOperationFailed)`` on a database error before the
         resume commits, a child build that the core could not run, or a
         core boundary error; the transaction rolled back, or its commit
         outcome is unknown.
-        ``Err(WorkflowHandleStoredDataInvalid)`` if a stored value does not parse.
-        ``Err(WorkflowHandleResumeRecoveryFailed)`` when the resume committed and the
+        ``Err(RunHandleStoredDataInvalid)`` if a stored value does not parse.
+        ``Err(RunHandleResumeRecoveryFailed)`` when the resume committed and the
         parent advance or the recovery pass after it failed; the workflow
         is RUNNING.
 
@@ -777,7 +777,7 @@ def resume_workflow_blocking(
     their ``build_with`` on the core's callback thread while this thread
     waits. A raised signal handler (Ctrl+C) leaves the call; the resume runs
     on to its end. A resume that does not end within the core's bound of a
-    blocking call is ``WorkflowHandleDatabaseOperationFailed`` with the
+    blocking call is ``RunHandleDatabaseOperationFailed`` with the
     ``CoreCallTimedOut``; its outcome is unknown.
 
     The caller returns ``ASYNC_CONTEXT`` first on a thread that runs an
@@ -805,9 +805,9 @@ def _resume_answer(
         WorkflowResumed
         | WorkflowNotPaused
         | WorkflowAbsent
-        | WorkflowHandleDatabaseOperationFailed
-        | WorkflowHandleStoredDataInvalid
-        | WorkflowHandleResumeRecoveryFailed
+        | RunHandleDatabaseOperationFailed
+        | RunHandleStoredDataInvalid
+        | RunHandleResumeRecoveryFailed
     ),
 ) -> HandleResult[bool]:
     """The answer of a resume for the core's record. A failure is the core's
@@ -824,14 +824,14 @@ def _resume_answer(
         case WorkflowNotPaused():
             return Ok(False)
         case WorkflowAbsent():
-            return Err(WorkflowHandleNotFound(
+            return Err(RunHandleNotFound(
                 message=f'Workflow {workflow_id} not found',
-                workflow_id=str(workflow_id),
+                run_id=str(workflow_id),
             ))
         case (
-            WorkflowHandleDatabaseOperationFailed()
-            | WorkflowHandleStoredDataInvalid()
-            | WorkflowHandleResumeRecoveryFailed()
+            RunHandleDatabaseOperationFailed()
+            | RunHandleStoredDataInvalid()
+            | RunHandleResumeRecoveryFailed()
         ):
             return Err(record)
         case _ as unreachable:
@@ -846,7 +846,7 @@ def resume_workflow(
 
     The blocking form of ``resume_workflow_async()`` (``resume_workflow_blocking``):
     the same outcomes and raises, on the calling thread. On a thread that
-    runs an event loop it returns ``WorkflowHandleAsyncContext`` and changes
+    runs an event loop it returns ``RunHandleAsyncContext`` and changes
     nothing.
 
     Args:
@@ -857,7 +857,7 @@ def resume_workflow(
     Returns:
         ``Ok(True)`` if workflow was resumed.
         ``Ok(False)`` if workflow exists but is not PAUSED (no-op).
-        ``Err(...)`` on failure — see ``WorkflowHandleError``.
+        ``Err(...)`` on failure — see ``RunHandleError``.
     """
     from horsies.core.utils.loop_runner import (
         async_context_message,
@@ -865,12 +865,12 @@ def resume_workflow(
     )
 
     if in_running_event_loop():
-        return Err(WorkflowHandleAsyncContext(
+        return Err(RunHandleAsyncContext(
             message=async_context_message(
                 f'resume_workflow for workflow {workflow_id}',
                 'resume_workflow_async(broker, workflow_id)',
             ),
-            workflow_id=str(workflow_id),
+            run_id=str(workflow_id),
         ))
     return resume_workflow_blocking(broker, workflow_id)
 

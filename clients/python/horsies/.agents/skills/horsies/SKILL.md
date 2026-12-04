@@ -201,13 +201,13 @@ Async: `spec.start_async()`.
 
 ### Start Again After a Failed Start
 
-`resend_start` takes `WorkflowStartResendable`: `WorkflowStartEnqueueFailed` or `WorkflowStartAsyncContext`. It starts again with the error's `workflow_id`:
+`resend_start` takes `WorkflowStartResendable`: `RunStartEnqueueFailed` or `RunStartAsyncContext`. It starts again with the error's `workflow_id`:
 
 ```python
 match spec.start():
     case Ok(handle):
         ...
-    case Err(WorkflowStartEnqueueFailed(retryable=True) as err):
+    case Err(RunStartEnqueueFailed(retryable=True) as err):
         match spec.resend_start(err):
             case Ok(handle):
                 ...
@@ -217,7 +217,7 @@ match spec.start():
         ...
 ```
 
-A start with an existing `workflow_id` compares its start command with the stored one. The same command returns the existing handle; another command is `WorkflowStartCommandConflict` (`WORKFLOW_COMMAND_CONFLICT`, never retryable, nothing written). `resend_start` builds the same spec again, so a first attempt that committed comes back as the existing handle. Runs started before this release are not checked.
+A start with an existing `workflow_id` compares its start command with the stored one. The same command returns the existing handle; another command is `RunStartCommandConflict` (`WORKFLOW_COMMAND_CONFLICT`, never retryable, nothing written). `resend_start` builds the same spec again, so a first attempt that committed comes back as the existing handle. Runs started before this release are not checked.
 
 ### Auto-retry ( this is not execution retry, only for sending tasks / starting workflows, for task execution retry see `RetryPolicy` )
 
@@ -229,7 +229,7 @@ task sends and workflow starts.
 
 <!-- check: skip partial -- uses names that the page does not define -->
 ```python
-handle.status()          # HandleResult[WorkflowStatus] — unwrap before use
+handle.status()          # HandleResult[RunState] — unwrap before use
 handle.get(wait_ms=N) # ReadResult[T, TaskError] (blocks for output node)
 handle.results()         # HandleResult[dict[str, TaskOutcome[Any, TaskError]]] — unwrap before use
 handle.nodes()           # HandleResult[list[WorkflowNodeInfo]] — unwrap before use
@@ -365,22 +365,22 @@ context, so its attempts continue the caller's trace. The module function
 | Task execution | `Result[T, TaskError]` | value `T` | `TaskError` |
 | `get()` / `get_result()` / `result_for()` | `ReadResult[T, TaskError]` | `Succeeded(value)` or `Failed(task_error)` | `ReadError` |
 | `send()` / `resend()` | `TaskSendResult[TaskHandle[T]]` | `TaskHandle` | `TaskSendError` |
-| `start()` | `WorkflowStartResult[WorkflowHandle[T]]` | `WorkflowHandle` | `WorkflowStartError` |
+| `start()` | `WorkflowStartResult[WorkflowHandle[T]]` | `WorkflowHandle` | `RunStartError` |
 | Broker infra | `DatabaseResult[T]` | value `T` | `DatabaseOperationError` |
-| Handle ops | `HandleResult[T]` | value `T` | `WorkflowHandleError` |
+| Handle ops | `HandleResult[T]` | value `T` | `RunHandleError` |
 
 Use `is_ok(result)` / `is_err(result)` type guards, or `match Ok / Err`. Read a `ReadResult` with one `match`: `case Ok(Succeeded(value))`, `case Ok(Failed(task_error))`, `case Err(read_error)`. A workflow node input (`args_from`) and `WorkflowContext.result_for()` give a `TaskOutcome[T, TaskError]`: `Succeeded(value)` or `Failed(task_error)`.
 
 ### Error Code Enums
 
 - `TaskSendErrorCode`: `SEND_SUPPRESSED`, `ASYNC_CONTEXT`, `VALIDATION_FAILED`, `ENQUEUE_FAILED`, `PAYLOAD_MISMATCH`, `IDEMPOTENCY_KEY_CONFLICT`, `PAYLOAD_TOO_LARGE`, `RELEASE_LINE_NEWER`, `RELEASE_LINE_SUPERSEDED`, `RELEASE_LINE_NOT_YET_ADVANCED`, `RELEASE_LINE_MIGRATION_FAILED`
-- `WorkflowStartErrorCode`: `DATABASE_NOT_CONFIGURED`, `VALIDATION_FAILED`, `WORKFLOW_ID_CONFLICT`, `WORKFLOW_COMMAND_CONFLICT`, `ENQUEUE_FAILED`, `ASYNC_CONTEXT`, `RELEASE_LINE_NEWER`, `RELEASE_LINE_SUPERSEDED`, `RELEASE_LINE_NOT_YET_ADVANCED`, `RELEASE_LINE_MIGRATION_FAILED`
-- `WorkflowHandleErrorCode`: `WORKFLOW_NOT_FOUND`, `DATABASE_OPERATION_FAILED`, `STORED_DATA_INVALID`, `RESUME_RECOVERY_FAILED`, `ASYNC_CONTEXT`, `INVALID_WORKFLOW_ID`
+- `RunStartErrorCode`: `DATABASE_NOT_CONFIGURED`, `VALIDATION_FAILED`, `WORKFLOW_ID_CONFLICT`, `WORKFLOW_COMMAND_CONFLICT`, `ENQUEUE_FAILED`, `ASYNC_CONTEXT`, `RELEASE_LINE_NEWER`, `RELEASE_LINE_SUPERSEDED`, `RELEASE_LINE_NOT_YET_ADVANCED`, `RELEASE_LINE_MIGRATION_FAILED`
+- `RunHandleErrorCode`: `RUN_NOT_FOUND`, `DATABASE_OPERATION_FAILED`, `STORED_DATA_INVALID`, `RESUME_RECOVERY_FAILED`, `ASYNC_CONTEXT`, `INVALID_RUN_ID`
 - `ReadError` (a union, one class per read failure; each has `code` and `message`): `ReadWaitTimeout`, `ReadTaskNotFound`, `ReadWorkflowNotFound`, `ReadNodeNotFound`, `ReadResultNotAvailable`, `ReadResultNotReady`, `ReadWaitInsideTask`, `ReadAsyncContext`, `ReadInvalidInput`, `ReadResultDeserializationError`, `ReadUnknownCustomCode` (a stored custom code that the declared `Enum` does not name; adds `custom_code`), `ReadDatabaseError` (adds `retryable` and `cause`), `ReadNoTypeAvailable`, `ReadGraphContextMissingId`
 
 `retryable=True` means transient (DB connection blip). `retryable=False` means permanent. On send errors, `TaskSendEnqueueFailed` has the field `retryable` and `TaskSendIdempotencyKeyConflict` the class value `retryable = False`; the other send errors have no `retryable`.
 
-`WorkflowHandleError` is a union with one variant per `WorkflowHandleErrorCode` member (`WorkflowHandleNotFound`, `WorkflowHandleDatabaseOperationFailed`, `WorkflowHandleStoredDataInvalid`, `WorkflowHandleResumeRecoveryFailed`, `WorkflowHandleAsyncContext`); match on the variant. `WorkflowHandleResumeRecoveryFailed` means `resume()` committed and only its recovery pass failed: the workflow is `RUNNING`.
+`RunHandleError` is a union with one variant per `RunHandleErrorCode` member (`RunHandleNotFound`, `RunHandleDatabaseOperationFailed`, `RunHandleStoredDataInvalid`, `RunHandleResumeRecoveryFailed`, `RunHandleAsyncContext`); match on the variant. `RunHandleResumeRecoveryFailed` means `resume()` committed and only its recovery pass failed: the workflow is `RUNNING`.
 
 Every call runs on the core of the process: one pool for every thread and event loop, so no call has an event loop limit.
 

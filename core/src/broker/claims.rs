@@ -54,11 +54,11 @@ use crate::core::config::worker_profile::{
 };
 use crate::core::lifecycle::OwnedClaim;
 use crate::core::task::Execution;
-use crate::core::workflow::spec::MAX_WORKFLOW_NODES;
+use crate::core::workflow::spec::MAX_GRAPH_NODES;
 use crate::db::{
     CheckoutClass, CorePool, ParameterType, PooledConnection, Row, TypedStatement, WorkDeadline,
 };
-use crate::events::{Priority, RunTrace, TraceCarrierText};
+use crate::events::{Priority, TaskTrace, TraceCarrierText};
 use crate::telemetry::trace_carrier::{StoredTraceId, TRACE_ID_BYTES};
 use crate::worker::claim_skips::SKIP_SPAN;
 use crate::worker::executor::protocol::TaskOrigin;
@@ -534,7 +534,7 @@ pub struct ClaimedRow {
     pub max_retries: i32,
     /// The trace carrier that the send stored on the row
     /// (`trace_carrier`), for the run frame of each attempt.
-    pub trace: RunTrace,
+    pub trace: TaskTrace,
     /// The trace id that the send stored on the row (`trace_id`), for the
     /// log records of each attempt.
     pub trace_id: StoredTraceId,
@@ -804,12 +804,12 @@ fn decode_claimed_row(row: ClaimWireRow, read: ClaimRead) -> Result<ClaimedRow, 
 /// stored text over [`crate::events::MAX_EVENT_TRACE_CARRIER_CHARS`]
 /// characters was not written by a send. A trace never fails a claim: the
 /// row runs with no carrier, and a warning names the task and the length.
-fn stored_trace_of(task_id: Uuid, trace_carrier: Option<String>) -> RunTrace {
+fn stored_trace_of(task_id: Uuid, trace_carrier: Option<String>) -> TaskTrace {
     let Some(text) = trace_carrier else {
-        return RunTrace::NoCarrier;
+        return TaskTrace::NoCarrier;
     };
     match TraceCarrierText::new(text) {
-        Ok(text) => RunTrace::Carrier { text },
+        Ok(text) => TaskTrace::Carrier { text },
         Err(over) => {
             tracing::warn!(
                 task_id = %task_id,
@@ -820,7 +820,7 @@ fn stored_trace_of(task_id: Uuid, trace_carrier: Option<String>) -> RunTrace {
                 over.chars,
                 over.bound,
             );
-            RunTrace::NoCarrier
+            TaskTrace::NoCarrier
         }
     }
 }
@@ -980,8 +980,8 @@ impl StartMiss {
 }
 
 /// The largest index of a workflow node: a workflow spec holds at most
-/// [`MAX_WORKFLOW_NODES`] nodes, numbered from 0.
-pub const MAX_WORKFLOW_NODE_INDEX: u32 = MAX_WORKFLOW_NODES as u32 - 1;
+/// [`MAX_GRAPH_NODES`] nodes, numbered from 0.
+pub const MAX_WORKFLOW_NODE_INDEX: u32 = MAX_GRAPH_NODES as u32 - 1;
 
 /// The index of a node in its workflow spec.
 pub type WorkflowNodeIndex = BoundedU32<0, MAX_WORKFLOW_NODE_INDEX>;
@@ -993,7 +993,7 @@ pub enum RunWorkflow {
     /// No workflow node links the task: a task of a send or a schedule. A
     /// workflow task with no linked node does not start
     /// ([`StartMiss::NodeNotLinked`]).
-    NotInWorkflow,
+    NotInRun,
     /// The node at `node_index` of the workflow `workflow_id` links the
     /// task. `root_workflow_id` is the top-level workflow of its tree: the
     /// workflow itself for a top-level workflow, its root for a
@@ -1175,7 +1175,7 @@ fn decode_start(
 ///
 /// The start reads the three with one node row and its workflow row, and
 /// the workflow start writes each node index from a spec of at most
-/// [`MAX_WORKFLOW_NODES`] nodes.
+/// [`MAX_GRAPH_NODES`] nodes.
 ///
 /// Errors: the contract breach as text: some columns NULL and others set,
 /// or a node index outside 0 to [`MAX_WORKFLOW_NODE_INDEX`].
@@ -1185,7 +1185,7 @@ fn started_workflow(columns: StartWorkflowColumns) -> Result<RunWorkflow, String
         columns.workflow_task_index,
         columns.root_workflow_id,
     ) {
-        (None, None, None) => Ok(RunWorkflow::NotInWorkflow),
+        (None, None, None) => Ok(RunWorkflow::NotInRun),
         (Some(workflow_id), Some(stored_index), Some(root_workflow_id)) => {
             let node_index = u32::try_from(stored_index)
                 .ok()

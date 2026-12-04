@@ -9,7 +9,7 @@ use crate::workflow_engine::error::WorkflowError;
 ///
 /// 1. **Wrap strategy** — methods that do not read an outcome
 ///    (status, cancel, pause, resume, results, tasks) return
-///    `HandleResult<T>`. Infrastructure errors are `Err(WorkflowHandleError)`.
+///    `HandleResult<T>`. Infrastructure errors are `Err(RunHandleError)`.
 ///
 /// 2. **Read strategy** — the reads of an outcome (`WorkflowHandle::get`,
 ///    `WorkflowHandle::result_for`) return the outcome or a read error:
@@ -21,9 +21,9 @@ use crate::workflow_engine::error::WorkflowError;
 /// Categorized handle operation failure codes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, horsies_core_derive::CodeCatalog)]
 #[code_catalog(module = "workflow_handle", values = "equal_text")]
-pub enum WorkflowHandleErrorCode {
-    /// Workflow ID does not exist in the database.
-    WorkflowNotFound,
+pub enum RunHandleErrorCode {
+    /// Run ID does not exist in the database.
+    RunNotFound,
     /// Database query or commit failed.
     DatabaseOperationFailed,
     /// A stored value of the workflow does not parse (an unknown status, a stored JSON value). Nothing
@@ -39,7 +39,7 @@ pub enum WorkflowHandleErrorCode {
     /// The workflow id text of a handle built from text is not a UUID. No
     /// handle was built, and the same text is refused again. A client that
     /// takes the id as text produces it; no handle operation gives it.
-    InvalidWorkflowId,
+    InvalidRunId,
 }
 
 /// A workflow handle operation that the core runs: what the message of its
@@ -78,18 +78,18 @@ impl HandleOperation {
         }
     }
 
-    /// Python's message of a failure of this operation on `workflow_id`
+    /// Python's message of a failure of this operation on `run_id`
     /// with the text `cause`. Pure.
     ///
     /// - `ResultFor`: `DB query failed for result_for node {node_id} in
-    ///   workflow {workflow_id}: {cause}` (Python 0.7's text).
-    /// - Every other operation: `{label} failed for workflow {workflow_id}:
+    ///   workflow {run_id}: {cause}` (Python 0.7's text).
+    /// - Every other operation: `{label} failed for workflow {run_id}:
     ///   {cause}`, with the label of Python's `handle_records._label`.
-    pub fn failure_message(&self, workflow_id: Uuid, cause: &dyn std::fmt::Display) -> String {
+    pub fn failure_message(&self, run_id: Uuid, cause: &dyn std::fmt::Display) -> String {
         let label = match self {
             Self::ResultFor { node_id } => {
                 return format!(
-                    "DB query failed for result_for node {node_id} in workflow {workflow_id}: \
+                    "DB query failed for result_for node {node_id} in workflow {run_id}: \
                      {cause}"
                 );
             }
@@ -101,19 +101,19 @@ impl HandleOperation {
             Self::Tasks => "Tasks",
             Self::Resume => "Resume",
         };
-        format!("{label} failed for workflow {workflow_id}: {cause}")
+        format!("{label} failed for workflow {run_id}: {cause}")
     }
 }
 
-impl std::fmt::Display for WorkflowHandleErrorCode {
+impl std::fmt::Display for RunHandleErrorCode {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::WorkflowNotFound => write!(f, "WORKFLOW_NOT_FOUND"),
+            Self::RunNotFound => write!(f, "RUN_NOT_FOUND"),
             Self::DatabaseOperationFailed => write!(f, "DATABASE_OPERATION_FAILED"),
             Self::StoredDataInvalid => write!(f, "STORED_DATA_INVALID"),
             Self::ResumeRecoveryFailed => write!(f, "RESUME_RECOVERY_FAILED"),
             Self::AsyncContext => write!(f, "ASYNC_CONTEXT"),
-            Self::InvalidWorkflowId => write!(f, "INVALID_WORKFLOW_ID"),
+            Self::InvalidRunId => write!(f, "INVALID_RUN_ID"),
         }
     }
 }
@@ -132,25 +132,21 @@ impl std::fmt::Display for WorkflowHandleErrorCode {
 #[derive(Debug, horsies_core_derive::ErrorCatalog, horsies_core_derive::ErrorClassValues)]
 #[error_catalog(
     module = "workflow_handle_errors",
-    code = "WorkflowHandleErrorCode",
+    code = "RunHandleErrorCode",
     union = "HandleCoreError",
     union_doc = "Every failure of a workflow handle operation that the core gives: one class per state."
 )]
-pub enum WorkflowHandleError {
+pub enum RunHandleError {
     /// No workflow has this id. Nothing changed.
     ///
     /// Not retryable: the same call returns this error until a workflow with
     /// this id exists. A repeat does not create it.
-    #[error_class(
-        class = "WorkflowHandleNotFound",
-        code = "WorkflowNotFound",
-        never_retryable
-    )]
+    #[error_class(class = "RunHandleNotFound", code = "RunNotFound", never_retryable)]
     NotFound {
         #[error_slot(slot_type = "Str", hidden)]
         message: String,
         #[error_slot(slot_type = "UuidText")]
-        workflow_id: Uuid,
+        run_id: Uuid,
     },
     /// The operation failed with a database or driver error.
     ///
@@ -159,7 +155,7 @@ pub enum WorkflowHandleError {
     /// nothing. A write (``cancel``, ``pause``, or ``resume`` before its commit)
     /// rolled back, or its commit outcome is unknown.
     #[error_class(
-        class = "WorkflowHandleDatabaseOperationFailed",
+        class = "RunHandleDatabaseOperationFailed",
         code = "DatabaseOperationFailed",
         cause = "required"
     )]
@@ -169,7 +165,7 @@ pub enum WorkflowHandleError {
         #[error_slot(slot_type = "Bool")]
         retryable: bool,
         #[error_slot(slot_type = "UuidText")]
-        workflow_id: Uuid,
+        run_id: Uuid,
         /// The failed connect, client family check, statement or child
         /// build.
         #[error_slot(cause)]
@@ -183,7 +179,7 @@ pub enum WorkflowHandleError {
     /// Not retryable: the same call returns this error until the stored value
     /// is repaired. A repeat does not repair it.
     #[error_class(
-        class = "WorkflowHandleStoredDataInvalid",
+        class = "RunHandleStoredDataInvalid",
         code = "StoredDataInvalid",
         never_retryable,
         cause = "required"
@@ -192,7 +188,7 @@ pub enum WorkflowHandleError {
         #[error_slot(slot_type = "Str", hidden)]
         message: String,
         #[error_slot(slot_type = "UuidText")]
-        workflow_id: Uuid,
+        run_id: Uuid,
         /// The stored value that does not parse.
         #[error_slot(cause)]
         cause: WorkflowError,
@@ -209,7 +205,7 @@ pub enum WorkflowHandleError {
     /// retryable: a repeated ``resume`` returns ``Ok(False)``, and the reaper
     /// completes the pass.
     #[error_class(
-        class = "WorkflowHandleResumeRecoveryFailed",
+        class = "RunHandleResumeRecoveryFailed",
         code = "ResumeRecoveryFailed",
         never_retryable,
         cause = "required"
@@ -218,7 +214,7 @@ pub enum WorkflowHandleError {
         #[error_slot(slot_type = "Str", hidden)]
         message: String,
         #[error_slot(slot_type = "UuidText")]
-        workflow_id: Uuid,
+        run_id: Uuid,
         /// The failure of the work after the commit.
         #[error_slot(cause)]
         cause: WorkflowError,
@@ -228,7 +224,7 @@ pub enum WorkflowHandleError {
     /// Its wait would stall that loop. Call the async form; a sync call on
     /// that thread returns this error again.
     #[error_class(
-        class = "WorkflowHandleAsyncContext",
+        class = "RunHandleAsyncContext",
         code = "AsyncContext",
         never_retryable
     )]
@@ -236,40 +232,36 @@ pub enum WorkflowHandleError {
         #[error_slot(slot_type = "Str", hidden)]
         message: String,
         #[error_slot(slot_type = "UuidText")]
-        workflow_id: Uuid,
+        run_id: Uuid,
     },
 }
 
-impl WorkflowHandleError {
-    /// No workflow has `workflow_id`, with Python's message. Nothing
+impl RunHandleError {
+    /// No workflow has `run_id`, with Python's message. Nothing
     /// changed. Pure.
-    pub fn not_found(workflow_id: Uuid) -> Self {
+    pub fn not_found(run_id: Uuid) -> Self {
         Self::NotFound {
-            message: format!("Workflow {workflow_id} not found"),
-            workflow_id,
+            message: format!("Workflow {run_id} not found"),
+            run_id,
         }
     }
 
-    /// `operation` on `workflow_id` failed at the connect, before any
+    /// `operation` on `run_id` failed at the connect, before any
     /// statement: `DATABASE_OPERATION_FAILED` with the broker error's retry rule.
     /// The message holds the broker error's own text after the operation's
     /// label; the cause is the broker error. Nothing ran. Pure.
-    pub fn connect_failed(
-        operation: &HandleOperation,
-        workflow_id: Uuid,
-        error: BrokerError,
-    ) -> Self {
+    pub fn connect_failed(operation: &HandleOperation, run_id: Uuid, error: BrokerError) -> Self {
         Self::DatabaseOperationFailed {
-            message: operation.failure_message(workflow_id, &error),
+            message: operation.failure_message(run_id, &error),
             retryable: error.is_retryable(),
-            workflow_id,
+            run_id,
             cause: WorkflowError::Broker(error),
         }
     }
 
     /// The catalog code of the variant: the code of its Python class
     /// (`ErrorCatalog`). Pure.
-    pub fn code(&self) -> WorkflowHandleErrorCode {
+    pub fn code(&self) -> RunHandleErrorCode {
         crate::error_catalog::ErrorEnum::error_code(self)
     }
 
@@ -297,13 +289,13 @@ impl WorkflowHandleError {
     }
 
     /// The workflow of the handle. Pure.
-    pub fn workflow_id(&self) -> Uuid {
+    pub fn run_id(&self) -> Uuid {
         match self {
-            Self::NotFound { workflow_id, .. }
-            | Self::DatabaseOperationFailed { workflow_id, .. }
-            | Self::StoredDataInvalid { workflow_id, .. }
-            | Self::ResumeRecoveryFailed { workflow_id, .. }
-            | Self::AsyncContext { workflow_id, .. } => *workflow_id,
+            Self::NotFound { run_id, .. }
+            | Self::DatabaseOperationFailed { run_id, .. }
+            | Self::StoredDataInvalid { run_id, .. }
+            | Self::ResumeRecoveryFailed { run_id, .. }
+            | Self::AsyncContext { run_id, .. } => *run_id,
         }
     }
 
@@ -319,20 +311,20 @@ impl WorkflowHandleError {
     }
 }
 
-impl std::fmt::Display for WorkflowHandleError {
+impl std::fmt::Display for RunHandleError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
             "[{}] {} (workflow_id={}, retryable={})",
             self.code(),
             self.message(),
-            self.workflow_id(),
+            self.run_id(),
             self.retryable(),
         )
     }
 }
 
-impl std::error::Error for WorkflowHandleError {
+impl std::error::Error for RunHandleError {
     /// The variant's `cause`, when it has one.
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
@@ -349,8 +341,8 @@ impl std::error::Error for WorkflowHandleError {
 /// Used by methods like `status()`, `results()`, `tasks()`, `cancel()`,
 /// `pause()`, and `resume()`.
 ///
-/// `Ok(T)` on success, `Err(WorkflowHandleError)` on failure.
-pub type HandleResult<T> = Result<T, WorkflowHandleError>;
+/// `Ok(T)` on success, `Err(RunHandleError)` on failure.
+pub type HandleResult<T> = Result<T, RunHandleError>;
 
 #[cfg(test)]
 mod tests {
@@ -358,25 +350,22 @@ mod tests {
 
     #[test]
     fn error_code_display() {
+        assert_eq!(RunHandleErrorCode::RunNotFound.to_string(), "RUN_NOT_FOUND");
         assert_eq!(
-            WorkflowHandleErrorCode::WorkflowNotFound.to_string(),
-            "WORKFLOW_NOT_FOUND"
-        );
-        assert_eq!(
-            WorkflowHandleErrorCode::DatabaseOperationFailed.to_string(),
+            RunHandleErrorCode::DatabaseOperationFailed.to_string(),
             "DATABASE_OPERATION_FAILED"
         );
         assert_eq!(
-            WorkflowHandleErrorCode::StoredDataInvalid.to_string(),
+            RunHandleErrorCode::StoredDataInvalid.to_string(),
             "STORED_DATA_INVALID"
         );
         assert_eq!(
-            WorkflowHandleErrorCode::ResumeRecoveryFailed.to_string(),
+            RunHandleErrorCode::ResumeRecoveryFailed.to_string(),
             "RESUME_RECOVERY_FAILED"
         );
         assert_eq!(
-            WorkflowHandleErrorCode::InvalidWorkflowId.to_string(),
-            "INVALID_WORKFLOW_ID"
+            RunHandleErrorCode::InvalidRunId.to_string(),
+            "INVALID_RUN_ID"
         );
     }
 
@@ -387,10 +376,10 @@ mod tests {
 
     #[test]
     fn handle_operation_error_display() {
-        let err = WorkflowHandleError::DatabaseOperationFailed {
+        let err = RunHandleError::DatabaseOperationFailed {
             message: "connection refused".to_owned(),
             retryable: true,
-            workflow_id: uuid::Uuid::nil(),
+            run_id: uuid::Uuid::nil(),
             cause: refused(),
         };
         let s = format!("{}", err);
@@ -404,57 +393,57 @@ mod tests {
     /// has a failed precondition.
     #[test]
     fn each_variant_has_the_code_of_its_python_class() {
-        let workflow_id = uuid::Uuid::from_u128(9);
+        let run_id = uuid::Uuid::from_u128(9);
         let cases = [
             (
-                WorkflowHandleError::NotFound {
+                RunHandleError::NotFound {
                     message: "m".to_owned(),
-                    workflow_id,
+                    run_id,
                 },
-                WorkflowHandleErrorCode::WorkflowNotFound,
+                RunHandleErrorCode::RunNotFound,
                 FailureCause::PreconditionFailed,
             ),
             (
-                WorkflowHandleError::DatabaseOperationFailed {
+                RunHandleError::DatabaseOperationFailed {
                     message: "m".to_owned(),
                     retryable: false,
-                    workflow_id,
+                    run_id,
                     cause: refused(),
                 },
-                WorkflowHandleErrorCode::DatabaseOperationFailed,
+                RunHandleErrorCode::DatabaseOperationFailed,
                 FailureCause::Connection,
             ),
             (
-                WorkflowHandleError::StoredDataInvalid {
+                RunHandleError::StoredDataInvalid {
                     message: "m".to_owned(),
-                    workflow_id,
+                    run_id,
                     cause: WorkflowError::InvalidStatus("BOGUS".to_owned()),
                 },
-                WorkflowHandleErrorCode::StoredDataInvalid,
+                RunHandleErrorCode::StoredDataInvalid,
                 FailureCause::ContractViolation,
             ),
             (
-                WorkflowHandleError::ResumeRecoveryFailed {
+                RunHandleError::ResumeRecoveryFailed {
                     message: "m".to_owned(),
-                    workflow_id,
+                    run_id,
                     cause: refused(),
                 },
-                WorkflowHandleErrorCode::ResumeRecoveryFailed,
+                RunHandleErrorCode::ResumeRecoveryFailed,
                 FailureCause::Connection,
             ),
             (
-                WorkflowHandleError::AsyncContext {
+                RunHandleError::AsyncContext {
                     message: "m".to_owned(),
-                    workflow_id,
+                    run_id,
                 },
-                WorkflowHandleErrorCode::AsyncContext,
+                RunHandleErrorCode::AsyncContext,
                 FailureCause::PreconditionFailed,
             ),
         ];
         for (error, code, cause) in cases {
             assert_eq!(error.code(), code);
             assert_eq!(error.message(), "m");
-            assert_eq!(error.workflow_id(), workflow_id);
+            assert_eq!(error.run_id(), run_id);
             assert_eq!(error.failure_cause(), cause);
             assert!(!error.retryable());
         }
@@ -464,7 +453,7 @@ mod tests {
     /// (`handle_records.WorkflowOperation`), one per operation.
     #[test]
     fn each_operation_has_python_s_label_and_subject() {
-        let workflow_id = uuid::Uuid::from_u128(9);
+        let run_id = uuid::Uuid::from_u128(9);
         let operations = [
             (HandleOperation::Pause, "Pause", "pause_workflow"),
             (HandleOperation::Cancel, "Cancel", "cancel_workflow"),
@@ -476,8 +465,8 @@ mod tests {
         ];
         for (operation, label, subject) in operations {
             assert_eq!(
-                operation.failure_message(workflow_id, &"boom"),
-                format!("{label} failed for workflow {workflow_id}: boom")
+                operation.failure_message(run_id, &"boom"),
+                format!("{label} failed for workflow {run_id}: boom")
             );
             assert_eq!(operation.subject(), subject);
         }
@@ -486,28 +475,25 @@ mod tests {
     /// A failed `result_for` read names the node, in Python 0.7's text.
     #[test]
     fn a_failed_node_result_read_names_the_node() {
-        let workflow_id = uuid::Uuid::from_u128(9);
+        let run_id = uuid::Uuid::from_u128(9);
         let operation = HandleOperation::ResultFor {
             node_id: "fetch".to_owned(),
         };
         assert_eq!(operation.subject(), "workflow_node_result");
         assert_eq!(
-            operation.failure_message(workflow_id, &"boom"),
-            format!("DB query failed for result_for node fetch in workflow {workflow_id}: boom")
+            operation.failure_message(run_id, &"boom"),
+            format!("DB query failed for result_for node fetch in workflow {run_id}: boom")
         );
     }
 
-    /// Python's `WorkflowHandleNotFound` message.
+    /// Python's `RunHandleNotFound` message.
     #[test]
     fn an_absent_workflow_has_python_s_message() {
-        let workflow_id = uuid::Uuid::from_u128(9);
-        let missing = WorkflowHandleError::not_found(workflow_id);
-        assert_eq!(missing.code(), WorkflowHandleErrorCode::WorkflowNotFound);
-        assert_eq!(
-            missing.message(),
-            format!("Workflow {workflow_id} not found")
-        );
-        assert_eq!(missing.workflow_id(), workflow_id);
+        let run_id = uuid::Uuid::from_u128(9);
+        let missing = RunHandleError::not_found(run_id);
+        assert_eq!(missing.code(), RunHandleErrorCode::RunNotFound);
+        assert_eq!(missing.message(), format!("Workflow {run_id} not found"));
+        assert_eq!(missing.run_id(), run_id);
         assert!(std::error::Error::source(&missing).is_none());
     }
 
@@ -516,25 +502,22 @@ mod tests {
     /// label.
     #[test]
     fn a_failed_connect_names_the_operation_and_keeps_the_broker_error() {
-        let workflow_id = uuid::Uuid::from_u128(9);
-        let failed = WorkflowHandleError::connect_failed(
+        let run_id = uuid::Uuid::from_u128(9);
+        let failed = RunHandleError::connect_failed(
             &HandleOperation::Status,
-            workflow_id,
+            run_id,
             BrokerError::ConnectionFailed("refused".to_owned()),
         );
-        assert_eq!(
-            failed.code(),
-            WorkflowHandleErrorCode::DatabaseOperationFailed
-        );
+        assert_eq!(failed.code(), RunHandleErrorCode::DatabaseOperationFailed);
         assert_eq!(
             failed.message(),
-            format!("Status failed for workflow {workflow_id}: connection failed: refused")
+            format!("Status failed for workflow {run_id}: connection failed: refused")
         );
         assert!(failed.retryable());
         assert_eq!(failed.failure_cause(), FailureCause::Connection);
         assert!(matches!(
             failed,
-            WorkflowHandleError::DatabaseOperationFailed {
+            RunHandleError::DatabaseOperationFailed {
                 cause: WorkflowError::Broker(BrokerError::ConnectionFailed(ref text)),
                 ..
             } if text == "refused"

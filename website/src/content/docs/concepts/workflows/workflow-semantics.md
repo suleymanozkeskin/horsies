@@ -41,9 +41,9 @@ PENDING → READY → ENQUEUED → RUNNING → COMPLETED
 
 ## Status Enums
 
-`WorkflowStatus` values:
+`RunState` values:
 
-<!-- members: WorkflowStatus -->
+<!-- members: RunState -->
 | Enum | Value | Terminal |
 |------|-------|----------|
 | `ACTIVE` | `"ACTIVE"` | No |
@@ -53,9 +53,9 @@ PENDING → READY → ENQUEUED → RUNNING → COMPLETED
 | `CANCELLED` | `"CANCELLED"` | Yes |
 | `EXPIRED` | `"EXPIRED"` | Yes |
 
-`WorkflowNodeStatus` values:
+`GraphNodeStatus` values:
 
-<!-- members: WorkflowNodeStatus -->
+<!-- members: GraphNodeStatus -->
 | Enum | Value | Terminal |
 |------|-------|----------|
 | `PENDING` | `"PENDING"` | No |
@@ -216,7 +216,7 @@ the locator of its history record, and its node writes `NODE_READY`. A resume wr
 for each workflow that it resumes. A pause that a cancel or a paused expiry ends has no end event: the completion
 time of the run ends it. See [horsies_workflow_events](/horsies/internals/database-schema/#horsies_workflow_events).
 
-**Never-resumed pauses can be bounded by policy.** `paused_workflow_cancel_after`
+**Never-resumed pauses can be bounded by policy.** `paused_run_cancel_after`
 (a `timedelta` on `AppConfig.retention`, default `None` = disabled) expires a
 workflow that has been PAUSED longer than the configured age, recording the
 policy name and age on the run's `error` column. No deployment changes
@@ -248,8 +248,8 @@ A paused workflow resumes on an explicit resume of its workflow handle. The Pyth
 
 **Resume failures:**
 
-- A database error before the commit returns `Err(WorkflowHandleDatabaseOperationFailed)`: the transaction rolled back, or its commit outcome is unknown.
-- A database error in the recovery pass returns `Err(WorkflowHandleResumeRecoveryFailed)`: the workflow is `ACTIVE`, and the worker reaper runs the same pass over all workflows. A repeated `resume()` returns `Ok(False)`.
+- A database error before the commit returns `Err(RunHandleDatabaseOperationFailed)`: the transaction rolled back, or its commit outcome is unknown.
+- A database error in the recovery pass returns `Err(RunHandleResumeRecoveryFailed)`: the workflow is `ACTIVE`, and the worker reaper runs the same pass over all workflows. A repeated `resume()` returns `Ok(False)`.
 - Any other exception propagates.
 
 **What resume does NOT do:**
@@ -337,7 +337,7 @@ still be running. An `args_from` kwarg whose source is not yet terminal is
 simply **not injected** — the task receives only the kwargs of terminal
 sources. The target parameter must therefore declare a default. The Python example is in [Partial Inputs](/horsies/concepts/workflows/workflow-examples/#partial-inputs).
 
-Spec validation rejects (`WORKFLOW_INVALID_JOIN`) any `join='any'` /
+Spec validation rejects (`GRAPH_INVALID_JOIN`) any `join='any'` /
 `'quorum'` node whose `args_from` targets a parameter without a default —
 without one, the task would crash with a `TypeError` depending on
 completion order.
@@ -474,7 +474,7 @@ When no success case is satisfied:
 
 A success case does not have to require the output node. The workflow is then COMPLETED, and its output node can be SKIPPED or FAILED. The workflow result follows the status of the output node:
 
-<!-- members: WorkflowNodeStatus subset -->
+<!-- members: GraphNodeStatus subset -->
 | Output node | Workflow result | Outcome of `WorkflowHandle.get()` |
 |-------------|-----------------|-----------------------------------|
 | COMPLETED | The node's result | `Succeeded` with the node's value |
@@ -572,7 +572,7 @@ A task that needs only the workflow metadata (the workflow id, the task index, t
 Put static values in `kwargs` instead.
 
 **Important:** `kwargs` and `args_from` keys must be disjoint. If the same key appears in both,
-validation fails with `HRS-021` (`WORKFLOW_KWARGS_ARGS_FROM_OVERLAP`).
+validation fails with `HRS-021` (`GRAPH_INPUT_ARGS_FROM_OVERLAP`).
 
 For type-safe node construction with static arguments, see [Typed Node Builder](/horsies/concepts/workflows/typed-node-builder/).
 

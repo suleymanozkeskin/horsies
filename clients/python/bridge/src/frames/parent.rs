@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
-use horsies_core::events::RunTrace;
+use horsies_core::events::TaskTrace;
 use horsies_core::frame_protocol::{
     CancelRunCause, CancelTarget, ChildKind, ChildLogLevel, ChildPool, ChildProgram, EventsFrame,
     InitFrame, IsolatedWork, MalformedFrame, ParentFrame, ParentFrameRefusal, ProtocolMismatch,
@@ -423,9 +423,9 @@ fn shared_work_object(py: Python<'_>, work: SharedWork) -> PyResult<Py<PyAny>> {
 
 /// The trace of a run frame. The frame decoder reads only a carrier text
 /// that is one JSON object of texts, so its keys and values always read.
-fn trace_object(py: Python<'_>, trace: RunTrace) -> PyResult<Py<PyAny>> {
+fn trace_object(py: Python<'_>, trace: TaskTrace) -> PyResult<Py<PyAny>> {
     match trace {
-        RunTrace::Carrier { text } => {
+        TaskTrace::Carrier { text } => {
             let carrier: BTreeMap<String, String> = serde_json::from_str(text.as_str())
                 .unwrap_or_else(|error| {
                     unreachable!(
@@ -435,7 +435,7 @@ fn trace_object(py: Python<'_>, trace: RunTrace) -> PyResult<Py<PyAny>> {
                 });
             StoredTraceCarrier { carrier }.into_py_any(py)
         }
-        RunTrace::NoCarrier => "NO_CARRIER".into_py_any(py),
+        TaskTrace::NoCarrier => "NO_CARRIER".into_py_any(py),
     }
 }
 

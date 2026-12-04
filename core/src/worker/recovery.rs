@@ -1954,13 +1954,13 @@ async fn paused_workflow_expiry_part<F: PassFence>(
     state: &mut PassState,
     fence: &F,
 ) -> Result<(), PassEnd<F::Refusal>> {
-    let Some(age) = reaper.retention.paused_workflow_cancel_after else {
+    let Some(age) = reaper.retention.paused_run_cancel_after else {
         return Ok(());
     };
-    let step = RecoveryStep::PausedWorkflowExpiry;
+    let step = RecoveryStep::PausedRunExpiry;
     let place = PassPlace::Step(step);
     fence.enter(place);
-    let expired = crate::workflow_engine::lifecycle::expire_paused_workflows_under(
+    let expired = crate::workflow_engine::lifecycle::expire_paused_runs_under(
         reaper.broker,
         age,
         PAUSED_WORKFLOW_EXPIRY_BATCH,

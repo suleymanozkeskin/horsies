@@ -234,7 +234,7 @@ void describe("decodeEvent refuses a malformed event with the path to the item",
       1_700_000_000_000_000_000n,
       "ISOLATED",
       "7c9e6679-7425-40de-944b-e07fc1f90ae7",
-      "WORKFLOW_NOT_KNOWN",
+      "RUN_NOT_KNOWN",
     ];
 
     assert(decodeEvent(withItem(endedNotKnown, END, end)).ok);
@@ -242,7 +242,7 @@ void describe("decodeEvent refuses a malformed event with the path to the item",
       endRefusal(withItem(end, 7, "IN_WORKFLOW")),
       malformed("AttemptEnded", ["end", "DecidedByWorker", "workflow"], {
         kind: "unknownName",
-        typeName: "WorkflowPlace",
+        typeName: "RunPlace",
         found: "IN_WORKFLOW",
       }),
     );

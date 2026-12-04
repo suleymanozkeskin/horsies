@@ -39,7 +39,7 @@ from horsies.monitoring import (
     CancelPolicy,
     TaskActionDatabaseOperationFailed,
     TaskActionErrorCode,
-    TaskActionIsWorkflowTask,
+    TaskActionNotAPlainTask,
     TaskActionNotCancellable,
     TaskActionNotFound,
     TaskActionStoredDataInvalid,
@@ -476,8 +476,8 @@ class TestCancelTaskRefuses:
         result = await cancel_task(app, uuid.UUID(task.id))
 
         assert is_err(result)
-        assert type(result.err_value) is TaskActionIsWorkflowTask
-        assert result.err_value == TaskActionIsWorkflowTask(
+        assert type(result.err_value) is TaskActionNotAPlainTask
+        assert result.err_value == TaskActionNotAPlainTask(
             message=(
                 f'Task {uuid.UUID(task.id)} belongs to a workflow; '
                 'use the workflow actions instead.'
@@ -605,7 +605,7 @@ class TestWorkflowBoundRowsAreUntouched:
         cancelled = await cancel_task(app, uuid.UUID(task.id), policy=CancelPolicy.INCLUDE_RUNNING)
 
         assert is_err(cancelled)
-        assert isinstance(cancelled.err_value, TaskActionIsWorkflowTask)
+        assert isinstance(cancelled.err_value, TaskActionNotAPlainTask)
         assert cancelled.err_value.current_status is TaskStatus.FAILED
         row = await read_task(session, task.id)
         assert row.status == 'FAILED'

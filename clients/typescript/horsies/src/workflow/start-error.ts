@@ -5,17 +5,17 @@
 
 import type { CoreCause, NoCause } from "../_catalog/error_detail.ts";
 import {
-  type NativeWorkflowStartCoreError,
-  type WorkflowStartCommandConflict,
-  type WorkflowStartCoreError,
-  workflowStartCoreErrorFromNative,
-  type WorkflowStartEnqueueFailed,
-  type WorkflowStartIdConflict,
-  type WorkflowStartReleaseLineMigrationFailed,
-  type WorkflowStartReleaseLineNewer,
-  type WorkflowStartReleaseLineNotYetAdvanced,
-  type WorkflowStartReleaseLineSuperseded,
-  type WorkflowStartValidationFailed,
+  type NativeRunStartCoreError,
+  type RunStartCommandConflict,
+  type RunStartCoreError,
+  runStartCoreErrorFromNative,
+  type RunStartEnqueueFailed,
+  type RunStartIdConflict,
+  type RunStartReleaseLineMigrationFailed,
+  type RunStartReleaseLineNewer,
+  type RunStartReleaseLineNotYetAdvanced,
+  type RunStartReleaseLineSuperseded,
+  type RunStartValidationFailed,
 } from "../_catalog/workflow_start_errors.ts";
 import type { RawCatalogError } from "../native/values/records.ts";
 import type { SeatRelayFull } from "../seats/relay-full.ts";
@@ -27,13 +27,13 @@ import type { BuildReturn } from "./node.ts";
 export declare const startTypes: unique symbol;
 
 /** `ENQUEUE_FAILED` of a start: the tree may or may not exist; `resendStart` sends the same spec again. */
-export type StartEnqueueFailed<R extends BuildReturn> = WorkflowStartEnqueueFailed & { readonly [startTypes]?: R };
+export type StartEnqueueFailed<R extends BuildReturn> = RunStartEnqueueFailed & { readonly [startTypes]?: R };
 
 /**
  * `RELEASE_LINE_NOT_YET_ADVANCED` of a start: the database does not admit the release line of this build yet, and
  * nothing was written; `resendStart` sends the same spec again, and it succeeds after the advance settles.
  */
-export type StartReleaseLineNotYetAdvanced<R extends BuildReturn> = WorkflowStartReleaseLineNotYetAdvanced & {
+export type StartReleaseLineNotYetAdvanced<R extends BuildReturn> = RunStartReleaseLineNotYetAdvanced & {
   readonly [startTypes]?: R;
 };
 
@@ -49,13 +49,13 @@ export type RetryableStartError<R extends BuildReturn> = StartEnqueueFailed<R> |
  * The error of a workflow start, told apart by `kind`. `SEAT_RELAY_FULL` comes in a `SHARED_THREAD` body only: the seat
  * relay held its bound and sent nothing, so no tree was written; start again (`resendStart` does not take it).
  */
-export type WorkflowStartError<R extends BuildReturn> =
-  | WorkflowStartValidationFailed
-  | WorkflowStartIdConflict
-  | WorkflowStartCommandConflict
-  | WorkflowStartReleaseLineMigrationFailed
-  | WorkflowStartReleaseLineNewer
-  | WorkflowStartReleaseLineSuperseded
+export type RunStartError<R extends BuildReturn> =
+  | RunStartValidationFailed
+  | RunStartIdConflict
+  | RunStartCommandConflict
+  | RunStartReleaseLineMigrationFailed
+  | RunStartReleaseLineNewer
+  | RunStartReleaseLineSuperseded
   | RetryableStartError<R>
   | SeatRelayFull;
 
@@ -73,15 +73,15 @@ export type StartRetry = {
 const retries = new WeakMap<object, StartRetry>();
 
 /** The public error of a raw record of the workflow start catalog. An unknown class throws (a build defect). */
-export function startErrorOfRaw(raw: RawCatalogError): WorkflowStartCoreError {
+export function startErrorOfRaw(raw: RawCatalogError): RunStartCoreError {
   // SAFETY: the bridge builds the slots of a start class from the core's slot list of that class
-  // (`ErrorClassValues`), the list from which the codegen renders `NativeWorkflowStartCoreError`; the generated
+  // (`ErrorClassValues`), the list from which the codegen renders `NativeRunStartCoreError`; the generated
   // converter throws for a class name that it does not know.
-  return workflowStartCoreErrorFromNative(nativeCatalogValue(raw) as unknown as NativeWorkflowStartCoreError);
+  return runStartCoreErrorFromNative(nativeCatalogValue(raw) as unknown as NativeRunStartCoreError);
 }
 
 /** A start error that `resendStart` takes, with its retry kept out of the error. Pure apart from the kept retry. */
-export function withRetry<R extends BuildReturn, E extends WorkflowStartEnqueueFailed | WorkflowStartReleaseLineNotYetAdvanced>(
+export function withRetry<R extends BuildReturn, E extends RunStartEnqueueFailed | RunStartReleaseLineNotYetAdvanced>(
   error: E,
   retry: StartRetry,
 ): E & { readonly [startTypes]?: R } {
@@ -105,15 +105,15 @@ export function startValidationFailed(
   workflowName: string,
   workflowId: string,
   cause: CoreCause | NoCause,
-): WorkflowStartValidationFailed {
-  const error = workflowStartCoreErrorFromNative({
-    class: "WorkflowStartValidationFailed",
-    slots: { message, workflow_name: workflowName, workflow_id: workflowId, cause },
+): RunStartValidationFailed {
+  const error = runStartCoreErrorFromNative({
+    class: "RunStartValidationFailed",
+    slots: { message, workflow_name: workflowName, run_id: workflowId, cause },
   });
 
   if (error.kind !== "validationFailed") {
     throw new TypeError(
-      `workflowStartCoreErrorFromNative: the converter gave the kind ${error.kind} for another class`,
+      `runStartCoreErrorFromNative: the converter gave the kind ${error.kind} for another class`,
     );
   }
 

@@ -522,18 +522,18 @@ export type TerminalRecordRetention =
   | TerminalRecordRetentionHours
   | TerminalRecordRetentionNoPruning;
 
-export interface PausedWorkflowExpiryAfter {
+export interface PausedRunExpiryAfter {
   readonly kind: "AFTER";
   readonly micros: bigint;
 }
 
-export interface PausedWorkflowExpiryNoExpiry {
+export interface PausedRunExpiryNoExpiry {
   readonly kind: "NO_EXPIRY";
 }
 
-export type PausedWorkflowExpiry =
-  | PausedWorkflowExpiryAfter
-  | PausedWorkflowExpiryNoExpiry;
+export type PausedRunExpiry =
+  | PausedRunExpiryAfter
+  | PausedRunExpiryNoExpiry;
 
 export interface QueueRetentionDays {
   readonly kind: "DAYS";
@@ -551,7 +551,7 @@ export type QueueRetention =
 export interface RetentionManifest {
   readonly worker_state_retention: WorkerStateRetention;
   readonly terminal_record_retention: TerminalRecordRetention;
-  readonly paused_workflow_cancel_after: PausedWorkflowExpiry;
+  readonly paused_run_cancel_after: PausedRunExpiry;
   readonly history_leaf_horizon_days: number;
   readonly heartbeat_leaf_horizon_hours: number;
   readonly retention_periods: ReadonlyArray<number>;
@@ -1197,7 +1197,7 @@ export function terminalRecordRetentionToWire(value: TerminalRecordRetention): R
   }
 }
 
-export function pausedWorkflowExpiryToWire(value: PausedWorkflowExpiry): ReadonlyMap<string, WireJson> {
+export function pausedRunExpiryToWire(value: PausedRunExpiry): ReadonlyMap<string, WireJson> {
   switch (value.kind) {
     case "AFTER":
       return new Map<string, WireJson>([
@@ -1235,7 +1235,7 @@ export function retentionManifestToWire(value: RetentionManifest): ReadonlyMap<s
   return new Map<string, WireJson>([
     ["worker_state_retention", workerStateRetentionToWire(value.worker_state_retention)],
     ["terminal_record_retention", terminalRecordRetentionToWire(value.terminal_record_retention)],
-    ["paused_workflow_cancel_after", pausedWorkflowExpiryToWire(value.paused_workflow_cancel_after)],
+    ["paused_run_cancel_after", pausedRunExpiryToWire(value.paused_run_cancel_after)],
     ["history_leaf_horizon_days", integerToWire(value.history_leaf_horizon_days, "RetentionManifest.history_leaf_horizon_days")],
     ["heartbeat_leaf_horizon_hours", integerToWire(value.heartbeat_leaf_horizon_hours, "RetentionManifest.heartbeat_leaf_horizon_hours")],
     ["retention_periods", value.retention_periods.map((item) => integerToWire(item, "RetentionManifest.retention_periods"))],

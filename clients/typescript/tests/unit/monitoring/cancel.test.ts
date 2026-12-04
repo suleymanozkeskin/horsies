@@ -60,10 +60,10 @@ describe("cancelTask", () => {
       ],
       [
         {
-          class: "TaskActionIsWorkflowTask",
+          class: "TaskActionNotAPlainTask",
           slots: [textSlot("message", "m"), uuidSlot("task_id", TASK_ID), codeSlot("current_status", "TaskStatus", "PENDING")],
         },
-        "TASK_IS_WORKFLOW_TASK",
+        "NOT_A_PLAIN_TASK",
       ],
       [
         {

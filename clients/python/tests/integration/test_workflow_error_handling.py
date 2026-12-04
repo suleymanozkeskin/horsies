@@ -27,7 +27,7 @@ from horsies.core.types.result import is_err, is_ok
 from horsies.core.workflows.engine import (
     start_workflow_async,
 )
-from horsies.core.workflows.start_types import WorkflowStartErrorCode
+from horsies.core.workflows.start_types import RunStartErrorCode
 
 from .conftest import (
     make_simple_task,
@@ -225,7 +225,7 @@ class TestValidationGuards:
 
         r = await start_workflow_async(spec, broker)
         assert is_err(r)
-        assert r.err_value.code == WorkflowStartErrorCode.VALIDATION_FAILED
+        assert r.err_value.code == RunStartErrorCode.VALIDATION_FAILED
         assert 'unresolved queue' in r.err_value.message
         assert r.err_value.retryable is False
 
@@ -253,7 +253,7 @@ class TestValidationGuards:
 
         r = await start_workflow_async(spec, broker)
         assert is_err(r)
-        assert r.err_value.code == WorkflowStartErrorCode.VALIDATION_FAILED
+        assert r.err_value.code == RunStartErrorCode.VALIDATION_FAILED
         assert 'unresolved priority' in r.err_value.message
         assert r.err_value.retryable is False
 
@@ -300,10 +300,10 @@ class TestWorkflowStartErrors:
 
         r = await spec.start_async()
         assert is_err(r)
-        assert r.err_value.code == WorkflowStartErrorCode.DATABASE_NOT_CONFIGURED
+        assert r.err_value.code == RunStartErrorCode.DATABASE_NOT_CONFIGURED
         assert r.err_value.retryable is False
         assert r.err_value.workflow_name == 'no_broker'
-        assert r.err_value.workflow_id  # always populated
+        assert r.err_value.run_id  # always populated
 
     async def test_start_unresolved_queue(
         self,
@@ -322,11 +322,11 @@ class TestWorkflowStartErrors:
 
         r = await start_workflow_async(spec, broker)
         assert is_err(r)
-        assert r.err_value.code == WorkflowStartErrorCode.VALIDATION_FAILED
+        assert r.err_value.code == RunStartErrorCode.VALIDATION_FAILED
         assert 'unresolved queue' in r.err_value.message
         assert r.err_value.retryable is False
         assert r.err_value.workflow_name == 'val_q_wf'
-        assert r.err_value.workflow_id  # always populated
+        assert r.err_value.run_id  # always populated
 
     async def test_start_missing_definition_key(
         self,
@@ -342,7 +342,7 @@ class TestWorkflowStartErrors:
 
         r = await start_workflow_async(spec, broker)
         assert is_err(r)
-        assert r.err_value.code == WorkflowStartErrorCode.VALIDATION_FAILED
+        assert r.err_value.code == RunStartErrorCode.VALIDATION_FAILED
         assert 'definition_key' in r.err_value.message
         assert r.err_value.retryable is False
 
@@ -364,7 +364,7 @@ class TestWorkflowStartErrors:
 
         r = await start_workflow_async(spec, broker)
         assert is_err(r)
-        assert r.err_value.code == WorkflowStartErrorCode.VALIDATION_FAILED
+        assert r.err_value.code == RunStartErrorCode.VALIDATION_FAILED
         assert 'unresolved priority' in r.err_value.message
         assert r.err_value.retryable is False
 
@@ -390,11 +390,11 @@ class TestWorkflowStartErrors:
             _ = await unreachable.close_async()
 
         assert is_err(r)
-        assert r.err_value.code == WorkflowStartErrorCode.ENQUEUE_FAILED
+        assert r.err_value.code == RunStartErrorCode.ENQUEUE_FAILED
         assert r.err_value.retryable is True
         assert 'Schema initialization failed' in r.err_value.message
         assert 'connection refused' in r.err_value.message.lower()
-        assert r.err_value.workflow_id  # always populated
+        assert r.err_value.run_id  # always populated
 
     async def test_start_db_transient_error(
         self,
@@ -417,9 +417,9 @@ class TestWorkflowStartErrors:
             _ = await unreachable.close_async()
 
         assert is_err(r)
-        assert r.err_value.code == WorkflowStartErrorCode.ENQUEUE_FAILED
+        assert r.err_value.code == RunStartErrorCode.ENQUEUE_FAILED
         assert r.err_value.retryable is True
-        assert r.err_value.workflow_id  # always populated
+        assert r.err_value.run_id  # always populated
 
     async def test_start_rollback_integrity(
         self,
@@ -494,7 +494,7 @@ class TestWorkflowStartErrors:
             await session.commit()
 
         assert is_err(r)
-        assert r.err_value.code == WorkflowStartErrorCode.ENQUEUE_FAILED
+        assert r.err_value.code == RunStartErrorCode.ENQUEUE_FAILED
         assert 'child start refused by the test' in r.err_value.message
 
         # Verify no rows persisted
@@ -534,10 +534,10 @@ class TestWorkflowStartErrors:
             r = await asyncio.to_thread(start_workflow, spec, broker)
 
         assert is_err(r)
-        assert r.err_value.code == WorkflowStartErrorCode.ENQUEUE_FAILED
+        assert r.err_value.code == RunStartErrorCode.ENQUEUE_FAILED
         assert r.err_value.retryable is True
         assert r.err_value.workflow_name == 'sync_fail_wf'
-        assert r.err_value.workflow_id  # always populated
+        assert r.err_value.run_id  # always populated
         assert 'CoreCallTimedOut' in r.err_value.message
         core_handle.start_workflow.assert_called_once()
         core_handle.start_workflow_async.assert_not_called()

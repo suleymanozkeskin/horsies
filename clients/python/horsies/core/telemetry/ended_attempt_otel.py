@@ -23,7 +23,7 @@ never ended:
   `attempt_otel.workflow_attributes`), with the kind of the child as
   `horsies.task.execution`, and `horsies.span.source` = `worker`. The
   workflow node of a workflow task is the one that the handler child read
-  (`ended_attempt_span.workflow_of_read`); with `WorkflowNotKnown` the span
+  (`ended_attempt_span.workflow_of_read`); with `RunNotKnown` the span
   has no `horsies.workflow.*` attribute, and the carrier still places it in
   the trace of the workflow start.
 
@@ -52,10 +52,10 @@ from horsies import __version__
 from horsies._catalog.events import (
     AttemptEndDecidedByWorker,
     AttemptEnded,
-    RunTraceCarrier,
-    RunTraceNoCarrier,
+    TaskTraceCarrier,
+    TaskTraceNoCarrier,
 )
-from horsies._catalog.events import RunTrace as EventTrace
+from horsies._catalog.events import TaskTrace as EventTrace
 from horsies.core.codec.json_io import loads_json
 from horsies.core.logging import get_logger
 from horsies.core.models.tracing import ChildOfSend, LinkedToSend
@@ -70,10 +70,10 @@ from horsies.core.telemetry.attempt_otel import (
     workflow_attributes,
 )
 from horsies.core.telemetry.attempt_span import ProviderFlush
-from horsies.core.telemetry.ended_attempt_span import EndedWorkflow, WorkflowNotKnown
+from horsies.core.telemetry.ended_attempt_span import EndedWorkflow, RunNotKnown
 from horsies.core.types.result import Err, Ok
-from horsies.core.worker.child_frames import NoTraceCarrier, RunTrace, StoredTraceCarrier
-from horsies.core.worker.run_return import InWorkflow, NotInWorkflow
+from horsies.core.worker.child_frames import NoTraceCarrier, TaskTrace, StoredTraceCarrier
+from horsies.core.worker.run_return import InWorkflow, NotInRun
 
 _logger = get_logger('telemetry')
 
@@ -148,7 +148,7 @@ def ended_attempt_attributes(
 ) -> dict[str, AttributeValue]:
     """The attributes of the span of the attempt of `ended`: the attributes
     of the span of a child, the workflow attributes of `workflow` (none with
-    `WorkflowNotKnown`), and `horsies.span.source`. Pure."""
+    `RunNotKnown`), and `horsies.span.source`. Pure."""
     return {
         **run_attributes(
             task_id=str(ended.task_id),
@@ -166,11 +166,11 @@ def ended_attempt_attributes(
 def ended_workflow_attributes(workflow: EndedWorkflow) -> dict[str, AttributeValue]:
     """The workflow attributes of `workflow`: those of the span of a child
     for a node that was read, none for a plain task and for
-    `WorkflowNotKnown`. Pure."""
+    `RunNotKnown`. Pure."""
     match workflow:
-        case InWorkflow() | NotInWorkflow():
+        case InWorkflow() | NotInRun():
             return workflow_attributes(workflow)
-        case WorkflowNotKnown():
+        case RunNotKnown():
             return {}
         case _ as unreachable:
             assert_never(unreachable)
@@ -183,16 +183,16 @@ class _CarrierNotAnObjectOfTexts:
     detail: str
 
 
-def run_trace_of_event(task_id: uuid.UUID, trace_of_event: EventTrace) -> RunTrace:
+def run_trace_of_event(task_id: uuid.UUID, trace_of_event: EventTrace) -> TaskTrace:
     """The stored carrier of an event as the run frame of a child carries
     it: the map of the JSON object of texts that the core stored. The core
     stores only such a text, so a text that does not read is a defect of
     the core: it is logged at ERROR with the task id `task_id`, and the span
     gets no parent."""
     match trace_of_event:
-        case RunTraceNoCarrier():
+        case TaskTraceNoCarrier():
             return NoTraceCarrier()
-        case RunTraceCarrier(text=text):
+        case TaskTraceCarrier(text=text):
             pass
         case _ as unreachable:
             assert_never(unreachable)

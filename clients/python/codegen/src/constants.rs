@@ -10,7 +10,7 @@ use horsies_core::core::config::broker::{BROKER_MAX_OVERFLOW_DEFAULT, BROKER_POO
 use horsies_core::core::task::{
     EXCEPTION_CUT_MARK, MAX_EXCEPTION_TEXT_BYTES, MAX_TRACEBACK_BYTES, MIN_STORED_SIZE,
 };
-use horsies_core::core::workflow::spec::MAX_WORKFLOW_NODES;
+use horsies_core::core::workflow::spec::MAX_GRAPH_NODES;
 use horsies_core::frame_protocol::{
     BAD_ARGUMENTS_EXIT_CODE, BAD_PARENT_FRAME_EXIT_CODE, BOOT_FAILED_EXIT_CODE,
     CHILD_HOOK_FAILED_EXIT_CODE, CORE_STOPPED_EXIT_CODE, MEMORY_LIMIT_EXIT_CODE,
@@ -18,14 +18,14 @@ use horsies_core::frame_protocol::{
     RUN_LEASE_ENDED_EXIT_CODE, STOPPED_WITH_EXECUTOR_THREADS_EXIT_CODE,
 };
 use horsies_core::monitoring::{
-    LIST_ROW_BOUND, MAX_BREAKDOWN_LIMIT, MAX_TASK_PAGE_LIMIT, MAX_TASK_PAGE_REACH,
-    MAX_WORKFLOW_RUNS_LIMIT, MONITORING_WINDOW_DEFAULT, MONITORING_WINDOW_MAX,
+    LIST_ROW_BOUND, MAX_BREAKDOWN_LIMIT, MAX_RUNS_LIMIT, MAX_TASK_PAGE_LIMIT, MAX_TASK_PAGE_REACH,
+    MONITORING_WINDOW_DEFAULT, MONITORING_WINDOW_MAX,
 };
 use horsies_core::{
     CANCELLED_WRITE_END, DEFAULT_MAX_CATCH_UP_RUNS, DEFAULT_QUEUE_NAME, DEFAULT_QUEUE_PRIORITY,
     DEFAULT_SCHEDULE_CHECK_INTERVAL_SECONDS, DEFAULT_SCHEDULE_ENABLED, DEFAULT_SCHEDULE_TIMEZONE,
-    IDEMPOTENCY_KEY_MAX_BYTES, LIVENESS_LOCK_LOST_EXIT_CODE, MAX_CHECK_SUBWORKFLOW_BUILDS,
-    MAX_SUBWORKFLOW_DEPTH, MAX_TASK_TIMEOUT_MS, MIN_TASK_TIMEOUT_MS,
+    IDEMPOTENCY_KEY_MAX_BYTES, LIVENESS_LOCK_LOST_EXIT_CODE, MAX_CHECK_CHILD_GRAPH_BUILDS,
+    MAX_CHILD_GRAPH_DEPTH, MAX_TASK_TIMEOUT_MS, MIN_TASK_TIMEOUT_MS,
     RELEASE_LINE_SUPERSEDED_EXIT_CODE, RUNNER_HEARTBEAT_LOST_EXIT_CODE, TASK_LIST_BOUND,
 };
 
@@ -103,9 +103,9 @@ const MONITORING_CONSTANTS: [CoreConstant; 7] = [
         value: CoreValue::Integer(MAX_BREAKDOWN_LIMIT),
     },
     CoreConstant {
-        name: "MAX_WORKFLOW_RUNS_LIMIT",
+        name: "MAX_RUNS_LIMIT",
         doc: "The most runs of one workflow runs list.",
-        value: CoreValue::Integer(MAX_WORKFLOW_RUNS_LIMIT),
+        value: CoreValue::Integer(MAX_RUNS_LIMIT),
     },
     CoreConstant {
         name: "LIST_ROW_BOUND",
@@ -357,24 +357,24 @@ pub const SCHEDULE_DEFAULTS: ConstantModule = ConstantModule {
 
 const WORKFLOW_BOUND_CONSTANTS: [CoreConstant; 3] = [
     CoreConstant {
-        name: "MAX_WORKFLOW_NODES",
+        name: "MAX_GRAPH_NODES",
         doc: "The most nodes that one `WorkflowSpec` holds.",
-        value: CoreValue::Integer(MAX_WORKFLOW_NODES as i64),
+        value: CoreValue::Integer(MAX_GRAPH_NODES as i64),
     },
     CoreConstant {
-        name: "MAX_SUBWORKFLOW_DEPTH",
+        name: "MAX_CHILD_GRAPH_DEPTH",
         doc: "The greatest depth of a child workflow.\n\
               \n\
               A top-level workflow has depth 0. A child workflow has the depth of its\n\
               parent plus 1.",
-        value: CoreValue::Integer(MAX_SUBWORKFLOW_DEPTH as i64),
+        value: CoreValue::Integer(MAX_CHILD_GRAPH_DEPTH as i64),
     },
     CoreConstant {
-        name: "MAX_CHECK_SUBWORKFLOW_BUILDS",
+        name: "MAX_CHECK_CHILD_GRAPH_BUILDS",
         doc: "The most builds of child workflows in the nesting walk of `check` for one\n\
-              root workflow: the most nodes of a spec times `MAX_SUBWORKFLOW_DEPTH`. At\n\
+              root workflow: the most nodes of a spec times `MAX_CHILD_GRAPH_DEPTH`. At\n\
               the bound the walk stops and `check` reports `HRS-039`.",
-        value: CoreValue::Integer(MAX_CHECK_SUBWORKFLOW_BUILDS as i64),
+        value: CoreValue::Integer(MAX_CHECK_CHILD_GRAPH_BUILDS as i64),
     },
 ];
 
@@ -510,7 +510,7 @@ mod tests {
             ("MAX_TASK_PAGE_REACH", MAX_TASK_PAGE_REACH),
             ("MAX_TASK_PAGE_LIMIT", MAX_TASK_PAGE_LIMIT),
             ("MAX_BREAKDOWN_LIMIT", MAX_BREAKDOWN_LIMIT),
-            ("MAX_WORKFLOW_RUNS_LIMIT", MAX_WORKFLOW_RUNS_LIMIT),
+            ("MAX_RUNS_LIMIT", MAX_RUNS_LIMIT),
             ("LIST_ROW_BOUND", LIST_ROW_BOUND as i64),
         ] {
             assert!(
@@ -639,17 +639,15 @@ mod tests {
     fn the_workflow_bounds_hold_the_core_depth_limit_and_check_build_bound() {
         let rendered = render_constant_module(&WORKFLOW_BOUNDS);
         assert!(rendered.contains(&format!(
-            "\nMAX_SUBWORKFLOW_DEPTH: Final = {MAX_SUBWORKFLOW_DEPTH}\n"
+            "\nMAX_CHILD_GRAPH_DEPTH: Final = {MAX_CHILD_GRAPH_DEPTH}\n"
         )));
+        assert!(rendered.contains(&format!("\nMAX_GRAPH_NODES: Final = {MAX_GRAPH_NODES}\n")));
         assert!(rendered.contains(&format!(
-            "\nMAX_WORKFLOW_NODES: Final = {MAX_WORKFLOW_NODES}\n"
+            "\nMAX_CHECK_CHILD_GRAPH_BUILDS: Final = {MAX_CHECK_CHILD_GRAPH_BUILDS}\n"
         )));
-        assert!(rendered.contains(&format!(
-            "\nMAX_CHECK_SUBWORKFLOW_BUILDS: Final = {MAX_CHECK_SUBWORKFLOW_BUILDS}\n"
-        )));
-        assert_eq!(MAX_WORKFLOW_NODES, 10_000);
-        assert_eq!(MAX_SUBWORKFLOW_DEPTH, 32);
-        assert_eq!(MAX_CHECK_SUBWORKFLOW_BUILDS, 320_000);
+        assert_eq!(MAX_GRAPH_NODES, 10_000);
+        assert_eq!(MAX_CHILD_GRAPH_DEPTH, 32);
+        assert_eq!(MAX_CHECK_CHILD_GRAPH_BUILDS, 320_000);
     }
 
     #[test]

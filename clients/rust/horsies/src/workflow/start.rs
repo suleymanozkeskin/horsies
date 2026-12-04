@@ -19,8 +19,8 @@ use horsies_core::core::workflow::validate_start_retry;
 use horsies_core::handle::CoreConnection;
 use horsies_core::telemetry::trace_carrier::SendTrace;
 use horsies_core::{
-    child_producer, ChildProducer, ClientSpec, ClientStartError, ClientStartOutcome,
-    StartRefusalCause, WorkflowError, WorkflowStartError,
+    child_producer, ChildProducer, ClientSpec, ClientStartError, ClientStartOutcome, RunStartError,
+    StartRefusalCause, WorkflowError,
 };
 use uuid::Uuid;
 
@@ -100,11 +100,11 @@ impl WorkflowStarter {
         &self,
         spec: &WorkflowSpec,
         workflow_id: Uuid,
-    ) -> Result<WorkflowHandle<T>, WorkflowStartError> {
-        let validation_failed = |message: String| WorkflowStartError::ValidationFailed {
+    ) -> Result<WorkflowHandle<T>, RunStartError> {
+        let validation_failed = |message: String| RunStartError::ValidationFailed {
             message,
             workflow_name: spec.name().to_owned(),
-            workflow_id,
+            run_id: workflow_id,
             cause: StartRefusalCause::Check,
         };
         let validation = |error: HorsiesError| validation_failed(error.to_string());
@@ -147,10 +147,10 @@ impl WorkflowStarter {
         client: &ClientSpec,
         workflow_id: Uuid,
         trace: SendTrace,
-    ) -> Result<WorkflowHandle<T>, WorkflowStartError> {
+    ) -> Result<WorkflowHandle<T>, RunStartError> {
         let handle = self.operation_handle();
         let broker = handle.initialized_broker().await.map_err(|error| {
-            WorkflowStartError::start_failed(
+            RunStartError::start_failed(
                 workflow_name,
                 workflow_id,
                 ClientStartError::SchemaInstall(error),
@@ -170,11 +170,9 @@ impl WorkflowStarter {
             Ok(ClientStartOutcome::Started | ClientStartOutcome::Exists(_)) => Ok(
                 WorkflowHandle::new(workflow_id, handle, Arc::clone(&self.workflows)),
             ),
-            Ok(ClientStartOutcome::IdHeld(holder)) => Err(WorkflowStartError::id_held(
-                workflow_name,
-                workflow_id,
-                holder,
-            )),
+            Ok(ClientStartOutcome::IdHeld(holder)) => {
+                Err(RunStartError::id_held(workflow_name, workflow_id, holder))
+            }
             Err(error) => Err(start_error(error, workflow_name, workflow_id)),
         }
     }
@@ -194,8 +192,8 @@ impl WorkflowStarter {
     pub(crate) async fn resend_start<T: 'static>(
         &self,
         spec: &WorkflowSpec,
-        error: &WorkflowStartError,
-    ) -> Result<WorkflowHandle<T>, WorkflowStartError> {
+        error: &RunStartError,
+    ) -> Result<WorkflowHandle<T>, RunStartError> {
         let workflow_id = validate_start_retry(error, spec.name())?;
         self.start(spec, workflow_id).await
     }
@@ -213,18 +211,14 @@ pub(crate) fn new_workflow_id() -> Uuid {
 /// error is the typed cause of the class. Pure.
 ///
 /// Panics: an error that a start never gives (a defect).
-fn start_error(
-    error: ClientStartError,
-    workflow_name: &str,
-    workflow_id: Uuid,
-) -> WorkflowStartError {
+fn start_error(error: ClientStartError, workflow_name: &str, workflow_id: Uuid) -> RunStartError {
     match error {
         ClientStartError::Start(
             refused @ (WorkflowError::Serialization(_) | WorkflowError::Validation(_)),
-        ) => WorkflowStartError::ValidationFailed {
+        ) => RunStartError::ValidationFailed {
             message: refused.to_string(),
             workflow_name: workflow_name.to_owned(),
-            workflow_id,
+            run_id: workflow_id,
             cause: StartRefusalCause::Error(Box::new(refused)),
         },
         failed @ (ClientStartError::SchemaInstall(_)
@@ -232,7 +226,7 @@ fn start_error(
             WorkflowError::Broker(_)
             | WorkflowError::StepContract(_)
             | WorkflowError::ChildSpecSource(_),
-        )) => WorkflowStartError::start_failed(workflow_name, workflow_id, failed),
+        )) => RunStartError::start_failed(workflow_name, workflow_id, failed),
         ClientStartError::Start(
             ref unexpected @ (WorkflowError::WorkflowNotFound { .. }
             | WorkflowError::InvalidStatus(_)),
@@ -245,7 +239,7 @@ fn start_error(
 
 #[cfg(test)]
 mod tests {
-    use horsies_core::{BrokerError, ChildSpecUnavailable, WorkflowStartErrorCode};
+    use horsies_core::{BrokerError, ChildSpecUnavailable, RunStartErrorCode};
 
     use super::*;
     use crate::workflow::node::tests::{add, task_node, test_builder};
@@ -313,19 +307,19 @@ mod tests {
         let cases = [
             (
                 ClientStartError::SchemaInstall(BrokerError::ListenerClosed),
-                WorkflowStartErrorCode::EnqueueFailed,
+                RunStartErrorCode::EnqueueFailed,
             ),
             (
                 ClientStartError::Start(WorkflowError::Validation("no queue".to_owned())),
-                WorkflowStartErrorCode::ValidationFailed,
+                RunStartErrorCode::ValidationFailed,
             ),
             (
                 ClientStartError::Start(WorkflowError::Serialization(not_json)),
-                WorkflowStartErrorCode::ValidationFailed,
+                RunStartErrorCode::ValidationFailed,
             ),
             (
                 ClientStartError::Start(WorkflowError::Broker(BrokerError::ListenerClosed)),
-                WorkflowStartErrorCode::EnqueueFailed,
+                RunStartErrorCode::EnqueueFailed,
             ),
             (
                 ClientStartError::Start(WorkflowError::ChildSpecSource(
@@ -334,7 +328,7 @@ mod tests {
                         cause: "refused".to_owned(),
                     },
                 )),
-                WorkflowStartErrorCode::EnqueueFailed,
+                RunStartErrorCode::EnqueueFailed,
             ),
         ];
         for (error, code) in cases {
@@ -344,7 +338,7 @@ mod tests {
             assert_eq!(failed.code(), code, "{text}");
             assert_eq!(failed.message(), text);
             assert_eq!(failed.workflow_name(), "nightly", "{text}");
-            assert_eq!(failed.workflow_id(), Uuid::nil(), "{text}");
+            assert_eq!(failed.run_id(), Uuid::nil(), "{text}");
             assert_eq!(failed.failure_cause(), cause, "{text}");
         }
     }

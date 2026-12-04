@@ -706,7 +706,7 @@ class TestTaskActionMapping:
         response = await api.post(f'/api/tasks/{task.id}/cancel', headers=ACT)
 
         assert response.status_code == 400
-        assert response.json() == {'code': 'TASK_IS_WORKFLOW_TASK'}
+        assert response.json() == {'code': 'NOT_A_PLAIN_TASK'}
 
     async def test_running_task_needs_the_explicit_body_flag(
         self, api: AsyncClient, session: AsyncSession

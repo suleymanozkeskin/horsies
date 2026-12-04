@@ -135,8 +135,8 @@ mod untraced {
     use horsies_core::telemetry::trace_carrier::SendTrace;
     use horsies_core::worker_manifest::WorkerEndedSpans;
     use horsies_core::{
-        BodyOutcome, BodyRun, BodyRunKey, BodyScope, BodySpans, EndedSpanScope, TaskSendErrorCode,
-        WorkflowStartErrorCode,
+        BodyOutcome, BodyRun, BodyRunKey, BodyScope, BodySpans, EndedSpanScope, RunStartErrorCode,
+        TaskSendErrorCode,
     };
 
     use super::{body_span, CallEnd, TaskSendSubject, WorkflowStartSubject};
@@ -176,7 +176,7 @@ mod untraced {
         }
 
         /// Nothing is recorded.
-        pub(crate) fn end(self, _end: CallEnd<WorkflowStartErrorCode>) {}
+        pub(crate) fn end(self, _end: CallEnd<RunStartErrorCode>) {}
     }
 
     /// A rerun carries no trace carrier.
@@ -219,7 +219,7 @@ mod tests {
     use horsies_core::telemetry::trace_carrier::SendTrace;
     #[cfg(feature = "cli")]
     use horsies_core::BodyScope;
-    use horsies_core::{TaskSendErrorCode, WorkflowStartErrorCode};
+    use horsies_core::{RunStartErrorCode, TaskSendErrorCode};
 
     use super::*;
 
@@ -250,7 +250,7 @@ mod tests {
             workflow_name: "nightly",
         });
         assert_eq!(start.trace(), SendTrace::NoCarrier);
-        start.end(CallEnd::Failed(WorkflowStartErrorCode::EnqueueFailed));
+        start.end(CallEnd::Failed(RunStartErrorCode::EnqueueFailed));
         assert_eq!(rerun_trace(), SendTrace::NoCarrier);
     }
 
@@ -297,7 +297,7 @@ mod tests {
             attempt: horsies_core::events::AttemptNumber::try_from(3).unwrap(),
             worker_id: "worker-7",
             execution: Execution::Isolated,
-            workflow: RunWorkflow::NotInWorkflow,
+            workflow: RunWorkflow::NotInRun,
             carrier: &carrier,
         };
         let buffer = Arc::new(Mutex::new(Vec::new()));

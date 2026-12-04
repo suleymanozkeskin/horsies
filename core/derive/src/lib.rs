@@ -32,7 +32,7 @@ mod manifest_schema;
 ///
 /// The name of a member is the variant name in SCREAMING_SNAKE_CASE.
 /// Its wire value is the same text, unless the variant sets
-/// `#[code_catalog(value = "...")]` (`HRS-001` for `WorkflowNoName`).
+/// `#[code_catalog(value = "...")]` (`HRS-001` for `GraphBuilderNoName`).
 ///
 /// A lifecycle status marks its terminal variants with
 /// `#[code_catalog(terminal)]` and names their constant with

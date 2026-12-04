@@ -17,7 +17,7 @@ import type {
   ExceptionRecord,
   BuiltInTaskCode,
   TaskError,
-  WorkflowStatus,
+  RunState,
 } from "../../horsies/src/wire/task-error.ts";
 import { STORED_FORMS_DIR } from "./files.ts";
 
@@ -535,7 +535,7 @@ function isBuiltInCode(text: string): text is BuiltInTaskCode {
   return BUILT_IN_CODES.has(text);
 }
 
-function isWorkflowStatus(text: string): text is WorkflowStatus {
+function isWorkflowStatus(text: string): text is RunState {
   return STATUSES.has(text);
 }
 
@@ -545,7 +545,7 @@ function builtInCode(text: string): BuiltInTaskCode {
   return text;
 }
 
-function workflowStatus(notation: Notation | undefined): WorkflowStatus {
+function workflowStatus(notation: Notation | undefined): RunState {
   assert(isString(notation) && isWorkflowStatus(notation), String(notation));
 
   return notation;

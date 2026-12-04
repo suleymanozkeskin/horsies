@@ -36,7 +36,7 @@ use super::run_work::CancelCause;
 use crate::broker::claims::RunWorkflow;
 use crate::core::task::error::TaskErrorCode;
 use crate::core::task::fn_trait::RawTaskResult;
-use crate::events::{AttemptNumber, RunTrace};
+use crate::events::{AttemptNumber, TaskTrace};
 use crate::Execution;
 
 /// What the host does around each task body of a child.
@@ -127,10 +127,10 @@ impl BodyCarrier {
     /// trace of a decoded frame. A text that does not read is a defect: it
     /// is logged at ERROR, and the run gets no carrier, because telemetry
     /// never changes how a task ends.
-    pub(super) fn of_trace(task_id: Uuid, trace: &RunTrace) -> BodyCarrier {
+    pub(super) fn of_trace(task_id: Uuid, trace: &TaskTrace) -> BodyCarrier {
         let text = match trace {
-            RunTrace::NoCarrier => return BodyCarrier::NoCarrier,
-            RunTrace::Carrier { text } => text,
+            TaskTrace::NoCarrier => return BodyCarrier::NoCarrier,
+            TaskTrace::Carrier { text } => text,
         };
         match serde_json::from_str::<BTreeMap<String, String>>(text.as_str()) {
             Ok(carrier) => BodyCarrier::Carrier(carrier),
@@ -195,7 +195,7 @@ impl<'a> BodyOutcome<'a> {
 /// read.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct SpanSource<'a> {
-    pub(super) trace: &'a RunTrace,
+    pub(super) trace: &'a TaskTrace,
     pub(super) workflow: RunWorkflow,
 }
 

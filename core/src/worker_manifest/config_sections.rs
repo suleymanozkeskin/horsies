@@ -22,7 +22,7 @@ use crate::core::config::worker_profile::{
     SharedRecycle, SharedThreadSetting, TaskLimitSetting, WorkerProfile,
 };
 use crate::core::config::{
-    AppConfig, ClusterCapSetting, CustomQueueConfig, PausedWorkflowAge, PayloadPolicy, QueueMode,
+    AppConfig, ClusterCapSetting, CustomQueueConfig, PausedRunAge, PayloadPolicy, QueueMode,
     RecoveryConfig, RetentionConfig, WorkerResilienceConfig,
 };
 use crate::core::history::periods::RetentionDays;
@@ -659,9 +659,9 @@ fn retention_manifest(
             )?),
         },
     };
-    let paused_workflow_cancel_after = match config.paused_workflow_cancel_after {
-        None => wire::PausedWorkflowExpiry::NoExpiry,
-        Some(age) => wire::PausedWorkflowExpiry::After {
+    let paused_run_cancel_after = match config.paused_run_cancel_after {
+        None => wire::PausedRunExpiry::NoExpiry,
+        Some(age) => wire::PausedRunExpiry::After {
             micros: paused_age_micros(age),
         },
     };
@@ -677,7 +677,7 @@ fn retention_manifest(
     Ok(wire::RetentionManifest {
         worker_state_retention,
         terminal_record_retention,
-        paused_workflow_cancel_after,
+        paused_run_cancel_after,
         history_leaf_horizon_days: wire::HistoryLeafHorizonDays(bounded(
             config.history_leaf_horizon_days,
             field(RetentionField::HistoryLeafHorizonDays),
@@ -703,10 +703,10 @@ fn retention_manifest(
     })
 }
 
-/// `age` in microseconds. A `PausedWorkflowAge` is 1 to
-/// `PausedWorkflowAge::MAX_MICROS` microseconds, the bound of the manifest
+/// `age` in microseconds. A `PausedRunAge` is 1 to
+/// `PausedRunAge::MAX_MICROS` microseconds, the bound of the manifest
 /// field ([`wire::MAX_PAUSED_AGE_MICROS`]); another count is a defect.
-fn paused_age_micros(age: PausedWorkflowAge) -> wire::PausedAgeMicros {
+fn paused_age_micros(age: PausedRunAge) -> wire::PausedAgeMicros {
     u64::try_from(age.micros())
         .map_err(|_| "a count below zero".to_owned())
         .and_then(wire::PausedAgeMicros::try_from)

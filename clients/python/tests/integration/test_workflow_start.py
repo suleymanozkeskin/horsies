@@ -25,9 +25,9 @@ from horsies.core.models.workflow import (
 from horsies.core.task_decorator import from_node
 from horsies.core.workflows.lifecycle import start_workflow_async
 from horsies.core.workflows.start_types import (
-    WorkflowStartCommandConflict,
-    WorkflowStartErrorCode,
-    WorkflowStartIdConflict,
+    RunStartCommandConflict,
+    RunStartErrorCode,
+    RunStartIdConflict,
 )
 from horsies.core.types.result import Err, Ok, Result, is_err, is_ok
 
@@ -588,10 +588,10 @@ class TestWorkflowStart:
 
             assert is_err(second_start)
             error = second_start.err_value
-            assert isinstance(error, WorkflowStartCommandConflict)
-            assert error.code == WorkflowStartErrorCode.WORKFLOW_COMMAND_CONFLICT
+            assert isinstance(error, RunStartCommandConflict)
+            assert error.code == RunStartErrorCode.WORKFLOW_COMMAND_CONFLICT
             assert error.retryable is False
-            assert error.workflow_id == custom_id
+            assert error.run_id == custom_id
             assert error.workflow_name == 'idempotent_command_wf'
 
         task_count = await session.execute(
@@ -677,8 +677,8 @@ class TestWorkflowStart:
         second_start = await second.start_async(custom_id)
 
         assert is_err(second_start)
-        assert isinstance(second_start.err_value, WorkflowStartIdConflict)
-        assert second_start.err_value.code == WorkflowStartErrorCode.WORKFLOW_ID_CONFLICT
+        assert isinstance(second_start.err_value, RunStartIdConflict)
+        assert second_start.err_value.code == RunStartErrorCode.WORKFLOW_ID_CONFLICT
         assert second_start.err_value.existing_workflow_name == 'idempotent_name_guard_first'
         assert custom_id in second_start.err_value.message
 
@@ -752,8 +752,8 @@ class TestWorkflowStart:
             case outcome:
                 pytest.fail(f'one start wins and the other is refused, got {outcome}')
         assert is_err(refused)
-        assert isinstance(refused.err_value, WorkflowStartCommandConflict)
-        assert refused.err_value.workflow_id == custom_id
+        assert isinstance(refused.err_value, RunStartCommandConflict)
+        assert refused.err_value.run_id == custom_id
 
         task_count = await session.execute(
             text('SELECT COUNT(*) FROM horsies_graph_nodes WHERE run_id = :wf_id'),

@@ -129,7 +129,7 @@ export interface SpecNode {
   readonly body: SpecNodeBody;
 }
 
-export interface WorkflowSpecData {
+export interface GraphWorkflowSpecData {
   readonly data_version: number;
   readonly name: string;
   readonly definition_key: SpecDefinitionKey;
@@ -278,9 +278,9 @@ export function specNodeToWire(value: SpecNode): ReadonlyMap<string, WireJson> {
   ]);
 }
 
-export function workflowSpecDataToWire(value: WorkflowSpecData): ReadonlyMap<string, WireJson> {
+export function graphWorkflowSpecDataToWire(value: GraphWorkflowSpecData): ReadonlyMap<string, WireJson> {
   return new Map<string, WireJson>([
-    ["data_version", integerToWire(value.data_version, "WorkflowSpecData.data_version")],
+    ["data_version", integerToWire(value.data_version, "GraphWorkflowSpecData.data_version")],
     ["name", value.name],
     ["definition_key", specDefinitionKeyToWire(value.definition_key)],
     ["on_error", value.on_error],

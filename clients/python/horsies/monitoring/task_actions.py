@@ -47,7 +47,7 @@ from horsies._catalog.monitoring import TaskActionErrorCode as TaskActionErrorCo
 from horsies._catalog.monitoring_errors import (
     TaskActionCoreError as TaskActionCoreError,
     TaskActionDatabaseOperationFailed as TaskActionDatabaseOperationFailed,
-    TaskActionIsWorkflowTask as TaskActionIsWorkflowTask,
+    TaskActionNotAPlainTask as TaskActionNotAPlainTask,
     TaskActionNotCancellable as TaskActionNotCancellable,
     TaskActionNotFound as TaskActionNotFound,
     TaskActionOutcomeUnknown as TaskActionOutcomeUnknown,
@@ -116,7 +116,7 @@ def _cancel_answer(
         case (
             TaskActionNotFound()
             | TaskActionNotCancellable()
-            | TaskActionIsWorkflowTask()
+            | TaskActionNotAPlainTask()
             | TaskActionDatabaseOperationFailed()
             | TaskActionOutcomeUnknown()
             | TaskActionStoredDataInvalid()

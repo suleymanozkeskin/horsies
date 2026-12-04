@@ -259,11 +259,11 @@ describe("parseAppConfig", () => {
     ];
 
     for (const age of ages) {
-      const refusals = refusalsOf(configWith({ retention: { pausedWorkflowCancelAfter: { kind: "after", age } } }));
+      const refusals = refusalsOf(configWith({ retention: { pausedRunCancelAfter: { kind: "after", age } } }));
 
       assert.deepEqual(
         refusals.map((one) => [one.code, one.path]),
-        [["HRS-216", "retention.pausedWorkflowCancelAfter.age"]],
+        [["HRS-216", "retention.pausedRunCancelAfter.age"]],
         age.toString(),
       );
     }

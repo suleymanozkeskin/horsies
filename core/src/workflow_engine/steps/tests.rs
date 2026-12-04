@@ -14,7 +14,7 @@ use tokio_postgres::Row;
 use uuid::Uuid;
 
 use super::*;
-use crate::core::workflow::handle_types::WorkflowHandleErrorCode;
+use crate::core::workflow::handle_types::RunHandleErrorCode;
 use crate::test_support::sql::{self, TestPool};
 use crate::workflow_engine::lifecycle::{cancel_workflow, pause_workflow};
 
@@ -334,7 +334,7 @@ async fn pause_pauses_the_running_tree_and_abandons_its_claimed_tasks() {
 }
 
 /// A workflow that is not RUNNING is not paused (`false`, nothing written);
-/// an id with no workflow is `WORKFLOW_NOT_FOUND`.
+/// an id with no workflow is `RUN_NOT_FOUND`.
 #[tokio::test]
 async fn pause_answers_not_running_and_missing_workflows() {
     let broker = test_broker().await;
@@ -351,8 +351,8 @@ async fn pause_answers_not_running_and_missing_workflows() {
     let error = pause_workflow(&broker, missing)
         .await
         .expect_err("pause of a missing workflow");
-    assert_eq!(error.code(), WorkflowHandleErrorCode::WorkflowNotFound);
-    assert_eq!(error.workflow_id(), missing);
+    assert_eq!(error.code(), RunHandleErrorCode::RunNotFound);
+    assert_eq!(error.run_id(), missing);
 }
 
 /// Cancel moves the root and its PAUSED child to CANCELLED, moves the CLAIMED
@@ -383,7 +383,7 @@ async fn cancel_cancels_the_tree_and_the_tasks_behind_its_enqueued_nodes() {
 }
 
 /// A terminal workflow is not cancelled again (`false`, nothing written); an
-/// id with no workflow is `WORKFLOW_NOT_FOUND`.
+/// id with no workflow is `RUN_NOT_FOUND`.
 #[tokio::test]
 async fn cancel_answers_terminal_and_missing_workflows() {
     let broker = test_broker().await;
@@ -405,7 +405,7 @@ async fn cancel_answers_terminal_and_missing_workflows() {
     let error = cancel_workflow(&broker, missing)
         .await
         .expect_err("cancel of a missing workflow");
-    assert_eq!(error.code(), WorkflowHandleErrorCode::WorkflowNotFound);
+    assert_eq!(error.code(), RunHandleErrorCode::RunNotFound);
 }
 
 // ---------------------------------------------------------------------------
@@ -733,7 +733,7 @@ fn drive_of(count: usize) -> (Vec<Uuid>, ParentAdvanceDrive) {
 /// A drive runs the levels of a tree: depth 0 to 32.
 #[test]
 fn a_drive_of_the_tree_depth_runs_every_level() {
-    assert_eq!(MAX_PARENT_ADVANCES, (MAX_SUBWORKFLOW_DEPTH + 1) as usize);
+    assert_eq!(MAX_PARENT_ADVANCES, (MAX_CHILD_GRAPH_DEPTH + 1) as usize);
     let (ids, mut drive) = drive_of(MAX_PARENT_ADVANCES);
     for expected in &ids {
         assert_eq!(drive.next().expect("within the bound"), Some(*expected));
@@ -819,7 +819,7 @@ fn every_resume_disposition_text_reads_and_others_do_not() {
 /// The root's sub-workflow node of the child is still RUNNING, so the
 /// completion check of the resume leaves the root RUNNING.
 /// A second resume finds the root RUNNING: `false`, nothing written. An id
-/// with no workflow is `WORKFLOW_NOT_FOUND`.
+/// with no workflow is `RUN_NOT_FOUND`.
 #[tokio::test]
 async fn resume_resumes_the_paused_tree_and_answers_the_other_outcomes() {
     let broker = test_broker().await;
@@ -857,7 +857,7 @@ async fn resume_resumes_the_paused_tree_and_answers_the_other_outcomes() {
     )
     .await
     .expect_err("resume of a missing workflow");
-    assert_eq!(missing.code(), WorkflowHandleErrorCode::WorkflowNotFound);
+    assert_eq!(missing.code(), RunHandleErrorCode::RunNotFound);
 }
 
 // ---------------------------------------------------------------------------

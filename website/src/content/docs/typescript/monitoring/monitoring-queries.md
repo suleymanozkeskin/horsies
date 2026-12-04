@@ -131,7 +131,7 @@ Each query is a plain object. Every field is optional except `groupBy` of a brea
 | `TaskFacetsQuery` | `window`, `statuses`, `errorCategories`, `retriedOnly`. Only the coarse filters, so one selection never empties the option lists of the others |
 | `TaskBreakdownQuery` | `TaskFilters`, `groupBy: TaskGroupBy` (required), `limit` |
 | `TaskListQuery` | `TaskFilters`, `sort: { field, direction }`, `offset`, `limit` |
-| `WorkflowRunsQuery` | `workflowName`, `status` (a `WorkflowStatus`), `limit` |
+| `WorkflowRunsQuery` | `workflowName`, `status` (a `RunState`), `limit` |
 
 | Type | Values |
 |------|--------|
@@ -147,7 +147,7 @@ The core checks the bounds and refuses a value outside them with `INVALID_INPUT`
 | `TaskBreakdownQuery.limit` | 1 to `MAX_BREAKDOWN_LIMIT` (500) | 50 groups | `limit` |
 | `TaskListQuery.offset`, `TaskListQuery.limit` | `offset` 0 or more; `limit` 1 to `MAX_TASK_PAGE_LIMIT` (200); `offset + limit` at most `MAX_TASK_PAGE_REACH` (500) | offset 0, limit 50 | `page` |
 | `TaskListQuery.sort` | A `TaskSort` | `enqueuedAt`, `descending` | - |
-| `WorkflowRunsQuery.limit` | 1 to `MAX_WORKFLOW_RUNS_LIMIT` (200) | 30 runs | `limit` |
+| `WorkflowRunsQuery.limit` | 1 to `MAX_RUNS_LIMIT` (200) | 30 runs | `limit` |
 | `getWorkflowNode` `nodeIndex` | A whole number from -2,147,483,648 to 2,147,483,647 | - | `nodeIndex` |
 
 A count that is not a whole number, and a text that is not well-formed (it holds a lone surrogate) in `taskNames`, `queues`, `workers`, `errorCodes` or `workflowName`, are refused with `INVALID_INPUT` before the core sees them. `field` names the field.
@@ -290,7 +290,7 @@ async function cancelPending(app: Horsies, taskId: TaskId): Promise<boolean> {
     case "notFound":
     case "notCancellable":
       return false;
-    case "isWorkflowTask":
+    case "notAPlainTask":
     case "databaseOperationFailed":
     case "outcomeUnknown":
     case "storedDataInvalid":
@@ -317,7 +317,7 @@ The policy has no default: the caller names whether a running body is cancelled.
 |--------|--------|------|
 | `notFound` | `TASK_NOT_FOUND` | No live or history row has the id. Nothing changed |
 | `notCancellable` | `TASK_NOT_CANCELLABLE` | The task is terminal, or `RUNNING` with `pendingOrClaimedOnly`; `currentStatus` is the status that the cancel found. Nothing changed |
-| `isWorkflowTask` | `TASK_IS_WORKFLOW_TASK` | The task belongs to a workflow; `currentStatus` is its status. Nothing changed |
+| `notAPlainTask` | `NOT_A_PLAIN_TASK` | The task belongs to a workflow; `currentStatus` is its status. Nothing changed |
 | `databaseOperationFailed` | `DATABASE_OPERATION_FAILED` | The connect failed, the statement was not sent, or the server refused it; `cause` holds the cause. Nothing changed; `retryable` follows the cause |
 | `outcomeUnknown` | `OUTCOME_UNKNOWN` | The statement was sent and its reply was lost; `cause` holds the cause, and `retryable` follows the cause. A cancel again tells which: a committed cancel answers `TASK_NOT_CANCELLABLE` with `CANCELLED`, and a cancel that did not commit cancels the task |
 | `storedDataInvalid` | `STORED_DATA_INVALID` | Stored data does not parse; `cause` holds the cause. Nothing changed. Not retryable |

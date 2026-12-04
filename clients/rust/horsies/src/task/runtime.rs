@@ -26,8 +26,8 @@ use crate::app::{AppState, StateNotProvided};
 use crate::send::TaskFunctions;
 use crate::workflow::WorkflowStarter;
 use crate::{
-    CustomErrorCode, TaskFunction, TaskFunctionNotFound, WorkflowHandle, WorkflowSpec,
-    WorkflowSpecBuilder, WorkflowStartError,
+    CustomErrorCode, RunStartError, TaskFunction, TaskFunctionNotFound, WorkflowHandle,
+    WorkflowSpec, WorkflowSpecBuilder,
 };
 
 /// What a task body reads while it runs.
@@ -76,11 +76,8 @@ impl TaskRuntime {
     /// producer handle in a worker child. The task does not wait for the
     /// workflow: a wait in a task body is refused (`WAIT_INSIDE_TASK`).
     ///
-    /// Errors: the start errors of `WorkflowStartErrorCode`.
-    pub async fn start<T>(
-        &self,
-        spec: &WorkflowSpec,
-    ) -> Result<WorkflowHandle<T>, WorkflowStartError>
+    /// Errors: the start errors of `RunStartErrorCode`.
+    pub async fn start<T>(&self, spec: &WorkflowSpec) -> Result<WorkflowHandle<T>, RunStartError>
     where
         T: DeserializeOwned + 'static,
     {
@@ -100,7 +97,7 @@ impl TaskRuntime {
         &self,
         spec: &WorkflowSpec,
         workflow_id: uuid::Uuid,
-    ) -> Result<WorkflowHandle<T>, WorkflowStartError>
+    ) -> Result<WorkflowHandle<T>, RunStartError>
     where
         T: DeserializeOwned + 'static,
     {
@@ -584,14 +581,11 @@ mod tests {
         builder.output(tick);
         let spec = builder.build().unwrap();
         let refused = runtime.start::<u32>(&spec).await.unwrap_err();
-        assert_eq!(
-            refused.code(),
-            crate::WorkflowStartErrorCode::ValidationFailed
-        );
+        assert_eq!(refused.code(), crate::RunStartErrorCode::ValidationFailed);
         let refused = runtime
             .start_with_id::<u32>(&spec, uuid::Uuid::nil())
             .await
             .unwrap_err();
-        assert_eq!(refused.workflow_id(), uuid::Uuid::nil());
+        assert_eq!(refused.run_id(), uuid::Uuid::nil());
     }
 }

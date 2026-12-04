@@ -23,7 +23,7 @@ use chrono::{DateTime, Utc};
 use horsies_core::telemetry::trace_carrier::SendTrace;
 use horsies_core::{
     parse_workflow_spec_data, ChildSpecSource, ClientSpec, ClientStartError, ClientStartOutcome,
-    ExistingRun, HandleOperation, StartRefusalCause, WorkflowError, WorkflowStartError,
+    ExistingRun, HandleOperation, RunStartError, StartRefusalCause, WorkflowError,
 };
 use napi::bindgen_prelude::{BigInt, Object};
 use napi::Env;
@@ -266,7 +266,7 @@ async fn start_operation(producer: ProducerHandle, request: StartRequest) -> Wor
     let broker = match producer.lazy_handle().initialized_broker().await {
         Ok(broker) => broker,
         Err(error) => {
-            return failed(&WorkflowStartError::start_failed(
+            return failed(&RunStartError::start_failed(
                 workflow_name,
                 workflow_id,
                 ClientStartError::SchemaInstall(error),
@@ -302,11 +302,9 @@ fn start_outcome(
         Ok(ClientStartOutcome::Exists(existing)) => WorkflowStartOutcome::Exists {
             existing: ExistingRunName::of(existing),
         },
-        Ok(ClientStartOutcome::IdHeld(holder)) => failed(&WorkflowStartError::id_held(
-            workflow_name,
-            workflow_id,
-            holder,
-        )),
+        Ok(ClientStartOutcome::IdHeld(holder)) => {
+            failed(&RunStartError::id_held(workflow_name, workflow_id, holder))
+        }
         Err(error) => failed(&start_error(error, workflow_name, workflow_id)),
     }
 }
@@ -318,18 +316,14 @@ fn start_outcome(
 /// Pure.
 ///
 /// Panics: an error that a start never gives (a defect of the core).
-fn start_error(
-    error: ClientStartError,
-    workflow_name: &str,
-    workflow_id: Uuid,
-) -> WorkflowStartError {
+fn start_error(error: ClientStartError, workflow_name: &str, workflow_id: Uuid) -> RunStartError {
     match error {
         ClientStartError::Start(
             refused @ (WorkflowError::Serialization(_) | WorkflowError::Validation(_)),
-        ) => WorkflowStartError::ValidationFailed {
+        ) => RunStartError::ValidationFailed {
             message: refused.to_string(),
             workflow_name: workflow_name.to_owned(),
-            workflow_id,
+            run_id: workflow_id,
             cause: StartRefusalCause::Error(Box::new(refused)),
         },
         start_failure @ (ClientStartError::SchemaInstall(_)
@@ -337,7 +331,7 @@ fn start_error(
             WorkflowError::Broker(_)
             | WorkflowError::StepContract(_)
             | WorkflowError::ChildSpecSource(_),
-        )) => WorkflowStartError::start_failed(workflow_name, workflow_id, start_failure),
+        )) => RunStartError::start_failed(workflow_name, workflow_id, start_failure),
         ClientStartError::Start(
             ref unexpected @ (WorkflowError::WorkflowNotFound { .. }
             | WorkflowError::InvalidStatus(_)),
@@ -349,7 +343,7 @@ fn start_error(
 }
 
 /// The outcome of a start error. Pure.
-fn failed(error: &WorkflowStartError) -> WorkflowStartOutcome {
+fn failed(error: &RunStartError) -> WorkflowStartOutcome {
     WorkflowStartOutcome::Failed {
         error: RawCatalogError::of(START_SUBJECT, error),
     }
@@ -453,7 +447,7 @@ mod tests {
     }
 
     /// The `retryable` flag of a start error.
-    fn retryable(error: &WorkflowStartError) -> Option<bool> {
+    fn retryable(error: &RunStartError) -> Option<bool> {
         error
             .slot_values()
             .into_iter()
@@ -527,10 +521,10 @@ mod tests {
                 IdHolder::OtherWorkflowName {
                     existing_name: "other".to_owned(),
                 },
-                "WorkflowStartIdConflict",
+                "RunStartIdConflict",
             ),
-            (IdHolder::OtherCommand, "WorkflowStartCommandConflict"),
-            (IdHolder::SubWorkflow, "WorkflowStartCommandConflict"),
+            (IdHolder::OtherCommand, "RunStartCommandConflict"),
+            (IdHolder::SubWorkflow, "RunStartCommandConflict"),
         ] {
             let outcome = start_outcome(NAME, id(), Ok(ClientStartOutcome::IdHeld(holder)));
             assert_eq!(class_of(&outcome), class);
@@ -546,7 +540,7 @@ mod tests {
             WorkflowError::Serialization(undecodable),
         ] {
             let outcome = start_outcome(NAME, id(), Err(ClientStartError::Start(refused)));
-            assert_eq!(class_of(&outcome), "WorkflowStartValidationFailed");
+            assert_eq!(class_of(&outcome), "RunStartValidationFailed");
         }
     }
 
@@ -582,7 +576,7 @@ mod tests {
             assert_eq!(retryable(&mapped), Some(retry), "{mapped}");
             assert_eq!(
                 class_of(&failed(&mapped)),
-                "WorkflowStartEnqueueFailed",
+                "RunStartEnqueueFailed",
                 "{mapped}"
             );
         }

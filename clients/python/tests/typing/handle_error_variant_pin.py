@@ -16,13 +16,13 @@ from __future__ import annotations
 import uuid
 
 from horsies import (
-    WorkflowHandleAsyncContext,
-    WorkflowHandleDatabaseOperationFailed,
+    RunHandleAsyncContext,
+    RunHandleDatabaseOperationFailed,
     WorkflowHandleInvalidWorkflowId,
-    WorkflowHandleError,
-    WorkflowHandleResumeRecoveryFailed,
-    WorkflowHandleStoredDataInvalid,
-    WorkflowHandleNotFound,
+    RunHandleError,
+    RunHandleResumeRecoveryFailed,
+    RunHandleStoredDataInvalid,
+    RunHandleNotFound,
     Horsies,
     NoCause,
     WorkflowHandle,
@@ -32,47 +32,47 @@ from horsies.core.types.result import Err, Ok, is_err
 
 
 def causes_are_exceptions() -> None:
-    _ = WorkflowHandleDatabaseOperationFailed(
+    _ = RunHandleDatabaseOperationFailed(
         message='read failed',
         retryable=True,
-        workflow_id='id',
+        run_id='id',
         cause=ConnectionError('lost'),
     )
-    _ = WorkflowHandleDatabaseOperationFailed(
+    _ = RunHandleDatabaseOperationFailed(
         message='read failed',
         retryable=True,
-        workflow_id='id',
+        run_id='id',
         cause=NoCause(),  # pyright: ignore[reportArgumentType]
     )
-    _ = WorkflowHandleStoredDataInvalid(
+    _ = RunHandleStoredDataInvalid(
         message='stored data invalid',
-        workflow_id='id',
+        run_id='id',
         cause=NoCause(),  # pyright: ignore[reportArgumentType]
     )
-    _ = WorkflowHandleResumeRecoveryFailed(
+    _ = RunHandleResumeRecoveryFailed(
         message='recovery failed',
-        workflow_id='id',
+        run_id='id',
         cause=NoCause(),  # pyright: ignore[reportArgumentType]
     )
 
 
-def chain_the_database_cause(failed: WorkflowHandleDatabaseOperationFailed) -> None:
+def chain_the_database_cause(failed: RunHandleDatabaseOperationFailed) -> None:
     raise RuntimeError('read failed') from failed.cause
 
 
-def chain_a_cause_without_a_match(error: WorkflowHandleError) -> None:
+def chain_a_cause_without_a_match(error: RunHandleError) -> None:
     raise RuntimeError('failed') from error.exception  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType]
 
 
-def chain_the_matched_cause(error: WorkflowHandleError) -> None:
+def chain_the_matched_cause(error: RunHandleError) -> None:
     match error:
-        case WorkflowHandleDatabaseOperationFailed(cause=cause):
+        case RunHandleDatabaseOperationFailed(cause=cause):
             raise RuntimeError(error.message) from cause
-        case WorkflowHandleStoredDataInvalid(cause=cause):
+        case RunHandleStoredDataInvalid(cause=cause):
             raise RuntimeError(error.message) from cause
-        case WorkflowHandleResumeRecoveryFailed(cause=cause):
+        case RunHandleResumeRecoveryFailed(cause=cause):
             raise RuntimeError(error.message) from cause
-        case WorkflowHandleNotFound() | WorkflowHandleAsyncContext():
+        case RunHandleNotFound() | RunHandleAsyncContext():
             raise RuntimeError(error.message)
 
 
@@ -82,7 +82,7 @@ async def async_status_read_has_no_async_context(
     result = await handle._status()
     if is_err(result):
         match result.err_value:
-            case WorkflowHandleAsyncContext():  # pyright: ignore[reportUnnecessaryComparison]
+            case RunHandleAsyncContext():  # pyright: ignore[reportUnnecessaryComparison]
                 pass
             case _:
                 pass
@@ -104,7 +104,7 @@ def a_workflow_id_text_goes_through_the_app(app: Horsies) -> uuid.UUID:
             raise RuntimeError(refused.message) from cause
 
 
-def an_invalid_id_is_not_a_handle_operation_failure(error: WorkflowHandleError) -> None:
+def an_invalid_id_is_not_a_handle_operation_failure(error: RunHandleError) -> None:
     match error:
         case WorkflowHandleInvalidWorkflowId():  # pyright: ignore[reportUnnecessaryComparison]
             pass

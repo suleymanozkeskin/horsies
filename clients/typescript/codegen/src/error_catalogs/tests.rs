@@ -607,24 +607,24 @@ fn the_family_prefix_is_every_word_that_the_class_names_share() {
     let catalog = ErrorCatalog {
         classes: &[
             ErrorClass {
-                type_name: "WorkflowHandleNotFound",
+                type_name: "RunHandleNotFound",
                 doc: "",
                 slots: &[],
             },
             ErrorClass {
-                type_name: "WorkflowHandleNotPaused",
+                type_name: "RunHandleNotPaused",
                 doc: "",
                 slots: &[],
             },
             ErrorClass {
-                type_name: "WorkflowHandleAsyncContext",
+                type_name: "RunHandleAsyncContext",
                 doc: "",
                 slots: &[],
             },
         ],
         ..CATALOG
     };
-    assert_eq!(family_prefix(&catalog), "WorkflowHandle");
+    assert_eq!(family_prefix(&catalog), "RunHandle");
 }
 
 #[test]
@@ -833,9 +833,9 @@ fn the_model_leaves_out_the_four_async_context_classes_and_no_other() {
         left_out,
         [
             "DatabaseAsyncContext",
-            "WorkflowHandleAsyncContext",
+            "RunHandleAsyncContext",
             "TaskSendAsyncContext",
-            "WorkflowStartAsyncContext",
+            "RunStartAsyncContext",
         ]
     );
 }

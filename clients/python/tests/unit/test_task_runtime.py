@@ -76,7 +76,7 @@ from horsies.core.worker.child_runner import RunTheTask
 from horsies.core.worker.run_cancel import RunCancel
 from horsies.core.worker.run_return import (
     EncodedResult,
-    NotInWorkflow,
+    NotInRun,
     StartedRunning,
 )
 from horsies.core.worker.task_loop import TaskLoop
@@ -89,7 +89,7 @@ TASK_ID = uuid.UUID('0b4d8a52-7d0e-4a0e-9d11-6b2f1f7c9e02')
 CLAIMED_AT = datetime(2026, 11, 23, 9, 0, tzinfo=timezone.utc)
 STARTED = StartedRunning(
     datetime(2026, 11, 23, 9, 0, 1, tzinfo=timezone.utc),
-    NotInWorkflow(),
+    NotInRun(),
 )
 """The start that the stubbed RUNNING update returns."""
 
@@ -516,7 +516,7 @@ class TestProducerPaths:
                 ],
             )
 
-        assert refused.value.code == HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE
+        assert refused.value.code == HorsiesErrorCode.GRAPH_INPUT_NOT_SERIALIZABLE
 
     def test_a_schedule_binds_without_the_runtime(self) -> None:
         schedule = TaskSchedule(

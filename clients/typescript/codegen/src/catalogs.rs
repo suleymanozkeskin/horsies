@@ -208,7 +208,7 @@ mod tests {
     fn a_member_whose_value_is_not_its_name_keeps_its_name_as_the_key() {
         let codes = CodeCatalog {
             members: &[CatalogMember {
-                name: "WORKFLOW_NO_NAME",
+                name: "GRAPH_BUILDER_NO_NAME",
                 value: "HRS-001",
                 doc: "",
                 forms: CallForms::AnyForm,
@@ -217,7 +217,7 @@ mod tests {
         };
         assert_eq!(
             catalog_object(&codes),
-            "export const ErrorCode = {\n  WORKFLOW_NO_NAME: \"HRS-001\",\n} as const;"
+            "export const ErrorCode = {\n  GRAPH_BUILDER_NO_NAME: \"HRS-001\",\n} as const;"
         );
     }
 
@@ -226,12 +226,12 @@ mod tests {
         let modules = catalog_modules(&[
             catalog("status", "TaskStatus"),
             catalog("broker", "DatabaseErrorCode"),
-            catalog("status", "WorkflowStatus"),
+            catalog("status", "RunState"),
         ]);
         let names: Vec<&str> = modules.keys().copied().collect();
         assert_eq!(names, ["broker", "status"]);
         let status: Vec<&str> = modules["status"].iter().map(catalog_type_name).collect();
-        assert_eq!(status, ["TaskStatus", "WorkflowStatus"]);
+        assert_eq!(status, ["TaskStatus", "RunState"]);
     }
 
     #[test]
@@ -340,9 +340,9 @@ mod tests {
         ));
         assert!(status
             .text()
-            .contains("\nexport const WORKFLOW_TERMINAL_STATES: ReadonlySet<WorkflowStatus> = "));
+            .contains("\nexport const RUN_TERMINAL_STATES: ReadonlySet<RunState> = "));
         assert!(status.text().contains(
-            "\nexport const WORKFLOW_NODE_TERMINAL_STATES: ReadonlySet<WorkflowNodeStatus> = "
+            "\nexport const WORKFLOW_NODE_TERMINAL_STATES: ReadonlySet<GraphNodeStatus> = "
         ));
         assert_eq!(status.text().matches(": ReadonlySet<").count(), 3);
     }

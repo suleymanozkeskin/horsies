@@ -75,7 +75,7 @@ from horsies.core.worker.run_cancel import (
 )
 from horsies.core.worker.run_return import (
     CancelledBody,
-    NotInWorkflow,
+    NotInRun,
     RunCancelled,
     RunReturn,
     SetRunning,
@@ -89,7 +89,7 @@ pytestmark = [pytest.mark.unit]
 
 TASK_ID: Final = uuid.UUID('0190f2d8-7c1e-7a3b-9f00-0000000000c1')
 STARTED_AT: Final = datetime(2026, 11, 24, 9, 0, 1, tzinfo=timezone.utc)
-STARTED: Final = StartedRunning(STARTED_AT, NotInWorkflow())
+STARTED: Final = StartedRunning(STARTED_AT, NotInRun())
 WAIT_S: Final = 10.0
 
 APP = Horsies(

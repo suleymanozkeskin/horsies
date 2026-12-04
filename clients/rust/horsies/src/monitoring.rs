@@ -45,7 +45,7 @@ pub use horsies_core::monitoring::{
     TaskSummary, WindowRefused, WorkerExecutionClassLoad, WorkerHistoryPoint, WorkerPong,
     WorkerStateInfo, WorkflowEdge, WorkflowNodeDetail, WorkflowNodeSummary, WorkflowRunDetail,
     WorkflowRunSummary, WorkflowRunsQuery, INTERNAL_SERVER_ERROR_TEXT, LIST_ROW_BOUND,
-    MAX_BREAKDOWN_LIMIT, MAX_TASK_PAGE_LIMIT, MAX_TASK_PAGE_REACH, MAX_WORKFLOW_RUNS_LIMIT,
+    MAX_BREAKDOWN_LIMIT, MAX_RUNS_LIMIT, MAX_TASK_PAGE_LIMIT, MAX_TASK_PAGE_REACH,
     MONITORING_WINDOW_DEFAULT, MONITORING_WINDOW_MAX, RESUME_RECOVERY_WARNING, STATE_CONFLICT,
 };
 pub use horsies_core::monitoring::{
@@ -175,7 +175,7 @@ pub async fn list_schedules(app: &Horsies) -> MonitoringResult<Vec<ScheduleState
 /// returns is dropped. An `ISOLATED` task with `cancel_grace_ms` is killed
 /// with its child that long after the cancel reached it.
 ///
-/// Errors: `TASK_NOT_FOUND`, `TASK_IS_WORKFLOW_TASK`,
+/// Errors: `TASK_NOT_FOUND`, `NOT_A_PLAIN_TASK`,
 /// `TASK_NOT_CANCELLABLE` (with the current status), `STORED_DATA_INVALID`,
 /// `DATABASE_OPERATION_FAILED` (nothing changed; also for a failed connect),
 /// and `OUTCOME_UNKNOWN` (the statement was sent and its reply was lost: the

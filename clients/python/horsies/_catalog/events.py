@@ -40,10 +40,10 @@ __all__ = [
     'AttemptStartNotReported',
     'AttemptStart',
     'WorkerDecision',
-    'RunTraceCarrier',
-    'RunTraceNoCarrier',
-    'RunTrace',
-    'WorkflowPlace',
+    'TaskTraceCarrier',
+    'TaskTraceNoCarrier',
+    'TaskTrace',
+    'RunPlace',
     'LostClaimEndReportedByChild',
     'LostClaimEndChildKilled',
     'LostClaimEndChildLost',
@@ -307,31 +307,31 @@ except after an operator cancel: `CANCELLED`.
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class RunTraceCarrier:
+class TaskTraceCarrier:
     """The carrier text that the send stored on the task row."""
 
     text: str
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class RunTraceNoCarrier:
+class TaskTraceNoCarrier:
     """The task row has no carrier."""
 
 
-type RunTrace = (
-    RunTraceCarrier
-    | RunTraceNoCarrier
+type TaskTrace = (
+    TaskTraceCarrier
+    | TaskTraceNoCarrier
 )
 """The stored trace carrier of a task."""
 
 
-type WorkflowPlace = Literal['NOT_IN_WORKFLOW', 'WORKFLOW_NOT_KNOWN']
-"""What the worker knows of the workflow node that links a task, when it
+type RunPlace = Literal['NOT_IN_RUN', 'RUN_NOT_KNOWN']
+"""What the worker knows of the graph node that links a task, when it
 ends an attempt of the task itself.
 
-`NOT_IN_WORKFLOW`: No workflow node links the task: the claim read a plain task.
+`NOT_IN_RUN`: No graph node links the task: the claim read a plain task.
 
-`WORKFLOW_NOT_KNOWN`: A workflow node links the task. The worker does not know the workflow id, the node index or the root workflow: the start write of the child read them, and the child reported no end.
+`RUN_NOT_KNOWN`: A graph node links the task. The worker does not know the run id, the node index or the root run: the start write of the child read them, and the child reported no end.
 """
 
 
@@ -393,7 +393,7 @@ class AttemptEndDecidedByWorker:
     the `error.type` of the span.
     """
 
-    trace: RunTrace = field(repr=False)
+    trace: TaskTrace = field(repr=False)
     """Internal: the trace carrier of the task, the parent of the span."""
 
     placed_at: datetime = field(repr=False)
@@ -409,7 +409,7 @@ class AttemptEndDecidedByWorker:
     worker_id: str = field(repr=False)
     """Internal: the worker that claimed the task and ended the attempt."""
 
-    workflow: WorkflowPlace = field(repr=False)
+    workflow: RunPlace = field(repr=False)
     """Internal: what the worker knows of the workflow node of the task."""
 
 
@@ -1427,24 +1427,24 @@ def _read_worker_decision(value: object, at: _At) -> Result[WorkerDecision, Malf
             return at.refuse('expected a JSON string')
 
 
-def _read_run_trace(value: object, at: _At) -> Result[RunTrace, MalformedEvent]:
-    """A value of `RunTrace`: `[variant tag, field, ...]`."""
-    match _read_variant(value, at, 'RunTrace'):
+def _read_task_trace(value: object, at: _At) -> Result[TaskTrace, MalformedEvent]:
+    """A value of `TaskTrace`: `[variant tag, field, ...]`."""
+    match _read_variant(value, at, 'TaskTrace'):
         case Ok((tag, fields)):
             pass
         case Err() as refused:
             return refused
     match tag:
         case 'Carrier':
-            return _read_run_trace_carrier(fields, at.inside('Carrier'))
+            return _read_task_trace_carrier(fields, at.inside('Carrier'))
         case 'NoCarrier':
-            return _read_run_trace_no_carrier(fields, at.inside('NoCarrier'))
+            return _read_task_trace_no_carrier(fields, at.inside('NoCarrier'))
         case _:
-            return at.refuse(f'RunTrace has no value {tag[:_MAX_REFUSED_NAME_CHARS]!r}')
+            return at.refuse(f'TaskTrace has no value {tag[:_MAX_REFUSED_NAME_CHARS]!r}')
 
 
-def _read_run_trace_carrier(fields: list[object], here: _At) -> Result[RunTraceCarrier, MalformedEvent]:
-    """A variant `RunTraceCarrier` from the items of its fields."""
+def _read_task_trace_carrier(fields: list[object], here: _At) -> Result[TaskTraceCarrier, MalformedEvent]:
+    """A variant `TaskTraceCarrier` from the items of its fields."""
     match fields:
         case [
             wire_text,
@@ -1458,31 +1458,31 @@ def _read_run_trace_carrier(fields: list[object], here: _At) -> Result[RunTraceC
         case Err() as refused:
             return refused
     return Ok(
-        RunTraceCarrier(
+        TaskTraceCarrier(
             text=value_text,
         )
     )
 
 
-def _read_run_trace_no_carrier(fields: list[object], here: _At) -> Result[RunTraceNoCarrier, MalformedEvent]:
-    """A variant `RunTraceNoCarrier` from the items of its fields."""
+def _read_task_trace_no_carrier(fields: list[object], here: _At) -> Result[TaskTraceNoCarrier, MalformedEvent]:
+    """A variant `TaskTraceNoCarrier` from the items of its fields."""
     match fields:
         case []:
             pass
         case _:
             return here.refuse(f'expected 0 items, found {len(fields)}')
-    return Ok(RunTraceNoCarrier())
+    return Ok(TaskTraceNoCarrier())
 
 
-def _read_workflow_place(value: object, at: _At) -> Result[WorkflowPlace, MalformedEvent]:
-    """A value of `WorkflowPlace`."""
+def _read_run_place(value: object, at: _At) -> Result[RunPlace, MalformedEvent]:
+    """A value of `RunPlace`."""
     match value:
-        case 'NOT_IN_WORKFLOW':
-            return Ok('NOT_IN_WORKFLOW')
-        case 'WORKFLOW_NOT_KNOWN':
-            return Ok('WORKFLOW_NOT_KNOWN')
+        case 'NOT_IN_RUN':
+            return Ok('NOT_IN_RUN')
+        case 'RUN_NOT_KNOWN':
+            return Ok('RUN_NOT_KNOWN')
         case str():
-            return at.refuse(f'WorkflowPlace has no value {value[:_MAX_REFUSED_NAME_CHARS]!r}')
+            return at.refuse(f'RunPlace has no value {value[:_MAX_REFUSED_NAME_CHARS]!r}')
         case _:
             return at.refuse('expected a JSON string')
 
@@ -1619,7 +1619,7 @@ def _read_attempt_end_decided_by_worker(fields: list[object], here: _At) -> Resu
             pass
         case Err() as refused:
             return refused
-    match _read_run_trace(wire_trace, here.inside('trace')):
+    match _read_task_trace(wire_trace, here.inside('trace')):
         case Ok(value_trace):
             pass
         case Err() as refused:
@@ -1639,7 +1639,7 @@ def _read_attempt_end_decided_by_worker(fields: list[object], here: _At) -> Resu
             pass
         case Err() as refused:
             return refused
-    match _read_workflow_place(wire_workflow, here.inside('workflow')):
+    match _read_run_place(wire_workflow, here.inside('workflow')):
         case Ok(value_workflow):
             pass
         case Err() as refused:

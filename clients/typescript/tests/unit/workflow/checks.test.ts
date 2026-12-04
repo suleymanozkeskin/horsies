@@ -8,7 +8,7 @@ import { runInNewContext } from "node:vm";
 import { defineTask, type OutputSchema } from "../../../horsies/src/contract/public.ts";
 import { ClientDefect } from "../../../horsies/src/thrown-errors.ts";
 import { h, type RequiredWire } from "../../../horsies/src/wire/public.ts";
-import { MAX_WORKFLOW_NODES } from "../../../horsies/src/_catalog/workflow_bounds.ts";
+import { MAX_GRAPH_NODES } from "../../../horsies/src/_catalog/workflow_bounds.ts";
 import { runBuild } from "../../../horsies/src/workflow/builder.ts";
 import type { AnyNode, BuildReturn } from "../../../horsies/src/workflow/node.ts";
 import { defineWorkflow, type WorkflowBuilder } from "../../../horsies/src/workflow/public.ts";
@@ -344,7 +344,7 @@ describe("the checks", () => {
   });
 
   test("a build past the node bound: HRS-038 with the made count, and the session keeps one node past the bound", () => {
-    const made = MAX_WORKFLOW_NODES + 50;
+    const made = MAX_GRAPH_NODES + 50;
 
     const run = runBuild((w: WorkflowBuilder) => {
       let last: AnyNode = w.task(ping, {}, { nodeId: "n0" });
@@ -357,7 +357,7 @@ describe("the checks", () => {
     }, {});
 
     assert(run.kind === "returned");
-    assert.equal(run.session.nodes().length, MAX_WORKFLOW_NODES + 1);
+    assert.equal(run.session.nodes().length, MAX_GRAPH_NODES + 1);
     assert.equal(run.session.madeCount(), made);
 
     const outcome = checked(
@@ -377,7 +377,7 @@ describe("the checks", () => {
     assert(!outcome.ok);
     assert.deepEqual(
       outcome.error.map((found) => [found.code, found.detail]),
-      [["HRS-038", `the build made ${made} nodes, more than the limit of ${MAX_WORKFLOW_NODES}`]],
+      [["HRS-038", `the build made ${made} nodes, more than the limit of ${MAX_GRAPH_NODES}`]],
     );
   });
 

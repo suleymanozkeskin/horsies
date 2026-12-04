@@ -146,7 +146,7 @@ const RECORDED_FACTS: BodyFactsRecord = {
   attempt: 2,
   workerId: "worker-1",
   execution: "SHARED_THREAD",
-  workflow: { kind: "notInWorkflow" },
+  workflow: { kind: "notInRun" },
   carrier: { kind: "noCarrier" },
 };
 
