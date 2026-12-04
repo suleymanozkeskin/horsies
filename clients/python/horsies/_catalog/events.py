@@ -92,7 +92,7 @@ __all__ = [
     'decode_event',
 ]
 
-EVENT_CONTRACT_VERSION: Final = 16
+EVENT_CONTRACT_VERSION: Final = 17
 """The version of the event contract that this module reads."""
 
 

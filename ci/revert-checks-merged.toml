@@ -5502,8 +5502,8 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_d4ref_" }
 [[check]]
 id = "claim-lost-event-contract-version"
 file = "core/src/events/mod.rs"
-find = '''pub const EVENT_CONTRACT_VERSION: u32 = 16;'''
-replace = '''pub const EVENT_CONTRACT_VERSION: u32 = 15;'''
+find = '''pub const EVENT_CONTRACT_VERSION: u32 = 17;'''
+replace = '''pub const EVENT_CONTRACT_VERSION: u32 = 16;'''
 command = '''cargo test -p horsies-core --lib -- events::tests::the_contract_is_the_snapshot_of_its_version --exact'''
 expect = "fail"
 

@@ -51,8 +51,10 @@ and there is no migration contract between pre-1.0 versions.
   `paused_run_cancel_after` (TypeScript: `pausedRunCancelAfter`), and the Rust
   type `PausedWorkflowAge` is `PausedRunAge`; the message of a `RUN_EXPIRED`
   error that a paused run gets is `paused_run_cancel_after elapsed: <age>`.
-  Update code that matches an old name or value. No value stored in the
-  database changes. The spec kind `SUB_WORKFLOW` and the key
+  Update code that matches an old name or value. No stored row is rewritten;
+  a new `RUN_EXPIRED` row stores the new message text. The event contract
+  version is 17: the types `TaskTrace` and `RunPlace` and the values
+  `NOT_IN_RUN` and `RUN_NOT_KNOWN` are in it. The spec kind `SUB_WORKFLOW` and the key
   `workflow_context_from` change with the version change of the spec data,
   and the label `WorkflowValidationError` in the text of a node error changes
   with the rename of the Python class.
@@ -60,7 +62,7 @@ and there is no migration contract between pre-1.0 versions.
 - **Breaking: Python logger names.** The loggers `horsies.workflow.engine`,
   `horsies.workflow.handle` and `horsies.workflow.recovery` are
   `horsies.run.engine`, `horsies.run.handle` and `horsies.run.recovery`, as in
-  the TypeScript client. The span attributes `horsies.workflow.*` do not change.
+  the TypeScript client.
 
 - **The texts of a stored exception record are cut, in every client.** The
   `type`, `module`, `message` and `repr` of a stored exception record are at
