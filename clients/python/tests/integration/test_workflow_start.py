@@ -14,6 +14,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from horsies.core.app import Horsies
+from horsies import AllowFailed
 from horsies.core.brokers.postgres import PostgresBroker
 from horsies.core.models.outcome import Failed, Succeeded, TaskOutcome
 from horsies.core.models.tasks import TaskError
@@ -401,7 +402,7 @@ class TestWorkflowStart:
         node_b = TaskNode(
             function=task_b,
             waits_for=[node_a],
-            allow_failed_dependencies=True,
+            allow_failed_dependencies=AllowFailed.ALL,
         )
 
         spec = make_workflow_spec(
@@ -1023,7 +1024,7 @@ class TestNodeBuilder:
         # Create node with various options
         node_a = opts_task.node(
             node_id='opts_node',
-            allow_failed_dependencies=True,
+            allow_failed_dependencies=AllowFailed.ALL,
             join='all',
         )(val='hello')
 

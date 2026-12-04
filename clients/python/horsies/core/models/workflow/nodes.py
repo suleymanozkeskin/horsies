@@ -16,6 +16,7 @@ from typing import (
 
 from horsies.core.errors import HorsiesErrorCode, WorkflowValidationError
 
+from .allow_failed import AllowFailed, AllowFailedDependencies
 from .enums import (
     CodeT_co,
     OkT_co,
@@ -41,7 +42,7 @@ _LINK_FIELD_NAMES: frozenset[str] = frozenset(
 """The fields that hold other nodes. Equality and repr read them by label, never by value."""
 
 
-def _node_label(node: AnyNode) -> str:
+def node_label(node: AnyNode) -> str:
     """A short name for a linked node: its target name and its node id. Pure."""
     return f'{node_target_name(node)}[node_id={node.node_id!r}]'
 
@@ -51,11 +52,11 @@ def _link_labels(links: Sequence[AnyNode] | None) -> tuple[str, ...] | None:
         case None:
             return None
         case _:
-            return tuple(_node_label(link) for link in links)
+            return tuple(node_label(link) for link in links)
 
 
 def _args_from_labels(args_from: Mapping[str, AnyNode]) -> tuple[tuple[str, str], ...]:
-    return tuple(sorted((name, _node_label(source)) for name, source in args_from.items()))
+    return tuple(sorted((name, node_label(source)) for name, source in args_from.items()))
 
 
 def _node_links_signature(node: AnyNode) -> tuple[Any, ...]:
@@ -137,7 +138,7 @@ class TaskNode(Generic[OkT_co, CodeT_co]):
             function=process_data,
             waits_for=[fetch],           # wait for fetch to be terminal
             args_from={"raw": fetch},     # inject fetch's TaskOutcome as 'raw' kwarg
-            allow_failed_dependencies=True,  # run even if fetch failed
+            allow_failed_dependencies=AllowFailed.ALL,  # run even if fetch failed
         )
         ```
     """
@@ -197,10 +198,12 @@ class TaskNode(Generic[OkT_co, CodeT_co]):
     - Priority overrides (if None, use task decorator defaults)
     """
 
-    allow_failed_dependencies: bool = False
+    allow_failed_dependencies: AllowFailedDependencies = AllowFailed.NONE
     """
-    - If True, this task runs even if dependencies failed (receives Failed outcomes)
-    - If False (default), task is SKIPPED when any dependency fails
+    - AllowFailed.NONE (default): the task is SKIPPED when a dependency fails
+    - AllowFailed.ALL: the task runs when dependencies failed (receives Failed outcomes)
+    - AllowFailed.ONLY([a, b]): the task runs when only listed dependencies failed;
+      a failure of another dependency skips it (join='all' only)
     """
 
     join: Literal['all', 'any', 'quorum'] = 'all'
@@ -381,10 +384,11 @@ class GraphWorkflowNode(Generic[OkT_co]):
     - Required for join="quorum": minimum dependencies that must succeed
     """
 
-    allow_failed_dependencies: bool = False
+    allow_failed_dependencies: AllowFailedDependencies = AllowFailed.NONE
     """
-    - False (default): SKIPPED if any dependency failed
-    - True: starts regardless, failed deps passed as Failed(task_error) via args_from
+    - AllowFailed.NONE (default): SKIPPED if any dependency failed
+    - AllowFailed.ALL: starts regardless, failed deps passed as Failed(task_error) via args_from
+    - AllowFailed.ONLY([a, b]): starts when only listed dependencies failed (join='all' only)
     """
 
     index: int | None = field(default=None, repr=False)
@@ -473,7 +477,7 @@ Type alias for any node type
 
 
 def node_target_name(node: AnyNode) -> str:
-    """The task name of a task node, or the workflow name of a sub-workflow node. Pure."""
+    """The task name of a task node, or the builder name of a child graph node. Pure."""
     match node:
         case TaskNode():
             return node.task_name

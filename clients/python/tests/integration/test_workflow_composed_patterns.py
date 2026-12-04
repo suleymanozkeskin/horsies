@@ -19,6 +19,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from horsies.core.app import Horsies
+from horsies import AllowFailed
 from horsies.core.brokers.postgres import PostgresBroker
 from horsies.core.codec.json_io import loads_json
 from horsies.core.models.outcome import Failed, Succeeded, TaskOutcome
@@ -262,7 +263,7 @@ class TestComposedPatterns:
             function=diamond_sink,
             waits_for=[node_b, node_c],
             args_from={'b_result': node_b, 'c_result': node_c},
-            allow_failed_dependencies=True,
+            allow_failed_dependencies=AllowFailed.ALL,
         )
 
         spec = make_workflow_spec(
@@ -289,7 +290,7 @@ class TestComposedPatterns:
         # D still PENDING (C not terminal yet)
         assert await self._get_task_status(session, str(handle.workflow_id), 3) == 'PENDING'
 
-        # C succeeds → all deps terminal → D ENQUEUED (allow_failed_dependencies=True)
+        # C succeeds → all deps terminal → D ENQUEUED (allow_failed_dependencies=AllowFailed.ALL)
         await finish_task(session, broker, str(handle.workflow_id), 2, Ok(100))
         assert await self._get_task_status(session, str(handle.workflow_id), 3) == 'ENQUEUED'
 
@@ -470,7 +471,7 @@ class TestComposedPatterns:
             function=task_d,
             waits_for=[node_b],
             args_from={'input_result': node_b},
-            allow_failed_dependencies=True,
+            allow_failed_dependencies=AllowFailed.ALL,
         )
         node_e = TaskNode(function=task_e, kwargs={'value': 5}, waits_for=[node_c, node_d])
 
@@ -487,7 +488,7 @@ class TestComposedPatterns:
         assert await self._get_task_status(session, str(handle.workflow_id), 1) == 'ENQUEUED'
         assert await self._get_task_status(session, str(handle.workflow_id), 2) == 'ENQUEUED'
 
-        # B fails → D ENQUEUED (allow_failed_dependencies=True)
+        # B fails → D ENQUEUED (allow_failed_dependencies=AllowFailed.ALL)
         await finish_task(
             session,
             broker,
@@ -616,7 +617,7 @@ class TestComposedPatterns:
             function=failing_recovery,
             waits_for=[node_a],
             args_from={'input_result': node_a},
-            allow_failed_dependencies=True,
+            allow_failed_dependencies=AllowFailed.ALL,
         )
         node_c = TaskNode(function=task_c, kwargs={'value': 1}, waits_for=[node_b])
         node_d = TaskNode(function=task_d, kwargs={'value': 2}, waits_for=[node_c])
@@ -629,7 +630,7 @@ class TestComposedPatterns:
 
         handle = await start_ok(spec, broker)
 
-        # A fails → B ENQUEUED (allow_failed_dependencies=True)
+        # A fails → B ENQUEUED (allow_failed_dependencies=AllowFailed.ALL)
         await finish_task(
             session,
             broker,
@@ -685,7 +686,7 @@ class TestComposedPatterns:
             function=task_d,
             waits_for=[node_b],
             args_from={'input_result': node_b},
-            allow_failed_dependencies=True,
+            allow_failed_dependencies=AllowFailed.ALL,
         )
 
         policy = SuccessPolicy(cases=[SuccessCase(required=[node_d])])
@@ -704,7 +705,7 @@ class TestComposedPatterns:
         assert await self._get_task_status(session, str(handle.workflow_id), 1) == 'ENQUEUED'
         assert await self._get_task_status(session, str(handle.workflow_id), 2) == 'ENQUEUED'
 
-        # B fails → D ENQUEUED (allow_failed_dependencies=True)
+        # B fails → D ENQUEUED (allow_failed_dependencies=AllowFailed.ALL)
         await finish_task(
             session,
             broker,

@@ -22,6 +22,7 @@ import pytest
 from pydantic import SecretStr
 
 from horsies.core.models.outage_tolerance import OutageTolerance
+from horsies import AllowFailed
 import horsies._core as core
 from horsies._catalog.workflow_spec import SpecOutputNode
 from horsies.core.app import Horsies
@@ -87,7 +88,7 @@ def _spec() -> GraphWorkflowSpec[Any]:
         waits_for=[first, second],
         join='quorum',
         min_success=1,
-        allow_failed_dependencies=True,
+        allow_failed_dependencies=AllowFailed.ALL,
     )
     return build_graph(
         APP,

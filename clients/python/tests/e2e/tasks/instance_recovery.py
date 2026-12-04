@@ -10,6 +10,7 @@ from datetime import timedelta
 import os
 
 from horsies.core.models.outage_tolerance import OutageTolerance
+from horsies import AllowFailed
 from horsies.core.app import Horsies
 from horsies.core.brokers.postgres import PostgresBroker
 from horsies.core.models.app import AppConfig
@@ -125,7 +126,7 @@ def drain_retried(*, delay_ms: int) -> Result[str, TaskError]:
 #
 # A, B complete fast on "default" queue.
 # C, D are long-running (killed mid-flight) on "default" queue.
-# E depends on C AND D with allow_failed_dependencies=True — runs after recovery
+# E depends on C AND D with allow_failed_dependencies=AllowFailed.ALL — runs after recovery
 #   on "recovery" queue (max_concurrency=1).
 # F depends on E, also on "recovery" queue — runs sequentially after E.
 # ---------------------------------------------------------------------------
@@ -140,7 +141,7 @@ def recovery_crash_builder() -> GraphWorkflowSpec[NoGraphOutput]:
         function=recovery_wf_step,
         kwargs={'step': 'E', 'delay_ms': 50},
         waits_for=[node_c, node_d],
-        allow_failed_dependencies=True,
+        allow_failed_dependencies=AllowFailed.ALL,
         queue='recovery',
     )
     node_f = TaskNode(

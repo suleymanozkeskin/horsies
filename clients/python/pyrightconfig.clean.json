@@ -132,9 +132,11 @@
     "tests/e2e/test_check_live_command.py",
     "tests/e2e/tasks/instance_check_live.py",
     "horsies/core/models/workflow/builder.py",
+    "horsies/core/models/workflow/allow_failed.py",
     "horsies/core/models/workflow/build_scope.py",
     "horsies/core/workflows/registry.py",
     "tests/graph_builders.py",
+    "tests/unit/test_allow_failed_dependencies.py",
     "tests/unit/test_graph_workflow_builder.py",
     "tests/typing/graph_workflow_builder_pin.py"
   ],

@@ -120,7 +120,7 @@ The failure flow:
 2. DAG continues resolving (dependents may be SKIPPED or run with `allow_failed_dependencies`)
 3. Once all tasks reach terminal state → workflow marked `FAILED`
 
-This design allows recovery handlers (`allow_failed_dependencies=True`) to execute before the workflow finalizes.
+This design allows recovery handlers (`allow_failed_dependencies=AllowFailed.ALL`) to execute before the workflow finalizes.
 
 ### on_error Policies
 
@@ -133,7 +133,7 @@ This design allows recovery handlers (`allow_failed_dependencies=True`) to execu
 
 Horsies does **not** stop the entire workflow on first failure. It resolves the DAG to terminal state and applies failure rules **per dependency**. Short-circuiting happens **along the failed path**, not globally.
 
-**Default behavior (`join="all"`, `allow_failed_dependencies=False`, `on_error=OnError.FAIL`):**
+**Default behavior (`join="all"`, `allow_failed_dependencies=AllowFailed.NONE`, `on_error=OnError.FAIL`):**
 
 - When a dependency fails or is skipped, any downstream task that requires all dependencies is **SKIPPED**.
 - That skip propagates to its dependents.
@@ -155,7 +155,7 @@ A → D
 
 **To run recovery logic downstream:**
 
-Set `allow_failed_dependencies=True` on the downstream task. It will run and receive the failed outcome of the dependency.
+Set `allow_failed_dependencies=AllowFailed.ALL` on the downstream task. It will run and receive the failed outcome of the dependency.
 
 **Join rules change the short-circuit behavior:**
 
@@ -170,7 +170,7 @@ Set `allow_failed_dependencies=True` on the downstream task. It will run and rec
 **Result access is separate:**
 
 - `GraphWorkflowHandle.get()` returns the workflow-level outcome (output value or error, not a status enum). A read that gives no outcome, for example a wait timeout, returns a read error.
-- A FAILED workflow stores no output. This is also true when its output node ran with `allow_failed_dependencies=True` and succeeded. Read that node's result with `GraphWorkflowHandle.result_for()`.
+- A FAILED workflow stores no output. This is also true when its output node ran with `allow_failed_dependencies=AllowFailed.ALL` and succeeded. Read that node's result with `GraphWorkflowHandle.result_for()`.
 - A COMPLETED workflow can have a SKIPPED or FAILED output node. See [Output Node Under a Success Policy](#output-node-under-a-success-policy).
 - `GraphWorkflowHandle.result_for()` is non-blocking. It returns the read error `RESULT_NOT_READY` if the node exists and has not completed, `NODE_NOT_FOUND` if the workflow has no node of the id, and `RUN_NOT_FOUND` if no workflow has the id.
 
@@ -178,16 +178,16 @@ Set `allow_failed_dependencies=True` on the downstream task. It will run and rec
 
 When an upstream task fails and the downstream task uses `join="all"` (the default):
 
-- **`allow_failed_dependencies=False` (default):** The downstream task is **SKIPPED**. It does not execute and does not receive the failed result.
-- **`allow_failed_dependencies=True`:** The downstream task **runs** and receives the upstream outcome as `Failed`, with the upstream error.
+- **`allow_failed_dependencies=AllowFailed.NONE` (default):** The downstream task is **SKIPPED**. It does not execute and does not receive the failed result.
+- **`allow_failed_dependencies=AllowFailed.ALL`:** The downstream task **runs** and receives the upstream outcome as `Failed`, with the upstream error.
 
-`on_error=OnError.FAIL` does **not** short-circuit the DAG. The workflow stores the error and continues resolving dependents — downstream tasks are SKIPPED (or run if `allow_failed_dependencies=True`) before the workflow is marked FAILED.
+`on_error=OnError.FAIL` does **not** short-circuit the DAG. The workflow stores the error and continues resolving dependents — downstream tasks are SKIPPED (or run if `allow_failed_dependencies=AllowFailed.ALL`) before the workflow is marked FAILED.
 
 With `join="any"`, a downstream task runs when **any** dependency succeeds, so a single upstream failure does not cause a skip unless **all** dependencies fail. With `join="quorum"`, the task runs when `min_success` dependencies succeed, so failures only matter if they make the threshold unreachable.
 
 The Python example is in [Upstream Failure and args_from](/horsies/concepts/workflows/workflow-examples/#upstream-failure-and-args_from).
 
-A match on `Succeeded` and `Failed` is the intended pattern when `allow_failed_dependencies=True`. With the defaults (`join="all"`, no `allow_failed_dependencies`), the task does not run on an upstream failure. A `Failed` input still arrives with `join="any"` / `join="quorum"`, or when the stored upstream result fails to decode (`RESULT_DESERIALIZATION_ERROR`).
+A match on `Succeeded` and `Failed` is the intended pattern when `allow_failed_dependencies=AllowFailed.ALL`. With the defaults (`join="all"`, no `allow_failed_dependencies`), the task does not run on an upstream failure. A `Failed` input still arrives with `join="any"` / `join="quorum"`, or when the stored upstream result fails to decode (`RESULT_DESERIALIZATION_ERROR`).
 
 ### PAUSE Semantics (Cooperative Stop)
 
@@ -282,7 +282,7 @@ Task runs when: ALL dependencies are in terminal state (COMPLETED/FAILED/SKIPPED
 
 **Behavior matrix:**
 
-| Dependency State | allow_failed_dependencies=False | allow_failed_dependencies=True |
+| Dependency State | allow_failed_dependencies=AllowFailed.NONE | allow_failed_dependencies=AllowFailed.ALL |
 |------------------|-------------------------|------------------------|
 | All COMPLETED | Task runs normally | Task runs normally |
 | Any FAILED | Task is SKIPPED | Task runs with the `Failed` outcome |
@@ -305,15 +305,15 @@ Task runs when: ALL dependencies are in terminal state (COMPLETED/FAILED/SKIPPED
 
 ### SKIPPED Propagation
 
-When a task is SKIPPED, all its dependents are also SKIPPED (unless they have `allow_failed_dependencies=True`). This cascades through the DAG.
+When a task is SKIPPED, all its dependents are also SKIPPED (unless they have `allow_failed_dependencies=AllowFailed.ALL`). This cascades through the DAG.
 
 ```
 A (FAILED) → B (SKIPPED) → C (SKIPPED) → D (SKIPPED)
 ```
 
-### allow_failed_dependencies=True
+### allow_failed_dependencies=AllowFailed.ALL
 
-Tasks with `allow_failed_dependencies=True` receive the outcome of each dependency:
+Tasks with `allow_failed_dependencies=AllowFailed.ALL` receive the outcome of each dependency:
 
 - **FAILED deps**: Receive `Failed` with the original error
 - **SKIPPED deps**: Receive a sentinel `Failed` with `code=UPSTREAM_SKIPPED`
@@ -322,7 +322,7 @@ The Python example is in [Recovery Handlers](/horsies/concepts/workflows/workflo
 
 ### UPSTREAM_SKIPPED Sentinel
 
-When a dependency is SKIPPED (due to upstream failure), tasks with `allow_failed_dependencies=True` receive a sentinel error result instead of missing kwargs: the code `UPSTREAM_SKIPPED`, the message `Upstream dependency was SKIPPED`, and `data` `{"dependency_index": <index>}`. The Python form is in [Sentinels](/horsies/concepts/workflows/workflow-examples/#sentinels).
+When a dependency is SKIPPED (due to upstream failure), tasks with `allow_failed_dependencies=AllowFailed.ALL` receive a sentinel error result instead of missing kwargs: the code `UPSTREAM_SKIPPED`, the message `Upstream dependency was SKIPPED`, and `data` `{"dependency_index": <index>}`. The Python form is in [Sentinels](/horsies/concepts/workflows/workflow-examples/#sentinels).
 
 This applies to both `args_from` kwargs and `graph_context_from` context data.
 
@@ -381,7 +381,7 @@ A ──┼→ C ─┼→ E
 
 ```
         ┌→ B ─┐
-    A ──┤     ├→ D (allow_failed_dependencies=True)
+    A ──┤     ├→ D (allow_failed_dependencies=AllowFailed.ALL)
         └→ C ─┘
 ```
 
@@ -425,7 +425,7 @@ To create nodes from runtime data, use a `GraphWorkflowNode`. Its `build_with()`
 | Fan-out (parallel branches) | Yes | Independent parallel execution |
 | Fan-in (convergence) | Yes | AND-join: all branches must complete |
 | Diamond pattern | Yes | Classic DAG pattern |
-| AND-join with error handling | Yes | `allow_failed_dependencies=True` |
+| AND-join with error handling | Yes | `allow_failed_dependencies=AllowFailed.ALL` |
 | OR-join (any branch succeeds) | Yes | `join="any"` parameter |
 | Quorum join (N of M succeed) | Yes | `join="quorum"` with `min_success` |
 | Partial success workflow | Yes | Via `success_policy` with success cases |
@@ -488,7 +488,7 @@ The Python example is in [Output Node Under a Success Policy](/horsies/concepts/
 A node is COMPLETED only when its result is ok, so the status of a `GraphWorkflowNode` follows the output of its child, not the status of its child. A `GraphWorkflowNode` of such a child workflow is FAILED and holds the child's error:
 
 - `on_error` runs, as for a failed task.
-- A dependent with `allow_failed_dependencies=False` is SKIPPED. A dependent with `allow_failed_dependencies=True` receives the error through `args_from` or `graph_context_from`.
+- A dependent with `allow_failed_dependencies=AllowFailed.NONE` is SKIPPED. A dependent with `allow_failed_dependencies=AllowFailed.ALL` receives the error through `args_from` or `graph_context_from`.
 - `join="any"` and `join="quorum"` do not count the node.
 - A `SuccessCase` that requires the node is not met.
 - `result_for()`, `results()` and `tasks()` give the error as a `Failed` outcome.
@@ -512,8 +512,8 @@ An outputless workflow has no output node. Its `get()` gives `Succeeded(NoGraphO
 
 ## Best Practices
 
-1. **Use `allow_failed_dependencies` for recovery.** A recovery node with `allow_failed_dependencies=True` runs after a failed dependency and receives its error.
-2. **Design for failure visibility.** An aggregator node with `allow_failed_dependencies=True` that waits for every branch reports all branch outcomes in one result. The workflow is still FAILED, so read the aggregator by its node result.
+1. **Use `allow_failed_dependencies` for recovery.** A recovery node with `allow_failed_dependencies=AllowFailed.ALL` runs after a failed dependency and receives its error.
+2. **Design for failure visibility.** An aggregator node with `allow_failed_dependencies=AllowFailed.ALL` that waits for every branch reports all branch outcomes in one result. The workflow is still FAILED, so read the aggregator by its node result.
 3. **Use `OnError.PAUSE` for critical workflows.** A failure then stops the workflow for review.
 4. **Name the output node.** The workflow result is then the result of that node.
 

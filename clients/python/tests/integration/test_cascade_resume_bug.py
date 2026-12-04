@@ -189,7 +189,7 @@ class TestCascadeResumeMissingCompletionCheck:
 
         session.expire_all()
 
-        # Child task D should be SKIPPED (dep C failed, allow_failed_dependencies=False)
+        # Child task D should be SKIPPED (dep C failed, allow_failed_dependencies=AllowFailed.NONE)
         child_d_res = await session.execute(
             text("""
                 SELECT status FROM horsies_graph_nodes

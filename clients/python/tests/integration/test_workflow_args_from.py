@@ -12,6 +12,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from horsies.core.app import Horsies
+from horsies import AllowFailed
 from horsies.core.brokers.postgres import PostgresBroker
 from horsies.core.models.outcome import Failed, Succeeded, TaskOutcome
 from horsies.core.models.tasks import TaskError
@@ -191,7 +192,7 @@ class TestArgsFromInjection:
         self,
         setup: tuple[AsyncSession, PostgresBroker, Horsies],
     ) -> None:
-        """Failed outcome injected (with allow_failed_dependencies=True)."""
+        """Failed outcome injected (with allow_failed_dependencies=AllowFailed.ALL)."""
         session, broker, app = setup
         task_a = make_failing_task(app, 'err_result_a')
         task_b = make_recovery_task(app, 'err_result_b')
@@ -201,7 +202,7 @@ class TestArgsFromInjection:
             function=task_b,
             waits_for=[node_a],
             args_from={'input_result': node_a},
-            allow_failed_dependencies=True,  # Required to receive failed result
+            allow_failed_dependencies=AllowFailed.ALL,  # Required to receive failed result
         )
 
         spec = make_workflow_spec(
@@ -219,7 +220,7 @@ class TestArgsFromInjection:
             Err(TaskError(code='TEST_FAIL', message='Test failure')),
         )
 
-        # B should be enqueued (allow_failed_dependencies=True)
+        # B should be enqueued (allow_failed_dependencies=AllowFailed.ALL)
         status_result = await session.execute(
             text("""
                 SELECT status FROM horsies_graph_nodes
@@ -337,7 +338,7 @@ class TestArgsFromInjection:
         task_b = make_simple_task(app, 'skipped_sentinel_b')
         task_c = make_recovery_task(app, 'skipped_sentinel_c')
 
-        # A -> B -> C (with allow_failed_dependencies=True and args_from)
+        # A -> B -> C (with allow_failed_dependencies=AllowFailed.ALL and args_from)
         # When A fails, B is SKIPPED
         # C should receive UPSTREAM_SKIPPED for B (which is SKIPPED)
         node_a = TaskNode(function=task_a)
@@ -346,7 +347,7 @@ class TestArgsFromInjection:
             function=task_c,
             waits_for=[node_b],
             args_from={'input_result': node_b},
-            allow_failed_dependencies=True,
+            allow_failed_dependencies=AllowFailed.ALL,
         )
 
         spec = make_workflow_spec(
@@ -365,7 +366,7 @@ class TestArgsFromInjection:
         )
 
         # B should be SKIPPED now (not allow_failed_dependencies)
-        # This triggers C to become READY (allow_failed_dependencies=True)
+        # This triggers C to become READY (allow_failed_dependencies=AllowFailed.ALL)
 
         # Check C's kwargs contain UPSTREAM_SKIPPED sentinel for B
         kwargs = await self._get_task_kwargs(session, str(handle.workflow_id), 2)
@@ -388,14 +389,14 @@ class TestArgsFromInjection:
         task_a = make_failing_task(app, 'failed_error_a')
         task_b = make_recovery_task(app, 'failed_error_b')
 
-        # A -> B (with allow_failed_dependencies=True and args_from)
+        # A -> B (with allow_failed_dependencies=AllowFailed.ALL and args_from)
         # A fails, B should receive A's actual error
         node_a = TaskNode(function=task_a)
         node_b = TaskNode(
             function=task_b,
             waits_for=[node_a],
             args_from={'input_result': node_a},
-            allow_failed_dependencies=True,
+            allow_failed_dependencies=AllowFailed.ALL,
         )
 
         spec = make_workflow_spec(
@@ -602,7 +603,7 @@ class TestArgsFromInjection:
         self,
         setup: tuple[AsyncSession, PostgresBroker, Horsies],
     ) -> None:
-        """Default allow_failed_dependencies=False: failed dep skips downstream, no injection."""
+        """Default allow_failed_dependencies=AllowFailed.NONE: failed dep skips downstream, no injection."""
         session, broker, app = setup
         task_a = make_failing_task(app, 'skip_no_inject_a')
         task_b = make_args_receiver_task(app, 'skip_no_inject_b')
@@ -707,7 +708,7 @@ class TestArgsFromInjection:
             function=worker_err_args_b,
             waits_for=[node_a],
             args_from={'input_result': node_a},
-            allow_failed_dependencies=True,
+            allow_failed_dependencies=AllowFailed.ALL,
         )
 
         spec = make_workflow_spec(
@@ -793,7 +794,7 @@ class TestArgsFromInjection:
             function=worker_skipped_c,
             waits_for=[node_b],
             args_from={'input_result': node_b},
-            allow_failed_dependencies=True,
+            allow_failed_dependencies=AllowFailed.ALL,
         )
 
         spec = make_workflow_spec(

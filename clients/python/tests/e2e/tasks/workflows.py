@@ -15,6 +15,7 @@ from typing import Annotated, Literal, TypeAlias
 from pydantic import BaseModel, Field
 
 from horsies.core.codec.json_value import JsonValue
+from horsies import AllowFailed
 from horsies.core.models.outcome import Failed, Succeeded, TaskOutcome
 from horsies.core.models.tasks import ChildRunFailure, TaskError
 from horsies.core.types.result import Err, Ok, Result
@@ -660,7 +661,7 @@ def builder_failed_propagation() -> GraphWorkflowSpec[NoGraphOutput]:
         node_id='e2e_wf_check_upstream_skipped',
         waits_for=[node_failed_a],
         args_from={'input_result': node_failed_a},
-        allow_failed_dependencies=True,
+        allow_failed_dependencies=AllowFailed.ALL,
     )
     return app.graph_workflow(
         nodes=[node_failed_a, node_failed_b],
@@ -682,14 +683,14 @@ def builder_skipped_propagation() -> GraphWorkflowSpec[NoGraphOutput]:
     node_skipped_b = TaskNode(
         function=passthrough_task, kwargs={"value": 999},
         waits_for=[node_skipped_a],
-        # allow_failed_dependencies=False (default) means B will be SKIPPED when A fails
+        # allow_failed_dependencies=AllowFailed.NONE (default) means B will be SKIPPED when A fails
     )
     node_skipped_c = TaskNode(
         function=check_upstream_skipped_task,
         node_id='e2e_wf_check_upstream_skipped',
         waits_for=[node_skipped_b],
         args_from={'input_result': node_skipped_b},
-        allow_failed_dependencies=True,
+        allow_failed_dependencies=AllowFailed.ALL,
     )
     return app.graph_workflow(
         nodes=[node_skipped_a, node_skipped_b, node_skipped_c],
@@ -784,7 +785,7 @@ def builder_args_from_fail_workflow() -> GraphWorkflowSpec[NoGraphOutput]:
         function=double_task,
         waits_for=[node_fail_np_a],
         args_from={'input_result': node_fail_np_a},
-        # allow_failed_dependencies=False (default): B should be SKIPPED
+        # allow_failed_dependencies=AllowFailed.NONE (default): B should be SKIPPED
     )
     return app.graph_workflow(
         nodes=[node_fail_np_a, node_fail_np_b],
@@ -1474,7 +1475,7 @@ def builder_subworkflow_failure_args_ctx_probe() -> GraphWorkflowSpec[dict[str, 
         waits_for=[node_e2e_sub_failure_probe_child],
         args_from={'child_result': node_e2e_sub_failure_probe_child},
         graph_context_from=[node_e2e_sub_failure_probe_child],
-        allow_failed_dependencies=True,
+        allow_failed_dependencies=AllowFailed.ALL,
     )
     return app.graph_workflow(
         nodes=[node_e2e_sub_failure_probe_child, node_e2e_sub_failure_probe],
@@ -1559,7 +1560,7 @@ def builder_subworkflow_allow_failed_dependencies_to_build_with() -> GraphWorkfl
     )
     node_e2e_sub_failed_input_child = e2e_sub_failed_input_workflow.node(
         node_id=SUB_FAILED_INPUT_CHILD_ID,
-        allow_failed_dependencies=True,
+        allow_failed_dependencies=AllowFailed.ALL,
     )(value=from_node(node_e2e_sub_failed_input_source))
     return app.graph_workflow(
         nodes=[node_e2e_sub_failed_input_source, node_e2e_sub_failed_input_child],

@@ -10,6 +10,7 @@ import pytest
 from sqlalchemy import text
 
 from horsies.core.brokers.postgres import PostgresBroker
+from horsies import AllowFailed
 from horsies.core.codec.json_io import dumps_json, loads_json
 from horsies.core.codec.typed import (
     decode_task_error,
@@ -2158,7 +2159,7 @@ async def test_subworkflow_deep_mixed_paths(
     allow_failed_sub = wf_tasks.e2e_sub_failed_input_workflow.node(
         node_id='l7_deep_mixed_allow_failed_sub',
         waits_for=[failed_source],
-        allow_failed_dependencies=True,
+        allow_failed_dependencies=AllowFailed.ALL,
     )(
         value=from_node(failed_source),
     )

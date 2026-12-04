@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any, Generic, Literal, ParamSpec, cast
 
 from horsies.core.errors import HorsiesErrorCode, WorkflowValidationError
 
+from .allow_failed import AllowFailed, AllowFailedDependencies
 from .build_scope import InBuilder, entered_build
 from .enums import OutT
 from .nodes import GraphWorkflowNode, TaskNode
@@ -156,7 +157,7 @@ class GraphWorkflowBuilder(Generic[P, OutT]):
         waits_for: Sequence[TaskNode[Any, Any] | GraphWorkflowNode[Any]] | None = None,
         args_from: Mapping[str, TaskNode[Any, Any] | GraphWorkflowNode[Any]] | None = None,
         graph_context_from: Sequence[TaskNode[Any, Any] | GraphWorkflowNode[Any]] | None = None,
-        allow_failed_dependencies: bool = False,
+        allow_failed_dependencies: AllowFailedDependencies = AllowFailed.NONE,
         join: Literal['all', 'any', 'quorum'] = 'all',
         min_success: int | None = None,
     ) -> GraphWorkflowNodeFactory[P, OutT]:
@@ -224,7 +225,7 @@ class GraphWorkflowNodeFactory(Generic[P, OutT]):
     _waits_for: Sequence[TaskNode[Any, Any] | GraphWorkflowNode[Any]] | None
     _args_from: Mapping[str, TaskNode[Any, Any] | GraphWorkflowNode[Any]] | None
     _graph_context_from: Sequence[TaskNode[Any, Any] | GraphWorkflowNode[Any]] | None
-    _allow_failed_dependencies: bool
+    _allow_failed_dependencies: AllowFailedDependencies
     _join: Literal['all', 'any', 'quorum']
     _min_success: int | None
 
@@ -236,7 +237,7 @@ class GraphWorkflowNodeFactory(Generic[P, OutT]):
         waits_for: Sequence[TaskNode[Any, Any] | GraphWorkflowNode[Any]] | None,
         args_from: Mapping[str, TaskNode[Any, Any] | GraphWorkflowNode[Any]] | None,
         graph_context_from: Sequence[TaskNode[Any, Any] | GraphWorkflowNode[Any]] | None,
-        allow_failed_dependencies: bool,
+        allow_failed_dependencies: AllowFailedDependencies,
         join: Literal['all', 'any', 'quorum'],
         min_success: int | None,
     ) -> None:

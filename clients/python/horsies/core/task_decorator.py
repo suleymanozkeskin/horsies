@@ -197,6 +197,7 @@ from horsies.core.models.tasks import (
     custom_code_type_of,
 )
 from horsies.core.models.workflow import GraphContextMissingId
+from horsies.core.models.workflow.allow_failed import AllowFailed, AllowFailedDependencies
 from horsies.core.telemetry.send_telemetry import (
     NO_TRACE_CARRIER,
     current_context_trace,
@@ -820,7 +821,7 @@ class NodeFactory(Generic[P, T, C]):
     _args_from: dict[str, 'TaskNode[Any, Any] | GraphWorkflowNode[Any]'] | None
     _queue: str | None
     _priority: int | None
-    _allow_failed_dependencies: bool
+    _allow_failed_dependencies: AllowFailedDependencies
     _join: Literal['all', 'any', 'quorum']
     _min_success: int | None
     _good_until: datetime | None
@@ -835,7 +836,7 @@ class NodeFactory(Generic[P, T, C]):
         args_from: dict[str, 'TaskNode[Any, Any] | GraphWorkflowNode[Any]'] | None,
         queue: str | None,
         priority: int | None,
-        allow_failed_dependencies: bool,
+        allow_failed_dependencies: AllowFailedDependencies,
         join: Literal['all', 'any', 'quorum'],
         min_success: int | None,
         good_until: datetime | None,
@@ -1003,7 +1004,7 @@ class _TaskFunctionMembers(Protocol[P, T, C]):
         args_from: dict[str, 'TaskNode[Any, Any] | GraphWorkflowNode[Any]'] | None = None,
         queue: str | None = None,
         priority: int | None = None,
-        allow_failed_dependencies: bool = False,
+        allow_failed_dependencies: AllowFailedDependencies = AllowFailed.NONE,
         join: Literal['all', 'any', 'quorum'] = 'all',
         min_success: int | None = None,
         good_until: datetime | None = None,
@@ -3341,7 +3342,7 @@ def create_task_wrapper(
             args_from: dict[str, 'TaskNode[Any, Any] | GraphWorkflowNode[Any]'] | None = None,
             queue: str | None = None,
             priority: int | None = None,
-            allow_failed_dependencies: bool = False,
+            allow_failed_dependencies: AllowFailedDependencies = AllowFailed.NONE,
             join: Literal['all', 'any', 'quorum'] = 'all',
             min_success: int | None = None,
             good_until: datetime | None = None,

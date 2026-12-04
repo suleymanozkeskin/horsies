@@ -54,6 +54,11 @@ from horsies.core.models.workflow import (
     GraphWorkflowNode,
     TaskNode,
 )
+from horsies.core.models.workflow.allow_failed import (
+    AllowFailedAll,
+    AllowFailedNone,
+    AllowFailedOnly,
+)
 from horsies.core.models.workflow.limits import MAX_SUBWORKFLOW_DEPTH
 from horsies.core.models.workflow.nodes import node_target_name, stored_kwargs
 from horsies.core.types.result import Err, Ok
@@ -127,6 +132,28 @@ type NodeKind = TaskNodeKind | ChildGraphNodeKind
 
 
 @dataclass(frozen=True, slots=True)
+class ToleranceNone:
+    """The node tolerates no failed dependency."""
+
+
+@dataclass(frozen=True, slots=True)
+class ToleranceAll:
+    """The node tolerates every failed dependency."""
+
+
+@dataclass(frozen=True, slots=True)
+class ToleranceOnly:
+    """The node tolerates a failure of these dependencies only."""
+
+    dependencies: tuple[int, ...]
+    """Indexes of the tolerated dependencies, ascending, each once."""
+
+
+type RowTolerance = ToleranceNone | ToleranceAll | ToleranceOnly
+"""Which failed dependencies a node row tolerates, by dependency index."""
+
+
+@dataclass(frozen=True, slots=True)
 class NodeRow:
     """One node row of a starting workflow, as ``horsies_run_start`` takes it."""
 
@@ -141,7 +168,7 @@ class NodeRow:
     """``args_from`` keys and the index of the node each names, in spec order."""
     graph_context_from: tuple[str, ...] | None
     """Node ids of the context nodes; ``None`` when the node takes no context."""
-    allow_failed_dependencies: bool
+    allow_failed_dependencies: RowTolerance
     join_type: str
     min_success: int | None
     task_options: str | None
@@ -546,6 +573,22 @@ def _graph_columns(
     return dependencies, args_from, context
 
 
+def row_tolerance(node: TaskNode[Any, Any] | GraphWorkflowNode[Any]) -> RowTolerance:
+    """The tolerance of a spec node by dependency index. An ``ONLY`` list
+    becomes the ascending indexes of its nodes, each once. Pure."""
+    match node.allow_failed_dependencies:
+        case AllowFailedNone():
+            return ToleranceNone()
+        case AllowFailedAll():
+            return ToleranceAll()
+        case AllowFailedOnly(nodes=nodes):
+            return ToleranceOnly(
+                dependencies=tuple(sorted({_index_of(listed) for listed in nodes})),
+            )
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
 def graph_workflow_node_row(node: GraphWorkflowNode[Any], owner: NodeOwner) -> NodeRow:
     """The row of a child graph node of a spec. Pure apart from serialization.
 
@@ -567,7 +610,7 @@ def graph_workflow_node_row(node: GraphWorkflowNode[Any], owner: NodeOwner) -> N
         dependencies=dependencies,
         args_from=args_from,
         graph_context_from=context,
-        allow_failed_dependencies=node.allow_failed_dependencies,
+        allow_failed_dependencies=row_tolerance(node),
         join_type=node.join,
         min_success=node.min_success,
         task_options=None,
@@ -650,7 +693,7 @@ def task_node_row(
         dependencies=dependencies,
         args_from=args_from,
         graph_context_from=context,
-        allow_failed_dependencies=node.allow_failed_dependencies,
+        allow_failed_dependencies=row_tolerance(node),
         join_type=node.join,
         min_success=node.min_success,
         task_options=task_options,

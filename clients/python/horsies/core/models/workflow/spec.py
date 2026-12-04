@@ -50,6 +50,12 @@ from horsies.core.utils.loop_runner import (
     in_running_event_loop,
 )
 
+from .allow_failed import (
+    AllowFailedAll,
+    AllowFailedDependencies,
+    AllowFailedNone,
+    AllowFailedOnly,
+)
 from .build_scope import BuildScope, InBuilder, OutsideBuilder, current_build_scope
 from .enums import OutT, OnError
 from .limits import MAX_WORKFLOW_NODES
@@ -247,6 +253,24 @@ def require_built_by_builder(spec: GraphWorkflowSpec[Any]) -> InBuilder:
 # GraphWorkflowSpec
 # =============================================================================
 
+
+
+def _copied_tolerance(
+    tolerance: AllowFailedDependencies,
+    old_to_new: MappingABC[int, TaskNode[Any, Any] | GraphWorkflowNode[Any]],
+) -> AllowFailedDependencies:
+    """The tolerance of a copied node. An ``ONLY`` list names the copies of
+    its nodes; a listed node outside the spec stays as given, for the
+    validator to report. Pure."""
+    match tolerance:
+        case AllowFailedNone() | AllowFailedAll():
+            return tolerance
+        case AllowFailedOnly(nodes=nodes):
+            return AllowFailedOnly(
+                nodes=tuple(old_to_new.get(id(node), node) for node in nodes),
+            )
+        case _ as unreachable:
+            assert_never(unreachable)
 
 @dataclass
 class GraphWorkflowSpec(Generic[OutT]):
@@ -473,6 +497,9 @@ class GraphWorkflowSpec(Generic[OutT]):
                     old_to_new.get(id(ref), ref)
                     for ref in node_copy.graph_context_from
                 ])
+            node_copy.allow_failed_dependencies = _copied_tolerance(
+                node_copy.allow_failed_dependencies, old_to_new,
+            )
 
         self.nodes = copied_tasks
 

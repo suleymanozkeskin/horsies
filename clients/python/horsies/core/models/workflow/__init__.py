@@ -14,6 +14,13 @@ from horsies.core.models.workflow.enums import (
     WORKFLOW_NODE_TERMINAL_STATES,
     OnError,
 )
+from horsies.core.models.workflow.allow_failed import (
+    AllowFailed,
+    AllowFailedAll,
+    AllowFailedDependencies,
+    AllowFailedNone,
+    AllowFailedOnly,
+)
 from horsies.core.models.workflow.nodes import (
     NodeKey,
     TaskNode,
@@ -70,6 +77,12 @@ __all__ = [
     'WorkflowNodeStatus',
     'WORKFLOW_NODE_TERMINAL_STATES',
     'OnError',
+    # allow failed
+    'AllowFailed',
+    'AllowFailedAll',
+    'AllowFailedDependencies',
+    'AllowFailedNone',
+    'AllowFailedOnly',
     # nodes
     'NodeKey',
     'TaskNode',

@@ -329,7 +329,7 @@ making web request, local will cost you less tokens and greater knowledgebase at
 - workflow_context_from: list[TaskNode | SubWorkflowNode] | None (subset for WorkflowContext)
 - queue: str | None (override task decorator queue)
 - priority: int | None (override task decorator priority)
-- allow_failed_dependencies: bool (False=SKIP on dep failure, True=run with Failed(task_error))
+- allow_failed_dependencies: AllowFailedDependencies (AllowFailed.NONE=SKIP on dep failure, AllowFailed.ALL=run with Failed(task_error), AllowFailed.ONLY([a, b])=run when only listed deps failed, join="all" only)
 - join: "all" (default) | "any" | "quorum"
 - min_success: int | None (required when join="quorum")
 - good_until: datetime | None (task expiry deadline)
@@ -757,10 +757,10 @@ Registry (HRS-300-HRS-399):
 - Unsupported: custom classes, __main__-defined classes, lambdas, file handles
 
 ### Failure Semantics
-- Default (join="all", allow_failed_dependencies=False): downstream SKIPPED when any dep fails/skips
-- allow_failed_dependencies=True: downstream runs, receives Failed(task_error)
+- Default (join="all", allow_failed_dependencies=AllowFailed.NONE): downstream SKIPPED when any dep fails/skips
+- allow_failed_dependencies=AllowFailed.ALL: downstream runs, receives Failed(task_error)
 - join="any"/"quorum": downstream can still run if success threshold met
-- SKIPPED cascades for join="all" with allow_failed_dependencies=False
+- SKIPPED cascades for join="all" with allow_failed_dependencies=AllowFailed.NONE
 - OnError.FAIL (default): store error, continue DAG, mark FAILED when all terminal
 - OnError.PAUSE: immediately pause, block new enqueues, await resume
 

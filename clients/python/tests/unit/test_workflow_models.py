@@ -11,6 +11,7 @@ import pytest
 from pydantic import BaseModel, SecretStr
 
 from horsies.core.app import Horsies
+from horsies import AllowFailed, AllowFailedDependencies
 from horsies.core.models.app import AppConfig
 from horsies.core.models.broker import PostgresConfig
 from horsies.core.models.outage_tolerance import OutageTolerance
@@ -160,7 +161,7 @@ class MockTaskWrapper(NoSendInFake, TaskFunction[Any, Any]):
         args_from: Any = None,
         queue: Any = None,
         priority: Any = None,
-        allow_failed_dependencies: bool = False,
+        allow_failed_dependencies: AllowFailedDependencies = AllowFailed.NONE,
         join: Any = 'all',
         min_success: Any = None,
         good_until: Any = None,
@@ -223,7 +224,7 @@ class MockTaskWrapperWithCtx(NoSendInFake, TaskFunction[Any, Any]):
         args_from: Any = None,
         queue: Any = None,
         priority: Any = None,
-        allow_failed_dependencies: bool = False,
+        allow_failed_dependencies: AllowFailedDependencies = AllowFailed.NONE,
         join: Any = 'all',
         min_success: Any = None,
         good_until: Any = None,
@@ -286,7 +287,7 @@ class MockTaskWrapperWithParams(NoSendInFake, TaskFunction[Any, Any]):
         args_from: Any = None,
         queue: Any = None,
         priority: Any = None,
-        allow_failed_dependencies: bool = False,
+        allow_failed_dependencies: AllowFailedDependencies = AllowFailed.NONE,
         join: Any = 'all',
         min_success: Any = None,
         good_until: Any = None,
@@ -345,7 +346,7 @@ class MockTaskWrapperWithOptionalParam(NoSendInFake, TaskFunction[Any, Any]):
         args_from: Any = None,
         queue: Any = None,
         priority: Any = None,
-        allow_failed_dependencies: bool = False,
+        allow_failed_dependencies: AllowFailedDependencies = AllowFailed.NONE,
         join: Any = 'all',
         min_success: Any = None,
         good_until: Any = None,
@@ -402,7 +403,7 @@ class MockTaskWrapperWithKwargs(NoSendInFake, TaskFunction[Any, Any]):
         args_from: Any = None,
         queue: Any = None,
         priority: Any = None,
-        allow_failed_dependencies: bool = False,
+        allow_failed_dependencies: AllowFailedDependencies = AllowFailed.NONE,
         join: Any = 'all',
         min_success: Any = None,
         good_until: Any = None,
@@ -462,7 +463,7 @@ class MockTaskWrapperWithRequiredMeta(NoSendInFake, TaskFunction[Any, Any]):
         args_from: Any = None,
         queue: Any = None,
         priority: Any = None,
-        allow_failed_dependencies: bool = False,
+        allow_failed_dependencies: AllowFailedDependencies = AllowFailed.NONE,
         join: Any = 'all',
         min_success: Any = None,
         good_until: Any = None,
@@ -520,7 +521,7 @@ class MockTaskWrapperInt(NoSendInFake, TaskFunction[Any, int]):
         args_from: Any = None,
         queue: Any = None,
         priority: Any = None,
-        allow_failed_dependencies: bool = False,
+        allow_failed_dependencies: AllowFailedDependencies = AllowFailed.NONE,
         join: Any = 'all',
         min_success: Any = None,
         good_until: Any = None,
@@ -583,7 +584,7 @@ class MockTaskWrapperWithStringResultParam(NoSendInFake, TaskFunction[Any, Any])
         args_from: Any = None,
         queue: Any = None,
         priority: Any = None,
-        allow_failed_dependencies: bool = False,
+        allow_failed_dependencies: AllowFailedDependencies = AllowFailed.NONE,
         join: Any = 'all',
         min_success: Any = None,
         good_until: Any = None,
@@ -646,7 +647,7 @@ class MockTaskWrapperWithRawParam(NoSendInFake, TaskFunction[Any, Any]):
         args_from: Any = None,
         queue: Any = None,
         priority: Any = None,
-        allow_failed_dependencies: bool = False,
+        allow_failed_dependencies: AllowFailedDependencies = AllowFailed.NONE,
         join: Any = 'all',
         min_success: Any = None,
         good_until: Any = None,
@@ -720,14 +721,14 @@ class TestTaskNode:
         mock_fn = MockTaskWrapper(task_name='test')
         node = TaskNode(function=mock_fn)
 
-        assert node.allow_failed_dependencies is False
+        assert node.allow_failed_dependencies == AllowFailed.NONE
 
     def test_tasknode_allow_failed_dependencies_true(self) -> None:
         """allow_failed_dependencies can be set to True."""
         mock_fn = MockTaskWrapper(task_name='test')
-        node = TaskNode(function=mock_fn, allow_failed_dependencies=True)
+        node = TaskNode(function=mock_fn, allow_failed_dependencies=AllowFailed.ALL)
 
-        assert node.allow_failed_dependencies is True
+        assert node.allow_failed_dependencies == AllowFailed.ALL
 
 
 # =============================================================================
@@ -2389,7 +2390,7 @@ class TestGraphWorkflowNode:
         assert node.graph_context_from is None
         assert node.join == 'all'
         assert node.min_success is None
-        assert node.allow_failed_dependencies is False
+        assert node.allow_failed_dependencies == AllowFailed.NONE
         assert node.index is None
         assert node.node_id is None
 

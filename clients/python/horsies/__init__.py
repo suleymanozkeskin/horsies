@@ -72,6 +72,11 @@ from .core.models.outcome import (
 )
 from .core.models.queues import QueueMode, CustomQueueConfig
 from .core.models.workflow import (
+    AllowFailed,
+    AllowFailedAll,
+    AllowFailedDependencies,
+    AllowFailedNone,
+    AllowFailedOnly,
     GraphWorkflowSpec,
     TaskNode,
     GraphWorkflowNode,
@@ -542,6 +547,11 @@ __all__ = [
     'ValidationReport',
     'MultipleValidationErrors',
     # Workflow
+    'AllowFailed',
+    'AllowFailedAll',
+    'AllowFailedDependencies',
+    'AllowFailedNone',
+    'AllowFailedOnly',
     'GraphWorkflowSpec',
     'TaskNode',
     'GraphWorkflowNode',

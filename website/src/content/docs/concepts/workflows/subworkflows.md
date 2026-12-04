@@ -46,7 +46,7 @@ def fetch_data(*, url: str) -> Result[dict[str, JsonValue], TaskError]:
 def transform(*, raw: TaskOutcome[dict[str, JsonValue], TaskError]) -> Result[str, TaskError]:
     # With the defaults, a failed `fetch` makes this node SKIPPED, so the Failed
     # arm runs only on a decode failure. A failed upstream also arrives with
-    # allow_failed_dependencies=True, join="any", or join="quorum".
+    # allow_failed_dependencies=AllowFailed.ALL, join="any", or join="quorum".
     match raw:
         case Failed(error):
             return Err(error)
@@ -169,7 +169,7 @@ def diamond() -> GraphWorkflowSpec[str]:
 
 **Important**: `waits_for` means "wait for completion", not "require success".
 By default, if a dependency fails, the downstream task is SKIPPED.
-Use `allow_failed_dependencies=True` to run anyway (see Section 6).
+Use `allow_failed_dependencies=AllowFailed.ALL` to run anyway (see Section 6).
 
 ---
 
@@ -478,8 +478,8 @@ Rules for this pattern:
 
 - Define the tasks at module level. A worker resolves a task by name from the modules it imported.
 - Import the child module in the worker (`app.discover_tasks`). See [Subworkflow Not Found in Worker](#subworkflow-not-found-in-worker).
-- With the default `allow_failed_dependencies=False`, a failed upstream node SKIPS the `GraphWorkflowNode` and `build_with()` does not run.
-  With `allow_failed_dependencies=True`, `build_with()` receives `Failed(task_error)` and must handle it.
+- With the default `allow_failed_dependencies=AllowFailed.NONE`, a failed upstream node SKIPS the `GraphWorkflowNode` and `build_with()` does not run.
+  With `allow_failed_dependencies=AllowFailed.ALL`, `build_with()` receives `Failed(task_error)` and must handle it.
 - An exception in `build_with()` fails the `GraphWorkflowNode` with `RUN_ENQUEUE_FAILED`. The message starts with `Subworkflow build failed`.
 - The child start parses the task options of each child root and of each child task with `good_until`. Options that do not parse are a defect, not a node failure. They occur only when the `task_options_json` of a task function changed after registration. The child start raises `SerializationError`, and its transaction rolls back, as in the workflow start transaction.
 - The child start also encodes and serializes the kwargs of each child node. Spec construction in `build_with()` already encoded and decoded them, and refuses a value that does not fit with `WORKFLOW_KWARGS_NOT_SERIALIZABLE` (the node fails with `RUN_ENQUEUE_FAILED`). So a refusal at the child start is a defect: the child start raises `SerializationError` and its transaction rolls back.
@@ -493,7 +493,7 @@ When you need visibility into child workflow internals:
 
 <!-- check: skip partial -- uses names that the page does not define -->
 ```python
-from horsies import GraphContext, ChildRunSummary
+from horsies import AllowFailed, GraphContext, ChildRunSummary
 
 @app.task(name="report_health")
 def report_health(
@@ -524,7 +524,7 @@ def monitored_pipeline() -> GraphWorkflowSpec[HealthReport]:
         function=report_health,
         waits_for=[child],
         graph_context_from=[child],   # Required for summary_for()
-        allow_failed_dependencies=True,  # Run even if child fails
+        allow_failed_dependencies=AllowFailed.ALL,  # Run even if child fails
     )
     return app.graph_workflow(nodes=[child, reporter], output=reporter)
 ```
@@ -607,7 +607,7 @@ A (fails) → B (SKIPPED) → C (SKIPPED)
 
 This prevents cascading execution of tasks that depend on failed data.
 
-### 7.2 `allow_failed_dependencies=True`: Run Anyway
+### 7.2 `allow_failed_dependencies=AllowFailed.ALL`: Run Anyway
 
 Use this for recovery tasks or aggregators that handle failures:
 
@@ -633,7 +633,7 @@ def recovery_workflow() -> GraphWorkflowSpec[Data]:
         function=recovery_handler,
         waits_for=[primary],
         args_from={"primary_result": primary},
-        allow_failed_dependencies=True,  # Run even if primary fails
+        allow_failed_dependencies=AllowFailed.ALL,  # Run even if primary fails
     )
     return app.graph_workflow(nodes=[primary, recovery], output=recovery)
 ```
@@ -670,7 +670,7 @@ With `OnError.PAUSE`:
 
 ### 7.4 Handling SKIPPED Dependencies
 
-When a task runs with `allow_failed_dependencies=True` and its dependency was SKIPPED
+When a task runs with `allow_failed_dependencies=AllowFailed.ALL` and its dependency was SKIPPED
 (not just FAILED), the injected outcome is `Failed(task_error)` with error code `UPSTREAM_SKIPPED`:
 
 <!-- check: skip partial -- uses names that the page does not define -->
@@ -710,7 +710,7 @@ aggregate = TaskNode(
 )
 ```
 
-- If ANY dependency fails/skips → task is SKIPPED (unless `allow_failed_dependencies=True`)
+- If ANY dependency fails/skips → task is SKIPPED (unless `allow_failed_dependencies=AllowFailed.ALL`)
 
 ### 8.2 `join="any"`
 
@@ -860,7 +860,7 @@ node_b = TaskNode(function=task_b, waits_for=[node_a], args_from={"data": node_a
 node_c = TaskNode(function=aggregate, waits_for=[a, b], graph_context_from=[a, b])
 
 # Use allow_failed_dependencies for recovery tasks
-recovery = TaskNode(function=recover, waits_for=[primary], allow_failed_dependencies=True)
+recovery = TaskNode(function=recover, waits_for=[primary], allow_failed_dependencies=AllowFailed.ALL)
 
 # Use a builder node for reusable workflow modules
 child = reusable_pipeline.node(node_id="child")()
@@ -987,6 +987,7 @@ from datetime import timedelta
 from pydantic import BaseModel
 
 from horsies import (
+    AllowFailed,
     Horsies,
     AppConfig, OutageTolerance,
     PostgresConfig,
@@ -1121,7 +1122,7 @@ def multi_source_pipeline() -> GraphWorkflowSpec[AggregatedReport]:
         function=aggregate_sources,
         waits_for=sources,
         graph_context_from=sources,
-        allow_failed_dependencies=True,  # Aggregate even if some sources fail
+        allow_failed_dependencies=AllowFailed.ALL,  # Aggregate even if some sources fail
     )
     return app.graph_workflow(
         nodes=[*sources, aggregate],

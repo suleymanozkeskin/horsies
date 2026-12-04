@@ -13,6 +13,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from horsies.core.app import Horsies
+from horsies import AllowFailed
 from horsies.core.brokers.postgres import PostgresBroker
 from horsies.core.models.broker import PostgresConfig
 from horsies.core.models.schema_mode import SchemaMode
@@ -427,7 +428,7 @@ class TestWorkflowStartErrors:
 
         broken = rollback_broken.node()()
         started_after = rollback_child.node(
-            waits_for=[broken], allow_failed_dependencies=True,
+            waits_for=[broken], allow_failed_dependencies=AllowFailed.ALL,
         )()
         spec = build_graph(app, 'rollback_wf', nodes=[broken, started_after])
         await session.execute(

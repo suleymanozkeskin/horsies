@@ -129,7 +129,7 @@ validate_order
          |- generate_invoice         (timeout_ms = 8 s)
          \-> child graph: shipping(courier, express)
                 \-> capture_payment  (args_from = authorize_payment)
-                      \-> send_order_email  (allow_failed_dependencies=True)
+                      \-> send_order_email  (allow_failed_dependencies=AllowFailed.ALL)
 ```
 
 `shipping` is a child workflow in its own right — its own run, its own graph,
@@ -304,7 +304,7 @@ A damaged return is a judgement call: the item is in someone's hands, and
 whether it goes back on the shelf or is written off is not a decision code
 should make. `inspect_item` reports `DAMAGED_ITEM`, the run goes PAUSED, and
 nothing downstream starts. Resume and `restock_or_writeoff` executes on the
-failed branch — it sets `allow_failed_dependencies=True`, so it receives the inspection
+failed branch — it sets `allow_failed_dependencies=AllowFailed.ALL`, so it receives the inspection
 error and writes the item off. Cancel instead and the return simply stays open,
 which is also a legitimate answer.
 

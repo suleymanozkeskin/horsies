@@ -106,7 +106,7 @@ class TaskNode(Generic[OkT]):
     graph_context_from: Sequence[TaskNode[Any] | GraphWorkflowNode[Any]] | None = None
     queue: str | None = None                  # override @task decorator queue
     priority: int | None = None               # 1 (highest)..100 (lowest); outside raises HRS-034 at build
-    allow_failed_dependencies: bool = False
+    allow_failed_dependencies: AllowFailedDependencies = AllowFailed.NONE
     join: Literal['all', 'any', 'quorum'] = 'all'
     min_success: int | None = None            # required when join='quorum'
     good_until: datetime | None = None        # task expiry deadline; naive raises HRS-035 at build
@@ -186,7 +186,7 @@ class GraphWorkflowNode(Generic[OkT]):
     graph_context_from: Sequence[TaskNode[Any] | GraphWorkflowNode[Any]] | None = None
     join: Literal['all', 'any', 'quorum'] = 'all'
     min_success: int | None = None
-    allow_failed_dependencies: bool = False
+    allow_failed_dependencies: AllowFailedDependencies = AllowFailed.NONE
     node_id: str | None = None
     index: int | None = None
 ```
@@ -476,7 +476,7 @@ class GraphNodeInfo:
 1. Task fails → error stored, workflow stays `RUNNING`.
 2. DAG continues: dependents without `allow_failed_dependencies` are SKIPPED; other branches run.
 3. All tasks terminal → workflow becomes `FAILED`.
-4. Recovery handlers with `allow_failed_dependencies=True` can run before finalization.
+4. Recovery handlers with `allow_failed_dependencies=AllowFailed.ALL` can run before finalization.
 
 ### `OnError.PAUSE`
 
@@ -512,7 +512,7 @@ policy = SuccessPolicy(
   - For a `SKIPPED` output node, `get()` returns `Ok(Failed(task_error))` with `RUN_OUTPUT_SKIPPED`. The workflow succeeded and has no output; no stored data is corrupt. `data` holds `run_id`, `output_node_id`, `output_node_index` and `output_task_name`.
   - For a `FAILED` output node, `get()` returns `Ok(Failed(task_error))` with that node's error.
 - A node is `COMPLETED` only when its result is a success. A `GraphWorkflowNode` of a child that is `COMPLETED` with a `Failed` output is `FAILED` and holds the child's error.
-  - `on_error` runs. A dependent with `allow_failed_dependencies=False` is `SKIPPED`; with `allow_failed_dependencies=True` it receives `Failed(error)`. `join="any"` and `join="quorum"` do not count the node. A `SuccessCase` that requires the node is not met.
+  - `on_error` runs. A dependent with `allow_failed_dependencies=AllowFailed.NONE` is `SKIPPED`; with `allow_failed_dependencies=AllowFailed.ALL` it receives `Failed(error)`. `join="any"` and `join="quorum"` do not count the node. A `SuccessCase` that requires the node is not met.
   - `result_for()` returns `Ok(Failed(error))`. `results()` and `tasks()` hold `Failed(error)`. Without a success policy the parent is `FAILED`, and its `get()` returns `Ok(Failed(error))`.
   - `ChildRunSummary.status` is `COMPLETED` on this `FAILED` node. `ChildRunSummary.output` is `None`.
   - A parent can complete when the node is in `optional` or in no case. `OnError.FAIL` stores the node's error on the workflow, and the workflow stays `RUNNING`; the success case then decides. A `COMPLETED` parent keeps that error in its error column, as for a failed `TaskNode`. `OnError.PAUSE` pauses the parent.
@@ -618,12 +618,12 @@ A recovery repair that raises rolls back, and the next reaper pass runs it again
 
 ### SKIPPED cascade
 
-When a task becomes SKIPPED, all dependents are SKIPPED too (unless `allow_failed_dependencies=True`). Cascades transitively: `A→B→C→D` where A fails → B, C, D all SKIPPED. Independent branches unaffected.
+When a task becomes SKIPPED, all dependents are SKIPPED too (unless `allow_failed_dependencies=AllowFailed.ALL`). Cascades transitively: `A→B→C→D` where A fails → B, C, D all SKIPPED. Independent branches unaffected.
 
 ### `allow_failed_dependencies`
 
 <!-- members: WorkflowNodeStatus subset -->
-| Upstream state | `allow_failed_dependencies=False` | `allow_failed_dependencies=True` |
+| Upstream state | `allow_failed_dependencies=AllowFailed.NONE` | `allow_failed_dependencies=AllowFailed.ALL` |
 |---|---|---|
 | COMPLETED | Runs normally | Runs normally |
 | FAILED | SKIPPED | Runs; receives `Failed(original_error)` |
@@ -652,7 +652,7 @@ no-default targets (`WORKFLOW_INVALID_JOIN`).
 - Receiving function parameter must be typed `TaskOutcome[T, TaskError]`.
 - Upstream must be in `waits_for` (HRS-008). Keys must not overlap with `kwargs` (HRS-021).
 - Positional args not supported on workflow nodes (HRS-026).
-- With the defaults (`join="all"`, `allow_failed_dependencies=False`), a failed or skipped upstream makes the node SKIPPED. The node does not run and does not receive a `Failed`. A `Failed` arrives only with `allow_failed_dependencies=True`, with `join="any"` / `join="quorum"`, or when the stored upstream result fails to decode (`RESULT_DESERIALIZATION_ERROR`).
+- With the defaults (`join="all"`, `allow_failed_dependencies=AllowFailed.NONE`), a failed or skipped upstream makes the node SKIPPED. The node does not run and does not receive a `Failed`. A `Failed` arrives only with `allow_failed_dependencies=AllowFailed.ALL`, with `join="any"` / `join="quorum"`, or when the stored upstream result fails to decode (`RESULT_DESERIALIZATION_ERROR`).
 
 <!-- check: skip partial -- uses names that the page does not define -->
 ```python

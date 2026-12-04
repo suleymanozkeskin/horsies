@@ -12,6 +12,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from horsies.core.app import Horsies
+from horsies import AllowFailed
 from horsies.core.brokers.postgres import PostgresBroker
 from horsies.core.codec.json_io import dumps_json, loads_json
 from horsies.core.codec.typed import decode_task_result
@@ -358,7 +359,7 @@ class TestWorkflowCtx:
             function=ctx_reader,
             waits_for=[node_b],
             graph_context_from=[node_b],
-            allow_failed_dependencies=True,
+            allow_failed_dependencies=AllowFailed.ALL,
         )
 
         spec = make_workflow_spec(
@@ -415,7 +416,7 @@ class TestWorkflowCtx:
             function=ctx_reader,
             waits_for=[node_a],
             graph_context_from=[node_a],
-            allow_failed_dependencies=True,
+            allow_failed_dependencies=AllowFailed.ALL,
         )
 
         spec = make_workflow_spec(

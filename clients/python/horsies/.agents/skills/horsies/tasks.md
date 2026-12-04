@@ -380,7 +380,7 @@ def node(
     args_from: dict[str, TaskNode | GraphWorkflowNode] | None = None,
     queue: str | None = None,
     priority: int | None = None,
-    allow_failed_dependencies: bool = False,
+    allow_failed_dependencies: AllowFailedDependencies = AllowFailed.NONE,
     join: Literal['all', 'any', 'quorum'] = 'all',
     min_success: int | None = None,
     good_until: datetime | None = None,
