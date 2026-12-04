@@ -269,9 +269,14 @@ class TestEncodedResult:
         assert at_the_bound.envelope.text == '\u00e9' * 5
         assert over.envelope.text == core.result_over_bound_envelope_text(TASK_NAME)
 
-    def test_a_value_above_the_real_bound_stores_the_text_of_the_core(self) -> None:
+    def test_a_value_above_the_bound_stores_the_text_and_outcome_of_the_core(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The lowered bound keeps every compared text small, so a failure
+        reports in a short diff."""
+        monkeypatch.setattr(child_runner, 'MAX_BODY_BYTES', LOWERED_BODY_BYTES)
         text = json.dumps(
-            {'__h_task_result__': True, 'ok': 'x' * MAX_BODY_BYTES, 'err': None},
+            {'__h_task_result__': True, 'ok': 'x' * LOWERED_BODY_BYTES, 'err': None},
         )
 
         encoded = child_runner.encoded_result(TASK_NAME, text, ResultSucceeded())
@@ -280,6 +285,13 @@ class TestEncodedResult:
             ResultEnvelope(core.result_over_bound_envelope_text(TASK_NAME)),
             child_runner.OVER_BOUND_OUTCOME,
         )
+
+    def test_the_bound_of_the_builder_is_the_frame_body_bound_of_the_core(self) -> None:
+        """The tests above lower ``child_runner.MAX_BODY_BYTES``; this one pins
+        the value that the builder reads to the frame body bound
+        (``child_frames.MAX_BODY_BYTES``, the core's), without a text of that
+        size."""
+        assert child_runner.MAX_BODY_BYTES == MAX_BODY_BYTES
 
 
 @pytest.mark.unit
