@@ -199,7 +199,7 @@ async fn send_receipt(
 ```rust
 use horsies::{
     Horsies, HorsiesError, WorkflowDefinition, WorkflowHandle, WorkflowSpec, WorkflowSpecBuilder,
-    WorkflowStartError, WorkflowTemplate,
+    RunStartError, WorkflowTemplate,
 };
 use serde::{Deserialize, Serialize};
 
@@ -267,7 +267,7 @@ fn register_checkout(
 async fn start_checkout(
     checkout: &WorkflowTemplate<CheckoutParams, String>,
     params: CheckoutParams,
-) -> Result<WorkflowHandle<String>, WorkflowStartError> {
+) -> Result<WorkflowHandle<String>, RunStartError> {
     checkout.start(params).await
 }
 ```
@@ -275,7 +275,7 @@ async fn start_checkout(
 - `.arg_from(write_invoice::fields::charge(), charge)` gives the result of the `charge_card` node to the `charge` parameter, and the node waits for `charge_card`.
 - The `node_id` of a node is the name of the step in the web UI, and the key of its result in `handle.results()`.
 - Call `register_checkout` when `main` builds the app. Register the tasks before the definition. See [Workflow API](/horsies/rust/concepts/workflows/workflow-api/#register-and-start).
-- `checkout.start(params)` returns the `WorkflowHandle<String>` or a `WorkflowStartError`. To start one checkout per order, call `checkout.start_with_id(params, workflow_id)` with an id derived from the order id. A start with that id and the same start command starts nothing and returns the handle of the first workflow. A start with that id and another start command, for example another amount, returns `WORKFLOW_COMMAND_CONFLICT`. See [Register and Start](/horsies/rust/concepts/workflows/workflow-api/#register-and-start).
+- `checkout.start(params)` returns the `WorkflowHandle<String>` or a `RunStartError`. To start one checkout per order, call `checkout.start_with_id(params, workflow_id)` with an id derived from the order id. A start with that id and the same start command starts nothing and returns the handle of the first workflow. A start with that id and another start command, for example another amount, returns `WORKFLOW_COMMAND_CONFLICT`. See [Register and Start](/horsies/rust/concepts/workflows/workflow-api/#register-and-start).
 
 ## What Runs Again
 
