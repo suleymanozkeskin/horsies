@@ -302,9 +302,9 @@ impl WorkflowDefinition for DailyReport {
 | `send`, `send_with_options`, `resend` | `Result<TaskHandle<T, E>, TaskSendError>` |
 | `TaskHandle::get`, `Horsies::get_result` | `Result<TaskOutcome<T, E>, ReadError>` |
 | `TaskHandle::info`, `Horsies::get_task_info` | `Result<TaskInfo, ReadError>` |
-| Workflow start | `Result<WorkflowHandle<T>, WorkflowStartError>` |
+| Workflow start | `Result<WorkflowHandle<T>, RunStartError>` |
 | `WorkflowHandle::get` | `Result<TaskOutcome<T, CustomCode>, WorkflowReadError>` |
-| `WorkflowHandle::status`, `cancel`, `pause`, `resume` | `HandleResult<_>` (`Result<_, WorkflowHandleError>`) |
+| `WorkflowHandle::status`, `cancel`, `pause`, `resume` | `HandleResult<_>` (`Result<_, RunHandleError>`) |
 | Health reads on the app | `Result<_, DatabaseOperationError>` |
 | Config, registration, `provide` | `Result<_, HorsiesError>` (`HRS-xxx` codes) |
 | `check`, `check_live` | `Result<CheckPassed, ValidationReport>` |

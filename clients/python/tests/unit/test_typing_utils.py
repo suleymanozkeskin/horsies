@@ -733,7 +733,7 @@ class TestValidateBuilderOutputMatch:
             with pytest.raises(WorkflowValidationError) as exc:
                 validate_builder_output_match(mock_builder, mock_spec)
 
-        assert exc.value.code == HorsiesErrorCode.WORKFLOW_OUTPUT_TYPE_MISMATCH
+        assert exc.value.code == HorsiesErrorCode.GRAPH_OUTPUT_TYPE_MISMATCH
 
     def test_outputless_no_workflow_output_declared_type_no_error(self) -> None:
         mock_builder = MagicMock()
@@ -762,7 +762,7 @@ class TestValidateBuilderOutputMatch:
             with pytest.raises(WorkflowValidationError) as exc:
                 validate_builder_output_match(mock_builder, mock_spec)
 
-        assert exc.value.code == HorsiesErrorCode.WORKFLOW_OUTPUT_TYPE_MISMATCH
+        assert exc.value.code == HorsiesErrorCode.GRAPH_OUTPUT_TYPE_MISMATCH
 
     def test_outputless_any_declared_type_is_refused(self) -> None:
         mock_builder = MagicMock()
@@ -778,7 +778,7 @@ class TestValidateBuilderOutputMatch:
             with pytest.raises(WorkflowValidationError) as exc:
                 validate_builder_output_match(mock_builder, mock_spec)
 
-        assert exc.value.code == HorsiesErrorCode.WORKFLOW_OUTPUT_TYPE_MISMATCH
+        assert exc.value.code == HorsiesErrorCode.GRAPH_OUTPUT_TYPE_MISMATCH
 
     def test_outputless_concrete_declared_type_raises_e025(self) -> None:
         mock_builder = MagicMock()
@@ -795,7 +795,7 @@ class TestValidateBuilderOutputMatch:
             with pytest.raises(WorkflowValidationError) as exc_info:
                 validate_builder_output_match(mock_builder, mock_spec)
 
-        assert exc_info.value.code == HorsiesErrorCode.WORKFLOW_OUTPUT_TYPE_MISMATCH
+        assert exc_info.value.code == HorsiesErrorCode.GRAPH_OUTPUT_TYPE_MISMATCH
         assert "has no output" in exc_info.value.message
         assert "GraphWorkflowSpec[int]" in exc_info.value.message
 
@@ -886,7 +886,7 @@ class TestValidateBuilderOutputMatch:
             with pytest.raises(WorkflowValidationError) as exc_info:
                 validate_builder_output_match(mock_builder, mock_spec)
 
-        assert exc_info.value.code == HorsiesErrorCode.WORKFLOW_OUTPUT_TYPE_MISMATCH
+        assert exc_info.value.code == HorsiesErrorCode.GRAPH_OUTPUT_TYPE_MISMATCH
 
     def test_compatible_types_no_error(self) -> None:
         # Arrange

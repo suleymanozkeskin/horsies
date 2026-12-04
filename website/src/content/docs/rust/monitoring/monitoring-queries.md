@@ -133,7 +133,7 @@ The list and aggregate reads take a query built on a `MonitoringWindow`: the his
 | `TaskFacetsQuery::new(window)` | `.with_filters(filters)`, `.with_statuses(statuses)`, `.with_error_categories(categories)`, `.retried_only(bool)` | – |
 | `TaskBreakdownQuery::new(window, group_by)` | `.with_filters(filters)`, `.with_limit(limit)` | 50 groups |
 | `TaskListQuery::new(window)` | `.with_filters(filters)`, `.with_sort(TaskSortField, SortDirection)`, `.with_pagination(offset, limit)` | `EnqueuedAt`, `Descending`, offset 0, limit 50 |
-| `WorkflowRunsQuery::new()` | `.with_workflow_name(Option<String>)`, `.with_status(Option<WorkflowStatus>)` (`horsies::workflow::WorkflowStatus`), `.with_limit(limit)` | 30 runs |
+| `WorkflowRunsQuery::new()` | `.with_workflow_name(Option<String>)`, `.with_status(Option<RunState>)` (`horsies::workflow::RunState`), `.with_limit(limit)` | 30 runs |
 
 The bounded builders return `Result<_, PageRefused>`:
 
@@ -141,7 +141,7 @@ The bounded builders return `Result<_, PageRefused>`:
 |---------|---------|
 | `TaskBreakdownQuery::with_limit` | 1 to `MAX_BREAKDOWN_LIMIT` (500) |
 | `TaskListQuery::with_pagination` | `offset` 0 or more; `limit` 1 to `MAX_TASK_PAGE_LIMIT` (200); `offset + limit` at most `MAX_TASK_PAGE_REACH` (500) |
-| `WorkflowRunsQuery::with_limit` | 1 to `MAX_WORKFLOW_RUNS_LIMIT` (200) |
+| `WorkflowRunsQuery::with_limit` | 1 to `MAX_RUNS_LIMIT` (200) |
 
 | Type | Values |
 |------|--------|

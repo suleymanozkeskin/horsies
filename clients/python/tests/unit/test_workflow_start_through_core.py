@@ -2,8 +2,8 @@
 
 The spec crosses as workflow spec data in a ``WorkflowStartRequest``; the
 core answers ``WorkflowStarted`` or ``WorkflowExists``, or the generated
-``WorkflowStartIdConflict``, ``WorkflowStartCommandConflict`` or
-``WorkflowStartEnqueueFailed`` that it built, which the start returns as they
+``RunStartIdConflict``, ``RunStartCommandConflict`` or
+``RunStartEnqueueFailed`` that it built, which the start returns as they
 are. Prevalidation stays in Python, before
 any core call. The core writes the start and resends it
 (``core/src/broker/workflow_start.rs``).
@@ -45,11 +45,11 @@ from horsies.core.workflows.spec_data import workflow_spec_data, workflow_spec_j
 from horsies.core.workflows.start_tree import top_node_rows
 from tests.graph_builders import build_graph
 from horsies.core.workflows.start_types import (
-    WorkflowStartCommandConflict,
-    WorkflowStartEnqueueFailed,
-    WorkflowStartErrorCode,
-    WorkflowStartIdConflict,
-    WorkflowStartValidationFailed,
+    RunStartCommandConflict,
+    RunStartEnqueueFailed,
+    RunStartErrorCode,
+    RunStartIdConflict,
+    RunStartValidationFailed,
 )
 
 pytestmark = [pytest.mark.unit]
@@ -228,7 +228,7 @@ class TestStartAnswers:
 
     @pytest.mark.asyncio(loop_scope='function')
     async def test_an_id_taken_by_another_name_is_the_id_conflict(self) -> None:
-        conflict = WorkflowStartIdConflict(
+        conflict = RunStartIdConflict(
             message=(
                 f"workflow_id '{WORKFLOW_ID}' already exists for workflow name "
                 "'other.flow', cannot start workflow name 'start_core.flow' with the same id"
@@ -243,13 +243,13 @@ class TestStartAnswers:
         assert is_err(result)
         error = result.err_value
         assert error is conflict
-        assert isinstance(error, WorkflowStartIdConflict)
+        assert isinstance(error, RunStartIdConflict)
         assert error.existing_workflow_name == 'other.flow'
         assert error.workflow_id == WORKFLOW_ID
 
     @pytest.mark.asyncio(loop_scope='function')
     async def test_an_id_held_by_another_start_command_is_the_command_conflict(self) -> None:
-        conflict = WorkflowStartCommandConflict(
+        conflict = RunStartCommandConflict(
             message=(
                 f"workflow_id '{WORKFLOW_ID}' already exists for workflow name "
                 "'start_core.flow' with another start command; a start with this id must "
@@ -264,15 +264,15 @@ class TestStartAnswers:
         assert is_err(result)
         error = result.err_value
         assert error is conflict
-        assert isinstance(error, WorkflowStartCommandConflict)
-        assert error.code is WorkflowStartErrorCode.WORKFLOW_COMMAND_CONFLICT
+        assert isinstance(error, RunStartCommandConflict)
+        assert error.code is RunStartErrorCode.WORKFLOW_COMMAND_CONFLICT
         assert error.retryable is False
         assert error.workflow_id == WORKFLOW_ID
 
     @pytest.mark.asyncio(loop_scope='function')
     async def test_a_failed_start_is_the_enqueue_failure_with_its_retry_rule(self) -> None:
         cause = core.CoreConnectionError('start_workflow', 'connection refused', True)
-        failed = WorkflowStartEnqueueFailed(
+        failed = RunStartEnqueueFailed(
             message='connection refused',
             retryable=True,
             workflow_name='start_core.flow',
@@ -285,7 +285,7 @@ class TestStartAnswers:
         assert is_err(result)
         error = result.err_value
         assert error is failed
-        assert isinstance(error, WorkflowStartEnqueueFailed)
+        assert isinstance(error, RunStartEnqueueFailed)
         assert error.retryable is True
         assert error.message == 'connection refused'
         assert error.cause is cause
@@ -297,7 +297,7 @@ class TestStartAnswers:
 
         assert is_err(result)
         error = result.err_value
-        assert isinstance(error, WorkflowStartEnqueueFailed)
+        assert isinstance(error, RunStartEnqueueFailed)
         assert error.retryable is True
         assert isinstance(error.cause, core.TooManyPendingCalls)
 
@@ -310,7 +310,7 @@ class TestStartAnswers:
 
         assert is_err(result)
         error = result.err_value
-        assert isinstance(error, WorkflowStartValidationFailed)
+        assert isinstance(error, RunStartValidationFailed)
         assert isinstance(error.cause, SerializationError)
         broker._core_handle.start_workflow_async.assert_not_awaited()  # pyright: ignore[reportPrivateUsage]
 
@@ -320,7 +320,7 @@ class TestStartAnswers:
         result = await start_workflow_async(_spec(), broker, 'not-a-uuid', SENT_AT)
 
         assert is_err(result)
-        assert isinstance(result.err_value, WorkflowStartValidationFailed)
+        assert isinstance(result.err_value, RunStartValidationFailed)
         broker._core_handle.start_workflow_async.assert_not_awaited()  # pyright: ignore[reportPrivateUsage]
 
     @pytest.mark.asyncio(loop_scope='function')
@@ -335,9 +335,9 @@ class TestStartAnswers:
 
         assert is_err(result)
         error = result.err_value
-        assert isinstance(error, WorkflowStartValidationFailed)
+        assert isinstance(error, RunStartValidationFailed)
         assert isinstance(error.cause, WorkflowValidationError)
-        assert error.cause.code == HorsiesErrorCode.WORKFLOW_CHECK_UNDECORATED_BUILDER
+        assert error.cause.code == HorsiesErrorCode.GRAPH_SPEC_OUTSIDE_BUILDER
         broker._core_handle.start_workflow_async.assert_not_awaited()  # pyright: ignore[reportPrivateUsage]
 
 

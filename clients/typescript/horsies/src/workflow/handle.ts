@@ -7,7 +7,7 @@
 // reads one node with that node's contract. `get` of a workflow with no `outputType` reads the plain envelope as
 // `NoWorkflowOutput` (`ok` null) or the stored error.
 
-import { WorkflowNodeStatus } from "../_catalog/status.ts";
+import { GraphNodeStatus } from "../_catalog/status.ts";
 import { ContractCode, OperationalCode, OutcomeCode, RetrievalCode } from "../_catalog/task_codes.ts";
 import type { HandleCoreError } from "../_catalog/workflow_handle_errors.ts";
 import { jsonTextCheckedByCore } from "../codec/json-text.ts";
@@ -27,14 +27,14 @@ import type { GetOptions, ReadForm } from "../read/handle.ts";
 import { instantOfMicros, type Recorded } from "../read/info.ts";
 import { JSON_KIND } from "../wire/kinds.ts";
 import { err, ok, type Result } from "../wire/result.ts";
-import type { SubWorkflowSummary, TaskOutcome, WorkflowStatus } from "../wire/task-error.ts";
+import type { SubWorkflowSummary, TaskOutcome, RunState } from "../wire/task-error.ts";
 import { unreachable } from "../wire/unreachable.ts";
 import type { WorkflowCore } from "./core.ts";
 import {
   handleErrorOfRaw,
   readErrorOfHandle,
   storedDataInvalid,
-  type WorkflowHandleError,
+  type RunHandleError,
   type WorkflowReadError,
   workflowNotFound,
   workflowWait,
@@ -64,7 +64,7 @@ export interface WorkflowNodeInfo {
   readonly index: number;
   /** The task name, or the child's workflow name. */
   readonly name: string;
-  readonly status: WorkflowNodeStatus;
+  readonly status: GraphNodeStatus;
   readonly result: Recorded<NodeResult>;
   readonly startedAt: Recorded<Temporal.Instant>;
   readonly completedAt: Recorded<Temporal.Instant>;
@@ -77,22 +77,22 @@ export interface WorkflowNodeInfo {
 /** The handle operations that every handle has. */
 export interface WorkflowHandleBase<R extends BuildReturn> {
   readonly workflowId: WorkflowId;
-  status(): Promise<Result<WorkflowStatus, WorkflowHandleError>>;
+  status(): Promise<Result<RunState, RunHandleError>>;
   /**
    * The workflow's outcome, waiting while it runs, up to `waitMs`. The custom code is open. The success value is the
    * output node's value, or `NoWorkflowOutput` for a workflow with no `outputType`.
    */
   get(options?: GetOptions): Promise<Result<TaskOutcome<WorkflowOutput<R>, string>, WorkflowReadError>>;
   /** The stored result of each node that has one, by node id. */
-  results(): Promise<Result<ReadonlyMap<string, NodeResult>, WorkflowHandleError>>;
+  results(): Promise<Result<ReadonlyMap<string, NodeResult>, RunHandleError>>;
   /** Every node, in index order. */
-  nodes(): Promise<Result<readonly WorkflowNodeInfo[], WorkflowHandleError>>;
+  nodes(): Promise<Result<readonly WorkflowNodeInfo[], RunHandleError>>;
   /** Pause an ACTIVE workflow. `true`: it paused. `false`: it is not ACTIVE, no change. */
-  pause(): Promise<Result<boolean, WorkflowHandleError>>;
+  pause(): Promise<Result<boolean, RunHandleError>>;
   /** Resume a PAUSED workflow. `true`: it resumed. `false`: it is not PAUSED, no change. */
-  resume(): Promise<Result<boolean, WorkflowHandleError>>;
+  resume(): Promise<Result<boolean, RunHandleError>>;
   /** Cancel the workflow and its descendants. */
-  cancel(): Promise<Result<void, WorkflowHandleError>>;
+  cancel(): Promise<Result<void, RunHandleError>>;
 }
 
 /** The handle of a started workflow: `resultFor` takes the node id of a node of the returned object. */
@@ -218,7 +218,7 @@ function handleBase<R extends BuildReturn>(facts: HandleFacts): WorkflowHandleBa
   };
 }
 
-function changed(read: Awaited<ReturnType<WorkflowCore["pause"]>>): Result<boolean, WorkflowHandleError> {
+function changed(read: Awaited<ReturnType<WorkflowCore["pause"]>>): Result<boolean, RunHandleError> {
   switch (read.kind) {
     case "changed":
       return ok(read.changed);
@@ -490,7 +490,7 @@ function nodeResultOf(result: CheckedText): NodeResult {
     : Object.freeze({ kind: "unreadable", cause: refusalText(decoded.error) });
 }
 
-async function nodeResults(facts: HandleFacts): Promise<Result<ReadonlyMap<string, NodeResult>, WorkflowHandleError>> {
+async function nodeResults(facts: HandleFacts): Promise<Result<ReadonlyMap<string, NodeResult>, RunHandleError>> {
   const read = await facts.core.nodeResults(facts.workflowId);
 
   switch (read.kind) {
@@ -513,7 +513,7 @@ async function nodeResults(facts: HandleFacts): Promise<Result<ReadonlyMap<strin
   }
 }
 
-async function nodeInfos(facts: HandleFacts): Promise<Result<readonly WorkflowNodeInfo[], WorkflowHandleError>> {
+async function nodeInfos(facts: HandleFacts): Promise<Result<readonly WorkflowNodeInfo[], RunHandleError>> {
   const read = await facts.core.nodes(facts.workflowId);
 
   switch (read.kind) {
@@ -550,9 +550,9 @@ function recorded<T>(value: T): Recorded<T> {
   return Object.freeze({ kind: "recorded", value });
 }
 
-const NODE_STATUSES: ReadonlySet<string> = new Set(Object.values(WorkflowNodeStatus));
+const NODE_STATUSES: ReadonlySet<string> = new Set(Object.values(GraphNodeStatus));
 
-function isNodeStatus(status: string): status is WorkflowNodeStatus {
+function isNodeStatus(status: string): status is GraphNodeStatus {
   return NODE_STATUSES.has(status);
 }
 

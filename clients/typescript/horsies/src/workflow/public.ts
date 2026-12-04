@@ -49,7 +49,7 @@ export type { ContextReadError, RuntimeWorkflowContext, WorkflowContext } from "
 
 export type { NodeResult, WorkflowHandle, WorkflowHandleBase, WorkflowHandleById, WorkflowNodeInfo } from "./handle.ts";
 
-export type { WorkflowHandleError, WorkflowReadError } from "./handle-error.ts";
+export type { RunHandleError, WorkflowReadError } from "./handle-error.ts";
 
 export type { StartOptions } from "./start.ts";
 
@@ -57,28 +57,28 @@ export type {
   RetryableStartError,
   StartEnqueueFailed,
   StartReleaseLineNotYetAdvanced,
-  WorkflowStartError,
+  RunStartError,
 } from "./start-error.ts";
 
 export type {
-  WorkflowStartCommandConflict,
-  WorkflowStartEnqueueFailed,
-  WorkflowStartIdConflict,
-  WorkflowStartReleaseLineMigrationFailed,
-  WorkflowStartReleaseLineNewer,
-  WorkflowStartReleaseLineNotYetAdvanced,
-  WorkflowStartReleaseLineSuperseded,
-  WorkflowStartValidationFailed,
+  RunStartCommandConflict,
+  RunStartEnqueueFailed,
+  RunStartIdConflict,
+  RunStartReleaseLineMigrationFailed,
+  RunStartReleaseLineNewer,
+  RunStartReleaseLineNotYetAdvanced,
+  RunStartReleaseLineSuperseded,
+  RunStartValidationFailed,
 } from "../_catalog/workflow_start_errors.ts";
 
 export type {
   HandleCoreError,
-  WorkflowHandleDatabaseOperationFailed,
-  WorkflowHandleResumeRecoveryFailed,
-  WorkflowHandleStoredDataInvalid,
-  WorkflowHandleNotFound,
+  RunHandleDatabaseOperationFailed,
+  RunHandleResumeRecoveryFailed,
+  RunHandleStoredDataInvalid,
+  RunHandleNotFound,
 } from "../_catalog/workflow_handle_errors.ts";
 
-export { WorkflowHandleErrorCode } from "../_catalog/workflow_handle.ts";
+export { RunHandleErrorCode } from "../_catalog/workflow_handle.ts";
 
-export { WorkflowNodeStatus } from "../_catalog/status.ts";
+export { GraphNodeStatus } from "../_catalog/status.ts";

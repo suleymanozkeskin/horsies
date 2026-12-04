@@ -66,7 +66,7 @@ from horsies.core.models.tasks import (
     ChildRunFailure,
     TaskError,
 )
-from horsies.core.models.workflow import ChildRunSummary, WorkflowStatus
+from horsies.core.models.workflow import ChildRunSummary, RunState
 from horsies.core.types.json_value import JsonValue
 
 VECTORS_DIR: Final = (
@@ -288,7 +288,7 @@ def _count(fields: dict[str, object], key: str) -> int:
 def _summary(notation: object) -> ChildRunSummary[object]:
     fields = _members(notation, 'summary')
     return ChildRunSummary(
-        status=WorkflowStatus(text_of(fields, 'status')),
+        status=RunState(text_of(fields, 'status')),
         output=fields['output'],
         total_nodes=_count(fields, 'total_nodes'),
         completed_nodes=_count(fields, 'completed_nodes'),

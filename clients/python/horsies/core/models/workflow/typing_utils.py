@@ -409,7 +409,7 @@ def validate_builder_output_match(
             case _ as unreachable:
                 assert_never(unreachable)
         raise WorkflowValidationError(
-            code=HorsiesErrorCode.WORKFLOW_OUTPUT_TYPE_MISMATCH,
+            code=HorsiesErrorCode.GRAPH_OUTPUT_TYPE_MISMATCH,
             message=(
                 f"graph workflow builder '{builder.name}' declares {declared_text} "
                 'but its spec has no output'
@@ -441,7 +441,7 @@ def validate_builder_output_match(
 
     if not _is_ok_type_compatible(actual_ok, declared_ok):
         raise WorkflowValidationError(
-            code=HorsiesErrorCode.WORKFLOW_OUTPUT_TYPE_MISMATCH,
+            code=HorsiesErrorCode.GRAPH_OUTPUT_TYPE_MISMATCH,
             message=(
                 f"graph workflow builder '{builder.name}' declares GraphWorkflowSpec"
                 f'[{_format_type_name(declared_ok)}] but its output produces '

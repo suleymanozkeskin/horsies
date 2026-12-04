@@ -1,7 +1,7 @@
 """The workflow start error variants: one per code, redacted, and the id-conflict site.
 
-``WorkflowStartError`` is a union with one frozen variant per
-``WorkflowStartErrorCode`` member. A variant's repr hides the message and
+``RunStartError`` is a union with one frozen variant per
+``RunStartErrorCode`` member. A variant's repr hides the message and
 the cause. Every variant carries ``workflow_name`` and ``workflow_id``.
 
 A refused spec keeps its ``WorkflowValidationError`` as the cause
@@ -20,19 +20,19 @@ from horsies.core.models.workflow.build_scope import BuildCallToken, InBuilder
 from horsies.core.types.result import is_err
 from horsies.core.workflows.lifecycle import start_workflow_async
 from horsies.core.workflows.start_types import (
-    WorkflowStartAsyncContext,
-    WorkflowStartDatabaseNotConfigured,
-    WorkflowStartCommandConflict,
-    WorkflowStartEnqueueFailed,
-    WorkflowStartError,
-    WorkflowStartErrorCode,
-    WorkflowStartIdConflict,
-    WorkflowStartReleaseLineMigrationFailed,
-    WorkflowStartReleaseLineNewer,
-    WorkflowStartReleaseLineNotYetAdvanced,
-    WorkflowStartReleaseLineSuperseded,
+    RunStartAsyncContext,
+    RunStartDatabaseNotConfigured,
+    RunStartCommandConflict,
+    RunStartEnqueueFailed,
+    RunStartError,
+    RunStartErrorCode,
+    RunStartIdConflict,
+    RunStartReleaseLineMigrationFailed,
+    RunStartReleaseLineNewer,
+    RunStartReleaseLineNotYetAdvanced,
+    RunStartReleaseLineSuperseded,
     WorkflowStartResendable,
-    WorkflowStartValidationFailed,
+    RunStartValidationFailed,
 )
 from tests.union_members import union_members
 
@@ -43,31 +43,31 @@ CAUSE_MARKER = 'cause-marker-5c1a'
 WORKFLOW_ID = '6a0d2b5e-3f4c-4e71-9b82-1c2d3e4f5a6b'
 
 
-def _every_variant(cause: BaseException) -> list[WorkflowStartError]:
+def _every_variant(cause: BaseException) -> list[RunStartError]:
     """One value of each variant; each cause field holds ``cause``."""
     message = f'failed: {MESSAGE_MARKER}'
     ids = {'workflow_name': 'wf', 'workflow_id': WORKFLOW_ID}
     return [
-        WorkflowStartDatabaseNotConfigured(message=message, **ids),
-        WorkflowStartValidationFailed(message=message, cause=cause, **ids),
-        WorkflowStartIdConflict(
+        RunStartDatabaseNotConfigured(message=message, **ids),
+        RunStartValidationFailed(message=message, cause=cause, **ids),
+        RunStartIdConflict(
             message=message, existing_workflow_name='other-wf', **ids,
         ),
-        WorkflowStartCommandConflict(message=message, **ids),
-        WorkflowStartEnqueueFailed(
+        RunStartCommandConflict(message=message, **ids),
+        RunStartEnqueueFailed(
             message=message, retryable=True, cause=cause, **ids,
         ),
-        WorkflowStartAsyncContext(message=message, **ids),
-        WorkflowStartReleaseLineNewer(
+        RunStartAsyncContext(message=message, **ids),
+        RunStartReleaseLineNewer(
             message=message, stored='release line 3', own_line=2, **ids,
         ),
-        WorkflowStartReleaseLineSuperseded(
+        RunStartReleaseLineSuperseded(
             message=message, own_line=2, to_line=3, **ids,
         ),
-        WorkflowStartReleaseLineNotYetAdvanced(
+        RunStartReleaseLineNotYetAdvanced(
             message=message, stored='release line 2, settled', own_line=3, **ids,
         ),
-        WorkflowStartReleaseLineMigrationFailed(
+        RunStartReleaseLineMigrationFailed(
             message=message,
             from_line=2,
             to_line=3,
@@ -81,33 +81,33 @@ def _every_variant(cause: BaseException) -> list[WorkflowStartError]:
     ]
 
 
-def _variant_id(error: WorkflowStartError) -> str:
+def _variant_id(error: RunStartError) -> str:
     return type(error).__name__
 
 
 class TestVariantCatalog:
     def test_each_code_names_exactly_one_variant(self) -> None:
-        codes = [variant.code for variant in union_members(WorkflowStartError)]
+        codes = [variant.code for variant in union_members(RunStartError)]
 
         assert len(codes) == len(set(codes))
-        assert set(codes) == set(WorkflowStartErrorCode)
+        assert set(codes) == set(RunStartErrorCode)
 
     def test_the_fixture_builds_every_variant(self) -> None:
         built = {type(error) for error in _every_variant(RuntimeError('x'))}
 
-        assert built == set(union_members(WorkflowStartError))
+        assert built == set(union_members(RunStartError))
 
     def test_the_retryable_variants_carry_a_start_id(self) -> None:
         assert set(get_args(WorkflowStartResendable.__value__)) == {
-            WorkflowStartEnqueueFailed,
-            WorkflowStartAsyncContext,
-            WorkflowStartReleaseLineNotYetAdvanced,
+            RunStartEnqueueFailed,
+            RunStartAsyncContext,
+            RunStartReleaseLineNotYetAdvanced,
         }
 
     @pytest.mark.parametrize(
         'error', _every_variant(RuntimeError(CAUSE_MARKER)), ids=_variant_id,
     )
-    def test_repr_hides_message_and_cause(self, error: WorkflowStartError) -> None:
+    def test_repr_hides_message_and_cause(self, error: RunStartError) -> None:
         text = repr(error)
 
         assert MESSAGE_MARKER not in text
@@ -119,9 +119,9 @@ class TestVariantCatalog:
     )
     def test_every_variant_has_code_retryable_and_the_start_identity(
         self,
-        error: WorkflowStartError,
+        error: RunStartError,
     ) -> None:
-        assert isinstance(error.code, WorkflowStartErrorCode)
+        assert isinstance(error.code, RunStartErrorCode)
         assert isinstance(error.retryable, bool)
         assert error.workflow_name == 'wf'
         assert error.workflow_id == WORKFLOW_ID
@@ -131,10 +131,10 @@ class TestVariantCatalog:
     )
     def test_only_an_enqueue_failure_and_a_line_not_admitted_yet_can_be_retryable(
         self,
-        error: WorkflowStartError,
+        error: RunStartError,
     ) -> None:
         match error:
-            case WorkflowStartEnqueueFailed() | WorkflowStartReleaseLineNotYetAdvanced():
+            case RunStartEnqueueFailed() | RunStartReleaseLineNotYetAdvanced():
                 assert error.retryable is True
             case _:
                 assert error.retryable is False
@@ -168,5 +168,5 @@ class TestValidationCause:
         result = await start_workflow_async(spec, broker, WORKFLOW_ID)
 
         assert is_err(result)
-        assert isinstance(result.err_value, WorkflowStartValidationFailed)
+        assert isinstance(result.err_value, RunStartValidationFailed)
         assert isinstance(result.err_value.cause, WorkflowValidationError)

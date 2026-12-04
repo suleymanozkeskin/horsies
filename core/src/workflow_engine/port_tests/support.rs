@@ -33,8 +33,8 @@ use crate::core::workflow::handle_types::HandleResult;
 use crate::core::workflow::node::{JoinType, SubWorkflowParameters};
 use crate::core::workflow::policy::{SuccessCase, SuccessPolicy};
 use crate::core::{
-    AnyNode, OnError, OutcomeCode, RetrievalCode, RunState, SubWorkflowSummary, TaskError,
-    TaskResult, WorkflowNodeStatus, WorkflowSpec,
+    AnyNode, GraphNodeStatus, OnError, OutcomeCode, RetrievalCode, RunState, SubWorkflowSummary,
+    TaskError, TaskResult, WorkflowSpec,
 };
 use crate::db::CheckoutClass;
 use crate::test_support::child_specs::TestChildSpecs;
@@ -983,7 +983,7 @@ fn ended_code(status: TerminalErrorStatus) -> OutcomeCode {
 pub(super) struct NodeInfo {
     pub(super) index: i32,
     pub(super) name: String,
-    pub(super) status: WorkflowNodeStatus,
+    pub(super) status: GraphNodeStatus,
     pub(super) result: Option<TaskResult<serde_json::Value>>,
     pub(super) started_at: Option<DateTime<Utc>>,
     pub(super) completed_at: Option<DateTime<Utc>>,

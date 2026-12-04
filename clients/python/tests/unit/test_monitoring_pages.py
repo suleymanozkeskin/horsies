@@ -16,7 +16,7 @@ from horsies.monitoring import (
     MAX_BREAKDOWN_LIMIT,
     MAX_TASK_PAGE_LIMIT,
     MAX_TASK_PAGE_REACH,
-    MAX_WORKFLOW_RUNS_LIMIT,
+    MAX_RUNS_LIMIT,
     BreakdownLimit,
     PageRefused,
     TaskPage,
@@ -31,7 +31,7 @@ class TestBounds:
         assert MAX_TASK_PAGE_REACH == 500
         assert MAX_TASK_PAGE_LIMIT == 200
         assert MAX_BREAKDOWN_LIMIT == 500
-        assert MAX_WORKFLOW_RUNS_LIMIT == 200
+        assert MAX_RUNS_LIMIT == 200
 
 
 class TestTaskPageParse:

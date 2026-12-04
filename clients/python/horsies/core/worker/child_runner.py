@@ -108,7 +108,7 @@ from horsies.core.worker.stored_timeout import (
 )
 from horsies.core.worker.child_frames import (
     PROTOCOL_NUMBERS,
-    RunTrace,
+    TaskTrace,
     run_trace_of,
     stored_refusal_of,
 )
@@ -2102,7 +2102,7 @@ def _run_task_entry(  # pyright: ignore[reportUnusedFunction]
     orphan_self_heal: bool,
     queue_name: str,
     attempt: int,
-    trace: RunTrace,
+    trace: TaskTrace,
     max_retries: int = 0,
 ) -> RunReturn:
     """``run_isolated_task`` with a cancel that no operator cancel reaches:
@@ -2138,7 +2138,7 @@ def run_isolated_task(
     queue_name: str,
     attempt: int,
     max_retries: int,
-    trace: RunTrace,
+    trace: TaskTrace,
     cancel: RunCancel,
 ) -> RunReturn:
     """Run one task in an isolated child, up to its result.

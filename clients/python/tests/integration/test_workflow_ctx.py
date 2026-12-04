@@ -467,7 +467,7 @@ class TestWorkflowCtx:
             make_workflow_spec(
                 broker=broker, name='no_ctx_param', tasks=[node_a, node_b]
             )
-        assert exc_info.value.code == HorsiesErrorCode.WORKFLOW_CONTEXT_PARAMETER_MISSING
+        assert exc_info.value.code == HorsiesErrorCode.GRAPH_CONTEXT_PARAMETER_MISSING
 
     async def test_worker_deserializes_workflow_ctx(
         self,
@@ -728,7 +728,7 @@ class TestWorkflowCtx:
             make_workflow_spec(
                 broker=broker, name='e009', tasks=[node_a, node_b],
             )
-        assert exc_info.value.code == HorsiesErrorCode.WORKFLOW_INVALID_CONTEXT_FROM
+        assert exc_info.value.code == HorsiesErrorCode.GRAPH_INVALID_CONTEXT_FROM
 
     async def test_ctx_result_for_unknown_node_raises_node_not_in_context(
         self,

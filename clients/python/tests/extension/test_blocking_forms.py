@@ -24,7 +24,7 @@ PROGRAM = 'blocking_forms'
 LIFE: Final[list[tuple[str, str]]] = [
     ('start', 'WorkflowStarted'),
     ('start_again', 'WorkflowExists'),
-    ('start_other_name', 'WorkflowStartIdConflict'),
+    ('start_other_name', 'RunStartIdConflict'),
     ('status', 'WorkflowStatusRead'),
     ('wait_no_time', 'WaitTimedOut'),
     ('node_result', 'NodeResultNotStored'),
@@ -79,7 +79,7 @@ def test_each_blocking_workflow_form_gives_the_outcome_of_its_awaitable_form(
     outcomes = dict(pairs)
     assert outcomes['status'] == ['WorkflowStatusRead', 'ACTIVE']
     assert outcomes['start_other_name'] == [
-        'WorkflowStartIdConflict', 'tests.extension.blocking_forms',
+        'RunStartIdConflict', 'tests.extension.blocking_forms',
     ]
     assert outcomes['node_results'] == ['WorkflowNodeResultsRead', []]
     # A cancel writes no error.
@@ -124,10 +124,10 @@ def test_each_blocking_form_on_an_unreachable_database_gives_the_awaitable_failu
 
     assert blocking == awaited
     outcomes = dict(_pairs(blocking))
-    assert _class_of(outcomes['start']) == 'WorkflowStartEnqueueFailed'
+    assert _class_of(outcomes['start']) == 'RunStartEnqueueFailed'
     for read in ('status', 'wait', 'node_result', 'node_results', 'nodes', 'pause', 'resume', 'cancel'):
         assert _class_and_code(outcomes[read]) == (
-            'WorkflowHandleDatabaseOperationFailed', 'DATABASE_OPERATION_FAILED',
+            'RunHandleDatabaseOperationFailed', 'DATABASE_OPERATION_FAILED',
         ), read
     for read in (
         'worker_states', 'worker_state', 'worker_state_history',

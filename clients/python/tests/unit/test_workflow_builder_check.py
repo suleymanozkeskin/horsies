@@ -144,7 +144,7 @@ class TestGraphWorkflowBuilderRegistration:
             with pytest.raises(WorkflowValidationError) as refused:
                 app.graph_workflow_builder('my_builder')(my_builder)
 
-        assert refused.value.code == HorsiesErrorCode.WORKFLOW_CHECK_BUILDER_EXCEPTION
+        assert refused.value.code == HorsiesErrorCode.GRAPH_BUILDER_EXCEPTION
         assert 'signature cannot be read' in refused.value.message
 
 
@@ -198,7 +198,7 @@ class TestCheckGraphWorkflowBuilders:
 
         errors = app._check_graph_workflow_builders()
         assert len(errors) == 1
-        assert errors[0].code == HorsiesErrorCode.WORKFLOW_CHECK_BUILDER_EXCEPTION
+        assert errors[0].code == HorsiesErrorCode.GRAPH_BUILDER_EXCEPTION
         assert 'kaboom' in str(errors[0])
 
     def test_builder_returning_non_workflow_spec_wrapped_as_e029(self) -> None:
@@ -211,7 +211,7 @@ class TestCheckGraphWorkflowBuilders:
 
         errors = app._check_graph_workflow_builders()
         assert len(errors) == 1
-        assert errors[0].code == HorsiesErrorCode.WORKFLOW_CHECK_BUILDER_EXCEPTION
+        assert errors[0].code == HorsiesErrorCode.GRAPH_BUILDER_EXCEPTION
         assert 'returned NoneType, not a GraphWorkflowSpec' in str(errors[0])
 
     def test_builder_validation_error_collected(self) -> None:
@@ -222,12 +222,12 @@ class TestCheckGraphWorkflowBuilders:
         def bad_workflow_builder() -> GraphWorkflowSpec[NoGraphOutput]:
             raise WorkflowValidationError(
                 message='bad graph',
-                code=HorsiesErrorCode.WORKFLOW_CYCLE_DETECTED,
+                code=HorsiesErrorCode.GRAPH_CYCLE_DETECTED,
             )
 
         errors = app._check_graph_workflow_builders()
         assert len(errors) == 1
-        assert errors[0].code == HorsiesErrorCode.WORKFLOW_CYCLE_DETECTED
+        assert errors[0].code == HorsiesErrorCode.GRAPH_CYCLE_DETECTED
 
     def test_parameterized_builder_without_cases_e027(self) -> None:
         """Parameterized builder without a check case fails with HRS-027."""
@@ -239,7 +239,7 @@ class TestCheckGraphWorkflowBuilders:
 
         errors = app._check_graph_workflow_builders()
         assert len(errors) == 1
-        assert errors[0].code == HorsiesErrorCode.WORKFLOW_CHECK_CASES_REQUIRED
+        assert errors[0].code == HorsiesErrorCode.GRAPH_CHECK_CASES_REQUIRED
         assert 'urls' in str(errors[0])
 
     def test_parameterized_builder_with_valid_cases(self) -> None:
@@ -272,7 +272,7 @@ class TestCheckGraphWorkflowBuilders:
 
         errors = app._check_graph_workflow_builders()
         assert len(errors) == 1
-        assert errors[0].code == HorsiesErrorCode.WORKFLOW_CHECK_CASE_INVALID
+        assert errors[0].code == HorsiesErrorCode.GRAPH_CHECK_CASE_INVALID
         assert 'bogus' in str(errors[0])
 
     def test_case_missing_required_keys_e028(self) -> None:
@@ -287,7 +287,7 @@ class TestCheckGraphWorkflowBuilders:
 
         errors = app._check_graph_workflow_builders()
         assert len(errors) == 1
-        assert errors[0].code == HorsiesErrorCode.WORKFLOW_CHECK_CASE_INVALID
+        assert errors[0].code == HorsiesErrorCode.GRAPH_CHECK_CASE_INVALID
         assert 'y' in str(errors[0])
 
     def test_case_exception_wrapped_as_e029(self) -> None:
@@ -302,7 +302,7 @@ class TestCheckGraphWorkflowBuilders:
 
         errors = app._check_graph_workflow_builders()
         assert len(errors) == 1
-        assert errors[0].code == HorsiesErrorCode.WORKFLOW_CHECK_BUILDER_EXCEPTION
+        assert errors[0].code == HorsiesErrorCode.GRAPH_BUILDER_EXCEPTION
         assert 'bad value: 1' in str(errors[0])
 
     def test_send_suppression_active_during_builder_execution(self) -> None:
@@ -339,7 +339,7 @@ class TestCheckGraphWorkflowBuilders:
         errors = app._check_graph_workflow_builders()
         assert len(errors) == 2
         codes = {e.code for e in errors}
-        assert codes == {HorsiesErrorCode.WORKFLOW_CHECK_CASES_REQUIRED}
+        assert codes == {HorsiesErrorCode.GRAPH_CHECK_CASES_REQUIRED}
 
     def test_builder_horsies_error_collected_directly(self) -> None:
         """HorsiesError from builder is collected as-is (not wrapped)."""
@@ -376,7 +376,7 @@ class TestCheckIntegration:
         # No modules to import, so import phase passes
         errors = app.check(live=False).refusals
         assert len(errors) == 1
-        assert errors[0].code == HorsiesErrorCode.WORKFLOW_CHECK_CASES_REQUIRED
+        assert errors[0].code == HorsiesErrorCode.GRAPH_CHECK_CASES_REQUIRED
 
     def test_check_passes_with_valid_builder(self) -> None:
         """check() passes when builder is valid and produces no errors."""
@@ -589,7 +589,7 @@ class TestRecursiveChildBindingInCheck:
         errors = app._check_one_builder(parent_refused_default)
 
         assert [error.code for error in errors] == [
-            HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE,
+            HorsiesErrorCode.GRAPH_INPUT_NOT_SERIALIZABLE,
         ]
         assert 'do not fit the builder parameters' in str(errors[0])
 
@@ -701,7 +701,7 @@ class TestRecursiveChildBindingInCheck:
         # Cycle guard: returns without hanging or RecursionError, with HRS-037.
         errors = app._check_one_builder(parent_recur)
         assert [error.code for error in errors] == [
-            HorsiesErrorCode.WORKFLOW_SUBWORKFLOW_SELF_NESTING
+            HorsiesErrorCode.GRAPH_CHILD_GRAPH_SELF_NESTING
         ]
 
     def test_param_varying_self_reference_invalid_queue_caught(self) -> None:
@@ -744,14 +744,14 @@ class TestRecursiveChildBindingInCheck:
 
         @app.graph_workflow_builder('empty_child')
         def empty_child() -> GraphWorkflowSpec[NoGraphOutput]:
-            return GraphWorkflowSpec(name='empty_child', nodes=[])  # WORKFLOW_NO_NODES
+            return GraphWorkflowSpec(name='empty_child', nodes=[])  # GRAPH_NO_NODES
 
         @app.graph_workflow_builder('parent_empty')
         def parent_empty() -> GraphWorkflowSpec[NoGraphOutput]:
             return app.graph_workflow(nodes=[empty_child.node()()])
 
         codes = [e.code for e in app._check_one_builder(parent_empty)]
-        assert HorsiesErrorCode.WORKFLOW_NO_NODES in codes
+        assert HorsiesErrorCode.GRAPH_NO_NODES in codes
 
     def test_nested_child_multi_error_surfaces_all(self) -> None:
         """A nested static child failing with MULTIPLE errors surfaces them all."""

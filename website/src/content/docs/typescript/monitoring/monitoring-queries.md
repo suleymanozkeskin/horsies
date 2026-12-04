@@ -131,7 +131,7 @@ Each query is a plain object. Every field is optional except `groupBy` of a brea
 | `TaskFacetsQuery` | `window`, `statuses`, `errorCategories`, `retriedOnly`. Only the coarse filters, so one selection never empties the option lists of the others |
 | `TaskBreakdownQuery` | `TaskFilters`, `groupBy: TaskGroupBy` (required), `limit` |
 | `TaskListQuery` | `TaskFilters`, `sort: { field, direction }`, `offset`, `limit` |
-| `WorkflowRunsQuery` | `workflowName`, `status` (a `WorkflowStatus`), `limit` |
+| `WorkflowRunsQuery` | `workflowName`, `status` (a `RunState`), `limit` |
 
 | Type | Values |
 |------|--------|
@@ -147,7 +147,7 @@ The core checks the bounds and refuses a value outside them with `INVALID_INPUT`
 | `TaskBreakdownQuery.limit` | 1 to `MAX_BREAKDOWN_LIMIT` (500) | 50 groups | `limit` |
 | `TaskListQuery.offset`, `TaskListQuery.limit` | `offset` 0 or more; `limit` 1 to `MAX_TASK_PAGE_LIMIT` (200); `offset + limit` at most `MAX_TASK_PAGE_REACH` (500) | offset 0, limit 50 | `page` |
 | `TaskListQuery.sort` | A `TaskSort` | `enqueuedAt`, `descending` | - |
-| `WorkflowRunsQuery.limit` | 1 to `MAX_WORKFLOW_RUNS_LIMIT` (200) | 30 runs | `limit` |
+| `WorkflowRunsQuery.limit` | 1 to `MAX_RUNS_LIMIT` (200) | 30 runs | `limit` |
 | `getWorkflowNode` `nodeIndex` | A whole number from -2,147,483,648 to 2,147,483,647 | - | `nodeIndex` |
 
 A count that is not a whole number, and a text that is not well-formed (it holds a lone surrogate) in `taskNames`, `queues`, `workers`, `errorCodes` or `workflowName`, are refused with `INVALID_INPUT` before the core sees them. `field` names the field.

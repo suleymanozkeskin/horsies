@@ -9,7 +9,7 @@ import type { WorkflowContract } from "./define.ts";
 import { type WorkflowHandle, type WorkflowHandleById, workflowHandleByIdOf } from "./handle.ts";
 import type { BuildReturn } from "./node.ts";
 import { resendStart, type StartContext, type StartOptions, startWorkflow } from "./start.ts";
-import type { RetryableStartError, WorkflowStartError } from "./start-error.ts";
+import type { RetryableStartError, RunStartError } from "./start-error.ts";
 
 /** The members of the workflows area. */
 export interface WorkflowArea {
@@ -17,10 +17,10 @@ export interface WorkflowArea {
     workflow: WorkflowContract<P, R>,
     parameters: NoInfer<SendableInput<P>>,
     options?: StartOptions,
-  ): Promise<Result<WorkflowHandle<R>, WorkflowStartError<R>>>;
+  ): Promise<Result<WorkflowHandle<R>, RunStartError<R>>>;
   resendStart<R extends BuildReturn>(
     error: RetryableStartError<R>,
-  ): Promise<Result<WorkflowHandle<R>, WorkflowStartError<R>>>;
+  ): Promise<Result<WorkflowHandle<R>, RunStartError<R>>>;
   workflowHandle<P extends ParameterSchemas, R extends BuildReturn>(
     workflow: WorkflowContract<P, R>,
     workflowId: WorkflowId,

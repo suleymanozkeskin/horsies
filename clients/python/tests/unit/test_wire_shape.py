@@ -1353,7 +1353,7 @@ class TestBuilderInputBoundary:
         with pytest.raises(WorkflowValidationError) as refused:
             app.graph_workflow_builder(key)(_child_function(annotation, key=key))
 
-        assert refused.value.code is HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE
+        assert refused.value.code is HorsiesErrorCode.GRAPH_INPUT_NOT_SERIALIZABLE
 
     def test_a_valid_type_passes(self) -> None:
         app = _real_app()
@@ -1381,7 +1381,7 @@ class TestBuilderInputBoundary:
         with pytest.raises(WorkflowValidationError) as refused:
             app.graph_workflow_builder('positional_child')(positional_child)
 
-        assert refused.value.code is HorsiesErrorCode.WORKFLOW_POSITIONAL_ARGS_NOT_SUPPORTED
+        assert refused.value.code is HorsiesErrorCode.GRAPH_POSITIONAL_INPUT_NOT_SUPPORTED
 
     def test_variadic_parameters_are_refused(self) -> None:
         app = _real_app()
@@ -1392,7 +1392,7 @@ class TestBuilderInputBoundary:
         with pytest.raises(WorkflowValidationError) as refused:
             app.graph_workflow_builder('variadic_child')(variadic_child)
 
-        assert refused.value.code is HorsiesErrorCode.WORKFLOW_POSITIONAL_ARGS_NOT_SUPPORTED
+        assert refused.value.code is HorsiesErrorCode.GRAPH_POSITIONAL_INPUT_NOT_SUPPORTED
 
     def test_hints_that_do_not_resolve_are_refused_at_registration(self) -> None:
         app = _real_app()
@@ -1417,7 +1417,7 @@ class TestBuilderInputBoundary:
                 nodes=[GraphWorkflowNode(builder=builder, kwargs={'when': 'x'})],
             )
 
-        assert refused.value.code is HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE
+        assert refused.value.code is HorsiesErrorCode.GRAPH_INPUT_NOT_SERIALIZABLE
 
     def test_hints_that_do_not_resolve_do_not_fall_to_json(self) -> None:
         def unresolved_wire_child(*, when: 'NotDefinedHere') -> Any:  # type: ignore[name-defined]  # noqa: F821
@@ -1500,7 +1500,7 @@ class TestDefinitionOfAny:
         with pytest.raises(WorkflowValidationError) as refused:
             GraphWorkflowSpec(name='parent', nodes=[source, node])
 
-        assert refused.value.code is HorsiesErrorCode.WORKFLOW_ARGS_FROM_TYPE_MISMATCH
+        assert refused.value.code is HorsiesErrorCode.GRAPH_ARGS_FROM_TYPE_MISMATCH
 
     def test_it_cannot_be_an_output(self) -> None:
         node = GraphWorkflowNode(builder=self._child('any_output'))
@@ -1508,7 +1508,7 @@ class TestDefinitionOfAny:
         with pytest.raises(WorkflowValidationError) as refused:
             GraphWorkflowSpec(name='parent', nodes=[node], output=node)
 
-        assert refused.value.code is HorsiesErrorCode.WORKFLOW_OUTPUT_TYPE_MISMATCH
+        assert refused.value.code is HorsiesErrorCode.GRAPH_OUTPUT_TYPE_MISMATCH
 
     def test_annotated_any_cannot_feed_args_from_or_be_an_output(self) -> None:
         def annotated_any() -> GraphWorkflowSpec[Annotated[Any, 'note']]:
@@ -1532,12 +1532,12 @@ class TestDefinitionOfAny:
 
         with pytest.raises(WorkflowValidationError) as refused:
             GraphWorkflowSpec(name='parent', nodes=[source, node])
-        assert refused.value.code is HorsiesErrorCode.WORKFLOW_ARGS_FROM_TYPE_MISMATCH
+        assert refused.value.code is HorsiesErrorCode.GRAPH_ARGS_FROM_TYPE_MISMATCH
 
         output = GraphWorkflowNode(builder=child)
         with pytest.raises(WorkflowValidationError) as refused:
             GraphWorkflowSpec(name='parent', nodes=[output], output=output)
-        assert refused.value.code is HorsiesErrorCode.WORKFLOW_OUTPUT_TYPE_MISMATCH
+        assert refused.value.code is HorsiesErrorCode.GRAPH_OUTPUT_TYPE_MISMATCH
 
     def test_it_can_run_with_no_consumer(self) -> None:
         GraphWorkflowSpec(

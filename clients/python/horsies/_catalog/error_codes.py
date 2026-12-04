@@ -12,7 +12,7 @@ class HorsiesErrorCode(StrEnum):
     """Error codes for startup/validation errors.
 
     Organized by category:
-    - HRS-001-HRS-099: Workflow validation
+    - HRS-001-HRS-099: Graph workflow validation
     - HRS-100-HRS-199: Task definition
     - HRS-200-HRS-299: Config/broker
     - HRS-300-HRS-399: Registry
@@ -25,51 +25,51 @@ class HorsiesErrorCode(StrEnum):
     is the variant doc.
     """
 
-    WORKFLOW_NO_NAME = 'HRS-001'
+    GRAPH_BUILDER_NO_NAME = 'HRS-001'
     """The workflow has no name."""
 
-    WORKFLOW_NO_NODES = 'HRS-002'
+    GRAPH_NO_NODES = 'HRS-002'
     """The workflow has no nodes."""
 
-    WORKFLOW_INVALID_NODE_ID = 'HRS-003'
+    GRAPH_INVALID_NODE_ID = 'HRS-003'
     """A node id reference is not valid, or `key()` is called on a node with
     no `node_id`.
     """
 
-    WORKFLOW_DUPLICATE_NODE_ID = 'HRS-004'
+    GRAPH_DUPLICATE_NODE_ID = 'HRS-004'
     """Two nodes have the same node id."""
 
-    WORKFLOW_NO_ROOT_TASKS = 'HRS-005'
+    GRAPH_NO_ROOT_NODES = 'HRS-005'
     """The workflow has no root node."""
 
-    WORKFLOW_INVALID_DEPENDENCY = 'HRS-006'
+    GRAPH_INVALID_DEPENDENCY = 'HRS-006'
     """A dependency is not valid."""
 
-    WORKFLOW_CYCLE_DETECTED = 'HRS-007'
+    GRAPH_CYCLE_DETECTED = 'HRS-007'
     """The dependencies of the workflow make a cycle."""
 
-    WORKFLOW_INVALID_ARGS_FROM = 'HRS-008'
+    GRAPH_INVALID_ARGS_FROM = 'HRS-008'
     """An `args_from` reference is not valid."""
 
-    WORKFLOW_INVALID_CONTEXT_FROM = 'HRS-009'
+    GRAPH_INVALID_CONTEXT_FROM = 'HRS-009'
     """A `workflow_context_from` reference is not valid."""
 
-    WORKFLOW_CONTEXT_PARAMETER_MISSING = 'HRS-010'
+    GRAPH_CONTEXT_PARAMETER_MISSING = 'HRS-010'
     """The workflow context parameter is missing."""
 
-    WORKFLOW_INVALID_OUTPUT = 'HRS-011'
+    GRAPH_INVALID_OUTPUT = 'HRS-011'
     """The output of the workflow is not valid."""
 
-    WORKFLOW_INVALID_SUCCESS_POLICY = 'HRS-012'
+    GRAPH_INVALID_SUCCESS_POLICY = 'HRS-012'
     """The success policy is not valid."""
 
-    WORKFLOW_INVALID_JOIN = 'HRS-013'
+    GRAPH_INVALID_JOIN = 'HRS-013'
     """The join setting is not valid."""
 
-    WORKFLOW_UNRESOLVED_QUEUE = 'HRS-014'
+    GRAPH_UNRESOLVED_QUEUE = 'HRS-014'
     """The queue of a node is not resolved."""
 
-    WORKFLOW_UNRESOLVED_PRIORITY = 'HRS-015'
+    GRAPH_UNRESOLVED_PRIORITY = 'HRS-015'
     """The priority of a node is not resolved."""
 
     WORKFLOW_NO_DEFINITION_KEY = 'HRS-016'
@@ -78,20 +78,20 @@ class HorsiesErrorCode(StrEnum):
     WORKFLOW_DUPLICATE_DEFINITION_KEY = 'HRS-017'
     """Two workflow definitions have the same `definition_key`."""
 
-    WORKFLOW_SUBWORKFLOW_APP_MISSING = 'HRS-018'
+    GRAPH_CHILD_BUILDER_APP_MISSING = 'HRS-018'
     """A sub-workflow has no app reference."""
 
-    WORKFLOW_INVALID_KWARG_KEY = 'HRS-019'
+    GRAPH_UNKNOWN_INPUT = 'HRS-019'
     """A node input or an `args_from` names a key that the task or the child
     workflow does not take.
     """
 
-    WORKFLOW_MISSING_REQUIRED_PARAMS = 'HRS-020'
+    GRAPH_MISSING_REQUIRED_INPUT = 'HRS-020'
     """A node does not give a required parameter of its task or child
     workflow.
     """
 
-    WORKFLOW_KWARGS_ARGS_FROM_OVERLAP = 'HRS-021'
+    GRAPH_INPUT_ARGS_FROM_OVERLAP = 'HRS-021'
     """A node's input object and its `args_from` name the same member."""
 
     WORKFLOW_SUBWORKFLOW_PARAMS_REQUIRE_BUILD_WITH = 'HRS-022'
@@ -99,39 +99,39 @@ class HorsiesErrorCode(StrEnum):
     takes none.
     """
 
-    WORKFLOW_ARGS_FROM_TYPE_MISMATCH = 'HRS-024'
+    GRAPH_ARGS_FROM_TYPE_MISMATCH = 'HRS-024'
     """The result type of an `args_from` source does not match the type of
     the parameter that it fills.
     """
 
-    WORKFLOW_OUTPUT_TYPE_MISMATCH = 'HRS-025'
+    GRAPH_OUTPUT_TYPE_MISMATCH = 'HRS-025'
     """The type of the output node does not match the output type of the
     workflow spec.
     """
 
-    WORKFLOW_POSITIONAL_ARGS_NOT_SUPPORTED = 'HRS-026'
+    GRAPH_POSITIONAL_INPUT_NOT_SUPPORTED = 'HRS-026'
     """A node's input is positional (not a JSON object) while the node takes
     `args_from` or `workflow_context_from` members, which merge only into an
     object.
     """
 
-    WORKFLOW_CHECK_CASES_REQUIRED = 'HRS-027'
+    GRAPH_CHECK_CASES_REQUIRED = 'HRS-027'
     """A workflow builder with parameters has no check cases."""
 
-    WORKFLOW_CHECK_CASE_INVALID = 'HRS-028'
+    GRAPH_CHECK_CASE_INVALID = 'HRS-028'
     """A check case of a workflow builder is not valid."""
 
-    WORKFLOW_CHECK_BUILDER_EXCEPTION = 'HRS-029'
+    GRAPH_BUILDER_EXCEPTION = 'HRS-029'
     """A workflow builder raised an exception or returned no workflow spec,
     or `build_with()` returned a spec that the call did not build.
     """
 
-    WORKFLOW_CHECK_UNDECORATED_BUILDER = 'HRS-030'
+    GRAPH_SPEC_OUTSIDE_BUILDER = 'HRS-030'
     """A function returns a workflow spec and is not decorated as a workflow
     builder.
     """
 
-    WORKFLOW_KWARGS_NOT_SERIALIZABLE = 'HRS-031'
+    GRAPH_INPUT_NOT_SERIALIZABLE = 'HRS-031'
     """A node's static input does not encode, or does not read back with the
     input type of its task or child workflow.
     """
@@ -144,28 +144,39 @@ class HorsiesErrorCode(StrEnum):
     value that is not a `WorkflowDefinitionConfig`.
     """
 
-    WORKFLOW_INVALID_PRIORITY = 'HRS-034'
+    GRAPH_INVALID_PRIORITY = 'HRS-034'
     """A node's priority is outside 1 to 100."""
 
-    WORKFLOW_NAIVE_GOOD_UNTIL = 'HRS-035'
+    GRAPH_NAIVE_GOOD_UNTIL = 'HRS-035'
     """A node sets a `good_until` with no time zone."""
 
-    WORKFLOW_SUBWORKFLOW_DEPTH_LIMIT = 'HRS-036'
+    GRAPH_CHILD_GRAPH_DEPTH_LIMIT = 'HRS-036'
     """A nesting of sub-workflows passes the depth limit for certain."""
 
-    WORKFLOW_SUBWORKFLOW_SELF_NESTING = 'HRS-037'
+    GRAPH_CHILD_GRAPH_SELF_NESTING = 'HRS-037'
     """A sub-workflow includes its own definition with the same params, and
     no node between the two waits for other nodes.
     """
 
-    WORKFLOW_TOO_MANY_NODES = 'HRS-038'
-    """A workflow spec has more than `MAX_WORKFLOW_NODES` (10,000) nodes."""
+    GRAPH_TOO_MANY_NODES = 'HRS-038'
+    """A workflow spec has more than `MAX_GRAPH_NODES` (10,000) nodes."""
 
-    WORKFLOW_CHECK_BUILD_LIMIT = 'HRS-039'
+    GRAPH_CHECK_BUILD_LIMIT = 'HRS-039'
     """The nesting walk of `check` for one root workflow reached its bound of
-    builds of child workflows (`MAX_CHECK_SUBWORKFLOW_BUILDS`), so the
+    builds of child workflows (`MAX_CHECK_CHILD_GRAPH_BUILDS`), so the
     walk stopped and part of the nesting is not checked.
     """
+
+    GRAPH_ALLOW_FAILED_ONLY_REQUIRES_JOIN_ALL = 'HRS-040'
+    """`AllowFailed.ONLY` is set on a node whose join is not `all`."""
+
+    GRAPH_ALLOW_FAILED_ONLY_NOT_A_DEPENDENCY = 'HRS-041'
+    """A node that `AllowFailed.ONLY` lists is not a direct dependency of
+    the node.
+    """
+
+    GRAPH_ALLOW_FAILED_ONLY_EMPTY = 'HRS-042'
+    """`AllowFailed.ONLY` has an empty dependency list."""
 
     TASK_NO_RETURN_TYPE = 'HRS-100'
     """The task function has no return type."""
@@ -367,8 +378,16 @@ class HorsiesErrorCode(StrEnum):
     TASK_DUPLICATE_NAME = 'HRS-301'
     """Two tasks have the same name."""
 
-    WORKFLOW_UNREGISTERED_TASK = 'HRS-302'
+    GRAPH_UNREGISTERED_TASK = 'HRS-302'
     """A workflow node names a task that is not registered in this process.
     The Rust client refuses `<task>::node()` before
     `<task>::register(&mut app)` with it.
+    """
+
+    GRAPH_BUILDER_DUPLICATE_NAME = 'HRS-303'
+    """Two graph workflow builders are registered under one name."""
+
+    GRAPH_BUILDER_NOT_REGISTERED = 'HRS-304'
+    """A child node or a schedule names a graph workflow builder that the
+    app does not register.
     """

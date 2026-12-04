@@ -26,8 +26,8 @@
 //!   so `resend(&error).await` completes the same send),
 //!   `ReadError::AsyncContext`, `DatabaseOperationError::AsyncContext`, a
 //!   `ValidationReport` with `HRS-217`,
-//!   `WorkflowStartErrorCode::AsyncContext` with the workflow id of the
-//!   start, `WorkflowHandleErrorCode::AsyncContext`, or
+//!   `RunStartErrorCode::AsyncContext` with the workflow id of the
+//!   start, `RunHandleErrorCode::AsyncContext`, or
 //!   `WorkflowReadError::AsyncContext`.
 //! - A read that takes a `WaitLimit` checks it first, on any thread: a
 //!   `Within` limit above `MAX_WAIT_LIMIT_MS` is `ReadError::InvalidInput`

@@ -52,37 +52,37 @@ These are equivalent to `spec.start()` / `spec.start_async()` but allow passing 
 
 ### WorkflowStartResult
 
-`WorkflowStartResult[T] = Result[T, WorkflowStartError]`
+`WorkflowStartResult[T] = Result[T, RunStartError]`
 
 Returned by `.start()`, `.start_async()`, `start_workflow()`, and `start_workflow_async()`.
 
 | Outcome | Type | Description |
 |---|---|---|
 | Success | `Ok(GraphWorkflowHandle[T])` | Workflow created and root tasks enqueued |
-| Failure | `Err(WorkflowStartError)` | Start failed; match on the variant |
+| Failure | `Err(RunStartError)` | Start failed; match on the variant |
 
-**WorkflowStartError variants:**
+**RunStartError variants:**
 
-`WorkflowStartError` is a union with one frozen variant per `WorkflowStartErrorCode` member. Every variant has `code`, `message`, `retryable`, `workflow_name` and `workflow_id`. `workflow_id` is the id that this start used: the caller's id, or the id minted for the start. `message` and the cause do not show in `repr()`.
+`RunStartError` is a union with one frozen variant per `RunStartErrorCode` member. Every variant has `code`, `message`, `retryable`, `workflow_name` and `workflow_id`. `workflow_id` is the id that this start used: the caller's id, or the id minted for the start. `message` and the cause do not show in `repr()`.
 
 | Variant | `code` | Other fields | `retryable` | After the failure |
 |---|---|---|---|---|
-| `WorkflowStartDatabaseNotConfigured` | `DATABASE_NOT_CONFIGURED` | – | `False` | Nothing ran |
-| `WorkflowStartValidationFailed` | `VALIDATION_FAILED` | `cause: BaseException \| NoCause` | `False` | Nothing written |
-| `WorkflowStartIdConflict` | `WORKFLOW_ID_CONFLICT` | `existing_workflow_name: str` | `False` | Nothing written |
-| `WorkflowStartCommandConflict` | `WORKFLOW_COMMAND_CONFLICT` | – | `False` | Nothing written |
-| `WorkflowStartEnqueueFailed` | `ENQUEUE_FAILED` | `cause: BaseException` | The core's classification of the cause | Rolled back, or the commit outcome is unknown |
-| `WorkflowStartAsyncContext` | `ASYNC_CONTEXT` | – | `False` | Nothing written |
-| `WorkflowStartReleaseLineNewer` | `RELEASE_LINE_NEWER` | `stored`, `own_line` | `False` | Nothing written |
-| `WorkflowStartReleaseLineSuperseded` | `RELEASE_LINE_SUPERSEDED` | `own_line`, `to_line` | `False` | Nothing written |
-| `WorkflowStartReleaseLineNotYetAdvanced` | `RELEASE_LINE_NOT_YET_ADVANCED` | `stored`, `own_line` | `True` | Nothing written |
-| `WorkflowStartReleaseLineMigrationFailed` | `RELEASE_LINE_MIGRATION_FAILED` | `workflow_name`, `workflow_id`, `from_line`, `to_line`, `own_line`, `version`, `sqlstate`, `failure`, `failed_at` | `False` | Nothing written |
+| `RunStartDatabaseNotConfigured` | `DATABASE_NOT_CONFIGURED` | – | `False` | Nothing ran |
+| `RunStartValidationFailed` | `VALIDATION_FAILED` | `cause: BaseException \| NoCause` | `False` | Nothing written |
+| `RunStartIdConflict` | `WORKFLOW_ID_CONFLICT` | `existing_workflow_name: str` | `False` | Nothing written |
+| `RunStartCommandConflict` | `WORKFLOW_COMMAND_CONFLICT` | – | `False` | Nothing written |
+| `RunStartEnqueueFailed` | `ENQUEUE_FAILED` | `cause: BaseException` | The core's classification of the cause | Rolled back, or the commit outcome is unknown |
+| `RunStartAsyncContext` | `ASYNC_CONTEXT` | – | `False` | Nothing written |
+| `RunStartReleaseLineNewer` | `RELEASE_LINE_NEWER` | `stored`, `own_line` | `False` | Nothing written |
+| `RunStartReleaseLineSuperseded` | `RELEASE_LINE_SUPERSEDED` | `own_line`, `to_line` | `False` | Nothing written |
+| `RunStartReleaseLineNotYetAdvanced` | `RELEASE_LINE_NOT_YET_ADVANCED` | `stored`, `own_line` | `True` | Nothing written |
+| `RunStartReleaseLineMigrationFailed` | `RELEASE_LINE_MIGRATION_FAILED` | `workflow_name`, `workflow_id`, `from_line`, `to_line`, `own_line`, `version`, `sqlstate`, `failure`, `failed_at` | `False` | Nothing written |
 
 `NoCause()` means that a check refused the input without a Python exception. Match on `cause` before `raise ... from`.
 
-**WorkflowStartErrorCode values:**
+**RunStartErrorCode values:**
 
-<!-- members: WorkflowStartErrorCode -->
+<!-- members: RunStartErrorCode -->
 | Code | Retryable | When |
 |---|---|---|
 | `DATABASE_NOT_CONFIGURED` | No | `spec.start()` called without broker |
@@ -96,12 +96,12 @@ Returned by `.start()`, `.start_async()`, `start_workflow()`, and `start_workflo
 | `RELEASE_LINE_NOT_YET_ADVANCED` | Yes | The database does not admit this build's release line yet: it is at an older line, or the advance to this line has not settled. Nothing was written. `resend_start` succeeds after the advance settles |
 | `RELEASE_LINE_MIGRATION_FAILED` | No | `horsies upgrade` recorded an advance migration that the server refused with a permanent SQLSTATE. Nothing was written. Fix the cause that `version`, `sqlstate` and `failure` name, then run `horsies upgrade` with a build of `to_line`. |
 
-`WorkflowStartResendable` is `WorkflowStartEnqueueFailed | WorkflowStartAsyncContext | WorkflowStartReleaseLineNotYetAdvanced`. It is the parameter type of `.resend_start()` and `.resend_start_async()`; another variant is a type error, and at run time it fails an assertion that names the variant. The resend methods start the workflow again with the error's `workflow_id`. An error of another workflow returns `WorkflowStartValidationFailed`.
+`WorkflowStartResendable` is `RunStartEnqueueFailed | RunStartAsyncContext | RunStartReleaseLineNotYetAdvanced`. It is the parameter type of `.resend_start()` and `.resend_start_async()`; another variant is a type error, and at run time it fails an assertion that names the variant. The resend methods start the workflow again with the error's `workflow_id`. An error of another workflow returns `RunStartValidationFailed`.
 
 **Usage:**
 
 ```python
-from horsies import Err, Failed, Ok, Succeeded, WorkflowStartEnqueueFailed
+from horsies import Err, Failed, Ok, Succeeded, RunStartEnqueueFailed
 
 match spec.start():
     case Ok(handle):
@@ -113,7 +113,7 @@ match spec.start():
             case Err(read_error):
                 print(f"Read failed: {read_error.code}")
 
-    case Err(WorkflowStartEnqueueFailed(retryable=True) as err):
+    case Err(RunStartEnqueueFailed(retryable=True) as err):
         # Transient infra failure — retry with stored workflow_id
         match spec.resend_start(err):
             case Ok(handle):
@@ -131,7 +131,7 @@ match spec.start():
 
 > **Idempotency:** a start with an existing `workflow_id` compares its start command
 > with the stored one. The same command returns the existing handle. Another command
-> returns `WorkflowStartCommandConflict`, and nothing is written. `resend_start` builds
+> returns `RunStartCommandConflict`, and nothing is written. `resend_start` builds
 > the same spec again, so a first attempt that committed comes back as the existing
 > handle. A spec that changed between the two starts (for example after a deploy) is
 > another command. A run started before this release has no stored start command:
@@ -144,34 +144,34 @@ match spec.start():
 |---|---|---|
 | `app.workflow_handle(workflow_id)` | `(str) -> Result[GraphWorkflowHandle[Any], WorkflowHandleInvalidWorkflowId]` | The handle of a workflow id text on the broker of the app, or `WorkflowHandleInvalidWorkflowId` when the text is not a UUID. Reads nothing |
 | `.workflow_id` | `uuid.UUID` | Workflow id; `str(handle.workflow_id)` is its canonical text |
-| `.status()` / `.status_async()` | `-> HandleResult[WorkflowStatus]` | Current workflow status |
+| `.status()` / `.status_async()` | `-> HandleResult[RunState]` | Current workflow status |
 | `.get()` / `.get_async()` | `(wait_ms: int \| None) -> ReadResult[OutT, TaskError]` | Block until completion or timeout. The outcome is in `Ok(...)`. A read failure is in `Err(ReadError)`, for example `Err(ReadWaitTimeout(...))`. A COMPLETED workflow whose output node is SKIPPED returns `Ok(Failed(task_error))` with `RUN_OUTPUT_SKIPPED`: see [Output Node Under a Success Policy](/horsies/concepts/workflows/workflow-semantics/#output-node-under-a-success-policy) |
-| `.results()` / `.results_async()` | `-> HandleResult[dict[str, TaskOutcome[Any, TaskError]]]` | All results keyed by node_id; `Ok({})` before any node has a result, `WorkflowHandleNotFound` when no workflow has the id |
+| `.results()` / `.results_async()` | `-> HandleResult[dict[str, TaskOutcome[Any, TaskError]]]` | All results keyed by node_id; `Ok({})` before any node has a result, `RunHandleNotFound` when no workflow has the id |
 | `.result_for()` / `.result_for_async()` | `(TaskNode[T] \| NodeKey[T]) -> ReadResult[T, TaskError]` | Single node result (non-blocking). An id that no workflow has is `Err(ReadWorkflowNotFound(...))`, a node id that the workflow does not have is `Err(ReadNodeNotFound(...))`, and a node with no stored result yet is `Err(ReadResultNotReady(...))`. A node of a source that this process does not register reads its stored error as `Ok(Failed(task_error))`; its stored value needs the registered type, so it is `Err(ReadResultDeserializationError(...))` |
-| `.nodes()` / `.nodes_async()` | `-> HandleResult[list[GraphNodeInfo]]` | State of every node of the workflow; `WorkflowHandleNotFound` when no workflow has the id |
+| `.nodes()` / `.nodes_async()` | `-> HandleResult[list[GraphNodeInfo]]` | State of every node of the workflow; `RunHandleNotFound` when no workflow has the id |
 | `.cancel()` / `.cancel_async()` | `-> HandleResult[None]` | Cancel workflow |
 | `.pause()` / `.pause_async()` | `-> HandleResult[bool]` | Pause running workflow |
 | `.resume()` / `.resume_async()` | `-> HandleResult[bool]` | Resume paused workflow |
 
-`GraphWorkflowHandle(workflow_id=..., broker=...)` takes a `uuid.UUID`. `app.workflow_handle()` parses a text once: every spelling that `uuid.UUID` accepts (upper case, braces, `urn:uuid:`, no hyphens) gives the same UUID. Text that is not a UUID is `WorkflowHandleInvalidWorkflowId` with `message`, `workflow_id_text` (the text as given) and `exception` (the `ValueError` of `uuid.UUID`); the same text gives the same error. It is not a `WorkflowHandleError` variant.
+`GraphWorkflowHandle(workflow_id=..., broker=...)` takes a `uuid.UUID`. `app.workflow_handle()` parses a text once: every spelling that `uuid.UUID` accepts (upper case, braces, `urn:uuid:`, no hyphens) gives the same UUID. Text that is not a UUID is `WorkflowHandleInvalidWorkflowId` with `message`, `workflow_id_text` (the text as given) and `exception` (the `ValueError` of `uuid.UUID`); the same text gives the same error. It is not a `RunHandleError` variant.
 
 ### HandleResult
 
-`HandleResult[T] = Result[T, WorkflowHandleError]`
+`HandleResult[T] = Result[T, RunHandleError]`
 
 Returned by the `GraphWorkflowHandle` methods `.status()`, `.results()`, `.nodes()`, `.cancel()`, `.pause()`, `.resume()` and their `*_async` forms, and by `pause_workflow_async()`, `resume_workflow_async()`, `pause_workflow()` and `resume_workflow()`. These four functions take the workflow id as a `uuid.UUID`. `.get()` and `.result_for()` do not return a `HandleResult`: they return a `ReadResult`.
 
-**WorkflowHandleError variants:**
+**RunHandleError variants:**
 
-`WorkflowHandleError` is a union with one frozen variant per `WorkflowHandleErrorCode` member other than `INVALID_WORKFLOW_ID`. Every variant has `code`, `message`, `retryable` and `workflow_id`. `message` and the cause do not show in `repr()`. Any other exception, for example a defect in pause or resume, propagates.
+`RunHandleError` is a union with one frozen variant per `RunHandleErrorCode` member other than `INVALID_RUN_ID`. Every variant has `code`, `message`, `retryable` and `workflow_id`. `message` and the cause do not show in `repr()`. Any other exception, for example a defect in pause or resume, propagates.
 
 | Variant | `code` | Other fields | `retryable` | After the failure |
 |---|---|---|---|---|
-| `WorkflowHandleNotFound` | `WORKFLOW_NOT_FOUND` | – | `False` | Nothing changed |
-| `WorkflowHandleDatabaseOperationFailed` | `DATABASE_OPERATION_FAILED` | `cause: BaseException` | The core's classification of the cause | A read changed nothing; a write rolled back, or the commit outcome is unknown |
-| `WorkflowHandleStoredDataInvalid` | `STORED_DATA_INVALID` | `cause: BaseException` | `False` | Nothing changed; a stored workflow status or subworkflow summary does not parse |
-| `WorkflowHandleResumeRecoveryFailed` | `RESUME_RECOVERY_FAILED` | `cause: BaseException` | `False` | The resume committed and the workflow is `RUNNING`; the recovery pass after the commit failed |
-| `WorkflowHandleAsyncContext` | `ASYNC_CONTEXT` | – | `False` | Nothing ran |
+| `RunHandleNotFound` | `RUN_NOT_FOUND` | – | `False` | Nothing changed |
+| `RunHandleDatabaseOperationFailed` | `DATABASE_OPERATION_FAILED` | `cause: BaseException` | The core's classification of the cause | A read changed nothing; a write rolled back, or the commit outcome is unknown |
+| `RunHandleStoredDataInvalid` | `STORED_DATA_INVALID` | `cause: BaseException` | `False` | Nothing changed; a stored workflow status or subworkflow summary does not parse |
+| `RunHandleResumeRecoveryFailed` | `RESUME_RECOVERY_FAILED` | `cause: BaseException` | `False` | The resume committed and the workflow is `RUNNING`; the recovery pass after the commit failed |
+| `RunHandleAsyncContext` | `ASYNC_CONTEXT` | – | `False` | Nothing ran |
 
 See [Errors Reference](/horsies/tasks/errors/#workflow-handle-error-codes) for when each code occurs.
 
@@ -179,14 +179,14 @@ See [Errors Reference](/horsies/tasks/errors/#workflow-handle-error-codes) for w
 
 <!-- check: skip partial -- handle comes from a block that is not checked -->
 ```python
-from horsies import Err, WorkflowHandleResumeRecoveryFailed, Ok
+from horsies import Err, RunHandleResumeRecoveryFailed, Ok
 
 match handle.resume():
     case Ok(True):
         print("resumed")
     case Ok(False):
         print("not PAUSED; nothing changed")
-    case Err(WorkflowHandleResumeRecoveryFailed()):
+    case Err(RunHandleResumeRecoveryFailed()):
         # The resume committed. The worker reaper runs the recovery pass again.
         print("resumed; the recovery pass failed")
     case Err(err):
@@ -200,7 +200,7 @@ match handle.resume():
 | `.node_id` | `str \| None` | Node identifier (may be None for legacy rows) |
 | `.index` | `int` | Task position in the DAG |
 | `.name` | `str` | Task name |
-| `.status` | `WorkflowNodeStatus` | Current task status |
+| `.status` | `GraphNodeStatus` | Current task status |
 | `.result` | `TaskOutcome[Any, TaskError] \| None` | Task outcome if stored: `Succeeded(value)` or `Failed(task_error)` (COMPLETED/FAILED; SKIPPED often None) |
 | `.started_at` | `datetime \| None` | When execution started |
 | `.completed_at` | `datetime \| None` | When execution completed |

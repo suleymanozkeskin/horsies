@@ -75,7 +75,7 @@ from horsies.core.models.tasks import (
     OperationalCode,
     ChildRunFailure,
 )
-from horsies.core.models.workflow import WorkflowStatus
+from horsies.core.models.workflow import RunState
 from horsies.core.models.workflow.context import ChildRunSummary
 from horsies.core.scheduler.validation import _encode_schedule_kwargs
 from horsies.core.task_decorator import create_task_wrapper
@@ -954,7 +954,7 @@ class TestEntryPoints:
 
 def _summary(**fields: Any) -> ChildRunSummary[Any]:
     base: dict[str, Any] = {
-        'status': WorkflowStatus.FAILED,
+        'status': RunState.FAILED,
         'output': None,
         'error_summary': None,
         'total_nodes': 2,

@@ -154,7 +154,7 @@ class TestWireForm:
         with pytest.raises(WorkflowValidationError) as caught:
             GraphWorkflowSpec(name='s', nodes=[node])
 
-        assert caught.value.code == HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE
+        assert caught.value.code == HorsiesErrorCode.GRAPH_INPUT_NOT_SERIALIZABLE
 
     def test_a_target_with_hints_that_do_not_resolve_takes_no_kwarg(self) -> None:
         def scaffold(*, value: 'NotDefinedHere') -> None:  # type: ignore[name-defined]  # noqa: F821
@@ -166,7 +166,7 @@ class TestWireForm:
         with pytest.raises(WorkflowValidationError, match='no readable hints') as caught:
             GraphWorkflowSpec(name='s', nodes=[node])
 
-        assert caught.value.code == HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE
+        assert caught.value.code == HorsiesErrorCode.GRAPH_INPUT_NOT_SERIALIZABLE
 
     def test_a_node_with_no_kwargs_has_an_empty_form(self) -> None:
         def scaffold(*, value=None):  # type: ignore[no-untyped-def]  # noqa: ANN001, ANN202
@@ -201,7 +201,7 @@ class TestBuilderWithoutHints:
         with pytest.raises(WorkflowValidationError) as caught:
             build_graph(app, 'o', nodes=[node])
 
-        assert caught.value.code == HorsiesErrorCode.WORKFLOW_INVALID_KWARG_KEY
+        assert caught.value.code == HorsiesErrorCode.GRAPH_UNKNOWN_INPUT
 
     def test_a_named_parameter_with_no_hint_is_refused_at_the_spec(self) -> None:
         app = _app()
@@ -213,4 +213,4 @@ class TestBuilderWithoutHints:
         with pytest.raises(WorkflowValidationError) as caught:
             build_graph(app, 'h', nodes=[node])
 
-        assert caught.value.code == HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE
+        assert caught.value.code == HorsiesErrorCode.GRAPH_INPUT_NOT_SERIALIZABLE

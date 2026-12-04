@@ -56,7 +56,7 @@ from horsies.core.logging import (
 from horsies.core.models.tasks import Execution
 from horsies.core.models.tracing import NoTracing, OtelTracing
 from horsies.core.task_runtime import CancelCause
-from horsies.core.worker.child_frames import RunTrace
+from horsies.core.worker.child_frames import TaskTrace
 from horsies.core.worker.run_cancel import ParentStopCause
 from horsies.core.worker.run_return import (
     BodyInterrupted,
@@ -94,7 +94,7 @@ class AttemptSubject:
     worker_id: str
     execution: Execution
     workflow: RunWorkflow
-    trace: RunTrace
+    trace: TaskTrace
 
 
 @dataclass(frozen=True, slots=True)

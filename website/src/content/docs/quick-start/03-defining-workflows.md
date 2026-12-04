@@ -169,7 +169,7 @@ from horsies import Err, Failed, Ok, Succeeded
 spec = order_processing.build(order=order)
 reveal_type(spec)  # GraphWorkflowSpec[NotificationResult]
 
-# start() returns Ok(handle) or Err(WorkflowStartError)
+# start() returns Ok(handle) or Err(RunStartError)
 match spec.start():
     case Err(start_error):
         print(f"Start failed: {start_error.code} - {start_error.message}")

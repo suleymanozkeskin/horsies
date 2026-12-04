@@ -32,7 +32,7 @@ def _positional_inputs_refusal(builder_name: str, place: str, count: int) -> Wor
     """The refusal of positional inputs to a builder. Pure."""
     return WorkflowValidationError(
         message=f'positional arguments not allowed in {place}',
-        code=HorsiesErrorCode.WORKFLOW_POSITIONAL_ARGS_NOT_SUPPORTED,
+        code=HorsiesErrorCode.GRAPH_POSITIONAL_INPUT_NOT_SUPPORTED,
         notes=[
             f"graph workflow builder '{builder_name}' received {count} positional arg(s)",
             'builder inputs are keyword-only; pass all arguments by keyword',
@@ -131,7 +131,7 @@ class GraphWorkflowBuilder(Generic[P, OutT]):
                     f"graph workflow builder '{self._name}' returned "
                     f'{type(returned).__name__}, not a GraphWorkflowSpec'
                 ),
-                code=HorsiesErrorCode.WORKFLOW_CHECK_BUILDER_EXCEPTION,
+                code=HorsiesErrorCode.GRAPH_BUILDER_EXCEPTION,
                 help_text='return app.graph_workflow(...) from the builder',
             )
         spec = cast('GraphWorkflowSpec[OutT]', returned)
@@ -141,7 +141,7 @@ class GraphWorkflowBuilder(Generic[P, OutT]):
                     f"graph workflow builder '{self._name}' returned a spec that "
                     'this call did not build'
                 ),
-                code=HorsiesErrorCode.WORKFLOW_CHECK_BUILDER_EXCEPTION,
+                code=HorsiesErrorCode.GRAPH_BUILDER_EXCEPTION,
                 notes=[
                     'a builder must return a fresh GraphWorkflowSpec per call; '
                     'a cached or prebuilt spec is not supported',

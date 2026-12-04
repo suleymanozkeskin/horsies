@@ -379,7 +379,7 @@ def _check_builder_name(name: str, location: SourceLocation | None) -> None:
         return
     raise WorkflowValidationError(
         message='graph workflow builder name is empty',
-        code=HorsiesErrorCode.WORKFLOW_NO_NAME,
+        code=HorsiesErrorCode.GRAPH_BUILDER_NO_NAME,
         location=location,
         notes=[f'app.graph_workflow_builder({name!r}) received an empty name'],
         help_text='pass a name that is not empty; it names the graph and every run of it',
@@ -402,7 +402,7 @@ def _check_builder_parameter_kinds(
     except (ValueError, TypeError) as exc:
         raise WorkflowValidationError(
             message=f"graph workflow builder '{builder_name}' signature cannot be read",
-            code=HorsiesErrorCode.WORKFLOW_CHECK_BUILDER_EXCEPTION,
+            code=HorsiesErrorCode.GRAPH_BUILDER_EXCEPTION,
             location=location,
             notes=[f'inspect.signature failed: {exc}'],
             help_text='decorate a plain function',
@@ -416,7 +416,7 @@ def _check_builder_parameter_kinds(
         return
     raise WorkflowValidationError(
         message=f"graph workflow builder '{builder_name}' has parameters that are not keyword-only",
-        code=HorsiesErrorCode.WORKFLOW_POSITIONAL_ARGS_NOT_SUPPORTED,
+        code=HorsiesErrorCode.GRAPH_POSITIONAL_INPUT_NOT_SUPPORTED,
         location=location,
         notes=[
             f'parameters: {not_keyword_only}',
@@ -448,7 +448,7 @@ def _check_builder_parameter_types(
     except SignatureValidationError as refusal:
         raise WorkflowValidationError(
             message=f"graph workflow builder '{builder_name}' inputs cannot cross the wire",
-            code=HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE,
+            code=HorsiesErrorCode.GRAPH_INPUT_NOT_SERIALIZABLE,
             location=location,
             notes=[refusal.detail.headline, refusal.detail.reason],
             help_text=refusal.detail.help_text,
@@ -493,7 +493,7 @@ def _check_case_key_errors(
         return [
             ConfigurationError(
                 message=f"graph workflow builder '{builder_name}' check case[{index}] has unknown keys",
-                code=HorsiesErrorCode.WORKFLOW_CHECK_CASE_INVALID,
+                code=HorsiesErrorCode.GRAPH_CHECK_CASE_INVALID,
                 location=location,
                 notes=[f'unknown: {unknown}', f'valid parameters: {sorted(parameter_names)}'],
                 help_text='case keys must match builder parameter names',
@@ -504,7 +504,7 @@ def _check_case_key_errors(
         return [
             ConfigurationError(
                 message=f"graph workflow builder '{builder_name}' check case[{index}] misses required keys",
-                code=HorsiesErrorCode.WORKFLOW_CHECK_CASE_INVALID,
+                code=HorsiesErrorCode.GRAPH_CHECK_CASE_INVALID,
                 location=location,
                 notes=[f'missing: {missing}'],
                 help_text='each case must provide all required parameters',
@@ -2444,7 +2444,7 @@ class Horsies:
         """The handle of the workflow whose id is ``workflow_id``, read
         through this app's broker (``get_broker``), or why ``workflow_id`` is
         not a workflow id. The handle reads nothing until one of its methods
-        runs, and a workflow that does not exist is ``WORKFLOW_NOT_FOUND`` of
+        runs, and a workflow that does not exist is ``RUN_NOT_FOUND`` of
         that method.
 
         ``workflow_id`` is any spelling of a UUID that ``uuid.UUID`` accepts
@@ -3366,7 +3366,7 @@ class Horsies:
             case OutsideBuilder():
                 raise WorkflowValidationError(
                     message='app.graph_workflow() was called outside a graph workflow builder',
-                    code=HorsiesErrorCode.WORKFLOW_CHECK_UNDECORATED_BUILDER,
+                    code=HorsiesErrorCode.GRAPH_SPEC_OUTSIDE_BUILDER,
                     notes=[
                         'every graph comes from a registered builder; the spec '
                         'takes the name of the builder that runs',
@@ -3546,7 +3546,7 @@ class Horsies:
                 return [
                     ConfigurationError(
                         message=f"graph workflow builder '{builder.name}' has no check case",
-                        code=HorsiesErrorCode.WORKFLOW_CHECK_CASES_REQUIRED,
+                        code=HorsiesErrorCode.GRAPH_CHECK_CASES_REQUIRED,
                         location=location,
                         notes=[f'required parameters: {required}'],
                         help_text=(
@@ -3591,7 +3591,7 @@ class Horsies:
                             f"graph workflow builder '{builder.name}' raised an "
                             f'unexpected exception{case_summary}'
                         ),
-                        code=HorsiesErrorCode.WORKFLOW_CHECK_BUILDER_EXCEPTION,
+                        code=HorsiesErrorCode.GRAPH_BUILDER_EXCEPTION,
                         location=location,
                         notes=[f'{type(exc).__name__}: {exc}'],
                         help_text='graph workflow builders must not raise non-horsies exceptions during check',
@@ -3709,7 +3709,7 @@ class Horsies:
             # At run time this fails the parent node, so it is a finding.
             errors.append(WorkflowValidationError(
                 message='child graph inputs do not fit the builder parameters',
-                code=HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE,
+                code=HorsiesErrorCode.GRAPH_INPUT_NOT_SERIALIZABLE,
                 notes=[f"node '{node.builder_name}': {exc}"],
                 help_text='fix the input, or the default of the parameter',
             ))

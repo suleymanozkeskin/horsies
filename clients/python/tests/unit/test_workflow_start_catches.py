@@ -1,6 +1,6 @@
 """Workflow start: what prevalidation catches.
 
-Prevalidation returns ``WorkflowStartValidationFailed`` only for a
+Prevalidation returns ``RunStartValidationFailed`` only for a
 ``WorkflowValidationError``. Any other exception from a check is a defect:
 it propagates, and the start makes no core call.
 """
@@ -28,8 +28,8 @@ DEFECT_MARKER = 'defect-marker-7d41'
 
 def _prevalidation_defects() -> list[BaseException]:
     report = ValidationReport('workflow')
-    report.add(WorkflowValidationError('first', code=HorsiesErrorCode.WORKFLOW_NO_NAME))
-    report.add(WorkflowValidationError('second', code=HorsiesErrorCode.WORKFLOW_NO_NODES))
+    report.add(WorkflowValidationError('first', code=HorsiesErrorCode.GRAPH_BUILDER_NO_NAME))
+    report.add(WorkflowValidationError('second', code=HorsiesErrorCode.GRAPH_NO_NODES))
     defects: list[BaseException] = [
         ValueError(DEFECT_MARKER),
         MultipleValidationErrors(message=DEFECT_MARKER, report=report),

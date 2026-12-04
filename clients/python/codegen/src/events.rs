@@ -1074,7 +1074,7 @@ mod tests {
         ));
         assert!(text
             .contains("\ndef decode_event(wire: object) -> Result[AnyEvent, EventDecodeError]:\n"));
-        assert!(text.contains("    trace: RunTrace = field(repr=False)\n"));
+        assert!(text.contains("    trace: TaskTrace = field(repr=False)\n"));
         for line in text.lines().filter(|line| line.starts_with("from horsies")) {
             assert!(
                 line.starts_with("from horsies._catalog.")

@@ -1,7 +1,7 @@
 use crate::broker::core_rows::{column, one_row, RowDecodeError};
 use crate::broker::PostgresBroker;
 use crate::core::config::retention::PausedWorkflowAge;
-use crate::core::workflow::handle_types::{HandleOperation, HandleResult, WorkflowHandleError};
+use crate::core::workflow::handle_types::{HandleOperation, HandleResult, RunHandleError};
 #[cfg(test)]
 use crate::test_support::child_specs::TestChildSpecs;
 use uuid::Uuid;
@@ -94,13 +94,13 @@ fn paused_expiry_outcome(rows: Vec<Row>) -> Result<PausedExpiry, StepContractErr
 /// variant's typed cause, and the message is Python's: the operation's label, the workflow id and the
 /// error's text ([`HandleOperation::failure_message`]).
 ///
-/// - No workflow has the id: `WORKFLOW_NOT_FOUND` ([`WorkflowHandleError::not_found`]).
+/// - No workflow has the id: `RUN_NOT_FOUND` ([`RunHandleError::not_found`]).
 /// - A stored value that does not parse (an unknown status, a stored JSON value) is `STORED_DATA_INVALID`,
 ///   not retryable: the same call gets the same answer (`core/models/workflow/handle_types.py:33-57`).
 /// - A failure of a step on the statement layer (`WorkflowError::Broker` with `BrokerError::Statement`) is
 ///   `DATABASE_OPERATION_FAILED`, retryable by the statement layer's transience.
 ///
-/// The other variants have no entry in the handle catalog (Python's `WorkflowHandleErrorCode`,
+/// The other variants have no entry in the handle catalog (Python's `RunHandleErrorCode`,
 /// `clients/python/horsies/core/models/workflow/handle_types.py`). Each is a defect at this boundary, and the call
 /// panics with the workflow id and the cause, where Python raises:
 /// - `StepContract`: a step row outside its function's contract; the core and the installed baseline
@@ -112,25 +112,25 @@ pub(crate) fn workflow_handle_error(
     operation: &HandleOperation,
     error: WorkflowError,
     workflow_id: Uuid,
-) -> WorkflowHandleError {
+) -> RunHandleError {
     match error {
-        WorkflowError::WorkflowNotFound { .. } => WorkflowHandleError::not_found(workflow_id),
+        WorkflowError::WorkflowNotFound { .. } => RunHandleError::not_found(workflow_id),
         // The step rolled back. A build that did not run is retryable; an
         // interrupted one, or one that raised, is not. The Python client
         // raises the interrupt, or the exception of a start or a resume,
         // again to its caller before it reads this error.
         WorkflowError::Broker(_) | WorkflowError::ChildSpecSource(_) => {
-            WorkflowHandleError::DatabaseOperationFailed {
+            RunHandleError::DatabaseOperationFailed {
                 message: operation.failure_message(workflow_id, &error),
                 retryable: error.is_retryable(),
-                workflow_id,
+                run_id: workflow_id,
                 cause: error,
             }
         }
         WorkflowError::InvalidStatus(_) | WorkflowError::Serialization(_) => {
-            WorkflowHandleError::StoredDataInvalid {
+            RunHandleError::StoredDataInvalid {
                 message: operation.failure_message(workflow_id, &error),
-                workflow_id,
+                run_id: workflow_id,
                 cause: error,
             }
         }
@@ -176,7 +176,7 @@ async fn admit_workflow_write(
 /// Outcomes:
 /// - `Ok(true)`: the tree is cancelled.
 /// - `Ok(false)`: the workflow is COMPLETED, FAILED, CANCELLED or EXPIRED; nothing was written.
-/// - `WORKFLOW_NOT_FOUND`: no workflow has this id; nothing was written.
+/// - `RUN_NOT_FOUND`: no workflow has this id; nothing was written.
 /// - `DATABASE_OPERATION_FAILED`: the client family check refused the handle, or the statement failed
 ///   (retryable by the statement layer's transience; an `OutcomeUnknown` may have committed).
 ///
@@ -199,7 +199,7 @@ pub async fn cancel_workflow(broker: &PostgresBroker, workflow_id: Uuid) -> Hand
             Ok(true)
         }
         Ok(CancelOutcome::NotCancellable) => Ok(false),
-        Ok(CancelOutcome::NotFound) => Err(WorkflowHandleError::not_found(workflow_id)),
+        Ok(CancelOutcome::NotFound) => Err(RunHandleError::not_found(workflow_id)),
         Err(error) => Err(workflow_handle_error(
             &HandleOperation::Cancel,
             error,
@@ -375,7 +375,7 @@ fn python_timedelta_text(total_micros: u64) -> String {
 /// Outcomes:
 /// - `Ok(true)`: the workflow was RUNNING and is PAUSED with its RUNNING descendants.
 /// - `Ok(false)`: the workflow exists and is not RUNNING; nothing was written.
-/// - `WORKFLOW_NOT_FOUND`: no workflow has this id; nothing was written.
+/// - `RUN_NOT_FOUND`: no workflow has this id; nothing was written.
 /// - `DATABASE_OPERATION_FAILED`: as [`cancel_workflow`].
 ///
 /// Panics: as [`cancel_workflow`].
@@ -397,7 +397,7 @@ pub async fn pause_workflow(broker: &PostgresBroker, workflow_id: Uuid) -> Handl
             Ok(true)
         }
         Ok(PauseOutcome::NotRunning) => Ok(false),
-        Ok(PauseOutcome::NotFound) => Err(WorkflowHandleError::not_found(workflow_id)),
+        Ok(PauseOutcome::NotFound) => Err(RunHandleError::not_found(workflow_id)),
         Err(error) => Err(workflow_handle_error(
             &HandleOperation::Pause,
             error,
@@ -419,7 +419,7 @@ pub async fn pause_workflow(broker: &PostgresBroker, workflow_id: Uuid) -> Handl
 /// - `Ok(true)`: the tree was resumed. The parent advances that the step and its child starts owe run after the
 ///   commit ([`advance_parents`]). Then the tree recovery pass runs as before.
 /// - `Ok(false)`: the workflow exists and is not PAUSED, RUNNING included; nothing was written (Python's rule).
-/// - `WORKFLOW_NOT_FOUND`: no workflow has this id; nothing was written.
+/// - `RUN_NOT_FOUND`: no workflow has this id; nothing was written.
 /// - `DATABASE_OPERATION_FAILED`: as [`cancel_workflow`]; nothing of the step committed, or its `COMMIT` reply was
 ///   lost.
 /// - `STORED_DATA_INVALID`: the host build of an owed child met a value that does not encode; nothing
@@ -455,7 +455,7 @@ pub(crate) enum ResumeFailure {
     /// Every other failure, as the handle catalog names it: the client family
     /// check, an unknown workflow, and a failure after the commit
     /// (`RESUME_RECOVERY_FAILED`).
-    Handle(WorkflowHandleError),
+    Handle(RunHandleError),
 }
 
 impl ResumeFailure {
@@ -463,7 +463,7 @@ impl ResumeFailure {
     /// through [`workflow_handle_error`]. Pure.
     ///
     /// Panics: as [`workflow_handle_error`].
-    pub(crate) fn into_handle_error(self, workflow_id: Uuid) -> WorkflowHandleError {
+    pub(crate) fn into_handle_error(self, workflow_id: Uuid) -> RunHandleError {
         match self {
             Self::Step(error) => {
                 workflow_handle_error(&HandleOperation::Resume, error, workflow_id)
@@ -491,7 +491,7 @@ pub(crate) async fn resume_with(
         .map_err(ResumeFailure::Step)?;
     match committed.disposition {
         ResumeDisposition::NotFound => {
-            return Err(ResumeFailure::Handle(WorkflowHandleError::not_found(
+            return Err(ResumeFailure::Handle(RunHandleError::not_found(
                 workflow_id,
             )))
         }
@@ -551,7 +551,7 @@ fn resume_recovery_failed(
     workflow_id: Uuid,
     failed: &AfterResumeCommit,
     error: WorkflowError,
-) -> WorkflowHandleError {
+) -> RunHandleError {
     let message = match failed {
         AfterResumeCommit::ParentAdvance { child_workflow_id } => format!(
             "Workflow {workflow_id} resumed; the parent advance of child workflow \
@@ -561,9 +561,9 @@ fn resume_recovery_failed(
             "Workflow {workflow_id} resumed; the recovery pass for its tree failed: {error}"
         ),
     };
-    WorkflowHandleError::ResumeRecoveryFailed {
+    RunHandleError::ResumeRecoveryFailed {
         message,
-        workflow_id,
+        run_id: workflow_id,
         cause: error,
     }
 }
@@ -1543,7 +1543,7 @@ mod cancel_lock_order_tests {
 #[cfg(test)]
 mod cancel_tree_tests {
     use super::*;
-    use crate::core::workflow::handle_types::WorkflowHandleErrorCode;
+    use crate::core::workflow::handle_types::RunHandleErrorCode;
     use crate::test_support::sql::{self, TestPool};
 
     async fn seed_workflow(pool: &TestPool, id: Uuid, status: &str, parent: Option<Uuid>) {
@@ -1679,10 +1679,7 @@ mod cancel_tree_tests {
             .unwrap();
 
         let error = outcome.unwrap_err();
-        assert_eq!(
-            error.code(),
-            WorkflowHandleErrorCode::DatabaseOperationFailed
-        );
+        assert_eq!(error.code(), RunHandleErrorCode::DatabaseOperationFailed);
         // RAISE EXCEPTION is SQLSTATE P0001, which is not a retryable class.
         assert!(!error.retryable());
         assert_eq!(
@@ -1719,7 +1716,7 @@ mod cancel_tree_tests {
         );
         assert_eq!(
             transient.code(),
-            WorkflowHandleErrorCode::DatabaseOperationFailed
+            RunHandleErrorCode::DatabaseOperationFailed
         );
         assert!(transient.retryable());
         let persistent = workflow_handle_error(
@@ -1733,7 +1730,7 @@ mod cancel_tree_tests {
         );
         assert_eq!(
             persistent.code(),
-            WorkflowHandleErrorCode::DatabaseOperationFailed
+            RunHandleErrorCode::DatabaseOperationFailed
         );
         assert!(!persistent.retryable());
         let stored = workflow_handle_error(
@@ -1741,20 +1738,20 @@ mod cancel_tree_tests {
             WorkflowError::InvalidStatus("CORRUPT".to_owned()),
             workflow_id,
         );
-        assert_eq!(stored.code(), WorkflowHandleErrorCode::StoredDataInvalid);
+        assert_eq!(stored.code(), RunHandleErrorCode::StoredDataInvalid);
         assert!(!stored.retryable());
         let missing = workflow_handle_error(
             &HandleOperation::Status,
             WorkflowError::WorkflowNotFound { workflow_id },
             workflow_id,
         );
-        assert_eq!(missing.code(), WorkflowHandleErrorCode::WorkflowNotFound);
+        assert_eq!(missing.code(), RunHandleErrorCode::RunNotFound);
     }
 
     /// Python's messages (the Python facade before the core built them): the
     /// operation's label, the workflow id and the error's text; the error
     /// stays the cause. An absent workflow has Python's
-    /// `WorkflowHandleNotFound` message.
+    /// `RunHandleNotFound` message.
     #[test]
     fn each_handle_error_has_python_s_message_and_keeps_its_cause() {
         let workflow_id = Uuid::from_u128(0x3f9c_1a2b_4d5e_4f60_8a71_b2c3_d4e5_f607);
@@ -1773,7 +1770,7 @@ mod cancel_tree_tests {
         assert!(failed.retryable());
         assert!(matches!(
             failed,
-            WorkflowHandleError::DatabaseOperationFailed {
+            RunHandleError::DatabaseOperationFailed {
                 cause: WorkflowError::Broker(crate::broker::BrokerError::ConnectionFailed(_)),
                 ..
             }
@@ -1791,7 +1788,7 @@ mod cancel_tree_tests {
         );
         assert!(matches!(
             stored,
-            WorkflowHandleError::StoredDataInvalid {
+            RunHandleError::StoredDataInvalid {
                 cause: WorkflowError::InvalidStatus(ref status),
                 ..
             } if status == "CORRUPT"
@@ -1826,7 +1823,7 @@ mod cancel_tree_tests {
              tree failed: broker error: connection failed: refused"
         );
         assert!(!failed.retryable());
-        assert_eq!(failed.code(), WorkflowHandleErrorCode::ResumeRecoveryFailed);
+        assert_eq!(failed.code(), RunHandleErrorCode::ResumeRecoveryFailed);
         assert_eq!(failed.failure_cause(), crate::FailureCause::Connection);
     }
 }
@@ -1836,7 +1833,7 @@ mod client_family_tests {
     //! A workflow operation of a handle checks the client family before its first write.
     use super::*;
     use crate::broker::client_family::ClientFamily;
-    use crate::core::workflow::handle_types::WorkflowHandleErrorCode;
+    use crate::core::workflow::handle_types::RunHandleErrorCode;
     use crate::test_support::sql::{self, TestPool};
 
     async fn workflow_status(pool: &TestPool, workflow_id: Uuid) -> String {
@@ -1879,10 +1876,7 @@ mod client_family_tests {
                 .expect_err("cancel of another family"),
         ];
         for refused in refusals {
-            assert_eq!(
-                refused.code(),
-                WorkflowHandleErrorCode::DatabaseOperationFailed
-            );
+            assert_eq!(refused.code(), RunHandleErrorCode::DatabaseOperationFailed);
             assert!(!refused.retryable());
             assert!(
                 refused.message().contains("its own family"),

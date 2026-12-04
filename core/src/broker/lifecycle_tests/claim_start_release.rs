@@ -16,7 +16,7 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::core_pool_for_test_url;
 use crate::core::lifecycle::OwnedClaim;
 use crate::core::task::Execution;
-use crate::events::{RunTrace, TraceCarrierText};
+use crate::events::{TaskTrace, TraceCarrierText};
 use crate::test_support::sql::{self, TestPool};
 
 const QUEUE: &str = "lifecycle_claim_start_release";
@@ -132,11 +132,11 @@ mod claim {
         };
         assert_eq!(
             trace_of(traced),
-            RunTrace::Carrier {
+            TaskTrace::Carrier {
                 text: TraceCarrierText::new(carrier.to_owned()).expect("a short carrier"),
             }
         );
-        assert_eq!(trace_of(untraced), RunTrace::NoCarrier);
+        assert_eq!(trace_of(untraced), TaskTrace::NoCarrier);
         cleanup_tasks(&pool, &[traced, untraced]).await;
     }
 

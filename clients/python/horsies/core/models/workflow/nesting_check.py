@@ -5,11 +5,11 @@ At each ``GraphWorkflowNode`` the walk does one of three things:
 
 - it walks the child spec;
 - it stops with no finding, when results at run time decide how deep the
-  nesting goes; the engine applies ``MAX_SUBWORKFLOW_DEPTH`` there;
+  nesting goes; the engine applies ``MAX_CHILD_GRAPH_DEPTH`` there;
 - it stops and reports a finding, when the nesting reaches the depth limit for
   certain.
 
-The walk of one root spec builds at most ``MAX_CHECK_SUBWORKFLOW_BUILDS``
+The walk of one root spec builds at most ``MAX_CHECK_CHILD_GRAPH_BUILDS``
 children (``ChildBuildBudget``); at the bound it stops and reports ``HRS-039``.
 
 A check error stops a worker at boot. So the check reports only a nesting that
@@ -22,9 +22,9 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 
-from horsies._catalog.workflow_bounds import MAX_CHECK_SUBWORKFLOW_BUILDS
+from horsies._catalog.workflow_bounds import MAX_CHECK_CHILD_GRAPH_BUILDS
 from horsies.core.errors import HorsiesErrorCode, WorkflowValidationError
-from horsies.core.models.workflow.limits import MAX_SUBWORKFLOW_DEPTH
+from horsies.core.models.workflow.limits import MAX_CHILD_GRAPH_DEPTH
 from horsies.core.models.workflow.nodes import GraphWorkflowNode
 
 
@@ -55,7 +55,7 @@ NestingPath = tuple[NestingStep, ...]
 """The ``GraphWorkflowNode``s from the root spec to one spec, root first.
 
 Its length is the depth of that spec. The walk keeps it at most
-``MAX_SUBWORKFLOW_DEPTH``.
+``MAX_CHILD_GRAPH_DEPTH``.
 """
 
 
@@ -109,10 +109,10 @@ class ChildBuildBudget:
     """The builds of child specs in the walk of one root spec.
 
     One budget belongs to one root spec. ``take`` is called before each build.
-    ``bound`` is the most builds; the check gives ``MAX_CHECK_SUBWORKFLOW_BUILDS``.
+    ``bound`` is the most builds; the check gives ``MAX_CHECK_CHILD_GRAPH_BUILDS``.
     """
 
-    def __init__(self, bound: int = MAX_CHECK_SUBWORKFLOW_BUILDS) -> None:
+    def __init__(self, bound: int = MAX_CHECK_CHILD_GRAPH_BUILDS) -> None:
         self._bound = bound
         self._builds = 0
         self._reported = False
@@ -150,14 +150,14 @@ def decide_nesting(
       walk stops. It reports ``HRS-037`` when no node from the earlier
       occurrence to this one waits for other nodes: once that graph
       starts, its nesting never ends.
-    - The child would be deeper than ``MAX_SUBWORKFLOW_DEPTH``. The walk
+    - The child would be deeper than ``MAX_CHILD_GRAPH_DEPTH``. The walk
       stops. It reports ``HRS-036`` when no node on the path waits for other
       nodes: the engine then starts the whole chain with the root workflow.
     - In all other cases, the walk goes on into the child.
 
     Reads its arguments only.
     """
-    assert len(path) <= MAX_SUBWORKFLOW_DEPTH, 'the walk stops at the limit'
+    assert len(path) <= MAX_CHILD_GRAPH_DEPTH, 'the walk stops at the limit'
     walked = (*path, step)
     for index, earlier in enumerate(path):
         if _same_child(earlier, step):
@@ -167,7 +167,7 @@ def decide_nesting(
                     _self_nesting_finding(node_name, step.builder_name),
                 )
             return StopWithoutFinding()
-    if len(path) >= MAX_SUBWORKFLOW_DEPTH:
+    if len(path) >= MAX_CHILD_GRAPH_DEPTH:
         if _starts_for_certain(walked):
             return StopWithFinding(_depth_limit_finding(node_name, len(walked)))
         return StopWithoutFinding()
@@ -193,7 +193,7 @@ def _self_nesting_finding(
 ) -> WorkflowValidationError:
     return WorkflowValidationError(
         message='a subworkflow includes itself with the same kwargs',
-        code=HorsiesErrorCode.WORKFLOW_SUBWORKFLOW_SELF_NESTING,
+        code=HorsiesErrorCode.GRAPH_CHILD_GRAPH_SELF_NESTING,
         notes=[
             f"node '{node_name}': builder '{builder_name}' with these "
             'kwargs is already on the path from the root, and no node between '
@@ -206,10 +206,10 @@ def _self_nesting_finding(
 def _depth_limit_finding(node_name: str, child_depth: int) -> WorkflowValidationError:
     return WorkflowValidationError(
         message='subworkflow nesting passes the depth limit',
-        code=HorsiesErrorCode.WORKFLOW_SUBWORKFLOW_DEPTH_LIMIT,
+        code=HorsiesErrorCode.GRAPH_CHILD_GRAPH_DEPTH_LIMIT,
         notes=[
             f"node '{node_name}': its child workflow would have depth "
-            f'{child_depth}; the limit is {MAX_SUBWORKFLOW_DEPTH}, and no node '
+            f'{child_depth}; the limit is {MAX_CHILD_GRAPH_DEPTH}, and no node '
             'on the path waits for other nodes',
         ],
         help_text=(
@@ -222,7 +222,7 @@ def _depth_limit_finding(node_name: str, child_depth: int) -> WorkflowValidation
 def _build_limit_finding(node_name: str, bound: int) -> WorkflowValidationError:
     return WorkflowValidationError(
         message='the subworkflow nesting walk reached its bound of builds',
-        code=HorsiesErrorCode.WORKFLOW_CHECK_BUILD_LIMIT,
+        code=HorsiesErrorCode.GRAPH_CHECK_BUILD_LIMIT,
         notes=[
             f"node '{node_name}': the walk of this workflow built "
             f'{bound} child workflows and stopped; '

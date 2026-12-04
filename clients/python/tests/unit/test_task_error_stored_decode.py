@@ -48,7 +48,7 @@ from horsies.core.models.outcome import (
     Succeeded,
     TaskOutcome,
 )
-from horsies.core.models.workflow.enums import WorkflowStatus
+from horsies.core.models.workflow.enums import RunState
 from horsies.core.models.workflow.handle import (
     _decode_per_task_envelope,  # pyright: ignore[reportPrivateUsage]
     _decode_stored_workflow_error,  # pyright: ignore[reportPrivateUsage]
@@ -296,7 +296,7 @@ class TestErrorWithNoMessage:
     ) -> None:
         _assert_code_without_message(_failed_task_error(
             _decode_stored_workflow_error(
-                'wf-1', WorkflowStatus.FAILED, dumps_json(err_slot).unwrap(),
+                'wf-1', RunState.FAILED, dumps_json(err_slot).unwrap(),
             ),
         ))
 
@@ -588,7 +588,7 @@ class TestClientReaders:
         self, err_slot: dict[str, Json], cause: str,
     ) -> None:
         result = _decode_stored_workflow_error(
-            'wf-1', WorkflowStatus.FAILED, dumps_json(err_slot).unwrap(),
+            'wf-1', RunState.FAILED, dumps_json(err_slot).unwrap(),
         )
         _assert_stored_data_error(result, cause)
 

@@ -113,7 +113,7 @@ class TestRegistration:
             def empty() -> GraphWorkflowSpec[NoGraphOutput]:
                 return app.graph_workflow(nodes=[])
 
-        assert refusal.value.code == HorsiesErrorCode.WORKFLOW_NO_NAME
+        assert refusal.value.code == HorsiesErrorCode.GRAPH_BUILDER_NO_NAME
         assert dict(app.graph_workflow_builders) == {}
 
     def test_a_positional_parameter_is_refused(self) -> None:
@@ -124,7 +124,7 @@ class TestRegistration:
             def positional(value: int) -> GraphWorkflowSpec[NoGraphOutput]:
                 return app.graph_workflow(nodes=[])
 
-        assert refusal.value.code == HorsiesErrorCode.WORKFLOW_POSITIONAL_ARGS_NOT_SUPPORTED
+        assert refusal.value.code == HorsiesErrorCode.GRAPH_POSITIONAL_INPUT_NOT_SUPPORTED
         assert 'value' in str(refusal.value)
 
     def test_var_positional_and_var_keyword_parameters_are_refused(self) -> None:
@@ -135,7 +135,7 @@ class TestRegistration:
             def catch_all(*args: int, **kwargs: int) -> GraphWorkflowSpec[NoGraphOutput]:
                 return app.graph_workflow(nodes=[])
 
-        assert refusal.value.code == HorsiesErrorCode.WORKFLOW_POSITIONAL_ARGS_NOT_SUPPORTED
+        assert refusal.value.code == HorsiesErrorCode.GRAPH_POSITIONAL_INPUT_NOT_SUPPORTED
         assert "['args', 'kwargs']" in str(refusal.value)
 
     def test_a_parameter_without_annotation_is_refused(self) -> None:
@@ -146,7 +146,7 @@ class TestRegistration:
             def bare(*, value) -> GraphWorkflowSpec[NoGraphOutput]:  # pyright: ignore[reportMissingParameterType, reportUnknownParameterType]
                 return app.graph_workflow(nodes=[])
 
-        assert refusal.value.code == HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE
+        assert refusal.value.code == HorsiesErrorCode.GRAPH_INPUT_NOT_SERIALIZABLE
         assert '<no annotation>' in str(refusal.value)
 
     def test_a_parameter_of_a_banned_type_is_refused(self) -> None:
@@ -157,7 +157,7 @@ class TestRegistration:
             def opaque(*, value: object) -> GraphWorkflowSpec[NoGraphOutput]:
                 return app.graph_workflow(nodes=[])
 
-        assert refusal.value.code == HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE
+        assert refusal.value.code == HorsiesErrorCode.GRAPH_INPUT_NOT_SERIALIZABLE
         assert 'object' in str(refusal.value)
 
     def test_a_signature_that_cannot_be_read_is_refused(self) -> None:
@@ -173,7 +173,7 @@ class TestRegistration:
         with pytest.raises(WorkflowValidationError) as refusal:
             app.graph_workflow_builder('unreadable')(function)
 
-        assert refusal.value.code == HorsiesErrorCode.WORKFLOW_CHECK_BUILDER_EXCEPTION
+        assert refusal.value.code == HorsiesErrorCode.GRAPH_BUILDER_EXCEPTION
 
     def test_a_second_builder_with_a_registered_name_is_refused(self) -> None:
         app = _make_app()
@@ -280,7 +280,7 @@ class TestBuild:
         with pytest.raises(WorkflowValidationError) as refusal:
             pipeline.build(3)
 
-        assert refusal.value.code == HorsiesErrorCode.WORKFLOW_POSITIONAL_ARGS_NOT_SUPPORTED
+        assert refusal.value.code == HorsiesErrorCode.GRAPH_POSITIONAL_INPUT_NOT_SUPPORTED
 
     def test_a_return_value_that_is_not_a_spec_is_refused(self) -> None:
         app = _make_app()
@@ -292,7 +292,7 @@ class TestBuild:
         with pytest.raises(WorkflowValidationError) as refusal:
             not_a_spec.build()
 
-        assert refusal.value.code == HorsiesErrorCode.WORKFLOW_CHECK_BUILDER_EXCEPTION
+        assert refusal.value.code == HorsiesErrorCode.GRAPH_BUILDER_EXCEPTION
         assert 'str' in str(refusal.value)
 
     def test_a_spec_that_this_call_did_not_build_is_refused(self) -> None:
@@ -310,7 +310,7 @@ class TestBuild:
         with pytest.raises(WorkflowValidationError) as refusal:
             cached_graph.build()
 
-        assert refusal.value.code == HorsiesErrorCode.WORKFLOW_CHECK_BUILDER_EXCEPTION
+        assert refusal.value.code == HorsiesErrorCode.GRAPH_BUILDER_EXCEPTION
         assert 'did not build' in str(refusal.value)
 
     def test_an_output_of_another_type_than_declared_is_refused(self) -> None:
@@ -325,7 +325,7 @@ class TestBuild:
         with pytest.raises(WorkflowValidationError) as refusal:
             lying.build(value=1)
 
-        assert refusal.value.code == HorsiesErrorCode.WORKFLOW_OUTPUT_TYPE_MISMATCH
+        assert refusal.value.code == HorsiesErrorCode.GRAPH_OUTPUT_TYPE_MISMATCH
 
     def test_no_output_needs_the_declared_no_graph_output(self) -> None:
         app = _make_app()
@@ -342,7 +342,7 @@ class TestBuild:
         with pytest.raises(WorkflowValidationError) as refusal:
             declares_int.build()
 
-        assert refusal.value.code == HorsiesErrorCode.WORKFLOW_OUTPUT_TYPE_MISMATCH
+        assert refusal.value.code == HorsiesErrorCode.GRAPH_OUTPUT_TYPE_MISMATCH
         assert declares_none.build().output is None
 
     def test_an_exception_of_the_function_propagates_and_the_scope_ends(self) -> None:
@@ -363,7 +363,7 @@ class TestBuild:
         with pytest.raises(WorkflowValidationError) as refusal:
             app.graph_workflow(nodes=[])
 
-        assert refusal.value.code == HorsiesErrorCode.WORKFLOW_CHECK_UNDECORATED_BUILDER
+        assert refusal.value.code == HorsiesErrorCode.GRAPH_SPEC_OUTSIDE_BUILDER
 
     def test_the_start_refuses_a_spec_built_outside_a_builder(self) -> None:
         app = _make_app()
@@ -373,7 +373,7 @@ class TestBuild:
         with pytest.raises(WorkflowValidationError) as refusal:
             require_built_by_builder(direct)
 
-        assert refusal.value.code == HorsiesErrorCode.WORKFLOW_CHECK_UNDECORATED_BUILDER
+        assert refusal.value.code == HorsiesErrorCode.GRAPH_SPEC_OUTSIDE_BUILDER
 
     def test_the_start_takes_a_spec_built_by_a_builder(self) -> None:
         app = _make_app()
@@ -470,7 +470,7 @@ class TestNodeCallAndCases:
         with pytest.raises(WorkflowValidationError) as refusal:
             takes_outcome.node(args_from={'outcome': upstream})(outcome=from_node(upstream))
 
-        assert refusal.value.code == HorsiesErrorCode.WORKFLOW_KWARGS_ARGS_FROM_OVERLAP
+        assert refusal.value.code == HorsiesErrorCode.GRAPH_INPUT_ARGS_FROM_OVERLAP
 
     def test_positional_node_inputs_are_refused(self) -> None:
         app = _make_app()
@@ -479,7 +479,7 @@ class TestNodeCallAndCases:
         with pytest.raises(WorkflowValidationError) as refusal:
             pipeline.node()(4)
 
-        assert refusal.value.code == HorsiesErrorCode.WORKFLOW_POSITIONAL_ARGS_NOT_SUPPORTED
+        assert refusal.value.code == HorsiesErrorCode.GRAPH_POSITIONAL_INPUT_NOT_SUPPORTED
 
     def test_call_holds_the_builder_and_read_only_inputs(self) -> None:
         app = _make_app()
@@ -499,7 +499,7 @@ class TestNodeCallAndCases:
         with pytest.raises(WorkflowValidationError) as refusal:
             pipeline.call(5)
 
-        assert refusal.value.code == HorsiesErrorCode.WORKFLOW_POSITIONAL_ARGS_NOT_SUPPORTED
+        assert refusal.value.code == HorsiesErrorCode.GRAPH_POSITIONAL_INPUT_NOT_SUPPORTED
 
     def test_check_cases_keep_their_order(self) -> None:
         app = _make_app()
@@ -517,7 +517,7 @@ class TestNodeCallAndCases:
         with pytest.raises(WorkflowValidationError) as refusal:
             pipeline.add_check_case(1)
 
-        assert refusal.value.code == HorsiesErrorCode.WORKFLOW_POSITIONAL_ARGS_NOT_SUPPORTED
+        assert refusal.value.code == HorsiesErrorCode.GRAPH_POSITIONAL_INPUT_NOT_SUPPORTED
         assert pipeline.check_cases == ()
 
 
@@ -562,7 +562,7 @@ class TestCheck:
 
         codes = [error.code for error in app.check().refusals]
 
-        assert codes == [HorsiesErrorCode.WORKFLOW_CHECK_CASES_REQUIRED]
+        assert codes == [HorsiesErrorCode.GRAPH_CHECK_CASES_REQUIRED]
 
     def test_a_case_with_an_unknown_key_is_refused(self) -> None:
         app = _make_app()
@@ -571,7 +571,7 @@ class TestCheck:
 
         refusals = app.check().refusals
 
-        assert [error.code for error in refusals] == [HorsiesErrorCode.WORKFLOW_CHECK_CASE_INVALID]
+        assert [error.code for error in refusals] == [HorsiesErrorCode.GRAPH_CHECK_CASE_INVALID]
         assert "unknown: ['extra']" in str(refusals[0])
 
     def test_a_case_with_a_missing_key_is_refused(self) -> None:
@@ -581,7 +581,7 @@ class TestCheck:
 
         refusals = app.check().refusals
 
-        assert [error.code for error in refusals] == [HorsiesErrorCode.WORKFLOW_CHECK_CASE_INVALID]
+        assert [error.code for error in refusals] == [HorsiesErrorCode.GRAPH_CHECK_CASE_INVALID]
         assert "missing: ['value']" in str(refusals[0])
 
     def test_a_builder_exception_in_check_is_a_finding(self) -> None:
@@ -593,7 +593,7 @@ class TestCheck:
 
         refusals = app.check().refusals
 
-        assert [error.code for error in refusals] == [HorsiesErrorCode.WORKFLOW_CHECK_BUILDER_EXCEPTION]
+        assert [error.code for error in refusals] == [HorsiesErrorCode.GRAPH_BUILDER_EXCEPTION]
         assert 'builder broke' in str(refusals[0])
 
     def test_a_spec_refusal_in_check_is_a_finding(self) -> None:
@@ -605,7 +605,7 @@ class TestCheck:
 
         codes = [error.code for error in app.check().refusals]
 
-        assert codes == [HorsiesErrorCode.WORKFLOW_NO_NODES]
+        assert codes == [HorsiesErrorCode.GRAPH_NO_NODES]
 
 
 # =============================================================================

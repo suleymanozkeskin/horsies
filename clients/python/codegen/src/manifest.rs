@@ -521,7 +521,7 @@ mod tests {
             assert!(rendered.contains(&format!("\n{}_MIN: Final = {}\n", bound.name, bound.min)));
         }
         assert!(rendered.contains(
-            "\ndef dump_workflow_spec_data(manifest: WorkflowSpecData) -> SerdeResult[str]:\n"
+            "\ndef dump_graph_workflow_spec_data(manifest: GraphWorkflowSpecData) -> SerdeResult[str]:\n"
         ));
         assert!(rendered.contains(
             "    return dumps_json(dataclasses.asdict(manifest, dict_factory=_json_object))\n"

@@ -74,7 +74,7 @@ fn failure_level(step: RecoveryStep) -> FailureLevel {
         | RecoveryStep::Phase2Recovery
         | RecoveryStep::RetentionCleanup
         | RecoveryStep::EndedWorkerRows
-        | RecoveryStep::PausedWorkflowExpiry
+        | RecoveryStep::PausedRunExpiry
         | RecoveryStep::PartitionCoverage
         | RecoveryStep::KeyReservationCleanup
         | RecoveryStep::PartitionPruning => FailureLevel::Error,

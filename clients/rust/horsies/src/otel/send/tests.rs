@@ -309,7 +309,7 @@ fn a_workflow_start_span_carries_the_start_and_its_error() {
         },
     );
     let trace = start.trace();
-    start.end(CallEnd::Failed(WorkflowStartErrorCode::WorkflowIdConflict));
+    start.end(CallEnd::Failed(RunStartErrorCode::WorkflowIdConflict));
 
     let spans = finished_spans(&tracer_provider, &span_exporter);
     let span = span_named(&spans, "start nightly_billing");

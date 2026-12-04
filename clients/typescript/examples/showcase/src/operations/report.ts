@@ -6,7 +6,7 @@ import { parseArgs } from "node:util";
 
 import {
   type Horsies,
-  MAX_WORKFLOW_RUNS_LIMIT,
+  MAX_RUNS_LIMIT,
   type Result,
   type ScheduleStateInfo,
   type StatusCount,
@@ -23,7 +23,7 @@ export const DEFAULT_FAILED_ROWS = 10;
 export const MAX_FAILED_ROWS = 100;
 
 /** The workflow runs that one report counts: the newest, as many as one read gives. */
-export const WORKFLOW_RUNS_READ = MAX_WORKFLOW_RUNS_LIMIT;
+export const WORKFLOW_RUNS_READ = MAX_RUNS_LIMIT;
 
 /** How long the report waits for ping replies, in milliseconds. */
 export const PING_WINDOW_MS = 2_000;

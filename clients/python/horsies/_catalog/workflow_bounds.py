@@ -8,23 +8,23 @@ from __future__ import annotations
 from typing import Final
 
 __all__ = [
-    'MAX_WORKFLOW_NODES',
-    'MAX_SUBWORKFLOW_DEPTH',
-    'MAX_CHECK_SUBWORKFLOW_BUILDS',
+    'MAX_GRAPH_NODES',
+    'MAX_CHILD_GRAPH_DEPTH',
+    'MAX_CHECK_CHILD_GRAPH_BUILDS',
 ]
 
-MAX_WORKFLOW_NODES: Final = 10000
+MAX_GRAPH_NODES: Final = 10000
 """The most nodes that one `WorkflowSpec` holds."""
 
-MAX_SUBWORKFLOW_DEPTH: Final = 32
+MAX_CHILD_GRAPH_DEPTH: Final = 32
 """The greatest depth of a child workflow.
 
 A top-level workflow has depth 0. A child workflow has the depth of its
 parent plus 1.
 """
 
-MAX_CHECK_SUBWORKFLOW_BUILDS: Final = 320000
+MAX_CHECK_CHILD_GRAPH_BUILDS: Final = 320000
 """The most builds of child workflows in the nesting walk of `check` for one
-root workflow: the most nodes of a spec times `MAX_SUBWORKFLOW_DEPTH`. At
+root workflow: the most nodes of a spec times `MAX_CHILD_GRAPH_DEPTH`. At
 the bound the walk stops and `check` reports `HRS-039`.
 """

@@ -14,7 +14,7 @@ use crate::broker::claims::ClaimRead;
 use crate::core::config::payload::PayloadPolicy;
 use crate::core::config::ByteSize;
 use crate::core::lifecycle::AttemptPlacement;
-use crate::events::{AttemptStart, RunTrace};
+use crate::events::{AttemptStart, TaskTrace};
 use crate::telemetry::trace_carrier::StoredTraceId;
 use crate::telemetry::worker::WorkerTelemetry;
 use crate::worker::end_write_span::EndHolding;
@@ -91,7 +91,7 @@ fn claimed() -> ClaimedTask {
             max_retries: 0,
         },
         options: read_stored_options(Some("{}")),
-        trace: RunTrace::NoCarrier,
+        trace: TaskTrace::NoCarrier,
         trace_id: StoredTraceId::NoTraceId,
     }
 }

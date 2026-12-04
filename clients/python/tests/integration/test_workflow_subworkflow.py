@@ -496,7 +496,7 @@ class TestSubworkflowValidation:
     """Tests for child graph validation during spec creation."""
 
     def test_args_from_without_waits_for_rejected(self, app: Horsies) -> None:
-        """args_from referencing a node not in waits_for raises WORKFLOW_INVALID_ARGS_FROM."""
+        """args_from referencing a node not in waits_for raises GRAPH_INVALID_ARGS_FROM."""
         task_a_fn = make_simple_task(app, 'args_from_no_dep_a')
 
         node_a: TaskNode[int] = TaskNode(function=task_a_fn, kwargs={'value': 1})

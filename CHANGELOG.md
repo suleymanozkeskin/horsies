@@ -52,9 +52,40 @@ and there is no migration contract between pre-1.0 versions.
   a dependency fails; `AllowFailed.ALL` (was `True`) runs it with the
   `Failed` outcomes. `AllowFailed.ONLY([a, b])` tolerates a failure of the
   listed dependencies only; a start of a spec with an `ONLY` node is
-  refused (`WorkflowStartValidationFailed`) until the spec data carries
+  refused (`RunStartValidationFailed`) until the spec data carries
   the `ONLY` form. The type is `AllowFailedDependencies`, a union of
   `AllowFailedNone`, `AllowFailedAll` and `AllowFailedOnly`.
+
+- **Breaking: graph names in the generated catalogs and the `check` codes.**
+  The `HRS` codes keep their numbers and take the graph names of the sheet:
+  `WORKFLOW_NO_NAME` is `GRAPH_BUILDER_NO_NAME`, `WORKFLOW_NO_ROOT_TASKS` is
+  `GRAPH_NO_ROOT_NODES`, `WORKFLOW_INVALID_KWARG_KEY` is
+  `GRAPH_UNKNOWN_INPUT`, `WORKFLOW_UNREGISTERED_TASK` (HRS-302) is
+  `GRAPH_UNREGISTERED_TASK`, and the other codes of HRS-001 to HRS-039
+  replace the prefix `WORKFLOW_` with `GRAPH_` (some also change the word that
+  names the part, for example `GRAPH_CHILD_GRAPH_DEPTH_LIMIT`). HRS-016,
+  HRS-017, HRS-022, HRS-032 and HRS-033 keep their names until the rules they
+  name go. New codes: HRS-040 `GRAPH_ALLOW_FAILED_ONLY_REQUIRES_JOIN_ALL`,
+  HRS-041 `GRAPH_ALLOW_FAILED_ONLY_NOT_A_DEPENDENCY`, HRS-042
+  `GRAPH_ALLOW_FAILED_ONLY_EMPTY`, HRS-303 `GRAPH_BUILDER_DUPLICATE_NAME` and
+  HRS-304 `GRAPH_BUILDER_NOT_REGISTERED`. The Rust error category
+  `HorsiesErrorCategory::Workflow` is `GraphWorkflow`. The clients refuse
+  with the new codes in a later change.
+
+- **Breaking: generated catalog names.** `WorkflowNodeStatus` is
+  `GraphNodeStatus`; `WorkflowStatus` is `RunState` and
+  `WORKFLOW_TERMINAL_STATES` is `RUN_TERMINAL_STATES`;
+  `WorkflowHandleErrorCode` is `RunHandleErrorCode` with the values
+  `RUN_NOT_FOUND` and `INVALID_RUN_ID`; the `WorkflowHandle*` error classes
+  are `RunHandle*` and their slot `workflow_id` is `run_id`;
+  `WorkflowStartErrorCode` and the `WorkflowStart*` classes are
+  `RunStartErrorCode` and `RunStart*`; `MAX_WORKFLOW_NODES`,
+  `MAX_SUBWORKFLOW_DEPTH`, `MAX_CHECK_SUBWORKFLOW_BUILDS` and
+  `MAX_WORKFLOW_RUNS_LIMIT` are `MAX_GRAPH_NODES`, `MAX_CHILD_GRAPH_DEPTH`,
+  `MAX_CHECK_CHILD_GRAPH_BUILDS` and `MAX_RUNS_LIMIT`;
+  `PausedWorkflowExpiry*` is `PausedRunExpiry*`; `RunTrace` and
+  `RunTraceCarrier` are `TaskTrace` and `TaskTraceCarrier`; `WorkflowSpecData`
+  is `GraphWorkflowSpecData`. No value stored in the database or sent between processes changes.
 
 - **Web UI: run states and task origin.** The run list filter and the run views
   use the run states `ACTIVE`, `PAUSED`, `BLOCKED`,

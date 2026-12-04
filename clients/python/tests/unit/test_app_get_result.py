@@ -267,14 +267,14 @@ class TestHorsiesGetResultEnvelopeGuards:
         as the concrete subclass — not a downgraded TaskError."""
         app = _make_app()
         from horsies.core.models.workflow.context import ChildRunSummary
-        from horsies.core.models.workflow.enums import WorkflowStatus
+        from horsies.core.models.workflow.enums import RunState
 
         original = ChildRunFailure(
             code=OperationalCode.UNHANDLED_EXCEPTION,
             message='child died',
             child_run_id='wf-abc',
             child_run_summary=ChildRunSummary(
-                status=WorkflowStatus.FAILED,
+                status=RunState.FAILED,
                 output=None,
                 total_nodes=2,
                 completed_nodes=0,
@@ -395,14 +395,14 @@ class TestHorsiesGetTaskInfoErrFastPath:
         ``decode_task_error``, even for an unregistered task."""
         app = _make_app()
         from horsies.core.models.workflow.context import ChildRunSummary
-        from horsies.core.models.workflow.enums import WorkflowStatus
+        from horsies.core.models.workflow.enums import RunState
 
         original = ChildRunFailure(
             code=OperationalCode.UNHANDLED_EXCEPTION,
             message='child died',
             child_run_id='wf-xyz',
             child_run_summary=ChildRunSummary(
-                status=WorkflowStatus.FAILED,
+                status=RunState.FAILED,
                 output=None,
                 total_nodes=1,
                 completed_nodes=0,

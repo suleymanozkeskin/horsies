@@ -1741,10 +1741,10 @@ class TestDecodeTaskErrorPolymorphic:
             TaskError,
         )
         from horsies.core.models.workflow.context import ChildRunSummary
-        from horsies.core.models.workflow.enums import WorkflowStatus
+        from horsies.core.models.workflow.enums import RunState
 
         summary: ChildRunSummary[Any] = ChildRunSummary(
-            status=WorkflowStatus.FAILED,
+            status=RunState.FAILED,
             output=None,
             total_nodes=3,
             completed_nodes=1,
@@ -1767,7 +1767,7 @@ class TestDecodeTaskErrorPolymorphic:
         assert isinstance(decoded, ChildRunFailure)
         assert isinstance(decoded, TaskError)
         assert decoded.child_run_id == 'wf-abc'
-        assert decoded.child_run_summary.status == WorkflowStatus.FAILED
+        assert decoded.child_run_summary.status == RunState.FAILED
         assert decoded.child_run_summary.failed_nodes == 2
         assert decoded.child_run_summary.error_summary == 'child boom'
 
@@ -1841,10 +1841,10 @@ class TestDecodeTaskErrorPolymorphic:
             ChildRunFailure,
         )
         from horsies.core.models.workflow.context import ChildRunSummary
-        from horsies.core.models.workflow.enums import WorkflowStatus
+        from horsies.core.models.workflow.enums import RunState
 
         summary: ChildRunSummary[Any] = ChildRunSummary(
-            status=WorkflowStatus.FAILED,
+            status=RunState.FAILED,
             output=None,
             total_nodes=2,
             completed_nodes=0,
@@ -1868,7 +1868,7 @@ class TestDecodeTaskErrorPolymorphic:
             case Failed(error=decoded_err):
                 assert isinstance(decoded_err, ChildRunFailure)
                 assert decoded_err.child_run_id == 'wf-pq'
-                assert decoded_err.child_run_summary.status == WorkflowStatus.FAILED
+                assert decoded_err.child_run_summary.status == RunState.FAILED
                 assert decoded_err.child_run_summary.failed_nodes == 2
                 assert (
                     decoded_err.child_run_summary.error_summary

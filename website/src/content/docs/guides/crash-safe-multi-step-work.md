@@ -283,7 +283,7 @@ def start_checkout(order: Order) -> WorkflowStartResult[GraphWorkflowHandle[str]
 
 - `from_node(charge)` gives the result of the `charge_card` node to the `charge` parameter. It adds the `args_from` entry and the `waits_for` entry. See [Typed Node Builder](/horsies/concepts/workflows/typed-node-builder/).
 - The `node_id` of a node is the name of the step in the web UI, and the key of its result in `handle.results()`.
-- `start()` returns `Ok(GraphWorkflowHandle)` or `Err(WorkflowStartError)`. See [Workflow API](/horsies/concepts/workflows/workflow-api/).
+- `start()` returns `Ok(GraphWorkflowHandle)` or `Err(RunStartError)`. See [Workflow API](/horsies/concepts/workflows/workflow-api/).
 - To start one checkout per order, derive the `workflow_id` from the order id. A repeat start with that id and the same start command returns the handle of the first workflow and starts nothing. A repeat start with another start command, for example another amount, is refused with `WORKFLOW_COMMAND_CONFLICT`. See [Start a Workflow Once per Entity](/horsies/guides/start-workflow-once/).
 
 ## What Runs Again

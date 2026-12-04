@@ -152,7 +152,7 @@ The codes of the client calls. The error types that carry them are on the client
 
 ### Workflow Start Error Codes
 
-<!-- members: WorkflowStartErrorCode -->
+<!-- members: RunStartErrorCode -->
 | Code | Retryable | When |
 |---|---|---|
 | `DATABASE_NOT_CONFIGURED` | No | `spec.start()` called without broker |
@@ -168,17 +168,17 @@ The codes of the client calls. The error types that carry them are on the client
 
 ### Workflow Handle Error Codes
 
-<!-- members: WorkflowHandleErrorCode -->
+<!-- members: RunHandleErrorCode -->
 | Code | Variant | Other fields | Retryable | When |
 |---|---|---|---|---|
-| `WORKFLOW_NOT_FOUND` | `WorkflowHandleNotFound` | – | No | No workflow has this id; nothing changed |
-| `DATABASE_OPERATION_FAILED` | `WorkflowHandleDatabaseOperationFailed` | `cause: BaseException` | The core's classification of the cause | A database or driver error. A read changed nothing; `cancel()`, `pause()` and `resume()` before its commit rolled back, or the commit outcome is unknown |
-| `STORED_DATA_INVALID` | `WorkflowHandleStoredDataInvalid` | `cause: BaseException` | No | A stored workflow status that is not a `WorkflowStatus` (`status()`, `cancel()`), or a subworkflow summary that is not valid (`tasks()`); nothing changed, and a repeat returns the same error |
-| `RESUME_RECOVERY_FAILED` | `WorkflowHandleResumeRecoveryFailed` | `cause: BaseException` | No | `resume()` committed, and the recovery pass for the workflow tree, which runs after the commit, failed with a database error. The workflow is `RUNNING`; the worker reaper runs the same pass over all workflows. A repeated `resume()` returns `Ok(False)` |
-| `ASYNC_CONTEXT` | `WorkflowHandleAsyncContext` | – | No | A sync handle method or `pause_workflow` / `resume_workflow` called on a thread that runs an event loop; nothing ran. Call the `*_async` form (sync `get()` / `result_for()` return the read error `ASYNC_CONTEXT` instead) |
-| `INVALID_WORKFLOW_ID` | `WorkflowHandleInvalidWorkflowId` | `workflow_id_text: str`, `cause: BaseException` | No | The workflow id text of `Horsies.workflow_handle(workflow_id)` is not a UUID; no handle was built, and the same text is refused again. It is not in the `WorkflowHandleError` union |
+| `RUN_NOT_FOUND` | `RunHandleNotFound` | – | No | No workflow has this id; nothing changed |
+| `DATABASE_OPERATION_FAILED` | `RunHandleDatabaseOperationFailed` | `cause: BaseException` | The core's classification of the cause | A database or driver error. A read changed nothing; `cancel()`, `pause()` and `resume()` before its commit rolled back, or the commit outcome is unknown |
+| `STORED_DATA_INVALID` | `RunHandleStoredDataInvalid` | `cause: BaseException` | No | A stored workflow status that is not a `RunState` (`status()`, `cancel()`), or a subworkflow summary that is not valid (`tasks()`); nothing changed, and a repeat returns the same error |
+| `RESUME_RECOVERY_FAILED` | `RunHandleResumeRecoveryFailed` | `cause: BaseException` | No | `resume()` committed, and the recovery pass for the workflow tree, which runs after the commit, failed with a database error. The workflow is `RUNNING`; the worker reaper runs the same pass over all workflows. A repeated `resume()` returns `Ok(False)` |
+| `ASYNC_CONTEXT` | `RunHandleAsyncContext` | – | No | A sync handle method or `pause_workflow` / `resume_workflow` called on a thread that runs an event loop; nothing ran. Call the `*_async` form (sync `get()` / `result_for()` return the read error `ASYNC_CONTEXT` instead) |
+| `INVALID_RUN_ID` | `WorkflowHandleInvalidWorkflowId` | `workflow_id_text: str`, `cause: BaseException` | No | The workflow id text of `Horsies.workflow_handle(workflow_id)` is not a UUID; no handle was built, and the same text is refused again. It is not in the `RunHandleError` union |
 
-`get()` returns a status read failure as a read error. `WORKFLOW_NOT_FOUND` becomes `Err(ReadWorkflowNotFound(...))`. `DATABASE_OPERATION_FAILED` and `STORED_DATA_INVALID` become `Err(ReadDatabaseError(...))`.
+`get()` returns a status read failure as a read error. `RUN_NOT_FOUND` becomes `Err(ReadWorkflowNotFound(...))`. `DATABASE_OPERATION_FAILED` and `STORED_DATA_INVALID` become `Err(ReadDatabaseError(...))`.
 
 ## Config Error Codes (HorsiesError)
 
@@ -237,44 +237,47 @@ deployment pattern.
 <!-- members: HorsiesErrorCode part -->
 | Code | Name | Description |
 | ---- | ---- | ----------- |
-| HRS-001 | `WORKFLOW_NO_NAME` | Workflow has no name |
-| HRS-002 | `WORKFLOW_NO_NODES` | Workflow has no nodes |
-| HRS-003 | `WORKFLOW_INVALID_NODE_ID` | Invalid node ID reference, or `key()` on a node with no `node_id` |
-| HRS-004 | `WORKFLOW_DUPLICATE_NODE_ID` | Duplicate node ID |
-| HRS-005 | `WORKFLOW_NO_ROOT_TASKS` | No root tasks in workflow |
-| HRS-006 | `WORKFLOW_INVALID_DEPENDENCY` | Invalid dependency reference |
-| HRS-007 | `WORKFLOW_CYCLE_DETECTED` | Cycle detected in workflow DAG |
-| HRS-008 | `WORKFLOW_INVALID_ARGS_FROM` | Invalid args_from reference |
-| HRS-009 | `WORKFLOW_INVALID_CONTEXT_FROM` | Invalid ctx_from reference |
-| HRS-010 | `WORKFLOW_CONTEXT_PARAMETER_MISSING` | Context parameter missing |
-| HRS-011 | `WORKFLOW_INVALID_OUTPUT` | Invalid output specification |
-| HRS-012 | `WORKFLOW_INVALID_SUCCESS_POLICY` | Invalid success policy |
-| HRS-013 | `WORKFLOW_INVALID_JOIN` | Invalid join configuration |
-| HRS-014 | `WORKFLOW_UNRESOLVED_QUEUE` | Queue name not resolved |
-| HRS-015 | `WORKFLOW_UNRESOLVED_PRIORITY` | Priority not resolved |
+| HRS-001 | `GRAPH_BUILDER_NO_NAME` | Workflow has no name |
+| HRS-002 | `GRAPH_NO_NODES` | Workflow has no nodes |
+| HRS-003 | `GRAPH_INVALID_NODE_ID` | Invalid node ID reference, or `key()` on a node with no `node_id` |
+| HRS-004 | `GRAPH_DUPLICATE_NODE_ID` | Duplicate node ID |
+| HRS-005 | `GRAPH_NO_ROOT_NODES` | No root tasks in workflow |
+| HRS-006 | `GRAPH_INVALID_DEPENDENCY` | Invalid dependency reference |
+| HRS-007 | `GRAPH_CYCLE_DETECTED` | Cycle detected in workflow DAG |
+| HRS-008 | `GRAPH_INVALID_ARGS_FROM` | Invalid args_from reference |
+| HRS-009 | `GRAPH_INVALID_CONTEXT_FROM` | Invalid ctx_from reference |
+| HRS-010 | `GRAPH_CONTEXT_PARAMETER_MISSING` | Context parameter missing |
+| HRS-011 | `GRAPH_INVALID_OUTPUT` | Invalid output specification |
+| HRS-012 | `GRAPH_INVALID_SUCCESS_POLICY` | Invalid success policy |
+| HRS-013 | `GRAPH_INVALID_JOIN` | Invalid join configuration |
+| HRS-014 | `GRAPH_UNRESOLVED_QUEUE` | Queue name not resolved |
+| HRS-015 | `GRAPH_UNRESOLVED_PRIORITY` | Priority not resolved |
 | HRS-016 | `WORKFLOW_NO_DEFINITION_KEY` | Workflow definition/spec missing `definition_key` |
 | HRS-017 | `WORKFLOW_DUPLICATE_DEFINITION_KEY` | Two definitions share the same `definition_key` |
-| HRS-018 | `WORKFLOW_SUBWORKFLOW_APP_MISSING` | Subworkflow app reference missing |
-| HRS-019 | `WORKFLOW_INVALID_KWARG_KEY` | Unknown kwargs or args_from key for callable |
-| HRS-020 | `WORKFLOW_MISSING_REQUIRED_PARAMS` | Missing required parameters for task or subworkflow |
-| HRS-021 | `WORKFLOW_KWARGS_ARGS_FROM_OVERLAP` | kwargs and args_from share one or more keys |
+| HRS-018 | `GRAPH_CHILD_BUILDER_APP_MISSING` | Subworkflow app reference missing |
+| HRS-019 | `GRAPH_UNKNOWN_INPUT` | Unknown kwargs or args_from key for callable |
+| HRS-020 | `GRAPH_MISSING_REQUIRED_INPUT` | Missing required parameters for task or subworkflow |
+| HRS-021 | `GRAPH_INPUT_ARGS_FROM_OVERLAP` | kwargs and args_from share one or more keys |
 | HRS-022 | `WORKFLOW_SUBWORKFLOW_PARAMS_REQUIRE_BUILD_WITH` | Subworkflow params passed but build_with is not overridden |
-| HRS-024 | `WORKFLOW_ARGS_FROM_TYPE_MISMATCH` | args_from source result type doesn't match target parameter |
-| HRS-025 | `WORKFLOW_OUTPUT_TYPE_MISMATCH` | Output node type doesn't match WorkflowSpec generic |
-| HRS-026 | `WORKFLOW_POSITIONAL_ARGS_NOT_SUPPORTED` | Positional args are not supported for workflow nodes |
-| HRS-027 | `WORKFLOW_CHECK_CASES_REQUIRED` | Parameterized workflow builder missing test cases |
-| HRS-028 | `WORKFLOW_CHECK_CASE_INVALID` | Workflow builder test case is invalid |
-| HRS-029 | `WORKFLOW_CHECK_BUILDER_EXCEPTION` | Workflow builder raised an exception or returned non-WorkflowSpec, or `build_with()` returned a spec that this call did not build |
-| HRS-030 | `WORKFLOW_CHECK_UNDECORATED_BUILDER` | Function returns WorkflowSpec but lacks @app.check_workflow_builder |
-| HRS-031 | `WORKFLOW_KWARGS_NOT_SERIALIZABLE` | kwargs value fails JSON serialization, also a lone surrogate in a string or a dict key |
+| HRS-024 | `GRAPH_ARGS_FROM_TYPE_MISMATCH` | args_from source result type doesn't match target parameter |
+| HRS-025 | `GRAPH_OUTPUT_TYPE_MISMATCH` | Output node type doesn't match WorkflowSpec generic |
+| HRS-026 | `GRAPH_POSITIONAL_INPUT_NOT_SUPPORTED` | Positional args are not supported for workflow nodes |
+| HRS-027 | `GRAPH_CHECK_CASES_REQUIRED` | Parameterized workflow builder missing test cases |
+| HRS-028 | `GRAPH_CHECK_CASE_INVALID` | Workflow builder test case is invalid |
+| HRS-029 | `GRAPH_BUILDER_EXCEPTION` | Workflow builder raised an exception or returned non-WorkflowSpec, or `build_with()` returned a spec that this call did not build |
+| HRS-030 | `GRAPH_SPEC_OUTSIDE_BUILDER` | Function returns WorkflowSpec but lacks @app.check_workflow_builder |
+| HRS-031 | `GRAPH_INPUT_NOT_SERIALIZABLE` | kwargs value fails JSON serialization, also a lone surrogate in a string or a dict key |
 | HRS-032 | `WORKFLOW_INVALID_ID` | supplied `workflow_id` is not a UUID |
 | HRS-033 | `WORKFLOW_INVALID_DEFINITION_CONFIG` | A `WorkflowDefinition` class defines `Meta`, or sets `config` to a value that is not a `WorkflowDefinitionConfig`; raised when the class is created |
-| HRS-034 | `WORKFLOW_INVALID_PRIORITY` | A `TaskNode` sets a `priority` outside 1–100; raised when the spec is built |
-| HRS-035 | `WORKFLOW_NAIVE_GOOD_UNTIL` | A `TaskNode` sets a naive `good_until` (no `tzinfo`); raised when the spec is built |
-| HRS-036 | `WORKFLOW_SUBWORKFLOW_DEPTH_LIMIT` | `horsies check`: a subworkflow nesting with no `waits_for` on its path would start a child workflow deeper than 32 |
-| HRS-037 | `WORKFLOW_SUBWORKFLOW_SELF_NESTING` | `horsies check`: a subworkflow includes itself with the same kwargs and with no `waits_for` between, so its nesting never ends |
-| HRS-038 | `WORKFLOW_TOO_MANY_NODES` | A `GraphWorkflowSpec` has more than 10,000 nodes; raised when the spec is built |
-| HRS-039 | `WORKFLOW_CHECK_BUILD_LIMIT` | `horsies check`: the nesting walk of one root workflow built 320,000 child workflows (`MAX_CHECK_SUBWORKFLOW_BUILDS`, 10,000 nodes times a depth of 32) and stopped, so part of its nesting is not checked |
+| HRS-034 | `GRAPH_INVALID_PRIORITY` | A `TaskNode` sets a `priority` outside 1–100; raised when the spec is built |
+| HRS-035 | `GRAPH_NAIVE_GOOD_UNTIL` | A `TaskNode` sets a naive `good_until` (no `tzinfo`); raised when the spec is built |
+| HRS-036 | `GRAPH_CHILD_GRAPH_DEPTH_LIMIT` | `horsies check`: a subworkflow nesting with no `waits_for` on its path would start a child workflow deeper than 32 |
+| HRS-037 | `GRAPH_CHILD_GRAPH_SELF_NESTING` | `horsies check`: a subworkflow includes itself with the same kwargs and with no `waits_for` between, so its nesting never ends |
+| HRS-038 | `GRAPH_TOO_MANY_NODES` | A `GraphWorkflowSpec` has more than 10,000 nodes; raised when the spec is built |
+| HRS-039 | `GRAPH_CHECK_BUILD_LIMIT` | `horsies check`: the nesting walk of one root workflow built 320,000 child workflows (`MAX_CHECK_CHILD_GRAPH_BUILDS`, 10,000 nodes times a depth of 32) and stopped, so part of its nesting is not checked |
+| HRS-040 | `GRAPH_ALLOW_FAILED_ONLY_REQUIRES_JOIN_ALL` | `AllowFailed.ONLY` on a node whose join is not `all` |
+| HRS-041 | `GRAPH_ALLOW_FAILED_ONLY_NOT_A_DEPENDENCY` | A node that `AllowFailed.ONLY` lists is not a direct dependency of the node |
+| HRS-042 | `GRAPH_ALLOW_FAILED_ONLY_EMPTY` | `AllowFailed.ONLY` with an empty dependency list |
 
 ### Task Definition (HRS-100-HRS-199)
 
@@ -344,4 +347,6 @@ deployment pattern.
 | ---- | ---- | ----------- |
 | HRS-300 | `TASK_NOT_REGISTERED` | Task not found in registry |
 | HRS-301 | `TASK_DUPLICATE_NAME` | Duplicate task name |
-| HRS-302 | `WORKFLOW_UNREGISTERED_TASK` | A workflow node names a task that the app of its workflow builder does not register. The Rust client raises it: `builder.task(node)` on a builder of an app that does not register the task, or registers it with another input or output type. The node is not added |
+| HRS-302 | `GRAPH_UNREGISTERED_TASK` | A workflow node names a task that the app of its workflow builder does not register. The Rust client raises it: `builder.task(node)` on a builder of an app that does not register the task, or registers it with another input or output type. The node is not added |
+| HRS-303 | `GRAPH_BUILDER_DUPLICATE_NAME` | Two graph workflow builders are registered under one name |
+| HRS-304 | `GRAPH_BUILDER_NOT_REGISTERED` | A child node or a schedule names a graph workflow builder that the app does not register |

@@ -93,7 +93,7 @@ class TestSpecConstructionRefusesALoneSurrogate:
                 nodes=[TaskNode(function=note, kwargs=kwargs)],
             )
 
-        assert raised.value.code is HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE
+        assert raised.value.code is HorsiesErrorCode.GRAPH_INPUT_NOT_SERIALIZABLE
         assert raised.value.code.value == 'HRS-031'
         assert (
             f'{subject} holds a lone surrogate' in ' '.join(raised.value.notes)
@@ -119,7 +119,7 @@ class TestSpecConstructionRefusesALoneSurrogate:
                 )],
             )
 
-        assert raised.value.code is HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE
+        assert raised.value.code is HorsiesErrorCode.GRAPH_INPUT_NOT_SERIALIZABLE
 
 
 class TestDictKeyWithoutAJsonForm:
@@ -136,7 +136,7 @@ class TestDictKeyWithoutAJsonForm:
             def child_graph(*, labels: Any = None) -> GraphWorkflowSpec[int]:
                 raise AssertionError('registration refuses before this')
 
-        assert raised.value.code is HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE
+        assert raised.value.code is HorsiesErrorCode.GRAPH_INPUT_NOT_SERIALIZABLE
         assert 'banned type `Any`' in ' '.join(raised.value.notes)
 
 
@@ -166,7 +166,7 @@ class TestValueThatHoldsItself:
                 nodes=[TaskNode(function=linked, kwargs={'x': node})],
             )
 
-        assert raised.value.code is HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE
+        assert raised.value.code is HorsiesErrorCode.GRAPH_INPUT_NOT_SERIALIZABLE
         assert 'Circular reference detected (id repeated)' in ' '.join(
             raised.value.notes,
         )
@@ -182,7 +182,7 @@ class TestValueThatHoldsItself:
             def child_graph(*, labels: Any = None) -> GraphWorkflowSpec[int]:
                 raise AssertionError('registration refuses before this')
 
-        assert raised.value.code is HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE
+        assert raised.value.code is HorsiesErrorCode.GRAPH_INPUT_NOT_SERIALIZABLE
         assert 'banned type `Any`' in ' '.join(raised.value.notes)
 
 
@@ -206,7 +206,7 @@ class TestValueThatIsTooDeep:
                 nodes=[TaskNode(function=linked, kwargs={'x': node})],
             )
 
-        assert raised.value.code is HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE
+        assert raised.value.code is HorsiesErrorCode.GRAPH_INPUT_NOT_SERIALIZABLE
         assert 'Maximum serialization depth exceeded' in ' '.join(
             raised.value.notes,
         )
@@ -231,7 +231,7 @@ class TestValuePastTheDepthBound:
                 nodes=[TaskNode(function=holds_json, kwargs={'x': value})],
             )
 
-        assert raised.value.code is HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE
+        assert raised.value.code is HorsiesErrorCode.GRAPH_INPUT_NOT_SERIALIZABLE
         assert 'nested deeper than' in ' '.join(raised.value.notes)
 
 
@@ -248,5 +248,5 @@ class TestBytesThatAreNotUtf8:
             def child_graph(*, payload: bytes = b'') -> GraphWorkflowSpec[int]:
                 raise AssertionError('registration refuses before this')
 
-        assert raised.value.code is HorsiesErrorCode.WORKFLOW_KWARGS_NOT_SERIALIZABLE
+        assert raised.value.code is HorsiesErrorCode.GRAPH_INPUT_NOT_SERIALIZABLE
         assert 'banned type `bytes`' in ' '.join(raised.value.notes)

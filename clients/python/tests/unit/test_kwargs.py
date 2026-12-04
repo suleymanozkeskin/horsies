@@ -497,7 +497,7 @@ class TestGraphWorkflowNodeKwargs:
         with pytest.raises(WorkflowValidationError) as caught:
             _node_wire(builder, {'a': 1})
 
-        assert caught.value.code == HorsiesErrorCode.WORKFLOW_INVALID_KWARG_KEY
+        assert caught.value.code == HorsiesErrorCode.GRAPH_UNKNOWN_INPUT
         assert 'takes nothing from a node' in str(caught.value)
 
     @pytest.mark.parametrize(
@@ -518,7 +518,7 @@ class TestGraphWorkflowNodeKwargs:
         with pytest.raises(WorkflowValidationError) as caught:
             GraphWorkflowSpec(name='wire', nodes=[source, node])
 
-        assert caught.value.code == HorsiesErrorCode.WORKFLOW_INVALID_KWARG_KEY
+        assert caught.value.code == HorsiesErrorCode.GRAPH_UNKNOWN_INPUT
 
     def test_a_declared_catch_all_with_nothing_bound_is_valid(self) -> None:
         assert _node_wire(_OpaqueParamsBuilder, {}) == {}

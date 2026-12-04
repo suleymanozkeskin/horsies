@@ -22,9 +22,9 @@ from horsies.core.models.workflow.build_scope import BuildCallToken, InBuilder
 from horsies.core.types.result import Ok, is_err, is_ok
 from horsies.core.workflows.lifecycle import start_workflow, start_workflow_async
 from horsies.core.workflows.start_types import (
-    WorkflowStartEnqueueFailed,
-    WorkflowStartErrorCode,
-    WorkflowStartValidationFailed,
+    RunStartEnqueueFailed,
+    RunStartErrorCode,
+    RunStartValidationFailed,
 )
 
 WORKFLOW_ID = '9f1b7a2c-0d4e-4f61-8a23-5c6d7e8f9a0b'
@@ -56,9 +56,9 @@ def _broker(answer: object = None, *, raises: BaseException | None = None) -> An
     return broker
 
 
-def _failure_record(cause: BaseException, *, retryable: bool) -> WorkflowStartEnqueueFailed:
+def _failure_record(cause: BaseException, *, retryable: bool) -> RunStartEnqueueFailed:
     """The class that the core builds for a failed start of ``test-wf``."""
-    return WorkflowStartEnqueueFailed(
+    return RunStartEnqueueFailed(
         message=f'start failed: {cause}',
         retryable=retryable,
         workflow_name='test-wf',
@@ -101,7 +101,7 @@ class TestTransactionCatch:
         result = await _start_with_spec_data(broker)
 
         assert is_err(result)
-        assert isinstance(result.err_value, WorkflowStartEnqueueFailed)
+        assert isinstance(result.err_value, RunStartEnqueueFailed)
         assert result.err_value.cause is cause
         assert result.err_value.retryable is True
 
@@ -115,7 +115,7 @@ class TestTransactionCatch:
         result = await _start_with_spec_data(broker)
 
         assert is_err(result)
-        assert isinstance(result.err_value, WorkflowStartEnqueueFailed)
+        assert isinstance(result.err_value, RunStartEnqueueFailed)
         assert result.err_value.cause is cause
         assert result.err_value.retryable is False
 
@@ -146,8 +146,8 @@ class TestTransactionCatch:
         )
 
         assert is_err(result)
-        assert isinstance(result.err_value, WorkflowStartValidationFailed)
-        assert result.err_value.code == WorkflowStartErrorCode.VALIDATION_FAILED
+        assert isinstance(result.err_value, RunStartValidationFailed)
+        assert result.err_value.code == RunStartErrorCode.VALIDATION_FAILED
         assert result.err_value.retryable is False
         broker._core_handle.start_workflow_async.assert_not_awaited()
 

@@ -1,6 +1,6 @@
 // The outcome of a task and its stored error: what a task read, an `h.taskOutcome` parameter and a workflow read give.
 
-import { WorkflowStatus } from "../_catalog/status.ts";
+import { RunState } from "../_catalog/status.ts";
 import type { BuiltInTaskCode } from "../_catalog/task_code.ts";
 import type { JsonValue } from "../codec/json-value.ts";
 
@@ -9,12 +9,12 @@ import type { JsonValue } from "../codec/json-value.ts";
 // same type.
 export type { BuiltInTaskCode };
 
-// The status of a workflow: the core's `WorkflowStatus` of the generated catalog, a value and a type of the same name,
+// The status of a workflow: the core's `RunState` of the generated catalog, a value and a type of the same name,
 // as `TaskStatus` is.
-export { WorkflowStatus };
+export { RunState };
 
 /** The statuses of a workflow, in the core's order. */
-export const WORKFLOW_STATUSES: ReadonlyArray<WorkflowStatus> = Object.freeze(Object.values(WorkflowStatus));
+export const WORKFLOW_STATUSES: ReadonlyArray<RunState> = Object.freeze(Object.values(RunState));
 
 /** The stored record of an exception: the class name, its module, the message, the repr and the traceback. */
 export type ExceptionRecord = {
@@ -27,7 +27,7 @@ export type ExceptionRecord = {
 
 /** The summary of a child workflow that failed. */
 export type SubWorkflowSummary = {
-  readonly status: WorkflowStatus;
+  readonly status: RunState;
   /** The child's output, `null` when it has none. */
   readonly output: JsonValue;
   readonly totalNodes: number;

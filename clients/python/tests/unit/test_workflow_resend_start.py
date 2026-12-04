@@ -17,14 +17,14 @@ from horsies.core.models.workflow.spec import GraphWorkflowSpec
 from horsies.core.types.error_detail import NoCause
 from horsies.core.types.result import Ok, is_ok, is_err
 from horsies.core.workflows.start_types import (
-    WorkflowStartAsyncContext,
-    WorkflowStartDatabaseNotConfigured,
-    WorkflowStartCommandConflict,
-    WorkflowStartEnqueueFailed,
-    WorkflowStartError,
-    WorkflowStartIdConflict,
+    RunStartAsyncContext,
+    RunStartDatabaseNotConfigured,
+    RunStartCommandConflict,
+    RunStartEnqueueFailed,
+    RunStartError,
+    RunStartIdConflict,
     WorkflowStartResendable,
-    WorkflowStartValidationFailed,
+    RunStartValidationFailed,
 )
 
 
@@ -41,8 +41,8 @@ def _make_spec(name: str = 'test-wf') -> GraphWorkflowSpec[Any]:
 
 def _enqueue_failed(
     workflow_id: str = 'wf-123', workflow_name: str = 'test-wf',
-) -> WorkflowStartEnqueueFailed:
-    return WorkflowStartEnqueueFailed(
+) -> RunStartEnqueueFailed:
+    return RunStartEnqueueFailed(
         message='DB connection lost',
         retryable=True,
         workflow_name=workflow_name,
@@ -54,7 +54,7 @@ def _enqueue_failed(
 def _retryable_variants(workflow_id: str) -> list[WorkflowStartResendable]:
     return [
         _enqueue_failed(workflow_id),
-        WorkflowStartAsyncContext(
+        RunStartAsyncContext(
             message='sync start in a running loop',
             workflow_name='test-wf',
             workflow_id=workflow_id,
@@ -62,24 +62,24 @@ def _retryable_variants(workflow_id: str) -> list[WorkflowStartResendable]:
     ]
 
 
-def _refused_variants() -> list[WorkflowStartError]:
+def _refused_variants() -> list[RunStartError]:
     return [
-        WorkflowStartDatabaseNotConfigured(
+        RunStartDatabaseNotConfigured(
             message='No broker', workflow_name='test-wf', workflow_id='wf-123',
         ),
-        WorkflowStartValidationFailed(
+        RunStartValidationFailed(
             message='Bad DAG',
             workflow_name='test-wf',
             workflow_id='wf-123',
             cause=NoCause(),
         ),
-        WorkflowStartIdConflict(
+        RunStartIdConflict(
             message='id taken',
             workflow_name='test-wf',
             workflow_id='wf-123',
             existing_workflow_name='other-wf',
         ),
-        WorkflowStartCommandConflict(
+        RunStartCommandConflict(
             message='id held by another start command',
             workflow_name='test-wf',
             workflow_id='wf-123',
@@ -111,7 +111,7 @@ class TestValidateStartRetry:
 
     @pytest.mark.parametrize('error', _refused_variants(), ids=_variant_id)
     def test_another_variant_fails_an_assertion_that_names_it(
-        self, error: WorkflowStartError,
+        self, error: RunStartError,
     ) -> None:
         spec = _make_spec()
 
@@ -126,7 +126,7 @@ class TestValidateStartRetry:
         result = spec._validate_start_retry(error)
 
         assert is_err(result)
-        assert isinstance(result.err_value, WorkflowStartValidationFailed)
+        assert isinstance(result.err_value, RunStartValidationFailed)
         assert 'cross-workflow' in result.err_value.message
         assert result.err_value.cause == NoCause()
         assert result.err_value.workflow_id == 'wf-123'
@@ -165,7 +165,7 @@ class TestRetryStart:
             result = spec.resend_start(error)
 
         assert is_err(result)
-        assert isinstance(result.err_value, WorkflowStartValidationFailed)
+        assert isinstance(result.err_value, RunStartValidationFailed)
         mock_start.assert_not_called()
 
 

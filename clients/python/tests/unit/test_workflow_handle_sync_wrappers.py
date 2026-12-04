@@ -2,7 +2,7 @@
 
 Each sync method calls a blocking form of the core handle. A core boundary
 error of that call (``CoreError``) is the method's own failure: the
-wrap-strategy methods return ``Err(WorkflowHandleDatabaseOperationFailed)`` with the error,
+wrap-strategy methods return ``Err(RunHandleDatabaseOperationFailed)`` with the error,
 retryable by the core's rule; the read-strategy methods return
 ``Err(ReadDatabaseError)`` with the error, its type and text, retryable by the same
 rule. Any other exception propagates unchanged, and a record passes to the
@@ -23,10 +23,10 @@ from horsies.core.models.outcome import ReadDatabaseError, Succeeded
 from horsies.core.models.workflow import NodeKey
 from horsies.core.models.workflow.handle import GraphWorkflowHandle
 from horsies.core.models.workflow.handle_types import (
-    WorkflowHandleDatabaseOperationFailed,
-    WorkflowHandleErrorCode,
+    RunHandleDatabaseOperationFailed,
+    RunHandleErrorCode,
 )
-from horsies.core.models.workflow.enums import WorkflowStatus
+from horsies.core.models.workflow.enums import RunState
 from horsies.core.types.result import Err, Ok, is_err, is_ok
 
 WORKFLOW_ID: Final = '2b4d6f8a-0c2e-4a6c-9e1a-3c5e7a9c1e3a'
@@ -74,10 +74,10 @@ class TestWrapStrategy:
 
         assert is_err(result)
         error = result.err_value
-        assert isinstance(error, WorkflowHandleDatabaseOperationFailed)
-        assert error.code == WorkflowHandleErrorCode.DATABASE_OPERATION_FAILED
+        assert isinstance(error, RunHandleDatabaseOperationFailed)
+        assert error.code == RunHandleErrorCode.DATABASE_OPERATION_FAILED
         assert error.retryable is True
-        assert error.workflow_id == WORKFLOW_ID
+        assert error.run_id == WORKFLOW_ID
         assert error.cause is refused
         getattr(broker._core_handle, f'{method}_async').assert_not_called()
 
@@ -100,7 +100,7 @@ class TestWrapStrategy:
         result = handle.status()
 
         assert is_ok(result)
-        assert result.ok_value is WorkflowStatus.ACTIVE
+        assert result.ok_value is RunState.ACTIVE
         broker._core_handle.workflow_status.assert_called_once_with(WORKFLOW_KEY)
 
 

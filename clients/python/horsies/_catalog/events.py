@@ -40,9 +40,9 @@ __all__ = [
     'AttemptStartNotReported',
     'AttemptStart',
     'WorkerDecision',
-    'RunTraceCarrier',
-    'RunTraceNoCarrier',
-    'RunTrace',
+    'TaskTraceCarrier',
+    'TaskTraceNoCarrier',
+    'TaskTrace',
     'WorkflowPlace',
     'LostClaimEndReportedByChild',
     'LostClaimEndChildKilled',
@@ -307,20 +307,20 @@ except after an operator cancel: `CANCELLED`.
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class RunTraceCarrier:
+class TaskTraceCarrier:
     """The carrier text that the send stored on the task row."""
 
     text: str
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class RunTraceNoCarrier:
+class TaskTraceNoCarrier:
     """The task row has no carrier."""
 
 
-type RunTrace = (
-    RunTraceCarrier
-    | RunTraceNoCarrier
+type TaskTrace = (
+    TaskTraceCarrier
+    | TaskTraceNoCarrier
 )
 """The stored trace carrier of a task."""
 
@@ -393,7 +393,7 @@ class AttemptEndDecidedByWorker:
     the `error.type` of the span.
     """
 
-    trace: RunTrace = field(repr=False)
+    trace: TaskTrace = field(repr=False)
     """Internal: the trace carrier of the task, the parent of the span."""
 
     placed_at: datetime = field(repr=False)
@@ -1427,24 +1427,24 @@ def _read_worker_decision(value: object, at: _At) -> Result[WorkerDecision, Malf
             return at.refuse('expected a JSON string')
 
 
-def _read_run_trace(value: object, at: _At) -> Result[RunTrace, MalformedEvent]:
-    """A value of `RunTrace`: `[variant tag, field, ...]`."""
-    match _read_variant(value, at, 'RunTrace'):
+def _read_task_trace(value: object, at: _At) -> Result[TaskTrace, MalformedEvent]:
+    """A value of `TaskTrace`: `[variant tag, field, ...]`."""
+    match _read_variant(value, at, 'TaskTrace'):
         case Ok((tag, fields)):
             pass
         case Err() as refused:
             return refused
     match tag:
         case 'Carrier':
-            return _read_run_trace_carrier(fields, at.inside('Carrier'))
+            return _read_task_trace_carrier(fields, at.inside('Carrier'))
         case 'NoCarrier':
-            return _read_run_trace_no_carrier(fields, at.inside('NoCarrier'))
+            return _read_task_trace_no_carrier(fields, at.inside('NoCarrier'))
         case _:
-            return at.refuse(f'RunTrace has no value {tag[:_MAX_REFUSED_NAME_CHARS]!r}')
+            return at.refuse(f'TaskTrace has no value {tag[:_MAX_REFUSED_NAME_CHARS]!r}')
 
 
-def _read_run_trace_carrier(fields: list[object], here: _At) -> Result[RunTraceCarrier, MalformedEvent]:
-    """A variant `RunTraceCarrier` from the items of its fields."""
+def _read_task_trace_carrier(fields: list[object], here: _At) -> Result[TaskTraceCarrier, MalformedEvent]:
+    """A variant `TaskTraceCarrier` from the items of its fields."""
     match fields:
         case [
             wire_text,
@@ -1458,20 +1458,20 @@ def _read_run_trace_carrier(fields: list[object], here: _At) -> Result[RunTraceC
         case Err() as refused:
             return refused
     return Ok(
-        RunTraceCarrier(
+        TaskTraceCarrier(
             text=value_text,
         )
     )
 
 
-def _read_run_trace_no_carrier(fields: list[object], here: _At) -> Result[RunTraceNoCarrier, MalformedEvent]:
-    """A variant `RunTraceNoCarrier` from the items of its fields."""
+def _read_task_trace_no_carrier(fields: list[object], here: _At) -> Result[TaskTraceNoCarrier, MalformedEvent]:
+    """A variant `TaskTraceNoCarrier` from the items of its fields."""
     match fields:
         case []:
             pass
         case _:
             return here.refuse(f'expected 0 items, found {len(fields)}')
-    return Ok(RunTraceNoCarrier())
+    return Ok(TaskTraceNoCarrier())
 
 
 def _read_workflow_place(value: object, at: _At) -> Result[WorkflowPlace, MalformedEvent]:
@@ -1619,7 +1619,7 @@ def _read_attempt_end_decided_by_worker(fields: list[object], here: _At) -> Resu
             pass
         case Err() as refused:
             return refused
-    match _read_run_trace(wire_trace, here.inside('trace')):
+    match _read_task_trace(wire_trace, here.inside('trace')):
         case Ok(value_trace):
             pass
         case Err() as refused:

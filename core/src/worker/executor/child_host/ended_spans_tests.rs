@@ -34,7 +34,7 @@ use crate::core::config::bounded::BoundedU32;
 use crate::core::task::Execution;
 use crate::core::{BuiltInTaskCode, OperationalCode, OutcomeCode};
 use crate::events::{
-    AnyEvent, AttemptEnd, AttemptEnded, AttemptStart, ChildResult, RunTrace, SlotRecovered,
+    AnyEvent, AttemptEnd, AttemptEnded, AttemptStart, ChildResult, SlotRecovered, TaskTrace,
     WorkerDecision, WorkflowPlace,
 };
 use crate::process_exit::ProcessExit;
@@ -185,7 +185,7 @@ fn decided(reason: WorkerDecision, workflow: WorkflowPlace) -> AttemptEnd {
     AttemptEnd::DecidedByWorker {
         reason,
         error_code: reason.error_code(),
-        trace: RunTrace::Carrier {
+        trace: TaskTrace::Carrier {
             text: BoundedText::new(format!(r#"{{"traceparent":"{TRACEPARENT}"}}"#)).unwrap(),
         },
         placed_at: placed_at(),

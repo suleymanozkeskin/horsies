@@ -76,17 +76,17 @@ from .enums import (
     CodeT,
     OkT,
     OutT,
-    WorkflowStatus,
-    WorkflowNodeStatus,
+    RunState,
+    GraphNodeStatus,
     stored_node_status,
 )
 from .handle_types import (
-    WorkflowHandleAsyncContext,
-    WorkflowHandleDatabaseOperationFailed,
+    RunHandleAsyncContext,
+    RunHandleDatabaseOperationFailed,
     WorkflowHandleInvalidWorkflowId,
     HandleResult,
-    WorkflowHandleStoredDataInvalid,
-    WorkflowHandleNotFound,
+    RunHandleStoredDataInvalid,
+    RunHandleNotFound,
 )
 from .no_output import NoGraphOutput
 from .nodes import NodeKey
@@ -133,7 +133,7 @@ class GraphNodeInfo:
     node_id: str | None
     index: int
     name: str
-    status: WorkflowNodeStatus
+    status: GraphNodeStatus
     result: TaskOutcome[Any, TaskError[Any]] | None
     started_at: datetime | None
     completed_at: datetime | None
@@ -175,9 +175,9 @@ def _async_context_task_result(operation: str) -> Err[ReadError]:
 
 
 type _TerminalErrorStatus = Literal[
-    WorkflowStatus.FAILED,
-    WorkflowStatus.CANCELLED,
-    WorkflowStatus.EXPIRED,
+    RunState.FAILED,
+    RunState.CANCELLED,
+    RunState.EXPIRED,
 ]
 """A terminal workflow status that ``get()`` reports as a failed outcome."""
 
@@ -185,11 +185,11 @@ type _TerminalErrorStatus = Literal[
 def _terminal_outcome_code(status: _TerminalErrorStatus) -> OutcomeCode:
     """The ``OutcomeCode`` of a terminal error status without a stored error."""
     match status:
-        case WorkflowStatus.FAILED:
+        case RunState.FAILED:
             return OutcomeCode.RUN_FAILED
-        case WorkflowStatus.CANCELLED:
+        case RunState.CANCELLED:
             return OutcomeCode.RUN_CANCELLED
-        case WorkflowStatus.EXPIRED:
+        case RunState.EXPIRED:
             return OutcomeCode.RUN_EXPIRED
         case _ as unreachable:
             assert_never(unreachable)
@@ -233,7 +233,7 @@ def _decode_stored_workflow_error(
     loads_r = loads_json(stored_error)
     if is_err(loads_r):
         if (
-            status is WorkflowStatus.EXPIRED
+            status is RunState.EXPIRED
             and stored_error.startswith('paused_workflow_cancel_after:')
         ):
             # 0.5.0/0.5.1 stored this policy outcome as plain text. Preserve
@@ -285,11 +285,11 @@ def _terminal_error_status(
     """The workflow status of an ended wait record. Pure."""
     match status:
         case 'FAILED':
-            return WorkflowStatus.FAILED
+            return RunState.FAILED
         case 'CANCELLED':
-            return WorkflowStatus.CANCELLED
+            return RunState.CANCELLED
         case 'EXPIRED':
-            return WorkflowStatus.EXPIRED
+            return RunState.EXPIRED
         case _ as unreachable:
             assert_never(unreachable)
 
@@ -601,7 +601,7 @@ class GraphWorkflowHandle(Generic[OutT]):
 
     **Wrap strategy** (status, cancel, pause, resume, results, nodes):
     Returns ``HandleResult[T]``. Infrastructure errors are
-    ``Err(WorkflowHandleError)``.
+    ``Err(RunHandleError)``.
 
     **Read strategy** (get, result_for):
     Returns ``ReadResult[T, TaskError]``. A failed read is
@@ -609,7 +609,7 @@ class GraphWorkflowHandle(Generic[OutT]):
     ``Err(ReadDatabaseError)``.
 
     Every sync method called on a thread that runs an event loop returns
-    ``ASYNC_CONTEXT`` (``WorkflowHandleAsyncContext`` for the wrap strategy,
+    ``ASYNC_CONTEXT`` (``RunHandleAsyncContext`` for the wrap strategy,
     ``ReadAsyncContext`` for the read strategy) and runs nothing. Use the
     ``*_async`` form there.
 
@@ -630,26 +630,26 @@ class GraphWorkflowHandle(Generic[OutT]):
 
     # ─── sync refusal ────────────────────────────────────────────────
 
-    def _async_context_err(self, operation: str) -> Err[WorkflowHandleAsyncContext]:
+    def _async_context_err(self, operation: str) -> Err[RunHandleAsyncContext]:
         """The refusal of a wrap-strategy sync method called on a thread that
         runs an event loop. Nothing ran."""
-        return Err(WorkflowHandleAsyncContext(
+        return Err(RunHandleAsyncContext(
             message=async_context_message(
                 f'GraphWorkflowHandle.{operation}()',
                 f'handle.{operation}_async(...)',
             ),
-            workflow_id=str(self.workflow_id),
+            run_id=str(self.workflow_id),
         ))
 
     # ─── status ──────────────────────────────────────────────────────
 
-    def status(self) -> HandleResult[WorkflowStatus]:
+    def status(self) -> HandleResult[RunState]:
         """Get current workflow status: one read in the core
         (``CoreHandle.workflow_status``) on the calling thread, with the GIL
         released; the outcomes of ``status_async``.
 
         On a thread that runs an event loop it returns
-        ``Err(WorkflowHandleAsyncContext)`` and runs nothing.
+        ``Err(RunHandleAsyncContext)`` and runs nothing.
         """
         from horsies._core import CoreError
         from horsies.core.workflows.handle_records import (
@@ -669,7 +669,7 @@ class GraphWorkflowHandle(Generic[OutT]):
             ))
         return self._status_answer(record)
 
-    async def status_async(self) -> HandleResult[WorkflowStatus]:
+    async def status_async(self) -> HandleResult[RunState]:
         """Async version of status(): one read in the core
         (``CoreHandle.workflow_status_async``)."""
         return await self._status()
@@ -677,15 +677,15 @@ class GraphWorkflowHandle(Generic[OutT]):
     async def _status(
         self,
     ) -> Result[
-        WorkflowStatus,
-        WorkflowHandleNotFound | WorkflowHandleDatabaseOperationFailed | WorkflowHandleStoredDataInvalid,
+        RunState,
+        RunHandleNotFound | RunHandleDatabaseOperationFailed | RunHandleStoredDataInvalid,
     ]:
         """Read the workflow status in the core.
 
-        ``WorkflowHandleNotFound`` when no workflow has the id;
-        ``WorkflowHandleDatabaseOperationFailed`` for a failed read or a core boundary
-        error; ``WorkflowHandleStoredDataInvalid`` for a stored status that is not a
-        ``WorkflowStatus``.
+        ``RunHandleNotFound`` when no workflow has the id;
+        ``RunHandleDatabaseOperationFailed`` for a failed read or a core boundary
+        error; ``RunHandleStoredDataInvalid`` for a stored status that is not a
+        ``RunState``.
         """
         from horsies._core import CoreError
         from horsies.core.workflows.handle_records import (
@@ -708,12 +708,12 @@ class GraphWorkflowHandle(Generic[OutT]):
         record: (
             WorkflowStatusRead
             | WorkflowAbsent
-            | WorkflowHandleDatabaseOperationFailed
-            | WorkflowHandleStoredDataInvalid
+            | RunHandleDatabaseOperationFailed
+            | RunHandleStoredDataInvalid
         ),
     ) -> Result[
-        WorkflowStatus,
-        WorkflowHandleNotFound | WorkflowHandleDatabaseOperationFailed | WorkflowHandleStoredDataInvalid,
+        RunState,
+        RunHandleNotFound | RunHandleDatabaseOperationFailed | RunHandleStoredDataInvalid,
     ]:
         """The answer of ``status`` and ``status_async`` for the core's
         record. A failure is the core's class, returned as it is. Pure."""
@@ -721,13 +721,13 @@ class GraphWorkflowHandle(Generic[OutT]):
 
         match record:
             case WorkflowStatusRead(status=status):
-                return Ok(WorkflowStatus(status))
+                return Ok(RunState(status))
             case WorkflowAbsent():
-                return Err(WorkflowHandleNotFound(
+                return Err(RunHandleNotFound(
                     message=f'Workflow {self.workflow_id} not found',
-                    workflow_id=str(self.workflow_id),
+                    run_id=str(self.workflow_id),
                 ))
-            case WorkflowHandleDatabaseOperationFailed() | WorkflowHandleStoredDataInvalid():
+            case RunHandleDatabaseOperationFailed() | RunHandleStoredDataInvalid():
                 return Err(record)
             case _ as unreachable:
                 assert_never(unreachable)
@@ -848,8 +848,8 @@ class GraphWorkflowHandle(Generic[OutT]):
             | WorkflowPausedRead
             | WaitTimedOut
             | WorkflowAbsent
-            | WorkflowHandleDatabaseOperationFailed
-            | WorkflowHandleStoredDataInvalid
+            | RunHandleDatabaseOperationFailed
+            | RunHandleStoredDataInvalid
         ),
         wait_ms: int | None,
     ) -> ReadResult[Any, TaskError]:
@@ -885,8 +885,8 @@ class GraphWorkflowHandle(Generic[OutT]):
                     message=f'Workflow {self.workflow_id} not found',
                 ))
             case (
-                WorkflowHandleDatabaseOperationFailed(message=message, cause=cause)
-                | WorkflowHandleStoredDataInvalid(message=message, cause=cause)
+                RunHandleDatabaseOperationFailed(message=message, cause=cause)
+                | RunHandleStoredDataInvalid(message=message, cause=cause)
             ):
                 return _broker_read_error(message, record.retryable, cause)
             case _ as unreachable:
@@ -1039,8 +1039,8 @@ class GraphWorkflowHandle(Generic[OutT]):
             | NodeResultNotStored
             | NodeAbsent
             | WorkflowAbsent
-            | WorkflowHandleDatabaseOperationFailed
-            | WorkflowHandleStoredDataInvalid
+            | RunHandleDatabaseOperationFailed
+            | RunHandleStoredDataInvalid
         ),
     ) -> ReadResult[Any, TaskError[Any]]:
         """The answer of ``result_for`` and ``result_for_async`` for the core's
@@ -1068,8 +1068,8 @@ class GraphWorkflowHandle(Generic[OutT]):
                     f"in workflow '{self.workflow_id}'"
                 )))
             case (
-                WorkflowHandleDatabaseOperationFailed(message=message, cause=cause)
-                | WorkflowHandleStoredDataInvalid(message=message, cause=cause)
+                RunHandleDatabaseOperationFailed(message=message, cause=cause)
+                | RunHandleStoredDataInvalid(message=message, cause=cause)
             ):
                 return _broker_read_error(message, record.retryable, cause)
             case StoredNodeResultRecord():
@@ -1097,12 +1097,12 @@ class GraphWorkflowHandle(Generic[OutT]):
         GraphWorkflowSpec auto-assigns one as "{workflow_name}:{task_index}".
 
         ``Ok({})``: the workflow exists and no node has a stored result yet.
-        ``Err(WorkflowHandleNotFound)``: no workflow has this id.
+        ``Err(RunHandleNotFound)``: no workflow has this id.
 
         One read in the core (``CoreHandle.workflow_node_results``) on the
         calling thread, with the GIL released; the outcomes of
         ``results_async``. On a thread that runs an event loop it returns
-        ``Err(WorkflowHandleAsyncContext)`` and runs nothing.
+        ``Err(RunHandleAsyncContext)`` and runs nothing.
         """
         from horsies._core import CoreError
         from horsies.core.workflows.handle_records import (
@@ -1152,8 +1152,8 @@ class GraphWorkflowHandle(Generic[OutT]):
         record: (
             WorkflowNodeResultsRead
             | WorkflowAbsent
-            | WorkflowHandleDatabaseOperationFailed
-            | WorkflowHandleStoredDataInvalid
+            | RunHandleDatabaseOperationFailed
+            | RunHandleStoredDataInvalid
         ),
     ) -> HandleResult[dict[str, TaskOutcome[Any, TaskError[Any]]]]:
         """The answer of ``results`` and ``results_async`` for the core's record.
@@ -1163,11 +1163,11 @@ class GraphWorkflowHandle(Generic[OutT]):
 
         match record:
             case WorkflowAbsent():
-                return Err(WorkflowHandleNotFound(
+                return Err(RunHandleNotFound(
                     message=f'Workflow {self.workflow_id} not found',
-                    workflow_id=str(self.workflow_id),
+                    run_id=str(self.workflow_id),
                 ))
-            case WorkflowHandleDatabaseOperationFailed() | WorkflowHandleStoredDataInvalid():
+            case RunHandleDatabaseOperationFailed() | RunHandleStoredDataInvalid():
                 return Err(record)
             case WorkflowNodeResultsRead(nodes=nodes):
                 pass
@@ -1196,8 +1196,8 @@ class GraphWorkflowHandle(Generic[OutT]):
         """Get the state of every node of the workflow.
 
         ``Ok([])``: the workflow exists and has no node.
-        ``Err(WorkflowHandleNotFound)``: no workflow has this id.
-        ``Err(WorkflowHandleStoredDataInvalid)``: a stored sub-workflow summary does
+        ``Err(RunHandleNotFound)``: no workflow has this id.
+        ``Err(RunHandleStoredDataInvalid)``: a stored sub-workflow summary does
         not read, an empty text included. A node without a summary stores
         NULL and has ``child_run_summary=None``.
 
@@ -1207,7 +1207,7 @@ class GraphWorkflowHandle(Generic[OutT]):
 
         One read in the core (``CoreHandle.workflow_nodes``) on the calling
         thread, with the GIL released; the outcomes of ``nodes_async``. On a
-        thread that runs an event loop it returns ``Err(WorkflowHandleAsyncContext)``
+        thread that runs an event loop it returns ``Err(RunHandleAsyncContext)``
         and runs nothing.
         """
         from horsies._core import CoreError
@@ -1253,8 +1253,8 @@ class GraphWorkflowHandle(Generic[OutT]):
         record: (
             WorkflowNodesRead
             | WorkflowAbsent
-            | WorkflowHandleDatabaseOperationFailed
-            | WorkflowHandleStoredDataInvalid
+            | RunHandleDatabaseOperationFailed
+            | RunHandleStoredDataInvalid
         ),
     ) -> HandleResult[list[GraphNodeInfo]]:
         """The answer of ``nodes`` and ``nodes_async`` for the core's record.
@@ -1264,11 +1264,11 @@ class GraphWorkflowHandle(Generic[OutT]):
 
         match record:
             case WorkflowAbsent():
-                return Err(WorkflowHandleNotFound(
+                return Err(RunHandleNotFound(
                     message=f'Workflow {self.workflow_id} not found',
-                    workflow_id=str(self.workflow_id),
+                    run_id=str(self.workflow_id),
                 ))
-            case WorkflowHandleDatabaseOperationFailed() | WorkflowHandleStoredDataInvalid():
+            case RunHandleDatabaseOperationFailed() | RunHandleStoredDataInvalid():
                 return Err(record)
             case WorkflowNodesRead(nodes=nodes):
                 pass
@@ -1297,23 +1297,23 @@ class GraphWorkflowHandle(Generic[OutT]):
                 case summary_json:
                     summary_loads_r = loads_json(summary_json)
                     if is_err(summary_loads_r):
-                        return Err(WorkflowHandleStoredDataInvalid(
+                        return Err(RunHandleStoredDataInvalid(
                             message=(
                                 f'sub_workflow_summary JSON corrupt for node '
                                 f'{row.node_id}: {summary_loads_r.err_value}'
                             ),
-                            workflow_id=str(self.workflow_id),
+                            run_id=str(self.workflow_id),
                             cause=summary_loads_r.err_value,
                         ))
                     try:
                         summary = ChildRunSummary.from_json(summary_loads_r.ok_value)
                     except ValueError as summary_exc:
-                        return Err(WorkflowHandleStoredDataInvalid(
+                        return Err(RunHandleStoredDataInvalid(
                             message=(
                                 f'sub_workflow_summary invalid for node '
                                 f'{row.node_id}: {summary_exc}'
                             ),
-                            workflow_id=str(self.workflow_id),
+                            run_id=str(self.workflow_id),
                             cause=summary_exc,
                         ))
 
@@ -1345,7 +1345,7 @@ class GraphWorkflowHandle(Generic[OutT]):
         calling thread, with the GIL released; the outcomes of
         ``cancel_async``. A raised signal handler (Ctrl+C) leaves the call;
         the cancel runs on to its end. On a thread that runs an event loop it
-        returns ``Err(WorkflowHandleAsyncContext)`` and runs nothing.
+        returns ``Err(RunHandleAsyncContext)`` and runs nothing.
         """
         from horsies._core import CoreError
         from horsies.core.workflows.handle_records import (
@@ -1380,11 +1380,11 @@ class GraphWorkflowHandle(Generic[OutT]):
         Returns:
             ``Ok(None)`` when the tree is cancelled, or when the workflow is
             already terminal (nothing written).
-            ``Err(WorkflowHandleNotFound)`` when no workflow has the id.
-            ``Err(WorkflowHandleDatabaseOperationFailed)`` on a database error or a core
+            ``Err(RunHandleNotFound)`` when no workflow has the id.
+            ``Err(RunHandleDatabaseOperationFailed)`` on a database error or a core
             boundary error: the statement wrote nothing, or its commit
             outcome is unknown.
-            ``Err(WorkflowHandleStoredDataInvalid)`` when a stored value does not
+            ``Err(RunHandleStoredDataInvalid)`` when a stored value does not
             parse.
 
         Raises:
@@ -1413,8 +1413,8 @@ class GraphWorkflowHandle(Generic[OutT]):
             WorkflowCancelled
             | WorkflowNotCancellable
             | WorkflowAbsent
-            | WorkflowHandleDatabaseOperationFailed
-            | WorkflowHandleStoredDataInvalid
+            | RunHandleDatabaseOperationFailed
+            | RunHandleStoredDataInvalid
         ),
     ) -> HandleResult[None]:
         """The answer of ``cancel`` and ``cancel_async`` for the core's record.
@@ -1427,11 +1427,11 @@ class GraphWorkflowHandle(Generic[OutT]):
             case WorkflowCancelled() | WorkflowNotCancellable():
                 return Ok(None)
             case WorkflowAbsent():
-                return Err(WorkflowHandleNotFound(
+                return Err(RunHandleNotFound(
                     message=f'Workflow {self.workflow_id} not found',
-                    workflow_id=str(self.workflow_id),
+                    run_id=str(self.workflow_id),
                 ))
-            case WorkflowHandleDatabaseOperationFailed() | WorkflowHandleStoredDataInvalid():
+            case RunHandleDatabaseOperationFailed() | RunHandleStoredDataInvalid():
                 return Err(record)
             case _ as unreachable:
                 assert_never(unreachable)
@@ -1451,11 +1451,11 @@ class GraphWorkflowHandle(Generic[OutT]):
         calling thread, with the GIL released; the outcomes of
         ``pause_async``. A raised signal handler (Ctrl+C) leaves the call; the
         pause runs on to its end. On a thread that runs an event loop it
-        returns ``Err(WorkflowHandleAsyncContext)`` and runs nothing.
+        returns ``Err(RunHandleAsyncContext)`` and runs nothing.
 
         Returns:
             Ok(True) if workflow was paused, Ok(False) if not RUNNING (no-op).
-            Err(WorkflowHandleError) on failure: match on the variant.
+            Err(RunHandleError) on failure: match on the variant.
         """
         from horsies.core.workflows.lifecycle import pause_workflow_blocking
 
@@ -1468,7 +1468,7 @@ class GraphWorkflowHandle(Generic[OutT]):
 
         Returns:
             Ok(True) if workflow was paused, Ok(False) if not RUNNING (no-op).
-            Err(WorkflowHandleError) on failure: match on the variant.
+            Err(RunHandleError) on failure: match on the variant.
         """
         from horsies.core.workflows.engine import pause_workflow_async
 
@@ -1488,12 +1488,12 @@ class GraphWorkflowHandle(Generic[OutT]):
         ``resume_async``. The child starts it owes build their children by
         their builders on the core's callback thread. A raised signal
         handler (Ctrl+C) leaves the call; the resume runs on to its end. On a
-        thread that runs an event loop it returns ``Err(WorkflowHandleAsyncContext)``
+        thread that runs an event loop it returns ``Err(RunHandleAsyncContext)``
         and runs nothing.
 
         Returns:
             Ok(True) if workflow was resumed, Ok(False) if not PAUSED (no-op).
-            Err(WorkflowHandleError) on failure: match on the variant.
+            Err(RunHandleError) on failure: match on the variant.
         """
         from horsies.core.workflows.lifecycle import resume_workflow_blocking
 
@@ -1506,7 +1506,7 @@ class GraphWorkflowHandle(Generic[OutT]):
 
         Returns:
             Ok(True) if workflow was resumed, Ok(False) if not PAUSED (no-op).
-            Err(WorkflowHandleError) on failure: match on the variant.
+            Err(RunHandleError) on failure: match on the variant.
         """
         from horsies.core.workflows.engine import resume_workflow_async
 

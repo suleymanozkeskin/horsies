@@ -100,7 +100,7 @@ class TestSpecValidation:
                 success_policy=policy,
             )
 
-        assert raised.value.code == HorsiesErrorCode.WORKFLOW_INVALID_SUCCESS_POLICY
+        assert raised.value.code == HorsiesErrorCode.GRAPH_INVALID_SUCCESS_POLICY
 
 
 class TestSpecCopy:

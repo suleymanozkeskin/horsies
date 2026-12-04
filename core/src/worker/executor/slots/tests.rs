@@ -48,7 +48,7 @@ fn task(execution: ExecutionClass, stored: &str) -> ClaimedTask {
             max_retries: 2,
         },
         options: options(stored),
-        trace: crate::events::RunTrace::NoCarrier,
+        trace: crate::events::TaskTrace::NoCarrier,
         trace_id: crate::telemetry::trace_carrier::StoredTraceId::NoTraceId,
     }
 }
@@ -948,7 +948,7 @@ fn run_frame_bytes(claimed: &ClaimedTask) -> Vec<u8> {
             orphan_self_heal: crate::broker::OrphanSelfHeal::Off,
             work: IsolatedWork::Run,
             input: TaskInputText::new("{}".to_owned()),
-            trace: crate::events::RunTrace::NoCarrier,
+            trace: crate::events::TaskTrace::NoCarrier,
         },
         run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
     })

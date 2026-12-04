@@ -50,17 +50,17 @@ use crate::worker_manifest::{
     ChildCommandManifest, ChildLaunchManifest, ChildProgram, ClaimLease, ClaimLimitsManifest,
     ClusterWideCap, CustomQueueManifest, DefaultExecutor, EventHandlers, HandlerManifest,
     HeldResultsBudgetChoice, Isolated, IsolatedPoolManifest, IsolatedRecycleManifest, MemoryLimit,
-    MetricsEndpoint, OutageToleranceManifest, ParentPoolManifest, PausedWorkflowExpiry,
-    PayloadLimit, PayloadManifest, PoolMaxSize, Preload, PreloadLaunch, QueueConcurrency,
-    QueueRetention, Queues, RecoveryManifest, ResilienceManifest, RetentionManifest,
-    RetryAttemptLimit, SharedAsync, SharedPoolManifest, SharedRecycleManifest, SharedThread,
-    TaskLimit, TaskManifest, TerminalRecordRetention, WorkerClaimManifest, WorkerDatabaseManifest,
-    WorkerEndedSpans, WorkerLogLevel, WorkerManifest, WorkerProfileManifest, WorkerStateRetention,
+    MetricsEndpoint, OutageToleranceManifest, ParentPoolManifest, PausedRunExpiry, PayloadLimit,
+    PayloadManifest, PoolMaxSize, Preload, PreloadLaunch, QueueConcurrency, QueueRetention, Queues,
+    RecoveryManifest, ResilienceManifest, RetentionManifest, RetryAttemptLimit, SharedAsync,
+    SharedPoolManifest, SharedRecycleManifest, SharedThread, TaskLimit, TaskManifest,
+    TerminalRecordRetention, WorkerClaimManifest, WorkerDatabaseManifest, WorkerEndedSpans,
+    WorkerLogLevel, WorkerManifest, WorkerProfileManifest, WorkerStateRetention,
     WORKER_MANIFEST_VERSION,
 };
 use crate::workflow_engine::spec_data::{
-    SpecDefinitionKey, SpecJoin, SpecNode, SpecNodeBody, SpecOnError, SpecOutput,
-    SpecSubWorkflowParams, SpecSuccessCase, SpecSuccessPolicy, SpecTaskOptions, WorkflowSpecData,
+    GraphWorkflowSpecData, SpecDefinitionKey, SpecJoin, SpecNode, SpecNodeBody, SpecOnError,
+    SpecOutput, SpecSubWorkflowParams, SpecSuccessCase, SpecSuccessPolicy, SpecTaskOptions,
     WORKFLOW_SPEC_DATA_VERSION,
 };
 
@@ -426,7 +426,7 @@ pub const WORKER_MANIFEST: ManifestModule = ManifestModule {
         <RecoveryManifest as ManifestItem>::ITEM,
         <WorkerStateRetention as ManifestItem>::ITEM,
         <TerminalRecordRetention as ManifestItem>::ITEM,
-        <PausedWorkflowExpiry as ManifestItem>::ITEM,
+        <PausedRunExpiry as ManifestItem>::ITEM,
         <QueueRetention as ManifestItem>::ITEM,
         <RetentionManifest as ManifestItem>::ITEM,
         <RetryAttemptLimit as ManifestItem>::ITEM,
@@ -497,7 +497,7 @@ pub const SCHEDULE_PATTERN: ManifestModule = ManifestModule {
 /// A built workflow spec as data: what the Python client sends for a
 /// workflow start and for the child of a sub-workflow node.
 pub const WORKFLOW_SPEC_DATA: ManifestModule = ManifestModule {
-    root: "WorkflowSpecData",
+    root: "GraphWorkflowSpecData",
     version: WORKFLOW_SPEC_DATA_VERSION,
     reader: "the core's spec data parser (`parse_workflow_spec_data`)",
     reader_short: "`parse_workflow_spec_data`",
@@ -512,7 +512,7 @@ pub const WORKFLOW_SPEC_DATA: ManifestModule = ManifestModule {
         <SpecSubWorkflowParams as ManifestItem>::ITEM,
         <SpecNodeBody as ManifestItem>::ITEM,
         <SpecNode as ManifestItem>::ITEM,
-        <WorkflowSpecData as ManifestItem>::ITEM,
+        <GraphWorkflowSpecData as ManifestItem>::ITEM,
     ],
 };
 

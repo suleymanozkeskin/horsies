@@ -1,14 +1,14 @@
 """Unit tests for lifecycle pause/resume Result typing.
 
 pause_workflow_async / resume_workflow_async return ``HandleResult[bool]``. A database
-error is a ``WorkflowHandleError`` variant; any other exception propagates.
+error is a ``RunHandleError`` variant; any other exception propagates.
 The pause is one ``horsies_run_pause`` statement that the core runs;
 its record decides the result, and a failure is the core's generated
 handle error class, returned as it is.
 The resume runs in the core too (``CoreHandle.resume_workflow_async``): its
 record decides the result, and a recovery that failed after the commit is
-``WorkflowHandleResumeRecoveryFailed``. The sync wrappers return a
-core boundary error of the blocking call as ``WorkflowHandleDatabaseOperationFailed`` and
+``RunHandleResumeRecoveryFailed``. The sync wrappers return a
+core boundary error of the blocking call as ``RunHandleDatabaseOperationFailed`` and
 let other exceptions propagate.
 """
 
@@ -23,10 +23,10 @@ import horsies._core as core
 
 from horsies.core.types.result import is_ok, is_err
 from horsies.core.models.workflow.handle_types import (
-    WorkflowHandleDatabaseOperationFailed,
-    WorkflowHandleResumeRecoveryFailed,
-    WorkflowHandleStoredDataInvalid,
-    WorkflowHandleNotFound,
+    RunHandleDatabaseOperationFailed,
+    RunHandleResumeRecoveryFailed,
+    RunHandleStoredDataInvalid,
+    RunHandleNotFound,
 )
 
 WORKFLOW_ID = 'wf-1'
@@ -92,7 +92,7 @@ class TestPauseWorkflowResult:
 
     @pytest.mark.asyncio(loop_scope='function')
     async def test_pause_not_found_returns_err(self) -> None:
-        """WorkflowAbsent -> Err(WORKFLOW_NOT_FOUND)."""
+        """WorkflowAbsent -> Err(RUN_NOT_FOUND)."""
         from horsies.core.workflows.lifecycle import pause_workflow_async
 
         broker = _pause_broker(_record(core.WorkflowAbsent))
@@ -100,23 +100,23 @@ class TestPauseWorkflowResult:
 
         assert is_err(result)
         err = result.err_value
-        assert isinstance(err, WorkflowHandleNotFound)
-        assert err.workflow_id == PAUSE_WORKFLOW_ID
+        assert isinstance(err, RunHandleNotFound)
+        assert err.run_id == PAUSE_WORKFLOW_ID
         assert err.retryable is False
 
     @pytest.mark.asyncio(loop_scope='function')
     async def test_pause_db_failure_is_the_core_s_class_as_it_is(self) -> None:
-        """The core's WorkflowHandleDatabaseOperationFailed -> Err of the same object, with
+        """The core's RunHandleDatabaseOperationFailed -> Err of the same object, with
         the core's message, cause and retry rule."""
         from horsies.core.workflows.lifecycle import pause_workflow_async
 
-        failed = WorkflowHandleDatabaseOperationFailed(
+        failed = RunHandleDatabaseOperationFailed(
             message=(
                 f'Pause failed for workflow {PAUSE_WORKFLOW_ID}: '
                 'connection failed: connection refused'
             ),
             retryable=True,
-            workflow_id=PAUSE_WORKFLOW_ID,
+            run_id=PAUSE_WORKFLOW_ID,
             cause=core.CoreConnectionError(
                 'pause_workflow', 'connection failed: connection refused', True,
             ),
@@ -129,14 +129,14 @@ class TestPauseWorkflowResult:
 
     @pytest.mark.asyncio(loop_scope='function')
     async def test_pause_stored_data_invalid_is_the_core_s_class_as_it_is(self) -> None:
-        """The core's WorkflowHandleStoredDataInvalid -> Err of the same object."""
+        """The core's RunHandleStoredDataInvalid -> Err of the same object."""
         from horsies.core.workflows.lifecycle import pause_workflow_async
 
-        invalid = WorkflowHandleStoredDataInvalid(
+        invalid = RunHandleStoredDataInvalid(
             message=(
                 f'Pause failed for workflow {PAUSE_WORKFLOW_ID}: invalid status: BOGUS'
             ),
-            workflow_id=PAUSE_WORKFLOW_ID,
+            run_id=PAUSE_WORKFLOW_ID,
             cause=core.CoreContractViolation(
                 'pause_workflow', 'invalid status: BOGUS',
             ),
@@ -149,7 +149,7 @@ class TestPauseWorkflowResult:
 
     @pytest.mark.asyncio(loop_scope='function')
     async def test_pause_core_boundary_error_returns_db_operation_failed(self) -> None:
-        """A core boundary error raised by the call -> Err(WorkflowHandleDatabaseOperationFailed),
+        """A core boundary error raised by the call -> Err(RunHandleDatabaseOperationFailed),
         retryable by the core's rule."""
         from horsies.core.workflows.lifecycle import pause_workflow_async
 
@@ -159,7 +159,7 @@ class TestPauseWorkflowResult:
 
         assert is_err(result)
         err = result.err_value
-        assert isinstance(err, WorkflowHandleDatabaseOperationFailed)
+        assert isinstance(err, RunHandleDatabaseOperationFailed)
         assert err.cause is refused
         assert err.retryable is True
 
@@ -216,7 +216,7 @@ class TestResumeThroughCore:
         result = await resume_workflow_async(broker, PAUSE_WORKFLOW_KEY)
 
         assert is_err(result)
-        assert isinstance(result.err_value, WorkflowHandleNotFound)
+        assert isinstance(result.err_value, RunHandleNotFound)
 
     @pytest.mark.asyncio(loop_scope='function')
     async def test_recovery_failed_after_the_commit_is_the_core_s_class_as_it_is(
@@ -224,12 +224,12 @@ class TestResumeThroughCore:
     ) -> None:
         from horsies.core.workflows.lifecycle import resume_workflow_async
 
-        recovery_failed = WorkflowHandleResumeRecoveryFailed(
+        recovery_failed = RunHandleResumeRecoveryFailed(
             message=(
                 f'Workflow {PAUSE_WORKFLOW_ID} resumed; the recovery pass for its '
                 'tree failed: broker error: connection failed: connection refused'
             ),
-            workflow_id=PAUSE_WORKFLOW_ID,
+            run_id=PAUSE_WORKFLOW_ID,
             cause=core.CoreConnectionError(
                 'resume_workflow', 'connection failed: connection refused', True,
             ),
@@ -245,13 +245,13 @@ class TestResumeThroughCore:
     async def test_a_failure_of_the_core_is_its_class_as_it_is(self) -> None:
         from horsies.core.workflows.lifecycle import resume_workflow_async
 
-        failed = WorkflowHandleDatabaseOperationFailed(
+        failed = RunHandleDatabaseOperationFailed(
             message=(
                 f'Resume failed for workflow {PAUSE_WORKFLOW_ID}: '
                 'child spec source: build of the child did not run: queue full'
             ),
             retryable=True,
-            workflow_id=PAUSE_WORKFLOW_ID,
+            run_id=PAUSE_WORKFLOW_ID,
             cause=core.CorePreconditionFailed(
                 'resume_workflow',
                 'child spec source: build of the child did not run: queue full',
@@ -272,7 +272,7 @@ class TestResumeThroughCore:
         result = await resume_workflow_async(broker, PAUSE_WORKFLOW_KEY)
 
         assert is_err(result)
-        assert isinstance(result.err_value, WorkflowHandleDatabaseOperationFailed)
+        assert isinstance(result.err_value, RunHandleDatabaseOperationFailed)
         assert result.err_value.retryable is True
 
 
@@ -306,7 +306,7 @@ def _blocking_broker(method: str, answer: object) -> MagicMock:
 @pytest.mark.unit
 class TestPauseSyncWrapper:
     """pause_workflow calls CoreHandle.pause_workflow on the calling
-    thread: a core boundary error is WorkflowHandleDatabaseOperationFailed, and other
+    thread: a core boundary error is RunHandleDatabaseOperationFailed, and other
     exceptions propagate."""
 
     def test_the_record_decides_the_result(self) -> None:
@@ -323,7 +323,7 @@ class TestPauseSyncWrapper:
         broker._core_handle.pause_workflow_async.assert_not_called()
 
     def test_core_boundary_error_returns_err(self) -> None:
-        """A CoreError of the blocking call -> Err(WorkflowHandleDatabaseOperationFailed)."""
+        """A CoreError of the blocking call -> Err(RunHandleDatabaseOperationFailed)."""
         from horsies.core.workflows.lifecycle import pause_workflow
 
         refused = core.TooManyPendingCalls('CoreHandle.pause_workflow', 64)
@@ -332,8 +332,8 @@ class TestPauseSyncWrapper:
 
         assert is_err(result)
         err = result.err_value
-        assert isinstance(err, WorkflowHandleDatabaseOperationFailed)
-        assert err.workflow_id == PAUSE_WORKFLOW_ID
+        assert isinstance(err, RunHandleDatabaseOperationFailed)
+        assert err.run_id == PAUSE_WORKFLOW_ID
         assert err.retryable is True
         assert err.cause is refused
 
@@ -352,7 +352,7 @@ class TestPauseSyncWrapper:
 @pytest.mark.unit
 class TestResumeSyncWrapper:
     """resume_workflow calls CoreHandle.resume_workflow on the calling
-    thread: a core boundary error is WorkflowHandleDatabaseOperationFailed, and other
+    thread: a core boundary error is RunHandleDatabaseOperationFailed, and other
     exceptions propagate."""
 
     def test_the_record_decides_the_result(self) -> None:
@@ -369,7 +369,7 @@ class TestResumeSyncWrapper:
         broker._core_handle.resume_workflow_async.assert_not_called()
 
     def test_core_boundary_error_returns_err(self) -> None:
-        """A CoreError of the blocking call -> Err(WorkflowHandleDatabaseOperationFailed)."""
+        """A CoreError of the blocking call -> Err(RunHandleDatabaseOperationFailed)."""
         from horsies.core.workflows.lifecycle import resume_workflow
 
         refused = core.TooManyPendingCalls('CoreHandle.resume_workflow', 64)
@@ -378,8 +378,8 @@ class TestResumeSyncWrapper:
 
         assert is_err(result)
         err = result.err_value
-        assert isinstance(err, WorkflowHandleDatabaseOperationFailed)
-        assert err.workflow_id == PAUSE_WORKFLOW_ID
+        assert isinstance(err, RunHandleDatabaseOperationFailed)
+        assert err.run_id == PAUSE_WORKFLOW_ID
         assert err.retryable is True
         assert err.cause is refused
 

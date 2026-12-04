@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::core::workflow::status::WorkflowNodeStatus;
+use crate::core::workflow::status::GraphNodeStatus;
 
 /// A single success case: workflow succeeds if all required task indices completed.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -47,14 +47,14 @@ impl SuccessPolicy {
     /// Returns `true` if any case with at least one required index has all its required indices in
     /// COMPLETED status. A case with no required index is skipped, as in Python
     /// (`core/workflows/engine.py:3511-3514`); a spec build refuses such a case.
-    /// `task_statuses` maps task index to its current `WorkflowNodeStatus`.
-    pub fn evaluate(&self, task_statuses: &[WorkflowNodeStatus]) -> bool {
+    /// `task_statuses` maps task index to its current `GraphNodeStatus`.
+    pub fn evaluate(&self, task_statuses: &[GraphNodeStatus]) -> bool {
         self.cases.iter().any(|case| {
             !case.required_indices.is_empty()
                 && case.required_indices.iter().all(|&idx| {
                     task_statuses
                         .get(idx)
-                        .is_some_and(|s| *s == WorkflowNodeStatus::Completed)
+                        .is_some_and(|s| *s == GraphNodeStatus::Completed)
                 })
         })
     }
@@ -119,9 +119,9 @@ mod tests {
             optional_indices: None,
         };
         let statuses = vec![
-            WorkflowNodeStatus::Completed, // 0
-            WorkflowNodeStatus::Completed, // 1
-            WorkflowNodeStatus::Failed,    // 2
+            GraphNodeStatus::Completed, // 0
+            GraphNodeStatus::Completed, // 1
+            GraphNodeStatus::Failed,    // 2
         ];
         assert!(policy.evaluate(&statuses));
     }
@@ -140,9 +140,9 @@ mod tests {
             optional_indices: None,
         };
         let statuses = vec![
-            WorkflowNodeStatus::Completed, // 0
-            WorkflowNodeStatus::Failed,    // 1
-            WorkflowNodeStatus::Completed, // 2
+            GraphNodeStatus::Completed, // 0
+            GraphNodeStatus::Failed,    // 1
+            GraphNodeStatus::Completed, // 2
         ];
         assert!(policy.evaluate(&statuses));
     }
@@ -161,9 +161,9 @@ mod tests {
             optional_indices: None,
         };
         let statuses = vec![
-            WorkflowNodeStatus::Failed,    // 0
-            WorkflowNodeStatus::Completed, // 1
-            WorkflowNodeStatus::Completed, // 2
+            GraphNodeStatus::Failed,    // 0
+            GraphNodeStatus::Completed, // 1
+            GraphNodeStatus::Completed, // 2
         ];
         assert!(!policy.evaluate(&statuses));
     }
@@ -174,7 +174,7 @@ mod tests {
             cases: vec![],
             optional_indices: None,
         };
-        let statuses = vec![WorkflowNodeStatus::Completed];
+        let statuses = vec![GraphNodeStatus::Completed];
         assert!(!policy.evaluate(&statuses));
     }
 
@@ -186,7 +186,7 @@ mod tests {
             }],
             optional_indices: None,
         };
-        assert!(!empty_only.evaluate(&[WorkflowNodeStatus::Completed]));
+        assert!(!empty_only.evaluate(&[GraphNodeStatus::Completed]));
         let empty_then_real = SuccessPolicy {
             cases: vec![
                 SuccessCase {
@@ -198,8 +198,8 @@ mod tests {
             ],
             optional_indices: None,
         };
-        assert!(!empty_then_real.evaluate(&[WorkflowNodeStatus::Failed]));
-        assert!(empty_then_real.evaluate(&[WorkflowNodeStatus::Completed]));
+        assert!(!empty_then_real.evaluate(&[GraphNodeStatus::Failed]));
+        assert!(empty_then_real.evaluate(&[GraphNodeStatus::Completed]));
     }
 
     #[test]
@@ -210,7 +210,7 @@ mod tests {
             }],
             optional_indices: None,
         };
-        let statuses = vec![WorkflowNodeStatus::Completed];
+        let statuses = vec![GraphNodeStatus::Completed];
         assert!(!policy.evaluate(&statuses));
     }
 
@@ -222,7 +222,7 @@ mod tests {
             }],
             optional_indices: None,
         };
-        let statuses = vec![WorkflowNodeStatus::Pending];
+        let statuses = vec![GraphNodeStatus::Pending];
         assert!(!policy.evaluate(&statuses));
     }
 
@@ -234,7 +234,7 @@ mod tests {
             }],
             optional_indices: None,
         };
-        let statuses = vec![WorkflowNodeStatus::Skipped];
+        let statuses = vec![GraphNodeStatus::Skipped];
         assert!(!policy.evaluate(&statuses));
     }
 }

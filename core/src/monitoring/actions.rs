@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 use crate::broker::{BrokerError, PostgresBroker};
 use crate::catalog::CodeEnum;
-use crate::core::workflow::handle_types::WorkflowHandleError;
+use crate::core::workflow::handle_types::RunHandleError;
 use crate::core::workflow::status::RunState;
 use crate::db::Transience;
 use crate::workflow_engine::child_spec::{ChildSpecSource, ChildSpecUnavailable};
@@ -179,24 +179,30 @@ fn task_action_failed(error: TaskActionError) -> ActionOutcome {
     }
 }
 
-fn handle_failed(error: WorkflowHandleError) -> ActionOutcome {
+fn handle_failed(error: RunHandleError) -> ActionOutcome {
     match error {
-        WorkflowHandleError::NotFound { workflow_id, .. } => workflow_not_found(workflow_id),
-        WorkflowHandleError::DatabaseOperationFailed {
+        RunHandleError::NotFound {
+            run_id: workflow_id,
+            ..
+        } => workflow_not_found(workflow_id),
+        RunHandleError::DatabaseOperationFailed {
             message, retryable, ..
         } => database_failed(Transience::of_retryable(retryable), message),
         // Only a resume returns it, and `resume_failure` answers it as resumed.
         // Not retryable: the resume committed, and a repeat answers 409.
-        WorkflowHandleError::ResumeRecoveryFailed { message, .. } => {
+        RunHandleError::ResumeRecoveryFailed { message, .. } => {
             database_failed(Transience::Permanent, message)
         }
         // Stored data that does not parse: the request was valid, and a repeat gets the same
         // answer.
-        WorkflowHandleError::StoredDataInvalid { message, .. } => detail(500, message),
+        RunHandleError::StoredDataInvalid { message, .. } => detail(500, message),
         // Only a sync or blocking form returns it. The web actions call the core's async
         // workflow functions, which never do, so reaching it is a defect (Python raises
         // `AssertionError` in `_handle_failed`).
-        WorkflowHandleError::AsyncContext { workflow_id, .. } => panic!(
+        RunHandleError::AsyncContext {
+            run_id: workflow_id,
+            ..
+        } => panic!(
             "web workflow action for workflow {workflow_id} got ASYNC_CONTEXT; the core's workflow \
              functions never return it"
         ),
@@ -268,15 +274,15 @@ pub async fn pause_workflow_action(broker: &PostgresBroker, workflow_id: Uuid) -
 /// workflow was resumed and the answer says so with a warning. Every other
 /// error is answered as for the other workflow actions. No second status read
 /// guesses whether a failed resume committed.
-fn resume_failure(error: WorkflowHandleError) -> ActionOutcome {
+fn resume_failure(error: RunHandleError) -> ActionOutcome {
     match error {
-        WorkflowHandleError::ResumeRecoveryFailed { .. } => {
+        RunHandleError::ResumeRecoveryFailed { .. } => {
             succeeded("resumed", None, Some(RESUME_RECOVERY_WARNING.to_owned()))
         }
-        WorkflowHandleError::NotFound { .. }
-        | WorkflowHandleError::DatabaseOperationFailed { .. }
-        | WorkflowHandleError::StoredDataInvalid { .. }
-        | WorkflowHandleError::AsyncContext { .. } => handle_failed(error),
+        RunHandleError::NotFound { .. }
+        | RunHandleError::DatabaseOperationFailed { .. }
+        | RunHandleError::StoredDataInvalid { .. }
+        | RunHandleError::AsyncContext { .. } => handle_failed(error),
     }
 }
 
@@ -347,7 +353,7 @@ pub async fn cancel_workflow_action(broker: &PostgresBroker, workflow_id: Uuid) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::workflow::handle_types::WorkflowHandleErrorCode;
+    use crate::core::workflow::handle_types::RunHandleErrorCode;
 
     /// The result word of the log line is Python's: the outcome, else the
     /// code, else `error`.
@@ -481,7 +487,7 @@ mod tests {
                 crate::core::workflow::handle_types::HandleOperation::Resume,
                 crate::core::workflow::handle_types::HandleOperation::Cancel,
             ] {
-                let error = WorkflowHandleError::connect_failed(
+                let error = RunHandleError::connect_failed(
                     &operation,
                     workflow_id,
                     refused_statement(&server_error),
@@ -493,7 +499,7 @@ mod tests {
 
     #[test]
     fn resume_failure_mapping_is_exhaustive() {
-        let error = |code: WorkflowHandleErrorCode| {
+        let error = |code: RunHandleErrorCode| {
             let message = "recovery failed".to_owned();
             let workflow_id = Uuid::nil();
             let cause = || {
@@ -502,61 +508,57 @@ mod tests {
                 ))
             };
             match code {
-                WorkflowHandleErrorCode::WorkflowNotFound => WorkflowHandleError::NotFound {
+                RunHandleErrorCode::RunNotFound => RunHandleError::NotFound {
                     message,
-                    workflow_id,
+                    run_id: workflow_id,
                 },
-                WorkflowHandleErrorCode::DatabaseOperationFailed => {
-                    WorkflowHandleError::DatabaseOperationFailed {
+                RunHandleErrorCode::DatabaseOperationFailed => {
+                    RunHandleError::DatabaseOperationFailed {
                         message,
                         retryable: true,
-                        workflow_id,
+                        run_id: workflow_id,
                         cause: cause(),
                     }
                 }
-                WorkflowHandleErrorCode::StoredDataInvalid => {
-                    WorkflowHandleError::StoredDataInvalid {
-                        message,
-                        workflow_id,
-                        cause: cause(),
-                    }
-                }
-                WorkflowHandleErrorCode::ResumeRecoveryFailed => {
-                    WorkflowHandleError::ResumeRecoveryFailed {
-                        message,
-                        workflow_id,
-                        cause: cause(),
-                    }
-                }
-                WorkflowHandleErrorCode::AsyncContext => WorkflowHandleError::AsyncContext {
+                RunHandleErrorCode::StoredDataInvalid => RunHandleError::StoredDataInvalid {
                     message,
-                    workflow_id,
+                    run_id: workflow_id,
+                    cause: cause(),
                 },
-                WorkflowHandleErrorCode::InvalidWorkflowId => {
+                RunHandleErrorCode::ResumeRecoveryFailed => RunHandleError::ResumeRecoveryFailed {
+                    message,
+                    run_id: workflow_id,
+                    cause: cause(),
+                },
+                RunHandleErrorCode::AsyncContext => RunHandleError::AsyncContext {
+                    message,
+                    run_id: workflow_id,
+                },
+                RunHandleErrorCode::InvalidRunId => {
                     panic!("no handle operation gives {code}")
                 }
             }
         };
         assert_eq!(
-            handle_failed(error(WorkflowHandleErrorCode::WorkflowNotFound)).status_code(),
+            handle_failed(error(RunHandleErrorCode::RunNotFound)).status_code(),
             404
         );
         assert_eq!(
-            handle_failed(error(WorkflowHandleErrorCode::DatabaseOperationFailed)).status_code(),
+            handle_failed(error(RunHandleErrorCode::DatabaseOperationFailed)).status_code(),
             503
         );
         assert_eq!(
-            handle_failed(error(WorkflowHandleErrorCode::ResumeRecoveryFailed)).status_code(),
+            handle_failed(error(RunHandleErrorCode::ResumeRecoveryFailed)).status_code(),
             500
         );
         assert_eq!(
-            handle_failed(error(WorkflowHandleErrorCode::StoredDataInvalid)).status_code(),
+            handle_failed(error(RunHandleErrorCode::StoredDataInvalid)).status_code(),
             500
         );
 
         // Python `test_web_api.py::TestResumeCommittedThenFailed`: the resume
         // committed and its recovery pass failed, so the workflow was resumed.
-        let outcome = resume_failure(error(WorkflowHandleErrorCode::ResumeRecoveryFailed));
+        let outcome = resume_failure(error(RunHandleErrorCode::ResumeRecoveryFailed));
         assert_eq!(outcome.status_code(), 200);
         assert_eq!(
             serde_json::to_value(outcome.body()).unwrap(),
@@ -570,7 +572,7 @@ mod tests {
         // Any other failure of a resume is not a resume, whatever another actor
         // did to the workflow meanwhile.
         {
-            let code = WorkflowHandleErrorCode::DatabaseOperationFailed;
+            let code = RunHandleErrorCode::DatabaseOperationFailed;
             let outcome = resume_failure(error(code));
             assert_eq!(outcome.status_code(), 503);
             assert_eq!(
@@ -579,11 +581,11 @@ mod tests {
             );
         }
         assert_eq!(
-            resume_failure(error(WorkflowHandleErrorCode::WorkflowNotFound)).status_code(),
+            resume_failure(error(RunHandleErrorCode::RunNotFound)).status_code(),
             404
         );
         assert_eq!(
-            resume_failure(error(WorkflowHandleErrorCode::StoredDataInvalid)).status_code(),
+            resume_failure(error(RunHandleErrorCode::StoredDataInvalid)).status_code(),
             500
         );
     }
@@ -609,9 +611,9 @@ mod tests {
     #[test]
     #[should_panic(expected = "got ASYNC_CONTEXT")]
     fn async_context_is_a_defect_of_the_web_workflow_actions() {
-        let _outcome = handle_failed(WorkflowHandleError::AsyncContext {
+        let _outcome = handle_failed(RunHandleError::AsyncContext {
             message: "sync call inside a loop".to_owned(),
-            workflow_id: Uuid::nil(),
+            run_id: Uuid::nil(),
         });
     }
 }

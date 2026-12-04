@@ -47,7 +47,7 @@ use crate::core::task::fn_trait::{
     AsyncTaskFn, BlockingTaskFn, RawTaskResult, RegisteredTask, TaskMetadata,
 };
 use crate::core::task::ResultBlocks;
-use crate::events::{AttemptNumber, AttemptStart, QueueName, RunTrace};
+use crate::events::{AttemptNumber, AttemptStart, QueueName, TaskTrace};
 use crate::process_exit::ProcessExit;
 use crate::test_support::migrated_pool;
 use crate::test_support::sql::{self, TestPool};
@@ -439,7 +439,7 @@ pub(super) fn run_frame(task_id: Uuid, claimed_at: DateTime<Utc>) -> RunFrame {
         claimed_at,
         orphan_self_heal: OrphanSelfHeal::Off,
         work: IsolatedWork::Run,
-        trace: RunTrace::NoCarrier,
+        trace: TaskTrace::NoCarrier,
         input: TaskInputText::new("{}".to_owned()),
     }
 }
@@ -464,7 +464,7 @@ pub(super) fn shared_run_frame(
         claimed_at,
         orphan_self_heal: OrphanSelfHeal::Off,
         work,
-        trace: RunTrace::NoCarrier,
+        trace: TaskTrace::NoCarrier,
         input: TaskInputText::new("{}".to_owned()),
     }
 }

@@ -23,7 +23,7 @@ MAX_TASK_PAGE_LIMIT: Final = monitoring_bounds.MAX_TASK_PAGE_LIMIT
 MAX_BREAKDOWN_LIMIT: Final = monitoring_bounds.MAX_BREAKDOWN_LIMIT
 """Maximum groups in one ``task_breakdown`` answer (the core's bound)."""
 
-MAX_WORKFLOW_RUNS_LIMIT: Final = monitoring_bounds.MAX_WORKFLOW_RUNS_LIMIT
+MAX_RUNS_LIMIT: Final = monitoring_bounds.MAX_RUNS_LIMIT
 """Maximum runs in one ``list_workflow_runs`` answer (the core's bound)."""
 
 
@@ -100,13 +100,13 @@ class WorkflowRunsLimit:
     value: int
 
     def __post_init__(self) -> None:
-        assert 1 <= self.value <= MAX_WORKFLOW_RUNS_LIMIT, (
+        assert 1 <= self.value <= MAX_RUNS_LIMIT, (
             f'illegal workflow runs limit {self.value}'
         )
 
     @classmethod
     def parse(cls, limit: int) -> Result[Self, PageRefused]:
         """Build a limit, or refuse one outside its bounds."""
-        if not 1 <= limit <= MAX_WORKFLOW_RUNS_LIMIT:
-            return Err(_limit_refused(limit, MAX_WORKFLOW_RUNS_LIMIT))
+        if not 1 <= limit <= MAX_RUNS_LIMIT:
+            return Err(_limit_refused(limit, MAX_RUNS_LIMIT))
         return Ok(cls(value=limit))

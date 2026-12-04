@@ -123,14 +123,14 @@ class TestHorsiesError:
     def test_creation_with_code(self) -> None:
         err = HorsiesError(
             message='invalid node id',
-            code=HorsiesErrorCode.WORKFLOW_INVALID_NODE_ID,
+            code=HorsiesErrorCode.GRAPH_INVALID_NODE_ID,
         )
-        assert err.code == HorsiesErrorCode.WORKFLOW_INVALID_NODE_ID
+        assert err.code == HorsiesErrorCode.GRAPH_INVALID_NODE_ID
 
     def test_creation_with_notes_and_help(self) -> None:
         err = HorsiesError(
             message='cycle detected',
-            code=HorsiesErrorCode.WORKFLOW_CYCLE_DETECTED,
+            code=HorsiesErrorCode.GRAPH_CYCLE_DETECTED,
             notes=['task A waits for B', 'task B waits for A'],
             help_text='remove circular dependency',
         )
@@ -182,7 +182,7 @@ class TestHorsiesError:
     def test_format_diagnostic_with_code(self) -> None:
         err = HorsiesError(
             message='cycle detected',
-            code=HorsiesErrorCode.WORKFLOW_CYCLE_DETECTED,
+            code=HorsiesErrorCode.GRAPH_CYCLE_DETECTED,
         )
         formatted = err.format_diagnostic(use_colors=False)
         assert 'error[HRS-007]:' in formatted
@@ -337,7 +337,7 @@ class TestWorkflowValidationError:
     def test_full_error_format(self) -> None:
         err = WorkflowValidationError(
             message='args_from references task not in waits_for',
-            code=HorsiesErrorCode.WORKFLOW_INVALID_ARGS_FROM,
+            code=HorsiesErrorCode.GRAPH_INVALID_ARGS_FROM,
             notes=[
                 "task 'process' args_from['data'] references 'fetch'",
                 "'fetch' must be in waits_for to inject its result",
@@ -502,37 +502,37 @@ class TestErrorCode:
 
     def test_workflow_error_codes_in_range(self) -> None:
         workflow_codes = [
-            HorsiesErrorCode.WORKFLOW_NO_NAME,
-            HorsiesErrorCode.WORKFLOW_NO_NODES,
-            HorsiesErrorCode.WORKFLOW_INVALID_NODE_ID,
-            HorsiesErrorCode.WORKFLOW_DUPLICATE_NODE_ID,
-            HorsiesErrorCode.WORKFLOW_NO_ROOT_TASKS,
-            HorsiesErrorCode.WORKFLOW_INVALID_DEPENDENCY,
-            HorsiesErrorCode.WORKFLOW_CYCLE_DETECTED,
-            HorsiesErrorCode.WORKFLOW_INVALID_ARGS_FROM,
-            HorsiesErrorCode.WORKFLOW_INVALID_CONTEXT_FROM,
-            HorsiesErrorCode.WORKFLOW_CONTEXT_PARAMETER_MISSING,
-            HorsiesErrorCode.WORKFLOW_INVALID_OUTPUT,
-            HorsiesErrorCode.WORKFLOW_INVALID_SUCCESS_POLICY,
-            HorsiesErrorCode.WORKFLOW_INVALID_JOIN,
-            HorsiesErrorCode.WORKFLOW_UNRESOLVED_QUEUE,
-            HorsiesErrorCode.WORKFLOW_UNRESOLVED_PRIORITY,
+            HorsiesErrorCode.GRAPH_BUILDER_NO_NAME,
+            HorsiesErrorCode.GRAPH_NO_NODES,
+            HorsiesErrorCode.GRAPH_INVALID_NODE_ID,
+            HorsiesErrorCode.GRAPH_DUPLICATE_NODE_ID,
+            HorsiesErrorCode.GRAPH_NO_ROOT_NODES,
+            HorsiesErrorCode.GRAPH_INVALID_DEPENDENCY,
+            HorsiesErrorCode.GRAPH_CYCLE_DETECTED,
+            HorsiesErrorCode.GRAPH_INVALID_ARGS_FROM,
+            HorsiesErrorCode.GRAPH_INVALID_CONTEXT_FROM,
+            HorsiesErrorCode.GRAPH_CONTEXT_PARAMETER_MISSING,
+            HorsiesErrorCode.GRAPH_INVALID_OUTPUT,
+            HorsiesErrorCode.GRAPH_INVALID_SUCCESS_POLICY,
+            HorsiesErrorCode.GRAPH_INVALID_JOIN,
+            HorsiesErrorCode.GRAPH_UNRESOLVED_QUEUE,
+            HorsiesErrorCode.GRAPH_UNRESOLVED_PRIORITY,
             HorsiesErrorCode.WORKFLOW_NO_DEFINITION_KEY,
             HorsiesErrorCode.WORKFLOW_DUPLICATE_DEFINITION_KEY,
-            HorsiesErrorCode.WORKFLOW_SUBWORKFLOW_APP_MISSING,
-            HorsiesErrorCode.WORKFLOW_INVALID_KWARG_KEY,
-            HorsiesErrorCode.WORKFLOW_MISSING_REQUIRED_PARAMS,
-            HorsiesErrorCode.WORKFLOW_KWARGS_ARGS_FROM_OVERLAP,
+            HorsiesErrorCode.GRAPH_CHILD_BUILDER_APP_MISSING,
+            HorsiesErrorCode.GRAPH_UNKNOWN_INPUT,
+            HorsiesErrorCode.GRAPH_MISSING_REQUIRED_INPUT,
+            HorsiesErrorCode.GRAPH_INPUT_ARGS_FROM_OVERLAP,
             HorsiesErrorCode.WORKFLOW_SUBWORKFLOW_PARAMS_REQUIRE_BUILD_WITH,
-            HorsiesErrorCode.WORKFLOW_ARGS_FROM_TYPE_MISMATCH,
-            HorsiesErrorCode.WORKFLOW_OUTPUT_TYPE_MISMATCH,
-            HorsiesErrorCode.WORKFLOW_POSITIONAL_ARGS_NOT_SUPPORTED,
-            HorsiesErrorCode.WORKFLOW_CHECK_CASES_REQUIRED,
-            HorsiesErrorCode.WORKFLOW_CHECK_CASE_INVALID,
-            HorsiesErrorCode.WORKFLOW_CHECK_BUILDER_EXCEPTION,
-            HorsiesErrorCode.WORKFLOW_CHECK_UNDECORATED_BUILDER,
-            HorsiesErrorCode.WORKFLOW_INVALID_PRIORITY,
-            HorsiesErrorCode.WORKFLOW_NAIVE_GOOD_UNTIL,
+            HorsiesErrorCode.GRAPH_ARGS_FROM_TYPE_MISMATCH,
+            HorsiesErrorCode.GRAPH_OUTPUT_TYPE_MISMATCH,
+            HorsiesErrorCode.GRAPH_POSITIONAL_INPUT_NOT_SUPPORTED,
+            HorsiesErrorCode.GRAPH_CHECK_CASES_REQUIRED,
+            HorsiesErrorCode.GRAPH_CHECK_CASE_INVALID,
+            HorsiesErrorCode.GRAPH_BUILDER_EXCEPTION,
+            HorsiesErrorCode.GRAPH_SPEC_OUTSIDE_BUILDER,
+            HorsiesErrorCode.GRAPH_INVALID_PRIORITY,
+            HorsiesErrorCode.GRAPH_NAIVE_GOOD_UNTIL,
         ]
         for code in workflow_codes:
             # HRS-001-HRS-099 range
@@ -735,12 +735,12 @@ class TestRaiseCollected:
         report.add(
             WorkflowValidationError(
                 message='err',
-                code=HorsiesErrorCode.WORKFLOW_CYCLE_DETECTED,
+                code=HorsiesErrorCode.GRAPH_CYCLE_DETECTED,
             ),
         )
         with pytest.raises(WorkflowValidationError) as exc_info:
             raise_collected(report)
-        assert exc_info.value.code == HorsiesErrorCode.WORKFLOW_CYCLE_DETECTED
+        assert exc_info.value.code == HorsiesErrorCode.GRAPH_CYCLE_DETECTED
 
     def test_two_errors_raises_multiple(self) -> None:
         report = ValidationReport('test')

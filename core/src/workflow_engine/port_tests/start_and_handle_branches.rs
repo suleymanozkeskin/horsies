@@ -15,7 +15,7 @@ use super::support::{
     ParentLink, WorkflowSeed,
 };
 use crate::broker::workflow_start::ClientStartError;
-use crate::core::{AnyNode, WorkflowNodeStatus};
+use crate::core::{AnyNode, GraphNodeStatus};
 use crate::test_support::child_specs::TestChildSpecs;
 use crate::test_support::sql::{self, TestPool};
 use crate::workflow_engine::error::WorkflowError;
@@ -23,40 +23,40 @@ use crate::workflow_engine::query::{NodeResultsRead, NodesRead};
 
 /// Every node status, in the order of the enum. The match does not compile
 /// when a status is added, so the list follows the enum.
-fn every_node_status() -> Vec<WorkflowNodeStatus> {
+fn every_node_status() -> Vec<GraphNodeStatus> {
     let every = [
-        WorkflowNodeStatus::Pending,
-        WorkflowNodeStatus::Ready,
-        WorkflowNodeStatus::Enqueued,
-        WorkflowNodeStatus::Running,
-        WorkflowNodeStatus::Completed,
-        WorkflowNodeStatus::Failed,
-        WorkflowNodeStatus::Skipped,
+        GraphNodeStatus::Pending,
+        GraphNodeStatus::Ready,
+        GraphNodeStatus::Enqueued,
+        GraphNodeStatus::Running,
+        GraphNodeStatus::Completed,
+        GraphNodeStatus::Failed,
+        GraphNodeStatus::Skipped,
     ];
     for status in every {
         match status {
-            WorkflowNodeStatus::Pending
-            | WorkflowNodeStatus::Ready
-            | WorkflowNodeStatus::Enqueued
-            | WorkflowNodeStatus::Running
-            | WorkflowNodeStatus::Completed
-            | WorkflowNodeStatus::Failed
-            | WorkflowNodeStatus::Skipped => {}
+            GraphNodeStatus::Pending
+            | GraphNodeStatus::Ready
+            | GraphNodeStatus::Enqueued
+            | GraphNodeStatus::Running
+            | GraphNodeStatus::Completed
+            | GraphNodeStatus::Failed
+            | GraphNodeStatus::Skipped => {}
         }
     }
     every.to_vec()
 }
 
 /// The text that the enum writes for `status`.
-fn stored_status(status: WorkflowNodeStatus) -> &'static str {
+fn stored_status(status: GraphNodeStatus) -> &'static str {
     let text = match status {
-        WorkflowNodeStatus::Pending => "PENDING",
-        WorkflowNodeStatus::Ready => "READY",
-        WorkflowNodeStatus::Enqueued => "ENQUEUED",
-        WorkflowNodeStatus::Running => "RUNNING",
-        WorkflowNodeStatus::Completed => "COMPLETED",
-        WorkflowNodeStatus::Failed => "FAILED",
-        WorkflowNodeStatus::Skipped => "SKIPPED",
+        GraphNodeStatus::Pending => "PENDING",
+        GraphNodeStatus::Ready => "READY",
+        GraphNodeStatus::Enqueued => "ENQUEUED",
+        GraphNodeStatus::Running => "RUNNING",
+        GraphNodeStatus::Completed => "COMPLETED",
+        GraphNodeStatus::Failed => "FAILED",
+        GraphNodeStatus::Skipped => "SKIPPED",
     };
     assert_eq!(
         serde_json::to_value(status).expect("a status encodes"),
@@ -285,7 +285,7 @@ async fn the_child_start_stores_a_success_policy_that_names_sub_workflow_nodes()
 /// `TestResults::test_no_workflow_row_is_workflow_not_found`
 /// (`test_workflow_handle_missing_workflow.py`): the node results read of a
 /// missing workflow is absent, not an empty list; a client reads it as
-/// `WORKFLOW_NOT_FOUND`.
+/// `RUN_NOT_FOUND`.
 #[tokio::test]
 async fn the_node_results_of_a_missing_workflow_are_absent() {
     let pool = shared_pool().await;
@@ -299,7 +299,7 @@ async fn the_node_results_of_a_missing_workflow_are_absent() {
 /// `TestTasks::test_no_workflow_row_is_workflow_not_found`
 /// (`test_workflow_handle_missing_workflow.py`): the node read of a missing
 /// workflow is absent, not an empty list; a client reads it as
-/// `WORKFLOW_NOT_FOUND`.
+/// `RUN_NOT_FOUND`.
 #[tokio::test]
 async fn the_nodes_of_a_missing_workflow_are_absent() {
     let pool = shared_pool().await;
@@ -427,7 +427,7 @@ async fn tasks_reads_each_stored_node_status_as_its_enum_member() {
     let read = handle(&pool, workflow_id).tasks().await;
 
     end_workflows(&pool, &[workflow_id]).await;
-    let statuses: Vec<WorkflowNodeStatus> = read
+    let statuses: Vec<GraphNodeStatus> = read
         .expect("tasks()")
         .into_iter()
         .map(|info| info.status)

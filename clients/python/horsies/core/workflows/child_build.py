@@ -5,7 +5,7 @@ its statement; a step that promotes a sub-workflow node builds its child
 before it calls ``horsies_run_child_start``. Both take the same steps,
 in the order of ``enqueue_subworkflow_task`` (``core/workflows/engine.py``):
 
-1. the depth limit (``MAX_SUBWORKFLOW_DEPTH``), which the core checks before
+1. the depth limit (``MAX_CHILD_GRAPH_DEPTH``), which the core checks before
    it asks for the child;
 2. the lookup of the child builder by its registered name, on the app;
 3. the node input: the stored kwargs, decoded against the signature of the
@@ -59,7 +59,7 @@ from horsies.core.models.workflow.allow_failed import (
     AllowFailedNone,
     AllowFailedOnly,
 )
-from horsies.core.models.workflow.limits import MAX_SUBWORKFLOW_DEPTH
+from horsies.core.models.workflow.limits import MAX_CHILD_GRAPH_DEPTH
 from horsies.core.models.workflow.nodes import node_target_name, stored_kwargs
 from horsies.core.types.result import Err, Ok
 from horsies.core.workflows.registry import BuilderFound, BuilderNotRegistered, find_builder
@@ -479,7 +479,7 @@ def _app_missing_failed(node: ChildOfNode) -> ChildBuildFailed:
         node,
         WorkflowValidationError(
             message='Broker missing app reference for subworkflow',
-            code=HorsiesErrorCode.WORKFLOW_SUBWORKFLOW_APP_MISSING,
+            code=HorsiesErrorCode.GRAPH_CHILD_BUILDER_APP_MISSING,
             notes=[
                 'Child graphs require a Horsies app instance to find the child builder',
                 'Ensure broker.app is set (Horsies.get_broker() does this automatically)',
@@ -496,7 +496,7 @@ def build_child_within_depth(
     child_depth: int,
 ) -> ChildBuild:
     """The child of ``node`` at ``child_depth``, which the core checked against
-    ``MAX_SUBWORKFLOW_DEPTH`` before it asks: the lookup of the builder, the
+    ``MAX_CHILD_GRAPH_DEPTH`` before it asks: the lookup of the builder, the
     input, ``builder.build``, then the node rows. Does no I/O; it runs the
     child builder.
 
@@ -510,9 +510,9 @@ def build_child_within_depth(
             the task function and from a spec that the builder proved, so
             this is a defect.
     """
-    assert child_depth <= MAX_SUBWORKFLOW_DEPTH, (
+    assert child_depth <= MAX_CHILD_GRAPH_DEPTH, (
         f'the child of {node.workflow_name}:{node.task_index} is at depth {child_depth}, '
-        f'past the limit {MAX_SUBWORKFLOW_DEPTH}; the depth check comes first'
+        f'past the limit {MAX_CHILD_GRAPH_DEPTH}; the depth check comes first'
     )
     app = broker.app
     if app is None:

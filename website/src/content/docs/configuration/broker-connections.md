@@ -195,8 +195,8 @@ that call. Nothing runs.
 | `send()`, `resend()` | `TaskSendAsyncContext` (`TaskSendErrorCode.ASYNC_CONTEXT`); the error keeps the payload for `resend_async()` |
 | `app.get_raw_result()`, `app.get_task_info()`, `app.ping_database()`, `app.ping_workers()`, `app.list_worker_states()`, `app.get_worker_state()`, `app.get_worker_state_history()`, `app.get_stale_tasks()`, `app.get_expired_tasks()`, `TaskHandle.info()`, `broker.enqueue()`, `broker.get_task_info()`, `broker.get_raw_result_record()`, `broker.close()` | `DatabaseAsyncContext` (`DatabaseErrorCode.ASYNC_CONTEXT`) |
 | `TaskHandle.get()`, `WorkflowHandle.get()`, `WorkflowHandle.result_for()`, `app.get_result()` | `Err(ReadAsyncContext(...))` (`RetrievalCode.ASYNC_CONTEXT`), not kept by the handle |
-| `WorkflowHandle.status()`, `.results()`, `.nodes()`, `.cancel()`, `.pause()`, `.resume()`, `pause_workflow()`, `resume_workflow()` | `WorkflowHandleAsyncContext` (`WorkflowHandleErrorCode.ASYNC_CONTEXT`) |
-| `spec.start()`, `spec.resend_start()` | `WorkflowStartAsyncContext` (`WorkflowStartErrorCode.ASYNC_CONTEXT`); the error keeps the workflow id for `resend_start_async()` |
+| `WorkflowHandle.status()`, `.results()`, `.nodes()`, `.cancel()`, `.pause()`, `.resume()`, `pause_workflow()`, `resume_workflow()` | `RunHandleAsyncContext` (`RunHandleErrorCode.ASYNC_CONTEXT`) |
+| `spec.start()`, `spec.resend_start()` | `RunStartAsyncContext` (`RunStartErrorCode.ASYNC_CONTEXT`); the error keeps the workflow id for `resend_start_async()` |
 | `app.check(live=True)` | `HRS-217` (`CHECK_LIVE_ASYNC_CONTEXT`); the live check does not connect |
 
 On such a thread, use the `*_async` form:

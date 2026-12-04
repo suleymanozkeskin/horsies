@@ -413,7 +413,7 @@ fn a_child_that_cannot_load_or_is_too_deep_fails_its_node() {
     let too_deep = host_build(
         &owed(
             workflow_id,
-            crate::workflow_engine::start::MAX_SUBWORKFLOW_DEPTH,
+            crate::workflow_engine::start::MAX_CHILD_GRAPH_DEPTH,
             CHILD_KEY,
         ),
         build,
@@ -450,7 +450,7 @@ fn the_depth_limit_is_checked_before_the_child_definition_is_resolved() {
     let children = children_with_child();
     let build: &dyn ChildSpecSource = &children;
     let missing_key = "tests.child_start.missing.v1";
-    let depth_limit = crate::workflow_engine::start::MAX_SUBWORKFLOW_DEPTH;
+    let depth_limit = crate::workflow_engine::start::MAX_CHILD_GRAPH_DEPTH;
 
     let past = failure_error(
         host_build(&owed(workflow_id, depth_limit, missing_key), build).expect("host build"),
