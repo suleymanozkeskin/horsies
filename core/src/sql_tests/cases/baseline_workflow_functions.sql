@@ -1171,7 +1171,10 @@ DECLARE
     v_wf uuid := '00000000-0000-7000-8000-000000000411';
 BEGIN
     PERFORM * FROM wft_start1(v_wf, 'fail', '[{"idx":0},{"idx":1,"deps":[0]}]');
-    UPDATE horsies_runs SET status = 'CANCELLED', completed_at = now() WHERE id = v_wf;
+    UPDATE horsies_runs
+    SET status = 'CANCELLED', completed_at = now(), cancel_task_policy = 'PENDING_OR_CLAIMED_ONLY',
+        cancel_actions = 'SKIP_IF_NOT_COMPLETE_ACTIONS'
+    WHERE id = v_wf;
     PERFORM wft_check(wft_finish(v_wf, 0, wft_ok('1')) = 'APPLIED_WORKFLOW_ENDED', 'ended workflow: disposition');
     PERFORM wft_check((wft_node(v_wf, 0)).status = 'COMPLETED' AND (wft_node(v_wf, 1)).status = 'PENDING'
                       AND (wft_workflow(v_wf)).status = 'CANCELLED',
@@ -2280,7 +2283,10 @@ BEGIN
     v_cancelled_task := wft_task_of(v_cancelled, 0);
     v_expired_task := wft_task_of(v_expired, 0);
     UPDATE horsies_runs SET status = 'PAUSED' WHERE id = v_paused;
-    UPDATE horsies_runs SET status = 'CANCELLED', completed_at = now() WHERE id = v_cancelled;
+    UPDATE horsies_runs
+    SET status = 'CANCELLED', completed_at = now(), cancel_task_policy = 'PENDING_OR_CLAIMED_ONLY',
+        cancel_actions = 'SKIP_IF_NOT_COMPLETE_ACTIONS'
+    WHERE id = v_cancelled;
     UPDATE horsies_runs SET status = 'EXPIRED', completed_at = now() WHERE id = v_expired;
     PERFORM wft_claim(v_run_task, v_claimed);
     PERFORM wft_claim(v_paused_task, v_claimed);
@@ -2421,7 +2427,10 @@ BEGIN
     v_held := wft_task_of(v_wf, 0);
     v_requeued := wft_task_of(v_wf, 1);
     PERFORM wft_claim(v_held, v_claimed);
-    UPDATE horsies_runs SET status = 'CANCELLED', completed_at = now() WHERE id = v_wf;
+    UPDATE horsies_runs
+    SET status = 'CANCELLED', completed_at = now(), cancel_task_policy = 'PENDING_OR_CLAIMED_ONLY',
+        cancel_actions = 'SKIP_IF_NOT_COMPLETE_ACTIONS'
+    WHERE id = v_wf;
     SELECT * INTO v_row FROM horsies_run_task_stop_before_start(v_held, 'worker-1', v_claimed, '{}', TRUE);
     PERFORM wft_check(v_row.outcome = 'CANCELLED' AND v_row.move_outcome = 'APPLIED'
                       AND wft_moved(v_held) = 'CANCELLED:RUN_CANCEL_CLAIM'

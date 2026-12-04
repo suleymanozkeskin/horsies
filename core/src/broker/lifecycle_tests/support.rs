@@ -580,13 +580,15 @@ pub(super) async fn seed_workflow(pool: &TestPool, workflow_id: Uuid, status: &s
             id, name, definition_key, status, on_error, output_node_index,
             success_policy, result, error, parent_run_id, parent_node_index,
             root_run_id, depth, sent_at, created_at, started_at, completed_at,
-            updated_at, form, build_stage
+            updated_at, form, build_stage, cancel_task_policy, cancel_actions
         ) VALUES (
             $1, 'lifecycle_workflow', 'lifecycle.workflow.v1', $2, 'fail', NULL,
             NULL, NULL, NULL, NULL, NULL,
             $1, 0, NOW(), NOW(), NOW(),
             CASE WHEN $2 IN ('COMPLETED', 'FAILED', 'CANCELLED', 'EXPIRED') THEN NOW() END,
-            NOW(), 'GRAPH', 'BUILT'
+            NOW(), 'GRAPH', 'BUILT',
+            CASE WHEN $2 = 'CANCELLED' THEN 'PENDING_OR_CLAIMED_ONLY' END,
+            CASE WHEN $2 = 'CANCELLED' THEN 'SKIP_IF_NOT_COMPLETE_ACTIONS' END
         )",
     )
     .bind(workflow_id)

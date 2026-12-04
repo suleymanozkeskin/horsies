@@ -223,10 +223,12 @@ async fn seed_workflow(pool: &TestPool, id: &str, status: &str) {
         "INSERT INTO horsies_runs (
             id, name, status, on_error, output_node_index,
             definition_key, depth, root_run_id,
-            sent_at, created_at, started_at, updated_at, form, build_stage
+            sent_at, created_at, started_at, updated_at, form, build_stage, cancel_task_policy, cancel_actions
         ) VALUES (
             $1, 'matrix_wf', $2, 'fail', NULL, 'test.matrix.v1', 0, $1,
-            NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT'
+            NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT',
+            CASE WHEN $2 = 'CANCELLED' THEN 'PENDING_OR_CLAIMED_ONLY' END,
+            CASE WHEN $2 = 'CANCELLED' THEN 'SKIP_IF_NOT_COMPLETE_ACTIONS' END
         )",
     )
     .bind(Uuid::parse_str(id).expect("UUID workflow id"))

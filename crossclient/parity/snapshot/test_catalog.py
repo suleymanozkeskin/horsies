@@ -137,6 +137,9 @@ BASELINE_COLUMNS_BY_SOURCE: Final = (
     ('migration 1035: horsies_run_phase2_pending', 1),
     ('migration 1035: horsies_run_phase2_quarantine', 1),
     ('migration 1037: horsies_tasks', 3),
+    ('migration 1039: horsies_runs', 2),
+    ('migration 1039: the new table horsies_run_actions', 24),
+    ('migration 1039: the new table horsies_graph_node_actions', 10),
     ('tableoid of the two partitioned parents', 2),
 )
 """The columns that the baseline catalog has a rule for, by the migration
@@ -150,9 +153,10 @@ def test_baseline_catalog_has_a_rule_for_each_column_of_the_migration_chain() ->
     # 1001, horsies_release_line of migration 1012, horsies_installation of
     # migration 1013, horsies_command_answers of migration 1019,
     # horsies_worker_capabilities of migration 1020,
-    # horsies_task_history_leaf_losses of migration 1030, and
-    # horsies_notice_outbox and horsies_notice_overflow of migration 1034.
-    assert len(BASELINE_CATALOG.tables) == 29
+    # horsies_task_history_leaf_losses of migration 1030,
+    # horsies_notice_outbox and horsies_notice_overflow of migration 1034, and
+    # horsies_run_actions and horsies_graph_node_actions of migration 1039.
+    assert len(BASELINE_CATALOG.tables) == 31
     assert sum(len(table.columns) for table in BASELINE_CATALOG.tables) == sum(
         count for _, count in BASELINE_COLUMNS_BY_SOURCE
     )

@@ -391,12 +391,17 @@ async def create_workflow(
                 id, name, definition_key, status, on_error, output_node_index,
                 success_policy, result, error, parent_run_id,
                 parent_node_index, root_run_id, depth, sent_at,
-                created_at, started_at, completed_at, updated_at, form, build_stage
+                created_at, started_at, completed_at, updated_at, form, build_stage,
+                cancel_task_policy, cancel_actions
             ) VALUES (
                 CAST(:workflow_id AS uuid), 'it.workflow', NULL, :status,
                 'fail', NULL, NULL, NULL, NULL, NULL,
                 NULL, CAST(:workflow_id AS uuid), 0, now(),
-                now(), now(), NULL, now(), 'GRAPH', 'BUILT'
+                now(), now(), NULL, now(), 'GRAPH', 'BUILT',
+                CASE WHEN CAST(:status AS text) = 'CANCELLED'
+                    THEN 'PENDING_OR_CLAIMED_ONLY' END,
+                CASE WHEN CAST(:status AS text) = 'CANCELLED'
+                    THEN 'SKIP_IF_NOT_COMPLETE_ACTIONS' END
             )
             """
         ),

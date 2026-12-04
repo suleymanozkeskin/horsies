@@ -333,7 +333,12 @@ async fn the_parent_node_of_an_ended_parent_is_written_once() {
             .result(serde_json::to_string(&ok(serde_json::json!(1))).expect("encode the output")),
     )
     .await;
-    sql::query("UPDATE horsies_runs SET status = 'CANCELLED', completed_at = NOW() WHERE id = $1")
+    sql::query(
+        "UPDATE horsies_runs
+         SET status = 'CANCELLED', completed_at = NOW(),
+             cancel_task_policy = 'PENDING_OR_CLAIMED_ONLY', cancel_actions = 'SKIP_IF_NOT_COMPLETE_ACTIONS'
+         WHERE id = $1",
+    )
         .bind(parent_id)
         .execute(&pool)
         .await
@@ -630,7 +635,12 @@ async fn a_completion_check_does_not_resurrect_a_cancelled_workflow() {
             .result(serde_json::to_string(&ok(serde_json::json!(1))).expect("encode the output")),
     )
     .await;
-    sql::query("UPDATE horsies_runs SET status = 'CANCELLED', completed_at = NULL WHERE id = $1")
+    sql::query(
+        "UPDATE horsies_runs
+         SET status = 'CANCELLED', completed_at = NULL,
+             cancel_task_policy = 'PENDING_OR_CLAIMED_ONLY', cancel_actions = 'SKIP_IF_NOT_COMPLETE_ACTIONS'
+         WHERE id = $1",
+    )
         .bind(workflow_id)
         .execute(&pool)
         .await

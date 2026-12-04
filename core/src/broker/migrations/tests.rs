@@ -7365,25 +7365,24 @@ fn the_run_function_names_is_the_thirty_seventh_migration() {
     );
 }
 
-/// Migration 1037 is the newest link of the chain: it publishes the history
-/// readers again (the provenance reader returns the origin), declares no
-/// index step, admits no client family, takes the exclusive lock, and its
-/// checksum is SHA-384 of its file. Its text names no schema and holds no
-/// transaction control; at the top level it creates, drops, inserts and
-/// deletes no table. Each function that it drops is created again in its
-/// function section, except the staged provenance reader, which the reader
-/// publication creates, and the functions of the stored-code and stored-key
-/// rewrites (`horsies_stored_*`), which it creates (`CREATE FUNCTION`) and
-/// drops. The file list of the harnesses ends with this file.
+/// Migration 1037 is the thirty-eighth link of the chain: it publishes the
+/// history readers again (the provenance reader returns the origin),
+/// declares no index step, admits no client family, takes the exclusive
+/// lock, and its checksum is SHA-384 of its file. Its text names no schema
+/// and holds no transaction control; at the top level it creates, drops,
+/// inserts and deletes no table. Each function that it drops is created
+/// again in its function section, except the staged provenance reader,
+/// which the reader publication creates, and the functions of the
+/// stored-code and stored-key rewrites (`horsies_stored_*`), which it
+/// creates (`CREATE FUNCTION`) and drops. The file list of the harnesses
+/// holds this file at its place.
 #[test]
-fn the_task_origin_is_the_newest_migration() {
+fn the_task_origin_is_the_thirty_eighth_migration() {
     let chain = embedded_migrations();
-    let (version, name, text) = *LATER_MIGRATION_FILES
-        .last()
-        .expect("the chain has migrations after the baseline");
-    let migration = chain.last().expect("the chain is not empty");
-    assert_eq!(chain.len(), LATER_MIGRATION_FILES.len() + 1);
-    assert_eq!(chain.len() - 1, advance_self_healing_position() + 13);
+    let (version, name, text) = LATER_MIGRATION_FILES[36];
+    let position = advance_self_healing_position() + 13;
+    let migration = &chain[position];
+    assert_eq!(position, 37);
     assert_eq!(version, TASK_ORIGIN_MIGRATION_VERSION);
     assert_eq!(migration.version, 1037);
     assert_eq!(migration.description, "task origin");
@@ -7395,10 +7394,7 @@ fn the_task_origin_is_the_newest_migration() {
         ClientFamily::Rust,
         ClientFamily::TypeScript,
     ] {
-        assert_eq!(
-            family_row_at(chain, chain.len() - 1, own),
-            FamilyRow::NotWritten
-        );
+        assert_eq!(family_row_at(chain, position, own), FamilyRow::NotWritten);
     }
     assert_eq!(migration.readers, ReaderPublication::PublishedWithMigration);
     assert!(migration.exact_indexes.is_empty());
@@ -7408,7 +7404,6 @@ fn the_task_origin_is_the_newest_migration() {
         migration.checksum.as_slice(),
         Sha384::digest(text.as_bytes()).as_slice()
     );
-    assert_eq!(expected_schema_version(), TASK_ORIGIN_MIGRATION_VERSION);
     assert!(
         !text.contains("public."),
         "the migration names the public schema"
@@ -7458,11 +7453,104 @@ fn the_task_origin_is_the_newest_migration() {
     );
     let files = migration_sql_file_texts();
     assert_eq!(
+        files[BASELINE_SQL_FILE_TEXTS.len() + 36],
+        (version, name, text)
+    );
+}
+
+/// The tables that migration 1039 creates.
+const RUN_ACTION_RECORDS_TABLES: [&str; 2] = ["horsies_run_actions", "horsies_graph_node_actions"];
+
+/// Migration 1039 is the newest link of the chain: it publishes no reader,
+/// declares no index step, admits no client family, takes the exclusive lock
+/// (CHECKs validated on two existing tables, an index built on
+/// `horsies_runs`, the cancelled runs written), and its checksum is SHA-384
+/// of its file. Its text names no schema and holds no transaction control.
+/// At the top level it creates the two action tables and drops no table,
+/// inserts and deletes no row, writes only `horsies_runs` (the cancel policy
+/// of the cancelled runs), drops and creates no function, and replaces
+/// `horsies_run_cancel` in place. The file list of the harnesses ends with
+/// this file.
+#[test]
+fn the_run_action_records_is_the_newest_migration() {
+    let chain = embedded_migrations();
+    let (version, name, text) = *LATER_MIGRATION_FILES
+        .last()
+        .expect("the chain has migrations after the baseline");
+    let migration = chain.last().expect("the chain is not empty");
+    assert_eq!(chain.len(), LATER_MIGRATION_FILES.len() + 1);
+    assert_eq!(chain.len() - 1, advance_self_healing_position() + 14);
+    assert_eq!(version, RUN_ACTION_RECORDS_MIGRATION_VERSION);
+    assert_eq!(migration.version, 1039);
+    assert_eq!(migration.description, "run action records");
+    assert_eq!(migration.locking, MigrationLocking::Exclusive);
+    assert_eq!(migration.contract, ContractChange::NeedsAdvance);
+    assert!(migration.admitted_families.is_empty());
+    for own in [
+        ClientFamily::Python,
+        ClientFamily::Rust,
+        ClientFamily::TypeScript,
+    ] {
+        assert_eq!(
+            family_row_at(chain, chain.len() - 1, own),
+            FamilyRow::NotWritten
+        );
+    }
+    assert_eq!(migration.readers, ReaderPublication::NotPublished);
+    assert!(migration.exact_indexes.is_empty());
+    assert!(migration.retired_indexes.is_empty());
+    assert_eq!(migration.script.sql(), text);
+    assert_eq!(
+        migration.checksum.as_slice(),
+        Sha384::digest(text.as_bytes()).as_slice()
+    );
+    assert_eq!(
+        expected_schema_version(),
+        RUN_ACTION_RECORDS_MIGRATION_VERSION
+    );
+    assert!(
+        !text.contains("public."),
+        "the migration names the public schema"
+    );
+    let mut created_tables: Vec<&str> = Vec::new();
+    for statement in top_level_lines(text) {
+        let upper = statement.to_uppercase();
+        assert!(
+            !["BEGIN;", "COMMIT;", "ROLLBACK;", "START TRANSACTION;"].contains(&upper.as_str()),
+            "the migration holds transaction control: {statement}"
+        );
+        for refused in [
+            "DROP TABLE",
+            "DROP FUNCTION",
+            "CREATE FUNCTION",
+            "INSERT ",
+            "DELETE ",
+        ] {
+            assert!(
+                !upper.starts_with(refused),
+                "the migration drops a table, changes a function form or inserts or deletes rows: {statement}"
+            );
+        }
+        if upper.starts_with("UPDATE ") {
+            assert_eq!(statement, "UPDATE horsies_runs", "the one write");
+        }
+        if let Some(rest) = statement.strip_prefix("CREATE TABLE ") {
+            created_tables.push(rest.trim_end_matches(" ("));
+        }
+    }
+    assert_eq!(created_tables, RUN_ACTION_RECORDS_TABLES);
+    assert_eq!(
+        function_names(text, "CREATE OR REPLACE FUNCTION "),
+        ["horsies_run_cancel"]
+    );
+    let files = migration_sql_file_texts();
+    assert_eq!(
         files.len(),
         BASELINE_SQL_FILE_TEXTS.len() + LATER_MIGRATION_FILES.len()
     );
     assert_eq!(files.last(), Some(&(version, name, text)));
 }
+
 /// The run rows that a database settled at the line before this build's
 /// holds: a top-level workflow in each of the seven stored states; eight
 /// nodes of the RUNNING workflow, one in each node state, node 1 with
@@ -9285,7 +9373,7 @@ fn upgraded_graph_task_input() -> UpgradedGraphTaskInput {
 /// A graph node task that 0.8.2 enqueued holds the old context keys in its
 /// input, and the input build of a worker of this build (the Rust and the
 /// TypeScript worker) refuses them with `WORKER_SERIALIZATION_ERROR`. After
-/// `horsies upgrade` (migrations 1010 to 1037), the claim of a worker of
+/// `horsies upgrade` (migrations 1010 to 1039), the claim of a worker of
 /// this build reads the input with the new keys, and the input that the task
 /// gets holds the public context: `workflow_id` (the run) and `task_index`
 /// (the node).
@@ -12705,6 +12793,7 @@ fn each_migration_declares_how_it_locks() {
             (1035, exclusive),
             (1036, online),
             (1037, exclusive),
+            (1039, exclusive),
         ]
     );
 }
@@ -12714,7 +12803,7 @@ fn each_migration_declares_how_it_locks() {
 /// upgrades); the release line (1012); a constraint added to an existing
 /// table (1014, 1021, 1024); a function form that an earlier build calls
 /// dropped (1018, 1020, 1026); every migration of release line 3 (1030 to
-/// 1037, from [`RELEASE_LINE_START_MIGRATION_VERSION`]). A new migration adds
+/// 1039, from [`RELEASE_LINE_START_MIGRATION_VERSION`]). A new migration adds
 /// its line.
 #[test]
 fn each_migration_declares_its_contract_change() {
@@ -12730,7 +12819,7 @@ fn each_migration_declares_its_contract_change() {
         needs_advance,
         vec![
             1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1009, 1012, 1014, 1018, 1020, 1021,
-            1024, 1026, 1030, 1031, 1032, 1033, 1034, 1035, 1036, 1037,
+            1024, 1026, 1030, 1031, 1032, 1033, 1034, 1035, 1036, 1037, 1039,
         ]
     );
 }
@@ -12743,7 +12832,7 @@ fn the_migrations_of_an_advance_are_the_exclusive_and_the_needs_advance_ones() {
         advance_migration_versions(),
         vec![
             1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1009, 1012, 1014, 1018, 1020, 1021,
-            1024, 1026, 1030, 1031, 1032, 1033, 1034, 1035, 1036, 1037,
+            1024, 1026, 1030, 1031, 1032, 1033, 1034, 1035, 1036, 1037, 1039,
         ]
     );
 }
@@ -14749,7 +14838,7 @@ fn the_line_of_a_chain_starts_at_the_first_migration_of_this_line() {
 }
 
 /// An install through a migration of this build's line other than the
-/// newest (1030 to 1036) is refused with the next migration, which runs
+/// newest (1030 to 1037) is refused with the next migration, which runs
 /// only in an advance; an install through any migration of the line before
 /// or through the newest one is not.
 #[test]

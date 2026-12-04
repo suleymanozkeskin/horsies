@@ -1110,7 +1110,9 @@ mod tests {
             terminalize_workflow_task(&pool, task_id).await;
             sql::query(
                 "UPDATE horsies_runs
-                 SET status = $2, completed_at = NOW(), updated_at = NOW()
+                 SET status = $2, completed_at = NOW(), updated_at = NOW(),
+                     cancel_task_policy = CASE WHEN $2 = 'CANCELLED' THEN 'PENDING_OR_CLAIMED_ONLY' END,
+                     cancel_actions = CASE WHEN $2 = 'CANCELLED' THEN 'SKIP_IF_NOT_COMPLETE_ACTIONS' END
                  WHERE id = $1",
             )
             .bind(workflow_id)
@@ -1684,7 +1686,9 @@ mod tests {
         sql::query(
             "UPDATE horsies_runs
              SET status = $2, error = '{\"error_code\":\"ENDED_BEFORE\"}',
-                 completed_at = NOW() - INTERVAL '1 hour', updated_at = NOW()
+                 completed_at = NOW() - INTERVAL '1 hour', updated_at = NOW(),
+                 cancel_task_policy = CASE WHEN $2 = 'CANCELLED' THEN 'PENDING_OR_CLAIMED_ONLY' END,
+                 cancel_actions = CASE WHEN $2 = 'CANCELLED' THEN 'SKIP_IF_NOT_COMPLETE_ACTIONS' END
              WHERE id = $1",
         )
         .bind(workflow_id)

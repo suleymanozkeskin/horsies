@@ -2157,6 +2157,24 @@ expect = "fail"
 timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
 
+# ---- Run action records: a run whose intended end is CANCELLED runs its actions ----
+
+[[check]]
+id = "cancel-intended-end-runs-the-actions"
+file = "core/migrations/1039_run_action_records.sql"
+find = '''
+        intended_end IS DISTINCT FROM 'CANCELLED'
+        OR cancel_actions IS NOT DISTINCT FROM 'RUN_IF_NOT_COMPLETE_ACTIONS'
+'''
+replace = '''
+        intended_end IS DISTINCT FROM 'CANCELLED'
+        OR cancel_actions IS NOT NULL
+'''
+command = 'cargo test -p horsies-core --lib -- sql_tests::run_action_records_sql::a_run_whose_intended_end_is_cancelled_refuses_a_skip_of_its_actions --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_runactrec_" }
+
 # ---- Task origin: the task list route answers the origin under the key that the web UI reads ----
 
 [[check]]

@@ -4116,12 +4116,14 @@ mod tests {
         sql::query(
             "INSERT INTO horsies_runs (
                 id, name, status, on_error, definition_key, depth, root_run_id,
-                sent_at, created_at, started_at, updated_at, completed_at, form, build_stage
+                sent_at, created_at, started_at, updated_at, completed_at, form, build_stage,
+                cancel_task_policy, cancel_actions
             ) VALUES (
                 $1, 'ret_wf', 'CANCELLED', 'fail', 'test.ret.v1', 0, $1,
                 NOW() - INTERVAL '2 hours', NOW() - INTERVAL '2 hours',
                 NOW() - INTERVAL '2 hours', NOW() - INTERVAL '2 hours',
-                NOW() - INTERVAL '2 hours', 'GRAPH', 'BUILT'
+                NOW() - INTERVAL '2 hours', 'GRAPH', 'BUILT',
+                'PENDING_OR_CLAIMED_ONLY', 'SKIP_IF_NOT_COMPLETE_ACTIONS'
             )",
         )
         .bind(wf_id)

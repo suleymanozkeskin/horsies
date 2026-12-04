@@ -13,6 +13,31 @@ there is no migration contract between pre-1.0 versions.
 
 ## Unreleased
 
+- **Core: the action records of a run and the cancel policy of a run
+  (migration 1039).** New table `horsies_run_actions`: one row per
+  registered action of a run, with the task insert fields and the node
+  output copied at registration, its place in the run (`completion_seq`),
+  its kind (`OWN` or `ATTACHED`), its state (`REGISTERED`, `RUNNING`,
+  `RETRY_WAIT`, `FAILED`, `DONE`, `SKIPPED` or `NOT_RUN`) and its retry
+  facts. New table `horsies_graph_node_actions`: the action that a task
+  node declares, one row per declaring node. No function writes either
+  table yet. The event kind CHECK of `horsies_run_events` admits the kinds
+  `BLOCK_RETRIED` (with the blocked reason that the retry cleared),
+  `ATTACHED_ACTIONS_STARTED` and `ATTACHED_ACTIONS_ENDED`, an operator
+  reason on `RUN_ENDED`, and an `ACTION_SKIPPED` row with no task; an
+  operator reason holds 1 to 1,024 bytes and a signal key 1 to 255 bytes.
+  New columns of `horsies_runs`: `cancel_task_policy`
+  (`PENDING_OR_CLAIMED_ONLY` or `INCLUDE_RUNNING`) and `cancel_actions`
+  (`RUN_IF_NOT_COMPLETE_ACTIONS` or `SKIP_IF_NOT_COMPLETE_ACTIONS`). Both
+  are set exactly on a run whose status or intended end is `CANCELLED`,
+  and a run whose intended end is `CANCELLED` holds
+  `RUN_IF_NOT_COMPLETE_ACTIONS`. The migration writes
+  `PENDING_OR_CLAIMED_ONLY` and `SKIP_IF_NOT_COMPLETE_ACTIONS` on each
+  `CANCELLED` run, and the user cancel writes the same two values on each
+  run that it ends. A tool that writes a `CANCELLED` run directly must
+  write both columns. The migration is `Exclusive` and runs in the advance
+  to release line 3.
+
 - **Web UI: run states and task origin.** The run list filter and the run views
   use the run states `ACTIVE`, `PAUSED`, `BLOCKED`,
   `RUNNING_IF_NOT_COMPLETE_ACTIONS`, `COMPLETED`, `FAILED`, `CANCELLED` and

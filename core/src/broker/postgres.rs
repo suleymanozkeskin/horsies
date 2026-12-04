@@ -4420,7 +4420,14 @@ mod filter_non_runnable_tests {
         for status in ["PAUSED", "CANCELLED", "ACTIVE"] {
             let workflow_id = Uuid::new_v4();
             sql::query(
-                "INSERT INTO horsies_runs(id,name,status,on_error,depth,root_run_id,sent_at,created_at,updated_at, form, build_stage) VALUES($1,'lookup_test',$2,'fail',0,$1,NOW(),NOW(),NOW(), 'GRAPH', 'BUILT')",
+                "INSERT INTO horsies_runs(
+                     id, name, status, on_error, depth, root_run_id, sent_at, created_at, updated_at, form,
+                     build_stage, cancel_task_policy, cancel_actions
+                 ) VALUES (
+                     $1, 'lookup_test', $2, 'fail', 0, $1, NOW(), NOW(), NOW(), 'GRAPH', 'BUILT',
+                     CASE WHEN $2 = 'CANCELLED' THEN 'PENDING_OR_CLAIMED_ONLY' END,
+                     CASE WHEN $2 = 'CANCELLED' THEN 'SKIP_IF_NOT_COMPLETE_ACTIONS' END
+                 )",
             )
             .bind(workflow_id)
             .bind(status)

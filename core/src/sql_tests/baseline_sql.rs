@@ -29,12 +29,12 @@ use crate::broker::migrations::{
     NO_CAPABLE_WORKER_GRACE_MIGRATION_VERSION, OUTPUTLESS_PLAIN_RESULT_MIGRATION_VERSION,
     RELEASE_LINE_MIGRATION_VERSION, RELEASE_UNSTARTED_ATTEMPT_MIGRATION_VERSION,
     RERUN_IN_MIGRATION_VERSION, RERUN_IN_VALIDATE_MIGRATION_VERSION,
-    RETRY_POLICY_KEYS_AND_CUSTOM_CATEGORY_MIGRATION_VERSION, RUN_CLAIM_STATES_MIGRATION_VERSION,
-    RUN_FUNCTION_NAMES_MIGRATION_VERSION, RUN_TABLES_MIGRATION_VERSION,
-    SCHEDULE_REFUSED_FIRES_MIGRATION_VERSION, SEND_IN_MIGRATION_VERSION,
-    START_COMMAND_FINGERPRINT_MIGRATION_VERSION, START_REFUSAL_MIGRATION_VERSION,
-    SUB_WORKFLOW_FAILED_CODE_MIGRATION_VERSION, TASK_ORIGIN_MIGRATION_VERSION,
-    TERMINALIZATION_MISS_CLAIM_GENERATION_MIGRATION_VERSION,
+    RETRY_POLICY_KEYS_AND_CUSTOM_CATEGORY_MIGRATION_VERSION, RUN_ACTION_RECORDS_MIGRATION_VERSION,
+    RUN_CLAIM_STATES_MIGRATION_VERSION, RUN_FUNCTION_NAMES_MIGRATION_VERSION,
+    RUN_TABLES_MIGRATION_VERSION, SCHEDULE_REFUSED_FIRES_MIGRATION_VERSION,
+    SEND_IN_MIGRATION_VERSION, START_COMMAND_FINGERPRINT_MIGRATION_VERSION,
+    START_REFUSAL_MIGRATION_VERSION, SUB_WORKFLOW_FAILED_CODE_MIGRATION_VERSION,
+    TASK_ORIGIN_MIGRATION_VERSION, TERMINALIZATION_MISS_CLAIM_GENERATION_MIGRATION_VERSION,
     TYPESCRIPT_CLIENT_FAMILY_MIGRATION_VERSION, WORKER_CAPABILITIES_MIGRATION_VERSION,
     WORKER_PROFILE_NAME_MIGRATION_VERSION, WORKFLOW_CHILD_STARTS_DEFER_MIGRATION_VERSION,
     WORKFLOW_SETTLE_ENDED_NODE_MIGRATION_VERSION,
@@ -811,6 +811,16 @@ const LATER_MIGRATION_OBJECTS: [MigrationObjects; LATER_MIGRATION_FILES.len()] =
     MigrationObjects {
         version: TASK_ORIGIN_MIGRATION_VERSION,
         added_tables: &[],
+        dropped_tables: &[],
+        added_functions: &[],
+        dropped_functions: &[],
+    },
+    // The run action records: the action entries of a run and the action
+    // declarations of the nodes are new tables; horsies_run_cancel is
+    // replaced in place under its name.
+    MigrationObjects {
+        version: RUN_ACTION_RECORDS_MIGRATION_VERSION,
+        added_tables: &["horsies_graph_node_actions", "horsies_run_actions"],
         dropped_tables: &[],
         added_functions: &[],
         dropped_functions: &[],
@@ -1849,9 +1859,11 @@ const SHAPE_ACCEPTED: [(&str, &str); 15] = [
         "a failed action block with its intended end",
         r#"INSERT INTO horsies_runs (id, name, status, on_error, success_policy, depth, sent_at,
             created_at, updated_at, form, build_stage, blocked_reason, blocked_detail, intended_end,
-            run_key, concurrency_scope, start_input, start_input_digest) VALUES (gen_random_uuid(),
+            run_key, concurrency_scope, start_input, start_input_digest, cancel_task_policy,
+            cancel_actions) VALUES (gen_random_uuid(),
             'shape.case', 'BLOCKED', 'fail', NULL, 0, now(), now(), now(), 'GRAPH', 'BUILT',
-            'IF_NOT_COMPLETE_ACTION_FAILED', '{}', 'CANCELLED', NULL, NULL, NULL, NULL)"#,
+            'IF_NOT_COMPLETE_ACTION_FAILED', '{}', 'CANCELLED', NULL, NULL, NULL, NULL,
+            'PENDING_OR_CLAIMED_ONLY', 'RUN_IF_NOT_COMPLETE_ACTIONS')"#,
     ),
     (
         "the actions phase with its intended end",
@@ -2062,7 +2074,8 @@ const RUN_STATE_UPDATES: [(&str, &str, bool); 7] = [
     ("FAILED", "status = 'FAILED', completed_at = now()", true),
     (
         "CANCELLED",
-        "status = 'CANCELLED', completed_at = now()",
+        "status = 'CANCELLED', completed_at = now(), cancel_task_policy = 'PENDING_OR_CLAIMED_ONLY', \
+         cancel_actions = 'SKIP_IF_NOT_COMPLETE_ACTIONS'",
         true,
     ),
     ("EXPIRED", "status = 'EXPIRED', completed_at = now()", true),

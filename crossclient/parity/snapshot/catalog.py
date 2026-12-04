@@ -579,6 +579,8 @@ _WORKFLOWS: Final = TableRules(
         ('start_input', EXACT),
         ('start_input_digest', EXACT),
         ('concurrency_scope', EXACT),
+        ('cancel_task_policy', EXACT),
+        ('cancel_actions', EXACT),
     ),
     order_by=(
         'id',
@@ -641,6 +643,26 @@ _WORKFLOW_TASKS: Final = TableRules(
     order_by=('run_id', 'node_index'),
     identity=('id',),
 )
+
+_NODE_ACTIONS: Final = TableRules(
+    name='horsies_graph_node_actions',
+    columns=_columns(
+        ('node_row_id', WORKFLOW_NODE_ID),
+        ('task_name', EXACT),
+        ('output_parameter', EXACT),
+        ('bound_arguments', JSON),
+        ('queue_name', EXACT),
+        ('priority', EXACT),
+        ('execution', EXACT),
+        ('max_retries', EXACT),
+        ('task_options', TASK_OPTIONS),
+        ('retention_class_key', EXACT),
+    ),
+    order_by=('node_row_id',),
+    identity=('node_row_id',),
+)
+"""The action that a task node declares (migration 1039): one row per
+declaring node."""
 
 _TASKS: Final = TableRules(
     name='horsies_tasks',
@@ -975,6 +997,41 @@ of that row. The events of one identity (two pauses of one workflow, two
 returns of one node to READY) compare as a multiset; their order, which
 ``event_id`` holds, is not compared."""
 
+_RUN_ACTIONS: Final = TableRules(
+    name='horsies_run_actions',
+    columns=_columns(
+        ('id', NormalisedId(family=IdFamily.RUN_ACTION)),
+        ('run_id', WORKFLOW_ID),
+        ('completion_seq', EXACT),
+        ('entry_kind', EXACT),
+        ('attached_from_run_id', WORKFLOW_ID),
+        ('source_node_index', EXACT),
+        ('task_name', EXACT),
+        ('queue_name', EXACT),
+        ('priority', EXACT),
+        ('execution', EXACT),
+        ('max_retries', EXACT),
+        ('task_options', TASK_OPTIONS),
+        ('retention_class_key', EXACT),
+        ('output_parameter', EXACT),
+        ('node_output', NODE_RESULT),
+        ('bound_arguments', JSON),
+        ('input_bound', EXACT),
+        ('state', EXACT),
+        ('failed_attempts', EXACT),
+        ('next_due_at', anchored('state_changed_at', AnchorNull.REFUSED)),
+        ('task_id', TASK_ID),
+        ('last_error', JSON),
+        ('registered_at', RUN_CLOCK),
+        ('state_changed_at', RUN_CLOCK),
+    ),
+    order_by=('run_id', 'completion_seq'),
+    identity=('id',),
+)
+"""The action entries of a run (migration 1039), in the order of the run:
+``completion_seq``. The due time of a retry is an offset from the time the
+entry entered ``RETRY_WAIT``."""
+
 _RECOVERY_FAILURES: Final = TableRules(
     name='horsies_run_recovery_failures',
     columns=_columns(
@@ -1114,6 +1171,7 @@ BASELINE_CATALOG: Final = SnapshotCatalog(
         _LOOKUP_MANIFEST,
         _WORKFLOWS,
         _WORKFLOW_TASKS,
+        _NODE_ACTIONS,
         _TASKS,
         _TASK_HISTORY,
         _TASK_ATTEMPTS,
@@ -1124,6 +1182,7 @@ BASELINE_CATALOG: Final = SnapshotCatalog(
         _PHASE2_QUARANTINE,
         _PHASE2_PENDING,
         _WORKFLOW_EVENTS,
+        _RUN_ACTIONS,
         _RECOVERY_FAILURES,
         _SCAN_CURSORS,
         _KEY_RESERVATIONS,
@@ -1134,7 +1193,7 @@ BASELINE_CATALOG: Final = SnapshotCatalog(
         _NOTICE_OVERFLOW,
     ),
 )
-"""The rules of the 29 tables of the migration chain, in labelling order."""
+"""The rules of the 31 tables of the migration chain, in labelling order."""
 
 
 # ---- Notifications ----

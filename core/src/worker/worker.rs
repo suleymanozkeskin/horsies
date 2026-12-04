@@ -6506,11 +6506,16 @@ mod tests {
         let task_id = Uuid::new_v4();
         insert_claimed_task(&pool, &task_id, "default", 0, 0, None).await;
         let workflow_id = link_task_to_workflow(&pool, &task_id, Some(0)).await;
-        sql::query("UPDATE horsies_runs SET status = 'CANCELLED' WHERE id = $1")
-            .bind(workflow_id)
-            .execute(&pool)
-            .await
-            .unwrap();
+        sql::query(
+            "UPDATE horsies_runs
+             SET status = 'CANCELLED', cancel_task_policy = 'PENDING_OR_CLAIMED_ONLY',
+                 cancel_actions = 'SKIP_IF_NOT_COMPLETE_ACTIONS'
+             WHERE id = $1",
+        )
+        .bind(workflow_id)
+        .execute(&pool)
+        .await
+        .unwrap();
         let runs = Arc::new(AtomicU32::new(0));
 
         run_finalize(&broker, counted_success_task(&runs), task_id).await;

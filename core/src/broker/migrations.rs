@@ -179,7 +179,14 @@
 //!   `task_origin`, adds the run link, the schedule slot pair and the CHECKs
 //!   by origin, renames four terminalization kinds and the rerun answer
 //!   `WORKFLOW_TASK`, and creates again every function that reads them.
-//!   Versions 1030 to 1037 are the migrations of release line 3
+//!   Version 1039 (`1039_run_action_records.sql`) creates the action entries
+//!   of a run (`horsies_run_actions`) and the action declarations of the
+//!   nodes (`horsies_graph_node_actions`), replaces the event kind CHECK of
+//!   `horsies_run_events`, adds the index `idx_horsies_runs_actions_phase`
+//!   and the two cancel-policy columns of `horsies_runs` with their CHECKs
+//!   and their value on each cancelled run, and makes `horsies_run_cancel`
+//!   write them.
+//!   Versions 1030 to 1039 are the migrations of release line 3
 //!   ([`RELEASE_LINE_START_MIGRATION_VERSION`]): each runs only in the
 //!   advance to line 3.
 //!
@@ -530,11 +537,15 @@ pub(crate) const RUN_FUNCTION_NAMES_MIGRATION_VERSION: i64 = 1036;
 /// Version of the migration that stores the closed task origin in place of
 /// the boolean `is_workflow_task` (`core/migrations/1037_task_origin.sql`).
 pub(crate) const TASK_ORIGIN_MIGRATION_VERSION: i64 = 1037;
+/// Version of the migration that creates the action entries of a run and
+/// the action declarations of the nodes, and gives each run that a cancel
+/// ended its cancel policy (`core/migrations/1039_run_action_records.sql`).
+pub(crate) const RUN_ACTION_RECORDS_MIGRATION_VERSION: i64 = 1039;
 /// Version of the first migration of this build's release line (line 3):
 /// the first migration after the chain of the deploy point
 /// `durable-execution-checkpoint-1`, whose chain ends at 1029 on line 2. A
 /// database that holds this migration is past the line before this build's,
-/// so every migration from it to [`TASK_ORIGIN_MIGRATION_VERSION`] runs only
+/// so every migration from it to [`RUN_ACTION_RECORDS_MIGRATION_VERSION`] runs only
 /// inside the advance to line 3. The run-table migration
 /// ([`RUN_TABLES_MIGRATION_VERSION`]) is a later migration of the line.
 pub(crate) const RELEASE_LINE_START_MIGRATION_VERSION: i64 = HISTORY_LEAF_LOSSES_MIGRATION_VERSION;
@@ -544,7 +555,7 @@ pub(crate) const RELEASE_LINE_START_MIGRATION_VERSION: i64 = HISTORY_LEAF_LOSSES
 /// The core includes them by relative path and keeps no copy. A file added to
 /// the folder without a line here fails
 /// `later_migration_list_is_the_whole_folder`.
-pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 37] = [
+pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 38] = [
     (
         LIFECYCLE_RECORD_MIGRATION_VERSION,
         "1001_lifecycle_record.sql",
@@ -729,6 +740,11 @@ pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 37] = [
         TASK_ORIGIN_MIGRATION_VERSION,
         "1037_task_origin.sql",
         include_str!("../../migrations/1037_task_origin.sql"),
+    ),
+    (
+        RUN_ACTION_RECORDS_MIGRATION_VERSION,
+        "1039_run_action_records.sql",
+        include_str!("../../migrations/1039_run_action_records.sql"),
     ),
 ];
 
@@ -1142,7 +1158,7 @@ struct MigrationSource {
 /// The embedded chain, in apply order: the baseline, then the migrations of
 /// [`LATER_MIGRATION_FILES`]. The Python client installs through the core,
 /// so both clients apply the same chain.
-const MIGRATION_SOURCES: [MigrationSource; 38] = [
+const MIGRATION_SOURCES: [MigrationSource; 39] = [
     // The baseline creates horsies_client_family with the CHECK
     // horsies_client_family_family_known: family IN ('PYTHON', 'RUST')
     // (baseline `0001_tables.sql`). Online: it runs on an empty database
@@ -1844,6 +1860,29 @@ const MIGRATION_SOURCES: [MigrationSource; 38] = [
         script: SqlScript::new("migration_1037_task_origin", LATER_MIGRATION_FILES[36].2),
         admitted_families: &[],
         readers: ReaderPublication::PublishedWithMigration,
+        locking: MigrationLocking::Exclusive,
+        contract: ContractChange::NeedsAdvance,
+        exact_indexes: &[],
+        retired_indexes: &[],
+    },
+    // The migration creates two tables (each with its indexes, built in the
+    // migration transaction), validates the replaced event kind CHECK of
+    // horsies_run_events and four new CHECKs of horsies_runs, builds an
+    // index on horsies_runs inside its transaction under the same lock,
+    // writes the cancel policy of each cancelled run, and replaces
+    // horsies_run_cancel in place. It publishes no reader. Exclusive: the
+    // CHECK validations and the index build read the two tables under
+    // ACCESS EXCLUSIVE and SHARE. NeedsAdvance: constraints added to
+    // existing tables.
+    MigrationSource {
+        version: LATER_MIGRATION_FILES[37].0,
+        description: "run action records",
+        script: SqlScript::new(
+            "migration_1039_run_action_records",
+            LATER_MIGRATION_FILES[37].2,
+        ),
+        admitted_families: &[],
+        readers: ReaderPublication::NotPublished,
         locking: MigrationLocking::Exclusive,
         contract: ContractChange::NeedsAdvance,
         exact_indexes: &[],
@@ -4088,7 +4127,7 @@ fn end_of_chain_through(versions: &[i64], through: i64) -> Result<usize, Install
 /// ([`release_line_of_chain_of`]) and a migration after it runs only in an
 /// advance ([`advance_rule`]): that migration would be pending on a database
 /// settled at this build's own line ([`AdvanceAdmission::ReleaseDefect`]).
-/// With this build's chain, an install through 1030 to 1036 is refused, and
+/// With this build's chain, an install through 1030 to 1037 is refused, and
 /// one through 1029 or through the newest migration is not. Pure.
 ///
 /// Errors: `InsideThisLine`, with the first such pending migration.

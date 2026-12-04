@@ -326,12 +326,14 @@ pub(super) async fn seed_workflow(pool: &TestPool, seed: &WorkflowSeed) -> Uuid 
              id, name, definition_key, status, on_error, output_node_index,
              success_policy, result, error, parent_run_id, parent_node_index,
              root_run_id, depth, sent_at, created_at, started_at, completed_at,
-             updated_at, form, build_stage
+             updated_at, form, build_stage, cancel_task_policy, cancel_actions
          ) VALUES (
              $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
              NOW(), NOW(), NOW(),
              CASE WHEN $4 IN ('COMPLETED', 'FAILED', 'CANCELLED', 'EXPIRED') THEN NOW() END,
-             NOW(), 'GRAPH', 'BUILT'
+             NOW(), 'GRAPH', 'BUILT',
+             CASE WHEN $4 = 'CANCELLED' THEN 'PENDING_OR_CLAIMED_ONLY' END,
+             CASE WHEN $4 = 'CANCELLED' THEN 'SKIP_IF_NOT_COMPLETE_ACTIONS' END
          )",
     )
     .bind(seed.id)
@@ -1799,7 +1801,8 @@ impl Notifications {
 pub(super) async fn end_workflows(pool: &TestPool, workflow_ids: &[Uuid]) {
     sql::query(
         "UPDATE horsies_runs
-         SET status = 'CANCELLED', completed_at = NOW(), updated_at = NOW()
+         SET status = 'CANCELLED', completed_at = NOW(), updated_at = NOW(),
+             cancel_task_policy = 'PENDING_OR_CLAIMED_ONLY', cancel_actions = 'SKIP_IF_NOT_COMPLETE_ACTIONS'
          WHERE id = ANY($1) AND status IN ('ACTIVE', 'PAUSED')",
     )
     .bind(workflow_ids)

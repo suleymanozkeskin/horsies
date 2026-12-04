@@ -36,10 +36,12 @@ CREATE FUNCTION fixture_workflow(p_id uuid, p_status text) RETURNS void LANGUAGE
     INSERT INTO horsies_runs (
         id, name, definition_key, status, on_error, output_node_index, success_policy, result, error,
         parent_run_id, parent_node_index, root_run_id, depth, sent_at, created_at, started_at,
-        completed_at, updated_at, form, build_stage
+        completed_at, updated_at, form, build_stage, cancel_task_policy, cancel_actions
     ) VALUES (
         p_id, 'fixture.workflow', NULL, p_status, 'fail', NULL, NULL, NULL, NULL,
-        NULL, NULL, p_id, 0, now(), now(), now(), NULL, now(), 'GRAPH', 'BUILT'
+        NULL, NULL, p_id, 0, now(), now(), now(), NULL, now(), 'GRAPH', 'BUILT',
+        CASE WHEN p_status = 'CANCELLED' THEN 'PENDING_OR_CLAIMED_ONLY' END,
+        CASE WHEN p_status = 'CANCELLED' THEN 'SKIP_IF_NOT_COMPLETE_ACTIONS' END
     )
 $$;
 

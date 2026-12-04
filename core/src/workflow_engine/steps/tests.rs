@@ -42,9 +42,11 @@ async fn seed_workflow(pool: &TestPool, id: Uuid, status: &str, parent: Option<U
         "INSERT INTO horsies_runs (
              id, name, status, on_error, definition_key, depth,
              root_run_id, parent_run_id, parent_node_index,
-             sent_at, created_at, started_at, updated_at, form, build_stage
+             sent_at, created_at, started_at, updated_at, form, build_stage, cancel_task_policy, cancel_actions
          ) VALUES ($1, 'workflow_steps', $2, 'fail', $3, $4, $5, $6, $7,
-                   NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT')",
+                   NOW(), NOW(), NOW(), NOW(), 'GRAPH', 'BUILT',
+                   CASE WHEN $2 = 'CANCELLED' THEN 'PENDING_OR_CLAIMED_ONLY' END,
+                   CASE WHEN $2 = 'CANCELLED' THEN 'SKIP_IF_NOT_COMPLETE_ACTIONS' END)",
     )
     .bind(id)
     .bind(status)
