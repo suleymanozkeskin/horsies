@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from horsies.core.errors import HorsiesErrorCode, WorkflowValidationError
+from horsies.core.errors import HorsiesErrorCode, GraphWorkflowValidationError
 from horsies.core.models.outcome import TaskOutcome
 from horsies.core.models.tasks import TaskError
 from horsies.core.types.result import Result
@@ -730,7 +730,7 @@ class TestValidateBuilderOutputMatch:
             autospec=True,
             return_value=OutputNotDeclared(reason="no return annotation"),
         ):
-            with pytest.raises(WorkflowValidationError) as exc:
+            with pytest.raises(GraphWorkflowValidationError) as exc:
                 validate_builder_output_match(mock_builder, mock_spec)
 
         assert exc.value.code == HorsiesErrorCode.GRAPH_OUTPUT_TYPE_MISMATCH
@@ -759,7 +759,7 @@ class TestValidateBuilderOutputMatch:
             autospec=True,
             return_value=DeclaredOutput(output_type=type(None)),
         ):
-            with pytest.raises(WorkflowValidationError) as exc:
+            with pytest.raises(GraphWorkflowValidationError) as exc:
                 validate_builder_output_match(mock_builder, mock_spec)
 
         assert exc.value.code == HorsiesErrorCode.GRAPH_OUTPUT_TYPE_MISMATCH
@@ -775,7 +775,7 @@ class TestValidateBuilderOutputMatch:
             autospec=True,
             return_value=DeclaredOutput(output_type=Any),
         ):
-            with pytest.raises(WorkflowValidationError) as exc:
+            with pytest.raises(GraphWorkflowValidationError) as exc:
                 validate_builder_output_match(mock_builder, mock_spec)
 
         assert exc.value.code == HorsiesErrorCode.GRAPH_OUTPUT_TYPE_MISMATCH
@@ -792,7 +792,7 @@ class TestValidateBuilderOutputMatch:
             autospec=True,
             return_value=DeclaredOutput(output_type=int),
         ):
-            with pytest.raises(WorkflowValidationError) as exc_info:
+            with pytest.raises(GraphWorkflowValidationError) as exc_info:
                 validate_builder_output_match(mock_builder, mock_spec)
 
         assert exc_info.value.code == HorsiesErrorCode.GRAPH_OUTPUT_TYPE_MISMATCH
@@ -883,7 +883,7 @@ class TestValidateBuilderOutputMatch:
             autospec=True,
             return_value=str,
         ):
-            with pytest.raises(WorkflowValidationError) as exc_info:
+            with pytest.raises(GraphWorkflowValidationError) as exc_info:
                 validate_builder_output_match(mock_builder, mock_spec)
 
         assert exc_info.value.code == HorsiesErrorCode.GRAPH_OUTPUT_TYPE_MISMATCH
@@ -925,7 +925,7 @@ class TestValidateBuilderOutputMatch:
             autospec=True,
             return_value=str,
         ):
-            with pytest.raises(WorkflowValidationError) as exc_info:
+            with pytest.raises(GraphWorkflowValidationError) as exc_info:
                 validate_builder_output_match(mock_builder, mock_spec)
 
         error = exc_info.value

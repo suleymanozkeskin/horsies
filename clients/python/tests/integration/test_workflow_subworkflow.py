@@ -18,7 +18,7 @@ from horsies.core.codec.json_io import loads_json
 from horsies.core.codec.typed import (
     decode_task_result,
 )
-from horsies.core.errors import WorkflowValidationError
+from horsies.core.errors import GraphWorkflowValidationError
 from horsies.core.models.outcome import Failed, Succeeded, TaskOutcome
 from horsies.core.models.tasks import TaskError
 from horsies.core.models.workflow import (
@@ -506,7 +506,7 @@ class TestSubworkflowValidation:
             args_from={'value': node_a},
         )()
 
-        with pytest.raises(WorkflowValidationError) as exc:
+        with pytest.raises(GraphWorkflowValidationError) as exc:
             _workflow(app, 
                 name='args_from_no_dep',
                 tasks=[node_a, node_child],

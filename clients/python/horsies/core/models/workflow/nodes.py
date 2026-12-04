@@ -14,7 +14,7 @@ from typing import (
     cast,
 )
 
-from horsies.core.errors import HorsiesErrorCode, WorkflowValidationError
+from horsies.core.errors import HorsiesErrorCode, GraphWorkflowValidationError
 
 from .allow_failed import AllowFailed, AllowFailedDependencies
 from .enums import (
@@ -296,7 +296,7 @@ class TaskNode(Generic[OkT_co, CodeT_co]):
     def key(self) -> NodeKey[OkT_co, CodeT_co]:
         """Return a typed NodeKey for this task node."""
         if self.node_id is None:
-            raise WorkflowValidationError(
+            raise GraphWorkflowValidationError(
                 'TaskNode node_id is not set. Ensure GraphWorkflowSpec assigns node_id '
                 'or provide an explicit node_id.',
                 code=HorsiesErrorCode.GRAPH_INVALID_NODE_ID,
@@ -461,7 +461,7 @@ class GraphWorkflowNode(Generic[OkT_co]):
     def key(self) -> NodeKey[OkT_co]:
         """Return a typed NodeKey for this subworkflow node."""
         if self.node_id is None:
-            raise WorkflowValidationError(
+            raise GraphWorkflowValidationError(
                 'GraphWorkflowNode node_id is not set. Ensure GraphWorkflowSpec assigns node_id '
                 'or provide an explicit node_id.',
                 code=HorsiesErrorCode.GRAPH_INVALID_NODE_ID,

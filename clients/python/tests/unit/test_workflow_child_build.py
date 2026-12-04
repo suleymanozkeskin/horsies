@@ -154,7 +154,7 @@ class TestBuildChild:
 
         assert error.code is OperationalCode.RUN_ENQUEUE_FAILED
         assert (error.message or '').startswith(
-            'Subworkflow build failed: WorkflowValidationError: ',
+            'Subworkflow build failed: GraphWorkflowValidationError: ',
         )
         assert 'Broker missing app reference for subworkflow' in (error.message or '')
         assert 'HRS-018' in (error.message or '')

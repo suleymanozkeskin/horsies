@@ -11,7 +11,7 @@ from pydantic import BaseModel
 
 from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies import AppConfig, Horsies, JsonValue, Ok, PostgresConfig, Result, TaskError
-from horsies.core.errors import HorsiesErrorCode, WorkflowValidationError
+from horsies.core.errors import HorsiesErrorCode, GraphWorkflowValidationError
 from horsies.core.models.workflow import (
     GraphWorkflowNode,
     TaskNode,
@@ -151,7 +151,7 @@ class TestWireForm:
         scaffold.task_name = 'scaffold'  # type: ignore[attr-defined]
         node = TaskNode(function=scaffold, kwargs={'value': [1, 2]})
 
-        with pytest.raises(WorkflowValidationError) as caught:
+        with pytest.raises(GraphWorkflowValidationError) as caught:
             GraphWorkflowSpec(name='s', nodes=[node])
 
         assert caught.value.code == HorsiesErrorCode.GRAPH_INPUT_NOT_SERIALIZABLE
@@ -163,7 +163,7 @@ class TestWireForm:
         scaffold.task_name = 'scaffold'  # type: ignore[attr-defined]
         node = TaskNode(function=scaffold, kwargs={'value': 1})
 
-        with pytest.raises(WorkflowValidationError, match='no readable hints') as caught:
+        with pytest.raises(GraphWorkflowValidationError, match='no readable hints') as caught:
             GraphWorkflowSpec(name='s', nodes=[node])
 
         assert caught.value.code == HorsiesErrorCode.GRAPH_INPUT_NOT_SERIALIZABLE
@@ -198,7 +198,7 @@ class TestBuilderWithoutHints:
             kwargs={'values': [1, 2]},
         )
 
-        with pytest.raises(WorkflowValidationError) as caught:
+        with pytest.raises(GraphWorkflowValidationError) as caught:
             build_graph(app, 'o', nodes=[node])
 
         assert caught.value.code == HorsiesErrorCode.GRAPH_UNKNOWN_INPUT
@@ -210,7 +210,7 @@ class TestBuilderWithoutHints:
             kwargs={'value': 1},
         )
 
-        with pytest.raises(WorkflowValidationError) as caught:
+        with pytest.raises(GraphWorkflowValidationError) as caught:
             build_graph(app, 'h', nodes=[node])
 
         assert caught.value.code == HorsiesErrorCode.GRAPH_INPUT_NOT_SERIALIZABLE

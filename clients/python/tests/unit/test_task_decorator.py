@@ -3076,9 +3076,9 @@ class TestFromNodeMarker:
 
     def test_from_node_rejects_non_node_value(self) -> None:
         """from_node() rejects non-node inputs with a structured error."""
-        from horsies.core.errors import WorkflowValidationError
+        from horsies.core.errors import GraphWorkflowValidationError
 
-        with pytest.raises(WorkflowValidationError) as exc_info:
+        with pytest.raises(GraphWorkflowValidationError) as exc_info:
             from_node('not_a_node')  # type: ignore[arg-type]
 
         assert exc_info.value.code == HorsiesErrorCode.GRAPH_INVALID_ARGS_FROM
@@ -3104,13 +3104,13 @@ class TestNodeFactoryPositionalRejection:
     """Tests for NodeFactory rejecting positional .node()() calls (D.1)."""
 
     def test_positional_args_raise_workflow_validation_error(self) -> None:
-        """Positional args in .node()() raise WorkflowValidationError(HRS-026)."""
-        from horsies.core.errors import WorkflowValidationError
+        """Positional args in .node()() raise GraphWorkflowValidationError(HRS-026)."""
+        from horsies.core.errors import GraphWorkflowValidationError
 
         task_fn = _make_task_fn()
         factory = task_fn.node()
 
-        with pytest.raises(WorkflowValidationError) as exc_info:
+        with pytest.raises(GraphWorkflowValidationError) as exc_info:
             factory(42)  # positional — forbidden
 
         assert exc_info.value.code == HorsiesErrorCode.GRAPH_POSITIONAL_INPUT_NOT_SUPPORTED
@@ -3285,7 +3285,7 @@ class TestNodeFactoryFromNodeConflicts:
 
     def test_marker_conflicts_with_explicit_args_from_raises(self) -> None:
         """Same key in from_node() and explicit args_from raises HRS-021."""
-        from horsies.core.errors import WorkflowValidationError
+        from horsies.core.errors import GraphWorkflowValidationError
         from horsies.core.models.workflow import TaskNode
 
         app = _make_app()
@@ -3302,7 +3302,7 @@ class TestNodeFactoryFromNodeConflicts:
         factory = consumer_fn.node(args_from={'data': producer_node})
 
         # Also from_node() for 'data' — conflict
-        with pytest.raises(WorkflowValidationError) as exc_info:
+        with pytest.raises(GraphWorkflowValidationError) as exc_info:
             factory(data=from_node(producer_node))
 
         assert exc_info.value.code == HorsiesErrorCode.GRAPH_INPUT_ARGS_FROM_OVERLAP

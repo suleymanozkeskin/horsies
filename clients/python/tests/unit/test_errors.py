@@ -19,7 +19,7 @@ from horsies.core.errors import (
     SourceLocation,
     TaskDefinitionError,
     ValidationReport,
-    WorkflowValidationError,
+    GraphWorkflowValidationError,
     _find_user_frame,
     _should_use_colors,
     raise_collected,
@@ -317,25 +317,25 @@ class TestHorsiesError:
 
 
 # =============================================================================
-# WorkflowValidationError Tests
+# GraphWorkflowValidationError Tests
 # =============================================================================
 
 
 class TestWorkflowValidationError:
-    """Tests for WorkflowValidationError."""
+    """Tests for GraphWorkflowValidationError."""
 
     def test_inherits_from_horsies_error(self) -> None:
-        err = WorkflowValidationError(message='invalid workflow')
+        err = GraphWorkflowValidationError(message='invalid workflow')
         assert isinstance(err, HorsiesError)
         assert isinstance(err, Exception)
 
     def test_backward_compatible_creation(self) -> None:
         # Should work with positional message arg
-        err = WorkflowValidationError('simple message')
+        err = GraphWorkflowValidationError('simple message')
         assert err.message == 'simple message'
 
     def test_full_error_format(self) -> None:
-        err = WorkflowValidationError(
+        err = GraphWorkflowValidationError(
             message='args_from references task not in waits_for',
             code=HorsiesErrorCode.GRAPH_INVALID_ARGS_FROM,
             notes=[
@@ -719,8 +719,8 @@ class TestRaiseCollected:
 
     def test_single_error_raises_original_type(self) -> None:
         report = ValidationReport('test')
-        report.add(WorkflowValidationError(message='single error'))
-        with pytest.raises(WorkflowValidationError, match='single error'):
+        report.add(GraphWorkflowValidationError(message='single error'))
+        with pytest.raises(GraphWorkflowValidationError, match='single error'):
             raise_collected(report)
 
     def test_single_config_error_raises_original_type(self) -> None:
@@ -733,46 +733,46 @@ class TestRaiseCollected:
         """Single error re-raised preserves its error code."""
         report = ValidationReport('test')
         report.add(
-            WorkflowValidationError(
+            GraphWorkflowValidationError(
                 message='err',
                 code=HorsiesErrorCode.GRAPH_CYCLE_DETECTED,
             ),
         )
-        with pytest.raises(WorkflowValidationError) as exc_info:
+        with pytest.raises(GraphWorkflowValidationError) as exc_info:
             raise_collected(report)
         assert exc_info.value.code == HorsiesErrorCode.GRAPH_CYCLE_DETECTED
 
     def test_two_errors_raises_multiple(self) -> None:
         report = ValidationReport('test')
-        report.add(WorkflowValidationError(message='err1'))
-        report.add(WorkflowValidationError(message='err2'))
+        report.add(GraphWorkflowValidationError(message='err1'))
+        report.add(GraphWorkflowValidationError(message='err2'))
         with pytest.raises(MultipleValidationErrors) as exc_info:
             raise_collected(report)
         assert len(exc_info.value.report.refusals) == 2
 
     def test_multiple_errors_is_horsies_error(self) -> None:
         report = ValidationReport('test')
-        report.add(WorkflowValidationError(message='err1'))
-        report.add(WorkflowValidationError(message='err2'))
+        report.add(GraphWorkflowValidationError(message='err1'))
+        report.add(GraphWorkflowValidationError(message='err2'))
         with pytest.raises(HorsiesError):
             raise_collected(report)
 
     def test_mixed_error_types_raises_multiple(self) -> None:
         report = ValidationReport('test')
-        report.add(WorkflowValidationError(message='workflow err'))
+        report.add(GraphWorkflowValidationError(message='workflow err'))
         report.add(ConfigurationError(message='config err'))
         with pytest.raises(MultipleValidationErrors) as exc_info:
             raise_collected(report)
         errors = exc_info.value.report.refusals
-        assert isinstance(errors[0], WorkflowValidationError)
+        assert isinstance(errors[0], GraphWorkflowValidationError)
         assert isinstance(errors[1], ConfigurationError)
 
     def test_multiple_errors_message_contains_count(self) -> None:
         """MultipleValidationErrors message includes the error count."""
         report = ValidationReport('test')
-        report.add(WorkflowValidationError(message='a'))
-        report.add(WorkflowValidationError(message='b'))
-        report.add(WorkflowValidationError(message='c'))
+        report.add(GraphWorkflowValidationError(message='a'))
+        report.add(GraphWorkflowValidationError(message='b'))
+        report.add(GraphWorkflowValidationError(message='c'))
         with pytest.raises(MultipleValidationErrors) as exc_info:
             raise_collected(report)
         assert '3 previous errors' in exc_info.value.message

@@ -26,7 +26,7 @@ from horsies.core.models.workflow import (
     TaskNode,
     GraphContext,
     GraphMetadata,
-    WorkflowValidationError,
+    GraphWorkflowValidationError,
 )
 from horsies.core.worker.current import set_current_app
 from horsies.core.worker.child_runner import _run_task_entry
@@ -461,7 +461,7 @@ class TestWorkflowCtx:
         )
 
         with pytest.raises(
-            WorkflowValidationError,
+            GraphWorkflowValidationError,
             match='graph_context_from declared but function missing graph_context param',
         ) as exc_info:
             make_workflow_spec(
@@ -722,7 +722,7 @@ class TestWorkflowCtx:
         )
 
         with pytest.raises(
-            WorkflowValidationError,
+            GraphWorkflowValidationError,
             match='graph_context_from references task not in waits_for',
         ) as exc_info:
             make_workflow_spec(

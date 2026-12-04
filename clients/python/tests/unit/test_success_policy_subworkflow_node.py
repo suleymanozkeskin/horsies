@@ -16,7 +16,7 @@ from pydantic import SecretStr
 
 from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.app import Horsies
-from horsies.core.errors import HorsiesErrorCode, WorkflowValidationError
+from horsies.core.errors import HorsiesErrorCode, GraphWorkflowValidationError
 from horsies.core.models.app import AppConfig
 from horsies.core.models.broker import PostgresConfig
 from horsies.core.models.tasks import TaskError
@@ -92,7 +92,7 @@ class TestSpecValidation:
         outside = _child_builder(app, work, name='success_policy_sub_child').node()()
         policy = SuccessPolicy(cases=[SuccessCase(required=[outside])])
 
-        with pytest.raises(WorkflowValidationError, match='not in workflow') as raised:
+        with pytest.raises(GraphWorkflowValidationError, match='not in workflow') as raised:
             build_graph(
                 app,
                 'sp_refuse',

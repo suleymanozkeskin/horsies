@@ -498,7 +498,7 @@ consumer = consume.node()(data=from_node(producer))
 # TaskNode(function=consume, args_from={"data": producer}, waits_for=[producer])
 ```
 
-Raises `WorkflowValidationError(HRS-008)` if argument is not a `TaskNode` or `GraphWorkflowNode`.
+Raises `GraphWorkflowValidationError(HRS-008)` if argument is not a `TaskNode` or `GraphWorkflowNode`.
 
 ## `TaskHandle[T]`
 

@@ -13,7 +13,7 @@ from pydantic import SecretStr
 
 from horsies import from_node
 from horsies.core.app import Horsies
-from horsies.core.errors import HorsiesErrorCode, WorkflowValidationError
+from horsies.core.errors import HorsiesErrorCode, RegistryError, GraphWorkflowValidationError
 from horsies.core.models.app import AppConfig
 from horsies.core.models.broker import PostgresConfig
 from horsies.core.models.outage_tolerance import OutageTolerance
@@ -107,7 +107,7 @@ class TestRegistration:
     @pytest.mark.parametrize('name', ['', '   '])
     def test_an_empty_name_is_refused(self, name: str) -> None:
         app = _make_app()
-        with pytest.raises(WorkflowValidationError) as refusal:
+        with pytest.raises(GraphWorkflowValidationError) as refusal:
 
             @app.graph_workflow_builder(name)
             def empty() -> GraphWorkflowSpec[NoGraphOutput]:
@@ -118,7 +118,7 @@ class TestRegistration:
 
     def test_a_positional_parameter_is_refused(self) -> None:
         app = _make_app()
-        with pytest.raises(WorkflowValidationError) as refusal:
+        with pytest.raises(GraphWorkflowValidationError) as refusal:
 
             @app.graph_workflow_builder('positional')
             def positional(value: int) -> GraphWorkflowSpec[NoGraphOutput]:
@@ -129,7 +129,7 @@ class TestRegistration:
 
     def test_var_positional_and_var_keyword_parameters_are_refused(self) -> None:
         app = _make_app()
-        with pytest.raises(WorkflowValidationError) as refusal:
+        with pytest.raises(GraphWorkflowValidationError) as refusal:
 
             @app.graph_workflow_builder('catch_all')
             def catch_all(*args: int, **kwargs: int) -> GraphWorkflowSpec[NoGraphOutput]:
@@ -140,7 +140,7 @@ class TestRegistration:
 
     def test_a_parameter_without_annotation_is_refused(self) -> None:
         app = _make_app()
-        with pytest.raises(WorkflowValidationError) as refusal:
+        with pytest.raises(GraphWorkflowValidationError) as refusal:
 
             @app.graph_workflow_builder('bare')
             def bare(*, value) -> GraphWorkflowSpec[NoGraphOutput]:  # pyright: ignore[reportMissingParameterType, reportUnknownParameterType]
@@ -151,7 +151,7 @@ class TestRegistration:
 
     def test_a_parameter_of_a_banned_type_is_refused(self) -> None:
         app = _make_app()
-        with pytest.raises(WorkflowValidationError) as refusal:
+        with pytest.raises(GraphWorkflowValidationError) as refusal:
 
             @app.graph_workflow_builder('opaque')
             def opaque(*, value: object) -> GraphWorkflowSpec[NoGraphOutput]:
@@ -170,7 +170,7 @@ class TestRegistration:
                 return app.graph_workflow(nodes=[])
 
         function = cast(Callable[[], GraphWorkflowSpec[NoGraphOutput]], Unreadable())
-        with pytest.raises(WorkflowValidationError) as refusal:
+        with pytest.raises(GraphWorkflowValidationError) as refusal:
             app.graph_workflow_builder('unreadable')(function)
 
         assert refusal.value.code == HorsiesErrorCode.GRAPH_BUILDER_EXCEPTION
@@ -178,13 +178,13 @@ class TestRegistration:
     def test_a_second_builder_with_a_registered_name_is_refused(self) -> None:
         app = _make_app()
         first = _register_pipeline(app)
-        with pytest.raises(WorkflowValidationError) as refusal:
+        with pytest.raises(RegistryError) as refusal:
 
             @app.graph_workflow_builder('pipeline')
             def other(*, value: int) -> GraphWorkflowSpec[NoGraphOutput]:
                 return app.graph_workflow(nodes=[])
 
-        assert refusal.value.code == HorsiesErrorCode.WORKFLOW_DUPLICATE_DEFINITION_KEY
+        assert refusal.value.code == HorsiesErrorCode.GRAPH_BUILDER_DUPLICATE_NAME
         assert app.graph_workflow_builders['pipeline'] is first
 
     def test_a_reimport_of_the_same_definition_gives_the_registered_builder(self) -> None:
@@ -241,10 +241,10 @@ class TestFactory:
         app = _make_app()
         tasks = _Tasks(app)
         _ = _register_chain(app, 'nightly', tasks)
-        with pytest.raises(WorkflowValidationError) as refusal:
+        with pytest.raises(RegistryError) as refusal:
             _ = _register_chain(app, 'nightly', tasks)
 
-        assert refusal.value.code == HorsiesErrorCode.WORKFLOW_DUPLICATE_DEFINITION_KEY
+        assert refusal.value.code == HorsiesErrorCode.GRAPH_BUILDER_DUPLICATE_NAME
 
 
 # =============================================================================
@@ -277,7 +277,7 @@ class TestBuild:
         app = _make_app()
         pipeline = _register_pipeline(app)
 
-        with pytest.raises(WorkflowValidationError) as refusal:
+        with pytest.raises(GraphWorkflowValidationError) as refusal:
             pipeline.build(3)
 
         assert refusal.value.code == HorsiesErrorCode.GRAPH_POSITIONAL_INPUT_NOT_SUPPORTED
@@ -289,7 +289,7 @@ class TestBuild:
         def not_a_spec() -> GraphWorkflowSpec[NoGraphOutput]:
             return cast(GraphWorkflowSpec[NoGraphOutput], 'spec')
 
-        with pytest.raises(WorkflowValidationError) as refusal:
+        with pytest.raises(GraphWorkflowValidationError) as refusal:
             not_a_spec.build()
 
         assert refusal.value.code == HorsiesErrorCode.GRAPH_BUILDER_EXCEPTION
@@ -307,7 +307,7 @@ class TestBuild:
             return cached[0]
 
         _ = cached_graph.build()
-        with pytest.raises(WorkflowValidationError) as refusal:
+        with pytest.raises(GraphWorkflowValidationError) as refusal:
             cached_graph.build()
 
         assert refusal.value.code == HorsiesErrorCode.GRAPH_BUILDER_EXCEPTION
@@ -322,7 +322,7 @@ class TestBuild:
             node = produce.node()(value=value)
             return cast(GraphWorkflowSpec[str], app.graph_workflow(nodes=[node], output=node))
 
-        with pytest.raises(WorkflowValidationError) as refusal:
+        with pytest.raises(GraphWorkflowValidationError) as refusal:
             lying.build(value=1)
 
         assert refusal.value.code == HorsiesErrorCode.GRAPH_OUTPUT_TYPE_MISMATCH
@@ -339,7 +339,7 @@ class TestBuild:
         def declares_none() -> GraphWorkflowSpec[NoGraphOutput]:
             return app.graph_workflow(nodes=[produce.node()(value=1)])
 
-        with pytest.raises(WorkflowValidationError) as refusal:
+        with pytest.raises(GraphWorkflowValidationError) as refusal:
             declares_int.build()
 
         assert refusal.value.code == HorsiesErrorCode.GRAPH_OUTPUT_TYPE_MISMATCH
@@ -360,7 +360,7 @@ class TestBuild:
     def test_graph_workflow_outside_a_builder_is_refused(self) -> None:
         app = _make_app()
 
-        with pytest.raises(WorkflowValidationError) as refusal:
+        with pytest.raises(GraphWorkflowValidationError) as refusal:
             app.graph_workflow(nodes=[])
 
         assert refusal.value.code == HorsiesErrorCode.GRAPH_SPEC_OUTSIDE_BUILDER
@@ -370,7 +370,7 @@ class TestBuild:
         produce = _Tasks(app).produce
         direct = GraphWorkflowSpec[Any](name='direct', nodes=[produce.node()(value=1)])
 
-        with pytest.raises(WorkflowValidationError) as refusal:
+        with pytest.raises(GraphWorkflowValidationError) as refusal:
             require_built_by_builder(direct)
 
         assert refusal.value.code == HorsiesErrorCode.GRAPH_SPEC_OUTSIDE_BUILDER
@@ -467,7 +467,7 @@ class TestNodeCallAndCases:
             return app.graph_workflow(nodes=[])
 
         upstream = produce.node(node_id='up')(value=1)
-        with pytest.raises(WorkflowValidationError) as refusal:
+        with pytest.raises(GraphWorkflowValidationError) as refusal:
             takes_outcome.node(args_from={'outcome': upstream})(outcome=from_node(upstream))
 
         assert refusal.value.code == HorsiesErrorCode.GRAPH_INPUT_ARGS_FROM_OVERLAP
@@ -476,7 +476,7 @@ class TestNodeCallAndCases:
         app = _make_app()
         pipeline = _register_pipeline(app)
 
-        with pytest.raises(WorkflowValidationError) as refusal:
+        with pytest.raises(GraphWorkflowValidationError) as refusal:
             pipeline.node()(4)
 
         assert refusal.value.code == HorsiesErrorCode.GRAPH_POSITIONAL_INPUT_NOT_SUPPORTED
@@ -496,7 +496,7 @@ class TestNodeCallAndCases:
         app = _make_app()
         pipeline = _register_pipeline(app)
 
-        with pytest.raises(WorkflowValidationError) as refusal:
+        with pytest.raises(GraphWorkflowValidationError) as refusal:
             pipeline.call(5)
 
         assert refusal.value.code == HorsiesErrorCode.GRAPH_POSITIONAL_INPUT_NOT_SUPPORTED
@@ -514,7 +514,7 @@ class TestNodeCallAndCases:
         app = _make_app()
         pipeline = _register_pipeline(app)
 
-        with pytest.raises(WorkflowValidationError) as refusal:
+        with pytest.raises(GraphWorkflowValidationError) as refusal:
             pipeline.add_check_case(1)
 
         assert refusal.value.code == HorsiesErrorCode.GRAPH_POSITIONAL_INPUT_NOT_SUPPORTED
@@ -606,6 +606,78 @@ class TestCheck:
         codes = [error.code for error in app.check().refusals]
 
         assert codes == [HorsiesErrorCode.GRAPH_NO_NODES]
+
+
+class TestChildBuilderRegistration:
+    """The check refuses a child node whose builder the app does not register
+    under its name (HRS-304): the worker builds the child from the builder of
+    its app."""
+
+    def test_a_child_builder_that_the_app_registers_passes(self) -> None:
+        app = _make_app()
+        child = _register_pipeline(app)
+        child.add_check_case(value=1)
+
+        @app.graph_workflow_builder('outer')
+        def outer() -> GraphWorkflowSpec[NoGraphOutput]:
+            return app.graph_workflow(nodes=[child.node(node_id='child')(value=1)])
+
+        assert app.check().refusals == []
+
+    def test_a_child_builder_of_another_app_is_refused(self) -> None:
+        app = _make_app()
+        child = _register_pipeline(_make_app())
+
+        @app.graph_workflow_builder('outer')
+        def outer() -> GraphWorkflowSpec[NoGraphOutput]:
+            return app.graph_workflow(nodes=[child.node(node_id='child')(value=1)])
+
+        refusals = app.check().refusals
+
+        assert [error.code for error in refusals] == [
+            HorsiesErrorCode.GRAPH_BUILDER_NOT_REGISTERED,
+        ]
+        assert isinstance(refusals[0], RegistryError)
+        assert "names 'pipeline'" in str(refusals[0])
+
+    def test_another_builder_under_the_child_builder_name_is_refused(self) -> None:
+        app = _make_app()
+        registered = _register_pipeline(app)
+        registered.add_check_case(value=1)
+        child = _register_pipeline(_make_app())
+
+        @app.graph_workflow_builder('outer')
+        def outer() -> GraphWorkflowSpec[NoGraphOutput]:
+            return app.graph_workflow(nodes=[child.node(node_id='child')(value=1)])
+
+        refusals = app.check().refusals
+
+        assert [error.code for error in refusals] == [
+            HorsiesErrorCode.GRAPH_BUILDER_NOT_REGISTERED,
+        ]
+        assert "the app registers '" in str(refusals[0])
+
+    def test_a_child_with_inputs_from_results_is_refused_too(self) -> None:
+        app = _make_app()
+        produce = _Tasks(app).produce
+        other = _make_app()
+        other_produce = _Tasks(other).produce
+
+        @other.graph_workflow_builder('takes_outcome')
+        def takes_outcome(
+            *, outcome: TaskOutcome[int, TaskError],
+        ) -> GraphWorkflowSpec[NoGraphOutput]:
+            return other.graph_workflow(nodes=[other_produce.node()(value=1)])
+
+        @app.graph_workflow_builder('outer')
+        def outer() -> GraphWorkflowSpec[NoGraphOutput]:
+            head = produce.node(node_id='head')(value=1)
+            child = takes_outcome.node(node_id='child')(outcome=from_node(head))
+            return app.graph_workflow(nodes=[head, child])
+
+        codes = [error.code for error in app.check().refusals]
+
+        assert codes == [HorsiesErrorCode.GRAPH_BUILDER_NOT_REGISTERED]
 
 
 # =============================================================================

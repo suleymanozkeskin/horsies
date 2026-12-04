@@ -2366,13 +2366,13 @@ id = "python-graph-workflow-outside-a-builder-refused"
 file = "clients/python/horsies/core/app.py"
 find = '''
             case OutsideBuilder():
-                raise WorkflowValidationError(
+                raise GraphWorkflowValidationError(
                     message='app.graph_workflow() was called outside a graph workflow builder',
 '''
 replace = '''
             case OutsideBuilder():
                 name = 'outside'
-                _ = WorkflowValidationError(
+                _ = GraphWorkflowValidationError(
                     message='app.graph_workflow() was called outside a graph workflow builder',
 '''
 command = "cd clients/python && uv run pytest 'tests/unit/test_graph_workflow_builder.py::TestBuild::test_graph_workflow_outside_a_builder_is_refused' -q"
@@ -2475,6 +2475,76 @@ replace = '''
             return False
 '''
 command = "cd clients/python && uv run pytest 'tests/unit/test_allow_failed_dependencies.py::TestSpecData::test_none_and_all_cross_as_false_and_true' -q"
+expect = "fail"
+timeout_minutes = 30
+
+# ---- Python graph check codes: the registry codes of the builders and the AllowFailed.ONLY rules ----
+# Each mutation removes one rule: a second builder under a registered name is HRS-303; the check refuses a child
+# builder that the app does not register under its name (HRS-304), also another builder under that name and a child
+# that takes inputs from results; AllowFailed.ONLY is refused on a join other than "all" (HRS-040), with a listed
+# node outside waits_for (HRS-041) and with an empty list (HRS-042).
+[[check]]
+id = "python-graph-builder-duplicate-name-is-hrs-303"
+file = "clients/python/horsies/core/app.py"
+find = "                code=HorsiesErrorCode.GRAPH_BUILDER_DUPLICATE_NAME,"
+replace = "                code=HorsiesErrorCode.WORKFLOW_DUPLICATE_DEFINITION_KEY,"
+command = "cd clients/python && uv run pytest 'tests/unit/test_graph_workflow_builder.py::TestRegistration::test_a_second_builder_with_a_registered_name_is_refused' -q"
+expect = "fail"
+timeout_minutes = 30
+
+[[check]]
+id = "python-graph-check-refuses-an-unregistered-child-builder"
+file = "clients/python/horsies/core/app.py"
+find = "        if registration_errors:"
+replace = "        if False:"
+command = "cd clients/python && uv run pytest 'tests/unit/test_graph_workflow_builder.py::TestChildBuilderRegistration::test_a_child_builder_of_another_app_is_refused' -q"
+expect = "fail"
+timeout_minutes = 30
+
+[[check]]
+id = "python-graph-check-refuses-another-builder-under-the-child-name"
+file = "clients/python/horsies/core/app.py"
+find = "        case BuilderFound(builder=registered) if registered is node.builder:"
+replace = "        case BuilderFound(builder=registered):"
+command = "cd clients/python && uv run pytest 'tests/unit/test_graph_workflow_builder.py::TestChildBuilderRegistration::test_another_builder_under_the_child_builder_name_is_refused' -q"
+expect = "fail"
+timeout_minutes = 30
+
+[[check]]
+id = "python-graph-check-child-registration-before-args-from"
+file = "clients/python/horsies/core/app.py"
+find = "        registration_errors = _child_builder_registration_errors("
+replace = """        if node.args_from:
+            return
+        registration_errors = _child_builder_registration_errors("""
+command = "cd clients/python && uv run pytest 'tests/unit/test_graph_workflow_builder.py::TestChildBuilderRegistration::test_a_child_with_inputs_from_results_is_refused_too' -q"
+expect = "fail"
+timeout_minutes = 30
+
+[[check]]
+id = "python-allow-failed-only-requires-join-all"
+file = "clients/python/horsies/core/models/workflow/spec.py"
+find = "    if node.join != 'all':"
+replace = "    if False:"
+command = "cd clients/python && uv run pytest 'tests/unit/test_allow_failed_dependencies.py::TestOnlyChecks::test_only_on_another_join_than_all_is_refused' -q"
+expect = "fail"
+timeout_minutes = 30
+
+[[check]]
+id = "python-allow-failed-only-lists-dependencies-only"
+file = "clients/python/horsies/core/models/workflow/spec.py"
+find = "        if id(listed_node) in dependencies:"
+replace = "        if True:"
+command = "cd clients/python && uv run pytest 'tests/unit/test_allow_failed_dependencies.py::TestOnlyChecks::test_only_listing_a_node_that_is_not_a_dependency_is_refused' -q"
+expect = "fail"
+timeout_minutes = 30
+
+[[check]]
+id = "python-allow-failed-only-refuses-an-empty-list"
+file = "clients/python/horsies/core/models/workflow/spec.py"
+find = "    if not listed:"
+replace = "    if False:"
+command = "cd clients/python && uv run pytest 'tests/unit/test_allow_failed_dependencies.py::TestOnlyChecks::test_an_empty_only_list_is_refused' -q"
 expect = "fail"
 timeout_minutes = 30
 

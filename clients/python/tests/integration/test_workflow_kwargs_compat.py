@@ -25,7 +25,7 @@ from horsies.core.models.workflow import (
     GraphWorkflowNode,
     GraphWorkflowSpec,
     OnError,
-    WorkflowValidationError,
+    GraphWorkflowValidationError,
 )
 from horsies.core.errors import HorsiesErrorCode
 from horsies.core.types.result import Ok, Result
@@ -181,7 +181,7 @@ class TestKwargsOnlyWrites:
         node = TaskNode(function=task_fn, kwargs={'value': 1})
         node.args = (5,)  # Force positional args
 
-        with pytest.raises(WorkflowValidationError) as exc:
+        with pytest.raises(GraphWorkflowValidationError) as exc:
             _workflow(app, 
                 name='kwargs_guard_test',
                 tasks=[node],

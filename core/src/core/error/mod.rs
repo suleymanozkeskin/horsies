@@ -155,12 +155,15 @@ pub enum HorsiesErrorCode {
     /// A check case of a workflow builder is not valid.
     #[code_catalog(value = "HRS-028")]
     GraphCheckCaseInvalid,
-    /// A workflow builder raised an exception or returned no workflow spec,
-    /// or `build_with()` returned a spec that the call did not build.
+    /// A graph workflow builder fails in a way that is not a check finding:
+    /// its signature does not read, it raises an exception or panics, it
+    /// returns a value that is not a graph workflow spec, or it returns a
+    /// spec that its own call did not build.
     #[code_catalog(value = "HRS-029")]
     GraphBuilderException,
-    /// A function returns a workflow spec and is not decorated as a workflow
-    /// builder.
+    /// A graph workflow spec is made outside a registered graph workflow
+    /// builder: the graph call (Python `app.graph_workflow(...)`) runs while
+    /// no builder runs, or a start gets a spec that no builder built.
     #[code_catalog(value = "HRS-030")]
     GraphSpecOutsideBuilder,
     /// A node's static input does not encode, or does not read back with the
@@ -604,7 +607,7 @@ impl HorsiesError {
     /// Returns the error category derived from the error code, if present.
     ///
     /// This provides type-level discrimination matching Python's exception
-    /// subclass hierarchy (`WorkflowValidationError`, `TaskDefinitionError`,
+    /// subclass hierarchy (`GraphWorkflowValidationError`, `TaskDefinitionError`,
     /// `ConfigurationError`, `RegistryError`).
     ///
     /// # Example

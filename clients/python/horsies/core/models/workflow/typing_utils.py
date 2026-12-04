@@ -22,7 +22,7 @@ from typing import (
 
 from horsies.core.errors import (
     HorsiesErrorCode,
-    WorkflowValidationError,
+    GraphWorkflowValidationError,
 )
 
 from .no_output import NoGraphOutput
@@ -392,7 +392,7 @@ def validate_builder_output_match(
     Outcomes:
         - returns: the output matches; or ``spec`` has an output and either
           side is unresolvable or ``Any``.
-        - raises ``WorkflowValidationError`` (HRS-025): ``spec`` has no
+        - raises ``GraphWorkflowValidationError`` (HRS-025): ``spec`` has no
           output and the builder does not declare ``GraphWorkflowSpec[NoGraphOutput]``
           (an undeclared type and ``Any`` are refused too); or both sides
           resolve and do not match.
@@ -408,7 +408,7 @@ def validate_builder_output_match(
                 declared_text = f'no output type ({reason})'
             case _ as unreachable:
                 assert_never(unreachable)
-        raise WorkflowValidationError(
+        raise GraphWorkflowValidationError(
             code=HorsiesErrorCode.GRAPH_OUTPUT_TYPE_MISMATCH,
             message=(
                 f"graph workflow builder '{builder.name}' declares {declared_text} "
@@ -440,7 +440,7 @@ def validate_builder_output_match(
         return
 
     if not _is_ok_type_compatible(actual_ok, declared_ok):
-        raise WorkflowValidationError(
+        raise GraphWorkflowValidationError(
             code=HorsiesErrorCode.GRAPH_OUTPUT_TYPE_MISMATCH,
             message=(
                 f"graph workflow builder '{builder.name}' declares GraphWorkflowSpec"

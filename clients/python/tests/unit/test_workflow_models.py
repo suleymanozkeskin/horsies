@@ -35,7 +35,7 @@ from horsies.core.models.workflow import (
     RunState,
     GraphNodeStatus,
     OnError,
-    WorkflowValidationError,
+    GraphWorkflowValidationError,
     SuccessPolicy,
     SuccessCase,
     node_id_from_text,
@@ -742,7 +742,7 @@ class TestWorkflowSpecValidation:
 
     def test_empty_tasks_raises_no_nodes(self) -> None:
         """GraphWorkflowSpec with tasks=[] raises GRAPH_NO_NODES."""
-        with pytest.raises(WorkflowValidationError, match='has no nodes') as exc_info:
+        with pytest.raises(GraphWorkflowValidationError, match='has no nodes') as exc_info:
             GraphWorkflowSpec(name='empty', nodes=[])
         assert exc_info.value.code == HorsiesErrorCode.GRAPH_NO_NODES
 
@@ -917,7 +917,7 @@ class TestWorkflowSpecValidation:
         node_b = TaskNode(function=fn_b, waits_for=[node_external])
 
         # node_external is NOT in tasks list
-        with pytest.raises(WorkflowValidationError, match='not in workflow') as exc_info:
+        with pytest.raises(GraphWorkflowValidationError, match='not in workflow') as exc_info:
             GraphWorkflowSpec(name='invalid_dep', nodes=[node_a, node_b])
 
         assert exc_info.value.code == HorsiesErrorCode.GRAPH_INVALID_DEPENDENCY
@@ -937,7 +937,7 @@ class TestWorkflowSpecValidation:
             args_from={'input': node_a},
         )
 
-        with pytest.raises(WorkflowValidationError, match='not in waits_for') as exc_info:
+        with pytest.raises(GraphWorkflowValidationError, match='not in waits_for') as exc_info:
             GraphWorkflowSpec(name='bad_args_from', nodes=[node_a, node_b, node_c])
 
         assert exc_info.value.code == HorsiesErrorCode.GRAPH_INVALID_ARGS_FROM
@@ -959,7 +959,7 @@ class TestWorkflowSpecValidation:
             graph_context_from=[node_a],
         )
 
-        with pytest.raises(WorkflowValidationError, match='not in waits_for') as exc_info:
+        with pytest.raises(GraphWorkflowValidationError, match='not in waits_for') as exc_info:
             GraphWorkflowSpec(name='bad_ctx_from', nodes=[node_a, node_b, node_c])
 
         assert exc_info.value.code == HorsiesErrorCode.GRAPH_INVALID_CONTEXT_FROM
@@ -985,7 +985,7 @@ class TestWorkflowSpecValidation:
         )
 
         with pytest.raises(
-            WorkflowValidationError, match='missing graph_context param',
+            GraphWorkflowValidationError, match='missing graph_context param',
         ) as exc_info:
             GraphWorkflowSpec(name='ctx_param_missing', nodes=[node_a, node_c])
 
@@ -1054,7 +1054,7 @@ class TestWorkflowSpecValidation:
         child_node = GraphWorkflowNode(builder=child_builder, kwargs={'value': 2})
         child_node.args = (1,)  # defensive validation path
 
-        with pytest.raises(WorkflowValidationError) as exc:
+        with pytest.raises(GraphWorkflowValidationError) as exc:
             GraphWorkflowSpec(name='subworkflow_mutated_positional', nodes=[child_node])
 
         assert exc.value.code == HorsiesErrorCode.GRAPH_POSITIONAL_INPUT_NOT_SUPPORTED
@@ -1072,7 +1072,7 @@ class TestWorkflowSpecValidation:
             args_from={'required': node_a, 'typo': node_a},
         )
 
-        with pytest.raises(WorkflowValidationError) as exc:
+        with pytest.raises(GraphWorkflowValidationError) as exc:
             GraphWorkflowSpec(name='invalid_args_from_key', nodes=[node_a, node_b])
 
         assert exc.value.code == HorsiesErrorCode.GRAPH_UNKNOWN_INPUT
@@ -1090,7 +1090,7 @@ class TestWorkflowSpecValidation:
             args_from={'required': node_a},
         )
 
-        with pytest.raises(WorkflowValidationError) as exc:
+        with pytest.raises(GraphWorkflowValidationError) as exc:
             GraphWorkflowSpec(name='overlap_rejected', nodes=[node_a, node_b])
 
         assert exc.value.code == HorsiesErrorCode.GRAPH_INPUT_ARGS_FROM_OVERLAP
@@ -1124,7 +1124,7 @@ class TestWorkflowSpecValidation:
             args_from={'required': node_a},
         )
 
-        with pytest.raises(WorkflowValidationError) as exc:
+        with pytest.raises(GraphWorkflowValidationError) as exc:
             GraphWorkflowSpec(name='args_from_type_mismatch', nodes=[node_a, node_b])
 
         assert exc.value.code == HorsiesErrorCode.GRAPH_ARGS_FROM_TYPE_MISMATCH
@@ -1142,7 +1142,7 @@ class TestWorkflowSpecValidation:
             args_from={'required': node_a},
         )
 
-        with pytest.raises(WorkflowValidationError) as exc:
+        with pytest.raises(GraphWorkflowValidationError) as exc:
             GraphWorkflowSpec(name='args_from_raw_param', nodes=[node_a, node_b])
 
         assert exc.value.code == HorsiesErrorCode.GRAPH_ARGS_FROM_TYPE_MISMATCH
@@ -1176,7 +1176,7 @@ class TestWorkflowSpecValidation:
             args_from={'value': node_a},
         )
 
-        with pytest.raises(WorkflowValidationError) as exc:
+        with pytest.raises(GraphWorkflowValidationError) as exc:
             GraphWorkflowSpec(
                 name='subworkflow_overlap',
                 nodes=[node_a, child_node],
@@ -1196,7 +1196,7 @@ class TestWorkflowSpecValidation:
         node_a = TaskNode(function=fn_a, kwargs={'required': 1, 'flag': True})
         node_a.args = (1,)  # defensive validation path
 
-        with pytest.raises(WorkflowValidationError) as exc:
+        with pytest.raises(GraphWorkflowValidationError) as exc:
             GraphWorkflowSpec(name='mutated_positional_args', nodes=[node_a])
 
         assert exc.value.code == HorsiesErrorCode.GRAPH_POSITIONAL_INPUT_NOT_SUPPORTED
@@ -1213,7 +1213,7 @@ class TestWorkflowSpecValidation:
             kwargs={'payload': from_node(node_a)},
         )
 
-        with pytest.raises(WorkflowValidationError) as exc:
+        with pytest.raises(GraphWorkflowValidationError) as exc:
             GraphWorkflowSpec(name='marker_in_kwargs', nodes=[node_a, node_b])
 
         assert exc.value.code == HorsiesErrorCode.GRAPH_INVALID_ARGS_FROM
@@ -1223,7 +1223,7 @@ class TestWorkflowSpecValidation:
         fn_a = MockTaskWrapperWithParams(task_name='task_a')
         node_a = TaskNode(function=fn_a)
 
-        with pytest.raises(WorkflowValidationError) as exc:
+        with pytest.raises(GraphWorkflowValidationError) as exc:
             GraphWorkflowSpec(name='missing_required', nodes=[node_a])
 
         assert exc.value.code == HorsiesErrorCode.GRAPH_MISSING_REQUIRED_INPUT
@@ -1237,6 +1237,19 @@ class TestWorkflowSpecValidation:
         spec = GraphWorkflowSpec(name='required_workflow_meta_ok', nodes=[node_a])
         assert len(spec.nodes) == 1
 
+    def test_inputs_to_a_child_builder_without_parameters_are_unknown_inputs(self) -> None:
+        """A child builder that takes no parameters refuses every input key
+        with HRS-019 (it was HRS-022 before the builders)."""
+        child_node = GraphWorkflowNode(
+            builder=GraphWorkflowBuilder(name='child_no_inputs', function=_child_no_inputs),
+            kwargs={'x': 1},
+        )
+
+        with pytest.raises(GraphWorkflowValidationError) as exc:
+            GraphWorkflowSpec(name='subworkflow_inputs_without_parameters', nodes=[child_node])
+
+        assert exc.value.code == HorsiesErrorCode.GRAPH_UNKNOWN_INPUT
+
     def test_subworkflow_missing_required_params_rejected(self) -> None:
         """GraphWorkflowNode builder required inputs must be provided."""
         child_node = GraphWorkflowNode(
@@ -1245,7 +1258,7 @@ class TestWorkflowSpecValidation:
             ),
         )
 
-        with pytest.raises(WorkflowValidationError) as exc:
+        with pytest.raises(GraphWorkflowValidationError) as exc:
             GraphWorkflowSpec(name='subworkflow_missing_required', nodes=[child_node])
 
         assert exc.value.code == HorsiesErrorCode.GRAPH_MISSING_REQUIRED_INPUT
@@ -1259,7 +1272,7 @@ class TestWorkflowSpecValidation:
             kwargs={'source': 'ok', 'typo': 'bad'},
         )
 
-        with pytest.raises(WorkflowValidationError) as exc:
+        with pytest.raises(GraphWorkflowValidationError) as exc:
             GraphWorkflowSpec(name='subworkflow_invalid_kwargs', nodes=[child_node])
 
         assert exc.value.code == HorsiesErrorCode.GRAPH_UNKNOWN_INPUT
@@ -1278,7 +1291,7 @@ class TestWorkflowSpecValidation:
             args_from={'typo': node_a},
         )
 
-        with pytest.raises(WorkflowValidationError) as exc:
+        with pytest.raises(GraphWorkflowValidationError) as exc:
             GraphWorkflowSpec(name='subworkflow_invalid_args_from', nodes=[node_a, child_node])
 
         assert exc.value.code == HorsiesErrorCode.GRAPH_UNKNOWN_INPUT
@@ -1294,7 +1307,7 @@ class TestWorkflowSpecValidation:
             args_from={'source': node_a},
         )
 
-        with pytest.raises(WorkflowValidationError) as exc:
+        with pytest.raises(GraphWorkflowValidationError) as exc:
             GraphWorkflowSpec(name='subworkflow_args_from_type_mismatch', nodes=[node_a, child_node])
 
         assert exc.value.code == HorsiesErrorCode.GRAPH_ARGS_FROM_TYPE_MISMATCH
@@ -1307,7 +1320,7 @@ class TestWorkflowSpecValidation:
             kwargs={'unknown': 1, 'another': 2},
         )
 
-        with pytest.raises(WorkflowValidationError) as exc:
+        with pytest.raises(GraphWorkflowValidationError) as exc:
             GraphWorkflowSpec(name='kwargs_task', nodes=[node_a])
 
         assert exc.value.code == HorsiesErrorCode.GRAPH_UNKNOWN_INPUT
@@ -1323,7 +1336,7 @@ class TestWorkflowSpecValidation:
             args_from={},
         )
 
-        with pytest.raises(WorkflowValidationError) as exc:
+        with pytest.raises(GraphWorkflowValidationError) as exc:
             GraphWorkflowSpec(name='subworkflow_kwargs_ok', nodes=[child_node])
         assert exc.value.code == HorsiesErrorCode.GRAPH_UNKNOWN_INPUT
 
@@ -1335,7 +1348,7 @@ class TestWorkflowSpecValidation:
         node_a = TaskNode(function=fn_a)
         node_external = TaskNode(function=fn_external)
 
-        with pytest.raises(WorkflowValidationError, match='not in workflow') as exc_info:
+        with pytest.raises(GraphWorkflowValidationError, match='not in workflow') as exc_info:
             GraphWorkflowSpec(name='bad_output', nodes=[node_a], output=node_external)
 
         assert exc_info.value.code == HorsiesErrorCode.GRAPH_INVALID_OUTPUT
@@ -1376,7 +1389,7 @@ class TestWorkflowSpecValidation:
         node_a = TaskNode(function=fn_a, node_id='dup')
         node_b = TaskNode(function=fn_b, node_id='dup')
 
-        with pytest.raises(WorkflowValidationError, match='duplicate node_id') as exc_info:
+        with pytest.raises(GraphWorkflowValidationError, match='duplicate node_id') as exc_info:
             GraphWorkflowSpec(name='dup_ids', nodes=[node_a, node_b])
 
         assert exc_info.value.code == HorsiesErrorCode.GRAPH_DUPLICATE_NODE_ID
@@ -1387,7 +1400,7 @@ class TestWorkflowSpecValidation:
         node_a = TaskNode(function=fn_a, node_id='bad id')
 
         with pytest.raises(
-            WorkflowValidationError, match='contains invalid characters',
+            GraphWorkflowValidationError, match='contains invalid characters',
         ) as exc_info:
             GraphWorkflowSpec(name='bad_id', nodes=[node_a])
 
@@ -1400,7 +1413,7 @@ class TestWorkflowSpecValidation:
 
         policy = SuccessPolicy(cases=[])
 
-        with pytest.raises(WorkflowValidationError, match='at least one SuccessCase') as exc_info:
+        with pytest.raises(GraphWorkflowValidationError, match='at least one SuccessCase') as exc_info:
             GraphWorkflowSpec(name='empty_cases', nodes=[node_a], success_policy=policy)
 
         assert exc_info.value.code == HorsiesErrorCode.GRAPH_INVALID_SUCCESS_POLICY
@@ -1412,7 +1425,7 @@ class TestWorkflowSpecValidation:
 
         policy = SuccessPolicy(cases=[SuccessCase(required=[])])
 
-        with pytest.raises(WorkflowValidationError, match='has no required tasks') as exc_info:
+        with pytest.raises(GraphWorkflowValidationError, match='has no required tasks') as exc_info:
             GraphWorkflowSpec(name='empty_required', nodes=[node_a], success_policy=policy)
 
         assert exc_info.value.code == HorsiesErrorCode.GRAPH_INVALID_SUCCESS_POLICY
@@ -1427,7 +1440,7 @@ class TestWorkflowSpecValidation:
 
         policy = SuccessPolicy(cases=[SuccessCase(required=[node_b])])
 
-        with pytest.raises(WorkflowValidationError, match='not in workflow') as exc_info:
+        with pytest.raises(GraphWorkflowValidationError, match='not in workflow') as exc_info:
             GraphWorkflowSpec(
                 name='invalid_policy_task', nodes=[node_a], success_policy=policy
             )
@@ -1468,7 +1481,7 @@ class TestWorkflowSpecValidation:
             # min_success not set
         )
 
-        with pytest.raises(WorkflowValidationError, match='min_success is not set') as exc_info:
+        with pytest.raises(GraphWorkflowValidationError, match='min_success is not set') as exc_info:
             GraphWorkflowSpec(name='quorum_no_min', nodes=[node_a, node_b])
         assert exc_info.value.code == HorsiesErrorCode.GRAPH_INVALID_JOIN
 
@@ -1485,7 +1498,7 @@ class TestWorkflowSpecValidation:
             min_success=5,  # Only 1 dep, but min_success is 5
         )
 
-        with pytest.raises(WorkflowValidationError, match='exceeds dependency count') as exc_info:
+        with pytest.raises(GraphWorkflowValidationError, match='exceeds dependency count') as exc_info:
             GraphWorkflowSpec(name='quorum_too_high', nodes=[node_a, node_b])
         assert exc_info.value.code == HorsiesErrorCode.GRAPH_INVALID_JOIN
 
@@ -1502,7 +1515,7 @@ class TestWorkflowSpecValidation:
             min_success=0,
         )
 
-        with pytest.raises(WorkflowValidationError, match='must be >= 1') as exc_info:
+        with pytest.raises(GraphWorkflowValidationError, match='must be >= 1') as exc_info:
             GraphWorkflowSpec(name='quorum_zero', nodes=[node_a, node_b])
         assert exc_info.value.code == HorsiesErrorCode.GRAPH_INVALID_JOIN
 
@@ -1520,7 +1533,7 @@ class TestWorkflowSpecValidation:
         )
 
         with pytest.raises(
-            WorkflowValidationError, match="only used with join='quorum'"
+            GraphWorkflowValidationError, match="only used with join='quorum'"
         ) as exc_info:
             GraphWorkflowSpec(name='all_with_min', nodes=[node_a, node_b])
         assert exc_info.value.code == HorsiesErrorCode.GRAPH_INVALID_JOIN
@@ -1539,7 +1552,7 @@ class TestWorkflowSpecValidation:
         )
 
         with pytest.raises(
-            WorkflowValidationError, match="only used with join='quorum'"
+            GraphWorkflowValidationError, match="only used with join='quorum'"
         ) as exc_info:
             GraphWorkflowSpec(name='any_with_min', nodes=[node_a, node_b])
         assert exc_info.value.code == HorsiesErrorCode.GRAPH_INVALID_JOIN
@@ -1566,7 +1579,7 @@ class TestWorkflowSpecValidation:
         )
 
         with pytest.raises(
-            WorkflowValidationError, match='has no default'
+            GraphWorkflowValidationError, match='has no default'
         ) as exc_info:
             GraphWorkflowSpec(
                 name='any_args_from_no_default',
@@ -1945,25 +1958,25 @@ class TestGraphWorkflowBuilder:
         assert spec.on_error == OnError.PAUSE
 
     def test_empty_name_raises(self) -> None:
-        """An empty builder name raises WorkflowValidationError at registration."""
+        """An empty builder name raises GraphWorkflowValidationError at registration."""
         app = _make_app()
 
         def nameless() -> GraphWorkflowSpec[NoGraphOutput]:
             return app.graph_workflow(nodes=[])
 
-        with pytest.raises(WorkflowValidationError, match='name is empty') as exc_info:
+        with pytest.raises(GraphWorkflowValidationError, match='name is empty') as exc_info:
             app.graph_workflow_builder('')(nameless)
         assert exc_info.value.code == HorsiesErrorCode.GRAPH_BUILDER_NO_NAME
 
     def test_no_tasks_raises(self) -> None:
-        """A graph without nodes raises WorkflowValidationError."""
+        """A graph without nodes raises GraphWorkflowValidationError."""
         app = _make_app()
 
         @app.graph_workflow_builder('empty')
         def empty() -> GraphWorkflowSpec[NoGraphOutput]:
             return app.graph_workflow(nodes=[])
 
-        with pytest.raises(WorkflowValidationError) as exc_info:
+        with pytest.raises(GraphWorkflowValidationError) as exc_info:
             empty.build()
         assert exc_info.value.code == HorsiesErrorCode.GRAPH_NO_NODES
 
@@ -2054,7 +2067,7 @@ class TestWorkflowOutputTypeMismatch:
             produce = TaskNode(function=fn_str, node_id='produce')
             return app.graph_workflow(nodes=[produce], output=produce)
 
-        with pytest.raises(WorkflowValidationError) as exc:
+        with pytest.raises(GraphWorkflowValidationError) as exc:
             mismatch_workflow.build()
 
         err = exc.value
@@ -2100,7 +2113,7 @@ class TestWorkflowOutputTypeMismatch:
             task_a = TaskNode(function=fn_a, node_id='task_a')
             return app.graph_workflow(nodes=[task_a])  # pyright: ignore[reportReturnType]
 
-        with pytest.raises(WorkflowValidationError) as exc:
+        with pytest.raises(GraphWorkflowValidationError) as exc:
             no_output_workflow.build()
 
         err = exc.value
@@ -2131,7 +2144,7 @@ class TestWorkflowOutputTypeMismatch:
             task_a = TaskNode(function=fn_a, node_id='task_a')
             return app.graph_workflow(nodes=[task_a])  # pyright: ignore[reportReturnType]
 
-        with pytest.raises(WorkflowValidationError) as exc:
+        with pytest.raises(GraphWorkflowValidationError) as exc:
             none_output_workflow.build()
 
         assert exc.value.code == HorsiesErrorCode.GRAPH_OUTPUT_TYPE_MISMATCH
@@ -2148,7 +2161,7 @@ class TestWorkflowOutputTypeMismatch:
             task_a = TaskNode(function=fn_a, node_id='task_a')
             return app.graph_workflow(nodes=[task_a])  # pyright: ignore[reportReturnType]
 
-        with pytest.raises(WorkflowValidationError) as exc:
+        with pytest.raises(GraphWorkflowValidationError) as exc:
             any_outputless_workflow.build()
 
         assert exc.value.code == HorsiesErrorCode.GRAPH_OUTPUT_TYPE_MISMATCH
@@ -2166,7 +2179,7 @@ class TestWorkflowOutputTypeMismatch:
             task_a = TaskNode(function=fn_a, node_id='task_a')
             return app.graph_workflow(nodes=[task_a])  # pyright: ignore[reportReturnType]
 
-        with pytest.raises(WorkflowValidationError) as exc:
+        with pytest.raises(GraphWorkflowValidationError) as exc:
             undeclared_outputless_workflow.build()
 
         assert exc.value.code == HorsiesErrorCode.GRAPH_OUTPUT_TYPE_MISMATCH
@@ -2237,7 +2250,7 @@ class TestMultiErrorWorkflowCollection:
         # Explicitly set an invalid node_id
         node_a = TaskNode(function=fn_a, node_id='invalid chars!')
 
-        with pytest.raises(WorkflowValidationError, match='invalid characters'):
+        with pytest.raises(GraphWorkflowValidationError, match='invalid characters'):
             GraphWorkflowSpec(name='bad_id', nodes=[node_a])
 
     def test_duplicate_node_ids_collected(self) -> None:
@@ -2266,7 +2279,7 @@ class TestMultiErrorWorkflowCollection:
             args_from={'input': node_a},
         )
 
-        with pytest.raises(WorkflowValidationError, match='not in waits_for'):
+        with pytest.raises(GraphWorkflowValidationError, match='not in waits_for'):
             GraphWorkflowSpec(name='single_err', nodes=[node_a, node_b, node_c])
 
     def test_kwargs_args_from_overlap_does_not_mask_type_errors(self) -> None:
@@ -2344,12 +2357,12 @@ class TestNodeKey:
         assert key.node_id == 'my-node'
 
     def test_tasknode_key_raises_when_node_id_none(self) -> None:
-        """TaskNode.key() raises WorkflowValidationError if node_id is None."""
+        """TaskNode.key() raises GraphWorkflowValidationError if node_id is None."""
         fn = MockTaskWrapper(task_name='task_a')
         node = TaskNode(function=fn)
         # node_id is None by default
 
-        with pytest.raises(WorkflowValidationError, match='node_id is not set'):
+        with pytest.raises(GraphWorkflowValidationError, match='node_id is not set'):
             node.key()
 
     def test_subworkflow_node_key_returns_node_key(self) -> None:
@@ -2362,11 +2375,11 @@ class TestNodeKey:
         assert key.node_id == 'sub-node'
 
     def test_subworkflow_node_key_raises_when_node_id_none(self) -> None:
-        """GraphWorkflowNode.key() raises WorkflowValidationError if node_id is None."""
+        """GraphWorkflowNode.key() raises GraphWorkflowValidationError if node_id is None."""
         node = GraphWorkflowNode(builder=_child_builder('child_key_none'))
         # node_id is None by default
 
-        with pytest.raises(WorkflowValidationError, match='node_id is not set'):
+        with pytest.raises(GraphWorkflowValidationError, match='node_id is not set'):
             node.key()
 
 
@@ -2933,7 +2946,7 @@ class TestNodeIdLengthValidation:
         long_id = 'a' * 129
         node_a = TaskNode(function=fn_a, node_id=long_id)
 
-        with pytest.raises(WorkflowValidationError) as exc_info:
+        with pytest.raises(GraphWorkflowValidationError) as exc_info:
             GraphWorkflowSpec(name='long_id', nodes=[node_a])
 
         assert exc_info.value.code == HorsiesErrorCode.GRAPH_INVALID_NODE_ID
@@ -2970,7 +2983,7 @@ class TestTaskNodeOptionValidation:
     def test_priority_outside_the_range_is_refused(self, priority: int) -> None:
         node = TaskNode(function=MockTaskWrapper(task_name='rank'), priority=priority)
 
-        with pytest.raises(WorkflowValidationError) as exc_info:
+        with pytest.raises(GraphWorkflowValidationError) as exc_info:
             GraphWorkflowSpec(name='bad_priority', nodes=[node])
 
         assert exc_info.value.code == HorsiesErrorCode.GRAPH_INVALID_PRIORITY
@@ -2992,7 +3005,7 @@ class TestTaskNodeOptionValidation:
         naive = datetime(2030, 1, 1, 12, 0)
         node = TaskNode(function=MockTaskWrapper(task_name='expire'), good_until=naive)
 
-        with pytest.raises(WorkflowValidationError) as exc_info:
+        with pytest.raises(GraphWorkflowValidationError) as exc_info:
             GraphWorkflowSpec(name='naive_deadline', nodes=[node])
 
         assert exc_info.value.code == HorsiesErrorCode.GRAPH_NAIVE_GOOD_UNTIL
@@ -3024,7 +3037,7 @@ class TestTaskNodeOptionValidation:
             function=MockTaskWrapper(task_name='child'), waits_for=[root], priority=0,
         )
 
-        with pytest.raises(WorkflowValidationError) as exc_info:
+        with pytest.raises(GraphWorkflowValidationError) as exc_info:
             GraphWorkflowSpec(name='child_priority', nodes=[root, child])
 
         assert exc_info.value.code == HorsiesErrorCode.GRAPH_INVALID_PRIORITY
@@ -3049,7 +3062,7 @@ class TestTaskNodeOptionValidation:
     def test_app_graph_workflow_refuses_a_node_priority_outside_the_range(self) -> None:
         fn = MockTaskWrapper(task_name='rank')
 
-        with pytest.raises(WorkflowValidationError) as exc_info:
+        with pytest.raises(GraphWorkflowValidationError) as exc_info:
             build_graph(
                 _minimal_app(),
                 'app_bad_priority',
@@ -3069,7 +3082,7 @@ class TestTaskNodeOptionValidation:
             )
             return app.graph_workflow(nodes=[expire])
 
-        with pytest.raises(WorkflowValidationError) as exc_info:
+        with pytest.raises(GraphWorkflowValidationError) as exc_info:
             naive_deadline.build()
 
         assert exc_info.value.code == HorsiesErrorCode.GRAPH_NAIVE_GOOD_UNTIL
@@ -3097,7 +3110,7 @@ class TestSuccessPolicyOptionalValidation:
             optional=[node_external],  # not in tasks
         )
 
-        with pytest.raises(WorkflowValidationError, match='not in workflow') as exc_info:
+        with pytest.raises(GraphWorkflowValidationError, match='not in workflow') as exc_info:
             GraphWorkflowSpec(
                 name='bad_optional', nodes=[node_a], success_policy=policy,
             )

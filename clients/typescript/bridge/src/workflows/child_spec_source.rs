@@ -798,7 +798,7 @@ mod tests {
         }));
         assert_eq!(
             message,
-            "[RUN_ENQUEUE_FAILED] Subworkflow build failed: WorkflowValidationError: \
+            "[RUN_ENQUEUE_FAILED] Subworkflow build failed: GraphWorkflowValidationError: \
              error[HRS-001]: the workflow has no name (workflow nightly:2)"
         );
     }

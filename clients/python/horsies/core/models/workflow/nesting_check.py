@@ -23,7 +23,7 @@ from enum import Enum
 from typing import Any
 
 from horsies._catalog.workflow_bounds import MAX_CHECK_CHILD_GRAPH_BUILDS
-from horsies.core.errors import HorsiesErrorCode, WorkflowValidationError
+from horsies.core.errors import HorsiesErrorCode, GraphWorkflowValidationError
 from horsies.core.models.workflow.limits import MAX_CHILD_GRAPH_DEPTH
 from horsies.core.models.workflow.nodes import GraphWorkflowNode
 
@@ -77,7 +77,7 @@ class StopWithFinding:
     """Do not build the child. The nesting reaches the depth limit for
     certain."""
 
-    finding: WorkflowValidationError
+    finding: GraphWorkflowValidationError
 
 
 NestingDecision = WalkChild | StopWithoutFinding | StopWithFinding
@@ -93,7 +93,7 @@ class BuildRefusedFirst:
     """The bound is reached, and this is the first refusal. The walk stops and
     reports ``finding``."""
 
-    finding: WorkflowValidationError
+    finding: GraphWorkflowValidationError
 
 
 @dataclass(frozen=True, slots=True)
@@ -190,8 +190,8 @@ def _starts_for_certain(steps: NestingPath) -> bool:
 def _self_nesting_finding(
     node_name: str,
     builder_name: str,
-) -> WorkflowValidationError:
-    return WorkflowValidationError(
+) -> GraphWorkflowValidationError:
+    return GraphWorkflowValidationError(
         message='a subworkflow includes itself with the same kwargs',
         code=HorsiesErrorCode.GRAPH_CHILD_GRAPH_SELF_NESTING,
         notes=[
@@ -203,8 +203,8 @@ def _self_nesting_finding(
     )
 
 
-def _depth_limit_finding(node_name: str, child_depth: int) -> WorkflowValidationError:
-    return WorkflowValidationError(
+def _depth_limit_finding(node_name: str, child_depth: int) -> GraphWorkflowValidationError:
+    return GraphWorkflowValidationError(
         message='subworkflow nesting passes the depth limit',
         code=HorsiesErrorCode.GRAPH_CHILD_GRAPH_DEPTH_LIMIT,
         notes=[
@@ -219,8 +219,8 @@ def _depth_limit_finding(node_name: str, child_depth: int) -> WorkflowValidation
     )
 
 
-def _build_limit_finding(node_name: str, bound: int) -> WorkflowValidationError:
-    return WorkflowValidationError(
+def _build_limit_finding(node_name: str, bound: int) -> GraphWorkflowValidationError:
+    return GraphWorkflowValidationError(
         message='the subworkflow nesting walk reached its bound of builds',
         code=HorsiesErrorCode.GRAPH_CHECK_BUILD_LIMIT,
         notes=[

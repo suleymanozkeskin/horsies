@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Generic, Literal, ParamSpec, cast
 
-from horsies.core.errors import HorsiesErrorCode, WorkflowValidationError
+from horsies.core.errors import HorsiesErrorCode, GraphWorkflowValidationError
 
 from .allow_failed import AllowFailed, AllowFailedDependencies
 from .build_scope import InBuilder, entered_build
@@ -28,9 +28,9 @@ if TYPE_CHECKING:
 P = ParamSpec('P')
 
 
-def _positional_inputs_refusal(builder_name: str, place: str, count: int) -> WorkflowValidationError:
+def _positional_inputs_refusal(builder_name: str, place: str, count: int) -> GraphWorkflowValidationError:
     """The refusal of positional inputs to a builder. Pure."""
-    return WorkflowValidationError(
+    return GraphWorkflowValidationError(
         message=f'positional arguments not allowed in {place}',
         code=HorsiesErrorCode.GRAPH_POSITIONAL_INPUT_NOT_SUPPORTED,
         notes=[
@@ -100,7 +100,7 @@ class GraphWorkflowBuilder(Generic[P, OutT]):
         propagates.
 
         Raises:
-            WorkflowValidationError: positional inputs (HRS-026); the function
+            GraphWorkflowValidationError: positional inputs (HRS-026); the function
                 returned a value that is not a ``GraphWorkflowSpec``, or a spec
                 that this call did not build (HRS-029); the output type does
                 not match the declared ``GraphWorkflowSpec[T]`` (HRS-025).
@@ -119,14 +119,14 @@ class GraphWorkflowBuilder(Generic[P, OutT]):
         """``returned`` as the spec of the call ``scope``. Pure.
 
         Raises:
-            WorkflowValidationError: HRS-029, ``returned`` is not a
+            GraphWorkflowValidationError: HRS-029, ``returned`` is not a
                 ``GraphWorkflowSpec``, or it was not built in ``scope``
                 (a cached or prebuilt spec).
         """
         from .spec import GraphWorkflowSpec, spec_build_scope
 
         if not isinstance(returned, GraphWorkflowSpec):
-            raise WorkflowValidationError(
+            raise GraphWorkflowValidationError(
                 message=(
                     f"graph workflow builder '{self._name}' returned "
                     f'{type(returned).__name__}, not a GraphWorkflowSpec'
@@ -136,7 +136,7 @@ class GraphWorkflowBuilder(Generic[P, OutT]):
             )
         spec = cast('GraphWorkflowSpec[OutT]', returned)
         if spec_build_scope(spec) != scope:
-            raise WorkflowValidationError(
+            raise GraphWorkflowValidationError(
                 message=(
                     f"graph workflow builder '{self._name}' returned a spec that "
                     'this call did not build'
@@ -184,7 +184,7 @@ class GraphWorkflowBuilder(Generic[P, OutT]):
         starts nothing.
 
         Raises:
-            WorkflowValidationError: positional inputs (HRS-026).
+            GraphWorkflowValidationError: positional inputs (HRS-026).
         """
         if args:
             raise _positional_inputs_refusal(self._name, 'builder.call', len(args))
@@ -198,7 +198,7 @@ class GraphWorkflowBuilder(Generic[P, OutT]):
         Effect: appends the case to this builder; nothing else.
 
         Raises:
-            WorkflowValidationError: positional inputs (HRS-026).
+            GraphWorkflowValidationError: positional inputs (HRS-026).
         """
         if args:
             raise _positional_inputs_refusal(self._name, 'builder.add_check_case', len(args))
@@ -254,7 +254,7 @@ class GraphWorkflowNodeFactory(Generic[P, OutT]):
         """The child node with the inputs ``kwargs``. Pure.
 
         Raises:
-            WorkflowValidationError: positional inputs (HRS-026); an input
+            GraphWorkflowValidationError: positional inputs (HRS-026); an input
                 is given both as ``from_node(...)`` and in ``args_from``
                 (HRS-021).
         """

@@ -216,7 +216,7 @@ from horsies.core.exception_mapper import (
 from horsies.core.errors import (
     TaskDefinitionError,
     ConfigurationError,
-    WorkflowValidationError,
+    GraphWorkflowValidationError,
     HorsiesErrorCode,
     SourceLocation,
 )
@@ -364,7 +364,7 @@ def from_node(upstream: 'TaskNode[Any, Any] | GraphWorkflowNode[Any]') -> Any:
     from horsies.core.models.workflow import TaskNode, GraphWorkflowNode
 
     if not isinstance(upstream, (TaskNode, GraphWorkflowNode)):
-        raise WorkflowValidationError(
+        raise GraphWorkflowValidationError(
             message='from_node() expects a TaskNode or GraphWorkflowNode',
             code=HorsiesErrorCode.GRAPH_INVALID_ARGS_FROM,
             notes=[f'got {type(upstream).__name__}'],
@@ -398,7 +398,7 @@ def split_node_inputs(
     a static input.
 
     Raises:
-        WorkflowValidationError: HRS-021, a key is given both as
+        GraphWorkflowValidationError: HRS-021, a key is given both as
             ``from_node(...)`` and in ``explicit_args_from``.
     """
     marker_args_from: dict[str, 'TaskNode[Any, Any] | GraphWorkflowNode[Any]'] = {}
@@ -412,7 +412,7 @@ def split_node_inputs(
     explicit = dict(explicit_args_from) if explicit_args_from else {}
     overlap = set(marker_args_from) & set(explicit)
     if overlap:
-        raise WorkflowValidationError(
+        raise GraphWorkflowValidationError(
             message='from_node() marker conflicts with explicit args_from',
             code=HorsiesErrorCode.GRAPH_INPUT_ARGS_FROM_OVERLAP,
             notes=[
@@ -859,7 +859,7 @@ class NodeFactory(Generic[P, T, C]):
 
         # D.1: Reject positional args — workflow nodes are kwargs-only
         if args:
-            raise WorkflowValidationError(
+            raise GraphWorkflowValidationError(
                 message='positional arguments not allowed in .node()() calls',
                 code=HorsiesErrorCode.GRAPH_POSITIONAL_INPUT_NOT_SUPPORTED,
                 notes=[

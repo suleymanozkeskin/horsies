@@ -723,7 +723,7 @@ Registry (HRS-300-HRS-399):
 - Fields: message, code (HorsiesErrorCode | None), location (SourceLocation | None), notes (list[str]), help_text (str | None)
 - .format_diagnostic(use_colors=None) -> str (ANSI-colored for TTY)
 - Auto-detects source location from call stack (first frame outside horsies internals)
-- Subclasses: WorkflowValidationError, ConfigurationError, TaskDefinitionError, RegistryError
+- Subclasses: GraphWorkflowValidationError, ConfigurationError, TaskDefinitionError, RegistryError
 - Environment variables:
   - HORSIES_FORCE_COLOR=1: force ANSI colors even when not TTY
   - NO_COLOR: disable ANSI colors (https://no-color.org/)
@@ -986,7 +986,7 @@ serialization, envelope, __h_task_result__, strict JSON, NaN, surrogate -> /hors
 JsonValue, JsonInput, pydantic, datetime, SignatureValidationError, encode_value, decode_task_result -> /horsies/tasks/task-types/
 architecture, LISTEN/NOTIFY, components, data flow -> /horsies/concepts/architecture/
 FAQ, questions, trade-offs, why PostgreSQL, production-ready, compatibility -> /horsies/questions-and-answers/
-HorsiesErrorCode, HorsiesError, WorkflowValidationError, validation -> /horsies/tasks/errors/
+HorsiesErrorCode, HorsiesError, GraphWorkflowValidationError, validation -> /horsies/tasks/errors/
 TaskError, DatabaseOperationError, TaskSendError, NoCause, ReadError, ReadDatabaseError, ReadResultDeserializationError -> /horsies/tasks/error-types/
 ValidationReport, MultipleValidationErrors, raise_collected, error collection -> /horsies/tasks/errors/
 SourceLocation, Rust-style errors, format_diagnostic, error display -> /horsies/tasks/error-types/

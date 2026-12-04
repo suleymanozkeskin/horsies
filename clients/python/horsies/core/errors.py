@@ -250,7 +250,7 @@ class _NoColors:
 
 
 @dataclass
-class WorkflowValidationError(HorsiesError):
+class GraphWorkflowValidationError(HorsiesError):
     """Raised when workflow specification is invalid."""
 
     pass

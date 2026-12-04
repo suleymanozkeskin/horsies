@@ -25,7 +25,7 @@ from pydantic import BaseModel, SecretStr
 from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.app import Horsies
 from horsies.core.codec.json_value import JsonValue
-from horsies.core.errors import HorsiesErrorCode, WorkflowValidationError
+from horsies.core.errors import HorsiesErrorCode, GraphWorkflowValidationError
 from horsies.core.models.app import AppConfig
 from horsies.core.models.broker import PostgresConfig
 from horsies.core.models.tasks import (
@@ -86,7 +86,7 @@ class TestSpecConstructionRefusesALoneSurrogate:
         app = _real_app()
         note = _register_note_task(app)
 
-        with pytest.raises(WorkflowValidationError) as raised:
+        with pytest.raises(GraphWorkflowValidationError) as raised:
             _ = build_graph(
                 app,
                 'surrogate-task-node',
@@ -109,7 +109,7 @@ class TestSpecConstructionRefusesALoneSurrogate:
             name='surrogate-child', function=child_graph,
         )
 
-        with pytest.raises(WorkflowValidationError) as raised:
+        with pytest.raises(GraphWorkflowValidationError) as raised:
             _ = build_graph(
                 app,
                 'surrogate-sub-node',
@@ -130,7 +130,7 @@ class TestDictKeyWithoutAJsonForm:
     def test_an_any_builder_input_is_hrs_031(self) -> None:
         app = _real_app()
 
-        with pytest.raises(WorkflowValidationError) as raised:
+        with pytest.raises(GraphWorkflowValidationError) as raised:
 
             @app.graph_workflow_builder('no-json-key-child')
             def child_graph(*, labels: Any = None) -> GraphWorkflowSpec[int]:
@@ -159,7 +159,7 @@ class TestValueThatHoldsItself:
         node = _Linked()
         node.next = node
 
-        with pytest.raises(WorkflowValidationError) as raised:
+        with pytest.raises(GraphWorkflowValidationError) as raised:
             _ = build_graph(
                 app,
                 'circular-task-node',
@@ -176,7 +176,7 @@ class TestValueThatHoldsItself:
         itself cannot reach a child node through it."""
         app = _real_app()
 
-        with pytest.raises(WorkflowValidationError) as raised:
+        with pytest.raises(GraphWorkflowValidationError) as raised:
 
             @app.graph_workflow_builder('circular-child')
             def child_graph(*, labels: Any = None) -> GraphWorkflowSpec[int]:
@@ -199,7 +199,7 @@ class TestValueThatIsTooDeep:
         for _ in range(299):
             node = _Linked(next=node)
 
-        with pytest.raises(WorkflowValidationError) as raised:
+        with pytest.raises(GraphWorkflowValidationError) as raised:
             _ = build_graph(
                 app,
                 'deep-task-node',
@@ -224,7 +224,7 @@ class TestValuePastTheDepthBound:
         value: list[object] = []
         value.append(value)
 
-        with pytest.raises(WorkflowValidationError) as raised:
+        with pytest.raises(GraphWorkflowValidationError) as raised:
             _ = build_graph(
                 app,
                 'cycle-task-node',
@@ -242,7 +242,7 @@ class TestBytesThatAreNotUtf8:
     def test_a_bytes_builder_input_is_hrs_031(self) -> None:
         app = _real_app()
 
-        with pytest.raises(WorkflowValidationError) as raised:
+        with pytest.raises(GraphWorkflowValidationError) as raised:
 
             @app.graph_workflow_builder('not-utf8-child')
             def child_graph(*, payload: bytes = b'') -> GraphWorkflowSpec[int]:

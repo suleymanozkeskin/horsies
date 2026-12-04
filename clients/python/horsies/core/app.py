@@ -94,12 +94,13 @@ from horsies.core.errors import (
     ConfigurationError,
     HorsiesError,
     MultipleValidationErrors,
+    RegistryError,
     TaskDefinitionError,
     HorsiesErrorCode,
     SourceLocation,
     ValidationReport,
     raise_collected,
-    WorkflowValidationError,
+    GraphWorkflowValidationError,
 )
 import inspect
 import logging
@@ -142,7 +143,13 @@ from horsies.core.models.workflow.nesting_check import (
     child_start,
     decide_nesting,
 )
-from horsies.core.models.workflow.nodes import stored_kwargs
+from horsies.core.models.workflow.nodes import node_target_name, stored_kwargs
+from horsies.core.workflows.registry import (
+    BuilderFound,
+    BuilderLookup,
+    BuilderNotRegistered,
+    find_builder,
+)
 from horsies.core.codec.validation_errors import ValueValidationError, exception_text
 from horsies.core.types.core_failure import call_refusal_or_raise
 from horsies.core.types.result import Err, Ok, Result, is_err
@@ -369,15 +376,63 @@ def _function_label(function: Callable[..., Any]) -> str:
             return str(qualname)
 
 
+def _child_builder_registration_errors(
+    node: GraphWorkflowNode[Any],
+    lookup: BuilderLookup,
+) -> list[RegistryError]:
+    """HRS-304 when ``lookup``, the builder that the app registers under the
+    child builder name of ``node``, is not the builder of ``node``. The worker
+    builds the child from the builder that its app registers under the
+    stored name. Pure.
+
+    Outcomes:
+        empty list: the app registers the builder of ``node`` under its name.
+        one HRS-304: the app registers no builder under the name, or another
+            builder.
+    """
+    match lookup:
+        case BuilderFound(builder=registered) if registered is node.builder:
+            return []
+        case BuilderFound(builder=registered):
+            notes = [
+                f"node '{node_target_name(node)}' uses '{_function_label(node.builder.function)}'",
+                f"the app registers '{_function_label(registered.function)}' under "
+                f"'{node.builder_name}'",
+            ]
+        case BuilderNotRegistered():
+            notes = [
+                f"node '{node_target_name(node)}' names '{node.builder_name}'",
+                'the app registers no graph workflow builder under this name',
+            ]
+        case _ as unreachable:
+            assert_never(unreachable)
+    return [
+        _no_location(
+            RegistryError(
+                message=(
+                    f"child graph builder '{node.builder_name}' is not registered "
+                    'on this app'
+                ),
+                code=HorsiesErrorCode.GRAPH_BUILDER_NOT_REGISTERED,
+                notes=notes,
+                help_text=(
+                    'register the child builder with @app.graph_workflow_builder '
+                    'on the app that runs the parent graph'
+                ),
+            ),
+        ),
+    ]
+
+
 def _check_builder_name(name: str, location: SourceLocation | None) -> None:
     """Refuse an empty builder name. Pure.
 
     Raises:
-        WorkflowValidationError: HRS-001, ``name`` is empty or only spaces.
+        GraphWorkflowValidationError: HRS-001, ``name`` is empty or only spaces.
     """
     if name.strip():
         return
-    raise WorkflowValidationError(
+    raise GraphWorkflowValidationError(
         message='graph workflow builder name is empty',
         code=HorsiesErrorCode.GRAPH_BUILDER_NO_NAME,
         location=location,
@@ -394,13 +449,13 @@ def _check_builder_parameter_kinds(
     """Refuse a builder function with a parameter that is not keyword-only. Pure.
 
     Raises:
-        WorkflowValidationError: HRS-029, the signature cannot be read;
+        GraphWorkflowValidationError: HRS-029, the signature cannot be read;
             HRS-026, a positional parameter, ``*args`` or ``**kwargs``.
     """
     try:
         parameters = inspect.signature(function).parameters
     except (ValueError, TypeError) as exc:
-        raise WorkflowValidationError(
+        raise GraphWorkflowValidationError(
             message=f"graph workflow builder '{builder_name}' signature cannot be read",
             code=HorsiesErrorCode.GRAPH_BUILDER_EXCEPTION,
             location=location,
@@ -414,7 +469,7 @@ def _check_builder_parameter_kinds(
     ]
     if not not_keyword_only:
         return
-    raise WorkflowValidationError(
+    raise GraphWorkflowValidationError(
         message=f"graph workflow builder '{builder_name}' has parameters that are not keyword-only",
         code=HorsiesErrorCode.GRAPH_POSITIONAL_INPUT_NOT_SUPPORTED,
         location=location,
@@ -436,7 +491,7 @@ def _check_builder_parameter_types(
     cannot cross the wire. Pure apart from the name lookup of annotations.
 
     Raises:
-        WorkflowValidationError: HRS-031 (``check_builder_signature``).
+        GraphWorkflowValidationError: HRS-031 (``check_builder_signature``).
     """
     from horsies.core.codec.signature_check import (
         SignatureValidationError,
@@ -446,7 +501,7 @@ def _check_builder_parameter_types(
     try:
         check_builder_signature(function, builder_name=builder_name)
     except SignatureValidationError as refusal:
-        raise WorkflowValidationError(
+        raise GraphWorkflowValidationError(
             message=f"graph workflow builder '{builder_name}' inputs cannot cross the wire",
             code=HorsiesErrorCode.GRAPH_INPUT_NOT_SERIALIZABLE,
             location=location,
@@ -3353,18 +3408,18 @@ class Horsies:
             The validated spec. The caller's nodes are not changed.
 
         Raises:
-            WorkflowValidationError: HRS-030, no builder runs in this
+            GraphWorkflowValidationError: HRS-030, no builder runs in this
                 context (the call is outside a registered builder).
             MultipleValidationErrors: queue/mode violations collected here,
                 or graph violations collected by GraphWorkflowSpec construction.
             HorsiesError: broker initialization failure (``get_broker``),
-                or spec validation (WorkflowValidationError).
+                or spec validation (GraphWorkflowValidationError).
         """
         match current_build_scope():
             case InBuilder(builder_name=name):
                 pass
             case OutsideBuilder():
-                raise WorkflowValidationError(
+                raise GraphWorkflowValidationError(
                     message='app.graph_workflow() was called outside a graph workflow builder',
                     code=HorsiesErrorCode.GRAPH_SPEC_OUTSIDE_BUILDER,
                     notes=[
@@ -3470,11 +3525,11 @@ class Horsies:
             - returns the new ``GraphWorkflowBuilder``, registered on this app;
             - returns the builder registered already, when the same function
               definition registers again from another import of its module;
-            - raises ``WorkflowValidationError``: HRS-001 the name is empty;
+            - raises ``GraphWorkflowValidationError``: HRS-001 the name is empty;
               HRS-026 a parameter is not keyword-only; HRS-031 a parameter
               has no annotation or a type that cannot cross the wire;
-              HRS-029 the signature cannot be read; HRS-017 another builder
-              has this name.
+              HRS-029 the signature cannot be read;
+            - raises ``RegistryError``: HRS-303 another builder has this name.
 
         Effect: adds the builder to this app's registry. Builds nothing.
         """
@@ -3493,9 +3548,9 @@ class Horsies:
                 return builder
             if _is_reimport(existing.function, function):
                 return cast('GraphWorkflowBuilder[P, OutT]', existing)
-            raise WorkflowValidationError(
+            raise RegistryError(
                 message=f"graph workflow builder name '{name}' is already registered",
-                code=HorsiesErrorCode.WORKFLOW_DUPLICATE_DEFINITION_KEY,
+                code=HorsiesErrorCode.GRAPH_BUILDER_DUPLICATE_NAME,
                 location=location,
                 notes=[
                     f"registered by '{_function_label(existing.function)}'",
@@ -3639,13 +3694,21 @@ class Horsies:
     ) -> None:
         """Walk the child spec of ``node`` when check can build it.
 
-        A node with ``args_from`` takes inputs from results at run time, so
-        its child is not built; the child builder's own check cases cover it.
+        A child builder that this app does not register under its name is
+        HRS-304, and the walk stops there. A node with ``args_from`` takes
+        inputs from results at run time, so its child is not built; the child
+        builder's own check cases cover it.
         ``decide_nesting`` stops the walk at a repeated builder and inputs and
         at the depth limit, and gives a finding only for a nesting that fails
         for certain. ``budget`` bounds the builds: at the bound the walk stops
         and the first refusal is a finding. Each finding goes to ``errors``.
         """
+        registration_errors = _child_builder_registration_errors(
+            node, find_builder(self, node.builder_name),
+        )
+        if registration_errors:
+            errors.extend(registration_errors)
+            return
         # Only expand when the child inputs are fully static. args_from
         # and from_node() markers are runtime injections (dependency
         # results) the engine merges in at enqueue, absent at check.
@@ -3707,7 +3770,7 @@ class Horsies:
             )
         except (StrictJsonError, ValueValidationError) as exc:
             # At run time this fails the parent node, so it is a finding.
-            errors.append(WorkflowValidationError(
+            errors.append(GraphWorkflowValidationError(
                 message='child graph inputs do not fit the builder parameters',
                 code=HorsiesErrorCode.GRAPH_INPUT_NOT_SERIALIZABLE,
                 notes=[f"node '{node.builder_name}': {exc}"],

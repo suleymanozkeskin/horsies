@@ -911,7 +911,7 @@ broker.app = app  # Attach before start_workflow
 
 **Runtime note (post-ENQUEUED path)**:
 If this condition is hit while a workflow is already running (for example, dependency completion triggers
-subworkflow enqueue and `broker.app` is `None`), Horsies does not re-raise `WorkflowValidationError` to the caller.
+subworkflow enqueue and `broker.app` is `None`), Horsies does not re-raise `GraphWorkflowValidationError` to the caller.
 Instead, it marks the `GraphWorkflowNode` as `FAILED` with `TaskError.code = RUN_ENQUEUE_FAILED` so the
 workflow can continue deterministic failure propagation without leaving the node stranded in `ENQUEUED`.
 

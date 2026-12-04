@@ -38,7 +38,7 @@ from horsies.core.models.workflow import (
     GraphWorkflowSpec,
 )
 from horsies.core.codec.json_io import SerializationError
-from horsies.core.errors import HorsiesErrorCode, WorkflowValidationError
+from horsies.core.errors import HorsiesErrorCode, GraphWorkflowValidationError
 from horsies.core.types.result import Err, Ok, Result, is_err, is_ok
 from horsies.core.workflows.lifecycle import start_workflow_async
 from horsies.core.workflows.spec_data import workflow_spec_data, workflow_spec_json
@@ -336,7 +336,7 @@ class TestStartAnswers:
         assert is_err(result)
         error = result.err_value
         assert isinstance(error, RunStartValidationFailed)
-        assert isinstance(error.cause, WorkflowValidationError)
+        assert isinstance(error.cause, GraphWorkflowValidationError)
         assert error.cause.code == HorsiesErrorCode.GRAPH_SPEC_OUTSIDE_BUILDER
         broker._core_handle.start_workflow_async.assert_not_awaited()  # pyright: ignore[reportPrivateUsage]
 

@@ -42,8 +42,8 @@ from horsies.core.errors import (
     ConfigurationError,
     HorsiesErrorCode,
     HorsiesError,
+    RegistryError,
     ValidationReport,
-    WorkflowValidationError,
 )
 from horsies.core.models.broker import PostgresConfig
 from horsies.core.models.cluster_cap import NoClusterCap
@@ -289,14 +289,14 @@ class TestDiscoverAppErrors:
         mock_import: MagicMock,
         _mock_sys: MagicMock,
     ) -> None:
-        mock_import.side_effect = WorkflowValidationError(
+        mock_import.side_effect = RegistryError(
             message='duplicate graph workflow builder name',
-            code=HorsiesErrorCode.WORKFLOW_DUPLICATE_DEFINITION_KEY,
+            code=HorsiesErrorCode.GRAPH_BUILDER_DUPLICATE_NAME,
         )
 
-        with pytest.raises(WorkflowValidationError) as exc_info:
+        with pytest.raises(RegistryError) as exc_info:
             discover_app('broken.module:app')
-        assert exc_info.value.code == HorsiesErrorCode.WORKFLOW_DUPLICATE_DEFINITION_KEY
+        assert exc_info.value.code == HorsiesErrorCode.GRAPH_BUILDER_DUPLICATE_NAME
 
     @patch('horsies.core.cli.setup_sys_path_from_cwd', return_value=None)
     def test_ambiguous_dotted_py_pattern_raises(self, _mock_sys: MagicMock) -> None:

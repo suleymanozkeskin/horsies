@@ -190,7 +190,7 @@ pub(crate) enum ChildSpecErrorType {
     /// A [`HorsiesError`] with no error code.
     HorsiesError,
     /// A [`HorsiesError`] whose code is of [`HorsiesErrorCategory::GraphWorkflow`].
-    WorkflowValidationError,
+    GraphWorkflowValidationError,
     /// A [`HorsiesError`] whose code is of [`HorsiesErrorCategory::Task`].
     TaskDefinitionError,
     /// A [`HorsiesError`] whose code is of [`HorsiesErrorCategory::Config`].
@@ -209,7 +209,7 @@ impl ChildSpecErrorType {
     pub(crate) fn of(error: &HorsiesError) -> Self {
         match error.category() {
             None => Self::HorsiesError,
-            Some(HorsiesErrorCategory::GraphWorkflow) => Self::WorkflowValidationError,
+            Some(HorsiesErrorCategory::GraphWorkflow) => Self::GraphWorkflowValidationError,
             Some(HorsiesErrorCategory::Task) => Self::TaskDefinitionError,
             Some(HorsiesErrorCategory::Config) => Self::ConfigurationError,
             Some(HorsiesErrorCategory::Registry) => Self::RegistryError,
@@ -221,7 +221,7 @@ impl ChildSpecErrorType {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::HorsiesError => "HorsiesError",
-            Self::WorkflowValidationError => "WorkflowValidationError",
+            Self::GraphWorkflowValidationError => "GraphWorkflowValidationError",
             Self::TaskDefinitionError => "TaskDefinitionError",
             Self::ConfigurationError => "ConfigurationError",
             Self::RegistryError => "RegistryError",
@@ -588,7 +588,7 @@ mod tests {
             (HorsiesError::new("no code"), "HorsiesError"),
             (
                 HorsiesError::new("cycle").with_code(HorsiesErrorCode::GraphCycleDetected),
-                "WorkflowValidationError",
+                "GraphWorkflowValidationError",
             ),
             (
                 HorsiesError::new("options").with_code(HorsiesErrorCode::TaskInvalidOptions),

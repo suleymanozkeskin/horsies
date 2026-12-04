@@ -122,13 +122,16 @@ class HorsiesErrorCode(StrEnum):
     """A check case of a workflow builder is not valid."""
 
     GRAPH_BUILDER_EXCEPTION = 'HRS-029'
-    """A workflow builder raised an exception or returned no workflow spec,
-    or `build_with()` returned a spec that the call did not build.
+    """A graph workflow builder fails in a way that is not a check finding:
+    its signature does not read, it raises an exception or panics, it
+    returns a value that is not a graph workflow spec, or it returns a
+    spec that its own call did not build.
     """
 
     GRAPH_SPEC_OUTSIDE_BUILDER = 'HRS-030'
-    """A function returns a workflow spec and is not decorated as a workflow
-    builder.
+    """A graph workflow spec is made outside a registered graph workflow
+    builder: the graph call (Python `app.graph_workflow(...)`) runs while
+    no builder runs, or a start gets a spec that no builder built.
     """
 
     GRAPH_INPUT_NOT_SERIALIZABLE = 'HRS-031'

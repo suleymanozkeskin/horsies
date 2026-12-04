@@ -22,7 +22,7 @@ spec = etl_pipeline.build(source="warehouse")
 ```
 
 - The decorator registers the builder on the app under its name and returns a `GraphWorkflowBuilder[P, T]`. `P` is the parameters of the function. `T` is the output type of the spec.
-- The name is required. An empty name raises HRS-001. A second builder with the same name on one app raises HRS-017.
+- The name is required. An empty name raises HRS-001. A second builder with the same name on one app raises HRS-303 (`RegistryError`). A module imported again registers the same builder without an error.
 - Parameters are keyword-only and typed with wire types. A positional, `*args` or `**kwargs` parameter raises HRS-026. A missing annotation or a banned type raises HRS-031. Both are raised at decoration time.
 - `builder.build(**inputs)` runs the function and returns the spec. The spec takes the name of the builder. The type checker checks the inputs against the parameters.
 - The function must build the spec from its parameters only: no network, database or file-system calls, and no sleep. Put that work in an upstream `TaskNode`, and pass its result with `args_from`.
@@ -255,7 +255,7 @@ match spec.start():
 | Code | Retryable | When |
 |---|---|---|
 | `DATABASE_NOT_CONFIGURED` | No | `spec.start()` called without broker |
-| `VALIDATION_FAILED` | No | A start check (`WorkflowValidationError`) refused the start, or a retry of another workflow's error. Any other exception in the start checks is a defect and propagates. In the start transaction, an exception that is not a database or driver error is a defect and propagates, also a `SerializationError` |
+| `VALIDATION_FAILED` | No | A start check (`GraphWorkflowValidationError`) refused the start, or a retry of another workflow's error. Any other exception in the start checks is a defect and propagates. In the start transaction, an exception that is not a database or driver error is a defect and propagates, also a `SerializationError` |
 | `WORKFLOW_ID_CONFLICT` | No | The workflow id exists for another workflow name; nothing was written — use another id |
 | `WORKFLOW_COMMAND_CONFLICT` | No | The workflow id holds a workflow of the same name that another start command started, or a sub-workflow; nothing was written — send the same start command, or use another id |
 | `ENQUEUE_FAILED` | Maybe | Schema init or the start transaction failed with a database or driver error; any other exception in the start transaction propagates |
@@ -629,6 +629,14 @@ When a task becomes SKIPPED, all dependents are SKIPPED too (unless `allow_faile
 | FAILED | SKIPPED | Runs; receives `Failed(original_error)` |
 | SKIPPED | SKIPPED | Runs; receives `Failed(TaskError(code=UPSTREAM_SKIPPED))` |
 
+`AllowFailed.ONLY([a, b])` tolerates a failure of `a` or `b` only, as `ALL` does for them; a failure of another dependency skips the node, as `NONE` does. The spec refuses:
+
+- an empty list: HRS-042;
+- a join other than `"all"`: HRS-040;
+- a listed node that is not in `waits_for` of the node: HRS-041.
+
+A start of a spec with an `ONLY` node returns `VALIDATION_FAILED`: the spec data of this release does not carry `ONLY`.
+
 ### Join modes
 
 | Mode | Triggers when | Skips when |
@@ -668,7 +676,7 @@ def process(*, data: TaskOutcome[int, TaskError]) -> Result[str, TaskError]:
 node_b = TaskNode(function=process, waits_for=[node_a], args_from={"data": node_a})
 ```
 
-## Validation Errors (HRS-001–HRS-039)
+## Validation Errors (HRS-001–HRS-042, HRS-303, HRS-304)
 
 <!-- members: HorsiesErrorCode subset -->
 | Code | Name | Trigger |
@@ -688,7 +696,6 @@ node_b = TaskNode(function=process, waits_for=[node_a], args_from={"data": node_
 | HRS-013 | `GRAPH_INVALID_JOIN` | `quorum` without valid `min_success` |
 | HRS-014 | `GRAPH_UNRESOLVED_QUEUE` | A `TaskNode` has `queue=None` at start (spec not built by `app.graph_workflow()`) |
 | HRS-015 | `GRAPH_UNRESOLVED_PRIORITY` | A `TaskNode` has `priority=None` at start (spec not built by `app.graph_workflow()`) |
-| HRS-017 | `WORKFLOW_DUPLICATE_DEFINITION_KEY` | Two builders share one name on one app |
 | HRS-018 | `GRAPH_CHILD_BUILDER_APP_MISSING` | No app when subworkflow enqueues |
 | HRS-019 | `GRAPH_UNKNOWN_INPUT` | `kwargs` key not in function signature |
 | HRS-020 | `GRAPH_MISSING_REQUIRED_INPUT` | Required param not in kwargs or args_from |
@@ -708,6 +715,11 @@ node_b = TaskNode(function=process, waits_for=[node_a], args_from={"data": node_
 | HRS-037 | `GRAPH_CHILD_GRAPH_SELF_NESTING` | `horsies check`: a subworkflow includes itself with the same kwargs and with no `waits_for` between, so its nesting never ends |
 | HRS-038 | `GRAPH_TOO_MANY_NODES` | A `GraphWorkflowSpec` has more than 10,000 nodes (raised when the spec is built) |
 | HRS-039 | `GRAPH_CHECK_BUILD_LIMIT` | `horsies check`: the nesting walk of one root workflow built 320,000 child workflows (`MAX_CHECK_CHILD_GRAPH_BUILDS`, 10,000 nodes times a depth of 32) and stopped |
+| HRS-040 | `GRAPH_ALLOW_FAILED_ONLY_REQUIRES_JOIN_ALL` | `AllowFailed.ONLY` on a node whose join is not `"all"` |
+| HRS-041 | `GRAPH_ALLOW_FAILED_ONLY_NOT_A_DEPENDENCY` | A node that `AllowFailed.ONLY` lists is not in `waits_for` of the node |
+| HRS-042 | `GRAPH_ALLOW_FAILED_ONLY_EMPTY` | `AllowFailed.ONLY([])` |
+| HRS-303 | `GRAPH_BUILDER_DUPLICATE_NAME` | Two builders share one name on one app (`RegistryError`, at decoration) |
+| HRS-304 | `GRAPH_BUILDER_NOT_REGISTERED` | `horsies check`: the app does not register the builder of a `GraphWorkflowNode` under its name (`RegistryError`) |
 
 ## Known Constraints
 

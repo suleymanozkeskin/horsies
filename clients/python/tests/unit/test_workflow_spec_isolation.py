@@ -31,7 +31,7 @@ from horsies.core.models.workflow import (
     GraphWorkflowSpec,
     GraphContext,
     NoGraphOutput,
-    WorkflowValidationError,
+    GraphWorkflowValidationError,
     SuccessPolicy,
     SuccessCase,
 )
@@ -309,7 +309,7 @@ class TestSpecIsolation:
         a = TaskNode(function=fn_a)
         orphan = TaskNode(function=fn_b)
 
-        with pytest.raises((WorkflowValidationError, MultipleValidationErrors)):
+        with pytest.raises((GraphWorkflowValidationError, MultipleValidationErrors)):
             GraphWorkflowSpec(name='wf', nodes=[a], output=orphan)
 
     def test_invalid_success_policy_ref_preserved_for_validator(self) -> None:
@@ -320,7 +320,7 @@ class TestSpecIsolation:
         policy = SuccessPolicy(
             cases=[SuccessCase(required=[orphan])],
         )
-        with pytest.raises((WorkflowValidationError, MultipleValidationErrors)):
+        with pytest.raises((GraphWorkflowValidationError, MultipleValidationErrors)):
             GraphWorkflowSpec(name='wf', nodes=[a], success_policy=policy)
 
     # ------------------------------------------------------------------
@@ -357,7 +357,7 @@ class TestSpecIsolation:
         assert a.node_id is None
         assert a.index is None
 
-        with pytest.raises((WorkflowValidationError, MultipleValidationErrors)):
+        with pytest.raises((GraphWorkflowValidationError, MultipleValidationErrors)):
             GraphWorkflowSpec(name='wf', nodes=[a], output=orphan)
 
         # Originals must be untouched after a failed spec

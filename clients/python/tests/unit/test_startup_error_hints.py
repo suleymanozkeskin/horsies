@@ -37,7 +37,7 @@ from horsies.core.errors import (
     HorsiesErrorCode,
     HorsiesError,
     TaskDefinitionError,
-    WorkflowValidationError,
+    GraphWorkflowValidationError,
 )
 
 _ERROR_BUILDERS = frozenset(
@@ -46,7 +46,7 @@ _ERROR_BUILDERS = frozenset(
         'HorsiesError',
         'RegistryError',
         'TaskDefinitionError',
-        'WorkflowValidationError',
+        'GraphWorkflowValidationError',
     },
 )
 """The classes that build a startup error."""
@@ -124,7 +124,7 @@ def _library_sites() -> list[_Site]:
 class TestEverySiteGivesACodeAndHelp:
     def test_the_scan_finds_a_site_with_no_help(self) -> None:
         sites = _sites_in(
-            "raise WorkflowValidationError('positional', code=HorsiesErrorCode.X)",
+            "raise GraphWorkflowValidationError('positional', code=HorsiesErrorCode.X)",
             where='known',
         )
 
@@ -132,7 +132,7 @@ class TestEverySiteGivesACodeAndHelp:
 
     def test_the_scan_finds_a_site_with_no_code(self) -> None:
         sites = _sites_in(
-            "raise WorkflowValidationError('positional', help_text='fix')",
+            "raise GraphWorkflowValidationError('positional', help_text='fix')",
             where='known',
         )
 
@@ -450,7 +450,7 @@ class TestARefusedSignatureSplitsItsReport:
         self._assert_parts(refused.value)
 
     def test_at_the_builder_registration(self) -> None:
-        with pytest.raises(WorkflowValidationError) as refused:
+        with pytest.raises(GraphWorkflowValidationError) as refused:
 
             @_app.graph_workflow_builder(_key('refused_child'))
             def refused_child(*, value: Any = None) -> GraphWorkflowSpec[NoGraphOutput]:

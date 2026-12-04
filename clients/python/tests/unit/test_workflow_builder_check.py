@@ -16,7 +16,7 @@ from horsies.core.app import Horsies
 from horsies.core.errors import (
     ConfigurationError,
     HorsiesErrorCode,
-    WorkflowValidationError,
+    GraphWorkflowValidationError,
 )
 from horsies.core.models.app import AppConfig
 from horsies.core.models.broker import PostgresConfig
@@ -141,7 +141,7 @@ class TestGraphWorkflowBuilderRegistration:
             'horsies.core.app.inspect.signature',
             side_effect=ValueError('no signature found'),
         ):
-            with pytest.raises(WorkflowValidationError) as refused:
+            with pytest.raises(GraphWorkflowValidationError) as refused:
                 app.graph_workflow_builder('my_builder')(my_builder)
 
         assert refused.value.code == HorsiesErrorCode.GRAPH_BUILDER_EXCEPTION
@@ -215,12 +215,12 @@ class TestCheckGraphWorkflowBuilders:
         assert 'returned NoneType, not a GraphWorkflowSpec' in str(errors[0])
 
     def test_builder_validation_error_collected(self) -> None:
-        """WorkflowValidationError from builder is collected directly."""
+        """GraphWorkflowValidationError from builder is collected directly."""
         app = _make_app()
 
         @app.graph_workflow_builder('bad_workflow_builder')
         def bad_workflow_builder() -> GraphWorkflowSpec[NoGraphOutput]:
-            raise WorkflowValidationError(
+            raise GraphWorkflowValidationError(
                 message='bad graph',
                 code=HorsiesErrorCode.GRAPH_CYCLE_DETECTED,
             )
@@ -736,7 +736,7 @@ class TestRecursiveChildBindingInCheck:
         """A nested static child that fails with ONE structural error surfaces it.
 
         Regression: catching only ConfigurationError let a single
-        WorkflowValidationError (e.g. empty tasks) from a child builder be
+        GraphWorkflowValidationError (e.g. empty tasks) from a child builder be
         swallowed, while multi-error failures surfaced — an inconsistent
         contract. Static recursion now validates the whole child spec.
         """

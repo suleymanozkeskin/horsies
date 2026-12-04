@@ -4,7 +4,7 @@
 ``RunStartErrorCode`` member. A variant's repr hides the message and
 the cause. Every variant carries ``workflow_name`` and ``workflow_id``.
 
-A refused spec keeps its ``WorkflowValidationError`` as the cause
+A refused spec keeps its ``GraphWorkflowValidationError`` as the cause
 (``start_workflow_async``); ``test_workflow_start_through_core.py`` tests
 the id conflict that the core answers.
 """
@@ -154,7 +154,7 @@ def _make_spec(name: str = 'conflict-wf') -> Any:
 class TestValidationCause:
     @pytest.mark.asyncio
     async def test_a_refused_spec_keeps_the_validation_error(self) -> None:
-        from horsies.core.errors import WorkflowValidationError
+        from horsies.core.errors import GraphWorkflowValidationError
 
         spec = _make_spec()
         task = MagicMock()
@@ -169,4 +169,4 @@ class TestValidationCause:
 
         assert is_err(result)
         assert isinstance(result.err_value, RunStartValidationFailed)
-        assert isinstance(result.err_value.cause, WorkflowValidationError)
+        assert isinstance(result.err_value.cause, GraphWorkflowValidationError)

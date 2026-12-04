@@ -349,7 +349,7 @@ from horsies.core.codec.kwargs import (  # noqa: E402
     resolve_hints_and_sig,
     resolve_producer_kwarg_binding,
 )
-from horsies.core.errors import HorsiesErrorCode, WorkflowValidationError  # noqa: E402
+from horsies.core.errors import HorsiesErrorCode, GraphWorkflowValidationError  # noqa: E402
 from horsies.core.models.workflow import (  # noqa: E402
     GraphWorkflowNode,
     GraphWorkflowSpec,
@@ -469,16 +469,16 @@ class TestGraphWorkflowNodeKwargs:
         assert payload_dict['stream_id'] == 'stream-1'
 
     def test_unknown_kwarg_rejected(self) -> None:
-        with pytest.raises(WorkflowValidationError, match='other'):
+        with pytest.raises(GraphWorkflowValidationError, match='other'):
             _node_wire(_TypedNamedParamBuilder, {'value': 1, 'other': 1})
 
     def test_outcome_typed_kwarg_rejected(self) -> None:
         """TaskOutcome-typed params are args_from-only."""
-        with pytest.raises(WorkflowValidationError, match='TaskOutcome'):
+        with pytest.raises(GraphWorkflowValidationError, match='TaskOutcome'):
             _node_wire(_OutcomeParamBuilder, {'dep_result': Succeeded(1)})
 
     def test_unannotated_param_rejected(self) -> None:
-        with pytest.raises(WorkflowValidationError, match='no type annotation'):
+        with pytest.raises(GraphWorkflowValidationError, match='no type annotation'):
             _node_wire(_UnannotatedParamBuilder, {'value': 1})
 
     def test_a_list_goes_in_a_named_open_bag(self) -> None:
@@ -494,7 +494,7 @@ class TestGraphWorkflowNodeKwargs:
     def test_a_catch_all_takes_no_kwarg(
         self, builder: GraphWorkflowBuilder[..., int],
     ) -> None:
-        with pytest.raises(WorkflowValidationError) as caught:
+        with pytest.raises(GraphWorkflowValidationError) as caught:
             _node_wire(builder, {'a': 1})
 
         assert caught.value.code == HorsiesErrorCode.GRAPH_UNKNOWN_INPUT
@@ -515,7 +515,7 @@ class TestGraphWorkflowNodeKwargs:
             args_from={'a': source},
         )
 
-        with pytest.raises(WorkflowValidationError) as caught:
+        with pytest.raises(GraphWorkflowValidationError) as caught:
             GraphWorkflowSpec(name='wire', nodes=[source, node])
 
         assert caught.value.code == HorsiesErrorCode.GRAPH_UNKNOWN_INPUT
@@ -525,9 +525,9 @@ class TestGraphWorkflowNodeKwargs:
         assert _node_wire(_BareParamsBuilder, {}) == {}
 
     def test_a_key_that_names_the_catch_all_is_refused(self) -> None:
-        with pytest.raises(WorkflowValidationError):
+        with pytest.raises(GraphWorkflowValidationError):
             _node_wire(_OpaqueParamsBuilder, {'args': [1]})
-        with pytest.raises(WorkflowValidationError):
+        with pytest.raises(GraphWorkflowValidationError):
             _node_wire(_OpaqueParamsBuilder, {'params': {'a': 1}})
 
 

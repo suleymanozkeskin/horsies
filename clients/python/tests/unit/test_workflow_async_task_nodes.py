@@ -12,7 +12,7 @@ from pydantic import SecretStr
 
 from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.app import Horsies
-from horsies.core.errors import HorsiesErrorCode, WorkflowValidationError
+from horsies.core.errors import HorsiesErrorCode, GraphWorkflowValidationError
 from horsies.core.models.app import AppConfig
 from horsies.core.models.broker import PostgresConfig
 from horsies.core.models.outcome import Failed, Succeeded, TaskOutcome
@@ -116,7 +116,7 @@ class TestAsyncTaskNodes:
         first = text_source.node()()
         second = needs_int.node()(upstream=from_node(first))
 
-        with pytest.raises(WorkflowValidationError) as exc_info:
+        with pytest.raises(GraphWorkflowValidationError) as exc_info:
             build_graph(
                 app,
                 'mismatch',
@@ -139,7 +139,7 @@ class TestAsyncTaskNodes:
         first = first_task.node()()
         second = without_ctx.node(waits_for=[first], graph_context_from=[first])()
 
-        with pytest.raises(WorkflowValidationError) as exc_info:
+        with pytest.raises(GraphWorkflowValidationError) as exc_info:
             build_graph(
                 app,
                 'ctx_missing',

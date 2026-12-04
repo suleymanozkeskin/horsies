@@ -41,7 +41,7 @@ from horsies.core.errors import (
     HorsiesErrorCode,
     SourceLocation,
     ValidationReport,
-    WorkflowValidationError,
+    GraphWorkflowValidationError,
     raise_collected,
 )
 from horsies.core.types.result import Err, Ok, is_err
@@ -93,7 +93,7 @@ The task row stores the priority under ``CHECK (priority BETWEEN 1 AND 100)``.
 """
 
 
-def _task_node_option_errors(node: TaskNode[Any, Any]) -> list[WorkflowValidationError]:
+def _task_node_option_errors(node: TaskNode[Any, Any]) -> list[GraphWorkflowValidationError]:
     """Return the errors for one task node's priority and good_until.
 
     ``None`` in either field is accepted: a ``None`` priority takes the queue
@@ -101,13 +101,13 @@ def _task_node_option_errors(node: TaskNode[Any, Any]) -> list[WorkflowValidatio
     the rule of the enqueue fingerprint and of ``TaskOptions``: a datetime
     with ``tzinfo is None`` is naive.
     """
-    errors: list[WorkflowValidationError] = []
+    errors: list[GraphWorkflowValidationError] = []
     priority = node.priority
     if priority is not None and not (
         TASK_NODE_PRIORITY_MIN <= priority <= TASK_NODE_PRIORITY_MAX
     ):
         errors.append(
-            WorkflowValidationError(
+            GraphWorkflowValidationError(
                 message='task node priority is outside 1..100',
                 code=HorsiesErrorCode.GRAPH_INVALID_PRIORITY,
                 notes=[f"node '{node.task_name}' sets priority={priority}"],
@@ -120,7 +120,7 @@ def _task_node_option_errors(node: TaskNode[Any, Any]) -> list[WorkflowValidatio
     good_until = node.good_until
     if good_until is not None and good_until.tzinfo is None:
         errors.append(
-            WorkflowValidationError(
+            GraphWorkflowValidationError(
                 message='task node good_until is a naive datetime',
                 code=HorsiesErrorCode.GRAPH_NAIVE_GOOD_UNTIL,
                 notes=[
@@ -226,14 +226,14 @@ def require_built_by_builder(spec: GraphWorkflowSpec[Any]) -> InBuilder:
     """The builder call that built ``spec``. Pure.
 
     Raises:
-        WorkflowValidationError: HRS-030, ``spec`` was constructed outside a
+        GraphWorkflowValidationError: HRS-030, ``spec`` was constructed outside a
             registered builder; no start takes it.
     """
     match spec._build_scope:
         case InBuilder() as scope:
             return scope
         case OutsideBuilder():
-            raise WorkflowValidationError(
+            raise GraphWorkflowValidationError(
                 message=f"workflow spec '{spec.name}' was not built by a registered builder",
                 code=HorsiesErrorCode.GRAPH_SPEC_OUTSIDE_BUILDER,
                 notes=[
@@ -271,6 +271,55 @@ def _copied_tolerance(
             )
         case _ as unreachable:
             assert_never(unreachable)
+
+
+def _allow_failed_only_errors(
+    node: TaskNode[Any, Any] | GraphWorkflowNode[Any],
+    listed: tuple[AnyNode, ...],
+) -> list[GraphWorkflowValidationError]:
+    """The refusals of an ``AllowFailed.ONLY(listed)`` on ``node``. Pure.
+
+    Outcomes, each one refusal:
+        HRS-042: ``listed`` is empty.
+        HRS-040: the join of ``node`` is not ``'all'``.
+        HRS-041: a listed node is not in ``node.waits_for``; one refusal for
+            each such node.
+    An empty list means the tolerance is valid.
+    """
+    name = node_target_name(node)
+    errors: list[GraphWorkflowValidationError] = []
+    if not listed:
+        errors.append(
+            GraphWorkflowValidationError(
+                f"node '{name}' has allow_failed_dependencies=AllowFailed.ONLY([]), "
+                'which tolerates no dependency',
+                code=HorsiesErrorCode.GRAPH_ALLOW_FAILED_ONLY_EMPTY,
+                help_text='list the dependencies whose failure the node tolerates, or use AllowFailed.NONE',
+            ),
+        )
+    if node.join != 'all':
+        errors.append(
+            GraphWorkflowValidationError(
+                f"node '{name}' has allow_failed_dependencies=AllowFailed.ONLY(...) "
+                f"and join='{node.join}'",
+                code=HorsiesErrorCode.GRAPH_ALLOW_FAILED_ONLY_REQUIRES_JOIN_ALL,
+                help_text="use join='all', or AllowFailed.ALL or AllowFailed.NONE",
+            ),
+        )
+    dependencies = {id(dependency) for dependency in node.waits_for}
+    for listed_node in listed:
+        if id(listed_node) in dependencies:
+            continue
+        errors.append(
+            GraphWorkflowValidationError(
+                f"node '{name}' lists '{node_target_name(listed_node)}' in "
+                'AllowFailed.ONLY, which is not one of its dependencies',
+                code=HorsiesErrorCode.GRAPH_ALLOW_FAILED_ONLY_NOT_A_DEPENDENCY,
+                help_text='list only nodes that are in waits_for of the node',
+            ),
+        )
+    return errors
+
 
 @dataclass
 class GraphWorkflowSpec(Generic[OutT]):
@@ -368,13 +417,13 @@ class GraphWorkflowSpec(Generic[OutT]):
         All other validations run and collect errors together.
         """
         if not self.nodes:
-            raise WorkflowValidationError(
+            raise GraphWorkflowValidationError(
                 'GraphWorkflowSpec has no nodes',
                 code=HorsiesErrorCode.GRAPH_NO_NODES,
                 help_text='add at least one TaskNode or GraphWorkflowNode to nodes',
             )
         if len(self.nodes) > MAX_GRAPH_NODES:
-            raise WorkflowValidationError(
+            raise GraphWorkflowValidationError(
                 f'GraphWorkflowSpec has {len(self.nodes)} nodes, more than the limit of {MAX_GRAPH_NODES}',
                 code=HorsiesErrorCode.GRAPH_TOO_MANY_NODES,
                 help_text='split the nodes into GraphWorkflowNodes; each child workflow has its own limit',
@@ -420,6 +469,8 @@ class GraphWorkflowSpec(Generic[OutT]):
         for error in self._collect_success_policy_errors():
             report.add(error)
         for error in self._collect_join_semantics_errors():
+            report.add(error)
+        for error in self._collect_allow_failed_only_errors():
             report.add(error)
 
         raise_collected(report)
@@ -563,7 +614,7 @@ class GraphWorkflowSpec(Generic[OutT]):
             task_fn = _kwargs_target_callable(node)
             resolved = _kwargs_target_hints(node, task_fn)
             if resolved is None:
-                report.add(WorkflowValidationError(
+                report.add(GraphWorkflowValidationError(
                     message='TaskNode/GraphWorkflowNode target has no readable hints',
                     code=HorsiesErrorCode.GRAPH_INPUT_NOT_SERIALIZABLE,
                     notes=[f"node '{node_target_name(node)}' has kwargs"],
@@ -578,7 +629,7 @@ class GraphWorkflowSpec(Generic[OutT]):
                     task_fn, key, hints, sig,
                 )
                 if binding.kind == 'error':
-                    report.add(WorkflowValidationError(
+                    report.add(GraphWorkflowValidationError(
                         message=(
                             'TaskNode/GraphWorkflowNode kwarg failed strict '
                             'binding'
@@ -601,7 +652,7 @@ class GraphWorkflowSpec(Generic[OutT]):
                         decoded = read_back.decoded
                         wire[key] = read_back.encoded
                     case Err(err_value=EncodeRefused(cause=cause)):
-                        report.add(WorkflowValidationError(
+                        report.add(GraphWorkflowValidationError(
                             message=(
                                 'TaskNode/GraphWorkflowNode kwarg value failed '
                                 'strict encode'
@@ -618,7 +669,7 @@ class GraphWorkflowSpec(Generic[OutT]):
                         ))
                         continue
                     case Err(err_value=ReadBackRefused(cause=cause)):
-                        report.add(WorkflowValidationError(
+                        report.add(GraphWorkflowValidationError(
                             message=(
                                 'TaskNode/GraphWorkflowNode kwarg value failed '
                                 'strict decode after encode'
@@ -635,7 +686,7 @@ class GraphWorkflowSpec(Generic[OutT]):
                         ))
                         continue
                     case Err(err_value=FieldsLost(detail=detail)):
-                        report.add(WorkflowValidationError(
+                        report.add(GraphWorkflowValidationError(
                             message=(
                                 'TaskNode/GraphWorkflowNode kwarg value loses data '
                                 'on the wire'
@@ -728,7 +779,7 @@ class GraphWorkflowSpec(Generic[OutT]):
         for i, task in enumerate(self.nodes):
             task.index = i
 
-    def _collect_node_id_errors(self) -> list[WorkflowValidationError]:
+    def _collect_node_id_errors(self) -> list[GraphWorkflowValidationError]:
         """Assign node_id to each TaskNode if missing and validate uniqueness.
 
         Returns all node_id errors instead of raising on first.
@@ -740,7 +791,7 @@ class GraphWorkflowSpec(Generic[OutT]):
           b) Explicitly provided by user on TaskNode
         - Errors must distinguish between (a) and (b) so users know what to fix
         """
-        errors: list[WorkflowValidationError] = []
+        errors: list[GraphWorkflowValidationError] = []
         seen_ids: set[str] = set()
         for task in self.nodes:
             # Track whether node_id comes from workflow name or was explicitly set
@@ -748,7 +799,7 @@ class GraphWorkflowSpec(Generic[OutT]):
             if node_id_from_workflow_name:
                 if task.index is None:
                     errors.append(
-                        WorkflowValidationError(
+                        GraphWorkflowValidationError(
                             message='TaskNode index is not set before assigning node_id',
                             code=HorsiesErrorCode.GRAPH_INVALID_NODE_ID,
                             help_text='please report this bug',
@@ -761,7 +812,7 @@ class GraphWorkflowSpec(Generic[OutT]):
             node_id = task.node_id
             if node_id is None or not node_id.strip():
                 errors.append(
-                    WorkflowValidationError(
+                    GraphWorkflowValidationError(
                         message='TaskNode node_id must be a non-empty string',
                         code=HorsiesErrorCode.GRAPH_INVALID_NODE_ID,
                         help_text='set node_id to a non-empty string, or omit it to use a generated id',
@@ -771,7 +822,7 @@ class GraphWorkflowSpec(Generic[OutT]):
             if len(node_id) > 128:
                 if node_id_from_workflow_name:
                     errors.append(
-                        WorkflowValidationError(
+                        GraphWorkflowValidationError(
                             message='workflow name too long',
                             code=HorsiesErrorCode.GRAPH_INVALID_NODE_ID,
                             notes=[
@@ -783,7 +834,7 @@ class GraphWorkflowSpec(Generic[OutT]):
                     )
                 else:
                     errors.append(
-                        WorkflowValidationError(
+                        GraphWorkflowValidationError(
                             message='TaskNode node_id exceeds 128 characters',
                             code=HorsiesErrorCode.GRAPH_INVALID_NODE_ID,
                             notes=[
@@ -797,7 +848,7 @@ class GraphWorkflowSpec(Generic[OutT]):
                 if node_id_from_workflow_name:
                     # This should never happen since node_id_from_text() sanitizes the name
                     errors.append(
-                        WorkflowValidationError(
+                        GraphWorkflowValidationError(
                             message='workflow name produced invalid characters (internal error)',
                             code=HorsiesErrorCode.GRAPH_INVALID_NODE_ID,
                             notes=[
@@ -810,7 +861,7 @@ class GraphWorkflowSpec(Generic[OutT]):
                     )
                 else:
                     errors.append(
-                        WorkflowValidationError(
+                        GraphWorkflowValidationError(
                             message='TaskNode node_id contains invalid characters',
                             code=HorsiesErrorCode.GRAPH_INVALID_NODE_ID,
                             notes=[f"node_id '{node_id}'"],
@@ -820,7 +871,7 @@ class GraphWorkflowSpec(Generic[OutT]):
                 continue
             if node_id in seen_ids:
                 errors.append(
-                    WorkflowValidationError(
+                    GraphWorkflowValidationError(
                         message=f"duplicate node_id '{node_id}'",
                         code=HorsiesErrorCode.GRAPH_DUPLICATE_NODE_ID,
                         help_text='each TaskNode must have a unique node_id within the workflow',
@@ -829,15 +880,15 @@ class GraphWorkflowSpec(Generic[OutT]):
             seen_ids.add(node_id)
         return errors
 
-    def _collect_dag_errors(self) -> list[WorkflowValidationError]:
+    def _collect_dag_errors(self) -> list[GraphWorkflowValidationError]:
         """Validate DAG structure. Returns all errors found."""
-        errors: list[WorkflowValidationError] = []
+        errors: list[GraphWorkflowValidationError] = []
 
         # 1. Check for roots (tasks with no dependencies)
         roots = [t for t in self.nodes if not t.waits_for]
         if not roots:
             errors.append(
-                WorkflowValidationError(
+                GraphWorkflowValidationError(
                     message='no root tasks found',
                     code=HorsiesErrorCode.GRAPH_NO_ROOT_NODES,
                     notes=[
@@ -853,7 +904,7 @@ class GraphWorkflowSpec(Generic[OutT]):
             for dep in task.waits_for:
                 if id(dep) not in task_ids:
                     errors.append(
-                        WorkflowValidationError(
+                        GraphWorkflowValidationError(
                             message='dependency references task not in workflow',
                             code=HorsiesErrorCode.GRAPH_INVALID_DEPENDENCY,
                             notes=[
@@ -917,7 +968,7 @@ class GraphWorkflowSpec(Generic[OutT]):
                 if t.index is not None and in_degree.get(t.index, 0) > 0
             ]
             errors.append(
-                WorkflowValidationError(
+                GraphWorkflowValidationError(
                     message='cycle detected in workflow DAG',
                     code=HorsiesErrorCode.GRAPH_CYCLE_DETECTED,
                     notes=[
@@ -930,15 +981,15 @@ class GraphWorkflowSpec(Generic[OutT]):
 
         return errors
 
-    def _collect_args_from_errors(self) -> list[WorkflowValidationError]:
+    def _collect_args_from_errors(self) -> list[GraphWorkflowValidationError]:
         """Validate args_from references are valid dependencies. Returns all errors."""
-        errors: list[WorkflowValidationError] = []
+        errors: list[GraphWorkflowValidationError] = []
         for task in self.nodes:
             deps_ids = set(id(d) for d in task.waits_for)
             for kwarg_name, source_node in task.args_from.items():
                 if id(source_node) not in deps_ids:
                     errors.append(
-                        WorkflowValidationError(
+                        GraphWorkflowValidationError(
                             message='args_from references task not in waits_for',
                             code=HorsiesErrorCode.GRAPH_INVALID_ARGS_FROM,
                             notes=[
@@ -950,9 +1001,9 @@ class GraphWorkflowSpec(Generic[OutT]):
                     )
         return errors
 
-    def _collect_graph_context_from_errors(self) -> list[WorkflowValidationError]:
+    def _collect_graph_context_from_errors(self) -> list[GraphWorkflowValidationError]:
         """Validate graph_context_from references are valid dependencies. Returns all errors."""
-        errors: list[WorkflowValidationError] = []
+        errors: list[GraphWorkflowValidationError] = []
         for node in self.nodes:
             if node.graph_context_from is None:
                 continue
@@ -960,7 +1011,7 @@ class GraphWorkflowSpec(Generic[OutT]):
             for ctx_node in node.graph_context_from:
                 if id(ctx_node) not in deps_ids:
                     errors.append(
-                        WorkflowValidationError(
+                        GraphWorkflowValidationError(
                             message='graph_context_from references task not in waits_for',
                             code=HorsiesErrorCode.GRAPH_INVALID_CONTEXT_FROM,
                             notes=[
@@ -982,7 +1033,7 @@ class GraphWorkflowSpec(Generic[OutT]):
                 function_location = SourceLocation.from_function(original_function)
 
                 errors.append(
-                    WorkflowValidationError(
+                    GraphWorkflowValidationError(
                         message='graph_context_from declared but function missing graph_context param',
                         code=HorsiesErrorCode.GRAPH_CONTEXT_PARAMETER_MISSING,
                         location=function_location,  # May be None for non-function callables
@@ -1002,14 +1053,14 @@ class GraphWorkflowSpec(Generic[OutT]):
 
     def _collect_positional_args_not_supported_errors(
         self,
-    ) -> list[WorkflowValidationError]:
+    ) -> list[GraphWorkflowValidationError]:
         """Reject positional args on workflow nodes."""
-        errors: list[WorkflowValidationError] = []
+        errors: list[GraphWorkflowValidationError] = []
         for node in self.nodes:
             if not node.args:
                 continue
             errors.append(
-                WorkflowValidationError(
+                GraphWorkflowValidationError(
                     message='positional args are not supported for workflow nodes',
                     code=HorsiesErrorCode.GRAPH_POSITIONAL_INPUT_NOT_SUPPORTED,
                     notes=[
@@ -1021,13 +1072,13 @@ class GraphWorkflowSpec(Generic[OutT]):
             )
         return errors
 
-    def _collect_task_node_option_errors(self) -> list[WorkflowValidationError]:
+    def _collect_task_node_option_errors(self) -> list[GraphWorkflowValidationError]:
         """Reject a task node priority outside 1..100 and a naive good_until.
 
         Checks every ``TaskNode``, root or not. A ``GraphWorkflowNode`` has
         neither field.
         """
-        errors: list[WorkflowValidationError] = []
+        errors: list[GraphWorkflowValidationError] = []
         for node in self.nodes:
             match node:
                 case GraphWorkflowNode():
@@ -1040,7 +1091,7 @@ class GraphWorkflowSpec(Generic[OutT]):
 
     def _collect_from_node_marker_kwargs_errors(
         self,
-    ) -> list[WorkflowValidationError]:
+    ) -> list[GraphWorkflowValidationError]:
         """Reject raw from_node() markers in kwargs.
 
         from_node() markers are intended for `.node()()` calls where they are
@@ -1049,7 +1100,7 @@ class GraphWorkflowSpec(Generic[OutT]):
         """
         from horsies.core.task_decorator import FromNodeMarker
 
-        errors: list[WorkflowValidationError] = []
+        errors: list[GraphWorkflowValidationError] = []
         for node in self.nodes:
             marker_keys = [
                 key
@@ -1060,7 +1111,7 @@ class GraphWorkflowSpec(Generic[OutT]):
                 continue
 
             errors.append(
-                WorkflowValidationError(
+                GraphWorkflowValidationError(
                     message='from_node() markers are not allowed in kwargs',
                     code=HorsiesErrorCode.GRAPH_INVALID_ARGS_FROM,
                     notes=[
@@ -1076,15 +1127,15 @@ class GraphWorkflowSpec(Generic[OutT]):
 
         return errors
 
-    def _collect_kwargs_args_from_overlap_errors(self) -> list[WorkflowValidationError]:
+    def _collect_kwargs_args_from_overlap_errors(self) -> list[GraphWorkflowValidationError]:
         """Reject nodes where kwargs and args_from share any key."""
-        errors: list[WorkflowValidationError] = []
+        errors: list[GraphWorkflowValidationError] = []
         for node in self.nodes:
             overlap = set(node.kwargs.keys()) & set(node.args_from.keys())
             if not overlap:
                 continue
             errors.append(
-                WorkflowValidationError(
+                GraphWorkflowValidationError(
                     message='kwargs and args_from keys must be disjoint',
                     code=HorsiesErrorCode.GRAPH_INPUT_ARGS_FROM_OVERLAP,
                     notes=[
@@ -1096,9 +1147,9 @@ class GraphWorkflowSpec(Generic[OutT]):
             )
         return errors
 
-    def _collect_invalid_kwargs_errors(self) -> list[WorkflowValidationError]:
+    def _collect_invalid_kwargs_errors(self) -> list[GraphWorkflowValidationError]:
         """Validate kwargs/args_from keys match function parameter names."""
-        errors: list[WorkflowValidationError] = []
+        errors: list[GraphWorkflowValidationError] = []
         for node in self.nodes:
             if not node.kwargs and not node.args_from:
                 continue
@@ -1131,7 +1182,7 @@ class GraphWorkflowSpec(Generic[OutT]):
                 )
 
             errors.append(
-                WorkflowValidationError(
+                GraphWorkflowValidationError(
                     message='invalid kwarg key(s) for callable signature',
                     code=HorsiesErrorCode.GRAPH_UNKNOWN_INPUT,
                     notes=notes,
@@ -1140,14 +1191,14 @@ class GraphWorkflowSpec(Generic[OutT]):
             )
         return errors
 
-    def _collect_args_from_type_errors(self) -> list[WorkflowValidationError]:
+    def _collect_args_from_type_errors(self) -> list[GraphWorkflowValidationError]:
         """
         Validate args_from source result types against callable parameter annotations.
 
         args_from always injects TaskOutcome values, so target params should be
         annotated as TaskOutcome[OkT, TaskError] (or Optional/Union containing it).
         """
-        errors: list[WorkflowValidationError] = []
+        errors: list[GraphWorkflowValidationError] = []
         for node in self.nodes:
             if not node.args_from:
                 continue
@@ -1188,7 +1239,7 @@ class GraphWorkflowSpec(Generic[OutT]):
                 expected_ok = _extract_outcome_ok_type(annotation)
                 if expected_ok is None:
                     errors.append(
-                        WorkflowValidationError(
+                        GraphWorkflowValidationError(
                             message='args_from target parameter must be annotated as TaskOutcome[OkT, TaskError]',
                             code=HorsiesErrorCode.GRAPH_ARGS_FROM_TYPE_MISMATCH,
                             notes=[
@@ -1206,7 +1257,7 @@ class GraphWorkflowSpec(Generic[OutT]):
                 source_ok = _resolve_source_node_ok_type(source_node)
                 if source_ok is None:
                     errors.append(
-                        WorkflowValidationError(
+                        GraphWorkflowValidationError(
                             message='unable to resolve args_from source output type',
                             code=HorsiesErrorCode.GRAPH_ARGS_FROM_TYPE_MISMATCH,
                             notes=[
@@ -1227,7 +1278,7 @@ class GraphWorkflowSpec(Generic[OutT]):
                     and _without_annotated(source_ok) is Any
                 ):
                     errors.append(
-                        WorkflowValidationError(
+                        GraphWorkflowValidationError(
                             message='args_from source declares no output type',
                             code=HorsiesErrorCode.GRAPH_ARGS_FROM_TYPE_MISMATCH,
                             notes=[
@@ -1241,7 +1292,7 @@ class GraphWorkflowSpec(Generic[OutT]):
 
                 if not _is_ok_type_compatible(source_ok, expected_ok):
                     errors.append(
-                        WorkflowValidationError(
+                        GraphWorkflowValidationError(
                             message='args_from source type does not match target parameter type',
                             code=HorsiesErrorCode.GRAPH_ARGS_FROM_TYPE_MISMATCH,
                             notes=[
@@ -1262,9 +1313,9 @@ class GraphWorkflowSpec(Generic[OutT]):
 
         return errors
 
-    def _collect_missing_required_param_errors(self) -> list[WorkflowValidationError]:
+    def _collect_missing_required_param_errors(self) -> list[GraphWorkflowValidationError]:
         """Validate required parameters are provided via kwargs/args_from."""
-        errors: list[WorkflowValidationError] = []
+        errors: list[GraphWorkflowValidationError] = []
         for node in self.nodes:
             # Get the function to inspect (TaskNode vs GraphWorkflowNode)
             if isinstance(node, TaskNode):
@@ -1334,7 +1385,7 @@ class GraphWorkflowSpec(Generic[OutT]):
 
             target = 'task function' if isinstance(node, TaskNode) else 'graph workflow builder'
             errors.append(
-                WorkflowValidationError(
+                GraphWorkflowValidationError(
                     message=f'missing required parameters for {target}',
                     code=HorsiesErrorCode.GRAPH_MISSING_REQUIRED_INPUT,
                     notes=[
@@ -1345,15 +1396,15 @@ class GraphWorkflowSpec(Generic[OutT]):
             )
         return errors
 
-    def _collect_output_errors(self) -> list[WorkflowValidationError]:
+    def _collect_output_errors(self) -> list[GraphWorkflowValidationError]:
         """Validate output task is in the workflow. Returns all errors."""
-        errors: list[WorkflowValidationError] = []
+        errors: list[GraphWorkflowValidationError] = []
         if self.output is None:
             return errors
         task_ids = set(id(t) for t in self.nodes)
         if id(self.output) not in task_ids:
             errors.append(
-                WorkflowValidationError(
+                GraphWorkflowValidationError(
                     f"Output task '{node_target_name(self.output)}' is not in workflow",
                     code=HorsiesErrorCode.GRAPH_INVALID_OUTPUT,
                     notes=[
@@ -1368,7 +1419,7 @@ class GraphWorkflowSpec(Generic[OutT]):
             and _without_annotated(_resolve_source_node_ok_type(self.output)) is Any
         ):
             errors.append(
-                WorkflowValidationError(
+                GraphWorkflowValidationError(
                     f"Output node '{node_target_name(self.output)}' declares no output type",
                     code=HorsiesErrorCode.GRAPH_OUTPUT_TYPE_MISMATCH,
                     notes=[
@@ -1380,16 +1431,16 @@ class GraphWorkflowSpec(Generic[OutT]):
             )
         return errors
 
-    def _collect_success_policy_errors(self) -> list[WorkflowValidationError]:
+    def _collect_success_policy_errors(self) -> list[GraphWorkflowValidationError]:
         """Validate success policy references are valid workflow tasks. Returns all errors."""
-        errors: list[WorkflowValidationError] = []
+        errors: list[GraphWorkflowValidationError] = []
         if self.success_policy is None:
             return errors
 
         # Validate cases list is not empty
         if not self.success_policy.cases:
             errors.append(
-                WorkflowValidationError(
+                GraphWorkflowValidationError(
                     'SuccessPolicy must have at least one SuccessCase',
                     code=HorsiesErrorCode.GRAPH_INVALID_SUCCESS_POLICY,
                     help_text='add at least one SuccessCase to the cases list',
@@ -1403,7 +1454,7 @@ class GraphWorkflowSpec(Generic[OutT]):
         for i, case in enumerate(self.success_policy.cases):
             if not case.required:
                 errors.append(
-                    WorkflowValidationError(
+                    GraphWorkflowValidationError(
                         f'SuccessCase[{i}] has no required tasks',
                         code=HorsiesErrorCode.GRAPH_INVALID_SUCCESS_POLICY,
                         notes=[f'case index: {i}'],
@@ -1413,7 +1464,7 @@ class GraphWorkflowSpec(Generic[OutT]):
             for task in case.required:
                 if id(task) not in task_ids:
                     errors.append(
-                        WorkflowValidationError(
+                        GraphWorkflowValidationError(
                             f"SuccessCase[{i}] required task '{node_target_name(task)}' is not in workflow",
                             code=HorsiesErrorCode.GRAPH_INVALID_SUCCESS_POLICY,
                             notes=[
@@ -1429,7 +1480,7 @@ class GraphWorkflowSpec(Generic[OutT]):
             for task in self.success_policy.optional:
                 if id(task) not in task_ids:
                     errors.append(
-                        WorkflowValidationError(
+                        GraphWorkflowValidationError(
                             f"SuccessPolicy optional task '{node_target_name(task)}' is not in workflow",
                             code=HorsiesErrorCode.GRAPH_INVALID_SUCCESS_POLICY,
                             notes=[f"task: '{node_target_name(task)}'"],
@@ -1439,14 +1490,14 @@ class GraphWorkflowSpec(Generic[OutT]):
 
         return errors
 
-    def _collect_join_semantics_errors(self) -> list[WorkflowValidationError]:
+    def _collect_join_semantics_errors(self) -> list[GraphWorkflowValidationError]:
         """Validate join and min_success settings. Returns all errors."""
-        errors: list[WorkflowValidationError] = []
+        errors: list[GraphWorkflowValidationError] = []
         for task in self.nodes:
             if task.join == 'quorum':
                 if task.min_success is None:
                     errors.append(
-                        WorkflowValidationError(
+                        GraphWorkflowValidationError(
                             f"Task '{node_target_name(task)}' has join='quorum' but min_success is not set",
                             code=HorsiesErrorCode.GRAPH_INVALID_JOIN,
                             help_text='set min_success to the number of dependencies that must succeed',
@@ -1454,7 +1505,7 @@ class GraphWorkflowSpec(Generic[OutT]):
                     )
                 elif task.min_success < 1:
                     errors.append(
-                        WorkflowValidationError(
+                        GraphWorkflowValidationError(
                             f"Task '{node_target_name(task)}' min_success must be >= 1, got {task.min_success}",
                             code=HorsiesErrorCode.GRAPH_INVALID_JOIN,
                             help_text='set min_success to 1 or more',
@@ -1464,7 +1515,7 @@ class GraphWorkflowSpec(Generic[OutT]):
                     dep_count = len(task.waits_for)
                     if task.min_success > dep_count:
                         errors.append(
-                            WorkflowValidationError(
+                            GraphWorkflowValidationError(
                                 f"Task '{node_target_name(task)}' min_success ({task.min_success}) exceeds "
                                 f'dependency count ({dep_count})',
                                 code=HorsiesErrorCode.GRAPH_INVALID_JOIN,
@@ -1474,7 +1525,7 @@ class GraphWorkflowSpec(Generic[OutT]):
             elif task.join in ('all', 'any'):
                 if task.min_success is not None:
                     errors.append(
-                        WorkflowValidationError(
+                        GraphWorkflowValidationError(
                             f"Task '{node_target_name(task)}' has min_success set but join='{task.join}' "
                             "(min_success is only used with join='quorum')",
                             code=HorsiesErrorCode.GRAPH_INVALID_JOIN,
@@ -1492,12 +1543,26 @@ class GraphWorkflowSpec(Generic[OutT]):
                 errors.extend(self._collect_args_from_default_errors(task))
         return errors
 
+    def _collect_allow_failed_only_errors(self) -> list[GraphWorkflowValidationError]:
+        """The refusals of each ``AllowFailed.ONLY`` node of the spec
+        (HRS-040, HRS-041, HRS-042). ``NONE`` and ``ALL`` give none."""
+        errors: list[GraphWorkflowValidationError] = []
+        for node in self.nodes:
+            match node.allow_failed_dependencies:
+                case AllowFailedNone() | AllowFailedAll():
+                    continue
+                case AllowFailedOnly(nodes=listed):
+                    errors.extend(_allow_failed_only_errors(node, listed))
+                case _ as unreachable:
+                    assert_never(unreachable)
+        return errors
+
     def _collect_args_from_default_errors(
         self,
         task: 'TaskNode[Any, Any] | GraphWorkflowNode[Any]',
-    ) -> list[WorkflowValidationError]:
+    ) -> list[GraphWorkflowValidationError]:
         """Require defaults on args_from targets of non-'all' join nodes."""
-        errors: list[WorkflowValidationError] = []
+        errors: list[GraphWorkflowValidationError] = []
         sig = _get_signature(_kwargs_target_callable(task))
         if sig is None:
             return errors
@@ -1508,7 +1573,7 @@ class GraphWorkflowSpec(Generic[OutT]):
                 continue  # Covered by the args_from reference validators.
             if param.default is inspect.Parameter.empty:
                 errors.append(
-                    WorkflowValidationError(
+                    GraphWorkflowValidationError(
                         f"Task '{node_target_name(task)}' has join='{task.join}' and "
                         f"args_from['{kwarg_name}'], but parameter "
                         f"'{kwarg_name}' has no default. With "
@@ -1725,7 +1790,7 @@ def _args_from_code_type_error(
     kwarg_name: str,
     source_node: TaskNode[Any, Any] | GraphWorkflowNode[Any],
     annotation: object,
-) -> WorkflowValidationError | None:
+) -> GraphWorkflowValidationError | None:
     """The refusal of an ``args_from`` target that declares custom codes
     that its source does not give, or None. Pure.
 
@@ -1748,7 +1813,7 @@ def _args_from_code_type_error(
     )
     if source_codes == EnumCodes(code_type=target_codes):
         return None
-    return WorkflowValidationError(
+    return GraphWorkflowValidationError(
         message='args_from source custom codes do not match target parameter type',
         code=HorsiesErrorCode.GRAPH_ARGS_FROM_TYPE_MISMATCH,
         notes=[

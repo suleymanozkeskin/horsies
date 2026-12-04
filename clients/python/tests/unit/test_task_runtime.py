@@ -52,7 +52,7 @@ from horsies.core.codec.typed import decode_task_result
 from horsies.core.errors import (
     HorsiesErrorCode,
     TaskDefinitionError,
-    WorkflowValidationError,
+    GraphWorkflowValidationError,
 )
 from horsies.core.models.app import AppConfig
 from horsies.core.models.broker import PostgresConfig
@@ -508,7 +508,7 @@ class TestProducerPaths:
         assert len(spec.nodes) == 1
 
     def test_a_workflow_node_kwarg_that_names_the_runtime_is_refused(self) -> None:
-        with pytest.raises(WorkflowValidationError) as refused:
+        with pytest.raises(GraphWorkflowValidationError) as refused:
             GraphWorkflowSpec(
                 name='runtime_node_kwarg',
                 nodes=[

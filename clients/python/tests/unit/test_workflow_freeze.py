@@ -17,7 +17,7 @@ from pydantic import SecretStr
 
 from horsies.core.app import Horsies
 from horsies.core.codec.json_value import JsonValue
-from horsies.core.errors import HorsiesErrorCode, WorkflowValidationError
+from horsies.core.errors import HorsiesErrorCode, GraphWorkflowValidationError
 from horsies.core.models.app import AppConfig
 from horsies.core.models.broker import PostgresConfig
 from horsies.core.models.outage_tolerance import OutageTolerance
@@ -459,7 +459,7 @@ class TestKwargsSnapshotAndFreeze:
             function=_typed_jsonvalue_fn('wf_bad'),
             kwargs={'payload': object()},
         )
-        with pytest.raises(WorkflowValidationError) as exc:
+        with pytest.raises(GraphWorkflowValidationError) as exc:
             GraphWorkflowSpec(name='wf_bad', nodes=[a])
         assert exc.value.code == HorsiesErrorCode.GRAPH_INPUT_NOT_SERIALIZABLE
 
@@ -469,7 +469,7 @@ class TestKwargsSnapshotAndFreeze:
             function=_typed_jsonvalue_fn('wf_nan'),
             kwargs={'payload': float('nan')},
         )
-        with pytest.raises(WorkflowValidationError) as exc:
+        with pytest.raises(GraphWorkflowValidationError) as exc:
             GraphWorkflowSpec(name='wf_nan', nodes=[a])
         assert exc.value.code == HorsiesErrorCode.GRAPH_INPUT_NOT_SERIALIZABLE
 
@@ -479,7 +479,7 @@ class TestKwargsSnapshotAndFreeze:
             function=_typed_jsonvalue_fn('wf_key_collision'),
             kwargs={'payload': {1: 'a', '1': 'b'}},
         )
-        with pytest.raises(WorkflowValidationError) as exc:
+        with pytest.raises(GraphWorkflowValidationError) as exc:
             GraphWorkflowSpec(name='wf_key_collision', nodes=[a])
         assert exc.value.code == HorsiesErrorCode.GRAPH_INPUT_NOT_SERIALIZABLE
 
@@ -539,7 +539,7 @@ class TestCachedSpecRejection:
     """A builder that returns a cached/prebuilt spec must be rejected."""
 
     def test_cached_spec_rejected(self) -> None:
-        """A prebuilt spec returned from a builder raises WorkflowValidationError."""
+        """A prebuilt spec returned from a builder raises GraphWorkflowValidationError."""
         app = _builder_app()
         prebuilt: GraphWorkflowSpec[NoGraphOutput] = GraphWorkflowSpec(
             name='cached', nodes=[TaskNode(function=fn_a)],
@@ -549,7 +549,7 @@ class TestCachedSpecRejection:
         def cached_workflow() -> GraphWorkflowSpec[NoGraphOutput]:
             return prebuilt
 
-        with pytest.raises(WorkflowValidationError, match='did not build'):
+        with pytest.raises(GraphWorkflowValidationError, match='did not build'):
             cached_workflow.build()
 
     def test_shared_cached_spec_rejected_for_both_builders(self) -> None:
@@ -567,10 +567,10 @@ class TestCachedSpecRejection:
         def workflow_b() -> GraphWorkflowSpec[NoGraphOutput]:
             return shared
 
-        with pytest.raises(WorkflowValidationError, match='did not build'):
+        with pytest.raises(GraphWorkflowValidationError, match='did not build'):
             workflow_a.build()
 
-        with pytest.raises(WorkflowValidationError, match='did not build'):
+        with pytest.raises(GraphWorkflowValidationError, match='did not build'):
             workflow_b.build()
 
     def test_same_builder_cached_spec_rejected(self) -> None:
@@ -590,5 +590,5 @@ class TestCachedSpecRejection:
         self_caching.build()
 
         # Second call: returns the spec of the first call, which must be rejected
-        with pytest.raises(WorkflowValidationError, match='did not build'):
+        with pytest.raises(GraphWorkflowValidationError, match='did not build'):
             self_caching.build()

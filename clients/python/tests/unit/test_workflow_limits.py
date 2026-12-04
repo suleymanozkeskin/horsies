@@ -12,7 +12,7 @@ from pydantic import SecretStr
 
 from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.app import Horsies
-from horsies.core.errors import HorsiesErrorCode, WorkflowValidationError
+from horsies.core.errors import HorsiesErrorCode, GraphWorkflowValidationError
 from horsies.core.models.app import AppConfig
 from horsies.core.models.broker import PostgresConfig
 from horsies.core.models.queues import CustomQueueConfig, QueueMode
@@ -78,7 +78,7 @@ class TestNodeLimit:
         assert len(spec.nodes) == MAX_GRAPH_NODES
 
     def test_a_spec_over_the_limit_raises_hrs_038(self) -> None:
-        with pytest.raises(WorkflowValidationError) as caught:
+        with pytest.raises(GraphWorkflowValidationError) as caught:
             _wide_spec(MAX_GRAPH_NODES + 1)
 
         assert caught.value.code == HorsiesErrorCode.GRAPH_TOO_MANY_NODES

@@ -42,7 +42,7 @@ from horsies.core.codec.kwargs import (
 from horsies.core.codec.typed import conform_to_target
 from horsies.core.task_read import typed_outcome
 from horsies.core.codec.validation_errors import ValueValidationError
-from horsies.core.errors import ConfigurationError, HorsiesErrorCode, WorkflowValidationError
+from horsies.core.errors import ConfigurationError, HorsiesErrorCode, GraphWorkflowValidationError
 from horsies.core.logging import get_logger
 from horsies.core.models.outcome import TaskOutcome
 from horsies.core.models.tasks import (
@@ -477,7 +477,7 @@ def _app_missing_failed(node: ChildOfNode) -> ChildBuildFailed:
     """The node failure when the broker has no app: no builder can be found."""
     return _build_exception_failed(
         node,
-        WorkflowValidationError(
+        GraphWorkflowValidationError(
             message='Broker missing app reference for subworkflow',
             code=HorsiesErrorCode.GRAPH_CHILD_BUILDER_APP_MISSING,
             notes=[

@@ -1,5 +1,5 @@
 """``allow_failed_dependencies=``: the ``AllowFailed`` values, the copy of a
-spec, the node row and the spec data.
+spec, the spec checks of ``ONLY``, the node row and the spec data.
 
 ``AllowFailed.NONE`` is the default. ``AllowFailed.ONLY([...])`` names nodes:
 equality and repr read them by label, a spec copy names the copies, and the
@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 from datetime import timedelta
-from typing import Any, assert_never
+from typing import Any, Literal, assert_never
 
 import pytest
 from pydantic import SecretStr
@@ -27,6 +27,11 @@ from horsies import (
 )
 from horsies.core.app import Horsies
 from horsies.core.codec.json_io import SerializationError
+from horsies.core.errors import (
+    HorsiesErrorCode,
+    MultipleValidationErrors,
+    GraphWorkflowValidationError,
+)
 from horsies.core.models.app import AppConfig
 from horsies.core.models.broker import PostgresConfig
 from horsies.core.models.outage_tolerance import OutageTolerance
@@ -60,6 +65,12 @@ def value_task(*, value: int) -> Result[int, TaskError]:
     return Ok(value)
 
 
+@APP.task(name='allow_failed.plain')
+def plain_task(*, upstream: int) -> Result[int, TaskError]:
+    """Takes a plain value, not a ``TaskOutcome``."""
+    return Ok(upstream)
+
+
 @APP.graph_workflow_builder('allow_failed.child')
 def allow_failed_child() -> GraphWorkflowSpec[int]:
     """A child with one task node."""
@@ -81,6 +92,18 @@ def _joined(
         waits_for=list(waits_for),
         allow_failed_dependencies=tolerance,
     )
+
+
+def _refusal_codes(name: str, nodes: list[TaskNode[int, Any]]) -> list[HorsiesErrorCode | None]:
+    """The codes that the spec checks give for ``nodes``; empty when the
+    spec builds."""
+    try:
+        _ = build_graph(APP, name, nodes=nodes)
+    except MultipleValidationErrors as refused:
+        return [error.code for error in refused.report.refusals]
+    except GraphWorkflowValidationError as refused:
+        return [refused.code]
+    return []
 
 
 def _rows(spec: GraphWorkflowSpec[Any]) -> tuple[NodeRow, ...]:
@@ -176,6 +199,76 @@ class TestSpecCopy:
                 assert listed is first
             case other:
                 raise AssertionError(f'unexpected tolerance {other!r}')
+
+
+class TestOnlyChecks:
+    def test_only_on_join_all_with_listed_dependencies_builds(self) -> None:
+        first, second = _node('first', 1), _node('second', 2)
+
+        codes = _refusal_codes(
+            'allow_failed.check_valid',
+            [first, second, _joined(AllowFailed.ONLY([first]), first, second)],
+        )
+
+        assert codes == []
+
+    @pytest.mark.parametrize('join', ['any', 'quorum'])
+    def test_only_on_another_join_than_all_is_refused(
+        self, join: Literal['any', 'quorum'],
+    ) -> None:
+        first, second = _node('first', 1), _node('second', 2)
+        joined = TaskNode(
+            function=value_task,
+            kwargs={'value': 0},
+            node_id='joined',
+            waits_for=[first, second],
+            join=join,
+            min_success=1 if join == 'quorum' else None,
+            allow_failed_dependencies=AllowFailed.ONLY([first]),
+        )
+
+        codes = _refusal_codes(f'allow_failed.check_join_{join}', [first, second, joined])
+
+        assert codes == [HorsiesErrorCode.GRAPH_ALLOW_FAILED_ONLY_REQUIRES_JOIN_ALL]
+
+    def test_only_listing_a_node_that_is_not_a_dependency_is_refused(self) -> None:
+        first, second = _node('first', 1), _node('second', 2)
+        joined = _joined(AllowFailed.ONLY([first, second]), first)
+
+        codes = _refusal_codes('allow_failed.check_not_dependency', [first, second, joined])
+
+        assert codes == [HorsiesErrorCode.GRAPH_ALLOW_FAILED_ONLY_NOT_A_DEPENDENCY]
+
+    def test_only_listing_a_node_outside_the_spec_is_refused(self) -> None:
+        first, outside = _node('first', 1), _node('outside', 2)
+        joined = _joined(AllowFailed.ONLY([outside]), first)
+
+        codes = _refusal_codes('allow_failed.check_outside', [first, joined])
+
+        assert codes == [HorsiesErrorCode.GRAPH_ALLOW_FAILED_ONLY_NOT_A_DEPENDENCY]
+
+    def test_an_empty_only_list_is_refused(self) -> None:
+        first = _node('first', 1)
+
+        codes = _refusal_codes(
+            'allow_failed.check_empty', [first, _joined(AllowFailed.ONLY([]), first)],
+        )
+
+        assert codes == [HorsiesErrorCode.GRAPH_ALLOW_FAILED_ONLY_EMPTY]
+
+    def test_a_tolerated_edge_into_a_plain_parameter_is_refused(self) -> None:
+        first = _node('first', 1)
+        joined = TaskNode(
+            function=plain_task,
+            node_id='joined',
+            waits_for=[first],
+            args_from={'upstream': first},
+            allow_failed_dependencies=AllowFailed.ONLY([first]),
+        )
+
+        codes = _refusal_codes('allow_failed.check_plain_edge', [first, joined])
+
+        assert codes == [HorsiesErrorCode.GRAPH_ARGS_FROM_TYPE_MISMATCH]
 
 
 class TestNodeRow:

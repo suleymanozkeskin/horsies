@@ -4,8 +4,9 @@
 ``AllowFailed.ALL``: the node runs when its dependencies are terminal, failed
 ones included, and receives their ``Failed`` outcomes. ``AllowFailed.ONLY([a,
 b])``: the node tolerates a failure of ``a`` or ``b`` only; a failure of
-another dependency skips it. ``ONLY`` needs ``join='all'``, and each listed
-node must be a dependency of the node.
+another dependency skips it. The spec refuses an ``ONLY`` with an empty list
+(HRS-042), on a join other than ``'all'`` (HRS-040), or with a listed node
+that is not in ``waits_for`` of the node (HRS-041).
 """
 
 from __future__ import annotations

@@ -25,11 +25,14 @@ there is no migration contract between pre-1.0 versions.
   parameters are keyword-only (HRS-026). `app.graph_workflow()` outside a
   builder and a start of a spec that no builder built raise HRS-030; a
   builder that returns a spec of another call raises HRS-029; a second
-  builder under a registered name is refused, and a module that is
-  imported again registers the same builder without an error. The check
-  builds each builder once per check case, or once with no inputs when it
-  has no required input (HRS-027 otherwise), and each child graph node it
-  finds. Removed: `WorkflowDefinition`, `WorkflowDefinitionConfig`,
+  builder under a registered name raises HRS-303 (`RegistryError`), and a
+  module that is imported again registers the same builder without an
+  error. The check builds each builder once per check case, or once with
+  no inputs when it has no required input (HRS-027 otherwise), and each
+  child graph node it finds; a child graph node whose builder the app does
+  not register under its name is HRS-304 (`RegistryError`). Inputs to a
+  child builder that takes no parameters are reported as HRS-019
+  (`GRAPH_UNKNOWN_INPUT`, was HRS-022). Removed: `WorkflowDefinition`, `WorkflowDefinitionConfig`,
   `WorkflowDefinitionMeta`, `SubWorkflowNode(workflow_definition=...)`,
   the `definition_key` spec field, `app.workflow()`,
   `@app.check_workflow_builder`, `app.get_check_workflow_builders()`,
@@ -56,10 +59,23 @@ there is no migration contract between pre-1.0 versions.
   value.** `AllowFailed.NONE` (the default, was `False`) skips a node when
   a dependency fails; `AllowFailed.ALL` (was `True`) runs it with the
   `Failed` outcomes. `AllowFailed.ONLY([a, b])` tolerates a failure of the
-  listed dependencies only; a start of a spec with an `ONLY` node is
-  refused (`RunStartValidationFailed`) until the spec data carries
-  the `ONLY` form. The type is `AllowFailedDependencies`, a union of
-  `AllowFailedNone`, `AllowFailedAll` and `AllowFailedOnly`.
+  listed dependencies only; the spec refuses an empty list (HRS-042),
+  `ONLY` on a join other than `"all"` (HRS-040) and a listed node that is
+  not in `waits_for` of the node (HRS-041). A start of a spec with an
+  `ONLY` node is refused (`RunStartValidationFailed`) until the spec data
+  carries the `ONLY` form. The type is `AllowFailedDependencies`, a union
+  of `AllowFailedNone`, `AllowFailedAll` and `AllowFailedOnly`.
+
+- **Breaking: `WorkflowValidationError` is `GraphWorkflowValidationError`.**
+  The Python class of the graph `check` codes takes the graph name. A child
+  graph build that fails with a code of the graph category writes
+  `Subworkflow build failed: GraphWorkflowValidationError: ...` in the node
+  error, in the Python, Rust and TypeScript clients; node errors that are
+  stored already keep the old label. The catalog text of HRS-029
+  (`GRAPH_BUILDER_EXCEPTION`) and HRS-030 (`GRAPH_SPEC_OUTSIDE_BUILDER`)
+  states the builder rules: HRS-029 is a builder that does not read, raises,
+  or returns a value that is not a spec of its own call; HRS-030 is a graph
+  spec made outside a registered builder.
 
 - **Breaking: graph names in the generated catalogs and the `check` codes.**
   The `HRS` codes keep their numbers and take the graph names of the sheet:

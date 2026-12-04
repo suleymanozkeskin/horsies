@@ -64,8 +64,8 @@ from horsies.core.models.workflow.builder import (
     GraphWorkflowNodeFactory,
 )
 
-# Backward compatibility: re-export WorkflowValidationError
-from horsies.core.errors import WorkflowValidationError
+# Backward compatibility: re-export GraphWorkflowValidationError
+from horsies.core.errors import GraphWorkflowValidationError
 
 __all__ = [
     # enums
@@ -121,5 +121,5 @@ __all__ = [
     'GraphWorkflowCall',
     'GraphWorkflowNodeFactory',
     # errors
-    'WorkflowValidationError',
+    'GraphWorkflowValidationError',
 ]

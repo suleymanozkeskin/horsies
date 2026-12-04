@@ -156,7 +156,7 @@ The codes of the client calls. The error types that carry them are on the client
 | Code | Retryable | When |
 |---|---|---|
 | `DATABASE_NOT_CONFIGURED` | No | `spec.start()` called without broker |
-| `VALIDATION_FAILED` | No | A start check (`WorkflowValidationError`) refused the start, or a retry of another workflow's error. Any other exception in the start checks is a defect and propagates. In the start transaction, an exception that is not a database or driver error is a defect and propagates, also a `SerializationError` |
+| `VALIDATION_FAILED` | No | A start check (`GraphWorkflowValidationError`) refused the start, or a retry of another workflow's error. Any other exception in the start checks is a defect and propagates. In the start transaction, an exception that is not a database or driver error is a defect and propagates, also a `SerializationError` |
 | `WORKFLOW_ID_CONFLICT` | No | The workflow id exists for another workflow name; nothing was written. Use another id |
 | `WORKFLOW_COMMAND_CONFLICT` | No | The workflow id holds a workflow of the same name that another start command started, or a sub-workflow; nothing was written. Send the same start command, or use another id. See [Start a Workflow Once per Entity](/horsies/guides/start-workflow-once/) |
 | `ENQUEUE_FAILED` | Maybe | Schema init or the start transaction failed with a database or driver error. Any other exception in the start transaction propagates |
@@ -264,8 +264,8 @@ deployment pattern.
 | HRS-026 | `GRAPH_POSITIONAL_INPUT_NOT_SUPPORTED` | Positional args are not supported for workflow nodes |
 | HRS-027 | `GRAPH_CHECK_CASES_REQUIRED` | Parameterized workflow builder missing test cases |
 | HRS-028 | `GRAPH_CHECK_CASE_INVALID` | Workflow builder test case is invalid |
-| HRS-029 | `GRAPH_BUILDER_EXCEPTION` | Workflow builder raised an exception or returned non-WorkflowSpec, or `build_with()` returned a spec that this call did not build |
-| HRS-030 | `GRAPH_SPEC_OUTSIDE_BUILDER` | Function returns WorkflowSpec but lacks @app.check_workflow_builder |
+| HRS-029 | `GRAPH_BUILDER_EXCEPTION` | A graph workflow builder fails in a way that is not a check finding: its signature does not read, it raises an exception, it returns a value that is not a `GraphWorkflowSpec`, or it returns a spec that its own call did not build |
+| HRS-030 | `GRAPH_SPEC_OUTSIDE_BUILDER` | `app.graph_workflow(...)` runs outside a registered graph workflow builder, or a start gets a spec that no builder built |
 | HRS-031 | `GRAPH_INPUT_NOT_SERIALIZABLE` | kwargs value fails JSON serialization, also a lone surrogate in a string or a dict key |
 | HRS-032 | `WORKFLOW_INVALID_ID` | supplied `workflow_id` is not a UUID |
 | HRS-033 | `WORKFLOW_INVALID_DEFINITION_CONFIG` | A `WorkflowDefinition` class defines `Meta`, or sets `config` to a value that is not a `WorkflowDefinitionConfig`; raised when the class is created |

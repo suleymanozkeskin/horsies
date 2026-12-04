@@ -1,7 +1,7 @@
 """Workflow start: what prevalidation catches.
 
 Prevalidation returns ``RunStartValidationFailed`` only for a
-``WorkflowValidationError``. Any other exception from a check is a defect:
+``GraphWorkflowValidationError``. Any other exception from a check is a defect:
 it propagates, and the start makes no core call.
 """
 
@@ -16,7 +16,7 @@ from horsies.core.errors import (
     HorsiesErrorCode,
     MultipleValidationErrors,
     ValidationReport,
-    WorkflowValidationError,
+    GraphWorkflowValidationError,
 )
 from horsies.core.workflows.lifecycle import start_workflow_async
 
@@ -28,8 +28,8 @@ DEFECT_MARKER = 'defect-marker-7d41'
 
 def _prevalidation_defects() -> list[BaseException]:
     report = ValidationReport('workflow')
-    report.add(WorkflowValidationError('first', code=HorsiesErrorCode.GRAPH_BUILDER_NO_NAME))
-    report.add(WorkflowValidationError('second', code=HorsiesErrorCode.GRAPH_NO_NODES))
+    report.add(GraphWorkflowValidationError('first', code=HorsiesErrorCode.GRAPH_BUILDER_NO_NAME))
+    report.add(GraphWorkflowValidationError('second', code=HorsiesErrorCode.GRAPH_NO_NODES))
     defects: list[BaseException] = [
         ValueError(DEFECT_MARKER),
         MultipleValidationErrors(message=DEFECT_MARKER, report=report),
@@ -39,7 +39,7 @@ def _prevalidation_defects() -> list[BaseException]:
 
 
 class TestPrevalidationCatch:
-    """Prevalidation catches only ``WorkflowValidationError``."""
+    """Prevalidation catches only ``GraphWorkflowValidationError``."""
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(

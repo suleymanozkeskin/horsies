@@ -125,7 +125,7 @@ process_node = process_user.node(node_id='process')(
 #          waits_for=[fetch_node], kwargs={'threshold': 70})
 ```
 
-`from_node()` accepts `TaskNode` or `GraphWorkflowNode`. Passing anything else raises `WorkflowValidationError` (HRS-008).
+`from_node()` accepts `TaskNode` or `GraphWorkflowNode`. Passing anything else raises `GraphWorkflowValidationError` (HRS-008).
 
 ### Mixed with args_from
 

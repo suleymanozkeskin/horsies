@@ -18,7 +18,7 @@ from horsies.core.models.workflow import (
 )
 from horsies.core.models.workflow.spec import require_built_by_builder
 from horsies.core.models.workflow.typing_utils import _resolve_source_node_ok_type
-from horsies.core.errors import WorkflowValidationError, HorsiesErrorCode
+from horsies.core.errors import GraphWorkflowValidationError, HorsiesErrorCode
 from horsies.core.models.workflow.handle_types import (
     RunHandleAsyncContext,
     RunHandleDatabaseOperationFailed,
@@ -153,7 +153,7 @@ async def start_workflow_async(
     Returns:
         ``Ok(GraphWorkflowHandle)`` on success.
         ``Err(RunStartError)`` on failure; match on the variant. A
-        ``WorkflowValidationError`` from prevalidation, and spec data that
+        ``GraphWorkflowValidationError`` from prevalidation, and spec data that
         does not encode (a text with a lone surrogate), are
         ``RunStartValidationFailed``. A failure of the schema install,
         the statement, an owed child start, a child build that did not run,
@@ -268,7 +268,7 @@ def _start_request(
     The request carries ``trace``, which every row of the tree stores.
 
     The prevalidation and the spec as data of ``start_workflow`` and
-    ``start_workflow_async``. A ``WorkflowValidationError`` of the checks,
+    ``start_workflow_async``. A ``GraphWorkflowValidationError`` of the checks,
     and spec data that does not encode, are ``RunStartValidationFailed``;
     any other exception is a defect and propagates.
     """
@@ -282,7 +282,7 @@ def _start_request(
             try:
                 uuid.UUID(workflow_id)
             except ValueError as exc:
-                raise WorkflowValidationError(
+                raise GraphWorkflowValidationError(
                     message='workflow_id is not a UUID',
                     code=HorsiesErrorCode.WORKFLOW_INVALID_ID,
                     notes=[f'received {workflow_id!r}'],
@@ -304,21 +304,21 @@ def _start_request(
                 continue  # GraphWorkflowNodes don't have queue/priority
             task = node
             if task.queue is None:
-                raise WorkflowValidationError(
+                raise GraphWorkflowValidationError(
                     message='TaskNode has unresolved queue',
                     code=HorsiesErrorCode.GRAPH_UNRESOLVED_QUEUE,
                     notes=[f"TaskNode '{task.task_name}' has queue=None"],
                     help_text='use app.graph_workflow() to create GraphWorkflowSpec with proper validation',
                 )
             if task.priority is None:
-                raise WorkflowValidationError(
+                raise GraphWorkflowValidationError(
                     message='TaskNode has unresolved priority',
                     code=HorsiesErrorCode.GRAPH_UNRESOLVED_PRIORITY,
                     notes=[f"TaskNode '{task.task_name}' has priority=None"],
                     help_text='use app.graph_workflow() to create GraphWorkflowSpec with proper validation',
                 )
-    except WorkflowValidationError as exc:
-        # The checks above raise only WorkflowValidationError on purpose.
+    except GraphWorkflowValidationError as exc:
+        # The checks above raise only GraphWorkflowValidationError on purpose.
         # Any other exception is a defect and propagates.
         return Err(RunStartValidationFailed(
             message=str(exc),
