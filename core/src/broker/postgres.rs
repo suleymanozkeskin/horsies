@@ -4493,10 +4493,15 @@ mod filter_non_runnable_tests {
             .await
             .unwrap();
         assert!(absent.is_empty());
-        sql::query("UPDATE horsies_runs SET status='ACTIVE' WHERE name='lookup_test'")
-            .execute(&mut *tx)
-            .await
-            .unwrap();
+        // A run that leaves CANCELLED holds no cancel policy
+        // (`horsies_runs_cancel_policy_by_state`).
+        sql::query(
+            "UPDATE horsies_runs SET status='ACTIVE', cancel_task_policy=NULL, cancel_actions=NULL \
+             WHERE name='lookup_test'",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
         let changed: Vec<(Uuid, String)> = sql::query_as(FIND_NON_RUNNABLE_WORKFLOW_TASKS_SQL)
             .bind(&ids)
             .fetch_all(&mut *tx)

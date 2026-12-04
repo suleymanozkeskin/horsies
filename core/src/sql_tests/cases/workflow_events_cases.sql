@@ -243,8 +243,8 @@ SELECT we_expect_refusal('CHECK: RUN_ENDED with a blocked reason',
 SELECT we_expect_refusal('CHECK: ACTION_SKIPPED with no operator reason',
     $q$SELECT we_event_with('00000000-0000-7000-8000-00000000f001', 'ACTION_SKIPPED', NULL, gen_random_uuid(), '00000000-0000-7000-8000-00000000f001', NULL, NULL, NULL, NULL)$q$,
     '23514', 'horsies_run_events_kind_shape');
-SELECT we_expect_refusal('CHECK: ACTION_SKIPPED with no task',
-    $q$SELECT we_event_with('00000000-0000-7000-8000-00000000f001', 'ACTION_SKIPPED', NULL, NULL, '00000000-0000-7000-8000-00000000f001', NULL, 'operator', NULL, NULL)$q$,
+SELECT we_expect_refusal('CHECK: ACTION_SKIPPED with a blocked reason',
+    $q$SELECT we_event_with('00000000-0000-7000-8000-00000000f001', 'ACTION_SKIPPED', NULL, NULL, '00000000-0000-7000-8000-00000000f001', 'RECORD_UNREADABLE', 'operator', NULL, NULL)$q$,
     '23514', 'horsies_run_events_kind_shape');
 SELECT we_expect_refusal('CHECK: ACTION_RETRYING with an operator reason',
     $q$SELECT we_event_with('00000000-0000-7000-8000-00000000f001', 'ACTION_RETRYING', NULL, gen_random_uuid(), '00000000-0000-7000-8000-00000000f001', NULL, 'operator', NULL, NULL)$q$,
