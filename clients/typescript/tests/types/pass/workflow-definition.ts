@@ -4,11 +4,11 @@
 
 import { defineTask, h, type ParameterSchemas } from "../../../horsies/src/index.ts";
 import {
-  defineWorkflow,
+  defineGraphWorkflowBuilder,
   type NodeRef,
   type ReturnedNodes,
-  type WorkflowContract,
-  type WorkflowOutput,
+  type GraphWorkflowBuilder,
+  type GraphWorkflowOutput,
 } from "../../../horsies/src/workflow/public.ts";
 
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
@@ -49,13 +49,11 @@ const audit = defineTask({ name: "audit", input: {}, output: h.null(), workflowC
 
 const sampleOrder = { orderId: "0190a5b2-7c3d-7e4f-8a9b-0c1d2e3f4a5b", lines: ["a"] };
 
-export const fulfilOrder = defineWorkflow(
+export const fulfilOrder = defineGraphWorkflowBuilder(
   {
     name: "fulfil_order",
-    definitionKey: "shop.fulfil_order.v1",
     outputType: Receipt,
     parameters: { order: Order },
-    onError: "fail",
     checkCases: [{ order: sampleOrder }],
   },
   (w, { order }) => {
@@ -66,19 +64,18 @@ export const fulfilOrder = defineWorkflow(
     w.task(sendReceipt, { receipt: charged }, { nodeId: "notify", allowFailedDependencies: true });
     w.task(audit, {}, { nodeId: "audit", waitsFor: [charged], workflowContextFrom: [charged] });
 
-    return { output: charged };
+    return { output: charged, onError: "fail" };
   },
 );
 
 /** The output type of a workflow contract. */
-type OutputOf<W> = W extends WorkflowContract<ParameterSchemas, infer R> ? WorkflowOutput<R> : never;
+type OutputOf<W> = W extends GraphWorkflowBuilder<ParameterSchemas, infer R> ? GraphWorkflowOutput<R> : never;
 
 expectType<Equal<OutputOf<typeof fulfilOrder>, { receiptId: string }>>();
 
-export const shipping = defineWorkflow(
+export const shipping = defineGraphWorkflowBuilder(
   {
     name: "shipping",
-    definitionKey: "shop.shipping.v1",
     outputType: h.string(),
     parameters: { order: Order },
     checkCases: [{ order: sampleOrder }],
@@ -94,10 +91,9 @@ export const shipping = defineWorkflow(
   },
 );
 
-const syncRegion = defineWorkflow(
+const syncRegion = defineGraphWorkflowBuilder(
   {
     name: "sync_region",
-    definitionKey: "shop.sync_region.v1",
     outputType: h.int(),
     parameters: { region: h.string() },
     checkCases: [{ region: "eu" }],
@@ -107,11 +103,11 @@ const syncRegion = defineWorkflow(
 
 const buildReport = defineTask({ name: "build_report", input: {}, output: h.string() });
 
-export const nightly = defineWorkflow(
-  { name: "nightly", definitionKey: "shop.nightly.v1", outputType: h.string(), parameters: {} },
+export const nightly = defineGraphWorkflowBuilder(
+  { name: "nightly", outputType: h.string(), parameters: {} },
   (w) => {
     const regions = ["eu", "us", "apac"].map((region) =>
-      w.subWorkflow(syncRegion, { region }, { nodeId: `sync-${region}` }),
+      w.graphWorkflow(syncRegion, { region }, { nodeId: `sync-${region}` }),
     );
 
     const report = w.task(buildReport, {}, { nodeId: "report", waitsFor: regions, allowFailedDependencies: true });
@@ -125,8 +121,8 @@ export const nightly = defineWorkflow(
 /** A node-fed parameter declared optional runs under an any join. */
 const tally = defineTask({ name: "tally", input: { first: h.taskOutcome(quoteShipping).optional() }, output: h.int() });
 
-export const anyJoin = defineWorkflow(
-  { name: "any_join", definitionKey: "shop.any_join.v1", outputType: h.int(), parameters: {} },
+export const anyJoin = defineGraphWorkflowBuilder(
+  { name: "any_join", outputType: h.int(), parameters: {} },
   (w) => {
     const one = w.task(pickCarrier, {}, { nodeId: "one" });
     const count = w.task(quoteShipping, { carrier: "x", order: sampleOrder }, { nodeId: "count" });
@@ -137,6 +133,6 @@ export const anyJoin = defineWorkflow(
 );
 
 /** The typed set of resultFor: the nodes of the returned object. */
-type NodesOf<W> = W extends WorkflowContract<ParameterSchemas, infer R> ? ReturnedNodes<R>["nodeId"] : never;
+type NodesOf<W> = W extends GraphWorkflowBuilder<ParameterSchemas, infer R> ? ReturnedNodes<R>["nodeId"] : never;
 
 expectType<Equal<NodesOf<typeof shipping>, "pick" | `quote-${string}`>>();

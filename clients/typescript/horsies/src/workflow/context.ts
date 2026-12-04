@@ -23,8 +23,8 @@ import { memberPath } from "../codec/refusal.ts";
 import { err, ok, type Result } from "../wire/result.ts";
 import type { SubWorkflowSummary, TaskOutcome } from "../wire/task-error.ts";
 import { unreachable } from "../wire/unreachable.ts";
-import type { WorkflowContract } from "./define.ts";
-import type { BuildReturn, SubWorkflowOutput } from "./node.ts";
+import type { GraphWorkflowBuilder } from "./define.ts";
+import type { BuildReturn, GraphWorkflowOutput } from "./node.ts";
 import { declaredOutputForm } from "./registry.ts";
 
 /** Why a context read gave no value. */
@@ -67,8 +67,8 @@ export interface WorkflowContext {
    */
   outputFor<P extends ParameterSchemas, R extends BuildReturn>(
     nodeId: string,
-    workflow: WorkflowContract<P, R>,
-  ): Result<Recorded<SubWorkflowOutput<R>>, ContextReadError>;
+    workflow: GraphWorkflowBuilder<P, R>,
+  ): Result<Recorded<GraphWorkflowOutput<R>>, ContextReadError>;
   /** Whether the context holds the summary of the node `nodeId`. */
   hasSummary(nodeId: string): boolean;
 }
@@ -197,7 +197,7 @@ function contextValue(
     resultFor: resultFor as WorkflowContext["resultFor"],
     hasResult: (nodeId: string) => Object.hasOwn(results, nodeId),
     summaryFor,
-    // SAFETY: the reader decodes with the declared output of `workflow`, whose value type is `SubWorkflowOutput<R>`.
+    // SAFETY: the reader decodes with the declared output of `workflow`, whose value type is `GraphWorkflowOutput<R>`.
     outputFor: outputFor as WorkflowContext["outputFor"],
     hasSummary: (nodeId: string) => summaries.has(nodeId),
   });

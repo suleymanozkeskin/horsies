@@ -5,7 +5,7 @@
 
 import { isMainThread } from "node:worker_threads";
 
-import type { AnyWorkflowContract, Horsies, HorsiesConfig } from "#horsies";
+import type { AnyGraphWorkflowBuilder, Horsies, HorsiesConfig } from "#horsies";
 import { entryThread } from "./entry-thread.ts";
 import { registerFailingHandlerChildStart, registerHandlers } from "./handlers.ts";
 import type { DefaultTaskInstance, Instance } from "./instances.ts";
@@ -24,7 +24,7 @@ import { SUBWORKFLOW_PARENTS } from "./workflows/subworkflows.ts";
  * The workflows of the workflow layers (4 to 7) and of `stored-timeout-refusal`. The instances that those files run,
  * `default` and `recovery`, list them; `check --live` checks them on `default`.
  */
-export const LAYER_WORKFLOWS: readonly AnyWorkflowContract[] = [
+export const LAYER_WORKFLOWS: readonly AnyGraphWorkflowBuilder[] = [
   ...STRUCTURE_WORKFLOWS,
   ...DATAFLOW_WORKFLOWS,
   ...ADVANCED_WORKFLOWS,
@@ -127,7 +127,7 @@ export function instanceSchedule(instance: Instance): Pick<HorsiesConfig, "sched
 }
 
 /** The workflow contracts of `instance`. Pure. */
-export function instanceWorkflows(instance: Instance): readonly AnyWorkflowContract[] {
+export function instanceWorkflows(instance: Instance): readonly AnyGraphWorkflowBuilder[] {
   switch (instance) {
     case "worker_ended_spans":
       return [endedSpansFlow];

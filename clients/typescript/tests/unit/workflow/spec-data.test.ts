@@ -9,7 +9,7 @@ import { defineTask } from "../../../horsies/src/contract/public.ts";
 import { h } from "../../../horsies/src/wire/public.ts";
 import type { NodeDeadline } from "../../../horsies/src/workflow/findings.ts";
 import type { BuildReturn } from "../../../horsies/src/workflow/node.ts";
-import { defineWorkflow, type WorkflowBuilder } from "../../../horsies/src/workflow/public.ts";
+import { defineGraphWorkflowBuilder, type GraphWorkflowSpecBuilder } from "../../../horsies/src/workflow/public.ts";
 import { type ConversionFacts, specDataTextOf } from "../../../horsies/src/workflow/spec-data.ts";
 import { specDataText } from "../../../horsies/src/workflow/spec-text.ts";
 import { passedSpec, viewOf } from "./support.ts";
@@ -18,14 +18,13 @@ const ping = defineTask({ name: "ping", input: {}, output: h.int() });
 const add = defineTask({ name: "add", input: { a: h.int(), b: h.taskOutcome(ping) }, output: h.int() });
 const maybe = defineTask({ name: "maybe", input: { first: h.taskOutcome(ping).optional() }, output: h.int() });
 
-const leaf = defineWorkflow({ name: "leaf", definitionKey: "tests.leaf.v1", outputType: h.int(), parameters: {} }, (w) => ({
+const leaf = defineGraphWorkflowBuilder({ name: "leaf", outputType: h.int(), parameters: {} }, (w) => ({
   output: w.task(ping, {}, { nodeId: "ping" }),
 }));
 
-const region = defineWorkflow(
+const region = defineGraphWorkflowBuilder(
   {
     name: "region",
-    definitionKey: "tests.region.v1",
     outputType: h.int(),
     parameters: { name: h.string(), count: h.taskOutcome(ping).optional() },
     checkCases: [{ name: "eu" }],
@@ -51,11 +50,11 @@ function fakeFacts(asked: Asked = []): ConversionFacts {
   };
 }
 
-function textOf(build: (w: WorkflowBuilder) => BuildReturn, facts: ConversionFacts = fakeFacts()): string {
-  const workflow = defineWorkflow(
-    { name: "flow", definitionKey: "tests.flow.v1", outputType: h.int(), parameters: {}, onError: "pause" },
+function textOf(build: (w: GraphWorkflowSpecBuilder) => BuildReturn, facts: ConversionFacts = fakeFacts()): string {
+  const workflow = defineGraphWorkflowBuilder(
+    { name: "flow", outputType: h.int(), parameters: {} },
     // SAFETY: each build of these tests returns an output node of `h.int()`; the checks compare it at run time.
-    build as never,
+    ((g: GraphWorkflowSpecBuilder) => ({ ...build(g), onError: "pause" })) as never,
   );
 
   const text = specDataTextOf(passedSpec(workflow, {}, view), facts);
@@ -79,7 +78,7 @@ describe("specDataTextOf", () => {
 
     assert.equal(
       text,
-      '{"data_version":1,"name":"flow","definition_key":{"kind":"KEYED","key":"tests.flow.v1"},"on_error":"PAUSE",' +
+      '{"data_version":1,"name":"flow","definition_key":{"kind":"KEYED","key":"flow"},"on_error":"PAUSE",' +
         '"output":{"kind":"NODE","index":0},"success_policy":{"kind":"NO_POLICY"},' +
         '"queue_classes":{"default":"class_default"},"nodes":[' +
         taskNode(
@@ -161,14 +160,14 @@ describe("specDataTextOf", () => {
     const text = textOf((w) => {
       const counted = w.task(ping, {}, { nodeId: "count" });
 
-      w.subWorkflow(leaf, {}, { nodeId: "leaf" });
+      w.graphWorkflow(leaf, {}, { nodeId: "leaf" });
 
-      return { output: w.subWorkflow(region, { name: "eu", count: counted }, { nodeId: "region" }) };
+      return { output: w.graphWorkflow(region, { name: "eu", count: counted }, { nodeId: "region" }) };
     });
 
     assert.match(
       text,
-      /"node_id":"leaf","task_name":"leaf","input_json":"\{\}".*"body":\{"kind":"SUB_WORKFLOW","definition_key":"tests.leaf.v1","params":"NOT_GIVEN"\}/,
+      /"node_id":"leaf","task_name":"leaf","input_json":"\{\}".*"body":\{"kind":"SUB_WORKFLOW","definition_key":"leaf","params":"NOT_GIVEN"\}/,
     );
     assert.match(
       text,
@@ -188,8 +187,8 @@ describe("specDataTextOf", () => {
 
     const custom = viewOf([urgent, numbered], [], { kind: "custom", queues });
 
-    const workflow = defineWorkflow(
-      { name: "queues", definitionKey: "tests.queues.v1", outputType: h.int(), parameters: {} },
+    const workflow = defineGraphWorkflowBuilder(
+      { name: "queues", outputType: h.int(), parameters: {} },
       (w) => {
         w.task(urgent, {}, { nodeId: "first" });
         w.task(numbered, {}, { nodeId: "second" });
@@ -205,8 +204,8 @@ describe("specDataTextOf", () => {
   });
 
   test("a workflow name with a lone surrogate has no text: LoneSurrogate at its path", () => {
-    const workflow = defineWorkflow(
-      { name: "bad\uD800", definitionKey: "tests.bad.v1", outputType: h.int(), parameters: {} },
+    const workflow = defineGraphWorkflowBuilder(
+      { name: "bad\uD800", outputType: h.int(), parameters: {} },
       (w) => ({
         output: w.task(ping, {}, { nodeId: "ping" }),
       }),

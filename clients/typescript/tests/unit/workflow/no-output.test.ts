@@ -1,5 +1,5 @@
-// A workflow with no `outputType` (Python `output=None`, Rust `NoWorkflowOutput`): the checks of its builds, the spec
-// data, `get` of its plain envelope (`NoWorkflowOutput` or the stored error), the read of a sub-workflow node of such a
+// A workflow with no `outputType` (Python `output=None`, Rust `NoGraphOutput`): the checks of its builds, the spec
+// data, `get` of its plain envelope (`NoGraphOutput` or the stored error), the read of a sub-workflow node of such a
 // child, and an `h.taskOutcome` parameter of it.
 
 import assert from "node:assert/strict";
@@ -16,32 +16,32 @@ import { h } from "../../../horsies/src/wire/public.ts";
 import { kindOf } from "../../../horsies/src/wire/wire-type.ts";
 import { workflowHandleByIdOf, workflowHandleOf } from "../../../horsies/src/workflow/handle.ts";
 import type { BuildReturn, BuildReturnWithoutOutput } from "../../../horsies/src/workflow/node.ts";
-import { NO_WORKFLOW_OUTPUT, NO_WORKFLOW_OUTPUT_WIRE } from "../../../horsies/src/workflow/no-output.ts";
-import { defineWorkflow, type WorkflowBuilder } from "../../../horsies/src/workflow/public.ts";
-import { listedWorkflowOf, type WorkflowRegistry, workflowRegistry } from "../../../horsies/src/workflow/registry.ts";
+import { NO_GRAPH_OUTPUT_WIRE } from "../../../horsies/src/workflow/no-output.ts";
+import { defineGraphWorkflowBuilder, type GraphWorkflowSpecBuilder, noGraphOutput } from "../../../horsies/src/workflow/public.ts";
+import { listedBuilderOf, type WorkflowRegistry, workflowRegistry } from "../../../horsies/src/workflow/registry.ts";
 import { specDataTextOf } from "../../../horsies/src/workflow/spec-data.ts";
 import { customErrorText, fakeCore, okEnvelope, WORKFLOW_ID } from "./core-support.ts";
-import { findingCodes, passedSpec, viewOf } from "./support.ts";
+import { findingCodes, findingPlaces, passedSpec, viewOf } from "./support.ts";
 
 const count = defineTask({ name: "count", input: {}, output: h.int() });
 const word = defineTask({ name: "word", input: {}, output: h.string(), errorCodes: ["NO_WORD"] });
 
 /** Python `spec_fanout` with no output: a root, then the terminal nodes b and c. */
-const fanout = defineWorkflow({ name: "fanout", definitionKey: "tests.fanout.v1", parameters: {} }, (w) => {
+const fanout = defineGraphWorkflowBuilder({ name: "fanout", parameters: {} }, (w) => {
   const root = w.task(count, {}, { nodeId: "root" });
 
   w.task(count, {}, { nodeId: "b", waitsFor: [root] });
   w.task(word, {}, { nodeId: "c", waitsFor: [root] });
 
-  return {};
+  return { output: noGraphOutput };
 });
 
 const afterChild = defineTask({ name: "after_child", input: { done: h.taskOutcome(fanout) }, output: h.int() });
 
-const parent = defineWorkflow(
-  { name: "parent", definitionKey: "tests.parent.v1", outputType: h.int(), parameters: {} },
+const parent = defineGraphWorkflowBuilder(
+  { name: "parent", outputType: h.int(), parameters: {} },
   (w) => {
-    const child = w.subWorkflow(fanout, {}, { nodeId: "child" });
+    const child = w.graphWorkflow(fanout, {}, { nodeId: "child" });
 
     return { output: w.task(afterChild, { done: child }, { nodeId: "after" }) };
   },
@@ -52,7 +52,7 @@ const view = viewOf(tasks, [fanout, parent]);
 
 function registry(): WorkflowRegistry {
   const listed = [fanout, parent].map((workflow) => {
-    const entry = listedWorkflowOf(workflow);
+    const entry = listedBuilderOf(workflow);
 
     assert(entry.ok);
 
@@ -111,9 +111,9 @@ describe("the checks of a workflow with no outputType", () => {
 
   test("a build that returns an output node: HRS-025", () => {
     // SAFETY: the types refuse an output node when the workflow declares no outputType; the check refuses it too.
-    const returnsNode = defineWorkflow(
-      { name: "extra", definitionKey: "tests.extra.v1", parameters: {} },
-      ((w: WorkflowBuilder) => ({ output: w.task(count, {}, { nodeId: "a" }) })) as never,
+    const returnsNode = defineGraphWorkflowBuilder(
+      { name: "extra", parameters: {} },
+      ((w: GraphWorkflowSpecBuilder) => ({ output: w.task(count, {}, { nodeId: "a" }) })) as never,
     );
 
     assert.deepEqual(findingCodes(returnsNode, {}, view), ["HRS-025"]);
@@ -121,23 +121,53 @@ describe("the checks of a workflow with no outputType", () => {
 
   test("a declared outputType and a build with no output node: HRS-025", () => {
     // SAFETY: the types require an output node for a declared outputType; the check refuses its absence too.
-    const noNode = defineWorkflow(
-      { name: "missing", definitionKey: "tests.missing.v1", outputType: h.int(), parameters: {} },
-      ((w: WorkflowBuilder) => {
+    const noNode = defineGraphWorkflowBuilder(
+      { name: "missing", outputType: h.int(), parameters: {} },
+      ((w: GraphWorkflowSpecBuilder) => {
         w.task(count, {}, { nodeId: "a" });
 
-        return {};
+        return { output: noGraphOutput };
       }) as never,
     );
 
     assert.deepEqual(findingCodes(noNode, {}, view), ["HRS-025"]);
   });
 
+  test("a build that leaves out the output member, or gives undefined: HRS-011 at output, with or without outputType", () => {
+    const returned = (output: "leftOut" | "undefined") => (w: GraphWorkflowSpecBuilder) => {
+      w.task(count, {}, { nodeId: "a" });
+
+      return output === "leftOut" ? {} : { output: undefined };
+    };
+
+    // SAFETY: the types require the output member; untyped code can leave it out, and the check refuses that.
+    const leftOut = defineGraphWorkflowBuilder({ name: "left_out", parameters: {} }, returned("leftOut") as never);
+    // SAFETY: as above, for a builder that declares outputType.
+    const declared = defineGraphWorkflowBuilder({ name: "declared", outputType: h.int(), parameters: {} }, returned("leftOut") as never);
+    // SAFETY: as above, with the member given as undefined.
+    const undefinedOutput = defineGraphWorkflowBuilder({ name: "undefined_output", parameters: {} }, returned("undefined") as never);
+
+    for (const builder of [leftOut, declared, undefinedOutput]) {
+      assert.deepEqual(findingPlaces(builder, {}, view), [["HRS-011", "output"]]);
+    }
+  });
+
+  test("an output that is neither a node of the build nor noGraphOutput: HRS-011 at output", () => {
+    // SAFETY: the types refuse another value; untyped code can return it, and the check refuses it.
+    const other = defineGraphWorkflowBuilder({ name: "other_output", parameters: {} }, ((w: GraphWorkflowSpecBuilder) => {
+      w.task(count, {}, { nodeId: "a" });
+
+      return { output: { kind: "noWorkflowOutput" } };
+    }) as never);
+
+    assert.deepEqual(findingPlaces(other, {}, view), [["HRS-011", "output"]]);
+  });
+
   test("a build that returns a value that is not an object: HRS-011", () => {
     // SAFETY: the types require an object; the check refuses another value too.
-    const notObject = defineWorkflow(
-      { name: "scalar", definitionKey: "tests.scalar.v1", parameters: {} },
-      ((w: WorkflowBuilder) => {
+    const notObject = defineGraphWorkflowBuilder(
+      { name: "scalar", parameters: {} },
+      ((w: GraphWorkflowSpecBuilder) => {
         w.task(count, {}, { nodeId: "a" });
 
         return 7;
@@ -156,7 +186,7 @@ describe("the checks of a workflow with no outputType", () => {
 });
 
 describe("the success value of a sub-workflow node of a child with no output", () => {
-  test("an h.taskOutcome parameter of the child reads the stored null as NoWorkflowOutput", () => {
+  test("an h.taskOutcome parameter of the child reads the stored null as NoGraphOutput", () => {
     const compiled = compileContract(afterChild);
 
     assert(compiled.ok);
@@ -167,32 +197,32 @@ describe("the success value of a sub-workflow node of a child with no output", (
       "worker",
     );
 
-    assert.deepEqual(decoded, { ok: true, value: { done: { kind: "succeeded", value: NO_WORKFLOW_OUTPUT } } });
+    assert.deepEqual(decoded, { ok: true, value: { done: { kind: "succeeded", value: noGraphOutput } } });
   });
 
-  test("the wire type writes NoWorkflowOutput as null, and refuses another value", () => {
-    const kind = kindOf(NO_WORKFLOW_OUTPUT_WIRE);
+  test("the wire type writes NoGraphOutput as null, and refuses another value", () => {
+    const kind = kindOf(NO_GRAPH_OUTPUT_WIRE);
 
-    assert.deepEqual(encodeValue(kind, NO_WORKFLOW_OUTPUT), { ok: true, value: "null" });
+    assert.deepEqual(encodeValue(kind, noGraphOutput), { ok: true, value: "null" });
 
     const refused = encodeValue(kind, { kind: "other" });
 
     assert(!refused.ok);
     assert.equal(refused.error.refusal, "CheckFailed");
-    assert.equal(refused.error.detail, 'the conversion refused the value: kind expected "noWorkflowOutput"');
+    assert.equal(refused.error.detail, 'the conversion refused the value: kind expected "noGraphOutput"');
   });
 
-  test("resultFor of the node, by the started handle and by the handle of the id, gives NoWorkflowOutput", async () => {
+  test("resultFor of the node, by the started handle and by the handle of the id, gives NoGraphOutput", async () => {
     const core = fakeCore({ nodeResult: { kind: "stored", result: { kind: "checked", text: okEnvelope("null") } } });
     const facts = { core, registry: registry(), workflow: parent, workflowId: workflowId() };
 
     const started = workflowHandleOf<BuildReturn>({
       ...facts,
-      targets: new Map([["child", { kind: "subWorkflow", workflow: fanout } as const]]),
+      targets: new Map([["child", { kind: "graphWorkflow", builder: fanout } as const]]),
     });
 
     const byId = workflowHandleByIdOf<BuildReturn>({ ...facts, targets: new Map() });
-    const expected = { ok: true, value: { kind: "succeeded", value: NO_WORKFLOW_OUTPUT } };
+    const expected = { ok: true, value: { kind: "succeeded", value: noGraphOutput } };
 
     assert.deepEqual(await started.resultFor("child"), expected);
     assert.deepEqual(await byId.resultFor("child", fanout), expected);
@@ -200,10 +230,10 @@ describe("the success value of a sub-workflow node of a child with no output", (
 });
 
 describe("get of a workflow with no outputType", () => {
-  test("a COMPLETED workflow stores the plain envelope: success with NoWorkflowOutput", async () => {
+  test("a COMPLETED workflow stores the plain envelope: success with NoGraphOutput", async () => {
     const read = await getOf(fanout, PLAIN_ENVELOPE);
 
-    assert.deepEqual(read, { ok: true, value: { kind: "succeeded", value: NO_WORKFLOW_OUTPUT } });
+    assert.deepEqual(read, { ok: true, value: { kind: "succeeded", value: noGraphOutput } });
   });
 
   test("a stored error: the failed outcome with that error", async () => {

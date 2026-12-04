@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { type AnyTaskContract, type AnyWorkflowContract, Horsies, type TaskHandle } from "#horsies";
+import { type AnyTaskContract, type AnyGraphWorkflowBuilder, Horsies, type TaskHandle } from "#horsies";
 import { appInternals } from "#horsies";
 import { buildApp } from "../src/app.ts";
 import { connectionEnv } from "../src/connection.ts";
@@ -218,8 +218,8 @@ export class Suite {
   }
 
   /** A second app of the suite's instance on the same database, with `tasks` and `workflows` as its contract lists. */
-  otherApp(tasks: readonly AnyTaskContract[], workflows: readonly AnyWorkflowContract[] = []): Horsies {
-    const created = Horsies.create({ ...instanceConfig(this.instance, this.db.connection), tasks, workflows });
+  otherApp(tasks: readonly AnyTaskContract[], workflows: readonly AnyGraphWorkflowBuilder[] = []): Horsies {
+    const created = Horsies.create({ ...instanceConfig(this.instance, this.db.connection), tasks, graphWorkflowBuilders: workflows });
 
     if (!created.ok) {
       assert.fail(`create a second app: ${created.error.refusals.map((refused) => refused.message).join("; ")}`);

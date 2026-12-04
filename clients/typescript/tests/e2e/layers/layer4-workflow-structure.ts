@@ -218,12 +218,12 @@ describe("layer 4: workflow structure", () => {
     assert.deepEqual(await workflowValue(handle), { final: "result", count: 42 });
   });
 
-  e2eTest("a workflow with no output node completes with NoWorkflowOutput; results() holds the terminal nodes' outcomes", "default", async (suite) => {
+  e2eTest("a workflow with no output node completes with NoGraphOutput; results() holds the terminal nodes' outcomes", "default", async (suite) => {
     await suite.worker("isolated-1");
 
     const handle = await startedHandle("fanout_without_output", suite.app.start(structure.fanoutWithoutOutput, {}));
 
-    assert.deepEqual(await workflowValue(handle), { kind: "noWorkflowOutput" });
+    assert.deepEqual(await workflowValue(handle), { kind: "noGraphOutput" });
 
     const results = await handleCall("the node results", handle.results());
 

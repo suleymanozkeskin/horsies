@@ -11,8 +11,8 @@ import type { TraceArgument } from "../../../horsies/src/native/values/records.t
 import { h } from "../../../horsies/src/wire/public.ts";
 import type { Result } from "../../../horsies/src/wire/result.ts";
 import { createWorkflowArea } from "../../../horsies/src/workflow/app-area.ts";
-import { defineWorkflow } from "../../../horsies/src/workflow/public.ts";
-import { listedWorkflowOf, type WorkflowRegistry, workflowRegistry } from "../../../horsies/src/workflow/registry.ts";
+import { defineGraphWorkflowBuilder } from "../../../horsies/src/workflow/public.ts";
+import { listedBuilderOf, type WorkflowRegistry, workflowRegistry } from "../../../horsies/src/workflow/registry.ts";
 import { NO_OP_START_OBSERVER, type StartContext, type StartObserver } from "../../../horsies/src/workflow/start.ts";
 import {
   fakeCore,
@@ -28,10 +28,9 @@ import {
 
 const greet = defineTask({ name: "greet", input: { who: h.string() }, output: h.string() });
 
-const hello = defineWorkflow(
+const hello = defineGraphWorkflowBuilder(
   {
     name: "hello",
-    definitionKey: "tests.hello.v1",
     outputType: h.string(),
     parameters: { who: h.string() },
     checkCases: [{ who: "a" }],
@@ -39,21 +38,21 @@ const hello = defineWorkflow(
   (w, { who }) => ({ output: w.task(greet, { who }, { nodeId: "greet" }) }),
 );
 
-const thrower = defineWorkflow(
-  { name: "thrower", definitionKey: "tests.thrower.v1", outputType: h.null(), parameters: {} },
+const thrower = defineGraphWorkflowBuilder(
+  { name: "thrower", outputType: h.null(), parameters: {} },
   () => {
     throw new RangeError("no node today");
   },
 );
 
 // SAFETY: the test returns a thenable from a build, which the types refuse; the start refuses it at run time too.
-const later = defineWorkflow(
-  { name: "later", definitionKey: "tests.later.v1", outputType: h.null(), parameters: {} },
+const later = defineGraphWorkflowBuilder(
+  { name: "later", outputType: h.null(), parameters: {} },
   (async () => ({})) as never,
 );
 
-const duplicate = defineWorkflow(
-  { name: "duplicate", definitionKey: "tests.duplicate.v1", outputType: h.string(), parameters: {} },
+const duplicate = defineGraphWorkflowBuilder(
+  { name: "duplicate", outputType: h.string(), parameters: {} },
   (w) => {
     w.task(greet, { who: "a" }, { nodeId: "same" });
 
@@ -61,8 +60,8 @@ const duplicate = defineWorkflow(
   },
 );
 
-const unlisted = defineWorkflow(
-  { name: "unlisted", definitionKey: "tests.unlisted.v1", outputType: h.string(), parameters: {} },
+const unlisted = defineGraphWorkflowBuilder(
+  { name: "unlisted", outputType: h.string(), parameters: {} },
   (w) => ({
     output: w.task(greet, { who: "a" }, { nodeId: "greet" }),
   }),
@@ -72,7 +71,7 @@ const SENT_AT = Temporal.Instant.from("2026-11-26T10:00:00.123456Z");
 
 function registry(): WorkflowRegistry {
   const listed = [hello, thrower, later, duplicate].map((workflow) => {
-    const entry = listedWorkflowOf(workflow);
+    const entry = listedBuilderOf(workflow);
 
     assert(entry.ok);
 

@@ -39,13 +39,13 @@ export type CheckedBody =
       readonly priority: NodePriority;
       readonly deadline: NodeDeadline;
     }
-  | { readonly kind: "subWorkflow"; readonly definitionKey: string; readonly params: SpecSubWorkflowParams };
+  | { readonly kind: "graphWorkflow"; readonly builderName: string; readonly params: SpecSubWorkflowParams };
 
 /** One node of a checked spec. */
 export type CheckedNode = {
   readonly index: number;
   readonly nodeId: string;
-  /** The task name, or the child's workflow name. */
+  /** The task name, or the child's builder name. */
   readonly name: string;
   /** The stored static members (`{}` for a child that takes no params). */
   readonly staticInput: JsonText;
@@ -69,13 +69,13 @@ export type CheckedPolicy =
       readonly optional: readonly number[];
     };
 
-/** The output of a checked spec: the index of its output node, or none (a workflow with no `outputType`). */
+/** The output of a checked spec: the index of its output node, or none (`noGraphOutput`). */
 export type CheckedOutput = { readonly kind: "node"; readonly index: number } | { readonly kind: "noOutput" };
 
 /** A spec that passed both gates of the checks. Plain data. */
 export type CheckedSpec = {
+  /** The builder name: the run's name, and the key that a child graph node finds its builder by. */
   readonly name: string;
-  readonly definitionKey: string;
   readonly onError: SpecOnError;
   readonly nodes: readonly CheckedNode[];
   readonly output: CheckedOutput;

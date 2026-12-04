@@ -17,8 +17,8 @@ import { createWorkflowArea, type WorkflowArea } from "../../../horsies/src/work
 import { relayedWorkflowCore, type WorkflowCore } from "../../../horsies/src/workflow/core.ts";
 import { type WorkflowHandle, workflowHandleOf } from "../../../horsies/src/workflow/handle.ts";
 import type { BuildReturn } from "../../../horsies/src/workflow/node.ts";
-import { defineWorkflow } from "../../../horsies/src/workflow/public.ts";
-import { listedWorkflowOf, type WorkflowRegistry, workflowRegistry } from "../../../horsies/src/workflow/registry.ts";
+import { defineGraphWorkflowBuilder } from "../../../horsies/src/workflow/public.ts";
+import { listedBuilderOf, type WorkflowRegistry, workflowRegistry } from "../../../horsies/src/workflow/registry.ts";
 import { NO_OP_START_OBSERVER } from "../../../horsies/src/workflow/start.ts";
 import { TASK_ID } from "../app/support.ts";
 import { fakeCore, rawStartEnqueueFailed, WORKFLOW_ID } from "../workflow/core-support.ts";
@@ -26,13 +26,13 @@ import { TEST_RELAY_BOUNDS } from "./support.ts";
 
 const greet = defineTask({ name: "greet", input: { who: h.string() }, output: h.string() });
 
-const hello = defineWorkflow(
-  { name: "hello", definitionKey: "tests.hello.v1", outputType: h.string(), parameters: { who: h.string() }, checkCases: [{ who: "a" }] },
+const hello = defineGraphWorkflowBuilder(
+  { name: "hello", outputType: h.string(), parameters: { who: h.string() }, checkCases: [{ who: "a" }] },
   (w, { who }) => ({ output: w.task(greet, { who }, { nodeId: "greet" }) }),
 );
 
 function registry(): WorkflowRegistry {
-  const entry = listedWorkflowOf(hello);
+  const entry = listedBuilderOf(hello);
 
   assert(entry.ok);
 

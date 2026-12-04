@@ -5,7 +5,7 @@
 // Every stored text that a read gives passed the core's strict JSON check in the addon; the codec reader then decodes
 // it with the types of the handle. `get` reads open custom codes (a workflow holds the codes of many tasks); `resultFor`
 // reads one node with that node's contract. `get` of a workflow with no `outputType` reads the plain envelope as
-// `NoWorkflowOutput` (`ok` null) or the stored error.
+// `NoGraphOutput` (`ok` null) or the stored error.
 
 import { WorkflowNodeStatus } from "../_catalog/status.ts";
 import { ContractCode, OperationalCode, OutcomeCode, RetrievalCode } from "../_catalog/task_codes.ts";
@@ -39,17 +39,9 @@ import {
   workflowNotFound,
   workflowWait,
 } from "./handle-error.ts";
-import { isWorkflowContract, type WorkflowContract } from "./define.ts";
+import { isGraphWorkflowBuilder, type GraphWorkflowBuilder } from "./define.ts";
 import type { NodeTarget } from "./node-checks.ts";
-import type {
-  BuildReturn,
-  NodeById,
-  NodeCode,
-  NodeOutput,
-  ReturnedNodes,
-  SubWorkflowOutput,
-  WorkflowOutput,
-} from "./node.ts";
+import type { BuildReturn, GraphWorkflowOutput, NodeById, NodeCode, NodeOutput, ReturnedNodes } from "./node.ts";
 import { nodeTargetForm, type WorkflowRegistry, workflowResultForm } from "./registry.ts";
 
 /** The stored result of one node read with no type: its outcome with open codes, or why it does not read. */
@@ -80,9 +72,9 @@ export interface WorkflowHandleBase<R extends BuildReturn> {
   status(): Promise<Result<WorkflowStatus, WorkflowHandleError>>;
   /**
    * The workflow's outcome, waiting while it runs, up to `waitMs`. The custom code is open. The success value is the
-   * output node's value, or `NoWorkflowOutput` for a workflow with no `outputType`.
+   * output node's value, or `NoGraphOutput` for a workflow with no `outputType`.
    */
-  get(options?: GetOptions): Promise<Result<TaskOutcome<WorkflowOutput<R>, string>, WorkflowReadError>>;
+  get(options?: GetOptions): Promise<Result<TaskOutcome<GraphWorkflowOutput<R>, string>, WorkflowReadError>>;
   /** The stored result of each node that has one, by node id. */
   results(): Promise<Result<ReadonlyMap<string, NodeResult>, WorkflowHandleError>>;
   /** Every node, in index order. */
@@ -110,7 +102,7 @@ export interface WorkflowHandle<R extends BuildReturn> extends WorkflowHandleBas
 
 /**
  * The handle of a stored workflow id: it has no build, so `resultFor` takes what the node runs: a task contract, or
- * the workflow contract of a sub-workflow node (read with the child's declared output, or as `NoWorkflowOutput` for a
+ * the workflow contract of a sub-workflow node (read with the child's declared output, or as `NoGraphOutput` for a
  * child with no `outputType`, and open custom codes; the app lists the child, else `noTypeAvailable`).
  */
 export interface WorkflowHandleById<R extends BuildReturn> extends WorkflowHandleBase<R> {
@@ -127,12 +119,12 @@ export interface WorkflowHandleById<R extends BuildReturn> extends WorkflowHandl
   ): Promise<Result<TaskOutcome<SchemaValue<O>, E>, WorkflowReadError>>;
   /**
    * The outcome of the sub-workflow node `nodeId`, read with the declared output of `workflow`, its child
-   * (`NoWorkflowOutput` for a child with no `outputType`). Not a wait.
+   * (`NoGraphOutput` for a child with no `outputType`). Not a wait.
    */
   resultFor<P extends ParameterSchemas, C extends BuildReturn>(
     nodeId: string,
-    workflow: WorkflowContract<P, C>,
-  ): Promise<Result<TaskOutcome<SubWorkflowOutput<C>, string>, WorkflowReadError>>;
+    workflow: GraphWorkflowBuilder<P, C>,
+  ): Promise<Result<TaskOutcome<GraphWorkflowOutput<C>, string>, WorkflowReadError>>;
 }
 
 /** What a handle reads with: the core, the app's workflows, the workflow contract, and the nodes of its build. */
@@ -195,7 +187,7 @@ function handleBase<R extends BuildReturn>(facts: HandleFacts): WorkflowHandleBa
           return unreachable(read, "status");
       }
     },
-    // SAFETY: the reader decodes with the result form of the workflow, whose value type is `WorkflowOutput<R>`.
+    // SAFETY: the reader decodes with the result form of the workflow, whose value type is `GraphWorkflowOutput<R>`.
     get: async (options: GetOptions = {}) => (await workflowOutcome(facts, options)) as never,
     results: async () => nodeResults(facts),
     nodes: async () => nodeInfos(facts),
@@ -245,8 +237,8 @@ async function workflowOutcome(facts: HandleFacts, options: GetOptions): Promise
   const result = workflowResultForm(facts.workflow, facts.registry);
 
   switch (result.kind) {
-    case "workflowNotListed":
-      return err(notListedError(result.workflowName));
+    case "builderNotListed":
+      return err(notListedError(result.builderName));
     case "form":
       break;
     default:
@@ -269,21 +261,21 @@ async function targetOutcome(facts: HandleFacts, nodeId: string, target: NodeTar
   switch (output.kind) {
     case "form":
       return nodeOutcome(facts, nodeId, output.form);
-    case "workflowNotListed":
-      return err(notListedError(output.workflowName));
+    case "builderNotListed":
+      return err(notListedError(output.builderName));
     default:
       return unreachable(output, "targetOutcome");
   }
 }
 
-/** What a node of a handle by id runs: the workflow contract of a sub-workflow node, else a task contract. Pure. */
+/** What a node of a handle by id runs: the builder of a child graph node, else a task contract. Pure. */
 function targetOf(contract: object): NodeTarget {
-  return isWorkflowContract(contract)
-    ? Object.freeze({ kind: "subWorkflow", workflow: contract })
+  return isGraphWorkflowBuilder(contract)
+    ? Object.freeze({ kind: "graphWorkflow", builder: contract })
     : Object.freeze({ kind: "task", contract });
 }
 
-/** The read error of a workflow that the app does not list: its output has no type to read with. Pure. */
+/** The read error of a builder that the app does not list: its output has no type to read with. Pure. */
 function notListedError(workflowName: string): WorkflowReadError {
   return Object.freeze({ kind: "noTypeAvailable", code: ContractCode.NO_TYPE_AVAILABLE, workflowName });
 }

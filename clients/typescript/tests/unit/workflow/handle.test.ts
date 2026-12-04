@@ -16,8 +16,8 @@ import { workflowContextOf } from "../../../horsies/src/workflow/context.ts";
 import { relayedWorkflowCore, serveWorkflowsSeatOperation } from "../../../horsies/src/workflow/core.ts";
 import { workflowHandleByIdOf, workflowHandleOf } from "../../../horsies/src/workflow/handle.ts";
 import type { BuildReturn } from "../../../horsies/src/workflow/node.ts";
-import { defineWorkflow } from "../../../horsies/src/workflow/public.ts";
-import { listedWorkflowOf, type WorkflowRegistry, workflowRegistry } from "../../../horsies/src/workflow/registry.ts";
+import { defineGraphWorkflowBuilder } from "../../../horsies/src/workflow/public.ts";
+import { listedBuilderOf, type WorkflowRegistry, workflowRegistry } from "../../../horsies/src/workflow/registry.ts";
 import {
   type CoreScript,
   customErrorEnvelope,
@@ -34,14 +34,14 @@ import { passedSpec } from "./support.ts";
 const count = defineTask({ name: "count", input: {}, output: h.int(), errorCodes: ["TOO_MANY"] });
 const name = defineTask({ name: "name", input: { n: h.taskOutcome(count) }, output: h.string() });
 
-const flow = defineWorkflow({ name: "flow", definitionKey: "tests.flow.v1", outputType: h.string(), parameters: {} }, (w) => {
+const flow = defineGraphWorkflowBuilder({ name: "flow", outputType: h.string(), parameters: {} }, (w) => {
   const counted = w.task(count, {}, { nodeId: "count" });
 
   return { output: w.task(name, { n: counted }, { nodeId: "name" }), successPolicy: { cases: [{ required: [counted] }] } };
 });
 
-const child = defineWorkflow(
-  { name: "child", definitionKey: "tests.child.v1", outputType: h.int(), parameters: { n: h.int() }, checkCases: [{ n: 1 }] },
+const child = defineGraphWorkflowBuilder(
+  { name: "child", outputType: h.int(), parameters: { n: h.int() }, checkCases: [{ n: 1 }] },
   (w, { n }) => {
     if (n < 0) {
       throw new RangeError("negative");
@@ -53,7 +53,7 @@ const child = defineWorkflow(
 
 function registry(): WorkflowRegistry {
   const listed = [flow, child].map((workflow) => {
-    const entry = listedWorkflowOf(workflow);
+    const entry = listedBuilderOf(workflow);
 
     assert(entry.ok);
 
@@ -183,10 +183,9 @@ describe("the read form of a sub-workflow output", () => {
   test("it is the child's declared output: no build of the child runs, whatever its params", async () => {
     let builds = 0;
 
-    const counted = defineWorkflow(
+    const counted = defineGraphWorkflowBuilder(
       {
         name: "counted",
-        definitionKey: "tests.counted.v1",
         outputType: h.int(),
         parameters: { n: h.int() },
         checkCases: [{ n: 1 }],
@@ -198,15 +197,15 @@ describe("the read form of a sub-workflow output", () => {
       },
     );
 
-    const parent = defineWorkflow(
-      { name: "parent", definitionKey: "tests.parent.v1", outputType: h.int(), parameters: {} },
+    const parent = defineGraphWorkflowBuilder(
+      { name: "parent", outputType: h.int(), parameters: {} },
       (w) => ({
-        output: w.subWorkflow(counted, { n: 2 }, { nodeId: "child" }),
+        output: w.graphWorkflow(counted, { n: 2 }, { nodeId: "child" }),
       }),
     );
 
     const listed = [flow, child, counted, parent].map((workflow) => {
-      const entry = listedWorkflowOf(workflow);
+      const entry = listedBuilderOf(workflow);
 
       assert(entry.ok);
 
@@ -226,7 +225,7 @@ describe("the read form of a sub-workflow output", () => {
       nodeResult: { kind: "stored", result: { kind: "checked", text: okEnvelope("8") } },
     });
 
-    const targets = new Map([["child", { kind: "subWorkflow", workflow: counted } as const]]);
+    const targets = new Map([["child", { kind: "graphWorkflow", builder: counted } as const]]);
 
     const wf = workflowHandleOf<BuildReturn>({
       core,
@@ -243,8 +242,8 @@ describe("the read form of a sub-workflow output", () => {
 });
 
 describe("a workflow that the app does not list", () => {
-  const other = defineWorkflow(
-    { name: "other", definitionKey: "tests.other.v1", outputType: h.int(), parameters: {} },
+  const other = defineGraphWorkflowBuilder(
+    { name: "other", outputType: h.int(), parameters: {} },
     (w) => ({ output: w.task(count, {}, { nodeId: "count" }) }),
   );
 
@@ -274,7 +273,7 @@ describe("a workflow that the app does not list", () => {
       registry: registry(),
       workflow: flow,
       workflowId: workflowId(),
-      targets: new Map([["child", { kind: "subWorkflow", workflow: other } as const]]),
+      targets: new Map([["child", { kind: "graphWorkflow", builder: other } as const]]),
     });
 
     assert.deepEqual(await wf.resultFor("child"), {
@@ -407,8 +406,8 @@ describe("WorkflowHandle.resultFor", () => {
   });
 
   test("a sub-workflow node by id of a child that the app does not list: noTypeAvailable, no read", async () => {
-    const other = defineWorkflow(
-      { name: "other", definitionKey: "tests.other_child.v1", outputType: h.int(), parameters: {} },
+    const other = defineGraphWorkflowBuilder(
+      { name: "other", outputType: h.int(), parameters: {} },
       (w) => ({ output: w.task(count, {}, { nodeId: "count" }) }),
     );
 
@@ -573,7 +572,7 @@ describe("the child spec source", () => {
   const facts = { taskOptionsText: () => "{}", queueClass: () => "standard_30d", queuePriority: () => 100 };
 
   test("a listed child with params that decode: its spec data", () => {
-    const answer = childSpecAnswer(registry(), facts, { definitionKey: "tests.child.v1", inputText: '{"n":1}' });
+    const answer = childSpecAnswer(registry(), facts, { definitionKey: "child", inputText: '{"n":1}' });
 
     assert.equal(answer.kind, "built");
     assert(answer.kind === "built" && answer.specData.startsWith('{"data_version":1,"name":"child"'));
@@ -583,21 +582,21 @@ describe("the child spec source", () => {
     const answer = (definitionKey: string, inputText: string) =>
       childSpecAnswer(registry(), facts, { definitionKey, inputText });
 
-    assert.deepEqual(answer("tests.none.v1", "{}"), { kind: "notListed" });
-    assert.deepEqual(answer("tests.child.v1", '{"n":1,"x":2}'), {
+    assert.deepEqual(answer("none", "{}"), { kind: "notListed" });
+    assert.deepEqual(answer("child", '{"n":1,"x":2}'), {
       kind: "memberRefused",
       key: "x",
       cause: "no param takes the member",
     });
-    assert.equal(answer("tests.child.v1", '{"n":"one"}').kind, "memberRefused");
-    assert.equal(answer("tests.child.v1", "{}").kind, "paramsUndecodable");
-    assert.deepEqual(answer("tests.child.v1", '{"n":-1}'), {
+    assert.equal(answer("child", '{"n":"one"}').kind, "memberRefused");
+    assert.equal(answer("child", "{}").kind, "paramsUndecodable");
+    assert.deepEqual(answer("child", '{"n":-1}'), {
       kind: "buildFailed",
       code: { kind: "noCode" },
       message: "the build threw RangeError: negative",
     });
 
-    const checks = answer("tests.child.v1", '{"n":0}');
+    const checks = answer("child", '{"n":0}');
 
     assert(checks.kind === "buildFailed");
     assert.deepEqual(checks.code, { kind: "catalog", code: "HRS-003" });

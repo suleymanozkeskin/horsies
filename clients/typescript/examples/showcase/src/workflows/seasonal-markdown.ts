@@ -1,7 +1,7 @@
 // The seasonal markdown: change the price of each SKU of the campaign side by side, then roll the sales up when every
 // change completed. Its result is the rollup.
 
-import { defineWorkflow } from "horsies";
+import { defineGraphWorkflowBuilder } from "horsies";
 
 import { salesRollup } from "../contracts/analytics.ts";
 import { updatePrice } from "../contracts/promotions.ts";
@@ -13,8 +13,8 @@ export const MARKDOWN_CAMPAIGN_ID = "MARKDOWN-CHECK";
 /** The SKUs that the workflow marks down: `ACME-SKU-0001` to `ACME-SKU-0006`. */
 export const MARKDOWN_SKU_COUNT = 6;
 
-export const seasonalMarkdown = defineWorkflow(
-  { name: "seasonal_markdown", definitionKey: "acme.seasonal_markdown.v1", parameters: {}, outputType: SalesRollup },
+export const seasonalMarkdown = defineGraphWorkflowBuilder(
+  { name: "seasonal_markdown", parameters: {}, outputType: SalesRollup },
   (w) => {
     const markdowns = Array.from({ length: MARKDOWN_SKU_COUNT }, (_unused, index) =>
       w.task(

@@ -12,7 +12,7 @@ import { h } from "../../../horsies/src/wire/public.ts";
 import type { TaskError } from "../../../horsies/src/wire/task-error.ts";
 import { checkWorkflows } from "../../../horsies/src/workflow/check-cases.ts";
 import { checkCaseParams } from "../../../horsies/src/workflow/check-case.ts";
-import { defineWorkflow } from "../../../horsies/src/workflow/public.ts";
+import { defineGraphWorkflowBuilder } from "../../../horsies/src/workflow/public.ts";
 import { checkedAtCreate, ping } from "./create-workflows.ts";
 
 /** The upstream task of the params: its output has a member with a default, so the worker form fills it. */
@@ -131,10 +131,9 @@ describe("checkCaseParams", () => {
 
 describe("check of a workflow with a required h.taskOutcome param", () => {
   /** The child of a sub-workflow node whose param is the result of an upstream node. */
-  const child = defineWorkflow(
+  const child = defineGraphWorkflowBuilder(
     {
       name: "child",
-      definitionKey: "tests.child.v1",
       outputType: h.int(),
       parameters: { price: h.taskOutcome(priced) },
       checkCases: [
@@ -153,10 +152,9 @@ describe("check of a workflow with a required h.taskOutcome param", () => {
   });
 
   test("a case that leaves out the outcome param: HRS-028 that names the param", () => {
-    const leftOut = defineWorkflow(
+    const leftOut = defineGraphWorkflowBuilder(
       {
         name: "left_out",
-        definitionKey: "tests.left_out.v1",
         outputType: h.int(),
         parameters: { price: h.taskOutcome(priced) },
         // SAFETY: the types require the outcome param; a JavaScript caller can leave it out.

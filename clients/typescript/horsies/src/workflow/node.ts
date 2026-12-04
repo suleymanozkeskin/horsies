@@ -1,5 +1,5 @@
-// The nodes of a workflow build: the node reference that `w.task` and `w.subWorkflow` give, the node options, the
-// input of a node (a value or an upstream node per parameter), and the object that a build returns.
+// The nodes of a graph workflow build: the node reference that `g.task` and `g.graphWorkflow` give, the node options,
+// the input of a node (a value or an upstream node per parameter), and the object that a build returns.
 //
 // A node reference is a frozen `{ kind: "node", nodeId }`. Its build and its place in the build are kept out of its
 // public members, so a reference of another build is a check finding, not a type error (one TypeScript type serves
@@ -50,7 +50,7 @@ export type UpstreamValue<S> = S extends AnyWire
 
 /**
  * The custom codes of an upstream outcome parameter: `h.taskOutcome(contract)` gives the codes of a task contract, or
- * any code (`string`) for a workflow contract or a task with no `errorCodes`.
+ * any code (`string`) for a graph workflow builder or a task with no `errorCodes`.
  */
 export type UpstreamCode<S> = S extends AnyWire
   ? Extract<ValueOf<S>, { readonly kind: "failed" }> extends { readonly error: TaskError<infer E> }
@@ -110,16 +110,16 @@ export type TaskNodeOptions<Id extends string, J extends JoinType, C extends Con
       }
     : { readonly workflowContextFrom?: never });
 
-/** The options of a sub-workflow node. */
-export type SubWorkflowNodeOptions<Id extends string, J extends JoinType> = NodeOptionsBase<Id, J>;
+/** The options of a child graph node. */
+export type GraphWorkflowNodeOptions<Id extends string, J extends JoinType> = NodeOptionsBase<Id, J>;
 
-/** One way for a workflow to succeed: every node of `required` completed. */
+/** One way for a graph to succeed: every node of `required` completed. */
 export interface SuccessCase {
   readonly required: readonly AnyNode[];
 }
 
 /**
- * When a workflow succeeds: when every required node of one case completed. `optional` records the nodes that may
+ * When a graph succeeds: when every required node of one case completed. `optional` records the nodes that may
  * fail; it has no effect at run time.
  */
 export interface SuccessPolicy {
@@ -127,27 +127,33 @@ export interface SuccessPolicy {
   readonly optional?: readonly AnyNode[];
 }
 
+/** What the core does when a node fails: fail the run (left out), or pause it for a resume. */
+export type OnError = "fail" | "pause";
+
 /**
- * What a build returns: the output node when the workflow declares `outputType`, and a success policy. A build of a
- * workflow with no `outputType` returns no output node.
+ * The value of a graph with no output, and the success value of a child graph node whose builder has no
+ * `outputType` (and of an `h.taskOutcome` parameter of such a builder): the child completed and gives no value (the
+ * core stores `null`, Python reads `None`). A build of a builder with no `outputType` returns it as its `output`.
+ */
+export type NoGraphOutput = { readonly kind: "noGraphOutput" };
+
+/**
+ * What a build returns: the output (the output node when the builder declares `outputType`, else `noGraphOutput`), a
+ * success policy, and the error rule.
  */
 export interface BuildReturn {
-  /** The node whose result is the workflow's result. */
-  readonly output?: AnyNode;
+  /** The node whose result is the graph's result, or `noGraphOutput` for a builder with no `outputType`. */
+  readonly output: AnyNode | NoGraphOutput;
   readonly successPolicy?: SuccessPolicy;
+  /** What a failed node does to the run. Left out: `"fail"`. */
+  readonly onError?: OnError;
 }
 
-/** What a build of a workflow with no `outputType` returns: no output node, and a success policy. */
+/** What a build of a builder with no `outputType` returns: `output: noGraphOutput`. */
 export interface BuildReturnWithoutOutput extends BuildReturn {
-  /** No output node: the workflow's result is `NoWorkflowOutput`. */
-  readonly output?: never;
+  /** No output node: the graph's result is `NoGraphOutput`. */
+  readonly output: NoGraphOutput;
 }
-
-/**
- * The success value of a sub-workflow node whose child has no output node, and of an `h.taskOutcome` parameter of
- * such a workflow: the child completed and gives no value (the core stores `null`, Python reads `None`).
- */
-export type NoWorkflowOutput = { readonly kind: "noWorkflowOutput" };
 
 /** The output type of a node. */
 export type NodeOutput<N> = N extends NodeRef<infer O, string, string> ? O : never;
@@ -162,12 +168,8 @@ export type PolicyNodes<S> = S extends SuccessPolicy
       | (S extends { readonly optional: infer Q extends readonly AnyNode[] } ? Q[number] : never)
   : never;
 
-/** The output node of a build return, or none for a build of a workflow with no `outputType`. */
-export type OutputNode<R extends BuildReturn> = R extends { readonly output: infer N extends AnyNode }
-  ? N
-  : R extends BuildReturnWithoutOutput
-    ? never
-    : NonNullable<R["output"]>;
+/** The output node of a build return, or none for a build that returns `noGraphOutput`. */
+export type OutputNode<R extends BuildReturn> = R["output"] extends infer N ? (N extends AnyNode ? N : never) : never;
 
 /** The nodes in the object that a build returns: the typed set of `resultFor`. */
 export type ReturnedNodes<R extends BuildReturn> =
@@ -179,22 +181,12 @@ export type NodeById<N, Id extends string> =
   N extends NodeRef<unknown, string, infer NodeId> ? (Id extends NodeId ? N : never) : never;
 
 /**
- * The output value that `get` reads for a workflow: the output type of its output node, or `NoWorkflowOutput`
- * for a workflow with no `outputType`. For a build return that may or may not hold an output node, either one.
+ * The output value of a graph: what `get` reads, the success value of a child graph node of the builder and of an
+ * `h.taskOutcome` parameter of it. The output type of the output node, or `NoGraphOutput` for a build that returns
+ * `noGraphOutput`; for a build return that may hold either, either one.
  */
-export type WorkflowOutput<R extends BuildReturn> = R extends { readonly output: AnyNode }
-  ? NodeOutput<R["output"]>
-  : R extends BuildReturnWithoutOutput
-    ? NoWorkflowOutput
-    : NodeOutput<OutputNode<R>> | NoWorkflowOutput;
-
-/**
- * The success value of a sub-workflow node of a workflow, and of an `h.taskOutcome` parameter of it: the output type
- * of its output node, or `NoWorkflowOutput` for a workflow with no `outputType`. For a build return that may or may
- * not hold an output node, either one.
- */
-export type SubWorkflowOutput<R extends BuildReturn> = R extends { readonly output: AnyNode }
-  ? NodeOutput<R["output"]>
-  : R extends BuildReturnWithoutOutput
-    ? NoWorkflowOutput
-    : NodeOutput<OutputNode<R>> | NoWorkflowOutput;
+export type GraphWorkflowOutput<R extends BuildReturn> = R["output"] extends infer N
+  ? N extends AnyNode
+    ? NodeOutput<N>
+    : NoGraphOutput
+  : never;

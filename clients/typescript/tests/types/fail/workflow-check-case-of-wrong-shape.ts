@@ -2,14 +2,14 @@
 // A check case whose param has another type than the params declare.
 
 import { defineTask, h } from "../../../horsies/src/index.ts";
-import { defineWorkflow } from "../../../horsies/src/workflow/public.ts";
+import { defineGraphWorkflowBuilder } from "../../../horsies/src/workflow/public.ts";
 
 const ping = defineTask({ name: "ping", input: { n: h.int() }, output: h.null() });
 
-export const flow = defineWorkflow(
+export const flow = defineGraphWorkflowBuilder(
   {
     name: "flow",
-    definitionKey: "tests.flow.v1", outputType: h.null(),
+    outputType: h.null(),
     parameters: { n: h.int() },
     checkCases: [{ n: "seven" }],
   },

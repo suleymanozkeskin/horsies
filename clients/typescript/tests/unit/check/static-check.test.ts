@@ -12,8 +12,8 @@ import type { RefusalArea } from "../../../horsies/src/app/refusals.ts";
 import type { CheckOutcome, CheckPhaseName, CheckReport } from "../../../horsies/src/check/report.ts";
 import { areaScopes, type CheckScope, staticCheck } from "../../../horsies/src/check/static-check.ts";
 import { h } from "../../../horsies/src/wire/public.ts";
-import type { AnyWorkflowContract } from "../../../horsies/src/workflow/define.ts";
-import { defineWorkflow, type NodeRef } from "../../../horsies/src/workflow/public.ts";
+import type { AnyGraphWorkflowBuilder } from "../../../horsies/src/workflow/define.ts";
+import { defineGraphWorkflowBuilder, type NodeRef } from "../../../horsies/src/workflow/public.ts";
 import {
   catalogRefusal,
   DATABASE_URL,
@@ -40,19 +40,19 @@ function report(outcome: CheckOutcome): CheckReport {
 }
 
 /** A workflow with params whose one check case throws in its build: `HRS-029` at check, nothing at create. */
-const throwingCase = defineWorkflow(
-  { name: "throwing", definitionKey: "tests.throwing.v1", outputType: h.int(), parameters: { n: h.int() }, checkCases: [{ n: 1 }] },
+const throwingCase = defineGraphWorkflowBuilder(
+  { name: "throwing", outputType: h.int(), parameters: { n: h.int() }, checkCases: [{ n: 1 }] },
   () => {
     throw new RangeError("no build");
   },
 );
 
 /** A workflow that includes itself with the same params and no wait between: `HRS-037` at check, nothing at create. */
-const selfNesting: object = defineWorkflow(
-  { name: "loop", definitionKey: "tests.loop.v1", outputType: h.int(), parameters: {} },
+const selfNesting: object = defineGraphWorkflowBuilder(
+  { name: "loop", outputType: h.int(), parameters: {} },
   (w) => {
     // SAFETY: the workflow nests itself; its contract is complete when the build runs.
-    const again = w.subWorkflow(selfNesting as never, {}, { nodeId: "again" });
+    const again = w.graphWorkflow(selfNesting as never, {}, { nodeId: "again" });
 
     // SAFETY: the child's declared output is `h.int()`; the self reference leaves its type unknown here.
     return { output: again as NodeRef<number, string, "again"> };
@@ -67,8 +67,8 @@ function workflowApp(): Horsies {
       databaseOutageTolerance: OutageTolerance.none(),
       idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
       tasks: [ping, charge],
-      // SAFETY: `selfNesting` is the workflow contract of `defineWorkflow`, typed `object` for its self reference.
-      workflows: [throwingCase, selfNesting as AnyWorkflowContract],
+      // SAFETY: `selfNesting` is the workflow contract of `defineGraphWorkflowBuilder`, typed `object` for its self reference.
+      graphWorkflowBuilders: [throwingCase, selfNesting as AnyGraphWorkflowBuilder],
     },
     fakeEnvironment(),
   );
@@ -237,8 +237,8 @@ describe("the static check", () => {
       assert.deepEqual(
         refused.refusals.map((refusal) => [refusal.code, refusal.path]),
         [
-          ["HRS-029", "workflow throwing checkCases[0]"],
-          ["HRS-037", "workflow loop > again > again"],
+          ["HRS-029", "graph workflow builder throwing checkCases[0]"],
+          ["HRS-037", "graph workflow builder loop > again > again"],
         ],
       );
     }
@@ -260,7 +260,7 @@ describe("the static check", () => {
     );
     assert.deepEqual(
       second.refusals.map((refusal) => refusal.path),
-      ["workflow throwing checkCases[0]", "workflow loop > again > again"],
+      ["graph workflow builder throwing checkCases[0]", "graph workflow builder loop > again > again"],
     );
   });
 

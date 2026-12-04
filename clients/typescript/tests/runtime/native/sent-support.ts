@@ -7,7 +7,7 @@ import { appCoreHandle } from "../../../horsies/src/app/core-access.ts";
 import { appInternals } from "../../../horsies/src/app/internals.ts";
 import {
   defineTask,
-  defineWorkflow,
+  defineGraphWorkflowBuilder,
   h,
   Horsies,
   OutageTolerance,
@@ -26,10 +26,9 @@ export const sentTask = defineTask({ name: "sent_task_probe", input: { n: h.int(
 export const nodeTask = defineTask({ name: "sent_workflow_node_probe", input: { who: h.string() }, output: h.string() });
 
 /** A workflow of one task node, `greet`. */
-export const sentWorkflow = defineWorkflow(
+export const sentWorkflow = defineGraphWorkflowBuilder(
   {
     name: "sent_workflow_probe",
-    definitionKey: "tests.sent_workflow_probe.v1",
     outputType: h.string(),
     parameters: { who: h.string() },
     checkCases: [{ who: "a" }],
@@ -56,7 +55,7 @@ export function sentApp(databaseUrl: string, retainInput: RerunInputDefault): Ho
     // The app database of a rerun in the caller's transaction: the horsies database.
     appDatabases: { core: AppDatabase.sameAsHorsiesDatabase() },
     tasks: [sentTask, nodeTask],
-    workflows: [sentWorkflow],
+    graphWorkflowBuilders: [sentWorkflow],
   });
 
   if (!created.ok) {

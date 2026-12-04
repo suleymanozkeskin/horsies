@@ -8,7 +8,7 @@
 import assert from "node:assert/strict";
 import { describe } from "node:test";
 
-import { defineWorkflow, h } from "#horsies";
+import { defineGraphWorkflowBuilder, h } from "#horsies";
 import { loadAddon } from "#horsies";
 import { contextReport, produceInt } from "../src/tasks/workflow-nodes.ts";
 import * as dataflow from "../src/workflows/dataflow.ts";
@@ -26,10 +26,9 @@ void loadAddon();
  * variable, so the static types do not see it; the start's checks refuse it. Only the app of its test lists it: the
  * check of every other app would refuse it too.
  */
-const extraInputKey = defineWorkflow(
+const extraInputKey = defineGraphWorkflowBuilder(
   {
     name: "e2e_extra_input_key",
-    definitionKey: "tests.e2e.extra_input_key.v1",
     parameters: { extra: h.int() },
     outputType: h.int(),
     checkCases: [{ extra: 2 }],

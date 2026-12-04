@@ -1,26 +1,29 @@
-// The public names of the workflows area.
+// The public names of the graph workflows area.
 
 export {
-  type AnyWorkflowContract,
+  type AnyGraphWorkflowBuilder,
   type BuildReturnFor,
   type BuildReturnOf,
   type CheckCase,
   type CheckCases,
-  defineWorkflow,
-  type OnError,
-  type WorkflowBuild,
-  type WorkflowContract,
-  type WorkflowDefinition,
-  type WorkflowTypes,
+  defineGraphWorkflowBuilder,
+  type GraphWorkflowBuild,
+  type GraphWorkflowBuilder,
+  type GraphWorkflowBuilderDefinition,
+  type GraphWorkflowBuilderTypes,
 } from "./define.ts";
 
-export type { WorkflowBuilder } from "./builder.ts";
+export type { GraphWorkflowSpecBuilder } from "./builder.ts";
+
+export { noGraphOutput } from "./no-output.ts";
 
 export {
   type AnyNode,
   type BuildReturn,
   type BuildReturnWithoutOutput,
   type DefaultJoin,
+  type GraphWorkflowNodeOptions,
+  type GraphWorkflowOutput,
   type JoinType,
   type JoinNeedsOptional,
   type NodeById,
@@ -31,18 +34,16 @@ export {
   type NodeParameter,
   type NodeRef,
   type NodeTypes,
-  type NoWorkflowOutput,
+  type NoGraphOutput,
+  type OnError,
   type OutputNode,
   type PolicyNodes,
   type ReturnedNodes,
-  type SubWorkflowNodeOptions,
-  type SubWorkflowOutput,
   type SuccessCase,
   type SuccessPolicy,
   type TaskNodeOptions,
   type UpstreamCode,
   type UpstreamValue,
-  type WorkflowOutput,
 } from "./node.ts";
 
 export type { ContextReadError, RuntimeWorkflowContext, WorkflowContext } from "./context.ts";

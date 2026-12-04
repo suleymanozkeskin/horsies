@@ -319,8 +319,8 @@ export function noWorkflowCore(): AddonWorkflowCore {
 
 /**
  * The core operations of an app on a main thread: the conversion facts read once from the core, and the app's child
- * spec source registered on `facts.handle`, so the core's workflow steps in this process build sub-workflow children
- * with the app's builds. Effects: reads the queue classes; registers the source.
+ * spec source registered on `facts.handle`, so the core's workflow steps in this process build the children of child
+ * graph nodes with the app's builders. Effects: reads the queue classes; registers the source.
  */
 export function mainThreadWorkflowCore(facts: MainThreadFacts, registry: WorkflowRegistry): AddonWorkflowCore {
   const conversion = addonConversionFacts(facts);
@@ -330,8 +330,8 @@ export function mainThreadWorkflowCore(facts: MainThreadFacts, registry: Workflo
     addonTake,
   );
 
-  const definitionKeys = registry.workflows.map((listed) => listed.record.definitionKey);
-  const registered = native.registerChildSpecSource(facts.handle, source, definitionKeys);
+  const builderNames = registry.builders.map((listed) => listed.record.name);
+  const registered = native.registerChildSpecSource(facts.handle, source, builderNames);
 
   if (registered === "alreadySet") {
     throw new ClientDefect({ subject: "registerChildSpecSource", rule: "a new core handle holds a child spec source" });

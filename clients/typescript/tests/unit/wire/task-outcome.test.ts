@@ -14,14 +14,14 @@ import type { ParameterSchemas } from "../../../horsies/src/contract/schema.ts";
 import type { ObjectKind } from "../../../horsies/src/wire/kinds.ts";
 import { h } from "../../../horsies/src/wire/public.ts";
 import { kindOf } from "../../../horsies/src/wire/wire-type.ts";
-import { defineWorkflow } from "../../../horsies/src/workflow/public.ts";
+import { defineGraphWorkflowBuilder } from "../../../horsies/src/workflow/public.ts";
 
 const Total = h.object({ total: h.int() });
 
 const priced = defineTask({ name: "priced", input: {}, output: Total, errorCodes: ["NO_PRICE"] });
 
-const pricing = defineWorkflow(
-  { name: "pricing", definitionKey: "tests.pricing.v1", parameters: {}, outputType: Total },
+const pricing = defineGraphWorkflowBuilder(
+  { name: "pricing", parameters: {}, outputType: Total },
   (w) => ({ output: w.task(priced, {}, { nodeId: "price" }) }),
 );
 

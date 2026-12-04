@@ -1,6 +1,6 @@
-// The JavaScript side of the child spec source: the core asks for the spec of the child of a sub-workflow node inside
-// a workflow step. The addon merges the node's input and runs the strict JSON check on it; this side finds the child by
-// its definition key, decodes the params, runs the build, runs the checks and converts the spec.
+// The JavaScript side of the child spec source: the core asks for the spec of the child of a child graph node inside
+// a workflow step. The addon merges the node's input and runs the strict JSON check on it; this side finds the child's
+// builder by its name, decodes the inputs, runs the build, runs the checks and converts the spec.
 //
 // A build that throws, or whose spec fails a check, fails its node (`RUN_ENQUEUE_FAILED`) and the step goes on,
 // as the Rust client does. This function never throws for user code: a throw here is a defect of the package.
@@ -25,7 +25,7 @@ export function childSpecAnswer(
   conversion: ConversionFacts,
   call: ChildSpecCall,
 ): ChildSpecAnswer {
-  const listed = registry.byKey(call.definitionKey);
+  const listed = registry.byName(call.definitionKey);
 
   if (listed.kind === "notListed") {
     return { kind: "notListed" };
@@ -54,7 +54,7 @@ export function childSpecAnswer(
       return {
         kind: "buildFailed",
         code: { kind: "noCode" },
-        message: "the build returned a thenable; a workflow build is sync",
+        message: "the build returned a thenable; a graph workflow build is sync",
       };
     case "returned": {
       const checked = checkBuild(listed.record, run, registry.view);

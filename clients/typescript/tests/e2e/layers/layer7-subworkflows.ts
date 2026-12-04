@@ -9,7 +9,7 @@
 //
 // Each Python case whose parent has no output node runs here twice: with an output node, reading the other nodes
 // through `results` and `resultFor`, and with a parent that has no `outputType`, reading the outcome of each
-// node through `results`; `get` gives `NoWorkflowOutput`.
+// node through `results`; `get` gives `NoGraphOutput`.
 
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -801,13 +801,13 @@ describe("layer 7: sub-workflows", () => {
     failedChildOf(resultOutcome(results, "l7_deep_mixed_nested_optional_fail"), childIdOf(nodeById(nodes, "l7_deep_mixed_nested_optional_fail")));
   });
 
-  e2eTest("with no output node, a failed optional child completes the workflow; get gives NoWorkflowOutput and results() the outcome of each node", "default", async (suite) => {
+  e2eTest("with no output node, a failed optional child completes the workflow; get gives NoGraphOutput and results() the outcome of each node", "default", async (suite) => {
     await suite.worker("isolated-1");
 
     const handle = await startedHandle("outputless_optional_failed_child", suite.app.start(parents.outputlessOptionalFailedChild, {}));
     const nodes = await endedNodes(suite.rows, handle.workflowId, "COMPLETED", WORKFLOW_WAIT_MS);
 
-    assert.deepEqual(await workflowValue(handle), { kind: "noWorkflowOutput" });
+    assert.deepEqual(await workflowValue(handle), { kind: "noGraphOutput" });
 
     const results = await handleCall("the node results", handle.results());
 
@@ -833,7 +833,7 @@ describe("layer 7: sub-workflows", () => {
       );
       await waitForWorkflowStatus(suite.rows, handle.workflowId, "COMPLETED", REAPER_RECOVERY_WAIT_MS);
 
-      assert.deepEqual(await workflowValue(handle), { kind: "noWorkflowOutput" });
+      assert.deepEqual(await workflowValue(handle), { kind: "noGraphOutput" });
 
       const results = await handleCall("the node results", handle.results());
 
@@ -849,7 +849,7 @@ describe("layer 7: sub-workflows", () => {
     const handle = await startedHandle("outputless_deep_optional_failure", suite.app.start(parents.outputlessDeepOptionalFailure, {}));
     const nodes = await endedNodes(suite.rows, handle.workflowId, "COMPLETED", WORKFLOW_WAIT_MS);
 
-    assert.deepEqual(await workflowValue(handle), { kind: "noWorkflowOutput" });
+    assert.deepEqual(await workflowValue(handle), { kind: "noGraphOutput" });
 
     const results = await handleCall("the node results", handle.results());
 
@@ -882,7 +882,7 @@ describe("layer 7: sub-workflows", () => {
     const handle = await startedHandle("outputless_deep_mixed_paths", suite.app.start(parents.outputlessDeepMixedPaths, {}));
     const nodes = await endedNodes(suite.rows, handle.workflowId, "COMPLETED", WORKFLOW_WAIT_MS);
 
-    assert.deepEqual(await workflowValue(handle), { kind: "noWorkflowOutput" });
+    assert.deepEqual(await workflowValue(handle), { kind: "noGraphOutput" });
 
     const results = await handleCall("the node results", handle.results());
 

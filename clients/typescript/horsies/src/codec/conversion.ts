@@ -19,12 +19,12 @@ export type HorsiesIssueCode =
  * text of a refusal holds no value. One variant for each source of issues:
  * - `zodIssue`: an issue of a zod check or parse; `code` is zod's issue code, kept as text.
  * - `horsiesIssue`: an issue that the zod adapter makes; `code` is one of `HorsiesIssueCode`.
- * - `notNoWorkflowOutput`: the value is not the `NoWorkflowOutput` value of a workflow with no output node.
+ * - `notNoGraphOutput`: the value is not the `NoGraphOutput` value of a graph with no output node.
  */
 export type CheckIssue =
   | { readonly kind: "zodIssue"; readonly path: string; readonly code: string }
   | { readonly kind: "horsiesIssue"; readonly path: string; readonly code: HorsiesIssueCode }
-  | { readonly kind: "notNoWorkflowOutput"; readonly path: string };
+  | { readonly kind: "notNoGraphOutput"; readonly path: string };
 
 /** A conversion or a check refused a value. The issues hold no value. */
 export type CheckFailure = { readonly issues: readonly CheckIssue[] };
@@ -52,8 +52,8 @@ function issueCodeText(issue: CheckIssue): string {
     case "zodIssue":
     case "horsiesIssue":
       return issue.code;
-    case "notNoWorkflowOutput":
-      return 'expected "noWorkflowOutput"';
+    case "notNoGraphOutput":
+      return 'expected "noGraphOutput"';
     default:
       return unreachable(issue, "issueCodeText");
   }

@@ -4,7 +4,7 @@
 // A refused reservation fails the order before the payment: the nodes after it are skipped. The email node takes
 // failed dependencies, so the customer gets the "order not completed" email.
 
-import { defineWorkflow } from "horsies";
+import { defineGraphWorkflowBuilder } from "horsies";
 
 import { reserveStock } from "../contracts/inventory.ts";
 import { sendOrderEmail } from "../contracts/notify.ts";
@@ -43,13 +43,11 @@ export function reservationNodeId(lineNo: number): `reserve_stock_${number}` {
   return `reserve_stock_${lineNo}`;
 }
 
-export const orderFulfillment = defineWorkflow(
+export const orderFulfillment = defineGraphWorkflowBuilder(
   {
     name: "order_fulfillment",
-    definitionKey: "acme.order_fulfillment.v1",
     parameters: { order: Order },
     outputType: PaymentCapture,
-    onError: "fail",
     checkCases: [{ order: checkOrder() }],
   },
   (w, { order }) => {
@@ -73,7 +71,7 @@ export const orderFulfillment = defineWorkflow(
     const pick = w.task(pickPack, { orderId }, { nodeId: "pick_pack", waitsFor: [authorize] });
     const invoice = w.task(generateInvoice, { orderId }, { nodeId: "generate_invoice", waitsFor: [authorize] });
 
-    const shipment = w.subWorkflow(
+    const shipment = w.graphWorkflow(
       shipping,
       {
         orderId,
@@ -91,6 +89,6 @@ export const orderFulfillment = defineWorkflow(
 
     w.task(sendOrderEmail, { orderId, capture }, { nodeId: "send_order_email", allowFailedDependencies: true });
 
-    return { output: capture };
+    return { output: capture, onError: "fail" };
   },
 );

@@ -18,7 +18,7 @@ import type { OtelApi } from "../../../../horsies/src/telemetry/otel-api.ts";
 import { otelStartObserver } from "../../../../horsies/src/telemetry/start-span.ts";
 import { h } from "../../../../horsies/src/wire/public.ts";
 import { err, ok } from "../../../../horsies/src/wire/result.ts";
-import { defineWorkflow } from "../../../../horsies/src/workflow/public.ts";
+import { defineGraphWorkflowBuilder } from "../../../../horsies/src/workflow/public.ts";
 import type { StartCallResult, StartObserver } from "../../../../horsies/src/workflow/start.ts";
 import { DATABASE_URL, fakeEnvironment, fakeProducer } from "../../app/support.ts";
 import { fakeCore, type FakeCore, rawStartEnqueueFailed, WORKFLOW_ID } from "../../workflow/core-support.ts";
@@ -207,15 +207,15 @@ describe("the start span with no SDK or a broken SDK", () => {
 
 const greet = defineTask({ name: "greet", input: { who: h.string() }, output: h.string() });
 
-const hello = defineWorkflow(
-  { name: "hello", definitionKey: "tests.hello.v1", outputType: h.string(), parameters: { who: h.string() }, checkCases: [{ who: "a" }] },
+const hello = defineGraphWorkflowBuilder(
+  { name: "hello", outputType: h.string(), parameters: { who: h.string() }, checkCases: [{ who: "a" }] },
   (w, { who }) => ({ output: w.task(greet, { who }, { nodeId: "greet" }) }),
 );
 
 /** The app of `hello` on `core`, with the tracing `tracing`. A refused create fails the test. */
 function workflowApp(core: FakeCore, tracing: { readonly kind: "otelTracing" } | { readonly kind: "noTracing" }): Horsies {
   const created = createHorsies(
-    { database: { databaseUrl: DATABASE_URL }, databaseOutageTolerance: OutageTolerance.none(), idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }), tracing, tasks: [greet], workflows: [hello] },
+    { database: { databaseUrl: DATABASE_URL }, databaseOutageTolerance: OutageTolerance.none(), idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }), tracing, tasks: [greet], graphWorkflowBuilders: [hello] },
     fakeEnvironment({ otelApi: () => ({ kind: "loaded", api: API }), producer: { ...fakeProducer(), workflows: core } }),
   );
 

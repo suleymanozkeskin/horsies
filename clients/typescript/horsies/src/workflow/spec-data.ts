@@ -44,7 +44,8 @@ export function specDataDocument(spec: CheckedSpec, facts: ConversionFacts): Wor
   return {
     data_version: SPEC_DATA_VERSION_MAX,
     name: spec.name,
-    definition_key: { kind: "KEYED", key: spec.definitionKey },
+    // The stored key field carries the builder name: a child graph node finds its builder by it.
+    definition_key: { kind: "KEYED", key: spec.name },
     on_error: spec.onError,
     output: specOutput(spec.output),
     success_policy: successPolicy(spec.successPolicy),
@@ -147,8 +148,8 @@ function body(name: string, value: CheckedBody, facts: ConversionFacts): SpecNod
         priority: priorityOf(value.queue, value.priority, facts),
         task_options: { kind: "ENCODED", json: facts.taskOptionsText(name, value.deadline) },
       };
-    case "subWorkflow":
-      return { kind: "SUB_WORKFLOW", definition_key: value.definitionKey, params: value.params };
+    case "graphWorkflow":
+      return { kind: "SUB_WORKFLOW", definition_key: value.builderName, params: value.params };
     default:
       return unreachable(value, "body");
   }

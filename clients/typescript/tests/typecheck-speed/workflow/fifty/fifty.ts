@@ -8,7 +8,7 @@
 // The cost is the difference of the instantiation counts, which is the same on every run. The check time of the two
 // files is within the spread of repeated runs.
 
-import { defineTask, defineWorkflow, h, type Horsies } from "../../../../horsies/src/index.ts";
+import { defineTask, defineGraphWorkflowBuilder, h, type Horsies } from "../../../../horsies/src/index.ts";
 
 /**
  * The upstream contract of every `up` parameter: the output and the codes of the ten tasks. Each node takes the node
@@ -91,8 +91,8 @@ const t9 = defineTask({
   errorCodes: ["E9"],
 });
 
-export const fifty = defineWorkflow(
-  { name: "fifty", definitionKey: "speed.fifty.v1", outputType: h.int(), parameters: {} },
+export const fifty = defineGraphWorkflowBuilder(
+  { name: "fifty", outputType: h.int(), parameters: {} },
   (w) => {
     const n0 = w.task(t0, { a: 0, b: "x" }, { nodeId: "n0" });
     const n1 = w.task(t1, { a: 1, b: "x", up: n0 }, { nodeId: "n1" });

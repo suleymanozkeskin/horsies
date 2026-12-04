@@ -20,7 +20,7 @@ import { runBuild } from "./builder.ts";
 import { type CheckedBuild, checkBuild } from "./checks.ts";
 import type { SeatRelayFullOutcome } from "../seats/relay-full.ts";
 import type { SpecRefusal, StartCall, WorkflowCore } from "./core.ts";
-import { workflowRecord } from "./define.ts";
+import { builderRecord } from "./define.ts";
 import { type WorkflowHandle, workflowHandleOf } from "./handle.ts";
 import type { NodeTarget } from "./node-checks.ts";
 import type { BuildReturn } from "./node.ts";
@@ -82,16 +82,16 @@ export async function startWorkflow<R extends BuildReturn>(
   params: object,
   options: StartOptions,
 ): Promise<StartOutcome<R>> {
-  const record = workflowRecord(workflow);
+  const record = builderRecord(workflow);
   const workflowId = options.workflowId ?? context.newWorkflowId();
 
   const refuse = (message: string, cause: CoreCause | NoCause): StartOutcome<R> =>
     err(startValidationFailed(message, record.name, workflowId, cause));
 
-  const listed = context.registry.byContract(workflow);
+  const listed = context.registry.byBuilder(workflow);
 
   if (listed.kind === "notListed") {
-    const message = `the workflow ${record.name} is not in the workflows list of this app; add its contract to Horsies.create({ workflows })`;
+    const message = `the graph workflow builder ${record.name} is not in the graphWorkflowBuilders list of this app; add it to Horsies.create({ graphWorkflowBuilders })`;
 
     return refuse(message, preconditionFailed(message));
   }
@@ -158,10 +158,10 @@ function specRefusalText(refusal: SpecRefusal): string {
 
 /** The checked build of `workflow` with `params`, or the message of the first refusal. Effects: the user's build. */
 function buildChecked(registry: WorkflowRegistry, workflow: object, given: object): Result<CheckedBuild, string> {
-  const listed = registry.byContract(workflow);
+  const listed = registry.byBuilder(workflow);
 
   if (listed.kind === "notListed") {
-    return err("the workflow is not in the workflows list of this app");
+    return err("the graph workflow builder is not in the graphWorkflowBuilders list of this app");
   }
 
   const params = buildParams(listed.params, given);

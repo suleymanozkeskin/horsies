@@ -6,13 +6,12 @@ import { describe, test } from "node:test";
 import { runInNewContext } from "node:vm";
 
 import { defineTask, type OutputSchema } from "../../../horsies/src/contract/public.ts";
-import { ClientDefect } from "../../../horsies/src/thrown-errors.ts";
 import { h, type RequiredWire } from "../../../horsies/src/wire/public.ts";
 import { MAX_WORKFLOW_NODES } from "../../../horsies/src/_catalog/workflow_bounds.ts";
 import { runBuild } from "../../../horsies/src/workflow/builder.ts";
 import type { AnyNode, BuildReturn } from "../../../horsies/src/workflow/node.ts";
-import { defineWorkflow, type WorkflowBuilder } from "../../../horsies/src/workflow/public.ts";
-import { checked, DEFAULT_QUEUES, findingCodes, passedSpec, viewOf } from "./support.ts";
+import { defineGraphWorkflowBuilder, type GraphWorkflowSpecBuilder } from "../../../horsies/src/workflow/public.ts";
+import { checked, DEFAULT_QUEUES, findingCodes, findingPlaces, passedSpec, viewOf } from "./support.ts";
 
 const ping = defineTask({ name: "ping", input: {}, output: h.int() });
 const add = defineTask({ name: "add", input: { a: h.int(), b: h.taskOutcome(ping) }, output: h.int() });
@@ -22,14 +21,13 @@ const audit = defineTask({ name: "audit", input: {}, output: h.null(), workflowC
 const maybe = defineTask({ name: "maybe", input: { first: h.taskOutcome(ping).optional() }, output: h.int() });
 const tasks = [ping, add, pair, say, audit, maybe];
 
-const leaf = defineWorkflow({ name: "leaf", definitionKey: "tests.leaf.v1", outputType: h.int(), parameters: {} }, (w) => ({
+const leaf = defineGraphWorkflowBuilder({ name: "leaf", outputType: h.int(), parameters: {} }, (w) => ({
   output: w.task(ping, {}, { nodeId: "ping" }),
 }));
 
-const region = defineWorkflow(
+const region = defineGraphWorkflowBuilder(
   {
     name: "region",
-    definitionKey: "tests.region.v1",
     outputType: h.int(),
     parameters: { name: h.string().optional() },
     checkCases: [{}],
@@ -40,21 +38,21 @@ const region = defineWorkflow(
 const view = viewOf(tasks, [leaf, region]);
 
 /** A workflow whose build is `build`, with no params. */
-function flow(build: (w: WorkflowBuilder) => BuildReturn, name = "flow", output: OutputSchema = h.int()): object {
+function flow(build: (w: GraphWorkflowSpecBuilder) => BuildReturn, name = "flow", output: OutputSchema = h.int()): object {
   // SAFETY: the builds of these tests return nodes of several types; the checks compare the output node with the
   // declared output at run time (HRS-025), and each test declares the output of its output node.
-  return defineWorkflow({ name, definitionKey: `tests.${name}.v1`, outputType: output, parameters: {} }, build as never);
+  return defineGraphWorkflowBuilder({ name, outputType: output, parameters: {} }, build as never);
 }
 
 describe("the builder", () => {
-  test("a build of a record whose error rule create refuses is a defect", () => {
-    // SAFETY: the types refuse this error rule; Horsies.create refuses it before any build (HRS-033).
-    const refused = defineWorkflow(
-      { name: "rule", definitionKey: "tests.rule.v1", outputType: h.int(), parameters: {}, onError: "stop" as never },
-      (w) => ({ output: w.task(ping, {}, { nodeId: "ping" }) }),
-    );
+  test("a returned error rule outside fail and pause: HRS-033 at onError", () => {
+    // SAFETY: the types refuse this error rule; untyped code can return it, and the checks refuse it.
+    const refused = defineGraphWorkflowBuilder({ name: "rule", outputType: h.int(), parameters: {} }, (w) => ({
+      output: w.task(ping, {}, { nodeId: "ping" }),
+      onError: "stop" as never,
+    }));
 
-    assert.throws(() => checked(refused, {}, view), ClientDefect);
+    assert.deepEqual(findingPlaces(refused, {}, view), [["HRS-033", "onError"]]);
   });
 
   test("a build that returns a thenable of another realm is a thenable", () => {
@@ -106,16 +104,16 @@ describe("the builder", () => {
   test("a child with params: {} is NOT_GIVEN with {}; a child with params is GIVEN, also with no member", () => {
     const spec = passedSpec(
       flow((w) => {
-        w.subWorkflow(leaf, {}, { nodeId: "leaf" });
+        w.graphWorkflow(leaf, {}, { nodeId: "leaf" });
 
-        return { output: w.subWorkflow(region, {}, { nodeId: "region" }) };
+        return { output: w.graphWorkflow(region, {}, { nodeId: "region" }) };
       }),
       {},
       view,
     );
 
-    assert.deepEqual(spec.nodes[0]?.body, { kind: "subWorkflow", definitionKey: "tests.leaf.v1", params: "NOT_GIVEN" });
-    assert.deepEqual(spec.nodes[1]?.body, { kind: "subWorkflow", definitionKey: "tests.region.v1", params: "GIVEN" });
+    assert.deepEqual(spec.nodes[0]?.body, { kind: "graphWorkflow", builderName: "leaf", params: "NOT_GIVEN" });
+    assert.deepEqual(spec.nodes[1]?.body, { kind: "graphWorkflow", builderName: "region", params: "GIVEN" });
     assert.equal(spec.nodes[1]?.staticInput, "{}");
   });
 
@@ -346,7 +344,7 @@ describe("the checks", () => {
   test("a build past the node bound: HRS-038 with the made count, and the session keeps one node past the bound", () => {
     const made = MAX_WORKFLOW_NODES + 50;
 
-    const run = runBuild((w: WorkflowBuilder) => {
+    const run = runBuild((w: GraphWorkflowSpecBuilder) => {
       let last: AnyNode = w.task(ping, {}, { nodeId: "n0" });
 
       for (let index = 1; index < made; index += 1) {
@@ -429,8 +427,8 @@ describe("the checks", () => {
   });
 
   test("a child workflow that the app does not list: HRS-020", () => {
-    const unlisted = defineWorkflow(
-      { name: "unlisted", definitionKey: "tests.unlisted.v1", outputType: h.int(), parameters: {} },
+    const unlisted = defineGraphWorkflowBuilder(
+      { name: "unlisted", outputType: h.int(), parameters: {} },
       (w) => ({
         output: w.task(ping, {}, { nodeId: "a" }),
       }),
@@ -438,7 +436,7 @@ describe("the checks", () => {
 
     assert.deepEqual(
       findingCodes(
-        flow((w) => ({ output: w.subWorkflow(unlisted, {}, { nodeId: "a" }) })),
+        flow((w) => ({ output: w.graphWorkflow(unlisted, {}, { nodeId: "a" }) })),
         {},
         view,
       ),
@@ -449,7 +447,7 @@ describe("the checks", () => {
   test("params for a child that takes none: HRS-022", () => {
     // SAFETY: the types refuse a member for a child with params: {}; the check refuses it at run time too.
     const codes = findingCodes(
-      flow((w) => ({ output: w.subWorkflow(leaf, { name: "eu" } as never, { nodeId: "a" }) })),
+      flow((w) => ({ output: w.graphWorkflow(leaf, { name: "eu" } as never, { nodeId: "a" }) })),
       {},
       view,
     );
@@ -549,7 +547,7 @@ describe("the checks", () => {
 
     const codes = findingCodes(
       flow((w) => {
-        const child = w.subWorkflow(leaf, {}, { nodeId: "leaf" });
+        const child = w.graphWorkflow(leaf, {}, { nodeId: "leaf" });
 
         // SAFETY: the types refuse a source of another output type; the check refuses it at run time too.
         return { output: w.task(takesText, { text: child } as never, { nodeId: "take" }) };

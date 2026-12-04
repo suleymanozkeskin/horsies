@@ -14,7 +14,7 @@ import { customerWinback } from "../src/workflows/customer-winback.ts";
 import { dailyReport } from "../src/workflows/daily-report.ts";
 import { flashSale } from "../src/workflows/flash-sale.ts";
 import { fraudReview } from "../src/workflows/fraud-review.ts";
-import { ALL_WORKFLOWS, ALL_WORKFLOW_NAMES } from "../src/workflows/index.ts";
+import { ALL_WORKFLOW_NAMES } from "../src/workflows/index.ts";
 import { checkOrder, reservationNodeId } from "../src/workflows/order-fulfillment.ts";
 import { priceSync } from "../src/workflows/price-sync.ts";
 import { feedNodeId, restock } from "../src/workflows/restock.ts";
@@ -57,17 +57,12 @@ describe("the workflow list", () => {
     assert.equal(new Set(ALL_WORKFLOW_NAMES).size, ALL_WORKFLOW_NAMES.length);
   });
 
-  test("each definition key is acme.<name>.v1", () => {
-    for (const workflow of ALL_WORKFLOWS) {
-      assert.equal(workflow.definitionKey, `acme.${workflow.name}.v1`);
-    }
-  });
 });
 
 describe("the builds of the workflows that take no params", () => {
   for (const workflow of WORKFLOWS_WITHOUT_PARAMS) {
     test(`${workflow.name}: Horsies.create builds it with every spec check, as the only workflow of the app`, () => {
-      const created = Horsies.create({ ...appConfig(OFFLINE_URL), workflows: [workflow] });
+      const created = Horsies.create({ ...appConfig(OFFLINE_URL), graphWorkflowBuilders: [workflow] });
 
       assert.ok(created.ok, created.ok ? "" : created.error.refusals.map((refusal) => refusal.message).join("\n"));
     });

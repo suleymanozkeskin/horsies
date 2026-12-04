@@ -10,18 +10,18 @@ import {
   type BuildChecked,
   checkBuild,
   type SpecAppView,
-  type WorkflowLookup,
+  type BuilderLookup,
 } from "../../../horsies/src/workflow/checks.ts";
-import { workflowRecord } from "../../../horsies/src/workflow/define.ts";
+import { builderRecord } from "../../../horsies/src/workflow/define.ts";
 import type { CheckedSpec, SpecFinding } from "../../../horsies/src/workflow/findings.ts";
 
 /** The default queue mode. */
 export const DEFAULT_QUEUES: QueueSetup = { kind: "default" };
 
-/** The app view of `tasks` and `workflows` under `queues`. Every listed contract must compile. */
+/** The app view of `tasks` and `builders` under `queues`. Every listed contract and builder must compile. */
 export function viewOf(
   tasks: readonly object[],
-  workflows: readonly object[],
+  builders: readonly object[],
   queues: QueueSetup = DEFAULT_QUEUES,
 ): SpecAppView {
   const listed = checkContractList(tasks, queues);
@@ -29,17 +29,17 @@ export function viewOf(
   assert.deepEqual(listed.refusals, []);
 
   const lookup = contractLookup(listed.entries);
-  const byWorkflow = new Map<object, WorkflowLookup>(workflows.map((workflow) => [workflow, listedWorkflow(workflow)]));
+  const byBuilder = new Map<object, BuilderLookup>(builders.map((builder) => [builder, listedBuilder(builder)]));
 
   return {
     task: (contract) => lookup.byContract(contract),
-    workflow: (contract) => byWorkflow.get(contract) ?? { kind: "notListed" },
+    builder: (builder) => byBuilder.get(builder) ?? { kind: "notListed" },
     queues,
   };
 }
 
-function listedWorkflow(workflow: object): WorkflowLookup {
-  const record = workflowRecord(workflow);
+function listedBuilder(builder: object): BuilderLookup {
+  const record = builderRecord(builder);
   const compiled = compileContract(record.paramsContract);
 
   assert(compiled.ok, `the params of ${record.name} compile`);
@@ -49,7 +49,7 @@ function listedWorkflow(workflow: object): WorkflowLookup {
 
 /** The checks of one build of `workflow` with `params`. The build must return. */
 export function checked(workflow: object, params: object, view: SpecAppView): BuildChecked {
-  const record = workflowRecord(workflow);
+  const record = builderRecord(workflow);
   const run = runBuild(record.build, params);
 
   assert.equal(run.kind, "returned");
@@ -73,6 +73,15 @@ export function findingCodes(workflow: object, params: object, view: SpecAppView
   assert(!outcome.ok, "the build has a finding");
 
   return outcome.error.map((found) => found.code);
+}
+
+/** The code and the place of each finding of a build that fails, in order. */
+export function findingPlaces(workflow: object, params: object, view: SpecAppView): readonly (readonly [string, string])[] {
+  const outcome = checked(workflow, params, view);
+
+  assert(!outcome.ok, "the build has a finding");
+
+  return outcome.error.map((found) => [found.code, found.place] as const);
 }
 
 /** The findings as text, for a failed assertion. */

@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { describe, test } from "node:test";
 
-import { defineTask, defineWorkflow, h, Horsies, OutageTolerance, WorkflowId } from "../../../horsies/src/index.ts";
+import { defineTask, defineGraphWorkflowBuilder, h, Horsies, OutageTolerance, WorkflowId } from "../../../horsies/src/index.ts";
 import { appCoreHandle } from "../../../horsies/src/app/core-access.ts";
 import { appInternals } from "../../../horsies/src/app/internals.ts";
 import { envelopeValue } from "../../../horsies/src/native/call/envelope.ts";
@@ -22,10 +22,9 @@ void requireDevAddon();
 
 const greet = defineTask({ name: "workflow_end_to_end_greet", input: { who: h.string() }, output: h.string() });
 
-const hello = defineWorkflow(
+const hello = defineGraphWorkflowBuilder(
   {
     name: "end_to_end_hello",
-    definitionKey: "tests.end_to_end_hello.v1",
     outputType: h.string(),
     parameters: { who: h.string() },
     checkCases: [{ who: "a" }],
@@ -33,10 +32,10 @@ const hello = defineWorkflow(
   (w, { who }) => ({ output: w.task(greet, { who }, { nodeId: "greet" }) }),
 );
 
-const parent = defineWorkflow(
-  { name: "end_to_end_parent", definitionKey: "tests.end_to_end_parent.v1", outputType: h.string(), parameters: {} },
+const parent = defineGraphWorkflowBuilder(
+  { name: "end_to_end_parent", outputType: h.string(), parameters: {} },
   (w) => ({
-    output: w.subWorkflow(hello, { who: "child" }, { nodeId: "child" }),
+    output: w.graphWorkflow(hello, { who: "child" }, { nodeId: "child" }),
   }),
 );
 
@@ -47,7 +46,7 @@ function testApp(): Horsies {
     databaseOutageTolerance: OutageTolerance.none(),
     idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
     tasks: [greet],
-    workflows: [hello, parent],
+    graphWorkflowBuilders: [hello, parent],
   });
 
   if (!created.ok) {

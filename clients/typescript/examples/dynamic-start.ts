@@ -5,7 +5,7 @@
 //   node examples/dynamic-start.ts worker --profile default
 //   node examples/dynamic-start.ts demo
 
-import { defineTask, defineWorkflow, h, Horsies, OutageTolerance, type Result, WorkflowId } from "horsies";
+import { defineTask, defineGraphWorkflowBuilder, h, Horsies, OutageTolerance, type Result, WorkflowId } from "horsies";
 
 import {
   DATABASE_URL,
@@ -33,10 +33,9 @@ const fetchSales = defineTask({ name: "fetch_sales", input: { region: h.string()
 const formatReport = defineTask({ name: "format_report", input: { sales: h.taskOutcome(fetchSales) }, output: h.string() });
 
 /** The report of one region. `check` builds it with the check case. */
-const regionalReport = defineWorkflow(
+const regionalReport = defineGraphWorkflowBuilder(
   {
     name: "regional_report",
-    definitionKey: "examples.regional_report.v1",
     parameters: { region: h.string() },
     outputType: h.string(),
     checkCases: [{ region: "emea" }],
@@ -63,7 +62,7 @@ const created = Horsies.create({
   idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
   workerProfiles: { [DEFAULT_PROFILE]: ISOLATED_PROFILE },
   tasks: [fetchSales, formatReport, startReport],
-  workflows: [regionalReport],
+  graphWorkflowBuilders: [regionalReport],
 });
 
 if (!created.ok) {

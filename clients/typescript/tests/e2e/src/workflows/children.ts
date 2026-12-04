@@ -8,7 +8,7 @@
 
 import {
   defineTask,
-  defineWorkflow,
+  defineGraphWorkflowBuilder,
   h,
   type Horsies,
   type TaskError,
@@ -142,14 +142,14 @@ export const sumShardRows = defineTask({
 });
 
 /** Python `E2ESubOkWorkflow`: one node that returns `SUB_OK_VALUE`. */
-export const subOk = defineWorkflow(
-  { name: "e2e_sub_ok_workflow", definitionKey: "tests.e2e.sub.ok.v1", parameters: {}, outputType: h.int() },
+export const subOk = defineGraphWorkflowBuilder(
+  { name: "e2e_sub_ok_workflow", parameters: {}, outputType: h.int() },
   (w) => ({ output: w.task(subIntOk, { value: SUB_OK_VALUE }, node(CHILD_NODE)) }),
 );
 
 /** Python `E2ESubFailWorkflow`: one node that fails with `SUB_CHILD_FAIL`. */
-export const subFail = defineWorkflow(
-  { name: "e2e_sub_fail_workflow", definitionKey: "tests.e2e.sub.fail.v1", parameters: {}, outputType: h.int() },
+export const subFail = defineGraphWorkflowBuilder(
+  { name: "e2e_sub_fail_workflow", parameters: {}, outputType: h.int() },
   (w) => ({ output: w.task(subIntFail, { errorCode: SUB_CHILD_FAIL }, node(CHILD_NODE)) }),
 );
 
@@ -163,30 +163,28 @@ export const subProbeFailedChild = defineTask({
 });
 
 /** Python `E2ESubNestedOkMiddleWorkflow`: one sub-workflow node of `e2e_sub_ok_workflow`. */
-export const subNestedOkMiddle = defineWorkflow(
-  { name: "e2e_sub_nested_ok_middle_workflow", definitionKey: "tests.e2e.sub.nested.ok.middle.v1", parameters: {}, outputType: h.int() },
-  (w) => ({ output: w.subWorkflow(subOk, {}, node(CHILD_NODE)) }),
+export const subNestedOkMiddle = defineGraphWorkflowBuilder(
+  { name: "e2e_sub_nested_ok_middle_workflow", parameters: {}, outputType: h.int() },
+  (w) => ({ output: w.graphWorkflow(subOk, {}, node(CHILD_NODE)) }),
 );
 
 /** Python `E2ESubNestedFailMiddleWorkflow`: one sub-workflow node of `e2e_sub_fail_workflow`. */
-export const subNestedFailMiddle = defineWorkflow(
+export const subNestedFailMiddle = defineGraphWorkflowBuilder(
   {
     name: "e2e_sub_nested_fail_middle_workflow",
-    definitionKey: "tests.e2e.sub.nested.fail.middle.v1",
     parameters: {},
     outputType: h.int(),
   },
-  (w) => ({ output: w.subWorkflow(subFail, {}, node(CHILD_NODE)) }),
+  (w) => ({ output: w.graphWorkflow(subFail, {}, node(CHILD_NODE)) }),
 );
 
 /**
  * Python `E2ESubParamWorkflow`: one node that returns the upstream value. An upstream failure builds a node that
  * fails with `E2E_UPSTREAM_FAIL`.
  */
-export const subParam = defineWorkflow(
+export const subParam = defineGraphWorkflowBuilder(
   {
     name: "e2e_sub_param_workflow",
-    definitionKey: "tests.e2e.sub.param.v1",
     parameters: { value: h.taskOutcome(produceInt) },
     outputType: h.int(),
     checkCases: [
@@ -207,10 +205,9 @@ export const subParam = defineWorkflow(
 );
 
 /** Python `E2ESubFailedInputWorkflow`: one node that reports the upstream param that the build saw. */
-export const subFailedInput = defineWorkflow(
+export const subFailedInput = defineGraphWorkflowBuilder(
   {
     name: "e2e_sub_failed_input_workflow",
-    definitionKey: "tests.e2e.sub.failed.input.v1",
     parameters: { value: h.taskOutcome(failWith) },
     outputType: UpstreamSeen,
     checkCases: [{ value: { kind: "failed", error: CHECK_UPSTREAM_FAILURE } }],
@@ -219,10 +216,9 @@ export const subFailedInput = defineWorkflow(
 );
 
 /** One node that returns `<label>=<value>`: the static param and the upstream param that the build saw. */
-export const subLabel = defineWorkflow(
+export const subLabel = defineGraphWorkflowBuilder(
   {
     name: "e2e_sub_label_workflow",
-    definitionKey: "tests.e2e.sub.label.v1",
     parameters: { label: h.string(), value: h.taskOutcome(produceInt) },
     outputType: h.string(),
     checkCases: [{ label: "check", value: { kind: "succeeded", value: 1 } }],
@@ -231,10 +227,9 @@ export const subLabel = defineWorkflow(
 );
 
 /** Python `E2ESubTypedKwargWorkflow`: one node that reports the variant of the pet that the build saw. */
-export const subTypedKwarg = defineWorkflow(
+export const subTypedKwarg = defineGraphWorkflowBuilder(
   {
     name: "e2e_sub_typed_kwarg_workflow",
-    definitionKey: "tests.e2e.sub.typed.kwarg.v1",
     parameters: { pet: Pet },
     outputType: PetSeen,
     checkCases: [{ pet: { kind: "cat", name: "Tom" } }],
@@ -243,10 +238,9 @@ export const subTypedKwarg = defineWorkflow(
 );
 
 /** Python `E2ESubSlowWorkflow`: one node that returns `value` after `delayMs`. */
-export const subSlow = defineWorkflow(
+export const subSlow = defineGraphWorkflowBuilder(
   {
     name: "e2e_sub_slow_workflow",
-    definitionKey: "tests.e2e.sub.slow.v1",
     parameters: { value: h.string(), delayMs: h.int() },
     outputType: h.string(),
     checkCases: [{ value: "check", delayMs: 1 }],
@@ -258,21 +252,19 @@ export const subSlow = defineWorkflow(
 export const NESTED_SLOW_LEAF = { value: "nested_slow_leaf", delayMs: 1_000 } as const;
 
 /** Python `E2ESubNestedSlowMiddleWorkflow`: one sub-workflow node of `e2e_sub_slow_workflow`. */
-export const subNestedSlowMiddle = defineWorkflow(
+export const subNestedSlowMiddle = defineGraphWorkflowBuilder(
   {
     name: "e2e_sub_nested_slow_middle_workflow",
-    definitionKey: "tests.e2e.sub.nested.slow.middle.v1",
     parameters: {},
     outputType: h.string(),
   },
-  (w) => ({ output: w.subWorkflow(subSlow, NESTED_SLOW_LEAF, node(CHILD_NODE)) }),
+  (w) => ({ output: w.graphWorkflow(subSlow, NESTED_SLOW_LEAF, node(CHILD_NODE)) }),
 );
 
 /** Python `E2ESubRetryWorkflow`: one node that needs `succeedOnAttempt` attempts of `token`. */
-export const subRetry = defineWorkflow(
+export const subRetry = defineGraphWorkflowBuilder(
   {
     name: "e2e_sub_retry_workflow",
-    definitionKey: "tests.e2e.sub.retry.v1",
     parameters: { token: h.string(), succeedOnAttempt: h.int() },
     outputType: h.string(),
     checkCases: [{ token: "check", succeedOnAttempt: 1 }],
@@ -281,10 +273,9 @@ export const subRetry = defineWorkflow(
 );
 
 /** Python `E2ESubExpiredWorkflow`: one node whose task expires at `goodUntil`. The build reads no clock. */
-export const subExpiring = defineWorkflow(
+export const subExpiring = defineGraphWorkflowBuilder(
   {
     name: "e2e_sub_expired_workflow",
-    definitionKey: "tests.e2e.sub.expired.v1",
     parameters: { goodUntil: h.instant() },
     outputType: h.string(),
     checkCases: [{ goodUntil: Temporal.Instant.from("2030-01-01T00:00:00Z") }],
@@ -296,10 +287,9 @@ export const subExpiring = defineWorkflow(
  * Python `ShardReport`: one count node `shard_<n>` per shard of the upstream list, and the node `total` that reads
  * each of them from its context. An upstream failure builds a node that fails with `E2E_UPSTREAM_FAIL`.
  */
-export const shardReport = defineWorkflow(
+export const shardReport = defineGraphWorkflowBuilder(
   {
     name: "e2e_fanout_shard_report",
-    definitionKey: "tests.e2e.dynamic_fanout.shard_report.v1",
     parameters: { shards: h.taskOutcome(listShards) },
     outputType: h.int(),
     checkCases: [
@@ -321,12 +311,12 @@ export const shardReport = defineWorkflow(
 );
 
 /** Python `TenantReport`: list the shards, then build the child from the list. */
-export const tenantReport = defineWorkflow(
-  { name: "e2e_fanout_tenant_report", definitionKey: "tests.e2e.dynamic_fanout.tenant_report.v1", parameters: {}, outputType: h.int() },
+export const tenantReport = defineGraphWorkflowBuilder(
+  { name: "e2e_fanout_tenant_report", parameters: {}, outputType: h.int() },
   (w) => {
     const shards = w.task(listShards, { tenantId: FANOUT_TENANT_ID }, node("shards"));
 
-    return { output: w.subWorkflow(shardReport, { shards }, node("report")) };
+    return { output: w.graphWorkflow(shardReport, { shards }, node("report")) };
   },
 );
 

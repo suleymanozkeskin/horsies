@@ -26,10 +26,10 @@ import {
 } from "./findings.ts";
 import { type CheckedInput, checkNodeInput, NO_STATIC_MEMBERS, type SourceOutput } from "./node-input.ts";
 
-/** What a node runs, for the reads of a handle: a task contract, or a child workflow contract. */
+/** What a node runs, for the reads of a handle: a task contract, or the graph workflow builder of a child run. */
 export type NodeTarget =
   | { readonly kind: "task"; readonly contract: object }
-  | { readonly kind: "subWorkflow"; readonly workflow: object };
+  | { readonly kind: "graphWorkflow"; readonly builder: object };
 
 /** The checked nodes of a build and the target of each node id. */
 export type CheckedNodes = {
@@ -88,20 +88,20 @@ function checkNode(context: NodeContext, node: RecordedNode): NodeChecked {
   switch (node.kind) {
     case "task":
       return checkTaskNode(context, node);
-    case "subWorkflow":
-      return checkSubWorkflowNode(context, node);
+    case "graphWorkflow":
+      return checkGraphWorkflowNode(context, node);
     default:
       return unreachable(node, "checkNode");
   }
 }
 
-/** What a node runs: its task's contract, or its child workflow. Pure. */
+/** What a node runs: its task's contract, or the builder of its child run. Pure. */
 function nodeTarget(node: RecordedNode): NodeTarget {
   switch (node.kind) {
     case "task":
       return { kind: "task", contract: node.contract };
-    case "subWorkflow":
-      return { kind: "subWorkflow", workflow: node.workflow };
+    case "graphWorkflow":
+      return { kind: "graphWorkflow", builder: node.builder };
     default:
       return unreachable(node, "nodeTarget");
   }
@@ -109,7 +109,8 @@ function nodeTarget(node: RecordedNode): NodeTarget {
 
 /**
  * What a node gives to an `h.taskOutcome` parameter and as an output: the output kind of a listed task, or the declared
- * output of a listed child workflow; not known for a contract that the app does not list (a finding of its own).
+ * output of a listed child builder; not known for a contract or builder that the app does not list (a finding of its
+ * own).
  */
 export function sourceOutputOf(node: RecordedNode, view: SpecAppView): SourceOutput {
   switch (node.kind) {
@@ -119,8 +120,8 @@ export function sourceOutputOf(node: RecordedNode, view: SpecAppView): SourceOut
       return listed.kind === "listed" ? { kind: "known", output: listed.task.compiled.output } : { kind: "notKnown" };
     }
 
-    case "subWorkflow": {
-      const listed = view.workflow(node.workflow);
+    case "graphWorkflow": {
+      const listed = view.builder(node.builder);
 
       return listed.kind === "listed" ? { kind: "known", output: listed.output } : { kind: "notKnown" };
     }
@@ -132,7 +133,7 @@ export function sourceOutputOf(node: RecordedNode, view: SpecAppView): SourceOut
 
 type TaskRecordedNode = Extract<RecordedNode, { readonly kind: "task" }>;
 
-type SubWorkflowRecordedNode = Extract<RecordedNode, { readonly kind: "subWorkflow" }>;
+type GraphWorkflowRecordedNode = Extract<RecordedNode, { readonly kind: "graphWorkflow" }>;
 
 function checkTaskNode(context: NodeContext, node: TaskRecordedNode): NodeChecked {
   const listed = context.view.task(node.contract);
@@ -162,16 +163,16 @@ function checkTaskNode(context: NodeContext, node: TaskRecordedNode): NodeChecke
   return ok(checkedNode(context, node, compiled.record.name, input.value, body.value));
 }
 
-function checkSubWorkflowNode(context: NodeContext, node: SubWorkflowRecordedNode): NodeChecked {
-  const listed = context.view.workflow(node.workflow);
+function checkGraphWorkflowNode(context: NodeContext, node: GraphWorkflowRecordedNode): NodeChecked {
+  const listed = context.view.builder(node.builder);
 
   if (listed.kind === "notListed") {
     return err([
       finding(
         HorsiesErrorCode.WORKFLOW_MISSING_REQUIRED_PARAMS,
         context.place,
-        "the child workflow is not in the workflows list of the app",
-        ["add its contract to Horsies.create({ workflows })"],
+        "the child graph workflow builder is not in the graphWorkflowBuilders list of the app",
+        ["add the builder to Horsies.create({ graphWorkflowBuilders })"],
       ),
     ]);
   }
@@ -191,15 +192,15 @@ function checkSubWorkflowNode(context: NodeContext, node: SubWorkflowRecordedNod
   }
 
   const body: CheckedBody = {
-    kind: "subWorkflow",
-    definitionKey: listed.record.definitionKey,
+    kind: "graphWorkflow",
+    builderName: listed.record.name,
     params: takesParams ? "GIVEN" : "NOT_GIVEN",
   };
 
   return ok(checkedNode(context, node, listed.record.name, input.value, body));
 }
 
-/** The input of a child that takes no params: `{}` only (`HRS-022`). */
+/** The inputs of a child builder that takes no parameters: `{}` only (`HRS-022`). */
 function noParams(context: NodeContext, input: object): Result<CheckedInput, NonEmpty<SpecFinding>> {
   return Object.keys(input).length === 0
     ? ok({ staticInput: NO_STATIC_MEMBERS, argsFrom: new Map() })
@@ -207,8 +208,8 @@ function noParams(context: NodeContext, input: object): Result<CheckedInput, Non
         finding(
           HorsiesErrorCode.WORKFLOW_SUBWORKFLOW_PARAMS_REQUIRE_BUILD_WITH,
           `${context.place} input`,
-          "the child workflow takes no parameters",
-          ["give {} to a child with parameters: {}"],
+          "the child graph workflow builder takes no parameters",
+          ["give {} to a child builder with parameters: {}"],
         ),
       ]);
 }

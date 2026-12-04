@@ -174,7 +174,7 @@ describe("the configs", () => {
     });
     assert.deepEqual(Object.keys(config.workerProfiles ?? {}), [ISOLATED, SHARED_ASYNC, SHARED_THREAD]);
     assert.equal(config.tasks, TASKS);
-    assert.equal(config.workflows, WORKFLOWS);
+    assert.equal(config.graphWorkflowBuilders, WORKFLOWS);
     assert.equal(config.schedule, SCHEDULE_SECTION);
   });
 

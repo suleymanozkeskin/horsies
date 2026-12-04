@@ -4,7 +4,7 @@
 // `SHARED_THREAD` tasks run in the seat isolates of a thread child: one that holds its isolate for the time it gets,
 // and one that holds its isolate past its deadline, then returns, and one that ends its isolate with `process.exit`.
 
-import { defineTask, defineWorkflow, h, type Horsies } from "#horsies";
+import { defineTask, defineGraphWorkflowBuilder, h, type Horsies } from "#horsies";
 import { createOnce, markerErrorText } from "../markers.ts";
 import { holdThread, sleepFor } from "./waits.ts";
 
@@ -65,8 +65,8 @@ export const endedSpansThreadExit = defineTask({
 });
 
 /** One node of the isolated sleeper. */
-export const endedSpansFlow = defineWorkflow(
-  { name: "e2e_worker_ended_spans_flow", definitionKey: "tests.e2e.worker_ended_spans.flow.v1", parameters: {}, outputType: h.string() },
+export const endedSpansFlow = defineGraphWorkflowBuilder(
+  { name: "e2e_worker_ended_spans_flow", parameters: {}, outputType: h.string() },
   (w) => {
     const sleeper = w.task(endedSpansSleeper, {}, { nodeId: "sleeper" });
 

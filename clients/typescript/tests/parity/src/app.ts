@@ -18,7 +18,7 @@
 
 import {
   defineTask,
-  defineWorkflow,
+  defineGraphWorkflowBuilder,
   h,
   Horsies,
   type HorsiesConfig,
@@ -64,11 +64,8 @@ const SHARED_SEATS = 4;
 const LATE = "late";
 
 export const CHAIN_NAME = "parity_chain";
-export const CHAIN_DEFINITION_KEY = "crossclient.parity.chain.v1";
 export const CHILD_NAME = "parity_child";
-export const CHILD_DEFINITION_KEY = "crossclient.parity.child.v1";
 export const PARENT_NAME = "parity_parent";
-export const PARENT_DEFINITION_KEY = "crossclient.parity.parent.v1";
 
 /** A workflow that the send process starts. */
 export type WorkflowName = typeof CHAIN_NAME | typeof PARENT_NAME;
@@ -238,28 +235,28 @@ export const threadPastDeadline = defineTask({
 // ---- Workflows ----
 
 /** Two nodes: the second takes the result of the first (Python `parity_chain`). */
-export const parityChain = defineWorkflow(
-  { name: CHAIN_NAME, definitionKey: CHAIN_DEFINITION_KEY, parameters: {}, outputType: h.int(), onError: "fail" },
+export const parityChain = defineGraphWorkflowBuilder(
+  { name: CHAIN_NAME, parameters: {}, outputType: h.int() },
   (w) => {
     const added = w.task(add, { a: 2, b: 3 }, { nodeId: "add" });
 
-    return { output: w.task(double, { upstream: added }, { nodeId: "double" }) };
+    return { output: w.task(double, { upstream: added }, { nodeId: "double" }), onError: "fail" };
   },
 );
 
 /** The child of `parity_parent`: one node, its output (Python `ParityChild`). */
-export const parityChild = defineWorkflow(
-  { name: CHILD_NAME, definitionKey: CHILD_DEFINITION_KEY, parameters: {}, outputType: h.int(), onError: "fail" },
-  (w) => ({ output: w.task(add, { a: 2, b: 3 }, { nodeId: "add" }) }),
+export const parityChild = defineGraphWorkflowBuilder(
+  { name: CHILD_NAME, parameters: {}, outputType: h.int() },
+  (w) => ({ output: w.task(add, { a: 2, b: 3 }, { nodeId: "add" }), onError: "fail" }),
 );
 
 /** A sub-workflow node of `parity_child`, then a node that takes the child's output (Python `parity_parent`). */
-export const parityParent = defineWorkflow(
-  { name: PARENT_NAME, definitionKey: PARENT_DEFINITION_KEY, parameters: {}, outputType: h.int(), onError: "fail" },
+export const parityParent = defineGraphWorkflowBuilder(
+  { name: PARENT_NAME, parameters: {}, outputType: h.int() },
   (w) => {
-    const child = w.subWorkflow(parityChild, {}, { nodeId: "child" });
+    const child = w.graphWorkflow(parityChild, {}, { nodeId: "child" });
 
-    return { output: w.task(double, { upstream: child }, { nodeId: "double" }) };
+    return { output: w.task(double, { upstream: child }, { nodeId: "double" }), onError: "fail" };
   },
 );
 
@@ -320,7 +317,7 @@ export function parityConfig(databaseUrl: string): HorsiesConfig {
     },
     workerProfiles: PROFILES,
     tasks: TASKS,
-    workflows: WORKFLOWS,
+    graphWorkflowBuilders: WORKFLOWS,
     schedule: SCHEDULE_SECTION,
   };
 }

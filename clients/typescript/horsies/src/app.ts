@@ -23,7 +23,7 @@ import { registerImplementation } from "./app/implement.ts";
 import { recordAppContext } from "./app/internals.ts";
 import { createWorkflowArea, type WorkflowArea } from "./workflow/app-area.ts";
 import { workflowCoreOf } from "./workflow/core.ts";
-import type { WorkflowContract } from "./workflow/define.ts";
+import type { GraphWorkflowBuilder } from "./workflow/define.ts";
 import type { WorkflowHandle, WorkflowHandleById } from "./workflow/handle.ts";
 import type { BuildReturn } from "./workflow/node.ts";
 import type { StartOptions } from "./workflow/start.ts";
@@ -233,7 +233,7 @@ export class Horsies {
    * `WORKFLOW_ID_CONFLICT`.
    */
   async start<P extends ParameterSchemas, R extends BuildReturn>(
-    workflow: WorkflowContract<P, R>,
+    workflow: GraphWorkflowBuilder<P, R>,
     parameters: NoInfer<SendableInput<P>>,
     options: StartOptions = {},
   ): Promise<Result<WorkflowHandle<R>, WorkflowStartError<R>>> {
@@ -249,7 +249,7 @@ export class Horsies {
 
   /** A typed handle of a stored workflow id, with no I/O. `resultFor` takes the node's contract. */
   workflowHandle<P extends ParameterSchemas, R extends BuildReturn>(
-    workflow: WorkflowContract<P, R>,
+    workflow: GraphWorkflowBuilder<P, R>,
     workflowId: WorkflowId,
   ): WorkflowHandleById<R> {
     return this.#workflows.workflowHandle(workflow, workflowId);
