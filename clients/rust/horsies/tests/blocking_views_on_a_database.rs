@@ -1121,7 +1121,7 @@ async fn blocking_handle_reads_of_a_running_workflow() {
         }
         match view.get(wait_of(SHORT_WAIT)) {
             Err(GraphWorkflowReadError::WaitTimeout { run_id: waited }) => {
-                assert_eq!(waited, workflow_id)
+                assert_eq!(waited, workflow_id);
             }
             other => panic!("expected WAIT_TIMEOUT, got {other:?}"),
         }
@@ -1265,13 +1265,13 @@ async fn blocking_handle_methods_of_an_unknown_workflow_are_workflow_not_found()
         assert_workflow_not_found(view.cancel(), workflow_id);
         match view.get(wait_of(SHORT_WAIT)) {
             Err(GraphWorkflowReadError::RunNotFound { run_id: missing }) => {
-                assert_eq!(missing, workflow_id)
+                assert_eq!(missing, workflow_id);
             }
             other => panic!("expected RUN_NOT_FOUND, got {other:?}"),
         }
         match view.result_for::<u32, Infallible>(&NodeKey::new(ANSWER_NODE)) {
             Err(GraphWorkflowReadError::RunNotFound { run_id: missing }) => {
-                assert_eq!(missing, workflow_id)
+                assert_eq!(missing, workflow_id);
             }
             other => panic!("expected RUN_NOT_FOUND, got {other:?}"),
         }
