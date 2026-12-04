@@ -13,6 +13,54 @@ there is no migration contract between pre-1.0 versions.
 
 ## Unreleased
 
+- **Breaking (Python): every graph workflow comes from a registered
+  builder.** `@app.graph_workflow_builder("name")` registers a function
+  that returns `app.graph_workflow(nodes=..., output=..., on_error=...,
+  success_policy=...)`; the builder name is the name of the graph and its
+  stored definition key. The builder is a `GraphWorkflowBuilder[P, OutT]`
+  with the parameter types of the function: `build(**inputs)` builds the
+  spec, `node(...)(**inputs)` makes a child graph node, `call(**inputs)`
+  holds the builder and its inputs (`GraphWorkflowCall`), and
+  `add_check_case(**inputs)` adds inputs for `app.check()`. Builder
+  parameters are keyword-only (HRS-026). `app.graph_workflow()` outside a
+  builder and a start of a spec that no builder built raise HRS-030; a
+  builder that returns a spec of another call raises HRS-029; a second
+  builder under a registered name is refused, and a module that is
+  imported again registers the same builder without an error. The check
+  builds each builder once per check case, or once with no inputs when it
+  has no required input (HRS-027 otherwise), and each child graph node it
+  finds. Removed: `WorkflowDefinition`, `WorkflowDefinitionConfig`,
+  `WorkflowDefinitionMeta`, `SubWorkflowNode(workflow_definition=...)`,
+  the `definition_key` spec field, `app.workflow()`,
+  `@app.check_workflow_builder`, `app.get_check_workflow_builders()`,
+  `validate_workflow_generic_output_match` (now
+  `validate_builder_output_match`) and the scan for undecorated builder
+  functions. `SubWorkflowNode` is `GraphWorkflowNode`; its `builder` and
+  `builder_name` name the child builder.
+
+- **Breaking (Python): graph names for the context, the metadata, the
+  child run and the handle.** `WorkflowContext` is `GraphContext`,
+  `WorkflowMetadata` is `GraphMetadata`, `WorkflowNodeInfo` is
+  `GraphNodeInfo`, `SubWorkflowFailure` is `ChildRunFailure`,
+  `SubWorkflowSummary` is `ChildRunSummary`, `NoWorkflowOutput` is
+  `NoGraphOutput`, `ReadWorkflowNotFound` is `ReadRunNotFound`,
+  `WorkflowSpec` is `GraphWorkflowSpec` and `WorkflowHandle` is
+  `GraphWorkflowHandle`. The node option `workflow_context_from` is
+  `graph_context_from`, and the injected task parameters
+  `workflow_context` and `workflow_meta` are `graph_context` and
+  `graph_metadata`. The fields `sub_workflow_id` and
+  `sub_workflow_summary` of `GraphNodeInfo` and `ChildRunFailure` are
+  `child_run_id` and `child_run_summary`.
+
+- **Breaking (Python): `allow_failed_dependencies` takes an `AllowFailed`
+  value.** `AllowFailed.NONE` (the default, was `False`) skips a node when
+  a dependency fails; `AllowFailed.ALL` (was `True`) runs it with the
+  `Failed` outcomes. `AllowFailed.ONLY([a, b])` tolerates a failure of the
+  listed dependencies only; a start of a spec with an `ONLY` node is
+  refused (`WorkflowStartValidationFailed`) until the spec data carries
+  the `ONLY` form. The type is `AllowFailedDependencies`, a union of
+  `AllowFailedNone`, `AllowFailedAll` and `AllowFailedOnly`.
+
 - **Web UI: run states and task origin.** The run list filter and the run views
   use the run states `ACTIVE`, `PAUSED`, `BLOCKED`,
   `RUNNING_IF_NOT_COMPLETE_ACTIONS`, `COMPLETED`, `FAILED`, `CANCELLED` and
