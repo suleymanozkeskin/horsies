@@ -558,10 +558,7 @@ mod tests {
             .graph_workflow_builder::<(), crate::NoGraphOutput>("parent")
             .unwrap();
         let refused = parent.start(()).await.unwrap_err();
-        assert_eq!(
-            refused.code(),
-            crate::RunStartErrorCode::ValidationFailed
-        );
+        assert_eq!(refused.code(), crate::RunStartErrorCode::ValidationFailed);
         let refused = parent
             .start_with_id((), uuid::Uuid::nil())
             .await

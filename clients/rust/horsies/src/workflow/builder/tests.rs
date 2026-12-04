@@ -134,10 +134,7 @@ fn a_builder_without_input_with_an_unregistered_task_is_refused_at_registration(
             },
         )
         .unwrap_err();
-    assert_eq!(
-        refused.code,
-        Some(HorsiesErrorCode::GraphUnregisteredTask)
-    );
+    assert_eq!(refused.code, Some(HorsiesErrorCode::GraphUnregisteredTask));
     assert!(app
         .graph_workflow_builder::<(), u32>("unknown_task")
         .is_err());
@@ -155,10 +152,7 @@ fn a_check_case_that_is_not_an_object_is_refused_at_registration() {
     .add_check_case(3)
     .register(&mut app)
     .unwrap_err();
-    assert_eq!(
-        refused.code,
-        Some(HorsiesErrorCode::GraphCheckCaseInvalid)
-    );
+    assert_eq!(refused.code, Some(HorsiesErrorCode::GraphCheckCaseInvalid));
     assert!(app
         .graph_workflow_builder::<u64, NoGraphOutput>("count")
         .is_err());

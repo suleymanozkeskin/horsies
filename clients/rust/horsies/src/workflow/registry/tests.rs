@@ -251,16 +251,10 @@ fn a_builder_without_input_that_refuses_is_refused_at_registration() {
         Err(HorsiesError::new("no spec").with_code(HorsiesErrorCode::GraphUnregisteredTask))
     })
     .expect_err("the build refuses");
-    assert_eq!(
-        refused.code,
-        Some(HorsiesErrorCode::GraphUnregisteredTask)
-    );
-    let panicked = unit_builder("panicking", |_g, ()| panic!("no spec at all"))
-        .expect_err("the build panics");
-    assert_eq!(
-        panicked.code,
-        Some(HorsiesErrorCode::GraphBuilderException)
-    );
+    assert_eq!(refused.code, Some(HorsiesErrorCode::GraphUnregisteredTask));
+    let panicked =
+        unit_builder("panicking", |_g, ()| panic!("no spec at all")).expect_err("the build panics");
+    assert_eq!(panicked.code, Some(HorsiesErrorCode::GraphBuilderException));
     assert!(
         panicked.to_string().contains("no spec at all"),
         "{panicked}"

@@ -18,8 +18,7 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 use horsies::{
     task, AppConfig, GraphWorkflowBuilder, GraphWorkflowHandle, GraphWorkflowReadError,
-    GraphWorkflowSpecBuilder, Horsies, SchemaMode, TaskError, TaskOutcome, WaitLimit,
-    RunState,
+    GraphWorkflowSpecBuilder, Horsies, RunState, SchemaMode, TaskError, TaskOutcome, WaitLimit,
 };
 use horsies_core::core::lifecycle::{OwnedClaim, WorkflowSuccessOutcome};
 use horsies_core::{

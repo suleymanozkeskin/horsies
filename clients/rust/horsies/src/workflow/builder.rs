@@ -17,7 +17,7 @@ use std::any::TypeId;
 use std::sync::Arc;
 
 use horsies_core::core::workflow::validate_start_retry;
-use horsies_core::{StartRefusalCause, RunStartError};
+use horsies_core::{RunStartError, StartRefusalCause};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use uuid::Uuid;
@@ -190,11 +190,7 @@ where
     ///
     /// Errors: `VALIDATION_FAILED` with the cause `Check` for a build that
     /// refused; nothing is written.
-    fn start_build(
-        &self,
-        input: I,
-        run_id: Uuid,
-    ) -> Result<GraphWorkflowSpec<T>, RunStartError> {
+    fn start_build(&self, input: I, run_id: Uuid) -> Result<GraphWorkflowSpec<T>, RunStartError> {
         self.build(input)
             .map_err(|error| RunStartError::ValidationFailed {
                 message: error.to_string(),

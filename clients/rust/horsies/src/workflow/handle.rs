@@ -117,14 +117,9 @@ impl GraphWorkflowReadError {
 
     fn of_handle_error(error: RunHandleError) -> Self {
         match error {
-            RunHandleError::NotFound {
-                run_id,
-                ..
-            } => Self::RunNotFound { run_id },
+            RunHandleError::NotFound { run_id, .. } => Self::RunNotFound { run_id },
             RunHandleError::StoredDataInvalid {
-                run_id,
-                message,
-                ..
+                run_id, message, ..
             } => Self::ResultDeserializationError {
                 run_id,
                 cause: message,
@@ -403,19 +398,18 @@ fn stored_data_invalid(run_id: Uuid, message: String, cause: WorkflowError) -> R
 /// statuses, and for a stored sub-workflow summary that does not read. An
 /// empty summary text does not read: a node without a summary stores NULL.
 fn node_info(run_id: Uuid, node: StoredNode) -> HandleResult<GraphNodeInfo> {
-    let status = serde_json::from_value::<GraphNodeStatus>(serde_json::Value::String(
-        node.status.clone(),
-    ))
-    .map_err(|_| {
-        stored_data_invalid(
-            run_id,
-            format!(
-                "node {} has the stored status {:?}, which is not a node status",
-                node.task_index, node.status
-            ),
-            WorkflowError::InvalidStatus(node.status.clone()),
-        )
-    })?;
+    let status =
+        serde_json::from_value::<GraphNodeStatus>(serde_json::Value::String(node.status.clone()))
+            .map_err(|_| {
+            stored_data_invalid(
+                run_id,
+                format!(
+                    "node {} has the stored status {:?}, which is not a node status",
+                    node.task_index, node.status
+                ),
+                WorkflowError::InvalidStatus(node.status.clone()),
+            )
+        })?;
     let child_run_summary = match node.sub_workflow_summary.as_deref() {
         None => None,
         Some(text) => Some(stored_summary(text).map_err(|cause| {
