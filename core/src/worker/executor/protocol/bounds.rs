@@ -4,7 +4,7 @@
 //! Text bounds count characters (Unicode scalar values), as Python's `len`.
 
 use super::values::BoundedCount;
-use crate::core::config::recovery::{FAIL_CLOSED_WINDOW_DIVISOR, RUNNING_STALE_THRESHOLD_MAX_MS};
+use crate::core::config::recovery::SELF_STOP_AFTER_MAX_MS;
 pub use crate::worker::retry::{MAX_CANCEL_GRACE_MS, MIN_CANCEL_GRACE_MS};
 use crate::worker::retry::{MAX_TASK_TIMEOUT_MS, MIN_TASK_TIMEOUT_MS};
 
@@ -49,9 +49,9 @@ pub const MAX_EVENT_HANDLERS: usize = 32;
 pub const MAX_HANDLER_NAME_CHARS: usize = 255;
 
 /// The longest run lease that a frame carries, in milliseconds: the
-/// fail-closed window of the largest `running_stale_threshold_ms`. The
-/// parent never sends a lease longer than its own fail-closed window.
-pub const MAX_RUN_LEASE_MS: u64 = RUNNING_STALE_THRESHOLD_MAX_MS / FAIL_CLOSED_WINDOW_DIVISOR;
+/// largest `self_stop_after_ms` liveness bound (one hour). The parent
+/// never sends a lease longer than its own liveness self-stop bound.
+pub const MAX_RUN_LEASE_MS: u64 = SELF_STOP_AFTER_MAX_MS;
 
 /// The most seats of one shared async child.
 pub const MAX_SEATS_PER_SHARED_ASYNC_CHILD: u64 = 1000;

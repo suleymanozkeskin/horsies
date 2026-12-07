@@ -43,6 +43,7 @@ pub mod pools;
 // Deferred to task-path phase
 // pub mod postgres;
 pub mod process_listener;
+pub mod registries;
 pub(crate) mod release_line;
 pub mod result_types;
 pub mod row;

@@ -35,7 +35,9 @@ pub(crate) fn full_profile() -> Value {
             },
             "pool": {"min_size": 1, "max_size": {"kind": "FROM_SEATS"}, "pre_ping": false},
             "executor": {"kind": "THREADS", "threads": 4},
-            "task_send_pool": 3
+            "task_send_pool": 3,
+            "max_drain_time": {"kind": "NOT_SET"},
+            "database_step_connections": 0
         },
         "shared_thread": {"kind": "NO_CHILDREN"},
         "pool": {"max_size": {"kind": "FROM_SEATS"}},
@@ -158,20 +160,16 @@ pub(crate) fn manifest(profiles: &Value, request: &Value) -> Value {
 /// A recovery section with a value of its own in every field.
 fn recovery_section() -> Value {
     json!({
-        "requeue_stale_claimed": true,
-        "claimed_stale_threshold_ms": 120_000,
-        "terminate_orphaned_workflow_tasks": false,
-        "fail_stale_running": true,
-        "running_stale_threshold_ms": 300_000,
-        "finalizing_stale_threshold_ms": 400_000,
-        "crashed_worker_recovery_grace_ms": 0,
-        "finalization_quarantine_after_attempts": 25,
-        "workflow_recovery_failure_limit": 30,
-        "no_capable_worker_grace_ms": 120_000,
+        "beat_interval_ms": 20_000,
+        "self_stop_after_ms": 120_000,
+        "liveness_margin_ms": 30_000,
+        "claim_lease_ms": 60_000,
+        "shutdown_wait_limit_ms": 300_000,
+        "wake_up_crash_limit": {"kind": "LIMIT", "limit": 5},
+        "wake_up_time_limit_ms": 60_000,
+        "wake_up_time_slice_ms": 10_000,
+        "wake_up_linger_ms": 2_000,
         "check_interval_ms": 30_000,
-        "orphan_task_audit_interval_ms": 60_000,
-        "runner_heartbeat_interval_ms": 20_000,
-        "claimer_heartbeat_interval_ms": 25_000,
         "worker_state_snapshot_interval_ms": 15_000
     })
 }
@@ -179,11 +177,9 @@ fn recovery_section() -> Value {
 /// A retention section with a value of its own in every field.
 fn retention_section() -> Value {
     json!({
-        "worker_state_retention": {"kind": "HOURS", "hours": 168},
-        "terminal_record_retention": {"kind": "NO_PRUNING"},
-        "paused_workflow_cancel_after": {"kind": "AFTER", "micros": 86_400_000_001_u64},
-        "history_leaf_horizon_days": 3,
-        "heartbeat_leaf_horizon_hours": 6,
+        "worker_snapshot_days": 7,
+        "incident_record_days": 30,
+        "request_record_days": 1,
         "retention_periods": [7, 90],
         "queue_retention": {
             "high": {"kind": "DAYS", "days": 14},
@@ -280,6 +276,8 @@ fn a_profile_maps_to_the_config_profile_field_by_field() {
                 threads: bounded(4),
             },
             task_send_pool: PoolSize::new(bounded(3)),
+            max_drain_time_ms: None,
+            database_step_connections: bounded(0),
         }),
         shared_thread: SharedThreadSetting::NoSharedThreadChildren {},
         pool: ParentPool {
@@ -831,26 +829,21 @@ fn the_recovery_section_maps_to_the_config_field_by_field() {
         &named("batch"),
     ));
     let config = manifest.recovery.to_config();
-    assert!(config.requeue_stale_claimed);
-    assert_eq!(config.claimed_stale_threshold_ms, 120_000);
-    assert!(!config.terminate_orphaned_workflow_tasks);
-    assert!(config.fail_stale_running);
-    assert_eq!(config.running_stale_threshold_ms, 300_000);
-    assert_eq!(config.finalizing_stale_threshold_ms, 400_000);
-    assert_eq!(config.crashed_worker_recovery_grace_ms, 0);
-    assert_eq!(config.finalization_quarantine_after_attempts, 25);
-    assert_eq!(config.workflow_recovery_failure_limit, 30);
-    assert_eq!(config.no_capable_worker_grace_ms.get(), 120_000);
+    assert_eq!(config.beat_interval_ms, 20_000);
+    assert_eq!(config.self_stop_after_ms, 120_000);
+    assert_eq!(config.liveness_margin_ms, 30_000);
+    assert_eq!(config.claim_lease_ms, 60_000);
+    assert_eq!(config.shutdown_wait_limit_ms, 300_000);
+    assert_eq!(config.wake_up_crash_limit, Some(5));
+    assert_eq!(config.wake_up_time_limit_ms, 60_000);
+    assert_eq!(config.wake_up_time_slice_ms, 10_000);
+    assert_eq!(config.wake_up_linger_ms, 2_000);
     assert_eq!(config.check_interval_ms, 30_000);
-    assert_eq!(config.orphan_task_audit_interval_ms, 60_000);
-    assert_eq!(config.runner_heartbeat_interval_ms, 20_000);
-    assert_eq!(config.claimer_heartbeat_interval_ms, 25_000);
     assert_eq!(config.worker_state_snapshot_interval_ms, 15_000);
     assert!(config.validate().is_empty(), "{:?}", config.validate());
 }
 
-/// Every field of the retention section reaches the config type; a period
-/// is whole days and the paused age is exact to the microsecond.
+/// Every field of the retention section reaches the config type.
 #[test]
 fn the_retention_section_maps_to_the_config_field_by_field() {
     let manifest = parsed(&manifest(
@@ -858,16 +851,9 @@ fn the_retention_section_maps_to_the_config_field_by_field() {
         &named("batch"),
     ));
     let config = manifest.retention.to_config();
-    assert_eq!(config.worker_state_retention_hours, Some(168));
-    assert_eq!(config.terminal_record_retention_hours, None);
-    assert_eq!(
-        config
-            .paused_workflow_cancel_after
-            .map(crate::core::config::PausedWorkflowAge::micros),
-        Some(86_400_000_001)
-    );
-    assert_eq!(config.history_leaf_horizon_days, 3);
-    assert_eq!(config.heartbeat_leaf_horizon_hours, 6);
+    assert_eq!(config.worker_snapshot_days, 7);
+    assert_eq!(config.incident_record_days, 30);
+    assert_eq!(config.request_record_days, 1);
     assert_eq!(
         config.retention_periods,
         [chrono::Duration::days(7), chrono::Duration::days(90)]
@@ -884,22 +870,27 @@ fn the_retention_section_maps_to_the_config_field_by_field() {
     assert!(config.validate().is_empty(), "{:?}", config.validate());
 }
 
-/// The other variant of each retention choice.
+/// Optional wake-up crash limit maps `NOT_SET` to `None` and refuses out-of-range limits.
 #[test]
-fn a_retention_rule_that_is_off_maps_to_none() {
+fn wake_up_crash_limit_not_set_and_bounds() {
     let mut document = manifest(&json!({"batch": full_profile()}), &named("batch"));
-    document["retention"]["worker_state_retention"] = json!({"kind": "NO_PRUNING"});
-    document["retention"]["terminal_record_retention"] = json!({"kind": "HOURS", "hours": 43_800});
-    document["retention"]["paused_workflow_cancel_after"] = json!({"kind": "NO_EXPIRY"});
-    let config = parsed(&document).retention.to_config();
-    assert_eq!(config.worker_state_retention_hours, None);
-    assert_eq!(config.terminal_record_retention_hours, Some(43_800));
-    assert_eq!(config.paused_workflow_cancel_after, None);
+    document["recovery"]["wake_up_crash_limit"] = json!({"kind": "NOT_SET"});
+    assert_eq!(
+        parsed(&document).recovery.to_config().wake_up_crash_limit,
+        None
+    );
+
+    for bad in [0_u32, 1_001] {
+        document["recovery"]["wake_up_crash_limit"] = json!({"kind": "LIMIT", "limit": bad});
+        assert!(
+            refused_path(&document).starts_with("recovery.wake_up_crash_limit"),
+            "{bad}"
+        );
+    }
 }
 
-/// A period outside 1 to 1825 days, a paused age of 0 and a paused age
-/// above the bound of the retention config are refused; the bound itself
-/// reaches the config.
+/// A retention period outside 1 to 18,250 days or a cluster window outside 1
+/// to 1,825 days is refused.
 #[test]
 fn a_retention_value_outside_its_bounds_is_refused() {
     for days in [
@@ -913,23 +904,20 @@ fn a_retention_value_outside_its_bounds_is_refused() {
             "{days}"
         );
     }
-    let mut document = manifest(&json!({"batch": full_profile()}), &named("batch"));
-    document["retention"]["paused_workflow_cancel_after"] = json!({"kind": "AFTER", "micros": 0});
-    assert!(refused_path(&document).starts_with("retention.paused_workflow_cancel_after"));
-    let mut document = manifest(&json!({"batch": full_profile()}), &named("batch"));
-    document["retention"]["paused_workflow_cancel_after"] =
-        json!({"kind": "AFTER", "micros": MAX_PAUSED_AGE_MICROS + 1});
-    assert!(refused_path(&document).starts_with("retention.paused_workflow_cancel_after"));
-    let mut document = manifest(&json!({"batch": full_profile()}), &named("batch"));
-    document["retention"]["paused_workflow_cancel_after"] =
-        json!({"kind": "AFTER", "micros": MAX_PAUSED_AGE_MICROS});
-    let config = parsed(&document).retention.to_config();
-    assert_eq!(
-        config
-            .paused_workflow_cancel_after
-            .map(crate::core::config::PausedWorkflowAge::micros),
-        Some(crate::core::config::PausedWorkflowAge::MAX_MICROS)
-    );
+    for field in [
+        "worker_snapshot_days",
+        "incident_record_days",
+        "request_record_days",
+    ] {
+        for days in [0_u32, 1_826] {
+            let mut document = manifest(&json!({"batch": full_profile()}), &named("batch"));
+            document["retention"][field] = json!(days);
+            assert!(
+                refused_path(&document).starts_with(&format!("retention.{field}")),
+                "{field} = {days}"
+            );
+        }
+    }
 }
 
 /// The resilience section reaches the config type; no attempt limit is the
@@ -1061,28 +1049,23 @@ fn a_profile_set_with_an_unknown_field_is_refused() {
     assert!(refused.field_path.starts_with("small"), "{refused}");
 }
 
-/// The grace of a row that no worker can run maps from 0 to one day; a
-/// grace above one day is refused with its path.
+/// `self_stop_after_ms` maps from 2 seconds to one hour; values outside the
+/// bound are refused with their path.
 #[test]
-fn the_no_capable_worker_grace_maps_inside_its_bounds_and_refuses_above() {
+fn self_stop_after_maps_inside_its_bounds_and_refuses_outside() {
     let mut document = manifest(&json!({"batch": full_profile()}), &named("batch"));
-    for grace_ms in [0_u32, 86_400_000] {
-        document["recovery"]["no_capable_worker_grace_ms"] = json!(grace_ms);
+    for ms in [2_000_u64, 3_600_000] {
+        document["recovery"]["self_stop_after_ms"] = json!(ms);
         assert_eq!(
-            parsed(&document)
-                .recovery
-                .to_config()
-                .no_capable_worker_grace_ms
-                .get(),
-            grace_ms,
+            parsed(&document).recovery.to_config().self_stop_after_ms,
+            ms
         );
     }
-    document["recovery"]["no_capable_worker_grace_ms"] = json!(86_400_001);
-    let path = refused_path(&document);
-    assert!(
-        path.starts_with("recovery.no_capable_worker_grace_ms"),
-        "{path}"
-    );
+    for ms in [1_999_u64, 3_600_001] {
+        document["recovery"]["self_stop_after_ms"] = json!(ms);
+        let path = refused_path(&document);
+        assert!(path.starts_with("recovery.self_stop_after_ms"), "{path}");
+    }
 }
 
 /// The outage tolerance section maps to the config in both variants, and

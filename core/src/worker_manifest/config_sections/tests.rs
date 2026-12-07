@@ -88,7 +88,9 @@ fn each_profile_of_the_config_is_its_manifest_profile() {
         "seats": 4,
         "recycle": {"after_per_seat": {"kind": "NO_LIMIT"}, "above": {"kind": "NO_LIMIT"}},
         "pool": {"min_size": 0, "max_size": {"kind": "FROM_SEATS"}, "pre_ping": true},
-        "task_send_pool": 1
+        "task_send_pool": 1,
+        "max_drain_time": {"kind": "MILLISECONDS", "ms": 15_000},
+        "database_step_connections": 2
     });
     other["pool"] = json!({"max_size": {"kind": "CONNECTIONS", "connections": 5}});
     other["claim"] = json!({
@@ -216,9 +218,9 @@ fn the_recovery_section_is_the_config_field_by_field() {
     assert_eq!(sections(&config).recovery, fixture.recovery);
 }
 
-/// Every field of the retention section comes from its config field: a
-/// period is whole days, a mapped queue is a period or forever, and the
-/// paused age is exact to the microsecond.
+/// Every field of the retention section comes from its config field:
+/// operational windows and periods are whole days, and a mapped queue is a
+/// period or forever.
 #[test]
 fn the_retention_section_is_the_config_field_by_field() {
     let fixture = fixture();
@@ -227,26 +229,20 @@ fn the_retention_section_is_the_config_field_by_field() {
     assert_eq!(sections(&config).retention, fixture.retention);
 }
 
-/// The other variant of each retention choice.
+/// Optional wake-up crash limit maps to `NOT_SET` when `None` and `LIMIT` when `Some`.
 #[test]
-fn a_retention_rule_that_is_off_is_a_variant_of_its_own() {
+fn wake_up_crash_limit_maps_both_variants() {
     let mut config = config();
-    config.retention.worker_state_retention_hours = None;
-    config.retention.terminal_record_retention_hours = Some(43_800);
-    config.retention.paused_workflow_cancel_after = None;
-    let retention = sections(&config).retention;
+    config.recovery.wake_up_crash_limit = None;
     assert_eq!(
-        retention.worker_state_retention,
-        wire::WorkerStateRetention::NoPruning
+        sections(&config).recovery.wake_up_crash_limit,
+        wire::WakeUpCrashLimitChoice::NotSet
     );
-    let wire::TerminalRecordRetention::Hours { hours } = retention.terminal_record_retention else {
-        panic!("a period of the config is a period of hours");
-    };
-    assert_eq!(hours.0.get(), 43_800);
-    assert_eq!(
-        retention.paused_workflow_cancel_after,
-        wire::PausedWorkflowExpiry::NoExpiry
-    );
+    config.recovery.wake_up_crash_limit = Some(5);
+    match sections(&config).recovery.wake_up_crash_limit {
+        wire::WakeUpCrashLimitChoice::Limit { limit } => assert_eq!(limit.0.get(), 5),
+        wire::WakeUpCrashLimitChoice::NotSet => panic!("Some(5) maps to Limit"),
+    }
 }
 
 /// Every field of the resilience section comes from its config field; 0
@@ -365,78 +361,74 @@ fn claim_cases() -> Vec<BoundCase> {
     ]
 }
 
-/// The cases of the thresholds and limits of the recovery section.
+/// The cases of the liveness and wake-up timing fields of the recovery section.
 fn recovery_limit_cases() -> Vec<BoundCase> {
     vec![
         recovery_case(
-            Box::new(|config: &mut AppConfig| config.recovery.claimed_stale_threshold_ms = 0),
-            RecoveryField::ClaimedStaleThresholdMs,
-            "recovery.claimed_stale_threshold_ms",
-            bound_of!(wire::ClaimedStaleThresholdMs),
+            Box::new(|config: &mut AppConfig| config.recovery.beat_interval_ms = 0),
+            RecoveryField::BeatIntervalMs,
+            "recovery.beat_interval_ms",
+            bound_of!(wire::BeatIntervalMs),
         ),
         recovery_case(
-            Box::new(|config: &mut AppConfig| config.recovery.running_stale_threshold_ms = 0),
-            RecoveryField::RunningStaleThresholdMs,
-            "recovery.running_stale_threshold_ms",
-            bound_of!(wire::StaleThresholdMs),
+            Box::new(|config: &mut AppConfig| config.recovery.self_stop_after_ms = 0),
+            RecoveryField::SelfStopAfterMs,
+            "recovery.self_stop_after_ms",
+            bound_of!(wire::SelfStopAfterMs),
         ),
         recovery_case(
-            Box::new(|config: &mut AppConfig| config.recovery.finalizing_stale_threshold_ms = 0),
-            RecoveryField::FinalizingStaleThresholdMs,
-            "recovery.finalizing_stale_threshold_ms",
-            bound_of!(wire::StaleThresholdMs),
+            Box::new(|config: &mut AppConfig| config.recovery.liveness_margin_ms = 0),
+            RecoveryField::LivenessMarginMs,
+            "recovery.liveness_margin_ms",
+            bound_of!(wire::LivenessMarginMs),
         ),
         recovery_case(
-            Box::new(|config: &mut AppConfig| {
-                config.recovery.crashed_worker_recovery_grace_ms = u64::MAX;
-            }),
-            RecoveryField::CrashedWorkerRecoveryGraceMs,
-            "recovery.crashed_worker_recovery_grace_ms",
-            bound_of!(wire::RecoveryGraceMs),
+            Box::new(|config: &mut AppConfig| config.recovery.claim_lease_ms = 0),
+            RecoveryField::ClaimLeaseMs,
+            "recovery.claim_lease_ms",
+            bound_of!(wire::ClaimLeaseMs),
         ),
         recovery_case(
-            Box::new(|config: &mut AppConfig| {
-                config.recovery.finalization_quarantine_after_attempts = 0;
-            }),
-            RecoveryField::FinalizationQuarantineAfterAttempts,
-            "recovery.finalization_quarantine_after_attempts",
-            bound_of!(wire::RecoveryPassLimit),
+            Box::new(|config: &mut AppConfig| config.recovery.shutdown_wait_limit_ms = 0),
+            RecoveryField::ShutdownWaitLimitMs,
+            "recovery.shutdown_wait_limit_ms",
+            bound_of!(wire::ShutdownWaitLimitMs),
         ),
         recovery_case(
-            Box::new(|config: &mut AppConfig| config.recovery.workflow_recovery_failure_limit = 0),
-            RecoveryField::WorkflowRecoveryFailureLimit,
-            "recovery.workflow_recovery_failure_limit",
-            bound_of!(wire::RecoveryPassLimit),
+            Box::new(|config: &mut AppConfig| config.recovery.wake_up_crash_limit = Some(0)),
+            RecoveryField::WakeUpCrashLimit,
+            "recovery.wake_up_crash_limit",
+            bound_of!(wire::WakeUpCrashLimit),
         ),
     ]
 }
 
-/// The cases of the intervals of the recovery section.
+/// The cases of the wake-up budget and periodic check intervals of the recovery section.
 fn recovery_interval_cases() -> Vec<BoundCase> {
     vec![
+        recovery_case(
+            Box::new(|config: &mut AppConfig| config.recovery.wake_up_time_limit_ms = 0),
+            RecoveryField::WakeUpTimeLimitMs,
+            "recovery.wake_up_time_limit_ms",
+            bound_of!(wire::WakeUpTimeLimitMs),
+        ),
+        recovery_case(
+            Box::new(|config: &mut AppConfig| config.recovery.wake_up_time_slice_ms = 0),
+            RecoveryField::WakeUpTimeSliceMs,
+            "recovery.wake_up_time_slice_ms",
+            bound_of!(wire::WakeUpTimeSliceMs),
+        ),
+        recovery_case(
+            Box::new(|config: &mut AppConfig| config.recovery.wake_up_linger_ms = u64::MAX),
+            RecoveryField::WakeUpLingerMs,
+            "recovery.wake_up_linger_ms",
+            bound_of!(wire::WakeUpLingerMs),
+        ),
         recovery_case(
             Box::new(|config: &mut AppConfig| config.recovery.check_interval_ms = 0),
             RecoveryField::CheckIntervalMs,
             "recovery.check_interval_ms",
             bound_of!(wire::CheckIntervalMs),
-        ),
-        recovery_case(
-            Box::new(|config: &mut AppConfig| config.recovery.orphan_task_audit_interval_ms = 0),
-            RecoveryField::OrphanTaskAuditIntervalMs,
-            "recovery.orphan_task_audit_interval_ms",
-            bound_of!(wire::AuditIntervalMs),
-        ),
-        recovery_case(
-            Box::new(|config: &mut AppConfig| config.recovery.runner_heartbeat_interval_ms = 0),
-            RecoveryField::RunnerHeartbeatIntervalMs,
-            "recovery.runner_heartbeat_interval_ms",
-            bound_of!(wire::HeartbeatIntervalMs),
-        ),
-        recovery_case(
-            Box::new(|config: &mut AppConfig| config.recovery.claimer_heartbeat_interval_ms = 0),
-            RecoveryField::ClaimerHeartbeatIntervalMs,
-            "recovery.claimer_heartbeat_interval_ms",
-            bound_of!(wire::HeartbeatIntervalMs),
         ),
         recovery_case(
             Box::new(|config: &mut AppConfig| {
@@ -449,36 +441,26 @@ fn recovery_interval_cases() -> Vec<BoundCase> {
     ]
 }
 
-/// The cases of the hours and the leaves of the retention section.
-fn retention_hour_cases() -> Vec<BoundCase> {
+/// The cases of the cluster operational retention windows.
+fn retention_window_cases() -> Vec<BoundCase> {
     vec![
         retention_case(
-            Box::new(|config: &mut AppConfig| {
-                config.retention.worker_state_retention_hours = Some(0);
-            }),
-            RetentionField::WorkerStateRetentionHours,
-            "retention.worker_state_retention_hours",
-            bound_of!(wire::WorkerStateRetentionHours),
+            Box::new(|config: &mut AppConfig| config.retention.worker_snapshot_days = 0),
+            RetentionField::WorkerSnapshotDays,
+            "retention.worker_snapshot_days",
+            bound_of!(wire::ClusterWindowDays),
         ),
         retention_case(
-            Box::new(|config: &mut AppConfig| {
-                config.retention.terminal_record_retention_hours = Some(0);
-            }),
-            RetentionField::TerminalRecordRetentionHours,
-            "retention.terminal_record_retention_hours",
-            bound_of!(wire::TerminalRecordRetentionHours),
+            Box::new(|config: &mut AppConfig| config.retention.incident_record_days = 0),
+            RetentionField::IncidentRecordDays,
+            "retention.incident_record_days",
+            bound_of!(wire::ClusterWindowDays),
         ),
         retention_case(
-            Box::new(|config: &mut AppConfig| config.retention.history_leaf_horizon_days = 0),
-            RetentionField::HistoryLeafHorizonDays,
-            "retention.history_leaf_horizon_days",
-            bound_of!(wire::HistoryLeafHorizonDays),
-        ),
-        retention_case(
-            Box::new(|config: &mut AppConfig| config.retention.heartbeat_leaf_horizon_hours = 0),
-            RetentionField::HeartbeatLeafHorizonHours,
-            "retention.heartbeat_leaf_horizon_hours",
-            bound_of!(wire::HeartbeatLeafHorizonHours),
+            Box::new(|config: &mut AppConfig| config.retention.request_record_days = 0),
+            RetentionField::RequestRecordDays,
+            "retention.request_record_days",
+            bound_of!(wire::ClusterWindowDays),
         ),
     ]
 }
@@ -586,7 +568,7 @@ fn a_value_outside_its_manifest_bound_is_refused_with_its_field_and_bound() {
         .into_iter()
         .chain(recovery_limit_cases())
         .chain(recovery_interval_cases())
-        .chain(retention_hour_cases())
+        .chain(retention_window_cases())
         .chain(retention_period_cases())
         .chain(resilience_and_payload_cases());
     for (change, field, path, (min, max)) in cases {

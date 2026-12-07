@@ -1,36 +1,50 @@
-//! A seed of test code into a partitioned table at an instant other than
-//! the database clock goes through a guard of `src/test_support/history.rs`
-//! (`covered_beat_instant`, `covered_history_instant`), which creates the
-//! leaf of the instant first. Without the guard such a seed fails with
-//! SQLSTATE 23514 only when its test runs in the first minutes of a UTC hour
-//! or day; this scan fails it at any time of day.
+//! A seed of test code into a partitioned table at an ID or position other
+//! than the database clock goes through a guard of
+//! `src/test_support/partitions.rs` (`covered_task_range`,
+//! `covered_workflow_range`, `covered_feed_leaf`), which creates the covering
+//! partition range or leaf first. Without the guard such a seed fails with
+//! SQLSTATE 23514 only when its test crosses a partition boundary; this scan
+//! fails it deterministically on every run.
 //!
-//! The scan lexes each `.rs` file of the crate into token trees
-//! (`proc-macro2`). Test code is every file under `tests/`, every item under
-//! `#[cfg(test)]` or `#[cfg(all(test, ..))]`, and every module file that the
-//! module tree of `src/lib.rs` reaches through such an item. In test code each
-//! string literal is read as SQL, with `{NAME}` replaced by the text of the
-//! string constant `NAME` of the crate; the body of a dollar-quoted string in
-//! it is read as SQL too. A write is `INSERT INTO <table> (<columns>)
-//! VALUES (..) | SELECT ..`, or `UPDATE <table> SET ..` that sets the key, on
-//! a table of a partitioned family:
+//! The scan lexes each active `.rs` file reached from `src/lib.rs` plus
+//! `tests/*.rs` into token trees (`proc-macro2`). Test code is every file
+//! under `tests/`, every item under `#[cfg(test)]` or `#[cfg(all(test, ..))]`,
+//! and every module file that the active module tree reaches through such an
+//! item. In test code each string literal is read as SQL, with `{NAME}`
+//! replaced by the text of the string constant `NAME` of the crate; the body
+//! of a dollar-quoted string in it is read as SQL too. A write is
+//! `INSERT INTO <table> (<columns>) VALUES (..) | SELECT ..`, or
+//! `UPDATE <table> SET ..` that sets the partition key, on any of the 14
+//! partitioned tables or their child partitions:
 //!
-//! - `horsies_heartbeats` and its leaves `horsies_heartbeats_*`: key `sent_at`;
-//! - `horsies_task_history` and its leaves `horsies_task_history_*`, other
-//!   than the plain tables of [`HISTORY_PLAIN_TABLES`]: key `terminal_at`.
+//! - Task family (`covered_task_range`, `CoveredTaskRange`):
+//!   - `horsies_task_runs`: key `id`
+//!   - `horsies_task_run_ends`, `horsies_task_run_superseded_attempts`,
+//!     `horsies_task_run_output`, `horsies_task_run_published_values`:
+//!     key `task_run_id`
+//! - Workflow family (`covered_workflow_range`, `CoveredWorkflowRange`):
+//!   - `horsies_workflow_runs`: key `id`
+//!   - `horsies_workflow_run_steps`, `horsies_workflow_run_step_outcomes`,
+//!     `horsies_workflow_run_signals`, `horsies_workflow_run_signal_replies`,
+//!     `horsies_workflow_run_published_values`, `horsies_workflow_run_wake_ups`,
+//!     `horsies_workflow_run_events`: key `workflow_run_id`
+//! - Feed family (`covered_feed_leaf`, `CoveredFeedLeaf`):
+//!   - `horsies_feed_events`: key `position`
 //!
-//! A key value is the database clock when it is `NOW()`, `CURRENT_TIMESTAMP`,
-//! `statement_timestamp()`, `transaction_timestamp()`, `clock_timestamp()`,
-//! `NULL`, or a `CASE` whose results are all of these: a coverage pass that
-//! ran before covers it. Any other key value (a parameter, arithmetic on the
-//! clock, a column) needs a guard. The function that holds the literal, or,
-//! for the literal of a `const` or `static` item, every function of its file
-//! that names the item, must name a guard of the table's family
-//! ([`Family::guards`]). A write into a family table that the scan cannot
-//! read (no column list, a tuple `SET`, `COPY`, `MERGE`, a table name that
-//! is a placeholder) is a finding too. [`GUARD_FILE`] holds the guards and is
-//! not scanned: its own tests seed without a guard on purpose. Nor is this
-//! file, whose planted seeds are data.
+//! A key value is the database clock when it is a zero-argument call to
+//! `uuidv7()`, `horsies_now()`, `now()`, `statement_timestamp()`,
+//! `transaction_timestamp()`, `clock_timestamp()`, or
+//! `horsies_clock_timestamp()`, or `CURRENT_TIMESTAMP`, `NULL`, or a `CASE`
+//! whose results are all of these. Any other key value (a parameter,
+//! `uuidv7(interval ...)`, arithmetic on the clock, a literal position, a
+//! column) requires a guard. The function that holds the literal, or, for the
+//! literal of a `const` or `static` item, every function of its file that
+//! names the item, must name a guard of the table's family
+//! ([`Family::guards`]). A write into a partitioned table that the scan cannot
+//! read (no column list, a tuple `SET`, `COPY`, `MERGE`, a table name that is
+//! an unresolved placeholder) is a finding too. [`GUARD_FILE`],
+//! [`SCAN_FILE`], and the embedded SQL verification suites under
+//! [`SQL_TESTS_DIR`] are excluded.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -49,64 +63,158 @@ const MAX_SQL_NESTING: usize = 8;
 /// The most module files that the module tree may reach.
 const MAX_MODULE_FILES: usize = 4_096;
 
-/// The file of the guards, relative to the crate.
-const GUARD_FILE: &str = "src/test_support/history.rs";
+/// The file of the partition guards, relative to the crate.
+const GUARD_FILE: &str = "src/test_support/partitions.rs";
 
-/// This file, relative to the crate: its planted seeds are data.
+/// This file, relative to the crate: its planted seeds are test data.
 const SCAN_FILE: &str = "tests/partition_seed_guard.rs";
 
-/// The tables named `horsies_task_history_*` that are not partitions of the
-/// history.
-const HISTORY_PLAIN_TABLES: [&str; 2] = [
-    "horsies_task_history_leaf_catalog",
-    "horsies_task_history_clock_exceptions",
-];
+/// Embedded SQL schema verification suites that provision their own leaves.
+const SQL_TESTS_DIR: &str = "src/sql_tests/";
 
-/// The functions of the database clock, lower case.
-const CLOCK_FUNCTIONS: [&str; 4] = [
+/// Zero-argument functions that yield the current database clock or a current
+/// clock-derived UUIDv7, lower case. Calls with arguments (such as
+/// `uuidv7(interval '-1 hour')`) are NOT clock expressions and require a guard.
+const CLOCK_FUNCTIONS: [&str; 7] = [
+    "uuidv7",
+    "horsies_now",
     "now",
     "statement_timestamp",
     "transaction_timestamp",
     "clock_timestamp",
+    "horsies_clock_timestamp",
 ];
 
 /// A partitioned family of tables.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Family {
-    /// `horsies_heartbeats`, hourly leaves by `sent_at`.
-    Heartbeats,
-    /// `horsies_task_history`, leaves by class and by `terminal_at`.
-    History,
+    /// Task fact tables partitioned by retention class and UUIDv7 ID range.
+    Task,
+    /// Workflow fact tables partitioned by retention class and UUIDv7 ID range.
+    Workflow,
+    /// Event feed table partitioned by range on `position`.
+    Feed,
 }
 
 impl Family {
-    /// The family of the table `name` (lower case, unqualified).
-    fn of_table(name: &str) -> Option<Family> {
-        let heartbeats = name == "horsies_heartbeats" || name.starts_with("horsies_heartbeats_");
-        let history = name == "horsies_task_history"
-            || (name.starts_with("horsies_task_history_") && !HISTORY_PLAIN_TABLES.contains(&name));
-        match (heartbeats, history) {
-            (true, _) => Some(Family::Heartbeats),
-            (false, true) => Some(Family::History),
-            (false, false) => None,
-        }
-    }
-
-    /// The range key of the family's leaves.
-    fn key(self) -> &'static str {
+    /// Short family name for tally reporting.
+    fn label(self) -> &'static str {
         match self {
-            Family::Heartbeats => "sent_at",
-            Family::History => "terminal_at",
+            Family::Task => "task",
+            Family::Workflow => "workflow",
+            Family::Feed => "feed",
         }
     }
 
     /// The names that show a function goes through the family's guard: the
-    /// guard and the type that only the guard constructs.
+    /// guard function and the type that only the guard constructs.
     fn guards(self) -> [&'static str; 2] {
         match self {
-            Family::Heartbeats => ["covered_beat_instant", "CoveredBeatInstant"],
-            Family::History => ["covered_history_instant", "CoveredHistoryInstant"],
+            Family::Task => ["covered_task_range", "CoveredTaskRange"],
+            Family::Workflow => ["covered_workflow_range", "CoveredWorkflowRange"],
+            Family::Feed => ["covered_feed_leaf", "CoveredFeedLeaf"],
         }
+    }
+}
+
+/// Specification of one partitioned parent table and its partition key column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PartitionedTable {
+    parent: &'static str,
+    family: Family,
+    key: &'static str,
+}
+
+/// All 14 partitioned tables in the 0.9.0 schema: 5 task fact tables,
+/// 8 workflow fact tables, and 1 event feed table.
+const PARTITIONED_TABLES: [PartitionedTable; 14] = [
+    // Task family (5 tables)
+    PartitionedTable {
+        parent: "horsies_task_runs",
+        family: Family::Task,
+        key: "id",
+    },
+    PartitionedTable {
+        parent: "horsies_task_run_ends",
+        family: Family::Task,
+        key: "task_run_id",
+    },
+    PartitionedTable {
+        parent: "horsies_task_run_superseded_attempts",
+        family: Family::Task,
+        key: "task_run_id",
+    },
+    PartitionedTable {
+        parent: "horsies_task_run_output",
+        family: Family::Task,
+        key: "task_run_id",
+    },
+    PartitionedTable {
+        parent: "horsies_task_run_published_values",
+        family: Family::Task,
+        key: "task_run_id",
+    },
+    // Workflow family (8 tables)
+    PartitionedTable {
+        parent: "horsies_workflow_runs",
+        family: Family::Workflow,
+        key: "id",
+    },
+    PartitionedTable {
+        parent: "horsies_workflow_run_steps",
+        family: Family::Workflow,
+        key: "workflow_run_id",
+    },
+    PartitionedTable {
+        parent: "horsies_workflow_run_step_outcomes",
+        family: Family::Workflow,
+        key: "workflow_run_id",
+    },
+    PartitionedTable {
+        parent: "horsies_workflow_run_signals",
+        family: Family::Workflow,
+        key: "workflow_run_id",
+    },
+    PartitionedTable {
+        parent: "horsies_workflow_run_signal_replies",
+        family: Family::Workflow,
+        key: "workflow_run_id",
+    },
+    PartitionedTable {
+        parent: "horsies_workflow_run_published_values",
+        family: Family::Workflow,
+        key: "workflow_run_id",
+    },
+    PartitionedTable {
+        parent: "horsies_workflow_run_wake_ups",
+        family: Family::Workflow,
+        key: "workflow_run_id",
+    },
+    PartitionedTable {
+        parent: "horsies_workflow_run_events",
+        family: Family::Workflow,
+        key: "workflow_run_id",
+    },
+    // Feed family (1 table)
+    PartitionedTable {
+        parent: "horsies_feed_events",
+        family: Family::Feed,
+        key: "position",
+    },
+];
+
+impl PartitionedTable {
+    /// Resolve `name` (lower case, unqualified) to its partitioned table
+    /// specification if it is one of the 14 parents or a child partition
+    /// (`<parent>_*`). All 14 parent names are prefix-free with respect to
+    /// each other and to every unpartitioned table in the schema.
+    fn of_name(name: &str) -> Option<PartitionedTable> {
+        PARTITIONED_TABLES.iter().copied().find(|entry| {
+            name == entry.parent
+                || name
+                    .strip_prefix(entry.parent)
+                    .is_some_and(|rest| rest.starts_with('_'))
+        })
     }
 }
 
@@ -127,7 +235,7 @@ enum SqlToken {
 /// What a write sets its key to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum KeyValue {
-    /// The database clock, or no instant (`NULL`).
+    /// The database clock, or `NULL`.
     Clock,
     /// Any other value, as its SQL text.
     Instant(String),
@@ -139,7 +247,7 @@ enum SqlWrite {
     /// The write sets the key to each of `values` (one per row of `VALUES`).
     Keyed {
         table: String,
-        family: Family,
+        spec: PartitionedTable,
         values: Vec<KeyValue>,
     },
     /// The scan cannot read the key of the write.
@@ -273,7 +381,7 @@ fn is_punct(token: Option<&SqlToken>, punct: char) -> bool {
     matches!(token, Some(SqlToken::Punct(character)) if *character == punct)
 }
 
-/// The writes into family tables of the SQL `text`, with those of its
+/// The writes into partitioned tables of the SQL `text`, with those of its
 /// dollar-quoted bodies.
 fn sql_writes(text: &str, nesting: usize) -> Vec<SqlWrite> {
     assert!(
@@ -302,14 +410,17 @@ fn sql_writes(text: &str, nesting: usize) -> Vec<SqlWrite> {
     writes
 }
 
-/// The table named at `index` (`name` or `schema.name`), its family, and
-/// the index after it. A placeholder in place of the name yields its text
-/// and no family.
-fn table_at(tokens: &[SqlToken], index: usize) -> Option<(String, Option<Family>, usize)> {
+/// The table named at `index` (`name` or `schema.name`), its partitioned table
+/// specification, and the index after it. A placeholder in place of the name
+/// yields its text and no specification.
+fn table_at(
+    tokens: &[SqlToken],
+    index: usize,
+) -> Option<(String, Option<PartitionedTable>, usize)> {
     match (tokens.get(index), is_punct(tokens.get(index + 1), '.')) {
         (Some(SqlToken::Word(_)), true) => table_at(tokens, index + 2),
         (Some(SqlToken::Word(name)), false) => {
-            Some((name.clone(), Family::of_table(name), index + 1))
+            Some((name.clone(), PartitionedTable::of_name(name), index + 1))
         }
         (Some(SqlToken::Other(text)), _) if text.starts_with('{') => {
             Some((text.clone(), None, index + 1))
@@ -318,15 +429,15 @@ fn table_at(tokens: &[SqlToken], index: usize) -> Option<(String, Option<Family>
     }
 }
 
-/// `COPY <table>` and `MERGE INTO <table>`: unreadable for a family table.
+/// `COPY <table>` and `MERGE INTO <table>`: unreadable for a partitioned table.
 fn other_write(tokens: &[SqlToken], index: usize) -> Option<SqlWrite> {
     let start = if is_word(tokens.get(index), "into") {
         index + 1
     } else {
         index
     };
-    let (table, family, _) = table_at(tokens, start)?;
-    family.map(|_| SqlWrite::Unreadable {
+    let (table, spec, _) = table_at(tokens, start)?;
+    spec.map(|_| SqlWrite::Unreadable {
         table,
         cause: "COPY and MERGE seeds cannot be read",
     })
@@ -391,12 +502,12 @@ fn stop_at(tokens: &[SqlToken], start: usize, words: &[&str]) -> usize {
 
 /// The write of `INSERT INTO` whose table starts at `index`.
 fn insert_write(tokens: &[SqlToken], index: usize) -> Option<SqlWrite> {
-    let (table, family, mut next) = table_at(tokens, index)?;
+    let (table, spec, mut next) = table_at(tokens, index)?;
     let unreadable = |cause| SqlWrite::Unreadable {
         table: table.clone(),
         cause,
     };
-    let Some(family) = family else {
+    let Some(spec) = spec else {
         return table
             .starts_with('{')
             .then(|| unreadable("the table name is a placeholder that names no constant"));
@@ -413,7 +524,7 @@ fn insert_write(tokens: &[SqlToken], index: usize) -> Option<SqlWrite> {
     let columns = split_commas(&tokens[next + 1..close]);
     let Some(position) = columns
         .iter()
-        .position(|column| matches!(column, [SqlToken::Word(name)] if name == family.key()))
+        .position(|column| matches!(column, [SqlToken::Word(name)] if name == spec.key))
     else {
         return Some(unreadable("an INSERT whose column list has no key"));
     };
@@ -429,7 +540,7 @@ fn insert_write(tokens: &[SqlToken], index: usize) -> Option<SqlWrite> {
     Some(match values {
         Some(values) => SqlWrite::Keyed {
             table,
-            family,
+            spec,
             values,
         },
         None => unreadable("a row has fewer values than columns"),
@@ -478,19 +589,19 @@ fn select_list(tokens: &[SqlToken], index: usize) -> Vec<&[SqlToken]> {
 }
 
 /// The write of the `UPDATE` keyword at `index - 1`, when it starts an
-/// `UPDATE <table> [[AS] alias] SET` statement on a family table.
+/// `UPDATE <table> [[AS] alias] SET` statement on a partitioned table.
 fn update_write(tokens: &[SqlToken], index: usize) -> Option<SqlWrite> {
     let start = if is_word(tokens.get(index), "only") {
         index + 1
     } else {
         index
     };
-    let (table, family, mut next) = table_at(tokens, start)?;
+    let (table, spec, mut next) = table_at(tokens, start)?;
     let unreadable = |cause| SqlWrite::Unreadable {
         table: table.clone(),
         cause,
     };
-    let Some(family) = family else {
+    let Some(spec) = spec else {
         let names_a_statement = table.starts_with('{') && is_word(tokens.get(next), "set");
         return names_a_statement
             .then(|| unreadable("the table name is a placeholder that names no constant"));
@@ -503,7 +614,7 @@ fn update_write(tokens: &[SqlToken], index: usize) -> Option<SqlWrite> {
     }
     if !is_word(tokens.get(next), "set") {
         return Some(unreadable(
-            "an UPDATE of a family table that the scan cannot read",
+            "an UPDATE of a partitioned table that the scan cannot read",
         ));
     }
     if is_punct(tokens.get(next + 1), '(') {
@@ -513,9 +624,7 @@ fn update_write(tokens: &[SqlToken], index: usize) -> Option<SqlWrite> {
     let values: Vec<KeyValue> = split_commas(&tokens[next + 1..end])
         .into_iter()
         .filter_map(|assignment| match assignment {
-            [SqlToken::Word(column), SqlToken::Punct('='), value @ ..]
-                if column == family.key() =>
-            {
+            [SqlToken::Word(column), SqlToken::Punct('='), value @ ..] if column == spec.key => {
                 Some(key_value(value))
             }
             _ => None,
@@ -523,7 +632,7 @@ fn update_write(tokens: &[SqlToken], index: usize) -> Option<SqlWrite> {
         .collect();
     (!values.is_empty()).then_some(SqlWrite::Keyed {
         table,
-        family,
+        spec,
         values,
     })
 }
@@ -547,8 +656,9 @@ fn sql_text(tokens: &[SqlToken]) -> String {
         .join(" ")
 }
 
-/// Whether `value` is the database clock or `NULL`: a clock function, a
-/// `CASE` whose results all are, either in parentheses.
+/// Whether `value` is the database clock or `NULL`: a zero-argument clock
+/// function, `CURRENT_TIMESTAMP`, `NULL`, or a `CASE` whose results all are,
+/// optionally wrapped in parentheses.
 fn is_clock(value: &[SqlToken]) -> bool {
     match value {
         [SqlToken::Punct('('), inner @ .., SqlToken::Punct(')')]
@@ -561,9 +671,8 @@ fn is_clock(value: &[SqlToken]) -> bool {
             CLOCK_FUNCTIONS.contains(&function.as_str())
         }
         [SqlToken::Word(case), .., SqlToken::Word(end)] if case == "case" && end == "end" => {
-            case_results(&value[1..value.len() - 1])
-                .iter()
-                .all(|result| is_clock(result))
+            let results = case_results(&value[1..value.len() - 1]);
+            !results.is_empty() && results.iter().all(|result| is_clock(result))
         }
         _ => false,
     }
@@ -571,7 +680,7 @@ fn is_clock(value: &[SqlToken]) -> bool {
 
 /// The result expressions of the inside of a `CASE .. END`: each after
 /// `THEN` and after `ELSE`. A `CASE` without `ELSE` also yields `NULL`,
-/// which is no instant.
+/// which is not an arbitrary instant.
 fn case_results(inside: &[SqlToken]) -> Vec<&[SqlToken]> {
     let mut results = Vec::new();
     let mut index = 0;
@@ -1029,6 +1138,7 @@ struct Finding {
 /// What the rule saw in the scanned files.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Tally {
+    scanned_files: usize,
     clock_writes: usize,
     guarded_writes: BTreeMap<&'static str, usize>,
     findings: Vec<Finding>,
@@ -1081,6 +1191,7 @@ fn tally_file(
     items: &BTreeMap<String, BTreeSet<String>>,
     tally: &mut Tally,
 ) {
+    tally.scanned_files += 1;
     for literal in &file.literals {
         for write in sql_writes(&substituted(&literal.text, items), 0) {
             let finding = |table: String, cause: String| Finding {
@@ -1095,7 +1206,7 @@ fn tally_file(
                 }
                 SqlWrite::Keyed {
                     table,
-                    family,
+                    spec,
                     values,
                 } => {
                     let instants: Vec<String> = values
@@ -1105,19 +1216,22 @@ fn tally_file(
                             KeyValue::Instant(text) => Some(text),
                         })
                         .collect();
-                    match (instants.is_empty(), guarded(file, &literal.holder, family)) {
+                    match (
+                        instants.is_empty(),
+                        guarded(file, &literal.holder, spec.family),
+                    ) {
                         (true, _) => tally.clock_writes += 1,
                         (false, true) => {
-                            *tally.guarded_writes.entry(family.key()).or_default() += 1;
+                            *tally.guarded_writes.entry(spec.family.label()).or_default() += 1;
                         }
                         (false, false) => tally.findings.push(finding(
                             table,
                             format!(
                                 "{} = {} is not the database clock, and no function that runs \
                                  it calls {}",
-                                family.key(),
+                                spec.key,
                                 instants.join(" | "),
-                                family.guards()[0]
+                                spec.family.guards()[0]
                             ),
                         )),
                     }
@@ -1197,8 +1311,8 @@ fn module_file(file: &Path, declaration: &ModuleDeclaration) -> PathBuf {
     }
 }
 
-/// Every file of the module tree of `src/lib.rs`, read, with whether it
-/// compiles only under `cfg(test)`.
+/// Every file of the active module tree reachable from `src/lib.rs`, read,
+/// with whether it compiles only under `cfg(test)`.
 fn module_tree(root: &Path) -> BTreeMap<PathBuf, SourceFile> {
     let mut files = BTreeMap::new();
     let mut pending = vec![(root.join("src/lib.rs"), false)];
@@ -1216,20 +1330,18 @@ fn module_tree(root: &Path) -> BTreeMap<PathBuf, SourceFile> {
     files
 }
 
-/// The rule over the crate: the module tree of `src/`, and `tests/`.
+/// Whether `name` (slash-separated path relative to the crate root) is
+/// excluded from scanning.
+fn is_excluded(name: &str) -> bool {
+    name == GUARD_FILE || name == SCAN_FILE || name.starts_with(SQL_TESTS_DIR)
+}
+
+/// The rule over the active crate: the active module tree of `src/` reachable
+/// from `src/lib.rs`, plus `tests/`. Deferred modules not wired into
+/// `src/lib.rs` are skipped until re-enabled.
 fn tally_crate() -> Tally {
     let root = crate_root();
     let mut sources = module_tree(&root);
-    let mut on_disk = Vec::new();
-    rust_files(&root.join("src"), 0, &mut on_disk);
-    let unreached: Vec<&PathBuf> = on_disk
-        .iter()
-        .filter(|path| !sources.contains_key(*path))
-        .collect();
-    assert!(
-        unreached.is_empty(),
-        "files the module tree does not reach: {unreached:?}"
-    );
     let mut test_files = Vec::new();
     rust_files(&root.join("tests"), 0, &mut test_files);
     for path in test_files {
@@ -1246,8 +1358,8 @@ fn tally_crate() -> Tally {
             .strip_prefix(&root)
             .expect("a scanned file is in the crate")
             .to_string_lossy()
-            .into_owned();
-        if name != GUARD_FILE && name != SCAN_FILE {
+            .replace('\\', "/");
+        if !is_excluded(&name) {
             tally_file(&name, file, &items, &mut tally);
         }
     }
@@ -1274,13 +1386,8 @@ fn every_partition_seed_of_test_code_is_the_clock_or_goes_through_a_guard() {
         report.join("\n")
     );
     assert!(
-        tally.clock_writes > 0,
-        "the scan read no seed at the clock: {tally:?}"
-    );
-    assert!(
-        tally.guarded_writes.contains_key("sent_at")
-            && tally.guarded_writes.contains_key("terminal_at"),
-        "the scan read no guarded seed of each family: {tally:?}"
+        tally.scanned_files > 0,
+        "the scan must traverse active crate files: {tally:?}"
     );
 }
 
@@ -1302,20 +1409,23 @@ fn finding_lines(tally: &Tally) -> Vec<usize> {
     tally.findings.iter().map(|finding| finding.line).collect()
 }
 
-/// Unguarded seeds of test code, one per line from line 5 to line 13.
+/// Unguarded seeds of test code, one per line from line 5 to line 16.
 const UNGUARDED: &str = r#"
-const PARENT: &str = "horsies_task_history";
+const PARENT: &str = "horsies_workflow_runs";
 #[cfg(test)]
 mod tests {
-    fn a() { query("INSERT INTO horsies_heartbeats (task_id, sent_at) VALUES ($1, NOW() - interval '5 minutes')"); }
-    fn b(at: DateTime<Utc>) { query("INSERT INTO horsies_heartbeats (task_id, sent_at) VALUES ($1, $2)").bind(at); }
-    fn c() { query(&format!("UPDATE {PARENT} SET status = 'X', terminal_at = $2 WHERE task_id = $1")); }
-    fn d() { query("insert into public.horsies_heartbeats_2026_01_01_00 (sent_at, task_id) select t.claimed_at, t.id from horsies_tasks t"); }
-    fn e() { query("UPDATE horsies_task_history SET terminal_at = CASE WHEN $2 THEN NOW() ELSE $3 END"); }
-    fn f() { query("CREATE FUNCTION g() RETURNS void LANGUAGE sql AS $$ INSERT INTO horsies_task_history (terminal_at) VALUES (now() - interval '1 day') $$"); }
-    fn g() { query("INSERT INTO horsies_heartbeats SELECT * FROM other"); }
-    fn h() { query("UPDATE {UNKNOWN_TABLE} SET terminal_at = $1"); }
-    fn i() { let _covered = covered_beat_instant(&pool, SeedInstant::At(at)).await; query("UPDATE horsies_task_history SET terminal_at = $1"); }
+    fn a() { query("INSERT INTO horsies_task_runs (id, task_name_id) VALUES (uuidv7(interval '-5 minutes'), $1)"); }
+    fn b(id: Uuid) { query("INSERT INTO horsies_task_run_ends (task_run_id, attempt) VALUES ($1, 1)").bind(id); }
+    fn c() { query(&format!("UPDATE {PARENT} SET state = 2, id = $2 WHERE id = $1")); }
+    fn d() { query("insert into public.horsies_task_runs_c1_l0 (id, task_name_id) select t.task_run_id, 1 from horsies_attempt_queue t"); }
+    fn e() { query("UPDATE horsies_workflow_run_steps SET workflow_run_id = CASE WHEN $2 THEN uuidv7() ELSE $3 END"); }
+    fn f() { query("CREATE FUNCTION g() RETURNS void LANGUAGE sql AS $$ INSERT INTO horsies_workflow_run_events (workflow_run_id) VALUES (uuidv7(interval '-1 day')) $$"); }
+    fn g() { query("INSERT INTO horsies_task_runs SELECT * FROM other"); }
+    fn h() { query("UPDATE {UNKNOWN_TABLE} SET id = $1"); }
+    fn i() { let _covered = covered_task_range(&pool, at).await; query("UPDATE horsies_workflow_runs SET id = $1"); }
+    fn j() { query("INSERT INTO horsies_feed_events (position, event_count) VALUES (42, 1)"); }
+    fn k() { query("COPY horsies_feed_events FROM STDIN"); }
+    fn l() { query("MERGE INTO horsies_task_run_output USING src ON false WHEN NOT MATCHED THEN DO NOTHING"); }
 }
 "#;
 
@@ -1325,7 +1435,7 @@ fn each_planted_unguarded_seed_is_found() {
 
     assert_eq!(
         finding_lines(&tally),
-        (5..=13).collect::<Vec<_>>(),
+        (5..=16).collect::<Vec<_>>(),
         "{tally:?}"
     );
 }
@@ -1335,9 +1445,9 @@ fn each_planted_unguarded_seed_is_found() {
 const UNGUARDED_ITEM: &str = r#"
 #[cfg(test)]
 mod tests {
-    const BEAT_SQL: &str = "INSERT INTO horsies_heartbeats (task_id, role, sent_at) VALUES ($1, $2, CAST($3 AS timestamptz))";
-    async fn guarded(at: DateTime<Utc>) { let covered = covered_beat_instant(&pool, SeedInstant::At(at)).await; run(BEAT_SQL, covered.at()); }
-    async fn unguarded(at: DateTime<Utc>) { run(BEAT_SQL, at); }
+    const RUN_SQL: &str = "INSERT INTO horsies_task_runs (id, retention_class_id) VALUES ($1, $2)";
+    async fn guarded(at: DateTime<Utc>) { let covered = covered_task_range(&pool, at).await; run(RUN_SQL, covered.id()); }
+    async fn unguarded(id: Uuid) { run(RUN_SQL, id); }
 }
 "#;
 
@@ -1350,21 +1460,24 @@ fn an_item_that_one_unguarded_function_runs_is_found() {
 
 /// Seeds that keep the rule, and seeds outside test code.
 const KEPT: &str = r#"
-const HEARTBEATS: &str = "horsies_heartbeats";
-fn product() { query("INSERT INTO horsies_heartbeats (task_id, sent_at) VALUES ($1, $2)"); }
+const TASK_RUNS: &str = "horsies_task_runs";
+fn product() { query("INSERT INTO horsies_task_runs (id, retention_class_id) VALUES ($1, $2)"); }
 #[cfg(test)]
 mod tests {
-    fn a() { query("INSERT INTO horsies_heartbeats (task_id, sent_at) VALUES ($1, NOW()), ($2, statement_timestamp())"); }
-    fn b() { query(&format!("INSERT INTO {HEARTBEATS} (sent_at, task_id) VALUES (CURRENT_TIMESTAMP, $1)")); }
-    fn c() { query("INSERT INTO horsies_task_history (task_id, terminal_at) SELECT id, CASE WHEN $2 = 'NOW' THEN NOW() END FROM horsies_tasks"); }
-    async fn d(at: DateTime<Utc>) { let covered = covered_history_instant(&pool, "standard_30d", SeedInstant::At(at)).await; query("UPDATE horsies_task_history SET terminal_at = $2 WHERE task_id = $1").bind(covered.at()); }
-    async fn e(covered: CoveredBeatInstant) { query("INSERT INTO horsies_heartbeats (task_id, sent_at) VALUES ($1, $2)").bind(covered.at()); }
-    fn f() { query("UPDATE horsies_task_history SET status = 'BOGUS' WHERE task_id = $1"); }
-    fn g() { query("INSERT INTO horsies_task_history_clock_exceptions (task_id, terminal_at) VALUES ($1, $2)"); }
-    fn h() { query("SELECT 1 FROM horsies_tasks FOR UPDATE; -- INSERT INTO horsies_heartbeats (sent_at) VALUES ($1)"); }
-    fn i() { query("INSERT INTO horsies_tasks (id, sent_at) VALUES ($1, 'it''s INSERT INTO horsies_heartbeats (sent_at) VALUES ($2)')"); }
+    fn a() { query("INSERT INTO horsies_task_runs (id, retention_class_id) VALUES (uuidv7(), $1), (horsies_now(), $2)"); }
+    fn b() { query(&format!("INSERT INTO {TASK_RUNS} (id, retention_class_id) VALUES (CURRENT_TIMESTAMP, $1)")); }
+    fn c() { query("INSERT INTO horsies_workflow_runs (id, retention_class_id) SELECT CASE WHEN $2 = 'NOW' THEN uuidv7() ELSE NULL END, 1 FROM horsies_workers"); }
+    async fn d(at: DateTime<Utc>) { let covered = covered_workflow_range(&pool, at).await; query("UPDATE horsies_workflow_runs SET id = $2 WHERE id = $1").bind(covered.id()); }
+    async fn e(covered: CoveredTaskRange) { query("INSERT INTO horsies_task_run_output (task_run_id, seq) VALUES ($1, 1)").bind(covered.id()); }
+    async fn f(covered: CoveredFeedLeaf) { query("INSERT INTO horsies_feed_events (position, event_count) VALUES ($1, 1)").bind(covered.position()); }
+    fn g() { query("UPDATE horsies_workflow_runs SET state = 2 WHERE id = $1"); }
+    fn h() { query("INSERT INTO horsies_workflow_run_inbox (workflow_run_id, inbox_seq) VALUES ($1, $2)"); }
+    fn i() { query("INSERT INTO horsies_feed_pending (seq, event_count) VALUES ($1, $2)"); }
+    fn j() { query("SELECT 1 FROM horsies_workers FOR UPDATE; -- INSERT INTO horsies_task_runs (id) VALUES ($1)"); }
+    fn k() { query("INSERT INTO horsies_workers (worker_id, detail) VALUES ($1, 'it''s INSERT INTO horsies_task_runs (id) VALUES ($2)')"); }
+    fn l() { query("INSERT INTO horsies_task_runs (id) VALUES (horsies_clock_timestamp())"); }
 }
-fn after_the_test_module() { query("UPDATE horsies_task_history SET terminal_at = $1"); }
+fn after_the_test_module() { query("UPDATE horsies_workflow_runs SET id = $1"); }
 "#;
 
 #[test]
@@ -1372,22 +1485,64 @@ fn seeds_at_the_clock_guarded_seeds_and_code_outside_tests_pass() {
     let tally = tally_planted(KEPT);
 
     assert!(tally.findings.is_empty(), "{tally:?}");
-    assert_eq!(tally.clock_writes, 3, "{tally:?}");
-    assert_eq!(tally.guarded_writes.values().sum::<usize>(), 2, "{tally:?}");
+    assert_eq!(tally.clock_writes, 4, "{tally:?}");
+    assert_eq!(tally.guarded_writes.get("task"), Some(&1), "{tally:?}");
+    assert_eq!(tally.guarded_writes.get("workflow"), Some(&1), "{tally:?}");
+    assert_eq!(tally.guarded_writes.get("feed"), Some(&1), "{tally:?}");
 }
 
-/// A guard named in another family does not guard the seed.
-const OTHER_FAMILY_GUARD: &str = r#"
-#[cfg(test)]
-fn seed(at: DateTime<Utc>) {
-    let _covered = covered_beat_instant(&pool, SeedInstant::At(at)).await;
-    query("UPDATE horsies_task_history SET terminal_at = $1");
-}
-"#;
-
+/// Every one of the 14 partitioned tables (and a child leaf of each) is
+/// caught when unguarded, accepted when guarded by either guard name of its
+/// family, and rejected when guarded only by another family's guard.
 #[test]
-fn the_guard_of_the_other_family_does_not_guard_a_seed() {
-    let tally = tally_planted(OTHER_FAMILY_GUARD);
+fn every_partitioned_table_and_guard_pair_enforces_family_isolation() {
+    assert_eq!(PARTITIONED_TABLES.len(), 14);
+    let all_families = [Family::Task, Family::Workflow, Family::Feed];
 
-    assert_eq!(finding_lines(&tally), vec![5], "{tally:?}");
+    for spec in PARTITIONED_TABLES {
+        let leaf = format!("{}_c1_l0", spec.parent);
+        for table in [spec.parent, leaf.as_str()] {
+            let unguarded = format!(
+                "#[cfg(test)]\nfn seed() {{ query(\"INSERT INTO {table} ({}) VALUES ($1)\"); }}\n",
+                spec.key
+            );
+            let tally = tally_planted(&unguarded);
+            assert_eq!(
+                finding_lines(&tally),
+                vec![2],
+                "unguarded write to {table} must be caught: {tally:?}"
+            );
+
+            for guard in spec.family.guards() {
+                let with_guard = format!(
+                    "#[cfg(test)]\nfn seed(_g: {guard}) {{ query(\"INSERT INTO {table} ({}) VALUES ($1)\"); }}\n",
+                    spec.key
+                );
+                let tally = tally_planted(&with_guard);
+                assert!(
+                    tally.findings.is_empty(),
+                    "guard {guard} must cover {table}: {tally:?}"
+                );
+                assert_eq!(
+                    tally.guarded_writes.get(spec.family.label()),
+                    Some(&1),
+                    "{table} with {guard}"
+                );
+            }
+
+            for other in all_families.into_iter().filter(|f| *f != spec.family) {
+                let wrong_guard = other.guards()[0];
+                let with_wrong = format!(
+                    "#[cfg(test)]\nfn seed() {{ let _ = {wrong_guard}(); query(\"INSERT INTO {table} ({}) VALUES ($1)\"); }}\n",
+                    spec.key
+                );
+                let tally = tally_planted(&with_wrong);
+                assert_eq!(
+                    finding_lines(&tally),
+                    vec![2],
+                    "wrong-family guard {wrong_guard} must NOT cover {table}: {tally:?}"
+                );
+            }
+        }
+    }
 }

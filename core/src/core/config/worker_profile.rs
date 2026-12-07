@@ -37,6 +37,7 @@
 //! object refuses an unknown key.
 
 use std::collections::BTreeMap;
+use std::num::NonZeroU64;
 use std::time::Duration;
 
 use serde::{de::Error as _, Deserialize, Deserializer, Serialize, Serializer};
@@ -44,7 +45,8 @@ use serde::{de::Error as _, Deserialize, Deserializer, Serialize, Serializer};
 use super::bounded::BoundedU32;
 use super::child_sizing::{
     parent_pool_connections, shared_async_executor_threads, shared_async_pool_connections,
-    shared_thread_pool_connections, DEFAULT_ISOLATED_POOL_CONNECTIONS,
+    shared_thread_pool_connections, validate_database_step_connections,
+    DEFAULT_DATABASE_STEP_CONNECTIONS, DEFAULT_ISOLATED_POOL_CONNECTIONS,
     DEFAULT_TASK_SEND_POOL_CONNECTIONS, FINALIZE_BATCH_FLUSHERS, PARENT_POOL_CLAIM_CONNECTIONS,
     PARENT_POOL_MIN_CONNECTIONS, PARENT_POOL_RESERVE,
 };
@@ -124,6 +126,8 @@ pub type SharedThreadSeats = BoundedU32<1, MAX_SEATS_PER_SHARED_THREAD_CHILD>;
 pub type PoolConnectionCount = BoundedU32<1, MAX_CHILD_POOL_CONNECTIONS>;
 /// Connections that a pool keeps open, 0 to [`MAX_CHILD_POOL_CONNECTIONS`].
 pub type PoolMinSize = BoundedU32<0, MAX_CHILD_POOL_CONNECTIONS>;
+/// Per-child connection count for database steps, 0 to [`MAX_CHILD_POOL_CONNECTIONS`].
+pub type DatabaseStepConnectionCount = BoundedU32<0, MAX_CHILD_POOL_CONNECTIONS>;
 /// Threads of a default executor, 1 to [`MAX_EXECUTOR_THREADS`].
 pub type ExecutorThreadCount = BoundedU32<1, MAX_EXECUTOR_THREADS>;
 
@@ -444,6 +448,14 @@ pub struct SharedAsyncChildren {
     pub executor: ExecutorThreadsSetting,
     #[serde(default = "default_task_send_pool")]
     pub task_send_pool: PoolSize,
+    /// Maximum time in milliseconds a closing shared async child waits to
+    /// drain running seats before being stopped (`> 0` when set).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_drain_time_ms: Option<NonZeroU64>,
+    /// Per-child connection count reserved for database steps (`0` disables;
+    /// must not exceed `database.pool_size`).
+    #[serde(default = "default_database_step_connections")]
+    pub database_step_connections: DatabaseStepConnectionCount,
 }
 
 impl SharedAsyncChildren {
@@ -457,6 +469,8 @@ impl SharedAsyncChildren {
             pool: SharedPool::default(),
             executor: executor_threads_from_seats(),
             task_send_pool: default_task_send_pool(),
+            max_drain_time_ms: None,
+            database_step_connections: default_database_step_connections(),
         }
     }
 
@@ -498,6 +512,14 @@ pub struct SharedThreadChildren {
     pub pool: SharedPool,
     #[serde(default = "default_task_send_pool")]
     pub task_send_pool: PoolSize,
+    /// Maximum time in milliseconds a closing shared thread child waits to
+    /// drain running seats before being stopped (`> 0` when set).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_drain_time_ms: Option<NonZeroU64>,
+    /// Per-child connection count reserved for database steps (`0` disables;
+    /// must not exceed `database.pool_size`).
+    #[serde(default = "default_database_step_connections")]
+    pub database_step_connections: DatabaseStepConnectionCount,
 }
 
 impl SharedThreadChildren {
@@ -509,6 +531,8 @@ impl SharedThreadChildren {
             recycle: SharedRecycle::default(),
             pool: SharedPool::default(),
             task_send_pool: default_task_send_pool(),
+            max_drain_time_ms: None,
+            database_step_connections: default_database_step_connections(),
         }
     }
 
@@ -868,6 +892,8 @@ const DEFAULT_ISOLATED_POOL: PoolConnectionCount =
     PoolConnectionCount::from_constant(DEFAULT_ISOLATED_POOL_CONNECTIONS);
 const DEFAULT_TASK_SEND_POOL: PoolConnectionCount =
     PoolConnectionCount::from_constant(DEFAULT_TASK_SEND_POOL_CONNECTIONS);
+const DEFAULT_DATABASE_STEP_POOL: DatabaseStepConnectionCount =
+    DatabaseStepConnectionCount::from_constant(DEFAULT_DATABASE_STEP_CONNECTIONS);
 
 fn no_task_limit() -> TaskLimitSetting {
     TaskLimitSetting::NoTaskLimit {}
@@ -899,6 +925,10 @@ fn default_isolated_pool_size() -> PoolSize {
 
 fn default_task_send_pool() -> PoolSize {
     PoolSize::new(DEFAULT_TASK_SEND_POOL)
+}
+
+fn default_database_step_connections() -> DatabaseStepConnectionCount {
+    DEFAULT_DATABASE_STEP_POOL
 }
 
 fn pool_size_from_seats() -> PoolSizeSetting {
@@ -1248,14 +1278,13 @@ fn profile_parent_pool_error(name: &str, profile: &WorkerProfile) -> Option<Hors
                 ),
                 &[
                     format!(
-                        "minimum = claim loop {PARENT_POOL_CLAIM_CONNECTIONS} + steady flushers \
-                         of the batched success write {FINALIZE_BATCH_FLUSHERS} + reserve \
-                         {PARENT_POOL_RESERVE}"
+                        "minimum = claim loop {PARENT_POOL_CLAIM_CONNECTIONS} + steady end-batch \
+                         flushers {FINALIZE_BATCH_FLUSHERS} + reserve {PARENT_POOL_RESERVE}"
                     ),
-                    "the claim loop and the steady flushers hold their connections while the \
-                     worker is busy; the reserve is for the reaper, the claimer heartbeat and \
-                     the writes of failures, retries and workflow nodes, which otherwise wait \
-                     for the pool timeout and fail"
+                    "the claim loop and the steady end-batch flushers hold their connections \
+                     while the worker is busy; the reserve is for the reaper, the worker beat, \
+                     and the writes of failures, retries, and workflow transitions, which \
+                     otherwise wait for the pool timeout and fail"
                         .to_owned(),
                 ],
                 format!(
@@ -1449,6 +1478,53 @@ pub fn worker_profiles_claim_errors(
         })
         .collect();
     profile_set_claim_errors(&checked, prefetch_buffer)
+}
+
+/// Refuse any shared child pool whose `database_step_connections` exceeds
+/// `database.pool_size`. Profiles that already failed shape checks are
+/// skipped. Pure.
+pub fn worker_profiles_database_step_errors(
+    profiles: &BTreeMap<String, input::WorkerProfile>,
+    database_pool_size: u32,
+) -> Vec<HorsiesError> {
+    let mut errors = Vec::new();
+    for (name, profile) in profiles {
+        let Ok(checked) = profile.checked(name) else {
+            continue;
+        };
+        let path = profile_path(name);
+        if let SharedAsyncSetting::SharedAsyncChildren(children) = checked.shared_async {
+            if let Err(msg) = validate_database_step_connections(
+                children.database_step_connections.get(),
+                database_pool_size,
+            ) {
+                errors.push(profile_error(
+                    format!("{path}.shared_async.database_step_connections: {msg}"),
+                    &[],
+                    format!(
+                        "set database_step_connections to {database_pool_size} or less, or 0 to \
+                         disable"
+                    ),
+                ));
+            }
+        }
+        if let SharedThreadSetting::SharedThreadChildren(children) = checked.shared_thread {
+            if let Err(msg) = validate_database_step_connections(
+                children.database_step_connections.get(),
+                database_pool_size,
+            ) {
+                errors.push(profile_error(
+                    format!("{path}.shared_thread.database_step_connections: {msg}"),
+                    &[],
+                    format!(
+                        "set database_step_connections to {database_pool_size} or less, or 0 to \
+                         disable"
+                    ),
+                ));
+            }
+        }
+    }
+    errors
 }
 
 /// The profile that a worker runs, by its name in the profile set (Python
@@ -2288,12 +2364,11 @@ mod tests {
         assert_eq!(
             refusal.notes,
             [
-                "minimum = claim loop 1 + steady flushers of the batched success write 2 + \
-                 reserve 2",
-                "the claim loop and the steady flushers hold their connections while the \
-                 worker is busy; the reserve is for the reaper, the claimer heartbeat and the \
-                 writes of failures, retries and workflow nodes, which otherwise wait for the \
-                 pool timeout and fail",
+                "minimum = claim loop 1 + steady end-batch flushers 2 + reserve 2",
+                "the claim loop and the steady end-batch flushers hold their connections while \
+                 the worker is busy; the reserve is for the reaper, the worker beat, and the \
+                 writes of failures, retries, and workflow transitions, which otherwise wait for \
+                 the pool timeout and fail",
             ],
         );
         assert_eq!(
@@ -2692,5 +2767,75 @@ mod tests {
             "values outside their bounds: worker_profiles['p'].isolated.count, \
              worker_profiles['p'].drain_timeout",
         );
+    }
+
+    #[test]
+    fn shared_pool_max_drain_time_and_database_step_connections() {
+        let async_children = SharedAsyncChildren::new(bounded(1), bounded(4));
+        assert_eq!(async_children.max_drain_time_ms, None);
+        assert_eq!(async_children.database_step_connections.get(), 0);
+
+        let thread_children = SharedThreadChildren::new(bounded(1), bounded(4));
+        assert_eq!(thread_children.max_drain_time_ms, None);
+        assert_eq!(thread_children.database_step_connections.get(), 0);
+
+        let valid = parsed(json!({
+            "shared_async": {
+                "kind": "shared_async_children",
+                "count": 1,
+                "seats": 4,
+                "max_drain_time_ms": 15_000,
+                "database_step_connections": 2,
+            },
+            "shared_thread": {
+                "kind": "shared_thread_children",
+                "count": 1,
+                "seats": 4,
+                "max_drain_time_ms": 20_000,
+                "database_step_connections": 3,
+            },
+        }));
+        let SharedAsyncSetting::SharedAsyncChildren(sa) = valid.shared_async else {
+            panic!("shared_async expected");
+        };
+        assert_eq!(sa.max_drain_time_ms.map(NonZeroU64::get), Some(15_000));
+        assert_eq!(sa.database_step_connections.get(), 2);
+
+        let SharedThreadSetting::SharedThreadChildren(st) = valid.shared_thread else {
+            panic!("shared_thread expected");
+        };
+        assert_eq!(st.max_drain_time_ms.map(NonZeroU64::get), Some(20_000));
+        assert_eq!(st.database_step_connections.get(), 3);
+
+        // Zero max_drain_time_ms is refused on the checked form.
+        assert!(serde_json::from_value::<WorkerProfile>(json!({
+            "shared_async": {
+                "kind": "shared_async_children",
+                "count": 1,
+                "seats": 4,
+                "max_drain_time_ms": 0,
+            }
+        }))
+        .is_err());
+        assert!(serde_json::from_value::<WorkerProfile>(json!({
+            "shared_thread": {
+                "kind": "shared_thread_children",
+                "count": 1,
+                "seats": 4,
+                "max_drain_time_ms": 0,
+            }
+        }))
+        .is_err());
+
+        // database_step_connections above MAX_CHILD_POOL_CONNECTIONS is refused.
+        assert!(serde_json::from_value::<WorkerProfile>(json!({
+            "shared_async": {
+                "kind": "shared_async_children",
+                "count": 1,
+                "seats": 4,
+                "database_step_connections": MAX_CHILD_POOL_CONNECTIONS + 1,
+            }
+        }))
+        .is_err());
     }
 }

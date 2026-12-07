@@ -24,7 +24,7 @@
 //! gives another unit.
 
 use std::collections::BTreeMap;
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroU64};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -33,14 +33,14 @@ use crate::core::config::bounded::BoundedU32;
 use crate::core::config::no_member_after_the_tag;
 use crate::core::config::socket::{TcpKeepalivesConfig, TcpUserTimeoutConfig};
 use crate::core::config::worker_profile::{
-    input, select_worker_profile, ChildPreload, ClaimLimits, DrainTimeout, ExecutorThreadCount,
-    ExecutorThreadsSetting, IsolatedChildCount, IsolatedChildren, IsolatedPool, IsolatedRecycle,
-    IsolatedSetting, MemoryLimitSetting, MemoryMb, ParentCpu, ParentPool, PoolConnectionCount,
-    PoolMinSize, PoolSize, PoolSizeSetting, ProfileRequest, ProfileSelectionRefused,
-    SelectedProfile, SharedAsyncChildCount, SharedAsyncChildren, SharedAsyncSeats,
-    SharedAsyncSetting, SharedPool, SharedRecycle, SharedThreadChildCount, SharedThreadChildren,
-    SharedThreadSeats, SharedThreadSetting, TaskCount, TaskLimitSetting, WorkerProfile,
-    MAX_DRAIN_TIMEOUT, MAX_TASK_LIMIT,
+    input, select_worker_profile, ChildPreload, ClaimLimits, DatabaseStepConnectionCount,
+    DrainTimeout, ExecutorThreadCount, ExecutorThreadsSetting, IsolatedChildCount,
+    IsolatedChildren, IsolatedPool, IsolatedRecycle, IsolatedSetting, MemoryLimitSetting, MemoryMb,
+    ParentCpu, ParentPool, PoolConnectionCount, PoolMinSize, PoolSize, PoolSizeSetting,
+    ProfileRequest, ProfileSelectionRefused, SelectedProfile, SharedAsyncChildCount,
+    SharedAsyncChildren, SharedAsyncSeats, SharedAsyncSetting, SharedPool, SharedRecycle,
+    SharedThreadChildCount, SharedThreadChildren, SharedThreadSeats, SharedThreadSetting,
+    TaskCount, TaskLimitSetting, WorkerProfile, MAX_DRAIN_TIMEOUT, MAX_TASK_LIMIT,
 };
 use crate::core::history::identity::key_horizon::KeyHorizon;
 use crate::core::task::{DeclaredErrorCodes, Execution};
@@ -125,6 +125,10 @@ bounded_count!(
     ChildPoolMinSize(PoolMinSize) as "CHILD_POOL_MIN_SIZE"
 );
 bounded_count!(
+    /// Per-child connection count for database steps (0 disables).
+    DatabaseStepConnections(DatabaseStepConnectionCount) as "DATABASE_STEP_CONNECTIONS"
+);
+bounded_count!(
     /// Threads of the default executor of a shared async child.
     DefaultExecutorThreadCount(ExecutorThreadCount) as "DEFAULT_EXECUTOR_THREADS"
 );
@@ -156,15 +160,13 @@ pub use config_sections::{
     ManifestBoundRefused, PayloadField, RecoveryField, ResilienceField, RetentionField,
 };
 pub use sections::{
-    AuditIntervalMs, CapableWorkerGraceMs, CheckIntervalMs, ClaimedStaleThresholdMs,
-    DeleteBatchSize, HeartbeatIntervalMs, HeartbeatLeafHorizonHours, HeldResultsBudgetChoice,
-    HistoryLeafHorizonDays, MaintenanceIntervalSeconds, OutageToleranceManifest, PausedAgeMicros,
-    PausedWorkflowExpiry, PayloadBytes, PayloadLimit, PayloadManifest, PollIntervalMs,
-    QueueRetention, RecoveryGraceMs, RecoveryManifest, RecoveryPassLimit, ResilienceManifest,
-    RetentionManifest, RetentionPeriodDays, RetryAttemptCount, RetryAttemptLimit, RetryInitialMs,
-    RetryMaxMs, SnapshotIntervalMs, StaleThresholdMs, SweepIntervalSeconds,
-    TerminalRecordRetention, TerminalRecordRetentionHours, WorkerStateRetention,
-    WorkerStateRetentionHours, MAX_PAUSED_AGE_MICROS, MAX_PAYLOAD_BYTES,
+    BeatIntervalMs, CheckIntervalMs, ClaimLeaseMs, ClusterWindowDays, DeleteBatchSize,
+    HeldResultsBudgetChoice, LivenessMarginMs, MaintenanceIntervalSeconds, OutageToleranceManifest,
+    PayloadBytes, PayloadLimit, PayloadManifest, PollIntervalMs, QueueRetention, RecoveryManifest,
+    ResilienceManifest, RetentionManifest, RetentionPeriodDays, RetryAttemptCount,
+    RetryAttemptLimit, RetryInitialMs, RetryMaxMs, SelfStopAfterMs, ShutdownWaitLimitMs,
+    SnapshotIntervalMs, SweepIntervalSeconds, WakeUpCrashLimit, WakeUpCrashLimitChoice,
+    WakeUpLingerMs, WakeUpTimeLimitMs, WakeUpTimeSliceMs, MAX_PAYLOAD_BYTES,
 };
 
 /// The manifest version. Only the parser constructs it, and it accepts only
@@ -646,6 +648,80 @@ pub enum Isolated {
     NoChildren,
 }
 
+/// Largest shared-child `max_drain_time_ms` accepted by the manifest.
+pub const MAX_DRAIN_TIME_MS: u64 = u64::MAX;
+
+/// Maximum time a closing shared child waits to drain running seats, in
+/// milliseconds: `1..=MAX_DRAIN_TIME_MS`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "u64", into = "u64")]
+pub struct MaxDrainTimeMs(NonZeroU64);
+
+impl MaxDrainTimeMs {
+    pub const fn get(self) -> u64 {
+        self.0.get()
+    }
+
+    pub const fn non_zero(self) -> NonZeroU64 {
+        self.0
+    }
+}
+
+impl TryFrom<u64> for MaxDrainTimeMs {
+    type Error = String;
+
+    fn try_from(value: u64) -> Result<Self, Self::Error> {
+        NonZeroU64::new(value)
+            .map(Self)
+            .ok_or_else(|| "max_drain_time_ms must be at least 1 millisecond".to_owned())
+    }
+}
+
+impl From<MaxDrainTimeMs> for u64 {
+    fn from(value: MaxDrainTimeMs) -> Self {
+        value.0.get()
+    }
+}
+
+impl ManifestValue for MaxDrainTimeMs {
+    const VALUE_TYPE: ValueType = ValueType::Int(IntBound {
+        name: "MAX_DRAIN_TIME_MS",
+        min: 1,
+        max: MAX_DRAIN_TIME_MS,
+    });
+}
+
+/// Optional maximum time a closing shared child waits to drain running seats.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+)]
+#[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
+pub enum MaxDrainTimeChoice {
+    /// Wait at most `ms` milliseconds before stopping the child.
+    Milliseconds { ms: MaxDrainTimeMs },
+    /// Not set.
+    #[serde(deserialize_with = "no_member_after_the_tag")]
+    NotSet,
+}
+
+impl MaxDrainTimeChoice {
+    pub const fn to_config(self) -> Option<NonZeroU64> {
+        match self {
+            Self::Milliseconds { ms } => Some(ms.non_zero()),
+            Self::NotSet => None,
+        }
+    }
+
+    pub const fn of_config(value: Option<NonZeroU64>) -> Self {
+        match value {
+            Some(ms) => Self::Milliseconds {
+                ms: MaxDrainTimeMs(ms),
+            },
+            None => Self::NotSet,
+        }
+    }
+}
+
 /// The shared async children of a profile.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
@@ -661,6 +737,8 @@ pub enum SharedAsync {
         pool: SharedPoolManifest,
         executor: DefaultExecutor,
         task_send_pool: ChildPoolConnections,
+        max_drain_time: MaxDrainTimeChoice,
+        database_step_connections: DatabaseStepConnections,
     },
     /// The profile starts no shared async children.
     NoChildren,
@@ -680,6 +758,8 @@ pub enum SharedThread {
         recycle: SharedRecycleManifest,
         pool: SharedPoolManifest,
         task_send_pool: ChildPoolConnections,
+        max_drain_time: MaxDrainTimeChoice,
+        database_step_connections: DatabaseStepConnections,
     },
     /// The profile starts no shared thread children.
     NoChildren,
@@ -1090,6 +1170,8 @@ impl SharedAsync {
                 pool,
                 executor,
                 task_send_pool,
+                max_drain_time,
+                database_step_connections,
             } => SharedAsyncSetting::SharedAsyncChildren(SharedAsyncChildren {
                 count: count.0,
                 seats: seats.0,
@@ -1097,6 +1179,8 @@ impl SharedAsync {
                 pool: pool.setting(),
                 executor: executor.setting(),
                 task_send_pool: PoolSize::new(task_send_pool.0),
+                max_drain_time_ms: max_drain_time.to_config(),
+                database_step_connections: database_step_connections.0,
             }),
             Self::NoChildren => SharedAsyncSetting::NoSharedAsyncChildren {},
         }
@@ -1112,12 +1196,16 @@ impl SharedThread {
                 recycle,
                 pool,
                 task_send_pool,
+                max_drain_time,
+                database_step_connections,
             } => SharedThreadSetting::SharedThreadChildren(SharedThreadChildren {
                 count: count.0,
                 seats: seats.0,
                 recycle: recycle.setting(),
                 pool: pool.setting(),
                 task_send_pool: PoolSize::new(task_send_pool.0),
+                max_drain_time_ms: max_drain_time.to_config(),
+                database_step_connections: database_step_connections.0,
             }),
             Self::NoChildren => SharedThreadSetting::NoSharedThreadChildren {},
         }

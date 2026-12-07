@@ -1,11 +1,12 @@
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 use super::app_databases::AppDatabases;
 use super::broker::{PostgresConfig, PostgresConfigError};
 use super::no_member_after_the_tag;
-use super::outage_tolerance::OutageTolerance;
+use super::outage_tolerance::{OutageLimit, OutageTolerance};
 use super::payload::PayloadPolicy;
 use super::queue::{CustomQueueConfig, QueueMode, DEFAULT_QUEUE_NAME};
 use super::recovery::{RecoveryConfig, RecoveryConfigError};
@@ -14,9 +15,13 @@ use super::retention::RetentionConfig;
 use super::schedule::ScheduleConfig;
 use super::worker_profile::input::WorkerProfile;
 use super::worker_profile::{
-    describe_config_profile, worker_profiles_claim_errors, worker_profiles_shape_errors,
+    describe_config_profile, worker_profiles_claim_errors, worker_profiles_database_step_errors,
+    worker_profiles_shape_errors,
 };
-use crate::core::defaults::{DEFAULT_CLAIM_LEASE_MS, MAX_CLAIM_RENEW_AGE_MS};
+use crate::core::defaults::{
+    BATCHES_AT_ONCE_MAXIMUM, DEFAULT_BATCHES_AT_ONCE, DEFAULT_CLAIM_LEASE_MS,
+    DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS, MAX_CLAIM_RENEW_AGE_MS,
+};
 use crate::core::error::HorsiesError;
 use crate::core::history::identity::key_horizon::KeyHorizon;
 
@@ -118,6 +123,16 @@ pub struct AppConfig {
     #[serde(default)]
     pub resend_on_transient_error: bool,
 
+    /// Concurrent batch calls budgeted against PostgreSQL's shared lock table
+    /// (`0..=BATCHES_AT_ONCE_MAXIMUM`, default `4`).
+    #[serde(default = "default_batches_at_once")]
+    pub batches_at_once: u32,
+
+    /// Shared lock table entries reserved for non-horsies applications sharing
+    /// the PostgreSQL server (default `1_000`).
+    #[serde(default = "default_lock_entries_for_other_apps")]
+    pub lock_entries_for_other_apps: u32,
+
     /// The app databases of the app, by name: the databases whose
     /// transactions a send in the caller's transaction joins. The producer
     /// manifest of the app's handle carries them, so the handle of a worker
@@ -162,6 +177,14 @@ fn default_queue_mode() -> QueueMode {
 
 fn default_max_claim_renew_age_ms() -> u32 {
     MAX_CLAIM_RENEW_AGE_MS
+}
+
+fn default_batches_at_once() -> u32 {
+    DEFAULT_BATCHES_AT_ONCE
+}
+
+fn default_lock_entries_for_other_apps() -> u32 {
+    DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS
 }
 
 /// Validation error for AppConfig.
@@ -299,6 +322,8 @@ impl AppConfig {
             worker_profiles: BTreeMap::new(),
             schedule: None,
             resend_on_transient_error: false,
+            batches_at_once: default_batches_at_once(),
+            lock_entries_for_other_apps: default_lock_entries_for_other_apps(),
             app_databases: AppDatabases::none(),
         }
     }
@@ -338,6 +363,11 @@ impl AppConfig {
         if let Some(lease) = self.claim_lease_ms {
             lines.push(format!("  claim_lease_ms: {}ms", lease));
         }
+        lines.push(format!("  batches_at_once: {}", self.batches_at_once));
+        lines.push(format!(
+            "  lock_entries_for_other_apps: {}",
+            self.lock_entries_for_other_apps,
+        ));
 
         // Broker config with masked password
         let masked_url = mask_database_url(&self.database.database_url);
@@ -365,32 +395,43 @@ impl AppConfig {
         // Recovery config
         lines.push("  recovery:".to_owned());
         lines.push(format!(
-            "    requeue_stale_claimed: {}",
-            self.recovery.requeue_stale_claimed,
+            "    beat_interval: {}ms",
+            self.recovery.beat_interval_ms,
         ));
         lines.push(format!(
-            "    claimed_stale_threshold: {}ms",
-            self.recovery.claimed_stale_threshold_ms,
+            "    self_stop_after: {}ms",
+            self.recovery.self_stop_after_ms,
         ));
         lines.push(format!(
-            "    fail_stale_running: {}",
-            self.recovery.fail_stale_running,
+            "    liveness_margin: {}ms",
+            self.recovery.liveness_margin_ms,
         ));
         lines.push(format!(
-            "    running_stale_threshold: {}ms",
-            self.recovery.running_stale_threshold_ms,
+            "    claim_lease: {}ms",
+            self.recovery.claim_lease_ms,
+        ));
+        lines.push(format!(
+            "    shutdown_wait_limit: {}ms",
+            self.recovery.shutdown_wait_limit_ms,
+        ));
+        if let Some(limit) = self.recovery.wake_up_crash_limit {
+            lines.push(format!("    wake_up_crash_limit: {}", limit));
+        }
+        lines.push(format!(
+            "    wake_up_time_limit: {}ms",
+            self.recovery.wake_up_time_limit_ms,
+        ));
+        lines.push(format!(
+            "    wake_up_time_slice: {}ms",
+            self.recovery.wake_up_time_slice_ms,
+        ));
+        lines.push(format!(
+            "    wake_up_linger: {}ms",
+            self.recovery.wake_up_linger_ms,
         ));
         lines.push(format!(
             "    check_interval: {}ms",
             self.recovery.check_interval_ms,
-        ));
-        lines.push(format!(
-            "    orphan_task_audit_interval: {}ms",
-            self.recovery.orphan_task_audit_interval_ms,
-        ));
-        lines.push(format!(
-            "    heartbeat_intervals: runner={}ms, claimer={}ms",
-            self.recovery.runner_heartbeat_interval_ms, self.recovery.claimer_heartbeat_interval_ms,
         ));
         lines.push(format!(
             "    worker_state_snapshot_interval: {}ms",
@@ -399,12 +440,16 @@ impl AppConfig {
 
         lines.push("  retention:".to_owned());
         lines.push(format!(
-            "    history_leaf_horizon_days: {}",
-            self.retention.history_leaf_horizon_days,
+            "    worker_snapshot_days: {}",
+            self.retention.worker_snapshot_days,
         ));
         lines.push(format!(
-            "    heartbeat_leaf_horizon_hours: {}",
-            self.retention.heartbeat_leaf_horizon_hours,
+            "    incident_record_days: {}",
+            self.retention.incident_record_days,
+        ));
+        lines.push(format!(
+            "    request_record_days: {}",
+            self.retention.request_record_days,
         ));
         lines.push(format!(
             "    retention_periods: {}",
@@ -529,11 +574,17 @@ impl AppConfig {
             errors.push(AppConfigError::InvalidRetention(error.to_string()));
         }
 
-        // Cluster-wide cap
+        // Cluster-wide cap and batch concurrency
         if self.cluster_wide_cap == (ClusterCapSetting::ClusterCap { tasks: 0 }) {
             errors.push(AppConfigError::InvalidClusterCap(
                 "cluster_wide_cap.tasks must be positive".to_owned(),
             ));
+        }
+        if self.batches_at_once > BATCHES_AT_ONCE_MAXIMUM {
+            errors.push(AppConfigError::InvalidClusterCap(format!(
+                "batches_at_once ({}) must be at most {BATCHES_AT_ONCE_MAXIMUM}",
+                self.batches_at_once,
+            )));
         }
 
         // Prefetch + claim lease validation
@@ -552,25 +603,9 @@ impl AppConfig {
         // Note: claim_lease_ms IS allowed in hard cap mode (prefetch_buffer=0).
         // When set, it overrides the default 60s lease used for crash-recovery safety.
 
-        // Claim lease vs claimer heartbeat: lease must be >= 2x heartbeat
-        // to survive a full heartbeat cycle without premature expiry.
-        let effective_lease_ms = self.claim_lease_ms.unwrap_or(DEFAULT_CLAIM_LEASE_MS);
+        let effective_lease_ms = self.claim_lease_ms.unwrap_or(DEFAULT_CLAIM_LEASE_MS as u32);
         let lease_value_valid =
             self.claim_lease_ms.is_none() || self.claim_lease_ms.unwrap_or(0) > 0;
-        let min_lease = self.recovery.claimer_heartbeat_interval_ms as u32 * 2;
-        if lease_value_valid && effective_lease_ms < min_lease {
-            let source = match self.claim_lease_ms {
-                Some(v) => format!("claim_lease_ms={}", v),
-                None => format!("default lease={}ms", DEFAULT_CLAIM_LEASE_MS),
-            };
-            errors.push(AppConfigError::InvalidPrefetch(format!(
-                "claim lease too short relative to claimer heartbeat: \
-                 effective lease: {}ms ({}), \
-                 claimer_heartbeat_interval_ms: {}ms, \
-                 minimum lease: {}ms (2x heartbeat)",
-                effective_lease_ms, source, self.recovery.claimer_heartbeat_interval_ms, min_lease,
-            )));
-        }
 
         // max_claim_renew_age_ms must be positive (0 would renew no claim)
         // and >= effective lease.
@@ -591,7 +626,8 @@ impl AppConfig {
             && self.prefetch_buffer > 0
         {
             errors.push(AppConfigError::InvalidClusterCap(
-                "cluster_wide_cap incompatible with prefetch mode".to_owned(),
+                "CLUSTER_CAP_WITH_PREFETCH: cluster_wide_cap is incompatible with prefetch mode"
+                    .to_owned(),
             ));
         }
 
@@ -632,6 +668,19 @@ impl AppConfig {
             }
         }
 
+        // Outage tolerance must not exceed worker self_stop_after_ms.
+        if let OutageTolerance::Tolerate { duration, .. } = self.database_outage_tolerance {
+            if duration.millis() > self.recovery.self_stop_after_ms {
+                errors.push(AppConfigError::InvalidOutageTolerance(
+                    RecoveryConfigError::OutageToleranceAboveMaximum {
+                        declared: duration.get(),
+                        maximum: Duration::from_millis(self.recovery.self_stop_after_ms),
+                        limit: OutageLimit::RegainWithinWindow,
+                    },
+                ));
+            }
+        }
+
         // A profile override of the held results budget needs a budget to
         // replace.
         for refusal in self.profile_budget_without_tolerance() {
@@ -645,6 +694,11 @@ impl AppConfig {
             errors.push(AppConfigError::InvalidWorkerProfile(refusal));
         }
         for refusal in worker_profiles_claim_errors(&self.worker_profiles, self.prefetch_buffer) {
+            errors.push(AppConfigError::InvalidWorkerProfile(refusal));
+        }
+        for refusal in
+            worker_profiles_database_step_errors(&self.worker_profiles, self.database.pool_size)
+        {
             errors.push(AppConfigError::InvalidWorkerProfile(refusal));
         }
 
@@ -763,6 +817,8 @@ mod tests {
             worker_profiles: std::collections::BTreeMap::new(),
             schedule: None,
             resend_on_transient_error: false,
+            batches_at_once: DEFAULT_BATCHES_AT_ONCE,
+            lock_entries_for_other_apps: DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
             app_databases: crate::core::config::app_databases::AppDatabases::none(),
         };
         assert!(config.validate().is_empty());
@@ -799,6 +855,8 @@ mod tests {
             worker_profiles: std::collections::BTreeMap::new(),
             schedule: None,
             resend_on_transient_error: false,
+            batches_at_once: DEFAULT_BATCHES_AT_ONCE,
+            lock_entries_for_other_apps: DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
             app_databases: crate::core::config::app_databases::AppDatabases::none(),
         };
         assert!(config.validate().is_empty());
@@ -846,6 +904,8 @@ mod tests {
             worker_profiles: std::collections::BTreeMap::new(),
             schedule: None,
             resend_on_transient_error: false,
+            batches_at_once: DEFAULT_BATCHES_AT_ONCE,
+            lock_entries_for_other_apps: DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
             app_databases: crate::core::config::app_databases::AppDatabases::none(),
         };
         let errors = config.validate();
@@ -871,6 +931,8 @@ mod tests {
             worker_profiles: std::collections::BTreeMap::new(),
             schedule: None,
             resend_on_transient_error: false,
+            batches_at_once: DEFAULT_BATCHES_AT_ONCE,
+            lock_entries_for_other_apps: DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
             app_databases: crate::core::config::app_databases::AppDatabases::none(),
         };
         let errors = config.validate();
@@ -896,6 +958,8 @@ mod tests {
             worker_profiles: std::collections::BTreeMap::new(),
             schedule: None,
             resend_on_transient_error: false,
+            batches_at_once: DEFAULT_BATCHES_AT_ONCE,
+            lock_entries_for_other_apps: DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
             app_databases: crate::core::config::app_databases::AppDatabases::none(),
         };
         let errors = config.validate();
@@ -913,7 +977,6 @@ mod tests {
             database: valid_database(),
             cluster_wide_cap: ClusterCapSetting::ClusterCap { tasks: 100 },
             prefetch_buffer: 5,
-            // Must be >= 2x claimer_heartbeat_interval_ms (default 30_000ms).
             claim_lease_ms: Some(60_000),
             max_claim_renew_age_ms: 180_000,
             recovery: RecoveryConfig::default(),
@@ -922,6 +985,8 @@ mod tests {
             worker_profiles: std::collections::BTreeMap::new(),
             schedule: None,
             resend_on_transient_error: false,
+            batches_at_once: DEFAULT_BATCHES_AT_ONCE,
+            lock_entries_for_other_apps: DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
             app_databases: crate::core::config::app_databases::AppDatabases::none(),
         };
         let errors = config.validate();
@@ -961,6 +1026,8 @@ mod tests {
             worker_profiles: std::collections::BTreeMap::new(),
             schedule: None,
             resend_on_transient_error: false,
+            batches_at_once: DEFAULT_BATCHES_AT_ONCE,
+            lock_entries_for_other_apps: DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
             app_databases: crate::core::config::app_databases::AppDatabases::none(),
         };
         let errors = config.validate();
@@ -991,6 +1058,8 @@ mod tests {
             worker_profiles: std::collections::BTreeMap::new(),
             schedule: None,
             resend_on_transient_error: false,
+            batches_at_once: DEFAULT_BATCHES_AT_ONCE,
+            lock_entries_for_other_apps: DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
             app_databases: crate::core::config::app_databases::AppDatabases::none(),
         };
         let errors = config.validate();
@@ -1024,6 +1093,8 @@ mod tests {
             worker_profiles: std::collections::BTreeMap::new(),
             schedule: None,
             resend_on_transient_error: false,
+            batches_at_once: DEFAULT_BATCHES_AT_ONCE,
+            lock_entries_for_other_apps: DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
             app_databases: crate::core::config::app_databases::AppDatabases::none(),
         };
         let errors = config.validate();
@@ -1102,6 +1173,8 @@ mod tests {
             worker_profiles: std::collections::BTreeMap::new(),
             schedule: None,
             resend_on_transient_error: false,
+            batches_at_once: DEFAULT_BATCHES_AT_ONCE,
+            lock_entries_for_other_apps: DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
             app_databases: crate::core::config::app_databases::AppDatabases::none(),
         };
         let output = config.format_for_logging();
@@ -1133,6 +1206,8 @@ mod tests {
             worker_profiles: std::collections::BTreeMap::new(),
             schedule: None,
             resend_on_transient_error: false,
+            batches_at_once: DEFAULT_BATCHES_AT_ONCE,
+            lock_entries_for_other_apps: DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
             app_databases: crate::core::config::app_databases::AppDatabases::none(),
         }
     }
@@ -1148,7 +1223,6 @@ mod tests {
     #[test]
     fn claim_lease_ms_with_no_prefetch_accepted() {
         let mut config = default_config();
-        // Must be >= 2x claimer_heartbeat_interval_ms (default 30_000ms).
         config.claim_lease_ms = Some(60_000);
         assert!(config.validate().is_empty());
     }
@@ -1167,7 +1241,6 @@ mod tests {
     #[test]
     fn claim_lease_ms_positive_is_valid() {
         let mut config = default_config();
-        // Must be >= 2x claimer_heartbeat_interval_ms (default 30_000ms).
         config.claim_lease_ms = Some(60_000);
         assert!(config.validate().is_empty());
     }
@@ -1207,6 +1280,11 @@ mod tests {
         assert_eq!(config.max_claim_renew_age_ms, MAX_CLAIM_RENEW_AGE_MS);
         assert!(config.schedule.is_none());
         assert!(!config.resend_on_transient_error);
+        assert_eq!(config.batches_at_once, DEFAULT_BATCHES_AT_ONCE);
+        assert_eq!(
+            config.lock_entries_for_other_apps,
+            DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS
+        );
     }
 
     #[test]
@@ -2398,13 +2476,13 @@ EXTRA
         use crate::core::error::HorsiesErrorCode;
 
         let mut single = default_config();
-        single.retention.history_leaf_horizon_days = 1;
+        single.retention.worker_snapshot_days = 0;
         let error = config_refusal(&single);
         assert_eq!(error.code, Some(HorsiesErrorCode::ConfigInvalidRetention));
 
         let mut collected = default_config();
-        collected.retention.history_leaf_horizon_days = 1;
-        collected.retention.heartbeat_leaf_horizon_hours = 1;
+        collected.retention.worker_snapshot_days = 0;
+        collected.retention.incident_record_days = 0;
         let error = config_refusal(&collected);
         assert_eq!(error.code, Some(HorsiesErrorCode::ConfigInvalidRetention));
         assert_eq!(error.notes.len(), 2);
@@ -2534,7 +2612,8 @@ EXTRA
                 .contains("idempotency_key_horizon_micros"),
             "{missing}"
         );
-        for refused in ["0", "157680000000001"] {
+        let above_max = (crate::KEY_HORIZON_MAX_MICROS + 1).to_string();
+        for refused in ["0", above_max.as_str()] {
             let text = format!(
                 r#"{{"database_outage_tolerance": {{"kind": "none"}}, "idempotency_key_horizon_micros": {refused}, "database": {{"database_url": "postgresql://localhost/db"}}}}"#
             );
@@ -2603,5 +2682,83 @@ EXTRA
             r#"{{{base}, "app_databases": {{"Core": {{"kind": "SAME_AS_HORSIES_DATABASE"}}}}}}"#
         ));
         assert!(refused.is_err(), "a name outside the rule is refused");
+    }
+
+    #[test]
+    fn batches_at_once_bounds_and_defaults() {
+        let mut config = default_config();
+        assert_eq!(config.batches_at_once, DEFAULT_BATCHES_AT_ONCE);
+        assert_eq!(
+            config.lock_entries_for_other_apps,
+            DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS
+        );
+
+        config.batches_at_once = 0;
+        assert!(config.validate().is_empty());
+        config.batches_at_once = BATCHES_AT_ONCE_MAXIMUM;
+        assert!(config.validate().is_empty());
+
+        config.batches_at_once = BATCHES_AT_ONCE_MAXIMUM + 1;
+        let errors = config.validate();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].to_string().contains("batches_at_once"));
+    }
+
+    #[test]
+    fn cluster_cap_with_prefetch_emits_named_refusal() {
+        let mut config = default_config();
+        config.cluster_wide_cap = ClusterCapSetting::ClusterCap { tasks: 10 };
+        config.prefetch_buffer = 2;
+        config.claim_lease_ms = Some(60_000);
+        let errors = config.validate();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].to_string().contains("CLUSTER_CAP_WITH_PREFETCH"));
+        assert_eq!(
+            errors[0].error_code(),
+            Some(crate::core::error::HorsiesErrorCode::ConfigInvalidClusterCap)
+        );
+    }
+
+    #[test]
+    fn outage_tolerance_validated_against_self_stop_after_ms() {
+        use crate::core::error::HorsiesErrorCode;
+
+        let mut config = default_config();
+        config.recovery.self_stop_after_ms = 60_000;
+        config.database_outage_tolerance = crate::OutageTolerance::tolerate(
+            Duration::from_millis(60_000),
+            crate::ByteSize::from_mebibytes(64),
+        )
+        .expect("60s is within global max");
+        assert!(config.validate().is_empty());
+
+        config.database_outage_tolerance = crate::OutageTolerance::tolerate(
+            Duration::from_millis(60_001),
+            crate::ByteSize::from_mebibytes(64),
+        )
+        .expect("60.001s is within global max");
+        let errors = config.validate();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(
+            errors[0].error_code(),
+            Some(HorsiesErrorCode::OutageToleranceAboveMaximum)
+        );
+    }
+
+    #[test]
+    fn shared_database_step_connections_validated_against_database_pool_size() {
+        let mut config = with_profiles(
+            r#"{"io": {"shared_async": {"kind": "shared_async_children", "count": 1, "seats": 4,
+                "database_step_connections": 5}}}"#,
+        );
+        config.database.pool_size = 5;
+        assert!(config.validate().is_empty(), "{:?}", config.validate());
+
+        config.database.pool_size = 4;
+        let errors = config.validate();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0]
+            .to_string()
+            .contains("shared_async.database_step_connections"));
     }
 }

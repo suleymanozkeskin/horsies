@@ -4,19 +4,27 @@
 //! (`standard_<days>d`). A queue maps to a period, or to `None` for forever;
 //! `retention_periods` lists the other periods a send may choose. The
 //! maintenance owner registers the class of every period this config can
-//! stamp.
+//! stamp. Operational cluster tables age by whole-day windows
+//! (`worker_snapshot_days`, `incident_record_days`, `request_record_days`).
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use chrono::Duration;
 use serde::{de::Error as _, Deserialize, Deserializer, Serialize};
 
+use crate::core::defaults::{
+    CLUSTER_WINDOW_MAX_DAYS, DEFAULT_INCIDENT_RECORD_DAYS, DEFAULT_REQUEST_RECORD_DAYS,
+    DEFAULT_WORKER_SNAPSHOT_DAYS,
+};
 use crate::core::history::ddl::classes::{
     DEFAULT_RETENTION_CLASS_KEY, DEFAULT_RETENTION_DAYS, FOREVER_CLASS_KEY,
 };
 use crate::core::history::periods::{
     PeriodRefused, RetentionDays, MAX_RETENTION_DAYS, MIN_RETENTION_DAYS, PERIOD_CLASS_PREFIX,
 };
+
+/// Minimum allowed cluster operational retention window in days.
+pub const CLUSTER_WINDOW_MIN_DAYS: u16 = 1;
 
 /// The send-time retention choice that overrides the queue mapping.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,9 +41,8 @@ impl RetentionChoice {
     }
 }
 
-/// The retention class of one enqueue (Python's broker rule: a call that
-/// names no class stores the default class `standard_30d`; an explicit `None`
-/// stores forever).
+/// The retention class of one enqueue (a call that names no class stores the
+/// default class `standard_30d`; an explicit `None` stores forever).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EnqueueRetention {
     /// The call names no class: the default class, `standard_30d`.
@@ -59,9 +66,8 @@ impl EnqueueRetention {
     /// The retention of a class key, by the rule that derives each key
     /// ([`EnqueueRetention::class_key`]): `forever`, or `standard_<days>d` of
     /// a period of whole days within the period bounds, written as
-    /// [`RetentionDays::class_key`] writes it (no sign, no leading zero). The
-    /// baseline CHECK `horsies_tasks_retention_class_key_form` holds the same
-    /// form. `standard_30d` is the period of the default class. Pure.
+    /// [`RetentionDays::class_key`] writes it (no sign, no leading zero).
+    /// `standard_30d` is the period of the default class. Pure.
     ///
     /// Errors: [`RetentionClassKeyRefused`] for any other text.
     pub fn from_class_key(key: &str) -> Result<Self, RetentionClassKeyRefused> {
@@ -92,129 +98,35 @@ pub struct RetentionClassKeyRefused {
     pub key: String,
 }
 
-/// The age past which a PAUSED workflow expires: a whole number of
-/// microseconds from 1 to [`PausedWorkflowAge::MAX_MICROS`] (Python
-/// `RetentionConfig.paused_workflow_cancel_after`, a positive
-/// `timedelta`, which holds whole microseconds only).
-///
-/// Only [`PausedWorkflowAge::parse`] builds it, and the config reader calls
-/// it when the value enters. The expiry sweep sends the age to the database
-/// as a count of microseconds, so it takes this type and has no refusal of
-/// its own.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct PausedWorkflowAge {
-    micros: i64,
-}
-
-impl PausedWorkflowAge {
-    /// The longest age, in days: 365,000 days (1,000 years of 365 days).
-    ///
-    /// The expiry reads `updated_at < now() - <age>`. PostgreSQL's lowest
-    /// `timestamptz` is 4714-11-24 BC, so with this bound `now() - <age>` stays
-    /// inside the timestamp range for any `now()` from year 1 AD on, and the
-    /// interval stays far inside the interval range: the expiry has no
-    /// out-of-range failure.
-    pub const MAX_DAYS: i64 = 365_000;
-
-    /// [`PausedWorkflowAge::MAX_DAYS`] in microseconds.
-    pub const MAX_MICROS: i64 = Self::MAX_DAYS * MICROS_PER_DAY;
-
-    /// The age of `age`. Pure.
-    ///
-    /// Errors: [`PausedAgeRefused`] for an age of zero or less, an age with
-    /// a part below one microsecond, or an age longer than
-    /// [`PausedWorkflowAge::MAX_DAYS`].
-    pub fn parse(age: Duration) -> Result<Self, PausedAgeRefused> {
-        if age <= Duration::zero() {
-            return Err(PausedAgeRefused::NotPositive { age });
-        }
-        if age.subsec_nanos() % NANOS_PER_MICROSECOND != 0 {
-            return Err(PausedAgeRefused::NotWholeMicroseconds { age });
-        }
-        match age.num_microseconds() {
-            Some(micros) if micros <= Self::MAX_MICROS => Ok(Self { micros }),
-            Some(_) | None => Err(PausedAgeRefused::TooLong { age }),
-        }
-    }
-
-    /// The age in microseconds, above zero.
-    pub fn micros(self) -> i64 {
-        self.micros
-    }
-
-    /// The age as a duration.
-    pub fn duration(self) -> Duration {
-        Duration::microseconds(self.micros)
-    }
-}
-
-impl Serialize for PausedWorkflowAge {
-    /// The duration form that the config reader reads.
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        self.duration().serialize(serializer)
-    }
-}
-
-/// Nanoseconds in one microsecond.
-const NANOS_PER_MICROSECOND: i32 = 1_000;
-
-/// Microseconds in one day.
-const MICROS_PER_DAY: i64 = 86_400_000_000;
-
-/// Why a duration is not a paused-workflow age. Nothing reads the value.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum PausedAgeRefused {
-    #[error(
-        "paused_workflow_cancel_after must be positive, got {age}; use None to disable the sweep"
-    )]
-    NotPositive { age: Duration },
-    #[error(
-        "paused_workflow_cancel_after ({age}) has a part below one microsecond; the expiry compares ages in whole microseconds"
-    )]
-    NotWholeMicroseconds { age: Duration },
-    #[error(
-        "paused_workflow_cancel_after ({age}) is longer than {max_days} days; the expiry subtracts the age from now(), and the result must stay inside PostgreSQL's timestamp range. Use at most {max_days} days, or None to disable the sweep",
-        max_days = PausedWorkflowAge::MAX_DAYS
-    )]
-    TooLong { age: Duration },
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RetentionConfig {
-    pub worker_state_retention_hours: Option<u32>,
-    pub terminal_record_retention_hours: Option<u32>,
-    /// `None` turns the expiry sweep off.
-    pub paused_workflow_cancel_after: Option<PausedWorkflowAge>,
-    pub history_leaf_horizon_days: u32,
-    pub heartbeat_leaf_horizon_hours: u32,
+    /// Days to keep `horsies_worker_states` monitoring snapshots (1..=1,825, default 7).
+    pub worker_snapshot_days: u16,
+    /// Days to keep `horsies_child_process_incidents` records (1..=1,825, default 30).
+    pub incident_record_days: u16,
+    /// Days to keep caller and operator request records (1..=1,825, default 1).
+    pub request_record_days: u16,
     /// Finite periods a send may choose besides the 30-day default and the
-    /// mapped periods. Whole days, 1 to 1825.
+    /// mapped periods. Whole days, 1 to 18,250.
     pub retention_periods: Vec<Duration>,
-    /// Per-queue retention: a period in whole days, 1 to 1825, or `None` to
-    /// keep the history record forever. An unmapped queue uses the default.
+    /// Per-queue retention: a period in whole days, 1 to 18,250, or `None` to
+    /// keep records forever. An unmapped queue uses the default.
     pub queue_retention: HashMap<String, Option<Duration>>,
     pub partition_maintenance_interval_seconds: u64,
     pub retention_sweep_interval_seconds: u64,
     pub retention_delete_batch_size: u32,
 }
 
-fn default_worker_state_retention_hours() -> Option<u32> {
-    Some(24 * 7)
+fn default_worker_snapshot_days() -> u16 {
+    DEFAULT_WORKER_SNAPSHOT_DAYS
 }
 
-fn default_terminal_record_retention_hours() -> Option<u32> {
-    Some(24 * 30)
+fn default_incident_record_days() -> u16 {
+    DEFAULT_INCIDENT_RECORD_DAYS
 }
 
-fn default_history_leaf_horizon_days() -> u32 {
-    3
-}
-
-fn default_heartbeat_leaf_horizon_hours() -> u32 {
-    6
+fn default_request_record_days() -> u16 {
+    DEFAULT_REQUEST_RECORD_DAYS
 }
 
 fn default_partition_maintenance_interval_seconds() -> u64 {
@@ -232,11 +144,9 @@ fn default_retention_delete_batch_size() -> u32 {
 impl Default for RetentionConfig {
     fn default() -> Self {
         Self {
-            worker_state_retention_hours: default_worker_state_retention_hours(),
-            terminal_record_retention_hours: default_terminal_record_retention_hours(),
-            paused_workflow_cancel_after: None,
-            history_leaf_horizon_days: default_history_leaf_horizon_days(),
-            heartbeat_leaf_horizon_hours: default_heartbeat_leaf_horizon_hours(),
+            worker_snapshot_days: default_worker_snapshot_days(),
+            incident_record_days: default_incident_record_days(),
+            request_record_days: default_request_record_days(),
             retention_periods: Vec::new(),
             queue_retention: HashMap::new(),
             partition_maintenance_interval_seconds: default_partition_maintenance_interval_seconds(
@@ -250,21 +160,16 @@ impl Default for RetentionConfig {
 /// The refusal of the named classes that periods replaced.
 const RETENTION_CLASSES_REMOVED: &str = "retention_classes was removed: a retention class is identified by its period in whole days. Map a queue to the period in queue_retention, or list a period that sends choose explicitly in retention_periods";
 
-/// Every field of `RetentionConfig`. An unknown key is refused, as Python's
-/// config models refuse extra keys.
+/// Every field of `RetentionConfig`. An unknown key is refused.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RetentionConfigWire {
-    #[serde(default = "default_worker_state_retention_hours")]
-    worker_state_retention_hours: Option<u32>,
-    #[serde(default = "default_terminal_record_retention_hours")]
-    terminal_record_retention_hours: Option<u32>,
-    #[serde(default)]
-    paused_workflow_cancel_after: Option<Duration>,
-    #[serde(default = "default_history_leaf_horizon_days")]
-    history_leaf_horizon_days: u32,
-    #[serde(default = "default_heartbeat_leaf_horizon_hours")]
-    heartbeat_leaf_horizon_hours: u32,
+    #[serde(default = "default_worker_snapshot_days")]
+    worker_snapshot_days: u16,
+    #[serde(default = "default_incident_record_days")]
+    incident_record_days: u16,
+    #[serde(default = "default_request_record_days")]
+    request_record_days: u16,
     #[serde(default)]
     retention_periods: Vec<Duration>,
     #[serde(default)]
@@ -278,10 +183,7 @@ struct RetentionConfigWire {
 }
 
 impl<'de> Deserialize<'de> for RetentionConfig {
-    /// Refuses `retention_classes`: a configuration that still declares named
-    /// classes is corrected, never silently ignored. Refuses a paused age
-    /// that [`PausedWorkflowAge::parse`] refuses
-    /// ([`RetentionConfigError::PausedExpiryRefused`]).
+    /// Refuses `retention_classes` and any unknown key.
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: Deserializer<'de>,
@@ -294,18 +196,10 @@ impl<'de> Deserialize<'de> for RetentionConfig {
             return Err(D::Error::custom(RETENTION_CLASSES_REMOVED));
         }
         let wire: RetentionConfigWire = serde_json::from_value(value).map_err(D::Error::custom)?;
-        let paused_workflow_cancel_after = match wire.paused_workflow_cancel_after {
-            None => None,
-            Some(age) => Some(PausedWorkflowAge::parse(age).map_err(|refused| {
-                D::Error::custom(RetentionConfigError::PausedExpiryRefused { refused })
-            })?),
-        };
         Ok(Self {
-            worker_state_retention_hours: wire.worker_state_retention_hours,
-            terminal_record_retention_hours: wire.terminal_record_retention_hours,
-            paused_workflow_cancel_after,
-            history_leaf_horizon_days: wire.history_leaf_horizon_days,
-            heartbeat_leaf_horizon_hours: wire.heartbeat_leaf_horizon_hours,
+            worker_snapshot_days: wire.worker_snapshot_days,
+            incident_record_days: wire.incident_record_days,
+            request_record_days: wire.request_record_days,
             retention_periods: wire.retention_periods,
             queue_retention: wire.queue_retention,
             partition_maintenance_interval_seconds: wire.partition_maintenance_interval_seconds,
@@ -324,18 +218,17 @@ pub enum RetentionConfigError {
         min: u64,
         max: u64,
     },
-    /// The config reader refused the paused-workflow age.
-    #[error("{refused}")]
-    PausedExpiryRefused { refused: PausedAgeRefused },
     #[error(
-        "queue {queue:?} maps to a period that is not one: {refused}; use whole days from 1 to 1825, or None to keep records forever"
+        "queue {queue:?} maps to a period that is not one: {refused}; use whole days from \
+         {MIN_RETENTION_DAYS} to {MAX_RETENTION_DAYS}, or None to keep records forever"
     )]
     QueuePeriodRefused {
         queue: String,
         refused: PeriodRefused,
     },
     #[error(
-        "retention period refused: {refused}; use whole days from 1 to 1825, or None to keep records forever"
+        "retention period refused: {refused}; use whole days from {MIN_RETENTION_DAYS} to \
+         {MAX_RETENTION_DAYS}, or None to keep records forever"
     )]
     PeriodRefused { refused: PeriodRefused },
     #[error("retention period of {days} days listed twice: a period has exactly one class")]
@@ -351,33 +244,26 @@ pub enum RetentionConfigError {
 impl RetentionConfig {
     pub fn validate(&self) -> Vec<RetentionConfigError> {
         let mut errors = Vec::new();
-        validate_optional_range(
+        validate_range(
             &mut errors,
-            "worker_state_retention_hours",
-            self.worker_state_retention_hours,
-            1,
-            24 * 365,
-        );
-        validate_optional_range(
-            &mut errors,
-            "terminal_record_retention_hours",
-            self.terminal_record_retention_hours,
-            1,
-            24 * 365 * 5,
+            "worker_snapshot_days",
+            u64::from(self.worker_snapshot_days),
+            u64::from(CLUSTER_WINDOW_MIN_DAYS),
+            u64::from(CLUSTER_WINDOW_MAX_DAYS),
         );
         validate_range(
             &mut errors,
-            "history_leaf_horizon_days",
-            u64::from(self.history_leaf_horizon_days),
-            2,
-            14,
+            "incident_record_days",
+            u64::from(self.incident_record_days),
+            u64::from(CLUSTER_WINDOW_MIN_DAYS),
+            u64::from(CLUSTER_WINDOW_MAX_DAYS),
         );
         validate_range(
             &mut errors,
-            "heartbeat_leaf_horizon_hours",
-            u64::from(self.heartbeat_leaf_horizon_hours),
-            2,
-            48,
+            "request_record_days",
+            u64::from(self.request_record_days),
+            u64::from(CLUSTER_WINDOW_MIN_DAYS),
+            u64::from(CLUSTER_WINDOW_MAX_DAYS),
         );
         validate_range(
             &mut errors,
@@ -400,8 +286,7 @@ impl RetentionConfig {
             50,
             10_000,
         );
-        // A queue name is only a lookup key: the class key holds the period
-        // alone, so any configured queue name can be mapped.
+
         let mut mappings: Vec<_> = self.queue_retention.iter().collect();
         mappings.sort_by_key(|(queue, _)| queue.as_str());
         for (queue, period) in mappings {
@@ -450,9 +335,6 @@ impl RetentionConfig {
     /// The class a send on this queue stamps when it chooses none: the mapped
     /// period's class, `None` for a queue mapped to forever, or the default
     /// class for an unmapped queue.
-    ///
-    /// The periods come from a config that `validate` accepted; a period that
-    /// fails to parse here was changed after validation, which is a defect.
     pub fn resolve_queue_retention_class(&self, queue: &str) -> Option<String> {
         match self.queue_retention.get(queue) {
             None => Some(DEFAULT_RETENTION_CLASS_KEY.to_owned()),
@@ -496,8 +378,7 @@ impl RetentionConfig {
     }
 
     /// The finite periods a send may choose explicitly: the default, every
-    /// mapped period, and `retention_periods`. These are the periods whose
-    /// classes this process's maintenance owner registers.
+    /// mapped period, and `retention_periods`.
     pub fn sendable_periods(&self) -> BTreeSet<RetentionDays> {
         let mut periods = self.mapped_and_listed_periods();
         periods.insert(DEFAULT_RETENTION_DAYS);
@@ -532,18 +413,6 @@ fn validated_days(period: Duration) -> RetentionDays {
     }
 }
 
-fn validate_optional_range(
-    errors: &mut Vec<RetentionConfigError>,
-    field: &'static str,
-    value: Option<u32>,
-    min: u64,
-    max: u64,
-) {
-    if let Some(value) = value {
-        validate_range(errors, field, u64::from(value), min, max);
-    }
-}
-
 fn validate_range(
     errors: &mut Vec<RetentionConfigError>,
     field: &'static str,
@@ -571,7 +440,7 @@ mod tests {
             EnqueueRetention::from_class_key("forever"),
             Ok(EnqueueRetention::Forever)
         );
-        for days in [1, 30, 1825] {
+        for days in [1, 30, 1_825, 18_250] {
             let key = format!("standard_{days}d");
             let retention = EnqueueRetention::from_class_key(&key).expect("a period key reads");
             assert_eq!(retention.class_key(), key);
@@ -588,7 +457,7 @@ mod tests {
             "",
             "Forever",
             "standard_0d",
-            "standard_1826d",
+            "standard_18251d",
             "standard_030d",
             "standard_+30d",
             "standard_30",
@@ -606,181 +475,31 @@ mod tests {
     fn defaults_and_all_bounds_match_the_retention_contract() {
         let config = RetentionConfig::default();
         assert!(config.validate().is_empty());
-        assert_eq!(config.worker_state_retention_hours, Some(168));
-        assert_eq!(config.terminal_record_retention_hours, Some(720));
-        assert_eq!(config.history_leaf_horizon_days, 3);
-        assert_eq!(config.heartbeat_leaf_horizon_hours, 6);
+        assert_eq!(config.worker_snapshot_days, 7);
+        assert_eq!(config.incident_record_days, 30);
+        assert_eq!(config.request_record_days, 1);
         assert_eq!(config.partition_maintenance_interval_seconds, 900);
         assert_eq!(config.retention_sweep_interval_seconds, 300);
         assert_eq!(config.retention_delete_batch_size, 500);
-        assert_eq!(config.paused_workflow_cancel_after, None);
 
-        // The paused age is not here: its type holds its bound, and the
-        // config reader refuses an age outside it
-        // (`a_paused_age_outside_its_bound_is_refused_when_the_config_is_read`).
         let invalid = RetentionConfig {
-            worker_state_retention_hours: Some(0),
-            terminal_record_retention_hours: Some(43_801),
-            history_leaf_horizon_days: 1,
-            heartbeat_leaf_horizon_hours: 49,
+            worker_snapshot_days: 0,
+            incident_record_days: 1_826,
+            request_record_days: 0,
             partition_maintenance_interval_seconds: 59,
             retention_sweep_interval_seconds: 86_401,
             retention_delete_batch_size: 49,
             ..Default::default()
         };
-        assert_eq!(invalid.validate().len(), 7);
-    }
-
-    /// A paused age is a whole number of microseconds above zero, kept
-    /// exact: a part below one millisecond stays, one day is
-    /// 86 400 000 000 microseconds, and the bound itself is an age.
-    #[test]
-    fn a_paused_age_is_whole_microseconds_above_zero() {
-        for (age, micros) in [
-            (Duration::microseconds(1), 1),
-            (Duration::microseconds(500), 500),
-            (Duration::microseconds(1_500), 1_500),
-            (Duration::hours(1), 3_600_000_000),
-            (Duration::days(1), 86_400_000_000),
-            (
-                Duration::days(PausedWorkflowAge::MAX_DAYS),
-                31_536_000_000_000_000,
-            ),
-        ] {
-            let parsed = PausedWorkflowAge::parse(age).expect("an age of whole microseconds");
-            assert_eq!(parsed.micros(), micros, "{age}");
-            assert_eq!(parsed.duration(), age, "{age}");
-        }
-        assert_eq!(PausedWorkflowAge::MAX_MICROS, 31_536_000_000_000_000);
-    }
-
-    /// The bound keeps `now() - <age>` inside PostgreSQL's timestamp range
-    /// for any `now()` from year 1 AD on. PostgreSQL's lowest `timestamptz`
-    /// is 4714-11-24 BC (Julian day 0); chrono counts years
-    /// astronomically, so 4714 BC is year -4713.
-    #[test]
-    fn the_longest_paused_age_stays_inside_the_timestamp_range() {
-        let lowest_postgres_date =
-            chrono::NaiveDate::from_ymd_opt(-4713, 11, 24).expect("a proleptic Gregorian date");
-        let year_one = chrono::NaiveDate::from_ymd_opt(1, 1, 1).expect("a date");
-        let earliest_cutoff = year_one - Duration::days(PausedWorkflowAge::MAX_DAYS);
-        assert!(
-            earliest_cutoff > lowest_postgres_date,
-            "{earliest_cutoff} is before {lowest_postgres_date}"
-        );
-    }
-
-    /// An age that the expiry cannot compare exactly in microseconds, or
-    /// that is longer than the bound, is refused, each with its own reason.
-    #[test]
-    fn a_paused_age_outside_its_bound_is_refused() {
-        for age in [Duration::zero(), Duration::microseconds(-1)] {
-            assert_eq!(
-                PausedWorkflowAge::parse(age),
-                Err(PausedAgeRefused::NotPositive { age }),
-            );
-        }
-        for age in [
-            Duration::nanoseconds(1),
-            Duration::microseconds(1_500) + Duration::nanoseconds(1),
-            Duration::hours(1) + Duration::nanoseconds(999),
-        ] {
-            assert_eq!(
-                PausedWorkflowAge::parse(age),
-                Err(PausedAgeRefused::NotWholeMicroseconds { age }),
-            );
-        }
-        for age in [
-            Duration::days(PausedWorkflowAge::MAX_DAYS) + Duration::microseconds(1),
-            Duration::days(PausedWorkflowAge::MAX_DAYS + 1),
-            Duration::MAX,
-        ] {
-            assert_eq!(
-                PausedWorkflowAge::parse(age),
-                Err(PausedAgeRefused::TooLong { age }),
-            );
-        }
-    }
-
-    /// The config reader is where the paused age enters: an age with a part
-    /// of 1 ns is refused there, with the named error, before any worker
-    /// starts. A whole-microsecond age reads back exactly, and the written
-    /// config reads back equal.
-    #[test]
-    fn a_paused_age_outside_its_bound_is_refused_when_the_config_is_read() {
-        // chrono's duration form is [seconds, nanoseconds].
-        let refused = serde_json::from_value::<RetentionConfig>(serde_json::json!({
-            "paused_workflow_cancel_after": [3_600, 1],
-        }))
-        .unwrap_err();
-        let expected = RetentionConfigError::PausedExpiryRefused {
-            refused: PausedAgeRefused::NotWholeMicroseconds {
-                age: Duration::hours(1) + Duration::nanoseconds(1),
-            },
-        };
-        assert!(
-            refused.to_string().contains(&expected.to_string()),
-            "{refused}"
-        );
-        assert!(
-            refused.to_string().contains("below one microsecond"),
-            "{refused}"
-        );
-
-        let zero = serde_json::from_value::<RetentionConfig>(serde_json::json!({
-            "paused_workflow_cancel_after": [0, 0],
-        }))
-        .unwrap_err();
-        assert!(zero.to_string().contains("must be positive"), "{zero}");
-
-        // One microsecond above the bound of 365,000 days.
-        let too_long = serde_json::from_value::<RetentionConfig>(serde_json::json!({
-            "paused_workflow_cancel_after": [31_536_000_000_i64, 1_000],
-        }))
-        .unwrap_err();
-        let expected = RetentionConfigError::PausedExpiryRefused {
-            refused: PausedAgeRefused::TooLong {
-                age: Duration::days(PausedWorkflowAge::MAX_DAYS) + Duration::microseconds(1),
-            },
-        };
-        assert!(
-            too_long.to_string().contains(&expected.to_string()),
-            "{too_long}"
-        );
-        assert!(
-            too_long.to_string().contains("longer than 365000 days"),
-            "{too_long}"
-        );
-        let longest: RetentionConfig = serde_json::from_value(serde_json::json!({
-            "paused_workflow_cancel_after": [31_536_000_000_i64, 0],
-        }))
-        .expect("the longest age");
-        assert_eq!(
-            longest
-                .paused_workflow_cancel_after
-                .map(PausedWorkflowAge::micros),
-            Some(PausedWorkflowAge::MAX_MICROS)
-        );
-
-        let read: RetentionConfig = serde_json::from_value(serde_json::json!({
-            "paused_workflow_cancel_after": [3_600, 250_000],
-        }))
-        .expect("an age of whole microseconds");
-        let age = read.paused_workflow_cancel_after.expect("the age is set");
-        assert_eq!(age.micros(), 3_600_000_250);
-        let written = serde_json::to_value(&read).expect("a config writes");
-        let read_again: RetentionConfig =
-            serde_json::from_value(written).expect("the written config reads");
-        assert_eq!(read_again, read);
+        assert_eq!(invalid.validate().len(), 6);
     }
 
     #[test]
     fn every_numeric_boundary_is_inclusive_and_one_step_out_is_refused() {
         let cases: &[(&str, u64, u64)] = &[
-            ("worker_state_retention_hours", 1, 8_760),
-            ("terminal_record_retention_hours", 1, 43_800),
-            ("history_leaf_horizon_days", 2, 14),
-            ("heartbeat_leaf_horizon_hours", 2, 48),
+            ("worker_snapshot_days", 1, 1_825),
+            ("incident_record_days", 1, 1_825),
+            ("request_record_days", 1, 1_825),
             ("partition_maintenance_interval_seconds", 60, 3_600),
             ("retention_sweep_interval_seconds", 30, 86_400),
             ("retention_delete_batch_size", 50, 10_000),
@@ -804,25 +523,13 @@ mod tests {
                 )));
             }
         }
-
-        let disabled = RetentionConfig {
-            worker_state_retention_hours: None,
-            terminal_record_retention_hours: None,
-            ..RetentionConfig::default()
-        };
-        assert!(disabled.validate().is_empty());
     }
 
     fn set_numeric(config: &mut RetentionConfig, field: &str, value: u64) {
         match field {
-            "worker_state_retention_hours" => {
-                config.worker_state_retention_hours = Some(value as u32);
-            }
-            "terminal_record_retention_hours" => {
-                config.terminal_record_retention_hours = Some(value as u32);
-            }
-            "history_leaf_horizon_days" => config.history_leaf_horizon_days = value as u32,
-            "heartbeat_leaf_horizon_hours" => config.heartbeat_leaf_horizon_hours = value as u32,
+            "worker_snapshot_days" => config.worker_snapshot_days = value as u16,
+            "incident_record_days" => config.incident_record_days = value as u16,
+            "request_record_days" => config.request_record_days = value as u16,
             "partition_maintenance_interval_seconds" => {
                 config.partition_maintenance_interval_seconds = value;
             }
@@ -839,7 +546,7 @@ mod tests {
     #[test]
     fn periods_and_queue_mappings_fail_closed() {
         let config = RetentionConfig {
-            retention_periods: vec![Duration::days(7), Duration::days(7), Duration::days(1826)],
+            retention_periods: vec![Duration::days(7), Duration::days(7), Duration::days(18_251)],
             queue_retention: HashMap::from([
                 ("bulk".to_owned(), Some(Duration::hours(36))),
                 ("empty".to_owned(), Some(Duration::zero())),
@@ -865,7 +572,7 @@ mod tests {
         assert!(errors.contains(&RetentionConfigError::DuplicatePeriod { days: 7 }));
         assert!(errors.contains(&RetentionConfigError::PeriodRefused {
             refused: PeriodRefused::TooLong {
-                period: Duration::days(1826)
+                period: Duration::days(18_251)
             },
         }));
     }
@@ -938,15 +645,21 @@ mod tests {
     }
 
     #[test]
-    fn unknown_keys_are_refused_when_the_config_is_read() {
-        let refused = serde_json::from_value::<RetentionConfig>(serde_json::json!({
-            "history_leaf_horizon_dayz": 3,
-        }))
-        .unwrap_err();
-        assert!(
-            refused.to_string().contains("history_leaf_horizon_dayz"),
-            "{refused}"
-        );
+    fn unknown_and_retired_keys_are_refused_when_the_config_is_read() {
+        for key in [
+            "worker_snapshot_dayz",
+            "history_leaf_horizon_days",
+            "heartbeat_leaf_horizon_hours",
+            "paused_workflow_cancel_after",
+            "worker_state_retention_hours",
+            "terminal_record_retention_hours",
+        ] {
+            let refused = serde_json::from_value::<RetentionConfig>(serde_json::json!({
+                key: 3,
+            }))
+            .unwrap_err();
+            assert!(refused.to_string().contains(key), "{key}: {refused}");
+        }
     }
 
     #[test]

@@ -1,0 +1,3259 @@
+//! Registry declarations, atomic worker registration, dead-registrant takeover,
+//! and registry cache reads against the PostgreSQL registry tables.
+//!
+//! Registration runs in a single transaction that acquires the exclusive
+//! registry order advisory lock (`pg_advisory_xact_lock(1213354829, 0)`) first
+//! and alone, locks affected `horsies_schedule_state` rows in ascending
+//! schedule-name order before any other write, persists all declared registry
+//! entities, verifies run-limit wait acyclicity via `horsies_limit_wait_cycle()`,
+//! synchronizes code-owned schedules, and writes `horsies_cluster_settings`.
+//! Any conflict or cycle refusal rolls back the entire transaction so no partial
+//! registry state becomes visible.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use sha2::{Digest, Sha256};
+use tokio_postgres::{Client, Transaction};
+use uuid::Uuid;
+
+#[cfg(test)]
+mod tests;
+
+/// Advisory lock namespace key 1 for the exclusive registry order lock
+/// (`0x4852534D`).
+pub const REGISTRY_ORDER_LOCK_KEY1: i32 = 1_213_354_829;
+
+/// Advisory lock namespace key 2 for the exclusive registry order lock.
+pub const REGISTRY_ORDER_LOCK_KEY2: i32 = 0;
+
+/// Reserved signal name automatically registered for every durable function
+/// workflow (`buffer_limit = 1`) and forbidden on graph workflows.
+pub const RESERVED_END_REQUEST_SIGNAL: &str = "horsies.end_request";
+
+/// Fixed `buffer_limit` for [`RESERVED_END_REQUEST_SIGNAL`].
+pub const END_REQUEST_BUFFER_LIMIT: i32 = 1;
+
+/// Maximum number of entries allowed in each workflow definition role list
+/// (`step_definitions`, `observed_definitions`, `sent_definitions`).
+pub const WORKFLOW_DEFINITION_LIST_MAXIMUM: usize = 1_000;
+
+/// Maximum number of run hooks on a single workflow version.
+pub const HOOKS_PER_SUBJECT_MAXIMUM: usize = 8;
+
+/// Upper bound on `horsies_run_limits.max_open`.
+pub const RUN_LIMIT_MAXIMUM: i32 = 10_000;
+
+/// Upper bound on `horsies_run_limits.place_reuse_after` (1 day).
+pub const PLACE_REUSE_MAXIMUM: Duration = Duration::from_secs(86_400);
+
+/// Upper bound on `horsies_hook_targets.deadline_length` (30 days).
+pub const HOOK_DEADLINE_MAXIMUM: Duration = Duration::from_secs(30 * 86_400);
+
+/// Upper bound on `horsies_retention_classes.period_days` (50 years).
+pub const RETENTION_PERIOD_MAXIMUM: i16 = 18_250;
+
+/// Target leaf count per retention period (`leaf_days = max(1, ceil(days / 16))`).
+pub const RETENTION_LEAVES_PER_PERIOD: i16 = 16;
+
+/// Lower bound on `horsies_cluster_settings.stored_value_limit` (1 KiB).
+pub const STORED_VALUE_MIN_BYTES: i64 = 1_024;
+
+/// Upper bound on `horsies_cluster_settings.stored_value_limit` and schedule inputs (256 MiB).
+pub const STORED_VALUE_MAXIMUM: i64 = 268_435_456;
+
+/// Upper bound on `horsies_schedule_definitions.deadline_after` (365 days).
+pub const SCHEDULE_DEADLINE_AFTER_MAX: Duration = Duration::from_secs(365 * 86_400);
+
+/// Upper bound on `horsies_schedule_definitions.catch_up`.
+pub const CATCH_UP_MAXIMUM: i32 = 10_000;
+
+/// Upper bound on `horsies_cluster_settings.batches_at_once`.
+pub const BATCHES_AT_ONCE_MAXIMUM: i32 = 10_000;
+
+/// Maximum number of counter stripes in one queue or cluster permit pool.
+pub const MAX_PERMIT_STRIPES: i16 = 64;
+
+/// Maximum UTF-8 byte length of a queue name.
+pub const QUEUE_NAME_MAX_BYTES: usize = 52;
+
+/// Maximum UTF-8 byte length of general registry names.
+pub const REGISTRY_NAME_MAX_BYTES: usize = 255;
+
+/// Maximum UTF-8 byte length of a schedule IANA time-zone name.
+pub const SCHEDULE_TIME_ZONE_MAX_BYTES: usize = 64;
+
+/// Upper bound on `horsies_signal_names.buffer_limit`.
+pub const MAX_SIGNAL_BUFFER_LIMIT: i32 = 10_000;
+
+/// Upper bound on retention window settings in `horsies_cluster_settings`.
+pub const MAX_CLUSTER_WINDOW_DAYS: i16 = 1_825;
+
+/// Minimum priority value for queues, wake-ups, and schedule targets.
+pub const MIN_PRIORITY: i16 = 1;
+
+/// Maximum priority value for queues, wake-ups, and schedule targets.
+pub const MAX_PRIORITY: i16 = 100;
+
+/// Refresh period for the process-local registry cache.
+pub const REGISTRY_REFRESH_INTERVAL: Duration = Duration::from_secs(10);
+
+// ---------------------------------------------------------------------------
+// Domain enums matching baseline schema codes
+// ---------------------------------------------------------------------------
+
+/// Execution isolation mode declared on tasks, workflow versions, and claim routes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[repr(i16)]
+pub enum ExecutionMode {
+    Isolated = 1,
+    SharedAsync = 2,
+    SharedThread = 3,
+}
+
+impl ExecutionMode {
+    pub const fn as_i16(self) -> i16 {
+        self as i16
+    }
+
+    pub fn from_i16(code: i16) -> Result<Self, RegistrationError> {
+        match code {
+            1 => Ok(Self::Isolated),
+            2 => Ok(Self::SharedAsync),
+            3 => Ok(Self::SharedThread),
+            other => Err(RegistrationError::Database(format!(
+                "unknown execution_mode code {other}"
+            ))),
+        }
+    }
+}
+
+/// Kind of a registered task name (`horsies_task_names.kind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[repr(i16)]
+pub enum TaskKind {
+    Queued = 1,
+    DatabaseStep = 2,
+}
+
+impl TaskKind {
+    pub const fn as_i16(self) -> i16 {
+        self as i16
+    }
+
+    pub fn from_i16(code: i16) -> Result<Self, RegistrationError> {
+        match code {
+            1 => Ok(Self::Queued),
+            2 => Ok(Self::DatabaseStep),
+            other => Err(RegistrationError::Database(format!(
+                "unknown task kind code {other}"
+            ))),
+        }
+    }
+}
+
+/// Structural form of a registered workflow (`horsies_workflows.form`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[repr(i16)]
+pub enum WorkflowForm {
+    Graph = 1,
+    DurableFunction = 2,
+}
+
+impl WorkflowForm {
+    pub const fn as_i16(self) -> i16 {
+        self as i16
+    }
+
+    pub fn from_i16(code: i16) -> Result<Self, RegistrationError> {
+        match code {
+            1 => Ok(Self::Graph),
+            2 => Ok(Self::DurableFunction),
+            other => Err(RegistrationError::Database(format!(
+                "unknown workflow form code {other}"
+            ))),
+        }
+    }
+}
+
+/// Keying scope of a run limit binding (`run_limit_scope`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[repr(i16)]
+pub enum RunLimitScope {
+    WholeLimit = 1,
+    InputField = 2,
+    CreatingRun = 3,
+}
+
+impl RunLimitScope {
+    pub const fn as_i16(self) -> i16 {
+        self as i16
+    }
+
+    pub fn from_i16(code: i16) -> Result<Self, RegistrationError> {
+        match code {
+            1 => Ok(Self::WholeLimit),
+            2 => Ok(Self::InputField),
+            3 => Ok(Self::CreatingRun),
+            other => Err(RegistrationError::Database(format!(
+                "unknown run_limit_scope code {other}"
+            ))),
+        }
+    }
+}
+
+/// Behavior when a run limit key has no free place (`horsies_run_limits.when_full`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[repr(i16)]
+pub enum RunLimitWhenFull {
+    Wait = 1,
+    Refuse = 2,
+}
+
+impl RunLimitWhenFull {
+    pub const fn as_i16(self) -> i16 {
+        self as i16
+    }
+
+    pub fn from_i16(code: i16) -> Result<Self, RegistrationError> {
+        match code {
+            1 => Ok(Self::Wait),
+            2 => Ok(Self::Refuse),
+            other => Err(RegistrationError::Database(format!(
+                "unknown when_full code {other}"
+            ))),
+        }
+    }
+}
+
+/// Queue permit cap mode (`horsies_queues.permit_cap_kind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[repr(i16)]
+pub enum PermitCapKind {
+    Uncapped = 1,
+    Capped = 2,
+}
+
+impl PermitCapKind {
+    pub const fn as_i16(self) -> i16 {
+        self as i16
+    }
+
+    pub fn from_i16(code: i16) -> Result<Self, RegistrationError> {
+        match code {
+            1 => Ok(Self::Uncapped),
+            2 => Ok(Self::Capped),
+            other => Err(RegistrationError::Database(format!(
+                "unknown permit_cap_kind code {other}"
+            ))),
+        }
+    }
+}
+
+/// Owner kind of a permit pool (`horsies_queue_permit_pools.kind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[repr(i16)]
+pub enum PermitPoolKind {
+    Queue = 1,
+    Cluster = 2,
+}
+
+impl PermitPoolKind {
+    pub const fn as_i16(self) -> i16 {
+        self as i16
+    }
+
+    pub fn from_i16(code: i16) -> Result<Self, RegistrationError> {
+        match code {
+            1 => Ok(Self::Queue),
+            2 => Ok(Self::Cluster),
+            other => Err(RegistrationError::Database(format!(
+                "unknown permit pool kind code {other}"
+            ))),
+        }
+    }
+}
+
+/// Claim route family (`horsies_claim_routes.kind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[repr(i16)]
+pub enum ClaimRouteKind {
+    Attempt = 1,
+    WakeUp = 2,
+}
+
+impl ClaimRouteKind {
+    pub const fn as_i16(self) -> i16 {
+        self as i16
+    }
+
+    pub fn from_i16(code: i16) -> Result<Self, RegistrationError> {
+        match code {
+            1 => Ok(Self::Attempt),
+            2 => Ok(Self::WakeUp),
+            other => Err(RegistrationError::Database(format!(
+                "unknown claim route kind code {other}"
+            ))),
+        }
+    }
+}
+
+/// Fact-table family of a retention class (`horsies_retention_classes.family`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[repr(i16)]
+pub enum RetentionFamily {
+    Task = 1,
+    Workflow = 2,
+}
+
+impl RetentionFamily {
+    pub const fn as_i16(self) -> i16 {
+        self as i16
+    }
+
+    pub fn from_i16(code: i16) -> Result<Self, RegistrationError> {
+        match code {
+            1 => Ok(Self::Task),
+            2 => Ok(Self::Workflow),
+            other => Err(RegistrationError::Database(format!(
+                "unknown retention family code {other}"
+            ))),
+        }
+    }
+}
+
+/// Retention duration mode (`horsies_retention_classes.kind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum RetentionKind {
+    /// Whole-day retention period (`1..=18_250`), with leaf width `max(1, ceil(days / 16))`.
+    Period { days: i16 },
+    /// Permanent retention with a single partition leaf.
+    Forever,
+}
+
+impl RetentionKind {
+    pub const fn code(self) -> i16 {
+        match self {
+            Self::Period { .. } => 1,
+            Self::Forever => 2,
+        }
+    }
+
+    pub const fn period_days(self) -> Option<i16> {
+        match self {
+            Self::Period { days } => Some(days),
+            Self::Forever => None,
+        }
+    }
+
+    /// Computes `max(1, ceil(days / 16))` for a valid period, or `None` for `Forever`.
+    pub fn leaf_days(self) -> Result<Option<i16>, RegistrationError> {
+        match self {
+            Self::Period { days } => {
+                if !(1..=RETENTION_PERIOD_MAXIMUM).contains(&days) {
+                    return Err(RegistrationError::InvalidDeclaration(format!(
+                        "retention period_days {days} out of range 1..={RETENTION_PERIOD_MAXIMUM}"
+                    )));
+                }
+                let leaf = (i32::from(days) + i32::from(RETENTION_LEAVES_PER_PERIOD) - 1)
+                    / i32::from(RETENTION_LEAVES_PER_PERIOD);
+                let leaf_i16 = i16::try_from(leaf.max(1)).map_err(|_| {
+                    RegistrationError::InvalidDeclaration(format!(
+                        "retention leaf_days overflow for period {days}"
+                    ))
+                })?;
+                Ok(Some(leaf_i16))
+            }
+            Self::Forever => Ok(None),
+        }
+    }
+}
+
+/// One retention class identity (`(family, kind)`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct RetentionClassDeclaration {
+    pub family: RetentionFamily,
+    pub kind: RetentionKind,
+}
+
+/// Target of an end hook (`horsies_hook_targets`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum HookTargetSpec {
+    /// A queued task hook target. `deadline_length = None` stores `deadline_kind = 2`;
+    /// `Some(d)` stores `deadline_kind = 1` with `0 < d <= 30 days`.
+    Task {
+        task_name: String,
+        deadline_length: Option<Duration>,
+    },
+    /// A workflow version hook target (`kind = 2`).
+    WorkflowVersion { workflow_name: String, version: i16 },
+}
+
+/// Role of a static wait edge in `horsies_workflow_version_waits`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[repr(i16)]
+pub enum WaitEdgeKind {
+    /// Created and awaited by the run (`step_definitions`).
+    Step = 1,
+    /// Observed or awaited by reference (`observed_definitions`).
+    Observed = 2,
+}
+
+impl WaitEdgeKind {
+    pub const fn as_i16(self) -> i16 {
+        self as i16
+    }
+}
+
+/// Target definition referenced by a workflow version's role lists.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum WaitTarget {
+    Task(String),
+    Workflow(String),
+}
+
+impl WaitTarget {
+    pub const fn target_kind(&self) -> i16 {
+        match self {
+            Self::Task(_) => 1,
+            Self::Workflow(_) => 2,
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Task(name) | Self::Workflow(name) => name,
+        }
+    }
+}
+
+/// One static wait edge of a workflow version (`horsies_workflow_version_waits`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct WaitEdgeSpec {
+    pub edge_kind: WaitEdgeKind,
+    pub target: WaitTarget,
+}
+
+// ---------------------------------------------------------------------------
+// Declaration structs
+// ---------------------------------------------------------------------------
+
+/// Queue declaration for `horsies_queues` and its optional permit pool.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueueDeclaration {
+    pub name: String,
+    pub priority: i16,
+    /// `None` registers an uncapped queue (`permit_cap_kind = 1`);
+    /// `Some(limit)` registers a capped queue (`permit_cap_kind = 2`) and its permit pool.
+    pub permit_limit: Option<i32>,
+    /// Optional explicit stripe count (`1..=64` and `<= permit_limit`).
+    /// Defaults to `min(64, permit_limit)` when `permit_limit` is `Some`.
+    pub stripe_count: Option<i16>,
+}
+
+/// Run limit declaration for `horsies_run_limits`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunLimitDeclaration {
+    pub name: String,
+    /// Seed written on first registration only; live `max_open` is never overwritten.
+    pub initial_max_open: i32,
+    pub place_reuse_after: Option<Duration>,
+    pub when_full: RunLimitWhenFull,
+}
+
+/// Binding from a task name or workflow version to a run limit and keying scope.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunLimitBinding {
+    pub limit_name: String,
+    pub scope: RunLimitScope,
+}
+
+/// Encoded task options paired with their 128-bit deduplication digest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskOptionsSpec {
+    pub digest: Uuid,
+    pub encoded: Vec<u8>,
+}
+
+impl TaskOptionsSpec {
+    pub fn new(digest: Uuid, encoded: Vec<u8>) -> Self {
+        Self { digest, encoded }
+    }
+
+    /// Derives a deterministic 128-bit digest from the encoded option bytes.
+    pub fn from_encoded(encoded: Vec<u8>) -> Self {
+        let hash = Sha256::digest(&encoded);
+        let mut bytes = [0_u8; 16];
+        bytes.copy_from_slice(&hash[..16]);
+        Self {
+            digest: Uuid::from_bytes(bytes),
+            encoded,
+        }
+    }
+}
+
+/// Task declaration for `horsies_task_names`, `horsies_task_options`,
+/// `horsies_claim_routes`, and `horsies_value_names`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskDeclaration {
+    pub name: String,
+    pub kind: TaskKind,
+    pub queue_name: Option<String>,
+    pub execution_mode: Option<ExecutionMode>,
+    pub options: TaskOptionsSpec,
+    pub run_limit: Option<RunLimitBinding>,
+    pub published_value_names: Vec<String>,
+}
+
+/// Declared user signal on a workflow (`horsies_signal_names`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignalDeclaration {
+    pub name: String,
+    pub buffer_limit: i32,
+}
+
+/// Workflow identity declaration for `horsies_workflows`, `horsies_signal_names`,
+/// and `horsies_value_names`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkflowDeclaration {
+    pub name: String,
+    pub form: WorkflowForm,
+    pub signals: Vec<SignalDeclaration>,
+    pub published_value_names: Vec<String>,
+}
+
+/// Workflow version declaration for `horsies_workflow_versions`,
+/// `horsies_hook_targets`, `horsies_workflow_version_waits`,
+/// `horsies_claim_routes`, `horsies_route_priorities`, and
+/// `horsies_worker_workflow_versions`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkflowVersionDeclaration {
+    pub workflow_name: String,
+    pub version: i16,
+    pub wake_up_queue: String,
+    pub wake_up_priority: i16,
+    pub execution_mode: ExecutionMode,
+    pub run_limit: Option<RunLimitBinding>,
+    pub run_hooks: Vec<HookTargetSpec>,
+    pub step_definitions: Vec<WaitTarget>,
+    pub observed_definitions: Vec<WaitTarget>,
+    pub sent_definitions: Vec<WaitTarget>,
+}
+
+impl WorkflowVersionDeclaration {
+    /// Returns the deduplicated static wait edges derived from `step_definitions`
+    /// (`WaitEdgeKind::Step`) and `observed_definitions` (`WaitEdgeKind::Observed`).
+    /// `sent_definitions` produce no wait edges.
+    pub fn wait_edges(&self) -> Vec<WaitEdgeSpec> {
+        let mut edges = BTreeSet::new();
+        for target in &self.step_definitions {
+            edges.insert(WaitEdgeSpec {
+                edge_kind: WaitEdgeKind::Step,
+                target: target.clone(),
+            });
+        }
+        for target in &self.observed_definitions {
+            edges.insert(WaitEdgeSpec {
+                edge_kind: WaitEdgeKind::Observed,
+                target: target.clone(),
+            });
+        }
+        edges.into_iter().collect()
+    }
+}
+
+/// Target of a code-owned schedule (`horsies_schedule_definitions`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScheduleTargetSpec {
+    Task {
+        task_name: String,
+        priority: Option<i16>,
+        deadline_after: Option<Duration>,
+    },
+    Workflow {
+        workflow_name: String,
+    },
+}
+
+/// Code-owned schedule declaration (`owner = 1`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeScheduleDeclaration {
+    pub name: String,
+    pub target: ScheduleTargetSpec,
+    pub retention_class: RetentionClassDeclaration,
+    pub pattern: String,
+    pub time_zone: String,
+    pub catch_up: i32,
+    pub input: Vec<u8>,
+    pub request_digest: Uuid,
+    pub next_fire_at: DateTime<Utc>,
+    pub config_hash: [u8; 32],
+}
+
+/// Cluster-wide settings written to `horsies_cluster_settings`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClusterSettingsDeclaration {
+    pub stored_value_limit: i64,
+    pub cluster_cap: Option<i32>,
+    /// Optional explicit stripe count for the cluster permit pool (`1..=64` and `<= cluster_cap`).
+    /// Defaults to `min(64, cluster_cap)` when `cluster_cap` is `Some`.
+    pub cluster_cap_stripes: Option<i16>,
+    pub worker_snapshot_days: i16,
+    pub incident_record_days: i16,
+    pub request_record_days: i16,
+    pub batches_at_once: i32,
+}
+
+/// Process identity for the worker row inserted into `horsies_workers`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkerIdentity {
+    pub pid: i32,
+    pub hostname: String,
+    pub process_name: String,
+    pub capabilities: Vec<u8>,
+}
+
+/// Complete registration payload submitted by a starting worker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegistrationRequest {
+    pub worker: WorkerIdentity,
+    /// Declared worker prefetch buffer size. Must be 0 whenever a cluster cap is set.
+    pub prefetch_buffer: u32,
+    pub retention_classes: Vec<RetentionClassDeclaration>,
+    pub error_codes: Vec<String>,
+    pub queues: Vec<QueueDeclaration>,
+    pub run_limits: Vec<RunLimitDeclaration>,
+    pub tasks: Vec<TaskDeclaration>,
+    pub workflows: Vec<WorkflowDeclaration>,
+    pub workflow_versions: Vec<WorkflowVersionDeclaration>,
+    pub code_schedules: Vec<CodeScheduleDeclaration>,
+    pub cluster_settings: ClusterSettingsDeclaration,
+}
+
+// ---------------------------------------------------------------------------
+// Results, findings, cache snapshots, and errors
+// ---------------------------------------------------------------------------
+
+/// Non-fatal operational notice produced during worker registration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RegistrationFinding {
+    /// Live `horsies_run_limits.max_open` differs from the code's `initial_max_open`
+    /// seed (expected after an operator `set_max_open` command).
+    RunLimitLiveMaxOpenDiffersFromSeed {
+        limit_name: String,
+        live_max_open: i32,
+        seed_max_open: i32,
+    },
+}
+
+/// Database IDs resolved or created during [`register_worker`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegisteredIds {
+    pub worker_id: i32,
+    pub queues: HashMap<String, i16>,
+    pub queue_permit_pools: HashMap<String, i16>,
+    pub cluster_permit_pool: Option<i16>,
+    pub retention_classes: HashMap<RetentionClassDeclaration, i16>,
+    pub error_codes: HashMap<String, i32>,
+    pub run_limits: HashMap<String, i32>,
+    pub task_options: HashMap<Uuid, i32>,
+    pub task_names: HashMap<String, i32>,
+    pub workflows: HashMap<String, i32>,
+    pub workflow_versions: HashMap<(String, i16), i32>,
+    pub attempt_routes: HashMap<(i16, ExecutionMode), i32>,
+    pub wake_up_routes: HashMap<(i16, i32, ExecutionMode), i32>,
+    pub signal_names: HashMap<(String, String), i32>,
+    pub task_value_names: HashMap<(String, String), i32>,
+    pub workflow_value_names: HashMap<(String, String), i32>,
+    pub hook_targets: HashMap<HookTargetSpec, i32>,
+    pub schedule_names: HashMap<String, i32>,
+    pub findings: Vec<RegistrationFinding>,
+}
+
+/// Stored `horsies_cluster_settings` row returned by [`read_cluster_settings`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClusterSettingsRow {
+    pub registered_at: DateTime<Utc>,
+    pub stored_value_limit: i64,
+    pub registered_by: i32,
+    pub cluster_cap: Option<i32>,
+    pub worker_snapshot_days: i16,
+    pub incident_record_days: i16,
+    pub request_record_days: i16,
+    pub batches_at_once: i32,
+}
+
+/// Stored `horsies_claim_routes` row included in [`RegistryCacheSnapshot`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ClaimRouteRow {
+    pub route_id: i32,
+    pub workflow_version_id: Option<i32>,
+    pub queue_id: i16,
+    pub kind: ClaimRouteKind,
+    pub execution_mode: ExecutionMode,
+}
+
+/// Process-local registry cache snapshot refreshed on [`REGISTRY_REFRESH_INTERVAL`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegistryCacheSnapshot {
+    pub stored_value_limit: Option<i64>,
+    pub task_name_ids: HashMap<String, i32>,
+    pub task_names_by_id: HashMap<i32, String>,
+    pub workflow_version_ids: HashMap<(String, i16), i32>,
+    pub claim_routes: Vec<ClaimRouteRow>,
+}
+
+/// Typed errors and refusals returned by registry registration, takeover, and read operations.
+#[derive(Debug, thiserror::Error)]
+pub enum RegistrationError {
+    #[error(
+        "run limit `{limit_name}` definition conflict on `{field}`: stored {stored}, declared {declared}"
+    )]
+    RunLimitDefinitionConflict {
+        limit_name: String,
+        field: &'static str,
+        stored: String,
+        declared: String,
+    },
+
+    #[error(
+        "task `{task_name}` run limit conflict: stored ({stored_limit_id:?}, {stored_scope:?}), declared ({declared_limit_id:?}, {declared_scope:?})"
+    )]
+    TaskRunLimitConflict {
+        task_name: String,
+        stored_limit_id: Option<i32>,
+        stored_scope: Option<RunLimitScope>,
+        declared_limit_id: Option<i32>,
+        declared_scope: Option<RunLimitScope>,
+    },
+
+    #[error("workflow `{workflow_name}` form conflict: stored {stored:?}, declared {declared:?}")]
+    WorkflowFormConflict {
+        workflow_name: String,
+        stored: WorkflowForm,
+        declared: WorkflowForm,
+    },
+
+    #[error(
+        "workflow `{workflow_name}` version {version} definition conflict on `{field}`: {detail}"
+    )]
+    VersionDefinitionConflict {
+        workflow_name: String,
+        version: i16,
+        field: &'static str,
+        detail: String,
+    },
+
+    #[error("workflow `{workflow_name}` declares reserved signal name `{signal_name}`")]
+    ReservedSignalName {
+        workflow_name: String,
+        signal_name: String,
+    },
+
+    #[error(
+        "graph workflow `{workflow_name}` cannot register reserved signal `{RESERVED_END_REQUEST_SIGNAL}`"
+    )]
+    SignalOnGraphWorkflow { workflow_name: String },
+
+    #[error("run limit wait cycle detected: {cycle}")]
+    RunLimitWaitCycle { cycle: String },
+
+    #[error("code schedule `{name}` conflicts with a data-owned schedule of the same name")]
+    ScheduleNameOwnedByData { name: String },
+
+    #[error("worker prefetch buffer cannot be enabled while a cluster cap is configured")]
+    ClusterCapWithPrefetch,
+
+    #[error("invalid registration declaration: {0}")]
+    InvalidDeclaration(String),
+
+    #[error("database error during registry operation: {0}")]
+    Database(String),
+}
+
+impl From<tokio_postgres::Error> for RegistrationError {
+    fn from(error: tokio_postgres::Error) -> Self {
+        Self::Database(error.to_string())
+    }
+}
+
+impl From<crate::db::StatementFailure> for RegistrationError {
+    fn from(error: crate::db::StatementFailure) -> Self {
+        Self::Database(error.to_string())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Public entry points
+// ---------------------------------------------------------------------------
+
+/// Atomically registers a worker and all of its declared registries in a single
+/// transaction guarded by the exclusive registry order advisory lock.
+pub async fn register_worker(
+    client: &mut Client,
+    req: &RegistrationRequest,
+) -> Result<RegisteredIds, RegistrationError> {
+    validate_registration_request(req)?;
+
+    let tx = client.transaction().await?;
+    match register_worker_in_tx(&tx, req).await {
+        Ok(ids) => {
+            tx.commit().await?;
+            Ok(ids)
+        }
+        Err(err) => {
+            let _ = tx.rollback().await;
+            Err(err)
+        }
+    }
+}
+
+/// Takes over existing `horsies_task_names` rows whose `registered_by` worker is
+/// dead (`dead_at IS NOT NULL`) and whose kind, queue, options, or execution
+/// mode differ from `tasks`.
+///
+/// Ensures required `horsies_task_options` and attempt `horsies_claim_routes`
+/// rows exist in the same transaction before running the per-row compare-and-swap.
+/// Returns the `task_name_id` values taken over by `worker_id`.
+pub async fn takeover_dead_task_registrations(
+    client: &mut Client,
+    worker_id: i32,
+    tasks: &[TaskDeclaration],
+) -> Result<Vec<i32>, RegistrationError> {
+    let mut seen_names = HashSet::new();
+    for task in tasks {
+        validate_task_declaration(task)?;
+        if !seen_names.insert(task.name.as_str()) {
+            return Err(RegistrationError::InvalidDeclaration(format!(
+                "duplicate task declaration `{}` in takeover request",
+                task.name
+            )));
+        }
+    }
+
+    let tx = client.transaction().await?;
+    match takeover_dead_task_registrations_in_tx(&tx, worker_id, tasks).await {
+        Ok(taken_over) => {
+            tx.commit().await?;
+            Ok(taken_over)
+        }
+        Err(err) => {
+            let _ = tx.rollback().await;
+            Err(err)
+        }
+    }
+}
+
+/// Takes over the singleton `horsies_cluster_settings` row when its
+/// `registered_by` worker is dead (`dead_at IS NOT NULL`) and any cluster
+/// setting value differs from `settings`.
+///
+/// When the compare-and-swap updates the row and `settings.cluster_cap` is set,
+/// the cluster permit pool and stripes are synchronized in the same transaction.
+/// Returns `true` if `worker_id` won the compare-and-swap and updated the row.
+pub async fn takeover_dead_cluster_settings(
+    client: &mut Client,
+    worker_id: i32,
+    settings: &ClusterSettingsDeclaration,
+) -> Result<bool, RegistrationError> {
+    validate_cluster_settings(settings)?;
+
+    let tx = client.transaction().await?;
+    match takeover_dead_cluster_settings_in_tx(&tx, worker_id, settings).await {
+        Ok(updated) => {
+            tx.commit().await?;
+            Ok(updated)
+        }
+        Err(err) => {
+            let _ = tx.rollback().await;
+            Err(err)
+        }
+    }
+}
+
+/// Reads the singleton `horsies_cluster_settings` row directly from the database.
+pub async fn read_cluster_settings(
+    client: &Client,
+) -> Result<Option<ClusterSettingsRow>, RegistrationError> {
+    let row = client
+        .query_opt(
+            "SELECT registered_at, stored_value_limit, registered_by, cluster_cap, \
+                    worker_snapshot_days, incident_record_days, request_record_days, \
+                    batches_at_once \
+             FROM horsies_cluster_settings",
+            &[],
+        )
+        .await?;
+
+    Ok(row.map(|r| ClusterSettingsRow {
+        registered_at: r.get(0),
+        stored_value_limit: r.get(1),
+        registered_by: r.get(2),
+        cluster_cap: r.get(3),
+        worker_snapshot_days: r.get(4),
+        incident_record_days: r.get(5),
+        request_record_days: r.get(6),
+        batches_at_once: r.get(7),
+    }))
+}
+
+/// Loads a fresh [`RegistryCacheSnapshot`] for process-local registry caching.
+pub async fn refresh_registry_cache(
+    client: &Client,
+) -> Result<RegistryCacheSnapshot, RegistrationError> {
+    let stored_value_limit: Option<i64> = client
+        .query_opt(
+            "SELECT stored_value_limit FROM horsies_cluster_settings",
+            &[],
+        )
+        .await?
+        .map(|row| row.get(0));
+
+    let task_rows = client
+        .query(
+            "SELECT task_name_id, name FROM horsies_task_names ORDER BY task_name_id",
+            &[],
+        )
+        .await?;
+    let mut task_name_ids = HashMap::with_capacity(task_rows.len());
+    let mut task_names_by_id = HashMap::with_capacity(task_rows.len());
+    for row in task_rows {
+        let id: i32 = row.get(0);
+        let name: String = row.get(1);
+        task_name_ids.insert(name.clone(), id);
+        task_names_by_id.insert(id, name);
+    }
+
+    let version_rows = client
+        .query(
+            "SELECT w.name, wv.version, wv.workflow_version_id \
+             FROM horsies_workflow_versions AS wv \
+             JOIN horsies_workflows AS w ON w.workflow_id = wv.workflow_id \
+             ORDER BY wv.workflow_version_id",
+            &[],
+        )
+        .await?;
+    let mut workflow_version_ids = HashMap::with_capacity(version_rows.len());
+    for row in version_rows {
+        let workflow_name: String = row.get(0);
+        let version: i16 = row.get(1);
+        let workflow_version_id: i32 = row.get(2);
+        workflow_version_ids.insert((workflow_name, version), workflow_version_id);
+    }
+
+    let route_rows = client
+        .query(
+            "SELECT route_id, workflow_version_id, queue_id, kind, execution_mode \
+             FROM horsies_claim_routes \
+             ORDER BY route_id",
+            &[],
+        )
+        .await?;
+    let mut claim_routes = Vec::with_capacity(route_rows.len());
+    for row in route_rows {
+        claim_routes.push(ClaimRouteRow {
+            route_id: row.get(0),
+            workflow_version_id: row.get(1),
+            queue_id: row.get(2),
+            kind: ClaimRouteKind::from_i16(row.get(3))?,
+            execution_mode: ExecutionMode::from_i16(row.get(4))?,
+        });
+    }
+
+    Ok(RegistryCacheSnapshot {
+        stored_value_limit,
+        task_name_ids,
+        task_names_by_id,
+        workflow_version_ids,
+        claim_routes,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Pure validation and permit-stripe distribution
+// ---------------------------------------------------------------------------
+
+fn validate_non_empty_text(
+    label: &str,
+    value: &str,
+    max_bytes: usize,
+) -> Result<(), RegistrationError> {
+    let len = value.len();
+    if len == 0 || len > max_bytes {
+        return Err(RegistrationError::InvalidDeclaration(format!(
+            "{label} byte length {len} out of range 1..={max_bytes}"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_priority(label: &str, priority: i16) -> Result<(), RegistrationError> {
+    if !(MIN_PRIORITY..=MAX_PRIORITY).contains(&priority) {
+        return Err(RegistrationError::InvalidDeclaration(format!(
+            "{label} priority {priority} out of range {MIN_PRIORITY}..={MAX_PRIORITY}"
+        )));
+    }
+    Ok(())
+}
+
+fn duration_to_micros(
+    label: &str,
+    duration: Duration,
+    max: Duration,
+) -> Result<i64, RegistrationError> {
+    if duration.is_zero() {
+        return Err(RegistrationError::InvalidDeclaration(format!(
+            "{label} must be greater than zero"
+        )));
+    }
+    if duration > max {
+        return Err(RegistrationError::InvalidDeclaration(format!(
+            "{label} exceeds maximum of {} seconds",
+            max.as_secs()
+        )));
+    }
+    if !duration.subsec_nanos().is_multiple_of(1_000) {
+        return Err(RegistrationError::InvalidDeclaration(format!(
+            "{label} must have whole-microsecond precision"
+        )));
+    }
+    i64::try_from(duration.as_micros()).map_err(|_| {
+        RegistrationError::InvalidDeclaration(format!("{label} microseconds overflow i64"))
+    })
+}
+
+fn resolve_stripe_count(
+    label: &str,
+    permit_limit: i32,
+    configured: Option<i16>,
+) -> Result<i16, RegistrationError> {
+    if permit_limit < 1 {
+        return Err(RegistrationError::InvalidDeclaration(format!(
+            "{label} permit_limit {permit_limit} must be >= 1"
+        )));
+    }
+    match configured {
+        Some(k) => {
+            if !(1..=MAX_PERMIT_STRIPES).contains(&k) || i32::from(k) > permit_limit {
+                return Err(RegistrationError::InvalidDeclaration(format!(
+                    "{label} stripe_count {k} must be in 1..={MAX_PERMIT_STRIPES} and <= permit_limit ({permit_limit})"
+                )));
+            }
+            Ok(k)
+        }
+        None => {
+            let capped = permit_limit.min(i32::from(MAX_PERMIT_STRIPES));
+            i16::try_from(capped).map_err(|_| {
+                RegistrationError::InvalidDeclaration(format!(
+                    "{label} default stripe_count overflow"
+                ))
+            })
+        }
+    }
+}
+
+/// Distributes `permit_limit` permits evenly across `stripe_count` stripes (1-indexed)
+/// such that every stripe has capacity >= 1 and `sum(capacities) == permit_limit`.
+fn distribute_permits(permit_limit: i32, stripe_count: i16) -> Vec<(i16, i32)> {
+    let k = i32::from(stripe_count);
+    let base = permit_limit / k;
+    let rem = permit_limit % k;
+    (1..=stripe_count)
+        .map(|stripe| {
+            let cap = base + if i32::from(stripe) <= rem { 1 } else { 0 };
+            (stripe, cap)
+        })
+        .collect()
+}
+
+fn validate_cluster_settings(
+    settings: &ClusterSettingsDeclaration,
+) -> Result<(), RegistrationError> {
+    if !(STORED_VALUE_MIN_BYTES..=STORED_VALUE_MAXIMUM).contains(&settings.stored_value_limit) {
+        return Err(RegistrationError::InvalidDeclaration(format!(
+            "stored_value_limit {} out of range {STORED_VALUE_MIN_BYTES}..={STORED_VALUE_MAXIMUM}",
+            settings.stored_value_limit
+        )));
+    }
+    match settings.cluster_cap {
+        Some(cap) => {
+            let _ = resolve_stripe_count("cluster_cap", cap, settings.cluster_cap_stripes)?;
+        }
+        None => {
+            if settings.cluster_cap_stripes.is_some() {
+                return Err(RegistrationError::InvalidDeclaration(
+                    "cluster_cap_stripes cannot be set when cluster_cap is None".to_owned(),
+                ));
+            }
+        }
+    }
+    for (name, days) in [
+        ("worker_snapshot_days", settings.worker_snapshot_days),
+        ("incident_record_days", settings.incident_record_days),
+        ("request_record_days", settings.request_record_days),
+    ] {
+        if !(1..=MAX_CLUSTER_WINDOW_DAYS).contains(&days) {
+            return Err(RegistrationError::InvalidDeclaration(format!(
+                "{name} {days} out of range 1..={MAX_CLUSTER_WINDOW_DAYS}"
+            )));
+        }
+    }
+    if !(0..=BATCHES_AT_ONCE_MAXIMUM).contains(&settings.batches_at_once) {
+        return Err(RegistrationError::InvalidDeclaration(format!(
+            "batches_at_once {} out of range 0..={BATCHES_AT_ONCE_MAXIMUM}",
+            settings.batches_at_once
+        )));
+    }
+    Ok(())
+}
+
+fn validate_task_declaration(task: &TaskDeclaration) -> Result<(), RegistrationError> {
+    validate_non_empty_text("task name", &task.name, REGISTRY_NAME_MAX_BYTES)?;
+    match task.kind {
+        TaskKind::Queued => {
+            let Some(queue_name) = task.queue_name.as_deref() else {
+                return Err(RegistrationError::InvalidDeclaration(format!(
+                    "queued task `{}` must declare queue_name",
+                    task.name
+                )));
+            };
+            validate_non_empty_text("task queue_name", queue_name, QUEUE_NAME_MAX_BYTES)?;
+            if task.execution_mode.is_none() {
+                return Err(RegistrationError::InvalidDeclaration(format!(
+                    "queued task `{}` must declare execution_mode",
+                    task.name
+                )));
+            }
+        }
+        TaskKind::DatabaseStep => {
+            if task.queue_name.is_some() || task.execution_mode.is_some() {
+                return Err(RegistrationError::InvalidDeclaration(format!(
+                    "database step task `{}` cannot declare queue_name or execution_mode",
+                    task.name
+                )));
+            }
+            if task.run_limit.is_some() {
+                return Err(RegistrationError::InvalidDeclaration(format!(
+                    "database step task `{}` cannot declare a run_limit",
+                    task.name
+                )));
+            }
+        }
+    }
+    if let Some(binding) = &task.run_limit {
+        validate_non_empty_text(
+            "task run_limit name",
+            &binding.limit_name,
+            REGISTRY_NAME_MAX_BYTES,
+        )?;
+    }
+    for value_name in &task.published_value_names {
+        validate_non_empty_text("task value name", value_name, REGISTRY_NAME_MAX_BYTES)?;
+    }
+    Ok(())
+}
+
+fn validate_registration_request(req: &RegistrationRequest) -> Result<(), RegistrationError> {
+    if req.prefetch_buffer > 0 && req.cluster_settings.cluster_cap.is_some() {
+        return Err(RegistrationError::ClusterCapWithPrefetch);
+    }
+
+    validate_non_empty_text(
+        "worker hostname",
+        &req.worker.hostname,
+        REGISTRY_NAME_MAX_BYTES,
+    )?;
+    validate_non_empty_text(
+        "worker process_name",
+        &req.worker.process_name,
+        REGISTRY_NAME_MAX_BYTES,
+    )?;
+    validate_cluster_settings(&req.cluster_settings)?;
+
+    for rc in &req.retention_classes {
+        let _ = rc.kind.leaf_days()?;
+    }
+
+    for code in &req.error_codes {
+        validate_non_empty_text("error code", code, REGISTRY_NAME_MAX_BYTES)?;
+    }
+
+    let mut queue_names = HashSet::new();
+    for q in &req.queues {
+        validate_non_empty_text("queue name", &q.name, QUEUE_NAME_MAX_BYTES)?;
+        validate_priority("queue", q.priority)?;
+        match q.permit_limit {
+            Some(limit) => {
+                let _ = resolve_stripe_count("queue", limit, q.stripe_count)?;
+            }
+            None => {
+                if q.stripe_count.is_some() {
+                    return Err(RegistrationError::InvalidDeclaration(format!(
+                        "uncapped queue `{}` cannot specify stripe_count",
+                        q.name
+                    )));
+                }
+            }
+        }
+        if !queue_names.insert(q.name.as_str()) {
+            return Err(RegistrationError::InvalidDeclaration(format!(
+                "duplicate queue declaration `{}`",
+                q.name
+            )));
+        }
+    }
+
+    let mut limit_names = HashSet::new();
+    for limit in &req.run_limits {
+        validate_non_empty_text("run limit name", &limit.name, REGISTRY_NAME_MAX_BYTES)?;
+        if !(1..=RUN_LIMIT_MAXIMUM).contains(&limit.initial_max_open) {
+            return Err(RegistrationError::InvalidDeclaration(format!(
+                "run limit `{}` initial_max_open {} out of range 1..={RUN_LIMIT_MAXIMUM}",
+                limit.name, limit.initial_max_open
+            )));
+        }
+        if let Some(reuse) = limit.place_reuse_after {
+            let _ = duration_to_micros("place_reuse_after", reuse, PLACE_REUSE_MAXIMUM)?;
+        }
+        if !limit_names.insert(limit.name.as_str()) {
+            return Err(RegistrationError::InvalidDeclaration(format!(
+                "duplicate run limit declaration `{}`",
+                limit.name
+            )));
+        }
+    }
+
+    let mut task_names = HashSet::new();
+    for task in &req.tasks {
+        validate_task_declaration(task)?;
+        if !task_names.insert(task.name.as_str()) {
+            return Err(RegistrationError::InvalidDeclaration(format!(
+                "duplicate task declaration `{}`",
+                task.name
+            )));
+        }
+    }
+
+    let mut workflow_forms = HashMap::new();
+    for wf in &req.workflows {
+        validate_non_empty_text("workflow name", &wf.name, REGISTRY_NAME_MAX_BYTES)?;
+        if workflow_forms.insert(wf.name.as_str(), wf.form).is_some() {
+            return Err(RegistrationError::InvalidDeclaration(format!(
+                "duplicate workflow declaration `{}`",
+                wf.name
+            )));
+        }
+        let mut sig_names = HashSet::new();
+        for sig in &wf.signals {
+            validate_non_empty_text("signal name", &sig.name, REGISTRY_NAME_MAX_BYTES)?;
+            if sig.name == RESERVED_END_REQUEST_SIGNAL {
+                return match wf.form {
+                    WorkflowForm::Graph => Err(RegistrationError::SignalOnGraphWorkflow {
+                        workflow_name: wf.name.clone(),
+                    }),
+                    WorkflowForm::DurableFunction => Err(RegistrationError::ReservedSignalName {
+                        workflow_name: wf.name.clone(),
+                        signal_name: sig.name.clone(),
+                    }),
+                };
+            }
+            if !(1..=MAX_SIGNAL_BUFFER_LIMIT).contains(&sig.buffer_limit) {
+                return Err(RegistrationError::InvalidDeclaration(format!(
+                    "signal `{}` on workflow `{}` buffer_limit {} out of range 1..={MAX_SIGNAL_BUFFER_LIMIT}",
+                    sig.name, wf.name, sig.buffer_limit
+                )));
+            }
+            if !sig_names.insert(sig.name.as_str()) {
+                return Err(RegistrationError::InvalidDeclaration(format!(
+                    "duplicate signal `{}` on workflow `{}`",
+                    sig.name, wf.name
+                )));
+            }
+        }
+        for value_name in &wf.published_value_names {
+            validate_non_empty_text("workflow value name", value_name, REGISTRY_NAME_MAX_BYTES)?;
+        }
+    }
+
+    let mut version_keys = HashSet::new();
+    for wv in &req.workflow_versions {
+        validate_non_empty_text(
+            "workflow version workflow_name",
+            &wv.workflow_name,
+            REGISTRY_NAME_MAX_BYTES,
+        )?;
+        if wv.version < 1 {
+            return Err(RegistrationError::InvalidDeclaration(format!(
+                "workflow `{}` version {} must be >= 1",
+                wv.workflow_name, wv.version
+            )));
+        }
+        validate_non_empty_text("wake_up_queue", &wv.wake_up_queue, QUEUE_NAME_MAX_BYTES)?;
+        validate_priority("wake_up", wv.wake_up_priority)?;
+        if let Some(binding) = &wv.run_limit {
+            validate_non_empty_text(
+                "workflow version run_limit name",
+                &binding.limit_name,
+                REGISTRY_NAME_MAX_BYTES,
+            )?;
+        }
+        if wv.run_hooks.len() > HOOKS_PER_SUBJECT_MAXIMUM {
+            return Err(RegistrationError::InvalidDeclaration(format!(
+                "workflow `{}` version {} declares {} run hooks (maximum {HOOKS_PER_SUBJECT_MAXIMUM})",
+                wv.workflow_name,
+                wv.version,
+                wv.run_hooks.len()
+            )));
+        }
+        for hook in &wv.run_hooks {
+            match hook {
+                HookTargetSpec::Task {
+                    task_name,
+                    deadline_length,
+                } => {
+                    validate_non_empty_text("hook task_name", task_name, REGISTRY_NAME_MAX_BYTES)?;
+                    if let Some(d) = deadline_length {
+                        let _ =
+                            duration_to_micros("hook deadline_length", *d, HOOK_DEADLINE_MAXIMUM)?;
+                    }
+                }
+                HookTargetSpec::WorkflowVersion {
+                    workflow_name,
+                    version,
+                } => {
+                    validate_non_empty_text(
+                        "hook workflow_name",
+                        workflow_name,
+                        REGISTRY_NAME_MAX_BYTES,
+                    )?;
+                    if *version < 1 {
+                        return Err(RegistrationError::InvalidDeclaration(format!(
+                            "hook workflow `{workflow_name}` version {version} must be >= 1"
+                        )));
+                    }
+                }
+            }
+        }
+        for (list_name, list) in [
+            ("step_definitions", &wv.step_definitions),
+            ("observed_definitions", &wv.observed_definitions),
+            ("sent_definitions", &wv.sent_definitions),
+        ] {
+            if list.len() > WORKFLOW_DEFINITION_LIST_MAXIMUM {
+                return Err(RegistrationError::InvalidDeclaration(format!(
+                    "workflow `{}` version {} `{list_name}` has {} entries (maximum {WORKFLOW_DEFINITION_LIST_MAXIMUM})",
+                    wv.workflow_name,
+                    wv.version,
+                    list.len()
+                )));
+            }
+            for target in list {
+                validate_non_empty_text(
+                    "wait target name",
+                    target.name(),
+                    REGISTRY_NAME_MAX_BYTES,
+                )?;
+            }
+        }
+        if !version_keys.insert((wv.workflow_name.as_str(), wv.version)) {
+            return Err(RegistrationError::InvalidDeclaration(format!(
+                "duplicate workflow version declaration (`{}`, {})",
+                wv.workflow_name, wv.version
+            )));
+        }
+    }
+
+    let mut schedule_names = HashSet::new();
+    for sched in &req.code_schedules {
+        validate_non_empty_text("schedule name", &sched.name, REGISTRY_NAME_MAX_BYTES)?;
+        validate_non_empty_text("schedule pattern", &sched.pattern, REGISTRY_NAME_MAX_BYTES)?;
+        validate_non_empty_text(
+            "schedule time_zone",
+            &sched.time_zone,
+            SCHEDULE_TIME_ZONE_MAX_BYTES,
+        )?;
+        if !(1..=CATCH_UP_MAXIMUM).contains(&sched.catch_up) {
+            return Err(RegistrationError::InvalidDeclaration(format!(
+                "schedule `{}` catch_up {} out of range 1..={CATCH_UP_MAXIMUM}",
+                sched.name, sched.catch_up
+            )));
+        }
+        let input_len = i64::try_from(sched.input.len()).unwrap_or(i64::MAX);
+        if input_len > STORED_VALUE_MAXIMUM {
+            return Err(RegistrationError::InvalidDeclaration(format!(
+                "schedule `{}` input size {} exceeds {STORED_VALUE_MAXIMUM}",
+                sched.name, input_len
+            )));
+        }
+        let _ = sched.retention_class.kind.leaf_days()?;
+        match &sched.target {
+            ScheduleTargetSpec::Task {
+                task_name,
+                priority,
+                deadline_after,
+            } => {
+                validate_non_empty_text("schedule task_name", task_name, REGISTRY_NAME_MAX_BYTES)?;
+                if sched.retention_class.family != RetentionFamily::Task {
+                    return Err(RegistrationError::InvalidDeclaration(format!(
+                        "task schedule `{}` must use a task retention class",
+                        sched.name
+                    )));
+                }
+                if let Some(p) = priority {
+                    validate_priority("schedule", *p)?;
+                }
+                if let Some(d) = deadline_after {
+                    let _ = duration_to_micros(
+                        "schedule deadline_after",
+                        *d,
+                        SCHEDULE_DEADLINE_AFTER_MAX,
+                    )?;
+                }
+            }
+            ScheduleTargetSpec::Workflow { workflow_name } => {
+                validate_non_empty_text(
+                    "schedule workflow_name",
+                    workflow_name,
+                    REGISTRY_NAME_MAX_BYTES,
+                )?;
+                if sched.retention_class.family != RetentionFamily::Workflow {
+                    return Err(RegistrationError::InvalidDeclaration(format!(
+                        "workflow schedule `{}` must use a workflow retention class",
+                        sched.name
+                    )));
+                }
+            }
+        }
+        if !schedule_names.insert(sched.name.as_str()) {
+            return Err(RegistrationError::InvalidDeclaration(format!(
+                "duplicate code schedule declaration `{}`",
+                sched.name
+            )));
+        }
+    }
+
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Internal registration transaction helpers
+// ---------------------------------------------------------------------------
+
+async fn acquire_registry_order_lock(tx: &Transaction<'_>) -> Result<(), RegistrationError> {
+    tx.execute(
+        "SELECT pg_advisory_xact_lock($1, $2)",
+        &[&REGISTRY_ORDER_LOCK_KEY1, &REGISTRY_ORDER_LOCK_KEY2],
+    )
+    .await?;
+    Ok(())
+}
+
+async fn next_smallint_id(
+    tx: &Transaction<'_>,
+    table: &str,
+    column: &str,
+) -> Result<i16, RegistrationError> {
+    let sql = format!("SELECT COALESCE(MAX({column})::integer, 0) + 1 FROM {table}");
+    let next: i32 = tx.query_one(&sql, &[]).await?.get(0);
+    i16::try_from(next).map_err(|_| {
+        RegistrationError::InvalidDeclaration(format!(
+            "{table}.{column} exhausted smallint range (next={next})"
+        ))
+    })
+}
+
+async fn next_int_id(
+    tx: &Transaction<'_>,
+    table: &str,
+    column: &str,
+) -> Result<i32, RegistrationError> {
+    let sql = format!("SELECT COALESCE(MAX({column})::bigint, 0) + 1 FROM {table}");
+    let next: i64 = tx.query_one(&sql, &[]).await?.get(0);
+    i32::try_from(next).map_err(|_| {
+        RegistrationError::InvalidDeclaration(format!(
+            "{table}.{column} exhausted integer range (next={next})"
+        ))
+    })
+}
+
+async fn ensure_retention_class(
+    tx: &Transaction<'_>,
+    decl: RetentionClassDeclaration,
+    cache: &mut HashMap<RetentionClassDeclaration, i16>,
+) -> Result<i16, RegistrationError> {
+    if let Some(&id) = cache.get(&decl) {
+        return Ok(id);
+    }
+    let family = decl.family.as_i16();
+    let existing = match decl.kind {
+        RetentionKind::Period { days } => {
+            tx.query_opt(
+                "SELECT retention_class_id \
+                 FROM horsies_retention_classes \
+                 WHERE family = $1 AND kind = 1 AND period_days = $2",
+                &[&family, &days],
+            )
+            .await?
+        }
+        RetentionKind::Forever => {
+            tx.query_opt(
+                "SELECT retention_class_id \
+                 FROM horsies_retention_classes \
+                 WHERE family = $1 AND kind = 2",
+                &[&family],
+            )
+            .await?
+        }
+    };
+    let id = match existing {
+        Some(row) => row.get(0),
+        None => {
+            let new_id =
+                next_smallint_id(tx, "horsies_retention_classes", "retention_class_id").await?;
+            let kind_code = decl.kind.code();
+            let period_days = decl.kind.period_days();
+            let leaf_days = decl.kind.leaf_days()?;
+            tx.execute(
+                "INSERT INTO horsies_retention_classes \
+                     (retention_class_id, family, kind, period_days, leaf_days) \
+                 VALUES ($1, $2, $3, $4, $5)",
+                &[&new_id, &family, &kind_code, &period_days, &leaf_days],
+            )
+            .await?;
+            new_id
+        }
+    };
+    cache.insert(decl, id);
+    Ok(id)
+}
+
+async fn ensure_permit_pool(
+    tx: &Transaction<'_>,
+    kind: PermitPoolKind,
+    queue_id: Option<i16>,
+    permit_limit: i32,
+    configured_stripes: Option<i16>,
+) -> Result<i16, RegistrationError> {
+    let stripe_count = resolve_stripe_count("permit pool", permit_limit, configured_stripes)?;
+    let existing = match kind {
+        PermitPoolKind::Queue => {
+            let qid = queue_id.ok_or_else(|| {
+                RegistrationError::InvalidDeclaration(
+                    "queue permit pool requires queue_id".to_owned(),
+                )
+            })?;
+            tx.query_opt(
+                "SELECT pool_id, permit_limit, stripe_count \
+                 FROM horsies_queue_permit_pools \
+                 WHERE kind = 1 AND queue_id = $1",
+                &[&qid],
+            )
+            .await?
+        }
+        PermitPoolKind::Cluster => {
+            tx.query_opt(
+                "SELECT pool_id, permit_limit, stripe_count \
+                 FROM horsies_queue_permit_pools \
+                 WHERE kind = 2",
+                &[],
+            )
+            .await?
+        }
+    };
+
+    match existing {
+        None => {
+            let pool_id = next_smallint_id(tx, "horsies_queue_permit_pools", "pool_id").await?;
+            let kind_code = kind.as_i16();
+            tx.execute(
+                "INSERT INTO horsies_queue_permit_pools \
+                     (pool_id, permit_limit, queue_id, kind, stripe_count) \
+                 VALUES ($1, $2, $3, $4, $5)",
+                &[
+                    &pool_id,
+                    &permit_limit,
+                    &queue_id,
+                    &kind_code,
+                    &stripe_count,
+                ],
+            )
+            .await?;
+            for (stripe, capacity) in distribute_permits(permit_limit, stripe_count) {
+                tx.execute(
+                    "INSERT INTO horsies_queue_permit_stripes \
+                         (pool_id, stripe, capacity, free) \
+                     VALUES ($1, $2, $3, $3)",
+                    &[&pool_id, &stripe, &capacity],
+                )
+                .await?;
+            }
+            Ok(pool_id)
+        }
+        Some(row) => {
+            let pool_id: i16 = row.get(0);
+            let old_limit: i32 = row.get(1);
+            let old_stripes: i16 = row.get(2);
+            if old_limit == permit_limit && old_stripes == stripe_count {
+                return Ok(pool_id);
+            }
+
+            let locked_rows = tx
+                .query(
+                    "SELECT stripe, capacity, free \
+                     FROM horsies_queue_permit_stripes \
+                     WHERE pool_id = $1 \
+                     ORDER BY stripe ASC \
+                     FOR UPDATE",
+                    &[&pool_id],
+                )
+                .await?;
+            let mut existing_stripes: BTreeMap<i16, (i32, i32)> = BTreeMap::new();
+            for srow in locked_rows {
+                let s: i16 = srow.get(0);
+                let cap: i32 = srow.get(1);
+                let free: i32 = srow.get(2);
+                existing_stripes.insert(s, (cap, free));
+            }
+
+            tx.execute(
+                "UPDATE horsies_queue_permit_pools \
+                 SET permit_limit = $2, stripe_count = $3 \
+                 WHERE pool_id = $1",
+                &[&pool_id, &permit_limit, &stripe_count],
+            )
+            .await?;
+
+            for (stripe, new_cap) in distribute_permits(permit_limit, stripe_count) {
+                if let Some(&(old_cap, old_free)) = existing_stripes.get(&stripe) {
+                    let held = old_cap - old_free;
+                    let effective_cap = new_cap.max(held);
+                    let new_free = effective_cap - held;
+                    tx.execute(
+                        "UPDATE horsies_queue_permit_stripes \
+                         SET capacity = $3, free = $4 \
+                         WHERE pool_id = $1 AND stripe = $2",
+                        &[&pool_id, &stripe, &effective_cap, &new_free],
+                    )
+                    .await?;
+                } else {
+                    tx.execute(
+                        "INSERT INTO horsies_queue_permit_stripes \
+                             (pool_id, stripe, capacity, free) \
+                         VALUES ($1, $2, $3, $3)",
+                        &[&pool_id, &stripe, &new_cap],
+                    )
+                    .await?;
+                }
+            }
+
+            if stripe_count < old_stripes {
+                tx.execute(
+                    "DELETE FROM horsies_queue_permit_stripes \
+                     WHERE pool_id = $1 AND stripe > $2 AND free = capacity",
+                    &[&pool_id, &stripe_count],
+                )
+                .await?;
+            }
+
+            Ok(pool_id)
+        }
+    }
+}
+
+async fn ensure_task_options(
+    tx: &Transaction<'_>,
+    spec: &TaskOptionsSpec,
+    cache: &mut HashMap<Uuid, i32>,
+) -> Result<i32, RegistrationError> {
+    if let Some(&id) = cache.get(&spec.digest) {
+        return Ok(id);
+    }
+    let existing = tx
+        .query_opt(
+            "SELECT options_id FROM horsies_task_options WHERE options_digest = $1",
+            &[&spec.digest],
+        )
+        .await?;
+    let id = match existing {
+        Some(row) => row.get(0),
+        None => {
+            let new_id = next_int_id(tx, "horsies_task_options", "options_id").await?;
+            tx.execute(
+                "INSERT INTO horsies_task_options (options_id, options_digest, options) \
+                 VALUES ($1, $2, $3)",
+                &[&new_id, &spec.digest, &spec.encoded],
+            )
+            .await?;
+            new_id
+        }
+    };
+    cache.insert(spec.digest, id);
+    Ok(id)
+}
+
+async fn ensure_attempt_route(
+    tx: &Transaction<'_>,
+    queue_id: i16,
+    mode: ExecutionMode,
+    cache: &mut HashMap<(i16, ExecutionMode), i32>,
+) -> Result<i32, RegistrationError> {
+    if let Some(&id) = cache.get(&(queue_id, mode)) {
+        return Ok(id);
+    }
+    let mode_code = mode.as_i16();
+    let existing = tx
+        .query_opt(
+            "SELECT route_id \
+             FROM horsies_claim_routes \
+             WHERE kind = 1 AND queue_id = $1 AND execution_mode = $2",
+            &[&queue_id, &mode_code],
+        )
+        .await?;
+    let id = match existing {
+        Some(row) => row.get(0),
+        None => {
+            let new_id = next_int_id(tx, "horsies_claim_routes", "route_id").await?;
+            tx.execute(
+                "INSERT INTO horsies_claim_routes \
+                     (route_id, workflow_version_id, queue_id, kind, execution_mode) \
+                 VALUES ($1, NULL, $2, 1, $3)",
+                &[&new_id, &queue_id, &mode_code],
+            )
+            .await?;
+            new_id
+        }
+    };
+    cache.insert((queue_id, mode), id);
+    Ok(id)
+}
+
+async fn ensure_wake_up_route(
+    tx: &Transaction<'_>,
+    queue_id: i16,
+    workflow_version_id: i32,
+    mode: ExecutionMode,
+    priority: i16,
+    cache: &mut HashMap<(i16, i32, ExecutionMode), i32>,
+) -> Result<i32, RegistrationError> {
+    let key = (queue_id, workflow_version_id, mode);
+    let route_id = if let Some(&id) = cache.get(&key) {
+        id
+    } else {
+        let mode_code = mode.as_i16();
+        let existing = tx
+            .query_opt(
+                "SELECT route_id \
+                 FROM horsies_claim_routes \
+                 WHERE kind = 2 AND queue_id = $1 AND workflow_version_id = $2 AND execution_mode = $3",
+                &[&queue_id, &workflow_version_id, &mode_code],
+            )
+            .await?;
+        let id = match existing {
+            Some(row) => row.get(0),
+            None => {
+                let new_id = next_int_id(tx, "horsies_claim_routes", "route_id").await?;
+                tx.execute(
+                    "INSERT INTO horsies_claim_routes \
+                         (route_id, workflow_version_id, queue_id, kind, execution_mode) \
+                     VALUES ($1, $2, $3, 2, $4)",
+                    &[&new_id, &workflow_version_id, &queue_id, &mode_code],
+                )
+                .await?;
+                new_id
+            }
+        };
+        cache.insert(key, id);
+        id
+    };
+
+    tx.execute(
+        "INSERT INTO horsies_route_priorities (route_id, priority) \
+         VALUES ($1, $2) \
+         ON CONFLICT (route_id, priority) DO NOTHING",
+        &[&route_id, &priority],
+    )
+    .await?;
+
+    Ok(route_id)
+}
+
+async fn lookup_queue_id(
+    tx: &Transaction<'_>,
+    queue_name: &str,
+    cache: &HashMap<String, i16>,
+) -> Result<i16, RegistrationError> {
+    if let Some(&id) = cache.get(queue_name) {
+        return Ok(id);
+    }
+    let Some(row) = tx
+        .query_opt(
+            "SELECT queue_id FROM horsies_queues WHERE name = $1",
+            &[&queue_name],
+        )
+        .await?
+    else {
+        return Err(RegistrationError::InvalidDeclaration(format!(
+            "referenced queue `{queue_name}` is not registered"
+        )));
+    };
+    Ok(row.get(0))
+}
+
+async fn lookup_run_limit_id(
+    tx: &Transaction<'_>,
+    limit_name: &str,
+    cache: &HashMap<String, i32>,
+) -> Result<i32, RegistrationError> {
+    if let Some(&id) = cache.get(limit_name) {
+        return Ok(id);
+    }
+    let Some(row) = tx
+        .query_opt(
+            "SELECT run_limit_id FROM horsies_run_limits WHERE name = $1",
+            &[&limit_name],
+        )
+        .await?
+    else {
+        return Err(RegistrationError::InvalidDeclaration(format!(
+            "referenced run limit `{limit_name}` is not registered"
+        )));
+    };
+    Ok(row.get(0))
+}
+
+async fn lookup_task_info(
+    tx: &Transaction<'_>,
+    task_name: &str,
+) -> Result<(i32, TaskKind), RegistrationError> {
+    let Some(row) = tx
+        .query_opt(
+            "SELECT task_name_id, kind FROM horsies_task_names WHERE name = $1",
+            &[&task_name],
+        )
+        .await?
+    else {
+        return Err(RegistrationError::InvalidDeclaration(format!(
+            "referenced task `{task_name}` is not registered"
+        )));
+    };
+    let id: i32 = row.get(0);
+    let kind = TaskKind::from_i16(row.get(1))?;
+    Ok((id, kind))
+}
+
+async fn lookup_workflow_info(
+    tx: &Transaction<'_>,
+    workflow_name: &str,
+) -> Result<(i32, WorkflowForm), RegistrationError> {
+    let Some(row) = tx
+        .query_opt(
+            "SELECT workflow_id, form FROM horsies_workflows WHERE name = $1",
+            &[&workflow_name],
+        )
+        .await?
+    else {
+        return Err(RegistrationError::InvalidDeclaration(format!(
+            "referenced workflow `{workflow_name}` is not registered"
+        )));
+    };
+    let id: i32 = row.get(0);
+    let form = WorkflowForm::from_i16(row.get(1))?;
+    Ok((id, form))
+}
+
+async fn lookup_workflow_version_id(
+    tx: &Transaction<'_>,
+    workflow_name: &str,
+    version: i16,
+    cache: &HashMap<(String, i16), i32>,
+) -> Result<i32, RegistrationError> {
+    if let Some(&id) = cache.get(&(workflow_name.to_owned(), version)) {
+        return Ok(id);
+    }
+    let Some(row) = tx
+        .query_opt(
+            "SELECT wv.workflow_version_id \
+             FROM horsies_workflow_versions AS wv \
+             JOIN horsies_workflows AS w ON w.workflow_id = wv.workflow_id \
+             WHERE w.name = $1 AND wv.version = $2",
+            &[&workflow_name, &version],
+        )
+        .await?
+    else {
+        return Err(RegistrationError::InvalidDeclaration(format!(
+            "referenced workflow version (`{workflow_name}`, {version}) is not registered"
+        )));
+    };
+    Ok(row.get(0))
+}
+
+async fn ensure_signal_name(
+    tx: &Transaction<'_>,
+    workflow_id: i32,
+    signal_name: &str,
+    buffer_limit: i32,
+    update_existing: bool,
+) -> Result<i32, RegistrationError> {
+    let existing = tx
+        .query_opt(
+            "SELECT signal_name_id, buffer_limit \
+             FROM horsies_signal_names \
+             WHERE workflow_id = $1 AND name = $2",
+            &[&workflow_id, &signal_name],
+        )
+        .await?;
+    match existing {
+        Some(row) => {
+            let id: i32 = row.get(0);
+            let stored_limit: i32 = row.get(1);
+            if update_existing && stored_limit != buffer_limit {
+                tx.execute(
+                    "UPDATE horsies_signal_names SET buffer_limit = $2 WHERE signal_name_id = $1",
+                    &[&id, &buffer_limit],
+                )
+                .await?;
+            }
+            Ok(id)
+        }
+        None => {
+            let new_id = next_int_id(tx, "horsies_signal_names", "signal_name_id").await?;
+            tx.execute(
+                "INSERT INTO horsies_signal_names (signal_name_id, workflow_id, buffer_limit, name) \
+                 VALUES ($1, $2, $3, $4)",
+                &[&new_id, &workflow_id, &buffer_limit, &signal_name],
+            )
+            .await?;
+            Ok(new_id)
+        }
+    }
+}
+
+async fn ensure_value_name(
+    tx: &Transaction<'_>,
+    owner_kind: i16,
+    workflow_id: Option<i32>,
+    task_name_id: Option<i32>,
+    name: &str,
+) -> Result<i32, RegistrationError> {
+    let existing = match owner_kind {
+        1 => {
+            tx.query_opt(
+                "SELECT value_name_id \
+                 FROM horsies_value_names \
+                 WHERE owner_kind = 1 AND workflow_id IS NULL AND task_name_id = $1 AND name = $2",
+                &[&task_name_id, &name],
+            )
+            .await?
+        }
+        2 => {
+            tx.query_opt(
+                "SELECT value_name_id \
+                 FROM horsies_value_names \
+                 WHERE owner_kind = 2 AND workflow_id = $1 AND task_name_id IS NULL AND name = $2",
+                &[&workflow_id, &name],
+            )
+            .await?
+        }
+        other => {
+            return Err(RegistrationError::InvalidDeclaration(format!(
+                "invalid value owner_kind {other}"
+            )));
+        }
+    };
+    match existing {
+        Some(row) => Ok(row.get(0)),
+        None => {
+            let new_id = next_int_id(tx, "horsies_value_names", "value_name_id").await?;
+            tx.execute(
+                "INSERT INTO horsies_value_names \
+                     (value_name_id, workflow_id, task_name_id, owner_kind, name) \
+                 VALUES ($1, $2, $3, $4, $5)",
+                &[&new_id, &workflow_id, &task_name_id, &owner_kind, &name],
+            )
+            .await?;
+            Ok(new_id)
+        }
+    }
+}
+
+async fn ensure_hook_target(
+    tx: &Transaction<'_>,
+    spec: &HookTargetSpec,
+    workflow_version_cache: &HashMap<(String, i16), i32>,
+    hook_cache: &mut HashMap<HookTargetSpec, i32>,
+) -> Result<i32, RegistrationError> {
+    if let Some(&id) = hook_cache.get(spec) {
+        return Ok(id);
+    }
+    let id = match spec {
+        HookTargetSpec::Task {
+            task_name,
+            deadline_length,
+        } => {
+            let (task_name_id, task_kind) = lookup_task_info(tx, task_name).await?;
+            if task_kind != TaskKind::Queued {
+                return Err(RegistrationError::InvalidDeclaration(format!(
+                    "hook target task `{task_name}` must be a queued task"
+                )));
+            }
+            let (deadline_kind, deadline_us): (i16, Option<i64>) = match deadline_length {
+                Some(d) => (
+                    1,
+                    Some(duration_to_micros(
+                        "hook deadline_length",
+                        *d,
+                        HOOK_DEADLINE_MAXIMUM,
+                    )?),
+                ),
+                None => (2, None),
+            };
+            let existing = tx
+                .query_opt(
+                    "SELECT hook_target_id \
+                     FROM horsies_hook_targets \
+                     WHERE kind = 1 \
+                       AND task_name_id = $1 \
+                       AND workflow_version_id IS NULL \
+                       AND deadline_kind = $2 \
+                       AND deadline_length IS NOT DISTINCT FROM ( \
+                           CASE WHEN $3::bigint IS NULL THEN NULL \
+                                ELSE ($3::bigint || ' microseconds')::interval \
+                           END \
+                       )",
+                    &[&task_name_id, &deadline_kind, &deadline_us],
+                )
+                .await?;
+            match existing {
+                Some(row) => row.get(0),
+                None => {
+                    let new_id = next_int_id(tx, "horsies_hook_targets", "hook_target_id").await?;
+                    tx.execute(
+                        "INSERT INTO horsies_hook_targets ( \
+                             hook_target_id, task_name_id, workflow_version_id, \
+                             deadline_length, kind, deadline_kind \
+                         ) VALUES ( \
+                             $1, $2, NULL, \
+                             CASE WHEN $3::bigint IS NULL THEN NULL \
+                                  ELSE ($3::bigint || ' microseconds')::interval \
+                             END, \
+                             1, $4 \
+                         )",
+                        &[&new_id, &task_name_id, &deadline_us, &deadline_kind],
+                    )
+                    .await?;
+                    new_id
+                }
+            }
+        }
+        HookTargetSpec::WorkflowVersion {
+            workflow_name,
+            version,
+        } => {
+            let workflow_version_id =
+                lookup_workflow_version_id(tx, workflow_name, *version, workflow_version_cache)
+                    .await?;
+            let existing = tx
+                .query_opt(
+                    "SELECT hook_target_id \
+                     FROM horsies_hook_targets \
+                     WHERE kind = 2 \
+                       AND task_name_id IS NULL \
+                       AND workflow_version_id = $1 \
+                       AND deadline_kind IS NULL \
+                       AND deadline_length IS NULL",
+                    &[&workflow_version_id],
+                )
+                .await?;
+            match existing {
+                Some(row) => row.get(0),
+                None => {
+                    let new_id = next_int_id(tx, "horsies_hook_targets", "hook_target_id").await?;
+                    tx.execute(
+                        "INSERT INTO horsies_hook_targets ( \
+                             hook_target_id, task_name_id, workflow_version_id, \
+                             deadline_length, kind, deadline_kind \
+                         ) VALUES ($1, NULL, $2, NULL, 2, NULL)",
+                        &[&new_id, &workflow_version_id],
+                    )
+                    .await?;
+                    new_id
+                }
+            }
+        }
+    };
+    hook_cache.insert(spec.clone(), id);
+    Ok(id)
+}
+
+struct RegisteredVersionPass1 {
+    workflow_version_id: i32,
+    wake_up_queue_id: i16,
+    is_new: bool,
+    existing_hook_target_ids: Option<Vec<i32>>,
+}
+
+async fn register_worker_in_tx(
+    tx: &Transaction<'_>,
+    req: &RegistrationRequest,
+) -> Result<RegisteredIds, RegistrationError> {
+    // 1. Acquire the exclusive registry order lock first and alone.
+    acquire_registry_order_lock(tx).await?;
+
+    // 2. Lock existing code schedule state rows (owner = 1) and any target
+    //    schedule state rows named by this registration in ascending name order
+    //    before any write, honoring the transaction lock order.
+    let target_schedule_names: Vec<String> =
+        req.code_schedules.iter().map(|s| s.name.clone()).collect();
+    let _locked_states = tx
+        .query(
+            "SELECT s.schedule_name_id, n.name \
+             FROM horsies_schedule_state AS s \
+             JOIN horsies_schedule_names AS n ON n.schedule_name_id = s.schedule_name_id \
+             LEFT JOIN horsies_schedule_definitions AS d ON d.schedule_name_id = s.schedule_name_id \
+             WHERE d.owner = 1 OR n.name = ANY($1::text[]) \
+             ORDER BY n.name ASC \
+             FOR UPDATE OF s",
+            &[&target_schedule_names],
+        )
+        .await?;
+
+    // Fail fast if any declared code schedule name is currently owned by data (owner = 2).
+    if !target_schedule_names.is_empty() {
+        if let Some(conflict_row) = tx
+            .query_opt(
+                "SELECT n.name \
+                 FROM horsies_schedule_definitions AS d \
+                 JOIN horsies_schedule_names AS n ON n.schedule_name_id = d.schedule_name_id \
+                 WHERE d.owner = 2 AND n.name = ANY($1::text[]) \
+                 ORDER BY n.name ASC \
+                 LIMIT 1",
+                &[&target_schedule_names],
+            )
+            .await?
+        {
+            let name: String = conflict_row.get(0);
+            return Err(RegistrationError::ScheduleNameOwnedByData { name });
+        }
+    }
+
+    // 3. Seed singleton bookkeeping rows once on first registration.
+    tx.execute(
+        "INSERT INTO horsies_sweep_marks (deleted_below, record_kind) \
+         VALUES ('-infinity'::timestamptz, 1), ('-infinity'::timestamptz, 2) \
+         ON CONFLICT (record_kind) DO NOTHING",
+        &[],
+    )
+    .await?;
+    tx.execute(
+        "INSERT INTO horsies_feed_counter (next_position, dropped_below) \
+         VALUES (1, 1) \
+         ON CONFLICT ((true)) DO NOTHING",
+        &[],
+    )
+    .await?;
+
+    // 4. Allocate worker_id and insert the worker process row.
+    let worker_id: i32 = tx
+        .query_one(
+            "INSERT INTO horsies_workers ( \
+                 worker_id, beat_count, booted_at, alive_at, dead_at, reaped_at, \
+                 drain_requested_at, drain_command_id, pid, hostname, process_name, capabilities \
+             ) VALUES ( \
+                 nextval('horsies_worker_id')::integer, 0, horsies_now(), horsies_now(), \
+                 NULL, NULL, NULL, NULL, $1, $2, $3, $4 \
+             ) \
+             RETURNING worker_id",
+            &[
+                &req.worker.pid,
+                &req.worker.hostname,
+                &req.worker.process_name,
+                &req.worker.capabilities,
+            ],
+        )
+        .await?
+        .get(0);
+
+    let mut ids = RegisteredIds {
+        worker_id,
+        queues: HashMap::new(),
+        queue_permit_pools: HashMap::new(),
+        cluster_permit_pool: None,
+        retention_classes: HashMap::new(),
+        error_codes: HashMap::new(),
+        run_limits: HashMap::new(),
+        task_options: HashMap::new(),
+        task_names: HashMap::new(),
+        workflows: HashMap::new(),
+        workflow_versions: HashMap::new(),
+        attempt_routes: HashMap::new(),
+        wake_up_routes: HashMap::new(),
+        signal_names: HashMap::new(),
+        task_value_names: HashMap::new(),
+        workflow_value_names: HashMap::new(),
+        hook_targets: HashMap::new(),
+        schedule_names: HashMap::new(),
+        findings: Vec::new(),
+    };
+
+    // 5. Retention classes.
+    for &rc in &req.retention_classes {
+        let _ = ensure_retention_class(tx, rc, &mut ids.retention_classes).await?;
+    }
+
+    // 6. Error codes.
+    for code in &req.error_codes {
+        if ids.error_codes.contains_key(code) {
+            continue;
+        }
+        let existing = tx
+            .query_opt(
+                "SELECT error_code_id FROM horsies_error_codes WHERE code = $1",
+                &[code],
+            )
+            .await?;
+        let error_code_id = match existing {
+            Some(row) => row.get(0),
+            None => {
+                let new_id = next_int_id(tx, "horsies_error_codes", "error_code_id").await?;
+                tx.execute(
+                    "INSERT INTO horsies_error_codes (error_code_id, code) VALUES ($1, $2)",
+                    &[&new_id, code],
+                )
+                .await?;
+                new_id
+            }
+        };
+        ids.error_codes.insert(code.clone(), error_code_id);
+    }
+
+    // 7. Queues and queue permit pools / stripes.
+    for q in &req.queues {
+        let permit_cap_kind = match q.permit_limit {
+            Some(_) => PermitCapKind::Capped,
+            None => PermitCapKind::Uncapped,
+        };
+        let cap_kind_code = permit_cap_kind.as_i16();
+        let existing = tx
+            .query_opt(
+                "SELECT queue_id, priority, permit_cap_kind FROM horsies_queues WHERE name = $1",
+                &[&q.name],
+            )
+            .await?;
+        let queue_id = match existing {
+            Some(row) => {
+                let qid: i16 = row.get(0);
+                let old_priority: i16 = row.get(1);
+                let old_cap_kind: i16 = row.get(2);
+                if old_priority != q.priority || old_cap_kind != cap_kind_code {
+                    tx.execute(
+                        "UPDATE horsies_queues \
+                         SET priority = $2, permit_cap_kind = $3 \
+                         WHERE queue_id = $1",
+                        &[&qid, &q.priority, &cap_kind_code],
+                    )
+                    .await?;
+                }
+                qid
+            }
+            None => {
+                let new_id = next_smallint_id(tx, "horsies_queues", "queue_id").await?;
+                tx.execute(
+                    "INSERT INTO horsies_queues (queue_id, priority, permit_cap_kind, name) \
+                     VALUES ($1, $2, $3, $4)",
+                    &[&new_id, &q.priority, &cap_kind_code, &q.name],
+                )
+                .await?;
+                new_id
+            }
+        };
+        ids.queues.insert(q.name.clone(), queue_id);
+
+        if let Some(limit) = q.permit_limit {
+            let pool_id = ensure_permit_pool(
+                tx,
+                PermitPoolKind::Queue,
+                Some(queue_id),
+                limit,
+                q.stripe_count,
+            )
+            .await?;
+            ids.queue_permit_pools.insert(q.name.clone(), pool_id);
+        }
+    }
+
+    // 8. Cluster permit pool when cluster_cap is set.
+    if let Some(cluster_cap) = req.cluster_settings.cluster_cap {
+        let pool_id = ensure_permit_pool(
+            tx,
+            PermitPoolKind::Cluster,
+            None,
+            cluster_cap,
+            req.cluster_settings.cluster_cap_stripes,
+        )
+        .await?;
+        ids.cluster_permit_pool = Some(pool_id);
+    }
+
+    // 9. Run limits (refuse place_reuse_after / when_full changes; never overwrite max_open).
+    for limit in &req.run_limits {
+        let declared_reuse_us: Option<i64> = match limit.place_reuse_after {
+            Some(d) => Some(duration_to_micros(
+                "place_reuse_after",
+                d,
+                PLACE_REUSE_MAXIMUM,
+            )?),
+            None => None,
+        };
+        let declared_when_full = limit.when_full.as_i16();
+
+        let existing = tx
+            .query_opt(
+                "SELECT run_limit_id, \
+                        max_open, \
+                        CASE \
+                            WHEN place_reuse_after IS NULL THEN NULL \
+                            ELSE ROUND(EXTRACT(EPOCH FROM place_reuse_after) * 1000000)::bigint \
+                        END AS place_reuse_after_us, \
+                        when_full \
+                 FROM horsies_run_limits \
+                 WHERE name = $1",
+                &[&limit.name],
+            )
+            .await?;
+
+        let run_limit_id = match existing {
+            Some(row) => {
+                let id: i32 = row.get(0);
+                let live_max_open: i32 = row.get(1);
+                let stored_reuse_us: Option<i64> = row.get(2);
+                let stored_when_full: i16 = row.get(3);
+
+                if stored_reuse_us != declared_reuse_us {
+                    return Err(RegistrationError::RunLimitDefinitionConflict {
+                        limit_name: limit.name.clone(),
+                        field: "place_reuse_after",
+                        stored: format!("{stored_reuse_us:?} us"),
+                        declared: format!("{declared_reuse_us:?} us"),
+                    });
+                }
+                if stored_when_full != declared_when_full {
+                    return Err(RegistrationError::RunLimitDefinitionConflict {
+                        limit_name: limit.name.clone(),
+                        field: "when_full",
+                        stored: format!("{:?}", RunLimitWhenFull::from_i16(stored_when_full)?),
+                        declared: format!("{:?}", limit.when_full),
+                    });
+                }
+                if live_max_open != limit.initial_max_open {
+                    ids.findings
+                        .push(RegistrationFinding::RunLimitLiveMaxOpenDiffersFromSeed {
+                            limit_name: limit.name.clone(),
+                            live_max_open,
+                            seed_max_open: limit.initial_max_open,
+                        });
+                }
+                id
+            }
+            None => {
+                let new_id = next_int_id(tx, "horsies_run_limits", "run_limit_id").await?;
+                tx.execute(
+                    "INSERT INTO horsies_run_limits ( \
+                         run_limit_id, max_open, place_reuse_after, when_full, name \
+                     ) VALUES ( \
+                         $1, $2, \
+                         CASE WHEN $3::bigint IS NULL THEN NULL \
+                              ELSE ($3::bigint || ' microseconds')::interval \
+                         END, \
+                         $4, $5 \
+                     )",
+                    &[
+                        &new_id,
+                        &limit.initial_max_open,
+                        &declared_reuse_us,
+                        &declared_when_full,
+                        &limit.name,
+                    ],
+                )
+                .await?;
+                new_id
+            }
+        };
+        ids.run_limits.insert(limit.name.clone(), run_limit_id);
+    }
+
+    // 10. Task options, task names, attempt routes, and task published value names.
+    for task in &req.tasks {
+        let options_id = ensure_task_options(tx, &task.options, &mut ids.task_options).await?;
+        let queue_id = match &task.queue_name {
+            Some(qname) => Some(lookup_queue_id(tx, qname, &ids.queues).await?),
+            None => None,
+        };
+        let (run_limit_id, run_limit_scope) = match &task.run_limit {
+            Some(binding) => (
+                Some(lookup_run_limit_id(tx, &binding.limit_name, &ids.run_limits).await?),
+                Some(binding.scope.as_i16()),
+            ),
+            None => (None, None),
+        };
+        let kind_code = task.kind.as_i16();
+        let mode_code = task.execution_mode.map(ExecutionMode::as_i16);
+
+        let existing = tx
+            .query_opt(
+                "SELECT task_name_id, run_limit_id, run_limit_scope \
+                 FROM horsies_task_names \
+                 WHERE name = $1",
+                &[&task.name],
+            )
+            .await?;
+
+        let task_name_id = match existing {
+            Some(row) => {
+                let existing_id: i32 = row.get(0);
+                let stored_limit_id: Option<i32> = row.get(1);
+                let stored_scope_raw: Option<i16> = row.get(2);
+                if stored_limit_id != run_limit_id || stored_scope_raw != run_limit_scope {
+                    let stored_scope = stored_scope_raw.map(RunLimitScope::from_i16).transpose()?;
+                    return Err(RegistrationError::TaskRunLimitConflict {
+                        task_name: task.name.clone(),
+                        stored_limit_id,
+                        stored_scope,
+                        declared_limit_id: run_limit_id,
+                        declared_scope: task.run_limit.as_ref().map(|b| b.scope),
+                    });
+                }
+                tx.execute(
+                    "UPDATE horsies_task_names \
+                     SET options_id = $2, \
+                         registered_by = $3, \
+                         queue_id = $4, \
+                         kind = $5, \
+                         execution_mode = $6 \
+                     WHERE task_name_id = $1",
+                    &[
+                        &existing_id,
+                        &options_id,
+                        &worker_id,
+                        &queue_id,
+                        &kind_code,
+                        &mode_code,
+                    ],
+                )
+                .await?;
+                existing_id
+            }
+            None => {
+                let new_id = next_int_id(tx, "horsies_task_names", "task_name_id").await?;
+                tx.execute(
+                    "INSERT INTO horsies_task_names ( \
+                         task_name_id, options_id, registered_by, run_limit_id, \
+                         queue_id, kind, execution_mode, run_limit_scope, name \
+                     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+                    &[
+                        &new_id,
+                        &options_id,
+                        &worker_id,
+                        &run_limit_id,
+                        &queue_id,
+                        &kind_code,
+                        &mode_code,
+                        &run_limit_scope,
+                        &task.name,
+                    ],
+                )
+                .await?;
+                new_id
+            }
+        };
+        ids.task_names.insert(task.name.clone(), task_name_id);
+
+        if let (Some(qid), Some(mode)) = (queue_id, task.execution_mode) {
+            let _ = ensure_attempt_route(tx, qid, mode, &mut ids.attempt_routes).await?;
+            if mode != ExecutionMode::Isolated {
+                let _ =
+                    ensure_attempt_route(tx, qid, ExecutionMode::Isolated, &mut ids.attempt_routes)
+                        .await?;
+            }
+        }
+
+        for value_name in &task.published_value_names {
+            let key = (task.name.clone(), value_name.clone());
+            if ids.task_value_names.contains_key(&key) {
+                continue;
+            }
+            let value_id = ensure_value_name(tx, 1, None, Some(task_name_id), value_name).await?;
+            ids.task_value_names.insert(key, value_id);
+        }
+    }
+
+    // 11. Workflows, signal names, and workflow published value names.
+    for wf in &req.workflows {
+        let form_code = wf.form.as_i16();
+        let existing = tx
+            .query_opt(
+                "SELECT workflow_id, form FROM horsies_workflows WHERE name = $1",
+                &[&wf.name],
+            )
+            .await?;
+        let workflow_id = match existing {
+            Some(row) => {
+                let id: i32 = row.get(0);
+                let stored_form = WorkflowForm::from_i16(row.get(1))?;
+                if stored_form != wf.form {
+                    return Err(RegistrationError::WorkflowFormConflict {
+                        workflow_name: wf.name.clone(),
+                        stored: stored_form,
+                        declared: wf.form,
+                    });
+                }
+                id
+            }
+            None => {
+                let new_id = next_int_id(tx, "horsies_workflows", "workflow_id").await?;
+                tx.execute(
+                    "INSERT INTO horsies_workflows (workflow_id, form, name) VALUES ($1, $2, $3)",
+                    &[&new_id, &form_code, &wf.name],
+                )
+                .await?;
+                new_id
+            }
+        };
+        ids.workflows.insert(wf.name.clone(), workflow_id);
+
+        match wf.form {
+            WorkflowForm::DurableFunction => {
+                let end_req_id = ensure_signal_name(
+                    tx,
+                    workflow_id,
+                    RESERVED_END_REQUEST_SIGNAL,
+                    END_REQUEST_BUFFER_LIMIT,
+                    false,
+                )
+                .await?;
+                ids.signal_names.insert(
+                    (wf.name.clone(), RESERVED_END_REQUEST_SIGNAL.to_owned()),
+                    end_req_id,
+                );
+            }
+            WorkflowForm::Graph => {
+                let reserved_present = tx
+                    .query_opt(
+                        "SELECT signal_name_id \
+                         FROM horsies_signal_names \
+                         WHERE workflow_id = $1 AND name = $2",
+                        &[&workflow_id, &RESERVED_END_REQUEST_SIGNAL],
+                    )
+                    .await?;
+                if reserved_present.is_some() {
+                    return Err(RegistrationError::SignalOnGraphWorkflow {
+                        workflow_name: wf.name.clone(),
+                    });
+                }
+            }
+        }
+
+        for sig in &wf.signals {
+            let sig_id =
+                ensure_signal_name(tx, workflow_id, &sig.name, sig.buffer_limit, true).await?;
+            ids.signal_names
+                .insert((wf.name.clone(), sig.name.clone()), sig_id);
+        }
+
+        for value_name in &wf.published_value_names {
+            let key = (wf.name.clone(), value_name.clone());
+            if ids.workflow_value_names.contains_key(&key) {
+                continue;
+            }
+            let value_id = ensure_value_name(tx, 2, Some(workflow_id), None, value_name).await?;
+            ids.workflow_value_names.insert(key, value_id);
+        }
+    }
+
+    // 12. Workflow versions Pass 1: resolve/insert version rows (new rows start with
+    //     hook_target_ids = NULL so forward/mutual hook targets satisfy the FK).
+    let mut version_states: Vec<RegisteredVersionPass1> =
+        Vec::with_capacity(req.workflow_versions.len());
+    for wv in &req.workflow_versions {
+        let (workflow_id, workflow_form) = lookup_workflow_info(tx, &wv.workflow_name).await?;
+        if workflow_form == WorkflowForm::Graph
+            && (!wv.observed_definitions.is_empty() || !wv.sent_definitions.is_empty())
+        {
+            return Err(RegistrationError::InvalidDeclaration(format!(
+                "graph workflow `{}` version {} may only declare step_definitions",
+                wv.workflow_name, wv.version
+            )));
+        }
+        let wake_up_queue_id = lookup_queue_id(tx, &wv.wake_up_queue, &ids.queues).await?;
+        let (run_limit_id, run_limit_scope) = match &wv.run_limit {
+            Some(binding) => (
+                Some(lookup_run_limit_id(tx, &binding.limit_name, &ids.run_limits).await?),
+                Some(binding.scope.as_i16()),
+            ),
+            None => (None, None),
+        };
+        let mode_code = wv.execution_mode.as_i16();
+
+        let existing = tx
+            .query_opt(
+                "SELECT workflow_version_id, run_limit_id, wake_up_queue_id, \
+                        wake_up_priority, execution_mode, run_limit_scope, hook_target_ids \
+                 FROM horsies_workflow_versions \
+                 WHERE workflow_id = $1 AND version = $2",
+                &[&workflow_id, &wv.version],
+            )
+            .await?;
+
+        let state = match existing {
+            Some(row) => {
+                let workflow_version_id: i32 = row.get(0);
+                let stored_limit_id: Option<i32> = row.get(1);
+                let stored_queue_id: i16 = row.get(2);
+                let stored_priority: i16 = row.get(3);
+                let stored_mode: i16 = row.get(4);
+                let stored_scope: Option<i16> = row.get(5);
+                let stored_hooks: Option<Vec<i32>> = row.get(6);
+
+                if stored_queue_id != wake_up_queue_id {
+                    return Err(RegistrationError::VersionDefinitionConflict {
+                        workflow_name: wv.workflow_name.clone(),
+                        version: wv.version,
+                        field: "wake_up_queue_id",
+                        detail: format!("stored {stored_queue_id}, declared {wake_up_queue_id}"),
+                    });
+                }
+                if stored_priority != wv.wake_up_priority {
+                    return Err(RegistrationError::VersionDefinitionConflict {
+                        workflow_name: wv.workflow_name.clone(),
+                        version: wv.version,
+                        field: "wake_up_priority",
+                        detail: format!(
+                            "stored {stored_priority}, declared {}",
+                            wv.wake_up_priority
+                        ),
+                    });
+                }
+                if stored_mode != mode_code {
+                    return Err(RegistrationError::VersionDefinitionConflict {
+                        workflow_name: wv.workflow_name.clone(),
+                        version: wv.version,
+                        field: "execution_mode",
+                        detail: format!(
+                            "stored {:?}, declared {:?}",
+                            ExecutionMode::from_i16(stored_mode)?,
+                            wv.execution_mode
+                        ),
+                    });
+                }
+                if stored_limit_id != run_limit_id || stored_scope != run_limit_scope {
+                    return Err(RegistrationError::VersionDefinitionConflict {
+                        workflow_name: wv.workflow_name.clone(),
+                        version: wv.version,
+                        field: "run_limit",
+                        detail: format!(
+                            "stored ({stored_limit_id:?}, {stored_scope:?}), declared ({run_limit_id:?}, {run_limit_scope:?})"
+                        ),
+                    });
+                }
+
+                RegisteredVersionPass1 {
+                    workflow_version_id,
+                    wake_up_queue_id,
+                    is_new: false,
+                    existing_hook_target_ids: stored_hooks,
+                }
+            }
+            None => {
+                let new_id =
+                    next_int_id(tx, "horsies_workflow_versions", "workflow_version_id").await?;
+                tx.execute(
+                    "INSERT INTO horsies_workflow_versions ( \
+                         workflow_version_id, workflow_id, run_limit_id, wake_up_queue_id, \
+                         wake_up_priority, version, execution_mode, run_limit_scope, \
+                         hook_target_ids \
+                     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULL)",
+                    &[
+                        &new_id,
+                        &workflow_id,
+                        &run_limit_id,
+                        &wake_up_queue_id,
+                        &wv.wake_up_priority,
+                        &wv.version,
+                        &mode_code,
+                        &run_limit_scope,
+                    ],
+                )
+                .await?;
+                RegisteredVersionPass1 {
+                    workflow_version_id: new_id,
+                    wake_up_queue_id,
+                    is_new: true,
+                    existing_hook_target_ids: None,
+                }
+            }
+        };
+
+        ids.workflow_versions.insert(
+            (wv.workflow_name.clone(), wv.version),
+            state.workflow_version_id,
+        );
+        version_states.push(state);
+    }
+
+    // 13. Workflow versions Pass 2: resolve/insert hook targets and attach/verify hook_target_ids.
+    for (wv, state) in req.workflow_versions.iter().zip(version_states.iter()) {
+        let mut resolved_hook_ids = Vec::with_capacity(wv.run_hooks.len());
+        for hook in &wv.run_hooks {
+            let hook_id =
+                ensure_hook_target(tx, hook, &ids.workflow_versions, &mut ids.hook_targets).await?;
+            resolved_hook_ids.push(hook_id);
+        }
+        let resolved_opt = if resolved_hook_ids.is_empty() {
+            None
+        } else {
+            Some(resolved_hook_ids)
+        };
+
+        if state.is_new {
+            if let Some(ref hook_ids) = resolved_opt {
+                tx.execute(
+                    "UPDATE horsies_workflow_versions \
+                     SET hook_target_ids = $2 \
+                     WHERE workflow_version_id = $1",
+                    &[&state.workflow_version_id, hook_ids],
+                )
+                .await?;
+            }
+        } else if state.existing_hook_target_ids != resolved_opt {
+            return Err(RegistrationError::VersionDefinitionConflict {
+                workflow_name: wv.workflow_name.clone(),
+                version: wv.version,
+                field: "hook_target_ids",
+                detail: format!(
+                    "stored {:?}, declared {:?}",
+                    state.existing_hook_target_ids, resolved_opt
+                ),
+            });
+        }
+    }
+
+    // 14. Workflow versions Pass 3: wake-up routes + route priorities, wait edges,
+    //     and worker-served version memberships.
+    let mut served_version_ids = BTreeSet::new();
+    for (wv, state) in req.workflow_versions.iter().zip(version_states.iter()) {
+        let _ = ensure_wake_up_route(
+            tx,
+            state.wake_up_queue_id,
+            state.workflow_version_id,
+            wv.execution_mode,
+            wv.wake_up_priority,
+            &mut ids.wake_up_routes,
+        )
+        .await?;
+        if wv.execution_mode != ExecutionMode::Isolated {
+            let _ = ensure_wake_up_route(
+                tx,
+                state.wake_up_queue_id,
+                state.workflow_version_id,
+                ExecutionMode::Isolated,
+                wv.wake_up_priority,
+                &mut ids.wake_up_routes,
+            )
+            .await?;
+        }
+
+        // Resolve declared wait edges (deduplicated, ordered by primary key).
+        let mut declared_edges: BTreeSet<(i16, i16, i32)> = BTreeSet::new();
+        for edge in wv.wait_edges() {
+            let target_id = match &edge.target {
+                WaitTarget::Task(name) => lookup_task_info(tx, name).await?.0,
+                WaitTarget::Workflow(name) => lookup_workflow_info(tx, name).await?.0,
+            };
+            declared_edges.insert((
+                edge.edge_kind.as_i16(),
+                edge.target.target_kind(),
+                target_id,
+            ));
+        }
+
+        if state.is_new {
+            for &(edge_kind, target_kind, target_id) in &declared_edges {
+                let lowest_target_version: Option<i16> = if edge_kind == 1 && target_kind == 2 {
+                    let max_ver: i16 = tx
+                        .query_one(
+                            "SELECT COALESCE(MAX(version), 1::smallint) \
+                             FROM horsies_workflow_versions \
+                             WHERE workflow_id = $1",
+                            &[&target_id],
+                        )
+                        .await?
+                        .get(0);
+                    Some(max_ver)
+                } else {
+                    None
+                };
+                tx.execute(
+                    "INSERT INTO horsies_workflow_version_waits ( \
+                         workflow_version_id, target_id, edge_kind, target_kind, \
+                         lowest_target_version \
+                     ) VALUES ($1, $2, $3, $4, $5)",
+                    &[
+                        &state.workflow_version_id,
+                        &target_id,
+                        &edge_kind,
+                        &target_kind,
+                        &lowest_target_version,
+                    ],
+                )
+                .await?;
+            }
+        } else {
+            let rows = tx
+                .query(
+                    "SELECT edge_kind, target_kind, target_id \
+                     FROM horsies_workflow_version_waits \
+                     WHERE workflow_version_id = $1 \
+                     ORDER BY edge_kind, target_kind, target_id",
+                    &[&state.workflow_version_id],
+                )
+                .await?;
+            let stored_edges: BTreeSet<(i16, i16, i32)> = rows
+                .into_iter()
+                .map(|r| (r.get(0), r.get(1), r.get(2)))
+                .collect();
+            if stored_edges != declared_edges {
+                return Err(RegistrationError::VersionDefinitionConflict {
+                    workflow_name: wv.workflow_name.clone(),
+                    version: wv.version,
+                    field: "wait_edges",
+                    detail: format!("stored {stored_edges:?}, declared {declared_edges:?}"),
+                });
+            }
+        }
+
+        served_version_ids.insert(state.workflow_version_id);
+    }
+
+    for workflow_version_id in served_version_ids {
+        tx.execute(
+            "INSERT INTO horsies_worker_workflow_versions (workflow_version_id, worker_id) \
+             VALUES ($1, $2) \
+             ON CONFLICT (workflow_version_id, worker_id) DO NOTHING",
+            &[&workflow_version_id, &worker_id],
+        )
+        .await?;
+    }
+
+    // 15. Verify run-limit wait acyclicity across all active source versions.
+    let cycle: Option<String> = tx
+        .query_one("SELECT horsies_limit_wait_cycle()", &[])
+        .await?
+        .get(0);
+    if let Some(cycle) = cycle {
+        return Err(RegistrationError::RunLimitWaitCycle { cycle });
+    }
+
+    // 16. Code-owned schedules: upsert declared list, delete unlisted code schedules + state
+    //     while preserving horsies_schedule_names rows.
+    let mut listed_schedule_ids: Vec<i32> = Vec::with_capacity(req.code_schedules.len());
+    for sched in &req.code_schedules {
+        let retention_class_id =
+            ensure_retention_class(tx, sched.retention_class, &mut ids.retention_classes).await?;
+
+        let existing_name = tx
+            .query_opt(
+                "SELECT schedule_name_id FROM horsies_schedule_names WHERE name = $1",
+                &[&sched.name],
+            )
+            .await?;
+        let schedule_name_id = match existing_name {
+            Some(row) => row.get(0),
+            None => {
+                let new_id = next_int_id(tx, "horsies_schedule_names", "schedule_name_id").await?;
+                tx.execute(
+                    "INSERT INTO horsies_schedule_names (schedule_name_id, name) VALUES ($1, $2)",
+                    &[&new_id, &sched.name],
+                )
+                .await?;
+                new_id
+            }
+        };
+
+        if let Some(owner_row) = tx
+            .query_opt(
+                "SELECT owner FROM horsies_schedule_definitions WHERE schedule_name_id = $1",
+                &[&schedule_name_id],
+            )
+            .await?
+        {
+            let owner: i16 = owner_row.get(0);
+            if owner == 2 {
+                return Err(RegistrationError::ScheduleNameOwnedByData {
+                    name: sched.name.clone(),
+                });
+            }
+        }
+
+        let (target_kind, task_name_id, workflow_id, priority, deadline_after_us): (
+            i16,
+            Option<i32>,
+            Option<i32>,
+            Option<i16>,
+            Option<i64>,
+        ) = match &sched.target {
+            ScheduleTargetSpec::Task {
+                task_name,
+                priority,
+                deadline_after,
+            } => {
+                let (tid, tkind) = lookup_task_info(tx, task_name).await?;
+                if tkind != TaskKind::Queued {
+                    return Err(RegistrationError::InvalidDeclaration(format!(
+                        "schedule `{}` task target `{task_name}` must be a queued task",
+                        sched.name
+                    )));
+                }
+                let deadline_us = match deadline_after {
+                    Some(d) => Some(duration_to_micros(
+                        "schedule deadline_after",
+                        *d,
+                        SCHEDULE_DEADLINE_AFTER_MAX,
+                    )?),
+                    None => None,
+                };
+                (1, Some(tid), None, *priority, deadline_us)
+            }
+            ScheduleTargetSpec::Workflow { workflow_name } => {
+                let (wid, _) = lookup_workflow_info(tx, workflow_name).await?;
+                (2, None, Some(wid), None, None)
+            }
+        };
+
+        tx.execute(
+            "INSERT INTO horsies_schedule_definitions ( \
+                 schedule_name_id, command_id, request_digest, created_at, deadline_after, \
+                 task_name_id, workflow_id, catch_up, priority, retention_class_id, \
+                 owner, target_kind, input, pattern, time_zone \
+             ) VALUES ( \
+                 $1, NULL, $2, horsies_now(), \
+                 CASE WHEN $3::bigint IS NULL THEN NULL \
+                      ELSE ($3::bigint || ' microseconds')::interval \
+                 END, \
+                 $4, $5, $6, $7, $8, \
+                 1, $9, $10, $11, $12 \
+             ) \
+             ON CONFLICT (schedule_name_id) DO UPDATE SET \
+                 request_digest = EXCLUDED.request_digest, \
+                 deadline_after = EXCLUDED.deadline_after, \
+                 task_name_id = EXCLUDED.task_name_id, \
+                 workflow_id = EXCLUDED.workflow_id, \
+                 catch_up = EXCLUDED.catch_up, \
+                 priority = EXCLUDED.priority, \
+                 retention_class_id = EXCLUDED.retention_class_id, \
+                 target_kind = EXCLUDED.target_kind, \
+                 input = EXCLUDED.input, \
+                 pattern = EXCLUDED.pattern, \
+                 time_zone = EXCLUDED.time_zone \
+             WHERE horsies_schedule_definitions.owner = 1",
+            &[
+                &schedule_name_id,
+                &sched.request_digest,
+                &deadline_after_us,
+                &task_name_id,
+                &workflow_id,
+                &sched.catch_up,
+                &priority,
+                &retention_class_id,
+                &target_kind,
+                &sched.input,
+                &sched.pattern,
+                &sched.time_zone,
+            ],
+        )
+        .await?;
+
+        let config_hash_slice: &[u8] = &sched.config_hash;
+        let existing_state = tx
+            .query_opt(
+                "SELECT config_hash FROM horsies_schedule_state WHERE schedule_name_id = $1",
+                &[&schedule_name_id],
+            )
+            .await?;
+        match existing_state {
+            None => {
+                tx.execute(
+                    "INSERT INTO horsies_schedule_state ( \
+                         schedule_name_id, next_fire_at, last_fire_at, resumed_at, paused_at, \
+                         last_fire_subject_id, pause_command_id, fire_count, skipped_since_fire, \
+                         firing_state, config_hash, updated_at \
+                     ) VALUES ( \
+                         $1, $2, NULL, NULL, NULL, \
+                         NULL, NULL, 0, 0, \
+                         1, $3, horsies_now() \
+                     )",
+                    &[&schedule_name_id, &sched.next_fire_at, &config_hash_slice],
+                )
+                .await?;
+            }
+            Some(row) => {
+                let stored_hash: Vec<u8> = row.get(0);
+                if stored_hash.as_slice() != config_hash_slice {
+                    tx.execute(
+                        "UPDATE horsies_schedule_state \
+                         SET next_fire_at = $2, config_hash = $3, updated_at = horsies_now() \
+                         WHERE schedule_name_id = $1",
+                        &[&schedule_name_id, &sched.next_fire_at, &config_hash_slice],
+                    )
+                    .await?;
+                }
+            }
+        }
+
+        ids.schedule_names
+            .insert(sched.name.clone(), schedule_name_id);
+        listed_schedule_ids.push(schedule_name_id);
+    }
+
+    tx.execute(
+        "DELETE FROM horsies_schedule_state AS s \
+         USING horsies_schedule_definitions AS d \
+         WHERE s.schedule_name_id = d.schedule_name_id \
+           AND d.owner = 1 \
+           AND d.schedule_name_id <> ALL($1::int4[])",
+        &[&listed_schedule_ids],
+    )
+    .await?;
+    tx.execute(
+        "DELETE FROM horsies_schedule_definitions AS d \
+         WHERE d.owner = 1 \
+           AND d.schedule_name_id <> ALL($1::int4[])",
+        &[&listed_schedule_ids],
+    )
+    .await?;
+
+    // 17. Singleton cluster settings (newest registration wins).
+    tx.execute(
+        "INSERT INTO horsies_cluster_settings ( \
+             registered_at, stored_value_limit, registered_by, cluster_cap, \
+             worker_snapshot_days, incident_record_days, request_record_days, batches_at_once \
+         ) VALUES ( \
+             horsies_now(), $1, $2, $3, $4, $5, $6, $7 \
+         ) \
+         ON CONFLICT ((true)) DO UPDATE SET \
+             registered_at = EXCLUDED.registered_at, \
+             stored_value_limit = EXCLUDED.stored_value_limit, \
+             registered_by = EXCLUDED.registered_by, \
+             cluster_cap = EXCLUDED.cluster_cap, \
+             worker_snapshot_days = EXCLUDED.worker_snapshot_days, \
+             incident_record_days = EXCLUDED.incident_record_days, \
+             request_record_days = EXCLUDED.request_record_days, \
+             batches_at_once = EXCLUDED.batches_at_once",
+        &[
+            &req.cluster_settings.stored_value_limit,
+            &worker_id,
+            &req.cluster_settings.cluster_cap,
+            &req.cluster_settings.worker_snapshot_days,
+            &req.cluster_settings.incident_record_days,
+            &req.cluster_settings.request_record_days,
+            &req.cluster_settings.batches_at_once,
+        ],
+    )
+    .await?;
+
+    Ok(ids)
+}
+
+// ---------------------------------------------------------------------------
+// Dead-registrant CAS takeover helpers
+// ---------------------------------------------------------------------------
+
+async fn ensure_worker_is_live(
+    tx: &Transaction<'_>,
+    worker_id: i32,
+) -> Result<(), RegistrationError> {
+    let Some(row) = tx
+        .query_opt(
+            "SELECT dead_at IS NULL FROM horsies_workers WHERE worker_id = $1",
+            &[&worker_id],
+        )
+        .await?
+    else {
+        return Err(RegistrationError::InvalidDeclaration(format!(
+            "worker_id {worker_id} is not registered"
+        )));
+    };
+    let is_live: bool = row.get(0);
+    if !is_live {
+        return Err(RegistrationError::InvalidDeclaration(format!(
+            "worker_id {worker_id} is not live"
+        )));
+    }
+    Ok(())
+}
+
+async fn takeover_dead_task_registrations_in_tx(
+    tx: &Transaction<'_>,
+    worker_id: i32,
+    tasks: &[TaskDeclaration],
+) -> Result<Vec<i32>, RegistrationError> {
+    acquire_registry_order_lock(tx).await?;
+    ensure_worker_is_live(tx, worker_id).await?;
+
+    let empty_queues = HashMap::new();
+    let empty_limits = HashMap::new();
+    let mut options_cache = HashMap::new();
+    let mut attempt_route_cache = HashMap::new();
+    let mut taken_over = Vec::new();
+
+    for task in tasks {
+        let Some(existing) = tx
+            .query_opt(
+                "SELECT t.run_limit_id, t.run_limit_scope, (w.dead_at IS NOT NULL) AS registrant_dead \
+                 FROM horsies_task_names AS t \
+                 JOIN horsies_workers AS w ON w.worker_id = t.registered_by \
+                 WHERE t.name = $1",
+                &[&task.name],
+            )
+            .await?
+        else {
+            continue;
+        };
+
+        let registrant_dead: bool = existing.get(2);
+        if !registrant_dead {
+            continue;
+        }
+
+        let stored_limit_id: Option<i32> = existing.get(0);
+        let stored_scope_raw: Option<i16> = existing.get(1);
+        let (declared_limit_id, declared_scope_raw) = match &task.run_limit {
+            Some(binding) => (
+                Some(lookup_run_limit_id(tx, &binding.limit_name, &empty_limits).await?),
+                Some(binding.scope.as_i16()),
+            ),
+            None => (None, None),
+        };
+        if stored_limit_id != declared_limit_id || stored_scope_raw != declared_scope_raw {
+            let stored_scope = stored_scope_raw.map(RunLimitScope::from_i16).transpose()?;
+            return Err(RegistrationError::TaskRunLimitConflict {
+                task_name: task.name.clone(),
+                stored_limit_id,
+                stored_scope,
+                declared_limit_id,
+                declared_scope: task.run_limit.as_ref().map(|b| b.scope),
+            });
+        }
+
+        let queue_id = match &task.queue_name {
+            Some(qname) => Some(lookup_queue_id(tx, qname, &empty_queues).await?),
+            None => None,
+        };
+        let options_id = ensure_task_options(tx, &task.options, &mut options_cache).await?;
+        let kind_code = task.kind.as_i16();
+        let mode_code = task.execution_mode.map(ExecutionMode::as_i16);
+
+        if let (Some(qid), Some(mode)) = (queue_id, task.execution_mode) {
+            let _ = ensure_attempt_route(tx, qid, mode, &mut attempt_route_cache).await?;
+            if mode != ExecutionMode::Isolated {
+                let _ = ensure_attempt_route(
+                    tx,
+                    qid,
+                    ExecutionMode::Isolated,
+                    &mut attempt_route_cache,
+                )
+                .await?;
+            }
+        }
+
+        if let Some(updated_row) = tx
+            .query_opt(
+                "UPDATE horsies_task_names AS t \
+                 SET options_id = $2, \
+                     registered_by = $3, \
+                     queue_id = $4, \
+                     kind = $5, \
+                     execution_mode = $6 \
+                 FROM horsies_workers AS w \
+                 WHERE t.name = $1 \
+                   AND t.registered_by = w.worker_id \
+                   AND w.dead_at IS NOT NULL \
+                   AND (t.options_id, t.queue_id, t.kind, t.execution_mode) \
+                       IS DISTINCT FROM ($2, $4, $5, $6) \
+                 RETURNING t.task_name_id",
+                &[
+                    &task.name,
+                    &options_id,
+                    &worker_id,
+                    &queue_id,
+                    &kind_code,
+                    &mode_code,
+                ],
+            )
+            .await?
+        {
+            taken_over.push(updated_row.get(0));
+        }
+    }
+
+    Ok(taken_over)
+}
+
+async fn takeover_dead_cluster_settings_in_tx(
+    tx: &Transaction<'_>,
+    worker_id: i32,
+    settings: &ClusterSettingsDeclaration,
+) -> Result<bool, RegistrationError> {
+    acquire_registry_order_lock(tx).await?;
+    ensure_worker_is_live(tx, worker_id).await?;
+
+    let updated = tx
+        .query_opt(
+            "UPDATE horsies_cluster_settings AS cs \
+             SET registered_at = horsies_now(), \
+                 stored_value_limit = $1, \
+                 registered_by = $2, \
+                 cluster_cap = $3, \
+                 worker_snapshot_days = $4, \
+                 incident_record_days = $5, \
+                 request_record_days = $6, \
+                 batches_at_once = $7 \
+             FROM horsies_workers AS w \
+             WHERE cs.registered_by = w.worker_id \
+               AND w.dead_at IS NOT NULL \
+               AND ( \
+                   cs.stored_value_limit, \
+                   cs.cluster_cap, \
+                   cs.worker_snapshot_days, \
+                   cs.incident_record_days, \
+                   cs.request_record_days, \
+                   cs.batches_at_once \
+               ) IS DISTINCT FROM ($1, $3, $4, $5, $6, $7) \
+             RETURNING cs.registered_by",
+            &[
+                &settings.stored_value_limit,
+                &worker_id,
+                &settings.cluster_cap,
+                &settings.worker_snapshot_days,
+                &settings.incident_record_days,
+                &settings.request_record_days,
+                &settings.batches_at_once,
+            ],
+        )
+        .await?
+        .is_some();
+
+    if updated {
+        if let Some(cluster_cap) = settings.cluster_cap {
+            let _ = ensure_permit_pool(
+                tx,
+                PermitPoolKind::Cluster,
+                None,
+                cluster_cap,
+                settings.cluster_cap_stripes,
+            )
+            .await?;
+        }
+    }
+
+    Ok(updated)
+}

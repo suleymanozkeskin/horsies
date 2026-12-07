@@ -22,8 +22,8 @@ use crate::core::config::worker_profile::{
     SharedRecycle, SharedThreadSetting, TaskLimitSetting, WorkerProfile,
 };
 use crate::core::config::{
-    AppConfig, ClusterCapSetting, CustomQueueConfig, PausedWorkflowAge, PayloadPolicy, QueueMode,
-    RecoveryConfig, RetentionConfig, WorkerResilienceConfig,
+    AppConfig, ClusterCapSetting, CustomQueueConfig, PayloadPolicy, QueueMode, RecoveryConfig,
+    RetentionConfig, WorkerResilienceConfig,
 };
 use crate::core::history::periods::RetentionDays;
 use crate::worker_manifest as wire;
@@ -96,26 +96,25 @@ pub enum CustomQueueField {
 /// A field of the recovery section (`RecoveryConfig`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecoveryField {
-    ClaimedStaleThresholdMs,
-    RunningStaleThresholdMs,
-    FinalizingStaleThresholdMs,
-    CrashedWorkerRecoveryGraceMs,
-    FinalizationQuarantineAfterAttempts,
-    WorkflowRecoveryFailureLimit,
+    BeatIntervalMs,
+    SelfStopAfterMs,
+    LivenessMarginMs,
+    ClaimLeaseMs,
+    ShutdownWaitLimitMs,
+    WakeUpCrashLimit,
+    WakeUpTimeLimitMs,
+    WakeUpTimeSliceMs,
+    WakeUpLingerMs,
     CheckIntervalMs,
-    OrphanTaskAuditIntervalMs,
-    RunnerHeartbeatIntervalMs,
-    ClaimerHeartbeatIntervalMs,
     WorkerStateSnapshotIntervalMs,
 }
 
 /// A field of the retention section (`RetentionConfig`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RetentionField {
-    WorkerStateRetentionHours,
-    TerminalRecordRetentionHours,
-    HistoryLeafHorizonDays,
-    HeartbeatLeafHorizonHours,
+    WorkerSnapshotDays,
+    IncidentRecordDays,
+    RequestRecordDays,
     /// The period at `position` of `retention_periods`, from 0.
     RetentionPeriod {
         position: usize,
@@ -208,16 +207,16 @@ impl CustomQueueField {
 impl RecoveryField {
     const fn config_name(self) -> &'static str {
         match self {
-            Self::ClaimedStaleThresholdMs => "claimed_stale_threshold_ms",
-            Self::RunningStaleThresholdMs => "running_stale_threshold_ms",
-            Self::FinalizingStaleThresholdMs => "finalizing_stale_threshold_ms",
-            Self::CrashedWorkerRecoveryGraceMs => "crashed_worker_recovery_grace_ms",
-            Self::FinalizationQuarantineAfterAttempts => "finalization_quarantine_after_attempts",
-            Self::WorkflowRecoveryFailureLimit => "workflow_recovery_failure_limit",
+            Self::BeatIntervalMs => "beat_interval_ms",
+            Self::SelfStopAfterMs => "self_stop_after_ms",
+            Self::LivenessMarginMs => "liveness_margin_ms",
+            Self::ClaimLeaseMs => "claim_lease_ms",
+            Self::ShutdownWaitLimitMs => "shutdown_wait_limit_ms",
+            Self::WakeUpCrashLimit => "wake_up_crash_limit",
+            Self::WakeUpTimeLimitMs => "wake_up_time_limit_ms",
+            Self::WakeUpTimeSliceMs => "wake_up_time_slice_ms",
+            Self::WakeUpLingerMs => "wake_up_linger_ms",
             Self::CheckIntervalMs => "check_interval_ms",
-            Self::OrphanTaskAuditIntervalMs => "orphan_task_audit_interval_ms",
-            Self::RunnerHeartbeatIntervalMs => "runner_heartbeat_interval_ms",
-            Self::ClaimerHeartbeatIntervalMs => "claimer_heartbeat_interval_ms",
             Self::WorkerStateSnapshotIntervalMs => "worker_state_snapshot_interval_ms",
         }
     }
@@ -229,10 +228,9 @@ impl RetentionField {
         let section = FieldSegment::Member("retention");
         let member = |name| vec![section, FieldSegment::Member(name)];
         match self {
-            Self::WorkerStateRetentionHours => member("worker_state_retention_hours"),
-            Self::TerminalRecordRetentionHours => member("terminal_record_retention_hours"),
-            Self::HistoryLeafHorizonDays => member("history_leaf_horizon_days"),
-            Self::HeartbeatLeafHorizonHours => member("heartbeat_leaf_horizon_hours"),
+            Self::WorkerSnapshotDays => member("worker_snapshot_days"),
+            Self::IncidentRecordDays => member("incident_record_days"),
+            Self::RequestRecordDays => member("request_record_days"),
             Self::RetentionPeriod { position } => vec![
                 section,
                 FieldSegment::Member("retention_periods"),
@@ -355,6 +353,14 @@ fn profile_refusal(refusal: &input::ProfileValueRefused) -> ManifestBoundRefused
             1,
             HELD_RESULTS_BUDGET_MAX_BYTES,
         ),
+        input::ProfileValueRefused::MaxDrainTimeZero { profile, field } => refused(
+            ConfigField::WorkerProfile {
+                name: profile.clone(),
+                field: field.clone(),
+            },
+            1,
+            wire::MAX_DRAIN_TIME_MS,
+        ),
     }
 }
 
@@ -416,6 +422,10 @@ fn shared_async_manifest(setting: &SharedAsyncSetting) -> wire::SharedAsync {
                 }
             },
             task_send_pool: wire::ChildPoolConnections(children.task_send_pool.connections),
+            max_drain_time: wire::MaxDrainTimeChoice::of_config(children.max_drain_time_ms),
+            database_step_connections: wire::DatabaseStepConnections(
+                children.database_step_connections,
+            ),
         },
         SharedAsyncSetting::NoSharedAsyncChildren {} => wire::SharedAsync::NoChildren,
     }
@@ -429,6 +439,10 @@ fn shared_thread_manifest(setting: &SharedThreadSetting) -> wire::SharedThread {
             recycle: shared_recycle(&children.recycle),
             pool: shared_pool(&children.pool),
             task_send_pool: wire::ChildPoolConnections(children.task_send_pool.connections),
+            max_drain_time: wire::MaxDrainTimeChoice::of_config(children.max_drain_time_ms),
+            database_step_connections: wire::DatabaseStepConnections(
+                children.database_step_connections,
+            ),
         },
         SharedThreadSetting::NoSharedThreadChildren {} => wire::SharedThread::NoChildren,
     }
@@ -577,55 +591,54 @@ fn custom_queue_manifest(
     })
 }
 
-/// The recovery section (Python `recovery_manifest`).
+/// The recovery section.
 fn recovery_manifest(
     config: &RecoveryConfig,
 ) -> Result<wire::RecoveryManifest, ManifestBoundRefused> {
     let field = ConfigField::Recovery;
+    let wake_up_crash_limit = match config.wake_up_crash_limit {
+        None => wire::WakeUpCrashLimitChoice::NotSet,
+        Some(limit) => wire::WakeUpCrashLimitChoice::Limit {
+            limit: wire::WakeUpCrashLimit(bounded(limit, field(RecoveryField::WakeUpCrashLimit))?),
+        },
+    };
     Ok(wire::RecoveryManifest {
-        requeue_stale_claimed: config.requeue_stale_claimed,
-        claimed_stale_threshold_ms: wire::ClaimedStaleThresholdMs(bounded_wide(
-            config.claimed_stale_threshold_ms,
-            field(RecoveryField::ClaimedStaleThresholdMs),
+        beat_interval_ms: wire::BeatIntervalMs(bounded_wide(
+            config.beat_interval_ms,
+            field(RecoveryField::BeatIntervalMs),
         )?),
-        terminate_orphaned_workflow_tasks: config.terminate_orphaned_workflow_tasks,
-        fail_stale_running: config.fail_stale_running,
-        running_stale_threshold_ms: wire::StaleThresholdMs(bounded_wide(
-            config.running_stale_threshold_ms,
-            field(RecoveryField::RunningStaleThresholdMs),
+        self_stop_after_ms: wire::SelfStopAfterMs(bounded_wide(
+            config.self_stop_after_ms,
+            field(RecoveryField::SelfStopAfterMs),
         )?),
-        finalizing_stale_threshold_ms: wire::StaleThresholdMs(bounded_wide(
-            config.finalizing_stale_threshold_ms,
-            field(RecoveryField::FinalizingStaleThresholdMs),
+        liveness_margin_ms: wire::LivenessMarginMs(bounded_wide(
+            config.liveness_margin_ms,
+            field(RecoveryField::LivenessMarginMs),
         )?),
-        crashed_worker_recovery_grace_ms: wire::RecoveryGraceMs(bounded_wide(
-            config.crashed_worker_recovery_grace_ms,
-            field(RecoveryField::CrashedWorkerRecoveryGraceMs),
+        claim_lease_ms: wire::ClaimLeaseMs(bounded_wide(
+            config.claim_lease_ms,
+            field(RecoveryField::ClaimLeaseMs),
         )?),
-        finalization_quarantine_after_attempts: wire::RecoveryPassLimit(bounded(
-            config.finalization_quarantine_after_attempts,
-            field(RecoveryField::FinalizationQuarantineAfterAttempts),
+        shutdown_wait_limit_ms: wire::ShutdownWaitLimitMs(bounded_wide(
+            config.shutdown_wait_limit_ms,
+            field(RecoveryField::ShutdownWaitLimitMs),
         )?),
-        workflow_recovery_failure_limit: wire::RecoveryPassLimit(bounded(
-            config.workflow_recovery_failure_limit,
-            field(RecoveryField::WorkflowRecoveryFailureLimit),
+        wake_up_crash_limit,
+        wake_up_time_limit_ms: wire::WakeUpTimeLimitMs(bounded_wide(
+            config.wake_up_time_limit_ms,
+            field(RecoveryField::WakeUpTimeLimitMs),
         )?),
-        no_capable_worker_grace_ms: wire::CapableWorkerGraceMs(config.no_capable_worker_grace_ms),
+        wake_up_time_slice_ms: wire::WakeUpTimeSliceMs(bounded_wide(
+            config.wake_up_time_slice_ms,
+            field(RecoveryField::WakeUpTimeSliceMs),
+        )?),
+        wake_up_linger_ms: wire::WakeUpLingerMs(bounded_wide(
+            config.wake_up_linger_ms,
+            field(RecoveryField::WakeUpLingerMs),
+        )?),
         check_interval_ms: wire::CheckIntervalMs(bounded_wide(
             config.check_interval_ms,
             field(RecoveryField::CheckIntervalMs),
-        )?),
-        orphan_task_audit_interval_ms: wire::AuditIntervalMs(bounded_wide(
-            config.orphan_task_audit_interval_ms,
-            field(RecoveryField::OrphanTaskAuditIntervalMs),
-        )?),
-        runner_heartbeat_interval_ms: wire::HeartbeatIntervalMs(bounded_wide(
-            config.runner_heartbeat_interval_ms,
-            field(RecoveryField::RunnerHeartbeatIntervalMs),
-        )?),
-        claimer_heartbeat_interval_ms: wire::HeartbeatIntervalMs(bounded_wide(
-            config.claimer_heartbeat_interval_ms,
-            field(RecoveryField::ClaimerHeartbeatIntervalMs),
         )?),
         worker_state_snapshot_interval_ms: wire::SnapshotIntervalMs(bounded_wide(
             config.worker_state_snapshot_interval_ms,
@@ -634,37 +647,24 @@ fn recovery_manifest(
     })
 }
 
-/// The retention section (Python `retention_manifest`): a `None` that turns
-/// pruning or the paused expiry off is its own variant; a period is whole
+/// The retention section: operational windows and retention periods in whole
 /// days.
 fn retention_manifest(
     config: &RetentionConfig,
 ) -> Result<wire::RetentionManifest, ManifestBoundRefused> {
     let field = ConfigField::Retention;
-    let worker_state_retention = match config.worker_state_retention_hours {
-        None => wire::WorkerStateRetention::NoPruning,
-        Some(hours) => wire::WorkerStateRetention::Hours {
-            hours: wire::WorkerStateRetentionHours(bounded(
-                hours,
-                field(RetentionField::WorkerStateRetentionHours),
-            )?),
-        },
-    };
-    let terminal_record_retention = match config.terminal_record_retention_hours {
-        None => wire::TerminalRecordRetention::NoPruning,
-        Some(hours) => wire::TerminalRecordRetention::Hours {
-            hours: wire::TerminalRecordRetentionHours(bounded(
-                hours,
-                field(RetentionField::TerminalRecordRetentionHours),
-            )?),
-        },
-    };
-    let paused_workflow_cancel_after = match config.paused_workflow_cancel_after {
-        None => wire::PausedWorkflowExpiry::NoExpiry,
-        Some(age) => wire::PausedWorkflowExpiry::After {
-            micros: paused_age_micros(age),
-        },
-    };
+    let worker_snapshot_days = wire::ClusterWindowDays(bounded(
+        u32::from(config.worker_snapshot_days),
+        field(RetentionField::WorkerSnapshotDays),
+    )?);
+    let incident_record_days = wire::ClusterWindowDays(bounded(
+        u32::from(config.incident_record_days),
+        field(RetentionField::IncidentRecordDays),
+    )?);
+    let request_record_days = wire::ClusterWindowDays(bounded(
+        u32::from(config.request_record_days),
+        field(RetentionField::RequestRecordDays),
+    )?);
     let retention_periods = config
         .retention_periods
         .iter()
@@ -675,17 +675,9 @@ fn retention_manifest(
         .collect::<Result<Vec<_>, ManifestBoundRefused>>()?;
     let queue_retention = queue_retention_manifest(config)?;
     Ok(wire::RetentionManifest {
-        worker_state_retention,
-        terminal_record_retention,
-        paused_workflow_cancel_after,
-        history_leaf_horizon_days: wire::HistoryLeafHorizonDays(bounded(
-            config.history_leaf_horizon_days,
-            field(RetentionField::HistoryLeafHorizonDays),
-        )?),
-        heartbeat_leaf_horizon_hours: wire::HeartbeatLeafHorizonHours(bounded(
-            config.heartbeat_leaf_horizon_hours,
-            field(RetentionField::HeartbeatLeafHorizonHours),
-        )?),
+        worker_snapshot_days,
+        incident_record_days,
+        request_record_days,
         retention_periods,
         queue_retention,
         partition_maintenance_interval_seconds: wire::MaintenanceIntervalSeconds(bounded_wide(
@@ -701,21 +693,6 @@ fn retention_manifest(
             field(RetentionField::RetentionDeleteBatchSize),
         )?),
     })
-}
-
-/// `age` in microseconds. A `PausedWorkflowAge` is 1 to
-/// `PausedWorkflowAge::MAX_MICROS` microseconds, the bound of the manifest
-/// field ([`wire::MAX_PAUSED_AGE_MICROS`]); another count is a defect.
-fn paused_age_micros(age: PausedWorkflowAge) -> wire::PausedAgeMicros {
-    u64::try_from(age.micros())
-        .map_err(|_| "a count below zero".to_owned())
-        .and_then(wire::PausedAgeMicros::try_from)
-        .unwrap_or_else(|refused| {
-            unreachable!(
-                "a paused workflow age of {} microseconds fits the manifest: {refused}",
-                age.micros()
-            )
-        })
 }
 
 /// The retention of each mapped queue, in name order, so the first refusal

@@ -1,0 +1,1901 @@
+use std::time::Duration;
+
+use chrono::{TimeZone, Utc};
+use uuid::Uuid;
+
+use super::*;
+use crate::test_support::TestDatabase;
+
+fn default_worker(name: &str) -> WorkerIdentity {
+    WorkerIdentity {
+        pid: 4242,
+        hostname: "worker-host-1".to_owned(),
+        process_name: name.to_owned(),
+        capabilities: vec![1, 2, 3],
+    }
+}
+
+fn default_cluster_settings() -> ClusterSettingsDeclaration {
+    ClusterSettingsDeclaration {
+        stored_value_limit: 1_048_576,
+        cluster_cap: None,
+        cluster_cap_stripes: None,
+        worker_snapshot_days: 30,
+        incident_record_days: 30,
+        request_record_days: 30,
+        batches_at_once: 4,
+    }
+}
+
+fn empty_request(worker_name: &str) -> RegistrationRequest {
+    RegistrationRequest {
+        worker: default_worker(worker_name),
+        prefetch_buffer: 0,
+        retention_classes: vec![],
+        error_codes: vec![],
+        queues: vec![],
+        run_limits: vec![],
+        tasks: vec![],
+        workflows: vec![],
+        workflow_versions: vec![],
+        code_schedules: vec![],
+        cluster_settings: default_cluster_settings(),
+    }
+}
+
+fn uncapped_queue(name: &str, priority: i16) -> QueueDeclaration {
+    QueueDeclaration {
+        name: name.to_owned(),
+        priority,
+        permit_limit: None,
+        stripe_count: None,
+    }
+}
+
+fn queued_task(name: &str, queue: &str, mode: ExecutionMode) -> TaskDeclaration {
+    TaskDeclaration {
+        name: name.to_owned(),
+        kind: TaskKind::Queued,
+        queue_name: Some(queue.to_owned()),
+        execution_mode: Some(mode),
+        options: TaskOptionsSpec::from_encoded(b"default-task-options".to_vec()),
+        run_limit: None,
+        published_value_names: vec![],
+    }
+}
+
+fn simple_workflow(name: &str, form: WorkflowForm) -> WorkflowDeclaration {
+    WorkflowDeclaration {
+        name: name.to_owned(),
+        form,
+        signals: vec![],
+        published_value_names: vec![],
+    }
+}
+
+fn simple_version(
+    workflow_name: &str,
+    version: i16,
+    wake_up_queue: &str,
+    mode: ExecutionMode,
+) -> WorkflowVersionDeclaration {
+    WorkflowVersionDeclaration {
+        workflow_name: workflow_name.to_owned(),
+        version,
+        wake_up_queue: wake_up_queue.to_owned(),
+        wake_up_priority: 50,
+        execution_mode: mode,
+        run_limit: None,
+        run_hooks: vec![],
+        step_definitions: vec![],
+        observed_definitions: vec![],
+        sent_definitions: vec![],
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Pure unit tests
+// ---------------------------------------------------------------------------
+
+#[test]
+fn retention_kind_leaf_days_bounds_and_formula() {
+    assert_eq!(
+        RetentionKind::Period { days: 1 }.leaf_days().unwrap(),
+        Some(1)
+    );
+    assert_eq!(
+        RetentionKind::Period { days: 16 }.leaf_days().unwrap(),
+        Some(1)
+    );
+    assert_eq!(
+        RetentionKind::Period { days: 17 }.leaf_days().unwrap(),
+        Some(2)
+    );
+    assert_eq!(
+        RetentionKind::Period { days: 100 }.leaf_days().unwrap(),
+        Some(7)
+    );
+    assert_eq!(
+        RetentionKind::Period { days: 18_250 }.leaf_days().unwrap(),
+        Some(1_141)
+    );
+    assert_eq!(RetentionKind::Forever.leaf_days().unwrap(), None);
+
+    assert!(matches!(
+        RetentionKind::Period { days: 0 }.leaf_days(),
+        Err(RegistrationError::InvalidDeclaration(_))
+    ));
+    assert!(matches!(
+        RetentionKind::Period { days: -5 }.leaf_days(),
+        Err(RegistrationError::InvalidDeclaration(_))
+    ));
+    assert!(matches!(
+        RetentionKind::Period { days: 18_251 }.leaf_days(),
+        Err(RegistrationError::InvalidDeclaration(_))
+    ));
+}
+
+#[test]
+fn permit_stripe_distribution_sums_exactly_to_limit() {
+    for (limit, stripes) in [(1, 1), (5, 5), (10, 4), (100, 64), (100, 6), (1_000, 64)] {
+        let dist = distribute_permits(limit, stripes);
+        assert_eq!(dist.len(), usize::try_from(stripes).unwrap());
+        let sum: i32 = dist.iter().map(|(_, cap)| *cap).sum();
+        assert_eq!(sum, limit, "limit={limit} stripes={stripes}");
+        assert!(dist.iter().all(|(_, cap)| *cap >= 1));
+        assert_eq!(dist.first().unwrap().0, 1);
+        assert_eq!(dist.last().unwrap().0, stripes);
+    }
+}
+
+#[test]
+fn validation_rejects_cluster_cap_with_prefetch() {
+    let mut req = empty_request("prefetch-worker");
+    req.prefetch_buffer = 4;
+    req.cluster_settings.cluster_cap = Some(20);
+    assert!(matches!(
+        validate_registration_request(&req),
+        Err(RegistrationError::ClusterCapWithPrefetch)
+    ));
+}
+
+#[test]
+fn validation_rejects_reserved_signal_and_graph_end_request() {
+    let mut req_durable = empty_request("durable-worker");
+    req_durable.workflows.push(WorkflowDeclaration {
+        name: "wf.durable".to_owned(),
+        form: WorkflowForm::DurableFunction,
+        signals: vec![SignalDeclaration {
+            name: RESERVED_END_REQUEST_SIGNAL.to_owned(),
+            buffer_limit: 1,
+        }],
+        published_value_names: vec![],
+    });
+    assert!(matches!(
+        validate_registration_request(&req_durable),
+        Err(RegistrationError::ReservedSignalName { .. })
+    ));
+
+    let mut req_graph = empty_request("graph-worker");
+    req_graph.workflows.push(WorkflowDeclaration {
+        name: "wf.graph".to_owned(),
+        form: WorkflowForm::Graph,
+        signals: vec![SignalDeclaration {
+            name: RESERVED_END_REQUEST_SIGNAL.to_owned(),
+            buffer_limit: 1,
+        }],
+        published_value_names: vec![],
+    });
+    assert!(matches!(
+        validate_registration_request(&req_graph),
+        Err(RegistrationError::SignalOnGraphWorkflow { .. })
+    ));
+}
+
+#[test]
+fn validation_rejects_oversized_definition_lists_and_bad_durations() {
+    let mut req = empty_request("list-check");
+    let mut wv = simple_version("wf.big", 1, "default", ExecutionMode::Isolated);
+    wv.step_definitions = (0..=WORKFLOW_DEFINITION_LIST_MAXIMUM)
+        .map(|i| WaitTarget::Task(format!("t.{i}")))
+        .collect();
+    req.workflow_versions.push(wv);
+    assert!(matches!(
+        validate_registration_request(&req),
+        Err(RegistrationError::InvalidDeclaration(_))
+    ));
+
+    let mut req_zero = empty_request("dur-check");
+    req_zero.run_limits.push(RunLimitDeclaration {
+        name: "lim.zero".to_owned(),
+        initial_max_open: 2,
+        place_reuse_after: Some(Duration::ZERO),
+        when_full: RunLimitWhenFull::Wait,
+    });
+    assert!(matches!(
+        validate_registration_request(&req_zero),
+        Err(RegistrationError::InvalidDeclaration(_))
+    ));
+
+    let mut req_sub_us = empty_request("sub-us-check");
+    req_sub_us.run_limits.push(RunLimitDeclaration {
+        name: "lim.subus".to_owned(),
+        initial_max_open: 2,
+        place_reuse_after: Some(Duration::from_nanos(500)),
+        when_full: RunLimitWhenFull::Wait,
+    });
+    assert!(matches!(
+        validate_registration_request(&req_sub_us),
+        Err(RegistrationError::InvalidDeclaration(_))
+    ));
+}
+
+// ---------------------------------------------------------------------------
+// Integration Test 1: Full registration round-trip
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn full_registration_round_trip_populates_every_registry_table() {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+
+    let shared_opts = TaskOptionsSpec::from_encoded(b"shared-opts-payload".to_vec());
+    let distinct_opts = TaskOptionsSpec::from_encoded(b"distinct-opts-payload".to_vec());
+
+    let task_rc_14 = RetentionClassDeclaration {
+        family: RetentionFamily::Task,
+        kind: RetentionKind::Period { days: 14 },
+    };
+    let task_rc_100 = RetentionClassDeclaration {
+        family: RetentionFamily::Task,
+        kind: RetentionKind::Period { days: 100 },
+    };
+    let task_rc_forever = RetentionClassDeclaration {
+        family: RetentionFamily::Task,
+        kind: RetentionKind::Forever,
+    };
+    let wf_rc_365 = RetentionClassDeclaration {
+        family: RetentionFamily::Workflow,
+        kind: RetentionKind::Period { days: 365 },
+    };
+    let wf_rc_forever = RetentionClassDeclaration {
+        family: RetentionFamily::Workflow,
+        kind: RetentionKind::Forever,
+    };
+
+    let hook_task_timed = HookTargetSpec::Task {
+        task_name: "task.isolated".to_owned(),
+        deadline_length: Some(Duration::from_secs(60)),
+    };
+    let hook_task_no_deadline = HookTargetSpec::Task {
+        task_name: "task.shared_async".to_owned(),
+        deadline_length: None,
+    };
+    let hook_wf_durable = HookTargetSpec::WorkflowVersion {
+        workflow_name: "wf.durable".to_owned(),
+        version: 1,
+    };
+    let hook_wf_graph = HookTargetSpec::WorkflowVersion {
+        workflow_name: "wf.graph".to_owned(),
+        version: 1,
+    };
+
+    let next_fire = Utc.with_ymd_and_hms(2026, 12, 8, 12, 0, 0).unwrap();
+    let req = RegistrationRequest {
+        worker: default_worker("full-roundtrip-worker"),
+        prefetch_buffer: 0,
+        retention_classes: vec![
+            task_rc_14,
+            task_rc_100,
+            task_rc_forever,
+            wf_rc_365,
+            wf_rc_forever,
+        ],
+        error_codes: vec!["TASK_CANCELLED".to_owned(), "CUSTOM_BOOM".to_owned()],
+        queues: vec![
+            uncapped_queue("default", 50),
+            uncapped_queue("wakeups", 10),
+            QueueDeclaration {
+                name: "capped_small".to_owned(),
+                priority: 20,
+                permit_limit: Some(5),
+                stripe_count: None,
+            },
+            QueueDeclaration {
+                name: "capped_large".to_owned(),
+                priority: 30,
+                permit_limit: Some(100),
+                stripe_count: Some(6),
+            },
+        ],
+        run_limits: vec![
+            RunLimitDeclaration {
+                name: "lim.wait".to_owned(),
+                initial_max_open: 10,
+                place_reuse_after: Some(Duration::from_secs(5)),
+                when_full: RunLimitWhenFull::Wait,
+            },
+            RunLimitDeclaration {
+                name: "lim.refuse".to_owned(),
+                initial_max_open: 3,
+                place_reuse_after: None,
+                when_full: RunLimitWhenFull::Refuse,
+            },
+        ],
+        tasks: vec![
+            TaskDeclaration {
+                name: "task.isolated".to_owned(),
+                kind: TaskKind::Queued,
+                queue_name: Some("default".to_owned()),
+                execution_mode: Some(ExecutionMode::Isolated),
+                options: shared_opts.clone(),
+                run_limit: Some(RunLimitBinding {
+                    limit_name: "lim.wait".to_owned(),
+                    scope: RunLimitScope::WholeLimit,
+                }),
+                published_value_names: vec!["progress".to_owned(), "summary".to_owned()],
+            },
+            TaskDeclaration {
+                name: "task.shared_async".to_owned(),
+                kind: TaskKind::Queued,
+                queue_name: Some("capped_small".to_owned()),
+                execution_mode: Some(ExecutionMode::SharedAsync),
+                options: shared_opts.clone(),
+                run_limit: Some(RunLimitBinding {
+                    limit_name: "lim.refuse".to_owned(),
+                    scope: RunLimitScope::InputField,
+                }),
+                published_value_names: vec![],
+            },
+            TaskDeclaration {
+                name: "task.shared_thread".to_owned(),
+                kind: TaskKind::Queued,
+                queue_name: Some("default".to_owned()),
+                execution_mode: Some(ExecutionMode::SharedThread),
+                options: distinct_opts.clone(),
+                run_limit: None,
+                published_value_names: vec![],
+            },
+            TaskDeclaration {
+                name: "task.db_step".to_owned(),
+                kind: TaskKind::DatabaseStep,
+                queue_name: None,
+                execution_mode: None,
+                options: distinct_opts.clone(),
+                run_limit: None,
+                published_value_names: vec!["db_val".to_owned()],
+            },
+        ],
+        workflows: vec![
+            WorkflowDeclaration {
+                name: "wf.graph".to_owned(),
+                form: WorkflowForm::Graph,
+                signals: vec![SignalDeclaration {
+                    name: "approval".to_owned(),
+                    buffer_limit: 5,
+                }],
+                published_value_names: vec!["graph_stage".to_owned()],
+            },
+            WorkflowDeclaration {
+                name: "wf.durable".to_owned(),
+                form: WorkflowForm::DurableFunction,
+                signals: vec![SignalDeclaration {
+                    name: "update".to_owned(),
+                    buffer_limit: 12,
+                }],
+                published_value_names: vec!["durable_state".to_owned()],
+            },
+        ],
+        workflow_versions: vec![
+            WorkflowVersionDeclaration {
+                workflow_name: "wf.graph".to_owned(),
+                version: 1,
+                wake_up_queue: "wakeups".to_owned(),
+                wake_up_priority: 25,
+                execution_mode: ExecutionMode::SharedAsync,
+                run_limit: None,
+                run_hooks: vec![hook_task_timed.clone(), hook_wf_durable.clone()],
+                step_definitions: vec![WaitTarget::Task("task.shared_thread".to_owned())],
+                observed_definitions: vec![],
+                sent_definitions: vec![],
+            },
+            WorkflowVersionDeclaration {
+                workflow_name: "wf.durable".to_owned(),
+                version: 1,
+                wake_up_queue: "wakeups".to_owned(),
+                wake_up_priority: 40,
+                execution_mode: ExecutionMode::Isolated,
+                run_limit: None,
+                run_hooks: vec![hook_task_no_deadline.clone(), hook_wf_graph.clone()],
+                step_definitions: vec![WaitTarget::Task("task.db_step".to_owned())],
+                observed_definitions: vec![],
+                sent_definitions: vec![WaitTarget::Task("task.isolated".to_owned())],
+            },
+        ],
+        code_schedules: vec![
+            CodeScheduleDeclaration {
+                name: "sched.task".to_owned(),
+                target: ScheduleTargetSpec::Task {
+                    task_name: "task.isolated".to_owned(),
+                    priority: Some(20),
+                    deadline_after: Some(Duration::from_secs(300)),
+                },
+                retention_class: task_rc_14,
+                pattern: "*/5 * * * *".to_owned(),
+                time_zone: "UTC".to_owned(),
+                catch_up: 3,
+                input: b"\x01{\"hello\":\"world\"}".to_vec(),
+                request_digest: Uuid::new_v4(),
+                next_fire_at: next_fire,
+                config_hash: [0x11; 32],
+            },
+            CodeScheduleDeclaration {
+                name: "sched.workflow".to_owned(),
+                target: ScheduleTargetSpec::Workflow {
+                    workflow_name: "wf.durable".to_owned(),
+                },
+                retention_class: wf_rc_365,
+                pattern: "0 0 * * *".to_owned(),
+                time_zone: "America/New_York".to_owned(),
+                catch_up: 1,
+                input: b"\x01{}".to_vec(),
+                request_digest: Uuid::new_v4(),
+                next_fire_at: next_fire,
+                config_hash: [0x22; 32],
+            },
+        ],
+        cluster_settings: ClusterSettingsDeclaration {
+            stored_value_limit: 2_097_152,
+            cluster_cap: Some(50),
+            cluster_cap_stripes: Some(8),
+            worker_snapshot_days: 14,
+            incident_record_days: 21,
+            request_record_days: 7,
+            batches_at_once: 16,
+        },
+    };
+
+    let ids = register_worker(&mut client, &req)
+        .await
+        .expect("full registration succeeds");
+    assert!(ids.findings.is_empty());
+
+    // Sweep marks and feed counter seeded.
+    let sweep_count: i64 = client
+        .query_one(
+            "SELECT count(*) FROM horsies_sweep_marks WHERE deleted_below = '-infinity'::timestamptz",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(sweep_count, 2);
+
+    let feed_row = client
+        .query_one(
+            "SELECT next_position, dropped_below FROM horsies_feed_counter",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(feed_row.get::<_, i64>(0), 1);
+    assert_eq!(feed_row.get::<_, i64>(1), 1);
+
+    // Queue permit pools + stripes sum == permit_limit and free == capacity.
+    for (qname, expected_limit, expected_stripes) in
+        [("capped_small", 5, 5), ("capped_large", 100, 6)]
+    {
+        let pool_id = *ids.queue_permit_pools.get(qname).unwrap();
+        let stripe_row = client
+            .query_one(
+                "SELECT count(*)::int, SUM(capacity)::int, SUM(free)::int \
+                 FROM horsies_queue_permit_stripes \
+                 WHERE pool_id = $1",
+                &[&pool_id],
+            )
+            .await
+            .unwrap();
+        assert_eq!(stripe_row.get::<_, i32>(0), expected_stripes);
+        assert_eq!(stripe_row.get::<_, i32>(1), expected_limit);
+        assert_eq!(stripe_row.get::<_, i32>(2), expected_limit);
+    }
+
+    // Cluster permit pool + stripes sum == 50 across 8 stripes.
+    let cluster_pool_id = ids.cluster_permit_pool.expect("cluster pool registered");
+    let cluster_stripe_row = client
+        .query_one(
+            "SELECT count(*)::int, SUM(capacity)::int, SUM(free)::int \
+             FROM horsies_queue_permit_stripes \
+             WHERE pool_id = $1",
+            &[&cluster_pool_id],
+        )
+        .await
+        .unwrap();
+    assert_eq!(cluster_stripe_row.get::<_, i32>(0), 8);
+    assert_eq!(cluster_stripe_row.get::<_, i32>(1), 50);
+    assert_eq!(cluster_stripe_row.get::<_, i32>(2), 50);
+
+    // Task options dedup: two tasks sharing shared_opts have the same options_id.
+    assert_eq!(ids.task_options.len(), 2);
+    let shared_opt_id = *ids.task_options.get(&shared_opts.digest).unwrap();
+    let shared_tasks: i64 = client
+        .query_one(
+            "SELECT count(*) FROM horsies_task_names WHERE options_id = $1",
+            &[&shared_opt_id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(shared_tasks, 2);
+
+    // Reserved signal 'horsies.end_request' exists ONLY on durable workflow, NOT on graph.
+    let durable_wf_id = *ids.workflows.get("wf.durable").unwrap();
+    let graph_wf_id = *ids.workflows.get("wf.graph").unwrap();
+    let end_req_durable: Option<i32> = client
+        .query_opt(
+            "SELECT buffer_limit FROM horsies_signal_names WHERE workflow_id = $1 AND name = $2",
+            &[&durable_wf_id, &RESERVED_END_REQUEST_SIGNAL],
+        )
+        .await
+        .unwrap()
+        .map(|r| r.get(0));
+    assert_eq!(end_req_durable, Some(1));
+    assert!(ids.signal_names.contains_key(&(
+        "wf.durable".to_owned(),
+        RESERVED_END_REQUEST_SIGNAL.to_owned()
+    )));
+
+    let end_req_graph = client
+        .query_opt(
+            "SELECT signal_name_id FROM horsies_signal_names WHERE workflow_id = $1 AND name = $2",
+            &[&graph_wf_id, &RESERVED_END_REQUEST_SIGNAL],
+        )
+        .await
+        .unwrap();
+    assert!(end_req_graph.is_none());
+    assert!(!ids.signal_names.contains_key(&(
+        "wf.graph".to_owned(),
+        RESERVED_END_REQUEST_SIGNAL.to_owned()
+    )));
+
+    // Attempt routes: capped_small has both SharedAsync AND Isolated.
+    let capped_small_qid = *ids.queues.get("capped_small").unwrap();
+    assert!(ids
+        .attempt_routes
+        .contains_key(&(capped_small_qid, ExecutionMode::SharedAsync)));
+    assert!(ids
+        .attempt_routes
+        .contains_key(&(capped_small_qid, ExecutionMode::Isolated)));
+
+    // Wake-up routes & route priorities: wf.graph v1 (SharedAsync) has BOTH declared and Isolated routes with priority 25.
+    let wakeups_qid = *ids.queues.get("wakeups").unwrap();
+    let graph_v1_id = *ids
+        .workflow_versions
+        .get(&("wf.graph".to_owned(), 1))
+        .unwrap();
+    let graph_route_shared = *ids
+        .wake_up_routes
+        .get(&(wakeups_qid, graph_v1_id, ExecutionMode::SharedAsync))
+        .unwrap();
+    let graph_route_iso = *ids
+        .wake_up_routes
+        .get(&(wakeups_qid, graph_v1_id, ExecutionMode::Isolated))
+        .unwrap();
+    for route_id in [graph_route_shared, graph_route_iso] {
+        let prio: i16 = client
+            .query_one(
+                "SELECT priority FROM horsies_route_priorities WHERE route_id = $1",
+                &[&route_id],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(prio, 25);
+    }
+
+    // Mutual hook targets persisted in hook index order on both workflow versions.
+    let stored_graph_hooks: Vec<i32> = client
+        .query_one(
+            "SELECT hook_target_ids FROM horsies_workflow_versions WHERE workflow_version_id = $1",
+            &[&graph_v1_id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(
+        stored_graph_hooks,
+        vec![
+            *ids.hook_targets.get(&hook_task_timed).unwrap(),
+            *ids.hook_targets.get(&hook_wf_durable).unwrap(),
+        ]
+    );
+
+    // Direct read & cache refresh helpers return consistent results.
+    let cs = read_cluster_settings(&client)
+        .await
+        .unwrap()
+        .expect("cluster settings present");
+    assert_eq!(cs.registered_by, ids.worker_id);
+    assert_eq!(cs.stored_value_limit, 2_097_152);
+    assert_eq!(cs.cluster_cap, Some(50));
+    assert_eq!(cs.batches_at_once, 16);
+
+    let snap = refresh_registry_cache(&client).await.unwrap();
+    assert_eq!(snap.stored_value_limit, Some(2_097_152));
+    assert_eq!(snap.task_name_ids, ids.task_names);
+    assert_eq!(snap.workflow_version_ids, ids.workflow_versions);
+    assert_eq!(
+        snap.claim_routes.len(),
+        ids.attempt_routes.len() + ids.wake_up_routes.len()
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Integration Test 2: Re-registration idempotency + newest registration wins
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn reregistration_is_idempotent_and_newest_registration_wins_for_mutable_fields() {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+
+    let task_rc = RetentionClassDeclaration {
+        family: RetentionFamily::Task,
+        kind: RetentionKind::Period { days: 7 },
+    };
+    let t1 = Utc.with_ymd_and_hms(2026, 12, 8, 1, 0, 0).unwrap();
+    let t2 = Utc.with_ymd_and_hms(2026, 12, 8, 2, 0, 0).unwrap();
+
+    let mut req = empty_request("worker-v1");
+    req.retention_classes.push(task_rc);
+    req.queues.push(uncapped_queue("q1", 50));
+    req.queues.push(uncapped_queue("q2", 40));
+    req.tasks
+        .push(queued_task("t.movable", "q1", ExecutionMode::SharedAsync));
+    req.workflows
+        .push(simple_workflow("wf.d", WorkflowForm::DurableFunction));
+    req.workflow_versions
+        .push(simple_version("wf.d", 1, "q1", ExecutionMode::SharedAsync));
+    req.code_schedules.push(CodeScheduleDeclaration {
+        name: "sched.keep".to_owned(),
+        target: ScheduleTargetSpec::Task {
+            task_name: "t.movable".to_owned(),
+            priority: Some(50),
+            deadline_after: None,
+        },
+        retention_class: task_rc,
+        pattern: "0 * * * *".to_owned(),
+        time_zone: "UTC".to_owned(),
+        catch_up: 1,
+        input: b"\x01{}".to_vec(),
+        request_digest: Uuid::new_v4(),
+        next_fire_at: t1,
+        config_hash: [0xAA; 32],
+    });
+
+    let ids1 = register_worker(&mut client, &req).await.unwrap();
+
+    // Simulate schedule having fired and been paused.
+    let sched_id = *ids1.schedule_names.get("sched.keep").unwrap();
+    let last_fire_id = Uuid::new_v4();
+    let pause_cmd_id = Uuid::new_v4();
+    client
+        .execute(
+            "UPDATE horsies_schedule_state \
+             SET last_fire_at = $2, last_fire_subject_id = $3, fire_count = 7, \
+                 firing_state = 2, paused_at = $2, pause_command_id = $4 \
+             WHERE schedule_name_id = $1",
+            &[&sched_id, &t1, &last_fire_id, &pause_cmd_id],
+        )
+        .await
+        .unwrap();
+
+    // Re-register identical payload as worker-v2: IDs must match and schedule state preserved.
+    let mut req2 = req.clone();
+    req2.worker = default_worker("worker-v2");
+    let ids2 = register_worker(&mut client, &req2).await.unwrap();
+    assert!(ids2.worker_id > ids1.worker_id);
+    assert_eq!(ids2.queues, ids1.queues);
+    assert_eq!(ids2.task_names, ids1.task_names);
+    assert_eq!(ids2.workflows, ids1.workflows);
+    assert_eq!(ids2.workflow_versions, ids1.workflow_versions);
+    assert_eq!(ids2.attempt_routes, ids1.attempt_routes);
+    assert_eq!(ids2.wake_up_routes, ids1.wake_up_routes);
+    assert_eq!(ids2.schedule_names, ids1.schedule_names);
+    assert!(ids2.findings.is_empty());
+
+    let state_row = client
+        .query_one(
+            "SELECT next_fire_at, fire_count, firing_state FROM horsies_schedule_state WHERE schedule_name_id = $1",
+            &[&sched_id],
+        )
+        .await
+        .unwrap();
+    assert_eq!(state_row.get::<_, chrono::DateTime<Utc>>(0), t1);
+    assert_eq!(state_row.get::<_, i32>(1), 7);
+    assert_eq!(state_row.get::<_, i16>(2), 2);
+
+    // Worker 3 changes task queue/mode/options, cluster settings, and schedule config_hash.
+    let mut req3 = req2.clone();
+    req3.worker = default_worker("worker-v3");
+    let new_opts = TaskOptionsSpec::from_encoded(b"updated-task-options".to_vec());
+    req3.tasks[0].queue_name = Some("q2".to_owned());
+    req3.tasks[0].execution_mode = Some(ExecutionMode::SharedThread);
+    req3.tasks[0].options = new_opts.clone();
+    req3.cluster_settings.stored_value_limit = 4_194_304;
+    req3.cluster_settings.batches_at_once = 9;
+    req3.code_schedules[0].config_hash = [0xBB; 32];
+    req3.code_schedules[0].next_fire_at = t2;
+    req3.code_schedules[0].pattern = "*/15 * * * *".to_owned();
+
+    let ids3 = register_worker(&mut client, &req3).await.unwrap();
+    let task_row = client
+        .query_one(
+            "SELECT options_id, registered_by, queue_id, execution_mode \
+             FROM horsies_task_names WHERE name = 't.movable'",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        task_row.get::<_, i32>(0),
+        *ids3.task_options.get(&new_opts.digest).unwrap()
+    );
+    assert_eq!(task_row.get::<_, i32>(1), ids3.worker_id);
+    assert_eq!(task_row.get::<_, i16>(2), *ids3.queues.get("q2").unwrap());
+    assert_eq!(
+        task_row.get::<_, i16>(3),
+        ExecutionMode::SharedThread.as_i16()
+    );
+
+    // Attempt routes for (q2, SharedThread) and (q2, Isolated) created.
+    let q2_id = *ids3.queues.get("q2").unwrap();
+    assert!(ids3
+        .attempt_routes
+        .contains_key(&(q2_id, ExecutionMode::SharedThread)));
+    assert!(ids3
+        .attempt_routes
+        .contains_key(&(q2_id, ExecutionMode::Isolated)));
+
+    // Schedule config_hash changed -> next_fire_at updated while fire_count & pause preserved.
+    let state_row3 = client
+        .query_one(
+            "SELECT next_fire_at, fire_count, firing_state, config_hash \
+             FROM horsies_schedule_state WHERE schedule_name_id = $1",
+            &[&sched_id],
+        )
+        .await
+        .unwrap();
+    assert_eq!(state_row3.get::<_, chrono::DateTime<Utc>>(0), t2);
+    assert_eq!(state_row3.get::<_, i32>(1), 7);
+    assert_eq!(state_row3.get::<_, i16>(2), 2);
+    assert_eq!(state_row3.get::<_, Vec<u8>>(3), vec![0xBB; 32]);
+
+    // Cluster settings reflect worker 3.
+    let cs = read_cluster_settings(&client).await.unwrap().unwrap();
+    assert_eq!(cs.registered_by, ids3.worker_id);
+    assert_eq!(cs.stored_value_limit, 4_194_304);
+    assert_eq!(cs.batches_at_once, 9);
+}
+
+// ---------------------------------------------------------------------------
+// Integration Test 3: Conflicts, findings, rollback cleanliness, and schedules
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn registration_conflicts_roll_back_cleanly_and_live_max_open_emits_finding() {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+
+    let mut base = empty_request("seed-worker");
+    base.queues.push(uncapped_queue("default", 50));
+    base.queues.push(uncapped_queue("alt_q", 50));
+    base.run_limits.push(RunLimitDeclaration {
+        name: "lim.a".to_owned(),
+        initial_max_open: 10,
+        place_reuse_after: Some(Duration::from_secs(5)),
+        when_full: RunLimitWhenFull::Wait,
+    });
+    base.run_limits.push(RunLimitDeclaration {
+        name: "lim.b".to_owned(),
+        initial_max_open: 4,
+        place_reuse_after: None,
+        when_full: RunLimitWhenFull::Refuse,
+    });
+    let mut limited_task = queued_task("task.lim", "default", ExecutionMode::Isolated);
+    limited_task.run_limit = Some(RunLimitBinding {
+        limit_name: "lim.a".to_owned(),
+        scope: RunLimitScope::WholeLimit,
+    });
+    base.tasks.push(limited_task);
+    base.tasks
+        .push(queued_task("task.free", "default", ExecutionMode::Isolated));
+    base.workflows
+        .push(simple_workflow("wf.g", WorkflowForm::Graph));
+    base.workflows
+        .push(simple_workflow("wf.d", WorkflowForm::DurableFunction));
+
+    let mut wv = simple_version("wf.d", 1, "default", ExecutionMode::SharedAsync);
+    wv.wake_up_priority = 30;
+    wv.run_limit = Some(RunLimitBinding {
+        limit_name: "lim.a".to_owned(),
+        scope: RunLimitScope::WholeLimit,
+    });
+    wv.run_hooks.push(HookTargetSpec::Task {
+        task_name: "task.free".to_owned(),
+        deadline_length: Some(Duration::from_secs(60)),
+    });
+    wv.step_definitions
+        .push(WaitTarget::Task("task.free".to_owned()));
+    base.workflow_versions.push(wv);
+
+    let seed_ids = register_worker(&mut client, &base).await.unwrap();
+
+    // Helper verifying worker row count did not grow after a refused registration.
+    async fn worker_count(c: &Client) -> i64 {
+        c.query_one("SELECT count(*) FROM horsies_workers", &[])
+            .await
+            .unwrap()
+            .get(0)
+    }
+
+    // 1. RunLimitDefinitionConflict: place_reuse_after changed.
+    let mut bad_reuse = base.clone();
+    bad_reuse.queues.push(uncapped_queue("must_rollback_q", 50));
+    bad_reuse.run_limits[0].place_reuse_after = Some(Duration::from_secs(10));
+    let before_workers = worker_count(&client).await;
+    assert!(matches!(
+        register_worker(&mut client, &bad_reuse).await,
+        Err(RegistrationError::RunLimitDefinitionConflict {
+            field: "place_reuse_after",
+            ..
+        })
+    ));
+    assert_eq!(worker_count(&client).await, before_workers);
+    let leaked_q: Option<i16> = client
+        .query_opt(
+            "SELECT queue_id FROM horsies_queues WHERE name = 'must_rollback_q'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .map(|r| r.get(0));
+    assert!(leaked_q.is_none());
+
+    // 2. RunLimitDefinitionConflict: when_full changed.
+    let mut bad_when_full = base.clone();
+    bad_when_full.run_limits[0].when_full = RunLimitWhenFull::Refuse;
+    assert!(matches!(
+        register_worker(&mut client, &bad_when_full).await,
+        Err(RegistrationError::RunLimitDefinitionConflict {
+            field: "when_full",
+            ..
+        })
+    ));
+    assert_eq!(worker_count(&client).await, before_workers);
+
+    // 3. RunLimitLiveMaxOpenDiffersFromSeed: operator raised live max_open -> NOT refused, keeps live value, emits finding.
+    let lim_a_id = *seed_ids.run_limits.get("lim.a").unwrap();
+    client
+        .execute(
+            "UPDATE horsies_run_limits SET max_open = 42 WHERE run_limit_id = $1",
+            &[&lim_a_id],
+        )
+        .await
+        .unwrap();
+    let ok_finding = register_worker(&mut client, &base).await.unwrap();
+    assert_eq!(
+        ok_finding.findings,
+        vec![RegistrationFinding::RunLimitLiveMaxOpenDiffersFromSeed {
+            limit_name: "lim.a".to_owned(),
+            live_max_open: 42,
+            seed_max_open: 10,
+        }]
+    );
+    let stored_max_open: i32 = client
+        .query_one(
+            "SELECT max_open FROM horsies_run_limits WHERE run_limit_id = $1",
+            &[&lim_a_id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(stored_max_open, 42);
+
+    let before_conflicts = worker_count(&client).await;
+
+    // 4. TaskRunLimitConflict: remove limit, change limit, change scope, add limit.
+    let mut task_drop_limit = base.clone();
+    task_drop_limit.tasks[0].run_limit = None;
+    assert!(matches!(
+        register_worker(&mut client, &task_drop_limit).await,
+        Err(RegistrationError::TaskRunLimitConflict { .. })
+    ));
+
+    let mut task_swap_limit = base.clone();
+    task_swap_limit.tasks[0].run_limit = Some(RunLimitBinding {
+        limit_name: "lim.b".to_owned(),
+        scope: RunLimitScope::WholeLimit,
+    });
+    assert!(matches!(
+        register_worker(&mut client, &task_swap_limit).await,
+        Err(RegistrationError::TaskRunLimitConflict { .. })
+    ));
+
+    let mut task_change_scope = base.clone();
+    task_change_scope.tasks[0].run_limit = Some(RunLimitBinding {
+        limit_name: "lim.a".to_owned(),
+        scope: RunLimitScope::InputField,
+    });
+    assert!(matches!(
+        register_worker(&mut client, &task_change_scope).await,
+        Err(RegistrationError::TaskRunLimitConflict { .. })
+    ));
+
+    let mut task_add_limit = base.clone();
+    task_add_limit.tasks[1].run_limit = Some(RunLimitBinding {
+        limit_name: "lim.b".to_owned(),
+        scope: RunLimitScope::WholeLimit,
+    });
+    assert!(matches!(
+        register_worker(&mut client, &task_add_limit).await,
+        Err(RegistrationError::TaskRunLimitConflict { .. })
+    ));
+
+    // 5. WorkflowFormConflict: Graph <-> DurableFunction.
+    let mut wf_flip = base.clone();
+    wf_flip.workflows[0].form = WorkflowForm::DurableFunction;
+    assert!(matches!(
+        register_worker(&mut client, &wf_flip).await,
+        Err(RegistrationError::WorkflowFormConflict {
+            stored: WorkflowForm::Graph,
+            declared: WorkflowForm::DurableFunction,
+            ..
+        })
+    ));
+
+    // 6. VersionDefinitionConflict across all immutable version fields.
+    let mut v_mode = base.clone();
+    v_mode.workflow_versions[0].execution_mode = ExecutionMode::Isolated;
+    assert!(matches!(
+        register_worker(&mut client, &v_mode).await,
+        Err(RegistrationError::VersionDefinitionConflict {
+            field: "execution_mode",
+            ..
+        })
+    ));
+
+    let mut v_queue = base.clone();
+    v_queue.workflow_versions[0].wake_up_queue = "alt_q".to_owned();
+    assert!(matches!(
+        register_worker(&mut client, &v_queue).await,
+        Err(RegistrationError::VersionDefinitionConflict {
+            field: "wake_up_queue_id",
+            ..
+        })
+    ));
+
+    let mut v_prio = base.clone();
+    v_prio.workflow_versions[0].wake_up_priority = 99;
+    assert!(matches!(
+        register_worker(&mut client, &v_prio).await,
+        Err(RegistrationError::VersionDefinitionConflict {
+            field: "wake_up_priority",
+            ..
+        })
+    ));
+
+    let mut v_limit = base.clone();
+    v_limit.workflow_versions[0].run_limit = None;
+    assert!(matches!(
+        register_worker(&mut client, &v_limit).await,
+        Err(RegistrationError::VersionDefinitionConflict {
+            field: "run_limit",
+            ..
+        })
+    ));
+
+    let mut v_hooks = base.clone();
+    v_hooks.workflow_versions[0].run_hooks = vec![HookTargetSpec::Task {
+        task_name: "task.free".to_owned(),
+        deadline_length: Some(Duration::from_secs(120)),
+    }];
+    assert!(matches!(
+        register_worker(&mut client, &v_hooks).await,
+        Err(RegistrationError::VersionDefinitionConflict {
+            field: "hook_target_ids",
+            ..
+        })
+    ));
+
+    let mut v_edges = base.clone();
+    v_edges.workflow_versions[0].step_definitions.clear();
+    assert!(matches!(
+        register_worker(&mut client, &v_edges).await,
+        Err(RegistrationError::VersionDefinitionConflict {
+            field: "wait_edges",
+            ..
+        })
+    ));
+
+    // 7. ReservedSignalName on durable workflow and SignalOnGraphWorkflow on graph workflow.
+    let mut bad_sig_durable = base.clone();
+    bad_sig_durable.workflows[1]
+        .signals
+        .push(SignalDeclaration {
+            name: RESERVED_END_REQUEST_SIGNAL.to_owned(),
+            buffer_limit: 1,
+        });
+    assert!(matches!(
+        register_worker(&mut client, &bad_sig_durable).await,
+        Err(RegistrationError::ReservedSignalName { .. })
+    ));
+
+    let mut bad_sig_graph = base.clone();
+    bad_sig_graph.workflows[0].signals.push(SignalDeclaration {
+        name: RESERVED_END_REQUEST_SIGNAL.to_owned(),
+        buffer_limit: 1,
+    });
+    assert!(matches!(
+        register_worker(&mut client, &bad_sig_graph).await,
+        Err(RegistrationError::SignalOnGraphWorkflow { .. })
+    ));
+
+    assert_eq!(worker_count(&client).await, before_conflicts);
+}
+
+#[tokio::test]
+async fn code_schedules_refuse_data_owner_and_delete_dropped_definitions_keeping_names() {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+
+    let task_rc = RetentionClassDeclaration {
+        family: RetentionFamily::Task,
+        kind: RetentionKind::Period { days: 14 },
+    };
+    let fire_at = Utc.with_ymd_and_hms(2026, 12, 8, 6, 0, 0).unwrap();
+
+    let make_sched = |name: &str, hash: u8| CodeScheduleDeclaration {
+        name: name.to_owned(),
+        target: ScheduleTargetSpec::Task {
+            task_name: "t.sched".to_owned(),
+            priority: Some(50),
+            deadline_after: None,
+        },
+        retention_class: task_rc,
+        pattern: "0 * * * *".to_owned(),
+        time_zone: "UTC".to_owned(),
+        catch_up: 1,
+        input: b"\x01{}".to_vec(),
+        request_digest: Uuid::new_v4(),
+        next_fire_at: fire_at,
+        config_hash: [hash; 32],
+    };
+
+    let mut req1 = empty_request("sched-w1");
+    req1.retention_classes.push(task_rc);
+    req1.queues.push(uncapped_queue("default", 50));
+    req1.tasks
+        .push(queued_task("t.sched", "default", ExecutionMode::Isolated));
+    req1.code_schedules = vec![make_sched("code.keep", 1), make_sched("code.drop", 2)];
+
+    let ids1 = register_worker(&mut client, &req1).await.unwrap();
+    let rc_id = *ids1.retention_classes.get(&task_rc).unwrap();
+    let task_id = *ids1.task_names.get("t.sched").unwrap();
+    let dropped_sched_id = *ids1.schedule_names.get("code.drop").unwrap();
+
+    // Seed a data-owned schedule (owner = 2).
+    let data_sched_id: i32 = 900;
+    let data_cmd_id = Uuid::new_v4();
+    let data_digest = Uuid::new_v4();
+    let data_hash: &[u8] = &[0x99; 32];
+    client
+        .execute(
+            "INSERT INTO horsies_schedule_names (schedule_name_id, name) VALUES ($1, 'data.owned')",
+            &[&data_sched_id],
+        )
+        .await
+        .unwrap();
+    client
+        .execute(
+            "INSERT INTO horsies_schedule_definitions ( \
+                 schedule_name_id, command_id, request_digest, created_at, deadline_after, \
+                 task_name_id, workflow_id, catch_up, priority, retention_class_id, \
+                 owner, target_kind, input, pattern, time_zone \
+             ) VALUES ( \
+                 $1, $2, $3, horsies_now(), NULL, $4, NULL, 1, 50, $5, \
+                 2, 1, $6, '0 * * * *', 'UTC' \
+             )",
+            &[
+                &data_sched_id,
+                &data_cmd_id,
+                &data_digest,
+                &task_id,
+                &rc_id,
+                &b"\x01{}".as_slice(),
+            ],
+        )
+        .await
+        .unwrap();
+    client
+        .execute(
+            "INSERT INTO horsies_schedule_state ( \
+                 schedule_name_id, next_fire_at, last_fire_at, resumed_at, paused_at, \
+                 last_fire_subject_id, pause_command_id, fire_count, skipped_since_fire, \
+                 firing_state, config_hash, updated_at \
+             ) VALUES ($1, $2, NULL, NULL, NULL, NULL, NULL, 0, 0, 1, $3, horsies_now())",
+            &[&data_sched_id, &fire_at, &data_hash],
+        )
+        .await
+        .unwrap();
+
+    // Attempt to register a code schedule with the data-owned name -> refused and rolled back.
+    let mut req_conflict = req1.clone();
+    req_conflict
+        .code_schedules
+        .push(make_sched("data.owned", 3));
+    let err = register_worker(&mut client, &req_conflict)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        RegistrationError::ScheduleNameOwnedByData { ref name } if name == "data.owned"
+    ));
+
+    // Re-register dropping `code.drop`: definition & state deleted, schedule_name kept, data.owned untouched.
+    let mut req2 = req1.clone();
+    req2.worker = default_worker("sched-w2");
+    req2.code_schedules = vec![make_sched("code.keep", 1)];
+    let _ids2 = register_worker(&mut client, &req2).await.unwrap();
+
+    let drop_def = client
+        .query_opt(
+            "SELECT 1 FROM horsies_schedule_definitions WHERE schedule_name_id = $1",
+            &[&dropped_sched_id],
+        )
+        .await
+        .unwrap();
+    assert!(
+        drop_def.is_none(),
+        "dropped code schedule definition removed"
+    );
+
+    let drop_state = client
+        .query_opt(
+            "SELECT 1 FROM horsies_schedule_state WHERE schedule_name_id = $1",
+            &[&dropped_sched_id],
+        )
+        .await
+        .unwrap();
+    assert!(drop_state.is_none(), "dropped code schedule state removed");
+
+    let drop_name: String = client
+        .query_one(
+            "SELECT name FROM horsies_schedule_names WHERE schedule_name_id = $1",
+            &[&dropped_sched_id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(drop_name, "code.drop", "schedule_names row preserved");
+
+    let data_still_owner: i16 = client
+        .query_one(
+            "SELECT owner FROM horsies_schedule_definitions WHERE schedule_name_id = $1",
+            &[&data_sched_id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(data_still_owner, 2);
+}
+
+// ---------------------------------------------------------------------------
+// Integration Test 4: Run-limit wait cycles, scopes, source versions, concurrency
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn limit_wait_cycle_rules_for_direct_indirect_creating_run_and_sent_definitions() {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+
+    // Seed shared queues and limits.
+    let mut seed = empty_request("cycle-seed");
+    seed.queues.push(uncapped_queue("default", 50));
+    seed.run_limits.push(RunLimitDeclaration {
+        name: "lim.alpha".to_owned(),
+        initial_max_open: 5,
+        place_reuse_after: None,
+        when_full: RunLimitWhenFull::Wait,
+    });
+    seed.run_limits.push(RunLimitDeclaration {
+        name: "lim.beta".to_owned(),
+        initial_max_open: 5,
+        place_reuse_after: None,
+        when_full: RunLimitWhenFull::Wait,
+    });
+    seed.run_limits.push(RunLimitDeclaration {
+        name: "lim.tree".to_owned(),
+        initial_max_open: 5,
+        place_reuse_after: None,
+        when_full: RunLimitWhenFull::Wait,
+    });
+    let mut task_alpha = queued_task("task.alpha", "default", ExecutionMode::Isolated);
+    task_alpha.run_limit = Some(RunLimitBinding {
+        limit_name: "lim.alpha".to_owned(),
+        scope: RunLimitScope::WholeLimit,
+    });
+    seed.tasks.push(task_alpha);
+    seed.workflows
+        .push(simple_workflow("wf.a", WorkflowForm::DurableFunction));
+    seed.workflows
+        .push(simple_workflow("wf.b", WorkflowForm::DurableFunction));
+    seed.workflows
+        .push(simple_workflow("wf.tree", WorkflowForm::DurableFunction));
+    seed.workflows
+        .push(simple_workflow("wf.sender", WorkflowForm::DurableFunction));
+    let _ = register_worker(&mut client, &seed).await.unwrap();
+
+    // 1. Direct cycle: wf.a v1 (lim.alpha) -> task.alpha (lim.alpha) via step_definitions -> REFUSED.
+    let mut direct = empty_request("direct-cycle");
+    let mut wa_direct = simple_version("wf.a", 1, "default", ExecutionMode::Isolated);
+    wa_direct.run_limit = Some(RunLimitBinding {
+        limit_name: "lim.alpha".to_owned(),
+        scope: RunLimitScope::WholeLimit,
+    });
+    wa_direct
+        .step_definitions
+        .push(WaitTarget::Task("task.alpha".to_owned()));
+    direct.workflow_versions.push(wa_direct);
+    let err = register_worker(&mut client, &direct).await.unwrap_err();
+    assert!(matches!(
+        err,
+        RegistrationError::RunLimitWaitCycle { ref cycle } if cycle.contains("lim.alpha -> lim.alpha")
+    ));
+
+    // Verify rollback left no wf.a versions.
+    let v_count: i64 = client
+        .query_one("SELECT count(*) FROM horsies_workflow_versions", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(v_count, 0);
+
+    // 2. Indirect cycle: wf.a v1 (lim.alpha) -> wf.b -> task.alpha (lim.alpha) -> REFUSED.
+    let mut indirect = empty_request("indirect-cycle");
+    let mut wa = simple_version("wf.a", 1, "default", ExecutionMode::Isolated);
+    wa.run_limit = Some(RunLimitBinding {
+        limit_name: "lim.alpha".to_owned(),
+        scope: RunLimitScope::WholeLimit,
+    });
+    wa.step_definitions
+        .push(WaitTarget::Workflow("wf.b".to_owned()));
+    let mut wb = simple_version("wf.b", 1, "default", ExecutionMode::Isolated);
+    wb.run_limit = Some(RunLimitBinding {
+        limit_name: "lim.beta".to_owned(),
+        scope: RunLimitScope::WholeLimit,
+    });
+    wb.step_definitions
+        .push(WaitTarget::Task("task.alpha".to_owned()));
+    indirect.workflow_versions.push(wa);
+    indirect.workflow_versions.push(wb);
+    let err = register_worker(&mut client, &indirect).await.unwrap_err();
+    assert!(matches!(
+        err,
+        RegistrationError::RunLimitWaitCycle { ref cycle }
+            if cycle.contains("lim.alpha -> lim.beta") && cycle.contains("lim.beta -> lim.alpha")
+    ));
+
+    // 3. CreatingRun (scope 3) self-child via step_definitions (kind 1) -> ACCEPTED!
+    let mut tree_ok = empty_request("tree-safe");
+    let mut wt1 = simple_version("wf.tree", 1, "default", ExecutionMode::Isolated);
+    wt1.run_limit = Some(RunLimitBinding {
+        limit_name: "lim.tree".to_owned(),
+        scope: RunLimitScope::CreatingRun,
+    });
+    wt1.step_definitions
+        .push(WaitTarget::Workflow("wf.tree".to_owned()));
+    tree_ok.workflow_versions.push(wt1);
+    let _ = register_worker(&mut client, &tree_ok)
+        .await
+        .expect("CreatingRun self-child via step_definitions must be accepted");
+
+    // 4. Same workflow with observed_definitions (kind 2) -> REFUSED!
+    let mut tree_obs = empty_request("tree-observed");
+    let mut wt2 = simple_version("wf.tree", 2, "default", ExecutionMode::Isolated);
+    wt2.run_limit = Some(RunLimitBinding {
+        limit_name: "lim.tree".to_owned(),
+        scope: RunLimitScope::CreatingRun,
+    });
+    wt2.observed_definitions
+        .push(WaitTarget::Workflow("wf.tree".to_owned()));
+    tree_obs.workflow_versions.push(wt2);
+    let err = register_worker(&mut client, &tree_obs).await.unwrap_err();
+    assert!(matches!(
+        err,
+        RegistrationError::RunLimitWaitCycle { ref cycle } if cycle.contains("lim.tree -> lim.tree")
+    ));
+
+    // 5. sent_definitions makes NO wait edge and is ACCEPTED even for same WholeLimit.
+    let mut sent_ok = empty_request("sent-only");
+    let mut ws = simple_version("wf.sender", 1, "default", ExecutionMode::Isolated);
+    ws.run_limit = Some(RunLimitBinding {
+        limit_name: "lim.alpha".to_owned(),
+        scope: RunLimitScope::WholeLimit,
+    });
+    ws.sent_definitions
+        .push(WaitTarget::Task("task.alpha".to_owned()));
+    sent_ok.workflow_versions.push(ws);
+    let sent_ids = register_worker(&mut client, &sent_ok)
+        .await
+        .expect("sent_definitions must make no wait edge");
+    let sender_v1_id = *sent_ids
+        .workflow_versions
+        .get(&("wf.sender".to_owned(), 1))
+        .unwrap();
+    let edge_count: i64 = client
+        .query_one(
+            "SELECT count(*) FROM horsies_workflow_version_waits WHERE workflow_version_id = $1",
+            &[&sender_v1_id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(edge_count, 0);
+}
+
+#[tokio::test]
+async fn limit_wait_cycle_respects_source_versions_and_lowest_target_version() {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+
+    // Part A: retired source version still served by an unreaped worker blocks cycle until reaped.
+    let mut req1 = empty_request("source-w1");
+    req1.queues.push(uncapped_queue("default", 50));
+    req1.run_limits.push(RunLimitDeclaration {
+        name: "lim.src_a".to_owned(),
+        initial_max_open: 4,
+        place_reuse_after: None,
+        when_full: RunLimitWhenFull::Wait,
+    });
+    req1.run_limits.push(RunLimitDeclaration {
+        name: "lim.src_b".to_owned(),
+        initial_max_open: 4,
+        place_reuse_after: None,
+        when_full: RunLimitWhenFull::Wait,
+    });
+    let mut task_a = queued_task("task.src_a", "default", ExecutionMode::Isolated);
+    task_a.run_limit = Some(RunLimitBinding {
+        limit_name: "lim.src_a".to_owned(),
+        scope: RunLimitScope::WholeLimit,
+    });
+    req1.tasks.push(task_a);
+    req1.workflows
+        .push(simple_workflow("wf.src_a", WorkflowForm::DurableFunction));
+    req1.workflows
+        .push(simple_workflow("wf.src_b", WorkflowForm::DurableFunction));
+
+    let mut wfa_v1 = simple_version("wf.src_a", 1, "default", ExecutionMode::Isolated);
+    wfa_v1.run_limit = Some(RunLimitBinding {
+        limit_name: "lim.src_a".to_owned(),
+        scope: RunLimitScope::WholeLimit,
+    });
+    wfa_v1
+        .step_definitions
+        .push(WaitTarget::Workflow("wf.src_b".to_owned()));
+    let mut wfb_v1 = simple_version("wf.src_b", 1, "default", ExecutionMode::Isolated);
+    wfb_v1.run_limit = Some(RunLimitBinding {
+        limit_name: "lim.src_b".to_owned(),
+        scope: RunLimitScope::WholeLimit,
+    });
+    req1.workflow_versions.push(wfa_v1);
+    req1.workflow_versions.push(wfb_v1);
+    let ids1 = register_worker(&mut client, &req1).await.unwrap();
+
+    // Deploy wf.src_a v2 with no limit and no edges, while worker 1 still serves v1.
+    let mut req2 = empty_request("source-w2");
+    req2.workflow_versions.push(simple_version(
+        "wf.src_a",
+        2,
+        "default",
+        ExecutionMode::Isolated,
+    ));
+    let _ids2 = register_worker(&mut client, &req2).await.unwrap();
+
+    // Attempting wf.src_b v2 (lim.src_b -> task.src_a [lim.src_a]) is REFUSED while worker 1 serves wf.src_a v1.
+    let mut req3 = empty_request("source-w3");
+    let mut wfb_v2 = simple_version("wf.src_b", 2, "default", ExecutionMode::Isolated);
+    wfb_v2.run_limit = Some(RunLimitBinding {
+        limit_name: "lim.src_b".to_owned(),
+        scope: RunLimitScope::WholeLimit,
+    });
+    wfb_v2
+        .step_definitions
+        .push(WaitTarget::Task("task.src_a".to_owned()));
+    req3.workflow_versions.push(wfb_v2);
+    assert!(matches!(
+        register_worker(&mut client, &req3).await,
+        Err(RegistrationError::RunLimitWaitCycle { .. })
+    ));
+
+    // Reap worker 1 (delete its horsies_worker_workflow_versions rows): wf.src_a v1 is no longer a source.
+    client
+        .execute(
+            "DELETE FROM horsies_worker_workflow_versions WHERE worker_id = $1",
+            &[&ids1.worker_id],
+        )
+        .await
+        .unwrap();
+    let _ids3 = register_worker(&mut client, &req3)
+        .await
+        .expect("cycle clears once retired v1 is no longer served");
+
+    // Part B: lowest_target_version = 2 on kind-1 edge ignores retired wf.x v1 (which had lim.x),
+    // while kind-2 observed edge still sees v1 and refuses.
+    let mut req_x1 = empty_request("ltv-w1");
+    req_x1.run_limits.push(RunLimitDeclaration {
+        name: "lim.x".to_owned(),
+        initial_max_open: 2,
+        place_reuse_after: None,
+        when_full: RunLimitWhenFull::Wait,
+    });
+    req_x1
+        .workflows
+        .push(simple_workflow("wf.x", WorkflowForm::DurableFunction));
+    req_x1
+        .workflows
+        .push(simple_workflow("wf.y", WorkflowForm::DurableFunction));
+    let mut wfx_v1 = simple_version("wf.x", 1, "default", ExecutionMode::Isolated);
+    wfx_v1.run_limit = Some(RunLimitBinding {
+        limit_name: "lim.x".to_owned(),
+        scope: RunLimitScope::WholeLimit,
+    });
+    req_x1.workflow_versions.push(wfx_v1);
+    let ids_x1 = register_worker(&mut client, &req_x1).await.unwrap();
+
+    // Register wf.x v2 with NO limit, and reap ltv-w1.
+    let mut req_x2 = empty_request("ltv-w2");
+    req_x2.workflow_versions.push(simple_version(
+        "wf.x",
+        2,
+        "default",
+        ExecutionMode::Isolated,
+    ));
+    let _ = register_worker(&mut client, &req_x2).await.unwrap();
+    client
+        .execute(
+            "DELETE FROM horsies_worker_workflow_versions WHERE worker_id = $1",
+            &[&ids_x1.worker_id],
+        )
+        .await
+        .unwrap();
+
+    // wf.y v1 (lim.x) -> wf.x via step_definitions records lowest_target_version = 2 and is ACCEPTED.
+    let mut req_y1 = empty_request("ltv-y1");
+    let mut wfy_v1 = simple_version("wf.y", 1, "default", ExecutionMode::Isolated);
+    wfy_v1.run_limit = Some(RunLimitBinding {
+        limit_name: "lim.x".to_owned(),
+        scope: RunLimitScope::WholeLimit,
+    });
+    wfy_v1
+        .step_definitions
+        .push(WaitTarget::Workflow("wf.x".to_owned()));
+    req_y1.workflow_versions.push(wfy_v1);
+    let ids_y1 = register_worker(&mut client, &req_y1)
+        .await
+        .expect("kind-1 edge with lowest_target_version = 2 ignores retired wf.x v1");
+    let wfy_v1_id = *ids_y1
+        .workflow_versions
+        .get(&("wf.y".to_owned(), 1))
+        .unwrap();
+    let stored_ltv: Option<i16> = client
+        .query_one(
+            "SELECT lowest_target_version FROM horsies_workflow_version_waits \
+             WHERE workflow_version_id = $1 AND edge_kind = 1 AND target_kind = 2",
+            &[&wfy_v1_id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(stored_ltv, Some(2));
+
+    // wf.y v2 (lim.x) -> wf.x via observed_definitions (kind 2, lowest_target_version NULL) reaches v1 -> REFUSED.
+    let mut req_y2 = empty_request("ltv-y2");
+    let mut wfy_v2 = simple_version("wf.y", 2, "default", ExecutionMode::Isolated);
+    wfy_v2.run_limit = Some(RunLimitBinding {
+        limit_name: "lim.x".to_owned(),
+        scope: RunLimitScope::WholeLimit,
+    });
+    wfy_v2
+        .observed_definitions
+        .push(WaitTarget::Workflow("wf.x".to_owned()));
+    req_y2.workflow_versions.push(wfy_v2);
+    assert!(matches!(
+        register_worker(&mut client, &req_y2).await,
+        Err(RegistrationError::RunLimitWaitCycle { .. })
+    ));
+}
+
+#[tokio::test]
+async fn concurrent_registrations_serialize_on_advisory_lock_and_refuse_closing_cycle() {
+    let db = TestDatabase::create().await;
+    let mut setup_client = db.connect().await;
+
+    let mut seed = empty_request("concurrent-seed");
+    seed.queues.push(uncapped_queue("default", 50));
+    seed.run_limits.push(RunLimitDeclaration {
+        name: "lim.c1".to_owned(),
+        initial_max_open: 3,
+        place_reuse_after: None,
+        when_full: RunLimitWhenFull::Wait,
+    });
+    seed.run_limits.push(RunLimitDeclaration {
+        name: "lim.c2".to_owned(),
+        initial_max_open: 3,
+        place_reuse_after: None,
+        when_full: RunLimitWhenFull::Wait,
+    });
+    seed.workflows
+        .push(simple_workflow("wf.c1", WorkflowForm::DurableFunction));
+    seed.workflows
+        .push(simple_workflow("wf.c2", WorkflowForm::DurableFunction));
+    let _ = register_worker(&mut setup_client, &seed).await.unwrap();
+
+    // Hold the registry order lock on a barrier session so both registrations start together.
+    let mut barrier_client = db.connect().await;
+    let barrier_tx = barrier_client.transaction().await.unwrap();
+    barrier_tx
+        .execute(
+            "SELECT pg_advisory_xact_lock($1, $2)",
+            &[&REGISTRY_ORDER_LOCK_KEY1, &REGISTRY_ORDER_LOCK_KEY2],
+        )
+        .await
+        .unwrap();
+
+    let mut client1 = db.connect().await;
+    let mut client2 = db.connect().await;
+
+    let mut req1 = empty_request("racer-1");
+    let mut w1 = simple_version("wf.c1", 1, "default", ExecutionMode::Isolated);
+    w1.run_limit = Some(RunLimitBinding {
+        limit_name: "lim.c1".to_owned(),
+        scope: RunLimitScope::WholeLimit,
+    });
+    w1.step_definitions
+        .push(WaitTarget::Workflow("wf.c2".to_owned()));
+    req1.workflow_versions.push(w1);
+
+    let mut req2 = empty_request("racer-2");
+    let mut w2 = simple_version("wf.c2", 1, "default", ExecutionMode::Isolated);
+    w2.run_limit = Some(RunLimitBinding {
+        limit_name: "lim.c2".to_owned(),
+        scope: RunLimitScope::WholeLimit,
+    });
+    w2.step_definitions
+        .push(WaitTarget::Workflow("wf.c1".to_owned()));
+    req2.workflow_versions.push(w2);
+
+    let mut h1 = tokio::spawn(async move { register_worker(&mut client1, &req1).await });
+    let mut h2 = tokio::spawn(async move { register_worker(&mut client2, &req2).await });
+
+    // Confirm both racers are blocked on the advisory lock while barrier_tx holds it.
+    let blocked = tokio::time::timeout(Duration::from_millis(80), async {
+        tokio::select! {
+            _ = &mut h1 => true,
+            _ = &mut h2 => true,
+        }
+    })
+    .await;
+    assert!(
+        blocked.is_err(),
+        "both registrations must wait behind the registry order advisory lock"
+    );
+
+    // Release the lock; exactly one commits and the second sees the cycle and rolls back.
+    barrier_tx.commit().await.unwrap();
+    let r1 = h1.await.unwrap();
+    let r2 = h2.await.unwrap();
+
+    let ok_count = usize::from(r1.is_ok()) + usize::from(r2.is_ok());
+    let cycle_count = usize::from(matches!(
+        r1,
+        Err(RegistrationError::RunLimitWaitCycle { .. })
+    )) + usize::from(matches!(
+        r2,
+        Err(RegistrationError::RunLimitWaitCycle { .. })
+    ));
+    assert_eq!(ok_count, 1, "r1={r1:?}, r2={r2:?}");
+    assert_eq!(cycle_count, 1, "r1={r1:?}, r2={r2:?}");
+
+    let stored_cycle: Option<String> = setup_client
+        .query_one("SELECT horsies_limit_wait_cycle()", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert!(stored_cycle.is_none(), "no cycle committed to database");
+}
+
+// ---------------------------------------------------------------------------
+// Integration Test 5: Dead-registrant CAS takeover
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn dead_registrant_cas_takeover_updates_once_under_race_and_skips_live_registrant() {
+    let db = TestDatabase::create().await;
+    let mut admin = db.connect().await;
+
+    // Register two live replacement workers first so their worker rows exist,
+    // then register the old worker last so it owns the task and cluster settings.
+    let mut setup_live = empty_request("live-1");
+    setup_live.queues.push(uncapped_queue("old_q", 50));
+    setup_live.queues.push(uncapped_queue("new_q_a", 50));
+    setup_live.queues.push(uncapped_queue("new_q_b", 50));
+    let live1_ids = register_worker(&mut admin, &setup_live).await.unwrap();
+
+    let setup_live2 = empty_request("live-2");
+    let live2_ids = register_worker(&mut admin, &setup_live2).await.unwrap();
+
+    let mut old_req = empty_request("old-worker");
+    old_req.tasks.push(TaskDeclaration {
+        name: "t.takeover".to_owned(),
+        kind: TaskKind::Queued,
+        queue_name: Some("old_q".to_owned()),
+        execution_mode: Some(ExecutionMode::SharedAsync),
+        options: TaskOptionsSpec::from_encoded(b"old-options".to_vec()),
+        run_limit: None,
+        published_value_names: vec![],
+    });
+    old_req.cluster_settings.stored_value_limit = 2_048;
+    old_req.cluster_settings.cluster_cap = None;
+    let old_ids = register_worker(&mut admin, &old_req).await.unwrap();
+    let task_id = *old_ids.task_names.get("t.takeover").unwrap();
+
+    let proposal_a = TaskDeclaration {
+        name: "t.takeover".to_owned(),
+        kind: TaskKind::Queued,
+        queue_name: Some("new_q_a".to_owned()),
+        execution_mode: Some(ExecutionMode::SharedThread),
+        options: TaskOptionsSpec::from_encoded(b"new-options-a".to_vec()),
+        run_limit: None,
+        published_value_names: vec![],
+    };
+    let proposal_b = TaskDeclaration {
+        name: "t.takeover".to_owned(),
+        kind: TaskKind::Queued,
+        queue_name: Some("new_q_b".to_owned()),
+        execution_mode: Some(ExecutionMode::Isolated),
+        options: TaskOptionsSpec::from_encoded(b"new-options-b".to_vec()),
+        run_limit: None,
+        published_value_names: vec![],
+    };
+
+    let mut settings_a = default_cluster_settings();
+    settings_a.stored_value_limit = 4_096;
+    settings_a.cluster_cap = Some(25);
+    settings_a.cluster_cap_stripes = Some(5);
+
+    let mut settings_b = default_cluster_settings();
+    settings_b.stored_value_limit = 8_192;
+    settings_b.cluster_cap = Some(30);
+    settings_b.cluster_cap_stripes = Some(6);
+
+    // 1. While old worker is LIVE (dead_at IS NULL), takeover MUST NOT overwrite.
+    let taken_live = takeover_dead_task_registrations(
+        &mut admin,
+        live1_ids.worker_id,
+        std::slice::from_ref(&proposal_a),
+    )
+    .await
+    .unwrap();
+    assert!(taken_live.is_empty());
+
+    let cs_taken_live =
+        takeover_dead_cluster_settings(&mut admin, live1_ids.worker_id, &settings_a)
+            .await
+            .unwrap();
+    assert!(!cs_taken_live);
+
+    // 2. Mark old worker dead. Identical declaration still does not take over.
+    admin
+        .execute(
+            "UPDATE horsies_workers SET dead_at = horsies_now() WHERE worker_id = $1",
+            &[&old_ids.worker_id],
+        )
+        .await
+        .unwrap();
+    let identical_taken =
+        takeover_dead_task_registrations(&mut admin, live1_ids.worker_id, &old_req.tasks)
+            .await
+            .unwrap();
+    assert!(identical_taken.is_empty());
+
+    // 3. Race live1 and live2 on task takeover behind the advisory lock barrier.
+    let mut barrier = db.connect().await;
+    let barrier_tx = barrier.transaction().await.unwrap();
+    barrier_tx
+        .execute(
+            "SELECT pg_advisory_xact_lock($1, $2)",
+            &[&REGISTRY_ORDER_LOCK_KEY1, &REGISTRY_ORDER_LOCK_KEY2],
+        )
+        .await
+        .unwrap();
+
+    let mut c1 = db.connect().await;
+    let mut c2 = db.connect().await;
+    let w1 = live1_ids.worker_id;
+    let w2 = live2_ids.worker_id;
+    let p_a = proposal_a.clone();
+    let p_b = proposal_b.clone();
+
+    let h1 = tokio::spawn(async move {
+        takeover_dead_task_registrations(&mut c1, w1, std::slice::from_ref(&p_a)).await
+    });
+    let h2 = tokio::spawn(async move {
+        takeover_dead_task_registrations(&mut c2, w2, std::slice::from_ref(&p_b)).await
+    });
+
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    barrier_tx.commit().await.unwrap();
+
+    let t1 = h1.await.unwrap().unwrap();
+    let t2 = h2.await.unwrap().unwrap();
+    assert_eq!(t1.len() + t2.len(), 1, "exactly one worker wins task CAS");
+
+    let (expected_worker, expected_queue, expected_mode) = if t1 == vec![task_id] {
+        (w1, "new_q_a", ExecutionMode::SharedThread)
+    } else {
+        assert_eq!(t2, vec![task_id]);
+        (w2, "new_q_b", ExecutionMode::Isolated)
+    };
+    let expected_qid = *live1_ids.queues.get(expected_queue).unwrap();
+    let row = admin
+        .query_one(
+            "SELECT registered_by, queue_id, execution_mode FROM horsies_task_names WHERE task_name_id = $1",
+            &[&task_id],
+        )
+        .await
+        .unwrap();
+    assert_eq!(row.get::<_, i32>(0), expected_worker);
+    assert_eq!(row.get::<_, i16>(1), expected_qid);
+    assert_eq!(row.get::<_, i16>(2), expected_mode.as_i16());
+
+    // Confirm the winning attempt route (and Isolated route when shared) exists in horsies_claim_routes.
+    let declared_route_exists: bool = admin
+        .query_one(
+            "SELECT EXISTS ( \
+                 SELECT 1 FROM horsies_claim_routes \
+                 WHERE kind = 1 AND queue_id = $1 AND execution_mode = $2 \
+             )",
+            &[&expected_qid, &expected_mode.as_i16()],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(declared_route_exists);
+    let iso_route_exists: bool = admin
+        .query_one(
+            "SELECT EXISTS ( \
+                 SELECT 1 FROM horsies_claim_routes \
+                 WHERE kind = 1 AND queue_id = $1 AND execution_mode = 1 \
+             )",
+            &[&expected_qid],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(iso_route_exists);
+
+    // 4. Race live1 and live2 on cluster settings takeover.
+    let barrier_tx2 = barrier.transaction().await.unwrap();
+    barrier_tx2
+        .execute(
+            "SELECT pg_advisory_xact_lock($1, $2)",
+            &[&REGISTRY_ORDER_LOCK_KEY1, &REGISTRY_ORDER_LOCK_KEY2],
+        )
+        .await
+        .unwrap();
+
+    let mut c3 = db.connect().await;
+    let mut c4 = db.connect().await;
+    let s_a = settings_a.clone();
+    let s_b = settings_b.clone();
+
+    let hc1 = tokio::spawn(async move { takeover_dead_cluster_settings(&mut c3, w1, &s_a).await });
+    let hc2 = tokio::spawn(async move { takeover_dead_cluster_settings(&mut c4, w2, &s_b).await });
+
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    barrier_tx2.commit().await.unwrap();
+
+    let won1 = hc1.await.unwrap().unwrap();
+    let won2 = hc2.await.unwrap().unwrap();
+    assert_ne!(won1, won2, "exactly one worker wins cluster settings CAS");
+
+    let cs = read_cluster_settings(&admin).await.unwrap().unwrap();
+    if won1 {
+        assert_eq!(cs.registered_by, w1);
+        assert_eq!(cs.stored_value_limit, 4_096);
+        assert_eq!(cs.cluster_cap, Some(25));
+    } else {
+        assert_eq!(cs.registered_by, w2);
+        assert_eq!(cs.stored_value_limit, 8_192);
+        assert_eq!(cs.cluster_cap, Some(30));
+    }
+
+    let pool_sum: i32 = admin
+        .query_one(
+            "SELECT SUM(s.capacity)::int \
+             FROM horsies_queue_permit_stripes AS s \
+             JOIN horsies_queue_permit_pools AS p ON p.pool_id = s.pool_id \
+             WHERE p.kind = 2",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(pool_sum, cs.cluster_cap.unwrap());
+}
+
+#[tokio::test]
+async fn takeover_refuses_run_limit_conflict_and_cluster_cap_with_prefetch_writes_nothing() {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+
+    let mut bad_prefetch = empty_request("prefetch-fail");
+    bad_prefetch.prefetch_buffer = 2;
+    bad_prefetch.cluster_settings.cluster_cap = Some(10);
+    assert!(matches!(
+        register_worker(&mut client, &bad_prefetch).await,
+        Err(RegistrationError::ClusterCapWithPrefetch)
+    ));
+    let workers: i64 = client
+        .query_one("SELECT count(*) FROM horsies_workers", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(workers, 0);
+
+    // Seed live replacement worker and a dead worker owning a limited task.
+    let mut live_req = empty_request("live-taker");
+    live_req.queues.push(uncapped_queue("default", 50));
+    live_req.run_limits.push(RunLimitDeclaration {
+        name: "lim.fixed".to_owned(),
+        initial_max_open: 2,
+        place_reuse_after: None,
+        when_full: RunLimitWhenFull::Wait,
+    });
+    let live_ids = register_worker(&mut client, &live_req).await.unwrap();
+
+    let mut dead_req = empty_request("dead-owner");
+    let mut t = queued_task("task.locked_limit", "default", ExecutionMode::Isolated);
+    t.run_limit = Some(RunLimitBinding {
+        limit_name: "lim.fixed".to_owned(),
+        scope: RunLimitScope::WholeLimit,
+    });
+    dead_req.tasks.push(t);
+    let dead_ids = register_worker(&mut client, &dead_req).await.unwrap();
+    client
+        .execute(
+            "UPDATE horsies_workers SET dead_at = horsies_now() WHERE worker_id = $1",
+            &[&dead_ids.worker_id],
+        )
+        .await
+        .unwrap();
+
+    // Attempting takeover with a changed run_limit_scope is refused.
+    let mut conflicting = queued_task("task.locked_limit", "default", ExecutionMode::SharedAsync);
+    conflicting.run_limit = Some(RunLimitBinding {
+        limit_name: "lim.fixed".to_owned(),
+        scope: RunLimitScope::InputField,
+    });
+    let err = takeover_dead_task_registrations(
+        &mut client,
+        live_ids.worker_id,
+        std::slice::from_ref(&conflicting),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(
+        err,
+        RegistrationError::TaskRunLimitConflict { .. }
+    ));
+}

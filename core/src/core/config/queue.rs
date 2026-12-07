@@ -45,8 +45,8 @@ pub struct CustomQueueConfig {
 /// `pg_notify('task_queue_' || NEW.queue_name, ..)`; Postgres rejects channel
 /// names over 63 bytes, and `"task_queue_"` is 11, leaving 52 for the name. A
 /// longer name makes every INSERT for that queue fail with an opaque trigger
-/// error (C18).
-pub(crate) const MAX_QUEUE_NAME_BYTES: usize = 52;
+/// error.
+pub(crate) const MAX_QUEUE_NAME_BYTES: usize = crate::core::defaults::QUEUE_NAME_MAX_BYTES;
 
 /// Validation error for CustomQueueConfig.
 #[derive(Debug, Clone, thiserror::Error)]
@@ -210,7 +210,7 @@ mod tests {
 
     #[test]
     fn custom_queue_name_over_52_bytes_rejected() {
-        // C18: a 53-byte name overflows the 63-byte NOTIFY channel limit and
+        // A 53-byte name overflows the 63-byte NOTIFY channel limit and
         // would make every INSERT for the queue fail in the trigger. Reject it
         // at config time instead.
         let config = CustomQueueConfig {

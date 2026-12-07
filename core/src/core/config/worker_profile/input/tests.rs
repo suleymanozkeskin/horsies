@@ -49,7 +49,7 @@ fn shared_thread_with(change: impl FnOnce(&mut SharedThreadChildren)) -> WorkerP
 type BoundCase = (&'static str, u32, u32, fn(u32) -> WorkerProfile);
 
 /// Every bounded value of a profile.
-fn bound_cases() -> [BoundCase; 24] {
+fn bound_cases() -> [BoundCase; 26] {
     [
         ("isolated.count", 1, MAX_ISOLATED_CHILDREN, |value| {
             isolated_with(|children| children.count = value)
@@ -152,6 +152,12 @@ fn bound_cases() -> [BoundCase; 24] {
             |value| shared_async_with(|children| children.task_send_pool = PoolSize::new(value)),
         ),
         (
+            "shared_async.database_step_connections",
+            0,
+            MAX_CHILD_POOL_CONNECTIONS,
+            |value| shared_async_with(|children| children.database_step_connections = value),
+        ),
+        (
             "shared_thread.count",
             1,
             MAX_SHARED_THREAD_CHILDREN,
@@ -204,6 +210,12 @@ fn bound_cases() -> [BoundCase; 24] {
             1,
             MAX_CHILD_POOL_CONNECTIONS,
             |value| shared_thread_with(|children| children.task_send_pool = PoolSize::new(value)),
+        ),
+        (
+            "shared_thread.database_step_connections",
+            0,
+            MAX_CHILD_POOL_CONNECTIONS,
+            |value| shared_thread_with(|children| children.database_step_connections = value),
         ),
         (
             "pool.max_size.connections",
@@ -562,5 +574,50 @@ fn a_refusal_is_a_profile_refusal_with_its_bound() {
     assert_eq!(
         above.message,
         "worker_profiles['p'].drain_timeout: 86401s is above the maximum of 86400s",
+    );
+}
+
+#[test]
+fn shared_max_drain_time_ms_rejects_zero_and_keeps_positive() {
+    let ok_async = shared_async_with(|children| children.max_drain_time_ms = Some(5_000))
+        .checked("p")
+        .expect("positive max_drain_time_ms accepted");
+    assert_eq!(
+        WorkerProfile::from(ok_async),
+        shared_async_with(|children| children.max_drain_time_ms = Some(5_000))
+    );
+
+    let ok_thread = shared_thread_with(|children| children.max_drain_time_ms = Some(1))
+        .checked("p")
+        .expect("1 ms max_drain_time_ms accepted");
+    assert_eq!(
+        WorkerProfile::from(ok_thread),
+        shared_thread_with(|children| children.max_drain_time_ms = Some(1))
+    );
+
+    let bad_async = shared_async_with(|children| children.max_drain_time_ms = Some(0))
+        .checked("p")
+        .expect_err("zero max_drain_time_ms refused");
+    assert_eq!(
+        bad_async,
+        vec![ProfileValueRefused::MaxDrainTimeZero {
+            profile: "p".to_owned(),
+            field: "shared_async.max_drain_time_ms".to_owned(),
+        }]
+    );
+    assert_eq!(
+        bad_async[0].to_horsies_error().code,
+        Some(HorsiesErrorCode::ConfigInvalidWorkerProfile)
+    );
+
+    let bad_thread = shared_thread_with(|children| children.max_drain_time_ms = Some(0))
+        .checked("p")
+        .expect_err("zero max_drain_time_ms refused");
+    assert_eq!(
+        bad_thread,
+        vec![ProfileValueRefused::MaxDrainTimeZero {
+            profile: "p".to_owned(),
+            field: "shared_thread.max_drain_time_ms".to_owned(),
+        }]
     );
 }

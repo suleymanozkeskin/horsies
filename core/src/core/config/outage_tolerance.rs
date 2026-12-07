@@ -14,14 +14,14 @@
 //!   reads through the same constructors.
 //!
 //! The derivation of the regain bound from the duration, and the checks
-//! against the fail-closed window, are in [`crate::worker::liveness`].
+//! against `self_stop_after_ms`, are applied during app and worker validation.
 
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 use super::no_member_after_the_tag;
-use super::recovery::{FAIL_CLOSED_WINDOW_DIVISOR, RUNNING_STALE_THRESHOLD_MAX_MS};
+use super::recovery::SELF_STOP_AFTER_MAX_MS;
 use crate::manifest_schema::{IntBound, ManifestValue, ValueType};
 
 const BYTES_PER_KIBIBYTE: u64 = 1_024;
@@ -33,10 +33,9 @@ const BYTES_PER_GIBIBYTE: u64 = 1_024 * BYTES_PER_MEBIBYTE;
 /// host.
 pub const HELD_RESULTS_BUDGET_MAX_BYTES: u64 = 16 * BYTES_PER_GIBIBYTE;
 
-/// The longest outage duration, in milliseconds: the largest fail-closed
-/// window, `running_stale_threshold_ms` at its maximum divided by
-/// [`FAIL_CLOSED_WINDOW_DIVISOR`].
-pub const OUTAGE_DURATION_MAX_MS: u64 = RUNNING_STALE_THRESHOLD_MAX_MS / FAIL_CLOSED_WINDOW_DIVISOR;
+/// The longest outage duration, in milliseconds: the largest
+/// `self_stop_after_ms` liveness bound (one hour).
+pub const OUTAGE_DURATION_MAX_MS: u64 = SELF_STOP_AFTER_MAX_MS;
 
 /// A count of whole bytes. Any `u64` is a size; the budget types bound it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -89,10 +88,10 @@ pub enum OutageToleranceInvalid {
          give whole milliseconds"
     )]
     DurationNotWholeMilliseconds { value: Duration },
-    /// The duration is above the longest fail-closed window.
+    /// The duration is above the largest `self_stop_after_ms` bound.
     #[error(
-        "the outage duration is {value_ms} ms; the most is {maximum_ms} ms, half of the \
-         largest running_stale_threshold_ms"
+        "the outage duration is {value_ms} ms; the most is {maximum_ms} ms, the largest \
+         self_stop_after_ms"
     )]
     DurationAboveMaximum { value_ms: u64, maximum_ms: u64 },
     /// The budget is zero bytes.
@@ -374,13 +373,10 @@ impl OutageLimit {
     pub const fn describe(self) -> &'static str {
         match self {
             Self::BeatWindow => {
-                "a heartbeat attempt in flight and one retry wait must fit in the fail-closed \
-                 window beside the outage"
+                "a liveness beat attempt in flight and one retry wait must fit within \
+                 self_stop_after_ms beside the outage"
             }
-            Self::RegainWithinWindow => {
-                "the outage plus the regain overhead of the liveness lock must not exceed the \
-                 fail-closed window"
-            }
+            Self::RegainWithinWindow => "the outage duration must not exceed self_stop_after_ms",
         }
     }
 }

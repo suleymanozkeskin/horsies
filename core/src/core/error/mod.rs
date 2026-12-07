@@ -362,7 +362,7 @@ pub enum HorsiesErrorCode {
     #[code_catalog(value = "HRS-232")]
     CheckInstallationReadFailed,
     /// An idempotency key horizon is outside its bound: below 1
-    /// microsecond, not a whole number of microseconds, or above 1825 days.
+    /// microsecond, not a whole number of microseconds, or above 30 days.
     #[code_catalog(value = "HRS-233")]
     KeyHorizonInvalid,
     /// The key horizon of a task (declared on the task, or the app's) is

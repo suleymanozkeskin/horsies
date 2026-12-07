@@ -1,18 +1,441 @@
-/// Shared default constants for the horsies library.
-///
-/// Mirrors Python's `clients/python/horsies/core/defaults.py`.
-/// Default claim lease duration in milliseconds.
-/// Applied when `claim_lease_ms` is not explicitly configured.
-/// Bounded so a crashed worker's claims become reclaimable within this window.
-pub const DEFAULT_CLAIM_LEASE_MS: u32 = 60_000; // 60 seconds
+//! Locked engine constants and default values for horsies 0.9.0.
+//!
+//! These constants mirror the baseline schema CHECK constraints, protocol wire
+//! bounds, and runtime defaults across core and client implementations.
 
-/// Maximum age (in ms) of a CLAIMED task that the heartbeat loop will renew.
-/// Tasks claimed longer ago than this are left to expire naturally, preventing
-/// indefinite lease renewal of orphaned CLAIMED tasks (e.g. after dispatch
-/// failure + requeue DB error).
-pub const MAX_CLAIM_RENEW_AGE_MS: u32 = 180_000; // 3 minutes
+// ---------------------------------------------------------------------------
+// Storage, values & identifier limits
+// ---------------------------------------------------------------------------
 
-/// A worker is live while its latest state snapshot is at most this many
-/// seconds old. `RecoveryConfig::worker_state_snapshot_interval_ms` is capped
-/// at half this window. Mirrors Python's `WORKER_STATE_LIVE_WINDOW_SECONDS`.
+/// Minimum cluster `stored_value_limit_bytes` (1 KiB).
+pub const STORED_VALUE_MIN_BYTES: u64 = 1_024;
+
+/// Maximum encoded size of a single stored user value (256 MiB).
+pub const STORED_VALUE_MAXIMUM: u64 = 268_435_456;
+
+/// Extra byte margin reserved for engine wrapper envelopes around stored values (1 MiB).
+pub const STORED_VALUE_WRAPPER_MARGIN: u64 = 1_048_576;
+
+/// Default cluster `stored_value_limit_bytes` (8 MiB).
+pub const DEFAULT_STORED_VALUE_LIMIT_BYTES: u64 = 8_388_608;
+
+/// Maximum encoded size of a single recorded step value (1 MiB).
+pub const RECORDED_VALUE_MAXIMUM: u64 = 1_048_576;
+
+/// Maximum encoded byte length of `horsies_workflow_runs.quarantine_detail` (64 KiB).
+pub const QUARANTINE_DETAIL_MAXIMUM: usize = 65_536;
+
+/// Maximum UTF-8 byte length of stored task attempt error messages (64 KiB).
+pub const ERROR_MESSAGE_MAXIMUM: usize = 65_536;
+
+/// Maximum encoded byte length of `horsies_child_process_incidents.suspects` (64 KiB).
+pub const INCIDENT_SUSPECTS_MAXIMUM: usize = 65_536;
+
+/// Maximum UTF-8 byte length of a JSON trace carrier (4 KiB).
+pub const TRACE_CARRIER_MAXIMUM: usize = 4_096;
+
+/// Maximum plain UTF-8 byte length of an idempotency or run-limit key.
+pub const KEY_TEXT_PLAIN_MAXIMUM: usize = 255;
+
+/// Maximum encoded byte length of a codec-wrapped key stored in the database.
+pub const KEY_TEXT_STORED_MAXIMUM: usize = 1_024;
+
+/// Maximum plain UTF-8 byte length of a signal match key.
+pub const MATCH_KEY_PLAIN_MAXIMUM: usize = 255;
+
+/// Maximum encoded byte length of a codec-wrapped signal match key.
+pub const MATCH_KEY_STORED_MAXIMUM: usize = 1_024;
+
+/// Maximum UTF-8 byte length of an operator command reason.
+pub const OPERATOR_REASON_MAXIMUM: usize = 1_024;
+
+/// Maximum byte length of a caller or operator command answer detail.
+pub const COMMAND_ANSWER_DETAIL_MAXIMUM: usize = 1_024;
+
+/// Maximum UTF-8 byte length of a queue name (fits PostgreSQL's 63-byte channel limit).
+pub const QUEUE_NAME_MAX_BYTES: usize = 52;
+
+/// Maximum UTF-8 byte length of registry definition names (tasks, workflows, schedules, etc.).
+pub const DEFINITION_NAME_MAX_BYTES: usize = 255;
+
+/// Maximum UTF-8 byte length of a user-declared error code.
+pub const DECLARED_ERROR_CODE_MAX_BYTES: usize = 64;
+
+// ---------------------------------------------------------------------------
+// Partitions, retention & pinned-leaf purge
+// ---------------------------------------------------------------------------
+
+/// Maximum finite retention period in whole days (50 years).
+pub const RETENTION_PERIOD_MAXIMUM_DAYS: u16 = 18_250;
+
+/// Target number of leaf partitions per retention period (`leaf_days = max(1, ceil(days / 16))`).
+pub const LEAVES_PER_PERIOD: u16 = 16;
+
+/// Number of future leaf widths pre-created ahead of the current instant.
+pub const LEAF_LEAD_TIME_LEAVES: u16 = 2;
+
+/// Maximum tolerated client clock skew in seconds (5 minutes).
+pub const MAX_CLIENT_CLOCK_SKEW_SECS: u64 = 300;
+
+/// Default retention window for `horsies_worker_states` snapshots in days.
+pub const DEFAULT_WORKER_SNAPSHOT_DAYS: u16 = 7;
+
+/// Default retention window for `horsies_child_process_incidents` records in days.
+pub const DEFAULT_INCIDENT_RECORD_DAYS: u16 = 30;
+
+/// Default retention window for caller and operator request records in days.
+pub const DEFAULT_REQUEST_RECORD_DAYS: u16 = 1;
+
+/// Maximum allowed cluster operational retention window in days (5 years).
+pub const CLUSTER_WINDOW_MAX_DAYS: u16 = 1_825;
+
+/// Retention duration for `horsies_schedule_fire_refusals` records in days.
+pub const SCHEDULE_REFUSAL_KEEP_DAYS: u16 = 30;
+
+/// Minimum leaf relation size in 8 KiB pages before partition maintenance runs `ANALYZE`.
+pub const LEAF_ANALYZE_PAGES_TRIGGER: u32 = 32;
+
+/// Interval between pinned-leaf purge passes in seconds.
+pub const PURGE_PASS_INTERVAL_SECS: u64 = 60;
+
+/// Maximum workflow root trees purged per purge transaction.
+pub const PURGE_TREES_PER_BATCH: u32 = 64;
+
+/// Maximum workflow runs locked and purged per purge transaction.
+pub const PURGE_WORKFLOW_RUNS_PER_BATCH: u32 = 256;
+
+/// Maximum workflow-owned task runs purged per purge transaction.
+pub const PURGE_TASK_RUNS_PER_BATCH: u32 = 2_048;
+
+/// Maximum plain task runs purged per purge transaction.
+pub const PURGE_FAMILY1_RUNS_PER_BATCH: u32 = 512;
+
+/// Maximum purge transactions executed per pinned range per pass tick.
+pub const PURGE_MAX_BATCHES_PER_PASS: u32 = 32;
+
+/// Per-transaction `statement_timeout` applied to purge batches in seconds.
+pub const PURGE_TX_STATEMENT_TIMEOUT_SECS: u64 = 10;
+
+/// Deleted-row threshold that triggers a non-blocking `VACUUM (TRUNCATE ON)` on a pinned leaf.
+pub const PURGE_VACUUM_ROW_THRESHOLD: u64 = 10_000;
+
+// ---------------------------------------------------------------------------
+// Queues, batching, retries, delays & run limits
+// ---------------------------------------------------------------------------
+
+/// Maximum number of items in a single `send_batch` or `start_batch` request.
+pub const BATCH_ITEM_MAXIMUM: usize = 1_000;
+
+/// Default declared concurrent batches across the cluster.
+pub const DEFAULT_BATCHES_AT_ONCE: u32 = 4;
+
+/// Maximum declared concurrent batches across the cluster.
+pub const BATCHES_AT_ONCE_MAXIMUM: u32 = 10_000;
+
+/// Default shared lock table entries reserved for non-horsies applications.
+pub const DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS: u32 = 1_000;
+
+/// Maximum attempt ends committed in a single end-batch transaction.
+pub const END_BATCH_MAXIMUM: usize = 64;
+
+/// Maximum open entries scanned per `live_task_runs` page.
+pub const LIVE_SCAN_MAXIMUM: usize = 10_000;
+
+/// Saturation cap on `horsies_attempt_queue.claims` (`int2` max).
+pub const ATTEMPT_CLAIMS_CAP: i16 = 32_767;
+
+/// Delay in seconds before releasing a claimed entry whose task body is absent on the worker.
+pub const NO_BODY_RELEASE_DELAY_SECS: u64 = 5;
+
+/// Refresh interval in seconds for the process-local registry cache.
+pub const REGISTRY_REFRESH_INTERVAL_SECS: u64 = 10;
+
+/// Minimum total attempts configured on a task run.
+pub const MAX_ATTEMPTS_MIN: u16 = 1;
+
+/// Maximum total attempts configured on a task run.
+pub const MAX_ATTEMPTS_MAX: u16 = 21;
+
+/// Maximum future scheduling delay in days (1 year).
+pub const DELAY_MAXIMUM_DAYS: u32 = 365;
+
+/// Maximum caller wait duration in seconds (1 hour).
+pub const CALLER_MAX_WAIT_SECS: u64 = 3_600;
+
+/// Maximum `max_open` places per run-limit key.
+pub const RUN_LIMIT_MAXIMUM: u32 = 10_000;
+
+/// Maximum run-limit place reuse interval in seconds (1 day).
+pub const PLACE_REUSE_MAXIMUM_SECS: u64 = 86_400;
+
+/// Maximum run-limit keys processed per grow-pass transaction.
+pub const GROW_BATCH: usize = 64;
+
+/// Maximum idempotency key retention window in days.
+pub const KEY_WINDOW_MAXIMUM_DAYS: u16 = 30;
+
+// ---------------------------------------------------------------------------
+// Workflows, live output, schedules & event feed
+// ---------------------------------------------------------------------------
+
+/// Maximum nesting depth of a workflow run tree (root = 0).
+pub const WORKFLOW_TREE_DEPTH_MAXIMUM: u16 = 32;
+
+/// Maximum number of nodes in a single graph workflow shape.
+pub const GRAPH_NODE_COUNT_MAXIMUM: usize = 10_000;
+
+/// Default maximum steps executed per durable workflow segment.
+pub const DEFAULT_MAX_STEPS_PER_SEGMENT: u32 = 1_000;
+
+/// Upper bound on `max_steps_per_segment` for durable workflows.
+pub const MAX_STEPS_PER_SEGMENT_MAXIMUM: u32 = 10_000;
+
+/// Maximum number of members in a single `wait_all`, `wait_first`, or change-target list.
+pub const WAIT_MEMBER_MAXIMUM: usize = 10_000;
+
+/// Maximum step handles accepted by a single `stop_steps` call.
+pub const STOP_STEPS_MAXIMUM: usize = 1_000;
+
+/// Maximum buffered signals per `(workflow_run_id, signal_name)`.
+pub const SIGNAL_BUFFER_LIMIT_MAXIMUM: u32 = 10_000;
+
+/// Maximum `request_end` window duration in days.
+pub const END_WINDOW_MAXIMUM_DAYS: u32 = 30;
+
+/// Maximum number of end hooks attached to one run or step.
+pub const HOOKS_PER_SUBJECT_MAXIMUM: usize = 8;
+
+/// Maximum deadline duration for an end hook in days.
+pub const HOOK_DEADLINE_MAXIMUM_DAYS: u32 = 30;
+
+/// Maximum distinct target runs locked in a single frontier transaction.
+pub const FRONTIER_TARGETS_MAXIMUM: usize = 64;
+
+/// Maximum retry attempts on key-transition races in `signal_or_start`.
+pub const SIGNAL_OR_START_TRIES: u32 = 8;
+
+/// Maximum entries in one workflow version's role definition list.
+pub const WORKFLOW_DEFINITION_LIST_MAXIMUM: usize = 1_000;
+
+/// Maximum entries in an application-wide definitions list (tasks, workflows, schedules).
+pub const APP_DEFINITIONS_LIST_MAXIMUM: usize = 10_000;
+
+/// Maximum node ids listed in an `EndJoinNotMet` diagnostic.
+pub const END_JOIN_NOT_MET_CAP: usize = 100;
+
+/// Maximum byte length of one live task output chunk (64 KiB).
+pub const OUTPUT_CHUNK_BYTES_MAXIMUM: usize = 65_536;
+
+/// Maximum live output chunks emitted by a single attempt.
+pub const OUTPUT_CHUNKS_PER_ATTEMPT_MAXIMUM: u32 = 10_000;
+
+/// Maximum cumulative live output bytes emitted by a single attempt (16 MiB).
+pub const OUTPUT_BYTES_PER_ATTEMPT_MAXIMUM: u64 = 16_777_216;
+
+/// Maximum buffering interval before flushing live output chunks in milliseconds.
+pub const OUTPUT_FLUSH_INTERVAL_MS: u64 = 250;
+
+/// Maximum chunks returned by a single `wait_output` call.
+pub const OUTPUT_READ_CHUNKS_MAXIMUM: usize = 1_000;
+
+/// Maximum bytes returned by a single `wait_output` call (4 MiB).
+pub const OUTPUT_READ_BYTES_MAXIMUM: usize = 4_194_304;
+
+/// Maximum fire times returned by a single `fire_times` preview call.
+pub const FIRE_TIMES_READ_MAXIMUM: usize = 10_000;
+
+/// Maximum missed fires caught up in one schedule catch-up window.
+pub const SCHEDULE_CATCH_UP_MAXIMUM: u32 = 10_000;
+
+/// Maximum `deadline_after` duration on a task schedule in days (1 year).
+pub const SCHEDULE_DEADLINE_AFTER_MAX_DAYS: u32 = 365;
+
+/// Minimum retention period for event feed leaves in days.
+pub const FEED_KEEP_DAYS: u16 = 7;
+
+/// Maximum events packed into a single feed group row.
+pub const FEED_GROUP_EVENTS_MAXIMUM: usize = 1_000;
+
+/// Maximum byte length of a single feed event's `data` field.
+pub const FEED_EVENT_DATA_MAXIMUM: usize = 1_024;
+
+/// Maximum UTF-8 byte length of a single feed event's `reason` field.
+pub const FEED_REASON_MAXIMUM: usize = 1_024;
+
+/// Maximum pending transactions sequenced per feed sequencer transaction.
+pub const FEED_SEQUENCE_BATCH: usize = 1_000;
+
+/// Polling cadence of the feed sequencer in milliseconds.
+pub const FEED_SEQUENCE_INTERVAL_MS: u64 = 100;
+
+/// Number of feed positions covered by each `horsies_feed_events` leaf partition (2^26).
+pub const FEED_LEAF_POSITIONS: u64 = 67_108_864;
+
+/// Number of empty feed leaves pre-created ahead of the current counter.
+pub const FEED_LEAVES_AHEAD: u32 = 2;
+
+/// Maximum feed group rows fetched per reader poll page.
+pub const FEED_PAGE_ROWS: usize = 1_000;
+
+/// Maximum cadence in seconds for asynchronous feed reader position saves.
+pub const FEED_POSITION_SAVE_INTERVAL_SECS: u64 = 10;
+
+/// Minimum `max_lag` duration for a registered feed reader in seconds (1 minute).
+pub const FEED_READER_MIN_LAG_SECS: u64 = 60;
+
+/// Maximum `max_lag` duration for a registered feed reader in days.
+pub const FEED_READER_MAX_LAG_DAYS: u32 = 30;
+
+// ---------------------------------------------------------------------------
+// Worker liveness, wake-up budgets & monitoring
+// ---------------------------------------------------------------------------
+
+/// Default interval between worker liveness beats in milliseconds (30 s).
+pub const DEFAULT_BEAT_INTERVAL_MS: u64 = 30_000;
+
+/// Default claim lease duration in milliseconds (60 s).
+pub const DEFAULT_CLAIM_LEASE_MS: u64 = 60_000;
+
+/// Default silence duration after which a worker stops itself in milliseconds (120 s).
+pub const DEFAULT_SELF_STOP_AFTER_MS: u64 = 120_000;
+
+/// Default safety margin added to the worker death span in milliseconds (30 s).
+pub const DEFAULT_LIVENESS_MARGIN_MS: u64 = 30_000;
+
+/// Default shutdown drain wait limit in milliseconds (300 s).
+pub const DEFAULT_SHUTDOWN_WAIT_LIMIT_MS: u64 = 300_000;
+
+/// Default total time limit for one workflow wake-up in milliseconds (60 s).
+pub const DEFAULT_WAKE_UP_TIME_LIMIT_MS: u64 = 60_000;
+
+/// Default time slice budget for one workflow wake-up turn in milliseconds (10 s).
+pub const DEFAULT_WAKE_UP_TIME_SLICE_MS: u64 = 10_000;
+
+/// Default linger window after a wake-up slice in milliseconds (2 s).
+pub const DEFAULT_WAKE_UP_LINGER_MS: u64 = 2_000;
+
+/// Maximum number of elements in monitoring snapshot diagnostic arrays.
+pub const MONITORING_LIST_CAP: usize = 64;
+
+/// Maximum queue ids recorded in a single `horsies_worker_states` snapshot row.
+pub const WORKER_SNAPSHOT_QUEUES_MAXIMUM: usize = 100;
+
+/// Duration in milliseconds the worker parent waits for child exit after `SIGKILL`.
+pub const CHILD_KILL_WAIT_MS: u64 = 5_000;
+
+/// A worker is live while its latest state snapshot is at most this many seconds old.
+/// `RecoveryConfig::worker_state_snapshot_interval_ms` is capped at half this window.
 pub const WORKER_STATE_LIVE_WINDOW_SECONDS: u64 = 120;
+
+/// Maximum age in milliseconds of a claimed task whose lease is renewed before expiry.
+pub const MAX_CLAIM_RENEW_AGE_MS: u32 = 180_000;
+
+// ---------------------------------------------------------------------------
+// Pre-decode text form byte caps (all 9 wire kinds)
+// ---------------------------------------------------------------------------
+
+/// Maximum UTF-8 bytes accepted when parsing a `TaskRunId` text form.
+pub const TEXT_FORM_MAX_TASK_RUN_ID: usize = 128;
+
+/// Maximum UTF-8 bytes accepted when parsing a `WorkflowRunId` text form.
+pub const TEXT_FORM_MAX_WORKFLOW_RUN_ID: usize = 128;
+
+/// Maximum UTF-8 bytes accepted when parsing a `QuarantineId` text form.
+pub const TEXT_FORM_MAX_QUARANTINE_ID: usize = 128;
+
+/// Maximum UTF-8 bytes accepted when parsing a `WorkerId` text form.
+pub const TEXT_FORM_MAX_WORKER_ID: usize = 64;
+
+/// Maximum UTF-8 bytes accepted when parsing a `FeedPosition` text form.
+pub const TEXT_FORM_MAX_FEED_POSITION: usize = 64;
+
+/// Maximum UTF-8 bytes accepted when parsing a `ChangeToken` text form.
+pub const TEXT_FORM_MAX_CHANGE_TOKEN: usize = 256;
+
+/// Maximum UTF-8 bytes accepted when parsing a `PageCursor` text form (1 KiB).
+pub const TEXT_FORM_MAX_PAGE_CURSOR: usize = 1_024;
+
+/// Maximum UTF-8 bytes accepted when parsing a `DeferredCall` text form (32 KiB).
+pub const TEXT_FORM_MAX_DEFERRED_CALL: usize = 32_768;
+
+/// Maximum UTF-8 bytes accepted when parsing an `OutcomeUnknown` text form (344 MiB).
+pub const TEXT_FORM_MAX_OUTCOME_UNKNOWN: usize = 360_710_144;
+
+// ---------------------------------------------------------------------------
+// Two-integer transaction advisory lock namespaces (`key1` of `pg_advisory_xact_lock*`)
+// ---------------------------------------------------------------------------
+
+/// Advisory lock namespace for workflow run serialization (`0x48525347`).
+pub const LOCK_NS_WORKFLOW_RUN: i32 = 1_213_354_823;
+
+/// Advisory lock namespace for graph shape registration (`0x48525348`).
+pub const LOCK_NS_SHAPE: i32 = 1_213_354_824;
+
+/// Advisory lock namespace for partition id-range admission and closing (`0x48525349`).
+pub const LOCK_NS_ID_RANGE: i32 = 1_213_354_825;
+
+/// Advisory lock namespace for root workflow start idempotency (`0x4852534A`).
+pub const LOCK_NS_ROOT_START_ID: i32 = 1_213_354_826;
+
+/// Advisory lock namespace for feed registry and leaf drop decisions (`0x4852534B`).
+pub const LOCK_NS_FEED_REGISTRY: i32 = 1_213_354_827;
+
+/// Advisory lock namespace for run-limit key serialization (`0x4852534C`).
+pub const LOCK_NS_LIMIT_KEY: i32 = 1_213_354_828;
+
+/// Advisory lock namespace for exclusive registry registration ordering (`0x4852534D`).
+pub const LOCK_NS_REGISTRY_ORDER: i32 = 1_213_354_829;
+
+/// Advisory lock namespace for separate app-database outbox call locking (`0x4852534E`).
+pub const LOCK_NS_APP_OUTBOX_CALL: i32 = 1_213_354_830;
+
+/// Advisory lock namespace for the non-blocking feed sequencer leader lock (`0x4852534F`).
+pub const LOCK_NS_FEED_SEQUENCER: i32 = 1_213_354_831;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn storage_and_text_form_bounds_are_consistent() {
+        const _: () = assert!(STORED_VALUE_MIN_BYTES <= DEFAULT_STORED_VALUE_LIMIT_BYTES);
+        const _: () = assert!(DEFAULT_STORED_VALUE_LIMIT_BYTES <= STORED_VALUE_MAXIMUM);
+        const _: () = assert!(RECORDED_VALUE_MAXIMUM <= STORED_VALUE_MAXIMUM);
+        // Base64url expansion of (STORED_VALUE_MAXIMUM + STORED_VALUE_WRAPPER_MARGIN) fits under 344 MiB.
+        let raw_envelope_max = (STORED_VALUE_MAXIMUM + STORED_VALUE_WRAPPER_MARGIN) as usize;
+        let base64_max = raw_envelope_max.div_ceil(3) * 4;
+        assert!(base64_max + 64 < TEXT_FORM_MAX_OUTCOME_UNKNOWN);
+        assert_eq!(FEED_LEAF_POSITIONS, 1_u64 << 26);
+    }
+
+    #[test]
+    fn worker_timing_defaults_satisfy_ordering_invariants() {
+        const {
+            assert!(DEFAULT_SELF_STOP_AFTER_MS > DEFAULT_BEAT_INTERVAL_MS);
+            assert!(
+                DEFAULT_WAKE_UP_TIME_LIMIT_MS
+                    > DEFAULT_WAKE_UP_TIME_SLICE_MS + DEFAULT_WAKE_UP_LINGER_MS
+            );
+        }
+    }
+
+    #[test]
+    fn advisory_lock_namespaces_are_contiguous_and_distinct() {
+        let namespaces = [
+            LOCK_NS_WORKFLOW_RUN,
+            LOCK_NS_SHAPE,
+            LOCK_NS_ID_RANGE,
+            LOCK_NS_ROOT_START_ID,
+            LOCK_NS_FEED_REGISTRY,
+            LOCK_NS_LIMIT_KEY,
+            LOCK_NS_REGISTRY_ORDER,
+            LOCK_NS_APP_OUTBOX_CALL,
+            LOCK_NS_FEED_SEQUENCER,
+        ];
+        assert_eq!(namespaces[0], 0x4852_5347);
+        assert_eq!(namespaces[namespaces.len() - 1], 0x4852_534F);
+        for pair in namespaces.windows(2) {
+            assert_eq!(pair[1], pair[0] + 1);
+        }
+    }
+}

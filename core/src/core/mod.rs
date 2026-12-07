@@ -19,11 +19,11 @@ pub use config::{
     CronNumericTerm, CronOrdinal, CronSchedule, CustomQueueConfig, CustomQueueConfigError,
     DailySchedule, DaySelector, EnqueueRetention, HeldResultsBudget, HeldResultsBudgetOverride,
     HourlySchedule, IntervalSchedule, Month, MonthlySchedule, OutageDuration, OutageLimit,
-    OutageTolerance, OutageToleranceInvalid, PausedAgeRefused, PausedWorkflowAge, PayloadPolicy,
-    PostgresConfig, PostgresConfigError, QueueMode, RecoveryConfig, RecoveryConfigError,
-    ResilienceConfigError, ResolvedHeldResults, RetentionChoice, RetentionClassKeyRefused,
-    RetentionConfig, RetentionConfigError, ScheduleConfig, SchedulePattern, SessionDatabase,
-    TaskSchedule, Weekday, WeeklySchedule, WorkerResilienceConfig,
+    OutageTolerance, OutageToleranceInvalid, PayloadPolicy, PostgresConfig, PostgresConfigError,
+    QueueMode, RecoveryConfig, RecoveryConfigError, ResilienceConfigError, ResolvedHeldResults,
+    RetentionChoice, RetentionClassKeyRefused, RetentionConfig, RetentionConfigError,
+    ScheduleConfig, SchedulePattern, SessionDatabase, TaskSchedule, Weekday, WeeklySchedule,
+    WorkerResilienceConfig,
 };
 pub use error::{HorsiesError, HorsiesErrorCategory, HorsiesErrorCode, ValidationReport};
 pub use registry::TaskRegistry;

@@ -21,8 +21,8 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::core::config::retention::EnqueueRetention;
+use crate::core::defaults::KEY_WINDOW_MAXIMUM_DAYS;
 use crate::core::error::{HorsiesError, HorsiesErrorCode};
-use crate::core::history::periods::MAX_RETENTION_DAYS;
 use crate::manifest_schema::{IntBound, ManifestValue, ValueType};
 
 const MICROS_PER_SECOND: u64 = 1_000_000;
@@ -31,9 +31,9 @@ const MICROS_PER_HOUR: u64 = 60 * MICROS_PER_MINUTE;
 const MICROS_PER_DAY: u64 = 24 * MICROS_PER_HOUR;
 const NANOS_PER_MICRO: u32 = 1_000;
 
-/// The longest key horizon, in days: the longest finite retention period. A
-/// horizon past every finite period has no record left to name.
-pub const KEY_HORIZON_MAX_DAYS: u16 = MAX_RETENTION_DAYS;
+/// The longest key horizon, in days: bounded by `KEY_WINDOW_MAXIMUM_DAYS` (30 days),
+/// decoupled from the maximum finite retention period.
+pub const KEY_HORIZON_MAX_DAYS: u16 = KEY_WINDOW_MAXIMUM_DAYS;
 
 /// The shortest key horizon, in microseconds: the resolution of the stored
 /// `interval`.
@@ -60,7 +60,7 @@ pub enum KeyHorizonInvalid {
     /// of microseconds.
     #[error(
         "the key horizon is {value_micros} microseconds; the most is {KEY_HORIZON_MAX_DAYS} days \
-         ({KEY_HORIZON_MAX_MICROS} microseconds), the longest retention period"
+         ({KEY_HORIZON_MAX_MICROS} microseconds)"
     )]
     AboveMaximum { value_micros: u64 },
 }
@@ -299,16 +299,18 @@ impl<'a> SendKey<'a> {
     }
 }
 
-/// The longest horizon that a send of `retention` may hold: the period of
-/// its class (the default class is 30 days); [`KEY_HORIZON_MAX_DAYS`] days
-/// for a record kept forever. Pure.
+/// The longest horizon that a send of `retention` may hold: the smaller of the
+/// retention class period and [`KEY_HORIZON_MAX_DAYS`] days (30 days for the
+/// default class and for records kept forever). Pure.
 pub fn retention_cap(retention: EnqueueRetention) -> KeyHorizon {
     let days = match retention {
-        EnqueueRetention::Default => crate::core::history::periods::RetentionDays::DEFAULT.get(),
-        EnqueueRetention::Period(days) => days.get(),
+        EnqueueRetention::Default => crate::core::history::periods::RetentionDays::DEFAULT
+            .get()
+            .min(KEY_HORIZON_MAX_DAYS),
+        EnqueueRetention::Period(days) => days.get().min(KEY_HORIZON_MAX_DAYS),
         EnqueueRetention::Forever => KEY_HORIZON_MAX_DAYS,
     };
-    // A period is 1 to MAX_RETENTION_DAYS days, inside the horizon bounds.
+    // Clamped to 1..=KEY_HORIZON_MAX_DAYS, inside the horizon bounds.
     KeyHorizon(u64::from(days) * MICROS_PER_DAY)
 }
 
@@ -382,15 +384,15 @@ mod tests {
     }
 
     #[test]
-    fn the_bounds_are_one_microsecond_and_the_longest_period() {
-        assert_eq!(KEY_HORIZON_MAX_DAYS, 1825);
-        assert_eq!(KEY_HORIZON_MAX_MICROS, 157_680_000_000_000);
+    fn the_bounds_are_one_microsecond_and_thirty_days() {
+        assert_eq!(KEY_HORIZON_MAX_DAYS, 30);
+        assert_eq!(KEY_HORIZON_MAX_MICROS, 2_592_000_000_000);
         assert_eq!(KeyHorizon::from_micros(1).map(KeyHorizon::micros), Ok(1));
         assert_eq!(
             KeyHorizon::from_micros(KEY_HORIZON_MAX_MICROS).map(KeyHorizon::micros),
             Ok(KEY_HORIZON_MAX_MICROS)
         );
-        assert_eq!(days(1825).micros(), KEY_HORIZON_MAX_MICROS);
+        assert_eq!(days(30).micros(), KEY_HORIZON_MAX_MICROS);
     }
 
     #[test]
@@ -408,7 +410,7 @@ mod tests {
     }
 
     #[test]
-    fn a_horizon_above_the_longest_period_is_refused() {
+    fn a_horizon_above_the_maximum_is_refused() {
         assert_eq!(
             KeyHorizon::from_micros(KEY_HORIZON_MAX_MICROS + 1),
             Err(KeyHorizonInvalid::AboveMaximum {
@@ -416,9 +418,9 @@ mod tests {
             })
         );
         assert_eq!(
-            KeyHorizon::from_days(1826),
+            KeyHorizon::from_days(31),
             Err(KeyHorizonInvalid::AboveMaximum {
-                value_micros: 1826 * MICROS_PER_DAY
+                value_micros: 31 * MICROS_PER_DAY
             })
         );
         assert_eq!(
@@ -520,10 +522,12 @@ mod tests {
     }
 
     #[test]
-    fn the_cap_is_the_period_of_the_class() {
+    fn the_cap_is_the_period_clamped_to_key_horizon_max() {
         assert_eq!(retention_cap(EnqueueRetention::Default), days(30));
         assert_eq!(retention_cap(period(7)), days(7));
-        assert_eq!(retention_cap(EnqueueRetention::Forever), days(1825));
+        assert_eq!(retention_cap(period(365)), days(30));
+        assert_eq!(retention_cap(period(18_250)), days(30));
+        assert_eq!(retention_cap(EnqueueRetention::Forever), days(30));
     }
 
     #[test]
@@ -546,15 +550,15 @@ mod tests {
         assert_eq!(error.code, Some(HorsiesErrorCode::KeyHorizonAboveRetention));
         assert_eq!(error.notes, ["the horizon is declared at the task level"]);
         assert!(refused.to_string().contains("standard_7d (7 d)"));
-        assert!(check_key_horizon("receipt", days(31), EnqueueRetention::Default).is_err());
+        assert!(check_key_horizon("receipt", days(8), period(7)).is_err());
         assert!(check_key_horizon("receipt", days(30), EnqueueRetention::Default).is_ok());
     }
 
     #[test]
-    fn a_record_kept_forever_caps_at_the_longest_period() {
+    fn a_record_kept_forever_caps_at_the_key_horizon_maximum() {
         assert_eq!(
-            check_key_horizon("audit", days(1825), EnqueueRetention::Forever),
-            Ok(days(1825))
+            check_key_horizon("audit", days(30), EnqueueRetention::Forever),
+            Ok(days(30))
         );
     }
 

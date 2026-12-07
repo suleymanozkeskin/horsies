@@ -13,8 +13,8 @@ autotests = false
 [lib]
 name = "horsies_core"
 
-# Active integration tests; unported tests (`user_value_text`, `partition_seed_guard`,
-# `writer_inventory`, `web_public_api`) stay on disk and are re-enabled in their phases.
+# Active integration tests; unported tests (`user_value_text`, `writer_inventory`,
+# `web_public_api`) stay on disk and are re-enabled in their phases.
 [[test]]
 name = "db_statement_layer"
 path = "tests/db_statement_layer.rs"
@@ -26,6 +26,10 @@ path = "tests/listener_contract.rs"
 [[test]]
 name = "log_message_errors"
 path = "tests/log_message_errors.rs"
+
+[[test]]
+name = "partition_seed_guard"
+path = "tests/partition_seed_guard.rs"
 
 [features]
 default = []

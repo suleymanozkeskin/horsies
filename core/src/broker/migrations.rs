@@ -1008,7 +1008,11 @@ pub(crate) async fn install_schema_with_form_on(
                 if attempt == INSTALL_MAX_ATTEMPTS {
                     return Err(error);
                 }
-                tracing::warn!(attempt, %error, "schema install met a deadlock; retrying");
+                tracing::warn!(
+                    attempt,
+                    %error,
+                    "schema install met a deadlock; retrying: {error}",
+                );
                 sleep(retry_backoff(attempt)).await;
             }
             Err(RunFailure::Install(error)) => return Err(error),
