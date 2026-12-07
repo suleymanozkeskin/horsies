@@ -34,8 +34,7 @@ pub mod migrations;
 // #[cfg(test)]
 // pub(crate) mod monitoring_test_database;
 pub(crate) mod owed_notices;
-// Deferred to schema-install phase
-// pub mod partition_maintenance;
+pub mod partition_maintenance;
 // Deferred to task-path phase
 // #[cfg(test)]
 // mod pgbouncer_contract_tests;

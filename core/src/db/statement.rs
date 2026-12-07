@@ -479,6 +479,43 @@ pub(crate) async fn query_rows(
     read_rows(rows, read).await.map_err(at(Stage::Run))
 }
 
+/// Runs a dynamically constructed query (such as a leaf-targeted statement
+/// naming a validated [`crate::db::SqlIdentifier`]) using the unnamed
+/// statement protocol so one-off leaf names do not accumulate in the
+/// connection's prepared statement cache.
+pub(crate) async fn query_rows_unnamed(
+    client: &ClientWrapper,
+    sql: &str,
+    parameter_types: &[ParameterType],
+    values: &[&(dyn ToSql + Sync)],
+    sent: &ParameterBytes,
+    read: &LargestRow,
+) -> Result<Vec<Row>, AttemptError> {
+    assert_eq!(
+        parameter_types.len(),
+        values.len(),
+        "unnamed query parameter type count ({}) differs from bound values ({})",
+        parameter_types.len(),
+        values.len(),
+    );
+    let metered: Vec<MeteredValue<'_>> = values
+        .iter()
+        .map(|value| MeteredValue {
+            value: *value,
+            meter: sent,
+        })
+        .collect();
+    let postgres_types: Vec<Type> = parameter_types
+        .iter()
+        .map(|parameter_type| parameter_type.postgres_type())
+        .collect();
+    let rows = client
+        .query_typed_raw(sql, metered.iter().map(as_parameter).zip(postgres_types))
+        .await
+        .map_err(at(Stage::Run))?;
+    read_rows(rows, read).await.map_err(at(Stage::Run))
+}
+
 /// Runs a statement and reads the count of affected rows. The bytes that the
 /// driver encodes for the parameter values add to `sent`.
 pub(crate) async fn execute_count(

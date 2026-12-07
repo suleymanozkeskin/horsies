@@ -1,10 +1,6 @@
-//! Partition catalog, lifecycle, health, and publication seams.
+//! Partition catalog, coverage creation, range close, concurrent detach/drop,
+//! and open-leaf analysis.
 
 pub mod catalog;
-pub mod locks;
 pub mod manager;
-pub mod publication;
 pub mod retirement;
-
-#[cfg(test)]
-mod tests;

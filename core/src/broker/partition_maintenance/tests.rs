@@ -1,0 +1,1136 @@
+//! PostgreSQL 18.2 integration tests for partition coverage, range admission,
+//! zero-wait tried-lock close, concurrent detach/finalize drop, feed leaf
+//! lifecycle, and 32-page open-leaf analysis.
+
+use std::time::{Duration, Instant};
+
+use chrono::{Duration as ChronoDuration, NaiveDate, Utc};
+use uuid::Uuid;
+
+use super::*;
+use crate::broker::core_rows::StatementLog;
+use crate::broker::pools::session_core_pool_for_test_url;
+use crate::core::history::commands::{AnalyzeOptions, CloseOptions, CoverageOptions, DropOptions};
+use crate::core::history::ddl::classes::class_partition_name;
+use crate::core::history::ddl::runtime_names::{leaf_range_constraint_name, period_leaf_name};
+use crate::core::history::names::{ALL_FACT_TABLES, TASK_FACT_TABLES, WORKFLOW_FACT_TABLES};
+use crate::core::history::outcomes::{
+    FeedLeafDropOutcome, RangeAbsenceReason, RangeCloseOutcome, RangeDropOutcome, RangeState,
+};
+use crate::core::history::periods::{
+    aligned_range_for_date, aligned_ranges_ahead, boundary_uuid, boundary_uuid_from_millis,
+    uuid_timestamp_millis,
+};
+use crate::db::{CheckoutClass, IsolationLevel};
+use crate::test_support::partitions::{
+    covered_feed_leaf, covered_task_range, covered_workflow_range, CoveredFeedLeaf,
+    CoveredTaskRange, CoveredWorkflowRange,
+};
+use crate::test_support::sql::{self, TestPool};
+
+async fn register_period_class(
+    pool: &TestPool,
+    class_id: i16,
+    family: i16,
+    period_days: i16,
+    leaf_days: i16,
+) {
+    sql::query(
+        "INSERT INTO horsies_retention_classes \
+             (retention_class_id, family, kind, period_days, leaf_days) \
+         VALUES ($1, $2, 1, $3, $4)",
+    )
+    .bind(class_id)
+    .bind(family)
+    .bind(period_days)
+    .bind(leaf_days)
+    .execute(pool)
+    .await
+    .expect("register period retention class");
+}
+
+async fn register_forever_class(pool: &TestPool, class_id: i16, family: i16) {
+    sql::query(
+        "INSERT INTO horsies_retention_classes \
+             (retention_class_id, family, kind, period_days, leaf_days) \
+         VALUES ($1, $2, 2, NULL, NULL)",
+    )
+    .bind(class_id)
+    .bind(family)
+    .execute(pool)
+    .await
+    .expect("register forever retention class");
+}
+
+async fn db_today_utc(pool: &TestPool) -> NaiveDate {
+    let text: String =
+        sql::query_scalar("SELECT to_char((horsies_now() AT TIME ZONE 'UTC')::date, 'YYYY-MM-DD')")
+            .fetch_one(pool)
+            .await
+            .expect("read DB UTC date");
+    NaiveDate::parse_from_str(&text, "%Y-%m-%d").expect("parse DB UTC date")
+}
+
+async fn reloptions_of(pool: &TestPool, relname: &str) -> Vec<String> {
+    let options: Option<Vec<String>> = sql::query_scalar(
+        "SELECT c.reloptions::text[] \
+         FROM pg_class c \
+         JOIN pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = current_schema() AND c.relname = $1",
+    )
+    .bind(relname)
+    .fetch_one(pool)
+    .await
+    .expect("read pg_class.reloptions");
+    options.unwrap_or_default()
+}
+
+async fn has_validated_constraint(pool: &TestPool, relname: &str, conname: &str) -> bool {
+    sql::query_scalar(
+        "SELECT EXISTS ( \
+             SELECT 1 \
+             FROM pg_constraint con \
+             JOIN pg_class c ON c.oid = con.conrelid \
+             JOIN pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = current_schema() \
+               AND c.relname = $1 \
+               AND con.conname = $2 \
+               AND con.convalidated \
+         )",
+    )
+    .bind(relname)
+    .bind(conname)
+    .fetch_one(pool)
+    .await
+    .expect("check validated constraint")
+}
+
+fn uuid_in_range(lower_id: Uuid, offset_ms: u64) -> Uuid {
+    let base = u64::try_from(uuid_timestamp_millis(lower_id)).expect("non-negative timestamp");
+    boundary_uuid_from_millis(base + offset_ms)
+}
+
+async fn relation_exists(pool: &TestPool, relname: &str) -> bool {
+    sql::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+        .bind(relname)
+        .fetch_one(pool)
+        .await
+        .expect("check to_regclass")
+}
+
+async fn insert_task_run(
+    client: &tokio_postgres::Client,
+    covered: &CoveredTaskRange,
+    task_run_id: Uuid,
+) {
+    client
+        .execute(
+            "INSERT INTO horsies_task_runs \
+                 (id, workflow_run_id, sent_by_workflow_run_id, limit_key_digest, request_digest, \
+                  key_digest, rerun_of_task_run_id, rerun_root_task_run_id, fire_command_id, \
+                  trace_id, sent_at, due_at, deadline, task_name_id, route_id, options_id, \
+                  step_seq, sent_by_step_seq, run_limit_id, schedule_name_id, skipped_before, \
+                  priority, max_attempts, retention_class_id, origin, hook_index, fired_by, \
+                  deadline_scope, invocation, input, trace_carrier, key_text) \
+             VALUES \
+                 ($1, NULL, NULL, NULL, $1, \
+                  NULL, NULL, NULL, NULL, \
+                  NULL, horsies_now(), horsies_now(), NULL, 1, 1, 1, \
+                  NULL, NULL, NULL, NULL, NULL, \
+                  50, 3, $2, 1, NULL, NULL, \
+                  NULL, 1, '\\x00'::bytea, NULL, NULL)",
+            &[&task_run_id, &covered.retention_class_id],
+        )
+        .await
+        .expect("insert task run into covered task range");
+}
+
+async fn insert_open_workflow_run(pool: &TestPool, covered: &CoveredWorkflowRange, run_id: Uuid) {
+    sql::query(
+        "INSERT INTO horsies_workflow_runs \
+             (id, root_workflow_run_id, parent_workflow_run_id, request_digest, key_digest, \
+              limit_key_digest, rerun_of_workflow_run_id, rerun_root_workflow_run_id, \
+              started_by_workflow_run_id, fire_command_id, hook_of_workflow_run_id, trace_id, \
+              started_at, due_at, ended_at, ending_started_at, deadline, end_window_ends_at, \
+              pause_event_seq, quarantine_event_seq, quarantine_xact_id, ended_xact_id, \
+              wake_up_generation, wake_up_began_at, workflow_version_id, shape_id, \
+              parent_step_seq, open_steps, failed_steps, next_ended_rank, segment, \
+              segment_first_seq, wake_up_worker_id, pending_version_id, run_limit_id, \
+              started_by_step_seq, hook_of_step_seq, schedule_name_id, skipped_before, state, \
+              pause_reason, quarantine_reason, intended_end, form, depth, wake_up_state, \
+              wake_up_crash_count, wake_up_suspect_count, wake_up_placement, build_stage, \
+              origin, hook_index, fired_by, ending_task_policy, retention_class_id, input, \
+              result_or_error, key_text, quarantine_detail, trace_carrier) \
+         VALUES \
+             ($1, $1, NULL, $1, NULL, \
+              NULL, NULL, NULL, \
+              NULL, NULL, NULL, NULL, \
+              horsies_now(), horsies_now(), NULL, NULL, NULL, NULL, \
+              NULL, NULL, NULL, NULL, \
+              NULL, NULL, 1, NULL, \
+              NULL, 0, 0, 1, NULL, \
+              NULL, NULL, NULL, NULL, \
+              NULL, NULL, NULL, NULL, 1, \
+              NULL, NULL, NULL, 1, 0, 1, \
+              0, 0, 1, 2, \
+              1, NULL, NULL, NULL, $2, '\\x00'::bytea, \
+              NULL, NULL, NULL, NULL)",
+    )
+    .bind(run_id)
+    .bind(covered.retention_class_id)
+    .execute(pool)
+    .await
+    .expect("insert open workflow run into covered workflow range");
+}
+
+async fn finish_workflow_run(pool: &TestPool, covered: &CoveredWorkflowRange, run_id: Uuid) {
+    sql::query(
+        "UPDATE horsies_workflow_runs \
+         SET state = 7, ended_at = horsies_now(), ended_xact_id = 1 \
+         WHERE id = $1 AND retention_class_id = $2",
+    )
+    .bind(run_id)
+    .bind(covered.retention_class_id)
+    .execute(pool)
+    .await
+    .expect("finish workflow run");
+}
+
+async fn insert_feed_event_row(
+    pool: &TestPool,
+    covered: &CoveredFeedLeaf,
+    position: i64,
+    age_days: i32,
+) {
+    assert!(
+        position >= covered.lower_position && position < covered.upper_position,
+        "position {position} outside covered feed leaf [{}, {})",
+        covered.lower_position,
+        covered.upper_position
+    );
+    let payload = vec![0_u8; 58];
+    sql::query(
+        "INSERT INTO horsies_feed_events \
+             (position, xact_id, sequenced_at, event_count, events) \
+         VALUES \
+             ($1, 1, horsies_now() - make_interval(days => $2), 1, $3)",
+    )
+    .bind(position)
+    .bind(age_days)
+    .bind(payload)
+    .execute(pool)
+    .await
+    .expect("insert feed event into covered feed leaf");
+}
+
+/// Verifies aligned `ceil(period/16)` leaf creation for `period=14` (`leaf_days=1`),
+/// `period=365` (`leaf_days=23`), `period=18250` (`leaf_days=1141`), and forever
+/// classes across all task and workflow fact tables, exact `reloptions` (including
+/// `fillfactor=63` on `horsies_workflow_run_steps`), pre-validated range CHECKs,
+/// idempotency, and zero-wait non-blocking `ATTACH PARTITION` while another
+/// session holds `ROW EXCLUSIVE` on the parent.
+#[tokio::test]
+async fn aligned_leaf_creation_storage_profiles_and_non_blocking_attach() {
+    let pool = crate::test_support::migrated_pool().await;
+    let core = session_core_pool_for_test_url(pool.url(), 4);
+
+    // Task classes: 14d (leaf_days=1), 365d (leaf_days=23), 18250d (leaf_days=1141), forever.
+    register_period_class(&pool, 1, 1, 14, 1).await;
+    register_period_class(&pool, 2, 1, 365, 23).await;
+    register_period_class(&pool, 3, 1, 18_250, 1_141).await;
+    register_forever_class(&pool, 4, 1).await;
+    // Workflow classes: 14d (leaf_days=1), forever.
+    register_period_class(&pool, 5, 2, 14, 1).await;
+    register_forever_class(&pool, 6, 2).await;
+
+    let report = ensure_partition_coverage(&core, StatementLog::Off, &CoverageOptions::default())
+        .await
+        .expect("initial coverage pass succeeds");
+
+    assert_eq!(report.classes_inspected, 6);
+    // Class partitions created:
+    // 4 task classes * 5 tables = 20
+    // 2 workflow classes * 13 tables = 26
+    // Total = 46
+    assert_eq!(report.class_partitions_created, 46);
+    // Period leaves attached (3 windows each: current + 2 lead leaves):
+    // 3 task period classes * 5 tables * 3 windows = 45
+    // 1 workflow period class * 13 tables * 3 windows = 39
+    // Total = 84
+    assert_eq!(report.leaves_attached, 84);
+    // 4 period classes * 3 windows = 12 ranges
+    assert_eq!(report.ranges_recorded, 12);
+
+    let today = db_today_utc(&pool).await;
+
+    // Verify exact aligned windows, validated range CHECKs, and reloptions.
+    for (class_id, leaf_days) in [(1_i16, 1_u16), (2, 23), (3, 1_141)] {
+        let windows = aligned_ranges_ahead(today, leaf_days, 2);
+        assert_eq!(windows.len(), 3);
+        for (lower_date, upper_date) in windows {
+            let expected_lower = boundary_uuid(lower_date);
+            let expected_upper = boundary_uuid(upper_date);
+            let row = lookup_range_for_id(
+                &core,
+                StatementLog::Off,
+                class_id,
+                expected_lower,
+                core.caller_work_deadline(),
+            )
+            .await
+            .expect("lookup range")
+            .expect("range exists");
+            assert_eq!(row.lower_id, expected_lower);
+            assert_eq!(row.upper_id, expected_upper);
+            assert_eq!(row.state, RangeState::Open);
+
+            for spec in TASK_FACT_TABLES {
+                let leaf = period_leaf_name(spec.table_name, class_id, lower_date).unwrap();
+                let constraint = leaf_range_constraint_name(&leaf).unwrap();
+                assert!(
+                    has_validated_constraint(&pool, leaf.as_str(), constraint.as_str()).await,
+                    "missing validated range check on {leaf}"
+                );
+                let opts = reloptions_of(&pool, leaf.as_str()).await;
+                assert!(
+                    opts.iter().any(|o| o == "fillfactor=100"),
+                    "{leaf}: {opts:?}"
+                );
+                assert!(
+                    opts.iter()
+                        .any(|o| o == "autovacuum_vacuum_insert_scale_factor=0"),
+                    "{leaf}: {opts:?}"
+                );
+                assert!(
+                    opts.iter()
+                        .any(|o| o == "autovacuum_vacuum_insert_threshold=100000"),
+                    "{leaf}: {opts:?}"
+                );
+                assert!(
+                    opts.iter().any(|o| o == "autovacuum_freeze_min_age=0"),
+                    "{leaf}: {opts:?}"
+                );
+            }
+        }
+    }
+
+    // Verify all 4 storage profiles on workflow period leaves and forever leaves.
+    let (wf_lower, _) = aligned_range_for_date(today, 1);
+    for spec in ALL_FACT_TABLES {
+        let period_leaf = period_leaf_name(spec.table_name, 5, wf_lower).unwrap();
+        let forever_leaf = class_partition_name(spec.table_name, 6).unwrap();
+        let expected_ff = format!("fillfactor={}", spec.storage.fillfactor());
+        for rel in [period_leaf.as_str(), forever_leaf.as_str()] {
+            let opts = reloptions_of(&pool, rel).await;
+            assert!(
+                opts.iter().any(|o| o == &expected_ff),
+                "expected {expected_ff} on {rel}, got {opts:?}"
+            );
+            assert!(
+                opts.iter()
+                    .any(|o| o == "autovacuum_vacuum_insert_scale_factor=0"),
+                "missing insert scale factor on {rel}: {opts:?}"
+            );
+        }
+    }
+    // Spot-check exact fillfactors for the 3 hot-updated workflow tables.
+    let wf_runs_opts = reloptions_of(
+        &pool,
+        period_leaf_name(WORKFLOW_FACT_TABLES[0].table_name, 5, wf_lower)
+            .unwrap()
+            .as_str(),
+    )
+    .await;
+    assert!(wf_runs_opts.iter().any(|o| o == "fillfactor=70"));
+    let wf_steps_opts = reloptions_of(
+        &pool,
+        period_leaf_name(WORKFLOW_FACT_TABLES[1].table_name, 5, wf_lower)
+            .unwrap()
+            .as_str(),
+    )
+    .await;
+    assert!(wf_steps_opts.iter().any(|o| o == "fillfactor=63"));
+    let wf_signals_opts = reloptions_of(
+        &pool,
+        period_leaf_name(WORKFLOW_FACT_TABLES[3].table_name, 5, wf_lower)
+            .unwrap()
+            .as_str(),
+    )
+    .await;
+    assert!(wf_signals_opts.iter().any(|o| o == "fillfactor=90"));
+
+    // Idempotency: second coverage pass does zero work.
+    let second = ensure_partition_coverage(&core, StatementLog::Off, &CoverageOptions::default())
+        .await
+        .expect("idempotent coverage pass");
+    assert_eq!(second.class_partitions_created, 0);
+    assert_eq!(second.leaves_attached, 0);
+    assert_eq!(second.ranges_recorded, 0);
+
+    // Non-blocking attach check: hold ROW EXCLUSIVE on horsies_task_runs in
+    // another open transaction while attaching a brand-new future window on
+    // the same class!
+    let covered_today = covered_task_range(&core, 1, Utc::now()).await;
+    let writer = crate::test_support::connect(pool.url()).await;
+    writer
+        .batch_execute("BEGIN")
+        .await
+        .expect("begin writer tx");
+    let writer_id = uuid_in_range(covered_today.lower_id, 1);
+    insert_task_run(&writer, &covered_today, writer_id).await;
+
+    let future_day = today + ChronoDuration::days(10);
+    let started = Instant::now();
+    let future_report = ensure_partition_coverage(
+        &core,
+        StatementLog::Off,
+        &CoverageOptions {
+            explicit_dates: Some((future_day, future_day)),
+            ..CoverageOptions::default()
+        },
+    )
+    .await
+    .expect("attach succeeds without blocking on ROW EXCLUSIVE writer");
+    let elapsed = started.elapsed();
+    assert!(
+        future_report.leaves_attached >= 5,
+        "expected future leaves attached: {future_report:?}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "non-blocking attach took too long ({elapsed:?})"
+    );
+
+    writer
+        .batch_execute("ROLLBACK")
+        .await
+        .expect("rollback writer tx");
+    core.close();
+}
+
+/// Replays the `horsies_id_range_admit` + tried-lock close race:
+/// - While an admitted creator transaction is open, close answers `Busy`
+///   immediately without waiting.
+/// - Once the creator commits with no live rows, close moves the range to
+///   `state = 2` with `closed_at`.
+/// - A late `admit_id_ranges` call returns the closed range ID.
+#[tokio::test]
+async fn admit_id_ranges_and_tried_lock_close_race_replay() {
+    let pool = crate::test_support::migrated_pool().await;
+    let core = session_core_pool_for_test_url(pool.url(), 4);
+    register_period_class(&pool, 1, 1, 14, 1).await;
+
+    let past_instant = Utc::now() - ChronoDuration::days(3);
+    let covered = covered_task_range(&core, 1, past_instant).await;
+    let sample_id = uuid_in_range(covered.lower_id, 5);
+
+    // Session A admits the range and stays open.
+    let deadline = core.caller_work_deadline();
+    let mut conn_a = core
+        .checkout_before(CheckoutClass::Batch, deadline)
+        .await
+        .expect("checkout session A");
+    let mut tx_a = conn_a
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .expect("begin tx A");
+    let refused_a = admit_id_ranges(&mut tx_a, StatementLog::Off, &[covered.range_id], deadline)
+        .await
+        .expect("admit range in tx A");
+    assert!(refused_a.is_empty(), "open range should admit cleanly");
+
+    // While tx A is open, close must try-lock and immediately return Busy.
+    let started = Instant::now();
+    let busy_report = close_eligible_ranges(&core, StatementLog::Off, &CloseOptions::default())
+        .await
+        .expect("close pass while admitted creator is open");
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "close waited instead of try-locking"
+    );
+    assert_eq!(busy_report.busy_count(), 1, "{busy_report:?}");
+    assert_eq!(busy_report.closed_count(), 0);
+    assert_eq!(
+        range_absence_reason(&core, StatementLog::Off, 1, sample_id, deadline)
+            .await
+            .unwrap(),
+        RangeAbsenceReason::Open
+    );
+
+    // Commit tx A (no live work left).
+    tx_a.commit(deadline).await.expect("commit tx A");
+    drop(conn_a);
+
+    // Next close pass transitions the range to state = 2 with closed_at set.
+    let closed_report = close_eligible_ranges(&core, StatementLog::Off, &CloseOptions::default())
+        .await
+        .expect("close pass after creator commit");
+    assert_eq!(closed_report.closed_count(), 1, "{closed_report:?}");
+    assert_eq!(
+        closed_report.outcomes,
+        vec![RangeCloseOutcome::Closed {
+            range_id: covered.range_id,
+            retention_class_id: 1,
+        }]
+    );
+
+    let after = lookup_range_for_id(&core, StatementLog::Off, 1, sample_id, deadline)
+        .await
+        .expect("lookup closed range")
+        .expect("range row exists");
+    assert!(matches!(
+        after.state,
+        RangeState::Closed {
+            purged_at: None,
+            ..
+        }
+    ));
+    assert_eq!(
+        range_absence_reason(&core, StatementLog::Off, 1, sample_id, deadline)
+            .await
+            .unwrap(),
+        RangeAbsenceReason::Closed
+    );
+
+    // Late creator calling admit_id_ranges gets the closed range ID back.
+    let mut conn_b = core
+        .checkout_before(CheckoutClass::Batch, deadline)
+        .await
+        .expect("checkout session B");
+    let mut tx_b = conn_b
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .expect("begin tx B");
+    let refused_b = admit_id_ranges(&mut tx_b, StatementLog::Off, &[covered.range_id], deadline)
+        .await
+        .expect("late admit check");
+    assert_eq!(refused_b, vec![covered.range_id]);
+    tx_b.commit(deadline).await.expect("commit tx B");
+    drop(conn_b);
+    core.close();
+}
+
+/// Verifies that live attempts in `horsies_attempt_queue` and open workflow
+/// runs (`ended_at IS NULL`) block close past `upper_id + 5 min`, and that a
+/// pinned range (`state = 5`, `purged_at IS NOT NULL`) closes cleanly to
+/// `state = 2` once live work finishes.
+#[tokio::test]
+async fn live_work_blocks_close_and_pinned_range_closes_when_clear() {
+    let pool = crate::test_support::migrated_pool().await;
+    let core = session_core_pool_for_test_url(pool.url(), 4);
+    register_period_class(&pool, 1, 1, 14, 1).await;
+    register_period_class(&pool, 3, 2, 14, 1).await;
+
+    let past_a = Utc::now() - ChronoDuration::days(4);
+    let past_b = Utc::now() - ChronoDuration::days(5);
+    let task_range = covered_task_range(&core, 1, past_a).await;
+    let wf_range = covered_workflow_range(&core, 3, past_a).await;
+    let pinned_range = covered_task_range(&core, 1, past_b).await;
+
+    // 1. Live attempt in horsies_attempt_queue blocks task_range close.
+    let attempt_id = uuid_in_range(task_range.lower_id, 10);
+    sql::query(
+        "INSERT INTO horsies_attempt_queue \
+             (task_run_id, workflow_run_id, limit_key_digest, due_at, arrives_at, lease_until, \
+              claimed_at, parked_at, claim_generation, limit_wait_seq, begun_at, \
+              stop_requested_at, deadline, route_id, worker_id, task_name_id, run_limit_id, \
+              priority, state, attempt, claims, origin, suspect_count, stop_cause, \
+              retention_class_id, queue_stripe, cluster_stripe) \
+         VALUES \
+             ($1, NULL, NULL, horsies_now(), NULL, NULL, \
+              NULL, NULL, NULL, NULL, NULL, \
+              NULL, NULL, 1, NULL, 1, NULL, \
+              50, 1, 1, 0, 1, 0, NULL, \
+              1, NULL, NULL)",
+    )
+    .bind(attempt_id)
+    .execute(&pool)
+    .await
+    .expect("seed live attempt");
+
+    // 2. Open workflow run (ended_at IS NULL) blocks wf_range close.
+    let wf_run_id = uuid_in_range(wf_range.lower_id, 10);
+    insert_open_workflow_run(&pool, &wf_range, wf_run_id).await;
+
+    // 3. Pinned range (state = 5, purged_at IS NOT NULL) with no live work.
+    sql::query(
+        "UPDATE horsies_partition_ranges \
+         SET state = 5, purged_at = horsies_now() \
+         WHERE range_id = $1",
+    )
+    .bind(pinned_range.range_id)
+    .execute(&pool)
+    .await
+    .expect("mark range pinned");
+    let pinned_probe_id = uuid_in_range(pinned_range.lower_id, 1);
+    assert_eq!(
+        range_absence_reason(
+            &core,
+            StatementLog::Off,
+            1,
+            pinned_probe_id,
+            core.caller_work_deadline()
+        )
+        .await
+        .unwrap(),
+        RangeAbsenceReason::Pinned
+    );
+
+    // Run close: task_range and wf_range are blocked by live work; pinned_range closes!
+    let pass1 = close_eligible_ranges(&core, StatementLog::Off, &CloseOptions::default())
+        .await
+        .expect("first close pass");
+    assert!(
+        pass1
+            .outcomes
+            .contains(&RangeCloseOutcome::LiveWorkRemaining {
+                range_id: task_range.range_id,
+                retention_class_id: 1,
+            }),
+        "{pass1:?}"
+    );
+    assert!(
+        pass1
+            .outcomes
+            .contains(&RangeCloseOutcome::LiveWorkRemaining {
+                range_id: wf_range.range_id,
+                retention_class_id: 3,
+            }),
+        "{pass1:?}"
+    );
+    assert!(
+        pass1.outcomes.contains(&RangeCloseOutcome::Closed {
+            range_id: pinned_range.range_id,
+            retention_class_id: 1,
+        }),
+        "{pass1:?}"
+    );
+
+    // Confirm pinned range preserved its purged_at timestamp after closing.
+    let pinned_after = lookup_range_for_id(
+        &core,
+        StatementLog::Off,
+        1,
+        pinned_probe_id,
+        core.caller_work_deadline(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(matches!(
+        pinned_after.state,
+        RangeState::Closed {
+            purged_at: Some(_),
+            ..
+        }
+    ));
+
+    // Clear live attempt and finish open workflow run -> both ranges now close.
+    sql::query("DELETE FROM horsies_attempt_queue WHERE task_run_id = $1")
+        .bind(attempt_id)
+        .execute(&pool)
+        .await
+        .expect("delete live attempt");
+    finish_workflow_run(&pool, &wf_range, wf_run_id).await;
+
+    let pass2 = close_eligible_ranges(&core, StatementLog::Off, &CloseOptions::default())
+        .await
+        .expect("second close pass");
+    assert_eq!(pass2.closed_count(), 2, "{pass2:?}");
+    core.close();
+}
+
+/// Verifies the full drop lifecycle (`state 2 -> 3 -> 4`):
+/// - Does not drop before `closed_at + period_days`.
+/// - Under an open reader transaction, `DETACH CONCURRENTLY` hits session
+///   `lock_timeout` (`55P03`), leaves `inhdetachpending = true`, and returns
+///   `DetachDeferred`.
+/// - After the reader commits, the next pass runs `DETACH FINALIZE` + `DROP TABLE`
+///   across all leaves and preserves the `horsies_partition_ranges` row at
+///   `state = 4` with `dropped_at` set.
+/// - Workflow range drop drops all 13 fact leaves cleanly.
+#[tokio::test]
+async fn drop_pass_respects_period_handles_lock_timeout_and_finalizes_to_state_4() {
+    let pool = crate::test_support::migrated_pool().await;
+    let core = session_core_pool_for_test_url(pool.url(), 4);
+    register_period_class(&pool, 1, 1, 1, 1).await;
+    register_period_class(&pool, 3, 2, 1, 1).await;
+
+    let past = Utc::now() - ChronoDuration::days(5);
+    let task_range = covered_task_range(&core, 1, past).await;
+    let wf_range = covered_workflow_range(&core, 3, past).await;
+
+    // Close both ranges first.
+    let closed = close_eligible_ranges(&core, StatementLog::Off, &CloseOptions::default())
+        .await
+        .expect("close past ranges");
+    assert_eq!(closed.closed_count(), 2);
+
+    // Move closed_at to 12 hours ago (less than period_days = 1): must NOT drop.
+    sql::query(
+        "UPDATE horsies_partition_ranges \
+         SET closed_at = horsies_now() - interval '12 hours' \
+         WHERE range_id IN ($1, $2)",
+    )
+    .bind(task_range.range_id)
+    .bind(wf_range.range_id)
+    .execute(&pool)
+    .await
+    .expect("set non-expired closed_at");
+
+    let not_yet = drop_expired_ranges(&core, StatementLog::Off, &DropOptions::default())
+        .await
+        .expect("drop pass before period expiry");
+    assert!(not_yet.fact_outcomes.is_empty(), "{not_yet:?}");
+    let first_task_leaf =
+        period_leaf_name(TASK_FACT_TABLES[0].table_name, 1, task_range.lower_date).unwrap();
+    assert!(relation_exists(&pool, first_task_leaf.as_str()).await);
+
+    // Expire task_range (closed 2 days ago >= 1 day period).
+    sql::query(
+        "UPDATE horsies_partition_ranges \
+         SET closed_at = horsies_now() - interval '2 days' \
+         WHERE range_id = $1",
+    )
+    .bind(task_range.range_id)
+    .execute(&pool)
+    .await
+    .expect("expire task range");
+
+    // Hold an open reader transaction on horsies_task_runs so DETACH CONCURRENTLY
+    // sets inhdetachpending = true and hits session lock_timeout (55P03).
+    let reader = crate::test_support::connect(pool.url()).await;
+    reader
+        .batch_execute("BEGIN")
+        .await
+        .expect("begin reader tx");
+    let _count: i64 = reader
+        .query_one("SELECT count(*) FROM horsies_task_runs", &[])
+        .await
+        .expect("read horsies_task_runs")
+        .get(0);
+
+    let deferred = drop_expired_ranges(
+        &core,
+        StatementLog::Off,
+        &DropOptions {
+            detach_lock_timeout_ms: 150,
+            ..DropOptions::default()
+        },
+    )
+    .await
+    .expect("drop pass under open reader");
+
+    assert_eq!(
+        deferred.fact_outcomes,
+        vec![RangeDropOutcome::DetachDeferred {
+            range_id: task_range.range_id,
+            retention_class_id: 1,
+            pending_leaf: first_task_leaf.as_str().to_owned(),
+        }]
+    );
+
+    // Confirm pg_inherits.inhdetachpending = true and catalog state = 3.
+    let pending: bool = sql::query_scalar(
+        "SELECT i.inhdetachpending \
+         FROM pg_inherits i \
+         JOIN pg_class c ON c.oid = i.inhrelid \
+         JOIN pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = current_schema() AND c.relname = $1",
+    )
+    .bind(first_task_leaf.as_str())
+    .fetch_one(&pool)
+    .await
+    .expect("read inhdetachpending");
+    assert!(pending, "expected inhdetachpending = true after 55P03");
+
+    let probe_id = uuid_in_range(task_range.lower_id, 1);
+    let mid_row = lookup_range_for_id(
+        &core,
+        StatementLog::Off,
+        1,
+        probe_id,
+        core.caller_work_deadline(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(matches!(mid_row.state, RangeState::Detaching { .. }));
+    assert_eq!(
+        range_absence_reason(
+            &core,
+            StatementLog::Off,
+            1,
+            probe_id,
+            core.caller_work_deadline()
+        )
+        .await
+        .unwrap(),
+        RangeAbsenceReason::LostToRetention
+    );
+
+    // End the reader transaction, then run drop again -> FINALIZE + DROP to state 4.
+    reader
+        .batch_execute("COMMIT")
+        .await
+        .expect("commit reader tx");
+    drop(reader);
+
+    let finalized = drop_expired_ranges(&core, StatementLog::Off, &DropOptions::default())
+        .await
+        .expect("finalize and drop pass");
+    assert_eq!(
+        finalized.fact_outcomes,
+        vec![RangeDropOutcome::FinalizedAndDropped {
+            range_id: task_range.range_id,
+            retention_class_id: 1,
+            leaves_finalized: 1,
+            leaves_dropped: 5,
+        }]
+    );
+
+    for spec in TASK_FACT_TABLES {
+        let leaf = period_leaf_name(spec.table_name, 1, task_range.lower_date).unwrap();
+        assert!(
+            !relation_exists(&pool, leaf.as_str()).await,
+            "{leaf} should have been dropped"
+        );
+    }
+
+    // Catalog row stays permanently at state = 4 with dropped_at set.
+    let final_row = lookup_range_for_id(
+        &core,
+        StatementLog::Off,
+        1,
+        probe_id,
+        core.caller_work_deadline(),
+    )
+    .await
+    .unwrap()
+    .expect("dropped catalog row must be kept permanently");
+    assert!(matches!(final_row.state, RangeState::Dropped { .. }));
+    assert_eq!(
+        range_absence_reason(
+            &core,
+            StatementLog::Off,
+            1,
+            probe_id,
+            core.caller_work_deadline()
+        )
+        .await
+        .unwrap(),
+        RangeAbsenceReason::LostToRetention
+    );
+
+    // Expire workflow range and drop all 13 leaves.
+    sql::query(
+        "UPDATE horsies_partition_ranges \
+         SET closed_at = horsies_now() - interval '2 days' \
+         WHERE range_id = $1",
+    )
+    .bind(wf_range.range_id)
+    .execute(&pool)
+    .await
+    .expect("expire workflow range");
+
+    let wf_drop = drop_expired_ranges(&core, StatementLog::Off, &DropOptions::default())
+        .await
+        .expect("drop expired workflow range");
+    assert_eq!(
+        wf_drop.fact_outcomes,
+        vec![RangeDropOutcome::Dropped {
+            range_id: wf_range.range_id,
+            retention_class_id: 3,
+            leaves_dropped: 13,
+        }]
+    );
+    for spec in ALL_FACT_TABLES {
+        let leaf = period_leaf_name(spec.table_name, 3, wf_range.lower_date).unwrap();
+        assert!(
+            !relation_exists(&pool, leaf.as_str()).await,
+            "{leaf} should have been dropped"
+        );
+    }
+    core.close();
+}
+
+/// Verifies feed leaf creation (`horsies_feed_make_leaf`) and feed leaf drop
+/// (`horsies_feed_drop_decision` -> `DETACH CONCURRENTLY` -> `DROP TABLE` ->
+/// `state = 3`), including reader lag gating.
+#[tokio::test]
+async fn feed_leaf_creation_and_drop_decision_lifecycle() {
+    let pool = crate::test_support::migrated_pool().await;
+    let core = session_core_pool_for_test_url(pool.url(), 4);
+
+    // Provision leaves of width 10 covering position 10 via the feed guard.
+    let leaf1 = covered_feed_leaf(&core, 10, 10).await;
+    assert_eq!(leaf1.lower_position, 1);
+    assert_eq!(leaf1.upper_position, 11);
+    assert!(relation_exists(&pool, &leaf1.leaf_name).await);
+
+    // Also confirm coverage pass respects feed_counter and creates remaining lead leaves.
+    let cov = ensure_partition_coverage(
+        &core,
+        StatementLog::Off,
+        &CoverageOptions {
+            feed_leaf_positions: 10,
+            feed_leaves_ahead: 2,
+            ..CoverageOptions::default()
+        },
+    )
+    .await
+    .expect("coverage creates feed lead leaves");
+    let attached_count: i64 =
+        sql::query_scalar("SELECT count(*) FROM horsies_feed_leaves WHERE state = 1")
+            .fetch_one(&pool)
+            .await
+            .expect("count attached feed leaves");
+    assert!(
+        attached_count >= 3,
+        "cov={cov:?}, attached={attached_count}"
+    );
+
+    // Populate the top position (10) of leaf 1 with an event sequenced 10 days ago
+    // and advance horsies_feed_counter.next_position to 11 so leaf 1 is full.
+    insert_feed_event_row(&pool, &leaf1, 10, 10).await;
+    sql::query("UPDATE horsies_feed_counter SET next_position = 11")
+        .execute(&pool)
+        .await
+        .expect("advance feed counter past leaf 1");
+
+    // Register a reader at position 1 with max_lag = 20 days -> blocks drop!
+    sql::query(
+        "INSERT INTO horsies_feed_readers (reader_id, position, moved_at, max_lag, name) \
+         VALUES (1, 1, horsies_now(), interval '20 days', 'slow-reader')",
+    )
+    .execute(&pool)
+    .await
+    .expect("register slow feed reader");
+
+    let blocked = drop_expired_feed_leaves(&core, StatementLog::Off, &DropOptions::default())
+        .await
+        .expect("feed drop blocked by reader");
+    assert!(blocked.is_empty(), "{blocked:?}");
+    assert!(relation_exists(&pool, &leaf1.leaf_name).await);
+
+    // Advance the reader past leaf 1 (position = 11) -> leaf 1 drops cleanly!
+    sql::query("UPDATE horsies_feed_readers SET position = 11 WHERE reader_id = 1")
+        .execute(&pool)
+        .await
+        .expect("advance reader past leaf 1");
+
+    let dropped = drop_expired_feed_leaves(&core, StatementLog::Off, &DropOptions::default())
+        .await
+        .expect("feed drop succeeds");
+    assert_eq!(
+        dropped,
+        vec![FeedLeafDropOutcome::Dropped {
+            lower_position: 1,
+            upper_position: 11,
+            leaf_name: leaf1.leaf_name.clone(),
+            finalized: false,
+        }]
+    );
+    assert!(!relation_exists(&pool, &leaf1.leaf_name).await);
+
+    let (dropped_below, leaf_state, has_dropped_at): (i64, i16, bool) = sql::query_as(
+        "SELECT \
+             (SELECT dropped_below FROM horsies_feed_counter), \
+             state, \
+             dropped_at IS NOT NULL \
+         FROM horsies_feed_leaves \
+         WHERE lower_position = 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("verify feed catalog state after drop");
+    assert_eq!(dropped_below, 11);
+    assert_eq!(leaf_state, 3);
+    assert!(has_dropped_at);
+    core.close();
+}
+
+/// Verifies the 32-page open-leaf `ANALYZE` rule:
+/// - Empty open leaves are NEVER analyzed (`last_analyze IS NULL`).
+/// - After filling an open leaf to `>= 32` heap pages (`256 KiB`),
+///   `analyze_grown_open_leaves` analyzes it once (`last_analyze IS NOT NULL`).
+/// - A subsequent pass performs 0 analyses.
+#[tokio::test]
+async fn thirty_two_page_analyze_skips_empty_and_analyzes_grown_leaf_once() {
+    let pool = crate::test_support::migrated_pool().await;
+    let core = session_core_pool_for_test_url(pool.url(), 4);
+    register_period_class(&pool, 1, 1, 14, 1).await;
+
+    let covered = covered_task_range(&core, 1, Utc::now()).await;
+    let leaf = period_leaf_name(TASK_FACT_TABLES[0].table_name, 1, covered.lower_date).unwrap();
+
+    // Empty open leaf must NOT be analyzed.
+    let pass1 = analyze_grown_open_leaves(&core, StatementLog::Off, &AnalyzeOptions::default())
+        .await
+        .expect("analyze pass on empty leaves");
+    assert!(pass1.leaves_analyzed.is_empty(), "{pass1:?}");
+    let last_analyze_before: Option<chrono::DateTime<Utc>> =
+        sql::query_scalar("SELECT last_analyze FROM pg_stat_user_tables WHERE relname = $1")
+            .bind(leaf.as_str())
+            .fetch_optional(&pool)
+            .await
+            .expect("read pg_stat_user_tables before")
+            .flatten();
+    assert!(last_analyze_before.is_none());
+
+    // Fill the open horsies_task_runs leaf beyond 32 heap pages (256 KiB)
+    // using deterministic UUIDs inside [covered.lower_id, covered.upper_id).
+    let lower_ms = uuid_timestamp_millis(covered.lower_id);
+    let ids: Vec<Uuid> = (1_i64..=3_000_i64)
+        .map(|offset| {
+            let mut bytes = boundary_uuid_from_millis((lower_ms + offset) as u64).into_bytes();
+            bytes[12..16].copy_from_slice(&(offset as u32).to_be_bytes());
+            Uuid::from_bytes(bytes)
+        })
+        .collect();
+    sql::query(
+        "INSERT INTO horsies_task_runs \
+             (id, workflow_run_id, sent_by_workflow_run_id, limit_key_digest, request_digest, \
+              key_digest, rerun_of_task_run_id, rerun_root_task_run_id, fire_command_id, \
+              trace_id, sent_at, due_at, deadline, task_name_id, route_id, options_id, \
+              step_seq, sent_by_step_seq, run_limit_id, schedule_name_id, skipped_before, \
+              priority, max_attempts, retention_class_id, origin, hook_index, fired_by, \
+              deadline_scope, invocation, input, trace_carrier, key_text) \
+         SELECT \
+             u, NULL, NULL, NULL, u, \
+             NULL, NULL, NULL, NULL, \
+             NULL, horsies_now(), horsies_now(), NULL, 1, 1, 1, \
+             NULL, NULL, NULL, NULL, NULL, \
+             50, 3, $2, 1, NULL, NULL, \
+             NULL, 1, '\\x00'::bytea, NULL, NULL \
+         FROM unnest($1::uuid[]) AS u",
+    )
+    .bind(&ids)
+    .bind(covered.retention_class_id)
+    .execute(&pool)
+    .await
+    .expect("bulk seed horsies_task_runs leaf past 32 heap pages");
+
+    let size_bytes: i64 = sql::query_scalar("SELECT pg_relation_size($1::regclass)")
+        .bind(leaf.as_str())
+        .fetch_one(&pool)
+        .await
+        .expect("read pg_relation_size");
+    assert!(
+        size_bytes >= 32 * 8_192,
+        "expected leaf {leaf} >= 256 KiB, got {size_bytes} bytes"
+    );
+
+    // First analyze pass after crossing 32 pages analyzes the leaf once.
+    let pass2 = analyze_grown_open_leaves(&core, StatementLog::Off, &AnalyzeOptions::default())
+        .await
+        .expect("analyze pass on grown leaf");
+    assert_eq!(pass2.leaves_analyzed, vec![leaf.as_str().to_owned()]);
+
+    let last_analyze_after: Option<chrono::DateTime<Utc>> =
+        sql::query_scalar("SELECT last_analyze FROM pg_stat_user_tables WHERE relname = $1")
+            .bind(leaf.as_str())
+            .fetch_one(&pool)
+            .await
+            .expect("read pg_stat_user_tables after");
+    assert!(
+        last_analyze_after.is_some(),
+        "expected last_analyze to be populated after ANALYZE"
+    );
+
+    // Second analyze pass performs 0 analyses.
+    let pass3 = analyze_grown_open_leaves(&core, StatementLog::Off, &AnalyzeOptions::default())
+        .await
+        .expect("second analyze pass on already-analyzed leaf");
+    assert!(pass3.leaves_analyzed.is_empty(), "{pass3:?}");
+    core.close();
+}
+
+/// Verifies `run_partition_maintenance_pass` orchestrates coverage, close,
+/// drop, and analyze end-to-end, and that a drop pass encountering unexpected
+/// live work on a closed range safely reopens the range instead of dropping it.
+#[tokio::test]
+async fn full_maintenance_pass_and_drop_live_work_safety_reopen() {
+    let pool = crate::test_support::migrated_pool().await;
+    let core = session_core_pool_for_test_url(pool.url(), 4);
+    register_period_class(&pool, 1, 1, 1, 1).await;
+
+    // Seed an expired closed range that unexpectedly still has a live attempt
+    // in horsies_attempt_queue: drop must reopen it (state = 1, closed_at = NULL)
+    // and keep all 5 leaves intact.
+    let past = Utc::now() - ChronoDuration::days(6);
+    let guarded_range = covered_task_range(&core, 1, past).await;
+    sql::query(
+        "UPDATE horsies_partition_ranges \
+         SET state = 2, closed_at = horsies_now() - interval '2 days' \
+         WHERE range_id = $1",
+    )
+    .bind(guarded_range.range_id)
+    .execute(&pool)
+    .await
+    .expect("force range closed");
+
+    let live_id = uuid_in_range(guarded_range.lower_id, 42);
+    sql::query(
+        "INSERT INTO horsies_attempt_queue \
+             (task_run_id, workflow_run_id, limit_key_digest, due_at, arrives_at, lease_until, \
+              claimed_at, parked_at, claim_generation, limit_wait_seq, begun_at, \
+              stop_requested_at, deadline, route_id, worker_id, task_name_id, run_limit_id, \
+              priority, state, attempt, claims, origin, suspect_count, stop_cause, \
+              retention_class_id, queue_stripe, cluster_stripe) \
+         VALUES \
+             ($1, NULL, NULL, horsies_now(), NULL, NULL, \
+              NULL, NULL, NULL, NULL, NULL, \
+              NULL, NULL, 1, NULL, 1, NULL, \
+              50, 1, 1, 0, 1, 0, NULL, \
+              1, NULL, NULL)",
+    )
+    .bind(live_id)
+    .execute(&pool)
+    .await
+    .expect("seed unexpected live attempt on closed range");
+
+    let report = run_partition_maintenance_pass(
+        &core,
+        StatementLog::Off,
+        &CoverageOptions::default(),
+        &CloseOptions::default(),
+        &DropOptions::default(),
+        &AnalyzeOptions::default(),
+    )
+    .await
+    .expect("full maintenance pass succeeds");
+
+    assert!(report.coverage.leaves_attached >= 15);
+    assert!(
+        report
+            .drop
+            .fact_outcomes
+            .contains(&RangeDropOutcome::ReopenedDueToLiveWork {
+                range_id: guarded_range.range_id,
+                retention_class_id: 1,
+            }),
+        "{:?}",
+        report.drop
+    );
+
+    let after = lookup_range_for_id(
+        &core,
+        StatementLog::Off,
+        1,
+        live_id,
+        core.caller_work_deadline(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(after.state, RangeState::Open);
+    for spec in TASK_FACT_TABLES {
+        let leaf = period_leaf_name(spec.table_name, 1, guarded_range.lower_date).unwrap();
+        assert!(
+            relation_exists(&pool, leaf.as_str()).await,
+            "{leaf} must stay"
+        );
+    }
+    core.close();
+}

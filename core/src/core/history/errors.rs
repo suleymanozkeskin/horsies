@@ -4,27 +4,12 @@ use crate::broker::core_rows::RowDecodeError;
 use crate::broker::is_retryable_statement_failure;
 use crate::db::StatementFailure;
 
-/// The SQLSTATE of a statement that needs a history leaf that is missing.
-/// Two checks raise it:
-/// - a terminal write whose row no history leaf can take: the class
-///   partition or the leaf of the row's UTC day does not exist, or the leaf
-///   is detached or being detached (`horsies_require_history_leaf`,
-///   `core/baseline/0006_history_functions.sql`, replaced by
-///   `core/migrations/1023_history_leaf_detached.sql`). The message names
-///   the class and the missing range; DETAIL names the missing relation.
-/// - a published history reader that names a leaf whose relation is gone
-///   (`horsies_render_history_reader`, replaced by
-///   `core/migrations/1031_history_readers_refuse_a_missing_leaf.sql`): the
-///   duplicate guard of each move, the provenance reader of a repeat send, a
-///   send or a rerun in a caller's transaction, a cancel, and the detail and
-///   result reads. The message names the reader; DETAIL names the relation.
+/// The SQLSTATE raised when a statement requires a partition leaf that is
+/// missing, detached, or being detached.
 ///
-/// Nothing of the statement committed. The code is in class 55, object not
-/// in prerequisite state, so the statement is retryable: the next coverage
-/// pass (the schema install, the worker start, the reaper, and the early
-/// pass that a worker starts when an end write meets this refusal) creates
-/// the leaf, or publishes the readers without a leaf that it cannot create,
-/// and the same statement then succeeds.
+/// Nothing of the statement committed. The code is in class 55 (object not in
+/// prerequisite state), so the statement is retryable once a coverage pass
+/// creates and attaches the missing leaf.
 pub const HISTORY_LEAF_MISSING_SQLSTATE: &str = "55H01";
 
 /// Whether a failed statement was refused because a history leaf that it

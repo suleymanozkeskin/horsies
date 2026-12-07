@@ -1,111 +1,189 @@
-//! Canonical names for runtime-created history relations and indexes.
+//! Runtime naming and non-blocking leaf DDL builders for period fact leaves
+//! and sequenced event feed leaves.
 
-use chrono::{DateTime, Utc};
+use chrono::NaiveDate;
 
-use crate::core::history::commands::{is_safe_identifier, HistoryCommandError, LeafRef};
+use crate::core::history::ddl::classes::class_partition_name;
 use crate::core::history::errors::HistoryError;
-use crate::core::python_text::python_isoformat_utc;
+use crate::core::history::names::{FactTableSpec, FEED_EVENTS};
+use crate::core::history::periods::{boundary_uuid, leaf_name_date_suffix};
+use crate::db::{PartitionDdl, SqlIdentifier};
 
-pub const ORDERING_INDEX_COLUMN: &str = "enqueued_at";
+/// Derives the period leaf relation name
+/// `<table_name>_c<class_id>_<YYYYMMDD>` and validates that it fits PostgreSQL's
+/// 63-byte identifier limit.
+pub fn period_leaf_name(
+    table_name: &str,
+    class_id: i16,
+    lower_date: NaiveDate,
+) -> Result<SqlIdentifier, HistoryError> {
+    let class_parent = class_partition_name(table_name, class_id)?;
+    let name = format!(
+        "{}_{}",
+        class_parent.as_str(),
+        leaf_name_date_suffix(lower_date)
+    );
+    SqlIdentifier::parse(&name).map_err(|error| {
+        HistoryError::contract(format!(
+            "period leaf name {name:?} for table {table_name:?} is invalid: {error}"
+        ))
+    })
+}
 
-pub fn daily_leaf_name(
-    parent_name: &str,
-    lower: DateTime<Utc>,
-) -> Result<String, HistoryCommandError> {
-    let name = format!("{parent_name}_{}", lower.format("%Y_%m_%d"));
-    if !is_safe_identifier(&name) {
-        return Err(HistoryCommandError::Invalid(
-            "derived leaf name must be a safe PostgreSQL identifier",
-        ));
+/// Derives the pre-validated range CHECK constraint name `<leaf>_range`.
+pub fn leaf_range_constraint_name(leaf: &SqlIdentifier) -> Result<SqlIdentifier, HistoryError> {
+    let name = format!("{}_range", leaf.as_str());
+    SqlIdentifier::parse(&name).map_err(|error| {
+        HistoryError::contract(format!(
+            "range constraint name {name:?} is invalid: {error}"
+        ))
+    })
+}
+
+/// Derives the feed leaf relation name `horsies_feed_events_p<lower_position>`.
+pub fn feed_leaf_name(lower_position: i64) -> Result<SqlIdentifier, HistoryError> {
+    if lower_position < 1 {
+        return Err(HistoryError::contract(format!(
+            "feed leaf lower_position must be >= 1, got {lower_position}"
+        )));
     }
-    Ok(name)
+    let name = format!("{FEED_EVENTS}_p{lower_position}");
+    SqlIdentifier::parse(&name).map_err(|error| {
+        HistoryError::contract(format!("feed leaf name {name:?} is invalid: {error}"))
+    })
 }
 
-pub fn leaf_id_index_name(leaf_name: &str) -> String {
-    format!("{leaf_name}_task_idx")
+/// The three DDL statements that create and non-blockingly attach one period
+/// leaf partition.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeafAttachPlan {
+    pub class_partition: SqlIdentifier,
+    pub leaf: SqlIdentifier,
+    pub constraint_name: SqlIdentifier,
+    pub create_plain: PartitionDdl,
+    pub add_check: PartitionDdl,
+    pub attach: PartitionDdl,
 }
 
-pub fn leaf_enqueued_index_name(leaf_name: &str) -> String {
-    format!("{leaf_name}_enqueued_idx")
-}
-
-pub fn render_daily_leaf_ddl(parent_name: &str, leaf: &LeafRef) -> Result<String, HistoryError> {
-    require_safe_identifier(parent_name, "daily-leaf parent")?;
-    require_safe_identifier(leaf.leaf_name(), "daily leaf")?;
-    Ok(format!(
-        "CREATE TABLE {}\n    PARTITION OF {}\n    FOR VALUES FROM ('{}') TO ('{}')",
-        leaf.leaf_name(),
-        parent_name,
-        python_isoformat_utc(leaf.bounds().lower()),
-        python_isoformat_utc(leaf.bounds().upper()),
-    ))
-}
-
-pub fn render_leaf_id_index_ddl(leaf_name: &str) -> Result<String, HistoryError> {
-    render_leaf_index_ddl(leaf_name, &leaf_id_index_name(leaf_name), "task_id")
-}
-
-pub fn render_leaf_enqueued_index_ddl(leaf_name: &str) -> Result<String, HistoryError> {
-    render_leaf_index_ddl(
-        leaf_name,
-        &leaf_enqueued_index_name(leaf_name),
-        ORDERING_INDEX_COLUMN,
-    )
-}
-
-fn render_leaf_index_ddl(
-    leaf_name: &str,
-    index_name: &str,
-    column: &str,
-) -> Result<String, HistoryError> {
-    require_safe_identifier(leaf_name, "index leaf")?;
-    require_safe_identifier(index_name, "derived index")?;
-    Ok(format!(
-        "CREATE INDEX {index_name} ON {leaf_name} ({column})"
-    ))
-}
-
-fn require_safe_identifier(value: &str, label: &str) -> Result<(), HistoryError> {
-    if is_safe_identifier(value) {
-        Ok(())
-    } else {
-        Err(HistoryError::contract(format!(
-            "{label} {value:?} is not a safe PostgreSQL identifier"
-        )))
+/// Builds the non-blocking leaf creation plan for `(spec, class_id, [lower_date, upper_date))`.
+pub fn build_leaf_attach_plan(
+    spec: FactTableSpec,
+    class_id: i16,
+    lower_date: NaiveDate,
+    upper_date: NaiveDate,
+) -> Result<LeafAttachPlan, HistoryError> {
+    if lower_date >= upper_date {
+        return Err(HistoryError::contract(format!(
+            "leaf window lower_date ({lower_date}) must be strictly before upper_date ({upper_date})"
+        )));
     }
+    let parent = SqlIdentifier::parse(spec.table_name).map_err(|error| {
+        HistoryError::contract(format!(
+            "invalid parent table {:?}: {error}",
+            spec.table_name
+        ))
+    })?;
+    let id_column = SqlIdentifier::parse(spec.id_column).map_err(|error| {
+        HistoryError::contract(format!("invalid id column {:?}: {error}", spec.id_column))
+    })?;
+    let class_partition = class_partition_name(spec.table_name, class_id)?;
+    let leaf = period_leaf_name(spec.table_name, class_id, lower_date)?;
+    let constraint_name = leaf_range_constraint_name(&leaf)?;
+    let lower_id = boundary_uuid(lower_date);
+    let upper_id = boundary_uuid(upper_date);
+
+    let create_plain = PartitionDdl::CreatePlainLeafLike {
+        leaf: leaf.clone(),
+        parent,
+        storage: spec.storage,
+    };
+    let add_check = PartitionDdl::AddLeafRangeCheck {
+        leaf: leaf.clone(),
+        constraint_name: constraint_name.clone(),
+        class_id,
+        id_column,
+        lower_id,
+        upper_id,
+    };
+    let attach = PartitionDdl::AttachPartitionRange {
+        class_partition: class_partition.clone(),
+        leaf: leaf.clone(),
+        lower_id,
+        upper_id,
+    };
+
+    Ok(LeafAttachPlan {
+        class_partition,
+        leaf,
+        constraint_name,
+        create_plain,
+        add_check,
+        attach,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::history::commands::{LeafBounds, LeafRef};
+    use crate::core::history::names::{ALL_FACT_TABLES, WORKFLOW_FACT_TABLES};
+    use crate::db::MAX_IDENTIFIER_BYTES;
 
     #[test]
-    fn runtime_ddl_is_canonical_and_rejects_unsafe_derived_names() {
-        let lower = DateTime::parse_from_rfc3339("2026-08-11T00:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
-        let upper = lower + chrono::Duration::days(1);
-        let parent = "horsies_task_history_standard_30d";
-        let leaf_name = daily_leaf_name(parent, lower).unwrap();
-        let leaf = LeafRef::new(
-            &leaf_name,
-            "standard_30d",
-            LeafBounds::new(lower, upper).unwrap(),
-        )
-        .unwrap();
+    fn all_thirteen_fact_tables_fit_postgres_identifier_limit_with_range_check() {
+        let lower = NaiveDate::from_ymd_opt(9999, 12, 30).unwrap();
+        let upper = NaiveDate::from_ymd_opt(9999, 12, 31).unwrap();
+        for spec in ALL_FACT_TABLES {
+            let plan = build_leaf_attach_plan(spec, i16::MAX, lower, upper).unwrap();
+            assert!(
+                plan.class_partition.as_str().len() <= MAX_IDENTIFIER_BYTES,
+                "{}",
+                plan.class_partition
+            );
+            assert!(
+                plan.leaf.as_str().len() <= MAX_IDENTIFIER_BYTES,
+                "{}",
+                plan.leaf
+            );
+            assert!(
+                plan.constraint_name.as_str().len() <= MAX_IDENTIFIER_BYTES,
+                "{}",
+                plan.constraint_name
+            );
+        }
+    }
+
+    #[test]
+    fn workflow_steps_attach_plan_sets_fillfactor_63_and_range_check() {
+        let lower = NaiveDate::from_ymd_opt(2026, 12, 7).unwrap();
+        let upper = NaiveDate::from_ymd_opt(2026, 12, 8).unwrap();
+        let plan = build_leaf_attach_plan(WORKFLOW_FACT_TABLES[1], 3, lower, upper).unwrap();
+        assert_eq!(plan.leaf.as_str(), "horsies_workflow_run_steps_c3_20261207");
+        assert!(plan.create_plain.sql().contains("fillfactor = 63"));
+        assert!(plan
+            .add_check
+            .sql()
+            .contains("CHECK (retention_class_id = 3 AND workflow_run_id >="));
+        assert!(plan.attach.sql().contains(
+            "ALTER TABLE horsies_workflow_run_steps_c3 \
+             ATTACH PARTITION horsies_workflow_run_steps_c3_20261207"
+        ));
+    }
+
+    #[test]
+    fn feed_leaf_names_validate_positive_positions() {
         assert_eq!(
-            render_daily_leaf_ddl(parent, &leaf).unwrap(),
-            "CREATE TABLE horsies_task_history_standard_30d_2026_08_11\n    PARTITION OF horsies_task_history_standard_30d\n    FOR VALUES FROM ('2026-08-11T00:00:00+00:00') TO ('2026-08-12T00:00:00+00:00')"
+            feed_leaf_name(1).unwrap().as_str(),
+            "horsies_feed_events_p1"
         );
         assert_eq!(
-            render_leaf_id_index_ddl(&leaf_name).unwrap(),
-            "CREATE INDEX horsies_task_history_standard_30d_2026_08_11_task_idx ON horsies_task_history_standard_30d_2026_08_11 (task_id)"
+            feed_leaf_name(67_108_865).unwrap().as_str(),
+            "horsies_feed_events_p67108865"
         );
         assert_eq!(
-            render_leaf_enqueued_index_ddl(&leaf_name).unwrap(),
-            "CREATE INDEX horsies_task_history_standard_30d_2026_08_11_enqueued_idx ON horsies_task_history_standard_30d_2026_08_11 (enqueued_at)"
+            feed_leaf_name(i64::MAX).unwrap().as_str().len(),
+            "horsies_feed_events_p".len() + i64::MAX.to_string().len()
         );
-        assert!(render_leaf_enqueued_index_ddl(&"a".repeat(55)).is_err());
+        assert!(feed_leaf_name(0).is_err());
+        assert!(feed_leaf_name(-5).is_err());
     }
 }

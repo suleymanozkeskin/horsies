@@ -1,355 +1,393 @@
-//! Exhaustive partition-maintenance outcomes and refusals.
+//! Typed range states, absence reasons, and pass outcome reports for
+//! partition maintenance.
 
 use chrono::{DateTime, Utc};
+use uuid::Uuid;
 
 use crate::core::history::errors::HistoryError;
 
-/// Why a leaf's catalog row and relation disagree with the expected leaf.
-/// The leaf-creation functions of `0008_history_maintenance_functions.sql`
-/// (`horsies_history_leaf_state`, `horsies_create_history_leaf`) and the leaf
-/// inspection of `0006_history_functions.sql` (`horsies_inspect_history_leaf`)
-/// name the same kinds.
+/// Lifecycle state of one row in `horsies_partition_ranges`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CatalogConflictKind {
-    RelationWithoutCatalog,
-    MetadataMismatch,
-    PhysicalNonconformant,
-    /// A finite leaf's catalog row has an open lower bound.
-    OpenLowerBound,
-    /// The catalog recorded a drop and the relation exists.
-    DroppedRelationExists,
-    /// The leaf is attached to a parent other than its class parent.
-    ForeignParent,
-    /// The catalog recorded a detach and the leaf is attached.
-    DetachRecordedWhileAttached,
-    /// The parent relation does not exist.
-    ParentMissing,
-    /// Another relation holds a canonical index name of the leaf.
-    ForeignIndex,
-    /// The catalog row matches and the relation is gone.
-    CatalogWithoutRelation,
-    /// The static forever leaf has no catalog row and no relation.
-    StaticLeafMissing,
+pub enum RangeState {
+    /// `state = 1`: open for new admissions and live work.
+    Open,
+    /// `state = 2`: closed; no new live work may enter, waiting for period expiry.
+    Closed {
+        closed_at: DateTime<Utc>,
+        purged_at: Option<DateTime<Utc>>,
+    },
+    /// `state = 3`: leaves are being detached concurrently prior to drop.
+    Detaching {
+        closed_at: DateTime<Utc>,
+        purged_at: Option<DateTime<Utc>>,
+    },
+    /// `state = 4`: all leaves dropped; row kept permanently for absence attribution.
+    Dropped {
+        closed_at: DateTime<Utc>,
+        purged_at: Option<DateTime<Utc>>,
+        dropped_at: DateTime<Utc>,
+    },
+    /// `state = 5`: admission sealed and pinned-leaf purge active.
+    Pinned { purged_at: DateTime<Utc> },
 }
 
-impl CatalogConflictKind {
-    /// The name the database functions use.
-    pub fn as_str(self) -> &'static str {
+impl RangeState {
+    /// Smallint state code stored in `horsies_partition_ranges.state`.
+    pub const fn code(self) -> i16 {
         match self {
-            Self::RelationWithoutCatalog => "RELATION_WITHOUT_CATALOG",
-            Self::MetadataMismatch => "METADATA_MISMATCH",
-            Self::PhysicalNonconformant => "PHYSICAL_NONCONFORMANT",
-            Self::OpenLowerBound => "OPEN_LOWER_BOUND",
-            Self::DroppedRelationExists => "DROPPED_RELATION_EXISTS",
-            Self::ForeignParent => "FOREIGN_PARENT",
-            Self::DetachRecordedWhileAttached => "DETACH_RECORDED_WHILE_ATTACHED",
-            Self::ParentMissing => "PARENT_MISSING",
-            Self::ForeignIndex => "FOREIGN_INDEX",
-            Self::CatalogWithoutRelation => "CATALOG_WITHOUT_RELATION",
-            Self::StaticLeafMissing => "STATIC_LEAF_MISSING",
+            Self::Open => 1,
+            Self::Closed { .. } => 2,
+            Self::Detaching { .. } => 3,
+            Self::Dropped { .. } => 4,
+            Self::Pinned { .. } => 5,
         }
     }
 
-    /// The kind of a database name; another name is `HistoryError::Contract`.
-    pub fn parse(value: &str) -> Result<Self, HistoryError> {
-        match value {
-            "RELATION_WITHOUT_CATALOG" => Ok(Self::RelationWithoutCatalog),
-            "METADATA_MISMATCH" => Ok(Self::MetadataMismatch),
-            "PHYSICAL_NONCONFORMANT" => Ok(Self::PhysicalNonconformant),
-            "OPEN_LOWER_BOUND" => Ok(Self::OpenLowerBound),
-            "DROPPED_RELATION_EXISTS" => Ok(Self::DroppedRelationExists),
-            "FOREIGN_PARENT" => Ok(Self::ForeignParent),
-            "DETACH_RECORDED_WHILE_ATTACHED" => Ok(Self::DetachRecordedWhileAttached),
-            "PARENT_MISSING" => Ok(Self::ParentMissing),
-            "FOREIGN_INDEX" => Ok(Self::ForeignIndex),
-            "CATALOG_WITHOUT_RELATION" => Ok(Self::CatalogWithoutRelation),
-            "STATIC_LEAF_MISSING" => Ok(Self::StaticLeafMissing),
-            unknown => Err(HistoryError::contract(format!(
-                "catalog conflict kind {unknown:?} is not a known kind"
+    /// Decodes a `horsies_partition_ranges` row's state and timestamps,
+    /// enforcing the schema state invariants.
+    pub fn from_stored(
+        state: i16,
+        closed_at: Option<DateTime<Utc>>,
+        purged_at: Option<DateTime<Utc>>,
+        dropped_at: Option<DateTime<Utc>>,
+    ) -> Result<Self, HistoryError> {
+        match state {
+            1 => match (closed_at, purged_at, dropped_at) {
+                (None, None, None) => Ok(Self::Open),
+                _ => Err(HistoryError::contract(
+                    "open partition range row has unexpected close/purge/drop timestamp",
+                )),
+            },
+            2 => match (closed_at, dropped_at) {
+                (Some(closed_at), None) => Ok(Self::Closed {
+                    closed_at,
+                    purged_at,
+                }),
+                _ => Err(HistoryError::contract(
+                    "closed partition range row must have closed_at and no dropped_at",
+                )),
+            },
+            3 => match (closed_at, dropped_at) {
+                (Some(closed_at), None) => Ok(Self::Detaching {
+                    closed_at,
+                    purged_at,
+                }),
+                _ => Err(HistoryError::contract(
+                    "detaching partition range row must have closed_at and no dropped_at",
+                )),
+            },
+            4 => match (closed_at, dropped_at) {
+                (Some(closed_at), Some(dropped_at)) => Ok(Self::Dropped {
+                    closed_at,
+                    purged_at,
+                    dropped_at,
+                }),
+                _ => Err(HistoryError::contract(
+                    "dropped partition range row must have closed_at and dropped_at",
+                )),
+            },
+            5 => match (closed_at, purged_at, dropped_at) {
+                (None, Some(purged_at), None) => Ok(Self::Pinned { purged_at }),
+                _ => Err(HistoryError::contract(
+                    "pinned partition range row must have purged_at and neither closed_at nor dropped_at",
+                )),
+            },
+            other => Err(HistoryError::contract(format!(
+                "unknown horsies_partition_ranges.state code {other}"
             ))),
         }
     }
 }
 
+/// What a partition range row implies when a record lookup finds no row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LeafAttachment {
-    Attached,
-    DetachInterrupted,
-    Detached,
+pub enum RangeAbsenceReason {
+    /// The range is open (`state = 1`); an in-flight writer may still commit.
+    Open,
+    /// The range is pinned (`state = 5`); admission is sealed while live runs finish.
+    Pinned,
+    /// The range is closed (`state = 2`); records were not dropped by retention.
+    Closed,
+    /// The range is detaching (`state = 3`) or dropped (`state = 4`); retention
+    /// explains the absence of the record.
+    LostToRetention,
+    /// No range row covers `(retention_class_id, id)`.
+    NoRangeRecorded,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-/// `eligible_at` is when the leaf may leave its parent: the upper bound plus
-/// the retention of its class.
-pub enum LeafInspection {
-    Detachable {
-        leaf_name: String,
-        eligible_at: DateTime<Utc>,
-    },
-    NotExpired {
-        leaf_name: String,
-        eligible_at: DateTime<Utc>,
-    },
-    PendingBlocked {
-        leaf_name: String,
-        blocker_count: i64,
-        eligible_at: DateTime<Utc>,
-        attachment: LeafAttachment,
-    },
-    DetachInterrupted {
-        leaf_name: String,
-        eligible_at: DateTime<Utc>,
-    },
-    Detached {
-        leaf_name: String,
-        eligible_at: DateTime<Utc>,
-    },
-    Dropped {
-        leaf_name: String,
-    },
-    Missing {
-        leaf_name: String,
-        cataloged: bool,
-        eligible_at: Option<DateTime<Utc>>,
-    },
-    RetentionClassAbsent {
-        class_key: String,
-    },
-    ForeverClassLeaf {
-        class_key: String,
-    },
-    CatalogConflict {
-        leaf_name: String,
-        kind: CatalogConflictKind,
-        detail: String,
-    },
+impl RangeAbsenceReason {
+    /// Classifies an optional [`RangeState`] into its absence reason.
+    pub const fn of_state(state: Option<RangeState>) -> Self {
+        match state {
+            Some(RangeState::Open) => Self::Open,
+            Some(RangeState::Pinned { .. }) => Self::Pinned,
+            Some(RangeState::Closed { .. }) => Self::Closed,
+            Some(RangeState::Detaching { .. } | RangeState::Dropped { .. }) => {
+                Self::LostToRetention
+            }
+            None => Self::NoRangeRecorded,
+        }
+    }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LeafCreation {
+/// One decoded row of `horsies_partition_ranges`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PartitionRangeRow {
+    pub range_id: i32,
+    pub retention_class_id: i16,
+    pub lower_id: Uuid,
+    pub upper_id: Uuid,
+    pub state: RangeState,
+}
+
+/// Report returned by a partition coverage pass.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CoveragePassReport {
+    /// Number of retention classes inspected from `horsies_retention_classes`.
+    pub classes_inspected: usize,
+    /// Number of class-level partitions created (RANGE parents for period classes
+    /// or single class leaves for forever classes).
+    pub class_partitions_created: usize,
+    /// Number of period leaves newly created and attached.
+    pub leaves_attached: usize,
+    /// Number of period or forever leaves already attached and skipped.
+    pub leaves_already_attached: usize,
+    /// Number of new `horsies_partition_ranges` catalog rows recorded.
+    pub ranges_recorded: usize,
+    /// Lower positions of `horsies_feed_events` leaves created during this pass.
+    pub feed_leaves_created: Vec<i64>,
+}
+
+/// Outcome of attempting to close one candidate range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RangeCloseOutcome {
+    /// Range transitioned to `state = 2` with `closed_at` set.
+    Closed {
+        range_id: i32,
+        retention_class_id: i16,
+    },
+    /// `pg_try_advisory_xact_lock` returned `false` because an admitted creator
+    /// currently holds the shared range lock; skipped immediately without waiting.
     Busy {
-        leaf_name: String,
+        range_id: i32,
+        retention_class_id: i16,
     },
-    Created {
-        leaf_name: String,
-        id_index_name: String,
+    /// Advisory lock acquired, but post-lock probes found live attempts,
+    /// wake-ups, or open workflow runs.
+    LiveWorkRemaining {
+        range_id: i32,
+        retention_class_id: i16,
     },
-    AlreadyConformant {
-        leaf_name: String,
-    },
-    IndexRepaired {
-        leaf_name: String,
-        id_index_name: String,
-    },
-    /// The catalog recorded the leaf as attached and its relation was gone.
-    /// The old catalog row is in `horsies_task_history_leaf_losses`; the
-    /// leaf, its catalog row and its indexes exist again, and a history leaf
-    /// is published. The rows that the lost relation held are not recovered.
-    RecreatedAfterLoss {
-        leaf_name: String,
-        id_index_name: String,
-    },
-    RetentionClassAbsent {
-        class_key: String,
-    },
-    ForeverClassLeaf {
-        class_key: String,
-    },
-    /// A daily `forever` leaf was requested for a range that the attached
-    /// open-ended `forever` leaf covers. Nothing was created.
-    CoveredByOpenEndedLeaf {
-        leaf_name: String,
-        open_leaf_name: String,
-    },
-    ClassIntervalMismatch {
-        class_key: String,
-        partition_interval_days: Option<i64>,
-    },
-    CatalogConflict {
-        leaf_name: String,
-        kind: CatalogConflictKind,
-        detail: String,
+    /// Range was no longer in `state IN (1, 5)` when checked under lock.
+    AlreadyNotOpen {
+        range_id: i32,
+        retention_class_id: i16,
     },
 }
 
-impl LeafInspection {
-    /// The name of the state in a pruning pass report: the class name of the
-    /// outcome in `core/history/outcomes.py` of the `v0.7.0` package, so a report
-    /// keeps the text of the Python 0.7.0 report.
-    pub fn outcome_name(&self) -> &'static str {
-        match self {
-            Self::Detachable { .. } => "LeafDetachable",
-            Self::NotExpired { .. } => "LeafNotExpired",
-            Self::PendingBlocked { .. } => "LeafPendingBlocked",
-            Self::DetachInterrupted { .. } => "LeafDetachInterrupted",
-            Self::Detached { .. } => "LeafDetached",
-            Self::Dropped { .. } => "LeafDropped",
-            Self::Missing { .. } => "LeafMissing",
-            Self::RetentionClassAbsent { .. } => "RetentionClassAbsent",
-            Self::ForeverClassLeaf { .. } => "ForeverClassLeaf",
-            Self::CatalogConflict { .. } => "LeafCatalogConflict",
-        }
+/// Report returned by a partition range close pass.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ClosePassReport {
+    pub candidates_checked: usize,
+    pub outcomes: Vec<RangeCloseOutcome>,
+}
+
+impl ClosePassReport {
+    pub fn closed_count(&self) -> usize {
+        self.outcomes
+            .iter()
+            .filter(|outcome| matches!(outcome, RangeCloseOutcome::Closed { .. }))
+            .count()
+    }
+
+    pub fn busy_count(&self) -> usize {
+        self.outcomes
+            .iter()
+            .filter(|outcome| matches!(outcome, RangeCloseOutcome::Busy { .. }))
+            .count()
+    }
+
+    pub fn live_blocked_count(&self) -> usize {
+        self.outcomes
+            .iter()
+            .filter(|outcome| matches!(outcome, RangeCloseOutcome::LiveWorkRemaining { .. }))
+            .count()
     }
 }
 
+/// Outcome of processing one expired or detaching fact range in a drop pass.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LeafDrop {
-    Busy { leaf_name: String },
-    Dropped { leaf_name: String },
-    RefusedLoaderReferences { leaf_name: String },
-    Inspection(LeafInspection),
+pub enum RangeDropOutcome {
+    /// All leaves detached concurrently and dropped; range recorded at `state = 4`.
+    Dropped {
+        range_id: i32,
+        retention_class_id: i16,
+        leaves_dropped: usize,
+    },
+    /// One or more pending detaches were finalized via `DETACH FINALIZE`, all
+    /// leaves dropped, and range recorded at `state = 4`.
+    FinalizedAndDropped {
+        range_id: i32,
+        retention_class_id: i16,
+        leaves_finalized: usize,
+        leaves_dropped: usize,
+    },
+    /// A concurrent detach or finalize hit `lock_timeout` (`55P03`) or query
+    /// cancel (`57014`); the leaf remains `inhdetachpending = true` for the next
+    /// pass to finalize.
+    DetachDeferred {
+        range_id: i32,
+        retention_class_id: i16,
+        pending_leaf: String,
+    },
+    /// A live-work safety probe returned positive; detached leaves (if any) were
+    /// re-attached and the range reverted to open/pinned (`closed_at = NULL`).
+    ReopenedDueToLiveWork {
+        range_id: i32,
+        retention_class_id: i16,
+    },
 }
 
-impl LeafDrop {
-    /// The name of the drop outcome in a pruning pass report, as
-    /// [`LeafInspection::outcome_name`].
-    pub fn outcome_name(&self) -> &'static str {
-        match self {
-            Self::Busy { .. } => "LeafMaintenanceBusy",
-            Self::Dropped { .. } => "LeafDropped",
-            Self::RefusedLoaderReferences { .. } => "DropRefusedLoaderReferences",
-            Self::Inspection(inspection) => inspection.outcome_name(),
-        }
-    }
+/// Outcome of processing one expired or detaching feed leaf in a drop pass.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FeedLeafDropOutcome {
+    /// Feed leaf detached and dropped; `horsies_feed_leaves.state = 3`.
+    Dropped {
+        lower_position: i64,
+        upper_position: i64,
+        leaf_name: String,
+        finalized: bool,
+    },
+    /// Feed leaf detach hit lock timeout (`55P03`) and remains pending for the
+    /// next pass's `DETACH FINALIZE`.
+    DetachDeferred {
+        lower_position: i64,
+        leaf_name: String,
+    },
+}
+
+/// Report returned by a partition drop pass (fact ranges and feed leaves).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DropPassReport {
+    pub fact_outcomes: Vec<RangeDropOutcome>,
+    pub feed_outcomes: Vec<FeedLeafDropOutcome>,
+}
+
+/// Report returned by the 32-page open-leaf `ANALYZE` pass.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AnalyzePassReport {
+    pub candidates_inspected: usize,
+    pub leaves_analyzed: Vec<String>,
+}
+
+/// Combined report from a full partition maintenance pass (coverage, close,
+/// drop, and open-leaf analyze).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MaintenancePassReport {
+    pub coverage: CoveragePassReport,
+    pub close: ClosePassReport,
+    pub drop: DropPassReport,
+    pub analyze: AnalyzePassReport,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn now() -> DateTime<Utc> {
-        DateTime::from_timestamp(1_754_482_400, 0).unwrap()
+    fn sample_time() -> DateTime<Utc> {
+        DateTime::from_timestamp(1_796_601_600, 0).unwrap()
     }
 
     #[test]
-    fn discriminant_and_union_vocabularies_are_exhaustive() {
-        let conflict_kinds = [
-            CatalogConflictKind::RelationWithoutCatalog,
-            CatalogConflictKind::MetadataMismatch,
-            CatalogConflictKind::PhysicalNonconformant,
-            CatalogConflictKind::OpenLowerBound,
-            CatalogConflictKind::DroppedRelationExists,
-            CatalogConflictKind::ForeignParent,
-            CatalogConflictKind::DetachRecordedWhileAttached,
-            CatalogConflictKind::ParentMissing,
-            CatalogConflictKind::ForeignIndex,
-            CatalogConflictKind::CatalogWithoutRelation,
-            CatalogConflictKind::StaticLeafMissing,
-        ];
-        let attachments = [
-            LeafAttachment::Attached,
-            LeafAttachment::DetachInterrupted,
-            LeafAttachment::Detached,
-        ];
-        assert_eq!(conflict_kinds.len(), 11);
-        for kind in conflict_kinds {
-            assert_eq!(CatalogConflictKind::parse(kind.as_str()).unwrap(), kind);
-        }
-        assert!(CatalogConflictKind::parse("ABSENT").is_err());
-        assert_eq!(attachments.len(), 3);
+    fn range_state_decoding_enforces_schema_invariants() {
+        let now = sample_time();
+        assert_eq!(
+            RangeState::from_stored(1, None, None, None).unwrap(),
+            RangeState::Open
+        );
+        assert!(RangeState::from_stored(1, Some(now), None, None).is_err());
+        assert!(RangeState::from_stored(1, None, Some(now), None).is_err());
 
-        let inspections = [
-            LeafInspection::Detachable {
-                leaf_name: "leaf".into(),
-                eligible_at: now(),
-            },
-            LeafInspection::NotExpired {
-                leaf_name: "leaf".into(),
-                eligible_at: now(),
-            },
-            LeafInspection::PendingBlocked {
-                leaf_name: "leaf".into(),
-                blocker_count: 1,
-                eligible_at: now(),
-                attachment: LeafAttachment::Attached,
-            },
-            LeafInspection::DetachInterrupted {
-                leaf_name: "leaf".into(),
-                eligible_at: now(),
-            },
-            LeafInspection::Detached {
-                leaf_name: "leaf".into(),
-                eligible_at: now(),
-            },
-            LeafInspection::Dropped {
-                leaf_name: "leaf".into(),
-            },
-            LeafInspection::Missing {
-                leaf_name: "leaf".into(),
-                cataloged: true,
-                eligible_at: Some(now()),
-            },
-            LeafInspection::RetentionClassAbsent {
-                class_key: "finite".into(),
-            },
-            LeafInspection::ForeverClassLeaf {
-                class_key: "forever".into(),
-            },
-            LeafInspection::CatalogConflict {
-                leaf_name: "leaf".into(),
-                kind: CatalogConflictKind::MetadataMismatch,
-                detail: "mismatch".into(),
-            },
-        ];
-        assert_eq!(inspections.len(), 10);
+        assert_eq!(
+            RangeState::from_stored(2, Some(now), None, None).unwrap(),
+            RangeState::Closed {
+                closed_at: now,
+                purged_at: None,
+            }
+        );
+        assert_eq!(
+            RangeState::from_stored(2, Some(now), Some(now), None).unwrap(),
+            RangeState::Closed {
+                closed_at: now,
+                purged_at: Some(now),
+            }
+        );
+        assert!(RangeState::from_stored(2, None, None, None).is_err());
 
-        let creations = [
-            LeafCreation::Busy {
-                leaf_name: "leaf".into(),
-            },
-            LeafCreation::Created {
-                leaf_name: "leaf".into(),
-                id_index_name: "leaf_task_idx".into(),
-            },
-            LeafCreation::AlreadyConformant {
-                leaf_name: "leaf".into(),
-            },
-            LeafCreation::IndexRepaired {
-                leaf_name: "leaf".into(),
-                id_index_name: "leaf_task_idx".into(),
-            },
-            LeafCreation::RecreatedAfterLoss {
-                leaf_name: "leaf".into(),
-                id_index_name: "leaf_task_idx".into(),
-            },
-            LeafCreation::RetentionClassAbsent {
-                class_key: "finite".into(),
-            },
-            LeafCreation::ForeverClassLeaf {
-                class_key: "forever".into(),
-            },
-            LeafCreation::CoveredByOpenEndedLeaf {
-                leaf_name: "leaf".into(),
-                open_leaf_name: "open_leaf".into(),
-            },
-            LeafCreation::ClassIntervalMismatch {
-                class_key: "finite".into(),
-                partition_interval_days: Some(2),
-            },
-            LeafCreation::CatalogConflict {
-                leaf_name: "leaf".into(),
-                kind: CatalogConflictKind::PhysicalNonconformant,
-                detail: "bound mismatch".into(),
-            },
-        ];
-        assert_eq!(creations.len(), 10);
+        assert_eq!(
+            RangeState::from_stored(3, Some(now), None, None).unwrap(),
+            RangeState::Detaching {
+                closed_at: now,
+                purged_at: None,
+            }
+        );
+        assert!(RangeState::from_stored(3, Some(now), None, Some(now)).is_err());
 
-        let drops = [
-            LeafDrop::Busy {
-                leaf_name: "leaf".into(),
-            },
-            LeafDrop::Dropped {
-                leaf_name: "leaf".into(),
-            },
-            LeafDrop::RefusedLoaderReferences {
-                leaf_name: "leaf".into(),
-            },
-            LeafDrop::Inspection(LeafInspection::Missing {
-                leaf_name: "leaf".into(),
-                cataloged: false,
-                eligible_at: None,
-            }),
-        ];
-        assert_eq!(drops.len(), 4);
+        assert_eq!(
+            RangeState::from_stored(4, Some(now), None, Some(now)).unwrap(),
+            RangeState::Dropped {
+                closed_at: now,
+                purged_at: None,
+                dropped_at: now,
+            }
+        );
+        assert!(RangeState::from_stored(4, Some(now), None, None).is_err());
+
+        assert_eq!(
+            RangeState::from_stored(5, None, Some(now), None).unwrap(),
+            RangeState::Pinned { purged_at: now }
+        );
+        assert!(RangeState::from_stored(5, None, None, None).is_err());
+        assert!(RangeState::from_stored(5, Some(now), Some(now), None).is_err());
+        assert!(RangeState::from_stored(9, None, None, None).is_err());
+    }
+
+    #[test]
+    fn absence_reason_maps_all_states_exhaustively() {
+        let now = sample_time();
+        assert_eq!(
+            RangeAbsenceReason::of_state(Some(RangeState::Open)),
+            RangeAbsenceReason::Open
+        );
+        assert_eq!(
+            RangeAbsenceReason::of_state(Some(RangeState::Pinned { purged_at: now })),
+            RangeAbsenceReason::Pinned
+        );
+        assert_eq!(
+            RangeAbsenceReason::of_state(Some(RangeState::Closed {
+                closed_at: now,
+                purged_at: None,
+            })),
+            RangeAbsenceReason::Closed
+        );
+        assert_eq!(
+            RangeAbsenceReason::of_state(Some(RangeState::Detaching {
+                closed_at: now,
+                purged_at: None,
+            })),
+            RangeAbsenceReason::LostToRetention
+        );
+        assert_eq!(
+            RangeAbsenceReason::of_state(Some(RangeState::Dropped {
+                closed_at: now,
+                purged_at: None,
+                dropped_at: now,
+            })),
+            RangeAbsenceReason::LostToRetention
+        );
+        assert_eq!(
+            RangeAbsenceReason::of_state(None),
+            RangeAbsenceReason::NoRangeRecorded
+        );
     }
 }

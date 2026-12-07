@@ -6,9 +6,9 @@
 use crate::broker::error::BrokerError;
 use crate::broker::row::task::{TaskAttemptRow, TaskInfoRow};
 use crate::db::{
-    BoundStatement, CheckoutClass, CorePool, DiscardReason, FromSql, NotSentCause, PartitionDdl,
-    PooledConnection, RollbackOutcome, Row, StatementFailure, Transaction, TypedStatement,
-    WorkDeadline,
+    BoundStatement, CheckoutClass, CorePool, DiscardReason, FromSql, NotSentCause, ParameterType,
+    PartitionDdl, PooledConnection, RollbackOutcome, Row, StatementFailure, ToSql, Transaction,
+    TypedStatement, WorkDeadline,
 };
 
 /// Whether the broker logs each core statement it runs
@@ -142,6 +142,70 @@ pub(crate) async fn execute_in(
 ) -> Result<u64, StatementFailure> {
     log.log(statement.statement());
     transaction.execute(statement, deadline).await
+}
+
+/// Runs a partition DDL statement in autocommit on `connection` within `deadline`.
+pub(crate) async fn run_ddl_on(
+    connection: &mut PooledConnection,
+    log: StatementLog,
+    ddl: &PartitionDdl,
+    deadline: WorkDeadline,
+) -> Result<(), StatementFailure> {
+    log.log_ddl(ddl);
+    connection.run_partition_ddl(ddl, deadline).await
+}
+
+/// Runs a transactional partition DDL statement inside `transaction` within `deadline`.
+pub(crate) async fn run_ddl_in(
+    transaction: &mut Transaction<'_>,
+    log: StatementLog,
+    ddl: &PartitionDdl,
+    deadline: WorkDeadline,
+) -> Result<(), StatementFailure> {
+    log.log_ddl(ddl);
+    transaction.run_partition_ddl(ddl, deadline).await
+}
+
+/// Runs a leaf-targeted unnamed query inside `transaction` within `deadline`.
+pub(crate) async fn query_unnamed_in(
+    transaction: &mut Transaction<'_>,
+    log: StatementLog,
+    name: &'static str,
+    sql: &str,
+    parameter_types: &[ParameterType],
+    values: &[&(dyn ToSql + Sync)],
+    deadline: WorkDeadline,
+) -> Result<Vec<Row>, StatementFailure> {
+    match log {
+        StatementLog::Off => {}
+        StatementLog::Info => {
+            tracing::info!(target: "horsies.sql", statement = name, "{sql}");
+        }
+    }
+    transaction
+        .query_unnamed(name, sql, parameter_types, values, deadline)
+        .await
+}
+
+/// Runs a leaf-targeted unnamed query on `connection` within `deadline`.
+pub(crate) async fn query_unnamed_on(
+    connection: &mut PooledConnection,
+    log: StatementLog,
+    name: &'static str,
+    sql: &str,
+    parameter_types: &[ParameterType],
+    values: &[&(dyn ToSql + Sync)],
+    deadline: WorkDeadline,
+) -> Result<Vec<Row>, StatementFailure> {
+    match log {
+        StatementLog::Off => {}
+        StatementLog::Info => {
+            tracing::info!(target: "horsies.sql", statement = name, "{sql}");
+        }
+    }
+    connection
+        .query_unnamed(name, sql, parameter_types, values, deadline)
+        .await
 }
 
 /// Rolls back a transaction whose statements all succeeded, within

@@ -15,6 +15,7 @@ pub(crate) mod commit_waits;
 mod database;
 mod log_capture;
 pub(crate) mod owed_notices;
+pub(crate) mod partitions;
 pub(crate) mod sql;
 pub(crate) mod telemetry;
 

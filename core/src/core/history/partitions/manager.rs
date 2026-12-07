@@ -1,816 +1,677 @@
-//! Typed lifecycle for one task-history leaf.
+//! Partition coverage creation, feed leaf creation, and 32-page one-time
+//! open-leaf `ANALYZE`.
+//!
+//! - Period classes (`kind = 1`): ensures `<table_name>_c<class_id>` RANGE
+//!   class partitions exist, then creates aligned `[lower, upper)` plain tables
+//!   with exact storage profiles and pre-validated range CHECK constraints and
+//!   attaches them via `ATTACH PARTITION` (`SHARE UPDATE EXCLUSIVE` — never
+//!   blocks concurrent writers holding `ROW EXCLUSIVE`).
+//! - Forever classes (`kind = 2`): ensures one `<table_name>_c<class_id>` leaf
+//!   per family fact table with that table's storage profile.
+//! - Feed leaves: invokes `horsies_feed_make_leaf` (one transaction per leaf)
+//!   until `NULL` when `horsies_feed_counter` is initialized.
+//! - Open-leaf `ANALYZE`: never analyzes an empty leaf; analyzes each attached
+//!   open or forever leaf once when `pg_relation_size(oid) >= 32 * 8192` and
+//!   both `last_analyze` and `last_autoanalyze` are `NULL`.
 
-use std::ops::{Deref, DerefMut};
-use std::time::Duration;
+use std::collections::BTreeSet;
 
-use chrono::{DateTime, Utc};
+use chrono::NaiveDate;
 use tokio_postgres::error::SqlState;
+use uuid::Uuid;
 
-use crate::broker::core_rows::{column, one_row, query_on, StatementLog};
-use crate::core::history::commands::{
-    DetachExpiredHistoryLeaf, DropDetachedHistoryLeaf, FinalizeInterruptedLeafDetach,
-    InspectHistoryLeaf, LeafRef,
+use crate::broker::core_rows::{
+    column, one_row, query_in, query_on, run_ddl_in, run_ddl_on, StatementLog,
 };
+use crate::broker::registries::RetentionFamily;
+use crate::core::history::commands::{AnalyzeOptions, CoverageOptions};
+use crate::core::history::ddl::classes::{
+    class_partition_name, create_forever_class_partition_ddl, create_period_class_partition_ddl,
+};
+use crate::core::history::ddl::runtime_names::{build_leaf_attach_plan, period_leaf_name};
 use crate::core::history::errors::HistoryError;
-use crate::core::history::maintenance::coverage::maintenance_connection;
-use crate::core::history::outcomes::{LeafDrop, LeafInspection};
-use crate::core::history::reads::publisher::publish_readers_in;
+use crate::core::history::maintenance::coverage::{LEAF_CREATE_LOCK_STEPS, LEAF_CREATE_LOCK_WAIT};
+use crate::core::history::names::{fact_tables_for_family, FactTableSpec};
+use crate::core::history::outcomes::{AnalyzePassReport, CoveragePassReport, RangeState};
+use crate::core::history::partitions::catalog::{
+    checkout_maintenance, current_utc_date, decode_family, ensure_partition_range_row,
+    feed_counter_exists, has_constraint_in, inspect_leaf_attachment_in, inspect_leaf_attachment_on,
+    list_retention_classes, lookup_range_by_lower, LeafAttachState, RetentionClassKind,
+    RetentionClassRow,
+};
+use crate::core::history::periods::{
+    aligned_range_for_date, aligned_ranges_ahead, aligned_ranges_spanning, boundary_uuid,
+    uuid_utc_date,
+};
 use crate::db::{
-    CorePool, IsolationLevel, ParameterType, PartitionDdl, PartitionDdlBound, PooledConnection,
-    RollbackOutcome, SqlIdentifier, StatementFailure, Transaction, TypedStatement, WorkDeadline,
+    CorePool, IsolationLevel, ParameterType, PartitionDdl, SqlIdentifier, StatementFailure,
+    TypedStatement,
 };
 use crate::worker::recovery::fence::{Fenced, PassFence, PassUnit, Unfenced};
 
-use super::locks::unlock_leaf_in_session;
-use super::retirement::{
-    begin_leaf_detach, drop_detached_leaf_in, inspect_retention_leaf, record_leaf_detached,
-    recorded_detach, BeginDetach, DetachRecord, RecordedDetach, BEGIN_LEAF_DETACH,
-    DROP_DETACHED_LEAF, INSPECT_LEAF,
-};
+/// Safety ceiling on feed leaf creation iterations in a single pass.
+const FEED_MAKE_LEAF_EXTRA_CAP: usize = 16;
 
-const LEAF_DDL_LOCK_TIMEOUT_MS: u64 = 2_000;
+static FEED_MAKE_LEAF: TypedStatement = TypedStatement::new(
+    "partition_feed_make_leaf",
+    "SELECT horsies_feed_make_leaf($1::bigint, $2::integer) AS lower_position",
+    &[ParameterType::Int8, ParameterType::Int4],
+);
 
-/// A session-lock connection is reusable only after explicit cleanup.
-/// Cancellation drops this guard before cleanup and discards the connection:
-/// its socket closes, and PostgreSQL releases the session advisory lock,
-/// instead of a connection that still holds it going back to the pool.
-struct SessionConnection {
-    inner: PooledConnection,
-    reusable: bool,
-}
+static LIST_OPEN_RANGES: TypedStatement = TypedStatement::new(
+    "partition_list_open_ranges",
+    "SELECT r.retention_class_id, r.lower_id, c.family \
+     FROM horsies_partition_ranges r \
+     JOIN horsies_retention_classes c ON c.retention_class_id = r.retention_class_id \
+     WHERE r.state IN (1, 5) \
+     ORDER BY r.range_id",
+    &[],
+);
 
-impl SessionConnection {
-    fn new(inner: PooledConnection) -> Self {
-        Self {
-            inner,
-            reusable: false,
-        }
-    }
+static FIND_UNANALYZED_GROWN_LEAVES: TypedStatement = TypedStatement::new(
+    "partition_find_unanalyzed_grown_leaves",
+    "SELECT c.relname::text AS leaf_name \
+     FROM pg_class c \
+     JOIN pg_namespace n ON n.oid = c.relnamespace \
+     JOIN pg_inherits i ON i.inhrelid = c.oid \
+     LEFT JOIN pg_stat_user_tables s ON s.relid = c.oid \
+     WHERE n.nspname = current_schema() \
+       AND c.relkind = 'r' \
+       AND NOT i.inhdetachpending \
+       AND c.relname = ANY($1::text[]) \
+       AND pg_relation_size(c.oid) >= $2::bigint \
+       AND s.last_analyze IS NULL \
+       AND s.last_autoanalyze IS NULL \
+     ORDER BY c.relname",
+    &[ParameterType::TextArray, ParameterType::Int8],
+);
 
-    fn mark_reusable(&mut self) {
-        self.reusable = true;
-    }
-}
-
-impl Deref for SessionConnection {
-    type Target = PooledConnection;
-
-    fn deref(&self) -> &Self::Target {
-        &self.inner
-    }
-}
-
-impl DerefMut for SessionConnection {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.inner
-    }
-}
-
-impl Drop for SessionConnection {
-    fn drop(&mut self) {
-        match self.reusable {
-            true => {}
-            false => self.inner.discard(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DetachExpiredLeafOutcome {
-    Busy {
-        leaf_name: String,
-    },
-    /// This call detached the leaf, recorded the detach in the catalog and
-    /// republished the readers.
-    Detached {
-        leaf_name: String,
-    },
-    /// This call did not detach the leaf; the inspection names the state that
-    /// kept it. `LeafInspection::Detached` means an earlier call detached it.
-    Inspection(LeafInspection),
-}
-
-impl DetachExpiredLeafOutcome {
-    /// The name of the detach outcome in a pruning pass report, as
-    /// [`LeafInspection::outcome_name`]. Python returns its `LeafDetached`
-    /// for a leaf this call detached and for a leaf an earlier call detached,
-    /// so both are `LeafDetached`.
-    pub fn outcome_name(&self) -> &'static str {
-        match self {
-            Self::Busy { .. } => "LeafMaintenanceBusy",
-            Self::Detached { .. } => "LeafDetached",
-            Self::Inspection(inspection) => inspection.outcome_name(),
-        }
-    }
-
-    /// The leaf has no parent after the call: this call detached it, or an
-    /// earlier call did (Python `isinstance(detach, LeafDetached)`).
-    pub fn left_detached(&self) -> bool {
-        match self {
-            Self::Detached { .. } | Self::Inspection(LeafInspection::Detached { .. }) => true,
-            Self::Busy { .. } | Self::Inspection(_) => false,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FinalizeInterruptedLeafOutcome {
-    Busy { leaf_name: String },
-    Inspection(LeafInspection),
-}
-
-impl FinalizeInterruptedLeafOutcome {
-    /// The name of the finalize outcome in a pruning pass report, as
-    /// [`LeafInspection::outcome_name`].
-    pub fn outcome_name(&self) -> &'static str {
-        match self {
-            Self::Busy { .. } => "LeafMaintenanceBusy",
-            Self::Inspection(inspection) => inspection.outcome_name(),
-        }
-    }
-}
-
-/// Detach one expired PERIOD or HEARTBEAT leaf without waiting for its
-/// advisory lock.
-///
-/// `horsies_begin_leaf_detach` classifies the leaf and takes its session
-/// lock; `DETACH PARTITION ... CONCURRENTLY` ([`PartitionDdl`]) runs under the
-/// command's statement timeout and a 2 s lock timeout;
-/// `horsies_record_leaf_detached` records it and, when the published manifest
-/// names the leaf, the readers are published in the same transaction
-/// (`horsies_publish_history_readers`). Any state other than `DETACHABLE` is
-/// returned as its inspection and nothing is detached.
-/// `LeafInspection::Detached` means the leaf has no parent (an earlier call,
-/// or a detach out of band): `horsies_begin_leaf_detach` then records the
-/// detach and, when the published manifest names the leaf, publishes the
-/// readers in its own statement, so the drop that follows is not refused for
-/// the manifest.
-///
-/// Runs on one connection of `pool`, checked out as reserved work. `pool`
-/// must preserve PostgreSQL session affinity (a direct or session URL):
-/// PgBouncer transaction pooling does not keep the session advisory lock.
-///
-/// Errors: `HistoryError::Statement`, `HistoryError::RowDecode`,
-/// `HistoryError::Contract` and `HistoryError::LeafLockNotHeld`. After an
-/// error, or a cancel, whose lock state is not known, the connection is
-/// closed, so PostgreSQL releases the session lock.
-pub(crate) async fn detach_expired_leaf(
-    pool: &CorePool,
-    log: StatementLog,
-    command: &DetachExpiredHistoryLeaf,
-) -> Result<DetachExpiredLeafOutcome, HistoryError> {
-    detach_expired_leaf_under(pool, log, command, &Unfenced)
-        .await
-        .map(Fenced::ran)
-}
-
-/// [`detach_expired_leaf`] under `fence`: the fence admits the setup unit
-/// (a unit of the worker parent), the detach statement and the unit after
-/// it. A refused unit does not run, and the result is [`Fenced::Stopped`].
-///
-/// After a refusal the connection is discarded, so PostgreSQL releases the
-/// session lock and the session timeouts end with the socket. A refusal
-/// before the detach statement changes nothing. A refusal after the detach
-/// statement leaves the leaf detached and not recorded; the finalization of
-/// an interrupted detach ([`finalize_interrupted_detach`]) records it in a
-/// later pass.
-///
-/// Errors: as [`detach_expired_leaf`].
-pub(crate) async fn detach_expired_leaf_under<F: PassFence>(
-    pool: &CorePool,
-    log: StatementLog,
-    command: &DetachExpiredHistoryLeaf,
-    fence: &F,
-) -> Result<Fenced<DetachExpiredLeafOutcome, F::Refusal>, HistoryError> {
-    let leaf = command.leaf();
-    let (mut connection, deadline) = match open_detach_session(pool, fence).await? {
-        Fenced::Ran(session) => session,
-        Fenced::Stopped(refusal) => return Ok(Fenced::Stopped(refusal)),
-    };
-    let target = DetachTarget {
-        leaf,
-        step: DetachStep::Concurrently,
-        statement_timeout_ms: command.statement_timeout_ms(),
-    };
-    let detach =
-        detach_retention_leaf_under(pool, &mut connection, log, target, deadline, fence).await?;
-    Ok(detach.map(|detach| match detach {
-        RetentionDetach::Busy => DetachExpiredLeafOutcome::Busy {
-            leaf_name: leaf.leaf_name().to_owned(),
-        },
-        RetentionDetach::Recorded { .. } => DetachExpiredLeafOutcome::Detached {
-            leaf_name: leaf.leaf_name().to_owned(),
-        },
-        RetentionDetach::Inspection(inspection) => DetachExpiredLeafOutcome::Inspection(inspection),
-    }))
-}
-
-/// The setup unit of a detach: the fence admits it, then its deadline is
-/// built and one connection is checked out. Holds the connection until the
-/// caller drops it; the connection is not reusable before the detach ends.
-///
-/// Errors: the failed checkout, as `BEGIN_LEAF_DETACH`'s `NotSent`.
-async fn open_detach_session<F: PassFence>(
-    pool: &CorePool,
-    fence: &F,
-) -> Result<Fenced<(SessionConnection, WorkDeadline), F::Refusal>, HistoryError> {
-    match fence.admit(PassUnit::WorkerParentWork) {
-        Ok(()) => {}
-        Err(refusal) => return Ok(Fenced::Stopped(refusal)),
-    }
-    let deadline = pool.worker_parent_work_deadline();
-    let connection =
-        SessionConnection::new(maintenance_connection(pool, &BEGIN_LEAF_DETACH, deadline).await?);
-    Ok(Fenced::Ran((connection, deadline)))
-}
-
-/// Finalize a concurrent detach that a crash or a timeout left pending,
-/// without waiting for its advisory lock.
-///
-/// Acts on `DETACH_INTERRUPTED` only: `DETACH PARTITION ... FINALIZE`, then
-/// the record (and the publication) as in [`detach_expired_leaf`]. A leaf
-/// found already detached is returned as `LeafInspection::Detached`:
-/// `horsies_begin_leaf_detach` records its detach, and this function sends no
-/// record of its own. The result is `LeafInspection::Detached` once the
-/// detach is recorded; every other state is returned unchanged.
-///
-/// Connection and errors as [`detach_expired_leaf`].
-pub(crate) async fn finalize_interrupted_detach(
-    pool: &CorePool,
-    log: StatementLog,
-    command: &FinalizeInterruptedLeafDetach,
-) -> Result<FinalizeInterruptedLeafOutcome, HistoryError> {
-    finalize_interrupted_detach_under(pool, log, command, &Unfenced)
-        .await
-        .map(Fenced::ran)
-}
-
-/// [`finalize_interrupted_detach`] under `fence`: the same three units and
-/// the same state after a refusal as [`detach_expired_leaf_under`].
-///
-/// Errors: as [`finalize_interrupted_detach`].
-pub(crate) async fn finalize_interrupted_detach_under<F: PassFence>(
-    pool: &CorePool,
-    log: StatementLog,
-    command: &FinalizeInterruptedLeafDetach,
-    fence: &F,
-) -> Result<Fenced<FinalizeInterruptedLeafOutcome, F::Refusal>, HistoryError> {
-    let leaf = command.leaf();
-    let (mut connection, deadline) = match open_detach_session(pool, fence).await? {
-        Fenced::Ran(session) => session,
-        Fenced::Stopped(refusal) => return Ok(Fenced::Stopped(refusal)),
-    };
-    let target = DetachTarget {
-        leaf,
-        step: DetachStep::Finalize,
-        statement_timeout_ms: command.statement_timeout_ms(),
-    };
-    let finalize =
-        detach_retention_leaf_under(pool, &mut connection, log, target, deadline, fence).await?;
-    Ok(finalize.map(|finalize| match finalize {
-        RetentionDetach::Busy => FinalizeInterruptedLeafOutcome::Busy {
-            leaf_name: leaf.leaf_name().to_owned(),
-        },
-        RetentionDetach::Recorded { eligible_at } => {
-            FinalizeInterruptedLeafOutcome::Inspection(LeafInspection::Detached {
-                leaf_name: leaf.leaf_name().to_owned(),
-                eligible_at,
-            })
-        }
-        RetentionDetach::Inspection(inspection) => {
-            FinalizeInterruptedLeafOutcome::Inspection(inspection)
-        }
-    }))
-}
-
-/// The state of one PERIOD or HEARTBEAT leaf on its own connection of `pool`
-/// (`horsies_inspect_history_leaf`; Python `inspect_leaf`). Reads only.
-///
-/// Errors: as `retirement::inspect_retention_leaf`; a failed checkout is the
-/// statement's `NotSent`.
-pub(crate) async fn inspect_leaf_in_pool(
-    pool: &CorePool,
-    log: StatementLog,
-    command: &InspectHistoryLeaf,
-) -> Result<LeafInspection, HistoryError> {
-    inspect_leaf_in_pool_under(pool, log, command, &Unfenced)
-        .await
-        .map(Fenced::ran)
-}
-
-/// [`inspect_leaf_in_pool`] under `fence`: the fence admits the one unit.
-/// A refused unit does not run.
-///
-/// Errors: as [`inspect_leaf_in_pool`].
-pub(crate) async fn inspect_leaf_in_pool_under<F: PassFence>(
-    pool: &CorePool,
-    log: StatementLog,
-    command: &InspectHistoryLeaf,
-    fence: &F,
-) -> Result<Fenced<LeafInspection, F::Refusal>, HistoryError> {
-    match fence.admit(PassUnit::WorkerParentWork) {
-        Ok(()) => {}
-        Err(refusal) => return Ok(Fenced::Stopped(refusal)),
-    }
-    let deadline = pool.worker_parent_work_deadline();
-    let mut connection = maintenance_connection(pool, &INSPECT_LEAF, deadline).await?;
-    let inspection = inspect_retention_leaf(&mut connection, log, command.leaf(), deadline).await?;
-    Ok(Fenced::Ran(inspection))
-}
-
-/// Drop one already-detached PERIOD or HEARTBEAT leaf in its own transaction
-/// on a connection of `pool`: one call of `horsies_drop_detached_leaf`, which
-/// reads the published manifest itself, then `COMMIT`. Refused while the
-/// published readers still probe the relation. The catalog keeps the dropped
-/// leaf's row.
-///
-/// Errors: `HistoryError::Statement` (nothing committed, or the `COMMIT`
-/// reply was lost: `OutcomeUnknown`), `HistoryError::RowDecode` and
-/// `HistoryError::Contract` (rolled back, nothing committed).
-pub(crate) async fn drop_detached_leaf_in_pool(
-    pool: &CorePool,
-    log: StatementLog,
-    command: &DropDetachedHistoryLeaf,
-) -> Result<LeafDrop, HistoryError> {
-    drop_detached_leaf_in_pool_under(pool, log, command, &Unfenced)
-        .await
-        .map(Fenced::ran)
-}
-
-/// [`drop_detached_leaf_in_pool`] under `fence`: the fence admits the one
-/// unit. A refused unit does not run and sends nothing.
-///
-/// Errors: as [`drop_detached_leaf_in_pool`].
-pub(crate) async fn drop_detached_leaf_in_pool_under<F: PassFence>(
-    pool: &CorePool,
-    log: StatementLog,
-    command: &DropDetachedHistoryLeaf,
-    fence: &F,
-) -> Result<Fenced<LeafDrop, F::Refusal>, HistoryError> {
-    match fence.admit(PassUnit::WorkerParentWork) {
-        Ok(()) => {}
-        Err(refusal) => return Ok(Fenced::Stopped(refusal)),
-    }
-    let deadline = pool.worker_parent_work_deadline();
-    let mut connection = maintenance_connection(pool, &DROP_DETACHED_LEAF, deadline).await?;
-    let mut transaction = connection
-        .begin(IsolationLevel::ServerDefault, deadline)
-        .await?;
-    let dropped = drop_detached_leaf_in(&mut transaction, log, command.leaf(), deadline).await;
-    match dropped {
-        Ok(outcome) => {
-            transaction.commit(deadline).await?;
-            Ok(Fenced::Ran(outcome))
-        }
-        Err(error) => {
-            // The first error is the one to report; a failed ROLLBACK
-            // discards the connection, and nothing of the transaction
-            // commits either way.
-            let _rolled_back: RollbackOutcome = transaction.rollback(deadline).await;
-            Err(error)
-        }
-    }
-}
-
-/// The detach statement one call runs, and the state it acts on.
+/// Result of ensuring one specific aligned range is physically covered and
+/// cataloged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DetachStep {
-    /// `DETACH PARTITION ... CONCURRENTLY`; acts on `DETACHABLE`.
-    Concurrently,
-    /// `DETACH PARTITION ... FINALIZE`; acts on `DETACH_INTERRUPTED`.
-    Finalize,
+pub struct CoveredRangeInfo {
+    pub range_id: i32,
+    pub retention_class_id: i16,
+    pub lower_date: NaiveDate,
+    pub upper_date: NaiveDate,
+    pub lower_id: Uuid,
+    pub upper_id: Uuid,
 }
 
-/// The leaf of one detach or finalize call, the statement that it runs and
-/// the server statement timeout that it sets for that statement.
-struct DetachTarget<'a> {
-    leaf: &'a LeafRef,
-    step: DetachStep,
-    statement_timeout_ms: Option<u64>,
-}
-
-/// What one detach or finalize call ended with.
-enum RetentionDetach {
-    /// Another session holds the leaf lock, or the detach statement met a
-    /// held relation lock.
-    Busy,
-    /// The detach is recorded in the catalog (by this call or before it).
-    Recorded { eligible_at: DateTime<Utc> },
-    /// The call did not detach the leaf; the inspection names its state.
-    Inspection(LeafInspection),
-}
-
-/// One detach or finalize of a PERIOD or HEARTBEAT leaf on one session
-/// connection.
-///
-/// The connection is marked reusable only when it holds no leaf lock and its
-/// session timeouts are the ones it had before the call. A cancel, or a
-/// failure after which that is not known, leaves it unmarked: it is
-/// discarded, and PostgreSQL releases the session lock when the socket
-/// closes.
-///
-/// The call is three units of work on the one connection of `pool`: the
-/// lock, the read of the prior timeouts and their setting run within
-/// `deadline` (built before the checkout); the detach statement has the
-/// deadline of a partition DDL command ([`run_detach_statement`]); the
-/// record, the restore and the unlock after it get a new deadline of the
-/// pool, built when the detach statement ended.
-///
-/// The fence admits the detach statement ([`PassUnit::DetachStatement`])
-/// and the unit after it ([`PassUnit::WorkerParentWork`]); the caller
-/// admitted the setup unit. A refusal returns [`Fenced::Stopped`] and does
-/// not mark the connection reusable, so the caller's drop discards it: the
-/// socket closes, PostgreSQL releases the session lock, and the session
-/// timeouts end with the session. A refusal before the detach statement
-/// changes nothing. A refusal after it leaves the leaf detached and not
-/// recorded; the finalization of an interrupted detach records it in a later
-/// pass. When the detach statement failed and the unit after it is refused,
-/// the error of the statement is returned.
-async fn detach_retention_leaf_under<F: PassFence>(
+/// Runs one unfenced partition coverage pass across all registered retention
+/// classes and (when initialized) the sequenced event feed.
+pub async fn ensure_partition_coverage(
     pool: &CorePool,
-    connection: &mut SessionConnection,
     log: StatementLog,
-    target: DetachTarget<'_>,
-    deadline: WorkDeadline,
+    options: &CoverageOptions,
+) -> Result<CoveragePassReport, HistoryError> {
+    ensure_partition_coverage_under(pool, log, options, &Unfenced)
+        .await
+        .map(Fenced::ran)
+}
+
+/// Runs one partition coverage pass under `fence`, stopping cleanly between
+/// units if the fence refuses admission.
+pub(crate) async fn ensure_partition_coverage_under<F: PassFence>(
+    pool: &CorePool,
+    log: StatementLog,
+    options: &CoverageOptions,
     fence: &F,
-) -> Result<Fenced<RetentionDetach, F::Refusal>, HistoryError> {
-    let DetachTarget {
-        leaf,
-        step,
-        statement_timeout_ms,
-    } = target;
-    let (parent_name, inspection) = match begin_leaf_detach(connection, log, leaf, deadline).await?
-    {
-        BeginDetach::Locked {
-            parent_name,
-            inspection,
-        } => (parent_name, inspection),
-        BeginDetach::Busy => {
-            connection.mark_reusable();
-            return Ok(Fenced::Ran(RetentionDetach::Busy));
-        }
-        // `horsies_begin_leaf_detach` recorded the detach of a leaf it found
-        // already detached; that state is returned as it is.
-        BeginDetach::Unlocked(inspection) => {
-            connection.mark_reusable();
-            return Ok(Fenced::Ran(RetentionDetach::Inspection(inspection)));
-        }
-    };
-    // The session holds the leaf lock from here on.
-    let eligible_at = match (&inspection, step) {
-        (LeafInspection::Detachable { eligible_at, .. }, DetachStep::Concurrently)
-        | (LeafInspection::DetachInterrupted { eligible_at, .. }, DetachStep::Finalize) => {
-            *eligible_at
-        }
-        _ => {
-            let released = restore_timeouts_and_unlock(connection, log, leaf, None, deadline).await;
-            return release_outcome(
-                connection,
-                Ok(RetentionDetach::Inspection(inspection)),
-                released,
-            )
-            .map(Fenced::Ran);
-        }
-    };
-    let prior = match read_prior_timeouts(connection, log, statement_timeout_ms, deadline).await {
-        Ok(prior) => prior,
-        Err(error) => {
-            let released = restore_timeouts_and_unlock(connection, log, leaf, None, deadline).await;
-            return release_outcome(connection, Err(error), released).map(Fenced::Ran);
-        }
-    };
-    let detached = run_detach_statement(
-        pool,
-        connection,
-        log,
-        DetachRun {
-            leaf,
-            parent_name: &parent_name,
-            step,
-            statement_timeout_ms,
-        },
-        deadline,
-        fence,
-    )
-    .await;
-    let detached = match detached {
-        Ok(Fenced::Ran(detached)) => Ok(detached),
-        Ok(Fenced::Stopped(refusal)) => return Ok(Fenced::Stopped(refusal)),
-        Err(error) => Err(error),
-    };
-    match fence.admit(PassUnit::WorkerParentWork) {
-        Ok(()) => {}
-        Err(refusal) => return detached.map(|_| Fenced::Stopped(refusal)),
+) -> Result<Fenced<CoveragePassReport, F::Refusal>, HistoryError> {
+    if let Err(refusal) = fence.admit(PassUnit::WorkerParentWork) {
+        return Ok(Fenced::Stopped(refusal));
     }
-    // The detach statement had its own deadline. The steps after it are a
-    // unit of their own on the held connection: their deadline starts now.
-    let after = pool.worker_parent_work_deadline();
-    let outcome = match detached {
-        Ok(PhysicalDetach::Busy) => Ok(RetentionDetach::Busy),
-        Ok(PhysicalDetach::Detached) => {
-            record_detach(connection, log, leaf, eligible_at, after).await
-        }
-        Err(error) => Err(error),
+    let deadline = pool.worker_parent_work_deadline();
+    let today = current_utc_date(pool, log, deadline).await?;
+    let classes = list_retention_classes(pool, log, deadline).await?;
+
+    let mut report = CoveragePassReport {
+        classes_inspected: classes.len(),
+        ..CoveragePassReport::default()
     };
-    let released = restore_timeouts_and_unlock(connection, log, leaf, Some(&prior), after).await;
-    release_outcome(connection, outcome, released).map(Fenced::Ran)
+
+    for class in classes {
+        match cover_class_under(pool, log, class, today, options, fence, &mut report).await? {
+            Fenced::Ran(()) => {}
+            Fenced::Stopped(refusal) => return Ok(Fenced::Stopped(refusal)),
+        }
+    }
+
+    if let Err(refusal) = fence.admit(PassUnit::WorkerParentWork) {
+        return Ok(Fenced::Stopped(refusal));
+    }
+    let has_feed = feed_counter_exists(pool, log, pool.worker_parent_work_deadline()).await?;
+    if has_feed {
+        match ensure_feed_leaves_under(
+            pool,
+            log,
+            options.feed_leaf_positions,
+            options.feed_leaves_ahead,
+            fence,
+        )
+        .await?
+        {
+            Fenced::Ran(created) => report.feed_leaves_created = created,
+            Fenced::Stopped(refusal) => return Ok(Fenced::Stopped(refusal)),
+        }
+    }
+
+    Ok(Fenced::Ran(report))
 }
 
-/// The outcome of a call that held the leaf lock, after the release. The
-/// connection is marked reusable only when the release succeeded; the first
-/// error wins.
-fn release_outcome(
-    connection: &mut SessionConnection,
-    outcome: Result<RetentionDetach, HistoryError>,
-    released: Result<(), HistoryError>,
-) -> Result<RetentionDetach, HistoryError> {
-    match released {
-        Ok(()) => {
-            connection.mark_reusable();
-            outcome
+async fn cover_class_under<F: PassFence>(
+    pool: &CorePool,
+    log: StatementLog,
+    class: RetentionClassRow,
+    today: NaiveDate,
+    options: &CoverageOptions,
+    fence: &F,
+    report: &mut CoveragePassReport,
+) -> Result<Fenced<(), F::Refusal>, HistoryError> {
+    let tables = fact_tables_for_family(class.family);
+
+    match class.kind {
+        RetentionClassKind::Forever => {
+            for &spec in tables {
+                if let Err(refusal) = fence.admit(PassUnit::LeafCreation) {
+                    return Ok(Fenced::Stopped(refusal));
+                }
+                let created =
+                    ensure_forever_class_leaf(pool, log, spec, class.retention_class_id).await?;
+                if created {
+                    report.class_partitions_created += 1;
+                } else {
+                    report.leaves_already_attached += 1;
+                }
+            }
+            Ok(Fenced::Ran(()))
         }
-        Err(release_error) => match outcome {
-            Err(error) => Err(error),
-            Ok(_) => Err(release_error),
-        },
+        RetentionClassKind::Period { leaf_days, .. } => {
+            for &spec in tables {
+                if let Err(refusal) = fence.admit(PassUnit::LeafCreation) {
+                    return Ok(Fenced::Stopped(refusal));
+                }
+                let created =
+                    ensure_period_class_parent(pool, log, spec, class.retention_class_id).await?;
+                if created {
+                    report.class_partitions_created += 1;
+                }
+            }
+
+            let windows = match options.explicit_dates {
+                Some((from_date, to_date)) => {
+                    aligned_ranges_spanning(from_date, to_date, leaf_days)
+                }
+                None => aligned_ranges_ahead(today, leaf_days, options.lead_leaves),
+            };
+
+            for (lower_date, upper_date) in windows {
+                let lower_id = boundary_uuid(lower_date);
+                let upper_id = boundary_uuid(upper_date);
+
+                if let Err(refusal) = fence.admit(PassUnit::WorkerParentWork) {
+                    return Ok(Fenced::Stopped(refusal));
+                }
+                let existing = lookup_range_by_lower(
+                    pool,
+                    log,
+                    class.retention_class_id,
+                    lower_id,
+                    pool.worker_parent_work_deadline(),
+                )
+                .await?;
+                if let Some(row) = existing {
+                    match row.state {
+                        RangeState::Closed { .. }
+                        | RangeState::Detaching { .. }
+                        | RangeState::Dropped { .. } => {
+                            // Never re-attach leaves for a closed, detaching, or dropped range.
+                            continue;
+                        }
+                        RangeState::Open | RangeState::Pinned { .. } => {}
+                    }
+                }
+
+                for &spec in tables {
+                    if let Err(refusal) = fence.admit(PassUnit::LeafCreation) {
+                        return Ok(Fenced::Stopped(refusal));
+                    }
+                    let attached_now = ensure_period_leaf(
+                        pool,
+                        log,
+                        spec,
+                        class.retention_class_id,
+                        lower_date,
+                        upper_date,
+                    )
+                    .await?;
+                    if attached_now {
+                        report.leaves_attached += 1;
+                    } else {
+                        report.leaves_already_attached += 1;
+                    }
+                }
+
+                if let Err(refusal) = fence.admit(PassUnit::WorkerParentWork) {
+                    return Ok(Fenced::Stopped(refusal));
+                }
+                let (_range_id, inserted) = ensure_partition_range_row(
+                    pool,
+                    log,
+                    class.retention_class_id,
+                    lower_id,
+                    upper_id,
+                )
+                .await?;
+                if inserted {
+                    report.ranges_recorded += 1;
+                }
+            }
+
+            Ok(Fenced::Ran(()))
+        }
     }
 }
 
-enum PhysicalDetach {
-    Detached,
-    Busy,
-}
-
-/// The detach statement of `step` for `leaf` under `parent_name`. Pure.
-///
-/// Errors: `HistoryError::Contract` when a name is not an unquoted SQL
-/// identifier.
-fn detach_ddl(
-    leaf: &LeafRef,
-    parent_name: &str,
-    step: DetachStep,
-) -> Result<PartitionDdl, HistoryError> {
-    let parent = SqlIdentifier::parse(parent_name).map_err(|error| {
-        HistoryError::contract(format!("leaf {}: parent name: {error}", leaf.leaf_name()))
-    })?;
-    let leaf_name = SqlIdentifier::parse(leaf.leaf_name())
-        .map_err(|error| HistoryError::contract(format!("leaf name: {error}")))?;
-    Ok(match step {
-        DetachStep::Concurrently => PartitionDdl::DetachConcurrently {
-            parent,
-            leaf: leaf_name,
-        },
-        DetachStep::Finalize => PartitionDdl::DetachFinalize {
-            parent,
-            leaf: leaf_name,
-        },
+/// Ensures the single aligned period range covering `target_date` exists across
+/// all fact tables of `family` and is recorded in `horsies_partition_ranges`.
+pub async fn ensure_range_covered(
+    pool: &CorePool,
+    log: StatementLog,
+    retention_class_id: i16,
+    family: RetentionFamily,
+    leaf_days: u16,
+    target_date: NaiveDate,
+) -> Result<CoveredRangeInfo, HistoryError> {
+    let tables = fact_tables_for_family(family);
+    for &spec in tables {
+        let _ = ensure_period_class_parent(pool, log, spec, retention_class_id).await?;
+    }
+    let (lower_date, upper_date) = aligned_range_for_date(target_date, leaf_days);
+    for &spec in tables {
+        let _ =
+            ensure_period_leaf(pool, log, spec, retention_class_id, lower_date, upper_date).await?;
+    }
+    let lower_id = boundary_uuid(lower_date);
+    let upper_id = boundary_uuid(upper_date);
+    let (range_id, _) =
+        ensure_partition_range_row(pool, log, retention_class_id, lower_id, upper_id).await?;
+    Ok(CoveredRangeInfo {
+        range_id,
+        retention_class_id,
+        lower_date,
+        upper_date,
+        lower_id,
+        upper_id,
     })
 }
 
-/// Whether `failure` is the server's refusal with `code`.
-fn refused_with(failure: &StatementFailure, code: &SqlState) -> bool {
+async fn ensure_forever_class_leaf(
+    pool: &CorePool,
+    log: StatementLog,
+    spec: FactTableSpec,
+    class_id: i16,
+) -> Result<bool, HistoryError> {
+    let class_partition = class_partition_name(spec.table_name, class_id)?;
+    let ddl = create_forever_class_partition_ddl(spec, class_id)?;
+    ensure_class_partition_ddl(pool, log, spec.table_name, &class_partition, &ddl).await
+}
+
+async fn ensure_period_class_parent(
+    pool: &CorePool,
+    log: StatementLog,
+    spec: FactTableSpec,
+    class_id: i16,
+) -> Result<bool, HistoryError> {
+    let class_partition = class_partition_name(spec.table_name, class_id)?;
+    let ddl = create_period_class_partition_ddl(spec, class_id)?;
+    ensure_class_partition_ddl(pool, log, spec.table_name, &class_partition, &ddl).await
+}
+
+async fn ensure_class_partition_ddl(
+    pool: &CorePool,
+    log: StatementLog,
+    expected_parent: &str,
+    class_partition: &SqlIdentifier,
+    ddl: &PartitionDdl,
+) -> Result<bool, HistoryError> {
+    let deadline = pool.leaf_creation_deadline(LEAF_CREATE_LOCK_WAIT, LEAF_CREATE_LOCK_STEPS);
+    let mut conn = checkout_maintenance(pool, ddl.name(), deadline).await?;
+    match inspect_leaf_attachment_on(&mut conn, log, class_partition.as_str(), deadline).await? {
+        LeafAttachState::Attached { parent_name, .. } if parent_name == expected_parent => {
+            return Ok(false);
+        }
+        LeafAttachState::Attached { parent_name, .. } => {
+            return Err(HistoryError::contract(format!(
+                "class partition {} is attached to unexpected parent {} (expected {})",
+                class_partition, parent_name, expected_parent
+            )));
+        }
+        LeafAttachState::Detached => {
+            return Err(HistoryError::contract(format!(
+                "relation {} already exists as an unattached table",
+                class_partition
+            )));
+        }
+        LeafAttachState::Absent => {}
+    }
+
+    let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+    match run_ddl_in(&mut tx, log, ddl, deadline).await {
+        Ok(()) => {
+            tx.commit(deadline).await?;
+            Ok(true)
+        }
+        Err(failure) if is_concurrent_create_race(&failure) => {
+            let _rolled = tx.rollback(deadline).await;
+            match inspect_leaf_attachment_on(&mut conn, log, class_partition.as_str(), deadline)
+                .await?
+            {
+                LeafAttachState::Attached { parent_name, .. } if parent_name == expected_parent => {
+                    Ok(false)
+                }
+                _ => Err(HistoryError::Statement(failure)),
+            }
+        }
+        Err(failure) => {
+            let _rolled = tx.rollback(deadline).await;
+            Err(HistoryError::Statement(failure))
+        }
+    }
+}
+
+/// Ensures one aligned period leaf is created as a plain table with its
+/// storage profile and pre-validated range CHECK constraint, then attached
+/// via `ATTACH PARTITION` (`SHARE UPDATE EXCLUSIVE`).
+///
+/// Returns `true` if newly attached by this call, `false` if already attached.
+async fn ensure_period_leaf(
+    pool: &CorePool,
+    log: StatementLog,
+    spec: FactTableSpec,
+    class_id: i16,
+    lower_date: NaiveDate,
+    upper_date: NaiveDate,
+) -> Result<bool, HistoryError> {
+    let plan = build_leaf_attach_plan(spec, class_id, lower_date, upper_date)?;
+    let deadline = pool.leaf_creation_deadline(LEAF_CREATE_LOCK_WAIT, LEAF_CREATE_LOCK_STEPS);
+    let mut conn = checkout_maintenance(pool, plan.attach.name(), deadline).await?;
+
+    match inspect_leaf_attachment_on(&mut conn, log, plan.leaf.as_str(), deadline).await? {
+        LeafAttachState::Attached { parent_name, .. }
+            if parent_name == plan.class_partition.as_str() =>
+        {
+            return Ok(false);
+        }
+        LeafAttachState::Attached { parent_name, .. } => {
+            return Err(HistoryError::contract(format!(
+                "leaf {} is attached to unexpected parent {} (expected {})",
+                plan.leaf, parent_name, plan.class_partition
+            )));
+        }
+        LeafAttachState::Absent | LeafAttachState::Detached => {}
+    }
+
+    let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+    let attach_result: Result<bool, StatementFailure> = async {
+        match inspect_leaf_attachment_in(&mut tx, log, plan.leaf.as_str(), deadline).await {
+            Ok(LeafAttachState::Attached { parent_name, .. })
+                if parent_name == plan.class_partition.as_str() =>
+            {
+                return Ok(false);
+            }
+            Ok(LeafAttachState::Detached) => {
+                let exists = has_constraint_in(
+                    &mut tx,
+                    log,
+                    plan.leaf.as_str(),
+                    plan.constraint_name.as_str(),
+                    deadline,
+                )
+                .await
+                .unwrap_or(false);
+                if !exists {
+                    run_ddl_in(&mut tx, log, &plan.add_check, deadline).await?;
+                }
+                run_ddl_in(&mut tx, log, &plan.attach, deadline).await?;
+                return Ok(true);
+            }
+            Ok(LeafAttachState::Absent) | Ok(LeafAttachState::Attached { .. }) => {}
+            Err(HistoryError::Statement(failure)) => return Err(failure),
+            Err(_) => {}
+        }
+
+        run_ddl_in(&mut tx, log, &plan.create_plain, deadline).await?;
+        let exists = has_constraint_in(
+            &mut tx,
+            log,
+            plan.leaf.as_str(),
+            plan.constraint_name.as_str(),
+            deadline,
+        )
+        .await
+        .unwrap_or(false);
+        if !exists {
+            run_ddl_in(&mut tx, log, &plan.add_check, deadline).await?;
+        }
+        run_ddl_in(&mut tx, log, &plan.attach, deadline).await?;
+        Ok(true)
+    }
+    .await;
+
+    match attach_result {
+        Ok(attached_now) => {
+            tx.commit(deadline).await?;
+            Ok(attached_now)
+        }
+        Err(failure) if is_concurrent_create_race(&failure) => {
+            let _rolled = tx.rollback(deadline).await;
+            match inspect_leaf_attachment_on(&mut conn, log, plan.leaf.as_str(), deadline).await? {
+                LeafAttachState::Attached { parent_name, .. }
+                    if parent_name == plan.class_partition.as_str() =>
+                {
+                    Ok(false)
+                }
+                _ => Err(HistoryError::Statement(failure)),
+            }
+        }
+        Err(failure) => {
+            let _rolled = tx.rollback(deadline).await;
+            Err(HistoryError::Statement(failure))
+        }
+    }
+}
+
+fn is_concurrent_create_race(failure: &StatementFailure) -> bool {
     match failure {
-        StatementFailure::StatementRefused { cause, .. } => cause.server_error().code() == code,
+        StatementFailure::StatementRefused { cause, .. } => {
+            let code = cause.server_error().code();
+            *code == SqlState::DUPLICATE_TABLE
+                || *code == SqlState::DUPLICATE_OBJECT
+                || *code == SqlState::UNIQUE_VIOLATION
+        }
         StatementFailure::NotSent { .. } | StatementFailure::OutcomeUnknown { .. } => false,
     }
 }
 
-/// What one detach statement detaches, and under which statement timeout.
-struct DetachRun<'a> {
-    leaf: &'a LeafRef,
-    parent_name: &'a str,
-    step: DetachStep,
-    statement_timeout_ms: Option<u64>,
-}
-
-/// `ALTER TABLE <parent> DETACH PARTITION <leaf> CONCURRENTLY | FINALIZE`
-/// under the statement timeout and the DDL lock timeout, in autocommit. The
-/// caller holds the leaf's session lock and restores the timeouts. A held
-/// relation lock (`55P03`) is `Busy`.
-///
-/// The settings run within `setup`, the deadline of the caller's unit. The
-/// detach statement is a unit of its own: with a statement timeout, the
-/// deadline of a partition DDL command under it (the server ends the
-/// command first); with none, a unit of the worker parent of `pool`.
-async fn run_detach_statement<F: PassFence>(
+/// Calls `horsies_feed_make_leaf(leaf_positions, leaves_ahead)` in one
+/// transaction per leaf until it returns `NULL`.
+pub async fn ensure_feed_leaves(
     pool: &CorePool,
-    connection: &mut PooledConnection,
     log: StatementLog,
-    run: DetachRun<'_>,
-    setup: WorkDeadline,
+    leaf_positions: i64,
+    leaves_ahead: i32,
+) -> Result<Vec<i64>, HistoryError> {
+    ensure_feed_leaves_under(pool, log, leaf_positions, leaves_ahead, &Unfenced)
+        .await
+        .map(Fenced::ran)
+}
+
+pub(crate) async fn ensure_feed_leaves_under<F: PassFence>(
+    pool: &CorePool,
+    log: StatementLog,
+    leaf_positions: i64,
+    leaves_ahead: i32,
     fence: &F,
-) -> Result<Fenced<PhysicalDetach, F::Refusal>, HistoryError> {
-    let ddl = detach_ddl(run.leaf, run.parent_name, run.step)?;
-    set_ddl_timeouts(connection, log, run.statement_timeout_ms, setup).await?;
-    match fence.admit(PassUnit::DetachStatement) {
-        Ok(()) => {}
-        Err(refusal) => return Ok(Fenced::Stopped(refusal)),
+) -> Result<Fenced<Vec<i64>, F::Refusal>, HistoryError> {
+    if leaf_positions < 1 {
+        return Err(HistoryError::contract(format!(
+            "feed_leaf_positions must be >= 1, got {leaf_positions}"
+        )));
     }
-    log.log_ddl(&ddl);
-    let deadline = match run.statement_timeout_ms {
-        Some(timeout_ms) => WorkDeadline::partition_ddl(PartitionDdlBound::ServerStatementTimeout(
-            Duration::from_millis(timeout_ms),
-        )),
-        None => pool.worker_parent_work_deadline(),
-    };
-    match connection.run_partition_ddl(&ddl, deadline).await {
-        Ok(()) => Ok(Fenced::Ran(PhysicalDetach::Detached)),
-        Err(failure) if refused_with(&failure, &SqlState::LOCK_NOT_AVAILABLE) => {
-            Ok(Fenced::Ran(PhysicalDetach::Busy))
+    if leaves_ahead < 0 {
+        return Err(HistoryError::contract(format!(
+            "feed_leaves_ahead must be >= 0, got {leaves_ahead}"
+        )));
+    }
+    let max_iterations = usize::try_from(leaves_ahead)
+        .unwrap_or(0)
+        .saturating_add(FEED_MAKE_LEAF_EXTRA_CAP);
+    let mut created = Vec::new();
+
+    for _ in 0..max_iterations {
+        if let Err(refusal) = fence.admit(PassUnit::LeafCreation) {
+            return Ok(Fenced::Stopped(refusal));
         }
-        Err(failure) => Err(HistoryError::Statement(failure)),
+        let deadline = pool.leaf_creation_deadline(LEAF_CREATE_LOCK_WAIT, LEAF_CREATE_LOCK_STEPS);
+        let mut conn = checkout_maintenance(pool, FEED_MAKE_LEAF.name(), deadline).await?;
+        let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+        let bound = FEED_MAKE_LEAF
+            .bind()
+            .value(&leaf_positions)
+            .value(&leaves_ahead)
+            .finish();
+        let rows = match query_in(&mut tx, log, &bound, deadline).await {
+            Ok(rows) => rows,
+            Err(failure) if is_concurrent_create_race(&failure) => {
+                let _rolled = tx.rollback(deadline).await;
+                continue;
+            }
+            Err(failure) => {
+                let _rolled = tx.rollback(deadline).await;
+                return Err(HistoryError::Statement(failure));
+            }
+        };
+        let row = one_row(rows, &FEED_MAKE_LEAF)?;
+        let lower_position: Option<i64> = column(&row, &FEED_MAKE_LEAF, "lower_position")?;
+        tx.commit(deadline).await?;
+        match lower_position {
+            Some(position) => created.push(position),
+            None => break,
+        }
     }
+
+    Ok(Fenced::Ran(created))
 }
 
-/// Record the detach that this connection's detach statement completed, in
-/// one READ COMMITTED transaction on the connection:
-/// `horsies_record_leaf_detached` and, when the published manifest names the
-/// leaf, the reader publication commit together. A failure rolls both back.
+/// Runs the one-time 32-page `ANALYZE` pass across attached open (`state IN (1, 5)`)
+/// and forever class leaves.
 ///
-/// A relation that vanished after its detach is `LeafInspection::Missing`. A
-/// leaf still attached, or a catalog row that vanished, contradicts the
-/// detach and is `HistoryError::Contract`.
-async fn record_detach(
-    connection: &mut PooledConnection,
+/// Empty leaves (`pg_relation_size < min_heap_pages * 8192`) are never analyzed.
+/// Once analyzed (`last_analyze IS NOT NULL` or `last_autoanalyze IS NOT NULL`),
+/// a leaf is skipped on all subsequent passes so autovacuum manages ongoing
+/// statistics refreshes.
+pub async fn analyze_grown_open_leaves(
+    pool: &CorePool,
     log: StatementLog,
-    leaf: &LeafRef,
-    eligible_at: DateTime<Utc>,
-    deadline: WorkDeadline,
-) -> Result<RetentionDetach, HistoryError> {
-    let mut transaction = connection
-        .begin(IsolationLevel::ReadCommitted, deadline)
-        .await?;
-    let recorded = match record_and_publish(&mut transaction, log, leaf.leaf_name(), deadline).await
-    {
-        Ok(recorded) => recorded,
-        Err(error) => {
-            // The first error is the one to report. A rollback that fails
-            // discards the connection, so the release that follows is not
-            // sent and the connection is closed.
-            let _rolled_back: RollbackOutcome = transaction.rollback(deadline).await;
-            return Err(error);
-        }
-    };
-    transaction.commit(deadline).await?;
-    match recorded_detach(leaf.leaf_name(), recorded)? {
-        RecordedDetach::Detached => Ok(RetentionDetach::Recorded { eligible_at }),
-        RecordedDetach::Missing => Ok(RetentionDetach::Inspection(LeafInspection::Missing {
-            leaf_name: leaf.leaf_name().to_owned(),
-            cataloged: true,
-            eligible_at: Some(eligible_at),
-        })),
+    options: &AnalyzeOptions,
+) -> Result<AnalyzePassReport, HistoryError> {
+    analyze_grown_open_leaves_under(pool, log, options, &Unfenced)
+        .await
+        .map(Fenced::ran)
+}
+
+pub(crate) async fn analyze_grown_open_leaves_under<F: PassFence>(
+    pool: &CorePool,
+    log: StatementLog,
+    options: &AnalyzeOptions,
+    fence: &F,
+) -> Result<Fenced<AnalyzePassReport, F::Refusal>, HistoryError> {
+    if let Err(refusal) = fence.admit(PassUnit::WorkerParentWork) {
+        return Ok(Fenced::Stopped(refusal));
     }
-}
-
-/// The record statement and, when it says so, the publication, inside the
-/// caller's transaction. It does not commit.
-async fn record_and_publish(
-    transaction: &mut Transaction<'_>,
-    log: StatementLog,
-    leaf_name: &str,
-    deadline: WorkDeadline,
-) -> Result<DetachRecord, HistoryError> {
-    let recorded = record_leaf_detached(transaction, log, leaf_name, deadline).await?;
-    match recorded.manifest_names_leaf {
-        true => {
-            let _republished = publish_readers_in(transaction, log, deadline).await?;
-        }
-        false => {}
-    }
-    Ok(recorded.record)
-}
-
-/// `set_config('statement_timeout', $1, false)`: the session statement
-/// timeout, as text (`5000ms`, or a value read back from the session).
-static SET_STATEMENT_TIMEOUT: TypedStatement = TypedStatement::new(
-    "set_session_statement_timeout",
-    "SELECT set_config('statement_timeout', $1, false)",
-    &[ParameterType::Text],
-);
-
-/// `set_config('lock_timeout', $1, false)`: the session lock timeout, as text.
-static SET_LOCK_TIMEOUT: TypedStatement = TypedStatement::new(
-    "set_session_lock_timeout",
-    "SELECT set_config('lock_timeout', $1, false)",
-    &[ParameterType::Text],
-);
-
-/// The two session timeouts, as `SHOW` renders them.
-static READ_SESSION_TIMEOUTS: TypedStatement = TypedStatement::new(
-    "read_session_timeouts",
-    "SELECT current_setting('statement_timeout') AS statement_timeout, \
-     current_setting('lock_timeout') AS lock_timeout",
-    &[],
-);
-
-/// Sets one session setting through `statement` (one of the two `set_config`
-/// statements above), within the caller's `deadline`.
-async fn set_session_setting(
-    connection: &mut PooledConnection,
-    log: StatementLog,
-    statement: &TypedStatement,
-    value: &str,
-    deadline: WorkDeadline,
-) -> Result<(), HistoryError> {
-    let _set = query_on(
-        connection,
-        log,
-        &statement.bind().value(&value).finish(),
-        deadline,
-    )
-    .await?;
-    Ok(())
-}
-
-async fn set_ddl_timeouts(
-    connection: &mut PooledConnection,
-    log: StatementLog,
-    timeout_ms: Option<u64>,
-    deadline: WorkDeadline,
-) -> Result<(), HistoryError> {
-    match timeout_ms {
-        Some(timeout_ms) => {
-            set_session_setting(
-                connection,
-                log,
-                &SET_STATEMENT_TIMEOUT,
-                &format!("{timeout_ms}ms"),
-                deadline,
-            )
-            .await?;
-        }
-        None => {}
-    }
-    set_session_setting(
-        connection,
-        log,
-        &SET_LOCK_TIMEOUT,
-        &format!("{LEAF_DDL_LOCK_TIMEOUT_MS}ms"),
-        deadline,
-    )
-    .await
-}
-
-struct PriorTimeouts {
-    statement: Option<String>,
-    lock: String,
-}
-
-/// The session timeouts before the detach statement: one statement. The
-/// statement timeout is kept only when the call changes it (`timeout_ms`).
-async fn read_prior_timeouts(
-    connection: &mut PooledConnection,
-    log: StatementLog,
-    timeout_ms: Option<u64>,
-    deadline: WorkDeadline,
-) -> Result<PriorTimeouts, HistoryError> {
-    let statement = &READ_SESSION_TIMEOUTS;
-    let rows = query_on(connection, log, &statement.bind().finish(), deadline).await?;
-    let row = one_row(rows, statement)?;
-    let statement_timeout: String = column(&row, statement, "statement_timeout")?;
-    let lock: String = column(&row, statement, "lock_timeout")?;
-    Ok(PriorTimeouts {
-        statement: timeout_ms.map(|_| statement_timeout),
-        lock,
-    })
-}
-
-/// Restore the session timeouts read before the detach statement (`None`
-/// when they were not changed) and release the leaf's session lock. Every
-/// step runs; the first error is returned.
-async fn restore_timeouts_and_unlock(
-    connection: &mut PooledConnection,
-    log: StatementLog,
-    leaf: &LeafRef,
-    prior: Option<&PriorTimeouts>,
-    deadline: WorkDeadline,
-) -> Result<(), HistoryError> {
-    let restore_statement = match prior.and_then(|prior| prior.statement.as_deref()) {
-        Some(prior_timeout) => {
-            set_session_setting(
-                connection,
-                log,
-                &SET_STATEMENT_TIMEOUT,
-                prior_timeout,
-                deadline,
-            )
-            .await
-        }
-        None => Ok(()),
+    let deadline = pool.worker_parent_work_deadline();
+    let candidate_names = collect_open_leaf_names(pool, log, deadline).await?;
+    let mut report = AnalyzePassReport {
+        candidates_inspected: candidate_names.len(),
+        leaves_analyzed: Vec::new(),
     };
-    let restore_lock = match prior {
-        Some(prior) => {
-            set_session_setting(connection, log, &SET_LOCK_TIMEOUT, &prior.lock, deadline).await
+    if candidate_names.is_empty() {
+        return Ok(Fenced::Ran(report));
+    }
+
+    let min_bytes = options.min_bytes();
+    let mut conn =
+        checkout_maintenance(pool, FIND_UNANALYZED_GROWN_LEAVES.name(), deadline).await?;
+    let bound = FIND_UNANALYZED_GROWN_LEAVES
+        .bind()
+        .value(&candidate_names)
+        .value(&min_bytes)
+        .finish();
+    let rows = query_on(&mut conn, log, &bound, deadline).await?;
+    drop(conn);
+
+    let mut to_analyze = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let leaf_name: String = column(row, &FIND_UNANALYZED_GROWN_LEAVES, "leaf_name")?;
+        to_analyze.push(leaf_name);
+    }
+    if let Some(limit) = options.max_leaves_per_pass {
+        to_analyze.truncate(limit);
+    }
+
+    for leaf_name in to_analyze {
+        if let Err(refusal) = fence.admit(PassUnit::WorkerParentWork) {
+            return Ok(Fenced::Stopped(refusal));
         }
-        None => Ok(()),
-    };
-    let unlock = unlock_leaf_in_session(
-        connection,
-        log,
-        leaf.class_key(),
-        leaf.bounds().lower(),
-        deadline,
-    )
-    .await;
-    restore_statement.and(restore_lock).and(unlock)
+        let table = SqlIdentifier::parse(&leaf_name).map_err(|error| {
+            HistoryError::contract(format!(
+                "open leaf name {leaf_name:?} is not a safe SQL identifier: {error}"
+            ))
+        })?;
+        let ddl = PartitionDdl::AnalyzeTable { table };
+        let step_deadline = pool.worker_parent_work_deadline();
+        let mut conn = checkout_maintenance(pool, ddl.name(), step_deadline).await?;
+        run_ddl_on(&mut conn, log, &ddl, step_deadline).await?;
+        report.leaves_analyzed.push(leaf_name);
+    }
+
+    Ok(Fenced::Ran(report))
+}
+
+async fn collect_open_leaf_names(
+    pool: &CorePool,
+    log: StatementLog,
+    deadline: crate::db::WorkDeadline,
+) -> Result<Vec<String>, HistoryError> {
+    let mut names = BTreeSet::new();
+    let classes = list_retention_classes(pool, log, deadline).await?;
+    for class in classes {
+        if matches!(class.kind, RetentionClassKind::Forever) {
+            for &spec in fact_tables_for_family(class.family) {
+                let ident = class_partition_name(spec.table_name, class.retention_class_id)?;
+                names.insert(ident.as_str().to_owned());
+            }
+        }
+    }
+
+    let mut conn = checkout_maintenance(pool, LIST_OPEN_RANGES.name(), deadline).await?;
+    let rows = query_on(&mut conn, log, &LIST_OPEN_RANGES.bind().finish(), deadline).await?;
+    for row in &rows {
+        let class_id: i16 = column(row, &LIST_OPEN_RANGES, "retention_class_id")?;
+        let lower_id: Uuid = column(row, &LIST_OPEN_RANGES, "lower_id")?;
+        let family_code: i16 = column(row, &LIST_OPEN_RANGES, "family")?;
+        let family = decode_family(family_code)?;
+        let Some(lower_date) = uuid_utc_date(lower_id) else {
+            return Err(HistoryError::contract(format!(
+                "open range for class {class_id} has non-timestamp lower_id {lower_id}"
+            )));
+        };
+        for &spec in fact_tables_for_family(family) {
+            let ident = period_leaf_name(spec.table_name, class_id, lower_date)?;
+            names.insert(ident.as_str().to_owned());
+        }
+    }
+
+    Ok(names.into_iter().collect())
 }

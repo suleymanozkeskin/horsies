@@ -56,7 +56,9 @@ pub use connect::{
     SocketSettings, TcpUserTimeout, DEFAULT_KEEPALIVES_IDLE, DEFAULT_KEEPALIVES_INTERVAL,
     DEFAULT_KEEPALIVES_PROBES, DEFAULT_SOCKET_SETTINGS, DEFAULT_TCP_USER_TIMEOUT,
 };
-pub use ddl::{PartitionDdl, SqlIdentifier, SqlIdentifierError, MAX_IDENTIFIER_BYTES};
+pub use ddl::{
+    LeafStorageProfile, PartitionDdl, SqlIdentifier, SqlIdentifierError, MAX_IDENTIFIER_BYTES,
+};
 pub use deadline::WorkDeadline;
 pub(crate) use deadline::{ExplicitReadBound, PartitionDdlBound, WORST_END_AFTER_DEADLINE};
 pub use environment::{

@@ -71,8 +71,9 @@ use super::notice::{ConnectionNotices, NoticeSlot};
 use super::payload::{OversizedEvictions, OversizedPayload, Payload, PayloadFit, PAYLOAD_LIMIT};
 use super::pooling_check::{run_pooling_check, PoolingCheckPassed};
 use super::statement::{
-    execute_count, query_rows, run_command, AttemptError, BoundStatement, LargestRow,
-    ParameterBytes, SqlScript, Stage, StatementProtocol, CANCEL_GRACE, CANCEL_REQUEST_BOUND,
+    execute_count, query_rows, query_rows_unnamed, run_command, AttemptError, BoundStatement,
+    LargestRow, ParameterBytes, ParameterType, SqlScript, Stage, StatementProtocol, CANCEL_GRACE,
+    CANCEL_REQUEST_BOUND,
 };
 use super::transaction::TransactionCommand;
 use crate::broker::migrations::proof::{InstallLockHeld, SchemaChange};
@@ -1471,15 +1472,49 @@ impl PooledConnection {
         }
     }
 
+    /// Runs a leaf-targeted query using the unnamed statement protocol so
+    /// runtime-validated relation names do not accumulate in the connection's
+    /// prepared statement cache.
+    pub(crate) async fn query_unnamed(
+        &mut self,
+        name: &'static str,
+        sql: &str,
+        parameter_types: &[ParameterType],
+        values: &[&(dyn tokio_postgres::types::ToSql + Sync)],
+        deadline: WorkDeadline,
+    ) -> Result<Vec<Row>, StatementFailure> {
+        self.ensure_usable(name)?;
+        let bounding = self.bounding(name, deadline)?;
+        self.start_run();
+        let sent = ParameterBytes::default();
+        let read = LargestRow::default();
+        let outcome = run_bounded(
+            query_rows_unnamed(
+                &self.pooled().client,
+                sql,
+                parameter_types,
+                values,
+                &sent,
+                &read,
+            ),
+            bounding,
+        )
+        .await;
+        self.carried(name, Payload::SentParameters(sent.encoded()));
+        self.carried(name, Payload::ReadRow(read.bytes()));
+        self.settle(name, outcome)
+    }
+
     /// Runs one partition DDL statement (simple query protocol, no
     /// parameters) with the same three outcomes as a statement. A refusal
     /// keeps the server error, so a held lock (`55P03`, `lock_not_available`)
     /// and a statement timeout (`57014`) stay apart.
     ///
-    /// The statement runs in autocommit: an open [`crate::db::Transaction`]
-    /// borrows this connection, so no transaction is open while this method
-    /// runs. Session settings (`statement_timeout`, `lock_timeout`) apply as
-    /// the caller set them.
+    /// On [`PooledConnection`] this runs in autocommit (no transaction is
+    /// open while this method runs). Session settings (`statement_timeout`,
+    /// `lock_timeout`) apply as the caller set them. Transactional partition
+    /// DDL variants may also run inside a [`crate::db::Transaction`] via
+    /// [`crate::db::Transaction::run_partition_ddl`].
     pub async fn run_partition_ddl(
         &mut self,
         ddl: &PartitionDdl,

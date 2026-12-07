@@ -26,7 +26,7 @@ pub mod executor;
 // Deferred to task-path phase
 // pub mod profile_fit;
 // pub(crate) mod reconnect_flush;
-// pub mod recovery;
+pub mod recovery;
 pub mod retry;
 // Deferred to task-path phase
 // pub mod run_end;

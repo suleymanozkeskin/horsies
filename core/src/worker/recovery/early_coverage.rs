@@ -33,12 +33,10 @@ use tokio::sync::futures::Notified;
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
-use crate::worker::end_write_span::END_SEND_LONGEST_WAIT;
-
-/// The first spacing of the early pass: the longest wait between two sends
-/// of a held end. A held end sends again at most once per this wait, so a
-/// pass more often serves no send.
-pub(crate) const EARLY_COVERAGE_FIRST_SPACING: Duration = END_SEND_LONGEST_WAIT;
+/// The first spacing of the early pass: matches the liveness probe interval
+/// (5 s) so repeated missing-leaf refusals trigger at most one early pass per
+/// spacing window before exponential backoff.
+pub(crate) const EARLY_COVERAGE_FIRST_SPACING: Duration = Duration::from_secs(5);
 
 /// The wake of the early coverage pass of one worker. The outcome writer
 /// requests; the reaper task reads. One stored request stands for every

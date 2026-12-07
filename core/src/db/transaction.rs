@@ -23,10 +23,11 @@
 
 use tokio_postgres::Row;
 
+use super::ddl::PartitionDdl;
 use super::deadline::WorkDeadline;
 use super::failure::{NotSentCause, StatementFailure};
 use super::pool::PooledConnection;
-use super::statement::{BoundStatement, SqlScript};
+use super::statement::{BoundStatement, ParameterType, SqlScript};
 use crate::broker::migrations::proof::{InstallLockHeld, SchemaChange};
 
 /// The isolation level of a transaction.
@@ -198,6 +199,50 @@ impl Transaction<'_> {
         let name = statement.statement().name();
         self.ensure_open(name)?;
         let result = self.connection.execute(statement, deadline).await;
+        self.observe(name, &result);
+        result
+    }
+
+    /// Runs a leaf-targeted query in the transaction using the unnamed
+    /// statement protocol. Failures as in [`Transaction::query`].
+    pub(crate) async fn query_unnamed(
+        &mut self,
+        name: &'static str,
+        sql: &str,
+        parameter_types: &[ParameterType],
+        values: &[&(dyn tokio_postgres::types::ToSql + Sync)],
+        deadline: WorkDeadline,
+    ) -> Result<Vec<Row>, StatementFailure> {
+        self.ensure_open(name)?;
+        let result = self
+            .connection
+            .query_unnamed(name, sql, parameter_types, values, deadline)
+            .await;
+        self.observe(name, &result);
+        result
+    }
+
+    /// Runs a transactional [`PartitionDdl`] statement inside this
+    /// transaction.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `ddl` is an autocommit-only statement (`DetachConcurrently`,
+    /// `DetachFinalize`, or `AnalyzeTable`). Those must run on
+    /// [`PooledConnection::run_partition_ddl`].
+    pub async fn run_partition_ddl(
+        &mut self,
+        ddl: &PartitionDdl,
+        deadline: WorkDeadline,
+    ) -> Result<(), StatementFailure> {
+        assert!(
+            ddl.allowed_in_transaction(),
+            "partition DDL `{}` must run in autocommit on PooledConnection, not inside a Transaction",
+            ddl.name(),
+        );
+        let name = ddl.name();
+        self.ensure_open(name)?;
+        let result = self.connection.run_partition_ddl(ddl, deadline).await;
         self.observe(name, &result);
         result
     }
