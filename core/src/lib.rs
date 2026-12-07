@@ -34,9 +34,8 @@ pub mod manifest_schema;
 pub mod process_exit;
 pub mod process_runtime;
 pub mod scheduler_manifest;
-// Deferred to schema-install phase
-// #[cfg(test)]
-// mod sql_tests;
+#[cfg(test)]
+mod sql_tests;
 // Deferred to task-path phase
 // #[cfg(test)]
 // mod stored_form_vectors;
@@ -149,7 +148,11 @@ pub use crate::broker::installation::{
     InstallationId, InstallationQueryFailure, InstallationRecheck, InstallationReset,
     RecordedInstallation, ResetAfterFailure,
 };
-pub use crate::broker::migrations::SchemaRefusal;
+pub use crate::broker::migrations::{
+    advance_migration_versions, expected_schema_version, migration_sql_file_texts, BaselineForm,
+    SchemaInstallError, SchemaRefusal, BASELINE_MIGRATION_VERSION, BASELINE_SQL_FILE_TEXTS,
+    MIGRATIONS_TABLE, READABLE_BASELINE_SQL_FILE_TEXTS,
+};
 pub use crate::core::config::app_databases::{
     AppDatabaseLocation, AppDatabaseName, AppDatabaseNameRefused, AppDatabaseNotDeclared,
     AppDatabases, AppDatabasesRefused, DeclaredAppDatabase,

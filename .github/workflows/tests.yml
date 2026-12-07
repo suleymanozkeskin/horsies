@@ -637,6 +637,13 @@ jobs:
       - name: Cache Cargo builds
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
+      - name: Verify compact CHECK baseline is up to date
+        run: >-
+          python3 tools/compact-check/generate.py
+          --schema core/baseline/0001_schema.sql
+          --out core/baseline/0002_compact_checks.sql
+          --check
+
       - name: Check the workspace
         run: cargo check --workspace --all-targets
 

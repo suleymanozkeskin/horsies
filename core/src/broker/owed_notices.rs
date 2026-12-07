@@ -632,6 +632,5 @@ async fn read_statuses(
     Ok(statuses)
 }
 
-// Deferred to schema-install phase
-// #[cfg(test)]
-// mod tests;
+#[cfg(test)]
+mod tests;

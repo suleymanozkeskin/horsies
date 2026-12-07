@@ -1,0 +1,2890 @@
+-- horsies 0.9.0 baseline PostgreSQL schema.
+-- Target: PostgreSQL 14 to 18.
+--
+-- Named constants represented as literals in CHECK constraints:
+--   HOOKS_PER_SUBJECT_MAXIMUM          = 8
+--   WAIT_MEMBER_MAXIMUM                = 10000
+--   RUN_LIMIT_MAXIMUM                  = 10000
+--   PLACE_REUSE_MAXIMUM                = 1 day
+--   HOOK_DEADLINE_MAXIMUM              = 30 days
+--   TRACE_CARRIER_MAXIMUM              = 4096 bytes
+--   RETENTION_PERIOD_MAXIMUM           = 18250 days
+--   MATCH_KEY_PLAIN_MAXIMUM            = 255 bytes (stored encoded bytes <= 1024)
+--   KEY_TEXT_PLAIN_MAXIMUM             = 255 bytes (stored encoded bytes <= 1024)
+--   KEY_WINDOW_MAXIMUM                 = 30 days
+--   OUTPUT_CHUNK_BYTES_MAXIMUM         = 65536 bytes
+--   OUTPUT_CHUNKS_PER_ATTEMPT_MAXIMUM  = 10000
+--   OUTPUT_BYTES_PER_ATTEMPT_MAXIMUM   = 16777216 bytes
+--   CATCH_UP_LIMIT_MAXIMUM             = 10000
+--   BATCHES_AT_ONCE_MAXIMUM            = 10000
+--   SCHEDULE_DEADLINE_AFTER_FIRE_MAX   = 365 days
+--   MONITORING_LIST_CAP                = 64
+--   FEED_REASON_BYTES_MAXIMUM          = 1024 bytes
+--   STORED_VALUE_MAXIMUM               = 268435456 bytes (256 MiB)
+--   STORED_VALUE_WRAPPER_MARGIN        = 1048576 bytes (1 MiB)
+--
+-- Database clock helpers:
+--   Every statement reads the database clock through horsies_now() and
+--   horsies_clock_timestamp(). In production these are SQL wrappers over now()
+--   and clock_timestamp() that the planner inlines with zero plan overhead.
+--   Test databases may replace their bodies with an offset clock table.
+--
+-- Stored user values:
+--   Every user value column stores encoded bytes with a one-byte codec header.
+--   Engine paths never decode or compare stored value bytes directly; equality
+--   checks compare client-computed digests over canonical plain bytes
+--   (request_digest, step input_digest, signal payload_digest, schedule
+--   request_digest). Raw value columns check octet_length <= STORED_VALUE_MAXIMUM;
+--   engine wrapper columns (outcome envelopes, result_or_error, error_data,
+--   caller command payloads) check octet_length <= STORED_VALUE_MAXIMUM +
+--   STORED_VALUE_WRAPPER_MARGIN.
+--
+-- Registry reads:
+--   No correctness-critical write reads a process cache: routes, options, sweep
+--   windows, and queued call answer reads load registry rows in the deciding
+--   statement. Process caches of registry rows serve only claim skip lists and
+--   client-side stored-value limit checks.
+--
+-- Schema rules:
+-- - No database column defaults; every INSERT supplies every column value.
+-- - Closed sets are smallint codes constrained by CHECKs with contiguous codes.
+-- - Every conditional CHECK conjunct guards nullable columns with IS NOT NULL
+--   so SQL NULL propagation never accidentally passes a CHECK.
+-- - Columns are ordered from widest fixed alignment (16-byte, 8-byte, 4-byte,
+--   2-byte) to variable-width types to eliminate tuple padding.
+-- - Foreign keys exist only between registry tables (written on registration,
+--   create, or operator command; never on hot paths). In-flight and fact tables
+--   enforce referential integrity by construction without hot-path FK overhead.
+-- - Fact tables are partitioned by LIST (retention_class_id), then by RANGE of
+--   their UUIDv7 id. This file creates the partitioned parents; the partition
+--   manager creates class partitions and aligned leaf partitions. Period classes
+--   use leaf_days = ceil(period_days / 16) aligned to 1970-01-01 UTC and named
+--   horsies_<table>_c<class>_<YYYYMMDD>. Forever classes keep one leaf. Leaf
+--   creation attaches pre-validated plain tables (SHARE UPDATE EXCLUSIVE) and
+--   drop uses DETACH PARTITION ... CONCURRENTLY.
+-- - Storage settings (fillfactor, autovacuum) apply to plain tables and leaf
+--   partitions; the partition manager copies table storage parameters to each
+--   new leaf.
+-- - Indexes on hot-updated tables avoid indexing hot-updated columns so updates
+--   remain HOT-eligible.
+-- - Partial index predicates never name `state`; predicates reference columns
+--   that CHECK constraints populate exclusively in the indexed states
+--   (claimed_at, parked_at, ended_at, worker_id, etc.) so key-lookup plans never
+--   pick a partial queue index as a secondary access path.
+-- - Terminology:
+--   * "wake-up": one short turn in which a waiting workflow run processes new
+--     inbox items, records next actions, and suspends or ends.
+--   * "seat": an execution slot (isolated, shared async, or shared thread).
+--   * "seat occupant": one attempt or wake-up occupying a seat.
+--   * "queue permit": one concurrency unit of a capped queue or cluster cap.
+--   * "probation": fresh-process confirmation after an unexplained shared child
+--     process death ("blame" routes the culprit to ISOLATED for the rest of its
+--     run; a "neighbour" in the same shared child process is never blamed).
+--   * "lease expiry pass": background pass returning expired claimed entries.
+--   * "child process": a worker subprocess; "child" alone means a child workflow.
+-- - Error codes: horsies_error_codes holds engine-written public names for loss
+--   causes, neighbour kills, timeouts, inline-step wake-up limit stops,
+--   unreadable stored inputs, deadline expirations, run-limit refusals, and
+--   cancellation causes.
+--
+-- Advisory lock namespaces (first key of two-integer pg_advisory_xact_lock*;
+-- all advisory locks are transaction-scoped):
+--   1213354823 (0x48525347) workflow run lock    key2: horsies_workflow_run_lock_key(workflow_run_id)
+--   1213354824 (0x48525348) shape lock           key2: shape_id
+--   1213354825 (0x48525349) id range lock        key2: range_id (shared by creators; try-exclusive by close)
+--   1213354826 (0x4852534A) root start id lock   key2: horsies_workflow_run_lock_key(workflow_run_id)
+--   1213354827 (0x4852534B) feed registry lock   key2: 0 (feed leaf drop decision and reader unregister)
+--   1213354828 (0x4852534C) limit key lock       key2: horsies_run_limit_lock_key(run_limit_id, key_digest)
+--   1213354829 (0x4852534D) registry order lock  key2: 0 (exclusive; registration transactions only)
+--   1213354830 (0x4852534E) call lock            key2: hashtext(command_id::text) (app database only)
+--   1213354831 (0x4852534F) feed sequencer lock  key2: 0 (try-exclusive by sequencer; writers never take it)
+--
+-- Transaction lock order:
+--   At most one first row (a workflow run row or a schedule state row), then
+--   all advisory locks before the first write to or lock of an in-flight row,
+--   in ascending namespace order (and ascending second key within each
+--   namespace; registry order lock is sole advisory lock in registration txns),
+--   then in-flight rows in table and key order. Newly inserted rows with fresh
+--   ids and shared id-range locks (never waited on by writers) do not contend.
+------------------------------------------------------------------------------------------------------------------------
+-- Sequences
+------------------------------------------------------------------------------------------------------------------------
+
+-- Claim generations. CACHE 1: a later call always returns a larger value. An attempt claim takes one value per claim
+-- statement (uniqueness is enough for its fence). A wake-up claim takes one value per entry, in the UPDATE that
+-- writes the locked row, so the value is taken after the row lock by construction.
+CREATE SEQUENCE horsies_claim_generation AS bigint NO CYCLE CACHE 1;
+-- CACHE 1 on the three order sequences: with a cache, a session that took its block earlier gives lower values later,
+-- and the order of one workflow run's rows no longer follows the order of their writes.
+CREATE SEQUENCE horsies_workflow_run_inbox_seq AS bigint NO CYCLE CACHE 1;
+CREATE SEQUENCE horsies_workflow_run_signal_seq AS bigint NO CYCLE CACHE 1;
+CREATE SEQUENCE horsies_workflow_run_event_seq AS bigint NO CYCLE CACHE 1;
+-- A new worker id at each process start.
+CREATE SEQUENCE horsies_worker_id AS integer NO CYCLE CACHE 1;
+-- One value per unexplained death of a shared child process.
+CREATE SEQUENCE horsies_child_process_incident_id AS bigint NO CYCLE CACHE 1;
+-- the arrival order of the members of a limit key. CACHE 1, taken under the limit key lock, so the numbers of one key
+-- follow the order of the transactions that created its members.
+CREATE SEQUENCE horsies_run_limit_arrival_seq AS bigint NO CYCLE CACHE 1;
+
+------------------------------------------------------------------------------------------------------------------------
+-- Registries (small; read through a client cache; written at registration)
+------------------------------------------------------------------------------------------------------------------------
+
+-- One registered task name with its kind, its options and, for a queued task, its declared execution mode and queue.
+-- The mode has no default: the task declares it. A seat occupant's placement can give more isolation than the
+-- declared mode, never less. every registration writes the kind, the queue, the options and the mode together; the
+-- newest registration wins. A database step task (kind 2) has no queue and no mode. Every writer of a new task run (a
+-- send, a schedule fire, a rerun, a step start, a hook start) reads its route and its options from this row in its
+-- own statement, never from a process cache. Registration creates the attempt route of each (queue, mode) pair that a
+-- registered task names, in the transaction that writes the row. A worker that finds the row written by a dead worker
+-- (registered_by) with values that differ from its own declaration writes its own, by a compare-and-swap on
+-- registered_by.
+CREATE TABLE horsies_task_names (
+    task_name_id integer NOT NULL,
+    options_id integer NOT NULL,          -- the stored options of the newest registration (timeout, cancel grace,
+                                          -- retry policy; horsies_task_options)
+    registered_by integer NOT NULL,       -- the worker that wrote the row (horsies_workers.worker_id)
+    run_limit_id integer NULL,            -- the run limit that the task names (horsies_run_limits)
+    queue_id smallint NULL,               -- kind 1: the queue of the newest registration
+    kind smallint NOT NULL,               -- 1 queued task (a queue and a mode), 2 database step task
+    execution_mode smallint NULL,         -- kind 1: the declared mode: 1 isolated, 2 shared async, 3 shared thread
+    run_limit_scope smallint NULL,        -- with run_limit_id: 1 one key for the whole limit, 2 the value of one
+                                          -- top-level field of the input; 3 the creating run (the key is the id of
+                                          -- the run that created the limited run, computed by the engine)
+    name text NOT NULL,
+    CONSTRAINT horsies_task_names_pkey PRIMARY KEY (task_name_id),
+    CONSTRAINT horsies_task_names_name_key UNIQUE (name),
+    CONSTRAINT horsies_task_names_mode_known CHECK (execution_mode IN (1, 2, 3)),
+    CONSTRAINT horsies_task_names_shape_by_kind CHECK (
+        kind IN (1, 2) AND (kind = 1) = (queue_id IS NOT NULL) AND (kind = 1) = (execution_mode IS NOT NULL)
+    ),
+    CONSTRAINT horsies_task_names_name_length CHECK (octet_length(name) BETWEEN 1 AND 255),
+    -- a queued task names at most one run limit, with its scope; a database step task names none. the limit facts of
+    -- a task name never change: a registration that finds other facts is refused (TASK_RUN_LIMIT_CONFLICT); a change
+    -- is a new task name. scope 3
+    CONSTRAINT horsies_task_names_run_limit_shape CHECK (
+        (run_limit_id IS NULL) = (run_limit_scope IS NULL)
+        AND (run_limit_scope IS NULL OR (run_limit_scope IN (1, 2, 3) AND kind = 1))
+    )
+);
+
+CREATE TABLE horsies_queues (
+    queue_id smallint NOT NULL,
+    priority smallint NOT NULL,           -- queue priority; lower is claimed first
+    permit_cap_kind smallint NOT NULL,    -- 1 uncapped, 2 capped (a capped queue has one queue permit pool)
+    name text NOT NULL,
+    CONSTRAINT horsies_queues_pkey PRIMARY KEY (queue_id),
+    CONSTRAINT horsies_queues_name_key UNIQUE (name),
+    CONSTRAINT horsies_queues_priority_range CHECK (priority BETWEEN 1 AND 100),
+    CONSTRAINT horsies_queues_permit_cap_kind_known CHECK (permit_cap_kind IN (1, 2)),
+    -- The doorbell channel horsies_route_<route_id> and all notification channel names stay below 64 bytes.
+    CONSTRAINT horsies_queues_name_length CHECK (octet_length(name) BETWEEN 1 AND 52)
+);
+
+CREATE TABLE horsies_workflows (
+    workflow_id integer NOT NULL,
+    form smallint NOT NULL,               -- 1 graph, 2 durable function
+    name text NOT NULL,
+    CONSTRAINT horsies_workflows_pkey PRIMARY KEY (workflow_id),
+    CONSTRAINT horsies_workflows_name_key UNIQUE (name),
+    CONSTRAINT horsies_workflows_form_known CHECK (form IN (1, 2)),
+    CONSTRAINT horsies_workflows_name_length CHECK (octet_length(name) BETWEEN 1 AND 255)
+);
+
+-- One row per workflow name + version (decided identity). The execution mode of its wake-ups is part of the version's
+-- definition and has no default; a client may declare only a mode that it can run.
+CREATE TABLE horsies_workflow_versions (
+    workflow_version_id integer NOT NULL,
+    workflow_id integer NOT NULL,
+    run_limit_id integer NULL,            -- the run limit that the workflow names (horsies_run_limits)
+    wake_up_queue_id smallint NOT NULL,   -- the queue of the wake-ups (D62p), for both forms
+    wake_up_priority smallint NOT NULL,   -- orders wake-ups in the claim
+    version smallint NOT NULL,
+    execution_mode smallint NOT NULL,     -- the declared mode of the wake-ups: 1 isolated, 2 shared async, 3 shared
+                                          -- thread
+    run_limit_scope smallint NULL,        -- with run_limit_id: 1 one key for the whole limit, 2 the value of one
+                                          -- top-level field of the input; 3 the creating run
+    hook_target_ids integer[] NULL,       -- the run hooks of the version: one hook target per hook
+                                          -- (horsies_hook_targets: a task with its written deadline, or a workflow),
+                                          -- in hook index order (1 to HOOKS_PER_SUBJECT_MAXIMUM); NULL: no run hook.
+                                          -- A version is immutable, so a change of run hooks is a new version
+    CONSTRAINT horsies_workflow_versions_pkey PRIMARY KEY (workflow_version_id),
+    CONSTRAINT horsies_workflow_versions_identity UNIQUE (workflow_id, version),
+    CONSTRAINT horsies_workflow_versions_version_positive CHECK (version >= 1),
+    CONSTRAINT horsies_workflow_versions_mode_known CHECK (execution_mode IN (1, 2, 3)),
+    CONSTRAINT horsies_workflow_versions_wake_up_priority_range CHECK (wake_up_priority BETWEEN 1 AND 100),
+    -- at most one run limit, with its scope; scope 3, the creating run
+    CONSTRAINT horsies_workflow_versions_run_limit_shape CHECK (
+        (run_limit_id IS NULL) = (run_limit_scope IS NULL) AND (run_limit_scope IS NULL OR run_limit_scope IN (1, 2, 3))
+    ),
+    -- the run hook list: one dimension from 1, 1 to HOOKS_PER_SUBJECT_MAXIMUM elements, no NULL
+    CONSTRAINT horsies_workflow_versions_hooks_shape CHECK (
+        hook_target_ids IS NULL
+        OR (array_ndims(hook_target_ids) = 1 AND array_lower(hook_target_ids, 1) = 1
+            AND cardinality(hook_target_ids) BETWEEN 1 AND 8
+            AND array_position(hook_target_ids, NULL) IS NULL)
+    )
+);
+
+-- one declared run limit. A limited run is a task run or a workflow run of a definition that names the limit
+-- (horsies_task_names.run_limit_id, horsies_workflow_versions.run_limit_id), by every path that creates it. At most
+-- max_open limited runs of one limit key hold a place at once; the others wait in arrival order. max_open is an
+-- operational fact. The first registration of the limit writes the code's value; a later registration never changes
+-- it; only the operator command set_max_open (kind 19) changes it, and the grow pass (horsies_run_limit_growths)
+-- gives new places to the oldest waiters. the code's value is the seed and has that name, initial_max_open; a
+-- registration that finds a live value other than its seed reports the finding
+-- RUN_LIMIT_LIVE_MAX_OPEN_DIFFERS_FROM_SEED (a worker notice and a check_live finding) and refuses nothing. An
+-- arrival takes a place only when its key's wait line is empty, so no value of max_open lets an arrival pass a
+-- waiter. place_reuse_after stays part of the limit's definition: a registration that finds the limit with another
+-- value is refused (RUN_LIMIT_DEFINITION_CONFLICT); a change is a new limit name. when_full is the declared choice of
+-- the limit at a full key: 1 WAIT (the run waits in arrival order, as ), 2 REFUSE (the path that would make the run
+-- refuses it with RUN_LIMIT_FULL and writes nothing for it: a send, a start, a rerun, a held call at its apply, a
+-- fire (refused-fire cause 2), a step or a child start (a recorded refusal on the step), a recorded send or start; a
+-- hook start writes no hook run and the event 'hook not started' with code 2, and its end goes on). A run that
+-- arrives later (a delayed creation, a run that a caller's transaction made) is stored in state 7 as for WAIT and
+-- decides at its arrival: a free place, or, at a full key, its end: a task run ends cancelled with ended_by 8
+-- (REFUSED_BY_RUN_LIMIT), a workflow run ends cancelled with the state change cause 23. A REFUSE limit has no wait
+-- line: the waiter rows belong to WAIT limits only. when_full is part of the definition: a registration that finds
+-- another value is refused (RUN_LIMIT_DEFINITION_CONFLICT).
+CREATE TABLE horsies_run_limits (
+    run_limit_id integer NOT NULL,
+    max_open integer NOT NULL,            -- the most limited runs of one key that hold a place at once
+    place_reuse_after interval NULL,      -- NULL: a place is free again at its holder's end; else at the later of its
+                                          -- holder's end and its take plus this length (a rate)
+    when_full smallint NOT NULL,          -- 1 WAIT, 2 REFUSE
+    name text NOT NULL,
+    CONSTRAINT horsies_run_limits_pkey PRIMARY KEY (run_limit_id),
+    CONSTRAINT horsies_run_limits_when_full_known CHECK (when_full IN (1, 2)),
+    CONSTRAINT horsies_run_limits_name_key UNIQUE (name),
+    CONSTRAINT horsies_run_limits_name_length CHECK (octet_length(name) BETWEEN 1 AND 255),
+    CONSTRAINT horsies_run_limits_max_open_range CHECK (max_open BETWEEN 1 AND 10000),
+    CONSTRAINT horsies_run_limits_reuse_range CHECK (
+        place_reuse_after IS NULL OR (place_reuse_after > interval '0' AND place_reuse_after <= interval '1 day')
+    )
+);
+
+-- one hook target: a queued task with its written deadline, or a workflow version, in the subject's run tree at depth
+-- + 1, bounded by its own workflow run deadline. Steps and versions name hook targets by id (hook_target_ids). Rows
+-- are never changed or deleted.
+CREATE TABLE horsies_hook_targets (
+    hook_target_id integer NOT NULL,
+    task_name_id integer NULL,            -- kind 1
+    workflow_version_id integer NULL,     -- kind 2
+    deadline_length interval NULL,        -- deadline kind 1: the hook task run's deadline is its subject's end time
+                                          -- plus this length
+    kind smallint NOT NULL,               -- 1 a queued task, 2 a workflow version
+    deadline_kind smallint NULL,          -- kind 1: 1 after a length (EndHookDeadline.after_end), 2 none
+    CONSTRAINT horsies_hook_targets_pkey PRIMARY KEY (hook_target_id),
+    CONSTRAINT horsies_hook_targets_identity UNIQUE NULLS NOT DISTINCT
+        (kind, task_name_id, workflow_version_id, deadline_kind, deadline_length),
+    CONSTRAINT horsies_hook_targets_shape CHECK (
+        kind IN (1, 2)
+        AND (kind = 1) = (task_name_id IS NOT NULL)
+        AND (kind = 2) = (workflow_version_id IS NOT NULL)
+        AND (kind = 1) = (deadline_kind IS NOT NULL)
+        AND (deadline_kind IS NULL OR deadline_kind IN (1, 2))
+        AND (deadline_kind IS NOT NULL AND deadline_kind = 1) = (deadline_length IS NOT NULL)
+        AND (deadline_length IS NULL OR (deadline_length > interval '0' AND deadline_length <= interval '30 days'))
+    )
+);
+
+-- one wait edge of a workflow version. Written once, in the registration transaction that writes the version (a
+-- version is immutable), under the registry order lock. a version lists its definitions by role in three lists, and
+-- the registration writes edges by role: edge kind 1 for each entry of step_definitions (the run creates the target
+-- run and waits for it: a step, a child, a graph node); edge kind 2 for each entry of observed_definitions (the run
+-- reads or waits on a run that it names by a ref: a ChangeOf member, a recorded read); nothing for sent_definitions
+-- (a sent run is not waited for) and nothing for an end hook target (its subject ended before it starts). A graph has
+-- step_definitions only. The registration then reads horsies_limit_wait_cycle and refuses a result that is not NULL
+-- (RUN_LIMIT_WAIT_CYCLE). an edge of kind 1 to a workflow stores lowest_target_version, the newest version of the
+-- target when this version registered (1 if the target had no version then): a start takes the newest version (D42p)
+-- and a version is never deleted, so a run of this version creates runs of that version of the target or of a later
+-- one only. horsies_limit_wait_cycle resolves a workflow target of kind 1 to the versions at or above it and of kind
+-- 2 to every version, and it reads the edges of the source versions only.
+CREATE TABLE horsies_workflow_version_waits (
+    workflow_version_id integer NOT NULL,
+    target_id integer NOT NULL,           -- target_kind 1: task_name_id; 2: workflow_id
+    edge_kind smallint NOT NULL,          -- 1 an entry of step_definitions: the run creates the target run and waits
+                                          -- for it; 2 an entry of observed_definitions: the run reads or waits on a
+                                          -- run that it did not create
+    target_kind smallint NOT NULL,        -- 1 a task name, 2 a workflow
+    lowest_target_version smallint NULL,  -- edge kind 1 to a workflow only: the newest version of the target at this
+                                          -- version's registration (1: it had none then)
+    CONSTRAINT horsies_workflow_version_waits_pkey PRIMARY KEY (workflow_version_id, edge_kind, target_kind, target_id),
+    CONSTRAINT horsies_workflow_version_waits_kinds CHECK (edge_kind IN (1, 2) AND target_kind IN (1, 2)),
+    CONSTRAINT horsies_workflow_version_waits_lowest_version_shape CHECK (
+        (edge_kind = 1 AND target_kind = 2) = (lowest_target_version IS NOT NULL)
+        AND (lowest_target_version IS NULL OR lowest_target_version >= 1))
+);
+
+-- the workflow versions that a worker serves, from its registration. Written in the registration transaction of the
+-- worker (one row per version that its definitions list), never updated; the reaper deletes the rows of a worker when
+-- it writes reaped_at (4.5), in the transaction that releases its claims. horsies_limit_wait_cycle reads it: a worker
+-- takes only the wake-ups of the versions that it serves (wake-up routes per version), so a run of a served version
+-- can make waits. Bounded by the unreaped workers times their versions.
+CREATE TABLE horsies_worker_workflow_versions (
+    workflow_version_id integer NOT NULL,
+    worker_id integer NOT NULL,
+    CONSTRAINT horsies_worker_workflow_versions_pkey PRIMARY KEY (workflow_version_id, worker_id)
+);
+-- The reaper's delete by worker.
+CREATE INDEX horsies_worker_workflow_versions_worker ON horsies_worker_workflow_versions (worker_id);
+
+-- A claim route is one claim scan: (queue, execution mode) for attempts, (queue, workflow version, execution mode)
+-- for wake-ups. The route is the placement of an entry: a worker claims a route only into seats of its mode. The
+-- ISOLATED route means "alone in a process": an isolated seat, or a fresh child process of the declared mode that
+-- holds only that seat occupant. A culprit and a solo suspect are moved to the ISOLATED route of their queue or
+-- version for the rest of their task run or workflow run. A workflow version whose mode is not isolated has two
+-- wake-up routes: its declared route and its ISOLATED route.
+CREATE TABLE horsies_claim_routes (
+    route_id integer NOT NULL,
+    workflow_version_id integer NULL,     -- wake-up routes only
+    queue_id smallint NOT NULL,
+    kind smallint NOT NULL,               -- 1 attempt, 2 wake-up
+    execution_mode smallint NOT NULL,     -- 1 isolated, 2 shared async, 3 shared thread
+    CONSTRAINT horsies_claim_routes_pkey PRIMARY KEY (route_id),
+    CONSTRAINT horsies_claim_routes_kind_known CHECK (kind IN (1, 2)),
+    CONSTRAINT horsies_claim_routes_mode_known CHECK (execution_mode IN (1, 2, 3)),
+    CONSTRAINT horsies_claim_routes_shape_by_kind CHECK (
+        (kind = 1 AND workflow_version_id IS NULL) OR (kind = 2 AND workflow_version_id IS NOT NULL)
+    )
+);
+CREATE UNIQUE INDEX horsies_claim_routes_attempt_identity ON horsies_claim_routes (queue_id, execution_mode)
+    WHERE kind = 1;
+CREATE UNIQUE INDEX horsies_claim_routes_wake_up_identity ON horsies_claim_routes
+    (queue_id, workflow_version_id, execution_mode) WHERE kind = 2;
+
+-- The priorities present on a claim route. Every writer of an attempt entry makes its (route, priority) pair exist
+-- before its entry insert: from its process cache of pairs, or with an insert ON CONFLICT DO NOTHING in (route_id,
+-- priority) order. Registration inserts the wake-up priority of each wake-up route. Rows are never updated or
+-- deleted. At most 100 rows per route (the priority CHECK). The claim reads these rows instead of a probe of the
+-- claim index that has no due_at bound.
+CREATE TABLE horsies_route_priorities (
+    route_id integer NOT NULL,
+    priority smallint NOT NULL,
+    CONSTRAINT horsies_route_priorities_pkey PRIMARY KEY (route_id, priority),
+    CONSTRAINT horsies_route_priorities_priority_range CHECK (priority BETWEEN 1 AND 100)
+);
+
+-- A retention class: how long the facts of one family are kept. Its id is the first partition key of every fact
+-- table. the period bound is RETENTION_PERIOD_MAXIMUM (18,250 days). a period class has leaves leaf_days wide,
+-- greatest(1, ceil(period_days / 16)) (LEAVES_PER_PERIOD), so it keeps at most 16 leaves per period and fact table. A
+-- record lives at least its period and at most its period plus leaf_days (at most 1/16 of the period longer, or one
+-- day for a class of up to 16 days). The width is fixed when the class is written and never changes.
+CREATE TABLE horsies_retention_classes (
+    retention_class_id smallint NOT NULL,
+    family smallint NOT NULL,             -- 1 task (plain task runs), 2 workflow (workflow runs and all they own)
+    kind smallint NOT NULL,               -- 1 a period of whole days, 2 forever
+    period_days smallint NULL,            -- set exactly for kind 1
+    leaf_days smallint NULL,              -- kind 1: the width of one leaf in days, greatest(1, ceil(period_days /
+                                          -- 16))
+    CONSTRAINT horsies_retention_classes_pkey PRIMARY KEY (retention_class_id),
+    CONSTRAINT horsies_retention_classes_family_known CHECK (family IN (1, 2)),
+    CONSTRAINT horsies_retention_classes_shape_by_kind CHECK (
+        (kind = 1 AND period_days IS NOT NULL AND period_days BETWEEN 1 AND 18250
+             AND leaf_days IS NOT NULL AND leaf_days = greatest(1, ceil(period_days / 16.0))::smallint)
+        OR (kind = 2 AND period_days IS NULL AND leaf_days IS NULL)
+    )
+);
+-- One class per (family, period) and one forever class per family (a NULL period is not equal to another NULL in a
+-- UNIQUE constraint on PostgreSQL 14, so the forever class has its own index).
+CREATE UNIQUE INDEX horsies_retention_classes_period_identity ON horsies_retention_classes (family, period_days)
+    WHERE kind = 1;
+CREATE UNIQUE INDEX horsies_retention_classes_forever_identity ON horsies_retention_classes (family) WHERE kind = 2;
+
+-- One error code text. The engine writes the public names of its own codes; the declared codes of the app are
+-- registered beside them.
+CREATE TABLE horsies_error_codes (
+    error_code_id integer NOT NULL,
+    code text NOT NULL,
+    CONSTRAINT horsies_error_codes_pkey PRIMARY KEY (error_code_id),
+    CONSTRAINT horsies_error_codes_code_key UNIQUE (code),
+    CONSTRAINT horsies_error_codes_code_length CHECK (octet_length(code) BETWEEN 1 AND 255)
+);
+
+-- every durable function workflow has the reserved name 'horsies.end_request' (the built-in signal END_REQUEST,
+-- buffer_limit 1), written by every registration of the workflow beside its declared signals with ON CONFLICT
+-- (workflow_id, name) DO NOTHING; the upgrade writes it for every registered durable function workflow. The client
+-- refuses a declared signal of that name (SIGNAL_NAME_RESERVED) before any registration write. a graph workflow has
+-- no row of the reserved name, so no graph signal wait can name END_REQUEST (the build refuses a shape that names it,
+-- and horsies check refuses the definition), and request_end on a graph run is refused
+-- (GRAPH_RUN_REFUSES_END_REQUEST) with nothing written.
+CREATE TABLE horsies_signal_names (
+    signal_name_id integer NOT NULL,
+    workflow_id integer NOT NULL,
+    buffer_limit integer NOT NULL,        -- buffered signals of this name per workflow run; 1 for the reserved name
+                                          -- of the end request
+    name text NOT NULL,
+    CONSTRAINT horsies_signal_names_pkey PRIMARY KEY (signal_name_id),
+    CONSTRAINT horsies_signal_names_identity UNIQUE (workflow_id, name),
+    CONSTRAINT horsies_signal_names_buffer_range CHECK (buffer_limit BETWEEN 1 AND 10000),
+    CONSTRAINT horsies_signal_names_name_length CHECK (octet_length(name) BETWEEN 1 AND 255)
+);
+
+-- One published value name of a workflow or of a task: a published value is one primitive for both run kinds.
+CREATE TABLE horsies_value_names (
+    value_name_id integer NOT NULL,
+    workflow_id integer NULL,             -- owner kind 2
+    task_name_id integer NULL,            -- owner kind 1
+    owner_kind smallint NOT NULL,         -- 1 a task, 2 a workflow
+    name text NOT NULL,
+    CONSTRAINT horsies_value_names_pkey PRIMARY KEY (value_name_id),
+    CONSTRAINT horsies_value_names_identity UNIQUE NULLS NOT DISTINCT (owner_kind, workflow_id, task_name_id, name),
+    CONSTRAINT horsies_value_names_owner CHECK (
+        owner_kind IN (1, 2) AND (owner_kind = 1) = (task_name_id IS NOT NULL)
+        AND (owner_kind = 2) = (workflow_id IS NOT NULL)
+    ),
+    CONSTRAINT horsies_value_names_name_length CHECK (octet_length(name) BETWEEN 1 AND 255)
+);
+
+-- Stored task options (timeout, cancel grace, retry policy), stored once per distinct value.
+CREATE TABLE horsies_task_options (
+    options_id integer NOT NULL,
+    options_digest uuid NOT NULL,         -- 128-bit digest of the encoded options
+    options bytea NOT NULL,
+    CONSTRAINT horsies_task_options_pkey PRIMARY KEY (options_id),
+    CONSTRAINT horsies_task_options_digest_key UNIQUE (options_digest)
+);
+
+-- one registered schedule name. Registration writes a row for each schedule that it lists; no path deletes a row. A
+-- schedule fire writes its id on the run (schedule_name_id, origin 2), so the run names the schedule of its fire also
+-- after the app renamed, dropped or removed the schedule. a removed data schedule keeps its name row with no
+-- definition row, so a command that names it refuses SCHEDULE_WAS_REMOVED (a name with no name row refuses
+-- SCHEDULE_NOT_REGISTERED).
+CREATE TABLE horsies_schedule_names (
+    schedule_name_id integer NOT NULL,
+    name text NOT NULL,
+    CONSTRAINT horsies_schedule_names_pkey PRIMARY KEY (schedule_name_id),
+    CONSTRAINT horsies_schedule_names_name_length CHECK (octet_length(name) BETWEEN 1 AND 255)
+);
+CREATE UNIQUE INDEX horsies_schedule_names_name ON horsies_schedule_names (name);
+
+-- one stored schedule definition, with one owner: the code or data (owner 2: create writes it; only change and remove
+-- change it; a registration that lists a name that data holds is refused, SCHEDULE_NAME_OWNED_BY_DATA). One scheduler
+-- fires every row and runs no user code: the target's input is stored, encoded at the registration or at the create.
+-- Every create, change and remove takes the schedule's state row first, as a fire does. A remove deletes the row; the
+-- schedule name row, the runs and the refused-fire events stay. The fire options are the options of a send: a task
+-- target's priority and deadline after its fire time; every target's retention class. request_digest is the digest of
+-- the target and the plain canonical input, made by the client at the registration or the create; a fire writes it as
+-- its run's request_digest, and the content check of a fire time compares it with the found run's. The scheduler
+-- never decodes the input.
+CREATE TABLE horsies_schedule_definitions (
+    schedule_name_id integer NOT NULL,
+    command_id uuid NULL,                 -- owner 2: the create command row (kind 20)
+    request_digest uuid NOT NULL,         -- the digest of the target and the plain input
+    created_at timestamptz NOT NULL,
+    deadline_after interval NULL,         -- task targets: the task run deadline after its fire time
+    task_name_id integer NULL,            -- target_kind 1
+    workflow_id integer NULL,             -- target_kind 2: a run of its newest registered version
+    catch_up integer NOT NULL,            -- the newest missed fire times that a fire sends: 1 to 10,000
+    priority smallint NULL,               -- task targets: 1 to 100
+    retention_class_id smallint NOT NULL, -- the class of every run that a fire makes
+    owner smallint NOT NULL,              -- 1 the code, 2 data
+    target_kind smallint NOT NULL,        -- 1 a task, 2 a workflow
+    input bytea NOT NULL,                 -- the encoded input of the target (the constant input)
+    pattern text NOT NULL,                -- the cron pattern, canonical text
+    time_zone text NOT NULL,              -- an IANA zone name
+    CONSTRAINT horsies_schedule_definitions_pkey PRIMARY KEY (schedule_name_id),
+    CONSTRAINT horsies_schedule_definitions_shape CHECK (
+        owner IN (1, 2) AND target_kind IN (1, 2)
+        AND (owner = 2) = (command_id IS NOT NULL)
+        AND (target_kind = 1) = (task_name_id IS NOT NULL) AND (target_kind = 2) = (workflow_id IS NOT NULL)
+        AND (priority IS NULL OR (target_kind = 1 AND priority BETWEEN 1 AND 100))
+        AND (deadline_after IS NULL OR (target_kind = 1 AND deadline_after > interval '0'
+             AND deadline_after <= interval '365 days'))
+        AND catch_up BETWEEN 1 AND 10000
+        AND octet_length(pattern) BETWEEN 1 AND 255 AND octet_length(time_zone) BETWEEN 1 AND 64
+        AND octet_length(input) <= 268435456
+    )
+) WITH (fillfactor = 100);
+
+-- One built graph, shared by every graph workflow run with the same digest. Immutable. gives the encoding and the
+-- lock order of a start (find or insert by digest, then lock the id that was found).
+CREATE TABLE horsies_graph_shapes (
+    shape_id integer NOT NULL,
+    shape_digest uuid NOT NULL,
+    created_at timestamptz NOT NULL,
+    node_count smallint NOT NULL,
+    nodes bytea NOT NULL,                 -- per node: kind, the node id text (checked at the build; E2), task name,
+                                          -- route, priority, join rule, the node's hook list, the input sources, the
+                                          -- match key digest of a signal-wait node,...
+    edges bytea NOT NULL,                 -- successors per node with the edge tolerance
+    policy bytea NOT NULL,                -- the end join (members: node indexes, plain or outcome; the join kind; the
+                                          -- quorum count) and the output node. No on_error
+    CONSTRAINT horsies_graph_shapes_pkey PRIMARY KEY (shape_id),
+    CONSTRAINT horsies_graph_shapes_digest_key UNIQUE (shape_digest),
+    CONSTRAINT horsies_graph_shapes_node_count_range CHECK (node_count BETWEEN 1 AND 10000)
+);
+
+-- One worker process. Rows are kept: fact rows name worker_id.
+CREATE TABLE horsies_workers (
+    worker_id integer NOT NULL,
+    beat_count bigint NOT NULL,           -- the worker's own beat counter: each beat writes the next value of a
+                                          -- counter in the worker's memory, so no value repeats after a lost commit;
+                                          -- the reaper judges death by this count
+    booted_at timestamptz NOT NULL,
+    alive_at timestamptz NOT NULL,        -- the database time of the last beat (display only; not used to judge
+                                          -- death)
+    dead_at timestamptz NULL,             -- written once, by the reaper, as greatest(horsies_now, alive_at)
+    reaped_at timestamptz NULL,           -- written once, by a reaper that found no claimed or begun entry of this
+                                          -- dead worker, as greatest(horsies_now, dead_at); after it no entry of the
+                                          -- worker can exist
+    drain_requested_at timestamptz NULL,  -- a drain request (the API's WorkerHandle.request_stop; the data word is
+                                          -- "drain request", "stop request" names the request to a running attempt);
+                                          -- the beat returns it, and the worker runs the drain of SIGTERM
+    drain_command_id uuid NULL,           -- its operator command row (kind 13)
+    pid integer NOT NULL,
+    hostname text NOT NULL,
+    process_name text NOT NULL,
+    capabilities bytea NOT NULL,          -- registered task names, workflow versions, execution modes
+    CONSTRAINT horsies_workers_pkey PRIMARY KEY (worker_id),
+    CONSTRAINT horsies_workers_beat_count_nonnegative CHECK (beat_count >= 0),
+    CONSTRAINT horsies_workers_dead_after_alive CHECK (dead_at IS NULL OR dead_at >= alive_at),
+    CONSTRAINT horsies_workers_reaped_after_dead CHECK (
+        reaped_at IS NULL OR (dead_at IS NOT NULL AND reaped_at >= dead_at)
+    ),
+    CONSTRAINT horsies_workers_drain_pair CHECK ((drain_requested_at IS NULL) = (drain_command_id IS NULL))
+) WITH (fillfactor = 50);
+-- The reaper reads the live workers. A beat changes no key and no predicate column, so it stays HOT; a stop request
+-- changes no indexed column either.
+CREATE INDEX horsies_workers_live ON horsies_workers (worker_id) WHERE dead_at IS NULL;
+-- Every reaper pass works on the dead workers that no reaper finished. The beat and the death compare-and-swap state
+-- dead_at IS NULL, which does not imply this predicate.
+CREATE INDEX horsies_workers_unreaped ON horsies_workers (worker_id) WHERE dead_at IS NOT NULL AND reaped_at IS NULL;
+
+-- The cap of one capped queue, or of the cluster, in queue permits.
+CREATE TABLE horsies_queue_permit_pools (
+    pool_id smallint NOT NULL,
+    permit_limit integer NOT NULL,
+    queue_id smallint NULL,               -- kind 1 only
+    kind smallint NOT NULL,               -- 1 queue, 2 cluster
+    stripe_count smallint NOT NULL,
+    CONSTRAINT horsies_queue_permit_pools_pkey PRIMARY KEY (pool_id),
+    CONSTRAINT horsies_queue_permit_pools_kind_known CHECK (kind IN (1, 2)),
+    CONSTRAINT horsies_queue_permit_pools_queue_by_kind CHECK ((kind = 1) = (queue_id IS NOT NULL)),
+    CONSTRAINT horsies_queue_permit_pools_limit_positive CHECK (permit_limit >= 1),
+    CONSTRAINT horsies_queue_permit_pools_stripes_range CHECK (
+        stripe_count BETWEEN 1 AND 64 AND stripe_count <= permit_limit
+    )
+);
+CREATE UNIQUE INDEX horsies_queue_permit_pools_one_per_queue ON horsies_queue_permit_pools (queue_id)
+    WHERE kind = 1;
+CREATE UNIQUE INDEX horsies_queue_permit_pools_one_cluster ON horsies_queue_permit_pools (kind) WHERE kind = 2;
+
+-- the settings that act on the whole cluster, one registered row. Each worker writes its declared values at its
+-- registration (the newest registration wins, as for task names; a worker that finds the row written by a dead worker
+-- with other values writes its own). A process that finds no row refuses CLUSTER_SETTINGS_NOT_REGISTERED. A sweep
+-- reads its window in its own statement; the stored-value check reads the row through the registry cache. one window
+-- for every side record of a request; the cluster cap is a fact of the cluster. batches_at_once, the batches that the
+-- app runs at once over the cluster, which horsies check --live uses (SHARED_LOCK_TABLE_SMALL_FOR_BATCHES); no
+-- built-in value.
+CREATE TABLE horsies_cluster_settings (
+    registered_at timestamptz NOT NULL,
+    stored_value_limit bigint NOT NULL,   -- bytes: the largest stored value that a writer accepts (1 KiB to
+                                          -- STORED_VALUE_MAXIMUM); it acts at a write only
+    registered_by integer NOT NULL,       -- the worker that wrote the row
+    cluster_cap integer NULL,             -- the cluster cap in queue permits; NULL: no cluster cap
+    worker_snapshot_days smallint NOT NULL,       -- the window of horsies_worker_states
+    incident_record_days smallint NOT NULL,       -- the window of horsies_child_process_incidents
+    request_record_days smallint NOT NULL,        -- the window of every side record of a request:
+                                                  -- horsies_operator_commands and applied horsies_caller_commands
+    batches_at_once integer NOT NULL,             -- 0 to 10,000 (ClusterSettings.batches_at_once)
+    CONSTRAINT horsies_cluster_settings_stored_value_limit_range CHECK (
+        stored_value_limit BETWEEN 1024 AND 268435456
+    ),
+    CONSTRAINT horsies_cluster_settings_windows_range CHECK (
+        request_record_days BETWEEN 1 AND 1825 AND worker_snapshot_days BETWEEN 1 AND 1825
+        AND incident_record_days BETWEEN 1 AND 1825
+    ),
+    CONSTRAINT horsies_cluster_settings_cluster_cap_range CHECK (cluster_cap IS NULL OR cluster_cap >= 1),
+    CONSTRAINT horsies_cluster_settings_batches_range CHECK (batches_at_once BETWEEN 0 AND 10000)
+);
+-- At most one row: a unique index on a constant. A registration writes it with INSERT... ON CONFLICT ((true)) DO
+-- UPDATE.
+CREATE UNIQUE INDEX horsies_cluster_settings_one_row ON horsies_cluster_settings ((true));
+
+-- how far each sweep of the side records of a request has deleted, one row per record kind. record_kind 1: the
+-- applied caller commands: every applied caller command with applied_at below deleted_below may be gone; every one at
+-- or above it is kept. The answer read of a queued call reads it in the statement of its probe: no row, and the
+-- call's id time minus MAX_CLIENT_CLOCK_SKEW at or above deleted_below, proves that the call did not commit, whatever
+-- the window was and however it changed. the mark applies to held calls only (an inline call's record is its run row,
+-- kept by its retention class); an id whose range is detaching or dropped (state 3 or 4) answers
+-- REQUEST_RECORD_LOST_TO_RETENTION before this test; on the separate app database the outbox call lock proves "not
+-- committed" first. record_kind 2: the operator commands: every command record with applied_at below deleted_below
+-- may be gone; a repeated command that finds no record reads it in the statement of its probe: the command id's time
+-- minus MAX_CLIENT_CLOCK_SKEW below the mark answers REQUEST_RECORD_LOST_TO_RETENTION; at or above it, the first call
+-- did not commit, and the repeat applies the command now. Each sweep (request_record_days, read in its statement)
+-- raises its own row, never lowers it, in the transaction of its delete. The two rows are written once, by the first
+-- registration.
+CREATE TABLE horsies_sweep_marks (
+    deleted_below timestamptz NOT NULL,
+    record_kind smallint NOT NULL,        -- 1 applied caller commands, 2 operator commands
+    CONSTRAINT horsies_sweep_marks_pkey PRIMARY KEY (record_kind),
+    CONSTRAINT horsies_sweep_marks_kind_known CHECK (record_kind IN (1, 2))
+);
+
+------------------------------------------------------------------------------------------------------------------------
+-- In flight (small rows that change and are deleted)
+------------------------------------------------------------------------------------------------------------------------
+
+-- two queue tables, one per thing that a worker can claim: horsies_attempt_queue (the next attempt of a task run;
+-- queue entry kind 1) and horsies_wake_up_queue (the next wake-up of a workflow run; kind 2). kept both in one
+-- parent, partitioned by LIST (kind), with one set of CHECKs for both kinds. Every statement of the design names one
+-- kind as a constant, so each one now names one table: the same rows, the same locks, the same lock order and the
+-- same plans. A rule that holds for both kinds (the state, claim, park, limit and permit rules) is written once in
+-- each table, with the same text where the rule is the same. State codes (one code, one meaning, in both tables): 1
+-- waiting, 2 claimed, 3 begun (attempts), 4 parked (attempts), 5 stop requested (attempts), 6 waits for a limit
+-- place, 7 arrives when due. The wake-up table admits 1, 2, 6 and 7. state 6, waits for a limit place (attempts and
+-- wake-ups): the member of a full limit key of a WAIT limit waits in its key's wait line (horsies_run_limit_waiters).
+-- parked_at is set in states 4, 6 and 7, so the claim indexes leave the entry out. A wake-up in state 6 holds the
+-- next timer of its run in deadline (the least of the workflow run deadline and the end window end) for the deadline
+-- pass. Every entry carries the limit facts of its subject (run_limit_id, limit_key_digest), so every path that may
+-- end a limited run takes its limit key lock before its first in-flight row. state 7, arrives when due (attempts and
+-- wake-ups): a limited run that a delay or a caller's transaction made is stored with its limit facts, no place and
+-- no waiter row, so it holds nothing of its key. parked_at is set and arrives_at holds its due time, the column of
+-- the arrival indexes. The arrival pass, an engine transaction, takes the key lock after the due time and moves the
+-- entry to waiting (a place) or to state 6 (the wait line); a direct arrival of the same key first arrives the due
+-- state-7 entries of its key, so the arrivals of one key are in due order. No caller's transaction takes a limit key
+-- lock.
+
+-- One attempt entry: the next attempt of a live task run. States 1 to 7: 4 parked (origin 4: nothing new may start in
+-- its workflow run: the run is paused, quarantined or quarantined while paused;. A hook task run, origins 5 and 6, is
+-- never parked: it is not part of its run's lifecycle), 5 stop requested. The update 3 -> 5 changes state, stop_cause
+-- and stop_requested_at, which no index names, so it can be HOT; a state 5 entry keeps claimed_at, so it stays in the
+-- lease index (the reaper finds it) and out of the claim and deadline indexes. The claim shape of attempts: the claim
+-- moves the attempt out of the claim index and into the lease index (not HOT; its new index entries land in indexes
+-- that the take does not read). The begin changes only state and begun_at, which no index names, so the begin is HOT.
+-- A claimed attempt whose claim lease expired goes back to waiting by the lease expiry pass. Solo-at-once probation:
+-- every suspect of an unexplained shared child process death retries waiting on the shared ISOLATED route (no local
+-- split phase, no held probation claims for splits); only a fresh-process confirmation (seat end code 16, death in a
+-- reused isolated process) runs once in a fresh process. Fillfactor 80: the claim is not HOT by design, so it needs
+-- no free room on its page; the begin is HOT when its page has room for the 8 bytes of begun_at.
+CREATE TABLE horsies_attempt_queue (
+    task_run_id uuid NOT NULL,            -- the task run
+    workflow_run_id uuid NULL,            -- origins 4, 5, 6: the workflow run that owns the task run (for origins 5
+                                          -- and 6: for retention only). Origin 7 has no owner
+    limit_key_digest uuid NULL,           -- the limit key of a limited task run, copied from it; never changed
+    due_at timestamptz NOT NULL,          -- claimable from this time; a claim does not change it
+    arrives_at timestamptz NULL,          -- state 7 only: equal to due_at; the arrival indexes read it
+    lease_until timestamptz NULL,         -- claimed and begun: the end of the latest claim lease (database clock);
+                                          -- the begin keeps it (the lease that the begin met)
+    claimed_at timestamptz NULL,          -- claimed, begun and stop requested: the time of the latest claim
+    parked_at timestamptz NULL,           -- states 4, 6 and 7: when the entry left the claim index
+    claim_generation bigint NULL,         -- claimed and begun: the fence, from horsies_claim_generation
+    limit_wait_seq bigint NULL,           -- state 6 only: the arrival number of the entry's waiter row
+    begun_at timestamptz NULL,            -- begun and stop requested: greatest(horsies_now, claimed_at) of the begin
+    stop_requested_at timestamptz NULL,   -- state 5 only: when the stop request reached the begun attempt,
+                                          -- greatest(horsies_clock_timestamp, begun_at)
+    deadline timestamptz NULL,            -- the task run deadline (good_until); NULL from the begin of attempt 1 of a
+                                          -- deadline before the first attempt (scope 1), and on its retry entries
+    route_id integer NOT NULL,            -- the placement: a worker claims a route only into seats of its mode
+    worker_id integer NULL,               -- claimed, begun and stop requested
+    task_name_id integer NOT NULL,        -- the claim filters the task names that the worker knows it lacks, and
+                                          -- returns it; a worker that claims a task name it did not register releases
+                                          -- the claim with a delay
+    run_limit_id integer NULL,            -- the run limit of a limited task run, with limit_key_digest; the claim
+                                          -- returns both
+    priority smallint NOT NULL,
+    state smallint NOT NULL,              -- 1 waiting, 2 claimed, 3 begun, 4 parked, 5 stop requested, 6 waits for a
+                                          -- limit place, 7 arrives when due
+    attempt smallint NOT NULL,            -- the attempt number
+    claims smallint NOT NULL,             -- claims of this attempt so far, counted up to 32,767 (a lease that ended
+                                          -- and a release leave the count; the next claim adds 1 below the bound;
+                                          -- 32,767 reads "32,767 or more")
+    origin smallint NOT NULL,             -- the task run origin (1 send, 2 schedule fire, 3 rerun, 4 workflow step, 5
+                                          -- step hook, 6 run hook; 7 sent by a durable function;)
+    suspect_count smallint NOT NULL,      -- the unexplained shared child process deaths that took an attempt of this
+                                          -- task run (0, 1, 2). Under solo-at-once probation, at 1 the retry goes
+                                          -- straight to the ISOLATED route of its queue (no split); at 2 the run
+                                          -- stays on the ISOLATED route for the rest of its life. A retry entry
+                                          -- carries it from the entry it replaces
+    stop_cause smallint NULL,             -- state 5 only: the ended_by code of the stopper, which its task run end
+                                          -- takes: 3 task run cancel (origins 1, 2, 3, 5, 6, 7), 4 workflow run
+                                          -- ending (origin 4), 6 stopped by its workflow's code; 7 task run cancel by
+                                          -- a run
+    retention_class_id smallint NOT NULL, -- the retention class of the task run
+    queue_stripe smallint NULL,           -- the stripe of the queue permit (queue pool) this entry holds
+    cluster_stripe smallint NULL,         -- the stripe of the queue permit (cluster pool) this entry holds
+    CONSTRAINT horsies_attempt_queue_pkey PRIMARY KEY (task_run_id),
+    CONSTRAINT horsies_attempt_queue_state_known CHECK (state IN (1, 2, 3, 4, 5, 6, 7)),
+    CONSTRAINT horsies_attempt_queue_worker_by_state CHECK ((state IN (2, 3, 5)) = (worker_id IS NOT NULL)),
+    CONSTRAINT horsies_attempt_queue_generation_by_state CHECK ((state IN (2, 3, 5)) = (claim_generation IS NOT NULL)),
+    CONSTRAINT horsies_attempt_queue_begun_at_by_state CHECK ((state IN (3, 5)) = (begun_at IS NOT NULL)),
+    -- B2: the lease is set for claimed, begun and stop-requested attempts
+    CONSTRAINT horsies_attempt_queue_lease_by_state CHECK (
+        (state IN (2, 3, 5)) = (lease_until IS NOT NULL) AND (lease_until IS NULL OR lease_until > claimed_at)
+    ),
+    -- The claim time. It is also the column of the claim index predicate: claimed_at IS NULL holds exactly for a
+    -- waiting, parked, limit-waiting or arriving entry.
+    CONSTRAINT horsies_attempt_queue_claimed_at_by_state CHECK (
+        (state IN (2, 3, 5)) = (claimed_at IS NOT NULL) AND (begun_at IS NULL OR begun_at >= claimed_at)
+    ),
+    -- the stop facts exist exactly in state 5; the stopper fits the origin (a task run cancel for every task run that
+    -- is not a step: plain task runs, hook task runs and task runs sent by a durable function, an ending and the
+    -- code's stop only for steps: a run's ending never stops a hook or a task run that the run sent); the stop
+    -- request comes after the begin.
+    CONSTRAINT horsies_attempt_queue_stop_by_state CHECK (
+        (state = 5) = (stop_cause IS NOT NULL) AND (state = 5) = (stop_requested_at IS NOT NULL)
+        AND (stop_cause IS NULL
+             OR (stop_cause IN (3, 7) AND origin IN (1, 2, 3, 5, 6, 7))
+             OR (stop_cause IN (4, 6) AND origin = 4))
+        AND (stop_requested_at IS NULL OR stop_requested_at >= begun_at)
+    ),
+    CONSTRAINT horsies_attempt_queue_parked_by_state CHECK ((state IN (4, 6, 7)) = (parked_at IS NOT NULL)),
+    CONSTRAINT horsies_attempt_queue_limit_wait_by_state CHECK ((state = 6) = (limit_wait_seq IS NOT NULL)),
+    CONSTRAINT horsies_attempt_queue_arrival_by_state CHECK (
+        (state = 7) = (arrives_at IS NOT NULL) AND (arrives_at IS NULL OR arrives_at = due_at)
+    ),
+    -- the limit facts: both or neither; only a limited entry waits or arrives later
+    CONSTRAINT horsies_attempt_queue_limit_pair CHECK (
+        (run_limit_id IS NULL) = (limit_key_digest IS NULL) AND (state NOT IN (6, 7) OR run_limit_id IS NOT NULL)
+    ),
+    -- origin 7 (sent by a durable function) has no owner
+    CONSTRAINT horsies_attempt_queue_attempt_shape CHECK (
+        attempt BETWEEN 1 AND 21 AND origin BETWEEN 1 AND 7 AND suspect_count BETWEEN 0 AND 2
+        AND claims >= 0 AND (state IN (1, 4, 6, 7) OR claims >= 1)
+        AND (origin IN (4, 5, 6)) = (workflow_run_id IS NOT NULL)
+    ),
+    CONSTRAINT horsies_attempt_queue_priority_range CHECK (priority BETWEEN 1 AND 100),
+    CONSTRAINT horsies_attempt_queue_permits_only_when_claimed_or_begun CHECK (
+        state IN (2, 3, 5) OR (queue_stripe IS NULL AND cluster_stripe IS NULL)
+    )
+) WITH (fillfactor = 80, autovacuum_vacuum_scale_factor = 0, autovacuum_vacuum_threshold = 1000,
+        autovacuum_vacuum_cost_delay = 0, autovacuum_vacuum_insert_scale_factor = 0,
+        autovacuum_vacuum_insert_threshold = 10000);
+-- The claim scan: one bounded scan per (route, priority) with due_at <= horsies_now. Waiting attempts only: by the
+-- CHECKs, claimed_at IS NULL AND parked_at IS NULL holds exactly in state 1. the claim statement of a route also
+-- states that the route's queue has no row in horsies_queue_pauses (one read of one page per statement; the snapshot
+-- rule of ).
+CREATE INDEX horsies_attempt_queue_claim ON horsies_attempt_queue
+    (route_id, priority, due_at, task_run_id) WHERE claimed_at IS NULL AND parked_at IS NULL;
+-- Claimed, begun and stop-requested attempts by lease end. The lease expiry pass reads it in key order from its
+-- cursor and returns only claimed ones; the reaper reads it with the heap filter worker_id = $w and no upper bound on
+-- the lease end. A begun attempt keeps the lease end that its begin met, so the begin and the stop request (3 -> 5)
+-- change no column of this index.
+CREATE INDEX horsies_attempt_queue_lease ON horsies_attempt_queue (lease_until, task_run_id)
+    WHERE claimed_at IS NOT NULL;
+-- The deadline pass: waiting, parked and limit-waiting attempts whose deadline passed. A claimed attempt reaches the
+-- pass after the lease expiry pass returned it to waiting, or its begin ends it (DEADLINE_PASSED).
+CREATE INDEX horsies_attempt_queue_deadline ON horsies_attempt_queue (deadline)
+    WHERE deadline IS NOT NULL AND claimed_at IS NULL;
+-- the arrival pass: attempts in state 7 whose due time passed, oldest first (a range with both ends); and a direct
+-- arrival's probe of the due state-7 attempts of its own key, under its key lock. Only state 7 rows. The key index
+-- states run_limit_id IS NOT NULL too (every state-7 entry has it, the CHECK limit_pair): the arrival pass does not
+-- name run_limit_id, so no plan of the pass can take the key index.
+CREATE INDEX horsies_attempt_queue_arrival_due ON horsies_attempt_queue (arrives_at, task_run_id)
+    WHERE arrives_at IS NOT NULL;
+CREATE INDEX horsies_attempt_queue_arrival_by_key ON horsies_attempt_queue
+    (run_limit_id, limit_key_digest, arrives_at, task_run_id) WHERE arrives_at IS NOT NULL AND run_limit_id IS NOT NULL;
+-- no index serves the run list LiveTaskRuns(task). The list reads the live attempts by a bounded scan; a cheaper path
+-- is work of.
+
+-- One wake-up entry: the next wake-up of a live workflow run. States 1 waiting, 2 claimed, 6 waits for a limit place,
+-- 7 arrives when due. A claimed wake-up has no lease: its claim lasts while its worker lives. The claim moves the
+-- entry out of the claim scan (claimed_at set), into the index of claimed wake-ups by worker. A claimed wake-up holds
+-- queue permits (the suspend, the end, the re-arm and the yield give them back). Fillfactor 70.
+CREATE TABLE horsies_wake_up_queue (
+    workflow_run_id uuid NOT NULL,        -- the workflow run
+    limit_key_digest uuid NULL,           -- the limit key of a limited workflow run; never changed
+    due_at timestamptz NOT NULL,          -- claimable from this time; a claim does not change it
+    arrives_at timestamptz NULL,          -- state 7 only: equal to due_at
+    claimed_at timestamptz NULL,          -- state 2: the time of the latest claim
+    parked_at timestamptz NULL,           -- states 6 and 7: when the entry left the claim index
+    claim_generation bigint NULL,         -- state 2: the claim generation, taken in the UPDATE that writes the row
+    limit_wait_seq bigint NULL,           -- state 6 only: the arrival number of the entry's waiter row
+    deadline timestamptz NULL,            -- state 6 only: the next timer of the waiting workflow run
+    route_id integer NOT NULL,            -- the placement: the declared or the ISOLATED wake-up route of the version
+    worker_id integer NULL,               -- state 2
+    run_limit_id integer NULL,            -- the run limit of a limited workflow run
+    priority smallint NOT NULL,
+    state smallint NOT NULL,              -- 1 waiting, 2 claimed, 6 waits for a limit place, 7 arrives when due
+    retention_class_id smallint NOT NULL, -- the retention class of the workflow run
+    queue_stripe smallint NULL,           -- the stripe of the queue permit (queue pool) this entry holds
+    cluster_stripe smallint NULL,         -- the stripe of the queue permit (cluster pool) this entry holds
+    CONSTRAINT horsies_wake_up_queue_pkey PRIMARY KEY (workflow_run_id),
+    CONSTRAINT horsies_wake_up_queue_state_known CHECK (state IN (1, 2, 6, 7)),
+    CONSTRAINT horsies_wake_up_queue_worker_by_state CHECK ((state = 2) = (worker_id IS NOT NULL)),
+    CONSTRAINT horsies_wake_up_queue_generation_by_state CHECK ((state = 2) = (claim_generation IS NOT NULL)),
+    -- the column of the claim index predicate
+    CONSTRAINT horsies_wake_up_queue_claimed_at_by_state CHECK ((state = 2) = (claimed_at IS NOT NULL)),
+    CONSTRAINT horsies_wake_up_queue_parked_by_state CHECK ((state IN (6, 7)) = (parked_at IS NOT NULL)),
+    CONSTRAINT horsies_wake_up_queue_limit_wait_by_state CHECK ((state = 6) = (limit_wait_seq IS NOT NULL)),
+    CONSTRAINT horsies_wake_up_queue_arrival_by_state CHECK (
+        (state = 7) = (arrives_at IS NOT NULL) AND (arrives_at IS NULL OR arrives_at = due_at)
+    ),
+    CONSTRAINT horsies_wake_up_queue_limit_pair CHECK (
+        (run_limit_id IS NULL) = (limit_key_digest IS NULL) AND (state NOT IN (6, 7) OR run_limit_id IS NOT NULL)
+    ),
+    CONSTRAINT horsies_wake_up_queue_deadline_by_state CHECK (deadline IS NULL OR state = 6),
+    CONSTRAINT horsies_wake_up_queue_priority_range CHECK (priority BETWEEN 1 AND 100),
+    CONSTRAINT horsies_wake_up_queue_permits_only_when_claimed CHECK (
+        state = 2 OR (queue_stripe IS NULL AND cluster_stripe IS NULL)
+    )
+) WITH (fillfactor = 70, autovacuum_vacuum_scale_factor = 0, autovacuum_vacuum_threshold = 1000,
+        autovacuum_vacuum_cost_delay = 0, autovacuum_vacuum_insert_scale_factor = 0,
+        autovacuum_vacuum_insert_threshold = 10000);
+-- The claim scan of wake-ups; a wake-up in state 6 or 7 (parked_at set) is out of it.
+CREATE INDEX horsies_wake_up_queue_claim ON horsies_wake_up_queue
+    (route_id, priority, due_at, workflow_run_id) WHERE claimed_at IS NULL AND parked_at IS NULL;
+CREATE INDEX horsies_wake_up_queue_claimed_by_worker ON horsies_wake_up_queue (worker_id)
+    WHERE worker_id IS NOT NULL;
+-- the deadline pass of waiting workflow runs: a wake-up has a deadline only in state 6 (the CHECK), so the index
+-- holds only waiters.
+CREATE INDEX horsies_wake_up_queue_deadline ON horsies_wake_up_queue (deadline) WHERE deadline IS NOT NULL;
+-- the arrival pass of delayed limited workflow runs and limited workflow runs of a caller's transaction (a rerun), as
+-- for attempts.
+CREATE INDEX horsies_wake_up_queue_arrival_due ON horsies_wake_up_queue (arrives_at, workflow_run_id)
+    WHERE arrives_at IS NOT NULL;
+CREATE INDEX horsies_wake_up_queue_arrival_by_key ON horsies_wake_up_queue
+    (run_limit_id, limit_key_digest, arrives_at, workflow_run_id)
+    WHERE arrives_at IS NOT NULL AND run_limit_id IS NOT NULL;
+
+-- One inbox item: an input that waits for the next wake-up of its workflow run. Deleted by the wake-up that consumes
+-- it, or by the end of the workflow run (signals not consumed at the end).
+CREATE TABLE horsies_workflow_run_inbox (
+    workflow_run_id uuid NOT NULL,
+    seq bigint NOT NULL,                  -- from horsies_workflow_run_inbox_seq (CACHE 1)
+    other_run_id uuid NULL,               -- kind 5: the run whose change a wait names; kind 6: the run that replied
+                                          -- to a signal that this run sent
+    signal_seq bigint NULL,               -- kind 2; kind 6: the seq of the replied signal in the replying run
+    step_seq integer NULL,                -- kinds 1, 3
+    kind smallint NOT NULL,               -- 1 step ended, 2 signal arrived, 3 child ended, 4 command; 5 another run
+                                          -- changed, 6 a reply arrived
+    outcome_kind smallint NULL,           -- kind 1: 1 succeeded, 2 failed, 3 cancelled; kind 3: 1 succeeded, 2 failed
+    command smallint NULL,                -- kind 4: 1 pause, 2 resume, 3 cancel, 4 unblock, 5 fail (1 to 5: the
+                                          -- follow-up of an operator command or, of a run's command that changed the
+                                          -- state); 6 version move pending; 7 the parent's resume, 8 the parent's
+                                          -- pause (a parent's cascade: the child's wake-up applies it; codes 10 and
+                                          -- 9). no gap (the cleanup)
+    fact_kind smallint NULL,              -- kind 5: the fact that changed: 1 end, 2 state, 3 one published value (the
+                                          -- waiter's wake-up reads the target's fact once and records it)
+    ending_task_policy smallint NULL,     -- commands 3 and 5 (cancel, fail: the operator gives the policy): 1 waiting
+                                          -- or claimed only, 2 include running
+    CONSTRAINT horsies_workflow_run_inbox_pkey PRIMARY KEY (workflow_run_id, seq),
+    -- kind 5 names its fact; the commands 1 to 8 with no gap
+    CONSTRAINT horsies_workflow_run_inbox_shape_by_kind CHECK (
+        (kind = 1 AND step_seq IS NOT NULL AND outcome_kind IS NOT NULL AND outcome_kind IN (1, 2, 3)
+            AND signal_seq IS NULL AND command IS NULL AND other_run_id IS NULL AND fact_kind IS NULL)
+        OR (kind = 2 AND signal_seq IS NOT NULL AND step_seq IS NULL AND outcome_kind IS NULL AND command IS NULL
+            AND other_run_id IS NULL AND fact_kind IS NULL)
+        OR (kind = 3 AND step_seq IS NOT NULL AND outcome_kind IS NOT NULL AND outcome_kind IN (1, 2)
+            AND signal_seq IS NULL AND command IS NULL AND other_run_id IS NULL AND fact_kind IS NULL)
+        OR (kind = 4 AND command IS NOT NULL AND command BETWEEN 1 AND 8 AND step_seq IS NULL
+            AND outcome_kind IS NULL AND signal_seq IS NULL AND other_run_id IS NULL AND fact_kind IS NULL)
+        OR (kind = 5 AND other_run_id IS NOT NULL AND fact_kind IS NOT NULL AND fact_kind IN (1, 2, 3)
+            AND step_seq IS NULL AND outcome_kind IS NULL AND signal_seq IS NULL AND command IS NULL)
+        OR (kind = 6 AND other_run_id IS NOT NULL AND signal_seq IS NOT NULL AND step_seq IS NULL
+            AND outcome_kind IS NULL AND command IS NULL AND fact_kind IS NULL)
+    ),
+    CONSTRAINT horsies_workflow_run_inbox_policy_by_command CHECK (
+        (command IS NOT NULL AND command IN (3, 5)) = (ending_task_policy IS NOT NULL)
+        AND (ending_task_policy IS NULL OR ending_task_policy IN (1, 2))
+    )
+) WITH (fillfactor = 100, autovacuum_vacuum_scale_factor = 0, autovacuum_vacuum_threshold = 1000,
+        autovacuum_vacuum_cost_delay = 0, autovacuum_vacuum_insert_scale_factor = 0,
+        autovacuum_vacuum_insert_threshold = 10000);
+
+-- One open wait of a workflow run: a graph sleep or signal wait, a durable sleep, or a durable wait for first, wait
+-- for all or stop steps: a wake-up-maintained index of open waits. A durable run has at most one open wait (its body
+-- is sequential). The wake-up inserts the row when the step starts and deletes it when the step ends, in the same
+-- transaction as the step change. The step row keeps due_at as its fact; this row is the lookup.
+CREATE TABLE horsies_workflow_run_open_waits (
+    workflow_run_id uuid NOT NULL,
+    due_at timestamptz NULL,              -- the sleep end, the wait deadline or the wait's until; NULL: a wait with
+                                          -- no time
+    step_seq integer NOT NULL,
+    kind smallint NOT NULL,               -- the step kinds: 5 sleep, 6 signal wait (graph), 13 wait for first, 14
+                                          -- wait for all, 15 stop steps
+    CONSTRAINT horsies_workflow_run_open_waits_pkey PRIMARY KEY (workflow_run_id, step_seq),
+    CONSTRAINT horsies_workflow_run_open_waits_kind_known CHECK (kind IN (5, 6, 13, 14, 15)),
+    CONSTRAINT horsies_workflow_run_open_waits_due_by_kind CHECK (
+        (kind <> 5 OR due_at IS NOT NULL) AND (kind <> 15 OR due_at IS NULL)
+    )
+) WITH (fillfactor = 100, autovacuum_vacuum_scale_factor = 0, autovacuum_vacuum_threshold = 1000);
+-- The next timer of a workflow run, and its due waits: one probe.
+CREATE INDEX horsies_workflow_run_open_waits_due ON horsies_workflow_run_open_waits (workflow_run_id, due_at)
+    WHERE due_at IS NOT NULL;
+
+-- one current quarantine of a workflow run (states 3, 5 and 6): the lookup of the run list QuarantinedWorkflowRuns,
+-- as the open waits are the lookup of open timed steps. The run row keeps the facts (quarantine_reason,
+-- quarantine_event_seq, quarantine_xact_id); this row copies the keys. The transaction that quarantines a run inserts
+-- it; the transaction that lifts the quarantine (unblock to active, paused or ending; the move to ending) deletes it
+-- by its primary key, under the run row lock and lock X(R); resume from 6 to 3 keeps the quarantine and the row. Not
+-- partitioned and with no nullable column, so a page is one ordered scan of one index whatever the statistics (5
+-- buffers per page; the partial index of on the partitioned workflow runs sorted every matching run).
+CREATE TABLE horsies_workflow_run_quarantines (
+    workflow_run_id uuid NOT NULL,
+    quarantine_xact_id bigint NOT NULL,   -- the order of the quarantine
+    quarantine_event_seq bigint NOT NULL, -- the quarantine id that the per-run unblock names
+    workflow_version_id integer NOT NULL,
+    quarantine_reason smallint NOT NULL,
+    retention_class_id smallint NOT NULL,
+    CONSTRAINT horsies_workflow_run_quarantines_pkey PRIMARY KEY (quarantine_reason, workflow_version_id,
+        quarantine_xact_id, workflow_run_id),
+    -- reason 16, SENT_RUN_NOT_IN_SENT_DEFINITIONS
+    CONSTRAINT horsies_workflow_run_quarantines_reason_known CHECK (quarantine_reason BETWEEN 1 AND 16)
+) WITH (fillfactor = 100, autovacuum_vacuum_scale_factor = 0, autovacuum_vacuum_threshold = 1000);
+
+-- One graph step whose join rule is met and that has not started: its workflow run is paused or quarantined, or the
+-- wake-up reached its start bound. Inserted in the transaction that finds the rule met; deleted by the start, the
+-- skip or the cancel of the step. graph runs only.
+CREATE TABLE horsies_workflow_run_ready_steps (
+    workflow_run_id uuid NOT NULL,
+    step_seq integer NOT NULL,
+    CONSTRAINT horsies_workflow_run_ready_steps_pkey PRIMARY KEY (workflow_run_id, step_seq)
+) WITH (fillfactor = 100, autovacuum_vacuum_scale_factor = 0, autovacuum_vacuum_threshold = 1000);
+
+-- one paused queue. The operator command pause (kind 17) inserts it (ON CONFLICT DO NOTHING: already paused); resume
+-- (kind 18) deletes it. Every claim statement of a route of the queue (attempts and wake-ups) states NOT EXISTS of
+-- this row: a claim statement that starts after the pause commit claims nothing from the queue; one that started
+-- before can still claim (its snapshot). No lock: the claim never waits. Waiting entries keep their order and due
+-- times; deadlines keep counting; limit places stay held.
+CREATE TABLE horsies_queue_pauses (
+    command_id uuid NOT NULL,             -- the operator command row of the pause (kind 17)
+    paused_at timestamptz NOT NULL,
+    queue_id smallint NOT NULL,
+    CONSTRAINT horsies_queue_pauses_pkey PRIMARY KEY (queue_id)
+) WITH (fillfactor = 100);
+
+-- K counter stripes per queue permit pool. A capped queue has one pool; the cluster cap is one more pool.
+CREATE TABLE horsies_queue_permit_stripes (
+    pool_id smallint NOT NULL,
+    stripe smallint NOT NULL,
+    capacity integer NOT NULL,
+    free integer NOT NULL,
+    CONSTRAINT horsies_queue_permit_stripes_pkey PRIMARY KEY (pool_id, stripe),
+    -- A second return of one permit breaks this CHECK: a defect fails loud instead of raising the cap.
+    CONSTRAINT horsies_queue_permit_stripes_free_range CHECK (free BETWEEN 0 AND capacity)
+) WITH (fillfactor = 50);
+
+-- the in-flight rows of the run limits. Every transaction that changes the rows of one limit key holds that key's
+-- limit key lock first (advisory, 1213354828, after its other advisory locks and before any in-flight row). The key
+-- lock owns the key row, its places, its waiters and the entries of its waiters, so their row order inside the lock
+-- is free. One key of a limit that has a holder or a waiter, or, with a reuse delay, a place that is not free yet.
+CREATE TABLE horsies_run_limit_keys (
+    key_digest uuid NOT NULL,             -- the digest of the scope value; one fixed value for the whole limit
+    idle_from timestamptz NULL,           -- exactly when no holder and no waiter: the last reuse time of its places
+    run_limit_id integer NOT NULL,
+    places integer NOT NULL,              -- the place rows of the key
+    holders integer NOT NULL,             -- the places that have a holder
+    waiters integer NOT NULL,             -- the limited runs in the wait line
+    CONSTRAINT horsies_run_limit_keys_pkey PRIMARY KEY (run_limit_id, key_digest),
+    CONSTRAINT horsies_run_limit_keys_counts CHECK (
+        places BETWEEN 1 AND 10000 AND holders BETWEEN 0 AND places AND waiters >= 0
+        AND (waiters = 0 OR holders = places)
+        AND (idle_from IS NOT NULL) = (holders = 0 AND waiters = 0)
+    )
+) WITH (fillfactor = 70);
+-- The bounded sweep of idle keys (a reuse delay that passed), oldest first.
+CREATE INDEX horsies_run_limit_keys_idle ON horsies_run_limit_keys (idle_from) WHERE idle_from IS NOT NULL;
+
+-- One place of a limit key: held by one member from its take to its end, or free from reuse_from.
+CREATE TABLE horsies_run_limit_places (
+    key_digest uuid NOT NULL,
+    holder_id uuid NULL,                  -- the task run or workflow run that holds the place
+    taken_from timestamptz NULL,          -- with a holder: the time from which the holder may run
+    reuse_from timestamptz NULL,          -- with no holder: the time from which the place may be taken again
+    run_limit_id integer NOT NULL,
+    place integer NOT NULL,
+    holder_kind smallint NULL,            -- 1 task run, 2 workflow run
+    CONSTRAINT horsies_run_limit_places_pkey PRIMARY KEY (run_limit_id, key_digest, place),
+    CONSTRAINT horsies_run_limit_places_place_range CHECK (place BETWEEN 1 AND 10000),
+    CONSTRAINT horsies_run_limit_places_holder_shape CHECK (
+        (holder_id IS NULL) = (holder_kind IS NULL)
+        AND (holder_id IS NULL) = (taken_from IS NULL)
+        AND (holder_id IS NULL) = (reuse_from IS NOT NULL)
+        AND (holder_kind IS NULL OR holder_kind IN (1, 2))
+    )
+) WITH (fillfactor = 70);
+-- One member holds at most one place; a place is found by its holder at the member's end.
+CREATE UNIQUE INDEX horsies_run_limit_places_holder ON horsies_run_limit_places (holder_id)
+    WHERE holder_id IS NOT NULL;
+CREATE INDEX horsies_run_limit_places_free ON horsies_run_limit_places (run_limit_id, key_digest, reuse_from)
+    WHERE holder_id IS NULL;
+
+-- One member in the wait line of a limit key, in arrival order. Its entry (in the attempt queue or the wake-up queue,
+-- by subject_kind) is in state 6. only a run of a WAIT limit has a waiter row; a REFUSE limit refuses at a full key.
+CREATE TABLE horsies_run_limit_waiters (
+    subject_id uuid NOT NULL,             -- the task run or workflow run that waits
+    key_digest uuid NOT NULL,
+    arrival_seq bigint NOT NULL,          -- horsies_run_limit_arrival_seq, taken under the limit key lock
+    run_limit_id integer NOT NULL,
+    subject_kind smallint NOT NULL,       -- 1 task run, 2 workflow run
+    retention_class_id smallint NOT NULL,
+    CONSTRAINT horsies_run_limit_waiters_pkey PRIMARY KEY (run_limit_id, key_digest, arrival_seq),
+    CONSTRAINT horsies_run_limit_waiters_subject_key UNIQUE (subject_id),
+    CONSTRAINT horsies_run_limit_waiters_kind_known CHECK (subject_kind IN (1, 2))
+) WITH (fillfactor = 100);
+
+-- the grow pass of one limit whose max_open a command raised. The command (kind 19) updates
+-- horsies_run_limits.max_open and writes this row; the pass walks the keys of the limit that have waiters, in key
+-- order, GROW_BATCH keys per transaction, each under its key lock (the oldest waiters take the new places), and moves
+-- grown_below; when no key is left, it deletes the row. Arrivals and place moves grow their own key too, so the row
+-- only bounds the time until every key grew.
+CREATE TABLE horsies_run_limit_growths (
+    run_limit_id integer NOT NULL,
+    command_id uuid NOT NULL,             -- the operator command row of the change (kind 19)
+    grown_below uuid NULL,                -- the pass has grown every key below this digest; NULL: no key yet
+    CONSTRAINT horsies_run_limit_growths_pkey PRIMARY KEY (run_limit_id)
+) WITH (fillfactor = 90);
+
+-- one durable function run that waits for a change of another run, a ChangeOf member of a wait for first or a wait
+-- for all: its end (fact 1; a task run or a workflow run), its state (fact 2; a workflow run) or one published value
+-- (fact 3; a workflow run;: or a task run). A reply wait (ChangeOf.reply) registers fact 1 on the receiving run, so
+-- the receiver's end wakes it when no reply came (E1 writes no inbox item per unreplied signal). The frontier that
+-- records the wait inserts it (ON CONFLICT updates waiter_step_seq and the token) under the lock of the target:
+-- S(target) for a workflow run, in the frontier's ascending order of workflow run locks; the target's attempt entry
+-- FOR SHARE for a task run of invocation 1. A task run of invocation 2 or 3 (an inline or a database step) is the
+-- member's recorded refusal WAIT_TARGET_RUNS_INSIDE_A_WAKE_UP, by its invocation, ended or not. The change-waiter
+-- pass deletes a row when it writes the waiter's inbox item (kind 5); the waiter's E1 and the frontier that records
+-- the answer of the wait delete the waiter's own rows (the index waiter).
+CREATE TABLE horsies_run_change_waiters (
+    target_id uuid NOT NULL,              -- the task run or workflow run whose change a durable function run waits
+                                          -- for
+    waiter_run_id uuid NOT NULL,          -- the waiting durable function run
+    waiter_step_seq integer NOT NULL,     -- the wait step (kind 13 or 14) that registered the row last
+    value_name_id integer NOT NULL,       -- fact 3: the published value name (horsies_value_names); 0 for facts 1 and
+                                          -- 2 (a key column holds no NULL)
+    seen_step_seq integer NULL,           -- fact 3 of a workflow run: the token: the step of the publish that the
+                                          -- waiter saw; 0: no publish seen
+    seen_publish_count integer NULL,      -- fact 3 of a task run: the token: the publish count of the value that the
+                                          -- waiter saw; 0: no publish seen
+    waiter_retention_class_id smallint NOT NULL,
+    target_kind smallint NOT NULL,        -- 1 task run, 2 workflow run
+    fact_kind smallint NOT NULL,          -- 1 end, 2 state, 3 one published value
+    seen_state smallint NULL,             -- fact 2: the token: the state code that the waiter saw
+    CONSTRAINT horsies_run_change_waiters_pkey PRIMARY KEY (target_id, fact_kind, value_name_id, waiter_run_id),
+    CONSTRAINT horsies_run_change_waiters_kind CHECK (target_kind IN (1, 2)),
+    CONSTRAINT horsies_run_change_waiters_step CHECK (waiter_step_seq >= 0),
+    -- a state token is a state code; a published-value token is a step number of a workflow run or a publish count of
+    -- a task run; a task run takes the end and its published values
+    CONSTRAINT horsies_run_change_waiters_fact_shape CHECK (
+        (fact_kind = 1 AND value_name_id = 0 AND seen_state IS NULL AND seen_step_seq IS NULL
+            AND seen_publish_count IS NULL)
+        OR (fact_kind = 2 AND target_kind = 2 AND value_name_id = 0 AND seen_state IS NOT NULL
+            AND seen_state BETWEEN 1 AND 6 AND seen_step_seq IS NULL AND seen_publish_count IS NULL)
+        OR (fact_kind = 3 AND target_kind = 2 AND value_name_id > 0 AND seen_state IS NULL
+            AND seen_step_seq IS NOT NULL AND seen_step_seq >= 0 AND seen_publish_count IS NULL)
+        OR (fact_kind = 3 AND target_kind = 1 AND value_name_id > 0 AND seen_state IS NULL
+            AND seen_step_seq IS NULL AND seen_publish_count IS NOT NULL AND seen_publish_count >= 0)
+    )
+) WITH (fillfactor = 100, autovacuum_vacuum_scale_factor = 0, autovacuum_vacuum_threshold = 1000);
+CREATE INDEX horsies_run_change_waiters_waiter ON horsies_run_change_waiters (waiter_run_id);
+-- one fact of a target that changed and still owes its waiters an inbox item. The transaction that writes the change
+-- inserts it, in a statement after its write (a new snapshot), when a waiter row of that fact exists, with ON
+-- CONFLICT DO NOTHING (a second change before the pass adds no row): workflow run end (under under X(target), for
+-- every fact that has a waiter; the end function of a task run, which holds its entry FOR UPDATE), a state change of
+-- a workflow run (under X(target)), a write of a published value (its transaction holds X of its own run,: a task
+-- run's publish holds its attempt entry FOR NO KEY UPDATE). The change-waiter pass takes the oldest notices
+-- (CHANGE_NOTICE_BATCH per transaction), deletes at most CHANGE_WAITER_BATCH waiter rows of each with one inbox item
+-- each, and deletes a notice by a statement that states no waiter row of its fact is left (a waiter that committed
+-- before a change that found the notice is seen by that statement).
+CREATE TABLE horsies_run_change_notices (
+    target_id uuid NOT NULL,
+    noticed_at timestamptz NOT NULL,      -- the first change that the notice owes (a later change adds no row)
+    value_name_id integer NOT NULL,       -- fact 3: the published value name; 0 for facts 1 and 2
+    target_kind smallint NOT NULL,        -- 1 task run, 2 workflow run
+    fact_kind smallint NOT NULL,          -- 1 end, 2 state, 3 one published value
+    CONSTRAINT horsies_run_change_notices_pkey PRIMARY KEY (target_id, fact_kind, value_name_id),
+    CONSTRAINT horsies_run_change_notices_kind CHECK (target_kind IN (1, 2)),
+    -- the fact shape of the waiter rows that the notice owes; fact 3 of a task run too
+    CONSTRAINT horsies_run_change_notices_fact CHECK (
+        (fact_kind = 1 AND value_name_id = 0)
+        OR (fact_kind = 2 AND target_kind = 2 AND value_name_id = 0)
+        OR (fact_kind = 3 AND value_name_id > 0)
+    )
+) WITH (fillfactor = 100, autovacuum_vacuum_scale_factor = 0, autovacuum_vacuum_threshold = 1000);
+CREATE INDEX horsies_run_change_notices_oldest ON horsies_run_change_notices (noticed_at, target_id);
+
+-- One idempotency key: of a task run send (S4 to S11) or of a workflow run start (R02p to R06p, S20). one window
+-- after the end, keep (the caller's keep=, zero allowed): inside it the same request answers KEY_REPLAYED with the
+-- ended run and another request refuses KEY_CONFLICT; after it a keyed call makes a new run and moves the key to it.
+-- 7 takes the window per call and allows 0.
+CREATE TABLE horsies_idempotency_keys (
+    key_digest uuid NOT NULL,             -- 128-bit digest of (subject kind, scope name, key text)
+    subject_id uuid NOT NULL,             -- the newest task run or workflow run of the key (a key moves to a new run
+                                          -- after the end of its run and its keep window)
+    request_digest uuid NOT NULL,         -- S5, R03p, R04p: the same request or another request
+    expires_at timestamptz NULL,          -- set exactly when the subject ended: the end + keep; the end time is
+                                          -- expires_at minus keep, so no column holds it
+    keep interval NOT NULL,               -- the one window after the end, 0 to KEY_WINDOW_MAXIMUM (30 days), from the
+                                          -- caller's keep= (task and workflow keys alike)
+    subject_kind smallint NOT NULL,       -- 1 task run, 2 workflow run
+    state smallint NOT NULL,              -- 1 open, 2 ended
+    end_kind smallint NULL,               -- state 2: the end of the key's run: 1 completed, 2 failed, 3 cancelled, 4
+                                          -- expired; a replay and find-run-by-key answer from the key row alone, also
+                                          -- after the run's record was dropped by its retention
+    CONSTRAINT horsies_idempotency_keys_pkey PRIMARY KEY (key_digest),
+    CONSTRAINT horsies_idempotency_keys_subject_kind_known CHECK (subject_kind IN (1, 2)),
+    CONSTRAINT horsies_idempotency_keys_state_known CHECK (state IN (1, 2)),
+    -- one window, 0 to 30 days
+    CONSTRAINT horsies_idempotency_keys_keep_range CHECK (keep BETWEEN interval '0' AND interval '30 days'),
+    -- the end kind exactly for an ended key
+    CONSTRAINT horsies_idempotency_keys_end_by_state CHECK (
+        (state = 2) = (end_kind IS NOT NULL) AND (end_kind IS NULL OR end_kind BETWEEN 1 AND 4)
+    ),
+    CONSTRAINT horsies_idempotency_keys_expiry_by_state CHECK ((state = 2) = (expires_at IS NOT NULL))
+) WITH (fillfactor = 100, autovacuum_vacuum_scale_factor = 0, autovacuum_vacuum_threshold = 10000);
+-- The sweep deletes ended keys past their window, oldest first, in bounded batches.
+CREATE INDEX horsies_idempotency_keys_expiry ON horsies_idempotency_keys (expires_at) WHERE expires_at IS NOT NULL;
+
+------------------------------------------------------------------------------------------------------------------------
+-- Facts of task runs (written once; partitioned; dropped by partition)
+------------------------------------------------------------------------------------------------------------------------
+
+-- One sent task run. Written once at send (plain), at step start (workflow), at hook start, at fire, at rerun. its
+-- insert writes the feed event "task run sent" (kind 1) in the same statement. a task run that a fire made is the one
+-- record of that fire: its origin facts name the schedule, who fired it and the fire times skipped before it; the
+-- fire time is the time part of its fixed fire id.
+CREATE TABLE horsies_task_runs (
+    id uuid NOT NULL,
+    workflow_run_id uuid NULL,            -- origins 4, 5, 6: the owning workflow run
+    sent_by_workflow_run_id uuid NULL,    -- origin 7: the durable function run that sent it (lineage, not ownership:
+                                          -- its own family and class; a run's end never stops it)
+    limit_key_digest uuid NULL,           -- a limited task run: its limit key
+    request_digest uuid NULL,             -- origins 1, 2, 3: the request fingerprint (S5, S12)
+    key_digest uuid NULL,                 -- a keyed send or rerun: its idempotency key
+    rerun_of_task_run_id uuid NULL,       -- E11: the source of a rerun (the lineage)
+    rerun_root_task_run_id uuid NULL,     -- origin 3: the first task run of its operation chain; the operation key is
+                                          -- made from coalesce(rerun_root_task_run_id, id). A rerun always takes the
+                                          -- source's chain root
+    fire_command_id uuid NULL,            -- origin 2, fired_by 2: the fire_slot command row (kind 16)
+    trace_id uuid NULL,                   -- the 16-byte trace id of the producer span (O16)
+    sent_at timestamptz NOT NULL,         -- S12: the send call time, compared by an exact-id resend
+    due_at timestamptz NOT NULL,          -- when the first attempt became claimable (a delayed send: later than
+                                          -- sent_at); the queue wait of attempt 1 starts here
+    deadline timestamptz NULL,            -- good_until
+    task_name_id integer NOT NULL,
+    route_id integer NULL,                -- invocation 1 only
+    options_id integer NOT NULL,
+    step_seq integer NULL,                -- origin 4: the owning step; origin 5: the step whose end started this hook
+    sent_by_step_seq integer NULL,        -- origin 7: the step that recorded the send (kind 18)
+    run_limit_id integer NULL,            -- a limited task run: its run limit
+    schedule_name_id integer NULL,        -- origin 2: the schedule of the fire (horsies_schedule_names)
+    skipped_before integer NULL,          -- origin 2: the fire times that the schedule skipped since its previous
+                                          -- fire (the catch-up bound, a pause, a fire time before the last resume)
+    priority smallint NOT NULL,
+    max_attempts smallint NOT NULL,
+    retention_class_id smallint NOT NULL,
+    origin smallint NOT NULL,             -- 1 send, 2 schedule fire, 3 rerun, 4 workflow step, 5 step hook, 6 run
+                                          -- hook, 7 sent by a durable function
+    hook_index smallint NULL,             -- origins 5 and 6: which hook of its subject (1 to
+                                          -- HOOKS_PER_SUBJECT_MAXIMUM)
+    fired_by smallint NULL,               -- origin 2: 1 the scheduler, 2 a fire_slot command
+    deadline_scope smallint NULL,         -- with deadline: 1 before the first attempt (the begin of attempt 1 clears
+                                          -- the entry's deadline), 2 before every attempt
+    invocation smallint NOT NULL,         -- how the body is invoked: 1 queued (its own queue entry and seat), 2
+                                          -- inline (on the wake-up's seat), 3 database step (inside a wake-up
+                                          -- transaction); called this column placement
+    input bytea NOT NULL,                 -- origins 5 and 6: the reference of the hook input (subject kind, owner
+                                          -- run, class, step number), core-encoded; the attempt's begin reads the
+                                          -- referenced rows by primary key
+    trace_carrier text NULL,              -- the carrier of the producer propagator, canonical JSON text
+    key_text bytea NULL,                  -- the idempotency key text, set exactly with key_digest; the API's
+                                          -- IdempotencyKey is 1 to 255 bytes of plain text; the stored bytes of the
+                                          -- value codec (role key text), 1 to 1,024 bytes, so bytea
+    CONSTRAINT horsies_task_runs_pkey PRIMARY KEY (id, retention_class_id),
+    CONSTRAINT horsies_task_runs_origin_known CHECK (origin BETWEEN 1 AND 7),
+    CONSTRAINT horsies_task_runs_invocation_known CHECK (invocation IN (1, 2, 3)),
+    CONSTRAINT horsies_task_runs_route_by_invocation CHECK ((invocation = 1) = (route_id IS NOT NULL)),
+    -- a step task run and a step hook name a step; a run hook names none
+    CONSTRAINT horsies_task_runs_step_by_origin CHECK ((step_seq IS NOT NULL) = (origin IN (4, 5))),
+    CONSTRAINT horsies_task_runs_hook_index_by_origin CHECK (
+        (hook_index IS NOT NULL) = (origin IN (5, 6)) AND (hook_index IS NULL OR hook_index BETWEEN 1 AND 8)
+    ),
+    CONSTRAINT horsies_task_runs_schedule_by_origin CHECK ((schedule_name_id IS NOT NULL) = (origin = 2)),
+    -- the facts of the fire that made the run (the fire records are removed)
+    CONSTRAINT horsies_task_runs_fire_by_origin CHECK (
+        (origin = 2) = (fired_by IS NOT NULL) AND (origin = 2) = (skipped_before IS NOT NULL)
+        AND (fired_by IS NULL OR fired_by IN (1, 2))
+        AND (fired_by IS NOT NULL AND fired_by = 2) = (fire_command_id IS NOT NULL)
+        AND (skipped_before IS NULL OR skipped_before >= 0)
+    ),
+    CONSTRAINT horsies_task_runs_owner_by_origin CHECK ((origin IN (4, 5, 6)) = (workflow_run_id IS NOT NULL)),
+    CONSTRAINT horsies_task_runs_invocation_by_origin CHECK (invocation = 1 OR origin = 4),
+    CONSTRAINT horsies_task_runs_request_by_origin CHECK ((origin <= 3) = (request_digest IS NOT NULL)),
+    CONSTRAINT horsies_task_runs_key_by_origin CHECK (key_digest IS NULL OR origin IN (1, 3, 7)),
+    -- a task run sent by a durable function names its sender run and step
+    CONSTRAINT horsies_task_runs_sent_by_shape CHECK (
+        (origin = 7) = (sent_by_workflow_run_id IS NOT NULL)
+        AND (sent_by_workflow_run_id IS NULL) = (sent_by_step_seq IS NULL)
+    ),
+    -- the limit facts of a member: both or neither
+    CONSTRAINT horsies_task_runs_limit_pair CHECK ((run_limit_id IS NULL) = (limit_key_digest IS NULL)),
+    CONSTRAINT horsies_task_runs_rerun_pair CHECK (
+        (origin = 3) = (rerun_of_task_run_id IS NOT NULL)
+        AND (rerun_of_task_run_id IS NULL) = (rerun_root_task_run_id IS NULL)
+    ),
+    CONSTRAINT horsies_task_runs_trace_pair CHECK ((trace_carrier IS NULL) = (trace_id IS NULL)),
+    -- TRACE_CARRIER_MAXIMUM; a larger carrier is not stored (the run gets NoTraceRecorded)
+    CONSTRAINT horsies_task_runs_trace_carrier_length CHECK (octet_length(trace_carrier) <= 4096),
+    CONSTRAINT horsies_task_runs_priority_range CHECK (priority BETWEEN 1 AND 100),
+    CONSTRAINT horsies_task_runs_max_attempts_range CHECK (max_attempts BETWEEN 1 AND 21),
+    CONSTRAINT horsies_task_runs_deadline_after_due CHECK (deadline IS NULL OR deadline > due_at),
+    -- the scope exactly with the deadline
+    CONSTRAINT horsies_task_runs_deadline_scope CHECK (
+        (deadline IS NULL) = (deadline_scope IS NULL) AND (deadline_scope IS NULL OR deadline_scope IN (1, 2))
+    ),
+    -- the stored bytes of the key text, after the value codec
+    CONSTRAINT horsies_task_runs_key_text_pair CHECK (
+        (key_text IS NULL) = (key_digest IS NULL) AND (key_text IS NULL OR octet_length(key_text) BETWEEN 1 AND 1024)
+    ),
+    CONSTRAINT horsies_task_runs_input_length CHECK (octet_length(input) <= 268435456)
+) PARTITION BY LIST (retention_class_id);
+-- the run list FiresOf(schedule, from, to): the fires of one schedule by fire time. A fire id is a uuid of its fire
+-- time, so a fire time window is an id window: one index range per leaf of the window. Only scheduled runs have
+-- entries.
+CREATE INDEX horsies_task_runs_fires ON horsies_task_runs (schedule_name_id, id) WHERE origin = 2;
+-- the reruns of a task run (follow-links-between-records); only reruns have entries. A rerun's id is later than its
+-- source's, so the read names only the leaves whose range starts at or after the source's id.
+CREATE INDEX horsies_task_runs_reruns ON horsies_task_runs (rerun_of_task_run_id)
+    WHERE rerun_of_task_run_id IS NOT NULL;
+
+-- One task run end: written once by the one end function, for every end path. When an attempt ended the task run,
+-- this row is also that attempt's record (claimed_at, claims, began_at, worker, generation). For an inline step
+-- (invocation 2) and a database step (invocation 3) these are the facts of the wake-up that ran the attempt: its
+-- worker, the claim generation and the claim time of its wake-up entry, the begin of the attempt, claims 1. The row
+-- is the "ended" event. Times: every writer writes ended_at = greatest(horsies_now, began_at), and the begin wrote
+-- began_at = greatest(horsies_now, claimed_at), so a backward step of the database clock cannot break the time
+-- CHECKs.
+CREATE TABLE horsies_task_run_ends (
+    task_run_id uuid NOT NULL,
+    xact_id bigint NOT NULL,              -- pg_current_xact_id of the writing transaction: the end order of the run
+                                          -- list NotCompletedTaskRuns
+    ended_at timestamptz NOT NULL,
+    claimed_at timestamptz NULL,          -- the latest claim of the final attempt
+    began_at timestamptz NULL,            -- the final attempt began; NULL exactly when no attempt ended it
+    claim_generation bigint NULL,         -- the fence of the final attempt
+    worker_id integer NULL,               -- the worker of the final attempt
+    error_code_id integer NULL,           -- set exactly when the outcome is not completed
+    exit_value integer NULL,              -- exit_kind 1: the signal number; 2, 3: the exit code (any value)
+    task_name_id integer NOT NULL,        -- the task of the task run (from its entry or its step)
+    final_attempt smallint NULL,          -- the attempt that ended the task run; NULL when another path ended it
+    claims smallint NULL,                 -- the claims of the final attempt (more than 1: a lease expired or a
+                                          -- release)
+    ended_how smallint NULL,              -- how the final attempt ended on its seat: the seat end code list of the
+                                          -- wake-up record, attempt codes 7-14, 16, 19-25 (22: an inline step stopped
+                                          -- by its wake-up's time limit; 23: the stored input does not decode, code
+                                          -- 26; 24, 25: the split of code 7)
+    exit_kind smallint NULL,              -- how the child process ended, by the list of
+                                          -- horsies_child_process_incidents.exit_kind: 1 an OS signal, 2 the core
+                                          -- stopped (exit 80), 3 another exit code, 4 a protocol violation; and 5 not
+                                          -- seen (the worker killed it and saw no exit in CHILD_KILL_WAIT)
+    outcome smallint NOT NULL,            -- 1 completed, 2 failed, 3 cancelled, 4 expired
+    ended_by smallint NOT NULL,           -- 1 worker, 2 recovery (the reaper; the next wake-up for a lost inline
+                                          -- attempt), 3 task run cancel, 4 workflow run ending, 5 deadline expiry, 6
+                                          -- stopped by its workflow's code, 7 task run cancel by a run, 8 refused by
+                                          -- its run limit at its arrival. An attempt that a stop request reached
+                                          -- (queue entry state 5) ends with the stopper's code (3, 4, 6, 7), outcome
+                                          -- cancelled, whoever writes the end; its seat end code tells how its body
+                                          -- ended
+    retention_class_id smallint NOT NULL,
+    origin smallint NOT NULL,             -- the task run origin (1 send, 2 schedule fire, 3 rerun, 4 workflow step, 5
+                                          -- step hook, 6 run hook, 7 sent by a durable function)
+    error_message text NULL,              -- origins 1, 2, 3, 5, 6, 7 (a workflow step keeps its error on its outcome
+                                          -- row)
+    result bytea NULL,                    -- origins 1, 2, 3, 5, 6, 7 (a workflow step keeps its result on its outcome
+                                          -- row)
+    error_data bytea NULL,                -- origins 1, 2, 3, 5, 6, 7 that failed: the encoded facts of the task error
+                                          -- other than its message (the declared data value, retry_after, the
+                                          -- expected and the actual type of RETURN_TYPE_MISMATCH;: message_cut_bytes
+                                          -- when the message was cut, and data_not_stored_bytes when the data was not
+                                          -- stored); written by the end batch only; NULL on every other end path. Not
+                                          -- a feed column
+    CONSTRAINT horsies_task_run_ends_pkey PRIMARY KEY (task_run_id, retention_class_id),
+    CONSTRAINT horsies_task_run_ends_outcome_known CHECK (outcome IN (1, 2, 3, 4)),
+    CONSTRAINT horsies_task_run_ends_ended_by_known CHECK (ended_by BETWEEN 1 AND 8),
+    -- a refusal at the arrival names no attempt (the run never began)
+    CONSTRAINT horsies_task_run_ends_refused_never_began CHECK (ended_by <> 8 OR final_attempt IS NULL),
+    CONSTRAINT horsies_task_run_ends_origin_known CHECK (origin BETWEEN 1 AND 7),
+    CONSTRAINT horsies_task_run_ends_attempt_group CHECK (
+        (final_attempt IS NULL) = (began_at IS NULL)
+        AND (final_attempt IS NULL) = (claim_generation IS NULL)
+        AND (final_attempt IS NULL) = (worker_id IS NULL)
+        AND (final_attempt IS NULL) = (claimed_at IS NULL)
+        AND (final_attempt IS NULL) = (claims IS NULL)
+        AND (final_attempt IS NULL) = (ended_how IS NULL)
+    ),
+    CONSTRAINT horsies_task_run_ends_ended_how_known CHECK (
+        ended_how IN (7, 8, 9, 10, 11, 12, 13, 14, 16, 19, 20, 21, 22, 23, 24, 25)
+    ),
+    CONSTRAINT horsies_task_run_ends_attempt_range CHECK (final_attempt BETWEEN 1 AND 21 AND claims >= 1),
+    CONSTRAINT horsies_task_run_ends_began_before_end CHECK (began_at <= ended_at AND claimed_at <= began_at),
+    CONSTRAINT horsies_task_run_ends_code_by_outcome CHECK ((outcome = 1) = (error_code_id IS NULL)),
+    CONSTRAINT horsies_task_run_ends_result_by_outcome CHECK (result IS NULL OR outcome = 1),
+    CONSTRAINT horsies_task_run_ends_message_by_outcome CHECK (error_message IS NULL OR outcome <> 1),
+    CONSTRAINT horsies_task_run_ends_worker_end_names_attempt CHECK (ended_by NOT IN (1, 2) OR final_attempt IS NOT NULL),
+    CONSTRAINT horsies_task_run_ends_expiry_never_began CHECK ((ended_by = 5) = (outcome = 4) AND (outcome <> 4 OR final_attempt IS NULL)),
+    CONSTRAINT horsies_task_run_ends_message_length CHECK (octet_length(error_message) <= 65536),
+    -- error data only on a failed end; error data wraps the declared data value (STORED_VALUE_MAXIMUM +
+    -- STORED_VALUE_WRAPPER_MARGIN); the result is one stored value
+    CONSTRAINT horsies_task_run_ends_error_data_by_outcome CHECK (error_data IS NULL OR outcome = 2),
+    CONSTRAINT horsies_task_run_ends_error_data_length CHECK (octet_length(error_data) <= 269484032),
+    CONSTRAINT horsies_task_run_ends_result_length CHECK (octet_length(result) <= 268435456),
+    -- a stopper's end is cancelled, and seat end code 20 (stopped at the stop request) occurs only on a stopper's
+    -- end; the cancel by a run (7) is a stopper; a refusal at the arrival (8) ends cancelled too, with no attempt
+    CONSTRAINT horsies_task_run_ends_stop_ends_cancelled CHECK (
+        (ended_by NOT IN (3, 4, 6, 7, 8) OR outcome = 3)
+        AND (ended_how IS NULL OR ended_how <> 20 OR ended_by IN (3, 4, 6, 7))
+    ),
+    -- how the child process of the seat occupant ended, exactly for the seat ends that follow a child process exit (a
+    -- kill whose exit the worker did not see: exit_kind 5)
+    CONSTRAINT horsies_task_run_ends_exit_by_seat_end CHECK (
+        (exit_kind IS NULL OR (exit_kind BETWEEN 1 AND 5 AND (exit_kind IN (1, 2, 3)) = (exit_value IS NOT NULL)))
+        AND (exit_kind IS NOT NULL OR exit_value IS NULL)
+        AND (ended_how IS NULL OR ended_how NOT IN (7, 8, 11, 12, 13, 14, 16, 21, 24, 25) OR exit_kind IS NOT NULL)
+        AND (exit_kind IS NULL OR (ended_how IS NOT NULL AND ended_how IN (7, 8, 11, 12, 13, 14, 16, 20, 21, 24, 25)))
+    )
+) PARTITION BY LIST (retention_class_id);
+-- the run list NotCompletedTaskRuns: task runs that ended failed, cancelled or expired and allow a rerun; step task
+-- runs (origin 4) are commanded through their workflow run, so they are not here. The predicate names error_code_id
+-- (set exactly when the outcome is not completed) and origin (never changes), no state. A page runs with a custom
+-- plan.
+CREATE INDEX horsies_task_run_ends_not_completed ON horsies_task_run_ends (task_name_id, outcome, xact_id, task_run_id)
+    WHERE error_code_id IS NOT NULL AND origin <> 4;
+
+-- the ordered output chunks of a queued attempt. A fact table: written once, partitioned by LIST (retention_class_id)
+-- then RANGE (task_run_id), as horsies_task_run_ends; kept with its task run's record and dropped with the partition.
+-- The write is one fenced statement with a synchronous commit: it locks the attempt entry FOR KEY SHARE by the task
+-- run, the attempt, the claim generation and the state begun or stop requested; reads the previous chunk by the
+-- primary key (no gap); and inserts the chunk, or the end marker (kind 2) when the chunk would pass a bound. Every
+-- end path deletes the entry, so every chunk of an attempt commits before its end; a read is one snapshot, so "ended"
+-- never hides a late chunk. No notice is sent: a reader polls by position. An inline or a database step has no entry
+-- to fence and no output writer.
+CREATE TABLE horsies_task_run_output (
+    task_run_id uuid NOT NULL,
+    written_at timestamptz NOT NULL,
+    bytes_through integer NOT NULL,       -- the bytes of this attempt's chunks up to and with this one
+    seq integer NOT NULL,                 -- 1, 2, 3,... per attempt, with no gap
+    attempt smallint NOT NULL,
+    retention_class_id smallint NOT NULL, -- the class of the task run
+    kind smallint NOT NULL,               -- 1 a chunk, 2 the end of the output: a bound was reached
+    data bytea NULL,                      -- kind 1: the chunk bytes
+    CONSTRAINT horsies_task_run_output_pkey PRIMARY KEY (task_run_id, attempt, seq, retention_class_id),
+    CONSTRAINT horsies_task_run_output_shape CHECK (
+        kind IN (1, 2) AND attempt BETWEEN 1 AND 21 AND seq BETWEEN 1 AND 10001
+        AND (kind = 1) = (data IS NOT NULL)
+        AND (data IS NULL OR (octet_length(data) BETWEEN 1 AND 65536 AND seq <= 10000))
+        AND bytes_through BETWEEN 0 AND 16777216
+    )
+) PARTITION BY LIST (retention_class_id);
+
+-- the published values of a task run, one row per task run and value name: the latest value of a named slot, as
+-- horsies_workflow_run_published_values is for a workflow run. It replaces horsies_task_run_progress (one slot,
+-- deleted at every end). A fact table of the task run's family and class: it lives as long as the task run's record
+-- and drops with its partition. The publish is one statement fenced by the attempt: it locks the attempt entry FOR NO
+-- KEY UPDATE by the task run, the attempt and the claim generation, in state begun or stop requested (no stale
+-- attempt writes; the lock conflicts with a change waiter's registration, FOR SHARE, so no wake is lost), then
+-- INSERT... ON CONFLICT (task_run_id, value_name_id, retention_class_id) DO UPDATE, then, in a later statement, the
+-- change notice of fact 3 when a waiter row of the value exists. publish_count is the token of a reader: 1 at the
+-- first publish of the name, + 1 at each publish of any attempt (a reader's skipped changes are the difference of two
+-- counts). An inline or a database step has no entry to fence and publishes no value.
+CREATE TABLE horsies_task_run_published_values (
+    task_run_id uuid NOT NULL,
+    published_at timestamptz NOT NULL,
+    claim_generation bigint NOT NULL,     -- the fence of the attempt that wrote the value
+    value_name_id integer NOT NULL,       -- horsies_value_names of the task (owner kind 1)
+    publish_count integer NOT NULL,       -- the token: 1 at the first publish of the name, + 1 at each publish
+    attempt smallint NOT NULL,            -- the attempt that wrote the value
+    retention_class_id smallint NOT NULL, -- the class of the task run
+    value bytea NOT NULL,                 -- one stored value of the app
+    CONSTRAINT horsies_task_run_published_values_pkey PRIMARY KEY (task_run_id, value_name_id, retention_class_id),
+    CONSTRAINT horsies_task_run_published_values_shape CHECK (
+        publish_count >= 1 AND attempt BETWEEN 1 AND 21 AND value_name_id > 0
+        AND octet_length(value) <= 268435456
+    )
+) PARTITION BY LIST (retention_class_id);
+
+-- One superseded attempt: an attempt that began and was followed by a retry, so a later attempt replaced it. The
+-- final attempt is on the task run end. Times: ended_at = greatest(horsies_now, began_at); retry_due_at = ended_at +
+-- greatest(the backoff, the error's retry_after), computed in SQL.
+CREATE TABLE horsies_task_run_superseded_attempts (
+    task_run_id uuid NOT NULL,
+    claimed_at timestamptz NOT NULL,      -- the latest claim of this attempt
+    began_at timestamptz NOT NULL,
+    ended_at timestamptz NOT NULL,
+    retry_due_at timestamptz NOT NULL,    -- when the next attempt became claimable (backoff applied)
+    claim_generation bigint NOT NULL,
+    worker_id integer NOT NULL,
+    error_code_id integer NOT NULL,
+    exit_value integer NULL,              -- exit_kind 1: the signal number; 2, 3: the exit code (any value)
+    attempt smallint NOT NULL,
+    claims smallint NOT NULL,             -- the claims of this attempt
+    ended_how smallint NOT NULL,          -- how this attempt ended on its seat: attempt codes 7-14, 16, 19, 21, 22,
+                                          -- 24, 25 (20 ends the task run, so it is never superseded; 23 is never
+                                          -- retried)
+    exit_kind smallint NULL,              -- how the child process ended, by the list of
+                                          -- horsies_child_process_incidents.exit_kind: 1 an OS signal, 2 the core
+                                          -- stopped (exit 80), 3 another exit code, 4 a protocol violation; and 5 not
+                                          -- seen (the worker killed it and saw no exit in CHILD_KILL_WAIT)
+    ended_by smallint NOT NULL,           -- 1 worker, 2 recovery (the reaper; the next wake-up for a lost inline
+                                          -- attempt)
+    retention_class_id smallint NOT NULL,
+    error_message text NULL,
+    error_data bytea NULL,                -- the encoded data of the task error of this attempt (as on the task run
+                                          -- end); NULL for a loss and a recovery
+    CONSTRAINT horsies_task_run_superseded_attempts_pkey PRIMARY KEY (task_run_id, attempt, retention_class_id),
+    CONSTRAINT horsies_task_run_superseded_attempts_attempt_range CHECK (attempt BETWEEN 1 AND 20 AND claims >= 1),
+    CONSTRAINT horsies_task_run_superseded_attempts_ended_by_known CHECK (ended_by IN (1, 2)),
+    CONSTRAINT horsies_task_run_superseded_attempts_ended_how_known CHECK (
+        ended_how IN (7, 8, 9, 10, 11, 12, 13, 14, 16, 19, 21, 22, 24, 25)
+    ),
+    CONSTRAINT horsies_task_run_superseded_attempts_times CHECK (
+        claimed_at <= began_at AND began_at <= ended_at AND ended_at <= retry_due_at
+    ),
+    CONSTRAINT horsies_task_run_superseded_attempts_message_length CHECK (octet_length(error_message) <= 65536),
+    CONSTRAINT horsies_task_run_superseded_attempts_error_data_length CHECK (octet_length(error_data) <= 269484032),
+    -- how the child process of the seat occupant ended, exactly for the seat ends that follow a child process exit (a
+    -- kill whose exit the worker did not see: exit_kind 5)
+    CONSTRAINT horsies_task_run_superseded_attempts_exit_by_seat_end CHECK (
+        (exit_kind IS NULL OR (exit_kind BETWEEN 1 AND 5 AND (exit_kind IN (1, 2, 3)) = (exit_value IS NOT NULL)))
+        AND (exit_kind IS NOT NULL OR exit_value IS NULL)
+        AND (ended_how NOT IN (7, 8, 11, 12, 13, 14, 16, 21, 24, 25) OR exit_kind IS NOT NULL)
+        AND (exit_kind IS NULL OR (ended_how IS NOT NULL AND ended_how IN (7, 8, 11, 12, 13, 14, 16, 20, 21, 24, 25)))
+    )
+) PARTITION BY LIST (retention_class_id);
+
+------------------------------------------------------------------------------------------------------------------------
+-- Workflow runs and what they own (one writer per workflow run: its wake-up; partitioned by the root's birth)
+------------------------------------------------------------------------------------------------------------------------
+
+-- States
+--   1 active; 2 paused (an operator, a run or the parent's pause stopped it; resume continues it
+--   no pause after a node failure, no pause expiry)
+--   3 quarantined (the engine stopped it because it cannot go on; unblock continues it after the cause is fixed)
+--   4 ending (it stops its open steps before its intended end); 5 quarantined while ending (the engine stopped the
+--   ending; unblock continues the ending)
+--   6 quarantined while paused (the engine stopped a paused run: the crash limit, an unreadable record; unblock
+--   returns it to paused, resume moves it to quarantined, cancel ends it; cleanup
+--   code 11 takes the place of the code that retired)
+--   7 completed, 8 failed, 9 cancelled, 10 expired (ended).
+CREATE TABLE horsies_workflow_runs (
+    id uuid NOT NULL,
+    root_workflow_run_id uuid NOT NULL,
+    parent_workflow_run_id uuid NULL,
+    request_digest uuid NOT NULL,         -- R04p: workflow version + typed inputs
+    key_digest uuid NULL,                 -- the idempotency key of the workflow run
+    limit_key_digest uuid NULL,           -- a limited workflow run: its limit key
+    rerun_of_workflow_run_id uuid NULL,   -- origin 4: the source of a rerun (the lineage)
+    rerun_root_workflow_run_id uuid NULL, -- origin 4: the first run of its rerun chain
+    started_by_workflow_run_id uuid NULL, -- origin 5: the durable function run that started it (a root of its own
+                                          -- tree)
+    fire_command_id uuid NULL,            -- origin 2, fired_by 2: the fire_slot command row (kind 16)
+    hook_of_workflow_run_id uuid NULL,    -- origin 6: the subject run of the end hook (this run is in the subject's
+                                          -- tree at depth + 1, with no parent)
+    trace_id uuid NULL,                   -- the 16-byte trace id of the span that started the run
+    started_at timestamptz NOT NULL,
+    due_at timestamptz NOT NULL,          -- when the first wake-up may run (the start time with no delay); the
+                                          -- workflow run deadline counts from it
+    ended_at timestamptz NULL,
+    ending_started_at timestamptz NULL,   -- set when the run entered ending; kept after the end
+    deadline timestamptz NULL,            -- R52p: the workflow run deadline; applies in states 1, 2, 3 and 6
+    end_window_ends_at timestamptz NULL,  -- with an end request: the end of its end window (never shortened); a timer
+                                          -- in states 1, 2, 3 and 6; kept after the end. durable function runs only;
+                                          -- the request itself is the signal row of the reserved name (who, when, why
+                                          -- in its payload) and its operator command row (kind 11, with the reason)
+    pause_event_seq bigint NULL,          -- states 2 and 6: the seq of the event that paused the run (an operator
+                                          -- pause or the parent's pause), so the read of the pause facts is one
+                                          -- primary-key probe
+    quarantine_event_seq bigint NULL,     -- states 3, 5 and 6: the seq of the typed "quarantined" event of the
+                                          -- current quarantine (horsies_workflow_run_event_seq never repeats a
+                                          -- value): the identity that a compare-and-swap unblock names. No index
+                                          -- predicate names it
+    quarantine_xact_id bigint NULL,       -- states 3, 5 and 6: pg_current_xact_id of the transaction that wrote the
+                                          -- current quarantine: the order of the quarantine list
+    ended_xact_id bigint NULL,            -- pg_current_xact_id of the transaction that wrote the end: the end order
+                                          -- of NotCompletedWorkflowRuns
+    wake_up_generation bigint NULL,       -- the claim generation of the last wake-up that began (the workflow run
+                                          -- fence)
+    wake_up_began_at timestamptz NULL,    -- set exactly while a wake-up runs
+    workflow_version_id integer NOT NULL,
+    shape_id integer NULL,                -- graph, once built
+    parent_step_seq integer NULL,
+    open_steps integer NOT NULL,          -- steps not ended (released child steps count as ended)
+    failed_steps integer NOT NULL,
+    next_ended_rank integer NOT NULL,     -- the rank the next ended step gets
+    segment integer NULL,                 -- durable: the current segment
+    segment_first_seq integer NULL,       -- durable: the first step_seq of the current segment
+    wake_up_worker_id integer NULL,       -- set exactly while a wake-up runs
+    pending_version_id integer NULL,      -- a durable function run: the version that move_to_version named; the next
+                                          -- wake-up replays the current segment with its code; a match moves the run,
+                                          -- a mismatch clears it (kept in states 1, 2, 3 and 6; cleared by the move
+                                          -- to ending and by every end)
+    run_limit_id integer NULL,            -- a limited workflow run: its run limit
+    started_by_step_seq integer NULL,     -- origin 5: the step that recorded the start (kind 19 or 21)
+    hook_of_step_seq integer NULL,        -- origin 6, a step end hook: the step; NULL for a run end hook
+    schedule_name_id integer NULL,        -- origin 2: the schedule of the fire (horsies_schedule_names)
+    skipped_before integer NULL,          -- origin 2: the fire times that the schedule skipped since its previous
+                                          -- fire
+    state smallint NOT NULL,
+    pause_reason smallint NULL,           -- states 2 and 6: 1 operator pause, 2 a run's pause, 3 the parent's pause
+                                          -- reached this child (the pause event names the parent in its data)
+    quarantine_reason smallint NULL,      -- states 3, 5 and 6, by the API name: 1 WORKFLOW_CODE_RAISED (the durable
+                                          -- function body or the graph builder raised), 2 JOURNAL_MISMATCH, 3
+                                          -- STEP_INPUT_CHANGED, 4 WAKE_UP_CRASH_LIMIT_REACHED, 5
+                                          -- STEP_NOT_IN_STEP_DEFINITIONS, 6 SEGMENT_FULL, 7 RECORD_UNREADABLE, 8
+                                          -- GRAPH_BUILDER_NOT_ON_WORKER (a child or a root start), 9
+                                          -- WAKE_UP_END_NOT_RECORDED, 10 NEW_SEGMENT_VERSION_NOT_REGISTERED, 11
+                                          -- GRAPH_BUILD_REFUSED, 12 DURABLE_SUSPEND_SWALLOWED; 13
+                                          -- END_HOOK_TARGET_NOT_IN_END_HOOKS, 14 STEP_START_DEPLOYMENT_PROBLEM, 15
+                                          -- OBSERVED_RUN_NOT_IN_OBSERVED_DEFINITIONS, 16
+                                          -- SENT_RUN_NOT_IN_SENT_DEFINITIONS; 13 to 16 state 3 only; states 5 and 6:
+                                          -- 4, 7 and 9 only
+    intended_end smallint NULL,           -- states 4, 5: 7 completed (a durable Ok that waits for its cleanup), 8
+                                          -- failed, 9 cancelled, 10 expired
+    form smallint NOT NULL,               -- 1 graph, 2 durable function
+    depth smallint NOT NULL,
+    wake_up_state smallint NOT NULL,      -- 1 idle, 2 running
+    wake_up_crash_count smallint NOT NULL, -- consecutive counted crashes of wake-ups; at most the crash limit
+    wake_up_suspect_count smallint NOT NULL, -- the unexplained shared child process deaths that took a wake-up of
+                                             -- this
+                                          -- workflow run (0, 1, 2). Under solo-at-once probation, at 1 the next
+                                          -- wake-up runs once alone on the ISOLATED wake-up route; at 2
+                                          -- wake_up_placement becomes 2 for the rest of the run
+    wake_up_placement smallint NOT NULL,  -- the route of every new wake-up entry of the run, and the route that a
+                                          -- clean wake-up end writes back: 1 the declared route of the version, 2 the
+                                          -- ISOLATED route of the version for the rest of the run (set at the first
+                                          -- blamed wake-up or when the suspect count reaches 2; never cleared; the
+                                          -- placement rule)
+    build_stage smallint NULL,            -- graph: 1 built (shape_id set), 2 awaiting build (no shape, no step):
+                                          -- every graph run starts in stage 2; the first wake-up of an active run in
+                                          -- stage 2 builds it. No on_error column
+    origin smallint NOT NULL,             -- how the run started: 1 a caller's start, 2 a schedule fire (its fixed
+                                          -- fire id; no key), 3 a child start; 4 a rerun, 5 a start by a durable
+                                          -- function, 6 an end hook
+    hook_index smallint NULL,             -- origin 6: which end hook of its subject (1 to HOOKS_PER_SUBJECT_MAXIMUM)
+    fired_by smallint NULL,               -- origin 2: 1 the scheduler, 2 a fire_slot command
+    ending_task_policy smallint NULL,     -- set with ending_started_at: 1 waiting or claimed only, 2 include running
+                                          -- (a stop request to each running step; its late result is dropped). Every
+                                          -- end with no caller-given policy uses 2
+    retention_class_id smallint NOT NULL,
+    input bytea NOT NULL,
+    result_or_error bytea NULL,           -- durable: the return value or the error; graph: an error no step holds
+    key_text bytea NULL,                  -- the idempotency key text, set exactly with key_digest; the codec's stored
+                                          -- bytes, 1 to 1,024 bytes
+    quarantine_detail bytea NULL,         -- with quarantine_reason: one variant per reason, encoded by the core
+    trace_carrier text NULL,              -- the carrier of that span, canonical JSON text
+    CONSTRAINT horsies_workflow_runs_pkey PRIMARY KEY (id, retention_class_id),
+    CONSTRAINT horsies_workflow_runs_state_known CHECK (state BETWEEN 1 AND 10),
+    CONSTRAINT horsies_workflow_runs_form_known CHECK (form IN (1, 2)),
+    CONSTRAINT horsies_workflow_runs_end_time_by_state CHECK ((ended_at IS NOT NULL) = (state BETWEEN 7 AND 10)),
+    -- no pause after a node failure, no pause expiry; a run's pause
+    CONSTRAINT horsies_workflow_runs_pause_by_state CHECK (
+        (state IN (2, 6)) = (pause_reason IS NOT NULL) AND (pause_reason IS NULL OR pause_reason IN (1, 2, 3))
+        AND (pause_reason IS NULL) = (pause_event_seq IS NULL)
+    ),
+    -- reasons 13, 14 and 15 in state 3; reason 16 in state 3
+    CONSTRAINT horsies_workflow_runs_quarantine_by_state CHECK (
+        ((state = 3 AND quarantine_reason IS NOT NULL AND quarantine_reason BETWEEN 1 AND 16)
+         OR (state IN (5, 6) AND quarantine_reason IS NOT NULL AND quarantine_reason IN (4, 7, 9))
+         OR (state NOT IN (3, 5, 6) AND quarantine_reason IS NULL))
+        AND (quarantine_reason IS NULL) = (quarantine_detail IS NULL)
+        AND (quarantine_reason IS NULL) = (quarantine_event_seq IS NULL)
+        AND (quarantine_reason IS NULL) = (quarantine_xact_id IS NULL)
+    ),
+    -- Gate: bound quarantine_detail encoded length to QUARANTINE_DETAIL_MAXIMUM (65,536 bytes)
+    CONSTRAINT horsies_workflow_runs_quarantine_detail_length CHECK (
+        quarantine_detail IS NULL OR octet_length(quarantine_detail) BETWEEN 1 AND 65536
+    ),
+    CONSTRAINT horsies_workflow_runs_intended_end_by_state CHECK (
+        (state IN (4, 5) AND intended_end IS NOT NULL AND intended_end BETWEEN 7 AND 10)
+        OR (state NOT IN (4, 5) AND intended_end IS NULL)
+    ),
+    -- the ending facts carry no hook choice
+    CONSTRAINT horsies_workflow_runs_ending_shape CHECK (
+        (ending_started_at IS NULL) = (ending_task_policy IS NULL)
+        AND (state NOT IN (4, 5) OR ending_started_at IS NOT NULL)
+        AND (state NOT IN (1, 2, 3, 6) OR ending_started_at IS NULL)
+        AND (ending_task_policy IS NULL OR ending_task_policy IN (1, 2))
+    ),
+    -- a child and an end hook run live in another run's tree (depth > 0); an end hook run has no parent
+    CONSTRAINT horsies_workflow_runs_parent_shape CHECK (
+        (parent_workflow_run_id IS NULL) = (parent_step_seq IS NULL)
+        AND (origin IN (3, 6)) = (depth > 0)
+        AND (depth > 0 OR root_workflow_run_id = id)
+        AND (origin <> 6 OR root_workflow_run_id <> id)
+    ),
+    CONSTRAINT horsies_workflow_runs_depth_range CHECK (depth BETWEEN 0 AND 32),
+    CONSTRAINT horsies_workflow_runs_wake_up_shape CHECK (
+        wake_up_state IN (1, 2)
+        AND (wake_up_state = 2) = (wake_up_began_at IS NOT NULL)
+        AND (wake_up_state = 2) = (wake_up_worker_id IS NOT NULL)
+        AND (wake_up_state = 1 OR wake_up_generation IS NOT NULL)
+    ),
+    CONSTRAINT horsies_workflow_runs_counters CHECK (
+        open_steps >= 0 AND failed_steps >= 0 AND next_ended_rank >= 1 AND wake_up_crash_count >= 0
+        AND wake_up_suspect_count BETWEEN 0 AND 2
+    ),
+    -- The placement rule: a counted crash and a suspect count of 2 move the run to the ISOLATED route for the rest of
+    -- the run, so every state that follows from one of them has wake_up_placement 2.
+    CONSTRAINT horsies_workflow_runs_placement CHECK (
+        wake_up_placement IN (1, 2)
+        AND (wake_up_placement = 2 OR (wake_up_crash_count = 0 AND wake_up_suspect_count < 2
+             AND quarantine_reason IS DISTINCT FROM 4))
+    ),
+    -- No on_error
+    CONSTRAINT horsies_workflow_runs_graph_facts_by_form CHECK (
+        (form = 1 AND build_stage IS NOT NULL AND build_stage IN (1, 2)
+            AND (build_stage = 1) = (shape_id IS NOT NULL)
+            AND segment IS NULL AND segment_first_seq IS NULL)
+        OR (form = 2 AND build_stage IS NULL AND shape_id IS NULL
+            AND segment IS NOT NULL AND segment_first_seq IS NOT NULL AND segment >= 1 AND segment_first_seq >= 0)
+    ),
+    -- The Err of a durable function (or a graph error that no step holds) is kept from the moment the run enters
+    -- ending, so the end needs no replay to find it. A cancel of an ending run keeps its intended end, so this CHECK
+    -- never meets a cancel of a run whose outcome is stored.
+    CONSTRAINT horsies_workflow_runs_outcome_by_state CHECK (
+        result_or_error IS NULL OR state IN (7, 8) OR (state IN (4, 5) AND intended_end IN (7, 8))
+    ),
+    -- the end request is a signal; the window is a timer of the run. durable function runs only; a graph refuses
+    -- request_end.: a run that ended cancelled with no ending (no ending_started_at: a direct end from active with no
+    -- open step) had an end request: only a received end request signal lets the code end its run cancelled
+    -- (end_run_cancelled on the received signal, EndRequestAcceptedByCode).
+    CONSTRAINT horsies_workflow_runs_end_window_shape CHECK (
+        (state <> 9 OR ending_started_at IS NOT NULL OR end_window_ends_at IS NOT NULL)
+        AND (end_window_ends_at IS NULL OR form = 2)
+    ),
+    -- a pending move of a durable function run to another version, in the states in which its code can run again
+    CONSTRAINT horsies_workflow_runs_pending_move CHECK (
+        pending_version_id IS NULL
+        OR (form = 2 AND pending_version_id <> workflow_version_id AND state IN (1, 2, 3, 6))
+    ),
+    CONSTRAINT horsies_workflow_runs_schedule_by_origin CHECK ((schedule_name_id IS NOT NULL) = (origin = 2)),
+    -- the facts of the fire that made the run (the fire records are removed)
+    CONSTRAINT horsies_workflow_runs_fire_by_origin CHECK (
+        (origin = 2) = (fired_by IS NOT NULL) AND (origin = 2) = (skipped_before IS NOT NULL)
+        AND (fired_by IS NULL OR fired_by IN (1, 2))
+        AND (fired_by IS NOT NULL AND fired_by = 2) = (fire_command_id IS NOT NULL)
+        AND (skipped_before IS NULL OR skipped_before >= 0)
+    ),
+    CONSTRAINT horsies_workflow_runs_key_text_pair CHECK (
+        (key_text IS NULL) = (key_digest IS NULL) AND (key_text IS NULL OR octet_length(key_text) BETWEEN 1 AND 1024)
+    ),
+    -- the lineage of each origin: a rerun names its source and its chain root; a start by a durable function names
+    -- its run and step; an end hook names its subject run and its index (and its step for a step end hook)
+    CONSTRAINT horsies_workflow_runs_origin_shape CHECK (
+        origin IN (1, 2, 3, 4, 5, 6)
+        AND (origin = 3) = (parent_workflow_run_id IS NOT NULL)
+        AND (origin <> 2 OR key_digest IS NULL)
+        AND (origin = 4) = (rerun_of_workflow_run_id IS NOT NULL)
+        AND (rerun_of_workflow_run_id IS NULL) = (rerun_root_workflow_run_id IS NULL)
+        AND (origin = 5) = (started_by_workflow_run_id IS NOT NULL)
+        AND (started_by_workflow_run_id IS NULL) = (started_by_step_seq IS NULL)
+        AND (origin = 6) = (hook_of_workflow_run_id IS NOT NULL)
+        AND (origin = 6) = (hook_index IS NOT NULL)
+        AND (hook_of_step_seq IS NULL OR origin = 6)
+        AND (hook_index IS NULL OR hook_index BETWEEN 1 AND 8)
+    ),
+    -- the due time of a delayed start; the workflow run deadline counts from it
+    CONSTRAINT horsies_workflow_runs_due_shape CHECK (
+        due_at >= started_at AND (deadline IS NULL OR deadline > due_at)
+    ),
+    -- the limit facts of a member: both or neither
+    CONSTRAINT horsies_workflow_runs_limit_pair CHECK ((run_limit_id IS NULL) = (limit_key_digest IS NULL)),
+    -- the trace facts of the span that started the run; TRACE_CARRIER_MAXIMUM
+    CONSTRAINT horsies_workflow_runs_trace_pair CHECK ((trace_carrier IS NULL) = (trace_id IS NULL)),
+    CONSTRAINT horsies_workflow_runs_trace_carrier_length CHECK (octet_length(trace_carrier) <= 4096),
+    -- the end position exactly with the end
+    CONSTRAINT horsies_workflow_runs_ended_xact_by_end CHECK ((ended_xact_id IS NULL) = (ended_at IS NULL)),
+    CONSTRAINT horsies_workflow_runs_input_length CHECK (octet_length(input) <= 268435456),
+    CONSTRAINT horsies_workflow_runs_result_or_error_length CHECK (octet_length(result_or_error) <= 269484032)
+) PARTITION BY LIST (retention_class_id);
+-- Open workflow runs: the run list and the partition closing test. By the CHECK, ended_at IS NULL holds exactly in
+-- states 1 to 6.
+CREATE INDEX horsies_workflow_runs_open ON horsies_workflow_runs (workflow_version_id, id) WHERE ended_at IS NULL;
+-- Stopped workflow runs by state (paused, quarantined, quarantined while paused, quarantined while ending): the run
+-- list, the UI. By the CHECKs, the predicate holds exactly in states 2, 3, 5 and 6. the index ends with id, so a page
+-- goes by id with no sort.
+CREATE INDEX horsies_workflow_runs_stopped ON horsies_workflow_runs (workflow_version_id, state, id)
+    WHERE pause_reason IS NOT NULL OR quarantine_reason IS NOT NULL;
+-- no partial index for quarantined runs. The run list reads the side table horsies_workflow_run_quarantines: across
+-- the leaves of the family, with skewed statistics, the plan of the partial index sorted every matching run (1,172
+-- buffers per page for 5,334 matching runs; measured). The shape sweeper: a shape that no workflow run row names is
+-- deleted.
+CREATE INDEX horsies_workflow_runs_shape ON horsies_workflow_runs (shape_id) WHERE shape_id IS NOT NULL;
+-- ended runs by version, end state and end position: the run list NotCompletedWorkflowRuns (a page reads one
+-- (version, state) range; the completed runs are another range). The end update is not HOT already (it changes
+-- ended_at, a predicate column of open), so this index costs one entry per root and end hook run end. the list names
+-- root runs and end hook runs (a child is rerun through its root), so the predicate leaves out child runs (origin
+-- never changes after the insert). A page states origin <> 3 as a constant; a statement that names a run by its id
+-- states no origin.
+CREATE INDEX horsies_workflow_runs_ended ON horsies_workflow_runs (workflow_version_id, state, ended_xact_id, id)
+    WHERE ended_xact_id IS NOT NULL AND origin <> 3;
+-- the fires of one schedule by fire time (FiresOf), as for task runs; only scheduled runs have entries.
+CREATE INDEX horsies_workflow_runs_fires ON horsies_workflow_runs (schedule_name_id, id) WHERE origin = 2;
+-- the reruns of a workflow run; only reruns have entries.
+CREATE INDEX horsies_workflow_runs_reruns ON horsies_workflow_runs (rerun_of_workflow_run_id)
+    WHERE rerun_of_workflow_run_id IS NOT NULL;
+
+-- One step of a workflow run: one graph node in one workflow run, or one recorded call of a durable function. Step
+-- states: 1 pending, 2 ready, 3 started, 4 succeeded, 5 failed, 6 skipped, 7 cancelled, 8 released (a
+-- LET_CHILD_FINISH child step whose parent no longer waits for it). The table has its primary key and no other index,
+-- so every step update can be HOT. The lookups that served with partial indexes live in the open waits and ready
+-- steps tables. Leaves: fillfactor 63 (the partition manager sets it on every new leaf). A graph step grows from
+-- about 68 bytes (pending) to about 108 bytes (ended); at 63 % the rows of a page still fit after they grow. Every
+-- statement that names steps by step_seq states step_seq = ANY ($step_seqs) on the steps themselves.
+CREATE TABLE horsies_workflow_run_steps (
+    workflow_run_id uuid NOT NULL,
+    task_run_id uuid NULL,                -- task kinds: the step's task run (engine-minted)
+    child_workflow_run_id uuid NULL,      -- kind 4: the child workflow run (engine-minted, fixed)
+    input_digest uuid NULL,               -- durable: the 128-bit digest of the call input (D32p)
+    target_workflow_run_id uuid NULL,     -- kinds 19, 16, 12: the run that the call started or signalled; kind 7: the
+                                          -- workflow run that the command names
+    due_at timestamptz NULL,              -- kinds 5, 6, 13, 14: the sleep end, the wait deadline or the wait's until
+    started_at timestamptz NULL,
+    ended_at timestamptz NULL,
+    -- The live facts of an inline attempt (kind 2, state 3, an attempt in flight), as a queue entry holds those of a
+    -- queued attempt. Written by the begin of the attempt (a synchronous transaction just before its body; for
+    -- attempt 1 the frontier record), cleared by the transaction that writes the attempt's row. A wake-up that finds
+    -- them with an older generation records the lost attempt with them (ended_by 2).
+    inline_attempt_claimed_at timestamptz NULL,  -- the claim time of the wake-up entry of the wake-up that began it
+    inline_attempt_began_at timestamptz NULL,    -- greatest(horsies_now, the claim time) in the begin of the attempt
+    inline_attempt_claim_generation bigint NULL, -- the wake-up generation that began it
+    step_seq integer NOT NULL,            -- graph: the node index; durable: the call order
+    ended_rank integer NULL,              -- the order in which the wake-up recorded the end (every ended step)
+    input_rank_bound integer NULL,        -- a started graph task step: its input uses only dependencies with a lower
+                                          -- ended rank (the next_ended_rank at the start)
+    segment integer NULL,                 -- durable: the segment of the call (D10p, D47p)
+    remaining_members integer NULL,       -- kinds 14, 15: the work members not ended yet; kind 14 also counts its
+                                          -- other-run members that have not answered
+    remaining_dependencies smallint NULL, -- graph: dependencies not ended
+    succeeded_dependencies smallint NULL, -- graph
+    failed_dependencies smallint NULL,    -- graph: failed or skipped on an edge that does not allow failure
+    kind smallint NOT NULL,               -- 1 queued task, 2 inline task, 3 database task, 4 child workflow, 5 sleep,
+                                          -- 6 signal wait (graph only), 7 a recorded command to another run, 8
+                                          -- published value, 9 recorded value, 10 a reply to a received signal, 11 a
+                                          -- recorded read of another run, 12 signal or start, 13 wait for first, 14
+                                          -- wait for all, 15 stop steps, 16 signal, 17 join node, 18 send, 19 start.
+                                          -- no gap (the cleanup)
+    state smallint NOT NULL,
+    retention_class_id smallint NOT NULL,
+    static_input bytea NULL,              -- graph: per-run static arguments of the node (one stored value of the
+                                          -- app;)
+    signal_name_ids integer[] NULL,       -- kind 6 (graph): the name it waits for, from the shape; kind 13: the names
+                                          -- of its signal arrival members; kind 14: the names of its early signal
+                                          -- members; the reserved name of the end request is one of them when a
+                                          -- durable wait names END_REQUEST
+    wait_member_step_seqs integer[] NULL, -- kinds 13, 14, 15: the step numbers of the work members, in input order
+    hook_target_ids integer[] NULL,       -- a durable task or child step: its end hooks, one hook target per hook
+                                          -- (horsies_hook_targets), in hook index order; written with the step, never
+                                          -- changed. A graph step has none here: its node's hooks are in the shape. A
+                                          -- task target's written deadline is in its registry row
+    change_target_ids uuid[] NULL,        -- kinds 13 and 14: the runs that the wait's other-run members (ChangeOf)
+                                          -- name, in member order
+    change_fact_kinds smallint[] NULL,    -- the fact of each other-run member, by position: 1 end, 2 state, 3 one
+                                          -- published value
+    change_value_name_ids integer[] NULL, -- the published value name of each other-run member, by position; 0 for
+                                          -- facts 1 and 2
+    signal_match_key_digests uuid[] NULL, -- kinds 6, 13 and 14: the match key digest of each signal member, by
+                                          -- position of signal_name_ids; a NULL element: the member has no match key
+    CONSTRAINT horsies_workflow_run_steps_pkey PRIMARY KEY (workflow_run_id, step_seq, retention_class_id),
+    CONSTRAINT horsies_workflow_run_steps_kind_known CHECK (kind BETWEEN 1 AND 19),
+    CONSTRAINT horsies_workflow_run_steps_state_known CHECK (state BETWEEN 1 AND 8),
+    CONSTRAINT horsies_workflow_run_steps_released_only_children CHECK (state <> 8 OR kind = 4),
+    -- a recorded command (kind 7) names its target: a task run (a task run cancel) or a workflow run
+    CONSTRAINT horsies_workflow_run_steps_task_by_kind CHECK (task_run_id IS NULL OR kind IN (1, 2, 3, 7, 18)),
+    CONSTRAINT horsies_workflow_run_steps_target_by_kind CHECK (
+        target_workflow_run_id IS NULL OR kind IN (7, 12, 16, 19)
+    ),
+    CONSTRAINT horsies_workflow_run_steps_child_by_kind CHECK (child_workflow_run_id IS NULL OR kind = 4),
+    CONSTRAINT horsies_workflow_run_steps_due_by_kind CHECK (due_at IS NULL OR kind IN (5, 6, 13, 14)),
+    CONSTRAINT horsies_workflow_run_steps_signals_by_kind CHECK (signal_name_ids IS NULL OR kind IN (6, 13, 14)),
+    -- the waits and the stop are durable calls; so are the calls to other runs (12, 16, 18, 19); so are a recorded
+    -- read (11) and a reply (10); so is a recorded command (7); a signal wait step is a graph node
+    CONSTRAINT horsies_workflow_run_steps_durable_wait_kinds CHECK (
+        kind NOT IN (7, 10, 11, 12, 13, 14, 15, 16, 18, 19) OR segment IS NOT NULL
+    ),
+    CONSTRAINT horsies_workflow_run_steps_signal_wait_graph_only CHECK (kind <> 6 OR segment IS NULL),
+    CONSTRAINT horsies_workflow_run_steps_started_by_state CHECK (
+        (state IN (1, 2) AND started_at IS NULL) OR (state = 3 AND started_at IS NOT NULL) OR state >= 4
+    ),
+    -- An ended step has its end time and its rank.
+    CONSTRAINT horsies_workflow_run_steps_ended_by_state CHECK (
+        (state >= 4) = (ended_at IS NOT NULL) AND (state >= 4) = (ended_rank IS NOT NULL)
+    ),
+    CONSTRAINT horsies_workflow_run_steps_work_by_state CHECK (
+        state <> 3 OR kind NOT IN (1, 2, 3) OR task_run_id IS NOT NULL
+    ),
+    CONSTRAINT horsies_workflow_run_steps_graph_counters CHECK (
+        (remaining_dependencies IS NULL) = (succeeded_dependencies IS NULL)
+        AND (remaining_dependencies IS NULL) = (failed_dependencies IS NULL)
+        AND (remaining_dependencies IS NULL OR (remaining_dependencies >= 0 AND succeeded_dependencies >= 0
+            AND failed_dependencies >= 0))
+    ),
+    -- The input bound is set exactly when a graph task step has started.
+    CONSTRAINT horsies_workflow_run_steps_input_bound_shape CHECK (
+        (input_rank_bound IS NOT NULL) = (remaining_dependencies IS NOT NULL AND kind IN (1, 2, 3)
+                                           AND started_at IS NOT NULL)
+        AND (input_rank_bound IS NULL OR input_rank_bound >= 1)
+    ),
+    -- The live facts of an inline attempt: all three or none; only on an inline step in state 3; the claim before the
+    -- begin.
+    CONSTRAINT horsies_workflow_run_steps_inline_attempt_shape CHECK (
+        (inline_attempt_claim_generation IS NULL) = (inline_attempt_claimed_at IS NULL)
+        AND (inline_attempt_claim_generation IS NULL) = (inline_attempt_began_at IS NULL)
+        AND (inline_attempt_claim_generation IS NULL
+             OR (kind = 2 AND state = 3 AND inline_attempt_claimed_at <= inline_attempt_began_at))
+    ),
+    CONSTRAINT horsies_workflow_run_steps_static_input_length CHECK (octet_length(static_input) <= 268435456),
+    -- a wait for first has work members, signal arrival members or other-run members; a wait for all has work members
+    -- or other-run members and counts the members that have not answered, with optional early signal members; a stop
+    -- steps has work members only.
+    CONSTRAINT horsies_workflow_run_steps_wait_shape CHECK (
+        (kind = 13
+            AND (wait_member_step_seqs IS NOT NULL OR signal_name_ids IS NOT NULL OR change_target_ids IS NOT NULL)
+            AND remaining_members IS NULL)
+        OR (kind = 14 AND (wait_member_step_seqs IS NOT NULL OR change_target_ids IS NOT NULL)
+            AND remaining_members IS NOT NULL AND remaining_members >= 0
+            AND remaining_members <= coalesce(cardinality(wait_member_step_seqs), 0)
+                                     + coalesce(cardinality(change_target_ids), 0))
+        OR (kind = 15 AND wait_member_step_seqs IS NOT NULL AND signal_name_ids IS NULL AND change_target_ids IS NULL
+            AND remaining_members IS NOT NULL AND remaining_members >= 0
+            AND remaining_members <= cardinality(wait_member_step_seqs))
+        OR (kind NOT IN (13, 14, 15) AND wait_member_step_seqs IS NULL AND remaining_members IS NULL)
+    ),
+    -- a wait that names a signal (the end request too) or another run has a time bound (its until in due_at); a wait
+    -- of work members only needs none (a kind 1 edge)
+    CONSTRAINT horsies_workflow_run_steps_outside_wait_bounded CHECK (
+        kind NOT IN (13, 14) OR (signal_name_ids IS NULL AND change_target_ids IS NULL) OR due_at IS NOT NULL
+    ),
+    -- the member list: one dimension from 1, 1 to WAIT_MEMBER_MAXIMUM (10000 here: the value is open) elements, no
+    -- NULL
+    CONSTRAINT horsies_workflow_run_steps_wait_members_list CHECK (
+        wait_member_step_seqs IS NULL
+        OR (array_ndims(wait_member_step_seqs) = 1 AND array_lower(wait_member_step_seqs, 1) = 1
+            AND cardinality(wait_member_step_seqs) BETWEEN 1 AND 10000
+            AND array_position(wait_member_step_seqs, NULL) IS NULL)
+    ),
+    -- the end hooks of a durable task or child step: one dimension from 1, 1 to HOOKS_PER_SUBJECT_MAXIMUM (8 here:
+    -- the value is open) hook targets, no NULL. The written deadline of a task target is in its registry row
+    CONSTRAINT horsies_workflow_run_steps_hooks_shape CHECK (
+        hook_target_ids IS NULL
+        OR (kind IN (1, 2, 3, 4) AND segment IS NOT NULL
+            AND array_ndims(hook_target_ids) = 1 AND array_lower(hook_target_ids, 1) = 1
+            AND cardinality(hook_target_ids) BETWEEN 1 AND 8
+            AND array_position(hook_target_ids, NULL) IS NULL)
+    ),
+    -- a call to another run is recorded ended in its frontier: completed (4) with its answer, or failed (5) with its
+    -- recorded refusal; a completed send names its task run, a completed start or signal or start its run, and a
+    -- signal always names its target a recorded read (11) and a reply (10) are written ended too: completed with the
+    -- read value or the reply value in the outcome, or failed with a recorded refusal (RUN_NOT_FOUND,
+    -- SIGNAL_ALREADY_REPLIED,...); a recorded command (7) too, with its answer or its refusal
+    CONSTRAINT horsies_workflow_run_steps_read_reply_shape CHECK (kind NOT IN (7, 10, 11) OR state IN (4, 5)),
+    CONSTRAINT horsies_workflow_run_steps_reach_record_shape CHECK (
+        kind NOT IN (7, 12, 16, 18, 19)
+        OR (state IN (4, 5)
+            AND (kind <> 18 OR (state = 4) = (task_run_id IS NOT NULL))
+            AND (kind NOT IN (12, 19) OR (state = 4) = (target_workflow_run_id IS NOT NULL))
+            AND (kind <> 16 OR target_workflow_run_id IS NOT NULL)
+            AND (kind <> 7 OR (task_run_id IS NULL) <> (target_workflow_run_id IS NULL)))
+    ),
+    -- the other-run members of a wait: three lists by position, each one dimension from 1, 1 to WAIT_MEMBER_MAXIMUM
+    -- elements, no NULL; the facts 1 to 3; a value name 0 or above (the waiter row checks each pair)
+    CONSTRAINT horsies_workflow_run_steps_change_members CHECK (
+        (change_target_ids IS NULL) = (change_fact_kinds IS NULL)
+        AND (change_target_ids IS NULL) = (change_value_name_ids IS NULL)
+        AND (change_target_ids IS NULL
+             OR (kind IN (13, 14)
+                 AND array_ndims(change_target_ids) = 1 AND array_lower(change_target_ids, 1) = 1
+                 AND cardinality(change_target_ids) BETWEEN 1 AND 10000
+                 AND array_position(change_target_ids, NULL) IS NULL
+                 AND array_ndims(change_fact_kinds) = 1 AND array_lower(change_fact_kinds, 1) = 1
+                 AND cardinality(change_fact_kinds) = cardinality(change_target_ids)
+                 AND change_fact_kinds <@ ARRAY[1, 2, 3]::smallint[]
+                 AND array_position(change_fact_kinds, NULL) IS NULL
+                 AND array_ndims(change_value_name_ids) = 1 AND array_lower(change_value_name_ids, 1) = 1
+                 AND cardinality(change_value_name_ids) = cardinality(change_target_ids)
+                 AND array_position(change_value_name_ids, NULL) IS NULL
+                 AND 0 <= ALL (change_value_name_ids)))
+    ),
+    -- one element per signal member, one dimension from 1
+    CONSTRAINT horsies_workflow_run_steps_match_keys CHECK (
+        signal_match_key_digests IS NULL
+        OR (signal_name_ids IS NOT NULL AND array_ndims(signal_match_key_digests) = 1
+            AND array_lower(signal_match_key_digests, 1) = 1
+            AND cardinality(signal_match_key_digests) = cardinality(signal_name_ids))
+    ),
+    -- a join node (graph only) has no work and no input; pending, then succeeded or skipped (or cancelled by the
+    -- run's ending); it uses the three dependency counters
+    CONSTRAINT horsies_workflow_run_steps_join_node_shape CHECK (
+        kind <> 17 OR (segment IS NULL AND state IN (1, 4, 6, 7) AND remaining_dependencies IS NOT NULL
+                       AND static_input IS NULL)
+    )
+) PARTITION BY LIST (retention_class_id);
+
+-- The outcome of a step: the only store of it. Written once. A hook task run is not a step: its task run end holds
+-- its result or its error.
+CREATE TABLE horsies_workflow_run_step_outcomes (
+    workflow_run_id uuid NOT NULL,
+    recorded_at timestamptz NOT NULL,
+    signal_seq bigint NULL,               -- kind 6 resolved by a signal, or kind 13 or 14 answered by a signal
+                                          -- arrival member: the signal row holds the payload
+    step_seq integer NOT NULL,
+    error_code_id integer NULL,           -- set exactly for a failed outcome
+    outcome_kind smallint NOT NULL,       -- 1 succeeded, 2 failed
+    retention_class_id smallint NOT NULL,
+    envelope bytea NULL,                  -- the stored envelope, byte for byte (G23); NULL when signal_seq names it
+    CONSTRAINT horsies_workflow_run_step_outcomes_pkey PRIMARY KEY (workflow_run_id, step_seq, retention_class_id),
+    CONSTRAINT horsies_workflow_run_step_outcomes_kind_known CHECK (outcome_kind IN (1, 2)),
+    CONSTRAINT horsies_workflow_run_step_outcomes_code_by_kind CHECK ((outcome_kind = 2) = (error_code_id IS NOT NULL)),
+    CONSTRAINT horsies_workflow_run_step_outcomes_one_store CHECK (
+        (envelope IS NULL) = (signal_seq IS NOT NULL) AND (signal_seq IS NULL OR outcome_kind = 1)
+    ),
+    CONSTRAINT horsies_workflow_run_step_outcomes_envelope_length CHECK (octet_length(envelope) <= 269484032)
+) PARTITION BY LIST (retention_class_id);
+
+-- One accepted signal. The row is the dedup record (until its partition drops), the record of its request and the
+-- payload store. arrived_at is horsies_clock_timestamp taken while the sender holds the workflow run lock in
+-- exclusive mode. an end request is one signal of the reserved name 'horsies.end_request': its dedup digest is the
+-- digest of the domain "end request" and the run id (one per run: a second request finds it and answers
+-- EndAlreadyRequested), its payload the canonical EndRequest (requested_at, window_ends_at, command_id, reason), its
+-- request id the command id.
+CREATE TABLE horsies_workflow_run_signals (
+    workflow_run_id uuid NOT NULL,
+    dedup_digest uuid NOT NULL,           -- 128-bit digest of the dedup key (R53p: key at most 255 bytes); with no
+                                          -- dedup key, the digest of the request id, so every signal has one (NOT
+                                          -- NULL). The digest input carries its domain (dedup key or request id), so
+                                          -- a dedup key never meets a request id
+    request_id uuid NOT NULL,             -- the request id of the accepted send
+    payload_digest uuid NOT NULL,         -- the 128-bit digest of the plain canonical payload, made by the client
+                                          -- before the value codec; a send of the same dedup digest compares it with
+                                          -- the name and the match key digest (SignalDuplicate or
+                                          -- SIGNAL_DEDUP_KEY_CONFLICT), never the stored bytes
+    sent_by_workflow_run_id uuid NULL,    -- a recorded signal: the durable function run that sent it
+    match_key_digest uuid NULL,           -- the digest of the signal's match key; NULL: no match key
+    signal_seq bigint NOT NULL,           -- from horsies_workflow_run_signal_seq (CACHE 1): the arrival order
+    arrived_at timestamptz NOT NULL,
+    signal_name_id integer NOT NULL,
+    consumed_by_step_seq integer NULL,    -- E06p: which wait it resolved
+    sent_by_step_seq integer NULL,        -- a signal that a durable function sent (a recorded signal): its step; the
+                                          -- reply frontier wakes that run (inbox kind 6)
+    retention_class_id smallint NOT NULL,
+    accept_answer smallint NOT NULL,      -- the first answer: 1 delivered, 2 buffered
+    payload bytea NOT NULL,               -- the canonical encoding of the signal value, passed through the value
+                                          -- codec
+    match_key_text bytea NULL,            -- the match key, 1 to 255 bytes of plain text; set exactly with its digest;
+                                          -- the codec's stored bytes, 1 to 1,024
+    CONSTRAINT horsies_workflow_run_signals_pkey PRIMARY KEY (workflow_run_id, signal_seq, retention_class_id),
+    CONSTRAINT horsies_workflow_run_signals_payload_length CHECK (octet_length(payload) <= 268435456),
+    CONSTRAINT horsies_workflow_run_signals_accept_answer_known CHECK (accept_answer IN (1, 2)),
+    CONSTRAINT horsies_workflow_run_signals_sent_by_pair CHECK (
+        (sent_by_workflow_run_id IS NULL) = (sent_by_step_seq IS NULL)
+    ),
+    CONSTRAINT horsies_workflow_run_signals_match_key_pair CHECK (
+        (match_key_digest IS NULL) = (match_key_text IS NULL)
+        AND (match_key_text IS NULL OR octet_length(match_key_text) BETWEEN 1 AND 1024)
+    )
+) PARTITION BY LIST (retention_class_id);
+-- every signal has its dedup digest, so the index has no predicate: one entry per signal. A repeat finds its own row
+-- here.
+CREATE UNIQUE INDEX horsies_workflow_run_signals_dedup ON horsies_workflow_run_signals
+    (workflow_run_id, dedup_digest, retention_class_id);
+-- Buffered signals per name, oldest first (R14p BufferFull, R15p first in, first out). per name and match key: a
+-- signal with key K matches only a wait of the same name with key K, a signal with no key only a wait with no key;
+-- the matching statement names match_key_digest = $k or match_key_digest IS NULL (both index conditions). The buffer
+-- limit counts per name, over every key. IS NULL makes no equivalence class, so a statement that orders by signal_seq
+-- alone cannot read this index in order and its generic plan takes the primary key (every signal of the run, consumed
+-- ones too); the matcher orders by (match_key_digest, signal_seq), which is the index order for both forms.
+CREATE INDEX horsies_workflow_run_signals_buffered ON horsies_workflow_run_signals
+    (workflow_run_id, signal_name_id, match_key_digest, signal_seq) WHERE consumed_by_step_seq IS NULL;
+
+-- one reply to a received signal: "the run that received signal S answered it with value V". Written once, by the
+-- reply frontier (step kind 23, a synchronous commit), with INSERT... ON CONFLICT DO NOTHING RETURNING: a second
+-- reply finds the key, and the frontier records its step failed with SIGNAL_ALREADY_REPLIED. The value is the outcome
+-- of step_seq (stored once). The caller's wait reads it by the primary key. A fact: dropped with its partition, in
+-- the retention class of the replying run.
+CREATE TABLE horsies_workflow_run_signal_replies (
+    workflow_run_id uuid NOT NULL,        -- the run that received the signal and replied
+    dedup_digest uuid NOT NULL,           -- the identity of the signal (its dedup key, or its request id)
+    signal_seq bigint NOT NULL,
+    replied_at timestamptz NOT NULL,
+    step_seq integer NOT NULL,            -- the reply step (kind 23): its outcome holds the value
+    retention_class_id smallint NOT NULL,
+    CONSTRAINT horsies_workflow_run_signal_replies_pkey PRIMARY KEY (workflow_run_id, dedup_digest, retention_class_id)
+) PARTITION BY LIST (retention_class_id);
+
+-- The latest published value per workflow run and name. The value is the outcome of step_seq (stored once).
+CREATE TABLE horsies_workflow_run_published_values (
+    workflow_run_id uuid NOT NULL,
+    set_at timestamptz NOT NULL,
+    value_name_id integer NOT NULL,
+    step_seq integer NOT NULL,
+    retention_class_id smallint NOT NULL,
+    CONSTRAINT horsies_workflow_run_published_values_pkey PRIMARY KEY (workflow_run_id, value_name_id,
+        retention_class_id)
+) PARTITION BY LIST (retention_class_id);
+
+-- One wake-up of a workflow run (D58p, E16p). Written once, only for a wake-up that began: in the wake-up's last
+-- transaction; by the release statement of its worker (written only after the wake-up ended, the exit of its child
+-- process was seen, or the seat occupant lease bound of that process passed); by the same release statement in the
+-- reaper after a worker death; or by the begin of the next wake-up, which reports a defect when no release recorded
+-- the wake-up (then ended_how 15 and ended_at = greatest(horsies_now, began_at) of that begin). ended_how and the
+-- crash count: a crash counts only with a certain culprit (8, 9, 13, 14: blamed). A death of a reused child process
+-- that held only this wake-up is not a certain culprit (16): the next wake-up runs alone in a fresh child process,
+-- and only a crash there counts (the fresh-process confirmation). A time limit is blamed only on a seat alone and
+-- outside a horsies database call (9); else 17 or 18. A neighbour is never blamed (12, 21).
+CREATE TABLE horsies_workflow_run_wake_ups (
+    workflow_run_id uuid NOT NULL,
+    wake_up_generation bigint NOT NULL,
+    began_at timestamptz NOT NULL,
+    ended_at timestamptz NOT NULL,
+    worker_id integer NOT NULL,
+    steps_recorded integer NOT NULL,
+    exit_value integer NULL,              -- exit_kind 1: the signal number; 2, 3: the exit code (any value)
+    ended_how smallint NOT NULL,          -- 1 suspended, 2 re-armed, 3 yielded, 4 workflow run ended, 5 quarantined
+                                          -- its run (states 3, 5 or 6), 6 new segment, 7 ended at its worker's
+                                          -- shutdown drain bound (not blamed; narrows it: exit 83 and a seat defect
+                                          -- are 24, 25; exit 71 is a worker loss, 10), 8 crashed alone in a fresh
+                                          -- child process: the child process died while it held only this seat
+                                          -- occupant and had run no other before (blamed), 9 time limit, alone, in
+                                          -- its own code: it stopped after its cancel (blamed), 10 worker lost
+                                          -- (released by the reaper; not blamed), 11 lost with its shared child
+                                          -- process: it died and named no culprit, 12 killed as a neighbour of a
+                                          -- blocked event loop: another seat occupant held the event loop of its
+                                          -- shared child process, which was killed (never blamed; the attempt code
+                                          -- NEIGHBOUR_BLOCKED_LOOP,), 13 held the event loop of its shared child
+                                          -- process (blamed; the attempt code TASK_BLOCKED_EVENT_LOOP), 14 stuck: it
+                                          -- did not stop after its cancel rounds; its child process was killed (a
+                                          -- stuck seat occupant) (blamed; the attempt code TASK_STUCK), 15 end not
+                                          -- recorded: a defect that the next begin reports (not blamed), 16 lost in a
+                                          -- reused child process: it held only this seat occupant but had run another
+                                          -- before (not blamed; the next runs alone in a fresh child process), 17
+                                          -- time limit on a shared seat: it stopped after its cancel, in its own code
+                                          -- (not blamed; the next wake-up runs alone on the ISOLATED route, where a
+                                          -- time limit is blamed), 18 time limit inside a horsies database call: a
+                                          -- wait for a pooled connection, a lock wait, or a horsies statement (not
+                                          -- blamed, G19), 21 killed as a neighbour of a stuck seat occupant: its
+                                          -- child process was killed at the maximum drain time (never blamed; the
+                                          -- attempt code NEIGHBOUR_STUCK), 24 its child process's seat occupant lease
+                                          -- expired (exit 83; not blamed), 25 a seat defect: the seat failed and the
+                                          -- worker killed its child process (not blamed). When the worker process is
+                                          -- gone, the reaper writes 10
+    exit_kind smallint NULL,              -- how the child process ended, by the list of
+                                          -- horsies_child_process_incidents.exit_kind: 1 an OS signal, 2 the core
+                                          -- stopped (exit 80), 3 another exit code, 4 a protocol violation; and 5 not
+                                          -- seen (the worker killed it and saw no exit in CHILD_KILL_WAIT)
+    retention_class_id smallint NOT NULL,
+    CONSTRAINT horsies_workflow_run_wake_ups_pkey PRIMARY KEY (workflow_run_id, wake_up_generation, retention_class_id),
+    CONSTRAINT horsies_workflow_run_wake_ups_how_known CHECK (ended_how BETWEEN 1 AND 18 OR ended_how IN (21, 24, 25)),
+    -- Codes 19, 20, 22 and 23 of the seat end list are attempt codes (22: an inline step stopped by its wake-up's
+    -- time limit; 23: the stored input of an attempt does not decode); codes 21, 24 and 25 are for attempts and
+    -- wake-ups.
+    CONSTRAINT horsies_workflow_run_wake_ups_times CHECK (began_at <= ended_at AND steps_recorded >= 0),
+    -- how the child process of the seat occupant ended, exactly for the seat ends that follow a child process exit (a
+    -- kill whose exit the worker did not see: exit_kind 5)
+    CONSTRAINT horsies_workflow_run_wake_ups_exit_by_seat_end CHECK (
+        (exit_kind IS NULL OR (exit_kind BETWEEN 1 AND 5 AND (exit_kind IN (1, 2, 3)) = (exit_value IS NOT NULL)))
+        AND (exit_kind IS NOT NULL OR exit_value IS NULL)
+        AND (ended_how NOT IN (7, 8, 11, 12, 13, 14, 16, 21, 24, 25) OR exit_kind IS NOT NULL)
+        AND (exit_kind IS NULL OR (ended_how IS NOT NULL AND ended_how IN (7, 8, 11, 12, 13, 14, 16, 20, 21, 24, 25)))
+    )
+) PARTITION BY LIST (retention_class_id);
+
+-- kind 1 state change, code = the cause: 1 paused by operator, 2 ending by the end window while the due wake-up
+-- waited on a paused queue, 3 paused by parent, 4 resumed by operator, 5 resumed by parent, 6 unblocked by a run, 7
+-- unblocked by operator, 8 ending by the return, 9 ending by an operator fail, 10 ending by an operator cancel, 11
+-- ending by a parent cancel, 12 resumed by a run, 13 ending by the deadline, 14 paused by a run, 15 ending by a run's
+-- fail, 16 ending by a run's cancel, 17 ending by the run deadline while its due wake-up waited on a paused queue, 18
+-- ended, 19 ending by the end window, 20 ending by the code after an end request, 21 ending by the run deadline while
+-- it waited for a limit place, 22 ending by the end window while it waited for a limit place, 23 ending by its run
+-- limit's refusal at its arrival (the data of 6, 12, 14, 15 and 16 names the issuing run, its step and the command
+-- id); kind 2 quarantined, code = the quarantine reason (it is the state change of a quarantine); kind 3 a step
+-- change of a step with no task run (code: the step state); kind 4 a signal not consumed at the end; kind 5 an inbox
+-- item dropped as a duplicate (code: the inbox kind); kind 6 a released child step; kind 7 an operator command that
+-- changed no state (a cancel that widens the policy of an ending); kind 8 version move refused; kind 9 version moved;
+-- kind 10 an end hook not started; kind 11 a signal consumed. The kinds are 1 to 11 with no gap. One workflow fact
+-- with no row of its own: a state change, a non-task step change, an operator command, a dropped duplicate inbox
+-- item, a released child step. A quarantine (states 3, 5 and 6) writes one typed event: kind "quarantined", code =
+-- the quarantine reason, data = the ids and codes of the reason's detail with a count for each list, never a message,
+-- a stack or a list that can pass 1,024 bytes; its seq is the quarantine id (quarantine_event_seq), and the feed form
+-- carries it. The full detail is quarantine_detail on the run row. A pause writes one event whose seq is
+-- pause_event_seq: by the parent it names the parent in data. An operator command that changes a state writes the
+-- state change event of its cause with the command id in data; a cancel that changes only the policy of an ending
+-- writes kind 7, code 5 (the operator command kind), with the command id in code and data; its operator reason stays
+-- in operator_reason. A command answered unchanged writes no event.
+CREATE TABLE horsies_workflow_run_events (
+    workflow_run_id uuid NOT NULL,
+    seq bigint NOT NULL,                  -- from horsies_workflow_run_event_seq (CACHE 1)
+    at timestamptz NOT NULL,
+    step_seq integer NULL,
+    kind smallint NOT NULL,               -- lists the kinds
+    code smallint NULL,                   -- a state, reason or command code, by kind
+    retention_class_id smallint NOT NULL,
+    data bytea NULL,                      -- ids, codes, numbers and times only; bounded
+    operator_reason text NULL,            -- R53p: at most 1,024 bytes
+    CONSTRAINT horsies_workflow_run_events_pkey PRIMARY KEY (workflow_run_id, seq, retention_class_id),
+    -- the kinds 1 to 11 with no gap
+    CONSTRAINT horsies_workflow_run_events_kind_known CHECK (kind BETWEEN 1 AND 11),
+    -- the code of a state change is a cause; of a quarantine, a reason; the causes 1 to 23 with no gap; reasons 1 to
+    -- 16
+    CONSTRAINT horsies_workflow_run_events_code_by_kind CHECK (
+        (kind <> 1 OR (code IS NOT NULL AND code BETWEEN 1 AND 23))
+        AND (kind <> 2 OR (code IS NOT NULL AND code BETWEEN 1 AND 16))
+        AND (kind <> 10 OR (code IS NOT NULL AND code IN (1, 2)))
+        AND (kind <> 11 OR (code IS NULL AND step_seq IS NOT NULL))
+    ),
+    CONSTRAINT horsies_workflow_run_events_data_length CHECK (octet_length(data) <= 1024),
+    CONSTRAINT horsies_workflow_run_events_reason_length CHECK (octet_length(operator_reason) <= 1024)
+) PARTITION BY LIST (retention_class_id);
+
+------------------------------------------------------------------------------------------------------------------------
+-- Retention catalog and the feed readers
+------------------------------------------------------------------------------------------------------------------------
+
+-- One id range of one retention class. A range covers one leaf partition in each fact table of the class's family.
+-- Rows are kept after the drop (state 4): they name the dropped ranges for absence reasons (E13). a range drops by
+-- its period alone (the fact tables are not feed sources), so it holds no xact_id_max.
+CREATE TABLE horsies_partition_ranges (
+    lower_id uuid NOT NULL,
+    upper_id uuid NOT NULL,
+    closed_at timestamptz NULL,           -- set once, as horsies_clock_timestamp after the id range lock: no live
+                                          -- work can write into the range any more
+    purged_at timestamptz NULL,           -- Gate (P-1 = B): set when sealed for pinned-leaf purge (state 5) or marked
+                                          -- for purge on a long-closed range (state 2); monotonic once set
+    dropped_at timestamptz NULL,          -- set when the last leaf of the range was dropped
+    range_id integer NOT NULL,            -- the second key of the id range lock
+    retention_class_id smallint NOT NULL,
+    state smallint NOT NULL,              -- 1 open, 2 closed, 3 detaching, 4 dropped, 5 pinned (admission sealed,
+                                          -- purge active)
+    CONSTRAINT horsies_partition_ranges_pkey PRIMARY KEY (range_id),
+    CONSTRAINT horsies_partition_ranges_identity UNIQUE (retention_class_id, lower_id),
+    CONSTRAINT horsies_partition_ranges_state_known CHECK (state IN (1, 2, 3, 4, 5)),
+    CONSTRAINT horsies_partition_ranges_bounds CHECK (lower_id < upper_id),
+    CONSTRAINT horsies_partition_ranges_closed_by_state CHECK (
+        (state IN (1, 5)) = (closed_at IS NULL)
+        AND (state <> 1 OR purged_at IS NULL)
+        AND (state <> 5 OR purged_at IS NOT NULL)
+        AND (state = 4) = (dropped_at IS NOT NULL)
+    )
+);
+
+-- One registered reader of the feed. a feed leaf is dropped only when every reader passed it, or when that reader's
+-- declared maximum lag passed since the leaf's newest group, and never before FEED_KEEP: a reader that falls behind
+-- its own lag gets FEED_GAP at its next read, never a silent loss. Unregister deletes the row under the feed registry
+-- lock in exclusive mode.
+CREATE TABLE horsies_feed_readers (
+    reader_id integer NOT NULL,
+    position bigint NOT NULL,             -- the reader's next feed position (it has processed every group below it);
+                                          -- saved at most every FEED_POSITION_SAVE_INTERVAL
+    moved_at timestamptz NOT NULL,
+    max_lag interval NOT NULL,            -- declared at registration, 1 minute to 30 days
+    name text NOT NULL,
+    CONSTRAINT horsies_feed_readers_pkey PRIMARY KEY (reader_id),
+    CONSTRAINT horsies_feed_readers_name_key UNIQUE (name),
+    CONSTRAINT horsies_feed_readers_name_length CHECK (octet_length(name) BETWEEN 1 AND 255),
+    CONSTRAINT horsies_feed_readers_max_lag_range CHECK (max_lag >= interval '1 minute' AND max_lag <= interval '30 days')
+) WITH (fillfactor = 50);
+
+------------------------------------------------------------------------------------------------------------------------
+-- the sequenced event feed. A statement that writes a feed fact also writes one group row into horsies_feed_pending,
+-- in the same statement, from the RETURNING of its write: the feed events of that statement packed into one bytea by
+-- horsies_feed_event(...) and decoded by the client (-41% feed WAL at batch 1 and 2.5x faster 1,000-event polls
+-- against parallel arrays). The sequencer, one engine transaction at a time, moves whole writing transactions of
+-- pending rows into horsies_feed_events and gives each moved row the next dense position from the one-row counter. A
+-- reader reads by position, read only. No read depends on pg_snapshot_xmin, so no unrelated transaction stops the
+-- feed; a read touches the leaves of one small table; a poll writes nothing. The fact tables are no longer feed
+-- sources: their feed indexes, the BRIN summary pass and the xact_id columns that only the feed read are gone, and a
+-- range of a retention class drops by its period alone. Named constants: FEED_GROUP_EVENTS_MAXIMUM 1,000 events in
+-- one group row, FEED_EVENT_DATA_MAXIMUM 1,024 bytes per event data element, FEED_REASON_MAXIMUM 1,024 bytes,
+-- FEED_SEQUENCE_BATCH 1,000 writing transactions per sequencer transaction, FEED_SEQUENCE_INTERVAL 100 ms,
+-- FEED_LEAF_POSITIONS 67,108,864, FEED_LEAVES_AHEAD 2, FEED_PAGE_ROWS 1,000, FEED_POSITION_SAVE_INTERVAL 10 s,
+-- FEED_KEEP 7 days.
+------------------------------------------------------------------------------------------------------------------------
+
+-- The place of a group row inside its transaction. A session takes its values in increasing order (a cache only gives
+-- a block of higher values), and one transaction runs in one session, so the later statement of a transaction has the
+-- higher value. Values of different transactions are never compared (the order key starts with xact_id).
+CREATE SEQUENCE horsies_feed_pending_seq AS bigint NO CYCLE CACHE 100;
+
+-- One packed event. Binary layout of one event: kind int2 (2) | subject uuid (16; zero UUID: none) | other uuid (16;
+-- zero UUID: none) | code int2 (2) | detail int2 (2) | number int8 (8) | at timestamptz (8) | data length int2 (2) |
+-- data (0..1024) | reason length int2 (2) | reason UTF-8 (0..1024). Fixed head 58 bytes; total 58..2,106 bytes per
+-- event.
+CREATE FUNCTION horsies_feed_event(p_kind smallint, p_subject uuid, p_other uuid, p_code smallint, p_detail smallint,
+                                   p_number bigint, p_at timestamptz, p_data bytea, p_reason text) RETURNS bytea
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE
+    AS $$ SELECT int2send(p_kind) || uuid_send(coalesce(p_subject, '00000000-0000-0000-0000-000000000000'))
+              || uuid_send(coalesce(p_other, '00000000-0000-0000-0000-000000000000'))
+              || int2send(coalesce(p_code, 0::smallint)) || int2send(coalesce(p_detail, 0::smallint))
+              || int8send(coalesce(p_number, 0)) || timestamptz_send(p_at)
+              || int2send(coalesce(octet_length(p_data), 0)::smallint) || coalesce(p_data, ''::bytea)
+              || int2send(coalesce(octet_length(p_reason), 0)::smallint) || coalesce(convert_to(p_reason, 'UTF8'), ''::bytea) $$;
+
+-- One group of feed events: the events that one statement of one transaction wrote, packed into one bytea in the
+-- writing statement's order. Feed event kinds (the closed list; one per fact of 's feed sources, and )
+--   1 task run sent (subject the task run; other the owning or sending workflow run; code the origin; detail the
+--     invocation; number the task name id; at sent_at); 2 task run ended (code the outcome; detail ended_by; number the
+--     error code id; at ended_at); 3 attempt superseded (code ended_how; detail ended_by; number the attempt)
+--   4 workflow run started (subject the run; other its parent, rerun source, starting run or hook subject; code the
+--     origin; detail the form; number the workflow version id); 5 signal received (other the sending run; code the
+--     accept answer; number signal_seq; the end request's reason); 6 signal consumed (number signal_seq
+--     data the step number); 7 wake-up ended (code ended_how; detail exit_kind; number the generation; data
+--     began_at, worker, steps recorded, exit value); 8 workflow run event (code the event kind; detail the event code
+--     number the event seq; data the event data; reason the operator reason of a command event);
+--     9 child process incident (no subject; code the execution mode; detail exit_kind; number the
+--     incident id); 10 schedule fire refused (no subject; code the refusal cause; number the schedule name id; at the
+--     fire time).
+CREATE TABLE horsies_feed_pending (
+    xact_id bigint NOT NULL,              -- pg_current_xact_id of the writing transaction
+    seq bigint NOT NULL,                  -- from horsies_feed_pending_seq: the place of the row in its transaction
+    event_count smallint NOT NULL,        -- 1 to FEED_GROUP_EVENTS_MAXIMUM
+    events bytea NOT NULL,                -- packed events in the writing statement's order (58..2,106 bytes each)
+    CONSTRAINT horsies_feed_pending_shape CHECK (
+        event_count BETWEEN 1 AND 1000 AND octet_length(events) BETWEEN 58 * event_count AND 2106 * event_count
+    )
+) WITH (fillfactor = 100, autovacuum_vacuum_scale_factor = 0, autovacuum_vacuum_threshold = 1000,
+        autovacuum_vacuum_cost_delay = 0, autovacuum_vacuum_insert_scale_factor = 0,
+        autovacuum_vacuum_insert_threshold = 10000);
+-- No index: the sequencer reads the whole table (it holds only what the writers wrote since the last sequencer
+-- transaction), so a writer pays one heap tuple per writing statement and no index entry.
+
+-- One row, written by the first registration: next_position is the position that the next sequenced group gets
+-- (dense: every moved group takes exactly one); dropped_below: every position below it may be gone (a reader whose
+-- next position is below it gets FEED_GAP); raised by the leaf drop decision, never lowered.
+CREATE TABLE horsies_feed_counter (
+    next_position bigint NOT NULL,
+    dropped_below bigint NOT NULL,
+    CONSTRAINT horsies_feed_counter_positions CHECK (next_position >= 1 AND dropped_below BETWEEN 1 AND next_position)
+) WITH (fillfactor = 50);
+CREATE UNIQUE INDEX horsies_feed_counter_one_row ON horsies_feed_counter ((true));
+
+-- One sequenced group: the pending row with its position. Partitioned by RANGE (position); the partition manager
+-- keeps FEED_LEAVES_AHEAD empty leaves ahead of the counter (plain tables with their range CHECK, then attached, as
+-- fact table leaf partitions). No CHECK: the sequencer copies rows that passed the pending CHECK.
+CREATE TABLE horsies_feed_events (
+    position bigint NOT NULL,             -- dense, from horsies_feed_counter, in sequencer order
+    xact_id bigint NOT NULL,              -- the writing transaction: its rows have consecutive positions
+    sequenced_at timestamptz NOT NULL,    -- horsies_clock_timestamp of the sequencer transaction
+    event_count smallint NOT NULL,
+    events bytea NOT NULL,
+    CONSTRAINT horsies_feed_events_pkey PRIMARY KEY (position)
+) PARTITION BY RANGE (position);
+
+-- One leaf of horsies_feed_events. Rows are kept after the drop (state 3), as horsies_partition_ranges.
+CREATE TABLE horsies_feed_leaves (
+    lower_position bigint NOT NULL,
+    upper_position bigint NOT NULL,
+    dropped_at timestamptz NULL,
+    state smallint NOT NULL,              -- 1 attached, 2 detaching, 3 dropped
+    CONSTRAINT horsies_feed_leaves_pkey PRIMARY KEY (lower_position),
+    CONSTRAINT horsies_feed_leaves_shape CHECK (
+        lower_position >= 1 AND upper_position > lower_position AND state IN (1, 2, 3)
+        AND (state = 3) = (dropped_at IS NOT NULL)
+    )
+);
+
+------------------------------------------------------------------------------------------------------------------------
+-- Commands that a caller's transaction queued
+------------------------------------------------------------------------------------------------------------------------
+
+-- One command that horsies applies after the caller's commit: a workflow run start or a signal written in the
+-- caller's transaction (R07p, O15, O16), or a send or rerun that a relay carried from a separate app database (O17,
+-- O18). one rule: a call in a caller's transaction is written inline only when it writes rows that no other writer
+-- can name (an unkeyed send or send batch, an unkeyed rerun: new rows with fresh client ids); every other call is
+-- held here and applied after the caller's commit: a keyed send, a keyed send batch, a keyed rerun (kinds 3, 4, 7, 8
+-- with an idempotency key), a start, a start batch, a signal, a signal or start. The relay applies each in its own
+-- engine transaction under the key row, and stores its answer (KeyReplayed, the new run, or the refusal
+-- KEY_CONFLICT). The relay of a separate app database writes the same kinds. a limited run that a caller's
+-- transaction makes is stored in entry state 7 and arrives in the arrival pass, so no caller's transaction holds a
+-- limit key lock. every call of a caller's transaction admits the id range of its call id (shared id range lock, held
+-- to the caller's commit; the close tries it and never waits), so its answer read tells "not committed yet" (the
+-- range is open) from "not committed" (the range is closed); an id whose range is detaching or dropped answers
+-- REQUEST_RECORD_LOST_TO_RETENTION. States: 1 queued (written in the caller's transaction; same database only), 2
+-- applied (the answer is stored). A relayed command is inserted already applied, in the transaction that applies it.
+CREATE TABLE horsies_caller_commands (
+    command_id uuid NOT NULL,             -- client-minted uuid; for a start, a send and a rerun also the id of the
+                                          -- workflow run or task run that the command creates
+    queued_at timestamptz NOT NULL,       -- the caller's statement time (state 1) or the relay's read time
+    applied_at timestamptz NULL,          -- state 2
+    kind smallint NOT NULL,               -- 1 workflow run start, 2 signal, 3 send, 4 rerun; 5 signal or start, 6
+                                          -- start batch, 7 send batch (one row per batch, applied in one
+                                          -- transaction), 8 workflow run rerun; 3, 4, 7 and 8 are a keyed call of a
+                                          -- caller's transaction or a row of the relay from a separate app database
+    state smallint NOT NULL,              -- 1 queued, 2 applied
+    answer smallint NULL,                 -- state 2: the closed answer of the apply, by kind
+    payload bytea NULL,                   -- state 1: the typed command; cleared when applied (the created rows hold
+                                          -- it)
+    answer_detail bytea NULL,             -- state 2, a refusal: ids and codes only; at most 1,024 bytes
+    CONSTRAINT horsies_caller_commands_pkey PRIMARY KEY (command_id),
+    CONSTRAINT horsies_caller_commands_kind_known CHECK (kind BETWEEN 1 AND 8),
+    CONSTRAINT horsies_caller_commands_shape_by_state CHECK (
+        (state = 1 AND payload IS NOT NULL AND applied_at IS NULL AND answer IS NULL AND answer_detail IS NULL)
+        OR (state = 2 AND payload IS NULL AND applied_at IS NOT NULL AND answer IS NOT NULL)
+    ),
+    CONSTRAINT horsies_caller_commands_detail_length CHECK (octet_length(answer_detail) <= 1024),
+    -- the payload wraps the call's input with its options and ids
+    CONSTRAINT horsies_caller_commands_payload_length CHECK (octet_length(payload) <= 269484032)
+) WITH (fillfactor = 90, autovacuum_vacuum_scale_factor = 0, autovacuum_vacuum_threshold = 1000);
+-- The relay takes queued commands oldest first (FOR UPDATE SKIP LOCKED, bounded batches). By the CHECK, applied_at IS
+-- NULL holds exactly in state 1.
+CREATE INDEX horsies_caller_commands_queued ON horsies_caller_commands (queued_at) WHERE applied_at IS NULL;
+-- The sweep deletes applied commands past the answer window, oldest first, in bounded batches.
+CREATE INDEX horsies_caller_commands_applied ON horsies_caller_commands (applied_at) WHERE applied_at IS NOT NULL;
+
+-- One operator command that changed a state or created a rerun. The command's transaction inserts it after its
+-- compare-and-swap, under the locks that the command already holds, so the row commits exactly when the command did.
+-- the same commands from a run are rows here too, with the issuing run: a recorded command of a durable function run
+-- (issued_by_run_id and issued_by_step_seq; the command id is made by the engine from the run id and the step number,
+-- so a lost frontier made again writes no second effect) or a call of a task body's no-wait app (issued_by_run_id:
+-- the task run; its command id is the client's, with its lost reply and repeat). A repeat of the same command id
+-- finds the row by primary key and answers AlreadyApplied with the stored answer; a found row with another kind or
+-- subject is a defect (the client never reuses an id) and crashes loud. A command that changes nothing writes no row.
+-- Not partitioned: the sweep deletes rows older than request_record_days, oldest first, in bounded batches, and
+-- raises its row of horsies_sweep_marks.
+CREATE TABLE horsies_operator_commands (
+    command_id uuid NOT NULL,             -- client-minted uuid
+    subject_id uuid NULL,                 -- kinds 1-6, 11, 12: the workflow run; kinds 9, 10: the task run
+    issued_by_run_id uuid NULL,           -- NULL: an operator (an app call); a durable function run (with
+                                          -- issued_by_step_seq): a recorded command; a task run (no step): a call of
+                                          -- its body's no-wait app
+    applied_at timestamptz NOT NULL,
+    subject_number integer NULL,          -- kinds 13 to 16: the worker id (13) or the schedule name id (14 to 16);
+                                          -- the queue id (17, 18), the run limit id (19), the schedule name id (20,
+                                          -- 7, 8)
+    issued_by_step_seq integer NULL,      -- a recorded command: its step (step kind 7) in the issuing run
+    kind smallint NOT NULL,               -- 1 pause, 2 resume, 3 unblock, 4 fail, 5 workflow run cancel, 6 version
+                                          -- move, 7 schedule change, 8 schedule remove, 9 task run cancel, 10 rerun
+                                          -- of a task run, 11 end request, 12 rerun of a workflow run, 13 worker
+                                          -- drain request, 14 schedule pause, 15 schedule resume, 16 schedule
+                                          -- fire_slot; 17 queue pause, 18 queue resume, 19 run limit change of
+                                          -- max_open, 20 schedule create. no gap (the cleanup)
+    answer smallint NOT NULL,             -- the closed answer, by kind: 1 applied (the compare-and-swap changed the
+                                          -- state; a task run cancel of a waiting, claimed or parked task run; a end
+                                          -- request recorded), 2 stop requested (a task run cancel of a running task
+                                          -- run), 3 a run created (answer_detail names the new task run or workflow
+                                          -- run: a rerun, a fire_slot). Answer 4 is retired, not reused
+    answer_detail bytea NULL,             -- the answer's ids and codes only; at most 1,024 bytes
+    operator_reason text NOT NULL,        -- 1 to 1,024 bytes
+    CONSTRAINT horsies_operator_commands_pkey PRIMARY KEY (command_id),
+    CONSTRAINT horsies_operator_commands_answer_by_kind CHECK (
+        (kind BETWEEN 1 AND 5 AND answer = 1)
+        OR (kind = 9 AND answer IN (1, 2))
+        OR (kind IN (10, 12, 16) AND answer = 3 AND answer_detail IS NOT NULL)
+        OR (kind IN (6, 7, 8, 11, 13, 14, 15, 17, 18, 19, 20) AND answer = 1)
+    ),
+    -- a step only with an issuing run; a command from a run names a run subject (a task run cancel, a workflow run
+    -- command), never a worker, a schedule, a queue or a limit
+    CONSTRAINT horsies_operator_commands_issuer CHECK (
+        (issued_by_step_seq IS NULL OR issued_by_run_id IS NOT NULL)
+        AND (issued_by_run_id IS NULL OR kind IN (1, 2, 3, 4, 5, 6, 9, 11))
+    ),
+    -- a worker or a schedule is named by its integer id; every other subject by its uuid; a queue, a run limit and a
+    -- schedule of kinds 17 to 20, 7 and 8 by their integer ids
+    CONSTRAINT horsies_operator_commands_subject_by_kind CHECK (
+        (kind IN (7, 8) OR kind BETWEEN 13 AND 20) = (subject_number IS NOT NULL)
+        AND (kind IN (7, 8) OR kind BETWEEN 13 AND 20) = (subject_id IS NULL)
+    ),
+    CONSTRAINT horsies_operator_commands_detail_length CHECK (octet_length(answer_detail) <= 1024),
+    CONSTRAINT horsies_operator_commands_reason_length CHECK (octet_length(operator_reason) BETWEEN 1 AND 1024)
+) WITH (fillfactor = 100, autovacuum_vacuum_scale_factor = 0, autovacuum_vacuum_threshold = 1000);
+-- The sweep deletes rows past request_record_days, oldest first, in bounded batches.
+CREATE INDEX horsies_operator_commands_applied ON horsies_operator_commands (applied_at);
+
+------------------------------------------------------------------------------------------------------------------------
+-- Child process incidents: one event per unexplained shared child process death
+------------------------------------------------------------------------------------------------------------------------
+
+-- One incident: a shared child process died with 2 or more seat occupants in it and named no certain culprit. Each
+-- seat occupant in it is a suspect. suspects lists the task runs and workflow runs that died in it, grouped by task
+-- name (attempts) and by workflow name + version (wake-ups): per group the task_name_id or workflow_version_id, the
+-- count, already_suspects (the occupants of the group whose run was a suspect before this death: suspect count 1) and
+-- the ids. The culprit search itself stays internal. the insert writes its feed event (kind 9) in the same statement.
+-- Retention: the sweep deletes rows older than the declared incident record window (incident_record_days), oldest
+-- first, in bounded batches by the time index.
+CREATE TABLE horsies_child_process_incidents (
+    incident_id bigint NOT NULL,          -- from horsies_child_process_incident_id
+    at timestamptz NOT NULL,
+    worker_id integer NOT NULL,           -- the worker that saw the death and sent each suspect solo to ISOLATED
+    exit_value integer NULL,              -- exit_kind 1: the signal number; exit_kind 2, 3: the exit code
+    execution_mode smallint NOT NULL,     -- the mode of the child process that died: 2 shared async, 3 shared thread
+    exit_kind smallint NOT NULL,          -- how the child process that died ended: 1 an OS signal, 2 the core stopped
+                                          -- (exit 80), 3 another exit code, 4 a protocol violation (the list that
+                                          -- task run ends, superseded attempts and wake-up records use, their code 5,
+                                          -- not seen, never names a death that opens an incident)
+    suspect_count smallint NOT NULL,      -- the seat occupants that died in the child process
+    suspects bytea NOT NULL,              -- the task runs and workflow runs that died in it, grouped, each group with
+                                          -- already_suspects (encoded by the core; ids, codes, counts)
+    CONSTRAINT horsies_child_process_incidents_pkey PRIMARY KEY (incident_id),
+    CONSTRAINT horsies_child_process_incidents_mode_shared CHECK (execution_mode IN (2, 3)),
+    CONSTRAINT horsies_child_process_incidents_exit_shape CHECK (
+        exit_kind IN (1, 2, 3, 4) AND (exit_kind = 4) = (exit_value IS NULL)
+    ),
+    -- Bounds: a shared child process holds at most 1,000 seat occupants. An unexplained death needs 2 or more: a lone
+    -- seat occupant in a fresh child process is a certain culprit.
+    CONSTRAINT horsies_child_process_incidents_suspect_bounds CHECK (suspect_count BETWEEN 2 AND 1000),
+    CONSTRAINT horsies_child_process_incidents_suspects_length CHECK (octet_length(suspects) BETWEEN 1 AND 65536)
+) WITH (fillfactor = 100);
+CREATE INDEX horsies_child_process_incidents_at ON horsies_child_process_incidents (at);
+
+------------------------------------------------------------------------------------------------------------------------
+-- Monitoring, schedule state, and notice outbox
+------------------------------------------------------------------------------------------------------------------------
+
+-- One snapshot of one worker process. typed columns only. a snapshot states facts of the worker in closed codes,
+-- counts with units in their names, and bounded typed lists. The queues, their priorities and permit caps, and the
+-- cluster settings are registry rows, so a snapshot does not copy them. Not on a hot path: one insert per snapshot
+-- interval per worker; no statement updates a snapshot; the worker-state retention statement deletes the rows older
+-- than its cutoff (worker_snapshot_days). The insert trigger that owes the horsies_worker_state notice is installed
+-- separately and, like the notice functions, is not repeated here. A list holds its first MONITORING_LIST_CAP items
+-- (64 here) and its total count. The child process list has one element per child process, in parallel arrays: its
+-- pid, its execution mode, its state (1 serving, 2 draining with stuck seat occupants, 3 killed with its exit not
+-- seen), its seat occupants and its stuck seat occupants. No primary key constraint: the unique index
+-- horsies_worker_states_identity is the identity.
+CREATE TABLE horsies_worker_states (
+    worker_id integer NOT NULL,           -- horsies_workers.worker_id
+    snapshot_at timestamptz NOT NULL,
+    worker_started_at timestamptz NOT NULL,
+    memory_bytes bigint NULL,             -- the resident memory of the worker process; NULL: not measured
+    children_memory_bytes bigint NULL,    -- the resident memory of its child processes; NULL: not measured
+    pid integer NOT NULL,
+    cpu_millicores integer NULL,          -- CPU use since the last snapshot, 1,000 per core; NULL: not measured
+    attempts_running integer NOT NULL,    -- begun attempts on its seats
+    attempts_claimed integer NOT NULL,    -- claimed attempts not begun yet
+    wake_ups_running integer NOT NULL,    -- wake-ups on its seats
+    seats_isolated integer NOT NULL,      -- seats of each execution mode that the worker declared
+    seats_shared_async integer NOT NULL,
+    seats_shared_thread integer NOT NULL,
+    seats_down integer NOT NULL,          -- seats out of service (a seat defect, a draining child process)
+    child_process_count integer NOT NULL, -- the total of the child process list
+    tasks_without_body_count integer NOT NULL, -- the total of tasks_without_body
+    telemetry_state smallint NOT NULL,    -- the metrics endpoint: 1 off, 2 binding, 3 serving, 4 down
+    queue_ids smallint[] NOT NULL,        -- the queues that it serves (horsies_queues)
+    child_pids integer[] NOT NULL,        -- the child process list, by position (at most MONITORING_LIST_CAP)
+    child_modes smallint[] NOT NULL,      -- 2 shared async, 3 shared thread (1 isolated)
+    child_states smallint[] NOT NULL,     -- 1 serving, 2 draining, 3 killed, exit not seen
+    child_occupants smallint[] NOT NULL,  -- seat occupants in it
+    child_stuck smallint[] NOT NULL,      -- stuck seat occupants in it
+    tasks_without_body integer[] NOT NULL, -- the task names whose entries it claimed and released since its start
+                                           -- because it registered no body for them (the health read lists their
+                                           -- names), at most MONITORING_LIST_CAP
+    hostname text NOT NULL,
+    profile_name text NULL,               -- the worker profile; NULL: no profile
+    CONSTRAINT horsies_worker_states_counts CHECK (
+        attempts_running >= 0 AND attempts_claimed >= 0 AND wake_ups_running >= 0
+        AND seats_isolated >= 0 AND seats_shared_async >= 0 AND seats_shared_thread >= 0 AND seats_down >= 0
+        AND child_process_count >= 0 AND tasks_without_body_count >= 0
+        AND (memory_bytes IS NULL OR memory_bytes >= 0) AND (children_memory_bytes IS NULL OR children_memory_bytes >= 0)
+        AND (cpu_millicores IS NULL OR cpu_millicores >= 0)
+    ),
+    CONSTRAINT horsies_worker_states_telemetry_known CHECK (telemetry_state BETWEEN 1 AND 4),
+    CONSTRAINT horsies_worker_states_names CHECK (
+        octet_length(hostname) BETWEEN 1 AND 255
+        AND (profile_name IS NULL OR profile_name ~ '^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$')
+    ),
+    -- the lists: one dimension from 1 or empty, no NULL element, at most MONITORING_LIST_CAP elements, each list at
+    -- most its total
+    CONSTRAINT horsies_worker_states_queues_list CHECK (
+        array_ndims(queue_ids) IS NOT DISTINCT FROM (CASE WHEN cardinality(queue_ids) = 0 THEN NULL ELSE 1 END)
+        AND cardinality(queue_ids) <= 100 AND array_position(queue_ids, NULL) IS NULL
+    ),
+    CONSTRAINT horsies_worker_states_tasks_without_body_list CHECK (
+        array_ndims(tasks_without_body) IS NOT DISTINCT FROM
+            (CASE WHEN cardinality(tasks_without_body) = 0 THEN NULL ELSE 1 END)
+        AND cardinality(tasks_without_body) <= 64 AND cardinality(tasks_without_body) <= tasks_without_body_count
+        AND array_position(tasks_without_body, NULL) IS NULL
+    ),
+    CONSTRAINT horsies_worker_states_child_list CHECK (
+        array_ndims(child_pids) IS NOT DISTINCT FROM (CASE WHEN cardinality(child_pids) = 0 THEN NULL ELSE 1 END)
+        AND cardinality(child_pids) <= 64 AND cardinality(child_pids) <= child_process_count
+        AND cardinality(child_modes) = cardinality(child_pids) AND cardinality(child_states) = cardinality(child_pids)
+        AND cardinality(child_occupants) = cardinality(child_pids) AND cardinality(child_stuck) = cardinality(child_pids)
+        AND array_position(child_pids, NULL) IS NULL AND array_position(child_modes, NULL) IS NULL
+        AND array_position(child_states, NULL) IS NULL AND array_position(child_occupants, NULL) IS NULL
+        AND array_position(child_stuck, NULL) IS NULL
+        AND child_modes <@ ARRAY[1, 2, 3]::smallint[] AND child_states <@ ARRAY[1, 2, 3]::smallint[]
+        AND 0 <= ALL (child_occupants) AND 1000 >= ALL (child_occupants) AND 0 <= ALL (child_stuck)
+    )
+);
+-- The row identity: the latest snapshot per worker, the latest of one worker, the history of one worker, and the
+-- retention statement's delete by key. A unique index, not a constraint, because a constraint index cannot hold the
+-- DESC order that the skip scan reads.
+CREATE UNIQUE INDEX horsies_worker_states_identity ON horsies_worker_states USING btree (worker_id, snapshot_at DESC);
+-- The retention statement (the pick of snapshot_at < cutoff).
+CREATE INDEX horsies_worker_states_snapshot_at ON horsies_worker_states USING btree (snapshot_at);
+
+-- skipped_since_fire counts the fire times skipped since the last fire that made a run or was refused (the catch-up
+-- bound, a pause); the next fire writes it into its run (skipped_before) or into its refused-fire row, and sets it to
+-- 0. resumed_at is the time of the last resume; a fire never fires a fire time before it (each such fire time counts
+-- as skipped), so a resume that comes when no fire ran during the pause starts no backlog. the state row is the first
+-- row of every fire, pause, resume, fire_slot, create, change and remove of its schedule. keyed by schedule_name_id,
+-- as every other schedule table; the pause is a state of this row: pause sets firing_state 2 with the pause facts,
+-- resume sets 1 and resumed_at, each under the row lock with its operator command row (kinds 14 and 15). The fire
+-- locks the row FOR UPDATE as its first row and reads firing_state from the locked version (a row that another
+-- transaction changed is read again in its newest version after the wait), so a pause that committed while the fire
+-- waited is seen ( needed a second statement for the separate pause row).
+CREATE TABLE horsies_schedule_state (
+    schedule_name_id integer NOT NULL,    -- horsies_schedule_names
+    next_fire_at timestamptz NOT NULL,
+    last_fire_at timestamptz NULL,
+    resumed_at timestamptz NULL,          -- the last resume; NULL: never resumed
+    paused_at timestamptz NULL,           -- firing state 2: when the pause applied
+    last_fire_subject_id uuid NULL,       -- the task run or workflow run that the last fire created (its fixed fire
+                                          -- id, from the schedule name and the fire time;: also for a workflow
+                                          -- target, with no idempotency key)
+    pause_command_id uuid NULL,           -- firing state 2: the operator command row of the pause (kind 14)
+    fire_count integer NOT NULL,
+    skipped_since_fire integer NOT NULL,  -- fire times skipped since the last fire
+    firing_state smallint NOT NULL,       -- 1 firing, 2 paused
+    config_hash bytea NOT NULL,
+    updated_at timestamptz NOT NULL,
+    CONSTRAINT horsies_schedule_state_pkey PRIMARY KEY (schedule_name_id),
+    CONSTRAINT horsies_schedule_state_fire_count_nonnegative CHECK (fire_count >= 0),
+    CONSTRAINT horsies_schedule_state_last_fire_fields CHECK (
+        (last_fire_at IS NULL) = (last_fire_subject_id IS NULL) AND (last_fire_at IS NULL) = (fire_count = 0)
+    ),
+    CONSTRAINT horsies_schedule_state_config_hash_length CHECK (octet_length(config_hash) = 32),
+    CONSTRAINT horsies_schedule_state_skipped_nonnegative CHECK (skipped_since_fire >= 0),
+    -- the pause facts exactly in firing state 2
+    CONSTRAINT horsies_schedule_state_pause_by_state CHECK (
+        firing_state IN (1, 2) AND (firing_state = 2) = (paused_at IS NOT NULL)
+        AND (firing_state = 2) = (pause_command_id IS NOT NULL)
+    )
+);
+-- the due scan of a scheduler tick: the state rows by next_fire_at, SCHEDULE_FIRE_BATCH rows per tick (a fire changes
+-- next_fire_at, so the fire's update is not HOT: one index entry per fire).
+CREATE INDEX horsies_schedule_state_due ON horsies_schedule_state (next_fire_at, schedule_name_id);
+
+-- one refused fire: a fire of the scheduler that made no run. It is the one record of that fire (a fire that made a
+-- run is that run, origin 2); its insert writes the feed event ScheduleFireRefusedEvent (kind 10) in the same
+-- statement. The fire's transaction writes it under the schedule's state row lock; the scheduler never fires a
+-- refused fire time again (E18p), so the key is the schedule and the fire time. A fire_slot that is refused answers
+-- its caller and writes no row. The sweep deletes a row older than SCHEDULE_REFUSAL_KEEP, oldest first, in bounded
+-- batches by the time index.
+CREATE TABLE horsies_schedule_fire_refusals (
+    fire_time timestamptz NOT NULL,
+    refused_at timestamptz NOT NULL,
+    schedule_name_id integer NOT NULL,
+    skipped_before integer NOT NULL,      -- fire times skipped since the previous fire (catch-up bound, pause, a fire
+                                          -- time before the last resume)
+    refusal_cause smallint NOT NULL,      -- 1 id range closed, 2 RUN_LIMIT_FULL, 3 queue not served for the task's
+                                          -- mode, 4 value over the registered limit, 5 FIRE_TIME_HELD_BY_ANOTHER_RUN
+    CONSTRAINT horsies_schedule_fire_refusals_pkey PRIMARY KEY (schedule_name_id, fire_time),
+    CONSTRAINT horsies_schedule_fire_refusals_shape CHECK (refusal_cause BETWEEN 1 AND 5 AND skipped_before >= 0)
+) WITH (fillfactor = 100);
+CREATE INDEX horsies_schedule_fire_refusals_refused_at ON horsies_schedule_fire_refusals (refused_at);
+
+CREATE SEQUENCE horsies_notice_outbox_id AS bigint NO CYCLE;
+CREATE UNLOGGED TABLE horsies_notice_outbox (
+    id bigint NOT NULL,
+    channel text NOT NULL,
+    payload text NOT NULL,
+    CONSTRAINT horsies_notice_outbox_pkey PRIMARY KEY (id)
+);
+CREATE UNLOGGED TABLE horsies_notice_overflow (
+    channel text NOT NULL
+);
+
+------------------------------------------------------------------------------------------------------------------------
+-- references between registry tables (rule of this file). Each referencing row is written by a registration, a
+-- create, an operator command, the partition manager or a refused fire, never by a hot path; no referenced row is
+-- ever deleted (registry rows are kept: task names, versions, workflows, queues, run limits, schedule names,
+-- retention classes, claim routes, task options, workers, permit pools), so no check runs at a delete and the
+-- referencing columns need no index. An update that does not change a referencing column (a claim's permit stripe
+-- update, a fire's state row update, a beat) runs no check.
+------------------------------------------------------------------------------------------------------------------------
+
+ALTER TABLE horsies_task_names
+    ADD CONSTRAINT horsies_task_names_options_fkey FOREIGN KEY (options_id) REFERENCES horsies_task_options,
+    ADD CONSTRAINT horsies_task_names_registered_by_fkey FOREIGN KEY (registered_by) REFERENCES horsies_workers,
+    ADD CONSTRAINT horsies_task_names_run_limit_fkey FOREIGN KEY (run_limit_id) REFERENCES horsies_run_limits,
+    ADD CONSTRAINT horsies_task_names_queue_fkey FOREIGN KEY (queue_id) REFERENCES horsies_queues;
+ALTER TABLE horsies_workflow_versions
+    ADD CONSTRAINT horsies_workflow_versions_workflow_fkey FOREIGN KEY (workflow_id) REFERENCES horsies_workflows,
+    ADD CONSTRAINT horsies_workflow_versions_run_limit_fkey FOREIGN KEY (run_limit_id) REFERENCES horsies_run_limits,
+    ADD CONSTRAINT horsies_workflow_versions_queue_fkey FOREIGN KEY (wake_up_queue_id) REFERENCES horsies_queues;
+ALTER TABLE horsies_hook_targets
+    ADD CONSTRAINT horsies_hook_targets_task_fkey FOREIGN KEY (task_name_id) REFERENCES horsies_task_names,
+    ADD CONSTRAINT horsies_hook_targets_version_fkey FOREIGN KEY (workflow_version_id)
+        REFERENCES horsies_workflow_versions;
+ALTER TABLE horsies_workflow_version_waits
+    ADD CONSTRAINT horsies_workflow_version_waits_version_fkey FOREIGN KEY (workflow_version_id)
+        REFERENCES horsies_workflow_versions;
+ALTER TABLE horsies_worker_workflow_versions
+    ADD CONSTRAINT horsies_worker_workflow_versions_version_fkey FOREIGN KEY (workflow_version_id)
+        REFERENCES horsies_workflow_versions,
+    ADD CONSTRAINT horsies_worker_workflow_versions_worker_fkey FOREIGN KEY (worker_id) REFERENCES horsies_workers;
+ALTER TABLE horsies_claim_routes
+    ADD CONSTRAINT horsies_claim_routes_queue_fkey FOREIGN KEY (queue_id) REFERENCES horsies_queues,
+    ADD CONSTRAINT horsies_claim_routes_version_fkey FOREIGN KEY (workflow_version_id)
+        REFERENCES horsies_workflow_versions;
+-- a new (route, priority) pair is rare (a process cache holds the pairs), and its check reads one claim route row
+ALTER TABLE horsies_route_priorities
+    ADD CONSTRAINT horsies_route_priorities_route_fkey FOREIGN KEY (route_id) REFERENCES horsies_claim_routes;
+ALTER TABLE horsies_signal_names
+    ADD CONSTRAINT horsies_signal_names_workflow_fkey FOREIGN KEY (workflow_id) REFERENCES horsies_workflows;
+ALTER TABLE horsies_value_names
+    ADD CONSTRAINT horsies_value_names_workflow_fkey FOREIGN KEY (workflow_id) REFERENCES horsies_workflows,
+    ADD CONSTRAINT horsies_value_names_task_fkey FOREIGN KEY (task_name_id) REFERENCES horsies_task_names;
+ALTER TABLE horsies_schedule_definitions
+    ADD CONSTRAINT horsies_schedule_definitions_name_fkey FOREIGN KEY (schedule_name_id)
+        REFERENCES horsies_schedule_names,
+    ADD CONSTRAINT horsies_schedule_definitions_task_fkey FOREIGN KEY (task_name_id) REFERENCES horsies_task_names,
+    ADD CONSTRAINT horsies_schedule_definitions_workflow_fkey FOREIGN KEY (workflow_id) REFERENCES horsies_workflows,
+    ADD CONSTRAINT horsies_schedule_definitions_class_fkey FOREIGN KEY (retention_class_id)
+        REFERENCES horsies_retention_classes;
+ALTER TABLE horsies_schedule_state
+    ADD CONSTRAINT horsies_schedule_state_name_fkey FOREIGN KEY (schedule_name_id) REFERENCES horsies_schedule_names;
+ALTER TABLE horsies_schedule_fire_refusals
+    ADD CONSTRAINT horsies_schedule_fire_refusals_name_fkey FOREIGN KEY (schedule_name_id)
+        REFERENCES horsies_schedule_names;
+ALTER TABLE horsies_queue_permit_pools
+    ADD CONSTRAINT horsies_queue_permit_pools_queue_fkey FOREIGN KEY (queue_id) REFERENCES horsies_queues;
+ALTER TABLE horsies_queue_permit_stripes
+    ADD CONSTRAINT horsies_queue_permit_stripes_pool_fkey FOREIGN KEY (pool_id) REFERENCES horsies_queue_permit_pools;
+ALTER TABLE horsies_queue_pauses
+    ADD CONSTRAINT horsies_queue_pauses_queue_fkey FOREIGN KEY (queue_id) REFERENCES horsies_queues;
+ALTER TABLE horsies_run_limit_growths
+    ADD CONSTRAINT horsies_run_limit_growths_limit_fkey FOREIGN KEY (run_limit_id) REFERENCES horsies_run_limits;
+ALTER TABLE horsies_cluster_settings
+    ADD CONSTRAINT horsies_cluster_settings_registered_by_fkey FOREIGN KEY (registered_by) REFERENCES horsies_workers;
+ALTER TABLE horsies_partition_ranges
+    ADD CONSTRAINT horsies_partition_ranges_class_fkey FOREIGN KEY (retention_class_id)
+        REFERENCES horsies_retention_classes;
+
+------------------------------------------------------------------------------------------------------------------------
+-- Helpers
+------------------------------------------------------------------------------------------------------------------------
+
+-- the database clock of every horsies statement. Production bodies: SQL functions of one SELECT with no FROM and no
+-- sub-select, so the planner inlines them; a plan reads "now" and "clock_timestamp" as before (every generic plan of
+-- the check is the same text). statement_timeout, lock_timeout and idle_in_transaction_session_timeout stay on the
+-- real clock: they are not domain timers. The test runtime (never in production; it refuses a database whose schema
+-- version row says production) replaces both bodies with the real time plus the offset of its one-row table
+-- horsies_test_clock (offset_by interval NOT NULL CHECK (offset_by >= interval '0')); its advance only raises the
+-- offset.
+CREATE FUNCTION horsies_now() RETURNS timestamptz LANGUAGE sql STABLE PARALLEL SAFE AS 'SELECT now()';
+CREATE FUNCTION horsies_clock_timestamp() RETURNS timestamptz LANGUAGE sql VOLATILE PARALLEL SAFE
+    AS 'SELECT clock_timestamp()';
+
+-- Gate (P-1 = B): pure-SQL 48-bit UTC millisecond extractor for boundary UUIDs (v0), client UUID, and engine UUID
+-- (compatible across PostgreSQL 14 to 18).
+CREATE FUNCTION horsies_uuid_time(p_id uuid) RETURNS timestamptz
+    LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
+    AS $$
+    SELECT to_timestamp(
+        (  (get_byte(b, 0)::bigint << 40)
+         | (get_byte(b, 1)::bigint << 32)
+         | (get_byte(b, 2)::bigint << 24)
+         | (get_byte(b, 3)::bigint << 16)
+         | (get_byte(b, 4)::bigint << 8)
+         |  get_byte(b, 5)::bigint
+        )::double precision / 1000.0
+    )
+    FROM (SELECT uuid_send(p_id) AS b) s
+    $$;
+
+-- The second key of the workflow run lock: pg_advisory_xact_lock(1213354823,
+-- horsies_workflow_run_lock_key(workflow_run_id)). 1213354823 is 0x48525347 ("HRSG"), the horsies namespace of the
+-- two-integer advisory lock form.
+CREATE FUNCTION horsies_workflow_run_lock_key(p_workflow_run_id uuid) RETURNS integer
+    LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
+    AS $$ SELECT hashtext(p_workflow_run_id::text) $$;
+
+-- the second key of the limit key lock: pg_advisory_xact_lock(1213354828, horsies_run_limit_lock_key(run_limit_id,
+-- key_digest)). Two keys that share a hash share a lock: more waits, never a wrong result.
+CREATE FUNCTION horsies_run_limit_lock_key(p_run_limit_id integer, p_key_digest uuid) RETURNS integer
+    LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
+    AS $$ SELECT hashtext(p_run_limit_id::text || '|' || p_key_digest::text) $$;
+
+-- one cycle of run limits with an edge that is not tree-safe, or NULL. Limit A has an edge to limit B when a
+-- definition that names limit A reaches a definition that names limit B over one or more wait edges
+-- (horsies_workflow_version_waits), through any definitions; the edge is tree-safe when limit B has scope 3 (the
+-- creating run) and every wait edge of every path that makes it is of kind 1. the registration writes kind 1 for
+-- step_definitions and kind 2 for observed_definitions. A registration reads it under the registry order lock, after
+-- it wrote its rows, and refuses a result that is not NULL (RUN_LIMIT_WAIT_CYCLE). The recursion is finite: reach is
+-- a set of (limit, definition, flag) rows and lreach of (limit, limit) rows, with UNION. It reads registry rows only.
+-- it follows the edges of the source versions only, the versions whose runs can make a wait now
+--   - the newest registered version of each workflow (a new start, a child and a fire take it, D42p)
+--   - a version that a worker serves (a row of horsies_worker_workflow_versions, kept to the worker's reap): a worker
+--     takes only the wake-ups of the versions that it serves, and a run creates runs and waits only in its wake-ups.
+-- A run of any other version makes no new wait: it holds what it holds until a worker serves its version again (that
+-- registration runs this check with the version as a source) or until its deadline or a cancel ends it. An edge
+-- reaches target definitions, whose limits count; the edges of a target count only when it is a source too. An edge
+-- of kind 1 to a workflow reaches each version at or above its lowest_target_version (a run of the source creates
+-- runs of those only); an edge of kind 2 reaches every version (an observed run can be of any version). The sources
+-- change only at a registration (under this lock) and at a reap (a reaped worker's claims are released, so its
+-- versions make no new wait), and the reach of an edge only grows, so a start in flight across a registration cannot
+-- bring back a cycle. formerly joined every registered version, which allowed a retired version with a limit could
+-- refuse a registration that no run could ever deadlock.
+CREATE FUNCTION horsies_limit_wait_cycle() RETURNS text LANGUAGE sql STABLE AS $$
+WITH RECURSIVE
+sources AS (
+    (SELECT DISTINCT ON (workflow_id) workflow_version_id
+     FROM horsies_workflow_versions ORDER BY workflow_id, version DESC)
+    UNION
+    SELECT workflow_version_id FROM horsies_worker_workflow_versions),
+defs AS (
+    SELECT 1 AS dk, task_name_id AS did, run_limit_id, run_limit_scope FROM horsies_task_names
+    UNION ALL
+    SELECT 2, workflow_version_id, run_limit_id, run_limit_scope FROM horsies_workflow_versions),
+edges AS (
+    SELECT 2 AS fk, w.workflow_version_id AS fid, 1 AS tk, w.target_id AS tid, w.edge_kind
+    FROM horsies_workflow_version_waits w JOIN sources s ON s.workflow_version_id = w.workflow_version_id
+    WHERE w.target_kind = 1
+    UNION ALL
+    SELECT 2, w.workflow_version_id, 2, t.workflow_version_id, w.edge_kind
+    FROM horsies_workflow_version_waits w JOIN sources s ON s.workflow_version_id = w.workflow_version_id
+    JOIN horsies_workflow_versions t ON t.workflow_id = w.target_id AND t.version >= w.lowest_target_version
+    WHERE w.target_kind = 2 AND w.edge_kind = 1
+    UNION ALL
+    SELECT 2, w.workflow_version_id, 2, t.workflow_version_id, w.edge_kind
+    FROM horsies_workflow_version_waits w JOIN sources s ON s.workflow_version_id = w.workflow_version_id
+    JOIN horsies_workflow_versions t ON t.workflow_id = w.target_id
+    WHERE w.target_kind = 2 AND w.edge_kind = 2),
+reach AS (
+    SELECT d.run_limit_id AS from_limit, e.tk, e.tid, (e.edge_kind = 1) AS all_create
+    FROM defs d JOIN edges e ON e.fk = d.dk AND e.fid = d.did WHERE d.run_limit_id IS NOT NULL
+    UNION
+    SELECT r.from_limit, e.tk, e.tid, (r.all_create AND e.edge_kind = 1)
+    FROM reach r JOIN edges e ON e.fk = r.tk AND e.fid = r.tid),
+limit_edges AS (
+    SELECT r.from_limit AS a, d.run_limit_id AS b, bool_and(r.all_create AND d.run_limit_scope = 3) AS safe
+    FROM reach r JOIN defs d ON d.dk = r.tk AND d.did = r.tid
+    WHERE d.run_limit_id IS NOT NULL GROUP BY 1, 2),
+lreach AS (
+    SELECT b AS start_limit, b AS node FROM limit_edges WHERE NOT safe
+    UNION
+    SELECT l.start_limit, e.b FROM lreach l JOIN limit_edges e ON e.a = l.node)
+SELECT string_agg(format('%s -> %s', la.name, lb.name), '; ' ORDER BY la.name, lb.name)
+FROM limit_edges e JOIN lreach l ON l.start_limit = e.b AND l.node = e.a
+JOIN horsies_run_limits la ON la.run_limit_id = e.a JOIN horsies_run_limits lb ON lb.run_limit_id = e.b
+WHERE NOT e.safe
+$$;
+
+-- Admission of a creator of new live work into id ranges: a send, a root workflow run start, a schedule fire, a
+-- rerun; every call of a caller's transaction, for the range of its call id. It takes the id range lock of each named
+-- range in shared mode, in ascending range_id order, and then reads the states with a snapshot that is taken after
+-- the locks (a VOLATILE function runs each query with a new snapshot in READ COMMITTED). It returns the ranges that
+-- are not open; the caller refuses the ids in them. The locks are held to the end of the caller's transaction. the
+-- close tries the lock in exclusive mode (pg_try_advisory_xact_lock) and never waits: while an admitted creator is
+-- open the try answers false, the close writes nothing and the next close pass tries again, so no exclusive request
+-- queues and no admission waits behind one; when the try succeeds, no creator of the range is open and none can
+-- commit into it later.
+CREATE FUNCTION horsies_id_range_admit(p_range_ids integer[]) RETURNS integer[]
+    LANGUAGE plpgsql VOLATILE STRICT
+    AS $$
+DECLARE
+    v_range_id integer;
+    v_not_open integer[];
+BEGIN
+    FOR v_range_id IN SELECT DISTINCT r FROM unnest(p_range_ids) AS r ORDER BY r LOOP
+        PERFORM pg_advisory_xact_lock_shared(1213354825, v_range_id);
+    END LOOP;
+    SELECT coalesce(array_agg(x.r ORDER BY x.r), '{}') INTO v_not_open
+    FROM (SELECT DISTINCT r FROM unnest(p_range_ids) AS r) x
+    WHERE NOT EXISTS (SELECT 1 FROM horsies_partition_ranges p WHERE p.range_id = x.r AND p.state = 1);
+    RETURN v_not_open;
+END $$;
+
+-- one sequencer transaction. The caller runs it alone in its transaction with synchronous_commit on and commits.
+-- Returns -1 when another sequencer holds the lock (nothing written), else the count of moved group rows (0: none
+-- pending). It takes whole writing transactions (all pending rows of an xact_id commit together, so one snapshot
+-- holds all or none of them), at most p_batch of them (FEED_SEQUENCE_BATCH), oldest xact_id first; deletes them; adds
+-- their count to the counter; and inserts them with the positions base.. base + n - 1 in (xact_id, seq) order. If an
+-- insert finds no leaf, the statement fails, the transaction rolls back, and every row stays pending. Locks: the
+-- tried feed sequencer lock (no writer takes it); the counter row (no writer takes it; it is the serializer of two
+-- sequencers); pending rows that no writer locks (writers only insert). So a sequencer never makes a writer wait, and
+-- a writer never makes it wait.
+CREATE FUNCTION horsies_feed_sequence(p_batch integer) RETURNS integer
+    LANGUAGE plpgsql VOLATILE STRICT
+    AS $$
+DECLARE
+    v_moved integer;
+BEGIN
+    IF NOT pg_try_advisory_xact_lock(1213354831, 0) THEN
+        RETURN -1;
+    END IF;
+    WITH x AS MATERIALIZED (
+        SELECT xact_id FROM horsies_feed_pending GROUP BY xact_id ORDER BY xact_id LIMIT p_batch),
+    m AS MATERIALIZED (
+        DELETE FROM horsies_feed_pending p USING x WHERE p.xact_id = x.xact_id
+        RETURNING p.xact_id, p.seq, p.event_count, p.events),
+    n AS MATERIALIZED (SELECT count(*)::bigint AS n FROM m),
+    c AS MATERIALIZED (
+        UPDATE horsies_feed_counter SET next_position = next_position + n.n FROM n WHERE n.n > 0
+        RETURNING next_position - n.n AS base),
+    i AS (
+        INSERT INTO horsies_feed_events (position, xact_id, sequenced_at, event_count, events)
+        SELECT c.base + row_number() OVER (ORDER BY m.xact_id, m.seq) - 1, m.xact_id, horsies_clock_timestamp(),
+            m.event_count, m.events
+        FROM m, c
+        RETURNING 1)
+    SELECT count(*) INTO v_moved FROM i;
+    RETURN v_moved;
+END $$;
+
+-- the partition manager's feed pass makes one leaf per call (the caller commits each leaf in its own transaction)
+-- until FEED_LEAVES_AHEAD whole empty leaves lie above the counter. Each leaf is a plain table with its range CHECK,
+-- then attached (SHARE UPDATE EXCLUSIVE on the parent: the sequencer's ROW EXCLUSIVE does not wait). Returns the
+-- lower position of the leaf it made, or NULL when enough leaves exist.
+CREATE FUNCTION horsies_feed_make_leaf(p_leaf_positions bigint, p_leaves_ahead integer) RETURNS bigint
+    LANGUAGE plpgsql VOLATILE STRICT
+    AS $$
+DECLARE
+    v_next bigint;
+    v_top bigint;
+    v_name text;
+BEGIN
+    SELECT next_position INTO v_next FROM horsies_feed_counter;
+    SELECT coalesce(max(upper_position), 1) INTO v_top FROM horsies_feed_leaves WHERE state = 1;
+    IF v_top >= v_next + p_leaf_positions * (p_leaves_ahead + 1) THEN
+        RETURN NULL;
+    END IF;
+    v_name := 'horsies_feed_events_p' || v_top;
+    EXECUTE format('CREATE TABLE %I (LIKE horsies_feed_events INCLUDING DEFAULTS INCLUDING CONSTRAINTS) '
+                   'WITH (fillfactor = 100, autovacuum_vacuum_insert_scale_factor = 0, '
+                   'autovacuum_vacuum_insert_threshold = 100000)', v_name);
+    EXECUTE format('ALTER TABLE %I ADD CONSTRAINT %I CHECK (position >= %s AND position < %s)',
+                   v_name, v_name || '_range', v_top, v_top + p_leaf_positions);
+    EXECUTE format('ALTER TABLE horsies_feed_events ATTACH PARTITION %I FOR VALUES FROM (%s) TO (%s)',
+                   v_name, v_top, v_top + p_leaf_positions);
+    INSERT INTO horsies_feed_leaves (lower_position, upper_position, dropped_at, state)
+    VALUES (v_top, v_top + p_leaf_positions, NULL, 1);
+    RETURN v_top;
+END $$;
+
+-- the drop decision of the oldest attached feed leaf, under the feed registry lock in exclusive mode. A leaf drops
+-- when it is full (its upper position is at or below the counter), its newest group was sequenced at least p_keep
+-- (FEED_KEEP) ago, and every registered reader passed it (its next position is at or above the upper position) or
+-- that reader's max_lag has passed since the leaf's newest group. The decision raises dropped_below to the upper
+-- position and sets the leaf to detaching in the same transaction; the caller then runs DETACH PARTITION...
+-- CONCURRENTLY (with a session lock_timeout; a timeout is finished by DETACH... FINALIZE at the next pass) and DROP
+-- TABLE, and sets the leaf to dropped. A reader below dropped_below gets FEED_GAP from the moment of the decision,
+-- also while the rows still exist (the safe side). Returns the lower position of the leaf to detach, or NULL.
+CREATE FUNCTION horsies_feed_drop_decision(p_keep interval) RETURNS bigint
+    LANGUAGE plpgsql VOLATILE STRICT
+    AS $$
+DECLARE
+    v_lower bigint;
+    v_upper bigint;
+    v_newest timestamptz;
+BEGIN
+    PERFORM pg_advisory_xact_lock(1213354827, 0);
+    SELECT lower_position, upper_position INTO v_lower, v_upper
+    FROM horsies_feed_leaves WHERE state = 1 ORDER BY lower_position LIMIT 1;
+    IF v_lower IS NULL OR v_upper > (SELECT next_position FROM horsies_feed_counter) THEN
+        RETURN NULL;
+    END IF;
+    SELECT sequenced_at INTO v_newest FROM horsies_feed_events WHERE position = v_upper - 1;
+    IF v_newest IS NULL OR v_newest > horsies_now() - p_keep THEN
+        RETURN NULL;
+    END IF;
+    IF EXISTS (SELECT 1 FROM horsies_feed_readers r
+               WHERE r.position < v_upper AND horsies_now() < v_newest + r.max_lag) THEN
+        RETURN NULL;
+    END IF;
+    UPDATE horsies_feed_counter SET dropped_below = greatest(dropped_below, v_upper);
+    UPDATE horsies_feed_leaves SET state = 2 WHERE lower_position = v_lower;
+    RETURN v_lower;
+END $$;
+
+-- the reader is one prepared statement, read only (no xid, no WAL, no fsync); $1 is the reader's next position; one
+-- snapshot holds the gap test and the rows
+--   WITH c AS MATERIALIZED (SELECT dropped_below, next_position FROM horsies_feed_counter)
+--   SELECT c.dropped_below > $1 AS gap, c.next_position AS readable_below, e.*
+--   FROM c LEFT JOIN LATERAL (
+--       SELECT * FROM horsies_feed_events WHERE position >= $1 AND NOT (c.dropped_below > $1)
+--       ORDER BY position LIMIT 1000) e ON true
+-- A registered reader saves its next position at most every FEED_POSITION_SAVE_INTERVAL, with an asynchronous commit
+-- (a lost save leaves an older position: a drop waits longer and the reader reads some groups again)
+--   UPDATE horsies_feed_readers SET position = $2, moved_at = horsies_now WHERE reader_id = $1 AND position < $2

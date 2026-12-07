@@ -1378,20 +1378,19 @@ mod tests {
             )
         );
         assert!(moved.retryable());
-        for (error, cause) in [(&moved, FailureCause::PreconditionFailed)] {
-            let DatabaseOperationError::OperationFailed { cause: source, .. } = error else {
-                panic!("a failed read gives OperationFailed");
-            };
-            assert_eq!(
-                source.exception_value(),
-                ExceptionValue::CoreFailure {
-                    text: source.to_string(),
-                    retryable: error.retryable(),
-                    cause: cause.clone(),
-                }
-            );
-            assert_eq!(error.failure_cause(), cause);
-        }
+        let cause = FailureCause::PreconditionFailed;
+        let DatabaseOperationError::OperationFailed { cause: source, .. } = &moved else {
+            panic!("a failed read gives OperationFailed");
+        };
+        assert_eq!(
+            source.exception_value(),
+            ExceptionValue::CoreFailure {
+                text: source.to_string(),
+                retryable: moved.retryable(),
+                cause: cause.clone(),
+            }
+        );
+        assert_eq!(moved.failure_cause(), cause);
     }
 
     /// A check of the core gives `NoCause()`; an error that refused the

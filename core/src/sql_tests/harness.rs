@@ -39,24 +39,13 @@ const PEER_CONNECTION_SQL: &str = "SELECT set_config('horsies_test.peer_connstr'
 const DRAIN_OWED_NOTICES_SQL: &str =
     "SELECT notices_sent, gap_rows_taken FROM horsies_send_owed_notices($1)";
 
-/// The text of the migration chain: every file of every migration in run
-/// order (migration 1000, then each later migration), concatenated with no
-/// separator. A function that a later migration replaces has its last
-/// definition in force, as on a database that the install migrated.
+/// The text of the 0.9.0 baseline migration: every file in `core/baseline/`
+/// (`0000_bookkeeping.sql`, `0001_schema.sql`, `0002_compact_checks.sql`,
+/// `0003_bookkeeping_helpers.sql`) in apply order, concatenated with no
+/// separator.
 pub(super) fn chain_sql() -> String {
     migration_sql_file_texts()
         .into_iter()
-        .map(|(_, _, text)| text)
-        .collect()
-}
-
-/// The text of the chain before the migration `version`: every file of
-/// every migration with a lower version, in run order. A test applies it
-/// to read the schema as that migration finds it.
-pub(super) fn chain_sql_before(version: i64) -> String {
-    migration_sql_file_texts()
-        .into_iter()
-        .filter(|(file_version, _, _)| *file_version < version)
         .map(|(_, _, text)| text)
         .collect()
 }
@@ -80,7 +69,7 @@ fn release_line_sql() -> String {
 enum FirstLine {
     /// The row at the line of this build, and `build_release_line()`.
     Settled,
-    /// No row: the state between migration 1012 and the end of the install.
+    /// No row: the state before the install settles the first release line.
     NotWritten,
 }
 
@@ -307,10 +296,10 @@ impl Session {
         run(&self.client, "ROLLBACK", "ROLLBACK").await;
     }
 
-    /// Runs one drain of the owed notices (`horsies_send_owed_notices`,
-    /// migration 1034) on the session, in autocommit: the committed owed
-    /// notices go out at its commit, so a write's notices reach a listener.
-    /// Returns the outbox rows and the overflow rows that it took.
+    /// Runs one drain of the owed notices (`horsies_send_owed_notices`) on the
+    /// session, in autocommit: the committed owed notices go out at its commit,
+    /// so a write's notices reach a listener. Returns the outbox rows and the
+    /// overflow rows that it took.
     ///
     /// # Panics
     ///

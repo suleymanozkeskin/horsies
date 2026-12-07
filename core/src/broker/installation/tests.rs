@@ -1,19 +1,12 @@
 use uuid::Uuid;
 
 use super::*;
-use crate::broker::enqueue_history_tests::migrated_pool;
-use crate::broker::PostgresBroker;
-use crate::core::task::send_in::FoundInstallation;
+use crate::broker::pools::core_pool_for_test_url;
 use crate::test_support::sql::{self, TestPool};
-use crate::test_support::TestDatabase;
-use crate::ClientFamily;
+use crate::test_support::{migrated_pool, TestDatabase};
 
 const OPERATOR_ID: InstallationId = InstallationId::from_uuid(Uuid::from_u128(0x0001));
 const STORED_ID: Uuid = Uuid::from_u128(0x0002);
-
-/// A database URL whose port accepts no connection (port 1 on the loopback
-/// address): a statement on it fails before it is sent.
-const UNREACHABLE_URL: &str = "postgresql://postgres@127.0.0.1:1/postgres";
 
 // ---------------------------------------------------------------------------
 // Pure
@@ -118,8 +111,9 @@ fn only_a_failed_statement_can_clear() {
 
 #[test]
 fn each_failure_of_a_reset_says_whether_the_id_may_have_changed() {
-    use crate::db::{CancelRequestOutcome, UnknownOutcomeCause};
     use std::time::Duration;
+
+    use crate::db::{CancelRequestOutcome, UnknownOutcomeCause};
 
     let not_sent = InstallationQueryFailure::Statement(StatementFailure::NotSent {
         statement: "reset_installation",
@@ -155,15 +149,16 @@ async fn stored_id(pool: &TestPool) -> Uuid {
         .expect("read the installation row")
 }
 
-/// The handle reads the stored id and keeps it: after the row changes
-/// outside the handle, the handle still answers the id it read.
+/// `read_installation_on` reads the seeded installation id and reflects later updates.
 #[tokio::test]
-async fn the_handle_reads_the_stored_id_once_and_keeps_it() {
+async fn read_installation_reads_the_stored_id_and_reflects_updates() {
     let pool = migrated_pool().await;
     let stored = stored_id(&pool).await;
-    let broker = PostgresBroker::from_test_url(pool.url(), ClientFamily::Rust);
+    let core = core_pool_for_test_url(pool.url());
 
-    let first = broker.installation().await.expect("read the installation");
+    let first = read_installation_on(&core)
+        .await
+        .expect("read the installation");
     assert_eq!(
         first,
         RecordedInstallation::Recorded(InstallationId::from_uuid(stored))
@@ -172,94 +167,18 @@ async fn the_handle_reads_the_stored_id_once_and_keeps_it() {
     sql::raw_sql("UPDATE horsies_installation SET installation_id = gen_random_uuid()")
         .execute(&pool)
         .await
-        .expect("change the id outside the handle");
-    assert_ne!(stored_id(&pool).await, stored);
-    assert_eq!(broker.installation().await.expect("the kept id"), first);
-    let other = PostgresBroker::from_test_url(pool.url(), ClientFamily::Python);
+        .expect("change the id");
+    let updated = stored_id(&pool).await;
+    assert_ne!(updated, stored);
     assert_eq!(
-        other
-            .installation()
-            .await
-            .expect("a new handle reads again"),
-        RecordedInstallation::Recorded(InstallationId::from_uuid(stored_id(&pool).await))
+        read_installation_on(&core).await.expect("read updated id"),
+        RecordedInstallation::Recorded(InstallationId::from_uuid(updated))
     );
+    core.close();
 }
 
-/// After a reset outside the handle, a recheck of the id that a statement
-/// found reads the stored id again: the handle's own database holds it, so
-/// the handle keeps it from then on.
-#[tokio::test]
-async fn a_recheck_after_a_reset_keeps_the_found_id() {
-    let pool = migrated_pool().await;
-    let read = InstallationId::from_uuid(stored_id(&pool).await);
-    let broker = PostgresBroker::from_test_url(pool.url(), ClientFamily::Rust);
-    assert_eq!(
-        broker.installation().await.expect("read"),
-        RecordedInstallation::Recorded(read)
-    );
-    sql::raw_sql("UPDATE horsies_installation SET installation_id = gen_random_uuid()")
-        .execute(&pool)
-        .await
-        .expect("reset the id outside the handle");
-    let reset = InstallationId::from_uuid(stored_id(&pool).await);
-
-    assert_eq!(
-        broker
-            .recheck_installation(FoundInstallation::Recorded(reset))
-            .await
-            .expect("recheck"),
-        InstallationRecheck::Reset { current: reset }
-    );
-    assert_eq!(
-        broker.installation().await.expect("the kept id"),
-        RecordedInstallation::Recorded(reset)
-    );
-}
-
-/// A recheck of an id that the handle's own database does not hold answers
-/// `Differs`, and the handle keeps the id that it read.
-#[tokio::test]
-async fn a_recheck_of_an_id_that_the_own_database_does_not_hold_keeps_the_id() {
-    let pool = migrated_pool().await;
-    let read = InstallationId::from_uuid(stored_id(&pool).await);
-    let broker = PostgresBroker::from_test_url(pool.url(), ClientFamily::Rust);
-    assert_eq!(
-        broker.installation().await.expect("read"),
-        RecordedInstallation::Recorded(read)
-    );
-    let elsewhere = InstallationId::from_uuid(Uuid::new_v4());
-
-    assert_eq!(
-        broker
-            .recheck_installation(FoundInstallation::Recorded(elsewhere))
-            .await
-            .expect("recheck"),
-        InstallationRecheck::Differs
-    );
-    assert_eq!(
-        broker.installation().await.expect("the kept id"),
-        RecordedInstallation::Recorded(read)
-    );
-}
-
-/// A statement that found no installation row is not rechecked: a reset never
-/// removes the row. The broker's address accepts no connection, so a read
-/// would fail.
-#[tokio::test]
-async fn a_recheck_of_no_found_row_answers_differs_with_no_read() {
-    let broker = PostgresBroker::from_test_url(UNREACHABLE_URL, ClientFamily::Rust);
-
-    assert_eq!(
-        broker
-            .recheck_installation(FoundInstallation::NotRecorded)
-            .await
-            .expect("no read runs"),
-        InstallationRecheck::Differs
-    );
-}
-
-/// A table with no row answers `NotRecorded`, which the handle does not
-/// keep: once the row is back, the next call reads it.
+/// A table with no row answers `NotRecorded`; once the row is back, the next
+/// call reads it.
 #[tokio::test]
 async fn a_table_with_no_row_is_not_recorded_and_is_read_again() {
     let pool = migrated_pool().await;
@@ -268,10 +187,10 @@ async fn a_table_with_no_row_is_not_recorded_and_is_read_again() {
         .execute(&pool)
         .await
         .expect("delete the row");
-    let broker = PostgresBroker::from_test_url(pool.url(), ClientFamily::Rust);
+    let core = core_pool_for_test_url(pool.url());
 
     assert_eq!(
-        broker.installation().await.expect("read"),
+        read_installation_on(&core).await.expect("read"),
         RecordedInstallation::NotRecorded
     );
 
@@ -284,9 +203,10 @@ async fn a_table_with_no_row_is_not_recorded_and_is_read_again() {
     .await
     .expect("write the row back");
     assert_eq!(
-        broker.installation().await.expect("read again"),
+        read_installation_on(&core).await.expect("read again"),
         RecordedInstallation::Recorded(InstallationId::from_uuid(stored))
     );
+    core.close();
 }
 
 /// A database with no horsies schema answers `NoInstallationTable` for the
@@ -294,14 +214,16 @@ async fn a_table_with_no_row_is_not_recorded_and_is_read_again() {
 #[tokio::test]
 async fn a_database_without_the_schema_has_no_installation_table() {
     let database = TestDatabase::create_empty().await;
-    let broker = PostgresBroker::from_test_url(database.url(), ClientFamily::Rust);
+    let core = core_pool_for_test_url(database.url());
 
     assert_eq!(
-        broker.installation().await.expect("read"),
+        read_installation_on(&core).await.expect("read"),
         RecordedInstallation::NoInstallationTable
     );
     assert_eq!(
-        broker.reset_installation(OPERATOR_ID).await.expect("reset"),
+        reset_installation_on(&core, OPERATOR_ID)
+            .await
+            .expect("reset"),
         InstallationReset::NoInstallationTable
     );
     let tables: i64 = database
@@ -314,24 +236,23 @@ async fn a_database_without_the_schema_has_no_installation_table() {
         .expect("count horsies relations")
         .get(0);
     assert_eq!(tables, 0);
-    drop(broker);
+    core.close();
     database.drop().await;
 }
 
-/// A reset of the stored id writes a new id, and the handle keeps it; a
-/// repeat of the same reset answers `CurrentDiffers` with the new id and
-/// writes nothing.
+/// A reset of the stored id writes a new id; a repeat of the same reset
+/// answers `CurrentDiffers` with the new id and writes nothing.
 #[tokio::test]
 async fn a_reset_of_the_stored_id_writes_a_new_id_once() {
     let pool = migrated_pool().await;
     let stored = InstallationId::from_uuid(stored_id(&pool).await);
-    let broker = PostgresBroker::from_test_url(pool.url(), ClientFamily::Rust);
+    let core = core_pool_for_test_url(pool.url());
     assert_eq!(
-        broker.installation().await.expect("read"),
+        read_installation_on(&core).await.expect("read"),
         RecordedInstallation::Recorded(stored)
     );
 
-    let reset = broker.reset_installation(stored).await.expect("reset");
+    let reset = reset_installation_on(&core, stored).await.expect("reset");
     let InstallationReset::Reset { previous, current } = reset else {
         panic!("expected Reset, got {reset:?}");
     };
@@ -339,15 +260,16 @@ async fn a_reset_of_the_stored_id_writes_a_new_id_once() {
     assert_ne!(current, stored);
     assert_eq!(current.as_uuid(), stored_id(&pool).await);
     assert_eq!(
-        broker.installation().await.expect("the kept id"),
+        read_installation_on(&core).await.expect("read new id"),
         RecordedInstallation::Recorded(current)
     );
 
     assert_eq!(
-        broker.reset_installation(stored).await.expect("repeat"),
+        reset_installation_on(&core, stored).await.expect("repeat"),
         InstallationReset::CurrentDiffers { stored: current }
     );
     assert_eq!(stored_id(&pool).await, current.as_uuid());
+    core.close();
 }
 
 /// A reset that names another id answers `CurrentDiffers` with the stored
@@ -356,10 +278,12 @@ async fn a_reset_of_the_stored_id_writes_a_new_id_once() {
 async fn a_reset_of_another_id_or_of_no_row_writes_nothing() {
     let pool = migrated_pool().await;
     let stored = stored_id(&pool).await;
-    let broker = PostgresBroker::from_test_url(pool.url(), ClientFamily::Python);
+    let core = core_pool_for_test_url(pool.url());
 
     assert_eq!(
-        broker.reset_installation(OPERATOR_ID).await.expect("reset"),
+        reset_installation_on(&core, OPERATOR_ID)
+            .await
+            .expect("reset"),
         InstallationReset::CurrentDiffers {
             stored: InstallationId::from_uuid(stored),
         }
@@ -371,8 +295,7 @@ async fn a_reset_of_another_id_or_of_no_row_writes_nothing() {
         .await
         .expect("delete the row");
     assert_eq!(
-        broker
-            .reset_installation(InstallationId::from_uuid(stored))
+        reset_installation_on(&core, InstallationId::from_uuid(stored))
             .await
             .expect("reset"),
         InstallationReset::NotRecorded
@@ -382,4 +305,5 @@ async fn a_reset_of_another_id_or_of_no_row_writes_nothing() {
         .await
         .expect("count rows");
     assert_eq!(rows, 0);
+    core.close();
 }

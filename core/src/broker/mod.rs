@@ -27,12 +27,7 @@ pub mod installation;
 // #[cfg(test)]
 // pub(crate) mod lifecycle_tests;
 pub mod listener;
-// Deferred to schema-install phase; proof tokens and refusal types stay active.
-pub mod migrations {
-    pub(crate) mod proof;
-    mod schema_refusal;
-    pub use schema_refusal::SchemaRefusal;
-}
+pub mod migrations;
 // Deferred to observability phase
 // #[cfg(test)]
 // mod monitoring_schema_tests;
@@ -72,6 +67,7 @@ pub mod wait_limit;
 
 pub use core_rows::RowDecodeError;
 pub use error::{is_retryable_statement_failure, BrokerError, EnqueueRefusal, EnqueueRefusalCause};
+pub use migrations::{expected_schema_version, MIGRATIONS_TABLE};
 pub use pools::{PoolProfile, PoolSettingsError};
 pub use process_listener::{
     CheckInterruption, ListenError, ListenerPlanError, SessionCheckFailure,

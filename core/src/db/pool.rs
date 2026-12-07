@@ -100,14 +100,18 @@ pub const IDLE_PING_BOUND: Duration = Duration::from_secs(5);
 /// open count with [`KeptOpen`].
 pub const KEPT_OPEN_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
-/// The session setting of every connection that keeps its session (direct
-/// and PgBouncer session pooling). The core's statements are short;
-/// PostgreSQL's JIT compiles a statement when its cost estimate passes
-/// `jit_above_cost`, and the compile time then exceeds the run time by orders
-/// of magnitude (a 2 ms partition coverage probe took 0.7 s or more of JIT
-/// compile). A PgBouncer transaction-mode connection does not run it: its
-/// server sessions are shared, so a session `SET` would reach other clients.
-pub const KEPT_SESSION_SETUP_SQL: &str = "SET jit = off";
+/// The session settings of every connection that keeps its session (direct
+/// and PgBouncer session pooling):
+/// - `jit = off`: the core's statements are short; PostgreSQL's JIT compiles a
+///   statement when its cost estimate passes `jit_above_cost`, and the compile
+///   time then exceeds the run time by orders of magnitude.
+/// - `plan_cache_mode = force_generic_plan`: every core statement is shaped for
+///   a stable generic plan (verified by the generic-plan SQL suite), avoiding
+///   five-execution custom-plan churn and parameter-skew plan flips.
+///
+/// A PgBouncer transaction-mode connection does not run it: its server
+/// sessions are shared, so a session `SET` would reach other clients.
+pub const KEPT_SESSION_SETUP_SQL: &str = "SET jit = off; SET plan_cache_mode = force_generic_plan";
 
 const PING_SQL: &str = "SELECT 1";
 

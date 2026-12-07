@@ -1,47 +1,16 @@
-//! The owed notices of migration 1034: `horsies_owe_notice`, the drain
-//! `horsies_send_owed_notices`, the bound of the outbox, and the functions
-//! that owe their notices in place of `pg_notify`.
+//! Post-commit owed notices: `horsies_owe_notice`, the drain
+//! `horsies_send_owed_notices`, the bound of the outbox, and verifying that
+//! only the drain calls `pg_notify`.
 //!
-//! - The pairing test applies the chain up to migration 1033, reads the
-//!   definition of each function that migration 1034 re-creates, applies
-//!   migration 1034, and reads them again: each new definition is the old
-//!   one with `pg_notify(` replaced by `horsies_owe_notice(`.
 //! - The drain tests owe notices in committed or open transactions of one
 //!   session and drain on another; a third session listens.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use tokio_postgres::types::ToSql;
 
-use super::harness::{chain_sql_before, describe, BaselineDatabase, Session};
-use crate::broker::migrations::NOTICES_AFTER_THE_COMMIT_MIGRATION_VERSION;
-use crate::migration_sql_file_texts;
+use super::harness::{describe, BaselineDatabase, Session};
 use crate::test_support::commit_waits;
-use crate::test_support::TestDatabase;
-
-/// The functions that migration 1034 re-creates, each with `pg_notify(`
-/// replaced by `horsies_owe_notice(`.
-const REWRITTEN_FUNCTIONS: [&str; 11] = [
-    "horsies_notify_task_changes",
-    "horsies_notify_task_status_change",
-    "horsies_notify_worker_state_change",
-    "horsies_notify_workflow_status_change",
-    "horsies_complete_task_fused",
-    "horsies_finish_failed_attempt",
-    "horsies_release_claims",
-    "horsies_workflow_node_apply",
-    "horsies_move_task_to_history",
-    "horsies_move_tasks_to_history",
-    "horsies_cancel_task",
-];
-
-/// The definition of each function named in `$1`, by its signature.
-const DEFINITIONS_SQL: &str = "
-    SELECT p.oid::regprocedure::text, pg_get_functiondef(p.oid)
-    FROM pg_proc AS p
-    WHERE p.proname = ANY($1) AND p.pronamespace = current_schema()::regnamespace
-";
 
 /// The signature of each function of the schema whose source calls
 /// `pg_notify`.
@@ -160,82 +129,12 @@ async fn refusal(session: &Session, statement: &str, parameters: &[&(dyn ToSql +
         .unwrap_or_else(|| panic!("not a server error: {error}"))
 }
 
-/// Runs `text` on `database` as one simple-query message.
-///
-/// # Panics
-///
-/// When a statement fails, with `name` and the server error.
-async fn apply(database: &TestDatabase, name: &str, text: &str) {
-    database
-        .client()
-        .batch_execute(text)
-        .await
-        .unwrap_or_else(|error| panic!("{name}: {}", describe(&error)));
-}
-
-/// The definition of each function of [`REWRITTEN_FUNCTIONS`] on `database`,
-/// by signature.
-async fn definitions(database: &TestDatabase) -> BTreeMap<String, String> {
-    let names: Vec<&str> = REWRITTEN_FUNCTIONS.to_vec();
-    database
-        .client()
-        .query(DEFINITIONS_SQL, &[&names])
-        .await
-        .unwrap_or_else(|error| panic!("read the definitions: {}", describe(&error)))
-        .iter()
-        .map(|row| (row.get(0), row.get(1)))
-        .collect()
-}
-
-/// Each function that migration 1034 re-creates is its definition before
-/// the migration with `pg_notify(` replaced by `horsies_owe_notice(`: same
-/// arguments, same result, same properties, every other statement the same.
-/// After the migration, only the drain calls `pg_notify`.
+/// On the baseline schema, only `horsies_send_owed_notices` calls `pg_notify`.
 #[tokio::test]
-async fn each_rewritten_function_is_its_last_definition_with_owed_notices() {
-    let database = TestDatabase::create_empty().await;
-    let version = NOTICES_AFTER_THE_COMMIT_MIGRATION_VERSION;
-    apply(
-        &database,
-        "the chain before 1034",
-        &chain_sql_before(version),
-    )
-    .await;
-    let before = definitions(&database).await;
-    let migration: String = migration_sql_file_texts()
-        .into_iter()
-        .filter(|(file_version, _, _)| *file_version == version)
-        .map(|(_, _, text)| text)
-        .collect();
-    apply(&database, "migration 1034", &migration).await;
-    let after = definitions(&database).await;
-
-    let named: BTreeSet<&str> = before
-        .keys()
-        .map(|signature| signature.split('(').next().unwrap_or(signature.as_str()))
-        .collect();
-    let expected: BTreeSet<&str> = REWRITTEN_FUNCTIONS.into_iter().collect();
-    assert_eq!(
-        named, expected,
-        "every rewritten function exists before 1034"
-    );
-    assert_eq!(
-        before.keys().collect::<Vec<_>>(),
-        after.keys().collect::<Vec<_>>(),
-        "1034 keeps every signature"
-    );
-    for (signature, old) in &before {
-        assert!(
-            old.contains("pg_notify("),
-            "{signature} called pg_notify before 1034"
-        );
-        assert_eq!(
-            after[signature],
-            old.replace("pg_notify(", "horsies_owe_notice("),
-            "{signature}: the 1034 definition is the last one with the owed notice"
-        );
-    }
-    let notifying: Vec<String> = database
+async fn only_the_drain_calls_pg_notify() {
+    let database = BaselineDatabase::create(&[]).await;
+    let session = database.session().await;
+    let notifying: Vec<String> = session
         .client()
         .query(NOTIFYING_FUNCTIONS_SQL, &[])
         .await
