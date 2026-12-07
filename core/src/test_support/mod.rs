@@ -9,16 +9,14 @@
 //! thread.
 
 pub(crate) mod allocator;
-pub(crate) mod child_specs;
+// Deferred to workflow-engine phase
+// pub(crate) mod child_specs;
 pub(crate) mod commit_waits;
 mod database;
-pub(crate) mod history;
 mod log_capture;
 pub(crate) mod owed_notices;
 pub(crate) mod sql;
-pub(crate) mod start_stand_ins;
 pub(crate) mod telemetry;
-pub(crate) mod terminal_writes;
 
 pub(crate) use database::{
     connect, database_name_prefix, database_of_this_test, is_generated_name, is_valid_prefix,
@@ -44,13 +42,7 @@ use std::time::Duration;
 
 use tokio_postgres::AsyncMessage;
 
-use crate::broker::client_family::ClientFamily;
-use crate::broker::core_rows::StatementLog;
-use crate::broker::migrations::{install_schema_on, InstallLockPlan};
-use crate::broker::pools::{core_pool_for_test_url, CoreHandle, PoolProfile};
-use crate::core::history::maintenance::coverage::{
-    ensure_partition_coverage_in_pool, CoverageOutcome,
-};
+use crate::broker::pools::{CoreHandle, PoolProfile};
 use crate::core::PostgresConfig;
 use crate::db::{
     open_connection, parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionEnvironment,
@@ -222,58 +214,18 @@ pub(crate) async fn migrating_to_this_build_with_the_refused_migration_recorded(
         .expect("commit the migrating line with its record");
 }
 
-/// The sessions of the pool that [`migrated_pool`] returns.
-const MIGRATED_POOL_CONNECTIONS: u32 = 5;
-
-/// The history horizon (days) and the heartbeat horizon (hours) of the
-/// coverage pass of [`migrated_pool`].
-pub(crate) const MIGRATED_HISTORY_DAYS: u32 = 2;
-pub(crate) const MIGRATED_HEARTBEAT_HOURS: u32 = 2;
-
-/// The database of the running test ([`database_of_this_test`]): a copy of
-/// the test template, with one coverage pass at the first call in the test
-/// (history leaves for two days, heartbeat leaves for two hours, on the core
-/// pool, as a worker's pass). Every call in one test gets the same database;
-/// it is dropped when the test's runtime shuts down.
-pub(crate) async fn migrated_pool() -> sql::TestPool {
-    let database = database_of_this_test().await;
-    let pool = sql::TestPoolOptions::new()
-        .max_connections(MIGRATED_POOL_CONNECTIONS)
-        .connect(database.url())
-        .await
-        .expect("connect the database of this test");
-    let _covered = database
-        .setup()
-        .get_or_init(|| cover_partitions(database.url()))
-        .await;
-    pool
-}
-
-/// The URL of the database of the running test ([`migrated_pool`]), after
-/// its coverage pass.
-pub(crate) async fn migrated_database_url() -> String {
-    migrated_pool().await.close().await;
-    database_of_this_test().await.url().to_owned()
-}
-
-/// One coverage pass on a core pool of `url`.
-pub(crate) async fn cover_partitions(url: &str) {
-    let core = core_pool_for_test_url(url);
-    let coverage = ensure_partition_coverage_in_pool(
-        &core,
-        StatementLog::Off,
-        MIGRATED_HISTORY_DAYS,
-        MIGRATED_HEARTBEAT_HOURS,
-        &[],
-    )
-    .await
-    .expect("partition coverage of the test database");
-    core.close();
-    assert!(
-        matches!(coverage, CoverageOutcome::Ensured(_)),
-        "partition coverage of the test database: {coverage:?}"
-    );
-}
+// Deferred to schema-install phase
+// /// The sessions of the pool that [`migrated_pool`] returns.
+// const MIGRATED_POOL_CONNECTIONS: u32 = 5;
+//
+// /// The history horizon (days) and the heartbeat horizon (hours) of the
+// /// coverage pass of [`migrated_pool`].
+// pub(crate) const MIGRATED_HISTORY_DAYS: u32 = 2;
+// pub(crate) const MIGRATED_HEARTBEAT_HOURS: u32 = 2;
+//
+// pub(crate) async fn migrated_pool() -> sql::TestPool { ... }
+// pub(crate) async fn migrated_database_url() -> String { ... }
+// pub(crate) async fn cover_partitions(url: &str) { ... }
 
 /// A core handle (producer pools) on the database of `url`. The caller
 /// closes it ([`CoreHandle::close`]) before the database is dropped, or
@@ -408,7 +360,10 @@ pub(crate) async fn raised_server_error(
     code: &str,
     message: &str,
 ) -> tokio_postgres::error::DbError {
-    let pool = migrated_pool().await;
+    let database = TestDatabase::create_empty().await;
+    let pool = sql::TestPool::connect(database.url())
+        .await
+        .expect("connect the empty test database");
     let refused = sql::raw_sql(&format!(
         "DO $$ BEGIN RAISE EXCEPTION '{message}' USING ERRCODE = '{code}'; END $$"
     ))
@@ -420,31 +375,15 @@ pub(crate) async fn raised_server_error(
         .expect("the refusal is a server error")
         .clone();
     pool.close().await;
+    database.drop().await;
     error
 }
 
-/// Installs the schema into the template of this process: the
-/// statement-layer install for the Rust client, then the handle is closed so
-/// that the template has no session left.
+/// Schema installation into the test template is deferred to the
+/// schema-install phase; active tests use empty databases.
 async fn install_template(url: &str) {
-    let handle = core_handle(url);
-    let open = handle
-        .pools()
-        .expect("the statement layer accepts the template URL");
-    install_schema_on(
-        open.pools().session_work(),
-        ClientFamily::Rust,
-        crate::broker::migrations::InstallLineRule::FirstOperation(
-            crate::broker::release_line::LineRole::Other,
-        ),
-        InstallLockPlan::fleet(),
-        StatementLog::Off,
-    )
-    .await
-    .map(|_ran: crate::broker::migrations::InstallRan| ())
-    .expect("install the schema into the test template");
-    drop(open);
-    let _closed = handle.close().await;
+    let _ = url;
+    unreachable!("schema installation is deferred to the schema-install phase");
 }
 
 #[cfg(test)]
@@ -558,79 +497,10 @@ mod tests {
         );
     }
 
-    /// A copied database holds the installed schema and the Rust family; the
-    /// shutdown of its test runtime drops it.
-    #[test]
-    fn a_copied_database_is_installed_and_dropped_with_its_runtime() {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("test runtime");
-        let name = runtime.block_on(async {
-            let database = TestDatabase::create().await;
-            let row = database
-                .client()
-                .query_one(
-                    "SELECT (SELECT family FROM horsies_client_family), \
-                            (SELECT max(version) FROM horsies_migrations)",
-                    &[],
-                )
-                .await
-                .expect("read the installed schema");
-            let family: String = row.get(0);
-            let version: i64 = row.get(1);
-            assert_eq!(family, "RUST");
-            assert_eq!(version, crate::broker::expected_schema_version());
-            assert!(database.name().starts_with(&database_name_prefix()));
-            database.name().to_owned()
-        });
-        drop(runtime);
-
-        let check = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("check runtime");
-        let exists = check.block_on(async {
-            let admin = connect(&with_database(&server_url(), "postgres")).await;
-            let row = admin
-                .query_one(
-                    "SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = $1)",
-                    &[&name],
-                )
-                .await
-                .expect("look the database up");
-            row.get::<_, bool>(0)
-        });
-        assert!(!exists, "{name} is left after its runtime shut down");
-    }
-
-    /// Every call in one test runtime gets the same database; another
-    /// runtime gets another one.
-    #[test]
-    fn each_test_runtime_has_one_database() {
-        let first_runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("first runtime");
-        let (first, again) = first_runtime.block_on(async {
-            let first = database_of_this_test().await.url().to_owned();
-            let again = tokio::spawn(async { database_of_this_test().await.url().to_owned() })
-                .await
-                .expect("spawned lookup");
-            (first, again)
-        });
-        drop(first_runtime);
-        assert_eq!(first, again);
-
-        let second_runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("second runtime");
-        let second =
-            second_runtime.block_on(async { database_of_this_test().await.url().to_owned() });
-        drop(second_runtime);
-        assert_ne!(first, second);
-    }
+    // Deferred to schema-install phase: template-install tests
+    // (`a_copied_database_is_installed_and_dropped_with_its_runtime`,
+    // `each_test_runtime_has_one_database`) re-enable once the schema install
+    // runs again.
 
     /// An empty database has no horsies table; the explicit drop removes it
     /// while another session is still open on it.

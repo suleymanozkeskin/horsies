@@ -1367,7 +1367,7 @@ mod kept_session_tests {
     use crate::db::{
         CheckoutClass, IsolationLevel, PooledConnection, RollbackOutcome, TypedStatement,
     };
-    use crate::test_support::migrated_database_url;
+    use crate::test_support::TestDatabase;
 
     /// The value of `jit` on the connection and where it comes from.
     const JIT_SETTING: TypedStatement = TypedStatement::new(
@@ -1437,7 +1437,8 @@ mod kept_session_tests {
     /// both, and the setting stays.
     #[tokio::test]
     async fn a_kept_session_runs_without_jit_after_a_transaction_rolls_back() {
-        let url = migrated_database_url().await;
+        let database = TestDatabase::create_empty().await;
+        let url = database.url().to_owned();
         let pools = open_test_pools(&one_connection_config(&url));
         let mut connection = pools
             .main()
@@ -1458,6 +1459,7 @@ mod kept_session_tests {
         let setting = jit_setting(&mut connection).await;
         drop(connection);
         pools.close();
+        database.drop().await;
 
         assert!(
             matches!(rollback, RollbackOutcome::RolledBack),
@@ -1471,7 +1473,8 @@ mod kept_session_tests {
     /// `application_name`, so the session URL gets a pool of its own.
     #[tokio::test]
     async fn in_transaction_mode_only_the_session_pool_turns_jit_off() {
-        let url = migrated_database_url().await;
+        let database = TestDatabase::create_empty().await;
+        let url = database.url().to_owned();
         let separator = if url.contains('?') { '&' } else { '?' };
         let mut config = one_connection_config(&url);
         config.session_database = crate::core::config::SessionDatabase::Separate {
@@ -1497,6 +1500,7 @@ mod kept_session_tests {
         drop(main_connection);
         drop(session_connection);
         pools.close();
+        database.drop().await;
 
         assert_ne!(main_setting.source, "session", "{main_setting:?}");
         assert_eq!(session_setting, JitSetting::set_off_on_the_session());
@@ -1511,7 +1515,8 @@ mod kept_session_tests {
     /// without a checkout, and the pool keeps no more than `min_size`.
     #[tokio::test]
     async fn a_child_pool_opens_its_kept_connections_without_a_checkout() {
-        let url = migrated_database_url().await;
+        let database = TestDatabase::create_empty().await;
+        let url = database.url().to_owned();
         let mut config = PostgresConfig::from_database_url(&url);
         config.pool_size = 3;
         config.max_overflow = 0;
@@ -1533,6 +1538,7 @@ mod kept_session_tests {
             status = pools.main().status();
         }
         pools.close();
+        database.drop().await;
 
         assert_eq!(status.open, 2, "{status:?}");
         assert_eq!(status.idle, 2, "{status:?}");

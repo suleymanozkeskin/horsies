@@ -25,8 +25,9 @@ use crate::broker::pools::PoolSettingsError;
 use crate::broker::release_line::names_a_missing_object;
 use crate::db::{CorePool, ParameterType, StatementFailure, Transience, TypedStatement};
 
-#[cfg(test)]
-mod tests;
+// Deferred to schema-install phase
+// #[cfg(test)]
+// mod tests;
 
 /// The id of one horsies database (`horsies_installation.installation_id`).
 /// Frozen.

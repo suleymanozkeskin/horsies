@@ -7,7 +7,6 @@
 use std::time::Duration;
 
 use crate::broker::owed_notices::{NoticePump, DRAIN_ROW_LIMIT};
-use crate::broker::PostgresBroker;
 use crate::test_support::sql::{self, TestPool};
 
 /// One drain of the owed notices: `$1` the most rows to take.
@@ -69,21 +68,7 @@ pub(crate) async fn pump_until_idle(pump: &NoticePump) {
     panic!("the pump is still busy: {:?}", pump.counts());
 }
 
-/// Waits until the pump of the open core pools of `broker` runs no drain
-/// ([`pump_until_idle`]), and returns the drains that the pump ran since the
-/// pools opened. Pools that are not open open first, which connects to
-/// nothing.
-///
-/// # Panics
-///
-/// When the core pools cannot be built, or as [`pump_until_idle`].
-pub(crate) async fn settled_drains(broker: &PostgresBroker) -> u64 {
-    let open = broker
-        .core_pools_for_read()
-        .expect("the core pools of the test broker");
-    pump_until_idle(open.notices()).await;
-    open.notices().counts().drains
-}
+// Deferred to task-path phase: `settled_drains`.
 
 /// The round trips of the calls of a span on a broker whose core pools
 /// connect through a counting proxy: `round_trips`, what the proxy counted

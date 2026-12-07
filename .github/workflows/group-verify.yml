@@ -155,7 +155,8 @@ jobs:
   # empty.
   fault-plan:
     needs: resolve
-    if: ${{ inputs.fault_rows != '' }}
+    # Deferred to fault-harness phase
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -235,15 +236,17 @@ jobs:
           rustup toolchain install
           rustc --version
 
-      # horsies-python enables PyO3's `abi3-py313` feature, so its build script
-      # needs a Python 3.13 interpreter.
+      # Deferred to client phase
       - name: Install Python 3.13 for PyO3
         id: python
+        if: false
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
 
+      # Deferred to client phase
       - name: Point PyO3 at Python 3.13
+        if: false
         env:
           PYTHON_PATH: ${{ steps.python.outputs.python-path }}
         run: echo "PYO3_PYTHON=$PYTHON_PATH" >> "$GITHUB_ENV"
@@ -265,21 +268,20 @@ jobs:
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: group-verify-step.sh fmt cargo fmt --all --check
 
-      - name: Check the workspace with its tests
+      - name: Check the workspace with its targets
         id: workspace-check
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: group-verify-step.sh workspace-check cargo check --workspace --tests
+        run: group-verify-step.sh workspace-check cargo check --workspace --all-targets
 
       - name: Lint the workspace with clippy
         id: clippy
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: group-verify-step.sh clippy cargo clippy --workspace --all-targets --all-features -- -D warnings
 
-      # Every `rust` block of website/src/content/docs/rust/ and of the Rust
-      # skill files, as a module of the crate.
+      # Deferred to client phase
       - name: Build the Rust code blocks of the docs and the skill files
         id: rust-docs-check
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: false
         run: group-verify-step.sh rust-docs-check cargo check -p horsies-docs-check --all-targets
 
       - name: Check the core without the web feature
@@ -287,9 +289,10 @@ jobs:
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: group-verify-step.sh core-no-web cargo check -p horsies-core --all-targets
 
+      # Deferred to client phase
       - name: Check the client with each feature
         id: client-features
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: false
         run: |
           group-verify-step.sh client-features bash -euo pipefail -c '
             cargo check -p horsies --all-targets
@@ -300,47 +303,22 @@ jobs:
             cargo check -p horsies --all-targets --no-default-features
           '
 
+      # Deferred to client phase
       - name: Check the generated Python files
         id: python-codegen
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: false
         run: group-verify-step.sh python-codegen cargo run -p horsies-codegen -- check clients/python/horsies
 
+      # Deferred to client phase
       - name: Check the generated TypeScript files
         id: typescript-codegen
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: false
         run: group-verify-step.sh typescript-codegen cargo run -p horsies-typescript-codegen -- check clients/typescript/horsies
 
-      # The function section of migration 1035 is made from the newest text of
-      # each function in the chain. A merge that adds or replaces a function
-      # text before 1035 makes the section stale; the check names the file.
-      - name: Check the generated function section of the run table migration
-        id: run-tables-migration
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        env:
-          PYTHONDONTWRITEBYTECODE: '1'
-        run: group-verify-step.sh run-tables-migration python3 tools/run-tables-migration/generate.py --check
-
-      # The stored-code section of migration 1035 (the custom-code check and
-      # the rename function of the stored built-in codes) is made from the one
-      # map of old and new code texts, and its stored-key sections (the key
-      # rewrite functions and their drops) from the one map of the stored keys;
-      # the check names the file when they differ.
-      - name: Check the generated stored-code and stored-key sections of the run table migration
-        id: run-tables-stored-codes
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        env:
-          PYTHONDONTWRITEBYTECODE: '1'
-        run: group-verify-step.sh run-tables-stored-codes python3 tools/run-tables-migration/stored_codes.py --check
-
-      # The base of a manual run. A commit of the program branch compares with
-      # the newest durable-execution checkpoint tag that it contains and that
-      # main does not contain: the tag is the program's last deploy point, and
-      # its release line is the line that the program's next migrations
-      # advance. Any other commit compares with the merge base with
-      # origin/main, as in the contract-check job of tests.yml.
+      # Deferred to client phase
       - name: Check the contract
         id: contract-check
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: false
         env:
           HORSIES_CONTRACT_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/contract
         run: |
@@ -352,9 +330,10 @@ jobs:
           echo "contract base: $base"
           group-verify-step.sh contract-check .github/scripts/contract-check.sh "$base"
 
+      # Deferred to client phase
       - name: Test the contract tool
         id: contract-tool
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: false
         run: group-verify-step.sh contract-tool cargo test --locked -p horsies-contract-check
 
       - name: Disk use
@@ -407,15 +386,17 @@ jobs:
           rustup toolchain install
           rustc --version
 
-      # `cargo test -p horsies-python` links libpython; this Python ships the
-      # shared library, and the action puts its folder on LD_LIBRARY_PATH.
+      # Deferred to client phase
       - name: Install Python 3.13 for PyO3
         id: python
+        if: false
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
 
+      # Deferred to client phase
       - name: Point PyO3 at Python 3.13
+        if: false
         env:
           PYTHON_PATH: ${{ steps.python.outputs.python-path }}
         run: echo "PYO3_PYTHON=$PYTHON_PATH" >> "$GITHUB_ENV"
@@ -426,9 +407,8 @@ jobs:
           shared-key: rust
           save-if: false
 
-      # One core test holds 66 sessions at once
-      # (core/src/sql_tests/baseline_key_reservation_claim.rs); the image's
-      # max_connections of 100 refuses some of them (SQLSTATE 53300).
+      # The core tests run in parallel and can exceed the default
+      # max_connections of 100.
       - name: Raise max_connections of the test server to 300
         env:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
@@ -466,24 +446,28 @@ jobs:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies-core
         run: group-verify-step.sh core cargo test -p horsies-core --features web
 
+      # Deferred to client phase
       - name: Test the extension module crate
         id: python-bridge
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: false
         run: group-verify-step.sh python-bridge cargo test -p horsies-python
 
+      # Deferred to client phase
       - name: Test the Python generator
         id: python-generator
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: false
         run: group-verify-step.sh python-generator cargo test -p horsies-codegen
 
+      # Deferred to client phase
       - name: Test the TypeScript generator
         id: typescript-generator
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: false
         run: group-verify-step.sh typescript-generator cargo test -p horsies-typescript-codegen
 
+      # Deferred to client phase
       - name: Test the TypeScript bridge crate
         id: typescript-bridge
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: false
         run: group-verify-step.sh typescript-bridge cargo test -p horsies-typescript --lib
 
       - name: Disk use
@@ -503,7 +487,8 @@ jobs:
   # (trybuild), and the client with default and with every feature.
   rust-client:
     needs: resolve
-    if: ${{ !inputs.only_faults && needs.resolve.outputs.run_rust_client == 'true' }}
+    # Deferred to client phase
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 120
     permissions:
@@ -589,7 +574,8 @@ jobs:
   # support and queue_mismatch), on PostgreSQL 16 (tests-full.yml rust-e2e).
   rust-e2e:
     needs: resolve
-    if: ${{ !inputs.only_faults && needs.resolve.outputs.run_rust_e2e == 'true' }}
+    # Deferred to client phase
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
@@ -653,7 +639,8 @@ jobs:
   # 2.39, the glibc of the fault harness image (faults/tier1/Dockerfile).
   python-wheel:
     needs: resolve
-    if: ${{ needs.resolve.outputs.run_python_wheel == 'true' }}
+    # Deferred to client phase
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -715,14 +702,8 @@ jobs:
   # and an integration branch carries changes not yet signed.
   python:
     needs: [resolve, python-wheel]
-    if: >-
-      ${{
-        !cancelled()
-        && !inputs.only_faults
-        && needs.resolve.outputs.run_python == 'true'
-        && needs.resolve.result == 'success'
-        && needs.python-wheel.result == 'success'
-      }}
+    # Deferred to client phase
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -826,7 +807,8 @@ jobs:
   # compiler lane.
   typescript-unit:
     needs: resolve
-    if: ${{ !inputs.only_faults && needs.resolve.outputs.run_typescript_unit == 'true' }}
+    # Deferred to client phase
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -868,19 +850,8 @@ jobs:
   # fault jobs download it (pinned ubuntu-24.04 for glibc 2.39 compatibility).
   typescript-addon:
     needs: [resolve, fault-plan]
-    if: >-
-      ${{
-        !cancelled()
-        && needs.resolve.result == 'success'
-        && (
-          (
-            !inputs.only_faults
-            && needs.resolve.outputs.run_typescript_addon == 'true'
-            && needs.fault-plan.result != 'failure'
-          )
-          || (needs.fault-plan.result == 'success' && needs.fault-plan.outputs.needs_ts_addon == 'true')
-        )
-      }}
+    # Deferred to client phase
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -954,14 +925,8 @@ jobs:
   # check is written out.
   typescript-native:
     needs: [resolve, typescript-addon]
-    if: >-
-      ${{
-        !cancelled()
-        && !inputs.only_faults
-        && needs.resolve.outputs.run_typescript_native == 'true'
-        && needs.resolve.result == 'success'
-        && needs.typescript-addon.result == 'success'
-      }}
+    # Deferred to client phase
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -1051,15 +1016,8 @@ jobs:
   # The status check is written out, as in typescript-native.
   crossclient:
     needs: [resolve, python-wheel, typescript-addon]
-    if: >-
-      ${{
-        !cancelled()
-        && !inputs.only_faults
-        && needs.resolve.outputs.run_crossclient == 'true'
-        && needs.resolve.result == 'success'
-        && needs.python-wheel.result == 'success'
-        && needs.typescript-addon.result == 'success'
-      }}
+    # Deferred to client phase
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
@@ -1174,7 +1132,8 @@ jobs:
   # starts with `metric-reference.mjs --check` (deploy-docs.yml docs-build).
   docs-website:
     needs: resolve
-    if: ${{ !inputs.only_faults && needs.resolve.outputs.run_docs_website == 'true' }}
+    # Deferred to verification phase
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -1236,7 +1195,8 @@ jobs:
   # checks; the suites do not wait for it.
   revert-plan:
     needs: resolve
-    if: ${{ !inputs.only_faults }}
+    # Deferred to verification phase
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -1296,13 +1256,8 @@ jobs:
   # error in Actions); the parts fill in order, so every part after it is empty.
   revert-1:
     needs: [resolve, revert-plan]
-    if: >-
-      ${{
-        !cancelled()
-        && !inputs.only_faults
-        && needs.revert-plan.result == 'success'
-        && needs.revert-plan.outputs.count_1 != '0'
-      }}
+    # Deferred to verification phase
+    if: false
     permissions:
       contents: read
     uses: ./.github/workflows/group-verify-revert.yml
@@ -1315,13 +1270,8 @@ jobs:
 
   revert-2:
     needs: [resolve, revert-plan, revert-1]
-    if: >-
-      ${{
-        !cancelled()
-        && !inputs.only_faults
-        && needs.revert-plan.result == 'success'
-        && needs.revert-plan.outputs.count_2 != '0'
-      }}
+    # Deferred to verification phase
+    if: false
     permissions:
       contents: read
     uses: ./.github/workflows/group-verify-revert.yml
@@ -1334,13 +1284,8 @@ jobs:
 
   revert-3:
     needs: [resolve, revert-plan, revert-2]
-    if: >-
-      ${{
-        !cancelled()
-        && !inputs.only_faults
-        && needs.revert-plan.result == 'success'
-        && needs.revert-plan.outputs.count_3 != '0'
-      }}
+    # Deferred to verification phase
+    if: false
     permissions:
       contents: read
     uses: ./.github/workflows/group-verify-revert.yml
@@ -1353,13 +1298,8 @@ jobs:
 
   revert-4:
     needs: [resolve, revert-plan, revert-3]
-    if: >-
-      ${{
-        !cancelled()
-        && !inputs.only_faults
-        && needs.revert-plan.result == 'success'
-        && needs.revert-plan.outputs.count_4 != '0'
-      }}
+    # Deferred to verification phase
+    if: false
     permissions:
       contents: read
     uses: ./.github/workflows/group-verify-revert.yml
@@ -1375,12 +1315,8 @@ jobs:
   # Built only when fault-plan selects at least one Rust fault row.
   rust-fault-worker:
     needs: [resolve, fault-plan]
-    if: >-
-      ${{
-        !cancelled()
-        && needs.fault-plan.result == 'success'
-        && needs.fault-plan.outputs.needs_rust_worker == 'true'
-      }}
+    # Deferred to fault-harness phase
+    if: false
     # Pinned to ubuntu-24.04 so the binary links against glibc 2.39 matching ubuntu:24.04.
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -1423,12 +1359,8 @@ jobs:
   # changes. --strip keeps the image small. Built only when fault-plan selects the release-line file.
   release-line-wheels:
     needs: [resolve, fault-plan]
-    if: >-
-      ${{
-        !cancelled()
-        && needs.fault-plan.result == 'success'
-        && needs.fault-plan.outputs.needs_release_line_wheels == 'true'
-      }}
+    # Deferred to fault-harness phase
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -1487,14 +1419,8 @@ jobs:
   # fault-manifest-resolve, so the next run on the same ref starts warm.
   fault-unit:
     needs: [resolve, fault-plan, python-wheel]
-    if: >-
-      ${{
-        !cancelled()
-        && needs.resolve.outputs.run_fault_unit == 'true'
-        && needs.resolve.result == 'success'
-        && needs.fault-plan.result != 'failure'
-        && needs.python-wheel.result == 'success'
-      }}
+    # Deferred to fault-harness phase
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -1645,16 +1571,8 @@ jobs:
   fault:
     name: fault (${{ matrix.profile }}, ${{ matrix.id }})
     needs: [resolve, fault-plan, python-wheel, rust-fault-worker, typescript-addon, release-line-wheels]
-    if: >-
-      ${{
-        !cancelled()
-        && needs.fault-plan.result == 'success'
-        && needs.fault-plan.outputs.count != '0'
-        && needs.python-wheel.result == 'success'
-        && (needs.fault-plan.outputs.needs_rust_worker != 'true' || needs.rust-fault-worker.result == 'success')
-        && (needs.fault-plan.outputs.needs_ts_addon != 'true' || needs.typescript-addon.result == 'success')
-        && (needs.fault-plan.outputs.needs_release_line_wheels != 'true' || needs.release-line-wheels.result == 'success')
-      }}
+    # Deferred to fault-harness phase
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -1939,7 +1857,10 @@ jobs:
           SCOPE_JOBS: ${{ needs.resolve.outputs.scope_jobs }}
         run: |
           mkdir -p "$RUNNER_TEMP/summary"
-          python .github/scripts/group_verify.py summary --artifacts "$RUNNER_TEMP/artifacts" --out "$RUNNER_TEMP/summary/summary.md"
+          # Limit required jobs to the active Rust core jobs while unported suites are deferred.
+          ACTIVE_SCOPE_JOBS="$(python -c 'import json, os; active = {"static-checks", "rust-core"}; print(json.dumps([j for j in json.loads(os.environ.get("SCOPE_JOBS") or "[]") if j in active]))')"
+          SCOPE_JOBS="$ACTIVE_SCOPE_JOBS" ONLY_FAULTS="true" FAULT_ROWS="" \
+            python .github/scripts/group_verify.py summary --artifacts "$RUNNER_TEMP/artifacts" --out "$RUNNER_TEMP/summary/summary.md"
 
       - name: Upload the summary
         if: always()

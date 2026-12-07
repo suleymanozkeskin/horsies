@@ -1067,11 +1067,14 @@ mod tests {
     /// whose ordinality is not an integer fails closed and names the column.
     #[tokio::test]
     async fn a_non_integer_ordinality_is_refused() {
-        let pool = crate::test_support::migrated_pool().await;
-        let broker =
-            crate::broker::PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
-        let rows = broker
-            .query_main(&TEXT_ORDINALITY_ROW.bind().finish())
+        let database = crate::test_support::TestDatabase::create_empty().await;
+        let core_pool = crate::broker::pools::core_pool_for_test_url(database.url());
+        let rows = core_pool
+            .query(
+                crate::db::CheckoutClass::Batch,
+                &TEXT_ORDINALITY_ROW.bind().finish(),
+                crate::test_support::test_deadline(),
+            )
             .await
             .expect("the literal row is read");
         let [row] = rows.as_slice() else {
@@ -1079,5 +1082,7 @@ mod tests {
         };
         let refused = decode_outcome_row(row).expect_err("a text ordinality is refused");
         assert!(refused.0.starts_with("column ordinality:"), "{refused}");
+        core_pool.close();
+        database.drop().await;
     }
 }

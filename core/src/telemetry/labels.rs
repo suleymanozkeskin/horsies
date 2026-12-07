@@ -16,11 +16,9 @@
 //! metric handle takes its label values as these types, so a value outside
 //! the set of its label does not type-check.
 
-use crate::broker::claims::UnstartedReleased;
 use crate::catalog::{CodeCatalog, CodeEnum};
 use crate::telemetry::catalog::MetricId;
 use crate::worker::executor::protocol::StopReason;
-use crate::worker::executor::slots::outcome::WriteStage;
 use crate::{
     ContractCode, Execution, OperationalCode, OutcomeCode, RetrievalCode, TaskAttemptOutcome,
     TaskSendErrorCode, UNDECLARED_LABEL,
@@ -327,6 +325,26 @@ impl LabelValue for StopReason {
     }
 }
 
+/// Stage of a finalize retry write (deferred to task-path phase).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum WriteStage {
+    PhaseOne,
+    TimeoutWrite,
+    CrashRecovery,
+    UnstartedRelease,
+}
+
+impl WriteStage {
+    pub(crate) fn log_name(self) -> &'static str {
+        match self {
+            Self::PhaseOne => "phase1_persist",
+            Self::TimeoutWrite => "timeout_write",
+            Self::CrashRecovery => "future",
+            Self::UnstartedRelease => "unstarted_release",
+        }
+    }
+}
+
 /// The `stage` label of `horsies.finalize.retries`: the stage names of the
 /// finalize log lines.
 impl LabelValue for WriteStage {
@@ -345,6 +363,13 @@ impl LabelValue for WriteStage {
             Self::UnstartedRelease => 3,
         }
     }
+}
+
+/// Source state of a released unstarted attempt (deferred to task-path phase).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum UnstartedReleased {
+    FromClaimed,
+    FromRunning,
 }
 
 /// The `from` label of `horsies.finalize.unstarted_released`: the status

@@ -4,9 +4,7 @@
 //! the Rust type of the field.
 
 use crate::broker::error::BrokerError;
-use crate::broker::health::{ListedWorkerStateRow, StoredWorkerState};
-use crate::broker::row::task::{ExpiredTaskRow, StaleTaskRow, TaskAttemptRow, TaskInfoRow};
-use crate::broker::task_lists::{ListEnd, ListRow};
+use crate::broker::row::task::{TaskAttemptRow, TaskInfoRow};
 use crate::db::{
     BoundStatement, CheckoutClass, CorePool, DiscardReason, FromSql, NotSentCause, PartitionDdl,
     PooledConnection, RollbackOutcome, Row, StatementFailure, Transaction, TypedStatement,
@@ -241,94 +239,6 @@ pub(crate) fn one_row(rows: Vec<Row>, statement: &TypedStatement) -> Result<Row,
     })
 }
 
-/// Reads one row of a list function: `row_kind` `TASK` through `task`, or
-/// the `LIST_END` row from `list_state` and `row_bound`.
-fn list_row<T>(
-    row: &Row,
-    statement: &TypedStatement,
-    task: fn(&Row, &TypedStatement) -> Result<T, RowDecodeError>,
-) -> Result<ListRow<T>, RowDecodeError> {
-    let shape = |reason: String| RowDecodeError::Shape {
-        statement: statement.name(),
-        reason,
-    };
-    let kind: String = column(row, statement, "row_kind")?;
-    match kind.as_str() {
-        "TASK" => Ok(ListRow::Task(task(row, statement)?)),
-        "LIST_END" => {
-            let state: String = column(row, statement, "list_state")?;
-            match state.as_str() {
-                "COMPLETE" => Ok(ListRow::End(ListEnd::Complete)),
-                "TRUNCATED" => {
-                    let bound: i32 = column(row, statement, "row_bound")?;
-                    let bound = usize::try_from(bound)
-                        .map_err(|_| shape(format!("row_bound {bound} is negative")))?;
-                    Ok(ListRow::End(ListEnd::Truncated { bound }))
-                }
-                other => Err(shape(format!("unknown list_state {other:?}"))),
-            }
-        }
-        other => Err(shape(format!("unknown row_kind {other:?}"))),
-    }
-}
-
-/// Reads one row of `horsies_list_stale_tasks`.
-pub(crate) fn stale_list_row(
-    row: &Row,
-    statement: &TypedStatement,
-) -> Result<ListRow<StaleTaskRow>, RowDecodeError> {
-    list_row(row, statement, stale_task_row)
-}
-
-/// Reads one row of `horsies_list_expired_tasks`.
-pub(crate) fn expired_list_row(
-    row: &Row,
-    statement: &TypedStatement,
-) -> Result<ListRow<ExpiredTaskRow>, RowDecodeError> {
-    list_row(row, statement, expired_task_row)
-}
-
-/// Reads a [`StaleTaskRow`] from a `TASK` row of the stale list.
-fn stale_task_row(row: &Row, statement: &TypedStatement) -> Result<StaleTaskRow, RowDecodeError> {
-    Ok(StaleTaskRow {
-        task_id: column(row, statement, "task_id")?,
-        task_name: column(row, statement, "task_name")?,
-        worker_hostname: column(row, statement, "worker_hostname")?,
-        worker_pid: column(row, statement, "worker_pid")?,
-        worker_process_name: column(row, statement, "worker_process_name")?,
-        started_at: column(row, statement, "started_at")?,
-        // The output column of `horsies_list_stale_tasks` keeps its schema
-        // name `last_heartbeat`.
-        last_heartbeat_at: column(row, statement, "last_heartbeat")?,
-    })
-}
-
-/// Reads an [`ExpiredTaskRow`] from a `TASK` row of the expired list.
-fn expired_task_row(
-    row: &Row,
-    statement: &TypedStatement,
-) -> Result<ExpiredTaskRow, RowDecodeError> {
-    // The statement gives the interval as whole microseconds, in the
-    // column `expired_for_us`. A deadline that passed is never negative.
-    let expired_for_micros: i64 = column(row, statement, "expired_for_us")?;
-    let expired_for = u64::try_from(expired_for_micros)
-        .map(std::time::Duration::from_micros)
-        .map_err(|_| RowDecodeError::Shape {
-            statement: statement.name(),
-            reason: format!("expired_for_us {expired_for_micros} is negative"),
-        })?;
-    Ok(ExpiredTaskRow {
-        task_id: column(row, statement, "task_id")?,
-        task_name: column(row, statement, "task_name")?,
-        queue: column(row, statement, "queue_name")?,
-        priority: column(row, statement, "priority")?,
-        sent_at: column(row, statement, "sent_at")?,
-        enqueued_at: column(row, statement, "enqueued_at")?,
-        good_until: column(row, statement, "good_until")?,
-        expired_for,
-    })
-}
-
 /// Reads a [`TaskInfoRow`].
 pub(crate) fn task_info_row(
     row: &Row,
@@ -380,49 +290,7 @@ pub(crate) fn task_attempt_row(
     })
 }
 
-/// Reads a [`StoredWorkerState`]: the stored row, before
-/// [`StoredWorkerState::into_snapshot`] reads its JSON columns.
-pub(crate) fn stored_worker_state(
-    row: &Row,
-    statement: &TypedStatement,
-) -> Result<StoredWorkerState, RowDecodeError> {
-    Ok(StoredWorkerState {
-        worker_id: column(row, statement, "worker_id")?,
-        snapshot_at: column(row, statement, "snapshot_at")?,
-        hostname: column(row, statement, "hostname")?,
-        pid: column(row, statement, "pid")?,
-        processes: column(row, statement, "processes")?,
-        max_claim_batch: column(row, statement, "max_claim_batch")?,
-        max_claim_per_worker: column(row, statement, "max_claim_per_worker")?,
-        cluster_wide_cap: column(row, statement, "cluster_wide_cap")?,
-        queues: column(row, statement, "queues")?,
-        queue_priorities: column(row, statement, "queue_priorities")?,
-        queue_max_concurrency: column(row, statement, "queue_max_concurrency")?,
-        recovery_config: column(row, statement, "recovery_config")?,
-        tasks_running: column(row, statement, "tasks_running")?,
-        tasks_claimed: column(row, statement, "tasks_claimed")?,
-        memory_usage_mb: column(row, statement, "memory_usage_mb")?,
-        memory_percent: column(row, statement, "memory_percent")?,
-        cpu_percent: column(row, statement, "cpu_percent")?,
-        children_memory_mb: column(row, statement, "children_memory_mb")?,
-        worker_started_at: column(row, statement, "worker_started_at")?,
-        slots_down: column(row, statement, "slots_down")?,
-        class_capacity: column(row, statement, "class_capacity")?,
-        profile_name: column(row, statement, "profile_name")?,
-    })
-}
-
-/// Reads a [`ListedWorkerStateRow`]: a row of the worker list statement,
-/// with its `read_at`.
-pub(crate) fn listed_worker_state_row(
-    row: &Row,
-    statement: &TypedStatement,
-) -> Result<ListedWorkerStateRow, RowDecodeError> {
-    Ok(ListedWorkerStateRow {
-        stored: stored_worker_state(row, statement)?,
-        read_at: column(row, statement, "read_at")?,
-    })
-}
+// Deferred to observability phase: `stored_worker_state` and `listed_worker_state_row`.
 
 /// Reads every row with `read`; the first row that does not read is the
 /// error.

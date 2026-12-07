@@ -49,13 +49,8 @@ use crate::catalog::{CodeCatalog, CodeEnum};
 use crate::core::history::ddl::classes::DEFAULT_RETENTION_CLASS_KEY;
 use crate::core::lifecycle::OutcomeDecodeError;
 use crate::core::task::send_types::{TaskSendError, TaskSendPayload};
-use crate::core::workflow::start_types::{StartRefusalCause, WorkflowStartError};
 use crate::failure_cause::FailureCause;
-use crate::monitoring::{
-    HistoryContractSource, MonitoringQueryError, MonitoringQueryErrorSource, TaskActionError,
-};
-use crate::workflow_engine::error::WorkflowError;
-use crate::{DatabaseOperationError, DatabaseOperationFailedCode, WorkflowHandleError};
+use crate::{DatabaseOperationError, DatabaseOperationFailedCode};
 
 /// The type of an instance field of a generated class.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -283,28 +278,7 @@ impl ExceptionCause for BrokerError {
     }
 }
 
-/// A workflow engine error is the core's class of its cause, with its text
-/// and its retry rule. A broker error inside it is that broker error, with
-/// the broker error's own text: the exception of a failed connect and of a
-/// failed statement of a workflow step is the same as for any broker
-/// operation.
-impl ExceptionCause for WorkflowError {
-    fn exception_value(&self) -> ExceptionValue {
-        match self {
-            Self::Broker(error) => error.exception_value(),
-            Self::Serialization(_)
-            | Self::WorkflowNotFound { .. }
-            | Self::InvalidStatus(_)
-            | Self::Validation(_)
-            | Self::StepContract(_)
-            | Self::ChildSpecSource(_) => ExceptionValue::CoreFailure {
-                text: self.to_string(),
-                retryable: self.is_retryable(),
-                cause: self.failure_cause(),
-            },
-        }
-    }
-}
+// Deferred to workflow-engine phase: `ExceptionCause for WorkflowError`.
 
 /// What a broker operation met is the core's class of its cause, with its
 /// own text and its retry rule; a broker error inside it is that broker
@@ -313,30 +287,18 @@ impl ExceptionCause for BrokerOperationSource {
     fn exception_value(&self) -> ExceptionValue {
         match self {
             Self::Broker(error) => error.exception_value(),
-            Self::ClassRead(_)
-            | Self::Snapshot(_)
-            | Self::Listen(_)
-            | Self::TaskInfoMoved { .. }
-            | Self::ArgumentUnreadable(_) => ExceptionValue::CoreFailure {
-                text: self.to_string(),
-                retryable: self.is_retryable(),
-                cause: self.failure_cause(),
-            },
+            Self::Listen(_) | Self::TaskInfoMoved { .. } | Self::ArgumentUnreadable(_) => {
+                ExceptionValue::CoreFailure {
+                    text: self.to_string(),
+                    retryable: self.is_retryable(),
+                    cause: self.failure_cause(),
+                }
+            }
         }
     }
 }
 
-/// The error of a monitoring read is the core's class of its cause, with
-/// its text and its retry rule.
-impl ExceptionCause for MonitoringQueryErrorSource {
-    fn exception_value(&self) -> ExceptionValue {
-        ExceptionValue::CoreFailure {
-            text: self.to_string(),
-            retryable: self.is_retryable(),
-            cause: self.failure_cause(),
-        }
-    }
-}
+// Deferred to observability phase: `ExceptionCause for MonitoringQueryErrorSource`.
 
 /// The error that refused a value is its broker error's exception; a check
 /// of the core is `NoCause()`.
@@ -368,27 +330,8 @@ impl ExceptionCause for BrokerRefusalCause {
     }
 }
 
-/// The workflow error that refused a start is that error's exception; a
-/// check of the client or the core is `NoCause()`.
-impl ExceptionCause for StartRefusalCause {
-    fn exception_value(&self) -> ExceptionValue {
-        match self {
-            Self::Error(error) => error.exception_value(),
-            Self::Check => ExceptionValue::NoCause,
-        }
-    }
-}
-
-/// Stored history data outside the read contract is a
-/// `HistoryContractError` with the error's text.
-impl ExceptionCause for HistoryContractSource {
-    fn exception_value(&self) -> ExceptionValue {
-        ExceptionValue::Generated {
-            class: HISTORY_CONTRACT_ERROR,
-            text: self.to_string(),
-        }
-    }
-}
+// Deferred to workflow-engine and observability phases:
+// `ExceptionCause for StartRefusalCause`, `ExceptionCause for HistoryContractSource`.
 
 /// A row outside the wire contract is an `OutcomeDecodeError` with the
 /// error's text.
@@ -464,11 +407,9 @@ pub struct CodeSubset {
 /// Every error catalog that the clients get, in render order.
 pub const ERROR_CATALOGS: &[ErrorCatalog] = &[
     <DatabaseOperationError as ErrorEnum>::ERROR_CATALOG,
-    <WorkflowHandleError as ErrorEnum>::ERROR_CATALOG,
-    <MonitoringQueryError as ErrorEnum>::ERROR_CATALOG,
-    <TaskActionError as ErrorEnum>::ERROR_CATALOG,
+    // Deferred to workflow-engine and observability phases:
+    // WorkflowHandleError, MonitoringQueryError, TaskActionError, WorkflowStartError
     <TaskSendError as ErrorEnum>::ERROR_CATALOG,
-    <WorkflowStartError as ErrorEnum>::ERROR_CATALOG,
 ];
 
 /// The type of a field of a generated record class.
@@ -1193,31 +1134,6 @@ mod tests {
             conflict.error_code(),
             crate::DatabaseErrorCode::IdempotencyKeyConflict
         );
-        let refused = TaskActionError::NotCancellable {
-            message: "refused".to_owned(),
-            task_id: uuid::Uuid::nil(),
-            current_status: crate::TaskStatus::Completed,
-        };
-        assert_eq!(refused.type_name(), "TaskActionNotCancellable");
-        assert_eq!(
-            refused.error_code(),
-            crate::monitoring::TaskActionErrorCode::TaskNotCancellable
-        );
-    }
-
-    /// A statement that the server refused with a statement timeout
-    /// (SQLSTATE 57014), with the server's primary message.
-    async fn statement_timeout() -> BrokerError {
-        BrokerError::Statement(crate::db::StatementFailure::StatementRefused {
-            statement: "test_statement",
-            cause: crate::db::RefusalCause::Server(Box::new(
-                crate::test_support::raised_server_error(
-                    "57014",
-                    "canceling statement due to statement timeout",
-                )
-                .await,
-            )),
-        })
     }
 
     const TASK: Uuid = Uuid::from_u128(0x3f9c_1a2b_4d5e_4f60_8a71_b2c3_d4e5_f607);
@@ -1240,167 +1156,6 @@ mod tests {
             .collect()
     }
 
-    /// One value of each variant of the task action catalog.
-    fn every_task_action_error() -> Vec<TaskActionError> {
-        vec![
-            TaskActionError::NotFound {
-                message: format!("Task {TASK} does not exist."),
-                task_id: TASK,
-            },
-            TaskActionError::NotCancellable {
-                message: format!("Task {TASK} cannot be cancelled from status COMPLETED."),
-                task_id: TASK,
-                current_status: crate::TaskStatus::Completed,
-            },
-            TaskActionError::IsWorkflowTask {
-                message: format!(
-                    "Task {TASK} belongs to a workflow; use the workflow actions instead."
-                ),
-                task_id: TASK,
-                current_status: crate::TaskStatus::Pending,
-            },
-            TaskActionError::cancel_failed(
-                TASK,
-                BrokerError::ConnectionFailed("refused".to_owned()),
-            ),
-            TaskActionError::cancel_outcome_unknown(
-                TASK,
-                crate::db::StatementFailure::OutcomeUnknown {
-                    statement: "cancel_task",
-                    cause: crate::db::UnknownOutcomeCause::NoReplyWithinBound {
-                        bound: std::time::Duration::from_secs(1),
-                        grace: std::time::Duration::from_secs(1),
-                        cancel: crate::db::CancelRequestOutcome::Sent,
-                    },
-                },
-            ),
-            TaskActionError::StoredDataInvalid {
-                message: "Task cancel failed: stored data does not parse: \
-                          terminalization outcome decode failed: observed_status NOT_KNOWN"
-                    .to_owned(),
-                task_id: TASK,
-                cause: OutcomeDecodeError("observed_status NOT_KNOWN".to_owned()),
-            },
-        ]
-    }
-
-    /// The values of each task action name the instance slots of its class,
-    /// in the class's order, and the values cover every class.
-    #[test]
-    fn the_values_of_each_task_action_name_the_instance_slots_of_its_class() {
-        let catalog = <TaskActionError as ErrorEnum>::ERROR_CATALOG;
-        let errors = every_task_action_error();
-        for error in &errors {
-            let class = catalog
-                .classes
-                .iter()
-                .find(|class| class.type_name == error.type_name())
-                .unwrap_or_else(|| panic!("no class {}", error.type_name()));
-            let names: Vec<&str> = error.slot_values().iter().map(|slot| slot.name).collect();
-            assert_eq!(names, instance_slot_names(class), "{}", class.type_name);
-        }
-        let covered: HashSet<&str> = errors.iter().map(|error| error.type_name()).collect();
-        let classes: HashSet<&str> = catalog
-            .classes
-            .iter()
-            .map(|class| class.type_name)
-            .collect();
-        assert_eq!(covered, classes);
-    }
-
-    /// A refusal gives its message, its task and its status as a member of
-    /// the status catalog.
-    #[test]
-    fn a_refusal_gives_its_message_its_task_and_its_status_as_a_member() {
-        let refused = TaskActionError::NotCancellable {
-            message: "refused".to_owned(),
-            task_id: TASK,
-            current_status: crate::TaskStatus::Completed,
-        };
-        assert_eq!(
-            refused.slot_values(),
-            vec![
-                SlotValue {
-                    name: "message",
-                    value: SlotData::Str("refused"),
-                },
-                SlotValue {
-                    name: "task_id",
-                    value: SlotData::Uuid(TASK),
-                },
-                SlotValue {
-                    name: "current_status",
-                    value: SlotData::CodeMember {
-                        catalog: <crate::TaskStatus as CodeEnum>::CATALOG,
-                        value: "COMPLETED",
-                    },
-                },
-            ]
-        );
-    }
-
-    /// Python's `TaskActionDatabaseOperationFailed` of a cancel that met a broker
-    /// error: the message holds the error's text, and the exception is the
-    /// core's class of each cause with the same text and the error's retry
-    /// rule.
-    #[tokio::test]
-    async fn a_database_failure_builds_its_exception_from_its_cause_for_each_cause() {
-        let cases = [
-            (
-                statement_timeout().await,
-                FailureCause::Server(crate::ServerErrorFacts::of_code(
-                    "57014",
-                    "canceling statement due to statement timeout".to_owned(),
-                )),
-                true,
-            ),
-            (
-                BrokerError::ConnectionFailed("connection refused".to_owned()),
-                FailureCause::Connection,
-                true,
-            ),
-            (
-                BrokerError::ClaimContract("ordinality 3 has no answer".to_owned()),
-                FailureCause::ContractViolation,
-                false,
-            ),
-        ];
-        for (cause, expected_cause, expected_retryable) in cases {
-            let text = cause.to_string();
-            let failed = TaskActionError::cancel_failed(TASK, cause);
-            let message = format!("Task cancel failed: {text}");
-            assert_eq!(failed.message(), message);
-            assert_eq!(failed.retryable(), expected_retryable, "{text}");
-            assert_eq!(failed.failure_cause(), expected_cause, "{text}");
-            assert_eq!(
-                failed.slot_values(),
-                vec![
-                    SlotValue {
-                        name: "message",
-                        value: SlotData::Str(&message),
-                    },
-                    SlotValue {
-                        name: "retryable",
-                        value: SlotData::Bool(expected_retryable),
-                    },
-                    SlotValue {
-                        name: "task_id",
-                        value: SlotData::Uuid(TASK),
-                    },
-                    SlotValue {
-                        name: "cause",
-                        value: SlotData::Exception(ExceptionValue::CoreFailure {
-                            text: text.clone(),
-                            retryable: expected_retryable,
-                            cause: expected_cause.clone(),
-                        }),
-                    },
-                ],
-                "{text}"
-            );
-        }
-    }
-
     /// Python's `TaskActionStoredDataInvalid`: the exception is
     /// `OutcomeDecodeError` with the decode error's text.
     #[test]
@@ -1413,19 +1168,6 @@ mod tests {
                 text: "terminalization outcome decode failed: observed_status NOT_KNOWN".to_owned(),
             }
         );
-        let invalid = every_task_action_error()
-            .into_iter()
-            .find(|error| matches!(error, TaskActionError::StoredDataInvalid { .. }))
-            .expect("the list holds the stored data refusal");
-        assert_eq!(
-            invalid.slot_values().last(),
-            Some(&SlotValue {
-                name: "cause",
-                value: SlotData::Exception(cause.exception_value()),
-            })
-        );
-        assert_eq!(invalid.failure_cause(), FailureCause::ContractViolation);
-        assert!(!invalid.retryable());
     }
 
     /// The exception classes are Python's: `OutcomeDecodeError` with its
@@ -1446,276 +1188,13 @@ mod tests {
         );
     }
 
-    /// One value of each variant of the monitoring query catalog: a failed
-    /// connect, and a history row that breaks the read contract.
-    fn every_monitoring_query_error() -> Vec<MonitoringQueryError> {
-        vec![
-            MonitoringQueryError::connect_failed(
-                "task list query",
-                BrokerError::ConnectionFailed("connection refused".to_owned()),
-            ),
-            MonitoringQueryError::history(
-                "task detail history read",
-                crate::HistoryError::Contract("bad row".to_owned()),
-            ),
-        ]
-    }
-
-    #[test]
-    fn the_values_of_each_monitoring_query_name_the_instance_slots_of_its_class() {
-        let catalog = <MonitoringQueryError as ErrorEnum>::ERROR_CATALOG;
-        let errors = every_monitoring_query_error();
-        for error in &errors {
-            let class = catalog
-                .classes
-                .iter()
-                .find(|class| class.type_name == error.type_name())
-                .unwrap_or_else(|| panic!("no class {}", error.type_name()));
-            let names: Vec<&str> = error.slot_values().iter().map(|slot| slot.name).collect();
-            assert_eq!(names, instance_slot_names(class), "{}", class.type_name);
-        }
-        let covered: HashSet<&str> = errors.iter().map(|error| error.type_name()).collect();
-        let classes: HashSet<&str> = catalog
-            .classes
-            .iter()
-            .map(|class| class.type_name)
-            .collect();
-        assert_eq!(covered, classes);
-    }
-
-    /// Python's `MonitoringQueryDatabaseOperationFailed` of a failed connect: the
-    /// message names the read and holds the error's text; the exception is
-    /// the core's class of the cause with the same text.
-    #[test]
-    fn a_monitoring_database_failure_builds_its_exception_from_its_source() {
-        let failed = MonitoringQueryError::connect_failed(
-            "task list query",
-            BrokerError::ConnectionFailed("connection refused".to_owned()),
-        );
-        assert_eq!(
-            failed.slot_values(),
-            vec![
-                SlotValue {
-                    name: "message",
-                    value: SlotData::Str(
-                        "task list query failed: connection failed: connection refused"
-                    ),
-                },
-                SlotValue {
-                    name: "retryable",
-                    value: SlotData::Bool(true),
-                },
-                SlotValue {
-                    name: "cause",
-                    value: SlotData::Exception(ExceptionValue::CoreFailure {
-                        text: "connection failed: connection refused".to_owned(),
-                        retryable: true,
-                        cause: FailureCause::Connection,
-                    }),
-                },
-            ]
-        );
-    }
-
-    /// Python's `MonitoringQueryHistoryContractViolation`: the message names
-    /// the read and holds the error's text; the exception is a
-    /// `HistoryContractError` with that text.
-    #[test]
-    fn a_history_contract_violation_builds_a_history_contract_error() {
-        let cause = crate::HistoryError::Contract("bad row".to_owned());
-        let text = cause.to_string();
-        let violation = MonitoringQueryError::history("task detail history read", cause);
-        assert_eq!(
-            violation.slot_values(),
-            vec![
-                SlotValue {
-                    name: "message",
-                    value: SlotData::Str(&format!("task detail history read failed: {text}")),
-                },
-                SlotValue {
-                    name: "cause",
-                    value: SlotData::Exception(ExceptionValue::Generated {
-                        class: HISTORY_CONTRACT_ERROR,
-                        text,
-                    }),
-                },
-            ]
-        );
-        assert_eq!(violation.failure_cause(), FailureCause::ContractViolation);
-    }
-
-    const WORKFLOW: Uuid = Uuid::from_u128(0x7a1b_2c3d_4e5f_4061_8273_9a4b_5c6d_7e8f);
-
     /// A refused connect, as the broker reports it.
     fn refused() -> BrokerError {
         BrokerError::ConnectionFailed("refused".to_owned())
     }
 
-    /// One value of each variant of the handle catalog.
-    fn every_handle_error() -> Vec<WorkflowHandleError> {
-        vec![
-            WorkflowHandleError::not_found(WORKFLOW),
-            WorkflowHandleError::connect_failed(
-                &crate::HandleOperation::Status,
-                WORKFLOW,
-                refused(),
-            ),
-            WorkflowHandleError::StoredDataInvalid {
-                message: format!("Status failed for workflow {WORKFLOW}: invalid status: BOGUS"),
-                workflow_id: WORKFLOW,
-                cause: WorkflowError::InvalidStatus("BOGUS".to_owned()),
-            },
-            WorkflowHandleError::ResumeRecoveryFailed {
-                message: format!(
-                    "Workflow {WORKFLOW} resumed; the recovery pass for its tree failed: \
-                     broker error: connection failed: refused"
-                ),
-                workflow_id: WORKFLOW,
-                cause: WorkflowError::Broker(refused()),
-            },
-            WorkflowHandleError::AsyncContext {
-                message: "sync call inside a loop".to_owned(),
-                workflow_id: WORKFLOW,
-            },
-        ]
-    }
-
-    /// The values of each handle error name the instance slots of its
-    /// class, in the class's order, and the values cover every class.
-    #[test]
-    fn the_values_of_each_handle_error_name_the_instance_slots_of_its_class() {
-        let catalog = <WorkflowHandleError as ErrorEnum>::ERROR_CATALOG;
-        let errors = every_handle_error();
-        for error in &errors {
-            let class = catalog
-                .classes
-                .iter()
-                .find(|class| class.type_name == error.type_name())
-                .unwrap_or_else(|| panic!("no class {}", error.type_name()));
-            let names: Vec<&str> = error.slot_values().iter().map(|slot| slot.name).collect();
-            assert_eq!(names, instance_slot_names(class), "{}", class.type_name);
-        }
-        let covered: HashSet<&str> = errors.iter().map(|error| error.type_name()).collect();
-        let classes: HashSet<&str> = catalog
-            .classes
-            .iter()
-            .map(|class| class.type_name)
-            .collect();
-        assert_eq!(covered, classes);
-    }
-
-    /// Python's `WorkflowHandleDatabaseOperationFailed` of a failed connect: the message
-    /// names the operation, the workflow id is its text, and the exception
-    /// is the core's class of the broker error with the broker error's own
-    /// text.
-    #[test]
-    fn a_handle_database_failure_builds_its_exception_from_its_cause() {
-        let failed = WorkflowHandleError::connect_failed(
-            &crate::HandleOperation::Status,
-            WORKFLOW,
-            refused(),
-        );
-        let message = format!("Status failed for workflow {WORKFLOW}: connection failed: refused");
-        assert_eq!(
-            failed.slot_values(),
-            vec![
-                SlotValue {
-                    name: "message",
-                    value: SlotData::Str(&message),
-                },
-                SlotValue {
-                    name: "retryable",
-                    value: SlotData::Bool(true),
-                },
-                SlotValue {
-                    name: "workflow_id",
-                    value: SlotData::UuidText(WORKFLOW),
-                },
-                SlotValue {
-                    name: "cause",
-                    value: SlotData::Exception(ExceptionValue::CoreFailure {
-                        text: "connection failed: refused".to_owned(),
-                        retryable: true,
-                        cause: FailureCause::Connection,
-                    }),
-                },
-            ]
-        );
-    }
-
-    /// The exception of each cause of a workflow engine error: a broker
-    /// error inside it is that broker error with its own text; every other
-    /// error is the core's class of its cause with the error's text and its
-    /// retry rule.
-    #[tokio::test]
-    async fn a_workflow_error_builds_the_core_class_of_its_cause() {
-        let statement = statement_timeout().await;
-        let statement_text = statement.to_string();
-        assert_eq!(
-            WorkflowError::Broker(statement).exception_value(),
-            ExceptionValue::CoreFailure {
-                text: statement_text,
-                retryable: true,
-                cause: FailureCause::Server(crate::ServerErrorFacts::of_code(
-                    "57014",
-                    "canceling statement due to statement timeout".to_owned(),
-                )),
-            }
-        );
-        assert_eq!(
-            WorkflowError::Broker(refused()).exception_value(),
-            ExceptionValue::CoreFailure {
-                text: "connection failed: refused".to_owned(),
-                retryable: true,
-                cause: FailureCause::Connection,
-            }
-        );
-        assert_eq!(
-            WorkflowError::InvalidStatus("BOGUS".to_owned()).exception_value(),
-            ExceptionValue::CoreFailure {
-                text: "invalid status: BOGUS".to_owned(),
-                retryable: false,
-                cause: FailureCause::ContractViolation,
-            }
-        );
-        let not_run = WorkflowError::ChildSpecSource(
-            crate::workflow_engine::child_spec::ChildSpecUnavailable::NotRun {
-                subject: "child build".to_owned(),
-                cause: "callback queue full".to_owned(),
-            },
-        );
-        assert_eq!(
-            not_run.exception_value(),
-            ExceptionValue::CoreFailure {
-                text: not_run.to_string(),
-                retryable: true,
-                cause: not_run.failure_cause(),
-            }
-        );
-    }
-
-    /// Python's `WorkflowHandleResumeRecoveryFailed`: the exception has the text of
-    /// the failure of the recovery pass alone, as in 0.7, not the message
-    /// that names the resume.
-    #[test]
-    fn a_failed_recovery_pass_builds_its_exception_from_its_cause_alone() {
-        let failed = every_handle_error()
-            .into_iter()
-            .find(|error| matches!(error, WorkflowHandleError::ResumeRecoveryFailed { .. }))
-            .expect("the list holds the failed recovery pass");
-        assert_eq!(
-            failed.slot_values().last(),
-            Some(&SlotValue {
-                name: "cause",
-                value: SlotData::Exception(ExceptionValue::CoreFailure {
-                    text: "connection failed: refused".to_owned(),
-                    retryable: true,
-                    cause: FailureCause::Connection,
-                }),
-            })
-        );
-        assert!(!failed.retryable());
-    }
+    // Deferred to workflow-engine and observability phases:
+    // tests for TaskActionError, MonitoringQueryError, WorkflowHandleError, WorkflowError.
 
     /// A stored line above this build's line: the database admits a newer
     /// line.
@@ -1884,27 +1363,6 @@ mod tests {
     /// class of its cause, with the source's own text and its retry rule.
     #[test]
     fn each_source_builds_the_core_class_of_its_cause() {
-        let refused_read = DatabaseOperationError::monitoring_query_refused(
-            "get_execution_class_coverage",
-            crate::broker::class_coverage::ClassReadRefused {
-                reason: "a live snapshot holds no budgets".to_owned(),
-            },
-        );
-        assert_eq!(
-            refused_read.message(),
-            "get_execution_class_coverage refused: a live snapshot holds no budgets"
-        );
-        assert!(!refused_read.retryable());
-        let unreadable = DatabaseOperationError::monitoring_query_failed(
-            "list_worker_states",
-            BrokerOperationSource::Snapshot(crate::broker::health::WorkerStateUnreadable {
-                worker_id: "w1".to_owned(),
-                snapshot_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
-                column: crate::broker::health::WorkerStateColumn::SlotsDown,
-                reason: "not a list".to_owned(),
-            }),
-        );
-        assert!(!unreadable.retryable());
         let moved = DatabaseOperationError::task_info_query_failed(
             TASK,
             BrokerOperationSource::TaskInfoMoved {
@@ -1920,11 +1378,7 @@ mod tests {
             )
         );
         assert!(moved.retryable());
-        for (error, cause) in [
-            (&refused_read, FailureCause::ContractViolation),
-            (&unreadable, FailureCause::ContractViolation),
-            (&moved, FailureCause::PreconditionFailed),
-        ] {
+        for (error, cause) in [(&moved, FailureCause::PreconditionFailed)] {
             let DatabaseOperationError::OperationFailed { cause: source, .. } = error else {
                 panic!("a failed read gives OperationFailed");
             };
@@ -2388,76 +1842,6 @@ mod tests {
         ]
     }
 
-    /// One value of each workflow start class.
-    fn every_start_error() -> Vec<WorkflowStartError> {
-        let name = || "report".to_owned();
-        vec![
-            WorkflowStartError::ValidationFailed {
-                message: "refused".to_owned(),
-                workflow_name: name(),
-                workflow_id: WORKFLOW,
-                cause: StartRefusalCause::Check,
-            },
-            WorkflowStartError::id_conflict("report", WORKFLOW, "other".to_owned()),
-            WorkflowStartError::CommandConflict {
-                message: "another command".to_owned(),
-                workflow_name: name(),
-                workflow_id: WORKFLOW,
-            },
-            WorkflowStartError::EnqueueFailed {
-                message: "failed".to_owned(),
-                retryable: true,
-                workflow_name: name(),
-                workflow_id: WORKFLOW,
-                cause: Box::new(WorkflowError::Broker(refused())),
-            },
-            WorkflowStartError::AsyncContext {
-                message: "sync call inside a loop".to_owned(),
-                workflow_name: name(),
-                workflow_id: WORKFLOW,
-            },
-            WorkflowStartError::ReleaseLineNewer {
-                message: "the database admits a newer line".to_owned(),
-                workflow_name: name(),
-                workflow_id: WORKFLOW,
-                stored: newer_stored_line(),
-                own_line: crate::RELEASE_LINE,
-            },
-            WorkflowStartError::ReleaseLineSuperseded {
-                message: "an advance away from this line runs".to_owned(),
-                workflow_name: name(),
-                workflow_id: WORKFLOW,
-                own_line: crate::RELEASE_LINE,
-                to_line: crate::broker::release_line::ReleaseLine::from_stored(
-                    crate::RELEASE_LINE.as_sql() + 1,
-                )
-                .expect("the next line is a release line"),
-            },
-            WorkflowStartError::ReleaseLineNotYetAdvanced {
-                message: "the database does not admit this line yet".to_owned(),
-                workflow_name: name(),
-                workflow_id: WORKFLOW,
-                stored: crate::broker::release_line::StoredLine::NoSchema,
-                own_line: crate::RELEASE_LINE,
-            },
-            {
-                let failed = migration_failure();
-                WorkflowStartError::ReleaseLineMigrationFailed {
-                    message: failed.to_string(),
-                    workflow_name: name(),
-                    workflow_id: WORKFLOW,
-                    from_line: failed.from,
-                    to_line: failed.to,
-                    own_line: failed.own_line,
-                    version: failed.version,
-                    sqlstate: failed.sqlstate,
-                    failure: failed.failure,
-                    failed_at: failed.failed_at,
-                }
-            },
-        ]
-    }
-
     /// The `retryable` of each class that fixes it is the value of the retry
     /// function of the enum that raises the class, and every class that fixes
     /// it is checked. A class whose text says a repeat can succeed has
@@ -2472,27 +1856,7 @@ mod tests {
                 .map(|error| (error.type_name(), error.retryable())),
         );
         by_class.extend(
-            every_handle_error()
-                .iter()
-                .map(|error| (error.type_name(), error.retryable())),
-        );
-        by_class.extend(
-            every_monitoring_query_error()
-                .iter()
-                .map(|error| (error.type_name(), error.retryable())),
-        );
-        by_class.extend(
-            every_task_action_error()
-                .iter()
-                .map(|error| (error.type_name(), error.retryable())),
-        );
-        by_class.extend(
             fixed_send_errors()
-                .iter()
-                .map(|error| (error.type_name(), error.retryable())),
-        );
-        by_class.extend(
-            every_start_error()
                 .iter()
                 .map(|error| (error.type_name(), error.retryable())),
         );
@@ -2523,6 +1887,6 @@ mod tests {
                 checked += 1;
             }
         }
-        assert_eq!(checked, 35);
+        assert_eq!(checked, 18);
     }
 }

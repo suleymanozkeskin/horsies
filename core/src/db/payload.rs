@@ -35,13 +35,12 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::core::ByteSize;
-use crate::worker::finalize_batch::FUSED_BATCH_MAX_BYTES;
 
 /// The most bytes that one statement may send as parameters, and one row of
 /// a result may carry, on a connection that goes back to its pool: the byte
 /// cap of one batched plain-success write (8 MiB). A payload of exactly the
 /// limit keeps the connection.
-pub(crate) const PAYLOAD_LIMIT: ByteSize = FUSED_BATCH_MAX_BYTES;
+pub(crate) const PAYLOAD_LIMIT: ByteSize = ByteSize::from_mebibytes(8);
 
 /// One payload that a run carried on its connection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

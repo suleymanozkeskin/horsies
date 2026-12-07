@@ -76,14 +76,8 @@ mod test_database;
 /// binary creates empty databases only, so it never runs.
 #[allow(dead_code)]
 async fn install_template(url: &str) {
-    let broker = horsies_core::PostgresBroker::connect(url, horsies_core::ClientFamily::Rust)
-        .await
-        .expect("connect the template broker");
-    broker
-        .migrate()
-        .await
-        .expect("install the schema into the test template");
-    broker.close().await;
+    let _ = url;
+    unreachable!("this test binary creates empty databases only");
 }
 
 fn load_plan(url: &str) -> Arc<ConnectPlan> {

@@ -12,15 +12,13 @@
 
 use std::time::Duration;
 
-use crate::broker::claims::UnstartedReleased;
 use crate::telemetry::labels::{
     ClaimPassResult, DeclaredSource, EventDropCause, FleetQuery, FleetWorkerState, LabelName,
     LabelValue, LabelValues, LiveTaskStatus, LiveWorkflowStatus, MemoryProcess, ProcessFact,
     RecoveryAction, RecoveryStep, ReleaseReason, ReplaceReason, SpanReadFailure, TelemetryPart,
-    ERROR_CODE_VALUES, SEND_RESULT_VALUES,
+    UnstartedReleased, WriteStage, ERROR_CODE_VALUES, SEND_RESULT_VALUES,
 };
 use crate::worker::executor::protocol::StopReason;
-use crate::worker::executor::slots::outcome::WriteStage;
 use crate::{Execution, TaskAttemptOutcome};
 
 /// The upper bounds of the buckets of every duration histogram. A duration

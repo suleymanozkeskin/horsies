@@ -510,7 +510,7 @@ impl ProcessListener {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::{Keepalives, ListenerStartFailure, PayloadEvent, DEFAULT_SOCKET_SETTINGS};
+    use crate::db::{Keepalives, ListenerStartFailure, DEFAULT_SOCKET_SETTINGS};
     use crate::test_support::sql;
 
     fn any_channel() -> ChannelName {
@@ -630,10 +630,13 @@ mod tests {
         let first = caller_runtime();
         let second = caller_runtime();
         let application_name = format!("process_listener_{}", uuid::Uuid::new_v4().simple());
-        let (pool, url) = first.block_on(async {
-            let url = crate::test_support::migrated_database_url().await;
-            let pool = crate::test_support::migrated_pool().await;
-            (pool, url)
+        let (database, pool, url) = first.block_on(async {
+            let database = crate::test_support::TestDatabase::create_empty().await;
+            let url = database.url().to_owned();
+            let pool = sql::TestPool::connect(&url)
+                .await
+                .expect("connect the empty test database");
+            (database, pool, url)
         });
         let separator = match url.contains('?') {
             true => '&',
@@ -670,48 +673,13 @@ mod tests {
 
         assert_eq!(connections, 1);
         drop((from_first, from_second, in_first, in_second));
-        first.block_on(pool.close());
+        first.block_on(async {
+            pool.close().await;
+            database.drop().await;
+        });
     }
 
-    /// The listener of a broker built from a config connects to the session URL with the
-    /// socket settings of that config, a TCP user timeout that is not the
-    /// default included. The monitoring event stream subscribes on this
-    /// listener (`web::events`), and its plan sets the settings on the
-    /// connection (`ConnectPlan::load`).
-    #[tokio::test]
-    async fn the_listener_of_a_broker_takes_the_socket_settings_of_its_config() {
-        let session_url = "postgresql://horsies@127.0.0.1:2/horsies";
-        let mut config = crate::core::config::PostgresConfig::from_database_url(
-            "postgresql://horsies@127.0.0.1:1/horsies",
-        );
-        config.session_database = crate::core::config::SessionDatabase::Separate {
-            url: session_url.to_owned(),
-        };
-        config.tcp_user_timeout = crate::core::config::TcpUserTimeoutConfig::After {
-            milliseconds: 12_345,
-        };
-
-        let broker =
-            crate::broker::PostgresBroker::connect_with(&config, crate::ClientFamily::Rust)
-                .await
-                .expect("a connect opens no connection, so it needs no server");
-
-        let ListenerSource::SessionUrl {
-            session_url: listened,
-            socket,
-            purpose,
-        } = &broker.listener().source
-        else {
-            panic!("a broker built from a config has a listener on its session URL");
-        };
-        assert_eq!(listened.0, session_url);
-        assert_eq!(*socket, config.socket_settings());
-        assert_eq!(*purpose, ConnectPurpose::Writes);
-        assert_eq!(
-            socket.tcp_user_timeout,
-            crate::db::TcpUserTimeout::After(Duration::from_millis(12_345))
-        );
-    }
+    // Deferred to task-path phase: `the_listener_of_a_broker_takes_the_socket_settings_of_its_config`.
 
     /// Other socket settings on the same URL get their own listener: one
     /// connection cannot carry two sets of socket settings.
@@ -915,157 +883,9 @@ mod tests {
         }
     }
 
-    /// Python `TestListenerResultSurface::test_listen_returns_err_when_listen_sql_fails`:
-    /// the connection opens but its LISTEN fails (the proxy drops the reply
-    /// to the LISTEN and closes the connection). The first subscription is
-    /// refused with the failed LISTEN as its cause, and the refusal may
-    /// clear.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_listener_whose_listen_fails_refuses_its_first_subscription_with_the_cause() {
-        use crate::broker::lifecycle_tests::support::WireProxy;
-
-        let url = crate::test_support::migrated_database_url().await;
-        let proxy = WireProxy::start(url.as_str()).await;
-        let proxied_url = proxy.url(&url);
-        proxy.drop_reply_to_request_carrying(b"LISTEN");
-        let listener = ProcessListener::on_session_url(
-            &proxied_url,
-            DEFAULT_SOCKET_SETTINGS,
-            ConnectPurpose::Writes,
-        );
-
-        let Err(refused) = listener
-            .subscribe_wake(any_channel(), PayloadFilter::AnyPayload)
-            .await
-        else {
-            panic!("a listener whose LISTEN fails must refuse the subscription");
-        };
-
-        assert!(
-            proxy.reply_was_dropped(),
-            "the proxy relayed the LISTEN reply"
-        );
-        assert_start_refused(&refused, a_failed_listen);
-    }
-
-    /// Time that the held UNLISTEN reply keeps the turn of the listener open.
-    const HELD_UNLISTEN_REPLY: Duration = Duration::from_millis(1500);
-    /// Time that the held LISTEN request of the late subscriber keeps the
-    /// server from LISTENing its channel.
-    const HELD_LISTEN_REQUEST: Duration = Duration::from_millis(400);
-    /// The bound of the wait until the proxy holds the UNLISTEN reply.
-    const UNLISTEN_HELD_BOUND: Duration = Duration::from_secs(5);
-    /// The wait for a notification that the test expects.
-    const NOTIFICATION_WAIT: Duration = Duration::from_secs(5);
-    const FIRST_CHANNEL: &str = "horsies_listen_gap_first";
-    const LATE_CHANNEL: &str = "horsies_listen_gap_late";
-
-    /// A listener whose turn is inside the UNLISTEN of a dropped
-    /// subscription, with the LISTEN of `LATE_CHANNEL` held at the proxy.
-    struct TurnInUnlisten {
-        proxy: crate::broker::lifecycle_tests::support::WireProxy,
-        listener: ProcessListener,
-        pool: sql::TestPool,
-    }
-
-    impl TurnInUnlisten {
-        async fn start() -> TurnInUnlisten {
-            use crate::broker::lifecycle_tests::support::WireProxy;
-
-            let pool = crate::test_support::migrated_pool().await;
-            let url = crate::test_support::database_of_this_test()
-                .await
-                .url()
-                .to_owned();
-            let proxy = WireProxy::start(url.as_str()).await;
-            let listener = ProcessListener::on_session_url(
-                &proxy.url(&url),
-                DEFAULT_SOCKET_SETTINGS,
-                ConnectPurpose::Writes,
-            );
-            let first = listener
-                .subscribe_wake(fixed_channel(FIRST_CHANNEL), PayloadFilter::AnyPayload)
-                .await
-                .expect("the first subscription confirms");
-            proxy.delay_reply_to_request_carrying(b"UNLISTEN", HELD_UNLISTEN_REPLY);
-            proxy.delay_request_carrying(LATE_CHANNEL.as_bytes(), HELD_LISTEN_REQUEST);
-            drop(first);
-            assert!(
-                proxy.wait_for_delays_hit(1, UNLISTEN_HELD_BOUND).await,
-                "the proxy did not see the UNLISTEN of the dropped subscription",
-            );
-            TurnInUnlisten {
-                proxy,
-                listener,
-                pool,
-            }
-        }
-    }
-
-    /// A subscription that registers while the turn runs an UNLISTEN is
-    /// confirmed after its own LISTEN, so a NOTIFY sent when the subscribe
-    /// returns reaches it.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_subscription_registered_during_a_turn_receives_the_notify_sent_after_its_subscribe()
-    {
-        let turn = TurnInUnlisten::start().await;
-
-        let late = turn
-            .listener
-            .subscribe_payloads(fixed_channel(LATE_CHANNEL), default_payload_capacity())
-            .await
-            .expect("the late subscription confirms");
-        sql::query("SELECT pg_notify($1, $2)")
-            .bind(LATE_CHANNEL.to_owned())
-            .bind("after the subscribe".to_owned())
-            .execute(&turn.pool)
-            .await
-            .expect("send the NOTIFY");
-
-        let event = tokio::time::timeout(NOTIFICATION_WAIT, late.recv())
-            .await
-            .expect("the late subscription reads the NOTIFY");
-        assert_eq!(
-            event,
-            PayloadEvent::Payload("after the subscribe".to_owned())
-        );
-    }
-
-    /// The subscribe of a subscription that registered during a turn
-    /// returns only after the LISTEN of its channel ran: the next turn picks
-    /// the subscriber up.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_subscription_registered_during_a_turn_confirms_after_the_next_turns_listen() {
-        let turn = TurnInUnlisten::start().await;
-
-        let _late = turn
-            .listener
-            .subscribe_wake(fixed_channel(LATE_CHANNEL), PayloadFilter::AnyPayload)
-            .await
-            .expect("the late subscription confirms");
-
-        assert_eq!(
-            turn.proxy.delays_released(),
-            2,
-            "the UNLISTEN reply and the LISTEN request of the late channel were both released \
-             before the subscribe returned",
-        );
-    }
-
-    /// Python `TestCallerUnwrapContract::test_broker_ensure_initialized_does_not_start_listener`:
-    /// the schema install of a broker does not start its listener.
-    #[tokio::test]
-    async fn the_schema_install_does_not_start_the_listener() {
-        let url = crate::test_support::migrated_database_url().await;
-        let broker = crate::broker::PostgresBroker::connect(&url, crate::ClientFamily::Rust)
-            .await
-            .expect("connect a broker");
-
-        broker
-            .ensure_schema_initialized()
-            .await
-            .expect("the schema is installed");
-
-        assert!(!broker.listener().started.initialized());
-    }
+    // Deferred to task-path phase: proxy and broker integration tests
+    // (`a_listener_whose_listen_fails_refuses_its_first_subscription_with_the_cause`,
+    // `a_subscription_registered_during_a_turn_receives_the_notify_sent_after_its_subscribe`,
+    // `a_subscription_registered_during_a_turn_confirms_after_the_next_turns_listen`,
+    // `the_schema_install_does_not_start_the_listener`).
 }

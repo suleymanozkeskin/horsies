@@ -5,24 +5,19 @@
 
 #![allow(dead_code)]
 
-pub mod archive;
-pub mod column_rules;
 pub mod commands;
 pub mod ddl;
 pub mod enqueue;
 pub mod errors;
-pub mod heartbeats;
 pub mod identity;
-pub mod maintenance;
+// Deferred to schema-install phase
+// pub mod maintenance;
 pub mod names;
-pub mod outcomes;
-pub mod partitions;
+// Deferred to task-path phase
+// pub mod outcomes;
+// Deferred to schema-install phase
+// pub mod partitions;
 pub mod periods;
-pub mod phase2;
-pub mod reads;
+// Deferred to task-path phase
+// pub mod reads;
 pub mod rerun;
-
-#[cfg(test)]
-mod move_ports;
-#[cfg(test)]
-mod tests;

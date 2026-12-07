@@ -5,8 +5,6 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::broker::class_coverage::ClassReadRefused;
-use crate::broker::health::WorkerStateUnreadable;
 use crate::broker::process_listener::ListenError;
 use crate::broker::release_line::{
     write_line_refusal, PastLine, RefusedWriteLine, ReleaseLine, ReleaseLineMigrationFailed,
@@ -15,8 +13,7 @@ use crate::broker::release_line::{
 use crate::broker::{BrokerError, EnqueueRefusal, EnqueueRefusalCause};
 use crate::core::codec::{check_json_text, StrictJsonError};
 use crate::core::history::enqueue::SendPart;
-use crate::core::history::reads::detail::TaskAbsenceReason;
-use crate::core::{TaskInfo, TaskStatus};
+use crate::core::TaskStatus;
 use crate::error_catalog::ErrorEnum;
 use crate::failure_cause::FailureCause;
 use crate::SqlStateCode;
@@ -714,16 +711,7 @@ impl DatabaseOperationError {
         )
     }
 
-    /// `MONITORING_QUERY_FAILED` of the class read `operation` that stored
-    /// data or a bound refused, not retryable (Python: `{operation} refused:
-    /// {refused}`). Pure.
-    pub fn monitoring_query_refused(operation: &str, refused: ClassReadRefused) -> Self {
-        Self::operation_failed(
-            DatabaseOperationFailedCode::MonitoringQueryFailed,
-            format!("{operation} refused: {refused}"),
-            BrokerOperationSource::ClassRead(refused),
-        )
-    }
+    // Deferred to observability phase: `monitoring_query_refused`.
 
     /// `DATABASE_PING_FAILED`: the ping met `error` (Python: `ping_database failed:
     /// {error}`). Pure.
@@ -946,14 +934,7 @@ pub enum BrokerOperationSource {
     /// A connect, a statement or a row decode of the broker failed.
     #[error(transparent)]
     Broker(#[from] BrokerError),
-    /// A class read met stored data that it cannot decide on, or a bound
-    /// that it reached. The same rows give the same answer.
-    #[error(transparent)]
-    ClassRead(#[from] ClassReadRefused),
-    /// A stored worker snapshot row does not read. The same row gives the
-    /// same answer.
-    #[error(transparent)]
-    Snapshot(#[from] WorkerStateUnreadable),
+    // Deferred to observability phase: `ClassRead`, `Snapshot`.
     /// The broker's listener refused the reply subscription of a worker
     /// ping.
     #[error(transparent)]
@@ -983,7 +964,7 @@ impl BrokerOperationSource {
         match self {
             Self::Broker(error) => error.is_retryable(),
             Self::Listen(error) => error.is_retryable(),
-            Self::ClassRead(_) | Self::Snapshot(_) | Self::ArgumentUnreadable(_) => false,
+            Self::ArgumentUnreadable(_) => false,
             Self::TaskInfoMoved { .. } => true,
         }
     }
@@ -1120,54 +1101,7 @@ impl StoredEnvelopeText {
     }
 }
 
-/// What a raw result read found: the record of the task, or why neither
-/// the live table nor the task history holds it.
-#[derive(Debug, Clone, PartialEq)]
-pub enum RawResultRead {
-    Found(RawResultRecord),
-    /// `reason` tells a task that retention can have removed from an id
-    /// that no retained history held.
-    Absent {
-        reason: TaskAbsenceReason,
-    },
-}
-
-#[cfg(test)]
-impl RawResultRead {
-    /// The record of a read that found the task. Panics on an absent task.
-    pub(crate) fn expect_found(self) -> RawResultRecord {
-        match self {
-            Self::Found(record) => record,
-            Self::Absent { reason } => panic!("the task is absent: {}", reason.as_str()),
-        }
-    }
-
-    pub(crate) fn is_absent(&self) -> bool {
-        matches!(self, Self::Absent { .. })
-    }
-}
-
-/// What a task info read found: the info of the task, or why neither the
-/// live table nor the task history holds it.
-#[derive(Debug, Clone)]
-pub enum TaskInfoRead {
-    /// Boxed: the info is many times larger than the reason. The stored
-    /// result is the envelope text as stored, with no typed decode.
-    Found(Box<TaskInfo<StoredEnvelopeText>>),
-    /// `reason` as in [`RawResultRead::Absent`].
-    Absent { reason: TaskAbsenceReason },
-}
-
-#[cfg(test)]
-impl TaskInfoRead {
-    /// The info of a read that found the task. Panics on an absent task.
-    pub(crate) fn expect_found(self) -> TaskInfo<StoredEnvelopeText> {
-        match self {
-            Self::Found(info) => *info,
-            Self::Absent { reason } => panic!("the task is absent: {}", reason.as_str()),
-        }
-    }
-}
+// Deferred to task-path phase: `RawResultRead` and `TaskInfoRead`.
 
 #[cfg(test)]
 mod tests {

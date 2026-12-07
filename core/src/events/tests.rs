@@ -12,13 +12,11 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::*;
-use crate::broker::ClearableBootCause;
 use crate::core::boot_failure::ShortageErrno;
 use crate::core::config::bounded::BoundedU32;
 use crate::core::task::Execution;
 use crate::core::{BuiltInTaskCode, CustomCode, OperationalCode, OutcomeCode, TaskErrorCode};
 use crate::worker::executor::protocol::{BoundedText, ProcessId, StopReason};
-use crate::worker::executor::slots::dispatch::NotRunCause;
 
 /// Most nesting levels of a sample. The contract nests 4: the event, the
 /// end, the result and the error code of an `AttemptEnded`.
@@ -591,44 +589,7 @@ fn path_of(names: &[&'static str]) -> WirePath {
     refusal.path
 }
 
-#[test]
-fn the_reasons_of_the_core_convert_one_to_one() {
-    let not_run = [
-        (NotRunCause::PoolStopping, ReleaseReason::PoolStopping),
-        (NotRunCause::PoolFailed, ReleaseReason::PoolFailed),
-        (NotRunCause::QueueFull, ReleaseReason::QueueFull),
-        (
-            NotRunCause::NoChildOfItsKind,
-            ReleaseReason::NoChildOfItsKind,
-        ),
-        (
-            NotRunCause::RunnerBeatsFailedClosed,
-            ReleaseReason::RunnerBeatsFailedClosed,
-        ),
-        (NotRunCause::HeldForQueueCap, ReleaseReason::HeldForQueueCap),
-    ];
-    for (cause, reason) in not_run {
-        assert_eq!(ReleaseReason::from(cause), reason);
-    }
-    assert_eq!(
-        SlotDownCause::from(ClearableBootCause::ResourceShortage(ShortageErrno::Enomem)),
-        SlotDownCause::ResourceShortage {
-            errno: ShortageErrno::Enomem
-        }
-    );
-    assert_eq!(
-        SlotDownCause::from(ClearableBootCause::ThreadStartRefused),
-        SlotDownCause::ThreadStartRefused
-    );
-    assert_eq!(
-        SlotDownCause::from(ClearableBootCause::ChildPoolSetupFailed),
-        SlotDownCause::ChildPoolSetupFailed
-    );
-    assert_eq!(
-        SlotDownCause::from(ClearableBootCause::NotReadyInTime),
-        SlotDownCause::NotReadyInTime
-    );
-}
+// Deferred to task-path phase: `the_reasons_of_the_core_convert_one_to_one`.
 
 #[test]
 fn a_task_error_code_converts_and_a_long_custom_code_is_named() {

@@ -61,12 +61,9 @@ use chrono::{DateTime, Utc};
 
 use crate::broker::core_rows::{column, one_row, query_in, query_on, RowDecodeError, StatementLog};
 use crate::broker::error::InstallLockFailure;
-use crate::broker::migrations::{
-    embedded_migrations, read_line_under_install_lock, schema_end_before_the_line, InstallLockPlan,
-    SchemaEndBeforeTheLine,
+use crate::broker::release_line::failure_record::{
+    read_failure_record, MigrationFailure, MigrationFailureRecord,
 };
-use crate::broker::release_line::upgrade::database::read_failure_record;
-use crate::broker::release_line::upgrade::{MigrationFailure, MigrationFailureRecord};
 use crate::broker::release_line::{names_a_missing_object, LineStage, ReleaseLine};
 use crate::db::{
     CheckoutClass, CorePool, ParameterType, PooledConnection, Row, StatementFailure, Transaction,
@@ -74,8 +71,9 @@ use crate::db::{
 };
 use crate::SqlStateCode;
 
-#[cfg(test)]
-mod tests;
+// Deferred to schema-install phase.
+// #[cfg(test)]
+// mod tests;
 
 /// The most reads of the line before the install lock in one check; each
 /// can be followed by one read under the install lock
@@ -825,92 +823,9 @@ trait LineCheckPort {
     async fn read_migration_failure(&self) -> Result<MigrationFailureRecord, LineReadError>;
 }
 
-/// The reads and the judgement on `pool`, and the install lock `lock` of the
-/// read under it. Each read and each judgement is one unit of caller work
-/// with a deadline of its own, taken at its start: a wait under the install
-/// lock can outlast any deadline taken before it, so no statement after it
-/// runs on an older deadline.
-struct PoolLineCheck<'a> {
-    pool: &'a CorePool,
-    lock: InstallLockPlan,
-    log: StatementLog,
-}
-
-impl LineCheckPort for PoolLineCheck<'_> {
-    async fn read(&self) -> Result<LineReading, LineReadError> {
-        read_line(self.pool, self.pool.caller_work_deadline()).await
-    }
-
-    async fn read_under_install_lock(&self) -> Result<LineReading, LockedLineReadError> {
-        read_line_under_install_lock(self.pool, self.lock, self.log).await
-    }
-
-    async fn withdraw_abandoned(&self, to: ReleaseLine) -> Result<AbandonedAnswer, LineCheckError> {
-        withdraw_abandoned(self.pool, to, self.pool.caller_work_deadline()).await
-    }
-
-    async fn read_migration_failure(&self) -> Result<MigrationFailureRecord, LineReadError> {
-        read_failure_record(self.pool, self.pool.caller_work_deadline()).await
-    }
-}
-
-/// The check of a process of line `own` in `role` and `mode` on `pool`,
-/// with the install lock of the installers `installers` for the read under
-/// it, and the statement log `log` of that read.
-///
-/// Reads the line, at most [`LINE_CHECK_READS`] times before the install
-/// lock, each followed by one read under the install lock when the reading
-/// does not decide ([`reading_before_lock`]). Each read and the judgement
-/// take a new deadline at their start ([`PoolLineCheck`]). Writes only the
-/// judgement of a request of a worker's line by that worker
-/// ([`LineVerdict::JudgeAbandoned`], [`LineVerdict::JudgeHeld`]). Never
-/// waits for a change of a stored line; waits for the install lock only
-/// after a reading with no settled line that refuses the process, at most
-/// the wait of [`lock_of_the_read`]: the wait of `installers` in
-/// [`LineCheckMode::Install`], the caller work bound of `pool` (the
-/// declared `pool_timeout_seconds`) in [`LineCheckMode::NoInstall`].
-/// Answers [`LineAdmission::FinishAdvance`] only to an installing worker;
-/// the caller then finishes the advance in place of its install.
-///
-/// Errors: [`LineCheckError`]. After an error nothing was written, except a
-/// judgement that committed before a later statement failed (the request is
-/// then recorded with no holder, or withdrawn, and the next check reads it).
-pub(crate) async fn check_line_at_first_operation(
-    pool: &CorePool,
-    own: ReleaseLine,
-    role: LineRole,
-    mode: LineCheckMode,
-    installers: InstallLockPlan,
-    log: StatementLog,
-) -> Result<LineAdmission, LineCheckError> {
-    let lock = lock_of_the_read(mode, installers, pool.caller_work_bound());
-    let port = PoolLineCheck { pool, lock, log };
-    run_line_check(&port, own, role, mode).await
-}
-
-/// The install lock of the read under it in a check of a process in `mode`:
-/// the lock of the installers `installers`, waited for at most
-/// - [`LineCheckMode::Install`]: the wait of `installers`
-///   ([`crate::broker::migrations::INSTALL_LOCK_WAIT`] for the fleet lock):
-///   the process installs after the check, and its install waits as long
-///   for the lock;
-/// - [`LineCheckMode::NoInstall`]: `request_bound`, the declared
-///   `pool_timeout_seconds` of the handle: the first operation of a process
-///   that does not install serves a request, and waits for an install no
-///   longer than one unit of its caller work. Then the read ends with
-///   [`LockedLineReadError::InstallLock`], retryable.
-///
-/// Pure.
-fn lock_of_the_read(
-    mode: LineCheckMode,
-    installers: InstallLockPlan,
-    request_bound: Duration,
-) -> InstallLockPlan {
-    match mode {
-        LineCheckMode::Install => installers,
-        LineCheckMode::NoInstall => installers.waited_for(request_bound),
-    }
-}
+// Deferred to schema-install phase: PoolLineCheck, check_line_at_first_operation,
+// and lock_of_the_read require InstallLockPlan and read_line_under_install_lock
+// from broker::migrations.
 
 /// The reading that decides one pass of the check over `port`: the read
 /// before the install lock, and, when that reading does not decide
@@ -1352,14 +1267,9 @@ fn without_line_table(ledger: bool) -> WithoutLineTable {
 /// - Any other migration, or no succeeded row:
 ///   [`LineReading::SchemaBeforeLine`]. The install classifies the
 ///   bookkeeping itself, under the install lock, before any migration.
-pub(crate) fn reading_before_line(newest: Option<i64>) -> LineReading {
-    let Some(newest) = newest else {
-        return LineReading::SchemaBeforeLine;
-    };
-    match schema_end_before_the_line(embedded_migrations(), newest) {
-        SchemaEndBeforeTheLine::FirstUpgradeStopped => LineReading::FirstUpgradeStopped { newest },
-        SchemaEndBeforeTheLine::AReleaseApplies => LineReading::SchemaBeforeLine,
-    }
+pub(crate) fn reading_before_line(_newest: Option<i64>) -> LineReading {
+    // Clean break: no pre-release-line upgrade chain is admitted.
+    LineReading::SchemaBeforeLine
 }
 
 /// The reading of the row of [`NEWEST_SUCCEEDED_MIGRATION`]

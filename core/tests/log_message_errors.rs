@@ -16,10 +16,9 @@
 //! token text.
 //!
 //! A second rule holds for the files of the worker parent that act on an
-//! attempt of a task ([`is_attempt_scoped`]), the finalize and phase-2 steps
-//! of `execution.rs` and the reaper included: an event with a `task_id`
-//! field also has an `attempt` field, so each log record of an attempt names
-//! it.
+//! attempt of a task ([`is_attempt_scoped`]), the outcome writer and the
+//! reaper included: an event with a `task_id` field also has an `attempt`
+//! field, so each log record of an attempt names it.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -609,7 +608,6 @@ fn every_event_of_an_attempt_of_the_worker_names_its_attempt() {
         .join("src")
         .join("worker");
     let known_site = worker.join("executor").join("slots").join("outcome.rs");
-    let known_phase_two_site = worker.join("execution.rs");
     let known_reaper_site = worker.join("recovery.rs");
     let mut files = Vec::new();
     rust_files(&worker, 1, &mut files);
@@ -622,7 +620,6 @@ fn every_event_of_an_attempt_of_the_worker_names_its_attempt() {
     files.sort();
     let mut task_events = 0;
     let mut known_site_found = false;
-    let mut known_phase_two_site_found = false;
     let mut known_reaper_site_found = false;
     let mut report = Vec::new();
     for path in &files {
@@ -638,12 +635,6 @@ fn every_event_of_an_attempt_of_the_worker_names_its_attempt() {
             && events
                 .iter()
                 .any(|event| has_field(event, "task_id") && has_field(event, "attempt"));
-        known_phase_two_site_found |= *path == known_phase_two_site
-            && events.iter().any(|event| {
-                has_field(event, "task_id")
-                    && has_field(event, "attempt")
-                    && has_field(event, "phase2_retry")
-            });
         known_reaper_site_found |= *path == known_reaper_site
             && events.iter().any(|event| {
                 has_field(event, "task_id")
@@ -670,16 +661,7 @@ fn every_event_of_an_attempt_of_the_worker_names_its_attempt() {
         files.len(),
         known_site.display()
     );
-    // A second known positive: the phase-2 retry records of the finalize
-    // name the attempt, and the retry number of the phase-2 write apart.
-    assert!(
-        known_phase_two_site_found,
-        "the scan of {} files found no phase-2 retry event with task_id, attempt and \
-         phase2_retry in {}",
-        files.len(),
-        known_phase_two_site.display()
-    );
-    // A third known positive: the reaper's record of a stale RUNNING row
+    // A second known positive: the reaper's record of a stale RUNNING row
     // that it failed names the attempt that it ended.
     assert!(
         known_reaper_site_found,

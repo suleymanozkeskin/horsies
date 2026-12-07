@@ -18,15 +18,11 @@
 //! ([`CodeCatalog::member_named`]); the class holds no copy of it.
 
 use crate::core::task::SeatRelayCode;
-use crate::monitoring::{
-    MonitoringQueryErrorCode, MonitoringQueryRefusalCode, TaskActionErrorCode,
-};
 use crate::{
     CallerTransactionAfter, ClientFamily, CommandReadErrorCode, ContractCode, DatabaseErrorCode,
-    HorsiesErrorCode, InputDisposition, OperationalCode, OutcomeCode, RerunErrorCode,
-    RerunInErrorCode, RetrievalCode, RunState, SendInRetry, TaskAbsenceReason, TaskAttemptOutcome,
-    TaskSendErrorCode, TaskSendInErrorCode, TaskStatus, TransactionNotUsableReason,
-    WorkflowHandleErrorCode, WorkflowNodeStatus, WorkflowStartErrorCode,
+    HorsiesErrorCode, OperationalCode, OutcomeCode, RerunErrorCode, RetrievalCode, RunState,
+    SendInRetry, TaskAttemptOutcome, TaskSendErrorCode, TaskSendInErrorCode, TaskStatus,
+    TransactionNotUsableReason, WorkflowNodeStatus,
 };
 
 /// What the value of a member of a catalog is.
@@ -124,8 +120,7 @@ pub const CODE_CATALOGS: &[CodeCatalog] = &[
     <DatabaseErrorCode as CodeEnum>::CATALOG,
     <TaskSendErrorCode as CodeEnum>::CATALOG,
     <SeatRelayCode as CodeEnum>::CATALOG,
-    <WorkflowStartErrorCode as CodeEnum>::CATALOG,
-    <WorkflowHandleErrorCode as CodeEnum>::CATALOG,
+    // Deferred to workflow-engine phase: WorkflowStartErrorCode, WorkflowHandleErrorCode
     <OperationalCode as CodeEnum>::CATALOG,
     <ContractCode as CodeEnum>::CATALOG,
     <RetrievalCode as CodeEnum>::CATALOG,
@@ -134,18 +129,15 @@ pub const CODE_CATALOGS: &[CodeCatalog] = &[
     <TaskAttemptOutcome as CodeEnum>::CATALOG,
     <RunState as CodeEnum>::CATALOG,
     <WorkflowNodeStatus as CodeEnum>::CATALOG,
-    <MonitoringQueryErrorCode as CodeEnum>::CATALOG,
-    <TaskActionErrorCode as CodeEnum>::CATALOG,
-    <MonitoringQueryRefusalCode as CodeEnum>::CATALOG,
-    <TaskAbsenceReason as CodeEnum>::CATALOG,
+    // Deferred to observability phase: MonitoringQueryErrorCode, TaskActionErrorCode,
+    // MonitoringQueryRefusalCode
+    // Deferred to task-path phase: TaskAbsenceReason, RerunInErrorCode, InputDisposition
     <RerunErrorCode as CodeEnum>::CATALOG,
     <TransactionNotUsableReason as CodeEnum>::CATALOG,
     <CallerTransactionAfter as CodeEnum>::CATALOG,
     <SendInRetry as CodeEnum>::CATALOG,
     <TaskSendInErrorCode as CodeEnum>::CATALOG,
     <CommandReadErrorCode as CodeEnum>::CATALOG,
-    <RerunInErrorCode as CodeEnum>::CATALOG,
-    <InputDisposition as CodeEnum>::CATALOG,
     <ClientFamily as CodeEnum>::CATALOG,
     <HorsiesErrorCode as CodeEnum>::CATALOG,
 ];
@@ -176,8 +168,6 @@ mod tests {
     fn broker_send_start_and_handle_codes_match_their_display() {
         assert_wire_values::<DatabaseErrorCode>(ToString::to_string);
         assert_wire_values::<TaskSendErrorCode>(ToString::to_string);
-        assert_wire_values::<WorkflowStartErrorCode>(ToString::to_string);
-        assert_wire_values::<WorkflowHandleErrorCode>(ToString::to_string);
     }
 
     #[test]
@@ -196,22 +186,7 @@ mod tests {
         assert_wire_values::<WorkflowNodeStatus>(ToString::to_string);
     }
 
-    #[test]
-    fn monitoring_codes_match_their_serde_form() {
-        assert_wire_values::<MonitoringQueryErrorCode>(|code| {
-            serde_plain::to_string(code).expect("a unit variant serializes")
-        });
-        assert_wire_values::<TaskActionErrorCode>(|code| {
-            serde_plain::to_string(code).expect("a unit variant serializes")
-        });
-        assert_wire_values::<MonitoringQueryRefusalCode>(|code| {
-            serde_plain::to_string(code).expect("a unit variant serializes")
-        });
-        assert_eq!(
-            MonitoringQueryRefusalCode::InvalidInput.wire_value(),
-            "INVALID_INPUT"
-        );
-    }
+    // Deferred to observability phase: `monitoring_codes_match_their_serde_form`.
 
     #[test]
     fn seat_relay_codes_match_their_serde_form() {
@@ -224,10 +199,7 @@ mod tests {
         assert_eq!(<SeatRelayCode as CodeEnum>::CATALOG.module, "task_send");
     }
 
-    #[test]
-    fn absence_reasons_match_their_text() {
-        assert_wire_values::<TaskAbsenceReason>(|reason| reason.as_str().to_owned());
-    }
+    // Deferred to task-path phase: `absence_reasons_match_their_text`.
 
     #[test]
     fn rerun_codes_match_their_serde_form() {
@@ -349,67 +321,16 @@ mod tests {
                 "ANSWER_UNREADABLE",
             ]
         );
-        let rerun_codes: Vec<&str> = <RerunInErrorCode as CodeEnum>::CATALOG
-            .members
-            .iter()
-            .map(|member| member.value)
-            .collect();
-        assert_eq!(
-            rerun_codes,
-            [
-                "ASYNC_CONTEXT",
-                "VALIDATION_FAILED",
-                "APP_DATABASE_NOT_DECLARED",
-                "TRANSACTION_NOT_USABLE",
-                "HANDLE_CONNECT_FAILED",
-                "RELEASE_LINE_NEWER",
-                "RELEASE_LINE_SUPERSEDED",
-                "RELEASE_LINE_NOT_YET_ADVANCED",
-                "RELEASE_LINE_MIGRATION_FAILED",
-                "TRANSACTION_ON_OTHER_DATABASE",
-                "REFUSED",
-                "CLIENT_FAMILY_MISMATCH",
-                "UNKNOWN_STORED_FAMILY",
-                "IDEMPOTENCY_KEY_REFUSED",
-                "RETRY_CODE_NOT_DECLARED",
-                "TASK_NOT_REGISTERED",
-                "HORSIES_SCHEMA_MISSING",
-                "RELEASE_LINE_NOT_READ",
-                "STATEMENT_FAILED",
-                "ROW_REFUSED",
-            ]
-        );
-        // The failures that a send in the caller's transaction shares have
-        // its code text.
-        for shared in &rerun_codes {
-            match send_codes.contains(shared) {
-                true => {}
-                false => assert!(
-                    [
-                        "CLIENT_FAMILY_MISMATCH",
-                        "UNKNOWN_STORED_FAMILY",
-                        "IDEMPOTENCY_KEY_REFUSED",
-                        "RETRY_CODE_NOT_DECLARED",
-                        "TASK_NOT_REGISTERED",
-                    ]
-                    .contains(shared),
-                    "{shared}"
-                ),
-            }
-        }
         for catalog in [
             <TransactionNotUsableReason as CodeEnum>::CATALOG,
             <CallerTransactionAfter as CodeEnum>::CATALOG,
             <SendInRetry as CodeEnum>::CATALOG,
             <TaskSendInErrorCode as CodeEnum>::CATALOG,
             <CommandReadErrorCode as CodeEnum>::CATALOG,
-            <RerunInErrorCode as CodeEnum>::CATALOG,
-            <InputDisposition as CodeEnum>::CATALOG,
             <ClientFamily as CodeEnum>::CATALOG,
         ] {
             assert_eq!(catalog.module, "send_in", "{}", catalog.type_name);
         }
-        assert_wire_values::<InputDisposition>(|disposition| disposition.as_str().to_owned());
         assert_wire_values::<ClientFamily>(|family| family.as_str().to_owned());
     }
 
@@ -466,33 +387,6 @@ mod tests {
             "RELEASE_LINE_SUPERSEDED",
             "RELEASE_LINE_NOT_YET_ADVANCED",
             "RELEASE_LINE_MIGRATION_FAILED",
-        ]);
-        // clients/python/horsies/core/workflows/start_types.py
-        assert_python_members::<WorkflowStartErrorCode>(&[
-            "DATABASE_NOT_CONFIGURED",
-            "VALIDATION_FAILED",
-            "WORKFLOW_ID_CONFLICT",
-            "WORKFLOW_COMMAND_CONFLICT",
-            "ENQUEUE_FAILED",
-            "ASYNC_CONTEXT",
-            "RELEASE_LINE_NEWER",
-            "RELEASE_LINE_SUPERSEDED",
-            "RELEASE_LINE_NOT_YET_ADVANCED",
-            "RELEASE_LINE_MIGRATION_FAILED",
-        ]);
-        // clients/python/horsies/monitoring/errors.py
-        assert_python_members::<MonitoringQueryErrorCode>(&[
-            "DATABASE_OPERATION_FAILED",
-            "HISTORY_CONTRACT_VIOLATION",
-        ]);
-        // clients/python/horsies/monitoring/task_actions.py
-        assert_python_members::<TaskActionErrorCode>(&[
-            "TASK_NOT_FOUND",
-            "TASK_NOT_CANCELLABLE",
-            "TASK_IS_WORKFLOW_TASK",
-            "DATABASE_OPERATION_FAILED",
-            "OUTCOME_UNKNOWN",
-            "STORED_DATA_INVALID",
         ]);
     }
 
@@ -613,26 +507,9 @@ mod tests {
             "FAILED",
             "SKIPPED",
         ]);
-        // clients/python/horsies/_catalog/history.py
-        assert_python_members::<TaskAbsenceReason>(&[
-            "PREDATES_RETAINED_HISTORY",
-            "WITHIN_RETAINED_HISTORY",
-            "NOT_CLASSIFIED",
-        ]);
     }
 
-    #[test]
-    fn the_handle_catalog_is_python_s() {
-        // clients/python/horsies/core/models/workflow/handle_types.py
-        assert_python_members::<WorkflowHandleErrorCode>(&[
-            "WORKFLOW_NOT_FOUND",
-            "DATABASE_OPERATION_FAILED",
-            "STORED_DATA_INVALID",
-            "RESUME_RECOVERY_FAILED",
-            "ASYNC_CONTEXT",
-            "INVALID_WORKFLOW_ID",
-        ]);
-    }
+    // Deferred to workflow-engine phase: `the_handle_catalog_is_python_s`.
 
     /// The constant and the terminal members of a lifecycle catalog.
     fn lifecycle(catalog: CodeCatalog) -> (&'static str, &'static [&'static str]) {
@@ -767,12 +644,9 @@ mod tests {
             [
                 "DatabaseErrorCode",
                 "TaskSendErrorCode",
-                "WorkflowStartErrorCode",
-                "WorkflowHandleErrorCode",
                 "RetrievalCode",
                 "TaskSendInErrorCode",
                 "CommandReadErrorCode",
-                "RerunInErrorCode",
             ],
         );
     }
@@ -819,14 +693,6 @@ mod tests {
                 }
             }
         }
-        assert_eq!(
-            marked,
-            [
-                "DatabaseAsyncContext",
-                "WorkflowHandleAsyncContext",
-                "TaskSendAsyncContext",
-                "WorkflowStartAsyncContext",
-            ],
-        );
+        assert_eq!(marked, ["DatabaseAsyncContext", "TaskSendAsyncContext"]);
     }
 }

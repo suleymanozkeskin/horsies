@@ -974,8 +974,8 @@ mod tests {
         assert!(built.named_sql().contains("CAST(:p1 AS uuid)"));
     }
 
-    /// The first statement of a rerun renders with a cast on both of its
-    /// parameters.
+    // Deferred to task-path phase (reads rerun_first_statement from operations).
+    #[cfg(any())]
     #[test]
     fn the_rerun_source_read_renders_positionally() {
         let read = super::super::operations::rerun_first_statement();

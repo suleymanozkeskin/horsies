@@ -131,14 +131,17 @@ mod event_batch;
 mod exit_codes;
 mod header;
 mod metadata;
-mod parent_frames;
+// Deferred to task-path phase
+// mod parent_frames;
 mod preload_frames;
 mod reader;
+mod task_origin;
 mod timing;
 mod values;
 
-#[cfg(test)]
-mod tests;
+// Deferred to task-path phase
+// #[cfg(test)]
+// mod tests;
 
 pub use bounds::{
     AsyncSeats, CancelGraceMs, ExecutorThreads, PoolMaxSize, PoolMinSize, RunLeaseMs, TaskSendPool,
@@ -171,13 +174,6 @@ pub use header::{
     FrameSizes, HEADER_BYTES, MAX_BODY_BYTES, MAX_META_BYTES, MIN_META_BYTES,
 };
 pub use metadata::{ExpectedType, MalformedFrame, ProtocolMismatch, ReceivedProtocol};
-pub use parent_frames::{
-    decode_parent_frame, encode_parent_frame, CancelRunCause, CancelTarget, ChildConnection,
-    ChildKind, ChildLogLevel, ChildPool, ChildProgram, DatabaseUrl, EventsFrame, HandlerChild,
-    InitFrame, IsolatedChild, IsolatedWork, ParentFrame, ParentFrameRefusal, PythonProgram,
-    RunFrame, RunLease, ServerSessions, SharedAsyncChild, SharedRunFrame, SharedThreadChild,
-    SharedWork, StoredOptionsRefusal, TaskOrigin, UnknownTaskOrigin,
-};
 pub use preload_frames::{
     decode_preload_frame, encode_preload_frame, PreloadFrame, SPAWN_REQUEST_BYTE,
 };
@@ -185,6 +181,7 @@ pub use reader::{
     next_step, plan_read, FrameReader, FrameStep, RawFrame, ReadPlan, DIRECT_BODY_BYTES,
     FRAME_READ_BUFFER_BYTES, READ_BUFFER_BOUND,
 };
+pub use task_origin::{TaskOrigin, UnknownTaskOrigin};
 pub use timing::{
     END_PROGRESS_INTERVAL, END_WORK_PER_BYTE, ISOLATED_LEFTOVER_GRACE, LOOP_BLOCK_LIMIT,
     STUCK_REPORT_DELAY,

@@ -11,7 +11,6 @@ use chrono::{DateTime, Utc};
 use super::schema::{
     wire_text, CodeUnion, DecodeRefusal, EncodeRefusal, EventValue, ValueForm, WireValue,
 };
-use crate::broker::ClearableBootCause;
 use crate::catalog::CodeEnum;
 use crate::core::boot_failure::ShortageErrno;
 use crate::core::config::bounded::BoundedU32;
@@ -23,10 +22,8 @@ use crate::core::task::Execution;
 use crate::core::{
     BuiltInTaskCode, ContractCode, OperationalCode, OutcomeCode, RetrievalCode, TaskErrorCode,
 };
-use crate::telemetry::labels::ReleaseReason;
 use crate::telemetry::trace_carrier::MAX_TRACE_CARRIER_BYTES;
 use crate::worker::executor::protocol::{BoundedText, ProcessId};
-use crate::worker::executor::slots::dispatch::NotRunCause;
 use crate::worker_manifest::MAX_QUEUE_PRIORITY;
 
 /// The most characters of a task name: the `task_name` column is
@@ -131,19 +128,7 @@ impl EventValue for BuiltInTaskCode {
     }
 }
 
-/// The release reason of a claim that never reached a child.
-impl From<NotRunCause> for ReleaseReason {
-    fn from(cause: NotRunCause) -> Self {
-        match cause {
-            NotRunCause::PoolStopping => Self::PoolStopping,
-            NotRunCause::PoolFailed => Self::PoolFailed,
-            NotRunCause::QueueFull => Self::QueueFull,
-            NotRunCause::NoChildOfItsKind => Self::NoChildOfItsKind,
-            NotRunCause::RunnerBeatsFailedClosed => Self::RunnerBeatsFailedClosed,
-            NotRunCause::HeldForQueueCap => Self::HeldForQueueCap,
-        }
-    }
-}
+// Deferred to task-path phase: `From<NotRunCause> for ReleaseReason`.
 
 /// The error code of an attempt that ended with a task error.
 #[derive(Debug, Clone, PartialEq, Eq, horsies_core_derive::EventSchema)]
@@ -411,15 +396,4 @@ pub enum SlotDownCause {
     /// The child sent no ready frame within its ready bound while another
     /// child of the worker served.
     NotReadyInTime,
-}
-
-impl From<ClearableBootCause> for SlotDownCause {
-    fn from(cause: ClearableBootCause) -> Self {
-        match cause {
-            ClearableBootCause::ResourceShortage(errno) => Self::ResourceShortage { errno },
-            ClearableBootCause::ThreadStartRefused => Self::ThreadStartRefused,
-            ClearableBootCause::ChildPoolSetupFailed => Self::ChildPoolSetupFailed,
-            ClearableBootCause::NotReadyInTime => Self::NotReadyInTime,
-        }
-    }
 }

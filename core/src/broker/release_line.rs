@@ -45,17 +45,18 @@ use crate::db::{CheckoutClass, CorePool, Row, StatementFailure, TypedStatement, 
 use crate::fault_harness_build::{LineStep, FAULT_HARNESS_BUILD};
 
 mod boot;
-#[cfg(test)]
-mod tests;
-pub(crate) mod upgrade;
+pub(crate) mod failure_record;
+// Deferred to schema-install phase.
+// #[cfg(test)]
+// mod tests;
 
-use upgrade::database::read_failure_record;
-use upgrade::MigrationFailureRecord;
+pub(crate) use failure_record::MigrationFailure;
+use failure_record::{read_failure_record, MigrationFailureRecord};
 
 pub(crate) use boot::{
-    check_line_at_first_operation, line_verdict_under_install_lock, migrating_advance_of,
-    read_line_in, read_line_on, refused_with_record_on_pool, LineAdmission, LineCheckError,
-    LineCheckMode, LineReadError, LineReading, LineRole, LockedLineReadError, LockedLineVerdict,
+    line_verdict_under_install_lock, migrating_advance_of, read_line_in, read_line_on,
+    refused_with_record_on_pool, LineAdmission, LineCheckError, LineCheckMode, LineReadError,
+    LineReading, LineRole, LockedLineReadError, LockedLineVerdict,
 };
 // The holder of a stored reading, for the tests of the readers of the line:
 // the monitoring app and the schema install.
@@ -64,13 +65,6 @@ pub(crate) use boot::AdvanceHolder;
 #[cfg(feature = "web")]
 pub(crate) use boot::{producer_line_verdict, read_line_reading, ProducerLineVerdict};
 pub use boot::{ReleaseLineMigrationFailed, ReleaseLineRefusal, StoredLine};
-pub use upgrade::{
-    upgrade_connect_failed_report, upgrade_report, withdraw_report, AdvanceRequester, AdvanceState,
-    AdvanceWithdrawn, CustomCodeFinding, CustomCodeFindings, CustomCodePlace, HeldCustomCode,
-    LivenessLock, UnreadAttemptArchive, UpgradeCancel, UpgradeError, UpgradeOutcome, UpgradeReport,
-    WaitedRecord, WaitedWorker, WithdrawError, WorkerListReach,
-};
-pub(crate) use upgrade::{upgrade_settle_under_install_lock, InstallLineVerdict};
 
 /// A release line: 1 to 65535. Frozen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

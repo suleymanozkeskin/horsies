@@ -44,7 +44,7 @@ use uuid::{Uuid, Version};
 
 use crate::broker::installation::{InstallationId, InstallationQueryFailure};
 use crate::broker::pools::PoolSettingsError;
-use crate::broker::release_line::upgrade::MigrationFailure;
+use crate::broker::release_line::MigrationFailure;
 use crate::broker::release_line::{
     missing_function_verdict, LineStage, MissingFunctionVerdict, PastLine, ReleaseLine,
     ReleaseLineMigrationFailed, RELEASE_LINE,

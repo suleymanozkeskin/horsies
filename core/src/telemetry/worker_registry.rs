@@ -15,7 +15,37 @@ use crate::telemetry::declared::{
     DeclaredNames, ErrorCodeValues, FoldedNames, HandlerName, QueueName, TaskName,
 };
 use crate::telemetry::registry::{ProcessFacts, Registry, RegistryLabels, WorkerFacts};
-use crate::telemetry::worker::DeclaredCodesByTask;
+
+/// The custom error codes that each task of a worker declares: the
+/// `error_codes` of each task of the worker manifest. The `error_code` label
+/// of a custom code is the code when its task declares it, else `undeclared`.
+#[derive(Debug, Clone, Default)]
+pub struct DeclaredCodesByTask {
+    by_task: HashMap<String, DeclaredErrorCodes>,
+    /// The set of a task that the worker manifest does not name.
+    none: DeclaredErrorCodes,
+}
+
+impl DeclaredCodesByTask {
+    /// The declared codes of each task, by task name.
+    pub fn new(by_task: HashMap<String, DeclaredErrorCodes>) -> Self {
+        Self {
+            by_task,
+            none: DeclaredErrorCodes::NONE,
+        }
+    }
+
+    /// No task declares a code.
+    pub fn none() -> Self {
+        Self::new(HashMap::new())
+    }
+
+    /// The codes that task `task_name` declares; none for a task that the
+    /// worker manifest does not name.
+    pub fn of(&self, task_name: &str) -> &DeclaredErrorCodes {
+        self.by_task.get(task_name).unwrap_or(&self.none)
+    }
+}
 
 /// The registry of a worker and the declared codes of each of its tasks,
 /// which the telemetry value takes with it (`TelemetryOn::metrics_only`),

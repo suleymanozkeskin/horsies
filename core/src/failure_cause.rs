@@ -25,19 +25,13 @@
 
 use tokio_postgres::error::{DbError, SqlState};
 
-use crate::broker::partition_maintenance::{CoveragePassError, PrunePassError};
 use crate::broker::process_listener::ListenError;
-use crate::broker::workflow_start::ClientStartError;
 use crate::broker::{BrokerError, BrokerOperationSource};
 use crate::core::history::errors::HistoryError;
 use crate::db::{
     CheckoutFailure, ConnectError, ConnectFailure, ListenerStartFailure, NotSentCause,
     PoolingCheckFailure, StatementFailure, SubscribeError, UnknownOutcomeCause,
 };
-use crate::monitoring::{MonitoringQueryError, MonitoringQueryErrorSource};
-use crate::worker::finalize_batch::BatchWriteError;
-use crate::workflow_engine::child_spec::ChildSpecUnavailable;
-use crate::workflow_engine::error::WorkflowError;
 
 /// What a failed core operation met.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -296,7 +290,6 @@ impl BrokerOperationSource {
         match self {
             Self::Broker(error) => error.failure_cause(),
             Self::Listen(error) => error.failure_cause(),
-            Self::ClassRead(_) | Self::Snapshot(_) => FailureCause::ContractViolation,
             Self::TaskInfoMoved { .. } | Self::ArgumentUnreadable(_) => {
                 FailureCause::PreconditionFailed
             }
@@ -310,100 +303,16 @@ impl HistoryError {
     pub fn failure_cause(&self) -> FailureCause {
         match self {
             Self::Statement(failure) => failure.failure_cause(),
-            Self::RowDecode(_) | Self::ArchiveDecode(_) | Self::Contract(_) => {
-                FailureCause::ContractViolation
-            }
+            Self::RowDecode(_) | Self::Contract(_) => FailureCause::ContractViolation,
             Self::LeafLockNotHeld => FailureCause::PreconditionFailed,
         }
     }
 }
 
-impl ChildSpecUnavailable {
-    /// The cause of a child spec that the client did not give: a
-    /// precondition of the step (the client builds the spec now). Pure.
-    pub fn failure_cause(&self) -> FailureCause {
-        match self {
-            Self::NotRun { .. } | Self::Interrupted { .. } | Self::Raised { .. } => {
-                FailureCause::PreconditionFailed
-            }
-        }
-    }
-}
-
-impl WorkflowError {
-    /// The cause of a workflow engine error. A missing workflow and a
-    /// refused workflow value are preconditions. Pure.
-    pub fn failure_cause(&self) -> FailureCause {
-        match self {
-            Self::Broker(error) => error.failure_cause(),
-            Self::ChildSpecSource(unavailable) => unavailable.failure_cause(),
-            Self::Serialization(_) | Self::InvalidStatus(_) | Self::StepContract(_) => {
-                FailureCause::ContractViolation
-            }
-            Self::WorkflowNotFound { .. } | Self::Validation(_) => FailureCause::PreconditionFailed,
-        }
-    }
-}
-
-impl ClientStartError {
-    /// The cause of a failed workflow start: the schema install's or the
-    /// start's. Pure.
-    pub fn failure_cause(&self) -> FailureCause {
-        match self {
-            Self::SchemaInstall(error) => error.failure_cause(),
-            Self::Start(error) => error.failure_cause(),
-        }
-    }
-}
-
-impl BatchWriteError {
-    /// The cause of a batch statement with no outcome per row. Rows that
-    /// break the statement's contract are a contract violation. Pure.
-    pub fn failure_cause(&self) -> FailureCause {
-        match self {
-            Self::NotSent { cause, .. } | Self::CommitUnknown { cause, .. } => cause.clone(),
-            Self::Refused { server_error, .. } => FailureCause::Server(server_error.clone()),
-            Self::ContractBroken { .. } => FailureCause::ContractViolation,
-        }
-    }
-}
-
-impl CoveragePassError {
-    /// The cause of a coverage pass with no outcome. Pure.
-    pub fn failure_cause(&self) -> FailureCause {
-        match self {
-            Self::Broker(error) => error.failure_cause(),
-            Self::History(error) => error.failure_cause(),
-        }
-    }
-}
-
-impl PrunePassError {
-    /// The cause of a pruning pass with no report. Pure.
-    pub fn failure_cause(&self) -> FailureCause {
-        match self {
-            Self::Broker(error) => error.failure_cause(),
-            Self::History(error) => error.failure_cause(),
-        }
-    }
-}
-
-impl MonitoringQueryErrorSource {
-    /// The cause of the error that a monitoring read met. Pure.
-    pub fn failure_cause(&self) -> FailureCause {
-        match self {
-            Self::History(error) => error.failure_cause(),
-            Self::Broker(error) => error.failure_cause(),
-        }
-    }
-}
-
-impl MonitoringQueryError {
-    /// The cause of a failed monitoring read: the cause of its source. Pure.
-    pub fn failure_cause(&self) -> FailureCause {
-        self.error_source().failure_cause()
-    }
-}
+// Deferred to task-path, workflow-engine, and observability phases:
+// `failure_cause` impls for `ChildSpecUnavailable`, `WorkflowError`,
+// `ClientStartError`, `BatchWriteError`, `CoveragePassError`,
+// `PrunePassError`, `MonitoringQueryErrorSource`, `MonitoringQueryError`.
 
 #[cfg(test)]
 mod tests {
@@ -463,15 +372,5 @@ mod tests {
         );
         assert_eq!(facts.sqlstate().code(), "55P03");
         assert_eq!(facts.primary_message(), "could not obtain lock");
-    }
-
-    #[test]
-    fn a_child_spec_that_did_not_run_is_a_failed_precondition() {
-        let error = WorkflowError::ChildSpecSource(ChildSpecUnavailable::NotRun {
-            subject: "child spec build".to_owned(),
-            cause: "callback queue full".to_owned(),
-        });
-        assert_eq!(error.failure_cause(), FailureCause::PreconditionFailed);
-        assert!(error.is_retryable());
     }
 }

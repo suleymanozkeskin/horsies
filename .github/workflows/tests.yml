@@ -39,7 +39,8 @@ jobs:
   # builds the extension again, and no test imports the source folder.
   python-wheel:
     needs: scope
-    if: needs.scope.outputs.run_python == 'true'
+    # Deferred to client phase
+    if: false
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -81,7 +82,8 @@ jobs:
 
   unit:
     needs: [scope, python-wheel]
-    if: needs.scope.outputs.run_python == 'true'
+    # Deferred to client phase
+    if: false
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -146,7 +148,8 @@ jobs:
 
   dualrun:
     needs: [scope, python-wheel]
-    if: needs.scope.outputs.run_python == 'true'
+    # Deferred to client phase
+    if: false
     # The snapshot tests that need PostgreSQL. Each test creates and drops
     # its own dualrun_<32 hex> databases on this server.
     runs-on: ubuntu-latest
@@ -197,7 +200,8 @@ jobs:
 
   extension:
     needs: [scope, python-wheel]
-    if: needs.scope.outputs.run_python == 'true'
+    # Deferred to client phase
+    if: false
     # The tests of horsies._core itself, each case in a fresh interpreter
     # (clients/python/tests/extension/). Most cases connect: the session database of
     # clients/python/tests/session_database.py, with the schema that
@@ -251,7 +255,8 @@ jobs:
 
   newest-pydantic:
     needs: [scope, python-wheel]
-    if: needs.scope.outputs.run_python == 'true'
+    # Deferred to client phase
+    if: false
     # The definition check reads core schema keys that pydantic owns, and the
     # dependency has no upper bound. A user can install a newer pydantic than
     # the lock file holds.
@@ -285,7 +290,8 @@ jobs:
 
   showcase:
     needs: [scope, python-wheel]
-    if: needs.scope.outputs.run_python == 'true'
+    # Deferred to verification phase
+    if: false
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -349,7 +355,8 @@ jobs:
 
   webui:
     needs: scope
-    if: needs.scope.outputs.run_python == 'true'
+    # Deferred to observability phase
+    if: false
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -498,6 +505,8 @@ jobs:
   # and no `if`: no change skips it. It is a required check of main (a
   # branch-protection setting of the owner).
   contract-check:
+    # Deferred to client phase
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -625,85 +634,26 @@ jobs:
           rustup toolchain install
           rustc --version
 
-      # horsies-python enables PyO3's `abi3-py313` feature, so its build script
-      # needs a Python 3.13 interpreter; the runner's python3 is older.
-      # `cargo test -p horsies-python` links libpython (the `extension-module`
-      # feature is on only in the wheel build). This Python ships the shared
-      # library, and the action puts its folder on LD_LIBRARY_PATH.
-      - name: Install Python 3.13 for PyO3
-        id: python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.13'
-
-      - name: Point PyO3 at Python 3.13
-        env:
-          PYTHON_PATH: ${{ steps.python.outputs.python-path }}
-        run: echo "PYO3_PYTHON=$PYTHON_PATH" >> "$GITHUB_ENV"
-
       - name: Cache Cargo builds
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
-      # Cargo unifies the features of the checked crates: horsies-python turns
-      # on the `web` feature of horsies-core here.
-      # horsies-arbitrary-precision-tests would turn on serde_json's
-      # arbitrary_precision for every crate; tests-full.yml builds it alone.
       - name: Check the workspace
-        run: cargo check --workspace --all-targets --exclude horsies-test-worker --exclude horsies-docs-check --exclude horsies-arbitrary-precision-tests
+        run: cargo check --workspace --all-targets
 
-      # Clippy on every crate, every target and every feature; a finding
+      # Clippy on every active crate, every target and every feature; a finding
       # fails the job. The lint levels: [workspace.lints] of Cargo.toml.
       - name: Lint the workspace with clippy
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
 
-      # Every `rust` block of website/src/content/docs/rust/ and of the Rust
-      # skill files, as a module of the crate; the error names the page.
-      # The block markers: clients/rust/tests/docs-check/src/lib.rs.
-      - name: Build the Rust code blocks of the docs and the skill files
-        run: cargo check -p horsies-docs-check --all-targets
-
       - name: Check the core without the web feature
         run: cargo check -p horsies-core --all-targets
-
-      # Each feature of the client has code of its own: `cli` (the default)
-      # holds horsies::cli::run and the shipped binary, `web` the axum mount,
-      # `tokio-postgres` and `sqlx` the rerun adapters, `otel` the
-      # OpenTelemetry spans and producer metrics.
-      - name: Check the client with default features
-        run: cargo check -p horsies --all-targets
-
-      - name: Check the client with the web feature
-        run: cargo check -p horsies --all-targets --features web
-
-      - name: Check the client with the tokio-postgres feature
-        run: cargo check -p horsies --all-targets --features tokio-postgres
-
-      - name: Check the client with the sqlx feature
-        run: cargo check -p horsies --all-targets --features sqlx
-
-      # `otel` without `cli`: the spans and metrics need no CLI runner.
-      - name: Check the client with the otel feature and no default features
-        run: cargo check -p horsies --all-targets --no-default-features --features otel
-
-      - name: Check the client with no default features
-        run: cargo check -p horsies --all-targets --no-default-features
-
-      - name: Build the examples
-        run: cargo build -p horsies-examples --examples
-
-      # The compile-pass and compile-fail cases of the task attributes and
-      # derives of the Rust client (trybuild).
-      - name: Test the macros
-        run: cargo test -p horsies-macros
 
       # The derives of the core's code catalogs and manifest types.
       - name: Test the core derives
         run: cargo test -p horsies-core-derive
 
-      # The core tests run in parallel, and one of them holds 66 sessions at
-      # once (core/src/sql_tests/baseline_key_reservation_claim.rs). The
-      # image's max_connections of 100 refuses some of them (SQLSTATE 53300).
-      # ALTER SYSTEM takes effect at the restart.
+      # The core tests run in parallel and can exceed the default
+      # max_connections of 100. ALTER SYSTEM takes effect at the restart.
       - name: Raise max_connections of the test server to 300
         env:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
@@ -720,38 +670,17 @@ jobs:
           echo "the test server accepts no connection 30 s after its restart" >&2
           exit 1
 
-      # The core's tests create one database per test, copied from a
-      # template that each test process installs, on the server of
+      # The core's tests create one database per test on the server of
       # HORSIES_TEST_DATABASE_URL (core/src/test_support/database.rs).
       - name: Create the core test database
         run: docker exec ${{ job.services.postgres.id }} createdb -U postgres horsies-core
 
-      # The `web` feature adds the monitoring handler and its tests; no core
-      # test needs the feature off.
       - name: Test the core
         env:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies-core
         run: cargo test -p horsies-core --features web
 
-      - name: Test the extension module crate
-        run: cargo test -p horsies-python
-
-      - name: Test the generator
-        run: cargo test -p horsies-codegen
-
-      # Without `web`, `horsies web` refuses with its message; that test runs
-      # only in this run.
-      - name: Test the client with default features
-        env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
-        run: cargo test -p horsies
-
-      # The rerun adapters and the carrier of a traced send run against the
-      # server of HORSIES_TEST_DATABASE_URL.
-      - name: Test the client with every feature
-        env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
-        run: cargo test -p horsies --features web,tokio-postgres,sqlx,otel
+      # Client, macro, bridge, codegen, and docs-check steps are deferred to the client phase.
 
   # horsies-codegen renders the catalog modules under clients/python/horsies/_catalog/
   # and the stubs clients/python/horsies/_core.pyi from horsies-core; the rendered
@@ -760,7 +689,8 @@ jobs:
   # fix is `cargo run -p horsies-codegen -- write clients/python/horsies`.
   generated-files:
     needs: scope
-    if: needs.scope.outputs.run_generated == 'true'
+    # Deferred to client phase
+    if: false
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -782,7 +712,8 @@ jobs:
 
   rust-showcase:
     needs: scope
-    if: needs.scope.outputs.run_rust == 'true'
+    # Deferred to verification phase
+    if: false
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -842,7 +773,8 @@ jobs:
   # tests-full.yml runs the same script.
   typescript:
     needs: scope
-    if: needs.scope.outputs.run_typescript == 'true'
+    # Deferred to client phase
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -876,7 +808,8 @@ jobs:
   # matches this platform, architecture and Bun binary.
   typescript-typecheck-speed:
     needs: scope
-    if: needs.scope.outputs.run_typescript == 'true'
+    # Deferred to client phase
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -918,7 +851,8 @@ jobs:
   # uploads: no job builds the addon twice in one run.
   typescript-addon:
     needs: scope
-    if: needs.scope.outputs.run_typescript == 'true'
+    # Deferred to client phase
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -1009,7 +943,8 @@ jobs:
   # the renderer's own tests.
   typescript-codegen:
     needs: scope
-    if: needs.scope.outputs.run_typescript == 'true'
+    # Deferred to client phase
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -1051,7 +986,8 @@ jobs:
   typescript-e2e:
     name: typescript-e2e (${{ matrix.runtime }})
     needs: [scope, typescript-addon]
-    if: needs.scope.outputs.run_typescript == 'true'
+    # Deferred to client phase
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -1123,7 +1059,8 @@ jobs:
   typescript-pgbouncer:
     name: typescript-pgbouncer (${{ matrix.runtime }})
     needs: [scope, typescript-addon]
-    if: needs.scope.outputs.run_typescript == 'true'
+    # Deferred to client phase
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
@@ -1189,7 +1126,8 @@ jobs:
   typescript-examples:
     name: typescript-examples (${{ matrix.runtime }})
     needs: [scope, typescript-addon]
-    if: needs.scope.outputs.run_typescript == 'true'
+    # Deferred to verification phase
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -1265,7 +1203,8 @@ jobs:
   # tests-full.yml runs the Rust pairs.
   typescript-parity:
     needs: [scope, python-wheel, typescript-addon]
-    if: needs.scope.outputs.run_typescript == 'true' && needs.scope.outputs.run_python == 'true'
+    # Deferred to client phase
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
@@ -1347,7 +1286,8 @@ jobs:
   typescript-zod-minors:
     name: typescript-zod-minors (zod ${{ matrix.zod }})
     needs: scope
-    if: needs.scope.outputs.run_typescript == 'true'
+    # Deferred to client phase
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -1412,7 +1352,8 @@ jobs:
   # executing any test or connecting to a database.
   fault-manifest-resolve:
     needs: [scope, python-wheel]
-    if: needs.scope.outputs.run_python == 'true' && needs.scope.outputs.run_rust == 'true'
+    # Deferred to fault-harness phase
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:

@@ -22,9 +22,12 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use super::statement::{CANCEL_GRACE, CANCEL_REQUEST_BOUND};
-use crate::broker::child_writes::{
-    CHILD_STATEMENT_BOUND, CHILD_WRITE_CHECKOUT_WAIT, FINALIZING_MARKER_BOUND, START_ATTEMPT_BOUND,
-};
+
+const CHILD_WRITE_CHECKOUT_WAIT: Duration = Duration::from_secs(30);
+const CHILD_STATEMENT_BOUND: Duration = Duration::from_secs(10);
+const START_ATTEMPT_BOUND: Duration =
+    CHILD_WRITE_CHECKOUT_WAIT.saturating_add(CHILD_STATEMENT_BOUND);
+const FINALIZING_MARKER_BOUND: Duration = Duration::from_secs(10);
 
 /// The longest end of a statement after its deadline: the cancel request and
 /// the wait for its reply. When the reply does not come, the connection is

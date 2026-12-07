@@ -116,9 +116,6 @@ pub enum HistoryError {
     #[error("{0}")]
     RowDecode(#[from] RowDecodeError),
 
-    #[error("history archive decode error: {0}")]
-    ArchiveDecode(#[from] crate::core::history::archive::versions::ArchiveDecodeError),
-
     #[error("history contract violation: {0}")]
     Contract(String),
 
@@ -137,10 +134,7 @@ impl HistoryError {
     pub fn is_retryable(&self) -> bool {
         match self {
             Self::Statement(failure) => is_retryable_statement_failure(failure),
-            Self::RowDecode(_)
-            | Self::ArchiveDecode(_)
-            | Self::Contract(_)
-            | Self::LeafLockNotHeld => false,
+            Self::RowDecode(_) | Self::Contract(_) | Self::LeafLockNotHeld => false,
         }
     }
 }

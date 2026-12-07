@@ -49,8 +49,11 @@ mod tests {
 
     #[tokio::test]
     async fn task_queue_notification_sends_uuid_as_text() {
-        let pool = crate::test_support::migrated_pool().await;
-        let core_pool = crate::broker::pools::core_pool_for_test_url(pool.url());
+        let database = crate::test_support::TestDatabase::create_empty().await;
+        let pool = crate::test_support::sql::TestPool::connect(database.url())
+            .await
+            .expect("connect the empty test database");
+        let core_pool = crate::broker::pools::core_pool_for_test_url(database.url());
         let queue_name = format!("notify_{}", Uuid::new_v4().simple());
         let channel = format!("task_queue_{queue_name}");
         let task_id = Uuid::new_v4();
@@ -67,5 +70,9 @@ mod tests {
             .unwrap();
         assert_eq!(notification.channel(), channel);
         assert_eq!(notification.payload(), task_id.to_string());
+        drop(listener);
+        core_pool.close();
+        pool.close().await;
+        database.drop().await;
     }
 }
