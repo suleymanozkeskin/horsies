@@ -6,6 +6,8 @@
 //!   ([`harness::BaselineDatabase`]): the text of every file of the baseline
 //!   applied to an empty database in one transaction, with no client family
 //!   row unless the test applies one.
+//! - The `v57` module runs the 11 baseline schema verification suites directly
+//!   against `0001_schema.sql` and `0002_compact_checks.sql`.
 
 mod harness;
 mod installation_sql;
@@ -16,3 +18,4 @@ mod release_line_sql;
 // mod retry_count_rule;
 // mod send_in_sql;
 // mod terminalization_functions;
+mod v57;
