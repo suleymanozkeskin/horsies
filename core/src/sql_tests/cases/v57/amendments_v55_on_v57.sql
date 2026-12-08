@@ -311,16 +311,18 @@ SELECT a_check('a registration that lists a name that data holds is refused (SCH
 SELECT a55_register_schedule('code-nightly', 62, '0 3 * * *');
 SELECT a55_schedule_remove('code-nightly', 62, '00000000-0000-7000-8000-0000000e1003') AS rh3 \gset
 SELECT a_check('remove of a code schedule refuses SCHEDULE_OWNED_BY_CODE', :'rh3' = 'refused: SCHEDULE_OWNED_BY_CODE');
-SELECT a55_fire_data('data-hourly', 61, '2026-12-06 10:00+00') AS rh4 \gset
+SELECT ((date_trunc('day', horsies_now() AT TIME ZONE 'UTC') + interval '10 hours') AT TIME ZONE 'UTC') AS fire_t1,
+       ((date_trunc('day', horsies_now() AT TIME ZONE 'UTC') + interval '11 hours') AT TIME ZONE 'UTC') AS fire_t2 \gset
+SELECT a55_fire_data('data-hourly', 61, :'fire_t1'::timestamptz) AS rh4 \gset
 SELECT a_check('a fire of the data schedule makes its run with the fire options (priority, the deadline after the fire time, the class) and the fire facts (fired by the scheduler, 0 skipped)',
     :'rh4' = 'fired'
     AND (SELECT priority = 50 AND deadline > horsies_now() + interval '9 minutes' AND deadline <= horsies_now() + interval '10 minutes'
                 AND fired_by = 1 AND skipped_before = 0 AND origin = 2 AND schedule_name_id = 61
-         FROM horsies_task_runs WHERE id = a55_fire_id('data-hourly', '2026-12-06 10:00+00')));
+         FROM horsies_task_runs WHERE id = a55_fire_id('data-hourly', :'fire_t1'::timestamptz)));
 SELECT a55_schedule_remove('data-hourly', 61, '00000000-0000-7000-8000-0000000e1004') AS rh5a \gset
-SELECT a55_fire_data('data-hourly', 61, '2026-12-06 11:00+00') AS rh5b \gset
+SELECT a55_fire_data('data-hourly', 61, :'fire_t2'::timestamptz) AS rh5b \gset
 SELECT a55_schedule_create('data-hourly', 61, '00000000-0000-7000-8000-0000000e1005', 1) AS rh5c \gset
-SELECT a55_fire_data('data-hourly', 61, '2026-12-06 10:00+00') AS rh5d \gset
+SELECT a55_fire_data('data-hourly', 61, :'fire_t1'::timestamptz) AS rh5d \gset
 SELECT a_check('remove deletes the definition (operator command kind 8; 21); a later fire makes no run; a new create of the same name and a fire of the same fire time make no second run (the fixed id)',
     :'rh5a' = 'ScheduleRemoved' AND :'rh5b' = 'no definition: no fire' AND :'rh5c' = 'ScheduleCreated'
     AND :'rh5d' = 'fired' AND (SELECT count(*) = 1 FROM horsies_task_runs WHERE schedule_name_id = 61));
