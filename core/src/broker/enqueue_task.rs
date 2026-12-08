@@ -1,363 +1,2560 @@
-//! The send of one task in one statement: `horsies_enqueue_task`
-//! (Python `clients/python/horsies/core/brokers/enqueue_task.py`).
+//! Atomic task send and batch send execution against PostgreSQL.
 //!
-//! The function writes one PENDING row, or answers what the row that holds
-//! the task id or the key holds:
-//! - an unkeyed send inserts the row; a task id that a live row holds
-//!   answers `SAME_COMMAND` when the stored command fingerprint and `sent_at`
-//!   are the sent ones, else `PAYLOAD_MISMATCH`;
-//! - a keyed send claims the key reservation first: a key that another send
-//!   holds answers `KEY_REPLAY` (same command) or `KEY_CONFLICT`, with the id
-//!   that holds the key; a keyed send on a live row of the same command binds
-//!   its key to the row, and a row bound to another key is
-//!   `PAYLOAD_MISMATCH`;
-//! - a [`SendKind::Repeat`] send reads history first, under the task advisory
-//!   lock: a task that finished answers `SAME_COMMAND` or `PAYLOAD_MISMATCH`
-//!   by the same comparison, and never runs a second time.
-//!
-//! The statement runs alone in autocommit; a refusal writes nothing and
-//! leaves no key reservation of this send.
+//! Both [`send_task`] and [`send_task_batch`] execute in a single synchronous
+//! `READ COMMITTED` transaction following the locked advisory and row lock
+//! hierarchy:
+//! 1. Read database clock (`horsies_now()`) and `horsies_cluster_settings`.
+//! 2. Validate retention classes and admit period ranges via
+//!    `horsies_id_range_admit` (shared locks in namespace `1213354825`,
+//!    ascending `range_id`).
+//! 3. Read `horsies_task_names`, `horsies_run_limits`, `horsies_queues`, and
+//!    `horsies_claim_routes` in the deciding transaction.
+//! 4. Acquire limit-key advisory locks (namespace `1213354828`, ascending lock
+//!    key) for non-delayed limited items. Delayed limited items take no limit
+//!    key lock and enter state 7 (`arrives_at = due_at`).
+//! 5. Upsert `horsies_route_priorities` in ascending `(route_id, priority)`
+//!    order BEFORE locking any `horsies_idempotency_keys` row.
+//! 6. Claim or resolve `horsies_idempotency_keys` in ascending `key_digest`
+//!    order.
+//! 7. Drain due state-7 entries for each touched limit key, then arrive
+//!    non-replayed non-delayed limited items in batch order (`REFUSED` rolls
+//!    back the entire batch).
+//! 8. Batch-insert `horsies_task_runs` + packed feed event kind 1 into
+//!    `horsies_feed_pending` in ONE statement, batch-insert
+//!    `horsies_attempt_queue` in ascending `task_run_id` order, owe one route
+//!    notice per distinct route with a state-1 entry, commit synchronously,
+//!    and poke [`NoticePump`] when supplied.
 
-use chrono::{DateTime, Utc};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
+
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use uuid::Uuid;
 
-use crate::broker::error::{BrokerError, EnqueueRefusal};
-use crate::core::history::enqueue::SendPart;
-use crate::core::history::identity::key_horizon::KeyHorizon;
-use crate::core::history::identity::keys::IDEMPOTENCY_SCOPE_VERSION;
-use crate::db::{ParameterType, TypedStatement};
+use crate::broker::core_rows::{
+    checkout_batch, column, execute_in, one_row, query_in, query_on, roll_back, RowDecodeError,
+    StatementLog,
+};
+use crate::broker::error::BrokerError;
+use crate::broker::owed_notices::NoticePump;
+use crate::broker::pools::OpenPools;
+use crate::broker::run_limits::arrive_due_state7_for_key;
+use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
+use crate::core::defaults::{
+    BATCH_ITEM_MAXIMUM, DELAY_MAXIMUM_DAYS, LOCK_NS_LIMIT_KEY, MAX_CLIENT_CLOCK_SKEW_SECS,
+    STORED_VALUE_MAXIMUM,
+};
+use crate::core::history::enqueue::{
+    PreparedTaskSend, PreparedTaskSendBatch, SendValidationError, TaskSendDeadline, TaskSendDue,
+};
+use crate::core::history::identity::uuid7::uuid7_birth_at;
+use crate::db::{
+    CorePool, FailedTransactionOutcome, IsolationLevel, ParameterType, PooledConnection,
+    RefusalCause, StatementFailure, Transaction, TypedStatement, WorkDeadline,
+};
 
-/// `horsies_enqueue_task` for a first run (no rerun lineage). Parameters in
-/// order: task id, task name, queue name, priority, input, task options,
-/// execution, retention class key, retain rerun input, max retries, good
-/// until, sent at, start kind, start time, start delay in seconds,
-/// fingerprint version, fingerprint, key kind, key digest, key scope
-/// version, key window in microseconds, send kind, trace kind, trace
-/// carrier text, trace id (`StoredTrace::columns`), and the release line of
-/// the build ([`crate::broker::release_line::RELEASE_LINE`]), which the
-/// function checks first. The delay is cast to
-/// `integer` by the server, as Python's statement does, so a value outside
-/// the integer range is the server's refusal. The window is made into the
-/// exact `interval` (`$21::bigint * interval '1 microsecond'`); NULL for an
-/// unkeyed send.
-pub(crate) static ENQUEUE_TASK: TypedStatement = TypedStatement::new(
-    "enqueue_task",
-    "SELECT outcome, task_id FROM horsies_enqueue_task(\
-     $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::integer, $16, $17, \
-     'ORIGINAL', NULL, NULL, $18, $19, $20, $21::bigint * interval '1 microsecond', $22, \
-     $23, $24, $25, $26)",
+static READ_CLOCK_AND_SETTINGS: TypedStatement = TypedStatement::new(
+    "enqueue_read_clock_and_settings",
+    "SELECT \
+         horsies_now() AS db_now, \
+         cs.stored_value_limit \
+     FROM (SELECT 1) AS _probe \
+     LEFT JOIN horsies_cluster_settings cs ON true",
+    &[],
+);
+
+static LOAD_RETENTION_CLASSES: TypedStatement = TypedStatement::new(
+    "enqueue_load_retention_classes",
+    "SELECT retention_class_id, family, kind \
+     FROM horsies_retention_classes \
+     WHERE retention_class_id = ANY($1::smallint[])",
+    &[ParameterType::Int2Array],
+);
+
+static RESOLVE_PERIOD_RANGES: TypedStatement = TypedStatement::new(
+    "enqueue_resolve_period_ranges",
+    "SELECT u.item_index, p.range_id \
+     FROM unnest($1::integer[], $2::smallint[], $3::uuid[]) \
+          AS u(item_index, retention_class_id, task_run_id) \
+     LEFT JOIN horsies_partition_ranges p \
+       ON p.retention_class_id = u.retention_class_id \
+      AND p.lower_id <= u.task_run_id \
+      AND p.upper_id > u.task_run_id",
     &[
-        ParameterType::Uuid,
-        ParameterType::Text,
-        ParameterType::Text,
-        ParameterType::Int4,
-        ParameterType::Text,
-        ParameterType::Text,
-        ParameterType::Text,
-        ParameterType::Text,
-        ParameterType::Bool,
-        ParameterType::Int4,
-        ParameterType::Timestamptz,
-        ParameterType::Timestamptz,
-        ParameterType::Text,
-        ParameterType::Timestamptz,
-        ParameterType::Int8,
-        ParameterType::Int2,
-        ParameterType::Bytea,
-        ParameterType::Text,
-        ParameterType::Bytea,
-        ParameterType::Int2,
-        ParameterType::Int8,
-        ParameterType::Text,
-        ParameterType::Text,
-        ParameterType::Text,
-        ParameterType::Bytea,
-        ParameterType::Int4,
+        ParameterType::Int4Array,
+        ParameterType::Int2Array,
+        ParameterType::UuidArray,
     ],
 );
 
-/// Whether a send is the first send of its task id or a repeat of it
-/// (Python `SendKind`).
+static ADMIT_ID_RANGES: TypedStatement = TypedStatement::new(
+    "enqueue_admit_id_ranges",
+    "SELECT horsies_id_range_admit($1::integer[]) AS not_open",
+    &[ParameterType::Int4Array],
+);
+
+static LOAD_TASK_REGISTRATIONS: TypedStatement = TypedStatement::new(
+    "enqueue_load_task_registrations",
+    "SELECT \
+         t.name, \
+         t.task_name_id, \
+         t.kind, \
+         t.queue_id, \
+         t.execution_mode, \
+         t.options_id, \
+         t.run_limit_id, \
+         t.run_limit_scope, \
+         l.name AS run_limit_name \
+     FROM horsies_task_names t \
+     LEFT JOIN horsies_run_limits l ON l.run_limit_id = t.run_limit_id \
+     WHERE t.name = ANY($1::text[])",
+    &[ParameterType::TextArray],
+);
+
+static LOAD_QUEUES_BY_NAME: TypedStatement = TypedStatement::new(
+    "enqueue_load_queues_by_name",
+    "SELECT name, queue_id \
+     FROM horsies_queues \
+     WHERE name = ANY($1::text[])",
+    &[ParameterType::TextArray],
+);
+
+static LOAD_ATTEMPT_ROUTES: TypedStatement = TypedStatement::new(
+    "enqueue_load_attempt_routes",
+    "SELECT DISTINCT r.queue_id, r.execution_mode, r.route_id \
+     FROM horsies_claim_routes r \
+     JOIN unnest($1::smallint[], $2::smallint[]) AS p(queue_id, execution_mode) \
+       ON r.kind = 1 \
+      AND r.queue_id = p.queue_id \
+      AND r.execution_mode = p.execution_mode",
+    &[ParameterType::Int2Array, ParameterType::Int2Array],
+);
+
+static ACQUIRE_LIMIT_KEY_LOCKS_FOR_SEND: TypedStatement = TypedStatement::new(
+    "enqueue_acquire_limit_key_locks",
+    "WITH sorted AS MATERIALIZED ( \
+         SELECT DISTINCT horsies_run_limit_lock_key(u.limit_id, u.key_digest) AS k \
+         FROM unnest($2::integer[], $3::uuid[]) AS u(limit_id, key_digest) \
+         ORDER BY k \
+     ) \
+     SELECT pg_advisory_xact_lock($1, k) FROM sorted",
+    &[
+        ParameterType::Int4,
+        ParameterType::Int4Array,
+        ParameterType::UuidArray,
+    ],
+);
+
+static UPSERT_ROUTE_PRIORITIES: TypedStatement = TypedStatement::new(
+    "enqueue_upsert_route_priorities",
+    "INSERT INTO horsies_route_priorities (route_id, priority) \
+     SELECT DISTINCT p.route_id, p.priority \
+     FROM unnest($1::integer[], $2::smallint[]) AS p(route_id, priority) \
+     ORDER BY 1, 2 \
+     ON CONFLICT (route_id, priority) DO NOTHING",
+    &[ParameterType::Int4Array, ParameterType::Int2Array],
+);
+
+static INSERT_IDEMPOTENCY_KEYS: TypedStatement = TypedStatement::new(
+    "enqueue_insert_idempotency_keys",
+    "INSERT INTO horsies_idempotency_keys ( \
+         key_digest, subject_id, request_digest, expires_at, keep, \
+         subject_kind, state, end_kind \
+     ) \
+     SELECT \
+         u.key_digest, \
+         u.subject_id, \
+         u.request_digest, \
+         NULL, \
+         u.keep_micros * interval '1 microsecond', \
+         1::smallint, \
+         1::smallint, \
+         NULL \
+     FROM unnest($1::uuid[], $2::uuid[], $3::uuid[], $4::bigint[]) \
+          AS u(key_digest, subject_id, request_digest, keep_micros) \
+     ORDER BY u.key_digest \
+     ON CONFLICT (key_digest) DO NOTHING \
+     RETURNING key_digest",
+    &[
+        ParameterType::UuidArray,
+        ParameterType::UuidArray,
+        ParameterType::UuidArray,
+        ParameterType::Int8Array,
+    ],
+);
+
+static LOCK_CONFLICTING_KEYS: TypedStatement = TypedStatement::new(
+    "enqueue_lock_conflicting_keys",
+    "SELECT \
+         key_digest, \
+         subject_id, \
+         request_digest, \
+         state, \
+         end_kind, \
+         expires_at, \
+         horsies_clock_timestamp() AS clock_now \
+     FROM horsies_idempotency_keys \
+     WHERE key_digest = ANY($1::uuid[]) \
+     ORDER BY key_digest \
+     FOR UPDATE",
+    &[ParameterType::UuidArray],
+);
+
+static MOVE_EXPIRED_KEYS: TypedStatement = TypedStatement::new(
+    "enqueue_move_expired_keys",
+    "UPDATE horsies_idempotency_keys AS k \
+     SET subject_id = u.subject_id, \
+         request_digest = u.request_digest, \
+         expires_at = NULL, \
+         keep = u.keep_micros * interval '1 microsecond', \
+         state = 1::smallint, \
+         end_kind = NULL \
+     FROM unnest($1::uuid[], $2::uuid[], $3::uuid[], $4::bigint[]) \
+          AS u(key_digest, subject_id, request_digest, keep_micros) \
+     WHERE k.key_digest = u.key_digest",
+    &[
+        ParameterType::UuidArray,
+        ParameterType::UuidArray,
+        ParameterType::UuidArray,
+        ParameterType::Int8Array,
+    ],
+);
+
+static ARRIVE_RUN_LIMIT_LOCKED: TypedStatement = TypedStatement::new(
+    "enqueue_arrive_run_limit_locked",
+    "SELECT status, due_at, wait_seq \
+     FROM horsies_run_limit_arrive_locked($1, $2, $3, 1::smallint, $4)",
+    &[
+        ParameterType::Int4,
+        ParameterType::Uuid,
+        ParameterType::Uuid,
+        ParameterType::Int2,
+    ],
+);
+
+static INSERT_TASK_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
+    "enqueue_insert_task_runs_and_feed",
+    "WITH inserted AS ( \
+         INSERT INTO horsies_task_runs ( \
+             id, workflow_run_id, sent_by_workflow_run_id, limit_key_digest, request_digest, \
+             key_digest, rerun_of_task_run_id, rerun_root_task_run_id, fire_command_id, trace_id, \
+             sent_at, due_at, deadline, task_name_id, route_id, \
+             options_id, step_seq, sent_by_step_seq, run_limit_id, schedule_name_id, \
+             skipped_before, priority, max_attempts, retention_class_id, origin, \
+             hook_index, fired_by, deadline_scope, invocation, input, \
+             trace_carrier, key_text \
+         ) \
+         SELECT \
+             u.id, NULL, NULL, u.limit_key_digest, u.request_digest, \
+             u.key_digest, NULL, NULL, NULL, u.trace_id, \
+             u.sent_at, u.due_at, u.deadline, u.task_name_id, u.route_id, \
+             u.options_id, NULL, NULL, u.run_limit_id, NULL, \
+             NULL, u.priority, u.max_attempts, u.retention_class_id, 1::smallint, \
+             NULL, NULL, u.deadline_scope, 1::smallint, u.input, \
+             u.trace_carrier, u.key_text \
+         FROM unnest( \
+             $1::uuid[], $2::uuid[], $3::uuid[], $4::uuid[], $5::uuid[], \
+             $6::timestamptz[], $7::timestamptz[], $8::timestamptz[], $9::integer[], $10::integer[], \
+             $11::integer[], $12::integer[], $13::smallint[], $14::smallint[], $15::smallint[], \
+             $16::smallint[], $17::bytea[], $18::text[], $19::bytea[] \
+         ) AS u( \
+             id, limit_key_digest, request_digest, key_digest, trace_id, \
+             sent_at, due_at, deadline, task_name_id, route_id, \
+             options_id, run_limit_id, priority, max_attempts, retention_class_id, \
+             deadline_scope, input, trace_carrier, key_text \
+         ) \
+         ORDER BY u.id \
+         RETURNING id, origin, invocation, task_name_id, sent_at \
+     ) \
+     INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events) \
+     SELECT \
+         pg_current_xact_id()::text::bigint, \
+         nextval('horsies_feed_pending_seq'), \
+         count(*)::smallint, \
+         string_agg( \
+             horsies_feed_event( \
+                 1::smallint, \
+                 i.id, \
+                 NULL::uuid, \
+                 i.origin, \
+                 i.invocation, \
+                 i.task_name_id::bigint, \
+                 i.sent_at, \
+                 NULL::bytea, \
+                 NULL::text \
+             ), \
+             ''::bytea ORDER BY i.id \
+         ) \
+     FROM inserted i \
+     HAVING count(*) > 0",
+    &[
+        ParameterType::UuidArray,
+        ParameterType::UuidArray,
+        ParameterType::UuidArray,
+        ParameterType::UuidArray,
+        ParameterType::UuidArray,
+        ParameterType::TimestamptzArray,
+        ParameterType::TimestamptzArray,
+        ParameterType::TimestamptzArray,
+        ParameterType::Int4Array,
+        ParameterType::Int4Array,
+        ParameterType::Int4Array,
+        ParameterType::Int4Array,
+        ParameterType::Int2Array,
+        ParameterType::Int2Array,
+        ParameterType::Int2Array,
+        ParameterType::Int2Array,
+        ParameterType::ByteaArray,
+        ParameterType::TextArray,
+        ParameterType::ByteaArray,
+    ],
+);
+
+static INSERT_ATTEMPT_QUEUE_BATCH: TypedStatement = TypedStatement::new(
+    "enqueue_insert_attempt_queue_batch",
+    "INSERT INTO horsies_attempt_queue ( \
+         task_run_id, workflow_run_id, limit_key_digest, due_at, arrives_at, \
+         lease_until, claimed_at, parked_at, claim_generation, limit_wait_seq, \
+         begun_at, stop_requested_at, deadline, route_id, worker_id, \
+         task_name_id, run_limit_id, priority, state, attempt, claims, \
+         origin, suspect_count, stop_cause, retention_class_id, \
+         queue_stripe, cluster_stripe \
+     ) \
+     SELECT \
+         u.task_run_id, NULL, u.limit_key_digest, u.due_at, u.arrives_at, \
+         NULL, NULL, u.parked_at, NULL, u.limit_wait_seq, \
+         NULL, NULL, u.deadline, u.route_id, NULL, \
+         u.task_name_id, u.run_limit_id, u.priority, u.state, 1::smallint, 0::smallint, \
+         1::smallint, 0::smallint, NULL, u.retention_class_id, \
+         NULL, NULL \
+     FROM unnest( \
+         $1::uuid[], $2::uuid[], $3::timestamptz[], $4::timestamptz[], \
+         $5::timestamptz[], $6::bigint[], $7::timestamptz[], $8::integer[], \
+         $9::integer[], $10::integer[], $11::smallint[], $12::smallint[], $13::smallint[] \
+     ) AS u( \
+         task_run_id, limit_key_digest, due_at, arrives_at, \
+         parked_at, limit_wait_seq, deadline, route_id, \
+         task_name_id, run_limit_id, priority, state, retention_class_id \
+     ) \
+     ORDER BY u.task_run_id",
+    &[
+        ParameterType::UuidArray,
+        ParameterType::UuidArray,
+        ParameterType::TimestamptzArray,
+        ParameterType::TimestamptzArray,
+        ParameterType::TimestamptzArray,
+        ParameterType::Int8Array,
+        ParameterType::TimestamptzArray,
+        ParameterType::Int4Array,
+        ParameterType::Int4Array,
+        ParameterType::Int4Array,
+        ParameterType::Int2Array,
+        ParameterType::Int2Array,
+        ParameterType::Int2Array,
+    ],
+);
+
+static OWE_ROUTE_NOTICES: TypedStatement = TypedStatement::new(
+    "enqueue_owe_route_notices",
+    "SELECT horsies_owe_notice('horsies_route_' || r.route_id, 'send') \
+     FROM ( \
+         SELECT DISTINCT route_id \
+         FROM unnest($1::integer[]) AS u(route_id) \
+         ORDER BY route_id \
+     ) r",
+    &[ParameterType::Int4Array],
+);
+
+static COMMIT_WAITS_FOR_REPLICATION: TypedStatement = TypedStatement::new(
+    "enqueue_commit_waits_for_replication",
+    "SELECT horsies_commit_waits_for_replication()",
+    &[],
+);
+
+/// Whether a send call is a fresh submission or a marked repeat after
+/// `OutcomeUnknown`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SendKind {
-    /// The first send of a task id: the function does not read history.
-    First,
-    /// A send retry: the same task id, command and `sent_at` again. The
-    /// function reads history first, so a task that finished answers with
-    /// its id and does not run again.
+pub enum SendMode {
+    /// Fresh client send: enforces `MAX_CLIENT_CLOCK_SKEW` (5 minutes).
+    Fresh,
+    /// Marked repeat: skips `MAX_CLIENT_CLOCK_SKEW`.
     Repeat,
 }
 
-impl SendKind {
-    pub(crate) const fn as_sql(self) -> &'static str {
-        match self {
-            Self::First => "FIRST",
-            Self::Repeat => "REPEAT",
-        }
-    }
-}
-
-/// When the row is due (Python `EnqueueStart`).
+/// Run-limit admission outcome for a newly inserted task run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum EnqueueStart {
-    /// At the database clock's now.
-    Now,
-    /// At the given instant.
-    At(DateTime<Utc>),
-    /// The given whole seconds after the database clock's now.
-    AfterDelay { seconds: i64 },
-}
-
-impl EnqueueStart {
-    /// The start of a send from its two optional arguments.
-    ///
-    /// Errors: [`BrokerError::EnqueueContract`] when both are given (Python
-    /// `_check_enqueue_timing`); nothing is sent.
-    pub(crate) fn of(
-        enqueued_at: Option<DateTime<Utc>>,
-        enqueue_delay_seconds: Option<i64>,
-    ) -> Result<EnqueueStart, BrokerError> {
-        match (enqueued_at, enqueue_delay_seconds) {
-            (None, None) => Ok(Self::Now),
-            (Some(at), None) => Ok(Self::At(at)),
-            (None, Some(seconds)) => Ok(Self::AfterDelay { seconds }),
-            (Some(_), Some(_)) => Err(BrokerError::EnqueueContract(EnqueueRefusal::by_rule(
-                SendPart::Input,
-                "cannot specify both enqueued_at and enqueue_delay_seconds".to_owned(),
-            ))),
-        }
-    }
-
-    /// `p_start_kind`, `p_start_at` and `p_start_delay_s`.
-    pub(crate) fn columns(self) -> (&'static str, Option<DateTime<Utc>>, Option<i64>) {
-        match self {
-            Self::Now => ("NOW", None, None),
-            Self::At(at) => ("AT", Some(at), None),
-            Self::AfterDelay { seconds } => ("AFTER_DELAY", None, Some(seconds)),
-        }
-    }
-}
-
-/// The key of a send (Python `EnqueueKey`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum EnqueueKey {
-    Unkeyed,
-    /// The scoped key digest, reserved for `horizon` after its task
-    /// finishes.
-    Keyed {
-        digest: [u8; 32],
-        horizon: KeyHorizon,
+pub enum SendLimitDisposition {
+    /// Task definition has no run limit.
+    Unlimited,
+    /// Admitted to state 1 holding a limit place, claimable from `may_run_from`.
+    HoldsPlace {
+        run_limit_id: i32,
+        may_run_from: DateTime<Utc>,
+    },
+    /// Placed in the WAIT limit's FIFO wait line (`state = 6`).
+    WaitingForPlace { run_limit_id: i32, wait_seq: i64 },
+    /// Delayed limited run stored in state 7 (`arrives_at = due_at`).
+    ArrivesWhenDue {
+        run_limit_id: i32,
+        arrives_at: DateTime<Utc>,
     },
 }
 
-impl EnqueueKey {
-    /// `p_key_kind`, `p_key_scope_version` and the microseconds of
-    /// `p_key_window`; the digest is [`EnqueueKey::digest`].
-    pub(crate) fn columns(&self) -> (&'static str, Option<i16>, Option<i64>) {
+/// Outcome of one item within a send or send batch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SendItemOutcome {
+    /// New task run row and queue entry committed.
+    Sent {
+        task_run_id: Uuid,
+        due_at: DateTime<Utc>,
+        deadline: Option<DateTime<Utc>>,
+        route_id: i32,
+        limit: SendLimitDisposition,
+    },
+    /// Keyed item matched an existing open or kept ended run with the same
+    /// `request_digest`.
+    Replayed {
+        task_run_id: Uuid,
+        end_kind: Option<i16>,
+        kept_until: Option<DateTime<Utc>>,
+    },
+}
+
+/// Answer returned by [`send_task`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SendTaskAnswer {
+    pub item: SendItemOutcome,
+}
+
+/// Answer returned by [`send_task_batch`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SendTaskBatchAnswer {
+    pub items: Vec<SendItemOutcome>,
+}
+
+/// Typed failure returned by [`send_task`] or [`send_task_batch`].
+#[derive(Debug, thiserror::Error)]
+pub enum SendTaskError {
+    #[error(transparent)]
+    Validation(#[from] SendValidationError),
+    #[error("cluster settings are not registered in horsies_cluster_settings")]
+    ClusterSettingsNotRegistered,
+    #[error(
+        "item {item_index} stored input of {actual_bytes} bytes exceeds registered limit of \
+         {limit_bytes} bytes"
+    )]
+    ValueOverRegisteredLimit {
+        item_index: usize,
+        actual_bytes: usize,
+        limit_bytes: usize,
+    },
+    #[error(
+        "batch total stored payload of {total_bytes} bytes exceeds registered limit of \
+         {limit_bytes} bytes"
+    )]
+    BatchTooLarge {
+        total_bytes: usize,
+        limit_bytes: usize,
+    },
+    #[error(
+        "item {item_index} task_run_id {task_run_id} timestamp {id_time} differs from database \
+         clock {db_now} by more than {MAX_CLIENT_CLOCK_SKEW_SECS}s"
+    )]
+    ClientClockSkewTooLarge {
+        item_index: usize,
+        task_run_id: Uuid,
+        id_time: DateTime<Utc>,
+        db_now: DateTime<Utc>,
+    },
+    #[error("item {item_index} due_at {due_at} exceeds maximum allowed {max_due_at}")]
+    DueTimeOverMaximum {
+        item_index: usize,
+        due_at: DateTime<Utc>,
+        max_due_at: DateTime<Utc>,
+    },
+    #[error("item {item_index} deadline {deadline} must be strictly after due_at {due_at}")]
+    DeadlineNotAfterDueTime {
+        item_index: usize,
+        due_at: DateTime<Utc>,
+        deadline: DateTime<Utc>,
+    },
+    #[error("item {item_index} retention class {retention_class_id} is not registered for tasks")]
+    RetentionClassNotRegistered {
+        item_index: usize,
+        retention_class_id: i16,
+    },
+    #[error(
+        "item {item_index} partition range {range_id:?} of retention class {retention_class_id} \
+         is not open"
+    )]
+    IdRangeNotOpen {
+        item_index: usize,
+        retention_class_id: i16,
+        range_id: Option<i32>,
+    },
+    #[error("item {item_index} task {task_name:?} is not registered")]
+    TaskNotRegistered {
+        item_index: usize,
+        task_name: String,
+    },
+    #[error("item {item_index} task {task_name:?} is not a queued task")]
+    TaskNotQueued {
+        item_index: usize,
+        task_name: String,
+    },
+    #[error("item {item_index} queue {queue_name:?} is not registered")]
+    QueueNotRegistered {
+        item_index: usize,
+        queue_name: String,
+    },
+    #[error(
+        "item {item_index} queue {queue_id} has no claim route for task {task_name:?} \
+         execution mode {execution_mode}"
+    )]
+    QueueNotServedForTaskMode {
+        item_index: usize,
+        task_name: String,
+        queue_id: i16,
+        execution_mode: i16,
+    },
+    #[error(
+        "item {item_index} task {task_name:?} run limit declaration disagrees with registered \
+         definition"
+    )]
+    RunLimitOfDefinitionDiffers {
+        item_index: usize,
+        task_name: String,
+    },
+    #[error(
+        "item {item_index} idempotency key {key_digest} conflicts with existing task run \
+         {existing_task_run_id}"
+    )]
+    KeyConflict {
+        item_index: usize,
+        key_digest: Uuid,
+        existing_task_run_id: Uuid,
+        existing_end_kind: Option<i16>,
+        kept_until: Option<DateTime<Utc>>,
+    },
+    #[error(
+        "item {item_index} run limit {limit_name:?} (id {run_limit_id}) key {limit_key_digest} \
+         is full"
+    )]
+    RunLimitFull {
+        item_index: usize,
+        run_limit_id: i32,
+        limit_name: String,
+        limit_key_digest: Uuid,
+    },
+    #[error("task_run_id {task_run_id} already exists")]
+    TaskRunIdConflict { task_run_id: Uuid },
+    #[error(
+        "commit reply for `{statement}` was lost; repeat using app.repeat with the same ids: \
+         {source}"
+    )]
+    OutcomeUnknown {
+        statement: &'static str,
+        source: StatementFailure,
+    },
+    #[error(transparent)]
+    Broker(#[from] BrokerError),
+}
+
+impl SendTaskError {
+    pub const fn invalid_call_code(&self) -> Option<InvalidCallCode> {
         match self {
-            Self::Unkeyed => ("UNKEYED", None, None),
-            Self::Keyed { horizon, .. } => (
-                "KEYED",
-                Some(IDEMPOTENCY_SCOPE_VERSION),
-                Some(horizon.micros_as_i64()),
-            ),
+            Self::Validation(v) => v.invalid_call_code(),
+            Self::DueTimeOverMaximum { .. } => Some(InvalidCallCode::DueTimeOverMaximum),
+            Self::DeadlineNotAfterDueTime { .. } => Some(InvalidCallCode::DeadlineNotAfterDueTime),
+            Self::ClusterSettingsNotRegistered
+            | Self::ValueOverRegisteredLimit { .. }
+            | Self::BatchTooLarge { .. }
+            | Self::ClientClockSkewTooLarge { .. }
+            | Self::RetentionClassNotRegistered { .. }
+            | Self::IdRangeNotOpen { .. }
+            | Self::TaskNotRegistered { .. }
+            | Self::TaskNotQueued { .. }
+            | Self::QueueNotRegistered { .. }
+            | Self::QueueNotServedForTaskMode { .. }
+            | Self::RunLimitOfDefinitionDiffers { .. }
+            | Self::KeyConflict { .. }
+            | Self::RunLimitFull { .. }
+            | Self::TaskRunIdConflict { .. }
+            | Self::OutcomeUnknown { .. }
+            | Self::Broker(_) => None,
         }
     }
 
-    /// `p_key_digest`.
-    pub(crate) fn digest(&self) -> Option<&[u8]> {
+    pub const fn deploy_code(&self) -> Option<DeployCode> {
         match self {
-            Self::Unkeyed => None,
-            Self::Keyed { digest, .. } => Some(digest.as_slice()),
+            Self::Validation(v) => v.deploy_code(),
+            Self::ClusterSettingsNotRegistered => Some(DeployCode::ClusterSettingsNotRegistered),
+            Self::ValueOverRegisteredLimit { .. } => Some(DeployCode::ValueOverRegisteredLimit),
+            Self::BatchTooLarge { .. } => Some(DeployCode::BatchTooLarge),
+            Self::ClientClockSkewTooLarge { .. } => Some(DeployCode::ClientClockSkewTooLarge),
+            Self::RetentionClassNotRegistered { .. } => {
+                Some(DeployCode::RetentionClassNotRegistered)
+            }
+            Self::TaskNotRegistered { .. } | Self::TaskNotQueued { .. } => {
+                Some(DeployCode::TaskNotRegistered)
+            }
+            Self::QueueNotRegistered { .. } => Some(DeployCode::QueueNotRegistered),
+            Self::QueueNotServedForTaskMode { .. } => Some(DeployCode::QueueNotServedForTaskMode),
+            Self::RunLimitOfDefinitionDiffers { .. } => {
+                Some(DeployCode::RunLimitOfDefinitionDiffers)
+            }
+            Self::DueTimeOverMaximum { .. }
+            | Self::DeadlineNotAfterDueTime { .. }
+            | Self::IdRangeNotOpen { .. }
+            | Self::KeyConflict { .. }
+            | Self::RunLimitFull { .. }
+            | Self::TaskRunIdConflict { .. }
+            | Self::OutcomeUnknown { .. }
+            | Self::Broker(_) => None,
+        }
+    }
+
+    pub const fn transient_code(&self) -> Option<TransientCode> {
+        match self {
+            Self::IdRangeNotOpen { .. } => Some(TransientCode::IdRangeNotOpen),
+            _ => None,
         }
     }
 }
 
-/// What `horsies_enqueue_task` answered (Python `EnqueueOutcome`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum EnqueueTaskOutcome {
-    /// The send wrote its row.
-    Inserted,
-    /// The task id holds this send: a live row, or a task that finished (a
-    /// repeat send). A keyed send bound its key to the live row.
-    SameCommand,
-    /// The key is held by `holder` with the same command.
-    KeyReplay { holder: Uuid },
-    /// The key is held by `owner` with another command.
-    KeyConflict { owner: Uuid },
-    /// The task id holds another command or another `sent_at`, or its live
-    /// row is bound to another key.
-    PayloadMismatch,
-    /// The task id was taken, and its row moved to history before the
-    /// comparison read it.
-    ConflictUnverifiable,
+/// Sends a single prepared task run in one synchronous transaction.
+pub async fn send_task(
+    pool: &CorePool,
+    log: StatementLog,
+    notice_pump: Option<&Arc<OpenPools>>,
+    item: &PreparedTaskSend,
+    mode: SendMode,
+) -> Result<SendTaskAnswer, SendTaskError> {
+    let answer = send_items_in_tx(pool, log, notice_pump, std::slice::from_ref(item), mode).await?;
+    let outcome = answer.items.into_iter().next().ok_or_else(|| {
+        BrokerError::RowDecode(RowDecodeError::Shape {
+            statement: "send_task",
+            reason: "single-item send produced no item outcome".to_owned(),
+        })
+    })?;
+    Ok(SendTaskAnswer { item: outcome })
 }
 
-/// The outcome of the function's one row: its `outcome` text and its
-/// `task_id` (the id that holds the key for the two key outcomes). Pure.
-///
-/// Errors: the unknown outcome text, which is a defect of the function.
-pub(crate) fn decode_enqueue_outcome(
-    outcome: &str,
-    task_id: Uuid,
-) -> Result<EnqueueTaskOutcome, String> {
-    match outcome {
-        "INSERTED" => Ok(EnqueueTaskOutcome::Inserted),
-        "SAME_COMMAND" => Ok(EnqueueTaskOutcome::SameCommand),
-        "KEY_REPLAY" => Ok(EnqueueTaskOutcome::KeyReplay { holder: task_id }),
-        "KEY_CONFLICT" => Ok(EnqueueTaskOutcome::KeyConflict { owner: task_id }),
-        "PAYLOAD_MISMATCH" => Ok(EnqueueTaskOutcome::PayloadMismatch),
-        "CONFLICT_UNVERIFIABLE" => Ok(EnqueueTaskOutcome::ConflictUnverifiable),
-        other => Err(format!("horsies_enqueue_task returned outcome {other:?}")),
+/// Atomically sends a prepared batch of `1..=1,000` task runs in one
+/// synchronous transaction. Either every non-replayed item commits, or none
+/// does.
+pub async fn send_task_batch(
+    pool: &CorePool,
+    log: StatementLog,
+    notice_pump: Option<&Arc<OpenPools>>,
+    batch: &PreparedTaskSendBatch,
+    mode: SendMode,
+) -> Result<SendTaskBatchAnswer, SendTaskError> {
+    send_items_in_tx(pool, log, notice_pump, &batch.items, mode).await
+}
+
+struct RegisteredTaskMeta {
+    task_name_id: i32,
+    kind: i16,
+    queue_id: Option<i16>,
+    execution_mode: Option<i16>,
+    options_id: i32,
+    run_limit_id: Option<i32>,
+    run_limit_scope: Option<i16>,
+    run_limit_name: Option<String>,
+}
+
+struct ResolvedTiming {
+    due_at: DateTime<Utc>,
+    is_delayed: bool,
+    deadline: Option<DateTime<Utc>>,
+    deadline_scope: Option<i16>,
+}
+
+struct PrelimTaskBinding {
+    task_name_id: i32,
+    options_id: i32,
+    effective_queue_id: i16,
+    execution_mode: i16,
+    run_limit_id: Option<i32>,
+    run_limit_name: Option<String>,
+    limit_key_digest: Option<Uuid>,
+}
+
+struct ResolvedItem {
+    index: usize,
+    due_at: DateTime<Utc>,
+    is_delayed: bool,
+    deadline: Option<DateTime<Utc>>,
+    deadline_scope: Option<i16>,
+    task_name_id: i32,
+    options_id: i32,
+    route_id: i32,
+    run_limit_id: Option<i32>,
+    run_limit_name: Option<String>,
+    limit_key_digest: Option<Uuid>,
+}
+
+struct PreparedInsertRow {
+    item_index: usize,
+    entry_due_at: DateTime<Utc>,
+    arrives_at: Option<DateTime<Utc>>,
+    parked_at: Option<DateTime<Utc>>,
+    limit_wait_seq: Option<i64>,
+    state: i16,
+    disposition: SendLimitDisposition,
+}
+
+async fn wait_for_replication_autocommit(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    deadline: WorkDeadline,
+) -> Result<(), SendTaskError> {
+    let _ = query_on(
+        conn,
+        log,
+        &COMMIT_WAITS_FOR_REPLICATION.bind().finish(),
+        deadline,
+    )
+    .await
+    .map_err(BrokerError::from)?;
+    Ok(())
+}
+
+async fn send_items_in_tx(
+    pool: &CorePool,
+    log: StatementLog,
+    notice_pump: Option<&Arc<OpenPools>>,
+    items: &[PreparedTaskSend],
+    mode: SendMode,
+) -> Result<SendTaskBatchAnswer, SendTaskError> {
+    if items.is_empty() {
+        return Err(SendValidationError::BatchEmpty.into());
+    }
+    if items.len() > BATCH_ITEM_MAXIMUM {
+        return Err(SendValidationError::BatchOverMaximum {
+            count: items.len(),
+            maximum: BATCH_ITEM_MAXIMUM,
+        }
+        .into());
+    }
+    // Re-verify intra-batch key uniqueness (protects manually built or
+    // deserialized batches).
+    {
+        let mut seen: HashMap<Uuid, usize> = HashMap::new();
+        for (idx, item) in items.iter().enumerate() {
+            if let Some(once) = &item.once {
+                if let Some(&first_index) = seen.get(&once.key_digest) {
+                    return Err(SendValidationError::KeyRepeatedInBatch {
+                        first_index,
+                        second_index: idx,
+                        key_digest: once.key_digest,
+                    }
+                    .into());
+                }
+                seen.insert(once.key_digest, idx);
+            }
+        }
+    }
+
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, &READ_CLOCK_AND_SETTINGS, deadline).await?;
+    let mut tx = conn
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+
+    // 1. Read database clock + cluster stored_value_limit.
+    let clock_rows = query_in(
+        &mut tx,
+        log,
+        &READ_CLOCK_AND_SETTINGS.bind().finish(),
+        deadline,
+    )
+    .await
+    .map_err(BrokerError::from)?;
+    let clock_row = one_row(clock_rows, &READ_CLOCK_AND_SETTINGS).map_err(BrokerError::from)?;
+    let db_now: DateTime<Utc> =
+        column(&clock_row, &READ_CLOCK_AND_SETTINGS, "db_now").map_err(BrokerError::from)?;
+    let stored_value_limit_opt: Option<i64> =
+        column(&clock_row, &READ_CLOCK_AND_SETTINGS, "stored_value_limit")
+            .map_err(BrokerError::from)?;
+    let Some(stored_value_limit_i64) = stored_value_limit_opt else {
+        roll_back(tx, deadline).await?;
+        return Err(SendTaskError::ClusterSettingsNotRegistered);
+    };
+    let stored_limit = usize::try_from(stored_value_limit_i64)
+        .unwrap_or(STORED_VALUE_MAXIMUM as usize)
+        .min(STORED_VALUE_MAXIMUM as usize);
+
+    let max_skew = ChronoDuration::seconds(MAX_CLIENT_CLOCK_SKEW_SECS as i64);
+    let max_due_at = db_now + ChronoDuration::days(i64::from(DELAY_MAXIMUM_DAYS));
+
+    let mut total_stored_bytes: usize = 0;
+    let mut resolved_times: Vec<ResolvedTiming> = Vec::with_capacity(items.len());
+
+    for (idx, item) in items.iter().enumerate() {
+        if item.encoded_input.len() > stored_limit {
+            roll_back(tx, deadline).await?;
+            return Err(SendTaskError::ValueOverRegisteredLimit {
+                item_index: idx,
+                actual_bytes: item.encoded_input.len(),
+                limit_bytes: stored_limit,
+            });
+        }
+        total_stored_bytes = total_stored_bytes.saturating_add(item.stored_bytes());
+        if total_stored_bytes > stored_limit {
+            roll_back(tx, deadline).await?;
+            return Err(SendTaskError::BatchTooLarge {
+                total_bytes: total_stored_bytes,
+                limit_bytes: stored_limit,
+            });
+        }
+
+        let Some(id_time) = uuid7_birth_at(item.task_run_id) else {
+            roll_back(tx, deadline).await?;
+            return Err(SendValidationError::InvalidTaskRunId {
+                id: item.task_run_id,
+            }
+            .into());
+        };
+        if mode == SendMode::Fresh {
+            let diff = if id_time >= db_now {
+                id_time - db_now
+            } else {
+                db_now - id_time
+            };
+            if diff > max_skew {
+                roll_back(tx, deadline).await?;
+                return Err(SendTaskError::ClientClockSkewTooLarge {
+                    item_index: idx,
+                    task_run_id: item.task_run_id,
+                    id_time,
+                    db_now,
+                });
+            }
+        }
+
+        let due_at = match item.due {
+            TaskSendDue::Immediate => db_now,
+            TaskSendDue::At(at) => at,
+            TaskSendDue::AfterDelay(delay) => {
+                let delta = ChronoDuration::from_std(delay).map_err(|_| {
+                    SendValidationError::DueTimeOverMaximum {
+                        delay_secs: delay.as_secs(),
+                    }
+                })?;
+                db_now + delta
+            }
+        };
+        if due_at > max_due_at {
+            roll_back(tx, deadline).await?;
+            return Err(SendTaskError::DueTimeOverMaximum {
+                item_index: idx,
+                due_at,
+                max_due_at,
+            });
+        }
+        let is_delayed = due_at > db_now;
+
+        let (resolved_deadline, deadline_scope) = match item.deadline {
+            None => (None, None),
+            Some(TaskSendDeadline::At { instant, scope }) => {
+                if instant <= due_at {
+                    roll_back(tx, deadline).await?;
+                    return Err(SendTaskError::DeadlineNotAfterDueTime {
+                        item_index: idx,
+                        due_at,
+                        deadline: instant,
+                    });
+                }
+                (Some(instant), Some(scope.to_db_code()))
+            }
+            Some(TaskSendDeadline::AfterDue { duration, scope }) => {
+                if duration.is_zero() {
+                    roll_back(tx, deadline).await?;
+                    return Err(SendTaskError::DeadlineNotAfterDueTime {
+                        item_index: idx,
+                        due_at,
+                        deadline: due_at,
+                    });
+                }
+                let delta = ChronoDuration::from_std(duration)
+                    .map_err(|_| SendValidationError::DeadlineNotAfterDueTime)?;
+                let instant = due_at + delta;
+                if instant <= due_at {
+                    roll_back(tx, deadline).await?;
+                    return Err(SendTaskError::DeadlineNotAfterDueTime {
+                        item_index: idx,
+                        due_at,
+                        deadline: instant,
+                    });
+                }
+                (Some(instant), Some(scope.to_db_code()))
+            }
+        };
+
+        resolved_times.push(ResolvedTiming {
+            due_at,
+            is_delayed,
+            deadline: resolved_deadline,
+            deadline_scope,
+        });
+    }
+
+    // 2. Validate retention classes & admit period partition ranges (NS 1213354825).
+    let unique_classes: Vec<i16> = items
+        .iter()
+        .map(|item| item.retention_class_id)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let class_rows = query_in(
+        &mut tx,
+        log,
+        &LOAD_RETENTION_CLASSES
+            .bind()
+            .value(&unique_classes)
+            .finish(),
+        deadline,
+    )
+    .await
+    .map_err(BrokerError::from)?;
+    let mut class_kinds: HashMap<i16, (i16, i16)> = HashMap::with_capacity(class_rows.len());
+    for row in &class_rows {
+        let cid: i16 = column(row, &LOAD_RETENTION_CLASSES, "retention_class_id")
+            .map_err(BrokerError::from)?;
+        let family: i16 =
+            column(row, &LOAD_RETENTION_CLASSES, "family").map_err(BrokerError::from)?;
+        let kind: i16 = column(row, &LOAD_RETENTION_CLASSES, "kind").map_err(BrokerError::from)?;
+        class_kinds.insert(cid, (family, kind));
+    }
+
+    let mut period_indexes: Vec<i32> = Vec::new();
+    let mut period_classes: Vec<i16> = Vec::new();
+    let mut period_ids: Vec<Uuid> = Vec::new();
+    for (idx, item) in items.iter().enumerate() {
+        match class_kinds.get(&item.retention_class_id).copied() {
+            Some((1, 1)) => {
+                period_indexes.push(i32::try_from(idx).unwrap_or(0));
+                period_classes.push(item.retention_class_id);
+                period_ids.push(item.task_run_id);
+            }
+            Some((1, 2)) => {
+                // Forever class: single permanent leaf, always open.
+            }
+            _ => {
+                roll_back(tx, deadline).await?;
+                return Err(SendTaskError::RetentionClassNotRegistered {
+                    item_index: idx,
+                    retention_class_id: item.retention_class_id,
+                });
+            }
+        }
+    }
+
+    if !period_indexes.is_empty() {
+        let range_rows = query_in(
+            &mut tx,
+            log,
+            &RESOLVE_PERIOD_RANGES
+                .bind()
+                .value(&period_indexes)
+                .value(&period_classes)
+                .value(&period_ids)
+                .finish(),
+            deadline,
+        )
+        .await
+        .map_err(BrokerError::from)?;
+        let mut item_range_ids: HashMap<usize, i32> = HashMap::with_capacity(range_rows.len());
+        let mut unique_ranges: BTreeSet<i32> = BTreeSet::new();
+        for row in &range_rows {
+            let item_idx_i32: i32 =
+                column(row, &RESOLVE_PERIOD_RANGES, "item_index").map_err(BrokerError::from)?;
+            let item_idx = usize::try_from(item_idx_i32).unwrap_or(0);
+            let range_id: Option<i32> =
+                column(row, &RESOLVE_PERIOD_RANGES, "range_id").map_err(BrokerError::from)?;
+            let Some(rid) = range_id else {
+                roll_back(tx, deadline).await?;
+                return Err(SendTaskError::IdRangeNotOpen {
+                    item_index: item_idx,
+                    retention_class_id: items[item_idx].retention_class_id,
+                    range_id: None,
+                });
+            };
+            item_range_ids.insert(item_idx, rid);
+            unique_ranges.insert(rid);
+        }
+
+        let sorted_ranges: Vec<i32> = unique_ranges.into_iter().collect();
+        let admit_rows = query_in(
+            &mut tx,
+            log,
+            &ADMIT_ID_RANGES.bind().value(&sorted_ranges).finish(),
+            deadline,
+        )
+        .await
+        .map_err(BrokerError::from)?;
+        let admit_row = one_row(admit_rows, &ADMIT_ID_RANGES).map_err(BrokerError::from)?;
+        let not_open: Vec<i32> =
+            column(&admit_row, &ADMIT_ID_RANGES, "not_open").map_err(BrokerError::from)?;
+        if !not_open.is_empty() {
+            let not_open_set: BTreeSet<i32> = not_open.into_iter().collect();
+            let failing_idx = (0..items.len())
+                .find(|idx| {
+                    item_range_ids
+                        .get(idx)
+                        .is_some_and(|rid| not_open_set.contains(rid))
+                })
+                .unwrap_or(0);
+            let failing_rid = item_range_ids.get(&failing_idx).copied();
+            roll_back(tx, deadline).await?;
+            return Err(SendTaskError::IdRangeNotOpen {
+                item_index: failing_idx,
+                retention_class_id: items[failing_idx].retention_class_id,
+                range_id: failing_rid,
+            });
+        }
+    }
+
+    // 3. Read task registrations, queue overrides, and attempt claim routes.
+    let unique_task_names: Vec<String> = items
+        .iter()
+        .map(|item| item.task_name.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let task_rows = query_in(
+        &mut tx,
+        log,
+        &LOAD_TASK_REGISTRATIONS
+            .bind()
+            .value(&unique_task_names)
+            .finish(),
+        deadline,
+    )
+    .await
+    .map_err(BrokerError::from)?;
+    let mut task_map: HashMap<String, RegisteredTaskMeta> = HashMap::with_capacity(task_rows.len());
+    for row in &task_rows {
+        let name: String =
+            column(row, &LOAD_TASK_REGISTRATIONS, "name").map_err(BrokerError::from)?;
+        let task_name_id: i32 =
+            column(row, &LOAD_TASK_REGISTRATIONS, "task_name_id").map_err(BrokerError::from)?;
+        let kind: i16 = column(row, &LOAD_TASK_REGISTRATIONS, "kind").map_err(BrokerError::from)?;
+        let queue_id: Option<i16> =
+            column(row, &LOAD_TASK_REGISTRATIONS, "queue_id").map_err(BrokerError::from)?;
+        let execution_mode: Option<i16> =
+            column(row, &LOAD_TASK_REGISTRATIONS, "execution_mode").map_err(BrokerError::from)?;
+        let options_id: i32 =
+            column(row, &LOAD_TASK_REGISTRATIONS, "options_id").map_err(BrokerError::from)?;
+        let run_limit_id: Option<i32> =
+            column(row, &LOAD_TASK_REGISTRATIONS, "run_limit_id").map_err(BrokerError::from)?;
+        let run_limit_scope: Option<i16> =
+            column(row, &LOAD_TASK_REGISTRATIONS, "run_limit_scope").map_err(BrokerError::from)?;
+        let run_limit_name: Option<String> =
+            column(row, &LOAD_TASK_REGISTRATIONS, "run_limit_name").map_err(BrokerError::from)?;
+        task_map.insert(
+            name,
+            RegisteredTaskMeta {
+                task_name_id,
+                kind,
+                queue_id,
+                execution_mode,
+                options_id,
+                run_limit_id,
+                run_limit_scope,
+                run_limit_name,
+            },
+        );
+    }
+
+    let unique_override_queues: Vec<String> = items
+        .iter()
+        .filter_map(|item| item.queue_override.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let mut queue_by_name: HashMap<String, i16> = HashMap::new();
+    if !unique_override_queues.is_empty() {
+        let queue_rows = query_in(
+            &mut tx,
+            log,
+            &LOAD_QUEUES_BY_NAME
+                .bind()
+                .value(&unique_override_queues)
+                .finish(),
+            deadline,
+        )
+        .await
+        .map_err(BrokerError::from)?;
+        for row in &queue_rows {
+            let qname: String =
+                column(row, &LOAD_QUEUES_BY_NAME, "name").map_err(BrokerError::from)?;
+            let qid: i16 =
+                column(row, &LOAD_QUEUES_BY_NAME, "queue_id").map_err(BrokerError::from)?;
+            queue_by_name.insert(qname, qid);
+        }
+    }
+
+    let mut needed_route_pairs: BTreeSet<(i16, i16)> = BTreeSet::new();
+    let mut prelim: Vec<PrelimTaskBinding> = Vec::with_capacity(items.len());
+
+    for (idx, item) in items.iter().enumerate() {
+        let Some(meta) = task_map.get(&item.task_name) else {
+            roll_back(tx, deadline).await?;
+            return Err(SendTaskError::TaskNotRegistered {
+                item_index: idx,
+                task_name: item.task_name.clone(),
+            });
+        };
+        if meta.kind != 1 {
+            roll_back(tx, deadline).await?;
+            return Err(SendTaskError::TaskNotQueued {
+                item_index: idx,
+                task_name: item.task_name.clone(),
+            });
+        }
+        let (Some(default_queue_id), Some(execution_mode)) = (meta.queue_id, meta.execution_mode)
+        else {
+            roll_back(tx, deadline).await?;
+            return Err(SendTaskError::TaskNotQueued {
+                item_index: idx,
+                task_name: item.task_name.clone(),
+            });
+        };
+
+        // Verify caller's declared run limit against registered task row.
+        let (resolved_limit_id, resolved_limit_name, resolved_limit_key) = match (
+            &item.declared_run_limit,
+            meta.run_limit_id,
+            meta.run_limit_scope,
+            &meta.run_limit_name,
+        ) {
+            (None, None, None, None) => (None, None, None),
+            (Some(decl), Some(reg_id), Some(reg_scope), Some(reg_name))
+                if decl.limit_name == *reg_name && decl.scope.as_i16() == reg_scope =>
+            {
+                (
+                    Some(reg_id),
+                    Some(reg_name.clone()),
+                    Some(decl.limit_key_digest),
+                )
+            }
+            _ => {
+                roll_back(tx, deadline).await?;
+                return Err(SendTaskError::RunLimitOfDefinitionDiffers {
+                    item_index: idx,
+                    task_name: item.task_name.clone(),
+                });
+            }
+        };
+
+        let effective_queue_id = match &item.queue_override {
+            None => default_queue_id,
+            Some(qname) => match queue_by_name.get(qname).copied() {
+                Some(qid) => qid,
+                None => {
+                    roll_back(tx, deadline).await?;
+                    return Err(SendTaskError::QueueNotRegistered {
+                        item_index: idx,
+                        queue_name: qname.clone(),
+                    });
+                }
+            },
+        };
+        needed_route_pairs.insert((effective_queue_id, execution_mode));
+        prelim.push(PrelimTaskBinding {
+            task_name_id: meta.task_name_id,
+            options_id: meta.options_id,
+            effective_queue_id,
+            execution_mode,
+            run_limit_id: resolved_limit_id,
+            run_limit_name: resolved_limit_name,
+            limit_key_digest: resolved_limit_key,
+        });
+    }
+
+    let pair_queues: Vec<i16> = needed_route_pairs.iter().map(|(q, _)| *q).collect();
+    let pair_modes: Vec<i16> = needed_route_pairs.iter().map(|(_, m)| *m).collect();
+    let route_rows = query_in(
+        &mut tx,
+        log,
+        &LOAD_ATTEMPT_ROUTES
+            .bind()
+            .value(&pair_queues)
+            .value(&pair_modes)
+            .finish(),
+        deadline,
+    )
+    .await
+    .map_err(BrokerError::from)?;
+    let mut route_map: HashMap<(i16, i16), i32> = HashMap::with_capacity(route_rows.len());
+    for row in &route_rows {
+        let qid: i16 = column(row, &LOAD_ATTEMPT_ROUTES, "queue_id").map_err(BrokerError::from)?;
+        let mode_code: i16 =
+            column(row, &LOAD_ATTEMPT_ROUTES, "execution_mode").map_err(BrokerError::from)?;
+        let rid: i32 = column(row, &LOAD_ATTEMPT_ROUTES, "route_id").map_err(BrokerError::from)?;
+        route_map.insert((qid, mode_code), rid);
+    }
+
+    let mut resolved: Vec<ResolvedItem> = Vec::with_capacity(items.len());
+    for (idx, (timing, meta)) in resolved_times.into_iter().zip(prelim).enumerate() {
+        let Some(route_id) = route_map
+            .get(&(meta.effective_queue_id, meta.execution_mode))
+            .copied()
+        else {
+            roll_back(tx, deadline).await?;
+            return Err(SendTaskError::QueueNotServedForTaskMode {
+                item_index: idx,
+                task_name: items[idx].task_name.clone(),
+                queue_id: meta.effective_queue_id,
+                execution_mode: meta.execution_mode,
+            });
+        };
+        resolved.push(ResolvedItem {
+            index: idx,
+            due_at: timing.due_at,
+            is_delayed: timing.is_delayed,
+            deadline: timing.deadline,
+            deadline_scope: timing.deadline_scope,
+            task_name_id: meta.task_name_id,
+            options_id: meta.options_id,
+            route_id,
+            run_limit_id: meta.run_limit_id,
+            run_limit_name: meta.run_limit_name,
+            limit_key_digest: meta.limit_key_digest,
+        });
+    }
+
+    // 4. Acquire limit-key advisory locks (NS 1213354828) in ascending lock-key
+    //    order for non-delayed limited items BEFORE any in-flight row lock/write.
+    let mut direct_limit_ids: Vec<i32> = Vec::new();
+    let mut direct_limit_keys: Vec<Uuid> = Vec::new();
+    for r in &resolved {
+        if !r.is_delayed {
+            if let (Some(lid), Some(lk)) = (r.run_limit_id, r.limit_key_digest) {
+                direct_limit_ids.push(lid);
+                direct_limit_keys.push(lk);
+            }
+        }
+    }
+    if !direct_limit_ids.is_empty() {
+        let ns = LOCK_NS_LIMIT_KEY;
+        let _ = query_in(
+            &mut tx,
+            log,
+            &ACQUIRE_LIMIT_KEY_LOCKS_FOR_SEND
+                .bind()
+                .value(&ns)
+                .value(&direct_limit_ids)
+                .value(&direct_limit_keys)
+                .finish(),
+            deadline,
+        )
+        .await
+        .map_err(BrokerError::from)?;
+    }
+
+    // 5. Upsert horsies_route_priorities ascending (route_id, priority) BEFORE
+    //    touching horsies_idempotency_keys.
+    let route_priority_pairs: BTreeSet<(i32, i16)> = resolved
+        .iter()
+        .map(|r| (r.route_id, items[r.index].priority))
+        .collect();
+    let rp_routes: Vec<i32> = route_priority_pairs.iter().map(|(r, _)| *r).collect();
+    let rp_priorities: Vec<i16> = route_priority_pairs.iter().map(|(_, p)| *p).collect();
+    let _ = execute_in(
+        &mut tx,
+        log,
+        &UPSERT_ROUTE_PRIORITIES
+            .bind()
+            .value(&rp_routes)
+            .value(&rp_priorities)
+            .finish(),
+        deadline,
+    )
+    .await
+    .map_err(BrokerError::from)?;
+
+    // 6. Process keyed sends in strictly ascending key_digest order.
+    let mut keyed_by_digest: BTreeMap<Uuid, usize> = BTreeMap::new();
+    for (idx, item) in items.iter().enumerate() {
+        if let Some(once) = &item.once {
+            keyed_by_digest.insert(once.key_digest, idx);
+        }
+    }
+
+    let mut replayed_outcomes: HashMap<usize, SendItemOutcome> = HashMap::new();
+    if !keyed_by_digest.is_empty() {
+        let mut ins_digests = Vec::with_capacity(keyed_by_digest.len());
+        let mut ins_subjects = Vec::with_capacity(keyed_by_digest.len());
+        let mut ins_requests = Vec::with_capacity(keyed_by_digest.len());
+        let mut ins_keeps = Vec::with_capacity(keyed_by_digest.len());
+        for (&digest, &idx) in &keyed_by_digest {
+            let item = &items[idx];
+            if let Some(once) = &item.once {
+                ins_digests.push(digest);
+                ins_subjects.push(item.task_run_id);
+                ins_requests.push(item.request_digest);
+                ins_keeps.push(once.keep_micros);
+            }
+        }
+
+        let inserted_rows = query_in(
+            &mut tx,
+            log,
+            &INSERT_IDEMPOTENCY_KEYS
+                .bind()
+                .value(&ins_digests)
+                .value(&ins_subjects)
+                .value(&ins_requests)
+                .value(&ins_keeps)
+                .finish(),
+            deadline,
+        )
+        .await
+        .map_err(BrokerError::from)?;
+        let mut inserted_set: BTreeSet<Uuid> = BTreeSet::new();
+        for row in &inserted_rows {
+            let d: Uuid =
+                column(row, &INSERT_IDEMPOTENCY_KEYS, "key_digest").map_err(BrokerError::from)?;
+            inserted_set.insert(d);
+        }
+
+        let conflicting_digests: Vec<Uuid> = ins_digests
+            .iter()
+            .copied()
+            .filter(|d| !inserted_set.contains(d))
+            .collect();
+
+        if !conflicting_digests.is_empty() {
+            let locked_rows = query_in(
+                &mut tx,
+                log,
+                &LOCK_CONFLICTING_KEYS
+                    .bind()
+                    .value(&conflicting_digests)
+                    .finish(),
+                deadline,
+            )
+            .await
+            .map_err(BrokerError::from)?;
+
+            let mut move_digests: Vec<Uuid> = Vec::new();
+            let mut move_subjects: Vec<Uuid> = Vec::new();
+            let mut move_requests: Vec<Uuid> = Vec::new();
+            let mut move_keeps: Vec<i64> = Vec::new();
+
+            for row in &locked_rows {
+                let digest: Uuid =
+                    column(row, &LOCK_CONFLICTING_KEYS, "key_digest").map_err(BrokerError::from)?;
+                let existing_subject: Uuid =
+                    column(row, &LOCK_CONFLICTING_KEYS, "subject_id").map_err(BrokerError::from)?;
+                let existing_request: Uuid = column(row, &LOCK_CONFLICTING_KEYS, "request_digest")
+                    .map_err(BrokerError::from)?;
+                let key_state: i16 =
+                    column(row, &LOCK_CONFLICTING_KEYS, "state").map_err(BrokerError::from)?;
+                let end_kind: Option<i16> =
+                    column(row, &LOCK_CONFLICTING_KEYS, "end_kind").map_err(BrokerError::from)?;
+                let expires_at: Option<DateTime<Utc>> =
+                    column(row, &LOCK_CONFLICTING_KEYS, "expires_at").map_err(BrokerError::from)?;
+                let clock_now: DateTime<Utc> =
+                    column(row, &LOCK_CONFLICTING_KEYS, "clock_now").map_err(BrokerError::from)?;
+
+                let Some(&idx) = keyed_by_digest.get(&digest) else {
+                    continue;
+                };
+                let item = &items[idx];
+                let still_active = match key_state {
+                    1 => true,
+                    2 => expires_at.is_some_and(|exp| clock_now < exp),
+                    other => {
+                        roll_back(tx, deadline).await?;
+                        return Err(BrokerError::RowDecode(RowDecodeError::Shape {
+                            statement: LOCK_CONFLICTING_KEYS.name(),
+                            reason: format!("unknown idempotency key state {other}"),
+                        })
+                        .into());
+                    }
+                };
+
+                if still_active {
+                    if existing_request == item.request_digest {
+                        replayed_outcomes.insert(
+                            idx,
+                            SendItemOutcome::Replayed {
+                                task_run_id: existing_subject,
+                                end_kind: if key_state == 2 { end_kind } else { None },
+                                kept_until: if key_state == 2 { expires_at } else { None },
+                            },
+                        );
+                    } else {
+                        roll_back(tx, deadline).await?;
+                        wait_for_replication_autocommit(&mut conn, log, deadline).await?;
+                        return Err(SendTaskError::KeyConflict {
+                            item_index: idx,
+                            key_digest: digest,
+                            existing_task_run_id: existing_subject,
+                            existing_end_kind: if key_state == 2 { end_kind } else { None },
+                            kept_until: if key_state == 2 { expires_at } else { None },
+                        });
+                    }
+                } else if let Some(once) = &item.once {
+                    // Key ended and its keep window has elapsed (including keep = 0):
+                    // move the key row to the new task run.
+                    move_digests.push(digest);
+                    move_subjects.push(item.task_run_id);
+                    move_requests.push(item.request_digest);
+                    move_keeps.push(once.keep_micros);
+                }
+            }
+
+            if !move_digests.is_empty() {
+                let _ = execute_in(
+                    &mut tx,
+                    log,
+                    &MOVE_EXPIRED_KEYS
+                        .bind()
+                        .value(&move_digests)
+                        .value(&move_subjects)
+                        .value(&move_requests)
+                        .value(&move_keeps)
+                        .finish(),
+                    deadline,
+                )
+                .await
+                .map_err(BrokerError::from)?;
+            }
+        }
+    }
+
+    // 7. Pure replay shortcut: wait for synchronous replication before answering.
+    if replayed_outcomes.len() == items.len() {
+        let _ = query_in(
+            &mut tx,
+            log,
+            &COMMIT_WAITS_FOR_REPLICATION.bind().finish(),
+            deadline,
+        )
+        .await
+        .map_err(BrokerError::from)?;
+        commit_send_tx(tx, deadline).await?;
+        let mut ordered = Vec::with_capacity(items.len());
+        for idx in 0..items.len() {
+            if let Some(outcome) = replayed_outcomes.remove(&idx) {
+                ordered.push(outcome);
+            }
+        }
+        return Ok(SendTaskBatchAnswer { items: ordered });
+    }
+
+    // 8. Drain due state-7 entries for each touched non-delayed limit key, then
+    //    arrive every non-replayed item in batch order.
+    let mut touched_direct_keys: BTreeSet<(i32, Uuid)> = BTreeSet::new();
+    for r in &resolved {
+        if !replayed_outcomes.contains_key(&r.index) && !r.is_delayed {
+            if let (Some(lid), Some(lk)) = (r.run_limit_id, r.limit_key_digest) {
+                touched_direct_keys.insert((lid, lk));
+            }
+        }
+    }
+    let mut state7_drained: usize = 0;
+    for (lid, lk) in touched_direct_keys {
+        state7_drained += arrive_due_state7_for_key(&mut tx, log, lid, lk, deadline).await?;
+    }
+
+    let mut to_insert: Vec<PreparedInsertRow> =
+        Vec::with_capacity(items.len().saturating_sub(replayed_outcomes.len()));
+    let mut routes_with_state1: BTreeSet<i32> = BTreeSet::new();
+
+    for r in &resolved {
+        if replayed_outcomes.contains_key(&r.index) {
+            continue;
+        }
+        let item = &items[r.index];
+        match (r.run_limit_id, r.limit_key_digest) {
+            (None, None) => {
+                routes_with_state1.insert(r.route_id);
+                to_insert.push(PreparedInsertRow {
+                    item_index: r.index,
+                    entry_due_at: r.due_at,
+                    arrives_at: None,
+                    parked_at: None,
+                    limit_wait_seq: None,
+                    state: 1,
+                    disposition: SendLimitDisposition::Unlimited,
+                });
+            }
+            (Some(run_limit_id), Some(_limit_key_digest)) if r.is_delayed => {
+                to_insert.push(PreparedInsertRow {
+                    item_index: r.index,
+                    entry_due_at: r.due_at,
+                    arrives_at: Some(r.due_at),
+                    parked_at: Some(db_now),
+                    limit_wait_seq: None,
+                    state: 7,
+                    disposition: SendLimitDisposition::ArrivesWhenDue {
+                        run_limit_id,
+                        arrives_at: r.due_at,
+                    },
+                });
+            }
+            (Some(run_limit_id), Some(limit_key_digest)) => {
+                let arrive_rows = query_in(
+                    &mut tx,
+                    log,
+                    &ARRIVE_RUN_LIMIT_LOCKED
+                        .bind()
+                        .value(&run_limit_id)
+                        .value(&limit_key_digest)
+                        .value(&item.task_run_id)
+                        .value(&item.retention_class_id)
+                        .finish(),
+                    deadline,
+                )
+                .await
+                .map_err(BrokerError::from)?;
+                let arrive_row =
+                    one_row(arrive_rows, &ARRIVE_RUN_LIMIT_LOCKED).map_err(BrokerError::from)?;
+                let status: String = column(&arrive_row, &ARRIVE_RUN_LIMIT_LOCKED, "status")
+                    .map_err(BrokerError::from)?;
+                let arrived_due: Option<DateTime<Utc>> =
+                    column(&arrive_row, &ARRIVE_RUN_LIMIT_LOCKED, "due_at")
+                        .map_err(BrokerError::from)?;
+                let wait_seq: Option<i64> =
+                    column(&arrive_row, &ARRIVE_RUN_LIMIT_LOCKED, "wait_seq")
+                        .map_err(BrokerError::from)?;
+
+                match status.as_str() {
+                    "REFUSED" => {
+                        roll_back(tx, deadline).await?;
+                        return Err(SendTaskError::RunLimitFull {
+                            item_index: r.index,
+                            run_limit_id,
+                            limit_name: r.run_limit_name.clone().unwrap_or_default(),
+                            limit_key_digest,
+                        });
+                    }
+                    "HELD" => {
+                        let may_run_from = arrived_due.map_or(r.due_at, |t| t.max(r.due_at));
+                        routes_with_state1.insert(r.route_id);
+                        to_insert.push(PreparedInsertRow {
+                            item_index: r.index,
+                            entry_due_at: may_run_from,
+                            arrives_at: None,
+                            parked_at: None,
+                            limit_wait_seq: None,
+                            state: 1,
+                            disposition: SendLimitDisposition::HoldsPlace {
+                                run_limit_id,
+                                may_run_from,
+                            },
+                        });
+                    }
+                    "WAITING" => {
+                        let Some(seq) = wait_seq else {
+                            roll_back(tx, deadline).await?;
+                            return Err(BrokerError::RowDecode(RowDecodeError::Shape {
+                                statement: ARRIVE_RUN_LIMIT_LOCKED.name(),
+                                reason: "WAITING status returned NULL wait_seq".to_owned(),
+                            })
+                            .into());
+                        };
+                        to_insert.push(PreparedInsertRow {
+                            item_index: r.index,
+                            entry_due_at: r.due_at,
+                            arrives_at: None,
+                            parked_at: Some(db_now),
+                            limit_wait_seq: Some(seq),
+                            state: 6,
+                            disposition: SendLimitDisposition::WaitingForPlace {
+                                run_limit_id,
+                                wait_seq: seq,
+                            },
+                        });
+                    }
+                    other => {
+                        roll_back(tx, deadline).await?;
+                        return Err(BrokerError::RowDecode(RowDecodeError::Shape {
+                            statement: ARRIVE_RUN_LIMIT_LOCKED.name(),
+                            reason: format!("unexpected run-limit arrival status {other:?}"),
+                        })
+                        .into());
+                    }
+                }
+            }
+            _ => {
+                roll_back(tx, deadline).await?;
+                return Err(SendTaskError::RunLimitOfDefinitionDiffers {
+                    item_index: r.index,
+                    task_name: item.task_name.clone(),
+                });
+            }
+        }
+    }
+
+    // 9. Batch-insert horsies_task_runs + packed feed event kind 1 in ONE statement.
+    let n = to_insert.len();
+    let mut tr_ids = Vec::with_capacity(n);
+    let mut tr_limit_keys = Vec::with_capacity(n);
+    let mut tr_req_digests = Vec::with_capacity(n);
+    let mut tr_key_digests = Vec::with_capacity(n);
+    let mut tr_trace_ids = Vec::with_capacity(n);
+    let mut tr_sent_ats = Vec::with_capacity(n);
+    let mut tr_due_ats = Vec::with_capacity(n);
+    let mut tr_deadlines = Vec::with_capacity(n);
+    let mut tr_task_name_ids = Vec::with_capacity(n);
+    let mut tr_route_ids = Vec::with_capacity(n);
+    let mut tr_options_ids = Vec::with_capacity(n);
+    let mut tr_run_limit_ids = Vec::with_capacity(n);
+    let mut tr_priorities = Vec::with_capacity(n);
+    let mut tr_max_attempts = Vec::with_capacity(n);
+    let mut tr_classes = Vec::with_capacity(n);
+    let mut tr_deadline_scopes = Vec::with_capacity(n);
+    let mut tr_inputs = Vec::with_capacity(n);
+    let mut tr_trace_carriers = Vec::with_capacity(n);
+    let mut tr_key_texts = Vec::with_capacity(n);
+
+    let mut aq_ids = Vec::with_capacity(n);
+    let mut aq_limit_keys = Vec::with_capacity(n);
+    let mut aq_due_ats = Vec::with_capacity(n);
+    let mut aq_arrives_ats = Vec::with_capacity(n);
+    let mut aq_parked_ats = Vec::with_capacity(n);
+    let mut aq_wait_seqs = Vec::with_capacity(n);
+    let mut aq_deadlines = Vec::with_capacity(n);
+    let mut aq_route_ids = Vec::with_capacity(n);
+    let mut aq_task_name_ids = Vec::with_capacity(n);
+    let mut aq_run_limit_ids = Vec::with_capacity(n);
+    let mut aq_priorities = Vec::with_capacity(n);
+    let mut aq_states = Vec::with_capacity(n);
+    let mut aq_classes = Vec::with_capacity(n);
+
+    let mut sent_outcomes: HashMap<usize, SendItemOutcome> = HashMap::with_capacity(n);
+
+    for row in &to_insert {
+        let item = &items[row.item_index];
+        let meta = &resolved[row.item_index];
+
+        tr_ids.push(item.task_run_id);
+        tr_limit_keys.push(meta.limit_key_digest);
+        tr_req_digests.push(item.request_digest);
+        tr_key_digests.push(item.once.as_ref().map(|k| k.key_digest));
+        tr_trace_ids.push(item.trace.as_ref().map(|t| t.trace_id));
+        tr_sent_ats.push(item.sent_at);
+        tr_due_ats.push(meta.due_at);
+        tr_deadlines.push(meta.deadline);
+        tr_task_name_ids.push(meta.task_name_id);
+        tr_route_ids.push(meta.route_id);
+        tr_options_ids.push(meta.options_id);
+        tr_run_limit_ids.push(meta.run_limit_id);
+        tr_priorities.push(item.priority);
+        tr_max_attempts.push(item.max_attempts);
+        tr_classes.push(item.retention_class_id);
+        tr_deadline_scopes.push(meta.deadline_scope);
+        tr_inputs.push(item.encoded_input.clone());
+        tr_trace_carriers.push(item.trace.as_ref().map(|t| t.trace_carrier.clone()));
+        tr_key_texts.push(item.once.as_ref().map(|k| k.encoded_key_text.clone()));
+
+        aq_ids.push(item.task_run_id);
+        aq_limit_keys.push(meta.limit_key_digest);
+        aq_due_ats.push(row.entry_due_at);
+        aq_arrives_ats.push(row.arrives_at);
+        aq_parked_ats.push(row.parked_at);
+        aq_wait_seqs.push(row.limit_wait_seq);
+        aq_deadlines.push(meta.deadline);
+        aq_route_ids.push(meta.route_id);
+        aq_task_name_ids.push(meta.task_name_id);
+        aq_run_limit_ids.push(meta.run_limit_id);
+        aq_priorities.push(item.priority);
+        aq_states.push(row.state);
+        aq_classes.push(item.retention_class_id);
+
+        sent_outcomes.insert(
+            row.item_index,
+            SendItemOutcome::Sent {
+                task_run_id: item.task_run_id,
+                due_at: row.entry_due_at,
+                deadline: meta.deadline,
+                route_id: meta.route_id,
+                limit: row.disposition,
+            },
+        );
+    }
+
+    let insert_runs_res = execute_in(
+        &mut tx,
+        log,
+        &INSERT_TASK_RUNS_AND_FEED
+            .bind()
+            .value(&tr_ids)
+            .value(&tr_limit_keys)
+            .value(&tr_req_digests)
+            .value(&tr_key_digests)
+            .value(&tr_trace_ids)
+            .value(&tr_sent_ats)
+            .value(&tr_due_ats)
+            .value(&tr_deadlines)
+            .value(&tr_task_name_ids)
+            .value(&tr_route_ids)
+            .value(&tr_options_ids)
+            .value(&tr_run_limit_ids)
+            .value(&tr_priorities)
+            .value(&tr_max_attempts)
+            .value(&tr_classes)
+            .value(&tr_deadline_scopes)
+            .value(&tr_inputs)
+            .value(&tr_trace_carriers)
+            .value(&tr_key_texts)
+            .finish(),
+        deadline,
+    )
+    .await;
+
+    if let Err(failure) = insert_runs_res {
+        if is_unique_violation(&failure) {
+            let first_id = tr_ids.first().copied().unwrap_or_else(Uuid::nil);
+            return Err(SendTaskError::TaskRunIdConflict {
+                task_run_id: first_id,
+            });
+        }
+        return Err(BrokerError::from(failure).into());
+    }
+
+    let insert_queue_res = execute_in(
+        &mut tx,
+        log,
+        &INSERT_ATTEMPT_QUEUE_BATCH
+            .bind()
+            .value(&aq_ids)
+            .value(&aq_limit_keys)
+            .value(&aq_due_ats)
+            .value(&aq_arrives_ats)
+            .value(&aq_parked_ats)
+            .value(&aq_wait_seqs)
+            .value(&aq_deadlines)
+            .value(&aq_route_ids)
+            .value(&aq_task_name_ids)
+            .value(&aq_run_limit_ids)
+            .value(&aq_priorities)
+            .value(&aq_states)
+            .value(&aq_classes)
+            .finish(),
+        deadline,
+    )
+    .await;
+
+    if let Err(failure) = insert_queue_res {
+        if is_unique_violation(&failure) {
+            let first_id = aq_ids.first().copied().unwrap_or_else(Uuid::nil);
+            return Err(SendTaskError::TaskRunIdConflict {
+                task_run_id: first_id,
+            });
+        }
+        return Err(BrokerError::from(failure).into());
+    }
+
+    let notice_routes: Vec<i32> = routes_with_state1.into_iter().collect();
+    if !notice_routes.is_empty() {
+        let _ = query_in(
+            &mut tx,
+            log,
+            &OWE_ROUTE_NOTICES.bind().value(&notice_routes).finish(),
+            deadline,
+        )
+        .await
+        .map_err(BrokerError::from)?;
+    }
+
+    commit_send_tx(tx, deadline).await?;
+
+    if !notice_routes.is_empty() || state7_drained > 0 {
+        if let Some(open_pools) = notice_pump {
+            NoticePump::poke(open_pools);
+        }
+    }
+
+    let mut ordered = Vec::with_capacity(items.len());
+    for idx in 0..items.len() {
+        let outcome = replayed_outcomes
+            .remove(&idx)
+            .or_else(|| sent_outcomes.remove(&idx))
+            .ok_or_else(|| {
+                BrokerError::RowDecode(RowDecodeError::Shape {
+                    statement: "send_task_batch",
+                    reason: format!("missing outcome for batch item {idx}"),
+                })
+            })?;
+        ordered.push(outcome);
+    }
+
+    Ok(SendTaskBatchAnswer { items: ordered })
+}
+
+async fn commit_send_tx(tx: Transaction<'_>, deadline: WorkDeadline) -> Result<(), SendTaskError> {
+    match tx.commit(deadline).await {
+        Ok(()) => Ok(()),
+        Err(failure) => match FailedTransactionOutcome::of(&failure) {
+            FailedTransactionOutcome::Unknown => Err(SendTaskError::OutcomeUnknown {
+                statement: failure.statement(),
+                source: failure,
+            }),
+            FailedTransactionOutcome::NotCommitted => Err(SendTaskError::Broker(failure.into())),
+        },
     }
 }
 
-/// The result of an enqueue for `outcome` (Python `enqueue_result`). `Ok`
-/// names the task that holds the send: the sent id, or the id that holds
-/// the key for a replay. Pure.
-pub(crate) fn enqueue_result(
-    outcome: EnqueueTaskOutcome,
-    task_id: Uuid,
-    task_name: &str,
-) -> Result<Uuid, BrokerError> {
-    match outcome {
-        EnqueueTaskOutcome::Inserted | EnqueueTaskOutcome::SameCommand => Ok(task_id),
-        EnqueueTaskOutcome::KeyReplay { holder } => Ok(holder),
-        EnqueueTaskOutcome::KeyConflict { owner } => Err(BrokerError::IdempotencyKeyConflict {
-            task_name: task_name.to_owned(),
-            task_id: owner,
-        }),
-        EnqueueTaskOutcome::PayloadMismatch => Err(BrokerError::PayloadMismatch { task_id }),
-        EnqueueTaskOutcome::ConflictUnverifiable => Err(BrokerError::EnqueueConflictUnverifiable {
-            task_id,
-            task_name: task_name.to_owned(),
-        }),
-    }
+fn is_unique_violation(failure: &StatementFailure) -> bool {
+    matches!(
+        failure,
+        StatementFailure::StatementRefused {
+            cause: RefusalCause::Server(db_err),
+            ..
+        } if db_err.code().code() == "23505"
+    )
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    use std::time::Duration;
+
+    use chrono::Duration as ChronoDuration;
+
     use super::*;
+    use crate::broker::partition_maintenance::{close_eligible_ranges, drop_expired_ranges};
+    use crate::core::history::commands::{CloseOptions, DropOptions};
+    use crate::core::history::enqueue::{
+        prepare_task_send, prepare_task_send_batch, DeclaredRunLimit, PrepareSendConfig,
+        TaskSendBatch, TaskSendItem,
+    };
+    use crate::core::history::identity::uuid7::mint_task_id_at;
+    use crate::core::task::{DeadlineScope, SendOnce};
+    use crate::core::value_codec::{
+        CodecContext, ValueCodec, CODEC_HEADER_CUSTOM, CODEC_HEADER_PLAIN,
+    };
+    use crate::test_support::sql;
+    use crate::test_support::task_send_fixture::TaskSendFixture;
 
-    fn task(n: u128) -> Uuid {
-        Uuid::from_u128(n)
-    }
+    struct NonceXorCodec(AtomicU8);
 
-    #[test]
-    fn each_outcome_text_has_its_own_outcome_and_an_unknown_one_is_refused() {
-        let cases = [
-            ("INSERTED", EnqueueTaskOutcome::Inserted),
-            ("SAME_COMMAND", EnqueueTaskOutcome::SameCommand),
-            (
-                "KEY_REPLAY",
-                EnqueueTaskOutcome::KeyReplay { holder: task(9) },
-            ),
-            (
-                "KEY_CONFLICT",
-                EnqueueTaskOutcome::KeyConflict { owner: task(9) },
-            ),
-            ("PAYLOAD_MISMATCH", EnqueueTaskOutcome::PayloadMismatch),
-            (
-                "CONFLICT_UNVERIFIABLE",
-                EnqueueTaskOutcome::ConflictUnverifiable,
-            ),
-        ];
-        for (text, outcome) in cases {
-            assert_eq!(decode_enqueue_outcome(text, task(9)), Ok(outcome), "{text}");
+    impl NonceXorCodec {
+        fn new() -> Self {
+            Self(AtomicU8::new(1))
         }
-        let refused = decode_enqueue_outcome("APPLIED", task(9)).expect_err("not an outcome");
-        assert!(refused.contains("\"APPLIED\""), "{refused}");
     }
 
-    /// Python `enqueue_task.enqueue_result`.
-    #[test]
-    fn the_result_names_the_task_that_holds_the_send() {
-        let sent = task(1);
-        assert_eq!(
-            enqueue_result(EnqueueTaskOutcome::Inserted, sent, "t").ok(),
-            Some(sent)
-        );
-        assert_eq!(
-            enqueue_result(EnqueueTaskOutcome::SameCommand, sent, "t").ok(),
-            Some(sent)
-        );
-        assert_eq!(
-            enqueue_result(EnqueueTaskOutcome::KeyReplay { holder: task(2) }, sent, "t").ok(),
-            Some(task(2))
-        );
-        assert!(matches!(
-            enqueue_result(EnqueueTaskOutcome::KeyConflict { owner: task(3) }, sent, "t"),
-            Err(BrokerError::IdempotencyKeyConflict { task_id, .. }) if task_id == task(3)
-        ));
-        assert!(matches!(
-            enqueue_result(EnqueueTaskOutcome::PayloadMismatch, sent, "t"),
-            Err(BrokerError::PayloadMismatch { task_id }) if task_id == sent
-        ));
-        let unverifiable = enqueue_result(EnqueueTaskOutcome::ConflictUnverifiable, sent, "t")
-            .expect_err("an unverifiable conflict is an error");
-        assert!(matches!(
-            unverifiable,
-            BrokerError::EnqueueConflictUnverifiable { task_id, .. } if task_id == sent
-        ));
-        assert!(!unverifiable.is_retryable());
-        // The texts that a Python send gets.
-        let mismatch = enqueue_result(EnqueueTaskOutcome::PayloadMismatch, sent, "t")
-            .expect_err("a payload mismatch is an error");
-        assert!(
-            mismatch.to_string().contains(&sent.to_string()),
-            "{mismatch}"
-        );
-        assert!(
-            unverifiable
-                .to_string()
-                .contains("cannot verify payload identity"),
-            "{unverifiable}"
-        );
+    impl ValueCodec for NonceXorCodec {
+        fn encode(&self, plain: &[u8], _ctx: &CodecContext) -> Vec<u8> {
+            let nonce = self.0.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+            let mut out = Vec::with_capacity(plain.len() + 1);
+            out.push(nonce);
+            out.extend(plain.iter().map(|b| b ^ nonce));
+            out
+        }
+
+        fn decode(&self, stored: &[u8], _ctx: &CodecContext) -> Option<Vec<u8>> {
+            let (&nonce, body) = stored.split_first()?;
+            Some(body.iter().map(|b| b ^ nonce).collect())
+        }
     }
 
-    #[test]
-    fn a_start_takes_one_of_its_two_arguments_or_none() {
-        let at = Utc::now();
-        assert_eq!(EnqueueStart::of(None, None).ok(), Some(EnqueueStart::Now));
-        assert_eq!(
-            EnqueueStart::of(Some(at), None).ok(),
-            Some(EnqueueStart::At(at))
-        );
-        assert_eq!(
-            EnqueueStart::of(None, Some(60)).ok(),
-            Some(EnqueueStart::AfterDelay { seconds: 60 })
-        );
-        assert!(matches!(
-            EnqueueStart::of(Some(at), Some(60)),
-            Err(BrokerError::EnqueueContract(_))
-        ));
-        assert_eq!(EnqueueStart::Now.columns(), ("NOW", None, None));
-        assert_eq!(EnqueueStart::At(at).columns(), ("AT", Some(at), None));
-        assert_eq!(
-            EnqueueStart::AfterDelay { seconds: 60 }.columns(),
-            ("AFTER_DELAY", None, Some(60))
-        );
-    }
+    #[tokio::test]
+    async fn plain_send_writes_task_run_queue_feed_event_notice_and_route_priority() {
+        let fx = TaskSendFixture::new().await;
+        let trace_id = Uuid::new_v4();
+        let mut item =
+            TaskSendItem::new("plain_task", fx.period_14d_class, br#"{"x":42}"#.to_vec());
+        item.priority = 37;
+        item.max_attempts = 4;
+        item.trace = Some(crate::core::history::enqueue::TaskSendTrace {
+            trace_id,
+            trace_carrier: r#"{"traceparent":"00-abc-def-01"}"#.to_owned(),
+        });
 
-    #[test]
-    fn a_key_names_its_digest_scope_and_window_and_no_key_names_none() {
-        let keyed = EnqueueKey::Keyed {
-            digest: [7; 32],
-            horizon: KeyHorizon::from_micros(1_500_000).expect("inside the bounds"),
+        let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).unwrap();
+        let answer = send_task(
+            &fx.core,
+            StatementLog::Off,
+            None,
+            &prepared,
+            SendMode::Fresh,
+        )
+        .await
+        .expect("plain send commits");
+
+        let (task_run_id, route_id) = match answer.item {
+            SendItemOutcome::Sent {
+                task_run_id,
+                route_id,
+                limit,
+                ..
+            } => {
+                assert_eq!(limit, SendLimitDisposition::Unlimited);
+                (task_run_id, route_id)
+            }
+            other => panic!("expected Sent, got {other:?}"),
         };
-        assert_eq!(
-            keyed.columns(),
-            ("KEYED", Some(IDEMPOTENCY_SCOPE_VERSION), Some(1_500_000))
-        );
-        assert_eq!(keyed.digest(), Some([7_u8; 32].as_slice()));
-        let unkeyed = EnqueueKey::Unkeyed;
-        assert_eq!(unkeyed.columns(), ("UNKEYED", None, None));
-        assert_eq!(unkeyed.digest(), None);
+        assert_eq!(task_run_id, prepared.task_run_id);
+
+        // Verify horsies_task_runs row.
+        let run_row = sql::query(
+            "SELECT origin, invocation, priority, max_attempts, trace_id, trace_carrier, input \
+             FROM horsies_task_runs \
+             WHERE id = $1 AND retention_class_id = $2",
+        )
+        .bind(task_run_id)
+        .bind(fx.period_14d_class)
+        .fetch_one(&fx.pool)
+        .await
+        .expect("task run row exists");
+        assert_eq!(run_row.get::<_, i16>("origin"), 1);
+        assert_eq!(run_row.get::<_, i16>("invocation"), 1);
+        assert_eq!(run_row.get::<_, i16>("priority"), 37);
+        assert_eq!(run_row.get::<_, i16>("max_attempts"), 4);
+        assert_eq!(run_row.get::<_, Option<Uuid>>("trace_id"), Some(trace_id));
+        let stored_input: Vec<u8> = run_row.get("input");
+        assert_eq!(stored_input[0], CODEC_HEADER_PLAIN);
+        assert_eq!(&stored_input[1..], br#"{"x":42}"#);
+
+        // Verify horsies_attempt_queue row.
+        let q_row = sql::query(
+            "SELECT state, route_id, priority, attempt, claims \
+             FROM horsies_attempt_queue WHERE task_run_id = $1",
+        )
+        .bind(task_run_id)
+        .fetch_one(&fx.pool)
+        .await
+        .expect("attempt queue row exists");
+        assert_eq!(q_row.get::<_, i16>("state"), 1);
+        assert_eq!(q_row.get::<_, i32>("route_id"), route_id);
+        assert_eq!(q_row.get::<_, i16>("priority"), 37);
+        assert_eq!(q_row.get::<_, i16>("attempt"), 1);
+        assert_eq!(q_row.get::<_, i16>("claims"), 0);
+
+        // Verify packed feed event kind 1 in horsies_feed_pending.
+        let feed_row = sql::query("SELECT event_count, events FROM horsies_feed_pending")
+            .fetch_one(&fx.pool)
+            .await
+            .expect("feed pending row exists");
+        assert_eq!(feed_row.get::<_, i16>("event_count"), 1);
+        let events: Vec<u8> = feed_row.get("events");
+        assert_eq!(events.len(), 58);
+        assert_eq!(&events[0..2], &1_i16.to_be_bytes());
+        assert_eq!(&events[2..18], task_run_id.as_bytes());
+
+        // Verify owed notice on horsies_route_<route_id>.
+        let expected_channel = format!("horsies_route_{route_id}");
+        let notice_payload: String =
+            sql::query_scalar("SELECT payload FROM horsies_notice_outbox WHERE channel = $1")
+                .bind(&expected_channel)
+                .fetch_one(&fx.pool)
+                .await
+                .expect("owed route notice exists");
+        assert_eq!(notice_payload, "send");
+
+        // Verify horsies_route_priorities pair upserted.
+        let pair_exists: bool = sql::query_scalar(
+            "SELECT EXISTS ( \
+                 SELECT 1 FROM horsies_route_priorities WHERE route_id = $1 AND priority = 37 \
+             )",
+        )
+        .bind(route_id)
+        .fetch_one(&fx.pool)
+        .await
+        .expect("check route priority pair");
+        assert!(pair_exists);
     }
 
-    #[test]
-    fn the_send_kinds_are_their_function_texts() {
-        assert_eq!(SendKind::First.as_sql(), "FIRST");
-        assert_eq!(SendKind::Repeat.as_sql(), "REPEAT");
+    #[tokio::test]
+    async fn keyed_once_keep_zero_and_keep_30d_replay_conflict_post_drop_and_expiry() {
+        let fx = TaskSendFixture::new().await;
+        let cfg = PrepareSendConfig::default();
+
+        // --- Part A: Once(key, keep = 0) ---
+        let mut item0 =
+            TaskSendItem::new("plain_task", fx.period_14d_class, br#"{"k":0}"#.to_vec());
+        item0.once = Some(SendOnce::new("order-keep-0", 0).unwrap());
+        let prep0 = prepare_task_send(&item0, &cfg).unwrap();
+        let ans0 = send_task(&fx.core, StatementLog::Off, None, &prep0, SendMode::Fresh)
+            .await
+            .expect("initial keep=0 send commits");
+        let first_id = match ans0.item {
+            SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
+            other => panic!("expected Sent, got {other:?}"),
+        };
+
+        // Exact replay while open.
+        let prep0_replay = prepare_task_send(&item0, &cfg).unwrap();
+        let ans0_replay = send_task(
+            &fx.core,
+            StatementLog::Off,
+            None,
+            &prep0_replay,
+            SendMode::Fresh,
+        )
+        .await
+        .expect("exact replay succeeds");
+        assert_eq!(
+            ans0_replay.item,
+            SendItemOutcome::Replayed {
+                task_run_id: first_id,
+                end_kind: None,
+                kept_until: None,
+            }
+        );
+
+        // Different payload while open -> KeyConflict.
+        let mut item0_diff = item0.clone();
+        item0_diff.plain_input = br#"{"k":999}"#.to_vec();
+        let prep0_diff = prepare_task_send(&item0_diff, &cfg).unwrap();
+        let err0 = send_task(
+            &fx.core,
+            StatementLog::Off,
+            None,
+            &prep0_diff,
+            SendMode::Fresh,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            err0,
+            SendTaskError::KeyConflict {
+                existing_task_run_id,
+                existing_end_kind: None,
+                ..
+            } if existing_task_run_id == first_id
+        ));
+
+        // End run completed: with keep=0, immediate reuse moves the key to a new run.
+        fx.end_task_run_completed(first_id, fx.period_14d_class)
+            .await;
+        let prep0_reuse = prepare_task_send(&item0_diff, &cfg).unwrap();
+        let ans0_reuse = send_task(
+            &fx.core,
+            StatementLog::Off,
+            None,
+            &prep0_reuse,
+            SendMode::Fresh,
+        )
+        .await
+        .expect("keep=0 key is reusable immediately after run end");
+        let reused_id = match ans0_reuse.item {
+            SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
+            other => panic!("expected Sent on reuse, got {other:?}"),
+        };
+        assert_ne!(reused_id, first_id);
+        fx.end_task_run_completed(reused_id, fx.period_14d_class)
+            .await;
+
+        // --- Part B: Once(key, keep = 30d) on 14d retention class ---
+        let thirty_days = 30 * 86_400_u64;
+        let mut item30 =
+            TaskSendItem::new("plain_task", fx.period_14d_class, br#"{"k":30}"#.to_vec());
+        item30.once = Some(SendOnce::new("order-keep-30d", thirty_days).unwrap());
+        let prep30 = prepare_task_send(&item30, &cfg).unwrap();
+        let ans30 = send_task(&fx.core, StatementLog::Off, None, &prep30, SendMode::Fresh)
+            .await
+            .expect("initial keep=30d send commits");
+        let kept_id = match ans30.item {
+            SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
+            other => panic!("expected Sent, got {other:?}"),
+        };
+        fx.end_task_run_completed(kept_id, fx.period_14d_class)
+            .await;
+
+        // Post-end replay within 30d window returns end_kind = Some(1).
+        let prep30_r1 = prepare_task_send(&item30, &cfg).unwrap();
+        let ans30_r1 = send_task(
+            &fx.core,
+            StatementLog::Off,
+            None,
+            &prep30_r1,
+            SendMode::Fresh,
+        )
+        .await
+        .expect("post-end replay within keep window succeeds");
+        assert!(matches!(
+            ans30_r1.item,
+            SendItemOutcome::Replayed {
+                task_run_id,
+                end_kind: Some(1),
+                kept_until: Some(_),
+            } if task_run_id == kept_id
+        ));
+
+        // Different payload within 30d window -> KeyConflict with end_kind = Some(1).
+        let mut item30_diff = item30.clone();
+        item30_diff.plain_input = br#"{"k":31}"#.to_vec();
+        let prep30_diff = prepare_task_send(&item30_diff, &cfg).unwrap();
+        let conflict = send_task(
+            &fx.core,
+            StatementLog::Off,
+            None,
+            &prep30_diff,
+            SendMode::Fresh,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            conflict,
+            SendTaskError::KeyConflict {
+                existing_task_run_id,
+                existing_end_kind: Some(1),
+                ..
+            } if existing_task_run_id == kept_id
+        ));
+
+        // Advance clock by 2 days -> close the 14d leaf range; advance 15 more days -> drop the leaf!
+        // Total elapsed = 17 days (fact leaf DROPPED, yet still inside 30d keep window!).
+        fx.advance_clock(Duration::from_secs(2 * 86_400)).await;
+        let close_report =
+            close_eligible_ranges(&fx.core, StatementLog::Off, &CloseOptions::default())
+                .await
+                .expect("close eligible ranges");
+        assert!(
+            close_report.closed_count() >= 1,
+            "expected 14d range to close"
+        );
+
+        fx.advance_clock(Duration::from_secs(15 * 86_400)).await;
+        let drop_report = drop_expired_ranges(&fx.core, StatementLog::Off, &DropOptions::default())
+            .await
+            .expect("drop expired ranges");
+        assert!(
+            drop_report.fact_outcomes.iter().any(|o| matches!(
+                o,
+                crate::core::history::outcomes::RangeDropOutcome::Dropped { .. }
+                    | crate::core::history::outcomes::RangeDropOutcome::FinalizedAndDropped { .. }
+            )),
+            "expected 14d fact leaf to drop: {:?}",
+            drop_report.fact_outcomes
+        );
+
+        // Provision coverage for day +17 and replay: STILL returns end_kind = Some(1) even after leaf drop!
+        fx.ensure_coverage_now().await;
+        let mut item30_after_drop = item30.clone();
+        item30_after_drop.task_run_id = Some(fx.mint_id_at_db_now().await);
+        let prep30_after_drop = prepare_task_send(&item30_after_drop, &cfg).unwrap();
+        let ans30_after_drop = send_task(
+            &fx.core,
+            StatementLog::Off,
+            None,
+            &prep30_after_drop,
+            SendMode::Fresh,
+        )
+        .await
+        .expect("replay after fact leaf dropped still answers from key row");
+        assert!(matches!(
+            ans30_after_drop.item,
+            SendItemOutcome::Replayed {
+                task_run_id,
+                end_kind: Some(1),
+                kept_until: Some(_),
+            } if task_run_id == kept_id
+        ));
+
+        // Advance clock by another 14 days (total 31 days > 30d keep window) -> key expires and moves!
+        fx.advance_clock(Duration::from_secs(14 * 86_400)).await;
+        fx.ensure_coverage_now().await;
+        let mut item30_expired = item30_diff.clone();
+        item30_expired.task_run_id = Some(fx.mint_id_at_db_now().await);
+        let prep30_expired = prepare_task_send(&item30_expired, &cfg).unwrap();
+        let ans30_expired = send_task(
+            &fx.core,
+            StatementLog::Off,
+            None,
+            &prep30_expired,
+            SendMode::Fresh,
+        )
+        .await
+        .expect("key moves to new run after keep window expires");
+        let moved_id = match ans30_expired.item {
+            SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
+            other => panic!("expected Sent after expiry, got {other:?}"),
+        };
+        assert_ne!(moved_id, kept_id);
+    }
+
+    #[tokio::test]
+    async fn batch_1000_commits_atomically_and_rejects_oversized_empty_or_duplicate_keys() {
+        let fx = TaskSendFixture::new().await;
+        let cfg = PrepareSendConfig::default();
+
+        // Empty batch refused.
+        assert!(matches!(
+            prepare_task_send_batch(&TaskSendBatch::new(vec![]), &cfg),
+            Err(SendValidationError::BatchEmpty)
+        ));
+
+        // 1,001-item batch refused.
+        let over: Vec<TaskSendItem> = (0..1_001)
+            .map(|i| {
+                TaskSendItem::new(
+                    "plain_task",
+                    fx.period_14d_class,
+                    format!("{i}").into_bytes(),
+                )
+            })
+            .collect();
+        assert!(matches!(
+            prepare_task_send_batch(&TaskSendBatch::new(over), &cfg),
+            Err(SendValidationError::BatchOverMaximum {
+                count: 1_001,
+                maximum: 1_000,
+            })
+        ));
+
+        // Duplicate key refused.
+        let mut d0 = TaskSendItem::new("plain_task", fx.period_14d_class, b"a".to_vec());
+        d0.once = Some(SendOnce::new("dup-k", 60).unwrap());
+        let mut d1 = TaskSendItem::new("plain_task", fx.period_14d_class, b"a".to_vec());
+        d1.once = Some(SendOnce::new("dup-k", 60).unwrap());
+        assert!(matches!(
+            prepare_task_send_batch(&TaskSendBatch::new(vec![d0, d1]), &cfg),
+            Err(SendValidationError::KeyRepeatedInBatch {
+                first_index: 0,
+                second_index: 1,
+                ..
+            })
+        ));
+
+        // Exact 1,000-item batch commits in 1 transaction with 1 packed feed row.
+        let items: Vec<TaskSendItem> = (0..1_000)
+            .map(|i| {
+                TaskSendItem::new(
+                    "plain_task",
+                    fx.period_14d_class,
+                    format!(r#"{{"i":{i}}}"#).into_bytes(),
+                )
+            })
+            .collect();
+        let batch = prepare_task_send_batch(&TaskSendBatch::new(items), &cfg).unwrap();
+        let ans = send_task_batch(&fx.core, StatementLog::Off, None, &batch, SendMode::Fresh)
+            .await
+            .expect("1,000-item batch commits");
+        assert_eq!(ans.items.len(), 1_000);
+
+        let task_count: i64 = sql::query_scalar("SELECT count(*) FROM horsies_task_runs")
+            .fetch_one(&fx.pool)
+            .await
+            .expect("count task runs");
+        assert_eq!(task_count, 1_000);
+
+        let queue_count: i64 = sql::query_scalar("SELECT count(*) FROM horsies_attempt_queue")
+            .fetch_one(&fx.pool)
+            .await
+            .expect("count attempt queue");
+        assert_eq!(queue_count, 1_000);
+
+        let feed_row = sql::query(
+            "SELECT count(*) AS rows, sum(event_count)::bigint AS events, \
+                    sum(octet_length(events))::bigint AS bytes \
+             FROM horsies_feed_pending",
+        )
+        .fetch_one(&fx.pool)
+        .await
+        .expect("inspect packed feed pending");
+        assert_eq!(feed_row.get::<_, i64>("rows"), 1);
+        assert_eq!(feed_row.get::<_, i64>("events"), 1_000);
+        assert_eq!(feed_row.get::<_, i64>("bytes"), 58_000);
+    }
+
+    #[tokio::test]
+    async fn batch_rolls_back_all_items_on_single_key_conflict_or_run_limit_full() {
+        let fx = TaskSendFixture::new().await;
+        let cfg = PrepareSendConfig::default();
+
+        // Seed 1 existing keyed run.
+        let mut seed_keyed =
+            TaskSendItem::new("plain_task", fx.period_14d_class, br#"{"v":1}"#.to_vec());
+        seed_keyed.once = Some(SendOnce::new("existing-key", 600).unwrap());
+        let prep_seed = prepare_task_send(&seed_keyed, &cfg).unwrap();
+        let seed_ans = send_task(
+            &fx.core,
+            StatementLog::Off,
+            None,
+            &prep_seed,
+            SendMode::Fresh,
+        )
+        .await
+        .expect("seed keyed send");
+        let existing_id = match seed_ans.item {
+            SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
+            other => panic!("expected Sent, got {other:?}"),
+        };
+
+        // Seed 1 run holding the single place on `refuse_whole` (max_open = 1).
+        let mut seed_refuse =
+            TaskSendItem::new("refuse_whole_task", fx.period_14d_class, b"{}".to_vec());
+        seed_refuse.declared_run_limit = Some(DeclaredRunLimit::whole("refuse_whole"));
+        let prep_refuse = prepare_task_send(&seed_refuse, &cfg).unwrap();
+        let _ = send_task(
+            &fx.core,
+            StatementLog::Off,
+            None,
+            &prep_refuse,
+            SendMode::Fresh,
+        )
+        .await
+        .expect("fill refuse_whole limit");
+
+        let baseline_runs: i64 = sql::query_scalar("SELECT count(*) FROM horsies_task_runs")
+            .fetch_one(&fx.pool)
+            .await
+            .unwrap();
+        assert_eq!(baseline_runs, 2);
+
+        // Batch of 5 where item 3 triggers KeyConflict -> 0 rows added.
+        let mut conflict_items = vec![
+            TaskSendItem::new("plain_task", fx.period_14d_class, b"0".to_vec()),
+            TaskSendItem::new("plain_task", fx.period_14d_class, b"1".to_vec()),
+            TaskSendItem::new("plain_task", fx.period_14d_class, b"2".to_vec()),
+            {
+                let mut c =
+                    TaskSendItem::new("plain_task", fx.period_14d_class, br#"{"v":2}"#.to_vec());
+                c.once = Some(SendOnce::new("existing-key", 600).unwrap());
+                c
+            },
+            TaskSendItem::new("plain_task", fx.period_14d_class, b"4".to_vec()),
+        ];
+        conflict_items[0].once = Some(SendOnce::new("should-rollback-key", 60).unwrap());
+        let conflict_batch =
+            prepare_task_send_batch(&TaskSendBatch::new(conflict_items), &cfg).unwrap();
+        let err = send_task_batch(
+            &fx.core,
+            StatementLog::Off,
+            None,
+            &conflict_batch,
+            SendMode::Fresh,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            SendTaskError::KeyConflict {
+                item_index: 3,
+                existing_task_run_id,
+                ..
+            } if existing_task_run_id == existing_id
+        ));
+
+        let runs_after_conflict: i64 = sql::query_scalar("SELECT count(*) FROM horsies_task_runs")
+            .fetch_one(&fx.pool)
+            .await
+            .unwrap();
+        assert_eq!(runs_after_conflict, baseline_runs);
+        let keys_after_conflict: i64 =
+            sql::query_scalar("SELECT count(*) FROM horsies_idempotency_keys")
+                .fetch_one(&fx.pool)
+                .await
+                .unwrap();
+        assert_eq!(keys_after_conflict, 1);
+
+        // Batch of 4 where item 3 hits RunLimitFull -> 0 rows added.
+        let refuse_items = vec![
+            TaskSendItem::new("plain_task", fx.period_14d_class, b"r0".to_vec()),
+            TaskSendItem::new("plain_task", fx.period_14d_class, b"r1".to_vec()),
+            {
+                let mut w =
+                    TaskSendItem::new("wait_whole_task", fx.period_14d_class, b"r2".to_vec());
+                w.declared_run_limit = Some(DeclaredRunLimit::whole("wait_whole"));
+                w
+            },
+            seed_refuse.clone(),
+        ];
+        let refuse_batch =
+            prepare_task_send_batch(&TaskSendBatch::new(refuse_items), &cfg).unwrap();
+        let err = send_task_batch(
+            &fx.core,
+            StatementLog::Off,
+            None,
+            &refuse_batch,
+            SendMode::Fresh,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            SendTaskError::RunLimitFull {
+                item_index: 3,
+                ref limit_name,
+                ..
+            } if limit_name == "refuse_whole"
+        ));
+
+        let runs_after_refuse: i64 = sql::query_scalar("SELECT count(*) FROM horsies_task_runs")
+            .fetch_one(&fx.pool)
+            .await
+            .unwrap();
+        assert_eq!(runs_after_refuse, baseline_runs);
+        let wait_keys: i64 = sql::query_scalar(
+            "SELECT count(*) FROM horsies_run_limit_keys WHERE run_limit_id = $1",
+        )
+        .bind(fx.ids.run_limits["wait_whole"])
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            wait_keys, 0,
+            "item 2 limit arrival must roll back completely"
+        );
+
+        // Mixed batch: item 0 replays existing-key, item 1 is fresh -> succeeds!
+        let mixed = vec![
+            seed_keyed.clone(),
+            TaskSendItem::new("plain_task", fx.period_14d_class, b"fresh".to_vec()),
+        ];
+        let mixed_batch = prepare_task_send_batch(&TaskSendBatch::new(mixed), &cfg).unwrap();
+        let mixed_ans = send_task_batch(
+            &fx.core,
+            StatementLog::Off,
+            None,
+            &mixed_batch,
+            SendMode::Fresh,
+        )
+        .await
+        .expect("mixed replay + fresh batch succeeds");
+        assert_eq!(
+            mixed_ans.items[0],
+            SendItemOutcome::Replayed {
+                task_run_id: existing_id,
+                end_kind: None,
+                kept_until: None,
+            }
+        );
+        assert!(matches!(mixed_ans.items[1], SendItemOutcome::Sent { .. }));
+    }
+
+    #[tokio::test]
+    async fn send_enforces_clock_skew_delay_deadline_limit_mismatch_and_value_codec() {
+        let fx = TaskSendFixture::new().await;
+        let cfg = PrepareSendConfig::default();
+        let now = fx.db_now().await;
+
+        // 1. Clock skew > 5 min refused on Fresh.
+        let old_id =
+            mint_task_id_at((now - ChronoDuration::minutes(10)).timestamp_millis()).unwrap();
+        let mut skew_item = TaskSendItem::new("plain_task", fx.period_14d_class, b"skew".to_vec());
+        skew_item.task_run_id = Some(old_id);
+        let prep_skew = prepare_task_send(&skew_item, &cfg).unwrap();
+        let skew_err = send_task(
+            &fx.core,
+            StatementLog::Off,
+            None,
+            &prep_skew,
+            SendMode::Fresh,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            skew_err,
+            SendTaskError::ClientClockSkewTooLarge { .. }
+        ));
+        assert_eq!(
+            skew_err.deploy_code(),
+            Some(DeployCode::ClientClockSkewTooLarge)
+        );
+
+        // 2. Delay > 365 days refused on DB clock.
+        let mut far_item = TaskSendItem::new("plain_task", fx.period_14d_class, b"far".to_vec());
+        far_item.due = TaskSendDue::At(now + ChronoDuration::days(366));
+        let prep_far = prepare_task_send(&far_item, &cfg).unwrap();
+        let far_err = send_task(
+            &fx.core,
+            StatementLog::Off,
+            None,
+            &prep_far,
+            SendMode::Fresh,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(far_err, SendTaskError::DueTimeOverMaximum { .. }));
+        assert_eq!(
+            far_err.invalid_call_code(),
+            Some(InvalidCallCode::DueTimeOverMaximum)
+        );
+
+        // 3. Deadline <= due_at refused on DB clock.
+        let mut bad_dl = TaskSendItem::new("plain_task", fx.period_14d_class, b"dl".to_vec());
+        bad_dl.due = TaskSendDue::Immediate;
+        bad_dl.deadline = Some(TaskSendDeadline::At {
+            instant: now - ChronoDuration::seconds(5),
+            scope: DeadlineScope::BeforeFirstAttempt,
+        });
+        let prep_dl = prepare_task_send(&bad_dl, &cfg).unwrap();
+        let dl_err = send_task(&fx.core, StatementLog::Off, None, &prep_dl, SendMode::Fresh)
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            dl_err,
+            SendTaskError::DeadlineNotAfterDueTime { .. }
+        ));
+
+        // 4. Declared run limit disagrees with registered task row.
+        let mut mismatch = TaskSendItem::new("wait_whole_task", fx.period_14d_class, b"m".to_vec());
+        mismatch.declared_run_limit = None;
+        let prep_mis = prepare_task_send(&mismatch, &cfg).unwrap();
+        let mis_err = send_task(
+            &fx.core,
+            StatementLog::Off,
+            None,
+            &prep_mis,
+            SendMode::Fresh,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            mis_err,
+            SendTaskError::RunLimitOfDefinitionDiffers { .. }
+        ));
+        assert_eq!(
+            mis_err.deploy_code(),
+            Some(DeployCode::RunLimitOfDefinitionDiffers)
+        );
+
+        // 5. Database step task refused for queued send.
+        let db_item = TaskSendItem::new("db_step_task", fx.period_14d_class, b"x".to_vec());
+        let prep_db = prepare_task_send(&db_item, &cfg).unwrap();
+        assert!(matches!(
+            send_task(&fx.core, StatementLog::Off, None, &prep_db, SendMode::Fresh).await,
+            Err(SendTaskError::TaskNotQueued { .. })
+        ));
+
+        // 6. Nonce-adding custom ValueCodec: two sends produce distinct stored bytes,
+        //    yet keyed replay matches strictly on plain-bytes request_digest!
+        let codec = NonceXorCodec::new();
+        let codec_cfg = PrepareSendConfig::default().with_codec(&codec);
+        let mut c_item = TaskSendItem::new(
+            "plain_task",
+            fx.forever_class,
+            br#"{"secret":"ok"}"#.to_vec(),
+        );
+        c_item.once = Some(SendOnce::new("codec-key", 60).unwrap());
+        let prep_c1 = prepare_task_send(&c_item, &codec_cfg).unwrap();
+        let prep_c2 = prepare_task_send(&c_item, &codec_cfg).unwrap();
+        assert_eq!(prep_c1.encoded_input[0], CODEC_HEADER_CUSTOM);
+        assert_ne!(prep_c1.encoded_input, prep_c2.encoded_input);
+        assert_eq!(prep_c1.request_digest, prep_c2.request_digest);
+
+        let a1 = send_task(&fx.core, StatementLog::Off, None, &prep_c1, SendMode::Fresh)
+            .await
+            .expect("first codec send commits");
+        let id1 = match a1.item {
+            SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
+            other => panic!("expected Sent, got {other:?}"),
+        };
+        let a2 = send_task(&fx.core, StatementLog::Off, None, &prep_c2, SendMode::Fresh)
+            .await
+            .expect("second codec send replays by plain digest");
+        assert_eq!(
+            a2.item,
+            SendItemOutcome::Replayed {
+                task_run_id: id1,
+                end_kind: None,
+                kept_until: None,
+            }
+        );
     }
 }

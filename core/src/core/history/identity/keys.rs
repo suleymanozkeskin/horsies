@@ -1,7 +1,87 @@
-//! Exact-byte scoped idempotency keys.
+//! Exact-byte scoped idempotency keys and 128-bit domain-separated key digests.
 
 use chrono::Duration;
 use sha2::{Digest, Sha256};
+use uuid::Uuid;
+
+use crate::core::value_codec::digest_plain_bytes;
+
+/// Domain tag for task run idempotency keys (`horsies_idempotency_keys`, subject kind 1).
+pub const DOMAIN_TASK_IDEMPOTENCY_KEY: &[u8] = b"horsies:0.9:idem:task";
+
+/// Domain tag for workflow run idempotency keys (`horsies_idempotency_keys`, subject kind 2).
+pub const DOMAIN_WORKFLOW_IDEMPOTENCY_KEY: &[u8] = b"horsies:0.9:idem:workflow";
+
+/// Domain tag for whole-limit run-limit keys (`run_limit_scope = 1`).
+pub const DOMAIN_WHOLE_LIMIT_KEY: &[u8] = b"horsies:0.9:limit:whole";
+
+/// Domain tag for input-field run-limit keys (`run_limit_scope = 2`).
+pub const DOMAIN_INPUT_FIELD_LIMIT_KEY: &[u8] = b"horsies:0.9:limit:input_field";
+
+/// Domain tag for creating-run run-limit keys (`run_limit_scope = 3`).
+pub const DOMAIN_CREATING_RUN_LIMIT_KEY: &[u8] = b"horsies:0.9:limit:creating_run";
+
+/// Domain tag for the fixed creating-run limit key used when no run created the limited run.
+pub const DOMAIN_NO_CREATING_RUN_LIMIT_KEY: &[u8] = b"horsies:0.9:limit:no_creating_run";
+
+/// Compute the 128-bit domain-separated idempotency key digest for a task send
+/// or rerun strictly over plain UTF-8 key text before any [`crate::ValueCodec`]
+/// encoding.
+pub fn task_key_digest(task_name: &str, key_text: &str) -> Uuid {
+    digest_plain_bytes(
+        DOMAIN_TASK_IDEMPOTENCY_KEY,
+        &[task_name.as_bytes(), key_text.as_bytes()],
+    )
+}
+
+/// Compute the 128-bit domain-separated idempotency key digest for a workflow
+/// start or rerun strictly over plain UTF-8 key text before any
+/// [`crate::ValueCodec`] encoding.
+pub fn workflow_key_digest(workflow_name: &str, key_text: &str) -> Uuid {
+    digest_plain_bytes(
+        DOMAIN_WORKFLOW_IDEMPOTENCY_KEY,
+        &[workflow_name.as_bytes(), key_text.as_bytes()],
+    )
+}
+
+/// Compute the 128-bit domain-separated limit key digest for a whole-limit
+/// scope (`run_limit_scope = 1`).
+pub fn whole_limit_key_digest(limit_name: &str) -> Uuid {
+    digest_plain_bytes(DOMAIN_WHOLE_LIMIT_KEY, &[limit_name.as_bytes()])
+}
+
+/// Compute the 128-bit domain-separated limit key digest for an input-field
+/// scope (`run_limit_scope = 2`) strictly over the plain canonical bytes of the
+/// top-level input field before any [`crate::ValueCodec`] encoding.
+pub fn input_field_limit_key_digest(
+    limit_name: &str,
+    field_name: &str,
+    plain_canonical_field_bytes: &[u8],
+) -> Uuid {
+    digest_plain_bytes(
+        DOMAIN_INPUT_FIELD_LIMIT_KEY,
+        &[
+            limit_name.as_bytes(),
+            field_name.as_bytes(),
+            plain_canonical_field_bytes,
+        ],
+    )
+}
+
+/// Compute the 128-bit domain-separated limit key digest for a creating-run
+/// scope (`run_limit_scope = 3`) bound to `creating_run_id`.
+pub fn creating_run_limit_key_digest(creating_run_id: Uuid) -> Uuid {
+    digest_plain_bytes(
+        DOMAIN_CREATING_RUN_LIMIT_KEY,
+        &[creating_run_id.as_bytes().as_slice()],
+    )
+}
+
+/// Compute the fixed 128-bit limit key digest for a creating-run scope
+/// (`run_limit_scope = 3`) when the limited run was created outside any run.
+pub fn no_creating_run_limit_key_digest() -> Uuid {
+    digest_plain_bytes(DOMAIN_NO_CREATING_RUN_LIMIT_KEY, &[])
+}
 
 /// The most UTF-8 bytes of an idempotency key; a key has at least one.
 pub const IDEMPOTENCY_KEY_MAX_BYTES: usize = 255;
@@ -153,5 +233,34 @@ mod tests {
             reservation_window_micros(Duration::nanoseconds(1_500)),
             Err(IdempotencyKeyError::WindowFinerThanMicrosecond)
         );
+    }
+
+    #[test]
+    fn domain_separated_idempotency_and_run_limit_key_digests_are_distinct() {
+        let t_key = task_key_digest("billing.charge", "inv-42");
+        let w_key = workflow_key_digest("billing.charge", "inv-42");
+        assert_eq!(t_key, task_key_digest("billing.charge", "inv-42"));
+        assert_ne!(t_key, w_key);
+        assert_ne!(task_key_digest("ab", "c"), task_key_digest("a", "bc"));
+
+        let whole = whole_limit_key_digest("api_rate");
+        assert_eq!(whole, whole_limit_key_digest("api_rate"));
+        assert_ne!(whole, whole_limit_key_digest("other_rate"));
+
+        let field_a = input_field_limit_key_digest("tenant_cap", "tenant_id", br#""acme""#);
+        let field_b = input_field_limit_key_digest("tenant_cap", "tenant_id", br#""globex""#);
+        let field_other_name = input_field_limit_key_digest("tenant_cap", "org_id", br#""acme""#);
+        assert_ne!(field_a, field_b);
+        assert_ne!(field_a, field_other_name);
+        assert_ne!(field_a, whole_limit_key_digest("tenant_cap"));
+
+        let run_a = Uuid::from_u128(1);
+        let run_b = Uuid::from_u128(2);
+        let cr_a = creating_run_limit_key_digest(run_a);
+        let cr_b = creating_run_limit_key_digest(run_b);
+        let cr_none = no_creating_run_limit_key_digest();
+        assert_eq!(cr_a, creating_run_limit_key_digest(run_a));
+        assert_ne!(cr_a, cr_b);
+        assert_ne!(cr_a, cr_none);
     }
 }

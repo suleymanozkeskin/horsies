@@ -180,7 +180,9 @@ pub use crate::core::config::app_databases::{
     AppDatabaseLocation, AppDatabaseName, AppDatabaseNameRefused, AppDatabaseNotDeclared,
     AppDatabases, AppDatabasesRefused, DeclaredAppDatabase,
 };
-pub use crate::core::history::identity::uuid7::{mint_task_id, Uuid7Error};
+pub use crate::core::history::identity::uuid7::{
+    mint_engine_v8_id, mint_task_id, try_mint_engine_v8_id, Uuid7Error,
+};
 pub use crate::core::history::rerun::{
     named_bind, named_bind_sql, positional_sql, CallerColumn, CallerCommit, CallerRow,
     CallerRowRefused, CallerStatement, CallerStatementRefused, CallerTransaction, CallerType,

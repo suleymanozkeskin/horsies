@@ -1,0 +1,1695 @@
+//! Run-limit runtime operations: state-7 delayed/transactional arrivals,
+//! operator `set_max_open` command (kind 19), bounded grow pass
+//! (`horsies_run_limit_growths`), idle key sweep, and live limit fact reads.
+//!
+//! Lock order discipline:
+//! - Every transaction that mutates run-limit key state acquires all required
+//!   advisory locks (`LOCK_NS_LIMIT_KEY = 1213354828`, sorted ascending by
+//!   `horsies_run_limit_lock_key(run_limit_id, key_digest)`) BEFORE locking or
+//!   modifying any in-flight row.
+//! - `set_max_open` locks only the single `horsies_run_limits` row (`FOR UPDATE`),
+//!   probes `horsies_operator_commands` and `horsies_sweep_marks`, updates
+//!   `max_open`, records the operator command row, and upserts
+//!   `horsies_run_limit_growths` on raises without acquiring any limit-key lock.
+
+use std::collections::BTreeSet;
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use uuid::Uuid;
+
+use crate::broker::core_rows::{
+    checkout_batch, column, execute_in, one_row, query_in, query_on, roll_back, RowDecodeError,
+    StatementLog,
+};
+use crate::broker::error::BrokerError;
+use crate::broker::registries::RunLimitWhenFull;
+use crate::catalog::{DeployCode, InvalidCallCode};
+use crate::core::defaults::{
+    DEFINITION_NAME_MAX_BYTES, GROW_BATCH, LOCK_NS_LIMIT_KEY, MAX_CLIENT_CLOCK_SKEW_SECS,
+    OPERATOR_REASON_MAXIMUM, RUN_LIMIT_MAXIMUM,
+};
+use crate::core::history::identity::uuid7::is_client_uuid7;
+use crate::db::{
+    CorePool, FailedTransactionOutcome, IsolationLevel, ParameterType, StatementFailure,
+    Transaction, TypedStatement, WorkDeadline,
+};
+
+/// Default number of run-limit keys promoted per grow-pass transaction.
+pub const DEFAULT_GROW_BATCH: usize = GROW_BATCH;
+
+/// Operator command kind for `set_max_open` (`horsies_operator_commands.kind`).
+pub const OPERATOR_COMMAND_SET_MAX_OPEN: i16 = 19;
+
+/// Closed answer code written to `horsies_operator_commands.answer` when applied.
+pub const OPERATOR_COMMAND_ANSWER_APPLIED: i16 = 1;
+
+/// Record kind for operator commands in `horsies_sweep_marks`.
+pub const SWEEP_MARK_OPERATOR_COMMANDS: i16 = 2;
+
+static ACQUIRE_LIMIT_KEY_LOCKS: TypedStatement = TypedStatement::new(
+    "run_limit_acquire_key_locks",
+    "WITH sorted AS MATERIALIZED ( \
+         SELECT DISTINCT k \
+         FROM unnest($2::integer[]) AS u(k) \
+         ORDER BY k \
+     ) \
+     SELECT pg_advisory_xact_lock($1, k) FROM sorted",
+    &[ParameterType::Int4, ParameterType::Int4Array],
+);
+
+static LOCK_DUE_STATE7_FOR_KEY: TypedStatement = TypedStatement::new(
+    "run_limit_lock_due_state7_for_key",
+    "SELECT task_run_id \
+     FROM horsies_attempt_queue \
+     WHERE run_limit_id = $1 \
+       AND limit_key_digest = $2 \
+       AND arrives_at >= '-infinity'::timestamptz \
+       AND arrives_at <= horsies_now() \
+     ORDER BY arrives_at, task_run_id \
+     FOR UPDATE",
+    &[ParameterType::Int4, ParameterType::Uuid],
+);
+
+static SCAN_DUE_STATE7_BATCH: TypedStatement = TypedStatement::new(
+    "run_limit_scan_due_state7_batch",
+    "SELECT task_run_id, \
+            horsies_run_limit_lock_key(run_limit_id, limit_key_digest) AS lock_key \
+     FROM horsies_attempt_queue \
+     WHERE arrives_at >= '-infinity'::timestamptz \
+       AND arrives_at <= horsies_now() \
+     ORDER BY arrives_at, task_run_id \
+     LIMIT $1",
+    &[ParameterType::Int4],
+);
+
+static RELOCK_DUE_STATE7_CANDIDATES: TypedStatement = TypedStatement::new(
+    "run_limit_relock_due_state7_candidates",
+    "SELECT task_run_id \
+     FROM horsies_attempt_queue \
+     WHERE task_run_id = ANY($1::uuid[]) \
+       AND state = 7 \
+       AND arrives_at >= '-infinity'::timestamptz \
+       AND arrives_at <= horsies_now() \
+     ORDER BY arrives_at, task_run_id \
+     FOR UPDATE",
+    &[ParameterType::UuidArray],
+);
+
+static ARRIVE_ATTEMPT_LOCKED: TypedStatement = TypedStatement::new(
+    "run_limit_arrive_attempt_locked",
+    "SELECT horsies_run_limit_arrive_attempt_locked($1) AS status",
+    &[ParameterType::Uuid],
+);
+
+static LOCK_RUN_LIMIT_BY_NAME: TypedStatement = TypedStatement::new(
+    "run_limit_lock_by_name",
+    "SELECT run_limit_id, max_open \
+     FROM horsies_run_limits \
+     WHERE name = $1 \
+     FOR UPDATE",
+    &[ParameterType::Text],
+);
+
+static PROBE_SET_MAX_OPEN_COMMAND: TypedStatement = TypedStatement::new(
+    "run_limit_probe_set_max_open_command",
+    "SELECT \
+         c.command_id, \
+         c.kind, \
+         c.subject_number, \
+         c.applied_at, \
+         c.answer_detail, \
+         CASE WHEN m.deleted_below IS NOT NULL AND isfinite(m.deleted_below) \
+              THEN m.deleted_below \
+              ELSE NULL \
+         END AS deleted_below, \
+         coalesce( \
+             horsies_uuid_time($1) - ($2::bigint * interval '1 second') < m.deleted_below, \
+             false \
+         ) AS lost_to_retention \
+     FROM (SELECT 1) AS _probe \
+     LEFT JOIN horsies_operator_commands c ON c.command_id = $1 \
+     LEFT JOIN horsies_sweep_marks m ON m.record_kind = 2",
+    &[ParameterType::Uuid, ParameterType::Int8],
+);
+
+static COMMIT_WAITS_FOR_REPLICATION: TypedStatement = TypedStatement::new(
+    "run_limit_commit_waits_for_replication",
+    "SELECT horsies_commit_waits_for_replication()",
+    &[],
+);
+
+static UPDATE_RUN_LIMIT_MAX_OPEN: TypedStatement = TypedStatement::new(
+    "run_limit_update_max_open",
+    "UPDATE horsies_run_limits \
+     SET max_open = $1 \
+     WHERE run_limit_id = $2",
+    &[ParameterType::Int4, ParameterType::Int4],
+);
+
+static INSERT_SET_MAX_OPEN_COMMAND: TypedStatement = TypedStatement::new(
+    "run_limit_insert_set_max_open_command",
+    "INSERT INTO horsies_operator_commands ( \
+         command_id, subject_id, issued_by_run_id, applied_at, subject_number, \
+         issued_by_step_seq, kind, answer, answer_detail, operator_reason \
+     ) \
+     VALUES ( \
+         $1, NULL, NULL, horsies_now(), $2, \
+         NULL, 19::smallint, 1::smallint, $3, $4 \
+     )",
+    &[
+        ParameterType::Uuid,
+        ParameterType::Int4,
+        ParameterType::Bytea,
+        ParameterType::Text,
+    ],
+);
+
+static UPSERT_RUN_LIMIT_GROWTH: TypedStatement = TypedStatement::new(
+    "run_limit_upsert_growth",
+    "INSERT INTO horsies_run_limit_growths (run_limit_id, command_id, grown_below) \
+     VALUES ($1, $2, NULL) \
+     ON CONFLICT (run_limit_id) DO UPDATE \
+     SET command_id = EXCLUDED.command_id, \
+         grown_below = NULL",
+    &[ParameterType::Int4, ParameterType::Uuid],
+);
+
+static COUNT_HOLDERS_OVER_MAXIMUM: TypedStatement = TypedStatement::new(
+    "run_limit_count_holders_over_maximum",
+    "SELECT coalesce(sum(holders - $2), 0)::bigint AS holders_over \
+     FROM horsies_run_limit_keys \
+     WHERE run_limit_id = $1 \
+       AND holders > $2",
+    &[ParameterType::Int4, ParameterType::Int4],
+);
+
+static LIST_PENDING_GROWTHS: TypedStatement = TypedStatement::new(
+    "run_limit_list_pending_growths",
+    "SELECT run_limit_id, command_id, grown_below \
+     FROM horsies_run_limit_growths \
+     ORDER BY run_limit_id",
+    &[],
+);
+
+static SCAN_GROWTH_KEYS: TypedStatement = TypedStatement::new(
+    "run_limit_scan_growth_keys",
+    "SELECT key_digest, \
+            horsies_run_limit_lock_key($1, key_digest) AS lock_key \
+     FROM horsies_run_limit_keys \
+     WHERE run_limit_id = $1 \
+       AND waiters > 0 \
+       AND ($2::uuid IS NULL OR key_digest > $2) \
+     ORDER BY key_digest \
+     LIMIT $3",
+    &[
+        ParameterType::Int4,
+        ParameterType::Uuid,
+        ParameterType::Int8,
+    ],
+);
+
+static GROW_SINGLE_KEY: TypedStatement = TypedStatement::new(
+    "run_limit_grow_single_key",
+    "SELECT horsies_run_limit_grow_key($1, $2) AS promoted",
+    &[ParameterType::Int4, ParameterType::Uuid],
+);
+
+static ADVANCE_GROWTH_CURSOR: TypedStatement = TypedStatement::new(
+    "run_limit_advance_growth_cursor",
+    "UPDATE horsies_run_limit_growths \
+     SET grown_below = $4 \
+     WHERE run_limit_id = $1 \
+       AND command_id = $2 \
+       AND grown_below IS NOT DISTINCT FROM $3",
+    &[
+        ParameterType::Int4,
+        ParameterType::Uuid,
+        ParameterType::Uuid,
+        ParameterType::Uuid,
+    ],
+);
+
+static DELETE_COMPLETED_GROWTH: TypedStatement = TypedStatement::new(
+    "run_limit_delete_completed_growth",
+    "DELETE FROM horsies_run_limit_growths \
+     WHERE run_limit_id = $1 \
+       AND command_id = $2 \
+       AND grown_below IS NOT DISTINCT FROM $3",
+    &[
+        ParameterType::Int4,
+        ParameterType::Uuid,
+        ParameterType::Uuid,
+    ],
+);
+
+static SCAN_IDLE_LIMIT_KEYS: TypedStatement = TypedStatement::new(
+    "run_limit_scan_idle_keys",
+    "SELECT run_limit_id, key_digest, \
+            horsies_run_limit_lock_key(run_limit_id, key_digest) AS lock_key \
+     FROM horsies_run_limit_keys \
+     WHERE idle_from IS NOT NULL \
+       AND idle_from <= horsies_now() \
+     ORDER BY idle_from, run_limit_id, key_digest \
+     LIMIT $1",
+    &[ParameterType::Int4],
+);
+
+static RECHECK_IDLE_LIMIT_KEY: TypedStatement = TypedStatement::new(
+    "run_limit_recheck_idle_key",
+    "SELECT 1 AS still_idle \
+     FROM horsies_run_limit_keys \
+     WHERE run_limit_id = $1 \
+       AND key_digest = $2 \
+       AND holders = 0 \
+       AND waiters = 0 \
+       AND idle_from IS NOT NULL \
+       AND idle_from <= horsies_now() \
+     FOR UPDATE",
+    &[ParameterType::Int4, ParameterType::Uuid],
+);
+
+static DELETE_IDLE_KEY_PLACES: TypedStatement = TypedStatement::new(
+    "run_limit_delete_idle_key_places",
+    "DELETE FROM horsies_run_limit_places \
+     WHERE run_limit_id = $1 \
+       AND key_digest = $2",
+    &[ParameterType::Int4, ParameterType::Uuid],
+);
+
+static DELETE_IDLE_KEY_ROW: TypedStatement = TypedStatement::new(
+    "run_limit_delete_idle_key_row",
+    "DELETE FROM horsies_run_limit_keys \
+     WHERE run_limit_id = $1 \
+       AND key_digest = $2",
+    &[ParameterType::Int4, ParameterType::Uuid],
+);
+
+static READ_RUN_LIMIT_FACTS: TypedStatement = TypedStatement::new(
+    "run_limit_read_facts",
+    "SELECT \
+         l.run_limit_id, \
+         l.name, \
+         l.max_open, \
+         l.when_full, \
+         CASE WHEN l.place_reuse_after IS NULL THEN NULL \
+              ELSE round(extract(epoch FROM l.place_reuse_after) * 1000000)::bigint \
+         END AS place_reuse_after_micros, \
+         coalesce(sum(k.holders), 0)::bigint AS total_holders, \
+         coalesce(sum(k.waiters), 0)::bigint AS total_waiters, \
+         count(k.key_digest)::bigint AS active_keys \
+     FROM horsies_run_limits l \
+     LEFT JOIN horsies_run_limit_keys k ON k.run_limit_id = l.run_limit_id \
+     WHERE l.name = $1 \
+     GROUP BY l.run_limit_id, l.name, l.max_open, l.when_full, l.place_reuse_after",
+    &[ParameterType::Text],
+);
+
+/// Counts produced by one [`run_arrival_pass`] execution.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ArrivalPassReport {
+    /// State-7 attempts admitted into state 1 (waiting) holding a place.
+    pub admitted_waiting: usize,
+    /// State-7 attempts moved to state 6 (queued in the WAIT limit's line).
+    pub queued_waiter: usize,
+    /// State-7 attempts of a full REFUSE limit ended cancelled (`ended_by = 8`).
+    pub refused_ended: usize,
+    /// Scanned candidates that were no longer in state 7 when re-locked.
+    pub skipped: usize,
+}
+
+impl ArrivalPassReport {
+    /// Total state-7 entries transitioned by this pass.
+    pub const fn total_arrived(&self) -> usize {
+        self.admitted_waiting + self.queued_waiter + self.refused_ended
+    }
+}
+
+/// Request payload for [`set_max_open`] (operator command kind 19).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetMaxOpenRequest {
+    pub command_id: Uuid,
+    pub limit_name: String,
+    pub new_max_open: i32,
+    pub operator_reason: String,
+}
+
+/// Outcome returned by [`set_max_open`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SetMaxOpenOutcome {
+    /// `max_open` was updated and recorded in `horsies_operator_commands`.
+    Applied {
+        run_limit_id: i32,
+        old_max_open: i32,
+        new_max_open: i32,
+        holders_over_new_maximum: i64,
+    },
+    /// Live `max_open` already equalled `new_max_open`; no command row was written.
+    AlreadyInTargetState { run_limit_id: i32, max_open: i32 },
+    /// Repeat of an already-applied `command_id`.
+    AlreadyApplied {
+        run_limit_id: i32,
+        applied_at: DateTime<Utc>,
+        old_max_open: Option<i32>,
+        new_max_open: Option<i32>,
+        current_max_open: i32,
+    },
+}
+
+/// Error returned by [`set_max_open`].
+#[derive(Debug, thiserror::Error)]
+pub enum RunLimitError {
+    #[error("run limit max_open {max_open} is outside 1..={RUN_LIMIT_MAXIMUM}")]
+    MaxOpenOutOfRange { max_open: i32 },
+    #[error("run limit name {limit_name:?} must be 1..={DEFINITION_NAME_MAX_BYTES} UTF-8 bytes")]
+    InvalidLimitName { limit_name: String },
+    #[error(
+        "operator reason of {actual_bytes} UTF-8 bytes is outside 1..={OPERATOR_REASON_MAXIMUM}"
+    )]
+    InvalidOperatorReason { actual_bytes: usize },
+    #[error("command_id {command_id} must be a valid RFC 9562 UUIDv7")]
+    InvalidCommandId { command_id: Uuid },
+    #[error("run limit {limit_name:?} is not registered")]
+    NotRegistered { limit_name: String },
+    #[error(
+        "operator command {command_id} cannot be verified because records before {deleted_below} \
+         were removed by retention"
+    )]
+    RequestRecordLostToRetention {
+        command_id: Uuid,
+        deleted_below: DateTime<Utc>,
+    },
+    #[error(
+        "operator command_id {command_id} was already used for command kind {stored_kind} \
+         (subject {stored_subject:?})"
+    )]
+    CommandIdReused {
+        command_id: Uuid,
+        stored_kind: i16,
+        stored_subject: Option<i32>,
+    },
+    #[error("commit reply for `{statement}` was lost; repeat with the same command_id: {source}")]
+    OutcomeUnknown {
+        statement: &'static str,
+        source: StatementFailure,
+    },
+    #[error(transparent)]
+    Broker(#[from] BrokerError),
+}
+
+impl RunLimitError {
+    pub const fn invalid_call_code(&self) -> Option<InvalidCallCode> {
+        match self {
+            Self::MaxOpenOutOfRange { .. } => Some(InvalidCallCode::CountOutOfRange),
+            Self::InvalidLimitName { .. } => Some(InvalidCallCode::NameInvalid),
+            Self::InvalidOperatorReason { .. } => Some(InvalidCallCode::TextSizeOutOfRange),
+            Self::InvalidCommandId { .. } => Some(InvalidCallCode::TextFormMalformed),
+            Self::NotRegistered { .. }
+            | Self::RequestRecordLostToRetention { .. }
+            | Self::CommandIdReused { .. }
+            | Self::OutcomeUnknown { .. }
+            | Self::Broker(_) => None,
+        }
+    }
+
+    pub const fn deploy_code(&self) -> Option<DeployCode> {
+        match self {
+            Self::NotRegistered { .. } => Some(DeployCode::RunLimitNotRegistered),
+            Self::MaxOpenOutOfRange { .. }
+            | Self::InvalidLimitName { .. }
+            | Self::InvalidOperatorReason { .. }
+            | Self::InvalidCommandId { .. }
+            | Self::RequestRecordLostToRetention { .. }
+            | Self::CommandIdReused { .. }
+            | Self::OutcomeUnknown { .. }
+            | Self::Broker(_) => None,
+        }
+    }
+}
+
+/// Counts produced by one [`run_grow_pass`] execution.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GrowPassReport {
+    pub limits_scanned: usize,
+    pub keys_grown: usize,
+    pub waiters_promoted: usize,
+    pub growths_completed: usize,
+}
+
+/// Live configuration and occupancy snapshot for one registered run limit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunLimitFacts {
+    pub run_limit_id: i32,
+    pub name: String,
+    pub max_open: i32,
+    pub when_full: RunLimitWhenFull,
+    pub place_reuse_after: Option<Duration>,
+    pub total_holders: i64,
+    pub total_waiters: i64,
+    pub active_keys: i64,
+}
+
+/// Acquires transaction-scoped limit-key advisory locks (`LOCK_NS_LIMIT_KEY`)
+/// in strictly ascending second-key order.
+pub(crate) async fn acquire_limit_key_locks(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    lock_keys: &[i32],
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    if lock_keys.is_empty() {
+        return Ok(());
+    }
+    let sorted: Vec<i32> = lock_keys
+        .iter()
+        .copied()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let ns = LOCK_NS_LIMIT_KEY;
+    let bound = ACQUIRE_LIMIT_KEY_LOCKS
+        .bind()
+        .value(&ns)
+        .value(&sorted)
+        .finish();
+    let _ = query_in(tx, log, &bound, deadline).await?;
+    Ok(())
+}
+
+/// Arrives all due state-7 attempts for `(run_limit_id, limit_key_digest)` in
+/// `(arrives_at, task_run_id)` order inside `tx`.
+///
+/// Precondition: the caller ALREADY holds the transaction-scoped advisory lock
+/// `(LOCK_NS_LIMIT_KEY, horsies_run_limit_lock_key(run_limit_id, limit_key_digest))`.
+/// Direct non-delayed sends call this before their own arrival so direct
+/// arrivals never jump ahead of already-due delayed or caller-transaction runs.
+pub async fn arrive_due_state7_for_key(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    run_limit_id: i32,
+    limit_key_digest: Uuid,
+    deadline: WorkDeadline,
+) -> Result<usize, BrokerError> {
+    let lock_stmt = LOCK_DUE_STATE7_FOR_KEY
+        .bind()
+        .value(&run_limit_id)
+        .value(&limit_key_digest)
+        .finish();
+    let rows = query_in(tx, log, &lock_stmt, deadline).await?;
+
+    let mut arrived = 0_usize;
+    for row in &rows {
+        let task_run_id: Uuid = column(row, &LOCK_DUE_STATE7_FOR_KEY, "task_run_id")?;
+        let status = arrive_one_attempt_locked(tx, log, task_run_id, deadline).await?;
+        if matches!(
+            status,
+            ArriveAttemptStatus::Held | ArriveAttemptStatus::Waiting | ArriveAttemptStatus::Refused
+        ) {
+            arrived += 1;
+        }
+    }
+    Ok(arrived)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ArriveAttemptStatus {
+    Held,
+    Waiting,
+    Refused,
+    NotArriving,
+}
+
+async fn arrive_one_attempt_locked(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    task_run_id: Uuid,
+    deadline: WorkDeadline,
+) -> Result<ArriveAttemptStatus, BrokerError> {
+    let stmt = ARRIVE_ATTEMPT_LOCKED.bind().value(&task_run_id).finish();
+    let rows = query_in(tx, log, &stmt, deadline).await?;
+    let row = one_row(rows, &ARRIVE_ATTEMPT_LOCKED)?;
+    let status: String = column(&row, &ARRIVE_ATTEMPT_LOCKED, "status")?;
+    match status.as_str() {
+        "HELD" => Ok(ArriveAttemptStatus::Held),
+        "WAITING" => Ok(ArriveAttemptStatus::Waiting),
+        "REFUSED" => Ok(ArriveAttemptStatus::Refused),
+        "NOT_ARRIVING" => Ok(ArriveAttemptStatus::NotArriving),
+        other => Err(BrokerError::RowDecode(RowDecodeError::Shape {
+            statement: ARRIVE_ATTEMPT_LOCKED.name(),
+            reason: format!("unexpected arrival status {other:?}"),
+        })),
+    }
+}
+
+/// Bounded background pass arriving due state-7 attempts (`arrives_at <= horsies_now()`).
+///
+/// Acquires all distinct `(run_limit_id, limit_key_digest)` advisory locks in
+/// strictly ascending lock-key order BEFORE re-locking attempt entries `FOR UPDATE`.
+pub async fn run_arrival_pass(
+    pool: &CorePool,
+    log: StatementLog,
+    batch_size: i32,
+) -> Result<ArrivalPassReport, BrokerError> {
+    if batch_size <= 0 {
+        return Ok(ArrivalPassReport::default());
+    }
+
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, &SCAN_DUE_STATE7_BATCH, deadline).await?;
+    let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+
+    let scan_stmt = SCAN_DUE_STATE7_BATCH.bind().value(&batch_size).finish();
+    let scanned = query_in(&mut tx, log, &scan_stmt, deadline).await?;
+    if scanned.is_empty() {
+        roll_back(tx, deadline).await?;
+        return Ok(ArrivalPassReport::default());
+    }
+
+    let mut candidate_ids = Vec::with_capacity(scanned.len());
+    let mut lock_keys = Vec::with_capacity(scanned.len());
+    for row in &scanned {
+        let task_run_id: Uuid = column(row, &SCAN_DUE_STATE7_BATCH, "task_run_id")?;
+        let lock_key: i32 = column(row, &SCAN_DUE_STATE7_BATCH, "lock_key")?;
+        candidate_ids.push(task_run_id);
+        lock_keys.push(lock_key);
+    }
+
+    acquire_limit_key_locks(&mut tx, log, &lock_keys, deadline).await?;
+
+    let relock_stmt = RELOCK_DUE_STATE7_CANDIDATES
+        .bind()
+        .value(&candidate_ids)
+        .finish();
+    let locked_rows = query_in(&mut tx, log, &relock_stmt, deadline).await?;
+
+    let mut report = ArrivalPassReport {
+        skipped: candidate_ids.len().saturating_sub(locked_rows.len()),
+        ..ArrivalPassReport::default()
+    };
+
+    for row in &locked_rows {
+        let task_run_id: Uuid = column(row, &RELOCK_DUE_STATE7_CANDIDATES, "task_run_id")?;
+        match arrive_one_attempt_locked(&mut tx, log, task_run_id, deadline).await? {
+            ArriveAttemptStatus::Held => report.admitted_waiting += 1,
+            ArriveAttemptStatus::Waiting => report.queued_waiter += 1,
+            ArriveAttemptStatus::Refused => report.refused_ended += 1,
+            ArriveAttemptStatus::NotArriving => report.skipped += 1,
+        }
+    }
+
+    tx.commit(deadline).await?;
+    Ok(report)
+}
+
+fn encode_max_open_detail(old_max: i32, new_max: i32) -> Vec<u8> {
+    let mut detail = Vec::with_capacity(8);
+    detail.extend_from_slice(&old_max.to_be_bytes());
+    detail.extend_from_slice(&new_max.to_be_bytes());
+    detail
+}
+
+fn decode_max_open_detail(bytes: Option<&[u8]>) -> (Option<i32>, Option<i32>) {
+    let Some(raw) = bytes else {
+        return (None, None);
+    };
+    if raw.len() != 8 {
+        return (None, None);
+    }
+    let old_max = i32::from_be_bytes([raw[0], raw[1], raw[2], raw[3]]);
+    let new_max = i32::from_be_bytes([raw[4], raw[5], raw[6], raw[7]]);
+    (Some(old_max), Some(new_max))
+}
+
+/// Applies or repeats operator command `set_max_open` (kind 19) for a
+/// registered run limit in one synchronous transaction.
+pub async fn set_max_open(
+    pool: &CorePool,
+    log: StatementLog,
+    request: &SetMaxOpenRequest,
+) -> Result<SetMaxOpenOutcome, RunLimitError> {
+    if request.limit_name.is_empty() || request.limit_name.len() > DEFINITION_NAME_MAX_BYTES {
+        return Err(RunLimitError::InvalidLimitName {
+            limit_name: request.limit_name.clone(),
+        });
+    }
+    let max_allowed = i32::try_from(RUN_LIMIT_MAXIMUM).unwrap_or(10_000);
+    if !(1..=max_allowed).contains(&request.new_max_open) {
+        return Err(RunLimitError::MaxOpenOutOfRange {
+            max_open: request.new_max_open,
+        });
+    }
+    if request.operator_reason.is_empty() || request.operator_reason.len() > OPERATOR_REASON_MAXIMUM
+    {
+        return Err(RunLimitError::InvalidOperatorReason {
+            actual_bytes: request.operator_reason.len(),
+        });
+    }
+    if !is_client_uuid7(request.command_id) {
+        return Err(RunLimitError::InvalidCommandId {
+            command_id: request.command_id,
+        });
+    }
+
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, &LOCK_RUN_LIMIT_BY_NAME, deadline).await?;
+    let mut tx = conn
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+
+    let lock_stmt = LOCK_RUN_LIMIT_BY_NAME
+        .bind()
+        .value(&request.limit_name)
+        .finish();
+    let limit_rows = query_in(&mut tx, log, &lock_stmt, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+    let Some(limit_row) = limit_rows.first() else {
+        roll_back(tx, deadline).await?;
+        return Err(RunLimitError::NotRegistered {
+            limit_name: request.limit_name.clone(),
+        });
+    };
+    let run_limit_id: i32 =
+        column(limit_row, &LOCK_RUN_LIMIT_BY_NAME, "run_limit_id").map_err(BrokerError::from)?;
+    let old_max_open: i32 =
+        column(limit_row, &LOCK_RUN_LIMIT_BY_NAME, "max_open").map_err(BrokerError::from)?;
+
+    let skew_secs = i64::try_from(MAX_CLIENT_CLOCK_SKEW_SECS).unwrap_or(300);
+    let probe_stmt = PROBE_SET_MAX_OPEN_COMMAND
+        .bind()
+        .value(&request.command_id)
+        .value(&skew_secs)
+        .finish();
+    let probe_rows = query_in(&mut tx, log, &probe_stmt, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+    let probe_row = one_row(probe_rows, &PROBE_SET_MAX_OPEN_COMMAND).map_err(BrokerError::from)?;
+
+    let found_command_id: Option<Uuid> =
+        column(&probe_row, &PROBE_SET_MAX_OPEN_COMMAND, "command_id").map_err(BrokerError::from)?;
+    if found_command_id.is_some() {
+        let stored_kind: i16 =
+            column(&probe_row, &PROBE_SET_MAX_OPEN_COMMAND, "kind").map_err(BrokerError::from)?;
+        let stored_subject: Option<i32> =
+            column(&probe_row, &PROBE_SET_MAX_OPEN_COMMAND, "subject_number")
+                .map_err(BrokerError::from)?;
+        if stored_kind != OPERATOR_COMMAND_SET_MAX_OPEN || stored_subject != Some(run_limit_id) {
+            roll_back(tx, deadline).await?;
+            return Err(RunLimitError::CommandIdReused {
+                command_id: request.command_id,
+                stored_kind,
+                stored_subject,
+            });
+        }
+        let applied_at: DateTime<Utc> =
+            column(&probe_row, &PROBE_SET_MAX_OPEN_COMMAND, "applied_at")
+                .map_err(BrokerError::from)?;
+        let answer_detail: Option<Vec<u8>> =
+            column(&probe_row, &PROBE_SET_MAX_OPEN_COMMAND, "answer_detail")
+                .map_err(BrokerError::from)?;
+        let (recorded_old, recorded_new) = decode_max_open_detail(answer_detail.as_deref());
+
+        let _ = query_in(
+            &mut tx,
+            log,
+            &COMMIT_WAITS_FOR_REPLICATION.bind().finish(),
+            deadline,
+        )
+        .await
+        .map_err(BrokerError::from)?;
+        commit_or_outcome_unknown(tx, deadline).await?;
+        return Ok(SetMaxOpenOutcome::AlreadyApplied {
+            run_limit_id,
+            applied_at,
+            old_max_open: recorded_old,
+            new_max_open: recorded_new,
+            current_max_open: old_max_open,
+        });
+    }
+
+    let lost_to_retention: bool =
+        column(&probe_row, &PROBE_SET_MAX_OPEN_COMMAND, "lost_to_retention")
+            .map_err(BrokerError::from)?;
+    let deleted_below: Option<DateTime<Utc>> =
+        column(&probe_row, &PROBE_SET_MAX_OPEN_COMMAND, "deleted_below")
+            .map_err(BrokerError::from)?;
+    if lost_to_retention {
+        roll_back(tx, deadline).await?;
+        return Err(RunLimitError::RequestRecordLostToRetention {
+            command_id: request.command_id,
+            deleted_below: deleted_below.unwrap_or(DateTime::<Utc>::MAX_UTC),
+        });
+    }
+
+    if old_max_open == request.new_max_open {
+        let _ = query_in(
+            &mut tx,
+            log,
+            &COMMIT_WAITS_FOR_REPLICATION.bind().finish(),
+            deadline,
+        )
+        .await
+        .map_err(BrokerError::from)?;
+        commit_or_outcome_unknown(tx, deadline).await?;
+        return Ok(SetMaxOpenOutcome::AlreadyInTargetState {
+            run_limit_id,
+            max_open: old_max_open,
+        });
+    }
+
+    let upd_stmt = UPDATE_RUN_LIMIT_MAX_OPEN
+        .bind()
+        .value(&request.new_max_open)
+        .value(&run_limit_id)
+        .finish();
+    let _ = execute_in(&mut tx, log, &upd_stmt, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+
+    let detail = encode_max_open_detail(old_max_open, request.new_max_open);
+    let ins_cmd = INSERT_SET_MAX_OPEN_COMMAND
+        .bind()
+        .value(&request.command_id)
+        .value(&run_limit_id)
+        .value(&detail)
+        .value(&request.operator_reason)
+        .finish();
+    let _ = execute_in(&mut tx, log, &ins_cmd, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+
+    if request.new_max_open > old_max_open {
+        let growth_stmt = UPSERT_RUN_LIMIT_GROWTH
+            .bind()
+            .value(&run_limit_id)
+            .value(&request.command_id)
+            .finish();
+        let _ = execute_in(&mut tx, log, &growth_stmt, deadline)
+            .await
+            .map_err(BrokerError::from)?;
+    }
+
+    let count_stmt = COUNT_HOLDERS_OVER_MAXIMUM
+        .bind()
+        .value(&run_limit_id)
+        .value(&request.new_max_open)
+        .finish();
+    let count_rows = query_in(&mut tx, log, &count_stmt, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+    let count_row = one_row(count_rows, &COUNT_HOLDERS_OVER_MAXIMUM).map_err(BrokerError::from)?;
+    let holders_over_new_maximum: i64 =
+        column(&count_row, &COUNT_HOLDERS_OVER_MAXIMUM, "holders_over")
+            .map_err(BrokerError::from)?;
+
+    commit_or_outcome_unknown(tx, deadline).await?;
+    Ok(SetMaxOpenOutcome::Applied {
+        run_limit_id,
+        old_max_open,
+        new_max_open: request.new_max_open,
+        holders_over_new_maximum,
+    })
+}
+
+async fn commit_or_outcome_unknown(
+    tx: Transaction<'_>,
+    deadline: WorkDeadline,
+) -> Result<(), RunLimitError> {
+    match tx.commit(deadline).await {
+        Ok(()) => Ok(()),
+        Err(failure) => match FailedTransactionOutcome::of(&failure) {
+            FailedTransactionOutcome::Unknown => Err(RunLimitError::OutcomeUnknown {
+                statement: failure.statement(),
+                source: failure,
+            }),
+            FailedTransactionOutcome::NotCommitted => Err(RunLimitError::Broker(failure.into())),
+        },
+    }
+}
+
+/// Processes at most `grow_batch` (default [`DEFAULT_GROW_BATCH`] = 64) waiting
+/// keys per pending row in `horsies_run_limit_growths`, each in its own
+/// synchronous transaction.
+///
+/// Advances `grown_below` when a full batch of `grow_batch` keys was scanned,
+/// and deletes the growth row when fewer than `grow_batch` keys remained.
+pub async fn run_grow_pass(
+    pool: &CorePool,
+    log: StatementLog,
+    grow_batch: usize,
+) -> Result<GrowPassReport, BrokerError> {
+    if grow_batch == 0 {
+        return Ok(GrowPassReport::default());
+    }
+    let batch_limit = i64::try_from(grow_batch).unwrap_or(DEFAULT_GROW_BATCH as i64);
+
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, &LIST_PENDING_GROWTHS, deadline).await?;
+    let growth_rows = query_on(
+        &mut conn,
+        log,
+        &LIST_PENDING_GROWTHS.bind().finish(),
+        deadline,
+    )
+    .await?;
+
+    let mut pending = Vec::with_capacity(growth_rows.len());
+    for row in &growth_rows {
+        let run_limit_id: i32 = column(row, &LIST_PENDING_GROWTHS, "run_limit_id")?;
+        let command_id: Uuid = column(row, &LIST_PENDING_GROWTHS, "command_id")?;
+        let grown_below: Option<Uuid> = column(row, &LIST_PENDING_GROWTHS, "grown_below")?;
+        pending.push((run_limit_id, command_id, grown_below));
+    }
+
+    let mut report = GrowPassReport::default();
+
+    for (run_limit_id, command_id, grown_below) in pending {
+        report.limits_scanned += 1;
+
+        let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+        let scan_stmt = SCAN_GROWTH_KEYS
+            .bind()
+            .value(&run_limit_id)
+            .value(&grown_below)
+            .value(&batch_limit)
+            .finish();
+        let key_rows = query_in(&mut tx, log, &scan_stmt, deadline).await?;
+
+        let mut digests = Vec::with_capacity(key_rows.len());
+        let mut lock_keys = Vec::with_capacity(key_rows.len());
+        for row in &key_rows {
+            let key_digest: Uuid = column(row, &SCAN_GROWTH_KEYS, "key_digest")?;
+            let lock_key: i32 = column(row, &SCAN_GROWTH_KEYS, "lock_key")?;
+            digests.push(key_digest);
+            lock_keys.push(lock_key);
+        }
+
+        if !lock_keys.is_empty() {
+            acquire_limit_key_locks(&mut tx, log, &lock_keys, deadline).await?;
+        }
+
+        for &key_digest in &digests {
+            let grow_stmt = GROW_SINGLE_KEY
+                .bind()
+                .value(&run_limit_id)
+                .value(&key_digest)
+                .finish();
+            let grown_rows = query_in(&mut tx, log, &grow_stmt, deadline).await?;
+            let grown_row = one_row(grown_rows, &GROW_SINGLE_KEY)?;
+            let promoted: i32 = column(&grown_row, &GROW_SINGLE_KEY, "promoted")?;
+            report.keys_grown += 1;
+            report.waiters_promoted += usize::try_from(promoted.max(0)).unwrap_or(0);
+        }
+
+        if digests.len() < grow_batch {
+            let del_stmt = DELETE_COMPLETED_GROWTH
+                .bind()
+                .value(&run_limit_id)
+                .value(&command_id)
+                .value(&grown_below)
+                .finish();
+            let deleted = execute_in(&mut tx, log, &del_stmt, deadline).await?;
+            if deleted > 0 {
+                report.growths_completed += 1;
+            }
+        } else if let Some(&last_digest) = digests.last() {
+            let adv_stmt = ADVANCE_GROWTH_CURSOR
+                .bind()
+                .value(&run_limit_id)
+                .value(&command_id)
+                .value(&grown_below)
+                .value(&last_digest)
+                .finish();
+            let _ = execute_in(&mut tx, log, &adv_stmt, deadline).await?;
+        }
+
+        tx.commit(deadline).await?;
+    }
+
+    Ok(report)
+}
+
+/// Bounded sweep deleting idle run-limit keys (`holders = 0 AND waiters = 0 AND
+/// idle_from <= horsies_now()`) and their free place rows under their advisory
+/// key locks acquired in strictly ascending order.
+pub async fn sweep_idle_limit_keys(
+    pool: &CorePool,
+    log: StatementLog,
+    batch_size: i32,
+) -> Result<usize, BrokerError> {
+    if batch_size <= 0 {
+        return Ok(0);
+    }
+
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, &SCAN_IDLE_LIMIT_KEYS, deadline).await?;
+    let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+
+    let scan_stmt = SCAN_IDLE_LIMIT_KEYS.bind().value(&batch_size).finish();
+    let rows = query_in(&mut tx, log, &scan_stmt, deadline).await?;
+    if rows.is_empty() {
+        roll_back(tx, deadline).await?;
+        return Ok(0);
+    }
+
+    let mut candidates = Vec::with_capacity(rows.len());
+    let mut lock_keys = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let run_limit_id: i32 = column(row, &SCAN_IDLE_LIMIT_KEYS, "run_limit_id")?;
+        let key_digest: Uuid = column(row, &SCAN_IDLE_LIMIT_KEYS, "key_digest")?;
+        let lock_key: i32 = column(row, &SCAN_IDLE_LIMIT_KEYS, "lock_key")?;
+        candidates.push((run_limit_id, key_digest));
+        lock_keys.push(lock_key);
+    }
+
+    acquire_limit_key_locks(&mut tx, log, &lock_keys, deadline).await?;
+
+    // Order row mutations canonically by `(run_limit_id, key_digest)`.
+    candidates.sort();
+
+    let mut swept = 0_usize;
+    for (run_limit_id, key_digest) in candidates {
+        let recheck_stmt = RECHECK_IDLE_LIMIT_KEY
+            .bind()
+            .value(&run_limit_id)
+            .value(&key_digest)
+            .finish();
+        let recheck = query_in(&mut tx, log, &recheck_stmt, deadline).await?;
+        if recheck.is_empty() {
+            continue;
+        }
+        let del_places = DELETE_IDLE_KEY_PLACES
+            .bind()
+            .value(&run_limit_id)
+            .value(&key_digest)
+            .finish();
+        let _ = execute_in(&mut tx, log, &del_places, deadline).await?;
+
+        let del_key = DELETE_IDLE_KEY_ROW
+            .bind()
+            .value(&run_limit_id)
+            .value(&key_digest)
+            .finish();
+        let deleted = execute_in(&mut tx, log, &del_key, deadline).await?;
+        if deleted > 0 {
+            swept += 1;
+        }
+    }
+
+    tx.commit(deadline).await?;
+    Ok(swept)
+}
+
+/// Reads live configuration and aggregate key occupancy for a registered run limit.
+pub async fn read_run_limit_facts(
+    pool: &CorePool,
+    log: StatementLog,
+    name: &str,
+) -> Result<Option<RunLimitFacts>, BrokerError> {
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, &READ_RUN_LIMIT_FACTS, deadline).await?;
+    let stmt = READ_RUN_LIMIT_FACTS.bind().value(&name).finish();
+    let rows = query_on(&mut conn, log, &stmt, deadline).await?;
+    let Some(row) = rows.first() else {
+        return Ok(None);
+    };
+
+    let run_limit_id: i32 = column(row, &READ_RUN_LIMIT_FACTS, "run_limit_id")?;
+    let limit_name: String = column(row, &READ_RUN_LIMIT_FACTS, "name")?;
+    let max_open: i32 = column(row, &READ_RUN_LIMIT_FACTS, "max_open")?;
+    let when_full_code: i16 = column(row, &READ_RUN_LIMIT_FACTS, "when_full")?;
+    let when_full = match when_full_code {
+        1 => RunLimitWhenFull::Wait,
+        2 => RunLimitWhenFull::Refuse,
+        other => {
+            return Err(BrokerError::RowDecode(RowDecodeError::Shape {
+                statement: READ_RUN_LIMIT_FACTS.name(),
+                reason: format!("unknown when_full code {other}"),
+            }));
+        }
+    };
+    let reuse_micros: Option<i64> = column(row, &READ_RUN_LIMIT_FACTS, "place_reuse_after_micros")?;
+    let place_reuse_after = match reuse_micros {
+        None => None,
+        Some(us) if us > 0 => Some(Duration::from_micros(us as u64)),
+        Some(other) => {
+            return Err(BrokerError::RowDecode(RowDecodeError::Shape {
+                statement: READ_RUN_LIMIT_FACTS.name(),
+                reason: format!("non-positive place_reuse_after_micros {other}"),
+            }));
+        }
+    };
+    let total_holders: i64 = column(row, &READ_RUN_LIMIT_FACTS, "total_holders")?;
+    let total_waiters: i64 = column(row, &READ_RUN_LIMIT_FACTS, "total_waiters")?;
+    let active_keys: i64 = column(row, &READ_RUN_LIMIT_FACTS, "active_keys")?;
+
+    Ok(Some(RunLimitFacts {
+        run_limit_id,
+        name: limit_name,
+        max_open,
+        when_full,
+        place_reuse_after,
+        total_holders,
+        total_waiters,
+        active_keys,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use chrono::Duration as ChronoDuration;
+
+    use super::*;
+    use crate::broker::enqueue_task::{
+        send_task, send_task_batch, SendItemOutcome, SendLimitDisposition, SendMode, SendTaskError,
+    };
+    use crate::core::history::enqueue::{
+        prepare_task_send, prepare_task_send_batch, DeclaredRunLimit, PrepareSendConfig,
+        TaskSendBatch, TaskSendDue, TaskSendItem,
+    };
+    use crate::core::history::identity::uuid7::mint_task_id;
+    use crate::test_support::sql;
+    use crate::test_support::task_send_fixture::TaskSendFixture;
+
+    #[tokio::test]
+    async fn wait_limit_fifo_promotion_and_live_facts() {
+        let fx = TaskSendFixture::new().await;
+        let cfg = PrepareSendConfig::default();
+
+        let mut sent_ids = Vec::new();
+        let mut wait_seqs = Vec::new();
+
+        for i in 0..4 {
+            let mut item = TaskSendItem::new(
+                "wait_whole_task",
+                fx.period_14d_class,
+                format!(r#"{{"i":{i}}}"#).into_bytes(),
+            );
+            item.declared_run_limit = Some(DeclaredRunLimit::whole("wait_whole"));
+            let prep = prepare_task_send(&item, &cfg).unwrap();
+            let ans = send_task(&fx.core, StatementLog::Off, None, &prep, SendMode::Fresh)
+                .await
+                .expect("wait_whole send succeeds");
+            match ans.item {
+                SendItemOutcome::Sent {
+                    task_run_id, limit, ..
+                } => {
+                    if i < 2 {
+                        assert!(matches!(limit, SendLimitDisposition::HoldsPlace { .. }));
+                    } else if let SendLimitDisposition::WaitingForPlace { wait_seq, .. } = limit {
+                        wait_seqs.push(wait_seq);
+                    } else {
+                        panic!("expected WaitingForPlace for item {i}, got {limit:?}");
+                    }
+                    sent_ids.push(task_run_id);
+                }
+                other => panic!("expected Sent, got {other:?}"),
+            }
+        }
+        assert!(wait_seqs[0] < wait_seqs[1], "FIFO arrival_seq order");
+
+        let facts = read_run_limit_facts(&fx.core, StatementLog::Off, "wait_whole")
+            .await
+            .unwrap()
+            .expect("wait_whole facts");
+        assert_eq!(facts.max_open, 2);
+        assert_eq!(facts.when_full, RunLimitWhenFull::Wait);
+        assert_eq!(facts.place_reuse_after, None);
+        assert_eq!(facts.total_holders, 2);
+        assert_eq!(facts.total_waiters, 2);
+        assert_eq!(facts.active_keys, 1);
+
+        // End holder 0 -> oldest waiter (sent_ids[2]) promoted to state 1; sent_ids[3] stays state 6.
+        fx.end_task_run_completed(sent_ids[0], fx.period_14d_class)
+            .await;
+        let s2_state: i16 =
+            sql::query_scalar("SELECT state FROM horsies_attempt_queue WHERE task_run_id = $1")
+                .bind(sent_ids[2])
+                .fetch_one(&fx.pool)
+                .await
+                .unwrap();
+        let s3_state: i16 =
+            sql::query_scalar("SELECT state FROM horsies_attempt_queue WHERE task_run_id = $1")
+                .bind(sent_ids[3])
+                .fetch_one(&fx.pool)
+                .await
+                .unwrap();
+        assert_eq!(s2_state, 1, "oldest waiter promoted first");
+        assert_eq!(s3_state, 6, "second waiter still queued");
+
+        // End holder 1 -> second waiter (sent_ids[3]) promoted to state 1.
+        fx.end_task_run_completed(sent_ids[1], fx.period_14d_class)
+            .await;
+        let s3_state_after: i16 =
+            sql::query_scalar("SELECT state FROM horsies_attempt_queue WHERE task_run_id = $1")
+                .bind(sent_ids[3])
+                .fetch_one(&fx.pool)
+                .await
+                .unwrap();
+        assert_eq!(s3_state_after, 1);
+
+        // End remaining two holders -> key row cleaned up immediately (no reuse delay).
+        fx.end_task_run_completed(sent_ids[2], fx.period_14d_class)
+            .await;
+        fx.end_task_run_completed(sent_ids[3], fx.period_14d_class)
+            .await;
+        let facts_end = read_run_limit_facts(&fx.core, StatementLog::Off, "wait_whole")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(facts_end.total_holders, 0);
+        assert_eq!(facts_end.total_waiters, 0);
+        assert_eq!(facts_end.active_keys, 0);
+    }
+
+    #[tokio::test]
+    async fn refuse_limit_full_returns_error_and_writes_zero_rows() {
+        let fx = TaskSendFixture::new().await;
+        let cfg = PrepareSendConfig::default();
+
+        let mut item = TaskSendItem::new("refuse_whole_task", fx.period_14d_class, b"a".to_vec());
+        item.declared_run_limit = Some(DeclaredRunLimit::whole("refuse_whole"));
+        let p1 = prepare_task_send(&item, &cfg).unwrap();
+        let a1 = send_task(&fx.core, StatementLog::Off, None, &p1, SendMode::Fresh)
+            .await
+            .expect("first refuse_whole send holds place");
+        let id1 = match a1.item {
+            SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
+            other => panic!("expected Sent, got {other:?}"),
+        };
+
+        let p2 = prepare_task_send(&item, &cfg).unwrap();
+        let err = send_task(&fx.core, StatementLog::Off, None, &p2, SendMode::Fresh)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, SendTaskError::RunLimitFull { .. }));
+
+        let run_count: i64 = sql::query_scalar("SELECT count(*) FROM horsies_task_runs")
+            .fetch_one(&fx.pool)
+            .await
+            .unwrap();
+        assert_eq!(run_count, 1, "refused send writes zero rows");
+
+        fx.end_task_run_completed(id1, fx.period_14d_class).await;
+        let p3 = prepare_task_send(&item, &cfg).unwrap();
+        assert!(
+            send_task(&fx.core, StatementLog::Off, None, &p3, SendMode::Fresh)
+                .await
+                .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn place_reuse_after_enforces_due_at_wait_and_refuse_and_idle_key_sweep() {
+        let fx = TaskSendFixture::new().await;
+        let cfg = PrepareSendConfig::default();
+
+        // --- WAIT limit with 60s place_reuse_after ---
+        let mut wait_item =
+            TaskSendItem::new("wait_reuse_task", fx.period_14d_class, b"w".to_vec());
+        wait_item.declared_run_limit = Some(DeclaredRunLimit::whole("wait_reuse"));
+        let t0 = fx.db_now().await;
+        let p1 = prepare_task_send(&wait_item, &cfg).unwrap();
+        let a1 = send_task(&fx.core, StatementLog::Off, None, &p1, SendMode::Fresh)
+            .await
+            .unwrap();
+        let h1 = match a1.item {
+            SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
+            other => panic!("expected Sent, got {other:?}"),
+        };
+
+        // Advance 10s and end h1 -> place reuse_from = T0 + 60s.
+        fx.advance_clock(Duration::from_secs(10)).await;
+        fx.end_task_run_completed(h1, fx.period_14d_class).await;
+
+        // Idle sweep BEFORE reuse_from must NOT delete the key!
+        let swept_early = sweep_idle_limit_keys(&fx.core, StatementLog::Off, 64)
+            .await
+            .unwrap();
+        assert_eq!(swept_early, 0);
+
+        // Next WAIT send at T0 + 10s gets place with due_at == reuse_from (~T0 + 60s).
+        let p2 = prepare_task_send(&wait_item, &cfg).unwrap();
+        let a2 = send_task(&fx.core, StatementLog::Off, None, &p2, SendMode::Fresh)
+            .await
+            .unwrap();
+        let (h2, may_run_from) = match a2.item {
+            SendItemOutcome::Sent {
+                task_run_id,
+                due_at,
+                limit: SendLimitDisposition::HoldsPlace { may_run_from, .. },
+                ..
+            } => {
+                assert_eq!(due_at, may_run_from);
+                (task_run_id, may_run_from)
+            }
+            other => panic!("expected HoldsPlace, got {other:?}"),
+        };
+        let min_expected_reuse = t0 + ChronoDuration::seconds(59);
+        assert!(
+            may_run_from >= min_expected_reuse,
+            "expected may_run_from ({may_run_from}) >= reuse_from ({min_expected_reuse})"
+        );
+        let q_due: DateTime<Utc> =
+            sql::query_scalar("SELECT due_at FROM horsies_attempt_queue WHERE task_run_id = $1")
+                .bind(h2)
+                .fetch_one(&fx.pool)
+                .await
+                .unwrap();
+        assert_eq!(q_due, may_run_from);
+
+        // Advance past reuse_from, end h2, advance past its reuse_from, then sweep idle key!
+        fx.advance_clock(Duration::from_secs(65)).await;
+        fx.end_task_run_completed(h2, fx.period_14d_class).await;
+        fx.advance_clock(Duration::from_secs(65)).await;
+        let swept = sweep_idle_limit_keys(&fx.core, StatementLog::Off, 64)
+            .await
+            .unwrap();
+        assert_eq!(swept, 1);
+
+        let facts = read_run_limit_facts(&fx.core, StatementLog::Off, "wait_reuse")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(facts.active_keys, 0);
+        let remaining_places: i64 = sql::query_scalar(
+            "SELECT count(*) FROM horsies_run_limit_places WHERE run_limit_id = $1",
+        )
+        .bind(fx.ids.run_limits["wait_reuse"])
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap();
+        assert_eq!(remaining_places, 0);
+
+        // --- REFUSE limit with 60s place_reuse_after ---
+        let mut ref_item =
+            TaskSendItem::new("refuse_reuse_task", fx.period_14d_class, b"r".to_vec());
+        ref_item.declared_run_limit = Some(DeclaredRunLimit::whole("refuse_reuse"));
+        ref_item.task_run_id = Some(fx.mint_id_at_db_now().await);
+        let pr1 = prepare_task_send(&ref_item, &cfg).unwrap();
+        let ar1 = send_task(&fx.core, StatementLog::Off, None, &pr1, SendMode::Fresh)
+            .await
+            .unwrap();
+        let r1 = match ar1.item {
+            SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
+            other => panic!("expected Sent, got {other:?}"),
+        };
+        fx.advance_clock(Duration::from_secs(10)).await;
+        fx.end_task_run_completed(r1, fx.period_14d_class).await;
+
+        // Before reuse_from: REFUSE must reject with RunLimitFull!
+        ref_item.task_run_id = Some(fx.mint_id_at_db_now().await);
+        let pr2 = prepare_task_send(&ref_item, &cfg).unwrap();
+        assert!(matches!(
+            send_task(&fx.core, StatementLog::Off, None, &pr2, SendMode::Fresh).await,
+            Err(SendTaskError::RunLimitFull { .. })
+        ));
+
+        // After reuse_from passes: REFUSE succeeds!
+        fx.advance_clock(Duration::from_secs(55)).await;
+        ref_item.task_run_id = Some(fx.mint_id_at_db_now().await);
+        let pr3 = prepare_task_send(&ref_item, &cfg).unwrap();
+        assert!(
+            send_task(&fx.core, StatementLog::Off, None, &pr3, SendMode::Fresh)
+                .await
+                .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn delayed_state7_arrival_on_wait_and_refuse_and_direct_send_drains_due_state7_first() {
+        let fx = TaskSendFixture::new().await;
+        let cfg = PrepareSendConfig::default();
+
+        // --- Part A: Delayed REFUSE arrival when key is full ---
+        let mut ref_direct =
+            TaskSendItem::new("refuse_delayed_task", fx.period_14d_class, b"h".to_vec());
+        ref_direct.declared_run_limit = Some(DeclaredRunLimit::whole("refuse_delayed"));
+        let _ = send_task(
+            &fx.core,
+            StatementLog::Off,
+            None,
+            &prepare_task_send(&ref_direct, &cfg).unwrap(),
+            SendMode::Fresh,
+        )
+        .await
+        .expect("fill refuse_delayed");
+
+        let mut ref_delayed = ref_direct.clone();
+        ref_delayed.due = TaskSendDue::AfterDelay(Duration::from_secs(30));
+        let prep_ref_del = prepare_task_send(&ref_delayed, &cfg).unwrap();
+        let ans_ref_del = send_task(
+            &fx.core,
+            StatementLog::Off,
+            None,
+            &prep_ref_del,
+            SendMode::Fresh,
+        )
+        .await
+        .expect("delayed refuse send enters state 7");
+        let delayed_ref_id = match ans_ref_del.item {
+            SendItemOutcome::Sent {
+                task_run_id,
+                limit: SendLimitDisposition::ArrivesWhenDue { .. },
+                ..
+            } => task_run_id,
+            other => panic!("expected ArrivesWhenDue, got {other:?}"),
+        };
+
+        // Arrival pass before due time touches nothing.
+        let early = run_arrival_pass(&fx.core, StatementLog::Off, 64)
+            .await
+            .unwrap();
+        assert_eq!(early.total_arrived(), 0);
+
+        // Advance past delay -> arrival pass ends delayed REFUSE cancelled (ended_by=8, REFUSED_BY_RUN_LIMIT).
+        fx.advance_clock(Duration::from_secs(31)).await;
+        let arrived_ref = run_arrival_pass(&fx.core, StatementLog::Off, 64)
+            .await
+            .unwrap();
+        assert_eq!(arrived_ref.refused_ended, 1);
+        assert_eq!(arrived_ref.admitted_waiting, 0);
+        assert_eq!(arrived_ref.queued_waiter, 0);
+
+        let end_row = sql::query(
+            "SELECT e.outcome, e.ended_by, ec.code \
+             FROM horsies_task_run_ends e \
+             JOIN horsies_error_codes ec ON ec.error_code_id = e.error_code_id \
+             WHERE e.task_run_id = $1 AND e.retention_class_id = $2",
+        )
+        .bind(delayed_ref_id)
+        .bind(fx.period_14d_class)
+        .fetch_one(&fx.pool)
+        .await
+        .expect("refused state-7 end row exists");
+        assert_eq!(end_row.get::<_, i16>("outcome"), 3);
+        assert_eq!(end_row.get::<_, i16>("ended_by"), 8);
+        assert_eq!(end_row.get::<_, String>("code"), "REFUSED_BY_RUN_LIMIT");
+
+        // --- Part B: Direct send drains due state-7 entries of same key FIRST ---
+        let mut wait_item =
+            TaskSendItem::new("wait_delayed_task", fx.period_14d_class, b"w".to_vec());
+        wait_item.declared_run_limit = Some(DeclaredRunLimit::whole("wait_delayed"));
+        wait_item.task_run_id = Some(fx.mint_id_at_db_now().await);
+        let ans_h2 = send_task(
+            &fx.core,
+            StatementLog::Off,
+            None,
+            &prepare_task_send(&wait_item, &cfg).unwrap(),
+            SendMode::Fresh,
+        )
+        .await
+        .unwrap();
+        let h2 = match ans_h2.item {
+            SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
+            other => panic!("expected Sent, got {other:?}"),
+        };
+
+        // Enqueue delayed run (+20s) in state 7.
+        let mut wait_del = wait_item.clone();
+        wait_del.task_run_id = Some(fx.mint_id_at_db_now().await);
+        wait_del.due = TaskSendDue::AfterDelay(Duration::from_secs(20));
+        let ans_d2 = send_task(
+            &fx.core,
+            StatementLog::Off,
+            None,
+            &prepare_task_send(&wait_del, &cfg).unwrap(),
+            SendMode::Fresh,
+        )
+        .await
+        .unwrap();
+        let d2_id = match ans_d2.item {
+            SendItemOutcome::Sent {
+                task_run_id,
+                limit: SendLimitDisposition::ArrivesWhenDue { .. },
+                ..
+            } => task_run_id,
+            other => panic!("expected ArrivesWhenDue, got {other:?}"),
+        };
+
+        // End holder H2 early (+5s), then advance +20s so delayed_run is due (still in state 7).
+        fx.advance_clock(Duration::from_secs(5)).await;
+        fx.end_task_run_completed(h2, fx.period_14d_class).await;
+        fx.advance_clock(Duration::from_secs(20)).await;
+
+        // Send a direct item immediately on the same key: must drain delayed_run first, so
+        // delayed_run gets the free place (state 1) and the direct send waits behind it (state 6)!
+        let mut direct_after = wait_item.clone();
+        direct_after.task_run_id = Some(fx.mint_id_at_db_now().await);
+        let ans_direct = send_task(
+            &fx.core,
+            StatementLog::Off,
+            None,
+            &prepare_task_send(&direct_after, &cfg).unwrap(),
+            SendMode::Fresh,
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(
+                ans_direct.item,
+                SendItemOutcome::Sent {
+                    limit: SendLimitDisposition::WaitingForPlace { .. },
+                    ..
+                }
+            ),
+            "direct send must wait behind due state-7 run, got {:?}",
+            ans_direct.item
+        );
+
+        let d2_state: i16 =
+            sql::query_scalar("SELECT state FROM horsies_attempt_queue WHERE task_run_id = $1")
+                .bind(d2_id)
+                .fetch_one(&fx.pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            d2_state, 1,
+            "due state-7 entry took the place before direct send"
+        );
+    }
+
+    #[tokio::test]
+    async fn set_max_open_repeat_retention_and_grow_pass_across_more_than_64_keys() {
+        let fx = TaskSendFixture::new().await;
+        let cfg = PrepareSendConfig::default();
+
+        // Validation errors before DB I/O.
+        let bad_zero = SetMaxOpenRequest {
+            command_id: mint_task_id().unwrap(),
+            limit_name: "wait_per_field".to_owned(),
+            new_max_open: 0,
+            operator_reason: "invalid".to_owned(),
+        };
+        let err_zero = set_max_open(&fx.core, StatementLog::Off, &bad_zero)
+            .await
+            .unwrap_err();
+        assert!(matches!(err_zero, RunLimitError::MaxOpenOutOfRange { .. }));
+        assert_eq!(
+            err_zero.invalid_call_code(),
+            Some(InvalidCallCode::CountOutOfRange)
+        );
+
+        let bad_high = SetMaxOpenRequest {
+            command_id: mint_task_id().unwrap(),
+            limit_name: "wait_per_field".to_owned(),
+            new_max_open: 10_001,
+            operator_reason: "invalid".to_owned(),
+        };
+        assert!(matches!(
+            set_max_open(&fx.core, StatementLog::Off, &bad_high).await,
+            Err(RunLimitError::MaxOpenOutOfRange { .. })
+        ));
+
+        let missing_lim = SetMaxOpenRequest {
+            command_id: mint_task_id().unwrap(),
+            limit_name: "does_not_exist".to_owned(),
+            new_max_open: 5,
+            operator_reason: "missing".to_owned(),
+        };
+        let err_missing = set_max_open(&fx.core, StatementLog::Off, &missing_lim)
+            .await
+            .unwrap_err();
+        assert!(matches!(err_missing, RunLimitError::NotRegistered { .. }));
+        assert_eq!(
+            err_missing.deploy_code(),
+            Some(DeployCode::RunLimitNotRegistered)
+        );
+
+        // Seed 70 distinct InputField keys on `wait_per_field` (max_open = 1),
+        // each with 1 holder + 1 waiter (140 runs total in 1 batch).
+        let mut items = Vec::with_capacity(140);
+        for key_idx in 0..70_u32 {
+            let field_bytes = format!(r#""tenant-{key_idx:03}""#).into_bytes();
+            let limit = DeclaredRunLimit::input_field("wait_per_field", "tenant", &field_bytes);
+            for slot in 0..2 {
+                let mut item = TaskSendItem::new(
+                    "wait_per_field_task",
+                    fx.period_14d_class,
+                    format!(r#"{{"tenant":"tenant-{key_idx:03}","slot":{slot}}}"#).into_bytes(),
+                );
+                item.declared_run_limit = Some(limit.clone());
+                items.push(item);
+            }
+        }
+        let batch = prepare_task_send_batch(&TaskSendBatch::new(items), &cfg).unwrap();
+        let _ = send_task_batch(&fx.core, StatementLog::Off, None, &batch, SendMode::Fresh)
+            .await
+            .expect("seed 70 keys x 2 runs");
+
+        let facts_before = read_run_limit_facts(&fx.core, StatementLog::Off, "wait_per_field")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(facts_before.active_keys, 70);
+        assert_eq!(facts_before.total_holders, 70);
+        assert_eq!(facts_before.total_waiters, 70);
+
+        // Raise max_open 1 -> 2.
+        let cmd1 = SetMaxOpenRequest {
+            command_id: mint_task_id().unwrap(),
+            limit_name: "wait_per_field".to_owned(),
+            new_max_open: 2,
+            operator_reason: "scale out tenant limit".to_owned(),
+        };
+        let applied = set_max_open(&fx.core, StatementLog::Off, &cmd1)
+            .await
+            .expect("raise max_open to 2");
+        assert_eq!(
+            applied,
+            SetMaxOpenOutcome::Applied {
+                run_limit_id: fx.ids.run_limits["wait_per_field"],
+                old_max_open: 1,
+                new_max_open: 2,
+                holders_over_new_maximum: 0,
+            }
+        );
+
+        // Repeat same command_id -> AlreadyApplied.
+        let repeated = set_max_open(&fx.core, StatementLog::Off, &cmd1)
+            .await
+            .expect("repeat same command_id returns AlreadyApplied");
+        assert!(matches!(
+            repeated,
+            SetMaxOpenOutcome::AlreadyApplied {
+                old_max_open: Some(1),
+                new_max_open: Some(2),
+                current_max_open: 2,
+                ..
+            }
+        ));
+
+        // New command_id targeting current value (2) -> AlreadyInTargetState, no row written.
+        let cmd2 = SetMaxOpenRequest {
+            command_id: mint_task_id().unwrap(),
+            limit_name: "wait_per_field".to_owned(),
+            new_max_open: 2,
+            operator_reason: "no-op".to_owned(),
+        };
+        let noop = set_max_open(&fx.core, StatementLog::Off, &cmd2)
+            .await
+            .expect("no-op returns AlreadyInTargetState");
+        assert_eq!(
+            noop,
+            SetMaxOpenOutcome::AlreadyInTargetState {
+                run_limit_id: fx.ids.run_limits["wait_per_field"],
+                max_open: 2,
+            }
+        );
+        let cmd2_exists: bool = sql::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM horsies_operator_commands WHERE command_id = $1)",
+        )
+        .bind(cmd2.command_id)
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap();
+        assert!(!cmd2_exists, "AlreadyInTargetState writes no command row");
+
+        // Grow pass 1 (DEFAULT_GROW_BATCH = 64): promotes 64 keys, cursor advances.
+        let pass1 = run_grow_pass(&fx.core, StatementLog::Off, DEFAULT_GROW_BATCH)
+            .await
+            .expect("grow pass 1");
+        assert_eq!(pass1.keys_grown, 64);
+        assert_eq!(pass1.waiters_promoted, 64);
+        assert_eq!(pass1.growths_completed, 0);
+
+        let grown_below_opt: Option<Uuid> = sql::query_scalar(
+            "SELECT grown_below FROM horsies_run_limit_growths WHERE run_limit_id = $1",
+        )
+        .bind(fx.ids.run_limits["wait_per_field"])
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap();
+        assert!(
+            grown_below_opt.is_some(),
+            "cursor must advance after pass 1"
+        );
+
+        // Grow pass 2: promotes remaining 6 keys and deletes growth row.
+        let pass2 = run_grow_pass(&fx.core, StatementLog::Off, DEFAULT_GROW_BATCH)
+            .await
+            .expect("grow pass 2");
+        assert_eq!(pass2.keys_grown, 6);
+        assert_eq!(pass2.waiters_promoted, 6);
+        assert_eq!(pass2.growths_completed, 1);
+
+        let growth_rows: i64 = sql::query_scalar("SELECT count(*) FROM horsies_run_limit_growths")
+            .fetch_one(&fx.pool)
+            .await
+            .unwrap();
+        assert_eq!(growth_rows, 0);
+
+        let facts_grown = read_run_limit_facts(&fx.core, StatementLog::Off, "wait_per_field")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(facts_grown.total_holders, 140);
+        assert_eq!(facts_grown.total_waiters, 0);
+
+        // Shrink max_open 2 -> 1: reports 70 holders_over_new_maximum (1 excess per key x 70 keys).
+        let cmd3 = SetMaxOpenRequest {
+            command_id: mint_task_id().unwrap(),
+            limit_name: "wait_per_field".to_owned(),
+            new_max_open: 1,
+            operator_reason: "scale back".to_owned(),
+        };
+        let shrunk = set_max_open(&fx.core, StatementLog::Off, &cmd3)
+            .await
+            .expect("shrink max_open to 1");
+        assert_eq!(
+            shrunk,
+            SetMaxOpenOutcome::Applied {
+                run_limit_id: fx.ids.run_limits["wait_per_field"],
+                old_max_open: 2,
+                new_max_open: 1,
+                holders_over_new_maximum: 70,
+            }
+        );
+
+        // Retention mark beyond command_time - 5m -> RequestRecordLostToRetention.
+        sql::query(
+            "INSERT INTO horsies_sweep_marks (deleted_below, record_kind) \
+             VALUES (horsies_now() + interval '1 hour', 2) \
+             ON CONFLICT (record_kind) DO UPDATE SET deleted_below = EXCLUDED.deleted_below",
+        )
+        .execute(&fx.pool)
+        .await
+        .unwrap();
+        let cmd_old = SetMaxOpenRequest {
+            command_id: mint_task_id().unwrap(),
+            limit_name: "wait_per_field".to_owned(),
+            new_max_open: 3,
+            operator_reason: "lost repeat".to_owned(),
+        };
+        let lost_err = set_max_open(&fx.core, StatementLog::Off, &cmd_old)
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            lost_err,
+            RunLimitError::RequestRecordLostToRetention { .. }
+        ));
+    }
+}

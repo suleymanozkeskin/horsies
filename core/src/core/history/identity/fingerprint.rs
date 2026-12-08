@@ -1,9 +1,52 @@
-//! Version-1 canonical enqueue-command fingerprint.
+//! Request digests and version-1 canonical enqueue-command fingerprint.
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
+
+use crate::core::value_codec::digest_plain_bytes;
+
+/// Domain tag for task send/fire/rerun 128-bit request digests.
+pub const DOMAIN_TASK_REQUEST_DIGEST: &[u8] = b"horsies:0.9:task_request";
+
+/// Domain tag for workflow start/fire/rerun 128-bit request digests.
+pub const DOMAIN_WORKFLOW_REQUEST_DIGEST: &[u8] = b"horsies:0.9:workflow_request";
+
+/// Compute the 128-bit domain-separated request digest (`Uuid`) for a task
+/// request strictly over plain canonical bytes before any [`crate::ValueCodec`]
+/// encoding.
+pub fn task_request_digest(
+    task_name: &str,
+    plain_input_bytes: &[u8],
+    options_fingerprint: &[u8],
+) -> Uuid {
+    digest_plain_bytes(
+        DOMAIN_TASK_REQUEST_DIGEST,
+        &[task_name.as_bytes(), plain_input_bytes, options_fingerprint],
+    )
+}
+
+/// Compute the 128-bit domain-separated request digest (`Uuid`) for a workflow
+/// start request strictly over plain canonical bytes before any
+/// [`crate::ValueCodec`] encoding.
+pub fn workflow_request_digest(
+    workflow_name: &str,
+    version: i16,
+    plain_input_bytes: &[u8],
+    options_fingerprint: &[u8],
+) -> Uuid {
+    let version_bytes = version.to_be_bytes();
+    digest_plain_bytes(
+        DOMAIN_WORKFLOW_REQUEST_DIGEST,
+        &[
+            workflow_name.as_bytes(),
+            &version_bytes,
+            plain_input_bytes,
+            options_fingerprint,
+        ],
+    )
+}
 
 pub const COMMAND_FINGERPRINT_VERSION: i16 = 1;
 
@@ -237,5 +280,36 @@ mod tests {
         for command in changed {
             assert_ne!(command.fingerprint().unwrap(), base_digest);
         }
+    }
+
+    #[test]
+    fn task_and_workflow_request_digests_are_domain_separated_and_framed() {
+        let base = task_request_digest("orders.charge", br#"{"amt":10}"#, b"opt1");
+        assert_eq!(
+            base,
+            task_request_digest("orders.charge", br#"{"amt":10}"#, b"opt1")
+        );
+        assert_ne!(
+            base,
+            task_request_digest("orders.refund", br#"{"amt":10}"#, b"opt1")
+        );
+        assert_ne!(
+            base,
+            task_request_digest("orders.charge", br#"{"amt":11}"#, b"opt1")
+        );
+        assert_ne!(
+            base,
+            task_request_digest("orders.charge", br#"{"amt":10}"#, b"opt2")
+        );
+        // Boundary framing prevents concatenation ambiguity.
+        assert_ne!(
+            task_request_digest("ab", b"c", b"d"),
+            task_request_digest("a", b"bc", b"d")
+        );
+        // Workflow request digest separates domain and version.
+        let wf_v1 = workflow_request_digest("orders.charge", 1, br#"{"amt":10}"#, b"opt1");
+        let wf_v2 = workflow_request_digest("orders.charge", 2, br#"{"amt":10}"#, b"opt1");
+        assert_ne!(wf_v1, base);
+        assert_ne!(wf_v1, wf_v2);
     }
 }

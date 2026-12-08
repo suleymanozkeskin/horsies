@@ -17,6 +17,7 @@ mod log_capture;
 pub(crate) mod owed_notices;
 pub(crate) mod partitions;
 pub(crate) mod sql;
+pub(crate) mod task_send_fixture;
 pub(crate) mod telemetry;
 
 pub(crate) use database::{

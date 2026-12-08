@@ -13,10 +13,9 @@ pub mod core_rows;
 // Deferred to task-path phase
 // #[cfg(test)]
 // mod enqueue_identity_ports;
-// pub(crate) mod enqueue_task;
+pub mod enqueue_task;
 pub mod error;
-// Deferred to task-path phase
-// pub mod expiry_and_orphans;
+pub mod expiry_and_orphans;
 // Deferred to observability phase
 // pub mod health;
 // Deferred to task-path phase
@@ -44,8 +43,10 @@ pub mod pools;
 pub mod process_listener;
 pub mod registries;
 pub(crate) mod release_line;
+pub mod repeat;
 pub mod result_types;
 pub mod row;
+pub mod run_limits;
 // Deferred to task-path phase
 // #[cfg(test)]
 // mod send_path_tests;

@@ -1,11 +1,13 @@
-//! Process-monotonic UUIDv7 task identities.
+//! Process-monotonic UUIDv7 client identities and deterministic engine UUIDv8
+//! identities sharing a 48-bit big-endian UTC millisecond timestamp prefix.
 
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use chrono::{DateTime, Utc};
 use rand::Rng;
-use uuid::{Uuid, Version};
+use sha2::{Digest, Sha256};
+use uuid::{Uuid, Variant, Version};
 
 const MAX_UNIX_MILLISECONDS: i64 = (1_i64 << 48) - 1;
 const MAX_COUNTER: u16 = (1_u16 << 12) - 1;
@@ -116,4 +118,152 @@ pub fn uuid7_birth_at(value: Uuid) -> Option<DateTime<Utc>> {
 
 pub fn uuid7_birth_at_str(value: &str) -> Result<Option<DateTime<Utc>>, uuid::Error> {
     Uuid::parse_str(value).map(uuid7_birth_at)
+}
+
+/// Mint a UUIDv7 carrying an explicit 48-bit Unix millisecond timestamp with
+/// random counter and entropy bits.
+pub fn mint_task_id_at(timestamp_ms: i64) -> Result<Uuid, Uuid7Error> {
+    validate_milliseconds(timestamp_ms)?;
+    let mut rng = rand::rng();
+    let counter = (rng.next_u32() as u16) & MAX_COUNTER;
+    let entropy = rng.next_u64() >> 2;
+    let value = ((timestamp_ms as u128) << 80)
+        | (0x7_u128 << 76)
+        | ((counter as u128) << 64)
+        | (0b10_u128 << 62)
+        | entropy as u128;
+    Ok(Uuid::from_u128(value))
+}
+
+/// Fallible deterministic engine-made UUIDv8 builder.
+///
+/// Layout:
+/// - Bytes 0..6: 48-bit big-endian UTC Unix millisecond `timestamp_ms`
+///   (matching `horsies_uuid_time()`).
+/// - Version nibble (bits 48..52): `8` (`0x8`).
+/// - Variant bits (bits 64..66): RFC 9562 (`10`).
+/// - Remaining 74 bits: leading 74 bits of length-prefixed SHA-256 over
+///   `(domain, parts)`.
+pub fn try_mint_engine_v8_id(
+    timestamp_ms: i64,
+    domain: &[u8],
+    parts: &[&[u8]],
+) -> Result<Uuid, Uuid7Error> {
+    validate_milliseconds(timestamp_ms)?;
+    let mut hasher = Sha256::new();
+    hasher.update((domain.len() as u64).to_be_bytes());
+    hasher.update(domain);
+    hasher.update((parts.len() as u64).to_be_bytes());
+    for part in parts {
+        hasher.update((part.len() as u64).to_be_bytes());
+        hasher.update(part);
+    }
+    let hash = hasher.finalize();
+
+    let ts = timestamp_ms as u64;
+    let mut bytes = [0_u8; 16];
+    bytes[0] = ((ts >> 40) & 0xff) as u8;
+    bytes[1] = ((ts >> 32) & 0xff) as u8;
+    bytes[2] = ((ts >> 24) & 0xff) as u8;
+    bytes[3] = ((ts >> 16) & 0xff) as u8;
+    bytes[4] = ((ts >> 8) & 0xff) as u8;
+    bytes[5] = (ts & 0xff) as u8;
+    // Version nibble 8 + 4 hash bits.
+    bytes[6] = 0x80 | (hash[0] & 0x0f);
+    // Remaining 8 bits of custom_a.
+    bytes[7] = hash[1];
+    // RFC variant bits 10xx + 6 hash bits.
+    bytes[8] = 0x80 | (hash[2] & 0x3f);
+    // Remaining 56 hash bits.
+    bytes[9..16].copy_from_slice(&hash[3..10]);
+    Ok(Uuid::from_bytes(bytes))
+}
+
+/// Deterministic engine-made UUIDv8 builder preserving the exact 48-bit UTC
+/// millisecond prefix so `horsies_uuid_time()` extracts `timestamp_ms`.
+///
+/// # Panics
+///
+/// Panics if `timestamp_ms` is outside the 48-bit unsigned millisecond range
+/// (`0..=281_474_976_710_655`).
+pub fn mint_engine_v8_id(timestamp_ms: i64, domain: &[u8], parts: &[&[u8]]) -> Uuid {
+    try_mint_engine_v8_id(timestamp_ms, domain, parts)
+        .expect("engine UUIDv8 timestamp_ms must fit 48-bit unsigned milliseconds")
+}
+
+/// Whether `value` is a valid client-minted RFC 9562 UUIDv7.
+pub fn is_client_uuid7(value: Uuid) -> bool {
+    value.get_version() == Some(Version::SortRand) && value.get_variant() == Variant::RFC4122
+}
+
+/// Whether `value` is a valid engine-minted RFC 9562 UUIDv8.
+pub fn is_engine_uuid8(value: Uuid) -> bool {
+    value.get_version() == Some(Version::Custom) && value.get_variant() == Variant::RFC4122
+}
+
+/// Extract the UTC birth timestamp from either a client UUIDv7 or an engine
+/// UUIDv8.
+pub fn uuid_time_birth_at(value: Uuid) -> Option<DateTime<Utc>> {
+    if is_client_uuid7(value) || is_engine_uuid8(value) {
+        DateTime::from_timestamp_millis((value.as_u128() >> 80) as i64)
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::history::periods::uuid_timestamp_millis;
+
+    #[test]
+    fn mint_task_id_is_monotonic_and_version_7() {
+        let a = mint_task_id().unwrap();
+        let b = mint_task_id().unwrap();
+        assert!(is_client_uuid7(a));
+        assert!(is_client_uuid7(b));
+        assert!(!is_engine_uuid8(a));
+        assert!(b > a);
+        assert!(uuid7_birth_at(a).is_some());
+    }
+
+    #[test]
+    fn engine_v8_id_preserves_timestamp_version_variant_and_determinism() {
+        let ts_ms: i64 = 1_796_688_123_456;
+        let run_id = mint_task_id_at(ts_ms).unwrap();
+        let step_seq = 7_i32.to_be_bytes();
+
+        let id_a = mint_engine_v8_id(ts_ms, b"horsies:step_task", &[run_id.as_bytes(), &step_seq]);
+        let id_b = mint_engine_v8_id(ts_ms, b"horsies:step_task", &[run_id.as_bytes(), &step_seq]);
+        assert_eq!(id_a, id_b);
+        assert!(is_engine_uuid8(id_a));
+        assert!(!is_client_uuid7(id_a));
+        assert_eq!(id_a.get_version_num(), 8);
+        assert_eq!(id_a.get_variant(), Variant::RFC4122);
+        assert_eq!(uuid_timestamp_millis(id_a), ts_ms);
+        assert_eq!(
+            uuid_time_birth_at(id_a),
+            DateTime::from_timestamp_millis(ts_ms)
+        );
+        assert_eq!(uuid7_birth_at(id_a), None);
+
+        // Domain separation and framing boundaries produce distinct IDs.
+        let other_domain =
+            mint_engine_v8_id(ts_ms, b"horsies:child_wf", &[run_id.as_bytes(), &step_seq]);
+        assert_ne!(id_a, other_domain);
+
+        let frame_a = mint_engine_v8_id(ts_ms, b"dom", &[b"ab", b"c"]);
+        let frame_b = mint_engine_v8_id(ts_ms, b"dom", &[b"a", b"bc"]);
+        assert_ne!(frame_a, frame_b);
+
+        // Out-of-range timestamps are rejected by fallible builder.
+        assert_eq!(
+            try_mint_engine_v8_id(-1, b"dom", &[]),
+            Err(Uuid7Error::ClockOutOfRange)
+        );
+        assert_eq!(
+            try_mint_engine_v8_id(MAX_UNIX_MILLISECONDS + 1, b"dom", &[]),
+            Err(Uuid7Error::ClockOutOfRange)
+        );
+    }
 }
