@@ -3,9 +3,10 @@
 --
 -- Scope:
 --   1. Run-limit helpers (grow, shrink, arrive, move place, remove waiter).
---   2. The single unified task-run end function (`horsies_end_task_run`) — the
---      sole SQL writer to `horsies_task_run_ends` and
---      `horsies_task_run_superseded_attempts`.
+--   2. Leaf-name helper (`horsies_task_fact_leaf_name`) and the single unified
+--      set-based task-run end batch writer (`horsies_end_task_run_batch`, with
+--      `horsies_end_task_run` delegating to it) — the sole SQL writer to
+--      `horsies_task_run_ends` and `horsies_task_run_superseded_attempts`.
 --   3. State-7 delayed/transactional run-limit arrival helper.
 --   4. Attempt lease helpers (release, renew, lease-expiry pass).
 --
@@ -663,13 +664,974 @@ END;
 $horsies$;
 
 ------------------------------------------------------------------------------------------------------------------------
--- Unified task-run end and retry function
+-- Leaf-name resolution helper for partitioned task-family fact tables
+------------------------------------------------------------------------------------------------------------------------
+
+-- Computes the exact leaf table name for a task-family fact table (`horsies_task_runs`,
+-- `horsies_task_run_ends`, `horsies_task_run_superseded_attempts`) so point lookups
+-- target the single leaf (2 relation locks) rather than locking every partition of the parent.
+CREATE FUNCTION horsies_task_fact_leaf_name(
+    p_table text,
+    p_retention_class_id smallint,
+    p_id uuid
+) RETURNS text
+LANGUAGE plpgsql
+STABLE
+AS $horsies$
+DECLARE
+    v_kind smallint;
+    v_leaf_days smallint;
+    v_birth_date date;
+    v_days integer;
+    v_width integer;
+    v_lower date;
+BEGIN
+    SELECT rc.kind, rc.leaf_days
+    INTO v_kind, v_leaf_days
+    FROM horsies_retention_classes rc
+    WHERE rc.retention_class_id = p_retention_class_id;
+
+    IF NOT FOUND THEN
+        RETURN NULL;
+    END IF;
+
+    IF v_kind = 2 THEN
+        RETURN p_table || '_c' || p_retention_class_id;
+    END IF;
+
+    BEGIN
+        v_birth_date := (horsies_uuid_time(p_id) AT TIME ZONE 'UTC')::date;
+    EXCEPTION WHEN datetime_field_overflow THEN
+        RETURN NULL;
+    END;
+
+    v_days := v_birth_date - DATE '1970-01-01';
+    v_width := greatest(coalesce(v_leaf_days, 1)::integer, 1);
+    v_lower := DATE '1970-01-01' + ((floor(v_days::numeric / v_width)::integer) * v_width);
+    RETURN p_table || '_c' || p_retention_class_id || '_' || to_char(v_lower, 'YYYYMMDD');
+END;
+$horsies$;
+
+------------------------------------------------------------------------------------------------------------------------
+-- Unified set-based task-run end and retry batch function
 ------------------------------------------------------------------------------------------------------------------------
 
 -- The single SQL writer to `horsies_task_run_ends` and `horsies_task_run_superseded_attempts`.
--- Handles worker fenced ends (states 3 and 5, including state-5 cancel override), retries,
--- recovery/reaper ends, operator and run cancels, workflow endings, workflow code stops,
--- deadline expirations, and state-7 run-limit refusals.
+-- Executes up to 64 ends/retries of any mix of outcomes in one set-based statement:
+--   - one packed `horsies_feed_pending` group row per batch of terminal ends (and one per
+--     batch of superseded retries) via `string_agg(horsies_feed_event(...))`;
+--   - leaf-targeted point lookups for retry `max_attempts`, idempotency `key_digest` fallback,
+--     and refused-write classification (avoiding parent-table partition lock fan-out);
+--   - aggregated permit stripe returns in ascending `(pool_id, stripe)` order;
+--   - one set-based `horsies_run_change_notices` probe after entry deletion.
+CREATE FUNCTION horsies_end_task_run_batch(
+    p_task_run_ids uuid[],
+    p_retention_class_ids smallint[],
+    p_ended_bys smallint[],
+    p_outcomes smallint[],
+    p_worker_ids integer[] DEFAULT NULL,
+    p_claim_generations bigint[] DEFAULT NULL,
+    p_attempts smallint[] DEFAULT NULL,
+    p_ended_hows smallint[] DEFAULT NULL,
+    p_exit_kinds smallint[] DEFAULT NULL,
+    p_exit_values integer[] DEFAULT NULL,
+    p_error_codes text[] DEFAULT NULL,
+    p_error_messages text[] DEFAULT NULL,
+    p_results bytea[] DEFAULT NULL,
+    p_error_datas bytea[] DEFAULT NULL,
+    p_retries boolean[] DEFAULT NULL,
+    p_retry_delay_us bigint[] DEFAULT NULL,
+    p_retry_route_ids integer[] DEFAULT NULL,
+    p_next_suspect_counts smallint[] DEFAULT NULL,
+    p_key_digests uuid[] DEFAULT NULL,
+    p_lookup_key_digests boolean[] DEFAULT NULL
+) RETURNS TABLE (
+    task_run_id uuid,
+    write_status text,
+    ended_at timestamptz,
+    next_attempt smallint,
+    retry_due_at timestamptz
+)
+LANGUAGE plpgsql
+AS $horsies$
+#variable_conflict use_column
+DECLARE
+    v_n integer := coalesce(cardinality(p_task_run_ids), 0);
+    v_now timestamptz := horsies_now();
+    v_xact_id bigint := pg_current_xact_id()::text::bigint;
+    v_i integer;
+    v_lock_key integer;
+    v_has_any_retry boolean := false;
+    v_has_any_error_code boolean := false;
+    v_needs_code_check boolean := false;
+    v_max_attempts_arr smallint[];
+    v_error_code_ids integer[];
+    v_leaf text;
+    v_ma smallint;
+    v_kd uuid;
+    v_ord integer;
+    v_tid uuid;
+    v_cls smallint;
+    v_eb smallint;
+    v_wid integer;
+    v_gen bigint;
+    v_att smallint;
+    v_live horsies_attempt_queue%ROWTYPE;
+    v_sup horsies_task_run_superseded_attempts%ROWTYPE;
+    v_end horsies_task_run_ends%ROWTYPE;
+    v_found boolean;
+    v_rowcount integer;
+    v_exists boolean;
+
+    -- Deleted-item summary arrays populated by the single set-based CTE.
+    v_del_ords integer[];
+    v_del_ids uuid[];
+    v_del_will_retry boolean[];
+    v_del_ended_ats timestamptz[];
+    v_del_next_attempts smallint[];
+    v_del_retry_due_ats timestamptz[];
+    v_del_states smallint[];
+    v_del_origins smallint[];
+    v_del_classes smallint[];
+    v_del_routes integer[];
+    v_del_priorities smallint[];
+    v_del_qstripes smallint[];
+    v_del_cstripes smallint[];
+    v_del_limit_ids integer[];
+    v_del_limit_keys uuid[];
+    v_del_wf_ids uuid[];
+    v_del_task_name_ids integer[];
+    v_del_deadlines timestamptz[];
+    v_del_next_routes integer[];
+    v_del_next_suspects smallint[];
+    v_del_outcomes smallint[];
+    v_del_key_digests uuid[];
+    v_del_lookup_keys boolean[];
+
+    v_del_count integer := 0;
+    v_has_permits boolean := false;
+    v_has_retries boolean := false;
+    v_has_limits boolean := false;
+    v_has_key_work boolean := false;
+    v_ended_ids uuid[] := '{}';
+    v_ended_ats timestamptz[] := '{}';
+    v_key_update_digests uuid[] := '{}';
+    v_key_update_ids uuid[] := '{}';
+    v_key_update_outcomes smallint[] := '{}';
+    v_key_update_ats timestamptz[] := '{}';
+    v_stripe record;
+
+    -- Output arrays indexed 1..v_n matching input ordinal order.
+    v_out_statuses text[];
+    v_out_ended_ats timestamptz[];
+    v_out_next_attempts smallint[];
+    v_out_retry_due_ats timestamptz[];
+BEGIN
+    IF v_n = 0 THEN
+        RETURN;
+    END IF;
+
+    v_max_attempts_arr := array_fill(NULL::smallint, ARRAY[v_n]);
+    v_error_code_ids := array_fill(NULL::integer, ARRAY[v_n]);
+    v_out_statuses := array_fill(NULL::text, ARRAY[v_n]);
+    v_out_ended_ats := array_fill(NULL::timestamptz, ARRAY[v_n]);
+    v_out_next_attempts := array_fill(NULL::smallint, ARRAY[v_n]);
+    v_out_retry_due_ats := array_fill(NULL::timestamptz, ARRAY[v_n]);
+
+    FOR v_i IN 1..v_n LOOP
+        IF p_ended_bys[v_i] IS NULL OR p_ended_bys[v_i] NOT BETWEEN 1 AND 8 THEN
+            RAISE EXCEPTION 'horsies_end_task_run: invalid ended_by code %', p_ended_bys[v_i];
+        END IF;
+        IF p_retries IS NOT NULL AND p_retries[v_i] IS TRUE THEN
+            v_has_any_retry := true;
+            v_needs_code_check := true;
+        END IF;
+        IF p_outcomes[v_i] <> 1 THEN
+            v_needs_code_check := true;
+        END IF;
+        IF p_error_codes IS NOT NULL AND p_error_codes[v_i] IS NOT NULL THEN
+            v_has_any_error_code := true;
+        END IF;
+    END LOOP;
+
+    -- Acquire limit key advisory locks in ascending order before locking/mutating any queue row.
+    -- Advisory locks are re-entrant within a transaction when the caller already holds them.
+    FOR v_lock_key IN
+        SELECT DISTINCT horsies_run_limit_lock_key(q.run_limit_id, q.limit_key_digest)
+        FROM horsies_attempt_queue q
+        WHERE q.task_run_id = ANY(p_task_run_ids)
+          AND q.run_limit_id IS NOT NULL
+        ORDER BY 1
+    LOOP
+        PERFORM pg_advisory_xact_lock(1213354828, v_lock_key);
+    END LOOP;
+
+    -- Resolve registered error codes once for the batch (skipped completely when all items succeed).
+    IF v_has_any_error_code THEN
+        SELECT array_agg(ec.error_code_id ORDER BY u.ord)
+        INTO v_error_code_ids
+        FROM unnest(p_error_codes) WITH ORDINALITY AS u(code, ord)
+        LEFT JOIN horsies_error_codes ec ON ec.code = u.code;
+    END IF;
+
+    -- Validate error codes for any live candidate that requires one, and look up leaf-targeted
+    -- max_attempts only for items requesting retry.
+    IF v_has_any_retry OR v_needs_code_check THEN
+        FOR v_i IN 1..v_n LOOP
+            IF (p_outcomes[v_i] <> 1 OR (p_retries IS NOT NULL AND p_retries[v_i] IS TRUE))
+               AND v_error_code_ids[v_i] IS NULL THEN
+                IF EXISTS (
+                    SELECT 1 FROM horsies_attempt_queue q
+                    WHERE q.task_run_id = p_task_run_ids[v_i]
+                      AND q.state <> 5
+                ) THEN
+                    RAISE EXCEPTION 'horsies_end_task_run: error code % is not registered in horsies_error_codes',
+                        coalesce(CASE WHEN p_error_codes IS NOT NULL THEN p_error_codes[v_i] END, '<NULL>');
+                END IF;
+            END IF;
+
+            IF p_retries IS NOT NULL
+               AND p_retries[v_i] IS TRUE
+               AND p_ended_bys[v_i] IN (1, 2)
+               AND coalesce(CASE WHEN p_ended_hows IS NOT NULL THEN p_ended_hows[v_i] END, 0::smallint)
+                   NOT IN (20::smallint, 23::smallint) THEN
+                v_ma := NULL;
+                v_leaf := horsies_task_fact_leaf_name(
+                    'horsies_task_runs',
+                    p_retention_class_ids[v_i],
+                    p_task_run_ids[v_i]
+                );
+                IF v_leaf IS NOT NULL AND to_regclass(format('%I', v_leaf)) IS NOT NULL THEN
+                    EXECUTE format(
+                        'SELECT max_attempts FROM %I WHERE id = $1 AND retention_class_id = $2',
+                        v_leaf
+                    )
+                    INTO v_ma
+                    USING p_task_run_ids[v_i], p_retention_class_ids[v_i];
+                END IF;
+                v_max_attempts_arr[v_i] := v_ma;
+            END IF;
+        END LOOP;
+    END IF;
+
+    -- Single set-based CTE: fenced DELETE from horsies_attempt_queue, INSERT into
+    -- horsies_task_run_superseded_attempts + packed feed group (kind 3), and INSERT into
+    -- horsies_task_run_ends + packed feed group (kind 2).
+    WITH inp AS (
+        SELECT
+            u.ord::integer AS ord,
+            u.task_run_id,
+            u.retention_class_id,
+            u.ended_by,
+            u.outcome,
+            CASE WHEN p_worker_ids IS NOT NULL THEN p_worker_ids[u.ord] END AS worker_id,
+            CASE WHEN p_claim_generations IS NOT NULL THEN p_claim_generations[u.ord] END AS claim_generation,
+            CASE WHEN p_attempts IS NOT NULL THEN p_attempts[u.ord] END AS attempt,
+            CASE WHEN p_ended_hows IS NOT NULL THEN p_ended_hows[u.ord] END AS ended_how,
+            CASE WHEN p_exit_kinds IS NOT NULL THEN p_exit_kinds[u.ord] END AS exit_kind,
+            CASE WHEN p_exit_values IS NOT NULL THEN p_exit_values[u.ord] END AS exit_value,
+            v_error_code_ids[u.ord] AS error_code_id,
+            CASE WHEN p_error_messages IS NOT NULL THEN p_error_messages[u.ord] END AS error_message,
+            CASE WHEN p_results IS NOT NULL THEN p_results[u.ord] END AS result,
+            CASE WHEN p_error_datas IS NOT NULL THEN p_error_datas[u.ord] END AS error_data,
+            coalesce(CASE WHEN p_retries IS NOT NULL THEN p_retries[u.ord] END, false) AS do_retry,
+            CASE
+                WHEN p_retry_delay_us IS NOT NULL AND p_retry_delay_us[u.ord] IS NOT NULL
+                    THEN greatest(p_retry_delay_us[u.ord], 0::bigint) * interval '1 microsecond'
+                ELSE interval '0'
+            END AS retry_delay,
+            CASE WHEN p_retry_route_ids IS NOT NULL THEN p_retry_route_ids[u.ord] END AS retry_route_id,
+            CASE WHEN p_next_suspect_counts IS NOT NULL THEN p_next_suspect_counts[u.ord] END AS next_suspect_count,
+            CASE WHEN p_key_digests IS NOT NULL THEN p_key_digests[u.ord] END AS key_digest,
+            coalesce(
+                CASE WHEN p_lookup_key_digests IS NOT NULL THEN p_lookup_key_digests[u.ord] END,
+                (p_key_digests IS NULL OR p_key_digests[u.ord] IS NULL)
+            ) AS lookup_key_digest,
+            v_max_attempts_arr[u.ord] AS max_attempts
+        FROM unnest(p_task_run_ids, p_retention_class_ids, p_ended_bys, p_outcomes)
+             WITH ORDINALITY AS u(task_run_id, retention_class_id, ended_by, outcome, ord)
+    ),
+    del AS (
+        DELETE FROM horsies_attempt_queue q
+        USING inp
+        WHERE q.task_run_id = ANY(p_task_run_ids)
+          AND q.task_run_id = inp.task_run_id
+          AND (
+              (inp.ended_by IN (1, 2)
+               AND q.worker_id = inp.worker_id
+               AND q.claim_generation = inp.claim_generation
+               AND q.attempt = inp.attempt
+               AND q.state IN (3, 5))
+              OR (inp.ended_by IN (3, 7)
+                  AND q.state IN (1, 2, 4, 6, 7))
+              OR (inp.ended_by IN (4, 6)
+                  AND q.origin = 4
+                  AND q.state IN (1, 2, 4, 6, 7))
+              OR (inp.ended_by = 5
+                  AND inp.claim_generation IS NOT NULL
+                  AND q.worker_id = inp.worker_id
+                  AND q.claim_generation = inp.claim_generation
+                  AND q.state = 2)
+              OR (inp.ended_by = 5
+                  AND inp.claim_generation IS NULL
+                  AND q.state IN (1, 4, 6, 7))
+              OR (inp.ended_by = 8
+                  AND q.state = 7)
+          )
+        RETURNING
+            q.task_run_id,
+            q.workflow_run_id,
+            q.limit_key_digest,
+            q.claimed_at,
+            q.begun_at,
+            q.claim_generation,
+            q.worker_id,
+            q.deadline,
+            q.route_id,
+            q.task_name_id,
+            q.run_limit_id,
+            q.priority,
+            q.state,
+            q.attempt,
+            q.claims,
+            q.origin,
+            q.suspect_count,
+            q.stop_cause,
+            q.retention_class_id,
+            q.queue_stripe,
+            q.cluster_stripe
+    ),
+    classified AS (
+        SELECT
+            d.task_run_id,
+            d.workflow_run_id,
+            d.limit_key_digest,
+            d.claimed_at,
+            d.begun_at,
+            d.claim_generation,
+            d.worker_id,
+            d.deadline,
+            d.route_id,
+            d.task_name_id,
+            d.run_limit_id,
+            d.priority,
+            d.state,
+            d.attempt,
+            d.claims,
+            d.origin,
+            d.suspect_count,
+            d.stop_cause,
+            d.retention_class_id,
+            d.queue_stripe,
+            d.cluster_stripe,
+            inp.ord,
+            inp.ended_by AS req_ended_by,
+            inp.outcome AS req_outcome,
+            inp.ended_how,
+            inp.exit_kind,
+            inp.exit_value,
+            inp.error_code_id AS req_error_code_id,
+            ec_cancel.error_code_id AS cancel_error_code_id,
+            inp.error_message AS req_error_message,
+            inp.result AS req_result,
+            inp.error_data AS req_error_data,
+            inp.retry_delay,
+            coalesce(inp.retry_route_id, d.route_id) AS next_route_id,
+            coalesce(inp.next_suspect_count, d.suspect_count) AS next_suspect_count,
+            inp.key_digest AS req_key_digest,
+            inp.lookup_key_digest,
+            (d.state IN (3, 5)) AS has_attempt,
+            CASE WHEN d.state IN (3, 5) THEN greatest(v_now, d.begun_at) ELSE v_now END AS final_ended_at,
+            (
+                inp.do_retry IS TRUE
+                AND inp.ended_by IN (1, 2)
+                AND d.state = 3
+                AND coalesce(inp.ended_how, 0::smallint) NOT IN (20::smallint, 23::smallint)
+                AND d.attempt < least(coalesce(inp.max_attempts, 1::smallint), 32767::smallint)
+                AND (d.deadline IS NULL OR (greatest(v_now, d.begun_at) + inp.retry_delay) < d.deadline)
+            ) AS will_retry,
+            CASE WHEN d.state = 5 THEN 3::smallint ELSE inp.outcome END AS final_outcome,
+            CASE WHEN d.state = 5 THEN d.stop_cause ELSE inp.ended_by END AS final_ended_by
+        FROM del d
+        JOIN inp ON inp.task_run_id = d.task_run_id
+        LEFT JOIN horsies_error_codes ec_cancel
+          ON d.state = 5
+         AND ec_cancel.code = CASE WHEN d.stop_cause = 7 THEN 'CANCELLED_BY_RUN' ELSE 'TASK_CANCELLED' END
+    ),
+    sup AS (
+        INSERT INTO horsies_task_run_superseded_attempts (
+            task_run_id, claimed_at, began_at, ended_at, retry_due_at,
+            claim_generation, worker_id, error_code_id, exit_value,
+            attempt, claims, ended_how, exit_kind, ended_by,
+            retention_class_id, error_message, error_data
+        )
+        SELECT
+            c.task_run_id,
+            c.claimed_at,
+            c.begun_at,
+            c.final_ended_at,
+            c.final_ended_at + c.retry_delay,
+            c.claim_generation,
+            c.worker_id,
+            c.req_error_code_id,
+            c.exit_value,
+            c.attempt,
+            c.claims,
+            c.ended_how,
+            c.exit_kind,
+            c.req_ended_by,
+            c.retention_class_id,
+            c.req_error_message,
+            c.req_error_data
+        FROM classified c
+        WHERE c.will_retry
+        ORDER BY c.task_run_id
+        RETURNING task_run_id, attempt, ended_how, ended_by, ended_at
+    ),
+    sup_feed AS (
+        INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events)
+        SELECT
+            v_xact_id,
+            nextval('horsies_feed_pending_seq'),
+            count(*)::smallint,
+            string_agg(
+                horsies_feed_event(
+                    3::smallint,
+                    s.task_run_id,
+                    NULL::uuid,
+                    s.ended_how,
+                    s.ended_by,
+                    s.attempt::bigint,
+                    s.ended_at,
+                    NULL::bytea,
+                    NULL::text
+                ),
+                ''::bytea ORDER BY s.task_run_id
+            )
+        FROM sup s
+        HAVING count(*) > 0
+    ),
+    ended AS (
+        INSERT INTO horsies_task_run_ends (
+            task_run_id, xact_id, ended_at, claimed_at, began_at,
+            claim_generation, worker_id, error_code_id, exit_value,
+            task_name_id, final_attempt, claims, ended_how, exit_kind,
+            outcome, ended_by, retention_class_id, origin,
+            error_message, result, error_data
+        )
+        SELECT
+            c.task_run_id,
+            v_xact_id,
+            c.final_ended_at,
+            CASE WHEN c.has_attempt THEN c.claimed_at END,
+            CASE WHEN c.has_attempt THEN c.begun_at END,
+            CASE WHEN c.has_attempt THEN c.claim_generation END,
+            CASE WHEN c.has_attempt THEN c.worker_id END,
+            CASE
+                WHEN c.state = 5 THEN c.cancel_error_code_id
+                WHEN c.final_outcome = 1 THEN NULL
+                ELSE c.req_error_code_id
+            END,
+            CASE WHEN c.has_attempt THEN c.exit_value END,
+            c.task_name_id,
+            CASE WHEN c.has_attempt THEN c.attempt END,
+            CASE WHEN c.has_attempt THEN c.claims END,
+            CASE WHEN c.has_attempt THEN c.ended_how END,
+            CASE WHEN c.has_attempt THEN c.exit_kind END,
+            c.final_outcome,
+            c.final_ended_by,
+            c.retention_class_id,
+            c.origin,
+            CASE WHEN c.state = 5 THEN NULL ELSE c.req_error_message END,
+            CASE WHEN c.state = 5 THEN NULL ELSE c.req_result END,
+            CASE WHEN c.state = 5 THEN NULL ELSE c.req_error_data END
+        FROM classified c
+        WHERE NOT c.will_retry
+        ORDER BY c.task_run_id
+        RETURNING task_run_id, ended_at, outcome, ended_by, error_code_id
+    ),
+    end_feed AS (
+        INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events)
+        SELECT
+            v_xact_id,
+            nextval('horsies_feed_pending_seq'),
+            count(*)::smallint,
+            string_agg(
+                horsies_feed_event(
+                    2::smallint,
+                    e.task_run_id,
+                    c.workflow_run_id,
+                    e.outcome,
+                    e.ended_by,
+                    coalesce(e.error_code_id, 0)::bigint,
+                    e.ended_at,
+                    NULL::bytea,
+                    NULL::text
+                ),
+                ''::bytea ORDER BY e.task_run_id
+            )
+        FROM ended e
+        JOIN classified c ON c.task_run_id = e.task_run_id
+        HAVING count(*) > 0
+    )
+    SELECT
+        count(*)::integer,
+        array_agg(c.ord ORDER BY c.task_run_id),
+        array_agg(c.task_run_id ORDER BY c.task_run_id),
+        array_agg(c.will_retry ORDER BY c.task_run_id),
+        array_agg(c.final_ended_at ORDER BY c.task_run_id),
+        array_agg(CASE WHEN c.will_retry THEN (c.attempt + 1)::smallint END ORDER BY c.task_run_id),
+        array_agg(CASE WHEN c.will_retry THEN c.final_ended_at + c.retry_delay END ORDER BY c.task_run_id),
+        array_agg(c.state ORDER BY c.task_run_id),
+        array_agg(c.origin ORDER BY c.task_run_id),
+        array_agg(c.retention_class_id ORDER BY c.task_run_id),
+        array_agg(c.route_id ORDER BY c.task_run_id),
+        array_agg(c.priority ORDER BY c.task_run_id),
+        array_agg(c.queue_stripe ORDER BY c.task_run_id),
+        array_agg(c.cluster_stripe ORDER BY c.task_run_id),
+        array_agg(c.run_limit_id ORDER BY c.task_run_id),
+        array_agg(c.limit_key_digest ORDER BY c.task_run_id),
+        array_agg(c.workflow_run_id ORDER BY c.task_run_id),
+        array_agg(c.task_name_id ORDER BY c.task_run_id),
+        array_agg(c.deadline ORDER BY c.task_run_id),
+        array_agg(c.next_route_id ORDER BY c.task_run_id),
+        array_agg(c.next_suspect_count ORDER BY c.task_run_id),
+        array_agg(c.final_outcome ORDER BY c.task_run_id),
+        array_agg(c.req_key_digest ORDER BY c.task_run_id),
+        array_agg(c.lookup_key_digest ORDER BY c.task_run_id),
+        coalesce(bool_or(c.queue_stripe IS NOT NULL OR c.cluster_stripe IS NOT NULL), false),
+        coalesce(bool_or(c.will_retry), false),
+        coalesce(bool_or(NOT c.will_retry AND c.run_limit_id IS NOT NULL), false),
+        coalesce(
+            bool_or(
+                NOT c.will_retry
+                AND (c.req_key_digest IS NOT NULL OR (c.lookup_key_digest IS TRUE AND c.origin IN (1, 3, 7)))
+            ),
+            false
+        )
+    INTO
+        v_del_count,
+        v_del_ords,
+        v_del_ids,
+        v_del_will_retry,
+        v_del_ended_ats,
+        v_del_next_attempts,
+        v_del_retry_due_ats,
+        v_del_states,
+        v_del_origins,
+        v_del_classes,
+        v_del_routes,
+        v_del_priorities,
+        v_del_qstripes,
+        v_del_cstripes,
+        v_del_limit_ids,
+        v_del_limit_keys,
+        v_del_wf_ids,
+        v_del_task_name_ids,
+        v_del_deadlines,
+        v_del_next_routes,
+        v_del_next_suspects,
+        v_del_outcomes,
+        v_del_key_digests,
+        v_del_lookup_keys,
+        v_has_permits,
+        v_has_retries,
+        v_has_limits,
+        v_has_key_work
+    FROM classified c;
+
+    IF v_del_count > 0 THEN
+        -- Record APPLIED outputs and partition deleted IDs into terminal ends.
+        FOR v_i IN 1..v_del_count LOOP
+            v_ord := v_del_ords[v_i];
+            v_out_statuses[v_ord] := 'APPLIED';
+            v_out_ended_ats[v_ord] := v_del_ended_ats[v_i];
+            v_out_next_attempts[v_ord] := v_del_next_attempts[v_i];
+            v_out_retry_due_ats[v_ord] := v_del_retry_due_ats[v_i];
+            IF NOT v_del_will_retry[v_i] THEN
+                v_ended_ids := array_append(v_ended_ids, v_del_ids[v_i]);
+                v_ended_ats := array_append(v_ended_ats, v_del_ended_ats[v_i]);
+            END IF;
+        END LOOP;
+
+        -- Return held queue/cluster permit stripes in aggregated ascending (pool_id, stripe) order.
+        IF v_has_permits THEN
+            FOR v_stripe IN
+                SELECT pool_id, stripe, count(*)::integer AS delta
+                FROM (
+                    SELECT p.pool_id, u.qstripe AS stripe
+                    FROM unnest(v_del_routes, v_del_qstripes) AS u(route_id, qstripe)
+                    JOIN horsies_claim_routes r ON r.route_id = u.route_id
+                    JOIN horsies_queue_permit_pools p
+                      ON p.kind = 1 AND p.queue_id = r.queue_id
+                    WHERE u.qstripe IS NOT NULL
+                    UNION ALL
+                    SELECT p.pool_id, u.cstripe AS stripe
+                    FROM unnest(v_del_cstripes) AS u(cstripe)
+                    JOIN horsies_queue_permit_pools p ON p.kind = 2
+                    WHERE u.cstripe IS NOT NULL
+                ) s
+                GROUP BY pool_id, stripe
+                ORDER BY pool_id, stripe
+            LOOP
+                UPDATE horsies_queue_permit_stripes
+                SET free = free + v_stripe.delta
+                WHERE pool_id = v_stripe.pool_id
+                  AND stripe = v_stripe.stripe;
+            END LOOP;
+        END IF;
+
+        -- Re-enqueue retrying attempts in a subsequent command ID (after DELETE) while keeping
+        -- held run-limit places intact.
+        IF v_has_retries THEN
+            INSERT INTO horsies_route_priorities (route_id, priority)
+            SELECT DISTINCT u.next_route, u.prio
+            FROM unnest(v_del_will_retry, v_del_next_routes, v_del_priorities)
+                 AS u(will_retry, next_route, prio)
+            WHERE u.will_retry
+            ORDER BY 1, 2
+            ON CONFLICT (route_id, priority) DO NOTHING;
+
+            INSERT INTO horsies_attempt_queue (
+                task_run_id, workflow_run_id, limit_key_digest, due_at, arrives_at,
+                lease_until, claimed_at, parked_at, claim_generation, limit_wait_seq,
+                begun_at, stop_requested_at, deadline, route_id, worker_id,
+                task_name_id, run_limit_id, priority, state, attempt, claims,
+                origin, suspect_count, stop_cause, retention_class_id,
+                queue_stripe, cluster_stripe
+            )
+            SELECT
+                u.tid,
+                u.wf_id,
+                u.lkey,
+                u.due_at,
+                NULL,
+                NULL,
+                NULL,
+                NULL,
+                NULL,
+                NULL,
+                NULL,
+                NULL,
+                u.dl,
+                u.next_route,
+                NULL,
+                u.tname_id,
+                u.lim_id,
+                u.prio,
+                1::smallint,
+                u.next_att,
+                0::smallint,
+                u.orig,
+                u.next_susp,
+                NULL,
+                u.cls,
+                NULL,
+                NULL
+            FROM unnest(
+                v_del_will_retry, v_del_ids, v_del_wf_ids, v_del_limit_keys,
+                v_del_retry_due_ats, v_del_deadlines, v_del_next_routes,
+                v_del_task_name_ids, v_del_limit_ids, v_del_priorities,
+                v_del_next_attempts, v_del_origins, v_del_next_suspects, v_del_classes
+            ) AS u(
+                will_retry, tid, wf_id, lkey, due_at, dl, next_route,
+                tname_id, lim_id, prio, next_att, orig, next_susp, cls
+            )
+            WHERE u.will_retry
+            ORDER BY u.tid;
+
+            FOR v_i IN 1..v_del_count LOOP
+                IF v_del_will_retry[v_i] THEN
+                    PERFORM horsies_owe_notice(
+                        'horsies_route_' || v_del_next_routes[v_i],
+                        v_del_ids[v_i]::text
+                    );
+                END IF;
+            END LOOP;
+        END IF;
+
+        -- Transition idempotency keys to ended using explicit hint or leaf-targeted lookup.
+        IF v_has_key_work THEN
+            FOR v_i IN 1..v_del_count LOOP
+                IF v_del_will_retry[v_i] THEN
+                    CONTINUE;
+                END IF;
+                v_kd := v_del_key_digests[v_i];
+                IF v_kd IS NULL
+                   AND v_del_lookup_keys[v_i] IS TRUE
+                   AND v_del_origins[v_i] IN (1, 3, 7) THEN
+                    v_leaf := horsies_task_fact_leaf_name(
+                        'horsies_task_runs',
+                        v_del_classes[v_i],
+                        v_del_ids[v_i]
+                    );
+                    IF v_leaf IS NOT NULL AND to_regclass(format('%I', v_leaf)) IS NOT NULL THEN
+                        EXECUTE format(
+                            'SELECT key_digest FROM %I WHERE id = $1 AND retention_class_id = $2',
+                            v_leaf
+                        )
+                        INTO v_kd
+                        USING v_del_ids[v_i], v_del_classes[v_i];
+                    END IF;
+                END IF;
+                IF v_kd IS NOT NULL THEN
+                    v_key_update_digests := array_append(v_key_update_digests, v_kd);
+                    v_key_update_ids := array_append(v_key_update_ids, v_del_ids[v_i]);
+                    v_key_update_outcomes := array_append(v_key_update_outcomes, v_del_outcomes[v_i]);
+                    v_key_update_ats := array_append(v_key_update_ats, v_del_ended_ats[v_i]);
+                END IF;
+            END LOOP;
+
+            IF cardinality(v_key_update_digests) > 0 THEN
+                UPDATE horsies_idempotency_keys k
+                SET state = 2,
+                    end_kind = u.outcome,
+                    expires_at = CASE
+                        WHEN k.keep IS NULL THEN 'infinity'::timestamptz
+                        ELSE u.ended_at + k.keep
+                    END
+                FROM (
+                    SELECT key_digest, subject_id, outcome, ended_at
+                    FROM unnest(
+                        v_key_update_digests,
+                        v_key_update_ids,
+                        v_key_update_outcomes,
+                        v_key_update_ats
+                    ) AS x(key_digest, subject_id, outcome, ended_at)
+                    ORDER BY key_digest
+                ) u
+                WHERE k.key_digest = ANY(v_key_update_digests)
+                  AND k.key_digest = u.key_digest
+                  AND k.subject_id = u.subject_id
+                  AND k.subject_kind = 1
+                  AND k.state = 1;
+            END IF;
+        END IF;
+
+        -- Update run-limit places/waiters for terminal limited items (state 7 held neither).
+        IF v_has_limits THEN
+            FOR v_i IN 1..v_del_count LOOP
+                IF v_del_will_retry[v_i] OR v_del_limit_ids[v_i] IS NULL THEN
+                    CONTINUE;
+                END IF;
+                IF v_del_states[v_i] = 6 THEN
+                    PERFORM horsies_run_limit_remove_waiter_locked(
+                        v_del_limit_ids[v_i],
+                        v_del_limit_keys[v_i],
+                        v_del_ids[v_i]
+                    );
+                ELSIF v_del_states[v_i] <> 7 THEN
+                    PERFORM horsies_run_limit_move_place_locked(
+                        v_del_limit_ids[v_i],
+                        v_del_limit_keys[v_i],
+                        v_del_ids[v_i]
+                    );
+                END IF;
+            END LOOP;
+        END IF;
+
+        -- Separate statement after entry deletion/end insertion so READ COMMITTED sees newly
+        -- committed end-change waiters, followed by owed `task_done` notices.
+        IF cardinality(v_ended_ids) > 0 THEN
+            INSERT INTO horsies_run_change_notices (
+                target_id, noticed_at, value_name_id, target_kind, fact_kind
+            )
+            SELECT DISTINCT w.target_id, u.ended_at, 0, 1::smallint, 1::smallint
+            FROM horsies_run_change_waiters w
+            JOIN unnest(v_ended_ids, v_ended_ats) AS u(task_run_id, ended_at)
+              ON u.task_run_id = w.target_id
+            WHERE w.target_id = ANY(v_ended_ids)
+              AND w.target_kind = 1
+              AND w.fact_kind = 1
+            ON CONFLICT (target_id, fact_kind, value_name_id) DO NOTHING;
+
+            PERFORM horsies_owe_notice('task_done', u.id::text)
+            FROM unnest(v_ended_ids) AS u(id);
+        END IF;
+    END IF;
+
+    -- Refused-write classification for any item not deleted above (leaf-targeted probes).
+    IF v_del_count < v_n THEN
+        FOR v_i IN 1..v_n LOOP
+            IF v_out_statuses[v_i] IS NOT NULL THEN
+                CONTINUE;
+            END IF;
+
+            v_tid := p_task_run_ids[v_i];
+            v_cls := p_retention_class_ids[v_i];
+            v_eb := p_ended_bys[v_i];
+            v_wid := CASE WHEN p_worker_ids IS NOT NULL THEN p_worker_ids[v_i] END;
+            v_gen := CASE WHEN p_claim_generations IS NOT NULL THEN p_claim_generations[v_i] END;
+            v_att := CASE WHEN p_attempts IS NOT NULL THEN p_attempts[v_i] END;
+
+            SELECT * INTO v_live
+            FROM horsies_attempt_queue q
+            WHERE q.task_run_id = v_tid;
+
+            IF FOUND THEN
+                IF v_eb IN (1, 2) THEN
+                    IF v_live.worker_id = v_wid AND v_live.claim_generation = v_gen THEN
+                        v_out_statuses[v_i] := 'SOURCE_STATE_CONFLICT';
+                        CONTINUE;
+                    END IF;
+
+                    IF v_att IS NOT NULL AND v_live.attempt > v_att THEN
+                        v_found := false;
+                        v_leaf := horsies_task_fact_leaf_name(
+                            'horsies_task_run_superseded_attempts', v_cls, v_tid
+                        );
+                        IF v_leaf IS NOT NULL AND to_regclass(format('%I', v_leaf)) IS NOT NULL THEN
+                            EXECUTE format(
+                                'SELECT * FROM %I WHERE task_run_id = $1 AND retention_class_id = $2 AND attempt = $3',
+                                v_leaf
+                            )
+                            INTO v_sup
+                            USING v_tid, v_cls, v_att;
+                            GET DIAGNOSTICS v_rowcount = ROW_COUNT;
+                            v_found := v_rowcount > 0;
+                        END IF;
+                        IF v_found
+                           AND v_sup.claim_generation = v_gen
+                           AND v_sup.worker_id = v_wid
+                           AND v_sup.ended_by = v_eb THEN
+                            v_out_statuses[v_i] := 'ALREADY_APPLIED';
+                            v_out_ended_ats[v_i] := v_sup.ended_at;
+                            v_out_next_attempts[v_i] := (v_sup.attempt + 1)::smallint;
+                            v_out_retry_due_ats[v_i] := v_sup.retry_due_at;
+                            CONTINUE;
+                        END IF;
+                    END IF;
+                    v_out_statuses[v_i] := 'LOST_CLAIM';
+                ELSIF v_eb = 5 AND v_gen IS NOT NULL THEN
+                    IF v_live.worker_id = v_wid AND v_live.claim_generation = v_gen THEN
+                        v_out_statuses[v_i] := 'SOURCE_STATE_CONFLICT';
+                    ELSE
+                        v_out_statuses[v_i] := 'LOST_CLAIM';
+                    END IF;
+                ELSE
+                    v_out_statuses[v_i] := 'SOURCE_STATE_CONFLICT';
+                END IF;
+                CONTINUE;
+            END IF;
+
+            IF v_att IS NOT NULL AND v_eb IN (1, 2) THEN
+                v_found := false;
+                v_leaf := horsies_task_fact_leaf_name(
+                    'horsies_task_run_superseded_attempts', v_cls, v_tid
+                );
+                IF v_leaf IS NOT NULL AND to_regclass(format('%I', v_leaf)) IS NOT NULL THEN
+                    EXECUTE format(
+                        'SELECT * FROM %I WHERE task_run_id = $1 AND retention_class_id = $2 AND attempt = $3',
+                        v_leaf
+                    )
+                    INTO v_sup
+                    USING v_tid, v_cls, v_att;
+                    GET DIAGNOSTICS v_rowcount = ROW_COUNT;
+                    v_found := v_rowcount > 0;
+                END IF;
+                IF v_found THEN
+                    IF v_sup.claim_generation = v_gen
+                       AND v_sup.worker_id = v_wid
+                       AND v_sup.ended_by = v_eb THEN
+                        v_out_statuses[v_i] := 'ALREADY_APPLIED';
+                        v_out_ended_ats[v_i] := v_sup.ended_at;
+                        v_out_next_attempts[v_i] := (v_sup.attempt + 1)::smallint;
+                        v_out_retry_due_ats[v_i] := v_sup.retry_due_at;
+                    ELSE
+                        v_out_statuses[v_i] := 'LOST_CLAIM';
+                    END IF;
+                    CONTINUE;
+                END IF;
+            END IF;
+
+            v_found := false;
+            v_leaf := horsies_task_fact_leaf_name('horsies_task_run_ends', v_cls, v_tid);
+            IF v_leaf IS NOT NULL AND to_regclass(format('%I', v_leaf)) IS NOT NULL THEN
+                EXECUTE format(
+                    'SELECT * FROM %I WHERE task_run_id = $1 AND retention_class_id = $2',
+                    v_leaf
+                )
+                INTO v_end
+                USING v_tid, v_cls;
+                GET DIAGNOSTICS v_rowcount = ROW_COUNT;
+                v_found := v_rowcount > 0;
+            END IF;
+
+            IF v_found THEN
+                v_out_ended_ats[v_i] := v_end.ended_at;
+                IF v_eb = 1 THEN
+                    IF v_end.claim_generation = v_gen
+                       AND v_end.worker_id = v_wid
+                       AND (
+                           v_end.ended_by = 1
+                           OR (v_end.ended_by IN (3, 4, 6, 7) AND v_end.ended_how IS DISTINCT FROM 10)
+                       ) THEN
+                        v_out_statuses[v_i] := 'ALREADY_APPLIED';
+                    ELSE
+                        v_out_statuses[v_i] := 'LOST_CLAIM';
+                    END IF;
+                ELSIF v_eb = 2 THEN
+                    IF v_end.claim_generation = v_gen
+                       AND v_end.worker_id = v_wid
+                       AND (
+                           v_end.ended_by = 2
+                           OR (v_end.ended_by IN (3, 4, 6, 7) AND v_end.ended_how = 10)
+                       ) THEN
+                        v_out_statuses[v_i] := 'ALREADY_APPLIED';
+                    ELSE
+                        v_out_statuses[v_i] := 'LOST_CLAIM';
+                    END IF;
+                ELSIF v_end.ended_by = v_eb THEN
+                    v_out_statuses[v_i] := 'ALREADY_APPLIED';
+                ELSIF v_eb = 5 AND v_gen IS NOT NULL THEN
+                    v_out_statuses[v_i] := 'LOST_CLAIM';
+                ELSE
+                    v_out_statuses[v_i] := 'SOURCE_STATE_CONFLICT';
+                END IF;
+                CONTINUE;
+            END IF;
+
+            v_exists := false;
+            v_leaf := horsies_task_fact_leaf_name('horsies_task_runs', v_cls, v_tid);
+            IF v_leaf IS NOT NULL AND to_regclass(format('%I', v_leaf)) IS NOT NULL THEN
+                EXECUTE format(
+                    'SELECT EXISTS (SELECT 1 FROM %I WHERE id = $1 AND retention_class_id = $2)',
+                    v_leaf
+                )
+                INTO v_exists
+                USING v_tid, v_cls;
+            END IF;
+
+            IF v_exists THEN
+                IF v_eb IN (1, 2) OR (v_eb = 5 AND v_gen IS NOT NULL) THEN
+                    v_out_statuses[v_i] := 'LOST_CLAIM';
+                ELSE
+                    v_out_statuses[v_i] := 'SOURCE_STATE_CONFLICT';
+                END IF;
+            ELSE
+                v_out_statuses[v_i] := 'TASK_ABSENT';
+            END IF;
+        END LOOP;
+    END IF;
+
+    RETURN QUERY
+    SELECT
+        u.tid,
+        u.st,
+        u.eat,
+        u.natt,
+        u.rdat
+    FROM unnest(
+        p_task_run_ids,
+        v_out_statuses,
+        v_out_ended_ats,
+        v_out_next_attempts,
+        v_out_retry_due_ats
+    ) AS u(tid, st, eat, natt, rdat);
+END;
+$horsies$;
+
+-- Single-item delegator preserving the scalar signature over `horsies_end_task_run_batch`.
 CREATE FUNCTION horsies_end_task_run(
     p_task_run_id uuid,
     p_retention_class_id smallint,
@@ -696,506 +1658,36 @@ CREATE FUNCTION horsies_end_task_run(
     next_attempt smallint,
     retry_due_at timestamptz
 )
-LANGUAGE plpgsql
+LANGUAGE sql
 AS $horsies$
-#variable_conflict use_column
-DECLARE
-    v_now timestamptz := horsies_now();
-    v_peek_limit_id integer;
-    v_peek_limit_key uuid;
-    v_deleted horsies_attempt_queue%ROWTYPE;
-    v_has_attempt boolean;
-    v_max_attempts smallint;
-    v_do_retry boolean := false;
-    v_ended_at timestamptz;
-    v_retry_due_at timestamptz;
-    v_next_attempt smallint;
-    v_next_route integer;
-    v_next_suspect smallint;
-    v_outcome smallint;
-    v_ended_by smallint;
-    v_error_code text;
-    v_error_code_id integer;
-    v_result bytea;
-    v_error_message text;
-    v_error_data bytea;
-    v_key_digest uuid;
-    v_live horsies_attempt_queue%ROWTYPE;
-    v_sup horsies_task_run_superseded_attempts%ROWTYPE;
-    v_end horsies_task_run_ends%ROWTYPE;
-BEGIN
-    IF p_ended_by NOT BETWEEN 1 AND 8 THEN
-        RAISE EXCEPTION 'horsies_end_task_run: invalid ended_by code %', p_ended_by;
-    END IF;
-
-    -- Acquire the limit key advisory lock before locking or mutating any in-flight row.
-    -- Advisory locks are re-entrant within a transaction when the caller already holds it.
-    SELECT q.run_limit_id, q.limit_key_digest
-    INTO v_peek_limit_id, v_peek_limit_key
-    FROM horsies_attempt_queue q
-    WHERE q.task_run_id = p_task_run_id;
-
-    IF v_peek_limit_id IS NOT NULL THEN
-        PERFORM pg_advisory_xact_lock(
-            1213354828,
-            horsies_run_limit_lock_key(v_peek_limit_id, v_peek_limit_key)
-        );
-    END IF;
-
-    -- Atomically delete the matching in-flight attempt entry according to path and fence.
-    IF p_ended_by IN (1, 2) THEN
-        DELETE FROM horsies_attempt_queue q
-        WHERE q.task_run_id = p_task_run_id
-          AND q.worker_id = p_worker_id
-          AND q.claim_generation = p_claim_generation
-          AND q.attempt = p_attempt
-          AND q.state IN (3, 5)
-        RETURNING * INTO v_deleted;
-    ELSIF p_ended_by IN (3, 7) THEN
-        DELETE FROM horsies_attempt_queue q
-        WHERE q.task_run_id = p_task_run_id
-          AND q.state IN (1, 2, 4, 6, 7)
-        RETURNING * INTO v_deleted;
-    ELSIF p_ended_by IN (4, 6) THEN
-        DELETE FROM horsies_attempt_queue q
-        WHERE q.task_run_id = p_task_run_id
-          AND q.origin = 4
-          AND q.state IN (1, 2, 4, 6, 7)
-        RETURNING * INTO v_deleted;
-    ELSIF p_ended_by = 5 THEN
-        IF p_claim_generation IS NOT NULL THEN
-            DELETE FROM horsies_attempt_queue q
-            WHERE q.task_run_id = p_task_run_id
-              AND q.worker_id = p_worker_id
-              AND q.claim_generation = p_claim_generation
-              AND q.state = 2
-            RETURNING * INTO v_deleted;
-        ELSE
-            DELETE FROM horsies_attempt_queue q
-            WHERE q.task_run_id = p_task_run_id
-              AND q.state IN (1, 4, 6, 7)
-            RETURNING * INTO v_deleted;
-        END IF;
-    ELSIF p_ended_by = 8 THEN
-        DELETE FROM horsies_attempt_queue q
-        WHERE q.task_run_id = p_task_run_id
-          AND q.state = 7
-        RETURNING * INTO v_deleted;
-    END IF;
-
-    -- Refused-write classification when DELETE matched 0 rows:
-    -- probe attempt_queue -> superseded_attempts -> task_run_ends -> task_runs.
-    IF v_deleted.task_run_id IS NULL THEN
-        SELECT * INTO v_live
-        FROM horsies_attempt_queue q
-        WHERE q.task_run_id = p_task_run_id;
-
-        IF FOUND THEN
-            IF p_ended_by IN (1, 2) THEN
-                IF v_live.worker_id = p_worker_id
-                   AND v_live.claim_generation = p_claim_generation THEN
-                    RETURN QUERY SELECT 'SOURCE_STATE_CONFLICT'::text, NULL::timestamptz, NULL::smallint, NULL::timestamptz;
-                    RETURN;
-                END IF;
-                -- If a newer attempt is already queued, check whether this caller's own
-                -- retry write already committed into horsies_task_run_superseded_attempts.
-                IF p_attempt IS NOT NULL AND v_live.attempt > p_attempt THEN
-                    SELECT * INTO v_sup
-                    FROM horsies_task_run_superseded_attempts s
-                    WHERE s.task_run_id = p_task_run_id
-                      AND s.retention_class_id = p_retention_class_id
-                      AND s.attempt = p_attempt;
-
-                    IF FOUND
-                       AND v_sup.claim_generation = p_claim_generation
-                       AND v_sup.worker_id = p_worker_id
-                       AND v_sup.ended_by = p_ended_by THEN
-                        RETURN QUERY SELECT
-                            'ALREADY_APPLIED'::text,
-                            v_sup.ended_at,
-                            (v_sup.attempt + 1)::smallint,
-                            v_sup.retry_due_at;
-                        RETURN;
-                    END IF;
-                END IF;
-                RETURN QUERY SELECT 'LOST_CLAIM'::text, NULL::timestamptz, NULL::smallint, NULL::timestamptz;
-            ELSIF p_ended_by = 5 AND p_claim_generation IS NOT NULL THEN
-                IF v_live.worker_id = p_worker_id
-                   AND v_live.claim_generation = p_claim_generation THEN
-                    RETURN QUERY SELECT 'SOURCE_STATE_CONFLICT'::text, NULL::timestamptz, NULL::smallint, NULL::timestamptz;
-                ELSE
-                    RETURN QUERY SELECT 'LOST_CLAIM'::text, NULL::timestamptz, NULL::smallint, NULL::timestamptz;
-                END IF;
-            ELSE
-                RETURN QUERY SELECT 'SOURCE_STATE_CONFLICT'::text, NULL::timestamptz, NULL::smallint, NULL::timestamptz;
-            END IF;
-            RETURN;
-        END IF;
-
-        IF p_attempt IS NOT NULL AND p_ended_by IN (1, 2) THEN
-            SELECT * INTO v_sup
-            FROM horsies_task_run_superseded_attempts s
-            WHERE s.task_run_id = p_task_run_id
-              AND s.retention_class_id = p_retention_class_id
-              AND s.attempt = p_attempt;
-
-            IF FOUND THEN
-                IF v_sup.claim_generation = p_claim_generation
-                   AND v_sup.worker_id = p_worker_id
-                   AND v_sup.ended_by = p_ended_by THEN
-                    RETURN QUERY SELECT
-                        'ALREADY_APPLIED'::text,
-                        v_sup.ended_at,
-                        (v_sup.attempt + 1)::smallint,
-                        v_sup.retry_due_at;
-                ELSE
-                    RETURN QUERY SELECT 'LOST_CLAIM'::text, NULL::timestamptz, NULL::smallint, NULL::timestamptz;
-                END IF;
-                RETURN;
-            END IF;
-        END IF;
-
-        SELECT * INTO v_end
-        FROM horsies_task_run_ends e
-        WHERE e.task_run_id = p_task_run_id
-          AND e.retention_class_id = p_retention_class_id;
-
-        IF FOUND THEN
-            IF p_ended_by = 1 THEN
-                IF v_end.claim_generation = p_claim_generation
-                   AND v_end.worker_id = p_worker_id
-                   AND (
-                       v_end.ended_by = 1
-                       OR (v_end.ended_by IN (3, 4, 6, 7) AND v_end.ended_how IS DISTINCT FROM 10)
-                   ) THEN
-                    RETURN QUERY SELECT 'ALREADY_APPLIED'::text, v_end.ended_at, NULL::smallint, NULL::timestamptz;
-                ELSE
-                    RETURN QUERY SELECT 'LOST_CLAIM'::text, v_end.ended_at, NULL::smallint, NULL::timestamptz;
-                END IF;
-            ELSIF p_ended_by = 2 THEN
-                IF v_end.claim_generation = p_claim_generation
-                   AND v_end.worker_id = p_worker_id
-                   AND (
-                       v_end.ended_by = 2
-                       OR (v_end.ended_by IN (3, 4, 6, 7) AND v_end.ended_how = 10)
-                   ) THEN
-                    RETURN QUERY SELECT 'ALREADY_APPLIED'::text, v_end.ended_at, NULL::smallint, NULL::timestamptz;
-                ELSE
-                    RETURN QUERY SELECT 'LOST_CLAIM'::text, v_end.ended_at, NULL::smallint, NULL::timestamptz;
-                END IF;
-            ELSIF v_end.ended_by = p_ended_by THEN
-                RETURN QUERY SELECT 'ALREADY_APPLIED'::text, v_end.ended_at, NULL::smallint, NULL::timestamptz;
-            ELSIF p_ended_by = 5 AND p_claim_generation IS NOT NULL THEN
-                RETURN QUERY SELECT 'LOST_CLAIM'::text, v_end.ended_at, NULL::smallint, NULL::timestamptz;
-            ELSE
-                RETURN QUERY SELECT 'SOURCE_STATE_CONFLICT'::text, v_end.ended_at, NULL::smallint, NULL::timestamptz;
-            END IF;
-            RETURN;
-        END IF;
-
-        PERFORM 1
-        FROM horsies_task_runs t
-        WHERE t.id = p_task_run_id
-          AND t.retention_class_id = p_retention_class_id;
-
-        IF FOUND THEN
-            IF p_ended_by IN (1, 2) OR (p_ended_by = 5 AND p_claim_generation IS NOT NULL) THEN
-                RETURN QUERY SELECT 'LOST_CLAIM'::text, NULL::timestamptz, NULL::smallint, NULL::timestamptz;
-            ELSE
-                RETURN QUERY SELECT 'SOURCE_STATE_CONFLICT'::text, NULL::timestamptz, NULL::smallint, NULL::timestamptz;
-            END IF;
-        ELSE
-            RETURN QUERY SELECT 'TASK_ABSENT'::text, NULL::timestamptz, NULL::smallint, NULL::timestamptz;
-        END IF;
-        RETURN;
-    END IF;
-
-    -- Return held queue/cluster permit stripes (if any) in deterministic lock order.
-    PERFORM horsies_return_attempt_permits(
-        v_deleted.route_id,
-        v_deleted.queue_stripe,
-        v_deleted.cluster_stripe
-    );
-
-    -- Check retry eligibility: only worker/recovery ends from state 3 below max_attempts,
-    -- excluding non-retryable seat end codes (20, 23) and retries due at or past deadline.
-    IF p_retry IS TRUE
-       AND p_ended_by IN (1, 2)
-       AND v_deleted.state = 3
-       AND coalesce(p_ended_how, 0::smallint) NOT IN (20::smallint, 23::smallint) THEN
-        SELECT t.max_attempts INTO v_max_attempts
-        FROM horsies_task_runs t
-        WHERE t.id = v_deleted.task_run_id
-          AND t.retention_class_id = v_deleted.retention_class_id;
-
-        IF v_deleted.attempt < least(coalesce(v_max_attempts, 1::smallint), 32767::smallint) THEN
-            v_ended_at := greatest(v_now, v_deleted.begun_at);
-            v_retry_due_at := v_ended_at + greatest(coalesce(p_retry_delay, interval '0'), interval '0');
-            IF v_deleted.deadline IS NULL OR v_retry_due_at < v_deleted.deadline THEN
-                v_do_retry := true;
-            END IF;
-        END IF;
-    END IF;
-
-    -- Retry branch: write superseded attempt + feed event kind 3, re-enqueue next waiting attempt.
-    IF v_do_retry THEN
-        v_next_attempt := (v_deleted.attempt + 1)::smallint;
-        v_next_route := coalesce(p_retry_route_id, v_deleted.route_id);
-        v_next_suspect := coalesce(p_next_suspect_count, v_deleted.suspect_count);
-
-        SELECT ec.error_code_id INTO v_error_code_id
-        FROM horsies_error_codes ec
-        WHERE ec.code = p_error_code;
-
-        IF v_error_code_id IS NULL THEN
-            RAISE EXCEPTION 'horsies_end_task_run: error code % is not registered in horsies_error_codes',
-                coalesce(p_error_code, '<NULL>');
-        END IF;
-
-        WITH sup AS (
-            INSERT INTO horsies_task_run_superseded_attempts (
-                task_run_id, claimed_at, began_at, ended_at, retry_due_at,
-                claim_generation, worker_id, error_code_id, exit_value,
-                attempt, claims, ended_how, exit_kind, ended_by,
-                retention_class_id, error_message, error_data
-            )
-            VALUES (
-                v_deleted.task_run_id,
-                v_deleted.claimed_at,
-                v_deleted.begun_at,
-                v_ended_at,
-                v_retry_due_at,
-                v_deleted.claim_generation,
-                v_deleted.worker_id,
-                v_error_code_id,
-                p_exit_value,
-                v_deleted.attempt,
-                v_deleted.claims,
-                p_ended_how,
-                p_exit_kind,
-                p_ended_by,
-                v_deleted.retention_class_id,
-                p_error_message,
-                p_error_data
-            )
-            RETURNING task_run_id, attempt, ended_how, ended_by, ended_at
-        )
-        INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events)
-        SELECT
-            pg_current_xact_id()::text::bigint,
-            nextval('horsies_feed_pending_seq'),
-            1::smallint,
-            horsies_feed_event(
-                3::smallint,
-                s.task_run_id,
-                NULL::uuid,
-                s.ended_how,
-                s.ended_by,
-                s.attempt::bigint,
-                s.ended_at,
-                NULL::bytea,
-                NULL::text
-            )
-        FROM sup s;
-
-        INSERT INTO horsies_route_priorities (route_id, priority)
-        VALUES (v_next_route, v_deleted.priority)
-        ON CONFLICT (route_id, priority) DO NOTHING;
-
-        -- Keep the held run-limit place across retries.
-        INSERT INTO horsies_attempt_queue (
-            task_run_id, workflow_run_id, limit_key_digest, due_at, arrives_at,
-            lease_until, claimed_at, parked_at, claim_generation, limit_wait_seq,
-            begun_at, stop_requested_at, deadline, route_id, worker_id,
-            task_name_id, run_limit_id, priority, state, attempt, claims,
-            origin, suspect_count, stop_cause, retention_class_id,
-            queue_stripe, cluster_stripe
-        )
-        VALUES (
-            v_deleted.task_run_id,
-            v_deleted.workflow_run_id,
-            v_deleted.limit_key_digest,
-            v_retry_due_at,
-            NULL,
-            NULL,
-            NULL,
-            NULL,
-            NULL,
-            NULL,
-            NULL,
-            NULL,
-            v_deleted.deadline,
-            v_next_route,
-            NULL,
-            v_deleted.task_name_id,
-            v_deleted.run_limit_id,
-            v_deleted.priority,
-            1::smallint,
-            v_next_attempt,
-            0::smallint,
-            v_deleted.origin,
-            v_next_suspect,
-            NULL,
-            v_deleted.retention_class_id,
-            NULL,
-            NULL
-        );
-
-        PERFORM horsies_owe_notice('horsies_route_' || v_next_route, v_deleted.task_run_id::text);
-
-        RETURN QUERY SELECT 'APPLIED'::text, v_ended_at, v_next_attempt, v_retry_due_at;
-        RETURN;
-    END IF;
-
-    -- Terminal branch: apply state-5 stop override when deleted from state 5.
-    v_has_attempt := v_deleted.state IN (3, 5);
-
-    IF v_deleted.state = 5 THEN
-        v_outcome := 3::smallint;
-        v_ended_by := v_deleted.stop_cause;
-        v_error_code := CASE
-            WHEN v_deleted.stop_cause = 7 THEN 'CANCELLED_BY_RUN'
-            ELSE 'TASK_CANCELLED'
-        END;
-        v_result := NULL;
-        v_error_message := NULL;
-        v_error_data := NULL;
-    ELSE
-        v_outcome := p_outcome;
-        v_ended_by := p_ended_by;
-        v_error_code := p_error_code;
-        v_result := p_result;
-        v_error_message := p_error_message;
-        v_error_data := p_error_data;
-    END IF;
-
-    IF v_has_attempt THEN
-        v_ended_at := greatest(v_now, v_deleted.begun_at);
-    ELSE
-        v_ended_at := v_now;
-    END IF;
-
-    IF v_outcome = 1 THEN
-        v_error_code_id := NULL;
-    ELSE
-        SELECT ec.error_code_id INTO v_error_code_id
-        FROM horsies_error_codes ec
-        WHERE ec.code = v_error_code;
-
-        IF v_error_code_id IS NULL THEN
-            RAISE EXCEPTION 'horsies_end_task_run: error code % is not registered in horsies_error_codes',
-                coalesce(v_error_code, '<NULL>');
-        END IF;
-    END IF;
-
-    WITH ended AS (
-        INSERT INTO horsies_task_run_ends (
-            task_run_id, xact_id, ended_at, claimed_at, began_at,
-            claim_generation, worker_id, error_code_id, exit_value,
-            task_name_id, final_attempt, claims, ended_how, exit_kind,
-            outcome, ended_by, retention_class_id, origin,
-            error_message, result, error_data
-        )
-        VALUES (
-            v_deleted.task_run_id,
-            pg_current_xact_id()::text::bigint,
-            v_ended_at,
-            CASE WHEN v_has_attempt THEN v_deleted.claimed_at END,
-            CASE WHEN v_has_attempt THEN v_deleted.begun_at END,
-            CASE WHEN v_has_attempt THEN v_deleted.claim_generation END,
-            CASE WHEN v_has_attempt THEN v_deleted.worker_id END,
-            v_error_code_id,
-            CASE WHEN v_has_attempt THEN p_exit_value END,
-            v_deleted.task_name_id,
-            CASE WHEN v_has_attempt THEN v_deleted.attempt END,
-            CASE WHEN v_has_attempt THEN v_deleted.claims END,
-            CASE WHEN v_has_attempt THEN p_ended_how END,
-            CASE WHEN v_has_attempt THEN p_exit_kind END,
-            v_outcome,
-            v_ended_by,
-            v_deleted.retention_class_id,
-            v_deleted.origin,
-            v_error_message,
-            v_result,
-            v_error_data
-        )
-        RETURNING task_run_id, ended_at, outcome, ended_by, error_code_id
-    )
-    INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events)
-    SELECT
-        pg_current_xact_id()::text::bigint,
-        nextval('horsies_feed_pending_seq'),
-        1::smallint,
-        horsies_feed_event(
-            2::smallint,
-            e.task_run_id,
-            v_deleted.workflow_run_id,
-            e.outcome,
-            e.ended_by,
-            coalesce(e.error_code_id, 0)::bigint,
-            e.ended_at,
-            NULL::bytea,
-            NULL::text
-        )
-    FROM ended e;
-
-    -- Transition idempotency key to ended when present.
-    v_key_digest := p_key_digest;
-    IF v_key_digest IS NULL AND v_deleted.origin IN (1, 3, 7) THEN
-        SELECT t.key_digest INTO v_key_digest
-        FROM horsies_task_runs t
-        WHERE t.id = v_deleted.task_run_id
-          AND t.retention_class_id = v_deleted.retention_class_id;
-    END IF;
-
-    IF v_key_digest IS NOT NULL THEN
-        UPDATE horsies_idempotency_keys
-        SET state = 2,
-            end_kind = v_outcome,
-            expires_at = CASE
-                WHEN keep IS NULL THEN 'infinity'::timestamptz
-                ELSE v_ended_at + keep
+    SELECT b.write_status, b.ended_at, b.next_attempt, b.retry_due_at
+    FROM horsies_end_task_run_batch(
+        p_task_run_ids => ARRAY[p_task_run_id],
+        p_retention_class_ids => ARRAY[p_retention_class_id],
+        p_ended_bys => ARRAY[p_ended_by],
+        p_outcomes => ARRAY[p_outcome],
+        p_worker_ids => ARRAY[p_worker_id],
+        p_claim_generations => ARRAY[p_claim_generation],
+        p_attempts => ARRAY[p_attempt],
+        p_ended_hows => ARRAY[p_ended_how],
+        p_exit_kinds => ARRAY[p_exit_kind],
+        p_exit_values => ARRAY[p_exit_value],
+        p_error_codes => ARRAY[p_error_code],
+        p_error_messages => ARRAY[p_error_message],
+        p_results => ARRAY[p_result],
+        p_error_datas => ARRAY[p_error_data],
+        p_retries => ARRAY[coalesce(p_retry, false)],
+        p_retry_delay_us => ARRAY[
+            CASE
+                WHEN p_retry_delay IS NULL THEN NULL
+                ELSE (extract(epoch FROM p_retry_delay) * 1000000)::bigint
             END
-        WHERE key_digest = v_key_digest
-          AND subject_id = v_deleted.task_run_id
-          AND subject_kind = 1
-          AND state = 1;
-    END IF;
-
-    -- Update run limit state: remove waiter if state 6, move/free place if holder (states 1..5).
-    -- State 7 held neither a place nor a waiter row.
-    IF v_deleted.run_limit_id IS NOT NULL THEN
-        IF v_deleted.state = 6 THEN
-            PERFORM horsies_run_limit_remove_waiter_locked(
-                v_deleted.run_limit_id,
-                v_deleted.limit_key_digest,
-                v_deleted.task_run_id
-            );
-        ELSIF v_deleted.state <> 7 THEN
-            PERFORM horsies_run_limit_move_place_locked(
-                v_deleted.run_limit_id,
-                v_deleted.limit_key_digest,
-                v_deleted.task_run_id
-            );
-        END IF;
-    END IF;
-
-    -- Separate statement after entry deletion/end insertion so READ COMMITTED sees newly
-    -- committed end-change waiters.
-    INSERT INTO horsies_run_change_notices (
-        target_id, noticed_at, value_name_id, target_kind, fact_kind
-    )
-    SELECT DISTINCT w.target_id, v_ended_at, 0, 1::smallint, 1::smallint
-    FROM horsies_run_change_waiters w
-    WHERE w.target_id = v_deleted.task_run_id
-      AND w.target_kind = 1
-      AND w.fact_kind = 1
-    ON CONFLICT (target_id, fact_kind, value_name_id) DO NOTHING;
-
-    PERFORM horsies_owe_notice('task_done', v_deleted.task_run_id::text);
-
-    RETURN QUERY SELECT 'APPLIED'::text, v_ended_at, NULL::smallint, NULL::timestamptz;
-END;
+        ],
+        p_retry_route_ids => ARRAY[p_retry_route_id],
+        p_next_suspect_counts => ARRAY[p_next_suspect_count],
+        p_key_digests => ARRAY[p_key_digest],
+        p_lookup_key_digests => ARRAY[p_key_digest IS NULL]
+    ) b;
 $horsies$;
 
 ------------------------------------------------------------------------------------------------------------------------

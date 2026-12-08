@@ -36,6 +36,8 @@ pub mod runner_beats;
 pub mod scheduler;
 pub(crate) mod stop_bounds;
 mod supervision;
+#[cfg(test)]
+mod task_path_fault_tests;
 mod thread_dispatch;
 #[allow(clippy::module_inception)]
 pub mod worker;

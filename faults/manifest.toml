@@ -84,31 +84,34 @@ note = "SIGSTOP worker parent before first runner beat pass (0 runner heartbeats
 cell = "task-end-once/fence-logic"
 guarantee = "task-end-once"
 client = "core"
-runner = "missing"
-id = "core:broker::terminalization_matrix::fused_stale_generation_is_lost_claim"
-requires = []
-kind = "SUITE-GAP"
-note = "Deferred until this core module is ported to the 0.9.0 baseline"
+runner = "cargo"
+id = "horsies-core --exact sql_tests::terminalization_functions::idempotent_duplicate_call_lost_claim_conflict_absent_and_superseded_audit_row"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "Lost claim generation, duplicate replay, source state conflict, absent task, and superseded audit row classification in horsies_end_task_run"
 
 [[entry]]
 cell = "task-end-once/fence-logic"
 guarantee = "task-end-once"
 client = "core"
-runner = "missing"
-id = "core:broker::terminalization_matrix::complete_locked_wrong_worker_is_lost_claim_and_absent_is_absent"
-requires = []
-kind = "SUITE-GAP"
-note = "Deferred until this core module is ported to the 0.9.0 baseline"
+runner = "cargo"
+id = "horsies-core --exact sql_tests::terminalization_functions::end_task_run_covers_all_four_outcomes_and_feed_events"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "All four terminal outcomes and atomic feed event pairing through the unified task-end writer"
 
 [[entry]]
 cell = "task-end-once/fence-logic"
 guarantee = "task-end-once"
 client = "core"
-runner = "missing"
-id = "core:broker::lifecycle_tests::autocommit_outcomes::a_lost_claim_generation_writes_nothing"
-requires = []
-kind = "SUITE-GAP"
-note = "Deferred until this core module is ported to the 0.9.0 baseline"
+runner = "cargo"
+id = "horsies-core --exact broker::terminalization::tests::mixed_64_item_end_batch_commits_and_reconciles_lost_reply"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "Unified 64-item end batch commits once and reconciles replay idempotently"
 
 [[entry]]
 cell = "task-end-once/fence-logic"
@@ -123,11 +126,23 @@ kind = "LINK"
 cell = "task-end-once/stale-end-classified"
 guarantee = "task-end-once"
 client = "core"
-runner = "missing"
-id = "core:broker/lifecycle_tests/terminalization_functions.rs"
-requires = []
-kind = "SUITE-GAP"
-note = "Missing suite proof planned in core:broker/lifecycle_tests/terminalization_functions.rs"
+runner = "cargo"
+id = "horsies-core --exact worker::task_path_fault_tests::fault_lost_end_batch_reply_reset_peer_reconciles_once"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "Wire-level post-commit reset on 64-item unified end batch reconciles AlreadyApplied once and classifies stale claim generation as LostClaim"
+
+[[entry]]
+cell = "task-end-once/live-output-chunk-fence"
+guarantee = "task-end-once"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact worker::task_path_fault_tests::fault_sync_live_output_chunk_lost_reply_duplicate_seq_and_stale_fence"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "Synchronous live output chunk post-commit reset retry is idempotent (AlreadyWritten), stale attempt fence is refused after lease loss, and bigint bytes_through tracks cumulative stored bytes"
 
 [[entry]]
 cell = "task-end-once/async-failover"
@@ -319,31 +334,34 @@ kind = "ROW"
 cell = "task-end-survives-outage/replay-logic"
 guarantee = "task-end-survives-outage"
 client = "core"
-runner = "missing"
-id = "core:broker::lifecycle_tests::autocommit_outcomes::a_lost_reply_is_retried_and_classified_on_the_replay"
-requires = []
-kind = "SUITE-GAP"
-note = "Deferred until this core module is ported to the 0.9.0 baseline"
+runner = "cargo"
+id = "horsies-core --exact worker::task_path_fault_tests::fault_lost_end_batch_reply_reset_peer_reconciles_once"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "Wire-level post-commit TCP reset on 64-item unified end batch reconciles AlreadyApplied via replication wait with exact-once permit and run-limit returns"
 
 [[entry]]
 cell = "task-end-survives-outage/replay-logic"
 guarantee = "task-end-survives-outage"
 client = "core"
-runner = "missing"
-id = "core:broker::lifecycle_tests::autocommit_outcomes::a_replay_is_already_applied_and_writes_nothing"
-requires = []
-kind = "SUITE-GAP"
-note = "Deferred until this core module is ported to the 0.9.0 baseline"
+runner = "cargo"
+id = "horsies-core --exact broker::terminalization::tests::mixed_64_item_end_batch_commits_and_reconciles_lost_reply"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "Mixed 64-item end batch replay returns AlreadyApplied and triggers replication wait without duplicate rows"
 
 [[entry]]
 cell = "task-end-survives-outage/replay-logic"
 guarantee = "task-end-survives-outage"
 client = "core"
-runner = "missing"
-id = "core:broker::lifecycle_tests::finalize_batch_rows::a_lost_reply_of_a_batch_is_classified_by_the_replay_of_each_row"
-requires = []
-kind = "SUITE-GAP"
-note = "Deferred until this core module is ported to the 0.9.0 baseline"
+runner = "cargo"
+id = "horsies-core --exact worker::finalize_batch::tests::unified_64_item_finalize_batcher_commits_mixed_outcomes_on_postgres"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "Worker finalize batcher commits unified 64-item mixed outcome batches through horsies_end_task_run_batch"
 
 [[entry]]
 cell = "task-end-survives-outage/replay-logic"
@@ -524,21 +542,23 @@ note = "Migrate poison crash-retry bound test from tier1 harness row L10 to Pyth
 cell = "crash-retry-bounded/logic"
 guarantee = "crash-retry-bounded"
 client = "core"
-runner = "missing"
-id = "core:broker::lifecycle_tests::stale_recovery_functions::finish::a_crash_retry_by_policy"
-requires = []
-kind = "SUITE-GAP"
-note = "Deferred until this core module is ported to the 0.9.0 baseline"
+runner = "cargo"
+id = "horsies-core --exact sql_tests::retry_count_rule::monotonic_retry_progression_and_exhaustion_at_max_attempts"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "Monotonic retry attempt progression and terminal exhaustion at max_attempts"
 
 [[entry]]
 cell = "crash-retry-bounded/logic"
 guarantee = "crash-retry-bounded"
 client = "core"
-runner = "missing"
-id = "core:broker::lifecycle_tests::stale_recovery_functions::finish::a_crash_retry_at_or_after_the_deadline_fails_the_task"
-requires = []
-kind = "SUITE-GAP"
-note = "Deferred until this core module is ported to the 0.9.0 baseline"
+runner = "cargo"
+id = "horsies-core --exact broker::terminalization::tests::retry_past_deadline_ends_terminally_instead_of_requeuing"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "Retry scheduled at or past task deadline ends terminally instead of requeuing"
 
 [[entry]]
 cell = "crash-retry-bounded/logic"
@@ -553,11 +573,12 @@ kind = "LINK"
 cell = "crash-retry-bounded/repeated-crash-bound"
 guarantee = "crash-retry-bounded"
 client = "core"
-runner = "missing"
-id = "core:broker/lifecycle_tests/stale_recovery_functions.rs"
-requires = []
-kind = "SUITE-GAP"
-note = "Missing suite proof planned in core:broker/lifecycle_tests/stale_recovery_functions.rs"
+runner = "cargo"
+id = "horsies-core --exact sql_tests::retry_count_rule::retry_attempts_span_1_to_32767_and_exhaust_terminally_at_ceiling"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "Repeated retry progression stops terminally at max_attempts up to the 32,767 ceiling"
 
 [[entry]]
 cell = "crash-retry-bounded/clients"
@@ -631,11 +652,23 @@ kind = "LINK"
 cell = "unstarted-is-not-a-crash/child-before-start"
 guarantee = "unstarted-is-not-a-crash"
 client = "core"
-runner = "missing"
-id = "core:worker::executor::slots::settle_tests::an_unreported_end_of_a_row_still_claimed_puts_it_back_with_no_attempt_row"
-requires = []
-kind = "SUITE-GAP"
-note = "Deferred until this core module is ported to the 0.9.0 baseline"
+runner = "cargo"
+id = "horsies-core --exact broker::expiry_and_orphans::tests::lease_expiry_pass_reclaims_expired_claimed_attempts_without_ending_or_releasing_limit_place"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "Expired claimed-not-begun attempt returns to waiting without consuming an attempt or releasing its run-limit place"
+
+[[entry]]
+cell = "unstarted-is-not-a-crash/lost-begin-reply"
+guarantee = "unstarted-is-not-a-crash"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact worker::task_path_fault_tests::fault_lost_begin_reply_reset_peer_reconciles_without_duplicates"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "Wire-level post-commit TCP reset on parent batch begin reconciles AlreadyBegun cleanly with zero duplicate rows"
 
 [[entry]]
 cell = "unstarted-is-not-a-crash/child-before-start"
@@ -1036,11 +1069,12 @@ note = "Planned fault row B2 (virt host) not built yet"
 cell = "crash-detected/child-no-exit"
 guarantee = "crash-detected"
 client = "core"
-runner = "missing"
-id = "core:worker/executor/slots/stop_and_loss_tests.rs"
-requires = []
-kind = "SUITE-GAP"
-note = "Missing suite proof planned in core:worker/executor/slots/stop_and_loss_tests.rs"
+runner = "cargo"
+id = "horsies-core --exact worker::task_path_fault_tests::fault_draining_child_max_drain_time_and_kill_without_exit_lease_bound"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "Draining child escalates at max_drain_time, enters KilledExitNotSeen when kill exit is unseen, holds claims until lease_release_bound, then persists blame and neighbour verdicts"
 
 # === worker-fails-closed ===
 
@@ -1312,11 +1346,23 @@ kind = "LINK"
 cell = "child-containment/isolated"
 guarantee = "child-containment"
 client = "core"
-runner = "missing"
-id = "core:worker::executor::slots::isolated_verdict_tests::a_child_that_exits_with_its_task_takes_the_crash_path_beside_healthy_siblings"
+runner = "cargo"
+id = "horsies-core --exact worker::executor::slots::isolated_verdict_tests::a_child_that_exits_with_its_task_takes_the_crash_path_beside_healthy_siblings"
+cargo_target = "lib"
 requires = []
-kind = "SUITE-GAP"
-note = "Deferred until this core module is ported to the 0.9.0 baseline"
+kind = "LINK"
+note = "Isolated child crash stays contained beside healthy sibling slots"
+
+[[entry]]
+cell = "child-containment/solo-probation-and-fresh-confirm"
+guarantee = "child-containment"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact worker::task_path_fault_tests::fault_solo_at_once_shared_child_death_and_reused_fresh_process_confirmation"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "Shared child death records incident plus kind-9 feed event, routes suspects solo onto ISOLATED with zero second innocent kills, and requires fresh-process confirmation after reused-child death"
 
 [[entry]]
 cell = "child-containment/isolated"
@@ -1448,11 +1494,12 @@ kind = "LINK"
 cell = "timeout-per-mode/isolated"
 guarantee = "timeout-per-mode"
 client = "core"
-runner = "missing"
-id = "core:worker::executor::slots::tests::the_deadline_kills_the_child_and_ends_the_task_as_timed_out"
+runner = "cargo"
+id = "horsies-core --exact worker::executor::slots::tests::the_deadline_kills_the_child_and_ends_the_task_as_timed_out"
+cargo_target = "lib"
 requires = []
-kind = "SUITE-GAP"
-note = "Deferred until this core module is ported to the 0.9.0 baseline"
+kind = "LINK"
+note = "Isolated execution mode kills child at deadline and records timeout"
 
 [[entry]]
 cell = "timeout-per-mode/shared-async"
@@ -1485,11 +1532,12 @@ kind = "LINK"
 cell = "timeout-per-mode/shared-thread"
 guarantee = "timeout-per-mode"
 client = "core"
-runner = "missing"
-id = "core:worker::executor::slots::shared_thread_tests::a_thread_run_that_ends_after_its_deadline_times_out_and_the_child_retires"
+runner = "cargo"
+id = "horsies-core --exact worker::executor::slots::shared_thread_tests::a_thread_run_that_ends_after_its_deadline_times_out_and_the_child_retires"
+cargo_target = "lib"
 requires = []
-kind = "SUITE-GAP"
-note = "Deferred until this core module is ported to the 0.9.0 baseline"
+kind = "LINK"
+note = "Shared-thread execution mode records timeout after deadline and retires child"
 
 [[entry]]
 cell = "timeout-per-mode/clients"
@@ -1693,41 +1741,45 @@ kind = "LINK"
 cell = "cancel/cas"
 guarantee = "cancel"
 client = "core"
-runner = "missing"
-id = "core:sql_tests::terminalization_functions::cancel_task::a_pending_or_claimed_cancel_writes_no_attempt_and_sends_no_notice"
-requires = []
-kind = "SUITE-GAP"
-note = "Deferred until this core module is ported to the 0.9.0 baseline"
+runner = "cargo"
+id = "horsies-core --exact broker::lifecycle_operations::tests::cancel_task_run_covers_waiting_claimed_running_cancelling_ended_and_absent"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "Cancel transitions waiting, claimed, running (state 5), cancelling, ended, and absent task runs cleanly"
 
 [[entry]]
 cell = "cancel/cas"
 guarantee = "cancel"
 client = "core"
-runner = "missing"
-id = "core:sql_tests::terminalization_functions::cancel_task::a_running_cancel_records_the_cancelled_attempt_and_sends_one_notice"
-requires = []
-kind = "SUITE-GAP"
-note = "Deferred until this core module is ported to the 0.9.0 baseline"
+runner = "cargo"
+id = "horsies-core --exact sql_tests::terminalization_functions::state_5_stop_request_overrides_worker_completion_and_blocks_retry"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "Stop-requested state 5 overrides worker completion and blocks retry"
 
 [[entry]]
 cell = "cancel/cas"
 guarantee = "cancel"
 client = "core"
-runner = "missing"
-id = "core:sql_tests::terminalization_functions::cancel_task::running_requires_explicit_permission"
-requires = []
-kind = "SUITE-GAP"
-note = "Deferred until this core module is ported to the 0.9.0 baseline"
+runner = "cargo"
+id = "horsies-core --exact broker::claims::tests::renew_attempt_leases_and_poll_attempt_stop_states"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "Lease renewal and stop-state polling surface state-5 cancellations to active workers"
 
 [[entry]]
 cell = "cancel/final-against-end"
 guarantee = "cancel"
 client = "core"
-runner = "missing"
-id = "core:broker/lifecycle_tests/"
-requires = []
-kind = "SUITE-GAP"
-note = "Missing suite proof planned in core:broker/lifecycle_tests/"
+runner = "cargo"
+id = "horsies-core --exact sql_tests::terminalization_functions::state_5_stop_request_overrides_worker_completion_and_blocks_retry"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "State-5 stop request resolves final cancellation against racing worker end write"
 
 [[entry]]
 cell = "cancel/lost-reply"
@@ -1843,21 +1895,23 @@ note = "Planned fault row L43 (gha host) not built yet"
 cell = "db-clock/scheduler"
 guarantee = "db-clock"
 client = "core"
-runner = "missing"
-id = "core:worker::scheduler::state::tests::scheduler_times_come_from_the_database_clock"
-requires = []
-kind = "SUITE-GAP"
-note = "Deferred until this core module is ported to the 0.9.0 baseline"
+runner = "cargo"
+id = "horsies-core --exact broker::schedules::tests::inline_pause_prevents_firing_and_resume_skips_backlog_without_prior_ticks"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "Scheduler due calculations, inline pause, and resume skip boundaries use horsies_now() database time"
 
 [[entry]]
 cell = "db-clock/retry-time"
 guarantee = "db-clock"
 client = "core"
-runner = "missing"
-id = "core:broker/lifecycle_tests/failed_attempt_finish.rs"
-requires = []
-kind = "SUITE-GAP"
-note = "Missing suite proof planned in core:broker/lifecycle_tests/failed_attempt_finish.rs"
+runner = "cargo"
+id = "horsies-core --exact sql_tests::retry_count_rule::deadline_guard_and_non_retryable_seat_end_codes_force_terminal_end"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "Retry due_at and deadline guard comparisons evaluate strictly against the PostgreSQL clock"
 
 [[entry]]
 cell = "db-clock/liveness-and-helpers"
@@ -2097,11 +2151,12 @@ kind = "LINK"
 cell = "send-resend-same-task/logic"
 guarantee = "send-resend-same-task"
 client = "core"
-runner = "missing"
-id = "core:broker::enqueue_identity_ports::a_repeat_send_of_a_finished_task_answers_from_history"
-requires = []
-kind = "SUITE-GAP"
-note = "Deferred until this core module is ported to the 0.9.0 baseline"
+runner = "cargo"
+id = "horsies-core --exact worker::task_path_fault_tests::fault_lost_send_and_batch_reply_repair_via_repeat_text"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "Post-commit and pre-commit wire resets on single and batch sends repair cleanly via opaque repeat text including after task completion"
 
 [[entry]]
 cell = "send-resend-same-task/logic"
@@ -2183,11 +2238,12 @@ kind = "LINK"
 cell = "send-key-once/concurrent"
 guarantee = "send-key-once"
 client = "core"
-runner = "missing"
-id = "core:broker::enqueue_identity_ports::concurrent_sends_of_one_key_apply_once_and_replay_the_rest"
-requires = []
-kind = "SUITE-GAP"
-note = "Deferred until this core module is ported to the 0.9.0 baseline"
+runner = "cargo"
+id = "horsies-core --exact worker::task_path_fault_tests::fault_lost_send_and_batch_reply_repair_via_repeat_text"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "Concurrent sends sharing a single Once key apply once and replay the identical task_run_id to all concurrent callers"
 
 [[entry]]
 cell = "send-key-once/window"
@@ -2211,11 +2267,12 @@ kind = "LINK"
 cell = "send-key-once/window"
 guarantee = "send-key-once"
 client = "core"
-runner = "missing"
-id = "core:broker::enqueue_identity_ports::a_key_replays_its_task_after_the_history_row_is_gone"
-requires = []
-kind = "SUITE-GAP"
-note = "Deferred until this core module is ported to the 0.9.0 baseline"
+runner = "cargo"
+id = "horsies-core --exact broker::enqueue_task::tests::once_forever_closes_at_infinity_replays_after_leaf_drop_and_100y_and_90d_keep_works"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "Once and Once.forever keys preserve replay window across history leaf drops up to expiration or infinity"
 
 [[entry]]
 cell = "send-key-once/conflict"
@@ -2299,21 +2356,23 @@ note = "Planned fault row L8 (gha host) not built yet"
 cell = "send-refused-writes-nothing/core"
 guarantee = "send-refused-writes-nothing"
 client = "core"
-runner = "missing"
-id = "core:broker::send_path_tests::a_malformed_retry_policy_is_refused_before_any_row"
-requires = []
-kind = "SUITE-GAP"
-note = "Deferred until this core module is ported to the 0.9.0 baseline"
+runner = "cargo"
+id = "horsies-core --exact broker::enqueue_task::tests::batch_rolls_back_all_items_on_single_key_conflict_or_run_limit_full"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "Key conflict or full REFUSE run limit rolls back the entire send batch leaving zero persisted rows"
 
 [[entry]]
 cell = "send-refused-writes-nothing/core"
 guarantee = "send-refused-writes-nothing"
 client = "core"
-runner = "missing"
-id = "core:broker::send_path_tests::a_shared_async_task_without_a_timeout_is_refused_before_any_row"
-requires = []
-kind = "SUITE-GAP"
-note = "Deferred until this core module is ported to the 0.9.0 baseline"
+runner = "cargo"
+id = "horsies-core --exact broker::run_limits::tests::refuse_limit_full_returns_error_and_writes_zero_rows"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "Refused run-limit send returns RunLimitFull and writes zero task or queue rows"
 
 [[entry]]
 cell = "send-refused-writes-nothing/core"
@@ -2551,17 +2610,40 @@ id = "clients/typescript/tests/runtime/native/send-in-drivers.test.ts::pg: a com
 requires = ["postgres-createdb", "native-addon"]
 kind = "LINK"
 
+[[entry]]
+cell = "send-in/app-outbox-relay-crash-recovery"
+guarantee = "send-in"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact worker::task_path_fault_tests::fault_separate_app_db_outbox_relay_crash_recovery_and_call_lock"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "Separate app-DB outbox relay crash after horsies commit recovers idempotently with zero duplicates and non-blocking call_answer_outbox lock probe"
+
+[[entry]]
+cell = "send-in/app-outbox-relay-crash-recovery"
+guarantee = "send-in"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact worker::relay::tests::same_db_held_keyed_send_once_forever_and_batch_relay_end_to_end"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "Same-database held caller commands for keyed sends and batches apply through the bounded worker relay"
+
 # === rerun-in-caller-tx ===
 
 [[entry]]
 cell = "rerun-in-caller-tx/commit-rollback"
 guarantee = "rerun-in-caller-tx"
 client = "core"
-runner = "missing"
-id = "core:core::history::rerun::tests::a_rerun_rolls_back_with_the_callers_transaction"
-requires = []
-kind = "SUITE-GAP"
-note = "Deferred until this core module is ported to the 0.9.0 baseline"
+runner = "cargo"
+id = "horsies-core --exact sql_tests::rerun_in_sql::inline_caller_tx_rerun_rolls_back_and_limited_inline_rerun_takes_no_limit_lock"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "Inline caller-transaction rerun rolls back atomically with caller transaction and avoids run-limit locks via state 7"
 
 [[entry]]
 cell = "rerun-in-caller-tx/commit-rollback"
@@ -3131,11 +3213,12 @@ kind = "LINK"
 cell = "schedule-slot-once/concurrent-fire"
 guarantee = "schedule-slot-once"
 client = "core"
-runner = "missing"
-id = "core:worker::scheduler::service::tests::fire_tests::concurrent_fires_of_one_slot_write_one_task_and_one_run"
-requires = []
-kind = "SUITE-GAP"
-note = "Deferred until this core module is ported to the 0.9.0 baseline"
+runner = "cargo"
+id = "horsies-core --exact broker::schedules::tests::multi_scheduler_concurrent_fire_creates_exactly_one_run_per_slot"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "Concurrent schedulers firing the same schedule slot create at most one task run"
 
 [[entry]]
 cell = "schedule-slot-once/kill-loop"
@@ -3151,21 +3234,23 @@ note = "Missing suite proof planned in py-e2e:test_layer3_scheduler.py"
 cell = "schedule-slot-once/fire-reply-reset"
 guarantee = "schedule-slot-once"
 client = "core"
-runner = "missing"
-id = "core:worker/scheduler/service/tests/fire_tests.rs"
-requires = []
-kind = "SUITE-GAP"
-note = "Missing suite proof planned in core:worker/scheduler/service/tests/fire_tests.rs"
+runner = "cargo"
+id = "horsies-core --exact worker::task_path_fault_tests::fault_multi_scheduler_lost_commit_repeat_slot_and_manual_fire"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "Multi-scheduler race plus post-commit TCP resets on fire_schedule_slot and fire_schedule_now reconcile AlreadyApplied and AlreadyFired with at most one run per slot"
 
 [[entry]]
 cell = "schedule-slot-once/history-slot"
 guarantee = "schedule-slot-once"
 client = "core"
-runner = "missing"
-id = "core:worker/scheduler/service/tests/fire_tests.rs"
-requires = []
-kind = "SUITE-GAP"
-note = "Missing suite proof planned in core:worker/scheduler/service/tests/fire_tests.rs"
+runner = "cargo"
+id = "horsies-core --exact broker::schedules::tests::all_five_refused_fire_causes_feed_events_and_list_fires_pagination"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "Scheduled fire history records fired runs and all five refused-fire causes with keyset pagination"
 
 [[entry]]
 cell = "schedule-slot-once/clock"
@@ -3183,21 +3268,23 @@ note = "libfaketime steps PostgreSQL wall clock forward across active latest-onl
 cell = "schedule-catch-up/logic"
 guarantee = "schedule-catch-up"
 client = "core"
-runner = "missing"
-id = "core:worker::scheduler::service::tests::a_backlog_without_catch_up_fires_only_the_latest_due_slot"
+runner = "cargo"
+id = "horsies-core --exact worker::scheduler::calculator::tests::compute_due_slots_handles_large_catch_up_resumed_at_and_batching"
+cargo_target = "lib"
 requires = []
-kind = "SUITE-GAP"
-note = "Deferred until this core module is ported to the 0.9.0 baseline"
+kind = "LINK"
+note = "Catch-up slot planner bounds backlog, respects resumed_at, and batches due slots cleanly"
 
 [[entry]]
 cell = "schedule-catch-up/logic"
 guarantee = "schedule-catch-up"
 client = "core"
-runner = "missing"
-id = "core:worker::scheduler::service::tests::a_catch_up_fire_plan_sends_at_most_max_catch_up_runs_slots"
-requires = []
-kind = "SUITE-GAP"
-note = "Deferred until this core module is ported to the 0.9.0 baseline"
+runner = "cargo"
+id = "horsies-core --exact broker::schedules::tests::approved_bounds_interval_1s_deadline_400d_catch_up_50000_and_value_codec_roundtrip"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "Schedule catch-up configuration validates approved bounds up to 50,000 catch-up slots"
 
 [[entry]]
 cell = "schedule-catch-up/logic"
@@ -3259,11 +3346,12 @@ kind = "LINK"
 cell = "schedule-catch-up/long-down"
 guarantee = "schedule-catch-up"
 client = "core"
-runner = "missing"
-id = "core/src/worker/scheduler/service/tests.rs"
-requires = []
-kind = "SUITE-GAP"
-note = "Add multi-tick drain test proving catch-up drains >100 missed slots across ticks"
+runner = "cargo"
+id = "horsies-core --exact worker::scheduler::tests::large_catch_up_drains_cleanly_across_bounded_ticks_and_service_loop_stops"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "Multi-tick scheduler catch-up drains >100 missed slots cleanly across bounded ticks without stalling"
 
 # === sync-replication-no-loss ===
 
@@ -3788,11 +3876,12 @@ note = "Planned fault row B6 (lab host) not built yet"
 cell = "retention-horizons/key-after-history"
 guarantee = "retention-horizons"
 client = "core"
-runner = "missing"
-id = "core:broker::enqueue_identity_ports::a_key_replays_its_task_after_the_history_row_is_gone"
-requires = []
-kind = "SUITE-GAP"
-note = "Deferred until this core module is ported to the 0.9.0 baseline"
+runner = "cargo"
+id = "horsies-core --exact broker::enqueue_task::tests::keyed_once_keep_zero_and_keep_30d_replay_conflict_post_drop_and_expiry"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "Idempotency key outlives dropped task history leaf and replays cleanly until its keep window expires"
 
 [[entry]]
 cell = "retention-horizons/start-after-retention"
@@ -3849,11 +3938,23 @@ kind = "LINK"
 cell = "caps-and-priority/hard-cap-race"
 guarantee = "caps-and-priority"
 client = "core"
-runner = "missing"
-id = "core:worker::worker::claim_config_tests::claim_function::per_queue_cap_never_over_claims"
-requires = []
-kind = "SUITE-GAP"
-note = "Deferred until this core module is ported to the 0.9.0 baseline"
+runner = "cargo"
+id = "horsies-core --exact broker::claims::tests::claim_enforces_queue_cap_cluster_cap_unlimited_and_release_frees_permits"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "Queue and cluster permit stripes enforce hard concurrency caps without over-claiming and return permits on release"
+
+[[entry]]
+cell = "caps-and-priority/run-limit-concurrency-and-grow"
+guarantee = "caps-and-priority"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact worker::task_path_fault_tests::fault_run_limit_wait_refuse_concurrency_state7_arrival_and_grow_pass"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "Concurrent WAIT and REFUSE run limits enforce exact max_open, settle state-7 arrivals via run_arrival_pass, and promote FIFO waiters after set_max_open lost-reply repeat and run_grow_pass"
 
 [[entry]]
 cell = "caps-and-priority/hard-cap-race"

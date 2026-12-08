@@ -935,6 +935,7 @@ async fn clock_wrappers_exist_and_inline_in_planner() {
 async fn task_functions_install_on_both_compact_and_readable_forms() {
     const EXPECTED_FUNCTIONS: &[&str] = &[
         "horsies_end_task_run",
+        "horsies_end_task_run_batch",
         "horsies_lease_expiry_pass",
         "horsies_release_attempt",
         "horsies_renew_attempt_leases",
@@ -946,6 +947,7 @@ async fn task_functions_install_on_both_compact_and_readable_forms() {
         "horsies_run_limit_next_place",
         "horsies_run_limit_remove_waiter_locked",
         "horsies_run_limit_shrink_free",
+        "horsies_task_fact_leaf_name",
     ];
 
     for form in [BaselineForm::Compact, BaselineForm::Readable] {

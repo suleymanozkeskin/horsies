@@ -117,6 +117,80 @@ jobs:
             --guarantee partition-coverage,schema-version-gate,retention-horizons,db-clock \
             --client core
 
+  core-task-path-faults:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: testpassword
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      - name: Cache Cargo builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: 0.11.14
+          enable-cache: true
+
+      - name: Raise max_connections of the test server to 300
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          docker exec "$POSTGRES_CONTAINER" psql -U postgres -c "ALTER SYSTEM SET max_connections = 300"
+          docker restart "$POSTGRES_CONTAINER"
+          for attempt in $(seq 1 30); do
+            if docker exec "$POSTGRES_CONTAINER" pg_isready -U postgres -q; then
+              docker exec "$POSTGRES_CONTAINER" psql -U postgres -Atc "SHOW max_connections"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "the test server accepts no connection 30 s after its restart" >&2
+          exit 1
+
+      - name: Resolve core manifest entries offline
+        run: python3 faults/run --resolve-only --client core
+
+      - name: Run core task-path wire fault tests
+        env:
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:5432/postgres
+          HORSIES_TEST_DATABASE_PREFIX: horsies_fault_
+        run: |
+          cargo test -p horsies-core --lib -- worker::task_path_fault_tests:: --test-threads=2
+
+      - name: Run core task-path guarantees through faults/run
+        env:
+          HORSIES_FAULTS_OPT_IN: "1"
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:5432/postgres
+          HORSIES_TEST_DATABASE_PREFIX: horsies_fault_
+        run: |
+          uv run --with "psycopg[binary]" python faults/run \
+            --guarantee task-end-once,task-end-survives-outage,crash-retry-bounded,unstarted-is-not-a-crash,crash-detected,child-containment,timeout-per-mode,cancel,send-resend-same-task,send-key-once,send-refused-writes-nothing,send-in,rerun-in-caller-tx,schedule-slot-once,schedule-catch-up,caps-and-priority \
+            --client core \
+            --assert-all-green
+
   python-wheel:
     # Deferred to client phase
     if: false

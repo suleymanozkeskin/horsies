@@ -111,17 +111,17 @@ def test_real_manifest_loads_with_expected_guarantee_and_cell_counts() -> None:
     assert 'send-in' in manifest.guarantees
     assert 'type-contract' in manifest.guarantees
 
-    # Every cell in the 0.9.0 matrix (177 distinct cells after retiring the 17
-    # 0.8.2 rows L14, L18*, L23, L29-L35 and adding core baseline proof cells),
-    # deriving each cell's kind from every entry in that cell.
+    # Every cell in the 0.9.0 matrix (182 distinct cells after retiring the 17
+    # 0.8.2 rows L14, L18*, L23, L29-L35 and adding core baseline and task-path
+    # fault proof cells), deriving each cell's kind from every entry in that cell.
     cell_kind_by_cell = cell_kinds_by_cell(manifest.entries)
 
-    assert len(cell_kind_by_cell) == 177
+    assert len(cell_kind_by_cell) == 182
     kind_counts = Counter(cell_kind_by_cell.values())
     assert kind_counts[CellKind.ROW] == 78
     assert kind_counts[CellKind.ROW_CALIBRATION] == 3
-    assert kind_counts[CellKind.LINK] == 37
-    assert kind_counts[CellKind.SUITE_GAP] == 56
+    assert kind_counts[CellKind.LINK] == 68
+    assert kind_counts[CellKind.SUITE_GAP] == 30
     assert kind_counts[CellKind.UNMAPPED] == 3
 
     # Cells that are fully LINK stay LINK; cells with any deferred missing
@@ -131,10 +131,15 @@ def test_real_manifest_loads_with_expected_guarantee_and_cell_counts() -> None:
     assert cell_kind_by_cell['owner-gone-rule/logic'] is CellKind.LINK
     assert cell_kind_by_cell['partition-coverage/detach'] is CellKind.LINK
     assert cell_kind_by_cell['schema-version-gate/refusal'] is CellKind.LINK
-    assert cell_kind_by_cell['child-containment/isolated'] is CellKind.SUITE_GAP
+    assert cell_kind_by_cell['child-containment/isolated'] is CellKind.LINK
+    assert cell_kind_by_cell['child-containment/solo-probation-and-fresh-confirm'] is CellKind.LINK
     assert cell_kind_by_cell['no-overlapping-attempts/in-worker'] is CellKind.LINK
     assert cell_kind_by_cell['child-containment/parent-death'] is CellKind.SUITE_GAP
-    assert cell_kind_by_cell['rerun-in-caller-tx/commit-rollback'] is CellKind.SUITE_GAP
+    assert cell_kind_by_cell['rerun-in-caller-tx/commit-rollback'] is CellKind.LINK
+    assert cell_kind_by_cell['unstarted-is-not-a-crash/lost-begin-reply'] is CellKind.LINK
+    assert cell_kind_by_cell['task-end-once/live-output-chunk-fence'] is CellKind.LINK
+    assert cell_kind_by_cell['send-in/app-outbox-relay-crash-recovery'] is CellKind.LINK
+    assert cell_kind_by_cell['caps-and-priority/run-limit-concurrency-and-grow'] is CellKind.LINK
     assert cell_kind_by_cell['task-end-survives-outage/kill-in-finalize'] is CellKind.ROW
     assert cell_kind_by_cell['workflow-cancel/crash-while-draining'] is CellKind.LINK
 

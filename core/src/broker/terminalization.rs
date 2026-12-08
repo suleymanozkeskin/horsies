@@ -1,9 +1,9 @@
-//! Unified task-run end batch persistence via `horsies_end_task_run`.
+//! Unified task-run end batch persistence via `horsies_end_task_run_batch`.
 //!
 //! Every terminal task-run end and every retried attempt transition flows
-//! through `horsies_end_task_run(...)` in `core/baseline/0004_task_functions.sql`
-//! (the sole SQL writer to `horsies_task_run_ends` and
-//! `horsies_task_run_superseded_attempts`).
+//! through `horsies_end_task_run_batch(...)` in
+//! `core/baseline/0004_task_functions.sql` (the sole SQL writer to
+//! `horsies_task_run_ends` and `horsies_task_run_superseded_attempts`).
 //!
 //! Up to [`END_BATCH_MAXIMUM`] (64) items execute in one synchronous
 //! `READ COMMITTED` transaction with:
@@ -30,7 +30,7 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::claims::{load_retention_classes_in, retention_leaf_name};
-use crate::broker::core_rows::{column, one_row, query_in, RowDecodeError, StatementLog};
+use crate::broker::core_rows::{column, query_in, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
@@ -97,50 +97,52 @@ static PREINSERT_ROUTE_PRIORITIES: TypedStatement = TypedStatement::new(
     &[ParameterType::Int4Array, ParameterType::Int2Array],
 );
 
-static CALL_END_TASK_RUN: TypedStatement = TypedStatement::new(
-    "terminalization_call_end_task_run",
-    "SELECT write_status, ended_at, next_attempt, retry_due_at \
-     FROM horsies_end_task_run( \
-         p_task_run_id => $1, \
-         p_retention_class_id => $2, \
-         p_ended_by => $3, \
-         p_outcome => $4, \
-         p_worker_id => $5, \
-         p_claim_generation => $6, \
-         p_attempt => $7, \
-         p_ended_how => $8, \
-         p_exit_kind => $9, \
-         p_exit_value => $10, \
-         p_error_code => $11, \
-         p_error_message => $12, \
-         p_result => $13, \
-         p_error_data => $14, \
-         p_retry => $15, \
-         p_retry_delay => CASE WHEN $16::bigint IS NULL THEN NULL ELSE ($16::bigint * interval '1 microsecond') END, \
-         p_retry_route_id => $17, \
-         p_next_suspect_count => $18, \
-         p_key_digest => $19 \
+static CALL_END_TASK_RUN_BATCH: TypedStatement = TypedStatement::new(
+    "terminalization_call_end_task_run_batch",
+    "SELECT task_run_id, write_status, ended_at, next_attempt, retry_due_at \
+     FROM horsies_end_task_run_batch( \
+         p_task_run_ids => $1, \
+         p_retention_class_ids => $2, \
+         p_ended_bys => $3, \
+         p_outcomes => $4, \
+         p_worker_ids => $5, \
+         p_claim_generations => $6, \
+         p_attempts => $7, \
+         p_ended_hows => $8, \
+         p_exit_kinds => $9, \
+         p_exit_values => $10, \
+         p_error_codes => $11, \
+         p_error_messages => $12, \
+         p_results => $13, \
+         p_error_datas => $14, \
+         p_retries => $15, \
+         p_retry_delay_us => $16, \
+         p_retry_route_ids => $17, \
+         p_next_suspect_counts => $18, \
+         p_key_digests => $19, \
+         p_lookup_key_digests => $20 \
      )",
     &[
-        ParameterType::Uuid,
-        ParameterType::Int2,
-        ParameterType::Int2,
-        ParameterType::Int2,
-        ParameterType::Int4,
-        ParameterType::Int8,
-        ParameterType::Int2,
-        ParameterType::Int2,
-        ParameterType::Int2,
-        ParameterType::Int4,
-        ParameterType::Text,
-        ParameterType::Text,
-        ParameterType::Bytea,
-        ParameterType::Bytea,
-        ParameterType::Bool,
-        ParameterType::Int8,
-        ParameterType::Int4,
-        ParameterType::Int2,
-        ParameterType::Uuid,
+        ParameterType::UuidArray,
+        ParameterType::Int2Array,
+        ParameterType::Int2Array,
+        ParameterType::Int2Array,
+        ParameterType::Int4Array,
+        ParameterType::Int8Array,
+        ParameterType::Int2Array,
+        ParameterType::Int2Array,
+        ParameterType::Int2Array,
+        ParameterType::Int4Array,
+        ParameterType::TextArray,
+        ParameterType::TextArray,
+        ParameterType::ByteaArray,
+        ParameterType::ByteaArray,
+        ParameterType::BoolArray,
+        ParameterType::Int8Array,
+        ParameterType::Int4Array,
+        ParameterType::Int2Array,
+        ParameterType::UuidArray,
+        ParameterType::BoolArray,
     ],
 );
 
@@ -197,6 +199,9 @@ pub struct EndTaskRunItem {
     pub seat_end: Option<SeatEndCode>,
     pub exit_facts: Option<ExitFacts>,
     pub key_digest: Option<Uuid>,
+    /// True when the caller already knows whether the task run carries an
+    /// idempotency key (`key_digest = None` means unkeyed, skipping leaf lookup).
+    pub key_digest_known: bool,
     /// Optional run-tree root UUID passed to [`ValueCodec`] (defaults to `task_run_id`).
     pub codec_root: Option<Uuid>,
     pub kind: EndTaskRunKind,
@@ -217,6 +222,7 @@ impl EndTaskRunItem {
             seat_end: Some(SeatEndCode::BodyEnded),
             exit_facts: None,
             key_digest: None,
+            key_digest_known: false,
             codec_root: None,
             kind: EndTaskRunKind::Completed { result },
         }
@@ -242,6 +248,7 @@ impl EndTaskRunItem {
             seat_end: Some(seat_end),
             exit_facts,
             key_digest: None,
+            key_digest_known: false,
             codec_root: None,
             kind: EndTaskRunKind::Failed {
                 error_code: error_code.into(),
@@ -267,6 +274,7 @@ impl EndTaskRunItem {
             seat_end: Some(SeatEndCode::WorkerLost),
             exit_facts: None,
             key_digest: None,
+            key_digest_known: false,
             codec_root: None,
             kind: EndTaskRunKind::Failed {
                 error_code: BuiltInCode::AttemptLostWithWorker.as_str().to_owned(),
@@ -293,6 +301,7 @@ impl EndTaskRunItem {
             seat_end: None,
             exit_facts: None,
             key_digest: None,
+            key_digest_known: false,
             codec_root: None,
             kind: EndTaskRunKind::Cancelled {
                 error_code: error_code.into(),
@@ -318,6 +327,7 @@ impl EndTaskRunItem {
             seat_end: None,
             exit_facts: None,
             key_digest: None,
+            key_digest_known: false,
             codec_root: None,
             kind: EndTaskRunKind::DeadlinePassed {
                 error_code: error_code.as_str().to_owned(),
@@ -326,9 +336,19 @@ impl EndTaskRunItem {
         }
     }
 
-    /// Attaches an explicit `key_digest` hint to avoid an extra lookup in `horsies_end_task_run`.
+    /// Attaches an optional `key_digest` hint (`Some(d)` skips leaf lookup in
+    /// `horsies_end_task_run_batch`; `None` preserves default lookup behavior).
     pub fn with_key_digest(mut self, key_digest: Option<Uuid>) -> Self {
         self.key_digest = key_digest;
+        self.key_digest_known = key_digest.is_some();
+        self
+    }
+
+    /// Declares the exact `key_digest` state (`Some(d)` or known-unkeyed `None`)
+    /// so `horsies_end_task_run_batch` never reads `horsies_task_runs`.
+    pub fn with_known_key_digest(mut self, key_digest: Option<Uuid>) -> Self {
+        self.key_digest = key_digest;
+        self.key_digest_known = true;
         self
     }
 
@@ -540,6 +560,7 @@ struct PreparedEndItem {
     retry_route_id: Option<i32>,
     next_suspect_count: Option<i16>,
     key_digest: Option<Uuid>,
+    lookup_key_digest: bool,
     converted_to_result_too_large: bool,
     dropped_oversized_error_data: bool,
 }
@@ -806,6 +827,7 @@ fn prepare_items(
             retry_route_id,
             next_suspect_count,
             key_digest: item.key_digest,
+            lookup_key_digest: !item.key_digest_known && item.key_digest.is_none(),
             converted_to_result_too_large,
             dropped_oversized_error_data,
         });
@@ -998,12 +1020,14 @@ pub async fn end_task_run_batch_in_tx(
         let _ = query_in(tx, log, &rp_stmt, deadline).await?;
     }
 
-    // Step 5: Execute horsies_end_task_run in ascending task_run_id order.
+    // Step 5: Execute horsies_end_task_run_batch in ascending task_run_id order
+    // (one set-based round-trip packing feed events per batch).
     prepared.sort_by_key(|p| p.task_run_id);
 
     let mut indexed_results: BTreeMap<usize, (Uuid, EndTaskRunItemOutcome)> = BTreeMap::new();
     let mut emitted_notices = false;
     let mut waited_for_replication = false;
+    let mut executable: Vec<&PreparedEndItem> = Vec::with_capacity(prepared.len());
 
     for item in &prepared {
         if let Some(leaves) = required_leaves_by_item.get(&item.task_run_id) {
@@ -1023,80 +1047,144 @@ pub async fn end_task_run_batch_in_tx(
                 continue;
             }
         }
+        executable.push(item);
+    }
 
-        let err_code_ref = item.error_code.as_deref();
-        let err_msg_ref = item.error_message.as_deref();
-        let result_ref = item.result.as_deref();
-        let err_data_ref = item.error_data.as_deref();
+    if !executable.is_empty() {
+        let len = executable.len();
+        let mut task_run_ids = Vec::with_capacity(len);
+        let mut retention_class_ids = Vec::with_capacity(len);
+        let mut ended_bys = Vec::with_capacity(len);
+        let mut outcomes = Vec::with_capacity(len);
+        let mut worker_ids = Vec::with_capacity(len);
+        let mut claim_generations = Vec::with_capacity(len);
+        let mut attempts = Vec::with_capacity(len);
+        let mut ended_hows = Vec::with_capacity(len);
+        let mut exit_kinds = Vec::with_capacity(len);
+        let mut exit_values = Vec::with_capacity(len);
+        let mut error_codes: Vec<Option<&str>> = Vec::with_capacity(len);
+        let mut error_messages: Vec<Option<&str>> = Vec::with_capacity(len);
+        let mut results: Vec<Option<&[u8]>> = Vec::with_capacity(len);
+        let mut error_datas: Vec<Option<&[u8]>> = Vec::with_capacity(len);
+        let mut retries = Vec::with_capacity(len);
+        let mut retry_delay_us = Vec::with_capacity(len);
+        let mut retry_route_ids = Vec::with_capacity(len);
+        let mut next_suspect_counts = Vec::with_capacity(len);
+        let mut key_digests = Vec::with_capacity(len);
+        let mut lookup_key_digests = Vec::with_capacity(len);
+        let mut by_id: HashMap<Uuid, &PreparedEndItem> = HashMap::with_capacity(len);
 
-        let stmt = CALL_END_TASK_RUN
+        for &item in &executable {
+            task_run_ids.push(item.task_run_id);
+            retention_class_ids.push(item.retention_class_id);
+            ended_bys.push(item.ended_by);
+            outcomes.push(item.outcome);
+            worker_ids.push(item.worker_id);
+            claim_generations.push(item.claim_generation);
+            attempts.push(item.attempt);
+            ended_hows.push(item.ended_how);
+            exit_kinds.push(item.exit_kind);
+            exit_values.push(item.exit_value);
+            error_codes.push(item.error_code.as_deref());
+            error_messages.push(item.error_message.as_deref());
+            results.push(item.result.as_deref());
+            error_datas.push(item.error_data.as_deref());
+            retries.push(item.retry);
+            retry_delay_us.push(item.retry_delay_us);
+            retry_route_ids.push(item.retry_route_id);
+            next_suspect_counts.push(item.next_suspect_count);
+            key_digests.push(item.key_digest);
+            lookup_key_digests.push(item.lookup_key_digest);
+            by_id.insert(item.task_run_id, item);
+        }
+
+        let stmt = CALL_END_TASK_RUN_BATCH
             .bind()
-            .value(&item.task_run_id)
-            .value(&item.retention_class_id)
-            .value(&item.ended_by)
-            .value(&item.outcome)
-            .value(&item.worker_id)
-            .value(&item.claim_generation)
-            .value(&item.attempt)
-            .value(&item.ended_how)
-            .value(&item.exit_kind)
-            .value(&item.exit_value)
-            .value(&err_code_ref)
-            .value(&err_msg_ref)
-            .value(&result_ref)
-            .value(&err_data_ref)
-            .value(&item.retry)
-            .value(&item.retry_delay_us)
-            .value(&item.retry_route_id)
-            .value(&item.next_suspect_count)
-            .value(&item.key_digest)
+            .value(&task_run_ids)
+            .value(&retention_class_ids)
+            .value(&ended_bys)
+            .value(&outcomes)
+            .value(&worker_ids)
+            .value(&claim_generations)
+            .value(&attempts)
+            .value(&ended_hows)
+            .value(&exit_kinds)
+            .value(&exit_values)
+            .value(&error_codes)
+            .value(&error_messages)
+            .value(&results)
+            .value(&error_datas)
+            .value(&retries)
+            .value(&retry_delay_us)
+            .value(&retry_route_ids)
+            .value(&next_suspect_counts)
+            .value(&key_digests)
+            .value(&lookup_key_digests)
             .finish();
 
         let rows = query_in(tx, log, &stmt, deadline).await?;
-        let row = one_row(rows, &CALL_END_TASK_RUN)?;
-        let decoded =
-            AttemptEndOutcome::decode_row(&row).map_err(|source| TerminalizationError::Decode {
-                task_run_id: item.task_run_id,
-                source,
+        if rows.len() != len {
+            return Err(TerminalizationError::Broker(
+                BrokerError::HistoryReadContract(format!(
+                    "horsies_end_task_run_batch returned {} rows for {} items",
+                    rows.len(),
+                    len
+                )),
+            ));
+        }
+
+        for row in &rows {
+            let task_run_id: Uuid = column(row, &CALL_END_TASK_RUN_BATCH, "task_run_id")?;
+            let item = by_id.get(&task_run_id).copied().ok_or_else(|| {
+                TerminalizationError::Broker(BrokerError::HistoryReadContract(format!(
+                    "horsies_end_task_run_batch returned unexpected task_run_id {task_run_id}"
+                )))
+            })?;
+            let decoded = AttemptEndOutcome::decode_row(row).map_err(|source| {
+                TerminalizationError::Decode {
+                    task_run_id: item.task_run_id,
+                    source,
+                }
             })?;
 
-        let outcome = match decoded {
-            AttemptEndOutcome::Applied {
-                ended_at,
-                next_attempt,
-                retry_due_at,
-            } => {
-                emitted_notices = true;
-                EndTaskRunItemOutcome::Applied {
+            let outcome = match decoded {
+                AttemptEndOutcome::Applied {
                     ended_at,
                     next_attempt,
                     retry_due_at,
-                    converted_to_result_too_large: item.converted_to_result_too_large,
-                    dropped_oversized_error_data: item.dropped_oversized_error_data,
+                } => {
+                    emitted_notices = true;
+                    EndTaskRunItemOutcome::Applied {
+                        ended_at,
+                        next_attempt,
+                        retry_due_at,
+                        converted_to_result_too_large: item.converted_to_result_too_large,
+                        dropped_oversized_error_data: item.dropped_oversized_error_data,
+                    }
                 }
-            }
-            AttemptEndOutcome::AlreadyApplied {
-                ended_at,
-                next_attempt,
-                retry_due_at,
-            } => {
-                waited_for_replication = true;
-                EndTaskRunItemOutcome::AlreadyApplied {
+                AttemptEndOutcome::AlreadyApplied {
                     ended_at,
                     next_attempt,
                     retry_due_at,
+                } => {
+                    waited_for_replication = true;
+                    EndTaskRunItemOutcome::AlreadyApplied {
+                        ended_at,
+                        next_attempt,
+                        retry_due_at,
+                    }
                 }
-            }
-            AttemptEndOutcome::LostClaim { ended_at } => {
-                EndTaskRunItemOutcome::LostClaim { ended_at }
-            }
-            AttemptEndOutcome::SourceStateConflict { ended_at } => {
-                EndTaskRunItemOutcome::SourceStateConflict { ended_at }
-            }
-            AttemptEndOutcome::TaskAbsent => EndTaskRunItemOutcome::TaskAbsent,
-        };
+                AttemptEndOutcome::LostClaim { ended_at } => {
+                    EndTaskRunItemOutcome::LostClaim { ended_at }
+                }
+                AttemptEndOutcome::SourceStateConflict { ended_at } => {
+                    EndTaskRunItemOutcome::SourceStateConflict { ended_at }
+                }
+                AttemptEndOutcome::TaskAbsent => EndTaskRunItemOutcome::TaskAbsent,
+            };
 
-        indexed_results.insert(item.input_index, (item.task_run_id, outcome));
+            indexed_results.insert(item.input_index, (item.task_run_id, outcome));
+        }
     }
 
     if waited_for_replication {
@@ -1143,7 +1231,7 @@ pub async fn end_task_run_batch(
         .await
         .map_err(|cause| {
             BrokerError::Statement(StatementFailure::NotSent {
-                statement: CALL_END_TASK_RUN.name(),
+                statement: CALL_END_TASK_RUN_BATCH.name(),
                 cause: NotSentCause::Checkout(cause),
             })
         })?;

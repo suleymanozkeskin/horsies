@@ -4,9 +4,9 @@
 //! active production module tree of `core/src/`, and verifies the installed
 //! PostgreSQL catalog on a live baseline database:
 //!
-//! 1. Only `horsies_end_task_run` in `core/baseline/0004_task_functions.sql`
+//! 1. Only `horsies_end_task_run_batch` in `core/baseline/0004_task_functions.sql`
 //!    executes `INSERT INTO horsies_task_run_ends`.
-//! 2. Only `horsies_end_task_run` in `core/baseline/0004_task_functions.sql`
+//! 2. Only `horsies_end_task_run_batch` in `core/baseline/0004_task_functions.sql`
 //!    executes `INSERT INTO horsies_task_run_superseded_attempts`.
 //! 3. `horsies_attempt_queue` CHECK admits only non-terminal states `1..7`
 //!    (`state IN (1, 2, 3, 4, 5, 6, 7)`).
@@ -405,17 +405,17 @@ fn static_baseline_and_rust_inventory_pins_single_task_end_writer_and_feed_pairi
         ends_writers,
         vec![(
             "0004_task_functions.sql".to_owned(),
-            "horsies_end_task_run".to_owned()
+            "horsies_end_task_run_batch".to_owned()
         )],
-        "only horsies_end_task_run in 0004_task_functions.sql may write to horsies_task_run_ends"
+        "only horsies_end_task_run_batch in 0004_task_functions.sql may write to horsies_task_run_ends"
     );
     assert_eq!(
         superseded_writers,
         vec![(
             "0004_task_functions.sql".to_owned(),
-            "horsies_end_task_run".to_owned()
+            "horsies_end_task_run_batch".to_owned()
         )],
-        "only horsies_end_task_run in 0004_task_functions.sql may write to horsies_task_run_superseded_attempts"
+        "only horsies_end_task_run_batch in 0004_task_functions.sql may write to horsies_task_run_superseded_attempts"
     );
 
     // 2. Verify horsies_attempt_queue CHECK constraint in 0001_schema.sql admits only states 1..7.
@@ -498,8 +498,11 @@ async fn postgres_catalog_pins_single_end_writer_and_non_terminal_attempt_queue_
         }
     }
 
-    assert_eq!(ends_writers, vec!["horsies_end_task_run".to_owned()]);
-    assert_eq!(superseded_writers, vec!["horsies_end_task_run".to_owned()]);
+    assert_eq!(ends_writers, vec!["horsies_end_task_run_batch".to_owned()]);
+    assert_eq!(
+        superseded_writers,
+        vec!["horsies_end_task_run_batch".to_owned()]
+    );
 
     // Verify the live CHECK constraint on horsies_attempt_queue admits only states 1..7.
     let state_check_def: String = client
