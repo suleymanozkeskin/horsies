@@ -108,6 +108,15 @@ impl TaskAttempt {
     pub fn fencing_token(&self) -> FencingToken {
         FencingToken::new(self.task_id, self.attempt)
     }
+
+    /// Stable equality idempotency key for this task run across every attempt.
+    ///
+    /// Pass alone to an outside system that checks idempotency keys for
+    /// equality; every retry of the same task run observes the same key, while
+    /// distinct task runs and reruns receive distinct keys.
+    pub fn operation_key(&self) -> String {
+        self.task_id.to_string()
+    }
 }
 
 /// Why no attempt facts were read.
@@ -215,5 +224,20 @@ mod tests {
         let text = FencingTokenRefused::NotInARun.to_string();
         assert!(text.contains("outside a task run"));
         assert!(text.contains("spawn_in_run"));
+    }
+
+    #[test]
+    fn operation_key_is_stable_across_retries_and_distinct_per_task_run() {
+        let task_id = Uuid::new_v4();
+        let other_task_id = Uuid::new_v4();
+        let budget = MaxRetries::try_from(3).expect("a retry budget");
+        let attempt_1 = TaskAttempt::new(task_id, attempt(1), budget);
+        let attempt_2 = TaskAttempt::new(task_id, attempt(2), budget);
+        let rerun = TaskAttempt::new(other_task_id, attempt(1), budget);
+
+        assert_eq!(attempt_1.operation_key(), attempt_1.operation_key());
+        assert_eq!(attempt_1.operation_key(), attempt_2.operation_key());
+        assert!(attempt_2.fencing_token().value() > attempt_1.fencing_token().value());
+        assert_ne!(attempt_1.operation_key(), rerun.operation_key());
     }
 }

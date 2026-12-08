@@ -19,12 +19,17 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::broker::core_rows::StatementLog;
-use crate::broker::history_reads::{read_task_run_end, TaskReadError};
+use crate::broker::history_reads::{
+    read_task_run_end, read_task_run_output_chunks, read_task_run_published_value, TaskReadError,
+};
+use crate::broker::output_chunks::{OutputChunkRow, ReadOutputChunksRequest};
 use crate::broker::process_listener::{fixed_channel, ProcessListener, TASK_DONE_CHANNEL};
+use crate::broker::published_values::TaskPublishedValue;
 use crate::broker::wait_limit::{WaitLimit, WaitLimitRefused};
 use crate::catalog::TaskRunStateCode;
 use crate::core::history::reads::{
-    TaskAbsenceReason, TaskEndRead, TaskReadOutcome, TaskRunEndRecord,
+    TaskAbsenceReason, TaskEndRead, TaskOutputRead, TaskPublishedValueRead, TaskReadOutcome,
+    TaskRunEndRecord,
 };
 use crate::core::value_codec::ValueCodec;
 use crate::db::{CorePool, PayloadFilter, WakeEvent};
@@ -335,6 +340,520 @@ pub async fn wait_task_run_end(
         if let Some(dl) = deadline {
             if Instant::now() >= dl {
                 return Ok(TaskWaitOutcome::TimedOut {
+                    task_run_id,
+                    last_state,
+                });
+            }
+        }
+    }
+}
+
+/// Outcome of [`wait_task_run_published`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TaskPublishedWaitOutcome {
+    /// A published value strictly newer than `after_publish_count` was read.
+    Published(TaskPublishedValue),
+    /// The task run ended without publishing a value newer than `after_publish_count`.
+    EndedWithoutNewPublish(Box<TaskRunEndRecord>),
+    /// Wait limit expired before a newer published value or run end appeared.
+    TimedOut {
+        task_run_id: Uuid,
+        last_state: TaskRunStateCode,
+    },
+    /// Task run was absent (`RunNotFound`, `RunDroppedByRetention`, or
+    /// `RunNotFoundMayStillCommit`).
+    Absent {
+        task_run_id: Uuid,
+        reason: TaskAbsenceReason,
+    },
+}
+
+/// Outcome of [`wait_task_run_output`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TaskOutputWaitOutcome {
+    /// One or more ordered output chunks (or an explicit end marker) arrived
+    /// after `after_seq`, or the attempt ended with no more chunks.
+    Chunks {
+        chunks: Vec<OutputChunkRow>,
+        has_more: bool,
+        attempt_ended: bool,
+    },
+    /// The task run reached a terminal end with no additional chunks after
+    /// `after_seq`.
+    Ended(Box<TaskRunEndRecord>),
+    /// Wait limit expired before any chunk or end arrived.
+    TimedOut {
+        task_run_id: Uuid,
+        last_state: TaskRunStateCode,
+    },
+    /// Task run was absent (`RunNotFound`, `RunDroppedByRetention`, or
+    /// `RunNotFoundMayStillCommit`).
+    Absent {
+        task_run_id: Uuid,
+        reason: TaskAbsenceReason,
+    },
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn probe_published_once(
+    pool: &CorePool,
+    log: StatementLog,
+    task_run_id: Uuid,
+    retention_class_id: i16,
+    value_name_id: i32,
+    after_publish_count: i32,
+    options: &TaskWaitOptions,
+    codec: Option<&dyn ValueCodec>,
+    last_state: &mut TaskRunStateCode,
+) -> Result<Option<TaskPublishedWaitOutcome>, TaskWaitError> {
+    match read_task_run_published_value(
+        pool,
+        log,
+        task_run_id,
+        retention_class_id,
+        value_name_id,
+        codec,
+        options.codec_root_override,
+    )
+    .await?
+    {
+        TaskReadOutcome::Found(TaskPublishedValueRead::Found(val))
+            if val.publish_count > after_publish_count =>
+        {
+            return Ok(Some(TaskPublishedWaitOutcome::Published(val)));
+        }
+        TaskReadOutcome::Absent {
+            task_run_id,
+            reason,
+        } => {
+            if !(reason == TaskAbsenceReason::RunNotFoundMayStillCommit
+                && options.wait_while_may_still_commit)
+            {
+                return Ok(Some(TaskPublishedWaitOutcome::Absent {
+                    task_run_id,
+                    reason,
+                }));
+            }
+            return Ok(None);
+        }
+        TaskReadOutcome::Found(_) => {}
+    }
+
+    match read_task_run_end(
+        pool,
+        log,
+        task_run_id,
+        Some(retention_class_id),
+        codec,
+        options.codec_root_override,
+    )
+    .await?
+    {
+        TaskReadOutcome::Found(TaskEndRead::Ended(end)) => {
+            // Re-probe published value once after observing terminal end so a
+            // publish committed immediately before end is never missed.
+            if let TaskReadOutcome::Found(TaskPublishedValueRead::Found(val)) =
+                read_task_run_published_value(
+                    pool,
+                    log,
+                    task_run_id,
+                    retention_class_id,
+                    value_name_id,
+                    codec,
+                    options.codec_root_override,
+                )
+                .await?
+            {
+                if val.publish_count > after_publish_count {
+                    return Ok(Some(TaskPublishedWaitOutcome::Published(val)));
+                }
+            }
+            Ok(Some(TaskPublishedWaitOutcome::EndedWithoutNewPublish(end)))
+        }
+        TaskReadOutcome::Found(TaskEndRead::Pending { state, .. }) => {
+            *last_state = state.state_code;
+            Ok(None)
+        }
+        TaskReadOutcome::Absent {
+            task_run_id,
+            reason,
+        } => {
+            if !(reason == TaskAbsenceReason::RunNotFoundMayStillCommit
+                && options.wait_while_may_still_commit)
+            {
+                Ok(Some(TaskPublishedWaitOutcome::Absent {
+                    task_run_id,
+                    reason,
+                }))
+            } else {
+                Ok(None)
+            }
+        }
+    }
+}
+
+/// Waits for a task run's named published value (`value_name_id`) to reach a
+/// `publish_count` strictly greater than `after_publish_count`, or for the run
+/// to end, without holding any pooled database connection across awaits.
+#[allow(clippy::too_many_arguments)]
+pub async fn wait_task_run_published(
+    pool: &CorePool,
+    listener: Option<&ProcessListener>,
+    log: StatementLog,
+    task_run_id: Uuid,
+    retention_class_id: i16,
+    value_name_id: i32,
+    after_publish_count: i32,
+    options: &TaskWaitOptions,
+    codec: Option<&dyn ValueCodec>,
+) -> Result<TaskPublishedWaitOutcome, TaskWaitError> {
+    let checked_limit = WaitLimit::parse(options.timeout)?;
+    let start = Instant::now();
+    let deadline = checked_limit.deadline_from(start);
+    let mut last_state = TaskRunStateCode::Waiting;
+
+    if let Some(outcome) = probe_published_once(
+        pool,
+        log,
+        task_run_id,
+        retention_class_id,
+        value_name_id,
+        after_publish_count,
+        options,
+        codec,
+        &mut last_state,
+    )
+    .await?
+    {
+        return Ok(outcome);
+    }
+
+    if let Some(dl) = deadline {
+        if Instant::now() >= dl {
+            return Ok(TaskPublishedWaitOutcome::TimedOut {
+                task_run_id,
+                last_state,
+            });
+        }
+    }
+
+    let mut wake_sub = match listener {
+        Some(proc_listener) => {
+            let channel = fixed_channel(TASK_DONE_CHANNEL);
+            let filter = PayloadFilter::Payload(task_run_id.to_string());
+            match deadline {
+                Some(dl) => {
+                    let remaining = dl.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        return Ok(TaskPublishedWaitOutcome::TimedOut {
+                            task_run_id,
+                            last_state,
+                        });
+                    }
+                    match tokio::time::timeout(
+                        remaining,
+                        proc_listener.subscribe_wake(channel, filter),
+                    )
+                    .await
+                    {
+                        Ok(Ok(sub)) => Some(sub),
+                        Ok(Err(_)) => None,
+                        Err(_) => {
+                            return Ok(TaskPublishedWaitOutcome::TimedOut {
+                                task_run_id,
+                                last_state,
+                            });
+                        }
+                    }
+                }
+                None => proc_listener.subscribe_wake(channel, filter).await.ok(),
+            }
+        }
+        None => None,
+    };
+
+    if wake_sub.is_some() {
+        if let Some(outcome) = probe_published_once(
+            pool,
+            log,
+            task_run_id,
+            retention_class_id,
+            value_name_id,
+            after_publish_count,
+            options,
+            codec,
+            &mut last_state,
+        )
+        .await?
+        {
+            return Ok(outcome);
+        }
+    }
+
+    let slice = options.effective_repoll_slice();
+    loop {
+        let wait_for = match deadline {
+            Some(dl) => {
+                let now = Instant::now();
+                if now >= dl {
+                    return Ok(TaskPublishedWaitOutcome::TimedOut {
+                        task_run_id,
+                        last_state,
+                    });
+                }
+                dl.saturating_duration_since(now).min(slice)
+            }
+            None => slice,
+        };
+
+        if let Some(sub) = wake_sub.as_mut() {
+            tokio::select! {
+                event = sub.recv() => {
+                    match event {
+                        WakeEvent::Notified | WakeEvent::Gap => {}
+                        WakeEvent::Stopped => {
+                            wake_sub = None;
+                        }
+                    }
+                }
+                () = tokio::time::sleep(wait_for) => {}
+            }
+        } else {
+            tokio::time::sleep(wait_for).await;
+        }
+
+        if let Some(outcome) = probe_published_once(
+            pool,
+            log,
+            task_run_id,
+            retention_class_id,
+            value_name_id,
+            after_publish_count,
+            options,
+            codec,
+            &mut last_state,
+        )
+        .await?
+        {
+            return Ok(outcome);
+        }
+
+        if let Some(dl) = deadline {
+            if Instant::now() >= dl {
+                return Ok(TaskPublishedWaitOutcome::TimedOut {
+                    task_run_id,
+                    last_state,
+                });
+            }
+        }
+    }
+}
+
+async fn probe_output_once(
+    pool: &CorePool,
+    log: StatementLog,
+    request: &ReadOutputChunksRequest,
+    options: &TaskWaitOptions,
+    codec: Option<&dyn ValueCodec>,
+    last_state: &mut TaskRunStateCode,
+) -> Result<Option<TaskOutputWaitOutcome>, TaskWaitError> {
+    match read_task_run_output_chunks(pool, log, request, codec).await? {
+        TaskReadOutcome::Found(TaskOutputRead {
+            chunks,
+            has_more,
+            attempt_ended,
+            ..
+        }) => {
+            if !chunks.is_empty() || attempt_ended {
+                return Ok(Some(TaskOutputWaitOutcome::Chunks {
+                    chunks,
+                    has_more,
+                    attempt_ended,
+                }));
+            }
+        }
+        TaskReadOutcome::Absent {
+            task_run_id,
+            reason,
+        } => {
+            if !(reason == TaskAbsenceReason::RunNotFoundMayStillCommit
+                && options.wait_while_may_still_commit)
+            {
+                return Ok(Some(TaskOutputWaitOutcome::Absent {
+                    task_run_id,
+                    reason,
+                }));
+            }
+            return Ok(None);
+        }
+    }
+
+    match read_task_run_end(
+        pool,
+        log,
+        request.task_run_id,
+        Some(request.retention_class_id),
+        codec,
+        options.codec_root_override,
+    )
+    .await?
+    {
+        TaskReadOutcome::Found(TaskEndRead::Ended(end)) => {
+            if let TaskReadOutcome::Found(TaskOutputRead {
+                chunks,
+                has_more,
+                attempt_ended,
+                ..
+            }) = read_task_run_output_chunks(pool, log, request, codec).await?
+            {
+                if !chunks.is_empty() {
+                    return Ok(Some(TaskOutputWaitOutcome::Chunks {
+                        chunks,
+                        has_more,
+                        attempt_ended,
+                    }));
+                }
+            }
+            Ok(Some(TaskOutputWaitOutcome::Ended(end)))
+        }
+        TaskReadOutcome::Found(TaskEndRead::Pending { state, .. }) => {
+            *last_state = state.state_code;
+            Ok(None)
+        }
+        TaskReadOutcome::Absent {
+            task_run_id,
+            reason,
+        } => {
+            if !(reason == TaskAbsenceReason::RunNotFoundMayStillCommit
+                && options.wait_while_may_still_commit)
+            {
+                Ok(Some(TaskOutputWaitOutcome::Absent {
+                    task_run_id,
+                    reason,
+                }))
+            } else {
+                Ok(None)
+            }
+        }
+    }
+}
+
+/// Waits for ordered live output chunks strictly after `request.after_seq` (or
+/// attempt / run completion) without holding any pooled database connection
+/// across awaits.
+pub async fn wait_task_run_output(
+    pool: &CorePool,
+    listener: Option<&ProcessListener>,
+    log: StatementLog,
+    request: &ReadOutputChunksRequest,
+    options: &TaskWaitOptions,
+    codec: Option<&dyn ValueCodec>,
+) -> Result<TaskOutputWaitOutcome, TaskWaitError> {
+    let checked_limit = WaitLimit::parse(options.timeout)?;
+    let start = Instant::now();
+    let deadline = checked_limit.deadline_from(start);
+    let task_run_id = request.task_run_id;
+    let mut last_state = TaskRunStateCode::Waiting;
+
+    if let Some(outcome) =
+        probe_output_once(pool, log, request, options, codec, &mut last_state).await?
+    {
+        return Ok(outcome);
+    }
+
+    if let Some(dl) = deadline {
+        if Instant::now() >= dl {
+            return Ok(TaskOutputWaitOutcome::TimedOut {
+                task_run_id,
+                last_state,
+            });
+        }
+    }
+
+    let mut wake_sub = match listener {
+        Some(proc_listener) => {
+            let channel = fixed_channel(TASK_DONE_CHANNEL);
+            let filter = PayloadFilter::Payload(task_run_id.to_string());
+            match deadline {
+                Some(dl) => {
+                    let remaining = dl.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        return Ok(TaskOutputWaitOutcome::TimedOut {
+                            task_run_id,
+                            last_state,
+                        });
+                    }
+                    match tokio::time::timeout(
+                        remaining,
+                        proc_listener.subscribe_wake(channel, filter),
+                    )
+                    .await
+                    {
+                        Ok(Ok(sub)) => Some(sub),
+                        Ok(Err(_)) => None,
+                        Err(_) => {
+                            return Ok(TaskOutputWaitOutcome::TimedOut {
+                                task_run_id,
+                                last_state,
+                            });
+                        }
+                    }
+                }
+                None => proc_listener.subscribe_wake(channel, filter).await.ok(),
+            }
+        }
+        None => None,
+    };
+
+    if wake_sub.is_some() {
+        if let Some(outcome) =
+            probe_output_once(pool, log, request, options, codec, &mut last_state).await?
+        {
+            return Ok(outcome);
+        }
+    }
+
+    let slice = options.effective_repoll_slice();
+    loop {
+        let wait_for = match deadline {
+            Some(dl) => {
+                let now = Instant::now();
+                if now >= dl {
+                    return Ok(TaskOutputWaitOutcome::TimedOut {
+                        task_run_id,
+                        last_state,
+                    });
+                }
+                dl.saturating_duration_since(now).min(slice)
+            }
+            None => slice,
+        };
+
+        if let Some(sub) = wake_sub.as_mut() {
+            tokio::select! {
+                event = sub.recv() => {
+                    match event {
+                        WakeEvent::Notified | WakeEvent::Gap => {}
+                        WakeEvent::Stopped => {
+                            wake_sub = None;
+                        }
+                    }
+                }
+                () = tokio::time::sleep(wait_for) => {}
+            }
+        } else {
+            tokio::time::sleep(wait_for).await;
+        }
+
+        if let Some(outcome) =
+            probe_output_once(pool, log, request, options, codec, &mut last_state).await?
+        {
+            return Ok(outcome);
+        }
+
+        if let Some(dl) = deadline {
+            if Instant::now() >= dl {
+                return Ok(TaskOutputWaitOutcome::TimedOut {
                     task_run_id,
                     last_state,
                 });

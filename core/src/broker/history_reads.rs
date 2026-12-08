@@ -37,8 +37,9 @@ use crate::broker::published_values::{
 };
 use crate::broker::registries::RetentionFamily;
 use crate::catalog::{AttemptEndedBy, RunEndKind, TaskRunStateCode};
-use crate::core::defaults::LIVE_SCAN_MAXIMUM;
+use crate::core::defaults::{DEFINITION_NAME_MAX_BYTES, KEY_TEXT_PLAIN_MAXIMUM, LIVE_SCAN_MAXIMUM};
 use crate::core::history::identity::fingerprint::schedule_codec_root;
+use crate::core::history::identity::keys::task_key_digest;
 use crate::core::history::identity::uuid7::{is_client_uuid7, is_engine_uuid8};
 use crate::core::history::reads::{
     classify_covering_ranges, DecodedValue, LiveAttemptFacts, PageRequestError,
@@ -169,6 +170,23 @@ static LIST_TASK_RUNS_LIVE_ONLY: TypedStatement = TypedStatement::new(
     ],
 );
 
+static PROBE_TASK_KEY_ROW: TypedStatement = TypedStatement::new(
+    "history_reads_probe_task_key_row",
+    "SELECT \
+         subject_id, \
+         subject_kind, \
+         state, \
+         end_kind, \
+         CASE WHEN expires_at IS NOT NULL AND isfinite(expires_at) \
+              THEN expires_at \
+              ELSE NULL \
+         END AS kept_until, \
+         (state = 1 OR (state = 2 AND expires_at IS NOT NULL AND horsies_clock_timestamp() < expires_at)) AS still_active \
+     FROM horsies_idempotency_keys \
+     WHERE key_digest = $1",
+    &[ParameterType::Uuid],
+);
+
 static SAVEPOINT_LEAF_PROBE: SqlScript = SqlScript::new(
     "history_reads_savepoint_leaf",
     "SAVEPOINT horsies_leaf_probe",
@@ -182,11 +200,34 @@ static ROLLBACK_SAVEPOINT_LEAF_PROBE: SqlScript = SqlScript::new(
     "ROLLBACK TO SAVEPOINT horsies_leaf_probe",
 );
 
+/// Outcome of looking up a task run by its idempotency key in
+/// `horsies_idempotency_keys`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyedTaskRunRead {
+    /// Active key row exists (open, within its finite post-end keep window, or
+    /// retained indefinitely). Answers directly from the key row even after the
+    /// run's fact partition has been dropped.
+    Found {
+        task_run_id: Uuid,
+        end_kind: Option<RunEndKind>,
+        kept_until: Option<DateTime<Utc>>,
+    },
+    /// No active key row exists for `(task_name, key)` (never written or past
+    /// its finite keep window). Non-refusal answer.
+    NoKeyRow,
+}
+
 /// Errors returned by 0.9.0 task read operations.
 #[derive(Debug, thiserror::Error)]
 pub enum TaskReadError {
     #[error(transparent)]
     Page(#[from] PageRequestError),
+    #[error(
+        "invalid task name length: {actual_bytes} bytes (expected 1..={DEFINITION_NAME_MAX_BYTES})"
+    )]
+    InvalidTaskName { actual_bytes: usize },
+    #[error("invalid idempotency key length: {actual_bytes} bytes (expected 1..={KEY_TEXT_PLAIN_MAXIMUM})")]
+    InvalidKey { actual_bytes: usize },
     #[error("value codec error: {0}")]
     Codec(#[from] ValueCodecError),
     #[error(transparent)]
@@ -1735,6 +1776,75 @@ pub async fn list_task_runs(
         entries,
         next_cursor,
         has_more,
+    })
+}
+
+/// Looks up the active task run recorded for `(task_name, key)` directly from
+/// `horsies_idempotency_keys` by its primary key (`key_digest`).
+///
+/// Returns [`KeyedTaskRunRead::Found`] while the run is open, within its
+/// finite post-end `keep` window, or retained indefinitely (`keep IS NULL`),
+/// even after the run's fact partition leaf has been dropped. Returns
+/// [`KeyedTaskRunRead::NoKeyRow`] when no row exists or the finite keep window
+/// has elapsed.
+pub async fn read_task_run_for_key(
+    pool: &CorePool,
+    log: StatementLog,
+    task_name: &str,
+    key: &str,
+) -> Result<KeyedTaskRunRead, TaskReadError> {
+    let name_len = task_name.len();
+    if name_len == 0 || name_len > DEFINITION_NAME_MAX_BYTES {
+        return Err(TaskReadError::InvalidTaskName {
+            actual_bytes: name_len,
+        });
+    }
+    let key_len = key.len();
+    if key_len == 0 || key_len > KEY_TEXT_PLAIN_MAXIMUM {
+        return Err(TaskReadError::InvalidKey {
+            actual_bytes: key_len,
+        });
+    }
+
+    let key_digest = task_key_digest(task_name, key);
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, &PROBE_TASK_KEY_ROW, deadline).await?;
+    let stmt = PROBE_TASK_KEY_ROW.bind().value(&key_digest).finish();
+    let rows = query_on(&mut conn, log, &stmt, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+    let Some(row) = first_row(rows) else {
+        return Ok(KeyedTaskRunRead::NoKeyRow);
+    };
+
+    let subject_kind: i16 =
+        column(&row, &PROBE_TASK_KEY_ROW, "subject_kind").map_err(BrokerError::from)?;
+    let still_active: bool =
+        column(&row, &PROBE_TASK_KEY_ROW, "still_active").map_err(BrokerError::from)?;
+    if subject_kind != 1 || !still_active {
+        return Ok(KeyedTaskRunRead::NoKeyRow);
+    }
+
+    let task_run_id: Uuid =
+        column(&row, &PROBE_TASK_KEY_ROW, "subject_id").map_err(BrokerError::from)?;
+    let end_kind_raw: Option<i16> =
+        column(&row, &PROBE_TASK_KEY_ROW, "end_kind").map_err(BrokerError::from)?;
+    let end_kind = match end_kind_raw {
+        None => None,
+        Some(raw) => Some(RunEndKind::from_db_code(raw).ok_or_else(|| {
+            BrokerError::RowDecode(RowDecodeError::Shape {
+                statement: PROBE_TASK_KEY_ROW.name(),
+                reason: format!("unknown task run end_kind {raw}"),
+            })
+        })?),
+    };
+    let kept_until: Option<DateTime<Utc>> =
+        column(&row, &PROBE_TASK_KEY_ROW, "kept_until").map_err(BrokerError::from)?;
+
+    Ok(KeyedTaskRunRead::Found {
+        task_run_id,
+        end_kind,
+        kept_until,
     })
 }
 

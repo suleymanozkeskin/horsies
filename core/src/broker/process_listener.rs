@@ -26,16 +26,18 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use tokio::sync::OnceCell;
+use uuid::Uuid;
 
 use crate::broker::error::is_retryable_statement_failure;
 use crate::broker::pools::PoolSettingsError;
 use crate::process_runtime::process_runtime;
 
 use crate::db::{
-    parse_connection_url, ChannelName, ConnectPlan, ConnectPlanError, ConnectPurpose,
-    ConnectionEnvironment, EnvironmentError, Listener, MaskedUrl, PayloadFilter,
-    PayloadSubscription, QueueCapacity, SocketSettings, StatementFailure, SubscribeError,
-    Transience, UrlError, WakeSubscription, DEFAULT_PAYLOAD_QUEUE_CAPACITY,
+    parse_connection_url, ChannelName, CheckoutClass, ConnectPlan, ConnectPlanError,
+    ConnectPurpose, ConnectionEnvironment, CorePool, EnvironmentError, Listener, MaskedUrl,
+    ParameterType, PayloadFilter, PayloadSubscription, QueueCapacity, SocketSettings,
+    StatementFailure, SubscribeError, Transience, TypedStatement, UrlError, WakeEvent,
+    WakeSubscription, WorkDeadline, DEFAULT_PAYLOAD_QUEUE_CAPACITY,
 };
 
 /// The channel of task completions; the payload is the task id.
@@ -494,6 +496,63 @@ fn read_plan(key: &ListenerKey) -> Result<ConnectPlan, ListenerPlanError> {
         parse_connection_url(&key.session_url.0, &environment).map_err(ListenerPlanError::Url)?;
     ConnectPlan::load(&settings, &environment, &key.socket, key.purpose)
         .map_err(ListenerPlanError::Plan)
+}
+
+static SESSION_CHECK_NOTIFY: TypedStatement = TypedStatement::new(
+    "process_listener_session_check_notify",
+    "SELECT pg_notify($1, $2)",
+    &[ParameterType::Text, ParameterType::Text],
+);
+
+/// Verifies that `listener` maintains persistent session state (`LISTEN`) on
+/// the same PostgreSQL database reached by `main_pool` by subscribing to a
+/// unique check channel on `listener`, emitting `pg_notify` through
+/// `main_pool`, and waiting up to `timeout` for delivery.
+///
+/// A transaction-mode pooler that drops session `LISTEN` registrations fails
+/// deterministically with [`SessionCheckFailure::NotCapable`] (non-retryable).
+pub async fn probe_session_listen_capability(
+    main_pool: &CorePool,
+    listener: &ProcessListener,
+    timeout: Duration,
+) -> Result<(), SessionCheckFailure> {
+    let started = listener
+        .start()
+        .await
+        .map_err(SessionCheckFailure::Subscribe)?;
+    let token = Uuid::new_v4().simple().to_string();
+    let channel_name = format!("{SESSION_CHECK_CHANNEL_PREFIX}{token}");
+    let channel = fixed_channel(&channel_name);
+    let sub = started
+        .subscribe_wake(channel, PayloadFilter::Payload(token.clone()))
+        .await
+        .map_err(SessionCheckFailure::Subscribe)?;
+
+    let stmt = SESSION_CHECK_NOTIFY
+        .bind()
+        .value(&channel_name)
+        .value(&token)
+        .finish();
+    let _ = main_pool
+        .query(
+            CheckoutClass::Batch,
+            &stmt,
+            WorkDeadline::caller_work(timeout.max(Duration::from_secs(1))),
+        )
+        .await
+        .map_err(SessionCheckFailure::Notify)?;
+
+    match tokio::time::timeout(timeout, sub.recv()).await {
+        Ok(WakeEvent::Notified) => Ok(()),
+        Ok(WakeEvent::Gap) => Err(SessionCheckFailure::Interrupted(
+            CheckInterruption::Reconnected,
+        )),
+        Ok(WakeEvent::Stopped) => Err(SessionCheckFailure::Interrupted(CheckInterruption::Stopped)),
+        Err(_) => Err(SessionCheckFailure::NotCapable {
+            session_url: started.masked_url().clone(),
+            waited: timeout,
+        }),
+    }
 }
 
 #[cfg(test)]
