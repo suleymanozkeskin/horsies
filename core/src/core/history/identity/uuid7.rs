@@ -135,6 +135,67 @@ pub fn mint_task_id_at(timestamp_ms: i64) -> Result<Uuid, Uuid7Error> {
     Ok(Uuid::from_u128(value))
 }
 
+/// Domain tag for deterministic schedule fire UUIDv7 identifiers.
+pub const DOMAIN_SCHEDULE_FIRE_ID: &[u8] = b"horsies:0.9:schedule_fire_id";
+
+/// Fallible deterministic schedule fire UUIDv7 builder.
+///
+/// Layout:
+/// - Bytes 0..6: 48-bit big-endian UTC Unix millisecond `fire_time.timestamp_millis()`
+///   (matching `horsies_uuid_time()` and `uuid7_birth_at()`).
+/// - Version nibble (bits 48..52): `7` (`0x7`).
+/// - Variant bits (bits 64..66): RFC 9562 (`10`).
+/// - Remaining 74 bits: leading 74 bits of length-prefixed SHA-256 over
+///   `(DOMAIN_SCHEDULE_FIRE_ID, schedule_name, timestamp_ms_be)`.
+///
+/// The derived ID is invariant across restarts, concurrent schedulers, and
+/// remove/re-create cycles for the same `(schedule_name, fire_time)`.
+pub fn try_mint_schedule_fire_id(
+    schedule_name: &str,
+    fire_time: DateTime<Utc>,
+) -> Result<Uuid, Uuid7Error> {
+    let timestamp_ms = fire_time.timestamp_millis();
+    validate_milliseconds(timestamp_ms)?;
+
+    let ts_bytes = timestamp_ms.to_be_bytes();
+    let mut hasher = Sha256::new();
+    hasher.update((DOMAIN_SCHEDULE_FIRE_ID.len() as u64).to_be_bytes());
+    hasher.update(DOMAIN_SCHEDULE_FIRE_ID);
+    hasher.update(2_u64.to_be_bytes());
+    hasher.update((schedule_name.len() as u64).to_be_bytes());
+    hasher.update(schedule_name.as_bytes());
+    hasher.update((ts_bytes.len() as u64).to_be_bytes());
+    hasher.update(ts_bytes);
+    let hash = hasher.finalize();
+
+    let ts = timestamp_ms as u64;
+    let mut bytes = [0_u8; 16];
+    bytes[0] = ((ts >> 40) & 0xff) as u8;
+    bytes[1] = ((ts >> 32) & 0xff) as u8;
+    bytes[2] = ((ts >> 24) & 0xff) as u8;
+    bytes[3] = ((ts >> 16) & 0xff) as u8;
+    bytes[4] = ((ts >> 8) & 0xff) as u8;
+    bytes[5] = (ts & 0xff) as u8;
+    // Version nibble 7 + 4 hash bits.
+    bytes[6] = 0x70 | (hash[0] & 0x0f);
+    bytes[7] = hash[1];
+    // RFC variant bits 10xx + 6 hash bits.
+    bytes[8] = 0x80 | (hash[2] & 0x3f);
+    bytes[9..16].copy_from_slice(&hash[3..10]);
+    Ok(Uuid::from_bytes(bytes))
+}
+
+/// Deterministic schedule fire UUIDv7 builder.
+///
+/// # Panics
+///
+/// Panics if `fire_time.timestamp_millis()` is outside the 48-bit unsigned
+/// millisecond range (`0..=281_474_976_710_655`).
+pub fn mint_schedule_fire_id(schedule_name: &str, fire_time: DateTime<Utc>) -> Uuid {
+    try_mint_schedule_fire_id(schedule_name, fire_time)
+        .expect("schedule fire_time must fit 48-bit unsigned milliseconds")
+}
+
 /// Fallible deterministic engine-made UUIDv8 builder.
 ///
 /// Layout:
@@ -263,6 +324,36 @@ mod tests {
         );
         assert_eq!(
             try_mint_engine_v8_id(MAX_UNIX_MILLISECONDS + 1, b"dom", &[]),
+            Err(Uuid7Error::ClockOutOfRange)
+        );
+    }
+
+    #[test]
+    fn schedule_fire_id_is_deterministic_uuid7_at_fire_time() {
+        let fire_time = DateTime::from_timestamp(1_796_688_123, 0).unwrap();
+        let id_a = mint_schedule_fire_id("nightly-billing", fire_time);
+        let id_b = mint_schedule_fire_id("nightly-billing", fire_time);
+        assert_eq!(id_a, id_b);
+        assert!(is_client_uuid7(id_a));
+        assert!(!is_engine_uuid8(id_a));
+        assert_eq!(id_a.get_version_num(), 7);
+        assert_eq!(id_a.get_variant(), Variant::RFC4122);
+        assert_eq!(uuid7_birth_at(id_a), Some(fire_time));
+        assert_eq!(uuid_timestamp_millis(id_a), fire_time.timestamp_millis());
+
+        let other_name = mint_schedule_fire_id("hourly-billing", fire_time);
+        assert_ne!(id_a, other_name);
+
+        let other_time = mint_schedule_fire_id(
+            "nightly-billing",
+            DateTime::from_timestamp(1_796_688_124, 0).unwrap(),
+        );
+        assert_ne!(id_a, other_time);
+        assert!(other_time > id_a);
+
+        let before_epoch = DateTime::from_timestamp(-1, 0).unwrap();
+        assert_eq!(
+            try_mint_schedule_fire_id("nightly-billing", before_epoch),
             Err(Uuid7Error::ClockOutOfRange)
         );
     }

@@ -33,8 +33,7 @@ pub mod relay;
 pub mod retry;
 pub mod run_end;
 pub mod runner_beats;
-// Deferred to task-path phase
-// pub mod scheduler;
+pub mod scheduler;
 pub(crate) mod stop_bounds;
 mod supervision;
 mod thread_dispatch;

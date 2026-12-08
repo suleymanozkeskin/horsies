@@ -16,6 +16,68 @@ pub const DOMAIN_TASK_RERUN_REQUEST_DIGEST: &[u8] = b"horsies:0.9:task_rerun_req
 /// Domain tag for workflow start/fire/rerun 128-bit request digests.
 pub const DOMAIN_WORKFLOW_REQUEST_DIGEST: &[u8] = b"horsies:0.9:workflow_request";
 
+/// Domain tag for deterministic synthetic codec roots of stored schedule inputs.
+pub const DOMAIN_SCHEDULE_CODEC_ROOT: &[u8] = b"horsies:0.9:schedule_codec_root";
+
+/// Domain tag for schedule target + constant plain input 128-bit request digests.
+pub const DOMAIN_SCHEDULE_REQUEST_DIGEST: &[u8] = b"horsies:0.9:schedule_request";
+
+/// Derive the deterministic synthetic `CodecContext.root` UUID for a schedule's
+/// stored constant input (`CodecRole::StoredScheduleInput`).
+pub fn schedule_codec_root(schedule_name: &str) -> Uuid {
+    digest_plain_bytes(DOMAIN_SCHEDULE_CODEC_ROOT, &[schedule_name.as_bytes()])
+}
+
+/// Compute the 128-bit domain-separated `request_digest` for a task-targeted
+/// schedule strictly over the target name, plain canonical input bytes, and
+/// fire options BEFORE any [`crate::ValueCodec`] encoding.
+pub fn schedule_task_request_digest(
+    task_name: &str,
+    plain_input_bytes: &[u8],
+    priority: Option<i16>,
+    deadline_after_us: Option<i64>,
+    retention_class_id: i16,
+) -> Uuid {
+    let mut opts = Vec::with_capacity(14);
+    opts.push(1_u8); // target_kind = task
+    opts.extend_from_slice(&retention_class_id.to_be_bytes());
+    match priority {
+        Some(p) => {
+            opts.push(1);
+            opts.extend_from_slice(&p.to_be_bytes());
+        }
+        None => opts.push(0),
+    }
+    match deadline_after_us {
+        Some(us) => {
+            opts.push(1);
+            opts.extend_from_slice(&us.to_be_bytes());
+        }
+        None => opts.push(0),
+    }
+    digest_plain_bytes(
+        DOMAIN_SCHEDULE_REQUEST_DIGEST,
+        &[task_name.as_bytes(), plain_input_bytes, &opts],
+    )
+}
+
+/// Compute the 128-bit domain-separated `request_digest` for a workflow-targeted
+/// schedule strictly over the workflow name, plain canonical input bytes, and
+/// retention class BEFORE any [`crate::ValueCodec`] encoding.
+pub fn schedule_workflow_request_digest(
+    workflow_name: &str,
+    plain_input_bytes: &[u8],
+    retention_class_id: i16,
+) -> Uuid {
+    let mut opts = Vec::with_capacity(3);
+    opts.push(2_u8); // target_kind = workflow
+    opts.extend_from_slice(&retention_class_id.to_be_bytes());
+    digest_plain_bytes(
+        DOMAIN_SCHEDULE_REQUEST_DIGEST,
+        &[workflow_name.as_bytes(), plain_input_bytes, &opts],
+    )
+}
+
 /// Compute the 128-bit domain-separated request digest (`Uuid`) for a task
 /// request strictly over plain canonical bytes before any [`crate::ValueCodec`]
 /// encoding.
@@ -336,5 +398,29 @@ mod tests {
         let wf_v2 = workflow_request_digest("orders.charge", 2, br#"{"amt":10}"#, b"opt1");
         assert_ne!(wf_v1, base);
         assert_ne!(wf_v1, wf_v2);
+
+        // Schedule codec roots and request digests are deterministic and domain-separated.
+        let root_a = schedule_codec_root("nightly");
+        assert_eq!(root_a, schedule_codec_root("nightly"));
+        assert_ne!(root_a, schedule_codec_root("hourly"));
+
+        let sched_a =
+            schedule_task_request_digest("orders.charge", br#"{"amt":10}"#, Some(50), None, 1);
+        assert_eq!(
+            sched_a,
+            schedule_task_request_digest("orders.charge", br#"{"amt":10}"#, Some(50), None, 1)
+        );
+        assert_ne!(
+            sched_a,
+            schedule_task_request_digest("orders.charge", br#"{"amt":11}"#, Some(50), None, 1)
+        );
+        assert_ne!(
+            sched_a,
+            schedule_task_request_digest("orders.charge", br#"{"amt":10}"#, Some(40), None, 1)
+        );
+        assert_ne!(
+            sched_a,
+            schedule_workflow_request_digest("orders.charge", br#"{"amt":10}"#, 1)
+        );
     }
 }

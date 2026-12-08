@@ -248,24 +248,26 @@ static INSERT_TASK_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
          ) \
          SELECT \
              u.id, NULL, NULL, u.limit_key_digest, u.request_digest, \
-             u.key_digest, u.rerun_of_task_run_id, u.rerun_root_task_run_id, NULL, u.trace_id, \
+             u.key_digest, u.rerun_of_task_run_id, u.rerun_root_task_run_id, u.fire_command_id, u.trace_id, \
              u.sent_at, u.due_at, u.deadline, u.task_name_id, u.route_id, \
-             u.options_id, NULL, NULL, u.run_limit_id, NULL, \
-             NULL, u.priority, u.max_attempts, u.retention_class_id, u.origin, \
-             NULL, NULL, u.deadline_scope, 1::smallint, u.input, \
+             u.options_id, NULL, NULL, u.run_limit_id, u.schedule_name_id, \
+             u.skipped_before, u.priority, u.max_attempts, u.retention_class_id, u.origin, \
+             NULL, u.fired_by, u.deadline_scope, 1::smallint, u.input, \
              u.trace_carrier, u.key_text \
          FROM unnest( \
              $1::uuid[], $2::uuid[], $3::uuid[], $4::uuid[], $5::uuid[], \
              $6::timestamptz[], $7::timestamptz[], $8::timestamptz[], $9::integer[], $10::integer[], \
              $11::integer[], $12::integer[], $13::smallint[], $14::smallint[], $15::smallint[], \
              $16::smallint[], $17::bytea[], $18::text[], $19::bytea[], \
-             $20::smallint[], $21::uuid[], $22::uuid[] \
+             $20::smallint[], $21::uuid[], $22::uuid[], \
+             $23::integer[], $24::smallint[], $25::uuid[], $26::integer[] \
          ) AS u( \
              id, limit_key_digest, request_digest, key_digest, trace_id, \
              sent_at, due_at, deadline, task_name_id, route_id, \
              options_id, run_limit_id, priority, max_attempts, retention_class_id, \
              deadline_scope, input, trace_carrier, key_text, \
-             origin, rerun_of_task_run_id, rerun_root_task_run_id \
+             origin, rerun_of_task_run_id, rerun_root_task_run_id, \
+             schedule_name_id, fired_by, fire_command_id, skipped_before \
          ) \
          ORDER BY u.id \
          RETURNING id, origin, invocation, task_name_id, sent_at \
@@ -314,6 +316,10 @@ static INSERT_TASK_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
         ParameterType::Int2Array,
         ParameterType::UuidArray,
         ParameterType::UuidArray,
+        ParameterType::Int4Array,
+        ParameterType::Int2Array,
+        ParameterType::UuidArray,
+        ParameterType::Int4Array,
     ],
 );
 
@@ -413,6 +419,26 @@ pub(crate) enum SendTxPolicy {
 pub struct RerunLineage {
     pub rerun_of_task_run_id: Uuid,
     pub rerun_root_task_run_id: Uuid,
+}
+
+/// Provenance attached when an enqueued task run is created by a schedule fire
+/// (`origin = 2`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScheduleFireLineage {
+    pub schedule_name_id: i32,
+    /// `1` for automatic scheduler tick, `2` for manual `fire_slot` operator command.
+    pub fired_by: i16,
+    /// Present exactly when `fired_by == 2` (`horsies_operator_commands`, kind `16`).
+    pub fire_command_id: Option<Uuid>,
+    /// Number of schedule fire times skipped before this fire (`>= 0`).
+    pub skipped_before: i32,
+}
+
+/// Optional non-plain provenance attached to an enqueued task run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SendTaskLineage {
+    Rerun(RerunLineage),
+    ScheduleFire(ScheduleFireLineage),
 }
 
 /// Outcome returned by [`apply_send_items_on_tx`] before the caller commits.
@@ -1042,7 +1068,7 @@ pub(crate) async fn apply_rerun_item_on_tx(
     policy: SendTxPolicy,
     deadline: WorkDeadline,
 ) -> Result<AppliedSendBatch, SendTaskError> {
-    let lineages = [Some(lineage)];
+    let lineages = [Some(SendTaskLineage::Rerun(lineage))];
     apply_send_items_with_lineage_on_tx(
         tx,
         log,
@@ -1055,11 +1081,38 @@ pub(crate) async fn apply_rerun_item_on_tx(
     .await
 }
 
+/// Applies one scheduled task fire (`origin = 2`) inside an already-open
+/// `READ COMMITTED` transaction `tx`, sharing range admission, run-limit arrival,
+/// `horsies_task_runs` + feed event kind 1 insert, `horsies_attempt_queue` insert,
+/// and route notice delivery.
+pub(crate) async fn apply_schedule_fire_item_on_tx(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    item: &PreparedTaskSend,
+    lineage: ScheduleFireLineage,
+    deadline: WorkDeadline,
+) -> Result<AppliedSendBatch, SendTaskError> {
+    let lineages = [Some(SendTaskLineage::ScheduleFire(lineage))];
+    // Schedule fire IDs carry the slot fire_time rather than client wall clock,
+    // so SendMode::Repeat bypasses MAX_CLIENT_CLOCK_SKEW while keeping full
+    // horsies_id_range_admit enforcement.
+    apply_send_items_with_lineage_on_tx(
+        tx,
+        log,
+        std::slice::from_ref(item),
+        Some(&lineages),
+        SendMode::Repeat,
+        SendTxPolicy::EngineTransaction,
+        deadline,
+    )
+    .await
+}
+
 pub(crate) async fn apply_send_items_with_lineage_on_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     items: &[PreparedTaskSend],
-    lineages: Option<&[Option<RerunLineage>]>,
+    lineages: Option<&[Option<SendTaskLineage>]>,
     mode: SendMode,
     policy: SendTxPolicy,
     deadline: WorkDeadline,
@@ -1934,6 +1987,10 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
     let mut tr_origins = Vec::with_capacity(n);
     let mut tr_rerun_ofs = Vec::with_capacity(n);
     let mut tr_rerun_roots = Vec::with_capacity(n);
+    let mut tr_schedule_name_ids = Vec::with_capacity(n);
+    let mut tr_fired_bys = Vec::with_capacity(n);
+    let mut tr_fire_command_ids = Vec::with_capacity(n);
+    let mut tr_skipped_befores = Vec::with_capacity(n);
 
     let mut aq_ids = Vec::with_capacity(n);
     let mut aq_limit_keys = Vec::with_capacity(n);
@@ -1959,7 +2016,35 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
             .and_then(|slice| slice.get(row.item_index))
             .copied()
             .flatten();
-        let origin_code: i16 = if lineage.is_some() { 3 } else { 1 };
+        let (
+            origin_code,
+            rerun_of,
+            rerun_root,
+            schedule_name_id,
+            fired_by,
+            fire_command_id,
+            skipped_before,
+        ) = match lineage {
+            None => (1_i16, None, None, None, None, None, None),
+            Some(SendTaskLineage::Rerun(r)) => (
+                3_i16,
+                Some(r.rerun_of_task_run_id),
+                Some(r.rerun_root_task_run_id),
+                None,
+                None,
+                None,
+                None,
+            ),
+            Some(SendTaskLineage::ScheduleFire(sf)) => (
+                2_i16,
+                None,
+                None,
+                Some(sf.schedule_name_id),
+                Some(sf.fired_by),
+                sf.fire_command_id,
+                Some(sf.skipped_before),
+            ),
+        };
 
         tr_ids.push(item.task_run_id);
         tr_limit_keys.push(meta.limit_key_digest);
@@ -1981,8 +2066,12 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
         tr_trace_carriers.push(item.trace.as_ref().map(|t| t.trace_carrier.clone()));
         tr_key_texts.push(item.once.as_ref().map(|k| k.encoded_key_text.clone()));
         tr_origins.push(origin_code);
-        tr_rerun_ofs.push(lineage.map(|l| l.rerun_of_task_run_id));
-        tr_rerun_roots.push(lineage.map(|l| l.rerun_root_task_run_id));
+        tr_rerun_ofs.push(rerun_of);
+        tr_rerun_roots.push(rerun_root);
+        tr_schedule_name_ids.push(schedule_name_id);
+        tr_fired_bys.push(fired_by);
+        tr_fire_command_ids.push(fire_command_id);
+        tr_skipped_befores.push(skipped_before);
 
         aq_ids.push(item.task_run_id);
         aq_limit_keys.push(meta.limit_key_digest);
@@ -2038,6 +2127,10 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
             .value(&tr_origins)
             .value(&tr_rerun_ofs)
             .value(&tr_rerun_roots)
+            .value(&tr_schedule_name_ids)
+            .value(&tr_fired_bys)
+            .value(&tr_fire_command_ids)
+            .value(&tr_skipped_befores)
             .finish(),
         deadline,
     )

@@ -135,7 +135,7 @@ fn python_time_text(time: NaiveTime) -> String {
 }
 
 /// The text that the digest of a schedule hashes. Pure.
-pub(crate) fn config_digest_text(pattern: &SchedulePattern, timezone: &str) -> String {
+pub fn config_digest_text(pattern: &SchedulePattern, timezone: &str) -> String {
     let text = DigestText {
         pattern: PatternText::of(pattern),
         timezone,
@@ -148,7 +148,7 @@ pub(crate) fn config_digest_text(pattern: &SchedulePattern, timezone: &str) -> S
 /// The digest of a schedule's pattern and timezone: SHA-256 of
 /// [`config_digest_text`]. A change of input, queue or catch-up settings
 /// does not change it. Pure.
-pub(crate) fn config_digest(pattern: &SchedulePattern, timezone: &str) -> [u8; 32] {
+pub fn config_digest(pattern: &SchedulePattern, timezone: &str) -> [u8; 32] {
     Sha256::digest(config_digest_text(pattern, timezone).as_bytes()).into()
 }
 

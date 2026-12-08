@@ -101,7 +101,7 @@ pub use crate::core::value_codec::{
 pub use crate::broker::attempt_writes::{
     FinishAttemptFailure, FinishAttemptSuccess, RetryPlacement,
 };
-pub use crate::broker::enqueue_task::RerunLineage;
+pub use crate::broker::enqueue_task::{RerunLineage, ScheduleFireLineage, SendTaskLineage};
 pub use crate::broker::history_reads::TaskReadError;
 pub use crate::broker::lifecycle_operations::{
     CancelTaskRunCause, CancelTaskRunError, CancelTaskRunOutcome,
@@ -118,6 +118,20 @@ pub use crate::broker::queue_pauses::{
     PausedQueueInfo, QueuePauseError, QueuePauseOutcome, QueuePauseRequest, QueuePauseState,
     QueueResumeOutcome, QueueResumeRequest, OPERATOR_COMMAND_QUEUE_PAUSE,
     OPERATOR_COMMAND_QUEUE_RESUME, QUEUE_PAUSE_NOTICE_CHANNEL,
+};
+pub use crate::broker::schedules::{
+    CodeScheduleInput, CreateDataScheduleOutcome, CreateDataScheduleRequest,
+    FireScheduleNowOutcome, FireScheduleNowRequest, FireScheduleSlotOutcome, FireSlotOutcome,
+    PauseScheduleOutcome, PauseScheduleRequest, RemoveDataScheduleOutcome,
+    RemoveDataScheduleRequest, ResumeScheduleOutcome, ResumeScheduleRequest, ScheduleError,
+    ScheduleFireEntry, ScheduleFireEntryKind, ScheduleFiredBy, ScheduleFiresCursor,
+    ScheduleFiresPage, ScheduleFiresPageRequest, ScheduleFiringState, ScheduleListCursor,
+    ScheduleListPage, ScheduleListPageRequest, ScheduleOwner, ScheduleRecord, ScheduleRefusalCause,
+    ScheduleTarget, SyncCodeSchedulesOutcome, UpdateDataScheduleOutcome, UpdateDataScheduleRequest,
+    DEFAULT_SCHEDULE_FIRE_BATCH, FEED_EVENT_SCHEDULE_FIRE_REFUSED, MAX_SCHEDULE_FIRE_BATCH,
+    OPERATOR_COMMAND_SCHEDULE_CHANGE, OPERATOR_COMMAND_SCHEDULE_CREATE,
+    OPERATOR_COMMAND_SCHEDULE_FIRE_SLOT, OPERATOR_COMMAND_SCHEDULE_PAUSE,
+    OPERATOR_COMMAND_SCHEDULE_REMOVE, OPERATOR_COMMAND_SCHEDULE_RESUME,
 };
 pub use crate::broker::task_waits::{
     TaskWaitError, TaskWaitOptions, TaskWaitOutcome, DEFAULT_TASK_WAIT_REPOLL_SLICE,
@@ -208,8 +222,12 @@ pub use crate::core::config::app_databases::{
     AppDatabaseLocation, AppDatabaseName, AppDatabaseNameRefused, AppDatabaseNotDeclared,
     AppDatabases, AppDatabasesRefused, DeclaredAppDatabase,
 };
+pub use crate::core::history::identity::fingerprint::{
+    schedule_codec_root, schedule_task_request_digest, schedule_workflow_request_digest,
+};
 pub use crate::core::history::identity::uuid7::{
-    mint_engine_v8_id, mint_task_id, try_mint_engine_v8_id, Uuid7Error,
+    mint_engine_v8_id, mint_schedule_fire_id, mint_task_id, try_mint_engine_v8_id,
+    try_mint_schedule_fire_id, Uuid7Error,
 };
 pub use crate::core::history::reads::{
     classify_covering_ranges, validate_page_size, DecodedValue, LiveAttemptFacts, PageRequestError,
@@ -254,6 +272,14 @@ pub use crate::worker::probation::{
     MIN_INCIDENT_SUSPECTS,
 };
 pub use crate::worker::relay::{AppOutboxRow, OutboxApplyOutcome, RelayError, RelayPassReport};
+pub use crate::worker::scheduler::service::{
+    SchedulerConfig, SchedulerConfigError, SchedulerService, SchedulerStop, SchedulerTickFailure,
+    SchedulerTickReport, DEFAULT_MAX_SCHEDULES_PER_TICK, MAX_CHECK_INTERVAL_SECONDS,
+    MIN_CHECK_INTERVAL_SECONDS,
+};
+pub use crate::worker::scheduler::state::{
+    DueScheduleCursor, DueScheduleEntry, DEFAULT_DUE_SCAN_BATCH, MAX_DUE_SCAN_BATCH,
+};
 pub use crate::workflow_engine::child_spec::ClientSpec;
 pub use crate::workflow_engine::spec_data::{
     parse_workflow_spec_data, SpecDataRefused, WorkflowSpecData, WORKFLOW_SPEC_DATA_VERSION,

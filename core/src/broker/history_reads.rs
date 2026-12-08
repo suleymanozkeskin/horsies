@@ -38,6 +38,7 @@ use crate::broker::published_values::{
 use crate::broker::registries::RetentionFamily;
 use crate::catalog::{AttemptEndedBy, RunEndKind, TaskRunStateCode};
 use crate::core::defaults::LIVE_SCAN_MAXIMUM;
+use crate::core::history::identity::fingerprint::schedule_codec_root;
 use crate::core::history::identity::uuid7::{is_client_uuid7, is_engine_uuid8};
 use crate::core::history::reads::{
     classify_covering_ranges, DecodedValue, LiveAttemptFacts, PageRequestError,
@@ -227,8 +228,10 @@ pub(crate) fn build_task_run_by_id_sql(leaf_name: &str) -> String {
 /// Names both PK columns `(id, retention_class_id)` for generic-plan safety.
 pub(crate) fn build_task_run_input_by_id_sql(leaf_name: &str) -> String {
     format!(
-        "SELECT t.id, t.retention_class_id, t.origin, t.workflow_run_id, t.input \
+        "SELECT t.id, t.retention_class_id, t.origin, t.workflow_run_id, \
+                sn.name AS schedule_name, t.input \
          FROM {leaf_name} t \
+         LEFT JOIN horsies_schedule_names sn ON sn.schedule_name_id = t.schedule_name_id \
          WHERE t.id = $1 AND t.retention_class_id = $2"
     )
 }
@@ -937,14 +940,26 @@ pub async fn read_task_run_input(
             }
             LeafQueryOutcome::Rows(rows) => {
                 if let Some(row) = rows.first() {
+                    let origin_raw: i16 =
+                        decode_col(row, "history_reads_task_run_input_by_id", "origin")?;
                     let wf_id: Option<Uuid> =
                         decode_col(row, "history_reads_task_run_input_by_id", "workflow_run_id")?;
+                    let schedule_name: Option<String> =
+                        decode_col(row, "history_reads_task_run_input_by_id", "schedule_name")?;
                     let raw_input: Vec<u8> =
                         decode_col(row, "history_reads_task_run_input_by_id", "input")?;
-                    let codec_root =
-                        codec_root_override.unwrap_or_else(|| wf_id.unwrap_or(task_run_id));
-                    let input =
-                        decode_value_with_codec(codec, &raw_input, CodecRole::Input, codec_root)?;
+                    let (role, codec_root) = match (codec_root_override, origin_raw, schedule_name)
+                    {
+                        (Some(override_root), 2, _) => {
+                            (CodecRole::StoredScheduleInput, override_root)
+                        }
+                        (None, 2, Some(ref name)) => {
+                            (CodecRole::StoredScheduleInput, schedule_codec_root(name))
+                        }
+                        (Some(override_root), _, _) => (CodecRole::Input, override_root),
+                        (None, _, _) => (CodecRole::Input, wf_id.unwrap_or(task_run_id)),
+                    };
+                    let input = decode_value_with_codec(codec, &raw_input, role, codec_root)?;
                     roll_back(tx, deadline).await?;
                     return Ok(TaskReadOutcome::Found(TaskInputRead {
                         task_run_id,

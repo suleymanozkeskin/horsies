@@ -48,6 +48,7 @@ pub mod repeat;
 pub mod result_types;
 pub mod row;
 pub mod run_limits;
+pub mod schedules;
 // Deferred to task-path phase
 // #[cfg(test)]
 // mod send_path_tests;
