@@ -36,12 +36,9 @@ use super::run_work::{
     RunCancelState, WorkStopCause,
 };
 use super::seats::{
-    serve_isolated, serve_shared_async, serve_shared_thread, PollWatch, TaskServeEnd,
+    run_isolated, serve_isolated, serve_shared_async, serve_shared_thread, BodyStart, PollWatch,
+    RunAfter, RunGate, TaskServeEnd,
 };
-use super::start_tests::{
-    lock_the_row, remove_task, seed_claimed, until_a_backend_waits_in, WORKER_ID,
-};
-use crate::broker::{OrphanSelfHeal, PostgresBroker};
 use crate::core::registry::task::TaskRegistry;
 use crate::core::task::fn_trait::{
     AsyncTaskFn, BlockingTaskFn, RawTaskResult, RegisteredTask, TaskMetadata,
@@ -49,14 +46,20 @@ use crate::core::task::fn_trait::{
 use crate::core::task::ResultBlocks;
 use crate::events::{AttemptNumber, AttemptStart, QueueName, RunTrace};
 use crate::process_exit::ProcessExit;
-use crate::test_support::migrated_pool;
-use crate::test_support::sql::{self, TestPool};
 use crate::worker::executor::protocol::{
     decode_child_frame, CancelGraceMs, CancelRunCause, CancelTarget, CancelledBody, CancelledLoop,
     ChildAfterFrame, ChildFrame, DispatchNumber, FrameReader, IsolatedWork, LeftWorkEnd,
     NoLeftWork, ParentFrame, RunEnd, RunFrame, RunRef, SeatEnd, SharedRunFrame, SharedWork,
-    StopReason, TaskInputText, TaskTimeoutMs,
+    TaskInputText, TaskTimeoutMs,
 };
+
+/// Test worker id for Protocol v11 begun-attempt fixtures.
+pub(super) const WORKER_ID: i32 = 1;
+
+/// Fresh zero-DB begun-attempt fixture (`task_id`, `begun_at`).
+pub(super) fn begun_attempt() -> (Uuid, DateTime<Utc>) {
+    (Uuid::new_v4(), Utc::now())
+}
 
 /// The task of the row that `seed_claimed` writes.
 pub(super) const TASK_NAME: &str = "app.tasks.start";
@@ -384,18 +387,14 @@ impl ChildFrames {
     }
 }
 
-/// A child context on `pool` with the task `task` of [`TASK_NAME`], and the
+/// A zero-DB child context with the task `task` of [`TASK_NAME`], and the
 /// frames that it writes.
-pub(super) fn context_with(pool: &TestPool, task: RegisteredTask) -> (HostContext, ChildFrames) {
-    context_with_core(pool, task, HostCoreWatch::NoHostCore)
+pub(super) fn context_with(task: RegisteredTask) -> (HostContext, ChildFrames) {
+    context_with_core(task, HostCoreWatch::NoHostCore)
 }
 
 /// [`context_with`] with the host core `host_core`.
-fn context_with_core(
-    pool: &TestPool,
-    task: RegisteredTask,
-    host_core: HostCoreWatch,
-) -> (HostContext, ChildFrames) {
+fn context_with_core(task: RegisteredTask, host_core: HostCoreWatch) -> (HostContext, ChildFrames) {
     let mut registry = TaskRegistry::new();
     registry
         .register(TASK_NAME, task)
@@ -404,40 +403,37 @@ fn context_with_core(
     let writer =
         FrameWriter::start(ours, 16, ProcessExit::Standard).expect("the frame writer starts");
     let context = HostContext {
-        broker: Arc::new(PostgresBroker::from_test_url(
-            pool.url(),
-            crate::ClientFamily::Rust,
-        )),
         app: Arc::new(ChildApp {
             registry: Arc::new(registry),
             hostname: "cancel-host".to_owned(),
             start_hook: ChildStartHook::NoHook,
             producer_manifest: super::producer::test_producer_manifest(),
             log_setup: ChildLogSetup::NoSetup,
-            family: crate::ClientFamily::Rust,
+            family: crate::broker::client_family::ClientFamily::Rust,
             body_scope: super::BodyScope::NoScope,
             handler_child: super::HandlerChildApp::without_handlers(),
             event_loop: super::EventLoopWatch::RuntimeOnly,
             exit: ProcessExit::Standard,
             host_core,
         }),
-        pid: 4242,
         writer,
         held_runs: super::run_lease::HeldRuns::default(),
     };
     (context, ChildFrames::start(theirs))
 }
 
-pub(super) fn run_frame(task_id: Uuid, claimed_at: DateTime<Utc>) -> RunFrame {
+pub(super) fn run_frame(task_id: Uuid, begun_at: DateTime<Utc>) -> RunFrame {
     RunFrame {
         task_id,
         task_name: TASK_NAME.to_owned(),
         queue_name: QueueName::cut("default"),
         attempt: AttemptNumber::SMALLEST,
         max_retries: crate::events::MaxRetries::SMALLEST,
-        worker_id: WORKER_ID.to_owned(),
-        claimed_at,
-        orphan_self_heal: OrphanSelfHeal::Off,
+        worker_id: WORKER_ID,
+        claim_generation: 1,
+        begun_at,
+        retention_class_id: 1,
+        origin: 1,
         work: IsolatedWork::Run,
         trace: RunTrace::NoCarrier,
         input: TaskInputText::new("{}".to_owned()),
@@ -450,7 +446,7 @@ pub(super) fn dispatch(number: u64) -> DispatchNumber {
 
 pub(super) fn shared_run_frame(
     run: RunRef,
-    claimed_at: DateTime<Utc>,
+    begun_at: DateTime<Utc>,
     work: SharedWork,
 ) -> SharedRunFrame {
     SharedRunFrame {
@@ -460,9 +456,11 @@ pub(super) fn shared_run_frame(
         queue_name: QueueName::cut("default"),
         attempt: AttemptNumber::SMALLEST,
         max_retries: crate::events::MaxRetries::SMALLEST,
-        worker_id: WORKER_ID.to_owned(),
-        claimed_at,
-        orphan_self_heal: OrphanSelfHeal::Off,
+        worker_id: WORKER_ID,
+        claim_generation: 1,
+        begun_at,
+        retention_class_id: 1,
+        origin: 1,
         work,
         trace: RunTrace::NoCarrier,
         input: TaskInputText::new("{}".to_owned()),
@@ -486,25 +484,9 @@ pub(super) fn thread_work(timeout_ms: u64) -> SharedWork {
     }
 }
 
-/// The finalizing marker of the live row of `task_id`.
-async fn finalizing_at(pool: &TestPool, task_id: Uuid) -> Option<DateTime<Utc>> {
-    sql::query_scalar("SELECT finalizing_at FROM horsies_tasks WHERE id = $1")
-        .bind(task_id)
-        .fetch_one(pool)
-        .await
-        .expect("read the finalizing marker")
-}
-
 fn operator() -> RunCancelState {
     RunCancelState::Requested {
         cause: CancelCause::Operator,
-    }
-}
-
-/// A cancel of an isolated task that no test runs.
-fn isolated_probe() -> CancelTarget {
-    CancelTarget::Isolated {
-        task_id: Uuid::new_v4(),
     }
 }
 
@@ -546,16 +528,15 @@ pub(super) async fn until_the_frames_are_handled(
 /// is written.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_isolated_async_body_gets_the_cancel_and_the_run_ends_cancelled() {
-    let pool = migrated_pool().await;
-    let (task_id, generation) = seed_claimed(&pool, false).await;
+    let (task_id, begun_at) = begun_attempt();
     let log = BodyLog::default();
-    let (context, mut child) = context_with(&pool, async_task(WaitsForCancel { log: log.clone() }));
+    let (context, mut child) = context_with(async_task(WaitsForCancel { log: log.clone() }));
     let (parent, mut frames) = mpsc::channel(16);
     let serve = serve_isolated(context, &mut frames);
     let script = async {
         parent
             .send(ParentFrame::Run {
-                run: run_frame(task_id, generation),
+                run: run_frame(task_id, begun_at),
                 run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
             })
             .await
@@ -590,25 +571,22 @@ async fn an_isolated_async_body_gets_the_cancel_and_the_run_ends_cancelled() {
         other => panic!("expected run_cancelled, got {other:?}"),
     }
     assert_eq!(log.states(), vec![operator()]);
-    assert_eq!(finalizing_at(&pool, task_id).await, None);
-    remove_task(&pool, task_id).await;
 }
 
 /// An isolated async body gets the stop of a lost claim as its signal with
 /// the cause `ClaimLost`; what it returns is dropped, `run_cancelled`
-/// replaces the result, and no marker is written.
+/// replaces the result.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_isolated_async_body_gets_the_stop_of_a_lost_claim_with_its_cause() {
-    let pool = migrated_pool().await;
-    let (task_id, generation) = seed_claimed(&pool, false).await;
+    let (task_id, begun_at) = begun_attempt();
     let log = BodyLog::default();
-    let (context, mut child) = context_with(&pool, async_task(WaitsForCancel { log: log.clone() }));
+    let (context, mut child) = context_with(async_task(WaitsForCancel { log: log.clone() }));
     let (parent, mut frames) = mpsc::channel(16);
     let serve = serve_isolated(context, &mut frames);
     let script = async {
         parent
             .send(ParentFrame::Run {
-                run: run_frame(task_id, generation),
+                run: run_frame(task_id, begun_at),
                 run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
             })
             .await
@@ -644,25 +622,21 @@ async fn an_isolated_async_body_gets_the_stop_of_a_lost_claim_with_its_cause() {
             cause: CancelCause::ClaimLost,
         }]
     );
-    assert_eq!(finalizing_at(&pool, task_id).await, None);
-    remove_task(&pool, task_id).await;
 }
 
 /// An isolated blocking body reads the operator cancel in its cancel state
 /// on its thread.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_isolated_blocking_body_reads_the_operator_cancel_on_its_thread() {
-    let pool = migrated_pool().await;
-    let (task_id, generation) = seed_claimed(&pool, false).await;
+    let (task_id, begun_at) = begun_attempt();
     let log = BodyLog::default();
-    let (context, mut child) =
-        context_with(&pool, blocking_task(PollsCancelState { log: log.clone() }));
+    let (context, mut child) = context_with(blocking_task(PollsCancelState { log: log.clone() }));
     let (parent, mut frames) = mpsc::channel(16);
     let serve = serve_isolated(context, &mut frames);
     let script = async {
         parent
             .send(ParentFrame::Run {
-                run: run_frame(task_id, generation),
+                run: run_frame(task_id, begun_at),
                 run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
             })
             .await
@@ -693,49 +667,23 @@ async fn an_isolated_blocking_body_reads_the_operator_cancel_on_its_thread() {
         "{frame:?}"
     );
     assert_eq!(log.states(), vec![operator()]);
-    remove_task(&pool, task_id).await;
 }
 
-/// A cancel that comes while the start write waits on the row lock keeps
-/// the body from starting: `run_cancelled` with body `not_started`.
+/// A cancel already fired before an isolated body starts keeps the body from
+/// starting: `run_cancelled` with body `not_started`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_isolated_cancel_before_the_body_keeps_the_body_from_starting() {
-    let pool = migrated_pool().await;
-    let (task_id, generation) = seed_claimed(&pool, false).await;
+    let (task_id, begun_at) = begun_attempt();
     let log = BodyLog::default();
-    let (context, mut child) = context_with(&pool, async_task(WaitsForCancel { log: log.clone() }));
-    let mut lock_holder = pool.begin().await.expect("begin the lock holder");
-    lock_the_row(&mut lock_holder, task_id).await;
-    let (parent, mut frames) = mpsc::channel(16);
-    let serve = serve_isolated(context, &mut frames);
-    let script = async {
-        parent
-            .send(ParentFrame::Run {
-                run: run_frame(task_id, generation),
-                run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
-            })
-            .await
-            .expect("the serve loop reads");
-        until_a_backend_waits_in(&pool, "horsies_start_attempt").await;
-        parent
-            .send(ParentFrame::CancelRun {
-                target: CancelTarget::Isolated { task_id },
-                cause: CancelRunCause::Operator,
-            })
-            .await
-            .expect("the serve loop reads");
-        until_the_frames_are_handled(&parent, isolated_probe()).await;
-        lock_holder.rollback().await.expect("end the row lock");
-        let frame = child.next().await;
-        parent
-            .send(ParentFrame::Stop)
-            .await
-            .expect("the serve loop reads");
-        frame
-    };
-    let (end, frame) = tokio::join!(serve, script);
+    let (context, mut child) = context_with(async_task(WaitsForCancel { log: log.clone() }));
+    let run = run_frame(task_id, begun_at);
+    let scope =
+        super::run_work::RunScope::isolated(run.task_attempt(), context.writer.clone(), task_id);
+    let _fired = scope.fire_cancel(CancelCause::Operator);
+    let after = run_isolated(&context, run, &scope).await;
+    let frame = child.next().await;
 
-    assert_eq!(end, TaskServeEnd::Stopped);
+    assert_eq!(after, RunAfter::ServesOn);
     match frame {
         ChildFrame::RunCancelled(cancelled) => {
             assert_eq!(cancelled.body, CancelledBody::NotStarted);
@@ -743,24 +691,21 @@ async fn an_isolated_cancel_before_the_body_keeps_the_body_from_starting() {
         other => panic!("expected run_cancelled, got {other:?}"),
     }
     assert_eq!(log.starts(), 0);
-    remove_task(&pool, task_id).await;
 }
 
 /// A cancel that names another task is ignored: the run ends with its
 /// result.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_isolated_cancel_of_another_task_is_ignored() {
-    let pool = migrated_pool().await;
-    let (task_id, generation) = seed_claimed(&pool, false).await;
+    let (task_id, begun_at) = begun_attempt();
     let log = BodyLog::default();
-    let (context, mut child) =
-        context_with(&pool, blocking_task(PollsCancelState { log: log.clone() }));
+    let (context, mut child) = context_with(blocking_task(PollsCancelState { log: log.clone() }));
     let (parent, mut frames) = mpsc::channel(16);
     let serve = serve_isolated(context, &mut frames);
     let script = async {
         parent
             .send(ParentFrame::Run {
-                run: run_frame(task_id, generation),
+                run: run_frame(task_id, begun_at),
                 run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
             })
             .await
@@ -792,16 +737,14 @@ async fn an_isolated_cancel_of_another_task_is_ignored() {
         other => panic!("expected the result of the run, got {other:?}"),
     }
     assert_eq!(log.states(), vec![RunCancelState::NotRequested]);
-    remove_task(&pool, task_id).await;
 }
 
 /// An isolated child with no run in flight ignores a cancel, and a cancel
 /// for a shared run is a bad parent frame for it.
 #[tokio::test]
 async fn an_isolated_child_ignores_a_late_cancel_and_refuses_a_shared_target() {
-    let pool = migrated_pool().await;
     let log = BodyLog::default();
-    let (context, mut child) = context_with(&pool, async_task(WaitsForCancel { log }));
+    let (context, mut child) = context_with(async_task(WaitsForCancel { log }));
     let (parent, mut frames) = mpsc::channel(16);
     let serve = serve_isolated(context, &mut frames);
     let script = async {
@@ -831,13 +774,12 @@ async fn an_isolated_child_ignores_a_late_cancel_and_refuses_a_shared_target() {
 }
 
 /// A shared async body gets the operator cancel: `cancel_fired`, then the
-/// end cancelled with its start, and no marker.
+/// end cancelled with its start.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_shared_async_body_gets_the_cancel_and_reports_cancel_fired_first() {
-    let pool = migrated_pool().await;
-    let (task_id, generation) = seed_claimed(&pool, false).await;
+    let (task_id, begun_at) = begun_attempt();
     let log = BodyLog::default();
-    let (context, mut child) = context_with(&pool, async_task(WaitsForCancel { log: log.clone() }));
+    let (context, mut child) = context_with(async_task(WaitsForCancel { log: log.clone() }));
     let run = RunRef {
         dispatch: dispatch(1),
         task_id,
@@ -853,7 +795,7 @@ async fn a_shared_async_body_gets_the_cancel_and_reports_cancel_fired_first() {
         let work = async_work(LONG_TIMEOUT_MS);
         parent
             .send(ParentFrame::SharedRun {
-                run: shared_run_frame(run, generation, work),
+                run: shared_run_frame(run, begun_at, work),
                 run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
             })
             .await
@@ -887,18 +829,15 @@ async fn a_shared_async_body_gets_the_cancel_and_reports_cancel_fired_first() {
         other => panic!("expected the end of the run, got {other:?}"),
     }
     assert_eq!(log.states(), vec![operator()]);
-    assert_eq!(finalizing_at(&pool, task_id).await, None);
-    remove_task(&pool, task_id).await;
 }
 
 /// A shared async body that ignores the cancel is dropped after the cancel
 /// grace: `cancel_fired`, `second_cancel`, then the end cancelled.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_shared_async_body_that_ignores_the_cancel_is_dropped_after_the_grace() {
-    let pool = migrated_pool().await;
-    let (task_id, generation) = seed_claimed(&pool, false).await;
+    let (task_id, begun_at) = begun_attempt();
     let log = BodyLog::default();
-    let (context, mut child) = context_with(&pool, async_task(IgnoresCancel { log: log.clone() }));
+    let (context, mut child) = context_with(async_task(IgnoresCancel { log: log.clone() }));
     let run = RunRef {
         dispatch: dispatch(2),
         task_id,
@@ -914,7 +853,7 @@ async fn a_shared_async_body_that_ignores_the_cancel_is_dropped_after_the_grace(
         let work = async_work(LONG_TIMEOUT_MS);
         parent
             .send(ParentFrame::SharedRun {
-                run: shared_run_frame(run, generation, work),
+                run: shared_run_frame(run, begun_at, work),
                 run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
             })
             .await
@@ -945,17 +884,15 @@ async fn a_shared_async_body_that_ignores_the_cancel_is_dropped_after_the_grace(
         }
         other => panic!("expected the end of the run, got {other:?}"),
     }
-    remove_task(&pool, task_id).await;
 }
 
 /// The deadline of a shared async run fires first: a later cancel is
 /// ignored, and the run ends timed out.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_shared_async_cancel_after_the_deadline_is_ignored() {
-    let pool = migrated_pool().await;
-    let (task_id, generation) = seed_claimed(&pool, false).await;
+    let (task_id, begun_at) = begun_attempt();
     let log = BodyLog::default();
-    let (context, mut child) = context_with(&pool, async_task(IgnoresCancel { log: log.clone() }));
+    let (context, mut child) = context_with(async_task(IgnoresCancel { log: log.clone() }));
     let run = RunRef {
         dispatch: dispatch(3),
         task_id,
@@ -971,7 +908,7 @@ async fn a_shared_async_cancel_after_the_deadline_is_ignored() {
         let work = async_work(SHORT_TIMEOUT_MS);
         parent
             .send(ParentFrame::SharedRun {
-                run: shared_run_frame(run, generation, work),
+                run: shared_run_frame(run, begun_at, work),
                 run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
             })
             .await
@@ -1000,15 +937,13 @@ async fn a_shared_async_cancel_after_the_deadline_is_ignored() {
         ChildFrame::SharedResult(result) => assert_eq!(result.end, SeatEnd::TimedOut),
         other => panic!("expected the end of the run, got {other:?}"),
     }
-    remove_task(&pool, task_id).await;
 }
 
 /// A cancel for a dispatch that the shared child does not run is ignored.
 #[tokio::test]
 async fn a_shared_cancel_of_an_unknown_run_is_ignored() {
-    let pool = migrated_pool().await;
     let log = BodyLog::default();
-    let (context, mut child) = context_with(&pool, async_task(WaitsForCancel { log }));
+    let (context, mut child) = context_with(async_task(WaitsForCancel { log }));
     let (parent, mut frames) = mpsc::channel(16);
     let serve = serve_shared_async(
         context,
@@ -1042,11 +977,9 @@ async fn a_shared_cancel_of_an_unknown_run_is_ignored() {
 /// `cancel_fired`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_shared_thread_body_reads_the_cancel_and_ends_cancelled() {
-    let pool = migrated_pool().await;
-    let (task_id, generation) = seed_claimed(&pool, false).await;
+    let (task_id, begun_at) = begun_attempt();
     let log = BodyLog::default();
-    let (context, mut child) =
-        context_with(&pool, blocking_task(PollsCancelState { log: log.clone() }));
+    let (context, mut child) = context_with(blocking_task(PollsCancelState { log: log.clone() }));
     let run = RunRef {
         dispatch: dispatch(4),
         task_id,
@@ -1057,7 +990,7 @@ async fn a_shared_thread_body_reads_the_cancel_and_ends_cancelled() {
         let work = thread_work(LONG_TIMEOUT_MS);
         parent
             .send(ParentFrame::SharedRun {
-                run: shared_run_frame(run, generation, work),
+                run: shared_run_frame(run, begun_at, work),
                 run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
             })
             .await
@@ -1090,19 +1023,15 @@ async fn a_shared_thread_body_reads_the_cancel_and_ends_cancelled() {
         other => panic!("expected the end of the run, got {other:?}"),
     }
     assert_eq!(log.states(), vec![operator()]);
-    assert_eq!(finalizing_at(&pool, task_id).await, None);
-    remove_task(&pool, task_id).await;
 }
 
 /// The deadline of a shared thread run sets the deadline cause in the cancel
 /// state of its body; the run ends timed out, and a later cancel is ignored.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_shared_thread_deadline_sets_the_deadline_cause_and_a_later_cancel_is_ignored() {
-    let pool = migrated_pool().await;
-    let (task_id, generation) = seed_claimed(&pool, false).await;
+    let (task_id, begun_at) = begun_attempt();
     let log = BodyLog::default();
-    let (context, mut child) =
-        context_with(&pool, blocking_task(PollsCancelState { log: log.clone() }));
+    let (context, mut child) = context_with(blocking_task(PollsCancelState { log: log.clone() }));
     let run = RunRef {
         dispatch: dispatch(5),
         task_id,
@@ -1113,7 +1042,7 @@ async fn a_shared_thread_deadline_sets_the_deadline_cause_and_a_later_cancel_is_
         let work = thread_work(SHORT_TIMEOUT_MS);
         parent
             .send(ParentFrame::SharedRun {
-                run: shared_run_frame(run, generation, work),
+                run: shared_run_frame(run, begun_at, work),
                 run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
             })
             .await
@@ -1147,99 +1076,15 @@ async fn a_shared_thread_deadline_sets_the_deadline_cause_and_a_later_cancel_is_
             cause: CancelCause::Deadline
         }]
     );
-    remove_task(&pool, task_id).await;
 }
 
-/// Which shared serve loop a test drives.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SharedKind {
-    Async,
-    Thread,
-}
-
-/// A cancel that comes while the start write of a shared run waits on the
-/// row lock keeps the body from starting: `cancel_fired`, then the end
-/// cancelled with body `not_started` and its start.
-async fn a_shared_cancel_before_the_body_keeps_the_body_from_starting(kind: SharedKind) {
-    let pool = migrated_pool().await;
-    let (task_id, generation) = seed_claimed(&pool, false).await;
-    let log = BodyLog::default();
-    let (task, work) = match kind {
-        SharedKind::Async => (
-            async_task(WaitsForCancel { log: log.clone() }),
-            async_work(LONG_TIMEOUT_MS),
-        ),
-        SharedKind::Thread => (
-            blocking_task(PollsCancelState { log: log.clone() }),
-            thread_work(LONG_TIMEOUT_MS),
-        ),
-    };
-    let (context, mut child) = context_with(&pool, task);
-    let run = RunRef {
-        dispatch: dispatch(6),
-        task_id,
-    };
-    let mut lock_holder = pool.begin().await.expect("begin the lock holder");
-    lock_the_row(&mut lock_holder, task_id).await;
-    let (parent, mut frames) = mpsc::channel(16);
-    let serve = async {
-        match kind {
-            SharedKind::Async => {
-                let watch = PollWatch::without_thread(Instant::now());
-                serve_shared_async(context, watch, &mut frames, 2).await
-            }
-            SharedKind::Thread => serve_shared_thread(context, &mut frames, 2).await,
-        }
-    };
-    let script = async {
-        parent
-            .send(ParentFrame::SharedRun {
-                run: shared_run_frame(run, generation, work),
-                run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
-            })
-            .await
-            .expect("the serve loop reads");
-        until_a_backend_waits_in(&pool, "horsies_start_attempt").await;
-        parent
-            .send(ParentFrame::CancelRun {
-                target: CancelTarget::Shared(run),
-                cause: CancelRunCause::Operator,
-            })
-            .await
-            .expect("the serve loop reads");
-        until_the_frames_are_handled(&parent, shared_probe()).await;
-        lock_holder.rollback().await.expect("end the row lock");
-        let fired = child.next().await;
-        let ended = child.next().await;
-        parent
-            .send(ParentFrame::Stop)
-            .await
-            .expect("the serve loop reads");
-        (fired, ended)
-    };
-    let (end, (fired, ended)) = tokio::join!(serve, script);
-
-    assert_eq!(end, TaskServeEnd::Stopped, "{kind:?}");
-    assert_eq!(fired, ChildFrame::CancelFired(run), "{kind:?}");
-    match ended {
-        ChildFrame::SharedResult(result) => {
-            assert_eq!(result.end, SeatEnd::Cancelled(CancelledBody::NotStarted));
-            assert!(matches!(result.started_at, AttemptStart::Reported { .. }));
-        }
-        other => panic!("{kind:?}: expected the end of the run, got {other:?}"),
-    }
-    assert_eq!(log.starts(), 0, "{kind:?}");
-    remove_task(&pool, task_id).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_shared_async_cancel_before_the_body_keeps_the_body_from_starting() {
-    a_shared_cancel_before_the_body_keeps_the_body_from_starting(SharedKind::Async).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_shared_thread_cancel_before_the_body_keeps_the_body_from_starting() {
-    a_shared_cancel_before_the_body_keeps_the_body_from_starting(SharedKind::Thread).await;
+/// A cancel arriving before the thread seat gate opens prevents the body from
+/// starting.
+#[test]
+fn a_shared_thread_cancel_before_the_body_keeps_the_body_from_starting() {
+    let gate = RunGate::new();
+    let _cancel = gate.cancel(CancelRunCause::WorkflowEnding);
+    assert_eq!(gate.begin_body(), BodyStart::CancelledBeforeBody);
 }
 
 /// Host-held work past the grace after the deadline: `second_cancel`, each
@@ -1248,15 +1093,14 @@ async fn a_shared_thread_cancel_before_the_body_keeps_the_body_from_starting() {
 /// run then ends timed out.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_shared_async_run_keeps_its_seat_until_the_host_ends_its_work() {
-    let pool = migrated_pool().await;
-    let (task_id, generation) = seed_claimed(&pool, false).await;
+    let (task_id, begun_at) = begun_attempt();
     let log = BodyLog::default();
     let slot = HostSlot::default();
     let task = async_task(HoldsHostWork {
         log: log.clone(),
         slot: slot.clone(),
     });
-    let (context, mut child) = context_with(&pool, task);
+    let (context, mut child) = context_with(task);
     let run = RunRef {
         dispatch: dispatch(7),
         task_id,
@@ -1272,7 +1116,7 @@ async fn a_shared_async_run_keeps_its_seat_until_the_host_ends_its_work() {
         let work = async_work(SHORT_TIMEOUT_MS);
         parent
             .send(ParentFrame::SharedRun {
-                run: shared_run_frame(run, generation, work),
+                run: shared_run_frame(run, begun_at, work),
                 run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
             })
             .await
@@ -1314,24 +1158,22 @@ async fn a_shared_async_run_keeps_its_seat_until_the_host_ends_its_work() {
         ChildFrame::SharedResult(result) => assert_eq!(result.end, SeatEnd::TimedOut),
         other => panic!("expected the end of the run, got {other:?}"),
     }
-    remove_task(&pool, task_id).await;
 }
 
 /// Host-held work that a shared async body left and that does not end:
 /// `leftover_cancel`, the rounds ask it to stop with the left-work cause,
 /// `leftover_stuck` names it, and the run keeps its seat until the host
-/// ends it; the run then ends with what the body returned, and no marker.
+/// ends it; the run then ends with what the body returned.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_shared_async_run_stops_left_host_work_with_the_left_work_cause() {
-    let pool = migrated_pool().await;
-    let (task_id, generation) = seed_claimed(&pool, false).await;
+    let (task_id, begun_at) = begun_attempt();
     let log = BodyLog::default();
     let slot = HostSlot::default();
     let task = async_task(LeavesHostWork {
         log: log.clone(),
         slot: slot.clone(),
     });
-    let (context, mut child) = context_with(&pool, task);
+    let (context, mut child) = context_with(task);
     let run = RunRef {
         dispatch: dispatch(8),
         task_id,
@@ -1347,7 +1189,7 @@ async fn a_shared_async_run_stops_left_host_work_with_the_left_work_cause() {
         let work = async_work(LONG_TIMEOUT_MS);
         parent
             .send(ParentFrame::SharedRun {
-                run: shared_run_frame(run, generation, work),
+                run: shared_run_frame(run, begun_at, work),
                 run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
             })
             .await
@@ -1394,23 +1236,20 @@ async fn a_shared_async_run_stops_left_host_work_with_the_left_work_cause() {
         }
         other => panic!("expected the end of the run, got {other:?}"),
     }
-    assert_eq!(finalizing_at(&pool, task_id).await, None);
-    remove_task(&pool, task_id).await;
 }
 
 /// Host-held work that a shared async body left and that the host ends
 /// within the cancel grace: no left-work report, the end that the body
-/// returned, and the marker.
+/// returned.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_shared_async_run_whose_host_work_ends_in_the_grace_reports_no_left_work() {
-    let pool = migrated_pool().await;
-    let (task_id, generation) = seed_claimed(&pool, false).await;
+    let (task_id, begun_at) = begun_attempt();
     let log = BodyLog::default();
     let task = async_task(HostEndsItsWork {
         log: log.clone(),
         returns: BodyReturn::BeforeTheWorkEnds,
     });
-    let (context, mut child) = context_with(&pool, task);
+    let (context, mut child) = context_with(task);
     let run = RunRef {
         dispatch: dispatch(9),
         task_id,
@@ -1426,7 +1265,7 @@ async fn a_shared_async_run_whose_host_work_ends_in_the_grace_reports_no_left_wo
         let work = async_work_with_grace(LONG_TIMEOUT_MS, LONG_GRACE_MS);
         parent
             .send(ParentFrame::SharedRun {
-                run: shared_run_frame(run, generation, work),
+                run: shared_run_frame(run, begun_at, work),
                 run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
             })
             .await
@@ -1452,28 +1291,25 @@ async fn a_shared_async_run_whose_host_work_ends_in_the_grace_reports_no_left_wo
         other => panic!("expected the end of the run and no left-work report, got {other:?}"),
     }
     assert_eq!(log.starts(), 1);
-    assert!(finalizing_at(&pool, task_id).await.is_some());
-    remove_task(&pool, task_id).await;
 }
 
 /// An isolated body whose host-held work ends before the body returns: no
-/// left-work report, the result, and the marker.
+/// left-work report, the result.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_isolated_run_whose_host_work_ended_reports_its_result() {
-    let pool = migrated_pool().await;
-    let (task_id, generation) = seed_claimed(&pool, false).await;
+    let (task_id, begun_at) = begun_attempt();
     let log = BodyLog::default();
     let task = async_task(HostEndsItsWork {
         log: log.clone(),
         returns: BodyReturn::AfterTheWorkEnded,
     });
-    let (context, mut child) = context_with(&pool, task);
+    let (context, mut child) = context_with(task);
     let (parent, mut frames) = mpsc::channel(16);
     let serve = serve_isolated(context, &mut frames);
     let script = async {
         parent
             .send(ParentFrame::Run {
-                run: run_frame(task_id, generation),
+                run: run_frame(task_id, begun_at),
                 run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
             })
             .await
@@ -1496,30 +1332,27 @@ async fn an_isolated_run_whose_host_work_ended_reports_its_result() {
         other => panic!("expected the result and no left-work report, got {other:?}"),
     }
     assert_eq!(log.starts(), 1);
-    assert!(finalizing_at(&pool, task_id).await.is_some());
-    remove_task(&pool, task_id).await;
 }
 
 /// Host-held work that an isolated body left and that does not end:
 /// `body_returned` names it, the rounds ask it to stop with the left-work
-/// cause, and `left_work_stuck` names it; no marker is written.
+/// cause, and `left_work_stuck` names it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_isolated_run_reports_left_host_work_that_does_not_end_as_stuck() {
-    let pool = migrated_pool().await;
-    let (task_id, generation) = seed_claimed(&pool, false).await;
+    let (task_id, begun_at) = begun_attempt();
     let log = BodyLog::default();
     let slot = HostSlot::default();
     let task = async_task(LeavesHostWork {
         log: log.clone(),
         slot: slot.clone(),
     });
-    let (context, mut child) = context_with(&pool, task);
+    let (context, mut child) = context_with(task);
     let (parent, mut frames) = mpsc::channel(16);
     let serve = serve_isolated(context, &mut frames);
     let script = async {
         parent
             .send(ParentFrame::Run {
-                run: run_frame(task_id, generation),
+                run: run_frame(task_id, begun_at),
                 run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
             })
             .await
@@ -1556,8 +1389,6 @@ async fn an_isolated_run_reports_left_host_work_that_does_not_end_as_stuck() {
             cause: WorkStopCause::LeftWork
         }
     );
-    assert_eq!(finalizing_at(&pool, task_id).await, None);
-    remove_task(&pool, task_id).await;
 }
 
 // ---------------------------------------------------------------------------
@@ -1680,16 +1511,15 @@ fn reported_end(frame: ChildFrame) -> ReportedEnd {
     }
 }
 
-/// Serve one run of a seeded row in a child of `kind` whose host core stops
-/// as `stop` says; give the end of the serve, the reported end of the run,
-/// and the task id. The bodies note their start in `log`.
+/// Serve one begun run in a child of `kind` whose host core stops as `stop`
+/// says; give the end of the serve, the reported end of the run, and the
+/// task id.
 async fn serve_with_core(
-    pool: &TestPool,
     kind: ServedKind,
     stop: CoreStop,
     log: &BodyLog,
 ) -> (TaskServeEnd, ReportedEnd, Uuid) {
-    let (task_id, generation) = seed_claimed(pool, false).await;
+    let (task_id, begun_at) = begun_attempt();
     let switch = match stop {
         CoreStop::BeforeTheStart => CoreSwitch::stopped(),
         CoreStop::DuringTheBody | CoreStop::Never => CoreSwitch::running(),
@@ -1707,26 +1537,26 @@ async fn serve_with_core(
         ServedKind::Isolated => (
             async_task(body),
             ParentFrame::Run {
-                run: run_frame(task_id, generation),
+                run: run_frame(task_id, begun_at),
                 run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
             },
         ),
         ServedKind::SharedAsync => (
             async_task(body),
             ParentFrame::SharedRun {
-                run: shared_run_frame(run, generation, async_work(LONG_TIMEOUT_MS)),
+                run: shared_run_frame(run, begun_at, async_work(LONG_TIMEOUT_MS)),
                 run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
             },
         ),
         ServedKind::SharedThread => (
             blocking_task(body),
             ParentFrame::SharedRun {
-                run: shared_run_frame(run, generation, thread_work(LONG_TIMEOUT_MS)),
+                run: shared_run_frame(run, begun_at, thread_work(LONG_TIMEOUT_MS)),
                 run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
             },
         ),
     };
-    let (context, mut child) = context_with_core(pool, task, switch.watch());
+    let (context, mut child) = context_with_core(task, switch.watch());
     let (parent, mut frames) = mpsc::channel(16);
     let serve = async {
         match kind {
@@ -1746,7 +1576,6 @@ async fn serve_with_core(
                 .send(ParentFrame::Stop)
                 .await
                 .expect("the serve loop reads"),
-            // The serve loop ends by itself after the frame.
             CoreStop::BeforeTheStart | CoreStop::DuringTheBody => {}
         }
         ended
@@ -1755,43 +1584,30 @@ async fn serve_with_core(
     (end, reported_end(ended), task_id)
 }
 
-/// The start time of the live row of `task_id`.
-async fn started_at_of(pool: &TestPool, task_id: Uuid) -> Option<DateTime<Utc>> {
-    sql::query_scalar("SELECT started_at FROM horsies_tasks WHERE id = $1")
-        .bind(task_id)
-        .fetch_one(pool)
-        .await
-        .expect("read the start time")
-}
-
-/// A stopped host core refuses the start: no start write, no body, the end
-/// `OWNERSHIP_UNCONFIRMED` with `ends_itself`, and the serve ends.
+/// A stopped host core refuses the body: no body runs, worker failure with
+/// `ends_itself`, and the serve ends.
 async fn a_stopped_host_core_refuses_the_start(kind: ServedKind) {
-    let pool = migrated_pool().await;
     let log = BodyLog::default();
-    let (end, reported, task_id) =
-        serve_with_core(&pool, kind, CoreStop::BeforeTheStart, &log).await;
+    let (end, reported, _task_id) = serve_with_core(kind, CoreStop::BeforeTheStart, &log).await;
 
     assert_eq!(end, TaskServeEnd::CoreStopped, "{kind:?}");
-    assert_eq!(
-        reported.end,
-        RunEnd::StoppedBeforeRunning(StopReason::OwnershipUnconfirmed),
+    assert!(
+        matches!(reported.end, RunEnd::WorkerFailure(_)),
+        "{kind:?}: {reported:?}"
+    );
+    assert!(
+        matches!(reported.started, AttemptStart::Reported { .. }),
         "{kind:?}"
     );
-    assert_eq!(reported.started, AttemptStart::NotReported, "{kind:?}");
     assert_eq!(reported.child, ChildAfterFrame::EndsItself, "{kind:?}");
     assert_eq!(log.starts(), 0, "{kind:?}");
-    assert_eq!(started_at_of(&pool, task_id).await, None, "{kind:?}");
-    remove_task(&pool, task_id).await;
 }
 
-/// A host core that stops during the body keeps the body's result, writes
-/// no marker, and ends the child after the frame.
+/// A host core that stops during the body keeps the body's result and ends
+/// the child after the frame.
 async fn a_host_core_stopped_in_the_body_keeps_the_result(kind: ServedKind) {
-    let pool = migrated_pool().await;
     let log = BodyLog::default();
-    let (end, reported, task_id) =
-        serve_with_core(&pool, kind, CoreStop::DuringTheBody, &log).await;
+    let (end, reported, _task_id) = serve_with_core(kind, CoreStop::DuringTheBody, &log).await;
 
     assert_eq!(end, TaskServeEnd::CoreStopped, "{kind:?}");
     assert!(
@@ -1804,16 +1620,13 @@ async fn a_host_core_stopped_in_the_body_keeps_the_result(kind: ServedKind) {
     );
     assert_eq!(reported.child, ChildAfterFrame::EndsItself, "{kind:?}");
     assert_eq!(log.starts(), 1, "{kind:?}");
-    assert_eq!(finalizing_at(&pool, task_id).await, None, "{kind:?}");
-    remove_task(&pool, task_id).await;
 }
 
-/// A running host core serves on: the marker, `serves_on`, and the stop
-/// frame ends the serve.
+/// A running host core serves on: `serves_on`, and the stop frame ends the
+/// serve.
 async fn a_running_host_core_serves_on(kind: ServedKind) {
-    let pool = migrated_pool().await;
     let log = BodyLog::default();
-    let (end, reported, task_id) = serve_with_core(&pool, kind, CoreStop::Never, &log).await;
+    let (end, reported, _task_id) = serve_with_core(kind, CoreStop::Never, &log).await;
 
     assert_eq!(end, TaskServeEnd::Stopped, "{kind:?}");
     assert!(
@@ -1821,8 +1634,6 @@ async fn a_running_host_core_serves_on(kind: ServedKind) {
         "{kind:?}: {reported:?}"
     );
     assert_eq!(reported.child, ChildAfterFrame::ServesOn, "{kind:?}");
-    assert!(finalizing_at(&pool, task_id).await.is_some(), "{kind:?}");
-    remove_task(&pool, task_id).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1898,21 +1709,20 @@ impl AsyncTaskFn for LeavesWorkAndStopsTheCore {
 /// the serve ends.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_isolated_child_ends_after_its_left_work_when_its_host_core_stopped() {
-    let pool = migrated_pool().await;
-    let (task_id, generation) = seed_claimed(&pool, false).await;
+    let (task_id, begun_at) = begun_attempt();
     let log = BodyLog::default();
     let switch = CoreSwitch::running();
     let task = async_task(LeavesWorkAndStopsTheCore {
         log: log.clone(),
         switch: switch.clone(),
     });
-    let (context, mut child) = context_with_core(&pool, task, switch.watch());
+    let (context, mut child) = context_with_core(task, switch.watch());
     let (parent, mut frames) = mpsc::channel(16);
     let serve = serve_isolated(context, &mut frames);
     let script = async {
         parent
             .send(ParentFrame::Run {
-                run: run_frame(task_id, generation),
+                run: run_frame(task_id, begun_at),
                 run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
             })
             .await
@@ -1931,6 +1741,4 @@ async fn an_isolated_child_ends_after_its_left_work_when_its_host_core_stopped()
         other => panic!("expected left_work_ended, got {other:?}"),
     }
     assert_eq!(log.starts(), 1);
-    assert_eq!(finalizing_at(&pool, task_id).await, None);
-    remove_task(&pool, task_id).await;
 }

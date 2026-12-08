@@ -1,825 +1,416 @@
-//! The claim pass of the worker parent with the claim per execution class.
+//! 0.9.0 worker claim -> missing-body check -> pre-begin input read & codec
+//! decode -> parent batch `begin` pass.
 //!
-//! One pass:
-//! 1. One `horsies_claim` statement with a budget per class and the routes
-//!    of the plan ([`ClaimPassRequest::classes`]).
-//! 2. When the pass took workflow tasks: the rows of paused or cancelled
-//!    workflows are dropped (the existing workflow filter).
-//! 3. The class check of each row against the task this worker registered
-//!    ([`check_row_class`]). The rows whose class does not fit go back to
-//!    the queue as `ISOLATED` in one release statement, fenced to their claim
-//!    generations, with a `class` wake per queue; they are not dispatched. A
-//!    row whose claim this worker lost is neither returned nor dispatched.
-//! 4. The rows of task names that this worker does not register go to one
-//!    return statement (`horsies_release_unregistered_claims`), fenced to
-//!    their claim generations. A row that a live, not draining worker can
-//!    run (it registers the name, claims the queue and serves the class)
-//!    goes back to the queue with a short random wait before its next claim
-//!    and no attempt charged. A row that no worker can run goes back the
-//!    same way while its grace runs (`no_capable_worker_grace_ms`), with a
-//!    wait that grows with the time waited. After the grace it stays claimed
-//!    and is dispatched: the child fails it with `WORKER_RESOLUTION_ERROR`.
-//!    The pass gives one [`NameAnswer`] per such task name, from which the
-//!    worker learns the names to skip in its next claims
-//!    ([`crate::worker::claim_skips`]). When the return statement fails, the
-//!    registered rows are still dispatched and the unregistered claims stay
-//!    for the stop or the stale-claim requeue ([`ClaimPassEnd::ReturnFailed`]).
-//! 5. The other rows, in claim order, are for dispatch.
-//!
-//! A stop asked during a pass cuts it after the step it is in
-//! ([`ClaimPassEnd::CutAtStop`]): the later steps do not run, and no row of
-//! the pass is dispatched. Its claimed rows stay CLAIMED by this worker; the
-//! stop returns them to their queue before the liveness lock is free.
-//!
-//! Before each database step, the pass moves the `/livez` turn of the claim
-//! loop ([`StepTurn`]): the step is due within the bound of the longest step
-//! of a pass plus the probe allowance. So a step that runs to its bound on a
-//! slow database keeps the worker live, and a step that runs past it turns
-//! `/livez` late.
-//!
-//! [`ClaimPassCounts`] says whether work can remain that no wake would
-//! announce, so the loop runs the next pass at once (the repass rule).
+//! Each pass executes strictly in the worker parent before any frame is sent to
+//! a child process:
+//! 1. Claim due attempts from `horsies_attempt_queue` via [`claim_attempts`].
+//! 2. Release any attempt whose `task_name_id` has no body registered on this
+//!    worker (`NO_BODY_RELEASE_DELAY_SECS`, zero attempt charged) so the caller
+//!    records it in [`crate::worker::claim_skips::LearnedSkips`].
+//! 3. Read `horsies_task_runs` input bytes and options from exact leaf tables
+//!    via [`read_task_run_inputs`] and decode with [`ValueCodec`] BEFORE `begin`:
+//!    - Codec refusal (`CodecMissingForEncodedValue` / `CodecPanicked` /
+//!      `MalformedHeader`): do NOT begin; release unstarted with backoff delay
+//!      so zero attempt is charged.
+//!    - [`ValueCodecError::Erased`]: mark `erased_input = true`, proceed through
+//!      `begin`, and return in `erased_input_begun` for immediate finalization
+//!      with `ended_how = 23` (`STORED_INPUT_UNREADABLE`) without launching a child.
+//! 4. Run synchronous parent batch `begin` via [`begin_attempt_batch`] (Group A
+//!    and Group B).
+//! 5. Deliver begun attempts ready for Protocol v11 hand-off to child seats
+//!    (and route any `AlreadyBegun` with `state = 5` stop request directly to
+//!    `stopped_before_launch` without running user code).
 
-use std::collections::HashMap;
-use std::future::Future;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use rand::RngExt;
-
 use crate::broker::claims::{
-    claim_pass, release_claims, release_unregistered_claims, unregistered_reclaim_delay_seconds,
-    ClaimPass, ClaimPassRequest, ClaimTake, ClaimedRow, ReleaseBatch, ReleaseClaims,
-    ReleaseOutcome, ReleasePlacement, ReturnUnregistered, UnregisteredReturn, MAX_RELEASED_CLAIMS,
+    begin_attempt_batch, claim_attempts, read_task_run_inputs, release_attempt, BeginAttemptItem,
+    BeginAttemptOutcome, ClaimAttemptsRequest, ClaimedAttempt, StopRequestFacts,
 };
-use crate::broker::{BrokerError, PostgresBroker};
-use crate::core::config::recovery::NoCapableWorkerGraceMs;
-use crate::core::task::Execution;
-use crate::telemetry::labels::ReleaseReason;
-use crate::telemetry::worker::WorkerTelemetry;
-use crate::worker::executor::protocol::TaskOrigin;
-use crate::worker::executor::slots::dispatch::attempt_of;
-use crate::worker::metrics_endpoint::WorkerEndpoint;
-use crate::worker::stop_bounds::ClaimPassBound;
+use crate::broker::core_rows::StatementLog;
+use crate::broker::error::BrokerError;
+use crate::broker::pools::OpenPools;
+use crate::broker::registries::ExecutionMode;
+use crate::core::defaults::NO_BODY_RELEASE_DELAY_SECS;
+use crate::core::value_codec::{
+    decode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError,
+};
+use crate::db::CorePool;
 
 #[cfg(test)]
 mod tests;
 
-/// The most claim passes in a row that run again with no wait because each
-/// took fewer rows than it planned. A transaction that holds planned rows
-/// for longer leaves the worker to its next wake: a NOTIFY, a capacity
-/// release, or the poll interval.
-pub const SHORT_PASS_REPASS_LIMIT: u32 = 3;
+/// Delay applied when releasing an attempt whose task body is absent or whose
+/// value codec temporarily refused decoding before `begin`.
+pub const UNHOSTED_OR_CODEC_RELEASE_DELAY: Duration =
+    Duration::from_secs(NO_BODY_RELEASE_DELAY_SECS);
 
-/// The execution class of each task this worker registered, by task name.
-/// The Python host gives it as data with the worker's tasks.
+/// Set of `task_name_id`s whose bodies are registered in this worker process.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct RegisteredClasses {
-    classes: HashMap<String, Execution>,
+pub struct RegisteredTaskBodies {
+    by_id: HashMap<i32, ExecutionMode>,
 }
 
-impl RegisteredClasses {
-    pub fn new(classes: HashMap<String, Execution>) -> RegisteredClasses {
-        RegisteredClasses { classes }
+impl RegisteredTaskBodies {
+    pub fn new(by_id: HashMap<i32, ExecutionMode>) -> Self {
+        Self { by_id }
     }
 
-    /// The registered task names, in no set order.
-    pub fn task_names(&self) -> impl Iterator<Item = &str> {
-        self.classes.keys().map(String::as_str)
-    }
-
-    fn class_of(&self, task_name: &str) -> Option<Execution> {
-        self.classes.get(task_name).copied()
-    }
-}
-
-/// The class stored on a claimed row against the registered task.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RowClassCheck {
-    /// A child of the row's route can run the registered function.
-    Fits,
-    /// The row asks for a shared class that the registered function does
-    /// not have (a deploy changed the function after the send).
-    Mismatch {
-        row_class: Execution,
-        registered_class: Execution,
-    },
-    /// This worker registered no task of the row's name. The return of
-    /// unregistered claims sends the row back while another worker can run
-    /// it; else the child fails the row with its usual error.
-    TaskNotRegistered,
-}
-
-/// Compare the class stored on a claimed row with the registered task. An
-/// `ISOLATED` row fits any function: an isolated child runs both kinds. A
-/// row of a shared class fits only a function of that class. Pure.
-pub fn check_row_class(
-    row_class: Execution,
-    task_name: &str,
-    registered: &RegisteredClasses,
-) -> RowClassCheck {
-    let Some(registered_class) = registered.class_of(task_name) else {
-        return RowClassCheck::TaskNotRegistered;
-    };
-    match (row_class, registered_class == row_class) {
-        (Execution::Isolated, _) | (Execution::SharedAsync | Execution::SharedThread, true) => {
-            RowClassCheck::Fits
-        }
-        (Execution::SharedAsync | Execution::SharedThread, false) => RowClassCheck::Mismatch {
-            row_class,
-            registered_class,
-        },
-    }
-}
-
-/// Whether `max_claim_batch` caps a pass.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ClaimBatchLimit {
-    /// `max_claim_batch` is above 0: a pass can stop with free slots.
-    CapsThePass,
-    /// `max_claim_batch` is 0: the pass fills the budget.
-    NoCap,
-}
-
-/// What one claim pass learned about a task name that this worker does not
-/// register, from the return of unregistered claims.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum NameAnswer {
-    /// At least one row of the name went back to the queue because another
-    /// worker can run it (`RELEASED`).
-    RunsElsewhere,
-    /// No row of the name went back for another worker, and at least one
-    /// went back to wait for a worker that can run it
-    /// (`AWAITING_CAPABLE_WORKER`). The wait is the one of the row that
-    /// waits longest.
-    AwaitingCapableWorker(NameWait),
-    /// No row of the name went back: no worker can run them and their grace
-    /// passed (`NO_CAPABLE_WORKER`); they are dispatched here and fail.
-    RunsNowhere,
-}
-
-/// The wait of one row that went back to wait for a capable worker: its
-/// queue and its mark (`no_capable_worker_since`, database time).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NameWait {
-    pub queue: String,
-    pub since: DateTime<Utc>,
-}
-
-impl NameWait {
-    /// The wait with the earlier mark; `self` when both marks are equal.
-    /// Pure.
-    pub fn earlier(self, other: NameWait) -> NameWait {
-        match other.since < self.since {
-            true => other,
-            false => self,
-        }
-    }
-}
-
-impl NameAnswer {
-    /// The answer for a name of which one pass returned rows with the
-    /// answers `self` and `other`: a row that runs elsewhere decides it,
-    /// then a row that waits, then a row that runs nowhere. Two waits merge
-    /// to the one with the earlier mark. Pure.
-    pub fn merged(self, other: NameAnswer) -> NameAnswer {
-        match (self, other) {
-            (NameAnswer::RunsElsewhere, _) | (_, NameAnswer::RunsElsewhere) => {
-                NameAnswer::RunsElsewhere
-            }
-            (
-                NameAnswer::AwaitingCapableWorker(first),
-                NameAnswer::AwaitingCapableWorker(second),
-            ) => NameAnswer::AwaitingCapableWorker(first.earlier(second)),
-            (NameAnswer::AwaitingCapableWorker(wait), NameAnswer::RunsNowhere)
-            | (NameAnswer::RunsNowhere, NameAnswer::AwaitingCapableWorker(wait)) => {
-                NameAnswer::AwaitingCapableWorker(wait)
-            }
-            (NameAnswer::RunsNowhere, NameAnswer::RunsNowhere) => NameAnswer::RunsNowhere,
-        }
-    }
-}
-
-/// What one claim pass did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ClaimPassCounts {
-    /// Rows the claim statement took.
-    pub claimed: usize,
-    /// Rows of those that the checks after the claim gave up: rows of a
-    /// paused or cancelled workflow, rows returned for their class, and rows
-    /// whose claim was lost before a return. They used claim budget and hold
-    /// no slot.
-    pub dropped: usize,
-    /// Rows of those that went back to the queue because this worker does
-    /// not register their task name and another worker can run them, or no
-    /// worker can run them and their grace runs. Each waits before its next
-    /// claim, so no pass runs again for them.
-    pub returned_unregistered: usize,
-    /// Whether the claim took every row of its plan.
-    pub take: ClaimTake,
-}
-
-impl ClaimPassCounts {
-    /// Whether ready work can remain that no wake would announce.
-    ///
-    /// A row returned as unregistered asks for no pass: it waits before its
-    /// next claim, and a pass at once would only find the rows of names
-    /// that this worker does not register again, before their wait. So a
-    /// capped pass counts only the rows that it kept: a capped pass whose
-    /// rows all went back asks for no pass, and each pass that runs again
-    /// holds at least one slot more, so the free slots bound the run.
-    ///
-    /// A dropped row used budget that ready work could have had, and frees
-    /// no slot, so no capacity release follows. A capped pass that kept rows
-    /// can stop with free slots. A short take can stop with free slots while
-    /// rows that its plan did not choose are ready. In each case the NOTIFY
-    /// of that work was already consumed. A short take asks for another pass
-    /// only while fewer than [`SHORT_PASS_REPASS_LIMIT`] passes before it in
-    /// a row were short. Pure.
-    pub fn left_unannounced_work(&self, limit: ClaimBatchLimit, short_passes_before: u32) -> bool {
-        let capped_pass_took_rows = match limit {
-            ClaimBatchLimit::CapsThePass => self.claimed > self.returned_unregistered,
-            ClaimBatchLimit::NoCap => false,
-        };
-        let short_take_repasses = match self.take {
-            ClaimTake::Short { .. } => short_passes_before < SHORT_PASS_REPASS_LIMIT,
-            ClaimTake::Full => false,
-        };
-        self.dropped > 0 || capped_pass_took_rows || short_take_repasses
-    }
-
-    /// How many passes in a row, ending with this one, took fewer rows than
-    /// they planned. Pure.
-    pub fn short_passes_after(&self, short_passes_before: u32) -> u32 {
-        match self.take {
-            ClaimTake::Short { .. } => short_passes_before.saturating_add(1),
-            ClaimTake::Full => 0,
-        }
-    }
-}
-
-/// The rows of a pass to dispatch, in claim order, what the pass did, and
-/// one answer per task name that the return of unregistered claims
-/// answered.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ClaimedForDispatch {
-    pub counts: ClaimPassCounts,
-    pub rows: Vec<ClaimedRow>,
-    pub learned: Vec<(String, NameAnswer)>,
-}
-
-/// How one claim pass ended.
-#[derive(Debug)]
-pub enum ClaimPassEnd {
-    /// Every step ran: the rows to dispatch.
-    Ran(ClaimedForDispatch),
-    /// The return of unregistered claims failed: the rows of registered task
-    /// names are still for dispatch, in claim order; the unregistered claims
-    /// are not dispatched and stay CLAIMED by this worker (the stop or the
-    /// stale-claim requeue returns them), counted as dropped. The pass
-    /// learned no name. The caller counts the pass as failed for its
-    /// backoff.
-    ReturnFailed {
-        dispatch: ClaimedForDispatch,
-        error: BrokerError,
-    },
-    /// The stop was asked during the pass: the pass ended after the step it
-    /// was in. `claimed` rows of the claim statement are not dispatched;
-    /// those still CLAIMED by this worker wait for the stop, which returns
-    /// them to their queue.
-    CutAtStop { claimed: usize },
-}
-
-/// The `/livez` turn of the claim loop during a claim pass: the worker's
-/// endpoint ([`EndpointStepTurn`]), or a recording in a test.
-pub trait StepTurn: Sync {
-    /// A database step of the pass starts now: the claim loop turns again
-    /// within the bound of one step plus the probe allowance.
-    fn step_starts(&self);
-}
-
-/// The step turn of a worker: each database step of a pass is due within
-/// the bound of the longest step of a claim pass of the worker
-/// ([`ClaimPassBound`]: its statements, each to its deadline and the cancel
-/// grace after it) plus the probe allowance
-/// ([`crate::worker::probes::LIVEZ_TURN_ALLOWANCE`]). With no endpoint, one
-/// branch and no write.
-pub(crate) struct EndpointStepTurn<'a> {
-    endpoint: &'a WorkerEndpoint,
-    step_bound: ClaimPassBound,
-}
-
-impl<'a> EndpointStepTurn<'a> {
-    pub(crate) fn new(endpoint: &'a WorkerEndpoint, step_bound: ClaimPassBound) -> Self {
+    pub fn from_ids(ids: impl IntoIterator<Item = (i32, ExecutionMode)>) -> Self {
         Self {
-            endpoint,
-            step_bound,
+            by_id: ids.into_iter().collect(),
         }
     }
-}
 
-impl StepTurn for EndpointStepTurn<'_> {
-    fn step_starts(&self) {
-        self.endpoint.claim_turn_within(self.step_bound.get());
+    pub fn contains(&self, task_name_id: i32) -> bool {
+        self.by_id.contains_key(&task_name_id)
+    }
+
+    pub fn mode_of(&self, task_name_id: i32) -> Option<ExecutionMode> {
+        self.by_id.get(&task_name_id).copied()
     }
 }
 
-/// The database steps of a claim pass: the worker's broker, or a scripted
-/// set in a test.
-pub trait ClaimPassSteps: Send + Sync {
-    /// One `horsies_claim` statement.
-    fn claim(
-        &self,
-        request: &ClaimPassRequest,
-    ) -> impl Future<Output = Result<ClaimPass, BrokerError>> + Send;
-
-    /// The ids of the claimed workflow tasks whose workflow is paused or
-    /// cancelled; the filter writes what such a row needs.
-    fn non_runnable_workflow_tasks(
-        &self,
-        claims: &[(Uuid, DateTime<Utc>)],
-    ) -> impl Future<Output = Result<Vec<Uuid>, BrokerError>> + Send;
-
-    /// Return the claims to the queue as `ISOLATED`, fenced to their claim
-    /// generations. One outcome per claim, in input order.
-    fn return_as_isolated(
-        &self,
-        claims: &[(Uuid, DateTime<Utc>)],
-    ) -> impl Future<Output = Result<Vec<(Uuid, ReleaseOutcome)>, BrokerError>> + Send;
-
-    /// Return the claims of task names that this worker does not register
-    /// while a worker that can run them lives, or while the grace of a row
-    /// that no worker can run runs, each with a random wait before its next
-    /// claim, fenced to their claim generations. One outcome per claim, in
-    /// input order.
-    fn return_unregistered(
-        &self,
-        claims: &[(Uuid, DateTime<Utc>)],
-    ) -> impl Future<Output = Result<Vec<(Uuid, UnregisteredReturn)>, BrokerError>> + Send;
+/// One attempt that committed `begin` (`state = 3` or `5`) in the worker parent
+/// and is ready for either child hand-off or immediate parent finalization.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreparedBegunAttempt {
+    pub task_run_id: Uuid,
+    pub worker_id: i32,
+    pub claim_generation: i64,
+    pub attempt: i16,
+    pub max_attempts: i16,
+    pub origin: i16,
+    pub retention_class_id: i16,
+    pub route_id: i32,
+    pub queue_id: i16,
+    pub execution_mode: ExecutionMode,
+    pub task_name_id: i32,
+    pub task_name: String,
+    pub priority: i16,
+    pub claims: i16,
+    pub suspect_count: i16,
+    pub claimed_at: DateTime<Utc>,
+    pub begun_at: DateTime<Utc>,
+    pub lease_until: DateTime<Utc>,
+    pub deadline: Option<DateTime<Utc>>,
+    pub workflow_run_id: Option<Uuid>,
+    pub step_seq: Option<i32>,
+    pub trace_id: Option<Uuid>,
+    pub trace_carrier: Option<String>,
+    pub rerun_root_task_run_id: Option<Uuid>,
+    /// Plain decoded input bytes (`None` when `ValueCodec` reported `ValueErased`).
+    pub decoded_input: Option<Vec<u8>>,
+    pub options_encoded: Vec<u8>,
+    /// Present when `AlreadyBegun` observed `state = 5` before launch.
+    pub stop_requested_before_launch: Option<StopRequestFacts>,
 }
 
-/// Run one claim pass with `steps` and give the rows to dispatch.
-///
-/// `telemetry` gets one `TaskClaimed` per row that the claim statement
-/// returned, then one `ClaimReleased` per row that a later step returned to
-/// the queue: a row of a paused or cancelled workflow
-/// (`WorkflowNotRunnable`), a row returned as `ISOLATED`
-/// (`ReturnedAsIsolated`), a row of a task name that another worker
-/// registers (`RegisteredElsewhere`), a row of a task name that no worker
-/// registers while its grace runs (`AwaitingCapableWorker`). A row whose
-/// claim was lost before its return gets no release.
-///
-/// `stop` is read after each step: once it is cancelled, the pass ends with
-/// [`ClaimPassEnd::CutAtStop`] and runs no later step. So a stop waits for
-/// at most the step in flight.
-///
-/// `turn` moves before each step that runs a statement
-/// ([`StepTurn::step_starts`]).
-///
-/// Errors: the [`BrokerError`] of the claim, the workflow filter or the
-/// class return. The claim committed before a later step fails: rows not
-/// yet returned or dispatched return to the queue when their lease expires.
-/// A failed return of unregistered claims is not an error of the pass: it
-/// ends with [`ClaimPassEnd::ReturnFailed`], which still dispatches the
-/// registered rows.
-pub async fn claim_for_dispatch<S: ClaimPassSteps, T: StepTurn>(
-    steps: &S,
-    request: &ClaimPassRequest,
-    registered: &RegisteredClasses,
-    telemetry: &WorkerTelemetry,
+/// Complete outcome of one [`run_claim_and_begin_pass`] call.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ClaimPassOutcome {
+    /// Begun attempts with decoded input ready for Protocol v11 child dispatch.
+    pub ready_to_dispatch: Vec<PreparedBegunAttempt>,
+    /// Begun attempts whose stored input was erased (`ValueErased`); finalize
+    /// immediately with `ended_how = 23` (`STORED_INPUT_UNREADABLE`), no child launch.
+    pub erased_input_begun: Vec<PreparedBegunAttempt>,
+    /// Attempts already in `state = 5` before child launch; finalize immediately
+    /// with `ended_how = 20`, no child launch.
+    pub stopped_before_launch: Vec<PreparedBegunAttempt>,
+    /// Distinct `task_name_id`s released because this worker has no body for them.
+    pub missing_body_task_name_ids: Vec<i32>,
+    /// `task_run_id`s released unstarted because `ValueCodec` refused decoding.
+    pub codec_refused_task_run_ids: Vec<Uuid>,
+    /// `(task_run_id, leaf_name)` entries whose partitioned leaf table was missing.
+    pub missing_leaf_task_run_ids: Vec<(Uuid, String)>,
+    /// Entries reconciled cleanly without dispatch (lost claim, expired, paused, etc.).
+    pub reconciled_without_dispatch: usize,
+    pub worker_live: bool,
+    pub cluster_permits_exhausted: bool,
+    pub exhausted_queue_ids: Vec<i16>,
+    pub claimed_count: usize,
+    pub cut_at_stop: bool,
+}
+
+/// Runs one claim -> body check -> pre-begin input/codec check -> batch `begin` pass.
+pub(crate) async fn run_claim_and_begin_pass(
+    pool: &CorePool,
+    log: StatementLog,
+    request: &ClaimAttemptsRequest,
+    registered_bodies: &RegisteredTaskBodies,
+    codec: Option<&dyn ValueCodec>,
+    notice_pump: Option<&Arc<OpenPools>>,
     stop: &CancellationToken,
-    turn: &T,
-) -> Result<ClaimPassEnd, BrokerError> {
-    turn.step_starts();
-    let pass = steps.claim(request).await?;
-    telemetry.claimed(&pass.claimed);
-    let claimed = pass.claimed.len();
-    let cut = ClaimPassEnd::CutAtStop { claimed };
+) -> Result<ClaimPassOutcome, BrokerError> {
     if stop.is_cancelled() {
-        return Ok(cut);
+        return Ok(ClaimPassOutcome {
+            worker_live: true,
+            cut_at_stop: true,
+            ..Default::default()
+        });
     }
-    let runnable = drop_non_runnable(steps, pass.claimed, telemetry, turn).await?;
-    if stop.is_cancelled() {
-        return Ok(cut);
-    }
-    let classed =
-        return_rows_of_another_class(steps, runnable, registered, telemetry, turn).await?;
-    if stop.is_cancelled() {
-        return Ok(cut);
-    }
-    let step = return_unregistered_rows(steps, classed, registered, telemetry, turn).await;
-    if stop.is_cancelled() {
-        return Ok(cut);
-    }
-    let dispatch =
-        |rows: Vec<ClaimedRow>, returned_unregistered: usize, learned| ClaimedForDispatch {
-            counts: ClaimPassCounts {
-                claimed,
-                dropped: claimed - rows.len() - returned_unregistered,
-                returned_unregistered,
-                take: pass.take,
-            },
-            rows,
-            learned,
-        };
-    match step {
-        UnregisteredStep::Ran {
-            rows,
-            returned,
-            learned,
-        } => Ok(ClaimPassEnd::Ran(dispatch(rows, returned, learned))),
-        UnregisteredStep::Failed { registered, error } => Ok(ClaimPassEnd::ReturnFailed {
-            dispatch: dispatch(registered, 0, Vec::new()),
-            error,
-        }),
-    }
-}
 
-/// How the return of unregistered claims of one pass ended.
-enum UnregisteredStep {
-    /// The return ran (or the pass had no unregistered row): the rows left
-    /// for dispatch, in claim order, the count of rows that went back to the
-    /// queue, and one answer per answered task name.
-    Ran {
-        rows: Vec<ClaimedRow>,
-        returned: usize,
-        learned: Vec<(String, NameAnswer)>,
-    },
-    /// The return statement failed: the rows of registered task names, in
-    /// claim order. The unregistered claims stay CLAIMED by this worker.
-    Failed {
-        registered: Vec<ClaimedRow>,
-        error: BrokerError,
-    },
-}
-
-/// Send each row of a task name that `registered` does not hold to the
-/// return of unregistered claims, in one statement. A returned row is not
-/// dispatched and gets one `ClaimReleased` in `telemetry`:
-/// `RegisteredElsewhere` for `Released`, `AwaitingCapableWorker` for a row
-/// that waits for a capable worker; a row whose claim was lost is not
-/// dispatched; a row that no worker can run after its grace stays, in its
-/// place, for the dispatch that fails it. A pass with no such row runs no statement. A
-/// failed statement keeps the registered rows for dispatch and logs the
-/// unregistered claims that stay. `turn` moves before the statement.
-async fn return_unregistered_rows<S: ClaimPassSteps, T: StepTurn>(
-    steps: &S,
-    rows: Vec<ClaimedRow>,
-    registered: &RegisteredClasses,
-    telemetry: &WorkerTelemetry,
-    turn: &T,
-) -> UnregisteredStep {
-    let claims: Vec<(Uuid, DateTime<Utc>)> = rows
-        .iter()
-        .filter(|row| registered.class_of(&row.task_name).is_none())
-        .map(|row| (row.id, row.claimed_at))
-        .collect();
-    if claims.is_empty() {
-        return UnregisteredStep::Ran {
-            rows,
-            returned: 0,
-            learned: Vec::new(),
-        };
-    }
-    turn.step_starts();
-    let outcomes: HashMap<Uuid, UnregisteredReturn> = match steps.return_unregistered(&claims).await
-    {
-        Ok(outcomes) => outcomes.into_iter().collect(),
-        Err(error) => {
-            tracing::warn!(
-                error = %error,
-                unreturned = claims.len(),
-                "the return of {} claims of task names that this worker does not register failed: \
-                 {error}; the registered rows of the pass are dispatched, and those claims stay \
-                 with this worker until the stop or the stale-claim requeue returns them",
-                claims.len(),
-            );
-            let registered = rows
-                .into_iter()
-                .filter(|row| registered.class_of(&row.task_name).is_some())
-                .collect();
-            return UnregisteredStep::Failed { registered, error };
-        }
+    let claim = claim_attempts(pool, log, request).await?;
+    let mut outcome = ClaimPassOutcome {
+        worker_live: claim.worker_live,
+        cluster_permits_exhausted: claim.cluster_permits_exhausted,
+        exhausted_queue_ids: claim.exhausted_queue_ids,
+        claimed_count: claim.claimed.len(),
+        ..Default::default()
     };
-    let mut kept = Vec::with_capacity(rows.len());
-    let mut returned: usize = 0;
-    let mut answers: HashMap<String, NameAnswer> = HashMap::new();
-    for row in rows {
-        match outcomes.get(&row.id) {
-            None => kept.push(row),
-            Some(outcome) => {
-                match settle_unregistered_row(&row, *outcome, &mut answers, telemetry) {
-                    UnregisteredRowFate::Dispatched => kept.push(row),
-                    UnregisteredRowFate::Returned => returned += 1,
-                    UnregisteredRowFate::Lost => {}
+
+    if claim.claimed.is_empty() {
+        return Ok(outcome);
+    }
+
+    if stop.is_cancelled() {
+        outcome.cut_at_stop = true;
+        return Ok(outcome);
+    }
+
+    // 1. Release any claimed attempts whose task_name_id is not registered on this worker.
+    let mut hosted: Vec<ClaimedAttempt> = Vec::with_capacity(claim.claimed.len());
+    let mut missing_body_seen: HashSet<i32> = HashSet::new();
+
+    for entry in claim.claimed {
+        if !registered_bodies.contains(entry.task_name_id) {
+            let _ = release_attempt(
+                pool,
+                log,
+                entry.task_run_id,
+                request.worker_id,
+                entry.claim_generation,
+                Some(UNHOSTED_OR_CODEC_RELEASE_DELAY),
+                notice_pump,
+            )
+            .await?;
+            if missing_body_seen.insert(entry.task_name_id) {
+                outcome.missing_body_task_name_ids.push(entry.task_name_id);
+            }
+            continue;
+        }
+        hosted.push(entry);
+    }
+
+    if hosted.is_empty() {
+        return Ok(outcome);
+    }
+
+    if stop.is_cancelled() {
+        outcome.cut_at_stop = true;
+        return Ok(outcome);
+    }
+
+    // 2. Read task run inputs & options from exact leaf partitions BEFORE begin.
+    let read_keys: Vec<(Uuid, i16)> = hosted
+        .iter()
+        .map(|c| (c.task_run_id, c.retention_class_id))
+        .collect();
+    let input_read = read_task_run_inputs(pool, log, &read_keys).await?;
+
+    struct ReadyForBegin {
+        claimed: ClaimedAttempt,
+        decoded_input: Option<Vec<u8>>,
+        options_encoded: Vec<u8>,
+        max_attempts: i16,
+        deadline_scope: Option<i16>,
+        trace_id: Option<Uuid>,
+        trace_carrier: Option<String>,
+        rerun_root_task_run_id: Option<Uuid>,
+        step_seq: Option<i32>,
+    }
+
+    let mut ready_for_begin: Vec<ReadyForBegin> = Vec::with_capacity(hosted.len());
+
+    for entry in hosted {
+        if let Some(leaf_name) = input_read.missing_leaves.get(&entry.task_run_id) {
+            outcome
+                .missing_leaf_task_run_ids
+                .push((entry.task_run_id, leaf_name.clone()));
+            outcome.reconciled_without_dispatch += 1;
+            continue;
+        }
+
+        let Some(input_row) = input_read.found.get(&entry.task_run_id) else {
+            outcome.reconciled_without_dispatch += 1;
+            continue;
+        };
+
+        let root_id = entry.workflow_run_id.unwrap_or(entry.task_run_id);
+        let ctx = CodecContext::new(CodecRole::Input, root_id);
+        let decoded_input = match decode_stored_bytes(codec, &input_row.input, &ctx) {
+            Ok(plain) => Some(plain),
+            Err(ValueCodecError::Erased(_)) => None,
+            Err(err) => {
+                tracing::warn!(
+                    task_run_id = %entry.task_run_id,
+                    error = %err,
+                    "ValueCodec refused input before begin ({err}); releasing claim unstarted"
+                );
+                let _ = release_attempt(
+                    pool,
+                    log,
+                    entry.task_run_id,
+                    request.worker_id,
+                    entry.claim_generation,
+                    Some(UNHOSTED_OR_CODEC_RELEASE_DELAY),
+                    notice_pump,
+                )
+                .await?;
+                outcome.codec_refused_task_run_ids.push(entry.task_run_id);
+                continue;
+            }
+        };
+
+        ready_for_begin.push(ReadyForBegin {
+            claimed: entry,
+            decoded_input,
+            options_encoded: input_row.options_encoded.clone(),
+            max_attempts: input_row.max_attempts,
+            deadline_scope: input_row.deadline_scope,
+            trace_id: input_row.trace_id,
+            trace_carrier: input_row.trace_carrier.clone(),
+            rerun_root_task_run_id: input_row.rerun_root_task_run_id,
+            step_seq: input_row.step_seq,
+        });
+    }
+
+    if ready_for_begin.is_empty() {
+        return Ok(outcome);
+    }
+
+    if stop.is_cancelled() {
+        outcome.cut_at_stop = true;
+        return Ok(outcome);
+    }
+
+    // 3. Synchronous parent batch begin.
+    let begin_items: Vec<BeginAttemptItem> = ready_for_begin
+        .iter()
+        .map(|r| BeginAttemptItem::from_claimed(&r.claimed, r.deadline_scope))
+        .collect();
+
+    let begun_batch =
+        begin_attempt_batch(pool, log, request.worker_id, &begin_items, notice_pump).await?;
+
+    // 4. Route each begun/reconciled attempt.
+    for item in ready_for_begin {
+        let id = item.claimed.task_run_id;
+        match begun_batch.outcomes.get(&id) {
+            Some(BeginAttemptOutcome::Begun {
+                begun_at,
+                effective_deadline,
+            }) => {
+                let prepared = build_prepared(
+                    request.worker_id,
+                    item.claimed,
+                    *begun_at,
+                    *effective_deadline,
+                    item.max_attempts,
+                    item.step_seq,
+                    item.trace_id,
+                    item.trace_carrier,
+                    item.rerun_root_task_run_id,
+                    item.decoded_input,
+                    item.options_encoded,
+                    None,
+                );
+                if prepared.decoded_input.is_some() {
+                    outcome.ready_to_dispatch.push(prepared);
+                } else {
+                    outcome.erased_input_begun.push(prepared);
                 }
             }
-        }
-    }
-    UnregisteredStep::Ran {
-        rows: kept,
-        returned,
-        learned: answers.into_iter().collect(),
-    }
-}
-
-/// What the pass does with one row that the return of unregistered claims
-/// answered.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum UnregisteredRowFate {
-    /// The row stays claimed by this worker and is dispatched.
-    Dispatched,
-    /// The row went back to its queue.
-    Returned,
-    /// The claim was lost before the return: neither returned nor
-    /// dispatched.
-    Lost,
-}
-
-/// Apply the answer `outcome` for `row`: learn the answer for its task name
-/// in `answers`, give a returned row one `ClaimReleased` in `telemetry`, and
-/// log. A row that waits for a capable worker logs at debug level: the
-/// worker warns once per task name when the name starts to wait
-/// ([`crate::worker::name_waits`]).
-fn settle_unregistered_row(
-    row: &ClaimedRow,
-    outcome: UnregisteredReturn,
-    answers: &mut HashMap<String, NameAnswer>,
-    telemetry: &WorkerTelemetry,
-) -> UnregisteredRowFate {
-    match outcome {
-        UnregisteredReturn::Released => {
-            learn(answers, &row.task_name, NameAnswer::RunsElsewhere);
-            telemetry.released(
-                row.id,
-                &row.task_name,
-                &row.queue_name,
-                ReleaseReason::RegisteredElsewhere,
-            );
-            tracing::debug!(
-                task_id = %row.id,
-                attempt = attempt_of(row.retry_count).get(),
-                trace_id = row.trace_id.log_field(),
-                "Task {} ({}) is not registered on this worker; another worker can run it, so \
-                 it went back to queue {} with a wait before its next claim",
-                row.id,
-                row.task_name,
-                row.queue_name,
-            );
-            UnregisteredRowFate::Returned
-        }
-        UnregisteredReturn::AwaitingCapableWorker { since } => {
-            let wait = NameWait {
-                queue: row.queue_name.clone(),
-                since,
-            };
-            learn(
-                answers,
-                &row.task_name,
-                NameAnswer::AwaitingCapableWorker(wait),
-            );
-            telemetry.released(
-                row.id,
-                &row.task_name,
-                &row.queue_name,
-                ReleaseReason::AwaitingCapableWorker,
-            );
-            tracing::debug!(
-                task_id = %row.id,
-                attempt = attempt_of(row.retry_count).get(),
-                trace_id = row.trace_id.log_field(),
-                awaiting_since = %since,
-                "Task {} ({}) went back to queue {} to wait for a worker that registers it, \
-                 claims the queue and serves class {} (waiting since {since})",
-                row.id,
-                row.task_name,
-                row.queue_name,
-                row.execution.as_str(),
-            );
-            UnregisteredRowFate::Returned
-        }
-        UnregisteredReturn::NoCapableWorker => {
-            learn(answers, &row.task_name, NameAnswer::RunsNowhere);
-            tracing::warn!(
-                task_id = %row.id,
-                attempt = attempt_of(row.retry_count).get(),
-                trace_id = row.trace_id.log_field(),
-                "Task {} ({}) is not registered on this worker, no live worker that is not \
-                 draining registers it, claims queue {} and serves class {}, and its \
-                 no_capable_worker_grace_ms passed; it runs here and fails with \
-                 WORKER_RESOLUTION_ERROR",
-                row.id,
-                row.task_name,
-                row.queue_name,
-                row.execution.as_str(),
-            );
-            UnregisteredRowFate::Dispatched
-        }
-        UnregisteredReturn::NotHeld => UnregisteredRowFate::Lost,
-    }
-}
-
-/// Record `answer` for `task_name` in the answers of one pass, merged with
-/// the answer of an earlier row of the name ([`NameAnswer::merged`]).
-fn learn(answers: &mut HashMap<String, NameAnswer>, task_name: &str, answer: NameAnswer) {
-    let merged = match answers.remove(task_name) {
-        Some(earlier) => earlier.merged(answer),
-        None => answer,
-    };
-    let _previous = answers.insert(task_name.to_owned(), merged);
-}
-
-/// Drop the rows of paused or cancelled workflows; `telemetry` gets one
-/// `ClaimReleased` per dropped row. Only graph node tasks can belong to one,
-/// so a pass with none runs no statement. `turn` moves before the statement.
-async fn drop_non_runnable<S: ClaimPassSteps, T: StepTurn>(
-    steps: &S,
-    rows: Vec<ClaimedRow>,
-    telemetry: &WorkerTelemetry,
-    turn: &T,
-) -> Result<Vec<ClaimedRow>, BrokerError> {
-    let any_graph_node = rows.iter().any(|row| match row.task_origin {
-        TaskOrigin::GraphNode => true,
-        TaskOrigin::Plain => false,
-    });
-    match any_graph_node {
-        false => Ok(rows),
-        true => {
-            let claims: Vec<(Uuid, DateTime<Utc>)> =
-                rows.iter().map(|row| (row.id, row.claimed_at)).collect();
-            turn.step_starts();
-            let dropped = steps.non_runnable_workflow_tasks(&claims).await?;
-            let (released, runnable): (Vec<ClaimedRow>, Vec<ClaimedRow>) =
-                rows.into_iter().partition(|row| dropped.contains(&row.id));
-            for row in &released {
-                telemetry.released(
-                    row.id,
-                    &row.task_name,
-                    &row.queue_name,
-                    ReleaseReason::WorkflowNotRunnable,
+            Some(BeginAttemptOutcome::AlreadyBegun {
+                begun_at,
+                effective_deadline,
+                stop_requested,
+            }) => {
+                let prepared = build_prepared(
+                    request.worker_id,
+                    item.claimed,
+                    *begun_at,
+                    *effective_deadline,
+                    item.max_attempts,
+                    item.step_seq,
+                    item.trace_id,
+                    item.trace_carrier,
+                    item.rerun_root_task_run_id,
+                    item.decoded_input,
+                    item.options_encoded,
+                    *stop_requested,
                 );
+                if prepared.stop_requested_before_launch.is_some() {
+                    outcome.stopped_before_launch.push(prepared);
+                } else if prepared.decoded_input.is_some() {
+                    outcome.ready_to_dispatch.push(prepared);
+                } else {
+                    outcome.erased_input_begun.push(prepared);
+                }
             }
-            Ok(runnable)
-        }
-    }
-}
-
-/// Return each row whose class does not fit its registered task, in one
-/// release as `ISOLATED`. Rows that fit, and rows of a task this worker did
-/// not register, come back in their order. Logs one warning per returned
-/// row; `telemetry` gets one `ClaimReleased` per row that the release
-/// returned. `turn` moves before the release statement.
-async fn return_rows_of_another_class<S: ClaimPassSteps, T: StepTurn>(
-    steps: &S,
-    rows: Vec<ClaimedRow>,
-    registered: &RegisteredClasses,
-    telemetry: &WorkerTelemetry,
-    turn: &T,
-) -> Result<Vec<ClaimedRow>, BrokerError> {
-    let mut fitting = Vec::with_capacity(rows.len());
-    let mut mismatched: Vec<(ClaimedRow, Execution)> = Vec::new();
-    for row in rows {
-        match check_row_class(row.execution, &row.task_name, registered) {
-            RowClassCheck::Fits | RowClassCheck::TaskNotRegistered => fitting.push(row),
-            RowClassCheck::Mismatch {
-                registered_class, ..
-            } => mismatched.push((row, registered_class)),
-        }
-    }
-    if mismatched.is_empty() {
-        return Ok(fitting);
-    }
-    let claims: Vec<(Uuid, DateTime<Utc>)> = mismatched
-        .iter()
-        .map(|(row, _)| (row.id, row.claimed_at))
-        .collect();
-    turn.step_starts();
-    let outcomes = steps.return_as_isolated(&claims).await?;
-    for ((row, registered_class), (_, outcome)) in mismatched.iter().zip(&outcomes) {
-        let done = match outcome {
-            ReleaseOutcome::Released => {
-                telemetry.released(
-                    row.id,
-                    &row.task_name,
-                    &row.queue_name,
-                    ReleaseReason::ReturnedAsIsolated,
-                );
-                "wrote ISOLATED on the row and returned it to the queue"
+            Some(BeginAttemptOutcome::MissingLeaf { leaf_name }) => {
+                outcome
+                    .missing_leaf_task_run_ids
+                    .push((id, leaf_name.clone()));
+                outcome.reconciled_without_dispatch += 1;
             }
-            ReleaseOutcome::NotHeld => "the claim was lost, so the row was left as it is",
-        };
-        tracing::warn!(
-            task_id = %row.id,
-            attempt = attempt_of(row.retry_count).get(),
-            trace_id = row.trace_id.log_field(),
-            "Task {} ({}) stores execution {}, and the registered function is {} on this \
-             worker; {done}",
-            row.id,
-            row.task_name,
-            row.execution.as_str(),
-            registered_class.as_str(),
-        );
-    }
-    Ok(fitting)
-}
-
-/// The claim pass steps of a worker: the 0004 claim and release on the
-/// worker pool of its broker, the existing workflow filter, and the grace of
-/// a row that no worker can run (`no_capable_worker_grace_ms` of the worker
-/// config).
-pub struct BrokerClaimSteps {
-    broker: Arc<PostgresBroker>,
-    worker_id: String,
-    no_capable_worker_grace: NoCapableWorkerGraceMs,
-}
-
-impl BrokerClaimSteps {
-    pub fn new(
-        broker: Arc<PostgresBroker>,
-        worker_id: String,
-        no_capable_worker_grace: NoCapableWorkerGraceMs,
-    ) -> BrokerClaimSteps {
-        BrokerClaimSteps {
-            broker,
-            worker_id,
-            no_capable_worker_grace,
+            Some(_) | None => {
+                outcome.reconciled_without_dispatch += 1;
+            }
         }
     }
+
+    Ok(outcome)
 }
 
-impl ClaimPassSteps for BrokerClaimSteps {
-    async fn claim(&self, request: &ClaimPassRequest) -> Result<ClaimPass, BrokerError> {
-        let (open, _write) = self.broker.core_pools_for_write()?;
-        claim_pass(open.main(), self.broker.statement_log(), request).await
-    }
-
-    async fn non_runnable_workflow_tasks(
-        &self,
-        claims: &[(Uuid, DateTime<Utc>)],
-    ) -> Result<Vec<Uuid>, BrokerError> {
-        self.broker
-            .filter_non_runnable_workflow_tasks(claims, &self.worker_id)
-            .await
-    }
-
-    /// One return statement per [`MAX_RELEASED_CLAIMS`] claims; each row
-    /// gets its own random share of the reclaim jitter.
-    async fn return_unregistered(
-        &self,
-        claims: &[(Uuid, DateTime<Utc>)],
-    ) -> Result<Vec<(Uuid, UnregisteredReturn)>, BrokerError> {
-        let (open, _write) = self.broker.core_pools_for_write()?;
-        let mut outcomes = Vec::with_capacity(claims.len());
-        for chunk in claims.chunks(MAX_RELEASED_CLAIMS) {
-            let batch = ReleaseBatch::new(chunk).expect(
-                "one claim pass returns each task once, and a chunk holds at most \
-                 MAX_RELEASED_CLAIMS claims",
-            );
-            // The thread's generator is not Send: it ends before the await.
-            let reclaim_delays_s: Vec<f64> = {
-                let mut random = rand::rng();
-                chunk
-                    .iter()
-                    .map(|_| unregistered_reclaim_delay_seconds(random.random_range(0.0..=1.0)))
-                    .collect()
-            };
-            let command = ReturnUnregistered {
-                worker_id: self.worker_id.clone(),
-                batch,
-                reclaim_delays_s,
-                no_capable_worker_grace: self.no_capable_worker_grace,
-            };
-            outcomes.extend(
-                release_unregistered_claims(open.main(), self.broker.statement_log(), &command)
-                    .await?,
-            );
-        }
-        Ok(outcomes)
-    }
-
-    /// One release statement per [`MAX_RELEASED_CLAIMS`] claims.
-    async fn return_as_isolated(
-        &self,
-        claims: &[(Uuid, DateTime<Utc>)],
-    ) -> Result<Vec<(Uuid, ReleaseOutcome)>, BrokerError> {
-        let (open, _write) = self.broker.core_pools_for_write()?;
-        let mut outcomes = Vec::with_capacity(claims.len());
-        for chunk in claims.chunks(MAX_RELEASED_CLAIMS) {
-            let batch = ReleaseBatch::new(chunk).expect(
-                "one claim pass returns each task once, and a chunk holds at most \
-                 MAX_RELEASED_CLAIMS claims",
-            );
-            let command = ReleaseClaims {
-                worker_id: self.worker_id.clone(),
-                batch,
-                placement: ReleasePlacement::Isolated,
-            };
-            outcomes
-                .extend(release_claims(open.main(), self.broker.statement_log(), &command).await?);
-        }
-        Ok(outcomes)
+#[allow(clippy::too_many_arguments)]
+fn build_prepared(
+    worker_id: i32,
+    claimed: ClaimedAttempt,
+    begun_at: DateTime<Utc>,
+    effective_deadline: Option<DateTime<Utc>>,
+    max_attempts: i16,
+    step_seq: Option<i32>,
+    trace_id: Option<Uuid>,
+    trace_carrier: Option<String>,
+    rerun_root_task_run_id: Option<Uuid>,
+    decoded_input: Option<Vec<u8>>,
+    options_encoded: Vec<u8>,
+    stop_requested_before_launch: Option<StopRequestFacts>,
+) -> PreparedBegunAttempt {
+    PreparedBegunAttempt {
+        task_run_id: claimed.task_run_id,
+        worker_id,
+        claim_generation: claimed.claim_generation,
+        attempt: claimed.attempt,
+        max_attempts,
+        origin: claimed.origin,
+        retention_class_id: claimed.retention_class_id,
+        route_id: claimed.route_id,
+        queue_id: claimed.queue_id,
+        execution_mode: claimed.execution_mode,
+        task_name_id: claimed.task_name_id,
+        task_name: claimed.task_name,
+        priority: claimed.priority,
+        claims: claimed.claims,
+        suspect_count: claimed.suspect_count,
+        claimed_at: claimed.claimed_at,
+        begun_at,
+        lease_until: claimed.lease_until,
+        deadline: effective_deadline,
+        workflow_run_id: claimed.workflow_run_id,
+        step_seq,
+        trace_id,
+        trace_carrier,
+        rerun_root_task_run_id,
+        decoded_input,
+        options_encoded,
+        stop_requested_before_launch,
     }
 }

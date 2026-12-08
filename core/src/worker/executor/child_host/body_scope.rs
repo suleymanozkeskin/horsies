@@ -33,11 +33,54 @@ use uuid::Uuid;
 
 use super::run::RunFacts;
 use super::run_work::CancelCause;
-use crate::broker::claims::RunWorkflow;
 use crate::core::task::error::TaskErrorCode;
 use crate::core::task::fn_trait::RawTaskResult;
 use crate::events::{AttemptNumber, RunTrace};
 use crate::Execution;
+
+/// Non-negative workflow node/step index carried by span attribution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct WorkflowNodeIndex(i32);
+
+impl WorkflowNodeIndex {
+    /// Smallest valid node index (0).
+    pub const SMALLEST: Self = Self(0);
+
+    /// Raw signed integer value.
+    pub fn as_i32(self) -> i32 {
+        self.0
+    }
+}
+
+/// Refusal of a negative [`WorkflowNodeIndex`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("workflow node index must be non-negative, got {0}")]
+pub struct NegativeWorkflowNodeIndex(pub i32);
+
+impl TryFrom<i32> for WorkflowNodeIndex {
+    type Error = NegativeWorkflowNodeIndex;
+
+    fn try_from(value: i32) -> Result<Self, Self::Error> {
+        if value < 0 {
+            Err(NegativeWorkflowNodeIndex(value))
+        } else {
+            Ok(Self(value))
+        }
+    }
+}
+
+/// Whether a run is linked to a workflow node for telemetry span attribution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunWorkflow {
+    /// A standalone task run not linked to a workflow node.
+    NotInWorkflow,
+    /// A task run linked to a workflow node.
+    InWorkflow {
+        workflow_id: Uuid,
+        node_index: WorkflowNodeIndex,
+        root_workflow_id: Uuid,
+    },
+}
 
 /// What the host does around each task body of a child.
 #[derive(Clone)]
@@ -226,12 +269,13 @@ impl BodyScope {
             BodyScope::NoScope => OpenBody::Unscoped,
             BodyScope::Spans(spans) => {
                 let carrier = BodyCarrier::of_trace(facts.task_id, source.trace);
+                let worker_id = facts.worker_id.to_string();
                 let run = BodyRun {
                     task_id: facts.task_id,
                     task_name: &facts.task_name,
                     queue_name: facts.queue_name.as_str(),
                     attempt: facts.attempt,
-                    worker_id: &facts.worker_id,
+                    worker_id: &worker_id,
                     execution,
                     workflow: source.workflow,
                     carrier: &carrier,

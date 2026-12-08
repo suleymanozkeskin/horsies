@@ -4,9 +4,48 @@
 //! - A shared class: every seat of a slot that is booting, open or retiring;
 //!   the runs of a closing slot; nothing for a down slot.
 
+use std::collections::BTreeMap;
+
 use super::dispatch::ExecutionClass;
 use super::route::{ClaimPlan, ClaimRoute};
-use crate::broker::claims::ClaimClasses;
+
+/// A route referenced a budget class that has no configured capacity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("route for {class} targets unheld budget {budget}")]
+pub struct UnheldBudget {
+    pub class: ExecutionClass,
+    pub budget: ExecutionClass,
+}
+
+/// Active budgets and class routes advertised by a worker on a claim pass.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaimClasses {
+    budgets: BTreeMap<ExecutionClass, u32>,
+    routes: BTreeMap<ExecutionClass, ExecutionClass>,
+}
+
+impl ClaimClasses {
+    /// Builds validated class budgets and routes: every route target must exist in `budgets`.
+    pub fn new(
+        budgets: BTreeMap<ExecutionClass, u32>,
+        routes: BTreeMap<ExecutionClass, ExecutionClass>,
+    ) -> Result<Self, UnheldBudget> {
+        for (&class, &budget) in &routes {
+            if !budgets.contains_key(&budget) {
+                return Err(UnheldBudget { class, budget });
+            }
+        }
+        Ok(Self { budgets, routes })
+    }
+
+    pub fn budgets(&self) -> &BTreeMap<ExecutionClass, u32> {
+        &self.budgets
+    }
+
+    pub fn routes(&self) -> &BTreeMap<ExecutionClass, ExecutionClass> {
+        &self.routes
+    }
+}
 
 /// The service state of one slot, as the claim sees it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

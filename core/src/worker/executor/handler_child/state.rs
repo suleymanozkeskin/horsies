@@ -9,7 +9,8 @@ use tokio::sync::watch;
 
 use crate::worker::executor::protocol::ProcessId;
 use crate::worker::executor::supervisor::{BootFailureCause, LossCause};
-use crate::worker::metrics_endpoint::TELEMETRY_PART_DOWN;
+
+const TELEMETRY_PART_DOWN: &str = "down";
 
 /// The state of the handler child of a worker.
 #[derive(Debug, Clone, PartialEq, Eq)]

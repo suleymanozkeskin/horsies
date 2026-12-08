@@ -23,7 +23,6 @@ use super::metadata::{
 };
 use super::values::{DispatchNumber, MemoryLimit, RefusalReason, TaskInputText};
 use super::PROTOCOL_VERSION;
-use crate::broker::OrphanSelfHeal;
 use crate::core::codec::check_json_text;
 use crate::core::config::socket::{TcpKeepalivesConfig, TcpUserTimeoutConfig};
 use crate::core::config::{PostgresConfig, PostgresConfigError, SessionDatabase};
@@ -86,55 +85,16 @@ impl ChildLogLevel {
     }
 }
 
-/// Where a claimed task comes from: a plain task, or a node of a graph.
-/// A graph node task finishes its node in phase 2. The run frames do not
-/// carry it: the start statement (`horsies_start_attempt`) reads it from
-/// the locked row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(schemars::JsonSchema))]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum TaskOrigin {
-    Plain,
-    GraphNode,
-}
-
-/// The stored text of a task origin is not one this worker decodes.
+/// Optional database settings sent in [`InitFrame`] when the child requires a
+/// database pool (for example workflow wake-up children).
+///
+/// Plain task children receive `database: None` and open zero database
+/// connections.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UnknownTaskOrigin {
-    pub text: String,
-}
-
-impl std::fmt::Display for UnknownTaskOrigin {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            formatter,
-            "task_origin '{}' is not PLAIN or GRAPH_NODE",
-            self.text,
-        )
-    }
-}
-
-impl std::error::Error for UnknownTaskOrigin {}
-
-impl TaskOrigin {
-    /// The text stored in `horsies_tasks.task_origin`.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Plain => "PLAIN",
-            Self::GraphNode => "GRAPH_NODE",
-        }
-    }
-
-    /// Decodes the stored text. Any other text is an error that names it.
-    pub fn parse(text: &str) -> Result<Self, UnknownTaskOrigin> {
-        match text {
-            "PLAIN" => Ok(Self::Plain),
-            "GRAPH_NODE" => Ok(Self::GraphNode),
-            other => Err(UnknownTaskOrigin {
-                text: other.to_owned(),
-            }),
-        }
-    }
+pub struct ChildDatabaseInit {
+    pub database_url: DatabaseUrl,
+    /// The settings of each connection of the child's pool.
+    pub connection: ChildConnection,
 }
 
 /// What a Python child imports before it reports ready.
@@ -291,9 +251,9 @@ impl Default for ChildConnection {
 pub struct InitFrame {
     pub program: ChildProgram,
     pub log_level: ChildLogLevel,
-    pub database_url: DatabaseUrl,
-    /// The settings of each connection of the child's pool.
-    pub connection: ChildConnection,
+    /// Present only when the child opens its own database pool; `None` for
+    /// plain task children (zero child database connections).
+    pub database: Option<ChildDatabaseInit>,
     pub process_name: String,
     pub child_kind: ChildKind,
 }
@@ -343,29 +303,29 @@ pub enum SharedWork {
     Refusal(StoredOptionsRefusal),
 }
 
-/// Run one task in an isolated child. The body is the task input.
+/// Run one already-begun attempt in an isolated child. The body is the decoded task input.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunFrame {
     pub task_id: Uuid,
     pub task_name: String,
     /// The queue of the task row.
     pub queue_name: QueueName,
-    /// The attempt that the claim runs: the retry count of the row plus 1.
+    /// The attempt number (`1..=32767`).
     pub attempt: AttemptNumber,
-    /// The retry budget of the task row (`max_retries`), from 0.
+    /// The retry budget (`max_attempts - 1`).
     pub max_retries: MaxRetries,
-    /// The worker that holds the claim. The child fences each write of the
-    /// attempt on it and on `claimed_at`.
-    pub worker_id: String,
-    /// The claim generation: the `claimed_at` that the claim returned.
-    pub claimed_at: DateTime<Utc>,
-    /// Whether the stop before start of a workflow task cancels the task
-    /// when no node links it live (the app's
-    /// `terminate_orphaned_workflow_tasks`).
-    pub orphan_self_heal: OrphanSelfHeal,
+    /// Registered numeric worker id that owns the begun attempt.
+    pub worker_id: i32,
+    /// Monotonic `horsies_claim_generation` fence committed by parent batch `begin`.
+    pub claim_generation: i64,
+    /// Committed `begun_at` timestamp from parent batch `begin`.
+    pub begun_at: DateTime<Utc>,
+    /// Partition retention class id of the task run.
+    pub retention_class_id: i16,
+    /// Task run origin (`1..=7`).
+    pub origin: i16,
     pub work: IsolatedWork,
-    /// The trace carrier that the send stored on the task row. The child
-    /// extracts it with the app's propagator.
+    /// The trace carrier that the send stored on the task row.
     pub trace: RunTrace,
     pub input: TaskInputText,
 }
@@ -378,8 +338,8 @@ impl RunFrame {
     }
 }
 
-/// Run one task on a free seat of a shared child. Every frame of the child
-/// about this run carries `dispatch`. The body is the task input.
+/// Run one already-begun attempt on a free seat of a shared child. Every frame
+/// of the child about this run carries `dispatch`. The body is the decoded task input.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SharedRunFrame {
     pub dispatch: DispatchNumber,
@@ -391,10 +351,16 @@ pub struct SharedRunFrame {
     pub attempt: AttemptNumber,
     /// As [`RunFrame::max_retries`].
     pub max_retries: MaxRetries,
-    pub worker_id: String,
-    pub claimed_at: DateTime<Utc>,
-    /// As [`RunFrame::orphan_self_heal`].
-    pub orphan_self_heal: OrphanSelfHeal,
+    /// As [`RunFrame::worker_id`].
+    pub worker_id: i32,
+    /// As [`RunFrame::claim_generation`].
+    pub claim_generation: i64,
+    /// As [`RunFrame::begun_at`].
+    pub begun_at: DateTime<Utc>,
+    /// As [`RunFrame::retention_class_id`].
+    pub retention_class_id: i16,
+    /// As [`RunFrame::origin`].
+    pub origin: i16,
     pub work: SharedWork,
     /// As [`RunFrame::trace`].
     pub trace: RunTrace,
@@ -421,11 +387,15 @@ pub enum CancelTarget {
 /// Why the parent stops a run with `cancel_run`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CancelRunCause {
-    /// An operator cancelled the task: the cancel statement moved its row to
-    /// history and recorded the attempt as `CANCELLED`.
+    /// An operator cancelled the task run (`stop_cause = 3`).
     Operator,
-    /// The claim of the run is lost: recovery or another claim took the
-    /// task. The writes of the run are refused by the fence.
+    /// Owning workflow run entered ending (`stop_cause = 4`).
+    WorkflowEnding,
+    /// Owning workflow code called `stop_steps` (`stop_cause = 6`).
+    WorkflowStopSteps,
+    /// Another run cancelled the task run (`stop_cause = 7`).
+    RunCancel,
+    /// The claim fence of the attempt was lost.
     ClaimLost,
 }
 
@@ -433,6 +403,9 @@ impl CancelRunCause {
     fn as_str(self) -> &'static str {
         match self {
             Self::Operator => "operator",
+            Self::WorkflowEnding => "workflow_ending",
+            Self::WorkflowStopSteps => "workflow_stop_steps",
+            Self::RunCancel => "run_cancel",
             Self::ClaimLost => "claim_lost",
         }
     }
@@ -523,14 +496,19 @@ fn protocol_refusal(check: ProtocolCheck) -> ParentFrameRefusal {
 // ---------------------------------------------------------------------------
 
 #[derive(Serialize)]
+struct DatabaseInitWire<'a> {
+    database_url: &'a str,
+    connection: ConnectionWire<'a>,
+}
+
+#[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum ParentWire<'a> {
     Init {
         protocol: u32,
         program: ProgramWire<'a>,
         log_level: &'static str,
-        database_url: &'a str,
-        connection: ConnectionWire<'a>,
+        database: Option<DatabaseInitWire<'a>>,
         process_name: &'a str,
         child_kind: ChildKindWire,
     },
@@ -540,9 +518,11 @@ enum ParentWire<'a> {
         queue_name: &'a str,
         attempt: u32,
         max_retries: u32,
-        worker_id: &'a str,
-        claimed_at: String,
-        orphan_self_heal: bool,
+        worker_id: i32,
+        claim_generation: i64,
+        begun_at: String,
+        retention_class_id: i16,
+        origin: i16,
         work: IsolatedWorkWire<'a>,
         trace: TraceWire<'a>,
         run_lease: RunLeaseWire,
@@ -554,9 +534,11 @@ enum ParentWire<'a> {
         queue_name: &'a str,
         attempt: u32,
         max_retries: u32,
-        worker_id: &'a str,
-        claimed_at: String,
-        orphan_self_heal: bool,
+        worker_id: i32,
+        claim_generation: i64,
+        begun_at: String,
+        retention_class_id: i16,
+        origin: i16,
         work: SharedWorkWire<'a>,
         trace: TraceWire<'a>,
         run_lease: RunLeaseWire,
@@ -707,14 +689,6 @@ enum SharedWorkWire<'a> {
     Refusal {
         refusal: RefusalWire<'a>,
     },
-}
-
-/// The wire flag of an orphan self-heal: `true` for on. Pure.
-fn self_heal_flag(self_heal: OrphanSelfHeal) -> bool {
-    match self_heal {
-        OrphanSelfHeal::On => true,
-        OrphanSelfHeal::Off => false,
-    }
 }
 
 fn program_wire(program: &ChildProgram) -> ProgramWire<'_> {
@@ -878,8 +852,10 @@ pub fn encode_parent_frame(frame: &ParentFrame) -> Result<EncodedFrame<'_>, Fram
                 protocol: PROTOCOL_VERSION,
                 program: program_wire(&init.program),
                 log_level: init.log_level.as_str(),
-                database_url: init.database_url.as_str(),
-                connection: connection_wire(&init.connection),
+                database: init.database.as_ref().map(|db| DatabaseInitWire {
+                    database_url: db.database_url.as_str(),
+                    connection: connection_wire(&db.connection),
+                }),
                 process_name: &init.process_name,
                 child_kind: child_kind_wire(init.child_kind),
             },
@@ -892,11 +868,11 @@ pub fn encode_parent_frame(frame: &ParentFrame) -> Result<EncodedFrame<'_>, Fram
                 queue_name: run.queue_name.as_str(),
                 attempt: run.attempt.get(),
                 max_retries: run.max_retries.get(),
-                worker_id: &run.worker_id,
-                // The claim generation keeps every sub-second digit, so the
-                // child fences on the exact value.
-                claimed_at: time_text(&run.claimed_at),
-                orphan_self_heal: self_heal_flag(run.orphan_self_heal),
+                worker_id: run.worker_id,
+                claim_generation: run.claim_generation,
+                begun_at: time_text(&run.begun_at),
+                retention_class_id: run.retention_class_id,
+                origin: run.origin,
                 work: isolated_work_wire(&run.work),
                 trace: trace_wire(&run.trace),
                 run_lease: run_lease_wire(*run_lease),
@@ -911,9 +887,11 @@ pub fn encode_parent_frame(frame: &ParentFrame) -> Result<EncodedFrame<'_>, Fram
                 queue_name: run.queue_name.as_str(),
                 attempt: run.attempt.get(),
                 max_retries: run.max_retries.get(),
-                worker_id: &run.worker_id,
-                claimed_at: time_text(&run.claimed_at),
-                orphan_self_heal: self_heal_flag(run.orphan_self_heal),
+                worker_id: run.worker_id,
+                claim_generation: run.claim_generation,
+                begun_at: time_text(&run.begun_at),
+                retention_class_id: run.retention_class_id,
+                origin: run.origin,
                 work: shared_work_wire(&run.work),
                 trace: trace_wire(&run.trace),
                 run_lease: run_lease_wire(*run_lease),
@@ -1032,13 +1010,27 @@ fn decode_run_lease(lease: &Fields<'_>) -> Result<RunLease, MalformedFrame> {
     }
 }
 
-/// The `cause` of a `cancel_run` frame: `operator` or `claim_lost`.
+/// The `cause` of a `cancel_run` frame.
 fn decode_cancel_run_cause(fields: &Fields<'_>) -> Result<CancelRunCause, MalformedFrame> {
     match fields.text("cause")? {
         "operator" => Ok(CancelRunCause::Operator),
+        "workflow_ending" => Ok(CancelRunCause::WorkflowEnding),
+        "workflow_stop_steps" => Ok(CancelRunCause::WorkflowStopSteps),
+        "run_cancel" => Ok(CancelRunCause::RunCancel),
         "claim_lost" => Ok(CancelRunCause::ClaimLost),
-        _ => Err(fields.broken_rule("cause", "is not one of operator, claim_lost")),
+        _ => Err(fields.broken_rule(
+            "cause",
+            "is not one of operator, workflow_ending, workflow_stop_steps, run_cancel, claim_lost",
+        )),
     }
+}
+
+fn decode_database_init(db: &Fields<'_>) -> Result<ChildDatabaseInit, MalformedFrame> {
+    db.only(&["database_url", "connection"])?;
+    Ok(ChildDatabaseInit {
+        database_url: DatabaseUrl::new(db.owned_text("database_url")?),
+        connection: decode_connection(&db.object("connection")?)?,
+    })
 }
 
 fn decode_init(fields: &Fields<'_>) -> Result<InitFrame, MalformedFrame> {
@@ -1047,16 +1039,18 @@ fn decode_init(fields: &Fields<'_>) -> Result<InitFrame, MalformedFrame> {
         "protocol",
         "program",
         "log_level",
-        "database_url",
-        "connection",
+        "database",
         "process_name",
         "child_kind",
     ])?;
+    let database = match fields.optional_object("database")? {
+        Some(db_fields) => Some(decode_database_init(&db_fields)?),
+        None => None,
+    };
     Ok(InitFrame {
         program: decode_program(&fields.object("program")?)?,
         log_level: decode_log_level(fields)?,
-        database_url: DatabaseUrl::new(fields.owned_text("database_url")?),
-        connection: decode_connection(&fields.object("connection")?)?,
+        database,
         process_name: fields.owned_text("process_name")?,
         child_kind: decode_child_kind(&fields.object("child_kind")?)?,
     })
@@ -1319,6 +1313,14 @@ fn is_carrier_object(text: &str) -> bool {
     check_json_text(text).is_ok() && serde_json::from_str::<BTreeMap<String, String>>(text).is_ok()
 }
 
+fn decode_origin(fields: &Fields<'_>) -> Result<i16, MalformedFrame> {
+    let origin = fields.positive_i16("origin")?;
+    if !(1..=7).contains(&origin) {
+        return Err(fields.out_of_bounds("origin"));
+    }
+    Ok(origin)
+}
+
 fn decode_run(fields: &Fields<'_>, body: Vec<u8>) -> Result<RunFrame, MalformedFrame> {
     fields.only(&[
         "kind",
@@ -1328,8 +1330,10 @@ fn decode_run(fields: &Fields<'_>, body: Vec<u8>) -> Result<RunFrame, MalformedF
         "attempt",
         "max_retries",
         "worker_id",
-        "claimed_at",
-        "orphan_self_heal",
+        "claim_generation",
+        "begun_at",
+        "retention_class_id",
+        "origin",
         "work",
         "trace",
         "run_lease",
@@ -1340,9 +1344,11 @@ fn decode_run(fields: &Fields<'_>, body: Vec<u8>) -> Result<RunFrame, MalformedF
         queue_name: fields.bounded_text("queue_name")?,
         attempt: config_count(fields, "attempt")?,
         max_retries: config_count(fields, "max_retries")?,
-        worker_id: fields.owned_text("worker_id")?,
-        claimed_at: fields.time("claimed_at")?,
-        orphan_self_heal: OrphanSelfHeal::of_recovery_flag(fields.flag("orphan_self_heal")?),
+        worker_id: fields.positive_i32("worker_id")?,
+        claim_generation: fields.positive_i64("claim_generation")?,
+        begun_at: fields.time("begun_at")?,
+        retention_class_id: fields.positive_i16("retention_class_id")?,
+        origin: decode_origin(fields)?,
         work: decode_isolated_work(&fields.object("work")?)?,
         trace: decode_trace(&fields.object("trace")?)?,
         input: TaskInputText::new(text_body(body)?),
@@ -1359,8 +1365,10 @@ fn decode_shared_run(fields: &Fields<'_>, body: Vec<u8>) -> Result<SharedRunFram
         "attempt",
         "max_retries",
         "worker_id",
-        "claimed_at",
-        "orphan_self_heal",
+        "claim_generation",
+        "begun_at",
+        "retention_class_id",
+        "origin",
         "work",
         "trace",
         "run_lease",
@@ -1372,9 +1380,11 @@ fn decode_shared_run(fields: &Fields<'_>, body: Vec<u8>) -> Result<SharedRunFram
         queue_name: fields.bounded_text("queue_name")?,
         attempt: config_count(fields, "attempt")?,
         max_retries: config_count(fields, "max_retries")?,
-        worker_id: fields.owned_text("worker_id")?,
-        claimed_at: fields.time("claimed_at")?,
-        orphan_self_heal: OrphanSelfHeal::of_recovery_flag(fields.flag("orphan_self_heal")?),
+        worker_id: fields.positive_i32("worker_id")?,
+        claim_generation: fields.positive_i64("claim_generation")?,
+        begun_at: fields.time("begun_at")?,
+        retention_class_id: fields.positive_i16("retention_class_id")?,
+        origin: decode_origin(fields)?,
         work: decode_shared_work(&fields.object("work")?)?,
         trace: decode_trace(&fields.object("trace")?)?,
         input: TaskInputText::new(text_body(body)?),

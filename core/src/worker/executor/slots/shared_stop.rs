@@ -39,7 +39,7 @@
 
 use uuid::Uuid;
 
-use crate::broker::attempt_writes::RetryPlacement;
+use super::dispatch::RetryPlacement;
 use crate::worker::executor::protocol::{BlockedWhere, DispatchNumber, RunRef};
 
 /// What held a blocked event loop.

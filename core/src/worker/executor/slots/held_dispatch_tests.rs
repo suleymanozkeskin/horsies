@@ -10,9 +10,9 @@ use super::scripted::{
     STATE_WAIT,
 };
 use super::*;
+use crate::worker::cancel_router::LiveDispatches;
 use crate::worker::executor::protocol::ProcessId;
 use crate::worker::executor::supervisor::Spawner;
-use crate::worker::runner_beats::LiveDispatches;
 
 /// Python `test_a_slot_that_goes_down_holds_no_task`: the child of one slot
 /// dies in its task, and its replacement cannot boot for a cause that can

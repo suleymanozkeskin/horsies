@@ -131,17 +131,15 @@ mod event_batch;
 mod exit_codes;
 mod header;
 mod metadata;
-// Deferred to task-path phase
-// mod parent_frames;
+mod parent_frames;
 mod preload_frames;
 mod reader;
 mod task_origin;
 mod timing;
 mod values;
 
-// Deferred to task-path phase
-// #[cfg(test)]
-// mod tests;
+#[cfg(test)]
+mod tests;
 
 pub use bounds::{
     AsyncSeats, CancelGraceMs, ExecutorThreads, PoolMaxSize, PoolMinSize, RunLeaseMs, TaskSendPool,
@@ -174,6 +172,13 @@ pub use header::{
     FrameSizes, HEADER_BYTES, MAX_BODY_BYTES, MAX_META_BYTES, MIN_META_BYTES,
 };
 pub use metadata::{ExpectedType, MalformedFrame, ProtocolMismatch, ReceivedProtocol};
+pub use parent_frames::{
+    decode_parent_frame, encode_parent_frame, CancelRunCause, CancelTarget, ChildConnection,
+    ChildDatabaseInit, ChildKind, ChildLogLevel, ChildPool, ChildProgram, DatabaseUrl, EventsFrame,
+    HandlerChild, InitFrame, IsolatedChild, IsolatedWork, ParentFrame, ParentFrameRefusal,
+    PythonProgram, RunFrame, RunLease, ServerSessions, SharedAsyncChild, SharedRunFrame,
+    SharedThreadChild, SharedWork, StoredOptionsRefusal,
+};
 pub use preload_frames::{
     decode_preload_frame, encode_preload_frame, PreloadFrame, SPAWN_REQUEST_BYTE,
 };
@@ -196,4 +201,4 @@ pub use values::{
 
 /// The version of the frame content. `init` and `ready` carry it; a child
 /// or a parent that reads another number stops with a named mismatch.
-pub const PROTOCOL_VERSION: u32 = 10;
+pub const PROTOCOL_VERSION: u32 = 11;

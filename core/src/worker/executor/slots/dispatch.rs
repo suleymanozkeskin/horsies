@@ -6,7 +6,6 @@ use std::fmt;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::broker::attempt_writes::RetryPlacement;
 use crate::core::task::error::OperationalCode;
 use crate::events::{
     AttemptNumber, AttemptStart, LostClaimEnd, MaxRetries, OperatorCancelEnd, RunTrace,
@@ -14,11 +13,20 @@ use crate::events::{
 };
 use crate::telemetry::trace_carrier::StoredTraceId;
 use crate::worker::executor::protocol::{
-    BodyEnd, CancelledBody, FailureDetail, ProcessId, ResultEnvelopeText, RunEnd, StopReason,
-    TaskInputText, TaskTimeoutMs,
+    BodyEnd, CancelledBody, FailureDetail, ProcessId, ResultEnvelopeText, RunEnd, TaskInputText,
+    TaskTimeoutMs,
 };
 use crate::worker::executor::supervisor::ChildLost;
 use crate::worker::retry::StoredOptions;
+
+/// Where a failed attempt's retry should be placed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RetryPlacement {
+    /// Retry on the task's declared execution class route.
+    SameClass,
+    /// Promote retry onto the `ISOLATED` route (culprit isolation / solo-at-once probation).
+    Isolated,
+}
 
 /// The execution class of a task row: the class that the claim reads, the
 /// budget that claims it and the kind of child that runs it. It is the
@@ -85,9 +93,16 @@ pub struct ClaimedTask {
     pub task_id: Uuid,
     pub task_name: String,
     pub queue_name: String,
-    /// The claim generation: the `claimed_at` the claim set. Every write of
-    /// the attempt fences on it.
+    /// The timestamp when this attempt was claimed.
     pub claimed_at: DateTime<Utc>,
+    /// The monotonic 0.9.0 claim generation fence of this attempt.
+    pub claim_generation: i64,
+    /// The timestamp committed by parent batch `begin`.
+    pub begun_at: DateTime<Utc>,
+    /// The retention class partition key of the task run.
+    pub retention_class_id: i16,
+    /// The task run origin code (`1..=7`).
+    pub origin: i16,
     /// The class of the row. The budget that claimed it decides the child.
     pub execution: ExecutionClass,
     pub task_origin: TaskOrigin,
@@ -288,21 +303,11 @@ pub struct BodyReturn {
 }
 
 /// How one attempt ended in the executor. Each submitted task gets exactly
-/// one. The outcome writer maps it to one statement.
-///
-/// The three ends that a child reports (`StoppedBeforeRunning`, `Result`,
-/// `WorkerFailure`) come from its result frame
-/// ([`AttemptEnd::reported`]). A body that returned before its child was
-/// lost also ends as `Result` or `WorkerFailure`, with what it returned
-/// ([`AttemptEnd::returned`]). `start` is the start that the child reported
-/// for the attempt.
+/// one. The outcome writer maps it to a 0.9.0 end or release statement.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AttemptEnd {
     /// The task never reached a child; the row goes back to the queue.
     NotDispatched(NotRunCause),
-    /// The child stopped before it set the row RUNNING: the attempt did not
-    /// start.
-    StoppedBeforeRunning(StopReason),
     /// The task produced a result envelope: a value or a task error.
     Result {
         envelope: ResultEnvelopeText,
@@ -365,11 +370,9 @@ pub const LOST_CHILD_REASON_PREFIX: &str = "Worker child lost: ";
 
 impl AttemptEnd {
     /// The end that a result frame reports: `end`, with the start `start`
-    /// of the frame. The frame rules give a stop before running no start
-    /// (`NotReported`), so its end holds none. Pure.
+    /// of the frame. Pure.
     pub fn reported(end: RunEnd, start: AttemptStart) -> Self {
         match end {
-            RunEnd::StoppedBeforeRunning(reason) => Self::StoppedBeforeRunning(reason),
             RunEnd::Result(envelope) => Self::Result { envelope, start },
             RunEnd::WorkerFailure(detail) => Self::WorkerFailure { detail, start },
         }

@@ -1,37 +1,37 @@
-//! The producer handle of a child: task code that sends a task or starts a
-//! workflow sends through it (Python: `Horsies.set_task_send_pool` at the
-//! child's start, then `get_broker()` in task code).
+//! The producer configuration of a child process.
 //!
-//! The handle has the app's own producer settings, with the pool sized by
-//! the `task_send_pool` of the child's kind from the `init` frame: up to that
-//! many connections, no overflow (Python `PostgresConfig.with_exact_pool`).
-//! The child host publishes it once, before the start hook and the first
-//! run; it connects at its first operation.
+//! Task-only children open zero PostgreSQL connections on the plain task path;
+//! publishing the sized producer manifest records the app's task-send pool
+//! configuration for child code without opening any database connection.
 
 use std::sync::{Arc, OnceLock};
 
 use crate::broker::client_family::ClientFamily;
-use crate::broker::PoolProfile;
-use crate::handle::CoreConnection;
 use crate::manifest::{PoolConnections, PoolSize, ProducerManifest};
 use crate::worker::executor::protocol::{ChildKind, TaskSendPool};
 
-static CHILD_PRODUCER: OnceLock<Arc<CoreConnection>> = OnceLock::new();
+/// Producer settings published once by the child host at boot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChildProducerConfig {
+    pub manifest: ProducerManifest,
+    pub family: ClientFamily,
+}
 
-/// The producer handle of this process, if it is a worker child.
+static CHILD_PRODUCER: OnceLock<Arc<ChildProducerConfig>> = OnceLock::new();
+
+/// The producer configuration of this process, if it is a worker child.
 pub enum ChildProducer {
-    /// The child host published the handle: task code sends through it.
-    InChild(Arc<CoreConnection>),
-    /// No child host runs in this process: the app sends through its own
-    /// handle.
+    /// The child host published the configuration for this child process.
+    InChild(Arc<ChildProducerConfig>),
+    /// No child host runs in this process.
     NotInAChild,
 }
 
-/// The producer handle that the child host published in this process. Pure
-/// read; starts nothing.
+/// The producer configuration that the child host published in this process.
+/// Pure read; starts nothing and opens no database connection.
 pub fn child_producer() -> ChildProducer {
     match CHILD_PRODUCER.get() {
-        Some(handle) => ChildProducer::InChild(Arc::clone(handle)),
+        Some(config) => ChildProducer::InChild(Arc::clone(config)),
         None => ChildProducer::NotInAChild,
     }
 }
@@ -63,14 +63,13 @@ pub(super) fn task_send_manifest(
     manifest
 }
 
-/// Publish the producer handle of this child: `manifest` with the producer
-/// pools, writing as `family`, the client family of the binary. Starts
-/// nothing. The child host publishes once per process; a second publish is a
-/// defect of the host and crashes loud.
+/// Publish the producer configuration of this child: `manifest` and `family`.
+/// Starts nothing and opens no database connection. A second publish in the
+/// same process is a host defect and panics.
 pub(super) fn publish_child_producer(manifest: ProducerManifest, family: ClientFamily) {
-    let handle = Arc::new(CoreConnection::new(manifest, PoolProfile::Producer, family));
-    if CHILD_PRODUCER.set(handle).is_err() {
-        panic!("the producer handle of this child was published twice");
+    let config = Arc::new(ChildProducerConfig { manifest, family });
+    if CHILD_PRODUCER.set(config).is_err() {
+        panic!("the producer configuration of this child was published twice");
     }
 }
 
@@ -112,8 +111,6 @@ pub(crate) fn test_producer_manifest() -> ProducerManifest {
 mod tests {
     use super::*;
 
-    /// Python `with_exact_pool`: the task-send pool size, no overflow, and
-    /// every other setting of the app kept.
     #[test]
     fn the_task_send_manifest_is_the_app_s_with_an_exact_pool() {
         let app = test_producer_manifest();
@@ -128,9 +125,6 @@ mod tests {
         assert!(sized.send.retain_rerun_input_default);
     }
 
-    /// The task-send manifest keeps the app's declared app databases, so a
-    /// task body's send in the caller's transaction resolves the names that
-    /// the app declares.
     #[test]
     fn the_task_send_manifest_keeps_the_app_databases_of_the_app() {
         use crate::core::config::app_databases::{AppDatabaseLocation, AppDatabases};
@@ -142,18 +136,8 @@ mod tests {
         let connections = TaskSendPool::new(3).expect("3 is a task-send pool");
         let sized = task_send_manifest(&app, connections);
         assert_eq!(sized.app_databases, app.app_databases);
-        let handle = CoreConnection::new(sized, PoolProfile::Producer, ClientFamily::Rust);
-        assert_eq!(
-            handle
-                .app_database("core")
-                .expect("the child's handle declares core")
-                .name()
-                .as_str(),
-            "core"
-        );
     }
 
-    /// No child host runs in a test process, so nothing is published.
     #[test]
     fn a_process_with_no_child_host_has_no_child_producer() {
         assert!(matches!(child_producer(), ChildProducer::NotInAChild));

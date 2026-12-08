@@ -22,8 +22,8 @@ use super::seat_runs::{
     RunStopReport, RunWork, SeatRun, SeatRuns, SeenLoss, StopReportFrame,
 };
 use super::shared_stop::{ChildKill, LoopHolder};
+use super::RetryPlacement;
 use super::*;
-use crate::broker::attempt_writes::RetryPlacement;
 use crate::worker::executor::protocol::{
     BlockedWhere, BodyEnd, CancelGraceMs, ChildFrame, ProcessId, ReportedBootCause, RunRef,
     SharedWork,
@@ -444,7 +444,7 @@ async fn a_down_shared_child_counts_nothing() {
         isolated_config(shell(&idle_child(&isolated_init()))),
         Arc::clone(&board),
         spawner.handle(),
-        crate::worker::runner_beats::LiveDispatches::default(),
+        crate::worker::cancel_router::LiveDispatches::default(),
     );
     let shared = start_shared(&spawner, &board, shared_config(shell(&script), init));
 
@@ -623,7 +623,7 @@ async fn isolated_and_shared_slots_serve_side_by_side() {
         isolated_config(shell(&isolated_script)),
         Arc::clone(&board),
         spawner.handle(),
-        crate::worker::runner_beats::LiveDispatches::default(),
+        crate::worker::cancel_router::LiveDispatches::default(),
     );
     let shared_script = format!(
         "{}{}",

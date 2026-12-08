@@ -54,7 +54,7 @@ use super::defects::{
     count_defect, AfterDefect, CatchPanic, GenerationEnd, Served, SlotDefect, SlotDefects,
 };
 use super::dispatch::{AttemptEnd, AttemptLog, CancelledEnd, NotRunCause};
-use super::pool::{Answer, ExitNotSeen};
+use super::pool::{Answer, ExitNotSeen, SlotHeldChild};
 use super::replacement::{reason_of_loss, tell_replaced, ChildLeave, GenerationChild};
 use super::seat_runs::{
     check_due_backstop, end_at_late_backstop_exit, end_at_loss, end_past_deadlines, shared_recycle,
@@ -65,16 +65,16 @@ use super::seat_runs::{
 use super::shared::{Accepting, QueuedSeatRun, SharedPoolShared, Take};
 use crate::events::LostClaimEnd;
 use crate::telemetry::labels::ReplaceReason;
+use crate::worker::cancel_router::{
+    AttemptFenceKey, CancelBell, HeldDispatch, RegistryClosed, StopCause, StopTake,
+};
 use crate::worker::executor::protocol::{
-    CancelRunCause, CancelTarget, ChildAfterFrame, ChildFrame, EndProgressFrame, ParentFrame,
-    ProcessId, RunRef, SharedResultFrame,
+    CancelTarget, ChildAfterFrame, ChildFrame, EndProgressFrame, ParentFrame, ProcessId, RunRef,
+    SharedResultFrame,
 };
 use crate::worker::executor::supervisor::{
     log_core_stopped_child, ChildChannel, ChildExit, ChildLost, EndWithoutTask, ExitState,
     FrameWait, LossCause, MailboxBound, SendFailure,
-};
-use crate::worker::runner_beats::{
-    CancelBell, HeldChild, HeldDispatch, RegistryClosed, StopCause, StopTake,
 };
 
 /// Whether the runner beats of a run go on.
@@ -563,15 +563,12 @@ async fn send_run(pool: &SharedPoolShared, generation: &mut Generation, queued: 
         task_id: frame.task_id,
     };
     let channel = &generation.channel;
-    let child = HeldChild {
-        id: channel.id(),
-        pid: channel.pid(),
-        spawner: pool.spawner.clone(),
-        kill_mark: channel.kill_mark(),
-        cancel_bell: generation.cancel_bell.clone(),
-        run_lease_line: channel.run_lease_line(),
-    };
-    let held = match pool.live.hold(frame.task_id, frame.claimed_at, log, child) {
+    let child = SlotHeldChild::of(channel, &pool.spawner);
+    let held = match pool.live.hold(
+        AttemptFenceKey::new(frame.task_id, frame.claim_generation),
+        generation.cancel_bell.clone(),
+        Some(child),
+    ) {
         Ok(held) => held,
         Err(RegistryClosed) => {
             tracing::error!(
@@ -706,14 +703,10 @@ async fn send_cancels(kind: SharedChildKind, generation: &mut Generation) {
             }
         };
         log_stop_sent(run, log, cause, generation.channel.pid());
-        match cause {
-            StopCause::OperatorCancel => {}
-            StopCause::ClaimLost(_) => close_at_lost_claim(kind, generation, run, log),
+        if cause.is_claim_lost() {
+            close_at_lost_claim(kind, generation, run, log);
         }
-        let wire_cause = match cause {
-            StopCause::OperatorCancel => CancelRunCause::Operator,
-            StopCause::ClaimLost(_) => CancelRunCause::ClaimLost,
-        };
+        let wire_cause = cause.as_cancel_run_cause();
         let sent = generation
             .channel
             .send(&ParentFrame::CancelRun {
@@ -785,19 +778,22 @@ fn close_at_lost_claim(
 /// Log the stop that the slot sends to the child for the run `run`.
 fn log_stop_sent(run: RunRef, log: AttemptLog, cause: StopCause, pid: ProcessId) {
     match cause {
-        StopCause::OperatorCancel => tracing::info!(
+        StopCause::OperatorCancel
+        | StopCause::WorkflowEnding
+        | StopCause::WorkflowStopSteps
+        | StopCause::RunCancel => tracing::info!(
             task_id = %run.task_id,
             attempt = log.attempt.get(),
             trace_id = log.trace_id.log_field(),
             pid = pid.get(),
-            "an operator cancelled the task; sending the cancel to its child",
+            cause = ?cause,
+            "a stop was requested for the task; sending the cancel to its child",
         ),
-        StopCause::ClaimLost(evidence) => tracing::warn!(
+        StopCause::ClaimLost => tracing::warn!(
             task_id = %run.task_id,
             attempt = log.attempt.get(),
             trace_id = log.trace_id.log_field(),
             pid = pid.get(),
-            evidence = ?evidence,
             "the claim of the task is lost; sending the stop to its child",
         ),
     }
@@ -1240,16 +1236,28 @@ fn answer_without_seen_exit(
         .partition(|seat| seat.report.stop_sent() != RunStopSent::NotSent);
     for seat in stopped {
         let end = match (seat.report.stop_sent(), kill) {
-            (RunStopSent::Sent(StopCause::OperatorCancel), KillSent::Sent(_)) => {
-                AttemptEnd::Cancelled(CancelledEnd::ChildKilled)
-            }
-            (RunStopSent::Sent(StopCause::OperatorCancel), KillSent::NotSent) => {
-                AttemptEnd::Cancelled(CancelledEnd::ChildLost)
-            }
-            (RunStopSent::Sent(StopCause::ClaimLost(_)), KillSent::Sent(_)) => {
+            (
+                RunStopSent::Sent(
+                    StopCause::OperatorCancel
+                    | StopCause::WorkflowEnding
+                    | StopCause::WorkflowStopSteps
+                    | StopCause::RunCancel,
+                ),
+                KillSent::Sent(_),
+            ) => AttemptEnd::Cancelled(CancelledEnd::ChildKilled),
+            (
+                RunStopSent::Sent(
+                    StopCause::OperatorCancel
+                    | StopCause::WorkflowEnding
+                    | StopCause::WorkflowStopSteps
+                    | StopCause::RunCancel,
+                ),
+                KillSent::NotSent,
+            ) => AttemptEnd::Cancelled(CancelledEnd::ChildLost),
+            (RunStopSent::Sent(StopCause::ClaimLost), KillSent::Sent(_)) => {
                 AttemptEnd::ClaimLost(LostClaimEnd::ChildKilled)
             }
-            (RunStopSent::Sent(StopCause::ClaimLost(_)), KillSent::NotSent) => {
+            (RunStopSent::Sent(StopCause::ClaimLost), KillSent::NotSent) => {
                 AttemptEnd::ClaimLost(LostClaimEnd::ChildLost)
             }
             (RunStopSent::NotSent, _) => {

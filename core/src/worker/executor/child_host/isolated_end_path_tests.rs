@@ -11,14 +11,12 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 
 use super::cancel_tests::{
-    async_task, blocking_task, context_with, returns_one, run_frame, ChildFrames,
+    async_task, begun_attempt, blocking_task, context_with, returns_one, run_frame, ChildFrames,
 };
 use super::end_path::{EndPathEntry, EndPathStep};
 use super::run_work::{end_path_step, enter_end_path, run_cancel_signal, CancelCause};
 use super::seats::{serve_isolated, TaskServeEnd};
-use super::start_tests::{remove_task, seed_claimed};
 use crate::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, RawTaskResult};
-use crate::test_support::migrated_pool;
 use crate::worker::executor::protocol::{
     CancelRunCause, CancelTarget, CancelledBody, ChildFrame, IsolatedEndPathFrame, ParentFrame,
     RunEnd, RunLease,
@@ -191,14 +189,13 @@ async fn assert_latch_then_progress_then_result(
 /// result after both.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_async_body_that_latches_reports_its_end_path_before_its_result() {
-    let pool = migrated_pool().await;
-    let (task_id, generation) = seed_claimed(&pool, false).await;
-    let (context, child) = context_with(&pool, async_task(WorksInItsEndPath));
+    let (task_id, begun_at) = begun_attempt();
+    let (context, child) = context_with(async_task(WorksInItsEndPath));
     let (parent, mut frames) = mpsc::channel(16);
     let serve = serve_isolated(context, &mut frames);
     let script = async {
         parent
-            .send(run_of(task_id, generation))
+            .send(run_of(task_id, begun_at))
             .await
             .expect("the serve loop reads");
         let _child = assert_latch_then_progress_then_result(child, task_id).await;
@@ -210,20 +207,18 @@ async fn an_async_body_that_latches_reports_its_end_path_before_its_result() {
     let (end, ()) = tokio::join!(serve, script);
 
     assert_eq!(end, TaskServeEnd::Stopped);
-    remove_task(&pool, task_id).await;
 }
 
 /// A blocking body latches on its thread and reports the same frames.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_blocking_body_that_latches_reports_its_end_path_before_its_result() {
-    let pool = migrated_pool().await;
-    let (task_id, generation) = seed_claimed(&pool, false).await;
-    let (context, child) = context_with(&pool, blocking_task(BlockingWorksInItsEndPath));
+    let (task_id, begun_at) = begun_attempt();
+    let (context, child) = context_with(blocking_task(BlockingWorksInItsEndPath));
     let (parent, mut frames) = mpsc::channel(16);
     let serve = serve_isolated(context, &mut frames);
     let script = async {
         parent
-            .send(run_of(task_id, generation))
+            .send(run_of(task_id, begun_at))
             .await
             .expect("the serve loop reads");
         let _child = assert_latch_then_progress_then_result(child, task_id).await;
@@ -235,7 +230,6 @@ async fn a_blocking_body_that_latches_reports_its_end_path_before_its_result() {
     let (end, ()) = tokio::join!(serve, script);
 
     assert_eq!(end, TaskServeEnd::Stopped);
-    remove_task(&pool, task_id).await;
 }
 
 /// The latch is asked from another thread and answered on the thread of the
@@ -243,14 +237,13 @@ async fn a_blocking_body_that_latches_reports_its_end_path_before_its_result() {
 /// child): the frames are the same, the latch first, the result last.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_blocking_latch_asked_from_another_thread_reports_its_end_path_before_its_result() {
-    let pool = migrated_pool().await;
-    let (task_id, generation) = seed_claimed(&pool, false).await;
-    let (context, child) = context_with(&pool, blocking_task(EndPathAskedFromAnotherThread));
+    let (task_id, begun_at) = begun_attempt();
+    let (context, child) = context_with(blocking_task(EndPathAskedFromAnotherThread));
     let (parent, mut frames) = mpsc::channel(16);
     let serve = serve_isolated(context, &mut frames);
     let script = async {
         parent
-            .send(run_of(task_id, generation))
+            .send(run_of(task_id, begun_at))
             .await
             .expect("the serve loop reads");
         let _child = assert_latch_then_progress_then_result(child, task_id).await;
@@ -262,21 +255,19 @@ async fn a_blocking_latch_asked_from_another_thread_reports_its_end_path_before_
     let (end, ()) = tokio::join!(serve, script);
 
     assert_eq!(end, TaskServeEnd::Stopped);
-    remove_task(&pool, task_id).await;
 }
 
 /// An operator cancel in the end path: the end path reads the stop at its
 /// next step, and the run ends with `run_cancelled`, not with its result.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_operator_cancel_in_the_end_path_ends_the_run_cancelled() {
-    let pool = migrated_pool().await;
-    let (task_id, generation) = seed_claimed(&pool, false).await;
-    let (context, mut child) = context_with(&pool, async_task(WorksUntilStopped));
+    let (task_id, begun_at) = begun_attempt();
+    let (context, mut child) = context_with(async_task(WorksUntilStopped));
     let (parent, mut frames) = mpsc::channel(16);
     let serve = serve_isolated(context, &mut frames);
     let script = async {
         parent
-            .send(run_of(task_id, generation))
+            .send(run_of(task_id, begun_at))
             .await
             .expect("the serve loop reads");
         let latch = latch_frame(child.next().await, task_id);
@@ -308,7 +299,6 @@ async fn an_operator_cancel_in_the_end_path_ends_the_run_cancelled() {
         }
         other => panic!("expected run_cancelled, got {other:?}"),
     }
-    remove_task(&pool, task_id).await;
 }
 
 /// A stop that comes before the latch: the latch answers `AlreadyStopped`,
@@ -316,14 +306,13 @@ async fn an_operator_cancel_in_the_end_path_ends_the_run_cancelled() {
 /// `run_cancelled`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_latch_that_lost_to_a_stop_sends_no_frame() {
-    let pool = migrated_pool().await;
-    let (task_id, generation) = seed_claimed(&pool, false).await;
-    let (context, mut child) = context_with(&pool, async_task(LatchesAfterTheStop));
+    let (task_id, begun_at) = begun_attempt();
+    let (context, mut child) = context_with(async_task(LatchesAfterTheStop));
     let (parent, mut frames) = mpsc::channel(16);
     let serve = serve_isolated(context, &mut frames);
     let script = async {
         parent
-            .send(run_of(task_id, generation))
+            .send(run_of(task_id, begun_at))
             .await
             .expect("the serve loop reads");
         tokio::time::sleep(Duration::from_millis(500)).await;
@@ -345,5 +334,4 @@ async fn a_latch_that_lost_to_a_stop_sends_no_frame() {
 
     assert_eq!(end, TaskServeEnd::Stopped);
     assert!(matches!(frame, ChildFrame::RunCancelled(_)), "{frame:?}");
-    remove_task(&pool, task_id).await;
 }

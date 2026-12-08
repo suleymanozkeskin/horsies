@@ -18,9 +18,9 @@ use uuid::Uuid;
 
 use super::args::ChildArgs;
 use super::cancel_tests::{
-    async_task, async_work, blocking_task, context_with, dispatch, returns_one,
+    async_task, async_work, begun_attempt, blocking_task, context_with, dispatch, returns_one,
     run_frame as cancel_run_frame, shared_run_frame, thread_work, ChildFrames, LONG_TIMEOUT_MS,
-    TASK_NAME,
+    TASK_NAME, WORKER_ID,
 };
 use super::host::{run_child_host, ChildApp, ChildLogSetup, ChildStartHook};
 use super::host_core::HostCoreWatch;
@@ -34,19 +34,15 @@ use super::run_lease::{
 use super::seats::{
     serve_isolated, serve_shared_async, serve_shared_thread, PollWatch, TaskServeEnd,
 };
-use super::start_tests::{remove_task, seed_claimed};
-use crate::broker::OrphanSelfHeal;
 use crate::core::registry::task::TaskRegistry;
 use crate::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, RawTaskResult};
-use crate::events::{AttemptNumber, MaxRetries, QueueName, RunTrace};
+use crate::events::{AttemptNumber, AttemptStart, MaxRetries, QueueName, RunTrace};
 use crate::process_exit::{ExitDrain, ProcessExit};
-use crate::test_support::migrated_pool;
-use crate::test_support::sql::TestPool;
 use crate::worker::executor::protocol::{
-    decode_child_frame, encode_parent_frame, ChildConnection, ChildFrame, ChildKind, ChildLogLevel,
-    ChildPool, ChildProgram, DatabaseUrl, FrameReader, InitFrame, IsolatedChild, IsolatedWork,
-    ParentFrame, PoolMaxSize, PoolMinSize, ProcessId, RunFrame, RunLease, RunLeaseMs, RunRef,
-    TaskInputText, TaskSendPool, RUN_LEASE_ENDED_EXIT_CODE,
+    decode_child_frame, encode_parent_frame, ChildFrame, ChildKind, ChildLogLevel, ChildPool,
+    ChildProgram, FrameReader, InitFrame, IsolatedChild, IsolatedWork, ParentFrame, PoolMaxSize,
+    PoolMinSize, ProcessId, RunEnd, RunFrame, RunLease, RunLeaseMs, RunRef, TaskInputText,
+    TaskSendPool, RUN_LEASE_ENDED_EXIT_CODE,
 };
 
 /// The lease of the probes that must end: short, and many watch ticks long.
@@ -61,10 +57,9 @@ const PROBE_LIVED_EXIT_CODE: i32 = 0;
 /// The longest run of a probe.
 const PROBE_WAIT: Duration = Duration::from_secs(20);
 const PROBE_ENV: &str = "HORSIES_TEST_RUN_LEASE_PROBE";
-/// The test database, the task and the claim generation of a serve probe.
-const PROBE_URL_ENV: &str = "HORSIES_TEST_RUN_LEASE_PROBE_URL";
+/// The task and begin time of a serve probe.
 const PROBE_TASK_ID_ENV: &str = "HORSIES_TEST_RUN_LEASE_PROBE_TASK_ID";
-const PROBE_CLAIMED_AT_ENV: &str = "HORSIES_TEST_RUN_LEASE_PROBE_CLAIMED_AT";
+const PROBE_BEGUN_AT_ENV: &str = "HORSIES_TEST_RUN_LEASE_PROBE_BEGUN_AT";
 /// The text a probe prints right before it sends the lease that must end
 /// it; the test counts the probe's time from the line that holds it (the
 /// test harness writes the name of the test at the start of that line).
@@ -217,9 +212,11 @@ fn run_frame(run_lease: RunLease) -> ParentFrame {
             queue_name: QueueName::cut("default"),
             attempt: AttemptNumber::SMALLEST,
             max_retries: MaxRetries::SMALLEST,
-            worker_id: "worker-1".to_owned(),
-            claimed_at: Utc.with_ymd_and_hms(2026, 12, 1, 9, 30, 0).unwrap(),
-            orphan_self_heal: OrphanSelfHeal::Off,
+            worker_id: WORKER_ID,
+            claim_generation: 1,
+            begun_at: Utc.with_ymd_and_hms(2026, 12, 1, 9, 30, 0).unwrap(),
+            retention_class_id: 1,
+            origin: 1,
             work: IsolatedWork::Run,
             trace: RunTrace::NoCarrier,
             input: TaskInputText::new("{}".to_owned()),
@@ -392,21 +389,19 @@ impl BlockingTaskFn for SleepsBlocking {
     }
 }
 
-/// The claimed row that a serve probe runs: the test database, the task and
-/// its claim generation, from the probe's environment.
+/// The begun attempt that a serve probe runs: task id and begin time, from
+/// the probe's environment (zero database connection).
 struct ProbeRow {
-    url: String,
     task_id: Uuid,
-    claimed_at: DateTime<Utc>,
+    begun_at: DateTime<Utc>,
 }
 
 fn probe_row() -> ProbeRow {
     let read = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} is set"));
     ProbeRow {
-        url: read(PROBE_URL_ENV),
         task_id: read(PROBE_TASK_ID_ENV).parse().expect("a task id"),
-        claimed_at: DateTime::parse_from_rfc3339(&read(PROBE_CLAIMED_AT_ENV))
-            .expect("a claim generation")
+        begun_at: DateTime::parse_from_rfc3339(&read(PROBE_BEGUN_AT_ENV))
+            .expect("a begin timestamp")
             .with_timezone(&Utc),
     }
 }
@@ -420,24 +415,22 @@ fn serve_run_frame(kind: ServeKind, row: &ProbeRow) -> ParentFrame {
     };
     match kind {
         ServeKind::Isolated => ParentFrame::Run {
-            run: cancel_run_frame(row.task_id, row.claimed_at),
+            run: cancel_run_frame(row.task_id, row.begun_at),
             run_lease,
         },
         ServeKind::SharedAsync => ParentFrame::SharedRun {
-            run: shared_run_frame(run, row.claimed_at, async_work(LONG_TIMEOUT_MS)),
+            run: shared_run_frame(run, row.begun_at, async_work(LONG_TIMEOUT_MS)),
             run_lease,
         },
         ServeKind::SharedThread => ParentFrame::SharedRun {
-            run: shared_run_frame(run, row.claimed_at, thread_work(LONG_TIMEOUT_MS)),
+            run: shared_run_frame(run, row.begun_at, thread_work(LONG_TIMEOUT_MS)),
             run_lease,
         },
     }
 }
 
-/// The body of a serve probe: the real serve loop of `kind` takes the run
-/// frame of the claimed row through the real control thread, with the
-/// lease watch on the runs that the serve loop holds. No renewal follows,
-/// so the watch ends the probe at the end of the lease.
+/// The body of a serve probe: zero database pool, real serve loop and lease
+/// watch.
 fn serve_probe(kind: ServeKind) {
     let row = probe_row();
     start_probe_timeout();
@@ -447,14 +440,11 @@ fn serve_probe(kind: ServeKind) {
         .build()
         .expect("the probe runtime starts");
     runtime.block_on(async move {
-        let pool = TestPool::connect(&row.url)
-            .await
-            .expect("the probe reaches the test database");
         let task = match kind {
             ServeKind::Isolated | ServeKind::SharedAsync => async_task(SleepsAsync),
             ServeKind::SharedThread => blocking_task(SleepsBlocking),
         };
-        let (context, _child_frames) = context_with(&pool, task);
+        let (context, _child_frames) = context_with(task);
         let exit = ProcessExit::Immediate(ExitDrain::OutputOnly);
         let (ours, parent) = UnixStream::pair().unwrap();
         let clock = RunLeaseClock::new();
@@ -542,7 +532,7 @@ fn write_parent_bytes(mut parent: &UnixStream, bytes: &[u8]) {
 /// socket of [`PROBE_SOCKET_FD_ENV`], with the test process as its worker
 /// parent, and one task of [`TASK_NAME`] whose body sleeps past every
 /// bound. It returns only when the child host returned.
-fn child_host_probe() {
+fn child_host_probe(fast_return: bool) {
     let fd = std::env::var(PROBE_SOCKET_FD_ENV)
         .expect("the socket descriptor is set")
         .parse()
@@ -550,8 +540,13 @@ fn child_host_probe() {
     // SAFETY: getppid takes no argument.
     let parent_pid = u32::try_from(unsafe { libc::getppid() }).expect("a parent pid");
     let mut registry = TaskRegistry::new();
+    let task = if fast_return {
+        async_task(ReturnsAsync)
+    } else {
+        async_task(SleepsAsync)
+    };
     registry
-        .register(TASK_NAME, async_task(SleepsAsync))
+        .register(TASK_NAME, task)
         .expect("one task registers");
     let app = ChildApp {
         registry: Arc::new(registry),
@@ -559,7 +554,7 @@ fn child_host_probe() {
         start_hook: ChildStartHook::NoHook,
         producer_manifest: super::producer::test_producer_manifest(),
         log_setup: ChildLogSetup::NoSetup,
-        family: crate::ClientFamily::Rust,
+        family: crate::broker::client_family::ClientFamily::Rust,
         body_scope: super::BodyScope::NoScope,
         handler_child: super::HandlerChildApp::without_handlers(),
         event_loop: super::EventLoopWatch::RuntimeOnly,
@@ -571,22 +566,25 @@ fn child_host_probe() {
         worker_pid: ProcessId::new(parent_pid).expect("a parent pid in bounds"),
     };
     let end = run_child_host(app, args);
+    if fast_return {
+        std::process::exit(end.exit_code());
+    }
     panic!("the child host returned {end:?} before the lease watch ended the probe");
 }
 
-/// The init frame of an isolated Rust child on the test database `url`.
-fn probe_init(url: &str) -> InitFrame {
+/// The init frame of an isolated plain-task Rust child: ZERO database
+/// configuration, ZERO child DB pool.
+fn probe_init() -> InitFrame {
     InitFrame {
         program: ChildProgram::Host,
         log_level: ChildLogLevel::Info,
-        database_url: DatabaseUrl::new(url.to_owned()),
-        connection: ChildConnection::default(),
+        database: None,
         process_name: "horsies-child".to_owned(),
         child_kind: ChildKind::Isolated(IsolatedChild {
             pool: ChildPool {
                 min_size: PoolMinSize::new(0).expect("a min_size"),
                 max_size: PoolMaxSize::new(1).expect("a max_size"),
-                check: true,
+                check: false,
             },
             task_send_pool: TaskSendPool::new(1).expect("a task send pool"),
         }),
@@ -636,7 +634,7 @@ fn exit_code_within(process: &mut std::process::Child, bound: Duration) -> Optio
 /// the init frame on the test database `url`, the wait for the ready
 /// frame, then the run frame of the claimed row `task_id` with the lease of
 /// [`SHORT_LEASE_MS`] and no renewal. The time counts from that send.
-fn run_child_host_probe(url: &str, task_id: Uuid, claimed_at: DateTime<Utc>) -> ProbeRun {
+fn run_child_host_probe(task_id: Uuid, begun_at: DateTime<Utc>) -> ProbeRun {
     let (parent, child_end) = UnixStream::pair().expect("a socket pair");
     let child_fd = child_end.as_raw_fd();
     let mut command = std::process::Command::new(std::env::current_exe().expect("the test binary"));
@@ -658,13 +656,13 @@ fn run_child_host_probe(url: &str, task_id: Uuid, claimed_at: DateTime<Utc>) -> 
     }
     let mut process = command.spawn().expect("the probe process runs");
     drop(child_end);
-    write_parent_frame(&parent, &ParentFrame::Init(probe_init(url)));
+    write_parent_frame(&parent, &ParentFrame::Init(probe_init()));
     until_ready(&parent);
     let sent = Instant::now();
     write_parent_frame(
         &parent,
         &ParentFrame::Run {
-            run: cancel_run_frame(task_id, claimed_at),
+            run: cancel_run_frame(task_id, begun_at),
             run_lease: lease_ms(SHORT_LEASE_MS),
         },
     );
@@ -675,70 +673,6 @@ fn run_child_host_probe(url: &str, task_id: Uuid, claimed_at: DateTime<Utc>) -> 
         code,
         after_lease_sent,
     }
-}
-
-/// How a run of the real child host ended: the child frames it sent after
-/// its ready frame, at most [`MAX_CHILD_FRAMES`], and its exit code.
-pub(super) struct ChildHostEnd {
-    pub(super) frames: Vec<ChildFrame>,
-    pub(super) code: Option<i32>,
-}
-
-/// Run the `child-host` probe as the worker parent of the real child host:
-/// the init frame on the test database `url`, the wait for the ready frame,
-/// then the run frame of the claimed row `task_id` with no run lease.
-/// Reads the child frames until the child closes its socket, then waits for
-/// its exit, each within [`PROBE_WAIT`]; a probe still running then is
-/// killed and has no exit code.
-pub(super) fn run_child_host_to_its_end(
-    url: &str,
-    task_id: Uuid,
-    claimed_at: DateTime<Utc>,
-) -> ChildHostEnd {
-    let (parent, child_end) = UnixStream::pair().expect("a socket pair");
-    let child_fd = child_end.as_raw_fd();
-    let mut command = std::process::Command::new(std::env::current_exe().expect("the test binary"));
-    let _command = command
-        .args(["--exact", PROBE_TEST, "--nocapture", "--test-threads=1"])
-        .env(PROBE_ENV, "child-host")
-        .env(PROBE_SOCKET_FD_ENV, child_fd.to_string())
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    // SAFETY: as in `run_child_host_probe`: fcntl only, in the forked child
-    // before exec, on a descriptor it inherited.
-    unsafe {
-        let _command = command.pre_exec(move || match libc::fcntl(child_fd, libc::F_SETFD, 0) {
-            -1 => Err(std::io::Error::last_os_error()),
-            _ => Ok(()),
-        });
-    }
-    let mut process = command.spawn().expect("the probe process runs");
-    drop(child_end);
-    write_parent_frame(&parent, &ParentFrame::Init(probe_init(url)));
-    until_ready(&parent);
-    write_parent_frame(
-        &parent,
-        &ParentFrame::Run {
-            run: cancel_run_frame(task_id, claimed_at),
-            run_lease: RunLease::NotEnforced,
-        },
-    );
-    let mut reader = FrameReader::new();
-    let mut stream = &parent;
-    let mut frames = Vec::new();
-    for _ in 0..MAX_CHILD_FRAMES {
-        let Ok(raw) = read_frame(&mut stream, &mut reader) else {
-            break;
-        };
-        match decode_child_frame(&raw.meta, raw.body) {
-            Ok(frame) => frames.push(frame),
-            Err(refusal) => panic!("the child host sent a frame that does not decode: {refusal}"),
-        }
-    }
-    let code = exit_code_within(&mut process, PROBE_WAIT);
-    drop(parent);
-    ChildHostEnd { frames, code }
 }
 
 /// A log that writes each error event to the standard error with one
@@ -903,7 +837,8 @@ fn run_lease_probe() {
         Some("host-link") => return host_link_probe(LinkProbeStderr::AsGiven),
         Some("host-link-stderr-full") => return host_link_probe(LinkProbeStderr::Full),
         Some("lease-ends-stderr-full") => return stderr_full_probe(),
-        Some("child-host") => return child_host_probe(),
+        Some("child-host") => return child_host_probe(false),
+        Some("child-host-zero-db") => return child_host_probe(true),
         Some("serve-isolated") => return serve_probe(ServeKind::Isolated),
         Some("serve-shared-async") => return serve_probe(ServeKind::SharedAsync),
         Some("serve-shared-thread") => return serve_probe(ServeKind::SharedThread),
@@ -1006,10 +941,10 @@ fn the_lease_end_line_is_shorter_than_one_atomic_pipe_write() {
 }
 
 /// The longest time from the end of a lease to the exit of the child that
-/// the tests accept: the stated budget of the exit, the kill margin that
-/// separates the parent's fail-closed window from the reaper.
+/// the tests accept: the minimum liveness margin separating self-stop from
+/// the reaper.
 fn exit_slack() -> Duration {
-    crate::worker::runner_beats::FAIL_CLOSED_KILL_MARGIN
+    Duration::from_millis(crate::core::config::recovery::LIVENESS_MARGIN_MIN_MS)
 }
 
 /// The probe ended with the run-lease code, no earlier than `lease_end`
@@ -1117,21 +1052,18 @@ fn a_child_whose_lease_is_not_enforced_lives_on() {
 /// A run that the real serve loop of `kind` took counts for the lease: with
 /// no renewal, the child ends at the end of the lease of its run frame.
 async fn a_run_of_the_serve_loop_ends_the_child_at_its_lease(kind: ServeKind) {
-    let pool = migrated_pool().await;
-    let (task_id, claimed_at) = seed_claimed(&pool, false).await;
+    let (task_id, begun_at) = begun_attempt();
     let env = [
-        (PROBE_URL_ENV, pool.url().to_owned()),
         (PROBE_TASK_ID_ENV, task_id.to_string()),
         (
-            PROBE_CLAIMED_AT_ENV,
-            claimed_at.to_rfc3339_opts(SecondsFormat::Micros, true),
+            PROBE_BEGUN_AT_ENV,
+            begun_at.to_rfc3339_opts(SecondsFormat::Micros, true),
         ),
     ];
     let run = tokio::task::spawn_blocking(move || probe_with(kind.case(), &env))
         .await
         .expect("the probe runner does not panic");
     assert_ended_at_lease(kind.case(), &run, Duration::from_millis(SHORT_LEASE_MS));
-    remove_task(&pool, task_id).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1151,17 +1083,83 @@ async fn a_run_of_the_shared_thread_serve_loop_ends_the_child_at_its_lease() {
 
 /// The real child host (`run_child_host`) counts the run of its serve loop
 /// in the runs that its lease watch reads: with no renewal, the child ends
-/// at the end of the lease of its run frame.
+/// at the end of the lease of its run frame, with zero database connection.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_child_host_counts_its_runs_for_its_lease_watch() {
-    let pool = migrated_pool().await;
-    let (task_id, claimed_at) = seed_claimed(&pool, false).await;
-    let url = pool.url().to_owned();
-    let run = tokio::task::spawn_blocking(move || run_child_host_probe(&url, task_id, claimed_at))
+    let (task_id, begun_at) = begun_attempt();
+    let run = tokio::task::spawn_blocking(move || run_child_host_probe(task_id, begun_at))
         .await
         .expect("the probe runner does not panic");
     assert_ended_at_lease("child-host", &run, Duration::from_millis(SHORT_LEASE_MS));
-    remove_task(&pool, task_id).await;
+}
+
+/// Protocol v11 plain task path: a real child host boots with
+/// `InitFrame { database: None, .. }`, opens ZERO database connections,
+/// executes an already-begun plain task, returns its result envelope with
+/// `begun_at`, and exits 0 on `Stop`.
+#[test]
+fn a_plain_task_child_executes_begun_attempt_with_zero_database_connection() {
+    let (task_id, begun_at) = (
+        Uuid::new_v4(),
+        Utc.with_ymd_and_hms(2026, 12, 8, 12, 0, 0).unwrap(),
+    );
+    let (parent, child_end) = UnixStream::pair().expect("a socket pair");
+    let child_fd = child_end.as_raw_fd();
+    let mut command = std::process::Command::new(std::env::current_exe().expect("the test binary"));
+    let _command = command
+        .args(["--exact", PROBE_TEST, "--nocapture", "--test-threads=1"])
+        .env(PROBE_ENV, "child-host-zero-db")
+        .env(PROBE_SOCKET_FD_ENV, child_fd.to_string())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    // SAFETY: fcntl clears FD_CLOEXEC on the inherited socket descriptor.
+    unsafe {
+        let _command = command.pre_exec(move || match libc::fcntl(child_fd, libc::F_SETFD, 0) {
+            -1 => Err(std::io::Error::last_os_error()),
+            _ => Ok(()),
+        });
+    }
+    let mut process = command.spawn().expect("the probe process runs");
+    drop(child_end);
+    write_parent_frame(&parent, &ParentFrame::Init(probe_init()));
+    until_ready(&parent);
+    write_parent_frame(
+        &parent,
+        &ParentFrame::Run {
+            run: cancel_run_frame(task_id, begun_at),
+            run_lease: RunLease::NotEnforced,
+        },
+    );
+    let mut reader = FrameReader::new();
+    let mut stream = &parent;
+    let raw = read_frame(&mut stream, &mut reader).expect("child sends result frame");
+    let frame = decode_child_frame(&raw.meta, raw.body).expect("result frame decodes");
+    match frame {
+        ChildFrame::Result(result) => {
+            assert_eq!(result.task_id, task_id);
+            assert_eq!(
+                result.started_at,
+                AttemptStart::Reported {
+                    started_at: begun_at
+                }
+            );
+            match result.end {
+                RunEnd::Result(envelope) => {
+                    assert_eq!(
+                        envelope.to_text(),
+                        r#"{"__h_task_result__":true,"ok":1,"err":null}"#
+                    );
+                }
+                other => panic!("expected result envelope, got {other:?}"),
+            }
+        }
+        other => panic!("expected Result frame, got {other:?}"),
+    }
+    write_parent_frame(&parent, &ParentFrame::Stop);
+    let code = exit_code_within(&mut process, PROBE_WAIT);
+    drop(parent);
+    assert_eq!(code, Some(0));
 }
 
 /// An async body that returns at once.
@@ -1204,13 +1202,12 @@ async fn held_at_the_end_frame(child: &mut ChildFrames, held: &HeldRuns) -> usiz
 /// A run of the shared serve loop `kind` counts until its end is queued:
 /// when the end frame comes out, the count is back at zero.
 async fn a_shared_run_that_ended_is_no_longer_held(kind: SharedLoop) {
-    let pool = migrated_pool().await;
-    let (task_id, claimed_at) = seed_claimed(&pool, false).await;
+    let (task_id, begun_at) = begun_attempt();
     let (task, work) = match kind {
         SharedLoop::Async => (async_task(ReturnsAsync), async_work(LONG_TIMEOUT_MS)),
         SharedLoop::Thread => (blocking_task(ReturnsBlocking), thread_work(LONG_TIMEOUT_MS)),
     };
-    let (context, mut child) = context_with(&pool, task);
+    let (context, mut child) = context_with(task);
     let held = context.held_runs.clone();
     let run = RunRef {
         dispatch: dispatch(1),
@@ -1229,7 +1226,7 @@ async fn a_shared_run_that_ended_is_no_longer_held(kind: SharedLoop) {
     let script = async {
         parent
             .send(ParentFrame::SharedRun {
-                run: shared_run_frame(run, claimed_at, work),
+                run: shared_run_frame(run, begun_at, work),
                 run_lease: lease_ms(LONG_LEASE_MS),
             })
             .await
@@ -1244,7 +1241,6 @@ async fn a_shared_run_that_ended_is_no_longer_held(kind: SharedLoop) {
     let (end, held_at_end) = tokio::join!(serve, script);
     assert_eq!(held_at_end, 0, "{kind:?}: the ended run is still counted");
     assert_eq!(end, TaskServeEnd::Stopped, "{kind:?}");
-    remove_task(&pool, task_id).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1261,10 +1257,8 @@ async fn a_run_of_the_shared_thread_serve_loop_counts_until_its_end() {
 /// ticks of the end, well inside the margin to the reaper.
 #[test]
 fn the_watch_tick_is_a_small_part_of_the_shortest_window() {
-    let shortest_window = Duration::from_millis(
-        crate::core::config::recovery::fail_closed_threshold_floor_ms(1_000)
-            / crate::core::config::recovery::FAIL_CLOSED_WINDOW_DIVISOR,
-    );
+    let shortest_window =
+        Duration::from_millis(crate::core::config::recovery::SELF_STOP_AFTER_MIN_MS);
     assert!(
         LEASE_WATCH_TICK * 10 <= shortest_window,
         "{shortest_window:?}"
@@ -1272,14 +1266,12 @@ fn the_watch_tick_is_a_small_part_of_the_shortest_window() {
 }
 
 /// The time budget of the exit: the watch tick and the wait for the log of
-/// the cause take at most half of the kill margin that separates the
-/// parent's fail-closed window from the reaper, so the rest is left for the
-/// delivery of the lease frame and the exit of the child.
+/// the cause take at most half of the minimum liveness margin.
 #[test]
 fn the_watch_tick_and_the_log_leave_half_of_the_kill_margin_for_delivery_and_exit() {
     assert!(
         (LEASE_WATCH_TICK + LEASE_END_LOG_BOUND) * 2
-            <= crate::worker::runner_beats::FAIL_CLOSED_KILL_MARGIN,
+            <= Duration::from_millis(crate::core::config::recovery::LIVENESS_MARGIN_MIN_MS),
         "{LEASE_WATCH_TICK:?} + {LEASE_END_LOG_BOUND:?}",
     );
 }

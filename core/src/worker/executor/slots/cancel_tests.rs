@@ -29,6 +29,7 @@ use super::seat_runs::{
 use super::shared_stop::ChildKill;
 use super::*;
 use crate::events::{AttemptStart, OperatorCancelEnd};
+use crate::worker::cancel_router::{AttemptFenceKey, LiveDispatches, StopCause, StopRouting};
 use crate::worker::executor::protocol::{
     CancelGraceMs, CancelledBody, CancelledLoop, ChildAfterFrame, ChildFrame, LeftoverName,
     LoopHoldsTasks, NoLeftWork, ProcessId, RssReading, SeatEnd, SharedResultFrame,
@@ -37,7 +38,6 @@ use crate::worker::executor::supervisor::{
     ChildExit, ChildLost, LossCause, PartialFrame, ReapedExit, Spawner,
 };
 use crate::worker::retry::MIN_TASK_TIMEOUT_MS;
-use crate::worker::runner_beats::{LiveDispatches, StopCause, StopRouting};
 
 /// A long deadline: no deadline or backstop of such a run comes due in a
 /// test.
@@ -76,8 +76,11 @@ async fn route_cancel_when_held(live: &LiveDispatches, task: &ClaimedTask) {
     })
     .await;
     assert_eq!(
-        live.request_stop(task.task_id, claimed_at(), StopCause::OperatorCancel),
-        StopRouting::Routed { log: task.log() }
+        live.request_stop(
+            AttemptFenceKey::new(task.task_id, task.claim_generation),
+            StopCause::OperatorCancel,
+        ),
+        StopRouting::Routed
     );
 }
 
@@ -487,7 +490,10 @@ async fn an_isolated_child_gets_the_cancel_and_ends_the_run_cancelled() {
         assert_eq!(answer_of(receiver).await, cancelled(end), "{body:?}");
         assert!(live.held_task_ids().is_empty());
         assert_eq!(
-            live.request_stop(first.task_id, claimed_at(), StopCause::OperatorCancel),
+            live.request_stop(
+                AttemptFenceKey::new(first.task_id, first.claim_generation),
+                StopCause::OperatorCancel,
+            ),
             StopRouting::NotHeld
         );
         stop_isolated(pool, spawner).await;
@@ -617,7 +623,10 @@ async fn a_deadline_before_the_cancel_is_a_timeout() {
 
     assert!(matches!(end, AttemptEnd::TimedOut { .. }), "{end:?}");
     assert_eq!(
-        live.request_stop(first.task_id, claimed_at(), StopCause::OperatorCancel),
+        live.request_stop(
+            AttemptFenceKey::new(first.task_id, first.claim_generation),
+            StopCause::OperatorCancel,
+        ),
         StopRouting::NotHeld
     );
     stop_isolated(pool, spawner).await;
@@ -874,10 +883,11 @@ async fn a_neighbour_of_a_stuck_cancelled_run_ends_in_its_own_time() {
     })
     .await;
     assert_eq!(
-        live.request_stop(stuck_task.task_id, claimed_at(), StopCause::OperatorCancel),
-        StopRouting::Routed {
-            log: stuck_task.log()
-        }
+        live.request_stop(
+            AttemptFenceKey::new(stuck_task.task_id, stuck_task.claim_generation),
+            StopCause::OperatorCancel,
+        ),
+        StopRouting::Routed
     );
 
     assert_eq!(answer_of(neighbour_answer).await, reported(2));

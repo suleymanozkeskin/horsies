@@ -27,6 +27,5 @@ pub mod registry;
 #[cfg(test)]
 mod registry_tests;
 pub mod trace_carrier;
-// Deferred to observability phase
-// pub mod worker;
+pub mod worker;
 pub mod worker_registry;

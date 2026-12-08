@@ -76,7 +76,7 @@ fn a_cancel_run_with_no_cause_or_an_unknown_cause_is_refused() {
         ),
         MalformedFrame::BrokenRule {
             field: "cause".to_owned(),
-            rule: "is not one of operator, claim_lost",
+            rule: "is not one of operator, workflow_ending, workflow_stop_steps, run_cancel, claim_lost",
         },
     );
     assert_eq!(

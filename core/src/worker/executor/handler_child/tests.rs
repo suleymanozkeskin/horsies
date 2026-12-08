@@ -22,9 +22,9 @@ use crate::telemetry::registry::{
 use crate::telemetry::worker::{DeclaredCodesByTask, Emitted, Offer, SentEventTypes, TelemetryOn};
 use crate::test_support::telemetry::series_of;
 use crate::worker::executor::protocol::{
-    encode_parent_frame, ChildConnection, ChildFrame, ChildKind, ChildLogLevel, ChildProgram,
-    DatabaseUrl, HandlerChild, HandlerCounts, HandlerCountsList, HandlerName, HandlerStatsFrame,
-    ParentFrame, ProcessId, ReadyFrame, RssMb, SpanReadCounts, TaskSendPool, HEADER_BYTES,
+    encode_parent_frame, ChildFrame, ChildKind, ChildLogLevel, ChildProgram, HandlerChild,
+    HandlerCounts, HandlerCountsList, HandlerName, HandlerStatsFrame, ParentFrame, ProcessId,
+    ReadyFrame, RssMb, SpanReadCounts, TaskSendPool, HEADER_BYTES,
 };
 use crate::worker::executor::slots::scripted::{
     boot_any_kind, read_bytes, send, shell, take_init, ticket, tickets, until, ScriptCount, Shown,
@@ -53,8 +53,7 @@ fn handler_init() -> crate::worker::executor::protocol::InitFrame {
     crate::worker::executor::protocol::InitFrame {
         program: ChildProgram::Host,
         log_level: ChildLogLevel::Info,
-        database_url: DatabaseUrl::new("postgresql://u@h/db".to_owned()),
-        connection: ChildConnection::default(),
+        database: None,
         process_name: HANDLER_CHILD_PROCESS_NAME.to_owned(),
         child_kind: ChildKind::Handler(HandlerChild {
             task_send_pool: TaskSendPool::new(1).unwrap(),

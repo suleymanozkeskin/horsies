@@ -14,6 +14,7 @@ use super::scripted::{
 };
 use super::*;
 use crate::telemetry::labels::ReplaceReason;
+use crate::worker::cancel_router::LiveDispatches;
 use crate::worker::executor::protocol::{
     ChildFrame, ProcessId, MEMORY_LIMIT_EXIT_CODE, RUN_LEASE_ENDED_EXIT_CODE,
 };
@@ -21,7 +22,6 @@ use crate::worker::executor::supervisor::{
     ChildExit, ChildLost, EndWithoutTask, LossCause, PartialFrame, ReapedExit, Spawner,
     RUN_LEASE_ENDED_TEXT,
 };
-use crate::worker::runner_beats::LiveDispatches;
 
 /// The fail-closed window of the registries that enforce the lease.
 const WINDOW: Duration = Duration::from_secs(25);

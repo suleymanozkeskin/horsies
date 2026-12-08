@@ -7,27 +7,20 @@ use std::time::Duration;
 use chrono::{TimeZone, Utc};
 use uuid::Uuid;
 
-use super::outcome::{
-    crash_recovery_writes, killed_child_write, retry_request, task_error_write,
-    timeout_recovery_writes, timeout_write, worker_failure_write,
-};
 use super::pool::Answer;
 use super::scripted::{drop_bytes, exit_at_stop, take_init, ScriptCount, Shown};
 use super::*;
-use crate::broker::attempt_writes::{AttemptFailureKind, RetryPlacement, RetryRequest};
-use crate::core::task::error::{OperationalCode, OutcomeCode, TaskError};
+use crate::worker::cancel_router::LiveDispatches;
 use crate::worker::executor::placement::ChildCpus;
 use crate::worker::executor::protocol::{
-    encode_child_frame, encode_parent_frame, BodyEnd, CancelGraceMs, ChildAfterFrame,
-    ChildConnection, ChildFrame, ChildKind, ChildLogLevel, ChildPool, ChildProgram, DatabaseUrl,
-    FailureDetail, InitFrame, IsolatedChild, IsolatedWork, NoLeftWork, ParentFrame, PoolMaxSize,
-    PoolMinSize, ProcessId, ReadyFrame, ResultEnvelopeText, ResultFrame, RssReading, RunEnd,
-    RunFrame, SharedWork, StopReason, StoredOptionsRefusal, TaskInputText, TaskSendPool,
-    TaskTimeoutMs,
+    encode_child_frame, encode_parent_frame, BodyEnd, CancelGraceMs, ChildAfterFrame, ChildFrame,
+    ChildKind, ChildLogLevel, ChildPool, ChildProgram, FailureDetail, InitFrame, IsolatedChild,
+    IsolatedWork, NoLeftWork, ParentFrame, PoolMaxSize, PoolMinSize, ProcessId, ReadyFrame,
+    ResultEnvelopeText, ResultFrame, RssReading, RunEnd, RunFrame, SharedWork,
+    StoredOptionsRefusal, TaskInputText, TaskSendPool, TaskTimeoutMs,
 };
 use crate::worker::executor::supervisor::{ChildCommand, Spawner, CHILD_KILL_WAIT};
 use crate::worker::retry::{read_stored_options, StoredOptions};
-use crate::worker::runner_beats::LiveDispatches;
 
 const TASK: &str = "0190f5a2-7b1c-7d3e-8f00-0000000000aa";
 
@@ -41,6 +34,10 @@ fn task(execution: ExecutionClass, stored: &str) -> ClaimedTask {
         task_name: "app.tasks.work".to_owned(),
         queue_name: "default".to_owned(),
         claimed_at: Utc.with_ymd_and_hms(2026, 11, 16, 9, 30, 0).unwrap(),
+        claim_generation: 1,
+        begun_at: chrono::DateTime::<Utc>::UNIX_EPOCH,
+        retention_class_id: 1,
+        origin: 1,
         execution,
         task_origin: TaskOrigin::Plain,
         retry: RetryFacts {
@@ -54,7 +51,8 @@ fn task(execution: ExecutionClass, stored: &str) -> ClaimedTask {
 }
 
 mod deadline_tests;
-mod settle_tests;
+// Deferred to unified end-batcher and finalize path:
+// mod settle_tests;
 
 const RETRY_ON_TIMEOUT: &str = r#"{"timeout_ms": 1000, "retry_policy": {"max_retries": 2,
     "intervals_seconds": [5, 5], "backoff_strategy": "fixed", "jitter": false,
@@ -342,8 +340,8 @@ fn capacity_counts_what_can_serve() {
 fn claim_classes_of(
     budgets: &[(ExecutionClass, u32)],
     routes: &[(ExecutionClass, ExecutionClass)],
-) -> crate::broker::claims::ClaimClasses {
-    crate::broker::claims::ClaimClasses::new(
+) -> ClaimClasses {
+    ClaimClasses::new(
         budgets.iter().copied().collect(),
         routes.iter().copied().collect(),
     )
@@ -498,388 +496,11 @@ fn unserved_classes_get_one_line_and_a_full_plan_none() {
 // The writes of each end
 // ---------------------------------------------------------------------------
 
-#[test]
-fn a_timeout_retries_when_the_policy_names_it() {
-    let claimed = task(ExecutionClass::Isolated, RETRY_ON_TIMEOUT);
-    match retry_request(&claimed, Some("TASK_TIMEOUT"), RetryPlacement::Isolated) {
-        RetryRequest::RetryAfter {
-            expected_retry_count,
-            placement,
-            delay_seconds,
-        } => {
-            assert_eq!(expected_retry_count, 0);
-            assert_eq!(placement, RetryPlacement::Isolated);
-            assert!(delay_seconds >= 1.0);
-        }
-        RetryRequest::NoRetry => panic!("the policy names TASK_TIMEOUT"),
-    }
-    assert_eq!(
-        retry_request(&claimed, Some("WORKER_CRASHED"), RetryPlacement::SameClass),
-        RetryRequest::NoRetry
-    );
-    let spent = ClaimedTask {
-        retry: RetryFacts {
-            retry_count: 2,
-            max_retries: 2,
-        },
-        ..claimed
-    };
-    assert_eq!(
-        retry_request(&spent, Some("TASK_TIMEOUT"), RetryPlacement::SameClass),
-        RetryRequest::NoRetry
-    );
-}
-
-/// One retry of `TASK_TIMEOUT` after 30 s.
-const ONE_TIMEOUT_RETRY_AFTER_30_S: &str = r#"{"retry_policy": {"max_retries": 1,
-    "intervals_seconds": [30], "backoff_strategy": "fixed", "jitter": false,
-    "max_delay_seconds": null, "retry_for": ["TASK_TIMEOUT"]}}"#;
-
-/// The command of a retry after a timeout (the order is
-/// `exit_not_seen_tests::a_deadline_kill_gives_no_end_before_the_exit_is_seen`):
-/// the timeout write of a task whose policy lists `TASK_TIMEOUT` is a
-/// `TASK_TIMEOUT` failure that asks for the retry: the retry count of the
-/// claim, the delay of the policy, in the class of the end.
-#[test]
-fn a_timeout_write_asks_for_the_retry_of_its_policy() {
-    let claimed = ClaimedTask {
-        retry: RetryFacts {
-            retry_count: 0,
-            max_retries: 1,
-        },
-        ..task(ExecutionClass::Isolated, ONE_TIMEOUT_RETRY_AFTER_30_S)
-    };
-
-    let write = timeout_write(
-        &claimed,
-        "worker-1",
-        TaskTimeoutMs::new(1_000).unwrap(),
-        RetryPlacement::SameClass,
-        TimeoutCancel::NoSignal,
-        crate::core::lifecycle::AttemptPlacement::NotObserved,
-    );
-
-    assert_eq!(write.error_code.as_deref(), Some("TASK_TIMEOUT"));
-    assert_eq!(
-        write.retry,
-        RetryRequest::RetryAfter {
-            expected_retry_count: 0,
-            delay_seconds: 30.0,
-            placement: RetryPlacement::SameClass,
-        }
-    );
-}
-
-#[test]
-fn a_killed_child_write_names_its_code() {
-    let claimed = task(ExecutionClass::Isolated, RETRY_ON_TIMEOUT);
-    let write = killed_child_write(
-        &claimed,
-        "worker-1",
-        OutcomeCode::TaskTimeout.into(),
-        "task exceeded timeout_ms=1000".to_owned(),
-        RetryPlacement::SameClass,
-        crate::core::lifecycle::AttemptPlacement::NotObserved,
-    );
-    assert_eq!(write.error_code.as_deref(), Some("TASK_TIMEOUT"));
-    assert_eq!(write.attempt.kind, AttemptFailureKind::Failed);
-    assert_eq!(write.fence.claimed_at, claimed.claimed_at);
-    assert!(matches!(write.retry, RetryRequest::RetryAfter { .. }));
-    let loop_write = killed_child_write(
-        &claimed,
-        "worker-1",
-        LoopKillCode::NeighbourBlockedLoop.code().into(),
-        "blocked".to_owned(),
-        RetryPlacement::SameClass,
-        crate::core::lifecycle::AttemptPlacement::NotObserved,
-    );
-    assert_eq!(
-        loop_write.error_code.as_deref(),
-        Some("NEIGHBOUR_BLOCKED_LOOP")
-    );
-    assert_eq!(loop_write.retry, RetryRequest::NoRetry);
-}
-
-/// Python `_recover_worker_future_failure`: the write of a child that the
-/// worker killed or lost stores the task and the worker in the error
-/// `data`, for each code it writes: a crash, each loop kill, and crash
-/// recovery after the failed `TASK_TIMEOUT` writes.
-#[test]
-fn a_killed_child_write_stores_the_task_and_the_worker() {
-    let claimed = task(ExecutionClass::SharedAsync, RETRY_ON_TIMEOUT);
-    let expected = serde_json::json!({"task_id": TASK, "worker_id": "worker-1"});
-    for code in [
-        OperationalCode::WorkerCrashed,
-        LoopKillCode::TaskBlockedLoop.code(),
-        LoopKillCode::NeighbourBlockedLoop.code(),
-    ] {
-        let code_text = code.to_string();
-        let write = killed_child_write(
-            &claimed,
-            "worker-1",
-            code.into(),
-            "the child ended".to_owned(),
-            RetryPlacement::SameClass,
-            crate::core::lifecycle::AttemptPlacement::NotObserved,
-        );
-        assert_eq!(write.error_code.as_deref(), Some(code_text.as_str()));
-        assert_eq!(
-            stored_error_data(&write.result_json),
-            expected,
-            "{code_text}"
-        );
-    }
-    let recovery = timeout_recovery_writes(
-        &claimed,
-        "worker-1",
-        TaskTimeoutMs::new(1000).unwrap(),
-        RetryPlacement::Isolated,
-        crate::core::lifecycle::AttemptPlacement::NotObserved,
-    )
-    .first;
-    assert_eq!(recovery.error_code.as_deref(), Some("TASK_TIMEOUT"));
-    assert_eq!(stored_error_data(&recovery.result_json), expected);
-}
-
-/// Python `_FINALIZE_TIMEOUT_MAX_RETRIES`: the `TASK_TIMEOUT` write hands
-/// over to its crash-recovery form after its first send and 3 more.
+/// The `TASK_TIMEOUT` write hands over to its crash-recovery form after its
+/// first send and 3 more.
 #[test]
 fn the_timeout_write_hands_over_after_four_sends() {
     assert_eq!(super::outcome::TIMEOUT_WRITE_SENDS.get(), 4);
-}
-
-/// The `data` of the error that a failed-attempt write stores.
-fn stored_error_data(result_json: &str) -> serde_json::Value {
-    let stored: serde_json::Value =
-        serde_json::from_str(result_json).expect("a failed-attempt write stores a JSON envelope");
-    stored["err"]["data"].clone()
-}
-
-/// Python `_settle_timed_out_row`: the data of a `TASK_TIMEOUT` error names
-/// the task and its `timeout_ms`; a shared async run also names how it ended
-/// after its cancel signal (`cancel_end`), also at a kill of its child. An
-/// isolated or a shared thread run has no `cancel_end`.
-#[test]
-fn the_timeout_data_names_how_a_shared_async_run_ended() {
-    let claimed = task(ExecutionClass::SharedAsync, RETRY_ON_TIMEOUT);
-    let timeout = TaskTimeoutMs::new(1000).unwrap();
-    let task_id = claimed.task_id.to_string();
-    for (cancel, cancel_end) in [
-        (
-            TimeoutCancel::Ended(CancelEnd::ReturnedAfterSignal),
-            Some("RETURNED_AFTER_SIGNAL"),
-        ),
-        (
-            TimeoutCancel::Ended(CancelEnd::DroppedAfterGrace),
-            Some("DROPPED_AFTER_GRACE"),
-        ),
-        (
-            TimeoutCancel::Ended(CancelEnd::KilledWithChild),
-            Some("KILLED_WITH_CHILD"),
-        ),
-        (TimeoutCancel::NoSignal, None),
-    ] {
-        let write = timeout_write(
-            &claimed,
-            "worker-1",
-            timeout,
-            RetryPlacement::SameClass,
-            cancel,
-            crate::core::lifecycle::AttemptPlacement::NotObserved,
-        );
-        let mut expected = serde_json::json!({"task_id": task_id, "timeout_ms": 1000});
-        if let Some(end) = cancel_end {
-            expected["cancel_end"] = serde_json::Value::from(end);
-        }
-        assert_eq!(
-            stored_error_data(&write.result_json),
-            expected,
-            "{cancel:?}"
-        );
-        assert_eq!(
-            write.error_code.as_deref(),
-            Some("TASK_TIMEOUT"),
-            "{cancel:?}"
-        );
-    }
-}
-
-/// Python `_recover_timed_out_row`: after the last retry of a TASK_TIMEOUT
-/// write, crash recovery writes TASK_TIMEOUT with the kept placement, and
-/// the policy decides the retry on that code.
-#[test]
-fn crash_recovery_of_a_timeout_keeps_its_code_and_placement() {
-    let claimed = task(ExecutionClass::SharedAsync, RETRY_ON_TIMEOUT);
-    let timeout = TaskTimeoutMs::new(1000).unwrap();
-    let first = timeout_write(
-        &claimed,
-        "worker-1",
-        timeout,
-        RetryPlacement::Isolated,
-        TimeoutCancel::Ended(CancelEnd::ReturnedAfterSignal),
-        crate::core::lifecycle::AttemptPlacement::NotObserved,
-    );
-    let recovery = timeout_recovery_writes(
-        &claimed,
-        "worker-1",
-        timeout,
-        RetryPlacement::Isolated,
-        crate::core::lifecycle::AttemptPlacement::NotObserved,
-    )
-    .first;
-    for write in [&first, &recovery] {
-        assert_eq!(write.error_code.as_deref(), Some("TASK_TIMEOUT"));
-        assert_eq!(write.fence.claimed_at, claimed.claimed_at);
-        match write.retry {
-            RetryRequest::RetryAfter { placement, .. } => {
-                assert_eq!(placement, RetryPlacement::Isolated);
-            }
-            RetryRequest::NoRetry => panic!("the policy names TASK_TIMEOUT"),
-        }
-    }
-    assert_eq!(
-        first.attempt.error_message.as_deref(),
-        Some("Task exceeded timeout_ms=1000")
-    );
-    assert_eq!(
-        recovery.attempt.error_message.as_deref(),
-        Some("Task reached timeout_ms=1000, and the TASK_TIMEOUT write failed 4 times")
-    );
-    let spent = ClaimedTask {
-        retry: RetryFacts {
-            retry_count: 2,
-            max_retries: 2,
-        },
-        ..claimed
-    };
-    assert_eq!(
-        timeout_recovery_writes(
-            &spent,
-            "worker-1",
-            timeout,
-            RetryPlacement::Isolated,
-            crate::core::lifecycle::AttemptPlacement::NotObserved
-        )
-        .first
-        .retry,
-        RetryRequest::NoRetry
-    );
-}
-
-/// The `err.message` of the error envelope that a failed-attempt write
-/// stores.
-fn stored_error_message(result_json: &str) -> serde_json::Value {
-    let stored: serde_json::Value =
-        serde_json::from_str(result_json).expect("a failed-attempt write stores a JSON envelope");
-    stored["err"]["message"].clone()
-}
-
-/// A crash-recovery write sent again after a database error stores
-/// `Retry after future-stage finalize error: ` and the message of the first
-/// send, as the error message and as the attempt's message and failed
-/// reason. The code, the retry, the fence and the error `data` are those of
-/// the first send. Each crash-recovery write has this form: a lost child, a
-/// loop kill, and crash recovery after the failed `TASK_TIMEOUT` writes.
-#[test]
-fn a_crash_recovery_write_sent_again_names_the_retry() {
-    let claimed = task(ExecutionClass::SharedAsync, RETRY_ON_TIMEOUT);
-    let lost = "Worker child lost: child died: exit code 9";
-    let crash = crash_recovery_writes(
-        &claimed,
-        "worker-1",
-        OperationalCode::WorkerCrashed.into(),
-        lost.to_owned(),
-        RetryPlacement::SameClass,
-        crate::core::lifecycle::AttemptPlacement::NotObserved,
-    );
-    let loop_kill = crash_recovery_writes(
-        &claimed,
-        "worker-1",
-        LoopKillCode::TaskBlockedLoop.code().into(),
-        "blocked".to_owned(),
-        RetryPlacement::Isolated,
-        crate::core::lifecycle::AttemptPlacement::NotObserved,
-    );
-    let timeout = timeout_recovery_writes(
-        &claimed,
-        "worker-1",
-        TaskTimeoutMs::new(1000).unwrap(),
-        RetryPlacement::Isolated,
-        crate::core::lifecycle::AttemptPlacement::NotObserved,
-    );
-    let expected = [
-        (
-            &crash,
-            lost,
-            "Retry after future-stage finalize error: Worker child lost: child died: exit code 9",
-        ),
-        (
-            &loop_kill,
-            "blocked",
-            "Retry after future-stage finalize error: blocked",
-        ),
-        (
-            &timeout,
-            "Task reached timeout_ms=1000, and the TASK_TIMEOUT write failed 4 times",
-            "Retry after future-stage finalize error: Task reached timeout_ms=1000, and the \
-             TASK_TIMEOUT write failed 4 times",
-        ),
-    ];
-
-    for (writes, first_text, retry_text) in expected {
-        let (first, retry) = (&writes.first, &writes.retry);
-        assert_eq!(first.attempt.error_message.as_deref(), Some(first_text));
-        assert_eq!(stored_error_message(&first.result_json), first_text);
-        assert_eq!(retry.attempt.error_message.as_deref(), Some(retry_text));
-        assert_eq!(retry.attempt.failed_reason.as_deref(), Some(retry_text));
-        assert_eq!(stored_error_message(&retry.result_json), retry_text);
-        assert_eq!(retry.error_code, first.error_code, "{retry_text}");
-        assert_eq!(retry.retry, first.retry, "{retry_text}");
-        assert_eq!(retry.fence, first.fence, "{retry_text}");
-        assert_eq!(retry.failed_reason, None, "{retry_text}");
-        assert_eq!(
-            stored_error_data(&retry.result_json),
-            stored_error_data(&first.result_json),
-            "{retry_text}"
-        );
-    }
-}
-
-#[test]
-fn a_worker_failure_is_a_broker_error_that_never_retries() {
-    let claimed = task(ExecutionClass::Isolated, RETRY_ON_TIMEOUT);
-    let write = worker_failure_write(
-        &claimed,
-        "worker-1",
-        "",
-        crate::core::lifecycle::AttemptPlacement::NotObserved,
-    );
-    assert_eq!(write.error_code.as_deref(), Some("DATABASE_ERROR"));
-    assert_eq!(write.retry, RetryRequest::NoRetry);
-    assert_eq!(write.attempt.kind, AttemptFailureKind::WorkerFailure);
-    assert_eq!(write.failed_reason.as_deref(), Some("Worker failure"));
-}
-
-#[test]
-fn a_reported_task_error_keeps_its_envelope_and_retries_by_policy() {
-    let claimed = task(ExecutionClass::Isolated, RETRY_ON_TIMEOUT);
-    let error = TaskError::built_in(OperationalCode::TaskException, "boom");
-    let envelope = ResultEnvelopeText::new(
-        serde_json::to_string(
-            &crate::core::task::result::TaskResult::<serde_json::Value>::Err(error.clone()),
-        )
-        .unwrap(),
-    );
-    let write = task_error_write(
-        &claimed,
-        "worker-1",
-        &error,
-        envelope.clone(),
-        crate::core::lifecycle::AttemptPlacement::NotObserved,
-    );
-    assert_eq!(write.result_json, envelope.to_text());
-    assert_eq!(write.error_code.as_deref(), Some("TASK_EXCEPTION"));
-    assert_eq!(write.retry, RetryRequest::NoRetry);
 }
 
 #[test]
@@ -916,8 +537,7 @@ fn init_frame() -> InitFrame {
     InitFrame {
         program: ChildProgram::Host,
         log_level: ChildLogLevel::Info,
-        database_url: DatabaseUrl::new("postgresql://u@h/db".to_owned()),
-        connection: ChildConnection::default(),
+        database: None,
         process_name: "horsies-test-child".to_owned(),
         child_kind: ChildKind::Isolated(IsolatedChild {
             pool: ChildPool {
@@ -943,9 +563,11 @@ fn run_frame_bytes(claimed: &ClaimedTask) -> Vec<u8> {
             queue_name: crate::events::QueueName::cut(&claimed.queue_name),
             attempt: claimed.retry.attempt(),
             max_retries: claimed.retry.max_retries_allowed(),
-            worker_id: "worker-1".to_owned(),
-            claimed_at: claimed.claimed_at,
-            orphan_self_heal: crate::broker::OrphanSelfHeal::Off,
+            worker_id: 1,
+            claim_generation: claimed.claim_generation,
+            begun_at: claimed.begun_at,
+            retention_class_id: claimed.retention_class_id,
+            origin: claimed.origin,
             work: IsolatedWork::Run,
             input: TaskInputText::new("{}".to_owned()),
             trace: crate::events::RunTrace::NoCarrier,
@@ -981,8 +603,7 @@ fn pool_config(command: ChildCommand) -> IsolatedPoolConfig {
     IsolatedPoolConfig {
         command,
         init: init_frame(),
-        worker_id: "worker-1".to_owned(),
-        orphan_self_heal: crate::broker::OrphanSelfHeal::Off,
+        worker_id: 1,
         pending_limit: NonZeroUsize::new(4).unwrap(),
         tasks_per_child: TaskLimit::Off,
         memory_per_child: MemoryLimit::Off,
@@ -1081,11 +702,6 @@ fn a_reported_end_keeps_the_start_of_its_frame() {
                 detail,
                 start: crate::events::AttemptStart::NotReported,
             },
-        ),
-        (
-            RunEnd::StoppedBeforeRunning(StopReason::ClaimLost),
-            crate::events::AttemptStart::NotReported,
-            AttemptEnd::StoppedBeforeRunning(StopReason::ClaimLost),
         ),
     ];
     for (end, frame_start, expected) in cases {

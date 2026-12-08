@@ -2,11 +2,11 @@
 
 // Deferred to task-path phase
 // pub mod backoff;
-// pub mod cancel_router;
+pub mod cancel_router;
 // pub mod children;
-// pub mod claim_pass;
-// pub(crate) mod claim_skips;
-// mod class_coverage_log;
+pub mod claim_pass;
+pub(crate) mod claim_skips;
+mod class_coverage_log;
 // pub mod cli;
 // pub mod config;
 pub mod connection_fit;

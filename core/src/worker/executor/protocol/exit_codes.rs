@@ -6,7 +6,8 @@
 //! them. Code 82 is kept for the worker process too.
 
 /// The parent is gone: the socket reached EOF, or the parent-death check
-/// found another parent.
+/// found another parent. A live parent observing exit 71 treats it as a
+/// critical protocol/OS defect.
 pub const PARENT_GONE_EXIT_CODE: i32 = 71;
 /// The parent sent a frame over the bounds, or a malformed frame.
 pub const BAD_PARENT_FRAME_EXIT_CODE: i32 = 72;
@@ -22,25 +23,14 @@ pub const REPARENT_FAILED_EXIT_CODE: i32 = 76;
 /// The init frame named another protocol version than the child speaks.
 pub const PROTOCOL_MISMATCH_EXIT_CODE: i32 = 78;
 /// The core of the child stopped (a panic in a core background task), or
-/// the process was forked after its core started. The child ends itself at
-/// its next core call: at the start of a task, after it reported the stop
-/// with `OWNERSHIP_UNCONFIRMED` so that the worker released the claim (no
-/// attempt charged); after a task body, with no report, so that the
-/// crashed-child path and the retry policy of the task apply. The child's
-/// last log line names the cause. A child that ends with this code while it
-/// holds no task is replaced.
+/// the process was forked after its core started (`exit_kind = 2, exit_value = 80`).
+/// A child that ends with this code while it holds no occupant is replaced.
 pub const CORE_STOPPED_EXIT_CODE: i32 = 80;
 /// The resident memory of a shared thread child went above its
-/// `recycle_above` limit while it ran. The child ends itself. The worker
-/// reads the end as a memory recycle ([`ReplaceReason::MemoryLimit`](crate::events::ReplaceReason)),
-/// not as a crash of the child. A run that the child held is lost with it:
-/// it takes the path of a lost child, as the retry policy of its task says.
+/// `recycle_above` limit while it ran. The child ends itself.
 pub const MEMORY_LIMIT_EXIT_CODE: i32 = 81;
-/// The run lease of the child ended while it held a run: the parent
-/// confirmed none of the claims of its runs within its fail-closed window
-/// (the parent stopped or stalled), so the reaper may soon recover their
-/// rows. The child ends itself with every run it holds. The worker writes
-/// the crash end of each run, as for any lost child; the fence decides.
+/// The monotonic seat occupant lease of the child expired while it held at
+/// least one occupant (`ended_how = 24`, not blamed).
 pub const RUN_LEASE_ENDED_EXIT_CODE: i32 = 83;
 /// A start hook of the child failed or hung.
 pub const CHILD_HOOK_FAILED_EXIT_CODE: i32 = 173;

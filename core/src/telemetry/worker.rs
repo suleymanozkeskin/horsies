@@ -25,32 +25,28 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::{TryRecvError, TrySendError};
 
-use crate::broker::claims::UnstartedReleased;
 use crate::core::task::{DeclaredErrorCodes, Execution};
 use crate::events::{AnyEvent, EventTypeName, UnionEvent, WorkerIdText};
 use crate::telemetry::catalog::MetricId;
 use crate::telemetry::declared::{self, DeclaredValue, ErrorCodeValue};
 use crate::telemetry::labels::{
     ClaimPassResult, EventDropCause, MemoryProcess, RecoveryAction, RecoveryStep, ReleaseReason,
-    ReplaceReason,
+    ReplaceReason, UnstartedReleased, WriteStage,
 };
 use crate::telemetry::registry::{
     Counter, Gauge, HandleRefused, Histogram, OptionalCounter, ProcessFacts, Registry,
 };
 use crate::worker::executor::protocol::StopReason;
-use crate::worker::executor::slots::outcome::WriteStage;
 use crate::TaskAttemptOutcome;
 
-mod end_points;
-mod points;
-mod recovery_points;
+// Deferred to observability phase
+// mod end_points;
+// mod points;
+// mod recovery_points;
 mod slot_points;
-mod snapshot_points;
-#[cfg(test)]
-mod tests;
-
-#[cfg(test)]
-pub(crate) use end_points::EndNoted;
+// mod snapshot_points;
+// #[cfg(test)]
+// mod tests;
 
 /// The most events that wait in the event queue of a worker. An offer to a
 /// full queue drops its event.

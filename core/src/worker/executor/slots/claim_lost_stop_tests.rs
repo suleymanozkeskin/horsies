@@ -26,22 +26,21 @@ use super::seat_runs::{
 };
 use super::shared_stop::ChildKill;
 use super::*;
-use crate::broker::run_claim_states::LostEvidence;
 use crate::events::{AttemptStart, LostClaimEnd};
+use crate::worker::cancel_router::{AttemptFenceKey, LiveDispatches, StopCause, StopRouting};
 use crate::worker::executor::protocol::{
     CancelGraceMs, CancelledBody, CancelledLoop, ChildFrame, NoLeftWork, ProcessId,
 };
 use crate::worker::executor::supervisor::{
     ChildExit, ChildLost, LossCause, PartialFrame, ReapedExit, Spawner,
 };
-use crate::worker::runner_beats::{LiveDispatches, StopCause, StopRouting};
 
 /// A long deadline: no deadline or backstop of such a run comes due in a
 /// test.
 const LONG_MS: u64 = 60_000;
 
 /// The cause of every stop of these tests.
-const LOST: StopCause = StopCause::ClaimLost(LostEvidence::LiveAtOtherClaim);
+const LOST: StopCause = StopCause::ClaimLost;
 
 /// The longest time from the route of the stop to the end of a run that is
 /// killed at once: the kill, the exit and the answer, far below any grace
@@ -66,8 +65,11 @@ async fn route_claim_lost_when_held(live: &LiveDispatches, task: &ClaimedTask) {
     })
     .await;
     assert_eq!(
-        live.request_stop(task.task_id, claimed_at(), LOST),
-        StopRouting::Routed { log: task.log() }
+        live.request_stop(
+            AttemptFenceKey::new(task.task_id, task.claim_generation),
+            LOST,
+        ),
+        StopRouting::Routed
     );
 }
 

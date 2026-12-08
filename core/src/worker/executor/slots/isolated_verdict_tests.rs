@@ -18,8 +18,8 @@ use super::scripted::{
     shell, start_isolated, submit_isolated, task, ticket, tickets, timeout_ms, until, Shown,
     TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
+use super::RetryPlacement;
 use super::*;
-use crate::broker::attempt_writes::RetryPlacement;
 use crate::worker::executor::protocol::{
     encode_child_frame, ChildAfterFrame, ChildFrame, NoLeftWork, ResultFrame, RssMb, RssReading,
     RunEnd,

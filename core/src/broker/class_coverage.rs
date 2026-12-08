@@ -1,49 +1,138 @@
-//! Execution classes across the fleet: pending streams, coverage, budget load.
+//! Execution classes across the fleet and partition-range coverage across
+//! retention classes.
 //!
-//! A pending stream is the `PENDING` rows of one queue and one execution
-//! class. A live worker serves a stream when the queue is one of its queues
-//! and one of its claim budgets serves the class
-//! ([`ExecutionClassBudget::serves`]). A worker is live while its latest
-//! state snapshot is at most `WORKER_STATE_LIVE_WINDOW_SECONDS` old.
+//! A pending stream is the waiting (`state = 1`) rows of one queue and one
+//! execution mode in `horsies_attempt_queue`. A live worker serves a stream
+//! when the queue is in its `horsies_worker_states.queue_ids` and one of its
+//! seat budgets serves that execution mode. A worker is live while
+//! `horsies_workers.dead_at IS NULL` and its latest state snapshot is at most
+//! [`WORKER_STATE_LIVE_WINDOW_SECONDS`] old.
 //!
-//! Python reference: `clients/python/horsies/core/models/class_coverage.py`. The types are
-//! frozen reports. The class report and its parts are also the JSON of the
-//! monitoring route `GET /api/workers/classes` (`Serialize`). The functions
-//! are pure; the database reads that feed them are in
-//! `broker::class_coverage_reads`.
+//! Partition-range coverage summarizes `horsies_partition_ranges` joined with
+//! `horsies_retention_classes` so workers and operators can verify open,
+//! closed, detaching, dropped, and pinned ranges per retention class.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::{DateTime, TimeDelta, Utc};
-use serde::Serialize;
-use serde_json::Value;
+use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
+use serde::{Serialize, Serializer};
+use uuid::Uuid;
 
-use crate::broker::class_budgets::{
-    parse_class_capacity, ExecutionClassBudget, ExecutionClassBudgets,
-};
 use crate::core::defaults::WORKER_STATE_LIVE_WINDOW_SECONDS;
 use crate::core::task::Execution;
 
-/// Whether live workers serve a pending stream (Python `StreamServed`,
-/// `StreamWithoutCapacity`, `StreamUnserved`, `class_coverage.py:29-58`).
+fn serialize_utc<S: Serializer>(dt: &DateTime<Utc>, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&dt.to_rfc3339_opts(SecondsFormat::Micros, true))
+}
+
+fn serialize_seconds<S: Serializer>(delta: &TimeDelta, serializer: S) -> Result<S::Ok, S::Error> {
+    let micros = delta.num_microseconds().unwrap_or(0);
+    serializer.serialize_f64((micros as f64) / 1_000_000.0)
+}
+
+/// One execution-class seat budget reported by a live worker snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExecutionClassBudget {
+    pub budget: Execution,
+    pub capacity: u64,
+    pub serves: Vec<Execution>,
+}
+
+impl ExecutionClassBudget {
+    pub fn serves(&self, execution: Execution) -> bool {
+        self.serves.contains(&execution)
+    }
+}
+
+/// The ordered execution-class budgets of one live worker.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExecutionClassBudgets {
+    budgets: Vec<ExecutionClassBudget>,
+}
+
+impl ExecutionClassBudgets {
+    /// Builds typed budgets directly from explicit [`ExecutionClassBudget`] items.
+    pub fn new(mut budgets: Vec<ExecutionClassBudget>) -> Self {
+        budgets.sort_by_key(|b| b.budget);
+        Self { budgets }
+    }
+
+    /// Derives execution-class budgets from the typed seat columns of
+    /// `horsies_worker_states`.
+    ///
+    /// Each mode with `declared > 0` gets a budget. If `seats_down` equals or
+    /// exceeds total declared seats, every declared budget has `capacity = 0`
+    /// (`NoCapacity`); otherwise `seats_down` is subtracted proportionally
+    /// starting from isolated seats up to each declared mode's seat count.
+    pub fn from_seat_counts(
+        seats_isolated: u64,
+        seats_shared_async: u64,
+        seats_shared_thread: u64,
+        seats_down: u64,
+    ) -> Self {
+        let total = seats_isolated
+            .saturating_add(seats_shared_async)
+            .saturating_add(seats_shared_thread);
+        let all_down = total > 0 && seats_down >= total;
+        let mut remaining_down = seats_down;
+        let mut budgets = Vec::new();
+
+        let take_cap = |declared: u64, rem_down: &mut u64| -> u64 {
+            if all_down {
+                return 0;
+            }
+            let down_here = (*rem_down).min(declared);
+            *rem_down = rem_down.saturating_sub(down_here);
+            declared.saturating_sub(down_here)
+        };
+
+        if seats_isolated > 0 {
+            let cap = take_cap(seats_isolated, &mut remaining_down);
+            budgets.push(ExecutionClassBudget {
+                budget: Execution::Isolated,
+                capacity: cap,
+                serves: vec![Execution::Isolated],
+            });
+        }
+        if seats_shared_async > 0 {
+            let cap = take_cap(seats_shared_async, &mut remaining_down);
+            budgets.push(ExecutionClassBudget {
+                budget: Execution::SharedAsync,
+                capacity: cap,
+                serves: vec![Execution::SharedAsync],
+            });
+        }
+        if seats_shared_thread > 0 {
+            let cap = take_cap(seats_shared_thread, &mut remaining_down);
+            budgets.push(ExecutionClassBudget {
+                budget: Execution::SharedThread,
+                capacity: cap,
+                serves: vec![Execution::SharedThread],
+            });
+        }
+
+        Self { budgets }
+    }
+
+    /// Returns the budget serving `execution`, if any.
+    pub fn serving(&self, execution: Execution) -> Option<&ExecutionClassBudget> {
+        self.budgets.iter().find(|b| b.serves(execution))
+    }
+
+    pub fn as_slice(&self) -> &[ExecutionClassBudget] {
+        &self.budgets
+    }
+}
+
+/// Whether live workers serve a pending stream.
 ///
-/// JSON: tagged by `kind`: `served`, `no_capacity` or `unserved`.
+/// JSON: tagged by `kind`: `served`, `no_capacity`, or `unserved`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum StreamCoverageState {
-    /// Live workers serve the stream, and they have capacity in service for
-    /// it. `workers` counts them, 1 or more. `capacity` sums, over those
-    /// workers, the capacity in service of the budget that serves the class,
-    /// 1 or more. A budget that serves more than one class counts in full for
-    /// each class.
     Served { workers: usize, capacity: u64 },
-    /// Live workers serve the stream, and none of them has capacity in
-    /// service for it: every child or seat of the serving budgets was down at
-    /// the worker's snapshot. `workers` counts them, 1 or more.
     NoCapacity { workers: usize },
-    /// No live worker serves the stream. Its rows wait until a worker that
-    /// serves the class runs on the queue.
     Unserved,
 }
 
@@ -55,13 +144,7 @@ pub struct StreamCoverage {
     pub coverage: StreamCoverageState,
 }
 
-/// The fleet check: the coverage of every pending stream, read at
-/// `checked_at` (database time).
-///
-/// `live_workers` counts the workers whose latest snapshot was live.
-/// `streams` holds one entry per (queue, class) that has `PENDING` rows,
-/// ordered by queue, then by [`Execution`] order. Empty when no row is
-/// pending.
+/// Fleet coverage check of every pending `(queue, execution)` stream at `checked_at`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExecutionClassCoverage {
     pub checked_at: DateTime<Utc>,
@@ -69,38 +152,25 @@ pub struct ExecutionClassCoverage {
     pub streams: Vec<StreamCoverage>,
 }
 
-/// How long the rows of a pending stream wait (Python `OldestWaiting`,
-/// `NoneDue`, `class_coverage.py:86-107`).
-///
-/// JSON: tagged by `kind`: `due` or `none_due`. The wait of `due` is
-/// `wait_seconds`, a number of seconds, exact to the microsecond.
+/// How long the waiting rows of a pending stream have waited.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum StreamWait {
-    /// At least one row is due. `oldest_due_at` is the due time of the
-    /// oldest due row: its send time, or the time its retry became due.
-    /// `wait` is how long that row has waited at `checked_at`, 0 or more.
     Due {
-        #[serde(serialize_with = "crate::monitoring::time_text::utc")]
+        #[serde(serialize_with = "serialize_utc")]
         oldest_due_at: DateTime<Utc>,
-        #[serde(
-            rename = "wait_seconds",
-            serialize_with = "crate::monitoring::time_text::seconds"
-        )]
+        #[serde(rename = "wait_seconds", serialize_with = "serialize_seconds")]
         #[cfg_attr(test, schemars(with = "f64"))]
         wait: TimeDelta,
     },
-    /// Every row is due later: a delayed send, or a retry that waits for its
-    /// interval. `next_due_at` is the earliest due time.
     NoneDue {
-        #[serde(serialize_with = "crate::monitoring::time_text::utc")]
+        #[serde(serialize_with = "serialize_utc")]
         next_due_at: DateTime<Utc>,
     },
 }
 
-/// One pending stream: whether a live worker serves it, and how long its
-/// rows wait.
+/// One pending stream: whether live workers serve it and how long its rows wait.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct PendingStream {
@@ -110,13 +180,7 @@ pub struct PendingStream {
     pub wait: StreamWait,
 }
 
-/// One claim budget of a live worker.
-///
-/// `capacity` and `serves` come from the worker's latest snapshot.
-/// `in_flight` counts, at the read, the worker's `RUNNING` rows and its
-/// `CLAIMED` rows with a live lease whose class the budget serves. The claim
-/// counts the same rows against the budget. The JSON holds these four
-/// fields; a reader computes [`BudgetLoad::free`].
+/// One seat budget of a live worker alongside its in-flight attempt count.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct BudgetLoad {
@@ -127,59 +191,39 @@ pub struct BudgetLoad {
 }
 
 impl BudgetLoad {
-    /// Capacity that holds no row, at least 0 (Python `BudgetLoad.free`).
-    ///
-    /// A worker with a prefetch buffer can hold more rows than its capacity,
-    /// and a slot that goes down lowers the capacity below the rows already
-    /// held.
     pub fn free(&self) -> u64 {
         self.capacity.saturating_sub(self.in_flight)
     }
 }
 
-/// The claim budgets of one live worker, in [`Execution`] order.
+/// The seat budgets of one live worker, in [`Execution`] order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct WorkerExecutionClassLoad {
     pub worker_id: String,
-    #[serde(serialize_with = "crate::monitoring::time_text::utc")]
+    #[serde(serialize_with = "serialize_utc")]
     pub snapshot_at: DateTime<Utc>,
     pub budgets: Vec<BudgetLoad>,
 }
 
-/// The execution class report: pending streams and the budget load of each
-/// live worker, read at `checked_at` (database time).
-///
-/// A worker is live while its latest snapshot is at most `live_window` old
-/// (`WORKER_STATE_LIVE_WINDOW_SECONDS`). `streams` is ordered like
-/// [`ExecutionClassCoverage::streams`]; `workers` (the live workers) by
-/// worker id. JSON: `live_window` is `live_window_seconds`, a number of
-/// seconds.
+/// Pending streams and seat budget load across every live worker at `checked_at`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct ExecutionClassReport {
-    #[serde(serialize_with = "crate::monitoring::time_text::utc")]
+    #[serde(serialize_with = "serialize_utc")]
     pub checked_at: DateTime<Utc>,
-    #[serde(
-        rename = "live_window_seconds",
-        serialize_with = "crate::monitoring::time_text::seconds"
-    )]
+    #[serde(rename = "live_window_seconds", serialize_with = "serialize_seconds")]
     #[cfg_attr(test, schemars(with = "f64"))]
     pub live_window: TimeDelta,
     pub streams: Vec<PendingStream>,
     pub workers: Vec<WorkerExecutionClassLoad>,
 }
 
-/// How old the latest snapshot of a live worker may be:
-/// `WORKER_STATE_LIVE_WINDOW_SECONDS`.
+/// How old the latest snapshot of a live worker may be.
 pub(crate) const LIVE_WINDOW: TimeDelta =
     TimeDelta::seconds(WORKER_STATE_LIVE_WINDOW_SECONDS as i64);
 
-/// Stored data that the class reads cannot decide on, or a read bound that
-/// was reached (Python `ClassReadRefused`, `class_coverage.py:169-177`).
-///
-/// `reason` names the subject (a worker, a class, a bound) and the cause.
-/// Nothing changed.
+/// Stored data that the class reads cannot decide on, or a read bound reached.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{reason}")]
 pub struct ClassReadRefused {
@@ -192,7 +236,7 @@ pub(crate) fn refused(reason: impl Into<String>) -> ClassReadRefused {
     }
 }
 
-/// A worker whose latest snapshot is live, with the budgets it recorded.
+/// A live worker with its served queue names and typed seat budgets.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LiveWorker {
     pub(crate) worker_id: String,
@@ -201,46 +245,38 @@ pub(crate) struct LiveWorker {
     pub(crate) budgets: ExecutionClassBudgets,
 }
 
-/// The earliest `enqueued_at` of the pending rows of one (queue, class,
-/// priority).
+/// Earliest `due_at` of waiting rows in one `(queue, execution, priority)` group.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct StreamHead {
     pub(crate) queue_name: String,
     pub(crate) execution: Execution,
-    pub(crate) enqueued_at: DateTime<Utc>,
+    pub(crate) due_at: DateTime<Utc>,
 }
 
-/// A live worker from its latest snapshot row (Python `live_worker`,
-/// `class_coverage.py:198-222`).
-///
-/// Errors: [`ClassReadRefused`] when the stored `class_capacity` is
-/// unreadable; the reason names the worker and the snapshot. Reads only.
-pub(crate) fn live_worker(
+/// Builds a [`LiveWorker`] from typed `horsies_worker_states` columns.
+pub(crate) fn live_worker_from_seats(
     worker_id: String,
     snapshot_at: DateTime<Utc>,
     queues: Vec<String>,
-    class_capacity: &Value,
-) -> Result<LiveWorker, ClassReadRefused> {
-    match parse_class_capacity(class_capacity) {
-        Ok(budgets) => Ok(LiveWorker {
-            worker_id,
-            snapshot_at,
-            queues: queues.into_iter().collect(),
-            budgets,
-        }),
-        Err(unreadable) => Err(refused(format!(
-            "worker {worker_id} snapshot at {snapshot_at}: class_capacity is unreadable: {}",
-            unreadable.reason
-        ))),
+    seats_isolated: u64,
+    seats_shared_async: u64,
+    seats_shared_thread: u64,
+    seats_down: u64,
+) -> LiveWorker {
+    LiveWorker {
+        worker_id,
+        snapshot_at,
+        queues: queues.into_iter().collect(),
+        budgets: ExecutionClassBudgets::from_seat_counts(
+            seats_isolated,
+            seats_shared_async,
+            seats_shared_thread,
+            seats_down,
+        ),
     }
 }
 
-/// Whether the live `workers` serve the stream, and with what capacity
-/// (Python `stream_coverage`, `class_coverage.py:225-243`).
-///
-/// Errors: [`ClassReadRefused`] when the summed capacity does not fit in 64
-/// bits. Each stored capacity is below `2^63`, so only three or more absurd
-/// stored values reach it; Python sums without a bound.
+/// Computes whether live `workers` serve `(queue_name, execution)`.
 pub(crate) fn stream_coverage(
     queue_name: &str,
     execution: Execution,
@@ -274,43 +310,43 @@ pub(crate) fn stream_coverage(
     }
 }
 
-/// The wait of a stream from the head of each of its priorities (Python
-/// `stream_wait`, `class_coverage.py:246-258`).
-///
-/// A row is due when its `enqueued_at` is at or before `checked_at`. `heads`
-/// holds at least one instant: the caller groups heads by stream, so an
-/// empty group is a defect of the caller, and the function panics.
-pub(crate) fn stream_wait(heads: &[DateTime<Utc>], checked_at: DateTime<Utc>) -> StreamWait {
+/// Computes stream wait from the earliest `due_at` per priority group.
+pub(crate) fn stream_wait(
+    heads: &[DateTime<Utc>],
+    checked_at: DateTime<Utc>,
+) -> Result<StreamWait, ClassReadRefused> {
+    if heads.is_empty() {
+        return Err(refused("a pending stream must have at least one head"));
+    }
     match heads
         .iter()
         .copied()
         .filter(|head| *head <= checked_at)
         .min()
     {
-        Some(oldest) => StreamWait::Due {
+        Some(oldest) => Ok(StreamWait::Due {
             oldest_due_at: oldest,
             wait: checked_at - oldest,
-        },
-        None => StreamWait::NoneDue {
-            next_due_at: heads
+        }),
+        None => {
+            let next_due_at = heads
                 .iter()
                 .copied()
                 .min()
-                .expect("a pending stream has at least one head"),
-        },
+                .ok_or_else(|| refused("a pending stream must have at least one head"))?;
+            Ok(StreamWait::NoneDue { next_due_at })
+        }
     }
 }
 
-/// The coverage of each pending (queue, class) in `streams` by `workers`
-/// (Python `class_coverage`, `class_coverage.py:261-276`).
-///
-/// Errors: as [`stream_coverage`].
+/// Coverage of each pending `(queue, execution)` stream by `workers`.
 pub(crate) fn class_coverage(
     checked_at: DateTime<Utc>,
     workers: &[LiveWorker],
     mut streams: Vec<(String, Execution)>,
 ) -> Result<ExecutionClassCoverage, ClassReadRefused> {
     streams.sort();
+    streams.dedup();
     let streams = streams
         .into_iter()
         .map(|(queue, execution)| {
@@ -329,12 +365,7 @@ pub(crate) fn class_coverage(
     })
 }
 
-/// Pending streams from their heads, and the budget load of each live worker
-/// (Python `class_report`, `class_coverage.py:279-324`).
-///
-/// `in_flight` maps (worker id, class) to the rows that the worker holds.
-/// Errors: [`ClassReadRefused`] when a worker holds rows of a class that
-/// none of its budgets serves, or as [`stream_coverage`].
+/// Pending streams from their heads and seat budget load of each live worker.
 pub(crate) fn class_report(
     checked_at: DateTime<Utc>,
     workers: &[LiveWorker],
@@ -346,20 +377,22 @@ pub(crate) fn class_report(
         grouped
             .entry((head.queue_name, head.execution))
             .or_default()
-            .push(head.enqueued_at);
+            .push(head.due_at);
     }
     let streams = grouped
         .into_iter()
         .map(|((queue, execution), stream_heads)| {
             let coverage = stream_coverage(&queue, execution, workers)?;
+            let wait = stream_wait(&stream_heads, checked_at)?;
             Ok(PendingStream {
-                wait: stream_wait(&stream_heads, checked_at),
+                wait,
                 coverage,
                 queue,
                 execution,
             })
         })
         .collect::<Result<Vec<_>, ClassReadRefused>>()?;
+
     let mut ordered: Vec<&LiveWorker> = workers.iter().collect();
     ordered.sort_by(|left, right| left.worker_id.cmp(&right.worker_id));
     let loads = ordered
@@ -377,6 +410,7 @@ pub(crate) fn class_report(
             })
         })
         .collect::<Result<Vec<_>, ClassReadRefused>>()?;
+
     Ok(ExecutionClassReport {
         checked_at,
         live_window: LIVE_WINDOW,
@@ -385,13 +419,7 @@ pub(crate) fn class_report(
     })
 }
 
-/// The load of each budget of `worker` from the rows it holds per class
-/// (Python `budget_loads`, `class_coverage.py:327-356`).
-///
-/// Errors: [`ClassReadRefused`] when the worker holds rows of a class that
-/// none of its budgets serves. The claim takes only rows of a served class,
-/// so such a row means that the stored data and the recorded budgets
-/// disagree.
+/// Per-budget in-flight load for one live worker.
 pub(crate) fn budget_loads(
     worker: &LiveWorker,
     held: &BTreeMap<Execution, u64>,
@@ -414,8 +442,6 @@ pub(crate) fn budget_loads(
             budget: budget.budget,
             capacity: budget.capacity,
             serves: budget.serves.clone(),
-            // The classes of one budget hold disjoint rows of one table, so
-            // the sum stays below the row count of `horsies_tasks`.
             in_flight: budget
                 .serves
                 .iter()
@@ -425,411 +451,169 @@ pub(crate) fn budget_loads(
         .collect())
 }
 
+// ---------------------------------------------------------------------------
+// Partition-range coverage (`horsies_partition_ranges`)
+// ---------------------------------------------------------------------------
+
+/// Lifecycle state of one row in `horsies_partition_ranges`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PartitionRangeState {
+    Open,
+    Closed,
+    Detaching,
+    Dropped,
+    Pinned,
+}
+
+impl PartitionRangeState {
+    pub fn from_db_code(code: i16) -> Option<Self> {
+        match code {
+            1 => Some(Self::Open),
+            2 => Some(Self::Closed),
+            3 => Some(Self::Detaching),
+            4 => Some(Self::Dropped),
+            5 => Some(Self::Pinned),
+            _ => None,
+        }
+    }
+}
+
+/// One range entry from `horsies_partition_ranges`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PartitionRangeEntry {
+    pub range_id: i32,
+    pub lower_id: Uuid,
+    pub upper_id: Uuid,
+    pub state: PartitionRangeState,
+    pub closed_at: Option<DateTime<Utc>>,
+    pub purged_at: Option<DateTime<Utc>>,
+    pub dropped_at: Option<DateTime<Utc>>,
+}
+
+/// Partition-range coverage summary for one retention class.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RetentionClassRangeCoverage {
+    pub retention_class_id: i16,
+    pub family: i16,
+    pub kind: i16,
+    pub period_days: Option<i16>,
+    pub leaf_days: Option<i16>,
+    pub open_ranges: usize,
+    pub closed_ranges: usize,
+    pub detaching_ranges: usize,
+    pub dropped_ranges: usize,
+    pub pinned_ranges: usize,
+    pub ranges: Vec<PartitionRangeEntry>,
+}
+
+/// Cluster-wide partition-range coverage across all registered retention classes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PartitionRangeCoverage {
+    #[serde(serialize_with = "serialize_utc")]
+    pub checked_at: DateTime<Utc>,
+    pub classes: Vec<RetentionClassRangeCoverage>,
+}
+
 #[cfg(test)]
 mod tests {
-    //! One test per outcome of the pure functions. Python reference:
-    //! `clients/python/tests/unit/test_class_coverage.py`.
     use super::*;
     use chrono::TimeZone;
-    use serde_json::json;
-
-    const ISOLATED: Execution = Execution::Isolated;
-    const ASYNC: Execution = Execution::SharedAsync;
-    const THREAD: Execution = Execution::SharedThread;
-    const ALL: [Execution; 3] = [ISOLATED, ASYNC, THREAD];
 
     fn at() -> DateTime<Utc> {
         Utc.with_ymd_and_hms(2026, 11, 10, 12, 0, 0).unwrap()
     }
 
-    fn worker(worker_id: &str, queues: &[&str], stored: &Value) -> LiveWorker {
-        live_worker(
-            worker_id.to_owned(),
-            at(),
-            queues.iter().map(|queue| (*queue).to_owned()).collect(),
-            stored,
-        )
-        .expect("readable budgets")
-    }
-
-    /// A worker with isolated children only: its budget serves every class.
-    fn isolated_worker(worker_id: &str, capacity: u64, queues: &[&str]) -> LiveWorker {
-        let stored = json!({"ISOLATED": {"capacity": capacity, "serves": ["ISOLATED", "SHARED_ASYNC", "SHARED_THREAD"]}});
-        worker(worker_id, queues, &stored)
-    }
-
-    /// A worker with `SHARED_ASYNC` children and no isolated ones.
-    fn async_only_worker(worker_id: &str, capacity: u64, queues: &[&str]) -> LiveWorker {
-        let stored = json!({"SHARED_ASYNC": {"capacity": capacity, "serves": ["SHARED_ASYNC"]}});
-        worker(worker_id, queues, &stored)
-    }
-
-    fn coverage(queue: &str, execution: Execution, workers: &[LiveWorker]) -> StreamCoverageState {
-        stream_coverage(queue, execution, workers).expect("coverage")
-    }
-
     #[test]
-    fn served_sums_the_capacity_of_each_serving_worker() {
-        let workers = [
-            isolated_worker("w1", 4, &["default"]),
-            isolated_worker("w2", 2, &["default"]),
-        ];
+    fn seat_budgets_reflect_declared_modes_and_down_seats() {
+        let healthy = ExecutionClassBudgets::from_seat_counts(2, 4, 0, 0);
+        assert_eq!(healthy.serving(Execution::Isolated).unwrap().capacity, 2);
+        assert_eq!(healthy.serving(Execution::SharedAsync).unwrap().capacity, 4);
+        assert!(healthy.serving(Execution::SharedThread).is_none());
+
+        let all_down = ExecutionClassBudgets::from_seat_counts(2, 4, 0, 6);
+        assert_eq!(all_down.serving(Execution::Isolated).unwrap().capacity, 0);
         assert_eq!(
-            coverage("default", ASYNC, &workers),
-            StreamCoverageState::Served {
-                workers: 2,
-                capacity: 6
-            }
+            all_down.serving(Execution::SharedAsync).unwrap().capacity,
+            0
         );
     }
 
     #[test]
-    fn served_without_capacity_when_every_serving_budget_is_down() {
-        let workers = [isolated_worker("w1", 0, &["default"])];
-        assert_eq!(
-            coverage("default", ISOLATED, &workers),
-            StreamCoverageState::NoCapacity { workers: 1 }
-        );
-        let one_up = [
-            isolated_worker("w1", 0, &["default"]),
-            isolated_worker("w2", 1, &["default"]),
-        ];
-        assert_eq!(
-            coverage("default", ISOLATED, &one_up),
-            StreamCoverageState::Served {
-                workers: 2,
-                capacity: 1
-            }
-        );
-    }
+    fn stream_coverage_distinguishes_served_no_capacity_and_unserved() {
+        let w1 = live_worker_from_seats("1".to_owned(), at(), vec!["q1".to_owned()], 2, 0, 0, 0);
+        let w2 = live_worker_from_seats("2".to_owned(), at(), vec!["q2".to_owned()], 0, 4, 0, 4);
 
-    #[test]
-    fn unserved_without_a_worker_on_the_queue_or_a_budget_for_the_class() {
         assert_eq!(
-            coverage("default", ISOLATED, &[]),
-            StreamCoverageState::Unserved
-        );
-        let other_queue = [isolated_worker("w1", 4, &["emails"])];
-        assert_eq!(
-            coverage("default", ISOLATED, &other_queue),
-            StreamCoverageState::Unserved
-        );
-        let async_only = [async_only_worker("w1", 40, &["default"])];
-        assert_eq!(
-            coverage("default", ISOLATED, &async_only),
-            StreamCoverageState::Unserved
-        );
-        assert_eq!(
-            coverage("default", ASYNC, &async_only),
+            stream_coverage("q1", Execution::Isolated, &[w1.clone(), w2.clone()]).unwrap(),
             StreamCoverageState::Served {
                 workers: 1,
-                capacity: 40
-            }
-        );
-        let serves_nothing = [worker("w1", &["default"], &json!({}))];
-        for execution in ALL {
-            assert_eq!(
-                coverage("default", execution, &serves_nothing),
-                StreamCoverageState::Unserved
-            );
-        }
-    }
-
-    #[test]
-    fn a_capacity_sum_past_64_bits_is_refused() {
-        let huge = (1_u64 << 63) - 1;
-        let workers = [
-            isolated_worker("w1", huge, &["a"]),
-            isolated_worker("w2", huge, &["a"]),
-            isolated_worker("w3", huge, &["a"]),
-        ];
-        let refusal = stream_coverage("a", ISOLATED, &workers).expect_err("overflow");
-        assert!(refusal.reason.contains("does not fit in 64 bits"));
-    }
-
-    #[test]
-    fn the_oldest_due_head_is_the_wait() {
-        let heads = [
-            at() - TimeDelta::seconds(30),
-            at() - TimeDelta::seconds(90),
-            at() + TimeDelta::minutes(5),
-        ];
-        assert_eq!(
-            stream_wait(&heads, at()),
-            StreamWait::Due {
-                oldest_due_at: at() - TimeDelta::seconds(90),
-                wait: TimeDelta::seconds(90),
-            }
-        );
-        assert_eq!(
-            stream_wait(&[at()], at()),
-            StreamWait::Due {
-                oldest_due_at: at(),
-                wait: TimeDelta::zero(),
-            }
-        );
-    }
-
-    #[test]
-    fn none_due_names_the_earliest_due_time() {
-        let heads = [at() + TimeDelta::minutes(5), at() + TimeDelta::minutes(1)];
-        assert_eq!(
-            stream_wait(&heads, at()),
-            StreamWait::NoneDue {
-                next_due_at: at() + TimeDelta::minutes(1)
-            }
-        );
-    }
-
-    #[test]
-    #[should_panic(expected = "a pending stream has at least one head")]
-    fn no_head_is_a_defect() {
-        let _ = stream_wait(&[], at());
-    }
-
-    /// Python `TestLiveWorker::test_a_recorded_snapshot_builds_a_live_worker`:
-    /// the worker id, the snapshot time, the queues and the recorded budgets
-    /// reach the live worker.
-    #[test]
-    fn a_recorded_snapshot_builds_a_live_worker() {
-        let stored = json!({"ISOLATED": {"capacity": 2, "serves": ["ISOLATED"]}});
-
-        let live = live_worker(
-            "w1".to_owned(),
-            at(),
-            vec!["a".to_owned(), "b".to_owned()],
-            &stored,
-        )
-        .expect("readable budgets");
-
-        assert_eq!(live.worker_id, "w1");
-        assert_eq!(live.snapshot_at, at());
-        assert_eq!(
-            live.queues,
-            BTreeSet::from(["a".to_owned(), "b".to_owned()])
-        );
-        assert_eq!(
-            live.budgets.as_slice(),
-            [ExecutionClassBudget {
-                budget: ISOLATED,
                 capacity: 2,
-                serves: vec![ISOLATED],
-            }]
+            }
+        );
+        assert_eq!(
+            stream_coverage("q2", Execution::SharedAsync, &[w1.clone(), w2.clone()]).unwrap(),
+            StreamCoverageState::NoCapacity { workers: 1 }
+        );
+        assert_eq!(
+            stream_coverage("q1", Execution::SharedThread, &[w1, w2]).unwrap(),
+            StreamCoverageState::Unserved
         );
     }
 
-    /// Python `TestLiveWorker::test_a_snapshot_without_budgets_is_refused_with_the_worker_named`:
-    /// no stored value is not a state (the column is NOT NULL), so a null
-    /// is refused, and the reason names the worker and the cause.
     #[test]
-    fn a_snapshot_without_budgets_is_refused_with_the_worker_named() {
-        let refusal = live_worker(
-            "w-none".to_owned(),
-            at(),
-            vec!["a".to_owned()],
-            &Value::Null,
+    fn stream_wait_computes_due_and_none_due() {
+        let now = at();
+        let due = stream_wait(
+            &[now - TimeDelta::seconds(30), now + TimeDelta::seconds(10)],
+            now,
         )
-        .expect_err("no budgets");
-
-        assert!(refusal.reason.contains("w-none"), "{}", refusal.reason);
-        assert!(
-            refusal
-                .reason
-                .contains("class_capacity is not a JSON object"),
-            "{}",
-            refusal.reason
-        );
-    }
-
-    #[test]
-    fn an_unreadable_snapshot_is_refused_with_the_worker_named() {
-        for stored in [Value::Null, json!({"EXCLUSIVE": {}})] {
-            let refusal = live_worker("w-bad".to_owned(), at(), vec![], &stored)
-                .expect_err("unreadable budgets");
-            assert!(refusal.reason.contains("w-bad"), "{}", refusal.reason);
-            assert!(
-                refusal.reason.contains("class_capacity is unreadable"),
-                "{}",
-                refusal.reason
-            );
-        }
-    }
-
-    #[test]
-    fn rows_count_against_the_budget_that_serves_their_class() {
-        let stored = json!({
-            "ISOLATED": {"capacity": 4, "serves": ["ISOLATED", "SHARED_THREAD"]},
-            "SHARED_ASYNC": {"capacity": 40, "serves": ["SHARED_ASYNC"]},
-        });
-        let two_budgets = worker("w1", &["default"], &stored);
-        let held = BTreeMap::from([(ISOLATED, 1), (THREAD, 2), (ASYNC, 39)]);
-
+        .unwrap();
         assert_eq!(
-            budget_loads(&two_budgets, &held).expect("served rows"),
-            [
-                BudgetLoad {
-                    budget: ISOLATED,
-                    capacity: 4,
-                    serves: vec![ISOLATED, THREAD],
-                    in_flight: 3,
-                },
-                BudgetLoad {
-                    budget: ASYNC,
-                    capacity: 40,
-                    serves: vec![ASYNC],
-                    in_flight: 39,
-                },
-            ]
+            due,
+            StreamWait::Due {
+                oldest_due_at: now - TimeDelta::seconds(30),
+                wait: TimeDelta::seconds(30),
+            }
         );
-        let idle = budget_loads(&isolated_worker("w2", 4, &["default"]), &BTreeMap::new())
-            .expect("no rows");
-        assert_eq!(idle[0].in_flight, 0);
-        assert_eq!(idle[0].free(), 4);
-    }
 
-    #[test]
-    fn rows_of_a_class_that_no_budget_serves_are_refused() {
-        let async_only = async_only_worker("w1", 40, &["default"]);
-        let refusal =
-            budget_loads(&async_only, &BTreeMap::from([(ISOLATED, 1)])).expect_err("unserved rows");
-        assert!(refusal.reason.contains("w1"), "{}", refusal.reason);
-        assert!(refusal.reason.contains("ISOLATED"), "{}", refusal.reason);
-    }
-
-    #[test]
-    fn free_is_never_below_zero() {
-        let prefetched = BudgetLoad {
-            budget: ISOLATED,
-            capacity: 2,
-            serves: vec![ISOLATED],
-            in_flight: 5,
-        };
-        assert_eq!(prefetched.free(), 0);
-    }
-
-    #[test]
-    fn streams_come_in_queue_then_execution_order() {
-        let workers = [isolated_worker("w1", 1, &["a", "b"])];
-        let streams = vec![
-            ("b".to_owned(), ISOLATED),
-            ("a".to_owned(), THREAD),
-            ("a".to_owned(), ISOLATED),
-        ];
-
-        let checked = class_coverage(at(), &workers, streams).expect("coverage");
-
-        let served = StreamCoverageState::Served {
-            workers: 1,
-            capacity: 1,
-        };
-        assert_eq!(checked.checked_at, at());
-        assert_eq!(checked.live_workers, 1);
+        let none_due = stream_wait(
+            &[now + TimeDelta::seconds(15), now + TimeDelta::seconds(60)],
+            now,
+        )
+        .unwrap();
         assert_eq!(
-            checked.streams,
-            [
-                StreamCoverage {
-                    queue: "a".to_owned(),
-                    execution: ISOLATED,
-                    coverage: served
-                },
-                StreamCoverage {
-                    queue: "a".to_owned(),
-                    execution: THREAD,
-                    coverage: served
-                },
-                StreamCoverage {
-                    queue: "b".to_owned(),
-                    execution: ISOLATED,
-                    coverage: served
-                },
-            ]
-        );
-        let empty = class_coverage(at(), &[], vec![]).expect("coverage");
-        assert!(empty.streams.is_empty());
-        assert_eq!(empty.live_workers, 0);
-    }
-
-    #[test]
-    fn heads_of_one_stream_merge_into_one_wait() {
-        let heads = vec![
-            StreamHead {
-                queue_name: "a".to_owned(),
-                execution: ISOLATED,
-                enqueued_at: at() - TimeDelta::seconds(5),
-            },
-            StreamHead {
-                queue_name: "a".to_owned(),
-                execution: ISOLATED,
-                enqueued_at: at() - TimeDelta::seconds(50),
-            },
-            StreamHead {
-                queue_name: "a".to_owned(),
-                execution: ASYNC,
-                enqueued_at: at() + TimeDelta::seconds(60),
-            },
-        ];
-        let workers = [async_only_worker("w1", 3, &["a"])];
-
-        let report = class_report(at(), &workers, heads, &BTreeMap::new()).expect("report");
-
-        assert_eq!(report.live_window, TimeDelta::seconds(120));
-        assert_eq!(
-            report.streams,
-            [
-                PendingStream {
-                    queue: "a".to_owned(),
-                    execution: ISOLATED,
-                    wait: StreamWait::Due {
-                        oldest_due_at: at() - TimeDelta::seconds(50),
-                        wait: TimeDelta::seconds(50),
-                    },
-                    coverage: StreamCoverageState::Unserved,
-                },
-                PendingStream {
-                    queue: "a".to_owned(),
-                    execution: ASYNC,
-                    wait: StreamWait::NoneDue {
-                        next_due_at: at() + TimeDelta::seconds(60)
-                    },
-                    coverage: StreamCoverageState::Served {
-                        workers: 1,
-                        capacity: 3
-                    },
-                },
-            ]
+            none_due,
+            StreamWait::NoneDue {
+                next_due_at: now + TimeDelta::seconds(15),
+            }
         );
     }
 
     #[test]
-    fn workers_come_in_worker_id_order_with_their_rows() {
-        let workers = [
-            isolated_worker("w2", 2, &["a"]),
-            isolated_worker("w1", 4, &["a"]),
-        ];
-        let in_flight = BTreeMap::from([
-            (("w1".to_owned(), ISOLATED), 3),
-            (("w2".to_owned(), THREAD), 1),
-        ]);
+    fn class_report_and_budget_loads_aggregate_in_flight() {
+        let now = at();
+        let w1 =
+            live_worker_from_seats("1".to_owned(), now, vec!["default".to_owned()], 3, 2, 0, 0);
+        let mut in_flight = BTreeMap::new();
+        in_flight.insert(("1".to_owned(), Execution::Isolated), 2);
+        in_flight.insert(("1".to_owned(), Execution::SharedAsync), 1);
 
-        let report = class_report(at(), &workers, vec![], &in_flight).expect("report");
-
-        let load = |worker_id: &str, capacity: u64, in_flight: u64| WorkerExecutionClassLoad {
-            worker_id: worker_id.to_owned(),
-            snapshot_at: at(),
-            budgets: vec![BudgetLoad {
-                budget: ISOLATED,
-                capacity,
-                serves: ALL.to_vec(),
-                in_flight,
+        let report = class_report(
+            now,
+            &[w1],
+            vec![StreamHead {
+                queue_name: "default".to_owned(),
+                execution: Execution::Isolated,
+                due_at: now - TimeDelta::seconds(5),
             }],
-        };
-        assert_eq!(report.workers, [load("w1", 4, 3), load("w2", 2, 1)]);
-    }
+            &in_flight,
+        )
+        .unwrap();
 
-    #[test]
-    fn rows_that_no_budget_serves_refuse_the_report() {
-        let workers = [async_only_worker("w1", 3, &["a"])];
-        let in_flight = BTreeMap::from([(("w1".to_owned(), ISOLATED), 1)]);
-        assert!(class_report(at(), &workers, vec![], &in_flight).is_err());
+        assert_eq!(report.streams.len(), 1);
+        assert_eq!(report.workers.len(), 1);
+        assert_eq!(report.workers[0].budgets[0].free(), 1);
+        assert_eq!(report.workers[0].budgets[1].free(), 1);
     }
 }

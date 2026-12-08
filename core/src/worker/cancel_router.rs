@@ -1,374 +1,648 @@
-//! The cancel router of a worker: it routes each stop of a run to the slot
-//! that holds the run: an operator cancel of a RUNNING task, and the loss of
-//! a claim.
+//! Attempt cancel/stop routing and held-dispatch registry for a worker process.
 //!
-//! - The cancel statement (`horsies_cancel_task` with `include_running`)
-//!   moves a RUNNING row to history, records the attempt as `CANCELLED`,
-//!   and sends one notice on [`CANCEL_CHANNEL`]: `<task id> <claim
-//!   generation>`, the claim generation in whole microseconds since the Unix
-//!   epoch. PostgreSQL delivers it at commit, to every worker.
-//! - The router parses each notice ([`parse_cancel_notice`]) and asks the
-//!   registry of held dispatches to route it as an operator cancel
-//!   ([`LiveDispatches::request_stop`]). A notice for a run that this worker
-//!   does not hold is dropped.
-//! - A held run whose runner beat did not land, and which the beat
-//!   statement did not answer as held without a beat (CLAIMED, or
-//!   finalizing), is a beat miss ([`LiveDispatches::next_beat_misses`]). The
-//!   router reads the claim state of each miss ([`ClaimStatesReader`],
-//!   `horsies_claim_states`) and acts on it ([`action_of`]): a held run
-//!   (not started, running or finalizing) and a run that its claim ended
-//!   itself get nothing; a run that an operator cancelled gets the operator
-//!   cancel; a run whose claim is lost gets a stop for the loss. Once the
-//!   read answered for every miss, the router confirms the coverage of the
-//!   beat pass
-//!   ([`PassCoverage::confirm`](crate::worker::runner_beats::PassCoverage::confirm)).
-//! - The listener can lose notices: at a reconnect (`Gap`) and at a full
-//!   payload queue (`Overflowed`). After either, and after a payload that
-//!   does not parse, the router reads the claim states of every held run
-//!   with no stop, and acts on them the same way.
-//! - A read that fails is logged; the next gap or beat miss reads again,
-//!   and the beat pass of a failed read stays unconfirmed. Each read takes at
-//!   most [`MAX_RUN_CLAIM_STATES_READ`] runs per statement.
-//! - A stop is routed only to a dispatch held at the same task and claim
-//!   generation. The worker writes the end of a run only after its dispatch
-//!   is no longer held, so a stop never reaches a run whose end this worker
-//!   wrote.
+//! Tracks every attempt currently held on a child seat keyed by its 0.9.0
+//! fence [`AttemptFenceKey`] (`task_run_id`, `claim_generation`). Routes stops
+//! arriving from:
+//! - PostgreSQL `LISTEN` notices on [`CANCEL_CHANNEL`] (`<task_run_id> <claim_generation>`
+//!   or `<task_run_id> <claim_generation> <stop_cause_code>`).
+//! - Recovery polling (`poll_attempt_stop_states`) triggered on listener gaps,
+//!   overflows, malformed payloads, or explicit reconciliation ticks.
 
+use std::collections::HashMap;
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::broker::run_claim_states::{
-    ClaimStateOfRun, RunClaim, RunClaimState, RunClaimStatesReadError, MAX_RUN_CLAIM_STATES_READ,
+use crate::broker::claims::{poll_attempt_stop_states, AttemptStopState};
+use crate::broker::core_rows::StatementLog;
+use crate::broker::error::BrokerError;
+use crate::db::{CorePool, PayloadEvent, PayloadSubscription};
+use crate::worker::executor::protocol::{
+    BoundedText, CancelRunCause, ProcessId, RunLease, RunLeaseMs,
 };
-use crate::broker::PostgresBroker;
-use crate::db::{PayloadEvent, PayloadSubscription};
-use crate::worker::executor::protocol::BoundedText;
-use crate::worker::runner_beats::{BeatMisses, LiveDispatches, StopCause, StopRouting};
-
-/// The channel of the cancel notices of RUNNING tasks.
-pub const CANCEL_CHANNEL: &str = "horsies_task_cancel";
-
-/// The most characters of a refused payload that a refusal quotes.
-pub const MAX_QUOTED_NOTICE_CHARS: usize = 120;
-
-/// A payload of [`CANCEL_CHANNEL`] as a refusal quotes it.
-pub type QuotedNotice = BoundedText<MAX_QUOTED_NOTICE_CHARS>;
-
-/// Why a payload of [`CANCEL_CHANNEL`] is not a cancel notice.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum NoticeRefused {
-    /// The payload is not two fields with one space between them.
-    #[error("the cancel notice '{payload}' is not '<task id> <claim generation>'")]
-    NotTwoFields { payload: QuotedNotice },
-    /// The first field is not a UUID.
-    #[error("the task id of the cancel notice '{payload}' is not a UUID")]
-    TaskIdInvalid { payload: QuotedNotice },
-    /// The second field is not a whole number of microseconds.
-    #[error("the claim generation of the cancel notice '{payload}' is not a whole number")]
-    ClaimGenerationInvalid { payload: QuotedNotice },
-    /// The second field is outside the range of a time.
-    #[error(
-        "the claim generation of the cancel notice '{payload}' is outside the range of a \
-         time"
-    )]
-    ClaimGenerationOutOfRange { payload: QuotedNotice },
-}
-
-/// The run of one cancel notice: `<task id> <claim generation>`, the claim
-/// generation in whole microseconds since the Unix epoch (the
-/// `claimed_at` of the row, which the database keeps to the microsecond).
-/// Pure.
-///
-/// Errors: [`NoticeRefused`].
-pub fn parse_cancel_notice(payload: &str) -> Result<RunClaim, NoticeRefused> {
-    let quoted = || QuotedNotice::cut(payload);
-    let Some((task_text, micros_text)) = payload.split_once(' ') else {
-        return Err(NoticeRefused::NotTwoFields { payload: quoted() });
-    };
-    match micros_text.contains(' ') {
-        true => return Err(NoticeRefused::NotTwoFields { payload: quoted() }),
-        false => {}
-    }
-    let task_id = Uuid::parse_str(task_text)
-        .map_err(|_| NoticeRefused::TaskIdInvalid { payload: quoted() })?;
-    let micros: i64 = micros_text
-        .parse()
-        .map_err(|_| NoticeRefused::ClaimGenerationInvalid { payload: quoted() })?;
-    let claimed_at: DateTime<Utc> = DateTime::from_timestamp_micros(micros)
-        .ok_or_else(|| NoticeRefused::ClaimGenerationOutOfRange { payload: quoted() })?;
-    Ok(RunClaim {
-        task_id,
-        claimed_at,
-    })
-}
-
-/// Where the router reads the claim states of held runs: the broker of the
-/// worker, or a scripted reader in a test.
-pub trait ClaimStatesReader: Send + Sync {
-    /// The claim state of each distinct run of `runs` (at most
-    /// [`MAX_RUN_CLAIM_STATES_READ`]), in input order.
-    ///
-    /// Errors: [`RunClaimStatesReadError`]; nothing was read.
-    fn read_claim_states(
-        &self,
-        runs: &[RunClaim],
-    ) -> impl Future<Output = Result<Vec<ClaimStateOfRun>, RunClaimStatesReadError>> + Send;
-}
-
-/// The claim states of the runs of one worker, read with its broker.
-pub struct BrokerClaimStates {
-    pub broker: Arc<PostgresBroker>,
-    pub worker_id: String,
-}
-
-impl ClaimStatesReader for BrokerClaimStates {
-    fn read_claim_states(
-        &self,
-        runs: &[RunClaim],
-    ) -> impl Future<Output = Result<Vec<ClaimStateOfRun>, RunClaimStatesReadError>> + Send {
-        self.broker.read_run_claim_states(&self.worker_id, runs)
-    }
-}
-
-/// What the router does for a run of a given claim state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ClaimAction {
-    /// Nothing: the claim holds, or the claim ended the task itself and the
-    /// end of the run is on its way.
-    Nothing,
-    /// Route a stop for this cause to the slot of the run.
-    Stop(StopCause),
-}
-
-/// The action for a run of claim state `state`. Pure.
-///
-/// A held run is never stopped, whatever its phase: a run that is not
-/// started, that runs, or that is finalizing (its body ended and its end is
-/// on its way). A run whose claim ended the task itself is never stopped.
-pub fn action_of(state: RunClaimState) -> ClaimAction {
-    match state {
-        RunClaimState::Held(_) | RunClaimState::EndedByThisClaim => ClaimAction::Nothing,
-        RunClaimState::CancelledByOperator => ClaimAction::Stop(StopCause::OperatorCancel),
-        RunClaimState::ClaimLost(evidence) => ClaimAction::Stop(StopCause::ClaimLost(evidence)),
-    }
-}
-
-/// What woke the router.
-pub enum RouterStep {
-    /// An event of the notice subscription.
-    Notice(PayloadEvent),
-    /// The held runs with no stop whose beat did not land, with the coverage
-    /// of their beat pass.
-    BeatMisses(BeatMisses),
-}
-
-/// Whether the router goes on after a step.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StepEnd {
-    Continue,
-    /// The listener stopped: no notice comes again.
-    ListenerStopped,
-}
-
-/// What one route did, for the log and the tests.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Routed {
-    pub run: RunClaim,
-    pub cause: StopCause,
-    pub routing: StopRouting,
-}
-
-/// Whether every part of a read of claim states answered.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReadCoverage {
-    /// Every part answered: each run got its action.
-    EveryRunRead,
-    /// This many parts failed; their runs got no action.
-    PartsFailed { failed: usize },
-}
-
-/// What a read of claim states and its routes did.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReadAndRouted {
-    pub routed: Vec<Routed>,
-    pub coverage: ReadCoverage,
-}
-
-/// Route the stop of `run` for `cause` to the slot that holds it.
-///
-/// A run that this worker holds is logged with its attempt. A run that it
-/// does not hold names no attempt of this worker: every worker gets every
-/// cancel notice, so its event names the run as the notice does
-/// (`notice_task_id`, `notice_claimed_at`), not as an attempt (`task_id`).
-pub fn route_stop(live: &LiveDispatches, run: RunClaim, cause: StopCause) -> Routed {
-    let routing = live.request_stop(run.task_id, run.claimed_at, cause);
-    match (routing, cause) {
-        (StopRouting::Routed { log }, StopCause::OperatorCancel) => tracing::info!(
-            task_id = %run.task_id,
-            attempt = log.attempt.get(),
-            trace_id = log.trace_id.log_field(),
-            claimed_at = %run.claimed_at,
-            "an operator cancelled a task that this worker runs; telling its child",
-        ),
-        (StopRouting::Routed { log }, StopCause::ClaimLost(evidence)) => tracing::warn!(
-            task_id = %run.task_id,
-            attempt = log.attempt.get(),
-            trace_id = log.trace_id.log_field(),
-            claimed_at = %run.claimed_at,
-            evidence = ?evidence,
-            "the claim of a task that this worker runs is lost; stopping its run",
-        ),
-        (StopRouting::NotHeld, _) => tracing::debug!(
-            notice_task_id = %run.task_id,
-            notice_claimed_at = %run.claimed_at,
-            cause = ?cause,
-            "a stop names a run that this worker does not hold",
-        ),
-        (StopRouting::AlreadyRequested { log, first }, _) => tracing::debug!(
-            task_id = %run.task_id,
-            attempt = log.attempt.get(),
-            trace_id = log.trace_id.log_field(),
-            claimed_at = %run.claimed_at,
-            first = ?first,
-            cause = ?cause,
-            "a stop of this run was routed already",
-        ),
-    }
-    Routed {
-        run,
-        cause,
-        routing,
-    }
-}
-
-/// Read the claim states of `runs`, in parts of at most
-/// [`MAX_RUN_CLAIM_STATES_READ`], and route the stop of each run whose state
-/// asks for one. A part whose read fails is logged and skipped. Returns
-/// what each route did, and whether every part answered.
-pub async fn read_and_route<R: ClaimStatesReader>(
-    live: &LiveDispatches,
-    reader: &R,
-    runs: &[RunClaim],
-) -> ReadAndRouted {
-    let mut routed = Vec::new();
-    let mut failed: usize = 0;
-    for part in runs.chunks(MAX_RUN_CLAIM_STATES_READ) {
-        match reader.read_claim_states(part).await {
-            Ok(states) => routed.extend(states.into_iter().filter_map(|answer| {
-                match action_of(answer.state) {
-                    ClaimAction::Nothing => None,
-                    ClaimAction::Stop(cause) => Some(route_stop(live, answer.run, cause)),
-                }
-            })),
-            Err(error) => {
-                failed += 1;
-                tracing::warn!(
-                    %error,
-                    runs = part.len(),
-                    "the read of claim states failed; the next listener gap or beat miss reads \
-                     again: {error}",
-                );
-            }
-        }
-    }
-    let coverage = match failed {
-        0 => ReadCoverage::EveryRunRead,
-        failed => ReadCoverage::PartsFailed { failed },
-    };
-    ReadAndRouted { routed, coverage }
-}
-
-/// Act on one step of the router. Returns what each route of the step did,
-/// and whether the router goes on. The beat pass of a step of misses is
-/// confirmed when the read answered for every miss; otherwise it is
-/// recorded as a pass whose misses were not read
-/// ([`crate::worker::runner_beats::PassCoverage::read_failed`]).
-pub async fn on_step<R: ClaimStatesReader>(
-    step: RouterStep,
-    live: &LiveDispatches,
-    reader: &R,
-) -> (StepEnd, Vec<Routed>) {
-    match step {
-        RouterStep::Notice(PayloadEvent::Payload(payload)) => match parse_cancel_notice(&payload) {
-            Ok(run) => (
-                StepEnd::Continue,
-                vec![route_stop(live, run, StopCause::OperatorCancel)],
-            ),
-            Err(refused) => {
-                tracing::warn!(
-                    %refused,
-                    "a cancel notice did not parse; reading the claim states of the held runs: \
-                     {refused}",
-                );
-                let held = live.stop_candidates();
-                (
-                    StepEnd::Continue,
-                    read_and_route(live, reader, &held).await.routed,
-                )
-            }
-        },
-        RouterStep::Notice(PayloadEvent::Gap | PayloadEvent::Overflowed) => {
-            tracing::debug!(
-                "cancel notices may have been lost; reading the claim states of the held runs"
-            );
-            let held = live.stop_candidates();
-            (
-                StepEnd::Continue,
-                read_and_route(live, reader, &held).await.routed,
-            )
-        }
-        RouterStep::Notice(PayloadEvent::Stopped) => (StepEnd::ListenerStopped, Vec::new()),
-        RouterStep::BeatMisses(BeatMisses { runs, pass }) => {
-            let read = read_and_route(live, reader, &runs).await;
-            match read.coverage {
-                ReadCoverage::EveryRunRead => pass.confirm(),
-                ReadCoverage::PartsFailed { failed } => {
-                    tracing::warn!(
-                        failed_parts = failed,
-                        misses = runs.len(),
-                        "the beat pass whose misses were not all read does not count as covered",
-                    );
-                    pass.read_failed();
-                }
-            }
-            (StepEnd::Continue, read.routed)
-        }
-    }
-}
-
-/// Start the router: it routes the notices of `notices` and the beat misses
-/// of `live`, reading claim states with `reader`, until `cancel` fires or
-/// the listener stops. The worker supervises the task: an end with no stop
-/// request stops the worker, as the ping responder that shares the
-/// listener.
-pub fn spawn_cancel_router<R: ClaimStatesReader + 'static>(
-    notices: PayloadSubscription,
-    live: LiveDispatches,
-    reader: R,
-    cancel: CancellationToken,
-) -> JoinHandle<()> {
-    tokio::spawn(async move {
-        loop {
-            let step = tokio::select! {
-                () = cancel.cancelled() => return,
-                event = notices.recv() => RouterStep::Notice(event),
-                misses = live.next_beat_misses() => RouterStep::BeatMisses(misses),
-            };
-            match on_step(step, &live, &reader).await {
-                (StepEnd::Continue, _routed) => {}
-                (StepEnd::ListenerStopped, _) => {
-                    tracing::warn!("the listener stopped; the cancel router ends");
-                    return;
-                }
-            }
-        }
-    })
-}
+use crate::worker::runner_beats::{ChildKillHook, ChildKillOutcome, LeaseSink, SelfStopReason};
 
 #[cfg(test)]
 mod tests;
+
+/// PostgreSQL `NOTIFY` channel for stop requests on running attempts.
+pub const CANCEL_CHANNEL: &str = "horsies_task_cancel";
+
+/// Maximum characters quoted from a malformed cancel notice payload.
+pub const MAX_QUOTED_NOTICE_CHARS: usize = 120;
+
+/// Maximum keys queried per `poll_attempt_stop_states` batch.
+pub const MAX_STOP_STATE_POLL_BATCH: usize = 256;
+
+/// Bounded preview of a rejected cancel notice payload.
+pub type QuotedNotice = BoundedText<MAX_QUOTED_NOTICE_CHARS>;
+
+/// Fencing key identifying one claimed/begun attempt held by this worker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct AttemptFenceKey {
+    pub task_run_id: Uuid,
+    pub claim_generation: i64,
+}
+
+impl AttemptFenceKey {
+    pub const fn new(task_run_id: Uuid, claim_generation: i64) -> Self {
+        Self {
+            task_run_id,
+            claim_generation,
+        }
+    }
+}
+
+/// Why a held attempt must stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StopCause {
+    /// Operator task-run cancel (`horsies_attempt_queue.stop_cause = 3`).
+    OperatorCancel,
+    /// Owning workflow run is ending (`stop_cause = 4`).
+    WorkflowEnding,
+    /// Stopped by workflow code (`stop_cause = 6`).
+    WorkflowStopSteps,
+    /// Task run cancelled by another run (`stop_cause = 7`).
+    RunCancel,
+    /// Fence no longer belongs to this worker/generation.
+    ClaimLost,
+}
+
+impl StopCause {
+    /// Decodes `horsies_attempt_queue.stop_cause` (`3, 4, 6, 7`).
+    pub const fn from_db_stop_cause(code: i16) -> Option<Self> {
+        match code {
+            3 => Some(Self::OperatorCancel),
+            4 => Some(Self::WorkflowEnding),
+            6 => Some(Self::WorkflowStopSteps),
+            7 => Some(Self::RunCancel),
+            _ => None,
+        }
+    }
+
+    /// Encodes as `horsies_attempt_queue.stop_cause` when applicable (`None` for `ClaimLost`).
+    pub const fn as_db_stop_cause(self) -> Option<i16> {
+        match self {
+            Self::OperatorCancel => Some(3),
+            Self::WorkflowEnding => Some(4),
+            Self::WorkflowStopSteps => Some(6),
+            Self::RunCancel => Some(7),
+            Self::ClaimLost => None,
+        }
+    }
+
+    /// Maps this stop cause onto the Protocol v11 `cancel_run` frame cause.
+    pub const fn as_cancel_run_cause(self) -> CancelRunCause {
+        match self {
+            Self::OperatorCancel => CancelRunCause::Operator,
+            Self::WorkflowEnding => CancelRunCause::WorkflowEnding,
+            Self::WorkflowStopSteps => CancelRunCause::WorkflowStopSteps,
+            Self::RunCancel => CancelRunCause::RunCancel,
+            Self::ClaimLost => CancelRunCause::ClaimLost,
+        }
+    }
+
+    /// Whether this stop indicates a lost claim rather than a task/workflow cancel.
+    pub const fn is_claim_lost(self) -> bool {
+        matches!(self, Self::ClaimLost)
+    }
+}
+
+/// Result of calling [`LiveDispatches::request_stop`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopRouting {
+    /// Stop was recorded and the seat's [`CancelBell`] was woken.
+    Routed,
+    /// A stop had already been recorded for this attempt.
+    AlreadyRequested { existing: StopCause },
+    /// No dispatch with this fence key is currently held.
+    NotHeld,
+}
+
+/// Result of taking a pending stop request from a [`HeldDispatch`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopTake {
+    Requested(StopCause),
+    NoRequest,
+}
+
+/// Returned by [`LiveDispatches::hold`] after the registry has closed fail-closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("live dispatch registry is closed")]
+pub struct RegistryClosed;
+
+/// Wake-up bell shared between [`LiveDispatches`] and a slot watching for cancels.
+#[derive(Debug, Clone, Default)]
+pub struct CancelBell {
+    notify: Arc<Notify>,
+}
+
+impl CancelBell {
+    pub fn notify(&self) {
+        self.notify.notify_one();
+    }
+
+    pub async fn notified(&self) {
+        self.notify.notified().await;
+    }
+
+    /// Alias matching slot event-loop naming.
+    pub async fn rung(&self) {
+        self.notified().await;
+    }
+}
+
+/// Optional child-process control hook attached to a held dispatch so the
+/// liveness beat writer and watchdog can forward seat leases and kill children.
+pub trait HeldChildControl: Send + Sync {
+    /// Forwards an updated seat-occupant lease to the child's lease line.
+    fn update_seat_lease(&self, lease: Option<Duration>);
+    /// Sends SIGKILL (or equivalent) to the child during fail-closed self-stop.
+    fn kill_for_self_stop(&self) -> bool;
+    /// Optional OS process id of the child hosting this seat occupant.
+    fn pid(&self) -> Option<ProcessId> {
+        None
+    }
+}
+
+struct DispatchEntry {
+    bell: CancelBell,
+    stop: Option<StopCause>,
+    taken: bool,
+    child: Option<Arc<dyn HeldChildControl>>,
+}
+
+#[derive(Default)]
+struct LiveDispatchesState {
+    closed: bool,
+    current_lease: Option<Duration>,
+    entries: HashMap<AttemptFenceKey, DispatchEntry>,
+}
+
+/// Thread-safe registry of attempts currently held on worker child seats.
+#[derive(Clone, Default)]
+pub struct LiveDispatches {
+    inner: Arc<Mutex<LiveDispatchesState>>,
+}
+
+impl std::fmt::Debug for LiveDispatches {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        f.debug_struct("LiveDispatches")
+            .field("closed", &guard.closed)
+            .field("held_count", &guard.entries.len())
+            .finish()
+    }
+}
+
+impl LiveDispatches {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Registers `key` as held on a child seat, returning an RAII [`HeldDispatch`]
+    /// guard that unregisters on drop.
+    pub fn hold(
+        &self,
+        key: AttemptFenceKey,
+        bell: CancelBell,
+        child: Option<Arc<dyn HeldChildControl>>,
+    ) -> Result<HeldDispatch, RegistryClosed> {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.closed {
+            return Err(RegistryClosed);
+        }
+        guard.entries.insert(
+            key,
+            DispatchEntry {
+                bell,
+                stop: None,
+                taken: false,
+                child,
+            },
+        );
+        Ok(HeldDispatch {
+            key,
+            live: self.clone(),
+        })
+    }
+
+    /// Routes a stop cause to the held dispatch matching `key`.
+    pub fn request_stop(&self, key: AttemptFenceKey, cause: StopCause) -> StopRouting {
+        let bell_to_wake = {
+            let mut guard = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let Some(entry) = guard.entries.get_mut(&key) else {
+                return StopRouting::NotHeld;
+            };
+            if let Some(existing) = entry.stop {
+                return StopRouting::AlreadyRequested { existing };
+            }
+            entry.stop = Some(cause);
+            entry.bell.clone()
+        };
+        bell_to_wake.notify();
+        StopRouting::Routed
+    }
+
+    /// Returns all held attempt fence keys that do not yet have a stop recorded.
+    pub fn unstopped_keys(&self) -> Vec<AttemptFenceKey> {
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard
+            .entries
+            .iter()
+            .filter_map(|(&key, entry)| entry.stop.is_none().then_some(key))
+            .collect()
+    }
+
+    /// Returns the number of currently held dispatches.
+    pub fn len(&self) -> usize {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .entries
+            .len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Closes the registry fail-closed so no new dispatch can be held.
+    pub fn close(&self) {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.closed = true;
+    }
+
+    /// Updates the current seat-occupant run lease (forwarded to every held child
+    /// and stamped onto newly sent run frames).
+    pub fn set_run_lease(&self, lease: Option<Duration>) {
+        self.on_lease_updated(lease);
+    }
+
+    /// Enables seat-occupant run lease enforcement with `window` from now.
+    pub fn enforce_run_leases_from_now(&self, window: Duration) {
+        self.set_run_lease(Some(window));
+    }
+
+    /// Returns all currently held task run ids (sorted for deterministic inspection).
+    pub fn held_task_ids(&self) -> Vec<Uuid> {
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut ids: Vec<Uuid> = guard.entries.keys().map(|key| key.task_run_id).collect();
+        ids.sort();
+        ids
+    }
+
+    /// Returns the distinct OS process ids of children currently holding dispatches.
+    pub fn held_child_pids(&self) -> Vec<ProcessId> {
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut pids: Vec<ProcessId> = guard
+            .entries
+            .values()
+            .filter_map(|entry| entry.child.as_ref().and_then(|c| c.pid()))
+            .collect();
+        pids.sort();
+        pids.dedup();
+        pids
+    }
+
+    /// Reads the current [`RunLease`] to stamp onto a newly dispatched run frame.
+    pub fn current_run_lease(&self) -> RunLease {
+        let lease = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .current_lease;
+        duration_to_run_lease(lease)
+    }
+
+    fn take_stop(&self, key: AttemptFenceKey) -> StopTake {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(entry) = guard.entries.get_mut(&key) else {
+            return StopTake::NoRequest;
+        };
+        if entry.taken {
+            return StopTake::NoRequest;
+        }
+        if let Some(cause) = entry.stop {
+            entry.taken = true;
+            StopTake::Requested(cause)
+        } else {
+            StopTake::NoRequest
+        }
+    }
+
+    fn release(&self, key: AttemptFenceKey) {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.entries.remove(&key);
+    }
+}
+
+impl LeaseSink for LiveDispatches {
+    fn on_lease_updated(&self, lease: Option<Duration>) {
+        let controls: Vec<Arc<dyn HeldChildControl>> = {
+            let mut guard = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.current_lease = lease;
+            guard
+                .entries
+                .values()
+                .filter_map(|entry| entry.child.clone())
+                .collect()
+        };
+        for control in controls {
+            control.update_seat_lease(lease);
+        }
+    }
+}
+
+/// Converts an optional remaining seat-occupant lease duration into a protocol
+/// [`RunLease`] value.
+pub fn duration_to_run_lease(lease: Option<Duration>) -> RunLease {
+    let Some(duration) = lease else {
+        return RunLease::NotEnforced;
+    };
+    let ms = u64::try_from(duration.as_millis())
+        .unwrap_or(u64::MAX)
+        .max(1);
+    match RunLeaseMs::new(ms) {
+        Some(remaining_ms) => RunLease::Until { remaining_ms },
+        None => RunLease::NotEnforced,
+    }
+}
+
+impl ChildKillHook for LiveDispatches {
+    fn kill_held_children(
+        &self,
+        _reason: &SelfStopReason,
+        _kill_wait: Duration,
+    ) -> ChildKillOutcome {
+        let controls: Vec<Arc<dyn HeldChildControl>> = {
+            let mut guard = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.closed = true;
+            guard
+                .entries
+                .values()
+                .filter_map(|entry| entry.child.clone())
+                .collect()
+        };
+        let mut killed = 0usize;
+        for control in controls {
+            if control.kill_for_self_stop() {
+                killed += 1;
+            }
+        }
+        ChildKillOutcome::AllExited { killed }
+    }
+}
+
+/// RAII guard for one held dispatch in [`LiveDispatches`].
+pub struct HeldDispatch {
+    key: AttemptFenceKey,
+    live: LiveDispatches,
+}
+
+impl HeldDispatch {
+    pub const fn key(&self) -> AttemptFenceKey {
+        self.key
+    }
+
+    /// Takes a newly routed stop cause once (returns [`StopTake::NoRequest`] thereafter).
+    pub fn take_stop(&self) -> StopTake {
+        self.live.take_stop(self.key)
+    }
+
+    /// Returns the current seat-occupant run lease to carry in the run frame.
+    pub fn run_lease(&self) -> RunLease {
+        self.live.current_run_lease()
+    }
+}
+
+impl Drop for HeldDispatch {
+    fn drop(&mut self) {
+        self.live.release(self.key);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Cancel notice parsing & polling router
+// ---------------------------------------------------------------------------
+
+/// Parsed payload from [`CANCEL_CHANNEL`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CancelNotice {
+    pub key: AttemptFenceKey,
+    pub cause: StopCause,
+}
+
+/// Why a payload on [`CANCEL_CHANNEL`] failed to parse.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum NoticeRefused {
+    #[error("cancel notice '{payload}' must have 2 or 3 space-separated fields")]
+    BadFieldCount { payload: QuotedNotice },
+    #[error("task_run_id in cancel notice '{payload}' is not a valid UUID")]
+    TaskIdInvalid { payload: QuotedNotice },
+    #[error("claim_generation in cancel notice '{payload}' is not a positive i64")]
+    ClaimGenerationInvalid { payload: QuotedNotice },
+    #[error("stop_cause in cancel notice '{payload}' is not a known stop cause code (3, 4, 6, 7)")]
+    StopCauseInvalid { payload: QuotedNotice },
+}
+
+/// Parses `<task_run_id> <claim_generation>` or
+/// `<task_run_id> <claim_generation> <stop_cause_code>`.
+pub fn parse_cancel_notice(payload: &str) -> Result<CancelNotice, NoticeRefused> {
+    let quoted = || QuotedNotice::cut(payload);
+    let mut parts = payload.split(' ');
+    let Some(id_str) = parts.next() else {
+        return Err(NoticeRefused::BadFieldCount { payload: quoted() });
+    };
+    let Some(gen_str) = parts.next() else {
+        return Err(NoticeRefused::BadFieldCount { payload: quoted() });
+    };
+    let cause_opt = parts.next();
+    if parts.next().is_some() {
+        return Err(NoticeRefused::BadFieldCount { payload: quoted() });
+    }
+
+    let task_run_id =
+        Uuid::parse_str(id_str).map_err(|_| NoticeRefused::TaskIdInvalid { payload: quoted() })?;
+    let claim_generation: i64 = gen_str
+        .parse()
+        .map_err(|_| NoticeRefused::ClaimGenerationInvalid { payload: quoted() })?;
+    if claim_generation <= 0 {
+        return Err(NoticeRefused::ClaimGenerationInvalid { payload: quoted() });
+    }
+
+    let cause = match cause_opt {
+        None => StopCause::OperatorCancel,
+        Some(code_str) => {
+            let code: i16 = code_str
+                .parse()
+                .map_err(|_| NoticeRefused::StopCauseInvalid { payload: quoted() })?;
+            StopCause::from_db_stop_cause(code)
+                .ok_or_else(|| NoticeRefused::StopCauseInvalid { payload: quoted() })?
+        }
+    };
+
+    Ok(CancelNotice {
+        key: AttemptFenceKey::new(task_run_id, claim_generation),
+        cause,
+    })
+}
+
+/// Action derived from one polled [`AttemptStopState`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopPollAction {
+    Nothing,
+    Stop(StopCause),
+}
+
+/// Maps a polled [`AttemptStopState`] to a cancel-router action.
+pub fn action_of(state: AttemptStopState) -> StopPollAction {
+    match state {
+        AttemptStopState::Running | AttemptStopState::ClaimedNotBegun => StopPollAction::Nothing,
+        AttemptStopState::StopRequested(facts) => {
+            let cause = StopCause::from_db_stop_cause(facts.stop_cause)
+                .unwrap_or(StopCause::OperatorCancel);
+            StopPollAction::Stop(cause)
+        }
+        AttemptStopState::ClaimLost => StopPollAction::Stop(StopCause::ClaimLost),
+    }
+}
+
+/// Abstraction over database stop-state polling for testability.
+pub trait AttemptStopPoller: Send + Sync {
+    fn poll_stop_states(
+        &self,
+        keys: &[AttemptFenceKey],
+    ) -> impl Future<Output = Result<HashMap<AttemptFenceKey, AttemptStopState>, BrokerError>> + Send;
+}
+
+/// Production [`AttemptStopPoller`] backed by [`CorePool`] and [`poll_attempt_stop_states`].
+pub(crate) struct PoolAttemptStopPoller {
+    pub(crate) pool: CorePool,
+    pub(crate) log: StatementLog,
+    pub(crate) worker_id: i32,
+}
+
+impl AttemptStopPoller for PoolAttemptStopPoller {
+    async fn poll_stop_states(
+        &self,
+        keys: &[AttemptFenceKey],
+    ) -> Result<HashMap<AttemptFenceKey, AttemptStopState>, BrokerError> {
+        let raw_keys: Vec<(Uuid, i64)> = keys
+            .iter()
+            .map(|k| (k.task_run_id, k.claim_generation))
+            .collect();
+        let polled =
+            poll_attempt_stop_states(&self.pool, self.log, self.worker_id, &raw_keys).await?;
+        Ok(polled
+            .into_iter()
+            .map(|((id, gen), st)| (AttemptFenceKey::new(id, gen), st))
+            .collect())
+    }
+}
+
+/// Reconciles all unstopped held dispatches against `poller` in bounded batches.
+pub async fn reconcile_held_dispatches<P: AttemptStopPoller>(
+    live: &LiveDispatches,
+    poller: &P,
+) -> Result<usize, BrokerError> {
+    let keys = live.unstopped_keys();
+    let mut routed = 0usize;
+    for chunk in keys.chunks(MAX_STOP_STATE_POLL_BATCH) {
+        let states = poller.poll_stop_states(chunk).await?;
+        for &key in chunk {
+            let state = states
+                .get(&key)
+                .copied()
+                .unwrap_or(AttemptStopState::ClaimLost);
+            if let StopPollAction::Stop(cause) = action_of(state) {
+                if matches!(live.request_stop(key, cause), StopRouting::Routed) {
+                    routed += 1;
+                }
+            }
+        }
+    }
+    Ok(routed)
+}
+
+/// Spawns the cancel router task listening to `subscription` until `stop` triggers.
+pub fn spawn_cancel_router<P: AttemptStopPoller + 'static>(
+    subscription: PayloadSubscription,
+    live: LiveDispatches,
+    poller: Arc<P>,
+    stop: CancellationToken,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            let event = tokio::select! {
+                biased;
+                () = stop.cancelled() => break,
+                ev = subscription.recv() => ev,
+            };
+
+            match event {
+                PayloadEvent::Payload(payload) => match parse_cancel_notice(&payload) {
+                    Ok(notice) => {
+                        let _ = live.request_stop(notice.key, notice.cause);
+                    }
+                    Err(refusal) => {
+                        tracing::warn!(
+                            error = %refusal,
+                            "malformed cancel notice received ({refusal}); reconciling held dispatches"
+                        );
+                        if let Err(err) = reconcile_held_dispatches(&live, poller.as_ref()).await {
+                            tracing::warn!(error = %err, "cancel router reconciliation poll failed: {err}");
+                        }
+                    }
+                },
+                PayloadEvent::Gap | PayloadEvent::Overflowed => {
+                    if let Err(err) = reconcile_held_dispatches(&live, poller.as_ref()).await {
+                        tracing::warn!(
+                            error = %err,
+                            "cancel router gap/overflow reconciliation poll failed: {err}"
+                        );
+                    }
+                }
+                PayloadEvent::Stopped => break,
+            }
+        }
+    })
+}

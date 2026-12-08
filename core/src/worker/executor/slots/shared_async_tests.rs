@@ -15,10 +15,10 @@ use uuid::Uuid;
 
 use super::scripted::{
     act_on_runs, answer_of, boot, ended, layout, leftover_cancel, leftover_stuck, loop_blocked,
-    process_ended, read_frame, reported, run_ref, run_stuck, send, send_later, serving,
-    shared_async_init, shared_config, shared_result, shared_result_with_rss, shared_timed_out,
-    shell, start_shared, submit_shared, task, ticket, tickets, until, Shown, TestDir,
-    SPAWNER_STOP_WAIT, STATE_WAIT,
+    ok_envelope, process_ended, read_frame, reported, run_ref, run_stuck, send, send_later,
+    serving, shared_async_init, shared_config, shared_result, shared_result_with_rss,
+    shared_timed_out, shell, start_shared, started_at, submit_shared, task, ticket, tickets, until,
+    Shown, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::seat_runs::{
     backstop_step, end_at_loss, place_on_shared_child, shared_recycle, Backstop, BackstopStep,
@@ -26,11 +26,9 @@ use super::seat_runs::{
 };
 use super::shared_stop::ChildKill;
 use super::*;
-use crate::broker::attempt_writes::RetryPlacement;
 use crate::worker::executor::protocol::{
     ChildAfterFrame, ChildFrame, LoopCulprit, ProcessId, RefusalReason, RssMb, RssReading, RunEnd,
-    SeatEnd, SharedResultFrame, SharedWork, StopReason, StoredOptionsRefusal,
-    CORE_STOPPED_EXIT_CODE,
+    SeatEnd, SharedResultFrame, SharedWork, StoredOptionsRefusal, CORE_STOPPED_EXIT_CODE,
 };
 use crate::worker::executor::supervisor::{
     ChildExit, ChildLost, LossCause, PartialFrame, ReapedExit, Spawner,
@@ -456,12 +454,12 @@ async fn a_shared_child_that_ends_itself_gets_no_next_run() {
     let first = shared_task(1);
     let second = shared_task(2);
     let init = shared_async_init(1);
-    let released = ChildFrame::SharedResult(SharedResultFrame {
+    let ending = ChildFrame::SharedResult(SharedResultFrame {
         run: run_ref(&first, 1),
-        end: SeatEnd::Finished(RunEnd::StoppedBeforeRunning(
-            StopReason::OwnershipUnconfirmed,
-        )),
-        started_at: crate::events::AttemptStart::NotReported,
+        end: SeatEnd::Finished(RunEnd::Result(ok_envelope(1))),
+        started_at: crate::events::AttemptStart::Reported {
+            started_at: started_at(),
+        },
         rss: RssReading::Unreadable,
         child: ChildAfterFrame::EndsItself,
     });
@@ -471,7 +469,7 @@ async fn a_shared_child_that_ends_itself_gets_no_next_run() {
         ticket(&dir),
         boot(&init),
         read_frame(),
-        send(&[released]),
+        send(&[ending]),
         dir.file("first-child"),
         boot(&init),
         act_on_runs(&[(&second, second_result)], 1),
@@ -482,10 +480,7 @@ async fn a_shared_child_that_ends_itself_gets_no_next_run() {
     let first_answer = submit_shared(&pool, &first, long_work());
     let second_answer = submit_shared(&pool, &second, long_work());
 
-    assert_eq!(
-        answer_of(first_answer).await,
-        AttemptEnd::StoppedBeforeRunning(StopReason::OwnershipUnconfirmed)
-    );
+    assert_eq!(answer_of(first_answer).await, reported(1));
     assert_eq!(answer_of(second_answer).await, reported(2));
     assert_eq!(dir.lines("first-child"), vec!["ended".to_owned()]);
     assert_eq!(tickets(&dir), 2);

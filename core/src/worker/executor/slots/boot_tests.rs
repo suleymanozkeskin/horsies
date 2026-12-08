@@ -16,7 +16,7 @@ use super::scripted::{
     task, ticket, tickets, until, Shown, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::*;
-use crate::worker::children::CHILD_PROCESS_NAME;
+const CHILD_PROCESS_NAME: &str = "horsies-child";
 use crate::worker::executor::protocol::{
     InitFrame, IsolatedWork, ReportedBootCause, ShortageErrno,
 };

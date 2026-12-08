@@ -99,6 +99,11 @@ pub use crate::core::value_codec::{
 };
 
 // broker re-exports
+pub use crate::broker::queue_pauses::{
+    PausedQueueInfo, QueuePauseError, QueuePauseOutcome, QueuePauseRequest, QueuePauseState,
+    QueueResumeOutcome, QueueResumeRequest, OPERATOR_COMMAND_QUEUE_PAUSE,
+    OPERATOR_COMMAND_QUEUE_RESUME, QUEUE_PAUSE_NOTICE_CHANNEL,
+};
 pub use crate::broker::{
     BrokerCheckCause, BrokerError, BrokerOperationSource, BrokerRefusalCause, CheckInterruption,
     DatabaseErrorCode, DatabaseOperationError, DatabaseOperationFailedCode, DatabaseResult,

@@ -2,7 +2,12 @@
 
 use std::fmt;
 
-use crate::worker::executor::protocol::{ChildExitCode, ProcessId, CORE_STOPPED_EXIT_CODE};
+use crate::catalog::ChildProcessExitKind;
+use crate::core::lifecycle::ExitFacts;
+use crate::worker::executor::protocol::{
+    ChildExitCode, ProcessId, CORE_STOPPED_EXIT_CODE, PARENT_GONE_EXIT_CODE,
+    RUN_LEASE_ENDED_EXIT_CODE,
+};
 
 /// What the text of a reaped exit adds after the code of a child whose
 /// run lease ended ([`ChildExitCode::RunLeaseEnded`]). The crash end of
@@ -90,6 +95,47 @@ pub enum ChildExit {
     ReapedElsewhere,
     /// No exit was seen within the wait after a `SIGKILL`.
     ExitUnknown,
+}
+
+impl ChildExit {
+    /// Maps this observed child exit into persisted 0.9.0 [`ExitFacts`].
+    pub fn to_exit_facts(self) -> ExitFacts {
+        match self {
+            Self::Reaped(ReapedExit::KilledBySignal(sig)) => ExitFacts {
+                kind: ChildProcessExitKind::OsSignal,
+                value: Some(sig),
+            },
+            Self::Reaped(ReapedExit::ExitedWith(CORE_STOPPED_EXIT_CODE)) => ExitFacts {
+                kind: ChildProcessExitKind::CoreStopped,
+                value: Some(CORE_STOPPED_EXIT_CODE),
+            },
+            Self::Reaped(ReapedExit::ExitedWith(code)) => ExitFacts {
+                kind: ChildProcessExitKind::ExitCode,
+                value: Some(code),
+            },
+            Self::ReapedElsewhere | Self::ExitUnknown => ExitFacts {
+                kind: ChildProcessExitKind::NotSeen,
+                value: None,
+            },
+        }
+    }
+
+    /// True when the child exited with [`PARENT_GONE_EXIT_CODE`] (`71`), which
+    /// is a protocol/OS defect if observed by a still-live parent.
+    pub fn is_live_parent_gone_defect(self) -> bool {
+        matches!(
+            self,
+            Self::Reaped(ReapedExit::ExitedWith(PARENT_GONE_EXIT_CODE))
+        )
+    }
+
+    /// True when the child exited because its seat occupant lease expired (`83`).
+    pub fn is_seat_lease_expired(self) -> bool {
+        matches!(
+            self,
+            Self::Reaped(ReapedExit::ExitedWith(RUN_LEASE_ENDED_EXIT_CODE))
+        )
+    }
 }
 
 impl fmt::Display for ChildExit {

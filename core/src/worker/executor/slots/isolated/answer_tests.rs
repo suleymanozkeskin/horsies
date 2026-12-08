@@ -7,12 +7,11 @@ use super::{
     Answer, AttemptEnd, BodyReturn, CancelledEnd, ChildExit, ChildLost, LossCause, ProcessId,
     TaskAnswer,
 };
-use crate::broker::run_claim_states::LostEvidence;
 use crate::events::LostClaimEnd;
+use crate::worker::cancel_router::StopCause;
 use crate::worker::executor::protocol::BodyEnd;
 use crate::worker::executor::slots::scripted::{ok_envelope, started_at};
 use crate::worker::executor::supervisor::{PartialFrame, ReapedExit};
-use crate::worker::runner_beats::StopCause;
 
 fn lost(cause: LossCause, exit: ChildExit) -> ChildLost {
     ChildLost {
@@ -124,7 +123,7 @@ fn a_loss_after_the_stop_of_a_lost_claim_is_a_lost_claim_end() {
         ChildExit::Reaped(ReapedExit::KilledBySignal(9)),
     );
     let mut stopped = open_answer();
-    stopped.cancel_sent(StopCause::ClaimLost(LostEvidence::InHistory));
+    stopped.cancel_sent(StopCause::ClaimLost);
 
     let (_answer, end) = stopped
         .open_at_loss(&killed)
@@ -170,7 +169,7 @@ fn a_kill_at_the_grace_of_a_lost_claim_is_replaced_for_the_lost_claim() {
     use super::CancelBound;
     use crate::telemetry::labels::ReplaceReason;
     let now = tokio::time::Instant::now();
-    let lost = StopCause::ClaimLost(LostEvidence::LiveAtOtherClaim);
+    let lost = StopCause::ClaimLost;
     for (bound, cause, reason) in [
         (CancelBound::GraceEnd(now), lost, ReplaceReason::ClaimLost),
         (

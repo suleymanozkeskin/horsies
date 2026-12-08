@@ -20,11 +20,11 @@ use super::scripted::{
 use super::seat_runs::SHARED_BACKSTOP_MARGIN;
 use super::*;
 use crate::events::{AttemptStart, OperatorCancelEnd};
+use crate::worker::cancel_router::{AttemptFenceKey, LiveDispatches, StopCause, StopRouting};
 use crate::worker::executor::protocol::{
     CancelledBody, CancelledLoop, ChildFrame, EndWork, IsolatedEndPathFrame, NoLeftWork,
 };
 use crate::worker::executor::supervisor::Spawner;
-use crate::worker::runner_beats::{LiveDispatches, StopCause, StopRouting};
 
 fn end_path_frame(task: &ClaimedTask, work: u64) -> ChildFrame {
     ChildFrame::IsolatedEndPath(IsolatedEndPathFrame {
@@ -291,8 +291,11 @@ async fn route_cancel_after_the_latch(
         );
     }
     assert_eq!(
-        live.request_stop(task.task_id, claimed_at(), StopCause::OperatorCancel),
-        StopRouting::Routed { log: task.log() }
+        live.request_stop(
+            AttemptFenceKey::new(task.task_id, task.claim_generation),
+            StopCause::OperatorCancel,
+        ),
+        StopRouting::Routed
     );
 }
 

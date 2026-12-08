@@ -100,7 +100,7 @@ async fn a_task_that_reaches_no_child_is_not_placed() {
 /// claim result to the placement.
 #[test]
 fn a_placed_task_gives_its_attempt_the_slot_wait_from_the_read() {
-    use crate::broker::claims::ClaimRead;
+    use super::ClaimRead;
     use crate::core::lifecycle::{AttemptPlacement, SlotWait};
     use crate::worker::executor::protocol::ProcessId;
     let read = ClaimRead::now();
@@ -125,7 +125,7 @@ fn a_placed_task_gives_its_attempt_the_slot_wait_from_the_read() {
 /// A task that reached no child gives its attempt row no placement.
 #[test]
 fn a_task_that_reached_no_child_gives_no_attempt_placement() {
-    use crate::broker::claims::ClaimRead;
+    use super::ClaimRead;
     use crate::core::lifecycle::AttemptPlacement;
     assert_eq!(
         ChildPlacement::NotPlaced.attempt_placement(ClaimRead::now()),

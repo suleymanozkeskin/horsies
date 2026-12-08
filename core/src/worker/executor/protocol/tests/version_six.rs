@@ -26,9 +26,11 @@ fn run_with(run_lease: RunLease) -> ParentFrame {
             queue_name: default_queue(),
             attempt: AttemptNumber::SMALLEST,
             max_retries: crate::events::MaxRetries::SMALLEST,
-            worker_id: "worker-1".to_owned(),
-            claimed_at: whole_second_claim_time(),
-            orphan_self_heal: OrphanSelfHeal::Off,
+            worker_id: 1,
+            claim_generation: 7,
+            begun_at: whole_second_claim_time(),
+            retention_class_id: 1,
+            origin: 1,
             work: IsolatedWork::Run,
             trace: crate::events::RunTrace::NoCarrier,
             input: TaskInputText::new("{}".to_owned()),
@@ -47,9 +49,11 @@ fn shared_run_with(run_lease: RunLease) -> ParentFrame {
             queue_name: default_queue(),
             attempt: AttemptNumber::SMALLEST,
             max_retries: crate::events::MaxRetries::SMALLEST,
-            worker_id: "worker-1".to_owned(),
-            claimed_at: whole_second_claim_time(),
-            orphan_self_heal: OrphanSelfHeal::Off,
+            worker_id: 1,
+            claim_generation: 7,
+            begun_at: whole_second_claim_time(),
+            retention_class_id: 1,
+            origin: 1,
             work: SharedWork::ThreadTask {
                 timeout_ms: TaskTimeoutMs::new(5_000).unwrap(),
             },
@@ -69,9 +73,11 @@ fn run_meta_without_lease() -> Value {
         "queue_name": "default",
         "attempt": 1,
         "max_retries": 0,
-        "worker_id": "w",
-        "claimed_at": "2026-11-16T09:30:00Z",
-        "orphan_self_heal": false,
+        "worker_id": 1,
+        "claim_generation": 7,
+        "begun_at": "2026-11-16T09:30:00Z",
+        "retention_class_id": 1,
+        "origin": 1,
         "work": {"kind": "run"},
         "trace": {"kind": "no_carrier"},
     })
@@ -87,9 +93,11 @@ fn shared_run_meta_without_lease() -> Value {
         "queue_name": "default",
         "attempt": 1,
         "max_retries": 0,
-        "worker_id": "w",
-        "claimed_at": "2026-11-16T09:30:00Z",
-        "orphan_self_heal": false,
+        "worker_id": 1,
+        "claim_generation": 7,
+        "begun_at": "2026-11-16T09:30:00Z",
+        "retention_class_id": 1,
+        "origin": 1,
         "work": {"kind": "thread_task", "timeout_ms": 5000},
         "trace": {"kind": "no_carrier"},
     })
@@ -126,8 +134,8 @@ fn the_run_frames_carry_their_run_lease() {
             concat!(
                 r#"{"kind":"run","task_id":"0190f5a2-7b1c-7d3e-8f00-000000000005","#,
                 r#""task_name":"app.tasks.add","queue_name":"default","attempt":1,"max_retries":0,"#,
-                r#""worker_id":"worker-1","#,
-                r#""claimed_at":"2026-11-16T09:30:00Z","orphan_self_heal":false,"#,
+                r#""worker_id":1,"claim_generation":7,"#,
+                r#""begun_at":"2026-11-16T09:30:00Z","retention_class_id":1,"origin":1,"#,
                 r#""work":{"kind":"run"},"trace":{"kind":"no_carrier"},"#,
                 r#""run_lease":{"kind":"until","remaining_ms":25000}}"#,
             ),
@@ -141,8 +149,8 @@ fn the_run_frames_carry_their_run_lease() {
                 r#"{"kind":"shared_run","dispatch":4,"#,
                 r#""task_id":"0190f5a2-7b1c-7d3e-8f00-000000000005","#,
                 r#""task_name":"app.tasks.fetch","queue_name":"default","attempt":1,"max_retries":0,"#,
-                r#""worker_id":"worker-1","#,
-                r#""claimed_at":"2026-11-16T09:30:00Z","orphan_self_heal":false,"#,
+                r#""worker_id":1,"claim_generation":7,"#,
+                r#""begun_at":"2026-11-16T09:30:00Z","retention_class_id":1,"origin":1,"#,
                 r#""work":{"kind":"thread_task","timeout_ms":5000},"#,
                 r#""trace":{"kind":"no_carrier"},"run_lease":{"kind":"not_enforced"}}"#,
             ),
@@ -193,12 +201,7 @@ fn the_bounds_of_the_lease_round_trip_in_each_frame() {
 /// The largest lease is the fail-closed window of the largest stale
 /// threshold: no worker config gives a longer window.
 #[test]
-fn the_largest_lease_is_the_window_of_the_largest_threshold() {
-    assert_eq!(
-        MAX_RUN_LEASE_MS,
-        crate::core::config::recovery::RUNNING_STALE_THRESHOLD_MAX_MS
-            / crate::core::config::recovery::FAIL_CLOSED_WINDOW_DIVISOR,
-    );
+fn the_largest_lease_is_bounded_at_one_hour() {
     assert_eq!(MAX_RUN_LEASE_MS, 3_600_000);
 }
 

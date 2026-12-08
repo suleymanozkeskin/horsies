@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use super::*;
 use crate::worker::executor::protocol::{
-    ChildConnection, ChildKind, ChildLogLevel, ChildPool, ChildProgram, DatabaseUrl, IsolatedChild,
-    PoolMaxSize, PoolMinSize, TaskSendPool,
+    ChildConnection, ChildDatabaseInit, ChildKind, ChildLogLevel, ChildPool, ChildProgram,
+    DatabaseUrl, IsolatedChild, PoolMaxSize, PoolMinSize, TaskSendPool,
 };
 use crate::worker::executor::supervisor::exit::{ChildExit, ReapedExit};
 use crate::worker::executor::supervisor::spawner::{wait_for_exit, Spawner, SpawnerStopReport};
@@ -19,8 +19,10 @@ fn init() -> InitFrame {
     InitFrame {
         program: ChildProgram::Host,
         log_level: ChildLogLevel::Info,
-        database_url: DatabaseUrl::new("postgresql://preload@localhost/test".to_owned()),
-        connection: ChildConnection::default(),
+        database: Some(ChildDatabaseInit {
+            database_url: DatabaseUrl::new("postgresql://preload@localhost/test".to_owned()),
+            connection: ChildConnection::default(),
+        }),
         process_name: "horsies-child".to_owned(),
         child_kind: ChildKind::Isolated(IsolatedChild {
             pool: ChildPool {

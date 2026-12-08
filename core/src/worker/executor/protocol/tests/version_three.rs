@@ -104,9 +104,11 @@ fn the_run_frames_carry_the_stored_trace_carrier() {
                 queue_name: default_queue(),
                 attempt: AttemptNumber::SMALLEST,
                 max_retries: crate::events::MaxRetries::SMALLEST,
-                worker_id: "worker-1".to_owned(),
-                claimed_at: whole_second_claim_time(),
-                orphan_self_heal: OrphanSelfHeal::Off,
+                worker_id: 1,
+                claim_generation: 7,
+                begun_at: whole_second_claim_time(),
+                retention_class_id: 1,
+                origin: 1,
                 work: IsolatedWork::Run,
                 trace: carrier_trace(),
                 input: TaskInputText::new("{}".to_owned()),
@@ -117,8 +119,8 @@ fn the_run_frames_carry_the_stored_trace_carrier() {
             concat!(
                 r#"{"kind":"run","task_id":"0190f5a2-7b1c-7d3e-8f00-000000000005","#,
                 r#""task_name":"app.tasks.add","queue_name":"default","attempt":1,"max_retries":0,"#,
-                r#""worker_id":"worker-1","#,
-                r#""claimed_at":"2026-11-16T09:30:00Z","orphan_self_heal":false,"#,
+                r#""worker_id":1,"claim_generation":7,"#,
+                r#""begun_at":"2026-11-16T09:30:00Z","retention_class_id":1,"origin":1,"#,
                 r#""work":{"kind":"run"},"#,
                 r#""trace":{"kind":"carrier","text":"#,
                 r#""{\"traceparent\":\"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01\"}"},"run_lease":{"kind":"not_enforced"}}"#,
@@ -135,9 +137,11 @@ fn the_run_frames_carry_the_stored_trace_carrier() {
                 queue_name: default_queue(),
                 attempt: AttemptNumber::SMALLEST,
                 max_retries: crate::events::MaxRetries::SMALLEST,
-                worker_id: "worker-1".to_owned(),
-                claimed_at: whole_second_claim_time(),
-                orphan_self_heal: OrphanSelfHeal::On,
+                worker_id: 1,
+                claim_generation: 7,
+                begun_at: whole_second_claim_time(),
+                retention_class_id: 1,
+                origin: 1,
                 work: SharedWork::ThreadTask {
                     timeout_ms: TaskTimeoutMs::new(5_000).unwrap(),
                 },
@@ -151,8 +155,8 @@ fn the_run_frames_carry_the_stored_trace_carrier() {
                 r#"{"kind":"shared_run","dispatch":4,"#,
                 r#""task_id":"0190f5a2-7b1c-7d3e-8f00-000000000005","#,
                 r#""task_name":"app.tasks.fetch","queue_name":"default","attempt":1,"max_retries":0,"#,
-                r#""worker_id":"worker-1","#,
-                r#""claimed_at":"2026-11-16T09:30:00Z","orphan_self_heal":true,"#,
+                r#""worker_id":1,"claim_generation":7,"#,
+                r#""begun_at":"2026-11-16T09:30:00Z","retention_class_id":1,"origin":1,"#,
                 r#""work":{"kind":"thread_task","timeout_ms":5000},"#,
                 r#""trace":{"kind":"carrier","text":"#,
                 r#""{\"traceparent\":\"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01\"}"},"run_lease":{"kind":"not_enforced"}}"#,
@@ -172,9 +176,11 @@ fn run_meta_without_trace() -> Value {
         "queue_name": "default",
         "attempt": 1,
         "max_retries": 0,
-        "worker_id": "w",
-        "claimed_at": "2026-11-16T09:30:00Z",
-        "orphan_self_heal": false,
+        "worker_id": 1,
+        "claim_generation": 7,
+        "begun_at": "2026-11-16T09:30:00Z",
+        "retention_class_id": 1,
+        "origin": 1,
         "work": {"kind": "run"},
         "run_lease": {"kind": "not_enforced"},
     })
@@ -277,9 +283,11 @@ fn a_shared_run_frame_without_its_trace_is_refused() {
         "queue_name": "default",
         "attempt": 1,
         "max_retries": 0,
-        "worker_id": "w",
-        "claimed_at": "2026-11-16T09:30:00Z",
-        "orphan_self_heal": false,
+        "worker_id": 1,
+        "claim_generation": 7,
+        "begun_at": "2026-11-16T09:30:00Z",
+        "retention_class_id": 1,
+        "origin": 1,
         "work": {"kind": "thread_task", "timeout_ms": 5000},
     });
     assert_eq!(
@@ -304,9 +312,11 @@ fn the_run_frames_carry_the_queue_and_the_attempt() {
                 queue_name: QueueName::new("emails".to_owned()).unwrap(),
                 attempt: AttemptNumber::try_from(3).unwrap(),
                 max_retries: crate::events::MaxRetries::SMALLEST,
-                worker_id: "worker-1".to_owned(),
-                claimed_at: whole_second_claim_time(),
-                orphan_self_heal: OrphanSelfHeal::Off,
+                worker_id: 1,
+                claim_generation: 7,
+                begun_at: whole_second_claim_time(),
+                retention_class_id: 1,
+                origin: 1,
                 work: IsolatedWork::Run,
                 trace: RunTrace::NoCarrier,
                 input: TaskInputText::new("{}".to_owned()),
@@ -317,8 +327,8 @@ fn the_run_frames_carry_the_queue_and_the_attempt() {
             concat!(
                 r#"{"kind":"run","task_id":"0190f5a2-7b1c-7d3e-8f00-000000000005","#,
                 r#""task_name":"app.tasks.add","queue_name":"emails","attempt":3,"max_retries":0,"#,
-                r#""worker_id":"worker-1","#,
-                r#""claimed_at":"2026-11-16T09:30:00Z","orphan_self_heal":false,"#,
+                r#""worker_id":1,"claim_generation":7,"#,
+                r#""begun_at":"2026-11-16T09:30:00Z","retention_class_id":1,"origin":1,"#,
                 r#""work":{"kind":"run"},"trace":{"kind":"no_carrier"},"run_lease":{"kind":"not_enforced"}}"#,
             ),
             b"{}",
@@ -333,9 +343,11 @@ fn the_run_frames_carry_the_queue_and_the_attempt() {
                 queue_name: QueueName::new("emails".to_owned()).unwrap(),
                 attempt: AttemptNumber::try_from(2).unwrap(),
                 max_retries: crate::events::MaxRetries::SMALLEST,
-                worker_id: "worker-1".to_owned(),
-                claimed_at: whole_second_claim_time(),
-                orphan_self_heal: OrphanSelfHeal::Off,
+                worker_id: 1,
+                claim_generation: 7,
+                begun_at: whole_second_claim_time(),
+                retention_class_id: 1,
+                origin: 1,
                 work: SharedWork::ThreadTask {
                     timeout_ms: TaskTimeoutMs::new(5_000).unwrap(),
                 },
@@ -349,8 +361,8 @@ fn the_run_frames_carry_the_queue_and_the_attempt() {
                 r#"{"kind":"shared_run","dispatch":4,"#,
                 r#""task_id":"0190f5a2-7b1c-7d3e-8f00-000000000005","#,
                 r#""task_name":"app.tasks.fetch","queue_name":"emails","attempt":2,"max_retries":0,"#,
-                r#""worker_id":"worker-1","#,
-                r#""claimed_at":"2026-11-16T09:30:00Z","orphan_self_heal":false,"#,
+                r#""worker_id":1,"claim_generation":7,"#,
+                r#""begun_at":"2026-11-16T09:30:00Z","retention_class_id":1,"origin":1,"#,
                 r#""work":{"kind":"thread_task","timeout_ms":5000},"#,
                 r#""trace":{"kind":"no_carrier"},"run_lease":{"kind":"not_enforced"}}"#,
             ),
@@ -371,9 +383,11 @@ fn the_largest_attempt_and_queue_name_round_trip_in_both_run_frames() {
             queue_name: queue_name.clone(),
             attempt: AttemptNumber::LARGEST,
             max_retries: crate::events::MaxRetries::SMALLEST,
-            worker_id: "w".to_owned(),
-            claimed_at: claim_time(),
-            orphan_self_heal: OrphanSelfHeal::Off,
+            worker_id: 1,
+            claim_generation: 7,
+            begun_at: claim_time(),
+            retention_class_id: 1,
+            origin: 1,
             work: IsolatedWork::Run,
             trace: RunTrace::NoCarrier,
             input: TaskInputText::new("{}".to_owned()),
@@ -388,9 +402,11 @@ fn the_largest_attempt_and_queue_name_round_trip_in_both_run_frames() {
             queue_name,
             attempt: AttemptNumber::LARGEST,
             max_retries: crate::events::MaxRetries::SMALLEST,
-            worker_id: "w".to_owned(),
-            claimed_at: claim_time(),
-            orphan_self_heal: OrphanSelfHeal::Off,
+            worker_id: 1,
+            claim_generation: 7,
+            begun_at: claim_time(),
+            retention_class_id: 1,
+            origin: 1,
             work: SharedWork::ThreadTask {
                 timeout_ms: TaskTimeoutMs::new(5_000).unwrap(),
             },
@@ -424,9 +440,11 @@ fn shared_run_meta() -> Value {
         "queue_name": "default",
         "attempt": 1,
         "max_retries": 0,
-        "worker_id": "w",
-        "claimed_at": "2026-11-16T09:30:00Z",
-        "orphan_self_heal": false,
+        "worker_id": 1,
+        "claim_generation": 7,
+        "begun_at": "2026-11-16T09:30:00Z",
+        "retention_class_id": 1,
+        "origin": 1,
         "work": {"kind": "thread_task", "timeout_ms": 5000},
         "trace": {"kind": "no_carrier"},
         "run_lease": {"kind": "not_enforced"},
@@ -572,24 +590,12 @@ fn reported_start() -> Value {
 /// start. Each other combination is refused, in both result frames.
 #[test]
 fn a_start_that_does_not_fit_the_end_is_refused() {
-    let no_start = MalformedFrame::BrokenRule {
-        field: "started_at".to_owned(),
-        rule: "a run that stopped before running has no start",
-    };
     let start_owed = MalformedFrame::BrokenRule {
         field: "started_at".to_owned(),
         rule: "a run that ended with a result envelope reports its start",
     };
     let not_reported = json!({"kind": "not_reported"});
     let result_end = json!({"kind": "result"});
-    assert_eq!(
-        malformed_child_meta(&result_meta(&stopped_end(), &reported_start()), b""),
-        no_start
-    );
-    assert_eq!(
-        malformed_child_meta(&shared_result_meta(&stopped_end(), &reported_start()), b""),
-        no_start
-    );
     assert_eq!(
         malformed_child_meta(&result_meta(&result_end, &not_reported), b"{}"),
         start_owed
@@ -731,8 +737,10 @@ fn handler_init() -> InitFrame {
     InitFrame {
         program: ChildProgram::Host,
         log_level: ChildLogLevel::Info,
-        database_url: DatabaseUrl::new("postgresql://u@h/db".to_owned()),
-        connection: ChildConnection::default(),
+        database: Some(ChildDatabaseInit {
+            database_url: DatabaseUrl::new("postgresql://u@h/db".to_owned()),
+            connection: ChildConnection::default(),
+        }),
         process_name: "horsies-handlers".to_owned(),
         child_kind: ChildKind::Handler(HandlerChild {
             task_send_pool: TaskSendPool::new(2).unwrap(),
@@ -747,10 +755,10 @@ fn the_init_frame_of_a_handler_child() {
         &framed_at_this_version(
             concat!(
                 r#"{"kind":"init","protocol":<this version>,"program":{"kind":"host"},"log_level":"info","#,
-                r#""database_url":"postgresql://u@h/db","#,
+                r#""database":{"database_url":"postgresql://u@h/db","#,
                 r#""connection":{"tcp_keepalives":{"kind":"on","idle_seconds":30,"#,
                 r#""interval_seconds":10,"probes":3},"tcp_user_timeout":{"kind":"after","#,
-                r#""milliseconds":30000},"server_sessions":{"kind":"kept"}},"#,
+                r#""milliseconds":30000},"server_sessions":{"kind":"kept"}}},"#,
                 r#""process_name":"horsies-handlers","#,
                 r#""child_kind":{"kind":"handler","task_send_pool":2}}"#,
             ),

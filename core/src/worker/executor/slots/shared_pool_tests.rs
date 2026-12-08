@@ -10,23 +10,22 @@ use uuid::Uuid;
 
 use super::scripted::{drop_bytes, take_init, ScriptCount, Shown};
 use super::*;
-use crate::broker::attempt_writes::RetryPlacement;
+use crate::worker::cancel_router::LiveDispatches;
 use crate::worker::executor::placement::ChildCpus;
 use crate::worker::executor::protocol::{
     encode_child_frame, encode_parent_frame, AsyncSeats, BlockedWhere, CancelGraceMs,
-    ChildAfterFrame, ChildConnection, ChildFrame, ChildKind, ChildLogLevel, ChildPool,
-    ChildProgram, DatabaseUrl, DispatchNumber, ExecutorThreads, InitFrame, LeftoverName,
-    LoopBlockedFrame, LoopCulprit, ParentFrame, PoolMaxSize, PoolMinSize, ProcessId, ReadyFrame,
-    ResultEnvelopeText, RssReading, RunEnd, RunRef, RunStuckFrame, SeatEnd, SharedAsyncChild,
-    SharedResultFrame, SharedRunFrame, SharedThreadChild, SharedWork, StuckWork, TaskInputText,
-    TaskSendPool, TaskTimeoutMs, ThreadSeats,
+    ChildAfterFrame, ChildFrame, ChildKind, ChildLogLevel, ChildPool, ChildProgram, DispatchNumber,
+    ExecutorThreads, InitFrame, LeftoverName, LoopBlockedFrame, LoopCulprit, ParentFrame,
+    PoolMaxSize, PoolMinSize, ProcessId, ReadyFrame, ResultEnvelopeText, RssReading, RunEnd,
+    RunRef, RunStuckFrame, SeatEnd, SharedAsyncChild, SharedResultFrame, SharedRunFrame,
+    SharedThreadChild, SharedWork, StuckWork, TaskInputText, TaskSendPool, TaskTimeoutMs,
+    ThreadSeats,
 };
 use crate::worker::executor::supervisor::{
     BootFailure, BootFailureCause, ChildCommand, ChildExit, LossCause, ReapedExit, Spawner,
     CHILD_KILL_WAIT,
 };
 use crate::worker::retry::read_stored_options;
-use crate::worker::runner_beats::LiveDispatches;
 
 // ---------------------------------------------------------------------------
 // The board
@@ -131,6 +130,10 @@ fn claimed(execution: ExecutionClass) -> ClaimedTask {
         task_name: "app.tasks.shared".to_owned(),
         queue_name: "default".to_owned(),
         claimed_at: Utc.with_ymd_and_hms(2026, 11, 16, 9, 30, 0).unwrap(),
+        claim_generation: 1,
+        begun_at: chrono::DateTime::<Utc>::UNIX_EPOCH,
+        retention_class_id: 1,
+        origin: 1,
         execution,
         task_origin: TaskOrigin::Plain,
         retry: RetryFacts {
@@ -169,8 +172,7 @@ fn init_frame(kind: SharedChildKindOfTest) -> InitFrame {
     InitFrame {
         program: ChildProgram::Host,
         log_level: ChildLogLevel::Info,
-        database_url: DatabaseUrl::new("postgresql://u@h/db".to_owned()),
-        connection: ChildConnection::default(),
+        database: None,
         process_name: "horsies-test-shared".to_owned(),
         child_kind,
     }
@@ -235,9 +237,11 @@ fn scripted_child(kind: SharedChildKindOfTest, frames: &[ChildFrame], after: &st
             queue_name: crate::events::QueueName::cut(&task.queue_name),
             attempt: task.retry.attempt(),
             max_retries: task.retry.max_retries_allowed(),
-            worker_id: "worker-1".to_owned(),
-            claimed_at: task.claimed_at,
-            orphan_self_heal: crate::broker::OrphanSelfHeal::Off,
+            worker_id: 1,
+            claim_generation: task.claim_generation,
+            begun_at: task.begun_at,
+            retention_class_id: task.retention_class_id,
+            origin: task.origin,
             work: work_of(kind),
             input: TaskInputText::new("{}".to_owned()),
             trace: crate::events::RunTrace::NoCarrier,
@@ -280,8 +284,7 @@ async fn run_one(
         SharedPoolConfig {
             command: scripted_child(kind, frames, after),
             init: init_frame(kind),
-            worker_id: "worker-1".to_owned(),
-            orphan_self_heal: crate::broker::OrphanSelfHeal::Off,
+            worker_id: 1,
             pending_limit: NonZeroUsize::new(4).unwrap(),
             tasks_per_seat: TaskLimit::Off,
             memory_per_child: MemoryLimit::Off,
@@ -491,8 +494,7 @@ async fn the_free_seats_of_an_open_child_less_the_submitted_tasks() {
         SharedPoolConfig {
             command: scripted_child(kind, &[], "exec sleep 60"),
             init: init_frame(kind),
-            worker_id: "worker-1".to_owned(),
-            orphan_self_heal: crate::broker::OrphanSelfHeal::Off,
+            worker_id: 1,
             pending_limit: NonZeroUsize::new(4).unwrap(),
             tasks_per_seat: TaskLimit::Off,
             memory_per_child: MemoryLimit::Off,

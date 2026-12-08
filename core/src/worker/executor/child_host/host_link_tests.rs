@@ -24,10 +24,7 @@ pub(super) fn init_bytes(kind: &str) -> Vec<u8> {
     let meta = format!(
         concat!(
             r#"{{"kind":"init","protocol":{protocol},"program":{{"kind":"host"}},"log_level":"info","#,
-            r#""database_url":"postgresql://u@h/db","#,
-            r#""connection":{{"tcp_keepalives":{{"kind":"off"}},"#,
-            r#""tcp_user_timeout":{{"kind":"system_default"}},"#,
-            r#""server_sessions":{{"kind":"kept"}}}},"#,
+            r#""database":null,"#,
             r#""process_name":"horsies-child","child_kind":{kind}}}"#,
         ),
         protocol = PROTOCOL_VERSION,

@@ -11,8 +11,8 @@ use super::scripted::{
     shell, start_isolated, submit_isolated, take_init, task, ticket, tickets, timeout_ms, until,
     Shown, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
+use super::RetryPlacement;
 use super::*;
-use crate::broker::attempt_writes::RetryPlacement;
 use crate::worker::executor::protocol::{IsolatedWork, ProcessId};
 use crate::worker::executor::supervisor::{
     BootFailure, BootFailureCause, ChildCommand, ChildExit, LossCause, ReapedExit, Spawner,

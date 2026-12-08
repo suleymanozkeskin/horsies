@@ -17,10 +17,9 @@
 //!   app; not a slot.
 //! - [`placement`]: the CPUs of the worker process and of its children.
 
-// Deferred to task-path phase
-// pub mod child_host;
-// pub mod handler_child;
-// pub mod placement;
+pub mod child_host;
+pub mod handler_child;
+pub mod placement;
 pub mod protocol;
-// pub mod slots;
-// pub mod supervisor;
+pub mod slots;
+pub mod supervisor;

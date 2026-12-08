@@ -1,13 +1,9 @@
-//! The core handle of a Python child, from its init frame
-//! (`CoreChildHandle.from_init`): the producer manifest of the child's pool
-//! and its pool profile.
+//! The core handle configuration of a child from its init frame: the producer
+//! manifest of the child's pool and its pool profile.
 //!
-//! The pool is the one the Rust child host connects from the same frame
-//! (`host::child_broker_config`, `host::kept_open_of`): the URL and the
-//! connection settings of the parent's config, up to `max_size` connections
-//! with no overflow, `min_size` kept open, `check` as the ping at checkout,
-//! Python's checkout wait and connection age of a child pool, and no schema
-//! work. The database URL never becomes a Python value of the child.
+//! Plain task children carry `database: None` in their init frame and never
+//! open a child database pool. Workflow wake-up children carry
+//! `database: Some(...)` with the parent's connection settings.
 
 use super::host::{
     kept_open_of, pool_of, OwnWritesPool, CHILD_POOL_CHECKOUT_WAIT_SECONDS, CHILD_POOL_MAX_AGE,
@@ -20,38 +16,46 @@ use crate::manifest::{
 };
 use crate::worker::executor::protocol::{InitFrame, ServerSessions};
 
-/// What the core handle of a worker's child connects with.
+/// What the core handle of a worker's child connects with when database access
+/// is configured in its init frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChildHandleSetup {
-    /// The producer manifest of the child's pool. The child handle sends no
-    /// task.
+    /// The producer manifest of the child's pool.
     pub manifest: ProducerManifest,
     /// The pool of the child kind: `min_size` connections kept open, and
     /// with `check` a ping of every pooled connection at checkout.
     pub profile: PoolProfile,
 }
 
-/// The init frame of a handler child: it has no core handle, since it runs
-/// no task and writes nothing through one.
+/// Why an init frame yields no child database handle setup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("a handler child has no core handle: it runs no task")]
-pub struct HandlerChildHasNoHandle;
+pub enum ChildHandleRefused {
+    /// The init frame of a handler child: it runs no task and has no child DB pool.
+    #[error("a handler child has no core handle: it runs no task")]
+    HandlerChild,
+    /// The init frame omitted database settings (plain task child: zero child DB pool).
+    #[error("a plain task child has no database configuration: zero child DB pool")]
+    NoDatabase,
+}
 
-/// The core handle setup of the task child that `init` boots. Pure.
-///
-/// Errors: [`HandlerChildHasNoHandle`] for the init frame of a handler
-/// child.
-pub fn child_handle_setup(init: &InitFrame) -> Result<ChildHandleSetup, HandlerChildHasNoHandle> {
+/// The core handle setup of the child that `init` boots, when it declares both
+/// a task child kind and a database configuration. Pure.
+pub fn child_handle_setup(init: &InitFrame) -> Result<ChildHandleSetup, ChildHandleRefused> {
     let pool = match pool_of(init.child_kind) {
         OwnWritesPool::Pool(pool) => pool,
-        OwnWritesPool::NoOwnWrites => return Err(HandlerChildHasNoHandle),
+        OwnWritesPool::NoOwnWrites => return Err(ChildHandleRefused::HandlerChild),
     };
+    let database = init
+        .database
+        .as_ref()
+        .ok_or(ChildHandleRefused::NoDatabase)?;
     let connections = u32::try_from(pool.max_size.get())
         .ok()
         .and_then(|count| PoolSize::try_from(count).ok())
         .expect("a child pool max_size is from 1 to MAX_CHILD_POOL_CONNECTIONS");
     let no_overflow = PoolConnections::try_from(0).expect("0 is a connection count");
-    let (session_database, pgbouncer_transaction_mode) = match &init.connection.server_sessions {
+    let (session_database, pgbouncer_transaction_mode) = match &database.connection.server_sessions
+    {
         ServerSessions::Kept => (SessionDatabase::SameAsDatabaseUrl, false),
         ServerSessions::PgBouncerTransactionMode {
             session_database_url,
@@ -66,7 +70,7 @@ pub fn child_handle_setup(init: &InitFrame) -> Result<ChildHandleSetup, HandlerC
         manifest: ProducerManifest {
             manifest_version: ManifestVersion::CURRENT,
             database: DatabaseManifest {
-                database_url: DatabaseUrl::new(init.database_url.as_str().to_owned()),
+                database_url: DatabaseUrl::new(database.database_url.as_str().to_owned()),
                 session_database,
                 pgbouncer_transaction_mode,
                 pool_pre_ping: pool.check,
@@ -75,16 +79,13 @@ pub fn child_handle_setup(init: &InitFrame) -> Result<ChildHandleSetup, HandlerC
                 pool_timeout_seconds: WholeSeconds::from_secs(CHILD_POOL_CHECKOUT_WAIT_SECONDS),
                 pool_recycle: CHILD_POOL_MAX_AGE,
                 echo: false,
-                tcp_keepalives: init.connection.tcp_keepalives,
-                tcp_user_timeout: init.connection.tcp_user_timeout,
+                tcp_keepalives: database.connection.tcp_keepalives,
+                tcp_user_timeout: database.connection.tcp_user_timeout,
             },
             schema: SchemaMode::AssumeInitialized,
             send: SendManifest {
                 retain_rerun_input_default: false,
             },
-            // The child host's own handle declares no app database: a send in
-            // a caller's transaction goes through the producer handle of
-            // the client, which carries the app's declaration.
             app_databases: AppDatabases::none().manifest(),
         },
         profile: PoolProfile::Child {
@@ -102,19 +103,25 @@ mod tests {
     use crate::core::config::socket::{TcpKeepalivesConfig, TcpUserTimeoutConfig};
     use crate::db::KeptOpen;
     use crate::worker::executor::protocol::{
-        ChildConnection, ChildKind, ChildLogLevel, ChildPool, ChildProgram, DatabaseUrl as InitUrl,
-        HandlerChild, IsolatedChild, MemoryLimit, PoolMaxSize, PoolMinSize, SharedThreadChild,
-        TaskSendPool, ThreadSeats,
+        ChildConnection, ChildDatabaseInit, ChildKind, ChildLogLevel, ChildPool, ChildProgram,
+        DatabaseUrl as InitUrl, HandlerChild, IsolatedChild, MemoryLimit, PoolMaxSize, PoolMinSize,
+        SharedThreadChild, TaskSendPool, ThreadSeats,
     };
 
-    fn init(child_kind: ChildKind, connection: ChildConnection) -> InitFrame {
+    fn init(child_kind: ChildKind, database: Option<ChildDatabaseInit>) -> InitFrame {
         InitFrame {
             program: ChildProgram::Host,
             log_level: ChildLogLevel::Info,
-            database_url: InitUrl::new("postgresql://user:secret@db:5432/app".to_owned()),
-            connection,
+            database,
             process_name: "horsies-child".to_owned(),
             child_kind,
+        }
+    }
+
+    fn db(connection: ChildConnection) -> ChildDatabaseInit {
+        ChildDatabaseInit {
+            database_url: InitUrl::new("postgresql://user:secret@db:5432/app".to_owned()),
+            connection,
         }
     }
 
@@ -126,10 +133,6 @@ mod tests {
         }
     }
 
-    /// The pool of the child kind sizes the handle: `max_size` connections
-    /// with no overflow, `min_size` kept open, `check` as the ping; the
-    /// connection settings of the frame, Python's checkout wait and age of
-    /// a child pool, and no schema work.
     #[test]
     fn the_handle_takes_the_pool_of_the_child_kind_and_the_connection_of_the_frame() {
         let setup = child_handle_setup(&init(
@@ -137,9 +140,9 @@ mod tests {
                 pool: pool(1, 3, true),
                 task_send_pool: TaskSendPool::new(2).expect("a task-send pool"),
             }),
-            ChildConnection::default(),
+            Some(db(ChildConnection::default())),
         ))
-        .expect("an isolated child has a core handle");
+        .expect("a task child with database config has a core handle setup");
         let database = &setup.manifest.database;
         assert_eq!(
             database.database_url.expose(),
@@ -170,8 +173,6 @@ mod tests {
         );
     }
 
-    /// In PgBouncer transaction mode the handle names the session URL of
-    /// the parent's config; a pool with no kept connection keeps none.
     #[test]
     fn transaction_mode_names_the_session_url_and_a_zero_min_size_keeps_none() {
         let connection = ChildConnection {
@@ -190,9 +191,9 @@ mod tests {
                 task_send_pool: TaskSendPool::new(1).expect("a task-send pool"),
                 recycle_above: MemoryLimit::Off,
             }),
-            connection,
+            Some(db(connection)),
         ))
-        .expect("a shared thread child has a core handle");
+        .expect("a shared thread child with database config has a core handle setup");
         let database = &setup.manifest.database;
         assert!(database.pgbouncer_transaction_mode);
         match &database.session_database {
@@ -216,15 +217,26 @@ mod tests {
         );
     }
 
-    /// A handler child runs no task: its init frame gives no core handle.
+    #[test]
+    fn a_plain_task_child_with_no_database_has_no_core_handle() {
+        let refused = child_handle_setup(&init(
+            ChildKind::Isolated(IsolatedChild {
+                pool: pool(0, 1, false),
+                task_send_pool: TaskSendPool::new(1).expect("a task-send pool"),
+            }),
+            None,
+        ));
+        assert_eq!(refused, Err(ChildHandleRefused::NoDatabase));
+    }
+
     #[test]
     fn a_handler_child_has_no_core_handle() {
         let refused = child_handle_setup(&init(
             ChildKind::Handler(HandlerChild {
                 task_send_pool: TaskSendPool::new(1).expect("a task-send pool"),
             }),
-            ChildConnection::default(),
+            None,
         ));
-        assert_eq!(refused, Err(HandlerChildHasNoHandle));
+        assert_eq!(refused, Err(ChildHandleRefused::HandlerChild));
     }
 }

@@ -76,6 +76,7 @@ pub enum StopReason {
     OrphanCancelled,
 }
 
+#[allow(dead_code)]
 impl StopReason {
     fn as_str(self) -> &'static str {
         match self {
@@ -103,14 +104,12 @@ impl StopReason {
     }
 }
 
-/// How a run ended in its child.
+/// How an already-begun run ended in its child (Protocol v11).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunEnd {
     /// The task produced a result envelope: a value or a task error. It
     /// travels in the body.
     Result(ResultEnvelopeText),
-    /// The child stopped before it set the row RUNNING.
-    StoppedBeforeRunning(StopReason),
     /// The worker code of the child failed, not the task.
     WorkerFailure(FailureDetail),
 }
@@ -710,7 +709,6 @@ enum BootCauseWire {
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum EndWire<'a> {
     Result,
-    StoppedBeforeRunning { reason: &'static str },
     WorkerFailure { detail: &'a str },
     TimedOut,
     Cancelled { body: &'static str },
@@ -771,12 +769,6 @@ const NO_FRAME_BODY: FrameBody<'static> = FrameBody::Bytes(NO_BODY);
 fn run_end_wire(end: &RunEnd) -> (EndWire<'_>, FrameBody<'_>) {
     match end {
         RunEnd::Result(envelope) => (EndWire::Result, FrameBody::Envelope(envelope)),
-        RunEnd::StoppedBeforeRunning(reason) => (
-            EndWire::StoppedBeforeRunning {
-                reason: reason.as_str(),
-            },
-            NO_FRAME_BODY,
-        ),
         RunEnd::WorkerFailure(detail) => (
             EndWire::WorkerFailure {
                 detail: detail.as_str(),
@@ -1143,23 +1135,14 @@ fn decode_boot_failed(fields: &Fields<'_>, body: &[u8]) -> Result<BootFailedFram
     })
 }
 
-fn decode_stop_reason(end: &Fields<'_>) -> Result<StopReason, MalformedFrame> {
-    StopReason::parse(end.text("reason")?)
-        .ok_or_else(|| end.broken_rule("reason", "is not a known stop reason"))
-}
-
 /// A run end; the body is the envelope of a `result` end and empty for
-/// every other end.
+/// `worker_failure`. Protocol v11 rejects `stopped_before_running` as malformed
+/// because attempts are begun in the parent before hand-off.
 fn decode_run_end(end: &Fields<'_>, body: Vec<u8>) -> Result<RunEnd, MalformedFrame> {
     match end.kind()? {
         "result" => {
             end.only(&["kind"])?;
             Ok(RunEnd::Result(ResultEnvelopeText::new(text_body(body)?)))
-        }
-        "stopped_before_running" => {
-            end.only(&["kind", "reason"])?;
-            no_body("stopped_before_running", &body)?;
-            Ok(RunEnd::StoppedBeforeRunning(decode_stop_reason(end)?))
         }
         "worker_failure" => {
             end.only(&["kind", "detail"])?;
@@ -1303,18 +1286,13 @@ fn decode_start(start: &Fields<'_>) -> Result<AttemptStart, MalformedFrame> {
 fn decode_start_of(fields: &Fields<'_>, end: &RunEnd) -> Result<AttemptStart, MalformedFrame> {
     let started_at = decode_start(&fields.object("started_at")?)?;
     match (end, started_at) {
-        (RunEnd::StoppedBeforeRunning(_), AttemptStart::Reported { .. }) => Err(fields
-            .broken_rule(
-                "started_at",
-                "a run that stopped before running has no start",
-            )),
         (RunEnd::Result(_), AttemptStart::NotReported) => Err(fields.broken_rule(
             "started_at",
             "a run that ended with a result envelope reports its start",
         )),
-        (RunEnd::StoppedBeforeRunning(_), AttemptStart::NotReported)
-        | (RunEnd::Result(_), AttemptStart::Reported { .. })
-        | (RunEnd::WorkerFailure(_), _) => Ok(started_at),
+        (RunEnd::Result(_), AttemptStart::Reported { .. }) | (RunEnd::WorkerFailure(_), _) => {
+            Ok(started_at)
+        }
     }
 }
 

@@ -8,12 +8,13 @@
 //! app again.
 //!
 //! The host speaks the same frames as the Python child and gives the same
-//! guarantees: the start write and the finalizing marker through the core,
-//! a result envelope only after the body stopped, the deadline reports of
-//! each seat kind, the cancel signal of a run ([`run_cancel_signal`],
-//! [`run_cancel_state`]) at the deadline of a shared run and at an operator
-//! cancel (`cancel_run`) in every child kind, the reports of work a body
-//! left ([`spawn_in_run`]), and the protocol's exit codes.
+//! guarantees: a begun-attempt hand-off from the worker parent with zero
+//! child database connections on the plain task path, a result envelope only
+//! after the body stopped, the deadline reports of each seat kind, the cancel
+//! signal of a run ([`run_cancel_signal`], [`run_cancel_state`]) at the
+//! deadline of a shared run and at a stop (`cancel_run`) in every child kind,
+//! the reports of work a body left ([`spawn_in_run`]), and the protocol's
+//! exit codes.
 //!
 //! A host program that runs task code outside the Rust runtime takes the
 //! handle of a run in its async body ([`current_run`]) and registers the work
@@ -103,26 +104,24 @@ mod isolated_end_path_tests;
 mod result_blocks_tests;
 #[cfg(test)]
 mod run_lease_tests;
-#[cfg(test)]
-mod start_node_tests;
-#[cfg(test)]
-mod start_refusal_tests;
-#[cfg(test)]
-mod start_tests;
-#[cfg(test)]
-mod stored_form_vector_tests;
+// Deferred until `crate::stored_form_vectors` is re-enabled.
+// #[cfg(test)]
+// mod stored_form_vector_tests;
 #[cfg(test)]
 mod tests;
 
 pub use args::{child_mode, ChildArgs, ChildArgsError, ChildMode, CHILD_MODE_ARGUMENT};
-pub use body_scope::{BodyCarrier, BodyOutcome, BodyRun, BodyRunKey, BodyScope, BodySpans};
+pub use body_scope::{
+    BodyCarrier, BodyOutcome, BodyRun, BodyRunKey, BodyScope, BodySpans, RunWorkflow,
+    WorkflowNodeIndex,
+};
 pub use end_path::{EndPathEntry, EndPathRefused, EndPathStep};
 pub use ended_spans::{
     EndedAttempt, EndedSpanMaker, EndedSpanScope, EndedWorkflow, NODE_READER_STOP_BOUND,
     NODE_READ_QUEUE_SPANS,
 };
 pub use event_loop::{EventLoopWatch, HostLoop, LoopSpanDefect, HOST_LOOP_TURN_TICK};
-pub use handle_setup::{child_handle_setup, ChildHandleSetup, HandlerChildHasNoHandle};
+pub use handle_setup::{child_handle_setup, ChildHandleRefused, ChildHandleSetup};
 pub use handlers::{
     EventHandlerRefused, EventHandlerSet, HandlerChildApp, HandlerError, HANDLER_DRAIN,
     HANDLER_ERROR_LOG_EVERY, HANDLER_LAST_STATS_BOUND, HANDLER_QUEUE_EVENTS,
@@ -139,7 +138,7 @@ pub use host_link::{
     start_host_frame_link, HostFrameLink, HostLinkEnd, HostLinkItem, NoItemWithin, NoRunHeld,
     HOST_LINK_FRAME_BOUND,
 };
-pub use producer::{child_producer, ChildProducer};
+pub use producer::{child_producer, ChildProducer, ChildProducerConfig};
 pub use role::{process_role, thread_role, wait_inside_task_message, ProcessRole, ThreadRole};
 pub use run_work::{
     current_run, end_path_step, enter_end_path, in_end_path, run_cancel_signal, run_cancel_state,

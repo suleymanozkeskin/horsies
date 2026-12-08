@@ -9,15 +9,15 @@ use std::time::Duration;
 use tokio::time::Instant;
 use uuid::Uuid;
 
+use super::dispatch::RetryPlacement;
 use super::dispatch::{
     AttemptEnd, BodyReturn, CancelEnd, CancelledEnd, LoopKillCode, TimeoutCancel, TimeoutSeen,
 };
 use super::reception_hold::*;
 use super::seat_runs::*;
 use super::shared_stop::*;
-use crate::broker::attempt_writes::RetryPlacement;
-use crate::broker::run_claim_states::LostEvidence;
 use crate::events::{AttemptStart, LostClaimEnd};
+use crate::worker::cancel_router::StopCause;
 use crate::worker::executor::protocol::{
     BlockedWhere, BodyEnd, CancelGraceMs, CancelledBody, ChildAfterFrame, DispatchNumber,
     EndProgressFrame, EndWork, LeftoverCancelFrame, LeftoverName, LeftoverStuckFrame, ProcessId,
@@ -27,12 +27,11 @@ use crate::worker::executor::protocol::{
 use crate::worker::executor::supervisor::{
     ChildExit, ChildLost, LossCause, PartialFrame, ReapedExit, Reception, ReceptionState,
 };
-use crate::worker::runner_beats::StopCause;
 
 const TIMEOUT_MS: u64 = 1_000;
 const GRACE_MS: u64 = 500;
 const OPERATOR: StopCause = StopCause::OperatorCancel;
-const LOST: StopCause = StopCause::ClaimLost(LostEvidence::LiveAtOtherClaim);
+const LOST: StopCause = StopCause::ClaimLost;
 
 /// A base far enough from the start of the clock that a test can go back from
 /// it.

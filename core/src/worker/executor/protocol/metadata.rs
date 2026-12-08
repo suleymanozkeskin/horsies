@@ -385,4 +385,43 @@ impl<'a> Fields<'a> {
             _ => Err(self.wrong_type(key, ExpectedType::Object)),
         }
     }
+
+    /// An optional object in field `key`: `null` gives `None`, an object gives `Some`.
+    pub(super) fn optional_object(&self, key: &str) -> Result<Option<Fields<'a>>, MalformedFrame> {
+        match self.value(key)? {
+            Value::Null => Ok(None),
+            Value::Object(map) => Ok(Some(Fields {
+                map,
+                path: self.field_path(key),
+            })),
+            _ => Err(self.wrong_type(key, ExpectedType::Object)),
+        }
+    }
+
+    /// A strictly positive signed 64-bit integer (`>= 1`).
+    pub(super) fn positive_i64(&self, key: &str) -> Result<i64, MalformedFrame> {
+        let raw = self.whole(key)?;
+        if raw == 0 {
+            return Err(self.out_of_bounds(key));
+        }
+        i64::try_from(raw).map_err(|_| self.out_of_bounds(key))
+    }
+
+    /// A strictly positive signed 32-bit integer (`>= 1`).
+    pub(super) fn positive_i32(&self, key: &str) -> Result<i32, MalformedFrame> {
+        let raw = self.whole(key)?;
+        if raw == 0 {
+            return Err(self.out_of_bounds(key));
+        }
+        i32::try_from(raw).map_err(|_| self.out_of_bounds(key))
+    }
+
+    /// A strictly positive signed 16-bit integer (`>= 1`).
+    pub(super) fn positive_i16(&self, key: &str) -> Result<i16, MalformedFrame> {
+        let raw = self.whole(key)?;
+        if raw == 0 {
+            return Err(self.out_of_bounds(key));
+        }
+        i16::try_from(raw).map_err(|_| self.out_of_bounds(key))
+    }
 }

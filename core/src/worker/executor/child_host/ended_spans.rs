@@ -63,19 +63,15 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::body_scope::BodyCarrier;
+use super::body_scope::{BodyCarrier, RunWorkflow};
 use super::handlers::{is_logged, HANDLER_ERROR_LOG_EVERY};
 use super::panic::catch_body_panic;
-use super::producer::{child_producer, ChildProducer};
-use crate::broker::claims::RunWorkflow;
-use crate::broker::TaskWorkflowNode;
 use crate::core::task::Execution;
 use crate::core::BuiltInTaskCode;
 use crate::events::{
     AnyEvent, AttemptEnd, AttemptEnded, AttemptNumber, RunTrace, WorkerDecision, WorkerIdText,
     WorkflowPlace,
 };
-use crate::handle::CoreConnection;
 use crate::worker::executor::protocol::SpanReadCounts;
 
 /// What the handler child does for an attempt that the worker ended.
@@ -162,56 +158,27 @@ pub(super) trait NodeReads: Send + Sync {
     fn read(&self, task_id: Uuid) -> NodeReadFuture;
 }
 
-/// The node reads of a handler child: through the producer handle of the
-/// child, or none when this process has no producer handle.
+/// The node reads of a handler child when no direct workflow node lookup pool
+/// is attached.
 pub(super) enum ChildNodeReads {
-    /// `PostgresBroker::read_task_workflow_node` on the producer handle.
-    Handle(Arc<CoreConnection>),
-    /// The child host published no producer handle in this process: every
-    /// read fails.
+    /// The handler child holds no direct database lookup handle.
     NoHandle,
 }
 
 impl ChildNodeReads {
-    /// The node reads of this process: through the producer handle that the
-    /// child host published. Pure read; connects nothing.
+    /// The node reads of this process. Pure read; connects nothing.
     pub(super) fn of_this_process() -> ChildNodeReads {
-        match child_producer() {
-            ChildProducer::InChild(handle) => ChildNodeReads::Handle(handle),
-            ChildProducer::NotInAChild => ChildNodeReads::NoHandle,
-        }
+        ChildNodeReads::NoHandle
     }
 }
 
 impl NodeReads for ChildNodeReads {
-    fn read(&self, task_id: Uuid) -> NodeReadFuture {
-        let handle = match self {
-            ChildNodeReads::Handle(handle) => Arc::clone(handle),
-            ChildNodeReads::NoHandle => {
-                return Box::pin(std::future::ready(NodeRead::Failed(
-                    "the handler child has no producer handle".to_owned(),
-                )))
-            }
-        };
-        Box::pin(async move {
-            let broker = match handle.broker().await {
-                Ok(broker) => broker,
-                Err(error) => return NodeRead::Failed(error.to_string()),
-            };
-            match broker.read_task_workflow_node(task_id).await {
-                Ok(TaskWorkflowNode::Linked {
-                    workflow_id,
-                    node_index,
-                    root_workflow_id,
-                }) => NodeRead::Linked(RunWorkflow::InWorkflow {
-                    workflow_id,
-                    node_index,
-                    root_workflow_id,
-                }),
-                Ok(TaskWorkflowNode::NotLinked) => NodeRead::NotLinked,
-                Err(error) => NodeRead::Failed(error.to_string()),
-            }
-        })
+    fn read(&self, _task_id: Uuid) -> NodeReadFuture {
+        match self {
+            ChildNodeReads::NoHandle => Box::pin(std::future::ready(NodeRead::Failed(
+                "the handler child has no workflow node lookup handle".to_owned(),
+            ))),
+        }
     }
 }
 

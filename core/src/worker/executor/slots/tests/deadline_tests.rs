@@ -171,7 +171,7 @@ async fn the_run_frame_carries_the_claim_fields() {
     );
 
     let other_generation = ClaimedTask {
-        claimed_at: claimed.claimed_at + chrono::Duration::seconds(1),
+        claim_generation: claimed.claim_generation + 1,
         ..claimed.clone()
     };
     let not_sent = run_frame_bytes(&other_generation);
@@ -215,22 +215,23 @@ async fn a_lost_child_names_its_exit_in_the_crash_reason() {
         "{reason}"
     );
 
-    let write = killed_child_write(
+    let read = crate::worker::executor::slots::outcome::read_attempt_end(
         &claimed,
-        "worker-1",
-        OperationalCode::WorkerCrashed.into(),
-        reason.as_str().to_owned(),
-        RetryPlacement::SameClass,
-        crate::core::lifecycle::AttemptPlacement::NotObserved,
+        AttemptEnd::Crashed {
+            reason: reason.clone(),
+        },
+        &crate::core::config::payload::PayloadPolicy::default(),
     );
-    assert_eq!(write.error_code.as_deref(), Some("WORKER_CRASHED"));
-    assert_eq!(
-        write.attempt.error_message.as_deref(),
-        Some(reason.as_str())
-    );
-    assert_eq!(
-        write.attempt.failed_reason.as_deref(),
-        Some(reason.as_str())
-    );
-    assert!(write.result_json.contains("signal 9 (SIGKILL)"));
+    match read {
+        crate::worker::executor::slots::outcome::ReadEnd::Failed {
+            error_code,
+            error_message,
+            ..
+        } => {
+            assert_eq!(error_code, "ATTEMPT_CRASHED_ITS_CHILD_PROCESS");
+            assert_eq!(error_message, reason.as_str());
+            assert!(error_message.contains("signal 9 (SIGKILL)"));
+        }
+        other => panic!("expected Failed, got {other:?}"),
+    }
 }

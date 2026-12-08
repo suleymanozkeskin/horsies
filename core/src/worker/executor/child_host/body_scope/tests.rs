@@ -13,16 +13,14 @@ use std::sync::{Arc, Mutex, PoisonError};
 use chrono::Utc;
 use uuid::Uuid;
 
+use super::super::cancel_tests::{begun_attempt, WORKER_ID};
 use super::super::end_path::BlockingLatch;
 use super::super::end_path::IsolatedReports;
 use super::super::in_process::run_isolated_in_process_scoped;
 use super::super::run::{run_blocking_body, RunFacts};
 use super::super::run_work::{CancelCause, RunCancelSignal, RunScope};
 use super::super::seats::isolated_body;
-use super::super::start_tests::{remove_task, seed_claimed, WORKER_ID};
 use super::*;
-use crate::broker::claims::WorkflowNodeIndex;
-use crate::broker::{OrphanSelfHeal, PostgresBroker};
 use crate::core::registry::task::TaskRegistry;
 use crate::core::task::error::{OperationalCode, TaskError};
 use crate::core::task::fencing::TaskAttempt;
@@ -318,9 +316,11 @@ fn facts(task_id: Uuid) -> RunFacts {
         queue_name: QueueName::cut(SCOPE_QUEUE),
         attempt: third_attempt(),
         max_retries: MaxRetries::SMALLEST,
-        worker_id: "scope-worker".to_owned(),
-        claimed_at: Utc::now(),
-        orphan_self_heal: OrphanSelfHeal::Off,
+        worker_id: 7,
+        claim_generation: 1,
+        begun_at: Utc::now(),
+        retention_class_id: 1,
+        origin: 1,
     }
 }
 
@@ -407,7 +407,7 @@ fn a_client_scope_opens_with_the_run_facts_and_closes_with_the_end() {
                     task_name: "app.tasks.scoped".to_owned(),
                     queue_name: SCOPE_QUEUE.to_owned(),
                     attempt: third_attempt(),
-                    worker_id: "scope-worker".to_owned(),
+                    worker_id: "7".to_owned(),
                     execution: Execution::SharedThread,
                     workflow: scope_workflow(),
                     carrier: BodyCarrier::Carrier(carrier_map()),
@@ -707,8 +707,7 @@ fn a_thread_seat_body_runs_inside_the_span_on_the_seat_thread() {
 /// closes the scope with the end.
 #[tokio::test]
 async fn an_isolated_run_opens_its_scope_with_its_facts_and_its_stored_carrier() {
-    let pool = crate::test_support::migrated_pool().await;
-    let (task_id, generation) = seed_claimed(&pool, false).await;
+    let (task_id, begun_at) = begun_attempt();
     let spans = Arc::new(RecordingSpans::new());
     let seen_inside: SeenInside = Arc::new(Mutex::new(Vec::new()));
     let mut registry = TaskRegistry::new();
@@ -721,20 +720,17 @@ async fn an_isolated_run_opens_its_scope_with_its_facts_and_its_stored_carrier()
         queue_name: QueueName::cut(SCOPE_QUEUE),
         attempt: third_attempt(),
         max_retries: crate::events::MaxRetries::SMALLEST,
-        worker_id: WORKER_ID.to_owned(),
-        claimed_at: generation,
-        orphan_self_heal: OrphanSelfHeal::Off,
+        worker_id: WORKER_ID,
+        claim_generation: 1,
+        begun_at,
+        retention_class_id: 1,
+        origin: 1,
         work: IsolatedWork::Run,
         trace: carrier_trace(),
         input: TaskInputText::new("{}".to_owned()),
     };
-    let broker = Arc::new(PostgresBroker::from_test_url(
-        pool.url(),
-        crate::ClientFamily::Rust,
-    ));
 
     let end = run_isolated_in_process_scoped(
-        broker,
         Arc::new(registry),
         run,
         BodyScope::Spans(Arc::clone(&spans) as Arc<dyn BodySpans>),
@@ -753,7 +749,7 @@ async fn an_isolated_run_opens_its_scope_with_its_facts_and_its_stored_carrier()
                     task_name: SEEDED_TASK_NAME.to_owned(),
                     queue_name: SCOPE_QUEUE.to_owned(),
                     attempt: third_attempt(),
-                    worker_id: WORKER_ID.to_owned(),
+                    worker_id: WORKER_ID.to_string(),
                     execution: Execution::Isolated,
                     workflow: RunWorkflow::NotInWorkflow,
                     carrier: BodyCarrier::Carrier(carrier_map()),
@@ -767,5 +763,4 @@ async fn an_isolated_run_opens_its_scope_with_its_facts_and_its_stored_carrier()
         ]
     );
     assert_eq!(seen(&seen_inside), vec![Some(span), Some(span)]);
-    remove_task(&pool, task_id).await;
 }

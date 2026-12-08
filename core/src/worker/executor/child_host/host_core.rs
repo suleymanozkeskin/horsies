@@ -4,11 +4,10 @@
 //! core; the child then ends itself as a Python child does at a refused core
 //! call (Python `child_main.end_child_after_core_refusal`):
 //!
-//! - Before the start write of a run: no start is written; the run ends
-//!   `StoppedBeforeRunning(OWNERSHIP_UNCONFIRMED)`, so the parent releases
-//!   the claim with no attempt charged.
-//! - Before the finalizing marker of a run: no marker is written; the frame
-//!   keeps what the body returned, so the parent writes that result.
+//! - Before the body of a run starts: no body runs; the run ends as a
+//!   worker failure with `child: ends_itself`.
+//! - After the body of a run returns: the frame keeps what the body returned
+//!   with `child: ends_itself`, so the parent writes that result.
 //!
 //! The frame says `child: ends_itself` (a `left_work_ended` frame has no
 //! such field: the parent retires that child anyway). The child then flushes
@@ -132,8 +131,8 @@ pub(super) async fn end_after_core_stop(writer: &FrameWriter, end: &CoreStopEnd)
 
 #[cfg(test)]
 mod tests {
+    use super::super::ChildHostExit;
     use super::*;
-    use crate::ChildHostExit;
 
     fn stop() -> HostCoreStop {
         HostCoreStop {

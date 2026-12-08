@@ -30,7 +30,6 @@ use super::seats::{
     serve_isolated, serve_shared_async, serve_shared_thread, PollWatch, TaskServeEnd,
 };
 use crate::broker::client_family::ClientFamily;
-use crate::broker::PostgresBroker;
 use crate::core::config::{PostgresConfig, SessionDatabase};
 use crate::core::TaskRegistry;
 use crate::db::KeptOpen;
@@ -565,9 +564,7 @@ fn child_broker_config(
     }
 }
 
-/// The connections that a child pool keeps open: its `min_size` (Python
-/// `ConnectionPool(min_size=...)`, `clients/python/horsies/core/worker/child_pool.py:123-132`
-/// and `:169-178`, opened at `:136` and `:179`). Pure.
+/// The connections that a child pool keeps open: its `min_size`. Pure.
 pub(super) fn kept_open_of(pool: ChildPool) -> KeptOpen {
     let min_size = u32::try_from(pool.min_size.get())
         .expect("a child pool min_size is from 0 to MAX_CHILD_POOL_CONNECTIONS");
@@ -577,23 +574,15 @@ pub(super) fn kept_open_of(pool: ChildPool) -> KeptOpen {
     }
 }
 
-/// The child's broker of `family` ([`PostgresBroker::connect_child`]): the
-/// child applies no migration. Its main pool keeps `min_size` connections open and,
-/// with `check`, pings every pooled connection at checkout (Python
-/// `check=ConnectionPool.check_connection`,
-/// `clients/python/horsies/core/worker/child_pool.py:122` and `:168`). Errors: the text of a
-/// refused config or of a failed connect; a `min_size` above `max_size` is a
-/// refused config, as Python's `ValueError`.
-async fn connect(
-    init: &InitFrame,
-    kind: TaskChild,
-    family: ClientFamily,
-) -> Result<PostgresBroker, String> {
+/// Validate the child's optional database settings without opening any
+/// connections on the plain task path.
+fn validate_optional_database(init: &InitFrame, kind: TaskChild) -> Result<(), String> {
+    let Some(database) = &init.database else {
+        return Ok(());
+    };
     let pool = task_pool_of(kind);
-    let config = child_broker_config(init.database_url.as_str(), &init.connection, pool);
-    PostgresBroker::connect_child(&config, kept_open_of(pool), pool.check, family)
-        .await
-        .map_err(|error| error.to_string())
+    let config = child_broker_config(database.database_url.as_str(), &database.connection, pool);
+    config.validate().map_err(|error| error.to_string())
 }
 
 /// What the serve loop of a child kind needs beyond the shared context.
@@ -805,17 +794,14 @@ fn boot_and_serve_tasks(
             return boot_failed(socket, cause, "RuntimeStartFailed", &detail);
         }
     };
-    let broker = match runtime.block_on(connect(init, kind, app.family)) {
-        Ok(broker) => Arc::new(broker),
-        Err(detail) => {
-            return boot_failed(
-                socket,
-                ReportedBootCause::ChildPoolSetupFailed,
-                "DatabaseError",
-                &detail,
-            )
-        }
-    };
+    if let Err(detail) = validate_optional_database(init, kind) {
+        return boot_failed(
+            socket,
+            ReportedBootCause::ChildPoolSetupFailed,
+            "DatabaseError",
+            &detail,
+        );
+    }
     let start_hook = std::mem::replace(&mut app.start_hook, ChildStartHook::NoHook);
     if let Err(exit) = run_start_hook(
         runtime,
@@ -843,9 +829,7 @@ fn boot_and_serve_tasks(
         rss: read_rss(),
     }));
     let context = HostContext {
-        broker,
         app: Arc::new(app),
-        pid: own_pid.as_pid_t(),
         writer,
         held_runs,
     };

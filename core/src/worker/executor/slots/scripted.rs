@@ -26,24 +26,24 @@ use super::pool::{
 };
 use super::route::{IsolatedCancelStop, IsolatedDeadline};
 use super::shared::{SharedPool, SharedPoolConfig};
+use crate::worker::cancel_router::LiveDispatches;
 use crate::worker::executor::placement::ChildCpus;
 use crate::worker::executor::protocol::{
     encode_child_frame, encode_parent_frame, AsyncSeats, BlockedWhere, BodyEnd, BootDetail,
     BootErrorName, BootFailedFrame, CancelGraceMs, CancelledBody, CancelledLoop, ChildAfterFrame,
-    ChildConnection, ChildFrame, ChildKind, ChildLogLevel, ChildPool, ChildProgram, DatabaseUrl,
-    DispatchNumber, ExecutorThreads, InitFrame, IsolatedChild, IsolatedWork, LeftoverCancelFrame,
-    LeftoverName, LeftoverStuckFrame, LoopBlockedFrame, LoopCulprit, NoLeftWork, ParentFrame,
-    PoolMaxSize, PoolMinSize, ProcessId, ReadyFrame, ReportedBootCause, ResultEnvelopeText,
-    ResultFrame, RssReading, RunCancelledFrame, RunEnd, RunFrame, RunRef, RunStuckFrame, SeatEnd,
-    SharedAsyncChild, SharedResultFrame, SharedThreadChild, SharedWork, ShortageErrno, StuckWork,
-    TaskInputText, TaskSendPool, TaskTimeoutMs, ThreadSeats, HEADER_BYTES,
+    ChildFrame, ChildKind, ChildLogLevel, ChildPool, ChildProgram, DispatchNumber, ExecutorThreads,
+    InitFrame, IsolatedChild, IsolatedWork, LeftoverCancelFrame, LeftoverName, LeftoverStuckFrame,
+    LoopBlockedFrame, LoopCulprit, NoLeftWork, ParentFrame, PoolMaxSize, PoolMinSize, ProcessId,
+    ReadyFrame, ReportedBootCause, ResultEnvelopeText, ResultFrame, RssReading, RunCancelledFrame,
+    RunEnd, RunFrame, RunRef, RunStuckFrame, SeatEnd, SharedAsyncChild, SharedResultFrame,
+    SharedThreadChild, SharedWork, ShortageErrno, StuckWork, TaskInputText, TaskSendPool,
+    TaskTimeoutMs, ThreadSeats, HEADER_BYTES,
 };
 use crate::worker::executor::supervisor::{ChildCommand, Spawner, CHILD_KILL_WAIT};
 use crate::worker::retry::read_stored_options;
-use crate::worker::runner_beats::LiveDispatches;
 
 /// The worker id of every scripted pool and run frame.
-pub(super) const WORKER_ID: &str = "worker-1";
+pub(super) const WORKER_ID: i32 = 1;
 /// The longest wait of a test for the answer of one task.
 pub(super) const ANSWER_WAIT: Duration = Duration::from_secs(60);
 /// The longest wait of a test for a state of the board.
@@ -79,6 +79,10 @@ pub(super) fn task(number: u128, execution: ExecutionClass) -> ClaimedTask {
         task_name: "app.tasks.scripted".to_owned(),
         queue_name: "default".to_owned(),
         claimed_at: claimed_at(),
+        claim_generation: 1,
+        begun_at: started_at(),
+        retention_class_id: 1,
+        origin: 1,
         execution,
         task_origin: TaskOrigin::Plain,
         retry: RetryFacts {
@@ -133,8 +137,7 @@ fn init_of(child_kind: ChildKind) -> InitFrame {
     InitFrame {
         program: ChildProgram::Host,
         log_level: ChildLogLevel::Info,
-        database_url: DatabaseUrl::new("postgresql://u@h/db".to_owned()),
-        connection: ChildConnection::default(),
+        database: None,
         process_name: "horsies-scripted-child".to_owned(),
         child_kind,
     }
@@ -174,9 +177,11 @@ pub(super) fn run_frame(task: &ClaimedTask) -> ParentFrame {
             queue_name: crate::events::QueueName::cut(&task.queue_name),
             attempt: task.retry.attempt(),
             max_retries: task.retry.max_retries_allowed(),
-            worker_id: WORKER_ID.to_owned(),
-            claimed_at: task.claimed_at,
-            orphan_self_heal: crate::broker::OrphanSelfHeal::Off,
+            worker_id: WORKER_ID,
+            claim_generation: task.claim_generation,
+            begun_at: task.begun_at,
+            retention_class_id: task.retention_class_id,
+            origin: task.origin,
             work: IsolatedWork::Run,
             input: input(),
             trace: crate::events::RunTrace::NoCarrier,
@@ -687,8 +692,7 @@ pub(super) fn isolated_config(command: ChildCommand) -> IsolatedPoolConfig {
     IsolatedPoolConfig {
         command,
         init: isolated_init(),
-        worker_id: WORKER_ID.to_owned(),
-        orphan_self_heal: crate::broker::OrphanSelfHeal::Off,
+        worker_id: WORKER_ID,
         pending_limit: NonZeroUsize::new(16).unwrap(),
         tasks_per_child: TaskLimit::Off,
         memory_per_child: MemoryLimit::Off,
@@ -702,8 +706,7 @@ pub(super) fn shared_config(command: ChildCommand, init: InitFrame) -> SharedPoo
     SharedPoolConfig {
         command,
         init,
-        worker_id: WORKER_ID.to_owned(),
-        orphan_self_heal: crate::broker::OrphanSelfHeal::Off,
+        worker_id: WORKER_ID,
         pending_limit: NonZeroUsize::new(16).unwrap(),
         tasks_per_seat: TaskLimit::Off,
         memory_per_child: MemoryLimit::Off,

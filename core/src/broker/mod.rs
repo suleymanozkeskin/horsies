@@ -2,12 +2,11 @@
 
 // Deferred to task-path phase
 // pub mod attempt_writes;
-// pub mod claims;
-// Deferred to observability phase
-// pub mod class_coverage;
-// #[cfg(test)]
-// mod class_coverage_read_tests;
-// pub mod class_coverage_reads;
+pub mod claims;
+pub mod class_coverage;
+#[cfg(test)]
+mod class_coverage_read_tests;
+pub mod class_coverage_reads;
 pub mod client_family;
 pub mod core_rows;
 // Deferred to task-path phase
@@ -42,6 +41,7 @@ pub mod pools;
 // Deferred to task-path phase
 // pub mod postgres;
 pub mod process_listener;
+pub mod queue_pauses;
 pub mod registries;
 pub(crate) mod release_line;
 pub mod repeat;

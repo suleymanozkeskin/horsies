@@ -23,7 +23,9 @@ use super::{
     lose_child, run_backstops, serve_step, Backstop, Beats, ChildLost, Flow, Generation,
     KillReason, KillSent, RunHold, RunRef, RunStopReport, RunWork, SeatRun, SeatRuns,
 };
-use crate::broker::attempt_writes::RetryPlacement;
+use crate::worker::cancel_router::{
+    AttemptFenceKey, CancelBell, LiveDispatches, StopCause, StopRouting,
+};
 use crate::worker::executor::protocol::{
     encode_child_frame, encode_parent_frame, CancelGraceMs, CancelRunCause, CancelTarget,
     ChildAfterFrame, ChildFrame, DispatchNumber, EndProgressFrame, EndWork, ParentFrame,
@@ -31,15 +33,13 @@ use crate::worker::executor::protocol::{
 };
 use crate::worker::executor::slots::board::PoolBoard;
 use crate::worker::executor::slots::dispatch::{
-    AttemptEnd, AttemptLog, CancelEnd, TimeoutCancel, TimeoutSeen,
+    AttemptEnd, AttemptLog, CancelEnd, RetryPlacement, TimeoutCancel, TimeoutSeen,
 };
-use crate::worker::executor::slots::pool::Answer;
+use crate::worker::executor::slots::pool::{Answer, SlotHeldChild};
 use crate::worker::executor::slots::reception_hold::{
     ReceptionHold, RECEPTION_GAP, RECEPTION_STALL,
 };
-use crate::worker::executor::slots::scripted::{
-    claimed_at, layout, shared_async_init, shared_config,
-};
+use crate::worker::executor::slots::scripted::{layout, shared_async_init, shared_config};
 use crate::worker::executor::slots::seat_runs::SHARED_BACKSTOP_MARGIN;
 use crate::worker::executor::slots::shared::SharedPoolShared;
 use crate::worker::executor::slots::shared_stop::ChildKill;
@@ -47,7 +47,6 @@ use crate::worker::executor::supervisor::{
     ChildChannel, ChildCommand, ChildSource, LossCause, MailboxBound, ReceptionState, Spawner,
     SpawnerStopReport, CHILD_KILL_WAIT,
 };
-use crate::worker::runner_beats::{HeldChild, LiveDispatches, StopCause, StopRouting};
 
 const TIMEOUT_MS: u64 = 1_000;
 const GRACE_MS: u64 = 500;
@@ -167,7 +166,7 @@ impl Slot {
         .unwrap();
         let generation = Generation {
             channel,
-            cancel_bell: crate::worker::runner_beats::CancelBell::default(),
+            cancel_bell: CancelBell::default(),
             runs: SeatRuns::new(pool.seats),
             service: super::ChildService::Open,
             child_after: ChildAfterFrame::ServesOn,
@@ -209,18 +208,15 @@ impl Slot {
     fn add_held_run(&mut self, dispatch: u64) -> oneshot::Receiver<AttemptEnd> {
         let run = run_ref(dispatch);
         let channel = &self.generation.channel;
-        let child = HeldChild {
-            id: channel.id(),
-            pid: channel.pid(),
-            spawner: self.pool.spawner.clone(),
-            kill_mark: channel.kill_mark(),
-            cancel_bell: self.generation.cancel_bell.clone(),
-            run_lease_line: channel.run_lease_line(),
-        };
+        let child = SlotHeldChild::of(channel, &self.pool.spawner);
         let held = self
             .pool
             .live
-            .hold(run.task_id, claimed_at(), AttemptLog::FIRST_UNTRACED, child)
+            .hold(
+                AttemptFenceKey::new(run.task_id, 1),
+                self.generation.cancel_bell.clone(),
+                Some(child),
+            )
             .expect("the registry is open");
         let (sender, receiver) = oneshot::channel();
         let sent_at = Instant::now();
@@ -474,10 +470,11 @@ async fn a_cancel_during_the_end_path_with_16_seats_does_not_kill_the_child_at_o
 
     let cancelled_at = Instant::now();
     assert!(matches!(
-        slot.pool
-            .live
-            .request_stop(run_ref(1).task_id, claimed_at(), StopCause::OperatorCancel),
-        StopRouting::Routed { .. }
+        slot.pool.live.request_stop(
+            AttemptFenceKey::new(run_ref(1).task_id, 1),
+            StopCause::OperatorCancel
+        ),
+        StopRouting::Routed
     ));
     slot.step_on().await;
     assert!(slot.generation.kill == KillSent::NotSent);
@@ -549,10 +546,11 @@ async fn a_cancel_fired_frame_after_a_cancel_in_the_end_path_moves_the_backstop_
 
     let cancelled_at = Instant::now();
     assert!(matches!(
-        slot.pool
-            .live
-            .request_stop(run_ref(1).task_id, claimed_at(), StopCause::OperatorCancel),
-        StopRouting::Routed { .. }
+        slot.pool.live.request_stop(
+            AttemptFenceKey::new(run_ref(1).task_id, 1),
+            StopCause::OperatorCancel
+        ),
+        StopRouting::Routed
     ));
     slot.step_on().await;
     assert!(matches!(

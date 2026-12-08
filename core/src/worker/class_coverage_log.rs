@@ -15,9 +15,10 @@ use tokio::time::Instant;
 
 use crate::broker::class_coverage::{ExecutionClassCoverage, StreamCoverage, StreamCoverageState};
 use crate::broker::class_coverage_reads::read_class_coverage;
+use crate::broker::core_rows::{ReadUnit, StatementLog};
 use crate::broker::result_types::DatabaseResult;
-use crate::broker::PostgresBroker;
 use crate::core::task::Execution;
+use crate::db::CorePool;
 
 /// The least time between two log lines of one stream, or of a failed
 /// check, from one worker process.
@@ -231,20 +232,48 @@ impl ClassCoverageLog {
             }
         }
     }
+    /// Formats lines from a direct [`BrokerError`] result returned by
+    /// [`read_class_coverage`].
+    pub(crate) fn lines_from_read(
+        &mut self,
+        coverage: &Result<ExecutionClassCoverage, crate::broker::BrokerError>,
+        now: Instant,
+    ) -> Vec<CoverageLogLine> {
+        match coverage {
+            Ok(coverage) => self
+                .bound
+                .take_uncovered(&coverage.streams, now)
+                .into_iter()
+                .map(|stream| stream.line())
+                .collect(),
+            Err(error) => {
+                if self.bound.take(CoverageLogKey::CheckFailed, now) {
+                    vec![CoverageLogLine::Warning(format!(
+                        "Class coverage check failed: {error}"
+                    ))]
+                } else {
+                    Vec::new()
+                }
+            }
+        }
+    }
 }
 
 /// One fleet check of the reaper loop, after its pass.
 ///
 /// Before the first check time of `log` it reads nothing. Then it reads the
-/// fleet check on the main core pool of `broker`, as reserved work, and logs
-/// the lines of [`ClassCoverageLog::lines`]. Reads only; a failed read is
-/// one of the lines, not an error of the call.
-pub(crate) async fn check_class_coverage(broker: &PostgresBroker, log: &mut ClassCoverageLog) {
+/// fleet check on `pool` as reserved work and logs the lines of
+/// [`ClassCoverageLog::lines_from_read`].
+pub(crate) async fn check_class_coverage(
+    pool: &CorePool,
+    statement_log: StatementLog,
+    log: &mut ClassCoverageLog,
+) {
     if !log.due(Instant::now()) {
         return;
     }
-    let coverage = read_class_coverage(broker).await;
-    for line in log.lines(&coverage, Instant::now()) {
+    let coverage = read_class_coverage(pool, statement_log, ReadUnit::Reaper).await;
+    for line in log.lines_from_read(&coverage, Instant::now()) {
         line.emit();
     }
 }
@@ -492,22 +521,18 @@ mod tests {
     fn a_failed_check_logs_one_warning_per_interval() {
         let now = Instant::now();
         let mut log = due_log(now);
-        let failed: DatabaseResult<ExecutionClassCoverage> =
-            Err(DatabaseOperationError::monitoring_query_refused(
-                "get_execution_class_coverage",
-                crate::broker::class_coverage::ClassReadRefused {
-                    reason: "worker w1 ...".to_owned(),
-                },
-            ));
+        let failed: Result<ExecutionClassCoverage, crate::broker::BrokerError> = Err(
+            crate::broker::BrokerError::HistoryReadContract("worker w1 ...".to_owned()),
+        );
 
-        let first = log.lines(&failed, now);
-        let second = log.lines(&failed, now + Duration::from_secs(30));
-        let after_interval = log.lines(&failed, now + CLASS_COVERAGE_LOG_INTERVAL);
+        let first = log.lines_from_read(&failed, now);
+        let second = log.lines_from_read(&failed, now + Duration::from_secs(30));
+        let after_interval = log.lines_from_read(&failed, now + CLASS_COVERAGE_LOG_INTERVAL);
 
         assert_eq!(
             first,
             [CoverageLogLine::Warning(
-                "Class coverage check failed: get_execution_class_coverage refused: worker w1 ..."
+                "Class coverage check failed: task-history read contract violation: worker w1 ..."
                     .to_owned()
             )]
         );

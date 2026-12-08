@@ -54,6 +54,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 use uuid::Uuid;
 
+use super::dispatch::RetryPlacement;
 use super::dispatch::{
     AttemptEnd, BodyReturn, CancelEnd, CancelledEnd, LoopKillCode, SecondCancelAfterSignal,
     TimeoutCancel, TimeoutSeen,
@@ -64,9 +65,8 @@ use super::shared_stop::{
     culprit_retry, verdict_at_kill, ChildKill, DeadlineState, KillVerdict, KilledRunVerdict,
     LoopHolder,
 };
-use crate::broker::attempt_writes::RetryPlacement;
-use crate::broker::child_writes::LONGEST_REFUSAL_WRITES_BOUND;
 use crate::events::{AttemptStart, LostClaimEnd};
+use crate::worker::cancel_router::StopCause;
 use crate::worker::executor::protocol::{
     CancelGraceMs, CancelledBody, DispatchNumber, EndProgressFrame, EndWork, FailureDetail,
     LeftoverCancelFrame, LeftoverStuckFrame, LoopBlockedFrame, LoopCulprit, RssReading, RunRef,
@@ -74,7 +74,6 @@ use crate::worker::executor::protocol::{
     STUCK_REPORT_DELAY,
 };
 use crate::worker::executor::supervisor::{ChildExit, ChildLost, LossCause, Reception};
-use crate::worker::runner_beats::StopCause;
 
 /// The time past the block limit that the parent leaves for the report of a
 /// blocked loop to reach it (Python `LOOP_BLOCK_REPORT_WAIT_S`).
@@ -88,14 +87,11 @@ pub const SHARED_BACKSTOP_MARGIN: Duration =
 /// async run again this long later (Python `SHARED_STUCK_BACKSTOP_S`).
 pub const SHARED_STUCK_BACKSTOP: Duration =
     STUCK_REPORT_DELAY.saturating_add(SHARED_BACKSTOP_MARGIN);
-/// A refusal runs only the RUNNING transition and the finalizing marker; a
-/// refusal in flight longer than the longest bound of these writes in a
-/// child of any kind ([`LONGEST_REFUSAL_WRITES_BOUND`], 145 s: a version-1
-/// Python shared thread child) and the margin means a frozen child (Python
-/// `SHARED_REFUSAL_BACKSTOP_S`). A refusal whose writes end within their
-/// bound, in a child of any kind, never meets it.
-pub const SHARED_REFUSAL_BACKSTOP: Duration =
-    LONGEST_REFUSAL_WRITES_BOUND.saturating_add(SHARED_BACKSTOP_MARGIN);
+/// A refusal runs no task code and executes no child-side database writes
+/// (the parent began the attempt before dispatch), so a refusal still in
+/// flight after [`SHARED_BACKSTOP_MARGIN`] means a frozen child; the margin
+/// leaves room for a blocked-loop report to arrive first.
+pub const SHARED_REFUSAL_BACKSTOP: Duration = SHARED_BACKSTOP_MARGIN;
 
 /// The kind of a shared child.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1092,10 +1088,13 @@ fn cancelled_end_of(
         | RunStopReport::CancelRequested { .. } => return None,
     };
     Some(match cause {
-        StopCause::OperatorCancel => {
+        StopCause::OperatorCancel
+        | StopCause::WorkflowEnding
+        | StopCause::WorkflowStopSteps
+        | StopCause::RunCancel => {
             AttemptEnd::Cancelled(CancelledEnd::reported(body, dropped, start))
         }
-        StopCause::ClaimLost(_) => AttemptEnd::ClaimLost(LostClaimEnd::ReportedByChild { start }),
+        StopCause::ClaimLost => AttemptEnd::ClaimLost(LostClaimEnd::ReportedByChild { start }),
     })
 }
 
@@ -1129,16 +1128,28 @@ impl StoppedChildEnd {
 fn stopped_at_loss(report: &RunStopReport, cause: LossCause) -> Option<AttemptEnd> {
     match (report.stop_sent(), StoppedChildEnd::of(cause)) {
         (RunStopSent::NotSent, _) => None,
-        (RunStopSent::Sent(StopCause::OperatorCancel), StoppedChildEnd::KilledByWorker) => {
-            Some(AttemptEnd::Cancelled(CancelledEnd::ChildKilled))
-        }
-        (RunStopSent::Sent(StopCause::OperatorCancel), StoppedChildEnd::Lost) => {
-            Some(AttemptEnd::Cancelled(CancelledEnd::ChildLost))
-        }
-        (RunStopSent::Sent(StopCause::ClaimLost(_)), StoppedChildEnd::KilledByWorker) => {
+        (
+            RunStopSent::Sent(
+                StopCause::OperatorCancel
+                | StopCause::WorkflowEnding
+                | StopCause::WorkflowStopSteps
+                | StopCause::RunCancel,
+            ),
+            StoppedChildEnd::KilledByWorker,
+        ) => Some(AttemptEnd::Cancelled(CancelledEnd::ChildKilled)),
+        (
+            RunStopSent::Sent(
+                StopCause::OperatorCancel
+                | StopCause::WorkflowEnding
+                | StopCause::WorkflowStopSteps
+                | StopCause::RunCancel,
+            ),
+            StoppedChildEnd::Lost,
+        ) => Some(AttemptEnd::Cancelled(CancelledEnd::ChildLost)),
+        (RunStopSent::Sent(StopCause::ClaimLost), StoppedChildEnd::KilledByWorker) => {
             Some(AttemptEnd::ClaimLost(LostClaimEnd::ChildKilled))
         }
-        (RunStopSent::Sent(StopCause::ClaimLost(_)), StoppedChildEnd::Lost) => {
+        (RunStopSent::Sent(StopCause::ClaimLost), StoppedChildEnd::Lost) => {
             Some(AttemptEnd::ClaimLost(LostClaimEnd::ChildLost))
         }
     }

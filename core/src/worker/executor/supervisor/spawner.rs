@@ -590,6 +590,7 @@ impl SpawnerLoop {
             shutting_down: false,
             preload: preload::Preload::default(),
             outputs,
+            #[allow(clippy::default_constructed_unit_structs)]
             oom_scores: OomScoreRaises::default(),
         }
     }

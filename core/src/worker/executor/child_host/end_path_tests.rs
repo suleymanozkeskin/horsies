@@ -17,17 +17,16 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use super::cancel_tests::{
-    async_task, async_work, context_with, dispatch, returns_one, shared_run_frame, LONG_TIMEOUT_MS,
+    async_task, async_work, begun_attempt, context_with, dispatch, returns_one, shared_run_frame,
+    LONG_TIMEOUT_MS,
 };
 use super::run::result_end;
 use super::run_work::{entry_counts, in_end_path, RunCancelSignal, RunScope, Watched};
 use super::seats::{serve_shared_async, PollWatch, TaskServeEnd};
-use super::start_tests::{remove_task, seed_claimed};
 use crate::core::task::fencing::TaskAttempt;
 use crate::core::task::fn_trait::{AsyncTaskFn, RawTaskResult};
 use crate::core::task::ResultBlocks;
 use crate::events::{AttemptNumber, MaxRetries};
-use crate::test_support::migrated_pool;
 use crate::worker::executor::protocol::{
     ChildFrame, LoopCulprit, ParentFrame, RunEnd, RunRef, SeatEnd,
 };
@@ -226,9 +225,8 @@ async fn the_seat_of_a_shared_async_run_ends_the_returned_result_in_the_end_path
             Box::pin(async { returns_one() })
         }
     }
-    let pool = migrated_pool().await;
-    let (task_id, generation) = seed_claimed(&pool, false).await;
-    let (context, mut child) = context_with(&pool, async_task(ReturnsOne));
+    let (task_id, begun_at) = begun_attempt();
+    let (context, mut child) = context_with(async_task(ReturnsOne));
     let run = RunRef {
         dispatch: dispatch(1),
         task_id,
@@ -243,7 +241,7 @@ async fn the_seat_of_a_shared_async_run_ends_the_returned_result_in_the_end_path
     let script = async {
         parent
             .send(ParentFrame::SharedRun {
-                run: shared_run_frame(run, generation, async_work(LONG_TIMEOUT_MS)),
+                run: shared_run_frame(run, begun_at, async_work(LONG_TIMEOUT_MS)),
                 run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
             })
             .await
@@ -270,7 +268,6 @@ async fn the_seat_of_a_shared_async_run_ends_the_returned_result_in_the_end_path
         entries, 1,
         "the seat did not end the result in the end path"
     );
-    remove_task(&pool, task_id).await;
 }
 
 /// An end path inside an end path does not time the poll again at the end

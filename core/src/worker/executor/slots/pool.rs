@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::ops::Range;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -23,20 +24,120 @@ use super::budgets::SlotService;
 use super::dispatch::{AttemptEnd, AttemptLog, ClaimedTask, ExecutionClass, NotRunCause};
 use super::isolated::run_slot;
 use super::route::{IsolatedCancelStop, IsolatedDeadline};
-use crate::broker::claims::ClaimRead;
-use crate::broker::OrphanSelfHeal;
 use crate::core::lifecycle::{AttemptPlacement, SlotWait};
 use crate::events::QueueName;
+use crate::worker::cancel_router::{duration_to_run_lease, HeldChildControl, LiveDispatches};
 use crate::worker::executor::placement::ChildCpus;
 pub use crate::worker::executor::protocol::MemoryLimit;
 use crate::worker::executor::protocol::{
     InitFrame, IsolatedWork, ProcessId, RunFrame, TaskInputText,
 };
 use crate::worker::executor::supervisor::{
-    ChildCommand, ChildSource, ExitState, SpawnerHandle, CHILD_KILL_WAIT,
+    ChildChannel, ChildCommand, ChildId, ChildSource, ExitState, RunLeaseLine, SpawnerHandle,
+    WorkerKillMark, CHILD_KILL_WAIT,
 };
-use crate::worker::held_ends::{EndHandOver, HandOverSlotGuard, HeldEnds};
-use crate::worker::runner_beats::LiveDispatches;
+
+/// Monotonic + wall-clock timestamp recorded when a claim result was read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClaimRead {
+    pub at: Instant,
+    pub wall: DateTime<Utc>,
+}
+
+impl ClaimRead {
+    pub fn now() -> Self {
+        Self {
+            at: Instant::now(),
+            wall: Utc::now(),
+        }
+    }
+}
+
+/// Lightweight tracker for attempt ends handed over from a slot to an outcome
+/// writer. Replaced by the full held-ends budget registry in the finalize batch phase.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct HeldEnds {
+    in_transit: Arc<AtomicUsize>,
+}
+
+impl HeldEnds {
+    pub(crate) fn hand_over(&self) -> (EndHandOver, HandOverSlotGuard) {
+        let _prev = self.in_transit.fetch_add(1, Ordering::AcqRel);
+        (
+            EndHandOver {
+                in_transit: Arc::clone(&self.in_transit),
+            },
+            HandOverSlotGuard,
+        )
+    }
+
+    pub(crate) fn in_transit_count(&self) -> usize {
+        self.in_transit.load(Ordering::Acquire)
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct EndHandOver {
+    in_transit: Arc<AtomicUsize>,
+}
+
+impl Drop for EndHandOver {
+    fn drop(&mut self) {
+        let _prev = self.in_transit.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct HandOverSlotGuard;
+
+/// Lease-renewal write bound for forwarding updated seat leases to children.
+const LEASE_RENEWAL_WRITE_BOUND: Duration = Duration::from_secs(2);
+
+/// Bridge implementing [`HeldChildControl`] for an active [`ChildChannel`].
+pub(super) struct SlotHeldChild {
+    id: ChildId,
+    pid: ProcessId,
+    spawner: SpawnerHandle,
+    kill_mark: WorkerKillMark,
+    run_lease_line: RunLeaseLine,
+    runtime: tokio::runtime::Handle,
+}
+
+impl SlotHeldChild {
+    pub(super) fn of(channel: &ChildChannel, spawner: &SpawnerHandle) -> Arc<dyn HeldChildControl> {
+        Arc::new(Self {
+            id: channel.id(),
+            pid: channel.pid(),
+            spawner: spawner.clone(),
+            kill_mark: channel.kill_mark(),
+            run_lease_line: channel.run_lease_line(),
+            runtime: tokio::runtime::Handle::current(),
+        })
+    }
+}
+
+impl HeldChildControl for SlotHeldChild {
+    fn update_seat_lease(&self, lease: Option<Duration>) {
+        let line = self.run_lease_line.clone();
+        drop(self.runtime.spawn(async move {
+            let _renewal = line
+                .renew(
+                    move || duration_to_run_lease(lease),
+                    LEASE_RENEWAL_WRITE_BOUND,
+                )
+                .await;
+        }));
+    }
+
+    fn kill_for_self_stop(&self) -> bool {
+        self.kill_mark.mark();
+        self.spawner.request_kill(self.id).is_ok()
+    }
+
+    fn pid(&self) -> Option<ProcessId> {
+        Some(self.pid)
+    }
+}
 
 /// After the drain deadline kills the busy children, the slot tasks get
 /// this long more before they are aborted (Python: 30 s).
@@ -75,10 +176,7 @@ pub struct IsolatedPoolConfig {
     pub command: ChildCommand,
     /// The first frame of each child; its kind is isolated.
     pub init: InitFrame,
-    pub worker_id: String,
-    /// The orphan self-heal that each run frame carries (the app's
-    /// `terminate_orphaned_workflow_tasks`).
-    pub orphan_self_heal: OrphanSelfHeal,
+    pub worker_id: i32,
     /// Tasks that wait for a slot, at most (Python: `2 * max(seats +
     /// prefetch, max_claim_per_worker)`).
     pub pending_limit: NonZeroUsize,
@@ -209,7 +307,7 @@ pub(crate) fn watched_placement(ends: &HeldEnds) -> (PlacementWatch, PlacementRe
 /// the tests that do not read the hand-over.
 #[cfg(test)]
 pub(crate) fn test_watched_placement() -> (PlacementWatch, PlacementReceipt) {
-    watched_placement(&crate::worker::held_ends::test_held_ends())
+    watched_placement(&HeldEnds::default())
 }
 
 /// Where the placement of one task goes, once its pool knows the execution
@@ -720,9 +818,11 @@ impl IsolatedPool {
                     queue_name: QueueName::cut(&task.queue_name),
                     attempt: task.retry.attempt(),
                     max_retries: task.retry.max_retries_allowed(),
-                    worker_id: self.shared.config.worker_id.clone(),
-                    claimed_at: task.claimed_at,
-                    orphan_self_heal: self.shared.config.orphan_self_heal,
+                    worker_id: self.shared.config.worker_id,
+                    claim_generation: task.claim_generation,
+                    begun_at: task.begun_at,
+                    retention_class_id: task.retention_class_id,
+                    origin: task.origin,
                     work,
                     trace: task.trace.clone(),
                     input,

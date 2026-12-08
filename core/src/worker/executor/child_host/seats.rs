@@ -95,19 +95,20 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinError;
 use uuid::Uuid;
 
-use super::body_scope::{BodyOutcome, OpenBody, SpanSource};
+use super::body_scope::{BodyOutcome, OpenBody, RunWorkflow, SpanSource};
 use super::end_path::{
     AsyncProgress, BlockingLatch, EndPathEntry, IsolatedReports, ProgressTicker, ThreadEndPath,
 };
 use super::event_loop::{HostCulprit, HostLoopWatched, HostPass};
-use super::host_core::{end_after_core_stop, CoreStopEnd, CoreStopMoment, HostCoreState};
+use super::host_core::{
+    end_after_core_stop, CoreStopEnd, CoreStopMoment, HostCoreState, HostCoreStop,
+};
 use super::link::FrameWriter;
 use super::panic::PanicRecord;
 use super::rss::read_rss;
 use super::run::{
-    async_body_in, exit_after_refused_start, flush_before_refused_start_exit, kind_mismatch_end,
-    mark_finalizing, prepare, refusal_end, refused_start_end, result_end, run_blocking_body,
-    start_attempt, HostContext, Prepared, RunFacts, Started,
+    async_body_in, kind_mismatch_end, prepare, refusal_end, result_end, run_blocking_body,
+    HostContext, Prepared, RunFacts,
 };
 use super::run_work::{
     in_end_path, left_report, millis_since, stuck_report, Alive, CancelCause, Fire, PollsNow,
@@ -122,7 +123,7 @@ use crate::worker::executor::protocol::{
     IsolatedWork, LeftWorkEnd, LeftWorkEndedFrame, LeftWorkStuckFrame, LeftoverCancelFrame,
     LeftoverStuckFrame, LoopBlockedFrame, LoopCulprit, NoLeftWork, ParentFrame, ResultFrame,
     RunCancelledFrame, RunEnd, RunFrame, RunRef, RunStuckFrame, SeatEnd, SharedResultFrame,
-    SharedRunFrame, SharedWork, StopReason, StoredOptionsRefusal, TaskInputText, TaskTimeoutMs,
+    SharedRunFrame, SharedWork, StoredOptionsRefusal, TaskInputText, TaskTimeoutMs,
     LOOP_BLOCK_LIMIT,
 };
 use crate::Execution;
@@ -205,26 +206,25 @@ fn before_start(context: &HostContext, task_id: Uuid) -> RunAfter {
     }
 }
 
-/// The finalizing marker of the run of `facts`, unless the host core
-/// stopped: then no marker is written, and the child ends after the frame.
-async fn mark_unless_core_stopped(context: &HostContext, facts: &RunFacts) -> RunAfter {
+/// Check the host core after the body of task `task_id` ended: no finalizing
+/// marker write exists in Protocol v11, so a running host core serves on.
+fn after_body(context: &HostContext, task_id: Uuid) -> RunAfter {
     match context.app.host_core.read() {
-        HostCoreState::Running => {
-            mark_finalizing(context, facts).await;
-            RunAfter::ServesOn
-        }
+        HostCoreState::Running => RunAfter::ServesOn,
         HostCoreState::Stopped(stop) => RunAfter::EndsItself(CoreStopEnd {
             stop,
-            moment: CoreStopMoment::AfterBody(facts.task_id),
+            moment: CoreStopMoment::AfterBody(task_id),
         }),
     }
 }
 
-/// The end of a run that met the stopped host core before its start write:
-/// the parent releases the claim with no attempt charged (Python
-/// `CoreStoppedBeforeStart`).
-fn core_stopped_before_start() -> RunEnd {
-    RunEnd::StoppedBeforeRunning(StopReason::OwnershipUnconfirmed)
+/// The end of a begun run that met the stopped host core before its body
+/// started: no body ran, and the child ends itself after the frame.
+fn core_stopped_before_body(stop: &HostCoreStop) -> RunEnd {
+    RunEnd::WorkerFailure(FailureDetail::cut(&format!(
+        "child host core stopped before body ({}: {})",
+        stop.subject, stop.cause
+    )))
 }
 
 // ---------------------------------------------------------------------------
@@ -283,7 +283,10 @@ pub(super) async fn serve_isolated(
 /// frame. Pure.
 fn cancel_cause_of(cause: CancelRunCause) -> CancelCause {
     match cause {
-        CancelRunCause::Operator => CancelCause::Operator,
+        CancelRunCause::Operator
+        | CancelRunCause::WorkflowEnding
+        | CancelRunCause::WorkflowStopSteps
+        | CancelRunCause::RunCancel => CancelCause::Operator,
         CancelRunCause::ClaimLost => CancelCause::ClaimLost,
     }
 }
@@ -361,40 +364,21 @@ async fn serve_isolated_run(
     }
 }
 
-/// Whether the marker of a run is written before its end is reported.
+/// Whether the host core is checked after the body returns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Marker {
-    /// The run ended without a cancel.
-    Write,
+enum PostBodyCheck {
+    /// The run ended normally (check host core before serving on).
+    CheckCore,
     /// The run timed out or needed a cancel: its end goes out at once.
     Skip,
 }
 
-/// What the body of a run returned: it ran, so it did not stop before
-/// running.
+/// What the body of a run returned.
 fn body_end_of(end: &RunEnd) -> BodyEnd {
     match end {
         RunEnd::Result(envelope) => BodyEnd::Result(envelope.clone()),
         RunEnd::WorkerFailure(detail) => BodyEnd::WorkerFailure(detail.clone()),
-        RunEnd::StoppedBeforeRunning(reason) => {
-            unreachable!("a body that ran ended as stopped before running ({reason:?})")
-        }
     }
-}
-
-/// The result frame of the isolated run of `task_id` whose start was
-/// refused for good: the end [`StopReason::StartRefused`], no start, and
-/// `ends_itself`: the child ends after it, so the worker sends it no other
-/// run. Pure.
-pub(super) fn refused_start_frame(task_id: Uuid) -> ChildFrame {
-    ChildFrame::Result(ResultFrame {
-        task_id,
-        end: refused_start_end(),
-        started_at: AttemptStart::NotReported,
-        rss: read_rss(),
-        task_loop: NoLeftWork::NoTaskLoop,
-        child: ChildAfterFrame::EndsItself,
-    })
 }
 
 /// Queue the result frame of the isolated run of `task_id`, and give
@@ -434,8 +418,10 @@ pub(super) async fn run_isolated(
         attempt,
         max_retries,
         worker_id,
-        claimed_at,
-        orphan_self_heal,
+        claim_generation,
+        begun_at,
+        retention_class_id,
+        origin,
         work,
         trace,
         input,
@@ -447,42 +433,30 @@ pub(super) async fn run_isolated(
         attempt,
         max_retries,
         worker_id,
-        claimed_at,
-        orphan_self_heal,
+        claim_generation,
+        begun_at,
+        retention_class_id,
+        origin,
     };
+    let started_at = facts.begun_at;
     if let RunAfter::EndsItself(end) = before_start(context, task_id) {
-        let stopped = core_stopped_before_start();
+        let stopped = core_stopped_before_body(&end.stop);
         let after = RunAfter::EndsItself(end);
-        return send_isolated_result(context, task_id, stopped, AttemptStart::NotReported, after)
-            .await;
+        return send_isolated_result(
+            context,
+            task_id,
+            stopped,
+            AttemptStart::Reported { started_at },
+            after,
+        )
+        .await;
     }
-    let (started_at, workflow) = match start_attempt(context, &facts).await {
-        Started::Running {
-            started_at,
-            workflow,
-        } => (started_at, workflow),
-        Started::Stopped(reason) => {
-            let end = RunEnd::StoppedBeforeRunning(reason);
-            let after = RunAfter::ServesOn;
-            return send_isolated_result(context, task_id, end, AttemptStart::NotReported, after)
-                .await;
-        }
-        Started::Refused(refusal) => {
-            // The attempt is charged by the worker; this child ends after
-            // the frame, as an isolated child ends after a defect.
-            let frame = refused_start_frame(task_id);
-            context.writer.send(frame).await;
-            flush_before_refused_start_exit(context, &refusal).await;
-            exit_after_refused_start(context)
-        }
-    };
+    let workflow = RunWorkflow::NotInWorkflow;
     match scope.cancel_state() {
         SignalState::NotFired | SignalState::EndPath => {}
         SignalState::Fired {
             cause: CancelCause::Operator | CancelCause::ClaimLost,
         } => {
-            // The cancel came while the start write was in flight: the body
-            // does not start.
             scope.close();
             let task_loop = CancelledLoop::NoLeftWork(NoLeftWork::NoTaskLoop);
             let body = CancelledBody::NotStarted;
@@ -516,8 +490,6 @@ pub(super) async fn run_isolated(
                     SignalState::Fired {
                         cause: CancelCause::Operator | CancelCause::ClaimLost,
                     } => {
-                        // What the body returned is dropped: the task is
-                        // cancelled.
                         end_cancelled_run(context, task_id, scope, started_at).await;
                         return RunAfter::ServesOn;
                     }
@@ -530,7 +502,7 @@ pub(super) async fn run_isolated(
     };
     match scope.close_when_idle() {
         Alive::Nothing => {
-            let after = mark_unless_core_stopped(context, &facts).await;
+            let after = after_body(context, facts.task_id);
             let started = AttemptStart::Reported { started_at };
             send_isolated_result(context, task_id, end, started, after).await
         }
@@ -704,7 +676,7 @@ async fn end_left_work(
         }
     };
     scope.close();
-    let after = mark_unless_core_stopped(context, facts).await;
+    let after = after_body(context, facts.task_id);
     let frame = ChildFrame::LeftWorkEnded(LeftWorkEndedFrame {
         task_id,
         end: ended,
@@ -721,9 +693,11 @@ fn facts_of(run: &SharedRunFrame) -> RunFacts {
         queue_name: run.queue_name.clone(),
         attempt: run.attempt,
         max_retries: run.max_retries,
-        worker_id: run.worker_id.clone(),
-        claimed_at: run.claimed_at,
-        orphan_self_heal: run.orphan_self_heal,
+        worker_id: run.worker_id,
+        claim_generation: run.claim_generation,
+        begun_at: run.begun_at,
+        retention_class_id: run.retention_class_id,
+        origin: run.origin,
     }
 }
 
@@ -1062,8 +1036,10 @@ async fn async_seat(seat: AsyncSeat, run: SharedRunFrame, work: AsyncSeatWork) {
     let facts = facts_of(&run);
     let (end, started, after) = match before_start(&context, facts.task_id) {
         RunAfter::EndsItself(stop) => (
-            SeatEnd::Finished(core_stopped_before_start()),
-            AttemptStart::NotReported,
+            SeatEnd::Finished(core_stopped_before_body(&stop.stop)),
+            AttemptStart::Reported {
+                started_at: facts.begun_at,
+            },
             RunAfter::EndsItself(stop),
         ),
         RunAfter::ServesOn => async_seat_run(&context, &watch, &run, &facts, work, signal).await,
@@ -1079,7 +1055,7 @@ async fn async_seat(seat: AsyncSeat, run: SharedRunFrame, work: AsyncSeatWork) {
     core_stop.note(after);
 }
 
-/// The run of an async seat from its start write to its marker: its end,
+/// The run of an async seat for an already-begun attempt: its end,
 /// the start that its frame reports, and what the child does after it.
 async fn async_seat_run(
     context: &HostContext,
@@ -1090,66 +1066,45 @@ async fn async_seat_run(
     signal: RunCancelSignal,
 ) -> (SeatEnd, AttemptStart, RunAfter) {
     let run_ref = run_ref_of(run);
-    match start_attempt(context, facts).await {
-        Started::Stopped(reason) => (
-            SeatEnd::Finished(RunEnd::StoppedBeforeRunning(reason)),
-            AttemptStart::NotReported,
-            RunAfter::ServesOn,
+    let started_at = facts.begun_at;
+    let workflow = RunWorkflow::NotInWorkflow;
+    let (end, post) = match (signal.state(), work) {
+        (
+            SignalState::Fired {
+                cause: CancelCause::Operator | CancelCause::ClaimLost,
+            },
+            _,
+        ) => cancelled_before_body(context, run_ref).await,
+        (
+            SignalState::Fired {
+                cause: CancelCause::Deadline,
+            },
+            _,
+        ) => unreachable!("{NO_DEADLINE_BEFORE_BODY}"),
+        (SignalState::NotFired | SignalState::EndPath, AsyncSeatWork::Refusal(refusal)) => (
+            SeatEnd::Finished(refusal_end(&facts.task_name, &refusal)),
+            PostBodyCheck::CheckCore,
         ),
-        // Only this run ends: the other seats of the child run on.
-        Started::Refused(_) => (
-            SeatEnd::Finished(refused_start_end()),
-            AttemptStart::NotReported,
-            RunAfter::ServesOn,
-        ),
-        Started::Running {
-            started_at,
-            workflow,
-        } => {
-            let (end, marker) = match (signal.state(), work) {
-                (
-                    SignalState::Fired {
-                        cause: CancelCause::Operator | CancelCause::ClaimLost,
-                    },
-                    _,
-                ) => cancelled_before_body(context, run_ref).await,
-                (
-                    SignalState::Fired {
-                        cause: CancelCause::Deadline,
-                    },
-                    _,
-                ) => unreachable!("{NO_DEADLINE_BEFORE_BODY}"),
-                (SignalState::NotFired | SignalState::EndPath, AsyncSeatWork::Refusal(refusal)) => {
-                    (
-                        SeatEnd::Finished(refusal_end(&facts.task_name, &refusal)),
-                        Marker::Write,
-                    )
-                }
-                (
-                    SignalState::NotFired | SignalState::EndPath,
-                    AsyncSeatWork::Task { timeout, grace },
-                ) => {
-                    let body = SeatBody {
-                        run_ref,
-                        facts,
-                        input: &run.input,
-                        span: SpanSource {
-                            trace: &run.trace,
-                            workflow,
-                        },
-                        started_at,
-                    };
-                    let limits = SeatLimits { timeout, grace };
-                    async_body(context, watch, body, limits, signal).await
-                }
+        (SignalState::NotFired | SignalState::EndPath, AsyncSeatWork::Task { timeout, grace }) => {
+            let body = SeatBody {
+                run_ref,
+                facts,
+                input: &run.input,
+                span: SpanSource {
+                    trace: &run.trace,
+                    workflow,
+                },
+                started_at,
             };
-            let after = match marker {
-                Marker::Write => mark_unless_core_stopped(context, facts).await,
-                Marker::Skip => RunAfter::ServesOn,
-            };
-            (end, AttemptStart::Reported { started_at }, after)
+            let limits = SeatLimits { timeout, grace };
+            async_body(context, watch, body, limits, signal).await
         }
-    }
+    };
+    let after = match post {
+        PostBodyCheck::CheckCore => after_body(context, facts.task_id),
+        PostBodyCheck::Skip => RunAfter::ServesOn,
+    };
+    (end, AttemptStart::Reported { started_at }, after)
 }
 
 /// What the async body of task `task_name` (defined in `module`) ended
@@ -1191,9 +1146,12 @@ struct SeatLimits {
 
 /// A cancel came after the start write and before the body started: the
 /// body does not start. `cancel_fired`, then the end.
-async fn cancelled_before_body(context: &HostContext, run_ref: RunRef) -> (SeatEnd, Marker) {
+async fn cancelled_before_body(context: &HostContext, run_ref: RunRef) -> (SeatEnd, PostBodyCheck) {
     context.writer.send(ChildFrame::CancelFired(run_ref)).await;
-    (SeatEnd::Cancelled(CancelledBody::NotStarted), Marker::Skip)
+    (
+        SeatEnd::Cancelled(CancelledBody::NotStarted),
+        PostBodyCheck::Skip,
+    )
 }
 
 /// The body of a shared async run, inside the span of its body scope. The
@@ -1207,7 +1165,7 @@ async fn async_body(
     body: SeatBody<'_>,
     limits: SeatLimits,
     signal: RunCancelSignal,
-) -> (SeatEnd, Marker) {
+) -> (SeatEnd, PostBodyCheck) {
     let SeatLimits { timeout, grace } = limits;
     let SeatBody {
         run_ref,
@@ -1218,13 +1176,15 @@ async fn async_body(
     } = body;
     let (task, module, input): (Arc<dyn AsyncTaskFn>, TaskModule, Vec<u8>) =
         match prepare(&context.app, &facts.task_name, input) {
-            Prepared::Ended(end) => return (SeatEnd::Finished(end), Marker::Write),
+            Prepared::Ended(end) => {
+                return (SeatEnd::Finished(end), PostBodyCheck::CheckCore);
+            }
             Prepared::Body { task, input } => match *task {
                 RegisteredTask::Async { task, metadata } => (task, metadata.module, input),
                 RegisteredTask::Blocking { .. } => {
                     return (
                         SeatEnd::Finished(kind_mismatch_end(&facts.task_name, "shared async")),
-                        Marker::Write,
+                        PostBodyCheck::CheckCore,
                     )
                 }
             },
@@ -1281,7 +1241,7 @@ async fn async_body(
                         // end.
                         context.writer.send(ChildFrame::DeadlineFired(run_ref)).await;
                         stop_after_signal(context, run_ref, &scope, grace).await;
-                        break (SeatEnd::TimedOut, Marker::Skip);
+                        break (SeatEnd::TimedOut, PostBodyCheck::Skip);
                     }
                     Fire::AlreadyFired => {
                         // A stop of the parent fired first: the deadline adds
@@ -1337,13 +1297,13 @@ async fn after_return(
     end: RunEnd,
     grace: CancelGraceMs,
     started_at: DateTime<Utc>,
-) -> (SeatEnd, Marker) {
+) -> (SeatEnd, PostBodyCheck) {
     if let Alive::Nothing = scope.close_when_idle() {
-        return (SeatEnd::Finished(end), Marker::Write);
+        return (SeatEnd::Finished(end), PostBodyCheck::CheckCore);
     }
     let grace = Duration::from_millis(grace.get());
     if scope.wait_idle_then_close(grace).await == WorkWait::Done {
-        return (SeatEnd::Finished(end), Marker::Write);
+        return (SeatEnd::Finished(end), PostBodyCheck::CheckCore);
     }
     let returned = body_end_of(&end);
     context
@@ -1356,7 +1316,7 @@ async fn after_return(
         .await;
     scope.close();
     if scope.end_in_rounds().await == RoundsEnd::Ended {
-        return (SeatEnd::Finished(end), Marker::Skip);
+        return (SeatEnd::Finished(end), PostBodyCheck::Skip);
     }
     if let Alive::Work { count, names } = scope.alive() {
         context
@@ -1370,7 +1330,7 @@ async fn after_return(
             .await;
         scope.wait_all_ended().await;
     }
-    (SeatEnd::Finished(end), Marker::Skip)
+    (SeatEnd::Finished(end), PostBodyCheck::Skip)
 }
 
 /// After an operator cancel reached the body of a shared async run:
@@ -1381,10 +1341,10 @@ async fn stop_after_cancel(
     run_ref: RunRef,
     scope: &RunScope,
     grace: CancelGraceMs,
-) -> (SeatEnd, Marker) {
+) -> (SeatEnd, PostBodyCheck) {
     context.writer.send(ChildFrame::CancelFired(run_ref)).await;
     stop_after_signal(context, run_ref, scope, grace).await;
-    (SeatEnd::Cancelled(CancelledBody::Ran), Marker::Skip)
+    (SeatEnd::Cancelled(CancelledBody::Ran), PostBodyCheck::Skip)
 }
 
 /// After the run's cancel signal fired, at its deadline or at an operator
@@ -1738,8 +1698,10 @@ fn thread_seat(seat: &ThreadSeat, run: &SharedRunFrame, work: ThreadSeatWork) {
     let facts = facts_of(run);
     let (end, started, after) = match before_start(&seat.context, facts.task_id) {
         RunAfter::EndsItself(stop) => (
-            SeatEnd::Finished(core_stopped_before_start()),
-            AttemptStart::NotReported,
+            SeatEnd::Finished(core_stopped_before_body(&stop.stop)),
+            AttemptStart::Reported {
+                started_at: facts.begun_at,
+            },
             RunAfter::EndsItself(stop),
         ),
         RunAfter::ServesOn => thread_seat_run(seat, run, &facts, work),
@@ -1755,7 +1717,7 @@ fn thread_seat(seat: &ThreadSeat, run: &SharedRunFrame, work: ThreadSeatWork) {
     seat.core_stop.note(after);
 }
 
-/// The run of a thread seat from its start write to its marker: its end,
+/// The run of a thread seat for an already-begun attempt: its end,
 /// the start that its frame reports, and what the child does after it.
 fn thread_seat_run(
     seat: &ThreadSeat,
@@ -1763,53 +1725,34 @@ fn thread_seat_run(
     facts: &RunFacts,
     work: ThreadSeatWork,
 ) -> (SeatEnd, AttemptStart, RunAfter) {
-    let ThreadSeat {
-        context, runtime, ..
-    } = seat;
+    let ThreadSeat { context, .. } = seat;
     let run_ref = run_ref_of(run);
-    match runtime.block_on(start_attempt(context, facts)) {
-        Started::Stopped(reason) => (
-            SeatEnd::Finished(RunEnd::StoppedBeforeRunning(reason)),
-            AttemptStart::NotReported,
-            RunAfter::ServesOn,
-        ),
-        // Only this run ends: the other seats of the child run on.
-        Started::Refused(_) => (
-            SeatEnd::Finished(refused_start_end()),
-            AttemptStart::NotReported,
-            RunAfter::ServesOn,
-        ),
-        Started::Running {
-            started_at,
-            workflow,
-        } => {
-            let span = SpanSource {
-                trace: &run.trace,
-                workflow,
-            };
-            let (end, marker) = match work {
-                ThreadSeatWork::Refusal(refusal) => {
-                    let end = refusal_end(&facts.task_name, &refusal);
-                    end_without_body(context, run_ref, &seat.cancel.gate, end)
-                }
-                ThreadSeatWork::Task { timeout } => {
-                    let body = ThreadBody {
-                        run_ref,
-                        facts,
-                        input: &run.input,
-                        span,
-                        timeout,
-                    };
-                    thread_body(seat, &body)
-                }
-            };
-            let after = match marker {
-                Marker::Write => runtime.block_on(mark_unless_core_stopped(context, facts)),
-                Marker::Skip => RunAfter::ServesOn,
-            };
-            (end, AttemptStart::Reported { started_at }, after)
+    let started_at = facts.begun_at;
+    let span = SpanSource {
+        trace: &run.trace,
+        workflow: RunWorkflow::NotInWorkflow,
+    };
+    let (end, post) = match work {
+        ThreadSeatWork::Refusal(refusal) => {
+            let end = refusal_end(&facts.task_name, &refusal);
+            end_without_body(context, run_ref, &seat.cancel.gate, end)
         }
-    }
+        ThreadSeatWork::Task { timeout } => {
+            let body = ThreadBody {
+                run_ref,
+                facts,
+                input: &run.input,
+                span,
+                timeout,
+            };
+            thread_body(seat, &body)
+        }
+    };
+    let after = match post {
+        PostBodyCheck::CheckCore => after_body(context, facts.task_id),
+        PostBodyCheck::Skip => RunAfter::ServesOn,
+    };
+    (end, AttemptStart::Reported { started_at }, after)
 }
 
 /// The body has not started.
@@ -1940,7 +1883,10 @@ impl RunGate {
     /// claim.
     pub(super) fn cancel(&self, cause: CancelRunCause) -> GateCancel {
         let (fired, end_path_stopped) = match cause {
-            CancelRunCause::Operator => (GATE_CANCEL_FIRED, GATE_END_PATH_CANCEL_STOPPED),
+            CancelRunCause::Operator
+            | CancelRunCause::WorkflowEnding
+            | CancelRunCause::WorkflowStopSteps
+            | CancelRunCause::RunCancel => (GATE_CANCEL_FIRED, GATE_END_PATH_CANCEL_STOPPED),
             CancelRunCause::ClaimLost => (GATE_CLAIM_LOST_FIRED, GATE_END_PATH_CLAIM_LOST_STOPPED),
         };
         let changed =
@@ -2020,11 +1966,17 @@ impl RunGate {
 
 /// A cancel came after the start write and before the body started, on a
 /// seat thread: `cancel_fired`, then the end.
-fn cancelled_before_body_blocking(context: &HostContext, run_ref: RunRef) -> (SeatEnd, Marker) {
+fn cancelled_before_body_blocking(
+    context: &HostContext,
+    run_ref: RunRef,
+) -> (SeatEnd, PostBodyCheck) {
     context
         .writer
         .send_blocking(ChildFrame::CancelFired(run_ref));
-    (SeatEnd::Cancelled(CancelledBody::NotStarted), Marker::Skip)
+    (
+        SeatEnd::Cancelled(CancelledBody::NotStarted),
+        PostBodyCheck::Skip,
+    )
 }
 
 /// A thread run that ends with `end` and no body, unless an operator cancel
@@ -2034,9 +1986,9 @@ fn end_without_body(
     run_ref: RunRef,
     gate: &RunGate,
     end: RunEnd,
-) -> (SeatEnd, Marker) {
+) -> (SeatEnd, PostBodyCheck) {
     match gate.end_without_body() {
-        BodyStart::Start => (SeatEnd::Finished(end), Marker::Write),
+        BodyStart::Start => (SeatEnd::Finished(end), PostBodyCheck::CheckCore),
         BodyStart::CancelledBeforeBody => cancelled_before_body_blocking(context, run_ref),
     }
 }
@@ -2087,7 +2039,7 @@ struct ThreadBody<'a> {
 /// returns before the scope closes either way. The deadline also fires the
 /// run's cancel signal with the deadline cause, so the body reads it in
 /// its cancel state.
-fn thread_body(seat: &ThreadSeat, body: &ThreadBody<'_>) -> (SeatEnd, Marker) {
+fn thread_body(seat: &ThreadSeat, body: &ThreadBody<'_>) -> (SeatEnd, PostBodyCheck) {
     let ThreadSeat {
         context,
         runtime,
@@ -2166,7 +2118,7 @@ fn thread_body(seat: &ThreadSeat, body: &ThreadBody<'_>) -> (SeatEnd, Marker) {
             open.close(&BodyOutcome::of_result(&result));
             (
                 SeatEnd::Finished(result_end(&facts.task_name, result)),
-                Marker::Write,
+                PostBodyCheck::CheckCore,
             )
         }
         // The deadline came first: what the body returned is dropped.
@@ -2176,16 +2128,15 @@ fn thread_body(seat: &ThreadSeat, body: &ThreadBody<'_>) -> (SeatEnd, Marker) {
             // the task to end.
             let _timer_ended = runtime.block_on(timer);
             open.close(&BodyOutcome::TimedOut);
-            (SeatEnd::TimedOut, Marker::Write)
+            (SeatEnd::TimedOut, PostBodyCheck::CheckCore)
         }
         // A stop of the parent came first: what the body returned is
-        // dropped, and no marker is written (an operator cancel moved the
-        // row to history; the claim of a lost one is another's).
+        // dropped.
         GateEnd::CancelFired { cause } => {
             timer.abort();
             open.close(&BodyOutcome::of_parent_stop(cancel_cause_of(cause)));
             wait_for_cancel_report(runtime, &cancel.report, run_ref);
-            (SeatEnd::Cancelled(CancelledBody::Ran), Marker::Skip)
+            (SeatEnd::Cancelled(CancelledBody::Ran), PostBodyCheck::Skip)
         }
         // A stop came in the end path: the end path stopped, so the report
         // goes out now, from this thread and before the end of the run.
@@ -2195,7 +2146,7 @@ fn thread_body(seat: &ThreadSeat, body: &ThreadBody<'_>) -> (SeatEnd, Marker) {
             context
                 .writer
                 .send_blocking(ChildFrame::CancelFired(run_ref));
-            (SeatEnd::Cancelled(CancelledBody::Ran), Marker::Skip)
+            (SeatEnd::Cancelled(CancelledBody::Ran), PostBodyCheck::Skip)
         }
     }
 }

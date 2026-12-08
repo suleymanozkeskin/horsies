@@ -24,15 +24,15 @@ use super::scripted::{
     shell, start_isolated_from, start_shared_from, submit_shared, task, thread_work, timeout_ms,
     until, Shown, TestDir, ANSWER_WAIT, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
+use super::RetryPlacement;
 use super::*;
-use crate::broker::attempt_writes::RetryPlacement;
+use crate::worker::cancel_router::LiveDispatches;
 use crate::worker::executor::protocol::{
     encode_child_frame, BodyEnd, BodyReturnedFrame, ChildFrame, InitFrame, IsolatedWork,
     LeftoverName, LoopHoldsTasks, ShortageErrno,
 };
 use crate::worker::executor::supervisor::{BootFailureCause, Spawner};
 use crate::worker::retry::MIN_TASK_TIMEOUT_MS;
-use crate::worker::runner_beats::LiveDispatches;
 
 /// The kill wait of the pools of these tests, in place of 30 s.
 const SHORT_KILL_WAIT: Duration = Duration::from_millis(500);

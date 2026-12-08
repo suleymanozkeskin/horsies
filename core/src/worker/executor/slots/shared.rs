@@ -29,14 +29,13 @@ use super::pool::{
 };
 use super::seat_runs::{place_on_shared_child, OpenChildLoad, Placement, SharedChildKind};
 use super::shared_slot::run_shared_slot;
-use crate::broker::OrphanSelfHeal;
 use crate::events::QueueName;
+use crate::worker::cancel_router::LiveDispatches;
 use crate::worker::executor::placement::ChildCpus;
 use crate::worker::executor::protocol::{
     ChildKind, DispatchNumber, InitFrame, SharedRunFrame, SharedWork, TaskInputText,
 };
 use crate::worker::executor::supervisor::{ChildCommand, ChildSource, ExitState, SpawnerHandle};
-use crate::worker::runner_beats::LiveDispatches;
 
 /// The fixed facts of a shared pool. The number of its slots is on the
 /// board; the kind and the seats of its children are in `init`.
@@ -48,10 +47,7 @@ pub struct SharedPoolConfig {
     /// The first frame of each child; its kind is shared async or shared
     /// thread, with the seats of each child.
     pub init: InitFrame,
-    pub worker_id: String,
-    /// The orphan self-heal that each run frame carries (the app's
-    /// `terminate_orphaned_workflow_tasks`).
-    pub orphan_self_heal: OrphanSelfHeal,
+    pub worker_id: i32,
     /// Tasks that wait for a seat, at most.
     pub pending_limit: NonZeroUsize,
     /// A child closes when the tasks that ended on it reach this many per
@@ -494,9 +490,11 @@ impl SharedPool {
                     queue_name: QueueName::cut(&task.queue_name),
                     attempt: task.retry.attempt(),
                     max_retries: task.retry.max_retries_allowed(),
-                    worker_id: self.shared.config.worker_id.clone(),
-                    claimed_at: task.claimed_at,
-                    orphan_self_heal: self.shared.config.orphan_self_heal,
+                    worker_id: self.shared.config.worker_id,
+                    claim_generation: task.claim_generation,
+                    begun_at: task.begun_at,
+                    retention_class_id: task.retention_class_id,
+                    origin: task.origin,
                     work,
                     trace: task.trace.clone(),
                     input,

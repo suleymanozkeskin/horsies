@@ -65,18 +65,20 @@ use super::defects::{
     TasksFinished,
 };
 use super::dispatch::{
-    AttemptEnd, AttemptLog, BodyReturn, CancelledEnd, NotRunCause, SecondCancelAfterSignal,
-    TimeoutCancel, TimeoutSeen,
+    AttemptEnd, AttemptLog, BodyReturn, CancelledEnd, NotRunCause, RetryPlacement,
+    SecondCancelAfterSignal, TimeoutCancel, TimeoutSeen,
 };
-use super::pool::{Answer, BusySlot, ExitNotSeen, MemoryLimit, PoolShared, QueuedRun, TaskLimit};
+use super::pool::{
+    Answer, BusySlot, ExitNotSeen, MemoryLimit, PoolShared, QueuedRun, SlotHeldChild, TaskLimit,
+};
 use super::replacement::{reason_of_loss, tell_replaced, ChildLeave, GenerationChild};
 use super::route::{IsolatedCancelStop, IsolatedClaimLostStop, IsolatedDeadline};
 use super::seat_runs::SHARED_BACKSTOP_MARGIN;
-use crate::broker::attempt_writes::RetryPlacement;
-use crate::broker::child_writes::{longer, FINALIZING_MARKER_END};
-use crate::db::CANCEL_REQUEST_BOUND;
 use crate::events::{AttemptStart, LostClaimEnd};
 use crate::telemetry::labels::ReplaceReason;
+use crate::worker::cancel_router::{
+    AttemptFenceKey, CancelBell, HeldDispatch, RegistryClosed, StopCause, StopTake,
+};
 use crate::worker::executor::protocol::{
     CancelGraceMs, CancelRunCause, CancelTarget, CancelledLoop, ChildAfterFrame, ChildFrame,
     EndWork, IsolatedEndPathFrame, IsolatedWork, ParentFrame, ProcessId, RssReading,
@@ -86,59 +88,17 @@ use crate::worker::executor::supervisor::{
     log_core_stopped_child, ChildChannel, ChildExit, ChildLost, EndWithoutTask, ExitState,
     FrameWait, LossCause, MailboxBound, SendFailure, CHANNEL_LOST_GRACE,
 };
-use crate::worker::runner_beats::{
-    CancelBell, HeldChild, HeldDispatch, RegistryClosed, StopCause, StopTake,
-};
-
-/// The longest wait of the finalizing marker of a version-1 Python isolated
-/// child (the reference copy of the whole-run pairs) after a body returned
-/// with work left, for a pooled connection (Python
-/// `LEFT_WORK_MARKER_CONNECTION_WAIT_S` of that copy).
-pub const LEFT_WORK_MARKER_CONNECTION_WAIT: Duration = Duration::from_secs(5);
-
-/// The longest time of the statement of that marker once it holds its
-/// connection (Python `LEFT_WORK_MARKER_STATEMENTS_S` of that copy).
-pub const LEFT_WORK_MARKER_STATEMENTS: Duration = Duration::from_secs(5);
-
-/// The longest time of that marker: the wait for a connection, the
-/// statement, and the cancel request of a statement past its bound (Python
-/// `LEFT_WORK_MARKER_BOUND_S` of that copy, with `CANCEL_REQUEST_TIMEOUT_S`).
-pub const LEFT_WORK_MARKER_END: Duration = LEFT_WORK_MARKER_CONNECTION_WAIT
-    .saturating_add(LEFT_WORK_MARKER_STATEMENTS)
-    .saturating_add(CANCEL_REQUEST_BOUND);
 
 /// After a body returned with work left on its loop, the longest time until
-/// a version-1 Python isolated child (the reference copy of the whole-run
-/// pairs) reports how that work ended: the grace
-/// ([`ISOLATED_LEFTOVER_GRACE`], 1 s), the cancel rounds
-/// ([`STUCK_REPORT_DELAY`], 0.3 s) and its marker
-/// ([`LEFT_WORK_MARKER_END`], 15 s): 16.3 s.
-pub const PYTHON_CHILD_LEFTOVER_END: Duration = ISOLATED_LEFTOVER_GRACE
-    .saturating_add(STUCK_REPORT_DELAY)
-    .saturating_add(LEFT_WORK_MARKER_END);
-
-/// After a body returned with work left on its loop, the longest time until
-/// a core child or a version-2 Python child reports how that work ended: the
-/// grace, the cancel rounds and its finalizing marker, which goes through the
-/// core ([`FINALIZING_MARKER_END`], 20 s): 21.3 s.
-pub const CORE_CHILD_LEFTOVER_END: Duration = ISOLATED_LEFTOVER_GRACE
-    .saturating_add(STUCK_REPORT_DELAY)
-    .saturating_add(FINALIZING_MARKER_END);
-
-/// The longest time until a child of any kind reports how the work left
-/// after a return ended: the longer of [`PYTHON_CHILD_LEFTOVER_END`] and
-/// [`CORE_CHILD_LEFTOVER_END`].
+/// a child reports how that work ended: the grace ([`ISOLATED_LEFTOVER_GRACE`],
+/// 1 s) and the cancel rounds ([`STUCK_REPORT_DELAY`], 0.3 s). Under Protocol
+/// v11 no database finalizing marker is written by the child.
 pub const LONGEST_LEFTOVER_END: Duration =
-    longer(PYTHON_CHILD_LEFTOVER_END, CORE_CHILD_LEFTOVER_END);
+    ISOLATED_LEFTOVER_GRACE.saturating_add(STUCK_REPORT_DELAY);
 
 /// After a body returned with work left on its loop, the child reports how
-/// that work ended within this time, or it is killed: the longest end of a
-/// child of any kind ([`LONGEST_LEFTOVER_END`], 21.3 s) and the margin
-/// ([`SHARED_BACKSTOP_MARGIN`], 10 s): 31.3 s. The backstop never fires
-/// before a child's own report, as the refusal backstop never fires before
-/// a child's own refusal. Python `ISOLATED_LEFTOVER_BACKSTOP_S` of the
-/// reference copy (26.3 s) counts only the version-1 Python child, the one
-/// kind that its Python parent runs.
+/// that work ended within this time, or it is killed: [`LONGEST_LEFTOVER_END`]
+/// plus [`SHARED_BACKSTOP_MARGIN`].
 pub const ISOLATED_LEFTOVER_BACKSTOP: Duration =
     LONGEST_LEFTOVER_END.saturating_add(SHARED_BACKSTOP_MARGIN);
 
@@ -299,11 +259,14 @@ fn grace_end_of(
 ) -> Option<Instant> {
     let after = |grace: CancelGraceMs| sent_at + Duration::from_millis(grace.get());
     match cause {
-        StopCause::OperatorCancel => match cancel_stop {
+        StopCause::OperatorCancel
+        | StopCause::WorkflowEnding
+        | StopCause::WorkflowStopSteps
+        | StopCause::RunCancel => match cancel_stop {
             IsolatedCancelStop::CooperativeOnly => None,
             IsolatedCancelStop::KillAfterGrace(grace) => Some(after(grace)),
         },
-        StopCause::ClaimLost(_) => match IsolatedClaimLostStop::of(cancel_stop) {
+        StopCause::ClaimLost => match IsolatedClaimLostStop::of(cancel_stop) {
             IsolatedClaimLostStop::KillAfterGrace(grace) => Some(after(grace)),
             IsolatedClaimLostStop::KillAtOnce => Some(sent_at),
         },
@@ -337,8 +300,14 @@ impl CancelBound {
     fn replace_reason(self, cause: StopCause) -> ReplaceReason {
         match (self, cause) {
             (Self::Deadline(_) | Self::Unbounded, _) => ReplaceReason::AtDeadline,
-            (Self::GraceEnd(_), StopCause::ClaimLost(_)) => ReplaceReason::ClaimLost,
-            (Self::GraceEnd(_), StopCause::OperatorCancel) => ReplaceReason::KilledByParent,
+            (Self::GraceEnd(_), StopCause::ClaimLost) => ReplaceReason::ClaimLost,
+            (
+                Self::GraceEnd(_),
+                StopCause::OperatorCancel
+                | StopCause::WorkflowEnding
+                | StopCause::WorkflowStopSteps
+                | StopCause::RunCancel,
+            ) => ReplaceReason::KilledByParent,
         }
     }
 }
@@ -849,15 +818,9 @@ async fn run_one(
 ) -> AfterRun {
     let task_id = frame.task_id;
     let bell = CancelBell::default();
-    let child = HeldChild {
-        id: channel.id(),
-        pid: channel.pid(),
-        spawner: shared.spawner.clone(),
-        kill_mark: channel.kill_mark(),
-        cancel_bell: bell.clone(),
-        run_lease_line: channel.run_lease_line(),
-    };
-    let held = match shared.live.hold(task_id, frame.claimed_at, log, child) {
+    let child = SlotHeldChild::of(channel, &shared.spawner);
+    let key = AttemptFenceKey::new(task_id, frame.claim_generation);
+    let held = match shared.live.hold(key, bell.clone(), Some(child)) {
         Ok(held) => held,
         Err(RegistryClosed) => {
             // No beat would cover the task: it is not sent, and the child
@@ -1049,18 +1012,18 @@ struct StopPhase {
 
 /// The cause of the `cancel_run` frame of a stop. Pure.
 fn cancel_run_cause(cause: StopCause) -> CancelRunCause {
-    match cause {
-        StopCause::OperatorCancel => CancelRunCause::Operator,
-        StopCause::ClaimLost(_) => CancelRunCause::ClaimLost,
-    }
+    cause.as_cancel_run_cause()
 }
 
 /// The end of a stopped run whose child the worker killed before the child
 /// reported the end. Pure.
 fn killed_after_stop(cause: StopCause) -> AttemptEnd {
     match cause {
-        StopCause::OperatorCancel => AttemptEnd::Cancelled(CancelledEnd::ChildKilled),
-        StopCause::ClaimLost(_) => AttemptEnd::ClaimLost(LostClaimEnd::ChildKilled),
+        StopCause::OperatorCancel
+        | StopCause::WorkflowEnding
+        | StopCause::WorkflowStopSteps
+        | StopCause::RunCancel => AttemptEnd::Cancelled(CancelledEnd::ChildKilled),
+        StopCause::ClaimLost => AttemptEnd::ClaimLost(LostClaimEnd::ChildKilled),
     }
 }
 
@@ -1068,8 +1031,11 @@ fn killed_after_stop(cause: StopCause) -> AttemptEnd {
 /// end. Pure.
 fn lost_after_stop(cause: StopCause) -> AttemptEnd {
     match cause {
-        StopCause::OperatorCancel => AttemptEnd::Cancelled(CancelledEnd::ChildLost),
-        StopCause::ClaimLost(_) => AttemptEnd::ClaimLost(LostClaimEnd::ChildLost),
+        StopCause::OperatorCancel
+        | StopCause::WorkflowEnding
+        | StopCause::WorkflowStopSteps
+        | StopCause::RunCancel => AttemptEnd::Cancelled(CancelledEnd::ChildLost),
+        StopCause::ClaimLost => AttemptEnd::ClaimLost(LostClaimEnd::ChildLost),
     }
 }
 
@@ -1077,8 +1043,11 @@ fn lost_after_stop(cause: StopCause) -> AttemptEnd {
 /// Pure.
 fn reported_after_stop(cause: StopCause, cancelled: &RunCancelledFrame) -> AttemptEnd {
     match cause {
-        StopCause::OperatorCancel => cancelled_end(cancelled),
-        StopCause::ClaimLost(_) => AttemptEnd::ClaimLost(LostClaimEnd::ReportedByChild {
+        StopCause::OperatorCancel
+        | StopCause::WorkflowEnding
+        | StopCause::WorkflowStopSteps
+        | StopCause::RunCancel => cancelled_end(cancelled),
+        StopCause::ClaimLost => AttemptEnd::ClaimLost(LostClaimEnd::ReportedByChild {
             start: AttemptStart::Reported {
                 started_at: cancelled.started_at,
             },
@@ -1096,14 +1065,17 @@ fn log_stop(stop: &StopPhase, pid: ProcessId) {
         ..
     } = stop;
     match cause {
-        StopCause::OperatorCancel => tracing::info!(
+        StopCause::OperatorCancel
+        | StopCause::WorkflowEnding
+        | StopCause::WorkflowStopSteps
+        | StopCause::RunCancel => tracing::info!(
             task_id = %task_id, attempt = log.attempt.get(), trace_id = log.trace_id.log_field(),
-            pid = pid.get(), cancel_stop = ?cancel_stop,
-            "an operator cancelled the task; sending the cancel to its child",
+            pid = pid.get(), cancel_stop = ?cancel_stop, cause = ?cause,
+            "a stop was requested for the task; sending cancel_run to its child",
         ),
-        StopCause::ClaimLost(evidence) => tracing::warn!(
+        StopCause::ClaimLost => tracing::warn!(
             task_id = %task_id, attempt = log.attempt.get(), trace_id = log.trace_id.log_field(),
-            pid = pid.get(), evidence = ?evidence,
+            pid = pid.get(),
             claim_lost_stop = ?IsolatedClaimLostStop::of(*cancel_stop),
             "the claim of the task is lost; sending the stop to its child",
         ),

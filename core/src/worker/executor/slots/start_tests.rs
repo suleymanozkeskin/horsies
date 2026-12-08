@@ -246,7 +246,7 @@ async fn the_first_ready_child_of_a_kind_down_at_the_first_start_reports_its_bas
         isolated_config(shell(&idle_child(&isolated_init()))),
         Arc::clone(&board),
         spawner.handle(),
-        crate::worker::runner_beats::LiveDispatches::default(),
+        crate::worker::cancel_router::LiveDispatches::default(),
     );
     let thread = start_shared(
         &spawner,

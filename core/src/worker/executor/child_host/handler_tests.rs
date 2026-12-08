@@ -35,9 +35,9 @@ use crate::core::task::Execution;
 use crate::events::{AnyEvent, EventDecodeError, EventTypeName, SlotRecovered, TaskClaimed};
 use crate::process_exit::ProcessExit;
 use crate::worker::executor::protocol::{
-    decode_child_frame, BoundedText, ChildConnection, ChildFrame, ChildKind, ChildLogLevel,
-    ChildProgram, DatabaseUrl, EventBatch, EventsFrame, FrameReader, HandlerChild, HandlerCounts,
-    InitFrame, ParentFrame, TaskSendPool, WireEvent, MAX_EVENT_HANDLERS,
+    decode_child_frame, BoundedText, ChildFrame, ChildKind, ChildLogLevel, ChildProgram,
+    EventBatch, EventsFrame, FrameReader, HandlerChild, HandlerCounts, InitFrame, ParentFrame,
+    TaskSendPool, WireEvent, MAX_EVENT_HANDLERS,
 };
 use crate::worker_manifest::EventHandlers;
 
@@ -497,8 +497,7 @@ async fn an_init_frame_after_the_boot_ends_the_service_as_a_bad_frame() {
     let init = InitFrame {
         program: ChildProgram::Host,
         log_level: ChildLogLevel::Info,
-        database_url: DatabaseUrl::new("postgresql://user:secret@db:5432/app".to_owned()),
-        connection: ChildConnection::default(),
+        database: None,
         process_name: "horsies-child-handler".to_owned(),
         child_kind: ChildKind::Handler(HandlerChild {
             task_send_pool: TaskSendPool::new(1).unwrap(),

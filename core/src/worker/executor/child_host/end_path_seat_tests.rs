@@ -23,18 +23,16 @@ use uuid::Uuid;
 
 use super::body_scope::{BodyOutcome, BodyRun, BodyRunKey, BodyScope, BodySpans};
 use super::cancel_tests::{
-    async_task, async_work_with_grace, blocking_task, context_with, dispatch, shared_probe,
-    shared_run_frame, thread_work, until_the_frames_are_handled, ChildFrames, FRAME_READ_PAUSE,
-    LONG_GRACE_MS, SHORT_TIMEOUT_MS,
+    async_task, async_work_with_grace, begun_attempt, blocking_task, context_with, dispatch,
+    shared_probe, shared_run_frame, thread_work, until_the_frames_are_handled, ChildFrames,
+    FRAME_READ_PAUSE, LONG_GRACE_MS, SHORT_TIMEOUT_MS,
 };
 use super::deadline_hold;
 use super::end_path::{EndPathEntry, EndPathStep};
 use super::run_work::{end_path_step, enter_end_path, run_cancel_signal, CancelCause};
 use super::seats::{serve_shared_async, serve_shared_thread, PollWatch, TaskServeEnd};
-use super::start_tests::{remove_task, seed_claimed};
 use crate::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, RawTaskResult, RegisteredTask};
 use crate::core::task::ResultBlocks;
-use crate::test_support::migrated_pool;
 use crate::worker::executor::protocol::{
     CancelRunCause, CancelTarget, CancelledBody, ChildFrame, ParentFrame, RunEnd, RunLease, RunRef,
     SeatEnd,
@@ -328,9 +326,8 @@ where
     F: FnOnce(SeatScript, P) -> Fut,
     Fut: Future<Output = T>,
 {
-    let pool = migrated_pool().await;
-    let (task_id, generation) = seed_claimed(&pool, false).await;
-    let (mut context, child) = context_with(&pool, task);
+    let (task_id, begun_at) = begun_attempt();
+    let (mut context, child) = context_with(task);
     Arc::get_mut(&mut context.app)
         .expect("the app of a new context has no other holder")
         .body_scope = scope;
@@ -348,7 +345,7 @@ where
     let driver = async move {
         parent
             .send(ParentFrame::SharedRun {
-                run: shared_run_frame(run, generation, work),
+                run: shared_run_frame(run, begun_at, work),
                 run_lease: RunLease::NotEnforced,
             })
             .await
@@ -384,7 +381,6 @@ where
         }
     };
     assert_eq!(end, TaskServeEnd::Stopped);
-    remove_task(&pool, task_id).await;
     value
 }
 
