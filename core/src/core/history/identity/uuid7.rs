@@ -109,6 +109,10 @@ pub fn mint_task_id() -> Result<Uuid, Uuid7Error> {
         .mint()
 }
 
+pub fn mint_workflow_id() -> Result<Uuid, Uuid7Error> {
+    mint_task_id()
+}
+
 pub fn uuid7_birth_at(value: Uuid) -> Option<DateTime<Utc>> {
     if value.get_version() != Some(Version::SortRand) {
         return None;

@@ -19,15 +19,15 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::core_rows::{
-    checkout_batch, column, execute_in, one_row, query_in, query_on, roll_back, RowDecodeError,
-    StatementLog,
+    checkout_batch, column, execute_in, one_row, query_in, query_on, query_unnamed_in, roll_back,
+    RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::registries::RunLimitWhenFull;
 use crate::catalog::{DeployCode, InvalidCallCode};
 use crate::core::defaults::{
-    DEFINITION_NAME_MAX_BYTES, GROW_BATCH, LOCK_NS_LIMIT_KEY, MAX_CLIENT_CLOCK_SKEW_SECS,
-    OPERATOR_REASON_MAXIMUM, RUN_LIMIT_MAXIMUM,
+    DEFINITION_NAME_MAX_BYTES, GROW_BATCH, LOCK_NS_LIMIT_KEY, LOCK_NS_WORKFLOW_RUN,
+    MAX_CLIENT_CLOCK_SKEW_SECS, OPERATOR_REASON_MAXIMUM, RUN_LIMIT_MAXIMUM,
 };
 use crate::core::history::identity::uuid7::is_client_uuid7;
 use crate::db::{
@@ -100,6 +100,47 @@ static ARRIVE_ATTEMPT_LOCKED: TypedStatement = TypedStatement::new(
     "run_limit_arrive_attempt_locked",
     "SELECT horsies_run_limit_arrive_attempt_locked($1) AS status",
     &[ParameterType::Uuid],
+);
+
+static LOCK_DUE_STATE7_WAKE_UPS_FOR_KEY: TypedStatement = TypedStatement::new(
+    "run_limit_lock_due_state7_wake_ups_for_key",
+    "SELECT workflow_run_id \
+     FROM horsies_wake_up_queue \
+     WHERE run_limit_id = $1 \
+       AND limit_key_digest = $2 \
+       AND arrives_at >= '-infinity'::timestamptz \
+       AND arrives_at <= horsies_now() \
+     ORDER BY arrives_at, workflow_run_id \
+     FOR UPDATE",
+    &[ParameterType::Int4, ParameterType::Uuid],
+);
+
+static SCAN_DUE_STATE7_WAKE_UP_BATCH: TypedStatement = TypedStatement::new(
+    "run_limit_scan_due_state7_wake_up_batch",
+    "SELECT \
+         workflow_run_id, \
+         retention_class_id, \
+         horsies_workflow_run_lock_key(workflow_run_id) AS wf_lock_key, \
+         horsies_run_limit_lock_key(run_limit_id, limit_key_digest) AS limit_lock_key, \
+         horsies_workflow_fact_leaf_name('horsies_workflow_runs', retention_class_id, workflow_run_id) AS run_leaf \
+     FROM horsies_wake_up_queue \
+     WHERE arrives_at >= '-infinity'::timestamptz \
+       AND arrives_at <= horsies_now() \
+     ORDER BY arrives_at, workflow_run_id \
+     LIMIT $1",
+    &[ParameterType::Int4],
+);
+
+static ACQUIRE_SINGLE_ADVISORY_LOCK: TypedStatement = TypedStatement::new(
+    "run_limit_acquire_single_advisory_lock",
+    "SELECT pg_advisory_xact_lock($1, $2)",
+    &[ParameterType::Int4, ParameterType::Int4],
+);
+
+static ARRIVE_WAKE_UP_LOCKED: TypedStatement = TypedStatement::new(
+    "run_limit_arrive_wake_up_locked",
+    "SELECT horsies_run_limit_arrive_wake_up_locked($1, $2) AS status",
+    &[ParameterType::Uuid, ParameterType::Bool],
 );
 
 static LOCK_RUN_LIMIT_BY_NAME: TypedStatement = TypedStatement::new(
@@ -598,6 +639,181 @@ pub async fn run_arrival_pass(
     }
 
     tx.commit(deadline).await?;
+    Ok(report)
+}
+
+/// Arrives all due state-7 workflow wake-up entries for
+/// `(run_limit_id, limit_key_digest)` in `(arrives_at, workflow_run_id)` order
+/// inside `tx`, WITHOUT inverting lock order on REFUSE limits (`p_can_end_workflow = false`).
+///
+/// Precondition: the caller ALREADY holds the transaction-scoped advisory lock
+/// `(LOCK_NS_LIMIT_KEY, horsies_run_limit_lock_key(run_limit_id, limit_key_digest))`.
+/// Any entry whose REFUSE limit is full returns `REFUSED_DEFERRED` and stays in
+/// state 7 for [`run_workflow_arrival_pass`].
+pub async fn arrive_due_state7_wake_ups_for_key(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    run_limit_id: i32,
+    limit_key_digest: Uuid,
+    deadline: WorkDeadline,
+) -> Result<usize, BrokerError> {
+    let lock_stmt = LOCK_DUE_STATE7_WAKE_UPS_FOR_KEY
+        .bind()
+        .value(&run_limit_id)
+        .value(&limit_key_digest)
+        .finish();
+    let rows = query_in(tx, log, &lock_stmt, deadline).await?;
+
+    let mut arrived = 0_usize;
+    let can_end = false;
+    for row in &rows {
+        let workflow_run_id: Uuid =
+            column(row, &LOCK_DUE_STATE7_WAKE_UPS_FOR_KEY, "workflow_run_id")?;
+        let stmt = ARRIVE_WAKE_UP_LOCKED
+            .bind()
+            .value(&workflow_run_id)
+            .value(&can_end)
+            .finish();
+        let status_rows = query_in(tx, log, &stmt, deadline).await?;
+        let status_row = one_row(status_rows, &ARRIVE_WAKE_UP_LOCKED)?;
+        let status: String = column(&status_row, &ARRIVE_WAKE_UP_LOCKED, "status")?;
+        if matches!(status.as_str(), "HELD" | "WAITING" | "REFUSED") {
+            arrived += 1;
+        }
+    }
+    Ok(arrived)
+}
+
+/// Bounded background pass arriving due state-7 workflow wake-up entries
+/// (`arrives_at <= horsies_now()`).
+///
+/// Processes each scanned candidate in strict lock order:
+/// `horsies_workflow_runs` leaf row `FOR UPDATE` -> `LOCK_NS_WORKFLOW_RUN`
+/// (`1213354823`) -> `LOCK_NS_LIMIT_KEY` (`1213354828`) ->
+/// `horsies_run_limit_arrive_wake_up_locked(workflow_run_id, true)`, allowing
+/// full `REFUSE` limits to end delayed/caller-transaction runs cleanly without
+/// lock-order inversion.
+pub async fn run_workflow_arrival_pass(
+    pool: &CorePool,
+    log: StatementLog,
+    batch_size: i32,
+) -> Result<ArrivalPassReport, BrokerError> {
+    if batch_size <= 0 {
+        return Ok(ArrivalPassReport::default());
+    }
+
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, &SCAN_DUE_STATE7_WAKE_UP_BATCH, deadline).await?;
+
+    let scanned = query_on(
+        &mut conn,
+        log,
+        &SCAN_DUE_STATE7_WAKE_UP_BATCH
+            .bind()
+            .value(&batch_size)
+            .finish(),
+        deadline,
+    )
+    .await?;
+    if scanned.is_empty() {
+        return Ok(ArrivalPassReport::default());
+    }
+
+    let mut report = ArrivalPassReport::default();
+    let can_end = true;
+    for row in &scanned {
+        let workflow_run_id: Uuid = column(row, &SCAN_DUE_STATE7_WAKE_UP_BATCH, "workflow_run_id")?;
+        let retention_class_id: i16 =
+            column(row, &SCAN_DUE_STATE7_WAKE_UP_BATCH, "retention_class_id")?;
+        let wf_lock_key: i32 = column(row, &SCAN_DUE_STATE7_WAKE_UP_BATCH, "wf_lock_key")?;
+        let limit_lock_key: i32 = column(row, &SCAN_DUE_STATE7_WAKE_UP_BATCH, "limit_lock_key")?;
+        let run_leaf: Option<String> = column(row, &SCAN_DUE_STATE7_WAKE_UP_BATCH, "run_leaf")?;
+
+        let Some(leaf_name) = run_leaf else {
+            report.skipped += 1;
+            continue;
+        };
+
+        let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+
+        // Lock order step 1: workflow run leaf row FOR UPDATE.
+        let lock_run_sql = format!(
+            "SELECT 1 FROM {leaf_name} WHERE id = $1 AND retention_class_id = $2 FOR UPDATE"
+        );
+        let run_locked = query_unnamed_in(
+            &mut tx,
+            log,
+            "run_limit_lock_workflow_run_leaf",
+            &lock_run_sql,
+            &[ParameterType::Uuid, ParameterType::Int2],
+            &[&workflow_run_id, &retention_class_id],
+            deadline,
+        )
+        .await?;
+        if run_locked.is_empty() {
+            roll_back(tx, deadline).await?;
+            report.skipped += 1;
+            continue;
+        }
+
+        // Lock order step 2: workflow run advisory lock X(R) (1213354823).
+        let wf_ns = LOCK_NS_WORKFLOW_RUN;
+        let _ = query_in(
+            &mut tx,
+            log,
+            &ACQUIRE_SINGLE_ADVISORY_LOCK
+                .bind()
+                .value(&wf_ns)
+                .value(&wf_lock_key)
+                .finish(),
+            deadline,
+        )
+        .await?;
+
+        // Lock order step 3: limit key advisory lock (1213354828).
+        let lim_ns = LOCK_NS_LIMIT_KEY;
+        let _ = query_in(
+            &mut tx,
+            log,
+            &ACQUIRE_SINGLE_ADVISORY_LOCK
+                .bind()
+                .value(&lim_ns)
+                .value(&limit_lock_key)
+                .finish(),
+            deadline,
+        )
+        .await?;
+
+        let status_rows = query_in(
+            &mut tx,
+            log,
+            &ARRIVE_WAKE_UP_LOCKED
+                .bind()
+                .value(&workflow_run_id)
+                .value(&can_end)
+                .finish(),
+            deadline,
+        )
+        .await?;
+        let status_row = one_row(status_rows, &ARRIVE_WAKE_UP_LOCKED)?;
+        let status: String = column(&status_row, &ARRIVE_WAKE_UP_LOCKED, "status")?;
+
+        tx.commit(deadline).await?;
+
+        match status.as_str() {
+            "HELD" => report.admitted_waiting += 1,
+            "WAITING" => report.queued_waiter += 1,
+            "REFUSED" => report.refused_ended += 1,
+            "NOT_ARRIVING" => report.skipped += 1,
+            other => {
+                return Err(BrokerError::RowDecode(RowDecodeError::Shape {
+                    statement: ARRIVE_WAKE_UP_LOCKED.name(),
+                    reason: format!("unexpected workflow arrival status {other:?}"),
+                }));
+            }
+        }
+    }
+
     Ok(report)
 }
 

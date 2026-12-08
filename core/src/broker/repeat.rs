@@ -26,8 +26,14 @@ use crate::broker::enqueue_task::{
 };
 use crate::broker::error::BrokerError;
 use crate::broker::pools::OpenPools;
-use crate::broker::registries::RunLimitScope;
+use crate::broker::registries::{RunLimitScope, WorkflowForm};
 use crate::broker::run_limits::RunLimitError;
+use crate::broker::workflow_start::{
+    start_workflow_batch, PreparedWorkflowStart, PreparedWorkflowStartBatch, StartLimitDisposition,
+    StartMode, StartWorkflowAnswer, StartWorkflowBatchAnswer, StartWorkflowError,
+    StartWorkflowItemOutcome, WorkflowStartDeadline, WorkflowStartDue, WorkflowStartTrace,
+    WorkflowStartValidationError,
+};
 use crate::catalog::InvalidCallCode;
 use crate::core::defaults::{
     BATCH_ITEM_MAXIMUM, MAX_CLIENT_CLOCK_SKEW_SECS, TEXT_FORM_MAX_CHANGE_TOKEN,
@@ -59,6 +65,8 @@ const PREFIX_LEN: usize = 3;
 
 const OUTCOME_SUBTAG_TASK_SEND: u8 = 1;
 const OUTCOME_SUBTAG_TASK_SEND_BATCH: u8 = 2;
+const OUTCOME_SUBTAG_WORKFLOW_START: u8 = 3;
+const OUTCOME_SUBTAG_WORKFLOW_START_BATCH: u8 = 4;
 
 // ---------------------------------------------------------------------------
 // Strict canonical RFC 4648 base64url (no padding)
@@ -687,6 +695,323 @@ impl OutcomeUnknownTaskSendBatch {
             },
         })
     }
+}
+
+/// Opaque `OutcomeUnknown` token carrying a lost single root workflow start for `app.repeat`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutcomeUnknownWorkflowStart {
+    pub start: PreparedWorkflowStart,
+}
+
+impl OutcomeUnknownWorkflowStart {
+    pub fn to_text(&self) -> Result<String, TextFormError> {
+        let mut buf = Vec::with_capacity(self.start.encoded_input.len() + 128);
+        buf.push(OUTCOME_SUBTAG_WORKFLOW_START);
+        write_prepared_workflow_start(&mut buf, &self.start)?;
+        encode_text_form(TextFormKind::OutcomeUnknown, &buf)
+    }
+
+    pub fn parse(text: &str) -> Result<Self, TextFormError> {
+        let bytes = decode_text_form(TextFormKind::OutcomeUnknown, text)?;
+        let mut reader = BinaryReader::new(&bytes, TextFormKind::OutcomeUnknown);
+        let subtag = reader.read_u8()?;
+        if subtag != OUTCOME_SUBTAG_WORKFLOW_START {
+            return Err(TextFormError::Malformed {
+                expected: TextFormKind::OutcomeUnknown,
+                reason: "unexpected OutcomeUnknown operation tag",
+            });
+        }
+        let start = read_prepared_workflow_start(&mut reader)?;
+        reader.finish()?;
+        Ok(Self { start })
+    }
+}
+
+/// Opaque `OutcomeUnknown` token carrying a lost root workflow start batch for `app.repeat`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutcomeUnknownWorkflowStartBatch {
+    pub batch: PreparedWorkflowStartBatch,
+}
+
+impl OutcomeUnknownWorkflowStartBatch {
+    pub fn to_text(&self) -> Result<String, TextFormError> {
+        let mut buf =
+            Vec::with_capacity(self.batch.total_stored_bytes + self.batch.items.len() * 128);
+        buf.push(OUTCOME_SUBTAG_WORKFLOW_START_BATCH);
+        let count =
+            u32::try_from(self.batch.items.len()).map_err(|_| TextFormError::Malformed {
+                expected: TextFormKind::OutcomeUnknown,
+                reason: "batch count overflow",
+            })?;
+        buf.extend_from_slice(&count.to_be_bytes());
+        for item in &self.batch.items {
+            write_prepared_workflow_start(&mut buf, item)?;
+        }
+        encode_text_form(TextFormKind::OutcomeUnknown, &buf)
+    }
+
+    pub fn parse(text: &str) -> Result<Self, TextFormError> {
+        let bytes = decode_text_form(TextFormKind::OutcomeUnknown, text)?;
+        let mut reader = BinaryReader::new(&bytes, TextFormKind::OutcomeUnknown);
+        let subtag = reader.read_u8()?;
+        if subtag != OUTCOME_SUBTAG_WORKFLOW_START_BATCH {
+            return Err(TextFormError::Malformed {
+                expected: TextFormKind::OutcomeUnknown,
+                reason: "unexpected OutcomeUnknown operation tag",
+            });
+        }
+        let count = usize::try_from(reader.read_u32()?).map_err(|_| TextFormError::Malformed {
+            expected: TextFormKind::OutcomeUnknown,
+            reason: "batch count overflow",
+        })?;
+        if count == 0 || count > BATCH_ITEM_MAXIMUM {
+            return Err(TextFormError::Malformed {
+                expected: TextFormKind::OutcomeUnknown,
+                reason: "batch item count out of range",
+            });
+        }
+        let mut items = Vec::with_capacity(count);
+        let mut total_stored_bytes: usize = 0;
+        for _ in 0..count {
+            let item = read_prepared_workflow_start(&mut reader)?;
+            total_stored_bytes = total_stored_bytes.saturating_add(item.stored_bytes());
+            items.push(item);
+        }
+        reader.finish()?;
+        Ok(Self {
+            batch: PreparedWorkflowStartBatch {
+                items,
+                total_stored_bytes,
+            },
+        })
+    }
+}
+
+pub(crate) fn write_prepared_workflow_start(
+    buf: &mut Vec<u8>,
+    item: &PreparedWorkflowStart,
+) -> Result<(), TextFormError> {
+    buf.extend_from_slice(item.workflow_run_id.as_bytes());
+    write_len_prefixed(buf, item.workflow_name.as_bytes())?;
+    match item.version {
+        None => buf.push(0),
+        Some(v) => {
+            buf.push(1);
+            buf.extend_from_slice(&v.to_be_bytes());
+        }
+    }
+    match item.priority_override {
+        None => buf.push(0),
+        Some(p) => {
+            buf.push(1);
+            buf.extend_from_slice(&p.to_be_bytes());
+        }
+    }
+    buf.extend_from_slice(&item.retention_class_id.to_be_bytes());
+    buf.extend_from_slice(item.request_digest.as_bytes());
+    write_len_prefixed(buf, &item.encoded_input)?;
+    buf.extend_from_slice(&item.started_at.timestamp_micros().to_be_bytes());
+    match item.due {
+        WorkflowStartDue::Immediate => buf.push(0),
+        WorkflowStartDue::At(at) => {
+            buf.push(1);
+            buf.extend_from_slice(&at.timestamp_micros().to_be_bytes());
+        }
+        WorkflowStartDue::AfterDelay(d) => {
+            buf.push(2);
+            buf.extend_from_slice(&d.as_secs().to_be_bytes());
+            buf.extend_from_slice(&d.subsec_nanos().to_be_bytes());
+        }
+    }
+    match item.deadline {
+        None => buf.push(0),
+        Some(WorkflowStartDeadline::At(instant)) => {
+            buf.push(1);
+            buf.extend_from_slice(&instant.timestamp_micros().to_be_bytes());
+        }
+        Some(WorkflowStartDeadline::AfterDue(duration)) => {
+            buf.push(2);
+            buf.extend_from_slice(&duration.as_secs().to_be_bytes());
+            buf.extend_from_slice(&duration.subsec_nanos().to_be_bytes());
+        }
+    }
+    match &item.once {
+        None => buf.push(0),
+        Some(once) => {
+            buf.push(1);
+            buf.extend_from_slice(once.key_digest.as_bytes());
+            write_len_prefixed(buf, &once.encoded_key_text)?;
+            match once.keep_micros {
+                None => buf.push(0),
+                Some(micros) => {
+                    buf.push(1);
+                    buf.extend_from_slice(&micros.to_be_bytes());
+                }
+            }
+        }
+    }
+    match &item.declared_run_limit {
+        None => buf.push(0),
+        Some(limit) => {
+            buf.push(1);
+            write_len_prefixed(buf, limit.limit_name.as_bytes())?;
+            buf.extend_from_slice(&limit.scope.as_i16().to_be_bytes());
+            buf.extend_from_slice(limit.limit_key_digest.as_bytes());
+        }
+    }
+    match &item.trace {
+        None => buf.push(0),
+        Some(trace) => {
+            buf.push(1);
+            buf.extend_from_slice(trace.trace_id.as_bytes());
+            write_len_prefixed(buf, trace.trace_carrier.as_bytes())?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn read_prepared_workflow_start(
+    reader: &mut BinaryReader<'_>,
+) -> Result<PreparedWorkflowStart, TextFormError> {
+    let workflow_run_id = reader.read_uuid()?;
+    let workflow_name = reader.read_string()?;
+    let version = match reader.read_u8()? {
+        0 => None,
+        1 => Some(reader.read_i16()?),
+        _ => {
+            return Err(TextFormError::Malformed {
+                expected: TextFormKind::OutcomeUnknown,
+                reason: "invalid workflow version tag",
+            });
+        }
+    };
+    let priority_override = match reader.read_u8()? {
+        0 => None,
+        1 => Some(reader.read_i16()?),
+        _ => {
+            return Err(TextFormError::Malformed {
+                expected: TextFormKind::OutcomeUnknown,
+                reason: "invalid priority_override tag",
+            });
+        }
+    };
+    let retention_class_id = reader.read_i16()?;
+    let request_digest = reader.read_uuid()?;
+    let encoded_input = reader.read_bytes()?;
+    let started_at = reader.read_timestamp()?;
+    let due = match reader.read_u8()? {
+        0 => WorkflowStartDue::Immediate,
+        1 => WorkflowStartDue::At(reader.read_timestamp()?),
+        2 => WorkflowStartDue::AfterDelay(reader.read_duration()?),
+        _ => {
+            return Err(TextFormError::Malformed {
+                expected: TextFormKind::OutcomeUnknown,
+                reason: "invalid WorkflowStartDue tag",
+            });
+        }
+    };
+    let deadline = match reader.read_u8()? {
+        0 => None,
+        1 => Some(WorkflowStartDeadline::At(reader.read_timestamp()?)),
+        2 => Some(WorkflowStartDeadline::AfterDue(reader.read_duration()?)),
+        _ => {
+            return Err(TextFormError::Malformed {
+                expected: TextFormKind::OutcomeUnknown,
+                reason: "invalid WorkflowStartDeadline tag",
+            });
+        }
+    };
+    let once = match reader.read_u8()? {
+        0 => None,
+        1 => {
+            let key_digest = reader.read_uuid()?;
+            let encoded_key_text = reader.read_bytes()?;
+            let keep_micros = match reader.read_u8()? {
+                0 => None,
+                1 => Some(reader.read_i64()?),
+                _ => {
+                    return Err(TextFormError::Malformed {
+                        expected: TextFormKind::OutcomeUnknown,
+                        reason: "invalid once keep tag",
+                    });
+                }
+            };
+            Some(PreparedOnceKey {
+                key_digest,
+                encoded_key_text,
+                keep_micros,
+            })
+        }
+        _ => {
+            return Err(TextFormError::Malformed {
+                expected: TextFormKind::OutcomeUnknown,
+                reason: "invalid once key tag",
+            });
+        }
+    };
+    let declared_run_limit = match reader.read_u8()? {
+        0 => None,
+        1 => {
+            let limit_name = reader.read_string()?;
+            let scope_code = reader.read_i16()?;
+            let scope = match scope_code {
+                1 => RunLimitScope::WholeLimit,
+                2 => RunLimitScope::InputField,
+                3 => RunLimitScope::CreatingRun,
+                _ => {
+                    return Err(TextFormError::Malformed {
+                        expected: TextFormKind::OutcomeUnknown,
+                        reason: "invalid run limit scope code",
+                    });
+                }
+            };
+            let limit_key_digest = reader.read_uuid()?;
+            Some(DeclaredRunLimit {
+                limit_name,
+                scope,
+                limit_key_digest,
+            })
+        }
+        _ => {
+            return Err(TextFormError::Malformed {
+                expected: TextFormKind::OutcomeUnknown,
+                reason: "invalid declared_run_limit tag",
+            });
+        }
+    };
+    let trace = match reader.read_u8()? {
+        0 => None,
+        1 => {
+            let trace_id = reader.read_uuid()?;
+            let trace_carrier = reader.read_string()?;
+            Some(WorkflowStartTrace {
+                trace_id,
+                trace_carrier,
+            })
+        }
+        _ => {
+            return Err(TextFormError::Malformed {
+                expected: TextFormKind::OutcomeUnknown,
+                reason: "invalid trace tag",
+            });
+        }
+    };
+
+    Ok(PreparedWorkflowStart {
+        workflow_run_id,
+        workflow_name,
+        version,
+        priority_override,
+        retention_class_id,
+        request_digest,
+        encoded_input,
+        started_at,
+        due,
+        deadline,
+        once,
+        declared_run_limit,
+        trace,
+    })
 }
 
 pub(crate) fn write_len_prefixed(buf: &mut Vec<u8>, bytes: &[u8]) -> Result<(), TextFormError> {
@@ -1927,6 +2252,699 @@ fn is_undefined_table(failure: &StatementFailure) -> bool {
             ..
         } if db_err.code().code() == "42P01"
     )
+}
+
+// ---------------------------------------------------------------------------
+// Repeat protocol for root workflow starts and start batches
+// ---------------------------------------------------------------------------
+
+struct ProbedWorkflowRun {
+    request_digest: Uuid,
+    workflow_version_id: i32,
+    version: i16,
+    form: WorkflowForm,
+    due_at: DateTime<Utc>,
+    deadline: Option<DateTime<Utc>>,
+    route_id: i32,
+    run_limit_id: Option<i32>,
+    queue_state: Option<i16>,
+    queue_due_at: Option<DateTime<Utc>>,
+    limit_wait_seq: Option<i64>,
+    arrives_at: Option<DateTime<Utc>>,
+}
+
+/// Repeats a single prepared root workflow start after an `OutcomeUnknown` failure.
+pub async fn repeat_workflow_start(
+    pool: &CorePool,
+    log: StatementLog,
+    notice_pump: Option<&Arc<OpenPools>>,
+    item: &PreparedWorkflowStart,
+) -> Result<RepeatOutcome<StartWorkflowAnswer>, StartWorkflowError> {
+    let batch = PreparedWorkflowStartBatch {
+        total_stored_bytes: item.stored_bytes(),
+        items: vec![item.clone()],
+    };
+    match repeat_workflow_start_batch(pool, log, notice_pump, &batch).await? {
+        RepeatOutcome::Repaired {
+            first_call_committed,
+            answer,
+        } => {
+            let outcome = answer.items.into_iter().next().ok_or_else(|| {
+                BrokerError::RowDecode(RowDecodeError::Shape {
+                    statement: "repeat_workflow_start",
+                    reason: "single-item repeat produced no item outcome".to_owned(),
+                })
+            })?;
+            Ok(RepeatOutcome::Repaired {
+                first_call_committed,
+                answer: StartWorkflowAnswer { item: outcome },
+            })
+        }
+        RepeatOutcome::RefusedFirstCallNotCommitted {
+            retention_class_id,
+            range_id,
+        } => Ok(RepeatOutcome::RefusedFirstCallNotCommitted {
+            retention_class_id,
+            range_id,
+        }),
+        RepeatOutcome::OutcomeUnknowable {
+            retention_class_id,
+            range_id,
+        } => Ok(RepeatOutcome::OutcomeUnknowable {
+            retention_class_id,
+            range_id,
+        }),
+    }
+}
+
+/// Repeats a prepared root workflow start batch after an `OutcomeUnknown` failure.
+///
+/// Protocol mirrors [`repeat_task_send_batch`]:
+/// 1. Leaf-named probe against `horsies_workflow_runs` leaves in autocommit
+///    (handling SQLSTATE `42P01` cleanly without aborting any transaction).
+/// 2. If found: verifies `request_digest`, waits for synchronous replication,
+///    and returns `Repaired { first_call_committed: true, answer }`.
+/// 3. If absent: inspects `horsies_partition_ranges` for period classes
+///    (`Detaching/Dropped/Pinned/purged` -> `OutcomeUnknowable` before
+///    `Closed` -> `RefusedFirstCallNotCommitted`).
+/// 4. If all period ranges are `Open` (or Forever): runs
+///    [`start_workflow_batch`] with [`StartMode::Repeat`]. On a concurrent late
+///    commit PK conflict, re-probes once and returns `first_call_committed = true`.
+pub async fn repeat_workflow_start_batch(
+    pool: &CorePool,
+    log: StatementLog,
+    notice_pump: Option<&Arc<OpenPools>>,
+    batch: &PreparedWorkflowStartBatch,
+) -> Result<RepeatOutcome<StartWorkflowBatchAnswer>, StartWorkflowError> {
+    if batch.items.is_empty() {
+        return Err(WorkflowStartValidationError::BatchEmpty.into());
+    }
+    if batch.items.len() > BATCH_ITEM_MAXIMUM {
+        return Err(WorkflowStartValidationError::BatchOverMaximum {
+            count: batch.items.len(),
+            maximum: BATCH_ITEM_MAXIMUM,
+        }
+        .into());
+    }
+
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, &LOAD_REPEAT_RETENTION_CLASSES, deadline).await?;
+
+    let class_meta = load_repeat_workflow_classes(&mut conn, log, &batch.items, deadline).await?;
+
+    let found =
+        probe_workflow_runs_by_leaf(&mut conn, log, &batch.items, &class_meta, deadline).await?;
+    if !found.is_empty() {
+        let answer =
+            reconstruct_committed_workflow_batch(&mut conn, log, &batch.items, &found, deadline)
+                .await?;
+        let _ = query_on(
+            &mut conn,
+            log,
+            &REPEAT_COMMIT_WAITS_FOR_REPLICATION.bind().finish(),
+            deadline,
+        )
+        .await
+        .map_err(BrokerError::from)?;
+        return Ok(RepeatOutcome::Repaired {
+            first_call_committed: true,
+            answer,
+        });
+    }
+
+    if let Some(terminal_outcome) =
+        classify_absent_workflow_batch_ranges(&mut conn, log, &batch.items, &class_meta, deadline)
+            .await?
+    {
+        return Ok(terminal_outcome);
+    }
+
+    drop(conn);
+
+    match start_workflow_batch(pool, log, notice_pump, batch, StartMode::Repeat).await {
+        Ok(answer) => Ok(RepeatOutcome::Repaired {
+            first_call_committed: false,
+            answer,
+        }),
+        Err(StartWorkflowError::WorkflowRunIdConflict { .. }) => {
+            let mut retry_conn =
+                checkout_batch(pool, &LOAD_REPEAT_RETENTION_CLASSES, deadline).await?;
+            let retry_found = probe_workflow_runs_by_leaf(
+                &mut retry_conn,
+                log,
+                &batch.items,
+                &class_meta,
+                deadline,
+            )
+            .await?;
+            if retry_found.is_empty() {
+                return Err(StartWorkflowError::WorkflowRunIdConflict {
+                    workflow_run_id: batch.items[0].workflow_run_id,
+                });
+            }
+            let answer = reconstruct_committed_workflow_batch(
+                &mut retry_conn,
+                log,
+                &batch.items,
+                &retry_found,
+                deadline,
+            )
+            .await?;
+            let _ = query_on(
+                &mut retry_conn,
+                log,
+                &REPEAT_COMMIT_WAITS_FOR_REPLICATION.bind().finish(),
+                deadline,
+            )
+            .await
+            .map_err(BrokerError::from)?;
+            Ok(RepeatOutcome::Repaired {
+                first_call_committed: true,
+                answer,
+            })
+        }
+        Err(StartWorkflowError::IdRangeNotOpen { .. }) => {
+            let mut retry_conn =
+                checkout_batch(pool, &LOAD_REPEAT_RETENTION_CLASSES, deadline).await?;
+            if let Some(outcome) = classify_absent_workflow_batch_ranges(
+                &mut retry_conn,
+                log,
+                &batch.items,
+                &class_meta,
+                deadline,
+            )
+            .await?
+            {
+                return Ok(outcome);
+            }
+            Err(StartWorkflowError::IdRangeNotOpen {
+                item_index: 0,
+                retention_class_id: batch.items[0].retention_class_id,
+                range_id: None,
+            })
+        }
+        Err(other) => Err(other),
+    }
+}
+
+async fn load_repeat_workflow_classes(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    items: &[PreparedWorkflowStart],
+    deadline: WorkDeadline,
+) -> Result<HashMap<i16, ClassMeta>, StartWorkflowError> {
+    let unique_classes: Vec<i16> = items
+        .iter()
+        .map(|item| item.retention_class_id)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let rows = query_on(
+        conn,
+        log,
+        &LOAD_REPEAT_RETENTION_CLASSES
+            .bind()
+            .value(&unique_classes)
+            .finish(),
+        deadline,
+    )
+    .await
+    .map_err(BrokerError::from)?;
+
+    let mut map = HashMap::with_capacity(rows.len());
+    for row in &rows {
+        let cid: i16 = column(row, &LOAD_REPEAT_RETENTION_CLASSES, "retention_class_id")
+            .map_err(BrokerError::from)?;
+        let family: i16 =
+            column(row, &LOAD_REPEAT_RETENTION_CLASSES, "family").map_err(BrokerError::from)?;
+        let kind: i16 =
+            column(row, &LOAD_REPEAT_RETENTION_CLASSES, "kind").map_err(BrokerError::from)?;
+        let leaf_days: Option<i16> =
+            column(row, &LOAD_REPEAT_RETENTION_CLASSES, "leaf_days").map_err(BrokerError::from)?;
+        if family != 2 {
+            continue;
+        }
+        match (kind, leaf_days) {
+            (1, Some(ld)) if ld >= 1 => {
+                map.insert(
+                    cid,
+                    ClassMeta::Period {
+                        leaf_days: u16::try_from(ld).unwrap_or(1),
+                    },
+                );
+            }
+            (2, None) => {
+                map.insert(cid, ClassMeta::Forever);
+            }
+            _ => {
+                return Err(BrokerError::RowDecode(RowDecodeError::Shape {
+                    statement: LOAD_REPEAT_RETENTION_CLASSES.name(),
+                    reason: format!(
+                        "retention class {cid} has invalid kind={kind} leaf_days={leaf_days:?}"
+                    ),
+                })
+                .into());
+            }
+        }
+    }
+
+    for (idx, item) in items.iter().enumerate() {
+        if !map.contains_key(&item.retention_class_id) {
+            return Err(StartWorkflowError::RetentionClassNotRegistered {
+                item_index: idx,
+                retention_class_id: item.retention_class_id,
+            });
+        }
+    }
+    Ok(map)
+}
+
+async fn probe_workflow_runs_by_leaf(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    items: &[PreparedWorkflowStart],
+    class_meta: &HashMap<i16, ClassMeta>,
+    deadline: WorkDeadline,
+) -> Result<HashMap<Uuid, ProbedWorkflowRun>, StartWorkflowError> {
+    let mut by_leaf: BTreeMap<(i16, String), Vec<Uuid>> = BTreeMap::new();
+    for item in items {
+        let meta = class_meta.get(&item.retention_class_id).copied().ok_or(
+            StartWorkflowError::RetentionClassNotRegistered {
+                item_index: 0,
+                retention_class_id: item.retention_class_id,
+            },
+        )?;
+        let leaf_ident = match meta {
+            ClassMeta::Forever => {
+                class_partition_name("horsies_workflow_runs", item.retention_class_id)
+                    .map_err(|e| BrokerError::HistoryReadContract(e.to_string()))?
+            }
+            ClassMeta::Period { leaf_days } => {
+                let id_time = uuid7_birth_at(item.workflow_run_id).ok_or(
+                    WorkflowStartValidationError::InvalidWorkflowRunId {
+                        id: item.workflow_run_id,
+                    },
+                )?;
+                let (lower_date, _) = aligned_range_for_date(id_time.date_naive(), leaf_days);
+                period_leaf_name("horsies_workflow_runs", item.retention_class_id, lower_date)
+                    .map_err(|e| BrokerError::HistoryReadContract(e.to_string()))?
+            }
+        };
+        by_leaf
+            .entry((item.retention_class_id, leaf_ident.as_str().to_owned()))
+            .or_default()
+            .push(item.workflow_run_id);
+    }
+
+    let mut found: HashMap<Uuid, ProbedWorkflowRun> = HashMap::new();
+    for ((retention_class_id, leaf_name), ids) in by_leaf {
+        let sql = format!(
+            "SELECT \
+                 w.id, \
+                 w.request_digest, \
+                 w.workflow_version_id, \
+                 wv.version, \
+                 w.form, \
+                 w.due_at, \
+                 w.deadline, \
+                 coalesce(q.route_id, cr.route_id, 0) AS route_id, \
+                 w.run_limit_id, \
+                 q.state AS queue_state, \
+                 q.due_at AS queue_due_at, \
+                 q.limit_wait_seq, \
+                 q.arrives_at \
+             FROM {leaf_name} w \
+             JOIN horsies_workflow_versions wv ON wv.workflow_version_id = w.workflow_version_id \
+             LEFT JOIN horsies_wake_up_queue q ON q.workflow_run_id = w.id \
+             LEFT JOIN horsies_claim_routes cr \
+               ON cr.kind = 2 \
+              AND cr.workflow_version_id = w.workflow_version_id \
+              AND cr.execution_mode = wv.execution_mode \
+             WHERE w.id = ANY($1::uuid[]) \
+               AND w.retention_class_id = $2"
+        );
+        let result = query_unnamed_on(
+            conn,
+            log,
+            "repeat_probe_workflow_run_leaf",
+            &sql,
+            &[ParameterType::UuidArray, ParameterType::Int2],
+            &[&ids, &retention_class_id],
+            deadline,
+        )
+        .await;
+
+        let rows = match result {
+            Ok(rows) => rows,
+            Err(failure) if is_undefined_table(&failure) => continue,
+            Err(failure) => return Err(BrokerError::from(failure).into()),
+        };
+
+        for row in &rows {
+            let id: Uuid = row.try_get("id").map_err(|cause| {
+                BrokerError::RowDecode(RowDecodeError::Column {
+                    statement: "repeat_probe_workflow_run_leaf",
+                    column: "id",
+                    cause,
+                })
+            })?;
+            let request_digest: Uuid = row.try_get("request_digest").map_err(|cause| {
+                BrokerError::RowDecode(RowDecodeError::Column {
+                    statement: "repeat_probe_workflow_run_leaf",
+                    column: "request_digest",
+                    cause,
+                })
+            })?;
+            let workflow_version_id: i32 = row.try_get("workflow_version_id").map_err(|cause| {
+                BrokerError::RowDecode(RowDecodeError::Column {
+                    statement: "repeat_probe_workflow_run_leaf",
+                    column: "workflow_version_id",
+                    cause,
+                })
+            })?;
+            let version: i16 = row.try_get("version").map_err(|cause| {
+                BrokerError::RowDecode(RowDecodeError::Column {
+                    statement: "repeat_probe_workflow_run_leaf",
+                    column: "version",
+                    cause,
+                })
+            })?;
+            let form_code: i16 = row.try_get("form").map_err(|cause| {
+                BrokerError::RowDecode(RowDecodeError::Column {
+                    statement: "repeat_probe_workflow_run_leaf",
+                    column: "form",
+                    cause,
+                })
+            })?;
+            let form = match form_code {
+                1 => WorkflowForm::Graph,
+                2 => WorkflowForm::DurableFunction,
+                other => {
+                    return Err(BrokerError::RowDecode(RowDecodeError::Shape {
+                        statement: "repeat_probe_workflow_run_leaf",
+                        reason: format!("unknown workflow form code {other}"),
+                    })
+                    .into());
+                }
+            };
+            let due_at: DateTime<Utc> = row.try_get("due_at").map_err(|cause| {
+                BrokerError::RowDecode(RowDecodeError::Column {
+                    statement: "repeat_probe_workflow_run_leaf",
+                    column: "due_at",
+                    cause,
+                })
+            })?;
+            let item_deadline: Option<DateTime<Utc>> =
+                row.try_get("deadline").map_err(|cause| {
+                    BrokerError::RowDecode(RowDecodeError::Column {
+                        statement: "repeat_probe_workflow_run_leaf",
+                        column: "deadline",
+                        cause,
+                    })
+                })?;
+            let route_id: i32 = row.try_get("route_id").map_err(|cause| {
+                BrokerError::RowDecode(RowDecodeError::Column {
+                    statement: "repeat_probe_workflow_run_leaf",
+                    column: "route_id",
+                    cause,
+                })
+            })?;
+            let run_limit_id: Option<i32> = row.try_get("run_limit_id").map_err(|cause| {
+                BrokerError::RowDecode(RowDecodeError::Column {
+                    statement: "repeat_probe_workflow_run_leaf",
+                    column: "run_limit_id",
+                    cause,
+                })
+            })?;
+            let queue_state: Option<i16> = row.try_get("queue_state").map_err(|cause| {
+                BrokerError::RowDecode(RowDecodeError::Column {
+                    statement: "repeat_probe_workflow_run_leaf",
+                    column: "queue_state",
+                    cause,
+                })
+            })?;
+            let queue_due_at: Option<DateTime<Utc>> =
+                row.try_get("queue_due_at").map_err(|cause| {
+                    BrokerError::RowDecode(RowDecodeError::Column {
+                        statement: "repeat_probe_workflow_run_leaf",
+                        column: "queue_due_at",
+                        cause,
+                    })
+                })?;
+            let limit_wait_seq: Option<i64> = row.try_get("limit_wait_seq").map_err(|cause| {
+                BrokerError::RowDecode(RowDecodeError::Column {
+                    statement: "repeat_probe_workflow_run_leaf",
+                    column: "limit_wait_seq",
+                    cause,
+                })
+            })?;
+            let arrives_at: Option<DateTime<Utc>> = row.try_get("arrives_at").map_err(|cause| {
+                BrokerError::RowDecode(RowDecodeError::Column {
+                    statement: "repeat_probe_workflow_run_leaf",
+                    column: "arrives_at",
+                    cause,
+                })
+            })?;
+
+            found.insert(
+                id,
+                ProbedWorkflowRun {
+                    request_digest,
+                    workflow_version_id,
+                    version,
+                    form,
+                    due_at,
+                    deadline: item_deadline,
+                    route_id,
+                    run_limit_id,
+                    queue_state,
+                    queue_due_at,
+                    limit_wait_seq,
+                    arrives_at,
+                },
+            );
+        }
+    }
+
+    Ok(found)
+}
+
+async fn reconstruct_committed_workflow_batch(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    items: &[PreparedWorkflowStart],
+    found: &HashMap<Uuid, ProbedWorkflowRun>,
+    deadline: WorkDeadline,
+) -> Result<StartWorkflowBatchAnswer, StartWorkflowError> {
+    let mut missing_key_digests: Vec<Uuid> = Vec::new();
+    for item in items {
+        if let Some(row) = found.get(&item.workflow_run_id) {
+            if row.request_digest != item.request_digest {
+                return Err(StartWorkflowError::WorkflowRunIdConflict {
+                    workflow_run_id: item.workflow_run_id,
+                });
+            }
+        } else if let Some(once) = &item.once {
+            missing_key_digests.push(once.key_digest);
+        } else {
+            return Err(BrokerError::HistoryReadContract(format!(
+                "committed workflow batch is missing unkeyed workflow run {}",
+                item.workflow_run_id
+            ))
+            .into());
+        }
+    }
+
+    let mut replayed_keys: HashMap<Uuid, ReplayedKeyRow> = HashMap::new();
+    if !missing_key_digests.is_empty() {
+        let key_rows = query_on(
+            conn,
+            log,
+            &LOOKUP_REPLAYED_KEYS
+                .bind()
+                .value(&missing_key_digests)
+                .finish(),
+            deadline,
+        )
+        .await
+        .map_err(BrokerError::from)?;
+        for row in &key_rows {
+            let kd: Uuid =
+                column(row, &LOOKUP_REPLAYED_KEYS, "key_digest").map_err(BrokerError::from)?;
+            let sid: Uuid =
+                column(row, &LOOKUP_REPLAYED_KEYS, "subject_id").map_err(BrokerError::from)?;
+            let st: i16 = column(row, &LOOKUP_REPLAYED_KEYS, "state").map_err(BrokerError::from)?;
+            let ek: Option<i16> =
+                column(row, &LOOKUP_REPLAYED_KEYS, "end_kind").map_err(BrokerError::from)?;
+            let exp: Option<DateTime<Utc>> =
+                column(row, &LOOKUP_REPLAYED_KEYS, "expires_at").map_err(BrokerError::from)?;
+            replayed_keys.insert(
+                kd,
+                ReplayedKeyRow {
+                    subject_id: sid,
+                    state: st,
+                    end_kind: ek,
+                    expires_at: exp,
+                },
+            );
+        }
+    }
+
+    let mut outcomes = Vec::with_capacity(items.len());
+    for item in items {
+        if let Some(row) = found.get(&item.workflow_run_id) {
+            let effective_due = row.queue_due_at.unwrap_or(row.due_at);
+            let limit = match row.run_limit_id {
+                None => StartLimitDisposition::Unlimited,
+                Some(run_limit_id) => match row.queue_state {
+                    Some(6) => StartLimitDisposition::WaitingForPlace {
+                        run_limit_id,
+                        wait_seq: row.limit_wait_seq.unwrap_or(0),
+                    },
+                    Some(7) => StartLimitDisposition::ArrivesWhenDue {
+                        run_limit_id,
+                        arrives_at: row.arrives_at.unwrap_or(row.due_at),
+                    },
+                    _ => StartLimitDisposition::HoldsPlace {
+                        run_limit_id,
+                        may_run_from: effective_due,
+                    },
+                },
+            };
+            outcomes.push(StartWorkflowItemOutcome::Started {
+                workflow_run_id: item.workflow_run_id,
+                workflow_version_id: row.workflow_version_id,
+                version: row.version,
+                form: row.form,
+                due_at: effective_due,
+                deadline: row.deadline,
+                route_id: row.route_id,
+                limit,
+            });
+        } else if let Some(once) = &item.once {
+            let Some(rk) = replayed_keys.get(&once.key_digest) else {
+                return Err(BrokerError::HistoryReadContract(format!(
+                    "replayed keyed workflow item {} has no key row",
+                    once.key_digest
+                ))
+                .into());
+            };
+            outcomes.push(StartWorkflowItemOutcome::Replayed {
+                workflow_run_id: rk.subject_id,
+                end_kind: if rk.state == 2 { rk.end_kind } else { None },
+                kept_until: if rk.state == 2 { rk.expires_at } else { None },
+            });
+        }
+    }
+
+    Ok(StartWorkflowBatchAnswer { items: outcomes })
+}
+
+async fn classify_absent_workflow_batch_ranges(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    items: &[PreparedWorkflowStart],
+    class_meta: &HashMap<i16, ClassMeta>,
+    deadline: WorkDeadline,
+) -> Result<Option<RepeatOutcome<StartWorkflowBatchAnswer>>, StartWorkflowError> {
+    let mut period_indexes: Vec<i32> = Vec::new();
+    let mut period_classes: Vec<i16> = Vec::new();
+    let mut period_ids: Vec<Uuid> = Vec::new();
+    for (idx, item) in items.iter().enumerate() {
+        if matches!(
+            class_meta.get(&item.retention_class_id),
+            Some(ClassMeta::Period { .. })
+        ) {
+            period_indexes.push(i32::try_from(idx).unwrap_or(0));
+            period_classes.push(item.retention_class_id);
+            period_ids.push(item.workflow_run_id);
+        }
+    }
+
+    if period_indexes.is_empty() {
+        return Ok(None);
+    }
+
+    let rows = query_on(
+        conn,
+        log,
+        &PROBE_PARTITION_RANGES_FOR_REPEAT
+            .bind()
+            .value(&period_indexes)
+            .value(&period_classes)
+            .value(&period_ids)
+            .finish(),
+        deadline,
+    )
+    .await
+    .map_err(BrokerError::from)?;
+
+    let mut first_closed: Option<(i16, i32)> = None;
+    let mut first_missing: Option<(usize, i16)> = None;
+
+    for row in &rows {
+        let item_idx_i32: i32 = column(row, &PROBE_PARTITION_RANGES_FOR_REPEAT, "item_index")
+            .map_err(BrokerError::from)?;
+        let item_idx = usize::try_from(item_idx_i32).unwrap_or(0);
+        let retention_class_id = items[item_idx].retention_class_id;
+        let range_id: Option<i32> = column(row, &PROBE_PARTITION_RANGES_FOR_REPEAT, "range_id")
+            .map_err(BrokerError::from)?;
+        let state: Option<i16> =
+            column(row, &PROBE_PARTITION_RANGES_FOR_REPEAT, "state").map_err(BrokerError::from)?;
+        let purged_at: Option<DateTime<Utc>> =
+            column(row, &PROBE_PARTITION_RANGES_FOR_REPEAT, "purged_at")
+                .map_err(BrokerError::from)?;
+
+        match (range_id, state) {
+            (Some(rid), Some(3..=5)) => {
+                return Ok(Some(RepeatOutcome::OutcomeUnknowable {
+                    retention_class_id,
+                    range_id: rid,
+                }));
+            }
+            (Some(rid), Some(2)) if purged_at.is_some() => {
+                return Ok(Some(RepeatOutcome::OutcomeUnknowable {
+                    retention_class_id,
+                    range_id: rid,
+                }));
+            }
+            (Some(rid), Some(2)) => {
+                if first_closed.is_none() {
+                    first_closed = Some((retention_class_id, rid));
+                }
+            }
+            (Some(_), Some(1)) => {}
+            (None, _) => {
+                if first_missing.is_none() {
+                    first_missing = Some((item_idx, retention_class_id));
+                }
+            }
+            (rid, other) => {
+                return Err(BrokerError::RowDecode(RowDecodeError::Shape {
+                    statement: PROBE_PARTITION_RANGES_FOR_REPEAT.name(),
+                    reason: format!("unexpected range_id={rid:?} state={other:?}"),
+                })
+                .into());
+            }
+        }
+    }
+
+    if let Some((retention_class_id, range_id)) = first_closed {
+        return Ok(Some(RepeatOutcome::RefusedFirstCallNotCommitted {
+            retention_class_id,
+            range_id,
+        }));
+    }
+
+    if let Some((item_index, retention_class_id)) = first_missing {
+        return Err(StartWorkflowError::IdRangeNotOpen {
+            item_index,
+            retention_class_id,
+            range_id: None,
+        });
+    }
+
+    Ok(None)
 }
 
 #[cfg(test)]

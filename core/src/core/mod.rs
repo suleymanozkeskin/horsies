@@ -53,6 +53,10 @@ pub use value_codec::{
 };
 pub use workflow::{
     AnyNode, JoinType, NodeKey, OnError, RunState, SubWorkflowParameters, SubWorkflowSummary,
-    SuccessCase, SuccessPolicy, WorkflowContext, WorkflowMetadata, WorkflowNodeStatus,
-    WorkflowSpec, WF_TASK_TERMINAL_VALUES, WORKFLOW_NODE_TERMINAL_STATES, WORKFLOW_TERMINAL_STATES,
+    SuccessCase, SuccessPolicy, WorkflowCancelGrace, WorkflowContext, WorkflowDefinitionDecl,
+    WorkflowDefinitionError, WorkflowEndWindow, WorkflowHookDeadline, WorkflowKind,
+    WorkflowMetadata, WorkflowNodeStatus, WorkflowSpec, WorkflowTimerDuration,
+    WorkflowVersionNumber, WorkflowWakeUpPolicy, DEFAULT_WAKE_UP_CRASH_LIMIT, MAX_WAKE_UP_PRIORITY,
+    MAX_WORKFLOW_VERSION, MIN_WAKE_UP_PRIORITY, MIN_WORKFLOW_VERSION, WF_TASK_TERMINAL_VALUES,
+    WORKFLOW_NODE_TERMINAL_STATES, WORKFLOW_TERMINAL_STATES,
 };

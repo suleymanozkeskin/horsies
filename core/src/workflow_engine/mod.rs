@@ -1,25 +1,23 @@
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
-// Deferred to workflow-engine phase
+// Deferred to subsequent workflow-engine milestones
 // pub mod args_merge;
-// pub mod child_spec;
-// pub mod engine;
-// pub mod error;
 // pub mod lifecycle;
-// pub mod query;
-pub mod spec_data;
-// pub mod start;
-// pub(crate) mod start_fingerprint;
-// pub(crate) mod start_statement;
 // pub(crate) mod steps;
-//
 // #[cfg(test)]
 // mod port_tests;
-//
-// pub use error::WorkflowError;
 
-// Minimal ClientSpec definition kept active for spec_data while workflow-engine
-// execution modules are deferred.
+pub mod engine;
+pub mod error;
+pub mod query;
+pub mod spec_data;
+pub mod start;
+pub(crate) mod start_fingerprint;
+pub(crate) mod start_statement;
+
+pub use error::WorkflowError;
+
+// Minimal ClientSpec definition kept active for spec_data.
 pub mod child_spec {
     use std::collections::BTreeMap;
 

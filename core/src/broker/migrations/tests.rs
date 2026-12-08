@@ -75,6 +75,7 @@ fn readable_form_omits_compact_checks_and_has_distinct_checksum() {
             "0001_schema.sql",
             "0003_bookkeeping_helpers.sql",
             "0004_task_functions.sql",
+            "0005_workflow_functions.sql",
         ]
     );
     assert_ne!(
@@ -934,20 +935,26 @@ async fn clock_wrappers_exist_and_inline_in_planner() {
 #[tokio::test]
 async fn task_functions_install_on_both_compact_and_readable_forms() {
     const EXPECTED_FUNCTIONS: &[&str] = &[
+        "horsies_arm_wake_up",
         "horsies_end_task_run",
         "horsies_end_task_run_batch",
+        "horsies_end_workflow_run",
         "horsies_lease_expiry_pass",
         "horsies_release_attempt",
+        "horsies_release_wake_up",
         "horsies_renew_attempt_leases",
         "horsies_return_attempt_permits",
+        "horsies_return_wake_up_permits",
         "horsies_run_limit_arrive_attempt_locked",
         "horsies_run_limit_arrive_locked",
+        "horsies_run_limit_arrive_wake_up_locked",
         "horsies_run_limit_grow_key",
         "horsies_run_limit_move_place_locked",
         "horsies_run_limit_next_place",
         "horsies_run_limit_remove_waiter_locked",
         "horsies_run_limit_shrink_free",
         "horsies_task_fact_leaf_name",
+        "horsies_workflow_fact_leaf_name",
     ];
 
     for form in [BaselineForm::Compact, BaselineForm::Readable] {

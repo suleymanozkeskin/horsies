@@ -20,8 +20,10 @@
 mod closed_codes;
 pub use closed_codes::{
     AttemptEndedBy, BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause, DeployCode,
-    InvalidCallCode, LimitPlace, QuarantineReason, RetryCondition, RunEndKind, SeatEndCode,
-    TaskRunStateCode, TransientCode, UnknownCatalogCode, WorkflowFailureCause, PROCESS_LOSS_CODES,
+    EndingTaskPolicy, GraphBuildStage, InvalidCallCode, LimitPlace, PauseReason, QuarantineReason,
+    RetryCondition, RunEndKind, SeatEndCode, TaskRunStateCode, TransientCode, UnknownCatalogCode,
+    WakeUpQueueState, WorkflowCommand, WorkflowEventKind, WorkflowFailureCause, WorkflowOrigin,
+    WorkflowRunState, WorkflowRunStateCode, WorkflowStateChangeCause, PROCESS_LOSS_CODES,
 };
 
 use crate::core::task::SeatRelayCode;

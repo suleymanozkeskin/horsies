@@ -342,6 +342,7 @@ fn static_baseline_and_rust_inventory_pins_single_task_end_writer_and_feed_pairi
 
     let mut ends_writers: Vec<(String, String)> = Vec::new();
     let mut superseded_writers: Vec<(String, String)> = Vec::new();
+    let mut workflow_end_writers: Vec<(String, String)> = Vec::new();
 
     for sql_file in &sql_files {
         let file_name = sql_file
@@ -362,6 +363,9 @@ fn static_baseline_and_rust_inventory_pins_single_task_end_writer_and_feed_pairi
             }
             if compact.contains("INSERTINTOHORSIES_TASK_RUN_SUPERSEDED_ATTEMPTS") {
                 superseded_writers.push((file_name.clone(), fn_name.clone()));
+            }
+            if compact.contains("ENDED_XACT_ID=") && file_name != "0001_schema.sql" {
+                workflow_end_writers.push((file_name.clone(), fn_name.clone()));
             }
         }
         let full_compact = compact_sql(&content);
@@ -399,6 +403,33 @@ fn static_baseline_and_rust_inventory_pins_single_task_end_writer_and_feed_pairi
                 }
             }
         }
+
+        // Verify feed pairing in 0005_workflow_functions.sql: every fact insert
+        // (horsies_workflow_runs, horsies_workflow_run_wake_ups, horsies_workflow_run_events,
+        // or leaf-targeted EXECUTE writing wake_ups/events) must pair with
+        // INSERT INTO horsies_feed_pending + horsies_feed_event(...) in the same statement.
+        if file_name == "0005_workflow_functions.sql" {
+            for (fn_name, fn_sql) in &functions {
+                for stmt in split_statements(fn_sql) {
+                    let compact_stmt = compact_sql(stmt);
+                    let writes_workflow_fact = compact_stmt
+                        .contains("INSERTINTOHORSIES_WORKFLOW_RUNS")
+                        || compact_stmt.contains("INSERTINTOHORSIES_WORKFLOW_RUN_WAKE_UPS")
+                        || compact_stmt.contains("INSERTINTOHORSIES_WORKFLOW_RUN_EVENTS")
+                        || (compact_stmt.contains("INSERTINTO%I(")
+                            && (compact_stmt.contains("WAKE_UP_GENERATION")
+                                || compact_stmt.contains("OPERATOR_REASON")));
+                    if writes_workflow_fact {
+                        assert!(
+                            compact_stmt.contains("INSERTINTOHORSIES_FEED_PENDING")
+                                && compact_stmt.contains("HORSIES_FEED_EVENT("),
+                            "workflow fact insert in {file_name}::{fn_name} must write \
+                             horsies_feed_pending via horsies_feed_event(...) in the same statement"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     assert_eq!(
@@ -417,14 +448,26 @@ fn static_baseline_and_rust_inventory_pins_single_task_end_writer_and_feed_pairi
         )],
         "only horsies_end_task_run_batch in 0004_task_functions.sql may write to horsies_task_run_superseded_attempts"
     );
+    assert_eq!(
+        workflow_end_writers,
+        vec![(
+            "0005_workflow_functions.sql".to_owned(),
+            "horsies_end_workflow_run".to_owned()
+        )],
+        "only horsies_end_workflow_run in 0005_workflow_functions.sql may set ended_xact_id on horsies_workflow_runs"
+    );
 
-    // 2. Verify horsies_attempt_queue CHECK constraint in 0001_schema.sql admits only states 1..7.
+    // 2. Verify horsies_attempt_queue and horsies_wake_up_queue CHECK constraints in 0001_schema.sql.
     let schema_sql = fs::read_to_string(baseline_dir.join("0001_schema.sql"))
         .expect("read core/baseline/0001_schema.sql");
     let compact_schema = compact_sql(&schema_sql);
     assert!(
         compact_schema.contains("CONSTRAINTHORSIES_ATTEMPT_QUEUE_STATE_KNOWNCHECK(STATEIN(1,2,3,4,5,6,7))"),
         "horsies_attempt_queue_state_known CHECK in 0001_schema.sql must admit only non-terminal states 1..7"
+    );
+    assert!(
+        compact_schema.contains("CONSTRAINTHORSIES_WAKE_UP_QUEUE_STATE_KNOWNCHECK(STATEIN(1,2,6,7))"),
+        "horsies_wake_up_queue_state_known CHECK in 0001_schema.sql must admit only non-terminal states 1, 2, 6, 7"
     );
 
     // 3. Scan active production Rust modules under core/src/: zero direct inserts.
@@ -437,6 +480,7 @@ fn static_baseline_and_rust_inventory_pins_single_task_end_writer_and_feed_pairi
 
     let mut rust_ends_violations = Vec::new();
     let mut rust_superseded_violations = Vec::new();
+    let mut rust_workflow_end_violations = Vec::new();
     for (path, literals) in &active_files {
         let rel = path
             .strip_prefix(&src_dir)
@@ -451,6 +495,9 @@ fn static_baseline_and_rust_inventory_pins_single_task_end_writer_and_feed_pairi
             if compact.contains("INSERTINTOHORSIES_TASK_RUN_SUPERSEDED_ATTEMPTS") {
                 rust_superseded_violations.push(rel.clone());
             }
+            if compact.contains("ENDED_XACT_ID=") && compact.contains("UPDATE") {
+                rust_workflow_end_violations.push(rel.clone());
+            }
         }
     }
 
@@ -463,6 +510,11 @@ fn static_baseline_and_rust_inventory_pins_single_task_end_writer_and_feed_pairi
         rust_superseded_violations.is_empty(),
         "production Rust code must never write directly to horsies_task_run_superseded_attempts; \
          call horsies_end_task_run instead. Violations: {rust_superseded_violations:?}"
+    );
+    assert!(
+        rust_workflow_end_violations.is_empty(),
+        "production Rust code must never write directly to horsies_workflow_runs.ended_xact_id; \
+         call horsies_end_workflow_run instead. Violations: {rust_workflow_end_violations:?}"
     );
 }
 
@@ -486,6 +538,7 @@ async fn postgres_catalog_pins_single_end_writer_and_non_terminal_attempt_queue_
 
     let mut ends_writers = Vec::new();
     let mut superseded_writers = Vec::new();
+    let mut workflow_end_writers = Vec::new();
     for row in rows {
         let name: String = row.get("proname");
         let definition: String = row.get("definition");
@@ -494,7 +547,10 @@ async fn postgres_catalog_pins_single_end_writer_and_non_terminal_attempt_queue_
             ends_writers.push(name.clone());
         }
         if compact.contains("INSERTINTOHORSIES_TASK_RUN_SUPERSEDED_ATTEMPTS") {
-            superseded_writers.push(name);
+            superseded_writers.push(name.clone());
+        }
+        if compact.contains("ENDED_XACT_ID=") {
+            workflow_end_writers.push(name);
         }
     }
 
@@ -502,6 +558,10 @@ async fn postgres_catalog_pins_single_end_writer_and_non_terminal_attempt_queue_
     assert_eq!(
         superseded_writers,
         vec!["horsies_end_task_run_batch".to_owned()]
+    );
+    assert_eq!(
+        workflow_end_writers,
+        vec!["horsies_end_workflow_run".to_owned()]
     );
 
     // Verify the live CHECK constraint on horsies_attempt_queue admits only states 1..7.
@@ -524,5 +584,27 @@ async fn postgres_catalog_pins_single_end_writer_and_non_terminal_attempt_queue_
             || compact_check.contains("ARRAY[1,2,3,4,5,6,7]")
             || compact_check.contains("STATEIN(1,2,3,4,5,6,7)"),
         "horsies_attempt_queue_state_known CHECK must restrict state to 1..7; got:\n{state_check_def}"
+    );
+
+    // Verify the live CHECK constraint on horsies_wake_up_queue admits only states 1, 2, 6, 7.
+    let wake_check_def: String = client
+        .query_one(
+            "SELECT pg_get_constraintdef(oid) AS def
+             FROM pg_constraint
+             WHERE conrelid = 'horsies_wake_up_queue'::regclass
+               AND conname = 'horsies_wake_up_queue_state_known'
+               AND contype = 'c'",
+            &[],
+        )
+        .await
+        .expect("read horsies_wake_up_queue_state_known CHECK constraint")
+        .get("def");
+
+    let compact_wake_check = compact_sql(&wake_check_def);
+    assert!(
+        compact_wake_check.contains("'{1,2,6,7}'")
+            || compact_wake_check.contains("ARRAY[1,2,6,7]")
+            || compact_wake_check.contains("STATEIN(1,2,6,7)"),
+        "horsies_wake_up_queue_state_known CHECK must restrict state to 1, 2, 6, 7; got:\n{wake_check_def}"
     );
 }

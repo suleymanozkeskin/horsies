@@ -213,10 +213,26 @@ pub use crate::broker::migrations::{
     SchemaInstallError, SchemaRefusal, BASELINE_MIGRATION_VERSION, BASELINE_SQL_FILE_TEXTS,
     MIGRATIONS_TABLE, READABLE_BASELINE_SQL_FILE_TEXTS,
 };
+pub use crate::broker::repeat::{OutcomeUnknownWorkflowStart, OutcomeUnknownWorkflowStartBatch};
+pub use crate::broker::workflow_reads::{
+    KeyedWorkflowRunRead, LiveWakeUpFacts, WorkflowAbsenceReason, WorkflowListCursor,
+    WorkflowListEntry, WorkflowListPage, WorkflowListPageRequest, WorkflowReadError,
+    WorkflowReadOutcome, WorkflowRunDetail, WorkflowRunEventRecord, WorkflowRunInputRead,
+    WorkflowRunRecord,
+};
+pub use crate::broker::workflow_start::{
+    prepare_workflow_start, prepare_workflow_start_batch, PrepareWorkflowStartConfig,
+    PreparedWorkflowStart, PreparedWorkflowStartBatch, StartLimitDisposition, StartMode,
+    StartWorkflowAnswer, StartWorkflowBatchAnswer, StartWorkflowError, StartWorkflowItemOutcome,
+    WorkflowStartBatch, WorkflowStartDeadline, WorkflowStartDue, WorkflowStartItem,
+    WorkflowStartTrace, WorkflowStartValidationError,
+};
 pub use crate::catalog::{
     AttemptEndedBy, BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause, DeployCode,
-    InvalidCallCode, LimitPlace, QuarantineReason, RetryCondition, RunEndKind, SeatEndCode,
-    TaskRunStateCode, TransientCode, UnknownCatalogCode, WorkflowFailureCause, PROCESS_LOSS_CODES,
+    EndingTaskPolicy, GraphBuildStage, InvalidCallCode, LimitPlace, PauseReason, QuarantineReason,
+    RetryCondition, RunEndKind, SeatEndCode, TaskRunStateCode, TransientCode, UnknownCatalogCode,
+    WakeUpQueueState, WorkflowCommand, WorkflowEventKind, WorkflowFailureCause, WorkflowOrigin,
+    WorkflowRunState, WorkflowRunStateCode, WorkflowStateChangeCause, PROCESS_LOSS_CODES,
 };
 pub use crate::core::config::app_databases::{
     AppDatabaseLocation, AppDatabaseName, AppDatabaseNameRefused, AppDatabaseNotDeclared,
@@ -226,8 +242,8 @@ pub use crate::core::history::identity::fingerprint::{
     schedule_codec_root, schedule_task_request_digest, schedule_workflow_request_digest,
 };
 pub use crate::core::history::identity::uuid7::{
-    mint_engine_v8_id, mint_schedule_fire_id, mint_task_id, try_mint_engine_v8_id,
-    try_mint_schedule_fire_id, Uuid7Error,
+    mint_engine_v8_id, mint_schedule_fire_id, mint_task_id, mint_workflow_id,
+    try_mint_engine_v8_id, try_mint_schedule_fire_id, Uuid7Error,
 };
 pub use crate::core::history::reads::{
     classify_covering_ranges, validate_page_size, DecodedValue, LiveAttemptFacts, PageRequestError,
@@ -259,6 +275,12 @@ pub use crate::core::task::send_in::{
     APP_OUTBOX_SCHEMA_DDL, APP_OUTBOX_TABLE, CALLER_COMMAND_PAYLOAD_MAXIMUM,
     HELD_CALLER_COMMAND_COLUMNS, HELD_CALLER_COMMAND_INSERT, SWEEP_MARK_CALLER_COMMANDS,
 };
+pub use crate::core::workflow::{
+    WorkflowCancelGrace, WorkflowDefinitionDecl, WorkflowDefinitionError, WorkflowEndWindow,
+    WorkflowHookDeadline, WorkflowKind, WorkflowTimerDuration, WorkflowVersionNumber,
+    WorkflowWakeUpPolicy, DEFAULT_WAKE_UP_CRASH_LIMIT, MAX_WAKE_UP_PRIORITY, MAX_WORKFLOW_VERSION,
+    MIN_WAKE_UP_PRIORITY, MIN_WORKFLOW_VERSION,
+};
 pub use crate::failure_cause::{FailureCause, ServerErrorFacts};
 pub use crate::worker::draining_child::{
     ChildDrainTelemetry, DispatchRefused, DrainKillTrigger, DrainingAction, DrainingChildConfig,
@@ -281,6 +303,7 @@ pub use crate::worker::scheduler::state::{
     DueScheduleCursor, DueScheduleEntry, DEFAULT_DUE_SCAN_BATCH, MAX_DUE_SCAN_BATCH,
 };
 pub use crate::workflow_engine::child_spec::ClientSpec;
+pub use crate::workflow_engine::error::WorkflowError;
 pub use crate::workflow_engine::spec_data::{
     parse_workflow_spec_data, SpecDataRefused, WorkflowSpecData, WORKFLOW_SPEC_DATA_VERSION,
 };

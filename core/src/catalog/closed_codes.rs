@@ -1685,6 +1685,911 @@ impl ChildProcessExitKind {
 
 impl_str_code_boilerplate!(ChildProcessExitKind, "ChildProcessExitKind");
 
+// ---------------------------------------------------------------------------
+// 16. WorkflowCommand (7 variants)
+// ---------------------------------------------------------------------------
+
+/// Commands that can be issued against a workflow run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum WorkflowCommand {
+    Pause,
+    Resume,
+    Unblock,
+    Fail,
+    Cancel,
+    RequestEnd,
+    MoveToVersion,
+}
+
+impl WorkflowCommand {
+    pub const ALL: [Self; 7] = [
+        Self::Pause,
+        Self::Resume,
+        Self::Unblock,
+        Self::Fail,
+        Self::Cancel,
+        Self::RequestEnd,
+        Self::MoveToVersion,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pause => "PAUSE",
+            Self::Resume => "RESUME",
+            Self::Unblock => "UNBLOCK",
+            Self::Fail => "FAIL",
+            Self::Cancel => "CANCEL",
+            Self::RequestEnd => "REQUEST_END",
+            Self::MoveToVersion => "MOVE_TO_VERSION",
+        }
+    }
+
+    pub fn from_str_code(raw: &str) -> Option<Self> {
+        match raw {
+            "PAUSE" => Some(Self::Pause),
+            "RESUME" => Some(Self::Resume),
+            "UNBLOCK" => Some(Self::Unblock),
+            "FAIL" => Some(Self::Fail),
+            "CANCEL" => Some(Self::Cancel),
+            "REQUEST_END" => Some(Self::RequestEnd),
+            "MOVE_TO_VERSION" => Some(Self::MoveToVersion),
+            _ => None,
+        }
+    }
+}
+
+impl_str_code_boilerplate!(WorkflowCommand, "WorkflowCommand");
+
+// ---------------------------------------------------------------------------
+// 17. WorkflowRunStateCode (7 public API variants)
+// ---------------------------------------------------------------------------
+
+/// Public lifecycle state of a workflow run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum WorkflowRunStateCode {
+    Active,
+    Paused,
+    Quarantined,
+    QuarantinedWhilePaused,
+    Ending,
+    QuarantinedWhileEnding,
+    Ended,
+}
+
+impl WorkflowRunStateCode {
+    pub const ALL: [Self; 7] = [
+        Self::Active,
+        Self::Paused,
+        Self::Quarantined,
+        Self::QuarantinedWhilePaused,
+        Self::Ending,
+        Self::QuarantinedWhileEnding,
+        Self::Ended,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "ACTIVE",
+            Self::Paused => "PAUSED",
+            Self::Quarantined => "QUARANTINED",
+            Self::QuarantinedWhilePaused => "QUARANTINED_WHILE_PAUSED",
+            Self::Ending => "ENDING",
+            Self::QuarantinedWhileEnding => "QUARANTINED_WHILE_ENDING",
+            Self::Ended => "ENDED",
+        }
+    }
+
+    pub fn from_str_code(raw: &str) -> Option<Self> {
+        match raw {
+            "ACTIVE" => Some(Self::Active),
+            "PAUSED" => Some(Self::Paused),
+            "QUARANTINED" => Some(Self::Quarantined),
+            "QUARANTINED_WHILE_PAUSED" => Some(Self::QuarantinedWhilePaused),
+            "ENDING" => Some(Self::Ending),
+            "QUARANTINED_WHILE_ENDING" => Some(Self::QuarantinedWhileEnding),
+            "ENDED" => Some(Self::Ended),
+            _ => None,
+        }
+    }
+
+    pub const fn is_terminal(self) -> bool {
+        matches!(self, Self::Ended)
+    }
+
+    /// Commands accepted by a workflow run in this state (form-specific commands
+    /// such as `RequestEnd` and `MoveToVersion` apply to durable functions only).
+    pub const fn allowed_commands(self, is_durable_function: bool) -> &'static [WorkflowCommand] {
+        match (self, is_durable_function) {
+            (Self::Active, true) => &[
+                WorkflowCommand::Pause,
+                WorkflowCommand::Fail,
+                WorkflowCommand::Cancel,
+                WorkflowCommand::RequestEnd,
+                WorkflowCommand::MoveToVersion,
+            ],
+            (Self::Active, false) => &[
+                WorkflowCommand::Pause,
+                WorkflowCommand::Fail,
+                WorkflowCommand::Cancel,
+            ],
+            (Self::Paused, true) => &[
+                WorkflowCommand::Resume,
+                WorkflowCommand::Fail,
+                WorkflowCommand::Cancel,
+                WorkflowCommand::RequestEnd,
+                WorkflowCommand::MoveToVersion,
+            ],
+            (Self::Paused, false) => &[
+                WorkflowCommand::Resume,
+                WorkflowCommand::Fail,
+                WorkflowCommand::Cancel,
+            ],
+            (Self::Quarantined, true) => &[
+                WorkflowCommand::Unblock,
+                WorkflowCommand::Fail,
+                WorkflowCommand::Cancel,
+                WorkflowCommand::RequestEnd,
+                WorkflowCommand::MoveToVersion,
+            ],
+            (Self::Quarantined, false) => &[
+                WorkflowCommand::Unblock,
+                WorkflowCommand::Fail,
+                WorkflowCommand::Cancel,
+            ],
+            (Self::QuarantinedWhilePaused, true) => &[
+                WorkflowCommand::Unblock,
+                WorkflowCommand::Resume,
+                WorkflowCommand::Fail,
+                WorkflowCommand::Cancel,
+                WorkflowCommand::RequestEnd,
+                WorkflowCommand::MoveToVersion,
+            ],
+            (Self::QuarantinedWhilePaused, false) => &[
+                WorkflowCommand::Unblock,
+                WorkflowCommand::Resume,
+                WorkflowCommand::Fail,
+                WorkflowCommand::Cancel,
+            ],
+            (Self::Ending, _) => &[WorkflowCommand::Cancel],
+            (Self::QuarantinedWhileEnding, _) => {
+                &[WorkflowCommand::Unblock, WorkflowCommand::Cancel]
+            }
+            (Self::Ended, _) => &[],
+        }
+    }
+}
+
+impl_str_code_boilerplate!(WorkflowRunStateCode, "WorkflowRunStateCode");
+
+// ---------------------------------------------------------------------------
+// 18. WorkflowRunState (10 variants, DB smallint 1..=10)
+// ---------------------------------------------------------------------------
+
+/// Stored workflow run state (`horsies_workflow_runs.state`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum WorkflowRunState {
+    Active,
+    Paused,
+    Quarantined,
+    Ending,
+    QuarantinedWhileEnding,
+    QuarantinedWhilePaused,
+    Completed,
+    Failed,
+    Cancelled,
+    Expired,
+}
+
+impl WorkflowRunState {
+    pub const ALL: [Self; 10] = [
+        Self::Active,
+        Self::Paused,
+        Self::Quarantined,
+        Self::Ending,
+        Self::QuarantinedWhileEnding,
+        Self::QuarantinedWhilePaused,
+        Self::Completed,
+        Self::Failed,
+        Self::Cancelled,
+        Self::Expired,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "ACTIVE",
+            Self::Paused => "PAUSED",
+            Self::Quarantined => "QUARANTINED",
+            Self::Ending => "ENDING",
+            Self::QuarantinedWhileEnding => "QUARANTINED_WHILE_ENDING",
+            Self::QuarantinedWhilePaused => "QUARANTINED_WHILE_PAUSED",
+            Self::Completed => "COMPLETED",
+            Self::Failed => "FAILED",
+            Self::Cancelled => "CANCELLED",
+            Self::Expired => "EXPIRED",
+        }
+    }
+
+    pub fn from_str_code(raw: &str) -> Option<Self> {
+        match raw {
+            "ACTIVE" => Some(Self::Active),
+            "PAUSED" => Some(Self::Paused),
+            "QUARANTINED" => Some(Self::Quarantined),
+            "ENDING" => Some(Self::Ending),
+            "QUARANTINED_WHILE_ENDING" => Some(Self::QuarantinedWhileEnding),
+            "QUARANTINED_WHILE_PAUSED" => Some(Self::QuarantinedWhilePaused),
+            "COMPLETED" => Some(Self::Completed),
+            "FAILED" => Some(Self::Failed),
+            "CANCELLED" => Some(Self::Cancelled),
+            "EXPIRED" => Some(Self::Expired),
+            _ => None,
+        }
+    }
+
+    pub const fn to_db_code(self) -> i16 {
+        match self {
+            Self::Active => 1,
+            Self::Paused => 2,
+            Self::Quarantined => 3,
+            Self::Ending => 4,
+            Self::QuarantinedWhileEnding => 5,
+            Self::QuarantinedWhilePaused => 6,
+            Self::Completed => 7,
+            Self::Failed => 8,
+            Self::Cancelled => 9,
+            Self::Expired => 10,
+        }
+    }
+
+    pub const fn from_db_code(code: i16) -> Option<Self> {
+        match code {
+            1 => Some(Self::Active),
+            2 => Some(Self::Paused),
+            3 => Some(Self::Quarantined),
+            4 => Some(Self::Ending),
+            5 => Some(Self::QuarantinedWhileEnding),
+            6 => Some(Self::QuarantinedWhilePaused),
+            7 => Some(Self::Completed),
+            8 => Some(Self::Failed),
+            9 => Some(Self::Cancelled),
+            10 => Some(Self::Expired),
+            _ => None,
+        }
+    }
+
+    pub const fn state_code(self) -> WorkflowRunStateCode {
+        match self {
+            Self::Active => WorkflowRunStateCode::Active,
+            Self::Paused => WorkflowRunStateCode::Paused,
+            Self::Quarantined => WorkflowRunStateCode::Quarantined,
+            Self::Ending => WorkflowRunStateCode::Ending,
+            Self::QuarantinedWhileEnding => WorkflowRunStateCode::QuarantinedWhileEnding,
+            Self::QuarantinedWhilePaused => WorkflowRunStateCode::QuarantinedWhilePaused,
+            Self::Completed | Self::Failed | Self::Cancelled | Self::Expired => {
+                WorkflowRunStateCode::Ended
+            }
+        }
+    }
+
+    pub const fn end_kind(self) -> Option<RunEndKind> {
+        match self {
+            Self::Completed => Some(RunEndKind::Completed),
+            Self::Failed => Some(RunEndKind::Failed),
+            Self::Cancelled => Some(RunEndKind::Cancelled),
+            Self::Expired => Some(RunEndKind::DeadlinePassed),
+            Self::Active
+            | Self::Paused
+            | Self::Quarantined
+            | Self::Ending
+            | Self::QuarantinedWhileEnding
+            | Self::QuarantinedWhilePaused => None,
+        }
+    }
+
+    pub const fn is_terminal(self) -> bool {
+        matches!(
+            self,
+            Self::Completed | Self::Failed | Self::Cancelled | Self::Expired
+        )
+    }
+
+    pub const fn is_paused(self) -> bool {
+        matches!(self, Self::Paused | Self::QuarantinedWhilePaused)
+    }
+
+    pub const fn is_quarantined(self) -> bool {
+        matches!(
+            self,
+            Self::Quarantined | Self::QuarantinedWhileEnding | Self::QuarantinedWhilePaused
+        )
+    }
+}
+
+impl_str_code_boilerplate!(WorkflowRunState, "WorkflowRunState");
+
+// ---------------------------------------------------------------------------
+// 19. PauseReason (3 variants, DB smallint 1..=3)
+// ---------------------------------------------------------------------------
+
+/// Why a workflow run is paused (`horsies_workflow_runs.pause_reason`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum PauseReason {
+    Operator,
+    Run,
+    Parent,
+}
+
+impl PauseReason {
+    pub const ALL: [Self; 3] = [Self::Operator, Self::Run, Self::Parent];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Operator => "OPERATOR",
+            Self::Run => "RUN",
+            Self::Parent => "PARENT",
+        }
+    }
+
+    pub fn from_str_code(raw: &str) -> Option<Self> {
+        match raw {
+            "OPERATOR" => Some(Self::Operator),
+            "RUN" => Some(Self::Run),
+            "PARENT" => Some(Self::Parent),
+            _ => None,
+        }
+    }
+
+    pub const fn to_db_code(self) -> i16 {
+        match self {
+            Self::Operator => 1,
+            Self::Run => 2,
+            Self::Parent => 3,
+        }
+    }
+
+    pub const fn from_db_code(code: i16) -> Option<Self> {
+        match code {
+            1 => Some(Self::Operator),
+            2 => Some(Self::Run),
+            3 => Some(Self::Parent),
+            _ => None,
+        }
+    }
+}
+
+impl_str_code_boilerplate!(PauseReason, "PauseReason");
+
+// ---------------------------------------------------------------------------
+// 20. WorkflowOrigin (6 variants, DB smallint 1..=6)
+// ---------------------------------------------------------------------------
+
+/// How a workflow run was started (`horsies_workflow_runs.origin`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum WorkflowOrigin {
+    CallerStart,
+    ScheduleFire,
+    ChildStart,
+    Rerun,
+    DurableStart,
+    EndHook,
+}
+
+impl WorkflowOrigin {
+    pub const ALL: [Self; 6] = [
+        Self::CallerStart,
+        Self::ScheduleFire,
+        Self::ChildStart,
+        Self::Rerun,
+        Self::DurableStart,
+        Self::EndHook,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::CallerStart => "CALLER_START",
+            Self::ScheduleFire => "SCHEDULE_FIRE",
+            Self::ChildStart => "CHILD_START",
+            Self::Rerun => "RERUN",
+            Self::DurableStart => "DURABLE_START",
+            Self::EndHook => "END_HOOK",
+        }
+    }
+
+    pub fn from_str_code(raw: &str) -> Option<Self> {
+        match raw {
+            "CALLER_START" => Some(Self::CallerStart),
+            "SCHEDULE_FIRE" => Some(Self::ScheduleFire),
+            "CHILD_START" => Some(Self::ChildStart),
+            "RERUN" => Some(Self::Rerun),
+            "DURABLE_START" => Some(Self::DurableStart),
+            "END_HOOK" => Some(Self::EndHook),
+            _ => None,
+        }
+    }
+
+    pub const fn to_db_code(self) -> i16 {
+        match self {
+            Self::CallerStart => 1,
+            Self::ScheduleFire => 2,
+            Self::ChildStart => 3,
+            Self::Rerun => 4,
+            Self::DurableStart => 5,
+            Self::EndHook => 6,
+        }
+    }
+
+    pub const fn from_db_code(code: i16) -> Option<Self> {
+        match code {
+            1 => Some(Self::CallerStart),
+            2 => Some(Self::ScheduleFire),
+            3 => Some(Self::ChildStart),
+            4 => Some(Self::Rerun),
+            5 => Some(Self::DurableStart),
+            6 => Some(Self::EndHook),
+            _ => None,
+        }
+    }
+}
+
+impl_str_code_boilerplate!(WorkflowOrigin, "WorkflowOrigin");
+
+// ---------------------------------------------------------------------------
+// 21. WakeUpQueueState (4 variants, DB smallint IN (1, 2, 6, 7))
+// ---------------------------------------------------------------------------
+
+/// Live state of an entry in `horsies_wake_up_queue`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum WakeUpQueueState {
+    Waiting,
+    Claimed,
+    WaitsForLimitPlace,
+    ArrivesWhenDue,
+}
+
+impl WakeUpQueueState {
+    pub const ALL: [Self; 4] = [
+        Self::Waiting,
+        Self::Claimed,
+        Self::WaitsForLimitPlace,
+        Self::ArrivesWhenDue,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Waiting => "WAITING",
+            Self::Claimed => "CLAIMED",
+            Self::WaitsForLimitPlace => "WAITS_FOR_LIMIT_PLACE",
+            Self::ArrivesWhenDue => "ARRIVES_WHEN_DUE",
+        }
+    }
+
+    pub fn from_str_code(raw: &str) -> Option<Self> {
+        match raw {
+            "WAITING" => Some(Self::Waiting),
+            "CLAIMED" => Some(Self::Claimed),
+            "WAITS_FOR_LIMIT_PLACE" => Some(Self::WaitsForLimitPlace),
+            "ARRIVES_WHEN_DUE" => Some(Self::ArrivesWhenDue),
+            _ => None,
+        }
+    }
+
+    pub const fn to_db_code(self) -> i16 {
+        match self {
+            Self::Waiting => 1,
+            Self::Claimed => 2,
+            Self::WaitsForLimitPlace => 6,
+            Self::ArrivesWhenDue => 7,
+        }
+    }
+
+    pub const fn from_db_code(code: i16) -> Option<Self> {
+        match code {
+            1 => Some(Self::Waiting),
+            2 => Some(Self::Claimed),
+            6 => Some(Self::WaitsForLimitPlace),
+            7 => Some(Self::ArrivesWhenDue),
+            _ => None,
+        }
+    }
+}
+
+impl_str_code_boilerplate!(WakeUpQueueState, "WakeUpQueueState");
+
+// ---------------------------------------------------------------------------
+// 22. GraphBuildStage (2 variants, DB smallint IN (1, 2))
+// ---------------------------------------------------------------------------
+
+/// Build lifecycle stage of a graph workflow run (`horsies_workflow_runs.build_stage`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum GraphBuildStage {
+    Built,
+    AwaitingBuild,
+}
+
+impl GraphBuildStage {
+    pub const ALL: [Self; 2] = [Self::Built, Self::AwaitingBuild];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Built => "BUILT",
+            Self::AwaitingBuild => "AWAITING_BUILD",
+        }
+    }
+
+    pub fn from_str_code(raw: &str) -> Option<Self> {
+        match raw {
+            "BUILT" => Some(Self::Built),
+            "AWAITING_BUILD" => Some(Self::AwaitingBuild),
+            _ => None,
+        }
+    }
+
+    pub const fn to_db_code(self) -> i16 {
+        match self {
+            Self::Built => 1,
+            Self::AwaitingBuild => 2,
+        }
+    }
+
+    pub const fn from_db_code(code: i16) -> Option<Self> {
+        match code {
+            1 => Some(Self::Built),
+            2 => Some(Self::AwaitingBuild),
+            _ => None,
+        }
+    }
+}
+
+impl_str_code_boilerplate!(GraphBuildStage, "GraphBuildStage");
+
+// ---------------------------------------------------------------------------
+// 23. EndingTaskPolicy (2 variants, DB smallint IN (1, 2))
+// ---------------------------------------------------------------------------
+
+/// How open task steps are handled when a workflow enters ending (`ending_task_policy`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum EndingTaskPolicy {
+    WaitingOrClaimedOnly,
+    IncludeRunning,
+}
+
+impl EndingTaskPolicy {
+    pub const ALL: [Self; 2] = [Self::WaitingOrClaimedOnly, Self::IncludeRunning];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::WaitingOrClaimedOnly => "WAITING_OR_CLAIMED_ONLY",
+            Self::IncludeRunning => "INCLUDE_RUNNING",
+        }
+    }
+
+    pub fn from_str_code(raw: &str) -> Option<Self> {
+        match raw {
+            "WAITING_OR_CLAIMED_ONLY" => Some(Self::WaitingOrClaimedOnly),
+            "INCLUDE_RUNNING" => Some(Self::IncludeRunning),
+            _ => None,
+        }
+    }
+
+    pub const fn to_db_code(self) -> i16 {
+        match self {
+            Self::WaitingOrClaimedOnly => 1,
+            Self::IncludeRunning => 2,
+        }
+    }
+
+    pub const fn from_db_code(code: i16) -> Option<Self> {
+        match code {
+            1 => Some(Self::WaitingOrClaimedOnly),
+            2 => Some(Self::IncludeRunning),
+            _ => None,
+        }
+    }
+}
+
+impl_str_code_boilerplate!(EndingTaskPolicy, "EndingTaskPolicy");
+
+// ---------------------------------------------------------------------------
+// 24. WorkflowEventKind (11 variants, DB smallint 1..=11)
+// ---------------------------------------------------------------------------
+
+/// Kind of a stored event in `horsies_workflow_run_events.kind`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum WorkflowEventKind {
+    StateChange,
+    Quarantined,
+    NonTaskStepChange,
+    UnconsumedSignalAtEnd,
+    DuplicateInboxDropped,
+    ReleasedChildStep,
+    NoStateChangeCommand,
+    VersionMoveRefused,
+    VersionMoved,
+    EndHookNotStarted,
+    SignalConsumed,
+}
+
+impl WorkflowEventKind {
+    pub const ALL: [Self; 11] = [
+        Self::StateChange,
+        Self::Quarantined,
+        Self::NonTaskStepChange,
+        Self::UnconsumedSignalAtEnd,
+        Self::DuplicateInboxDropped,
+        Self::ReleasedChildStep,
+        Self::NoStateChangeCommand,
+        Self::VersionMoveRefused,
+        Self::VersionMoved,
+        Self::EndHookNotStarted,
+        Self::SignalConsumed,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::StateChange => "STATE_CHANGE",
+            Self::Quarantined => "QUARANTINED",
+            Self::NonTaskStepChange => "NON_TASK_STEP_CHANGE",
+            Self::UnconsumedSignalAtEnd => "UNCONSUMED_SIGNAL_AT_END",
+            Self::DuplicateInboxDropped => "DUPLICATE_INBOX_DROPPED",
+            Self::ReleasedChildStep => "RELEASED_CHILD_STEP",
+            Self::NoStateChangeCommand => "NO_STATE_CHANGE_COMMAND",
+            Self::VersionMoveRefused => "VERSION_MOVE_REFUSED",
+            Self::VersionMoved => "VERSION_MOVED",
+            Self::EndHookNotStarted => "END_HOOK_NOT_STARTED",
+            Self::SignalConsumed => "SIGNAL_CONSUMED",
+        }
+    }
+
+    pub fn from_str_code(raw: &str) -> Option<Self> {
+        match raw {
+            "STATE_CHANGE" => Some(Self::StateChange),
+            "QUARANTINED" => Some(Self::Quarantined),
+            "NON_TASK_STEP_CHANGE" => Some(Self::NonTaskStepChange),
+            "UNCONSUMED_SIGNAL_AT_END" => Some(Self::UnconsumedSignalAtEnd),
+            "DUPLICATE_INBOX_DROPPED" => Some(Self::DuplicateInboxDropped),
+            "RELEASED_CHILD_STEP" => Some(Self::ReleasedChildStep),
+            "NO_STATE_CHANGE_COMMAND" => Some(Self::NoStateChangeCommand),
+            "VERSION_MOVE_REFUSED" => Some(Self::VersionMoveRefused),
+            "VERSION_MOVED" => Some(Self::VersionMoved),
+            "END_HOOK_NOT_STARTED" => Some(Self::EndHookNotStarted),
+            "SIGNAL_CONSUMED" => Some(Self::SignalConsumed),
+            _ => None,
+        }
+    }
+
+    pub const fn to_db_code(self) -> i16 {
+        match self {
+            Self::StateChange => 1,
+            Self::Quarantined => 2,
+            Self::NonTaskStepChange => 3,
+            Self::UnconsumedSignalAtEnd => 4,
+            Self::DuplicateInboxDropped => 5,
+            Self::ReleasedChildStep => 6,
+            Self::NoStateChangeCommand => 7,
+            Self::VersionMoveRefused => 8,
+            Self::VersionMoved => 9,
+            Self::EndHookNotStarted => 10,
+            Self::SignalConsumed => 11,
+        }
+    }
+
+    pub const fn from_db_code(code: i16) -> Option<Self> {
+        match code {
+            1 => Some(Self::StateChange),
+            2 => Some(Self::Quarantined),
+            3 => Some(Self::NonTaskStepChange),
+            4 => Some(Self::UnconsumedSignalAtEnd),
+            5 => Some(Self::DuplicateInboxDropped),
+            6 => Some(Self::ReleasedChildStep),
+            7 => Some(Self::NoStateChangeCommand),
+            8 => Some(Self::VersionMoveRefused),
+            9 => Some(Self::VersionMoved),
+            10 => Some(Self::EndHookNotStarted),
+            11 => Some(Self::SignalConsumed),
+            _ => None,
+        }
+    }
+}
+
+impl_str_code_boilerplate!(WorkflowEventKind, "WorkflowEventKind");
+
+// ---------------------------------------------------------------------------
+// 25. WorkflowStateChangeCause (23 variants, DB smallint 1..=23)
+// ---------------------------------------------------------------------------
+
+/// Cause code stored in `horsies_workflow_run_events.code` when `kind = 1`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum WorkflowStateChangeCause {
+    PausedByOperator,
+    EndingByEndWindowWhileQueuePaused,
+    PausedByParent,
+    ResumedByOperator,
+    ResumedByParent,
+    UnblockedByRun,
+    UnblockedByOperator,
+    EndingByReturn,
+    EndingByOperatorFail,
+    EndingByOperatorCancel,
+    EndingByParentCancel,
+    ResumedByRun,
+    EndingByDeadline,
+    PausedByRun,
+    EndingByRunFail,
+    EndingByRunCancel,
+    EndingByDeadlineWhileQueuePaused,
+    Ended,
+    EndingByEndWindow,
+    EndingByCodeAfterEndRequest,
+    EndingByDeadlineWaitingForLimitPlace,
+    EndingByEndWindowWaitingForLimitPlace,
+    EndingByRunLimitRefusalAtArrival,
+}
+
+impl WorkflowStateChangeCause {
+    pub const ALL: [Self; 23] = [
+        Self::PausedByOperator,
+        Self::EndingByEndWindowWhileQueuePaused,
+        Self::PausedByParent,
+        Self::ResumedByOperator,
+        Self::ResumedByParent,
+        Self::UnblockedByRun,
+        Self::UnblockedByOperator,
+        Self::EndingByReturn,
+        Self::EndingByOperatorFail,
+        Self::EndingByOperatorCancel,
+        Self::EndingByParentCancel,
+        Self::ResumedByRun,
+        Self::EndingByDeadline,
+        Self::PausedByRun,
+        Self::EndingByRunFail,
+        Self::EndingByRunCancel,
+        Self::EndingByDeadlineWhileQueuePaused,
+        Self::Ended,
+        Self::EndingByEndWindow,
+        Self::EndingByCodeAfterEndRequest,
+        Self::EndingByDeadlineWaitingForLimitPlace,
+        Self::EndingByEndWindowWaitingForLimitPlace,
+        Self::EndingByRunLimitRefusalAtArrival,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::PausedByOperator => "PAUSED_BY_OPERATOR",
+            Self::EndingByEndWindowWhileQueuePaused => "ENDING_BY_END_WINDOW_WHILE_QUEUE_PAUSED",
+            Self::PausedByParent => "PAUSED_BY_PARENT",
+            Self::ResumedByOperator => "RESUMED_BY_OPERATOR",
+            Self::ResumedByParent => "RESUMED_BY_PARENT",
+            Self::UnblockedByRun => "UNBLOCKED_BY_RUN",
+            Self::UnblockedByOperator => "UNBLOCKED_BY_OPERATOR",
+            Self::EndingByReturn => "ENDING_BY_RETURN",
+            Self::EndingByOperatorFail => "ENDING_BY_OPERATOR_FAIL",
+            Self::EndingByOperatorCancel => "ENDING_BY_OPERATOR_CANCEL",
+            Self::EndingByParentCancel => "ENDING_BY_PARENT_CANCEL",
+            Self::ResumedByRun => "RESUMED_BY_RUN",
+            Self::EndingByDeadline => "ENDING_BY_DEADLINE",
+            Self::PausedByRun => "PAUSED_BY_RUN",
+            Self::EndingByRunFail => "ENDING_BY_RUN_FAIL",
+            Self::EndingByRunCancel => "ENDING_BY_RUN_CANCEL",
+            Self::EndingByDeadlineWhileQueuePaused => "ENDING_BY_DEADLINE_WHILE_QUEUE_PAUSED",
+            Self::Ended => "ENDED",
+            Self::EndingByEndWindow => "ENDING_BY_END_WINDOW",
+            Self::EndingByCodeAfterEndRequest => "ENDING_BY_CODE_AFTER_END_REQUEST",
+            Self::EndingByDeadlineWaitingForLimitPlace => {
+                "ENDING_BY_DEADLINE_WAITING_FOR_LIMIT_PLACE"
+            }
+            Self::EndingByEndWindowWaitingForLimitPlace => {
+                "ENDING_BY_END_WINDOW_WAITING_FOR_LIMIT_PLACE"
+            }
+            Self::EndingByRunLimitRefusalAtArrival => "ENDING_BY_RUN_LIMIT_REFUSAL_AT_ARRIVAL",
+        }
+    }
+
+    pub fn from_str_code(raw: &str) -> Option<Self> {
+        match raw {
+            "PAUSED_BY_OPERATOR" => Some(Self::PausedByOperator),
+            "ENDING_BY_END_WINDOW_WHILE_QUEUE_PAUSED" => {
+                Some(Self::EndingByEndWindowWhileQueuePaused)
+            }
+            "PAUSED_BY_PARENT" => Some(Self::PausedByParent),
+            "RESUMED_BY_OPERATOR" => Some(Self::ResumedByOperator),
+            "RESUMED_BY_PARENT" => Some(Self::ResumedByParent),
+            "UNBLOCKED_BY_RUN" => Some(Self::UnblockedByRun),
+            "UNBLOCKED_BY_OPERATOR" => Some(Self::UnblockedByOperator),
+            "ENDING_BY_RETURN" => Some(Self::EndingByReturn),
+            "ENDING_BY_OPERATOR_FAIL" => Some(Self::EndingByOperatorFail),
+            "ENDING_BY_OPERATOR_CANCEL" => Some(Self::EndingByOperatorCancel),
+            "ENDING_BY_PARENT_CANCEL" => Some(Self::EndingByParentCancel),
+            "RESUMED_BY_RUN" => Some(Self::ResumedByRun),
+            "ENDING_BY_DEADLINE" => Some(Self::EndingByDeadline),
+            "PAUSED_BY_RUN" => Some(Self::PausedByRun),
+            "ENDING_BY_RUN_FAIL" => Some(Self::EndingByRunFail),
+            "ENDING_BY_RUN_CANCEL" => Some(Self::EndingByRunCancel),
+            "ENDING_BY_DEADLINE_WHILE_QUEUE_PAUSED" => Some(Self::EndingByDeadlineWhileQueuePaused),
+            "ENDED" => Some(Self::Ended),
+            "ENDING_BY_END_WINDOW" => Some(Self::EndingByEndWindow),
+            "ENDING_BY_CODE_AFTER_END_REQUEST" => Some(Self::EndingByCodeAfterEndRequest),
+            "ENDING_BY_DEADLINE_WAITING_FOR_LIMIT_PLACE" => {
+                Some(Self::EndingByDeadlineWaitingForLimitPlace)
+            }
+            "ENDING_BY_END_WINDOW_WAITING_FOR_LIMIT_PLACE" => {
+                Some(Self::EndingByEndWindowWaitingForLimitPlace)
+            }
+            "ENDING_BY_RUN_LIMIT_REFUSAL_AT_ARRIVAL" => {
+                Some(Self::EndingByRunLimitRefusalAtArrival)
+            }
+            _ => None,
+        }
+    }
+
+    pub const fn to_db_code(self) -> i16 {
+        match self {
+            Self::PausedByOperator => 1,
+            Self::EndingByEndWindowWhileQueuePaused => 2,
+            Self::PausedByParent => 3,
+            Self::ResumedByOperator => 4,
+            Self::ResumedByParent => 5,
+            Self::UnblockedByRun => 6,
+            Self::UnblockedByOperator => 7,
+            Self::EndingByReturn => 8,
+            Self::EndingByOperatorFail => 9,
+            Self::EndingByOperatorCancel => 10,
+            Self::EndingByParentCancel => 11,
+            Self::ResumedByRun => 12,
+            Self::EndingByDeadline => 13,
+            Self::PausedByRun => 14,
+            Self::EndingByRunFail => 15,
+            Self::EndingByRunCancel => 16,
+            Self::EndingByDeadlineWhileQueuePaused => 17,
+            Self::Ended => 18,
+            Self::EndingByEndWindow => 19,
+            Self::EndingByCodeAfterEndRequest => 20,
+            Self::EndingByDeadlineWaitingForLimitPlace => 21,
+            Self::EndingByEndWindowWaitingForLimitPlace => 22,
+            Self::EndingByRunLimitRefusalAtArrival => 23,
+        }
+    }
+
+    pub const fn from_db_code(code: i16) -> Option<Self> {
+        match code {
+            1 => Some(Self::PausedByOperator),
+            2 => Some(Self::EndingByEndWindowWhileQueuePaused),
+            3 => Some(Self::PausedByParent),
+            4 => Some(Self::ResumedByOperator),
+            5 => Some(Self::ResumedByParent),
+            6 => Some(Self::UnblockedByRun),
+            7 => Some(Self::UnblockedByOperator),
+            8 => Some(Self::EndingByReturn),
+            9 => Some(Self::EndingByOperatorFail),
+            10 => Some(Self::EndingByOperatorCancel),
+            11 => Some(Self::EndingByParentCancel),
+            12 => Some(Self::ResumedByRun),
+            13 => Some(Self::EndingByDeadline),
+            14 => Some(Self::PausedByRun),
+            15 => Some(Self::EndingByRunFail),
+            16 => Some(Self::EndingByRunCancel),
+            17 => Some(Self::EndingByDeadlineWhileQueuePaused),
+            18 => Some(Self::Ended),
+            19 => Some(Self::EndingByEndWindow),
+            20 => Some(Self::EndingByCodeAfterEndRequest),
+            21 => Some(Self::EndingByDeadlineWaitingForLimitPlace),
+            22 => Some(Self::EndingByEndWindowWaitingForLimitPlace),
+            23 => Some(Self::EndingByRunLimitRefusalAtArrival),
+            _ => None,
+        }
+    }
+}
+
+impl_str_code_boilerplate!(WorkflowStateChangeCause, "WorkflowStateChangeCause");
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
@@ -1728,6 +2633,16 @@ mod tests {
         assert_eq!(AttemptEndedBy::ALL.len(), 8);
         assert_eq!(SeatEndCode::ALL.len(), 25);
         assert_eq!(ChildProcessExitKind::ALL.len(), 5);
+        assert_eq!(WorkflowCommand::ALL.len(), 7);
+        assert_eq!(WorkflowRunStateCode::ALL.len(), 7);
+        assert_eq!(WorkflowRunState::ALL.len(), 10);
+        assert_eq!(PauseReason::ALL.len(), 3);
+        assert_eq!(WorkflowOrigin::ALL.len(), 6);
+        assert_eq!(WakeUpQueueState::ALL.len(), 4);
+        assert_eq!(GraphBuildStage::ALL.len(), 2);
+        assert_eq!(EndingTaskPolicy::ALL.len(), 2);
+        assert_eq!(WorkflowEventKind::ALL.len(), 11);
+        assert_eq!(WorkflowStateChangeCause::ALL.len(), 23);
 
         assert_str_round_trip(
             &BuiltInCode::ALL,
@@ -1803,6 +2718,56 @@ mod tests {
             &ChildProcessExitKind::ALL,
             ChildProcessExitKind::as_str,
             ChildProcessExitKind::from_str_code,
+        );
+        assert_str_round_trip(
+            &WorkflowCommand::ALL,
+            WorkflowCommand::as_str,
+            WorkflowCommand::from_str_code,
+        );
+        assert_str_round_trip(
+            &WorkflowRunStateCode::ALL,
+            WorkflowRunStateCode::as_str,
+            WorkflowRunStateCode::from_str_code,
+        );
+        assert_str_round_trip(
+            &WorkflowRunState::ALL,
+            WorkflowRunState::as_str,
+            WorkflowRunState::from_str_code,
+        );
+        assert_str_round_trip(
+            &PauseReason::ALL,
+            PauseReason::as_str,
+            PauseReason::from_str_code,
+        );
+        assert_str_round_trip(
+            &WorkflowOrigin::ALL,
+            WorkflowOrigin::as_str,
+            WorkflowOrigin::from_str_code,
+        );
+        assert_str_round_trip(
+            &WakeUpQueueState::ALL,
+            WakeUpQueueState::as_str,
+            WakeUpQueueState::from_str_code,
+        );
+        assert_str_round_trip(
+            &GraphBuildStage::ALL,
+            GraphBuildStage::as_str,
+            GraphBuildStage::from_str_code,
+        );
+        assert_str_round_trip(
+            &EndingTaskPolicy::ALL,
+            EndingTaskPolicy::as_str,
+            EndingTaskPolicy::from_str_code,
+        );
+        assert_str_round_trip(
+            &WorkflowEventKind::ALL,
+            WorkflowEventKind::as_str,
+            WorkflowEventKind::from_str_code,
+        );
+        assert_str_round_trip(
+            &WorkflowStateChangeCause::ALL,
+            WorkflowStateChangeCause::as_str,
+            WorkflowStateChangeCause::from_str_code,
         );
     }
 
@@ -1895,5 +2860,92 @@ mod tests {
         }
         assert_eq!(ChildProcessExitKind::from_db_code(0), None);
         assert_eq!(ChildProcessExitKind::from_db_code(6), None);
+
+        // WorkflowRunState: 1..=10
+        for code in 1..=10_i16 {
+            let state = WorkflowRunState::from_db_code(code).expect("valid 1..=10");
+            assert_eq!(state.to_db_code(), code);
+            assert_eq!(state.is_terminal(), code >= 7);
+            assert_eq!(state.end_kind().is_some(), state.is_terminal());
+            assert_eq!(state.state_code().is_terminal(), state.is_terminal());
+        }
+        assert_eq!(WorkflowRunState::from_db_code(0), None);
+        assert_eq!(WorkflowRunState::from_db_code(11), None);
+        assert_eq!(
+            WorkflowRunState::Completed.end_kind(),
+            Some(RunEndKind::Completed)
+        );
+        assert_eq!(
+            WorkflowRunState::Expired.end_kind(),
+            Some(RunEndKind::DeadlinePassed)
+        );
+
+        // PauseReason: 1..=3
+        for code in 1..=3_i16 {
+            let reason = PauseReason::from_db_code(code).expect("valid 1..=3");
+            assert_eq!(reason.to_db_code(), code);
+        }
+        assert_eq!(PauseReason::from_db_code(0), None);
+        assert_eq!(PauseReason::from_db_code(4), None);
+
+        // WorkflowOrigin: 1..=6
+        for code in 1..=6_i16 {
+            let origin = WorkflowOrigin::from_db_code(code).expect("valid 1..=6");
+            assert_eq!(origin.to_db_code(), code);
+        }
+        assert_eq!(WorkflowOrigin::from_db_code(0), None);
+        assert_eq!(WorkflowOrigin::from_db_code(7), None);
+
+        // WakeUpQueueState: 1, 2, 6, 7
+        for code in [1_i16, 2, 6, 7] {
+            let st = WakeUpQueueState::from_db_code(code).expect("valid wake-up state");
+            assert_eq!(st.to_db_code(), code);
+        }
+        for bad in [0_i16, 3, 4, 5, 8] {
+            assert_eq!(WakeUpQueueState::from_db_code(bad), None);
+        }
+
+        // GraphBuildStage: 1, 2
+        for code in [1_i16, 2] {
+            let stage = GraphBuildStage::from_db_code(code).expect("valid build stage");
+            assert_eq!(stage.to_db_code(), code);
+        }
+        assert_eq!(GraphBuildStage::from_db_code(0), None);
+        assert_eq!(GraphBuildStage::from_db_code(3), None);
+
+        // EndingTaskPolicy: 1, 2
+        for code in [1_i16, 2] {
+            let pol = EndingTaskPolicy::from_db_code(code).expect("valid policy");
+            assert_eq!(pol.to_db_code(), code);
+        }
+        assert_eq!(EndingTaskPolicy::from_db_code(0), None);
+        assert_eq!(EndingTaskPolicy::from_db_code(3), None);
+
+        // WorkflowEventKind: 1..=11
+        for code in 1..=11_i16 {
+            let kind = WorkflowEventKind::from_db_code(code).expect("valid 1..=11");
+            assert_eq!(kind.to_db_code(), code);
+        }
+        assert_eq!(WorkflowEventKind::from_db_code(0), None);
+        assert_eq!(WorkflowEventKind::from_db_code(12), None);
+
+        // WorkflowStateChangeCause: 1..=23
+        for code in 1..=23_i16 {
+            let cause = WorkflowStateChangeCause::from_db_code(code).expect("valid 1..=23");
+            assert_eq!(cause.to_db_code(), code);
+        }
+        assert_eq!(WorkflowStateChangeCause::from_db_code(0), None);
+        assert_eq!(WorkflowStateChangeCause::from_db_code(24), None);
+
+        // Allowed commands sanity checks
+        assert!(WorkflowRunStateCode::Active
+            .allowed_commands(true)
+            .contains(&WorkflowCommand::RequestEnd));
+        assert!(!WorkflowRunStateCode::Active
+            .allowed_commands(false)
+            .contains(&WorkflowCommand::RequestEnd));
+        assert!(WorkflowRunStateCode::Ended
+            .allowed_commands(true)
+            .is_empty());
     }
 }

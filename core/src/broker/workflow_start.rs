@@ -1,425 +1,1594 @@
-//! The workflow start of a client spec on a client handle: the tree of a
-//! spec that the client sent as data ([`ClientSpec`]), written by
-//! `horsies_run_start`, with the children of its sub-workflow nodes
-//! from the client's [`ChildSpecSource`].
+//! Broker-level root workflow start and start-batch entry points.
 //!
-//! The entry point of the Python client's `start_workflow_async`
-//! (`clients/python/horsies/core/workflows/lifecycle.py`), which calls it through
-//! `horsies._core` in place of its own statements.
+//! Delegates atomic transaction execution, advisory lock ordering, run-limit
+//! admission, idempotency key resolution, and packed feed event writing to
+//! [`crate::workflow_engine::start_statement`].
 
-use std::future::Future;
-use std::time::Duration;
-
-use chrono::{DateTime, Utc};
-use uuid::Uuid;
-
-use crate::broker::error::BrokerError;
-use crate::broker::postgres::PostgresBroker;
-use crate::db::CheckoutClass;
-use crate::telemetry::trace_carrier::{SendTrace, StoredTrace};
-use crate::workflow_engine::child_spec::{ChildSpecSource, ClientSpec};
-use crate::workflow_engine::error::WorkflowError;
-use crate::workflow_engine::start_fingerprint::StartFingerprint;
-use crate::workflow_engine::start_statement::{client_start_arguments, start_tree, StartArguments};
-use crate::workflow_engine::steps::{advance_parents, DriveBudget};
-
-/// Retries of a start with `resend_on_transient_error` after a retryable
-/// failure (Python `_START_RETRY_COUNT`).
-pub const START_RETRY_COUNT: u32 = 3;
-
-/// The wait before the first retry; each later wait doubles (Python
-/// `_START_RETRY_INITIAL_MS`).
-pub const START_RETRY_INITIAL: Duration = Duration::from_millis(200);
-
-/// The longest wait between two attempts (Python `_START_RETRY_MAX_MS`).
-pub const START_RETRY_MAX: Duration = Duration::from_millis(2_000);
-
-/// What a start of a client spec found.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ClientStartOutcome {
-    /// The tree was written.
-    Started,
-    /// A workflow run with this id exists, and the start returns it. Nothing
-    /// was written.
-    Exists(ExistingRun),
-    /// The id belongs to a run that this start cannot return. Nothing was
-    /// written. [`WorkflowStartError::id_held`](crate::WorkflowStartError::id_held)
-    /// is the start error of each holder.
-    IdHeld(IdHolder),
-}
-
-/// Why a start returns the run that holds its id.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ExistingRun {
-    /// The run holds the start command of this start: the same version and
-    /// fingerprint (the name is part of the command).
-    SameCommand,
-    /// A top-level run of this name with no stored start command: a build
-    /// before schema migration 1002 started it. Its command is not compared.
-    FingerprintNotStored,
-}
-
-/// The run that holds the id of a start, when the start cannot return it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum IdHolder {
-    /// A run of another workflow name, `existing_name`.
-    OtherWorkflowName { existing_name: String },
-    /// A top-level run of this name that another start command started.
-    OtherCommand,
-    /// A sub-workflow of this name that a parent workflow started: it has no
-    /// start command.
-    SubWorkflow,
-}
-
-/// Why a start of a client spec failed.
-#[derive(Debug, thiserror::Error)]
-pub enum ClientStartError {
-    /// The install of the schema failed; nothing of the start was sent.
-    #[error("Schema initialization failed: {0}")]
-    SchemaInstall(BrokerError),
-    /// The tree build, the client family check, the statement or an owed
-    /// child start failed. Nothing committed, or the commit outcome is
-    /// unknown (a resend with the same id then finds the workflow).
-    #[error("{0}")]
-    Start(WorkflowError),
-}
-
-impl ClientStartError {
-    /// Whether a resend of the same start can succeed. Pure.
-    pub fn is_retryable(&self) -> bool {
-        match self {
-            Self::SchemaInstall(error) => error.is_retryable(),
-            Self::Start(error) => error.is_retryable(),
-        }
-    }
-
-    /// The error that the start met, as a workflow engine error: the broker
-    /// error of a failed install, or the start's own error. The cause of
-    /// `WorkflowStartError::EnqueueFailed`. Pure.
-    pub fn into_workflow_error(self) -> WorkflowError {
-        match self {
-            Self::SchemaInstall(error) => WorkflowError::Broker(error),
-            Self::Start(error) => error,
-        }
-    }
-}
-
-impl PostgresBroker {
-    /// Start the workflow `workflow_id` of a client spec (Python
-    /// `start_workflow_async`).
-    ///
-    /// Steps:
-    /// 1. The tree, once: the workflow row, every node row, a pre-built
-    ///    child for every sub-workflow root from `source` (recursively), and a
-    ///    failed-node record for each root whose child cannot start. A build
-    ///    runs once per start, also when the id exists and on a retry. Then
-    ///    the start command fingerprint of the top-level row and its nodes
-    ///    (`StartCommandV1`, `workflow_engine/start_fingerprint.rs`), once:
-    ///    every attempt sends the same fingerprint.
-    /// 2. Each attempt: the schema install (once per handle), the client
-    ///    family check (once per handle), then `horsies_run_start` with
-    ///    `sent_at` as the start call time and the trace carrier of `trace`:
-    ///    one statement in autocommit, or a transaction with the child starts
-    ///    it owes when the tree has a failed-node record. Every workflow row
-    ///    of the tree and every task row of its nodes stores the carrier; a
-    ///    child that a later step starts copies it from its parent. An id
-    ///    that exists is answered from the stored run, and nothing is written:
-    ///    [`ClientStartOutcome::Exists`] for the same start command and for a
-    ///    run with no stored start command (logged at WARNING),
-    ///    [`ClientStartOutcome::IdHeld`] for another name, another start
-    ///    command and a sub-workflow.
-    /// 3. After the commit, the parent advances that those child starts owe,
-    ///    one transaction per level. A failed advance is logged and left to
-    ///    workflow recovery; the start returns its outcome.
-    ///
-    /// `trace`: [`SendTrace::NoCarrier`], or the carrier of the start call's
-    /// span. The carrier is checked once, before the first attempt: a
-    /// carrier that breaks a bound is not stored, the tree keeps no carrier,
-    /// and the process logs one warning. It never refuses the start.
-    ///
-    /// `resend_on_transient_error`: a retryable failure of step 2 runs the
-    /// step again, at most [`START_RETRY_COUNT`] times, after a wait of
-    /// [`START_RETRY_INITIAL`] that doubles up to [`START_RETRY_MAX`].
-    ///
-    /// Errors: [`ClientStartError`]. A failure of the tree build is not
-    /// retried: nothing was sent.
-    pub async fn start_client_workflow(
-        &self,
-        spec: &ClientSpec,
-        workflow_id: Uuid,
-        sent_at: DateTime<Utc>,
-        trace: SendTrace,
-        resend_on_transient_error: bool,
-        source: &dyn ChildSpecSource,
-    ) -> Result<ClientStartOutcome, ClientStartError> {
-        let arguments = client_start_arguments(spec, workflow_id, source)
-            .await
-            .map_err(ClientStartError::Start)?;
-        let command = arguments.top_start_command().fingerprint();
-        let trace = StoredTrace::of_send(trace);
-        let attempt = StartAttempt {
-            spec,
-            workflow_id,
-            arguments: &arguments,
-            sent_at,
-            trace: &trace,
-            command: &command,
-        };
-        resend_while_transient(
-            spec.name(),
-            workflow_id,
-            resend_on_transient_error,
-            || self.client_start_attempt(&attempt, source),
-            tokio::time::sleep,
-        )
-        .await
-    }
-
-    /// One attempt of step 2 and step 3 of [`Self::start_client_workflow`].
-    async fn client_start_attempt(
-        &self,
-        attempt: &StartAttempt<'_>,
-        source: &dyn ChildSpecSource,
-    ) -> Result<ClientStartOutcome, ClientStartError> {
-        let workflow_id = attempt.workflow_id;
-        self.ensure_schema_initialized()
-            .await
-            .map_err(ClientStartError::SchemaInstall)?;
-        self.ensure_client_family_for_write()
-            .await
-            .map_err(|error| ClientStartError::Start(WorkflowError::Broker(error)))?;
-        let started = start_tree(
-            self,
-            attempt.arguments,
-            attempt.sent_at,
-            attempt.trace,
-            attempt.command,
-            source,
-        )
-        .await
-        .map_err(ClientStartError::Start)?;
-        log_start_outcome(attempt.spec.name(), workflow_id, &started.outcome);
-        if let Err(failure) = advance_parents(
-            self,
-            CheckoutClass::Batch,
-            started.parent_advances,
-            source,
-            DriveBudget::UnitCountOnly,
-        )
-        .await
-        {
-            tracing::error!(
-                workflow_id = %workflow_id,
-                child_workflow_id = %failure.failed_child_workflow_id,
-                error = %failure.error,
-                "Parent advance after the start of workflow {workflow_id} failed at child \
-                 workflow {}: {}; workflow recovery advances it",
-                failure.failed_child_workflow_id,
-                failure.error,
-            );
-        }
-        Ok(started.outcome)
-    }
-}
-
-/// The values of one start that every attempt sends: the spec, the id, the
-/// built tree, the call time, the trace and the start command fingerprint of
-/// the top-level row.
-struct StartAttempt<'a> {
-    spec: &'a ClientSpec,
-    workflow_id: Uuid,
-    arguments: &'a StartArguments,
-    sent_at: DateTime<Utc>,
-    trace: &'a StoredTrace,
-    command: &'a StartFingerprint,
-}
-
-/// Logs the outcome of the start `workflow_id` of `workflow_name`: a new
-/// workflow at DEBUG; a run with no stored start command at WARNING, because
-/// the start returns it with no compare; nothing for the other outcomes, which
-/// the caller receives.
-fn log_start_outcome(workflow_name: &str, workflow_id: Uuid, outcome: &ClientStartOutcome) {
-    match outcome {
-        ClientStartOutcome::Started => {
-            tracing::debug!(workflow_id = %workflow_id, name = %workflow_name, "workflow created");
-        }
-        ClientStartOutcome::Exists(ExistingRun::FingerprintNotStored) => tracing::warn!(
-            workflow_id = %workflow_id,
-            name = %workflow_name,
-            "workflow {workflow_id} has no stored start command (an earlier horsies version \
-             started it); the start returns it with no compare of the command",
-        ),
-        ClientStartOutcome::Exists(ExistingRun::SameCommand) | ClientStartOutcome::IdHeld(_) => {}
-    }
-}
-
-/// Runs `attempt` once. With `resend_on_transient_error`, runs it again after
-/// each retryable failure, at most [`START_RETRY_COUNT`] more times, and
-/// waits through `wait` for [`retry_wait`] of that retry before each run.
-/// Returns the first success, or the failure of the last run. A failure that
-/// is not retryable is never run again. Logs each retry at WARNING.
-async fn resend_while_transient<T, Attempt, AttemptFuture, Wait, WaitFuture>(
-    workflow_name: &str,
-    workflow_id: Uuid,
-    resend_on_transient_error: bool,
-    mut attempt: Attempt,
-    mut wait: Wait,
-) -> Result<T, ClientStartError>
-where
-    Attempt: FnMut() -> AttemptFuture,
-    AttemptFuture: Future<Output = Result<T, ClientStartError>>,
-    Wait: FnMut(Duration) -> WaitFuture,
-    WaitFuture: Future<Output = ()>,
-{
-    let attempts = match resend_on_transient_error {
-        true => 1 + START_RETRY_COUNT,
-        false => 1,
-    };
-    let mut retry: u32 = 0;
-    loop {
-        match attempt().await {
-            Ok(outcome) => return Ok(outcome),
-            Err(error) if error.is_retryable() && retry + 1 < attempts => {
-                let pause = retry_wait(retry);
-                tracing::warn!(
-                    workflow_name = %workflow_name,
-                    workflow_id = %workflow_id,
-                    attempt = retry + 2,
-                    wait_ms = pause.as_millis() as u64,
-                    error = %error,
-                    "workflow start failed (retryable), retrying: {error}",
-                );
-                wait(pause).await;
-                retry += 1;
-            }
-            Err(error) => return Err(error),
-        }
-    }
-}
-
-/// The wait before retry `attempt + 1` (0 is the first retry). Pure.
-fn retry_wait(attempt: u32) -> Duration {
-    // At most `START_RETRY_COUNT` retries, so the doubling stays small.
-    let doubled = START_RETRY_INITIAL.saturating_mul(2_u32.saturating_pow(attempt));
-    doubled.min(START_RETRY_MAX)
-}
+pub use crate::workflow_engine::start::{
+    prepare_workflow_start, prepare_workflow_start_batch, PrepareWorkflowStartConfig,
+    PreparedWorkflowStart, PreparedWorkflowStartBatch, WorkflowStartBatch, WorkflowStartDeadline,
+    WorkflowStartDue, WorkflowStartItem, WorkflowStartTrace, WorkflowStartValidationError,
+};
+pub use crate::workflow_engine::start_statement::{
+    start_workflow, start_workflow_batch, StartLimitDisposition, StartMode, StartWorkflowAnswer,
+    StartWorkflowBatchAnswer, StartWorkflowError, StartWorkflowItemOutcome,
+};
 
 #[cfg(test)]
 mod tests {
-    use std::cell::{Cell, RefCell};
-    use std::collections::VecDeque;
+    use std::collections::HashSet;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use chrono::{DateTime, Utc};
+    use uuid::Uuid;
 
     use super::*;
+    use crate::broker::core_rows::StatementLog;
+    use crate::broker::partition_maintenance::ensure_partition_coverage;
+    use crate::broker::pools::core_pool_for_test_url;
+    use crate::broker::registries::{
+        register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration,
+        RegistrationError, RegistrationRequest, RetentionClassDeclaration, RetentionFamily,
+        RetentionKind, RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
+        SignalDeclaration, WaitTarget, WorkerIdentity, WorkflowDeclaration, WorkflowForm,
+        WorkflowVersionDeclaration,
+    };
+    use crate::broker::repeat::{
+        repeat_workflow_start, repeat_workflow_start_batch, OutcomeUnknownWorkflowStart,
+        OutcomeUnknownWorkflowStartBatch, RepeatOutcome,
+    };
+    use crate::broker::run_limits::run_workflow_arrival_pass;
+    use crate::broker::workflow_reads::{
+        read_workflow_run, read_workflow_run_events, read_workflow_run_input, WorkflowReadOutcome,
+    };
+    use crate::catalog::{GraphBuildStage, WorkflowEventKind, WorkflowRunState};
+    use crate::core::history::commands::CoverageOptions;
+    use crate::core::history::enqueue::DeclaredRunLimit;
+    use crate::core::history::reads::DecodedValue;
+    use crate::core::task::SendOnce;
+    use crate::core::value_codec::{CodecContext, ValueCodec};
+    use crate::core::workflow::{WorkflowDefinitionDecl, WorkflowVersionNumber};
+    use crate::test_support::partitions::covered_workflow_range;
+    use crate::test_support::TestDatabase;
 
-    /// A failure whose cause may clear: no connection.
-    fn transient() -> ClientStartError {
-        ClientStartError::SchemaInstall(BrokerError::ConnectionFailed("refused".to_owned()))
+    struct XorCodec(u8);
+
+    impl ValueCodec for XorCodec {
+        fn encode(&self, data: &[u8], _ctx: &CodecContext) -> Vec<u8> {
+            data.iter().map(|b| b ^ self.0).collect()
+        }
+
+        fn decode(&self, data: &[u8], _ctx: &CodecContext) -> Option<Vec<u8>> {
+            Some(data.iter().map(|b| b ^ self.0).collect())
+        }
     }
 
-    /// The runs of [`resend_while_transient`] over `answers` (one per run, in
-    /// order), with the waits it asked for and the number of runs.
-    fn resend_over(
-        resend_on_transient_error: bool,
-        answers: Vec<Result<&'static str, ClientStartError>>,
-    ) -> (Result<&'static str, ClientStartError>, Vec<Duration>, usize) {
-        let answers = RefCell::new(VecDeque::from(answers));
-        let runs = Cell::new(0_usize);
-        let waits = RefCell::new(Vec::new());
-        let result = futures::executor::block_on(resend_while_transient(
-            "resend_wf",
-            Uuid::nil(),
-            resend_on_transient_error,
-            || {
-                runs.set(runs.get() + 1);
-                let answer = answers
-                    .borrow_mut()
-                    .pop_front()
-                    .expect("the test gives an answer for each run");
-                std::future::ready(answer)
+    struct WorkflowFixture {
+        db: TestDatabase,
+        pool: Arc<crate::db::CorePool>,
+        period_class_id: i16,
+        forever_class_id: i16,
+        wait_limit_id: i32,
+        refuse_limit_id: i32,
+        worker_id: i32,
+    }
+
+    async fn setup_workflow_fixture() -> WorkflowFixture {
+        let db = TestDatabase::create().await;
+        let mut reg_client = crate::test_support::connect(db.url()).await;
+
+        let period_rc = RetentionClassDeclaration {
+            family: RetentionFamily::Workflow,
+            kind: RetentionKind::Period { days: 30 },
+        };
+        let forever_rc = RetentionClassDeclaration {
+            family: RetentionFamily::Workflow,
+            kind: RetentionKind::Forever,
+        };
+
+        let req = RegistrationRequest {
+            worker: WorkerIdentity {
+                pid: 4242,
+                hostname: "wf-test-host".to_owned(),
+                process_name: "wf-test-worker".to_owned(),
+                capabilities: vec![1],
             },
-            |pause| {
-                waits.borrow_mut().push(pause);
-                std::future::ready(())
+            prefetch_buffer: 0,
+            retention_classes: vec![period_rc, forever_rc],
+            error_codes: vec!["APP_ERR".to_owned()],
+            queues: vec![QueueDeclaration {
+                name: "default".to_owned(),
+                priority: 50,
+                permit_limit: Some(8),
+                stripe_count: Some(2),
+            }],
+            run_limits: vec![
+                RunLimitDeclaration {
+                    name: "wf.wait_limit".to_owned(),
+                    initial_max_open: 2,
+                    place_reuse_after: None,
+                    when_full: RunLimitWhenFull::Wait,
+                },
+                RunLimitDeclaration {
+                    name: "wf.refuse_limit".to_owned(),
+                    initial_max_open: 1,
+                    place_reuse_after: None,
+                    when_full: RunLimitWhenFull::Refuse,
+                },
+            ],
+            tasks: vec![],
+            workflows: vec![
+                WorkflowDeclaration {
+                    name: "wf.graph".to_owned(),
+                    form: WorkflowForm::Graph,
+                    signals: vec![],
+                    published_value_names: vec!["progress".to_owned()],
+                },
+                WorkflowDeclaration {
+                    name: "wf.durable".to_owned(),
+                    form: WorkflowForm::DurableFunction,
+                    signals: vec![SignalDeclaration {
+                        name: "approved".to_owned(),
+                        buffer_limit: 16,
+                    }],
+                    published_value_names: vec!["status".to_owned()],
+                },
+                WorkflowDeclaration {
+                    name: "wf.wait_limited".to_owned(),
+                    form: WorkflowForm::DurableFunction,
+                    signals: vec![],
+                    published_value_names: vec![],
+                },
+                WorkflowDeclaration {
+                    name: "wf.refuse_limited".to_owned(),
+                    form: WorkflowForm::Graph,
+                    signals: vec![],
+                    published_value_names: vec![],
+                },
+            ],
+            workflow_versions: vec![
+                WorkflowVersionDeclaration {
+                    workflow_name: "wf.graph".to_owned(),
+                    version: 1,
+                    wake_up_queue: "default".to_owned(),
+                    wake_up_priority: 40,
+                    execution_mode: ExecutionMode::SharedAsync,
+                    run_limit: None,
+                    run_hooks: vec![],
+                    step_definitions: vec![],
+                    observed_definitions: vec![],
+                    sent_definitions: vec![],
+                },
+                WorkflowVersionDeclaration {
+                    workflow_name: "wf.durable".to_owned(),
+                    version: 1,
+                    wake_up_queue: "default".to_owned(),
+                    wake_up_priority: 50,
+                    execution_mode: ExecutionMode::SharedAsync,
+                    run_limit: None,
+                    run_hooks: vec![],
+                    step_definitions: vec![],
+                    observed_definitions: vec![],
+                    sent_definitions: vec![],
+                },
+                WorkflowVersionDeclaration {
+                    workflow_name: "wf.durable".to_owned(),
+                    version: 2,
+                    wake_up_queue: "default".to_owned(),
+                    wake_up_priority: 55,
+                    execution_mode: ExecutionMode::Isolated,
+                    run_limit: None,
+                    run_hooks: vec![],
+                    step_definitions: vec![],
+                    observed_definitions: vec![],
+                    sent_definitions: vec![],
+                },
+                WorkflowVersionDeclaration {
+                    workflow_name: "wf.wait_limited".to_owned(),
+                    version: 1,
+                    wake_up_queue: "default".to_owned(),
+                    wake_up_priority: 50,
+                    execution_mode: ExecutionMode::SharedAsync,
+                    run_limit: Some(RunLimitBinding {
+                        limit_name: "wf.wait_limit".to_owned(),
+                        scope: RunLimitScope::WholeLimit,
+                    }),
+                    run_hooks: vec![],
+                    step_definitions: vec![],
+                    observed_definitions: vec![],
+                    sent_definitions: vec![],
+                },
+                WorkflowVersionDeclaration {
+                    workflow_name: "wf.refuse_limited".to_owned(),
+                    version: 1,
+                    wake_up_queue: "default".to_owned(),
+                    wake_up_priority: 50,
+                    execution_mode: ExecutionMode::SharedAsync,
+                    run_limit: Some(RunLimitBinding {
+                        limit_name: "wf.refuse_limit".to_owned(),
+                        scope: RunLimitScope::WholeLimit,
+                    }),
+                    run_hooks: vec![],
+                    step_definitions: vec![],
+                    observed_definitions: vec![],
+                    sent_definitions: vec![],
+                },
+            ],
+            code_schedules: vec![],
+            cluster_settings: ClusterSettingsDeclaration {
+                stored_value_limit: 8_388_608,
+                cluster_cap: None,
+                cluster_cap_stripes: None,
+                worker_snapshot_days: 7,
+                incident_record_days: 30,
+                request_record_days: 1,
+                batches_at_once: 4,
             },
+        };
+
+        let ids = register_worker(&mut reg_client, &req)
+            .await
+            .expect("register workflow fixture");
+        let period_class_id = *ids.retention_classes.get(&period_rc).unwrap();
+        let forever_class_id = *ids.retention_classes.get(&forever_rc).unwrap();
+        let wait_limit_id = *ids.run_limits.get("wf.wait_limit").unwrap();
+        let refuse_limit_id = *ids.run_limits.get("wf.refuse_limit").unwrap();
+        let worker_id = ids.worker_id;
+
+        let pool = Arc::new(core_pool_for_test_url(db.url()));
+        ensure_partition_coverage(&pool, StatementLog::Off, &CoverageOptions::default())
+            .await
+            .expect("provision workflow partition coverage");
+
+        WorkflowFixture {
+            db,
+            pool,
+            period_class_id,
+            forever_class_id,
+            wait_limit_id,
+            refuse_limit_id,
+            worker_id,
+        }
+    }
+
+    #[tokio::test]
+    async fn root_graph_and_durable_start_populates_runs_wake_up_feed_codec_and_notice() {
+        let fx = setup_workflow_fixture().await;
+        let codec = XorCodec(0x3c);
+        let cfg = PrepareWorkflowStartConfig::default().with_codec(&codec);
+
+        // 1. Root graph workflow start (deferred build_stage = 2).
+        let graph_item = WorkflowStartItem::new(
+            "wf.graph",
+            Some(1),
+            fx.period_class_id,
+            br#"{"order":101}"#.to_vec(),
+        );
+        let prepared_graph = prepare_workflow_start(&graph_item, &cfg).unwrap();
+        let graph_ans = start_workflow(
+            &fx.pool,
+            StatementLog::Off,
+            None,
+            &prepared_graph,
+            StartMode::Fresh,
+        )
+        .await
+        .expect("start root graph workflow");
+
+        let (graph_id, graph_route_id) = match graph_ans.item {
+            StartWorkflowItemOutcome::Started {
+                workflow_run_id,
+                version,
+                form,
+                route_id,
+                limit,
+                ..
+            } => {
+                assert_eq!(workflow_run_id, prepared_graph.workflow_run_id);
+                assert_eq!(version, 1);
+                assert_eq!(form, WorkflowForm::Graph);
+                assert_eq!(limit, StartLimitDisposition::Unlimited);
+                (workflow_run_id, route_id)
+            }
+            other => panic!("expected Started, got {other:?}"),
+        };
+
+        // Verify horsies_workflow_runs row directly.
+        let run_row = fx
+            .db
+            .client()
+            .query_one(
+                "SELECT root_workflow_run_id, form, state, build_stage, shape_id, segment, \
+                        segment_first_seq, depth, origin, wake_up_state, wake_up_placement, input \
+                 FROM horsies_workflow_runs \
+                 WHERE id = $1 AND retention_class_id = $2",
+                &[&graph_id, &fx.period_class_id],
+            )
+            .await
+            .expect("read graph workflow run row");
+        assert_eq!(run_row.get::<_, Uuid>("root_workflow_run_id"), graph_id);
+        assert_eq!(run_row.get::<_, i16>("form"), 1);
+        assert_eq!(run_row.get::<_, i16>("state"), 1);
+        assert_eq!(run_row.get::<_, Option<i16>>("build_stage"), Some(2));
+        assert_eq!(run_row.get::<_, Option<i32>>("shape_id"), None);
+        assert_eq!(run_row.get::<_, Option<i32>>("segment"), None);
+        assert_eq!(run_row.get::<_, Option<i32>>("segment_first_seq"), None);
+        assert_eq!(run_row.get::<_, i16>("depth"), 0);
+        assert_eq!(run_row.get::<_, i16>("origin"), 1);
+        assert_eq!(run_row.get::<_, i16>("wake_up_state"), 1);
+        assert_eq!(run_row.get::<_, i16>("wake_up_placement"), 1);
+        // Stored bytes must be ValueCodec-framed (not raw plaintext).
+        assert_ne!(run_row.get::<_, Vec<u8>>("input"), br#"{"order":101}"#);
+
+        // Verify horsies_wake_up_queue entry.
+        let wq_row = fx
+            .db
+            .client()
+            .query_one(
+                "SELECT state, route_id, priority, retention_class_id \
+                 FROM horsies_wake_up_queue WHERE workflow_run_id = $1",
+                &[&graph_id],
+            )
+            .await
+            .expect("read wake_up_queue row");
+        assert_eq!(wq_row.get::<_, i16>("state"), 1);
+        assert_eq!(wq_row.get::<_, i32>("route_id"), graph_route_id);
+        assert_eq!(wq_row.get::<_, i16>("priority"), 40);
+        assert_eq!(
+            wq_row.get::<_, i16>("retention_class_id"),
+            fx.period_class_id
+        );
+
+        // Verify packed feed event kind 4 in horsies_feed_pending.
+        let feed_row = fx
+            .db
+            .client()
+            .query_one(
+                "SELECT event_count, events FROM horsies_feed_pending ORDER BY seq DESC LIMIT 1",
+                &[],
+            )
+            .await
+            .expect("read feed pending");
+        assert_eq!(feed_row.get::<_, i16>("event_count"), 1);
+        let events_bytes: Vec<u8> = feed_row.get("events");
+        let event_kind = i16::from_be_bytes([events_bytes[0], events_bytes[1]]);
+        assert_eq!(event_kind, 4);
+        assert_eq!(&events_bytes[2..18], graph_id.as_bytes());
+
+        // Verify owed wake-up route notice in horsies_notice_outbox.
+        let expected_channel = format!("horsies_route_{graph_route_id}");
+        let notice_count: i64 = fx
+            .db
+            .client()
+            .query_one(
+                "SELECT count(*) FROM horsies_notice_outbox WHERE channel = $1",
+                &[&expected_channel],
+            )
+            .await
+            .expect("count notice outbox")
+            .get(0);
+        assert!(notice_count >= 1);
+
+        // Verify ValueCodec input decode via read_workflow_run_input.
+        let decoded_in = read_workflow_run_input(
+            &fx.pool,
+            StatementLog::Off,
+            graph_id,
+            Some(fx.period_class_id),
+            Some(&codec),
+        )
+        .await
+        .expect("read workflow input");
+        match decoded_in {
+            WorkflowReadOutcome::Found(read) => {
+                assert_eq!(
+                    read.input,
+                    DecodedValue::Decoded(br#"{"order":101}"#.to_vec())
+                );
+            }
+            other => panic!("expected Found input, got {other:?}"),
+        }
+
+        // 2. Durable function start with version = None (resolves latest registered v2) on Forever class.
+        let durable_item = WorkflowStartItem::new(
+            "wf.durable",
+            None,
+            fx.forever_class_id,
+            br#"{"step":"begin"}"#.to_vec(),
+        );
+        let prepared_durable = prepare_workflow_start(&durable_item, &cfg).unwrap();
+        let durable_ans = start_workflow(
+            &fx.pool,
+            StatementLog::Off,
+            None,
+            &prepared_durable,
+            StartMode::Fresh,
+        )
+        .await
+        .expect("start durable function workflow");
+        let durable_id = match durable_ans.item {
+            StartWorkflowItemOutcome::Started {
+                workflow_run_id,
+                version,
+                form,
+                ..
+            } => {
+                assert_eq!(
+                    version, 2,
+                    "version=None must bind newest registered version"
+                );
+                assert_eq!(form, WorkflowForm::DurableFunction);
+                workflow_run_id
+            }
+            other => panic!("expected Started durable, got {other:?}"),
+        };
+
+        let dur_row = fx
+            .db
+            .client()
+            .query_one(
+                "SELECT form, build_stage, shape_id, segment, segment_first_seq \
+                 FROM horsies_workflow_runs WHERE id = $1 AND retention_class_id = $2",
+                &[&durable_id, &fx.forever_class_id],
+            )
+            .await
+            .expect("read durable row");
+        assert_eq!(dur_row.get::<_, i16>("form"), 2);
+        assert_eq!(dur_row.get::<_, Option<i16>>("build_stage"), None);
+        assert_eq!(dur_row.get::<_, Option<i32>>("shape_id"), None);
+        assert_eq!(dur_row.get::<_, Option<i32>>("segment"), Some(1));
+        assert_eq!(dur_row.get::<_, Option<i32>>("segment_first_seq"), Some(0));
+
+        fx.pool.close();
+        fx.db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn start_workflow_batch_atomic_commit_and_all_or_none_rollback_on_key_conflict_and_run_limit_full(
+    ) {
+        let fx = setup_workflow_fixture().await;
+        let cfg = PrepareWorkflowStartConfig::default();
+
+        // 1. Over-cap batch (> 1,000) rejected cleanly before DB I/O.
+        let over_cap: Vec<WorkflowStartItem> = (0..1001)
+            .map(|i| {
+                WorkflowStartItem::new(
+                    "wf.graph",
+                    Some(1),
+                    fx.period_class_id,
+                    format!(r#"{{"i":{i}}}"#).into_bytes(),
+                )
+            })
+            .collect();
+        assert!(matches!(
+            prepare_workflow_start_batch(&WorkflowStartBatch::new(over_cap), &cfg),
+            Err(WorkflowStartValidationError::BatchOverMaximum {
+                count: 1001,
+                maximum: 1000
+            })
         ));
-        (result, waits.into_inner(), runs.get())
-    }
 
-    #[test]
-    fn a_start_without_resend_runs_once_on_a_transient_failure() {
-        let (result, waits, runs) = resend_over(false, vec![Err(transient())]);
-
-        assert!(
-            matches!(result, Err(ref error) if error.is_retryable()),
-            "{result:?}"
+        // 2. Atomic mixed batch commit (3 items -> 1 packed feed row with event_count = 3).
+        let mut seeded_keyed = WorkflowStartItem::new(
+            "wf.graph",
+            Some(1),
+            fx.period_class_id,
+            b"{\"k\":1}".to_vec(),
         );
-        assert_eq!(runs, 1);
-        assert!(waits.is_empty());
-    }
+        seeded_keyed.once = Some(SendOnce::new("batch-key-1", 3600).unwrap());
 
-    /// A start that fails with a transient failure every time runs
-    /// `1 + START_RETRY_COUNT` times. The first wait is `START_RETRY_INITIAL`,
-    /// each later one doubles, and none passes `START_RETRY_MAX`.
-    #[test]
-    fn a_transient_failure_is_resent_the_retry_count_with_doubling_waits() {
-        let answers = (0..=START_RETRY_COUNT).map(|_| Err(transient())).collect();
+        let mut refuse_holder = WorkflowStartItem::new(
+            "wf.refuse_limited",
+            Some(1),
+            fx.period_class_id,
+            b"{\"hold\":1}".to_vec(),
+        );
+        refuse_holder.declared_run_limit = Some(DeclaredRunLimit::whole("wf.refuse_limit"));
 
-        let (result, waits, runs) = resend_over(true, answers);
-
-        assert!(result.is_err(), "{result:?}");
-        assert_eq!(runs, 1 + START_RETRY_COUNT as usize);
-        assert_eq!(waits.len(), START_RETRY_COUNT as usize);
-        assert_eq!(waits[0], START_RETRY_INITIAL);
-        for pair in waits.windows(2) {
-            assert_eq!(pair[1], (pair[0] * 2).min(START_RETRY_MAX));
-        }
-        assert!(waits.iter().all(|&pause| pause <= START_RETRY_MAX));
-    }
-
-    #[test]
-    fn a_resent_start_returns_the_first_success() {
-        let (result, waits, runs) = resend_over(
-            true,
-            vec![Err(transient()), Err(transient()), Ok("started")],
+        let durable_item = WorkflowStartItem::new(
+            "wf.durable",
+            Some(1),
+            fx.period_class_id,
+            b"{\"d\":1}".to_vec(),
         );
 
-        assert_eq!(result.expect("the third run succeeds"), "started");
-        assert_eq!(runs, 3);
-        assert_eq!(waits, vec![retry_wait(0), retry_wait(1)]);
+        let batch = prepare_workflow_start_batch(
+            &WorkflowStartBatch::new(vec![seeded_keyed, refuse_holder, durable_item]),
+            &cfg,
+        )
+        .unwrap();
+        let ans = start_workflow_batch(&fx.pool, StatementLog::Off, None, &batch, StartMode::Fresh)
+            .await
+            .expect("commit 3-item workflow batch");
+        assert_eq!(ans.items.len(), 3);
+
+        let feed_count: i16 = fx
+            .db
+            .client()
+            .query_one(
+                "SELECT event_count FROM horsies_feed_pending ORDER BY seq DESC LIMIT 1",
+                &[],
+            )
+            .await
+            .expect("read batch feed row")
+            .get(0);
+        assert_eq!(feed_count, 3);
+
+        let before_runs: i64 = fx
+            .db
+            .client()
+            .query_one("SELECT count(*) FROM horsies_workflow_runs", &[])
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(before_runs, 3);
+
+        // 3. Batch rollback on KeyConflict: item 0 valid, item 1 conflicts with batch-key-1.
+        let innocent = WorkflowStartItem::new(
+            "wf.graph",
+            Some(1),
+            fx.period_class_id,
+            b"{\"innocent\":1}".to_vec(),
+        );
+        let mut conflict_item = WorkflowStartItem::new(
+            "wf.graph",
+            Some(1),
+            fx.period_class_id,
+            b"{\"k\":999}".to_vec(),
+        );
+        conflict_item.once = Some(SendOnce::new("batch-key-1", 3600).unwrap());
+        let conflict_batch = prepare_workflow_start_batch(
+            &WorkflowStartBatch::new(vec![innocent, conflict_item]),
+            &cfg,
+        )
+        .unwrap();
+        let conflict_err = start_workflow_batch(
+            &fx.pool,
+            StatementLog::Off,
+            None,
+            &conflict_batch,
+            StartMode::Fresh,
+        )
+        .await
+        .expect_err("batch must fail on KeyConflict");
+        assert!(matches!(
+            conflict_err,
+            StartWorkflowError::KeyConflict { item_index: 1, .. }
+        ));
+
+        let after_conflict_runs: i64 = fx
+            .db
+            .client()
+            .query_one("SELECT count(*) FROM horsies_workflow_runs", &[])
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(
+            after_conflict_runs, before_runs,
+            "KeyConflict must roll back whole batch"
+        );
+
+        // 4. Batch rollback on RunLimitFull: item 0 valid, item 1 hits full REFUSE limit.
+        let innocent2 = WorkflowStartItem::new(
+            "wf.durable",
+            Some(1),
+            fx.period_class_id,
+            b"{\"innocent\":2}".to_vec(),
+        );
+        let mut full_item = WorkflowStartItem::new(
+            "wf.refuse_limited",
+            Some(1),
+            fx.period_class_id,
+            b"{\"hold\":2}".to_vec(),
+        );
+        full_item.declared_run_limit = Some(DeclaredRunLimit::whole("wf.refuse_limit"));
+        let full_batch = prepare_workflow_start_batch(
+            &WorkflowStartBatch::new(vec![innocent2, full_item]),
+            &cfg,
+        )
+        .unwrap();
+        let full_err = start_workflow_batch(
+            &fx.pool,
+            StatementLog::Off,
+            None,
+            &full_batch,
+            StartMode::Fresh,
+        )
+        .await
+        .expect_err("batch must fail on RunLimitFull");
+        assert!(matches!(
+            full_err,
+            StartWorkflowError::RunLimitFull {
+                item_index: 1,
+                run_limit_id,
+                ..
+            } if run_limit_id == fx.refuse_limit_id
+        ));
+
+        let after_full_runs: i64 = fx
+            .db
+            .client()
+            .query_one("SELECT count(*) FROM horsies_workflow_runs", &[])
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(
+            after_full_runs, before_runs,
+            "RunLimitFull must roll back whole batch"
+        );
+
+        fx.pool.close();
+        fx.db.drop().await;
     }
 
-    /// A failure that cannot clear is not resent: a schema install refused
-    /// for its data, and a start refused for its spec.
-    #[test]
-    fn a_failure_that_cannot_clear_is_not_resent() {
-        for failure in [
-            ClientStartError::SchemaInstall(BrokerError::InvalidWorkflowNodeStatus),
-            ClientStartError::Start(WorkflowError::Validation("refused".to_owned())),
-        ] {
-            assert!(!failure.is_retryable(), "{failure:?}");
+    #[tokio::test]
+    async fn keyed_workflow_start_once_zero_positive_forever_conflict_and_six_way_concurrent_race()
+    {
+        let fx = setup_workflow_fixture().await;
+        let cfg = PrepareWorkflowStartConfig::default();
 
-            let (result, waits, runs) = resend_over(true, vec![Err(failure)]);
+        // A. Once(key, keep = 0): replays while open, conflicts on different input, moves after end.
+        let mut zero_item = WorkflowStartItem::new(
+            "wf.durable",
+            Some(1),
+            fx.period_class_id,
+            b"{\"z\":1}".to_vec(),
+        );
+        zero_item.once = Some(SendOnce::new("keep-zero", 0).unwrap());
+        let p1 = prepare_workflow_start(&zero_item, &cfg).unwrap();
+        let a1 = start_workflow(&fx.pool, StatementLog::Off, None, &p1, StartMode::Fresh)
+            .await
+            .unwrap();
+        let run1 = match a1.item {
+            StartWorkflowItemOutcome::Started {
+                workflow_run_id, ..
+            } => workflow_run_id,
+            other => panic!("expected Started, got {other:?}"),
+        };
 
-            assert!(result.is_err(), "{result:?}");
-            assert_eq!(runs, 1);
-            assert!(waits.is_empty());
+        let p1_replay = prepare_workflow_start(&zero_item, &cfg).unwrap();
+        let a1_replay = start_workflow(
+            &fx.pool,
+            StatementLog::Off,
+            None,
+            &p1_replay,
+            StartMode::Fresh,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            a1_replay.item,
+            StartWorkflowItemOutcome::Replayed {
+                workflow_run_id: run1,
+                end_kind: None,
+                kept_until: None,
+            }
+        );
+
+        let mut zero_conflict = zero_item.clone();
+        zero_conflict.plain_input = b"{\"z\":2}".to_vec();
+        let p_conflict = prepare_workflow_start(&zero_conflict, &cfg).unwrap();
+        let err = start_workflow(
+            &fx.pool,
+            StatementLog::Off,
+            None,
+            &p_conflict,
+            StartMode::Fresh,
+        )
+        .await
+        .expect_err("different input must KeyConflict");
+        assert!(matches!(
+            err,
+            StartWorkflowError::KeyConflict {
+                existing_workflow_run_id,
+                ..
+            } if existing_workflow_run_id == run1
+        ));
+
+        // End run1 via horsies_end_workflow_run -> keep=0 expires immediately -> key moves to run2!
+        let end_status: String = fx
+            .db
+            .client()
+            .query_one(
+                "SELECT write_status FROM horsies_end_workflow_run($1, $2, 7::smallint)",
+                &[&run1, &fx.period_class_id],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(end_status, "ENDED");
+
+        let p2 = prepare_workflow_start(&zero_conflict, &cfg).unwrap();
+        let a2 = start_workflow(&fx.pool, StatementLog::Off, None, &p2, StartMode::Fresh)
+            .await
+            .expect("expired keep=0 key must move to new workflow run");
+        match a2.item {
+            StartWorkflowItemOutcome::Started {
+                workflow_run_id, ..
+            } => {
+                assert_ne!(workflow_run_id, run1);
+            }
+            other => panic!("expected Started new run, got {other:?}"),
         }
+
+        // B. Once(key, keep = 3600): replays after end with end_kind=1 & finite kept_until.
+        let mut pos_item = WorkflowStartItem::new(
+            "wf.durable",
+            Some(1),
+            fx.period_class_id,
+            b"{\"p\":1}".to_vec(),
+        );
+        pos_item.once = Some(SendOnce::new("keep-pos", 3600).unwrap());
+        let p_pos = prepare_workflow_start(&pos_item, &cfg).unwrap();
+        let pos_id =
+            match start_workflow(&fx.pool, StatementLog::Off, None, &p_pos, StartMode::Fresh)
+                .await
+                .unwrap()
+                .item
+            {
+                StartWorkflowItemOutcome::Started {
+                    workflow_run_id, ..
+                } => workflow_run_id,
+                other => panic!("expected Started, got {other:?}"),
+            };
+        let _ = fx
+            .db
+            .client()
+            .query_one(
+                "SELECT write_status FROM horsies_end_workflow_run($1, $2, 7::smallint)",
+                &[&pos_id, &fx.period_class_id],
+            )
+            .await
+            .unwrap();
+        let p_pos_rep = prepare_workflow_start(&pos_item, &cfg).unwrap();
+        match start_workflow(
+            &fx.pool,
+            StatementLog::Off,
+            None,
+            &p_pos_rep,
+            StartMode::Fresh,
+        )
+        .await
+        .unwrap()
+        .item
+        {
+            StartWorkflowItemOutcome::Replayed {
+                workflow_run_id,
+                end_kind,
+                kept_until,
+            } => {
+                assert_eq!(workflow_run_id, pos_id);
+                assert_eq!(end_kind, Some(1));
+                assert!(kept_until.is_some());
+            }
+            other => panic!("expected Replayed with finite kept_until, got {other:?}"),
+        }
+
+        // C. Once.forever(key): keep IS NULL -> expires_at = 'infinity' on end!
+        let mut forever_item = WorkflowStartItem::new(
+            "wf.graph",
+            Some(1),
+            fx.period_class_id,
+            b"{\"f\":1}".to_vec(),
+        );
+        forever_item.once = Some(SendOnce::forever("keep-forever").unwrap());
+        let p_for = prepare_workflow_start(&forever_item, &cfg).unwrap();
+        let for_digest = p_for.once.as_ref().unwrap().key_digest;
+        let for_id =
+            match start_workflow(&fx.pool, StatementLog::Off, None, &p_for, StartMode::Fresh)
+                .await
+                .unwrap()
+                .item
+            {
+                StartWorkflowItemOutcome::Started {
+                    workflow_run_id, ..
+                } => workflow_run_id,
+                other => panic!("expected Started, got {other:?}"),
+            };
+        let _ = fx
+            .db
+            .client()
+            .query_one(
+                "SELECT write_status FROM horsies_end_workflow_run($1, $2, 7::smallint)",
+                &[&for_id, &fx.period_class_id],
+            )
+            .await
+            .unwrap();
+
+        let is_inf: bool = fx
+            .db
+            .client()
+            .query_one(
+                "SELECT (expires_at = 'infinity'::timestamptz) AND (keep IS NULL) \
+                 FROM horsies_idempotency_keys WHERE key_digest = $1",
+                &[&for_digest],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert!(is_inf, "Once.forever must set expires_at = 'infinity'");
+
+        let p_for_rep = prepare_workflow_start(&forever_item, &cfg).unwrap();
+        assert_eq!(
+            start_workflow(
+                &fx.pool,
+                StatementLog::Off,
+                None,
+                &p_for_rep,
+                StartMode::Fresh
+            )
+            .await
+            .unwrap()
+            .item,
+            StartWorkflowItemOutcome::Replayed {
+                workflow_run_id: for_id,
+                end_kind: Some(1),
+                kept_until: None,
+            }
+        );
+
+        // D. 6-way concurrent same-key race commits exactly once.
+        let mut handles = Vec::new();
+        for _ in 0..6 {
+            let pool = Arc::clone(&fx.pool);
+            let mut race_item = WorkflowStartItem::new(
+                "wf.durable",
+                Some(1),
+                fx.period_class_id,
+                b"{\"race\":true}".to_vec(),
+            );
+            race_item.once = Some(SendOnce::new("race-6-way", 3600).unwrap());
+            let prepared = prepare_workflow_start(&race_item, &cfg).unwrap();
+            handles.push(tokio::spawn(async move {
+                start_workflow(&pool, StatementLog::Off, None, &prepared, StartMode::Fresh).await
+            }));
+        }
+
+        let mut started_count = 0_usize;
+        let mut replayed_count = 0_usize;
+        let mut seen_ids = HashSet::new();
+        for h in handles {
+            let ans = h.await.unwrap().expect("concurrent caller must succeed");
+            match ans.item {
+                StartWorkflowItemOutcome::Started {
+                    workflow_run_id, ..
+                } => {
+                    started_count += 1;
+                    seen_ids.insert(workflow_run_id);
+                }
+                StartWorkflowItemOutcome::Replayed {
+                    workflow_run_id, ..
+                } => {
+                    replayed_count += 1;
+                    seen_ids.insert(workflow_run_id);
+                }
+            }
+        }
+        assert_eq!(started_count, 1, "exactly 1 winner must commit");
+        assert_eq!(replayed_count, 5, "all other 5 callers must replay");
+        assert_eq!(
+            seen_ids.len(),
+            1,
+            "all 6 callers must observe the exact same workflow_run_id"
+        );
+
+        fx.pool.close();
+        fx.db.drop().await;
     }
 
-    #[test]
-    fn the_retry_wait_doubles_up_to_its_bound() {
-        assert_eq!(retry_wait(0), Duration::from_millis(200));
-        assert_eq!(retry_wait(1), Duration::from_millis(400));
-        assert_eq!(retry_wait(2), Duration::from_millis(800));
-        assert_eq!(retry_wait(4), Duration::from_millis(2_000));
+    #[tokio::test]
+    async fn workflow_run_limits_wait_refuse_delayed_arrival_and_end_promotion() {
+        let fx = setup_workflow_fixture().await;
+        let cfg = PrepareWorkflowStartConfig::default();
+
+        // A. WAIT limit (max_open = 2): 2 holders + 1 waiter promoted when holder 1 ends.
+        let mut wait_ids = Vec::new();
+        for i in 0..3 {
+            let mut item = WorkflowStartItem::new(
+                "wf.wait_limited",
+                Some(1),
+                fx.period_class_id,
+                format!(r#"{{"i":{i}}}"#).into_bytes(),
+            );
+            item.declared_run_limit = Some(DeclaredRunLimit::whole("wf.wait_limit"));
+            if i == 2 {
+                item.deadline = Some(WorkflowStartDeadline::AfterDue(Duration::from_secs(600)));
+            }
+            let prep = prepare_workflow_start(&item, &cfg).unwrap();
+            let ans = start_workflow(&fx.pool, StatementLog::Off, None, &prep, StartMode::Fresh)
+                .await
+                .expect("start wait-limited workflow");
+            match ans.item {
+                StartWorkflowItemOutcome::Started {
+                    workflow_run_id,
+                    limit,
+                    ..
+                } => {
+                    if i < 2 {
+                        assert!(matches!(
+                            limit,
+                            StartLimitDisposition::HoldsPlace { run_limit_id, .. }
+                                if run_limit_id == fx.wait_limit_id
+                        ));
+                    } else {
+                        assert!(matches!(
+                            limit,
+                            StartLimitDisposition::WaitingForPlace { run_limit_id, wait_seq }
+                                if run_limit_id == fx.wait_limit_id && wait_seq >= 1
+                        ));
+                    }
+                    wait_ids.push(workflow_run_id);
+                }
+                other => panic!("unexpected outcome {other:?}"),
+            }
+        }
+
+        // Waiter (wait_ids[2]) is in state 6 with deadline stored on wake_up_queue.
+        let waiter_row = fx
+            .db
+            .client()
+            .query_one(
+                "SELECT state, limit_wait_seq, deadline FROM horsies_wake_up_queue WHERE workflow_run_id = $1",
+                &[&wait_ids[2]],
+            )
+            .await
+            .unwrap();
+        assert_eq!(waiter_row.get::<_, i16>("state"), 6);
+        assert!(waiter_row.get::<_, Option<i64>>("limit_wait_seq").is_some());
+        assert!(waiter_row
+            .get::<_, Option<DateTime<Utc>>>("deadline")
+            .is_some());
+
+        // End holder 0 -> waiter 2 automatically promoted to state 1 with cleared deadline & wait_seq!
+        let _ = fx
+            .db
+            .client()
+            .query_one(
+                "SELECT write_status FROM horsies_end_workflow_run($1, $2, 7::smallint)",
+                &[&wait_ids[0], &fx.period_class_id],
+            )
+            .await
+            .unwrap();
+        let promoted_row = fx
+            .db
+            .client()
+            .query_one(
+                "SELECT state, limit_wait_seq, deadline FROM horsies_wake_up_queue WHERE workflow_run_id = $1",
+                &[&wait_ids[2]],
+            )
+            .await
+            .unwrap();
+        assert_eq!(promoted_row.get::<_, i16>("state"), 1);
+        assert_eq!(promoted_row.get::<_, Option<i64>>("limit_wait_seq"), None);
+        assert_eq!(
+            promoted_row.get::<_, Option<DateTime<Utc>>>("deadline"),
+            None
+        );
+
+        // B. REFUSE limit (max_open = 1): immediate 2nd start fails with RunLimitFull & writes nothing.
+        let mut r1 = WorkflowStartItem::new(
+            "wf.refuse_limited",
+            Some(1),
+            fx.period_class_id,
+            b"{\"r\":1}".to_vec(),
+        );
+        r1.declared_run_limit = Some(DeclaredRunLimit::whole("wf.refuse_limit"));
+        let r1_prep = prepare_workflow_start(&r1, &cfg).unwrap();
+        let _ = start_workflow(
+            &fx.pool,
+            StatementLog::Off,
+            None,
+            &r1_prep,
+            StartMode::Fresh,
+        )
+        .await
+        .expect("first REFUSE holder commits");
+
+        let count_before: i64 = fx
+            .db
+            .client()
+            .query_one("SELECT count(*) FROM horsies_workflow_runs", &[])
+            .await
+            .unwrap()
+            .get(0);
+        let r2_prep = prepare_workflow_start(&r1, &cfg).unwrap();
+        let err = start_workflow(
+            &fx.pool,
+            StatementLog::Off,
+            None,
+            &r2_prep,
+            StartMode::Fresh,
+        )
+        .await
+        .expect_err("second REFUSE start must fail");
+        assert!(matches!(err, StartWorkflowError::RunLimitFull { .. }));
+        let count_after: i64 = fx
+            .db
+            .client()
+            .query_one("SELECT count(*) FROM horsies_workflow_runs", &[])
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(count_before, count_after, "RunLimitFull must write 0 rows");
+
+        // C. Delayed REFUSE limited start enters state 7, then arrival pass ends it cancelled (cause 23).
+        let mut delayed_refuse = r1.clone();
+        delayed_refuse.due = WorkflowStartDue::AfterDelay(Duration::from_secs(300));
+        let d_prep = prepare_workflow_start(&delayed_refuse, &cfg).unwrap();
+        let d_ans = start_workflow(&fx.pool, StatementLog::Off, None, &d_prep, StartMode::Fresh)
+            .await
+            .expect("delayed limited start enters state 7");
+        let delayed_id = match d_ans.item {
+            StartWorkflowItemOutcome::Started {
+                workflow_run_id,
+                limit,
+                ..
+            } => {
+                assert!(matches!(
+                    limit,
+                    StartLimitDisposition::ArrivesWhenDue { .. }
+                ));
+                workflow_run_id
+            }
+            other => panic!("expected ArrivesWhenDue, got {other:?}"),
+        };
+
+        // Make delayed entry due now so run_workflow_arrival_pass processes it.
+        fx.db
+            .client()
+            .execute(
+                "UPDATE horsies_wake_up_queue \
+                 SET due_at = horsies_now() - interval '1 second', \
+                     arrives_at = horsies_now() - interval '1 second' \
+                 WHERE workflow_run_id = $1",
+                &[&delayed_id],
+            )
+            .await
+            .unwrap();
+
+        let report = run_workflow_arrival_pass(&fx.pool, StatementLog::Off, 16)
+            .await
+            .expect("workflow arrival pass");
+        assert_eq!(report.refused_ended, 1);
+
+        let ended_detail = read_workflow_run(
+            &fx.pool,
+            StatementLog::Off,
+            delayed_id,
+            Some(fx.period_class_id),
+            None,
+        )
+        .await
+        .unwrap();
+        match ended_detail {
+            WorkflowReadOutcome::Found(detail) => {
+                assert_eq!(detail.run.state, WorkflowRunState::Cancelled);
+                assert!(detail.live_wake_up.is_none());
+            }
+            other => panic!("expected Found cancelled run, got {other:?}"),
+        }
+
+        let events = read_workflow_run_events(
+            &fx.pool,
+            StatementLog::Off,
+            delayed_id,
+            Some(fx.period_class_id),
+        )
+        .await
+        .unwrap();
+        match events {
+            WorkflowReadOutcome::Found(evs) => {
+                assert_eq!(evs.len(), 1);
+                assert_eq!(evs[0].kind, WorkflowEventKind::StateChange);
+                assert_eq!(evs[0].code, Some(23));
+            }
+            other => panic!("expected Found events, got {other:?}"),
+        }
+
+        fx.pool.close();
+        fx.db.drop().await;
     }
 
-    #[test]
-    fn a_schema_install_failure_names_the_install() {
-        let error =
-            ClientStartError::SchemaInstall(BrokerError::ConnectionFailed("bad".to_owned()));
-        assert!(error
-            .to_string()
-            .starts_with("Schema initialization failed: "));
+    #[tokio::test]
+    async fn workflow_sql_functions_leaf_name_arm_release_crash_quarantine_and_end() {
+        let fx = setup_workflow_fixture().await;
+        let cfg = PrepareWorkflowStartConfig::default();
+
+        let item =
+            WorkflowStartItem::new("wf.durable", Some(1), fx.period_class_id, b"{}".to_vec());
+        let prep = prepare_workflow_start(&item, &cfg).unwrap();
+        let ans = start_workflow(&fx.pool, StatementLog::Off, None, &prep, StartMode::Fresh)
+            .await
+            .unwrap();
+        let (wf_id, route_id) = match ans.item {
+            StartWorkflowItemOutcome::Started {
+                workflow_run_id,
+                route_id,
+                ..
+            } => (workflow_run_id, route_id),
+            other => panic!("expected Started, got {other:?}"),
+        };
+
+        // 1. horsies_workflow_fact_leaf_name validates table whitelist + period/forever formats.
+        let leaf_period: Option<String> = fx
+            .db
+            .client()
+            .query_one(
+                "SELECT horsies_workflow_fact_leaf_name('horsies_workflow_runs', $1, $2)",
+                &[&fx.period_class_id, &wf_id],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert!(leaf_period.as_deref().is_some_and(
+            |n| n.starts_with(&format!("horsies_workflow_runs_c{}_", fx.period_class_id))
+        ));
+
+        let leaf_forever: Option<String> = fx
+            .db
+            .client()
+            .query_one(
+                "SELECT horsies_workflow_fact_leaf_name('horsies_workflow_runs', $1, $2)",
+                &[&fx.forever_class_id, &wf_id],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(
+            leaf_forever.as_deref(),
+            Some(format!("horsies_workflow_runs_c{}", fx.forever_class_id).as_str())
+        );
+
+        let leaf_bad: Option<String> = fx
+            .db
+            .client()
+            .query_one(
+                "SELECT horsies_workflow_fact_leaf_name('horsies_task_runs', $1, $2)",
+                &[&fx.period_class_id, &wf_id],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(leaf_bad, None);
+
+        // 2. Simulate claim + begin, then clean suspend (ended_how = 1) -> deletes wake_up_queue & writes wake_ups + feed kind 7.
+        fx.db
+            .client()
+            .execute(
+                "UPDATE horsies_wake_up_queue \
+                 SET state = 2, worker_id = $2, claim_generation = 10, claimed_at = horsies_now() \
+                 WHERE workflow_run_id = $1",
+                &[&wf_id, &fx.worker_id],
+            )
+            .await
+            .unwrap();
+        fx.db
+            .client()
+            .execute(
+                "UPDATE horsies_workflow_runs \
+                 SET wake_up_state = 2, wake_up_generation = 10, wake_up_began_at = horsies_now(), wake_up_worker_id = $2 \
+                 WHERE id = $1 AND retention_class_id = $3",
+                &[&wf_id, &fx.worker_id, &fx.period_class_id],
+            )
+            .await
+            .unwrap();
+
+        let rel_suspend: String = fx
+            .db
+            .client()
+            .query_one(
+                "SELECT horsies_release_wake_up($1, $2, $3, 10::bigint, 1::smallint, NULL, NULL, 2)",
+                &[&wf_id, &fx.period_class_id, &fx.worker_id],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(rel_suspend, "SUSPENDED");
+
+        let wq_cnt: i64 = fx
+            .db
+            .client()
+            .query_one(
+                "SELECT count(*) FROM horsies_wake_up_queue WHERE workflow_run_id = $1",
+                &[&wf_id],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(wq_cnt, 0);
+
+        // 3. Re-arm via horsies_arm_wake_up, then simulate blamed crash (ended_how = 8) hitting crash_limit = 1 -> QUARANTINED!
+        let armed: String = fx
+            .db
+            .client()
+            .query_one(
+                "SELECT horsies_arm_wake_up($1, $2, $3, 50::smallint, horsies_now())",
+                &[&wf_id, &fx.period_class_id, &route_id],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(armed, "ARMED");
+
+        fx.db
+            .client()
+            .execute(
+                "UPDATE horsies_wake_up_queue \
+                 SET state = 2, worker_id = $2, claim_generation = 11, claimed_at = horsies_now() \
+                 WHERE workflow_run_id = $1",
+                &[&wf_id, &fx.worker_id],
+            )
+            .await
+            .unwrap();
+        fx.db
+            .client()
+            .execute(
+                "UPDATE horsies_workflow_runs \
+                 SET wake_up_state = 2, wake_up_generation = 11, wake_up_began_at = horsies_now(), wake_up_worker_id = $2 \
+                 WHERE id = $1 AND retention_class_id = $3",
+                &[&wf_id, &fx.worker_id, &fx.period_class_id],
+            )
+            .await
+            .unwrap();
+
+        let rel_crash: String = fx
+            .db
+            .client()
+            .query_one(
+                "SELECT horsies_release_wake_up($1, $2, $3, 11::bigint, 8::smallint, 1::smallint, 11, 0, NULL, NULL, 1::smallint, '\\x0102'::bytea)",
+                &[&wf_id, &fx.period_class_id, &fx.worker_id],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(rel_crash, "QUARANTINED");
+
+        let q_cnt: i64 = fx
+            .db
+            .client()
+            .query_one(
+                "SELECT count(*) FROM horsies_workflow_run_quarantines WHERE workflow_run_id = $1 AND quarantine_reason = 4",
+                &[&wf_id],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(q_cnt, 1);
+
+        // 4. End quarantined run via horsies_end_workflow_run -> cleans quarantine row & idempotent on repeat.
+        let end1: String = fx
+            .db
+            .client()
+            .query_one(
+                "SELECT write_status FROM horsies_end_workflow_run($1, $2, 8::smallint, NULL, NULL, 0, '\\x00'::bytea)",
+                &[&wf_id, &fx.period_class_id],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(end1, "ENDED");
+
+        let q_after: i64 = fx
+            .db
+            .client()
+            .query_one(
+                "SELECT count(*) FROM horsies_workflow_run_quarantines WHERE workflow_run_id = $1",
+                &[&wf_id],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(q_after, 0);
+
+        let end2: String = fx
+            .db
+            .client()
+            .query_one(
+                "SELECT write_status FROM horsies_end_workflow_run($1, $2, 8::smallint)",
+                &[&wf_id, &fx.period_class_id],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(end2, "ALREADY_ENDED");
+
+        let end3: String = fx
+            .db
+            .client()
+            .query_one(
+                "SELECT write_status FROM horsies_end_workflow_run($1, $2, 7::smallint)",
+                &[&wf_id, &fx.period_class_id],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(end3, "ALREADY_ENDED_OTHER_STATE");
+
+        fx.pool.close();
+        fx.db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn workflow_repeat_lost_reply_repair_and_outcome_unknown_round_trip() {
+        let fx = setup_workflow_fixture().await;
+        let cfg = PrepareWorkflowStartConfig::default();
+
+        // 1. OutcomeUnknownWorkflowStart & OutcomeUnknownWorkflowStartBatch text round-trip.
+        let mut item = WorkflowStartItem::new(
+            "wf.graph",
+            Some(1),
+            fx.period_class_id,
+            b"{\"rep\":1}".to_vec(),
+        );
+        item.once = Some(SendOnce::forever("repeat-key-1").unwrap());
+        let prep = prepare_workflow_start(&item, &cfg).unwrap();
+
+        let tok = OutcomeUnknownWorkflowStart {
+            start: prep.clone(),
+        };
+        let tok_text = tok.to_text().unwrap();
+        assert!(tok_text.starts_with("ou_"));
+        assert_eq!(OutcomeUnknownWorkflowStart::parse(&tok_text).unwrap(), tok);
+        assert!(OutcomeUnknownWorkflowStartBatch::parse(&tok_text).is_err());
+
+        // 2. Repeat when first call DID NOT commit (open range) -> commits now (first_call_committed = false).
+        let rep1 = repeat_workflow_start(&fx.pool, StatementLog::Off, None, &prep)
+            .await
+            .expect("repeat commits uncommitted workflow");
+        let committed_id = match rep1 {
+            RepeatOutcome::Repaired {
+                first_call_committed,
+                answer,
+            } => {
+                assert!(!first_call_committed);
+                match answer.item {
+                    StartWorkflowItemOutcome::Started {
+                        workflow_run_id, ..
+                    } => workflow_run_id,
+                    other => panic!("expected Started, got {other:?}"),
+                }
+            }
+            other => panic!("expected Repaired, got {other:?}"),
+        };
+
+        // 3. Repeat again when first call ALREADY committed -> probes leaf, returns first_call_committed = true!
+        let rep2 = repeat_workflow_start(&fx.pool, StatementLog::Off, None, &prep)
+            .await
+            .expect("repeat repairs already-committed workflow");
+        match rep2 {
+            RepeatOutcome::Repaired {
+                first_call_committed,
+                answer,
+            } => {
+                assert!(first_call_committed);
+                match answer.item {
+                    StartWorkflowItemOutcome::Started {
+                        workflow_run_id,
+                        form,
+                        version,
+                        ..
+                    } => {
+                        assert_eq!(workflow_run_id, committed_id);
+                        assert_eq!(form, WorkflowForm::Graph);
+                        assert_eq!(version, 1);
+                    }
+                    other => panic!("expected Started from committed probe, got {other:?}"),
+                }
+            }
+            other => panic!("expected Repaired(true), got {other:?}"),
+        }
+
+        // 4. Batch repeat round-trip + absent closed range -> RefusedFirstCallNotCommitted,
+        //    then purged -> OutcomeUnknowable.
+        let past_day = Utc::now() - chrono::TimeDelta::days(120);
+        let covered = covered_workflow_range(&fx.pool, fx.period_class_id, past_day).await;
+        let mut past_item = WorkflowStartItem::new(
+            "wf.durable",
+            Some(1),
+            fx.period_class_id,
+            b"{\"past\":true}".to_vec(),
+        );
+        // Mint a valid UUIDv7 inside the covered past range.
+        let mut gen = crate::core::history::identity::uuid7::MonotonicUuid7Generator::new(
+            move || past_day.timestamp_millis(),
+            || 42,
+        );
+        past_item.workflow_run_id = Some(gen.mint().unwrap());
+        let past_batch =
+            prepare_workflow_start_batch(&WorkflowStartBatch::new(vec![past_item]), &cfg).unwrap();
+
+        let batch_tok = OutcomeUnknownWorkflowStartBatch {
+            batch: past_batch.clone(),
+        };
+        let batch_text = batch_tok.to_text().unwrap();
+        assert_eq!(
+            OutcomeUnknownWorkflowStartBatch::parse(&batch_text).unwrap(),
+            batch_tok
+        );
+
+        // Close range (state = 2, purged_at IS NULL) -> RefusedFirstCallNotCommitted.
+        fx.db
+            .client()
+            .execute(
+                "UPDATE horsies_partition_ranges SET state = 2, closed_at = horsies_now() WHERE range_id = $1",
+                &[&covered.range_id],
+            )
+            .await
+            .unwrap();
+        let rep_closed =
+            repeat_workflow_start_batch(&fx.pool, StatementLog::Off, None, &past_batch)
+                .await
+                .unwrap();
+        assert_eq!(
+            rep_closed,
+            RepeatOutcome::RefusedFirstCallNotCommitted {
+                retention_class_id: fx.period_class_id,
+                range_id: covered.range_id,
+            }
+        );
+
+        // Mark range purged -> OutcomeUnknowable.
+        fx.db
+            .client()
+            .execute(
+                "UPDATE horsies_partition_ranges SET purged_at = horsies_now() WHERE range_id = $1",
+                &[&covered.range_id],
+            )
+            .await
+            .unwrap();
+        let rep_purged =
+            repeat_workflow_start_batch(&fx.pool, StatementLog::Off, None, &past_batch)
+                .await
+                .unwrap();
+        assert_eq!(
+            rep_purged,
+            RepeatOutcome::OutcomeUnknowable {
+                retention_class_id: fx.period_class_id,
+                range_id: covered.range_id,
+            }
+        );
+
+        fx.pool.close();
+        fx.db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn limit_wait_cycle_with_registered_workflow_versions_rejects_cycle_and_accepts_tree() {
+        let db = TestDatabase::create().await;
+        let mut client = crate::test_support::connect(db.url()).await;
+
+        let wf_rc = RetentionClassDeclaration {
+            family: RetentionFamily::Workflow,
+            kind: RetentionKind::Period { days: 14 },
+        };
+
+        // 1. Valid creates-and-waits tree using RunLimitScope::CreatingRun -> ACCEPTED!
+        let mut tree_decl = WorkflowDefinitionDecl::durable_function(
+            "wf.tree_parent",
+            WorkflowVersionNumber::new(1).unwrap(),
+            ExecutionMode::SharedAsync,
+            "default",
+            wf_rc,
+        );
+        tree_decl.run_limit = Some(RunLimitBinding {
+            limit_name: "lim.tree".to_owned(),
+            scope: RunLimitScope::CreatingRun,
+        });
+        tree_decl
+            .step_definitions
+            .push(WaitTarget::Workflow("wf.tree_parent".to_owned()));
+
+        let ok_req = RegistrationRequest {
+            worker: WorkerIdentity {
+                pid: 5150,
+                hostname: "cycle-host".to_owned(),
+                process_name: "cycle-worker".to_owned(),
+                capabilities: vec![1],
+            },
+            prefetch_buffer: 0,
+            retention_classes: vec![wf_rc],
+            error_codes: vec![],
+            queues: vec![QueueDeclaration {
+                name: "default".to_owned(),
+                priority: 50,
+                permit_limit: None,
+                stripe_count: None,
+            }],
+            run_limits: vec![
+                RunLimitDeclaration {
+                    name: "lim.tree".to_owned(),
+                    initial_max_open: 4,
+                    place_reuse_after: None,
+                    when_full: RunLimitWhenFull::Wait,
+                },
+                RunLimitDeclaration {
+                    name: "lim.cycle".to_owned(),
+                    initial_max_open: 4,
+                    place_reuse_after: None,
+                    when_full: RunLimitWhenFull::Wait,
+                },
+            ],
+            tasks: vec![],
+            workflows: vec![tree_decl.to_workflow_declaration().unwrap()],
+            workflow_versions: vec![tree_decl.to_workflow_version_declaration().unwrap()],
+            code_schedules: vec![],
+            cluster_settings: ClusterSettingsDeclaration {
+                stored_value_limit: 8_388_608,
+                cluster_cap: None,
+                cluster_cap_stripes: None,
+                worker_snapshot_days: 7,
+                incident_record_days: 30,
+                request_record_days: 1,
+                batches_at_once: 4,
+            },
+        };
+        let ids = register_worker(&mut client, &ok_req)
+            .await
+            .expect("valid CreatingRun tree must register cleanly");
+        let class_id = *ids.retention_classes.get(&wf_rc).unwrap();
+
+        let cycle_after_tree: Option<String> = client
+            .query_one("SELECT horsies_limit_wait_cycle()", &[])
+            .await
+            .unwrap()
+            .get(0);
+        assert!(cycle_after_tree.is_none());
+
+        // Start a root run of the valid tree workflow to confirm end-to-end usability.
+        let pool = core_pool_for_test_url(db.url());
+        ensure_partition_coverage(&pool, StatementLog::Off, &CoverageOptions::default())
+            .await
+            .unwrap();
+        let mut start_item =
+            WorkflowStartItem::new("wf.tree_parent", Some(1), class_id, b"{}".to_vec());
+        start_item.declared_run_limit = Some(DeclaredRunLimit::creating_run("lim.tree", None));
+        let prep =
+            prepare_workflow_start(&start_item, &PrepareWorkflowStartConfig::default()).unwrap();
+        let started = start_workflow(&pool, StatementLog::Off, None, &prep, StartMode::Fresh)
+            .await
+            .expect("start registered tree workflow");
+        assert!(matches!(
+            started.item,
+            StartWorkflowItemOutcome::Started { .. }
+        ));
+
+        // 2. Non-tree cycle (WholeLimit self-wait via step_definitions) -> REJECTED!
+        let mut bad_decl = WorkflowDefinitionDecl::durable_function(
+            "wf.bad_cycle",
+            WorkflowVersionNumber::new(1).unwrap(),
+            ExecutionMode::SharedAsync,
+            "default",
+            wf_rc,
+        );
+        bad_decl.run_limit = Some(RunLimitBinding {
+            limit_name: "lim.cycle".to_owned(),
+            scope: RunLimitScope::WholeLimit,
+        });
+        bad_decl
+            .step_definitions
+            .push(WaitTarget::Workflow("wf.bad_cycle".to_owned()));
+
+        let bad_req = RegistrationRequest {
+            worker: WorkerIdentity {
+                pid: 5151,
+                hostname: "cycle-host".to_owned(),
+                process_name: "cycle-worker-2".to_owned(),
+                capabilities: vec![1],
+            },
+            workflows: vec![bad_decl.to_workflow_declaration().unwrap()],
+            workflow_versions: vec![bad_decl.to_workflow_version_declaration().unwrap()],
+            ..ok_req
+        };
+        let err = register_worker(&mut client, &bad_req)
+            .await
+            .expect_err("WholeLimit cycle must be rejected by horsies_limit_wait_cycle()");
+        assert!(matches!(
+            err,
+            RegistrationError::RunLimitWaitCycle { ref cycle } if cycle.contains("lim.cycle -> lim.cycle")
+        ));
+
+        pool.close();
+        db.drop().await;
     }
 }

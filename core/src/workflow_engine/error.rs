@@ -1,83 +1,81 @@
-use crate::broker::BrokerError;
+//! Errors produced by workflow engine operations.
+
 use uuid::Uuid;
 
+use crate::broker::BrokerError;
 use crate::core::history::errors::HistoryLeafRefusal;
-
-use crate::workflow_engine::child_spec::ChildSpecUnavailable;
-use crate::workflow_engine::steps::StepContractError;
+use crate::core::workflow::WorkflowDefinitionError;
 
 /// Errors produced by workflow engine operations.
 #[derive(Debug, thiserror::Error)]
 pub enum WorkflowError {
-    /// Broker-level error (enqueue, claim, etc.), and the failures of the
-    /// workflow steps on the core statement layer (`BrokerError::Statement`,
-    /// `BrokerError::PoolSettings`).
+    /// Broker-level error (connection, statement, pool, schema).
     #[error("broker error: {0}")]
     Broker(#[from] BrokerError),
 
-    /// JSON serialization/deserialization error.
-    #[error("serialization error: {0}")]
-    Serialization(#[from] serde_json::Error),
+    /// Workflow run not found in the database.
+    #[error("workflow run not found: {workflow_run_id}")]
+    WorkflowNotFound { workflow_run_id: Uuid },
 
-    /// Workflow not found in the database.
-    #[error("workflow not found: {workflow_id}")]
-    WorkflowNotFound { workflow_id: Uuid },
-
-    /// Unrecognized status string from the database.
-    #[error("invalid status: {0}")]
+    /// Unrecognized state or code stored in the database.
+    #[error("invalid stored workflow state: {0}")]
     InvalidStatus(String),
 
-    /// Workflow validation error (unresolved queue, invalid node config, etc.).
+    /// Workflow declaration or start validation error.
     #[error("workflow validation error: {0}")]
     Validation(String),
 
-    /// A row of a workflow step function that breaks the outcome contract of
-    /// its function. Not retryable: the same call meets it again.
-    #[error("workflow step contract: {0}")]
-    StepContract(#[from] StepContractError),
-
-    /// The client's child spec source gave no answer for a child that a step
-    /// builds; the step rolled back.
-    #[error("child spec source: {0}")]
-    ChildSpecSource(#[from] ChildSpecUnavailable),
+    /// Typed workflow definition validation refusal.
+    #[error(transparent)]
+    Definition(#[from] WorkflowDefinitionError),
 }
 
 impl WorkflowError {
-    /// Whether the condition may clear, so the same call can succeed later. Pure.
-    ///
-    /// - `Broker`: the broker error's rule ([`BrokerError::is_retryable`]).
-    /// - `ChildSpecSource`: a build that did not run, yes; an interrupted
-    ///   build or one that raised, no ([`ChildSpecUnavailable::is_retryable`]).
-    /// - Every other variant: no. The same call meets the same stored data,
-    ///   the same refused argument or the same contract break again.
+    /// Whether the condition may clear so the same call can succeed later.
     pub fn is_retryable(&self) -> bool {
         match self {
             Self::Broker(error) => error.is_retryable(),
-            Self::ChildSpecSource(error) => error.is_retryable(),
-            Self::Serialization(_)
-            | Self::WorkflowNotFound { .. }
+            Self::WorkflowNotFound { .. }
             | Self::InvalidStatus(_)
             | Self::Validation(_)
-            | Self::StepContract(_) => false,
+            | Self::Definition(_) => false,
         }
     }
 
-    /// Whether the database refused a statement of the call because a
-    /// history leaf that it needs is missing: the broker error's own
-    /// refusal ([`HistoryLeafRefusal::of_broker_error`]); every other
-    /// variant sent no statement that a history leaf refused. Pure.
+    /// Whether a missing history leaf refused a statement of this call.
     pub(crate) fn history_leaf_refusal(&self) -> HistoryLeafRefusal {
         match self {
             Self::Broker(error) => HistoryLeafRefusal::of_broker_error(error),
-            Self::Serialization(_)
-            | Self::WorkflowNotFound { .. }
+            Self::WorkflowNotFound { .. }
             | Self::InvalidStatus(_)
             | Self::Validation(_)
-            | Self::StepContract(_)
-            | Self::ChildSpecSource(_) => HistoryLeafRefusal::OtherCause,
+            | Self::Definition(_) => HistoryLeafRefusal::OtherCause,
         }
     }
 }
 
 #[cfg(test)]
-mod tests;
+mod tests {
+    use super::*;
+
+    #[test]
+    fn non_broker_workflow_errors_are_not_retryable() {
+        let not_found = WorkflowError::WorkflowNotFound {
+            workflow_run_id: Uuid::nil(),
+        };
+        assert!(!not_found.is_retryable());
+        assert_eq!(
+            not_found.history_leaf_refusal(),
+            HistoryLeafRefusal::OtherCause
+        );
+
+        let validation = WorkflowError::Validation("bad config".to_owned());
+        assert!(!validation.is_retryable());
+    }
+
+    #[test]
+    fn broker_retryability_propagates() {
+        let transient = WorkflowError::Broker(BrokerError::ConnectionFailed("down".to_owned()));
+        assert!(transient.is_retryable());
+    }
+}

@@ -1,100 +1,2400 @@
-//! The reads of a workflow handle on its main core pool, as the Python client's
-//! `WorkflowHandle` sends them (`clients/python/horsies/core/models/workflow/handle.py`):
-//! the status, the wait for the end, the node results, one node result, and the
-//! nodes. Each read returns the stored values as text; the client decodes a result
-//! envelope with its own output type.
+//! 0.9.0 leaf-named workflow reads, monotonic retention-loss absence
+//! classification, `ValueCodec` decoding with `ValueErased`, keyed workflow run
+//! lookups, event history reads, and keyset-paginated workflow run listings.
 //!
-//! The reads write nothing and run no client family check: a read of a database of
-//! another family answers what it stores. The message of a failure starts with the label of the
-//! read's [`HandleOperation`], as Python's handle names it.
+//! Critical query-plan invariants:
+//! - Every by-id query against a partitioned workflow fact leaf table
+//!   (`horsies_workflow_runs_<leaf>`, `horsies_workflow_run_events_<leaf>`)
+//!   names BOTH primary-key columns (`(id, retention_class_id)` or
+//!   `(workflow_run_id, retention_class_id)`) so
+//!   `SET plan_cache_mode = force_generic_plan` always picks an Index Scan on
+//!   an unanalyzed empty leaf and never falls back to a sequential scan.
+//! - Multi-table by-id reads run inside a single `REPEATABLE READ` snapshot
+//!   with savepoint-guarded leaf probes so missing leaves (`42P01`) never abort
+//!   the outer snapshot.
+//! - On miss, `horsies_partition_ranges` is queried in a fresh post-probe
+//!   snapshot so any concurrent purge (`purged_at IS NOT NULL`) or drop
+//!   (`state IN (3, 4, 5)` / `42P01`) monotonically produces
+//!   [`WorkflowAbsenceReason::RunDroppedByRetention`].
 
-use std::time::Duration;
+use std::collections::HashSet;
 
+use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::broker::postgres::PostgresBroker;
-use crate::core::workflow::handle_types::{HandleOperation, HandleResult};
-use crate::core::RunState;
-use crate::workflow_engine::lifecycle::workflow_handle_error;
-use crate::workflow_engine::query::{
-    self, NodeResultRead, NodeResultsRead, NodesRead, WorkflowWait,
+use crate::broker::claims::{is_undefined_table, retention_leaf_name, RetentionClassMeta};
+use crate::broker::core_rows::{
+    checkout_batch, column, first_row, query_in, query_on, query_unnamed_in, roll_back,
+    RowDecodeError, StatementLog,
+};
+use crate::broker::error::BrokerError;
+use crate::broker::registries::WorkflowForm;
+use crate::broker::repeat::{BinaryReader, PageCursorText, TextFormError, TextFormKind};
+use crate::catalog::{
+    EndingTaskPolicy, GraphBuildStage, LimitPlace, PauseReason, QuarantineReason, RunEndKind,
+    WakeUpQueueState, WorkflowCommand, WorkflowEventKind, WorkflowOrigin, WorkflowRunState,
+    WorkflowRunStateCode,
+};
+use crate::core::defaults::{DEFINITION_NAME_MAX_BYTES, KEY_TEXT_PLAIN_MAXIMUM, PAGE_MAXIMUM};
+use crate::core::history::identity::keys::workflow_key_digest;
+use crate::core::history::identity::uuid7::{is_client_uuid7, is_engine_uuid8};
+use crate::core::history::reads::{
+    classify_covering_ranges, validate_page_size, DecodedValue, PageRequestError,
+    RangeAbsenceObservation, TaskAbsenceReason,
+};
+use crate::core::value_codec::{
+    decode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError,
+};
+use crate::db::{
+    CorePool, IsolationLevel, ParameterType, PooledConnection, Row, SqlScript, Transaction,
+    TypedStatement, WorkDeadline,
 };
 
-impl PostgresBroker {
-    /// The status of a workflow: one read (Python `WorkflowHandle.status_async`).
-    ///
-    /// Outcomes: the status; `WORKFLOW_NOT_FOUND`; `STORED_DATA_INVALID` (not retryable) for a
-    /// stored status outside the enum; `DATABASE_OPERATION_FAILED` for a failed read, retryable by the
-    /// core's rule.
-    ///
-    /// Panics: a row that does not decode (a defect).
-    pub async fn workflow_status(&self, workflow_id: Uuid) -> HandleResult<RunState> {
-        query::get_workflow_status(self, workflow_id)
-            .await
-            .map_err(|error| workflow_handle_error(&HandleOperation::Status, error, workflow_id))
+const WORKFLOW_LIST_CURSOR_VERSION: u8 = 1;
+const WORKFLOW_LIST_CURSOR_LIST_TAG: u8 = 4;
+
+static WORKFLOW_READS_CHECKOUT_TAG: TypedStatement =
+    TypedStatement::new("workflow_reads_checkout", "SELECT 1", &[]);
+
+static PROBE_WAKE_UP_QUEUE_BY_ID: TypedStatement = TypedStatement::new(
+    "workflow_reads_probe_wake_up_queue",
+    "SELECT \
+         workflow_run_id, retention_class_id, state, due_at, arrives_at, \
+         claimed_at, parked_at, claim_generation, limit_wait_seq, deadline, \
+         route_id, worker_id, run_limit_id, priority \
+     FROM horsies_wake_up_queue \
+     WHERE workflow_run_id = $1",
+    &[ParameterType::Uuid],
+);
+
+static LOAD_WORKFLOW_RETENTION_CLASSES: TypedStatement = TypedStatement::new(
+    "workflow_reads_load_classes",
+    "SELECT retention_class_id, kind, leaf_days \
+     FROM horsies_retention_classes \
+     WHERE family = 2 \
+       AND ($1::smallint IS NULL OR retention_class_id = $1) \
+     ORDER BY retention_class_id ASC",
+    &[ParameterType::Int2],
+);
+
+static PROBE_WORKFLOW_COVERING_RANGES: TypedStatement = TypedStatement::new(
+    "workflow_reads_probe_covering_ranges",
+    "SELECT p.retention_class_id, p.state, p.purged_at \
+     FROM horsies_partition_ranges p \
+     JOIN horsies_retention_classes rc \
+       ON rc.retention_class_id = p.retention_class_id \
+     WHERE rc.family = 2 \
+       AND rc.kind = 1 \
+       AND ($1::smallint IS NULL OR p.retention_class_id = $1) \
+       AND p.lower_id <= $2 \
+       AND p.upper_id > $2 \
+     ORDER BY p.retention_class_id ASC",
+    &[ParameterType::Int2, ParameterType::Uuid],
+);
+
+static PROBE_WORKFLOW_KEY_ROW: TypedStatement = TypedStatement::new(
+    "workflow_reads_probe_key_row",
+    "SELECT \
+         subject_id, \
+         subject_kind, \
+         state, \
+         end_kind, \
+         CASE WHEN expires_at IS NOT NULL AND isfinite(expires_at) \
+              THEN expires_at \
+              ELSE NULL \
+         END AS kept_until, \
+         (keep IS NULL) AS is_forever, \
+         (state = 1 OR (state = 2 AND expires_at IS NOT NULL AND horsies_clock_timestamp() < expires_at)) AS still_active \
+     FROM horsies_idempotency_keys \
+     WHERE key_digest = $1",
+    &[ParameterType::Uuid],
+);
+
+static LIST_WORKFLOW_RUNS: TypedStatement = TypedStatement::new(
+    "workflow_reads_list_runs",
+    "SELECT \
+         w.id, \
+         w.retention_class_id, \
+         w.workflow_version_id, \
+         wf.name AS workflow_name, \
+         wv.version, \
+         w.form, \
+         w.origin, \
+         w.depth, \
+         w.state, \
+         w.build_stage, \
+         w.started_at, \
+         w.due_at, \
+         w.deadline, \
+         w.ended_at, \
+         w.run_limit_id, \
+         q.state AS wake_up_queue_state \
+     FROM horsies_workflow_runs w \
+     JOIN horsies_workflow_versions wv ON wv.workflow_version_id = w.workflow_version_id \
+     JOIN horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
+     LEFT JOIN horsies_wake_up_queue q ON q.workflow_run_id = w.id \
+     WHERE ($1::text IS NULL OR wf.name = $1) \
+       AND ($2::smallint IS NULL OR wv.version = $2) \
+       AND ($3::smallint IS NULL OR w.form = $3) \
+       AND ($4::smallint IS NULL OR w.state = $4) \
+       AND ($5::smallint IS NULL OR w.retention_class_id = $5) \
+       AND ($6::smallint IS NULL OR w.origin = $6) \
+       AND (NOT $7::boolean OR w.ended_at IS NULL) \
+       AND ($8::uuid IS NULL OR (w.id, w.retention_class_id) < ($8, $9)) \
+     ORDER BY w.id DESC, w.retention_class_id DESC \
+     LIMIT $10",
+    &[
+        ParameterType::Text,
+        ParameterType::Int2,
+        ParameterType::Int2,
+        ParameterType::Int2,
+        ParameterType::Int2,
+        ParameterType::Int2,
+        ParameterType::Bool,
+        ParameterType::Uuid,
+        ParameterType::Int2,
+        ParameterType::Int8,
+    ],
+);
+
+static SAVEPOINT_WF_LEAF_PROBE: SqlScript = SqlScript::new(
+    "workflow_reads_savepoint_leaf",
+    "SAVEPOINT horsies_wf_leaf_probe",
+);
+static RELEASE_SAVEPOINT_WF_LEAF_PROBE: SqlScript = SqlScript::new(
+    "workflow_reads_release_savepoint_leaf",
+    "RELEASE SAVEPOINT horsies_wf_leaf_probe",
+);
+static ROLLBACK_SAVEPOINT_WF_LEAF_PROBE: SqlScript = SqlScript::new(
+    "workflow_reads_rollback_savepoint_leaf",
+    "ROLLBACK TO SAVEPOINT horsies_wf_leaf_probe",
+);
+
+// ---------------------------------------------------------------------------
+// Public read domain types
+// ---------------------------------------------------------------------------
+
+/// Monotonic absence classification for a workflow run lookup by ID.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WorkflowAbsenceReason {
+    /// No workflow run with this ID exists and its covering partition range is
+    /// neither open nor retention-dropped.
+    RunNotFound,
+    /// The workflow run's covering partition leaf was detached, dropped, or
+    /// purged by retention (monotonic once entered).
+    RunDroppedByRetention,
+    /// No workflow run row was found yet, but an open partition range covers
+    /// the ID so a concurrent start may still commit.
+    RunNotFoundMayStillCommit,
+}
+
+impl From<TaskAbsenceReason> for WorkflowAbsenceReason {
+    fn from(reason: TaskAbsenceReason) -> Self {
+        match reason {
+            TaskAbsenceReason::RunNotFound => Self::RunNotFound,
+            TaskAbsenceReason::RunDroppedByRetention => Self::RunDroppedByRetention,
+            TaskAbsenceReason::RunNotFoundMayStillCommit => Self::RunNotFoundMayStillCommit,
+        }
+    }
+}
+
+/// Outcome of any by-id workflow read operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkflowReadOutcome<T> {
+    Found(T),
+    Absent(WorkflowAbsenceReason),
+}
+
+/// Live wake-up queue facts from `horsies_wake_up_queue`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveWakeUpFacts {
+    pub state: WakeUpQueueState,
+    pub due_at: DateTime<Utc>,
+    pub arrives_at: Option<DateTime<Utc>>,
+    pub claimed_at: Option<DateTime<Utc>>,
+    pub parked_at: Option<DateTime<Utc>>,
+    pub claim_generation: Option<i64>,
+    pub limit_wait_seq: Option<i64>,
+    pub deadline: Option<DateTime<Utc>>,
+    pub route_id: i32,
+    pub worker_id: Option<i32>,
+    pub run_limit_id: Option<i32>,
+    pub priority: i16,
+}
+
+/// Stored workflow run record decoded from `horsies_workflow_runs_<leaf>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkflowRunRecord {
+    pub workflow_run_id: Uuid,
+    pub root_workflow_run_id: Uuid,
+    pub parent_workflow_run_id: Option<Uuid>,
+    pub parent_step_seq: Option<i32>,
+    pub workflow_version_id: i32,
+    pub workflow_name: String,
+    pub version: i16,
+    pub form: WorkflowForm,
+    pub retention_class_id: i16,
+    pub origin: WorkflowOrigin,
+    pub depth: i16,
+    pub state: WorkflowRunState,
+    pub state_code: WorkflowRunStateCode,
+    pub allowed_commands: &'static [WorkflowCommand],
+    pub end_kind: Option<RunEndKind>,
+    pub limit_place: LimitPlace,
+    pub build_stage: Option<GraphBuildStage>,
+    pub shape_id: Option<i32>,
+    pub segment: Option<i32>,
+    pub segment_first_seq: Option<i32>,
+    pub open_steps: i32,
+    pub failed_steps: i32,
+    pub next_ended_rank: i32,
+    pub pause_reason: Option<PauseReason>,
+    pub pause_event_seq: Option<i64>,
+    pub quarantine_reason: Option<QuarantineReason>,
+    pub quarantine_event_seq: Option<i64>,
+    pub quarantine_xact_id: Option<i64>,
+    pub intended_end: Option<WorkflowRunState>,
+    pub ending_task_policy: Option<EndingTaskPolicy>,
+    pub pending_version_id: Option<i32>,
+    pub run_limit_id: Option<i32>,
+    pub limit_key_digest: Option<Uuid>,
+    pub request_digest: Uuid,
+    pub key_digest: Option<Uuid>,
+    pub trace_id: Option<Uuid>,
+    pub trace_carrier: Option<String>,
+    pub started_at: DateTime<Utc>,
+    pub due_at: DateTime<Utc>,
+    pub ended_at: Option<DateTime<Utc>>,
+    pub ended_xact_id: Option<i64>,
+    pub ending_started_at: Option<DateTime<Utc>>,
+    pub deadline: Option<DateTime<Utc>>,
+    pub end_window_ends_at: Option<DateTime<Utc>>,
+    pub wake_up_state: i16,
+    pub wake_up_generation: Option<i64>,
+    pub wake_up_began_at: Option<DateTime<Utc>>,
+    pub wake_up_worker_id: Option<i32>,
+    pub wake_up_crash_count: i16,
+    pub wake_up_suspect_count: i16,
+    pub wake_up_placement: i16,
+}
+
+/// Complete detail read for a single workflow run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkflowRunDetail {
+    pub run: WorkflowRunRecord,
+    pub live_wake_up: Option<LiveWakeUpFacts>,
+    pub result_or_error: Option<DecodedValue>,
+}
+
+/// Decoded input payload for a workflow run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkflowRunInputRead {
+    pub workflow_run_id: Uuid,
+    pub root_workflow_run_id: Uuid,
+    pub retention_class_id: i16,
+    pub input: DecodedValue,
+}
+
+/// One event row read from `horsies_workflow_run_events_<leaf>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkflowRunEventRecord {
+    pub workflow_run_id: Uuid,
+    pub seq: i64,
+    pub at: DateTime<Utc>,
+    pub step_seq: Option<i32>,
+    pub kind: WorkflowEventKind,
+    pub code: Option<i16>,
+    pub retention_class_id: i16,
+    pub data: Option<Vec<u8>>,
+    pub operator_reason: Option<String>,
+}
+
+/// Outcome of looking up a workflow run by its idempotency key in
+/// `horsies_idempotency_keys` (`subject_kind = 2`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyedWorkflowRunRead {
+    /// Active key row exists (open, within finite keep window, or `Once.forever`).
+    /// Answers directly from the key row even after the run's fact partition drops.
+    Found {
+        workflow_run_id: Uuid,
+        end_kind: Option<RunEndKind>,
+        kept_until: Option<DateTime<Utc>>,
+        is_forever: bool,
+    },
+    /// No active key row exists for `(workflow_name, key)`.
+    NoKeyRow,
+}
+
+/// Keyset pagination cursor for workflow run listings, encoded as `pc_...` via
+/// [`PageCursorText`] with distinct list tag `4`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct WorkflowListCursor {
+    pub workflow_run_id: Uuid,
+    pub retention_class_id: i16,
+}
+
+impl WorkflowListCursor {
+    /// Encodes this cursor into its canonical `pc_...` opaque text form.
+    pub fn to_text(self) -> Result<String, TextFormError> {
+        let mut payload = Vec::with_capacity(20);
+        payload.push(WORKFLOW_LIST_CURSOR_VERSION);
+        payload.push(WORKFLOW_LIST_CURSOR_LIST_TAG);
+        payload.extend_from_slice(self.workflow_run_id.as_bytes());
+        payload.extend_from_slice(&self.retention_class_id.to_be_bytes());
+        PageCursorText(payload).to_text()
     }
 
-    /// Wait for the end of a workflow, up to `timeout` (none: no limit), with its stored values
-    /// as text (Python `WorkflowHandle.get_async` before its decode). A finished workflow is one
-    /// read; the wait subscribes on the broker's listener, or polls without one.
-    ///
-    /// Outcomes: [`WorkflowWait`]; `STORED_DATA_INVALID` for a stored status outside the enum;
-    /// `DATABASE_OPERATION_FAILED` for a failed read or a listener that stopped during the wait.
-    ///
-    /// Panics: a row that does not decode (a defect).
-    pub async fn wait_workflow_end(
-        &self,
-        workflow_id: Uuid,
-        timeout: Option<Duration>,
-    ) -> HandleResult<WorkflowWait> {
-        query::wait_workflow_end(self, workflow_id, timeout)
-            .await
-            .map_err(|error| workflow_handle_error(&HandleOperation::Get, error, workflow_id))
+    /// Parses a `pc_...` opaque text form back into a [`WorkflowListCursor`].
+    pub fn parse(text: &str) -> Result<Self, PageRequestError> {
+        let wrapped = PageCursorText::parse(text)?;
+        let mut reader = BinaryReader::new(&wrapped.0, TextFormKind::PageCursor);
+        let version = reader.read_u8()?;
+        if version == 0 {
+            return Err(TextFormError::Malformed {
+                expected: TextFormKind::PageCursor,
+                reason: "workflow list cursor version must be >= 1",
+            }
+            .into());
+        }
+        if version > WORKFLOW_LIST_CURSOR_VERSION {
+            return Err(TextFormError::NewerFormat {
+                expected: TextFormKind::PageCursor,
+                version,
+            }
+            .into());
+        }
+        let list_tag = reader.read_u8()?;
+        if list_tag != WORKFLOW_LIST_CURSOR_LIST_TAG {
+            return Err(PageRequestError::CursorOfAnotherList);
+        }
+        let workflow_run_id = reader.read_uuid()?;
+        let retention_class_id = reader.read_i16()?;
+        reader.finish()?;
+        Ok(Self {
+            workflow_run_id,
+            retention_class_id,
+        })
+    }
+}
+
+/// Request for one page of workflow runs (`size` in `1..=PAGE_MAXIMUM`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkflowListPageRequest {
+    pub size: usize,
+    pub after: Option<WorkflowListCursor>,
+    pub workflow_name: Option<String>,
+    pub version: Option<i16>,
+    pub form: Option<WorkflowForm>,
+    pub state: Option<WorkflowRunState>,
+    pub retention_class_id: Option<i16>,
+    pub origin: Option<WorkflowOrigin>,
+    pub open_only: bool,
+}
+
+impl WorkflowListPageRequest {
+    pub fn first(size: usize) -> Result<Self, PageRequestError> {
+        validate_page_size(size)?;
+        Ok(Self {
+            size,
+            after: None,
+            workflow_name: None,
+            version: None,
+            form: None,
+            state: None,
+            retention_class_id: None,
+            origin: None,
+            open_only: false,
+        })
     }
 
-    /// The nodes of a workflow that store a result: one read (Python
-    /// `WorkflowHandle.results_async`).
-    ///
-    /// Outcomes: [`NodeResultsRead`]; `DATABASE_OPERATION_FAILED` for a failed read.
-    ///
-    /// Panics: a row that does not decode (a defect).
-    pub async fn workflow_node_results(&self, workflow_id: Uuid) -> HandleResult<NodeResultsRead> {
-        query::read_workflow_node_results(self, workflow_id)
-            .await
-            .map_err(|error| workflow_handle_error(&HandleOperation::Results, error, workflow_id))
+    pub fn after(cursor: WorkflowListCursor, size: usize) -> Result<Self, PageRequestError> {
+        validate_page_size(size)?;
+        Ok(Self {
+            size,
+            after: Some(cursor),
+            workflow_name: None,
+            version: None,
+            form: None,
+            state: None,
+            retention_class_id: None,
+            origin: None,
+            open_only: false,
+        })
     }
 
-    /// The result of one node: one read (Python `WorkflowHandle.result_for_async`).
-    ///
-    /// Outcomes: [`NodeResultRead`]: the node's stored result, `NotStored` for a node that has none
-    /// yet, `NodeAbsent` for a workflow with no node of this id, `WorkflowAbsent` for an id that no
-    /// workflow has; `DATABASE_OPERATION_FAILED` for a failed read, with a message that names the
-    /// node.
-    ///
-    /// Panics: a row that does not decode (a defect).
-    pub async fn workflow_node_result_read(
-        &self,
-        workflow_id: Uuid,
-        node_id: &str,
-    ) -> HandleResult<NodeResultRead> {
-        query::read_workflow_node_result(self, workflow_id, node_id)
-            .await
-            .map_err(|error| {
-                let operation = HandleOperation::ResultFor {
-                    node_id: node_id.to_owned(),
-                };
-                workflow_handle_error(&operation, error, workflow_id)
+    pub fn validate(&self) -> Result<(), PageRequestError> {
+        validate_page_size(self.size)
+    }
+
+    pub fn with_workflow_name(mut self, name: impl Into<String>) -> Self {
+        self.workflow_name = Some(name.into());
+        self
+    }
+
+    pub fn with_version(mut self, version: i16) -> Self {
+        self.version = Some(version);
+        self
+    }
+
+    pub fn with_form(mut self, form: WorkflowForm) -> Self {
+        self.form = Some(form);
+        self
+    }
+
+    pub fn with_state(mut self, state: WorkflowRunState) -> Self {
+        self.state = Some(state);
+        self
+    }
+
+    pub fn with_retention_class(mut self, retention_class_id: i16) -> Self {
+        self.retention_class_id = Some(retention_class_id);
+        self
+    }
+
+    pub fn with_origin(mut self, origin: WorkflowOrigin) -> Self {
+        self.origin = Some(origin);
+        self
+    }
+
+    pub fn with_open_only(mut self, open_only: bool) -> Self {
+        self.open_only = open_only;
+        self
+    }
+}
+
+/// Compact summary row returned by paginated workflow run listing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkflowListEntry {
+    pub workflow_run_id: Uuid,
+    pub retention_class_id: i16,
+    pub workflow_version_id: i32,
+    pub workflow_name: String,
+    pub version: i16,
+    pub form: WorkflowForm,
+    pub origin: WorkflowOrigin,
+    pub depth: i16,
+    pub state: WorkflowRunState,
+    pub state_code: WorkflowRunStateCode,
+    pub end_kind: Option<RunEndKind>,
+    pub limit_place: LimitPlace,
+    pub build_stage: Option<GraphBuildStage>,
+    pub started_at: DateTime<Utc>,
+    pub due_at: DateTime<Utc>,
+    pub deadline: Option<DateTime<Utc>>,
+    pub ended_at: Option<DateTime<Utc>>,
+}
+
+/// One page of workflow run summary entries with optional keyset cursor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkflowListPage {
+    pub entries: Vec<WorkflowListEntry>,
+    pub next_cursor: Option<WorkflowListCursor>,
+    pub has_more: bool,
+}
+
+/// Errors returned by 0.9.0 workflow read operations.
+#[derive(Debug, thiserror::Error)]
+pub enum WorkflowReadError {
+    #[error(transparent)]
+    Page(#[from] PageRequestError),
+    #[error(
+        "invalid workflow name length: {actual_bytes} bytes (expected 1..={DEFINITION_NAME_MAX_BYTES})"
+    )]
+    InvalidWorkflowName { actual_bytes: usize },
+    #[error(
+        "invalid idempotency key length: {actual_bytes} bytes (expected 1..={KEY_TEXT_PLAIN_MAXIMUM})"
+    )]
+    InvalidKey { actual_bytes: usize },
+    #[error("value codec error: {0}")]
+    Codec(#[from] ValueCodecError),
+    #[error(transparent)]
+    Broker(#[from] BrokerError),
+}
+
+// ---------------------------------------------------------------------------
+// Leaf-named SQL builders (ALWAYS predicate on BOTH primary-key columns)
+// ---------------------------------------------------------------------------
+
+/// Builds the leaf-named by-id query on `horsies_workflow_runs_<leaf>`.
+/// Names both PK columns `(id, retention_class_id)` for generic-plan safety.
+pub(crate) fn build_workflow_run_by_id_sql(leaf_name: &str) -> String {
+    format!(
+        "SELECT \
+             w.id, w.root_workflow_run_id, w.parent_workflow_run_id, w.parent_step_seq, \
+             w.workflow_version_id, wf.name AS workflow_name, wv.version, w.form, \
+             w.retention_class_id, w.origin, w.depth, w.state, \
+             w.build_stage, w.shape_id, w.segment, w.segment_first_seq, \
+             w.open_steps, w.failed_steps, w.next_ended_rank, \
+             w.pause_reason, w.pause_event_seq, \
+             w.quarantine_reason, w.quarantine_event_seq, w.quarantine_xact_id, \
+             w.intended_end, w.ending_task_policy, w.pending_version_id, \
+             w.run_limit_id, w.limit_key_digest, w.request_digest, w.key_digest, \
+             w.trace_id, w.trace_carrier, \
+             w.started_at, w.due_at, w.ended_at, w.ended_xact_id, \
+             w.ending_started_at, w.deadline, w.end_window_ends_at, \
+             w.wake_up_state, w.wake_up_generation, w.wake_up_began_at, \
+             w.wake_up_worker_id, w.wake_up_crash_count, w.wake_up_suspect_count, \
+             w.wake_up_placement, w.result_or_error \
+         FROM {leaf_name} w \
+         JOIN horsies_workflow_versions wv ON wv.workflow_version_id = w.workflow_version_id \
+         JOIN horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
+         WHERE w.id = $1 AND w.retention_class_id = $2"
+    )
+}
+
+/// Builds the leaf-named input read query on `horsies_workflow_runs_<leaf>`.
+/// Names both PK columns `(id, retention_class_id)` for generic-plan safety.
+pub(crate) fn build_workflow_run_input_by_id_sql(leaf_name: &str) -> String {
+    format!(
+        "SELECT w.id, w.root_workflow_run_id, w.retention_class_id, w.input \
+         FROM {leaf_name} w \
+         WHERE w.id = $1 AND w.retention_class_id = $2"
+    )
+}
+
+/// Builds the leaf-named existence probe on `horsies_workflow_runs_<leaf>`.
+/// Names both PK columns `(id, retention_class_id)` for generic-plan safety.
+pub(crate) fn build_workflow_run_exists_by_id_sql(leaf_name: &str) -> String {
+    format!(
+        "SELECT w.id \
+         FROM {leaf_name} w \
+         WHERE w.id = $1 AND w.retention_class_id = $2"
+    )
+}
+
+/// Builds the leaf-named events query on `horsies_workflow_run_events_<leaf>`.
+/// Names both PK columns `(workflow_run_id, retention_class_id)` for generic-plan safety.
+pub(crate) fn build_workflow_run_events_by_id_sql(leaf_name: &str) -> String {
+    format!(
+        "SELECT \
+             e.workflow_run_id, e.seq, e.at, e.step_seq, e.kind, e.code, \
+             e.retention_class_id, e.data, e.operator_reason \
+         FROM {leaf_name} e \
+         WHERE e.workflow_run_id = $1 AND e.retention_class_id = $2 \
+         ORDER BY e.seq ASC"
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Public read entry points
+// ---------------------------------------------------------------------------
+
+/// Reads a single workflow run's facts, live wake-up queue state, and decoded
+/// result/error inside one `REPEATABLE READ` snapshot using leaf-named queries.
+pub async fn read_workflow_run(
+    pool: &CorePool,
+    log: StatementLog,
+    workflow_run_id: Uuid,
+    retention_class_hint: Option<i16>,
+    codec: Option<&dyn ValueCodec>,
+) -> Result<WorkflowReadOutcome<WorkflowRunDetail>, WorkflowReadError> {
+    if !is_valid_workflow_uuid(workflow_run_id) {
+        return Ok(WorkflowReadOutcome::Absent(
+            WorkflowAbsenceReason::RunNotFound,
+        ));
+    }
+
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, &WORKFLOW_READS_CHECKOUT_TAG, deadline).await?;
+    let mut tx = conn
+        .begin(IsolationLevel::RepeatableRead, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+
+    let live_row = probe_wake_up_queue_in(&mut tx, log, workflow_run_id, deadline).await?;
+    let effective_hint = live_row
+        .as_ref()
+        .map(|(cid, _)| *cid)
+        .or(retention_class_hint);
+    let classes = load_workflow_classes_in(&mut tx, log, effective_hint, deadline).await?;
+
+    let mut missing_leaf_classes: HashSet<i16> = HashSet::new();
+    let mut matched: Option<(Row, i16)> = None;
+    for (class_id, meta) in &classes {
+        let leaf_name =
+            retention_leaf_name("horsies_workflow_runs", workflow_run_id, *class_id, *meta)?;
+        let sql = build_workflow_run_by_id_sql(&leaf_name);
+        match query_leaf_with_savepoint(
+            &mut tx,
+            log,
+            "workflow_reads_by_id",
+            &sql,
+            workflow_run_id,
+            *class_id,
+            deadline,
+        )
+        .await?
+        {
+            LeafProbe::MissingTable => {
+                missing_leaf_classes.insert(*class_id);
+            }
+            LeafProbe::Rows(mut rows) => {
+                if let Some(row) = rows.pop() {
+                    matched = Some((row, *class_id));
+                    break;
+                }
+            }
+        }
+    }
+
+    let Some((run_row, _matched_class)) = matched else {
+        roll_back(tx, deadline).await?;
+        let reason = classify_workflow_absence(
+            &mut conn,
+            log,
+            workflow_run_id,
+            effective_hint,
+            &missing_leaf_classes,
+            deadline,
+        )
+        .await?;
+        return Ok(WorkflowReadOutcome::Absent(reason));
+    };
+
+    roll_back(tx, deadline).await?;
+
+    let live_wake_up = live_row.map(|(_, facts)| facts);
+    let (run, raw_outcome) = decode_workflow_run_row(&run_row, live_wake_up.as_ref())?;
+    let result_or_error = match raw_outcome {
+        None => None,
+        Some(bytes) => {
+            let role = match run.state {
+                WorkflowRunState::Failed => CodecRole::ErrorData,
+                WorkflowRunState::Ending | WorkflowRunState::QuarantinedWhileEnding
+                    if run.intended_end == Some(WorkflowRunState::Failed) =>
+                {
+                    CodecRole::ErrorData
+                }
+                _ => CodecRole::Output,
+            };
+            let ctx = CodecContext::new(role, run.root_workflow_run_id);
+            Some(decode_value_with_erasure(codec, &bytes, &ctx)?)
+        }
+    };
+
+    Ok(WorkflowReadOutcome::Found(WorkflowRunDetail {
+        run,
+        live_wake_up,
+        result_or_error,
+    }))
+}
+
+/// Reads and `ValueCodec`-decodes the stored input payload of a workflow run.
+pub async fn read_workflow_run_input(
+    pool: &CorePool,
+    log: StatementLog,
+    workflow_run_id: Uuid,
+    retention_class_hint: Option<i16>,
+    codec: Option<&dyn ValueCodec>,
+) -> Result<WorkflowReadOutcome<WorkflowRunInputRead>, WorkflowReadError> {
+    if !is_valid_workflow_uuid(workflow_run_id) {
+        return Ok(WorkflowReadOutcome::Absent(
+            WorkflowAbsenceReason::RunNotFound,
+        ));
+    }
+
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, &WORKFLOW_READS_CHECKOUT_TAG, deadline).await?;
+    let mut tx = conn
+        .begin(IsolationLevel::RepeatableRead, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+
+    let live_row = probe_wake_up_queue_in(&mut tx, log, workflow_run_id, deadline).await?;
+    let effective_hint = live_row
+        .as_ref()
+        .map(|(cid, _)| *cid)
+        .or(retention_class_hint);
+    let classes = load_workflow_classes_in(&mut tx, log, effective_hint, deadline).await?;
+
+    let mut missing_leaf_classes: HashSet<i16> = HashSet::new();
+    let mut matched: Option<Row> = None;
+    for (class_id, meta) in &classes {
+        let leaf_name =
+            retention_leaf_name("horsies_workflow_runs", workflow_run_id, *class_id, *meta)?;
+        let sql = build_workflow_run_input_by_id_sql(&leaf_name);
+        match query_leaf_with_savepoint(
+            &mut tx,
+            log,
+            "workflow_reads_input_by_id",
+            &sql,
+            workflow_run_id,
+            *class_id,
+            deadline,
+        )
+        .await?
+        {
+            LeafProbe::MissingTable => {
+                missing_leaf_classes.insert(*class_id);
+            }
+            LeafProbe::Rows(mut rows) => {
+                if let Some(row) = rows.pop() {
+                    matched = Some(row);
+                    break;
+                }
+            }
+        }
+    }
+
+    roll_back(tx, deadline).await?;
+
+    let Some(row) = matched else {
+        let reason = classify_workflow_absence(
+            &mut conn,
+            log,
+            workflow_run_id,
+            effective_hint,
+            &missing_leaf_classes,
+            deadline,
+        )
+        .await?;
+        return Ok(WorkflowReadOutcome::Absent(reason));
+    };
+
+    let root_workflow_run_id: Uuid =
+        row_col(&row, "workflow_reads_input_by_id", "root_workflow_run_id")?;
+    let retention_class_id: i16 =
+        row_col(&row, "workflow_reads_input_by_id", "retention_class_id")?;
+    let raw_input: Vec<u8> = row_col(&row, "workflow_reads_input_by_id", "input")?;
+    let ctx = CodecContext::new(CodecRole::Input, root_workflow_run_id);
+    let input = decode_value_with_erasure(codec, &raw_input, &ctx)?;
+
+    Ok(WorkflowReadOutcome::Found(WorkflowRunInputRead {
+        workflow_run_id,
+        root_workflow_run_id,
+        retention_class_id,
+        input,
+    }))
+}
+
+/// Reads all stored events of a workflow run in ascending `seq` order using
+/// leaf-named primary-key queries inside one `REPEATABLE READ` snapshot.
+pub async fn read_workflow_run_events(
+    pool: &CorePool,
+    log: StatementLog,
+    workflow_run_id: Uuid,
+    retention_class_hint: Option<i16>,
+) -> Result<WorkflowReadOutcome<Vec<WorkflowRunEventRecord>>, WorkflowReadError> {
+    if !is_valid_workflow_uuid(workflow_run_id) {
+        return Ok(WorkflowReadOutcome::Absent(
+            WorkflowAbsenceReason::RunNotFound,
+        ));
+    }
+
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, &WORKFLOW_READS_CHECKOUT_TAG, deadline).await?;
+    let mut tx = conn
+        .begin(IsolationLevel::RepeatableRead, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+
+    let live_row = probe_wake_up_queue_in(&mut tx, log, workflow_run_id, deadline).await?;
+    let effective_hint = live_row
+        .as_ref()
+        .map(|(cid, _)| *cid)
+        .or(retention_class_hint);
+    let classes = load_workflow_classes_in(&mut tx, log, effective_hint, deadline).await?;
+
+    let mut missing_leaf_classes: HashSet<i16> = HashSet::new();
+    let mut matched_meta: Option<(i16, RetentionClassMeta)> = None;
+    for (class_id, meta) in &classes {
+        let leaf_name =
+            retention_leaf_name("horsies_workflow_runs", workflow_run_id, *class_id, *meta)?;
+        let sql = build_workflow_run_exists_by_id_sql(&leaf_name);
+        match query_leaf_with_savepoint(
+            &mut tx,
+            log,
+            "workflow_reads_exists_by_id",
+            &sql,
+            workflow_run_id,
+            *class_id,
+            deadline,
+        )
+        .await?
+        {
+            LeafProbe::MissingTable => {
+                missing_leaf_classes.insert(*class_id);
+            }
+            LeafProbe::Rows(rows) if !rows.is_empty() => {
+                matched_meta = Some((*class_id, *meta));
+                break;
+            }
+            LeafProbe::Rows(_) => {}
+        }
+    }
+
+    let Some((matched_class_id, meta)) = matched_meta else {
+        roll_back(tx, deadline).await?;
+        let reason = classify_workflow_absence(
+            &mut conn,
+            log,
+            workflow_run_id,
+            effective_hint,
+            &missing_leaf_classes,
+            deadline,
+        )
+        .await?;
+        return Ok(WorkflowReadOutcome::Absent(reason));
+    };
+
+    let mut events = Vec::new();
+    let event_leaf = retention_leaf_name(
+        "horsies_workflow_run_events",
+        workflow_run_id,
+        matched_class_id,
+        meta,
+    )?;
+    let sql = build_workflow_run_events_by_id_sql(&event_leaf);
+    match query_leaf_with_savepoint(
+        &mut tx,
+        log,
+        "workflow_reads_events_by_id",
+        &sql,
+        workflow_run_id,
+        matched_class_id,
+        deadline,
+    )
+    .await?
+    {
+        LeafProbe::MissingTable => {}
+        LeafProbe::Rows(rows) => {
+            for row in &rows {
+                events.push(decode_workflow_event_row(row)?);
+            }
+        }
+    }
+
+    roll_back(tx, deadline).await?;
+    Ok(WorkflowReadOutcome::Found(events))
+}
+
+/// Looks up a workflow run by its `(workflow_name, key)` idempotency key in
+/// `horsies_idempotency_keys` (`subject_kind = 2`).
+///
+/// Answers directly from `horsies_idempotency_keys` even after the run's fact
+/// partition has been dropped by retention.
+pub async fn read_workflow_run_for_key(
+    pool: &CorePool,
+    log: StatementLog,
+    workflow_name: &str,
+    key: &str,
+) -> Result<KeyedWorkflowRunRead, WorkflowReadError> {
+    if workflow_name.is_empty() || workflow_name.len() > DEFINITION_NAME_MAX_BYTES {
+        return Err(WorkflowReadError::InvalidWorkflowName {
+            actual_bytes: workflow_name.len(),
+        });
+    }
+    if key.is_empty() || key.len() > KEY_TEXT_PLAIN_MAXIMUM {
+        return Err(WorkflowReadError::InvalidKey {
+            actual_bytes: key.len(),
+        });
+    }
+
+    let digest = workflow_key_digest(workflow_name, key);
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, &PROBE_WORKFLOW_KEY_ROW, deadline).await?;
+    let rows = query_on(
+        &mut conn,
+        log,
+        &PROBE_WORKFLOW_KEY_ROW.bind().value(&digest).finish(),
+        deadline,
+    )
+    .await
+    .map_err(BrokerError::from)?;
+
+    let Some(row) = first_row(rows) else {
+        return Ok(KeyedWorkflowRunRead::NoKeyRow);
+    };
+
+    let subject_kind: i16 =
+        column(&row, &PROBE_WORKFLOW_KEY_ROW, "subject_kind").map_err(BrokerError::from)?;
+    if subject_kind != 2 {
+        return Ok(KeyedWorkflowRunRead::NoKeyRow);
+    }
+
+    let still_active: bool =
+        column(&row, &PROBE_WORKFLOW_KEY_ROW, "still_active").map_err(BrokerError::from)?;
+    if !still_active {
+        return Ok(KeyedWorkflowRunRead::NoKeyRow);
+    }
+
+    let workflow_run_id: Uuid =
+        column(&row, &PROBE_WORKFLOW_KEY_ROW, "subject_id").map_err(BrokerError::from)?;
+    let state: i16 = column(&row, &PROBE_WORKFLOW_KEY_ROW, "state").map_err(BrokerError::from)?;
+    let end_kind_raw: Option<i16> =
+        column(&row, &PROBE_WORKFLOW_KEY_ROW, "end_kind").map_err(BrokerError::from)?;
+    let kept_until: Option<DateTime<Utc>> =
+        column(&row, &PROBE_WORKFLOW_KEY_ROW, "kept_until").map_err(BrokerError::from)?;
+    let is_forever: bool =
+        column(&row, &PROBE_WORKFLOW_KEY_ROW, "is_forever").map_err(BrokerError::from)?;
+
+    let end_kind = if state == 2 {
+        match end_kind_raw {
+            Some(code) => Some(RunEndKind::from_db_code(code).ok_or_else(|| {
+                BrokerError::RowDecode(RowDecodeError::Shape {
+                    statement: PROBE_WORKFLOW_KEY_ROW.name(),
+                    reason: format!("unknown idempotency end_kind {code}"),
+                })
+            })?),
+            None => None,
+        }
+    } else {
+        None
+    };
+
+    Ok(KeyedWorkflowRunRead::Found {
+        workflow_run_id,
+        end_kind,
+        kept_until: if state == 2 { kept_until } else { None },
+        is_forever,
+    })
+}
+
+/// Lists workflow runs in descending `(id DESC, retention_class_id DESC)`
+/// keyset order with a hard ceiling of [`PAGE_MAXIMUM`] (`1,000`) entries.
+pub async fn list_workflow_runs(
+    pool: &CorePool,
+    log: StatementLog,
+    request: &WorkflowListPageRequest,
+) -> Result<WorkflowListPage, WorkflowReadError> {
+    request.validate()?;
+    let page_limit = i64::try_from(request.size.min(PAGE_MAXIMUM) + 1).unwrap_or(1001);
+
+    let form_code = request.form.map(WorkflowForm::as_i16);
+    let state_code = request.state.map(WorkflowRunState::to_db_code);
+    let origin_code = request.origin.map(WorkflowOrigin::to_db_code);
+    let after_id = request.after.map(|c| c.workflow_run_id);
+    let after_class = request.after.map(|c| c.retention_class_id);
+
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, &LIST_WORKFLOW_RUNS, deadline).await?;
+    let rows = query_on(
+        &mut conn,
+        log,
+        &LIST_WORKFLOW_RUNS
+            .bind()
+            .value(&request.workflow_name)
+            .value(&request.version)
+            .value(&form_code)
+            .value(&state_code)
+            .value(&request.retention_class_id)
+            .value(&origin_code)
+            .value(&request.open_only)
+            .value(&after_id)
+            .value(&after_class)
+            .value(&page_limit)
+            .finish(),
+        deadline,
+    )
+    .await
+    .map_err(BrokerError::from)?;
+
+    let has_more = rows.len() > request.size;
+    let mut entries = Vec::with_capacity(rows.len().min(request.size));
+    for row in rows.iter().take(request.size) {
+        entries.push(decode_workflow_list_entry(row)?);
+    }
+
+    let next_cursor = if has_more {
+        entries.last().map(|last| WorkflowListCursor {
+            workflow_run_id: last.workflow_run_id,
+            retention_class_id: last.retention_class_id,
+        })
+    } else {
+        None
+    };
+
+    Ok(WorkflowListPage {
+        entries,
+        next_cursor,
+        has_more,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Internal helpers
+// ---------------------------------------------------------------------------
+
+fn is_valid_workflow_uuid(id: Uuid) -> bool {
+    is_client_uuid7(id) || is_engine_uuid8(id)
+}
+
+enum LeafProbe {
+    MissingTable,
+    Rows(Vec<Row>),
+}
+
+async fn query_leaf_with_savepoint(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    label: &'static str,
+    sql: &str,
+    workflow_run_id: Uuid,
+    retention_class_id: i16,
+    deadline: WorkDeadline,
+) -> Result<LeafProbe, WorkflowReadError> {
+    log.log_script(&SAVEPOINT_WF_LEAF_PROBE);
+    tx.run_script(&SAVEPOINT_WF_LEAF_PROBE, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+    match query_unnamed_in(
+        tx,
+        log,
+        label,
+        sql,
+        &[ParameterType::Uuid, ParameterType::Int2],
+        &[&workflow_run_id, &retention_class_id],
+        deadline,
+    )
+    .await
+    {
+        Ok(rows) => {
+            log.log_script(&RELEASE_SAVEPOINT_WF_LEAF_PROBE);
+            tx.run_script(&RELEASE_SAVEPOINT_WF_LEAF_PROBE, deadline)
+                .await
+                .map_err(BrokerError::from)?;
+            Ok(LeafProbe::Rows(rows))
+        }
+        Err(failure) if is_undefined_table(&failure) => {
+            log.log_script(&ROLLBACK_SAVEPOINT_WF_LEAF_PROBE);
+            tx.rollback_to_savepoint(&ROLLBACK_SAVEPOINT_WF_LEAF_PROBE, deadline)
+                .await
+                .map_err(BrokerError::from)?;
+            log.log_script(&RELEASE_SAVEPOINT_WF_LEAF_PROBE);
+            tx.run_script(&RELEASE_SAVEPOINT_WF_LEAF_PROBE, deadline)
+                .await
+                .map_err(BrokerError::from)?;
+            Ok(LeafProbe::MissingTable)
+        }
+        Err(failure) => Err(BrokerError::from(failure).into()),
+    }
+}
+
+async fn probe_wake_up_queue_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    workflow_run_id: Uuid,
+    deadline: WorkDeadline,
+) -> Result<Option<(i16, LiveWakeUpFacts)>, WorkflowReadError> {
+    let rows = query_in(
+        tx,
+        log,
+        &PROBE_WAKE_UP_QUEUE_BY_ID
+            .bind()
+            .value(&workflow_run_id)
+            .finish(),
+        deadline,
+    )
+    .await
+    .map_err(BrokerError::from)?;
+    let Some(row) = first_row(rows) else {
+        return Ok(None);
+    };
+    let retention_class_id: i16 = column(&row, &PROBE_WAKE_UP_QUEUE_BY_ID, "retention_class_id")
+        .map_err(BrokerError::from)?;
+    let state_raw: i16 =
+        column(&row, &PROBE_WAKE_UP_QUEUE_BY_ID, "state").map_err(BrokerError::from)?;
+    let state = WakeUpQueueState::from_db_code(state_raw).ok_or_else(|| {
+        BrokerError::RowDecode(RowDecodeError::Shape {
+            statement: PROBE_WAKE_UP_QUEUE_BY_ID.name(),
+            reason: format!("unknown wake_up_queue state {state_raw}"),
+        })
+    })?;
+    let due_at: DateTime<Utc> =
+        column(&row, &PROBE_WAKE_UP_QUEUE_BY_ID, "due_at").map_err(BrokerError::from)?;
+    let arrives_at: Option<DateTime<Utc>> =
+        column(&row, &PROBE_WAKE_UP_QUEUE_BY_ID, "arrives_at").map_err(BrokerError::from)?;
+    let claimed_at: Option<DateTime<Utc>> =
+        column(&row, &PROBE_WAKE_UP_QUEUE_BY_ID, "claimed_at").map_err(BrokerError::from)?;
+    let parked_at: Option<DateTime<Utc>> =
+        column(&row, &PROBE_WAKE_UP_QUEUE_BY_ID, "parked_at").map_err(BrokerError::from)?;
+    let claim_generation: Option<i64> =
+        column(&row, &PROBE_WAKE_UP_QUEUE_BY_ID, "claim_generation").map_err(BrokerError::from)?;
+    let limit_wait_seq: Option<i64> =
+        column(&row, &PROBE_WAKE_UP_QUEUE_BY_ID, "limit_wait_seq").map_err(BrokerError::from)?;
+    let entry_deadline: Option<DateTime<Utc>> =
+        column(&row, &PROBE_WAKE_UP_QUEUE_BY_ID, "deadline").map_err(BrokerError::from)?;
+    let route_id: i32 =
+        column(&row, &PROBE_WAKE_UP_QUEUE_BY_ID, "route_id").map_err(BrokerError::from)?;
+    let worker_id: Option<i32> =
+        column(&row, &PROBE_WAKE_UP_QUEUE_BY_ID, "worker_id").map_err(BrokerError::from)?;
+    let run_limit_id: Option<i32> =
+        column(&row, &PROBE_WAKE_UP_QUEUE_BY_ID, "run_limit_id").map_err(BrokerError::from)?;
+    let priority: i16 =
+        column(&row, &PROBE_WAKE_UP_QUEUE_BY_ID, "priority").map_err(BrokerError::from)?;
+
+    Ok(Some((
+        retention_class_id,
+        LiveWakeUpFacts {
+            state,
+            due_at,
+            arrives_at,
+            claimed_at,
+            parked_at,
+            claim_generation,
+            limit_wait_seq,
+            deadline: entry_deadline,
+            route_id,
+            worker_id,
+            run_limit_id,
+            priority,
+        },
+    )))
+}
+
+async fn load_workflow_classes_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    class_hint: Option<i16>,
+    deadline: WorkDeadline,
+) -> Result<Vec<(i16, RetentionClassMeta)>, WorkflowReadError> {
+    let rows = query_in(
+        tx,
+        log,
+        &LOAD_WORKFLOW_RETENTION_CLASSES
+            .bind()
+            .value(&class_hint)
+            .finish(),
+        deadline,
+    )
+    .await
+    .map_err(BrokerError::from)?;
+
+    let mut out = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let retention_class_id: i16 =
+            column(row, &LOAD_WORKFLOW_RETENTION_CLASSES, "retention_class_id")
+                .map_err(BrokerError::from)?;
+        let kind: i16 =
+            column(row, &LOAD_WORKFLOW_RETENTION_CLASSES, "kind").map_err(BrokerError::from)?;
+        let leaf_days: Option<i16> = column(row, &LOAD_WORKFLOW_RETENTION_CLASSES, "leaf_days")
+            .map_err(BrokerError::from)?;
+        let meta = match (kind, leaf_days) {
+            (1, Some(ld)) if ld >= 1 => RetentionClassMeta::Period {
+                leaf_days: u16::try_from(ld).unwrap_or(1),
+            },
+            (2, None) => RetentionClassMeta::Forever,
+            _ => {
+                return Err(BrokerError::RowDecode(RowDecodeError::Shape {
+                    statement: LOAD_WORKFLOW_RETENTION_CLASSES.name(),
+                    reason: format!(
+                        "workflow retention class {retention_class_id} has invalid kind={kind} leaf_days={leaf_days:?}"
+                    ),
+                })
+                .into());
+            }
+        };
+        out.push((retention_class_id, meta));
+    }
+    Ok(out)
+}
+
+async fn classify_workflow_absence(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    workflow_run_id: Uuid,
+    class_hint: Option<i16>,
+    missing_leaf_classes: &HashSet<i16>,
+    deadline: WorkDeadline,
+) -> Result<WorkflowAbsenceReason, WorkflowReadError> {
+    let rows = query_on(
+        conn,
+        log,
+        &PROBE_WORKFLOW_COVERING_RANGES
+            .bind()
+            .value(&class_hint)
+            .value(&workflow_run_id)
+            .finish(),
+        deadline,
+    )
+    .await
+    .map_err(BrokerError::from)?;
+
+    let mut obs = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let retention_class_id: i16 =
+            column(row, &PROBE_WORKFLOW_COVERING_RANGES, "retention_class_id")
+                .map_err(BrokerError::from)?;
+        let state: i16 =
+            column(row, &PROBE_WORKFLOW_COVERING_RANGES, "state").map_err(BrokerError::from)?;
+        let purged_at: Option<DateTime<Utc>> =
+            column(row, &PROBE_WORKFLOW_COVERING_RANGES, "purged_at").map_err(BrokerError::from)?;
+        obs.push(RangeAbsenceObservation {
+            retention_class_id,
+            state,
+            purged_at,
+            leaf_missing_42p01: missing_leaf_classes.contains(&retention_class_id),
+        });
+    }
+    Ok(classify_covering_ranges(&obs).into())
+}
+
+fn decode_value_with_erasure(
+    codec: Option<&dyn ValueCodec>,
+    stored: &[u8],
+    ctx: &CodecContext,
+) -> Result<DecodedValue, WorkflowReadError> {
+    match decode_stored_bytes(codec, stored, ctx) {
+        Ok(plain) => Ok(DecodedValue::Decoded(plain)),
+        Err(ValueCodecError::Erased(erased)) => Ok(DecodedValue::Erased(erased)),
+        Err(other) => Err(WorkflowReadError::Codec(other)),
+    }
+}
+
+fn compute_limit_place(
+    run_limit_id: Option<i32>,
+    run_state: WorkflowRunState,
+    wake_up_state: Option<WakeUpQueueState>,
+) -> LimitPlace {
+    if run_limit_id.is_none() {
+        return LimitPlace::NoRunLimit;
+    }
+    match wake_up_state {
+        Some(WakeUpQueueState::WaitsForLimitPlace) => LimitPlace::WaitsForPlace,
+        Some(WakeUpQueueState::ArrivesWhenDue) => LimitPlace::ArrivesWhenDue,
+        Some(WakeUpQueueState::Waiting | WakeUpQueueState::Claimed) => LimitPlace::HoldsPlace,
+        None => {
+            if run_state.is_terminal() {
+                LimitPlace::NoRunLimit
+            } else {
+                // Suspended live limited run still holds its limit place.
+                LimitPlace::HoldsPlace
+            }
+        }
+    }
+}
+
+fn row_col<'a, T>(
+    row: &'a Row,
+    statement: &'static str,
+    col_name: &'static str,
+) -> Result<T, WorkflowReadError>
+where
+    T: tokio_postgres::types::FromSql<'a>,
+{
+    row.try_get(col_name).map_err(|cause| {
+        BrokerError::RowDecode(RowDecodeError::Column {
+            statement,
+            column: col_name,
+            cause,
+        })
+        .into()
+    })
+}
+
+fn decode_workflow_run_row(
+    row: &Row,
+    live_wake_up: Option<&LiveWakeUpFacts>,
+) -> Result<(WorkflowRunRecord, Option<Vec<u8>>), WorkflowReadError> {
+    const STMT: &str = "workflow_reads_by_id";
+
+    let form_code: i16 = row_col(row, STMT, "form")?;
+    let form = match form_code {
+        1 => WorkflowForm::Graph,
+        2 => WorkflowForm::DurableFunction,
+        other => {
+            return Err(BrokerError::RowDecode(RowDecodeError::Shape {
+                statement: STMT,
+                reason: format!("unknown workflow form code {other}"),
             })
+            .into());
+        }
+    };
+
+    let origin_code: i16 = row_col(row, STMT, "origin")?;
+    let origin = WorkflowOrigin::from_db_code(origin_code).ok_or_else(|| {
+        BrokerError::RowDecode(RowDecodeError::Shape {
+            statement: STMT,
+            reason: format!("unknown workflow origin code {origin_code}"),
+        })
+    })?;
+
+    let state_raw: i16 = row_col(row, STMT, "state")?;
+    let state = WorkflowRunState::from_db_code(state_raw).ok_or_else(|| {
+        BrokerError::RowDecode(RowDecodeError::Shape {
+            statement: STMT,
+            reason: format!("unknown workflow state code {state_raw}"),
+        })
+    })?;
+
+    let build_stage_raw: Option<i16> = row_col(row, STMT, "build_stage")?;
+    let build_stage = match build_stage_raw {
+        None => None,
+        Some(c) => Some(GraphBuildStage::from_db_code(c).ok_or_else(|| {
+            BrokerError::RowDecode(RowDecodeError::Shape {
+                statement: STMT,
+                reason: format!("unknown build_stage code {c}"),
+            })
+        })?),
+    };
+
+    let pause_reason_raw: Option<i16> = row_col(row, STMT, "pause_reason")?;
+    let pause_reason = match pause_reason_raw {
+        None => None,
+        Some(c) => Some(PauseReason::from_db_code(c).ok_or_else(|| {
+            BrokerError::RowDecode(RowDecodeError::Shape {
+                statement: STMT,
+                reason: format!("unknown pause_reason code {c}"),
+            })
+        })?),
+    };
+
+    let quarantine_reason_raw: Option<i16> = row_col(row, STMT, "quarantine_reason")?;
+    let quarantine_reason = match quarantine_reason_raw {
+        None => None,
+        Some(c) => Some(QuarantineReason::from_db_code(c).ok_or_else(|| {
+            BrokerError::RowDecode(RowDecodeError::Shape {
+                statement: STMT,
+                reason: format!("unknown quarantine_reason code {c}"),
+            })
+        })?),
+    };
+
+    let intended_end_raw: Option<i16> = row_col(row, STMT, "intended_end")?;
+    let intended_end = match intended_end_raw {
+        None => None,
+        Some(c) => Some(WorkflowRunState::from_db_code(c).ok_or_else(|| {
+            BrokerError::RowDecode(RowDecodeError::Shape {
+                statement: STMT,
+                reason: format!("unknown intended_end code {c}"),
+            })
+        })?),
+    };
+
+    let ending_task_policy_raw: Option<i16> = row_col(row, STMT, "ending_task_policy")?;
+    let ending_task_policy = match ending_task_policy_raw {
+        None => None,
+        Some(c) => Some(EndingTaskPolicy::from_db_code(c).ok_or_else(|| {
+            BrokerError::RowDecode(RowDecodeError::Shape {
+                statement: STMT,
+                reason: format!("unknown ending_task_policy code {c}"),
+            })
+        })?),
+    };
+
+    let run_limit_id: Option<i32> = row_col(row, STMT, "run_limit_id")?;
+    let state_code = state.state_code();
+    let allowed_commands = state_code.allowed_commands(form == WorkflowForm::DurableFunction);
+    let end_kind = state.end_kind();
+    let limit_place = compute_limit_place(run_limit_id, state, live_wake_up.map(|w| w.state));
+    let raw_outcome: Option<Vec<u8>> = row_col(row, STMT, "result_or_error")?;
+
+    let record = WorkflowRunRecord {
+        workflow_run_id: row_col(row, STMT, "id")?,
+        root_workflow_run_id: row_col(row, STMT, "root_workflow_run_id")?,
+        parent_workflow_run_id: row_col(row, STMT, "parent_workflow_run_id")?,
+        parent_step_seq: row_col(row, STMT, "parent_step_seq")?,
+        workflow_version_id: row_col(row, STMT, "workflow_version_id")?,
+        workflow_name: row_col(row, STMT, "workflow_name")?,
+        version: row_col(row, STMT, "version")?,
+        form,
+        retention_class_id: row_col(row, STMT, "retention_class_id")?,
+        origin,
+        depth: row_col(row, STMT, "depth")?,
+        state,
+        state_code,
+        allowed_commands,
+        end_kind,
+        limit_place,
+        build_stage,
+        shape_id: row_col(row, STMT, "shape_id")?,
+        segment: row_col(row, STMT, "segment")?,
+        segment_first_seq: row_col(row, STMT, "segment_first_seq")?,
+        open_steps: row_col(row, STMT, "open_steps")?,
+        failed_steps: row_col(row, STMT, "failed_steps")?,
+        next_ended_rank: row_col(row, STMT, "next_ended_rank")?,
+        pause_reason,
+        pause_event_seq: row_col(row, STMT, "pause_event_seq")?,
+        quarantine_reason,
+        quarantine_event_seq: row_col(row, STMT, "quarantine_event_seq")?,
+        quarantine_xact_id: row_col(row, STMT, "quarantine_xact_id")?,
+        intended_end,
+        ending_task_policy,
+        pending_version_id: row_col(row, STMT, "pending_version_id")?,
+        run_limit_id,
+        limit_key_digest: row_col(row, STMT, "limit_key_digest")?,
+        request_digest: row_col(row, STMT, "request_digest")?,
+        key_digest: row_col(row, STMT, "key_digest")?,
+        trace_id: row_col(row, STMT, "trace_id")?,
+        trace_carrier: row_col(row, STMT, "trace_carrier")?,
+        started_at: row_col(row, STMT, "started_at")?,
+        due_at: row_col(row, STMT, "due_at")?,
+        ended_at: row_col(row, STMT, "ended_at")?,
+        ended_xact_id: row_col(row, STMT, "ended_xact_id")?,
+        ending_started_at: row_col(row, STMT, "ending_started_at")?,
+        deadline: row_col(row, STMT, "deadline")?,
+        end_window_ends_at: row_col(row, STMT, "end_window_ends_at")?,
+        wake_up_state: row_col(row, STMT, "wake_up_state")?,
+        wake_up_generation: row_col(row, STMT, "wake_up_generation")?,
+        wake_up_began_at: row_col(row, STMT, "wake_up_began_at")?,
+        wake_up_worker_id: row_col(row, STMT, "wake_up_worker_id")?,
+        wake_up_crash_count: row_col(row, STMT, "wake_up_crash_count")?,
+        wake_up_suspect_count: row_col(row, STMT, "wake_up_suspect_count")?,
+        wake_up_placement: row_col(row, STMT, "wake_up_placement")?,
+    };
+
+    Ok((record, raw_outcome))
+}
+
+fn decode_workflow_event_row(row: &Row) -> Result<WorkflowRunEventRecord, WorkflowReadError> {
+    const STMT: &str = "workflow_reads_events_by_id";
+    let kind_raw: i16 = row_col(row, STMT, "kind")?;
+    let kind = WorkflowEventKind::from_db_code(kind_raw).ok_or_else(|| {
+        BrokerError::RowDecode(RowDecodeError::Shape {
+            statement: STMT,
+            reason: format!("unknown workflow event kind {kind_raw}"),
+        })
+    })?;
+    Ok(WorkflowRunEventRecord {
+        workflow_run_id: row_col(row, STMT, "workflow_run_id")?,
+        seq: row_col(row, STMT, "seq")?,
+        at: row_col(row, STMT, "at")?,
+        step_seq: row_col(row, STMT, "step_seq")?,
+        kind,
+        code: row_col(row, STMT, "code")?,
+        retention_class_id: row_col(row, STMT, "retention_class_id")?,
+        data: row_col(row, STMT, "data")?,
+        operator_reason: row_col(row, STMT, "operator_reason")?,
+    })
+}
+
+fn decode_workflow_list_entry(row: &Row) -> Result<WorkflowListEntry, WorkflowReadError> {
+    let form_code: i16 = column(row, &LIST_WORKFLOW_RUNS, "form").map_err(BrokerError::from)?;
+    let form = match form_code {
+        1 => WorkflowForm::Graph,
+        2 => WorkflowForm::DurableFunction,
+        other => {
+            return Err(BrokerError::RowDecode(RowDecodeError::Shape {
+                statement: LIST_WORKFLOW_RUNS.name(),
+                reason: format!("unknown workflow form code {other}"),
+            })
+            .into());
+        }
+    };
+    let origin_code: i16 = column(row, &LIST_WORKFLOW_RUNS, "origin").map_err(BrokerError::from)?;
+    let origin = WorkflowOrigin::from_db_code(origin_code).ok_or_else(|| {
+        BrokerError::RowDecode(RowDecodeError::Shape {
+            statement: LIST_WORKFLOW_RUNS.name(),
+            reason: format!("unknown workflow origin code {origin_code}"),
+        })
+    })?;
+    let state_raw: i16 = column(row, &LIST_WORKFLOW_RUNS, "state").map_err(BrokerError::from)?;
+    let state = WorkflowRunState::from_db_code(state_raw).ok_or_else(|| {
+        BrokerError::RowDecode(RowDecodeError::Shape {
+            statement: LIST_WORKFLOW_RUNS.name(),
+            reason: format!("unknown workflow state code {state_raw}"),
+        })
+    })?;
+    let build_stage_raw: Option<i16> =
+        column(row, &LIST_WORKFLOW_RUNS, "build_stage").map_err(BrokerError::from)?;
+    let build_stage = match build_stage_raw {
+        None => None,
+        Some(c) => Some(GraphBuildStage::from_db_code(c).ok_or_else(|| {
+            BrokerError::RowDecode(RowDecodeError::Shape {
+                statement: LIST_WORKFLOW_RUNS.name(),
+                reason: format!("unknown build_stage code {c}"),
+            })
+        })?),
+    };
+    let run_limit_id: Option<i32> =
+        column(row, &LIST_WORKFLOW_RUNS, "run_limit_id").map_err(BrokerError::from)?;
+    let wake_up_raw: Option<i16> =
+        column(row, &LIST_WORKFLOW_RUNS, "wake_up_queue_state").map_err(BrokerError::from)?;
+    let wake_up_state = match wake_up_raw {
+        None => None,
+        Some(c) => Some(WakeUpQueueState::from_db_code(c).ok_or_else(|| {
+            BrokerError::RowDecode(RowDecodeError::Shape {
+                statement: LIST_WORKFLOW_RUNS.name(),
+                reason: format!("unknown wake_up_queue state {c}"),
+            })
+        })?),
+    };
+    let limit_place = compute_limit_place(run_limit_id, state, wake_up_state);
+
+    Ok(WorkflowListEntry {
+        workflow_run_id: column(row, &LIST_WORKFLOW_RUNS, "id").map_err(BrokerError::from)?,
+        retention_class_id: column(row, &LIST_WORKFLOW_RUNS, "retention_class_id")
+            .map_err(BrokerError::from)?,
+        workflow_version_id: column(row, &LIST_WORKFLOW_RUNS, "workflow_version_id")
+            .map_err(BrokerError::from)?,
+        workflow_name: column(row, &LIST_WORKFLOW_RUNS, "workflow_name")
+            .map_err(BrokerError::from)?,
+        version: column(row, &LIST_WORKFLOW_RUNS, "version").map_err(BrokerError::from)?,
+        form,
+        origin,
+        depth: column(row, &LIST_WORKFLOW_RUNS, "depth").map_err(BrokerError::from)?,
+        state,
+        state_code: state.state_code(),
+        end_kind: state.end_kind(),
+        limit_place,
+        build_stage,
+        started_at: column(row, &LIST_WORKFLOW_RUNS, "started_at").map_err(BrokerError::from)?,
+        due_at: column(row, &LIST_WORKFLOW_RUNS, "due_at").map_err(BrokerError::from)?,
+        deadline: column(row, &LIST_WORKFLOW_RUNS, "deadline").map_err(BrokerError::from)?,
+        ended_at: column(row, &LIST_WORKFLOW_RUNS, "ended_at").map_err(BrokerError::from)?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    use chrono::{DateTime, Utc};
+    use serde_json::Value;
+    use uuid::Uuid;
+
+    use super::*;
+    use crate::broker::core_rows::StatementLog;
+    use crate::broker::partition_maintenance::ensure_partition_coverage;
+    use crate::broker::pools::core_pool_for_test_url;
+    use crate::broker::registries::{
+        register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration,
+        RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
+        SignalDeclaration, WorkerIdentity, WorkflowDeclaration, WorkflowForm,
+        WorkflowVersionDeclaration,
+    };
+    use crate::broker::workflow_start::{
+        prepare_workflow_start, start_workflow, PrepareWorkflowStartConfig, StartMode,
+        StartWorkflowItemOutcome, WorkflowStartItem,
+    };
+    use crate::catalog::{
+        GraphBuildStage, LimitPlace, RunEndKind, WakeUpQueueState, WorkflowCommand,
+        WorkflowEventKind, WorkflowRunState, WorkflowRunStateCode,
+    };
+    use crate::core::history::commands::CoverageOptions;
+    use crate::core::history::ddl::runtime_names::period_leaf_name;
+    use crate::core::history::identity::uuid7::MonotonicUuid7Generator;
+    use crate::core::history::periods::aligned_range_for_date;
+    use crate::core::history::reads::TaskListCursor;
+    use crate::core::task::SendOnce;
+    use crate::core::value_codec::{encode_stored_bytes, CodecContext, CodecRole, ValueCodec};
+    use crate::test_support::partitions::covered_workflow_range;
+    use crate::test_support::TestDatabase;
+
+    struct ToggleEraseCodec {
+        key: u8,
+        erased: AtomicBool,
     }
 
-    /// The nodes of a workflow in index order: one read (Python `WorkflowHandle.tasks_async`).
-    ///
-    /// Outcomes: [`NodesRead`]; `DATABASE_OPERATION_FAILED` for a failed read.
-    ///
-    /// Panics: a row that does not decode (a defect).
-    pub async fn workflow_nodes(&self, workflow_id: Uuid) -> HandleResult<NodesRead> {
-        query::read_workflow_nodes(self, workflow_id)
+    impl ToggleEraseCodec {
+        fn new(key: u8) -> Self {
+            Self {
+                key,
+                erased: AtomicBool::new(false),
+            }
+        }
+
+        fn erase(&self) {
+            self.erased.store(true, Ordering::SeqCst);
+        }
+    }
+
+    impl ValueCodec for ToggleEraseCodec {
+        fn encode(&self, data: &[u8], _ctx: &CodecContext) -> Vec<u8> {
+            data.iter().map(|b| b ^ self.key).collect()
+        }
+
+        fn decode(&self, data: &[u8], _ctx: &CodecContext) -> Option<Vec<u8>> {
+            if self.erased.load(Ordering::SeqCst) {
+                None
+            } else {
+                Some(data.iter().map(|b| b ^ self.key).collect())
+            }
+        }
+    }
+
+    struct ReadsFixture {
+        db: TestDatabase,
+        pool: Arc<crate::db::CorePool>,
+        period_class_id: i16,
+        forever_class_id: i16,
+    }
+
+    async fn setup_reads_fixture() -> ReadsFixture {
+        let db = TestDatabase::create().await;
+        let mut reg_client = crate::test_support::connect(db.url()).await;
+
+        let period_rc = RetentionClassDeclaration {
+            family: RetentionFamily::Workflow,
+            kind: RetentionKind::Period { days: 14 },
+        };
+        let forever_rc = RetentionClassDeclaration {
+            family: RetentionFamily::Workflow,
+            kind: RetentionKind::Forever,
+        };
+
+        let req = RegistrationRequest {
+            worker: WorkerIdentity {
+                pid: 6262,
+                hostname: "wf-reads-host".to_owned(),
+                process_name: "wf-reads-worker".to_owned(),
+                capabilities: vec![1],
+            },
+            prefetch_buffer: 0,
+            retention_classes: vec![period_rc, forever_rc],
+            error_codes: vec![],
+            queues: vec![QueueDeclaration {
+                name: "default".to_owned(),
+                priority: 50,
+                permit_limit: None,
+                stripe_count: None,
+            }],
+            run_limits: vec![],
+            tasks: vec![],
+            workflows: vec![
+                WorkflowDeclaration {
+                    name: "reads.graph".to_owned(),
+                    form: WorkflowForm::Graph,
+                    signals: vec![],
+                    published_value_names: vec![],
+                },
+                WorkflowDeclaration {
+                    name: "reads.durable".to_owned(),
+                    form: WorkflowForm::DurableFunction,
+                    signals: vec![SignalDeclaration {
+                        name: "done".to_owned(),
+                        buffer_limit: 8,
+                    }],
+                    published_value_names: vec!["progress".to_owned()],
+                },
+            ],
+            workflow_versions: vec![
+                WorkflowVersionDeclaration {
+                    workflow_name: "reads.graph".to_owned(),
+                    version: 1,
+                    wake_up_queue: "default".to_owned(),
+                    wake_up_priority: 50,
+                    execution_mode: ExecutionMode::SharedAsync,
+                    run_limit: None,
+                    run_hooks: vec![],
+                    step_definitions: vec![],
+                    observed_definitions: vec![],
+                    sent_definitions: vec![],
+                },
+                WorkflowVersionDeclaration {
+                    workflow_name: "reads.durable".to_owned(),
+                    version: 1,
+                    wake_up_queue: "default".to_owned(),
+                    wake_up_priority: 50,
+                    execution_mode: ExecutionMode::SharedAsync,
+                    run_limit: None,
+                    run_hooks: vec![],
+                    step_definitions: vec![],
+                    observed_definitions: vec![],
+                    sent_definitions: vec![],
+                },
+            ],
+            code_schedules: vec![],
+            cluster_settings: ClusterSettingsDeclaration {
+                stored_value_limit: 8_388_608,
+                cluster_cap: None,
+                cluster_cap_stripes: None,
+                worker_snapshot_days: 7,
+                incident_record_days: 30,
+                request_record_days: 1,
+                batches_at_once: 4,
+            },
+        };
+
+        let ids = register_worker(&mut reg_client, &req)
             .await
-            .map_err(|error| workflow_handle_error(&HandleOperation::Tasks, error, workflow_id))
+            .expect("register workflow reads fixture");
+        let period_class_id = *ids.retention_classes.get(&period_rc).unwrap();
+        let forever_class_id = *ids.retention_classes.get(&forever_rc).unwrap();
+
+        let pool = Arc::new(core_pool_for_test_url(db.url()));
+        ensure_partition_coverage(&pool, StatementLog::Off, &CoverageOptions::default())
+            .await
+            .expect("provision workflow partition coverage");
+
+        ReadsFixture {
+            db,
+            pool,
+            period_class_id,
+            forever_class_id,
+        }
+    }
+
+    fn collect_plan_scans_for_relation(node: &Value, relation: &str, out: &mut Vec<String>) {
+        if let Some(rel) = node.get("Relation Name").and_then(Value::as_str) {
+            if rel == relation {
+                if let Some(node_type) = node.get("Node Type").and_then(Value::as_str) {
+                    out.push(node_type.to_owned());
+                }
+            }
+        }
+        if let Some(plans) = node.get("Plans").and_then(Value::as_array) {
+            for child in plans {
+                collect_plan_scans_for_relation(child, relation, out);
+            }
+        }
+    }
+
+    #[test]
+    fn workflow_list_cursor_round_trips_and_rejects_task_list_cursor() {
+        let cursor = WorkflowListCursor {
+            workflow_run_id: Uuid::from_u128(0x0195_0000_0000_7000_8000_0000_0000_0001),
+            retention_class_id: 2,
+        };
+        let encoded = cursor.to_text().unwrap();
+        assert!(encoded.starts_with("pc_"));
+        assert_eq!(WorkflowListCursor::parse(&encoded).unwrap(), cursor);
+
+        let task_cursor = TaskListCursor {
+            task_run_id: cursor.workflow_run_id,
+            retention_class_id: 1,
+        };
+        let task_encoded = task_cursor.to_text().unwrap();
+        assert_eq!(
+            WorkflowListCursor::parse(&task_encoded),
+            Err(PageRequestError::CursorOfAnotherList)
+        );
+    }
+
+    #[tokio::test]
+    async fn read_workflow_run_and_events_for_open_and_ended_graph_and_durable_runs() {
+        let fx = setup_reads_fixture().await;
+        let cfg = PrepareWorkflowStartConfig::default();
+
+        // Start open graph run & open durable run.
+        let g_prep = prepare_workflow_start(
+            &WorkflowStartItem::new(
+                "reads.graph",
+                Some(1),
+                fx.period_class_id,
+                b"{\"g\":1}".to_vec(),
+            ),
+            &cfg,
+        )
+        .unwrap();
+        let g_id =
+            match start_workflow(&fx.pool, StatementLog::Off, None, &g_prep, StartMode::Fresh)
+                .await
+                .unwrap()
+                .item
+            {
+                StartWorkflowItemOutcome::Started {
+                    workflow_run_id, ..
+                } => workflow_run_id,
+                other => panic!("expected Started, got {other:?}"),
+            };
+
+        let d_prep = prepare_workflow_start(
+            &WorkflowStartItem::new(
+                "reads.durable",
+                Some(1),
+                fx.period_class_id,
+                b"{\"d\":1}".to_vec(),
+            ),
+            &cfg,
+        )
+        .unwrap();
+        let d_id =
+            match start_workflow(&fx.pool, StatementLog::Off, None, &d_prep, StartMode::Fresh)
+                .await
+                .unwrap()
+                .item
+            {
+                StartWorkflowItemOutcome::Started {
+                    workflow_run_id, ..
+                } => workflow_run_id,
+                other => panic!("expected Started, got {other:?}"),
+            };
+
+        // Read open graph run (with no retention_class_hint to exercise multi-class discovery).
+        match read_workflow_run(&fx.pool, StatementLog::Off, g_id, None, None)
+            .await
+            .unwrap()
+        {
+            WorkflowReadOutcome::Found(detail) => {
+                assert_eq!(detail.run.workflow_name, "reads.graph");
+                assert_eq!(detail.run.form, WorkflowForm::Graph);
+                assert_eq!(detail.run.state, WorkflowRunState::Active);
+                assert_eq!(detail.run.state_code, WorkflowRunStateCode::Active);
+                assert_eq!(detail.run.build_stage, Some(GraphBuildStage::AwaitingBuild));
+                assert_eq!(detail.run.limit_place, LimitPlace::NoRunLimit);
+                assert!(!detail
+                    .run
+                    .allowed_commands
+                    .contains(&WorkflowCommand::RequestEnd));
+                let live = detail.live_wake_up.expect("open run has wake_up_queue row");
+                assert_eq!(live.state, WakeUpQueueState::Waiting);
+                assert!(detail.result_or_error.is_none());
+            }
+            other => panic!("expected Found graph detail, got {other:?}"),
+        }
+
+        // End durable run with a plain-framed output payload via horsies_end_workflow_run.
+        let out_ctx = CodecContext::new(CodecRole::Output, d_id);
+        let stored_out = encode_stored_bytes(None, br#"{"ok":true}"#, &out_ctx, None).unwrap();
+        let end_status: String = fx
+            .db
+            .client()
+            .query_one(
+                "SELECT write_status FROM horsies_end_workflow_run($1, $2, 7::smallint, NULL, NULL, 0, $3)",
+                &[&d_id, &fx.period_class_id, &stored_out],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(end_status, "ENDED");
+
+        match read_workflow_run(
+            &fx.pool,
+            StatementLog::Off,
+            d_id,
+            Some(fx.period_class_id),
+            None,
+        )
+        .await
+        .unwrap()
+        {
+            WorkflowReadOutcome::Found(detail) => {
+                assert_eq!(detail.run.workflow_name, "reads.durable");
+                assert_eq!(detail.run.form, WorkflowForm::DurableFunction);
+                assert_eq!(detail.run.state, WorkflowRunState::Completed);
+                assert_eq!(detail.run.state_code, WorkflowRunStateCode::Ended);
+                assert_eq!(detail.run.end_kind, Some(RunEndKind::Completed));
+                assert!(detail.run.allowed_commands.is_empty());
+                assert!(detail.live_wake_up.is_none());
+                assert_eq!(
+                    detail.result_or_error,
+                    Some(DecodedValue::Decoded(br#"{"ok":true}"#.to_vec()))
+                );
+            }
+            other => panic!("expected Found completed durable detail, got {other:?}"),
+        }
+
+        // Verify leaf-named events read returns event kind 1 code 18 in seq ASC order.
+        match read_workflow_run_events(&fx.pool, StatementLog::Off, d_id, Some(fx.period_class_id))
+            .await
+            .unwrap()
+        {
+            WorkflowReadOutcome::Found(events) => {
+                assert_eq!(events.len(), 1);
+                assert_eq!(events[0].kind, WorkflowEventKind::StateChange);
+                assert_eq!(events[0].code, Some(18));
+            }
+            other => panic!("expected Found events, got {other:?}"),
+        }
+
+        fx.pool.close();
+        fx.db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn force_generic_plan_uses_index_scan_and_zero_seq_scans_on_unanalyzed_empty_workflow_leaves(
+    ) {
+        let fx = setup_reads_fixture().await;
+
+        // Provision a fresh future empty unanalyzed leaf range (0 rows, never ANALYZEd).
+        let future_day = Utc::now() + chrono::TimeDelta::days(10);
+        let covered = covered_workflow_range(&fx.pool, fx.period_class_id, future_day).await;
+        let (lower_date, _) = aligned_range_for_date(future_day.date_naive(), covered.leaf_days);
+        let runs_leaf = period_leaf_name("horsies_workflow_runs", fx.period_class_id, lower_date)
+            .unwrap()
+            .as_str()
+            .to_owned();
+        let events_leaf = period_leaf_name(
+            "horsies_workflow_run_events",
+            fx.period_class_id,
+            lower_date,
+        )
+        .unwrap()
+        .as_str()
+        .to_owned();
+
+        let mut gen = MonotonicUuid7Generator::new(move || future_day.timestamp_millis(), || 7);
+        let sample_id = gen.mint().unwrap();
+
+        let client = crate::test_support::connect(fx.db.url()).await;
+        client
+            .batch_execute("SET plan_cache_mode = force_generic_plan;")
+            .await
+            .unwrap();
+
+        let cases = [
+            (
+                "p_wf_run",
+                runs_leaf.as_str(),
+                build_workflow_run_by_id_sql(&runs_leaf),
+            ),
+            (
+                "p_wf_input",
+                runs_leaf.as_str(),
+                build_workflow_run_input_by_id_sql(&runs_leaf),
+            ),
+            (
+                "p_wf_events",
+                events_leaf.as_str(),
+                build_workflow_run_events_by_id_sql(&events_leaf),
+            ),
+        ];
+
+        for (prep_name, leaf_rel, sql_text) in cases {
+            client
+                .batch_execute(&format!(
+                    "PREPARE {prep_name} (uuid, smallint) AS {sql_text};"
+                ))
+                .await
+                .unwrap();
+            let explain_row = client
+                .query_one(
+                    &format!(
+                        "EXPLAIN (FORMAT JSON) EXECUTE {prep_name} ('{}'::uuid, {}::smallint)",
+                        sample_id, fx.period_class_id
+                    ),
+                    &[],
+                )
+                .await
+                .unwrap();
+            let explain_json: Value = explain_row.get(0);
+            let plan = &explain_json[0]["Plan"];
+            let mut scans = Vec::new();
+            collect_plan_scans_for_relation(plan, leaf_rel, &mut scans);
+            assert!(
+                !scans.is_empty(),
+                "{prep_name} plan must scan target leaf {leaf_rel}; plan={plan}"
+            );
+            assert!(
+                scans.iter().any(|s| s.contains("Index")),
+                "{prep_name} must use Index Scan under force_generic_plan on unanalyzed leaf {leaf_rel}; got {scans:?}\nplan={plan}"
+            );
+            assert!(
+                !scans.iter().any(|s| s == "Seq Scan"),
+                "{prep_name} must NEVER Seq Scan unanalyzed leaf {leaf_rel}; got {scans:?}\nplan={plan}"
+            );
+        }
+
+        fx.pool.close();
+        fx.db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn monotonic_absence_classification_for_open_closed_purged_and_dropped_42p01_leaves() {
+        let fx = setup_reads_fixture().await;
+
+        let target_day = Utc::now() - chrono::TimeDelta::days(60);
+        let covered = covered_workflow_range(&fx.pool, fx.period_class_id, target_day).await;
+        let mut gen = MonotonicUuid7Generator::new(move || target_day.timestamp_millis(), || 99);
+        let missing_id = gen.mint().unwrap();
+
+        // 1. Open range (state = 1) -> RunNotFoundMayStillCommit.
+        assert_eq!(
+            read_workflow_run(
+                &fx.pool,
+                StatementLog::Off,
+                missing_id,
+                Some(fx.period_class_id),
+                None
+            )
+            .await
+            .unwrap(),
+            WorkflowReadOutcome::Absent(WorkflowAbsenceReason::RunNotFoundMayStillCommit)
+        );
+
+        // 2. Closed unpurged range (state = 2, purged_at IS NULL) -> RunNotFound.
+        fx.db
+            .client()
+            .execute(
+                "UPDATE horsies_partition_ranges SET state = 2, closed_at = horsies_now() WHERE range_id = $1",
+                &[&covered.range_id],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            read_workflow_run(
+                &fx.pool,
+                StatementLog::Off,
+                missing_id,
+                Some(fx.period_class_id),
+                None
+            )
+            .await
+            .unwrap(),
+            WorkflowReadOutcome::Absent(WorkflowAbsenceReason::RunNotFound)
+        );
+
+        // 3. Closed purged range (purged_at IS NOT NULL) -> RunDroppedByRetention.
+        fx.db
+            .client()
+            .execute(
+                "UPDATE horsies_partition_ranges SET purged_at = horsies_now() WHERE range_id = $1",
+                &[&covered.range_id],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            read_workflow_run(
+                &fx.pool,
+                StatementLog::Off,
+                missing_id,
+                Some(fx.period_class_id),
+                None
+            )
+            .await
+            .unwrap(),
+            WorkflowReadOutcome::Absent(WorkflowAbsenceReason::RunDroppedByRetention)
+        );
+
+        // 4. Physically drop the leaf table (SQLSTATE 42P01 inside savepoint!) -> RunDroppedByRetention cleanly.
+        let (lower_date, _) = aligned_range_for_date(target_day.date_naive(), covered.leaf_days);
+        let runs_leaf = period_leaf_name("horsies_workflow_runs", fx.period_class_id, lower_date)
+            .unwrap()
+            .as_str()
+            .to_owned();
+        fx.db
+            .client()
+            .batch_execute(&format!("DROP TABLE {runs_leaf};"))
+            .await
+            .unwrap();
+
+        // Also test multi-class discovery (retention_class_hint = None) so savepoint recovery works across classes!
+        assert_eq!(
+            read_workflow_run(&fx.pool, StatementLog::Off, missing_id, None, None)
+                .await
+                .unwrap(),
+            WorkflowReadOutcome::Absent(WorkflowAbsenceReason::RunDroppedByRetention)
+        );
+        assert_eq!(
+            read_workflow_run_input(&fx.pool, StatementLog::Off, missing_id, None, None)
+                .await
+                .unwrap(),
+            WorkflowReadOutcome::Absent(WorkflowAbsenceReason::RunDroppedByRetention)
+        );
+        assert_eq!(
+            read_workflow_run_events(&fx.pool, StatementLog::Off, missing_id, None)
+                .await
+                .unwrap(),
+            WorkflowReadOutcome::Absent(WorkflowAbsenceReason::RunDroppedByRetention)
+        );
+
+        fx.pool.close();
+        fx.db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn value_codec_decode_and_value_erased_on_input_and_output() {
+        let fx = setup_reads_fixture().await;
+        let codec = ToggleEraseCodec::new(0x7f);
+        let cfg = PrepareWorkflowStartConfig::default().with_codec(&codec);
+
+        let item = WorkflowStartItem::new(
+            "reads.durable",
+            Some(1),
+            fx.period_class_id,
+            br#"{"secret":"abc"}"#.to_vec(),
+        );
+        let prep = prepare_workflow_start(&item, &cfg).unwrap();
+        let wf_id = match start_workflow(&fx.pool, StatementLog::Off, None, &prep, StartMode::Fresh)
+            .await
+            .unwrap()
+            .item
+        {
+            StartWorkflowItemOutcome::Started {
+                workflow_run_id, ..
+            } => workflow_run_id,
+            other => panic!("expected Started, got {other:?}"),
+        };
+
+        let out_ctx = CodecContext::new(CodecRole::Output, wf_id);
+        let stored_out =
+            encode_stored_bytes(Some(&codec), br#"{"result":42}"#, &out_ctx, None).unwrap();
+        let _ = fx
+            .db
+            .client()
+            .query_one(
+                "SELECT write_status FROM horsies_end_workflow_run($1, $2, 7::smallint, NULL, NULL, 0, $3)",
+                &[&wf_id, &fx.period_class_id, &stored_out],
+            )
+            .await
+            .unwrap();
+
+        // Active key -> Decoded on both input and output.
+        match read_workflow_run_input(
+            &fx.pool,
+            StatementLog::Off,
+            wf_id,
+            Some(fx.period_class_id),
+            Some(&codec),
+        )
+        .await
+        .unwrap()
+        {
+            WorkflowReadOutcome::Found(read) => {
+                assert_eq!(
+                    read.input,
+                    DecodedValue::Decoded(br#"{"secret":"abc"}"#.to_vec())
+                );
+            }
+            other => panic!("expected Found decoded input, got {other:?}"),
+        }
+        match read_workflow_run(
+            &fx.pool,
+            StatementLog::Off,
+            wf_id,
+            Some(fx.period_class_id),
+            Some(&codec),
+        )
+        .await
+        .unwrap()
+        {
+            WorkflowReadOutcome::Found(detail) => {
+                assert_eq!(
+                    detail.result_or_error,
+                    Some(DecodedValue::Decoded(br#"{"result":42}"#.to_vec()))
+                );
+            }
+            other => panic!("expected Found decoded output, got {other:?}"),
+        }
+
+        // Erase key -> Erased(ValueErased) on both input and output!
+        codec.erase();
+        match read_workflow_run_input(
+            &fx.pool,
+            StatementLog::Off,
+            wf_id,
+            Some(fx.period_class_id),
+            Some(&codec),
+        )
+        .await
+        .unwrap()
+        {
+            WorkflowReadOutcome::Found(read) => {
+                assert!(matches!(read.input, DecodedValue::Erased(_)));
+            }
+            other => panic!("expected Found erased input, got {other:?}"),
+        }
+        match read_workflow_run(
+            &fx.pool,
+            StatementLog::Off,
+            wf_id,
+            Some(fx.period_class_id),
+            Some(&codec),
+        )
+        .await
+        .unwrap()
+        {
+            WorkflowReadOutcome::Found(detail) => {
+                assert!(matches!(
+                    detail.result_or_error,
+                    Some(DecodedValue::Erased(_))
+                ));
+            }
+            other => panic!("expected Found erased output, got {other:?}"),
+        }
+
+        fx.pool.close();
+        fx.db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn read_workflow_run_for_key_answers_open_kept_forever_and_after_leaf_drop() {
+        let fx = setup_reads_fixture().await;
+        let cfg = PrepareWorkflowStartConfig::default();
+
+        assert_eq!(
+            read_workflow_run_for_key(&fx.pool, StatementLog::Off, "reads.graph", "missing")
+                .await
+                .unwrap(),
+            KeyedWorkflowRunRead::NoKeyRow
+        );
+
+        // Start a Once.forever run on a dedicated past leaf so we can physically drop its leaf!
+        let old_day = Utc::now() - chrono::TimeDelta::days(90);
+        let covered = covered_workflow_range(&fx.pool, fx.period_class_id, old_day).await;
+        let mut gen = MonotonicUuid7Generator::new(move || old_day.timestamp_millis(), || 13);
+        let mut item = WorkflowStartItem::new(
+            "reads.graph",
+            Some(1),
+            fx.period_class_id,
+            b"{\"forever\":true}".to_vec(),
+        );
+        item.workflow_run_id = Some(gen.mint().unwrap());
+        item.once = Some(SendOnce::forever("survives-drop").unwrap());
+        let prep = prepare_workflow_start(&item, &cfg).unwrap();
+        let wf_id =
+            match start_workflow(&fx.pool, StatementLog::Off, None, &prep, StartMode::Repeat)
+                .await
+                .unwrap()
+                .item
+            {
+                StartWorkflowItemOutcome::Started {
+                    workflow_run_id, ..
+                } => workflow_run_id,
+                other => panic!("expected Started, got {other:?}"),
+            };
+
+        // Open key read.
+        assert_eq!(
+            read_workflow_run_for_key(&fx.pool, StatementLog::Off, "reads.graph", "survives-drop")
+                .await
+                .unwrap(),
+            KeyedWorkflowRunRead::Found {
+                workflow_run_id: wf_id,
+                end_kind: None,
+                kept_until: None,
+                is_forever: true,
+            }
+        );
+
+        // End run and physically drop its fact partition leaf.
+        let _ = fx
+            .db
+            .client()
+            .query_one(
+                "SELECT write_status FROM horsies_end_workflow_run($1, $2, 7::smallint)",
+                &[&wf_id, &fx.period_class_id],
+            )
+            .await
+            .unwrap();
+        let (lower_date, _) = aligned_range_for_date(old_day.date_naive(), covered.leaf_days);
+        let runs_leaf = period_leaf_name("horsies_workflow_runs", fx.period_class_id, lower_date)
+            .unwrap()
+            .as_str()
+            .to_owned();
+        fx.db
+            .client()
+            .batch_execute(&format!("DROP TABLE {runs_leaf};"))
+            .await
+            .unwrap();
+
+        // Key read still answers directly from horsies_idempotency_keys even after leaf drop!
+        assert_eq!(
+            read_workflow_run_for_key(&fx.pool, StatementLog::Off, "reads.graph", "survives-drop")
+                .await
+                .unwrap(),
+            KeyedWorkflowRunRead::Found {
+                workflow_run_id: wf_id,
+                end_kind: Some(RunEndKind::Completed),
+                kept_until: None,
+                is_forever: true,
+            }
+        );
+
+        fx.pool.close();
+        fx.db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn list_workflow_runs_keyset_pagination_filters_and_size_bounds() {
+        let fx = setup_reads_fixture().await;
+        let cfg = PrepareWorkflowStartConfig::default();
+
+        assert!(matches!(
+            WorkflowListPageRequest::first(0),
+            Err(PageRequestError::SizeOutOfRange { size: 0 })
+        ));
+        assert!(matches!(
+            WorkflowListPageRequest::first(1001),
+            Err(PageRequestError::SizeOutOfRange { size: 1001 })
+        ));
+
+        let mut all_ids = Vec::new();
+        for i in 0..5 {
+            let (wf_name, class_id) = if i % 2 == 0 {
+                ("reads.graph", fx.period_class_id)
+            } else {
+                ("reads.durable", fx.forever_class_id)
+            };
+            let prep = prepare_workflow_start(
+                &WorkflowStartItem::new(
+                    wf_name,
+                    Some(1),
+                    class_id,
+                    format!(r#"{{"i":{i}}}"#).into_bytes(),
+                ),
+                &cfg,
+            )
+            .unwrap();
+            let id =
+                match start_workflow(&fx.pool, StatementLog::Off, None, &prep, StartMode::Fresh)
+                    .await
+                    .unwrap()
+                    .item
+                {
+                    StartWorkflowItemOutcome::Started {
+                        workflow_run_id, ..
+                    } => workflow_run_id,
+                    other => panic!("expected Started, got {other:?}"),
+                };
+            all_ids.push(id);
+        }
+
+        // End the first run so we can verify open_only and state filters too.
+        let _ = fx
+            .db
+            .client()
+            .query_one(
+                "SELECT write_status FROM horsies_end_workflow_run($1, $2, 7::smallint)",
+                &[&all_ids[0], &fx.period_class_id],
+            )
+            .await
+            .unwrap();
+
+        // Paginate 2 at a time and collect all 5 in descending UUIDv7 order.
+        let mut collected = Vec::new();
+        let mut cursor_text: Option<String> = None;
+        loop {
+            let req = match &cursor_text {
+                None => WorkflowListPageRequest::first(2).unwrap(),
+                Some(text) => {
+                    let parsed = WorkflowListCursor::parse(text).unwrap();
+                    WorkflowListPageRequest::after(parsed, 2).unwrap()
+                }
+            };
+            let page = list_workflow_runs(&fx.pool, StatementLog::Off, &req)
+                .await
+                .unwrap();
+            for e in &page.entries {
+                collected.push(e.workflow_run_id);
+            }
+            if !page.has_more {
+                assert!(page.next_cursor.is_none());
+                break;
+            }
+            let next = page.next_cursor.expect("has_more implies next_cursor");
+            cursor_text = Some(next.to_text().unwrap());
+        }
+        assert_eq!(collected.len(), 5);
+        for pair in collected.windows(2) {
+            assert!(pair[0] > pair[1], "list must be strictly descending by id");
+        }
+
+        // Filter by form = DurableFunction -> 2 entries.
+        let dur_req = WorkflowListPageRequest::first(10)
+            .unwrap()
+            .with_form(WorkflowForm::DurableFunction);
+        let dur_page = list_workflow_runs(&fx.pool, StatementLog::Off, &dur_req)
+            .await
+            .unwrap();
+        assert_eq!(dur_page.entries.len(), 2);
+        assert!(dur_page
+            .entries
+            .iter()
+            .all(|e| e.form == WorkflowForm::DurableFunction));
+
+        // Filter open_only -> 4 entries.
+        let open_req = WorkflowListPageRequest::first(10)
+            .unwrap()
+            .with_open_only(true);
+        let open_page = list_workflow_runs(&fx.pool, StatementLog::Off, &open_req)
+            .await
+            .unwrap();
+        assert_eq!(open_page.entries.len(), 4);
+
+        // Filter state = Completed -> 1 entry (all_ids[0]).
+        let comp_req = WorkflowListPageRequest::first(10)
+            .unwrap()
+            .with_state(WorkflowRunState::Completed);
+        let comp_page = list_workflow_runs(&fx.pool, StatementLog::Off, &comp_req)
+            .await
+            .unwrap();
+        assert_eq!(comp_page.entries.len(), 1);
+        assert_eq!(comp_page.entries[0].workflow_run_id, all_ids[0]);
+
+        fx.pool.close();
+        fx.db.drop().await;
     }
 }
