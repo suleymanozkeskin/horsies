@@ -452,7 +452,9 @@ mod tests {
         assert_eq!(config.socket_settings(), crate::db::DEFAULT_SOCKET_SETTINGS);
         let declared = manifest.app_databases.app_databases();
         assert_eq!(
-            declared.declared("core").map(|core| core.location()),
+            declared
+                .declared("core")
+                .map(|core| core.location().clone()),
             Ok(crate::core::config::app_databases::AppDatabaseLocation::SameAsHorsiesDatabase)
         );
     }

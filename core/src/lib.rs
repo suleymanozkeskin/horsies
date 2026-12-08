@@ -190,13 +190,20 @@ pub use crate::core::history::rerun::{
     StatementValue,
 };
 pub use crate::core::task::send_in::{
-    classify_send_in_failure, statement_retry, CallerStatementFailure, CallerTransactionAfter,
-    CommandId, CommandIdInvalid, CommandReadError, CommandReadErrorCode, CommandReadHandleError,
-    CommandResult, FoundInstallation, LineAdvanceSeen, LineReadFailure, SendInFailure,
-    SendInHandleError, SendInRefusal, SendInRetry, TaskSendApplied, TaskSendInError,
-    TaskSendInErrorCode, TaskSendRefused, TransactionNotUsableReason,
+    app_outbox_insert_statement, classify_send_in_failure, held_caller_command_statement,
+    statement_retry, AppliedCommandOutcome, BatchAppliedItem, CallAnswerOutcome,
+    CallRefusedAtApply, CallerBatchOutcome, CallerCommandAnswerCode, CallerCommandKind,
+    CallerSendOutcome, CallerStatementFailure, CallerTransactionAfter, CommandId, CommandIdInvalid,
+    CommandReadError, CommandReadErrorCode, CommandReadHandleError, CommandResult,
+    DeferredCallRecord, DeferredCallStorage, FoundInstallation, LineAdvanceSeen, LineReadFailure,
+    OutboxError, OutcomeUnknowableReason, SendInFailure, SendInHandleError, SendInRefusal,
+    SendInRetry, TaskSendApplied, TaskSendInError, TaskSendInErrorCode, TaskSendRefused,
+    TransactionNotUsableReason, APP_OUTBOX_INSERT, APP_OUTBOX_INSERT_COLUMNS,
+    APP_OUTBOX_SCHEMA_DDL, APP_OUTBOX_TABLE, CALLER_COMMAND_PAYLOAD_MAXIMUM,
+    HELD_CALLER_COMMAND_COLUMNS, HELD_CALLER_COMMAND_INSERT, SWEEP_MARK_CALLER_COMMANDS,
 };
 pub use crate::failure_cause::{FailureCause, ServerErrorFacts};
+pub use crate::worker::relay::{AppOutboxRow, OutboxApplyOutcome, RelayError, RelayPassReport};
 pub use crate::workflow_engine::child_spec::ClientSpec;
 pub use crate::workflow_engine::spec_data::{
     parse_workflow_spec_data, SpecDataRefused, WorkflowSpecData, WORKFLOW_SPEC_DATA_VERSION,

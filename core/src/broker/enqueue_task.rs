@@ -383,6 +383,32 @@ pub enum SendMode {
     Repeat,
 }
 
+/// Execution policy controlling whether a send runs inside an engine-owned
+/// transaction or inline inside a caller-owned transaction on the horsies DB.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SendTxPolicy {
+    /// Direct send or relay apply: upserts `horsies_route_priorities`, locks
+    /// run-limit keys for non-delayed limited items, processes idempotency
+    /// keys, and arrives immediate limited items directly.
+    EngineTransaction,
+    /// Inline caller transaction on the horsies DB:
+    /// - Rejects any keyed item (keyed calls must be held in `horsies_caller_commands`).
+    /// - Never writes to `horsies_route_priorities` (pre-inserted in autocommit
+    ///   before the caller transaction).
+    /// - Never locks `horsies_run_limit_keys` or takes `LOCK_NS_LIMIT_KEY`.
+    /// - Inserts all limited items in `state = 7, arrives_at = due_at`.
+    InlineCallerTransaction,
+}
+
+/// Outcome returned by [`apply_send_items_on_tx`] before the caller commits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AppliedSendBatch {
+    pub(crate) answer: SendTaskBatchAnswer,
+    pub(crate) all_replayed: bool,
+    pub(crate) notice_routes: Vec<i32>,
+    pub(crate) state7_drained: usize,
+}
+
 /// Run-limit admission outcome for a newly inserted task run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SendLimitDisposition {
@@ -723,6 +749,200 @@ async fn wait_for_replication_autocommit(
     Ok(())
 }
 
+/// Pre-inserts `(route_id, priority)` pairs into `horsies_route_priorities` in
+/// autocommit on `pool` BEFORE a caller transaction runs inline sends/batches,
+/// so the caller's transaction never inserts into shared route-priority rows.
+///
+/// Missing tasks, non-queued tasks, unknown queues, or unserved routes are
+/// validated cleanly here before the caller transaction touches any row.
+pub(crate) async fn ensure_route_priorities_for_items(
+    pool: &CorePool,
+    log: StatementLog,
+    items: &[PreparedTaskSend],
+) -> Result<Vec<(i32, i16)>, SendTaskError> {
+    if items.is_empty() {
+        return Err(SendValidationError::BatchEmpty.into());
+    }
+    if items.len() > BATCH_ITEM_MAXIMUM {
+        return Err(SendValidationError::BatchOverMaximum {
+            count: items.len(),
+            maximum: BATCH_ITEM_MAXIMUM,
+        }
+        .into());
+    }
+
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, &LOAD_TASK_REGISTRATIONS, deadline).await?;
+
+    let unique_task_names: Vec<String> = items
+        .iter()
+        .map(|item| item.task_name.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let task_rows = query_on(
+        &mut conn,
+        log,
+        &LOAD_TASK_REGISTRATIONS
+            .bind()
+            .value(&unique_task_names)
+            .finish(),
+        deadline,
+    )
+    .await
+    .map_err(BrokerError::from)?;
+    let mut task_map: HashMap<String, RegisteredTaskMeta> = HashMap::with_capacity(task_rows.len());
+    for row in &task_rows {
+        let name: String =
+            column(row, &LOAD_TASK_REGISTRATIONS, "name").map_err(BrokerError::from)?;
+        let task_name_id: i32 =
+            column(row, &LOAD_TASK_REGISTRATIONS, "task_name_id").map_err(BrokerError::from)?;
+        let kind: i16 = column(row, &LOAD_TASK_REGISTRATIONS, "kind").map_err(BrokerError::from)?;
+        let queue_id: Option<i16> =
+            column(row, &LOAD_TASK_REGISTRATIONS, "queue_id").map_err(BrokerError::from)?;
+        let execution_mode: Option<i16> =
+            column(row, &LOAD_TASK_REGISTRATIONS, "execution_mode").map_err(BrokerError::from)?;
+        let options_id: i32 =
+            column(row, &LOAD_TASK_REGISTRATIONS, "options_id").map_err(BrokerError::from)?;
+        let run_limit_id: Option<i32> =
+            column(row, &LOAD_TASK_REGISTRATIONS, "run_limit_id").map_err(BrokerError::from)?;
+        let run_limit_scope: Option<i16> =
+            column(row, &LOAD_TASK_REGISTRATIONS, "run_limit_scope").map_err(BrokerError::from)?;
+        let run_limit_name: Option<String> =
+            column(row, &LOAD_TASK_REGISTRATIONS, "run_limit_name").map_err(BrokerError::from)?;
+        task_map.insert(
+            name,
+            RegisteredTaskMeta {
+                task_name_id,
+                kind,
+                queue_id,
+                execution_mode,
+                options_id,
+                run_limit_id,
+                run_limit_scope,
+                run_limit_name,
+            },
+        );
+    }
+
+    let unique_override_queues: Vec<String> = items
+        .iter()
+        .filter_map(|item| item.queue_override.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let mut queue_by_name: HashMap<String, i16> = HashMap::new();
+    if !unique_override_queues.is_empty() {
+        let queue_rows = query_on(
+            &mut conn,
+            log,
+            &LOAD_QUEUES_BY_NAME
+                .bind()
+                .value(&unique_override_queues)
+                .finish(),
+            deadline,
+        )
+        .await
+        .map_err(BrokerError::from)?;
+        for row in &queue_rows {
+            let qname: String =
+                column(row, &LOAD_QUEUES_BY_NAME, "name").map_err(BrokerError::from)?;
+            let qid: i16 =
+                column(row, &LOAD_QUEUES_BY_NAME, "queue_id").map_err(BrokerError::from)?;
+            queue_by_name.insert(qname, qid);
+        }
+    }
+
+    let mut needed_route_pairs: BTreeSet<(i16, i16)> = BTreeSet::new();
+    let mut item_route_keys: Vec<(i16, i16, i16)> = Vec::with_capacity(items.len());
+    for (idx, item) in items.iter().enumerate() {
+        let Some(meta) = task_map.get(&item.task_name) else {
+            return Err(SendTaskError::TaskNotRegistered {
+                item_index: idx,
+                task_name: item.task_name.clone(),
+            });
+        };
+        if meta.kind != 1 {
+            return Err(SendTaskError::TaskNotQueued {
+                item_index: idx,
+                task_name: item.task_name.clone(),
+            });
+        }
+        let (Some(default_queue_id), Some(execution_mode)) = (meta.queue_id, meta.execution_mode)
+        else {
+            return Err(SendTaskError::TaskNotQueued {
+                item_index: idx,
+                task_name: item.task_name.clone(),
+            });
+        };
+        let effective_queue_id = match &item.queue_override {
+            None => default_queue_id,
+            Some(qname) => match queue_by_name.get(qname).copied() {
+                Some(qid) => qid,
+                None => {
+                    return Err(SendTaskError::QueueNotRegistered {
+                        item_index: idx,
+                        queue_name: qname.clone(),
+                    });
+                }
+            },
+        };
+        needed_route_pairs.insert((effective_queue_id, execution_mode));
+        item_route_keys.push((effective_queue_id, execution_mode, item.priority));
+    }
+
+    let pair_queues: Vec<i16> = needed_route_pairs.iter().map(|(q, _)| *q).collect();
+    let pair_modes: Vec<i16> = needed_route_pairs.iter().map(|(_, m)| *m).collect();
+    let route_rows = query_on(
+        &mut conn,
+        log,
+        &LOAD_ATTEMPT_ROUTES
+            .bind()
+            .value(&pair_queues)
+            .value(&pair_modes)
+            .finish(),
+        deadline,
+    )
+    .await
+    .map_err(BrokerError::from)?;
+    let mut route_map: HashMap<(i16, i16), i32> = HashMap::with_capacity(route_rows.len());
+    for row in &route_rows {
+        let qid: i16 = column(row, &LOAD_ATTEMPT_ROUTES, "queue_id").map_err(BrokerError::from)?;
+        let mode_code: i16 =
+            column(row, &LOAD_ATTEMPT_ROUTES, "execution_mode").map_err(BrokerError::from)?;
+        let rid: i32 = column(row, &LOAD_ATTEMPT_ROUTES, "route_id").map_err(BrokerError::from)?;
+        route_map.insert((qid, mode_code), rid);
+    }
+
+    let mut pairs: BTreeSet<(i32, i16)> = BTreeSet::new();
+    for (idx, (qid, mode_code, priority)) in item_route_keys.into_iter().enumerate() {
+        let Some(route_id) = route_map.get(&(qid, mode_code)).copied() else {
+            return Err(SendTaskError::QueueNotServedForTaskMode {
+                item_index: idx,
+                task_name: items[idx].task_name.clone(),
+                queue_id: qid,
+                execution_mode: mode_code,
+            });
+        };
+        pairs.insert((route_id, priority));
+    }
+
+    let rp_routes: Vec<i32> = pairs.iter().map(|(r, _)| *r).collect();
+    let rp_priorities: Vec<i16> = pairs.iter().map(|(_, p)| *p).collect();
+    let bound = UPSERT_ROUTE_PRIORITIES
+        .bind()
+        .value(&rp_routes)
+        .value(&rp_priorities)
+        .finish();
+    log.log(&UPSERT_ROUTE_PRIORITIES);
+    let _ = conn
+        .execute(&bound, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+
+    Ok(pairs.into_iter().collect())
+}
+
 async fn send_items_in_tx(
     pool: &CorePool,
     log: StatementLog,
@@ -740,12 +960,80 @@ async fn send_items_in_tx(
         }
         .into());
     }
-    // Re-verify intra-batch key uniqueness (protects manually built or
-    // deserialized batches).
+
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, &READ_CLOCK_AND_SETTINGS, deadline).await?;
+    let mut tx = conn
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+
+    let applied = match apply_send_items_on_tx(
+        &mut tx,
+        log,
+        items,
+        mode,
+        SendTxPolicy::EngineTransaction,
+        deadline,
+    )
+    .await
+    {
+        Ok(applied) => applied,
+        Err(err) => {
+            let needs_replication_wait = matches!(err, SendTaskError::KeyConflict { .. });
+            let _ = roll_back(tx, deadline).await;
+            if needs_replication_wait {
+                wait_for_replication_autocommit(&mut conn, log, deadline).await?;
+            }
+            return Err(err);
+        }
+    };
+
+    commit_send_tx(tx, deadline).await?;
+
+    if !applied.notice_routes.is_empty() || applied.state7_drained > 0 {
+        if let Some(open_pools) = notice_pump {
+            NoticePump::poke(open_pools);
+        }
+    }
+
+    Ok(applied.answer)
+}
+
+/// Applies `items` inside an already-open `READ COMMITTED` transaction `tx`
+/// without committing or rolling back `tx`.
+///
+/// The caller owns transaction commit/rollback (or `SAVEPOINT` rollback).
+pub(crate) async fn apply_send_items_on_tx(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    items: &[PreparedTaskSend],
+    mode: SendMode,
+    policy: SendTxPolicy,
+    deadline: WorkDeadline,
+) -> Result<AppliedSendBatch, SendTaskError> {
+    if items.is_empty() {
+        return Err(SendValidationError::BatchEmpty.into());
+    }
+    if items.len() > BATCH_ITEM_MAXIMUM {
+        return Err(SendValidationError::BatchOverMaximum {
+            count: items.len(),
+            maximum: BATCH_ITEM_MAXIMUM,
+        }
+        .into());
+    }
+    // Re-verify intra-batch key uniqueness (and inline caller-tx unkeyed rule).
     {
         let mut seen: HashMap<Uuid, usize> = HashMap::new();
         for (idx, item) in items.iter().enumerate() {
             if let Some(once) = &item.once {
+                if policy == SendTxPolicy::InlineCallerTransaction {
+                    return Err(BrokerError::HistoryReadContract(format!(
+                        "keyed send at item {idx} cannot run inline inside a caller transaction; \
+                         hold in horsies_caller_commands instead"
+                    ))
+                    .into());
+                }
                 if let Some(&first_index) = seen.get(&once.key_digest) {
                     return Err(SendValidationError::KeyRepeatedInBatch {
                         first_index,
@@ -759,22 +1047,10 @@ async fn send_items_in_tx(
         }
     }
 
-    let deadline = pool.caller_work_deadline();
-    let mut conn = checkout_batch(pool, &READ_CLOCK_AND_SETTINGS, deadline).await?;
-    let mut tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
+    // 1. Read database clock + cluster stored_value_limit.
+    let clock_rows = query_in(tx, log, &READ_CLOCK_AND_SETTINGS.bind().finish(), deadline)
         .await
         .map_err(BrokerError::from)?;
-
-    // 1. Read database clock + cluster stored_value_limit.
-    let clock_rows = query_in(
-        &mut tx,
-        log,
-        &READ_CLOCK_AND_SETTINGS.bind().finish(),
-        deadline,
-    )
-    .await
-    .map_err(BrokerError::from)?;
     let clock_row = one_row(clock_rows, &READ_CLOCK_AND_SETTINGS).map_err(BrokerError::from)?;
     let db_now: DateTime<Utc> =
         column(&clock_row, &READ_CLOCK_AND_SETTINGS, "db_now").map_err(BrokerError::from)?;
@@ -782,7 +1058,6 @@ async fn send_items_in_tx(
         column(&clock_row, &READ_CLOCK_AND_SETTINGS, "stored_value_limit")
             .map_err(BrokerError::from)?;
     let Some(stored_value_limit_i64) = stored_value_limit_opt else {
-        roll_back(tx, deadline).await?;
         return Err(SendTaskError::ClusterSettingsNotRegistered);
     };
     let stored_limit = usize::try_from(stored_value_limit_i64)
@@ -796,7 +1071,6 @@ async fn send_items_in_tx(
 
     for (idx, item) in items.iter().enumerate() {
         if item.encoded_input.len() > stored_limit {
-            roll_back(tx, deadline).await?;
             return Err(SendTaskError::ValueOverRegisteredLimit {
                 item_index: idx,
                 actual_bytes: item.encoded_input.len(),
@@ -805,7 +1079,6 @@ async fn send_items_in_tx(
         }
         total_stored_bytes = total_stored_bytes.saturating_add(item.stored_bytes());
         if total_stored_bytes > stored_limit {
-            roll_back(tx, deadline).await?;
             return Err(SendTaskError::BatchTooLarge {
                 total_bytes: total_stored_bytes,
                 limit_bytes: stored_limit,
@@ -813,7 +1086,6 @@ async fn send_items_in_tx(
         }
 
         let Some(id_time) = uuid7_birth_at(item.task_run_id) else {
-            roll_back(tx, deadline).await?;
             return Err(SendValidationError::InvalidTaskRunId {
                 id: item.task_run_id,
             }
@@ -826,7 +1098,6 @@ async fn send_items_in_tx(
                 db_now - id_time
             };
             if diff > max_skew {
-                roll_back(tx, deadline).await?;
                 return Err(SendTaskError::ClientClockSkewTooLarge {
                     item_index: idx,
                     task_run_id: item.task_run_id,
@@ -848,7 +1119,6 @@ async fn send_items_in_tx(
                 match db_now.checked_add_signed(delta) {
                     Some(ts) => ts,
                     None => {
-                        roll_back(tx, deadline).await?;
                         return Err(SendValidationError::DueTimeOverMaximum {
                             delay_secs: delay.as_secs(),
                         }
@@ -863,7 +1133,6 @@ async fn send_items_in_tx(
             None => (None, None),
             Some(TaskSendDeadline::At { instant, scope }) => {
                 if instant <= due_at {
-                    roll_back(tx, deadline).await?;
                     return Err(SendTaskError::DeadlineNotAfterDueTime {
                         item_index: idx,
                         due_at,
@@ -874,7 +1143,6 @@ async fn send_items_in_tx(
             }
             Some(TaskSendDeadline::AfterDue { duration, scope }) => {
                 if duration.is_zero() {
-                    roll_back(tx, deadline).await?;
                     return Err(SendTaskError::DeadlineNotAfterDueTime {
                         item_index: idx,
                         due_at,
@@ -884,11 +1152,9 @@ async fn send_items_in_tx(
                 let delta = ChronoDuration::from_std(duration)
                     .map_err(|_| SendValidationError::DeadlineNotAfterDueTime)?;
                 let Some(instant) = due_at.checked_add_signed(delta) else {
-                    roll_back(tx, deadline).await?;
                     return Err(SendValidationError::DeadlineNotAfterDueTime.into());
                 };
                 if instant <= due_at {
-                    roll_back(tx, deadline).await?;
                     return Err(SendTaskError::DeadlineNotAfterDueTime {
                         item_index: idx,
                         due_at,
@@ -915,7 +1181,7 @@ async fn send_items_in_tx(
         .into_iter()
         .collect();
     let class_rows = query_in(
-        &mut tx,
+        tx,
         log,
         &LOAD_RETENTION_CLASSES
             .bind()
@@ -949,7 +1215,6 @@ async fn send_items_in_tx(
                 // Forever class: single permanent leaf, always open.
             }
             _ => {
-                roll_back(tx, deadline).await?;
                 return Err(SendTaskError::RetentionClassNotRegistered {
                     item_index: idx,
                     retention_class_id: item.retention_class_id,
@@ -960,7 +1225,7 @@ async fn send_items_in_tx(
 
     if !period_indexes.is_empty() {
         let range_rows = query_in(
-            &mut tx,
+            tx,
             log,
             &RESOLVE_PERIOD_RANGES
                 .bind()
@@ -981,7 +1246,6 @@ async fn send_items_in_tx(
             let range_id: Option<i32> =
                 column(row, &RESOLVE_PERIOD_RANGES, "range_id").map_err(BrokerError::from)?;
             let Some(rid) = range_id else {
-                roll_back(tx, deadline).await?;
                 return Err(SendTaskError::IdRangeNotOpen {
                     item_index: item_idx,
                     retention_class_id: items[item_idx].retention_class_id,
@@ -994,7 +1258,7 @@ async fn send_items_in_tx(
 
         let sorted_ranges: Vec<i32> = unique_ranges.into_iter().collect();
         let admit_rows = query_in(
-            &mut tx,
+            tx,
             log,
             &ADMIT_ID_RANGES.bind().value(&sorted_ranges).finish(),
             deadline,
@@ -1014,7 +1278,6 @@ async fn send_items_in_tx(
                 })
                 .unwrap_or(0);
             let failing_rid = item_range_ids.get(&failing_idx).copied();
-            roll_back(tx, deadline).await?;
             return Err(SendTaskError::IdRangeNotOpen {
                 item_index: failing_idx,
                 retention_class_id: items[failing_idx].retention_class_id,
@@ -1031,7 +1294,7 @@ async fn send_items_in_tx(
         .into_iter()
         .collect();
     let task_rows = query_in(
-        &mut tx,
+        tx,
         log,
         &LOAD_TASK_REGISTRATIONS
             .bind()
@@ -1084,7 +1347,7 @@ async fn send_items_in_tx(
     let mut queue_by_name: HashMap<String, i16> = HashMap::new();
     if !unique_override_queues.is_empty() {
         let queue_rows = query_in(
-            &mut tx,
+            tx,
             log,
             &LOAD_QUEUES_BY_NAME
                 .bind()
@@ -1108,14 +1371,12 @@ async fn send_items_in_tx(
 
     for (idx, item) in items.iter().enumerate() {
         let Some(meta) = task_map.get(&item.task_name) else {
-            roll_back(tx, deadline).await?;
             return Err(SendTaskError::TaskNotRegistered {
                 item_index: idx,
                 task_name: item.task_name.clone(),
             });
         };
         if meta.kind != 1 {
-            roll_back(tx, deadline).await?;
             return Err(SendTaskError::TaskNotQueued {
                 item_index: idx,
                 task_name: item.task_name.clone(),
@@ -1123,7 +1384,6 @@ async fn send_items_in_tx(
         }
         let (Some(default_queue_id), Some(execution_mode)) = (meta.queue_id, meta.execution_mode)
         else {
-            roll_back(tx, deadline).await?;
             return Err(SendTaskError::TaskNotQueued {
                 item_index: idx,
                 task_name: item.task_name.clone(),
@@ -1148,7 +1408,6 @@ async fn send_items_in_tx(
                 )
             }
             _ => {
-                roll_back(tx, deadline).await?;
                 return Err(SendTaskError::RunLimitOfDefinitionDiffers {
                     item_index: idx,
                     task_name: item.task_name.clone(),
@@ -1161,7 +1420,6 @@ async fn send_items_in_tx(
             Some(qname) => match queue_by_name.get(qname).copied() {
                 Some(qid) => qid,
                 None => {
-                    roll_back(tx, deadline).await?;
                     return Err(SendTaskError::QueueNotRegistered {
                         item_index: idx,
                         queue_name: qname.clone(),
@@ -1184,7 +1442,7 @@ async fn send_items_in_tx(
     let pair_queues: Vec<i16> = needed_route_pairs.iter().map(|(q, _)| *q).collect();
     let pair_modes: Vec<i16> = needed_route_pairs.iter().map(|(_, m)| *m).collect();
     let route_rows = query_in(
-        &mut tx,
+        tx,
         log,
         &LOAD_ATTEMPT_ROUTES
             .bind()
@@ -1210,7 +1468,6 @@ async fn send_items_in_tx(
             .get(&(meta.effective_queue_id, meta.execution_mode))
             .copied()
         else {
-            roll_back(tx, deadline).await?;
             return Err(SendTaskError::QueueNotServedForTaskMode {
                 item_index: idx,
                 task_name: items[idx].task_name.clone(),
@@ -1235,53 +1492,57 @@ async fn send_items_in_tx(
 
     // 4. Acquire limit-key advisory locks (NS 1213354828) in ascending lock-key
     //    order for non-delayed limited items BEFORE any in-flight row lock/write.
-    let mut direct_limit_ids: Vec<i32> = Vec::new();
-    let mut direct_limit_keys: Vec<Uuid> = Vec::new();
-    for r in &resolved {
-        if !r.is_delayed {
-            if let (Some(lid), Some(lk)) = (r.run_limit_id, r.limit_key_digest) {
-                direct_limit_ids.push(lid);
-                direct_limit_keys.push(lk);
+    //    Skipped completely in InlineCallerTransaction (all limited items enter state 7).
+    if policy == SendTxPolicy::EngineTransaction {
+        let mut direct_limit_ids: Vec<i32> = Vec::new();
+        let mut direct_limit_keys: Vec<Uuid> = Vec::new();
+        for r in &resolved {
+            if !r.is_delayed {
+                if let (Some(lid), Some(lk)) = (r.run_limit_id, r.limit_key_digest) {
+                    direct_limit_ids.push(lid);
+                    direct_limit_keys.push(lk);
+                }
             }
         }
-    }
-    if !direct_limit_ids.is_empty() {
-        let ns = LOCK_NS_LIMIT_KEY;
-        let _ = query_in(
-            &mut tx,
+        if !direct_limit_ids.is_empty() {
+            let ns = LOCK_NS_LIMIT_KEY;
+            let _ = query_in(
+                tx,
+                log,
+                &ACQUIRE_LIMIT_KEY_LOCKS_FOR_SEND
+                    .bind()
+                    .value(&ns)
+                    .value(&direct_limit_ids)
+                    .value(&direct_limit_keys)
+                    .finish(),
+                deadline,
+            )
+            .await
+            .map_err(BrokerError::from)?;
+        }
+
+        // 5. Upsert horsies_route_priorities ascending (route_id, priority) BEFORE
+        //    touching horsies_idempotency_keys.
+        //    Inline caller transactions pre-insert these in autocommit before BEGIN.
+        let route_priority_pairs: BTreeSet<(i32, i16)> = resolved
+            .iter()
+            .map(|r| (r.route_id, items[r.index].priority))
+            .collect();
+        let rp_routes: Vec<i32> = route_priority_pairs.iter().map(|(r, _)| *r).collect();
+        let rp_priorities: Vec<i16> = route_priority_pairs.iter().map(|(_, p)| *p).collect();
+        let _ = execute_in(
+            tx,
             log,
-            &ACQUIRE_LIMIT_KEY_LOCKS_FOR_SEND
+            &UPSERT_ROUTE_PRIORITIES
                 .bind()
-                .value(&ns)
-                .value(&direct_limit_ids)
-                .value(&direct_limit_keys)
+                .value(&rp_routes)
+                .value(&rp_priorities)
                 .finish(),
             deadline,
         )
         .await
         .map_err(BrokerError::from)?;
     }
-
-    // 5. Upsert horsies_route_priorities ascending (route_id, priority) BEFORE
-    //    touching horsies_idempotency_keys.
-    let route_priority_pairs: BTreeSet<(i32, i16)> = resolved
-        .iter()
-        .map(|r| (r.route_id, items[r.index].priority))
-        .collect();
-    let rp_routes: Vec<i32> = route_priority_pairs.iter().map(|(r, _)| *r).collect();
-    let rp_priorities: Vec<i16> = route_priority_pairs.iter().map(|(_, p)| *p).collect();
-    let _ = execute_in(
-        &mut tx,
-        log,
-        &UPSERT_ROUTE_PRIORITIES
-            .bind()
-            .value(&rp_routes)
-            .value(&rp_priorities)
-            .finish(),
-        deadline,
-    )
-    .await
-    .map_err(BrokerError::from)?;
 
     // 6. Process keyed sends in strictly ascending key_digest order.
     let mut keyed_by_digest: BTreeMap<Uuid, usize> = BTreeMap::new();
@@ -1308,7 +1569,7 @@ async fn send_items_in_tx(
         }
 
         let inserted_rows = query_in(
-            &mut tx,
+            tx,
             log,
             &INSERT_IDEMPOTENCY_KEYS
                 .bind()
@@ -1336,7 +1597,7 @@ async fn send_items_in_tx(
 
         if !conflicting_digests.is_empty() {
             let locked_rows = query_in(
-                &mut tx,
+                tx,
                 log,
                 &LOCK_CONFLICTING_KEYS
                     .bind()
@@ -1373,7 +1634,6 @@ async fn send_items_in_tx(
                 };
                 let item = &items[idx];
                 if !matches!(key_state, 1 | 2) {
-                    roll_back(tx, deadline).await?;
                     return Err(BrokerError::RowDecode(RowDecodeError::Shape {
                         statement: LOCK_CONFLICTING_KEYS.name(),
                         reason: format!("unknown idempotency key state {key_state}"),
@@ -1392,8 +1652,6 @@ async fn send_items_in_tx(
                             },
                         );
                     } else {
-                        roll_back(tx, deadline).await?;
-                        wait_for_replication_autocommit(&mut conn, log, deadline).await?;
                         return Err(SendTaskError::KeyConflict {
                             item_index: idx,
                             key_digest: digest,
@@ -1414,7 +1672,7 @@ async fn send_items_in_tx(
 
             if !move_digests.is_empty() {
                 let _ = execute_in(
-                    &mut tx,
+                    tx,
                     log,
                     &MOVE_EXPIRED_KEYS
                         .bind()
@@ -1434,36 +1692,42 @@ async fn send_items_in_tx(
     // 7. Pure replay shortcut: wait for synchronous replication before answering.
     if replayed_outcomes.len() == items.len() {
         let _ = query_in(
-            &mut tx,
+            tx,
             log,
             &COMMIT_WAITS_FOR_REPLICATION.bind().finish(),
             deadline,
         )
         .await
         .map_err(BrokerError::from)?;
-        commit_send_tx(tx, deadline).await?;
         let mut ordered = Vec::with_capacity(items.len());
         for idx in 0..items.len() {
             if let Some(outcome) = replayed_outcomes.remove(&idx) {
                 ordered.push(outcome);
             }
         }
-        return Ok(SendTaskBatchAnswer { items: ordered });
+        return Ok(AppliedSendBatch {
+            answer: SendTaskBatchAnswer { items: ordered },
+            all_replayed: true,
+            notice_routes: Vec::new(),
+            state7_drained: 0,
+        });
     }
 
     // 8. Drain due state-7 entries for each touched non-delayed limit key, then
     //    arrive every non-replayed item in batch order.
-    let mut touched_direct_keys: BTreeSet<(i32, Uuid)> = BTreeSet::new();
-    for r in &resolved {
-        if !replayed_outcomes.contains_key(&r.index) && !r.is_delayed {
-            if let (Some(lid), Some(lk)) = (r.run_limit_id, r.limit_key_digest) {
-                touched_direct_keys.insert((lid, lk));
+    let mut state7_drained: usize = 0;
+    if policy == SendTxPolicy::EngineTransaction {
+        let mut touched_direct_keys: BTreeSet<(i32, Uuid)> = BTreeSet::new();
+        for r in &resolved {
+            if !replayed_outcomes.contains_key(&r.index) && !r.is_delayed {
+                if let (Some(lid), Some(lk)) = (r.run_limit_id, r.limit_key_digest) {
+                    touched_direct_keys.insert((lid, lk));
+                }
             }
         }
-    }
-    let mut state7_drained: usize = 0;
-    for (lid, lk) in touched_direct_keys {
-        state7_drained += arrive_due_state7_for_key(&mut tx, log, lid, lk, deadline).await?;
+        for (lid, lk) in touched_direct_keys {
+            state7_drained += arrive_due_state7_for_key(tx, log, lid, lk, deadline).await?;
+        }
     }
 
     let mut to_insert: Vec<PreparedInsertRow> =
@@ -1488,7 +1752,9 @@ async fn send_items_in_tx(
                     disposition: SendLimitDisposition::Unlimited,
                 });
             }
-            (Some(run_limit_id), Some(_limit_key_digest)) if r.is_delayed => {
+            (Some(run_limit_id), Some(_limit_key_digest))
+                if r.is_delayed || policy == SendTxPolicy::InlineCallerTransaction =>
+            {
                 to_insert.push(PreparedInsertRow {
                     item_index: r.index,
                     entry_due_at: r.due_at,
@@ -1504,7 +1770,7 @@ async fn send_items_in_tx(
             }
             (Some(run_limit_id), Some(limit_key_digest)) => {
                 let arrive_rows = query_in(
-                    &mut tx,
+                    tx,
                     log,
                     &ARRIVE_RUN_LIMIT_LOCKED
                         .bind()
@@ -1530,7 +1796,6 @@ async fn send_items_in_tx(
 
                 match status.as_str() {
                     "REFUSED" => {
-                        roll_back(tx, deadline).await?;
                         return Err(SendTaskError::RunLimitFull {
                             item_index: r.index,
                             run_limit_id,
@@ -1556,7 +1821,6 @@ async fn send_items_in_tx(
                     }
                     "WAITING" => {
                         let Some(seq) = wait_seq else {
-                            roll_back(tx, deadline).await?;
                             return Err(BrokerError::RowDecode(RowDecodeError::Shape {
                                 statement: ARRIVE_RUN_LIMIT_LOCKED.name(),
                                 reason: "WAITING status returned NULL wait_seq".to_owned(),
@@ -1577,7 +1841,6 @@ async fn send_items_in_tx(
                         });
                     }
                     other => {
-                        roll_back(tx, deadline).await?;
                         return Err(BrokerError::RowDecode(RowDecodeError::Shape {
                             statement: ARRIVE_RUN_LIMIT_LOCKED.name(),
                             reason: format!("unexpected run-limit arrival status {other:?}"),
@@ -1587,7 +1850,6 @@ async fn send_items_in_tx(
                 }
             }
             _ => {
-                roll_back(tx, deadline).await?;
                 return Err(SendTaskError::RunLimitOfDefinitionDiffers {
                     item_index: r.index,
                     task_name: item.task_name.clone(),
@@ -1685,7 +1947,7 @@ async fn send_items_in_tx(
     }
 
     let insert_runs_res = execute_in(
-        &mut tx,
+        tx,
         log,
         &INSERT_TASK_RUNS_AND_FEED
             .bind()
@@ -1724,7 +1986,7 @@ async fn send_items_in_tx(
     }
 
     let insert_queue_res = execute_in(
-        &mut tx,
+        tx,
         log,
         &INSERT_ATTEMPT_QUEUE_BATCH
             .bind()
@@ -1759,21 +2021,13 @@ async fn send_items_in_tx(
     let notice_routes: Vec<i32> = routes_with_state1.into_iter().collect();
     if !notice_routes.is_empty() {
         let _ = query_in(
-            &mut tx,
+            tx,
             log,
             &OWE_ROUTE_NOTICES.bind().value(&notice_routes).finish(),
             deadline,
         )
         .await
         .map_err(BrokerError::from)?;
-    }
-
-    commit_send_tx(tx, deadline).await?;
-
-    if !notice_routes.is_empty() || state7_drained > 0 {
-        if let Some(open_pools) = notice_pump {
-            NoticePump::poke(open_pools);
-        }
     }
 
     let mut ordered = Vec::with_capacity(items.len());
@@ -1790,7 +2044,12 @@ async fn send_items_in_tx(
         ordered.push(outcome);
     }
 
-    Ok(SendTaskBatchAnswer { items: ordered })
+    Ok(AppliedSendBatch {
+        answer: SendTaskBatchAnswer { items: ordered },
+        all_replayed: false,
+        notice_routes,
+        state7_drained,
+    })
 }
 
 async fn commit_send_tx(tx: Transaction<'_>, deadline: WorkDeadline) -> Result<(), SendTaskError> {

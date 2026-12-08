@@ -11,11 +11,13 @@ use uuid::Uuid;
 use crate::broker::core_rows::{column, first_row, StatementLog};
 use crate::broker::partition_maintenance::run_partition_maintenance_pass;
 use crate::broker::BrokerError;
+use crate::core::defaults::RELAY_BATCH;
 use crate::core::history::commands::{AnalyzeOptions, CloseOptions, CoverageOptions, DropOptions};
 use crate::core::history::errors::HistoryError;
 use crate::core::history::outcomes::MaintenancePassReport;
 use crate::db::{CheckoutClass, CorePool, ParameterType, TypedStatement};
 use crate::log_targets::STALE_RUNNING_PASS;
+use crate::worker::relay::{relay_same_db_commands, RelayError, RelayPassReport};
 
 pub(crate) mod early_coverage;
 pub(crate) mod failure_log;
@@ -269,6 +271,8 @@ pub struct ReaperPassOptions {
     pub reap: ReapWorkersOptions,
     pub operational_sweep_batch: i64,
     pub run_partition_maintenance: bool,
+    pub run_same_db_relay: bool,
+    pub relay_batch: usize,
     pub coverage: CoverageOptions,
     pub close: CloseOptions,
     pub drop: DropOptions,
@@ -281,6 +285,8 @@ impl Default for ReaperPassOptions {
             reap: ReapWorkersOptions::default(),
             operational_sweep_batch: DEFAULT_OPERATIONAL_SWEEP_BATCH,
             run_partition_maintenance: true,
+            run_same_db_relay: true,
+            relay_batch: RELAY_BATCH,
             coverage: CoverageOptions::default(),
             close: CloseOptions::default(),
             drop: DropOptions::default(),
@@ -296,6 +302,7 @@ pub struct ReaperPassReport {
     pub reaped: ReapWorkersReport,
     pub partition_maintenance: Option<MaintenancePassReport>,
     pub operational_sweep: OperationalSweepReport,
+    pub relay: Option<RelayPassReport>,
 }
 
 /// Errors produced by [`run_reaper_pass`].
@@ -305,6 +312,8 @@ pub enum ReaperPassError {
     Broker(#[from] BrokerError),
     #[error("reaper partition maintenance failed: {0}")]
     History(#[from] HistoryError),
+    #[error("reaper relay pass failed: {0}")]
+    Relay(#[from] RelayError),
 }
 
 /// Executes one complete reaper pass combining:
@@ -312,6 +321,7 @@ pub enum ReaperPassError {
 /// 2. Crash-resumable unreaped worker reaping ([`reap_unreaped_workers`])
 /// 3. Partition maintenance (`run_partition_maintenance_pass`) when enabled
 /// 4. Operational table retention sweeps ([`sweep_operational_tables`])
+/// 5. Bounded same-DB held caller-command relay ([`relay_same_db_commands`]) when enabled
 #[allow(clippy::too_many_arguments)]
 pub async fn run_reaper_pass(
     main_pool: &CorePool,
@@ -343,12 +353,18 @@ pub async fn run_reaper_pass(
     };
     let operational_sweep =
         sweep_operational_tables(main_pool, log, options.operational_sweep_batch).await?;
+    let relay = if options.run_same_db_relay {
+        Some(relay_same_db_commands(main_pool, log, None, options.relay_batch).await?)
+    } else {
+        None
+    };
 
     Ok(ReaperPassReport {
         declared_dead,
         reaped,
         partition_maintenance,
         operational_sweep,
+        relay,
     })
 }
 

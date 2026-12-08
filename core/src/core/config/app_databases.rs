@@ -5,9 +5,12 @@
 //!   `[a-z][a-z0-9_]*`: the PostgreSQL identifier limit, because a database
 //!   that holds its own outbox names its objects by the entry name.
 //! - An app declares at most [`MAX_APP_DATABASES`] entries.
-//! - [`AppDatabaseLocation::SameAsHorsiesDatabase`] is the one location of
-//!   this build: the caller's transaction runs on the horsies database
-//!   itself, so its statement joins the caller's transaction directly.
+//! - [`AppDatabaseLocation::SameAsHorsiesDatabase`] means the caller's
+//!   transaction runs on the horsies database itself: unkeyed sends/batches run
+//!   inline and keyed sends/batches are held in `horsies_caller_commands`.
+//! - [`AppDatabaseLocation::Separate`] means the caller's transaction runs on a
+//!   separate application PostgreSQL database holding its own
+//!   `horsies_app_outbox` table, drained asynchronously by the worker relay.
 //!
 //! The parser of the manifest builds [`AppDatabases`]; later code trusts it.
 
@@ -17,6 +20,8 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::core::error::HorsiesErrorCode;
+use crate::core::mask_database_url;
+use crate::manifest::DatabaseUrl;
 use crate::manifest_schema::{ItemType, ManifestValue, ValueType};
 
 /// The longest app database name in bytes: `NAMEDATALEN` − 1 of PostgreSQL.
@@ -89,13 +94,59 @@ impl fmt::Display for AppDatabaseName {
     }
 }
 
-/// Where an app database is. Closed: a location that this build does not
-/// support has no variant.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// Where an app database lives.
+///
+/// `Debug` masks any separate database URL so connection credentials are never
+/// written to logs or error displays.
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub enum AppDatabaseLocation {
-    /// The app's tables and the horsies tables are in one database: a send
-    /// in the caller's transaction runs its statement in that transaction.
+    /// The app's tables and the horsies tables are in one database: unkeyed
+    /// sends/batches run inline and keyed sends/batches are held in
+    /// `horsies_caller_commands`.
     SameAsHorsiesDatabase,
+    /// The app's tables live in a separate PostgreSQL database that holds its
+    /// own `horsies_app_outbox` table; every caller-transaction call writes an
+    /// outbox row relayed to horsies after commit.
+    Separate { database_url: String },
+}
+
+impl AppDatabaseLocation {
+    /// Declares a separate application database reachable at `database_url`.
+    pub fn separate(database_url: impl Into<String>) -> Self {
+        Self::Separate {
+            database_url: database_url.into(),
+        }
+    }
+
+    /// Whether this entry shares the horsies database.
+    pub const fn is_same_as_horsies_database(&self) -> bool {
+        matches!(self, Self::SameAsHorsiesDatabase)
+    }
+
+    /// Whether this entry is a separate application database with its own outbox.
+    pub const fn is_separate(&self) -> bool {
+        matches!(self, Self::Separate { .. })
+    }
+
+    /// The connection URL when this entry is [`Self::Separate`]. Never log it.
+    pub fn database_url(&self) -> Option<&str> {
+        match self {
+            Self::SameAsHorsiesDatabase => None,
+            Self::Separate { database_url } => Some(database_url.as_str()),
+        }
+    }
+}
+
+impl fmt::Debug for AppDatabaseLocation {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::SameAsHorsiesDatabase => formatter.write_str("SameAsHorsiesDatabase"),
+            Self::Separate { database_url } => formatter
+                .debug_struct("Separate")
+                .field("database_url", &mask_database_url(database_url))
+                .finish(),
+        }
+    }
 }
 
 /// One declared app database: its name and its location. Built only by
@@ -111,8 +162,8 @@ impl DeclaredAppDatabase {
         &self.name
     }
 
-    pub fn location(&self) -> AppDatabaseLocation {
-        self.location
+    pub fn location(&self) -> &AppDatabaseLocation {
+        &self.location
     }
 }
 
@@ -142,6 +193,9 @@ pub enum AppDatabasesRefused {
     /// The entry at `position` repeats the name of an earlier entry.
     #[error("app database entry {position} repeats the name of an earlier entry")]
     Duplicate { position: usize },
+    /// A separate app database entry has an empty connection URL.
+    #[error("app database entry {position} has an empty database URL")]
+    EmptyDatabaseUrl { position: usize },
 }
 
 impl AppDatabasesRefused {
@@ -150,9 +204,10 @@ impl AppDatabasesRefused {
     /// client refuses an app config with this code. Pure.
     pub fn code(&self) -> HorsiesErrorCode {
         match self {
-            Self::Name { .. } | Self::TooMany { .. } | Self::Duplicate { .. } => {
-                HorsiesErrorCode::ConfigInvalidAppDatabases
-            }
+            Self::Name { .. }
+            | Self::TooMany { .. }
+            | Self::Duplicate { .. }
+            | Self::EmptyDatabaseUrl { .. } => HorsiesErrorCode::ConfigInvalidAppDatabases,
         }
     }
 }
@@ -192,7 +247,13 @@ impl AppDatabases {
         for (position, (name, location)) in given.into_iter().enumerate() {
             let name = AppDatabaseName::parse(name)
                 .map_err(|cause| AppDatabasesRefused::Name { position, cause })?;
-            if parsed.insert(name, location.into()).is_some() {
+            let location = location.into();
+            if let AppDatabaseLocation::Separate { database_url } = &location {
+                if database_url.trim().is_empty() {
+                    return Err(AppDatabasesRefused::EmptyDatabaseUrl { position });
+                }
+            }
+            if parsed.insert(name, location).is_some() {
                 return Err(AppDatabasesRefused::Duplicate { position });
             }
         }
@@ -215,7 +276,7 @@ impl AppDatabases {
         match self.entries.get(&parsed) {
             Some(location) => Ok(DeclaredAppDatabase {
                 name: parsed,
-                location: *location,
+                location: location.clone(),
             }),
             None => Err(not_declared()),
         }
@@ -224,10 +285,16 @@ impl AppDatabases {
     /// The declared entries, in name order. Hidden from the docs: a client
     /// keeps the location opaque.
     #[doc(hidden)]
-    pub fn entries(&self) -> impl Iterator<Item = (&AppDatabaseName, AppDatabaseLocation)> {
+    pub fn entries(&self) -> impl Iterator<Item = (&AppDatabaseName, &AppDatabaseLocation)> {
+        self.entries.iter()
+    }
+
+    /// Separate application databases declared by this app, in name order,
+    /// yielding `(name, database_url)`.
+    pub fn separate_entries(&self) -> impl Iterator<Item = (&AppDatabaseName, &str)> {
         self.entries
             .iter()
-            .map(|(name, location)| (name, *location))
+            .filter_map(|(name, location)| location.database_url().map(|url| (name, url)))
     }
 
     /// The manifest form of the set. Hidden from the docs: the manifest is
@@ -242,6 +309,11 @@ impl AppDatabases {
                         AppDatabaseLocation::SameAsHorsiesDatabase => {
                             AppDatabaseManifest::SameAsHorsiesDatabase
                         }
+                        AppDatabaseLocation::Separate { database_url } => {
+                            AppDatabaseManifest::Separate {
+                                database_url: DatabaseUrl::new(database_url.clone()),
+                            }
+                        }
                     };
                     (name.as_str().to_owned(), entry)
                 })
@@ -252,12 +324,15 @@ impl AppDatabases {
 
 /// The manifest form of one app database entry.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
 )]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum AppDatabaseManifest {
     /// The app's tables are in the horsies database.
     SameAsHorsiesDatabase,
+    /// The app's tables live in a separate PostgreSQL database with its own
+    /// outbox table.
+    Separate { database_url: DatabaseUrl },
 }
 
 /// The manifest form of the app databases: a map from the entry name to its
@@ -279,6 +354,9 @@ impl AppDatabasesManifest {
                 AppDatabaseManifest::SameAsHorsiesDatabase => {
                     AppDatabaseLocation::SameAsHorsiesDatabase
                 }
+                AppDatabaseManifest::Separate { database_url } => AppDatabaseLocation::Separate {
+                    database_url: database_url.expose().to_owned(),
+                },
             };
             (name.as_str(), location)
         });
@@ -297,6 +375,9 @@ impl TryFrom<BTreeMap<String, AppDatabaseManifest>> for AppDatabasesManifest {
                 AppDatabaseManifest::SameAsHorsiesDatabase => {
                     AppDatabaseLocation::SameAsHorsiesDatabase
                 }
+                AppDatabaseManifest::Separate { database_url } => AppDatabaseLocation::Separate {
+                    database_url: database_url.expose().to_owned(),
+                },
             };
             (name.as_str(), location)
         }))?;
@@ -380,7 +461,7 @@ mod tests {
             AppDatabases::new([("core", AppDatabaseLocation::SameAsHorsiesDatabase)]).unwrap();
         let core = databases.declared("core").expect("declared");
         assert_eq!(core.name().as_str(), "core");
-        assert_eq!(core.location(), AppDatabaseLocation::SameAsHorsiesDatabase);
+        assert_eq!(core.location(), &AppDatabaseLocation::SameAsHorsiesDatabase);
         for text in ["billing", "Core", ""] {
             assert_eq!(
                 databases.declared(text),
@@ -443,6 +524,7 @@ mod tests {
         for refused in [
             AppDatabasesRefused::TooMany { given: 65 },
             AppDatabasesRefused::Duplicate { position: 1 },
+            AppDatabasesRefused::EmptyDatabaseUrl { position: 0 },
             AppDatabasesRefused::Name {
                 position: 0,
                 cause: AppDatabaseNameRefused::FirstNotLowercaseLetter,
@@ -450,6 +532,53 @@ mod tests {
         ] {
             assert_eq!(refused.code().to_string(), "HRS-235", "{refused}");
         }
+    }
+
+    #[test]
+    fn separate_app_database_round_trips_masks_credentials_and_refuses_empty_url() {
+        let secret_url = "postgresql://app_user:super_secret_pw@127.0.0.1:55433/orders";
+        let databases = AppDatabases::new([
+            ("core", AppDatabaseLocation::SameAsHorsiesDatabase),
+            ("orders", AppDatabaseLocation::separate(secret_url)),
+        ])
+        .unwrap();
+
+        let orders = databases.declared("orders").expect("declared");
+        assert!(orders.location().is_separate());
+        assert!(!orders.location().is_same_as_horsies_database());
+        assert_eq!(orders.location().database_url(), Some(secret_url));
+
+        // Debug output MUST mask credentials.
+        let debug_text = format!("{:?}", orders.location());
+        assert!(
+            !debug_text.contains("super_secret_pw"),
+            "Debug must mask database URL password: {debug_text}"
+        );
+
+        let separate: Vec<(&str, &str)> = databases
+            .separate_entries()
+            .map(|(n, u)| (n.as_str(), u))
+            .collect();
+        assert_eq!(separate, vec![("orders", secret_url)]);
+
+        let manifest_json = serde_json::to_string(&databases.manifest()).unwrap();
+        let parsed: AppDatabasesManifest = serde_json::from_str(&manifest_json).unwrap();
+        assert_eq!(parsed.app_databases(), databases);
+
+        let direct_json = serde_json::to_string(&databases).unwrap();
+        assert_eq!(
+            serde_json::from_str::<AppDatabases>(&direct_json).unwrap(),
+            databases
+        );
+
+        assert_eq!(
+            AppDatabases::new([("orders", AppDatabaseLocation::separate("   "))]),
+            Err(AppDatabasesRefused::EmptyDatabaseUrl { position: 0 })
+        );
+        assert!(serde_json::from_str::<AppDatabasesManifest>(
+            r#"{"orders":{"kind":"SEPARATE","database_url":""}}"#
+        )
+        .is_err());
     }
 
     #[test]

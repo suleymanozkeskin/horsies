@@ -7,8 +7,8 @@ use crate::broker::error::BrokerError;
 use crate::broker::row::task::{TaskAttemptRow, TaskInfoRow};
 use crate::db::{
     BoundStatement, CheckoutClass, CorePool, DiscardReason, FromSql, NotSentCause, ParameterType,
-    PartitionDdl, PooledConnection, RollbackOutcome, Row, StatementFailure, ToSql, Transaction,
-    TypedStatement, WorkDeadline,
+    PartitionDdl, PooledConnection, RollbackOutcome, Row, SqlScript, StatementFailure, ToSql,
+    Transaction, TypedStatement, WorkDeadline,
 };
 
 /// Whether the broker logs each core statement it runs
@@ -49,6 +49,17 @@ impl StatementLog {
             Self::Info => {
                 let sql = ddl.sql();
                 tracing::info!(target: "horsies.sql", statement = ddl.name(), "{sql}");
+            }
+        }
+    }
+
+    /// Logs one SQL script before it runs.
+    pub(crate) fn log_script(self, script: &SqlScript) {
+        match self {
+            Self::Off => {}
+            Self::Info => {
+                let sql = script.sql();
+                tracing::info!(target: "horsies.sql", statement = script.name(), "{sql}");
             }
         }
     }

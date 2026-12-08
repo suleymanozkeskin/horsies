@@ -27,6 +27,7 @@ pub mod liveness;
 // pub mod profile_fit;
 // pub(crate) mod reconnect_flush;
 pub mod recovery;
+pub mod relay;
 pub mod retry;
 pub mod run_end;
 pub mod runner_beats;

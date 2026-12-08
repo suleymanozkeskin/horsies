@@ -262,6 +262,35 @@ impl Transaction<'_> {
         result
     }
 
+    /// Rolls back to a previously established savepoint using `script` (e.g.
+    /// `ROLLBACK TO SAVEPOINT <name>`), recovering the outer transaction from
+    /// either `Open` or `Aborted` (after a statement error inside the
+    /// savepoint) back to `Open`.
+    ///
+    /// A `Broken` or `Ended` transaction cannot recover and fails with
+    /// [`NotSentCause::ConnectionDiscarded`].
+    pub(crate) async fn rollback_to_savepoint(
+        &mut self,
+        script: &SqlScript,
+        deadline: WorkDeadline,
+    ) -> Result<(), StatementFailure> {
+        let name = script.name();
+        match self.state {
+            TransactionState::Open | TransactionState::Aborted { .. } => {
+                let result = self.connection.run_script(script, deadline).await;
+                match &result {
+                    Ok(()) => self.state = TransactionState::Open,
+                    Err(_) => self.observe(name, &result),
+                }
+                result
+            }
+            TransactionState::Broken | TransactionState::Ended => Err(StatementFailure::NotSent {
+                statement: name,
+                cause: NotSentCause::ConnectionDiscarded,
+            }),
+        }
+    }
+
     /// Runs a schema change in the transaction with no deadline, after
     /// setting `statement_timeout` to 0 for the rest of the transaction
     /// ([`PooledConnection::run_schema_change_in_transaction`]). Failures as

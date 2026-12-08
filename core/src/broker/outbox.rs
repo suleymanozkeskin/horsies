@@ -1,0 +1,3389 @@
+//! Caller-transaction sends, separate app-database outbox, `DeferredCall`
+//! text-form serialization, and `call_answer` state resolution.
+//!
+//! Two caller-transaction storage models share one closed answer model:
+//!
+//! 1. **Same database as horsies**:
+//!    - Unkeyed sends and unkeyed send batches run inline inside the caller's
+//!      transaction via [`crate::broker::enqueue_task::apply_send_items_on_tx`]
+//!      under `SendTxPolicy::InlineCallerTransaction`. Route priorities are
+//!      pre-inserted in autocommit beforehand via
+//!      [`crate::broker::enqueue_task::ensure_route_priorities_for_items`],
+//!      and limited runs enter `state = 7, arrives_at = due_at` with no
+//!      run-limit key lock held inside the caller's transaction.
+//!    - Keyed sends (`kind = 3`) and keyed send batches (`kind = 7`) are held
+//!      in `horsies_caller_commands` (`state = 1`) after admitting their
+//!      period partition ranges (`horsies_id_range_admit`) and owing a relay
+//!      notice (`horsies_owe_notice('horsies_relay', 'command')`). The worker
+//!      relay applies them after commit.
+//! 2. **Separate app database**:
+//!    - Every call is inserted into `horsies_app_outbox` on the app database
+//!      inside the caller's transaction while holding the shared advisory lock
+//!      `pg_advisory_xact_lock_shared(LOCK_NS_APP_OUTBOX_CALL, hashtext(command_id::text))`
+//!      on the **app database only** (never on the horsies database).
+//!    - `call_answer_outbox` resolves the call in three ordered steps without
+//!      blocking open writers:
+//!      1. Exclusive try-lock `pg_try_advisory_xact_lock(LOCK_NS_APP_OUTBOX_CALL, ...)`
+//!         on the app database; `false` -> [`CallAnswerOutcome::NotCommittedYet`].
+//!      2. Fresh `READ COMMITTED` statement on the same app-DB transaction
+//!         probing `horsies_app_outbox`; present -> [`CallAnswerOutcome::NotYetApplied`].
+//!      3. Probe `horsies_caller_commands` + `horsies_sweep_marks (record_kind = 1)`
+//!         on the horsies database -> [`CallAnswerOutcome::Applied`],
+//!         [`CallAnswerOutcome::RefusedAtApply`],
+//!         [`CallAnswerOutcome::NotYetApplied`],
+//!         [`CallAnswerOutcome::OutcomeUnknowable`], or
+//!         [`CallAnswerOutcome::NotCommitted`].
+
+use std::collections::{BTreeSet, HashMap};
+
+use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Utc};
+use uuid::Uuid;
+
+use crate::broker::core_rows::{
+    checkout_batch, column, execute_in, one_row, query_in, query_on, roll_back, RowDecodeError,
+    StatementLog,
+};
+use crate::broker::enqueue_task::{
+    apply_send_items_on_tx, ensure_route_priorities_for_items, SendItemOutcome, SendMode,
+    SendTaskBatchAnswer, SendTaskError, SendTxPolicy,
+};
+use crate::broker::error::BrokerError;
+use crate::broker::installation::{
+    read_installation_on, InstallationId, InstallationQueryFailure, RecordedInstallation,
+};
+use crate::broker::release_line::names_a_missing_object;
+use crate::broker::repeat::{
+    read_prepared_task_send, write_len_prefixed, write_prepared_task_send, BinaryReader,
+    DeferredCallText, TextFormError, TextFormKind,
+};
+use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
+use crate::core::config::app_databases::AppDatabaseName;
+use crate::core::defaults::{
+    BATCH_ITEM_MAXIMUM, COMMAND_ANSWER_DETAIL_MAXIMUM, LOCK_NS_APP_OUTBOX_CALL,
+    MAX_CLIENT_CLOCK_SKEW_SECS, RELAY_NOTICE_CHANNEL, RELAY_NOTICE_PAYLOAD, STORED_VALUE_MAXIMUM,
+    STORED_VALUE_WRAPPER_MARGIN,
+};
+use crate::core::history::enqueue::{PreparedTaskSend, PreparedTaskSendBatch, SendValidationError};
+use crate::core::history::identity::uuid7::{is_client_uuid7, uuid7_birth_at};
+use crate::core::history::rerun::caller::{
+    CallerColumn, CallerStatement, CallerStatementRefused, CallerTransactionId, CallerType,
+    StatementValue,
+};
+use crate::db::{
+    CorePool, IsolationLevel, ParameterType, PooledConnection, SqlScript, Transaction,
+    TypedStatement, WorkDeadline,
+};
+
+pub(crate) use crate::broker::enqueue_task::ensure_route_priorities_for_items as pre_insert_route_priorities;
+
+/// Table name installed on separate app databases for caller-transaction outbox rows.
+///
+/// This table lives strictly on separate app databases and is never part of
+/// the horsies baseline schema.
+pub const APP_OUTBOX_TABLE: &str = "horsies_app_outbox";
+
+/// Maximum encoded byte length of a caller command or app-outbox payload
+/// (`STORED_VALUE_MAXIMUM + STORED_VALUE_WRAPPER_MARGIN`).
+pub const CALLER_COMMAND_PAYLOAD_MAXIMUM: usize =
+    (STORED_VALUE_MAXIMUM + STORED_VALUE_WRAPPER_MARGIN) as usize;
+
+/// `horsies_sweep_marks.record_kind` for applied `horsies_caller_commands`.
+pub const SWEEP_MARK_CALLER_COMMANDS: i16 = 1;
+
+const COMMAND_PAYLOAD_VERSION: u8 = 1;
+const ANSWER_DETAIL_VERSION: u8 = 1;
+const DEFERRED_CALL_VERSION: u8 = 1;
+
+const ANSWER_TAG_TASK_SENT: u8 = 1;
+const ANSWER_TAG_TASK_BATCH_APPLIED: u8 = 2;
+const ANSWER_TAG_TASK_KEY_REPLAYED: u8 = 3;
+const ANSWER_TAG_REFUSED: u8 = 4;
+
+const REFUSAL_TAG_KEY_CONFLICT: u8 = 1;
+const REFUSAL_TAG_RUN_LIMIT_FULL: u8 = 2;
+const REFUSAL_TAG_ID_RANGE_CLOSED: u8 = 3;
+const REFUSAL_TAG_TASK_RUN_ID_CONFLICT: u8 = 4;
+const REFUSAL_TAG_DEPLOY: u8 = 5;
+const REFUSAL_TAG_INVALID_CALL: u8 = 6;
+const REFUSAL_TAG_PAYLOAD_MALFORMED: u8 = 7;
+
+/// Maximum per-item outcome entries included in a batch `answer_detail` so the
+/// encoded record always remains strictly within `COMMAND_ANSWER_DETAIL_MAXIMUM`
+/// (`1,024` bytes): `15 + 58 * 17 = 1,001 <= 1,024`.
+const MAX_INLINE_BATCH_ANSWER_ITEMS: usize = 58;
+
+/// Idempotent DDL installed on a separate app database for [`APP_OUTBOX_TABLE`].
+///
+/// Never apply this DDL to the horsies database itself.
+pub const APP_OUTBOX_SCHEMA_DDL: &str = "\
+CREATE TABLE IF NOT EXISTS horsies_app_outbox (
+    command_id uuid NOT NULL,
+    queued_at timestamptz NOT NULL DEFAULT now(),
+    kind smallint NOT NULL,
+    payload bytea NOT NULL,
+    CONSTRAINT horsies_app_outbox_pkey PRIMARY KEY (command_id),
+    CONSTRAINT horsies_app_outbox_kind_known CHECK (kind BETWEEN 1 AND 8),
+    CONSTRAINT horsies_app_outbox_payload_length CHECK (octet_length(payload) BETWEEN 1 AND 269484032)
+) WITH (fillfactor = 90, autovacuum_vacuum_scale_factor = 0, autovacuum_vacuum_threshold = 1000);
+CREATE INDEX IF NOT EXISTS horsies_app_outbox_queued
+    ON horsies_app_outbox (queued_at, command_id);";
+
+static APP_OUTBOX_SCHEMA_SCRIPT: SqlScript =
+    SqlScript::new("ensure_app_outbox_schema", APP_OUTBOX_SCHEMA_DDL);
+
+static CHECK_APP_OUTBOX_TABLE_EXISTS: TypedStatement = TypedStatement::new(
+    "outbox_check_table_exists",
+    "SELECT 1 AS present FROM horsies_app_outbox LIMIT 0",
+    &[],
+);
+
+static READ_CLOCK_AND_SETTINGS: TypedStatement = TypedStatement::new(
+    "outbox_read_clock_and_settings",
+    "SELECT \
+         horsies_now() AS db_now, \
+         cs.stored_value_limit \
+     FROM (SELECT 1) AS _probe \
+     LEFT JOIN horsies_cluster_settings cs ON true",
+    &[],
+);
+
+static LOAD_TASK_RETENTION_CLASSES: TypedStatement = TypedStatement::new(
+    "outbox_load_retention_classes",
+    "SELECT retention_class_id, family, kind \
+     FROM horsies_retention_classes \
+     WHERE retention_class_id = ANY($1::smallint[])",
+    &[ParameterType::Int2Array],
+);
+
+static RESOLVE_PERIOD_RANGES: TypedStatement = TypedStatement::new(
+    "outbox_resolve_period_ranges",
+    "SELECT u.item_index, p.range_id \
+     FROM unnest($1::integer[], $2::smallint[], $3::uuid[]) \
+          AS u(item_index, retention_class_id, task_run_id) \
+     LEFT JOIN horsies_partition_ranges p \
+       ON p.retention_class_id = u.retention_class_id \
+      AND p.lower_id <= u.task_run_id \
+      AND p.upper_id > u.task_run_id",
+    &[
+        ParameterType::Int4Array,
+        ParameterType::Int2Array,
+        ParameterType::UuidArray,
+    ],
+);
+
+/// Single-statement held caller command insert on the horsies database:
+/// admits any comma-separated period range IDs (`$4`, or `NULL` for
+/// forever-only calls), inserts the queued command row (`state = 1`) when all
+/// ranges are open, owes a relay doorbell notice on `horsies_relay`, and
+/// returns the inserted `command_id`, any non-open range IDs, the notice
+/// count, and the caller's `xid8` transaction ID.
+pub static HELD_CALLER_COMMAND_INSERT: TypedStatement = TypedStatement::new(
+    "outbox_held_caller_command_insert",
+    "WITH admitted AS MATERIALIZED ( \
+         SELECT CASE \
+                    WHEN ($4) IS NULL OR ($4) = '' THEN ARRAY[]::integer[] \
+                    ELSE horsies_id_range_admit(string_to_array($4, ',')::integer[]) \
+                END AS not_open \
+     ), \
+     inserted AS ( \
+         INSERT INTO horsies_caller_commands ( \
+             command_id, queued_at, applied_at, kind, state, answer, payload, answer_detail \
+         ) \
+         SELECT $1, horsies_now(), NULL, $2, 1::smallint, NULL, $3, NULL \
+         FROM admitted a \
+         WHERE cardinality(a.not_open) = 0 \
+         RETURNING command_id \
+     ), \
+     noticed AS MATERIALIZED ( \
+         SELECT horsies_owe_notice($5, $6) \
+         FROM inserted \
+     ) \
+     SELECT \
+         (SELECT command_id FROM inserted) AS command_id, \
+         (SELECT array_to_string(not_open, ',') FROM admitted) AS not_open_ranges, \
+         (SELECT count(*) FROM noticed) AS notices_owed, \
+         pg_current_xact_id()::text::bigint AS caller_transaction",
+    &[
+        ParameterType::Uuid,
+        ParameterType::Int2,
+        ParameterType::Bytea,
+        ParameterType::Text,
+        ParameterType::Text,
+        ParameterType::Text,
+    ],
+);
+
+/// Result columns of [`HELD_CALLER_COMMAND_INSERT`].
+pub const HELD_CALLER_COMMAND_COLUMNS: &[CallerColumn] = &[
+    CallerColumn {
+        name: "command_id",
+        value_type: CallerType::Uuid,
+    },
+    CallerColumn {
+        name: "not_open_ranges",
+        value_type: CallerType::Text,
+    },
+    CallerColumn {
+        name: "notices_owed",
+        value_type: CallerType::Int8,
+    },
+    CallerColumn {
+        name: "caller_transaction",
+        value_type: CallerType::Int8,
+    },
+];
+
+/// Single-statement separate app-database outbox insert.
+///
+/// Acquires the shared transaction advisory lock
+/// `pg_advisory_xact_lock_shared(LOCK_NS_APP_OUTBOX_CALL, hashtext(($2)::text))`
+/// on the **app database only** before inserting into `horsies_app_outbox`
+/// using built-in `now()`.
+pub static APP_OUTBOX_INSERT: TypedStatement = TypedStatement::new(
+    "app_outbox_insert",
+    "WITH lock_acq AS MATERIALIZED ( \
+         SELECT pg_advisory_xact_lock_shared($1, hashtext(($2)::text)) \
+     ) \
+     INSERT INTO horsies_app_outbox (command_id, queued_at, kind, payload) \
+     SELECT $2, now(), $3, $4 \
+     FROM lock_acq \
+     RETURNING command_id",
+    &[
+        ParameterType::Int4,
+        ParameterType::Uuid,
+        ParameterType::Int2,
+        ParameterType::Bytea,
+    ],
+);
+
+/// Result columns of [`APP_OUTBOX_INSERT`].
+pub const APP_OUTBOX_INSERT_COLUMNS: &[CallerColumn] = &[CallerColumn {
+    name: "command_id",
+    value_type: CallerType::Uuid,
+}];
+
+static TRY_APP_OUTBOX_CALL_LOCK: TypedStatement = TypedStatement::new(
+    "outbox_try_app_call_lock",
+    "SELECT pg_try_advisory_xact_lock($1, hashtext(($2)::text)) AS acquired",
+    &[ParameterType::Int4, ParameterType::Uuid],
+);
+
+static PROBE_APP_OUTBOX_ROW: TypedStatement = TypedStatement::new(
+    "outbox_probe_app_row",
+    "SELECT 1 AS present FROM horsies_app_outbox WHERE command_id = $1",
+    &[ParameterType::Uuid],
+);
+
+static PROBE_HORSIES_CALLER_COMMAND_OUTBOX: TypedStatement = TypedStatement::new(
+    "outbox_probe_horsies_command",
+    "SELECT \
+         cc.command_id AS found_command_id, \
+         cc.kind AS cmd_kind, \
+         cc.state AS cmd_state, \
+         cc.answer AS cmd_answer, \
+         cc.answer_detail AS cmd_answer_detail, \
+         CASE WHEN m.deleted_below IS NOT NULL AND isfinite(m.deleted_below) \
+              THEN m.deleted_below \
+              ELSE NULL \
+         END AS deleted_below, \
+         coalesce( \
+             horsies_uuid_time($1) - ($2::bigint * interval '1 second') < m.deleted_below, \
+             false \
+         ) AS lost_to_sweep_mark \
+     FROM (SELECT 1) AS _probe \
+     LEFT JOIN horsies_caller_commands cc ON cc.command_id = $1 \
+     LEFT JOIN horsies_sweep_marks m ON m.record_kind = 1",
+    &[ParameterType::Uuid, ParameterType::Int8],
+);
+
+static PROBE_HORSIES_HELD_CALL: TypedStatement = TypedStatement::new(
+    "outbox_probe_horsies_held_call",
+    "SELECT \
+         cc.command_id AS found_command_id, \
+         cc.kind AS cmd_kind, \
+         cc.state AS cmd_state, \
+         cc.answer AS cmd_answer, \
+         cc.answer_detail AS cmd_answer_detail, \
+         CASE WHEN m.deleted_below IS NOT NULL AND isfinite(m.deleted_below) \
+              THEN m.deleted_below \
+              ELSE NULL \
+         END AS deleted_below, \
+         coalesce( \
+             horsies_uuid_time($1) - ($2::bigint * interval '1 second') < m.deleted_below, \
+             false \
+         ) AS lost_to_sweep_mark, \
+         u.item_index, \
+         u.retention_class_id, \
+         rc.kind AS class_kind, \
+         p.range_id, \
+         p.state AS range_state, \
+         p.purged_at \
+     FROM unnest($3::integer[], $4::smallint[], $5::uuid[]) \
+          AS u(item_index, retention_class_id, task_run_id) \
+     LEFT JOIN horsies_caller_commands cc ON cc.command_id = $1 \
+     LEFT JOIN horsies_sweep_marks m ON m.record_kind = 1 \
+     LEFT JOIN horsies_retention_classes rc \
+       ON rc.retention_class_id = u.retention_class_id \
+     LEFT JOIN horsies_partition_ranges p \
+       ON p.retention_class_id = u.retention_class_id \
+      AND p.lower_id <= u.task_run_id \
+      AND p.upper_id > u.task_run_id \
+     ORDER BY u.item_index",
+    &[
+        ParameterType::Uuid,
+        ParameterType::Int8,
+        ParameterType::Int4Array,
+        ParameterType::Int2Array,
+        ParameterType::UuidArray,
+    ],
+);
+
+static PROBE_HORSIES_INLINE_CALL: TypedStatement = TypedStatement::new(
+    "outbox_probe_horsies_inline_call",
+    "SELECT \
+         EXISTS ( \
+             SELECT 1 \
+             FROM horsies_task_runs t \
+             WHERE t.retention_class_id = $1 \
+               AND t.id = $2 \
+         ) AS found, \
+         u.item_index, \
+         u.retention_class_id, \
+         rc.kind AS class_kind, \
+         p.range_id, \
+         p.state AS range_state, \
+         p.purged_at \
+     FROM unnest($3::integer[], $4::smallint[], $5::uuid[]) \
+          AS u(item_index, retention_class_id, task_run_id) \
+     LEFT JOIN horsies_retention_classes rc \
+       ON rc.retention_class_id = u.retention_class_id \
+     LEFT JOIN horsies_partition_ranges p \
+       ON p.retention_class_id = u.retention_class_id \
+      AND p.lower_id <= u.task_run_id \
+      AND p.upper_id > u.task_run_id \
+     ORDER BY u.item_index",
+    &[
+        ParameterType::Int2,
+        ParameterType::Uuid,
+        ParameterType::Int4Array,
+        ParameterType::Int2Array,
+        ParameterType::UuidArray,
+    ],
+);
+
+static COMMIT_WAITS_FOR_REPLICATION: TypedStatement = TypedStatement::new(
+    "outbox_commit_waits_for_replication",
+    "SELECT horsies_commit_waits_for_replication()",
+    &[],
+);
+
+// ---------------------------------------------------------------------------
+// Closed domain enums
+// ---------------------------------------------------------------------------
+
+/// Closed command kind stored in `horsies_caller_commands.kind` and
+/// `horsies_app_outbox.kind` (`1..=8`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CallerCommandKind {
+    WorkflowStart,
+    Signal,
+    TaskSend,
+    TaskRerun,
+    SignalOrStart,
+    WorkflowStartBatch,
+    TaskSendBatch,
+    WorkflowRerun,
+}
+
+impl CallerCommandKind {
+    pub const fn to_db_code(self) -> i16 {
+        match self {
+            Self::WorkflowStart => 1,
+            Self::Signal => 2,
+            Self::TaskSend => 3,
+            Self::TaskRerun => 4,
+            Self::SignalOrStart => 5,
+            Self::WorkflowStartBatch => 6,
+            Self::TaskSendBatch => 7,
+            Self::WorkflowRerun => 8,
+        }
+    }
+
+    pub const fn from_db_code(code: i16) -> Option<Self> {
+        match code {
+            1 => Some(Self::WorkflowStart),
+            2 => Some(Self::Signal),
+            3 => Some(Self::TaskSend),
+            4 => Some(Self::TaskRerun),
+            5 => Some(Self::SignalOrStart),
+            6 => Some(Self::WorkflowStartBatch),
+            7 => Some(Self::TaskSendBatch),
+            8 => Some(Self::WorkflowRerun),
+            _ => None,
+        }
+    }
+}
+
+/// Closed answer code stored in `horsies_caller_commands.answer` when `state = 2`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CallerCommandAnswerCode {
+    /// Command applied and created its run(s).
+    Applied,
+    /// Single keyed send replayed an existing run under its idempotency key.
+    KeyReplayed,
+    /// Command was durably refused at apply time (details in `answer_detail`).
+    Refused,
+}
+
+impl CallerCommandAnswerCode {
+    pub const fn to_db_code(self) -> i16 {
+        match self {
+            Self::Applied => 1,
+            Self::KeyReplayed => 2,
+            Self::Refused => 3,
+        }
+    }
+
+    pub const fn from_db_code(code: i16) -> Option<Self> {
+        match code {
+            1 => Some(Self::Applied),
+            2 => Some(Self::KeyReplayed),
+            3 => Some(Self::Refused),
+            _ => None,
+        }
+    }
+}
+
+/// Per-item summary inside [`AppliedCommandOutcome::TaskBatchApplied`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BatchAppliedItem {
+    pub task_run_id: Uuid,
+    pub replayed: bool,
+}
+
+/// Applied outcome recorded for a caller-transaction send or send batch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AppliedCommandOutcome {
+    /// Single task run created.
+    TaskSent { task_run_id: Uuid },
+    /// Single keyed task send replayed an existing open or kept task run.
+    TaskKeyReplayed {
+        task_run_id: Uuid,
+        end_kind: Option<i16>,
+        kept_until: Option<DateTime<Utc>>,
+    },
+    /// Task send batch committed atomically. `items` is populated when the
+    /// batch fits within `COMMAND_ANSWER_DETAIL_MAXIMUM` (`<= 58` items) or
+    /// when reconstructed from an inline batch call.
+    TaskBatchApplied {
+        item_count: u32,
+        sent_count: u32,
+        replayed_count: u32,
+        items: Option<Vec<BatchAppliedItem>>,
+    },
+}
+
+/// Durable apply-time refusal stored in `horsies_caller_commands` (`state = 2`,
+/// `answer = 3`). Contains only closed codes, IDs, and timestamps — never user
+/// values.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CallRefusedAtApply {
+    KeyConflict {
+        item_index: u32,
+        key_digest: Uuid,
+        existing_task_run_id: Uuid,
+        existing_end_kind: Option<i16>,
+        kept_until: Option<DateTime<Utc>>,
+    },
+    RunLimitFull {
+        item_index: u32,
+        run_limit_id: i32,
+        limit_key_digest: Uuid,
+    },
+    IdRangeClosed {
+        item_index: u32,
+        retention_class_id: i16,
+        range_id: i32,
+    },
+    TaskRunIdConflict {
+        task_run_id: Uuid,
+    },
+    DeployRefused {
+        item_index: u32,
+        code: DeployCode,
+    },
+    InvalidCallRefused {
+        item_index: u32,
+        code: InvalidCallCode,
+    },
+    PayloadMalformed,
+}
+
+/// Why `call_answer` could no longer prove whether a call committed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OutcomeUnknowableReason {
+    /// The caller-command sweep mark (`record_kind = 1`) advanced past the
+    /// command ID's birth time minus `MAX_CLIENT_CLOCK_SKEW_SECS`.
+    SweptPastMark { deleted_below: DateTime<Utc> },
+    /// The period partition range covering the call ID is detaching (`3`),
+    /// dropped (`4`), or pinned (`5`).
+    PartitionRangeLost {
+        retention_class_id: i16,
+        range_id: i32,
+        state: i16,
+    },
+    /// The period partition range covering the call ID was closed and purged.
+    PartitionRangePurged {
+        retention_class_id: i16,
+        range_id: i32,
+    },
+}
+
+/// Complete state-machine result returned by [`call_answer_horsies`] and
+/// [`call_answer_outbox`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CallAnswerOutcome {
+    /// Call committed and applied successfully.
+    Applied(AppliedCommandOutcome),
+    /// Call committed and was durably refused at apply time.
+    RefusedAtApply(CallRefusedAtApply),
+    /// Call committed in the caller's transaction and is waiting for the relay.
+    NotYetApplied,
+    /// Caller's transaction may still be open (shared range lock or app-DB
+    /// advisory call lock is still held, or period range is still open).
+    NotCommittedYet,
+    /// Caller's transaction definitely did not commit.
+    NotCommitted,
+    /// Retention swept or detached/dropped/purged the call's record before the
+    /// answer was read.
+    OutcomeUnknowable(OutcomeUnknowableReason),
+}
+
+/// Where a [`DeferredCallRecord`] was written by the caller's transaction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DeferredCallStorage {
+    SameDbInline,
+    SameDbHeld,
+    SeparateAppOutbox,
+}
+
+impl DeferredCallStorage {
+    const fn to_byte(self) -> u8 {
+        match self {
+            Self::SameDbInline => 1,
+            Self::SameDbHeld => 2,
+            Self::SeparateAppOutbox => 3,
+        }
+    }
+
+    const fn from_byte(byte: u8) -> Option<Self> {
+        match byte {
+            1 => Some(Self::SameDbInline),
+            2 => Some(Self::SameDbHeld),
+            3 => Some(Self::SeparateAppOutbox),
+            _ => None,
+        }
+    }
+}
+
+/// Portable, payload-free reference to one caller-transaction call, encoded in
+/// the `dc_...` [`DeferredCallText`] opaque text form (`<= 32 KiB`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeferredCallRecord {
+    pub app_database: AppDatabaseName,
+    pub storage: DeferredCallStorage,
+    pub kind: CallerCommandKind,
+    pub command_id: Uuid,
+    /// Pre-assigned `(task_run_id, retention_class_id)` entries (`1..=1,000`).
+    pub run_entries: Vec<(Uuid, i16)>,
+}
+
+impl DeferredCallRecord {
+    /// Encodes this record as a `dc_...` opaque text form, enforcing the
+    /// 32 KiB [`TextFormKind::DeferredCall`] cap.
+    pub fn to_text(&self) -> Result<String, TextFormError> {
+        if self.run_entries.is_empty() || self.run_entries.len() > BATCH_ITEM_MAXIMUM {
+            return Err(TextFormError::Malformed {
+                expected: TextFormKind::DeferredCall,
+                reason: "deferred call run_entries count out of range",
+            });
+        }
+        let mut buf = Vec::with_capacity(
+            4 + self.app_database.as_str().len() + 16 + self.run_entries.len() * 18,
+        );
+        buf.push(DEFERRED_CALL_VERSION);
+        buf.push(self.storage.to_byte());
+        buf.extend_from_slice(&self.kind.to_db_code().to_be_bytes());
+        write_len_prefixed(&mut buf, self.app_database.as_str().as_bytes())?;
+        buf.extend_from_slice(self.command_id.as_bytes());
+        let count =
+            u16::try_from(self.run_entries.len()).map_err(|_| TextFormError::Malformed {
+                expected: TextFormKind::DeferredCall,
+                reason: "deferred call run_entries count overflow",
+            })?;
+        buf.extend_from_slice(&count.to_be_bytes());
+        for (run_id, class_id) in &self.run_entries {
+            buf.extend_from_slice(run_id.as_bytes());
+            buf.extend_from_slice(&class_id.to_be_bytes());
+        }
+        DeferredCallText(buf).to_text()
+    }
+
+    /// Parses a `dc_...` opaque text form back into a [`DeferredCallRecord`].
+    pub fn parse(text: &str) -> Result<Self, TextFormError> {
+        let wrapped = DeferredCallText::parse(text)?;
+        let mut reader = BinaryReader::new(&wrapped.0, TextFormKind::DeferredCall);
+        let version = reader.read_u8()?;
+        if version == 0 {
+            return Err(TextFormError::Malformed {
+                expected: TextFormKind::DeferredCall,
+                reason: "deferred call version must be >= 1",
+            });
+        }
+        if version > DEFERRED_CALL_VERSION {
+            return Err(TextFormError::NewerFormat {
+                expected: TextFormKind::DeferredCall,
+                version,
+            });
+        }
+        let storage_byte = reader.read_u8()?;
+        let storage =
+            DeferredCallStorage::from_byte(storage_byte).ok_or(TextFormError::Malformed {
+                expected: TextFormKind::DeferredCall,
+                reason: "unknown deferred call storage tag",
+            })?;
+        let kind_code = reader.read_i16()?;
+        let kind = CallerCommandKind::from_db_code(kind_code).ok_or(TextFormError::Malformed {
+            expected: TextFormKind::DeferredCall,
+            reason: "unknown caller command kind",
+        })?;
+        let db_name_raw = reader.read_string()?;
+        let app_database =
+            AppDatabaseName::parse(&db_name_raw).map_err(|_| TextFormError::Malformed {
+                expected: TextFormKind::DeferredCall,
+                reason: "invalid app database name",
+            })?;
+        let command_id = reader.read_uuid()?;
+        if !is_client_uuid7(command_id) {
+            return Err(TextFormError::Malformed {
+                expected: TextFormKind::DeferredCall,
+                reason: "command_id is not a client UUIDv7",
+            });
+        }
+        let count = usize::from(reader.read_u16()?);
+        if count == 0 || count > BATCH_ITEM_MAXIMUM {
+            return Err(TextFormError::Malformed {
+                expected: TextFormKind::DeferredCall,
+                reason: "deferred call run_entries count out of range",
+            });
+        }
+        let mut run_entries = Vec::with_capacity(count);
+        for _ in 0..count {
+            let run_id = reader.read_uuid()?;
+            let class_id = reader.read_i16()?;
+            run_entries.push((run_id, class_id));
+        }
+        reader.finish()?;
+        Ok(Self {
+            app_database,
+            storage,
+            kind,
+            command_id,
+            run_entries,
+        })
+    }
+
+    /// Validates that this record belongs to `expected_database`.
+    pub fn verify_app_database(
+        &self,
+        expected_database: &AppDatabaseName,
+    ) -> Result<(), OutboxError> {
+        if &self.app_database != expected_database {
+            return Err(OutboxError::CallOfAnotherDatabase {
+                expected: expected_database.clone(),
+                actual: self.app_database.clone(),
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Outcome of [`send_in_caller_tx`] before the caller commits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CallerSendOutcome {
+    /// Unkeyed send written inline inside the caller's transaction.
+    Written {
+        outcome: SendItemOutcome,
+        call: DeferredCallRecord,
+        notice_routes: Vec<i32>,
+    },
+    /// Keyed send held in `horsies_caller_commands` (`state = 1`) for relay
+    /// application after commit.
+    Deferred {
+        call: DeferredCallRecord,
+        caller_transaction_xid: i64,
+    },
+}
+
+impl CallerSendOutcome {
+    pub(crate) fn caller_transaction_id(&self) -> Option<CallerTransactionId> {
+        match self {
+            Self::Written { .. } => None,
+            Self::Deferred {
+                caller_transaction_xid,
+                ..
+            } => Some(CallerTransactionId::from_i64(*caller_transaction_xid)),
+        }
+    }
+}
+
+/// Outcome of [`send_batch_in_caller_tx`] before the caller commits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CallerBatchOutcome {
+    /// Unkeyed batch written inline inside the caller's transaction.
+    Written {
+        answer: SendTaskBatchAnswer,
+        call: DeferredCallRecord,
+        notice_routes: Vec<i32>,
+    },
+    /// Keyed batch held in `horsies_caller_commands` (`state = 1`) for relay
+    /// application after commit.
+    Deferred {
+        call: DeferredCallRecord,
+        caller_transaction_xid: i64,
+    },
+}
+
+impl CallerBatchOutcome {
+    pub(crate) fn caller_transaction_id(&self) -> Option<CallerTransactionId> {
+        match self {
+            Self::Written { .. } => None,
+            Self::Deferred {
+                caller_transaction_xid,
+                ..
+            } => Some(CallerTransactionId::from_i64(*caller_transaction_xid)),
+        }
+    }
+}
+
+/// Decoded payload from `horsies_caller_commands.payload` or
+/// `horsies_app_outbox.payload`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum DecodedCallerCommand {
+    TaskSend(Box<PreparedTaskSend>),
+    TaskSendBatch(PreparedTaskSendBatch),
+}
+
+/// Errors produced by caller-transaction, outbox, and `call_answer` operations.
+#[derive(Debug, thiserror::Error)]
+pub enum OutboxError {
+    #[error(transparent)]
+    Send(#[from] SendTaskError),
+    #[error(transparent)]
+    Validation(#[from] SendValidationError),
+    #[error(transparent)]
+    Broker(#[from] BrokerError),
+    #[error(transparent)]
+    StatementBuild(#[from] CallerStatementRefused),
+    #[error("installation probe failed: {0}")]
+    Installation(#[from] InstallationQueryFailure),
+    #[error("command_id {command_id} must be a client-minted UUIDv7")]
+    InvalidCommandId { command_id: Uuid },
+    #[error("caller command payload of {actual_bytes} bytes exceeds maximum {limit_bytes} bytes")]
+    PayloadOverMaximum {
+        actual_bytes: usize,
+        limit_bytes: usize,
+    },
+    #[error("command answer detail of {actual_bytes} bytes exceeds maximum {limit_bytes} bytes")]
+    AnswerDetailOverMaximum {
+        actual_bytes: usize,
+        limit_bytes: usize,
+    },
+    #[error("separate app database points to the horsies database itself (installation {installation_id})")]
+    SeparateDatabaseIsHorsiesDatabase { installation_id: InstallationId },
+    #[error("separate app database is missing table horsies_app_outbox")]
+    AppOutboxTableMissing,
+    #[error("deferred call belongs to app database {actual}, not {expected}")]
+    CallOfAnotherDatabase {
+        expected: AppDatabaseName,
+        actual: AppDatabaseName,
+    },
+    #[error(
+        "deferred call storage {actual:?} does not match expected call_answer path {expected:?}"
+    )]
+    CallStorageMismatch {
+        expected: DeferredCallStorage,
+        actual: DeferredCallStorage,
+    },
+    #[error("malformed caller command payload: {reason}")]
+    MalformedPayload { reason: &'static str },
+    #[error("corrupt stored command record: {reason}")]
+    CorruptCommandRecord { reason: String },
+}
+
+impl OutboxError {
+    pub const fn invalid_call_code(&self) -> Option<InvalidCallCode> {
+        match self {
+            Self::Send(err) => err.invalid_call_code(),
+            Self::Validation(err) => err.invalid_call_code(),
+            Self::CallOfAnotherDatabase { .. } | Self::CallStorageMismatch { .. } => {
+                Some(InvalidCallCode::CallOfAnotherDatabase)
+            }
+            Self::PayloadOverMaximum { .. } => Some(InvalidCallCode::ValueTooLarge),
+            Self::InvalidCommandId { .. } => Some(InvalidCallCode::InputRefused),
+            Self::Broker(_)
+            | Self::StatementBuild(_)
+            | Self::Installation(_)
+            | Self::AnswerDetailOverMaximum { .. }
+            | Self::SeparateDatabaseIsHorsiesDatabase { .. }
+            | Self::AppOutboxTableMissing
+            | Self::MalformedPayload { .. }
+            | Self::CorruptCommandRecord { .. } => None,
+        }
+    }
+
+    pub const fn deploy_code(&self) -> Option<DeployCode> {
+        match self {
+            Self::Send(err) => err.deploy_code(),
+            Self::Validation(err) => err.deploy_code(),
+            Self::SeparateDatabaseIsHorsiesDatabase { .. } => {
+                Some(DeployCode::CallerConnectionOtherDatabase)
+            }
+            Self::AppOutboxTableMissing => Some(DeployCode::DatabaseSchemaObjectMissing),
+            _ => None,
+        }
+    }
+
+    pub const fn transient_code(&self) -> Option<TransientCode> {
+        match self {
+            Self::Send(err) => err.transient_code(),
+            _ => None,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Separate app-DB outbox schema installer & verification
+// ---------------------------------------------------------------------------
+
+/// Idempotently creates [`APP_OUTBOX_TABLE`] and its ordered queue index on a
+/// separate app database.
+///
+/// Never call this on the horsies database itself; pair with
+/// [`verify_separate_app_database`] when installing on a configured separate
+/// app database.
+pub(crate) async fn ensure_app_outbox_schema(
+    app_pool: &CorePool,
+    log: StatementLog,
+) -> Result<(), OutboxError> {
+    let deadline = app_pool.caller_work_deadline();
+    let mut conn = checkout_batch(app_pool, &CHECK_APP_OUTBOX_TABLE_EXISTS, deadline).await?;
+    let mut tx = conn
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+    log.log_script(&APP_OUTBOX_SCHEMA_SCRIPT);
+    if let Err(failure) = tx.run_script(&APP_OUTBOX_SCHEMA_SCRIPT, deadline).await {
+        let _ = roll_back(tx, deadline).await;
+        return Err(BrokerError::from(failure).into());
+    }
+    tx.commit(deadline).await.map_err(BrokerError::from)?;
+    Ok(())
+}
+
+/// Verifies that `app_pool` is a distinct database from `horsies_pool` (not
+/// the same horsies installation) and that `horsies_app_outbox` is installed.
+pub(crate) async fn verify_separate_app_database(
+    horsies_pool: &CorePool,
+    app_pool: &CorePool,
+    log: StatementLog,
+) -> Result<(), OutboxError> {
+    let horsies_install = read_installation_on(horsies_pool).await?;
+    let app_install = read_installation_on(app_pool).await?;
+    if let (RecordedInstallation::Recorded(horsies_id), RecordedInstallation::Recorded(app_id)) =
+        (horsies_install, app_install)
+    {
+        if horsies_id == app_id {
+            return Err(OutboxError::SeparateDatabaseIsHorsiesDatabase {
+                installation_id: app_id,
+            });
+        }
+    }
+
+    let deadline = app_pool.caller_work_deadline();
+    let mut conn = checkout_batch(app_pool, &CHECK_APP_OUTBOX_TABLE_EXISTS, deadline).await?;
+    match query_on(
+        &mut conn,
+        log,
+        &CHECK_APP_OUTBOX_TABLE_EXISTS.bind().finish(),
+        deadline,
+    )
+    .await
+    {
+        Ok(_) => Ok(()),
+        Err(failure) if names_a_missing_object(&failure) => Err(OutboxError::AppOutboxTableMissing),
+        Err(failure) => Err(BrokerError::from(failure).into()),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Canonical binary payload & answer_detail codecs
+// ---------------------------------------------------------------------------
+
+pub(crate) fn encode_task_send_command_payload(
+    item: &PreparedTaskSend,
+) -> Result<Vec<u8>, OutboxError> {
+    let mut buf = Vec::with_capacity(item.encoded_input.len() + 128);
+    buf.push(COMMAND_PAYLOAD_VERSION);
+    buf.push(CallerCommandKind::TaskSend.to_db_code() as u8);
+    write_prepared_task_send(&mut buf, item).map_err(|_| OutboxError::PayloadOverMaximum {
+        actual_bytes: item.encoded_input.len(),
+        limit_bytes: CALLER_COMMAND_PAYLOAD_MAXIMUM,
+    })?;
+    if buf.is_empty() || buf.len() > CALLER_COMMAND_PAYLOAD_MAXIMUM {
+        return Err(OutboxError::PayloadOverMaximum {
+            actual_bytes: buf.len(),
+            limit_bytes: CALLER_COMMAND_PAYLOAD_MAXIMUM,
+        });
+    }
+    Ok(buf)
+}
+
+pub(crate) fn encode_task_send_batch_command_payload(
+    batch: &PreparedTaskSendBatch,
+) -> Result<Vec<u8>, OutboxError> {
+    if batch.items.is_empty() {
+        return Err(SendValidationError::BatchEmpty.into());
+    }
+    if batch.items.len() > BATCH_ITEM_MAXIMUM {
+        return Err(SendValidationError::BatchOverMaximum {
+            count: batch.items.len(),
+            maximum: BATCH_ITEM_MAXIMUM,
+        }
+        .into());
+    }
+    let mut buf = Vec::with_capacity(batch.total_stored_bytes + batch.items.len() * 128);
+    buf.push(COMMAND_PAYLOAD_VERSION);
+    buf.push(CallerCommandKind::TaskSendBatch.to_db_code() as u8);
+    let count = u32::try_from(batch.items.len()).map_err(|_| OutboxError::PayloadOverMaximum {
+        actual_bytes: batch.items.len(),
+        limit_bytes: BATCH_ITEM_MAXIMUM,
+    })?;
+    buf.extend_from_slice(&count.to_be_bytes());
+    for item in &batch.items {
+        write_prepared_task_send(&mut buf, item).map_err(|_| OutboxError::PayloadOverMaximum {
+            actual_bytes: batch.total_stored_bytes,
+            limit_bytes: CALLER_COMMAND_PAYLOAD_MAXIMUM,
+        })?;
+    }
+    if buf.is_empty() || buf.len() > CALLER_COMMAND_PAYLOAD_MAXIMUM {
+        return Err(OutboxError::PayloadOverMaximum {
+            actual_bytes: buf.len(),
+            limit_bytes: CALLER_COMMAND_PAYLOAD_MAXIMUM,
+        });
+    }
+    Ok(buf)
+}
+
+pub(crate) fn decode_caller_command_payload(
+    kind: CallerCommandKind,
+    bytes: &[u8],
+) -> Result<DecodedCallerCommand, OutboxError> {
+    let mut reader = BinaryReader::new(bytes, TextFormKind::OutcomeUnknown);
+    let version = reader
+        .read_u8()
+        .map_err(|_| OutboxError::MalformedPayload {
+            reason: "truncated payload version",
+        })?;
+    if version != COMMAND_PAYLOAD_VERSION {
+        return Err(OutboxError::MalformedPayload {
+            reason: "unsupported payload version",
+        });
+    }
+    let inner_kind = reader
+        .read_u8()
+        .map_err(|_| OutboxError::MalformedPayload {
+            reason: "truncated payload kind",
+        })?;
+    if i16::from(inner_kind) != kind.to_db_code() {
+        return Err(OutboxError::MalformedPayload {
+            reason: "payload kind does not match command row kind",
+        });
+    }
+
+    match kind {
+        CallerCommandKind::TaskSend => {
+            let send = read_prepared_task_send(&mut reader).map_err(|_| {
+                OutboxError::MalformedPayload {
+                    reason: "invalid PreparedTaskSend payload",
+                }
+            })?;
+            reader.finish().map_err(|_| OutboxError::MalformedPayload {
+                reason: "trailing bytes in TaskSend payload",
+            })?;
+            Ok(DecodedCallerCommand::TaskSend(Box::new(send)))
+        }
+        CallerCommandKind::TaskSendBatch => {
+            let count =
+                usize::try_from(
+                    reader
+                        .read_u32()
+                        .map_err(|_| OutboxError::MalformedPayload {
+                            reason: "truncated TaskSendBatch item count",
+                        })?,
+                )
+                .map_err(|_| OutboxError::MalformedPayload {
+                    reason: "TaskSendBatch item count overflow",
+                })?;
+            if count == 0 || count > BATCH_ITEM_MAXIMUM {
+                return Err(OutboxError::MalformedPayload {
+                    reason: "TaskSendBatch item count out of range",
+                });
+            }
+            let mut items = Vec::with_capacity(count);
+            let mut total_stored_bytes: usize = 0;
+            for _ in 0..count {
+                let item = read_prepared_task_send(&mut reader).map_err(|_| {
+                    OutboxError::MalformedPayload {
+                        reason: "invalid item in TaskSendBatch payload",
+                    }
+                })?;
+                total_stored_bytes = total_stored_bytes.saturating_add(item.stored_bytes());
+                items.push(item);
+            }
+            reader.finish().map_err(|_| OutboxError::MalformedPayload {
+                reason: "trailing bytes in TaskSendBatch payload",
+            })?;
+            Ok(DecodedCallerCommand::TaskSendBatch(PreparedTaskSendBatch {
+                items,
+                total_stored_bytes,
+            }))
+        }
+        _ => Err(OutboxError::MalformedPayload {
+            reason: "unsupported caller command kind for task payload decoder",
+        }),
+    }
+}
+
+pub(crate) fn encode_applied_answer(
+    kind: CallerCommandKind,
+    answer: &SendTaskBatchAnswer,
+) -> Result<(CallerCommandAnswerCode, Vec<u8>), OutboxError> {
+    let mut buf = Vec::with_capacity(64);
+    buf.push(ANSWER_DETAIL_VERSION);
+
+    let code = match kind {
+        CallerCommandKind::TaskSend => {
+            let Some(item) = answer.items.first() else {
+                return Err(OutboxError::CorruptCommandRecord {
+                    reason: "single task send produced no outcome".to_owned(),
+                });
+            };
+            match item {
+                SendItemOutcome::Sent { task_run_id, .. } => {
+                    buf.push(ANSWER_TAG_TASK_SENT);
+                    buf.extend_from_slice(task_run_id.as_bytes());
+                    CallerCommandAnswerCode::Applied
+                }
+                SendItemOutcome::Replayed {
+                    task_run_id,
+                    end_kind,
+                    kept_until,
+                } => {
+                    buf.push(ANSWER_TAG_TASK_KEY_REPLAYED);
+                    buf.extend_from_slice(task_run_id.as_bytes());
+                    write_opt_i16(&mut buf, *end_kind);
+                    write_opt_timestamp(&mut buf, *kept_until);
+                    CallerCommandAnswerCode::KeyReplayed
+                }
+            }
+        }
+        CallerCommandKind::TaskSendBatch => {
+            let item_count = u32::try_from(answer.items.len()).unwrap_or(BATCH_ITEM_MAXIMUM as u32);
+            let mut sent_count: u32 = 0;
+            let mut replayed_count: u32 = 0;
+            for item in &answer.items {
+                match item {
+                    SendItemOutcome::Sent { .. } => sent_count = sent_count.saturating_add(1),
+                    SendItemOutcome::Replayed { .. } => {
+                        replayed_count = replayed_count.saturating_add(1);
+                    }
+                }
+            }
+            buf.push(ANSWER_TAG_TASK_BATCH_APPLIED);
+            buf.extend_from_slice(&item_count.to_be_bytes());
+            buf.extend_from_slice(&sent_count.to_be_bytes());
+            buf.extend_from_slice(&replayed_count.to_be_bytes());
+            if answer.items.len() <= MAX_INLINE_BATCH_ANSWER_ITEMS {
+                buf.push(1);
+                for item in &answer.items {
+                    match item {
+                        SendItemOutcome::Sent { task_run_id, .. } => {
+                            buf.push(0);
+                            buf.extend_from_slice(task_run_id.as_bytes());
+                        }
+                        SendItemOutcome::Replayed { task_run_id, .. } => {
+                            buf.push(1);
+                            buf.extend_from_slice(task_run_id.as_bytes());
+                        }
+                    }
+                }
+            } else {
+                buf.push(0);
+            }
+            CallerCommandAnswerCode::Applied
+        }
+        _ => {
+            return Err(OutboxError::CorruptCommandRecord {
+                reason: format!("unsupported command kind {kind:?} for task answer encoding"),
+            });
+        }
+    };
+
+    if buf.len() > COMMAND_ANSWER_DETAIL_MAXIMUM {
+        return Err(OutboxError::AnswerDetailOverMaximum {
+            actual_bytes: buf.len(),
+            limit_bytes: COMMAND_ANSWER_DETAIL_MAXIMUM,
+        });
+    }
+    Ok((code, buf))
+}
+
+pub(crate) fn encode_refused_answer(
+    refusal: &CallRefusedAtApply,
+) -> Result<(CallerCommandAnswerCode, Vec<u8>), OutboxError> {
+    let mut buf = Vec::with_capacity(64);
+    buf.push(ANSWER_DETAIL_VERSION);
+    buf.push(ANSWER_TAG_REFUSED);
+
+    match refusal {
+        CallRefusedAtApply::KeyConflict {
+            item_index,
+            key_digest,
+            existing_task_run_id,
+            existing_end_kind,
+            kept_until,
+        } => {
+            buf.push(REFUSAL_TAG_KEY_CONFLICT);
+            buf.extend_from_slice(&item_index.to_be_bytes());
+            buf.extend_from_slice(key_digest.as_bytes());
+            buf.extend_from_slice(existing_task_run_id.as_bytes());
+            write_opt_i16(&mut buf, *existing_end_kind);
+            write_opt_timestamp(&mut buf, *kept_until);
+        }
+        CallRefusedAtApply::RunLimitFull {
+            item_index,
+            run_limit_id,
+            limit_key_digest,
+        } => {
+            buf.push(REFUSAL_TAG_RUN_LIMIT_FULL);
+            buf.extend_from_slice(&item_index.to_be_bytes());
+            buf.extend_from_slice(&run_limit_id.to_be_bytes());
+            buf.extend_from_slice(limit_key_digest.as_bytes());
+        }
+        CallRefusedAtApply::IdRangeClosed {
+            item_index,
+            retention_class_id,
+            range_id,
+        } => {
+            buf.push(REFUSAL_TAG_ID_RANGE_CLOSED);
+            buf.extend_from_slice(&item_index.to_be_bytes());
+            buf.extend_from_slice(&retention_class_id.to_be_bytes());
+            buf.extend_from_slice(&range_id.to_be_bytes());
+        }
+        CallRefusedAtApply::TaskRunIdConflict { task_run_id } => {
+            buf.push(REFUSAL_TAG_TASK_RUN_ID_CONFLICT);
+            buf.extend_from_slice(task_run_id.as_bytes());
+        }
+        CallRefusedAtApply::DeployRefused { item_index, code } => {
+            buf.push(REFUSAL_TAG_DEPLOY);
+            buf.extend_from_slice(&item_index.to_be_bytes());
+            write_short_ascii(&mut buf, code.as_str());
+        }
+        CallRefusedAtApply::InvalidCallRefused { item_index, code } => {
+            buf.push(REFUSAL_TAG_INVALID_CALL);
+            buf.extend_from_slice(&item_index.to_be_bytes());
+            write_short_ascii(&mut buf, code.as_str());
+        }
+        CallRefusedAtApply::PayloadMalformed => {
+            buf.push(REFUSAL_TAG_PAYLOAD_MALFORMED);
+        }
+    }
+
+    if buf.len() > COMMAND_ANSWER_DETAIL_MAXIMUM {
+        return Err(OutboxError::AnswerDetailOverMaximum {
+            actual_bytes: buf.len(),
+            limit_bytes: COMMAND_ANSWER_DETAIL_MAXIMUM,
+        });
+    }
+    Ok((CallerCommandAnswerCode::Refused, buf))
+}
+
+pub(crate) fn decode_command_answer(
+    kind: CallerCommandKind,
+    answer_code: i16,
+    detail: Option<&[u8]>,
+) -> Result<CallAnswerOutcome, OutboxError> {
+    let code = CallerCommandAnswerCode::from_db_code(answer_code).ok_or_else(|| {
+        OutboxError::CorruptCommandRecord {
+            reason: format!("unknown caller command answer code {answer_code}"),
+        }
+    })?;
+    let bytes = detail.ok_or_else(|| OutboxError::CorruptCommandRecord {
+        reason: format!("missing answer_detail for {kind:?} answer {code:?}"),
+    })?;
+
+    let mut reader = BinaryReader::new(bytes, TextFormKind::DeferredCall);
+    let version = reader
+        .read_u8()
+        .map_err(|_| OutboxError::CorruptCommandRecord {
+            reason: "truncated answer_detail version".to_owned(),
+        })?;
+    if version != ANSWER_DETAIL_VERSION {
+        return Err(OutboxError::CorruptCommandRecord {
+            reason: format!("unsupported answer_detail version {version}"),
+        });
+    }
+    let tag = reader
+        .read_u8()
+        .map_err(|_| OutboxError::CorruptCommandRecord {
+            reason: "truncated answer_detail tag".to_owned(),
+        })?;
+
+    let outcome = match (code, tag) {
+        (CallerCommandAnswerCode::Applied, ANSWER_TAG_TASK_SENT) => {
+            let task_run_id = read_uuid_detail(&mut reader)?;
+            CallAnswerOutcome::Applied(AppliedCommandOutcome::TaskSent { task_run_id })
+        }
+        (CallerCommandAnswerCode::KeyReplayed, ANSWER_TAG_TASK_KEY_REPLAYED) => {
+            let task_run_id = read_uuid_detail(&mut reader)?;
+            let end_kind = read_opt_i16_detail(&mut reader)?;
+            let kept_until = read_opt_timestamp_detail(&mut reader)?;
+            CallAnswerOutcome::Applied(AppliedCommandOutcome::TaskKeyReplayed {
+                task_run_id,
+                end_kind,
+                kept_until,
+            })
+        }
+        (CallerCommandAnswerCode::Applied, ANSWER_TAG_TASK_BATCH_APPLIED) => {
+            let item_count = read_u32_detail(&mut reader)?;
+            let sent_count = read_u32_detail(&mut reader)?;
+            let replayed_count = read_u32_detail(&mut reader)?;
+            let has_items = read_u8_detail(&mut reader)?;
+            let items = match has_items {
+                0 => None,
+                1 => {
+                    let count = usize::try_from(item_count).map_err(|_| {
+                        OutboxError::CorruptCommandRecord {
+                            reason: "batch item_count overflow".to_owned(),
+                        }
+                    })?;
+                    if count > MAX_INLINE_BATCH_ANSWER_ITEMS {
+                        return Err(OutboxError::CorruptCommandRecord {
+                            reason: "inline batch answer item count exceeds bound".to_owned(),
+                        });
+                    }
+                    let mut parsed = Vec::with_capacity(count);
+                    for _ in 0..count {
+                        let replayed = match read_u8_detail(&mut reader)? {
+                            0 => false,
+                            1 => true,
+                            other => {
+                                return Err(OutboxError::CorruptCommandRecord {
+                                    reason: format!("invalid replayed flag {other}"),
+                                });
+                            }
+                        };
+                        let task_run_id = read_uuid_detail(&mut reader)?;
+                        parsed.push(BatchAppliedItem {
+                            task_run_id,
+                            replayed,
+                        });
+                    }
+                    Some(parsed)
+                }
+                other => {
+                    return Err(OutboxError::CorruptCommandRecord {
+                        reason: format!("invalid has_items flag {other}"),
+                    });
+                }
+            };
+            CallAnswerOutcome::Applied(AppliedCommandOutcome::TaskBatchApplied {
+                item_count,
+                sent_count,
+                replayed_count,
+                items,
+            })
+        }
+        (CallerCommandAnswerCode::Refused, ANSWER_TAG_REFUSED) => {
+            let refusal_tag = read_u8_detail(&mut reader)?;
+            let refusal = match refusal_tag {
+                REFUSAL_TAG_KEY_CONFLICT => CallRefusedAtApply::KeyConflict {
+                    item_index: read_u32_detail(&mut reader)?,
+                    key_digest: read_uuid_detail(&mut reader)?,
+                    existing_task_run_id: read_uuid_detail(&mut reader)?,
+                    existing_end_kind: read_opt_i16_detail(&mut reader)?,
+                    kept_until: read_opt_timestamp_detail(&mut reader)?,
+                },
+                REFUSAL_TAG_RUN_LIMIT_FULL => CallRefusedAtApply::RunLimitFull {
+                    item_index: read_u32_detail(&mut reader)?,
+                    run_limit_id: read_i32_detail(&mut reader)?,
+                    limit_key_digest: read_uuid_detail(&mut reader)?,
+                },
+                REFUSAL_TAG_ID_RANGE_CLOSED => CallRefusedAtApply::IdRangeClosed {
+                    item_index: read_u32_detail(&mut reader)?,
+                    retention_class_id: read_i16_detail(&mut reader)?,
+                    range_id: read_i32_detail(&mut reader)?,
+                },
+                REFUSAL_TAG_TASK_RUN_ID_CONFLICT => CallRefusedAtApply::TaskRunIdConflict {
+                    task_run_id: read_uuid_detail(&mut reader)?,
+                },
+                REFUSAL_TAG_DEPLOY => {
+                    let item_index = read_u32_detail(&mut reader)?;
+                    let raw = read_short_ascii_detail(&mut reader)?;
+                    let deploy_code = DeployCode::from_str_code(&raw).ok_or_else(|| {
+                        OutboxError::CorruptCommandRecord {
+                            reason: format!("unknown DeployCode {raw:?} in answer_detail"),
+                        }
+                    })?;
+                    CallRefusedAtApply::DeployRefused {
+                        item_index,
+                        code: deploy_code,
+                    }
+                }
+                REFUSAL_TAG_INVALID_CALL => {
+                    let item_index = read_u32_detail(&mut reader)?;
+                    let raw = read_short_ascii_detail(&mut reader)?;
+                    let invalid_code = InvalidCallCode::from_str_code(&raw).ok_or_else(|| {
+                        OutboxError::CorruptCommandRecord {
+                            reason: format!("unknown InvalidCallCode {raw:?} in answer_detail"),
+                        }
+                    })?;
+                    CallRefusedAtApply::InvalidCallRefused {
+                        item_index,
+                        code: invalid_code,
+                    }
+                }
+                REFUSAL_TAG_PAYLOAD_MALFORMED => CallRefusedAtApply::PayloadMalformed,
+                other => {
+                    return Err(OutboxError::CorruptCommandRecord {
+                        reason: format!("unknown refusal tag {other}"),
+                    });
+                }
+            };
+            CallAnswerOutcome::RefusedAtApply(refusal)
+        }
+        (other_code, other_tag) => {
+            return Err(OutboxError::CorruptCommandRecord {
+                reason: format!(
+                    "mismatched answer code {other_code:?} and detail tag {other_tag} for {kind:?}"
+                ),
+            });
+        }
+    };
+
+    reader
+        .finish()
+        .map_err(|_| OutboxError::CorruptCommandRecord {
+            reason: "trailing bytes in answer_detail".to_owned(),
+        })?;
+    Ok(outcome)
+}
+
+fn write_opt_i16(buf: &mut Vec<u8>, value: Option<i16>) {
+    match value {
+        None => buf.push(0),
+        Some(v) => {
+            buf.push(1);
+            buf.extend_from_slice(&v.to_be_bytes());
+        }
+    }
+}
+
+fn write_opt_timestamp(buf: &mut Vec<u8>, value: Option<DateTime<Utc>>) {
+    match value {
+        None => buf.push(0),
+        Some(ts) => {
+            buf.push(1);
+            buf.extend_from_slice(&ts.timestamp_micros().to_be_bytes());
+        }
+    }
+}
+
+fn write_short_ascii(buf: &mut Vec<u8>, text: &str) {
+    let bytes = text.as_bytes();
+    let len = u16::try_from(bytes.len()).unwrap_or(u16::MAX);
+    buf.extend_from_slice(&len.to_be_bytes());
+    buf.extend_from_slice(&bytes[..usize::from(len)]);
+}
+
+fn read_u8_detail(reader: &mut BinaryReader<'_>) -> Result<u8, OutboxError> {
+    reader
+        .read_u8()
+        .map_err(|_| OutboxError::CorruptCommandRecord {
+            reason: "truncated u8 in answer_detail".to_owned(),
+        })
+}
+
+fn read_i16_detail(reader: &mut BinaryReader<'_>) -> Result<i16, OutboxError> {
+    reader
+        .read_i16()
+        .map_err(|_| OutboxError::CorruptCommandRecord {
+            reason: "truncated i16 in answer_detail".to_owned(),
+        })
+}
+
+fn read_i32_detail(reader: &mut BinaryReader<'_>) -> Result<i32, OutboxError> {
+    reader
+        .read_i32()
+        .map_err(|_| OutboxError::CorruptCommandRecord {
+            reason: "truncated i32 in answer_detail".to_owned(),
+        })
+}
+
+fn read_u32_detail(reader: &mut BinaryReader<'_>) -> Result<u32, OutboxError> {
+    reader
+        .read_u32()
+        .map_err(|_| OutboxError::CorruptCommandRecord {
+            reason: "truncated u32 in answer_detail".to_owned(),
+        })
+}
+
+fn read_uuid_detail(reader: &mut BinaryReader<'_>) -> Result<Uuid, OutboxError> {
+    reader
+        .read_uuid()
+        .map_err(|_| OutboxError::CorruptCommandRecord {
+            reason: "truncated uuid in answer_detail".to_owned(),
+        })
+}
+
+fn read_opt_i16_detail(reader: &mut BinaryReader<'_>) -> Result<Option<i16>, OutboxError> {
+    match read_u8_detail(reader)? {
+        0 => Ok(None),
+        1 => Ok(Some(read_i16_detail(reader)?)),
+        other => Err(OutboxError::CorruptCommandRecord {
+            reason: format!("invalid optional i16 tag {other}"),
+        }),
+    }
+}
+
+fn read_opt_timestamp_detail(
+    reader: &mut BinaryReader<'_>,
+) -> Result<Option<DateTime<Utc>>, OutboxError> {
+    match read_u8_detail(reader)? {
+        0 => Ok(None),
+        1 => {
+            let micros = reader
+                .read_i64()
+                .map_err(|_| OutboxError::CorruptCommandRecord {
+                    reason: "truncated timestamp in answer_detail".to_owned(),
+                })?;
+            let ts = Utc.timestamp_micros(micros).single().ok_or_else(|| {
+                OutboxError::CorruptCommandRecord {
+                    reason: "out-of-range timestamp in answer_detail".to_owned(),
+                }
+            })?;
+            Ok(Some(ts))
+        }
+        other => Err(OutboxError::CorruptCommandRecord {
+            reason: format!("invalid optional timestamp tag {other}"),
+        }),
+    }
+}
+
+fn read_short_ascii_detail(reader: &mut BinaryReader<'_>) -> Result<String, OutboxError> {
+    let len = usize::from(
+        reader
+            .read_u16()
+            .map_err(|_| OutboxError::CorruptCommandRecord {
+                reason: "truncated code length in answer_detail".to_owned(),
+            })?,
+    );
+    let mut raw = Vec::with_capacity(len);
+    for _ in 0..len {
+        raw.push(read_u8_detail(reader)?);
+    }
+    String::from_utf8(raw).map_err(|_| OutboxError::CorruptCommandRecord {
+        reason: "non-UTF-8 closed code in answer_detail".to_owned(),
+    })
+}
+
+// ---------------------------------------------------------------------------
+// External driver single-statement builders (CallerStatement)
+// ---------------------------------------------------------------------------
+
+/// Builds the single `CallerStatement` that inserts a command into
+/// `horsies_app_outbox` on a separate app database under the shared
+/// `LOCK_NS_APP_OUTBOX_CALL` advisory lock.
+pub fn app_outbox_insert_statement(
+    command_id: Uuid,
+    kind: CallerCommandKind,
+    payload: Vec<u8>,
+) -> Result<CallerStatement, OutboxError> {
+    if !is_client_uuid7(command_id) {
+        return Err(OutboxError::InvalidCommandId { command_id });
+    }
+    if payload.is_empty() || payload.len() > CALLER_COMMAND_PAYLOAD_MAXIMUM {
+        return Err(OutboxError::PayloadOverMaximum {
+            actual_bytes: payload.len(),
+            limit_bytes: CALLER_COMMAND_PAYLOAD_MAXIMUM,
+        });
+    }
+    let stmt = CallerStatement::new(
+        &APP_OUTBOX_INSERT,
+        vec![
+            StatementValue::Int4(LOCK_NS_APP_OUTBOX_CALL),
+            StatementValue::Uuid(command_id),
+            StatementValue::Int2(kind.to_db_code()),
+            StatementValue::Bytea(payload),
+        ],
+        APP_OUTBOX_INSERT_COLUMNS,
+    )?;
+    Ok(stmt)
+}
+
+/// Builds the single `CallerStatement` that admits any period ranges, inserts a
+/// held command (`state = 1`) into `horsies_caller_commands`, and owes a relay
+/// notice on the horsies database.
+pub fn held_caller_command_statement(
+    command_id: Uuid,
+    kind: CallerCommandKind,
+    payload: Vec<u8>,
+    period_range_ids: &[i32],
+) -> Result<CallerStatement, OutboxError> {
+    if !is_client_uuid7(command_id) {
+        return Err(OutboxError::InvalidCommandId { command_id });
+    }
+    if payload.is_empty() || payload.len() > CALLER_COMMAND_PAYLOAD_MAXIMUM {
+        return Err(OutboxError::PayloadOverMaximum {
+            actual_bytes: payload.len(),
+            limit_bytes: CALLER_COMMAND_PAYLOAD_MAXIMUM,
+        });
+    }
+    let range_csv = format_range_ids_csv(period_range_ids);
+    let range_param = match range_csv {
+        Some(csv) => StatementValue::Text(csv),
+        None => StatementValue::Null(CallerType::Text),
+    };
+    let stmt = CallerStatement::new(
+        &HELD_CALLER_COMMAND_INSERT,
+        vec![
+            StatementValue::Uuid(command_id),
+            StatementValue::Int2(kind.to_db_code()),
+            StatementValue::Bytea(payload),
+            range_param,
+            StatementValue::Text(RELAY_NOTICE_CHANNEL.to_owned()),
+            StatementValue::Text(RELAY_NOTICE_PAYLOAD.to_owned()),
+        ],
+        HELD_CALLER_COMMAND_COLUMNS,
+    )?;
+    Ok(stmt)
+}
+
+fn format_range_ids_csv(range_ids: &[i32]) -> Option<String> {
+    let sorted: BTreeSet<i32> = range_ids.iter().copied().collect();
+    if sorted.is_empty() {
+        return None;
+    }
+    let parts: Vec<String> = sorted.into_iter().map(|id| id.to_string()).collect();
+    Some(parts.join(","))
+}
+
+// ---------------------------------------------------------------------------
+// Same-DB caller transaction paths
+// ---------------------------------------------------------------------------
+
+/// Runs a single task send inside the caller's open transaction on the horsies
+/// database.
+///
+/// - **Unkeyed** (`item.once.is_none()`): runs inline via
+///   [`apply_send_items_on_tx`] with `SendTxPolicy::InlineCallerTransaction`
+///   (limited runs enter `state = 7, arrives_at = due_at` with no run-limit
+///   key lock). Callers should call [`ensure_route_priorities_for_items`] in
+///   autocommit before opening the caller transaction so route priorities exist
+///   without contending inside the caller transaction.
+/// - **Keyed** (`item.once.is_some()`): holds the send (`kind = 3`, `state = 1`)
+///   in `horsies_caller_commands` after admitting its period partition range
+///   and owing a `horsies_relay` notice. Never locks `horsies_idempotency_keys`
+///   or `horsies_run_limit_keys` inside the caller's transaction.
+pub(crate) async fn send_in_caller_tx(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    app_database: AppDatabaseName,
+    item: &PreparedTaskSend,
+    mode: SendMode,
+    deadline: WorkDeadline,
+) -> Result<CallerSendOutcome, OutboxError> {
+    let run_entries = vec![(item.task_run_id, item.retention_class_id)];
+
+    if item.once.is_none() {
+        let applied = apply_send_items_on_tx(
+            tx,
+            log,
+            std::slice::from_ref(item),
+            mode,
+            SendTxPolicy::InlineCallerTransaction,
+            deadline,
+        )
+        .await?;
+        let outcome = applied.answer.items.into_iter().next().ok_or_else(|| {
+            BrokerError::RowDecode(RowDecodeError::Shape {
+                statement: "send_in_caller_tx",
+                reason: "single-item inline caller send produced no outcome".to_owned(),
+            })
+        })?;
+        return Ok(CallerSendOutcome::Written {
+            outcome,
+            call: DeferredCallRecord {
+                app_database,
+                storage: DeferredCallStorage::SameDbInline,
+                kind: CallerCommandKind::TaskSend,
+                command_id: item.task_run_id,
+                run_entries,
+            },
+            notice_routes: applied.notice_routes,
+        });
+    }
+
+    let payload = encode_task_send_command_payload(item)?;
+    let caller_transaction = hold_command_in_same_db_tx(
+        tx,
+        log,
+        item.task_run_id,
+        CallerCommandKind::TaskSend,
+        std::slice::from_ref(item),
+        &payload,
+        mode,
+        deadline,
+    )
+    .await?;
+
+    Ok(CallerSendOutcome::Deferred {
+        call: DeferredCallRecord {
+            app_database,
+            storage: DeferredCallStorage::SameDbHeld,
+            kind: CallerCommandKind::TaskSend,
+            command_id: item.task_run_id,
+            run_entries,
+        },
+        caller_transaction_xid: caller_transaction.as_i64(),
+    })
+}
+
+/// Runs a task send batch (`1..=1,000` items) inside the caller's open
+/// transaction on the horsies database.
+///
+/// - **All unkeyed**: runs inline inside the caller transaction with no
+///   run-limit key locks and no writes to `horsies_route_priorities`.
+/// - **Any keyed**: holds the entire batch as one `kind = 7` row in
+///   `horsies_caller_commands` (`state = 1`) after admitting all period
+///   partition ranges and owing a `horsies_relay` notice.
+pub(crate) async fn send_batch_in_caller_tx(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    app_database: AppDatabaseName,
+    batch: &PreparedTaskSendBatch,
+    explicit_command_id: Option<Uuid>,
+    mode: SendMode,
+    deadline: WorkDeadline,
+) -> Result<CallerBatchOutcome, OutboxError> {
+    if batch.items.is_empty() {
+        return Err(SendValidationError::BatchEmpty.into());
+    }
+    if batch.items.len() > BATCH_ITEM_MAXIMUM {
+        return Err(SendValidationError::BatchOverMaximum {
+            count: batch.items.len(),
+            maximum: BATCH_ITEM_MAXIMUM,
+        }
+        .into());
+    }
+
+    let command_id = explicit_command_id.unwrap_or(batch.items[0].task_run_id);
+    if !is_client_uuid7(command_id) {
+        return Err(OutboxError::InvalidCommandId { command_id });
+    }
+
+    let run_entries: Vec<(Uuid, i16)> = batch
+        .items
+        .iter()
+        .map(|item| (item.task_run_id, item.retention_class_id))
+        .collect();
+
+    let has_any_keyed = batch.items.iter().any(|item| item.once.is_some());
+    if !has_any_keyed {
+        let applied = apply_send_items_on_tx(
+            tx,
+            log,
+            &batch.items,
+            mode,
+            SendTxPolicy::InlineCallerTransaction,
+            deadline,
+        )
+        .await?;
+        return Ok(CallerBatchOutcome::Written {
+            answer: applied.answer,
+            call: DeferredCallRecord {
+                app_database,
+                storage: DeferredCallStorage::SameDbInline,
+                kind: CallerCommandKind::TaskSendBatch,
+                command_id,
+                run_entries,
+            },
+            notice_routes: applied.notice_routes,
+        });
+    }
+
+    validate_unique_keys_in_batch(&batch.items)?;
+    let payload = encode_task_send_batch_command_payload(batch)?;
+    let caller_transaction = hold_command_in_same_db_tx(
+        tx,
+        log,
+        command_id,
+        CallerCommandKind::TaskSendBatch,
+        &batch.items,
+        &payload,
+        mode,
+        deadline,
+    )
+    .await?;
+
+    Ok(CallerBatchOutcome::Deferred {
+        call: DeferredCallRecord {
+            app_database,
+            storage: DeferredCallStorage::SameDbHeld,
+            kind: CallerCommandKind::TaskSendBatch,
+            command_id,
+            run_entries,
+        },
+        caller_transaction_xid: caller_transaction.as_i64(),
+    })
+}
+
+fn validate_unique_keys_in_batch(items: &[PreparedTaskSend]) -> Result<(), SendValidationError> {
+    let mut seen: HashMap<Uuid, usize> = HashMap::new();
+    for (idx, item) in items.iter().enumerate() {
+        if let Some(once) = &item.once {
+            if let Some(&first_index) = seen.get(&once.key_digest) {
+                return Err(SendValidationError::KeyRepeatedInBatch {
+                    first_index,
+                    second_index: idx,
+                    key_digest: once.key_digest,
+                });
+            }
+            seen.insert(once.key_digest, idx);
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn hold_command_in_same_db_tx(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    command_id: Uuid,
+    kind: CallerCommandKind,
+    items: &[PreparedTaskSend],
+    payload: &[u8],
+    mode: SendMode,
+    deadline: WorkDeadline,
+) -> Result<CallerTransactionId, OutboxError> {
+    if !is_client_uuid7(command_id) {
+        return Err(OutboxError::InvalidCommandId { command_id });
+    }
+
+    // 1. Check clock skew & cluster stored_value_limit before writing.
+    let clock_rows = query_in(tx, log, &READ_CLOCK_AND_SETTINGS.bind().finish(), deadline)
+        .await
+        .map_err(BrokerError::from)?;
+    let clock_row = one_row(clock_rows, &READ_CLOCK_AND_SETTINGS).map_err(BrokerError::from)?;
+    let db_now: DateTime<Utc> =
+        column(&clock_row, &READ_CLOCK_AND_SETTINGS, "db_now").map_err(BrokerError::from)?;
+    let stored_value_limit_opt: Option<i64> =
+        column(&clock_row, &READ_CLOCK_AND_SETTINGS, "stored_value_limit")
+            .map_err(BrokerError::from)?;
+    let Some(stored_value_limit_i64) = stored_value_limit_opt else {
+        return Err(SendTaskError::ClusterSettingsNotRegistered.into());
+    };
+    let stored_limit = usize::try_from(stored_value_limit_i64)
+        .unwrap_or(STORED_VALUE_MAXIMUM as usize)
+        .min(STORED_VALUE_MAXIMUM as usize);
+
+    let max_skew = ChronoDuration::seconds(MAX_CLIENT_CLOCK_SKEW_SECS as i64);
+    let mut total_stored_bytes: usize = 0;
+    for (idx, item) in items.iter().enumerate() {
+        if item.encoded_input.len() > stored_limit {
+            return Err(SendTaskError::ValueOverRegisteredLimit {
+                item_index: idx,
+                actual_bytes: item.encoded_input.len(),
+                limit_bytes: stored_limit,
+            }
+            .into());
+        }
+        total_stored_bytes = total_stored_bytes.saturating_add(item.stored_bytes());
+        if total_stored_bytes > stored_limit {
+            return Err(SendTaskError::BatchTooLarge {
+                total_bytes: total_stored_bytes,
+                limit_bytes: stored_limit,
+            }
+            .into());
+        }
+        let Some(id_time) = uuid7_birth_at(item.task_run_id) else {
+            return Err(SendValidationError::InvalidTaskRunId {
+                id: item.task_run_id,
+            }
+            .into());
+        };
+        if mode == SendMode::Fresh {
+            let diff = if id_time >= db_now {
+                id_time - db_now
+            } else {
+                db_now - id_time
+            };
+            if diff > max_skew {
+                return Err(SendTaskError::ClientClockSkewTooLarge {
+                    item_index: idx,
+                    task_run_id: item.task_run_id,
+                    id_time,
+                    db_now,
+                }
+                .into());
+            }
+        }
+    }
+
+    // 2. Validate task retention classes & resolve period partition ranges so
+    //    `horsies_id_range_admit` takes shared range locks for the caller tx.
+    let unique_classes: Vec<i16> = items
+        .iter()
+        .map(|item| item.retention_class_id)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let class_rows = query_in(
+        tx,
+        log,
+        &LOAD_TASK_RETENTION_CLASSES
+            .bind()
+            .value(&unique_classes)
+            .finish(),
+        deadline,
+    )
+    .await
+    .map_err(BrokerError::from)?;
+    let mut class_kinds: HashMap<i16, (i16, i16)> = HashMap::with_capacity(class_rows.len());
+    for row in &class_rows {
+        let cid: i16 = column(row, &LOAD_TASK_RETENTION_CLASSES, "retention_class_id")
+            .map_err(BrokerError::from)?;
+        let family: i16 =
+            column(row, &LOAD_TASK_RETENTION_CLASSES, "family").map_err(BrokerError::from)?;
+        let ck: i16 =
+            column(row, &LOAD_TASK_RETENTION_CLASSES, "kind").map_err(BrokerError::from)?;
+        class_kinds.insert(cid, (family, ck));
+    }
+
+    let mut period_indexes: Vec<i32> = Vec::new();
+    let mut period_classes: Vec<i16> = Vec::new();
+    let mut period_ids: Vec<Uuid> = Vec::new();
+    for (idx, item) in items.iter().enumerate() {
+        match class_kinds.get(&item.retention_class_id).copied() {
+            Some((1, 1)) => {
+                period_indexes.push(i32::try_from(idx).unwrap_or(0));
+                period_classes.push(item.retention_class_id);
+                period_ids.push(item.task_run_id);
+            }
+            Some((1, 2)) => {}
+            _ => {
+                return Err(SendTaskError::RetentionClassNotRegistered {
+                    item_index: idx,
+                    retention_class_id: item.retention_class_id,
+                }
+                .into());
+            }
+        }
+    }
+
+    let mut item_range_ids: HashMap<usize, i32> = HashMap::new();
+    let mut sorted_ranges: Vec<i32> = Vec::new();
+    if !period_indexes.is_empty() {
+        let range_rows = query_in(
+            tx,
+            log,
+            &RESOLVE_PERIOD_RANGES
+                .bind()
+                .value(&period_indexes)
+                .value(&period_classes)
+                .value(&period_ids)
+                .finish(),
+            deadline,
+        )
+        .await
+        .map_err(BrokerError::from)?;
+        let mut unique_ranges: BTreeSet<i32> = BTreeSet::new();
+        for row in &range_rows {
+            let item_idx_i32: i32 =
+                column(row, &RESOLVE_PERIOD_RANGES, "item_index").map_err(BrokerError::from)?;
+            let item_idx = usize::try_from(item_idx_i32).unwrap_or(0);
+            let range_id: Option<i32> =
+                column(row, &RESOLVE_PERIOD_RANGES, "range_id").map_err(BrokerError::from)?;
+            let Some(rid) = range_id else {
+                return Err(SendTaskError::IdRangeNotOpen {
+                    item_index: item_idx,
+                    retention_class_id: items[item_idx].retention_class_id,
+                    range_id: None,
+                }
+                .into());
+            };
+            item_range_ids.insert(item_idx, rid);
+            unique_ranges.insert(rid);
+        }
+        sorted_ranges = unique_ranges.into_iter().collect();
+    }
+
+    // 3. Admit period ranges, insert queued caller command, owe relay notice.
+    let kind_code = kind.to_db_code();
+    let range_csv = format_range_ids_csv(&sorted_ranges);
+    let channel = RELAY_NOTICE_CHANNEL;
+    let notice_payload = RELAY_NOTICE_PAYLOAD;
+    let rows = query_in(
+        tx,
+        log,
+        &HELD_CALLER_COMMAND_INSERT
+            .bind()
+            .value(&command_id)
+            .value(&kind_code)
+            .value(&payload)
+            .value(&range_csv)
+            .value(&channel)
+            .value(&notice_payload)
+            .finish(),
+        deadline,
+    )
+    .await
+    .map_err(BrokerError::from)?;
+    let row = one_row(rows, &HELD_CALLER_COMMAND_INSERT).map_err(BrokerError::from)?;
+
+    let inserted_id: Option<Uuid> =
+        column(&row, &HELD_CALLER_COMMAND_INSERT, "command_id").map_err(BrokerError::from)?;
+    let not_open_csv: Option<String> =
+        column(&row, &HELD_CALLER_COMMAND_INSERT, "not_open_ranges").map_err(BrokerError::from)?;
+    let caller_xid: i64 = column(&row, &HELD_CALLER_COMMAND_INSERT, "caller_transaction")
+        .map_err(BrokerError::from)?;
+
+    if inserted_id.is_none() {
+        let not_open_set: BTreeSet<i32> = not_open_csv
+            .as_deref()
+            .unwrap_or("")
+            .split(',')
+            .filter_map(|part| part.trim().parse::<i32>().ok())
+            .collect();
+        let failing_idx = (0..items.len())
+            .find(|idx| {
+                item_range_ids
+                    .get(idx)
+                    .is_some_and(|rid| not_open_set.contains(rid))
+            })
+            .unwrap_or(0);
+        let failing_rid = item_range_ids.get(&failing_idx).copied();
+        return Err(SendTaskError::IdRangeNotOpen {
+            item_index: failing_idx,
+            retention_class_id: items[failing_idx].retention_class_id,
+            range_id: failing_rid,
+        }
+        .into());
+    }
+
+    Ok(CallerTransactionId::from_i64(caller_xid))
+}
+
+// ---------------------------------------------------------------------------
+// Separate app-database outbox paths
+// ---------------------------------------------------------------------------
+
+/// Inserts a single task send (`kind = 3`) into `horsies_app_outbox` inside the
+/// caller's open transaction on a separate app database while holding the
+/// shared `LOCK_NS_APP_OUTBOX_CALL` transaction advisory lock.
+pub(crate) async fn outbox_send_in_tx(
+    app_tx: &mut Transaction<'_>,
+    log: StatementLog,
+    app_database: AppDatabaseName,
+    item: &PreparedTaskSend,
+    deadline: WorkDeadline,
+) -> Result<DeferredCallRecord, OutboxError> {
+    if !is_client_uuid7(item.task_run_id) {
+        return Err(OutboxError::InvalidCommandId {
+            command_id: item.task_run_id,
+        });
+    }
+    let payload = encode_task_send_command_payload(item)?;
+    insert_into_app_outbox(
+        app_tx,
+        log,
+        item.task_run_id,
+        CallerCommandKind::TaskSend,
+        &payload,
+        deadline,
+    )
+    .await?;
+
+    Ok(DeferredCallRecord {
+        app_database,
+        storage: DeferredCallStorage::SeparateAppOutbox,
+        kind: CallerCommandKind::TaskSend,
+        command_id: item.task_run_id,
+        run_entries: vec![(item.task_run_id, item.retention_class_id)],
+    })
+}
+
+/// Inserts a task send batch (`kind = 7`) into `horsies_app_outbox` inside the
+/// caller's open transaction on a separate app database while holding the
+/// shared `LOCK_NS_APP_OUTBOX_CALL` transaction advisory lock.
+pub(crate) async fn outbox_send_batch_in_tx(
+    app_tx: &mut Transaction<'_>,
+    log: StatementLog,
+    app_database: AppDatabaseName,
+    batch: &PreparedTaskSendBatch,
+    explicit_command_id: Option<Uuid>,
+    deadline: WorkDeadline,
+) -> Result<DeferredCallRecord, OutboxError> {
+    if batch.items.is_empty() {
+        return Err(SendValidationError::BatchEmpty.into());
+    }
+    if batch.items.len() > BATCH_ITEM_MAXIMUM {
+        return Err(SendValidationError::BatchOverMaximum {
+            count: batch.items.len(),
+            maximum: BATCH_ITEM_MAXIMUM,
+        }
+        .into());
+    }
+    validate_unique_keys_in_batch(&batch.items)?;
+
+    let command_id = explicit_command_id.unwrap_or(batch.items[0].task_run_id);
+    if !is_client_uuid7(command_id) {
+        return Err(OutboxError::InvalidCommandId { command_id });
+    }
+    let payload = encode_task_send_batch_command_payload(batch)?;
+    insert_into_app_outbox(
+        app_tx,
+        log,
+        command_id,
+        CallerCommandKind::TaskSendBatch,
+        &payload,
+        deadline,
+    )
+    .await?;
+
+    let run_entries = batch
+        .items
+        .iter()
+        .map(|item| (item.task_run_id, item.retention_class_id))
+        .collect();
+    Ok(DeferredCallRecord {
+        app_database,
+        storage: DeferredCallStorage::SeparateAppOutbox,
+        kind: CallerCommandKind::TaskSendBatch,
+        command_id,
+        run_entries,
+    })
+}
+
+async fn insert_into_app_outbox(
+    app_tx: &mut Transaction<'_>,
+    log: StatementLog,
+    command_id: Uuid,
+    kind: CallerCommandKind,
+    payload: &[u8],
+    deadline: WorkDeadline,
+) -> Result<(), OutboxError> {
+    let lock_ns = LOCK_NS_APP_OUTBOX_CALL;
+    let kind_code = kind.to_db_code();
+    let rows = query_in(
+        app_tx,
+        log,
+        &APP_OUTBOX_INSERT
+            .bind()
+            .value(&lock_ns)
+            .value(&command_id)
+            .value(&kind_code)
+            .value(&payload)
+            .finish(),
+        deadline,
+    )
+    .await
+    .map_err(BrokerError::from)?;
+    let _row = one_row(rows, &APP_OUTBOX_INSERT).map_err(BrokerError::from)?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// call_answer: same-DB and separate app-DB resolution
+// ---------------------------------------------------------------------------
+
+/// Resolves the outcome of a same-database caller-transaction call (either
+/// inline or held in `horsies_caller_commands`).
+///
+/// Classification order when no committed record is found:
+/// 1. Any period partition range in state `3` (detaching), `4` (dropped), `5`
+///    (pinned), or closed with `purged_at IS NOT NULL` ->
+///    [`CallAnswerOutcome::OutcomeUnknowable`].
+/// 2. For held calls only: `horsies_uuid_time(command_id) - MAX_CLIENT_CLOCK_SKEW_SECS`
+///    older than `horsies_sweep_marks.deleted_below` (`record_kind = 1`) ->
+///    [`CallAnswerOutcome::OutcomeUnknowable`].
+/// 3. Any period partition range in state `2` (closed) with `purged_at IS NULL`
+///    -> [`CallAnswerOutcome::NotCommitted`].
+/// 4. Otherwise (open period range or forever-only retention class) ->
+///    [`CallAnswerOutcome::NotCommittedYet`].
+pub(crate) async fn call_answer_horsies(
+    horsies_pool: &CorePool,
+    log: StatementLog,
+    expected_database: &AppDatabaseName,
+    call: &DeferredCallRecord,
+) -> Result<CallAnswerOutcome, OutboxError> {
+    call.verify_app_database(expected_database)?;
+    if !is_client_uuid7(call.command_id) {
+        return Err(OutboxError::InvalidCommandId {
+            command_id: call.command_id,
+        });
+    }
+    if call.run_entries.is_empty() || call.run_entries.len() > BATCH_ITEM_MAXIMUM {
+        return Err(OutboxError::CorruptCommandRecord {
+            reason: "deferred call run_entries count out of range".to_owned(),
+        });
+    }
+
+    match call.storage {
+        DeferredCallStorage::SameDbInline => {
+            call_answer_horsies_inline(horsies_pool, log, call).await
+        }
+        DeferredCallStorage::SameDbHeld => call_answer_horsies_held(horsies_pool, log, call).await,
+        DeferredCallStorage::SeparateAppOutbox => Err(OutboxError::CallStorageMismatch {
+            expected: DeferredCallStorage::SameDbHeld,
+            actual: DeferredCallStorage::SeparateAppOutbox,
+        }),
+    }
+}
+
+async fn call_answer_horsies_inline(
+    horsies_pool: &CorePool,
+    log: StatementLog,
+    call: &DeferredCallRecord,
+) -> Result<CallAnswerOutcome, OutboxError> {
+    let (first_run_id, first_class_id) = call.run_entries[0];
+    let item_indexes: Vec<i32> = (0..call.run_entries.len())
+        .map(|i| i32::try_from(i).unwrap_or(0))
+        .collect();
+    let class_ids: Vec<i16> = call.run_entries.iter().map(|(_, c)| *c).collect();
+    let run_ids: Vec<Uuid> = call.run_entries.iter().map(|(id, _)| *id).collect();
+
+    let deadline = horsies_pool.caller_work_deadline();
+    let mut conn = checkout_batch(horsies_pool, &PROBE_HORSIES_INLINE_CALL, deadline).await?;
+    let rows = query_on(
+        &mut conn,
+        log,
+        &PROBE_HORSIES_INLINE_CALL
+            .bind()
+            .value(&first_class_id)
+            .value(&first_run_id)
+            .value(&item_indexes)
+            .value(&class_ids)
+            .value(&run_ids)
+            .finish(),
+        deadline,
+    )
+    .await
+    .map_err(BrokerError::from)?;
+
+    let Some(first_row) = rows.first() else {
+        return Err(BrokerError::RowDecode(RowDecodeError::Shape {
+            statement: PROBE_HORSIES_INLINE_CALL.name(),
+            reason: "inline call probe returned zero rows".to_owned(),
+        })
+        .into());
+    };
+
+    let found: bool =
+        column(first_row, &PROBE_HORSIES_INLINE_CALL, "found").map_err(BrokerError::from)?;
+    if found {
+        wait_for_replication_on(&mut conn, log, deadline).await?;
+        let outcome = match call.kind {
+            CallerCommandKind::TaskSend => AppliedCommandOutcome::TaskSent {
+                task_run_id: first_run_id,
+            },
+            CallerCommandKind::TaskSendBatch => {
+                let count = u32::try_from(call.run_entries.len()).unwrap_or(0);
+                let items = call
+                    .run_entries
+                    .iter()
+                    .map(|(task_run_id, _)| BatchAppliedItem {
+                        task_run_id: *task_run_id,
+                        replayed: false,
+                    })
+                    .collect();
+                AppliedCommandOutcome::TaskBatchApplied {
+                    item_count: count,
+                    sent_count: count,
+                    replayed_count: 0,
+                    items: Some(items),
+                }
+            }
+            other => {
+                return Err(OutboxError::CorruptCommandRecord {
+                    reason: format!("unsupported inline command kind {other:?}"),
+                });
+            }
+        };
+        return Ok(CallAnswerOutcome::Applied(outcome));
+    }
+
+    classify_absent_partition_ranges(&rows, &PROBE_HORSIES_INLINE_CALL, None)
+}
+
+async fn call_answer_horsies_held(
+    horsies_pool: &CorePool,
+    log: StatementLog,
+    call: &DeferredCallRecord,
+) -> Result<CallAnswerOutcome, OutboxError> {
+    let skew_secs = i64::try_from(MAX_CLIENT_CLOCK_SKEW_SECS).unwrap_or(300);
+    let item_indexes: Vec<i32> = (0..call.run_entries.len())
+        .map(|i| i32::try_from(i).unwrap_or(0))
+        .collect();
+    let class_ids: Vec<i16> = call.run_entries.iter().map(|(_, c)| *c).collect();
+    let run_ids: Vec<Uuid> = call.run_entries.iter().map(|(id, _)| *id).collect();
+
+    let deadline = horsies_pool.caller_work_deadline();
+    let mut conn = checkout_batch(horsies_pool, &PROBE_HORSIES_HELD_CALL, deadline).await?;
+    let rows = query_on(
+        &mut conn,
+        log,
+        &PROBE_HORSIES_HELD_CALL
+            .bind()
+            .value(&call.command_id)
+            .value(&skew_secs)
+            .value(&item_indexes)
+            .value(&class_ids)
+            .value(&run_ids)
+            .finish(),
+        deadline,
+    )
+    .await
+    .map_err(BrokerError::from)?;
+
+    let Some(first_row) = rows.first() else {
+        return Err(BrokerError::RowDecode(RowDecodeError::Shape {
+            statement: PROBE_HORSIES_HELD_CALL.name(),
+            reason: "held call probe returned zero rows".to_owned(),
+        })
+        .into());
+    };
+
+    let found_id: Option<Uuid> = column(first_row, &PROBE_HORSIES_HELD_CALL, "found_command_id")
+        .map_err(BrokerError::from)?;
+    if found_id.is_some() {
+        let cmd_kind_raw: Option<i16> =
+            column(first_row, &PROBE_HORSIES_HELD_CALL, "cmd_kind").map_err(BrokerError::from)?;
+        let cmd_state: Option<i16> =
+            column(first_row, &PROBE_HORSIES_HELD_CALL, "cmd_state").map_err(BrokerError::from)?;
+        let cmd_answer: Option<i16> =
+            column(first_row, &PROBE_HORSIES_HELD_CALL, "cmd_answer").map_err(BrokerError::from)?;
+        let cmd_detail: Option<Vec<u8>> =
+            column(first_row, &PROBE_HORSIES_HELD_CALL, "cmd_answer_detail")
+                .map_err(BrokerError::from)?;
+
+        let stored_kind = cmd_kind_raw
+            .and_then(CallerCommandKind::from_db_code)
+            .ok_or_else(|| OutboxError::CorruptCommandRecord {
+                reason: format!("unknown stored command kind {cmd_kind_raw:?}"),
+            })?;
+        if stored_kind != call.kind {
+            return Err(OutboxError::CorruptCommandRecord {
+                reason: format!(
+                    "stored command kind {stored_kind:?} disagrees with call kind {:?}",
+                    call.kind
+                ),
+            });
+        }
+
+        return match cmd_state {
+            Some(1) => Ok(CallAnswerOutcome::NotYetApplied),
+            Some(2) => {
+                wait_for_replication_on(&mut conn, log, deadline).await?;
+                let answer_code = cmd_answer.ok_or_else(|| OutboxError::CorruptCommandRecord {
+                    reason: "state-2 caller command missing answer code".to_owned(),
+                })?;
+                decode_command_answer(stored_kind, answer_code, cmd_detail.as_deref())
+            }
+            other => Err(OutboxError::CorruptCommandRecord {
+                reason: format!("unknown caller command state {other:?}"),
+            }),
+        };
+    }
+
+    let lost_to_sweep: bool = column(first_row, &PROBE_HORSIES_HELD_CALL, "lost_to_sweep_mark")
+        .map_err(BrokerError::from)?;
+    let deleted_below: Option<DateTime<Utc>> =
+        column(first_row, &PROBE_HORSIES_HELD_CALL, "deleted_below").map_err(BrokerError::from)?;
+    let sweep_loss = if lost_to_sweep {
+        Some(deleted_below.unwrap_or_else(Utc::now))
+    } else {
+        None
+    };
+
+    classify_absent_partition_ranges(&rows, &PROBE_HORSIES_HELD_CALL, sweep_loss)
+}
+
+fn classify_absent_partition_ranges(
+    rows: &[tokio_postgres::Row],
+    stmt: &'static TypedStatement,
+    swept_deleted_below: Option<DateTime<Utc>>,
+) -> Result<CallAnswerOutcome, OutboxError> {
+    let mut closed_unpurged = false;
+    for row in rows {
+        let retention_class_id: i16 =
+            column(row, stmt, "retention_class_id").map_err(BrokerError::from)?;
+        let class_kind: Option<i16> = column(row, stmt, "class_kind").map_err(BrokerError::from)?;
+        if class_kind != Some(1) {
+            continue;
+        }
+        let range_id: Option<i32> = column(row, stmt, "range_id").map_err(BrokerError::from)?;
+        let range_state: Option<i16> =
+            column(row, stmt, "range_state").map_err(BrokerError::from)?;
+        let purged_at: Option<DateTime<Utc>> =
+            column(row, stmt, "purged_at").map_err(BrokerError::from)?;
+
+        if let (Some(rid), Some(state)) = (range_id, range_state) {
+            // Check retention loss (detaching=3, dropped=4, pinned=5, or closed+purged)
+            // strictly BEFORE treating state=2 as NotCommitted.
+            if matches!(state, 3..=5) {
+                return Ok(CallAnswerOutcome::OutcomeUnknowable(
+                    OutcomeUnknowableReason::PartitionRangeLost {
+                        retention_class_id,
+                        range_id: rid,
+                        state,
+                    },
+                ));
+            }
+            if state == 2 && purged_at.is_some() {
+                return Ok(CallAnswerOutcome::OutcomeUnknowable(
+                    OutcomeUnknowableReason::PartitionRangePurged {
+                        retention_class_id,
+                        range_id: rid,
+                    },
+                ));
+            }
+            if state == 2 && purged_at.is_none() {
+                closed_unpurged = true;
+            }
+        }
+    }
+
+    if let Some(deleted_below) = swept_deleted_below {
+        return Ok(CallAnswerOutcome::OutcomeUnknowable(
+            OutcomeUnknowableReason::SweptPastMark { deleted_below },
+        ));
+    }
+
+    if closed_unpurged {
+        Ok(CallAnswerOutcome::NotCommitted)
+    } else {
+        Ok(CallAnswerOutcome::NotCommittedYet)
+    }
+}
+
+/// Resolves the outcome of a separate app-database outbox call using the exact
+/// 3-step check order:
+/// 1. Exclusive non-blocking try-lock `pg_try_advisory_xact_lock(1213354830,
+///    hashtext(command_id::text))` on `app_pool`; `false` ->
+///    [`CallAnswerOutcome::NotCommittedYet`].
+/// 2. Separate `READ COMMITTED` statement inside the same `app_pool`
+///    transaction probing `horsies_app_outbox` (taking its snapshot strictly
+///    after acquiring the exclusive lock); row present ->
+///    [`CallAnswerOutcome::NotYetApplied`].
+/// 3. Probe `horsies_caller_commands` + `horsies_sweep_marks (record_kind = 1)`
+///    on `horsies_pool`; wait for replication when returning a committed
+///    `Applied` / `RefusedAtApply` answer.
+pub(crate) async fn call_answer_outbox(
+    horsies_pool: &CorePool,
+    app_pool: &CorePool,
+    log: StatementLog,
+    expected_database: &AppDatabaseName,
+    call: &DeferredCallRecord,
+) -> Result<CallAnswerOutcome, OutboxError> {
+    call.verify_app_database(expected_database)?;
+    if call.storage != DeferredCallStorage::SeparateAppOutbox {
+        return Err(OutboxError::CallStorageMismatch {
+            expected: DeferredCallStorage::SeparateAppOutbox,
+            actual: call.storage,
+        });
+    }
+    if !is_client_uuid7(call.command_id) {
+        return Err(OutboxError::InvalidCommandId {
+            command_id: call.command_id,
+        });
+    }
+
+    // Step 1 + Step 2 on the separate app database in ONE READ COMMITTED
+    // transaction with TWO distinct statements so Step 2 takes a fresh MVCC
+    // snapshot AFTER Step 1 acquires the exclusive advisory lock.
+    let app_deadline = app_pool.caller_work_deadline();
+    let mut app_conn = checkout_batch(app_pool, &TRY_APP_OUTBOX_CALL_LOCK, app_deadline).await?;
+    let mut app_tx = app_conn
+        .begin(IsolationLevel::ReadCommitted, app_deadline)
+        .await
+        .map_err(BrokerError::from)?;
+
+    let lock_ns = LOCK_NS_APP_OUTBOX_CALL;
+    let lock_rows = match query_in(
+        &mut app_tx,
+        log,
+        &TRY_APP_OUTBOX_CALL_LOCK
+            .bind()
+            .value(&lock_ns)
+            .value(&call.command_id)
+            .finish(),
+        app_deadline,
+    )
+    .await
+    {
+        Ok(rows) => rows,
+        Err(failure) => {
+            let _ = roll_back(app_tx, app_deadline).await;
+            return Err(BrokerError::from(failure).into());
+        }
+    };
+    let lock_row = match one_row(lock_rows, &TRY_APP_OUTBOX_CALL_LOCK) {
+        Ok(row) => row,
+        Err(err) => {
+            let _ = roll_back(app_tx, app_deadline).await;
+            return Err(BrokerError::from(err).into());
+        }
+    };
+    let acquired: bool = match column(&lock_row, &TRY_APP_OUTBOX_CALL_LOCK, "acquired") {
+        Ok(val) => val,
+        Err(err) => {
+            let _ = roll_back(app_tx, app_deadline).await;
+            return Err(BrokerError::from(err).into());
+        }
+    };
+    if !acquired {
+        let _ = roll_back(app_tx, app_deadline).await;
+        return Ok(CallAnswerOutcome::NotCommittedYet);
+    }
+
+    // Step 2: fresh statement on the same READ COMMITTED tx while holding the
+    // exclusive call lock.
+    let probe_rows = match query_in(
+        &mut app_tx,
+        log,
+        &PROBE_APP_OUTBOX_ROW.bind().value(&call.command_id).finish(),
+        app_deadline,
+    )
+    .await
+    {
+        Ok(rows) => rows,
+        Err(failure) => {
+            let _ = roll_back(app_tx, app_deadline).await;
+            if names_a_missing_object(&failure) {
+                return Err(OutboxError::AppOutboxTableMissing);
+            }
+            return Err(BrokerError::from(failure).into());
+        }
+    };
+    let _ = roll_back(app_tx, app_deadline).await;
+
+    if !probe_rows.is_empty() {
+        return Ok(CallAnswerOutcome::NotYetApplied);
+    }
+
+    // Step 3: probe horsies_caller_commands + horsies_sweep_marks (record_kind = 1)
+    // on the horsies database.
+    let horsies_deadline = horsies_pool.caller_work_deadline();
+    let mut horsies_conn = checkout_batch(
+        horsies_pool,
+        &PROBE_HORSIES_CALLER_COMMAND_OUTBOX,
+        horsies_deadline,
+    )
+    .await?;
+    let skew_secs = i64::try_from(MAX_CLIENT_CLOCK_SKEW_SECS).unwrap_or(300);
+    let rows = query_on(
+        &mut horsies_conn,
+        log,
+        &PROBE_HORSIES_CALLER_COMMAND_OUTBOX
+            .bind()
+            .value(&call.command_id)
+            .value(&skew_secs)
+            .finish(),
+        horsies_deadline,
+    )
+    .await
+    .map_err(BrokerError::from)?;
+    let row = one_row(rows, &PROBE_HORSIES_CALLER_COMMAND_OUTBOX).map_err(BrokerError::from)?;
+
+    let found_id: Option<Uuid> = column(
+        &row,
+        &PROBE_HORSIES_CALLER_COMMAND_OUTBOX,
+        "found_command_id",
+    )
+    .map_err(BrokerError::from)?;
+    if found_id.is_some() {
+        let cmd_kind_raw: Option<i16> =
+            column(&row, &PROBE_HORSIES_CALLER_COMMAND_OUTBOX, "cmd_kind")
+                .map_err(BrokerError::from)?;
+        let cmd_state: Option<i16> =
+            column(&row, &PROBE_HORSIES_CALLER_COMMAND_OUTBOX, "cmd_state")
+                .map_err(BrokerError::from)?;
+        let cmd_answer: Option<i16> =
+            column(&row, &PROBE_HORSIES_CALLER_COMMAND_OUTBOX, "cmd_answer")
+                .map_err(BrokerError::from)?;
+        let cmd_detail: Option<Vec<u8>> = column(
+            &row,
+            &PROBE_HORSIES_CALLER_COMMAND_OUTBOX,
+            "cmd_answer_detail",
+        )
+        .map_err(BrokerError::from)?;
+
+        let stored_kind = cmd_kind_raw
+            .and_then(CallerCommandKind::from_db_code)
+            .ok_or_else(|| OutboxError::CorruptCommandRecord {
+                reason: format!("unknown stored command kind {cmd_kind_raw:?}"),
+            })?;
+        if stored_kind != call.kind {
+            return Err(OutboxError::CorruptCommandRecord {
+                reason: format!(
+                    "stored command kind {stored_kind:?} disagrees with call kind {:?}",
+                    call.kind
+                ),
+            });
+        }
+
+        return match cmd_state {
+            Some(1) => Ok(CallAnswerOutcome::NotYetApplied),
+            Some(2) => {
+                wait_for_replication_on(&mut horsies_conn, log, horsies_deadline).await?;
+                let answer_code = cmd_answer.ok_or_else(|| OutboxError::CorruptCommandRecord {
+                    reason: "state-2 caller command missing answer code".to_owned(),
+                })?;
+                decode_command_answer(stored_kind, answer_code, cmd_detail.as_deref())
+            }
+            other => Err(OutboxError::CorruptCommandRecord {
+                reason: format!("unknown caller command state {other:?}"),
+            }),
+        };
+    }
+
+    let lost_to_sweep: bool = column(
+        &row,
+        &PROBE_HORSIES_CALLER_COMMAND_OUTBOX,
+        "lost_to_sweep_mark",
+    )
+    .map_err(BrokerError::from)?;
+    if lost_to_sweep {
+        let deleted_below: Option<DateTime<Utc>> =
+            column(&row, &PROBE_HORSIES_CALLER_COMMAND_OUTBOX, "deleted_below")
+                .map_err(BrokerError::from)?;
+        return Ok(CallAnswerOutcome::OutcomeUnknowable(
+            OutcomeUnknowableReason::SweptPastMark {
+                deleted_below: deleted_below.unwrap_or_else(Utc::now),
+            },
+        ));
+    }
+
+    Ok(CallAnswerOutcome::NotCommitted)
+}
+
+async fn wait_for_replication_on(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    deadline: WorkDeadline,
+) -> Result<(), OutboxError> {
+    let _ = query_on(
+        conn,
+        log,
+        &COMMIT_WAITS_FOR_REPLICATION.bind().finish(),
+        deadline,
+    )
+    .await
+    .map_err(BrokerError::from)?;
+    Ok(())
+}
+
+// Keep `execute_in` referenced cleanly if future caller helpers use it.
+#[allow(dead_code)]
+async fn _unused_execute_helper(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    bound: &crate::db::BoundStatement<'_>,
+    deadline: WorkDeadline,
+) -> Result<u64, BrokerError> {
+    execute_in(tx, log, bound, deadline)
+        .await
+        .map_err(BrokerError::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::broker::enqueue_task::{send_task, SendLimitDisposition};
+    use crate::broker::partition_maintenance::{close_eligible_ranges, drop_expired_ranges};
+    use crate::broker::pools::session_core_pool_for_test_url;
+    use crate::broker::run_limits::run_arrival_pass;
+    use crate::core::defaults::TEXT_FORM_MAX_DEFERRED_CALL;
+    use crate::core::history::commands::{CloseOptions, DropOptions};
+    use crate::core::history::enqueue::{
+        prepare_task_send, prepare_task_send_batch, DeclaredRunLimit, PrepareSendConfig,
+        TaskSendBatch, TaskSendDue, TaskSendItem,
+    };
+    use crate::core::history::identity::uuid7::mint_task_id;
+    use crate::core::history::outcomes::RangeDropOutcome;
+    use crate::core::task::SendOnce;
+    use crate::test_support::{sql, task_send_fixture::TaskSendFixture, TestDatabase};
+
+    fn make_item(
+        task_name: &str,
+        run_id: Uuid,
+        retention_class_id: i16,
+        input: &[u8],
+        now: DateTime<Utc>,
+    ) -> TaskSendItem {
+        let mut item = TaskSendItem::new(task_name, retention_class_id, input.to_vec());
+        item.task_run_id = Some(run_id);
+        item.priority = 50;
+        item.max_attempts = 3;
+        item.sent_at = Some(now);
+        item.due = TaskSendDue::Immediate;
+        item
+    }
+
+    fn prepare_one(item: &TaskSendItem) -> PreparedTaskSend {
+        prepare_task_send(item, &PrepareSendConfig::default()).expect("prepare task send")
+    }
+
+    #[test]
+    fn deferred_call_record_text_round_trip_up_to_1000_items_within_32kib() {
+        let db = AppDatabaseName::parse("billing").expect("valid db name");
+        let cmd_id = mint_task_id().expect("mint cmd id");
+        let mut entries = Vec::with_capacity(BATCH_ITEM_MAXIMUM);
+        for _ in 0..BATCH_ITEM_MAXIMUM {
+            entries.push((mint_task_id().expect("mint run id"), 7_i16));
+        }
+        let record = DeferredCallRecord {
+            app_database: db.clone(),
+            storage: DeferredCallStorage::SeparateAppOutbox,
+            kind: CallerCommandKind::TaskSendBatch,
+            command_id: cmd_id,
+            run_entries: entries,
+        };
+        let text = record.to_text().expect("encode 1000-item deferred call");
+        assert!(text.starts_with("dc_"), "expected dc_ prefix: {text}");
+        assert!(
+            text.len() <= TEXT_FORM_MAX_DEFERRED_CALL,
+            "1000-item DeferredCall text len {} exceeded 32 KiB",
+            text.len()
+        );
+        let decoded = DeferredCallRecord::parse(&text).expect("decode deferred call");
+        assert_eq!(decoded, record);
+
+        let other_db = AppDatabaseName::parse("orders").expect("valid db name");
+        let err = decoded
+            .verify_app_database(&other_db)
+            .expect_err("must reject mismatched app database");
+        assert_eq!(
+            err.invalid_call_code(),
+            Some(InvalidCallCode::CallOfAnotherDatabase)
+        );
+    }
+
+    #[test]
+    fn answer_detail_round_trips_and_stays_under_1024_bytes() {
+        let run_id = mint_task_id().expect("mint id");
+        let (code, detail) = encode_applied_answer(
+            CallerCommandKind::TaskSend,
+            &SendTaskBatchAnswer {
+                items: vec![SendItemOutcome::Sent {
+                    task_run_id: run_id,
+                    due_at: Utc::now(),
+                    deadline: None,
+                    route_id: 1,
+                    limit: SendLimitDisposition::Unlimited,
+                }],
+            },
+        )
+        .expect("encode single sent");
+        assert_eq!(code, CallerCommandAnswerCode::Applied);
+        assert!(detail.len() <= COMMAND_ANSWER_DETAIL_MAXIMUM);
+        assert_eq!(
+            decode_command_answer(
+                CallerCommandKind::TaskSend,
+                code.to_db_code(),
+                Some(&detail)
+            )
+            .expect("decode single sent"),
+            CallAnswerOutcome::Applied(AppliedCommandOutcome::TaskSent {
+                task_run_id: run_id
+            })
+        );
+
+        // Large 1,000-item batch compacts cleanly under 1,024 bytes.
+        let large_items: Vec<SendItemOutcome> = (0..BATCH_ITEM_MAXIMUM)
+            .map(|idx| {
+                let id = mint_task_id().expect("mint id");
+                if idx % 5 == 0 {
+                    SendItemOutcome::Replayed {
+                        task_run_id: id,
+                        end_kind: None,
+                        kept_until: None,
+                    }
+                } else {
+                    SendItemOutcome::Sent {
+                        task_run_id: id,
+                        due_at: Utc::now(),
+                        deadline: None,
+                        route_id: 1,
+                        limit: SendLimitDisposition::Unlimited,
+                    }
+                }
+            })
+            .collect();
+        let (batch_code, batch_detail) = encode_applied_answer(
+            CallerCommandKind::TaskSendBatch,
+            &SendTaskBatchAnswer { items: large_items },
+        )
+        .expect("encode 1000-item batch answer");
+        assert_eq!(batch_code, CallerCommandAnswerCode::Applied);
+        assert!(batch_detail.len() <= COMMAND_ANSWER_DETAIL_MAXIMUM);
+        assert_eq!(
+            decode_command_answer(
+                CallerCommandKind::TaskSendBatch,
+                batch_code.to_db_code(),
+                Some(&batch_detail),
+            )
+            .expect("decode 1000-item batch answer"),
+            CallAnswerOutcome::Applied(AppliedCommandOutcome::TaskBatchApplied {
+                item_count: 1_000,
+                sent_count: 800,
+                replayed_count: 200,
+                items: None,
+            })
+        );
+
+        // Refusal round-trips (RunLimitFull + KeyConflict + DeployCode + InvalidCallCode).
+        for refusal in [
+            CallRefusedAtApply::KeyConflict {
+                item_index: 2,
+                key_digest: Uuid::new_v4(),
+                existing_task_run_id: run_id,
+                existing_end_kind: Some(1),
+                kept_until: None,
+            },
+            CallRefusedAtApply::RunLimitFull {
+                item_index: 0,
+                run_limit_id: 42,
+                limit_key_digest: DeclaredRunLimit::whole("refuse_whole").limit_key_digest,
+            },
+            CallRefusedAtApply::DeployRefused {
+                item_index: 1,
+                code: DeployCode::TaskNotRegistered,
+            },
+            CallRefusedAtApply::InvalidCallRefused {
+                item_index: 0,
+                code: InvalidCallCode::DeadlineNotAfterDueTime,
+            },
+            CallRefusedAtApply::PayloadMalformed,
+        ] {
+            let (rc, rd) = encode_refused_answer(&refusal).expect("encode refusal");
+            assert_eq!(rc, CallerCommandAnswerCode::Refused);
+            assert!(rd.len() <= COMMAND_ANSWER_DETAIL_MAXIMUM);
+            assert_eq!(
+                decode_command_answer(CallerCommandKind::TaskSend, rc.to_db_code(), Some(&rd))
+                    .expect("decode refusal"),
+                CallAnswerOutcome::RefusedAtApply(refusal)
+            );
+        }
+    }
+
+    #[test]
+    fn caller_statements_render_both_positional_and_named_sql() {
+        let cmd_id = mint_task_id().expect("mint cmd id");
+        let outbox_stmt =
+            app_outbox_insert_statement(cmd_id, CallerCommandKind::TaskSend, vec![1, 2, 3])
+                .expect("build app_outbox_insert_statement");
+        assert!(outbox_stmt.sql().contains("pg_advisory_xact_lock_shared"));
+        assert!(outbox_stmt.sql().contains("($2::uuid)::text"));
+        assert!(outbox_stmt.named_sql().contains("CAST(:p2 AS uuid)"));
+
+        let held_stmt = held_caller_command_statement(
+            cmd_id,
+            CallerCommandKind::TaskSend,
+            vec![1, 2, 3],
+            &[12, 5, 12],
+        )
+        .expect("build held_caller_command_statement");
+        assert!(held_stmt.sql().contains("horsies_id_range_admit"));
+        assert!(held_stmt.sql().contains("horsies_owe_notice"));
+        assert_eq!(
+            held_stmt.parameters()[3],
+            StatementValue::Text("5,12".to_owned())
+        );
+    }
+
+    #[tokio::test]
+    async fn same_db_inline_unkeyed_send_and_batch_commit_and_rollback_cleanly() {
+        let fx = TaskSendFixture::new().await;
+        let db_name = AppDatabaseName::parse("main").expect("valid db name");
+        let now = fx.db_now().await;
+
+        let id_commit = fx.mint_id_at_db_now().await;
+        let item_commit = prepare_one(&make_item(
+            "plain_task",
+            id_commit,
+            fx.period_14d_class,
+            b"{\"k\":1}",
+            now,
+        ));
+        let id_rollback = fx.mint_id_at_db_now().await;
+        let item_rollback = prepare_one(&make_item(
+            "plain_task",
+            id_rollback,
+            fx.period_14d_class,
+            b"{\"k\":2}",
+            now,
+        ));
+
+        // Pre-insert route priorities outside the caller transaction.
+        let pairs = ensure_route_priorities_for_items(
+            &fx.core,
+            StatementLog::Off,
+            &[item_commit.clone(), item_rollback.clone()],
+        )
+        .await
+        .expect("pre-insert route priorities");
+        assert!(!pairs.is_empty());
+
+        // 1. Committed inline send.
+        let deadline = fx.core.caller_work_deadline();
+        let mut conn = checkout_batch(&fx.core, &READ_CLOCK_AND_SETTINGS, deadline)
+            .await
+            .expect("checkout");
+        let mut tx = conn
+            .begin(IsolationLevel::ReadCommitted, deadline)
+            .await
+            .expect("begin");
+        let written = send_in_caller_tx(
+            &mut tx,
+            StatementLog::Off,
+            db_name.clone(),
+            &item_commit,
+            SendMode::Fresh,
+            deadline,
+        )
+        .await
+        .expect("inline send");
+        let call_commit = match written {
+            CallerSendOutcome::Written { call, .. } => call,
+            CallerSendOutcome::Deferred { .. } => panic!("unkeyed send must run inline"),
+        };
+
+        // Before commit, another session sees NotCommittedYet (period range open).
+        assert_eq!(
+            call_answer_horsies(&fx.core, StatementLog::Off, &db_name, &call_commit)
+                .await
+                .expect("call_answer before commit"),
+            CallAnswerOutcome::NotCommittedYet
+        );
+
+        tx.commit(deadline).await.expect("commit");
+        assert_eq!(
+            call_answer_horsies(&fx.core, StatementLog::Off, &db_name, &call_commit)
+                .await
+                .expect("call_answer after commit"),
+            CallAnswerOutcome::Applied(AppliedCommandOutcome::TaskSent {
+                task_run_id: id_commit,
+            })
+        );
+
+        // Zero rows in horsies_caller_commands for inline send.
+        let cc_count: i64 =
+            sql::query_scalar("SELECT count(*) FROM horsies_caller_commands WHERE command_id = $1")
+                .bind(id_commit)
+                .fetch_one(&fx.pool)
+                .await
+                .expect("count caller commands");
+        assert_eq!(cc_count, 0);
+
+        // 2. Rolled-back inline batch leaves zero rows.
+        let batch_items = vec![
+            make_item(
+                "plain_task",
+                id_rollback,
+                fx.period_14d_class,
+                b"{\"b\":1}",
+                now,
+            ),
+            make_item(
+                "plain_task",
+                fx.mint_id_at_db_now().await,
+                fx.period_14d_class,
+                b"{\"b\":2}",
+                now,
+            ),
+        ];
+        let prepared_batch = prepare_task_send_batch(
+            &TaskSendBatch::new(batch_items),
+            &PrepareSendConfig::default(),
+        )
+        .expect("prepare batch");
+
+        let mut tx2 = conn
+            .begin(IsolationLevel::ReadCommitted, deadline)
+            .await
+            .expect("begin tx2");
+        let batch_out = send_batch_in_caller_tx(
+            &mut tx2,
+            StatementLog::Off,
+            db_name.clone(),
+            &prepared_batch,
+            None,
+            SendMode::Fresh,
+            deadline,
+        )
+        .await
+        .expect("inline batch");
+        assert!(matches!(batch_out, CallerBatchOutcome::Written { .. }));
+        tx2.rollback(deadline).await;
+
+        let leaked_runs: i64 =
+            sql::query_scalar("SELECT count(*) FROM horsies_task_runs WHERE id = ANY($1::uuid[])")
+                .bind(vec![
+                    prepared_batch.items[0].task_run_id,
+                    prepared_batch.items[1].task_run_id,
+                ])
+                .fetch_one(&fx.pool)
+                .await
+                .expect("count leaked task runs");
+        assert_eq!(leaked_runs, 0);
+    }
+
+    #[tokio::test]
+    async fn inline_limited_send_writes_state7_without_taking_limit_key_lock_and_refuse_ends_at_arrival(
+    ) {
+        let fx = TaskSendFixture::new().await;
+        let db_name = AppDatabaseName::parse("main").expect("valid db name");
+        let now = fx.db_now().await;
+        let whole_limit = DeclaredRunLimit::whole("refuse_whole");
+        let whole_key = whole_limit.limit_key_digest;
+
+        // Fill the single place of `refuse_whole` (max_open = 1) via a direct send.
+        let mut holder_spec = make_item(
+            "refuse_whole_task",
+            fx.mint_id_at_db_now().await,
+            fx.period_14d_class,
+            b"{\"holder\":true}",
+            now,
+        );
+        holder_spec.declared_run_limit = Some(whole_limit.clone());
+        let holder = prepare_one(&holder_spec);
+        let _ = send_task(&fx.core, StatementLog::Off, None, &holder, SendMode::Fresh)
+            .await
+            .expect("fill refuse_whole place");
+
+        // Second session locks the horsies_run_limit_keys row AND the
+        // LOCK_NS_LIMIT_KEY advisory lock exclusively, simulating an active
+        // engine transaction on that limit key.
+        let lock_holder = crate::test_support::connect(fx.pool.url()).await;
+        lock_holder.batch_execute("BEGIN").await.expect("begin");
+        let limit_id = fx.ids.run_limits["refuse_whole"];
+        lock_holder
+            .query_one(
+                "SELECT pg_advisory_xact_lock(1213354828, horsies_run_limit_lock_key($1, $2))",
+                &[&limit_id, &whole_key],
+            )
+            .await
+            .expect("hold limit key advisory lock");
+        let _ = lock_holder
+            .query_one(
+                "SELECT run_limit_id FROM horsies_run_limit_keys \
+                 WHERE run_limit_id = $1 AND key_digest = $2 FOR UPDATE",
+                &[&limit_id, &whole_key],
+            )
+            .await
+            .expect("hold FOR UPDATE on horsies_run_limit_keys");
+
+        // Now run an inline limited send inside a caller transaction on a
+        // separate connection: it MUST succeed without blocking and write
+        // state = 7, arrives_at = due_at!
+        let inline_id = fx.mint_id_at_db_now().await;
+        let mut inline_spec = make_item(
+            "refuse_whole_task",
+            inline_id,
+            fx.period_14d_class,
+            b"{\"inline_limited\":true}",
+            now,
+        );
+        inline_spec.declared_run_limit = Some(whole_limit);
+        let inline_item = prepare_one(&inline_spec);
+        ensure_route_priorities_for_items(
+            &fx.core,
+            StatementLog::Off,
+            std::slice::from_ref(&inline_item),
+        )
+        .await
+        .expect("pre-insert route priority");
+
+        let deadline = fx.core.caller_work_deadline();
+        let mut conn = checkout_batch(&fx.core, &READ_CLOCK_AND_SETTINGS, deadline)
+            .await
+            .expect("checkout");
+        let mut tx = conn
+            .begin(IsolationLevel::ReadCommitted, deadline)
+            .await
+            .expect("begin caller tx");
+        let written = tokio::time::timeout(
+            Duration::from_secs(3),
+            send_in_caller_tx(
+                &mut tx,
+                StatementLog::Off,
+                db_name,
+                &inline_item,
+                SendMode::Fresh,
+                deadline,
+            ),
+        )
+        .await
+        .expect("inline limited caller send must NOT block on limit key lock")
+        .expect("inline limited caller send");
+
+        match written {
+            CallerSendOutcome::Written {
+                outcome:
+                    SendItemOutcome::Sent {
+                        limit: SendLimitDisposition::ArrivesWhenDue { .. },
+                        ..
+                    },
+                ..
+            } => {}
+            other => panic!("expected ArrivesWhenDue disposition, got {other:?}"),
+        }
+        tx.commit(deadline).await.expect("commit inline caller tx");
+
+        // Release the engine lock holder.
+        lock_holder
+            .batch_execute("ROLLBACK")
+            .await
+            .expect("release lock holder");
+
+        // Verify queue row is in state = 7 with arrives_at = due_at.
+        let row = sql::query(
+            "SELECT state, due_at, arrives_at FROM horsies_attempt_queue WHERE task_run_id = $1",
+        )
+        .bind(inline_id)
+        .fetch_one(&fx.pool)
+        .await
+        .expect("load state-7 entry");
+        let state: i16 = row.get("state");
+        let due_at: DateTime<Utc> = row.get("due_at");
+        let arrives_at: Option<DateTime<Utc>> = row.get("arrives_at");
+        assert_eq!(state, 7);
+        assert_eq!(arrives_at, Some(due_at));
+
+        // When arrival pass runs while the REFUSE limit is full, the state-7
+        // entry is refused cleanly with ended_by = 8 (REFUSED_BY_RUN_LIMIT).
+        let arrival = run_arrival_pass(&fx.core, StatementLog::Off, 64)
+            .await
+            .expect("arrive state 7");
+        assert_eq!(arrival.refused_ended, 1);
+
+        let ended_by: i16 =
+            sql::query_scalar("SELECT ended_by FROM horsies_task_run_ends WHERE task_run_id = $1")
+                .bind(inline_id)
+                .fetch_one(&fx.pool)
+                .await
+                .expect("load refused end");
+        assert_eq!(ended_by, 8);
+    }
+
+    #[tokio::test]
+    async fn same_db_held_call_blocks_range_close_and_reports_not_committed_after_close_and_unknowable_after_drop(
+    ) {
+        let fx = TaskSendFixture::new().await;
+        let db_name = AppDatabaseName::parse("main").expect("valid db name");
+        let now = fx.db_now().await;
+
+        let cmd_id = fx.mint_id_at_db_now().await;
+        let mut spec = make_item(
+            "plain_task",
+            cmd_id,
+            fx.period_14d_class,
+            b"{\"held\":true}",
+            now,
+        );
+        spec.once = Some(SendOnce::forever("held-range-test").expect("valid key"));
+        let item = prepare_one(&spec);
+
+        let deadline = fx.core.caller_work_deadline();
+        let mut conn = checkout_batch(&fx.core, &READ_CLOCK_AND_SETTINGS, deadline)
+            .await
+            .expect("checkout");
+        let mut tx = conn
+            .begin(IsolationLevel::ReadCommitted, deadline)
+            .await
+            .expect("begin");
+        let deferred = send_in_caller_tx(
+            &mut tx,
+            StatementLog::Off,
+            db_name.clone(),
+            &item,
+            SendMode::Fresh,
+            deadline,
+        )
+        .await
+        .expect("held keyed send");
+        let call = match deferred {
+            CallerSendOutcome::Deferred { call, .. } => call,
+            CallerSendOutcome::Written { .. } => panic!("keyed send must be held"),
+        };
+
+        // While caller tx is open, it holds the shared id-range lock ->
+        // call_answer returns NotCommittedYet even if clock advances and close
+        // pass runs (close uses pg_try_advisory_xact_lock and skips without waiting!).
+        let _ = fx.advance_clock(Duration::from_secs(20 * 86_400)).await;
+        let close_while_open =
+            close_eligible_ranges(&fx.core, StatementLog::Off, &CloseOptions::default())
+                .await
+                .expect("close pass while caller tx holds range lock");
+        assert!(
+            close_while_open.busy_count() >= 1,
+            "open caller tx holding shared id-range lock must prevent range close"
+        );
+        assert_eq!(
+            call_answer_horsies(&fx.core, StatementLog::Off, &db_name, &call)
+                .await
+                .expect("call_answer while open"),
+            CallAnswerOutcome::NotCommittedYet
+        );
+
+        // Roll back caller tx -> range can now close -> call_answer proves NotCommitted!
+        tx.rollback(deadline).await;
+        let close_after_rollback =
+            close_eligible_ranges(&fx.core, StatementLog::Off, &CloseOptions::default())
+                .await
+                .expect("close pass after rollback");
+        assert!(close_after_rollback.closed_count() >= 1);
+        assert_eq!(
+            call_answer_horsies(&fx.core, StatementLog::Off, &db_name, &call)
+                .await
+                .expect("call_answer after range closed"),
+            CallAnswerOutcome::NotCommitted
+        );
+
+        // Drop the closed range -> call_answer MUST report OutcomeUnknowable
+        // (never NotCommitted after state transitions to dropped = 4!).
+        let _ = fx.advance_clock(Duration::from_secs(15 * 86_400)).await;
+        let drop_report = drop_expired_ranges(&fx.core, StatementLog::Off, &DropOptions::default())
+            .await
+            .expect("drop expired ranges");
+        assert!(drop_report
+            .fact_outcomes
+            .iter()
+            .any(|o| matches!(o, RangeDropOutcome::Dropped { .. })));
+        assert!(matches!(
+            call_answer_horsies(&fx.core, StatementLog::Off, &db_name, &call)
+                .await
+                .expect("call_answer after drop"),
+            CallAnswerOutcome::OutcomeUnknowable(OutcomeUnknowableReason::PartitionRangeLost {
+                state: 4,
+                ..
+            })
+        ));
+    }
+
+    #[tokio::test]
+    async fn sweep_mark_applies_to_held_calls_only_and_not_inline_calls() {
+        let fx = TaskSendFixture::new().await;
+        let db_name = AppDatabaseName::parse("main").expect("valid db name");
+        let now = fx.db_now().await;
+
+        // Mint an inline unkeyed call and a held keyed call that both roll back.
+        let inline_id = fx.mint_id_at_db_now().await;
+        let held_id = fx.mint_id_at_db_now().await;
+
+        let inline_call = DeferredCallRecord {
+            app_database: db_name.clone(),
+            storage: DeferredCallStorage::SameDbInline,
+            kind: CallerCommandKind::TaskSend,
+            command_id: inline_id,
+            run_entries: vec![(inline_id, fx.period_14d_class)],
+        };
+        let held_call = DeferredCallRecord {
+            app_database: db_name.clone(),
+            storage: DeferredCallStorage::SameDbHeld,
+            kind: CallerCommandKind::TaskSend,
+            command_id: held_id,
+            run_entries: vec![(held_id, fx.period_14d_class)],
+        };
+
+        // Raise horsies_sweep_marks (record_kind = 1) past both IDs while the
+        // period range is still open.
+        let future_mark = now + ChronoDuration::hours(2);
+        let _ =
+            sql::query("UPDATE horsies_sweep_marks SET deleted_below = $1 WHERE record_kind = 1")
+                .bind(future_mark)
+                .execute(&fx.pool)
+                .await
+                .expect("raise caller command sweep mark");
+
+        // Held call -> OutcomeUnknowable(SweptPastMark).
+        assert!(matches!(
+            call_answer_horsies(&fx.core, StatementLog::Off, &db_name, &held_call)
+                .await
+                .expect("held call past sweep mark"),
+            CallAnswerOutcome::OutcomeUnknowable(OutcomeUnknowableReason::SweptPastMark { .. })
+        ));
+        // Inline call ignores caller-command sweep mark -> still NotCommittedYet
+        // because its period range is open!
+        assert_eq!(
+            call_answer_horsies(&fx.core, StatementLog::Off, &db_name, &inline_call)
+                .await
+                .expect("inline call ignores sweep mark"),
+            CallAnswerOutcome::NotCommittedYet
+        );
+    }
+
+    #[tokio::test]
+    async fn separate_app_db_outbox_lock_three_step_call_answer_and_verification() {
+        let fx = TaskSendFixture::new().await;
+        let app_db = TestDatabase::create_empty().await;
+        let app_pool = session_core_pool_for_test_url(app_db.url(), 6);
+        let db_name = AppDatabaseName::parse("billing_app").expect("valid db name");
+
+        // Horsies DB must NEVER contain horsies_app_outbox.
+        let horsies_has_outbox: bool =
+            sql::query_scalar("SELECT to_regclass('horsies_app_outbox') IS NOT NULL")
+                .fetch_one(&fx.pool)
+                .await
+                .expect("check horsies DB has no horsies_app_outbox");
+        assert!(
+            !horsies_has_outbox,
+            "horsies_app_outbox must NEVER exist in the horsies baseline schema"
+        );
+
+        // Verification refuses missing table on separate app DB and refuses
+        // pointing separate config at the horsies DB itself.
+        let missing = verify_separate_app_database(&fx.core, &app_pool, StatementLog::Off)
+            .await
+            .expect_err("missing horsies_app_outbox must be refused");
+        assert!(matches!(missing, OutboxError::AppOutboxTableMissing));
+
+        let same_db_err = verify_separate_app_database(&fx.core, &fx.core, StatementLog::Off)
+            .await
+            .expect_err("separate app DB pointing to horsies DB must be refused");
+        assert!(matches!(
+            same_db_err,
+            OutboxError::SeparateDatabaseIsHorsiesDatabase { .. }
+        ));
+
+        // Install horsies_app_outbox on the separate app DB and verify again.
+        ensure_app_outbox_schema(&app_pool, StatementLog::Off)
+            .await
+            .expect("install horsies_app_outbox");
+        // Idempotent re-install succeeds.
+        ensure_app_outbox_schema(&app_pool, StatementLog::Off)
+            .await
+            .expect("idempotent re-install");
+        verify_separate_app_database(&fx.core, &app_pool, StatementLog::Off)
+            .await
+            .expect("separate app DB verified");
+
+        let now = fx.db_now().await;
+        let open_id = fx.mint_id_at_db_now().await;
+        let item = prepare_one(&make_item(
+            "plain_task",
+            open_id,
+            fx.period_14d_class,
+            b"{\"outbox\":1}",
+            now,
+        ));
+
+        let app_deadline = app_pool.caller_work_deadline();
+        let mut app_conn = checkout_batch(&app_pool, &TRY_APP_OUTBOX_CALL_LOCK, app_deadline)
+            .await
+            .expect("checkout app conn");
+        let mut app_tx = app_conn
+            .begin(IsolationLevel::ReadCommitted, app_deadline)
+            .await
+            .expect("begin app tx");
+        let call = outbox_send_in_tx(
+            &mut app_tx,
+            StatementLog::Off,
+            db_name.clone(),
+            &item,
+            app_deadline,
+        )
+        .await
+        .expect("insert app outbox row");
+
+        // While app_tx is open, concurrent call_answer_outbox MUST return
+        // NotCommittedYet immediately without blocking!
+        let while_open = tokio::time::timeout(
+            Duration::from_secs(2),
+            call_answer_outbox(&fx.core, &app_pool, StatementLog::Off, &db_name, &call),
+        )
+        .await
+        .expect("call_answer_outbox must not block on open app_tx")
+        .expect("call_answer_outbox");
+        assert_eq!(while_open, CallAnswerOutcome::NotCommittedYet);
+
+        // Commit app_tx -> before relay, call_answer_outbox returns NotYetApplied.
+        app_tx.commit(app_deadline).await.expect("commit app_tx");
+        assert_eq!(
+            call_answer_outbox(&fx.core, &app_pool, StatementLog::Off, &db_name, &call)
+                .await
+                .expect("call_answer after commit"),
+            CallAnswerOutcome::NotYetApplied
+        );
+
+        // Rolled-back app_tx -> call_answer_outbox returns NotCommitted immediately!
+        let rb_id = fx.mint_id_at_db_now().await;
+        let rb_item = prepare_one(&make_item(
+            "plain_task",
+            rb_id,
+            fx.period_14d_class,
+            b"{\"outbox\":2}",
+            now,
+        ));
+        let mut rb_tx = app_conn
+            .begin(IsolationLevel::ReadCommitted, app_deadline)
+            .await
+            .expect("begin rb_tx");
+        let rb_call = outbox_send_in_tx(
+            &mut rb_tx,
+            StatementLog::Off,
+            db_name.clone(),
+            &rb_item,
+            app_deadline,
+        )
+        .await
+        .expect("insert rb outbox row");
+        rb_tx.rollback(app_deadline).await;
+        assert_eq!(
+            call_answer_outbox(&fx.core, &app_pool, StatementLog::Off, &db_name, &rb_call)
+                .await
+                .expect("call_answer after rollback"),
+            CallAnswerOutcome::NotCommitted
+        );
+
+        // Advance horsies_sweep_marks (record_kind = 1) past rb_id -> OutcomeUnknowable!
+        let future_mark = now + ChronoDuration::hours(2);
+        let _ =
+            sql::query("UPDATE horsies_sweep_marks SET deleted_below = $1 WHERE record_kind = 1")
+                .bind(future_mark)
+                .execute(&fx.pool)
+                .await
+                .expect("raise caller command sweep mark");
+        assert!(matches!(
+            call_answer_outbox(&fx.core, &app_pool, StatementLog::Off, &db_name, &rb_call)
+                .await
+                .expect("call_answer past sweep mark"),
+            CallAnswerOutcome::OutcomeUnknowable(OutcomeUnknowableReason::SweptPastMark { .. })
+        ));
+    }
+}

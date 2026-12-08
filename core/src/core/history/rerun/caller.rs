@@ -771,6 +771,11 @@ pub(crate) const CALLER_TRANSACTION_COLUMN: &str = "caller_transaction_id";
 pub(crate) struct CallerTransactionId(i64);
 
 impl CallerTransactionId {
+    /// Constructs a caller transaction id from PostgreSQL's `pg_current_xact_id()::text::bigint`.
+    pub(crate) const fn from_i64(id: i64) -> Self {
+        Self(id)
+    }
+
     /// The id as the statement of the commit watch binds it.
     pub(crate) fn as_i64(self) -> i64 {
         self.0

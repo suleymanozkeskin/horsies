@@ -162,6 +162,15 @@ pub const RUN_LIMIT_MAXIMUM: u32 = 10_000;
 /// Maximum run-limit keys processed per grow-pass transaction.
 pub const GROW_BATCH: usize = 64;
 
+/// Maximum caller commands or app-DB outbox rows relayed per bounded pass.
+pub const RELAY_BATCH: usize = 64;
+
+/// Owed-notice channel notifying workers that a held caller command is queued.
+pub const RELAY_NOTICE_CHANNEL: &str = "horsies_relay";
+
+/// Owed-notice payload written on [`RELAY_NOTICE_CHANNEL`].
+pub const RELAY_NOTICE_PAYLOAD: &str = "command";
+
 // ---------------------------------------------------------------------------
 // Workflows, live output, schedules & event feed
 // ---------------------------------------------------------------------------
