@@ -99,10 +99,28 @@ pub use crate::core::value_codec::{
 };
 
 // broker re-exports
+pub use crate::broker::attempt_writes::{
+    FinishAttemptFailure, FinishAttemptSuccess, RetryPlacement,
+};
+pub use crate::broker::lifecycle_operations::{
+    CancelTaskRunCause, CancelTaskRunError, CancelTaskRunOutcome,
+};
+pub use crate::broker::output_chunks::{
+    AppendOutputChunkRequest, AppendOutputEndRequest, AppendOutputOutcome, OutputChunkData,
+    OutputChunkError, OutputChunkKind, OutputChunkRow, ReadOutputChunksRequest, ReadOutputOutcome,
+};
+pub use crate::broker::published_values::{
+    PublishTaskValueOutcome, PublishTaskValueRequest, PublishedValueData, PublishedValueError,
+    ReadAllPublishedValuesOutcome, ReadPublishedValueOutcome, TaskPublishedValue,
+};
 pub use crate::broker::queue_pauses::{
     PausedQueueInfo, QueuePauseError, QueuePauseOutcome, QueuePauseRequest, QueuePauseState,
     QueueResumeOutcome, QueueResumeRequest, OPERATOR_COMMAND_QUEUE_PAUSE,
     OPERATOR_COMMAND_QUEUE_RESUME, QUEUE_PAUSE_NOTICE_CHANNEL,
+};
+pub use crate::broker::terminalization::{
+    truncate_utf8_to_bytes, EndBatchOptions, EndTaskRunBatchOutcome, EndTaskRunItem,
+    EndTaskRunItemOutcome, EndTaskRunKind, EndTaskRunRetry, TerminalizationError,
 };
 pub use crate::broker::{
     BrokerCheckCause, BrokerError, BrokerOperationSource, BrokerRefusalCause, CheckInterruption,
@@ -208,6 +226,17 @@ pub use crate::core::task::send_in::{
     HELD_CALLER_COMMAND_COLUMNS, HELD_CALLER_COMMAND_INSERT, SWEEP_MARK_CALLER_COMMANDS,
 };
 pub use crate::failure_cause::{FailureCause, ServerErrorFacts};
+pub use crate::worker::draining_child::{
+    ChildDrainTelemetry, DispatchRefused, DrainKillTrigger, DrainingAction, DrainingChildConfig,
+    DrainingChildConfigError, DrainingChildFsm, DrainingChildState, OccupantNotFound,
+};
+pub use crate::worker::probation::{
+    classify_child_exit, encode_incident_suspects, needs_fresh_isolated_process,
+    ChildExitClassification, ChildExitTrigger, ChildOccupantFacts, ChildProcessIncidentDraft,
+    IncidentSuspectGroup, IncidentSuspectsPayload, ProbationError, ProbationTracker,
+    ProbationVerdict, RecordedIncident, TaskProbationState, MAX_INCIDENT_SUSPECTS,
+    MIN_INCIDENT_SUSPECTS,
+};
 pub use crate::worker::relay::{AppOutboxRow, OutboxApplyOutcome, RelayError, RelayPassReport};
 pub use crate::workflow_engine::child_spec::ClientSpec;
 pub use crate::workflow_engine::spec_data::{

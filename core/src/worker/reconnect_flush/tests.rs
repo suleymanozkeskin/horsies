@@ -2,7 +2,6 @@
 //! which the finalize batcher runs its steady flushers only.
 
 use super::*;
-use crate::worker::held_ends::test_held_ends_with;
 
 const SECOND: Duration = Duration::from_secs(1);
 
@@ -83,21 +82,21 @@ async fn surge_flushers_are_held_back_for_the_ramp_after_a_regain() {
     );
 }
 
-/// A regain that the held ends note is the one that the record holds: the
-/// held ends and the finalize batcher share it.
+/// A regain noted on one handle starts the ramp on every shared clone (for
+/// example, the beat liveness loop notifying the finalize batcher).
 #[tokio::test(start_paused = true)]
-async fn a_regain_noted_by_the_held_ends_starts_the_ramp_of_the_shared_record() {
+async fn a_regain_noted_on_one_clone_starts_the_ramp_on_shared_readers() {
     let regains = LockRegains::new();
-    let ends = test_held_ends_with(regains.clone());
+    let batcher_view = regains.clone();
     assert_eq!(
-        regains.surge_flushers_at(Instant::now()),
+        batcher_view.surge_flushers_at(Instant::now()),
         SurgeFlushers::Allowed
     );
 
-    ends.note_lock_regained();
+    regains.note();
 
     assert_eq!(
-        regains.surge_flushers_at(Instant::now()),
+        batcher_view.surge_flushers_at(Instant::now()),
         SurgeFlushers::HeldInRamp
     );
 }

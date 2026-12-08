@@ -1,0 +1,987 @@
+//! Fenced synchronous task published values (`horsies_task_run_published_values`)
+//! and two-statement change-notice emission (`horsies_run_change_notices`).
+//!
+//! Each publish runs in a single synchronous `READ COMMITTED` transaction with
+//! two distinct SQL statements:
+//! 1. **Statement 1 (Fence + Upsert):** Locks the running attempt's row in
+//!    `horsies_attempt_queue` `FOR NO KEY UPDATE` under
+//!    `(task_run_id, retention_class_id, worker_id, claim_generation, attempt)`
+//!    in `state IN (3, 5)`, then upserts into the exact leaf partition of
+//!    `horsies_task_run_published_values`, incrementing `publish_count` on every
+//!    write. Because change-waiter registration locks `horsies_attempt_queue`
+//!    `FOR SHARE` and `FOR NO KEY UPDATE` conflicts with `FOR SHARE`, publish
+//!    and registration strictly serialize.
+//! 2. **Statement 2 (Change-notice probe):** Executes as a separate SQL
+//!    statement after Statement 1 so PostgreSQL `READ COMMITTED` takes a fresh
+//!    snapshot guaranteed to observe any waiter row committed before Statement 1
+//!    acquired `FOR NO KEY UPDATE`, inserting into `horsies_run_change_notices`
+//!    with `target_kind = 1, fact_kind = 3, value_name_id` (`ON CONFLICT DO NOTHING`).
+//!
+//! Read helpers query the exact leaf partition naming `(task_run_id, retention_class_id)`
+//! and handle missing leaves (`42P01`) cleanly.
+
+use chrono::{DateTime, Utc};
+use uuid::Uuid;
+
+use crate::broker::claims::{is_undefined_table, load_retention_classes_on, retention_leaf_name};
+use crate::broker::core_rows::{
+    checkout_batch, column, execute_in, first_row, query_on, query_unnamed_in, query_unnamed_on,
+    roll_back, RowDecodeError, StatementLog,
+};
+use crate::broker::error::BrokerError;
+use crate::core::lifecycle::AttemptFence;
+use crate::core::value_codec::{
+    decode_stored_bytes, encode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError,
+    ValueErased,
+};
+use crate::db::{
+    CorePool, IsolationLevel, ParameterType, PooledConnection, TypedStatement, WorkDeadline,
+};
+
+static PUBLISHED_CHECKOUT_TAG: TypedStatement =
+    TypedStatement::new("published_values_checkout", "SELECT 1", &[]);
+
+static RESOLVE_TASK_VALUE_NAME_ID: TypedStatement = TypedStatement::new(
+    "published_values_resolve_task_name_id",
+    "SELECT value_name_id \
+     FROM horsies_value_names \
+     WHERE owner_kind = 1 \
+       AND task_name_id = $1 \
+       AND name = $2",
+    &[ParameterType::Int4, ParameterType::Text],
+);
+
+static INSERT_PUBLISHED_CHANGE_NOTICE: TypedStatement = TypedStatement::new(
+    "published_values_emit_change_notice",
+    "INSERT INTO horsies_run_change_notices ( \
+         target_id, noticed_at, value_name_id, target_kind, fact_kind \
+     ) \
+     SELECT DISTINCT w.target_id, $3, $2, 1::smallint, 3::smallint \
+     FROM horsies_run_change_waiters w \
+     WHERE w.target_id = $1 \
+       AND w.target_kind = 1 \
+       AND w.fact_kind = 3 \
+       AND w.value_name_id = $2 \
+     ON CONFLICT (target_id, fact_kind, value_name_id) DO NOTHING",
+    &[
+        ParameterType::Uuid,
+        ParameterType::Int4,
+        ParameterType::Timestamptz,
+    ],
+);
+
+/// Request to publish a named value for a running task attempt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublishTaskValueRequest {
+    pub fence: AttemptFence,
+    pub retention_class_id: i16,
+    /// Registered `horsies_value_names.value_name_id` (`> 0`) for this task.
+    pub value_name_id: i32,
+    /// Plain canonical value bytes prior to [`ValueCodec`] framing.
+    pub value: Vec<u8>,
+    /// Root UUID passed to [`ValueCodec`] (defaults to `fence.task_run_id`).
+    pub codec_root: Option<Uuid>,
+    /// Optional cluster `stored_value_limit_bytes` cap (clamped to `STORED_VALUE_MAXIMUM`).
+    pub stored_value_limit: Option<usize>,
+}
+
+/// Outcome of publishing one task value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PublishTaskValueOutcome {
+    /// Value upserted synchronously and 2nd-statement notice probe completed.
+    Published {
+        published_at: DateTime<Utc>,
+        publish_count: i32,
+        change_notice_emitted: bool,
+    },
+    /// Attempt fence did not match an active (`state IN (3, 5)`) queue entry.
+    AttemptNotRunning,
+    /// Target `horsies_task_run_published_values` leaf table does not exist (`42P01`).
+    MissingLeaf { leaf_name: String },
+}
+
+/// Decoded payload of a published task value row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PublishedValueData {
+    Decoded(Vec<u8>),
+    Erased(ValueErased),
+}
+
+/// One row read from `horsies_task_run_published_values`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskPublishedValue {
+    pub task_run_id: Uuid,
+    pub value_name_id: i32,
+    pub publish_count: i32,
+    pub attempt: i16,
+    pub claim_generation: i64,
+    pub published_at: DateTime<Utc>,
+    pub value: PublishedValueData,
+}
+
+/// Outcome of reading one named published value for a task run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReadPublishedValueOutcome {
+    Found(TaskPublishedValue),
+    NotPublishedYet,
+    MissingLeaf { leaf_name: String },
+}
+
+/// Outcome of reading all published values for a task run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReadAllPublishedValuesOutcome {
+    Values(Vec<TaskPublishedValue>),
+    MissingLeaf { leaf_name: String },
+}
+
+/// Errors produced by task published value operations.
+#[derive(Debug, thiserror::Error)]
+pub enum PublishedValueError {
+    #[error("value_name_id must be positive, got {value_name_id}")]
+    InvalidValueNameId { value_name_id: i32 },
+    #[error("published value codec error: {0}")]
+    Codec(#[from] ValueCodecError),
+    #[error(transparent)]
+    Broker(#[from] BrokerError),
+}
+
+/// Resolves a task's registered `value_name_id` from `horsies_value_names`
+/// (`owner_kind = 1`).
+pub async fn resolve_task_value_name_id(
+    pool: &CorePool,
+    log: StatementLog,
+    task_name_id: i32,
+    name: &str,
+) -> Result<Option<i32>, BrokerError> {
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, &RESOLVE_TASK_VALUE_NAME_ID, deadline).await?;
+    let stmt = RESOLVE_TASK_VALUE_NAME_ID
+        .bind()
+        .value(&task_name_id)
+        .value(&name)
+        .finish();
+    let rows = query_on(&mut conn, log, &stmt, deadline).await?;
+    let Some(row) = first_row(rows) else {
+        return Ok(None);
+    };
+    let id: i32 = column(&row, &RESOLVE_TASK_VALUE_NAME_ID, "value_name_id")?;
+    Ok(Some(id))
+}
+
+/// Publishes one named value for a running task attempt under `FOR NO KEY UPDATE`
+/// fence serialization and emits any owed `horsies_run_change_notices` row in a
+/// separate second SQL statement within the same synchronous transaction.
+pub async fn publish_task_value(
+    pool: &CorePool,
+    log: StatementLog,
+    request: &PublishTaskValueRequest,
+    codec: Option<&dyn ValueCodec>,
+) -> Result<PublishTaskValueOutcome, PublishedValueError> {
+    if request.value_name_id <= 0 {
+        return Err(PublishedValueError::InvalidValueNameId {
+            value_name_id: request.value_name_id,
+        });
+    }
+
+    let root = request.codec_root.unwrap_or(request.fence.task_run_id);
+    let ctx = CodecContext::new(CodecRole::PublishedValue, root);
+    let stored = encode_stored_bytes(codec, &request.value, &ctx, request.stored_value_limit)?;
+
+    let deadline = pool.worker_parent_work_deadline();
+    let mut conn = checkout_batch(pool, &PUBLISHED_CHECKOUT_TAG, deadline).await?;
+    let leaf_name = resolve_leaf_on(
+        &mut conn,
+        log,
+        "horsies_task_run_published_values",
+        request.fence.task_run_id,
+        request.retention_class_id,
+        deadline,
+    )
+    .await?;
+
+    let mut tx = conn
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+
+    // Statement 1: FOR NO KEY UPDATE fence on horsies_attempt_queue + leaf upsert.
+    let upsert_sql = format!(
+        "WITH fence AS ( \
+             SELECT 1 \
+             FROM horsies_attempt_queue \
+             WHERE task_run_id = $1 \
+               AND retention_class_id = $2 \
+               AND worker_id = $3 \
+               AND claim_generation = $4 \
+               AND attempt = $5 \
+               AND state IN (3, 5) \
+             FOR NO KEY UPDATE \
+         ), \
+         upserted AS ( \
+             INSERT INTO {leaf_name} AS pv ( \
+                 task_run_id, published_at, claim_generation, value_name_id, \
+                 publish_count, attempt, retention_class_id, value \
+             ) \
+             SELECT \
+                 $1, horsies_now(), $4, $6, 1, $5, $2, $7 \
+             FROM fence \
+             ON CONFLICT (task_run_id, value_name_id, retention_class_id) \
+             DO UPDATE SET \
+                 published_at = EXCLUDED.published_at, \
+                 claim_generation = EXCLUDED.claim_generation, \
+                 publish_count = pv.publish_count + 1, \
+                 attempt = EXCLUDED.attempt, \
+                 value = EXCLUDED.value \
+             RETURNING published_at, publish_count \
+         ) \
+         SELECT published_at, publish_count FROM upserted"
+    );
+
+    let rows = match query_unnamed_in(
+        &mut tx,
+        log,
+        "published_values_upsert_leaf",
+        &upsert_sql,
+        &[
+            ParameterType::Uuid,
+            ParameterType::Int2,
+            ParameterType::Int4,
+            ParameterType::Int8,
+            ParameterType::Int2,
+            ParameterType::Int4,
+            ParameterType::Bytea,
+        ],
+        &[
+            &request.fence.task_run_id,
+            &request.retention_class_id,
+            &request.fence.worker_id,
+            &request.fence.claim_generation,
+            &request.fence.attempt,
+            &request.value_name_id,
+            &stored.as_slice(),
+        ],
+        deadline,
+    )
+    .await
+    {
+        Ok(rows) => rows,
+        Err(failure) if is_undefined_table(&failure) => {
+            let _ = tx.rollback(deadline).await;
+            return Ok(PublishTaskValueOutcome::MissingLeaf { leaf_name });
+        }
+        Err(failure) => return Err(BrokerError::from(failure).into()),
+    };
+
+    let Some(row) = rows.first() else {
+        roll_back(tx, deadline).await?;
+        return Ok(PublishTaskValueOutcome::AttemptNotRunning);
+    };
+
+    let published_at: DateTime<Utc> =
+        decode_col(row, "published_values_upsert_leaf", "published_at")?;
+    let publish_count: i32 = decode_col(row, "published_values_upsert_leaf", "publish_count")?;
+
+    // Statement 2: Separate statement in READ COMMITTED takes a fresh snapshot
+    // after FOR NO KEY UPDATE completed, guaranteeing visibility of any waiter
+    // row registered concurrently under FOR SHARE.
+    let notice_stmt = INSERT_PUBLISHED_CHANGE_NOTICE
+        .bind()
+        .value(&request.fence.task_run_id)
+        .value(&request.value_name_id)
+        .value(&published_at)
+        .finish();
+    let inserted_notices = execute_in(&mut tx, log, &notice_stmt, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+
+    tx.commit(deadline).await.map_err(BrokerError::from)?;
+
+    Ok(PublishTaskValueOutcome::Published {
+        published_at,
+        publish_count,
+        change_notice_emitted: inserted_notices > 0,
+    })
+}
+
+/// Reads one named published value for `(task_run_id, retention_class_id, value_name_id)`
+/// directly from its leaf partition.
+pub async fn read_published_value(
+    pool: &CorePool,
+    log: StatementLog,
+    task_run_id: Uuid,
+    retention_class_id: i16,
+    value_name_id: i32,
+    codec: Option<&dyn ValueCodec>,
+    codec_root: Option<Uuid>,
+) -> Result<ReadPublishedValueOutcome, PublishedValueError> {
+    if value_name_id <= 0 {
+        return Err(PublishedValueError::InvalidValueNameId { value_name_id });
+    }
+
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, &PUBLISHED_CHECKOUT_TAG, deadline).await?;
+    let leaf_name = resolve_leaf_on(
+        &mut conn,
+        log,
+        "horsies_task_run_published_values",
+        task_run_id,
+        retention_class_id,
+        deadline,
+    )
+    .await?;
+
+    let sql = format!(
+        "SELECT \
+             task_run_id, published_at, claim_generation, value_name_id, \
+             publish_count, attempt, value \
+         FROM {leaf_name} \
+         WHERE task_run_id = $1 \
+           AND value_name_id = $2 \
+           AND retention_class_id = $3"
+    );
+
+    let rows = match query_unnamed_on(
+        &mut conn,
+        log,
+        "published_values_read_one_leaf",
+        &sql,
+        &[
+            ParameterType::Uuid,
+            ParameterType::Int4,
+            ParameterType::Int2,
+        ],
+        &[&task_run_id, &value_name_id, &retention_class_id],
+        deadline,
+    )
+    .await
+    {
+        Ok(rows) => rows,
+        Err(failure) if is_undefined_table(&failure) => {
+            return Ok(ReadPublishedValueOutcome::MissingLeaf { leaf_name });
+        }
+        Err(failure) => return Err(BrokerError::from(failure).into()),
+    };
+
+    let Some(row) = rows.first() else {
+        return Ok(ReadPublishedValueOutcome::NotPublishedYet);
+    };
+    let parsed = decode_published_row(
+        row,
+        "published_values_read_one_leaf",
+        codec,
+        codec_root.unwrap_or(task_run_id),
+    )?;
+    Ok(ReadPublishedValueOutcome::Found(parsed))
+}
+
+/// Reads all published values for `(task_run_id, retention_class_id)` directly
+/// from its leaf partition, ordered by `value_name_id ASC`.
+pub async fn read_all_published_values(
+    pool: &CorePool,
+    log: StatementLog,
+    task_run_id: Uuid,
+    retention_class_id: i16,
+    codec: Option<&dyn ValueCodec>,
+    codec_root: Option<Uuid>,
+) -> Result<ReadAllPublishedValuesOutcome, PublishedValueError> {
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, &PUBLISHED_CHECKOUT_TAG, deadline).await?;
+    let leaf_name = resolve_leaf_on(
+        &mut conn,
+        log,
+        "horsies_task_run_published_values",
+        task_run_id,
+        retention_class_id,
+        deadline,
+    )
+    .await?;
+
+    let sql = format!(
+        "SELECT \
+             task_run_id, published_at, claim_generation, value_name_id, \
+             publish_count, attempt, value \
+         FROM {leaf_name} \
+         WHERE task_run_id = $1 \
+           AND retention_class_id = $2 \
+         ORDER BY value_name_id ASC"
+    );
+
+    let rows = match query_unnamed_on(
+        &mut conn,
+        log,
+        "published_values_read_all_leaf",
+        &sql,
+        &[ParameterType::Uuid, ParameterType::Int2],
+        &[&task_run_id, &retention_class_id],
+        deadline,
+    )
+    .await
+    {
+        Ok(rows) => rows,
+        Err(failure) if is_undefined_table(&failure) => {
+            return Ok(ReadAllPublishedValuesOutcome::MissingLeaf { leaf_name });
+        }
+        Err(failure) => return Err(BrokerError::from(failure).into()),
+    };
+
+    let root = codec_root.unwrap_or(task_run_id);
+    let mut values = Vec::with_capacity(rows.len());
+    for row in &rows {
+        values.push(decode_published_row(
+            row,
+            "published_values_read_all_leaf",
+            codec,
+            root,
+        )?);
+    }
+    Ok(ReadAllPublishedValuesOutcome::Values(values))
+}
+
+fn decode_published_row(
+    row: &crate::db::Row,
+    statement: &'static str,
+    codec: Option<&dyn ValueCodec>,
+    root: Uuid,
+) -> Result<TaskPublishedValue, PublishedValueError> {
+    let task_run_id: Uuid = decode_col(row, statement, "task_run_id")?;
+    let published_at: DateTime<Utc> = decode_col(row, statement, "published_at")?;
+    let claim_generation: i64 = decode_col(row, statement, "claim_generation")?;
+    let value_name_id: i32 = decode_col(row, statement, "value_name_id")?;
+    let publish_count: i32 = decode_col(row, statement, "publish_count")?;
+    let attempt: i16 = decode_col(row, statement, "attempt")?;
+    let stored: Vec<u8> = decode_col(row, statement, "value")?;
+
+    let ctx = CodecContext::new(CodecRole::PublishedValue, root);
+    let value = match decode_stored_bytes(codec, &stored, &ctx) {
+        Ok(plain) => PublishedValueData::Decoded(plain),
+        Err(ValueCodecError::Erased(erased)) => PublishedValueData::Erased(erased),
+        Err(err) => return Err(PublishedValueError::Codec(err)),
+    };
+
+    Ok(TaskPublishedValue {
+        task_run_id,
+        value_name_id,
+        publish_count,
+        attempt,
+        claim_generation,
+        published_at,
+        value,
+    })
+}
+
+async fn resolve_leaf_on(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    table: &str,
+    task_run_id: Uuid,
+    retention_class_id: i16,
+    deadline: WorkDeadline,
+) -> Result<String, BrokerError> {
+    let class_meta = load_retention_classes_on(conn, log, &[retention_class_id], deadline).await?;
+    let meta = class_meta
+        .get(&retention_class_id)
+        .copied()
+        .ok_or_else(|| {
+            BrokerError::HistoryReadContract(format!(
+            "retention_class_id {retention_class_id} not registered in horsies_retention_classes"
+        ))
+        })?;
+    retention_leaf_name(table, task_run_id, retention_class_id, meta)
+}
+
+fn decode_col<'a, T>(
+    row: &'a crate::db::Row,
+    statement: &'static str,
+    column: &'static str,
+) -> Result<T, BrokerError>
+where
+    T: tokio_postgres::types::FromSql<'a>,
+{
+    row.try_get(column).map_err(|cause| {
+        BrokerError::RowDecode(RowDecodeError::Column {
+            statement,
+            column,
+            cause,
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use chrono::Duration as ChronoDuration;
+    use tokio::sync::oneshot;
+
+    use super::*;
+    use crate::broker::enqueue_task::{send_task, SendItemOutcome, SendMode};
+    use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+    use crate::core::history::identity::uuid7::mint_task_id_at;
+    use crate::test_support::sql;
+    use crate::test_support::task_send_fixture::TaskSendFixture;
+
+    struct XorCodec {
+        key: u8,
+        erased_root: Option<Uuid>,
+    }
+
+    impl ValueCodec for XorCodec {
+        fn encode(&self, data: &[u8], _context: &CodecContext) -> Vec<u8> {
+            data.iter().map(|b| b ^ self.key).collect()
+        }
+
+        fn decode(&self, data: &[u8], context: &CodecContext) -> Option<Vec<u8>> {
+            if self.erased_root == Some(context.root) {
+                return None;
+            }
+            Some(data.iter().map(|b| b ^ self.key).collect())
+        }
+    }
+
+    async fn register_value_name(fx: &TaskSendFixture, task_name: &str, value_name: &str) -> i32 {
+        let task_name_id = fx.ids.task_names[task_name];
+        let next_id: i32 = sql::query_scalar(
+            "SELECT coalesce(max(value_name_id), 0) + 1 FROM horsies_value_names",
+        )
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap();
+        sql::query(
+            "INSERT INTO horsies_value_names (value_name_id, workflow_id, task_name_id, owner_kind, name) \
+             VALUES ($1, NULL, $2, 1, $3)",
+        )
+        .bind(next_id)
+        .bind(task_name_id)
+        .bind(value_name)
+        .execute(&fx.pool)
+        .await
+        .unwrap();
+        next_id
+    }
+
+    async fn send_and_begin(fx: &TaskSendFixture, tag: &str) -> (Uuid, AttemptFence) {
+        let cfg = PrepareSendConfig::default();
+        let item = TaskSendItem::new("plain_task", fx.period_14d_class, tag.as_bytes().to_vec());
+        let ans = send_task(
+            &fx.core,
+            StatementLog::Off,
+            None,
+            &prepare_task_send(&item, &cfg).unwrap(),
+            SendMode::Fresh,
+        )
+        .await
+        .unwrap();
+        let task_run_id = match ans.item {
+            SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
+            other => panic!("expected Sent, got {other:?}"),
+        };
+
+        let worker_id = fx.ids.worker_id;
+        let gen: i64 = sql::query_scalar(
+            "UPDATE horsies_attempt_queue \
+             SET state = 3, \
+                 worker_id = $2, \
+                 claim_generation = nextval('horsies_claim_generation'), \
+                 claimed_at = horsies_now(), \
+                 begun_at = horsies_now(), \
+                 lease_until = horsies_now() + interval '60 seconds', \
+                 claims = 1 \
+             WHERE task_run_id = $1 AND state = 1 \
+             RETURNING claim_generation",
+        )
+        .bind(task_run_id)
+        .bind(worker_id)
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap();
+
+        let fence = AttemptFence::new(task_run_id, gen, worker_id, 1).unwrap();
+        (task_run_id, fence)
+    }
+
+    #[tokio::test]
+    async fn publish_upsert_increments_count_supports_codec_and_persists_after_end() {
+        let fx = TaskSendFixture::new().await;
+        let progress_id = register_value_name(&fx, "plain_task", "progress").await;
+        let stage_id = register_value_name(&fx, "plain_task", "stage").await;
+        assert_eq!(
+            resolve_task_value_name_id(
+                &fx.core,
+                StatementLog::Off,
+                fx.ids.task_names["plain_task"],
+                "progress"
+            )
+            .await
+            .unwrap(),
+            Some(progress_id)
+        );
+        assert_eq!(
+            resolve_task_value_name_id(
+                &fx.core,
+                StatementLog::Off,
+                fx.ids.task_names["plain_task"],
+                "nonexistent"
+            )
+            .await
+            .unwrap(),
+            None
+        );
+
+        let (task_run_id, fence) = send_and_begin(&fx, "pub-upsert").await;
+        let codec = XorCodec {
+            key: 0x3C,
+            erased_root: None,
+        };
+
+        // Before first publish -> NotPublishedYet.
+        let before = read_published_value(
+            &fx.core,
+            StatementLog::Off,
+            task_run_id,
+            fx.period_14d_class,
+            progress_id,
+            Some(&codec),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(before, ReadPublishedValueOutcome::NotPublishedYet);
+
+        // First publish -> publish_count = 1, no waiters -> change_notice_emitted = false.
+        let p1 = publish_task_value(
+            &fx.core,
+            StatementLog::Off,
+            &PublishTaskValueRequest {
+                fence,
+                retention_class_id: fx.period_14d_class,
+                value_name_id: progress_id,
+                value: br#"{"pct":30}"#.to_vec(),
+                codec_root: None,
+                stored_value_limit: None,
+            },
+            Some(&codec),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            p1,
+            PublishTaskValueOutcome::Published {
+                publish_count: 1,
+                change_notice_emitted: false,
+                ..
+            }
+        ));
+
+        // Second publish on same name -> publish_count = 2.
+        let p2 = publish_task_value(
+            &fx.core,
+            StatementLog::Off,
+            &PublishTaskValueRequest {
+                fence,
+                retention_class_id: fx.period_14d_class,
+                value_name_id: progress_id,
+                value: br#"{"pct":100}"#.to_vec(),
+                codec_root: None,
+                stored_value_limit: None,
+            },
+            Some(&codec),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            p2,
+            PublishTaskValueOutcome::Published {
+                publish_count: 2,
+                change_notice_emitted: false,
+                ..
+            }
+        ));
+
+        // Publish second named slot.
+        let p_stage = publish_task_value(
+            &fx.core,
+            StatementLog::Off,
+            &PublishTaskValueRequest {
+                fence,
+                retention_class_id: fx.period_14d_class,
+                value_name_id: stage_id,
+                value: br#""charging""#.to_vec(),
+                codec_root: None,
+                stored_value_limit: None,
+            },
+            Some(&codec),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            p_stage,
+            PublishTaskValueOutcome::Published {
+                publish_count: 1,
+                ..
+            }
+        ));
+
+        // End task run via horsies_end_task_run.
+        let end_status: String = sql::query_scalar(
+            "SELECT write_status FROM horsies_end_task_run( \
+                 p_task_run_id => $1, \
+                 p_retention_class_id => $2, \
+                 p_ended_by => 1::smallint, \
+                 p_outcome => 1::smallint, \
+                 p_worker_id => $3, \
+                 p_claim_generation => $4, \
+                 p_attempt => 1::smallint, \
+                 p_ended_how => 19::smallint, \
+                 p_result => '\\x007b7d'::bytea \
+             )",
+        )
+        .bind(task_run_id)
+        .bind(fx.period_14d_class)
+        .bind(fence.worker_id)
+        .bind(fence.claim_generation)
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap();
+        assert_eq!(end_status, "APPLIED");
+
+        // Publish after end is rejected by the fence.
+        let after_end = publish_task_value(
+            &fx.core,
+            StatementLog::Off,
+            &PublishTaskValueRequest {
+                fence,
+                retention_class_id: fx.period_14d_class,
+                value_name_id: progress_id,
+                value: br#"{"pct":101}"#.to_vec(),
+                codec_root: None,
+                stored_value_limit: None,
+            },
+            Some(&codec),
+        )
+        .await
+        .unwrap();
+        assert_eq!(after_end, PublishTaskValueOutcome::AttemptNotRunning);
+
+        // Published values remain readable after task run ends.
+        let all = read_all_published_values(
+            &fx.core,
+            StatementLog::Off,
+            task_run_id,
+            fx.period_14d_class,
+            Some(&codec),
+            None,
+        )
+        .await
+        .unwrap();
+        match all {
+            ReadAllPublishedValuesOutcome::Values(vals) => {
+                assert_eq!(vals.len(), 2);
+                assert_eq!(vals[0].value_name_id, progress_id);
+                assert_eq!(vals[0].publish_count, 2);
+                assert_eq!(
+                    vals[0].value,
+                    PublishedValueData::Decoded(br#"{"pct":100}"#.to_vec())
+                );
+                assert_eq!(vals[1].value_name_id, stage_id);
+                assert_eq!(vals[1].publish_count, 1);
+                assert_eq!(
+                    vals[1].value,
+                    PublishedValueData::Decoded(br#""charging""#.to_vec())
+                );
+            }
+            other => panic!("expected Values, got {other:?}"),
+        }
+
+        // Erased codec reports PublishedValueData::Erased cleanly.
+        let erased = XorCodec {
+            key: 0x3C,
+            erased_root: Some(task_run_id),
+        };
+        let read_erased = read_published_value(
+            &fx.core,
+            StatementLog::Off,
+            task_run_id,
+            fx.period_14d_class,
+            progress_id,
+            Some(&erased),
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            read_erased,
+            ReadPublishedValueOutcome::Found(TaskPublishedValue {
+                value: PublishedValueData::Erased(_),
+                ..
+            })
+        ));
+    }
+
+    #[tokio::test]
+    async fn for_no_key_update_serializes_with_for_share_waiter_registration_and_emits_notice() {
+        let fx = TaskSendFixture::new().await;
+        let progress_id = register_value_name(&fx, "plain_task", "progress").await;
+        let (task_run_id, fence) = send_and_begin(&fx, "pub-race").await;
+        let waiter_run_id = fx.mint_id_at_db_now().await;
+
+        // Session A simulates a ChangeOf.published_value waiter registration:
+        // holds FOR SHARE on horsies_attempt_queue, inserts waiter row, then commits.
+        let (locked_tx, locked_rx) = oneshot::channel::<()>();
+        let url_a = fx.pool.url().to_owned();
+        let retention_class = fx.period_14d_class;
+        let session_a = tokio::spawn(async move {
+            let mut client = crate::test_support::connect(&url_a).await;
+            let tx = client.transaction().await.unwrap();
+            let _ = tx
+                .query_one(
+                    "SELECT task_run_id FROM horsies_attempt_queue WHERE task_run_id = $1 FOR SHARE",
+                    &[&task_run_id],
+                )
+                .await
+                .unwrap();
+            let _ = locked_tx.send(());
+
+            // Hold FOR SHARE briefly so Session B blocks on FOR NO KEY UPDATE.
+            tokio::time::sleep(Duration::from_millis(150)).await;
+
+            tx.execute(
+                "INSERT INTO horsies_run_change_waiters ( \
+                     target_id, waiter_run_id, waiter_step_seq, value_name_id, \
+                     seen_step_seq, seen_publish_count, waiter_retention_class_id, \
+                     target_kind, fact_kind, seen_state \
+                 ) VALUES ($1, $2, 1, $3, NULL, 0, $4, 1, 3, NULL)",
+                &[&task_run_id, &waiter_run_id, &progress_id, &retention_class],
+            )
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+        });
+
+        locked_rx.await.unwrap();
+
+        // Session B publishes concurrently: Statement 1 blocks on FOR NO KEY UPDATE
+        // until Session A commits, and Statement 2 takes a fresh READ COMMITTED
+        // snapshot that sees Session A's newly committed waiter row!
+        let outcome = publish_task_value(
+            &fx.core,
+            StatementLog::Off,
+            &PublishTaskValueRequest {
+                fence,
+                retention_class_id: fx.period_14d_class,
+                value_name_id: progress_id,
+                value: br#"{"pct":50}"#.to_vec(),
+                codec_root: None,
+                stored_value_limit: None,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+
+        session_a.await.unwrap();
+
+        assert!(matches!(
+            outcome,
+            PublishTaskValueOutcome::Published {
+                publish_count: 1,
+                change_notice_emitted: true,
+                ..
+            }
+        ));
+
+        let notices: i64 = sql::query_scalar(
+            "SELECT count(*) FROM horsies_run_change_notices \
+             WHERE target_id = $1 AND target_kind = 1 AND fact_kind = 3 AND value_name_id = $2",
+        )
+        .bind(task_run_id)
+        .bind(progress_id)
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap();
+        assert_eq!(notices, 1);
+
+        // Second publish with the same notice already queued succeeds cleanly (ON CONFLICT DO NOTHING).
+        let second = publish_task_value(
+            &fx.core,
+            StatementLog::Off,
+            &PublishTaskValueRequest {
+                fence,
+                retention_class_id: fx.period_14d_class,
+                value_name_id: progress_id,
+                value: br#"{"pct":75}"#.to_vec(),
+                codec_root: None,
+                stored_value_limit: None,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            second,
+            PublishTaskValueOutcome::Published {
+                publish_count: 2,
+                change_notice_emitted: false,
+                ..
+            }
+        ));
+    }
+
+    #[tokio::test]
+    async fn missing_leaf_returns_missing_leaf_on_write_and_reads() {
+        let fx = TaskSendFixture::new().await;
+        let far_past = Utc::now() - ChronoDuration::days(400);
+        let uncovered_id = mint_task_id_at(far_past.timestamp_millis()).unwrap();
+        let fence = AttemptFence::new(uncovered_id, 1, fx.ids.worker_id, 1).unwrap();
+
+        let pub_res = publish_task_value(
+            &fx.core,
+            StatementLog::Off,
+            &PublishTaskValueRequest {
+                fence,
+                retention_class_id: fx.period_14d_class,
+                value_name_id: 1,
+                value: b"1".to_vec(),
+                codec_root: None,
+                stored_value_limit: None,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            pub_res,
+            PublishTaskValueOutcome::MissingLeaf { .. }
+        ));
+
+        let read_one = read_published_value(
+            &fx.core,
+            StatementLog::Off,
+            uncovered_id,
+            fx.period_14d_class,
+            1,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            read_one,
+            ReadPublishedValueOutcome::MissingLeaf { .. }
+        ));
+
+        let read_all = read_all_published_values(
+            &fx.core,
+            StatementLog::Off,
+            uncovered_id,
+            fx.period_14d_class,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            read_all,
+            ReadAllPublishedValuesOutcome::MissingLeaf { .. }
+        ));
+    }
+}

@@ -987,7 +987,7 @@ pub(crate) fn retention_leaf_name(
     Ok(ident.as_str().to_owned())
 }
 
-fn is_undefined_table(failure: &StatementFailure) -> bool {
+pub(crate) fn is_undefined_table(failure: &StatementFailure) -> bool {
     matches!(
         failure,
         StatementFailure::StatementRefused {
@@ -997,7 +997,7 @@ fn is_undefined_table(failure: &StatementFailure) -> bool {
     )
 }
 
-async fn load_retention_classes_on(
+pub(crate) async fn load_retention_classes_on(
     conn: &mut PooledConnection,
     log: StatementLog,
     class_ids: &[i16],
@@ -1011,7 +1011,7 @@ async fn load_retention_classes_on(
     decode_retention_classes(&rows)
 }
 
-async fn load_retention_classes_in(
+pub(crate) async fn load_retention_classes_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     class_ids: &[i16],
@@ -2331,7 +2331,7 @@ pub(crate) async fn begin_attempt_batch(
 /// Releases a claimed-not-begun (`state = 2`) attempt back to waiting (`state = 1`)
 /// via `horsies_release_attempt`, returning its queue/cluster permits and owing a
 /// route wake notice.
-pub(crate) async fn release_attempt(
+pub async fn release_attempt(
     pool: &CorePool,
     log: StatementLog,
     task_run_id: Uuid,
@@ -2380,7 +2380,7 @@ pub(crate) async fn release_attempt(
 
 /// Extends `lease_until` for claimed-not-begun (`state = 2`) attempts owned by
 /// `worker_id` via `horsies_renew_attempt_leases`.
-pub(crate) async fn renew_attempt_leases(
+pub async fn renew_attempt_leases(
     pool: &CorePool,
     log: StatementLog,
     worker_id: i32,

@@ -73,9 +73,8 @@ mod isolated_run_tests;
 mod isolated_stop_tests;
 #[cfg(test)]
 mod isolated_verdict_tests;
-// Deferred to unified end-batcher and finalize path:
-// #[cfg(test)]
-// mod outcome_tests;
+#[cfg(test)]
+mod outcome_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod placement_tests;
 #[cfg(test)]

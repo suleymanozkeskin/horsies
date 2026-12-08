@@ -1,7 +1,6 @@
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
-// Deferred to task-path phase
-// pub mod attempt_writes;
+pub mod attempt_writes;
 pub mod claims;
 pub mod class_coverage;
 #[cfg(test)]
@@ -20,8 +19,8 @@ pub mod expiry_and_orphans;
 // Deferred to task-path phase
 // pub(crate) mod history_reads;
 pub mod installation;
+pub mod lifecycle_operations;
 // Deferred to task-path phase
-// mod lifecycle_operations;
 // #[cfg(test)]
 // pub(crate) mod lifecycle_tests;
 pub mod listener;
@@ -32,6 +31,7 @@ pub mod migrations;
 // #[cfg(test)]
 // pub(crate) mod monitoring_test_database;
 pub mod outbox;
+pub mod output_chunks;
 pub(crate) mod owed_notices;
 pub mod partition_maintenance;
 // Deferred to task-path phase
@@ -41,6 +41,7 @@ pub mod pools;
 // Deferred to task-path phase
 // pub mod postgres;
 pub mod process_listener;
+pub mod published_values;
 pub mod queue_pauses;
 pub mod registries;
 pub(crate) mod release_line;
@@ -55,7 +56,8 @@ pub mod run_limits;
 // mod session_url_tests;
 // #[cfg(test)]
 // mod start_deadline_tests;
-// pub mod terminalization;
+pub mod terminalization;
+// Deferred to task-path phase
 // #[cfg(test)]
 // pub(crate) mod terminalization_matrix;
 pub mod wait_limit;

@@ -200,13 +200,6 @@ const KNOWN_SITES: &[Known] = &[
         ),
     },
     Known {
-        file: "core/src/core/lifecycle/outcomes.rs",
-        item: "raw_outcome_row",
-        kind: SiteKind::RowDecoderField,
-        count: 1,
-        allowed: Allowed::NotUserValue("the guard evidence of an outcome row"),
-    },
-    Known {
         file: "core/src/core/task/error.rs",
         item: "TaskErrorCode::deserialize",
         kind: SiteKind::FromValue,
@@ -1172,7 +1165,7 @@ fn every_read_into_value_of_active_core_modules_is_listed() {
 
 #[test]
 fn each_listed_site_has_a_reason_and_a_file_of_a_scanned_crate() {
-    assert_eq!(KNOWN_SITES.len(), 10);
+    assert_eq!(KNOWN_SITES.len(), 9);
     for site in KNOWN_SITES {
         assert!(!site.allowed.reason().is_empty(), "{}", site.file);
         assert!(site.count > 0, "{}", site.file);

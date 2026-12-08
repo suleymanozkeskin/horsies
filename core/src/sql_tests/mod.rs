@@ -15,7 +15,7 @@ mod notices_after_the_commit;
 mod release_line_sql;
 // Deferred to task-path phase
 // mod rerun_in_sql;
-// mod retry_count_rule;
+mod retry_count_rule;
 mod send_in_sql;
-// mod terminalization_functions;
+mod terminalization_functions;
 mod v57;

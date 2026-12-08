@@ -1,1302 +1,1677 @@
-//! Persistence adapter for the terminalization vocabulary.
+//! Unified task-run end batch persistence via `horsies_end_task_run`.
 //!
-//! Each [`TerminalizationCommand`] is one typed statement,
-//! `SELECT * FROM horsies_<fn>(…)` with positional parameters. Every returned
-//! row goes through the one shared decoder, and the cardinality contract of
-//! the command shape is enforced:
+//! Every terminal task-run end and every retried attempt transition flows
+//! through `horsies_end_task_run(...)` in `core/baseline/0004_task_functions.sql`
+//! (the sole SQL writer to `horsies_task_run_ends` and
+//! `horsies_task_run_superseded_attempts`).
 //!
-//! - single-task commands return exactly one row;
-//! - id-keyed batches (`AbandonOwnedNodes`, `CancelOwnedNodes`) return the
-//!   exact ordinal set `1..=n`, which is verified and used to restore caller
-//!   input order — SQL result order is never trusted;
-//! - discovery and workflow-scoped batches return one row per transition
-//!   they made; zero rows is a valid answer, and inventing an outcome for
-//!   work that did not happen is what the row-per-transition contract exists
-//!   to prevent.
-//!
-//! The rows of the two discovery batches (`ExpirePendingTasks`,
-//! `CancelOrphanedTasks`) also name the task name and the queue of the row
-//! that they moved ([`MovedRow`]); every other command reports the outcome
-//! columns only.
-//!
-//! The forms that run a command:
-//! - [`terminalize`] runs the statement alone on a core pool, in autocommit:
-//!   the statement is its own transaction and its locks end with it. The
-//!   checkout is reserved work ([`CheckoutClass::Reserved`]): a lifecycle
-//!   write never waits on the reserve gate.
-//! - [`terminalize_moved_and_commit_if`] runs a discovery batch in a
-//!   transaction of its own on a core pool, checked out as reserved work,
-//!   and commits it only when the caller's check accepts every row.
-//! - [`terminalize_moved_in_core_transaction`] runs a discovery batch in the
-//!   caller's open transaction.
+//! Up to [`END_BATCH_MAXIMUM`] (64) items execute in one synchronous
+//! `READ COMMITTED` transaction with:
+//! - pre-transaction validation, UTF-8 `error_message` truncation at
+//!   [`ERROR_MESSAGE_MAXIMUM`], and [`ValueCodec`] framing (`CodecRole::Output`
+//!   and `CodecRole::ErrorData`), automatically downgrading oversized results
+//!   to `RESULT_TOO_LARGE` and dropping oversized `error_data` so no single
+//!   item can fail the batch;
+//! - global advisory lock order: shared workflow run locks (`LOCK_NS_WORKFLOW_RUN`)
+//!   ascending before exclusive run-limit key locks (`LOCK_NS_LIMIT_KEY`) ascending;
+//! - batched leaf-existence check (`to_regclass`) isolating any missing retention
+//!   leaf to `EndTaskRunItemOutcome::MissingLeaf` without aborting sibling items;
+//! - deterministic ascending `(route_id, priority)` pre-insertion into
+//!   `horsies_route_priorities` and ascending `task_run_id` processing order;
+//! - replication wait (`horsies_commit_waits_for_replication()`) before `COMMIT`
+//!   whenever any item reconciled as `AlreadyApplied` (lost-reply idempotency);
+//! - post-commit [`NoticePump`] wake when notices were owed.
 
-use crate::broker::child_writes::query_within;
-use crate::broker::core_rows::{roll_back, StatementLog};
-use crate::core::lifecycle::operations::function_name_of;
-use crate::core::lifecycle::outcomes::{decode_moved_row, decode_outcome_row, MovedRow};
-use crate::core::lifecycle::{TerminalizationCommand, TerminalizationOutcome};
-use crate::db::WorkDeadline;
-use crate::db::{
-    BoundStatement, CheckoutClass, CorePool, IsolationLevel, NotSentCause, ParameterType, Row,
-    StatementFailure, TypedStatement,
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use uuid::Uuid;
+
+use crate::broker::claims::{load_retention_classes_in, retention_leaf_name};
+use crate::broker::core_rows::{column, one_row, query_in, RowDecodeError, StatementLog};
+use crate::broker::error::BrokerError;
+use crate::broker::owed_notices::NoticePump;
+use crate::broker::pools::OpenPools;
+use crate::broker::run_limits::acquire_limit_key_locks;
+use crate::catalog::{AttemptEndedBy, BuiltInCode, RunEndKind, SeatEndCode};
+use crate::core::defaults::{END_BATCH_MAXIMUM, ERROR_MESSAGE_MAXIMUM, LOCK_NS_WORKFLOW_RUN};
+use crate::core::lifecycle::{
+    AttemptEndDecodeError, AttemptEndOutcome, AttemptFence, ExitFacts, ExitFactsError,
+    MAX_SUSPECT_COUNT,
 };
-use crate::log_targets::TERMINALIZATION_OUTCOME;
+use crate::core::value_codec::{
+    encode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError,
+    STORED_VALUE_MAXIMUM, STORED_WRAPPER_MAXIMUM,
+};
+use crate::db::{
+    CheckoutClass, CorePool, IsolationLevel, NotSentCause, ParameterType, StatementFailure,
+    Transaction, TypedStatement, WorkDeadline,
+};
 
-use super::error::BrokerError;
+static PEEK_END_BATCH_METADATA: TypedStatement = TypedStatement::new(
+    "terminalization_peek_end_batch_metadata",
+    "SELECT \
+         q.task_run_id, \
+         q.route_id, \
+         q.priority, \
+         CASE WHEN q.origin = 4 AND q.workflow_run_id IS NOT NULL \
+              THEN horsies_workflow_run_lock_key(q.workflow_run_id) \
+              ELSE NULL \
+         END AS wf_lock_key, \
+         CASE WHEN q.run_limit_id IS NOT NULL AND q.limit_key_digest IS NOT NULL \
+              THEN horsies_run_limit_lock_key(q.run_limit_id, q.limit_key_digest) \
+              ELSE NULL \
+         END AS limit_lock_key \
+     FROM horsies_attempt_queue q \
+     WHERE q.task_run_id = ANY($1::uuid[])",
+    &[ParameterType::UuidArray],
+);
 
-/// The wake argument is TRUE: the function sends the capacity wake of the
-/// locked row's queue (as Python). `$5` and `$6` are the placement kind and
-/// the slot wait in microseconds of the attempt.
-const COMPLETE_TASK_FUSED_SQL: &str =
-    "SELECT * FROM horsies_complete_task_fused($1, $2, $3::timestamptz, $4, TRUE, $5, $6)";
-const EXPIRE_OWNED_CLAIM_SQL: &str = "SELECT * FROM horsies_expire_owned_claim($1, $2, $3, $4)";
-const EXPIRE_PENDING_TASKS_SQL: &str =
-    "SELECT * FROM horsies_expire_pending_tasks($1::integer, $2, $3)";
-const CANCEL_OWNED_ORPHAN_SQL: &str =
-    "SELECT * FROM horsies_cancel_owned_orphan($1, $2, $3::timestamptz)";
-const CANCEL_ORPHANED_TASKS_SQL: &str = "SELECT * FROM horsies_cancel_orphaned_tasks($1::integer)";
-const ABANDON_OWNED_NODE_SQL: &str =
-    "SELECT * FROM horsies_abandon_owned_node($1, $2, $3::timestamptz)";
-const ABANDON_OWNED_NODES_SQL: &str =
-    "SELECT * FROM horsies_abandon_owned_nodes($1, $2::timestamptz[], $3)";
-const ABANDON_NODES_OF_PAUSED_WORKFLOWS_SQL: &str =
-    "SELECT * FROM horsies_abandon_nodes_of_paused_runs($1)";
-const CANCEL_OWNED_NODE_SQL: &str =
-    "SELECT * FROM horsies_cancel_owned_node($1, $2, $3::timestamptz, $4::boolean)";
-const CANCEL_OWNED_NODES_SQL: &str =
-    "SELECT * FROM horsies_cancel_owned_nodes($1, $2::timestamptz[], $3)";
-const CANCEL_NODES_OF_CANCELLED_WORKFLOW_SQL: &str =
-    "SELECT * FROM horsies_cancel_nodes_of_cancelled_run($1)";
+static ACQUIRE_WORKFLOW_SHARED_LOCKS: TypedStatement = TypedStatement::new(
+    "terminalization_acquire_workflow_shared_locks",
+    "WITH sorted AS MATERIALIZED ( \
+         SELECT DISTINCT k \
+         FROM unnest($2::integer[]) AS u(k) \
+         ORDER BY k \
+     ) \
+     SELECT pg_advisory_xact_lock_shared($1, k) FROM sorted",
+    &[ParameterType::Int4, ParameterType::Int4Array],
+);
 
-/// Task id, worker id, claim generation: the owned-claim fence of one task.
-const OWNED_CLAIM_PARAMETERS: &[ParameterType] = &[
-    ParameterType::Uuid,
-    ParameterType::Text,
-    ParameterType::Timestamptz,
-];
+static CHECK_LEAVES_EXIST: TypedStatement = TypedStatement::new(
+    "terminalization_check_leaves_exist",
+    "SELECT leaf_name, to_regclass(leaf_name) IS NOT NULL AS exists \
+     FROM unnest($1::text[]) AS u(leaf_name)",
+    &[ParameterType::TextArray],
+);
 
-/// Task ids, claim generations, worker id: the fence of an id-keyed batch.
-const OWNED_CLAIM_BATCH_PARAMETERS: &[ParameterType] = &[
-    ParameterType::UuidArray,
-    ParameterType::TimestamptzArray,
-    ParameterType::Text,
-];
+static PREINSERT_ROUTE_PRIORITIES: TypedStatement = TypedStatement::new(
+    "terminalization_preinsert_route_priorities",
+    "INSERT INTO horsies_route_priorities (route_id, priority) \
+     SELECT r, p \
+     FROM unnest($1::integer[], $2::smallint[]) AS t(r, p) \
+     ORDER BY r, p \
+     ON CONFLICT (route_id, priority) DO NOTHING",
+    &[ParameterType::Int4Array, ParameterType::Int2Array],
+);
 
-static COMPLETE_TASK_FUSED: TypedStatement = TypedStatement::new(
-    "complete_task_fused",
-    COMPLETE_TASK_FUSED_SQL,
+static CALL_END_TASK_RUN: TypedStatement = TypedStatement::new(
+    "terminalization_call_end_task_run",
+    "SELECT write_status, ended_at, next_attempt, retry_due_at \
+     FROM horsies_end_task_run( \
+         p_task_run_id => $1, \
+         p_retention_class_id => $2, \
+         p_ended_by => $3, \
+         p_outcome => $4, \
+         p_worker_id => $5, \
+         p_claim_generation => $6, \
+         p_attempt => $7, \
+         p_ended_how => $8, \
+         p_exit_kind => $9, \
+         p_exit_value => $10, \
+         p_error_code => $11, \
+         p_error_message => $12, \
+         p_result => $13, \
+         p_error_data => $14, \
+         p_retry => $15, \
+         p_retry_delay => CASE WHEN $16::bigint IS NULL THEN NULL ELSE ($16::bigint * interval '1 microsecond') END, \
+         p_retry_route_id => $17, \
+         p_next_suspect_count => $18, \
+         p_key_digest => $19 \
+     )",
     &[
         ParameterType::Uuid,
-        ParameterType::Text,
-        ParameterType::Timestamptz,
-        ParameterType::Text,
-        ParameterType::Text,
+        ParameterType::Int2,
+        ParameterType::Int2,
+        ParameterType::Int2,
+        ParameterType::Int4,
         ParameterType::Int8,
-    ],
-);
-static EXPIRE_OWNED_CLAIM: TypedStatement = TypedStatement::new(
-    "expire_owned_claim",
-    EXPIRE_OWNED_CLAIM_SQL,
-    &[
-        ParameterType::Uuid,
-        ParameterType::Text,
-        ParameterType::Text,
-        ParameterType::Text,
-    ],
-);
-static EXPIRE_PENDING_TASKS: TypedStatement = TypedStatement::new(
-    "expire_pending_tasks",
-    EXPIRE_PENDING_TASKS_SQL,
-    &[
+        ParameterType::Int2,
+        ParameterType::Int2,
+        ParameterType::Int2,
         ParameterType::Int4,
         ParameterType::Text,
         ParameterType::Text,
-    ],
-);
-static CANCEL_OWNED_ORPHAN: TypedStatement = TypedStatement::new(
-    "cancel_owned_orphan",
-    CANCEL_OWNED_ORPHAN_SQL,
-    OWNED_CLAIM_PARAMETERS,
-);
-static CANCEL_ORPHANED_TASKS: TypedStatement = TypedStatement::new(
-    "cancel_orphaned_tasks",
-    CANCEL_ORPHANED_TASKS_SQL,
-    &[ParameterType::Int4],
-);
-static ABANDON_OWNED_NODE: TypedStatement = TypedStatement::new(
-    "abandon_owned_node",
-    ABANDON_OWNED_NODE_SQL,
-    OWNED_CLAIM_PARAMETERS,
-);
-static ABANDON_OWNED_NODES: TypedStatement = TypedStatement::new(
-    "abandon_owned_nodes",
-    ABANDON_OWNED_NODES_SQL,
-    OWNED_CLAIM_BATCH_PARAMETERS,
-);
-static ABANDON_NODES_OF_PAUSED_WORKFLOWS: TypedStatement = TypedStatement::new(
-    "abandon_nodes_of_paused_workflows",
-    ABANDON_NODES_OF_PAUSED_WORKFLOWS_SQL,
-    &[ParameterType::UuidArray],
-);
-static CANCEL_OWNED_NODE: TypedStatement = TypedStatement::new(
-    "cancel_owned_node",
-    CANCEL_OWNED_NODE_SQL,
-    &[
-        ParameterType::Uuid,
-        ParameterType::Text,
-        ParameterType::Timestamptz,
+        ParameterType::Bytea,
+        ParameterType::Bytea,
         ParameterType::Bool,
+        ParameterType::Int8,
+        ParameterType::Int4,
+        ParameterType::Int2,
+        ParameterType::Uuid,
     ],
 );
-static CANCEL_OWNED_NODES: TypedStatement = TypedStatement::new(
-    "cancel_owned_nodes",
-    CANCEL_OWNED_NODES_SQL,
-    OWNED_CLAIM_BATCH_PARAMETERS,
-);
-static CANCEL_NODES_OF_CANCELLED_WORKFLOW: TypedStatement = TypedStatement::new(
-    "cancel_nodes_of_cancelled_workflow",
-    CANCEL_NODES_OF_CANCELLED_WORKFLOW_SQL,
-    &[ParameterType::UuidArray],
+
+static COMMIT_WAITS_FOR_REPLICATION: TypedStatement = TypedStatement::new(
+    "terminalization_commit_waits_for_replication",
+    "SELECT horsies_commit_waits_for_replication()",
+    &[],
 );
 
-/// The one statement of a command. Both forms run its SQL.
-fn statement_of(command: &TerminalizationCommand) -> &'static TypedStatement {
-    match command {
-        TerminalizationCommand::CompleteTaskFused { .. } => &COMPLETE_TASK_FUSED,
-        TerminalizationCommand::ExpireOwnedClaim { .. } => &EXPIRE_OWNED_CLAIM,
-        TerminalizationCommand::ExpirePendingTasks { .. } => &EXPIRE_PENDING_TASKS,
-        TerminalizationCommand::CancelOwnedOrphan { .. } => &CANCEL_OWNED_ORPHAN,
-        TerminalizationCommand::CancelOrphanedTasks { .. } => &CANCEL_ORPHANED_TASKS,
-        TerminalizationCommand::AbandonOwnedNode { .. } => &ABANDON_OWNED_NODE,
-        TerminalizationCommand::AbandonOwnedNodes { .. } => &ABANDON_OWNED_NODES,
-        TerminalizationCommand::AbandonNodesOfPausedRuns { .. } => {
-            &ABANDON_NODES_OF_PAUSED_WORKFLOWS
-        }
-        TerminalizationCommand::CancelOwnedNode { .. } => &CANCEL_OWNED_NODE,
-        TerminalizationCommand::CancelOwnedNodes { .. } => &CANCEL_OWNED_NODES,
-        TerminalizationCommand::CancelNodesOfCancelledRun { .. } => {
-            &CANCEL_NODES_OF_CANCELLED_WORKFLOW
-        }
-    }
-}
-
-/// The columns of the rows that the command's function reports, per the wire
-/// contract.
+/// Retry scheduling fields passed to `horsies_end_task_run` when an attempt
+/// requests a retry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RowShape {
-    /// The outcome columns.
-    Outcome,
-    /// The outcome columns, then the task name and the queue of the row that
-    /// the batch moved: the two discovery batches.
-    MovedTask,
+pub struct EndTaskRunRetry {
+    /// Delay before the next attempt becomes claimable (`due_at = ended_at + delay`).
+    pub delay: Duration,
+    /// Optional replacement route (e.g. `ISOLATED` route under solo probation).
+    pub retry_route_id: Option<i32>,
+    /// Optional updated `suspect_count` (`0..=2`).
+    pub next_suspect_count: Option<i16>,
 }
 
-fn row_shape_of(command: &TerminalizationCommand) -> RowShape {
-    match command {
-        TerminalizationCommand::ExpirePendingTasks { .. }
-        | TerminalizationCommand::CancelOrphanedTasks { .. } => RowShape::MovedTask,
-        TerminalizationCommand::CompleteTaskFused { .. }
-        | TerminalizationCommand::ExpireOwnedClaim { .. }
-        | TerminalizationCommand::CancelOwnedOrphan { .. }
-        | TerminalizationCommand::AbandonOwnedNode { .. }
-        | TerminalizationCommand::CancelOwnedNode { .. }
-        | TerminalizationCommand::AbandonOwnedNodes { .. }
-        | TerminalizationCommand::CancelOwnedNodes { .. }
-        | TerminalizationCommand::AbandonNodesOfPausedRuns { .. }
-        | TerminalizationCommand::CancelNodesOfCancelledRun { .. } => RowShape::Outcome,
+/// Logical outcome payload for one item in a unified end batch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EndTaskRunKind {
+    /// Attempt completed with optional plaintext output bytes (encoded via `ValueCodec`).
+    Completed { result: Option<Vec<u8>> },
+    /// Attempt failed with a registered error code, optional message/data, and optional retry.
+    Failed {
+        error_code: String,
+        error_message: Option<String>,
+        error_data: Option<Vec<u8>>,
+        retry: Option<EndTaskRunRetry>,
+    },
+    /// Task run cancelled with a registered cancel error code (e.g. `TASK_CANCELLED`).
+    Cancelled {
+        error_code: String,
+        error_message: Option<String>,
+        error_data: Option<Vec<u8>>,
+    },
+    /// Task run expired past its deadline with a registered deadline error code.
+    DeadlinePassed {
+        error_code: String,
+        error_message: Option<String>,
+    },
+}
+
+/// One item submitted to [`end_task_run_batch`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EndTaskRunItem {
+    pub task_run_id: Uuid,
+    pub retention_class_id: i16,
+    pub ended_by: AttemptEndedBy,
+    pub fence: Option<AttemptFence>,
+    pub seat_end: Option<SeatEndCode>,
+    pub exit_facts: Option<ExitFacts>,
+    pub key_digest: Option<Uuid>,
+    /// Optional run-tree root UUID passed to [`ValueCodec`] (defaults to `task_run_id`).
+    pub codec_root: Option<Uuid>,
+    pub kind: EndTaskRunKind,
+}
+
+impl EndTaskRunItem {
+    /// Constructs a worker completion item (`ended_by = Worker`, `ended_how = BodyEnded`).
+    pub fn worker_completed(
+        fence: AttemptFence,
+        retention_class_id: i16,
+        result: Option<Vec<u8>>,
+    ) -> Self {
+        Self {
+            task_run_id: fence.task_run_id,
+            retention_class_id,
+            ended_by: AttemptEndedBy::Worker,
+            fence: Some(fence),
+            seat_end: Some(SeatEndCode::BodyEnded),
+            exit_facts: None,
+            key_digest: None,
+            codec_root: None,
+            kind: EndTaskRunKind::Completed { result },
+        }
     }
-}
 
-/// How many rows the command's function must report, per the wire contract.
-#[derive(Clone, Copy)]
-enum Cardinality {
-    ExactlyOne,
-    IdKeyedBatch { expected: usize },
-    PerTransition,
-}
-
-fn cardinality_of(command: &TerminalizationCommand) -> Cardinality {
-    match command {
-        TerminalizationCommand::CompleteTaskFused { .. }
-        | TerminalizationCommand::ExpireOwnedClaim { .. }
-        | TerminalizationCommand::CancelOwnedOrphan { .. }
-        | TerminalizationCommand::AbandonOwnedNode { .. }
-        | TerminalizationCommand::CancelOwnedNode { .. } => Cardinality::ExactlyOne,
-        TerminalizationCommand::AbandonOwnedNodes { fence }
-        | TerminalizationCommand::CancelOwnedNodes { fence } => Cardinality::IdKeyedBatch {
-            expected: fence.len(),
-        },
-        TerminalizationCommand::ExpirePendingTasks { .. }
-        | TerminalizationCommand::CancelOrphanedTasks { .. }
-        | TerminalizationCommand::AbandonNodesOfPausedRuns { .. }
-        | TerminalizationCommand::CancelNodesOfCancelledRun { .. } => Cardinality::PerTransition,
+    /// Constructs a worker failure or retry item (`ended_by = Worker`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn worker_failed(
+        fence: AttemptFence,
+        retention_class_id: i16,
+        seat_end: SeatEndCode,
+        exit_facts: Option<ExitFacts>,
+        error_code: impl Into<String>,
+        error_message: Option<String>,
+        error_data: Option<Vec<u8>>,
+        retry: Option<EndTaskRunRetry>,
+    ) -> Self {
+        Self {
+            task_run_id: fence.task_run_id,
+            retention_class_id,
+            ended_by: AttemptEndedBy::Worker,
+            fence: Some(fence),
+            seat_end: Some(seat_end),
+            exit_facts,
+            key_digest: None,
+            codec_root: None,
+            kind: EndTaskRunKind::Failed {
+                error_code: error_code.into(),
+                error_message,
+                error_data,
+                retry,
+            },
+        }
     }
-}
 
-/// Where the statement of a command runs.
-enum StatementTarget<'t, 'c> {
-    /// Alone on the pool, in autocommit, on a connection checked out as
-    /// reserved work.
-    Pool(&'t CorePool),
-    /// Alone on the pool, in autocommit, as a child write within the
-    /// deadline ([`crate::broker::child_writes::query_within`]).
-    PoolWithin(&'t CorePool, WorkDeadline),
-    /// In an open transaction on a core connection, within the deadline of
-    /// the transaction's unit; the owner of the transaction commits or rolls
-    /// it back.
-    Transaction(&'t mut crate::db::Transaction<'c>, WorkDeadline),
-}
+    /// Constructs a dead-worker recovery end/retry item (`ended_by = Recovery`,
+    /// `ended_how = WorkerLost`, `error_code = ATTEMPT_LOST_WITH_WORKER`).
+    pub fn recovery_worker_lost(
+        fence: AttemptFence,
+        retention_class_id: i16,
+        retry: Option<EndTaskRunRetry>,
+    ) -> Self {
+        Self {
+            task_run_id: fence.task_run_id,
+            retention_class_id,
+            ended_by: AttemptEndedBy::Recovery,
+            fence: Some(fence),
+            seat_end: Some(SeatEndCode::WorkerLost),
+            exit_facts: None,
+            key_digest: None,
+            codec_root: None,
+            kind: EndTaskRunKind::Failed {
+                error_code: BuiltInCode::AttemptLostWithWorker.as_str().to_owned(),
+                error_message: Some("worker died while running attempt".to_owned()),
+                error_data: None,
+                retry,
+            },
+        }
+    }
 
-/// Bind the command's arguments to its statement and run it on `target`.
-///
-/// Bounded by the deadline of the target: a unit of the worker parent for
-/// [`StatementTarget::Pool`], the deadline of a [`StatementTarget::PoolWithin`]
-/// or of a [`StatementTarget::Transaction`]. Errors: [`BrokerError::Statement`].
-async fn run_command(
-    target: &mut StatementTarget<'_, '_>,
-    log: StatementLog,
-    command: &TerminalizationCommand,
-) -> Result<Vec<Row>, BrokerError> {
-    let statement = statement_of(command);
-    match command {
-        TerminalizationCommand::CompleteTaskFused {
-            task_id,
+    /// Constructs a non-fenced cancellation item (e.g. `TaskRunCancel`, `TaskRunCancelByRun`,
+    /// `WorkflowRunEnding`, `StoppedByWorkflowCode`, `RefusedByRunLimit`).
+    pub fn cancelled(
+        task_run_id: Uuid,
+        retention_class_id: i16,
+        ended_by: AttemptEndedBy,
+        error_code: impl Into<String>,
+    ) -> Self {
+        Self {
+            task_run_id,
+            retention_class_id,
+            ended_by,
+            fence: None,
+            seat_end: None,
+            exit_facts: None,
+            key_digest: None,
+            codec_root: None,
+            kind: EndTaskRunKind::Cancelled {
+                error_code: error_code.into(),
+                error_message: None,
+                error_data: None,
+            },
+        }
+    }
+
+    /// Constructs a deadline expiration item (`ended_by = DeadlineExpiry`,
+    /// `outcome = DeadlinePassed`).
+    pub fn deadline_passed(
+        task_run_id: Uuid,
+        retention_class_id: i16,
+        fence: Option<AttemptFence>,
+        error_code: BuiltInCode,
+    ) -> Self {
+        Self {
+            task_run_id,
+            retention_class_id,
+            ended_by: AttemptEndedBy::DeadlineExpiry,
             fence,
-            result_json,
-            placement,
-        } => {
-            let (placement_kind, slot_wait_us) = (placement.kind_sql(), placement.slot_wait_us());
-            let bound = statement.bind().value(task_id).value(&fence.worker_id);
-            let bound = bound.value(&fence.claimed_at).value(result_json);
-            let bound = bound.value(&placement_kind).value(&slot_wait_us);
-            run_bound(target, log, bound.finish()).await
+            seat_end: None,
+            exit_facts: None,
+            key_digest: None,
+            codec_root: None,
+            kind: EndTaskRunKind::DeadlinePassed {
+                error_code: error_code.as_str().to_owned(),
+                error_message: None,
+            },
         }
-        TerminalizationCommand::ExpireOwnedClaim {
-            task_id,
-            fence,
-            result_json,
-            error_code,
-        } => {
-            let bound = statement.bind().value(task_id).value(&fence.worker_id);
-            run_bound(
-                target,
-                log,
-                bound.value(result_json).value(error_code).finish(),
-            )
-            .await
-        }
-        TerminalizationCommand::ExpirePendingTasks {
-            batch_size,
-            result_json,
-            error_code,
-        } => {
-            let batch_size = batch_size.get();
-            let bound = statement.bind().value(&batch_size).value(result_json);
-            run_bound(target, log, bound.value(error_code).finish()).await
-        }
-        TerminalizationCommand::CancelOwnedOrphan { task_id, fence }
-        | TerminalizationCommand::AbandonOwnedNode { task_id, fence } => {
-            let bound = statement.bind().value(task_id).value(&fence.worker_id);
-            run_bound(target, log, bound.value(&fence.claimed_at).finish()).await
-        }
-        TerminalizationCommand::CancelOwnedNode {
-            task_id,
-            fence,
-            accepts_requeued_pending,
-        } => {
-            let bound = statement.bind().value(task_id).value(&fence.worker_id);
-            let bound = bound
-                .value(&fence.claimed_at)
-                .value(accepts_requeued_pending);
-            run_bound(target, log, bound.finish()).await
-        }
-        TerminalizationCommand::CancelOrphanedTasks { batch_size } => {
-            let batch_size = batch_size.get();
-            run_bound(target, log, statement.bind().value(&batch_size).finish()).await
-        }
-        TerminalizationCommand::AbandonOwnedNodes { fence }
-        | TerminalizationCommand::CancelOwnedNodes { fence } => {
-            let (task_ids, generations) = (fence.task_ids(), fence.generations());
-            let worker_id = fence.worker_id();
-            let bound = statement.bind().value(&task_ids).value(&generations);
-            run_bound(target, log, bound.value(&worker_id).finish()).await
-        }
-        TerminalizationCommand::AbandonNodesOfPausedRuns { workflow_ids }
-        | TerminalizationCommand::CancelNodesOfCancelledRun { workflow_ids } => {
-            run_bound(target, log, statement.bind().value(workflow_ids).finish()).await
+    }
+
+    /// Attaches an explicit `key_digest` hint to avoid an extra lookup in `horsies_end_task_run`.
+    pub fn with_key_digest(mut self, key_digest: Option<Uuid>) -> Self {
+        self.key_digest = key_digest;
+        self
+    }
+
+    /// Sets an explicit run-tree root UUID for [`ValueCodec`] framing.
+    pub fn with_codec_root(mut self, root: Option<Uuid>) -> Self {
+        self.codec_root = root;
+        self
+    }
+}
+
+/// Execution options for [`end_task_run_batch`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EndBatchOptions {
+    /// Stored byte limit enforced on `result` and `error_data` after codec framing.
+    /// Defaults to [`STORED_VALUE_MAXIMUM`] (256 MiB).
+    pub stored_value_limit: usize,
+    /// Pool checkout class (defaults to [`CheckoutClass::Reserved`] so end writes
+    /// never wait behind the reserve gate).
+    pub checkout_class: CheckoutClass,
+}
+
+impl Default for EndBatchOptions {
+    fn default() -> Self {
+        Self {
+            stored_value_limit: STORED_VALUE_MAXIMUM,
+            checkout_class: CheckoutClass::Reserved,
         }
     }
 }
 
-/// Run one bound statement on `target`, bounded by the deadline of the
-/// target ([`run_command`]).
-async fn run_bound(
-    target: &mut StatementTarget<'_, '_>,
-    log: StatementLog,
-    bound: BoundStatement<'_>,
-) -> Result<Vec<Row>, BrokerError> {
-    log.log(bound.statement());
-    let rows = match target {
-        StatementTarget::Pool(pool) => {
-            pool.query(
-                CheckoutClass::Reserved,
-                &bound,
-                pool.worker_parent_work_deadline(),
-            )
-            .await?
-        }
-        StatementTarget::PoolWithin(pool, deadline) => {
-            query_within(pool, &bound, *deadline).await?
-        }
-        StatementTarget::Transaction(transaction, deadline) => {
-            transaction.query(&bound, *deadline).await?
-        }
-    };
-    Ok(rows)
-}
-
-/// The outcome of each row of the statement of `command`, read in the row
-/// shape of the command.
-fn decode_rows(
-    rows: &[Row],
-    command: &TerminalizationCommand,
-) -> Result<Vec<TerminalizationOutcome>, BrokerError> {
-    let operation = function_name_of(command);
-    rows.iter()
-        .map(|row| {
-            let outcome = match row_shape_of(command) {
-                RowShape::Outcome => decode_outcome_row(row),
-                RowShape::MovedTask => decode_moved_row(row).map(|moved| moved.outcome),
-            };
-            outcome.map_err(|e| BrokerError::TerminalizationContract(format!("{operation}: {e}")))
-        })
-        .collect()
-}
-
-/// Each row of the statement of a discovery batch, with the task name and
-/// the queue of the row that it moved, and each outcome logged
-/// ([`log_terminalization_outcome`]). Pure but for the log.
-///
-/// Errors: [`BrokerError::TerminalizationContract`] when a row breaks the
-/// wire contract of a discovery batch, or `command` is not one.
-fn decode_moved_outcomes(
-    rows: &[Row],
-    command: &TerminalizationCommand,
-) -> Result<Vec<MovedRow>, BrokerError> {
-    let operation = function_name_of(command);
-    match row_shape_of(command) {
-        RowShape::MovedTask => {}
-        RowShape::Outcome => {
-            return Err(BrokerError::TerminalizationContract(format!(
-                "{operation} reports no moved task: it is not a discovery batch"
-            )))
-        }
+impl EndBatchOptions {
+    /// Returns the effective stored-value byte cap clamped to `1..=STORED_VALUE_MAXIMUM`.
+    pub fn effective_stored_value_limit(self) -> usize {
+        self.stored_value_limit.clamp(1, STORED_VALUE_MAXIMUM)
     }
-    let moved = rows
-        .iter()
-        .map(|row| {
-            decode_moved_row(row)
-                .map_err(|e| BrokerError::TerminalizationContract(format!("{operation}: {e}")))
-        })
-        .collect::<Result<Vec<MovedRow>, BrokerError>>()?;
-    for row in &moved {
-        log_terminalization_outcome(operation, &row.outcome);
-    }
-    Ok(moved)
 }
 
-fn enforce_cardinality(
-    outcomes: Vec<TerminalizationOutcome>,
-    cardinality: Cardinality,
-    operation: &str,
-) -> Result<Vec<TerminalizationOutcome>, BrokerError> {
-    match cardinality {
-        Cardinality::ExactlyOne => {
-            if outcomes.len() != 1 {
-                return Err(BrokerError::TerminalizationContract(format!(
-                    "{operation}: expected exactly one outcome row, got {}",
-                    outcomes.len()
-                )));
+/// Per-item outcome returned by [`end_task_run_batch`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EndTaskRunItemOutcome {
+    /// The transition committed in this transaction.
+    Applied {
+        ended_at: DateTime<Utc>,
+        next_attempt: Option<i16>,
+        retry_due_at: Option<DateTime<Utc>>,
+        /// True when a `Completed` payload exceeded `stored_value_limit` and was
+        /// recorded as `Failed(RESULT_TOO_LARGE)` instead.
+        converted_to_result_too_large: bool,
+        /// True when `error_data` exceeded `stored_value_limit` and was dropped.
+        dropped_oversized_error_data: bool,
+    },
+    /// This caller's own fenced end or retry had already committed in an earlier
+    /// transaction (lost-reply reconciliation).
+    AlreadyApplied {
+        ended_at: DateTime<Utc>,
+        next_attempt: Option<i16>,
+        retry_due_at: Option<DateTime<Utc>>,
+    },
+    /// The caller no longer holds the claim generation for this attempt.
+    LostClaim { ended_at: Option<DateTime<Utc>> },
+    /// The row exists in a state that forbids this transition.
+    SourceStateConflict { ended_at: Option<DateTime<Utc>> },
+    /// No attempt entry, superseded attempt, end row, or task run exists.
+    TaskAbsent,
+    /// Required retention partition leaf does not exist; sibling items in the
+    /// batch were unaffected.
+    MissingLeaf { leaf_name: String },
+}
+
+impl EndTaskRunItemOutcome {
+    /// Whether this write applied (or reconciled) a retry transition rather than a terminal end.
+    pub const fn is_retry(&self) -> bool {
+        matches!(
+            self,
+            Self::Applied {
+                next_attempt: Some(_),
+                ..
+            } | Self::AlreadyApplied {
+                next_attempt: Some(_),
+                ..
             }
-            Ok(outcomes)
+        )
+    }
+
+    /// Whether the caller's write succeeded or was already durably applied.
+    pub const fn is_applied_or_already(&self) -> bool {
+        matches!(self, Self::Applied { .. } | Self::AlreadyApplied { .. })
+    }
+
+    /// Timestamp of the ended/superseded attempt when reported by PostgreSQL.
+    pub const fn ended_at(&self) -> Option<DateTime<Utc>> {
+        match self {
+            Self::Applied { ended_at, .. } | Self::AlreadyApplied { ended_at, .. } => {
+                Some(*ended_at)
+            }
+            Self::LostClaim { ended_at } | Self::SourceStateConflict { ended_at } => *ended_at,
+            Self::TaskAbsent | Self::MissingLeaf { .. } => None,
         }
-        Cardinality::IdKeyedBatch { expected } => reorder_by_ordinal(outcomes, expected, operation),
-        Cardinality::PerTransition => Ok(outcomes),
     }
 }
 
-/// Verify the ordinal contract and restore caller input order.
-///
-/// The exact ordinal set proves there is one answer per input and no answer
-/// for anything else; result order is then irrelevant.
-fn reorder_by_ordinal(
-    outcomes: Vec<TerminalizationOutcome>,
-    expected: usize,
-    operation: &str,
-) -> Result<Vec<TerminalizationOutcome>, BrokerError> {
-    let mut by_ordinal: Vec<Option<TerminalizationOutcome>> = vec![None; expected];
-    for outcome in outcomes {
-        let Some(ordinal) = outcome.ordinality() else {
-            return Err(BrokerError::TerminalizationContract(format!(
-                "{operation}: returned a row without ordinality"
-            )));
+/// Batch outcome returned by [`end_task_run_batch`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct EndTaskRunBatchOutcome {
+    /// Outcomes in exact caller input order.
+    pub results: Vec<(Uuid, EndTaskRunItemOutcome)>,
+    /// True if at least one item applied a write that may have owed notices.
+    pub emitted_notices: bool,
+    /// True if at least one item returned `AlreadyApplied`, triggering
+    /// `horsies_commit_waits_for_replication()` before `COMMIT`.
+    pub waited_for_replication: bool,
+}
+
+/// Errors validating or executing an end batch.
+#[derive(Debug, thiserror::Error)]
+pub enum TerminalizationError {
+    #[error("end batch has {actual} items, exceeding maximum of {maximum}")]
+    BatchTooLarge { actual: usize, maximum: usize },
+    #[error("end batch contains duplicate task_run_id {task_run_id}")]
+    DuplicateTaskRunId { task_run_id: Uuid },
+    #[error("task_run_id {task_run_id} with ended_by {ended_by} requires an attempt fence")]
+    MissingFence {
+        task_run_id: Uuid,
+        ended_by: AttemptEndedBy,
+    },
+    #[error("fence task_run_id {fence_task_run_id} does not match item task_run_id {expected}")]
+    FenceTaskRunIdMismatch {
+        expected: Uuid,
+        fence_task_run_id: Uuid,
+    },
+    #[error("task_run_id {task_run_id} with ended_by {ended_by} requires a seat end code")]
+    MissingSeatEnd {
+        task_run_id: Uuid,
+        ended_by: AttemptEndedBy,
+    },
+    #[error("invalid exit facts for task_run_id {task_run_id}: {source}")]
+    ExitFacts {
+        task_run_id: Uuid,
+        #[source]
+        source: ExitFactsError,
+    },
+    #[error("invalid error_code {code:?} for task_run_id {task_run_id}")]
+    InvalidErrorCode { task_run_id: Uuid, code: String },
+    #[error("retry delay for task_run_id {task_run_id} exceeds i64 microsecond range")]
+    RetryDelayOverflow { task_run_id: Uuid },
+    #[error(
+        "next_suspect_count {got} for task_run_id {task_run_id} must be in 0..={MAX_SUSPECT_COUNT}"
+    )]
+    SuspectCountOutOfRange { task_run_id: Uuid, got: i16 },
+    #[error("value codec failed for task_run_id {task_run_id}: {source}")]
+    ValueCodec {
+        task_run_id: Uuid,
+        #[source]
+        source: ValueCodecError,
+    },
+    #[error("end row decode failed for task_run_id {task_run_id}: {source}")]
+    Decode {
+        task_run_id: Uuid,
+        #[source]
+        source: AttemptEndDecodeError,
+    },
+    #[error(transparent)]
+    Broker(#[from] BrokerError),
+}
+
+impl From<StatementFailure> for TerminalizationError {
+    fn from(failure: StatementFailure) -> Self {
+        Self::Broker(BrokerError::Statement(failure))
+    }
+}
+
+impl From<RowDecodeError> for TerminalizationError {
+    fn from(error: RowDecodeError) -> Self {
+        Self::Broker(BrokerError::RowDecode(error))
+    }
+}
+
+/// Truncates `text` on a valid UTF-8 character boundary so its byte length is
+/// at most `max_bytes`.
+pub fn truncate_utf8_to_bytes(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_owned();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_owned()
+}
+
+struct PreparedEndItem {
+    input_index: usize,
+    task_run_id: Uuid,
+    retention_class_id: i16,
+    ended_by: i16,
+    outcome: i16,
+    worker_id: Option<i32>,
+    claim_generation: Option<i64>,
+    attempt: Option<i16>,
+    ended_how: Option<i16>,
+    exit_kind: Option<i16>,
+    exit_value: Option<i32>,
+    error_code: Option<String>,
+    error_message: Option<String>,
+    result: Option<Vec<u8>>,
+    error_data: Option<Vec<u8>>,
+    retry: bool,
+    retry_delay_us: Option<i64>,
+    retry_route_id: Option<i32>,
+    next_suspect_count: Option<i16>,
+    key_digest: Option<Uuid>,
+    converted_to_result_too_large: bool,
+    dropped_oversized_error_data: bool,
+}
+
+fn prepare_items(
+    codec: Option<&dyn ValueCodec>,
+    items: &[EndTaskRunItem],
+    options: EndBatchOptions,
+) -> Result<Vec<PreparedEndItem>, TerminalizationError> {
+    if items.len() > END_BATCH_MAXIMUM {
+        return Err(TerminalizationError::BatchTooLarge {
+            actual: items.len(),
+            maximum: END_BATCH_MAXIMUM,
+        });
+    }
+
+    let effective_limit = options.effective_stored_value_limit();
+    let error_data_limit = effective_limit.min(STORED_WRAPPER_MAXIMUM);
+    let mut seen_ids = HashSet::with_capacity(items.len());
+    let mut prepared = Vec::with_capacity(items.len());
+
+    for (input_index, item) in items.iter().enumerate() {
+        if !seen_ids.insert(item.task_run_id) {
+            return Err(TerminalizationError::DuplicateTaskRunId {
+                task_run_id: item.task_run_id,
+            });
+        }
+
+        if let Some(fence) = item.fence {
+            if fence.task_run_id != item.task_run_id {
+                return Err(TerminalizationError::FenceTaskRunIdMismatch {
+                    expected: item.task_run_id,
+                    fence_task_run_id: fence.task_run_id,
+                });
+            }
+        }
+
+        let requires_fence = matches!(
+            item.ended_by,
+            AttemptEndedBy::Worker | AttemptEndedBy::Recovery
+        );
+        if requires_fence && item.fence.is_none() {
+            return Err(TerminalizationError::MissingFence {
+                task_run_id: item.task_run_id,
+                ended_by: item.ended_by,
+            });
+        }
+        if requires_fence && item.seat_end.is_none() {
+            return Err(TerminalizationError::MissingSeatEnd {
+                task_run_id: item.task_run_id,
+                ended_by: item.ended_by,
+            });
+        }
+
+        if let Some(seat_end) = item.seat_end {
+            ExitFacts::validate_for_seat_end(item.exit_facts, seat_end).map_err(|source| {
+                TerminalizationError::ExitFacts {
+                    task_run_id: item.task_run_id,
+                    source,
+                }
+            })?;
+        } else if let Some(facts) = item.exit_facts {
+            facts
+                .validate()
+                .map_err(|source| TerminalizationError::ExitFacts {
+                    task_run_id: item.task_run_id,
+                    source,
+                })?;
+        }
+
+        let (worker_id, claim_generation, attempt) = match item.fence {
+            Some(f) => (Some(f.worker_id), Some(f.claim_generation), Some(f.attempt)),
+            None => (None, None, None),
         };
-        if ordinal < 1 || ordinal as usize > expected {
-            return Err(BrokerError::TerminalizationContract(format!(
-                "{operation}: ordinal {ordinal} outside expected set 1..={expected}"
-            )));
-        }
-        let slot = &mut by_ordinal[(ordinal - 1) as usize];
-        if slot.is_some() {
-            return Err(BrokerError::TerminalizationContract(format!(
-                "{operation}: returned duplicate ordinality {ordinal}"
-            )));
-        }
-        *slot = Some(outcome);
+        let (exit_kind, exit_value) = match item.exit_facts {
+            Some(f) => (Some(f.kind.to_db_code()), f.value),
+            None => (None, None),
+        };
+        let codec_root = item.codec_root.unwrap_or(item.task_run_id);
+
+        let mut converted_to_result_too_large = false;
+        let mut dropped_oversized_error_data = false;
+
+        let (
+            outcome,
+            error_code,
+            error_message,
+            result,
+            error_data,
+            retry,
+            retry_delay_us,
+            retry_route_id,
+            next_suspect_count,
+        ) = match &item.kind {
+            EndTaskRunKind::Completed { result } => match result {
+                Some(plain) => {
+                    let ctx = CodecContext::new(CodecRole::Output, codec_root);
+                    match encode_stored_bytes(codec, plain, &ctx, Some(effective_limit)) {
+                        Ok(encoded) => (
+                            RunEndKind::Completed.to_db_code(),
+                            None,
+                            None,
+                            Some(encoded),
+                            None,
+                            false,
+                            None,
+                            None,
+                            None,
+                        ),
+                        Err(ValueCodecError::StoredSizeExceeded { actual, limit, .. }) => {
+                            converted_to_result_too_large = true;
+                            (
+                                RunEndKind::Failed.to_db_code(),
+                                Some(BuiltInCode::ResultTooLarge.as_str().to_owned()),
+                                Some(format!(
+                                    "task output ({actual} bytes) exceeded stored value limit of {limit} bytes"
+                                )),
+                                None,
+                                None,
+                                false,
+                                None,
+                                None,
+                                None,
+                            )
+                        }
+                        Err(source) => {
+                            return Err(TerminalizationError::ValueCodec {
+                                task_run_id: item.task_run_id,
+                                source,
+                            });
+                        }
+                    }
+                }
+                None => (
+                    RunEndKind::Completed.to_db_code(),
+                    None,
+                    None,
+                    None,
+                    None,
+                    false,
+                    None,
+                    None,
+                    None,
+                ),
+            },
+            EndTaskRunKind::Failed {
+                error_code,
+                error_message,
+                error_data,
+                retry,
+            } => {
+                validate_error_code(item.task_run_id, error_code)?;
+                let encoded_err_data = encode_optional_error_data(
+                    codec,
+                    item.task_run_id,
+                    codec_root,
+                    error_data.as_deref(),
+                    error_data_limit,
+                    &mut dropped_oversized_error_data,
+                )?;
+                let truncated_msg = error_message
+                    .as_deref()
+                    .map(|m| truncate_utf8_to_bytes(m, ERROR_MESSAGE_MAXIMUM));
+                let (do_retry, delay_us, route_id, suspect) = match retry {
+                    Some(r) => {
+                        if let Some(s) = r.next_suspect_count {
+                            if s < 0 || s > i16::from(MAX_SUSPECT_COUNT) {
+                                return Err(TerminalizationError::SuspectCountOutOfRange {
+                                    task_run_id: item.task_run_id,
+                                    got: s,
+                                });
+                            }
+                        }
+                        let us = i64::try_from(r.delay.as_micros()).map_err(|_| {
+                            TerminalizationError::RetryDelayOverflow {
+                                task_run_id: item.task_run_id,
+                            }
+                        })?;
+                        (true, Some(us), r.retry_route_id, r.next_suspect_count)
+                    }
+                    None => (false, None, None, None),
+                };
+                (
+                    RunEndKind::Failed.to_db_code(),
+                    Some(error_code.clone()),
+                    truncated_msg,
+                    None,
+                    encoded_err_data,
+                    do_retry,
+                    delay_us,
+                    route_id,
+                    suspect,
+                )
+            }
+            EndTaskRunKind::Cancelled {
+                error_code,
+                error_message,
+                error_data,
+            } => {
+                validate_error_code(item.task_run_id, error_code)?;
+                let encoded_err_data = encode_optional_error_data(
+                    codec,
+                    item.task_run_id,
+                    codec_root,
+                    error_data.as_deref(),
+                    error_data_limit,
+                    &mut dropped_oversized_error_data,
+                )?;
+                let truncated_msg = error_message
+                    .as_deref()
+                    .map(|m| truncate_utf8_to_bytes(m, ERROR_MESSAGE_MAXIMUM));
+                (
+                    RunEndKind::Cancelled.to_db_code(),
+                    Some(error_code.clone()),
+                    truncated_msg,
+                    None,
+                    encoded_err_data,
+                    false,
+                    None,
+                    None,
+                    None,
+                )
+            }
+            EndTaskRunKind::DeadlinePassed {
+                error_code,
+                error_message,
+            } => {
+                validate_error_code(item.task_run_id, error_code)?;
+                let truncated_msg = error_message
+                    .as_deref()
+                    .map(|m| truncate_utf8_to_bytes(m, ERROR_MESSAGE_MAXIMUM));
+                (
+                    RunEndKind::DeadlinePassed.to_db_code(),
+                    Some(error_code.clone()),
+                    truncated_msg,
+                    None,
+                    None,
+                    false,
+                    None,
+                    None,
+                    None,
+                )
+            }
+        };
+
+        prepared.push(PreparedEndItem {
+            input_index,
+            task_run_id: item.task_run_id,
+            retention_class_id: item.retention_class_id,
+            ended_by: item.ended_by.to_db_code(),
+            outcome,
+            worker_id,
+            claim_generation,
+            attempt,
+            ended_how: item.seat_end.map(SeatEndCode::to_db_code),
+            exit_kind,
+            exit_value,
+            error_code,
+            error_message,
+            result,
+            error_data,
+            retry,
+            retry_delay_us,
+            retry_route_id,
+            next_suspect_count,
+            key_digest: item.key_digest,
+            converted_to_result_too_large,
+            dropped_oversized_error_data,
+        });
     }
-    let mut ordered = Vec::with_capacity(expected);
-    for (index, slot) in by_ordinal.into_iter().enumerate() {
-        match slot {
-            Some(outcome) => ordered.push(outcome),
-            None => {
-                return Err(BrokerError::TerminalizationContract(format!(
-                    "{operation}: ordinal set does not match its input: \
-                     missing ordinal {}",
-                    index + 1
-                )));
+
+    Ok(prepared)
+}
+
+fn validate_error_code(task_run_id: Uuid, code: &str) -> Result<(), TerminalizationError> {
+    if code.is_empty() || code.len() > 255 {
+        return Err(TerminalizationError::InvalidErrorCode {
+            task_run_id,
+            code: code.to_owned(),
+        });
+    }
+    Ok(())
+}
+
+fn encode_optional_error_data(
+    codec: Option<&dyn ValueCodec>,
+    task_run_id: Uuid,
+    codec_root: Uuid,
+    plain: Option<&[u8]>,
+    effective_limit: usize,
+    dropped_flag: &mut bool,
+) -> Result<Option<Vec<u8>>, TerminalizationError> {
+    let Some(bytes) = plain else {
+        return Ok(None);
+    };
+    let ctx = CodecContext::new(CodecRole::ErrorData, codec_root);
+    match encode_stored_bytes(codec, bytes, &ctx, Some(effective_limit)) {
+        Ok(encoded) => Ok(Some(encoded)),
+        Err(ValueCodecError::StoredSizeExceeded { .. }) => {
+            *dropped_flag = true;
+            Ok(None)
+        }
+        Err(source) => Err(TerminalizationError::ValueCodec {
+            task_run_id,
+            source,
+        }),
+    }
+}
+
+/// Executes a unified end batch (up to [`END_BATCH_MAXIMUM`] items) inside an
+/// existing `READ COMMITTED` transaction without committing it.
+///
+/// The caller is responsible for committing the transaction and poking
+/// [`NoticePump`] when `outcome.emitted_notices` is true.
+pub async fn end_task_run_batch_in_tx(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    codec: Option<&dyn ValueCodec>,
+    items: &[EndTaskRunItem],
+    options: EndBatchOptions,
+    deadline: WorkDeadline,
+) -> Result<EndTaskRunBatchOutcome, TerminalizationError> {
+    if items.is_empty() {
+        return Ok(EndTaskRunBatchOutcome::default());
+    }
+
+    let mut prepared = prepare_items(codec, items, options)?;
+
+    // Step 1: Peek live queue rows to collect advisory lock keys, retry routes,
+    // and which items will insert into partitioned end/superseded tables.
+    let all_ids: Vec<Uuid> = prepared.iter().map(|p| p.task_run_id).collect();
+    let peek_stmt = PEEK_END_BATCH_METADATA.bind().value(&all_ids).finish();
+    let peek_rows = query_in(tx, log, &peek_stmt, deadline).await?;
+
+    struct PeekedRow {
+        route_id: i32,
+        priority: i16,
+    }
+
+    let mut peeked: HashMap<Uuid, PeekedRow> = HashMap::with_capacity(peek_rows.len());
+    let mut wf_lock_keys: BTreeSet<i32> = BTreeSet::new();
+    let mut limit_lock_keys: Vec<i32> = Vec::new();
+    for row in &peek_rows {
+        let task_run_id: Uuid = column(row, &PEEK_END_BATCH_METADATA, "task_run_id")?;
+        let route_id: i32 = column(row, &PEEK_END_BATCH_METADATA, "route_id")?;
+        let priority: i16 = column(row, &PEEK_END_BATCH_METADATA, "priority")?;
+        let wf_key: Option<i32> = column(row, &PEEK_END_BATCH_METADATA, "wf_lock_key")?;
+        let limit_key: Option<i32> = column(row, &PEEK_END_BATCH_METADATA, "limit_lock_key")?;
+        peeked.insert(task_run_id, PeekedRow { route_id, priority });
+        if let Some(k) = wf_key {
+            wf_lock_keys.insert(k);
+        }
+        if let Some(k) = limit_key {
+            limit_lock_keys.push(k);
+        }
+    }
+
+    // Step 2: Acquire advisory locks in global lock order:
+    // workflow run shared locks (1213354823) BEFORE run-limit key locks (1213354828).
+    if !wf_lock_keys.is_empty() {
+        let sorted_wf: Vec<i32> = wf_lock_keys.into_iter().collect();
+        let lock_stmt = ACQUIRE_WORKFLOW_SHARED_LOCKS
+            .bind()
+            .value(&LOCK_NS_WORKFLOW_RUN)
+            .value(&sorted_wf)
+            .finish();
+        let _ = query_in(tx, log, &lock_stmt, deadline).await?;
+    }
+    if !limit_lock_keys.is_empty() {
+        acquire_limit_key_locks(tx, log, &limit_lock_keys, deadline).await?;
+    }
+
+    // Step 3: Batch-check retention partition leaf existence for all items currently
+    // present in horsies_attempt_queue so a single missing leaf never aborts sibling items.
+    let class_ids: Vec<i16> = {
+        let mut set = BTreeSet::new();
+        for item in &prepared {
+            if peeked.contains_key(&item.task_run_id) {
+                set.insert(item.retention_class_id);
+            }
+        }
+        set.into_iter().collect()
+    };
+    let class_meta = if class_ids.is_empty() {
+        HashMap::new()
+    } else {
+        load_retention_classes_in(tx, log, &class_ids, deadline).await?
+    };
+    let mut required_leaves_by_item: HashMap<Uuid, Vec<String>> = HashMap::new();
+    let mut unique_leaf_names: BTreeSet<String> = BTreeSet::new();
+
+    for item in &prepared {
+        if !peeked.contains_key(&item.task_run_id) {
+            continue;
+        }
+        if let Some(&meta) = class_meta.get(&item.retention_class_id) {
+            let mut leaves = Vec::with_capacity(2);
+            let ends_leaf = retention_leaf_name(
+                "horsies_task_run_ends",
+                item.task_run_id,
+                item.retention_class_id,
+                meta,
+            )?;
+            unique_leaf_names.insert(ends_leaf.clone());
+            leaves.push(ends_leaf);
+
+            if item.retry {
+                let sup_leaf = retention_leaf_name(
+                    "horsies_task_run_superseded_attempts",
+                    item.task_run_id,
+                    item.retention_class_id,
+                    meta,
+                )?;
+                unique_leaf_names.insert(sup_leaf.clone());
+                leaves.push(sup_leaf);
+            }
+            required_leaves_by_item.insert(item.task_run_id, leaves);
+        }
+    }
+
+    let mut leaf_exists: HashMap<String, bool> = HashMap::with_capacity(unique_leaf_names.len());
+    if !unique_leaf_names.is_empty() {
+        let leaf_list: Vec<String> = unique_leaf_names.into_iter().collect();
+        let leaf_stmt = CHECK_LEAVES_EXIST.bind().value(&leaf_list).finish();
+        let leaf_rows = query_in(tx, log, &leaf_stmt, deadline).await?;
+        for row in &leaf_rows {
+            let name: String = column(row, &CHECK_LEAVES_EXIST, "leaf_name")?;
+            let exists: bool = column(row, &CHECK_LEAVES_EXIST, "exists")?;
+            leaf_exists.insert(name, exists);
+        }
+    }
+
+    // Step 4: Pre-insert distinct retry (route_id, priority) pairs in ascending
+    // order so concurrent retry batches cannot deadlock on horsies_route_priorities.
+    let mut retry_route_priorities: BTreeSet<(i32, i16)> = BTreeSet::new();
+    for item in &prepared {
+        if item.retry {
+            if let Some(p) = peeked.get(&item.task_run_id) {
+                let target_route = item.retry_route_id.unwrap_or(p.route_id);
+                retry_route_priorities.insert((target_route, p.priority));
             }
         }
     }
-    Ok(ordered)
-}
-
-/// Emit the operation and what it reported through one tracing boundary.
-///
-/// Applied transitions are debug-level steady-state traffic. Every refusal
-/// or replay is warning-level because its evidence is the only race
-/// diagnosis that will ever exist for that moment.
-pub fn log_terminalization_outcome(operation: &str, outcome: &TerminalizationOutcome) {
-    match outcome {
-        TerminalizationOutcome::Applied {
-            task_id,
-            ordinality,
-            terminal_at,
-            kind,
-            observed,
-        } => {
-            tracing::debug!(
-                target: TERMINALIZATION_OUTCOME,
-                operation,
-                %task_id,
-                ?ordinality,
-                %terminal_at,
-                kind = kind.as_str(),
-                ?observed,
-                "terminalization applied"
-            );
+    if !retry_route_priorities.is_empty() {
+        let mut routes = Vec::with_capacity(retry_route_priorities.len());
+        let mut priorities = Vec::with_capacity(retry_route_priorities.len());
+        for (r, p) in retry_route_priorities {
+            routes.push(r);
+            priorities.push(p);
         }
-        TerminalizationOutcome::AlreadyApplied {
-            task_id,
-            ordinality,
-            terminal_at,
-            kind,
-            observed,
-        } => {
-            tracing::warn!(
-                target: TERMINALIZATION_OUTCOME,
-                operation,
-                %task_id,
-                ?ordinality,
-                %terminal_at,
-                kind = kind.as_str(),
-                ?observed,
-                "terminalization already applied"
-            );
-        }
-        TerminalizationOutcome::LostClaim {
-            task_id,
-            ordinality,
-            observed,
-        } => {
-            tracing::warn!(
-                target: TERMINALIZATION_OUTCOME,
-                operation,
-                %task_id,
-                ?ordinality,
-                ?observed,
-                "terminalization lost claim"
-            );
-        }
-        TerminalizationOutcome::SourceStateConflict {
-            task_id,
-            ordinality,
-            observed,
-            evidence,
-        } => {
-            tracing::warn!(
-                target: TERMINALIZATION_OUTCOME,
-                operation,
-                %task_id,
-                ?ordinality,
-                ?observed,
-                ?evidence,
-                "terminalization source-state conflict"
-            );
-        }
-        TerminalizationOutcome::TaskAbsent {
-            task_id,
-            ordinality,
-        } => {
-            tracing::warn!(
-                target: TERMINALIZATION_OUTCOME,
-                operation,
-                %task_id,
-                ?ordinality,
-                "terminalization task absent"
-            );
-        }
+        let rp_stmt = PREINSERT_ROUTE_PRIORITIES
+            .bind()
+            .value(&routes)
+            .value(&priorities)
+            .finish();
+        let _ = query_in(tx, log, &rp_stmt, deadline).await?;
     }
+
+    // Step 5: Execute horsies_end_task_run in ascending task_run_id order.
+    prepared.sort_by_key(|p| p.task_run_id);
+
+    let mut indexed_results: BTreeMap<usize, (Uuid, EndTaskRunItemOutcome)> = BTreeMap::new();
+    let mut emitted_notices = false;
+    let mut waited_for_replication = false;
+
+    for item in &prepared {
+        if let Some(leaves) = required_leaves_by_item.get(&item.task_run_id) {
+            if let Some(missing) = leaves
+                .iter()
+                .find(|leaf| !leaf_exists.get(*leaf).copied().unwrap_or(false))
+            {
+                indexed_results.insert(
+                    item.input_index,
+                    (
+                        item.task_run_id,
+                        EndTaskRunItemOutcome::MissingLeaf {
+                            leaf_name: missing.clone(),
+                        },
+                    ),
+                );
+                continue;
+            }
+        }
+
+        let err_code_ref = item.error_code.as_deref();
+        let err_msg_ref = item.error_message.as_deref();
+        let result_ref = item.result.as_deref();
+        let err_data_ref = item.error_data.as_deref();
+
+        let stmt = CALL_END_TASK_RUN
+            .bind()
+            .value(&item.task_run_id)
+            .value(&item.retention_class_id)
+            .value(&item.ended_by)
+            .value(&item.outcome)
+            .value(&item.worker_id)
+            .value(&item.claim_generation)
+            .value(&item.attempt)
+            .value(&item.ended_how)
+            .value(&item.exit_kind)
+            .value(&item.exit_value)
+            .value(&err_code_ref)
+            .value(&err_msg_ref)
+            .value(&result_ref)
+            .value(&err_data_ref)
+            .value(&item.retry)
+            .value(&item.retry_delay_us)
+            .value(&item.retry_route_id)
+            .value(&item.next_suspect_count)
+            .value(&item.key_digest)
+            .finish();
+
+        let rows = query_in(tx, log, &stmt, deadline).await?;
+        let row = one_row(rows, &CALL_END_TASK_RUN)?;
+        let decoded =
+            AttemptEndOutcome::decode_row(&row).map_err(|source| TerminalizationError::Decode {
+                task_run_id: item.task_run_id,
+                source,
+            })?;
+
+        let outcome = match decoded {
+            AttemptEndOutcome::Applied {
+                ended_at,
+                next_attempt,
+                retry_due_at,
+            } => {
+                emitted_notices = true;
+                EndTaskRunItemOutcome::Applied {
+                    ended_at,
+                    next_attempt,
+                    retry_due_at,
+                    converted_to_result_too_large: item.converted_to_result_too_large,
+                    dropped_oversized_error_data: item.dropped_oversized_error_data,
+                }
+            }
+            AttemptEndOutcome::AlreadyApplied {
+                ended_at,
+                next_attempt,
+                retry_due_at,
+            } => {
+                waited_for_replication = true;
+                EndTaskRunItemOutcome::AlreadyApplied {
+                    ended_at,
+                    next_attempt,
+                    retry_due_at,
+                }
+            }
+            AttemptEndOutcome::LostClaim { ended_at } => {
+                EndTaskRunItemOutcome::LostClaim { ended_at }
+            }
+            AttemptEndOutcome::SourceStateConflict { ended_at } => {
+                EndTaskRunItemOutcome::SourceStateConflict { ended_at }
+            }
+            AttemptEndOutcome::TaskAbsent => EndTaskRunItemOutcome::TaskAbsent,
+        };
+
+        indexed_results.insert(item.input_index, (item.task_run_id, outcome));
+    }
+
+    if waited_for_replication {
+        let _ = query_in(
+            tx,
+            log,
+            &COMMIT_WAITS_FOR_REPLICATION.bind().finish(),
+            deadline,
+        )
+        .await?;
+    }
+
+    Ok(EndTaskRunBatchOutcome {
+        results: indexed_results.into_values().collect(),
+        emitted_notices,
+        waited_for_replication,
+    })
 }
 
-/// Run a command as one statement alone on `pool` and decode everything it
-/// reports.
+/// Executes a unified end batch (up to [`END_BATCH_MAXIMUM`] = 64 items) in one
+/// synchronous `READ COMMITTED` transaction on `pool` via `horsies_end_task_run`.
 ///
-/// The statement is its own transaction: it commits when it returns, and its
-/// locks end with it. The checkout is reserved work; the checkout and the
-/// statement share one deadline of a unit of the worker parent
-/// ([`CorePool::worker_parent_work_deadline`]). Each outcome is logged
-/// ([`log_terminalization_outcome`]).
-///
-/// Errors: [`BrokerError::Statement`] (nothing sent, refused by the server,
-/// or an unknown outcome); [`BrokerError::TerminalizationContract`] when a
-/// row or the row count breaks the wire contract. After `OutcomeUnknown` the
-/// same command sent again reports a committed transition as
-/// `AlreadyApplied`.
-pub(crate) async fn terminalize(
+/// Restores caller input order in [`EndTaskRunBatchOutcome::results`] and pokes
+/// `notice_pump` after commit when any item applied.
+pub async fn end_task_run_batch(
     pool: &CorePool,
     log: StatementLog,
-    command: &TerminalizationCommand,
-) -> Result<Vec<TerminalizationOutcome>, BrokerError> {
-    let rows = run_command(&mut StatementTarget::Pool(pool), log, command).await?;
-    decode_outcomes(&rows, command)
-}
+    codec: Option<&dyn ValueCodec>,
+    items: &[EndTaskRunItem],
+    options: EndBatchOptions,
+    notice_pump: Option<&Arc<OpenPools>>,
+) -> Result<EndTaskRunBatchOutcome, TerminalizationError> {
+    if items.is_empty() {
+        return Ok(EndTaskRunBatchOutcome::default());
+    }
 
-/// [`terminalize`] as a child write within `deadline`
-/// ([`crate::broker::child_writes::query_within`]): the checkout and the
-/// statement end by it, and a statement past its time gets a cancel
-/// request.
-///
-/// Errors: as [`terminalize`]; [`BrokerError::Statement`] with nothing sent
-/// when `deadline` passed first, and refused when the cancel at the bound
-/// ended the statement (nothing committed).
-pub(crate) async fn terminalize_within(
-    pool: &CorePool,
-    log: StatementLog,
-    command: &TerminalizationCommand,
-    deadline: WorkDeadline,
-) -> Result<Vec<TerminalizationOutcome>, BrokerError> {
-    let rows = run_command(
-        &mut StatementTarget::PoolWithin(pool, deadline),
-        log,
-        command,
-    )
-    .await?;
-    decode_outcomes(&rows, command)
-}
+    // Validate & encode before checking out a connection so validation errors
+    // never touch the database.
+    let _ = prepare_items(codec, items, options)?;
 
-/// Run a discovery batch in a transaction of its own on `pool` and commit it
-/// only when `accept` accepts every row it reports, each with the task name
-/// and the queue of the row that it moved ([`MovedRow`]). Returns what
-/// `accept` returns.
-///
-/// The checkout (reserved work), `BEGIN`, the statement and `COMMIT` share
-/// one deadline of a unit of the worker parent: two round trips more than
-/// [`terminalize`]. Each outcome is logged
-/// ([`log_terminalization_outcome`]) before `accept` reads it.
-///
-/// Errors (nothing committed, except after a `COMMIT` whose reply was lost):
-/// - [`BrokerError::Statement`]: the checkout, `BEGIN`, the statement,
-///   `COMMIT` or `ROLLBACK` failed. After a failed statement the connection
-///   is discarded and the server rolls the transaction back.
-///   `OutcomeUnknown` at `COMMIT`: the transaction may have committed.
-/// - [`BrokerError::TerminalizationContract`] when a row breaks the wire
-///   contract of a discovery batch, or `command` is not one; the
-///   transaction is rolled back.
-/// - The error of `accept`; the transaction is rolled back.
-pub(crate) async fn terminalize_moved_and_commit_if<T>(
-    pool: &CorePool,
-    log: StatementLog,
-    command: &TerminalizationCommand,
-    accept: impl FnOnce(&[MovedRow]) -> Result<T, BrokerError>,
-) -> Result<T, BrokerError> {
     let deadline = pool.worker_parent_work_deadline();
-    let mut connection = pool
-        .checkout_before(CheckoutClass::Reserved, deadline)
+    let mut conn = pool
+        .checkout_before(options.checkout_class, deadline)
         .await
         .map_err(|cause| {
             BrokerError::Statement(StatementFailure::NotSent {
-                statement: statement_of(command).name(),
+                statement: CALL_END_TASK_RUN.name(),
                 cause: NotSentCause::Checkout(cause),
             })
         })?;
-    let mut transaction = connection
-        .begin(IsolationLevel::ServerDefault, deadline)
-        .await?;
-    // A failed statement leaves the transaction aborted or its connection
-    // discarded: the transaction drops at the return, and nothing commits.
-    let rows = run_command(
-        &mut StatementTarget::Transaction(&mut transaction, deadline),
-        log,
-        command,
-    )
-    .await?;
-    match decode_moved_outcomes(&rows, command).and_then(|moved| accept(&moved)) {
-        Ok(accepted) => {
-            transaction.commit(deadline).await?;
-            Ok(accepted)
-        }
-        Err(refused) => {
-            roll_back(transaction, deadline).await?;
-            Err(refused)
-        }
-    }
-}
+    let mut tx = conn
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .map_err(BrokerError::Statement)?;
 
-/// Run a discovery batch in the caller's open transaction on a core
-/// connection, within `deadline`, the deadline of the caller's unit, and read
-/// every row it reports, each with the task name and the queue of the row
-/// that it moved ([`MovedRow`]). The caller commits or rolls back; a
-/// statement that fails leaves the transaction aborted, so nothing of it
-/// commits. Each outcome is logged ([`log_terminalization_outcome`]).
-///
-/// Errors: [`BrokerError::Statement`]; [`BrokerError::TerminalizationContract`]
-/// when a row breaks the wire contract of a discovery batch, or `command` is
-/// not one.
-pub(crate) async fn terminalize_moved_in_core_transaction(
-    transaction: &mut crate::db::Transaction<'_>,
-    log: StatementLog,
-    command: &TerminalizationCommand,
-    deadline: WorkDeadline,
-) -> Result<Vec<MovedRow>, BrokerError> {
-    let rows = run_command(
-        &mut StatementTarget::Transaction(transaction, deadline),
-        log,
-        command,
-    )
-    .await?;
-    decode_moved_outcomes(&rows, command)
-}
-
-/// Decode every row of a command's statement, enforce the cardinality of the
-/// command, and log each outcome ([`log_terminalization_outcome`]). Pure but
-/// for the log.
-///
-/// Errors: [`BrokerError::TerminalizationContract`] when a row or the row
-/// count breaks the wire contract.
-fn decode_outcomes(
-    rows: &[Row],
-    command: &TerminalizationCommand,
-) -> Result<Vec<TerminalizationOutcome>, BrokerError> {
-    let operation = function_name_of(command);
-    let outcomes = enforce_cardinality(
-        decode_rows(rows, command)?,
-        cardinality_of(command),
-        operation,
-    )?;
-    for outcome in &outcomes {
-        log_terminalization_outcome(operation, outcome);
-    }
-    Ok(outcomes)
-}
-
-/// [`terminalize`] for tests that hold a test pool: the command runs on a
-/// main core pool on the same database, built for the call and closed after
-/// it, so a test call site keeps its form.
-#[cfg(test)]
-pub(crate) mod on_test_pool {
-    use super::{
-        decode_outcomes, statement_of, BrokerError, StatementLog, TerminalizationCommand,
-        TerminalizationOutcome,
-    };
-    use crate::test_support::sql::{self, TestDatabaseUrl, TestTransaction};
-
-    /// Why [`terminalize_in_transaction`] failed.
-    #[derive(Debug)]
-    pub(crate) enum InTransactionError {
-        /// The server refused the statement, or the session failed. The
-        /// transaction is aborted.
-        Database(sql::Error),
-        /// A row or the row count broke the wire contract
-        /// ([`BrokerError::TerminalizationContract`]).
-        Contract(BrokerError),
-    }
-
-    /// The statement of `command` with its values, on the test client.
-    fn bound_query(command: &TerminalizationCommand) -> sql::Query<'_> {
-        let query = sql::query(statement_of(command).sql());
-        match command {
-            TerminalizationCommand::CompleteTaskFused {
-                task_id,
-                fence,
-                result_json,
-                placement,
-            } => query
-                .bind(task_id)
-                .bind(&fence.worker_id)
-                .bind(fence.claimed_at)
-                .bind(result_json)
-                .bind(placement.kind_sql())
-                .bind(placement.slot_wait_us()),
-            TerminalizationCommand::ExpireOwnedClaim {
-                task_id,
-                fence,
-                result_json,
-                error_code,
-            } => query
-                .bind(task_id)
-                .bind(&fence.worker_id)
-                .bind(result_json)
-                .bind(error_code),
-            TerminalizationCommand::ExpirePendingTasks {
-                batch_size,
-                result_json,
-                error_code,
-            } => query
-                .bind(batch_size.get())
-                .bind(result_json)
-                .bind(error_code),
-            TerminalizationCommand::CancelOwnedOrphan { task_id, fence }
-            | TerminalizationCommand::AbandonOwnedNode { task_id, fence } => query
-                .bind(task_id)
-                .bind(&fence.worker_id)
-                .bind(fence.claimed_at),
-            TerminalizationCommand::CancelOrphanedTasks { batch_size } => {
-                query.bind(batch_size.get())
+    let outcome =
+        match end_task_run_batch_in_tx(&mut tx, log, codec, items, options, deadline).await {
+            Ok(outcome) => outcome,
+            Err(err) => {
+                let _ = tx.rollback(deadline).await;
+                return Err(err);
             }
-            TerminalizationCommand::AbandonOwnedNodes { fence }
-            | TerminalizationCommand::CancelOwnedNodes { fence } => query
-                .bind(fence.task_ids())
-                .bind(fence.generations())
-                .bind(fence.worker_id().to_owned()),
-            TerminalizationCommand::AbandonNodesOfPausedRuns { workflow_ids }
-            | TerminalizationCommand::CancelNodesOfCancelledRun { workflow_ids } => {
-                query.bind(workflow_ids)
-            }
-            TerminalizationCommand::CancelOwnedNode {
-                task_id,
-                fence,
-                accepts_requeued_pending,
-            } => query
-                .bind(task_id)
-                .bind(&fence.worker_id)
-                .bind(fence.claimed_at)
-                .bind(accepts_requeued_pending),
-        }
-    }
-
-    /// [`super::terminalize_in_core_transaction`] in a test's open
-    /// transaction on the test client: the statement of the command, decoded
-    /// and checked as the core decodes it. The caller commits or rolls back.
-    ///
-    /// Errors: [`InTransactionError`].
-    pub(crate) async fn terminalize_in_transaction(
-        transaction: &mut TestTransaction<'_>,
-        command: &TerminalizationCommand,
-    ) -> Result<Vec<TerminalizationOutcome>, InTransactionError> {
-        let rows = bound_query(command)
-            .fetch_all(&mut **transaction)
-            .await
-            .map_err(InTransactionError::Database)?;
-        decode_outcomes(&rows, command).map_err(InTransactionError::Contract)
-    }
-
-    pub(crate) async fn terminalize(
-        pool: &impl TestDatabaseUrl,
-        command: &TerminalizationCommand,
-    ) -> Result<Vec<TerminalizationOutcome>, BrokerError> {
-        let core = crate::broker::pools::core_pool_for_test_url(&pool.test_url());
-        let outcomes = super::terminalize(&core, StatementLog::Off, command).await;
-        core.close();
-        outcomes
-    }
-}
-
-#[cfg(test)]
-mod catalog_tests {
-    //! Catalog conformance: the installed database program must match the
-    //! vocabulary exactly — signatures, return shape, language, and the
-    //! composite type's column list. A stale overload left behind by a
-    //! changed argument list appears here as a difference.
-    use super::*;
-    use crate::core::lifecycle::TerminalizationKind;
-    use crate::test_support::sql::{self, TestPool};
-
-    async fn migrated_pool() -> TestPool {
-        crate::test_support::migrated_pool().await
-    }
-
-    /// A row with two of the ten columns of the wire contract.
-    static WRONG_ROW_SHAPE: TypedStatement = TypedStatement::new(
-        "wrong_row_shape",
-        "SELECT 'x'::varchar AS task_id, 'APPLIED'::text AS outcome",
-        &[],
-    );
-
-    /// (function, rendered argument list, rendered result type, language):
-    /// the eleven command functions, the miss classifier, the attempt
-    /// encoder and the shared move.
-    pub(super) const EXPECTED_SIGNATURES: [(&str, &str, &str, &str); 14] = [
-        (
-            "horsies_encode_attempt_archive",
-            "p_task horsies_tasks",
-            "bytea",
-            "sql",
-        ),
-        (
-            "horsies_move_task_to_history",
-            "p_task horsies_tasks, p_terminal_status text, p_terminalization_kind text, p_terminal_at timestamp with time zone, p_result text, p_error_code text, p_failed_reason text",
-            "void",
-            "plpgsql",
-        ),
-        (
-            "horsies_terminalization_miss",
-            "p_task_id uuid, p_kind text, p_fence_kind text, p_worker_id text, p_claimed_at timestamp with time zone",
-            "SETOF horsies_terminalization_outcome",
-            "plpgsql",
-        ),
-        (
-            "horsies_complete_task_fused",
-            "p_task_id uuid, p_worker_id text, p_claimed_at timestamp with time zone, p_result text, p_wake boolean, p_placement_kind text, p_slot_wait_us bigint",
-            "TABLE(task_id uuid, ordinality bigint, outcome text, terminal_at timestamp with time zone, terminalization_kind text, observed_status text, observed_worker_id text, observed_claimed_at timestamp with time zone, guard_kind text, observed_guard jsonb)",
-            "plpgsql",
-        ),
-        (
-            "horsies_expire_owned_claim",
-            "p_task_id uuid, p_worker_id text, p_result text, p_error_code text",
-            "TABLE(task_id uuid, ordinality bigint, outcome text, terminal_at timestamp with time zone, terminalization_kind text, observed_status text, observed_worker_id text, observed_claimed_at timestamp with time zone, guard_kind text, observed_guard jsonb)",
-            "plpgsql",
-        ),
-        (
-            "horsies_expire_pending_tasks",
-            "p_batch_size integer, p_result text, p_error_code text",
-            "TABLE(task_id uuid, ordinality bigint, outcome text, terminal_at timestamp with time zone, terminalization_kind text, observed_status text, observed_worker_id text, observed_claimed_at timestamp with time zone, guard_kind text, observed_guard jsonb, task_name text, queue_name text)",
-            "plpgsql",
-        ),
-        (
-            "horsies_cancel_owned_orphan",
-            "p_task_id uuid, p_worker_id text, p_claimed_at timestamp with time zone",
-            "TABLE(task_id uuid, ordinality bigint, outcome text, terminal_at timestamp with time zone, terminalization_kind text, observed_status text, observed_worker_id text, observed_claimed_at timestamp with time zone, guard_kind text, observed_guard jsonb)",
-            "plpgsql",
-        ),
-        (
-            "horsies_cancel_orphaned_tasks",
-            "p_batch_size integer",
-            "TABLE(task_id uuid, ordinality bigint, outcome text, terminal_at timestamp with time zone, terminalization_kind text, observed_status text, observed_worker_id text, observed_claimed_at timestamp with time zone, guard_kind text, observed_guard jsonb, task_name text, queue_name text)",
-            "plpgsql",
-        ),
-        (
-            "horsies_abandon_owned_node",
-            "p_task_id uuid, p_worker_id text, p_claimed_at timestamp with time zone",
-            "SETOF horsies_terminalization_outcome",
-            "plpgsql",
-        ),
-        (
-            "horsies_abandon_owned_nodes",
-            "p_ids uuid[], p_claimed_ats timestamp with time zone[], p_worker_id text",
-            "SETOF horsies_terminalization_outcome",
-            "plpgsql",
-        ),
-        (
-            "horsies_abandon_nodes_of_paused_runs",
-            "p_workflow_ids uuid[]",
-            "SETOF horsies_terminalization_outcome",
-            "plpgsql",
-        ),
-        (
-            "horsies_cancel_owned_node",
-            "p_task_id uuid, p_worker_id text, p_claimed_at timestamp with time zone, p_accepts_requeued_pending boolean",
-            "SETOF horsies_terminalization_outcome",
-            "plpgsql",
-        ),
-        (
-            "horsies_cancel_owned_nodes",
-            "p_ids uuid[], p_claimed_ats timestamp with time zone[], p_worker_id text",
-            "SETOF horsies_terminalization_outcome",
-            "plpgsql",
-        ),
-        (
-            "horsies_cancel_nodes_of_cancelled_run",
-            "p_workflow_ids uuid[]",
-            "SETOF horsies_terminalization_outcome",
-            "plpgsql",
-        ),
-    ];
-
-    #[tokio::test]
-    async fn installed_functions_match_vocabulary_signatures() {
-        let pool = migrated_pool().await;
-        let names: Vec<String> = EXPECTED_SIGNATURES
-            .iter()
-            .map(|(name, _, _, _)| (*name).to_owned())
-            .collect();
-        let rows = sql::query(
-            "SELECT p.proname,
-                    pg_get_function_arguments(p.oid) AS args,
-                    pg_get_function_result(p.oid) AS result,
-                    p.prokind::text AS prokind,
-                    l.lanname
-             FROM pg_proc p
-             JOIN pg_language l ON l.oid = p.prolang
-             WHERE p.proname = ANY($1)
-             ORDER BY p.proname",
-        )
-        .bind(&names)
-        .fetch_all(&pool)
-        .await
-        .expect("catalog query");
-
-        assert_eq!(
-            rows.len(),
-            EXPECTED_SIGNATURES.len(),
-            "one installed definition per function, no stale overloads"
-        );
-        let mut expected: Vec<(&str, &str, &str, &str)> = EXPECTED_SIGNATURES.to_vec();
-        expected.sort_by_key(|(name, _, _, _)| *name);
-        for (row, (name, args, result, language)) in rows.iter().zip(expected) {
-            assert_eq!(row.get::<_, String>("proname"), name);
-            assert_eq!(row.get::<_, String>("args"), args, "{name} arguments");
-            assert_eq!(row.get::<_, String>("result"), result, "{name} result");
-            assert_eq!(row.get::<_, String>("prokind"), "f", "{name} prokind");
-            assert_eq!(row.get::<_, String>("lanname"), language, "{name} language");
-        }
-    }
-
-    #[tokio::test]
-    async fn outcome_type_matches_wire_contract() {
-        let pool = migrated_pool().await;
-        let rows = sql::query(
-            "SELECT a.attname, format_type(a.atttypid, a.atttypmod) AS type
-             FROM pg_attribute a
-             JOIN pg_type t ON t.typrelid = a.attrelid
-             WHERE t.typname = 'horsies_terminalization_outcome'
-               AND a.attnum > 0 AND NOT a.attisdropped
-             ORDER BY a.attnum",
-        )
-        .fetch_all(&pool)
-        .await
-        .expect("type query");
-        let columns: Vec<(String, String)> = rows
-            .iter()
-            .map(|r| (r.get("attname"), r.get("type")))
-            .collect();
-        let expected: Vec<(String, String)> = [
-            ("task_id", "uuid"),
-            ("ordinality", "bigint"),
-            ("outcome", "text"),
-            ("terminal_at", "timestamp with time zone"),
-            ("terminalization_kind", "text"),
-            ("observed_status", "text"),
-            ("observed_worker_id", "character varying"),
-            ("observed_claimed_at", "timestamp with time zone"),
-            ("guard_kind", "text"),
-            ("observed_guard", "jsonb"),
-        ]
-        .iter()
-        .map(|(n, t)| ((*n).to_owned(), (*t).to_owned()))
-        .collect();
-        assert_eq!(columns, expected);
-    }
-
-    #[tokio::test]
-    async fn body_canary_fragments_present() {
-        let pool = migrated_pool().await;
-        let fused: String = sql::query_scalar(
-            "SELECT pg_get_functiondef(
-                'horsies_complete_task_fused(uuid, text, timestamptz, text, boolean, text, bigint)'::regprocedure
-             )",
-        )
-        .fetch_one(&pool)
-        .await
-        .expect("fused def");
-        // The generation half of the fence is pinned by behaviour
-        // (`fused_stale_generation_is_lost_claim`), not by its text: its
-        // NULL arm goes (#697). A miss passes the writer's own kind and fence
-        // kind; the miss classifier owns the equivalence classes.
-        for fragment in [
-            "'COMPLETE_FUSED'",
-            "v_ctx.claimed_by_worker_id = p_worker_id",
-            "p_task_id, 'COMPLETE_FUSED', 'OWNER_AND_GENERATION', p_worker_id, p_claimed_at",
-            "horsies_owe_notice('task_queue_' || v_ctx.queue_name, 'capacity')",
-        ] {
-            assert!(
-                fused.contains(fragment),
-                "fused body must contain {fragment:?}"
-            );
-        }
-
-        let miss: String = sql::query_scalar(
-            "SELECT pg_get_functiondef(
-                'horsies_terminalization_miss(uuid, text, text, text, timestamptz)'::regprocedure
-             )",
-        )
-        .fetch_one(&pool)
-        .await
-        .expect("miss def");
-        for fragment in [
-            "horsies_terminalization_family(v_provenance.terminalization_kind) IS NOT DISTINCT FROM v_family",
-            "'ALREADY_APPLIED'",
-            "'FOREIGN_TERMINALIZATION'",
-            "'TASK_ABSENT'",
-            "'LOST_CLAIM'",
-        ] {
-            assert!(
-                miss.contains(fragment),
-                "miss body must contain {fragment:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn kind_domain_rule_pins_the_frozen_vocabulary() {
-        let definition = crate::core::history::column_rules::HISTORY_COLUMN_RULES
-            .iter()
-            .find(|rule| rule.name == "horsies_task_history_terminalization_kind_check")
-            .expect("kind-domain rule")
-            .predicate;
-        for kind in TerminalizationKind::ALL {
-            assert!(
-                definition.contains(kind.as_str()),
-                "constraint omits {}",
-                kind.as_str()
-            );
-        }
-        assert!(!definition.contains("NOT_A_KIND"));
-    }
-
-    #[tokio::test]
-    async fn decoder_rejects_wrong_row_shape() {
-        let pool = migrated_pool().await;
-        let core = crate::broker::pools::core_pool_for_test_url(pool.url());
-        let rows = core
-            .query(
-                CheckoutClass::Reserved,
-                &WRONG_ROW_SHAPE.bind().finish(),
-                core.caller_work_deadline(),
-            )
-            .await
-            .expect("query on the core pool");
-        core.close();
-        let [row] = rows.as_slice() else {
-            panic!("expected one row, got {}", rows.len());
         };
-        let err = decode_outcome_row(row).expect_err("a core row of the wrong shape");
-        assert!(err.to_string().contains("row shape"), "{err}");
+
+    tx.commit(deadline).await?;
+
+    if outcome.emitted_notices {
+        if let Some(open_pools) = notice_pump {
+            NoticePump::poke(open_pools);
+        }
     }
 
-    /// A row of a discovery batch: the ten outcome columns of an APPLIED
-    /// move, then the task name and the queue.
-    static MOVED_ROW: TypedStatement = TypedStatement::new(
-        "moved_row",
-        "SELECT '00000000-0000-7000-8000-000000000a01'::uuid AS task_id, NULL::bigint AS ordinality, \
-                'APPLIED'::text AS outcome, now() AS terminal_at, \
-                'EXPIRE_PENDING'::text AS terminalization_kind, 'PENDING'::text AS observed_status, \
-                NULL::text AS observed_worker_id, NULL::timestamptz AS observed_claimed_at, \
-                NULL::text AS guard_kind, NULL::jsonb AS observed_guard, \
-                'app.tasks.report'::text AS task_name, 'slow'::text AS queue_name",
-        &[],
-    );
+    Ok(outcome)
+}
 
-    /// The one row of `statement` on a core pool of the test database.
-    async fn one_core_row(statement: &'static TypedStatement) -> Row {
-        let pool = migrated_pool().await;
-        let core = crate::broker::pools::core_pool_for_test_url(pool.url());
-        let mut rows = core
-            .query(
-                CheckoutClass::Reserved,
-                &statement.bind().finish(),
-                core.caller_work_deadline(),
+/// Single-item convenience wrapper over [`end_task_run_batch`].
+pub async fn end_task_run(
+    pool: &CorePool,
+    log: StatementLog,
+    codec: Option<&dyn ValueCodec>,
+    item: &EndTaskRunItem,
+    options: EndBatchOptions,
+    notice_pump: Option<&Arc<OpenPools>>,
+) -> Result<EndTaskRunItemOutcome, TerminalizationError> {
+    let mut batch = end_task_run_batch(
+        pool,
+        log,
+        codec,
+        std::slice::from_ref(item),
+        options,
+        notice_pump,
+    )
+    .await?;
+    let (_, outcome) = batch.results.pop().ok_or_else(|| {
+        TerminalizationError::Broker(BrokerError::HistoryReadContract(
+            "end_task_run_batch returned empty results for single-item call".to_owned(),
+        ))
+    })?;
+    Ok(outcome)
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::Duration as ChronoDuration;
+
+    use super::*;
+    use crate::broker::enqueue_task::{send_task, SendItemOutcome, SendMode};
+    use crate::catalog::ChildProcessExitKind;
+    use crate::core::history::enqueue::{
+        prepare_task_send, PrepareSendConfig, TaskSendDeadline, TaskSendItem,
+    };
+    use crate::core::history::identity::uuid7::mint_task_id;
+    use crate::core::task::{DeadlineScope, SendOnce};
+    use crate::core::value_codec::decode_stored_bytes;
+    use crate::test_support::sql;
+    use crate::test_support::task_send_fixture::TaskSendFixture;
+
+    struct XorCodec(u8);
+
+    impl ValueCodec for XorCodec {
+        fn encode(&self, data: &[u8], _ctx: &CodecContext) -> Vec<u8> {
+            data.iter().map(|b| b ^ self.0).collect()
+        }
+
+        fn decode(&self, data: &[u8], _ctx: &CodecContext) -> Option<Vec<u8>> {
+            Some(data.iter().map(|b| b ^ self.0).collect())
+        }
+    }
+
+    async fn seed_error_codes(fx: &TaskSendFixture) {
+        let mut codes: Vec<&str> = BuiltInCode::ALL.iter().map(|c| c.as_str()).collect();
+        codes.push("TASK_CANCELLED");
+        codes.push("CANCELLED_BY_RUN");
+        codes.push("CUSTOM_TRANSIENT");
+        for (idx, code) in codes.iter().enumerate() {
+            let id = 2000 + idx as i32;
+            sql::query(
+                "INSERT INTO horsies_error_codes (error_code_id, code) \
+                 VALUES ($1, $2) ON CONFLICT (code) DO NOTHING",
             )
+            .bind(id)
+            .bind(*code)
+            .execute(&fx.pool)
             .await
-            .expect("query on the core pool");
-        core.close();
-        assert_eq!(rows.len(), 1, "one row");
-        rows.remove(0)
+            .unwrap();
+        }
     }
 
-    /// A discovery row decodes to its outcome and the task name and queue of
-    /// the moved row; the outcome decoder refuses it, and the discovery
-    /// decoder refuses a row of the outcome columns alone.
-    #[tokio::test]
-    async fn a_discovery_row_names_the_moved_task_and_has_its_own_shape() {
-        let moved = one_core_row(&MOVED_ROW).await;
-        let wrong = one_core_row(&WRONG_ROW_SHAPE).await;
+    async fn send_and_begin(
+        fx: &TaskSendFixture,
+        tag: &str,
+        max_attempts: i16,
+        deadline: Option<DateTime<Utc>>,
+        once: Option<SendOnce>,
+    ) -> AttemptFence {
+        let cfg = PrepareSendConfig::default();
+        let mut item =
+            TaskSendItem::new("plain_task", fx.period_14d_class, tag.as_bytes().to_vec());
+        item.max_attempts = max_attempts;
+        item.deadline = deadline.map(|instant| TaskSendDeadline::At {
+            instant,
+            scope: DeadlineScope::BeforeEveryAttempt,
+        });
+        item.once = once;
+        let prepared = prepare_task_send(&item, &cfg).unwrap();
+        let ans = send_task(
+            &fx.core,
+            StatementLog::Off,
+            None,
+            &prepared,
+            SendMode::Fresh,
+        )
+        .await
+        .unwrap();
+        let task_run_id = match ans.item {
+            SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
+            other => panic!("expected Sent, got {other:?}"),
+        };
 
-        let decoded = decode_moved_row(&moved).expect("a discovery row decodes");
+        let gen: i64 = sql::query_scalar(
+            "UPDATE horsies_attempt_queue \
+             SET state = 3, \
+                 worker_id = $2, \
+                 claim_generation = nextval('horsies_claim_generation'), \
+                 claimed_at = horsies_now(), \
+                 begun_at = horsies_now(), \
+                 lease_until = horsies_now() + interval '60 seconds', \
+                 claims = 1 \
+             WHERE task_run_id = $1 AND state = 1 \
+             RETURNING claim_generation",
+        )
+        .bind(task_run_id)
+        .bind(fx.ids.worker_id)
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap();
+
+        AttemptFence::new(task_run_id, gen, fx.ids.worker_id, 1).unwrap()
+    }
+
+    #[tokio::test]
+    async fn mixed_64_item_end_batch_commits_and_reconciles_lost_reply() {
+        let fx = TaskSendFixture::new().await;
+        seed_error_codes(&fx).await;
+        let codec = XorCodec(0x5A);
+
+        let queue_id = fx.ids.queues["default"];
+        let isolated_route_id: i32 = sql::query_scalar(
+            "SELECT route_id FROM horsies_claim_routes \
+             WHERE queue_id = $1 AND execution_mode = 1",
+        )
+        .bind(queue_id)
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap();
+
+        // 60 regular runs + 2 Once.forever + 2 Once(timed 60s) = 64 items.
+        let mut fences = Vec::with_capacity(END_BATCH_MAXIMUM);
+        for i in 0..60 {
+            fences.push(send_and_begin(&fx, &format!("run-{i}"), 3, None, None).await);
+        }
+        for i in 0..2 {
+            let once =
+                SendOnce::forever(format!("once-forever-{i}-{}", mint_task_id().unwrap())).unwrap();
+            fences.push(send_and_begin(&fx, "once-forever", 1, None, Some(once)).await);
+        }
+        for i in 0..2 {
+            let once =
+                SendOnce::new(format!("once-timed-{i}-{}", mint_task_id().unwrap()), 60).unwrap();
+            fences.push(send_and_begin(&fx, "once-timed", 1, None, Some(once)).await);
+        }
+        assert_eq!(fences.len(), END_BATCH_MAXIMUM);
+
+        // Mark item 30 as stop-requested (state = 5) so state-5 cancel override triggers.
+        let state5_id = fences[30].task_run_id;
+        sql::query(
+            "UPDATE horsies_attempt_queue \
+             SET state = 5, stop_cause = 3, \
+                 stop_requested_at = greatest(horsies_clock_timestamp(), begun_at) \
+             WHERE task_run_id = $1",
+        )
+        .bind(state5_id)
+        .execute(&fx.pool)
+        .await
+        .unwrap();
+
+        let mut items = Vec::with_capacity(END_BATCH_MAXIMUM);
+        for (i, fence) in fences.iter().copied().enumerate() {
+            let item = if i < 20 {
+                EndTaskRunItem::worker_completed(
+                    fence,
+                    fx.period_14d_class,
+                    Some(format!("ok-{i}").into_bytes()),
+                )
+            } else if i < 30 {
+                EndTaskRunItem::worker_failed(
+                    fence,
+                    fx.period_14d_class,
+                    SeatEndCode::LostWithSharedChildProcess,
+                    Some(ExitFacts::new(ChildProcessExitKind::OsSignal, Some(9)).unwrap()),
+                    BuiltInCode::AttemptLostWithSharedChildProcess.as_str(),
+                    Some(format!("retry-{i}")),
+                    Some(b"{\"detail\":1}".to_vec()),
+                    Some(EndTaskRunRetry {
+                        delay: Duration::from_secs(2),
+                        retry_route_id: Some(isolated_route_id),
+                        next_suspect_count: Some(1),
+                    }),
+                )
+            } else if i == 30 {
+                // Worker reports Completed, but state = 5 overrides to Cancelled!
+                EndTaskRunItem::worker_completed(
+                    fence,
+                    fx.period_14d_class,
+                    Some(b"ignored-result".to_vec()),
+                )
+            } else if i < 60 {
+                EndTaskRunItem::worker_failed(
+                    fence,
+                    fx.period_14d_class,
+                    SeatEndCode::BodyEnded,
+                    None,
+                    "CUSTOM_TRANSIENT",
+                    Some(format!("terminal-fail-{i}")),
+                    Some(b"{\"k\":\"v\"}".to_vec()),
+                    None,
+                )
+            } else {
+                EndTaskRunItem::worker_completed(
+                    fence,
+                    fx.period_14d_class,
+                    Some(b"once-done".to_vec()),
+                )
+            };
+            items.push(item);
+        }
+
+        let batch = end_task_run_batch(
+            &fx.core,
+            StatementLog::Off,
+            Some(&codec),
+            &items,
+            EndBatchOptions::default(),
+            None,
+        )
+        .await
+        .expect("64-item end batch commits");
+
+        assert_eq!(batch.results.len(), 64);
+        assert!(batch.emitted_notices);
+        assert!(!batch.waited_for_replication);
+
+        for (i, (id, outcome)) in batch.results.iter().enumerate() {
+            assert_eq!(*id, fences[i].task_run_id);
+            if (20..30).contains(&i) {
+                assert!(
+                    matches!(
+                        outcome,
+                        EndTaskRunItemOutcome::Applied {
+                            next_attempt: Some(2),
+                            retry_due_at: Some(_),
+                            ..
+                        }
+                    ),
+                    "item {i} should retry to attempt 2, got {outcome:?}"
+                );
+            } else {
+                assert!(
+                    matches!(
+                        outcome,
+                        EndTaskRunItemOutcome::Applied {
+                            next_attempt: None,
+                            retry_due_at: None,
+                            ..
+                        }
+                    ),
+                    "item {i} should end terminally, got {outcome:?}"
+                );
+            }
+        }
+
+        // Verify item 0 result decoded through XorCodec matches plaintext.
+        let stored_res: Vec<u8> = sql::query_scalar(
+            "SELECT result FROM horsies_task_run_ends \
+             WHERE task_run_id = $1 AND retention_class_id = $2",
+        )
+        .bind(fences[0].task_run_id)
+        .bind(fx.period_14d_class)
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap();
+        let decoded = decode_stored_bytes(
+            Some(&codec),
+            &stored_res,
+            &CodecContext::new(CodecRole::Output, fences[0].task_run_id),
+        )
+        .unwrap();
+        assert_eq!(decoded, b"ok-0".to_vec());
+
+        // Verify item 20 moved onto ISOLATED route with suspect_count = 1.
+        let (state, attempt, route_id, suspect_count): (i16, i16, i32, i16) = sql::query_as(
+            "SELECT state, attempt, route_id, suspect_count \
+             FROM horsies_attempt_queue WHERE task_run_id = $1",
+        )
+        .bind(fences[20].task_run_id)
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            (state, attempt, route_id, suspect_count),
+            (1, 2, isolated_route_id, 1)
+        );
+
+        // Verify item 30 (state = 5) was overridden to Cancelled with NULL result.
+        let (outcome_code, ended_by_code, err_code, res_opt): (i16, i16, String, Option<Vec<u8>>) =
+            sql::query_as(
+                "SELECT e.outcome, e.ended_by, c.code, e.result \
+                 FROM horsies_task_run_ends e \
+                 JOIN horsies_error_codes c ON c.error_code_id = e.error_code_id \
+                 WHERE e.task_run_id = $1 AND e.retention_class_id = $2",
+            )
+            .bind(state5_id)
+            .bind(fx.period_14d_class)
+            .fetch_one(&fx.pool)
+            .await
+            .unwrap();
+        assert_eq!(outcome_code, RunEndKind::Cancelled.to_db_code());
+        assert_eq!(ended_by_code, AttemptEndedBy::TaskRunCancel.to_db_code());
+        assert_eq!(err_code, "TASK_CANCELLED");
+        assert!(res_opt.is_none());
+
+        // Verify Once.forever keys have expires_at = 'infinity' and Once(timed) have finite expires_at.
+        let forever_inf: bool = sql::query_scalar(
+            "SELECT expires_at = 'infinity'::timestamptz AND state = 2 AND end_kind = 1 \
+             FROM horsies_idempotency_keys WHERE subject_id = $1",
+        )
+        .bind(fences[60].task_run_id)
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap();
+        assert!(forever_inf, "Once.forever must set expires_at = 'infinity'");
+
+        let timed_finite: bool = sql::query_scalar(
+            "SELECT expires_at < 'infinity'::timestamptz AND state = 2 AND end_kind = 1 \
+             FROM horsies_idempotency_keys WHERE subject_id = $1",
+        )
+        .bind(fences[62].task_run_id)
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap();
+        assert!(timed_finite, "Once(60s) must set finite expires_at");
+
+        // Re-submit exact same 64-item batch (lost-reply reconciliation):
+        let replay = end_task_run_batch(
+            &fx.core,
+            StatementLog::Off,
+            Some(&codec),
+            &items,
+            EndBatchOptions::default(),
+            None,
+        )
+        .await
+        .expect("lost-reply replay succeeds");
+        assert!(replay.waited_for_replication);
+        assert!(!replay.emitted_notices);
+        for (i, (_, outcome)) in replay.results.iter().enumerate() {
+            assert!(
+                matches!(outcome, EndTaskRunItemOutcome::AlreadyApplied { .. }),
+                "replay item {i} must be AlreadyApplied, got {outcome:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn oversized_result_downgrades_to_result_too_large_and_oversized_error_data_drops() {
+        let fx = TaskSendFixture::new().await;
+        seed_error_codes(&fx).await;
+        let f0 = send_and_begin(&fx, "big-res", 1, None, None).await;
+        let f1 = send_and_begin(&fx, "big-err", 1, None, None).await;
+
+        let items = vec![
+            EndTaskRunItem::worker_completed(f0, fx.period_14d_class, Some(vec![b'A'; 512])),
+            EndTaskRunItem::worker_failed(
+                f1,
+                fx.period_14d_class,
+                SeatEndCode::BodyEnded,
+                None,
+                "CUSTOM_TRANSIENT",
+                Some("x".repeat(ERROR_MESSAGE_MAXIMUM + 50)),
+                Some(vec![b'B'; 512]),
+                None,
+            ),
+        ];
+
+        let opts = EndBatchOptions {
+            stored_value_limit: 128,
+            ..EndBatchOptions::default()
+        };
+        let batch = end_task_run_batch(&fx.core, StatementLog::Off, None, &items, opts, None)
+            .await
+            .expect("batch succeeds despite oversized payloads");
 
         assert!(matches!(
-            decoded.outcome,
-            TerminalizationOutcome::Applied { .. }
-        ));
-        assert_eq!(
-            decoded.outcome.task_id(),
-            uuid::Uuid::from_u128(0x0000_0000_0000_7000_8000_0000_0000_0a01)
-        );
-        assert_eq!(decoded.task_name, "app.tasks.report");
-        assert_eq!(decoded.queue_name, "slow");
-        let refused = decode_outcome_row(&moved).expect_err("the outcome shape has ten columns");
-        assert!(refused.to_string().contains("row shape"), "{refused}");
-        let refused = decode_moved_row(&wrong).expect_err("a discovery row has twelve columns");
-        assert!(refused.to_string().contains("row shape"), "{refused}");
-    }
-}
-
-#[cfg(test)]
-mod statement_tests {
-    use super::{cardinality_of, row_shape_of, statement_of, Cardinality, RowShape};
-    use crate::core::lifecycle::function_name_of;
-    use crate::core::lifecycle::tests::sample_commands;
-
-    /// Each command runs the function its vocabulary names, called as
-    /// `SELECT * FROM <function>(`, so the composite outcome arrives as ten
-    /// columns of built-in types.
-    #[test]
-    fn each_command_calls_its_function_as_a_row_source() {
-        for (variant, command) in sample_commands() {
-            let sql = statement_of(&command).sql();
-            let call = format!("SELECT * FROM {}(", function_name_of(&command));
-            assert!(sql.starts_with(&call), "{variant}: {sql}");
-        }
-    }
-
-    /// The two discovery batches report the moved task with each row; every
-    /// other command reports the outcome columns alone.
-    #[test]
-    fn only_the_discovery_batches_name_the_moved_task() {
-        for (variant, command) in sample_commands() {
-            let expected = match variant {
-                "ExpirePendingTasks" | "CancelOrphanedTasks" => RowShape::MovedTask,
-                _ => RowShape::Outcome,
-            };
-            assert_eq!(row_shape_of(&command), expected, "{variant}");
-        }
-    }
-
-    /// The id-keyed batches expect one row per fenced task.
-    #[test]
-    fn an_id_keyed_batch_expects_one_row_per_task() {
-        for (variant, command) in sample_commands() {
-            match (variant, cardinality_of(&command)) {
-                (
-                    "AbandonOwnedNodes" | "CancelOwnedNodes",
-                    Cardinality::IdKeyedBatch { expected },
-                ) => {
-                    assert_eq!(expected, 1, "{variant}");
-                }
-                ("AbandonOwnedNodes" | "CancelOwnedNodes", _) => {
-                    panic!("{variant} is an id-keyed batch")
-                }
-                (_, Cardinality::ExactlyOne | Cardinality::PerTransition) => {}
-                (_, Cardinality::IdKeyedBatch { .. }) => {
-                    panic!("{variant} is not an id-keyed batch")
-                }
+            batch.results[0].1,
+            EndTaskRunItemOutcome::Applied {
+                converted_to_result_too_large: true,
+                ..
             }
-        }
+        ));
+        assert!(matches!(
+            batch.results[1].1,
+            EndTaskRunItemOutcome::Applied {
+                dropped_oversized_error_data: true,
+                ..
+            }
+        ));
+
+        let (outcome_code, err_code, res_opt): (i16, String, Option<Vec<u8>>) = sql::query_as(
+            "SELECT e.outcome, c.code, e.result \
+             FROM horsies_task_run_ends e \
+             JOIN horsies_error_codes c ON c.error_code_id = e.error_code_id \
+             WHERE e.task_run_id = $1 AND e.retention_class_id = $2",
+        )
+        .bind(f0.task_run_id)
+        .bind(fx.period_14d_class)
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap();
+        assert_eq!(outcome_code, RunEndKind::Failed.to_db_code());
+        assert_eq!(err_code, "RESULT_TOO_LARGE");
+        assert!(res_opt.is_none());
+
+        let (msg_len, err_data): (i32, Option<Vec<u8>>) = sql::query_as(
+            "SELECT octet_length(error_message), error_data \
+             FROM horsies_task_run_ends \
+             WHERE task_run_id = $1 AND retention_class_id = $2",
+        )
+        .bind(f1.task_run_id)
+        .bind(fx.period_14d_class)
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap();
+        assert_eq!(msg_len, ERROR_MESSAGE_MAXIMUM as i32);
+        assert!(err_data.is_none());
     }
-}
 
-#[cfg(test)]
-mod anchor_tests {
-    //! The count pin: eleven terminalization commands and four writers of
-    //! their own write the fifteen kinds, one kind each, and the catalog
-    //! holds fourteen terminalization functions.
-    //! `catalog_tests` ties EXPECTED_SIGNATURES to the installed database
-    //! program; the vocabulary unit tests tie `function_name_of` to the
-    //! variant names; this anchor ties the two ends together so a command,
-    //! function, or kind cannot be added or removed alone.
-    use super::catalog_tests::EXPECTED_SIGNATURES;
-    use crate::core::lifecycle::tests::sample_commands;
-    use crate::core::lifecycle::{kind_of, TerminalizationKind};
+    #[tokio::test]
+    async fn retry_past_deadline_ends_terminally_instead_of_requeuing() {
+        let fx = TaskSendFixture::new().await;
+        seed_error_codes(&fx).await;
+        let soon_deadline = Utc::now() + ChronoDuration::seconds(5);
+        let fence = send_and_begin(&fx, "retry-dl", 3, Some(soon_deadline), None).await;
 
-    const COMMAND_FUNCTIONS: [&str; 11] = [
-        "horsies_complete_task_fused",
-        "horsies_expire_owned_claim",
-        "horsies_expire_pending_tasks",
-        "horsies_cancel_owned_orphan",
-        "horsies_cancel_orphaned_tasks",
-        "horsies_abandon_owned_node",
-        "horsies_abandon_owned_nodes",
-        "horsies_abandon_nodes_of_paused_runs",
-        "horsies_cancel_owned_node",
-        "horsies_cancel_owned_nodes",
-        "horsies_cancel_nodes_of_cancelled_run",
-    ];
+        let item = EndTaskRunItem::worker_failed(
+            fence,
+            fx.period_14d_class,
+            SeatEndCode::BodyEnded,
+            None,
+            "CUSTOM_TRANSIENT",
+            Some("retry would miss deadline".to_owned()),
+            None,
+            Some(EndTaskRunRetry {
+                delay: Duration::from_secs(60),
+                retry_route_id: None,
+                next_suspect_count: None,
+            }),
+        );
 
-    /// The writers of the kinds that no command writes, each with an entry
-    /// point of its own (`broker::attempt_writes`, `broker::stale_recovery`,
-    /// `broker::lifecycle_operations`), and the kind that each hardcodes.
-    const OWN_WRITERS: [(&str, TerminalizationKind); 4] = [
-        (
-            "horsies_finish_graph_node_task_success",
-            TerminalizationKind::CompleteLocked,
-        ),
-        (
-            "horsies_finish_failed_attempt",
-            TerminalizationKind::FailRunning,
-        ),
-        (
-            "horsies_finish_stale_attempt",
-            TerminalizationKind::FailStale,
-        ),
-        ("horsies_cancel_task", TerminalizationKind::CancelAdmin),
-    ];
+        let outcome = end_task_run(
+            &fx.core,
+            StatementLog::Off,
+            None,
+            &item,
+            EndBatchOptions::default(),
+            None,
+        )
+        .await
+        .expect("end task run");
+
+        assert!(matches!(
+            outcome,
+            EndTaskRunItemOutcome::Applied {
+                next_attempt: None,
+                retry_due_at: None,
+                ..
+            }
+        ));
+    }
 
     #[test]
-    fn commands_functions_and_kinds_agree() {
-        assert_eq!(
-            COMMAND_FUNCTIONS.len() + OWN_WRITERS.len(),
-            TerminalizationKind::ALL.len(),
-            "every kind is written by exactly one function"
-        );
-        let mut kinds: Vec<&str> = sample_commands()
-            .iter()
-            .map(|(_, command)| kind_of(command).as_str())
-            .chain(OWN_WRITERS.iter().map(|(_, kind)| kind.as_str()))
-            .collect();
-        kinds.sort_unstable();
-        kinds.dedup();
-        assert_eq!(
-            kinds.len(),
-            TerminalizationKind::ALL.len(),
-            "the commands and the writers of their own write every kind once"
-        );
+    fn batch_validation_rejects_over_64_and_duplicates() {
+        let mut items = Vec::with_capacity(65);
+        for _ in 0..65 {
+            let fence = AttemptFence::new(mint_task_id().unwrap(), 1, 1, 1).unwrap();
+            items.push(EndTaskRunItem::worker_completed(fence, 1, None));
+        }
+        assert!(matches!(
+            prepare_items(None, &items, EndBatchOptions::default()),
+            Err(TerminalizationError::BatchTooLarge {
+                actual: 65,
+                maximum: 64
+            })
+        ));
 
-        let mut expected: Vec<&str> = EXPECTED_SIGNATURES
-            .iter()
-            .map(|(name, _, _, _)| *name)
-            .collect();
-        assert_eq!(
-            expected.len(),
-            COMMAND_FUNCTIONS.len() + 3,
-            "wire operations + miss classifier + attempt encoder + shared move"
-        );
-        assert!(expected.contains(&"horsies_terminalization_miss"));
-        assert!(expected.contains(&"horsies_encode_attempt_archive"));
-        assert!(expected.contains(&"horsies_move_task_to_history"));
-        expected.retain(|name| {
-            !matches!(
-                *name,
-                "horsies_terminalization_miss"
-                    | "horsies_encode_attempt_archive"
-                    | "horsies_move_task_to_history"
-            )
-        });
-        expected.sort_unstable();
+        let dup_id = mint_task_id().unwrap();
+        let fence = AttemptFence::new(dup_id, 1, 1, 1).unwrap();
+        let dups = vec![
+            EndTaskRunItem::worker_completed(fence, 1, None),
+            EndTaskRunItem::worker_completed(fence, 1, None),
+        ];
+        assert!(matches!(
+            prepare_items(None, &dups, EndBatchOptions::default()),
+            Err(TerminalizationError::DuplicateTaskRunId { task_run_id }) if task_run_id == dup_id
+        ));
 
-        let mut commands: Vec<&str> = COMMAND_FUNCTIONS.to_vec();
-        commands.sort_unstable();
-        assert_eq!(
-            expected, commands,
-            "catalog signatures name exactly the command functions"
-        );
+        assert_eq!(truncate_utf8_to_bytes("ééé", 3), "é");
     }
 }

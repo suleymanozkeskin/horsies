@@ -1,270 +1,356 @@
-//! The retry count rule of the baseline writers, held by a test-only trigger.
-//!
-//! The rule:
-//!
-//! - A RUNNING row of `horsies_tasks` goes back to a claimable status
-//!   (`PENDING` or `CLAIMED`) only with a higher `retry_count`.
-//! - No update lowers `retry_count`.
-//!
-//! The live statuses are `PENDING`, `CLAIMED` and `RUNNING` only
-//! (`horsies_tasks_status_live`), so a RUNNING row leaves RUNNING by an
-//! update to a claimable status or by the move to history, which deletes
-//! the row.
-//!
-//! The task code reads the attempt number (`retry_count + 1`) as its fencing
-//! token. The token rises for each body that runs only while this rule
-//! holds: a writer that puts a RUNNING row back in the queue at the same
-//! count lets two bodies run with one token.
-//!
-//! [`RETRY_COUNT_RULE_SQL`] is a `BEFORE UPDATE` trigger that raises
-//! [`RULE_SQLSTATE`] on an update that breaks the rule. The case files of the
-//! lifecycle functions and of the workflow functions run with it installed,
-//! so a baseline writer that breaks the rule fails its case with the task,
-//! the two statuses and the two counts in the error. The trigger is not part
-//! of the baseline: it costs nothing at run time.
+//! Database and rule verification suite for 0.9.0 retry counting (`1..=32,767`),
+//! monotonic `attempt` progression, 1-second delay floor, `RetryCondition` /
+//! codes-only matching, deadline blocking, non-retryable seat-end codes,
+//! and terminal failure on budget exhaustion.
 
-use tokio_postgres::types::ToSql;
+use std::time::Duration;
+
+use chrono::{Duration as ChronoDuration, Utc};
 use uuid::Uuid;
 
-use super::baseline_lifecycle_functions::{CASES_SQL as LIFECYCLE_CASES_SQL, INSERT_TASK_SQL};
-use super::baseline_workflow_functions::{
-    CASES_SQL as WORKFLOW_CASES_SQL, FIXTURES_SQL as WORKFLOW_FIXTURES_SQL,
+use crate::broker::core_rows::StatementLog;
+use crate::broker::enqueue_task::{send_task, SendItemOutcome, SendMode};
+use crate::catalog::{BuiltInCode, RetryCondition, RunEndKind, SeatEndCode};
+use crate::core::history::enqueue::{
+    prepare_task_send, PrepareSendConfig, TaskSendDeadline, TaskSendItem,
 };
-use super::harness::{describe, BaselineDatabase, Session};
+use crate::core::lifecycle::MAX_TASK_ATTEMPTS;
+use crate::core::task::options::RetryConfig;
+use crate::core::task::DeadlineScope;
+use crate::test_support::sql;
+use crate::test_support::task_send_fixture::TaskSendFixture;
+use crate::worker::retry::{
+    compute_retry_config_delay, evaluate_retry_config_with_jitter, retry_condition_is_transient,
+    RetryConfigDecision, RetryConfigRejection, RECLAIM_FLOOR,
+};
 
-/// The SQLSTATE of a refusal of the rule. Its class is not a class of the
-/// server, and no baseline function raises it, so no case handler that
-/// expects a baseline error takes it.
-const RULE_SQLSTATE: &str = "HT001";
-
-/// The setup text: the trigger function and the trigger. Each refusal
-/// names the task, the old and the new status, and the old and the new
-/// count, as `task <id>: status <old> -> <new>, retry_count <old> -> <new>`.
-const RETRY_COUNT_RULE_SQL: &str = r#"
-CREATE FUNCTION test_retry_count_rule() RETURNS trigger LANGUAGE plpgsql AS $$
-BEGIN
-    IF NEW.retry_count < OLD.retry_count THEN
-        RAISE EXCEPTION 'retry count rule: task %: status % -> %, retry_count % -> %: an update lowers retry_count',
-            OLD.id, OLD.status, NEW.status, OLD.retry_count, NEW.retry_count
-            USING ERRCODE = 'HT001';
-    END IF;
-    IF OLD.status = 'RUNNING' AND NEW.status IN ('PENDING', 'CLAIMED')
-       AND NEW.retry_count <= OLD.retry_count THEN
-        RAISE EXCEPTION 'retry count rule: task %: status % -> %, retry_count % -> %: a RUNNING row goes back to the queue only with a higher retry_count',
-            OLD.id, OLD.status, NEW.status, OLD.retry_count, NEW.retry_count
-            USING ERRCODE = 'HT001';
-    END IF;
-    RETURN NEW;
-END
-$$;
-CREATE TRIGGER test_retry_count_rule BEFORE UPDATE ON horsies_tasks
-    FOR EACH ROW EXECUTE FUNCTION test_retry_count_rule();
-"#;
-
-/// The state of the trigger in the catalog: `O` when it fires in the
-/// normal session role.
-const RULE_TRIGGER_STATE_SQL: &str = "SELECT tgenabled::text FROM pg_trigger
-    WHERE tgrelid = 'horsies_tasks'::regclass AND tgname = 'test_retry_count_rule'";
-
-/// The queue of the tasks of the rule tests.
-const RULE_QUEUE: &str = "q_retry_rule";
-
-/// A RUNNING row back to PENDING, at the same count. The columns of the run
-/// and of the claim are cleared as a retry writer clears them.
-const BACK_TO_PENDING_SQL: &str = "UPDATE horsies_tasks
-    SET status = 'PENDING', claimed_at = NULL, claimed_by_worker_id = NULL, started_at = NULL,
-        worker_pid = NULL, worker_hostname = NULL, worker_process_name = NULL
-    WHERE id = $1::uuid";
-
-/// A RUNNING row back to CLAIMED, at the same count.
-const BACK_TO_CLAIMED_SQL: &str = "UPDATE horsies_tasks
-    SET status = 'CLAIMED', claim_expires_at = now() + interval '1 minute', started_at = NULL,
-        worker_pid = NULL, worker_hostname = NULL, worker_process_name = NULL
-    WHERE id = $1::uuid";
-
-/// A RUNNING row back to PENDING with `retry_count + 1`, as a retry writer.
-const RETRY_TO_PENDING_SQL: &str = "UPDATE horsies_tasks
-    SET status = 'PENDING', retry_count = retry_count + 1, claimed_at = NULL,
-        claimed_by_worker_id = NULL, started_at = NULL, worker_pid = NULL, worker_hostname = NULL,
-        worker_process_name = NULL
-    WHERE id = $1::uuid";
-
-/// Sets the count of task `$1` to `$2`.
-const SET_RETRY_COUNT_SQL: &str = "UPDATE horsies_tasks SET retry_count = $2 WHERE id = $1::uuid";
-
-/// The status and the count of task `$1`.
-const STATUS_AND_COUNT_SQL: &str =
-    "SELECT status::text, retry_count FROM horsies_tasks WHERE id = $1::uuid";
-
-/// The SQLSTATE and the message of a server error.
-#[derive(Debug)]
-struct Refusal {
-    sqlstate: String,
-    message: String,
-}
-
-/// A database with the baseline, each text of `setup`, and the trigger of
-/// the rule, committed.
-async fn database_with_the_rule(setup: &[&str]) -> BaselineDatabase {
-    let texts: Vec<&str> = setup
-        .iter()
-        .copied()
-        .chain(std::iter::once(RETRY_COUNT_RULE_SQL))
-        .collect();
-    BaselineDatabase::create(&texts).await
-}
-
-/// Asserts that the trigger of the rule fires on `session`'s database, so
-/// a case run checks the rule and does not pass with no check.
-async fn assert_rule_fires(session: &Session) {
-    let state: String = session
-        .client()
-        .query_one(RULE_TRIGGER_STATE_SQL, &[])
+async fn seed_retry_codes(fx: &TaskSendFixture) {
+    for (idx, code) in [
+        "RETRY_ME",
+        "DO_NOT_RETRY",
+        BuiltInCode::StoredInputUnreadable.as_str(),
+        "TASK_CANCELLED",
+    ]
+    .iter()
+    .enumerate()
+    {
+        sql::query(
+            "INSERT INTO horsies_error_codes (error_code_id, code) \
+             VALUES ($1, $2) ON CONFLICT (code) DO NOTHING",
+        )
+        .bind(8400 + idx as i32)
+        .bind(*code)
+        .execute(&fx.pool)
         .await
-        .unwrap_or_else(|error| panic!("read the trigger of the rule: {}", describe(&error)))
-        .get(0);
-    assert_eq!(state, "O", "the trigger of the rule does not fire");
-}
-
-/// Inserts one committed task of worker w1 in `status`, at count 0, and
-/// returns its id.
-async fn insert_task(session: &Session, status: &str) -> Uuid {
-    let task_id = Uuid::new_v4();
-    let _inserted = session
-        .client()
-        .execute(INSERT_TASK_SQL, &[&task_id, &RULE_QUEUE, &status])
-        .await
-        .unwrap_or_else(|error| panic!("insert a {status} task: {}", describe(&error)));
-    task_id
-}
-
-/// Runs `statement`, which must change one row.
-///
-/// # Panics
-///
-/// When the statement fails or changes another number of rows.
-async fn update_one(session: &Session, statement: &str, parameters: &[&(dyn ToSql + Sync)]) {
-    let changed = session
-        .client()
-        .execute(statement, parameters)
-        .await
-        .unwrap_or_else(|error| panic!("{statement}: {}", describe(&error)));
-    assert_eq!(changed, 1, "{statement}");
-}
-
-/// The server error of `statement`.
-///
-/// # Panics
-///
-/// When the statement succeeds, or fails with no server error.
-async fn refusal(
-    session: &Session,
-    statement: &str,
-    parameters: &[&(dyn ToSql + Sync)],
-) -> Refusal {
-    let error = session
-        .client()
-        .execute(statement, parameters)
-        .await
-        .err()
-        .unwrap_or_else(|| panic!("{statement}: the rule let the update pass"));
-    let server_error = error
-        .as_db_error()
-        .unwrap_or_else(|| panic!("{statement}: no server error: {error}"));
-    Refusal {
-        sqlstate: server_error.code().code().to_owned(),
-        message: server_error.message().to_owned(),
+        .unwrap();
     }
 }
 
-/// The status and the count of task `task_id`.
-async fn status_and_count(session: &Session, task_id: Uuid) -> (String, i32) {
-    let row = session
-        .client()
-        .query_one(STATUS_AND_COUNT_SQL, &[&task_id])
-        .await
-        .unwrap_or_else(|error| panic!("read task {task_id}: {}", describe(&error)));
-    (row.get(0), row.get(1))
-}
-
-/// Every single-session case of the lifecycle functions keeps the rule: the
-/// retry writers add 1, and the release writers act on CLAIMED rows only.
-#[tokio::test]
-async fn lifecycle_cases_keep_the_retry_count_rule() {
-    let database = database_with_the_rule(&[]).await;
-    let session = database.session().await;
-    assert_rule_fires(&session).await;
-    session
-        .run_script_rolled_back("baseline_lifecycle_functions.sql", LIFECYCLE_CASES_SQL)
-        .await;
-}
-
-/// Every single-session case of the workflow functions keeps the rule: a
-/// pause, a cancel and a resume never put a RUNNING row back in the queue.
-#[tokio::test]
-async fn workflow_cases_keep_the_retry_count_rule() {
-    let database = database_with_the_rule(&[WORKFLOW_FIXTURES_SQL]).await;
-    let session = database.session().await;
-    assert_rule_fires(&session).await;
-    session
-        .run_script_rolled_back("baseline_workflow_functions.sql", WORKFLOW_CASES_SQL)
-        .await;
-}
-
-/// A RUNNING row that goes back to PENDING or to CLAIMED at the same count
-/// is refused with the task, the statuses and the counts; the row does not
-/// change. A writer that drops its `+ 1` fails the case tests above with
-/// this refusal.
-#[tokio::test]
-async fn a_running_row_that_goes_back_at_the_same_count_is_refused() {
-    let database = database_with_the_rule(&[]).await;
-    let session = database.session().await;
-    for (statement, new_status) in [
-        (BACK_TO_PENDING_SQL, "PENDING"),
-        (BACK_TO_CLAIMED_SQL, "CLAIMED"),
-    ] {
-        let task_id = insert_task(&session, "RUNNING").await;
-        let refused = refusal(&session, statement, &[&task_id]).await;
-        assert_eq!(refused.sqlstate, RULE_SQLSTATE, "{refused:?}");
-        let subject = format!("task {task_id}: status RUNNING -> {new_status}, retry_count 0 -> 0");
-        assert!(refused.message.contains(&subject), "{refused:?}");
-        assert_eq!(
-            status_and_count(&session, task_id).await,
-            ("RUNNING".to_owned(), 0)
-        );
+async fn send_task_with(
+    fx: &TaskSendFixture,
+    max_attempts: i16,
+    deadline: Option<TaskSendDeadline>,
+) -> Uuid {
+    let cfg = PrepareSendConfig::default();
+    let mut item = TaskSendItem::new("plain_task", fx.period_14d_class, b"{}".to_vec());
+    item.max_attempts = max_attempts;
+    item.deadline = deadline;
+    let prepared = prepare_task_send(&item, &cfg).unwrap();
+    match send_task(
+        &fx.core,
+        StatementLog::Off,
+        None,
+        &prepared,
+        SendMode::Fresh,
+    )
+    .await
+    .unwrap()
+    .item
+    {
+        SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
+        other => panic!("expected Sent, got {other:?}"),
     }
 }
 
-/// A RUNNING row that goes back to PENDING with `retry_count + 1` passes:
-/// the rule refuses only the writers that break it.
+async fn begin_attempt(fx: &TaskSendFixture, task_run_id: Uuid, expected_attempt: i16) -> i64 {
+    sql::query_scalar(
+        "UPDATE horsies_attempt_queue \
+         SET state = 3, \
+             worker_id = $2, \
+             claim_generation = nextval('horsies_claim_generation'), \
+             claimed_at = horsies_now(), \
+             begun_at = horsies_now(), \
+             lease_until = horsies_now() + interval '60 seconds', \
+             claims = 1 \
+         WHERE task_run_id = $1 AND state = 1 AND attempt = $3 \
+         RETURNING claim_generation",
+    )
+    .bind(task_run_id)
+    .bind(fx.ids.worker_id)
+    .bind(expected_attempt)
+    .fetch_one(&fx.pool)
+    .await
+    .unwrap()
+}
+
 #[tokio::test]
-async fn a_running_row_that_goes_back_with_a_higher_count_passes() {
-    let database = database_with_the_rule(&[]).await;
-    let session = database.session().await;
-    let task_id = insert_task(&session, "RUNNING").await;
-    update_one(&session, RETRY_TO_PENDING_SQL, &[&task_id]).await;
-    assert_eq!(
-        status_and_count(&session, task_id).await,
-        ("PENDING".to_owned(), 1)
+async fn retry_attempts_span_1_to_32767_and_exhaust_terminally_at_ceiling() {
+    let fx = TaskSendFixture::new().await;
+    seed_retry_codes(&fx).await;
+
+    // 1. max_attempts = 32,767 is accepted by schema and enqueue.
+    let id = send_task_with(&fx, MAX_TASK_ATTEMPTS, None).await;
+
+    // Advance attempt counter on queue row to 32,766 (second-to-last attempt).
+    sql::query("UPDATE horsies_attempt_queue SET attempt = 32766 WHERE task_run_id = $1")
+        .bind(id)
+        .execute(&fx.pool)
+        .await
+        .unwrap();
+    let gen_32766 = begin_attempt(&fx, id, 32_766).await;
+
+    // Failing attempt 32,766 with p_retry = true MUST enqueue attempt 32,767!
+    let (st1, next1): (String, Option<i16>) = sql::query_as(
+        "SELECT write_status, next_attempt FROM horsies_end_task_run( \
+             p_task_run_id => $1, p_retention_class_id => $2, \
+             p_ended_by => 1::smallint, p_outcome => 2::smallint, \
+             p_worker_id => $3, p_claim_generation => $4, p_attempt => 32766::smallint, \
+             p_ended_how => 19::smallint, p_error_code => 'RETRY_ME', \
+             p_retry => true, p_retry_delay => interval '1 second' \
+         )",
+    )
+    .bind(id)
+    .bind(fx.period_14d_class)
+    .bind(fx.ids.worker_id)
+    .bind(gen_32766)
+    .fetch_one(&fx.pool)
+    .await
+    .unwrap();
+    assert_eq!(st1, "APPLIED");
+    assert_eq!(next1, Some(MAX_TASK_ATTEMPTS));
+
+    // Failing attempt 32,767 with p_retry = true MUST NOT overflow or re-enqueue;
+    // it MUST end terminally in horsies_task_run_ends with final_attempt = 32,767!
+    let gen_32767 = begin_attempt(&fx, id, MAX_TASK_ATTEMPTS).await;
+    let (st2, next2): (String, Option<i16>) = sql::query_as(
+        "SELECT write_status, next_attempt FROM horsies_end_task_run( \
+             p_task_run_id => $1, p_retention_class_id => $2, \
+             p_ended_by => 1::smallint, p_outcome => 2::smallint, \
+             p_worker_id => $3, p_claim_generation => $4, p_attempt => 32767::smallint, \
+             p_ended_how => 19::smallint, p_error_code => 'RETRY_ME', \
+             p_retry => true, p_retry_delay => interval '1 second' \
+         )",
+    )
+    .bind(id)
+    .bind(fx.period_14d_class)
+    .bind(fx.ids.worker_id)
+    .bind(gen_32767)
+    .fetch_one(&fx.pool)
+    .await
+    .unwrap();
+    assert_eq!(st2, "APPLIED");
+    assert!(next2.is_none());
+
+    let (outcome, final_attempt): (i16, Option<i16>) = sql::query_as(
+        "SELECT outcome, final_attempt FROM horsies_task_run_ends \
+         WHERE task_run_id = $1 AND retention_class_id = $2",
+    )
+    .bind(id)
+    .bind(fx.period_14d_class)
+    .fetch_one(&fx.pool)
+    .await
+    .unwrap();
+    assert_eq!(outcome, RunEndKind::Failed.to_db_code());
+    assert_eq!(final_attempt, Some(MAX_TASK_ATTEMPTS));
+
+    // Schema CHECK refuses max_attempts = 0.
+    let bad_zero = sql::query(
+        "UPDATE horsies_task_runs SET max_attempts = 0 \
+         WHERE id = $1 AND retention_class_id = $2",
+    )
+    .bind(id)
+    .bind(fx.period_14d_class)
+    .execute(&fx.pool)
+    .await;
+    assert!(
+        bad_zero.is_err(),
+        "max_attempts = 0 must be refused by CHECK"
     );
 }
 
-/// An update that lowers the count is refused in any status; the row does
-/// not change.
 #[tokio::test]
-async fn an_update_that_lowers_the_count_is_refused() {
-    let database = database_with_the_rule(&[]).await;
-    let session = database.session().await;
-    let task_id = insert_task(&session, "PENDING").await;
-    let raised: i32 = 2;
-    let lowered: i32 = 1;
-    update_one(&session, SET_RETRY_COUNT_SQL, &[&task_id, &raised]).await;
-    let refused = refusal(&session, SET_RETRY_COUNT_SQL, &[&task_id, &lowered]).await;
-    assert_eq!(refused.sqlstate, RULE_SQLSTATE, "{refused:?}");
-    let subject = format!("task {task_id}: status PENDING -> PENDING, retry_count 2 -> 1");
-    assert!(refused.message.contains(&subject), "{refused:?}");
+async fn monotonic_retry_progression_and_exhaustion_at_max_attempts() {
+    let fx = TaskSendFixture::new().await;
+    seed_retry_codes(&fx).await;
+
+    let id = send_task_with(&fx, 3, None).await;
+
+    // Attempt 1 -> retry to 2; Attempt 2 -> retry to 3; Attempt 3 -> terminal failure.
+    for attempt in 1_i16..=3 {
+        let gen = begin_attempt(&fx, id, attempt).await;
+        let (st, next): (String, Option<i16>) = sql::query_as(
+            "SELECT write_status, next_attempt FROM horsies_end_task_run( \
+                 p_task_run_id => $1, p_retention_class_id => $2, \
+                 p_ended_by => 1::smallint, p_outcome => 2::smallint, \
+                 p_worker_id => $3, p_claim_generation => $4, p_attempt => $5, \
+                 p_ended_how => 19::smallint, p_error_code => 'RETRY_ME', \
+                 p_retry => true, p_retry_delay => interval '1 second' \
+             )",
+        )
+        .bind(id)
+        .bind(fx.period_14d_class)
+        .bind(fx.ids.worker_id)
+        .bind(gen)
+        .bind(attempt)
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap();
+        assert_eq!(st, "APPLIED");
+        if attempt < 3 {
+            assert_eq!(next, Some(attempt + 1));
+        } else {
+            assert_eq!(next, None);
+        }
+    }
+
+    let superseded: Vec<i16> = sql::query_scalar(
+        "SELECT attempt FROM horsies_task_run_superseded_attempts \
+         WHERE task_run_id = $1 AND retention_class_id = $2 \
+         ORDER BY attempt ASC",
+    )
+    .bind(id)
+    .bind(fx.period_14d_class)
+    .fetch_all(&fx.pool)
+    .await
+    .unwrap();
+    assert_eq!(superseded, vec![1, 2]);
+
+    let final_attempt: Option<i16> = sql::query_scalar(
+        "SELECT final_attempt FROM horsies_task_run_ends \
+         WHERE task_run_id = $1 AND retention_class_id = $2",
+    )
+    .bind(id)
+    .bind(fx.period_14d_class)
+    .fetch_one(&fx.pool)
+    .await
+    .unwrap();
+    assert_eq!(final_attempt, Some(3));
+}
+
+#[tokio::test]
+async fn deadline_guard_and_non_retryable_seat_end_codes_force_terminal_end() {
+    let fx = TaskSendFixture::new().await;
+    seed_retry_codes(&fx).await;
+
+    // 1. Deadline guard: retry due after deadline ends terminally instead of re-queuing.
+    let soon = Utc::now() + ChronoDuration::seconds(5);
+    let id_dl = send_task_with(
+        &fx,
+        5,
+        Some(TaskSendDeadline::At {
+            instant: soon,
+            scope: DeadlineScope::BeforeEveryAttempt,
+        }),
+    )
+    .await;
+    let gen_dl = begin_attempt(&fx, id_dl, 1).await;
+    let (st_dl, next_dl): (String, Option<i16>) = sql::query_as(
+        "SELECT write_status, next_attempt FROM horsies_end_task_run( \
+             p_task_run_id => $1, p_retention_class_id => $2, \
+             p_ended_by => 1::smallint, p_outcome => 2::smallint, \
+             p_worker_id => $3, p_claim_generation => $4, p_attempt => 1::smallint, \
+             p_ended_how => 19::smallint, p_error_code => 'RETRY_ME', \
+             p_retry => true, p_retry_delay => interval '60 seconds' \
+         )",
+    )
+    .bind(id_dl)
+    .bind(fx.period_14d_class)
+    .bind(fx.ids.worker_id)
+    .bind(gen_dl)
+    .fetch_one(&fx.pool)
+    .await
+    .unwrap();
+    assert_eq!(st_dl, "APPLIED");
+    assert!(next_dl.is_none());
+
+    // 2. Non-retryable seat end code 23 (StoredInputUnreadable) forces terminal failure
+    //    even with p_retry = true and attempt < max_attempts.
+    let id_erased = send_task_with(&fx, 5, None).await;
+    let gen_erased = begin_attempt(&fx, id_erased, 1).await;
+    let (st_erased, next_erased): (String, Option<i16>) = sql::query_as(
+        "SELECT write_status, next_attempt FROM horsies_end_task_run( \
+             p_task_run_id => $1, p_retention_class_id => $2, \
+             p_ended_by => 1::smallint, p_outcome => 2::smallint, \
+             p_worker_id => $3, p_claim_generation => $4, p_attempt => 1::smallint, \
+             p_ended_how => 23::smallint, p_error_code => 'STORED_INPUT_UNREADABLE', \
+             p_retry => true, p_retry_delay => interval '1 second' \
+         )",
+    )
+    .bind(id_erased)
+    .bind(fx.period_14d_class)
+    .bind(fx.ids.worker_id)
+    .bind(gen_erased)
+    .fetch_one(&fx.pool)
+    .await
+    .unwrap();
+    assert_eq!(st_erased, "APPLIED");
+    assert!(next_erased.is_none());
+}
+
+#[test]
+fn retry_delay_floor_codes_only_and_retry_condition_rules() {
+    let cfg = RetryConfig::fixed(vec![1, 5], vec!["RETRY_ME".to_owned()]).unwrap();
+    let now = Utc::now();
+
+    // 1-second delay floor always enforced even if retry_after is shorter.
+    let delay = compute_retry_config_delay(&cfg, 1, Some(Duration::from_millis(10)), 0.0);
+    assert!(delay >= RECLAIM_FLOOR);
+    assert_eq!(delay, Duration::from_secs(1));
+
+    // Listed code admitted; unlisted code rejected.
     assert_eq!(
-        status_and_count(&session, task_id).await,
-        ("PENDING".to_owned(), 2)
+        evaluate_retry_config_with_jitter(
+            &cfg,
+            1,
+            3,
+            SeatEndCode::BodyEnded,
+            "RETRY_ME",
+            None,
+            now,
+            None,
+            0.0,
+        ),
+        RetryConfigDecision::Retry {
+            next_attempt: 2,
+            delay: Duration::from_secs(1),
+        }
     );
+    assert_eq!(
+        evaluate_retry_config_with_jitter(
+            &cfg,
+            1,
+            3,
+            SeatEndCode::BodyEnded,
+            "DO_NOT_RETRY",
+            None,
+            now,
+            None,
+            0.0,
+        ),
+        RetryConfigDecision::Terminal(RetryConfigRejection::CodeNotListed)
+    );
+
+    // RetryCondition classification for transient vs non-transient call refusals.
+    assert!(retry_condition_is_transient(RetryCondition::Later));
+    assert!(retry_condition_is_transient(RetryCondition::SameCallAgain));
+    assert!(retry_condition_is_transient(
+        RetryCondition::AfterCallerTransactionRestart
+    ));
+    assert!(!retry_condition_is_transient(RetryCondition::Never));
+    assert!(!retry_condition_is_transient(
+        RetryCondition::AfterCallChange
+    ));
+    assert!(!retry_condition_is_transient(
+        RetryCondition::AfterDeploymentChange
+    ));
 }

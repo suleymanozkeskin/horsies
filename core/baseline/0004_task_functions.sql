@@ -917,22 +917,28 @@ BEGIN
         v_deleted.cluster_stripe
     );
 
-    -- Check retry eligibility: only worker/recovery ends from state 3 below max_attempts.
-    IF p_retry IS TRUE AND p_ended_by IN (1, 2) AND v_deleted.state = 3 THEN
+    -- Check retry eligibility: only worker/recovery ends from state 3 below max_attempts,
+    -- excluding non-retryable seat end codes (20, 23) and retries due at or past deadline.
+    IF p_retry IS TRUE
+       AND p_ended_by IN (1, 2)
+       AND v_deleted.state = 3
+       AND coalesce(p_ended_how, 0::smallint) NOT IN (20::smallint, 23::smallint) THEN
         SELECT t.max_attempts INTO v_max_attempts
         FROM horsies_task_runs t
         WHERE t.id = v_deleted.task_run_id
           AND t.retention_class_id = v_deleted.retention_class_id;
 
         IF v_deleted.attempt < least(coalesce(v_max_attempts, 1::smallint), 32767::smallint) THEN
-            v_do_retry := true;
+            v_ended_at := greatest(v_now, v_deleted.begun_at);
+            v_retry_due_at := v_ended_at + greatest(coalesce(p_retry_delay, interval '0'), interval '0');
+            IF v_deleted.deadline IS NULL OR v_retry_due_at < v_deleted.deadline THEN
+                v_do_retry := true;
+            END IF;
         END IF;
     END IF;
 
     -- Retry branch: write superseded attempt + feed event kind 3, re-enqueue next waiting attempt.
     IF v_do_retry THEN
-        v_ended_at := greatest(v_now, v_deleted.begun_at);
-        v_retry_due_at := v_ended_at + greatest(coalesce(p_retry_delay, interval '0'), interval '0');
         v_next_attempt := (v_deleted.attempt + 1)::smallint;
         v_next_route := coalesce(p_retry_route_id, v_deleted.route_id);
         v_next_suspect := coalesce(p_next_suspect_count, v_deleted.suspect_count);

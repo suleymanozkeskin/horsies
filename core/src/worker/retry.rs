@@ -575,5 +575,401 @@ impl RetryRule {
     }
 }
 
+// ---------------------------------------------------------------------------
+// 0.9.0 RetryConfig evaluation (1..=32,767 attempts, 1 s floor, overflow-safe)
+// ---------------------------------------------------------------------------
+
+use chrono::{DateTime, Utc};
+
+use crate::catalog::{RetryCondition, SeatEndCode};
+use crate::core::lifecycle::MAX_TASK_ATTEMPTS;
+use crate::core::task::options::RetryConfig;
+
+/// Upper safety ceiling on any computed retry delay when `max_delay_seconds` is
+/// omitted (365 days), guaranteeing microsecond conversion to PostgreSQL
+/// `interval` never overflows even at `attempt = 32,766`.
+pub const UNBOUNDED_RETRY_DELAY_CEILING: Duration = Duration::from_secs(365 * 86_400);
+
+/// Why a failed attempt is not admitted for retry under a [`RetryConfig`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetryConfigRejection {
+    /// Task has `RetryConfig::None` or `max_attempts <= 1`.
+    NoPolicy,
+    /// `attempt >= min(max_attempts, 32_767)`: retry budget exhausted.
+    AttemptsExhausted,
+    /// The seat end code is unconditionally non-retryable (`StoppedAtStopRequest`
+    /// or `StoredInputUnreadable`).
+    NonRetryableSeatEnd(SeatEndCode),
+    /// The error code is empty or not listed in the policy's `codes`.
+    CodeNotListed,
+    /// The next attempt would become due at or after the task's `deadline`.
+    WouldMissDeadline,
+}
+
+/// Decision produced by [`evaluate_retry_config`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetryConfigDecision {
+    /// Admit a retry to `next_attempt` after `delay` (`>= 1 s`).
+    Retry { next_attempt: i16, delay: Duration },
+    /// Do not retry; end the task run terminally.
+    Terminal(RetryConfigRejection),
+}
+
+/// Evaluates whether a failed attempt under a 0.9.0 [`RetryConfig`] should
+/// retry or end terminally, drawing uniform jitter in `[0.0, 1.0]`.
+pub fn evaluate_retry_config(
+    config: &RetryConfig,
+    attempt: i16,
+    max_attempts: i16,
+    seat_end: SeatEndCode,
+    error_code: &str,
+    retry_after: Option<Duration>,
+    ended_at: DateTime<Utc>,
+    deadline: Option<DateTime<Utc>>,
+) -> RetryConfigDecision {
+    let jitter_fraction: f64 = rand::rng().random_range(0.0..=1.0);
+    evaluate_retry_config_with_jitter(
+        config,
+        attempt,
+        max_attempts,
+        seat_end,
+        error_code,
+        retry_after,
+        ended_at,
+        deadline,
+        jitter_fraction,
+    )
+}
+
+/// Deterministic variant of [`evaluate_retry_config`] accepting an explicit
+/// `jitter_fraction` clamped to `[0.0, 1.0]`.
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_retry_config_with_jitter(
+    config: &RetryConfig,
+    attempt: i16,
+    max_attempts: i16,
+    seat_end: SeatEndCode,
+    error_code: &str,
+    retry_after: Option<Duration>,
+    ended_at: DateTime<Utc>,
+    deadline: Option<DateTime<Utc>>,
+    jitter_fraction: f64,
+) -> RetryConfigDecision {
+    if matches!(
+        seat_end,
+        SeatEndCode::StoppedAtStopRequest | SeatEndCode::StoredInputUnreadable
+    ) {
+        return RetryConfigDecision::Terminal(RetryConfigRejection::NonRetryableSeatEnd(seat_end));
+    }
+
+    if matches!(config, RetryConfig::None) {
+        return RetryConfigDecision::Terminal(RetryConfigRejection::NoPolicy);
+    }
+
+    let ceiling = max_attempts.min(config.max_attempts());
+    if attempt < 1 || ceiling <= 1 || attempt >= ceiling {
+        return RetryConfigDecision::Terminal(RetryConfigRejection::AttemptsExhausted);
+    }
+
+    let codes = match config {
+        RetryConfig::None => return RetryConfigDecision::Terminal(RetryConfigRejection::NoPolicy),
+        RetryConfig::Fixed { codes, .. } | RetryConfig::Exponential { codes, .. } => codes,
+    };
+
+    if error_code.is_empty() || !codes.iter().any(|c| c == error_code) {
+        return RetryConfigDecision::Terminal(RetryConfigRejection::CodeNotListed);
+    }
+
+    let delay = compute_retry_config_delay(config, attempt, retry_after, jitter_fraction);
+
+    if let Some(dl) = deadline {
+        let delay_chrono = chrono::Duration::from_std(delay).unwrap_or(chrono::Duration::MAX);
+        if ended_at
+            .checked_add_signed(delay_chrono)
+            .is_none_or(|due| due >= dl)
+        {
+            return RetryConfigDecision::Terminal(RetryConfigRejection::WouldMissDeadline);
+        }
+    }
+
+    RetryConfigDecision::Retry {
+        next_attempt: attempt.saturating_add(1),
+        delay,
+    }
+}
+
+/// Computes the overflow-safe retry delay for a failed `attempt` (`1..=32,766`):
+/// 1. Base backoff (fixed interval or overflow-safe `base * 2^(attempt - 1)`),
+///    clamped to [`UNBOUNDED_RETRY_DELAY_CEILING`] so huge exponents never
+///    overflow or produce NaN/Inf.
+/// 2. Enforces the 1-second floor ([`RECLAIM_FLOOR`]).
+/// 3. Applies upward jitter `0..=(base * jitter_percent / 100)` using
+///    `jitter_fraction` clamped to `[0.0, 1.0]`.
+/// 4. Applies `max_delay_seconds` cap last (preserving the 1-second floor).
+/// 5. Applies `max(computed, retry_after)` when the error supplied `retry_after`.
+pub fn compute_retry_config_delay(
+    config: &RetryConfig,
+    attempt: i16,
+    retry_after: Option<Duration>,
+    jitter_fraction: f64,
+) -> Duration {
+    let frac = if jitter_fraction.is_finite() {
+        jitter_fraction.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+
+    let k = u32::try_from(attempt.max(1)).unwrap_or(1);
+    let (base_secs, jitter_percent, max_delay_secs): (u64, u8, Option<u64>) = match config {
+        RetryConfig::None => (RECLAIM_FLOOR.as_secs(), 0, None),
+        RetryConfig::Fixed {
+            intervals_seconds,
+            jitter_percent,
+            ..
+        } => {
+            let secs = if intervals_seconds.is_empty() {
+                RECLAIM_FLOOR.as_secs()
+            } else {
+                let idx = (k.saturating_sub(1) as usize).min(intervals_seconds.len() - 1);
+                u64::from(intervals_seconds[idx])
+            };
+            (secs, (*jitter_percent).min(100), None)
+        }
+        RetryConfig::Exponential {
+            base_seconds,
+            jitter_percent,
+            max_delay_seconds,
+            ..
+        } => {
+            let exponent = k.saturating_sub(1);
+            let ceiling_secs = max_delay_seconds
+                .map(u64::from)
+                .unwrap_or(UNBOUNDED_RETRY_DELAY_CEILING.as_secs())
+                .max(RECLAIM_FLOOR.as_secs());
+            let base = u64::from(*base_seconds).max(RECLAIM_FLOOR.as_secs());
+            let scaled = if exponent >= 63 {
+                ceiling_secs
+            } else {
+                let factor = 1_u128 << exponent;
+                let prod = u128::from(base).saturating_mul(factor);
+                let capped = prod.min(u128::from(UNBOUNDED_RETRY_DELAY_CEILING.as_secs()));
+                u64::try_from(capped).unwrap_or(UNBOUNDED_RETRY_DELAY_CEILING.as_secs())
+            };
+            (
+                scaled,
+                (*jitter_percent).min(100),
+                max_delay_seconds.map(u64::from),
+            )
+        }
+    };
+
+    let floored = Duration::from_secs(base_secs)
+        .max(RECLAIM_FLOOR)
+        .min(UNBOUNDED_RETRY_DELAY_CEILING);
+
+    let jittered = if jitter_percent == 0 {
+        floored
+    } else {
+        let base_us = floored.as_micros();
+        let max_spread_us = base_us.saturating_mul(u128::from(jitter_percent)) / 100;
+        let add_us = ((max_spread_us as f64) * frac).round().max(0.0) as u128;
+        let total_us = base_us
+            .saturating_add(add_us)
+            .min(UNBOUNDED_RETRY_DELAY_CEILING.as_micros());
+        Duration::from_micros(u64::try_from(total_us).unwrap_or(u64::MAX))
+    };
+
+    let capped = match max_delay_secs {
+        Some(cap) => jittered.min(Duration::from_secs(cap).max(RECLAIM_FLOOR)),
+        None => jittered,
+    };
+
+    let with_retry_after = match retry_after {
+        Some(hint) => capped.max(hint).min(UNBOUNDED_RETRY_DELAY_CEILING),
+        None => capped,
+    };
+
+    with_retry_after.max(RECLAIM_FLOOR)
+}
+
+/// Whether a [`RetryCondition`] permits repeating the same call without
+/// modifying arguments or waiting for a deployment change.
+pub const fn retry_condition_is_transient(condition: RetryCondition) -> bool {
+    matches!(
+        condition,
+        RetryCondition::Later
+            | RetryCondition::SameCallAgain
+            | RetryCondition::AfterCallerTransactionRestart
+    )
+}
+
+#[cfg(test)]
+mod retry_config_tests {
+    use chrono::Duration as ChronoDuration;
+
+    use super::*;
+    use crate::core::task::options::DEFAULT_FIXED_JITTER_PERCENT;
+
+    #[test]
+    fn retry_config_supports_up_to_32767_attempts_and_overflow_safe_exponential() {
+        let cfg = RetryConfig::exponential(
+            2,
+            MAX_TASK_ATTEMPTS,
+            25,
+            Some(300),
+            vec!["TEMP_ERR".to_owned()],
+        )
+        .unwrap();
+        let now = Utc::now();
+
+        // Attempt 32,766 -> retries to 32,767 with delay capped at 300s (no overflow/NaN).
+        let decision = evaluate_retry_config_with_jitter(
+            &cfg,
+            MAX_TASK_ATTEMPTS - 1,
+            MAX_TASK_ATTEMPTS,
+            SeatEndCode::BodyEnded,
+            "TEMP_ERR",
+            None,
+            now,
+            None,
+            1.0,
+        );
+        assert_eq!(
+            decision,
+            RetryConfigDecision::Retry {
+                next_attempt: MAX_TASK_ATTEMPTS,
+                delay: Duration::from_secs(300),
+            }
+        );
+
+        // Attempt 32,767 -> exhausted.
+        let exhausted = evaluate_retry_config_with_jitter(
+            &cfg,
+            MAX_TASK_ATTEMPTS,
+            MAX_TASK_ATTEMPTS,
+            SeatEndCode::BodyEnded,
+            "TEMP_ERR",
+            None,
+            now,
+            None,
+            0.5,
+        );
+        assert_eq!(
+            exhausted,
+            RetryConfigDecision::Terminal(RetryConfigRejection::AttemptsExhausted)
+        );
+
+        // Uncapped huge exponent clamps safely to UNBOUNDED_RETRY_DELAY_CEILING.
+        let uncapped =
+            RetryConfig::exponential(2, MAX_TASK_ATTEMPTS, 25, None, vec!["TEMP_ERR".to_owned()])
+                .unwrap();
+        let huge = compute_retry_config_delay(&uncapped, 30_000, None, 1.0);
+        assert_eq!(huge, UNBOUNDED_RETRY_DELAY_CEILING);
+    }
+
+    #[test]
+    fn fixed_policy_defaults_to_zero_jitter_and_respects_floor_and_retry_after() {
+        let cfg = RetryConfig::fixed(vec![1, 5, 10], vec!["RATE_LIMITED".to_owned()]).unwrap();
+        if let RetryConfig::Fixed { jitter_percent, .. } = &cfg {
+            assert_eq!(*jitter_percent, DEFAULT_FIXED_JITTER_PERCENT);
+            assert_eq!(*jitter_percent, 0);
+        } else {
+            panic!("expected Fixed");
+        }
+
+        // Deterministic even with jitter_fraction = 1.0.
+        assert_eq!(
+            compute_retry_config_delay(&cfg, 1, None, 1.0),
+            Duration::from_secs(1)
+        );
+        assert_eq!(
+            compute_retry_config_delay(&cfg, 2, None, 1.0),
+            Duration::from_secs(5)
+        );
+        // retry_after overrides when larger, never drops below 1 s floor.
+        assert_eq!(
+            compute_retry_config_delay(&cfg, 1, Some(Duration::from_secs(12)), 0.0),
+            Duration::from_secs(12)
+        );
+        assert_eq!(
+            compute_retry_config_delay(&cfg, 1, Some(Duration::from_millis(50)), 0.0),
+            Duration::from_secs(1)
+        );
+    }
+
+    #[test]
+    fn non_retryable_seat_ends_codes_and_deadline_reject_retry() {
+        let cfg =
+            RetryConfig::exponential(5, 5, 20, Some(60), vec!["TEMP_ERR".to_owned()]).unwrap();
+        let now = Utc::now();
+
+        for seat_end in [
+            SeatEndCode::StoppedAtStopRequest,
+            SeatEndCode::StoredInputUnreadable,
+        ] {
+            assert_eq!(
+                evaluate_retry_config_with_jitter(
+                    &cfg, 1, 5, seat_end, "TEMP_ERR", None, now, None, 0.0,
+                ),
+                RetryConfigDecision::Terminal(RetryConfigRejection::NonRetryableSeatEnd(seat_end))
+            );
+        }
+
+        assert_eq!(
+            evaluate_retry_config_with_jitter(
+                &cfg,
+                1,
+                5,
+                SeatEndCode::BodyEnded,
+                "UNLISTED_ERR",
+                None,
+                now,
+                None,
+                0.0,
+            ),
+            RetryConfigDecision::Terminal(RetryConfigRejection::CodeNotListed)
+        );
+
+        // Delay is 5s; deadline 5s away -> would miss deadline (due >= deadline).
+        assert_eq!(
+            evaluate_retry_config_with_jitter(
+                &cfg,
+                1,
+                5,
+                SeatEndCode::BodyEnded,
+                "TEMP_ERR",
+                None,
+                now,
+                Some(now + ChronoDuration::seconds(5)),
+                0.0,
+            ),
+            RetryConfigDecision::Terminal(RetryConfigRejection::WouldMissDeadline)
+        );
+
+        // Deadline 6s away -> admitted with 5s delay.
+        assert_eq!(
+            evaluate_retry_config_with_jitter(
+                &cfg,
+                1,
+                5,
+                SeatEndCode::BodyEnded,
+                "TEMP_ERR",
+                None,
+                now,
+                Some(now + ChronoDuration::seconds(6)),
+                0.0,
+            ),
+            RetryConfigDecision::Retry {
+                next_attempt: 2,
+                delay: Duration::from_secs(5),
+            }
+        );
+
+        assert!(retry_condition_is_transient(RetryCondition::Later));
+        assert!(retry_condition_is_transient(RetryCondition::SameCallAgain));
+        assert!(!retry_condition_is_transient(RetryCondition::Never));
+    }
+}
+
 #[cfg(test)]
 mod tests;

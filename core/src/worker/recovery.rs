@@ -1,23 +1,48 @@
 //! Worker recovery and reaper orchestration: two-read monotonic worker death
-//! declaration, crash-resumable unreaped worker reaping, operational table
-//! sweeps, partition maintenance integration, pass fencing, cluster-wide
-//! reaper gate, and bounded failure logging.
+//! declaration, crash-resumable unreaped worker reaping (including
+//! [`TaskEndDeadWorkerReleaser`] for `state IN (3, 5)`), claim-lease expiry,
+//! deadline expiry, run-limit arrival & grow passes, operational table sweeps,
+//! partition maintenance integration, pass fencing, cluster-wide reaper gate,
+//! and bounded failure logging.
 
-use std::time::Instant;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::broker::core_rows::{column, first_row, StatementLog};
+use crate::broker::claims::{load_retention_classes_on, retention_leaf_name};
+use crate::broker::core_rows::{
+    checkout_batch, column, first_row, query_unnamed_on, RowDecodeError, StatementLog,
+};
+use crate::broker::expiry_and_orphans::{
+    run_arrival_pass, run_deadline_pass, run_grow_pass, run_lease_expiry_pass, ArrivalPassReport,
+    DeadlinePassReport, GrowPassReport, DEFAULT_GROW_BATCH,
+};
 use crate::broker::partition_maintenance::run_partition_maintenance_pass;
+use crate::broker::pools::OpenPools;
+use crate::broker::terminalization::{
+    end_task_run_batch, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry,
+    TerminalizationError,
+};
 use crate::broker::BrokerError;
-use crate::core::defaults::RELAY_BATCH;
+use crate::catalog::{BuiltInCode, SeatEndCode};
+use crate::core::defaults::{END_BATCH_MAXIMUM, RELAY_BATCH};
 use crate::core::history::commands::{AnalyzeOptions, CloseOptions, CoverageOptions, DropOptions};
 use crate::core::history::errors::HistoryError;
 use crate::core::history::outcomes::MaintenancePassReport;
+use crate::core::lifecycle::AttemptFence;
+use crate::core::task::options::RetryConfig;
 use crate::db::{CheckoutClass, CorePool, ParameterType, TypedStatement};
 use crate::log_targets::STALE_RUNNING_PASS;
 use crate::worker::relay::{relay_same_db_commands, RelayError, RelayPassReport};
+use crate::worker::retry::{
+    admit_retry, evaluate_retry_config, read_stored_options, RetryAdmission, RetryConfigDecision,
+    RECLAIM_FLOOR,
+};
 
 pub(crate) mod early_coverage;
 pub(crate) mod failure_log;
@@ -34,6 +59,10 @@ pub use owner_gone::{
 
 /// Default maximum rows deleted per operational table per sweep call.
 pub const DEFAULT_OPERATIONAL_SWEEP_BATCH: i64 = 500;
+
+/// Default batch size for claim-lease expiry, deadline expiry, and state-7
+/// arrival passes inside [`run_reaper_pass`].
+pub const DEFAULT_TASK_MAINTENANCE_BATCH: i32 = 256;
 
 static SWEEP_WORKER_STATES: TypedStatement = TypedStatement::new(
     "sweep_worker_states",
@@ -152,6 +181,295 @@ static SWEEP_SCHEDULE_FIRE_REFUSALS: TypedStatement = TypedStatement::new(
     &[ParameterType::Int8],
 );
 
+static READ_TASK_RETRY_META_MARKER: TypedStatement =
+    TypedStatement::new("recovery_read_task_retry_meta", "SELECT 1", &[]);
+
+// ---------------------------------------------------------------------------
+// DeadWorkerEntryReleaser implementation for state IN (3, 5)
+// ---------------------------------------------------------------------------
+
+/// Concrete [`DeadWorkerEntryReleaser`] that settles begun (`state = 3`) and
+/// stop-requested (`state = 5`) attempts belonging to a dead worker through
+/// the unified 64-item [`end_task_run_batch`] (`horsies_end_task_run`).
+///
+/// - `state = 5` entries end with `retry = false`; `horsies_end_task_run`
+///   applies the state-5 cancel override using `stop_cause` and returns held
+///   permits and run-limit places.
+/// - `state = 3` entries inspect the task run's `max_attempts` and stored
+///   options to admit a retry for `ATTEMPT_LOST_WITH_WORKER` when configured
+///   and within budget, or else finalize as failed with `ended_by = Recovery`
+///   (`2`) and `ended_how = WorkerLost` (`10`).
+#[derive(Clone, Default)]
+pub struct TaskEndDeadWorkerReleaser {
+    notice_pump: Option<Arc<OpenPools>>,
+}
+
+impl TaskEndDeadWorkerReleaser {
+    /// Creates a [`TaskEndDeadWorkerReleaser`] with an optional [`NoticePump`]
+    /// pool handle poked after committed end batches.
+    pub fn new(notice_pump: Option<Arc<OpenPools>>) -> Self {
+        Self { notice_pump }
+    }
+}
+
+struct TaskRetryMeta {
+    max_attempts: i16,
+    options_encoded: Vec<u8>,
+}
+
+async fn load_task_retry_metadata(
+    pool: &CorePool,
+    log: StatementLog,
+    entries: &[DeadWorkerBegunAttempt],
+) -> Result<HashMap<Uuid, TaskRetryMeta>, BrokerError> {
+    let begun_only: Vec<&DeadWorkerBegunAttempt> =
+        entries.iter().filter(|e| e.state == 3).collect();
+    if begun_only.is_empty() {
+        return Ok(HashMap::new());
+    }
+
+    let class_ids: Vec<i16> = begun_only
+        .iter()
+        .map(|e| e.retention_class_id)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+
+    let deadline = pool.worker_parent_work_deadline();
+    let mut conn = checkout_batch(pool, &READ_TASK_RETRY_META_MARKER, deadline).await?;
+    let class_meta = load_retention_classes_on(&mut conn, log, &class_ids, deadline).await?;
+
+    let mut by_leaf: BTreeMap<(i16, String), Vec<Uuid>> = BTreeMap::new();
+    for entry in &begun_only {
+        if let Some(&meta) = class_meta.get(&entry.retention_class_id) {
+            let leaf = retention_leaf_name(
+                "horsies_task_runs",
+                entry.task_run_id,
+                entry.retention_class_id,
+                meta,
+            )?;
+            by_leaf
+                .entry((entry.retention_class_id, leaf))
+                .or_default()
+                .push(entry.task_run_id);
+        }
+    }
+
+    let mut result = HashMap::with_capacity(begun_only.len());
+    for ((retention_class_id, leaf_name), ids) in by_leaf {
+        let sql = format!(
+            "SELECT t.id, t.max_attempts, o.options AS options_encoded \
+             FROM {leaf_name} t \
+             JOIN horsies_task_options o ON o.options_id = t.options_id \
+             WHERE t.id = ANY($1::uuid[]) \
+               AND t.retention_class_id = $2"
+        );
+        let rows = match query_unnamed_on(
+            &mut conn,
+            log,
+            "recovery_read_task_retry_meta_leaf",
+            &sql,
+            &[ParameterType::UuidArray, ParameterType::Int2],
+            &[&ids, &retention_class_id],
+            deadline,
+        )
+        .await
+        {
+            Ok(rows) => rows,
+            Err(failure) if crate::broker::claims::is_undefined_table(&failure) => continue,
+            Err(failure) => return Err(BrokerError::from(failure)),
+        };
+
+        for row in &rows {
+            let id: Uuid = row.try_get("id").map_err(|cause| RowDecodeError::Column {
+                statement: "recovery_read_task_retry_meta_leaf",
+                column: "id",
+                cause,
+            })?;
+            let max_attempts: i16 =
+                row.try_get("max_attempts")
+                    .map_err(|cause| RowDecodeError::Column {
+                        statement: "recovery_read_task_retry_meta_leaf",
+                        column: "max_attempts",
+                        cause,
+                    })?;
+            let options_encoded: Vec<u8> =
+                row.try_get("options_encoded")
+                    .map_err(|cause| RowDecodeError::Column {
+                        statement: "recovery_read_task_retry_meta_leaf",
+                        column: "options_encoded",
+                        cause,
+                    })?;
+            result.insert(
+                id,
+                TaskRetryMeta {
+                    max_attempts,
+                    options_encoded,
+                },
+            );
+        }
+    }
+
+    Ok(result)
+}
+
+/// Evaluates whether a dead worker's `state = 3` attempt should retry with
+/// `ATTEMPT_LOST_WITH_WORKER` based on stored task options (supporting both
+/// 0.9.0 `RetryConfig` JSON and stored `retry_policy` JSON).
+fn compute_recovery_retry(attempt: i16, meta: Option<&TaskRetryMeta>) -> Option<EndTaskRunRetry> {
+    let meta = meta?;
+    if meta.max_attempts <= 1 || attempt >= meta.max_attempts {
+        return None;
+    }
+    let text = std::str::from_utf8(&meta.options_encoded).ok()?;
+    let code = BuiltInCode::AttemptLostWithWorker.as_str();
+
+    #[derive(serde::Deserialize)]
+    struct StoredRetryWrapper {
+        retry: Option<RetryConfig>,
+    }
+
+    // 1. Check 0.9.0 `retry` / `RetryConfig` structure if present.
+    if let Ok(wrapper) = serde_json::from_str::<StoredRetryWrapper>(text) {
+        if let Some(cfg) = wrapper.retry {
+            return match evaluate_retry_config(
+                &cfg,
+                attempt,
+                meta.max_attempts,
+                SeatEndCode::WorkerLost,
+                code,
+                None,
+                Utc::now(),
+                None,
+            ) {
+                RetryConfigDecision::Retry { delay, .. } => Some(EndTaskRunRetry {
+                    delay: delay.max(RECLAIM_FLOOR),
+                    retry_route_id: None,
+                    next_suspect_count: None,
+                }),
+                RetryConfigDecision::Terminal(_) => None,
+            };
+        }
+    }
+
+    // 2. Fall back to `StoredOptions` (`retry_policy`) reader.
+    let stored = read_stored_options(Some(text));
+    let retry_count = i32::from(attempt).saturating_sub(1);
+    let max_retries = i32::from(meta.max_attempts).saturating_sub(1);
+    match admit_retry(retry_count, max_retries, stored.retry(), Some(code)) {
+        RetryAdmission::Admitted(rule) => {
+            let next_retry = u32::try_from(retry_count).unwrap_or(0).saturating_add(1);
+            let secs = rule.delay_seconds(next_retry);
+            let delay = if secs.is_finite() && secs > 0.0 {
+                Duration::from_secs_f64(secs).max(RECLAIM_FLOOR)
+            } else {
+                RECLAIM_FLOOR
+            };
+            Some(EndTaskRunRetry {
+                delay,
+                retry_route_id: None,
+                next_suspect_count: None,
+            })
+        }
+        RetryAdmission::RetriesSpent | RetryAdmission::NoPolicy | RetryAdmission::CodeNotListed => {
+            None
+        }
+    }
+}
+
+impl DeadWorkerEntryReleaser for TaskEndDeadWorkerReleaser {
+    fn release_begun_attempts<'a>(
+        &'a self,
+        pool: &'a CorePool,
+        log: StatementLog,
+        worker_id: i32,
+        entries: &'a [DeadWorkerBegunAttempt],
+    ) -> Pin<Box<dyn Future<Output = Result<u64, BrokerError>> + Send + 'a>> {
+        Box::pin(async move {
+            if entries.is_empty() {
+                return Ok(0);
+            }
+
+            let meta_by_id = load_task_retry_metadata(pool, log, entries).await?;
+            let mut total_handled: u64 = 0;
+
+            for chunk in entries.chunks(END_BATCH_MAXIMUM) {
+                let mut items = Vec::with_capacity(chunk.len());
+                for entry in chunk {
+                    let fence = match AttemptFence::new(
+                        entry.task_run_id,
+                        entry.claim_generation,
+                        worker_id,
+                        entry.attempt,
+                    ) {
+                        Ok(f) => f,
+                        Err(err) => {
+                            return Err(BrokerError::HistoryReadContract(format!(
+                                "dead worker {worker_id} attempt {} has invalid fence: {err}",
+                                entry.task_run_id
+                            )));
+                        }
+                    };
+
+                    // State 5 (StopRequested) never retries; horsies_end_task_run overrides
+                    // to Cancelled using stop_cause.
+                    let retry = if entry.state == 3 {
+                        compute_recovery_retry(entry.attempt, meta_by_id.get(&entry.task_run_id))
+                    } else {
+                        None
+                    };
+
+                    items.push(EndTaskRunItem::recovery_worker_lost(
+                        fence,
+                        entry.retention_class_id,
+                        retry,
+                    ));
+                }
+
+                let batch_outcome = end_task_run_batch(
+                    pool,
+                    log,
+                    None,
+                    &items,
+                    EndBatchOptions::default(),
+                    self.notice_pump.as_ref(),
+                )
+                .await
+                .map_err(|err| match err {
+                    TerminalizationError::Broker(broker) => broker,
+                    other => BrokerError::HistoryReadContract(other.to_string()),
+                })?;
+
+                for (task_run_id, outcome) in &batch_outcome.results {
+                    match outcome {
+                        EndTaskRunItemOutcome::Applied { next_attempt, .. }
+                        | EndTaskRunItemOutcome::AlreadyApplied { next_attempt, .. } => {
+                            total_handled += 1;
+                            if next_attempt.is_none() {
+                                if let Some(entry) =
+                                    chunk.iter().find(|e| e.task_run_id == *task_run_id)
+                                {
+                                    log_stale_running_task_failed(
+                                        *task_run_id,
+                                        u32::try_from(entry.attempt).unwrap_or(1),
+                                        None,
+                                    );
+                                }
+                            }
+                        }
+                        EndTaskRunItemOutcome::LostClaim { .. }
+                        | EndTaskRunItemOutcome::SourceStateConflict { .. }
+                        | EndTaskRunItemOutcome::TaskAbsent
+                        | EndTaskRunItemOutcome::MissingLeaf { .. } => {}
+                    }
+                }
+            }
+
+            Ok(total_handled)
+        })
+    }
+}
+
 /// Counts and sweep marks produced by [`sweep_operational_tables`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OperationalSweepReport {
@@ -164,18 +482,7 @@ pub struct OperationalSweepReport {
     pub schedule_fire_refusals_deleted: u64,
 }
 
-/// Prunes bounded batches from all five unpartitioned operational tables:
-///
-/// - `horsies_worker_states` (`worker_snapshot_days` from `horsies_cluster_settings`)
-/// - `horsies_child_process_incidents` (`incident_record_days`)
-/// - `horsies_caller_commands` (`request_record_days`, atomically raising
-///   `horsies_sweep_marks` for `record_kind = 1`)
-/// - `horsies_operator_commands` (`request_record_days`, atomically raising
-///   `horsies_sweep_marks` for `record_kind = 2`)
-/// - `horsies_schedule_fire_refusals` (fixed 30-day window)
-///
-/// Each statement reads its retention window directly from
-/// `horsies_cluster_settings`.
+/// Prunes bounded batches from all five unpartitioned operational tables.
 pub async fn sweep_operational_tables(
     pool: &CorePool,
     log: StatementLog,
@@ -270,6 +577,14 @@ pub async fn sweep_operational_tables(
 pub struct ReaperPassOptions {
     pub reap: ReapWorkersOptions,
     pub operational_sweep_batch: i64,
+    pub run_lease_expiry: bool,
+    pub lease_expiry_batch: i32,
+    pub run_deadline_expiry: bool,
+    pub deadline_expiry_batch: i32,
+    pub run_arrival_pass: bool,
+    pub arrival_batch: i32,
+    pub run_grow_pass: bool,
+    pub grow_batch: usize,
     pub run_partition_maintenance: bool,
     pub run_same_db_relay: bool,
     pub relay_batch: usize,
@@ -284,6 +599,14 @@ impl Default for ReaperPassOptions {
         Self {
             reap: ReapWorkersOptions::default(),
             operational_sweep_batch: DEFAULT_OPERATIONAL_SWEEP_BATCH,
+            run_lease_expiry: true,
+            lease_expiry_batch: DEFAULT_TASK_MAINTENANCE_BATCH,
+            run_deadline_expiry: true,
+            deadline_expiry_batch: DEFAULT_TASK_MAINTENANCE_BATCH,
+            run_arrival_pass: true,
+            arrival_batch: DEFAULT_TASK_MAINTENANCE_BATCH,
+            run_grow_pass: true,
+            grow_batch: DEFAULT_GROW_BATCH,
             run_partition_maintenance: true,
             run_same_db_relay: true,
             relay_batch: RELAY_BATCH,
@@ -300,6 +623,10 @@ impl Default for ReaperPassOptions {
 pub struct ReaperPassReport {
     pub declared_dead: Vec<DeadWorkerDeclared>,
     pub reaped: ReapWorkersReport,
+    pub lease_expired_returned: usize,
+    pub deadline_pass: Option<DeadlinePassReport>,
+    pub arrival_pass: Option<ArrivalPassReport>,
+    pub grow_pass: Option<GrowPassReport>,
     pub partition_maintenance: Option<MaintenancePassReport>,
     pub operational_sweep: OperationalSweepReport,
     pub relay: Option<RelayPassReport>,
@@ -318,10 +645,16 @@ pub enum ReaperPassError {
 
 /// Executes one complete reaper pass combining:
 /// 1. Two-read monotonic worker death declaration ([`declare_stalled_workers_dead`])
-/// 2. Crash-resumable unreaped worker reaping ([`reap_unreaped_workers`])
-/// 3. Partition maintenance (`run_partition_maintenance_pass`) when enabled
-/// 4. Operational table retention sweeps ([`sweep_operational_tables`])
-/// 5. Bounded same-DB held caller-command relay ([`relay_same_db_commands`]) when enabled
+/// 2. Crash-resumable unreaped worker reaping ([`reap_unreaped_workers`]) — defaults
+///    to [`TaskEndDeadWorkerReleaser`] when `release_hook` is `None` so both
+///    `state = 2` claims and `state IN (3, 5)` begun/cancelling attempts are handled
+/// 3. Claim-lease expiry (`run_lease_expiry_pass`)
+/// 4. Pre-attempt deadline expiry (`run_deadline_pass`)
+/// 5. Delayed/transactional state-7 run-limit arrival (`run_arrival_pass`)
+/// 6. Run-limit grow pass (`run_grow_pass`)
+/// 7. Partition maintenance (`run_partition_maintenance_pass`) when enabled
+/// 8. Operational table retention sweeps ([`sweep_operational_tables`])
+/// 9. Bounded same-DB held caller-command relay ([`relay_same_db_commands`]) when enabled
 #[allow(clippy::too_many_arguments)]
 pub async fn run_reaper_pass(
     main_pool: &CorePool,
@@ -333,9 +666,34 @@ pub async fn run_reaper_pass(
     options: &ReaperPassOptions,
     release_hook: Option<&dyn DeadWorkerEntryReleaser>,
 ) -> Result<ReaperPassReport, ReaperPassError> {
+    let default_releaser = TaskEndDeadWorkerReleaser::default();
+    let effective_hook: &dyn DeadWorkerEntryReleaser = release_hook.unwrap_or(&default_releaser);
+
     let declared_dead =
         declare_stalled_workers_dead(main_pool, log, tracker, now, self_worker_id).await?;
-    let reaped = reap_unreaped_workers(main_pool, log, options.reap, release_hook).await?;
+    let reaped = reap_unreaped_workers(main_pool, log, options.reap, Some(effective_hook)).await?;
+
+    let lease_expired_returned = if options.run_lease_expiry {
+        run_lease_expiry_pass(main_pool, log, options.lease_expiry_batch).await?
+    } else {
+        0
+    };
+    let deadline_pass = if options.run_deadline_expiry {
+        Some(run_deadline_pass(main_pool, log, options.deadline_expiry_batch).await?)
+    } else {
+        None
+    };
+    let arrival_pass = if options.run_arrival_pass {
+        Some(run_arrival_pass(main_pool, log, options.arrival_batch).await?)
+    } else {
+        None
+    };
+    let grow_pass = if options.run_grow_pass {
+        Some(run_grow_pass(main_pool, log, options.grow_batch).await?)
+    } else {
+        None
+    };
+
     let partition_maintenance = if options.run_partition_maintenance {
         Some(
             run_partition_maintenance_pass(
@@ -362,6 +720,10 @@ pub async fn run_reaper_pass(
     Ok(ReaperPassReport {
         declared_dead,
         reaped,
+        lease_expired_returned,
+        deadline_pass,
+        arrival_pass,
+        grow_pass,
         partition_maintenance,
         operational_sweep,
         relay,
@@ -378,4 +740,245 @@ pub(crate) fn log_stale_running_task_failed(task_id: Uuid, attempt: u32, trace_i
         trace_id = trace_id.map(tracing::field::display),
         "stale RUNNING task marked FAILED",
     );
+}
+
+#[cfg(test)]
+mod dead_worker_releaser_tests {
+    use super::*;
+    use crate::broker::enqueue_task::{send_task, SendItemOutcome, SendMode};
+    use crate::catalog::{AttemptEndedBy, RunEndKind};
+    use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+    use crate::test_support::sql;
+    use crate::test_support::task_send_fixture::TaskSendFixture;
+
+    #[tokio::test]
+    async fn dead_worker_releaser_reaps_claimed_begun_retry_and_cancelling_entries() {
+        let fx = TaskSendFixture::new().await;
+        for (id, code) in [
+            (6101_i32, "TASK_CANCELLED"),
+            (6102_i32, BuiltInCode::AttemptLostWithWorker.as_str()),
+        ] {
+            sql::query(
+                "INSERT INTO horsies_error_codes (error_code_id, code) \
+                 VALUES ($1, $2) ON CONFLICT (code) DO NOTHING",
+            )
+            .bind(id)
+            .bind(code)
+            .execute(&fx.pool)
+            .await
+            .unwrap();
+        }
+
+        // Register a peer worker that will stall and die.
+        let dead_worker_id: i32 = sql::query_scalar(
+            "INSERT INTO horsies_workers ( \
+                 worker_id, booted_at, alive_at, beat_count, pid, hostname, process_name, capabilities \
+             ) VALUES ( \
+                 nextval('horsies_worker_id'), horsies_now(), horsies_now(), 1, 7777, \
+                 'dead-host', 'dead-worker', E'\\\\x01'::bytea \
+             ) RETURNING worker_id",
+        )
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap();
+
+        // Insert a retryable options row admitting ATTEMPT_LOST_WITH_WORKER.
+        let retry_opts_json = r#"{"retry":{"Exponential":{"base_seconds":2,"max_attempts":3,"jitter_percent":0,"max_delay_seconds":60,"codes":["ATTEMPT_LOST_WITH_WORKER"]}}}"#;
+        let retry_options_id: i32 = sql::query_scalar(
+            "INSERT INTO horsies_task_options (options_id, options_digest, options) \
+             VALUES (9101, md5($1)::uuid, $2) RETURNING options_id",
+        )
+        .bind(retry_opts_json)
+        .bind(retry_opts_json.as_bytes())
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap();
+
+        let cfg = PrepareSendConfig::default();
+
+        // Helper to send a task and return its task_run_id.
+        let send_one = |tag: &str, max_attempts: i16| {
+            let core = &fx.core;
+            let rc = fx.period_14d_class;
+            let mut item = TaskSendItem::new("plain_task", rc, tag.as_bytes().to_vec());
+            item.max_attempts = max_attempts;
+            let prepared = prepare_task_send(&item, &cfg).unwrap();
+            async move {
+                match send_task(core, StatementLog::Off, None, &prepared, SendMode::Fresh)
+                    .await
+                    .unwrap()
+                    .item
+                {
+                    SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
+                    other => panic!("expected Sent, got {other:?}"),
+                }
+            }
+        };
+
+        let id_claimed = send_one("dead-claimed", 1).await;
+        let id_begun_term = send_one("dead-begun-term", 1).await;
+        let id_begun_retry = send_one("dead-begun-retry", 3).await;
+        let id_cancelling = send_one("dead-cancelling", 3).await;
+
+        // Point id_begun_retry at retry_options_id so recovery retries it.
+        sql::query(
+            "UPDATE horsies_task_runs SET options_id = $1 \
+             WHERE id = $2 AND retention_class_id = $3",
+        )
+        .bind(retry_options_id)
+        .bind(id_begun_retry)
+        .bind(fx.period_14d_class)
+        .execute(&fx.pool)
+        .await
+        .unwrap();
+
+        // Assign all 4 entries to dead_worker_id in states 2, 3, 3, 5.
+        sql::query(
+            "UPDATE horsies_attempt_queue \
+             SET state = 2, worker_id = $2, \
+                 claim_generation = nextval('horsies_claim_generation'), \
+                 claimed_at = horsies_now(), lease_until = horsies_now() + interval '60 seconds', \
+                 claims = 1 \
+             WHERE task_run_id = $1",
+        )
+        .bind(id_claimed)
+        .bind(dead_worker_id)
+        .execute(&fx.pool)
+        .await
+        .unwrap();
+
+        for id in [id_begun_term, id_begun_retry] {
+            sql::query(
+                "UPDATE horsies_attempt_queue \
+                 SET state = 3, worker_id = $2, \
+                     claim_generation = nextval('horsies_claim_generation'), \
+                     claimed_at = horsies_now(), begun_at = horsies_now(), \
+                     lease_until = horsies_now() + interval '60 seconds', claims = 1 \
+                 WHERE task_run_id = $1",
+            )
+            .bind(id)
+            .bind(dead_worker_id)
+            .execute(&fx.pool)
+            .await
+            .unwrap();
+        }
+
+        sql::query(
+            "UPDATE horsies_attempt_queue \
+             SET state = 5, stop_cause = 3, worker_id = $2, \
+                 claim_generation = nextval('horsies_claim_generation'), \
+                 claimed_at = horsies_now(), begun_at = horsies_now(), \
+                 stop_requested_at = horsies_now(), \
+                 lease_until = horsies_now() + interval '60 seconds', claims = 1 \
+             WHERE task_run_id = $1",
+        )
+        .bind(id_cancelling)
+        .bind(dead_worker_id)
+        .execute(&fx.pool)
+        .await
+        .unwrap();
+
+        let mut tracker = OwnerDeathTracker::new(Duration::from_millis(50));
+        let t0 = Instant::now();
+        let opts = ReaperPassOptions {
+            run_partition_maintenance: false,
+            run_same_db_relay: false,
+            ..Default::default()
+        };
+
+        // Pass 1 observes dead_worker_id.
+        let p1 = run_reaper_pass(
+            &fx.core,
+            &fx.core,
+            StatementLog::Off,
+            &mut tracker,
+            t0,
+            Some(fx.ids.worker_id),
+            &opts,
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(p1.declared_dead.is_empty());
+
+        // Pass 2 declares dead_worker_id dead and reaps ALL 4 entries via default TaskEndDeadWorkerReleaser!
+        let p2 = run_reaper_pass(
+            &fx.core,
+            &fx.core,
+            StatementLog::Off,
+            &mut tracker,
+            t0 + Duration::from_millis(100),
+            Some(fx.ids.worker_id),
+            &opts,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(p2.declared_dead.len(), 1);
+        assert_eq!(p2.declared_dead[0].worker_id, dead_worker_id);
+        assert_eq!(p2.reaped.total_reaped_workers(), 1);
+        assert_eq!(p2.reaped.total_claimed_attempts_released(), 1);
+
+        // 1. State-2 claimed returned to state = 1, worker_id = NULL.
+        let (s_claimed, w_claimed): (i16, Option<i32>) = sql::query_as(
+            "SELECT state, worker_id FROM horsies_attempt_queue WHERE task_run_id = $1",
+        )
+        .bind(id_claimed)
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap();
+        assert_eq!((s_claimed, w_claimed), (1, None));
+
+        // 2. State-3 terminal ended as Failed(Recovery, WorkerLost, ATTEMPT_LOST_WITH_WORKER).
+        let (out_t, by_t, how_t, code_t): (i16, i16, i16, String) = sql::query_as(
+            "SELECT e.outcome, e.ended_by, e.ended_how, c.code \
+             FROM horsies_task_run_ends e \
+             JOIN horsies_error_codes c ON c.error_code_id = e.error_code_id \
+             WHERE e.task_run_id = $1 AND e.retention_class_id = $2",
+        )
+        .bind(id_begun_term)
+        .bind(fx.period_14d_class)
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap();
+        assert_eq!(out_t, RunEndKind::Failed.to_db_code());
+        assert_eq!(by_t, AttemptEndedBy::Recovery.to_db_code());
+        assert_eq!(how_t, SeatEndCode::WorkerLost.to_db_code());
+        assert_eq!(code_t, BuiltInCode::AttemptLostWithWorker.as_str());
+
+        // 3. State-3 retryable moved to attempt 2 (state = 1, worker_id = NULL) + superseded attempt 1.
+        let (s_retry, att_retry, w_retry): (i16, i16, Option<i32>) = sql::query_as(
+            "SELECT state, attempt, worker_id FROM horsies_attempt_queue WHERE task_run_id = $1",
+        )
+        .bind(id_begun_retry)
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap();
+        assert_eq!((s_retry, att_retry, w_retry), (1, 2, None));
+
+        // 4. State-5 cancelling ended as Cancelled(TaskRunCancel, TASK_CANCELLED) with zero retry.
+        let (out_c, by_c, code_c): (i16, i16, String) = sql::query_as(
+            "SELECT e.outcome, e.ended_by, c.code \
+             FROM horsies_task_run_ends e \
+             JOIN horsies_error_codes c ON c.error_code_id = e.error_code_id \
+             WHERE e.task_run_id = $1 AND e.retention_class_id = $2",
+        )
+        .bind(id_cancelling)
+        .bind(fx.period_14d_class)
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap();
+        assert_eq!(out_c, RunEndKind::Cancelled.to_db_code());
+        assert_eq!(by_c, AttemptEndedBy::TaskRunCancel.to_db_code());
+        assert_eq!(code_c, "TASK_CANCELLED");
+
+        // 5. Dead worker has reaped_at stamped!
+        let reaped_at: Option<DateTime<Utc>> =
+            sql::query_scalar("SELECT reaped_at FROM horsies_workers WHERE worker_id = $1")
+                .bind(dead_worker_id)
+                .fetch_one(&fx.pool)
+                .await
+                .unwrap();
+        assert!(reaped_at.is_some());
+    }
 }
