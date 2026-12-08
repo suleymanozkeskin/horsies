@@ -17,6 +17,13 @@
 //! An error class reads the mark through the member of its `code` slot
 //! ([`CodeCatalog::member_named`]); the class holds no copy of it.
 
+mod closed_codes;
+pub use closed_codes::{
+    AttemptEndedBy, BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause, DeployCode,
+    InvalidCallCode, LimitPlace, QuarantineReason, RetryCondition, RunEndKind, SeatEndCode,
+    TaskRunStateCode, TransientCode, UnknownCatalogCode, WorkflowFailureCause, PROCESS_LOSS_CODES,
+};
+
 use crate::core::task::SeatRelayCode;
 use crate::{
     CallerTransactionAfter, ClientFamily, CommandReadErrorCode, ContractCode, DatabaseErrorCode,

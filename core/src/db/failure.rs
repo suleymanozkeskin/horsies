@@ -19,6 +19,7 @@ use tokio_postgres::error::{DbError, Severity, SqlState};
 
 use super::pool::PoolRole;
 use super::url::MaskedUrl;
+use crate::catalog::{DeployCode, TransientCode};
 use crate::process_runtime::ProcessRuntimeRefusal;
 
 /// SQLSTATE classes whose errors may clear without a change by the user:
@@ -106,6 +107,103 @@ impl Transience {
             true => Self::Transient,
             false => Self::Permanent,
         }
+    }
+}
+
+/// Whether a PostgreSQL SQLSTATE maps to a transient failure, a deployment
+/// failure, an unknown commit outcome, or an unrecognized application/domain code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SqlStateClassification {
+    Transient(TransientCode),
+    Deploy(DeployCode),
+    OutcomeUnknown,
+    Unrecognized,
+}
+
+/// Whether `sqlstate` is PostgreSQL `undefined_table` (`42P01`), used to detect
+/// a leaf partition dropped concurrently with a read.
+pub fn is_undefined_table(sqlstate: Option<&str>) -> bool {
+    matches!(sqlstate, Some("42P01"))
+}
+
+/// Classify a PostgreSQL SQLSTATE (or absence of one on transport loss) into
+/// [`TransientCode`], [`DeployCode`], [`SqlStateClassification::OutcomeUnknown`],
+/// or [`SqlStateClassification::Unrecognized`].
+///
+/// - `40003` (`statement_completion_unknown`) maps to
+///   [`TransientCode::DatabaseStatementCompletionUnknown`] on read-only calls
+///   and [`SqlStateClassification::OutcomeUnknown`] on writes.
+/// - `08007` (`transaction_resolution_unknown`) and `None` (transport lost
+///   without a SQLSTATE) map to [`TransientCode::DatabaseConnectionLost`] on
+///   reads and [`SqlStateClassification::OutcomeUnknown`] on writes.
+pub fn classify_transient_or_deploy(
+    sqlstate: Option<&str>,
+    is_read_only: bool,
+) -> SqlStateClassification {
+    let Some(code) = sqlstate else {
+        return match is_read_only {
+            true => SqlStateClassification::Transient(TransientCode::DatabaseConnectionLost),
+            false => SqlStateClassification::OutcomeUnknown,
+        };
+    };
+
+    match code {
+        "40003" => match is_read_only {
+            true => {
+                SqlStateClassification::Transient(TransientCode::DatabaseStatementCompletionUnknown)
+            }
+            false => SqlStateClassification::OutcomeUnknown,
+        },
+        "08007" => match is_read_only {
+            true => SqlStateClassification::Transient(TransientCode::DatabaseConnectionLost),
+            false => SqlStateClassification::OutcomeUnknown,
+        },
+        "40001" | "40P01" => {
+            SqlStateClassification::Transient(TransientCode::DatabaseTransactionConflict)
+        }
+        "40000" | "40002" => {
+            SqlStateClassification::Transient(TransientCode::DatabaseTransactionRolledBack)
+        }
+        "55P03" => SqlStateClassification::Transient(TransientCode::DatabaseLockWaitTimedOut),
+        "57014" => SqlStateClassification::Transient(TransientCode::DatabaseStatementTimedOut),
+        "57P01" | "57P02" | "57P03" | "55000" | "55006" => {
+            SqlStateClassification::Transient(TransientCode::DatabaseServerUnavailable)
+        }
+        "53300" => SqlStateClassification::Transient(TransientCode::DatabaseConnectionLimitReached),
+        "53200" => SqlStateClassification::Transient(TransientCode::DatabaseServerOutOfMemory),
+        "53100" => SqlStateClassification::Deploy(DeployCode::DatabaseServerDiskFull),
+        "53400" => SqlStateClassification::Deploy(DeployCode::DatabaseConfigurationLimitReached),
+        "53000" | "58030" => {
+            SqlStateClassification::Transient(TransientCode::DatabaseServerResourcesExhausted)
+        }
+        "08000" | "08001" | "08004" => {
+            SqlStateClassification::Transient(TransientCode::DatabaseUnreachable)
+        }
+        "08003" | "08006" | "08P01" | "25P03" => {
+            SqlStateClassification::Transient(TransientCode::DatabaseConnectionLost)
+        }
+        "25006" => SqlStateClassification::Deploy(DeployCode::DatabaseReadOnly),
+        "28000" | "28P01" => {
+            SqlStateClassification::Deploy(DeployCode::DatabaseAuthenticationRefused)
+        }
+        "42501" => SqlStateClassification::Deploy(DeployCode::DatabasePermissionDenied),
+        "42P01" | "42703" | "42883" | "3F000" => {
+            SqlStateClassification::Deploy(DeployCode::DatabaseSchemaObjectMissing)
+        }
+        "3D000" => SqlStateClassification::Deploy(DeployCode::DatabaseDropped),
+        _ => match code.get(..2) {
+            Some("08") => SqlStateClassification::Transient(TransientCode::DatabaseConnectionLost),
+            Some("40") => {
+                SqlStateClassification::Transient(TransientCode::DatabaseTransactionRolledBack)
+            }
+            Some("53") => {
+                SqlStateClassification::Transient(TransientCode::DatabaseServerResourcesExhausted)
+            }
+            Some("57") => {
+                SqlStateClassification::Transient(TransientCode::DatabaseServerUnavailable)
+            }
+            _ => SqlStateClassification::Unrecognized,
+        },
     }
 }
 
@@ -833,5 +931,84 @@ mod tests {
         };
         assert_eq!(failure.transience(), Transience::Transient);
         assert_eq!(failure.statement(), "probe");
+    }
+
+    #[test]
+    fn classify_transient_or_deploy_maps_key_sqlstates() {
+        assert_eq!(
+            classify_transient_or_deploy(Some("40003"), true),
+            SqlStateClassification::Transient(TransientCode::DatabaseStatementCompletionUnknown)
+        );
+        assert_eq!(
+            classify_transient_or_deploy(Some("40003"), false),
+            SqlStateClassification::OutcomeUnknown
+        );
+        assert_eq!(
+            classify_transient_or_deploy(None, true),
+            SqlStateClassification::Transient(TransientCode::DatabaseConnectionLost)
+        );
+        assert_eq!(
+            classify_transient_or_deploy(None, false),
+            SqlStateClassification::OutcomeUnknown
+        );
+        assert_eq!(
+            classify_transient_or_deploy(Some("53200"), false),
+            SqlStateClassification::Transient(TransientCode::DatabaseServerOutOfMemory)
+        );
+        assert_eq!(
+            classify_transient_or_deploy(Some("53100"), false),
+            SqlStateClassification::Deploy(DeployCode::DatabaseServerDiskFull)
+        );
+        assert_eq!(
+            classify_transient_or_deploy(Some("53300"), false),
+            SqlStateClassification::Transient(TransientCode::DatabaseConnectionLimitReached)
+        );
+        assert_eq!(
+            classify_transient_or_deploy(Some("53400"), false),
+            SqlStateClassification::Deploy(DeployCode::DatabaseConfigurationLimitReached)
+        );
+        assert_eq!(
+            classify_transient_or_deploy(Some("55P03"), false),
+            SqlStateClassification::Transient(TransientCode::DatabaseLockWaitTimedOut)
+        );
+        assert_eq!(
+            classify_transient_or_deploy(Some("57014"), false),
+            SqlStateClassification::Transient(TransientCode::DatabaseStatementTimedOut)
+        );
+        assert_eq!(
+            classify_transient_or_deploy(Some("40001"), false),
+            SqlStateClassification::Transient(TransientCode::DatabaseTransactionConflict)
+        );
+        assert_eq!(
+            classify_transient_or_deploy(Some("40P01"), false),
+            SqlStateClassification::Transient(TransientCode::DatabaseTransactionConflict)
+        );
+        assert_eq!(
+            classify_transient_or_deploy(Some("25006"), false),
+            SqlStateClassification::Deploy(DeployCode::DatabaseReadOnly)
+        );
+        assert_eq!(
+            classify_transient_or_deploy(Some("28P01"), true),
+            SqlStateClassification::Deploy(DeployCode::DatabaseAuthenticationRefused)
+        );
+        assert_eq!(
+            classify_transient_or_deploy(Some("42501"), true),
+            SqlStateClassification::Deploy(DeployCode::DatabasePermissionDenied)
+        );
+        assert_eq!(
+            classify_transient_or_deploy(Some("42P01"), true),
+            SqlStateClassification::Deploy(DeployCode::DatabaseSchemaObjectMissing)
+        );
+        assert_eq!(
+            classify_transient_or_deploy(Some("3D000"), true),
+            SqlStateClassification::Deploy(DeployCode::DatabaseDropped)
+        );
+        assert_eq!(
+            classify_transient_or_deploy(Some("23505"), false),
+            SqlStateClassification::Unrecognized
+        );
+        assert!(is_undefined_table(Some("42P01")));
+        assert!(!is_undefined_table(Some("42P02")));
+        assert!(!is_undefined_table(None));
     }
 }

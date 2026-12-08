@@ -97,6 +97,7 @@ baseline_sql_files!(
     "0001_schema.sql",
     "0002_compact_checks.sql",
     "0003_bookkeeping_helpers.sql",
+    "0004_task_functions.sql",
 );
 
 /// The files of migration 1000 in readable CHECK form (without
@@ -114,6 +115,10 @@ pub const READABLE_BASELINE_SQL_FILE_TEXTS: &[(&str, &str)] = &[
         "0003_bookkeeping_helpers.sql",
         include_str!("../../baseline/0003_bookkeeping_helpers.sql"),
     ),
+    (
+        "0004_task_functions.sql",
+        include_str!("../../baseline/0004_task_functions.sql"),
+    ),
 ];
 
 /// Migration 1000 (readable form): bookkeeping, readable schema, and helpers
@@ -122,6 +127,7 @@ const READABLE_BASELINE_SQL: &str = concat!(
     include_str!("../../baseline/0000_bookkeeping.sql"),
     include_str!("../../baseline/0001_schema.sql"),
     include_str!("../../baseline/0003_bookkeeping_helpers.sql"),
+    include_str!("../../baseline/0004_task_functions.sql"),
 );
 
 /// Which CHECK-constraint form of the baseline schema to install.

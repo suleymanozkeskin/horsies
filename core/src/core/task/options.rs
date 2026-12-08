@@ -34,6 +34,174 @@ pub fn check_cancel_grace_ms(milliseconds: u32) -> Result<u32, CancelGraceOutOfR
 /// The largest `max_retries` of a retry policy.
 pub const MAX_RETRIES: u32 = 20;
 
+/// Minimum `max_attempts` stored on `horsies_task_runs.max_attempts` (`Retry.none()` = 1).
+pub const MIN_MAX_ATTEMPTS: i16 = 1;
+
+/// Maximum `max_attempts` stored on `horsies_task_runs.max_attempts` (`1 + 20 retries = 21`).
+pub const MAX_MAX_ATTEMPTS: i16 = 21;
+
+/// Default jitter percentage for fixed-delay retry policies (`0` = deterministic delays).
+pub const DEFAULT_FIXED_JITTER_PERCENT: u8 = 0;
+
+/// Codes-only retry configuration aligned with `horsies_task_runs.max_attempts` (`1..=21`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RetryConfig {
+    /// Run at most once (`max_attempts = 1`).
+    None,
+    /// Retry up to `intervals_seconds.len() + 1` attempts (`2..=21`) for listed
+    /// error codes only. Fixed policies default to `jitter_percent = 0`.
+    Fixed {
+        intervals_seconds: Vec<u32>,
+        jitter_percent: u8,
+        codes: Vec<String>,
+    },
+    /// Exponential backoff (`base_seconds * 2^(attempt-1)`), capped optionally
+    /// by `max_delay_seconds`, up to `max_attempts` (`2..=21`), for listed error
+    /// codes only.
+    Exponential {
+        base_seconds: u32,
+        max_attempts: i16,
+        jitter_percent: u8,
+        max_delay_seconds: Option<u32>,
+        codes: Vec<String>,
+    },
+}
+
+/// Validation failure constructing a [`RetryConfig`].
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum RetryConfigError {
+    #[error("max_attempts must be between 2 and {MAX_MAX_ATTEMPTS} for a retry policy, got {0}")]
+    MaxAttemptsOutOfRange(i16),
+    #[error("fixed retry policy must specify between 1 and {MAX_RETRIES} intervals, got {0}")]
+    FixedIntervalsCountOutOfRange(usize),
+    #[error("retry interval must be between 1 and 86400 seconds, got {0}")]
+    IntervalOutOfRange(u32),
+    #[error("jitter_percent must be between 0 and 100, got {0}")]
+    JitterOutOfRange(u8),
+    #[error("max_delay_seconds must be positive when set")]
+    NonPositiveMaxDelay,
+    #[error("retry policy must name at least one retryable error code")]
+    EmptyRetryCodes,
+    #[error("retry code {0:?} cannot be empty or non-retryable")]
+    InvalidRetryCode(String),
+}
+
+impl RetryConfig {
+    /// No retries (`max_attempts = 1`).
+    pub const fn none() -> Self {
+        Self::None
+    }
+
+    /// Fixed-delay codes-only retry policy with default jitter `0` (`DEFAULT_FIXED_JITTER_PERCENT`).
+    pub fn fixed(
+        intervals_seconds: Vec<u32>,
+        codes: Vec<String>,
+    ) -> Result<Self, RetryConfigError> {
+        let cfg = Self::Fixed {
+            intervals_seconds,
+            jitter_percent: DEFAULT_FIXED_JITTER_PERCENT,
+            codes,
+        };
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    /// Exponential-backoff codes-only retry policy (`max_attempts` in `2..=21`).
+    pub fn exponential(
+        base_seconds: u32,
+        max_attempts: i16,
+        jitter_percent: u8,
+        max_delay_seconds: Option<u32>,
+        codes: Vec<String>,
+    ) -> Result<Self, RetryConfigError> {
+        let cfg = Self::Exponential {
+            base_seconds,
+            max_attempts,
+            jitter_percent,
+            max_delay_seconds,
+            codes,
+        };
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    /// Total attempts (`1..=21`) written to `horsies_task_runs.max_attempts`.
+    pub fn max_attempts(&self) -> i16 {
+        match self {
+            Self::None => MIN_MAX_ATTEMPTS,
+            Self::Fixed {
+                intervals_seconds, ..
+            } => i16::try_from(intervals_seconds.len() + 1).unwrap_or(MAX_MAX_ATTEMPTS),
+            Self::Exponential { max_attempts, .. } => *max_attempts,
+        }
+    }
+
+    /// Validate bounds and codes-only retry rules.
+    pub fn validate(&self) -> Result<(), RetryConfigError> {
+        match self {
+            Self::None => Ok(()),
+            Self::Fixed {
+                intervals_seconds,
+                jitter_percent,
+                codes,
+            } => {
+                if intervals_seconds.is_empty() || intervals_seconds.len() > MAX_RETRIES as usize {
+                    return Err(RetryConfigError::FixedIntervalsCountOutOfRange(
+                        intervals_seconds.len(),
+                    ));
+                }
+                for &secs in intervals_seconds {
+                    if secs == 0 || secs > 86_400 {
+                        return Err(RetryConfigError::IntervalOutOfRange(secs));
+                    }
+                }
+                if *jitter_percent > 100 {
+                    return Err(RetryConfigError::JitterOutOfRange(*jitter_percent));
+                }
+                validate_retry_code_list(codes)
+            }
+            Self::Exponential {
+                base_seconds,
+                max_attempts,
+                jitter_percent,
+                max_delay_seconds,
+                codes,
+            } => {
+                if *base_seconds == 0 || *base_seconds > 86_400 {
+                    return Err(RetryConfigError::IntervalOutOfRange(*base_seconds));
+                }
+                if !(2..=MAX_MAX_ATTEMPTS).contains(max_attempts) {
+                    return Err(RetryConfigError::MaxAttemptsOutOfRange(*max_attempts));
+                }
+                if *jitter_percent > 100 {
+                    return Err(RetryConfigError::JitterOutOfRange(*jitter_percent));
+                }
+                if let Some(0) = max_delay_seconds {
+                    return Err(RetryConfigError::NonPositiveMaxDelay);
+                }
+                validate_retry_code_list(codes)
+            }
+        }
+    }
+}
+
+fn validate_retry_code_list(codes: &[String]) -> Result<(), RetryConfigError> {
+    if codes.is_empty() {
+        return Err(RetryConfigError::EmptyRetryCodes);
+    }
+    for code in codes {
+        if code.trim().is_empty() {
+            return Err(RetryConfigError::InvalidRetryCode(code.clone()));
+        }
+        if let Some(built_in) = crate::catalog::BuiltInCode::from_str_code(code) {
+            if !built_in.is_retryable_by_policy() {
+                return Err(RetryConfigError::InvalidRetryCode(code.clone()));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The class of a task whose options name none.
 fn isolated() -> Execution {
     Execution::Isolated

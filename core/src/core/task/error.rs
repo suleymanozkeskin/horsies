@@ -468,6 +468,78 @@ impl<'de> Deserialize<'de> for TaskErrorCode {
     }
 }
 
+impl TaskErrorCode {
+    /// Convert a closed 0.9.0 [`crate::catalog::BuiltInCode`] into a [`TaskErrorCode`].
+    ///
+    /// Codes present in the legacy 4-family [`BuiltInTaskCode`] map to
+    /// [`TaskErrorCode::BuiltIn`]; newer 0.9.0 codes retain their canonical
+    /// wire text cleanly.
+    pub fn from_built_in_code(code: crate::catalog::BuiltInCode) -> Self {
+        match BuiltInTaskCode::parse(code.as_str()) {
+            Some(legacy) => Self::BuiltIn(legacy),
+            None => Self::Custom(CustomCode(code.as_str().to_owned())),
+        }
+    }
+
+    /// Resolve this code into a closed 0.9.0 [`crate::catalog::BuiltInCode`]
+    /// when its wire text matches one of the 25 built-in codes.
+    pub fn as_built_in_code(&self) -> Option<crate::catalog::BuiltInCode> {
+        let text = match self {
+            Self::BuiltIn(b) => b.as_str(),
+            Self::Custom(c) => c.as_str(),
+        };
+        crate::catalog::BuiltInCode::from_str_code(text)
+    }
+
+    /// Return the underlying [`CustomCode`] when this code is not a built-in code.
+    pub fn as_custom_code(&self) -> Option<&CustomCode> {
+        match self {
+            Self::BuiltIn(_) => None,
+            Self::Custom(c) => match crate::catalog::BuiltInCode::from_str_code(c.as_str()) {
+                Some(_) => None,
+                None => Some(c),
+            },
+        }
+    }
+}
+
+impl TaskError {
+    /// Construct a [`TaskError`] from a closed 0.9.0 [`crate::catalog::BuiltInCode`].
+    pub fn from_built_in_code(
+        code: crate::catalog::BuiltInCode,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            exception: None,
+            error_code: TaskErrorCode::from_built_in_code(code),
+            data: None,
+            message: Some(message.into()),
+            kind: TaskErrorKind::Plain,
+        }
+    }
+
+    /// Construct a [`TaskError`] from a validated [`CustomCode`].
+    pub fn from_custom_code(code: CustomCode, message: impl Into<String>) -> Self {
+        Self {
+            exception: None,
+            error_code: TaskErrorCode::Custom(code),
+            data: None,
+            message: Some(message.into()),
+            kind: TaskErrorKind::Plain,
+        }
+    }
+
+    /// Closed 0.9.0 [`crate::catalog::BuiltInCode`] of this error, if built-in.
+    pub fn built_in_code(&self) -> Option<crate::catalog::BuiltInCode> {
+        self.error_code.as_built_in_code()
+    }
+
+    /// Custom error code of this error, if custom (not a built-in code).
+    pub fn custom_code(&self) -> Option<&CustomCode> {
+        self.error_code.as_custom_code()
+    }
+}
+
 impl From<BuiltInTaskCode> for TaskErrorCode {
     fn from(code: BuiltInTaskCode) -> Self {
         Self::BuiltIn(code)

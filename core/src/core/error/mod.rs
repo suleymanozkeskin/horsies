@@ -26,6 +26,17 @@ pub enum HorsiesErrorCategory {
     Registry,
 }
 
+impl HorsiesErrorCategory {
+    /// Default [`crate::catalog::RetryCondition`] for startup/validation errors
+    /// in this category.
+    pub const fn default_retry_condition(self) -> crate::catalog::RetryCondition {
+        match self {
+            Self::Workflow | Self::Task => crate::catalog::RetryCondition::AfterCallChange,
+            Self::Config | Self::Registry => crate::catalog::RetryCondition::AfterDeploymentChange,
+        }
+    }
+}
+
 impl std::fmt::Display for HorsiesErrorCategory {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {

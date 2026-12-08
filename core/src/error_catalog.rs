@@ -52,6 +52,15 @@ use crate::core::task::send_types::{TaskSendError, TaskSendPayload};
 use crate::failure_cause::FailureCause;
 use crate::{DatabaseOperationError, DatabaseOperationFailedCode};
 
+/// Map a boolean retryable flag from an error catalog slot to the closed
+/// [`crate::catalog::RetryCondition`] (`Later` vs `AfterCallChange`).
+pub const fn retry_condition_of_retryable(retryable: bool) -> crate::catalog::RetryCondition {
+    match retryable {
+        true => crate::catalog::RetryCondition::Later,
+        false => crate::catalog::RetryCondition::AfterCallChange,
+    }
+}
+
 /// The type of an instance field of a generated class.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SlotType {

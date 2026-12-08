@@ -2,9 +2,175 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::catalog::{AttemptEndedBy, ChildProcessExitKind, RunEndKind, SeatEndCode};
 use crate::core::task::execution::ExecutionClass;
 use crate::core::types::status::TaskAttemptOutcome;
 use crate::core::types::TaskStatus;
+
+/// How a task run was created (`horsies_task_runs.origin`, `1..=7`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum TaskRunOrigin {
+    Send,
+    ScheduleFire,
+    Rerun,
+    WorkflowStep,
+    StepHook,
+    RunHook,
+    SentByDurableFunction,
+}
+
+impl TaskRunOrigin {
+    pub const ALL: [Self; 7] = [
+        Self::Send,
+        Self::ScheduleFire,
+        Self::Rerun,
+        Self::WorkflowStep,
+        Self::StepHook,
+        Self::RunHook,
+        Self::SentByDurableFunction,
+    ];
+
+    pub const fn to_db_code(self) -> i16 {
+        match self {
+            Self::Send => 1,
+            Self::ScheduleFire => 2,
+            Self::Rerun => 3,
+            Self::WorkflowStep => 4,
+            Self::StepHook => 5,
+            Self::RunHook => 6,
+            Self::SentByDurableFunction => 7,
+        }
+    }
+
+    pub const fn from_db_code(code: i16) -> Option<Self> {
+        match code {
+            1 => Some(Self::Send),
+            2 => Some(Self::ScheduleFire),
+            3 => Some(Self::Rerun),
+            4 => Some(Self::WorkflowStep),
+            5 => Some(Self::StepHook),
+            6 => Some(Self::RunHook),
+            7 => Some(Self::SentByDurableFunction),
+            _ => None,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Send => "SEND",
+            Self::ScheduleFire => "SCHEDULE_FIRE",
+            Self::Rerun => "RERUN",
+            Self::WorkflowStep => "WORKFLOW_STEP",
+            Self::StepHook => "STEP_HOOK",
+            Self::RunHook => "RUN_HOOK",
+            Self::SentByDurableFunction => "SENT_BY_DURABLE_FUNCTION",
+        }
+    }
+
+    /// Origins owned by a workflow run (`workflow_run_id IS NOT NULL`: 4, 5, 6).
+    /// Origin 7 (`SentByDurableFunction`) has lineage only and no workflow owner.
+    pub const fn has_workflow_owner(self) -> bool {
+        matches!(self, Self::WorkflowStep | Self::StepHook | Self::RunHook)
+    }
+
+    /// Origins permitted to carry an idempotency key (`1, 3, 7`).
+    pub const fn allows_idempotency_key(self) -> bool {
+        matches!(self, Self::Send | Self::Rerun | Self::SentByDurableFunction)
+    }
+}
+
+/// How a task body is invoked (`horsies_task_runs.invocation`, `1..=3`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum InvocationKind {
+    Queued,
+    Inline,
+    DatabaseStep,
+}
+
+impl InvocationKind {
+    pub const ALL: [Self; 3] = [Self::Queued, Self::Inline, Self::DatabaseStep];
+
+    pub const fn to_db_code(self) -> i16 {
+        match self {
+            Self::Queued => 1,
+            Self::Inline => 2,
+            Self::DatabaseStep => 3,
+        }
+    }
+
+    pub const fn from_db_code(code: i16) -> Option<Self> {
+        match code {
+            1 => Some(Self::Queued),
+            2 => Some(Self::Inline),
+            3 => Some(Self::DatabaseStep),
+            _ => None,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Queued => "QUEUED",
+            Self::Inline => "INLINE",
+            Self::DatabaseStep => "DATABASE_STEP",
+        }
+    }
+
+    /// Whether this invocation runs via `horsies_attempt_queue`.
+    pub const fn uses_attempt_queue(self) -> bool {
+        matches!(self, Self::Queued)
+    }
+}
+
+/// Terminal task-run facts matching `horsies_task_run_ends` in the 0.9.0 schema.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskEndFacts {
+    pub task_run_id: Uuid,
+    pub xact_id: i64,
+    pub ended_at: DateTime<Utc>,
+    pub claimed_at: Option<DateTime<Utc>>,
+    pub began_at: Option<DateTime<Utc>>,
+    pub claim_generation: Option<i64>,
+    pub worker_id: Option<i32>,
+    pub error_code_id: Option<i32>,
+    pub exit_value: Option<i32>,
+    pub task_name_id: i32,
+    pub final_attempt: Option<i16>,
+    pub claims: Option<i16>,
+    pub ended_how: Option<SeatEndCode>,
+    pub exit_kind: Option<ChildProcessExitKind>,
+    pub outcome: RunEndKind,
+    pub ended_by: AttemptEndedBy,
+    pub retention_class_id: i16,
+    pub origin: TaskRunOrigin,
+    pub error_message: Option<String>,
+    pub result: Option<Vec<u8>>,
+    pub error_data: Option<Vec<u8>>,
+}
+
+/// Superseded retry-attempt facts matching `horsies_task_run_superseded_attempts`
+/// in the 0.9.0 schema.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SupersededAttemptFacts {
+    pub task_run_id: Uuid,
+    pub claimed_at: DateTime<Utc>,
+    pub began_at: DateTime<Utc>,
+    pub ended_at: DateTime<Utc>,
+    pub retry_due_at: DateTime<Utc>,
+    pub claim_generation: i64,
+    pub worker_id: i32,
+    pub error_code_id: i32,
+    pub exit_value: Option<i32>,
+    pub attempt: i16,
+    pub claims: i16,
+    pub ended_how: SeatEndCode,
+    pub exit_kind: Option<ChildProcessExitKind>,
+    pub ended_by: AttemptEndedBy,
+    pub retention_class_id: i16,
+    pub error_message: Option<String>,
+    pub error_data: Option<Vec<u8>>,
+}
 
 /// The stored result of a task record, in one of three states.
 ///

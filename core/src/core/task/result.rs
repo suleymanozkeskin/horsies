@@ -159,6 +159,15 @@ fn envelope_slots(text: &str) -> Result<BTreeMap<String, &RawValue>, serde_json:
 }
 
 impl<T> TaskResult<T> {
+    /// Corresponding 0.9.0 [`crate::catalog::RunEndKind`] (`Completed` for `Ok`,
+    /// `Failed` for `Err`).
+    pub const fn run_end_kind(&self) -> crate::catalog::RunEndKind {
+        match self {
+            Self::Ok(_) => crate::catalog::RunEndKind::Completed,
+            Self::Err(_) => crate::catalog::RunEndKind::Failed,
+        }
+    }
+
     /// Returns `true` if the result is `Ok`.
     pub fn is_ok(&self) -> bool {
         matches!(self, Self::Ok(_))

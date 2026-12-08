@@ -19,6 +19,81 @@ use crate::error_catalog::{
 use crate::FailureCause;
 use crate::SqlStateCode;
 
+/// Maximum idempotency key retention window after run end (30 days in seconds).
+pub const SEND_ONCE_MAX_KEEP_SECS: u64 = 30 * 24 * 60 * 60;
+
+/// When a task run's deadline applies (`horsies_task_runs.deadline_scope`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum DeadlineScope {
+    /// Scope 1: deadline applies only before attempt 1 begins; beginning attempt
+    /// 1 clears the queue entry's deadline for retries.
+    BeforeFirstAttempt,
+    /// Scope 2: deadline applies before every attempt (including retries).
+    BeforeEveryAttempt,
+}
+
+impl DeadlineScope {
+    pub const ALL: [Self; 2] = [Self::BeforeFirstAttempt, Self::BeforeEveryAttempt];
+
+    pub const fn to_db_code(self) -> i16 {
+        match self {
+            Self::BeforeFirstAttempt => 1,
+            Self::BeforeEveryAttempt => 2,
+        }
+    }
+
+    pub const fn from_db_code(code: i16) -> Option<Self> {
+        match code {
+            1 => Some(Self::BeforeFirstAttempt),
+            2 => Some(Self::BeforeEveryAttempt),
+            _ => None,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::BeforeFirstAttempt => "BEFORE_FIRST_ATTEMPT",
+            Self::BeforeEveryAttempt => "BEFORE_EVERY_ATTEMPT",
+        }
+    }
+}
+
+/// Idempotency specification for a keyed send (`keep_secs` in `0..=30 days`;
+/// zero is explicitly permitted).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct SendOnce {
+    pub key: String,
+    pub keep_secs: u64,
+}
+
+/// Validation failure constructing [`SendOnce`].
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SendOnceError {
+    #[error("idempotency key must be 1..=255 UTF-8 bytes, got {actual} bytes")]
+    KeyLengthOutOfRange { actual: usize },
+    #[error("send-once keep window must be 0..={SEND_ONCE_MAX_KEEP_SECS} seconds, got {actual}")]
+    KeepOutOfRange { actual: u64 },
+}
+
+impl SendOnce {
+    /// Validate and build a [`SendOnce`] idempotency key specification.
+    ///
+    /// `keep_secs == 0` is allowed: the key prevents duplicates while the run is
+    /// open and immediately expires upon run end.
+    pub fn new(key: impl Into<String>, keep_secs: u64) -> Result<Self, SendOnceError> {
+        let key = key.into();
+        let len = key.len();
+        if len == 0 || len > crate::core::value_codec::KEY_TEXT_PLAIN_MAXIMUM {
+            return Err(SendOnceError::KeyLengthOutOfRange { actual: len });
+        }
+        if keep_secs > SEND_ONCE_MAX_KEEP_SECS {
+            return Err(SendOnceError::KeepOutOfRange { actual: keep_secs });
+        }
+        Ok(Self { key, keep_secs })
+    }
+}
+
 /// Categorized task send failure codes.
 ///
 /// [`TaskSendError`] has one variant per member.

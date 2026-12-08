@@ -84,6 +84,43 @@ pub enum DatabaseErrorCode {
     ReleaseLineMigrationFailed,
 }
 
+impl DatabaseErrorCode {
+    /// Map a broker error code to its corresponding closed [`crate::catalog::DeployCode`]
+    /// or [`crate::catalog::TransientCode`] when one applies directly.
+    pub const fn to_deploy_code(&self) -> Option<crate::catalog::DeployCode> {
+        match self {
+            Self::ReleaseLineNewer => {
+                Some(crate::catalog::DeployCode::DatabaseSchemaNewerThanClient)
+            }
+            Self::ReleaseLineSuperseded => {
+                Some(crate::catalog::DeployCode::DatabaseSchemaOlderThanClient)
+            }
+            Self::SchemaInitFailed
+            | Self::EnqueueFailed
+            | Self::PayloadMismatch
+            | Self::IdempotencyKeyConflict
+            | Self::TaskInfoQueryFailed
+            | Self::MonitoringQueryFailed
+            | Self::DatabasePingFailed
+            | Self::WorkerPingFailed
+            | Self::CleanupFailed
+            | Self::CloseFailed
+            | Self::ListenerStartFailed
+            | Self::ListenerSubscribeFailed
+            | Self::NoDatabase
+            | Self::NoTypeAvailable
+            | Self::InvalidJsonPayload
+            | Self::InvalidTaskOptions
+            | Self::AsyncContext
+            | Self::InvalidInput
+            | Self::ListenerDisabled
+            | Self::WaitInsideTask
+            | Self::ReleaseLineNotYetAdvanced
+            | Self::ReleaseLineMigrationFailed => None,
+        }
+    }
+}
+
 impl std::fmt::Display for DatabaseErrorCode {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let s = serde_plain::to_string(self).unwrap_or_else(|_| format!("{:?}", self));

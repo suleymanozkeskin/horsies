@@ -356,6 +356,20 @@ pub(crate) fn task_attempt_row(
 
 // Deferred to observability phase: `stored_worker_state` and `listed_worker_state_row`.
 
+/// Reads a closed `smallint` code column using an explicit decoder function.
+pub(crate) fn decode_smallint_code<T>(
+    row: &Row,
+    statement: &TypedStatement,
+    name: &'static str,
+    decode: fn(i16) -> Option<T>,
+) -> Result<T, RowDecodeError> {
+    let raw: i16 = column(row, statement, name)?;
+    decode(raw).ok_or_else(|| RowDecodeError::Shape {
+        statement: statement.name(),
+        reason: format!("unknown smallint code {raw} for column `{name}`"),
+    })
+}
+
 /// Reads every row with `read`; the first row that does not read is the
 /// error.
 pub(crate) fn read_rows<T>(

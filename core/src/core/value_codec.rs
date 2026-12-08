@@ -1,0 +1,802 @@
+//! Stored value codec boundary, one-byte header framing, and pre-codec
+//! domain-separated digests.
+//!
+//! Every user-originated value column stores bytes prefixed with a 1-byte codec
+//! header:
+//! - [`CODEC_HEADER_PLAIN`] (`0x00`): unencoded canonical bytes (no custom codec
+//!   applied). Readable even when a custom [`ValueCodec`] is configured, enabling
+//!   rolling transitions from plain to custom encoding.
+//! - [`CODEC_HEADER_CUSTOM`] (`0x01`): bytes produced by the configured
+//!   [`ValueCodec`]. Decoding without a custom codec refuses with
+//!   [`ValueCodecError::CodecMissingForEncodedValue`].
+//!
+//! Engine paths never decode or compare stored value bytes directly: equality
+//! digests are computed on plain canonical bytes via [`digest_plain_bytes`]
+//! before codec wrapping.
+
+use std::fmt;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
+
+/// Length in bytes of the leading stored-value codec header.
+pub const VALUE_CODEC_HEADER_LENGTH: usize = 1;
+
+/// Leading header byte for unencoded canonical bytes.
+pub const CODEC_HEADER_PLAIN: u8 = 0x00;
+
+/// Leading header byte for bytes encoded by a custom [`ValueCodec`].
+pub const CODEC_HEADER_CUSTOM: u8 = 0x01;
+
+/// Maximum stored byte length for a raw user value column (256 MiB).
+pub const STORED_VALUE_MAXIMUM: usize = 268_435_456;
+
+/// Extra byte margin for engine wrapper columns around a stored user value (1 MiB).
+pub const STORED_VALUE_WRAPPER_MARGIN: usize = 1_048_576;
+
+/// Maximum stored byte length for engine wrapper columns (`error_data`, envelopes).
+pub const STORED_WRAPPER_MAXIMUM: usize = STORED_VALUE_MAXIMUM + STORED_VALUE_WRAPPER_MARGIN;
+
+/// Maximum plain UTF-8 byte length of an idempotency key text.
+pub const KEY_TEXT_PLAIN_MAXIMUM: usize = 255;
+
+/// Maximum stored byte length of a codec-wrapped idempotency key text.
+pub const KEY_TEXT_STORED_MAXIMUM: usize = 1_024;
+
+/// Maximum plain UTF-8 byte length of a signal match key text.
+pub const MATCH_KEY_PLAIN_MAXIMUM: usize = 255;
+
+/// Maximum stored byte length of a codec-wrapped signal match key text.
+pub const MATCH_KEY_STORED_MAXIMUM: usize = 1_024;
+
+/// Maximum stored byte length of one attempt output chunk (64 KiB).
+pub const OUTPUT_CHUNK_BYTES_MAXIMUM: usize = 65_536;
+
+/// Maximum stored byte length of a workflow recorded value (1 MiB).
+pub const RECORDED_VALUE_MAXIMUM: usize = 1_048_576;
+
+/// What a stored value is, for the value codec.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CodecRole {
+    Input,
+    Output,
+    ErrorData,
+    SignalPayload,
+    Reply,
+    PublishedValue,
+    RecordedValue,
+    OutputChunk,
+    StoredScheduleInput,
+    KeyText,
+    MatchKeyText,
+}
+
+impl CodecRole {
+    /// Every codec role in declaration order.
+    pub const ALL: [Self; 11] = [
+        Self::Input,
+        Self::Output,
+        Self::ErrorData,
+        Self::SignalPayload,
+        Self::Reply,
+        Self::PublishedValue,
+        Self::RecordedValue,
+        Self::OutputChunk,
+        Self::StoredScheduleInput,
+        Self::KeyText,
+        Self::MatchKeyText,
+    ];
+
+    /// Stable SCREAMING_SNAKE_CASE wire text of this role.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Input => "INPUT",
+            Self::Output => "OUTPUT",
+            Self::ErrorData => "ERROR_DATA",
+            Self::SignalPayload => "SIGNAL_PAYLOAD",
+            Self::Reply => "REPLY",
+            Self::PublishedValue => "PUBLISHED_VALUE",
+            Self::RecordedValue => "RECORDED_VALUE",
+            Self::OutputChunk => "OUTPUT_CHUNK",
+            Self::StoredScheduleInput => "STORED_SCHEDULE_INPUT",
+            Self::KeyText => "KEY_TEXT",
+            Self::MatchKeyText => "MATCH_KEY_TEXT",
+        }
+    }
+
+    /// Parse a role from its stable SCREAMING_SNAKE_CASE text.
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "INPUT" => Some(Self::Input),
+            "OUTPUT" => Some(Self::Output),
+            "ERROR_DATA" => Some(Self::ErrorData),
+            "SIGNAL_PAYLOAD" => Some(Self::SignalPayload),
+            "REPLY" => Some(Self::Reply),
+            "PUBLISHED_VALUE" => Some(Self::PublishedValue),
+            "RECORDED_VALUE" => Some(Self::RecordedValue),
+            "OUTPUT_CHUNK" => Some(Self::OutputChunk),
+            "STORED_SCHEDULE_INPUT" => Some(Self::StoredScheduleInput),
+            "KEY_TEXT" => Some(Self::KeyText),
+            "MATCH_KEY_TEXT" => Some(Self::MatchKeyText),
+            _ => None,
+        }
+    }
+
+    /// Maximum stored byte length (including the 1-byte header) permitted by
+    /// the database schema for this role.
+    pub const fn max_stored_bytes(self) -> usize {
+        match self {
+            Self::Input
+            | Self::Output
+            | Self::SignalPayload
+            | Self::PublishedValue
+            | Self::StoredScheduleInput => STORED_VALUE_MAXIMUM,
+            Self::ErrorData | Self::Reply => STORED_WRAPPER_MAXIMUM,
+            Self::RecordedValue => RECORDED_VALUE_MAXIMUM,
+            Self::OutputChunk => OUTPUT_CHUNK_BYTES_MAXIMUM,
+            Self::KeyText => KEY_TEXT_STORED_MAXIMUM,
+            Self::MatchKeyText => MATCH_KEY_STORED_MAXIMUM,
+        }
+    }
+
+    /// Maximum plain byte length enforced prior to custom encoding, if the role
+    /// carries an explicit plain-length ceiling separate from its stored limit.
+    pub const fn max_plain_bytes(self) -> Option<usize> {
+        match self {
+            Self::KeyText => Some(KEY_TEXT_PLAIN_MAXIMUM),
+            Self::MatchKeyText => Some(MATCH_KEY_PLAIN_MAXIMUM),
+            Self::RecordedValue => Some(RECORDED_VALUE_MAXIMUM - VALUE_CODEC_HEADER_LENGTH),
+            Self::Input
+            | Self::Output
+            | Self::ErrorData
+            | Self::SignalPayload
+            | Self::Reply
+            | Self::PublishedValue
+            | Self::OutputChunk
+            | Self::StoredScheduleInput => None,
+        }
+    }
+}
+
+impl fmt::Display for CodecRole {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Context passed to [`ValueCodec`] for one stored value: its role and the root
+/// UUID of its run tree (or a schedule-scoped synthetic UUID for
+/// [`CodecRole::StoredScheduleInput`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CodecContext {
+    pub role: CodecRole,
+    pub root: Uuid,
+}
+
+impl CodecContext {
+    /// Construct a codec context for `role` and `root`.
+    pub const fn new(role: CodecRole, root: Uuid) -> Self {
+        Self { role, root }
+    }
+}
+
+/// A value codec (for example encryption or compression).
+///
+/// `decode` returns `None` when the key for the run tree was destroyed
+/// ([`ValueErased`]). Panics in `encode` or `decode` are caught at the engine
+/// boundary and reported as [`ValueCodecError::CodecPanicked`].
+pub trait ValueCodec: Send + Sync + 'static {
+    /// Encode plain canonical bytes into custom-encoded payload bytes (without
+    /// the leading 1-byte header).
+    fn encode(&self, data: &[u8], context: &CodecContext) -> Vec<u8>;
+
+    /// Decode custom-encoded payload bytes (with the leading 1-byte header
+    /// already stripped), returning `None` if the value's key was erased.
+    fn decode(&self, data: &[u8], context: &CodecContext) -> Option<Vec<u8>>;
+
+    /// Whether this codec represents the built-in no-op plain mode (`0x00`).
+    /// Only [`NoValueCodec`] returns `true`.
+    fn is_plain_noop(&self) -> bool {
+        false
+    }
+}
+
+/// Default no-op codec used when no custom [`ValueCodec`] is configured.
+///
+/// Stored values encoded with `NoValueCodec` carry header [`CODEC_HEADER_PLAIN`]
+/// (`0x00`). Attempting to decode a [`CODEC_HEADER_CUSTOM`] (`0x01`) value with
+/// `NoValueCodec` returns [`ValueCodecError::CodecMissingForEncodedValue`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NoValueCodec;
+
+impl ValueCodec for NoValueCodec {
+    fn encode(&self, data: &[u8], _context: &CodecContext) -> Vec<u8> {
+        data.to_vec()
+    }
+
+    fn decode(&self, data: &[u8], _context: &CodecContext) -> Option<Vec<u8>> {
+        Some(data.to_vec())
+    }
+
+    fn is_plain_noop(&self) -> bool {
+        true
+    }
+}
+
+/// Which codec hook panicked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodecOperation {
+    Encode,
+    Decode,
+}
+
+impl fmt::Display for CodecOperation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Encode => f.write_str("encode"),
+            Self::Decode => f.write_str("decode"),
+        }
+    }
+}
+
+/// The stored value was erased: the codec returned `None` during decode because
+/// the key for its run tree was destroyed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("stored value for role {role} in run tree {root} was erased")]
+pub struct ValueErased {
+    pub role: CodecRole,
+    pub root: Uuid,
+}
+
+/// Failure encoding or decoding stored value bytes at the codec boundary.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ValueCodecError {
+    /// Encoded bytes (including the 1-byte header) exceeded the stored byte bound.
+    #[error("stored {role} value of {actual} bytes exceeds limit of {limit} bytes")]
+    StoredSizeExceeded {
+        role: CodecRole,
+        actual: usize,
+        limit: usize,
+    },
+    /// Key text or match key text exceeded its plain (255) or stored (1024) limit.
+    #[error("{role} of {actual} bytes exceeds limit of {limit} bytes")]
+    KeyTextTooLong {
+        role: CodecRole,
+        actual: usize,
+        limit: usize,
+    },
+    /// Recorded value exceeded `RECORDED_VALUE_MAXIMUM`.
+    #[error("recorded value of {actual} bytes exceeds limit of {limit} bytes")]
+    RecordedValueTooLarge { actual: usize, limit: usize },
+    /// Custom codec panicked during encode or decode.
+    #[error("value codec panicked during {operation} for role {role} in run tree {root}")]
+    CodecPanicked {
+        role: CodecRole,
+        root: Uuid,
+        operation: CodecOperation,
+    },
+    /// Stored value has custom header `0x01`, but no custom codec is configured.
+    #[error(
+        "stored {role} value in run tree {root} requires a custom value codec (header 0x01), \
+         but none is configured"
+    )]
+    CodecMissingForEncodedValue { role: CodecRole, root: Uuid },
+    /// Stored byte slice was empty or carried an unrecognized leading header byte.
+    #[error("malformed stored value codec header: {header:?}")]
+    MalformedHeader { header: Option<u8> },
+    /// Custom codec indicated the value was erased (`decode` returned `None`).
+    #[error(transparent)]
+    Erased(#[from] ValueErased),
+}
+
+impl ValueCodecError {
+    /// Deployment code corresponding to codec or stored-size refusals, when
+    /// applicable (`ValueCodecRefused` or `ValueOverRegisteredLimit`).
+    pub const fn deploy_code(&self) -> Option<crate::catalog::DeployCode> {
+        match self {
+            Self::CodecPanicked { .. }
+            | Self::CodecMissingForEncodedValue { .. }
+            | Self::MalformedHeader { .. } => Some(crate::catalog::DeployCode::ValueCodecRefused),
+            Self::StoredSizeExceeded { .. } => {
+                Some(crate::catalog::DeployCode::ValueOverRegisteredLimit)
+            }
+            Self::KeyTextTooLong { .. } | Self::RecordedValueTooLarge { .. } | Self::Erased(_) => {
+                None
+            }
+        }
+    }
+}
+
+/// Check stored-size bounds for `role` against an optional cluster/caller
+/// `stored_limit` override (clamped to `role.max_stored_bytes()`).
+fn check_stored_len(
+    role: CodecRole,
+    actual: usize,
+    stored_limit: Option<usize>,
+) -> Result<(), ValueCodecError> {
+    let schema_limit = role.max_stored_bytes();
+    let effective_limit = match stored_limit {
+        Some(limit) => limit.min(schema_limit),
+        None => schema_limit,
+    };
+    if actual > effective_limit {
+        return Err(match role {
+            CodecRole::KeyText | CodecRole::MatchKeyText => ValueCodecError::KeyTextTooLong {
+                role,
+                actual,
+                limit: effective_limit,
+            },
+            CodecRole::RecordedValue => ValueCodecError::RecordedValueTooLarge {
+                actual,
+                limit: effective_limit,
+            },
+            CodecRole::Input
+            | CodecRole::Output
+            | CodecRole::ErrorData
+            | CodecRole::SignalPayload
+            | CodecRole::Reply
+            | CodecRole::PublishedValue
+            | CodecRole::OutputChunk
+            | CodecRole::StoredScheduleInput => ValueCodecError::StoredSizeExceeded {
+                role,
+                actual,
+                limit: effective_limit,
+            },
+        });
+    }
+    Ok(())
+}
+
+/// Encode `plain` canonical bytes into the stored 1-byte-header wire form.
+///
+/// - When `codec` is `None` (or [`NoValueCodec`]), prepends
+///   [`CODEC_HEADER_PLAIN`] (`0x00`) without invoking custom encoding.
+/// - When a custom `codec` is supplied, invokes `codec.encode` inside
+///   `catch_unwind`, maps any panic to [`ValueCodecError::CodecPanicked`], and
+///   prepends [`CODEC_HEADER_CUSTOM`] (`0x01`).
+/// - Enforces plain-length ceilings for key texts and recorded values, and the
+///   effective stored byte limit (`stored_limit`, bounded by the schema ceiling
+///   for `context.role`).
+pub fn encode_stored_bytes(
+    codec: Option<&dyn ValueCodec>,
+    plain: &[u8],
+    context: &CodecContext,
+    stored_limit: Option<usize>,
+) -> Result<Vec<u8>, ValueCodecError> {
+    if let Some(plain_limit) = context.role.max_plain_bytes() {
+        if plain.len() > plain_limit {
+            return Err(match context.role {
+                CodecRole::KeyText | CodecRole::MatchKeyText => ValueCodecError::KeyTextTooLong {
+                    role: context.role,
+                    actual: plain.len(),
+                    limit: plain_limit,
+                },
+                CodecRole::RecordedValue => ValueCodecError::RecordedValueTooLarge {
+                    actual: plain.len(),
+                    limit: plain_limit,
+                },
+                CodecRole::Input
+                | CodecRole::Output
+                | CodecRole::ErrorData
+                | CodecRole::SignalPayload
+                | CodecRole::Reply
+                | CodecRole::PublishedValue
+                | CodecRole::OutputChunk
+                | CodecRole::StoredScheduleInput => ValueCodecError::StoredSizeExceeded {
+                    role: context.role,
+                    actual: plain.len(),
+                    limit: plain_limit,
+                },
+            });
+        }
+    }
+
+    let custom_codec = codec.filter(|c| !c.is_plain_noop());
+    let (header, payload) = match custom_codec {
+        None => {
+            let total = VALUE_CODEC_HEADER_LENGTH.saturating_add(plain.len());
+            check_stored_len(context.role, total, stored_limit)?;
+            let mut out = Vec::with_capacity(total);
+            out.push(CODEC_HEADER_PLAIN);
+            out.extend_from_slice(plain);
+            return Ok(out);
+        }
+        Some(custom) => {
+            let encoded = catch_unwind(AssertUnwindSafe(|| custom.encode(plain, context)))
+                .map_err(|_| ValueCodecError::CodecPanicked {
+                    role: context.role,
+                    root: context.root,
+                    operation: CodecOperation::Encode,
+                })?;
+            (CODEC_HEADER_CUSTOM, encoded)
+        }
+    };
+
+    let total = VALUE_CODEC_HEADER_LENGTH.saturating_add(payload.len());
+    check_stored_len(context.role, total, stored_limit)?;
+
+    let mut out = Vec::with_capacity(total);
+    out.push(header);
+    out.extend_from_slice(&payload);
+    Ok(out)
+}
+
+/// Decode stored 1-byte-header bytes back to plain canonical bytes.
+///
+/// - Header [`CODEC_HEADER_PLAIN`] (`0x00`) always decodes directly as plain
+///   bytes, even when a custom `codec` is configured (supporting rolling deploys
+///   from plain to custom encoding).
+/// - Header [`CODEC_HEADER_CUSTOM`] (`0x01`) requires a non-noop custom `codec`;
+///   otherwise returns [`ValueCodecError::CodecMissingForEncodedValue`].
+/// - Panics inside `codec.decode` map to [`ValueCodecError::CodecPanicked`].
+/// - `codec.decode` returning `None` maps to [`ValueCodecError::Erased`].
+pub fn decode_stored_bytes(
+    codec: Option<&dyn ValueCodec>,
+    stored: &[u8],
+    context: &CodecContext,
+) -> Result<Vec<u8>, ValueCodecError> {
+    let Some((&header, body)) = stored.split_first() else {
+        return Err(ValueCodecError::MalformedHeader { header: None });
+    };
+
+    match header {
+        CODEC_HEADER_PLAIN => Ok(body.to_vec()),
+        CODEC_HEADER_CUSTOM => {
+            let Some(custom) = codec.filter(|c| !c.is_plain_noop()) else {
+                return Err(ValueCodecError::CodecMissingForEncodedValue {
+                    role: context.role,
+                    root: context.root,
+                });
+            };
+            let decoded =
+                catch_unwind(AssertUnwindSafe(|| custom.decode(body, context))).map_err(|_| {
+                    ValueCodecError::CodecPanicked {
+                        role: context.role,
+                        root: context.root,
+                        operation: CodecOperation::Decode,
+                    }
+                })?;
+            match decoded {
+                Some(plain) => Ok(plain),
+                None => Err(ValueCodecError::Erased(ValueErased {
+                    role: context.role,
+                    root: context.root,
+                })),
+            }
+        }
+        other => Err(ValueCodecError::MalformedHeader {
+            header: Some(other),
+        }),
+    }
+}
+
+/// Compute a domain-separated 128-bit digest (`Uuid`) strictly over plain
+/// canonical byte parts before codec wrapping.
+///
+/// Length-prefixed framing (`u64` big-endian lengths for `domain`, part count,
+/// and each part) ensures unambiguous boundaries between domain and parts.
+pub fn digest_plain_bytes(domain: &[u8], parts: &[&[u8]]) -> Uuid {
+    let mut hasher = Sha256::new();
+    hasher.update((domain.len() as u64).to_be_bytes());
+    hasher.update(domain);
+    hasher.update((parts.len() as u64).to_be_bytes());
+    for part in parts {
+        hasher.update((part.len() as u64).to_be_bytes());
+        hasher.update(part);
+    }
+    let full = hasher.finalize();
+    let mut out = [0_u8; 16];
+    out.copy_from_slice(&full[..16]);
+    Uuid::from_bytes(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct XorCodec {
+        key: u8,
+        erased_root: Option<Uuid>,
+    }
+
+    impl ValueCodec for XorCodec {
+        fn encode(&self, data: &[u8], _context: &CodecContext) -> Vec<u8> {
+            data.iter().map(|b| b ^ self.key).collect()
+        }
+
+        fn decode(&self, data: &[u8], context: &CodecContext) -> Option<Vec<u8>> {
+            if self.erased_root == Some(context.root) {
+                return None;
+            }
+            Some(data.iter().map(|b| b ^ self.key).collect())
+        }
+    }
+
+    struct ExpandingCodec {
+        extra_bytes: usize,
+    }
+
+    impl ValueCodec for ExpandingCodec {
+        fn encode(&self, data: &[u8], _context: &CodecContext) -> Vec<u8> {
+            let mut out = Vec::with_capacity(data.len() + self.extra_bytes);
+            out.extend_from_slice(data);
+            out.resize(data.len() + self.extra_bytes, 0xEE);
+            out
+        }
+
+        fn decode(&self, data: &[u8], _context: &CodecContext) -> Option<Vec<u8>> {
+            let len = data.len().checked_sub(self.extra_bytes)?;
+            Some(data[..len].to_vec())
+        }
+    }
+
+    struct PanickingCodec {
+        panic_on_encode: bool,
+        panic_on_decode: bool,
+    }
+
+    impl ValueCodec for PanickingCodec {
+        fn encode(&self, data: &[u8], _context: &CodecContext) -> Vec<u8> {
+            if self.panic_on_encode {
+                panic!("boom on encode");
+            }
+            data.to_vec()
+        }
+
+        fn decode(&self, data: &[u8], _context: &CodecContext) -> Option<Vec<u8>> {
+            if self.panic_on_decode {
+                panic!("boom on decode");
+            }
+            Some(data.to_vec())
+        }
+    }
+
+    #[test]
+    fn codec_role_has_all_eleven_variants_and_round_trips() {
+        assert_eq!(CodecRole::ALL.len(), 11);
+        for role in CodecRole::ALL {
+            assert_eq!(CodecRole::parse(role.as_str()), Some(role));
+            assert_eq!(role.to_string(), role.as_str());
+        }
+        assert_eq!(CodecRole::parse("UNKNOWN_ROLE"), None);
+    }
+
+    #[test]
+    fn plain_header_round_trips_with_none_and_no_value_codec() {
+        let root = Uuid::new_v4();
+        let ctx = CodecContext::new(CodecRole::Input, root);
+        let plain = br#"{"amount":42}"#;
+
+        let encoded_none = encode_stored_bytes(None, plain, &ctx, None).unwrap();
+        assert_eq!(encoded_none[0], CODEC_HEADER_PLAIN);
+        assert_eq!(&encoded_none[1..], plain);
+
+        let noop = NoValueCodec;
+        let encoded_noop = encode_stored_bytes(Some(&noop), plain, &ctx, None).unwrap();
+        assert_eq!(encoded_noop, encoded_none);
+
+        assert_eq!(
+            decode_stored_bytes(None, &encoded_none, &ctx).unwrap(),
+            plain
+        );
+        assert_eq!(
+            decode_stored_bytes(Some(&noop), &encoded_noop, &ctx).unwrap(),
+            plain
+        );
+    }
+
+    #[test]
+    fn custom_header_round_trips_and_allows_rolling_plain_reads() {
+        let root = Uuid::new_v4();
+        let ctx = CodecContext::new(CodecRole::Output, root);
+        let plain = br#"{"ok":true}"#;
+        let codec = XorCodec {
+            key: 0xA5,
+            erased_root: None,
+        };
+
+        let encoded_custom = encode_stored_bytes(Some(&codec), plain, &ctx, None).unwrap();
+        assert_eq!(encoded_custom[0], CODEC_HEADER_CUSTOM);
+        assert_ne!(&encoded_custom[1..], plain);
+        assert_eq!(
+            decode_stored_bytes(Some(&codec), &encoded_custom, &ctx).unwrap(),
+            plain
+        );
+
+        // Plain 0x00 rows written before custom codec rollout still decode cleanly.
+        let encoded_plain = encode_stored_bytes(None, plain, &ctx, None).unwrap();
+        assert_eq!(encoded_plain[0], CODEC_HEADER_PLAIN);
+        assert_eq!(
+            decode_stored_bytes(Some(&codec), &encoded_plain, &ctx).unwrap(),
+            plain
+        );
+    }
+
+    #[test]
+    fn custom_header_without_codec_returns_codec_missing_error() {
+        let root = Uuid::new_v4();
+        let ctx = CodecContext::new(CodecRole::SignalPayload, root);
+        let codec = XorCodec {
+            key: 0x5A,
+            erased_root: None,
+        };
+        let encoded = encode_stored_bytes(Some(&codec), b"secret", &ctx, None).unwrap();
+
+        assert_eq!(
+            decode_stored_bytes(None, &encoded, &ctx),
+            Err(ValueCodecError::CodecMissingForEncodedValue {
+                role: CodecRole::SignalPayload,
+                root,
+            })
+        );
+        let noop = NoValueCodec;
+        assert_eq!(
+            decode_stored_bytes(Some(&noop), &encoded, &ctx),
+            Err(ValueCodecError::CodecMissingForEncodedValue {
+                role: CodecRole::SignalPayload,
+                root,
+            })
+        );
+    }
+
+    #[test]
+    fn empty_or_unknown_header_returns_malformed_header() {
+        let ctx = CodecContext::new(CodecRole::Input, Uuid::new_v4());
+        assert_eq!(
+            decode_stored_bytes(None, &[], &ctx),
+            Err(ValueCodecError::MalformedHeader { header: None })
+        );
+        assert_eq!(
+            decode_stored_bytes(None, &[0x02, 1, 2, 3], &ctx),
+            Err(ValueCodecError::MalformedHeader { header: Some(0x02) })
+        );
+    }
+
+    #[test]
+    fn decode_returning_none_maps_to_value_erased() {
+        let root = Uuid::new_v4();
+        let ctx = CodecContext::new(CodecRole::PublishedValue, root);
+        let codec = XorCodec {
+            key: 0x33,
+            erased_root: Some(root),
+        };
+        let encoded = encode_stored_bytes(Some(&codec), b"sensitive", &ctx, None).unwrap();
+        assert_eq!(
+            decode_stored_bytes(Some(&codec), &encoded, &ctx),
+            Err(ValueCodecError::Erased(ValueErased {
+                role: CodecRole::PublishedValue,
+                root,
+            }))
+        );
+    }
+
+    #[test]
+    fn panics_in_encode_and_decode_are_caught_as_codec_panicked() {
+        let root = Uuid::new_v4();
+        let ctx = CodecContext::new(CodecRole::ErrorData, root);
+
+        let panic_encode = PanickingCodec {
+            panic_on_encode: true,
+            panic_on_decode: false,
+        };
+        assert_eq!(
+            encode_stored_bytes(Some(&panic_encode), b"payload", &ctx, None),
+            Err(ValueCodecError::CodecPanicked {
+                role: CodecRole::ErrorData,
+                root,
+                operation: CodecOperation::Encode,
+            })
+        );
+
+        let panic_decode = PanickingCodec {
+            panic_on_encode: false,
+            panic_on_decode: true,
+        };
+        let encoded = encode_stored_bytes(Some(&panic_decode), b"payload", &ctx, None).unwrap();
+        assert_eq!(
+            decode_stored_bytes(Some(&panic_decode), &encoded, &ctx),
+            Err(ValueCodecError::CodecPanicked {
+                role: CodecRole::ErrorData,
+                root,
+                operation: CodecOperation::Decode,
+            })
+        );
+    }
+
+    #[test]
+    fn size_limits_enforce_plain_and_stored_bounds_per_role() {
+        let root = Uuid::new_v4();
+
+        // KeyText plain max = 255, stored max = 1024.
+        let key_ctx = CodecContext::new(CodecRole::KeyText, root);
+        let too_long_plain = vec![b'a'; KEY_TEXT_PLAIN_MAXIMUM + 1];
+        assert_eq!(
+            encode_stored_bytes(None, &too_long_plain, &key_ctx, None),
+            Err(ValueCodecError::KeyTextTooLong {
+                role: CodecRole::KeyText,
+                actual: KEY_TEXT_PLAIN_MAXIMUM + 1,
+                limit: KEY_TEXT_PLAIN_MAXIMUM,
+            })
+        );
+
+        let expanding = ExpandingCodec { extra_bytes: 900 };
+        let ok_plain = vec![b'k'; 200];
+        // 1 header + 200 + 900 = 1101 > 1024.
+        assert_eq!(
+            encode_stored_bytes(Some(&expanding), &ok_plain, &key_ctx, None),
+            Err(ValueCodecError::KeyTextTooLong {
+                role: CodecRole::KeyText,
+                actual: 1101,
+                limit: KEY_TEXT_STORED_MAXIMUM,
+            })
+        );
+
+        // RecordedValue bound.
+        let rec_ctx = CodecContext::new(CodecRole::RecordedValue, root);
+        let too_large_rec = vec![b'x'; RECORDED_VALUE_MAXIMUM];
+        assert_eq!(
+            encode_stored_bytes(None, &too_large_rec, &rec_ctx, None),
+            Err(ValueCodecError::RecordedValueTooLarge {
+                actual: RECORDED_VALUE_MAXIMUM,
+                limit: RECORDED_VALUE_MAXIMUM - VALUE_CODEC_HEADER_LENGTH,
+            })
+        );
+
+        // StoredSizeExceeded with explicit caller/cluster stored_limit.
+        let input_ctx = CodecContext::new(CodecRole::Input, root);
+        assert_eq!(
+            encode_stored_bytes(None, &[0_u8; 64], &input_ctx, Some(32)),
+            Err(ValueCodecError::StoredSizeExceeded {
+                role: CodecRole::Input,
+                actual: 65,
+                limit: 32,
+            })
+        );
+    }
+
+    #[test]
+    fn digest_plain_bytes_is_codec_invariant_and_domain_separated() {
+        let root = Uuid::new_v4();
+        let ctx = CodecContext::new(CodecRole::Input, root);
+        let plain = br#"{"customer":"c1","total":100}"#;
+
+        let d_before_plain = digest_plain_bytes(b"horsies:request", &[b"charge", plain]);
+        let codec_a = XorCodec {
+            key: 0x11,
+            erased_root: None,
+        };
+        let codec_b = XorCodec {
+            key: 0x77,
+            erased_root: None,
+        };
+
+        let stored_plain = encode_stored_bytes(None, plain, &ctx, None).unwrap();
+        let stored_a = encode_stored_bytes(Some(&codec_a), plain, &ctx, None).unwrap();
+        let stored_b = encode_stored_bytes(Some(&codec_b), plain, &ctx, None).unwrap();
+        assert_ne!(stored_plain, stored_a);
+        assert_ne!(stored_a, stored_b);
+
+        // Round-tripping back to plain bytes produces the exact same digest.
+        let dec_a = decode_stored_bytes(Some(&codec_a), &stored_a, &ctx).unwrap();
+        let dec_b = decode_stored_bytes(Some(&codec_b), &stored_b, &ctx).unwrap();
+        assert_eq!(
+            digest_plain_bytes(b"horsies:request", &[b"charge", &dec_a]),
+            d_before_plain
+        );
+        assert_eq!(
+            digest_plain_bytes(b"horsies:request", &[b"charge", &dec_b]),
+            d_before_plain
+        );
+
+        // Domain separation and length-prefixed framing prevent boundary collisions.
+        assert_ne!(
+            digest_plain_bytes(b"domain_a", &[b"x"]),
+            digest_plain_bytes(b"domain_b", &[b"x"])
+        );
+        assert_ne!(
+            digest_plain_bytes(b"dom", &[b"ab", b"c"]),
+            digest_plain_bytes(b"dom", &[b"a", b"bc"])
+        );
+    }
+}

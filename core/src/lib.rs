@@ -54,31 +54,49 @@ pub(crate) mod workflow_engine;
 // ---------------------------------------------------------------------------
 
 // core re-exports
+pub use crate::core::lifecycle::{
+    decide_solo_probation, AttemptEndDecodeError, AttemptEndOutcome, AttemptFence,
+    AttemptFenceError, AttemptQueueState, ExitFacts, ExitFactsError, SoloProbationDecision,
+    MAX_SUSPECT_COUNT, MAX_TASK_ATTEMPTS,
+};
 pub use crate::core::RegisteredTask;
 pub use crate::core::{
-    check_cancel_grace_ms, error_code_label, mask_database_url, AnyNode, AppConfigError,
-    BackoffStrategy, BuiltInTaskCode, ByteSize, CancelGraceOutOfRange, ContractCode, CronEnumTerm,
-    CronNumericTerm, CronOrdinal, CronSchedule, CustomCode, CustomCodeRefused, CustomQueueConfig,
-    CustomQueueConfigError, DailySchedule, DaySelector, DeclaredCodeRefusal, DeclaredCodesRefused,
-    DeclaredErrorCode, DeclaredErrorCodes, EnqueueFailureCause, EnqueueRetention, ErrorCodeLabel,
-    Execution, ExecutionClass, HeldResultsBudget, HeldResultsBudgetOverride, HorsiesErrorCategory,
-    HorsiesErrorCode, HourlySchedule, IntervalSchedule, JoinType, Month, MonthlySchedule, NodeKey,
-    OnError, OperationalCode, OutageDuration, OutageLimit, OutageTolerance, OutageToleranceInvalid,
-    OutcomeCode, PayloadPolicy, PostgresConfig, PostgresConfigError, QueueMode, RecoveryConfig,
-    RecoveryConfigError, ResilienceConfigError, ResolvedHeldResults, ResultSlot, RetentionChoice,
-    RetentionClassKeyRefused, RetentionConfig, RetentionConfigError, RetrievalCode, RetryPolicy,
-    RetryPolicyError, RunState, ScheduleConfig, SchedulePattern, SentKey, SubWorkflowFailure,
-    SubWorkflowParameters, SubWorkflowSummary, SuccessCase, SuccessPolicy, TaskAttemptInfo,
-    TaskAttemptOutcome, TaskError, TaskErrorCode, TaskErrorKind, TaskInfo, TaskOptions,
-    TaskRegistry, TaskResult, TaskSchedule, TaskSendError, TaskSendErrorCode, TaskSendPayload,
-    TaskSendResult, TaskStatus, ValidationReport, Weekday, WeeklySchedule, WorkerResilienceConfig,
-    WorkflowContext, WorkflowMetadata, WorkflowNodeStatus, WorkflowSpec, DEFAULT_CANCEL_GRACE_MS,
-    TASK_TERMINAL_STATES, UNDECLARED_LABEL, WF_TASK_TERMINAL_VALUES, WORKFLOW_NODE_TERMINAL_STATES,
-    WORKFLOW_TERMINAL_STATES,
+    check_cancel_grace_ms, check_explicit_execution_mode, check_max_attempts, error_code_label,
+    mask_database_url, AnyNode, AppConfigError, BackoffStrategy, BuiltInTaskCode, ByteSize,
+    CancelGraceOutOfRange, ContractCode, CronEnumTerm, CronNumericTerm, CronOrdinal, CronSchedule,
+    CustomCode, CustomCodeRefused, CustomQueueConfig, CustomQueueConfigError, DailySchedule,
+    DaySelector, DeadlineScope, DeclaredCodeRefusal, DeclaredCodesRefused, DeclaredErrorCode,
+    DeclaredErrorCodes, EnqueueFailureCause, EnqueueRetention, ErrorCodeLabel, Execution,
+    ExecutionClass, ExplicitExecutionMode, HeldResultsBudget, HeldResultsBudgetOverride,
+    HorsiesErrorCategory, HorsiesErrorCode, HourlySchedule, IntervalSchedule, InvocationKind,
+    JoinType, MissingExecutionMode, Month, MonthlySchedule, NodeKey, OnError, OperationalCode,
+    OutageDuration, OutageLimit, OutageTolerance, OutageToleranceInvalid, OutcomeCode,
+    PayloadPolicy, PostgresConfig, PostgresConfigError, ProcessLossRetryCoverage, QueueMode,
+    RecoveryConfig, RecoveryConfigError, ResilienceConfigError, ResolvedHeldResults, ResultSlot,
+    RetentionChoice, RetentionClassKeyRefused, RetentionConfig, RetentionConfigError,
+    RetrievalCode, RetryConfig, RetryConfigError, RetryPolicy, RetryPolicyError, RunState,
+    ScheduleConfig, SchedulePattern, SendOnce, SendOnceError, SentKey, SubWorkflowFailure,
+    SubWorkflowParameters, SubWorkflowSummary, SuccessCase, SuccessPolicy, SupersededAttemptFacts,
+    TaskAttemptInfo, TaskAttemptOutcome, TaskEndFacts, TaskError, TaskErrorCode, TaskErrorKind,
+    TaskInfo, TaskOptions, TaskRegistry, TaskResult, TaskRunOrigin, TaskSchedule, TaskSendError,
+    TaskSendErrorCode, TaskSendPayload, TaskSendResult, TaskStatus, ValidationReport, Weekday,
+    WeeklySchedule, WorkerResilienceConfig, WorkflowContext, WorkflowMetadata, WorkflowNodeStatus,
+    WorkflowSpec, DEFAULT_CANCEL_GRACE_MS, DEFAULT_FIXED_JITTER_PERCENT, MAX_MAX_ATTEMPTS,
+    MIN_MAX_ATTEMPTS, SEND_ONCE_MAX_KEEP_SECS, TASK_TERMINAL_STATES, UNDECLARED_LABEL,
+    WF_TASK_TERMINAL_VALUES, WORKFLOW_NODE_TERMINAL_STATES, WORKFLOW_TERMINAL_STATES,
 };
 pub use crate::core::{AppConfig, HorsiesError};
 // A user value kept as its stored text: a sub-workflow summary output, the `data` of a task error.
 pub use crate::core::codec::{JsonText, JsonTextRefused};
+// Stored value codec boundary, framing constants, and pre-codec digests.
+pub use crate::core::value_codec::{
+    decode_stored_bytes, digest_plain_bytes, encode_stored_bytes, CodecContext, CodecOperation,
+    CodecRole, NoValueCodec, ValueCodec, ValueCodecError, ValueErased, CODEC_HEADER_CUSTOM,
+    CODEC_HEADER_PLAIN, KEY_TEXT_PLAIN_MAXIMUM, KEY_TEXT_STORED_MAXIMUM, MATCH_KEY_PLAIN_MAXIMUM,
+    MATCH_KEY_STORED_MAXIMUM, OUTPUT_CHUNK_BYTES_MAXIMUM, RECORDED_VALUE_MAXIMUM,
+    STORED_VALUE_MAXIMUM, STORED_VALUE_WRAPPER_MARGIN, STORED_WRAPPER_MAXIMUM,
+    VALUE_CODEC_HEADER_LENGTH,
+};
 
 // broker re-exports
 pub use crate::broker::{
@@ -152,6 +170,11 @@ pub use crate::broker::migrations::{
     advance_migration_versions, expected_schema_version, migration_sql_file_texts, BaselineForm,
     SchemaInstallError, SchemaRefusal, BASELINE_MIGRATION_VERSION, BASELINE_SQL_FILE_TEXTS,
     MIGRATIONS_TABLE, READABLE_BASELINE_SQL_FILE_TEXTS,
+};
+pub use crate::catalog::{
+    AttemptEndedBy, BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause, DeployCode,
+    InvalidCallCode, LimitPlace, QuarantineReason, RetryCondition, RunEndKind, SeatEndCode,
+    TaskRunStateCode, TransientCode, UnknownCatalogCode, WorkflowFailureCause, PROCESS_LOSS_CODES,
 };
 pub use crate::core::config::app_databases::{
     AppDatabaseLocation, AppDatabaseName, AppDatabaseNameRefused, AppDatabaseNotDeclared,

@@ -72,9 +72,10 @@ pub use environment::{
 #[cfg(test)]
 pub(crate) use environment::PASSWORD_FILE_NAME;
 pub use failure::{
-    error_scope, sqlstate_code_transience, sqlstate_transience, CancelRequestOutcome,
-    CheckoutFailure, ConnectError, ConnectFailure, DbErrorText, ErrorScope, NotSentCause,
-    PoolingCheckFailure, RefusalCause, StatementFailure, Transience, UnknownOutcomeCause,
+    classify_transient_or_deploy, error_scope, is_undefined_table, sqlstate_code_transience,
+    sqlstate_transience, CancelRequestOutcome, CheckoutFailure, ConnectError, ConnectFailure,
+    DbErrorText, ErrorScope, NotSentCause, PoolingCheckFailure, RefusalCause,
+    SqlStateClassification, StatementFailure, Transience, UnknownOutcomeCause,
     TRANSIENT_SQLSTATE_CLASSES,
 };
 pub(crate) use failure::{sqlstate_subject, SqlStateSubject};

@@ -95,6 +95,86 @@ impl Execution {
     }
 }
 
+/// Explicit 0.9.0 execution mode aligned with `horsies_task_names.execution_mode`
+/// (`1 = isolated`, `2 = shared async`, `3 = shared thread`).
+///
+/// Intentionally has no `Default`: every queued task declaration must choose
+/// its execution mode explicitly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ExplicitExecutionMode {
+    Isolated,
+    SharedAsync,
+    SharedThread,
+}
+
+impl ExplicitExecutionMode {
+    pub const ALL: [Self; 3] = [Self::Isolated, Self::SharedAsync, Self::SharedThread];
+
+    pub const fn to_db_code(self) -> i16 {
+        match self {
+            Self::Isolated => 1,
+            Self::SharedAsync => 2,
+            Self::SharedThread => 3,
+        }
+    }
+
+    pub const fn from_db_code(code: i16) -> Option<Self> {
+        match code {
+            1 => Some(Self::Isolated),
+            2 => Some(Self::SharedAsync),
+            3 => Some(Self::SharedThread),
+            _ => None,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Isolated => "ISOLATED",
+            Self::SharedAsync => "SHARED_ASYNC",
+            Self::SharedThread => "SHARED_THREAD",
+        }
+    }
+
+    pub const fn from_execution(execution: Execution) -> Self {
+        match execution {
+            Execution::Isolated => Self::Isolated,
+            Execution::SharedAsync => Self::SharedAsync,
+            Execution::SharedThread => Self::SharedThread,
+        }
+    }
+
+    pub const fn into_execution(self) -> Execution {
+        match self {
+            Self::Isolated => Execution::Isolated,
+            Self::SharedAsync => Execution::SharedAsync,
+            Self::SharedThread => Execution::SharedThread,
+        }
+    }
+
+    pub const fn to_registry_mode(self) -> crate::broker::registries::ExecutionMode {
+        match self {
+            Self::Isolated => crate::broker::registries::ExecutionMode::Isolated,
+            Self::SharedAsync => crate::broker::registries::ExecutionMode::SharedAsync,
+            Self::SharedThread => crate::broker::registries::ExecutionMode::SharedThread,
+        }
+    }
+
+    pub const fn from_registry_mode(mode: crate::broker::registries::ExecutionMode) -> Self {
+        match mode {
+            crate::broker::registries::ExecutionMode::Isolated => Self::Isolated,
+            crate::broker::registries::ExecutionMode::SharedAsync => Self::SharedAsync,
+            crate::broker::registries::ExecutionMode::SharedThread => Self::SharedThread,
+        }
+    }
+}
+
+impl std::fmt::Display for ExplicitExecutionMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Whether a class needs a `timeout_ms`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimeoutUse {

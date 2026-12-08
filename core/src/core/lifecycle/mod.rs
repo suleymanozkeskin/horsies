@@ -1,40 +1,43 @@
-//! The terminal-transition vocabulary (parity with Python's
-//! `clients/python/horsies/core/lifecycle/`).
+//! Task attempt lifecycle model and temporary executor compatibility bridge.
 //!
-//! Every way a task reaches a terminal status is one of eleven commands
-//! (`commands`) or one of four writers with no command: the three attempt
-//! writers, whose rows `attempt_outcomes` decodes, and the administrative
-//! cancel (`horsies_cancel_task`). A command has the ownership fence its site
-//! requires (`fences`), a frozen provenance kind and database function name
-//! (`operations`), and a typed outcome decoded from the one row shape every
-//! operation returns (`outcomes`). The SQL bodies installed by migration 0032 are the
-//! projection of this vocabulary; the catalog-conformance test pins the two
-//! against each other.
+//! The 0.9.0 attempt lifecycle lives in [`attempt`]: queue states (`1..=7`),
+//! claim fences, unified `horsies_end_task_run` outcomes, child-process exit
+//! facts, and solo-at-once probation decisions.
+//!
+//! Temporary bridge modules (`commands`, `fences`, `operations`, `outcomes`,
+//! `placement`) remain only for the currently active `worker::executor` and
+//! `core::history` modules and will be removed once the worker executor ports
+//! to 0.9.0.
 
-pub mod attempt_outcomes;
-pub mod commands;
-pub mod fences;
-pub mod operations;
-pub mod outcomes;
-pub mod placement;
+pub mod attempt;
+#[cfg(test)]
+mod sql_tests;
 
-pub use attempt_outcomes::{
-    decode_failed_attempt_row, decode_stale_attempt_row, decode_workflow_success_row, AfterFailure,
-    AfterStaleFailure, AttemptWriteRefusal, FailedAttemptOutcome, PhaseTwoOwed, PhaseTwoStep,
-    ReleasedClaim, RetryRefusal, StaleAttemptOutcome, UnreportedAttemptOutcome,
-    WorkflowSuccessOutcome,
+pub use attempt::{
+    decide_solo_probation, AttemptEndDecodeError, AttemptEndOutcome, AttemptFence,
+    AttemptFenceError, AttemptQueueState, ExitFacts, ExitFactsError, SoloProbationDecision,
+    MAX_SUSPECT_COUNT, MAX_TASK_ATTEMPTS,
 };
-pub use commands::{BatchSize, TerminalizationCommand};
-pub use fences::{OwnedClaim, OwnedClaimBatch, TerminalFence, WorkerOwned};
-pub use operations::{
+
+// Temporary bridge modules for unported worker::executor and core::history
+// callers; remove once the executor ports to 0.9.0.
+pub(crate) mod commands;
+pub(crate) mod fences;
+pub(crate) mod operations;
+pub(crate) mod outcomes;
+pub(crate) mod placement;
+
+pub(crate) use commands::{BatchSize, TerminalizationCommand};
+pub(crate) use fences::{OwnedClaim, OwnedClaimBatch, TerminalFence, WorkerOwned};
+pub(crate) use operations::{
     equivalence_class_of, function_name_of, is_already_applied, kind_of, TerminalizationKind,
     EQUIVALENCE_CLASSES,
 };
-pub use outcomes::{
+pub(crate) use outcomes::{
     decode_moved_row, decode_outcome_row, GuardEvidence, GuardKind, MovedRow, ObservedTaskState,
     ObservedWorkflowTask, OutcomeDecodeError, TerminalizationOutcome,
 };
-pub use placement::{AttemptPlacement, SlotWait};
+pub(crate) use placement::{AttemptPlacement, SlotWait};
 
 /// A command or fence could not be constructed from the given data.
 ///

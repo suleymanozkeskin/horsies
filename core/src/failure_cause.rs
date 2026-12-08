@@ -99,6 +99,21 @@ impl FailureCause {
             None => Self::Connection,
         }
     }
+
+    /// Classify a [`FailureCause::Server`] or [`FailureCause::Connection`] into
+    /// the closed SQLSTATE classification (`TransientCode` / `DeployCode` /
+    /// `OutcomeUnknown` / `Unrecognized`).
+    pub fn classify_sqlstate(&self, is_read_only: bool) -> crate::db::SqlStateClassification {
+        match self {
+            Self::Server(facts) => {
+                crate::db::classify_transient_or_deploy(Some(facts.sqlstate().code()), is_read_only)
+            }
+            Self::Connection => crate::db::classify_transient_or_deploy(None, is_read_only),
+            Self::ContractViolation | Self::PreconditionFailed => {
+                crate::db::SqlStateClassification::Unrecognized
+            }
+        }
+    }
 }
 
 impl ConnectError {

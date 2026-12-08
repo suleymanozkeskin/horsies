@@ -1,471 +1,525 @@
-//! Structural guard over terminal writers after the v35 live/history split.
+//! Structural inventory guard over task-run terminal and retry writers.
 //!
-//! Scans `src/**/*.rs` for SQL statements that set a terminal status
-//! (COMPLETED / FAILED / CANCELLED / EXPIRED) and pins them to a frozen
-//! empty allowlist. The database half scans the complete public-function
-//! catalog, pins the two shared moves plus every function that calls one of
-//! them as the exact terminal-writer set, and proves the live status CHECK
-//! admits only PENDING, CLAIMED, and RUNNING.
+//! Enforces four invariants statically across `core/baseline/*.sql` and the
+//! active production module tree of `core/src/`, and verifies the installed
+//! PostgreSQL catalog on a live baseline database:
 //!
-//! Matches inside `#[cfg(test)]` regions are exempt from the stamp
-//! requirement here, and so are files that compile only under `cfg(test)`:
-//! the file of a module declared `#[cfg(test)] mod name;` and every file
-//! under that module. Test seeds are swept when the CHECK lands.
+//! 1. Only `horsies_end_task_run` in `core/baseline/0004_task_functions.sql`
+//!    executes `INSERT INTO horsies_task_run_ends`.
+//! 2. Only `horsies_end_task_run` in `core/baseline/0004_task_functions.sql`
+//!    executes `INSERT INTO horsies_task_run_superseded_attempts`.
+//! 3. `horsies_attempt_queue` CHECK admits only non-terminal states `1..7`
+//!    (`state IN (1, 2, 3, 4, 5, 6, 7)`).
+//! 4. Every `INSERT INTO horsies_task_runs`, `INSERT INTO horsies_task_run_ends`,
+//!    or `INSERT INTO horsies_task_run_superseded_attempts` in
+//!    `core/baseline/0004_task_functions.sql` pairs with
+//!    `INSERT INTO horsies_feed_pending` in the same SQL statement.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 
-use horsies_core::PostgresBroker;
+use proc_macro2::{Delimiter, TokenStream, TokenTree};
 
-/// The test databases of the core (`src/test_support/database.rs`).
 #[allow(dead_code)]
 #[path = "../src/test_support/database.rs"]
 mod test_database;
 
-/// Installs the schema into the test template of this process through the
-/// public API.
+/// Installs the embedded 0.9.0 compact baseline into the test template.
 async fn install_template(url: &str) {
-    let broker = PostgresBroker::connect(url, horsies_core::ClientFamily::Rust)
-        .await
-        .expect("connect the template broker");
-    broker
-        .migrate()
-        .await
-        .expect("install the schema into the test template");
-    broker.close().await;
-}
-
-const TERMINAL_SET_MARKERS: [&str; 4] = [
-    "status = 'COMPLETED'",
-    "status = 'FAILED'",
-    "status = 'CANCELLED'",
-    "status = 'EXPIRED'",
-];
-
-/// (file relative to src/, expected terminal-writer statement count).
-///
-/// NO production statement in `src/**` may set a terminal status on
-/// `horsies_tasks`: every terminal transition executes through the v35 move
-/// program and deletes its live row.
-const ALLOWLIST: [(&str, usize); 0] = [];
-
-/// The two shared moves to history: the only functions that insert history
-/// rows and delete live rows themselves.
-const SHARED_MOVES: [&str; 2] = [
-    "horsies_move_task_to_history",
-    "horsies_move_tasks_to_history",
-];
-
-fn rust_sources(dir: &Path, out: &mut Vec<PathBuf>) {
-    for entry in fs::read_dir(dir).expect("read src dir") {
-        let path = entry.expect("dir entry").path();
-        if path.is_dir() {
-            rust_sources(&path, out);
-        } else if path.extension().is_some_and(|e| e == "rs") {
-            out.push(path);
-        }
+    let client = test_database::connect(url).await;
+    for (name, sql) in horsies_core::BASELINE_SQL_FILE_TEXTS {
+        client
+            .batch_execute(sql)
+            .await
+            .unwrap_or_else(|err| panic!("install baseline file {name}: {err}"));
     }
 }
 
-/// An attribute line that compiles the item after it only under `cfg(test)`.
-fn is_test_only_attribute(line: &str) -> bool {
-    line == "#[cfg(test)]" || line.starts_with("#[cfg(all(test,")
-}
-
-/// The name of an out-of-line module declaration (`mod name;`, with an
-/// optional visibility), or `None` for any other line.
-fn out_of_line_module_name(line: &str) -> Option<&str> {
-    let declaration = ["pub(crate) ", "pub(super) ", "pub "]
-        .iter()
-        .find_map(|visibility| line.strip_prefix(visibility))
-        .unwrap_or(line);
-    declaration
-        .strip_prefix("mod ")?
-        .strip_suffix(';')
-        .filter(|name| !name.is_empty() && !name.contains(' '))
-}
-
-/// The directory that holds the out-of-line submodules of the module whose
-/// file is `file`: the file's own directory for `mod.rs` and `lib.rs`, else
-/// a directory named after the file.
-fn submodule_directory(file: &Path) -> PathBuf {
-    let parent = file.parent().expect("a source file has a directory");
-    match file.file_name().and_then(|name| name.to_str()) {
-        Some("mod.rs" | "lib.rs" | "main.rs") => parent.to_path_buf(),
-        _ => parent.join(file.file_stem().expect("a source file has a stem")),
-    }
-}
-
-/// The file of each module that `file` declares `#[cfg(test)] mod name;`.
-/// A `#[path = "..."]` attribute between the two names the file relative to
-/// the declaring file's directory.
-fn test_only_module_files(file: &Path, text: &str) -> Vec<PathBuf> {
-    let lines: Vec<&str> = text.lines().map(str::trim).collect();
-    let mut modules = Vec::new();
-    for (index, line) in lines.iter().enumerate() {
-        if !is_test_only_attribute(line) {
-            continue;
-        }
-        let mut path_attribute = None;
-        let mut next = index + 1;
-        while let Some(attribute) = lines.get(next).filter(|line| line.starts_with("#[")) {
-            if let Some(value) = attribute
-                .strip_prefix("#[path = \"")
-                .and_then(|rest| rest.strip_suffix("\"]"))
-            {
-                path_attribute = Some(value);
-            }
-            next += 1;
-        }
-        let Some(name) = lines
-            .get(next)
-            .and_then(|line| out_of_line_module_name(line))
-        else {
-            continue;
+/// Remove `-- ...` SQL single-line comments while preserving newlines.
+fn strip_sql_line_comments(sql: &str) -> String {
+    let mut out = String::with_capacity(sql.len());
+    for line in sql.lines() {
+        let code = match line.find("--") {
+            Some(idx) => &line[..idx],
+            None => line,
         };
-        let module_file = match path_attribute {
-            Some(relative) => file
-                .parent()
-                .expect("a source file has a directory")
-                .join(relative),
-            None => {
-                let directory = submodule_directory(file);
-                let flat = directory.join(format!("{name}.rs"));
-                match flat.is_file() {
-                    true => flat,
-                    false => directory.join(name).join("mod.rs"),
-                }
-            }
-        };
-        modules.push(module_file);
+        out.push_str(code);
+        out.push('\n');
     }
-    modules
+    out
 }
 
-/// Files under `src/` that compile only under `cfg(test)`: each test-only
-/// module file and every file under its submodule directory.
-fn test_only_files(files: &[PathBuf]) -> Vec<PathBuf> {
-    let mut module_files = Vec::new();
-    for path in files {
-        let text = fs::read_to_string(path).expect("read source file");
-        module_files.extend(test_only_module_files(path, &text));
-    }
-    let directories: Vec<PathBuf> = module_files
-        .iter()
-        .map(|file| submodule_directory(file))
-        .collect();
-    files
-        .iter()
-        .filter(|path| {
-            module_files.contains(path)
-                || directories
-                    .iter()
-                    .any(|directory| path.starts_with(directory))
-        })
-        .cloned()
-        .collect()
-}
-
-/// Terminal-writer SET clauses in `text`: for each `UPDATE horsies_tasks`
-/// occurrence, the window up to the first `WHERE` is its SET clause; the
-/// statement is a terminal writer when that window sets a terminal status.
-fn terminal_set_clauses(text: &str) -> Vec<&str> {
-    let mut clauses = Vec::new();
-    let mut from = 0;
-    while let Some(pos) = text[from..].find("UPDATE horsies_tasks") {
-        let start = from + pos;
-        let end = text[start..]
-            .find("WHERE")
-            .map_or(text.len(), |w| start + w);
-        let clause = &text[start..end];
-        if TERMINAL_SET_MARKERS.iter().any(|m| clause.contains(m)) {
-            clauses.push(clause);
-        }
-        from = start + "UPDATE horsies_tasks".len();
-    }
-    clauses
-}
-
-fn compact_sql(text: &str) -> String {
-    text.chars()
-        .filter(|character| !character.is_whitespace())
+/// Normalize whitespace and ASCII case so SQL pattern checks cannot be bypassed
+/// by line breaks, extra spaces, or casing.
+fn compact_sql(sql: &str) -> String {
+    strip_sql_line_comments(sql)
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
         .collect::<String>()
         .to_ascii_uppercase()
 }
 
-fn updates_live_to_terminal_status(compact: &str) -> bool {
-    let mut rest = compact;
-    while let Some(offset) = rest.find("UPDATEHORSIES_TASKS") {
-        let statement = &rest[offset..];
-        let statement = statement
-            .find(';')
-            .map_or(statement, |end| &statement[..end]);
-        let set_clause = statement
-            .find("SET")
-            .map_or("", |start| &statement[start + "SET".len()..]);
-        let set_clause = set_clause
-            .find("WHERE")
-            .map_or(set_clause, |end| &set_clause[..end]);
-        if set_clause.contains("STATUS")
-            && ["'COMPLETED'", "'FAILED'", "'CANCELLED'", "'EXPIRED'"]
-                .iter()
-                .any(|status| set_clause.contains(status))
-        {
-            return true;
-        }
-        rest = &rest[offset + "UPDATEHORSIES_TASKS".len()..];
+/// Split a SQL file into `(function_name, full_function_sql)` segments for each
+/// `CREATE [OR REPLACE] FUNCTION <name>(...) ... ;` definition.
+fn extract_sql_functions(sql: &str) -> Vec<(String, String)> {
+    let stripped = strip_sql_line_comments(sql);
+    let upper = stripped.to_ascii_uppercase();
+    let mut results = Vec::new();
+    let mut cursor = 0;
+
+    while let Some(rel) = upper[cursor..].find("CREATE FUNCTION ") {
+        let start = cursor + rel;
+        let name_start = start + "CREATE FUNCTION ".len();
+        let rest_raw = &stripped[name_start..];
+        let name_end = rest_raw
+            .find('(')
+            .expect("CREATE FUNCTION must have an argument list");
+        let fn_name = rest_raw[..name_end].trim().to_owned();
+
+        // Advance to the next `CREATE FUNCTION ` or end of file.
+        let search_from = name_start + name_end;
+        let next_start = upper[search_from..]
+            .find("CREATE FUNCTION ")
+            .map_or(stripped.len(), |offset| search_from + offset);
+
+        results.push((fn_name, stripped[start..next_start].to_owned()));
+        cursor = next_start;
     }
-    false
+
+    results
+}
+
+/// Split a PL/pgSQL function body into SQL statements by `;`.
+fn split_statements(sql: &str) -> Vec<&str> {
+    sql.split(';').collect()
+}
+
+/// Check if an attribute token stream is a `#[cfg(test)]` or `#[cfg(all(test, ...))]` gate.
+fn is_cfg_test_attr(attr_tokens: &str) -> bool {
+    let compact: String = attr_tokens.chars().filter(|c| !c.is_whitespace()).collect();
+    compact == "cfg(test)" || compact.starts_with("cfg(all(test,")
+}
+
+/// Extract production (non-`#[cfg(test)]`) source text and active out-of-line
+/// `mod` declarations from a Rust file by lexing with `proc-macro2`.
+fn scan_production_rust_tokens(
+    stream: TokenStream,
+    file: &Path,
+    production_literals: &mut Vec<String>,
+    child_modules: &mut Vec<PathBuf>,
+) {
+    let tokens: Vec<TokenTree> = stream.into_iter().collect();
+    let mut i = 0;
+    let mut pending_cfg_test = false;
+    let mut pending_path_attr: Option<String> = None;
+
+    while i < tokens.len() {
+        // Attributes: `# [ ... ]` or `# ! [ ... ]`
+        if let TokenTree::Punct(p) = &tokens[i] {
+            if p.as_char() == '#' {
+                if let Some(TokenTree::Group(g)) = tokens.get(i + 1) {
+                    if g.delimiter() == Delimiter::Bracket {
+                        let attr_text = g.stream().to_string();
+                        if is_cfg_test_attr(&attr_text) {
+                            pending_cfg_test = true;
+                        }
+                        if let Some(path) = extract_path_attr(&attr_text) {
+                            pending_path_attr = Some(path);
+                        }
+                        i += 2;
+                        continue;
+                    }
+                }
+                if matches!(tokens.get(i + 1), Some(TokenTree::Punct(q)) if q.as_char() == '!') {
+                    if let Some(TokenTree::Group(g)) = tokens.get(i + 2) {
+                        if g.delimiter() == Delimiter::Bracket {
+                            i += 3;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Skip visibility qualifiers while preserving pending attributes.
+        if let TokenTree::Ident(ident) = &tokens[i] {
+            let word = ident.to_string();
+            if matches!(
+                word.as_str(),
+                "pub" | "async" | "unsafe" | "extern" | "default" | "const" | "static"
+            ) {
+                if word == "pub"
+                    && matches!(
+                        tokens.get(i + 1),
+                        Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis
+                    )
+                {
+                    i += 2;
+                    continue;
+                }
+                i += 1;
+                continue;
+            }
+
+            if word == "mod" {
+                if let Some(TokenTree::Ident(mod_name)) = tokens.get(i + 1) {
+                    let name = mod_name.to_string();
+                    match tokens.get(i + 2) {
+                        Some(TokenTree::Punct(semi)) if semi.as_char() == ';' => {
+                            if !pending_cfg_test {
+                                let resolved =
+                                    resolve_module_file(file, &name, pending_path_attr.as_deref());
+                                child_modules.push(resolved);
+                            }
+                            pending_cfg_test = false;
+                            pending_path_attr = None;
+                            i += 3;
+                            continue;
+                        }
+                        Some(TokenTree::Group(body)) if body.delimiter() == Delimiter::Brace => {
+                            if !pending_cfg_test {
+                                scan_production_rust_tokens(
+                                    body.stream(),
+                                    file,
+                                    production_literals,
+                                    child_modules,
+                                );
+                            }
+                            pending_cfg_test = false;
+                            pending_path_attr = None;
+                            i += 3;
+                            continue;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+
+            // Any other top-level item gated by #[cfg(test)]: skip until terminating `;` or `{ ... }`.
+            if pending_cfg_test
+                && matches!(
+                    word.as_str(),
+                    "fn" | "struct" | "enum" | "impl" | "trait" | "type" | "use" | "macro_rules"
+                )
+            {
+                i = skip_item(&tokens, i);
+                pending_cfg_test = false;
+                pending_path_attr = None;
+                continue;
+            }
+        }
+
+        if pending_cfg_test {
+            // Skip any remaining tokens of a test-gated item.
+            i = skip_item(&tokens, i);
+            pending_cfg_test = false;
+            pending_path_attr = None;
+            continue;
+        }
+
+        pending_path_attr = None;
+
+        match &tokens[i] {
+            TokenTree::Literal(lit) => {
+                let raw = lit.to_string();
+                if raw.starts_with('"') || raw.starts_with("r#") || raw.starts_with("r\"") {
+                    production_literals.push(raw);
+                }
+            }
+            TokenTree::Group(group) => {
+                scan_production_rust_tokens(
+                    group.stream(),
+                    file,
+                    production_literals,
+                    child_modules,
+                );
+            }
+            TokenTree::Ident(_) | TokenTree::Punct(_) => {}
+        }
+
+        i += 1;
+    }
+}
+
+fn skip_item(tokens: &[TokenTree], start: usize) -> usize {
+    let mut i = start;
+    while i < tokens.len() {
+        match &tokens[i] {
+            TokenTree::Group(g) if g.delimiter() == Delimiter::Brace => return i + 1,
+            TokenTree::Punct(p) if p.as_char() == ';' => return i + 1,
+            _ => i += 1,
+        }
+    }
+    tokens.len()
+}
+
+fn extract_path_attr(attr: &str) -> Option<String> {
+    let trimmed = attr.trim();
+    let rest = trimmed
+        .strip_prefix("path")?
+        .trim()
+        .strip_prefix('=')?
+        .trim();
+    let inner = rest.strip_prefix('"')?.strip_suffix('"')?;
+    Some(inner.to_owned())
+}
+
+fn resolve_module_file(declaring_file: &Path, mod_name: &str, path_attr: Option<&str>) -> PathBuf {
+    let parent = declaring_file
+        .parent()
+        .expect("source file has parent directory");
+    if let Some(rel) = path_attr {
+        return parent.join(rel);
+    }
+    let dir = match declaring_file.file_name().and_then(|n| n.to_str()) {
+        Some("lib.rs" | "mod.rs" | "main.rs") => parent.to_path_buf(),
+        _ => parent.join(
+            declaring_file
+                .file_stem()
+                .expect("source file has file stem"),
+        ),
+    };
+    let flat = dir.join(format!("{mod_name}.rs"));
+    if flat.is_file() {
+        flat
+    } else {
+        dir.join(mod_name).join("mod.rs")
+    }
+}
+
+/// Walk the active production module tree reachable from `core/src/lib.rs`,
+/// skipping `#[cfg(test)]` modules/items, `src/sql_tests/`, and `src/test_support/`.
+fn active_production_rust_files(src_dir: &Path) -> Vec<(PathBuf, Vec<String>)> {
+    let mut queue = vec![src_dir.join("lib.rs")];
+    let mut visited = BTreeSet::new();
+    let mut collected = Vec::new();
+
+    while let Some(file) = queue.pop() {
+        if !visited.insert(file.clone()) {
+            continue;
+        }
+        let rel = file
+            .strip_prefix(src_dir)
+            .expect("module file under src/")
+            .to_string_lossy()
+            .replace('\\', "/");
+        if rel.starts_with("sql_tests/") || rel.starts_with("test_support/") {
+            continue;
+        }
+        let source = fs::read_to_string(&file)
+            .unwrap_or_else(|err| panic!("read active module {}: {err}", file.display()));
+        let stream = TokenStream::from_str(&source)
+            .unwrap_or_else(|err| panic!("lex active module {}: {err}", file.display()));
+        let mut literals = Vec::new();
+        let mut children = Vec::new();
+        scan_production_rust_tokens(stream, &file, &mut literals, &mut children);
+        queue.extend(children);
+        collected.push((file, literals));
+    }
+
+    collected
 }
 
 #[test]
-fn production_rust_has_no_inline_live_terminal_writers() {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut files = Vec::new();
-    rust_sources(&src, &mut files);
-    let test_only = test_only_files(&files);
-    // A known positive: the lifecycle ports are a test-only module whose
-    // file sets a terminal status to assert the live CHECK refuses it.
+fn static_baseline_and_rust_inventory_pins_single_task_end_writer_and_feed_pairing() {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let baseline_dir = manifest_dir.join("baseline");
+    let src_dir = manifest_dir.join("src");
+
+    // 1. Scan all core/baseline/*.sql files.
+    let mut sql_files: Vec<PathBuf> = fs::read_dir(&baseline_dir)
+        .expect("read core/baseline")
+        .map(|e| e.expect("dir entry").path())
+        .filter(|p| p.extension().is_some_and(|ext| ext == "sql"))
+        .collect();
+    sql_files.sort();
     assert!(
-        test_only.contains(&src.join("broker/lifecycle_tests/terminalization_functions.rs")),
-        "the test-only module scan missed broker/lifecycle_tests"
+        !sql_files.is_empty(),
+        "core/baseline must contain SQL files"
     );
 
-    let mut seen: Vec<(String, usize)> = Vec::new();
-    for path in files.iter().filter(|path| !test_only.contains(path)) {
-        let text = fs::read_to_string(path).expect("read source file");
-        let rel = path
-            .strip_prefix(&src)
-            .expect("under src/")
+    let mut ends_writers: Vec<(String, String)> = Vec::new();
+    let mut superseded_writers: Vec<(String, String)> = Vec::new();
+
+    for sql_file in &sql_files {
+        let file_name = sql_file
+            .file_name()
+            .expect("sql file name")
             .to_string_lossy()
-            .replace('\\', "/");
+            .to_string();
+        let content = fs::read_to_string(sql_file).expect("read baseline sql");
+        let functions = extract_sql_functions(&content);
 
-        // Production region = everything before the first #[cfg(test)]; the
-        // writer constants and inline statements all precede test modules.
-        let prod_end = text.find("#[cfg(test)]").unwrap_or(text.len());
+        // Ensure no top-level SQL outside functions inserts into task_run_ends or superseded_attempts.
+        let mut covered_len = 0_usize;
+        for (fn_name, fn_sql) in &functions {
+            covered_len += fn_sql.len();
+            let compact = compact_sql(fn_sql);
+            if compact.contains("INSERTINTOHORSIES_TASK_RUN_ENDS") {
+                ends_writers.push((file_name.clone(), fn_name.clone()));
+            }
+            if compact.contains("INSERTINTOHORSIES_TASK_RUN_SUPERSEDED_ATTEMPTS") {
+                superseded_writers.push((file_name.clone(), fn_name.clone()));
+            }
+        }
+        let full_compact = compact_sql(&content);
+        if functions.is_empty() {
+            assert!(
+                !full_compact.contains("INSERTINTOHORSIES_TASK_RUN_ENDS"),
+                "{file_name} must not write directly to horsies_task_run_ends"
+            );
+            assert!(
+                !full_compact.contains("INSERTINTOHORSIES_TASK_RUN_SUPERSEDED_ATTEMPTS"),
+                "{file_name} must not write directly to horsies_task_run_superseded_attempts"
+            );
+        } else {
+            assert!(covered_len > 0);
+        }
 
-        let prod_clauses = terminal_set_clauses(&text[..prod_end]);
-        if !prod_clauses.is_empty() {
-            seen.push((rel, prod_clauses.len()));
+        // Verify feed pairing in 0004_task_functions.sql: every INSERT into
+        // horsies_task_runs, horsies_task_run_ends, or horsies_task_run_superseded_attempts
+        // must pair with INSERT INTO horsies_feed_pending in the same SQL statement.
+        if file_name == "0004_task_functions.sql" {
+            for (fn_name, fn_sql) in &functions {
+                for stmt in split_statements(fn_sql) {
+                    let compact_stmt = compact_sql(stmt);
+                    let writes_task_fact = compact_stmt.contains("INSERTINTOHORSIES_TASK_RUNS")
+                        || compact_stmt.contains("INSERTINTOHORSIES_TASK_RUN_ENDS")
+                        || compact_stmt.contains("INSERTINTOHORSIES_TASK_RUN_SUPERSEDED_ATTEMPTS");
+                    if writes_task_fact {
+                        assert!(
+                            compact_stmt.contains("INSERTINTOHORSIES_FEED_PENDING")
+                                && compact_stmt.contains("HORSIES_FEED_EVENT("),
+                            "task fact insert in {file_name}::{fn_name} must write \
+                             horsies_feed_pending via horsies_feed_event(...) in the same statement"
+                        );
+                    }
+                }
+            }
         }
     }
 
-    seen.sort();
-    let mut expected: Vec<(String, usize)> = ALLOWLIST
-        .iter()
-        .map(|(f, n)| ((*f).to_owned(), *n))
-        .collect();
-    expected.sort();
     assert_eq!(
-        seen, expected,
-        "terminal writers on horsies_tasks changed; a new terminal-status \
-         writer belongs in the terminalization layer, not inline SQL. If \
-         this change is deliberate, update the allowlist."
+        ends_writers,
+        vec![(
+            "0004_task_functions.sql".to_owned(),
+            "horsies_end_task_run".to_owned()
+        )],
+        "only horsies_end_task_run in 0004_task_functions.sql may write to horsies_task_run_ends"
+    );
+    assert_eq!(
+        superseded_writers,
+        vec![(
+            "0004_task_functions.sql".to_owned(),
+            "horsies_end_task_run".to_owned()
+        )],
+        "only horsies_end_task_run in 0004_task_functions.sql may write to horsies_task_run_superseded_attempts"
+    );
+
+    // 2. Verify horsies_attempt_queue CHECK constraint in 0001_schema.sql admits only states 1..7.
+    let schema_sql = fs::read_to_string(baseline_dir.join("0001_schema.sql"))
+        .expect("read core/baseline/0001_schema.sql");
+    let compact_schema = compact_sql(&schema_sql);
+    assert!(
+        compact_schema.contains("CONSTRAINTHORSIES_ATTEMPT_QUEUE_STATE_KNOWNCHECK(STATEIN(1,2,3,4,5,6,7))"),
+        "horsies_attempt_queue_state_known CHECK in 0001_schema.sql must admit only non-terminal states 1..7"
+    );
+
+    // 3. Scan active production Rust modules under core/src/: zero direct inserts.
+    let active_files = active_production_rust_files(&src_dir);
+    assert!(
+        active_files.len() > 20,
+        "expected to walk active core/src module tree, found only {} files",
+        active_files.len()
+    );
+
+    let mut rust_ends_violations = Vec::new();
+    let mut rust_superseded_violations = Vec::new();
+    for (path, literals) in &active_files {
+        let rel = path
+            .strip_prefix(&src_dir)
+            .expect("under src/")
+            .to_string_lossy()
+            .replace('\\', "/");
+        for lit in literals {
+            let compact = compact_sql(lit);
+            if compact.contains("INSERTINTOHORSIES_TASK_RUN_ENDS") {
+                rust_ends_violations.push(rel.clone());
+            }
+            if compact.contains("INSERTINTOHORSIES_TASK_RUN_SUPERSEDED_ATTEMPTS") {
+                rust_superseded_violations.push(rel.clone());
+            }
+        }
+    }
+
+    assert!(
+        rust_ends_violations.is_empty(),
+        "production Rust code must never write directly to horsies_task_run_ends; \
+         call horsies_end_task_run instead. Violations: {rust_ends_violations:?}"
+    );
+    assert!(
+        rust_superseded_violations.is_empty(),
+        "production Rust code must never write directly to horsies_task_run_superseded_attempts; \
+         call horsies_end_task_run instead. Violations: {rust_superseded_violations:?}"
     );
 }
 
 #[tokio::test]
-async fn v35_catalog_has_only_move_program_terminal_writers_and_a_live_only_check() {
+async fn postgres_catalog_pins_single_end_writer_and_non_terminal_attempt_queue_check() {
     let database = test_database::TestDatabase::create().await;
+    let client = database.client();
 
-    // (catalog identity, delegates to a shared move, directly inserts history
-    // and deletes live). The two shared moves (0006_history_functions.sql)
-    // are the only direct writers: the single move takes one locked row, the
-    // batch move a locked id array. Every other writer calls one of them: the
-    // lifecycle writes of 0004_lifecycle_functions.sql and the interim
-    // terminal writes of 0003_interim_functions.sql (migration 1001 replaces
-    // four of the lifecycle writes with the arguments of the attempt
-    // placement; migration 1003 replaces horsies_cancel_task in place, with
-    // the same arguments, so that it records a cancelled RUNNING attempt; its
-    // read horsies_cancelled_claims writes nothing; migration 1012 adds the
-    // writer's release line as its last argument). Any other function with
-    // one of those properties, or any function that updates live storage to a
-    // terminal status, is an unreviewed terminal writer and changes the
-    // catalog-wide inventory.
-    const EXPECTED_WRITERS: [(&str, bool, bool); 17] = [
-        (
-            "horsies_move_task_to_history(horsies_tasks,text,text,timestamp with time zone,text,text,text)",
-            false,
-            true,
-        ),
-        (
-            "horsies_move_tasks_to_history(uuid[],text,text,timestamp with time zone,text,text,text)",
-            false,
-            true,
-        ),
-        (
-            "horsies_complete_task_fused(uuid,text,timestamp with time zone,text,boolean,text,bigint)",
-            true,
-            false,
-        ),
-        (
-            "horsies_finish_graph_node_task_success(uuid,text,timestamp with time zone,text,text,bigint)",
-            true,
-            false,
-        ),
-        (
-            "horsies_finish_failed_attempt(uuid,text,timestamp with time zone,text,integer,double precision,text,text,text,text,text,text,text,text,boolean,text,bigint)",
-            true,
-            false,
-        ),
-        (
-            "horsies_finish_stale_attempt(uuid,text,integer,integer,text,timestamp with time zone,text,integer,double precision,text,text,text,text,text)",
-            true,
-            false,
-        ),
-        (
-            "horsies_cancel_task(uuid,boolean,integer)",
-            true,
-            false,
-        ),
-        (
-            "horsies_expire_owned_claim(uuid,text,text,text)",
-            true,
-            false,
-        ),
-        (
-            "horsies_expire_pending_tasks(integer,text,text)",
-            true,
-            false,
-        ),
-        (
-            "horsies_cancel_owned_orphan(uuid,text,timestamp with time zone)",
-            true,
-            false,
-        ),
-        (
-            "horsies_cancel_orphaned_tasks(integer)",
-            true,
-            false,
-        ),
-        (
-            "horsies_abandon_owned_node(uuid,text,timestamp with time zone)",
-            true,
-            false,
-        ),
-        (
-            "horsies_abandon_owned_nodes(uuid[],timestamp with time zone[],text)",
-            true,
-            false,
-        ),
-        (
-            "horsies_abandon_nodes_of_paused_runs(uuid[])",
-            true,
-            false,
-        ),
-        (
-            "horsies_cancel_owned_node(uuid,text,timestamp with time zone,boolean)",
-            true,
-            false,
-        ),
-        (
-            "horsies_cancel_owned_nodes(uuid[],timestamp with time zone[],text)",
-            true,
-            false,
-        ),
-        (
-            "horsies_cancel_nodes_of_cancelled_run(uuid[])",
-            true,
-            false,
-        ),
-    ];
-    let rows = database
-        .client()
+    let rows = client
         .query(
-            "SELECT p.oid::regprocedure::text AS identity,
-                    p.proname::text AS proname,
+            "SELECT p.proname::text AS proname,
                     pg_get_functiondef(p.oid) AS definition
              FROM pg_proc p
              JOIN pg_namespace n ON n.oid = p.pronamespace
              WHERE n.nspname = 'public' AND p.prokind = 'f'
-             ORDER BY identity",
+             ORDER BY p.proname",
             &[],
         )
         .await
-        .expect("public function definitions");
-    let mut actual = Vec::new();
+        .expect("read public functions from pg_proc");
+
+    let mut ends_writers = Vec::new();
+    let mut superseded_writers = Vec::new();
     for row in rows {
         let name: String = row.get("proname");
-        let identity: String = row.get("identity");
         let definition: String = row.get("definition");
         let compact = compact_sql(&definition);
-        let delegates = !SHARED_MOVES.contains(&name.as_str())
-            && SHARED_MOVES.iter().any(|shared_move| {
-                compact.contains(&format!("{}(", shared_move.to_ascii_uppercase()))
-            });
-        let inserts_history = compact.contains("INSERTINTOHORSIES_TASK_HISTORY(");
-        let deletes_live = compact.contains("DELETEFROMHORSIES_TASKS");
-        let terminal_live_update = updates_live_to_terminal_status(&compact);
-        if delegates || inserts_history || deletes_live || terminal_live_update {
-            actual.push((
-                identity,
-                delegates,
-                inserts_history && deletes_live,
-                terminal_live_update,
-            ));
+        if compact.contains("INSERTINTOHORSIES_TASK_RUN_ENDS") {
+            ends_writers.push(name.clone());
+        }
+        if compact.contains("INSERTINTOHORSIES_TASK_RUN_SUPERSEDED_ATTEMPTS") {
+            superseded_writers.push(name);
         }
     }
-    actual.sort_by(|left, right| left.0.cmp(&right.0));
-    let mut expected = EXPECTED_WRITERS.to_vec();
-    expected.sort_by_key(|(identity, _, _)| *identity);
-    assert_eq!(
-        actual.iter().map(|row| row.0.as_str()).collect::<Vec<_>>(),
-        expected
-            .iter()
-            .map(|(identity, _, _)| *identity)
-            .collect::<Vec<_>>(),
-        "the catalog-wide terminal-writer set changed"
-    );
-    for (
-        (identity, delegates, direct, terminal_live_update),
-        (_, expected_delegates, expected_direct),
-    ) in actual.iter().zip(expected)
-    {
-        assert_eq!(*delegates, expected_delegates, "{identity} delegation");
-        assert_eq!(*direct, expected_direct, "{identity} direct move");
-        assert!(
-            !terminal_live_update,
-            "{identity} must not leave a terminal row in live storage"
-        );
-    }
 
-    // Every check of the live table that reads `status`, by name. The
-    // status domain is the check horsies_tasks_status_live; other checks
-    // may read `status` (for example the claim-count shape), but none may
-    // admit a terminal status.
-    let status_checks: Vec<(String, String)> = database
-        .client()
-        .query(
-            "SELECT con.conname::text, pg_get_constraintdef(con.oid)
-             FROM pg_constraint con
-             JOIN pg_attribute att
-               ON att.attrelid = con.conrelid AND att.attname = 'status'
-             WHERE con.conrelid = 'horsies_tasks'::regclass
-               AND con.contype = 'c'
-               AND att.attnum = ANY(con.conkey)",
+    assert_eq!(ends_writers, vec!["horsies_end_task_run".to_owned()]);
+    assert_eq!(superseded_writers, vec!["horsies_end_task_run".to_owned()]);
+
+    // Verify the live CHECK constraint on horsies_attempt_queue admits only states 1..7.
+    let state_check_def: String = client
+        .query_one(
+            "SELECT pg_get_constraintdef(oid) AS def
+             FROM pg_constraint
+             WHERE conrelid = 'horsies_attempt_queue'::regclass
+               AND conname = 'horsies_attempt_queue_state_known'
+               AND contype = 'c'",
             &[],
         )
         .await
-        .expect("live status checks")
-        .iter()
-        .map(|row| (row.get(0), row.get(1)))
-        .collect();
-    let live_only = status_checks
-        .iter()
-        .find(|(name, _)| name == "horsies_tasks_status_live")
-        .map(|(_, definition)| definition)
-        .expect("the live table keeps its status domain check");
-    for live in ["PENDING", "CLAIMED", "RUNNING"] {
-        assert!(live_only.contains(live), "{live_only}");
-    }
-    for (name, definition) in &status_checks {
-        for terminal in ["COMPLETED", "FAILED", "CANCELLED", "EXPIRED"] {
-            assert!(
-                !definition.contains(terminal),
-                "{name} admits {terminal}: {definition}"
-            );
-        }
-    }
+        .expect("read horsies_attempt_queue_state_known CHECK constraint")
+        .get("def");
 
-    database.drop().await;
+    let compact_check = compact_sql(&state_check_def);
+    assert!(
+        compact_check.contains("'{1,2,3,4,5,6,7}'")
+            || compact_check.contains("ARRAY[1,2,3,4,5,6,7]")
+            || compact_check.contains("STATEIN(1,2,3,4,5,6,7)"),
+        "horsies_attempt_queue_state_known CHECK must restrict state to 1..7; got:\n{state_check_def}"
+    );
 }

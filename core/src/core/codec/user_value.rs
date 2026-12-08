@@ -272,6 +272,37 @@ pub(crate) fn check_input_text(
     }
 }
 
+/// Check that a strict JSON text fits the user-value rules (`check_user_value_text`)
+/// and then encode its canonical UTF-8 bytes through the value codec boundary.
+///
+/// The text is never materialized as a `serde_json::Value`; bytes flow directly
+/// from checked UTF-8 text to [`crate::core::value_codec::encode_stored_bytes`].
+pub fn encode_checked_user_value_text(
+    value: &JsonText,
+    depth_limit: usize,
+    codec: Option<&dyn crate::core::value_codec::ValueCodec>,
+    context: &crate::core::value_codec::CodecContext,
+    stored_limit: Option<usize>,
+) -> Result<Vec<u8>, EncodedUserValueRefused> {
+    check_user_value_text(value, depth_limit)?;
+    crate::core::value_codec::encode_stored_bytes(
+        codec,
+        value.get().as_bytes(),
+        context,
+        stored_limit,
+    )
+    .map_err(EncodedUserValueRefused::Codec)
+}
+
+/// Why a checked user value text could not be encoded for storage.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum EncodedUserValueRefused {
+    #[error(transparent)]
+    Value(#[from] UserValueRefused),
+    #[error(transparent)]
+    Codec(#[from] crate::core::value_codec::ValueCodecError),
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

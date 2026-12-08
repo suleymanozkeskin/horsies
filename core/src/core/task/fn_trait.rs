@@ -3,6 +3,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use crate::core::task::error::TaskError;
+use crate::core::task::execution::ExplicitExecutionMode;
 use crate::core::task::options::TaskOptions;
 use crate::core::task::result_blocks::{ResultBlocks, ResultOverBound};
 
@@ -101,6 +102,8 @@ pub struct TaskMetadata {
     /// when they take the app's (`AppConfig.idempotency_key_horizon`). A key
     /// of a send can replace it.
     pub idempotency_key_horizon: Option<crate::KeyHorizon>,
+    /// Explicitly declared 0.9.0 execution mode (no implicit default).
+    pub explicit_execution_mode: Option<ExplicitExecutionMode>,
 }
 
 /// The Rust module that defines a task.
@@ -131,6 +134,14 @@ impl TaskMetadata {
     pub fn with_error_codes(self, codes: &'static [&'static str]) -> Self {
         Self {
             error_codes: codes,
+            ..self
+        }
+    }
+
+    /// Set the explicit 0.9.0 execution mode on this task metadata.
+    pub fn with_explicit_execution_mode(self, mode: ExplicitExecutionMode) -> Self {
+        Self {
+            explicit_execution_mode: Some(mode),
             ..self
         }
     }

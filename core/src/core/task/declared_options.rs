@@ -21,10 +21,36 @@ use super::error::{
     check_error_code_text, BuiltInTaskCode, CodeTextRefusal, CustomCode, CustomCodeRefused,
     TaskErrorCode,
 };
-use super::execution::{Execution, GraceUse, TimeoutUse};
+use super::execution::{Execution, ExplicitExecutionMode, GraceUse, TimeoutUse};
 use super::options::{
     check_cancel_grace_ms, RetryPolicy, RetryPolicyError, TaskOptions, DEFAULT_CANCEL_GRACE_MS,
+    MAX_MAX_ATTEMPTS, MIN_MAX_ATTEMPTS,
 };
+
+/// Refusal when a task declaration omits its explicit execution mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("task declaration must specify an explicit execution mode (ISOLATED, SHARED_ASYNC, or SHARED_THREAD)")]
+pub struct MissingExecutionMode;
+
+/// Validate that a queued task explicitly declared its execution mode (no default).
+pub const fn check_explicit_execution_mode(
+    mode: Option<ExplicitExecutionMode>,
+) -> Result<ExplicitExecutionMode, MissingExecutionMode> {
+    match mode {
+        Some(m) => Ok(m),
+        None => Err(MissingExecutionMode),
+    }
+}
+
+/// Validate `max_attempts` against `horsies_task_runs_max_attempts_range` (`1..=21`).
+pub const fn check_max_attempts(max_attempts: i16) -> Result<i16, RetryPolicyError> {
+    match max_attempts >= MIN_MAX_ATTEMPTS && max_attempts <= MAX_MAX_ATTEMPTS {
+        true => Ok(max_attempts),
+        false => Err(RetryPolicyError::MaxRetriesOutOfRange(
+            max_attempts.unsigned_abs() as u32,
+        )),
+    }
+}
 use crate::core::error::HorsiesErrorCode;
 use crate::worker::retry::MIN_TASK_TIMEOUT_MS;
 

@@ -489,6 +489,14 @@ impl InstallLockFailure {
     }
 }
 
+impl BrokerError {
+    /// Classify this broker error's underlying PostgreSQL SQLSTATE (or
+    /// transport failure) into [`crate::db::SqlStateClassification`].
+    pub fn classify_sqlstate(&self, is_read_only: bool) -> crate::db::SqlStateClassification {
+        self.failure_cause().classify_sqlstate(is_read_only)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use tokio_postgres::error::DbError;

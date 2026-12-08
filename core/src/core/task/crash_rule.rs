@@ -47,6 +47,34 @@ impl AttemptCount {
     }
 }
 
+/// Summary of whether a codes-only retry list retries own child-process crashes
+/// (`ATTEMPT_CRASHED_ITS_CHILD_PROCESS`) and/or external process losses
+/// (`PROCESS_LOSS_CODES`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProcessLossRetryCoverage {
+    pub own_crash_retried: bool,
+    pub all_process_losses_retried: bool,
+    pub retried_process_loss_count: usize,
+}
+
+impl ProcessLossRetryCoverage {
+    /// Compute coverage from a task's declared codes-only retry list.
+    pub fn of_codes(codes: &[String]) -> Self {
+        let own_crash = crate::catalog::BuiltInCode::AttemptCrashedItsChildProcess.as_str();
+        let own_crash_retried = codes.iter().any(|c| c == own_crash);
+        let retried_process_loss_count = crate::catalog::PROCESS_LOSS_CODES
+            .iter()
+            .filter(|loss| codes.iter().any(|c| c == loss.as_str()))
+            .count();
+        Self {
+            own_crash_retried,
+            all_process_losses_retried: retried_process_loss_count
+                == crate::catalog::PROCESS_LOSS_CODES.len(),
+            retried_process_loss_count,
+        }
+    }
+}
+
 /// What a worker crash does to a task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CrashRule {
