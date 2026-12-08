@@ -1,0 +1,1612 @@
+//! SQL-level worker liveness and network-fault tests against live PostgreSQL.
+//!
+//! Uses an in-process TCP fault proxy (`TcpFaultProxy`) that supports normal
+//! pass-through, silent blackhole (stalls traffic without FIN/RST), and peer
+//! reset (drops open sockets and rejects reconnects) to exercise the worker
+//! beat runtime, monotonic watchdog, claim gate, and peer reaper end-to-end.
+
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use chrono::{DateTime, Utc};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{lookup_host, TcpListener, TcpStream};
+use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+use super::*;
+use crate::broker::core_rows::StatementLog;
+use crate::broker::registries::{
+    register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration,
+    RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
+    TaskDeclaration, TaskKind, TaskOptionsSpec, WorkerIdentity, WorkflowDeclaration, WorkflowForm,
+    WorkflowVersionDeclaration,
+};
+use crate::db::{
+    parse_connection_url, CheckoutClass, ConnectPlan, ConnectPurpose, ConnectionAge,
+    ConnectionEnvironment, CorePool, IdlePing, PoolPlan, PoolRole, PoolSizing, Reserve,
+    StatementProtocol, TypedStatement, WorkDeadline,
+};
+use crate::test_support::TestDatabase;
+use crate::worker::recovery::owner_gone::{
+    declare_stalled_workers_dead, reap_unreaped_workers, OwnerDeathTracker, ReapWorkersOptions,
+};
+use crate::worker::runner_beats::{
+    test_beat_pool, ChildKillOutcome, FnChildKillHook, FnLeaseSink, FnSelfStopHook, SelfStopReason,
+    SelfStopTrigger, WorkerBeatRuntime, WorkerBeatRuntimeConfig,
+};
+
+/// Forwarding behavior of [`TcpFaultProxy`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProxyMode {
+    /// Forward bytes bidirectionally between client and PostgreSQL.
+    PassThrough,
+    /// Silently stall reads and writes without sending FIN or RST.
+    Blackhole,
+    /// Immediately drop active connections and close any new connections.
+    ResetPeer,
+}
+
+/// Self-contained in-process TCP fault proxy sitting between a beat pool and
+/// PostgreSQL.
+struct TcpFaultProxy {
+    addr: SocketAddr,
+    mode_tx: watch::Sender<ProxyMode>,
+    cancel: CancellationToken,
+}
+
+impl TcpFaultProxy {
+    async fn start(upstream_addr: SocketAddr) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind in-process TCP fault proxy");
+        let addr = listener.local_addr().expect("proxy local addr");
+        let (mode_tx, mode_rx) = watch::channel(ProxyMode::PassThrough);
+        let cancel = CancellationToken::new();
+
+        let accept_cancel = cancel.clone();
+        drop(tokio::spawn(async move {
+            loop {
+                let accepted = tokio::select! {
+                    biased;
+                    () = accept_cancel.cancelled() => return,
+                    res = listener.accept() => res,
+                };
+                let Ok((client, _peer)) = accepted else {
+                    return;
+                };
+                let conn_mode = mode_rx.clone();
+                let conn_cancel = accept_cancel.clone();
+                drop(tokio::spawn(async move {
+                    handle_proxy_connection(client, upstream_addr, conn_mode, conn_cancel).await;
+                }));
+            }
+        }));
+
+        Self {
+            addr,
+            mode_tx,
+            cancel,
+        }
+    }
+
+    fn set_mode(&self, mode: ProxyMode) {
+        let _ = self.mode_tx.send(mode);
+    }
+
+    fn proxy_url_for(&self, db_url: &str) -> String {
+        rewrite_url_host_port(db_url, self.addr)
+    }
+}
+
+impl Drop for TcpFaultProxy {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
+async fn write_chunk_or_interrupt(
+    stream: &mut TcpStream,
+    data: &[u8],
+    mode_rx: &mut watch::Receiver<ProxyMode>,
+    cancel: &CancellationToken,
+) -> Result<(), ()> {
+    let mut written = 0;
+    while written < data.len() {
+        let mode = *mode_rx.borrow_and_update();
+        match mode {
+            ProxyMode::ResetPeer => return Err(()),
+            ProxyMode::Blackhole => {
+                tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => return Err(()),
+                    changed = mode_rx.changed() => {
+                        if changed.is_err() {
+                            return Err(());
+                        }
+                    }
+                }
+            }
+            ProxyMode::PassThrough => {
+                tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => return Err(()),
+                    changed = mode_rx.changed() => {
+                        if changed.is_err() {
+                            return Err(());
+                        }
+                    }
+                    res = stream.write(&data[written..]) => {
+                        match res {
+                            Ok(0) | Err(_) => return Err(()),
+                            Ok(n) => written += n,
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn handle_proxy_connection(
+    mut client: TcpStream,
+    upstream_addr: SocketAddr,
+    mut mode_rx: watch::Receiver<ProxyMode>,
+    cancel: CancellationToken,
+) {
+    loop {
+        let mode = *mode_rx.borrow_and_update();
+        match mode {
+            ProxyMode::PassThrough => break,
+            ProxyMode::ResetPeer => return,
+            ProxyMode::Blackhole => {
+                tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => return,
+                    changed = mode_rx.changed() => {
+                        if changed.is_err() {
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut upstream = tokio::select! {
+        biased;
+        () = cancel.cancelled() => return,
+        res = TcpStream::connect(upstream_addr) => match res {
+            Ok(stream) => stream,
+            Err(_) => return,
+        },
+    };
+    let _ = client.set_nodelay(true);
+    let _ = upstream.set_nodelay(true);
+
+    let mut c2u = [0u8; 8192];
+    let mut u2c = [0u8; 8192];
+
+    loop {
+        let mode = *mode_rx.borrow_and_update();
+        match mode {
+            ProxyMode::ResetPeer => return,
+            ProxyMode::Blackhole => {
+                tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => return,
+                    changed = mode_rx.changed() => {
+                        if changed.is_err() {
+                            return;
+                        }
+                    }
+                }
+            }
+            ProxyMode::PassThrough => {
+                tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => return,
+                    changed = mode_rx.changed() => {
+                        if changed.is_err() {
+                            return;
+                        }
+                    }
+                    read = client.read(&mut c2u) => {
+                        match read {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => {
+                                if write_chunk_or_interrupt(&mut upstream, &c2u[..n], &mut mode_rx, &cancel).await.is_err() {
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                    read = upstream.read(&mut u2c) => {
+                        match read {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => {
+                                if write_chunk_or_interrupt(&mut client, &u2c[..n], &mut mode_rx, &cancel).await.is_err() {
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Extracts `(host, port)` from a PostgreSQL URL and resolves it to a socket
+/// address.
+async fn resolve_pg_addr(db_url: &str) -> SocketAddr {
+    let (_scheme, rest) = db_url.split_once("://").expect("URL has scheme");
+    let authority_end = rest.find(['/', '?']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    let host_port = match authority.rsplit_once('@') {
+        Some((_, hp)) => hp,
+        None => authority,
+    };
+
+    let (host, port) = if let Some(after_open) = host_port.strip_prefix('[') {
+        let (ipv6, remainder) = after_open.split_once(']').expect("closing IPv6 bracket");
+        let port = remainder
+            .strip_prefix(':')
+            .map(|p| p.parse::<u16>().expect("valid port"))
+            .unwrap_or(5432);
+        (ipv6, port)
+    } else if let Some((h, p)) = host_port.rsplit_once(':') {
+        (h, p.parse::<u16>().expect("valid port"))
+    } else {
+        (host_port, 5432)
+    };
+
+    lookup_host((host, port))
+        .await
+        .expect("resolve PostgreSQL host:port")
+        .next()
+        .expect("at least one PostgreSQL socket address")
+}
+
+/// Replaces only the `host[:port]` authority segment of `db_url` with
+/// `proxy_addr`, preserving scheme, credentials, database name, and query.
+fn rewrite_url_host_port(db_url: &str, proxy_addr: SocketAddr) -> String {
+    let (scheme, rest) = db_url.split_once("://").expect("URL has scheme");
+    let authority_end = rest.find(['/', '?']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(authority_end);
+    match authority.rsplit_once('@') {
+        Some((userinfo, _)) => format!("{scheme}://{userinfo}@{proxy_addr}{tail}"),
+        None => format!("{scheme}://{proxy_addr}{tail}"),
+    }
+}
+
+fn direct_pool_for(url: &str) -> CorePool {
+    let env = ConnectionEnvironment::isolated();
+    let settings = parse_connection_url(url, &env)
+        .expect("valid test url")
+        .with_connect_timeout(Duration::from_secs(5));
+    let connect = ConnectPlan::load(
+        &settings,
+        &env,
+        &crate::db::DEFAULT_SOCKET_SETTINGS,
+        ConnectPurpose::Writes,
+    )
+    .expect("connect plan");
+    let plan = PoolPlan {
+        role: PoolRole::WorkerProfile,
+        sizing: PoolSizing::new(4, Reserve::NoReserve).expect("valid sizing"),
+        checkout_wait: Duration::from_secs(5),
+        idle_ping: IdlePing::Off,
+        max_age: ConnectionAge::Unlimited,
+        protocol: StatementProtocol::PreparedPerConnection,
+    };
+    CorePool::on_checkout_runtime(plan, Arc::new(connect))
+}
+
+fn minimal_worker_request(name: &str) -> RegistrationRequest {
+    RegistrationRequest {
+        worker: WorkerIdentity {
+            pid: std::process::id() as i32,
+            hostname: "liveness-fault-host".to_owned(),
+            process_name: name.to_owned(),
+            capabilities: vec![1],
+        },
+        prefetch_buffer: 0,
+        retention_classes: vec![],
+        error_codes: vec![],
+        queues: vec![],
+        run_limits: vec![],
+        tasks: vec![],
+        workflows: vec![],
+        workflow_versions: vec![],
+        code_schedules: vec![],
+        cluster_settings: ClusterSettingsDeclaration {
+            stored_value_limit: 1_048_576,
+            cluster_cap: None,
+            cluster_cap_stripes: None,
+            worker_snapshot_days: 7,
+            incident_record_days: 7,
+            request_record_days: 7,
+            batches_at_once: 4,
+        },
+    }
+}
+
+fn reapable_worker_request(name: &str) -> RegistrationRequest {
+    RegistrationRequest {
+        worker: WorkerIdentity {
+            pid: std::process::id() as i32,
+            hostname: "liveness-fault-host".to_owned(),
+            process_name: name.to_owned(),
+            capabilities: vec![1, 2],
+        },
+        prefetch_buffer: 0,
+        retention_classes: vec![
+            RetentionClassDeclaration {
+                family: RetentionFamily::Task,
+                kind: RetentionKind::Period { days: 14 },
+            },
+            RetentionClassDeclaration {
+                family: RetentionFamily::Workflow,
+                kind: RetentionKind::Period { days: 14 },
+            },
+        ],
+        error_codes: vec![],
+        queues: vec![QueueDeclaration {
+            name: "fault-q".to_owned(),
+            priority: 50,
+            permit_limit: Some(4),
+            stripe_count: Some(2),
+        }],
+        run_limits: vec![],
+        tasks: vec![TaskDeclaration {
+            name: "task.fault".to_owned(),
+            kind: TaskKind::Queued,
+            queue_name: Some("fault-q".to_owned()),
+            execution_mode: Some(ExecutionMode::Isolated),
+            options: TaskOptionsSpec::from_encoded(b"opts".to_vec()),
+            run_limit: None,
+            published_value_names: vec![],
+        }],
+        workflows: vec![WorkflowDeclaration {
+            name: "wf.fault".to_owned(),
+            form: WorkflowForm::DurableFunction,
+            signals: vec![],
+            published_value_names: vec![],
+        }],
+        workflow_versions: vec![WorkflowVersionDeclaration {
+            workflow_name: "wf.fault".to_owned(),
+            version: 1,
+            wake_up_queue: "fault-q".to_owned(),
+            wake_up_priority: 50,
+            execution_mode: ExecutionMode::SharedAsync,
+            run_limit: None,
+            run_hooks: vec![],
+            step_definitions: vec![],
+            observed_definitions: vec![],
+            sent_definitions: vec![],
+        }],
+        code_schedules: vec![],
+        cluster_settings: ClusterSettingsDeclaration {
+            stored_value_limit: 1_048_576,
+            cluster_cap: Some(6),
+            cluster_cap_stripes: Some(2),
+            worker_snapshot_days: 7,
+            incident_record_days: 14,
+            request_record_days: 10,
+            batches_at_once: 4,
+        },
+    }
+}
+
+/// Seeds one claimed attempt (`state = 2`) and one claimed wake-up (`state = 2`)
+/// owned by the registered worker, decrementing their permit stripes.
+async fn seed_claimed_entries_for_worker(
+    client: &tokio_postgres::Client,
+    ids: &crate::broker::registries::RegisteredIds,
+) -> (Uuid, Uuid) {
+    let worker_id = ids.worker_id;
+    let queue_id = ids.queues["fault-q"];
+    let queue_pool_id = ids.queue_permit_pools["fault-q"];
+    let cluster_pool_id = ids
+        .cluster_permit_pool
+        .expect("cluster permit pool created");
+    let task_name_id = ids.task_names["task.fault"];
+    let wf_version_id = ids.workflow_versions[&("wf.fault".to_owned(), 1)];
+    let attempt_route_id = ids.attempt_routes[&(queue_id, ExecutionMode::Isolated)];
+    let wake_up_route_id =
+        ids.wake_up_routes[&(queue_id, wf_version_id, ExecutionMode::SharedAsync)];
+    let task_rc_id = ids.retention_classes[&RetentionClassDeclaration {
+        family: RetentionFamily::Task,
+        kind: RetentionKind::Period { days: 14 },
+    }];
+    let wf_rc_id = ids.retention_classes[&RetentionClassDeclaration {
+        family: RetentionFamily::Workflow,
+        kind: RetentionKind::Period { days: 14 },
+    }];
+
+    client
+        .execute(
+            "UPDATE horsies_queue_permit_stripes SET free = free - 1 \
+             WHERE (pool_id = $1 AND stripe IN (1, 2)) OR (pool_id = $2 AND stripe IN (1, 2))",
+            &[&queue_pool_id, &cluster_pool_id],
+        )
+        .await
+        .expect("decrement permit stripes for claimed entries");
+
+    let task_run_id = Uuid::new_v4();
+    let wf_run_id = Uuid::new_v4();
+
+    client
+        .execute(
+            "INSERT INTO horsies_attempt_queue ( \
+                 task_run_id, workflow_run_id, limit_key_digest, due_at, arrives_at, \
+                 lease_until, claimed_at, parked_at, claim_generation, limit_wait_seq, \
+                 begun_at, stop_requested_at, deadline, route_id, worker_id, task_name_id, \
+                 run_limit_id, priority, state, attempt, claims, origin, suspect_count, \
+                 stop_cause, retention_class_id, queue_stripe, cluster_stripe \
+             ) VALUES ( \
+                 $1, NULL, NULL, horsies_now(), NULL, \
+                 horsies_now() + interval '60 seconds', horsies_now(), NULL, \
+                 nextval('horsies_claim_generation'), NULL, \
+                 NULL, NULL, NULL, $2, $3, $4, \
+                 NULL, 50, 2, 1, 1, 1, 0, \
+                 NULL, $5, 1, 1 \
+             )",
+            &[
+                &task_run_id,
+                &attempt_route_id,
+                &worker_id,
+                &task_name_id,
+                &task_rc_id,
+            ],
+        )
+        .await
+        .expect("seed claimed attempt");
+
+    client
+        .execute(
+            "INSERT INTO horsies_wake_up_queue ( \
+                 workflow_run_id, limit_key_digest, due_at, arrives_at, claimed_at, \
+                 parked_at, claim_generation, limit_wait_seq, deadline, route_id, \
+                 worker_id, run_limit_id, priority, state, retention_class_id, \
+                 queue_stripe, cluster_stripe \
+             ) VALUES ( \
+                 $1, NULL, horsies_now(), NULL, horsies_now(), \
+                 NULL, nextval('horsies_claim_generation'), NULL, NULL, $2, \
+                 $3, NULL, 50, 2, $4, \
+                 2, 2 \
+             )",
+            &[&wf_run_id, &wake_up_route_id, &worker_id, &wf_rc_id],
+        )
+        .await
+        .expect("seed claimed wake-up");
+
+    (task_run_id, wf_run_id)
+}
+
+async fn wait_for_db_beat_count(
+    client: &tokio_postgres::Client,
+    worker_id: i32,
+    min_beats: i64,
+    timeout: Duration,
+) -> i64 {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let count: i64 = client
+            .query_one(
+                "SELECT beat_count FROM horsies_workers WHERE worker_id = $1",
+                &[&worker_id],
+            )
+            .await
+            .expect("read beat_count")
+            .get(0);
+        if count >= min_beats {
+            return count;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "worker {worker_id} did not reach beat_count >= {min_beats} (stuck at {count})"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+/// Blackholing the beat TCP connection causes the worker to close its claim
+/// gate, kill held child processes, and self-stop with exit code 5 inside
+/// `[T_self, T_self + 350ms]` and strictly before any peer reaper can declare
+/// it dead at `T_dead`, after which the peer reaps claimed entries, removes
+/// `horsies_worker_workflow_versions`, and marks `reaped_at`.
+#[tokio::test]
+async fn fault_beat_blackhole_self_stops_before_reaper_death_span() {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+    let direct_pool = direct_pool_for(db.url());
+
+    let ids = register_worker(&mut client, &reapable_worker_request("fault-blackhole"))
+        .await
+        .expect("register target worker");
+    let reaper_ids = register_worker(&mut client, &minimal_worker_request("fault-reaper"))
+        .await
+        .expect("register peer reaper");
+    let (task_run_id, wf_run_id) = seed_claimed_entries_for_worker(&client, &ids).await;
+
+    let upstream = resolve_pg_addr(db.url()).await;
+    let proxy = TcpFaultProxy::start(upstream).await;
+    let proxy_url = proxy.proxy_url_for(db.url());
+    let beat_pool = Arc::new(test_beat_pool(&proxy_url));
+
+    let timing = WorkerLivenessTiming::new(
+        Duration::from_millis(120),
+        Duration::from_millis(500),
+        Duration::from_millis(300),
+        Duration::from_millis(150),
+    )
+    .expect("valid timing");
+    let death_span = timing.death_span();
+    assert_eq!(death_span, Duration::from_millis(1_070));
+
+    let liveness = LivenessState::new(CancellationToken::new());
+    let leases: Arc<Mutex<Vec<Option<Duration>>>> = Arc::new(Mutex::new(Vec::new()));
+    let leases_clone = Arc::clone(&leases);
+
+    let kill_calls = Arc::new(AtomicUsize::new(0));
+    let kill_calls_for_kill = Arc::clone(&kill_calls);
+    let kill_calls_for_stop = Arc::clone(&kill_calls);
+    let kill_at: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
+    let kill_at_for_kill = Arc::clone(&kill_at);
+    let kill_at_for_stop = Arc::clone(&kill_at);
+    let (stop_tx, stop_rx) =
+        mpsc::sync_channel::<(SelfStopTrigger, Instant, Option<Instant>, usize)>(1);
+
+    let runtime = WorkerBeatRuntime::start(
+        beat_pool,
+        liveness.clone(),
+        WorkerBeatRuntimeConfig {
+            worker_id: ids.worker_id,
+            timing,
+            watch_interval: Duration::from_millis(25),
+            statement_log: StatementLog::Off,
+            watch_release_line: false,
+            lease_sink: Arc::new(FnLeaseSink(move |lease| {
+                leases_clone.lock().expect("leases lock").push(lease);
+            })),
+            child_kill_hook: Arc::new(FnChildKillHook(
+                move |_reason: &SelfStopReason, _wait: Duration| {
+                    *kill_at_for_kill.lock().expect("kill_at lock") = Some(Instant::now());
+                    kill_calls_for_kill.fetch_add(1, Ordering::AcqRel);
+                    ChildKillOutcome::AllExited { killed: 1 }
+                },
+            )),
+            self_stop_hook: Arc::new(FnSelfStopHook(move |trigger| {
+                let stop_instant = Instant::now();
+                let killed_instant = *kill_at_for_stop.lock().expect("kill_at lock");
+                let kills_before_stop = kill_calls_for_stop.load(Ordering::Acquire);
+                let _ =
+                    stop_tx.try_send((trigger, stop_instant, killed_instant, kills_before_stop));
+            })),
+            suspend_watch: None,
+        },
+    )
+    .expect("start beat runtime");
+    let gate = runtime.gate();
+
+    // Verify live beats commit and leases arrive before injecting blackhole.
+    let beats_before_cut =
+        wait_for_db_beat_count(&client, ids.worker_id, 2, Duration::from_secs(5)).await;
+    assert!(beats_before_cut >= 2);
+    {
+        let recorded = leases.lock().expect("leases lock");
+        assert!(
+            recorded.len() >= 2,
+            "expected at least 2 lease updates before fault, got {}",
+            recorded.len()
+        );
+        assert!(recorded.iter().all(|lease| lease.is_some()));
+    }
+    assert!(gate.is_claim_allowed());
+
+    // Cut beat channel via silent TCP blackhole and begin peer liveness tracking.
+    proxy.set_mode(ProxyMode::Blackhole);
+    let mut tracker = OwnerDeathTracker::new(death_span);
+    let t_obs0 = Instant::now();
+    let initial_declared = declare_stalled_workers_dead(
+        &direct_pool,
+        StatementLog::Off,
+        &mut tracker,
+        t_obs0,
+        Some(reaper_ids.worker_id),
+    )
+    .await
+    .expect("initial reaper observation");
+    assert!(initial_declared.is_empty());
+
+    // Wait for watchdog self-stop while blackhole remains active.
+    let (trigger, self_stop_at, child_kill_at_opt, kills_before_stop) =
+        tokio::task::spawn_blocking(move || {
+            stop_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("watchdog must fire BeatSilenceElapsed self-stop")
+        })
+        .await
+        .expect("recv join");
+
+    let child_kill_at = child_kill_at_opt.expect("child kill hook ran");
+    assert_eq!(trigger.exit_code, SELF_STOPPED_BY_LIVENESS_EXIT_CODE);
+    assert_eq!(trigger.exit_code, 5);
+    assert!(
+        matches!(trigger.reason, SelfStopReason::BeatSilenceElapsed { .. }),
+        "expected BeatSilenceElapsed, got {:?}",
+        trigger.reason
+    );
+    assert!(
+        trigger.elapsed_since_last_beat >= timing.self_stop_after,
+        "self-stop fired before T_self: {:?}",
+        trigger.elapsed_since_last_beat
+    );
+    assert!(
+        trigger.elapsed_since_last_beat <= timing.self_stop_after + Duration::from_millis(350),
+        "self-stop exceeded [T_self, T_self + 350ms]: {:?}",
+        trigger.elapsed_since_last_beat
+    );
+    assert_eq!(
+        kills_before_stop, 1,
+        "ChildKillHook must run before SelfStopHook"
+    );
+    assert!(
+        child_kill_at <= self_stop_at,
+        "child kill must precede self-stop"
+    );
+    assert!(
+        child_kill_at.saturating_duration_since(t_obs0) < death_span,
+        "child kill must occur strictly before T_dead ({death_span:?})"
+    );
+    assert!(
+        self_stop_at.saturating_duration_since(t_obs0) < death_span,
+        "self-stop must occur strictly before T_dead ({death_span:?})"
+    );
+    assert!(
+        !gate.is_claim_allowed(),
+        "claim gate must be closed after self-stop"
+    );
+
+    // Peer reaper MUST NOT declare the worker dead before T_dead elapses,
+    // and MUST declare it dead strictly after self-stop & child kill.
+    let reap_deadline = Instant::now() + Duration::from_secs(5);
+    let declared_at = loop {
+        let now = Instant::now();
+        let declared = declare_stalled_workers_dead(
+            &direct_pool,
+            StatementLog::Off,
+            &mut tracker,
+            now,
+            Some(reaper_ids.worker_id),
+        )
+        .await
+        .expect("reaper observation pass");
+        if now.saturating_duration_since(t_obs0) < death_span {
+            assert!(
+                declared.is_empty(),
+                "reaper declared worker dead before T_dead: elapsed={:?}, T_dead={death_span:?}",
+                now.saturating_duration_since(t_obs0)
+            );
+        }
+        if !declared.is_empty() {
+            assert_eq!(declared.len(), 1);
+            assert_eq!(declared[0].worker_id, ids.worker_id);
+            break now;
+        }
+        assert!(
+            Instant::now() < reap_deadline,
+            "peer reaper never declared stalled worker dead"
+        );
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    };
+
+    assert!(
+        declared_at.saturating_duration_since(t_obs0) >= death_span,
+        "death declaration happened before T_dead"
+    );
+    assert!(
+        declared_at > self_stop_at && declared_at > child_kill_at,
+        "death declaration must occur strictly after self-stop and child kill"
+    );
+
+    // Reap dead worker: claimed entries released, workflow versions deleted, reaped_at set.
+    let reap = reap_unreaped_workers(
+        &direct_pool,
+        StatementLog::Off,
+        ReapWorkersOptions::default(),
+        None,
+    )
+    .await
+    .expect("reap dead worker");
+    assert_eq!(reap.workers.len(), 1);
+    assert_eq!(reap.workers[0].worker_id, ids.worker_id);
+    assert_eq!(reap.workers[0].claimed_attempts_released, 1);
+    assert_eq!(reap.workers[0].claimed_wake_ups_released, 1);
+    assert_eq!(reap.workers[0].permits_returned, 4);
+    assert_eq!(reap.workers[0].workflow_versions_deleted, 1);
+    assert!(reap.workers[0].reaped_at.is_some());
+
+    let attempt_state: i16 = client
+        .query_one(
+            "SELECT state FROM horsies_attempt_queue WHERE task_run_id = $1",
+            &[&task_run_id],
+        )
+        .await
+        .expect("query attempt state")
+        .get(0);
+    assert_eq!(attempt_state, 1);
+
+    let wake_state: i16 = client
+        .query_one(
+            "SELECT state FROM horsies_wake_up_queue WHERE workflow_run_id = $1",
+            &[&wf_run_id],
+        )
+        .await
+        .expect("query wake-up state")
+        .get(0);
+    assert_eq!(wake_state, 1);
+
+    let wv_remaining: i64 = client
+        .query_one(
+            "SELECT count(*) FROM horsies_worker_workflow_versions WHERE worker_id = $1",
+            &[&ids.worker_id],
+        )
+        .await
+        .expect("count workflow versions")
+        .get(0);
+    assert_eq!(wv_remaining, 0);
+
+    let worker_row = client
+        .query_one(
+            "SELECT dead_at, reaped_at FROM horsies_workers WHERE worker_id = $1",
+            &[&ids.worker_id],
+        )
+        .await
+        .expect("query dead_at and reaped_at");
+    let dead_at: DateTime<Utc> = worker_row.get(0);
+    let reaped_at: DateTime<Utc> = worker_row.get(1);
+    assert!(reaped_at >= dead_at);
+
+    runtime.stop();
+}
+
+/// Holding `LOCK TABLE horsies_workers IN ACCESS EXCLUSIVE MODE` genuinely
+/// blocks worker beat writes in `pg_locks` (`granted = false`), causing the
+/// worker to self-stop, close its claim gate, and kill held children strictly
+/// before `T_dead` while the lock is still held; once unlocked, the peer
+/// reaper marks `dead_at`, reaps claimed rows & workflow versions, and sets
+/// `reaped_at`.
+#[tokio::test]
+async fn fault_table_lock_on_workers_triggers_self_stop_before_reaper_death_span() {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+    let direct_pool = direct_pool_for(db.url());
+
+    let ids = register_worker(&mut client, &reapable_worker_request("fault-table-lock"))
+        .await
+        .expect("register target worker");
+    let reaper_ids = register_worker(&mut client, &minimal_worker_request("fault-lock-reaper"))
+        .await
+        .expect("register peer reaper");
+    let (task_run_id, wf_run_id) = seed_claimed_entries_for_worker(&client, &ids).await;
+
+    let beat_pool = Arc::new(test_beat_pool(db.url()));
+    let timing = WorkerLivenessTiming::new(
+        Duration::from_millis(160),
+        Duration::from_millis(550),
+        Duration::from_millis(300),
+        Duration::from_millis(150),
+    )
+    .expect("valid timing");
+    let death_span = timing.death_span();
+    assert_eq!(death_span, Duration::from_millis(1_160));
+
+    let liveness = LivenessState::new(CancellationToken::new());
+    let kill_calls = Arc::new(AtomicUsize::new(0));
+    let kill_calls_for_kill = Arc::clone(&kill_calls);
+    let kill_calls_for_stop = Arc::clone(&kill_calls);
+    let kill_at: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
+    let kill_at_for_kill = Arc::clone(&kill_at);
+    let kill_at_for_stop = Arc::clone(&kill_at);
+    let (stop_tx, stop_rx) =
+        mpsc::sync_channel::<(SelfStopTrigger, Instant, Option<Instant>, usize)>(1);
+
+    let runtime = WorkerBeatRuntime::start(
+        beat_pool,
+        liveness.clone(),
+        WorkerBeatRuntimeConfig {
+            worker_id: ids.worker_id,
+            timing,
+            watch_interval: Duration::from_millis(25),
+            statement_log: StatementLog::Off,
+            watch_release_line: false,
+            lease_sink: Arc::new(FnLeaseSink(|_| {})),
+            child_kill_hook: Arc::new(FnChildKillHook(
+                move |_reason: &SelfStopReason, _wait: Duration| {
+                    *kill_at_for_kill.lock().expect("kill_at lock") = Some(Instant::now());
+                    kill_calls_for_kill.fetch_add(1, Ordering::AcqRel);
+                    ChildKillOutcome::AllExited { killed: 1 }
+                },
+            )),
+            self_stop_hook: Arc::new(FnSelfStopHook(move |trigger| {
+                let stop_instant = Instant::now();
+                let killed_instant = *kill_at_for_stop.lock().expect("kill_at lock");
+                let kills_before_stop = kill_calls_for_stop.load(Ordering::Acquire);
+                let _ =
+                    stop_tx.try_send((trigger, stop_instant, killed_instant, kills_before_stop));
+            })),
+            suspend_watch: None,
+        },
+    )
+    .expect("start beat runtime");
+    let gate = runtime.gate();
+
+    let _ = wait_for_db_beat_count(&client, ids.worker_id, 2, Duration::from_secs(5)).await;
+
+    // Peer reaper records initial live observation before the table lock lands.
+    let mut tracker = OwnerDeathTracker::new(death_span);
+    let t_obs0 = Instant::now();
+    let init = declare_stalled_workers_dead(
+        &direct_pool,
+        StatementLog::Off,
+        &mut tracker,
+        t_obs0,
+        Some(reaper_ids.worker_id),
+    )
+    .await
+    .expect("initial peer observation");
+    assert!(init.is_empty());
+
+    // Acquire ACCESS EXCLUSIVE lock on horsies_workers in a separate transaction.
+    let mut blocker = db.connect().await;
+    let blocker_tx = blocker.transaction().await.expect("start lock transaction");
+    blocker_tx
+        .execute("LOCK TABLE horsies_workers IN ACCESS EXCLUSIVE MODE", &[])
+        .await
+        .expect("acquire ACCESS EXCLUSIVE lock on horsies_workers");
+
+    // Wake beat writer so its UPDATE blocks immediately on horsies_workers.
+    runtime.trigger_beat_now();
+
+    // Prove via pg_locks that the worker beat query is genuinely blocked waiting
+    // on horsies_workers (granted = false).
+    let observer = db.connect().await;
+    let lock_wait_deadline = Instant::now() + Duration::from_secs(2);
+    let mut saw_blocked_beat = false;
+    while Instant::now() < lock_wait_deadline {
+        let waiting_locks: i64 = observer
+            .query_one(
+                "SELECT count(*) \
+                 FROM pg_locks l \
+                 JOIN pg_class c ON c.oid = l.relation \
+                 WHERE c.relname = 'horsies_workers' \
+                   AND l.granted = false",
+                &[],
+            )
+            .await
+            .expect("query pg_locks")
+            .get(0);
+        if waiting_locks >= 1 {
+            saw_blocked_beat = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        saw_blocked_beat,
+        "expected worker beat query to appear waiting (granted = false) on horsies_workers in pg_locks"
+    );
+
+    // Hold the table lock until watchdog self-stop fires.
+    let (trigger, self_stop_at, child_kill_at_opt, kills_before_stop) =
+        tokio::task::spawn_blocking(move || {
+            stop_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("watchdog must self-stop while table lock is held")
+        })
+        .await
+        .expect("recv join");
+
+    let child_kill_at = child_kill_at_opt.expect("child kill hook ran");
+    assert_eq!(trigger.exit_code, SELF_STOPPED_BY_LIVENESS_EXIT_CODE);
+    assert!(matches!(
+        trigger.reason,
+        SelfStopReason::BeatSilenceElapsed { .. }
+    ));
+    assert!(
+        !gate.is_claim_allowed(),
+        "claim gate must be closed while lock is held"
+    );
+    assert_eq!(
+        kills_before_stop, 1,
+        "ChildKillHook must run before SelfStopHook"
+    );
+    assert!(child_kill_at <= self_stop_at);
+    assert!(
+        trigger.elapsed_since_last_beat < death_span,
+        "self-stop elapsed {:?} must be strictly below T_dead ({death_span:?})",
+        trigger.elapsed_since_last_beat
+    );
+    assert!(
+        child_kill_at.saturating_duration_since(t_obs0) < death_span,
+        "child kill must finish strictly before T_dead while lock is still held"
+    );
+
+    // Release the table lock; peer reaper marks dead_at and reaps the worker.
+    blocker_tx.rollback().await.expect("rollback table lock");
+
+    let reap_deadline = Instant::now() + Duration::from_secs(5);
+    let declared_at = loop {
+        let now = Instant::now();
+        let declared = declare_stalled_workers_dead(
+            &direct_pool,
+            StatementLog::Off,
+            &mut tracker,
+            now,
+            Some(reaper_ids.worker_id),
+        )
+        .await
+        .expect("reaper declaration pass");
+        if !declared.is_empty() {
+            assert_eq!(declared.len(), 1);
+            assert_eq!(declared[0].worker_id, ids.worker_id);
+            break now;
+        }
+        assert!(
+            Instant::now() < reap_deadline,
+            "peer reaper did not declare worker dead"
+        );
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    };
+    assert!(declared_at > self_stop_at);
+
+    let reap = reap_unreaped_workers(
+        &direct_pool,
+        StatementLog::Off,
+        ReapWorkersOptions::default(),
+        None,
+    )
+    .await
+    .expect("reap locked-out worker");
+    assert_eq!(reap.workers.len(), 1);
+    assert_eq!(reap.workers[0].claimed_attempts_released, 1);
+    assert_eq!(reap.workers[0].claimed_wake_ups_released, 1);
+    assert_eq!(reap.workers[0].workflow_versions_deleted, 1);
+    assert!(reap.workers[0].reaped_at.is_some());
+
+    let attempt_state: i16 = client
+        .query_one(
+            "SELECT state FROM horsies_attempt_queue WHERE task_run_id = $1",
+            &[&task_run_id],
+        )
+        .await
+        .expect("read released attempt")
+        .get(0);
+    assert_eq!(attempt_state, 1);
+
+    let wake_state: i16 = client
+        .query_one(
+            "SELECT state FROM horsies_wake_up_queue WHERE workflow_run_id = $1",
+            &[&wf_run_id],
+        )
+        .await
+        .expect("read released wake-up")
+        .get(0);
+    assert_eq!(wake_state, 1);
+
+    let wv_after: i64 = client
+        .query_one(
+            "SELECT count(*) FROM horsies_worker_workflow_versions WHERE worker_id = $1",
+            &[&ids.worker_id],
+        )
+        .await
+        .expect("count workflow versions after reap")
+        .get(0);
+    assert_eq!(wv_after, 0);
+
+    let worker_row = client
+        .query_one(
+            "SELECT dead_at, reaped_at FROM horsies_workers WHERE worker_id = $1",
+            &[&ids.worker_id],
+        )
+        .await
+        .expect("read dead_at and reaped_at");
+    let dead_at: DateTime<Utc> = worker_row.get(0);
+    let reaped_at: DateTime<Utc> = worker_row.get(1);
+    assert!(reaped_at >= dead_at);
+
+    runtime.stop();
+}
+
+/// When the main database pool remains completely healthy and fast (`SELECT 1`
+/// < 50ms) while the dedicated beat pool's TCP channel is blackholed past
+/// `T_self`, the lock-free `LivenessGate` closes to `false` and never reopens
+/// after self-stop even if connectivity returns.
+#[tokio::test]
+async fn fault_claim_gate_stays_closed_when_main_pool_healthy_and_beats_blackholed() {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+    let ids = register_worker(&mut client, &minimal_worker_request("fault-split-pool"))
+        .await
+        .expect("register worker");
+
+    let main_pool = direct_pool_for(db.url());
+    let ping_stmt = TypedStatement::new("fault_main_pool_ping", "SELECT 1::int4 AS ok", &[]);
+    let ping_bound = ping_stmt.bind().finish();
+
+    // Warm up the direct main pool connection before fault injection.
+    let warmup = main_pool
+        .query(
+            CheckoutClass::Batch,
+            &ping_bound,
+            WorkDeadline::caller_work(Duration::from_secs(5)),
+        )
+        .await
+        .expect("warm up direct main pool");
+    assert_eq!(warmup.len(), 1);
+
+    let upstream = resolve_pg_addr(db.url()).await;
+    let proxy = TcpFaultProxy::start(upstream).await;
+    let beat_pool = Arc::new(test_beat_pool(&proxy.proxy_url_for(db.url())));
+
+    let timing = WorkerLivenessTiming::new(
+        Duration::from_millis(120),
+        Duration::from_millis(450),
+        Duration::from_millis(250),
+        Duration::from_millis(100),
+    )
+    .expect("valid timing");
+
+    let liveness = LivenessState::new(CancellationToken::new());
+    let (stop_tx, stop_rx) = mpsc::sync_channel::<SelfStopTrigger>(1);
+
+    let runtime = WorkerBeatRuntime::start(
+        beat_pool,
+        liveness.clone(),
+        WorkerBeatRuntimeConfig {
+            worker_id: ids.worker_id,
+            timing,
+            watch_interval: Duration::from_millis(25),
+            statement_log: StatementLog::Off,
+            watch_release_line: false,
+            lease_sink: Arc::new(FnLeaseSink(|_| {})),
+            child_kill_hook: Arc::new(FnChildKillHook(
+                |_reason: &SelfStopReason, _wait: Duration| ChildKillOutcome::AllExited {
+                    killed: 0,
+                },
+            )),
+            self_stop_hook: Arc::new(FnSelfStopHook(move |trigger| {
+                let _ = stop_tx.try_send(trigger);
+            })),
+            suspend_watch: None,
+        },
+    )
+    .expect("start beat runtime");
+    let gate = runtime.gate();
+
+    let _ = wait_for_db_beat_count(&client, ids.worker_id, 2, Duration::from_secs(5)).await;
+    assert!(gate.is_claim_allowed());
+
+    // Blackhole ONLY the beat pool proxy; main pool stays directly connected.
+    proxy.set_mode(ProxyMode::Blackhole);
+
+    // Main pool responds cleanly in < 50ms during the beat blackhole.
+    let ping_start = Instant::now();
+    let during_rows = main_pool
+        .query(
+            CheckoutClass::Batch,
+            &ping_bound,
+            WorkDeadline::caller_work(Duration::from_secs(5)),
+        )
+        .await
+        .expect("main pool stays healthy during beat blackhole");
+    let during_elapsed = ping_start.elapsed();
+    assert_eq!(during_rows.len(), 1);
+    assert!(
+        during_elapsed < Duration::from_millis(50),
+        "main pool SELECT 1 took {during_elapsed:?} (expected < 50ms)"
+    );
+
+    // Wait for watchdog self-stop on the blackholed beat channel.
+    let trigger = tokio::task::spawn_blocking(move || {
+        stop_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("watchdog fires self-stop")
+    })
+    .await
+    .expect("recv join");
+    assert_eq!(trigger.exit_code, SELF_STOPPED_BY_LIVENESS_EXIT_CODE);
+    assert!(matches!(
+        trigger.reason,
+        SelfStopReason::BeatSilenceElapsed { .. }
+    ));
+    assert!(
+        !gate.is_claim_allowed(),
+        "claim gate must close on self-stop"
+    );
+
+    // Restore beat proxy and prove claim gate NEVER reopens while main pool stays < 50ms.
+    proxy.set_mode(ProxyMode::PassThrough);
+    runtime.trigger_beat_now();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    assert!(
+        !gate.is_claim_allowed(),
+        "claim gate must never reopen after self-stop"
+    );
+
+    let post_start = Instant::now();
+    let after_rows = main_pool
+        .query(
+            CheckoutClass::Batch,
+            &ping_bound,
+            WorkDeadline::caller_work(Duration::from_secs(5)),
+        )
+        .await
+        .expect("main pool remains healthy after self-stop");
+    let post_elapsed = post_start.elapsed();
+    assert_eq!(after_rows.len(), 1);
+    assert!(
+        post_elapsed < Duration::from_millis(50),
+        "post-stop main pool SELECT 1 took {post_elapsed:?} (expected < 50ms)"
+    );
+
+    runtime.stop();
+}
+
+/// Immediate TCP peer resets and rejected reconnects on the beat channel cause
+/// strictly monotonic `beat_count` advancement across failed attempts without
+/// repeating values, self-stop and child kill within `T_self` (before
+/// `T_dead`), and clean peer reaping afterward.
+#[tokio::test]
+async fn fault_silent_peer_and_socket_reset_self_stops_and_reaps_cleanly() {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+    let direct_pool = direct_pool_for(db.url());
+
+    let ids = register_worker(&mut client, &reapable_worker_request("fault-reset-peer"))
+        .await
+        .expect("register worker");
+    let reaper_ids = register_worker(&mut client, &minimal_worker_request("fault-reset-reaper"))
+        .await
+        .expect("register reaper");
+    let (task_run_id, wf_run_id) = seed_claimed_entries_for_worker(&client, &ids).await;
+
+    let upstream = resolve_pg_addr(db.url()).await;
+    let proxy = TcpFaultProxy::start(upstream).await;
+    let beat_pool = Arc::new(test_beat_pool(&proxy.proxy_url_for(db.url())));
+
+    let timing = WorkerLivenessTiming::new(
+        Duration::from_millis(120),
+        Duration::from_millis(500),
+        Duration::from_millis(300),
+        Duration::from_millis(150),
+    )
+    .expect("valid timing");
+    let death_span = timing.death_span();
+    assert_eq!(death_span, Duration::from_millis(1_070));
+
+    let liveness = LivenessState::new(CancellationToken::new());
+    let kill_calls = Arc::new(AtomicUsize::new(0));
+    let kill_calls_for_kill = Arc::clone(&kill_calls);
+    let kill_calls_for_stop = Arc::clone(&kill_calls);
+    let (stop_tx, stop_rx) = mpsc::sync_channel::<(SelfStopTrigger, Instant, usize)>(1);
+
+    let runtime = WorkerBeatRuntime::start(
+        beat_pool,
+        liveness.clone(),
+        WorkerBeatRuntimeConfig {
+            worker_id: ids.worker_id,
+            timing,
+            watch_interval: Duration::from_millis(25),
+            statement_log: StatementLog::Off,
+            watch_release_line: false,
+            lease_sink: Arc::new(FnLeaseSink(|_| {})),
+            child_kill_hook: Arc::new(FnChildKillHook(
+                move |_reason: &SelfStopReason, _wait: Duration| {
+                    kill_calls_for_kill.fetch_add(1, Ordering::AcqRel);
+                    ChildKillOutcome::AllExited { killed: 1 }
+                },
+            )),
+            self_stop_hook: Arc::new(FnSelfStopHook(move |trigger| {
+                let kills = kill_calls_for_stop.load(Ordering::Acquire);
+                let _ = stop_tx.try_send((trigger, Instant::now(), kills));
+            })),
+            suspend_watch: None,
+        },
+    )
+    .expect("start beat runtime");
+    let gate = runtime.gate();
+
+    let _ = wait_for_db_beat_count(&client, ids.worker_id, 2, Duration::from_secs(5)).await;
+
+    // Flip proxy to ResetPeer: drops active sockets and closes reconnects immediately.
+    proxy.set_mode(ProxyMode::ResetPeer);
+    let mut tracker = OwnerDeathTracker::new(death_span);
+    let t_obs0 = Instant::now();
+    assert!(declare_stalled_workers_dead(
+        &direct_pool,
+        StatementLog::Off,
+        &mut tracker,
+        t_obs0,
+        Some(reaper_ids.worker_id),
+    )
+    .await
+    .expect("initial reaper pass")
+    .is_empty());
+
+    let (trigger, self_stop_at, kills_before_stop) = tokio::task::spawn_blocking(move || {
+        stop_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("watchdog must self-stop under ResetPeer")
+    })
+    .await
+    .expect("recv join");
+
+    assert_eq!(trigger.exit_code, SELF_STOPPED_BY_LIVENESS_EXIT_CODE);
+    assert!(matches!(
+        trigger.reason,
+        SelfStopReason::BeatSilenceElapsed { .. }
+    ));
+    assert!(trigger.elapsed_since_last_beat >= timing.self_stop_after);
+    assert!(trigger.elapsed_since_last_beat < death_span);
+    assert_eq!(kills_before_stop, 1);
+    assert!(!gate.is_claim_allowed());
+
+    // Monotonic beat_count in memory must have advanced strictly past the last
+    // DB-committed value as retries attempted and failed without reusing counters.
+    let db_beat_after_stop: i64 = client
+        .query_one(
+            "SELECT beat_count FROM horsies_workers WHERE worker_id = $1",
+            &[&ids.worker_id],
+        )
+        .await
+        .expect("read final DB beat_count")
+        .get(0);
+    let mem_beat_after_stop = liveness.current_beat_count();
+    assert!(
+        mem_beat_after_stop > db_beat_after_stop,
+        "expected monotonic counter ({mem_beat_after_stop}) to advance past DB beat_count ({db_beat_after_stop}) across failed attempts"
+    );
+
+    // Peer reaper declares dead strictly after T_dead and after self-stop, then reaps.
+    let reap_deadline = Instant::now() + Duration::from_secs(5);
+    let declared_at = loop {
+        let now = Instant::now();
+        let declared = declare_stalled_workers_dead(
+            &direct_pool,
+            StatementLog::Off,
+            &mut tracker,
+            now,
+            Some(reaper_ids.worker_id),
+        )
+        .await
+        .expect("reaper pass");
+        if !declared.is_empty() {
+            assert_eq!(declared.len(), 1);
+            assert_eq!(declared[0].worker_id, ids.worker_id);
+            break now;
+        }
+        assert!(
+            Instant::now() < reap_deadline,
+            "reaper did not declare worker dead"
+        );
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    };
+    assert!(
+        declared_at.saturating_duration_since(t_obs0) >= death_span,
+        "death declaration happened before T_dead"
+    );
+    assert!(declared_at > self_stop_at);
+
+    let reap = reap_unreaped_workers(
+        &direct_pool,
+        StatementLog::Off,
+        ReapWorkersOptions::default(),
+        None,
+    )
+    .await
+    .expect("reap reset worker");
+    assert_eq!(reap.workers.len(), 1);
+    assert_eq!(reap.workers[0].claimed_attempts_released, 1);
+    assert_eq!(reap.workers[0].claimed_wake_ups_released, 1);
+    assert_eq!(reap.workers[0].workflow_versions_deleted, 1);
+    assert!(reap.workers[0].reaped_at.is_some());
+
+    let attempt_state: i16 = client
+        .query_one(
+            "SELECT state FROM horsies_attempt_queue WHERE task_run_id = $1",
+            &[&task_run_id],
+        )
+        .await
+        .expect("read attempt state")
+        .get(0);
+    assert_eq!(attempt_state, 1);
+
+    let wake_state: i16 = client
+        .query_one(
+            "SELECT state FROM horsies_wake_up_queue WHERE workflow_run_id = $1",
+            &[&wf_run_id],
+        )
+        .await
+        .expect("read wake-up state")
+        .get(0);
+    assert_eq!(wake_state, 1);
+
+    let wv_after: i64 = client
+        .query_one(
+            "SELECT count(*) FROM horsies_worker_workflow_versions WHERE worker_id = $1",
+            &[&ids.worker_id],
+        )
+        .await
+        .expect("count workflow versions after reap")
+        .get(0);
+    assert_eq!(wv_after, 0);
+
+    let worker_row = client
+        .query_one(
+            "SELECT dead_at, reaped_at FROM horsies_workers WHERE worker_id = $1",
+            &[&ids.worker_id],
+        )
+        .await
+        .expect("read dead_at and reaped_at");
+    let dead_at: DateTime<Utc> = worker_row.get(0);
+    let reaped_at: DateTime<Utc> = worker_row.get(1);
+    assert!(reaped_at >= dead_at);
+
+    runtime.stop();
+}
+
+/// Negative control: a short beat blackhole strictly below `self_stop_after / 2`
+/// heals once connectivity returns without triggering self-stop, child kills,
+/// or closing the claim gate.
+#[tokio::test]
+async fn fault_short_beat_outage_below_self_stop_recovers_without_false_stop() {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+    let ids = register_worker(&mut client, &minimal_worker_request("fault-short-outage"))
+        .await
+        .expect("register worker");
+
+    let upstream = resolve_pg_addr(db.url()).await;
+    let proxy = TcpFaultProxy::start(upstream).await;
+    let beat_pool = Arc::new(test_beat_pool(&proxy.proxy_url_for(db.url())));
+
+    let timing = WorkerLivenessTiming::new(
+        Duration::from_millis(120),
+        Duration::from_millis(900),
+        Duration::from_millis(300),
+        Duration::from_millis(150),
+    )
+    .expect("valid timing");
+
+    let liveness = LivenessState::new(CancellationToken::new());
+    let kill_calls = Arc::new(AtomicUsize::new(0));
+    let kill_calls_clone = Arc::clone(&kill_calls);
+    let stop_calls = Arc::new(AtomicUsize::new(0));
+    let stop_calls_clone = Arc::clone(&stop_calls);
+
+    let runtime = WorkerBeatRuntime::start(
+        beat_pool,
+        liveness.clone(),
+        WorkerBeatRuntimeConfig {
+            worker_id: ids.worker_id,
+            timing,
+            watch_interval: Duration::from_millis(25),
+            statement_log: StatementLog::Off,
+            watch_release_line: false,
+            lease_sink: Arc::new(FnLeaseSink(|_| {})),
+            child_kill_hook: Arc::new(FnChildKillHook(
+                move |_reason: &SelfStopReason, _wait: Duration| {
+                    kill_calls_clone.fetch_add(1, Ordering::AcqRel);
+                    ChildKillOutcome::AllExited { killed: 0 }
+                },
+            )),
+            self_stop_hook: Arc::new(FnSelfStopHook(move |_| {
+                stop_calls_clone.fetch_add(1, Ordering::AcqRel);
+            })),
+            suspend_watch: None,
+        },
+    )
+    .expect("start beat runtime");
+    let gate = runtime.gate();
+
+    let count_before =
+        wait_for_db_beat_count(&client, ids.worker_id, 2, Duration::from_secs(5)).await;
+    assert!(gate.is_claim_allowed());
+
+    // Blackhole for 200ms (< self_stop_after / 2 = 450ms), then restore.
+    proxy.set_mode(ProxyMode::Blackhole);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    proxy.set_mode(ProxyMode::PassThrough);
+
+    // Beats must resume advancing cleanly past the pre-outage count.
+    let count_after = wait_for_db_beat_count(
+        &client,
+        ids.worker_id,
+        count_before + 3,
+        Duration::from_secs(5),
+    )
+    .await;
+    assert!(count_after >= count_before + 3);
+    assert_eq!(
+        stop_calls.load(Ordering::Acquire),
+        0,
+        "short outage must not self-stop"
+    );
+    assert_eq!(
+        kill_calls.load(Ordering::Acquire),
+        0,
+        "short outage must not kill children"
+    );
+    assert!(
+        gate.is_claim_allowed(),
+        "claim gate must stay open after transient outage"
+    );
+
+    runtime.stop();
+}
+
+/// Jumping `horsies_now()` forward by +2 hours while a live worker keeps
+/// beating does not cause `OwnerDeathTracker` (which uses its local monotonic
+/// clock on `beat_count`) to declare the live worker dead.
+#[tokio::test]
+async fn fault_db_clock_step_forward_does_not_kill_live_worker() {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+    let direct_pool = direct_pool_for(db.url());
+
+    let ids = register_worker(&mut client, &minimal_worker_request("fault-clock-live"))
+        .await
+        .expect("register live worker");
+    let reaper_ids = register_worker(&mut client, &minimal_worker_request("fault-clock-reaper"))
+        .await
+        .expect("register reaper");
+
+    // Install controllable test clock matching the schema's test clock helpers.
+    client
+        .batch_execute(
+            "CREATE TABLE horsies_test_clock ( \
+                 only_row boolean NOT NULL, \
+                 offset_by interval NOT NULL, \
+                 CONSTRAINT horsies_test_clock_pkey PRIMARY KEY (only_row), \
+                 CONSTRAINT horsies_test_clock_one_row CHECK (only_row), \
+                 CONSTRAINT horsies_test_clock_forward CHECK (offset_by >= interval '0') \
+             ); \
+             INSERT INTO horsies_test_clock (only_row, offset_by) VALUES (true, interval '0'); \
+             CREATE OR REPLACE FUNCTION horsies_now() RETURNS timestamptz \
+             LANGUAGE sql STABLE PARALLEL SAFE \
+             AS 'SELECT now() + (SELECT offset_by FROM horsies_test_clock)'; \
+             CREATE OR REPLACE FUNCTION horsies_clock_timestamp() RETURNS timestamptz \
+             LANGUAGE sql VOLATILE PARALLEL SAFE \
+             AS 'SELECT clock_timestamp() + (SELECT offset_by FROM horsies_test_clock)'; \
+             CREATE FUNCTION horsies_test_clock_advance(p_by interval) RETURNS timestamptz \
+             LANGUAGE sql AS $$ \
+                 UPDATE horsies_test_clock \
+                 SET offset_by = offset_by + p_by \
+                 WHERE only_row \
+                 RETURNING now() + offset_by \
+             $$;",
+        )
+        .await
+        .expect("install controllable horsies_now test clock");
+
+    let beat_pool = Arc::new(test_beat_pool(db.url()));
+    let timing = WorkerLivenessTiming::new(
+        Duration::from_millis(100),
+        Duration::from_millis(800),
+        Duration::from_millis(200),
+        Duration::from_millis(150),
+    )
+    .expect("valid timing");
+
+    let liveness = LivenessState::new(CancellationToken::new());
+    let stop_calls = Arc::new(AtomicUsize::new(0));
+    let stop_calls_clone = Arc::clone(&stop_calls);
+
+    let runtime = WorkerBeatRuntime::start(
+        beat_pool,
+        liveness.clone(),
+        WorkerBeatRuntimeConfig {
+            worker_id: ids.worker_id,
+            timing,
+            watch_interval: Duration::from_millis(25),
+            statement_log: StatementLog::Off,
+            watch_release_line: false,
+            lease_sink: Arc::new(FnLeaseSink(|_| {})),
+            child_kill_hook: Arc::new(FnChildKillHook(
+                |_reason: &SelfStopReason, _wait: Duration| ChildKillOutcome::AllExited {
+                    killed: 0,
+                },
+            )),
+            self_stop_hook: Arc::new(FnSelfStopHook(move |_| {
+                stop_calls_clone.fetch_add(1, Ordering::AcqRel);
+            })),
+            suspend_watch: None,
+        },
+    )
+    .expect("start live beat runtime");
+    let gate = runtime.gate();
+
+    let count_before_jump =
+        wait_for_db_beat_count(&client, ids.worker_id, 2, Duration::from_secs(5)).await;
+
+    // Use a short death span (500ms) on the peer tracker and step DB time +2 hours.
+    let mut tracker = OwnerDeathTracker::new(Duration::from_millis(500));
+    let init = declare_stalled_workers_dead(
+        &direct_pool,
+        StatementLog::Off,
+        &mut tracker,
+        Instant::now(),
+        Some(reaper_ids.worker_id),
+    )
+    .await
+    .expect("initial reaper observation");
+    assert!(init.is_empty());
+
+    // Jump horsies_now() forward by +2 hours while the worker keeps beating.
+    let jumped: bool = client
+        .query_one(
+            "SELECT horsies_test_clock_advance(interval '2 hours') > now() + interval '1 hour 55 minutes'",
+            &[],
+        )
+        .await
+        .expect("advance horsies_now() by +2 hours")
+        .get(0);
+    assert!(jumped, "horsies_now() must jump forward by +2 hours");
+
+    // Poll peer OwnerDeathTracker across > 700ms (exceeding its 500ms death_span)
+    // while the worker keeps writing beats under the jumped DB clock.
+    for _ in 0..8 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let declared = declare_stalled_workers_dead(
+            &direct_pool,
+            StatementLog::Off,
+            &mut tracker,
+            Instant::now(),
+            Some(reaper_ids.worker_id),
+        )
+        .await
+        .expect("peer reaper pass under jumped DB clock");
+        assert!(
+            declared.is_empty(),
+            "live worker must not be declared dead across +2h DB clock step: {declared:?}"
+        );
+    }
+
+    let row = client
+        .query_one(
+            "SELECT beat_count, dead_at, alive_at > now() + interval '1 hour' \
+             FROM horsies_workers WHERE worker_id = $1",
+            &[&ids.worker_id],
+        )
+        .await
+        .expect("read live worker row after DB clock jump");
+    let count_after_jump: i64 = row.get(0);
+    let dead_at: Option<DateTime<Utc>> = row.get(1);
+    let alive_at_jumped: bool = row.get(2);
+
+    assert!(
+        count_after_jump >= count_before_jump + 3,
+        "live worker should continue advancing beat_count across DB clock jump ({count_before_jump} -> {count_after_jump})"
+    );
+    assert!(
+        dead_at.is_none(),
+        "live worker must stay alive (dead_at IS NULL)"
+    );
+    assert!(
+        alive_at_jumped,
+        "beat writes should record the stepped horsies_now() timestamp"
+    );
+    assert_eq!(stop_calls.load(Ordering::Acquire), 0);
+    assert!(gate.is_claim_allowed());
+
+    runtime.stop();
+}

@@ -101,20 +101,24 @@ def _build_parser() -> argparse.ArgumentParser:
             '     or required URL, invalid database prefix, or non-disposable server).'
         ),
     )
-    selector = parser.add_mutually_exclusive_group()
-    selector.add_argument(
+    parser.add_argument(
         '--guarantee',
         action='append',
         default=[],
         metavar='ID',
-        help='Guarantee id to select (repeatable or comma-separated).',
+        help='Guarantee id to select (repeatable or comma-separated; combinable with --client).',
     )
-    selector.add_argument(
+    parser.add_argument(
         '--client',
-        choices=(ClientKind.PYTHON.value, ClientKind.RUST.value, ClientKind.TYPESCRIPT.value),
-        help='Select proofs for one client family plus its shared core dependencies.',
+        choices=(
+            ClientKind.CORE.value,
+            ClientKind.PYTHON.value,
+            ClientKind.RUST.value,
+            ClientKind.TYPESCRIPT.value,
+        ),
+        help='Select proofs for core alone or one client family plus its shared core dependencies.',
     )
-    selector.add_argument(
+    parser.add_argument(
         '--all',
         action='store_true',
         help='Select every manifest entry; entries whose host requirements are unmet report NOT_EXERCISED.',
@@ -172,23 +176,33 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _parse_selector(args: argparse.Namespace) -> tuple[EntrySelector | None, str]:
+def _parse_selector(args: argparse.Namespace) -> tuple[EntrySelector | None, str, str | None]:
     raw_guarantees: list[str] = []
     for item in args.guarantee:
         for part in item.split(','):
             cleaned = part.strip()
             if cleaned:
                 raw_guarantees.append(cleaned)
+    if args.all and (raw_guarantees or args.client is not None):
+        return None, '', '--all cannot be combined with --guarantee or --client'
     if raw_guarantees:
-        return SelectGuarantee(guarantees=tuple(raw_guarantees)), f'--guarantee {",".join(raw_guarantees)}'
+        client = ClientKind(args.client) if args.client is not None else None
+        label = f'--guarantee {",".join(raw_guarantees)}'
+        if client is not None:
+            label = f'{label} --client {client.value}'
+        return SelectGuarantee(guarantees=tuple(raw_guarantees), client=client), label, None
     if args.client is not None:
         client = ClientKind(args.client)
-        return SelectClient(client=client), f'--client {client.value}'
+        return SelectClient(client=client), f'--client {client.value}', None
     if args.all:
-        return SelectAll(), '--all'
+        return SelectAll(), '--all', None
     if args.resolve_only:
-        return SelectAll(), '--resolve-only (all)'
-    return None, ''
+        return SelectAll(), '--resolve-only (all)', None
+    return (
+        None,
+        '',
+        'choose one of --guarantee <id>, --client <core|python|rust|typescript>, --all, or --resolve-only',
+    )
 
 
 def _default_disposability_probe(
@@ -216,12 +230,9 @@ def run_cli(
     root = repo_root if repo_root is not None else repo_root_from_here()
     runtime_env = os.environ if env is None else env
 
-    selector, selector_label = _parse_selector(args)
+    selector, selector_label, selector_error = _parse_selector(args)
     if selector is None:
-        print(
-            'error: choose one of --guarantee <id>, --client <python|rust|typescript>, --all, or --resolve-only',
-            file=sys.stderr,
-        )
+        print(f'error: {selector_error}', file=sys.stderr)
         return EXIT_USAGE_OR_REFUSED
 
     manifest_path = args.manifest if args.manifest is not None else (root / 'faults' / 'manifest.toml')

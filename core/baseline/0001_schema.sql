@@ -1923,7 +1923,7 @@ CREATE TABLE horsies_workflow_run_step_outcomes (
     error_code_id integer NULL,           -- set exactly for a failed outcome
     outcome_kind smallint NOT NULL,       -- 1 succeeded, 2 failed
     retention_class_id smallint NOT NULL,
-    envelope bytea NULL,                  -- the stored envelope, byte for byte (G23); NULL when signal_seq names it
+    envelope bytea NULL,                  -- the stored envelope, byte for byte; NULL when signal_seq names it
     CONSTRAINT horsies_workflow_run_step_outcomes_pkey PRIMARY KEY (workflow_run_id, step_seq, retention_class_id),
     CONSTRAINT horsies_workflow_run_step_outcomes_kind_known CHECK (outcome_kind IN (1, 2)),
     CONSTRAINT horsies_workflow_run_step_outcomes_code_by_kind CHECK ((outcome_kind = 2) = (error_code_id IS NOT NULL)),
@@ -2053,7 +2053,7 @@ CREATE TABLE horsies_workflow_run_wake_ups (
                                           -- (not blamed; the next wake-up runs alone on the ISOLATED route, where a
                                           -- time limit is blamed), 18 time limit inside a horsies database call: a
                                           -- wait for a pooled connection, a lock wait, or a horsies statement (not
-                                          -- blamed, G19), 21 killed as a neighbour of a stuck seat occupant: its
+                                          -- blamed), 21 killed as a neighbour of a stuck seat occupant: its
                                           -- child process was killed at the maximum drain time (never blamed; the
                                           -- attempt code NEIGHBOUR_STUCK), 24 its child process's seat occupant lease
                                           -- expired (exit 83; not blamed), 25 a seat defect: the seat failed and the
@@ -2139,7 +2139,7 @@ CREATE TABLE horsies_partition_ranges (
     upper_id uuid NOT NULL,
     closed_at timestamptz NULL,           -- set once, as horsies_clock_timestamp after the id range lock: no live
                                           -- work can write into the range any more
-    purged_at timestamptz NULL,           -- Gate (P-1 = B): set when sealed for pinned-leaf purge (state 5) or marked
+    purged_at timestamptz NULL,           -- set when sealed for pinned-leaf purge (state 5) or marked
                                           -- for purge on a long-closed range (state 2); monotonic once set
     dropped_at timestamptz NULL,          -- set when the last leaf of the range was dropped
     range_id integer NOT NULL,            -- the second key of the id range lock
@@ -2656,7 +2656,7 @@ CREATE FUNCTION horsies_now() RETURNS timestamptz LANGUAGE sql STABLE PARALLEL S
 CREATE FUNCTION horsies_clock_timestamp() RETURNS timestamptz LANGUAGE sql VOLATILE PARALLEL SAFE
     AS 'SELECT clock_timestamp()';
 
--- Gate (P-1 = B): pure-SQL 48-bit UTC millisecond extractor for boundary UUIDs (v0), client UUID, and engine UUID
+-- Pure-SQL 48-bit UTC millisecond extractor for boundary UUIDs (v0), client UUID, and engine UUID
 -- (compatible across PostgreSQL 14 to 18).
 CREATE FUNCTION horsies_uuid_time(p_id uuid) RETURNS timestamptz
     LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE

@@ -34,7 +34,92 @@ env:
   TYPESCRIPT_BUN_VERSION: "1.4.4"
 
 jobs:
+  core-liveness-faults:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: testpassword
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      - name: Cache Cargo builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: 0.11.14
+          enable-cache: true
+
+      - name: Raise max_connections of the test server to 300
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          docker exec "$POSTGRES_CONTAINER" psql -U postgres -c "ALTER SYSTEM SET max_connections = 300"
+          docker restart "$POSTGRES_CONTAINER"
+          for attempt in $(seq 1 30); do
+            if docker exec "$POSTGRES_CONTAINER" pg_isready -U postgres -q; then
+              docker exec "$POSTGRES_CONTAINER" psql -U postgres -Atc "SHOW max_connections"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "the test server accepts no connection 30 s after its restart" >&2
+          exit 1
+
+      - name: Run fault runner unit tests
+        env:
+          PYTHONPATH: .
+        run: uv run --with pytest python -m pytest faults/tests_unit/ -v --tb=short
+
+      - name: Resolve core manifest entries offline
+        run: python3 faults/run --resolve-only --client core
+
+      - name: Run core liveness and partition fault tests
+        env:
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:5432/postgres
+          HORSIES_TEST_DATABASE_PREFIX: horsies_fault_
+        run: |
+          cargo test -p horsies-core --lib -- worker::liveness::fault_tests::
+          cargo test -p horsies-core --lib -- broker::partition_maintenance::tests::
+
+      - name: Run core baseline guarantees through faults/run
+        env:
+          HORSIES_FAULTS_OPT_IN: "1"
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:5432/postgres
+          HORSIES_TEST_DATABASE_PREFIX: horsies_fault_
+        run: |
+          uv run --with "psycopg[binary]" python faults/run \
+            --guarantee worker-fails-closed,owner-gone-rule,beats-independent-of-task-code,drain-on-stop,connection-bounds,config-refused-at-boot,type-contract \
+            --client core \
+            --assert-all-green
+          uv run --with "psycopg[binary]" python faults/run \
+            --guarantee partition-coverage,schema-version-gate,retention-horizons,db-clock \
+            --client core
+
   python-wheel:
+    # Deferred to client phase
+    if: false
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -89,6 +174,8 @@ jobs:
           retention-days: 7
 
   rust-fault-worker:
+    # Deferred to client phase
+    if: false
     # Pinned to ubuntu-24.04 so the binary links against glibc 2.39 matching the ubuntu:24.04 image.
     runs-on: ubuntu-24.04
     permissions:
@@ -121,6 +208,8 @@ jobs:
           retention-days: 7
 
   ts-native-addon:
+    # Deferred to client phase
+    if: false
     # Pinned to ubuntu-24.04 (glibc 2.39), forward-compatible with node:26.13.1-trixie-slim (glibc 2.41).
     runs-on: ubuntu-24.04
     permissions:
@@ -164,6 +253,8 @@ jobs:
           retention-days: 7
 
   fault-tier1:
+    # Deferred to client phase
+    if: false
     needs: [python-wheel, rust-fault-worker, ts-native-addon]
     runs-on: ubuntu-latest
     # 90m gives headroom for full default-bounds runs across extended L1, L5, and L7 subcases.

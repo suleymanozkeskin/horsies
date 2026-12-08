@@ -474,7 +474,7 @@ def select_entries(
 ) -> Outcome[tuple[ManifestEntry, ...], UnknownGuaranteeError]:
     """Select entries for ``--guarantee``, ``--client``, or ``--all``. Pure."""
     match selector:
-        case SelectGuarantee(guarantees=requested):
+        case SelectGuarantee(guarantees=requested, client=client):
             known_set = set(manifest.guarantees)
             unknown = tuple(g for g in requested if g not in known_set)
             if unknown:
@@ -489,7 +489,11 @@ def select_entries(
                     ),
                 )
             wanted = set(requested)
-            return Ok(tuple(e for e in manifest.entries if e.guarantee in wanted))
+            selected = [e for e in manifest.entries if e.guarantee in wanted]
+            if client is not None:
+                allowed = {client, ClientKind.CORE}
+                selected = [e for e in selected if e.client in allowed]
+            return Ok(tuple(selected))
         case SelectClient(client=client):
             allowed = {client, ClientKind.CORE}
             return Ok(tuple(e for e in manifest.entries if e.client in allowed))

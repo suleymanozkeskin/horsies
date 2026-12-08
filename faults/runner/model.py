@@ -106,6 +106,7 @@ class Manifest:
 @dataclass(frozen=True, slots=True)
 class SelectGuarantee:
     guarantees: tuple[str, ...]
+    client: ClientKind | None = None
 
 
 @dataclass(frozen=True, slots=True)

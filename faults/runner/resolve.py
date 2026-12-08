@@ -413,6 +413,8 @@ def _cargo_list_tests(
     target: str | None,
 ) -> Outcome[set[str], str]:
     cmd: list[str] = ['cargo', 'test', '-p', crate]
+    if os.environ.get('HORSIES_CARGO_OFFLINE') == '1':
+        cmd.append('--offline')
     if features:
         cmd.extend(['--features', ','.join(features)])
     if target == 'lib':

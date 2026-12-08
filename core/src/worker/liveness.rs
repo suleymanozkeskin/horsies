@@ -27,6 +27,8 @@
 mod line_watch;
 
 #[cfg(test)]
+mod fault_tests;
+#[cfg(test)]
 mod tests;
 
 pub use line_watch::RELEASE_LINE_SUPERSEDED_EXIT_CODE;

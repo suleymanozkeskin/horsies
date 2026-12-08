@@ -111,30 +111,40 @@ def test_real_manifest_loads_with_expected_guarantee_and_cell_counts() -> None:
     assert 'send-in' in manifest.guarantees
     assert 'type-contract' in manifest.guarantees
 
-    # Every cell in the matrix (175 distinct cells across 5.2-5.6 plus L39B, L37 claim-reply,
-    # L49 failover-under-load, and the same-line later migrations of the schema version gate),
+    # Every cell in the 0.9.0 matrix (177 distinct cells after retiring the 17
+    # 0.8.2 rows L14, L18*, L23, L29-L35 and adding core baseline proof cells),
     # deriving each cell's kind from every entry in that cell.
     cell_kind_by_cell = cell_kinds_by_cell(manifest.entries)
 
-    assert len(cell_kind_by_cell) == 175
+    assert len(cell_kind_by_cell) == 177
     kind_counts = Counter(cell_kind_by_cell.values())
-    assert kind_counts[CellKind.ROW] == 84
+    assert kind_counts[CellKind.ROW] == 78
     assert kind_counts[CellKind.ROW_CALIBRATION] == 3
-    assert kind_counts[CellKind.LINK] == 55
-    assert kind_counts[CellKind.SUITE_GAP] == 30
+    assert kind_counts[CellKind.LINK] == 37
+    assert kind_counts[CellKind.SUITE_GAP] == 56
     assert kind_counts[CellKind.UNMAPPED] == 3
 
-    # Cells that became fully LINK across all clients stay LINK; cells with any
-    # missing per-client gap entry take the gap kind regardless of entry order.
-    assert cell_kind_by_cell['child-containment/isolated'] is CellKind.LINK
+    # Cells that are fully LINK stay LINK; cells with any deferred missing
+    # entry take the gap kind regardless of entry order.
+    assert cell_kind_by_cell['worker-fails-closed/lock-fast'] is CellKind.LINK
+    assert cell_kind_by_cell['worker-fails-closed/sql-faults'] is CellKind.LINK
+    assert cell_kind_by_cell['owner-gone-rule/logic'] is CellKind.LINK
+    assert cell_kind_by_cell['partition-coverage/detach'] is CellKind.LINK
+    assert cell_kind_by_cell['schema-version-gate/refusal'] is CellKind.LINK
+    assert cell_kind_by_cell['child-containment/isolated'] is CellKind.SUITE_GAP
     assert cell_kind_by_cell['no-overlapping-attempts/in-worker'] is CellKind.LINK
     assert cell_kind_by_cell['child-containment/parent-death'] is CellKind.SUITE_GAP
-    assert cell_kind_by_cell['rerun-in-caller-tx/commit-rollback'] is CellKind.LINK
+    assert cell_kind_by_cell['rerun-in-caller-tx/commit-rollback'] is CellKind.SUITE_GAP
     assert cell_kind_by_cell['task-end-survives-outage/kill-in-finalize'] is CellKind.ROW
     assert cell_kind_by_cell['workflow-cancel/crash-while-draining'] is CellKind.LINK
 
-    # Retired monolithic L1 id must not linger on any manifest entry; lock cell uses L1-lock.
+    # Retired monolithic L1 id and retired 0.8.2 rows must not linger on any entry.
     assert all(e.id != 'L1' for e in manifest.entries)
+    retired_prefixes = ('L14', 'L18', 'L23', 'L29', 'L30', 'L31', 'L32', 'L33', 'L34', 'L35')
+    assert all(
+        not any(e.id == r or e.id.startswith(f'{r}-') for r in retired_prefixes)
+        for e in manifest.entries
+    )
     lock_entries = [e for e in manifest.entries if e.cell == 'task-end-survives-outage/lock']
     assert len(lock_entries) == 1
     assert lock_entries[0].id == 'L1-lock'
@@ -228,6 +238,20 @@ def test_select_entries_client_includes_core_and_excludes_other_clients() -> Non
         assert ClientKind.CORE in clients_seen
         assert clients_seen <= {target_client, ClientKind.CORE}
 
+    core_only = select_entries(manifest, SelectClient(client=ClientKind.CORE))
+    assert isinstance(core_only, Ok)
+    assert core_only.value
+    assert {e.client for e in core_only.value} == {ClientKind.CORE}
+
+    scoped_core = select_entries(
+        manifest,
+        SelectGuarantee(guarantees=('worker-fails-closed',), client=ClientKind.CORE),
+    )
+    assert isinstance(scoped_core, Ok)
+    assert scoped_core.value
+    assert {e.client for e in scoped_core.value} == {ClientKind.CORE}
+    assert {e.guarantee for e in scoped_core.value} == {'worker-fails-closed'}
+
     unknown = select_entries(manifest, SelectGuarantee(guarantees=('no-such-guarantee',)))
     assert isinstance(unknown, Err)
     assert isinstance(unknown.error, UnknownGuaranteeError)
@@ -235,6 +259,13 @@ def test_select_entries_client_includes_core_and_excludes_other_clients() -> Non
     all_selected = select_entries(manifest, SelectAll())
     assert isinstance(all_selected, Ok)
     assert len(all_selected.value) == len(manifest.entries)
+
+    # --all cannot be combined with --client or --guarantee
+    assert run_cli(['--all', '--client', 'core'], repo_root=REPO_ROOT, env={}) == EXIT_USAGE_OR_REFUSED
+    assert (
+        run_cli(['--all', '--guarantee', 'worker-fails-closed'], repo_root=REPO_ROOT, env={})
+        == EXIT_USAGE_OR_REFUSED
+    )
 
 
 def test_manifest_schema_rejects_invalid_shapes(tmp_path: Path) -> None:

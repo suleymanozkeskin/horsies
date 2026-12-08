@@ -22,7 +22,9 @@ Rules:
 from __future__ import annotations
 
 import json
+import os
 import re
+import shutil
 import subprocess
 import sys
 from collections.abc import Mapping, Sequence
@@ -299,6 +301,29 @@ def _query_server_databases_via_venv_python(
     return Ok(parsed)
 
 
+def _query_server_databases_via_psql(admin_url: str) -> Outcome[list[str], str]:
+    psql = shutil.which('psql')
+    if psql is None:
+        return Err('psql is not installed')
+    env = dict(os.environ)
+    env['PGCONNECT_TIMEOUT'] = '10'
+    try:
+        proc = subprocess.run(
+            [psql, admin_url, '-AtX', '-c', 'SELECT datname FROM pg_database ORDER BY datname'],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=DISPOSABILITY_PROBE_TIMEOUT_S,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return Err(f'psql disposability probe failed: {exc}')
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout).strip()
+        return Err(f'psql disposability probe failed (exit {proc.returncode}): {detail}')
+    return Ok([line.strip() for line in proc.stdout.splitlines() if line.strip()])
+
+
 def probe_server_disposability(
     test_database_url: str,
     *,
@@ -315,25 +340,29 @@ def probe_server_disposability(
             if repo_root is not None
             else None
         )
-        if venv_python is None or not venv_python.is_file() or str(venv_python) == sys.executable:
-            return Err(
-                ServerDisposabilityProbeError(
-                    server_label=server_label,
-                    message=(
-                        f'Cannot run server disposability probe against {server_label}: '
-                        'psycopg is not installed in the active Python environment'
+        if venv_python is not None and venv_python.is_file() and str(venv_python) != sys.executable:
+            sub_res = _query_server_databases_via_venv_python(admin_url, venv_python=venv_python)
+            if isinstance(sub_res, Err):
+                return Err(
+                    ServerDisposabilityProbeError(
+                        server_label=server_label,
+                        message=f'Server disposability probe failed for {server_label}: {sub_res.error}',
                     ),
-                ),
-            )
-        sub_res = _query_server_databases_via_venv_python(admin_url, venv_python=venv_python)
-        if isinstance(sub_res, Err):
-            return Err(
-                ServerDisposabilityProbeError(
-                    server_label=server_label,
-                    message=f'Server disposability probe failed for {server_label}: {sub_res.error}',
-                ),
-            )
-        names = sub_res.value
+                )
+            names = sub_res.value
+        else:
+            psql_res = _query_server_databases_via_psql(admin_url)
+            if isinstance(psql_res, Err):
+                return Err(
+                    ServerDisposabilityProbeError(
+                        server_label=server_label,
+                        message=(
+                            f'Cannot run server disposability probe against {server_label}: '
+                            f'psycopg is not installed and {psql_res.error}'
+                        ),
+                    ),
+                )
+            names = psql_res.value
     except Exception as exc:
         return Err(
             ServerDisposabilityProbeError(

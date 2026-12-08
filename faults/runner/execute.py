@@ -387,6 +387,8 @@ def _run_cargo_entry(
 ) -> EntryResult:
     crate, test_path = parse_cargo_entry_id(entry.id)
     cmd: list[str] = ['cargo', 'test', '-p', crate]
+    if env.get('HORSIES_CARGO_OFFLINE') == '1':
+        cmd.append('--offline')
     if entry.cargo_features:
         cmd.extend(['--features', ','.join(entry.cargo_features)])
     if entry.cargo_target == 'lib':
