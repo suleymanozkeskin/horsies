@@ -1126,7 +1126,7 @@ mod tests {
             url: "postgresql://horsies:secret@direct.example:5432/app".to_owned(),
         };
         let loops = LoopWork::WorkerParent {
-            runner_heartbeat_interval: interval,
+            beat_interval: interval,
         };
         for (profile, parent_work) in [
             (PoolProfile::Worker, interval),

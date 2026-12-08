@@ -232,11 +232,7 @@ fn the_superseded_exit_code_is_82_and_no_other_exit_code_of_the_worker() {
     assert_eq!(RELEASE_LINE_SUPERSEDED_EXIT_CODE, 82);
     assert_ne!(
         RELEASE_LINE_SUPERSEDED_EXIT_CODE,
-        crate::worker::liveness::LIVENESS_LOCK_LOST_EXIT_CODE
-    );
-    assert_ne!(
-        RELEASE_LINE_SUPERSEDED_EXIT_CODE,
-        crate::worker::runner_beats::RUNNER_HEARTBEAT_LOST_EXIT_CODE
+        crate::worker::liveness::SELF_STOPPED_BY_LIVENESS_EXIT_CODE
     );
     for code in crate::worker::executor::protocol::ChildExitCode::ALL {
         assert_ne!(code.code(), RELEASE_LINE_SUPERSEDED_EXIT_CODE, "{code:?}");

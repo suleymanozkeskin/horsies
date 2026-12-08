@@ -301,8 +301,8 @@ pub(crate) enum LoopWork {
     /// `pool_timeout_seconds`) and are caller work.
     NoLoops,
     /// The pool serves a worker parent, whose loops prove liveness once per
-    /// runner heartbeat interval.
-    WorkerParent { runner_heartbeat_interval: Duration },
+    /// worker beat interval.
+    WorkerParent { beat_interval: Duration },
 }
 
 /// Everything a pool needs besides the connection plan.
@@ -334,54 +334,50 @@ impl PoolDeadlines {
     fn worker_parent_work_deadline(&self) -> WorkDeadline {
         match self.loop_work {
             LoopWork::NoLoops => self.caller_work_deadline(),
-            LoopWork::WorkerParent {
-                runner_heartbeat_interval,
-            } => WorkDeadline::worker_parent_work(runner_heartbeat_interval),
+            LoopWork::WorkerParent { beat_interval } => {
+                WorkDeadline::worker_parent_work(beat_interval)
+            }
         }
     }
 
     fn worker_parent_work_deadline_within(&self, budget_left: Duration) -> WorkDeadline {
         match self.loop_work {
             LoopWork::NoLoops => WorkDeadline::caller_work(self.checkout_wait.min(budget_left)),
-            LoopWork::WorkerParent {
-                runner_heartbeat_interval,
-            } => WorkDeadline::worker_parent_work(runner_heartbeat_interval.min(budget_left)),
+            LoopWork::WorkerParent { beat_interval } => {
+                WorkDeadline::worker_parent_work(beat_interval.min(budget_left))
+            }
         }
     }
 
     fn worker_parent_work_bound(&self) -> Duration {
         match self.loop_work {
             LoopWork::NoLoops => self.checkout_wait,
-            LoopWork::WorkerParent {
-                runner_heartbeat_interval,
-            } => runner_heartbeat_interval,
+            LoopWork::WorkerParent { beat_interval } => beat_interval,
         }
     }
 
     fn end_write_deadline(&self) -> WorkDeadline {
         match self.loop_work {
             LoopWork::NoLoops => self.caller_work_deadline(),
-            LoopWork::WorkerParent {
-                runner_heartbeat_interval,
-            } => WorkDeadline::end_write(runner_heartbeat_interval, runner_heartbeat_interval),
+            LoopWork::WorkerParent { beat_interval } => {
+                WorkDeadline::end_write(beat_interval, beat_interval)
+            }
         }
     }
 
     fn end_write_bound(&self) -> Duration {
         match self.loop_work {
             LoopWork::NoLoops => self.checkout_wait,
-            LoopWork::WorkerParent {
-                runner_heartbeat_interval,
-            } => runner_heartbeat_interval,
+            LoopWork::WorkerParent { beat_interval } => beat_interval,
         }
     }
 
     fn end_write_deadline_within(&self, span_left: Duration) -> WorkDeadline {
         match self.loop_work {
             LoopWork::NoLoops => WorkDeadline::caller_work(self.checkout_wait.min(span_left)),
-            LoopWork::WorkerParent {
-                runner_heartbeat_interval,
-            } => WorkDeadline::end_write(runner_heartbeat_interval, span_left),
+            LoopWork::WorkerParent { beat_interval } => {
+                WorkDeadline::end_write(beat_interval, span_left)
+            }
         }
     }
 
@@ -1954,11 +1950,11 @@ mod tests {
     }
 
     #[test]
-    fn a_worker_pool_gives_parent_work_and_end_writes_one_runner_interval() {
+    fn a_worker_pool_gives_parent_work_and_end_writes_one_beat_interval() {
         use super::super::deadline::DeadlineClass;
 
         let plan = plan_with(LoopWork::WorkerParent {
-            runner_heartbeat_interval: RUNNER_INTERVAL,
+            beat_interval: RUNNER_INTERVAL,
         });
         let parent = plan.worker_parent_work_deadline();
         assert_eq!(parent.class(), DeadlineClass::WorkerParentWork);
@@ -1980,7 +1976,7 @@ mod tests {
         use super::super::deadline::DeadlineClass;
 
         let worker = plan_with(LoopWork::WorkerParent {
-            runner_heartbeat_interval: RUNNER_INTERVAL,
+            beat_interval: RUNNER_INTERVAL,
         });
         let short = RUNNER_INTERVAL / 4;
         let within = worker.end_write_deadline_within(short);
@@ -2016,7 +2012,7 @@ mod tests {
         use super::super::deadline::DeadlineClass;
 
         let worker = plan_with(LoopWork::WorkerParent {
-            runner_heartbeat_interval: RUNNER_INTERVAL,
+            beat_interval: RUNNER_INTERVAL,
         });
         let cut = worker.worker_parent_work_deadline_within(RUNNER_INTERVAL / 4);
         assert_eq!(cut.class(), DeadlineClass::WorkerParentWork);
@@ -2053,7 +2049,7 @@ mod tests {
             (LoopWork::NoLoops, POOL_TIMEOUT),
             (
                 LoopWork::WorkerParent {
-                    runner_heartbeat_interval: RUNNER_INTERVAL,
+                    beat_interval: RUNNER_INTERVAL,
                 },
                 RUNNER_INTERVAL,
             ),

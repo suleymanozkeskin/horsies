@@ -1,0 +1,1016 @@
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use chrono::{DateTime, Utc};
+use uuid::Uuid;
+
+use super::*;
+use crate::broker::core_rows::StatementLog;
+use crate::broker::registries::{
+    register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration,
+    RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
+    TaskDeclaration, TaskKind, TaskOptionsSpec, WorkerIdentity, WorkflowDeclaration, WorkflowForm,
+    WorkflowVersionDeclaration,
+};
+use crate::db::{
+    parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionAge, ConnectionEnvironment,
+    CorePool, IdlePing, PoolPlan, PoolRole, PoolSizing, Reserve, StatementProtocol, WorkDeadline,
+};
+use crate::test_support::TestDatabase;
+use crate::worker::liveness::{write_worker_beat, BeatOutcome};
+use crate::worker::recovery::{
+    run_reaper_pass, sweep_operational_tables, ReaperPassOptions, DEFAULT_OPERATIONAL_SWEEP_BATCH,
+};
+use crate::worker::worker_state::{
+    write_worker_state_snapshot, TelemetryState, WorkerStateSnapshot,
+};
+
+fn core_pool_for(url: &str) -> CorePool {
+    let env = ConnectionEnvironment::isolated();
+    let settings = parse_connection_url(url, &env)
+        .expect("valid test url")
+        .with_connect_timeout(Duration::from_secs(5));
+    let connect = ConnectPlan::load(
+        &settings,
+        &env,
+        &crate::db::DEFAULT_SOCKET_SETTINGS,
+        ConnectPurpose::Writes,
+    )
+    .expect("connect plan");
+    let plan = PoolPlan {
+        role: PoolRole::WorkerProfile,
+        sizing: PoolSizing::new(4, Reserve::NoReserve).expect("valid sizing"),
+        checkout_wait: Duration::from_secs(5),
+        idle_ping: IdlePing::Off,
+        max_age: ConnectionAge::Unlimited,
+        protocol: StatementProtocol::PreparedPerConnection,
+    };
+    CorePool::on_checkout_runtime(plan, Arc::new(connect))
+}
+
+fn minimal_worker_request(name: &str) -> RegistrationRequest {
+    RegistrationRequest {
+        worker: WorkerIdentity {
+            pid: 1001,
+            hostname: "reaper-test-host".to_owned(),
+            process_name: name.to_owned(),
+            capabilities: vec![1],
+        },
+        prefetch_buffer: 0,
+        retention_classes: vec![],
+        error_codes: vec![],
+        queues: vec![],
+        run_limits: vec![],
+        tasks: vec![],
+        workflows: vec![],
+        workflow_versions: vec![],
+        code_schedules: vec![],
+        cluster_settings: ClusterSettingsDeclaration {
+            stored_value_limit: 1_048_576,
+            cluster_cap: None,
+            cluster_cap_stripes: None,
+            worker_snapshot_days: 7,
+            incident_record_days: 14,
+            request_record_days: 10,
+            batches_at_once: 4,
+        },
+    }
+}
+
+fn full_worker_request(name: &str) -> RegistrationRequest {
+    RegistrationRequest {
+        worker: WorkerIdentity {
+            pid: 2002,
+            hostname: "reaper-test-host".to_owned(),
+            process_name: name.to_owned(),
+            capabilities: vec![1, 2],
+        },
+        prefetch_buffer: 0,
+        retention_classes: vec![
+            RetentionClassDeclaration {
+                family: RetentionFamily::Task,
+                kind: RetentionKind::Period { days: 14 },
+            },
+            RetentionClassDeclaration {
+                family: RetentionFamily::Workflow,
+                kind: RetentionKind::Period { days: 14 },
+            },
+        ],
+        error_codes: vec![],
+        queues: vec![QueueDeclaration {
+            name: "capped-q".to_owned(),
+            priority: 50,
+            permit_limit: Some(4),
+            stripe_count: Some(2),
+        }],
+        run_limits: vec![],
+        tasks: vec![TaskDeclaration {
+            name: "task.reap".to_owned(),
+            kind: TaskKind::Queued,
+            queue_name: Some("capped-q".to_owned()),
+            execution_mode: Some(ExecutionMode::Isolated),
+            options: TaskOptionsSpec::from_encoded(b"opts".to_vec()),
+            run_limit: None,
+            published_value_names: vec![],
+        }],
+        workflows: vec![WorkflowDeclaration {
+            name: "wf.reap".to_owned(),
+            form: WorkflowForm::DurableFunction,
+            signals: vec![],
+            published_value_names: vec![],
+        }],
+        workflow_versions: vec![WorkflowVersionDeclaration {
+            workflow_name: "wf.reap".to_owned(),
+            version: 1,
+            wake_up_queue: "capped-q".to_owned(),
+            wake_up_priority: 50,
+            execution_mode: ExecutionMode::SharedAsync,
+            run_limit: None,
+            run_hooks: vec![],
+            step_definitions: vec![],
+            observed_definitions: vec![],
+            sent_definitions: vec![],
+        }],
+        code_schedules: vec![],
+        cluster_settings: ClusterSettingsDeclaration {
+            stored_value_limit: 1_048_576,
+            cluster_cap: Some(6),
+            cluster_cap_stripes: Some(2),
+            worker_snapshot_days: 7,
+            incident_record_days: 14,
+            request_record_days: 10,
+            batches_at_once: 4,
+        },
+    }
+}
+
+#[test]
+fn owner_death_tracker_judges_strictly_on_local_monotonic_clock() {
+    let mut tracker = OwnerDeathTracker::new(Duration::from_secs(10));
+    let t0 = Instant::now();
+
+    // First observation never declares anyone dead; self worker (1) is excluded.
+    assert!(tracker
+        .observe_live_workers(&[(1, 0), (2, 5), (3, 7)], t0, Some(1))
+        .is_empty());
+    assert_eq!(tracker.tracked_count(), 2);
+
+    // Before death_span: nobody stalled.
+    assert!(tracker
+        .observe_live_workers(
+            &[(1, 0), (2, 5), (3, 8)],
+            t0 + Duration::from_secs(9),
+            Some(1)
+        )
+        .is_empty());
+
+    // At t0 + 10s: worker 2 stayed at beat_count 5 for 10s (stalled);
+    // worker 3 advanced to 8 at t0 + 9s so only 1s has elapsed.
+    assert_eq!(
+        tracker.observe_live_workers(
+            &[(1, 0), (2, 5), (3, 8)],
+            t0 + Duration::from_secs(10),
+            Some(1)
+        ),
+        vec![(2, 5)]
+    );
+
+    // Worker 2 leaves live set (declared dead) -> pruned automatically.
+    assert!(tracker
+        .observe_live_workers(&[(1, 0), (3, 8)], t0 + Duration::from_secs(12), Some(1))
+        .is_empty());
+    assert_eq!(tracker.tracked_count(), 1);
+}
+
+#[tokio::test]
+async fn advancing_beat_count_never_declared_dead_across_large_db_clock_jump() {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+    let pool = core_pool_for(db.url());
+
+    let peer = register_worker(&mut client, &minimal_worker_request("peer-live"))
+        .await
+        .expect("register peer");
+    let reaper = register_worker(&mut client, &minimal_worker_request("reaper-self"))
+        .await
+        .expect("register reaper");
+
+    // Override horsies_now() with a controllable test clock table.
+    client
+        .batch_execute(
+            "CREATE TABLE horsies_test_clock (offset_by interval NOT NULL);
+             INSERT INTO horsies_test_clock VALUES ('0 seconds'::interval);
+             CREATE OR REPLACE FUNCTION horsies_now() RETURNS timestamptz
+             LANGUAGE sql STABLE PARALLEL SAFE AS $$
+                 SELECT now() + (SELECT offset_by FROM horsies_test_clock LIMIT 1)
+             $$;",
+        )
+        .await
+        .expect("install controllable horsies_now test clock");
+
+    let mut tracker = OwnerDeathTracker::new(Duration::from_millis(300));
+    let t0 = Instant::now();
+
+    let first = declare_stalled_workers_dead(
+        &pool,
+        StatementLog::Off,
+        &mut tracker,
+        t0,
+        Some(reaper.worker_id),
+    )
+    .await
+    .expect("first pass");
+    assert!(first.is_empty());
+
+    // Jump DB wall clock forward by +2 hours; peer writes beat_count = 1.
+    client
+        .execute(
+            "UPDATE horsies_test_clock SET offset_by = interval '2 hours'",
+            &[],
+        )
+        .await
+        .expect("jump DB clock +2 hours");
+
+    let beat1 = write_worker_beat(
+        &pool,
+        StatementLog::Off,
+        peer.worker_id,
+        1,
+        WorkDeadline::runner_beat(Duration::from_secs(5)),
+    )
+    .await
+    .expect("peer beat 1");
+    assert!(matches!(beat1, BeatOutcome::Alive { .. }));
+
+    // Local monotonic time is past death_span from t0, yet beat_count advanced
+    // (0 -> 1), so peer's observation timer resets and it is NOT declared dead.
+    let second = declare_stalled_workers_dead(
+        &pool,
+        StatementLog::Off,
+        &mut tracker,
+        t0 + Duration::from_millis(500),
+        Some(reaper.worker_id),
+    )
+    .await
+    .expect("second pass");
+    assert!(second.is_empty());
+
+    // Jump DB clock backward by -1 hour; peer writes beat_count = 2.
+    client
+        .execute(
+            "UPDATE horsies_test_clock SET offset_by = interval '1 hour'",
+            &[],
+        )
+        .await
+        .expect("step DB clock backward");
+    let beat2 = write_worker_beat(
+        &pool,
+        StatementLog::Off,
+        peer.worker_id,
+        2,
+        WorkDeadline::runner_beat(Duration::from_secs(5)),
+    )
+    .await
+    .expect("peer beat 2");
+    assert!(matches!(beat2, BeatOutcome::Alive { .. }));
+
+    let third = declare_stalled_workers_dead(
+        &pool,
+        StatementLog::Off,
+        &mut tracker,
+        t0 + Duration::from_millis(900),
+        Some(reaper.worker_id),
+    )
+    .await
+    .expect("third pass");
+    assert!(third.is_empty());
+
+    let dead_at: Option<DateTime<Utc>> = client
+        .query_one(
+            "SELECT dead_at FROM horsies_workers WHERE worker_id = $1",
+            &[&peer.worker_id],
+        )
+        .await
+        .expect("read dead_at")
+        .get(0);
+    assert!(dead_at.is_none(), "live beating worker must stay alive");
+}
+
+#[tokio::test]
+async fn stalled_worker_declared_dead_and_racing_beat_survives_cas() {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+    let pool = core_pool_for(db.url());
+
+    let stalled = register_worker(&mut client, &minimal_worker_request("stalled-peer"))
+        .await
+        .expect("register stalled worker");
+    let racing = register_worker(&mut client, &minimal_worker_request("racing-peer"))
+        .await
+        .expect("register racing worker");
+
+    let mut tracker = OwnerDeathTracker::new(Duration::from_millis(200));
+    let t0 = Instant::now();
+
+    assert!(
+        declare_stalled_workers_dead(&pool, StatementLog::Off, &mut tracker, t0, None)
+            .await
+            .expect("first observation")
+            .is_empty()
+    );
+
+    // Racing worker writes beat_count = 1 before the CAS pass.
+    let beat = write_worker_beat(
+        &pool,
+        StatementLog::Off,
+        racing.worker_id,
+        1,
+        WorkDeadline::runner_beat(Duration::from_secs(5)),
+    )
+    .await
+    .expect("racing worker beats");
+    assert!(matches!(beat, BeatOutcome::Alive { .. }));
+
+    // Direct stale CAS at beat_count = 0 against racing worker must affect 0 rows.
+    let stale_cas = client
+        .execute(
+            "UPDATE horsies_workers \
+             SET dead_at = greatest(horsies_now(), alive_at) \
+             WHERE worker_id = $1 AND dead_at IS NULL AND beat_count = $2",
+            &[&racing.worker_id, &0_i64],
+        )
+        .await
+        .expect("stale CAS");
+    assert_eq!(stale_cas, 0);
+
+    // Reaper pass past death_span declares ONLY the stalled worker dead.
+    let declared = declare_stalled_workers_dead(
+        &pool,
+        StatementLog::Off,
+        &mut tracker,
+        t0 + Duration::from_millis(250),
+        None,
+    )
+    .await
+    .expect("declare stalled");
+    assert_eq!(declared.len(), 1);
+    assert_eq!(declared[0].worker_id, stalled.worker_id);
+    assert_eq!(declared[0].stalled_beat_count, 0);
+
+    let row = client
+        .query_one(
+            "SELECT alive_at, dead_at FROM horsies_workers WHERE worker_id = $1",
+            &[&stalled.worker_id],
+        )
+        .await
+        .expect("read stalled row");
+    let alive_at: DateTime<Utc> = row.get(0);
+    let dead_at: Option<DateTime<Utc>> = row.get(1);
+    assert!(dead_at.expect("dead_at set") >= alive_at);
+
+    let racing_dead: Option<DateTime<Utc>> = client
+        .query_one(
+            "SELECT dead_at FROM horsies_workers WHERE worker_id = $1",
+            &[&racing.worker_id],
+        )
+        .await
+        .expect("read racing row")
+        .get(0);
+    assert!(racing_dead.is_none(), "racing worker survived");
+}
+
+#[tokio::test]
+async fn crash_resumable_reaping_releases_attempts_wake_ups_permits_and_workflow_versions() {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+    let pool = core_pool_for(db.url());
+
+    let ids = register_worker(&mut client, &full_worker_request("crash-reap-worker"))
+        .await
+        .expect("register full worker");
+    let worker_id = ids.worker_id;
+    let queue_id = ids.queues["capped-q"];
+    let queue_pool_id = ids.queue_permit_pools["capped-q"];
+    let cluster_pool_id = ids
+        .cluster_permit_pool
+        .expect("cluster permit pool created");
+    let task_name_id = ids.task_names["task.reap"];
+    let wf_version_id = ids.workflow_versions[&("wf.reap".to_owned(), 1)];
+    let attempt_route_id = ids.attempt_routes[&(queue_id, ExecutionMode::Isolated)];
+    let wake_up_route_id =
+        ids.wake_up_routes[&(queue_id, wf_version_id, ExecutionMode::SharedAsync)];
+    let task_rc_id = ids.retention_classes[&RetentionClassDeclaration {
+        family: RetentionFamily::Task,
+        kind: RetentionKind::Period { days: 14 },
+    }];
+    let wf_rc_id = ids.retention_classes[&RetentionClassDeclaration {
+        family: RetentionFamily::Workflow,
+        kind: RetentionKind::Period { days: 14 },
+    }];
+
+    // Confirm horsies_worker_workflow_versions has a row for this worker.
+    let wv_before: i64 = client
+        .query_one(
+            "SELECT count(*) FROM horsies_worker_workflow_versions WHERE worker_id = $1",
+            &[&worker_id],
+        )
+        .await
+        .expect("count workflow versions")
+        .get(0);
+    assert_eq!(wv_before, 1);
+
+    // Take 1 queue permit + 1 cluster permit for a claimed attempt (stripe 1),
+    // and 1 queue permit + 1 cluster permit for a claimed wake-up (stripe 2).
+    client
+        .execute(
+            "UPDATE horsies_queue_permit_stripes SET free = free - 1 \
+             WHERE (pool_id = $1 AND stripe IN (1, 2)) OR (pool_id = $2 AND stripe IN (1, 2))",
+            &[&queue_pool_id, &cluster_pool_id],
+        )
+        .await
+        .expect("decrement permits for claimed entries");
+
+    let task_run_id = Uuid::new_v4();
+    let wf_run_id = Uuid::new_v4();
+
+    client
+        .execute(
+            "INSERT INTO horsies_attempt_queue ( \
+                 task_run_id, workflow_run_id, limit_key_digest, due_at, arrives_at, \
+                 lease_until, claimed_at, parked_at, claim_generation, limit_wait_seq, \
+                 begun_at, stop_requested_at, deadline, route_id, worker_id, task_name_id, \
+                 run_limit_id, priority, state, attempt, claims, origin, suspect_count, \
+                 stop_cause, retention_class_id, queue_stripe, cluster_stripe \
+             ) VALUES ( \
+                 $1, NULL, NULL, horsies_now(), NULL, \
+                 horsies_now() + interval '60 seconds', horsies_now(), NULL, \
+                 nextval('horsies_claim_generation'), NULL, \
+                 NULL, NULL, NULL, $2, $3, $4, \
+                 NULL, 50, 2, 1, 1, 1, 0, \
+                 NULL, $5, 1, 1 \
+             )",
+            &[
+                &task_run_id,
+                &attempt_route_id,
+                &worker_id,
+                &task_name_id,
+                &task_rc_id,
+            ],
+        )
+        .await
+        .expect("seed claimed attempt");
+
+    client
+        .execute(
+            "INSERT INTO horsies_wake_up_queue ( \
+                 workflow_run_id, limit_key_digest, due_at, arrives_at, claimed_at, \
+                 parked_at, claim_generation, limit_wait_seq, deadline, route_id, \
+                 worker_id, run_limit_id, priority, state, retention_class_id, \
+                 queue_stripe, cluster_stripe \
+             ) VALUES ( \
+                 $1, NULL, horsies_now(), NULL, horsies_now(), \
+                 NULL, nextval('horsies_claim_generation'), NULL, NULL, $2, \
+                 $3, NULL, 50, 2, $4, \
+                 2, 2 \
+             )",
+            &[&wf_run_id, &wake_up_route_id, &worker_id, &wf_rc_id],
+        )
+        .await
+        .expect("seed claimed wake-up");
+
+    // Declare the worker dead so it enters horsies_workers_unreaped.
+    client
+        .execute(
+            "UPDATE horsies_workers \
+             SET dead_at = greatest(horsies_now(), alive_at) \
+             WHERE worker_id = $1",
+            &[&worker_id],
+        )
+        .await
+        .expect("declare worker dead");
+
+    // Pass 1 (simulating crash mid-reap with max_entries_per_step = 1):
+    // releases ONLY the claimed attempt; wake-up remains, so reaped_at stays NULL.
+    let pass1 = reap_unreaped_workers(
+        &pool,
+        StatementLog::Off,
+        ReapWorkersOptions {
+            max_workers_per_pass: 16,
+            max_entries_per_step: 1,
+        },
+        None,
+    )
+    .await
+    .expect("reap pass 1");
+    assert_eq!(pass1.workers.len(), 1);
+    assert_eq!(pass1.workers[0].claimed_attempts_released, 1);
+    assert_eq!(pass1.workers[0].claimed_wake_ups_released, 0);
+    assert_eq!(pass1.workers[0].permits_returned, 2);
+    assert_eq!(pass1.workers[0].reaped_at, None);
+    assert_eq!(pass1.workers[0].workflow_versions_deleted, 0);
+
+    // Workflow version rows must NOT be deleted before finalization.
+    let wv_mid: i64 = client
+        .query_one(
+            "SELECT count(*) FROM horsies_worker_workflow_versions WHERE worker_id = $1",
+            &[&worker_id],
+        )
+        .await
+        .expect("count workflow versions mid-reap")
+        .get(0);
+    assert_eq!(wv_mid, 1);
+
+    // Pass 2 resumes cleanly from horsies_workers_unreaped, releases the wake-up,
+    // deletes horsies_worker_workflow_versions, and commits reaped_at.
+    let pass2 = reap_unreaped_workers(
+        &pool,
+        StatementLog::Off,
+        ReapWorkersOptions {
+            max_workers_per_pass: 16,
+            max_entries_per_step: 1,
+        },
+        None,
+    )
+    .await
+    .expect("reap pass 2");
+    assert_eq!(pass2.workers.len(), 1);
+    assert_eq!(pass2.workers[0].claimed_attempts_released, 0);
+    assert_eq!(pass2.workers[0].claimed_wake_ups_released, 1);
+    assert_eq!(pass2.workers[0].permits_returned, 2);
+    assert_eq!(pass2.workers[0].workflow_versions_deleted, 1);
+    assert!(pass2.workers[0].reaped_at.is_some());
+
+    // Verify attempt returned to state 1 with all claim columns cleared.
+    let attempt_row = client
+        .query_one(
+            "SELECT state, worker_id, claimed_at, claim_generation, lease_until, \
+                    queue_stripe, cluster_stripe \
+             FROM horsies_attempt_queue WHERE task_run_id = $1",
+            &[&task_run_id],
+        )
+        .await
+        .expect("read released attempt");
+    assert_eq!(attempt_row.get::<_, i16>(0), 1);
+    assert_eq!(attempt_row.get::<_, Option<i32>>(1), None);
+    assert_eq!(attempt_row.get::<_, Option<DateTime<Utc>>>(2), None);
+    assert_eq!(attempt_row.get::<_, Option<i64>>(3), None);
+    assert_eq!(attempt_row.get::<_, Option<DateTime<Utc>>>(4), None);
+    assert_eq!(attempt_row.get::<_, Option<i16>>(5), None);
+    assert_eq!(attempt_row.get::<_, Option<i16>>(6), None);
+
+    // Verify wake-up returned to state 1 with all claim columns cleared.
+    let wake_row = client
+        .query_one(
+            "SELECT state, worker_id, claimed_at, claim_generation, queue_stripe, cluster_stripe \
+             FROM horsies_wake_up_queue WHERE workflow_run_id = $1",
+            &[&wf_run_id],
+        )
+        .await
+        .expect("read released wake-up");
+    assert_eq!(wake_row.get::<_, i16>(0), 1);
+    assert_eq!(wake_row.get::<_, Option<i32>>(1), None);
+    assert_eq!(wake_row.get::<_, Option<DateTime<Utc>>>(2), None);
+    assert_eq!(wake_row.get::<_, Option<i64>>(3), None);
+    assert_eq!(wake_row.get::<_, Option<i16>>(4), None);
+    assert_eq!(wake_row.get::<_, Option<i16>>(5), None);
+
+    // Every permit stripe must be restored back to full capacity.
+    let deficits: i64 = client
+        .query_one(
+            "SELECT count(*) FROM horsies_queue_permit_stripes WHERE free <> capacity",
+            &[],
+        )
+        .await
+        .expect("check permit stripes")
+        .get(0);
+    assert_eq!(deficits, 0);
+
+    // Workflow versions deleted and reaped_at >= dead_at.
+    let wv_after: i64 = client
+        .query_one(
+            "SELECT count(*) FROM horsies_worker_workflow_versions WHERE worker_id = $1",
+            &[&worker_id],
+        )
+        .await
+        .expect("count workflow versions after reap")
+        .get(0);
+    assert_eq!(wv_after, 0);
+
+    let worker_row = client
+        .query_one(
+            "SELECT dead_at, reaped_at FROM horsies_workers WHERE worker_id = $1",
+            &[&worker_id],
+        )
+        .await
+        .expect("read dead/reaped timestamps");
+    let dead_at: DateTime<Utc> = worker_row.get(0);
+    let reaped_at: DateTime<Utc> = worker_row.get(1);
+    assert!(reaped_at >= dead_at);
+
+    // Pass 3 is a complete no-op.
+    let pass3 = reap_unreaped_workers(
+        &pool,
+        StatementLog::Off,
+        ReapWorkersOptions::default(),
+        None,
+    )
+    .await
+    .expect("reap pass 3");
+    assert!(pass3.workers.is_empty());
+}
+
+type SeenBegunAttempts = Arc<Mutex<Vec<(Uuid, i16, Option<i16>)>>>;
+
+struct RecordingBegunReleaser {
+    seen: SeenBegunAttempts,
+}
+
+impl DeadWorkerEntryReleaser for RecordingBegunReleaser {
+    fn release_begun_attempts<'a>(
+        &'a self,
+        pool: &'a CorePool,
+        log: StatementLog,
+        worker_id: i32,
+        entries: &'a [DeadWorkerBegunAttempt],
+    ) -> Pin<Box<dyn Future<Output = Result<u64, BrokerError>> + Send + 'a>> {
+        Box::pin(async move {
+            let ids: Vec<Uuid> = entries.iter().map(|entry| entry.task_run_id).collect();
+            {
+                let mut seen = self.seen.lock().unwrap();
+                for entry in entries {
+                    seen.push((entry.task_run_id, entry.state, entry.stop_cause));
+                }
+            }
+            static DELETE_BEGUN: TypedStatement = TypedStatement::new(
+                "test_delete_begun_attempts",
+                "DELETE FROM horsies_attempt_queue \
+                 WHERE task_run_id = ANY($1) AND worker_id = $2",
+                &[ParameterType::UuidArray, ParameterType::Int4],
+            );
+            let bound = DELETE_BEGUN.bind().value(&ids).value(&worker_id).finish();
+            log.log(&DELETE_BEGUN);
+            let deleted = pool
+                .execute(
+                    CheckoutClass::Reserved,
+                    &bound,
+                    pool.worker_parent_work_deadline(),
+                )
+                .await?;
+            Ok(deleted)
+        })
+    }
+}
+
+#[tokio::test]
+async fn dead_worker_entry_releaser_handles_begun_and_stop_requested_attempts() {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+    let pool = core_pool_for(db.url());
+
+    let ids = register_worker(&mut client, &full_worker_request("begun-reap-worker"))
+        .await
+        .expect("register worker");
+    let worker_id = ids.worker_id;
+    let queue_id = ids.queues["capped-q"];
+    let task_name_id = ids.task_names["task.reap"];
+    let attempt_route_id = ids.attempt_routes[&(queue_id, ExecutionMode::Isolated)];
+    let task_rc_id = ids.retention_classes[&RetentionClassDeclaration {
+        family: RetentionFamily::Task,
+        kind: RetentionKind::Period { days: 14 },
+    }];
+
+    let begun_id = Uuid::new_v4();
+    let stop_req_id = Uuid::new_v4();
+
+    // Seed state = 3 (begun) and state = 5 (stop requested, stop_cause = 3).
+    client
+        .execute(
+            "INSERT INTO horsies_attempt_queue ( \
+                 task_run_id, workflow_run_id, limit_key_digest, due_at, arrives_at, \
+                 lease_until, claimed_at, parked_at, claim_generation, limit_wait_seq, \
+                 begun_at, stop_requested_at, deadline, route_id, worker_id, task_name_id, \
+                 run_limit_id, priority, state, attempt, claims, origin, suspect_count, \
+                 stop_cause, retention_class_id, queue_stripe, cluster_stripe \
+             ) VALUES \
+             ($1, NULL, NULL, horsies_now(), NULL, horsies_now() + interval '60 seconds', \
+              horsies_now(), NULL, nextval('horsies_claim_generation'), NULL, horsies_now(), \
+              NULL, NULL, $3, $4, $5, NULL, 50, 3, 1, 1, 1, 0, NULL, $6, NULL, NULL), \
+             ($2, NULL, NULL, horsies_now(), NULL, horsies_now() + interval '60 seconds', \
+              horsies_now(), NULL, nextval('horsies_claim_generation'), NULL, horsies_now(), \
+              horsies_now(), NULL, $3, $4, $5, NULL, 50, 5, 1, 1, 1, 0, 3, $6, NULL, NULL)",
+            &[
+                &begun_id,
+                &stop_req_id,
+                &attempt_route_id,
+                &worker_id,
+                &task_name_id,
+                &task_rc_id,
+            ],
+        )
+        .await
+        .expect("seed begun and stop-requested attempts");
+
+    client
+        .execute(
+            "UPDATE horsies_workers SET dead_at = greatest(horsies_now(), alive_at) \
+             WHERE worker_id = $1",
+            &[&worker_id],
+        )
+        .await
+        .expect("mark worker dead");
+
+    // Without a hook, reaped_at MUST remain NULL because entries remain.
+    let pass_without_hook = reap_unreaped_workers(
+        &pool,
+        StatementLog::Off,
+        ReapWorkersOptions::default(),
+        None,
+    )
+    .await
+    .expect("pass without hook");
+    assert_eq!(pass_without_hook.workers.len(), 1);
+    assert_eq!(pass_without_hook.workers[0].reaped_at, None);
+
+    // With the hook attached, both begun/stop-requested entries are handed off and reaped_at commits.
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let hook = RecordingBegunReleaser {
+        seen: Arc::clone(&seen),
+    };
+    let pass_with_hook = reap_unreaped_workers(
+        &pool,
+        StatementLog::Off,
+        ReapWorkersOptions::default(),
+        Some(&hook),
+    )
+    .await
+    .expect("pass with hook");
+    assert_eq!(pass_with_hook.workers.len(), 1);
+    assert_eq!(pass_with_hook.workers[0].begun_attempts_handled, 2);
+    assert!(pass_with_hook.workers[0].reaped_at.is_some());
+
+    let seen_entries = seen.lock().unwrap();
+    assert_eq!(seen_entries.len(), 2);
+    assert!(seen_entries.contains(&(begun_id, 3, None)));
+    assert!(seen_entries.contains(&(stop_req_id, 5, Some(3))));
+}
+
+#[tokio::test]
+async fn sweep_operational_tables_prunes_all_five_tables_and_keeps_sweep_marks_monotonic() {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+    let pool = core_pool_for(db.url());
+
+    // worker_snapshot_days = 7, incident_record_days = 14, request_record_days = 10.
+    let ids = register_worker(&mut client, &minimal_worker_request("sweep-worker"))
+        .await
+        .expect("register worker");
+    let worker_id = ids.worker_id;
+
+    let now = Utc::now();
+    let old_20d = now - chrono::Duration::days(20);
+    let old_40d = now - chrono::Duration::days(40);
+    let recent_1d = now - chrono::Duration::days(1);
+
+    // 1. horsies_worker_states: 1 old (20d > 7d) + 1 recent (1d)
+    let make_snap = |ts: DateTime<Utc>| WorkerStateSnapshot {
+        worker_id,
+        snapshot_at: Some(ts),
+        worker_started_at: old_40d,
+        memory_bytes: Some(1_024),
+        children_memory_bytes: None,
+        pid: 1001,
+        cpu_millicores: Some(100),
+        attempts_running: 0,
+        attempts_claimed: 0,
+        wake_ups_running: 0,
+        seats_isolated: 1,
+        seats_shared_async: 0,
+        seats_shared_thread: 0,
+        seats_down: 0,
+        child_process_count: 0,
+        tasks_without_body_count: 0,
+        telemetry_state: TelemetryState::Off,
+        queue_ids: vec![],
+        children: vec![],
+        tasks_without_body: vec![],
+        hostname: "sweep-host".to_owned(),
+        profile_name: None,
+    };
+    write_worker_state_snapshot(&pool, StatementLog::Off, &make_snap(old_20d))
+        .await
+        .expect("insert old worker state");
+    write_worker_state_snapshot(&pool, StatementLog::Off, &make_snap(recent_1d))
+        .await
+        .expect("insert recent worker state");
+
+    // 2. horsies_child_process_incidents: 1 old (20d > 14d) + 1 recent (1d)
+    let suspects: &[u8] = b"suspect-group";
+    client
+        .execute(
+            "INSERT INTO horsies_child_process_incidents ( \
+                 incident_id, at, worker_id, exit_value, execution_mode, exit_kind, \
+                 suspect_count, suspects \
+             ) VALUES \
+             (nextval('horsies_child_process_incident_id'), $1, $3, 9, 2, 1, 2, $4), \
+             (nextval('horsies_child_process_incident_id'), $2, $3, 9, 2, 1, 2, $4)",
+            &[&old_20d, &recent_1d, &worker_id, &suspects],
+        )
+        .await
+        .expect("seed child process incidents");
+
+    // 3. horsies_caller_commands: 1 old applied (20d > 10d), 1 recent applied (1d),
+    //    plus 1 old queued (state = 1, applied_at IS NULL) that must NOT be deleted.
+    let old_cc = Uuid::new_v4();
+    let recent_cc = Uuid::new_v4();
+    let queued_cc = Uuid::new_v4();
+    let payload: &[u8] = b"queued-cmd";
+    client
+        .execute(
+            "INSERT INTO horsies_caller_commands ( \
+                 command_id, queued_at, applied_at, kind, state, answer, payload, answer_detail \
+             ) VALUES \
+             ($1, $4, $4, 1, 2, 1, NULL, NULL), \
+             ($2, $5, $5, 1, 2, 1, NULL, NULL), \
+             ($3, $4, NULL, 1, 1, NULL, $6, NULL)",
+            &[
+                &old_cc, &recent_cc, &queued_cc, &old_20d, &recent_1d, &payload,
+            ],
+        )
+        .await
+        .expect("seed caller commands");
+
+    // 4. horsies_operator_commands: 1 old (20d > 10d) + 1 recent (1d)
+    let old_oc = Uuid::new_v4();
+    let recent_oc = Uuid::new_v4();
+    client
+        .execute(
+            "INSERT INTO horsies_operator_commands ( \
+                 command_id, subject_id, issued_by_run_id, applied_at, subject_number, \
+                 issued_by_step_seq, kind, answer, answer_detail, operator_reason \
+             ) VALUES \
+             ($1, NULL, NULL, $3, $5, NULL, 13, 1, NULL, 'old drain'), \
+             ($2, NULL, NULL, $4, $5, NULL, 13, 1, NULL, 'recent drain')",
+            &[&old_oc, &recent_oc, &old_20d, &recent_1d, &worker_id],
+        )
+        .await
+        .expect("seed operator commands");
+
+    // 5. horsies_schedule_fire_refusals: 1 old (40d > 30d) + 1 recent (1d)
+    client
+        .execute(
+            "INSERT INTO horsies_schedule_names (schedule_name_id, name) VALUES (1, 'sched.sweep')",
+            &[],
+        )
+        .await
+        .expect("seed schedule name");
+    client
+        .execute(
+            "INSERT INTO horsies_schedule_fire_refusals ( \
+                 fire_time, refused_at, schedule_name_id, skipped_before, refusal_cause \
+             ) VALUES \
+             ($1, $1, 1, 0, 2), \
+             ($2, $2, 1, 0, 2)",
+            &[&old_40d, &recent_1d],
+        )
+        .await
+        .expect("seed schedule fire refusals");
+
+    let report =
+        sweep_operational_tables(&pool, StatementLog::Off, DEFAULT_OPERATIONAL_SWEEP_BATCH)
+            .await
+            .expect("sweep operational tables");
+
+    assert_eq!(report.worker_states_deleted, 1);
+    assert_eq!(report.child_incidents_deleted, 1);
+    assert_eq!(report.caller_commands_deleted, 1);
+    assert_eq!(report.operator_commands_deleted, 1);
+    assert_eq!(report.schedule_fire_refusals_deleted, 1);
+
+    let mark1 = report
+        .caller_commands_sweep_mark
+        .expect("caller commands sweep mark set");
+    let mark2 = report
+        .operator_commands_sweep_mark
+        .expect("operator commands sweep mark set");
+    assert!(mark1 > old_20d);
+    assert!(mark2 > old_20d);
+
+    // Queued caller command (applied_at IS NULL) must still exist alongside recent applied.
+    let remaining_cc: i64 = client
+        .query_one("SELECT count(*) FROM horsies_caller_commands", &[])
+        .await
+        .expect("count remaining caller commands")
+        .get(0);
+    assert_eq!(remaining_cc, 2);
+
+    // Raising request_record_days to 365 produces an older cutoff, yet
+    // horsies_sweep_marks.deleted_below MUST stay monotonic (never decrease).
+    client
+        .execute(
+            "UPDATE horsies_cluster_settings SET request_record_days = 365",
+            &[],
+        )
+        .await
+        .expect("raise request_record_days");
+
+    let report2 =
+        sweep_operational_tables(&pool, StatementLog::Off, DEFAULT_OPERATIONAL_SWEEP_BATCH)
+            .await
+            .expect("second sweep");
+    assert_eq!(report2.caller_commands_deleted, 0);
+    assert_eq!(report2.operator_commands_deleted, 0);
+    assert!(report2.caller_commands_sweep_mark.unwrap() >= mark1);
+    assert!(report2.operator_commands_sweep_mark.unwrap() >= mark2);
+}
+
+#[tokio::test]
+async fn run_reaper_pass_combines_death_declaration_reaping_partitions_and_sweeps() {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+    let pool = core_pool_for(db.url());
+
+    let peer = register_worker(&mut client, &full_worker_request("peer-to-reap"))
+        .await
+        .expect("register peer");
+    let self_worker = register_worker(&mut client, &minimal_worker_request("reaper-runner"))
+        .await
+        .expect("register self");
+
+    let queue_id = peer.queues["capped-q"];
+    let task_name_id = peer.task_names["task.reap"];
+    let route_id = peer.attempt_routes[&(queue_id, ExecutionMode::Isolated)];
+    let task_rc_id = peer.retention_classes[&RetentionClassDeclaration {
+        family: RetentionFamily::Task,
+        kind: RetentionKind::Period { days: 14 },
+    }];
+
+    let task_run_id = Uuid::new_v4();
+    client
+        .execute(
+            "INSERT INTO horsies_attempt_queue ( \
+                 task_run_id, workflow_run_id, limit_key_digest, due_at, arrives_at, \
+                 lease_until, claimed_at, parked_at, claim_generation, limit_wait_seq, \
+                 begun_at, stop_requested_at, deadline, route_id, worker_id, task_name_id, \
+                 run_limit_id, priority, state, attempt, claims, origin, suspect_count, \
+                 stop_cause, retention_class_id, queue_stripe, cluster_stripe \
+             ) VALUES ( \
+                 $1, NULL, NULL, horsies_now(), NULL, \
+                 horsies_now() + interval '60 seconds', horsies_now(), NULL, \
+                 nextval('horsies_claim_generation'), NULL, \
+                 NULL, NULL, NULL, $2, $3, $4, \
+                 NULL, 50, 2, 1, 1, 1, 0, \
+                 NULL, $5, NULL, NULL \
+             )",
+            &[
+                &task_run_id,
+                &route_id,
+                &peer.worker_id,
+                &task_name_id,
+                &task_rc_id,
+            ],
+        )
+        .await
+        .expect("seed claimed attempt");
+
+    let mut tracker = OwnerDeathTracker::new(Duration::from_millis(100));
+    let t0 = Instant::now();
+    let options = ReaperPassOptions::default();
+
+    // First pass observes peer and initializes partition maintenance.
+    let pass1 = run_reaper_pass(
+        &pool,
+        &pool,
+        StatementLog::Off,
+        &mut tracker,
+        t0,
+        Some(self_worker.worker_id),
+        &options,
+        None,
+    )
+    .await
+    .expect("reaper pass 1");
+    assert!(pass1.declared_dead.is_empty());
+    assert!(pass1.reaped.workers.is_empty());
+    assert!(pass1.partition_maintenance.is_some());
+
+    // Second pass past death_span declares peer dead and reaps it in the same pass!
+    let pass2 = run_reaper_pass(
+        &pool,
+        &pool,
+        StatementLog::Off,
+        &mut tracker,
+        t0 + Duration::from_millis(150),
+        Some(self_worker.worker_id),
+        &options,
+        None,
+    )
+    .await
+    .expect("reaper pass 2");
+    assert_eq!(pass2.declared_dead.len(), 1);
+    assert_eq!(pass2.declared_dead[0].worker_id, peer.worker_id);
+    assert_eq!(pass2.reaped.total_reaped_workers(), 1);
+    assert_eq!(pass2.reaped.total_claimed_attempts_released(), 1);
+    assert!(pass2.partition_maintenance.is_some());
+}

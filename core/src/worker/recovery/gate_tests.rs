@@ -192,7 +192,7 @@ async fn the_timing_of_a_pool_takes_the_unit_bounds_of_the_pool() {
     let pool = worker_main_pool_for_test_url(
         lazy.url(),
         LoopWork::WorkerParent {
-            runner_heartbeat_interval: DEFAULT_RUNNER_HEARTBEAT_INTERVAL,
+            beat_interval: DEFAULT_RUNNER_HEARTBEAT_INTERVAL,
         },
         7,
     );
@@ -209,7 +209,7 @@ async fn the_timing_of_a_pool_takes_the_unit_bounds_of_the_pool() {
 async fn the_idle_bound_of_a_worker_pool_does_not_follow_pool_timeout_seconds() {
     let lazy = sql::TestPoolOptions::new().connect_lazy(&crate::test_support::server_url());
     let loops = LoopWork::WorkerParent {
-        runner_heartbeat_interval: DEFAULT_RUNNER_HEARTBEAT_INTERVAL,
+        beat_interval: DEFAULT_RUNNER_HEARTBEAT_INTERVAL,
     };
     let default = worker_main_pool_for_test_url(lazy.url(), loops, DEFAULT_POOL_TIMEOUT_SECONDS);
     let largest = worker_main_pool_for_test_url(lazy.url(), loops, u32::MAX);
