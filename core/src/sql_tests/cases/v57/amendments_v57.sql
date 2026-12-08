@@ -257,9 +257,11 @@ SELECT z57_check('K2e the first request after the move: KEY_CONFLICT; its replay
                  || ' so no replay was lost (the move comes only at the end of the one window)',
     z57_key_call(md5('k2')::uuid, md5('req 1')::uuid, interval '1 hour', horsies_now() + interval '2 hours')
     = 'KEY_CONFLICT');
-SELECT z57_check('K3 the CHECK keeps keep between 0 and 30 days',
+SELECT z57_check('K3 the CHECK accepts keep >= 0 (including > 30 days) and NULL (Once.forever), refusing negative keep',
     z57_try($q$INSERT INTO horsies_idempotency_keys VALUES (md5('kx')::uuid, uuidv7(), md5('r')::uuid, NULL,
-             interval '31 days', 1, 1, NULL)$q$) = 'REFUSE horsies_idempotency_keys_keep_range'
+             interval '31 days', 1, 1, NULL)$q$) = 'ACCEPT'
+    AND z57_try($q$INSERT INTO horsies_idempotency_keys VALUES (md5('kf')::uuid, uuidv7(), md5('r')::uuid, NULL,
+             NULL, 1, 1, NULL)$q$) = 'ACCEPT'
     AND z57_try($q$INSERT INTO horsies_idempotency_keys VALUES (md5('ky')::uuid, uuidv7(), md5('r')::uuid, NULL,
              interval '-1 second', 1, 1, NULL)$q$) = 'REFUSE horsies_idempotency_keys_keep_range');
 SELECT z57_check('K4 an ended key has its expiry and its end kind; an open key has neither (the CHECKs)',

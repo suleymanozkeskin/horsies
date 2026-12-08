@@ -29,19 +29,16 @@ use crate::catalog::{DeployCode, InvalidCallCode};
 use crate::core::codec::{check_json_text, JsonReadError, StrictJsonError};
 use crate::core::defaults::{
     BATCH_ITEM_MAXIMUM, DEFAULT_STORED_VALUE_LIMIT_BYTES, DEFINITION_NAME_MAX_BYTES,
-    DELAY_MAXIMUM_DAYS, KEY_TEXT_PLAIN_MAXIMUM, KEY_TEXT_STORED_MAXIMUM, MAX_ATTEMPTS_MAX,
-    MAX_ATTEMPTS_MIN, QUEUE_NAME_MAX_BYTES, STORED_VALUE_MAXIMUM, TRACE_CARRIER_MAXIMUM,
+    KEY_TEXT_PLAIN_MAXIMUM, KEY_TEXT_STORED_MAXIMUM, MAX_ATTEMPTS_MAX, MAX_ATTEMPTS_MIN,
+    QUEUE_NAME_MAX_BYTES, STORED_VALUE_MAXIMUM, TRACE_CARRIER_MAXIMUM,
 };
 use crate::core::task::execution::{
     check_shared_timeout, stored_execution, Execution, InvalidExecution,
 };
-use crate::core::task::{DeadlineScope, SendOnce, SEND_ONCE_MAX_KEEP_SECS};
+use crate::core::task::{DeadlineScope, SendOnce};
 use crate::core::value_codec::{
     encode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError,
 };
-
-/// Maximum future scheduling delay in seconds (`DELAY_MAXIMUM_DAYS = 365 days`).
-pub const DELAY_MAXIMUM_SECS: u64 = DELAY_MAXIMUM_DAYS as u64 * 86_400;
 
 /// When a task run becomes due to be claimed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,7 +149,7 @@ pub struct TaskSendItem {
     pub plain_input: Vec<u8>,
     pub due: TaskSendDue,
     pub deadline: Option<TaskSendDeadline>,
-    /// Optional `Once(key, keep=0..=30d)` idempotency key specification.
+    /// Optional `Once(key, keep)` or `Once.forever(key)` idempotency key specification.
     pub once: Option<SendOnce>,
     /// Run limit declared on the caller's task definition, if any.
     pub declared_run_limit: Option<DeclaredRunLimit>,
@@ -239,7 +236,8 @@ impl<'a> PrepareSendConfig<'a> {
 pub struct PreparedOnceKey {
     pub key_digest: Uuid,
     pub encoded_key_text: Vec<u8>,
-    pub keep_micros: i64,
+    /// Keep window in whole microseconds (`Some(m)` for finite `>= 0`; `None` for forever).
+    pub keep_micros: Option<i64>,
 }
 
 /// Validated, pre-digested, codec-encoded task send ready for the broker
@@ -315,9 +313,9 @@ pub enum SendValidationError {
          1..={KEY_TEXT_STORED_MAXIMUM} stored bytes"
     )]
     InvalidKey { actual_bytes: usize },
-    #[error("idempotency keep window of {keep_secs}s exceeds 0..={SEND_ONCE_MAX_KEEP_SECS}s")]
+    #[error("idempotency keep window of {keep_secs}s overflows representable interval")]
     KeyWindowOutOfRange { keep_secs: u64 },
-    #[error("delay of {delay_secs}s exceeds maximum of {DELAY_MAXIMUM_SECS}s ({DELAY_MAXIMUM_DAYS} days)")]
+    #[error("delay of {delay_secs}s overflows representable timestamp duration")]
     DueTimeOverMaximum { delay_secs: u64 },
     #[error("deadline must be strictly after due time")]
     DeadlineNotAfterDueTime,
@@ -482,7 +480,7 @@ fn prepare_single_item(
         });
     }
     if !(i16::try_from(MAX_ATTEMPTS_MIN).unwrap_or(1)
-        ..=i16::try_from(MAX_ATTEMPTS_MAX).unwrap_or(21))
+        ..=i16::try_from(MAX_ATTEMPTS_MAX).unwrap_or(i16::MAX))
         .contains(&item.max_attempts)
     {
         return Err(SendValidationError::MaxAttemptsOutOfRange {
@@ -495,9 +493,9 @@ fn prepare_single_item(
         });
     }
 
-    // Validate due delay upper bound (365 days) for relative delays.
+    // Validate relative delay fits signed duration arithmetic (no artificial upper cap).
     if let TaskSendDue::AfterDelay(delay) = item.due {
-        if delay > Duration::from_secs(DELAY_MAXIMUM_SECS) {
+        if chrono::Duration::from_std(delay).is_err() {
             return Err(SendValidationError::DueTimeOverMaximum {
                 delay_secs: delay.as_secs(),
             });
@@ -550,7 +548,7 @@ fn prepare_single_item(
     let options_fp = encode_send_options_fingerprint(item);
     let request_digest = task_request_digest(&item.task_name, &item.plain_input, &options_fp);
 
-    // 2. Validate and digest optional Once(key, keep=0..=30d), then encode key_text.
+    // 2. Validate and digest optional Once(key, keep) / Once.forever(key), then encode key_text.
     let once = match &item.once {
         None => None,
         Some(once) => {
@@ -561,10 +559,10 @@ fn prepare_single_item(
                 });
             }
             let keep = KeyKeepWindow::from_send_once(once).map_err(|err| match err {
-                KeyKeepWindowError::AboveMaximum { .. }
+                KeyKeepWindowError::MicrosOverflow
                 | KeyKeepWindowError::NotWholeMicroseconds { .. } => {
                     SendValidationError::KeyWindowOutOfRange {
-                        keep_secs: once.keep_secs,
+                        keep_secs: once.keep_secs.unwrap_or(u64::MAX),
                     }
                 }
             })?;
@@ -1291,7 +1289,7 @@ mod tests {
             prepared_plain.once.as_ref().unwrap().key_digest,
             prepared_custom.once.as_ref().unwrap().key_digest
         );
-        assert_eq!(prepared_plain.once.as_ref().unwrap().keep_micros, 0);
+        assert_eq!(prepared_plain.once.as_ref().unwrap().keep_micros, Some(0));
         // Encoded wire bytes differ between plain (0x00) and custom (0x01) headers.
         assert_eq!(prepared_plain.encoded_input[0], 0x00);
         assert_eq!(prepared_custom.encoded_input[0], 0x01);
@@ -1375,11 +1373,11 @@ mod tests {
             Some(InvalidCallCode::KeyRepeatedInBatch)
         );
 
-        // InvalidKey & KeyWindowOutOfRange
+        // InvalidKey & KeyWindowOutOfRange (overflow only; extended durations & forever accepted)
         let mut empty_key = base.clone();
         empty_key.once = Some(SendOnce {
             key: String::new(),
-            keep_secs: 0,
+            keep_secs: Some(0),
         });
         assert!(matches!(
             prepare_task_send(&empty_key, &cfg),
@@ -1389,12 +1387,31 @@ mod tests {
         let mut bad_window = base.clone();
         bad_window.once = Some(SendOnce {
             key: "ok".to_owned(),
-            keep_secs: SEND_ONCE_MAX_KEEP_SECS + 1,
+            keep_secs: Some(u64::MAX),
         });
         assert!(matches!(
             prepare_task_send(&bad_window, &cfg),
             Err(SendValidationError::KeyWindowOutOfRange { .. })
         ));
+
+        let mut forever_key = base.clone();
+        forever_key.once = Some(SendOnce::forever("forever-k").unwrap());
+        let prep_forever = prepare_task_send(&forever_key, &cfg).unwrap();
+        assert_eq!(prep_forever.once.as_ref().unwrap().keep_micros, None);
+
+        let mut ninety_day_key = base.clone();
+        ninety_day_key.once = Some(SendOnce::new("keep-90d", 90 * 86_400).unwrap());
+        let prep_90d = prepare_task_send(&ninety_day_key, &cfg).unwrap();
+        assert_eq!(
+            prep_90d.once.as_ref().unwrap().keep_micros,
+            Some(90 * 86_400 * 1_000_000)
+        );
+
+        let mut long_delay = base.clone();
+        long_delay.due = TaskSendDue::AfterDelay(Duration::from_secs(500 * 86_400));
+        long_delay.max_attempts = 32_767;
+        let prep_long = prepare_task_send(&long_delay, &cfg).unwrap();
+        assert_eq!(prep_long.max_attempts, 32_767);
 
         // DeadlineNotAfterDueTime
         let now = Utc::now();

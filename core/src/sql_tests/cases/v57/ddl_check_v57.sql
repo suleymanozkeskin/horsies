@@ -271,9 +271,9 @@ SELECT ddl_case('A', 'entry: waiting attempt that holds a queue permit', 'REFUSE
 -- Idempotency keys
 SELECT ddl_case('A', 'key: a workflow key kept with its run (window kind 2): the column window_kind is gone (one window)', 'REFUSE undefined_column:window_kind',
     $q$INSERT INTO horsies_idempotency_keys (window_kind) VALUES (2)$q$);
-SELECT ddl_case('A', 'key: a workflow key with a 90-day window (keep at most 30 days)', 'REFUSE horsies_idempotency_keys_keep_range',
+SELECT ddl_case('A', 'key: a workflow key with a 90-day window (30-day cap dropped)', 'ACCEPT',
     $q$INSERT INTO horsies_idempotency_keys VALUES (uuidv7(), uuidv7(), uuidv7(), NULL, interval '90 days', 2, 1, NULL)$q$);
-SELECT ddl_case('A', 'key: a task key with a 90-day window (keep at most 30 days)', 'REFUSE horsies_idempotency_keys_keep_range',
+SELECT ddl_case('A', 'key: a task key with a 90-day window (30-day cap dropped)', 'ACCEPT',
     $q$INSERT INTO horsies_idempotency_keys VALUES (uuidv7(), uuidv7(), uuidv7(), NULL, interval '90 days', 1, 1, NULL)$q$);
 SELECT ddl_case('A', 'key: a task key kept forever (window kind 2): the column window_kind is gone (one window)', 'REFUSE undefined_column:window_kind',
     $q$INSERT INTO horsies_idempotency_keys (window_kind) VALUES (2)$q$);
@@ -431,7 +431,7 @@ SELECT ddl_case('C', 'null: an attempt entry without its origin', 'REFUSE not_nu
     $q$INSERT INTO horsies_attempt_queue (task_run_id, workflow_run_id, due_at, lease_until, claimed_at, parked_at, claim_generation, begun_at, deadline, route_id, worker_id, task_name_id, priority, state, attempt, claims, origin, suspect_count, retention_class_id, queue_stripe, cluster_stripe, stop_requested_at, stop_cause, limit_key_digest, limit_wait_seq, run_limit_id) VALUES (uuidv7(), NULL, now(), NULL, NULL, NULL, NULL, NULL, NULL, 1, NULL, 1, 50, 1, 1, 0, NULL, 0, 1, NULL, NULL, NULL, NULL, NULL, NULL, NULL)$q$);
 SELECT ddl_case('C', 'null: an inbox step end without its outcome kind', 'REFUSE horsies_workflow_run_inbox_shape_by_kind',
     $q$INSERT INTO horsies_workflow_run_inbox VALUES (uuidv7(), 1, NULL, NULL, 4, 1, NULL, NULL, NULL, NULL)$q$);
-SELECT ddl_case('C', 'null: a key without its window (keep NOT NULL)', 'REFUSE not_null:keep',
+SELECT ddl_case('C', 'null: a key with keep NULL (Once.forever(key))', 'ACCEPT',
     $q$INSERT INTO horsies_idempotency_keys VALUES (uuidv7(), uuidv7(), uuidv7(), NULL, NULL, 1, 1, NULL)$q$);
 SELECT ddl_case('C', 'null: an ending run without its intended end', 'REFUSE horsies_workflow_runs_intended_end_by_state',
     ddl_run_sql(4, 'NULL', 'NULL', 'NULL', 'now()', '1', 'NULL', 'NULL'));
@@ -896,7 +896,7 @@ SELECT ddl_case('F', 'feed reader: maximum lag 1 minute (lower bound)', 'ACCEPT'
     $q$INSERT INTO horsies_feed_readers VALUES (5, 0, now(), interval '1 minute', 'reader-min')$q$);
 SELECT ddl_case('F', 'feed reader: maximum lag 30 seconds (below 1 minute)', 'REFUSE horsies_feed_readers_max_lag_range',
     $q$INSERT INTO horsies_feed_readers VALUES (2, 0, now(), interval '30 seconds', 'reader-b')$q$);
-SELECT ddl_case('F', 'feed reader: maximum lag 31 days (above 30 days)', 'REFUSE horsies_feed_readers_max_lag_range',
+SELECT ddl_case('F', 'feed reader: maximum lag 31 days (30-day cap dropped)', 'ACCEPT',
     $q$INSERT INTO horsies_feed_readers VALUES (3, 0, now(), interval '31 days', 'reader-c')$q$);
 SELECT ddl_case('F', 'feed reader: no maximum lag', 'REFUSE not_null:max_lag',
     $q$INSERT INTO horsies_feed_readers VALUES (4, 0, now(), NULL, 'reader-d')$q$);
@@ -1118,7 +1118,7 @@ SELECT ddl_case('G', 'run: no origin', 'REFUSE not_null:origin',
 -- the caller's window for workflow keys too
 SELECT ddl_case('G', 'key: a workflow key with a 30-day window', 'ACCEPT',
     $q$INSERT INTO horsies_idempotency_keys VALUES (uuidv7(), uuidv7(), uuidv7(), NULL, interval '30 days', 2, 1, NULL)$q$);
-SELECT ddl_case('G', 'key: a workflow key with a window of 30 days and 1 microsecond (keep)', 'REFUSE horsies_idempotency_keys_keep_range',
+SELECT ddl_case('G', 'key: a workflow key with a window of 30 days and 1 microsecond (30-day cap dropped)', 'ACCEPT',
     $q$INSERT INTO horsies_idempotency_keys VALUES (uuidv7(), uuidv7(), uuidv7(), NULL, interval '30 days 0.000001 second', 2, 1, NULL)$q$);
 
 -- seat end 23 on the three tables
@@ -1568,7 +1568,7 @@ SELECT ddl_case('H', 'run: a graph that awaits its build', 'ACCEPT',
 -- expires_at, reserve_for, subject_kind, state, window_kind.
 SELECT ddl_case('H', 'key: a window of 0', 'ACCEPT',
     $q$INSERT INTO horsies_idempotency_keys VALUES (uuidv7(), uuidv7(), uuidv7(), NULL, interval '0', 1, 1, NULL)$q$);
-SELECT ddl_case('H', 'key: a window of 31 days (keep)', 'REFUSE horsies_idempotency_keys_keep_range',
+SELECT ddl_case('H', 'key: a window of 31 days (30-day cap dropped)', 'ACCEPT',
     $q$INSERT INTO horsies_idempotency_keys VALUES (uuidv7(), uuidv7(), uuidv7(), NULL, interval '31 days', 1, 1, NULL)$q$);
 
 -- (3): a run that ended cancelled with no ending had its request delivered (CancelRequestAcceptedByCode)
@@ -1698,9 +1698,9 @@ SELECT ddl_case('I', 'run limit: 10,000 places', 'ACCEPT',
     $q$INSERT INTO horsies_run_limits VALUES (4, 10000, NULL, 1, 'many')$q$);
 SELECT ddl_case('I', 'run limit: a reuse delay of 0', 'REFUSE horsies_run_limits_reuse_range',
     $q$INSERT INTO horsies_run_limits VALUES (5, 5, interval '0', 1, 'reuse-zero')$q$);
-SELECT ddl_case('I', 'run limit: a reuse delay of 1 day (PLACE_REUSE_MAXIMUM here)', 'ACCEPT',
+SELECT ddl_case('I', 'run limit: a reuse delay of 1 day', 'ACCEPT',
     $q$INSERT INTO horsies_run_limits VALUES (6, 5, interval '1 day', 1, 'rate')$q$);
-SELECT ddl_case('I', 'run limit: a reuse delay of 1 day and 1 microsecond', 'REFUSE horsies_run_limits_reuse_range',
+SELECT ddl_case('I', 'run limit: a reuse delay of 1 day and 1 microsecond (1-day cap dropped)', 'ACCEPT',
     $q$INSERT INTO horsies_run_limits VALUES (7, 5, interval '1 day 0.000001 seconds', 1, 'rate-over')$q$);
 SELECT ddl_case('I', 'run limit: an empty name', 'REFUSE horsies_run_limits_name_length',
     $q$INSERT INTO horsies_run_limits VALUES (8, 5, NULL, 1, '')$q$);
@@ -1948,7 +1948,7 @@ SELECT ddl_case('I', '/hook target: a zero deadline', 'REFUSE horsies_hook_targe
     $q$INSERT INTO horsies_hook_targets VALUES (15, 1, NULL, interval '0', 1, 1)$q$);
 SELECT ddl_case('I', '/hook target: a negative deadline', 'REFUSE horsies_hook_targets_shape',
     $q$INSERT INTO horsies_hook_targets VALUES (16, 1, NULL, interval '-1 second', 1, 1)$q$);
-SELECT ddl_case('I', 'hook target: a deadline of 30 days and 1 microsecond (HOOK_DEADLINE_MAXIMUM 30 days here)', 'REFUSE horsies_hook_targets_shape',
+SELECT ddl_case('I', 'hook target: a deadline of 30 days and 1 microsecond (30-day cap dropped)', 'ACCEPT',
     $q$INSERT INTO horsies_hook_targets VALUES (17, 1, NULL, interval '30 days 0.000001 seconds', 1, 1)$q$);
 SELECT ddl_case('I', 'hook target: NONE with a length', 'REFUSE horsies_hook_targets_shape',
     $q$INSERT INTO horsies_hook_targets VALUES (18, 1, NULL, interval '1 hour', 1, 2)$q$);
@@ -2460,11 +2460,11 @@ SELECT ddl_case('J', 'C20 definition: a deadline after the fire time on a workfl
     $q$INSERT INTO horsies_schedule_definitions VALUES (7, NULL, uuidv7(), now(), interval '1 hour', NULL, 3, 1, NULL, 3, 1, 2, '\x00', '0 * * * *', 'UTC')$q$);
 SELECT ddl_case('J', 'C20 definition: a deadline of 0 after the fire time', 'REFUSE horsies_schedule_definitions_shape',
     $q$INSERT INTO horsies_schedule_definitions VALUES (8, NULL, uuidv7(), now(), interval '0', 1, NULL, 1, NULL, 1, 1, 1, '\x00', '0 * * * *', 'UTC')$q$);
-SELECT ddl_case('J', 'C20 definition: a deadline of 366 days after the fire time', 'REFUSE horsies_schedule_definitions_shape',
+SELECT ddl_case('J', 'C20 definition: a deadline of 366 days after the fire time (365-day cap dropped)', 'ACCEPT',
     $q$INSERT INTO horsies_schedule_definitions VALUES (9, NULL, uuidv7(), now(), interval '366 days', 1, NULL, 1, NULL, 1, 1, 1, '\x00', '0 * * * *', 'UTC')$q$);
 SELECT ddl_case('J', 'definition: a catch-up of 0', 'REFUSE horsies_schedule_definitions_shape',
     $q$INSERT INTO horsies_schedule_definitions VALUES (10, NULL, uuidv7(), now(), NULL, 1, NULL, 0, NULL, 1, 1, 1, '\x00', '0 * * * *', 'UTC')$q$);
-SELECT ddl_case('J', 'definition: a catch-up of 10,001', 'REFUSE horsies_schedule_definitions_shape',
+SELECT ddl_case('J', 'definition: a catch-up of 10,001 (10,000 cap dropped)', 'ACCEPT',
     $q$INSERT INTO horsies_schedule_definitions VALUES (11, NULL, uuidv7(), now(), NULL, 1, NULL, 10001, NULL, 1, 1, 1, '\x00', '0 * * * *', 'UTC')$q$);
 SELECT ddl_case('J', 'definition: an empty pattern', 'REFUSE horsies_schedule_definitions_shape',
     $q$INSERT INTO horsies_schedule_definitions VALUES (12, NULL, uuidv7(), now(), NULL, 1, NULL, 1, NULL, 1, 1, 1, '\x00', '', 'UTC')$q$);
@@ -2532,15 +2532,15 @@ SELECT ddl_case('J', 'output: a chunk of 65,536 bytes (OUTPUT_CHUNK_BYTES_MAXIMU
     $q$INSERT INTO horsies_task_run_output VALUES (uuidv7(), now(), 65536, 1, 1, 1, 1, decode(repeat('ab', 65536), 'hex'))$q$);
 SELECT ddl_case('J', 'output: a chunk of 65,537 bytes', 'REFUSE horsies_task_run_output_shape',
     $q$INSERT INTO horsies_task_run_output VALUES (uuidv7(), now(), 65537, 1, 1, 1, 1, decode(repeat('ab', 65537), 'hex'))$q$);
-SELECT ddl_case('J', 'output: chunk 10,001 with data (OUTPUT_CHUNKS_PER_ATTEMPT_MAXIMUM 10,000)', 'REFUSE horsies_task_run_output_shape',
+SELECT ddl_case('J', 'output: chunk 10,001 with data (10,000 chunk cap dropped)', 'ACCEPT',
     $q$INSERT INTO horsies_task_run_output VALUES (uuidv7(), now(), 1, 10001, 1, 1, 1, '\x01')$q$);
 SELECT ddl_case('J', 'output: the end marker at 10,001', 'ACCEPT',
     $q$INSERT INTO horsies_task_run_output VALUES (uuidv7(), now(), 10000, 10001, 1, 1, 2, NULL)$q$);
-SELECT ddl_case('J', 'output: number 10,002', 'REFUSE horsies_task_run_output_shape',
+SELECT ddl_case('J', 'output: number 10,002 (10,000 chunk cap dropped)', 'ACCEPT',
     $q$INSERT INTO horsies_task_run_output VALUES (uuidv7(), now(), 10000, 10002, 1, 1, 2, NULL)$q$);
-SELECT ddl_case('J', 'output: attempt 22', 'REFUSE horsies_task_run_output_shape',
+SELECT ddl_case('J', 'output: attempt 22 (smallint max 32,767)', 'ACCEPT',
     $q$INSERT INTO horsies_task_run_output VALUES (uuidv7(), now(), 1, 1, 22, 1, 1, '\x01')$q$);
-SELECT ddl_case('J', 'output: 16 MiB + 1 byte through this chunk (OUTPUT_BYTES_PER_ATTEMPT_MAXIMUM)', 'REFUSE horsies_task_run_output_shape',
+SELECT ddl_case('J', 'output: 16 MiB + 1 byte through this chunk (16 MiB attempt cap dropped; bigint)', 'ACCEPT',
     $q$INSERT INTO horsies_task_run_output VALUES (uuidv7(), now(), 16777217, 300, 1, 1, 1, '\x01')$q$);
 SELECT ddl_case('J', 'output: kind 3 (unknown)', 'REFUSE horsies_task_run_output_shape',
     $q$INSERT INTO horsies_task_run_output VALUES (uuidv7(), now(), 1, 1, 1, 1, 3, NULL)$q$);
@@ -3055,7 +3055,7 @@ SELECT ddl_case('L', 'L7 task run published value: the same task run and name ag
     $q$INSERT INTO horsies_task_run_published_values VALUES ('00000000-0000-7000-8000-000000009001', now(), 7, 9001, 2, 1, 1, '\x02')$q$);
 SELECT ddl_case('L', 'L7 task run published value: publish count 0', 'REFUSE horsies_task_run_published_values_shape',
     $q$INSERT INTO horsies_task_run_published_values VALUES (uuidv7(), now(), 7, 9001, 0, 1, 1, '\x01')$q$);
-SELECT ddl_case('L', 'L7 task run published value: attempt 22', 'REFUSE horsies_task_run_published_values_shape',
+SELECT ddl_case('L', 'L7 task run published value: attempt 22 (smallint max 32,767)', 'ACCEPT',
     $q$INSERT INTO horsies_task_run_published_values VALUES (uuidv7(), now(), 7, 9001, 1, 22, 1, '\x01')$q$);
 SELECT ddl_case('L', 'L7 task run published value: value name 0', 'REFUSE horsies_task_run_published_values_shape',
     $q$INSERT INTO horsies_task_run_published_values VALUES (uuidv7(), now(), 7, 0, 1, 1, 1, '\x01')$q$);
@@ -3091,7 +3091,7 @@ SELECT ddl_case('L', 'L9 key: open, keep 0', 'ACCEPT',
     $q$INSERT INTO horsies_idempotency_keys VALUES (uuidv7(), uuidv7(), uuidv7(), NULL, interval '0', 1, 1, NULL)$q$);
 SELECT ddl_case('L', 'L9 key: ended, keep 30 days', 'ACCEPT',
     $q$INSERT INTO horsies_idempotency_keys VALUES (uuidv7(), uuidv7(), uuidv7(), now() + interval '30 days', interval '30 days', 2, 2, 3)$q$);
-SELECT ddl_case('L', 'L9 key: keep 30 days and 1 microsecond', 'REFUSE horsies_idempotency_keys_keep_range',
+SELECT ddl_case('L', 'L9 key: keep 30 days and 1 microsecond (30-day cap dropped)', 'ACCEPT',
     $q$INSERT INTO horsies_idempotency_keys VALUES (uuidv7(), uuidv7(), uuidv7(), NULL, interval '30 days 0.000001 second', 1, 1, NULL)$q$);
 SELECT ddl_case('L', 'L9 key: a negative keep', 'REFUSE horsies_idempotency_keys_keep_range',
     $q$INSERT INTO horsies_idempotency_keys VALUES (uuidv7(), uuidv7(), uuidv7(), NULL, interval '-1 second', 1, 1, NULL)$q$);
@@ -3468,6 +3468,79 @@ SELECT ddl_case('L', 'L19 a kind 1 edge with lowest target version 1 reaches ver
         END IF;
     END $d$$q$);
 
+-- L20: lifted bounds and Once.forever checks
+-- attempt / max_attempts up to smallint max 32,767 (superseded attempts up to 32,766)
+SELECT ddl_case('L', 'L20 attempt_queue: attempt 32,767', 'ACCEPT',
+    $q$INSERT INTO horsies_attempt_queue (task_run_id, due_at, route_id, task_name_id, priority, state, attempt, claims, origin, suspect_count, retention_class_id)
+       VALUES (uuidv7(), now(), 1, 1, 50, 1, 32767, 0, 1, 0, 1)$q$);
+SELECT ddl_case('L', 'L20 attempt_queue: attempt 0 refused', 'REFUSE horsies_attempt_queue_attempt_shape',
+    $q$INSERT INTO horsies_attempt_queue (task_run_id, due_at, route_id, task_name_id, priority, state, attempt, claims, origin, suspect_count, retention_class_id)
+       VALUES (uuidv7(), now(), 1, 1, 50, 1, 0, 0, 1, 0, 1)$q$);
+SELECT ddl_case('L', 'L20 task_runs: max_attempts 32,767', 'ACCEPT',
+    $q$INSERT INTO horsies_task_runs (id, request_digest, sent_at, due_at, task_name_id, route_id, options_id, priority, max_attempts, retention_class_id, origin, invocation, input)
+       VALUES (uuidv7(), uuidv7(), now(), now(), 1, 1, 1, 50, 32767, 1, 1, 1, '\x00')$q$);
+SELECT ddl_case('L', 'L20 task_runs: max_attempts 0 refused', 'REFUSE horsies_task_runs_max_attempts_range',
+    $q$INSERT INTO horsies_task_runs (id, request_digest, sent_at, due_at, task_name_id, route_id, options_id, priority, max_attempts, retention_class_id, origin, invocation, input)
+       VALUES (uuidv7(), uuidv7(), now(), now(), 1, 1, 1, 50, 0, 1, 1, 1, '\x00')$q$);
+SELECT ddl_case('L', 'L20 task_run_ends: final_attempt 32,767', 'ACCEPT',
+    $q$INSERT INTO horsies_task_run_ends VALUES (uuidv7(), 1, now(), now(), now(), 7, 1, NULL, NULL, 1, 32767, 1, 19, NULL, 1, 1, 1, 1, NULL, '\x01', NULL)$q$);
+SELECT ddl_case('L', 'L20 task_run_ends: final_attempt 0 refused', 'REFUSE horsies_task_run_ends_attempt_range',
+    $q$INSERT INTO horsies_task_run_ends VALUES (uuidv7(), 1, now(), now(), now(), 7, 1, NULL, NULL, 1, 0, 1, 19, NULL, 1, 1, 1, 1, NULL, '\x01', NULL)$q$);
+SELECT ddl_case('L', 'L20 task_run_output: attempt 32,767', 'ACCEPT',
+    $q$INSERT INTO horsies_task_run_output VALUES (uuidv7(), now(), 1024, 1, 32767, 1, 1, '\x01')$q$);
+SELECT ddl_case('L', 'L20 task_run_output: attempt 0 refused', 'REFUSE horsies_task_run_output_shape',
+    $q$INSERT INTO horsies_task_run_output VALUES (uuidv7(), now(), 1024, 1, 0, 1, 1, '\x01')$q$);
+SELECT ddl_case('L', 'L20 task_run_published_values: attempt 32,767', 'ACCEPT',
+    $q$INSERT INTO horsies_task_run_published_values VALUES (uuidv7(), now(), 7, 9001, 1, 32767, 1, '\x01')$q$);
+SELECT ddl_case('L', 'L20 task_run_published_values: attempt 0 refused', 'REFUSE horsies_task_run_published_values_shape',
+    $q$INSERT INTO horsies_task_run_published_values VALUES (uuidv7(), now(), 7, 9001, 1, 0, 1, '\x01')$q$);
+SELECT ddl_case('L', 'L20 superseded_attempts: attempt 32,766', 'ACCEPT',
+    $q$INSERT INTO horsies_task_run_superseded_attempts VALUES (uuidv7(), now(), now(), now(), now(), 7, 1, 4, NULL, 32766, 1, 19, NULL, 1, 1, NULL, NULL)$q$);
+SELECT ddl_case('L', 'L20 superseded_attempts: attempt 32,767 refused (max superseded is 32,766)', 'REFUSE horsies_task_run_superseded_attempts_attempt_range',
+    $q$INSERT INTO horsies_task_run_superseded_attempts VALUES (uuidv7(), now(), now(), now(), now(), 7, 1, 4, NULL, 32767, 1, 19, NULL, 1, 1, NULL, NULL)$q$);
+SELECT ddl_case('L', 'L20 superseded_attempts: attempt 0 refused', 'REFUSE horsies_task_run_superseded_attempts_attempt_range',
+    $q$INSERT INTO horsies_task_run_superseded_attempts VALUES (uuidv7(), now(), now(), now(), now(), 7, 1, 4, NULL, 0, 1, 19, NULL, 1, 1, NULL, NULL)$q$);
+-- place_reuse_after > 0 (1-day cap dropped)
+SELECT ddl_case('L', 'L20 run_limits: place_reuse_after 7 days', 'ACCEPT',
+    $q$INSERT INTO horsies_run_limits VALUES (9250, 5, interval '7 days', 1, 'l20.weekly')$q$);
+SELECT ddl_case('L', 'L20 run_limits: negative place_reuse_after refused', 'REFUSE horsies_run_limits_reuse_range',
+    $q$INSERT INTO horsies_run_limits VALUES (9251, 5, interval '-1 second', 1, 'l20.neg')$q$);
+-- Once.keep >= 0 + Once.forever (keep NULL, expires_at = 'infinity' on end)
+SELECT ddl_case('L', 'L20 key: Once.forever open (keep NULL, expires_at NULL)', 'ACCEPT',
+    $q$INSERT INTO horsies_idempotency_keys VALUES (uuidv7(), uuidv7(), uuidv7(), NULL, NULL, 1, 1, NULL)$q$);
+SELECT ddl_case('L', 'L20 key: Once.forever ended (keep NULL, expires_at infinity)', 'ACCEPT',
+    $q$INSERT INTO horsies_idempotency_keys VALUES (uuidv7(), uuidv7(), uuidv7(), 'infinity'::timestamptz, NULL, 2, 2, 1)$q$);
+SELECT ddl_case('L', 'L20 key: Once.forever ended without expiry refused', 'REFUSE horsies_idempotency_keys_expiry_by_state',
+    $q$INSERT INTO horsies_idempotency_keys VALUES (uuidv7(), uuidv7(), uuidv7(), NULL, NULL, 1, 2, 1)$q$);
+SELECT ddl_case('L', 'L20 key: Once.forever open with infinity expiry refused', 'REFUSE horsies_idempotency_keys_expiry_by_state',
+    $q$INSERT INTO horsies_idempotency_keys VALUES (uuidv7(), uuidv7(), uuidv7(), 'infinity'::timestamptz, NULL, 1, 1, NULL)$q$);
+SELECT ddl_case('L', 'L20 key: keep 365 days accepted', 'ACCEPT',
+    $q$INSERT INTO horsies_idempotency_keys VALUES (uuidv7(), uuidv7(), uuidv7(), NULL, interval '365 days', 1, 1, NULL)$q$);
+SELECT ddl_case('L', 'L20 key: negative keep (-1 microsecond) refused', 'REFUSE horsies_idempotency_keys_keep_range',
+    $q$INSERT INTO horsies_idempotency_keys VALUES (uuidv7(), uuidv7(), uuidv7(), NULL, interval '-0.000001 second', 1, 1, NULL)$q$);
+-- live output bytes_through bigint, drop 10,000 chunk & 16 MiB attempt caps, keep 64 KiB chunk cap
+SELECT ddl_case('L', 'L20 output: bytes_through > int4 max (5 GiB) and seq 100,000 accepted', 'ACCEPT',
+    $q$INSERT INTO horsies_task_run_output VALUES (uuidv7(), now(), 5368709120, 100000, 1, 1, 1, '\x01')$q$);
+SELECT ddl_case('L', 'L20 output: negative bytes_through refused', 'REFUSE horsies_task_run_output_shape',
+    $q$INSERT INTO horsies_task_run_output VALUES (uuidv7(), now(), -1, 1, 1, 1, 1, '\x01')$q$);
+SELECT ddl_case('L', 'L20 output: seq 0 refused', 'REFUSE horsies_task_run_output_shape',
+    $q$INSERT INTO horsies_task_run_output VALUES (uuidv7(), now(), 1, 0, 1, 1, 1, '\x01')$q$);
+-- hook deadline_length > 0 (30-day cap dropped)
+SELECT ddl_case('L', 'L20 hook_targets: deadline_length 365 days accepted', 'ACCEPT',
+    $q$INSERT INTO horsies_hook_targets VALUES (9250, 1, NULL, interval '365 days', 1, 1)$q$);
+-- schedule deadline_after > 0, catch_up >= 1
+SELECT ddl_case('L', 'L20 schedule_names seed 9250/9251', 'ACCEPT',
+    $q$INSERT INTO horsies_schedule_names VALUES (9250, 'l20.sched.ok'), (9251, 'l20.sched.neg')$q$);
+SELECT ddl_case('L', 'L20 schedule_definitions: deadline_after 730 days and catch_up 1,000,000 accepted', 'ACCEPT',
+    $q$INSERT INTO horsies_schedule_definitions VALUES (9250, NULL, uuidv7(), now(), interval '730 days', 1, NULL, 1000000, NULL, 1, 1, 1, '\x00', '0 * * * *', 'UTC')$q$);
+SELECT ddl_case('L', 'L20 schedule_definitions: negative deadline_after refused', 'REFUSE horsies_schedule_definitions_shape',
+    $q$INSERT INTO horsies_schedule_definitions VALUES (9251, NULL, uuidv7(), now(), interval '-1 second', 1, NULL, 1, NULL, 1, 1, 1, '\x00', '0 * * * *', 'UTC')$q$);
+-- feed reader max_lag >= 1 minute (30-day cap dropped)
+SELECT ddl_case('L', 'L20 feed_readers: max_lag 365 days accepted', 'ACCEPT',
+    $q$INSERT INTO horsies_feed_readers VALUES (9250, 0, now(), interval '365 days', 'l20-reader-year')$q$);
+SELECT ddl_case('L', 'L20 feed_readers: max_lag 59 seconds refused', 'REFUSE horsies_feed_readers_max_lag_range',
+    $q$INSERT INTO horsies_feed_readers VALUES (9251, 0, now(), interval '59 seconds', 'l20-reader-short')$q$);
+
 SELECT 'DDLSUM cases=' || count(*) || ' pass=' || count(*) FILTER (WHERE pass) || ' fail=' || count(*) FILTER (WHERE NOT pass)
     || ' partA=' || count(*) FILTER (WHERE part = 'A' AND pass) || '/' || count(*) FILTER (WHERE part = 'A')
     || ' partB=' || count(*) FILTER (WHERE part = 'B' AND pass) || '/' || count(*) FILTER (WHERE part = 'B')
@@ -3843,12 +3916,12 @@ SELECT ddl_width('schedule definition: code, a task target with priority and a d
 SELECT ddl_case('W', 'w79 refused fire', 'ACCEPT',
     $q$INSERT INTO horsies_schedule_fire_refusals VALUES (now(), now(), 1, 2, 1)$q$);
 SELECT ddl_width('refused fire: the event of a fire that made no run', 'horsies_schedule_fire_refusals');
-SELECT ddl_case('W', 'w80 output chunk of 1 KiB', 'ACCEPT',
+SELECT ddl_case('W', 'w80 output chunk of 1 KiB (bytes_through bigint)', 'ACCEPT',
     $q$INSERT INTO horsies_task_run_output VALUES (uuidv7(), now(), 1024, 1, 1, 1, 1, decode(repeat('ab', 1024), 'hex'))$q$);
-SELECT ddl_width('output chunk: 1 KiB of data', 'horsies_task_run_output');
-SELECT ddl_case('W', 'w81 output end marker', 'ACCEPT',
-    $q$INSERT INTO horsies_task_run_output VALUES (uuidv7(), now(), 16777216, 9000, 1, 1, 2, NULL)$q$);
-SELECT ddl_width('output end marker: a bound was reached, no data', 'horsies_task_run_output');
+SELECT ddl_width('output chunk: 1 KiB of data (bytes_through bigint)', 'horsies_task_run_output');
+SELECT ddl_case('W', 'w81 output end marker (bytes_through bigint)', 'ACCEPT',
+    $q$INSERT INTO horsies_task_run_output VALUES (uuidv7(), now(), 5368709120, 100000, 1, 1, 2, NULL)$q$);
+SELECT ddl_width('output end marker: no data, 64-bit bytes_through', 'horsies_task_run_output');
 SELECT ddl_case('W', 'w82 wait edge', 'ACCEPT', $q$INSERT INTO horsies_workflow_version_waits VALUES (1, 1, 1, 1, NULL)$q$);
 SELECT ddl_width('wait edge: kind 1 to a task name, lowest_target_version NULL', 'horsies_workflow_version_waits');
 SELECT ddl_case('W', 'w82b wait edge: kind 1 to a workflow with its lowest target version', 'ACCEPT',
@@ -3952,5 +4025,9 @@ SELECT ddl_case('W', 'w113 worker 9002 for the version row', 'ACCEPT',
 SELECT ddl_case('W', 'w114 worker version: version 1 served by worker 9002', 'ACCEPT',
     $q$INSERT INTO horsies_worker_workflow_versions VALUES (1, 9002)$q$);
 SELECT ddl_width('worker version: one version that a live worker serves', 'horsies_worker_workflow_versions');
+TRUNCATE horsies_idempotency_keys;
+SELECT ddl_case('W', 'w115 idempotency key: Once.forever ended (keep NULL, expires_at infinity)', 'ACCEPT',
+    $q$INSERT INTO horsies_idempotency_keys VALUES (uuidv7(), uuidv7(), uuidv7(), 'infinity'::timestamptz, NULL, 1, 2, 1)$q$);
+SELECT ddl_width('idempotency key: Once.forever ended (keep NULL, expires_at infinity)', 'horsies_idempotency_keys');
 SELECT 'DDLWIDTH ' || label || ': ' || bytes || ' bytes' AS ddlwidth FROM ddl_widths ORDER BY n;
 SELECT 'DDLWIDTH cases_ok=' || count(*) FILTER (WHERE pass) || '/' || count(*) FROM ddl_results WHERE part = 'W';

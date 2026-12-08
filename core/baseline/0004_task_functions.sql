@@ -924,7 +924,7 @@ BEGIN
         WHERE t.id = v_deleted.task_run_id
           AND t.retention_class_id = v_deleted.retention_class_id;
 
-        IF v_deleted.attempt < least(coalesce(v_max_attempts, 1::smallint), 21::smallint) THEN
+        IF v_deleted.attempt < least(coalesce(v_max_attempts, 1::smallint), 32767::smallint) THEN
             v_do_retry := true;
         END IF;
     END IF;
@@ -1146,7 +1146,10 @@ BEGIN
         UPDATE horsies_idempotency_keys
         SET state = 2,
             end_kind = v_outcome,
-            expires_at = v_ended_at + keep
+            expires_at = CASE
+                WHEN keep IS NULL THEN 'infinity'::timestamptz
+                ELSE v_ended_at + keep
+            END
         WHERE key_digest = v_key_digest
           AND subject_id = v_deleted.task_run_id
           AND subject_kind = 1

@@ -21,7 +21,7 @@ use crate::worker::retry::{admit_retry, read_stored_options, RetryAdmission, Sto
 const WORKER_CRASHED: &str = "WORKER_CRASHED";
 
 /// The most attempts of a task: the first run and [`MAX_RETRIES`] retries
-/// (the `attempt BETWEEN 1 AND 21` check of the attempt table).
+/// (the `attempt BETWEEN 1 AND 32767` check of the attempt table).
 pub const MAX_ATTEMPTS: u32 = MAX_RETRIES + 1;
 
 /// The number of attempts of a task that retries a crash, from 2 (the first

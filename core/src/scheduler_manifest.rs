@@ -102,8 +102,8 @@ impl ManifestValue for CheckIntervalSeconds {
     });
 }
 
-/// The most slots that one fire of a catch-up schedule sends: 1 to 10,000
-/// (Python `TaskSchedule.max_catch_up_runs`, `Field(ge=1, le=10000)`).
+/// The most slots that one fire of a catch-up schedule sends (`>= 1`, up to
+/// PostgreSQL `integer` storage ceiling).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(transparent)]
 pub struct CatchUpRuns(pub BoundedU32<MAX_CATCH_UP_RUNS_MIN, MAX_CATCH_UP_RUNS_MAX>);

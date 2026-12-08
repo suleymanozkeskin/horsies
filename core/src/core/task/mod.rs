@@ -49,7 +49,7 @@ pub use result_blocks::{
 pub use seat_relay::SeatRelayCode;
 pub use send_types::{
     DeadlineScope, EnqueueFailureCause, SendOnce, SendOnceError, SentKey, TaskSendError,
-    TaskSendErrorCode, TaskSendPayload, TaskSendResult, SEND_ONCE_MAX_KEEP_SECS,
+    TaskSendErrorCode, TaskSendPayload, TaskSendResult,
 };
 
 #[cfg(test)]
@@ -104,9 +104,17 @@ mod model_tests {
             }
         ));
 
-        let max_fixed = RetryConfig::fixed(vec![1; 20], vec!["CUSTOM_ERR".to_owned()]).unwrap();
-        assert_eq!(max_fixed.max_attempts(), 21);
-        assert!(RetryConfig::fixed(vec![1; 21], vec!["CUSTOM_ERR".to_owned()]).is_err());
+        let max_fixed = RetryConfig::fixed(
+            vec![1; options::MAX_RETRIES as usize],
+            vec!["CUSTOM_ERR".to_owned()],
+        )
+        .unwrap();
+        assert_eq!(max_fixed.max_attempts(), MAX_MAX_ATTEMPTS);
+        assert!(RetryConfig::fixed(
+            vec![1; options::MAX_RETRIES as usize + 1],
+            vec!["CUSTOM_ERR".to_owned()]
+        )
+        .is_err());
 
         assert_eq!(
             RetryConfig::fixed(vec![1], vec![]),
@@ -124,13 +132,15 @@ mod model_tests {
         .is_err());
 
         assert!(RetryConfig::exponential(2, 1, 0, None, vec!["E".to_owned()]).is_err());
-        assert!(RetryConfig::exponential(2, 22, 0, None, vec!["E".to_owned()]).is_err());
-        let exp = RetryConfig::exponential(2, 21, 25, Some(60), vec!["E".to_owned()]).unwrap();
-        assert_eq!(exp.max_attempts(), 21);
+        assert!(RetryConfig::exponential(2, 0, 0, None, vec!["E".to_owned()]).is_err());
+        let exp = RetryConfig::exponential(2, MAX_MAX_ATTEMPTS, 25, Some(60), vec!["E".to_owned()])
+            .unwrap();
+        assert_eq!(exp.max_attempts(), MAX_MAX_ATTEMPTS);
         assert!(check_max_attempts(1).is_ok());
         assert!(check_max_attempts(21).is_ok());
+        assert!(check_max_attempts(MAX_MAX_ATTEMPTS).is_ok());
         assert!(check_max_attempts(0).is_err());
-        assert!(check_max_attempts(22).is_err());
+        assert!(check_max_attempts(-1).is_err());
     }
 
     #[test]
@@ -165,12 +175,26 @@ mod model_tests {
         assert!(!InvocationKind::DatabaseStep.uses_attempt_queue());
 
         let zero = SendOnce::new("order-123", 0).unwrap();
-        assert_eq!(zero.keep_secs, 0);
-        let max = SendOnce::new("k".repeat(255), SEND_ONCE_MAX_KEEP_SECS).unwrap();
-        assert_eq!(max.keep_secs, SEND_ONCE_MAX_KEEP_SECS);
+        assert_eq!(zero.keep_secs, Some(0));
+        assert!(!zero.is_forever());
+
+        let ninety_days = 90 * 86_400;
+        let long = SendOnce::new("k".repeat(255), ninety_days).unwrap();
+        assert_eq!(long.keep_secs, Some(ninety_days));
+        assert!(!long.is_forever());
+
+        let forever = SendOnce::forever("order-forever").unwrap();
+        assert_eq!(forever.keep_secs, None);
+        assert!(forever.is_forever());
+
         assert!(SendOnce::new("", 0).is_err());
         assert!(SendOnce::new("k".repeat(256), 0).is_err());
-        assert!(SendOnce::new("ok", SEND_ONCE_MAX_KEEP_SECS + 1).is_err());
+        assert!(SendOnce::forever("").is_err());
+        assert!(SendOnce::forever("k".repeat(256)).is_err());
+        assert_eq!(
+            SendOnce::new("ok", u64::MAX),
+            Err(SendOnceError::KeepOverflow { actual: u64::MAX })
+        );
     }
 
     #[test]

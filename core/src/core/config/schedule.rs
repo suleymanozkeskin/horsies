@@ -13,11 +13,11 @@ use crate::manifest_schema::IntBound;
 // and the schema of the pattern text (`manifest_schema::SCHEDULE_PATTERN`)
 // read them.
 
-/// The length of an interval, in whole seconds: 1 second to 365 days.
+/// The length of an interval, in whole seconds (`>= 1` second, no upper cap).
 pub const INTERVAL_EVERY_SECONDS: IntBound = IntBound {
     name: "INTERVAL_EVERY_SECONDS",
     min: 1,
-    max: 365 * SECONDS_PER_DAY,
+    max: u64::MAX,
 };
 
 /// The seconds of one day.
@@ -196,8 +196,8 @@ pub enum Weekday {
     Sunday,
 }
 
-/// Run a task every `every`: a length of time in whole seconds, 1 second to
-/// 365 days ([`INTERVAL_EVERY_SECONDS`]).
+/// Run a task every `every`: a length of time in whole seconds (`>= 1` second,
+/// [`INTERVAL_EVERY_SECONDS`]).
 ///
 /// The text form (a config file, the scheduler manifest) is
 /// `{"every": "<ISO 8601 duration>"}` with days, hours, minutes and seconds
@@ -207,27 +207,26 @@ pub enum Weekday {
 /// with a refusal that names the field `every` and the text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, horsies_core_derive::ManifestSchema)]
 pub struct IntervalSchedule {
-    /// The length of the interval, in whole seconds (1 second to 365 days).
+    /// The length of the interval, in whole seconds (`>= 1` second).
     #[manifest_schema(int_bound = INTERVAL_EVERY_SECONDS)]
     pub every: Duration,
 }
 
 impl IntervalSchedule {
-    /// Check that `every` is a whole number of seconds inside
-    /// [`INTERVAL_EVERY_SECONDS`]. Pure.
+    /// Check that `every` is a whole number of seconds `>= 1`
+    /// ([`INTERVAL_EVERY_SECONDS`]). Pure.
     ///
     /// Errors: the field, the cause and the value, as text.
     pub fn validate(&self) -> Result<(), String> {
         let seconds = self.every.as_secs();
         match (
             self.every.subsec_nanos(),
-            (INTERVAL_EVERY_SECONDS.min..=INTERVAL_EVERY_SECONDS.max).contains(&seconds),
+            seconds >= INTERVAL_EVERY_SECONDS.min,
         ) {
             (0, true) => Ok(()),
             (0, false) => Err(format!(
-                "IntervalSchedule every must be between {} and {} seconds (1 second to 365 \
-                 days), got {seconds} seconds",
-                INTERVAL_EVERY_SECONDS.min, INTERVAL_EVERY_SECONDS.max,
+                "IntervalSchedule every must be at least {} second, got {seconds} seconds",
+                INTERVAL_EVERY_SECONDS.min,
             )),
             (_, _) => Err(format!(
                 "IntervalSchedule every must be a whole number of seconds, got {}: schedules \
@@ -401,7 +400,7 @@ fn section_seconds(
 /// The length that an interval text gives: `P[nD][T[nH][nM][nS]]` with
 /// whole numbers. Pure.
 ///
-/// It checks the form only: a length of zero or above 365 days parses, and
+/// It checks the form only: a length of zero parses, and
 /// [`IntervalSchedule::validate`] refuses it.
 ///
 /// Errors: [`IntervalTextRefused`], with the text.
@@ -1353,7 +1352,7 @@ impl ScheduleConfig {
     /// - Individual schedule patterns are valid (interval length, hourly/monthly ranges,
     ///   weekly weekday uniqueness)
     /// - Each timezone is an IANA name
-    /// - Each `max_catch_up_runs` is between 1 and 10,000 (Python `Field(ge=1, le=10000)`)
+    /// - Each `max_catch_up_runs` is at least 1 (up to PostgreSQL `integer` storage ceiling)
     pub fn errors(&self) -> Vec<String> {
         let mut errors = Vec::new();
 
@@ -1407,11 +1406,11 @@ impl ScheduleConfig {
     }
 }
 
-/// Smallest `TaskSchedule::max_catch_up_runs` (Python `Field(ge=1)`).
+/// Smallest `TaskSchedule::max_catch_up_runs` (`>= 1`).
 pub const MAX_CATCH_UP_RUNS_MIN: u32 = 1;
 
-/// Largest `TaskSchedule::max_catch_up_runs` (Python `Field(le=10000)`).
-pub const MAX_CATCH_UP_RUNS_MAX: u32 = 10_000;
+/// Largest `TaskSchedule::max_catch_up_runs` (PostgreSQL `integer` storage ceiling).
+pub const MAX_CATCH_UP_RUNS_MAX: u32 = i32::MAX as u32;
 
 fn default_check_interval() -> u32 {
     DEFAULT_SCHEDULE_CHECK_INTERVAL_SECONDS
@@ -1436,25 +1435,21 @@ mod tests {
             INTERVAL_EVERY_SECONDS.min,
             90,
             SECONDS_PER_DAY,
-            INTERVAL_EVERY_SECONDS.max,
+            365 * SECONDS_PER_DAY,
+            730 * SECONDS_PER_DAY,
         ] {
             assert_eq!(every_seconds(seconds).validate(), Ok(()), "{seconds}");
         }
-        assert_eq!(INTERVAL_EVERY_SECONDS.max, 31_536_000);
+        assert_eq!(INTERVAL_EVERY_SECONDS.max, u64::MAX);
     }
 
     #[test]
-    fn an_interval_of_zero_or_above_365_days_is_refused() {
-        for seconds in [0, INTERVAL_EVERY_SECONDS.max + 1] {
-            let error = every_seconds(seconds).validate().unwrap_err();
-            assert_eq!(
-                error,
-                format!(
-                    "IntervalSchedule every must be between 1 and 31536000 seconds (1 second to \
-                     365 days), got {seconds} seconds"
-                ),
-            );
-        }
+    fn an_interval_of_zero_is_refused() {
+        let error = every_seconds(0).validate().unwrap_err();
+        assert_eq!(
+            error,
+            "IntervalSchedule every must be at least 1 second, got 0 seconds"
+        );
     }
 
     #[test]
@@ -1479,7 +1474,8 @@ mod tests {
             (SECONDS_PER_DAY, "P1D"),
             (SECONDS_PER_DAY + 7_200, "P1DT2H"),
             (SECONDS_PER_DAY + 1, "P1DT1S"),
-            (INTERVAL_EVERY_SECONDS.max, "P365D"),
+            (365 * SECONDS_PER_DAY, "P365D"),
+            (730 * SECONDS_PER_DAY, "P730D"),
             (0, "PT0S"),
         ];
         for (seconds, text) in texts {
@@ -1491,7 +1487,16 @@ mod tests {
 
     #[test]
     fn the_interval_text_reads_back_to_its_length() {
-        for seconds in [1, 59, 61, 3_599, 3_661, 90_061, INTERVAL_EVERY_SECONDS.max] {
+        for seconds in [
+            1,
+            59,
+            61,
+            3_599,
+            3_661,
+            90_061,
+            365 * SECONDS_PER_DAY,
+            730 * SECONDS_PER_DAY,
+        ] {
             let every = Duration::from_secs(seconds);
             assert_eq!(parse_interval_text(&interval_text(every)), Ok(every));
         }
@@ -2921,11 +2926,14 @@ mod tests {
         )
     }
 
-    /// Python `test_schedule_models.py::test_max_catch_up_runs_validation`:
-    /// `max_catch_up_runs` is between 1 and 10,000.
     #[test]
     fn max_catch_up_runs_validation() {
-        for accepted in [MAX_CATCH_UP_RUNS_MIN, MAX_CATCH_UP_RUNS_MAX] {
+        for accepted in [
+            MAX_CATCH_UP_RUNS_MIN,
+            50_000,
+            1_000_000,
+            MAX_CATCH_UP_RUNS_MAX,
+        ] {
             let config = ScheduleConfig::new(vec![
                 interval_schedule("bounded").max_catch_up_runs(accepted)
             ]);

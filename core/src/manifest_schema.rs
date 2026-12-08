@@ -1281,7 +1281,7 @@ mod tests {
         );
         assert_eq!(
             (INTERVAL_EVERY_SECONDS.min, INTERVAL_EVERY_SECONDS.max),
-            (1, 31_536_000)
+            (1, u64::MAX)
         );
         assert_eq!(
             SCHEDULE_PATTERN

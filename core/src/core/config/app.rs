@@ -8,7 +8,7 @@ use super::broker::{PostgresConfig, PostgresConfigError};
 use super::no_member_after_the_tag;
 use super::outage_tolerance::{OutageLimit, OutageTolerance};
 use super::payload::PayloadPolicy;
-use super::queue::{CustomQueueConfig, QueueMode, DEFAULT_QUEUE_NAME};
+use super::queue::{Cap, CapError, CustomQueueConfig, QueueMode, DEFAULT_QUEUE_NAME};
 use super::recovery::{RecoveryConfig, RecoveryConfigError};
 use super::resilience::WorkerResilienceConfig;
 use super::retention::RetentionConfig;
@@ -167,6 +167,26 @@ impl ClusterCapSetting {
         match self {
             Self::ClusterCap { tasks } => Some(tasks),
             Self::NoClusterCap => None,
+        }
+    }
+}
+
+impl From<Cap> for ClusterCapSetting {
+    fn from(cap: Cap) -> Self {
+        match cap {
+            Cap::Unlimited => Self::NoClusterCap,
+            Cap::AtMost(tasks) => Self::ClusterCap { tasks: tasks.get() },
+        }
+    }
+}
+
+impl TryFrom<ClusterCapSetting> for Cap {
+    type Error = CapError;
+
+    fn try_from(setting: ClusterCapSetting) -> Result<Self, Self::Error> {
+        match setting {
+            ClusterCapSetting::NoClusterCap => Ok(Self::Unlimited),
+            ClusterCapSetting::ClusterCap { tasks } => Self::at_most(tasks),
         }
     }
 }

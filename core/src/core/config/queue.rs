@@ -1,4 +1,100 @@
+use std::fmt;
+use std::num::NonZeroU32;
+
 use serde::{Deserialize, Serialize};
+
+/// Validation error constructing a [`Cap`] concurrency limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum CapError {
+    /// A finite concurrency cap must be at least 1 (`NonZeroU32`).
+    #[error("concurrency cap must be at least 1, got 0")]
+    Zero,
+}
+
+/// Concurrency cap for a queue or cluster permit pool.
+///
+/// Uses an explicit named variant ([`Cap::Unlimited`]) rather than `None` to
+/// express "no concurrency cap", paired with [`Cap::AtMost`] for a positive
+/// permit limit (`>= 1`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Cap {
+    /// No concurrency cap (`horsies_queues.permit_cap_kind = 1` /
+    /// `horsies_cluster_settings.cluster_cap IS NULL`).
+    #[default]
+    Unlimited,
+    /// At most `n` (`>= 1`) attempts claimed or running at once.
+    AtMost(NonZeroU32),
+}
+
+impl Cap {
+    /// Construct a finite concurrency cap of at most `limit` (`>= 1`).
+    ///
+    /// Returns [`CapError::Zero`] when `limit == 0`.
+    pub const fn at_most(limit: u32) -> Result<Self, CapError> {
+        match NonZeroU32::new(limit) {
+            Some(n) => Ok(Self::AtMost(n)),
+            None => Err(CapError::Zero),
+        }
+    }
+
+    /// Returns `true` when this cap is [`Cap::Unlimited`].
+    pub const fn is_unlimited(self) -> bool {
+        matches!(self, Self::Unlimited)
+    }
+
+    /// Returns the finite permit limit (`Some(n)`), or `None` for [`Cap::Unlimited`].
+    pub const fn limit(self) -> Option<u32> {
+        match self {
+            Self::Unlimited => None,
+            Self::AtMost(n) => Some(n.get()),
+        }
+    }
+}
+
+impl fmt::Display for Cap {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unlimited => f.write_str("unlimited"),
+            Self::AtMost(n) => write!(f, "{n}"),
+        }
+    }
+}
+
+impl From<Cap> for Option<u32> {
+    fn from(cap: Cap) -> Self {
+        cap.limit()
+    }
+}
+
+impl TryFrom<Option<u32>> for Cap {
+    type Error = CapError;
+
+    fn try_from(value: Option<u32>) -> Result<Self, Self::Error> {
+        match value {
+            None => Ok(Self::Unlimited),
+            Some(n) => Self::at_most(n),
+        }
+    }
+}
+
+impl From<Option<NonZeroU32>> for Cap {
+    fn from(value: Option<NonZeroU32>) -> Self {
+        match value {
+            None => Self::Unlimited,
+            Some(n) => Self::AtMost(n),
+        }
+    }
+}
+
+impl From<Cap> for Option<NonZeroU32> {
+    fn from(cap: Cap) -> Self {
+        match cap {
+            Cap::Unlimited => None,
+            Cap::AtMost(n) => Some(n),
+        }
+    }
+}
 
 /// The name of the one queue of [`QueueMode::Default`].
 pub const DEFAULT_QUEUE_NAME: &str = "default";
@@ -314,5 +410,45 @@ mod tests {
         let error = serde_json::from_str::<CustomQueueConfig>(r#"{"name": "a", "prio": 2}"#)
             .expect_err("an unknown key must be refused");
         assert!(error.to_string().contains("unknown field"), "{error}");
+    }
+
+    #[test]
+    fn cap_constructors_conversions_and_serde_round_trip() {
+        assert_eq!(Cap::default(), Cap::Unlimited);
+        assert!(Cap::Unlimited.is_unlimited());
+        assert_eq!(Cap::Unlimited.limit(), None);
+        assert_eq!(Cap::Unlimited.to_string(), "unlimited");
+
+        let ten = Cap::at_most(10).unwrap();
+        assert!(!ten.is_unlimited());
+        assert_eq!(ten.limit(), Some(10));
+        assert_eq!(ten.to_string(), "10");
+        assert_eq!(Cap::at_most(0), Err(CapError::Zero));
+
+        // Option<u32> <-> Cap conversions.
+        assert_eq!(Option::<u32>::from(Cap::Unlimited), None);
+        assert_eq!(Option::<u32>::from(ten), Some(10));
+        assert_eq!(Cap::try_from(None::<u32>), Ok(Cap::Unlimited));
+        assert_eq!(Cap::try_from(Some(10_u32)), Ok(ten));
+        assert_eq!(Cap::try_from(Some(0_u32)), Err(CapError::Zero));
+
+        // Option<NonZeroU32> <-> Cap conversions.
+        let nz = NonZeroU32::new(7).unwrap();
+        assert_eq!(Cap::from(None::<NonZeroU32>), Cap::Unlimited);
+        assert_eq!(Cap::from(Some(nz)), Cap::AtMost(nz));
+        assert_eq!(Option::<NonZeroU32>::from(Cap::Unlimited), None);
+        assert_eq!(Option::<NonZeroU32>::from(Cap::AtMost(nz)), Some(nz));
+
+        // JSON round-trip and zero refusal.
+        let unlimited_json = serde_json::to_string(&Cap::Unlimited).unwrap();
+        assert_eq!(unlimited_json, "\"unlimited\"");
+        assert_eq!(
+            serde_json::from_str::<Cap>(&unlimited_json).unwrap(),
+            Cap::Unlimited
+        );
+        let finite_json = serde_json::to_string(&ten).unwrap();
+        assert_eq!(finite_json, r#"{"at_most":10}"#);
+        assert_eq!(serde_json::from_str::<Cap>(&finite_json).unwrap(), ten);
+        assert!(serde_json::from_str::<Cap>(r#"{"at_most":0}"#).is_err());
     }
 }

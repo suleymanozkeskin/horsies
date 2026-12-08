@@ -1899,3 +1899,117 @@ async fn takeover_refuses_run_limit_conflict_and_cluster_cap_with_prefetch_write
         RegistrationError::TaskRunLimitConflict { .. }
     ));
 }
+
+#[tokio::test]
+async fn registration_accepts_extended_reuse_hook_deadline_schedule_deadline_and_catch_up() {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+
+    let task_rc = RetentionClassDeclaration {
+        family: RetentionFamily::Task,
+        kind: RetentionKind::Period { days: 14 },
+    };
+    let next_fire = Utc.with_ymd_and_hms(2026, 12, 8, 12, 0, 0).unwrap();
+    let weekly_reuse = Duration::from_secs(7 * 86_400);
+    let ninety_day_hook = Duration::from_secs(90 * 86_400);
+    let four_hundred_day_deadline = Duration::from_secs(400 * 86_400);
+
+    let mut req = empty_request("extended-bounds-worker");
+    req.retention_classes.push(task_rc);
+    req.queues.push(uncapped_queue("default", 50));
+    req.run_limits.push(RunLimitDeclaration {
+        name: "lim.weekly_reuse".to_owned(),
+        initial_max_open: 4,
+        place_reuse_after: Some(weekly_reuse),
+        when_full: RunLimitWhenFull::Wait,
+    });
+    let mut task = queued_task("task.long_bounds", "default", ExecutionMode::Isolated);
+    task.run_limit = Some(RunLimitBinding {
+        limit_name: "lim.weekly_reuse".to_owned(),
+        scope: RunLimitScope::WholeLimit,
+    });
+    req.tasks.push(task);
+    req.workflows
+        .push(simple_workflow("wf.long_hook", WorkflowForm::Graph));
+    let mut wv = simple_version("wf.long_hook", 1, "default", ExecutionMode::Isolated);
+    let hook = HookTargetSpec::Task {
+        task_name: "task.long_bounds".to_owned(),
+        deadline_length: Some(ninety_day_hook),
+    };
+    wv.run_hooks.push(hook.clone());
+    req.workflow_versions.push(wv);
+    req.code_schedules.push(CodeScheduleDeclaration {
+        name: "sched.large_catchup".to_owned(),
+        target: ScheduleTargetSpec::Task {
+            task_name: "task.long_bounds".to_owned(),
+            priority: Some(50),
+            deadline_after: Some(four_hundred_day_deadline),
+        },
+        retention_class: task_rc,
+        pattern: "*/5 * * * *".to_owned(),
+        time_zone: "UTC".to_owned(),
+        catch_up: 50_000,
+        input: b"\x01{}".to_vec(),
+        request_digest: Uuid::new_v4(),
+        next_fire_at: next_fire,
+        config_hash: [0x33; 32],
+    });
+
+    let ids = register_worker(&mut client, &req)
+        .await
+        .expect("extended durations and catch_up register cleanly");
+
+    let reuse_secs: f64 = client
+        .query_one(
+            "SELECT EXTRACT(EPOCH FROM place_reuse_after)::double precision \
+             FROM horsies_run_limits WHERE run_limit_id = $1",
+            &[&ids.run_limits["lim.weekly_reuse"]],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(reuse_secs as u64, weekly_reuse.as_secs());
+
+    let hook_secs: f64 = client
+        .query_one(
+            "SELECT EXTRACT(EPOCH FROM deadline_length)::double precision \
+             FROM horsies_hook_targets WHERE hook_target_id = $1",
+            &[&ids.hook_targets[&hook]],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(hook_secs as u64, ninety_day_hook.as_secs());
+
+    let sched_row = client
+        .query_one(
+            "SELECT catch_up, EXTRACT(EPOCH FROM deadline_after)::double precision \
+             FROM horsies_schedule_definitions WHERE schedule_name_id = $1",
+            &[&ids.schedule_names["sched.large_catchup"]],
+        )
+        .await
+        .unwrap();
+    assert_eq!(sched_row.get::<_, i32>(0), 50_000);
+    assert_eq!(
+        sched_row.get::<_, f64>(1) as u64,
+        four_hundred_day_deadline.as_secs()
+    );
+
+    // Non-positive catch_up and non-positive hook/schedule durations remain refused.
+    let mut bad_catchup = req.clone();
+    bad_catchup.code_schedules[0].catch_up = 0;
+    assert!(matches!(
+        validate_registration_request(&bad_catchup),
+        Err(RegistrationError::InvalidDeclaration(_))
+    ));
+
+    let mut bad_hook = req.clone();
+    bad_hook.workflow_versions[0].run_hooks = vec![HookTargetSpec::Task {
+        task_name: "task.long_bounds".to_owned(),
+        deadline_length: Some(Duration::ZERO),
+    }];
+    assert!(matches!(
+        validate_registration_request(&bad_hook),
+        Err(RegistrationError::InvalidDeclaration(_))
+    ));
+}

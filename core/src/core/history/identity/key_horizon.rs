@@ -21,7 +21,6 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::core::config::retention::EnqueueRetention;
-use crate::core::defaults::KEY_WINDOW_MAXIMUM_DAYS;
 use crate::core::error::{HorsiesError, HorsiesErrorCode};
 use crate::manifest_schema::{IntBound, ManifestValue, ValueType};
 
@@ -31,9 +30,8 @@ const MICROS_PER_HOUR: u64 = 60 * MICROS_PER_MINUTE;
 const MICROS_PER_DAY: u64 = 24 * MICROS_PER_HOUR;
 const NANOS_PER_MICRO: u32 = 1_000;
 
-/// The longest key horizon, in days: bounded by `KEY_WINDOW_MAXIMUM_DAYS` (30 days),
-/// decoupled from the maximum finite retention period.
-pub const KEY_HORIZON_MAX_DAYS: u16 = KEY_WINDOW_MAXIMUM_DAYS;
+/// The longest legacy manifest key horizon, in days (30 days).
+pub const KEY_HORIZON_MAX_DAYS: u16 = 30;
 
 /// The shortest key horizon, in microseconds: the resolution of the stored
 /// `interval`.
@@ -367,67 +365,88 @@ pub fn check_key_horizon(
     }
 }
 
-/// Validation failure building a [`KeyKeepWindow`] (`0..=30 days`).
+/// Validation failure building a [`KeyKeepWindow`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum KeyKeepWindowError {
     /// The keep window has a sub-microsecond component that PostgreSQL
     /// `interval` cannot preserve without truncation.
     #[error("key keep window {value:?} must be a whole number of microseconds")]
     NotWholeMicroseconds { value: Duration },
-    /// The keep window exceeds [`KEY_HORIZON_MAX_DAYS`] days (30 days).
-    #[error(
-        "key keep window of {value_micros} microseconds exceeds maximum of \
-         {KEY_HORIZON_MAX_DAYS} days ({KEY_HORIZON_MAX_MICROS} microseconds)"
-    )]
-    AboveMaximum { value_micros: u64 },
+    /// The keep window overflows the signed 64-bit microsecond interval bound.
+    #[error("key keep window microseconds overflow i64")]
+    MicrosOverflow,
 }
 
-/// How long an idempotency key (`Once(key, keep)`) remains active after its
-/// subject run ends: whole microseconds in `0..=30 days`.
+/// How long an idempotency key (`Once(key, keep)` or `Once.forever(key)`)
+/// remains active after its subject run ends.
 ///
-/// Unlike legacy [`KeyHorizon`], `0` is valid: the key prevents duplicates
-/// while the run is open and expires immediately upon run end.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct KeyKeepWindow(u64);
+/// - [`KeyKeepWindow::For`] holds a finite duration in whole microseconds
+///   (`0..=i64::MAX`, with no artificial upper cap). `0` is valid: the key
+///   prevents duplicates while the run is open and expires immediately upon
+///   run end.
+/// - [`KeyKeepWindow::Forever`] keeps the key indefinitely (`keep IS NULL`,
+///   closing with `expires_at = 'infinity'`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum KeyKeepWindow {
+    /// Finite keep duration in whole microseconds (`0..=i64::MAX`).
+    For(u64),
+    /// Keep the key indefinitely (`keep IS NULL`, closing with `expires_at = 'infinity'`).
+    Forever,
+}
+
+impl Default for KeyKeepWindow {
+    fn default() -> Self {
+        Self::ZERO
+    }
+}
 
 impl KeyKeepWindow {
     /// Zero keep window: deduplicate only while the run is open.
-    pub const ZERO: Self = Self(0);
+    pub const ZERO: Self = Self::For(0);
 
-    /// Maximum keep window (30 days).
-    pub const MAX: Self = Self(KEY_HORIZON_MAX_MICROS);
+    /// Forever keep window: key never expires after run end (`expires_at = 'infinity'`).
+    pub const fn forever() -> Self {
+        Self::Forever
+    }
 
-    /// Construct a keep window from whole microseconds (`0..=30 days`).
+    /// Whether this keep window is [`KeyKeepWindow::Forever`].
+    pub const fn is_forever(self) -> bool {
+        matches!(self, Self::Forever)
+    }
+
+    /// Construct a finite keep window from whole microseconds (`0..=i64::MAX`).
     pub const fn from_micros(count: u64) -> Result<Self, KeyKeepWindowError> {
-        match count <= KEY_HORIZON_MAX_MICROS {
-            true => Ok(Self(count)),
-            false => Err(KeyKeepWindowError::AboveMaximum {
-                value_micros: count,
-            }),
+        match count <= i64::MAX as u64 {
+            true => Ok(Self::For(count)),
+            false => Err(KeyKeepWindowError::MicrosOverflow),
         }
     }
 
-    /// Construct a keep window from whole seconds (`0..=30 days`).
+    /// Construct a finite keep window from whole seconds (`0` or positive, fitting `i64` micros).
     pub const fn from_seconds(count: u64) -> Result<Self, KeyKeepWindowError> {
-        Self::from_micros(count.saturating_mul(MICROS_PER_SECOND))
+        match count.checked_mul(MICROS_PER_SECOND) {
+            Some(micros) => Self::from_micros(micros),
+            None => Err(KeyKeepWindowError::MicrosOverflow),
+        }
     }
 
-    /// Construct a keep window from whole days (`0..=30 days`).
+    /// Construct a finite keep window from whole days (`0` or positive, fitting `i64` micros).
     pub const fn from_days(count: u64) -> Result<Self, KeyKeepWindowError> {
-        Self::from_micros(count.saturating_mul(MICROS_PER_DAY))
+        match count.checked_mul(MICROS_PER_DAY) {
+            Some(micros) => Self::from_micros(micros),
+            None => Err(KeyKeepWindowError::MicrosOverflow),
+        }
     }
 
-    /// Construct a keep window from a [`Duration`] (whole microseconds, `0..=30 days`).
+    /// Construct a finite keep window from a [`Duration`] (whole microseconds, fitting `i64`).
     pub const fn from_duration(value: Duration) -> Result<Self, KeyKeepWindowError> {
         if !value.subsec_nanos().is_multiple_of(NANOS_PER_MICRO) {
             return Err(KeyKeepWindowError::NotWholeMicroseconds { value });
         }
         let micros = value.as_micros();
-        match micros > u64::MAX as u128 {
-            true => Err(KeyKeepWindowError::AboveMaximum {
-                value_micros: u64::MAX,
-            }),
-            false => Self::from_micros(micros as u64),
+        match micros > i64::MAX as u128 {
+            true => Err(KeyKeepWindowError::MicrosOverflow),
+            false => Ok(Self::For(micros as u64)),
         }
     }
 
@@ -435,28 +454,41 @@ impl KeyKeepWindow {
     pub const fn from_send_once(
         once: &crate::core::task::SendOnce,
     ) -> Result<Self, KeyKeepWindowError> {
-        Self::from_seconds(once.keep_secs)
+        match once.keep_secs {
+            None => Ok(Self::Forever),
+            Some(secs) => Self::from_seconds(secs),
+        }
     }
 
-    /// Keep window in whole microseconds.
-    pub const fn micros(self) -> u64 {
-        self.0
+    /// Keep window in whole microseconds, or `None` for [`KeyKeepWindow::Forever`].
+    pub const fn micros(self) -> Option<u64> {
+        match self {
+            Self::For(count) => Some(count),
+            Self::Forever => None,
+        }
     }
 
-    /// Keep window in whole microseconds as `i64` for SQL interval binding.
-    pub const fn micros_as_i64(self) -> i64 {
-        self.0 as i64
+    /// Keep window in whole microseconds as `Option<i64>` for SQL interval binding
+    /// (`None` binds `NULL`, storing `keep IS NULL`).
+    pub const fn micros_as_i64(self) -> Option<i64> {
+        match self {
+            Self::For(count) => Some(count as i64),
+            Self::Forever => None,
+        }
     }
 
-    /// Keep window as a [`Duration`].
-    pub const fn as_duration(self) -> Duration {
-        Duration::from_micros(self.0)
+    /// Keep window as a [`Duration`], or `None` for [`KeyKeepWindow::Forever`].
+    pub const fn as_duration(self) -> Option<Duration> {
+        match self {
+            Self::For(count) => Some(Duration::from_micros(count)),
+            Self::Forever => None,
+        }
     }
 }
 
 impl From<KeyHorizon> for KeyKeepWindow {
     fn from(horizon: KeyHorizon) -> Self {
-        Self(horizon.micros())
+        Self::For(horizon.micros())
     }
 }
 
@@ -666,8 +698,11 @@ mod tests {
     }
 
     #[test]
-    fn key_keep_window_accepts_zero_through_thirty_days_and_send_once() {
-        assert_eq!(KeyKeepWindow::ZERO.micros(), 0);
+    fn key_keep_window_accepts_zero_extended_finite_and_forever() {
+        assert_eq!(KeyKeepWindow::ZERO.micros(), Some(0));
+        assert_eq!(KeyKeepWindow::ZERO.micros_as_i64(), Some(0));
+        assert_eq!(KeyKeepWindow::ZERO.as_duration(), Some(Duration::ZERO));
+        assert!(!KeyKeepWindow::ZERO.is_forever());
         assert_eq!(KeyKeepWindow::from_micros(0), Ok(KeyKeepWindow::ZERO));
         assert_eq!(KeyKeepWindow::from_seconds(0), Ok(KeyKeepWindow::ZERO));
         assert_eq!(KeyKeepWindow::from_days(0), Ok(KeyKeepWindow::ZERO));
@@ -675,31 +710,52 @@ mod tests {
             KeyKeepWindow::from_duration(Duration::ZERO),
             Ok(KeyKeepWindow::ZERO)
         );
-        assert_eq!(KeyKeepWindow::from_days(30), Ok(KeyKeepWindow::MAX));
-        assert_eq!(KeyKeepWindow::MAX.micros_as_i64(), 2_592_000_000_000);
+
+        let ninety_days = KeyKeepWindow::from_days(90).unwrap();
+        assert_eq!(ninety_days.micros(), Some(90 * MICROS_PER_DAY));
+        assert_eq!(
+            ninety_days.micros_as_i64(),
+            Some((90 * MICROS_PER_DAY) as i64)
+        );
+        assert_eq!(
+            ninety_days.as_duration(),
+            Some(Duration::from_secs(90 * 86_400))
+        );
+
+        let forever = KeyKeepWindow::forever();
+        assert!(forever.is_forever());
+        assert_eq!(forever.micros(), None);
+        assert_eq!(forever.micros_as_i64(), None);
+        assert_eq!(forever.as_duration(), None);
 
         let once_zero = crate::core::task::SendOnce::new("k-zero", 0).unwrap();
         assert_eq!(
             KeyKeepWindow::from_send_once(&once_zero),
             Ok(KeyKeepWindow::ZERO)
         );
-        let once_max =
-            crate::core::task::SendOnce::new("k-max", crate::SEND_ONCE_MAX_KEEP_SECS).unwrap();
+        let once_90d = crate::core::task::SendOnce::new("k-90d", 90 * 86_400).unwrap();
+        assert_eq!(KeyKeepWindow::from_send_once(&once_90d), Ok(ninety_days));
+        let once_forever = crate::core::task::SendOnce::forever("k-forever").unwrap();
         assert_eq!(
-            KeyKeepWindow::from_send_once(&once_max),
-            Ok(KeyKeepWindow::MAX)
+            KeyKeepWindow::from_send_once(&once_forever),
+            Ok(KeyKeepWindow::Forever)
         );
 
         assert_eq!(
-            KeyKeepWindow::from_micros(KEY_HORIZON_MAX_MICROS + 1),
-            Err(KeyKeepWindowError::AboveMaximum {
-                value_micros: KEY_HORIZON_MAX_MICROS + 1,
-            })
+            KeyKeepWindow::from_micros(i64::MAX as u64 + 1),
+            Err(KeyKeepWindowError::MicrosOverflow)
+        );
+        assert_eq!(
+            KeyKeepWindow::from_seconds(u64::MAX),
+            Err(KeyKeepWindowError::MicrosOverflow)
         );
         assert!(matches!(
             KeyKeepWindow::from_duration(Duration::from_nanos(500)),
             Err(KeyKeepWindowError::NotWholeMicroseconds { .. })
         ));
-        assert_eq!(KeyKeepWindow::from(days(7)).micros(), days(7).micros());
+        assert_eq!(
+            KeyKeepWindow::from(days(7)).micros(),
+            Some(days(7).micros())
+        );
     }
 }

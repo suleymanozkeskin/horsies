@@ -41,8 +41,7 @@ use crate::broker::pools::OpenPools;
 use crate::broker::run_limits::arrive_due_state7_for_key;
 use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
 use crate::core::defaults::{
-    BATCH_ITEM_MAXIMUM, DELAY_MAXIMUM_DAYS, LOCK_NS_LIMIT_KEY, MAX_CLIENT_CLOCK_SKEW_SECS,
-    STORED_VALUE_MAXIMUM,
+    BATCH_ITEM_MAXIMUM, LOCK_NS_LIMIT_KEY, MAX_CLIENT_CLOCK_SKEW_SECS, STORED_VALUE_MAXIMUM,
 };
 use crate::core::history::enqueue::{
     PreparedTaskSend, PreparedTaskSendBatch, SendValidationError, TaskSendDeadline, TaskSendDue,
@@ -191,8 +190,11 @@ static LOCK_CONFLICTING_KEYS: TypedStatement = TypedStatement::new(
          request_digest, \
          state, \
          end_kind, \
-         expires_at, \
-         horsies_clock_timestamp() AS clock_now \
+         CASE WHEN expires_at IS NOT NULL AND isfinite(expires_at) \
+              THEN expires_at \
+              ELSE NULL \
+         END AS expires_at, \
+         (state = 1 OR (state = 2 AND expires_at IS NOT NULL AND horsies_clock_timestamp() < expires_at)) AS still_active \
      FROM horsies_idempotency_keys \
      WHERE key_digest = ANY($1::uuid[]) \
      ORDER BY key_digest \
@@ -788,7 +790,6 @@ async fn send_items_in_tx(
         .min(STORED_VALUE_MAXIMUM as usize);
 
     let max_skew = ChronoDuration::seconds(MAX_CLIENT_CLOCK_SKEW_SECS as i64);
-    let max_due_at = db_now + ChronoDuration::days(i64::from(DELAY_MAXIMUM_DAYS));
 
     let mut total_stored_bytes: usize = 0;
     let mut resolved_times: Vec<ResolvedTiming> = Vec::with_capacity(items.len());
@@ -844,17 +845,18 @@ async fn send_items_in_tx(
                         delay_secs: delay.as_secs(),
                     }
                 })?;
-                db_now + delta
+                match db_now.checked_add_signed(delta) {
+                    Some(ts) => ts,
+                    None => {
+                        roll_back(tx, deadline).await?;
+                        return Err(SendValidationError::DueTimeOverMaximum {
+                            delay_secs: delay.as_secs(),
+                        }
+                        .into());
+                    }
+                }
             }
         };
-        if due_at > max_due_at {
-            roll_back(tx, deadline).await?;
-            return Err(SendTaskError::DueTimeOverMaximum {
-                item_index: idx,
-                due_at,
-                max_due_at,
-            });
-        }
         let is_delayed = due_at > db_now;
 
         let (resolved_deadline, deadline_scope) = match item.deadline {
@@ -881,7 +883,10 @@ async fn send_items_in_tx(
                 }
                 let delta = ChronoDuration::from_std(duration)
                     .map_err(|_| SendValidationError::DeadlineNotAfterDueTime)?;
-                let instant = due_at + delta;
+                let Some(instant) = due_at.checked_add_signed(delta) else {
+                    roll_back(tx, deadline).await?;
+                    return Err(SendValidationError::DeadlineNotAfterDueTime.into());
+                };
                 if instant <= due_at {
                     roll_back(tx, deadline).await?;
                     return Err(SendTaskError::DeadlineNotAfterDueTime {
@@ -1291,7 +1296,7 @@ async fn send_items_in_tx(
         let mut ins_digests = Vec::with_capacity(keyed_by_digest.len());
         let mut ins_subjects = Vec::with_capacity(keyed_by_digest.len());
         let mut ins_requests = Vec::with_capacity(keyed_by_digest.len());
-        let mut ins_keeps = Vec::with_capacity(keyed_by_digest.len());
+        let mut ins_keeps: Vec<Option<i64>> = Vec::with_capacity(keyed_by_digest.len());
         for (&digest, &idx) in &keyed_by_digest {
             let item = &items[idx];
             if let Some(once) = &item.once {
@@ -1345,7 +1350,7 @@ async fn send_items_in_tx(
             let mut move_digests: Vec<Uuid> = Vec::new();
             let mut move_subjects: Vec<Uuid> = Vec::new();
             let mut move_requests: Vec<Uuid> = Vec::new();
-            let mut move_keeps: Vec<i64> = Vec::new();
+            let mut move_keeps: Vec<Option<i64>> = Vec::new();
 
             for row in &locked_rows {
                 let digest: Uuid =
@@ -1360,25 +1365,21 @@ async fn send_items_in_tx(
                     column(row, &LOCK_CONFLICTING_KEYS, "end_kind").map_err(BrokerError::from)?;
                 let expires_at: Option<DateTime<Utc>> =
                     column(row, &LOCK_CONFLICTING_KEYS, "expires_at").map_err(BrokerError::from)?;
-                let clock_now: DateTime<Utc> =
-                    column(row, &LOCK_CONFLICTING_KEYS, "clock_now").map_err(BrokerError::from)?;
+                let still_active: bool = column(row, &LOCK_CONFLICTING_KEYS, "still_active")
+                    .map_err(BrokerError::from)?;
 
                 let Some(&idx) = keyed_by_digest.get(&digest) else {
                     continue;
                 };
                 let item = &items[idx];
-                let still_active = match key_state {
-                    1 => true,
-                    2 => expires_at.is_some_and(|exp| clock_now < exp),
-                    other => {
-                        roll_back(tx, deadline).await?;
-                        return Err(BrokerError::RowDecode(RowDecodeError::Shape {
-                            statement: LOCK_CONFLICTING_KEYS.name(),
-                            reason: format!("unknown idempotency key state {other}"),
-                        })
-                        .into());
-                    }
-                };
+                if !matches!(key_state, 1 | 2) {
+                    roll_back(tx, deadline).await?;
+                    return Err(BrokerError::RowDecode(RowDecodeError::Shape {
+                        statement: LOCK_CONFLICTING_KEYS.name(),
+                        reason: format!("unknown idempotency key state {key_state}"),
+                    })
+                    .into());
+                }
 
                 if still_active {
                     if existing_request == item.request_digest {
@@ -2457,24 +2458,35 @@ mod tests {
             Some(DeployCode::ClientClockSkewTooLarge)
         );
 
-        // 2. Delay > 365 days refused on DB clock.
-        let mut far_item = TaskSendItem::new("plain_task", fx.period_14d_class, b"far".to_vec());
-        far_item.due = TaskSendDue::At(now + ChronoDuration::days(366));
-        let prep_far = prepare_task_send(&far_item, &cfg).unwrap();
-        let far_err = send_task(
+        // 2. Long future delays (> 365 days) commit cleanly without artificial cap.
+        let mut far_at = TaskSendItem::new("plain_task", fx.period_14d_class, b"far-at".to_vec());
+        far_at.due = TaskSendDue::At(now + ChronoDuration::days(500));
+        let prep_far_at = prepare_task_send(&far_at, &cfg).unwrap();
+        let far_at_ans = send_task(
             &fx.core,
             StatementLog::Off,
             None,
-            &prep_far,
+            &prep_far_at,
             SendMode::Fresh,
         )
         .await
-        .unwrap_err();
-        assert!(matches!(far_err, SendTaskError::DueTimeOverMaximum { .. }));
-        assert_eq!(
-            far_err.invalid_call_code(),
-            Some(InvalidCallCode::DueTimeOverMaximum)
-        );
+        .expect("500-day absolute due_at commits cleanly");
+        assert!(matches!(far_at_ans.item, SendItemOutcome::Sent { .. }));
+
+        let mut far_delay =
+            TaskSendItem::new("plain_task", fx.period_14d_class, b"far-delay".to_vec());
+        far_delay.due = TaskSendDue::AfterDelay(Duration::from_secs(500 * 86_400));
+        let prep_far_delay = prepare_task_send(&far_delay, &cfg).unwrap();
+        let far_delay_ans = send_task(
+            &fx.core,
+            StatementLog::Off,
+            None,
+            &prep_far_delay,
+            SendMode::Fresh,
+        )
+        .await
+        .expect("500-day relative delay commits cleanly");
+        assert!(matches!(far_delay_ans.item, SendItemOutcome::Sent { .. }));
 
         // 3. Deadline <= due_at refused on DB clock.
         let mut bad_dl = TaskSendItem::new("plain_task", fx.period_14d_class, b"dl".to_vec());
@@ -2556,5 +2568,199 @@ mod tests {
                 kept_until: None,
             }
         );
+    }
+
+    #[tokio::test]
+    async fn once_forever_closes_at_infinity_replays_after_leaf_drop_and_100y_and_90d_keep_works() {
+        let fx = TaskSendFixture::new().await;
+        let cfg = PrepareSendConfig::default();
+
+        // --- Part A: Once.forever(key) ---
+        let mut forever_item = TaskSendItem::new(
+            "plain_task",
+            fx.period_14d_class,
+            br#"{"forever":true}"#.to_vec(),
+        );
+        forever_item.once = Some(SendOnce::forever("order-forever-key").unwrap());
+        let prep_forever = prepare_task_send(&forever_item, &cfg).unwrap();
+        assert_eq!(prep_forever.once.as_ref().unwrap().keep_micros, None);
+        let forever_digest = prep_forever.once.as_ref().unwrap().key_digest;
+
+        let ans_forever = send_task(
+            &fx.core,
+            StatementLog::Off,
+            None,
+            &prep_forever,
+            SendMode::Fresh,
+        )
+        .await
+        .expect("Once.forever send commits");
+        let forever_id = match ans_forever.item {
+            SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
+            other => panic!("expected Sent, got {other:?}"),
+        };
+
+        // Open key row has keep IS NULL and expires_at IS NULL.
+        let open_row = sql::query(
+            "SELECT state, keep IS NULL AS keep_is_null, expires_at IS NULL AS exp_is_null \
+             FROM horsies_idempotency_keys WHERE key_digest = $1",
+        )
+        .bind(forever_digest)
+        .fetch_one(&fx.pool)
+        .await
+        .expect("inspect open forever key");
+        assert_eq!(open_row.get::<_, i16>("state"), 1);
+        assert!(open_row.get::<_, bool>("keep_is_null"));
+        assert!(open_row.get::<_, bool>("exp_is_null"));
+
+        // End via horsies_end_task_run -> expires_at = 'infinity'::timestamptz.
+        fx.end_task_run_completed(forever_id, fx.period_14d_class)
+            .await;
+
+        let closed_row = sql::query(
+            "SELECT state, end_kind, keep IS NULL AS keep_is_null, \
+                    expires_at = 'infinity'::timestamptz AS exp_is_inf \
+             FROM horsies_idempotency_keys WHERE key_digest = $1",
+        )
+        .bind(forever_digest)
+        .fetch_one(&fx.pool)
+        .await
+        .expect("inspect closed forever key");
+        assert_eq!(closed_row.get::<_, i16>("state"), 2);
+        assert_eq!(closed_row.get::<_, Option<i16>>("end_kind"), Some(1));
+        assert!(closed_row.get::<_, bool>("keep_is_null"));
+        assert!(closed_row.get::<_, bool>("exp_is_inf"));
+
+        // --- Part B: Once(key, keep = 90 days) ---
+        let ninety_days = 90 * 86_400_u64;
+        let mut item90 =
+            TaskSendItem::new("plain_task", fx.period_14d_class, br#"{"k":90}"#.to_vec());
+        item90.once = Some(SendOnce::new("order-keep-90d", ninety_days).unwrap());
+        let prep90 = prepare_task_send(&item90, &cfg).unwrap();
+        let ans90 = send_task(&fx.core, StatementLog::Off, None, &prep90, SendMode::Fresh)
+            .await
+            .expect("90-day keep send commits");
+        let id90 = match ans90.item {
+            SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
+            other => panic!("expected Sent, got {other:?}"),
+        };
+        fx.end_task_run_completed(id90, fx.period_14d_class).await;
+
+        // Close and drop the 14d fact leaf (day +2 close, day +17 drop).
+        fx.advance_clock(Duration::from_secs(2 * 86_400)).await;
+        let close_report =
+            close_eligible_ranges(&fx.core, StatementLog::Off, &CloseOptions::default())
+                .await
+                .expect("close eligible ranges");
+        assert!(close_report.closed_count() >= 1);
+
+        fx.advance_clock(Duration::from_secs(15 * 86_400)).await;
+        let drop_report = drop_expired_ranges(&fx.core, StatementLog::Off, &DropOptions::default())
+            .await
+            .expect("drop expired ranges");
+        assert!(
+            drop_report.fact_outcomes.iter().any(|o| matches!(
+                o,
+                crate::core::history::outcomes::RangeDropOutcome::Dropped { .. }
+                    | crate::core::history::outcomes::RangeDropOutcome::FinalizedAndDropped { .. }
+            )),
+            "expected 14d fact leaf to drop: {:?}",
+            drop_report.fact_outcomes
+        );
+
+        // At day +60 (43 more days): 90d key still replays from key row after leaf drop!
+        fx.advance_clock(Duration::from_secs(43 * 86_400)).await;
+        fx.ensure_coverage_now().await;
+        let mut item90_day60 = item90.clone();
+        item90_day60.task_run_id = Some(fx.mint_id_at_db_now().await);
+        let prep90_day60 = prepare_task_send(&item90_day60, &cfg).unwrap();
+        let ans90_day60 = send_task(
+            &fx.core,
+            StatementLog::Off,
+            None,
+            &prep90_day60,
+            SendMode::Fresh,
+        )
+        .await
+        .expect("90-day key replays at day 60");
+        assert!(matches!(
+            ans90_day60.item,
+            SendItemOutcome::Replayed {
+                task_run_id,
+                end_kind: Some(1),
+                kept_until: Some(_),
+            } if task_run_id == id90
+        ));
+
+        // At day +91 (31 more days): 90d key expires and moves cleanly to a new run.
+        fx.advance_clock(Duration::from_secs(31 * 86_400)).await;
+        fx.ensure_coverage_now().await;
+        let mut item90_day91 = item90.clone();
+        item90_day91.plain_input = br#"{"k":91}"#.to_vec();
+        item90_day91.task_run_id = Some(fx.mint_id_at_db_now().await);
+        let prep90_day91 = prepare_task_send(&item90_day91, &cfg).unwrap();
+        let ans90_day91 = send_task(
+            &fx.core,
+            StatementLog::Off,
+            None,
+            &prep90_day91,
+            SendMode::Fresh,
+        )
+        .await
+        .expect("90-day key moves after day 91");
+        assert!(matches!(
+            ans90_day91.item,
+            SendItemOutcome::Sent { task_run_id, .. } if task_run_id != id90
+        ));
+
+        // Advance clock by 100 years! Once.forever STILL replays end_kind = Some(1)
+        // from the key row AND refuses conflicting requests with KeyConflict!
+        fx.advance_clock(Duration::from_secs(100 * 365 * 86_400))
+            .await;
+        fx.ensure_coverage_now().await;
+
+        let mut forever_replay = forever_item.clone();
+        forever_replay.task_run_id = Some(fx.mint_id_at_db_now().await);
+        let prep_forever_replay = prepare_task_send(&forever_replay, &cfg).unwrap();
+        let ans_forever_replay = send_task(
+            &fx.core,
+            StatementLog::Off,
+            None,
+            &prep_forever_replay,
+            SendMode::Fresh,
+        )
+        .await
+        .expect("Once.forever replays even after leaf drop and 100 years");
+        assert_eq!(
+            ans_forever_replay.item,
+            SendItemOutcome::Replayed {
+                task_run_id: forever_id,
+                end_kind: Some(1),
+                kept_until: None,
+            }
+        );
+
+        let mut forever_conflict = forever_item.clone();
+        forever_conflict.plain_input = br#"{"forever":false}"#.to_vec();
+        forever_conflict.task_run_id = Some(fx.mint_id_at_db_now().await);
+        let prep_forever_conflict = prepare_task_send(&forever_conflict, &cfg).unwrap();
+        let conflict_err = send_task(
+            &fx.core,
+            StatementLog::Off,
+            None,
+            &prep_forever_conflict,
+            SendMode::Fresh,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            conflict_err,
+            SendTaskError::KeyConflict {
+                existing_task_run_id,
+                existing_end_kind: Some(1),
+                kept_until: None,
+                ..
+            } if existing_task_run_id == forever_id
+        ));
     }
 }

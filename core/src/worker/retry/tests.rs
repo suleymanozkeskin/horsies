@@ -342,10 +342,10 @@ fn a_policy_outside_its_rule_refuses_the_run_and_cannot_retry() {
             "retry_for": ["X"]}"#,
         r#"{"max_retries": 2, "intervals_seconds": [1, 2], "backoff_strategy": "exponential",
             "jitter": false, "retry_for": ["X"]}"#,
-        // max_retries 1..=20, max_delay_seconds positive, no extra keys.
+        // max_retries 1..=32766, max_delay_seconds positive, no extra keys.
         r#"{"max_retries": 0, "intervals_seconds": [1], "backoff_strategy": "exponential",
             "jitter": false, "retry_for": ["X"]}"#,
-        r#"{"max_retries": 21, "intervals_seconds": [1], "backoff_strategy": "exponential",
+        r#"{"max_retries": 32767, "intervals_seconds": [1], "backoff_strategy": "exponential",
             "jitter": false, "retry_for": ["X"]}"#,
         r#"{"max_retries": 1, "intervals_seconds": [1], "backoff_strategy": "exponential",
             "jitter": false, "max_delay_seconds": 0, "retry_for": ["X"]}"#,
@@ -622,13 +622,14 @@ fn exponential_backoff_doubles_the_base_interval() {
 #[test]
 fn the_cap_bounds_the_delay_after_backoff_and_jitter() {
     let rule = rule_of(
-        r#"{"max_retries": 20, "intervals_seconds": [30], "backoff_strategy": "exponential",
+        r#"{"max_retries": 32766, "intervals_seconds": [30], "backoff_strategy": "exponential",
             "jitter": true, "max_delay_seconds": 100, "retry_for": ["X"]}"#,
     );
-    for attempt in 1..=20 {
+    for attempt in [1, 2, 10, 20, 100, 2000, 32_766] {
         assert!(rule.delay_seconds(attempt) <= 100.0);
     }
     assert_eq!(rule.delay_seconds(10), 100.0);
+    assert_eq!(rule.delay_seconds(2000), 100.0);
 }
 
 #[test]
@@ -675,10 +676,10 @@ fn a_policy_that_fits_the_rule_stores_its_limit() {
         (fixed_policy("[60]", 1, true), 1),
         (fixed_policy("[60, 300, 900]", 3, false), 3),
         (
-            r#"{"max_retries": 20, "intervals_seconds": [30], "backoff_strategy": "exponential",
+            r#"{"max_retries": 32766, "intervals_seconds": [30], "backoff_strategy": "exponential",
                 "jitter": true, "retry_for": ["X"]}"#
                 .to_owned(),
-            20,
+            32_766,
         ),
     ] {
         assert_eq!(
@@ -721,7 +722,7 @@ fn a_policy_that_does_not_fit_the_rule_is_refused_not_guessed() {
         exponential("true"),
         exponential("0"),
         exponential("-1"),
-        exponential("21"),
+        exponential("32767"),
         r#"5"#.to_owned(),
         r#"[3]"#.to_owned(),
         r#"{"max_retries": 2, "intervals_seconds": [60, 60], "backoff_strategy": "fixed",

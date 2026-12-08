@@ -2,7 +2,10 @@
 //! is the `detail` that the Python reader of a stored policy gave for the
 //! same policy, with pydantic 2.13.4 and pydantic-core 2.46.4.
 
-use super::super::{read_stored_options, DelayCap, RetryRule, RunPermit, StoredRetry};
+use super::super::{
+    read_stored_options, DelayCap, RetryRule, RunPermit, StoredRetry, MAX_RETRY_ATTEMPTS,
+};
+use super::MAX_POLICY_INTERVALS;
 
 /// The refusal detail of `policy`, after the prefix.
 fn detail_of(policy: &str) -> String {
@@ -48,10 +51,24 @@ fn a_text_writes_ten_entries_then_counts_the_rest() {
     assert_python_details(&COUNT_CASES);
 }
 
-/// pydantic stops at the item past the 20th and keeps only `too_long`.
+/// Validation stops at the item past `MAX_POLICY_INTERVALS` and keeps only `too_long`.
 #[test]
-fn a_list_longer_than_twenty_has_only_the_too_long_entry() {
-    assert_python_details(&TOO_LONG_CASES);
+fn a_list_longer_than_maximum_has_only_the_too_long_entry() {
+    let cases = [
+        (MAX_POLICY_INTERVALS + 1, "1"),
+        (MAX_POLICY_INTERVALS + 1, "0"),
+        (MAX_POLICY_INTERVALS + 5, r#""a""#),
+    ];
+    for (len, item) in cases {
+        let items = vec![item; len].join(", ");
+        let policy = format!(
+            r#"{{"max_retries": {MAX_RETRY_ATTEMPTS}, "intervals_seconds": [{items}], "retry_for": ["X"]}}"#
+        );
+        let expected = format!(
+            "intervals_seconds: List should have at most {MAX_POLICY_INTERVALS} items after validation, not {len} [too_long]"
+        );
+        assert_eq!(detail_of(&policy), expected, "len={len} item={item}");
+    }
 }
 
 /// The strategy check, then the code check; a field the policy leaves out
@@ -131,12 +148,15 @@ fn the_end_values_of_each_bound_read() {
     assert_eq!(lowest.max_retries, 1);
     assert_eq!(lowest.intervals_seconds, vec![1]);
     assert_eq!(lowest.delay_cap, DelayCap::AtMost(1));
-    let intervals = vec!["86400"; 20].join(", ");
+    let intervals = vec!["86400"; MAX_POLICY_INTERVALS].join(", ");
     let highest = rule_of(&format!(
-        r#"{{"max_retries": 20, "intervals_seconds": [{intervals}], "retry_for": ["Z9_"]}}"#
+        r#"{{"max_retries": {MAX_RETRY_ATTEMPTS}, "intervals_seconds": [{intervals}], "retry_for": ["Z9_"]}}"#
     ));
-    assert_eq!(highest.max_retries, 20);
-    assert_eq!(highest.intervals_seconds, vec![86_400; 20]);
+    assert_eq!(highest.max_retries, MAX_RETRY_ATTEMPTS);
+    assert_eq!(
+        highest.intervals_seconds,
+        vec![86_400; MAX_POLICY_INTERVALS]
+    );
 }
 
 const FIELD_CASES: [(&str, &str); 47] = [
@@ -173,12 +193,12 @@ const FIELD_CASES: [(&str, &str); 47] = [
         "max_retries: Input should be greater than or equal to 1 [greater_than_equal]",
     ),
     (
-        r#"{"max_retries": 21, "retry_for": ["X"]}"#,
-        "max_retries: Input should be less than or equal to 20 [less_than_equal]",
+        r#"{"max_retries": 32767, "retry_for": ["X"]}"#,
+        "max_retries: Input should be less than or equal to 32766 [less_than_equal]",
     ),
     (
         r#"{"max_retries": 1000000000000000000000000000000, "retry_for": ["X"]}"#,
-        "max_retries: Input should be less than or equal to 20 [less_than_equal]",
+        "max_retries: Input should be less than or equal to 32766 [less_than_equal]",
     ),
     (
         r#"{"max_retries": -1000000000000000000000000000000, "retry_for": ["X"]}"#,
@@ -336,8 +356,8 @@ const ORDER_CASES: [(&str, &str); 3] = [
         "max_retries: Input should be greater than or equal to 1 [greater_than_equal]; intervals_seconds.0: Input should be greater than 0 [greater_than]; jitter: Input should be a valid boolean [bool_type]; retry_for: Field required [missing]; zz: Extra inputs are not permitted [extra_forbidden]; aa: Extra inputs are not permitted [extra_forbidden]",
     ),
     (
-        r#"{"q": 1, "max_retries": 99, "intervals_seconds": [1], "retry_for": [1], "jitter": 2}"#,
-        "max_retries: Input should be less than or equal to 20 [less_than_equal]; jitter: Input should be a valid boolean [bool_type]; retry_for.0.str: Input should be a valid string [string_type]; retry_for.0.union[str-enum[OperationalCode],str-enum[ContractCode],str-enum[RetrievalCode],str-enum[OutcomeCode]].str-enum[OperationalCode]: Input should be an instance of OperationalCode [is_instance_of]; retry_for.0.union[str-enum[OperationalCode],str-enum[ContractCode],str-enum[RetrievalCode],str-enum[OutcomeCode]].str-enum[ContractCode]: Input should be an instance of ContractCode [is_instance_of]; retry_for.0.union[str-enum[OperationalCode],str-enum[ContractCode],str-enum[RetrievalCode],str-enum[OutcomeCode]].str-enum[RetrievalCode]: Input should be an instance of RetrievalCode [is_instance_of]; retry_for.0.union[str-enum[OperationalCode],str-enum[ContractCode],str-enum[RetrievalCode],str-enum[OutcomeCode]].str-enum[OutcomeCode]: Input should be an instance of OutcomeCode [is_instance_of]; q: Extra inputs are not permitted [extra_forbidden]",
+        r#"{"q": 1, "max_retries": 40000, "intervals_seconds": [1], "retry_for": [1], "jitter": 2}"#,
+        "max_retries: Input should be less than or equal to 32766 [less_than_equal]; jitter: Input should be a valid boolean [bool_type]; retry_for.0.str: Input should be a valid string [string_type]; retry_for.0.union[str-enum[OperationalCode],str-enum[ContractCode],str-enum[RetrievalCode],str-enum[OutcomeCode]].str-enum[OperationalCode]: Input should be an instance of OperationalCode [is_instance_of]; retry_for.0.union[str-enum[OperationalCode],str-enum[ContractCode],str-enum[RetrievalCode],str-enum[OutcomeCode]].str-enum[ContractCode]: Input should be an instance of ContractCode [is_instance_of]; retry_for.0.union[str-enum[OperationalCode],str-enum[ContractCode],str-enum[RetrievalCode],str-enum[OutcomeCode]].str-enum[RetrievalCode]: Input should be an instance of RetrievalCode [is_instance_of]; retry_for.0.union[str-enum[OperationalCode],str-enum[ContractCode],str-enum[RetrievalCode],str-enum[OutcomeCode]].str-enum[OutcomeCode]: Input should be an instance of OutcomeCode [is_instance_of]; q: Extra inputs are not permitted [extra_forbidden]",
     ),
     (
         r#"{"retry_for": [], "max_delay_seconds": 0, "backoff_strategy": "x", "intervals_seconds": [], "max_retries": 0}"#,
@@ -365,21 +385,6 @@ const COUNT_CASES: [(&str, &str); 5] = [
     (
         r#"{"max_retries": 1, "intervals_seconds": [1], "retry_for": [1, 2, 3]}"#,
         "retry_for.0.str: Input should be a valid string [string_type]; retry_for.0.union[str-enum[OperationalCode],str-enum[ContractCode],str-enum[RetrievalCode],str-enum[OutcomeCode]].str-enum[OperationalCode]: Input should be an instance of OperationalCode [is_instance_of]; retry_for.0.union[str-enum[OperationalCode],str-enum[ContractCode],str-enum[RetrievalCode],str-enum[OutcomeCode]].str-enum[ContractCode]: Input should be an instance of ContractCode [is_instance_of]; retry_for.0.union[str-enum[OperationalCode],str-enum[ContractCode],str-enum[RetrievalCode],str-enum[OutcomeCode]].str-enum[RetrievalCode]: Input should be an instance of RetrievalCode [is_instance_of]; retry_for.0.union[str-enum[OperationalCode],str-enum[ContractCode],str-enum[RetrievalCode],str-enum[OutcomeCode]].str-enum[OutcomeCode]: Input should be an instance of OutcomeCode [is_instance_of]; retry_for.1.str: Input should be a valid string [string_type]; retry_for.1.union[str-enum[OperationalCode],str-enum[ContractCode],str-enum[RetrievalCode],str-enum[OutcomeCode]].str-enum[OperationalCode]: Input should be an instance of OperationalCode [is_instance_of]; retry_for.1.union[str-enum[OperationalCode],str-enum[ContractCode],str-enum[RetrievalCode],str-enum[OutcomeCode]].str-enum[ContractCode]: Input should be an instance of ContractCode [is_instance_of]; retry_for.1.union[str-enum[OperationalCode],str-enum[ContractCode],str-enum[RetrievalCode],str-enum[OutcomeCode]].str-enum[RetrievalCode]: Input should be an instance of RetrievalCode [is_instance_of]; retry_for.1.union[str-enum[OperationalCode],str-enum[ContractCode],str-enum[RetrievalCode],str-enum[OutcomeCode]].str-enum[OutcomeCode]: Input should be an instance of OutcomeCode [is_instance_of]; (+5 more)",
-    ),
-];
-
-const TOO_LONG_CASES: [(&str, &str); 3] = [
-    (
-        r#"{"max_retries": 20, "intervals_seconds": [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1], "retry_for": ["X"]}"#,
-        "intervals_seconds: List should have at most 20 items after validation, not 21 [too_long]",
-    ),
-    (
-        r#"{"max_retries": 20, "intervals_seconds": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "retry_for": ["X"]}"#,
-        "intervals_seconds: List should have at most 20 items after validation, not 21 [too_long]",
-    ),
-    (
-        r#"{"max_retries": 20, "intervals_seconds": ["a", "a", "a", "a", "a", "a", "a", "a", "a", "a", "a", "a", "a", "a", "a", "a", "a", "a", "a", "a", "a", "a", "a", "a", "a"], "retry_for": ["X"]}"#,
-        "intervals_seconds: List should have at most 20 items after validation, not 25 [too_long]",
     ),
 ];
 

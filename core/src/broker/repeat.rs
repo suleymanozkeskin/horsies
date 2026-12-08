@@ -751,7 +751,13 @@ fn write_prepared_task_send(
             buf.push(1);
             buf.extend_from_slice(once.key_digest.as_bytes());
             write_len_prefixed(buf, &once.encoded_key_text)?;
-            buf.extend_from_slice(&once.keep_micros.to_be_bytes());
+            match once.keep_micros {
+                None => buf.push(0),
+                Some(micros) => {
+                    buf.push(1);
+                    buf.extend_from_slice(&micros.to_be_bytes());
+                }
+            }
         }
     }
     match &item.declared_run_limit {
@@ -955,7 +961,16 @@ fn read_prepared_task_send(
         1 => {
             let key_digest = reader.read_uuid()?;
             let encoded_key_text = reader.read_bytes()?;
-            let keep_micros = reader.read_i64()?;
+            let keep_micros = match reader.read_u8()? {
+                0 => None,
+                1 => Some(reader.read_i64()?),
+                _ => {
+                    return Err(TextFormError::Malformed {
+                        expected: TextFormKind::OutcomeUnknown,
+                        reason: "invalid once keep tag",
+                    });
+                }
+            };
             Some(PreparedOnceKey {
                 key_digest,
                 encoded_key_text,
@@ -1065,7 +1080,11 @@ static PROBE_PARTITION_RANGES_FOR_REPEAT: TypedStatement = TypedStatement::new(
 
 static LOOKUP_REPLAYED_KEYS: TypedStatement = TypedStatement::new(
     "repeat_lookup_replayed_keys",
-    "SELECT key_digest, subject_id, state, end_kind, expires_at \
+    "SELECT key_digest, subject_id, state, end_kind, \
+            CASE WHEN expires_at IS NOT NULL AND isfinite(expires_at) \
+                 THEN expires_at \
+                 ELSE NULL \
+            END AS expires_at \
      FROM horsies_idempotency_keys \
      WHERE key_digest = ANY($1::uuid[])",
     &[ParameterType::UuidArray],
@@ -2015,7 +2034,11 @@ mod tests {
 
         let batch = prepare_task_send_batch(
             &TaskSendBatch::new(vec![
-                TaskSendItem::new("plain_task", 1, b"one".to_vec()),
+                {
+                    let mut forever_item = TaskSendItem::new("plain_task", 1, b"one".to_vec());
+                    forever_item.once = Some(SendOnce::forever("forever-inv").unwrap());
+                    forever_item
+                },
                 rich,
             ]),
             &PrepareSendConfig::default(),
@@ -2023,9 +2046,15 @@ mod tests {
         .unwrap();
         let ou_batch = OutcomeUnknownTaskSendBatch { batch };
         let ou_batch_text = ou_batch.to_text().unwrap();
+        let parsed_batch = OutcomeUnknownTaskSendBatch::parse(&ou_batch_text).unwrap();
+        assert_eq!(parsed_batch, ou_batch);
         assert_eq!(
-            OutcomeUnknownTaskSendBatch::parse(&ou_batch_text).unwrap(),
-            ou_batch
+            parsed_batch.batch.items[0]
+                .once
+                .as_ref()
+                .unwrap()
+                .keep_micros,
+            None
         );
 
         // Pre-decode UTF-8 byte cap enforcement across all small & medium kinds.

@@ -31,24 +31,24 @@ pub fn check_cancel_grace_ms(milliseconds: u32) -> Result<u32, CancelGraceOutOfR
     }
 }
 
-/// The largest `max_retries` of a retry policy.
-pub const MAX_RETRIES: u32 = 20;
+/// The largest `max_retries` of a retry policy (`smallint` storage ceiling minus 1 initial attempt).
+pub const MAX_RETRIES: u32 = 32_766;
 
 /// Minimum `max_attempts` stored on `horsies_task_runs.max_attempts` (`Retry.none()` = 1).
 pub const MIN_MAX_ATTEMPTS: i16 = 1;
 
-/// Maximum `max_attempts` stored on `horsies_task_runs.max_attempts` (`1 + 20 retries = 21`).
-pub const MAX_MAX_ATTEMPTS: i16 = 21;
+/// Maximum `max_attempts` stored on `horsies_task_runs.max_attempts` (`smallint` storage ceiling = 32,767).
+pub const MAX_MAX_ATTEMPTS: i16 = 32_767;
 
 /// Default jitter percentage for fixed-delay retry policies (`0` = deterministic delays).
 pub const DEFAULT_FIXED_JITTER_PERCENT: u8 = 0;
 
-/// Codes-only retry configuration aligned with `horsies_task_runs.max_attempts` (`1..=21`).
+/// Codes-only retry configuration aligned with `horsies_task_runs.max_attempts` (`1..=32,767`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RetryConfig {
     /// Run at most once (`max_attempts = 1`).
     None,
-    /// Retry up to `intervals_seconds.len() + 1` attempts (`2..=21`) for listed
+    /// Retry up to `intervals_seconds.len() + 1` attempts (`2..=32,767`) for listed
     /// error codes only. Fixed policies default to `jitter_percent = 0`.
     Fixed {
         intervals_seconds: Vec<u32>,
@@ -56,7 +56,7 @@ pub enum RetryConfig {
         codes: Vec<String>,
     },
     /// Exponential backoff (`base_seconds * 2^(attempt-1)`), capped optionally
-    /// by `max_delay_seconds`, up to `max_attempts` (`2..=21`), for listed error
+    /// by `max_delay_seconds`, up to `max_attempts` (`2..=32,767`), for listed error
     /// codes only.
     Exponential {
         base_seconds: u32,
@@ -106,7 +106,7 @@ impl RetryConfig {
         Ok(cfg)
     }
 
-    /// Exponential-backoff codes-only retry policy (`max_attempts` in `2..=21`).
+    /// Exponential-backoff codes-only retry policy (`max_attempts` in `2..=32,767`).
     pub fn exponential(
         base_seconds: u32,
         max_attempts: i16,
@@ -125,7 +125,7 @@ impl RetryConfig {
         Ok(cfg)
     }
 
-    /// Total attempts (`1..=21`) written to `horsies_task_runs.max_attempts`.
+    /// Total attempts (`1..=32,767`) written to `horsies_task_runs.max_attempts`.
     pub fn max_attempts(&self) -> i16 {
         match self {
             Self::None => MIN_MAX_ATTEMPTS,

@@ -7,8 +7,9 @@ use uuid::Uuid;
 use crate::catalog::{ChildProcessExitKind, SeatEndCode, TaskRunStateCode};
 use crate::db::Row;
 
-/// Maximum attempts permitted for a single task run (`attempt BETWEEN 1 AND 21`).
-pub const MAX_TASK_ATTEMPTS: i16 = 21;
+/// Maximum attempts permitted for a single task run (`attempt BETWEEN 1 AND 32767`,
+/// PostgreSQL `smallint` ceiling).
+pub const MAX_TASK_ATTEMPTS: i16 = 32_767;
 
 /// Maximum suspect count tracked on `horsies_attempt_queue.suspect_count`.
 pub const MAX_SUSPECT_COUNT: u8 = 2;
@@ -471,6 +472,7 @@ mod tests {
         let id = Uuid::new_v4();
         assert!(AttemptFence::new(id, 1, 1, 1).is_ok());
         assert!(AttemptFence::new(id, 1, 1, 21).is_ok());
+        assert!(AttemptFence::new(id, 1, 1, MAX_TASK_ATTEMPTS).is_ok());
         assert_eq!(
             AttemptFence::new(id, 0, 1, 1),
             Err(AttemptFenceError::NonPositiveGeneration(0))
@@ -484,8 +486,8 @@ mod tests {
             Err(AttemptFenceError::AttemptOutOfRange(0))
         );
         assert_eq!(
-            AttemptFence::new(id, 1, 1, 22),
-            Err(AttemptFenceError::AttemptOutOfRange(22))
+            AttemptFence::new(id, 1, 1, -1),
+            Err(AttemptFenceError::AttemptOutOfRange(-1))
         );
     }
 

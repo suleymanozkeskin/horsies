@@ -45,12 +45,6 @@ pub const HOOKS_PER_SUBJECT_MAXIMUM: usize = 8;
 /// Upper bound on `horsies_run_limits.max_open`.
 pub const RUN_LIMIT_MAXIMUM: i32 = 10_000;
 
-/// Upper bound on `horsies_run_limits.place_reuse_after` (1 day).
-pub const PLACE_REUSE_MAXIMUM: Duration = Duration::from_secs(86_400);
-
-/// Upper bound on `horsies_hook_targets.deadline_length` (30 days).
-pub const HOOK_DEADLINE_MAXIMUM: Duration = Duration::from_secs(30 * 86_400);
-
 /// Upper bound on `horsies_retention_classes.period_days` (50 years).
 pub const RETENTION_PERIOD_MAXIMUM: i16 = 18_250;
 
@@ -62,12 +56,6 @@ pub const STORED_VALUE_MIN_BYTES: i64 = 1_024;
 
 /// Upper bound on `horsies_cluster_settings.stored_value_limit` and schedule inputs (256 MiB).
 pub const STORED_VALUE_MAXIMUM: i64 = 268_435_456;
-
-/// Upper bound on `horsies_schedule_definitions.deadline_after` (365 days).
-pub const SCHEDULE_DEADLINE_AFTER_MAX: Duration = Duration::from_secs(365 * 86_400);
-
-/// Upper bound on `horsies_schedule_definitions.catch_up`.
-pub const CATCH_UP_MAXIMUM: i32 = 10_000;
 
 /// Upper bound on `horsies_cluster_settings.batches_at_once`.
 pub const BATCHES_AT_ONCE_MAXIMUM: i32 = 10_000;
@@ -381,7 +369,7 @@ pub struct RetentionClassDeclaration {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum HookTargetSpec {
     /// A queued task hook target. `deadline_length = None` stores `deadline_kind = 2`;
-    /// `Some(d)` stores `deadline_kind = 1` with `0 < d <= 30 days`.
+    /// `Some(d)` stores `deadline_kind = 1` with `d > 0`.
     Task {
         task_name: String,
         deadline_length: Option<Duration>,
@@ -997,20 +985,10 @@ fn validate_priority(label: &str, priority: i16) -> Result<(), RegistrationError
     Ok(())
 }
 
-fn duration_to_micros(
-    label: &str,
-    duration: Duration,
-    max: Duration,
-) -> Result<i64, RegistrationError> {
+fn duration_to_micros(label: &str, duration: Duration) -> Result<i64, RegistrationError> {
     if duration.is_zero() {
         return Err(RegistrationError::InvalidDeclaration(format!(
             "{label} must be greater than zero"
-        )));
-    }
-    if duration > max {
-        return Err(RegistrationError::InvalidDeclaration(format!(
-            "{label} exceeds maximum of {} seconds",
-            max.as_secs()
         )));
     }
     if !duration.subsec_nanos().is_multiple_of(1_000) {
@@ -1214,7 +1192,7 @@ fn validate_registration_request(req: &RegistrationRequest) -> Result<(), Regist
             )));
         }
         if let Some(reuse) = limit.place_reuse_after {
-            let _ = duration_to_micros("place_reuse_after", reuse, PLACE_REUSE_MAXIMUM)?;
+            let _ = duration_to_micros("place_reuse_after", reuse)?;
         }
         if !limit_names.insert(limit.name.as_str()) {
             return Err(RegistrationError::InvalidDeclaration(format!(
@@ -1314,8 +1292,7 @@ fn validate_registration_request(req: &RegistrationRequest) -> Result<(), Regist
                 } => {
                     validate_non_empty_text("hook task_name", task_name, REGISTRY_NAME_MAX_BYTES)?;
                     if let Some(d) = deadline_length {
-                        let _ =
-                            duration_to_micros("hook deadline_length", *d, HOOK_DEADLINE_MAXIMUM)?;
+                        let _ = duration_to_micros("hook deadline_length", *d)?;
                     }
                 }
                 HookTargetSpec::WorkflowVersion {
@@ -1373,9 +1350,9 @@ fn validate_registration_request(req: &RegistrationRequest) -> Result<(), Regist
             &sched.time_zone,
             SCHEDULE_TIME_ZONE_MAX_BYTES,
         )?;
-        if !(1..=CATCH_UP_MAXIMUM).contains(&sched.catch_up) {
+        if sched.catch_up < 1 {
             return Err(RegistrationError::InvalidDeclaration(format!(
-                "schedule `{}` catch_up {} out of range 1..={CATCH_UP_MAXIMUM}",
+                "schedule `{}` catch_up {} must be >= 1",
                 sched.name, sched.catch_up
             )));
         }
@@ -1404,11 +1381,7 @@ fn validate_registration_request(req: &RegistrationRequest) -> Result<(), Regist
                     validate_priority("schedule", *p)?;
                 }
                 if let Some(d) = deadline_after {
-                    let _ = duration_to_micros(
-                        "schedule deadline_after",
-                        *d,
-                        SCHEDULE_DEADLINE_AFTER_MAX,
-                    )?;
+                    let _ = duration_to_micros("schedule deadline_after", *d)?;
                 }
             }
             ScheduleTargetSpec::Workflow { workflow_name } => {
@@ -1998,14 +1971,7 @@ async fn ensure_hook_target(
                 )));
             }
             let (deadline_kind, deadline_us): (i16, Option<i64>) = match deadline_length {
-                Some(d) => (
-                    1,
-                    Some(duration_to_micros(
-                        "hook deadline_length",
-                        *d,
-                        HOOK_DEADLINE_MAXIMUM,
-                    )?),
-                ),
+                Some(d) => (1, Some(duration_to_micros("hook deadline_length", *d)?)),
                 None => (2, None),
             };
             let existing = tx
@@ -2298,11 +2264,7 @@ async fn register_worker_in_tx(
     // 9. Run limits (refuse place_reuse_after / when_full changes; never overwrite max_open).
     for limit in &req.run_limits {
         let declared_reuse_us: Option<i64> = match limit.place_reuse_after {
-            Some(d) => Some(duration_to_micros(
-                "place_reuse_after",
-                d,
-                PLACE_REUSE_MAXIMUM,
-            )?),
+            Some(d) => Some(duration_to_micros("place_reuse_after", d)?),
             None => None,
         };
         let declared_when_full = limit.when_full.as_i16();
@@ -2914,11 +2876,7 @@ async fn register_worker_in_tx(
                     )));
                 }
                 let deadline_us = match deadline_after {
-                    Some(d) => Some(duration_to_micros(
-                        "schedule deadline_after",
-                        *d,
-                        SCHEDULE_DEADLINE_AFTER_MAX,
-                    )?),
+                    Some(d) => Some(duration_to_micros("schedule deadline_after", *d)?),
                     None => None,
                 };
                 (1, Some(tid), None, *priority, deadline_us)

@@ -35,9 +35,8 @@ const DEFAULT_POLICY_INTERVALS: [u32; 3] = [60, 300, 900];
 /// `jitter` of a stored policy that leaves the key out (Python
 /// `RetryPolicy.jitter`).
 const DEFAULT_POLICY_JITTER: bool = true;
-/// The most items of `intervals_seconds` (Python `RetryPolicy.intervals_seconds`,
-/// `max_length=20`).
-const MAX_POLICY_INTERVALS: usize = 20;
+/// The most items of `intervals_seconds` (`max_length = MAX_RETRY_ATTEMPTS`).
+const MAX_POLICY_INTERVALS: usize = MAX_RETRY_ATTEMPTS as usize;
 /// The fewest items of `intervals_seconds` and of `retry_for` (Python
 /// `min_length=1`).
 const MIN_POLICY_LIST_ITEMS: usize = 1;

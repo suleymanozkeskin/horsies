@@ -19,9 +19,6 @@ use crate::error_catalog::{
 use crate::FailureCause;
 use crate::SqlStateCode;
 
-/// Maximum idempotency key retention window after run end (30 days in seconds).
-pub const SEND_ONCE_MAX_KEEP_SECS: u64 = 30 * 24 * 60 * 60;
-
 /// When a task run's deadline applies (`horsies_task_runs.deadline_scope`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -59,12 +56,17 @@ impl DeadlineScope {
     }
 }
 
-/// Idempotency specification for a keyed send (`keep_secs` in `0..=30 days`;
-/// zero is explicitly permitted).
+/// Idempotency specification for a keyed send.
+///
+/// - `keep_secs: Some(s)` keeps the key active for `s` seconds after the run
+///   ends (`s >= 0`, with no artificial upper cap; zero is permitted).
+/// - `keep_secs: None` ([`SendOnce::forever`]) keeps the key indefinitely
+///   (`horsies_idempotency_keys.keep IS NULL`, closing with
+///   `expires_at = 'infinity'`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct SendOnce {
     pub key: String,
-    pub keep_secs: u64,
+    pub keep_secs: Option<u64>,
 }
 
 /// Validation failure constructing [`SendOnce`].
@@ -72,25 +74,52 @@ pub struct SendOnce {
 pub enum SendOnceError {
     #[error("idempotency key must be 1..=255 UTF-8 bytes, got {actual} bytes")]
     KeyLengthOutOfRange { actual: usize },
-    #[error("send-once keep window must be 0..={SEND_ONCE_MAX_KEEP_SECS} seconds, got {actual}")]
-    KeepOutOfRange { actual: u64 },
+    #[error("send-once keep window of {actual} seconds overflows 64-bit microsecond interval")]
+    KeepOverflow { actual: u64 },
 }
 
 impl SendOnce {
-    /// Validate and build a [`SendOnce`] idempotency key specification.
+    /// Validate and build a finite [`SendOnce`] idempotency key specification.
     ///
     /// `keep_secs == 0` is allowed: the key prevents duplicates while the run is
-    /// open and immediately expires upon run end.
+    /// open and immediately expires upon run end. Any finite duration whose
+    /// microseconds fit in a signed 64-bit PostgreSQL `interval` is accepted.
     pub fn new(key: impl Into<String>, keep_secs: u64) -> Result<Self, SendOnceError> {
         let key = key.into();
         let len = key.len();
         if len == 0 || len > crate::core::value_codec::KEY_TEXT_PLAIN_MAXIMUM {
             return Err(SendOnceError::KeyLengthOutOfRange { actual: len });
         }
-        if keep_secs > SEND_ONCE_MAX_KEEP_SECS {
-            return Err(SendOnceError::KeepOutOfRange { actual: keep_secs });
+        if keep_secs
+            .checked_mul(1_000_000)
+            .is_none_or(|micros| micros > i64::MAX as u64)
+        {
+            return Err(SendOnceError::KeepOverflow { actual: keep_secs });
         }
-        Ok(Self { key, keep_secs })
+        Ok(Self {
+            key,
+            keep_secs: Some(keep_secs),
+        })
+    }
+
+    /// Validate and build a forever [`SendOnce`] idempotency key specification:
+    /// keeps the key indefinitely (`keep IS NULL`, closing with
+    /// `expires_at = 'infinity'`).
+    pub fn forever(key: impl Into<String>) -> Result<Self, SendOnceError> {
+        let key = key.into();
+        let len = key.len();
+        if len == 0 || len > crate::core::value_codec::KEY_TEXT_PLAIN_MAXIMUM {
+            return Err(SendOnceError::KeyLengthOutOfRange { actual: len });
+        }
+        Ok(Self {
+            key,
+            keep_secs: None,
+        })
+    }
+
+    /// Whether this idempotency key is kept forever (`keep IS NULL`).
+    pub const fn is_forever(&self) -> bool {
+        self.keep_secs.is_none()
     }
 }
 

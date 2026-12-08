@@ -20,7 +20,7 @@ pub use outage_tolerance::{
     OutageTolerance, OutageToleranceInvalid, ResolvedHeldResults,
 };
 pub use payload::PayloadPolicy;
-pub use queue::{CustomQueueConfig, CustomQueueConfigError, QueueMode};
+pub use queue::{Cap, CapError, CustomQueueConfig, CustomQueueConfigError, QueueMode};
 pub use recovery::{RecoveryConfig, RecoveryConfigError};
 pub use resilience::{ResilienceConfigError, WorkerResilienceConfig};
 pub use retention::{

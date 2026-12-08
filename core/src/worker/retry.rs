@@ -172,10 +172,8 @@ pub enum DelayCap {
     Uncapped,
     /// At most this many seconds, after backoff and jitter.
     AtMost(u64),
-    /// More than `u64::MAX` seconds. The largest delay of a rule is
-    /// 86,400 × 2^19 × 1.25 s (about 5.7 × 10^10 s: retry 20 of an
-    /// exponential rule with the largest interval and full jitter), so this
-    /// cap shortens no delay.
+    /// More than `u64::MAX` seconds; treated as uncapped because any finite
+    /// retry delay below `u64::MAX` seconds stays below this threshold.
     AboveU64Seconds,
 }
 
@@ -402,7 +400,7 @@ pub fn stored_max_retries(task_options: Option<&str>) -> Result<i32, RetryLimitR
         PolicyRead::Absent => Ok(0),
         PolicyRead::Refused { detail } => Err(RetryLimitRefused::InvalidPolicy { detail }),
         PolicyRead::Valid(rule) => Ok(i32::try_from(rule.max_retries())
-            .expect("a stored retry policy holds at most MAX_RETRY_ATTEMPTS (20) retries")),
+            .expect("a stored retry policy holds at most MAX_RETRY_ATTEMPTS retries")),
     }
 }
 
@@ -559,9 +557,15 @@ impl RetryRule {
             }
         };
         let floored = base.max(RECLAIM_FLOOR.as_secs_f64());
-        let jittered = match self.jitter {
-            true => floored + rand::rng().random_range(0.0..=floored * JITTER_FRACTION),
-            false => floored,
+        let jittered = if self.jitter {
+            let spread = floored * JITTER_FRACTION;
+            if spread.is_finite() {
+                floored + rand::rng().random_range(0.0..=spread)
+            } else {
+                floored
+            }
+        } else {
+            floored
         };
         match self.delay_cap {
             DelayCap::Uncapped | DelayCap::AboveU64Seconds => jittered,

@@ -153,26 +153,14 @@ pub const REGISTRY_REFRESH_INTERVAL_SECS: u64 = 10;
 /// Minimum total attempts configured on a task run.
 pub const MAX_ATTEMPTS_MIN: u16 = 1;
 
-/// Maximum total attempts configured on a task run.
-pub const MAX_ATTEMPTS_MAX: u16 = 21;
-
-/// Maximum future scheduling delay in days (1 year).
-pub const DELAY_MAXIMUM_DAYS: u32 = 365;
-
-/// Maximum caller wait duration in seconds (1 hour).
-pub const CALLER_MAX_WAIT_SECS: u64 = 3_600;
+/// Maximum total attempts configured on a task run (`smallint` storage ceiling).
+pub const MAX_ATTEMPTS_MAX: u16 = 32_767;
 
 /// Maximum `max_open` places per run-limit key.
 pub const RUN_LIMIT_MAXIMUM: u32 = 10_000;
 
-/// Maximum run-limit place reuse interval in seconds (1 day).
-pub const PLACE_REUSE_MAXIMUM_SECS: u64 = 86_400;
-
 /// Maximum run-limit keys processed per grow-pass transaction.
 pub const GROW_BATCH: usize = 64;
-
-/// Maximum idempotency key retention window in days.
-pub const KEY_WINDOW_MAXIMUM_DAYS: u16 = 30;
 
 // ---------------------------------------------------------------------------
 // Workflows, live output, schedules & event feed
@@ -199,14 +187,8 @@ pub const STOP_STEPS_MAXIMUM: usize = 1_000;
 /// Maximum buffered signals per `(workflow_run_id, signal_name)`.
 pub const SIGNAL_BUFFER_LIMIT_MAXIMUM: u32 = 10_000;
 
-/// Maximum `request_end` window duration in days.
-pub const END_WINDOW_MAXIMUM_DAYS: u32 = 30;
-
 /// Maximum number of end hooks attached to one run or step.
 pub const HOOKS_PER_SUBJECT_MAXIMUM: usize = 8;
-
-/// Maximum deadline duration for an end hook in days.
-pub const HOOK_DEADLINE_MAXIMUM_DAYS: u32 = 30;
 
 /// Maximum distinct target runs locked in a single frontier transaction.
 pub const FRONTIER_TARGETS_MAXIMUM: usize = 64;
@@ -226,12 +208,6 @@ pub const END_JOIN_NOT_MET_CAP: usize = 100;
 /// Maximum byte length of one live task output chunk (64 KiB).
 pub const OUTPUT_CHUNK_BYTES_MAXIMUM: usize = 65_536;
 
-/// Maximum live output chunks emitted by a single attempt.
-pub const OUTPUT_CHUNKS_PER_ATTEMPT_MAXIMUM: u32 = 10_000;
-
-/// Maximum cumulative live output bytes emitted by a single attempt (16 MiB).
-pub const OUTPUT_BYTES_PER_ATTEMPT_MAXIMUM: u64 = 16_777_216;
-
 /// Maximum buffering interval before flushing live output chunks in milliseconds.
 pub const OUTPUT_FLUSH_INTERVAL_MS: u64 = 250;
 
@@ -243,12 +219,6 @@ pub const OUTPUT_READ_BYTES_MAXIMUM: usize = 4_194_304;
 
 /// Maximum fire times returned by a single `fire_times` preview call.
 pub const FIRE_TIMES_READ_MAXIMUM: usize = 10_000;
-
-/// Maximum missed fires caught up in one schedule catch-up window.
-pub const SCHEDULE_CATCH_UP_MAXIMUM: u32 = 10_000;
-
-/// Maximum `deadline_after` duration on a task schedule in days (1 year).
-pub const SCHEDULE_DEADLINE_AFTER_MAX_DAYS: u32 = 365;
 
 /// Minimum retention period for event feed leaves in days.
 pub const FEED_KEEP_DAYS: u16 = 7;
@@ -282,9 +252,6 @@ pub const FEED_POSITION_SAVE_INTERVAL_SECS: u64 = 10;
 
 /// Minimum `max_lag` duration for a registered feed reader in seconds (1 minute).
 pub const FEED_READER_MIN_LAG_SECS: u64 = 60;
-
-/// Maximum `max_lag` duration for a registered feed reader in days.
-pub const FEED_READER_MAX_LAG_DAYS: u32 = 30;
 
 // ---------------------------------------------------------------------------
 // Worker liveness, wake-up budgets & monitoring
@@ -406,6 +373,17 @@ mod tests {
         let base64_max = raw_envelope_max.div_ceil(3) * 4;
         assert!(base64_max + 64 < TEXT_FORM_MAX_OUTCOME_UNKNOWN);
         assert_eq!(FEED_LEAF_POSITIONS, 1_u64 << 26);
+        assert_eq!(MAX_ATTEMPTS_MIN, 1);
+        assert_eq!(MAX_ATTEMPTS_MAX, i16::MAX as u16);
+        assert_eq!(OUTPUT_CHUNK_BYTES_MAXIMUM, 65_536);
+        assert_eq!(FEED_READER_MIN_LAG_SECS, 60);
+        assert_eq!(FEED_KEEP_DAYS, 7);
+        assert_eq!(SCHEDULE_REFUSAL_KEEP_DAYS, 30);
+        assert_eq!(CLUSTER_WINDOW_MAX_DAYS, 1_825);
+        assert_eq!(RUN_LIMIT_MAXIMUM, 10_000);
+        assert_eq!(WAIT_MEMBER_MAXIMUM, 10_000);
+        assert_eq!(WORKFLOW_TREE_DEPTH_MAXIMUM, 32);
+        assert_eq!(HOOKS_PER_SUBJECT_MAXIMUM, 8);
     }
 
     #[test]

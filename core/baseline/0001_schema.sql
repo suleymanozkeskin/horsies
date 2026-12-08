@@ -5,19 +5,12 @@
 --   HOOKS_PER_SUBJECT_MAXIMUM          = 8
 --   WAIT_MEMBER_MAXIMUM                = 10000
 --   RUN_LIMIT_MAXIMUM                  = 10000
---   PLACE_REUSE_MAXIMUM                = 1 day
---   HOOK_DEADLINE_MAXIMUM              = 30 days
 --   TRACE_CARRIER_MAXIMUM              = 4096 bytes
 --   RETENTION_PERIOD_MAXIMUM           = 18250 days
 --   MATCH_KEY_PLAIN_MAXIMUM            = 255 bytes (stored encoded bytes <= 1024)
 --   KEY_TEXT_PLAIN_MAXIMUM             = 255 bytes (stored encoded bytes <= 1024)
---   KEY_WINDOW_MAXIMUM                 = 30 days
 --   OUTPUT_CHUNK_BYTES_MAXIMUM         = 65536 bytes
---   OUTPUT_CHUNKS_PER_ATTEMPT_MAXIMUM  = 10000
---   OUTPUT_BYTES_PER_ATTEMPT_MAXIMUM   = 16777216 bytes
---   CATCH_UP_LIMIT_MAXIMUM             = 10000
 --   BATCHES_AT_ONCE_MAXIMUM            = 10000
---   SCHEDULE_DEADLINE_AFTER_FIRE_MAX   = 365 days
 --   MONITORING_LIST_CAP                = 64
 --   FEED_REASON_BYTES_MAXIMUM          = 1024 bytes
 --   STORED_VALUE_MAXIMUM               = 268435456 bytes (256 MiB)
@@ -260,7 +253,7 @@ CREATE TABLE horsies_run_limits (
     CONSTRAINT horsies_run_limits_name_length CHECK (octet_length(name) BETWEEN 1 AND 255),
     CONSTRAINT horsies_run_limits_max_open_range CHECK (max_open BETWEEN 1 AND 10000),
     CONSTRAINT horsies_run_limits_reuse_range CHECK (
-        place_reuse_after IS NULL OR (place_reuse_after > interval '0' AND place_reuse_after <= interval '1 day')
+        place_reuse_after IS NULL OR place_reuse_after > interval '0'
     )
 );
 
@@ -285,7 +278,7 @@ CREATE TABLE horsies_hook_targets (
         AND (kind = 1) = (deadline_kind IS NOT NULL)
         AND (deadline_kind IS NULL OR deadline_kind IN (1, 2))
         AND (deadline_kind IS NOT NULL AND deadline_kind = 1) = (deadline_length IS NOT NULL)
-        AND (deadline_length IS NULL OR (deadline_length > interval '0' AND deadline_length <= interval '30 days'))
+        AND (deadline_length IS NULL OR deadline_length > interval '0')
     )
 );
 
@@ -476,7 +469,7 @@ CREATE TABLE horsies_schedule_definitions (
     deadline_after interval NULL,         -- task targets: the task run deadline after its fire time
     task_name_id integer NULL,            -- target_kind 1
     workflow_id integer NULL,             -- target_kind 2: a run of its newest registered version
-    catch_up integer NOT NULL,            -- the newest missed fire times that a fire sends: 1 to 10,000
+    catch_up integer NOT NULL,            -- the newest missed fire times that a fire sends (>= 1)
     priority smallint NULL,               -- task targets: 1 to 100
     retention_class_id smallint NOT NULL, -- the class of every run that a fire makes
     owner smallint NOT NULL,              -- 1 the code, 2 data
@@ -490,9 +483,8 @@ CREATE TABLE horsies_schedule_definitions (
         AND (owner = 2) = (command_id IS NOT NULL)
         AND (target_kind = 1) = (task_name_id IS NOT NULL) AND (target_kind = 2) = (workflow_id IS NOT NULL)
         AND (priority IS NULL OR (target_kind = 1 AND priority BETWEEN 1 AND 100))
-        AND (deadline_after IS NULL OR (target_kind = 1 AND deadline_after > interval '0'
-             AND deadline_after <= interval '365 days'))
-        AND catch_up BETWEEN 1 AND 10000
+        AND (deadline_after IS NULL OR (target_kind = 1 AND deadline_after > interval '0'))
+        AND catch_up >= 1
         AND octet_length(pattern) BETWEEN 1 AND 255 AND octet_length(time_zone) BETWEEN 1 AND 64
         AND octet_length(input) <= 268435456
     )
@@ -741,7 +733,7 @@ CREATE TABLE horsies_attempt_queue (
     ),
     -- origin 7 (sent by a durable function) has no owner
     CONSTRAINT horsies_attempt_queue_attempt_shape CHECK (
-        attempt BETWEEN 1 AND 21 AND origin BETWEEN 1 AND 7 AND suspect_count BETWEEN 0 AND 2
+        attempt BETWEEN 1 AND 32767 AND origin BETWEEN 1 AND 7 AND suspect_count BETWEEN 0 AND 2
         AND claims >= 0 AND (state IN (1, 4, 6, 7) OR claims >= 1)
         AND (origin IN (4, 5, 6)) = (workflow_run_id IS NOT NULL)
     ),
@@ -1105,10 +1097,8 @@ CREATE TABLE horsies_idempotency_keys (
     subject_id uuid NOT NULL,             -- the newest task run or workflow run of the key (a key moves to a new run
                                           -- after the end of its run and its keep window)
     request_digest uuid NOT NULL,         -- S5, R03p, R04p: the same request or another request
-    expires_at timestamptz NULL,          -- set exactly when the subject ended: the end + keep; the end time is
-                                          -- expires_at minus keep, so no column holds it
-    keep interval NOT NULL,               -- the one window after the end, 0 to KEY_WINDOW_MAXIMUM (30 days), from the
-                                          -- caller's keep= (task and workflow keys alike)
+    expires_at timestamptz NULL,          -- set when the subject ends: end + keep, or 'infinity' when keep IS NULL
+    keep interval NULL,                   -- post-end window (>= 0), or NULL for indefinite retention (Once.forever)
     subject_kind smallint NOT NULL,       -- 1 task run, 2 workflow run
     state smallint NOT NULL,              -- 1 open, 2 ended
     end_kind smallint NULL,               -- state 2: the end of the key's run: 1 completed, 2 failed, 3 cancelled, 4
@@ -1117,8 +1107,8 @@ CREATE TABLE horsies_idempotency_keys (
     CONSTRAINT horsies_idempotency_keys_pkey PRIMARY KEY (key_digest),
     CONSTRAINT horsies_idempotency_keys_subject_kind_known CHECK (subject_kind IN (1, 2)),
     CONSTRAINT horsies_idempotency_keys_state_known CHECK (state IN (1, 2)),
-    -- one window, 0 to 30 days
-    CONSTRAINT horsies_idempotency_keys_keep_range CHECK (keep BETWEEN interval '0' AND interval '30 days'),
+    -- non-negative finite keep window, or NULL for indefinite retention
+    CONSTRAINT horsies_idempotency_keys_keep_range CHECK (keep IS NULL OR keep >= interval '0'),
     -- the end kind exactly for an ended key
     CONSTRAINT horsies_idempotency_keys_end_by_state CHECK (
         (state = 2) = (end_kind IS NOT NULL) AND (end_kind IS NULL OR end_kind BETWEEN 1 AND 4)
@@ -1219,7 +1209,7 @@ CREATE TABLE horsies_task_runs (
     -- TRACE_CARRIER_MAXIMUM; a larger carrier is not stored (the run gets NoTraceRecorded)
     CONSTRAINT horsies_task_runs_trace_carrier_length CHECK (octet_length(trace_carrier) <= 4096),
     CONSTRAINT horsies_task_runs_priority_range CHECK (priority BETWEEN 1 AND 100),
-    CONSTRAINT horsies_task_runs_max_attempts_range CHECK (max_attempts BETWEEN 1 AND 21),
+    CONSTRAINT horsies_task_runs_max_attempts_range CHECK (max_attempts BETWEEN 1 AND 32767),
     CONSTRAINT horsies_task_runs_deadline_after_due CHECK (deadline IS NULL OR deadline > due_at),
     -- the scope exactly with the deadline
     CONSTRAINT horsies_task_runs_deadline_scope CHECK (
@@ -1308,7 +1298,7 @@ CREATE TABLE horsies_task_run_ends (
     CONSTRAINT horsies_task_run_ends_ended_how_known CHECK (
         ended_how IN (7, 8, 9, 10, 11, 12, 13, 14, 16, 19, 20, 21, 22, 23, 24, 25)
     ),
-    CONSTRAINT horsies_task_run_ends_attempt_range CHECK (final_attempt BETWEEN 1 AND 21 AND claims >= 1),
+    CONSTRAINT horsies_task_run_ends_attempt_range CHECK (final_attempt BETWEEN 1 AND 32767 AND claims >= 1),
     CONSTRAINT horsies_task_run_ends_began_before_end CHECK (began_at <= ended_at AND claimed_at <= began_at),
     CONSTRAINT horsies_task_run_ends_code_by_outcome CHECK ((outcome = 1) = (error_code_id IS NULL)),
     CONSTRAINT horsies_task_run_ends_result_by_outcome CHECK (result IS NULL OR outcome = 1),
@@ -1354,18 +1344,18 @@ CREATE INDEX horsies_task_run_ends_not_completed ON horsies_task_run_ends (task_
 CREATE TABLE horsies_task_run_output (
     task_run_id uuid NOT NULL,
     written_at timestamptz NOT NULL,
-    bytes_through integer NOT NULL,       -- the bytes of this attempt's chunks up to and with this one
+    bytes_through bigint NOT NULL,        -- cumulative bytes of this attempt's chunks up to and including this one
     seq integer NOT NULL,                 -- 1, 2, 3,... per attempt, with no gap
     attempt smallint NOT NULL,
     retention_class_id smallint NOT NULL, -- the class of the task run
-    kind smallint NOT NULL,               -- 1 a chunk, 2 the end of the output: a bound was reached
+    kind smallint NOT NULL,               -- 1 a chunk, 2 the end of the output
     data bytea NULL,                      -- kind 1: the chunk bytes
     CONSTRAINT horsies_task_run_output_pkey PRIMARY KEY (task_run_id, attempt, seq, retention_class_id),
     CONSTRAINT horsies_task_run_output_shape CHECK (
-        kind IN (1, 2) AND attempt BETWEEN 1 AND 21 AND seq BETWEEN 1 AND 10001
+        kind IN (1, 2) AND attempt BETWEEN 1 AND 32767 AND seq >= 1
         AND (kind = 1) = (data IS NOT NULL)
-        AND (data IS NULL OR (octet_length(data) BETWEEN 1 AND 65536 AND seq <= 10000))
-        AND bytes_through BETWEEN 0 AND 16777216
+        AND (data IS NULL OR octet_length(data) BETWEEN 1 AND 65536)
+        AND bytes_through >= 0
     )
 ) PARTITION BY LIST (retention_class_id);
 
@@ -1390,7 +1380,7 @@ CREATE TABLE horsies_task_run_published_values (
     value bytea NOT NULL,                 -- one stored value of the app
     CONSTRAINT horsies_task_run_published_values_pkey PRIMARY KEY (task_run_id, value_name_id, retention_class_id),
     CONSTRAINT horsies_task_run_published_values_shape CHECK (
-        publish_count >= 1 AND attempt BETWEEN 1 AND 21 AND value_name_id > 0
+        publish_count >= 1 AND attempt BETWEEN 1 AND 32767 AND value_name_id > 0
         AND octet_length(value) <= 268435456
     )
 ) PARTITION BY LIST (retention_class_id);
@@ -1424,7 +1414,7 @@ CREATE TABLE horsies_task_run_superseded_attempts (
     error_data bytea NULL,                -- the encoded data of the task error of this attempt (as on the task run
                                           -- end); NULL for a loss and a recovery
     CONSTRAINT horsies_task_run_superseded_attempts_pkey PRIMARY KEY (task_run_id, attempt, retention_class_id),
-    CONSTRAINT horsies_task_run_superseded_attempts_attempt_range CHECK (attempt BETWEEN 1 AND 20 AND claims >= 1),
+    CONSTRAINT horsies_task_run_superseded_attempts_attempt_range CHECK (attempt BETWEEN 1 AND 32766 AND claims >= 1),
     CONSTRAINT horsies_task_run_superseded_attempts_ended_by_known CHECK (ended_by IN (1, 2)),
     CONSTRAINT horsies_task_run_superseded_attempts_ended_how_known CHECK (
         ended_how IN (7, 8, 9, 10, 11, 12, 13, 14, 16, 19, 21, 22, 24, 25)
@@ -2167,12 +2157,12 @@ CREATE TABLE horsies_feed_readers (
     position bigint NOT NULL,             -- the reader's next feed position (it has processed every group below it);
                                           -- saved at most every FEED_POSITION_SAVE_INTERVAL
     moved_at timestamptz NOT NULL,
-    max_lag interval NOT NULL,            -- declared at registration, 1 minute to 30 days
+    max_lag interval NOT NULL,            -- declared at registration, at least 1 minute
     name text NOT NULL,
     CONSTRAINT horsies_feed_readers_pkey PRIMARY KEY (reader_id),
     CONSTRAINT horsies_feed_readers_name_key UNIQUE (name),
     CONSTRAINT horsies_feed_readers_name_length CHECK (octet_length(name) BETWEEN 1 AND 255),
-    CONSTRAINT horsies_feed_readers_max_lag_range CHECK (max_lag >= interval '1 minute' AND max_lag <= interval '30 days')
+    CONSTRAINT horsies_feed_readers_max_lag_range CHECK (max_lag >= interval '1 minute')
 ) WITH (fillfactor = 50);
 
 ------------------------------------------------------------------------------------------------------------------------

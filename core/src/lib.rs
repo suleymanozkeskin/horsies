@@ -63,11 +63,11 @@ pub use crate::core::RegisteredTask;
 pub use crate::core::{
     check_cancel_grace_ms, check_explicit_execution_mode, check_max_attempts, error_code_label,
     mask_database_url, AnyNode, AppConfigError, BackoffStrategy, BuiltInTaskCode, ByteSize,
-    CancelGraceOutOfRange, ContractCode, CronEnumTerm, CronNumericTerm, CronOrdinal, CronSchedule,
-    CustomCode, CustomCodeRefused, CustomQueueConfig, CustomQueueConfigError, DailySchedule,
-    DaySelector, DeadlineScope, DeclaredCodeRefusal, DeclaredCodesRefused, DeclaredErrorCode,
-    DeclaredErrorCodes, EnqueueFailureCause, EnqueueRetention, ErrorCodeLabel, Execution,
-    ExecutionClass, ExplicitExecutionMode, HeldResultsBudget, HeldResultsBudgetOverride,
+    CancelGraceOutOfRange, Cap, CapError, ContractCode, CronEnumTerm, CronNumericTerm, CronOrdinal,
+    CronSchedule, CustomCode, CustomCodeRefused, CustomQueueConfig, CustomQueueConfigError,
+    DailySchedule, DaySelector, DeadlineScope, DeclaredCodeRefusal, DeclaredCodesRefused,
+    DeclaredErrorCode, DeclaredErrorCodes, EnqueueFailureCause, EnqueueRetention, ErrorCodeLabel,
+    Execution, ExecutionClass, ExplicitExecutionMode, HeldResultsBudget, HeldResultsBudgetOverride,
     HorsiesErrorCategory, HorsiesErrorCode, HourlySchedule, IntervalSchedule, InvocationKind,
     JoinType, MissingExecutionMode, Month, MonthlySchedule, NodeKey, OnError, OperationalCode,
     OutageDuration, OutageLimit, OutageTolerance, OutageToleranceInvalid, OutcomeCode,
@@ -82,8 +82,8 @@ pub use crate::core::{
     TaskSendErrorCode, TaskSendPayload, TaskSendResult, TaskStatus, ValidationReport, Weekday,
     WeeklySchedule, WorkerResilienceConfig, WorkflowContext, WorkflowMetadata, WorkflowNodeStatus,
     WorkflowSpec, DEFAULT_CANCEL_GRACE_MS, DEFAULT_FIXED_JITTER_PERCENT, MAX_MAX_ATTEMPTS,
-    MIN_MAX_ATTEMPTS, SEND_ONCE_MAX_KEEP_SECS, TASK_TERMINAL_STATES, UNDECLARED_LABEL,
-    WF_TASK_TERMINAL_VALUES, WORKFLOW_NODE_TERMINAL_STATES, WORKFLOW_TERMINAL_STATES,
+    MIN_MAX_ATTEMPTS, TASK_TERMINAL_STATES, UNDECLARED_LABEL, WF_TASK_TERMINAL_VALUES,
+    WORKFLOW_NODE_TERMINAL_STATES, WORKFLOW_TERMINAL_STATES,
 };
 pub use crate::core::{AppConfig, HorsiesError};
 // A user value kept as its stored text: a sub-workflow summary output, the `data` of a task error.
@@ -113,8 +113,8 @@ pub use crate::broker::release_line::{
     LineStage, ReleaseLine, ReleaseLineMigrationFailed, ReleaseLineRefusal, StoredLine,
     RELEASE_LINE,
 };
-// The bounded limit of a result wait; a client checks it before the read.
-pub use crate::broker::wait_limit::{WaitLimit, WaitLimitRefused, MAX_WAIT_LIMIT_MS};
+// The wait limit of a result wait; a client checks it before the read.
+pub use crate::broker::wait_limit::{WaitLimit, WaitLimitRefused};
 
 pub use crate::core::history::errors::HistoryError;
 pub use crate::core::history::periods::RetentionDays;
@@ -155,8 +155,8 @@ pub use crate::core::history::identity::keys::{
 // against the retention of the send's class.
 pub use crate::core::history::identity::key_horizon::{
     check_key_horizon, retention_cap, EffectiveKeyHorizon, KeyHorizon, KeyHorizonAboveRetention,
-    KeyHorizonInvalid, KeyHorizonSource, SendKey, KEY_HORIZON_MAX_DAYS, KEY_HORIZON_MAX_MICROS,
-    KEY_HORIZON_MIN_MICROS,
+    KeyHorizonInvalid, KeyHorizonSource, KeyKeepWindow, KeyKeepWindowError, SendKey,
+    KEY_HORIZON_MAX_DAYS, KEY_HORIZON_MAX_MICROS, KEY_HORIZON_MIN_MICROS,
 };
 
 pub use crate::broker::client_family::{

@@ -66,15 +66,15 @@ ALTER TABLE horsies_hook_targets
     -- readable: AND (kind = 1) = (deadline_kind IS NOT NULL)
     -- readable: AND (deadline_kind IS NULL OR deadline_kind IN (1, 2))
     -- readable: AND (deadline_kind IS NOT NULL AND deadline_kind = 1) = (deadline_length IS NOT NULL)
-    -- readable: AND (deadline_length IS NULL OR (deadline_length > interval '0' AND deadline_length <= interval '30 days'))
+    -- readable: AND (deadline_length IS NULL OR deadline_length > interval '0')
     ADD CONSTRAINT horsies_hook_targets_shape CHECK (kind = ANY ('{1,2}'::smallint[])
         AND (kind = 1) = (task_name_id IS NOT NULL)
         AND (kind = 2) = (workflow_version_id IS NOT NULL)
         AND (kind = 1) = (deadline_kind IS NOT NULL)
         AND (deadline_kind IS NULL OR deadline_kind = ANY ('{1,2}'::smallint[]))
         AND (deadline_kind IS NOT NULL AND deadline_kind = 1) = (deadline_length IS NOT NULL)
-        AND (deadline_length IS NULL OR (deadline_length > interval '0' AND deadline_length <= interval '30 days')));
-COMMENT ON CONSTRAINT horsies_hook_targets_shape ON horsies_hook_targets IS 'readable form: kind IN (1, 2) AND (kind = 1) = (task_name_id IS NOT NULL) AND (kind = 2) = (workflow_version_id IS NOT NULL) AND (kind = 1) = (deadline_kind IS NOT NULL) AND (deadline_kind IS NULL OR deadline_kind IN (1, 2)) AND (deadline_kind IS NOT NULL AND deadline_kind = 1) = (deadline_length IS NOT NULL) AND (deadline_length IS NULL OR (deadline_length > interval ''0'' AND deadline_length <= interval ''30 days''))';
+        AND (deadline_length IS NULL OR deadline_length > interval '0'));
+COMMENT ON CONSTRAINT horsies_hook_targets_shape ON horsies_hook_targets IS 'readable form: kind IN (1, 2) AND (kind = 1) = (task_name_id IS NOT NULL) AND (kind = 2) = (workflow_version_id IS NOT NULL) AND (kind = 1) = (deadline_kind IS NOT NULL) AND (deadline_kind IS NULL OR deadline_kind IN (1, 2)) AND (deadline_kind IS NOT NULL AND deadline_kind = 1) = (deadline_length IS NOT NULL) AND (deadline_length IS NULL OR deadline_length > interval ''0'')';
 
 -- horsies_workflow_version_waits: 1 of 2 CHECKs in form A
 ALTER TABLE horsies_workflow_version_waits
@@ -117,21 +117,19 @@ ALTER TABLE horsies_schedule_definitions
     -- readable: AND (owner = 2) = (command_id IS NOT NULL)
     -- readable: AND (target_kind = 1) = (task_name_id IS NOT NULL) AND (target_kind = 2) = (workflow_id IS NOT NULL)
     -- readable: AND (priority IS NULL OR (target_kind = 1 AND priority BETWEEN 1 AND 100))
-    -- readable: AND (deadline_after IS NULL OR (target_kind = 1 AND deadline_after > interval '0'
-    -- readable: AND deadline_after <= interval '365 days'))
-    -- readable: AND catch_up BETWEEN 1 AND 10000
+    -- readable: AND (deadline_after IS NULL OR (target_kind = 1 AND deadline_after > interval '0'))
+    -- readable: AND catch_up >= 1
     -- readable: AND octet_length(pattern) BETWEEN 1 AND 255 AND octet_length(time_zone) BETWEEN 1 AND 64
     -- readable: AND octet_length(input) <= 268435456
     ADD CONSTRAINT horsies_schedule_definitions_shape CHECK (owner = ANY ('{1,2}'::smallint[]) AND target_kind = ANY ('{1,2}'::smallint[])
         AND (owner = 2) = (command_id IS NOT NULL)
         AND (target_kind = 1) = (task_name_id IS NOT NULL) AND (target_kind = 2) = (workflow_id IS NOT NULL)
         AND (priority IS NULL OR (target_kind = 1 AND priority BETWEEN 1 AND 100))
-        AND (deadline_after IS NULL OR (target_kind = 1 AND deadline_after > interval '0'
-             AND deadline_after <= interval '365 days'))
-        AND catch_up BETWEEN 1 AND 10000
+        AND (deadline_after IS NULL OR (target_kind = 1 AND deadline_after > interval '0'))
+        AND catch_up >= 1
         AND octet_length(pattern) BETWEEN 1 AND 255 AND octet_length(time_zone) BETWEEN 1 AND 64
         AND octet_length(input) <= 268435456);
-COMMENT ON CONSTRAINT horsies_schedule_definitions_shape ON horsies_schedule_definitions IS 'readable form: owner IN (1, 2) AND target_kind IN (1, 2) AND (owner = 2) = (command_id IS NOT NULL) AND (target_kind = 1) = (task_name_id IS NOT NULL) AND (target_kind = 2) = (workflow_id IS NOT NULL) AND (priority IS NULL OR (target_kind = 1 AND priority BETWEEN 1 AND 100)) AND (deadline_after IS NULL OR (target_kind = 1 AND deadline_after > interval ''0'' AND deadline_after <= interval ''365 days'')) AND catch_up BETWEEN 1 AND 10000 AND octet_length(pattern) BETWEEN 1 AND 255 AND octet_length(time_zone) BETWEEN 1 AND 64 AND octet_length(input) <= 268435456';
+COMMENT ON CONSTRAINT horsies_schedule_definitions_shape ON horsies_schedule_definitions IS 'readable form: owner IN (1, 2) AND target_kind IN (1, 2) AND (owner = 2) = (command_id IS NOT NULL) AND (target_kind = 1) = (task_name_id IS NOT NULL) AND (target_kind = 2) = (workflow_id IS NOT NULL) AND (priority IS NULL OR (target_kind = 1 AND priority BETWEEN 1 AND 100)) AND (deadline_after IS NULL OR (target_kind = 1 AND deadline_after > interval ''0'')) AND catch_up >= 1 AND octet_length(pattern) BETWEEN 1 AND 255 AND octet_length(time_zone) BETWEEN 1 AND 64 AND octet_length(input) <= 268435456';
 
 -- horsies_queue_permit_pools: 1 of 4 CHECKs in form A
 ALTER TABLE horsies_queue_permit_pools
@@ -186,10 +184,10 @@ ALTER TABLE horsies_attempt_queue
     ADD CONSTRAINT horsies_attempt_queue_parked_by_state CHECK ((state = ANY ('{4,6,7}'::smallint[])) = (parked_at IS NOT NULL)),
     -- readable: (run_limit_id IS NULL) = (limit_key_digest IS NULL) AND (state NOT IN (6, 7) OR run_limit_id IS NOT NULL)
     ADD CONSTRAINT horsies_attempt_queue_limit_pair CHECK ((run_limit_id IS NULL) = (limit_key_digest IS NULL) AND (state <> ALL ('{6,7}'::smallint[]) OR run_limit_id IS NOT NULL)),
-    -- readable: attempt BETWEEN 1 AND 21 AND origin BETWEEN 1 AND 7 AND suspect_count BETWEEN 0 AND 2
+    -- readable: attempt BETWEEN 1 AND 32767 AND origin BETWEEN 1 AND 7 AND suspect_count BETWEEN 0 AND 2
     -- readable: AND claims >= 0 AND (state IN (1, 4, 6, 7) OR claims >= 1)
     -- readable: AND (origin IN (4, 5, 6)) = (workflow_run_id IS NOT NULL)
-    ADD CONSTRAINT horsies_attempt_queue_attempt_shape CHECK (attempt BETWEEN 1 AND 21 AND origin BETWEEN 1 AND 7 AND suspect_count BETWEEN 0 AND 2
+    ADD CONSTRAINT horsies_attempt_queue_attempt_shape CHECK (attempt BETWEEN 1 AND 32767 AND origin BETWEEN 1 AND 7 AND suspect_count BETWEEN 0 AND 2
         AND claims >= 0 AND (state = ANY ('{1,4,6,7}'::smallint[]) OR claims >= 1)
         AND (origin = ANY ('{4,5,6}'::smallint[])) = (workflow_run_id IS NOT NULL)),
     -- readable: state IN (2, 3, 5) OR (queue_stripe IS NULL AND cluster_stripe IS NULL)
@@ -203,7 +201,7 @@ COMMENT ON CONSTRAINT horsies_attempt_queue_claimed_at_by_state ON horsies_attem
 COMMENT ON CONSTRAINT horsies_attempt_queue_stop_by_state ON horsies_attempt_queue IS 'readable form: (state = 5) = (stop_cause IS NOT NULL) AND (state = 5) = (stop_requested_at IS NOT NULL) AND (stop_cause IS NULL OR (stop_cause IN (3, 7) AND origin IN (1, 2, 3, 5, 6, 7)) OR (stop_cause IN (4, 6) AND origin = 4)) AND (stop_requested_at IS NULL OR stop_requested_at >= begun_at)';
 COMMENT ON CONSTRAINT horsies_attempt_queue_parked_by_state ON horsies_attempt_queue IS 'readable form: (state IN (4, 6, 7)) = (parked_at IS NOT NULL)';
 COMMENT ON CONSTRAINT horsies_attempt_queue_limit_pair ON horsies_attempt_queue IS 'readable form: (run_limit_id IS NULL) = (limit_key_digest IS NULL) AND (state NOT IN (6, 7) OR run_limit_id IS NOT NULL)';
-COMMENT ON CONSTRAINT horsies_attempt_queue_attempt_shape ON horsies_attempt_queue IS 'readable form: attempt BETWEEN 1 AND 21 AND origin BETWEEN 1 AND 7 AND suspect_count BETWEEN 0 AND 2 AND claims >= 0 AND (state IN (1, 4, 6, 7) OR claims >= 1) AND (origin IN (4, 5, 6)) = (workflow_run_id IS NOT NULL)';
+COMMENT ON CONSTRAINT horsies_attempt_queue_attempt_shape ON horsies_attempt_queue IS 'readable form: attempt BETWEEN 1 AND 32767 AND origin BETWEEN 1 AND 7 AND suspect_count BETWEEN 0 AND 2 AND claims >= 0 AND (state IN (1, 4, 6, 7) OR claims >= 1) AND (origin IN (4, 5, 6)) = (workflow_run_id IS NOT NULL)';
 COMMENT ON CONSTRAINT horsies_attempt_queue_permits_only_when_claimed_or_begun ON horsies_attempt_queue IS 'readable form: state IN (2, 3, 5) OR (queue_stripe IS NULL AND cluster_stripe IS NULL)';
 
 -- horsies_wake_up_queue: 3 of 11 CHECKs in form A
@@ -379,15 +377,15 @@ COMMENT ON CONSTRAINT horsies_task_run_ends_exit_by_seat_end ON horsies_task_run
 -- horsies_task_run_output: 1 of 1 CHECKs in form A
 ALTER TABLE horsies_task_run_output
     DROP CONSTRAINT horsies_task_run_output_shape,
-    -- readable: kind IN (1, 2) AND attempt BETWEEN 1 AND 21 AND seq BETWEEN 1 AND 10001
+    -- readable: kind IN (1, 2) AND attempt BETWEEN 1 AND 32767 AND seq >= 1
     -- readable: AND (kind = 1) = (data IS NOT NULL)
-    -- readable: AND (data IS NULL OR (octet_length(data) BETWEEN 1 AND 65536 AND seq <= 10000))
-    -- readable: AND bytes_through BETWEEN 0 AND 16777216
-    ADD CONSTRAINT horsies_task_run_output_shape CHECK (kind = ANY ('{1,2}'::smallint[]) AND attempt BETWEEN 1 AND 21 AND seq BETWEEN 1 AND 10001
+    -- readable: AND (data IS NULL OR octet_length(data) BETWEEN 1 AND 65536)
+    -- readable: AND bytes_through >= 0
+    ADD CONSTRAINT horsies_task_run_output_shape CHECK (kind = ANY ('{1,2}'::smallint[]) AND attempt BETWEEN 1 AND 32767 AND seq >= 1
         AND (kind = 1) = (data IS NOT NULL)
-        AND (data IS NULL OR (octet_length(data) BETWEEN 1 AND 65536 AND seq <= 10000))
-        AND bytes_through BETWEEN 0 AND 16777216);
-COMMENT ON CONSTRAINT horsies_task_run_output_shape ON horsies_task_run_output IS 'readable form: kind IN (1, 2) AND attempt BETWEEN 1 AND 21 AND seq BETWEEN 1 AND 10001 AND (kind = 1) = (data IS NOT NULL) AND (data IS NULL OR (octet_length(data) BETWEEN 1 AND 65536 AND seq <= 10000)) AND bytes_through BETWEEN 0 AND 16777216';
+        AND (data IS NULL OR octet_length(data) BETWEEN 1 AND 65536)
+        AND bytes_through >= 0);
+COMMENT ON CONSTRAINT horsies_task_run_output_shape ON horsies_task_run_output IS 'readable form: kind IN (1, 2) AND attempt BETWEEN 1 AND 32767 AND seq >= 1 AND (kind = 1) = (data IS NOT NULL) AND (data IS NULL OR octet_length(data) BETWEEN 1 AND 65536) AND bytes_through >= 0';
 
 -- horsies_task_run_superseded_attempts: 3 of 7 CHECKs in form A
 ALTER TABLE horsies_task_run_superseded_attempts

@@ -42,9 +42,12 @@ pub const fn check_explicit_execution_mode(
     }
 }
 
-/// Validate `max_attempts` against `horsies_task_runs_max_attempts_range` (`1..=21`).
+/// Validate `max_attempts` against `horsies_task_runs_max_attempts_range` (`1..=32,767`).
+///
+/// `MAX_MAX_ATTEMPTS` equals `i16::MAX`, so every `i16` satisfies the upper ceiling.
 pub const fn check_max_attempts(max_attempts: i16) -> Result<i16, RetryPolicyError> {
-    match max_attempts >= MIN_MAX_ATTEMPTS && max_attempts <= MAX_MAX_ATTEMPTS {
+    const _: () = assert!(MAX_MAX_ATTEMPTS == i16::MAX);
+    match max_attempts >= MIN_MAX_ATTEMPTS {
         true => Ok(max_attempts),
         false => Err(RetryPolicyError::MaxRetriesOutOfRange(
             max_attempts.unsigned_abs() as u32,
@@ -466,10 +469,11 @@ mod tests {
 
     #[test]
     fn a_retry_policy_that_breaks_a_rule_is_hrs_102() {
+        let over_max = crate::core::task::options::MAX_RETRIES + 1;
         let refusals = refusals_of(DeclaredTaskOptions {
             retry: DeclaredRetry::Exponential {
                 base_seconds: 30,
-                max_retries: 21,
+                max_retries: over_max,
                 jitter: true,
                 max_delay: DeclaredMaxDelay::NoCap,
                 retry_for: vec!["WORKER_CRASHED".to_owned()],
@@ -479,12 +483,27 @@ mod tests {
         assert!(matches!(
             refusals.as_slice(),
             [DeclaredOptionRefusal::RetryPolicy(
-                RetryPolicyError::MaxRetriesOutOfRange(21)
-            )]
+                RetryPolicyError::MaxRetriesOutOfRange(n)
+            )] if *n == over_max
         ));
         assert_eq!(
             refusals[0].error_code(),
             HorsiesErrorCode::TaskInvalidOptions
+        );
+
+        let accepted_max = accepted(DeclaredTaskOptions {
+            retry: DeclaredRetry::Exponential {
+                base_seconds: 30,
+                max_retries: crate::core::task::options::MAX_RETRIES,
+                jitter: true,
+                max_delay: DeclaredMaxDelay::Seconds(600),
+                retry_for: vec!["WORKER_CRASHED".to_owned()],
+            },
+            ..declared()
+        });
+        assert_eq!(
+            accepted_max.retry_policy.map(|p| p.max_retries),
+            Some(crate::core::task::options::MAX_RETRIES)
         );
     }
 
