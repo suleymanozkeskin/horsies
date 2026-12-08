@@ -19,8 +19,9 @@ use crate::broker::core_rows::{
     checkout_batch, column, first_row, query_unnamed_on, RowDecodeError, StatementLog,
 };
 use crate::broker::expiry_and_orphans::{
-    run_arrival_pass, run_deadline_pass, run_grow_pass, run_lease_expiry_pass, ArrivalPassReport,
-    DeadlinePassReport, GrowPassReport, DEFAULT_GROW_BATCH,
+    run_arrival_pass, run_deadline_pass, run_grow_pass, run_lease_expiry_pass,
+    run_wake_up_deadline_pass, run_workflow_arrival_pass, ArrivalPassReport, DeadlinePassReport,
+    GrowPassReport, WakeUpDeadlinePassReport, DEFAULT_GROW_BATCH,
 };
 use crate::broker::partition_maintenance::run_partition_maintenance_pass;
 use crate::broker::pools::OpenPools;
@@ -581,8 +582,12 @@ pub struct ReaperPassOptions {
     pub lease_expiry_batch: i32,
     pub run_deadline_expiry: bool,
     pub deadline_expiry_batch: i32,
+    pub run_wake_up_deadline_pass: bool,
+    pub wake_up_deadline_batch: i32,
     pub run_arrival_pass: bool,
     pub arrival_batch: i32,
+    pub run_workflow_arrival_pass: bool,
+    pub workflow_arrival_batch: i32,
     pub run_grow_pass: bool,
     pub grow_batch: usize,
     pub run_partition_maintenance: bool,
@@ -603,8 +608,12 @@ impl Default for ReaperPassOptions {
             lease_expiry_batch: DEFAULT_TASK_MAINTENANCE_BATCH,
             run_deadline_expiry: true,
             deadline_expiry_batch: DEFAULT_TASK_MAINTENANCE_BATCH,
+            run_wake_up_deadline_pass: true,
+            wake_up_deadline_batch: DEFAULT_TASK_MAINTENANCE_BATCH,
             run_arrival_pass: true,
             arrival_batch: DEFAULT_TASK_MAINTENANCE_BATCH,
+            run_workflow_arrival_pass: true,
+            workflow_arrival_batch: DEFAULT_TASK_MAINTENANCE_BATCH,
             run_grow_pass: true,
             grow_batch: DEFAULT_GROW_BATCH,
             run_partition_maintenance: true,
@@ -625,7 +634,9 @@ pub struct ReaperPassReport {
     pub reaped: ReapWorkersReport,
     pub lease_expired_returned: usize,
     pub deadline_pass: Option<DeadlinePassReport>,
+    pub wake_up_deadline_pass: Option<WakeUpDeadlinePassReport>,
     pub arrival_pass: Option<ArrivalPassReport>,
+    pub workflow_arrival_pass: Option<ArrivalPassReport>,
     pub grow_pass: Option<GrowPassReport>,
     pub partition_maintenance: Option<MaintenancePassReport>,
     pub operational_sweep: OperationalSweepReport,
@@ -683,8 +694,18 @@ pub async fn run_reaper_pass(
     } else {
         None
     };
+    let wake_up_deadline_pass = if options.run_wake_up_deadline_pass {
+        Some(run_wake_up_deadline_pass(main_pool, log, options.wake_up_deadline_batch).await?)
+    } else {
+        None
+    };
     let arrival_pass = if options.run_arrival_pass {
         Some(run_arrival_pass(main_pool, log, options.arrival_batch).await?)
+    } else {
+        None
+    };
+    let workflow_arrival_pass = if options.run_workflow_arrival_pass {
+        Some(run_workflow_arrival_pass(main_pool, log, options.workflow_arrival_batch).await?)
     } else {
         None
     };
@@ -722,7 +743,9 @@ pub async fn run_reaper_pass(
         reaped,
         lease_expired_returned,
         deadline_pass,
+        wake_up_deadline_pass,
         arrival_pass,
+        workflow_arrival_pass,
         grow_pass,
         partition_maintenance,
         operational_sweep,
@@ -980,5 +1003,297 @@ mod dead_worker_releaser_tests {
                 .await
                 .unwrap();
         assert!(reaped_at.is_some());
+    }
+
+    #[tokio::test]
+    async fn dead_worker_wake_up_reaping_holds_reaped_at_until_released_and_peer_claims_it() {
+        use crate::broker::claims::{
+            claim_wake_ups, ClaimWakeUpsRequest, SkippedWorkflowRunIds, WakeUpClaimRouteInput,
+        };
+        use crate::broker::partition_maintenance::ensure_partition_coverage;
+        use crate::broker::pools::core_pool_for_test_url;
+        use crate::broker::registries::{
+            register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration,
+            RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
+            WorkerIdentity, WorkflowDeclaration, WorkflowForm, WorkflowVersionDeclaration,
+        };
+        use crate::broker::workflow_start::{
+            prepare_workflow_start, start_workflow, PrepareWorkflowStartConfig, StartMode,
+            WorkflowStartItem,
+        };
+        use crate::test_support::TestDatabase;
+        use crate::workflow_engine::wake_up::{
+            begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest,
+        };
+
+        let db = TestDatabase::create().await;
+        let mut reg_client = crate::test_support::connect(db.url()).await;
+        let rc = RetentionClassDeclaration {
+            family: RetentionFamily::Workflow,
+            kind: RetentionKind::Period { days: 14 },
+        };
+        let make_reg = |pid: i32, name: &str| RegistrationRequest {
+            worker: WorkerIdentity {
+                pid,
+                hostname: "reap-wu-host".to_owned(),
+                process_name: name.to_owned(),
+                capabilities: vec![1],
+            },
+            prefetch_buffer: 0,
+            retention_classes: vec![rc],
+            error_codes: vec![],
+            queues: vec![QueueDeclaration {
+                name: "capped".to_owned(),
+                priority: 50,
+                permit_limit: Some(2),
+                stripe_count: Some(1),
+            }],
+            run_limits: vec![],
+            tasks: vec![],
+            workflows: vec![WorkflowDeclaration {
+                name: "reap.wf".to_owned(),
+                form: WorkflowForm::DurableFunction,
+                signals: vec![],
+                published_value_names: vec![],
+            }],
+            workflow_versions: vec![WorkflowVersionDeclaration {
+                workflow_name: "reap.wf".to_owned(),
+                version: 1,
+                wake_up_queue: "capped".to_owned(),
+                wake_up_priority: 50,
+                execution_mode: ExecutionMode::SharedAsync,
+                run_limit: None,
+                run_hooks: vec![],
+                step_definitions: vec![],
+                observed_definitions: vec![],
+                sent_definitions: vec![],
+            }],
+            code_schedules: vec![],
+            cluster_settings: ClusterSettingsDeclaration {
+                stored_value_limit: 8_388_608,
+                cluster_cap: None,
+                cluster_cap_stripes: None,
+                worker_snapshot_days: 7,
+                incident_record_days: 30,
+                request_record_days: 1,
+                batches_at_once: 4,
+            },
+        };
+
+        let dead = register_worker(&mut reg_client, &make_reg(9101, "dead-wu-worker"))
+            .await
+            .unwrap();
+        let peer = register_worker(&mut reg_client, &make_reg(9102, "peer-wu-worker"))
+            .await
+            .unwrap();
+
+        let pool = Arc::new(core_pool_for_test_url(db.url()));
+        ensure_partition_coverage(&pool, StatementLog::Off, &CoverageOptions::default())
+            .await
+            .unwrap();
+
+        let rc_id = dead.retention_classes[&rc];
+        let vid = dead.workflow_versions[&("reap.wf".to_owned(), 1)];
+        let qid = dead.queues["capped"];
+        let route_id: i32 = db
+            .client()
+            .query_one(
+                "SELECT route_id FROM horsies_claim_routes \
+                 WHERE kind = 2 AND workflow_version_id = $1 AND execution_mode = 2",
+                &[&vid],
+            )
+            .await
+            .unwrap()
+            .get(0);
+
+        let mut run_ids = Vec::new();
+        for _ in 0..2 {
+            let item = WorkflowStartItem::new("reap.wf", Some(1), rc_id, b"{}".to_vec());
+            let prep =
+                prepare_workflow_start(&item, &PrepareWorkflowStartConfig::default()).unwrap();
+            let ans = start_workflow(&pool, StatementLog::Off, None, &prep, StartMode::Fresh)
+                .await
+                .unwrap();
+            match ans.item {
+                crate::broker::workflow_start::StartWorkflowItemOutcome::Started {
+                    workflow_run_id,
+                    ..
+                } => run_ids.push(workflow_run_id),
+                other => panic!("expected Started, got {other:?}"),
+            }
+        }
+
+        let route = WakeUpClaimRouteInput {
+            route_id,
+            workflow_version_id: vid,
+            queue_id: qid,
+            queue_priority: 50,
+            execution_mode: ExecutionMode::SharedAsync,
+        };
+        let claimed = claim_wake_ups(
+            &pool,
+            StatementLog::Off,
+            &ClaimWakeUpsRequest {
+                worker_id: dead.worker_id,
+                routes: vec![route],
+                limit: 2,
+                skipped_workflow_run_ids: SkippedWorkflowRunIds::none(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(claimed.claimed.len(), 2);
+
+        for c in &claimed.claimed {
+            let b = begin_wake_up(
+                &pool,
+                StatementLog::Off,
+                &BeginWakeUpRequest {
+                    workflow_run_id: c.workflow_run_id,
+                    retention_class_id: rc_id,
+                    worker_id: dead.worker_id,
+                    claim_generation: c.claim_generation,
+                    served_version_ids: Some(vec![vid]),
+                    crash_limit: Some(3),
+                },
+            )
+            .await
+            .unwrap();
+            assert!(matches!(b, BeginWakeUpOutcome::Begun(_)));
+        }
+
+        // Permits are exhausted (0 free).
+        let free_before: i64 = db
+            .client()
+            .query_one(
+                "SELECT sum(s.free) FROM horsies_queue_permit_stripes s \
+                 JOIN horsies_queue_permit_pools p ON p.pool_id = s.pool_id \
+                 WHERE p.kind = 1 AND p.queue_id = $1",
+                &[&qid],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(free_before, 0);
+
+        // Observe dead worker, then advance past death_span with max_entries_per_step = 1
+        // so first reap pass releases ONLY 1 of 2 wake-ups and MUST keep reaped_at NULL!
+        let mut tracker = OwnerDeathTracker::new(Duration::from_millis(50));
+        let t0 = Instant::now();
+        let mut opts = ReaperPassOptions {
+            run_partition_maintenance: false,
+            run_same_db_relay: false,
+            ..ReaperPassOptions::default()
+        };
+        opts.reap.max_entries_per_step = 1;
+
+        let _ = run_reaper_pass(
+            &pool,
+            &pool,
+            StatementLog::Off,
+            &mut tracker,
+            t0,
+            Some(peer.worker_id),
+            &opts,
+            None,
+        )
+        .await
+        .unwrap();
+
+        let p2 = run_reaper_pass(
+            &pool,
+            &pool,
+            StatementLog::Off,
+            &mut tracker,
+            t0 + Duration::from_millis(100),
+            Some(peer.worker_id),
+            &opts,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(p2.declared_dead.len(), 1);
+        assert_eq!(p2.reaped.workers[0].claimed_wake_ups_released, 1);
+        assert!(
+            p2.reaped.workers[0].reaped_at.is_none(),
+            "reaped_at MUST remain NULL while dead worker still owns a state-2 wake-up"
+        );
+
+        // Second reap pass releases the remaining wake-up and stamps reaped_at!
+        let p3 = run_reaper_pass(
+            &pool,
+            &pool,
+            StatementLog::Off,
+            &mut tracker,
+            t0 + Duration::from_millis(200),
+            Some(peer.worker_id),
+            &opts,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(p3.reaped.workers[0].claimed_wake_ups_released, 1);
+        assert!(p3.reaped.workers[0].reaped_at.is_some());
+
+        // All permits returned, wake-up facts recorded with ended_how = 10, wake_up_state reset to 1.
+        let free_after: i64 = db
+            .client()
+            .query_one(
+                "SELECT sum(s.free) FROM horsies_queue_permit_stripes s \
+                 JOIN horsies_queue_permit_pools p ON p.pool_id = s.pool_id \
+                 WHERE p.kind = 1 AND p.queue_id = $1",
+                &[&qid],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(free_after, 2);
+
+        let facts_10: i64 = db
+            .client()
+            .query_one(
+                "SELECT count(*) FROM horsies_workflow_run_wake_ups \
+                 WHERE workflow_run_id = ANY($1) AND ended_how = 10",
+                &[&run_ids],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(facts_10, 2);
+
+        // Live peer worker immediately claims and begins both released wake-ups!
+        let peer_claim = claim_wake_ups(
+            &pool,
+            StatementLog::Off,
+            &ClaimWakeUpsRequest {
+                worker_id: peer.worker_id,
+                routes: vec![route],
+                limit: 2,
+                skipped_workflow_run_ids: SkippedWorkflowRunIds::none(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(peer_claim.claimed.len(), 2);
+        for c in &peer_claim.claimed {
+            let b = begin_wake_up(
+                &pool,
+                StatementLog::Off,
+                &BeginWakeUpRequest {
+                    workflow_run_id: c.workflow_run_id,
+                    retention_class_id: rc_id,
+                    worker_id: peer.worker_id,
+                    claim_generation: c.claim_generation,
+                    served_version_ids: Some(vec![vid]),
+                    crash_limit: Some(3),
+                },
+            )
+            .await
+            .unwrap();
+            assert!(matches!(b, BeginWakeUpOutcome::Begun(_)));
+        }
+
+        pool.close();
+        db.drop().await;
     }
 }

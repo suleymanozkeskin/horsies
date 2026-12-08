@@ -133,25 +133,29 @@ static SCAN_DEAD_WORKER_BEGUN_ATTEMPTS: TypedStatement = TypedStatement::new(
     &[ParameterType::Int4, ParameterType::Int8],
 );
 
-/// Picks up to `$2` claimed (`state = 2`) wake-ups belonging to dead worker
-/// `$1` via `horsies_wake_up_queue_claimed_by_worker` and locks them in
-/// ascending `workflow_run_id` order.
-static LOCK_DEAD_WORKER_CLAIMED_WAKE_UPS: TypedStatement = TypedStatement::new(
-    "lock_dead_worker_claimed_wake_ups",
-    "SELECT q.workflow_run_id, q.route_id, q.queue_stripe, q.cluster_stripe \
-     FROM horsies_wake_up_queue q \
-     WHERE q.workflow_run_id = ANY(ARRAY( \
-         SELECT w.workflow_run_id \
-         FROM horsies_wake_up_queue w \
-         WHERE w.worker_id = $1 AND w.state = 2 \
-         ORDER BY w.workflow_run_id \
-         LIMIT $2 \
-     )) \
-       AND q.worker_id = $1 \
-       AND q.state = 2 \
-     ORDER BY q.workflow_run_id \
-     FOR UPDATE OF q",
+/// Scans up to `$2` claimed (`state = 2`) wake-ups belonging to dead worker
+/// `$1` via `horsies_wake_up_queue_claimed_by_worker` in ascending
+/// `workflow_run_id` order.
+static SCAN_DEAD_WORKER_CLAIMED_WAKE_UPS: TypedStatement = TypedStatement::new(
+    "scan_dead_worker_claimed_wake_ups",
+    "SELECT workflow_run_id, retention_class_id, claim_generation, \
+            route_id, queue_stripe, cluster_stripe \
+     FROM horsies_wake_up_queue \
+     WHERE worker_id = $1 AND state = 2 \
+     ORDER BY workflow_run_id \
+     LIMIT $2",
     &[ParameterType::Int4, ParameterType::Int8],
+);
+
+static REAPER_RELEASE_WAKE_UP: TypedStatement = TypedStatement::new(
+    "reaper_release_wake_up",
+    "SELECT horsies_release_wake_up($1, $2, $3, $4, 10::smallint) AS status",
+    &[
+        ParameterType::Uuid,
+        ParameterType::Int2,
+        ParameterType::Int4,
+        ParameterType::Int8,
+    ],
 );
 
 static RELEASE_DEAD_WORKER_CLAIMED_WAKE_UPS: TypedStatement = TypedStatement::new(
@@ -727,45 +731,98 @@ async fn release_claimed_wake_ups_batch(
     limit: i64,
 ) -> Result<(u64, u64), BrokerError> {
     let deadline = pool.worker_parent_work_deadline();
-    let mut conn = checkout_reserved(pool, &LOCK_DEAD_WORKER_CLAIMED_WAKE_UPS, deadline).await?;
-    let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+    let mut conn = checkout_reserved(pool, &SCAN_DEAD_WORKER_CLAIMED_WAKE_UPS, deadline).await?;
 
-    let lock_stmt = &LOCK_DEAD_WORKER_CLAIMED_WAKE_UPS;
-    let lock_bound = lock_stmt.bind().value(&worker_id).value(&limit).finish();
-    let locked = query_in(&mut tx, log, &lock_bound, deadline).await?;
+    let scan_stmt = &SCAN_DEAD_WORKER_CLAIMED_WAKE_UPS;
+    let scan_bound = scan_stmt.bind().value(&worker_id).value(&limit).finish();
+    let scanned = crate::broker::core_rows::query_on(&mut conn, log, &scan_bound, deadline).await?;
 
-    if locked.is_empty() {
-        tx.commit(deadline).await?;
+    if scanned.is_empty() {
         return Ok((0, 0));
     }
 
-    let mut ids = Vec::with_capacity(locked.len());
-    let mut route_ids = Vec::with_capacity(locked.len());
-    let mut queue_stripes: Vec<Option<i16>> = Vec::with_capacity(locked.len());
-    let mut cluster_stripes: Vec<Option<i16>> = Vec::with_capacity(locked.len());
-    for row in &locked {
-        ids.push(column::<Uuid>(row, lock_stmt, "workflow_run_id")?);
-        route_ids.push(column::<i32>(row, lock_stmt, "route_id")?);
-        queue_stripes.push(column::<Option<i16>>(row, lock_stmt, "queue_stripe")?);
-        cluster_stripes.push(column::<Option<i16>>(row, lock_stmt, "cluster_stripe")?);
+    let mut total_released: u64 = 0;
+    let mut total_permits: u64 = 0;
+
+    for row in &scanned {
+        let workflow_run_id: Uuid = column(row, scan_stmt, "workflow_run_id")?;
+        let retention_class_id: i16 = column(row, scan_stmt, "retention_class_id")?;
+        let claim_generation: Option<i64> = column(row, scan_stmt, "claim_generation")?;
+        let route_id: i32 = column(row, scan_stmt, "route_id")?;
+        let queue_stripe: Option<i16> = column(row, scan_stmt, "queue_stripe")?;
+        let cluster_stripe: Option<i16> = column(row, scan_stmt, "cluster_stripe")?;
+
+        let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+
+        let status = if let Some(gen_id) = claim_generation {
+            let rel_rows = query_in(
+                &mut tx,
+                log,
+                &REAPER_RELEASE_WAKE_UP
+                    .bind()
+                    .value(&workflow_run_id)
+                    .value(&retention_class_id)
+                    .value(&worker_id)
+                    .value(&gen_id)
+                    .finish(),
+                deadline,
+            )
+            .await?;
+            match first_row(rel_rows) {
+                Some(r) => column::<String>(&r, &REAPER_RELEASE_WAKE_UP, "status")?,
+                None => "LOST_CLAIM".to_owned(),
+            }
+        } else {
+            "RUN_ABSENT".to_owned()
+        };
+
+        match status.as_str() {
+            "RELEASED" | "SUSPENDED" | "ALREADY_ENDED" => {
+                tx.commit(deadline).await?;
+                total_released = total_released.saturating_add(1);
+                let returned_here =
+                    u64::from(queue_stripe.is_some()) + u64::from(cluster_stripe.is_some());
+                total_permits = total_permits.saturating_add(returned_here);
+            }
+            "RUN_ABSENT" => {
+                // Synthetic or purged-leaf queue entry without a backing run row:
+                // release the queue entry back to state 1 and return its permits directly.
+                let ids = vec![workflow_run_id];
+                let released = execute_in(
+                    &mut tx,
+                    log,
+                    &RELEASE_DEAD_WORKER_CLAIMED_WAKE_UPS
+                        .bind()
+                        .value(&ids)
+                        .value(&worker_id)
+                        .finish(),
+                    deadline,
+                )
+                .await?;
+                let permits = if released > 0 {
+                    return_permit_stripes_in_tx(
+                        &mut tx,
+                        log,
+                        &[route_id],
+                        &[queue_stripe],
+                        &[cluster_stripe],
+                        deadline,
+                    )
+                    .await?
+                } else {
+                    0
+                };
+                tx.commit(deadline).await?;
+                total_released = total_released.saturating_add(released);
+                total_permits = total_permits.saturating_add(permits);
+            }
+            _ => {
+                tx.commit(deadline).await?;
+            }
+        }
     }
 
-    let rel_stmt = &RELEASE_DEAD_WORKER_CLAIMED_WAKE_UPS;
-    let rel_bound = rel_stmt.bind().value(&ids).value(&worker_id).finish();
-    let released = execute_in(&mut tx, log, &rel_bound, deadline).await?;
-
-    let permits = return_permit_stripes_in_tx(
-        &mut tx,
-        log,
-        &route_ids,
-        &queue_stripes,
-        &cluster_stripes,
-        deadline,
-    )
-    .await?;
-
-    tx.commit(deadline).await?;
-    Ok((released, permits))
+    Ok((total_released, total_permits))
 }
 
 /// Returns held queue and cluster permit stripes inside `tx` in deterministic

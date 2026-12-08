@@ -7,7 +7,8 @@
 --   2. Queue/cluster permit return helper (`horsies_return_wake_up_permits`) in
 --      ascending `(pool_id, stripe)` order.
 --   3. Wake-up queue lifecycle helpers (`horsies_arm_wake_up`,
---      `horsies_release_wake_up`).
+--      `horsies_begin_wake_up`, `horsies_release_wake_up`,
+--      `horsies_keep_wake_up_for_fresh_confirmation`).
 --   4. Single authoritative workflow-run terminalizer (`horsies_end_workflow_run`).
 --   5. State-7 delayed/transactional run-limit arrival helper for wake-up entries
 --      (`horsies_run_limit_arrive_wake_up_locked`).
@@ -196,6 +197,606 @@ END;
 $horsies$;
 
 ------------------------------------------------------------------------------------------------------------------------
+-- Wake-up begin helper (strict lock order: run row -> 1213354823 -> wake_up_queue)
+------------------------------------------------------------------------------------------------------------------------
+
+CREATE FUNCTION horsies_begin_wake_up(
+    p_workflow_run_id uuid,
+    p_retention_class_id smallint,
+    p_worker_id integer,
+    p_claim_generation bigint,
+    p_served_version_ids integer[] DEFAULT NULL,
+    p_crash_limit smallint DEFAULT NULL
+) RETURNS TABLE (
+    begin_status text,
+    began_at timestamptz,
+    run_state smallint,
+    workflow_version_id integer,
+    pending_version_id integer,
+    form smallint,
+    wake_up_placement smallint,
+    wake_up_crash_count smallint,
+    wake_up_suspect_count smallint,
+    ended_at timestamptz,
+    deadline timestamptz,
+    end_window_ends_at timestamptz,
+    had_older_running_defect boolean
+)
+LANGUAGE plpgsql
+AS $horsies$
+DECLARE
+    v_now timestamptz := horsies_now();
+    v_xact_id bigint := pg_current_xact_id()::text::bigint;
+    v_run_leaf text;
+    v_wake_leaf text;
+    v_event_leaf text;
+    v_run horsies_workflow_runs%ROWTYPE;
+    v_entry horsies_wake_up_queue%ROWTYPE;
+    v_rowcount integer;
+    v_had_older_defect boolean := false;
+    v_effective_version integer;
+    v_target_route integer;
+    v_timer timestamptz;
+    v_intended_end smallint;
+    v_event_code smallint;
+    v_event_seq bigint;
+    v_q_state smallint;
+    v_q_seq bigint;
+    v_began_at timestamptz;
+BEGIN
+    v_run_leaf := horsies_workflow_fact_leaf_name(
+        'horsies_workflow_runs', p_retention_class_id, p_workflow_run_id
+    );
+    IF v_run_leaf IS NULL OR to_regclass(format('%I', v_run_leaf)) IS NULL THEN
+        RETURN QUERY SELECT
+            'RUN_ABSENT'::text, NULL::timestamptz, NULL::smallint, NULL::integer,
+            NULL::integer, NULL::smallint, NULL::smallint, NULL::smallint,
+            NULL::smallint, NULL::timestamptz, NULL::timestamptz, NULL::timestamptz,
+            false;
+        RETURN;
+    END IF;
+
+    -- Lock order step 1: workflow run leaf row FOR UPDATE.
+    EXECUTE format(
+        'SELECT * FROM %I WHERE id = $1 AND retention_class_id = $2 FOR UPDATE',
+        v_run_leaf
+    )
+    INTO v_run
+    USING p_workflow_run_id, p_retention_class_id;
+    GET DIAGNOSTICS v_rowcount = ROW_COUNT;
+    IF v_rowcount = 0 THEN
+        RETURN QUERY SELECT
+            'RUN_ABSENT'::text, NULL::timestamptz, NULL::smallint, NULL::integer,
+            NULL::integer, NULL::smallint, NULL::smallint, NULL::smallint,
+            NULL::smallint, NULL::timestamptz, NULL::timestamptz, NULL::timestamptz,
+            false;
+        RETURN;
+    END IF;
+
+    -- Lock order step 2: workflow run advisory lock X(R).
+    PERFORM pg_advisory_xact_lock(1213354823, horsies_workflow_run_lock_key(p_workflow_run_id));
+
+    SELECT * INTO v_entry
+    FROM horsies_wake_up_queue
+    WHERE workflow_run_id = p_workflow_run_id
+    FOR UPDATE;
+    IF NOT FOUND
+       OR v_entry.state <> 2
+       OR v_entry.worker_id IS DISTINCT FROM p_worker_id
+       OR v_entry.claim_generation IS DISTINCT FROM p_claim_generation THEN
+        RETURN QUERY SELECT
+            'LOST_CLAIM'::text, NULL::timestamptz, v_run.state, v_run.workflow_version_id,
+            v_run.pending_version_id, v_run.form, v_run.wake_up_placement,
+            v_run.wake_up_crash_count, v_run.wake_up_suspect_count, v_run.ended_at,
+            v_run.deadline, v_run.end_window_ends_at, false;
+        RETURN;
+    END IF;
+
+    -- Closed case 1: run already ended; remove stale wake-up entry and return permits.
+    IF v_run.state BETWEEN 7 AND 10 OR v_run.ended_at IS NOT NULL THEN
+        DELETE FROM horsies_wake_up_queue
+        WHERE workflow_run_id = p_workflow_run_id
+          AND state = 2;
+
+        PERFORM horsies_return_wake_up_permits(
+            v_entry.route_id, v_entry.queue_stripe, v_entry.cluster_stripe
+        );
+
+        RETURN QUERY SELECT
+            'ENDED_OWED_E2'::text, NULL::timestamptz, v_run.state, v_run.workflow_version_id,
+            v_run.pending_version_id, v_run.form, v_run.wake_up_placement,
+            v_run.wake_up_crash_count, v_run.wake_up_suspect_count, v_run.ended_at,
+            v_run.deadline, v_run.end_window_ends_at, false;
+        RETURN;
+    END IF;
+
+    -- Closed case 2: already begun by this worker and generation (idempotent replay).
+    IF v_run.wake_up_state = 2
+       AND v_run.wake_up_generation = p_claim_generation
+       AND v_run.wake_up_worker_id = p_worker_id THEN
+        PERFORM horsies_commit_waits_for_replication();
+
+        RETURN QUERY SELECT
+            'ALREADY_BEGUN'::text, v_run.wake_up_began_at, v_run.state, v_run.workflow_version_id,
+            v_run.pending_version_id, v_run.form, v_run.wake_up_placement,
+            v_run.wake_up_crash_count, v_run.wake_up_suspect_count, v_run.ended_at,
+            v_run.deadline, v_run.end_window_ends_at, false;
+        RETURN;
+    END IF;
+
+    -- Closed case 3: defect (newer generation already began, or different worker holds same generation).
+    IF (v_run.wake_up_generation IS NOT NULL AND v_run.wake_up_generation > p_claim_generation)
+       OR (v_run.wake_up_state = 2
+           AND v_run.wake_up_generation = p_claim_generation
+           AND v_run.wake_up_worker_id IS DISTINCT FROM p_worker_id) THEN
+        UPDATE horsies_wake_up_queue
+        SET state = 1::smallint,
+            worker_id = NULL,
+            claim_generation = NULL,
+            claimed_at = NULL,
+            queue_stripe = NULL,
+            cluster_stripe = NULL
+        WHERE workflow_run_id = p_workflow_run_id
+          AND state = 2;
+
+        PERFORM horsies_return_wake_up_permits(
+            v_entry.route_id, v_entry.queue_stripe, v_entry.cluster_stripe
+        );
+
+        PERFORM horsies_owe_notice('horsies_route_' || v_entry.route_id, p_workflow_run_id::text);
+
+        RETURN QUERY SELECT
+            'DEFECT'::text, NULL::timestamptz, v_run.state, v_run.workflow_version_id,
+            v_run.pending_version_id, v_run.form, v_run.wake_up_placement,
+            v_run.wake_up_crash_count, v_run.wake_up_suspect_count, v_run.ended_at,
+            v_run.deadline, v_run.end_window_ends_at, false;
+        RETURN;
+    END IF;
+
+    -- Closed case 4: older wake-up left running without a wake-up end fact; close with ended_how = 15.
+    IF v_run.wake_up_state = 2
+       AND v_run.wake_up_generation IS NOT NULL
+       AND v_run.wake_up_generation < p_claim_generation THEN
+        v_had_older_defect := true;
+
+        v_wake_leaf := horsies_workflow_fact_leaf_name(
+            'horsies_workflow_run_wake_ups', p_retention_class_id, p_workflow_run_id
+        );
+        IF v_wake_leaf IS NULL OR to_regclass(format('%I', v_wake_leaf)) IS NULL THEN
+            RAISE EXCEPTION 'horsies_begin_wake_up: missing wake-up leaf for class % run %',
+                p_retention_class_id, p_workflow_run_id;
+        END IF;
+
+        EXECUTE format(
+            'WITH wu AS (
+                INSERT INTO %I (
+                    workflow_run_id, wake_up_generation, began_at, ended_at,
+                    worker_id, steps_recorded, exit_value, ended_how,
+                    exit_kind, retention_class_id
+                )
+                VALUES ($1, $2, $3, $4, $5, 0, NULL, 15::smallint, NULL, $6)
+                RETURNING workflow_run_id, wake_up_generation, began_at, ended_at,
+                          worker_id, steps_recorded, exit_value, ended_how, exit_kind
+            )
+            INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events)
+            SELECT
+                $7,
+                nextval(''horsies_feed_pending_seq''),
+                1::smallint,
+                horsies_feed_event(
+                    7::smallint,
+                    wu.workflow_run_id,
+                    NULL::uuid,
+                    wu.ended_how,
+                    wu.exit_kind,
+                    wu.wake_up_generation,
+                    wu.ended_at,
+                    timestamptz_send(wu.began_at)
+                        || int4send(wu.worker_id)
+                        || int4send(wu.steps_recorded)
+                        || int4send(coalesce(wu.exit_value, 0)),
+                    NULL::text
+                )
+            FROM wu',
+            v_wake_leaf
+        )
+        USING
+            p_workflow_run_id,
+            v_run.wake_up_generation,
+            v_run.wake_up_began_at,
+            greatest(v_now, v_run.wake_up_began_at),
+            v_run.wake_up_worker_id,
+            p_retention_class_id,
+            v_xact_id;
+    END IF;
+
+    -- Version check: if caller serves a fixed version list and the run's target version is not served,
+    -- re-route the waiting entry to that version's route and release permits.
+    v_effective_version := coalesce(v_run.pending_version_id, v_run.workflow_version_id);
+    IF p_served_version_ids IS NOT NULL AND NOT (v_effective_version = ANY(p_served_version_ids)) THEN
+        IF v_had_older_defect THEN
+            EXECUTE format(
+                'UPDATE %I
+                 SET wake_up_state = 1::smallint,
+                     wake_up_began_at = NULL,
+                     wake_up_worker_id = NULL
+                 WHERE id = $1 AND retention_class_id = $2',
+                v_run_leaf
+            )
+            USING p_workflow_run_id, p_retention_class_id;
+        END IF;
+
+        SELECT r.route_id
+        INTO v_target_route
+        FROM horsies_workflow_versions v
+        JOIN horsies_claim_routes r
+          ON r.kind = 2
+         AND r.workflow_version_id = v.workflow_version_id
+         AND r.queue_id = v.wake_up_queue_id
+         AND r.execution_mode = CASE WHEN v_run.wake_up_placement = 2 THEN 1::smallint ELSE v.execution_mode END
+        WHERE v.workflow_version_id = v_effective_version;
+
+        v_target_route := coalesce(v_target_route, v_entry.route_id);
+
+        UPDATE horsies_wake_up_queue
+        SET state = 1::smallint,
+            worker_id = NULL,
+            claim_generation = NULL,
+            claimed_at = NULL,
+            queue_stripe = NULL,
+            cluster_stripe = NULL,
+            route_id = v_target_route
+        WHERE workflow_run_id = p_workflow_run_id
+          AND state = 2;
+
+        PERFORM horsies_return_wake_up_permits(
+            v_entry.route_id, v_entry.queue_stripe, v_entry.cluster_stripe
+        );
+
+        PERFORM horsies_owe_notice('horsies_route_' || v_target_route, p_workflow_run_id::text);
+
+        RETURN QUERY SELECT
+            'RELEASED_TO_VERSION_ROUTE'::text, NULL::timestamptz, v_run.state,
+            v_run.workflow_version_id, v_run.pending_version_id, v_run.form,
+            v_run.wake_up_placement, v_run.wake_up_crash_count, v_run.wake_up_suspect_count,
+            v_run.ended_at, v_run.deadline, v_run.end_window_ends_at, v_had_older_defect;
+        RETURN;
+    END IF;
+
+    -- Stopped quarantined states (3, 5, 6): only an expired deadline / end window lifts states 3/6 into ending (4).
+    IF v_run.state IN (3, 5, 6) THEN
+        v_timer := least(v_run.deadline, v_run.end_window_ends_at);
+
+        IF v_run.state IN (3, 6) AND v_timer IS NOT NULL AND v_timer <= v_now THEN
+            IF v_run.end_window_ends_at IS NOT NULL
+               AND (v_run.deadline IS NULL OR v_run.end_window_ends_at <= v_run.deadline) THEN
+                v_intended_end := 9::smallint;
+                v_event_code := 19::smallint;
+            ELSE
+                v_intended_end := 10::smallint;
+                v_event_code := 13::smallint;
+            END IF;
+
+            DELETE FROM horsies_workflow_run_quarantines
+            WHERE quarantine_reason = v_run.quarantine_reason
+              AND workflow_version_id = v_run.workflow_version_id
+              AND quarantine_xact_id = v_run.quarantine_xact_id
+              AND workflow_run_id = v_run.id;
+
+            v_event_leaf := horsies_workflow_fact_leaf_name(
+                'horsies_workflow_run_events', p_retention_class_id, p_workflow_run_id
+            );
+            IF v_event_leaf IS NULL OR to_regclass(format('%I', v_event_leaf)) IS NULL THEN
+                RAISE EXCEPTION 'horsies_begin_wake_up: missing event leaf for class % run %',
+                    p_retention_class_id, p_workflow_run_id;
+            END IF;
+
+            v_event_seq := nextval('horsies_workflow_run_event_seq');
+
+            EXECUTE format(
+                'WITH ev AS (
+                    INSERT INTO %I (
+                        workflow_run_id, seq, at, step_seq, kind, code,
+                        retention_class_id, data, operator_reason
+                    )
+                    VALUES ($1, $2, $3, NULL, 1::smallint, $4, $5, NULL, NULL)
+                    RETURNING workflow_run_id, seq, at, kind, code, data, operator_reason
+                )
+                INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events)
+                SELECT
+                    $6,
+                    nextval(''horsies_feed_pending_seq''),
+                    1::smallint,
+                    horsies_feed_event(
+                        8::smallint,
+                        ev.workflow_run_id,
+                        NULL::uuid,
+                        ev.kind,
+                        ev.code,
+                        ev.seq,
+                        ev.at,
+                        ev.data,
+                        ev.operator_reason
+                    )
+                FROM ev',
+                v_event_leaf
+            )
+            USING
+                p_workflow_run_id,
+                v_event_seq,
+                v_now,
+                v_event_code,
+                p_retention_class_id,
+                v_xact_id;
+
+            v_began_at := greatest(v_now, v_entry.claimed_at);
+
+            EXECUTE format(
+                'UPDATE %I
+                 SET state = 4::smallint,
+                     intended_end = $3,
+                     ending_started_at = $4,
+                     ending_task_policy = 2::smallint,
+                     pause_reason = NULL,
+                     pause_event_seq = NULL,
+                     quarantine_reason = NULL,
+                     quarantine_detail = NULL,
+                     quarantine_event_seq = NULL,
+                     quarantine_xact_id = NULL,
+                     pending_version_id = NULL,
+                     result_or_error = NULL,
+                     wake_up_state = 2::smallint,
+                     wake_up_generation = $5,
+                     wake_up_began_at = $6,
+                     wake_up_worker_id = $7
+                 WHERE id = $1 AND retention_class_id = $2',
+                v_run_leaf
+            )
+            USING
+                p_workflow_run_id,
+                p_retention_class_id,
+                v_intended_end,
+                v_now,
+                p_claim_generation,
+                v_began_at,
+                p_worker_id;
+
+            INSERT INTO horsies_run_change_notices (
+                target_id, noticed_at, value_name_id, target_kind, fact_kind
+            )
+            SELECT DISTINCT w.target_id, v_now, 0, 2::smallint, 2::smallint
+            FROM horsies_run_change_waiters w
+            WHERE w.target_id = p_workflow_run_id
+              AND w.target_kind = 2
+              AND w.fact_kind = 2
+            ON CONFLICT (target_id, fact_kind, value_name_id) DO NOTHING;
+
+            RETURN QUERY SELECT
+                'BEGUN'::text, v_began_at, 4::smallint, v_run.workflow_version_id,
+                NULL::integer, v_run.form, v_run.wake_up_placement,
+                v_run.wake_up_crash_count, v_run.wake_up_suspect_count, v_run.ended_at,
+                v_run.deadline, v_run.end_window_ends_at, v_had_older_defect;
+            RETURN;
+        END IF;
+
+        IF v_had_older_defect THEN
+            EXECUTE format(
+                'UPDATE %I
+                 SET wake_up_state = 1::smallint,
+                     wake_up_began_at = NULL,
+                     wake_up_worker_id = NULL
+                 WHERE id = $1 AND retention_class_id = $2',
+                v_run_leaf
+            )
+            USING p_workflow_run_id, p_retention_class_id;
+        END IF;
+
+        IF v_run.state IN (3, 6) AND v_timer IS NOT NULL THEN
+            UPDATE horsies_wake_up_queue
+            SET state = 1::smallint,
+                worker_id = NULL,
+                claim_generation = NULL,
+                claimed_at = NULL,
+                queue_stripe = NULL,
+                cluster_stripe = NULL,
+                due_at = v_timer
+            WHERE workflow_run_id = p_workflow_run_id
+              AND state = 2;
+
+            PERFORM horsies_return_wake_up_permits(
+                v_entry.route_id, v_entry.queue_stripe, v_entry.cluster_stripe
+            );
+
+            PERFORM horsies_owe_notice('horsies_route_' || v_entry.route_id, p_workflow_run_id::text);
+        ELSE
+            DELETE FROM horsies_wake_up_queue
+            WHERE workflow_run_id = p_workflow_run_id
+              AND state = 2;
+
+            PERFORM horsies_return_wake_up_permits(
+                v_entry.route_id, v_entry.queue_stripe, v_entry.cluster_stripe
+            );
+        END IF;
+
+        RETURN QUERY SELECT
+            'STOPPED_NO_WAKE_UP'::text, NULL::timestamptz, v_run.state, v_run.workflow_version_id,
+            v_run.pending_version_id, v_run.form, v_run.wake_up_placement,
+            v_run.wake_up_crash_count, v_run.wake_up_suspect_count, v_run.ended_at,
+            v_run.deadline, v_run.end_window_ends_at, v_had_older_defect;
+        RETURN;
+    END IF;
+
+    -- Defensive crash-limit gate before running body (covers a lowered worker crash limit).
+    IF p_crash_limit IS NOT NULL
+       AND v_run.wake_up_crash_count >= p_crash_limit
+       AND v_run.state IN (1, 2, 4) THEN
+        v_q_state := CASE v_run.state
+            WHEN 1 THEN 3::smallint
+            WHEN 2 THEN 6::smallint
+            ELSE 5::smallint
+        END;
+        v_q_seq := nextval('horsies_workflow_run_event_seq');
+
+        v_event_leaf := horsies_workflow_fact_leaf_name(
+            'horsies_workflow_run_events', p_retention_class_id, p_workflow_run_id
+        );
+        IF v_event_leaf IS NULL OR to_regclass(format('%I', v_event_leaf)) IS NULL THEN
+            RAISE EXCEPTION 'horsies_begin_wake_up: missing event leaf for class % run %',
+                p_retention_class_id, p_workflow_run_id;
+        END IF;
+
+        EXECUTE format(
+            'WITH ev AS (
+                INSERT INTO %I (
+                    workflow_run_id, seq, at, step_seq, kind, code,
+                    retention_class_id, data, operator_reason
+                )
+                VALUES ($1, $2, $3, NULL, 2::smallint, 4::smallint, $4, NULL, NULL)
+                RETURNING workflow_run_id, seq, at, kind, code, data, operator_reason
+            )
+            INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events)
+            SELECT
+                $5,
+                nextval(''horsies_feed_pending_seq''),
+                1::smallint,
+                horsies_feed_event(
+                    8::smallint,
+                    ev.workflow_run_id,
+                    NULL::uuid,
+                    ev.kind,
+                    ev.code,
+                    ev.seq,
+                    ev.at,
+                    ev.data,
+                    ev.operator_reason
+                )
+            FROM ev',
+            v_event_leaf
+        )
+        USING
+            p_workflow_run_id,
+            v_q_seq,
+            v_now,
+            p_retention_class_id,
+            v_xact_id;
+
+        INSERT INTO horsies_workflow_run_quarantines (
+            workflow_run_id, quarantine_xact_id, quarantine_event_seq,
+            workflow_version_id, quarantine_reason, retention_class_id
+        )
+        VALUES (
+            p_workflow_run_id, v_xact_id, v_q_seq,
+            v_run.workflow_version_id, 4::smallint, p_retention_class_id
+        );
+
+        EXECUTE format(
+            'UPDATE %I
+             SET state = $3,
+                 quarantine_reason = 4::smallint,
+                 quarantine_detail = ''\x04''::bytea,
+                 quarantine_event_seq = $4,
+                 quarantine_xact_id = $5,
+                 wake_up_state = 1::smallint,
+                 wake_up_began_at = NULL,
+                 wake_up_worker_id = NULL,
+                 wake_up_placement = 2::smallint
+             WHERE id = $1 AND retention_class_id = $2',
+            v_run_leaf
+        )
+        USING
+            p_workflow_run_id,
+            p_retention_class_id,
+            v_q_state,
+            v_q_seq,
+            v_xact_id;
+
+        v_timer := least(v_run.deadline, v_run.end_window_ends_at);
+        IF v_q_state IN (3, 6) AND v_timer IS NOT NULL THEN
+            SELECT r.route_id
+            INTO v_target_route
+            FROM horsies_workflow_versions v
+            JOIN horsies_claim_routes r
+              ON r.kind = 2
+             AND r.workflow_version_id = v.workflow_version_id
+             AND r.queue_id = v.wake_up_queue_id
+             AND r.execution_mode = 1::smallint
+            WHERE v.workflow_version_id = v_effective_version;
+
+            v_target_route := coalesce(v_target_route, v_entry.route_id);
+
+            UPDATE horsies_wake_up_queue
+            SET state = 1::smallint,
+                worker_id = NULL,
+                claim_generation = NULL,
+                claimed_at = NULL,
+                queue_stripe = NULL,
+                cluster_stripe = NULL,
+                route_id = v_target_route,
+                due_at = v_timer
+            WHERE workflow_run_id = p_workflow_run_id
+              AND state = 2;
+
+            PERFORM horsies_return_wake_up_permits(
+                v_entry.route_id, v_entry.queue_stripe, v_entry.cluster_stripe
+            );
+
+            PERFORM horsies_owe_notice('horsies_route_' || v_target_route, p_workflow_run_id::text);
+        ELSE
+            DELETE FROM horsies_wake_up_queue
+            WHERE workflow_run_id = p_workflow_run_id
+              AND state = 2;
+
+            PERFORM horsies_return_wake_up_permits(
+                v_entry.route_id, v_entry.queue_stripe, v_entry.cluster_stripe
+            );
+        END IF;
+
+        INSERT INTO horsies_run_change_notices (
+            target_id, noticed_at, value_name_id, target_kind, fact_kind
+        )
+        SELECT DISTINCT w.target_id, v_now, 0, 2::smallint, 2::smallint
+        FROM horsies_run_change_waiters w
+        WHERE w.target_id = p_workflow_run_id
+          AND w.target_kind = 2
+          AND w.fact_kind = 2
+        ON CONFLICT (target_id, fact_kind, value_name_id) DO NOTHING;
+
+        RETURN QUERY SELECT
+            'QUARANTINED_AT_CRASH_LIMIT'::text, NULL::timestamptz, v_q_state,
+            v_run.workflow_version_id, v_run.pending_version_id, v_run.form,
+            2::smallint, v_run.wake_up_crash_count, v_run.wake_up_suspect_count,
+            v_run.ended_at, v_run.deadline, v_run.end_window_ends_at, v_had_older_defect;
+        RETURN;
+    END IF;
+
+    -- Closed case 5: NEW begin on a runnable state (1, 2, or 4).
+    v_began_at := greatest(v_now, v_entry.claimed_at);
+
+    EXECUTE format(
+        'UPDATE %I
+         SET wake_up_state = 2::smallint,
+             wake_up_generation = $3,
+             wake_up_began_at = $4,
+             wake_up_worker_id = $5
+         WHERE id = $1 AND retention_class_id = $2',
+        v_run_leaf
+    )
+    USING
+        p_workflow_run_id,
+        p_retention_class_id,
+        p_claim_generation,
+        v_began_at,
+        p_worker_id;
+
+    RETURN QUERY SELECT
+        'BEGUN'::text, v_began_at, v_run.state, v_run.workflow_version_id,
+        v_run.pending_version_id, v_run.form, v_run.wake_up_placement,
+        v_run.wake_up_crash_count, v_run.wake_up_suspect_count, v_run.ended_at,
+        v_run.deadline, v_run.end_window_ends_at, v_had_older_defect;
+END;
+$horsies$;
+
+------------------------------------------------------------------------------------------------------------------------
 -- Wake-up queue release / suspend / crash-account helper (strict lock order: run row -> 1213354823 -> wake_up_queue)
 ------------------------------------------------------------------------------------------------------------------------
 
@@ -231,7 +832,11 @@ DECLARE
     v_q_state smallint;
     v_q_seq bigint;
     v_q_detail bytea;
+    v_timer timestamptz;
     v_has_inbox boolean;
+    v_has_ready boolean := false;
+    v_effective_version integer;
+    v_resolved_route integer;
     v_next_due timestamptz;
     v_next_route integer;
     v_rowcount integer;
@@ -270,9 +875,46 @@ BEGIN
         RETURN 'LOST_CLAIM';
     END IF;
 
+    -- Already ended: drop stale wake-up entry and return permits without writing another wake-up fact.
+    IF v_run.state BETWEEN 7 AND 10 OR v_run.ended_at IS NOT NULL THEN
+        DELETE FROM horsies_wake_up_queue
+        WHERE workflow_run_id = p_workflow_run_id
+          AND state = 2;
+
+        PERFORM horsies_return_wake_up_permits(
+            v_entry.route_id, v_entry.queue_stripe, v_entry.cluster_stripe
+        );
+
+        RETURN 'ALREADY_ENDED';
+    END IF;
+
+    -- Defect: a newer generation already began or another worker owns the same generation.
+    IF (v_run.wake_up_generation IS NOT NULL AND v_run.wake_up_generation > p_claim_generation)
+       OR (v_run.wake_up_state = 2
+           AND v_run.wake_up_generation = p_claim_generation
+           AND v_run.wake_up_worker_id IS DISTINCT FROM p_worker_id) THEN
+        UPDATE horsies_wake_up_queue
+        SET state = 1::smallint,
+            worker_id = NULL,
+            claim_generation = NULL,
+            claimed_at = NULL,
+            queue_stripe = NULL,
+            cluster_stripe = NULL
+        WHERE workflow_run_id = p_workflow_run_id
+          AND state = 2;
+
+        PERFORM horsies_return_wake_up_permits(
+            v_entry.route_id, v_entry.queue_stripe, v_entry.cluster_stripe
+        );
+
+        PERFORM horsies_owe_notice('horsies_route_' || v_entry.route_id, p_workflow_run_id::text);
+        RETURN 'DEFECT';
+    END IF;
+
     v_new_crash_count := v_run.wake_up_crash_count;
     v_new_suspect_count := v_run.wake_up_suspect_count;
     v_new_placement := v_run.wake_up_placement;
+    v_effective_version := coalesce(v_run.pending_version_id, v_run.workflow_version_id);
 
     -- Record wake-up fact and feed event (kind 7) only when the wake-up actually began.
     IF v_run.wake_up_state = 2
@@ -437,13 +1079,46 @@ BEGIN
                 v_new_crash_count,
                 v_new_suspect_count;
 
-            DELETE FROM horsies_wake_up_queue
-            WHERE workflow_run_id = p_workflow_run_id
-              AND state = 2;
+            v_timer := least(v_run.deadline, v_run.end_window_ends_at);
+            IF v_q_state IN (3, 6) AND v_timer IS NOT NULL THEN
+                SELECT r.route_id
+                INTO v_resolved_route
+                FROM horsies_workflow_versions v
+                JOIN horsies_claim_routes r
+                  ON r.kind = 2
+                 AND r.workflow_version_id = v.workflow_version_id
+                 AND r.queue_id = v.wake_up_queue_id
+                 AND r.execution_mode = 1::smallint
+                WHERE v.workflow_version_id = v_effective_version;
 
-            PERFORM horsies_return_wake_up_permits(
-                v_entry.route_id, v_entry.queue_stripe, v_entry.cluster_stripe
-            );
+                v_next_route := coalesce(p_next_route_id, v_resolved_route, v_entry.route_id);
+
+                UPDATE horsies_wake_up_queue
+                SET state = 1::smallint,
+                    worker_id = NULL,
+                    claim_generation = NULL,
+                    claimed_at = NULL,
+                    queue_stripe = NULL,
+                    cluster_stripe = NULL,
+                    route_id = v_next_route,
+                    due_at = v_timer
+                WHERE workflow_run_id = p_workflow_run_id
+                  AND state = 2;
+
+                PERFORM horsies_return_wake_up_permits(
+                    v_entry.route_id, v_entry.queue_stripe, v_entry.cluster_stripe
+                );
+
+                PERFORM horsies_owe_notice('horsies_route_' || v_next_route, p_workflow_run_id::text);
+            ELSE
+                DELETE FROM horsies_wake_up_queue
+                WHERE workflow_run_id = p_workflow_run_id
+                  AND state = 2;
+
+                PERFORM horsies_return_wake_up_permits(
+                    v_entry.route_id, v_entry.queue_stripe, v_entry.cluster_stripe
+                );
+            END IF;
 
             INSERT INTO horsies_run_change_notices (
                 target_id, noticed_at, value_name_id, target_kind, fact_kind
@@ -484,7 +1159,16 @@ BEGIN
     )
     INTO v_has_inbox;
 
-    IF p_ended_how = 1 AND p_next_due_at IS NULL AND NOT v_has_inbox THEN
+    IF v_run.state = 1 THEN
+        SELECT EXISTS (
+            SELECT 1
+            FROM horsies_workflow_run_ready_steps
+            WHERE workflow_run_id = p_workflow_run_id
+        )
+        INTO v_has_ready;
+    END IF;
+
+    IF p_ended_how = 1 AND p_next_due_at IS NULL AND NOT v_has_inbox AND NOT v_has_ready THEN
         DELETE FROM horsies_wake_up_queue
         WHERE workflow_run_id = p_workflow_run_id
           AND state = 2;
@@ -496,11 +1180,43 @@ BEGIN
         RETURN 'SUSPENDED';
     END IF;
 
+    IF p_next_route_id IS NOT NULL THEN
+        v_next_route := p_next_route_id;
+    ELSIF v_new_placement = 2
+          OR (p_ended_how = 11 AND v_new_suspect_count = 1)
+          OR p_ended_how = 17 THEN
+        SELECT r.route_id
+        INTO v_resolved_route
+        FROM horsies_workflow_versions v
+        JOIN horsies_claim_routes r
+          ON r.kind = 2
+         AND r.workflow_version_id = v.workflow_version_id
+         AND r.queue_id = v.wake_up_queue_id
+         AND r.execution_mode = 1::smallint
+        WHERE v.workflow_version_id = v_effective_version;
+
+        v_next_route := coalesce(v_resolved_route, v_entry.route_id);
+    ELSIF p_ended_how IN (1, 2, 3, 6) AND v_new_placement = 1 THEN
+        SELECT r.route_id
+        INTO v_resolved_route
+        FROM horsies_workflow_versions v
+        JOIN horsies_claim_routes r
+          ON r.kind = 2
+         AND r.workflow_version_id = v.workflow_version_id
+         AND r.queue_id = v.wake_up_queue_id
+         AND r.execution_mode = v.execution_mode
+        WHERE v.workflow_version_id = v_effective_version;
+
+        v_next_route := coalesce(v_resolved_route, v_entry.route_id);
+    ELSE
+        v_next_route := v_entry.route_id;
+    END IF;
+
     v_next_due := CASE
-        WHEN p_ended_how = 1 AND v_has_inbox THEN v_now
+        WHEN p_ended_how = 1 AND (v_has_inbox OR v_has_ready)
+            THEN least(v_now, coalesce(p_next_due_at, v_now))
         ELSE coalesce(p_next_due_at, v_now)
     END;
-    v_next_route := coalesce(p_next_route_id, v_entry.route_id);
 
     UPDATE horsies_wake_up_queue
     SET state = 1::smallint,
@@ -520,6 +1236,175 @@ BEGIN
 
     PERFORM horsies_owe_notice('horsies_route_' || v_next_route, p_workflow_run_id::text);
     RETURN 'RELEASED';
+END;
+$horsies$;
+
+------------------------------------------------------------------------------------------------------------------------
+-- Fresh-process confirmation helper for code 16 (LostInReusedChildProcess): keeps entry claimed & permits held
+------------------------------------------------------------------------------------------------------------------------
+
+CREATE FUNCTION horsies_keep_wake_up_for_fresh_confirmation(
+    p_workflow_run_id uuid,
+    p_retention_class_id smallint,
+    p_worker_id integer,
+    p_claim_generation bigint,
+    p_exit_kind smallint,
+    p_exit_value integer DEFAULT NULL,
+    p_steps_recorded integer DEFAULT 0
+) RETURNS TABLE (
+    keep_status text,
+    new_claim_generation bigint
+)
+LANGUAGE plpgsql
+AS $horsies$
+DECLARE
+    v_now timestamptz := horsies_now();
+    v_xact_id bigint := pg_current_xact_id()::text::bigint;
+    v_run_leaf text;
+    v_wake_leaf text;
+    v_run horsies_workflow_runs%ROWTYPE;
+    v_entry horsies_wake_up_queue%ROWTYPE;
+    v_ended_at timestamptz;
+    v_new_gen bigint;
+    v_isolated_route integer;
+    v_rowcount integer;
+BEGIN
+    v_run_leaf := horsies_workflow_fact_leaf_name(
+        'horsies_workflow_runs', p_retention_class_id, p_workflow_run_id
+    );
+    IF v_run_leaf IS NULL OR to_regclass(format('%I', v_run_leaf)) IS NULL THEN
+        RETURN QUERY SELECT 'RUN_ABSENT'::text, NULL::bigint;
+        RETURN;
+    END IF;
+
+    EXECUTE format(
+        'SELECT * FROM %I WHERE id = $1 AND retention_class_id = $2 FOR UPDATE',
+        v_run_leaf
+    )
+    INTO v_run
+    USING p_workflow_run_id, p_retention_class_id;
+    GET DIAGNOSTICS v_rowcount = ROW_COUNT;
+    IF v_rowcount = 0 THEN
+        RETURN QUERY SELECT 'RUN_ABSENT'::text, NULL::bigint;
+        RETURN;
+    END IF;
+
+    PERFORM pg_advisory_xact_lock(1213354823, horsies_workflow_run_lock_key(p_workflow_run_id));
+
+    SELECT * INTO v_entry
+    FROM horsies_wake_up_queue
+    WHERE workflow_run_id = p_workflow_run_id
+    FOR UPDATE;
+    IF NOT FOUND
+       OR v_entry.state <> 2
+       OR v_entry.worker_id IS DISTINCT FROM p_worker_id
+       OR v_entry.claim_generation IS DISTINCT FROM p_claim_generation THEN
+        RETURN QUERY SELECT 'LOST_CLAIM'::text, NULL::bigint;
+        RETURN;
+    END IF;
+
+    IF v_run.state BETWEEN 7 AND 10 OR v_run.ended_at IS NOT NULL THEN
+        DELETE FROM horsies_wake_up_queue
+        WHERE workflow_run_id = p_workflow_run_id
+          AND state = 2;
+
+        PERFORM horsies_return_wake_up_permits(
+            v_entry.route_id, v_entry.queue_stripe, v_entry.cluster_stripe
+        );
+
+        RETURN QUERY SELECT 'ALREADY_ENDED'::text, NULL::bigint;
+        RETURN;
+    END IF;
+
+    IF v_run.wake_up_state = 2
+       AND v_run.wake_up_generation = p_claim_generation
+       AND v_run.wake_up_worker_id = p_worker_id THEN
+        v_ended_at := greatest(v_now, v_run.wake_up_began_at);
+
+        v_wake_leaf := horsies_workflow_fact_leaf_name(
+            'horsies_workflow_run_wake_ups', p_retention_class_id, p_workflow_run_id
+        );
+        IF v_wake_leaf IS NULL OR to_regclass(format('%I', v_wake_leaf)) IS NULL THEN
+            RAISE EXCEPTION 'horsies_keep_wake_up_for_fresh_confirmation: missing wake-up leaf for class % run %',
+                p_retention_class_id, p_workflow_run_id;
+        END IF;
+
+        EXECUTE format(
+            'WITH wu AS (
+                INSERT INTO %I (
+                    workflow_run_id, wake_up_generation, began_at, ended_at,
+                    worker_id, steps_recorded, exit_value, ended_how,
+                    exit_kind, retention_class_id
+                )
+                VALUES ($1, $2, $3, $4, $5, $6, $7, 16::smallint, $8, $9)
+                RETURNING workflow_run_id, wake_up_generation, began_at, ended_at,
+                          worker_id, steps_recorded, exit_value, ended_how, exit_kind
+            )
+            INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events)
+            SELECT
+                $10,
+                nextval(''horsies_feed_pending_seq''),
+                1::smallint,
+                horsies_feed_event(
+                    7::smallint,
+                    wu.workflow_run_id,
+                    NULL::uuid,
+                    wu.ended_how,
+                    wu.exit_kind,
+                    wu.wake_up_generation,
+                    wu.ended_at,
+                    timestamptz_send(wu.began_at)
+                        || int4send(wu.worker_id)
+                        || int4send(wu.steps_recorded)
+                        || int4send(coalesce(wu.exit_value, 0)),
+                    NULL::text
+                )
+            FROM wu',
+            v_wake_leaf
+        )
+        USING
+            p_workflow_run_id,
+            p_claim_generation,
+            v_run.wake_up_began_at,
+            v_ended_at,
+            p_worker_id,
+            greatest(coalesce(p_steps_recorded, 0), 0),
+            p_exit_value,
+            p_exit_kind,
+            p_retention_class_id,
+            v_xact_id;
+
+        EXECUTE format(
+            'UPDATE %I
+             SET wake_up_state = 1::smallint,
+                 wake_up_began_at = NULL,
+                 wake_up_worker_id = NULL
+             WHERE id = $1 AND retention_class_id = $2',
+            v_run_leaf
+        )
+        USING p_workflow_run_id, p_retention_class_id;
+    END IF;
+
+    SELECT r.route_id
+    INTO v_isolated_route
+    FROM horsies_workflow_versions v
+    JOIN horsies_claim_routes r
+      ON r.kind = 2
+     AND r.workflow_version_id = v.workflow_version_id
+     AND r.queue_id = v.wake_up_queue_id
+     AND r.execution_mode = 1::smallint
+    WHERE v.workflow_version_id = coalesce(v_run.pending_version_id, v_run.workflow_version_id);
+
+    v_new_gen := nextval('horsies_claim_generation');
+
+    UPDATE horsies_wake_up_queue
+    SET claim_generation = v_new_gen,
+        claimed_at = v_now,
+        route_id = coalesce(v_isolated_route, v_entry.route_id)
+    WHERE workflow_run_id = p_workflow_run_id
+      AND state = 2;
+
+    RETURN QUERY SELECT 'KEPT_FOR_FRESH_CONFIRMATION'::text, v_new_gen;
 END;
 $horsies$;
 

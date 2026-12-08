@@ -516,6 +516,78 @@ pub struct HandlerStatsFrame {
     pub rss: RssReading,
 }
 
+/// Execution phase of a workflow wake-up turn used to attribute
+/// `WAKE_UP_TIME_LIMIT` cleanly (codes `9`, `17`, and `18`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WakeUpPhase {
+    /// Workflow replay, graph builder, or durable function user code.
+    ReplayOrUserCode,
+    /// Inline step user code executing inside the wake-up seat.
+    InlineStep,
+    /// Database step user SQL executing inside the wake-up seat.
+    DatabaseStepUserSql,
+    /// Horsies-owned database wait/query (pool checkout, lock wait, SQL call).
+    HorsiesDbCall,
+    /// Final wake-up suspend/re-arm/yield/end commit after body drop.
+    FinalCommit,
+}
+
+impl WakeUpPhase {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ReplayOrUserCode => "replay_or_user_code",
+            Self::InlineStep => "inline_step",
+            Self::DatabaseStepUserSql => "database_step_user_sql",
+            Self::HorsiesDbCall => "horsies_db_call",
+            Self::FinalCommit => "final_commit",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "replay_or_user_code" => Some(Self::ReplayOrUserCode),
+            "inline_step" => Some(Self::InlineStep),
+            "database_step_user_sql" => Some(Self::DatabaseStepUserSql),
+            "horsies_db_call" => Some(Self::HorsiesDbCall),
+            "final_commit" => Some(Self::FinalCommit),
+            _ => None,
+        }
+    }
+
+    /// Whether a time limit firing in this phase happened inside a horsies
+    /// database call (maps to unblamed code `18`, `TimeLimitInDatabaseCall`).
+    pub const fn is_database_call_phase(self) -> bool {
+        matches!(self, Self::HorsiesDbCall | Self::FinalCommit)
+    }
+}
+
+/// A workflow wake-up turn ended on a child seat (isolated or shared).
+#[derive(Debug, Clone, PartialEq)]
+pub struct WakeUpEndedFrame {
+    pub dispatch: Option<DispatchNumber>,
+    pub workflow_run_id: Uuid,
+    pub claim_generation: i64,
+    /// Database `SeatEndCode` value (`1..=18`, `21`, `24`, `25`).
+    pub ended_how: i16,
+    pub steps_recorded: i32,
+    pub phase_at_end: WakeUpPhase,
+    /// Asserts that the wake-up body future was dropped strictly before the
+    /// final suspend/re-arm/end commit ran.
+    pub body_dropped_before_commit: bool,
+    pub rss: RssReading,
+    pub child: ChildAfterFrame,
+}
+
+/// A workflow wake-up turn did not stop within cancel grace after time limit or cancel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WakeUpStuckFrame {
+    pub dispatch: Option<DispatchNumber>,
+    pub workflow_run_id: Uuid,
+    pub claim_generation: i64,
+    pub phase: WakeUpPhase,
+    pub work: StuckWork,
+}
+
 /// A frame from a child to the worker parent.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ChildFrame {
@@ -547,6 +619,10 @@ pub enum ChildFrame {
     IsolatedEndPath(IsolatedEndPathFrame),
     LoopBlocked(LoopBlockedFrame),
     HandlerStats(HandlerStatsFrame),
+    /// A workflow wake-up turn ended on a child seat.
+    WakeUpEnded(WakeUpEndedFrame),
+    /// A workflow wake-up turn remained stuck after cancel grace.
+    WakeUpStuck(WakeUpStuckFrame),
 }
 
 /// Why the parent refuses a child frame. Each refusal kills the child.
@@ -676,6 +752,26 @@ enum ChildWire<'a> {
         span_read_failed: u64,
         span_not_read: u64,
         rss_mb: Option<f64>,
+    },
+    WakeUpEnded {
+        dispatch: Option<u64>,
+        workflow_run_id: Uuid,
+        claim_generation: i64,
+        ended_how: i16,
+        steps_recorded: i32,
+        phase_at_end: &'static str,
+        body_dropped_before_commit: bool,
+        rss_mb: Option<f64>,
+        child: &'static str,
+    },
+    WakeUpStuck {
+        dispatch: Option<u64>,
+        workflow_run_id: Uuid,
+        claim_generation: i64,
+        phase: &'static str,
+        tasks: u64,
+        executor_items: u64,
+        names: &'a [LeftoverName],
     },
 }
 
@@ -1037,6 +1133,32 @@ pub fn encode_child_frame(frame: &ChildFrame) -> Result<EncodedFrame<'_>, FrameE
             },
             NO_BODY,
         ),
+        ChildFrame::WakeUpEnded(ended) => pack(
+            &ChildWire::WakeUpEnded {
+                dispatch: ended.dispatch.map(DispatchNumber::get),
+                workflow_run_id: ended.workflow_run_id,
+                claim_generation: ended.claim_generation,
+                ended_how: ended.ended_how,
+                steps_recorded: ended.steps_recorded,
+                phase_at_end: ended.phase_at_end.as_str(),
+                body_dropped_before_commit: ended.body_dropped_before_commit,
+                rss_mb: ended.rss.wire(),
+                child: ended.child.as_str(),
+            },
+            NO_BODY,
+        ),
+        ChildFrame::WakeUpStuck(stuck) => pack(
+            &ChildWire::WakeUpStuck {
+                dispatch: stuck.dispatch.map(DispatchNumber::get),
+                workflow_run_id: stuck.workflow_run_id,
+                claim_generation: stuck.claim_generation,
+                phase: stuck.phase.as_str(),
+                tasks: stuck.work.tasks(),
+                executor_items: stuck.work.executor_items(),
+                names: stuck.work.names(),
+            },
+            NO_BODY,
+        ),
     }
 }
 
@@ -1076,6 +1198,8 @@ pub fn decode_child_frame(meta: &[u8], body: Vec<u8>) -> Result<ChildFrame, Chil
         }
         "loop_blocked" => ChildFrame::LoopBlocked(decode_loop_blocked(&fields, &body)?),
         "handler_stats" => ChildFrame::HandlerStats(decode_handler_stats(&fields, &body)?),
+        "wake_up_ended" => ChildFrame::WakeUpEnded(decode_wake_up_ended(&fields, &body)?),
+        "wake_up_stuck" => ChildFrame::WakeUpStuck(decode_wake_up_stuck(&fields, &body)?),
         other => return Err(fields.unknown_kind(other).into()),
     };
     Ok(frame)
@@ -1571,5 +1695,70 @@ fn decode_handler_stats(
             not_read: fields.whole("span_not_read")?,
         },
         rss: fields.rss("rss_mb")?,
+    })
+}
+
+fn decode_wake_up_phase(fields: &Fields<'_>, key: &str) -> Result<WakeUpPhase, MalformedFrame> {
+    let raw = fields.text(key)?;
+    WakeUpPhase::parse(raw).ok_or_else(|| fields.broken_rule(key, "unknown wake-up phase"))
+}
+
+fn decode_wake_up_ended(
+    fields: &Fields<'_>,
+    body: &[u8],
+) -> Result<WakeUpEndedFrame, MalformedFrame> {
+    fields.only(&[
+        "kind",
+        "dispatch",
+        "workflow_run_id",
+        "claim_generation",
+        "ended_how",
+        "steps_recorded",
+        "phase_at_end",
+        "body_dropped_before_commit",
+        "rss_mb",
+        "child",
+    ])?;
+    no_body("wake_up_ended", body)?;
+    let ended_how = fields.positive_i16("ended_how")?;
+    let valid_code = crate::catalog::SeatEndCode::from_db_code(ended_how)
+        .is_some_and(crate::catalog::SeatEndCode::is_wake_up_code);
+    if !valid_code {
+        return Err(fields.out_of_bounds("ended_how"));
+    }
+    Ok(WakeUpEndedFrame {
+        dispatch: fields.optional_dispatch("dispatch")?,
+        workflow_run_id: fields.task_id("workflow_run_id")?,
+        claim_generation: fields.positive_i64("claim_generation")?,
+        ended_how,
+        steps_recorded: fields.non_negative_i32("steps_recorded")?,
+        phase_at_end: decode_wake_up_phase(fields, "phase_at_end")?,
+        body_dropped_before_commit: fields.flag("body_dropped_before_commit")?,
+        rss: fields.rss("rss_mb")?,
+        child: decode_child_after(fields)?,
+    })
+}
+
+fn decode_wake_up_stuck(
+    fields: &Fields<'_>,
+    body: &[u8],
+) -> Result<WakeUpStuckFrame, MalformedFrame> {
+    fields.only(&[
+        "kind",
+        "dispatch",
+        "workflow_run_id",
+        "claim_generation",
+        "phase",
+        "tasks",
+        "executor_items",
+        "names",
+    ])?;
+    no_body("wake_up_stuck", body)?;
+    Ok(WakeUpStuckFrame {
+        dispatch: fields.optional_dispatch("dispatch")?,
+        workflow_run_id: fields.task_id("workflow_run_id")?,
+        claim_generation: fields.positive_i64("claim_generation")?,
+        phase: decode_wake_up_phase(fields, "phase")?,
+        work: decode_stuck_work(fields)?,
     })
 }

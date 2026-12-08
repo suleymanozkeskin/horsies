@@ -283,6 +283,11 @@ async fn dispatch_frames(
                 ParentFrame::Init(_)
                 | ParentFrame::Run { .. }
                 | ParentFrame::SharedRun { .. }
+                | ParentFrame::RunWakeUp { .. }
+                | ParentFrame::SharedRunWakeUp { .. }
+                | ParentFrame::WakeUpLingerWake { .. }
+                | ParentFrame::SuspendLingerNow { .. }
+                | ParentFrame::CancelWakeUp { .. }
                 | ParentFrame::RunLease(_),
             ) => {
                 tracing::error!(

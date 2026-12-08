@@ -14,6 +14,7 @@ pub mod spec_data;
 pub mod start;
 pub(crate) mod start_fingerprint;
 pub(crate) mod start_statement;
+pub mod wake_up;
 
 pub use error::WorkflowError;
 

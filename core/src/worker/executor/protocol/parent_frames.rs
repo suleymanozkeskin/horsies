@@ -439,6 +439,24 @@ impl RunLease {
     }
 }
 
+/// Run one already-begun workflow wake-up in a child process (isolated or shared seat).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WakeUpFrame {
+    pub workflow_run_id: Uuid,
+    pub retention_class_id: i16,
+    pub workflow_version_id: i32,
+    pub pending_version_id: Option<i32>,
+    pub worker_id: i32,
+    pub claim_generation: i64,
+    pub began_at: DateTime<Utc>,
+    pub wake_up_time_limit_ms: u64,
+    pub wake_up_time_slice_ms: u64,
+    pub wake_up_linger_ms: u64,
+    pub cancel_grace_ms: u64,
+    pub wake_up_crash_limit: i16,
+    pub trace: RunTrace,
+}
+
 /// A frame from the worker parent to a child.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ParentFrame {
@@ -454,6 +472,33 @@ pub enum ParentFrame {
     SharedRun {
         run: SharedRunFrame,
         run_lease: RunLease,
+    },
+    /// Run one already-begun workflow wake-up in an isolated child process.
+    RunWakeUp {
+        wake_up: WakeUpFrame,
+        run_lease: RunLease,
+    },
+    /// Run one already-begun workflow wake-up on a free seat of a shared child.
+    SharedRunWakeUp {
+        dispatch: DispatchNumber,
+        wake_up: WakeUpFrame,
+        run_lease: RunLease,
+    },
+    /// Wake a lingering wake-up because new inbox/change work arrived for it.
+    WakeUpLingerWake {
+        workflow_run_id: Uuid,
+        claim_generation: i64,
+    },
+    /// Ask a lingering wake-up to suspend immediately so its seat serves queued work.
+    SuspendLingerNow {
+        workflow_run_id: Uuid,
+        claim_generation: i64,
+    },
+    /// Stop a running wake-up for `cause`.
+    CancelWakeUp {
+        workflow_run_id: Uuid,
+        claim_generation: i64,
+        cause: CancelRunCause,
     },
     /// Stop the run `target` for `cause`: an operator cancelled its task, or
     /// its claim is lost. The child gives the cancel, with its cause, to the
@@ -545,6 +590,52 @@ enum ParentWire<'a> {
     },
     CancelRun {
         target: CancelTargetWire,
+        cause: &'static str,
+    },
+    RunWakeUp {
+        workflow_run_id: Uuid,
+        retention_class_id: i16,
+        workflow_version_id: i32,
+        pending_version_id: Option<i32>,
+        worker_id: i32,
+        claim_generation: i64,
+        begun_at: String,
+        wake_up_time_limit_ms: u64,
+        wake_up_time_slice_ms: u64,
+        wake_up_linger_ms: u64,
+        cancel_grace_ms: u64,
+        wake_up_crash_limit: i16,
+        trace: TraceWire<'a>,
+        run_lease: RunLeaseWire,
+    },
+    SharedRunWakeUp {
+        dispatch: u64,
+        workflow_run_id: Uuid,
+        retention_class_id: i16,
+        workflow_version_id: i32,
+        pending_version_id: Option<i32>,
+        worker_id: i32,
+        claim_generation: i64,
+        begun_at: String,
+        wake_up_time_limit_ms: u64,
+        wake_up_time_slice_ms: u64,
+        wake_up_linger_ms: u64,
+        cancel_grace_ms: u64,
+        wake_up_crash_limit: i16,
+        trace: TraceWire<'a>,
+        run_lease: RunLeaseWire,
+    },
+    WakeUpLingerWake {
+        workflow_run_id: Uuid,
+        claim_generation: i64,
+    },
+    SuspendLingerNow {
+        workflow_run_id: Uuid,
+        claim_generation: i64,
+    },
+    CancelWakeUp {
+        workflow_run_id: Uuid,
+        claim_generation: i64,
         cause: &'static str,
     },
     RunLease {
@@ -898,6 +989,81 @@ pub fn encode_parent_frame(frame: &ParentFrame) -> Result<EncodedFrame<'_>, Fram
             },
             run.input.as_str().as_bytes(),
         ),
+        ParentFrame::RunWakeUp { wake_up, run_lease } => pack(
+            &ParentWire::RunWakeUp {
+                workflow_run_id: wake_up.workflow_run_id,
+                retention_class_id: wake_up.retention_class_id,
+                workflow_version_id: wake_up.workflow_version_id,
+                pending_version_id: wake_up.pending_version_id,
+                worker_id: wake_up.worker_id,
+                claim_generation: wake_up.claim_generation,
+                begun_at: time_text(&wake_up.began_at),
+                wake_up_time_limit_ms: wake_up.wake_up_time_limit_ms,
+                wake_up_time_slice_ms: wake_up.wake_up_time_slice_ms,
+                wake_up_linger_ms: wake_up.wake_up_linger_ms,
+                cancel_grace_ms: wake_up.cancel_grace_ms,
+                wake_up_crash_limit: wake_up.wake_up_crash_limit,
+                trace: trace_wire(&wake_up.trace),
+                run_lease: run_lease_wire(*run_lease),
+            },
+            NO_BODY,
+        ),
+        ParentFrame::SharedRunWakeUp {
+            dispatch,
+            wake_up,
+            run_lease,
+        } => pack(
+            &ParentWire::SharedRunWakeUp {
+                dispatch: dispatch.get(),
+                workflow_run_id: wake_up.workflow_run_id,
+                retention_class_id: wake_up.retention_class_id,
+                workflow_version_id: wake_up.workflow_version_id,
+                pending_version_id: wake_up.pending_version_id,
+                worker_id: wake_up.worker_id,
+                claim_generation: wake_up.claim_generation,
+                begun_at: time_text(&wake_up.began_at),
+                wake_up_time_limit_ms: wake_up.wake_up_time_limit_ms,
+                wake_up_time_slice_ms: wake_up.wake_up_time_slice_ms,
+                wake_up_linger_ms: wake_up.wake_up_linger_ms,
+                cancel_grace_ms: wake_up.cancel_grace_ms,
+                wake_up_crash_limit: wake_up.wake_up_crash_limit,
+                trace: trace_wire(&wake_up.trace),
+                run_lease: run_lease_wire(*run_lease),
+            },
+            NO_BODY,
+        ),
+        ParentFrame::WakeUpLingerWake {
+            workflow_run_id,
+            claim_generation,
+        } => pack(
+            &ParentWire::WakeUpLingerWake {
+                workflow_run_id: *workflow_run_id,
+                claim_generation: *claim_generation,
+            },
+            NO_BODY,
+        ),
+        ParentFrame::SuspendLingerNow {
+            workflow_run_id,
+            claim_generation,
+        } => pack(
+            &ParentWire::SuspendLingerNow {
+                workflow_run_id: *workflow_run_id,
+                claim_generation: *claim_generation,
+            },
+            NO_BODY,
+        ),
+        ParentFrame::CancelWakeUp {
+            workflow_run_id,
+            claim_generation,
+            cause,
+        } => pack(
+            &ParentWire::CancelWakeUp {
+                workflow_run_id: *workflow_run_id,
+                claim_generation: *claim_generation,
+                cause: cause.as_str(),
+            },
+            NO_BODY,
+        ),
         ParentFrame::CancelRun { target, cause } => pack(
             &ParentWire::CancelRun {
                 target: cancel_target_wire(*target),
@@ -942,6 +1108,46 @@ pub fn decode_parent_frame(meta: &[u8], body: Vec<u8>) -> Result<ParentFrame, Pa
             run: decode_shared_run(&fields, body)?,
             run_lease: decode_run_lease(&fields.object("run_lease")?)?,
         }),
+        "run_wake_up" => {
+            no_body("run_wake_up", &body)?;
+            Ok(ParentFrame::RunWakeUp {
+                wake_up: decode_wake_up(&fields, false)?,
+                run_lease: decode_run_lease(&fields.object("run_lease")?)?,
+            })
+        }
+        "shared_run_wake_up" => {
+            no_body("shared_run_wake_up", &body)?;
+            Ok(ParentFrame::SharedRunWakeUp {
+                dispatch: fields.dispatch("dispatch")?,
+                wake_up: decode_wake_up(&fields, true)?,
+                run_lease: decode_run_lease(&fields.object("run_lease")?)?,
+            })
+        }
+        "wake_up_linger_wake" => {
+            fields.only(&["kind", "workflow_run_id", "claim_generation"])?;
+            no_body("wake_up_linger_wake", &body)?;
+            Ok(ParentFrame::WakeUpLingerWake {
+                workflow_run_id: fields.task_id("workflow_run_id")?,
+                claim_generation: fields.positive_i64("claim_generation")?,
+            })
+        }
+        "suspend_linger_now" => {
+            fields.only(&["kind", "workflow_run_id", "claim_generation"])?;
+            no_body("suspend_linger_now", &body)?;
+            Ok(ParentFrame::SuspendLingerNow {
+                workflow_run_id: fields.task_id("workflow_run_id")?,
+                claim_generation: fields.positive_i64("claim_generation")?,
+            })
+        }
+        "cancel_wake_up" => {
+            fields.only(&["kind", "workflow_run_id", "claim_generation", "cause"])?;
+            no_body("cancel_wake_up", &body)?;
+            Ok(ParentFrame::CancelWakeUp {
+                workflow_run_id: fields.task_id("workflow_run_id")?,
+                claim_generation: fields.positive_i64("claim_generation")?,
+                cause: decode_cancel_run_cause(&fields)?,
+            })
+        }
         "cancel_run" => {
             fields.only(&["kind", "target", "cause"])?;
             no_body("cancel_run", &body)?;
@@ -1388,5 +1594,77 @@ fn decode_shared_run(fields: &Fields<'_>, body: Vec<u8>) -> Result<SharedRunFram
         work: decode_shared_work(&fields.object("work")?)?,
         trace: decode_trace(&fields.object("trace")?)?,
         input: TaskInputText::new(text_body(body)?),
+    })
+}
+
+fn decode_wake_up(fields: &Fields<'_>, with_dispatch: bool) -> Result<WakeUpFrame, MalformedFrame> {
+    if with_dispatch {
+        fields.only(&[
+            "kind",
+            "dispatch",
+            "workflow_run_id",
+            "retention_class_id",
+            "workflow_version_id",
+            "pending_version_id",
+            "worker_id",
+            "claim_generation",
+            "begun_at",
+            "wake_up_time_limit_ms",
+            "wake_up_time_slice_ms",
+            "wake_up_linger_ms",
+            "cancel_grace_ms",
+            "wake_up_crash_limit",
+            "trace",
+            "run_lease",
+        ])?;
+    } else {
+        fields.only(&[
+            "kind",
+            "workflow_run_id",
+            "retention_class_id",
+            "workflow_version_id",
+            "pending_version_id",
+            "worker_id",
+            "claim_generation",
+            "begun_at",
+            "wake_up_time_limit_ms",
+            "wake_up_time_slice_ms",
+            "wake_up_linger_ms",
+            "cancel_grace_ms",
+            "wake_up_crash_limit",
+            "trace",
+            "run_lease",
+        ])?;
+    }
+    let wake_up_time_limit_ms = fields.whole("wake_up_time_limit_ms")?;
+    let wake_up_time_slice_ms = fields.whole("wake_up_time_slice_ms")?;
+    let wake_up_linger_ms = fields.whole("wake_up_linger_ms")?;
+    let cancel_grace_ms = fields.whole("cancel_grace_ms")?;
+    if wake_up_time_slice_ms == 0 {
+        return Err(fields.out_of_bounds("wake_up_time_slice_ms"));
+    }
+    if cancel_grace_ms == 0 {
+        return Err(fields.out_of_bounds("cancel_grace_ms"));
+    }
+    if wake_up_time_limit_ms <= wake_up_time_slice_ms.saturating_add(wake_up_linger_ms) {
+        return Err(fields.broken_rule(
+            "wake_up_time_limit_ms",
+            "must exceed wake_up_time_slice_ms + wake_up_linger_ms",
+        ));
+    }
+    Ok(WakeUpFrame {
+        workflow_run_id: fields.task_id("workflow_run_id")?,
+        retention_class_id: fields.positive_i16("retention_class_id")?,
+        workflow_version_id: fields.positive_i32("workflow_version_id")?,
+        pending_version_id: fields.optional_positive_i32("pending_version_id")?,
+        worker_id: fields.positive_i32("worker_id")?,
+        claim_generation: fields.positive_i64("claim_generation")?,
+        began_at: fields.time("begun_at")?,
+        wake_up_time_limit_ms,
+        wake_up_time_slice_ms,
+        wake_up_linger_ms,
+        cancel_grace_ms,
+        wake_up_crash_limit: fields.positive_i16("wake_up_crash_limit")?,
+        trace: decode_trace(&fields.object("trace")?)?,
     })
 }

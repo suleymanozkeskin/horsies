@@ -7,20 +7,23 @@
 
 use std::collections::BTreeSet;
 
+use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use crate::broker::claims::{is_undefined_table, load_retention_classes_in, retention_leaf_name};
 use crate::broker::core_rows::{
-    checkout_batch, column, one_row, query_in, query_on, roll_back, StatementLog,
+    checkout_batch, column, first_row, one_row, query_in, query_on, query_unnamed_in, roll_back,
+    StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::run_limits::acquire_limit_key_locks;
 use crate::catalog::BuiltInCode;
-use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
+use crate::core::defaults::{LOCK_NS_LIMIT_KEY, LOCK_NS_WORKFLOW_RUN};
 use crate::db::{CorePool, IsolationLevel, ParameterType, TypedStatement};
 
 pub use crate::broker::run_limits::{
-    run_arrival_pass, run_grow_pass, sweep_idle_limit_keys, ArrivalPassReport, GrowPassReport,
-    DEFAULT_GROW_BATCH,
+    run_arrival_pass, run_grow_pass, run_workflow_arrival_pass, sweep_idle_limit_keys,
+    ArrivalPassReport, GrowPassReport, DEFAULT_GROW_BATCH,
 };
 
 static LEASE_EXPIRY_PASS: TypedStatement = TypedStatement::new(
@@ -99,6 +102,83 @@ static END_EXPIRED_TASK_RUN: TypedStatement = TypedStatement::new(
         ParameterType::Text,
     ],
 );
+
+static SCAN_EXPIRED_WAKE_UP_DEADLINES: TypedStatement = TypedStatement::new(
+    "expiry_scan_expired_wake_up_deadlines",
+    "SELECT workflow_run_id, retention_class_id \
+     FROM horsies_wake_up_queue \
+     WHERE deadline IS NOT NULL \
+       AND deadline <= horsies_now() \
+     ORDER BY deadline, workflow_run_id \
+     LIMIT $1",
+    &[ParameterType::Int4],
+);
+
+static ACQUIRE_WORKFLOW_RUN_EXCLUSIVE_LOCK: TypedStatement = TypedStatement::new(
+    "expiry_acquire_workflow_run_exclusive_lock",
+    "SELECT pg_advisory_xact_lock($1, horsies_workflow_run_lock_key($2))",
+    &[ParameterType::Int4, ParameterType::Uuid],
+);
+
+static ACQUIRE_SINGLE_LIMIT_KEY_LOCK: TypedStatement = TypedStatement::new(
+    "expiry_acquire_single_limit_key_lock",
+    "SELECT pg_advisory_xact_lock($1, horsies_run_limit_lock_key($2, $3))",
+    &[
+        ParameterType::Int4,
+        ParameterType::Int4,
+        ParameterType::Uuid,
+    ],
+);
+
+static LOCK_STATE6_WAKE_UP_DEADLINE: TypedStatement = TypedStatement::new(
+    "expiry_lock_state6_wake_up_deadline",
+    "SELECT state \
+     FROM horsies_wake_up_queue \
+     WHERE workflow_run_id = $1 \
+       AND state = 6 \
+       AND deadline IS NOT NULL \
+       AND deadline <= horsies_now() \
+     FOR UPDATE",
+    &[ParameterType::Uuid],
+);
+
+static END_EXPIRED_WAITING_WORKFLOW_RUN: TypedStatement = TypedStatement::new(
+    "expiry_end_expired_waiting_workflow_run",
+    "SELECT write_status \
+     FROM horsies_end_workflow_run( \
+         p_workflow_run_id => $1, \
+         p_retention_class_id => $2, \
+         p_end_state => $3, \
+         p_ending_task_policy => 2::smallint, \
+         p_ending_cause => $4, \
+         p_limit_lock_already_held => $5 \
+     )",
+    &[
+        ParameterType::Uuid,
+        ParameterType::Int2,
+        ParameterType::Int2,
+        ParameterType::Int2,
+        ParameterType::Bool,
+    ],
+);
+
+/// Counts produced by one [`run_wake_up_deadline_pass`] execution.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WakeUpDeadlinePassReport {
+    /// State-6 limit-waiting workflow runs ended expired (`state = 10`, cause `21`).
+    pub expired_waiting_for_limit_place: usize,
+    /// State-6 limit-waiting workflow runs ended cancelled by end window (`state = 9`, cause `22`).
+    pub cancelled_by_end_window_waiting_for_limit_place: usize,
+    /// Scanned candidates that were promoted, ended, or had missing leaves before locking.
+    pub skipped: usize,
+}
+
+impl WakeUpDeadlinePassReport {
+    /// Total state-6 waiting workflow runs ended by this pass.
+    pub const fn total_ended(&self) -> usize {
+        self.expired_waiting_for_limit_place + self.cancelled_by_end_window_waiting_for_limit_place
+    }
+}
 
 /// Counts produced by one [`run_deadline_pass`] execution.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -268,6 +348,233 @@ pub async fn run_deadline_pass(
     }
 
     tx.commit(deadline).await?;
+    Ok(report)
+}
+
+/// Runs one bounded deadline pass over `horsies_wake_up_queue` state-6 waiters
+/// (`horsies_wake_up_queue_deadline` partial index).
+///
+/// Only state-6 wake-up entries (waiting in a run-limit wait line) carry a
+/// non-null `deadline`. Each expired waiter is settled in its own synchronous
+/// transaction following strict global lock order (`horsies_workflow_runs` leaf
+/// row `FOR UPDATE` -> `1213354823` -> `1213354828` -> `horsies_wake_up_queue`)
+/// and ended via `horsies_end_workflow_run` so the waiter row, idempotency key,
+/// packed feed event, and run change notices stay atomic.
+pub async fn run_wake_up_deadline_pass(
+    pool: &CorePool,
+    log: StatementLog,
+    batch_size: i32,
+) -> Result<WakeUpDeadlinePassReport, BrokerError> {
+    if batch_size <= 0 {
+        return Ok(WakeUpDeadlinePassReport::default());
+    }
+
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, &SCAN_EXPIRED_WAKE_UP_DEADLINES, deadline).await?;
+    let scan_stmt = SCAN_EXPIRED_WAKE_UP_DEADLINES
+        .bind()
+        .value(&batch_size)
+        .finish();
+    let scanned = query_on(&mut conn, log, &scan_stmt, deadline).await?;
+    if scanned.is_empty() {
+        return Ok(WakeUpDeadlinePassReport::default());
+    }
+
+    let mut candidates = Vec::with_capacity(scanned.len());
+    let mut class_ids = BTreeSet::new();
+    for row in &scanned {
+        let workflow_run_id: Uuid =
+            column(row, &SCAN_EXPIRED_WAKE_UP_DEADLINES, "workflow_run_id")?;
+        let retention_class_id: i16 =
+            column(row, &SCAN_EXPIRED_WAKE_UP_DEADLINES, "retention_class_id")?;
+        class_ids.insert(retention_class_id);
+        candidates.push((workflow_run_id, retention_class_id));
+    }
+
+    let mut report = WakeUpDeadlinePassReport::default();
+
+    for (workflow_run_id, retention_class_id) in candidates {
+        let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+        let classes =
+            load_retention_classes_in(&mut tx, log, &[retention_class_id], deadline).await?;
+        let Some(&meta) = classes.get(&retention_class_id) else {
+            roll_back(tx, deadline).await?;
+            report.skipped += 1;
+            continue;
+        };
+
+        let leaf_name = retention_leaf_name(
+            "horsies_workflow_runs",
+            workflow_run_id,
+            retention_class_id,
+            meta,
+        )?;
+        let leaf_sql = format!(
+            "SELECT state, deadline, end_window_ends_at, run_limit_id, limit_key_digest \
+             FROM {leaf_name} \
+             WHERE id = $1 AND retention_class_id = $2 \
+             FOR UPDATE"
+        );
+        let run_rows = match query_unnamed_in(
+            &mut tx,
+            log,
+            "expiry_lock_workflow_run_leaf",
+            &leaf_sql,
+            &[ParameterType::Uuid, ParameterType::Int2],
+            &[&workflow_run_id, &retention_class_id],
+            deadline,
+        )
+        .await
+        {
+            Ok(rows) => rows,
+            Err(failure) if is_undefined_table(&failure) => {
+                roll_back(tx, deadline).await?;
+                report.skipped += 1;
+                continue;
+            }
+            Err(err) => {
+                let _ = roll_back(tx, deadline).await;
+                return Err(BrokerError::Statement(err));
+            }
+        };
+
+        let Some(run_row) = first_row(run_rows) else {
+            roll_back(tx, deadline).await?;
+            report.skipped += 1;
+            continue;
+        };
+        let run_state: i16 = run_row.try_get("state").map_err(|cause| {
+            BrokerError::RowDecode(crate::broker::core_rows::RowDecodeError::Column {
+                statement: "expiry_lock_workflow_run_leaf",
+                column: "state",
+                cause,
+            })
+        })?;
+        if run_state >= 7 {
+            roll_back(tx, deadline).await?;
+            report.skipped += 1;
+            continue;
+        }
+        let run_deadline: Option<DateTime<Utc>> = run_row.try_get("deadline").map_err(|cause| {
+            BrokerError::RowDecode(crate::broker::core_rows::RowDecodeError::Column {
+                statement: "expiry_lock_workflow_run_leaf",
+                column: "deadline",
+                cause,
+            })
+        })?;
+        let end_window_ends_at: Option<DateTime<Utc>> =
+            run_row.try_get("end_window_ends_at").map_err(|cause| {
+                BrokerError::RowDecode(crate::broker::core_rows::RowDecodeError::Column {
+                    statement: "expiry_lock_workflow_run_leaf",
+                    column: "end_window_ends_at",
+                    cause,
+                })
+            })?;
+        let run_limit_id: Option<i32> = run_row.try_get("run_limit_id").map_err(|cause| {
+            BrokerError::RowDecode(crate::broker::core_rows::RowDecodeError::Column {
+                statement: "expiry_lock_workflow_run_leaf",
+                column: "run_limit_id",
+                cause,
+            })
+        })?;
+        let limit_key_digest: Option<Uuid> =
+            run_row.try_get("limit_key_digest").map_err(|cause| {
+                BrokerError::RowDecode(crate::broker::core_rows::RowDecodeError::Column {
+                    statement: "expiry_lock_workflow_run_leaf",
+                    column: "limit_key_digest",
+                    cause,
+                })
+            })?;
+
+        // Lock order step 2: workflow run lock X(R).
+        let wf_ns = LOCK_NS_WORKFLOW_RUN;
+        let _ = query_in(
+            &mut tx,
+            log,
+            &ACQUIRE_WORKFLOW_RUN_EXCLUSIVE_LOCK
+                .bind()
+                .value(&wf_ns)
+                .value(&workflow_run_id)
+                .finish(),
+            deadline,
+        )
+        .await?;
+
+        // Lock order step 3: limit key lock (1213354828) before in-flight row lock.
+        let limit_locked =
+            if let (Some(limit_id), Some(key_digest)) = (run_limit_id, limit_key_digest) {
+                let limit_ns = LOCK_NS_LIMIT_KEY;
+                let _ = query_in(
+                    &mut tx,
+                    log,
+                    &ACQUIRE_SINGLE_LIMIT_KEY_LOCK
+                        .bind()
+                        .value(&limit_ns)
+                        .value(&limit_id)
+                        .value(&key_digest)
+                        .finish(),
+                    deadline,
+                )
+                .await?;
+                true
+            } else {
+                false
+            };
+
+        // Lock order step 4: confirm wake-up entry is still state = 6 and expired.
+        let entry_rows = query_in(
+            &mut tx,
+            log,
+            &LOCK_STATE6_WAKE_UP_DEADLINE
+                .bind()
+                .value(&workflow_run_id)
+                .finish(),
+            deadline,
+        )
+        .await?;
+        if entry_rows.is_empty() {
+            roll_back(tx, deadline).await?;
+            report.skipped += 1;
+            continue;
+        }
+
+        let is_end_window = end_window_ends_at.is_some_and(|ew| match run_deadline {
+            Some(dl) => ew <= dl,
+            None => true,
+        });
+        let (end_state, ending_cause): (i16, i16) = if is_end_window { (9, 22) } else { (10, 21) };
+
+        let end_rows = query_in(
+            &mut tx,
+            log,
+            &END_EXPIRED_WAITING_WORKFLOW_RUN
+                .bind()
+                .value(&workflow_run_id)
+                .value(&retention_class_id)
+                .value(&end_state)
+                .value(&ending_cause)
+                .value(&limit_locked)
+                .finish(),
+            deadline,
+        )
+        .await?;
+        let end_row = one_row(end_rows, &END_EXPIRED_WAITING_WORKFLOW_RUN)?;
+        let write_status: String =
+            column(&end_row, &END_EXPIRED_WAITING_WORKFLOW_RUN, "write_status")?;
+
+        tx.commit(deadline).await?;
+
+        if write_status == "ENDED" {
+            if is_end_window {
+                report.cancelled_by_end_window_waiting_for_limit_place += 1;
+            } else {
+                report.expired_waiting_for_limit_place += 1;
+            }
+        } else {
+            report.skipped += 1;
+        }
+    }
+
     Ok(report)
 }
 

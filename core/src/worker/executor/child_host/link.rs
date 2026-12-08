@@ -95,11 +95,15 @@ pub(super) enum FrameLease {
 /// The run lease of `frame`. Pure.
 pub(super) fn frame_lease(frame: &ParentFrame) -> FrameLease {
     match frame {
-        ParentFrame::Run { run_lease, .. } | ParentFrame::SharedRun { run_lease, .. } => {
-            FrameLease::OfRun(*run_lease)
-        }
+        ParentFrame::Run { run_lease, .. }
+        | ParentFrame::SharedRun { run_lease, .. }
+        | ParentFrame::RunWakeUp { run_lease, .. }
+        | ParentFrame::SharedRunWakeUp { run_lease, .. } => FrameLease::OfRun(*run_lease),
         ParentFrame::RunLease(lease) => FrameLease::Renewal(*lease),
         ParentFrame::Init(_)
+        | ParentFrame::WakeUpLingerWake { .. }
+        | ParentFrame::SuspendLingerNow { .. }
+        | ParentFrame::CancelWakeUp { .. }
         | ParentFrame::CancelRun { .. }
         | ParentFrame::Events(_)
         | ParentFrame::Stop => FrameLease::NoLease,

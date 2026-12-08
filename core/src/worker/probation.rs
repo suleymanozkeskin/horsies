@@ -163,10 +163,23 @@ pub struct IncidentSuspectGroup {
     pub omitted_ids: u32,
 }
 
+/// Grouped wake-up suspects serialized into `horsies_child_process_incidents.suspects`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WakeUpIncidentSuspectGroup {
+    pub workflow_version_id: i32,
+    pub workflow_name: String,
+    pub count: u32,
+    pub already_suspects: u32,
+    pub workflow_run_ids: Vec<Uuid>,
+    pub omitted_ids: u32,
+}
+
 /// Complete suspect payload stored in `horsies_child_process_incidents.suspects`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IncidentSuspectsPayload {
     pub groups: Vec<IncidentSuspectGroup>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workflow_groups: Vec<WakeUpIncidentSuspectGroup>,
 }
 
 /// Draft row ready to persist into `horsies_child_process_incidents` when an
@@ -479,6 +492,7 @@ fn build_incident_draft(
         suspect_count,
         payload: IncidentSuspectsPayload {
             groups: grouped.into_values().collect(),
+            workflow_groups: Vec::new(),
         },
     })
 }
@@ -499,6 +513,11 @@ pub fn encode_incident_suspects(
     for group in &mut trimmed.groups {
         let dropped = u32::try_from(group.task_run_ids.len()).unwrap_or(u32::MAX);
         group.task_run_ids.clear();
+        group.omitted_ids = group.omitted_ids.saturating_add(dropped);
+    }
+    for group in &mut trimmed.workflow_groups {
+        let dropped = u32::try_from(group.workflow_run_ids.len()).unwrap_or(u32::MAX);
+        group.workflow_run_ids.clear();
         group.omitted_ids = group.omitted_ids.saturating_add(dropped);
     }
     let bytes = serde_json::to_vec(&trimmed)?;
@@ -663,6 +682,525 @@ impl ProbationTracker {
     /// Remove tracking for a task run once it reaches any terminal end.
     pub fn clear_terminal(&mut self, task_run_id: Uuid) {
         self.entries.remove(&task_run_id);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Solo-at-once wake-up probation
+// ---------------------------------------------------------------------------
+
+/// Facts of one workflow wake-up occupant present inside a child process when
+/// it exits or is killed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WakeUpOccupantFacts {
+    pub workflow_run_id: Uuid,
+    pub workflow_version_id: i32,
+    pub workflow_name: String,
+    /// Current `horsies_workflow_runs.wake_up_suspect_count` (`0`, `1`, or `2`).
+    pub current_suspect_count: u8,
+    /// Current `horsies_workflow_runs.wake_up_placement` (`1` declared, `2` isolated for life).
+    pub current_placement: i16,
+    /// Whether this occupant was already marked stuck (draining child).
+    pub is_stuck: bool,
+    /// Whether this occupant's own `WAKE_UP_TIME_LIMIT` had already elapsed.
+    pub own_time_limit_passed: bool,
+}
+
+/// Solo-at-once probation routing decision for a workflow wake-up.
+///
+/// Unlike task attempts, a clean solo wake-up preserves `wake_up_suspect_count`
+/// (it is never zeroed on a clean solo run; reaching `2` latches
+/// `wake_up_placement = 2` for the remainder of the workflow run).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WakeUpProbationRouting {
+    /// Return to declared route (only valid when `next_placement == 1`).
+    DeclaredRoute {
+        next_suspect_count: u8,
+        next_placement: i16,
+    },
+    /// Run the next wake-up once solo on the version's `ISOLATED` route
+    /// (code `11` at suspect count `1`, or code `17` shared time limit).
+    IsolatedOnce {
+        next_suspect_count: u8,
+        next_placement: i16,
+    },
+    /// Keep entry claimed with permits held and a new `claim_generation` to run
+    /// alone in a fresh isolated child (`code 16`, `LostInReusedChildProcess`).
+    KeepForFreshConfirmation {
+        next_suspect_count: u8,
+        next_placement: i16,
+    },
+    /// Permanent isolation (`wake_up_placement = 2`) for the rest of the run
+    /// (blamed codes `8`, `9`, `13`, `14`, or suspect count reaching `2`).
+    IsolatedForLife { next_suspect_count: u8 },
+}
+
+impl WakeUpProbationRouting {
+    pub const fn uses_isolated_route(self) -> bool {
+        !matches!(self, Self::DeclaredRoute { .. })
+    }
+
+    pub const fn next_suspect_count(self) -> u8 {
+        match self {
+            Self::DeclaredRoute {
+                next_suspect_count, ..
+            }
+            | Self::IsolatedOnce {
+                next_suspect_count, ..
+            }
+            | Self::KeepForFreshConfirmation {
+                next_suspect_count, ..
+            }
+            | Self::IsolatedForLife { next_suspect_count } => next_suspect_count,
+        }
+    }
+
+    pub const fn next_placement(self) -> i16 {
+        match self {
+            Self::DeclaredRoute { next_placement, .. }
+            | Self::IsolatedOnce { next_placement, .. }
+            | Self::KeepForFreshConfirmation { next_placement, .. } => next_placement,
+            Self::IsolatedForLife { .. } => 2,
+        }
+    }
+}
+
+/// Computes the deterministic solo-at-once probation transition for a workflow
+/// wake-up ending with `seat_end`. Pure.
+pub const fn decide_wake_up_probation(
+    current_suspect_count: u8,
+    current_placement: i16,
+    seat_end: SeatEndCode,
+) -> WakeUpProbationRouting {
+    let clamped = if current_suspect_count > MAX_SUSPECT_COUNT {
+        MAX_SUSPECT_COUNT
+    } else {
+        current_suspect_count
+    };
+    let already_isolated = current_placement == 2 || clamped >= MAX_SUSPECT_COUNT;
+
+    if seat_end.is_blamed() {
+        return WakeUpProbationRouting::IsolatedForLife {
+            next_suspect_count: clamped,
+        };
+    }
+
+    match seat_end {
+        SeatEndCode::LostWithSharedChildProcess => {
+            let next = if clamped < MAX_SUSPECT_COUNT {
+                clamped + 1
+            } else {
+                MAX_SUSPECT_COUNT
+            };
+            if next >= MAX_SUSPECT_COUNT || already_isolated {
+                WakeUpProbationRouting::IsolatedForLife {
+                    next_suspect_count: next,
+                }
+            } else {
+                WakeUpProbationRouting::IsolatedOnce {
+                    next_suspect_count: next,
+                    next_placement: 1,
+                }
+            }
+        }
+        SeatEndCode::LostInReusedChildProcess => WakeUpProbationRouting::KeepForFreshConfirmation {
+            next_suspect_count: clamped,
+            next_placement: if already_isolated { 2 } else { 1 },
+        },
+        SeatEndCode::TimeLimitOnSharedSeat => {
+            if already_isolated {
+                WakeUpProbationRouting::IsolatedForLife {
+                    next_suspect_count: clamped,
+                }
+            } else {
+                WakeUpProbationRouting::IsolatedOnce {
+                    next_suspect_count: clamped,
+                    next_placement: 1,
+                }
+            }
+        }
+        // Clean ends (`1, 2, 3, 6`) preserve `wake_up_suspect_count` unchanged;
+        // other unblamed ends keep current placement and suspect count.
+        _ => {
+            if already_isolated {
+                WakeUpProbationRouting::IsolatedForLife {
+                    next_suspect_count: clamped,
+                }
+            } else {
+                WakeUpProbationRouting::DeclaredRoute {
+                    next_suspect_count: clamped,
+                    next_placement: 1,
+                }
+            }
+        }
+    }
+}
+
+/// Per-occupant verdict produced by [`classify_wake_up_child_exit`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WakeUpProbationVerdict {
+    pub workflow_run_id: Uuid,
+    pub seat_end: SeatEndCode,
+    pub exit_facts: ExitFacts,
+    pub blamed: bool,
+    pub routing: WakeUpProbationRouting,
+    /// True when the next turn MUST execute alone in a fresh child process
+    /// (`occupants_done == 0`), e.g. code `16` fresh-process confirmation.
+    pub requires_fresh_process: bool,
+}
+
+/// Complete output of classifying a child process exit holding workflow wake-ups.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WakeUpExitClassification {
+    pub verdicts: Vec<WakeUpProbationVerdict>,
+    pub incident: Option<ChildProcessIncidentDraft>,
+}
+
+/// Classifies every workflow wake-up occupant of a dead or killed child process
+/// under solo-at-once probation and fresh-process confirmation.
+///
+/// Guarantees:
+/// - Shared unexplained death holding `>= 2` non-stuck wake-ups writes one
+///   incident draft (with `workflow_groups`) and routes every non-stuck
+///   occupant solo onto `ISOLATED` (`code 11`, unblamed) -> 0 second kills of
+///   innocent co-tenants.
+/// - Single non-stuck occupant in a reused child (`occupants_done >= 1`) gets
+///   `code 16` (`LostInReusedChildProcess`, `KeepForFreshConfirmation`).
+/// - Single non-stuck occupant in a fresh child (`occupants_done == 0`) gets
+///   `code 8` (`CrashedAloneInFreshChildProcess`, blamed, `IsolatedForLife`).
+pub fn classify_wake_up_child_exit(
+    execution_mode: ExecutionMode,
+    occupants_done: u64,
+    trigger: ChildExitTrigger,
+    occupants: &[WakeUpOccupantFacts],
+) -> WakeUpExitClassification {
+    if occupants.is_empty() {
+        return WakeUpExitClassification {
+            verdicts: Vec::new(),
+            incident: None,
+        };
+    }
+
+    match trigger {
+        ChildExitTrigger::SeatLeaseExpired { exit_facts } => {
+            uniform_wake_up_unblamed(occupants, SeatEndCode::SeatOccupantLeaseExpired, exit_facts)
+        }
+        ChildExitTrigger::WorkerShutdown { exit_facts } => {
+            uniform_wake_up_unblamed(occupants, SeatEndCode::WorkerShutdownDrainBound, exit_facts)
+        }
+        ChildExitTrigger::SeatDefect { exit_facts } => {
+            uniform_wake_up_unblamed(occupants, SeatEndCode::SeatDefect, exit_facts)
+        }
+        ChildExitTrigger::DrainingKill { exit_facts } => {
+            let verdicts = occupants
+                .iter()
+                .map(|occ| {
+                    if occ.is_stuck {
+                        make_wake_up_verdict(occ, SeatEndCode::StuckChildKilled, exit_facts, true)
+                    } else if occ.own_time_limit_passed {
+                        let code = if execution_mode == ExecutionMode::Isolated {
+                            SeatEndCode::TimeLimitAloneInOwnCode
+                        } else {
+                            SeatEndCode::TimeLimitOnSharedSeat
+                        };
+                        make_wake_up_verdict(occ, code, exit_facts, code.is_blamed())
+                    } else {
+                        make_wake_up_verdict(
+                            occ,
+                            SeatEndCode::KilledAsNeighbourOfStuckOccupant,
+                            exit_facts,
+                            false,
+                        )
+                    }
+                })
+                .collect();
+            WakeUpExitClassification {
+                verdicts,
+                incident: None,
+            }
+        }
+        ChildExitTrigger::BlockedEventLoop {
+            culprit: Some(culprit_id),
+            exit_facts,
+        } if occupants.iter().any(|o| o.workflow_run_id == culprit_id) => {
+            let verdicts = occupants
+                .iter()
+                .map(|occ| {
+                    if occ.workflow_run_id == culprit_id {
+                        make_wake_up_verdict(
+                            occ,
+                            SeatEndCode::BlockedSharedEventLoop,
+                            exit_facts,
+                            true,
+                        )
+                    } else if occ.is_stuck {
+                        make_wake_up_verdict(occ, SeatEndCode::StuckChildKilled, exit_facts, true)
+                    } else if occ.own_time_limit_passed {
+                        make_wake_up_verdict(
+                            occ,
+                            SeatEndCode::TimeLimitOnSharedSeat,
+                            exit_facts,
+                            false,
+                        )
+                    } else {
+                        make_wake_up_verdict(
+                            occ,
+                            SeatEndCode::KilledAsNeighbourOfBlockedLoop,
+                            exit_facts,
+                            false,
+                        )
+                    }
+                })
+                .collect();
+            WakeUpExitClassification {
+                verdicts,
+                incident: None,
+            }
+        }
+        ChildExitTrigger::BlockedEventLoop {
+            culprit: _,
+            exit_facts,
+        }
+        | ChildExitTrigger::UnexpectedDeath { exit_facts } => classify_unexplained_wake_up_death(
+            execution_mode,
+            occupants_done,
+            exit_facts,
+            occupants,
+        ),
+    }
+}
+
+fn uniform_wake_up_unblamed(
+    occupants: &[WakeUpOccupantFacts],
+    seat_end: SeatEndCode,
+    exit_facts: ExitFacts,
+) -> WakeUpExitClassification {
+    let verdicts = occupants
+        .iter()
+        .map(|occ| make_wake_up_verdict(occ, seat_end, exit_facts, false))
+        .collect();
+    WakeUpExitClassification {
+        verdicts,
+        incident: None,
+    }
+}
+
+fn classify_unexplained_wake_up_death(
+    execution_mode: ExecutionMode,
+    occupants_done: u64,
+    exit_facts: ExitFacts,
+    occupants: &[WakeUpOccupantFacts],
+) -> WakeUpExitClassification {
+    let non_stuck: Vec<&WakeUpOccupantFacts> = occupants.iter().filter(|o| !o.is_stuck).collect();
+    let is_shared_mode = matches!(
+        execution_mode,
+        ExecutionMode::SharedAsync | ExecutionMode::SharedThread
+    );
+
+    if non_stuck.len() >= MIN_INCIDENT_SUSPECTS && is_shared_mode {
+        let verdicts = occupants
+            .iter()
+            .map(|occ| {
+                if occ.is_stuck {
+                    make_wake_up_verdict(occ, SeatEndCode::StuckChildKilled, exit_facts, true)
+                } else {
+                    make_wake_up_verdict(
+                        occ,
+                        SeatEndCode::LostWithSharedChildProcess,
+                        exit_facts,
+                        false,
+                    )
+                }
+            })
+            .collect();
+
+        let incident = if exit_facts.kind != ChildProcessExitKind::NotSeen {
+            build_wake_up_incident_draft(execution_mode, exit_facts, &non_stuck)
+        } else {
+            None
+        };
+
+        return WakeUpExitClassification { verdicts, incident };
+    }
+
+    let verdicts = occupants
+        .iter()
+        .map(|occ| {
+            if occ.is_stuck {
+                make_wake_up_verdict(occ, SeatEndCode::StuckChildKilled, exit_facts, true)
+            } else if occupants_done == 0 {
+                make_wake_up_verdict(
+                    occ,
+                    SeatEndCode::CrashedAloneInFreshChildProcess,
+                    exit_facts,
+                    true,
+                )
+            } else {
+                make_wake_up_verdict(
+                    occ,
+                    SeatEndCode::LostInReusedChildProcess,
+                    exit_facts,
+                    false,
+                )
+            }
+        })
+        .collect();
+
+    WakeUpExitClassification {
+        verdicts,
+        incident: None,
+    }
+}
+
+fn make_wake_up_verdict(
+    occ: &WakeUpOccupantFacts,
+    seat_end: SeatEndCode,
+    exit_facts: ExitFacts,
+    blamed: bool,
+) -> WakeUpProbationVerdict {
+    let routing =
+        decide_wake_up_probation(occ.current_suspect_count, occ.current_placement, seat_end);
+    let requires_fresh_process = matches!(
+        routing,
+        WakeUpProbationRouting::KeepForFreshConfirmation { .. }
+    );
+    WakeUpProbationVerdict {
+        workflow_run_id: occ.workflow_run_id,
+        seat_end,
+        exit_facts,
+        blamed,
+        routing,
+        requires_fresh_process,
+    }
+}
+
+fn build_wake_up_incident_draft(
+    execution_mode: ExecutionMode,
+    exit_facts: ExitFacts,
+    suspects: &[&WakeUpOccupantFacts],
+) -> Option<ChildProcessIncidentDraft> {
+    if suspects.len() < MIN_INCIDENT_SUSPECTS || suspects.len() > MAX_INCIDENT_SUSPECTS {
+        return None;
+    }
+
+    let mut grouped: BTreeMap<i32, WakeUpIncidentSuspectGroup> = BTreeMap::new();
+    for occ in suspects {
+        let entry =
+            grouped
+                .entry(occ.workflow_version_id)
+                .or_insert_with(|| WakeUpIncidentSuspectGroup {
+                    workflow_version_id: occ.workflow_version_id,
+                    workflow_name: occ.workflow_name.clone(),
+                    count: 0,
+                    already_suspects: 0,
+                    workflow_run_ids: Vec::new(),
+                    omitted_ids: 0,
+                });
+        entry.count = entry.count.saturating_add(1);
+        if occ.current_suspect_count >= 1 {
+            entry.already_suspects = entry.already_suspects.saturating_add(1);
+        }
+        if entry.workflow_run_ids.len() < MAX_IDS_PER_INCIDENT_GROUP {
+            entry.workflow_run_ids.push(occ.workflow_run_id);
+        } else {
+            entry.omitted_ids = entry.omitted_ids.saturating_add(1);
+        }
+    }
+
+    let suspect_count = i16::try_from(suspects.len()).ok()?;
+    Some(ChildProcessIncidentDraft {
+        execution_mode,
+        exit_facts,
+        suspect_count,
+        payload: IncidentSuspectsPayload {
+            groups: Vec::new(),
+            workflow_groups: grouped.into_values().collect(),
+        },
+    })
+}
+
+/// Lifecycle state tracked by [`WakeUpProbationTracker`] for a workflow run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WakeUpProbationState {
+    SoloSuspect { suspect_count: u8 },
+    AwaitingFreshConfirmation { suspect_count: u8 },
+    ConfirmedIsolatedForLife,
+}
+
+/// In-memory solo-at-once wake-up probation tracker for one worker process.
+#[derive(Debug, Default, Clone)]
+pub struct WakeUpProbationTracker {
+    entries: HashMap<Uuid, WakeUpProbationState>,
+}
+
+impl WakeUpProbationTracker {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn state_of(&self, workflow_run_id: Uuid) -> Option<WakeUpProbationState> {
+        self.entries.get(&workflow_run_id).copied()
+    }
+
+    pub fn record_verdict(&mut self, verdict: &WakeUpProbationVerdict) {
+        match verdict.routing {
+            WakeUpProbationRouting::IsolatedOnce {
+                next_suspect_count, ..
+            } => {
+                self.entries.insert(
+                    verdict.workflow_run_id,
+                    WakeUpProbationState::SoloSuspect {
+                        suspect_count: next_suspect_count.min(MAX_SUSPECT_COUNT),
+                    },
+                );
+            }
+            WakeUpProbationRouting::KeepForFreshConfirmation {
+                next_suspect_count, ..
+            } => {
+                self.entries.insert(
+                    verdict.workflow_run_id,
+                    WakeUpProbationState::AwaitingFreshConfirmation {
+                        suspect_count: next_suspect_count.min(MAX_SUSPECT_COUNT),
+                    },
+                );
+            }
+            WakeUpProbationRouting::IsolatedForLife { .. } => {
+                self.entries.insert(
+                    verdict.workflow_run_id,
+                    WakeUpProbationState::ConfirmedIsolatedForLife,
+                );
+            }
+            WakeUpProbationRouting::DeclaredRoute { .. } => {}
+        }
+    }
+
+    /// Whether dispatching `workflow_run_id` onto an isolated seat requires a
+    /// fresh child process (`occupants_done == 0`).
+    pub fn requires_fresh_process(&self, workflow_run_id: Uuid) -> bool {
+        matches!(
+            self.entries.get(&workflow_run_id),
+            Some(WakeUpProbationState::AwaitingFreshConfirmation { .. })
+        )
+    }
+
+    /// Clears transient solo-suspect or fresh-confirmation tracking once the
+    /// wake-up completes a clean solo turn (note: the database keeps
+    /// `wake_up_suspect_count` unchanged on `horsies_workflow_runs`).
+    pub fn record_clean_solo_turn(&mut self, workflow_run_id: Uuid) -> bool {
+        match self.entries.get(&workflow_run_id) {
+            Some(
+                WakeUpProbationState::SoloSuspect { .. }
+                | WakeUpProbationState::AwaitingFreshConfirmation { .. },
+            ) => {
+                self.entries.remove(&workflow_run_id);
+                true
+            }
+            Some(WakeUpProbationState::ConfirmedIsolatedForLife) | None => false,
+        }
+    }
+
+    pub fn clear_terminal(&mut self, workflow_run_id: Uuid) {
+        self.entries.remove(&workflow_run_id);
     }
 }
 
@@ -913,5 +1451,122 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(pending_count, 1);
+    }
+
+    #[test]
+    fn solo_at_once_wake_up_probation_zero_second_innocent_kills_and_code16_confirm() {
+        let sigsegv = ExitFacts::new(ChildProcessExitKind::OsSignal, Some(11)).unwrap();
+        let make_wf =
+            |id: u128, vid: i32, name: &str, suspect: u8, placement: i16| WakeUpOccupantFacts {
+                workflow_run_id: Uuid::from_u128(id),
+                workflow_version_id: vid,
+                workflow_name: name.to_owned(),
+                current_suspect_count: suspect,
+                current_placement: placement,
+                is_stuck: false,
+                own_time_limit_passed: false,
+            };
+
+        let mut occupants = vec![make_wf(1, 100, "guilty.wf", 0, 1)];
+        for i in 2..=6_u128 {
+            occupants.push(make_wf(i, 200, "innocent.wf", 0, 1));
+        }
+
+        let death = classify_wake_up_child_exit(
+            ExecutionMode::SharedAsync,
+            4,
+            ChildExitTrigger::UnexpectedDeath {
+                exit_facts: sigsegv,
+            },
+            &occupants,
+        );
+        let incident = death
+            .incident
+            .expect("6 shared wake-up suspects emit incident");
+        assert_eq!(incident.suspect_count, 6);
+        assert!(incident.payload.groups.is_empty());
+        assert_eq!(incident.payload.workflow_groups.len(), 2);
+        assert_eq!(
+            incident.payload.workflow_groups[0].workflow_name,
+            "guilty.wf"
+        );
+        assert_eq!(incident.payload.workflow_groups[1].count, 5);
+
+        let mut tracker = WakeUpProbationTracker::new();
+        for v in &death.verdicts {
+            assert_eq!(v.seat_end, SeatEndCode::LostWithSharedChildProcess);
+            assert!(!v.blamed);
+            assert_eq!(
+                v.routing,
+                WakeUpProbationRouting::IsolatedOnce {
+                    next_suspect_count: 1,
+                    next_placement: 1
+                }
+            );
+            tracker.record_verdict(v);
+        }
+
+        // All 5 innocents run solo on ISOLATED and succeed -> 0 second kills, suspect_count stays 1 in DB!
+        for i in 2..=6_u128 {
+            let clean = decide_wake_up_probation(1, 1, SeatEndCode::Suspended);
+            assert_eq!(
+                clean,
+                WakeUpProbationRouting::DeclaredRoute {
+                    next_suspect_count: 1,
+                    next_placement: 1,
+                }
+            );
+            assert!(tracker.record_clean_solo_turn(Uuid::from_u128(i)));
+        }
+
+        // Guilty runs solo in a REUSED isolated child (occupants_done = 2) and crashes -> code 16!
+        let reused = classify_wake_up_child_exit(
+            ExecutionMode::Isolated,
+            2,
+            ChildExitTrigger::UnexpectedDeath {
+                exit_facts: sigsegv,
+            },
+            &[make_wf(1, 100, "guilty.wf", 1, 1)],
+        );
+        assert!(reused.incident.is_none());
+        let v16 = &reused.verdicts[0];
+        assert_eq!(v16.seat_end, SeatEndCode::LostInReusedChildProcess);
+        assert!(!v16.blamed);
+        assert!(v16.requires_fresh_process);
+        tracker.record_verdict(v16);
+        assert!(tracker.requires_fresh_process(Uuid::from_u128(1)));
+
+        // Guilty runs solo in a FRESH isolated child (occupants_done = 0) and crashes -> code 8 blamed!
+        let fresh = classify_wake_up_child_exit(
+            ExecutionMode::Isolated,
+            0,
+            ChildExitTrigger::UnexpectedDeath {
+                exit_facts: sigsegv,
+            },
+            &[make_wf(1, 100, "guilty.wf", 1, 1)],
+        );
+        let v8 = &fresh.verdicts[0];
+        assert_eq!(v8.seat_end, SeatEndCode::CrashedAloneInFreshChildProcess);
+        assert!(v8.blamed);
+        assert_eq!(
+            v8.routing,
+            WakeUpProbationRouting::IsolatedForLife {
+                next_suspect_count: 1
+            }
+        );
+        tracker.record_verdict(v8);
+        assert_eq!(
+            tracker.state_of(Uuid::from_u128(1)),
+            Some(WakeUpProbationState::ConfirmedIsolatedForLife)
+        );
+
+        // Second shared death (suspect_count 1 -> 2) latches wake_up_placement = 2 for life.
+        let second_shared = decide_wake_up_probation(1, 1, SeatEndCode::LostWithSharedChildProcess);
+        assert_eq!(
+            second_shared,
+            WakeUpProbationRouting::IsolatedForLife {
+                next_suspect_count: 2
+            }
+        );
     }
 }

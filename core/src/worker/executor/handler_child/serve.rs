@@ -161,7 +161,9 @@ fn frame_step(
             | ChildFrame::LeftoverStuck(_)
             | ChildFrame::EndProgress(_)
             | ChildFrame::IsolatedEndPath(_)
-            | ChildFrame::LoopBlocked(_),
+            | ChildFrame::LoopBlocked(_)
+            | ChildFrame::WakeUpEnded(_)
+            | ChildFrame::WakeUpStuck(_),
         ) => {
             tracing::error!(
                 "the handler child sent a frame that only a task child sends; it is replaced"

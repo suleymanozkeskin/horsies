@@ -187,3 +187,80 @@ async fn reconcile_held_dispatches_routes_stops_and_claim_loss_only() {
         StopTake::Requested(StopCause::ClaimLost)
     );
 }
+
+#[test]
+fn live_wake_ups_routes_signals_forwards_leases_and_tracks_held_keys() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    struct MockControl {
+        lease_updates: AtomicUsize,
+        killed: AtomicBool,
+    }
+    impl HeldChildControl for MockControl {
+        fn update_seat_lease(&self, _lease: Option<Duration>) {
+            self.lease_updates.fetch_add(1, Ordering::SeqCst);
+        }
+        fn kill_for_self_stop(&self) -> bool {
+            self.killed.store(true, Ordering::SeqCst);
+            true
+        }
+    }
+
+    let live = LiveWakeUps::new();
+    let ctrl = Arc::new(MockControl {
+        lease_updates: AtomicUsize::new(0),
+        killed: AtomicBool::new(false),
+    });
+    let key = WakeUpFenceKey::new(Uuid::from_u128(42), 7);
+    let held = live
+        .hold(
+            key,
+            CancelBell::default(),
+            Some(Arc::clone(&ctrl) as Arc<dyn HeldChildControl>),
+        )
+        .unwrap();
+
+    assert_eq!(live.len(), 1);
+    assert!(live.held_keys().contains(&(key.workflow_run_id, 7)));
+
+    // Linger wake -> SuspendLingerNow -> Cancel (Cancel cannot be downgraded).
+    assert_eq!(
+        live.route_signal(key, WakeUpSignal::LingerWake),
+        WakeUpSignalRouting::Routed
+    );
+    assert_eq!(held.take_signal(), Some(WakeUpSignal::LingerWake));
+
+    assert_eq!(live.preempt_all_lingering(), 1);
+    assert_eq!(held.take_signal(), Some(WakeUpSignal::SuspendLingerNow));
+
+    assert_eq!(
+        live.route_signal(key, WakeUpSignal::Cancel(StopCause::WorkflowEnding)),
+        WakeUpSignalRouting::Routed
+    );
+    assert_eq!(
+        live.route_signal(key, WakeUpSignal::LingerWake),
+        WakeUpSignalRouting::Routed
+    );
+    assert_eq!(
+        held.take_signal(),
+        Some(WakeUpSignal::Cancel(StopCause::WorkflowEnding))
+    );
+
+    live.on_lease_updated(Some(Duration::from_secs(30)));
+    assert_eq!(ctrl.lease_updates.load(Ordering::SeqCst), 1);
+    assert!(matches!(held.run_lease(), RunLease::Until { .. }));
+
+    let kill_out = live.kill_held_children(
+        &SelfStopReason::BeatSilenceElapsed {
+            elapsed: Duration::from_secs(120),
+            self_stop_after: Duration::from_secs(120),
+        },
+        Duration::from_secs(5),
+    );
+    assert_eq!(kill_out, ChildKillOutcome::AllExited { killed: 1 });
+    assert!(ctrl.killed.load(Ordering::SeqCst));
+    assert!(live.hold(key, CancelBell::default(), None).is_err());
+
+    drop(held);
+    assert!(live.is_empty());
+}

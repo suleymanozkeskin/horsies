@@ -936,9 +936,11 @@ async fn clock_wrappers_exist_and_inline_in_planner() {
 async fn task_functions_install_on_both_compact_and_readable_forms() {
     const EXPECTED_FUNCTIONS: &[&str] = &[
         "horsies_arm_wake_up",
+        "horsies_begin_wake_up",
         "horsies_end_task_run",
         "horsies_end_task_run_batch",
         "horsies_end_workflow_run",
+        "horsies_keep_wake_up_for_fresh_confirmation",
         "horsies_lease_expiry_pass",
         "horsies_release_attempt",
         "horsies_release_wake_up",

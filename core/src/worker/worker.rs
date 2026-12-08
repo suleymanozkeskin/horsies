@@ -12,7 +12,10 @@ use tokio::time::Instant as TokioInstant;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::broker::claims::{ClaimAttemptsRequest, ClaimRouteInput};
+use crate::broker::claims::{
+    ClaimAttemptsRequest, ClaimRouteInput, ClaimWakeUpsRequest, SkippedWorkflowRunIds,
+    WakeUpClaimRouteInput,
+};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
 use crate::broker::pools::OpenPools;
@@ -25,8 +28,10 @@ use crate::core::lifecycle::{decide_solo_probation, AttemptFence, ExitFacts};
 use crate::core::task::options::RetryConfig;
 use crate::core::value_codec::ValueCodec;
 use crate::db::CorePool;
+use crate::worker::cancel_router::LiveWakeUps;
 use crate::worker::claim_pass::{
-    run_claim_and_begin_pass, PreparedBegunAttempt, RegisteredTaskBodies,
+    run_claim_and_begin_pass, run_unified_claim_pass, run_wake_up_claim_and_begin_pass,
+    PreparedBegunAttempt, PreparedBegunWakeUp, RegisteredTaskBodies, RegisteredWorkflowVersions,
 };
 use crate::worker::claim_skips::LearnedSkips;
 use crate::worker::draining_child::{
@@ -37,8 +42,9 @@ use crate::worker::finalize_batch::{
     RowNotWritten, SubmitOutcome, FINALIZE_BATCH_CLOSE_TIMEOUT,
 };
 use crate::worker::probation::{
-    classify_child_exit, record_child_process_incident, ChildExitTrigger, ChildOccupantFacts,
-    ProbationError, ProbationTracker, RecordedIncident,
+    classify_child_exit, classify_wake_up_child_exit, record_child_process_incident,
+    ChildExitTrigger, ChildOccupantFacts, ProbationError, ProbationTracker, RecordedIncident,
+    WakeUpOccupantFacts, WakeUpProbationRouting, WakeUpProbationTracker,
 };
 use crate::worker::reconnect_flush::LockRegains;
 use crate::worker::recovery::{
@@ -46,6 +52,12 @@ use crate::worker::recovery::{
     TaskEndDeadWorkerReleaser,
 };
 use crate::worker::retry::{evaluate_retry_config, RetryConfigDecision};
+use crate::workflow_engine::wake_up::{
+    keep_wake_up_for_fresh_confirmation, reconcile_worker_claimed_wake_ups,
+    record_wake_up_crash_or_quarantine, FreshConfirmationOutcome, FreshConfirmationRequest,
+    ReconciledWorkerWakeUps, WakeUpCrashRecordRequest, WakeUpExitFacts, WakeUpFailureKind,
+    WakeUpPolicy, WakeUpReleaseOutcome,
+};
 
 /// Configuration for constructing a [`WorkerCoordinator`].
 #[derive(Debug, Clone)]
@@ -55,6 +67,14 @@ pub struct WorkerCoordinatorConfig {
     /// Mapping from `queue_id` to its `ISOLATED` claim `route_id` for solo-at-once probation.
     pub isolated_routes: HashMap<i16, i32>,
     pub registered_bodies: RegisteredTaskBodies,
+    /// Wake-up claim routes served by this worker (empty for task-only workers).
+    pub wake_up_routes: Vec<WakeUpClaimRouteInput>,
+    /// Mapping from `workflow_version_id` to its `ISOLATED` wake-up `route_id`.
+    pub wake_up_isolated_routes: HashMap<i32, i32>,
+    /// Workflow versions served by this worker.
+    pub registered_workflow_versions: RegisteredWorkflowVersions,
+    /// Validated wake-up timing & crash-limit policy (`None` for task-only workers).
+    pub wake_up_policy: Option<WakeUpPolicy>,
     pub claim_limit: usize,
     pub claim_lease: Duration,
     pub end_batch_flushers: NonZeroUsize,
@@ -63,6 +83,48 @@ pub struct WorkerCoordinatorConfig {
     pub end_write_span: Duration,
     pub owner_death_span: Duration,
     pub reaper_options: ReaperPassOptions,
+}
+
+/// Dispatchable wake-up returned by [`WorkerCoordinator::run_wake_up_claim_turn`]
+/// or [`WorkerCoordinator::run_unified_claim_turn`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DispatchableWakeUp {
+    pub wake_up: PreparedBegunWakeUp,
+    /// True when the wake-up must execute alone in a fresh isolated child
+    /// (`occupants_done == 0`), e.g. code-16 fresh confirmation.
+    pub requires_fresh_isolated_process: bool,
+}
+
+/// Outcome of one [`WorkerCoordinator::run_wake_up_claim_turn`] execution.
+#[derive(Debug, Clone, Default)]
+pub struct WorkerWakeUpClaimTurn {
+    pub ready_to_dispatch: Vec<DispatchableWakeUp>,
+    pub released_unserved_version_ids: Vec<i32>,
+    pub reconciled_without_dispatch: usize,
+    pub worker_live: bool,
+    pub cut_at_stop: bool,
+}
+
+/// Outcome of one [`WorkerCoordinator::run_unified_claim_turn`] execution
+/// (wake-ups prioritized strictly ahead of task attempts).
+#[derive(Debug, Clone, Default)]
+pub struct UnifiedWorkerClaimTurn {
+    pub wake_ups: WorkerWakeUpClaimTurn,
+    pub attempts: WorkerClaimTurn,
+}
+
+/// Per-occupant outcome of settling a dead or killed wake-up child process.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WakeUpExitOutcome {
+    Released(WakeUpReleaseOutcome),
+    KeptForFreshConfirmation(FreshConfirmationOutcome),
+}
+
+/// Outcome of settling a dead or killed child process holding wake-up occupants.
+#[derive(Debug, Clone)]
+pub struct WakeUpChildExitSettlement {
+    pub outcomes: Vec<(Uuid, WakeUpExitOutcome)>,
+    pub incident: Option<RecordedIncident>,
 }
 
 /// Dispatchable attempt returned by [`WorkerCoordinator::run_claim_turn`].
@@ -130,6 +192,10 @@ pub struct WorkerCoordinator {
     routes: Vec<ClaimRouteInput>,
     isolated_routes: HashMap<i16, i32>,
     registered_bodies: RegisteredTaskBodies,
+    wake_up_routes: Vec<WakeUpClaimRouteInput>,
+    wake_up_isolated_routes: HashMap<i32, i32>,
+    registered_workflow_versions: RegisteredWorkflowVersions,
+    wake_up_policy: Option<WakeUpPolicy>,
     claim_limit: usize,
     claim_lease: Duration,
     end_write_span: Duration,
@@ -137,6 +203,8 @@ pub struct WorkerCoordinator {
     releaser: TaskEndDeadWorkerReleaser,
     learned_skips: Mutex<LearnedSkips>,
     probation: Mutex<ProbationTracker>,
+    wake_up_probation: Mutex<WakeUpProbationTracker>,
+    live_wake_ups: LiveWakeUps,
     draining_children: Mutex<HashMap<i32, DrainingChildFsm>>,
     death_tracker: Mutex<OwnerDeathTracker>,
     reaper_options: ReaperPassOptions,
@@ -179,6 +247,10 @@ impl WorkerCoordinator {
             routes: config.routes,
             isolated_routes: config.isolated_routes,
             registered_bodies: config.registered_bodies,
+            wake_up_routes: config.wake_up_routes,
+            wake_up_isolated_routes: config.wake_up_isolated_routes,
+            registered_workflow_versions: config.registered_workflow_versions,
+            wake_up_policy: config.wake_up_policy,
             claim_limit: config.claim_limit.max(1),
             claim_lease: config.claim_lease,
             end_write_span: config.end_write_span,
@@ -186,6 +258,8 @@ impl WorkerCoordinator {
             releaser,
             learned_skips: Mutex::new(LearnedSkips::new()),
             probation: Mutex::new(ProbationTracker::new()),
+            wake_up_probation: Mutex::new(WakeUpProbationTracker::new()),
+            live_wake_ups: LiveWakeUps::new(),
             draining_children: Mutex::new(HashMap::new()),
             death_tracker: Mutex::new(OwnerDeathTracker::new(config.owner_death_span)),
             reaper_options: config.reaper_options,
@@ -198,6 +272,12 @@ impl WorkerCoordinator {
 
     pub fn batcher(&self) -> &FinalizeBatcher<CoreEndBatchWriter> {
         &self.batcher
+    }
+
+    /// Live held workflow wake-ups registry (for lease updates, linger/cancel
+    /// routing, and post-reconnect reconciliation).
+    pub fn live_wake_ups(&self) -> &LiveWakeUps {
+        &self.live_wake_ups
     }
 
     /// Notes that beat liveness recovered after a transient outage, activating
@@ -598,6 +678,311 @@ impl WorkerCoordinator {
         Ok(ChildExitSettlement { outcomes, incident })
     }
 
+    /// Executes one wake-up claim -> version check -> begin pass strictly up to
+    /// `free_seats` (zero prefetch).
+    pub async fn run_wake_up_claim_turn(
+        &self,
+        free_seats: usize,
+        stop: &CancellationToken,
+    ) -> Result<WorkerWakeUpClaimTurn, WorkerCoordinatorError> {
+        if free_seats == 0 || self.wake_up_routes.is_empty() {
+            return Ok(WorkerWakeUpClaimTurn {
+                worker_live: true,
+                cut_at_stop: stop.is_cancelled(),
+                ..Default::default()
+            });
+        }
+        let req = ClaimWakeUpsRequest {
+            worker_id: self.worker_id,
+            routes: self.wake_up_routes.clone(),
+            limit: free_seats,
+            skipped_workflow_run_ids: SkippedWorkflowRunIds::none(),
+        };
+        let crash_limit = self.wake_up_policy.map(|p| p.wake_up_crash_limit);
+        let pass = run_wake_up_claim_and_begin_pass(
+            &self.main_pool,
+            self.log,
+            &req,
+            &self.registered_workflow_versions,
+            crash_limit,
+            stop,
+        )
+        .await?;
+
+        let ready_to_dispatch = {
+            let probation = self
+                .wake_up_probation
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            pass.ready_to_dispatch
+                .into_iter()
+                .map(|wake_up| {
+                    let requires_fresh = probation.requires_fresh_process(wake_up.workflow_run_id);
+                    DispatchableWakeUp {
+                        wake_up,
+                        requires_fresh_isolated_process: requires_fresh,
+                    }
+                })
+                .collect()
+        };
+
+        Ok(WorkerWakeUpClaimTurn {
+            ready_to_dispatch,
+            released_unserved_version_ids: pass.released_unserved_version_ids,
+            reconciled_without_dispatch: pass.reconciled_without_dispatch,
+            worker_live: pass.worker_live,
+            cut_at_stop: pass.cut_at_stop,
+        })
+    }
+
+    /// Executes one unified claim turn prioritizing workflow wake-ups ahead of
+    /// task attempts (wake-ups claim strictly into `free_seats` with zero
+    /// prefetch; remaining seats + `attempt_prefetch_buffer` serve task attempts).
+    pub async fn run_unified_claim_turn(
+        &self,
+        free_seats: usize,
+        attempt_prefetch_buffer: usize,
+        stop: &CancellationToken,
+    ) -> Result<UnifiedWorkerClaimTurn, WorkerCoordinatorError> {
+        let now_tokio = TokioInstant::now();
+        let skipped = {
+            let mut skips = self
+                .learned_skips
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            skips.current(now_tokio)
+        };
+
+        let wu_req = (!self.wake_up_routes.is_empty()).then(|| ClaimWakeUpsRequest {
+            worker_id: self.worker_id,
+            routes: self.wake_up_routes.clone(),
+            limit: free_seats,
+            skipped_workflow_run_ids: SkippedWorkflowRunIds::none(),
+        });
+        let att_req = (!self.routes.is_empty()).then(|| ClaimAttemptsRequest {
+            worker_id: self.worker_id,
+            routes: self.routes.clone(),
+            limit: self.claim_limit,
+            lease: self.claim_lease,
+            skipped_task_name_ids: skipped,
+        });
+        let crash_limit = self.wake_up_policy.map(|p| p.wake_up_crash_limit);
+
+        let unified = run_unified_claim_pass(
+            &self.main_pool,
+            self.log,
+            free_seats,
+            attempt_prefetch_buffer,
+            wu_req.as_ref(),
+            &self.registered_workflow_versions,
+            crash_limit,
+            att_req.as_ref(),
+            &self.registered_bodies,
+            self.codec.as_deref(),
+            self.notice_pump.as_ref(),
+            stop,
+        )
+        .await?;
+
+        if !unified.attempts.missing_body_task_name_ids.is_empty() {
+            let mut skips = self
+                .learned_skips
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let _ = skips.learn_missing_bodies(
+                &unified.attempts.missing_body_task_name_ids,
+                TokioInstant::now(),
+            );
+        }
+
+        let ready_wake_ups = {
+            let probation = self
+                .wake_up_probation
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            unified
+                .wake_ups
+                .ready_to_dispatch
+                .into_iter()
+                .map(|wake_up| {
+                    let requires_fresh = probation.requires_fresh_process(wake_up.workflow_run_id);
+                    DispatchableWakeUp {
+                        wake_up,
+                        requires_fresh_isolated_process: requires_fresh,
+                    }
+                })
+                .collect()
+        };
+
+        let ready_attempts = {
+            let probation = self
+                .probation
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            unified
+                .attempts
+                .ready_to_dispatch
+                .into_iter()
+                .map(|attempt| {
+                    let requires_fresh = probation.requires_fresh_process(
+                        attempt.task_run_id,
+                        attempt.attempt,
+                        attempt.max_attempts,
+                    );
+                    DispatchableAttempt {
+                        attempt,
+                        requires_fresh_isolated_process: requires_fresh,
+                    }
+                })
+                .collect()
+        };
+
+        Ok(UnifiedWorkerClaimTurn {
+            wake_ups: WorkerWakeUpClaimTurn {
+                ready_to_dispatch: ready_wake_ups,
+                released_unserved_version_ids: unified.wake_ups.released_unserved_version_ids,
+                reconciled_without_dispatch: unified.wake_ups.reconciled_without_dispatch,
+                worker_live: unified.wake_ups.worker_live,
+                cut_at_stop: unified.wake_ups.cut_at_stop,
+            },
+            attempts: WorkerClaimTurn {
+                ready_to_dispatch: ready_attempts,
+                erased_input_settled: Vec::new(),
+                stopped_before_launch_settled: Vec::new(),
+                missing_body_task_name_ids: unified.attempts.missing_body_task_name_ids,
+                codec_refused_task_run_ids: unified.attempts.codec_refused_task_run_ids,
+                missing_leaf_task_run_ids: unified.attempts.missing_leaf_task_run_ids,
+                worker_live: unified.attempts.worker_live,
+                cut_at_stop: unified.attempts.cut_at_stop,
+            },
+        })
+    }
+
+    /// Classifies a dead or killed child process holding workflow wake-ups under
+    /// solo-at-once probation, persists `horsies_child_process_incidents` +
+    /// kind-9 feed event when `>= 2` shared suspects died unexpectedly, updates
+    /// [`WakeUpProbationTracker`], and settles each wake-up via
+    /// `horsies_keep_wake_up_for_fresh_confirmation` (code `16`) or
+    /// `record_wake_up_crash_or_quarantine`.
+    pub async fn settle_wake_up_child_exit(
+        &self,
+        execution_mode: ExecutionMode,
+        occupants_done: u64,
+        trigger: ChildExitTrigger,
+        occupants: &[WakeUpOccupantFacts],
+        wake_ups_by_id: &HashMap<Uuid, PreparedBegunWakeUp>,
+    ) -> Result<WakeUpChildExitSettlement, WorkerCoordinatorError> {
+        let classification =
+            classify_wake_up_child_exit(execution_mode, occupants_done, trigger, occupants);
+
+        let incident = match &classification.incident {
+            Some(draft) => Some(
+                record_child_process_incident(&self.main_pool, self.log, self.worker_id, draft)
+                    .await?,
+            ),
+            None => None,
+        };
+
+        {
+            let mut probation = self
+                .wake_up_probation
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            for verdict in &classification.verdicts {
+                probation.record_verdict(verdict);
+            }
+        }
+
+        let crash_limit = self
+            .wake_up_policy
+            .map_or(3, |p| p.wake_up_crash_limit.max(1));
+        let mut outcomes = Vec::with_capacity(classification.verdicts.len());
+
+        for verdict in classification.verdicts {
+            let Some(wu) = wake_ups_by_id.get(&verdict.workflow_run_id) else {
+                continue;
+            };
+            let exit = WakeUpExitFacts::new(verdict.exit_facts.kind, verdict.exit_facts.value)?;
+            if matches!(
+                verdict.routing,
+                WakeUpProbationRouting::KeepForFreshConfirmation { .. }
+            ) {
+                let kept = keep_wake_up_for_fresh_confirmation(
+                    &self.main_pool,
+                    self.log,
+                    &FreshConfirmationRequest {
+                        workflow_run_id: wu.workflow_run_id,
+                        retention_class_id: wu.retention_class_id,
+                        worker_id: self.worker_id,
+                        claim_generation: wu.claim_generation,
+                        exit,
+                        steps_recorded: 0,
+                    },
+                )
+                .await?;
+                outcomes.push((
+                    wu.workflow_run_id,
+                    WakeUpExitOutcome::KeptForFreshConfirmation(kept),
+                ));
+                continue;
+            }
+
+            let next_route_id = if verdict.routing.uses_isolated_route() {
+                self.wake_up_isolated_routes
+                    .get(&wu.workflow_version_id)
+                    .copied()
+            } else {
+                None
+            };
+            let failure = if verdict.blamed {
+                WakeUpFailureKind::BlamedCrash {
+                    ended_how: verdict.seat_end,
+                    exit: Some(exit),
+                    steps_recorded: 0,
+                    quarantine_detail: None,
+                    next_due_at: None,
+                    next_route_id,
+                }
+            } else {
+                WakeUpFailureKind::UnblamedSeatEnd {
+                    ended_how: verdict.seat_end,
+                    exit: Some(exit),
+                    steps_recorded: 0,
+                    next_due_at: None,
+                    next_route_id,
+                }
+            };
+            let settled = record_wake_up_crash_or_quarantine(
+                &self.main_pool,
+                self.log,
+                &WakeUpCrashRecordRequest {
+                    workflow_run_id: wu.workflow_run_id,
+                    retention_class_id: wu.retention_class_id,
+                    worker_id: self.worker_id,
+                    claim_generation: wu.claim_generation,
+                    crash_limit,
+                    failure,
+                },
+            )
+            .await?;
+            outcomes.push((wu.workflow_run_id, WakeUpExitOutcome::Released(settled)));
+        }
+
+        Ok(WakeUpChildExitSettlement { outcomes, incident })
+    }
+
+    /// Reconciles `horsies_wake_up_queue` rows claimed by this worker after a
+    /// database reconnect, releasing any unhosted claims while keeping every
+    /// wake-up still held in [`Self::live_wake_ups`] untouched.
+    pub async fn reconcile_wake_ups_after_reconnect(
+        &self,
+    ) -> Result<ReconciledWorkerWakeUps, WorkerCoordinatorError> {
+        let held = self.live_wake_ups.held_keys();
+        reconcile_worker_claimed_wake_ups(&self.main_pool, self.log, self.worker_id, &held)
+            .await
+            .map_err(WorkerCoordinatorError::from)
+    }
+
     /// Executes one full recovery & maintenance turn using this worker's
     /// [`OwnerDeathTracker`] and [`TaskEndDeadWorkerReleaser`].
     pub async fn run_recovery_turn(
@@ -766,6 +1151,10 @@ mod tests {
                     plain_task_id,
                     ExecutionMode::Isolated,
                 )]),
+                wake_up_routes: Vec::new(),
+                wake_up_isolated_routes: HashMap::new(),
+                registered_workflow_versions: RegisteredWorkflowVersions::default(),
+                wake_up_policy: None,
                 claim_limit: 16,
                 claim_lease: Duration::from_secs(60),
                 end_batch_flushers: NonZeroUsize::new(2).unwrap(),
@@ -1006,5 +1395,273 @@ mod tests {
         assert_eq!(end0_outcome, RunEndKind::Completed.to_db_code());
 
         assert_eq!(coord.shutdown().await, CloseReport::FlushersDrained);
+    }
+
+    #[tokio::test]
+    async fn worker_coordinator_unified_wake_up_claim_probation_and_reconnect() {
+        use crate::broker::partition_maintenance::ensure_partition_coverage;
+        use crate::broker::registries::{
+            register_worker, ClusterSettingsDeclaration, QueueDeclaration, RegistrationRequest,
+            RetentionClassDeclaration, RetentionFamily, RetentionKind, WorkerIdentity,
+            WorkflowDeclaration, WorkflowForm, WorkflowVersionDeclaration,
+        };
+        use crate::broker::workflow_start::{
+            prepare_workflow_start, start_workflow, PrepareWorkflowStartConfig, StartMode,
+            WorkflowStartItem,
+        };
+        use crate::core::history::commands::CoverageOptions;
+        use crate::test_support::TestDatabase;
+        use crate::worker::cancel_router::{CancelBell, WakeUpFenceKey};
+
+        let db = TestDatabase::create().await;
+        let mut reg_client = crate::test_support::connect(db.url()).await;
+        let rc = RetentionClassDeclaration {
+            family: RetentionFamily::Workflow,
+            kind: RetentionKind::Period { days: 14 },
+        };
+        let ids = register_worker(
+            &mut reg_client,
+            &RegistrationRequest {
+                worker: WorkerIdentity {
+                    pid: 8811,
+                    hostname: "coord-wu-host".to_owned(),
+                    process_name: "coord-wu-worker".to_owned(),
+                    capabilities: vec![1],
+                },
+                prefetch_buffer: 0,
+                retention_classes: vec![rc],
+                error_codes: vec![],
+                queues: vec![QueueDeclaration {
+                    name: "default".to_owned(),
+                    priority: 50,
+                    permit_limit: Some(4),
+                    stripe_count: Some(2),
+                }],
+                run_limits: vec![],
+                tasks: vec![],
+                workflows: vec![WorkflowDeclaration {
+                    name: "coord.wf".to_owned(),
+                    form: WorkflowForm::DurableFunction,
+                    signals: vec![],
+                    published_value_names: vec![],
+                }],
+                workflow_versions: vec![WorkflowVersionDeclaration {
+                    workflow_name: "coord.wf".to_owned(),
+                    version: 1,
+                    wake_up_queue: "default".to_owned(),
+                    wake_up_priority: 50,
+                    execution_mode: ExecutionMode::SharedAsync,
+                    run_limit: None,
+                    run_hooks: vec![],
+                    step_definitions: vec![],
+                    observed_definitions: vec![],
+                    sent_definitions: vec![],
+                }],
+                code_schedules: vec![],
+                cluster_settings: ClusterSettingsDeclaration {
+                    stored_value_limit: 8_388_608,
+                    cluster_cap: None,
+                    cluster_cap_stripes: None,
+                    worker_snapshot_days: 7,
+                    incident_record_days: 30,
+                    request_record_days: 1,
+                    batches_at_once: 4,
+                },
+            },
+        )
+        .await
+        .unwrap();
+
+        let main_pool = Arc::new(session_core_pool_for_test_url(db.url(), 6));
+        let session_pool = Arc::new(session_core_pool_for_test_url(db.url(), 2));
+        ensure_partition_coverage(&main_pool, StatementLog::Off, &CoverageOptions::default())
+            .await
+            .unwrap();
+
+        let rc_id = ids.retention_classes[&rc];
+        let vid = ids.workflow_versions[&("coord.wf".to_owned(), 1)];
+        let qid = ids.queues["default"];
+        let shared_route: i32 = db
+            .client()
+            .query_one(
+                "SELECT route_id FROM horsies_claim_routes \
+                 WHERE kind = 2 AND workflow_version_id = $1 AND execution_mode = 2",
+                &[&vid],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        let isolated_route: i32 = db
+            .client()
+            .query_one(
+                "SELECT route_id FROM horsies_claim_routes \
+                 WHERE kind = 2 AND workflow_version_id = $1 AND execution_mode = 1",
+                &[&vid],
+            )
+            .await
+            .unwrap()
+            .get(0);
+
+        let mut wu_isolated = HashMap::new();
+        wu_isolated.insert(vid, isolated_route);
+
+        let coord = WorkerCoordinator::new(
+            Arc::clone(&main_pool),
+            session_pool,
+            StatementLog::Off,
+            None,
+            None,
+            WorkerCoordinatorConfig {
+                worker_id: ids.worker_id,
+                routes: Vec::new(),
+                isolated_routes: HashMap::new(),
+                registered_bodies: RegisteredTaskBodies::default(),
+                wake_up_routes: vec![
+                    WakeUpClaimRouteInput {
+                        route_id: isolated_route,
+                        workflow_version_id: vid,
+                        queue_id: qid,
+                        queue_priority: 50,
+                        execution_mode: ExecutionMode::Isolated,
+                    },
+                    WakeUpClaimRouteInput {
+                        route_id: shared_route,
+                        workflow_version_id: vid,
+                        queue_id: qid,
+                        queue_priority: 50,
+                        execution_mode: ExecutionMode::SharedAsync,
+                    },
+                ],
+                wake_up_isolated_routes: wu_isolated,
+                registered_workflow_versions: RegisteredWorkflowVersions::from_ids([(
+                    vid,
+                    ExecutionMode::SharedAsync,
+                )]),
+                wake_up_policy: Some(WakeUpPolicy::with_crash_limit(3).unwrap()),
+                claim_limit: 8,
+                claim_lease: Duration::from_secs(60),
+                end_batch_flushers: NonZeroUsize::new(1).unwrap(),
+                end_batch_queue_capacity: 64,
+                end_batch_options: EndBatchOptions::default(),
+                end_write_span: Duration::from_secs(30),
+                owner_death_span: Duration::from_secs(30),
+                reaper_options: ReaperPassOptions::default(),
+            },
+        );
+
+        // Start 3 runs; claim 3 via unified turn.
+        let mut run_ids = Vec::new();
+        for _ in 0..3 {
+            let item = WorkflowStartItem::new("coord.wf", Some(1), rc_id, b"{}".to_vec());
+            let prep =
+                prepare_workflow_start(&item, &PrepareWorkflowStartConfig::default()).unwrap();
+            let ans = start_workflow(&main_pool, StatementLog::Off, None, &prep, StartMode::Fresh)
+                .await
+                .unwrap();
+            match ans.item {
+                crate::broker::workflow_start::StartWorkflowItemOutcome::Started {
+                    workflow_run_id,
+                    ..
+                } => run_ids.push(workflow_run_id),
+                other => panic!("expected Started, got {other:?}"),
+            }
+        }
+
+        let stop = CancellationToken::new();
+        let turn = coord.run_unified_claim_turn(3, 0, &stop).await.unwrap();
+        assert!(turn.wake_ups.worker_live);
+        assert_eq!(turn.wake_ups.ready_to_dispatch.len(), 3);
+
+        // Hold run 0 locally in LiveWakeUps; runs 1 & 2 suffer shared child crash -> solo ISOLATED + incident!
+        let by_id: HashMap<Uuid, PreparedBegunWakeUp> = turn
+            .wake_ups
+            .ready_to_dispatch
+            .into_iter()
+            .map(|d| (d.wake_up.workflow_run_id, d.wake_up))
+            .collect();
+        let held_0 = coord
+            .live_wake_ups()
+            .hold(
+                WakeUpFenceKey::new(run_ids[0], by_id[&run_ids[0]].claim_generation),
+                CancelBell::default(),
+                None,
+            )
+            .unwrap();
+
+        let sigsegv = ExitFacts::new(ChildProcessExitKind::OsSignal, Some(11)).unwrap();
+        let occs = vec![
+            WakeUpOccupantFacts {
+                workflow_run_id: run_ids[1],
+                workflow_version_id: vid,
+                workflow_name: "coord.wf".to_owned(),
+                current_suspect_count: 0,
+                current_placement: 1,
+                is_stuck: false,
+                own_time_limit_passed: false,
+            },
+            WakeUpOccupantFacts {
+                workflow_run_id: run_ids[2],
+                workflow_version_id: vid,
+                workflow_name: "coord.wf".to_owned(),
+                current_suspect_count: 0,
+                current_placement: 1,
+                is_stuck: false,
+                own_time_limit_passed: false,
+            },
+        ];
+        let settled = coord
+            .settle_wake_up_child_exit(
+                ExecutionMode::SharedAsync,
+                5,
+                ChildExitTrigger::UnexpectedDeath {
+                    exit_facts: sigsegv,
+                },
+                &occs,
+                &by_id,
+            )
+            .await
+            .unwrap();
+        assert!(settled.incident.is_some());
+        assert_eq!(settled.outcomes.len(), 2);
+
+        // Verify runs 1 & 2 moved onto ISOLATED wake-up route with wake_up_suspect_count = 1!
+        for id in [run_ids[1], run_ids[2]] {
+            let route_now: i32 = db
+                .client()
+                .query_one(
+                    "SELECT route_id FROM horsies_wake_up_queue WHERE workflow_run_id = $1",
+                    &[&id],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            assert_eq!(route_now, isolated_route);
+            let suspect_now: i16 = db
+                .client()
+                .query_one(
+                    "SELECT wake_up_suspect_count FROM horsies_workflow_runs \
+                     WHERE id = $1 AND retention_class_id = $2",
+                    &[&id, &rc_id],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            assert_eq!(suspect_now, 1);
+        }
+
+        // Reconnect reconciliation keeps run 0 (hosted in LiveWakeUps) and releases nothing else.
+        let recon = coord.reconcile_wake_ups_after_reconnect().await.unwrap();
+        assert_eq!(recon.kept_hosted, 1);
+        assert_eq!(recon.released_unhosted, 0);
+
+        // Drop local guard for run 0 -> reconnect reconciliation now releases run 0!
+        drop(held_0);
+        let recon2 = coord.reconcile_wake_ups_after_reconnect().await.unwrap();
+        assert_eq!(recon2.kept_hosted, 0);
+        assert_eq!(recon2.released_unhosted, 1);
+
+        assert_eq!(coord.shutdown().await, CloseReport::FlushersDrained);
+        main_pool.close();
+        db.drop().await;
     }
 }

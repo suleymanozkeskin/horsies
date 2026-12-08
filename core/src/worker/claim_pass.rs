@@ -30,18 +30,23 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::broker::claims::{
-    begin_attempt_batch, claim_attempts, read_task_run_inputs, release_attempt, BeginAttemptItem,
-    BeginAttemptOutcome, ClaimAttemptsRequest, ClaimedAttempt, StopRequestFacts,
+    begin_attempt_batch, claim_attempts, claim_wake_ups, read_task_run_inputs, release_attempt,
+    BeginAttemptItem, BeginAttemptOutcome, ClaimAttemptsRequest, ClaimWakeUpsRequest,
+    ClaimedAttempt, ClaimedWakeUp, StopRequestFacts,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
 use crate::broker::pools::OpenPools;
-use crate::broker::registries::ExecutionMode;
+use crate::broker::registries::{ExecutionMode, WorkflowForm};
+use crate::catalog::WorkflowRunState;
 use crate::core::defaults::NO_BODY_RELEASE_DELAY_SECS;
 use crate::core::value_codec::{
     decode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError,
 };
 use crate::db::CorePool;
+use crate::workflow_engine::wake_up::{
+    begin_wake_up, release_wake_up_unhosted, BeginWakeUpOutcome, BeginWakeUpRequest,
+};
 
 #[cfg(test)]
 mod tests;
@@ -413,4 +418,319 @@ fn build_prepared(
         options_encoded,
         stop_requested_before_launch,
     }
+}
+
+// ---------------------------------------------------------------------------
+// Wake-up claim -> version check -> begin pass & unified claim priority
+// ---------------------------------------------------------------------------
+
+/// Set of `workflow_version_id`s served by this worker process.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RegisteredWorkflowVersions {
+    by_id: HashMap<i32, ExecutionMode>,
+}
+
+impl RegisteredWorkflowVersions {
+    pub fn new(by_id: HashMap<i32, ExecutionMode>) -> Self {
+        Self { by_id }
+    }
+
+    pub fn from_ids(ids: impl IntoIterator<Item = (i32, ExecutionMode)>) -> Self {
+        Self {
+            by_id: ids.into_iter().collect(),
+        }
+    }
+
+    pub fn contains(&self, workflow_version_id: i32) -> bool {
+        self.by_id.contains_key(&workflow_version_id)
+    }
+
+    pub fn mode_of(&self, workflow_version_id: i32) -> Option<ExecutionMode> {
+        self.by_id.get(&workflow_version_id).copied()
+    }
+
+    pub fn version_ids(&self) -> Vec<i32> {
+        let mut ids: Vec<i32> = self.by_id.keys().copied().collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.by_id.is_empty()
+    }
+}
+
+/// One claimed and begun workflow wake-up ready for child wake-up seat hand-off.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreparedBegunWakeUp {
+    pub workflow_run_id: Uuid,
+    pub worker_id: i32,
+    pub claim_generation: i64,
+    pub retention_class_id: i16,
+    pub route_id: i32,
+    pub queue_id: i16,
+    pub execution_mode: ExecutionMode,
+    pub workflow_version_id: i32,
+    pub pending_version_id: Option<i32>,
+    pub workflow_name: String,
+    pub workflow_version: i16,
+    pub form: WorkflowForm,
+    pub run_state: WorkflowRunState,
+    pub priority: i16,
+    pub claimed_at: DateTime<Utc>,
+    pub began_at: DateTime<Utc>,
+    pub wake_up_placement: i16,
+    pub wake_up_crash_count: i16,
+    pub wake_up_suspect_count: i16,
+    pub deadline: Option<DateTime<Utc>>,
+    pub end_window_ends_at: Option<DateTime<Utc>>,
+    pub had_older_running_defect: bool,
+}
+
+/// Complete outcome of one [`run_wake_up_claim_and_begin_pass`] call.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WakeUpClaimPassOutcome {
+    pub ready_to_dispatch: Vec<PreparedBegunWakeUp>,
+    pub released_unserved_version_ids: Vec<i32>,
+    pub reconciled_without_dispatch: usize,
+    pub worker_live: bool,
+    pub cluster_permits_exhausted: bool,
+    pub exhausted_queue_ids: Vec<i16>,
+    pub claimed_count: usize,
+    pub cut_at_stop: bool,
+}
+
+/// Runs one wake-up claim -> version check -> synchronous `begin_wake_up` pass.
+///
+/// Zero prefetch: callers set `request.limit` to the exact number of currently
+/// free wake-up seats of the routes' execution mode.
+pub async fn run_wake_up_claim_and_begin_pass(
+    pool: &CorePool,
+    log: StatementLog,
+    request: &ClaimWakeUpsRequest,
+    registered_versions: &RegisteredWorkflowVersions,
+    crash_limit: Option<i16>,
+    stop: &CancellationToken,
+) -> Result<WakeUpClaimPassOutcome, BrokerError> {
+    if stop.is_cancelled() {
+        return Ok(WakeUpClaimPassOutcome {
+            worker_live: true,
+            cut_at_stop: true,
+            ..Default::default()
+        });
+    }
+
+    let claim = claim_wake_ups(pool, log, request).await?;
+    let mut outcome = WakeUpClaimPassOutcome {
+        worker_live: claim.worker_live,
+        cluster_permits_exhausted: claim.cluster_permits_exhausted,
+        exhausted_queue_ids: claim.exhausted_queue_ids,
+        claimed_count: claim.claimed.len(),
+        ..Default::default()
+    };
+
+    if claim.claimed.is_empty() {
+        return Ok(outcome);
+    }
+
+    if stop.is_cancelled() {
+        outcome.cut_at_stop = true;
+        return Ok(outcome);
+    }
+
+    let served_ids = if registered_versions.is_empty() {
+        None
+    } else {
+        Some(registered_versions.version_ids())
+    };
+    let mut unserved_seen: HashSet<i32> = HashSet::new();
+
+    for entry in claim.claimed {
+        if stop.is_cancelled() {
+            outcome.cut_at_stop = true;
+            break;
+        }
+        if !registered_versions.is_empty()
+            && !registered_versions.contains(entry.workflow_version_id)
+        {
+            let _ = release_wake_up_unhosted(
+                pool,
+                log,
+                entry.workflow_run_id,
+                entry.retention_class_id,
+                request.worker_id,
+                entry.claim_generation,
+                None,
+                None,
+            )
+            .await?;
+            if unserved_seen.insert(entry.workflow_version_id) {
+                outcome
+                    .released_unserved_version_ids
+                    .push(entry.workflow_version_id);
+            }
+            outcome.reconciled_without_dispatch += 1;
+            continue;
+        }
+
+        let begin_res = begin_wake_up(
+            pool,
+            log,
+            &BeginWakeUpRequest {
+                workflow_run_id: entry.workflow_run_id,
+                retention_class_id: entry.retention_class_id,
+                worker_id: request.worker_id,
+                claim_generation: entry.claim_generation,
+                served_version_ids: served_ids.clone(),
+                crash_limit,
+            },
+        )
+        .await?;
+
+        match begin_res {
+            BeginWakeUpOutcome::Begun(begun) | BeginWakeUpOutcome::AlreadyBegun(begun) => {
+                outcome
+                    .ready_to_dispatch
+                    .push(build_prepared_wake_up(entry, &begun));
+            }
+            BeginWakeUpOutcome::ReleasedToVersionRoute { target_version_id } => {
+                if unserved_seen.insert(target_version_id) {
+                    outcome
+                        .released_unserved_version_ids
+                        .push(target_version_id);
+                }
+                outcome.reconciled_without_dispatch += 1;
+            }
+            BeginWakeUpOutcome::EndedOwedE2 { .. }
+            | BeginWakeUpOutcome::StoppedNoWakeUp { .. }
+            | BeginWakeUpOutcome::QuarantinedAtCrashLimit { .. }
+            | BeginWakeUpOutcome::LostClaim
+            | BeginWakeUpOutcome::RunAbsent
+            | BeginWakeUpOutcome::Defect => {
+                outcome.reconciled_without_dispatch += 1;
+            }
+        }
+    }
+
+    Ok(outcome)
+}
+
+fn build_prepared_wake_up(
+    claimed: ClaimedWakeUp,
+    begun: &crate::workflow_engine::wake_up::BegunWakeUp,
+) -> PreparedBegunWakeUp {
+    PreparedBegunWakeUp {
+        workflow_run_id: claimed.workflow_run_id,
+        worker_id: begun.worker_id,
+        claim_generation: claimed.claim_generation,
+        retention_class_id: claimed.retention_class_id,
+        route_id: claimed.route_id,
+        queue_id: claimed.queue_id,
+        execution_mode: claimed.execution_mode,
+        workflow_version_id: begun.workflow_version_id,
+        pending_version_id: begun.pending_version_id,
+        workflow_name: claimed.workflow_name,
+        workflow_version: claimed.workflow_version,
+        form: begun.form,
+        run_state: begun.run_state,
+        priority: claimed.priority,
+        claimed_at: claimed.claimed_at,
+        began_at: begun.began_at,
+        wake_up_placement: begun.wake_up_placement,
+        wake_up_crash_count: begun.wake_up_crash_count,
+        wake_up_suspect_count: begun.wake_up_suspect_count,
+        deadline: begun.deadline,
+        end_window_ends_at: begun.end_window_ends_at,
+        had_older_running_defect: begun.had_older_running_defect,
+    }
+}
+
+/// Combined outcome of one unified wake-up-first + attempt claim pass.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UnifiedClaimPassOutcome {
+    pub wake_ups: WakeUpClaimPassOutcome,
+    pub attempts: ClaimPassOutcome,
+}
+
+/// Runs one unified claim pass prioritizing workflow wake-ups strictly before
+/// task attempts:
+/// 1. Claims up to `free_seats` wake-ups (zero prefetch!).
+/// 2. Claims task attempts using only the remaining free seats (plus any
+///    configured attempt `attempt_prefetch_buffer`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn run_unified_claim_pass(
+    pool: &CorePool,
+    log: StatementLog,
+    free_seats: usize,
+    attempt_prefetch_buffer: usize,
+    wake_up_request: Option<&ClaimWakeUpsRequest>,
+    registered_versions: &RegisteredWorkflowVersions,
+    wake_up_crash_limit: Option<i16>,
+    attempt_request: Option<&ClaimAttemptsRequest>,
+    registered_bodies: &RegisteredTaskBodies,
+    codec: Option<&dyn ValueCodec>,
+    notice_pump: Option<&Arc<OpenPools>>,
+    stop: &CancellationToken,
+) -> Result<UnifiedClaimPassOutcome, BrokerError> {
+    let wake_ups = if let Some(req) = wake_up_request {
+        let mut bounded = req.clone();
+        bounded.limit = req.limit.min(free_seats);
+        run_wake_up_claim_and_begin_pass(
+            pool,
+            log,
+            &bounded,
+            registered_versions,
+            wake_up_crash_limit,
+            stop,
+        )
+        .await?
+    } else {
+        WakeUpClaimPassOutcome {
+            worker_live: true,
+            ..Default::default()
+        }
+    };
+
+    if !wake_ups.worker_live || wake_ups.cut_at_stop {
+        return Ok(UnifiedClaimPassOutcome {
+            attempts: ClaimPassOutcome {
+                worker_live: wake_ups.worker_live,
+                cut_at_stop: wake_ups.cut_at_stop,
+                ..Default::default()
+            },
+            wake_ups,
+        });
+    }
+
+    let remaining_seats = free_seats.saturating_sub(wake_ups.ready_to_dispatch.len());
+    let attempt_cap = remaining_seats.saturating_add(attempt_prefetch_buffer);
+
+    let attempts = if let Some(req) = attempt_request {
+        if attempt_cap == 0 {
+            ClaimPassOutcome {
+                worker_live: true,
+                ..Default::default()
+            }
+        } else {
+            let mut bounded = req.clone();
+            bounded.limit = req.limit.min(attempt_cap);
+            run_claim_and_begin_pass(
+                pool,
+                log,
+                &bounded,
+                registered_bodies,
+                codec,
+                notice_pump,
+                stop,
+            )
+            .await?
+        }
+    } else {
+        ClaimPassOutcome {
+            worker_live: true,
+            ..Default::default()
+        }
+    };
+
+    Ok(UnifiedClaimPassOutcome { wake_ups, attempts })
 }

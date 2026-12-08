@@ -953,6 +953,8 @@ async fn on_frame(
         ChildFrame::RunCancelled(_) => Err(BadFrame::WrongKind("run_cancelled")),
         ChildFrame::IsolatedEndPath(_) => Err(BadFrame::WrongKind("isolated_end_path")),
         ChildFrame::HandlerStats(_) => Err(BadFrame::WrongKind("handler_stats")),
+        ChildFrame::WakeUpEnded(_) => Err(BadFrame::WrongKind("wake_up_ended")),
+        ChildFrame::WakeUpStuck(_) => Err(BadFrame::WrongKind("wake_up_stuck")),
     }
 }
 

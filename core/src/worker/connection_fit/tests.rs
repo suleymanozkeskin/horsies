@@ -404,3 +404,57 @@ async fn live_server_connection_limit_and_profile_comparison() {
         BootConnectionFit::Compared(ConnectionFit::Fits { .. })
     ));
 }
+
+#[test]
+fn workload_sizing_gives_zero_child_db_conns_for_tasks_only_and_full_wake_up_pools_for_workflows() {
+    let profile = WorkerProfile {
+        isolated: isolated(2),
+        shared_async: shared_async(2, 16, set_pool_size(8), 2),
+        shared_thread: shared_thread(1, THREAD_SEATS, 1),
+        ..WorkerProfile::default()
+    };
+    let broker = direct();
+
+    let tasks_only =
+        worker_connection_need_for_workload(&profile, &broker, WorkerWorkloadKind::TasksOnly);
+    let with_workflows =
+        worker_connection_need_for_workload(&profile, &broker, WorkerWorkloadKind::WithWorkflows);
+
+    // TasksOnly: children open 0 DB connections (parent + listener + beat only).
+    assert!(tasks_only.child_pools.iter().all(|m| m.connections() == 0));
+    assert_eq!(
+        tasks_only.total(),
+        u64::from(tasks_only.parent_pool)
+            + u64::from(LISTENER_CONNECTIONS_PER_WORKER)
+            + u64::from(WORKER_BEAT_CONNECTIONS_PER_WORKER)
+    );
+
+    // WithWorkflows: wake-up children open their runtime pool + database_step_connections.
+    let wake_up_sizing = wake_up_seat_sizing(&profile);
+    assert!(!wake_up_sizing.is_empty());
+    let wake_up_child_conns: u64 = wake_up_sizing
+        .iter()
+        .map(WakeUpSeatPoolSizing::connections)
+        .sum();
+    assert!(wake_up_child_conns > 0);
+    assert_eq!(
+        with_workflows.total(),
+        tasks_only.total() + wake_up_child_conns
+    );
+
+    let fit_tasks = compare_connections_for_workload(
+        &profile,
+        &broker,
+        WorkerWorkloadKind::TasksOnly,
+        limit(i32::try_from(tasks_only.total()).unwrap(), 0, 0),
+    );
+    assert!(matches!(fit_tasks, ConnectionFit::Fits { .. }));
+
+    let fit_workflows = compare_connections_for_workload(
+        &profile,
+        &broker,
+        WorkerWorkloadKind::WithWorkflows,
+        limit(i32::try_from(tasks_only.total()).unwrap(), 0, 0),
+    );
+    assert!(matches!(fit_workflows, ConnectionFit::ExceedsServer { .. }));
+}

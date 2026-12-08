@@ -94,6 +94,14 @@ fn route(frame: ChildFrame) -> Routed {
         ChildFrame::LeftoverStuck(left) => Place::Body(FrameOf::Run(left.run.dispatch)),
         ChildFrame::EndProgress(progress) => Place::Progress(*progress),
         ChildFrame::IsolatedEndPath(end_path) => Place::IsolatedEndPath(*end_path),
+        ChildFrame::WakeUpEnded(ended) => match ended.dispatch {
+            Some(dispatch) => Place::Body(FrameOf::Run(dispatch)),
+            None => Place::Body(FrameOf::IsolatedRun),
+        },
+        ChildFrame::WakeUpStuck(stuck) => match stuck.dispatch {
+            Some(dispatch) => Place::Control(dispatch),
+            None => Place::Body(FrameOf::IsolatedRun),
+        },
         ChildFrame::Result(_)
         | ChildFrame::BodyReturned(_)
         | ChildFrame::LeftWorkEnded(_)

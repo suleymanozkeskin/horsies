@@ -384,6 +384,111 @@ fn session_pool_term(broker: &PostgresConfig, parent_pool: u32) -> SessionPoolTe
     }
 }
 
+/// Whether a worker profile serves plain tasks only (zero child DB pools) or
+/// hosts workflow wake-up children (which open their runtime DB pool plus any
+/// configured `database_step_connections`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkerWorkloadKind {
+    /// Plain task children only: children open `0` database connections because
+    /// the worker parent performs all task-path DB I/O.
+    TasksOnly,
+    /// Worker hosts workflow wake-up children: each child opens its runtime
+    /// pool (`max_size`) plus `database_step_connections`.
+    WithWorkflows,
+}
+
+/// Wake-up seat count and child database pool sizing for one execution mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WakeUpSeatPoolSizing {
+    pub mode: ChildMode,
+    pub children: u32,
+    pub wake_up_seats_per_child: u32,
+    pub wake_up_pool_max_size: u32,
+    pub database_step_connections: u32,
+}
+
+impl WakeUpSeatPoolSizing {
+    /// Total concurrent wake-up seats across all children of this mode.
+    pub fn total_wake_up_seats(&self) -> u32 {
+        self.children.saturating_mul(self.wake_up_seats_per_child)
+    }
+
+    /// Total child DB connections opened by all wake-up children of this mode.
+    pub fn connections(&self) -> u64 {
+        u64::from(self.children)
+            * (u64::from(self.wake_up_pool_max_size) + u64::from(self.database_step_connections))
+    }
+}
+
+/// Computes wake-up seat and child database pool sizing per enabled child mode. Pure.
+pub fn wake_up_seat_sizing(profile: &WorkerProfile) -> Vec<WakeUpSeatPoolSizing> {
+    let mut out = Vec::new();
+    if let IsolatedSetting::IsolatedChildren(children) = &profile.isolated {
+        out.push(WakeUpSeatPoolSizing {
+            mode: ChildMode::Isolated,
+            children: children.count.get(),
+            wake_up_seats_per_child: 1,
+            wake_up_pool_max_size: children.pool.max_size.connections.get(),
+            database_step_connections: 0,
+        });
+    }
+    if let SharedAsyncSetting::SharedAsyncChildren(children) = &profile.shared_async {
+        out.push(WakeUpSeatPoolSizing {
+            mode: ChildMode::SharedAsync,
+            children: children.count.get(),
+            wake_up_seats_per_child: children.seats.get(),
+            wake_up_pool_max_size: children.resolved_max_pool_size().get(),
+            database_step_connections: children.database_step_connections.get(),
+        });
+    }
+    if let SharedThreadSetting::SharedThreadChildren(children) = &profile.shared_thread {
+        out.push(WakeUpSeatPoolSizing {
+            mode: ChildMode::SharedThread,
+            children: children.count.get(),
+            wake_up_seats_per_child: children.seats.get(),
+            wake_up_pool_max_size: children.resolved_max_pool_size().get(),
+            database_step_connections: children.database_step_connections.get(),
+        });
+    }
+    out
+}
+
+/// Computes the PostgreSQL connections required by one worker of `profile` on
+/// `broker` for the given [`WorkerWorkloadKind`]. Pure.
+///
+/// Under [`WorkerWorkloadKind::TasksOnly`], child runtime pools and
+/// `database_step_connections` contribute `0` connections because plain task
+/// children open zero database pools. Under [`WorkerWorkloadKind::WithWorkflows`],
+/// each child opens its full runtime pool plus `database_step_connections`.
+pub fn worker_connection_need_for_workload(
+    profile: &WorkerProfile,
+    broker: &PostgresConfig,
+    workload: WorkerWorkloadKind,
+) -> WorkerConnectionNeed {
+    let mut need = worker_connection_need(profile, broker);
+    if workload == WorkerWorkloadKind::TasksOnly {
+        for mode_pool in &mut need.child_pools {
+            mode_pool.per_child = 0;
+            mode_pool.database_step_connections = 0;
+        }
+    }
+    need
+}
+
+/// Compares one worker profile's connection need under `workload` against `limit`. Pure.
+pub fn compare_connections_for_workload(
+    profile: &WorkerProfile,
+    broker: &PostgresConfig,
+    workload: WorkerWorkloadKind,
+    limit: ServerConnectionLimit,
+) -> ConnectionFit {
+    let need = worker_connection_need_for_workload(profile, broker, workload);
+    match need.total() > u64::from(limit.usable()) {
+        true => ConnectionFit::ExceedsServer { need, limit },
+        false => ConnectionFit::Fits { need, limit },
+    }
+}
+
 /// Computes the PostgreSQL connections required by one worker of `profile` on
 /// `broker`. Pure.
 pub fn worker_connection_need(

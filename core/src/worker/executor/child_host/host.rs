@@ -331,6 +331,11 @@ fn read_init(socket: &UnixStream, reader: &mut FrameReader) -> Result<InitFrame,
         Ok(
             ParentFrame::Run { .. }
             | ParentFrame::SharedRun { .. }
+            | ParentFrame::RunWakeUp { .. }
+            | ParentFrame::SharedRunWakeUp { .. }
+            | ParentFrame::WakeUpLingerWake { .. }
+            | ParentFrame::SuspendLingerNow { .. }
+            | ParentFrame::CancelWakeUp { .. }
             | ParentFrame::CancelRun { .. }
             | ParentFrame::RunLease(_)
             | ParentFrame::Events(_)

@@ -646,3 +646,304 @@ pub fn spawn_cancel_router<P: AttemptStopPoller + 'static>(
         }
     })
 }
+
+// ---------------------------------------------------------------------------
+// Held workflow wake-up registry & control signal routing
+// ---------------------------------------------------------------------------
+
+/// PostgreSQL `NOTIFY` channel for wake-up linger/cancel routing.
+pub const WAKE_UP_SIGNAL_CHANNEL: &str = "horsies_wake_up_signal";
+
+/// Fencing key identifying one claimed/begun workflow wake-up held on a child seat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct WakeUpFenceKey {
+    pub workflow_run_id: Uuid,
+    pub claim_generation: i64,
+}
+
+impl WakeUpFenceKey {
+    pub const fn new(workflow_run_id: Uuid, claim_generation: i64) -> Self {
+        Self {
+            workflow_run_id,
+            claim_generation,
+        }
+    }
+}
+
+/// Control signal routed from the worker parent to a held wake-up seat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WakeUpSignal {
+    /// New inbox/change work arrived while the wake-up is lingering.
+    LingerWake,
+    /// Preempt linger immediately so another due wake-up can use this seat.
+    SuspendLingerNow,
+    /// Stop the wake-up immediately for `cause`.
+    Cancel(StopCause),
+}
+
+/// Result of calling [`LiveWakeUps::route_signal`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WakeUpSignalRouting {
+    Routed,
+    NotHeld,
+}
+
+struct WakeUpEntry {
+    bell: CancelBell,
+    pending_signal: Option<WakeUpSignal>,
+    child: Option<Arc<dyn HeldChildControl>>,
+}
+
+#[derive(Default)]
+struct LiveWakeUpsState {
+    closed: bool,
+    current_lease: Option<Duration>,
+    entries: HashMap<WakeUpFenceKey, WakeUpEntry>,
+}
+
+/// Thread-safe registry of workflow wake-ups currently held on worker child seats.
+///
+/// Implements [`LeaseSink`] and [`ChildKillHook`] so worker beat liveness leases
+/// and fail-closed self-stop protect wake-up children identically to task children,
+/// and exposes [`LiveWakeUps::held_keys`] for post-reconnect reconciliation.
+#[derive(Clone, Default)]
+pub struct LiveWakeUps {
+    inner: Arc<Mutex<LiveWakeUpsState>>,
+}
+
+impl std::fmt::Debug for LiveWakeUps {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        f.debug_struct("LiveWakeUps")
+            .field("closed", &guard.closed)
+            .field("held_count", &guard.entries.len())
+            .finish()
+    }
+}
+
+impl LiveWakeUps {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Registers `key` as held on a child wake-up seat, returning an RAII
+    /// [`HeldWakeUp`] guard that unregisters on drop.
+    pub fn hold(
+        &self,
+        key: WakeUpFenceKey,
+        bell: CancelBell,
+        child: Option<Arc<dyn HeldChildControl>>,
+    ) -> Result<HeldWakeUp, RegistryClosed> {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.closed {
+            return Err(RegistryClosed);
+        }
+        guard.entries.insert(
+            key,
+            WakeUpEntry {
+                bell,
+                pending_signal: None,
+                child,
+            },
+        );
+        Ok(HeldWakeUp {
+            key,
+            live: self.clone(),
+        })
+    }
+
+    /// Routes a [`WakeUpSignal`] to the held wake-up matching `key`.
+    ///
+    /// A `Cancel` signal always supersedes a pending linger signal.
+    pub fn route_signal(&self, key: WakeUpFenceKey, signal: WakeUpSignal) -> WakeUpSignalRouting {
+        let bell_to_wake = {
+            let mut guard = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let Some(entry) = guard.entries.get_mut(&key) else {
+                return WakeUpSignalRouting::NotHeld;
+            };
+            match (entry.pending_signal, signal) {
+                (
+                    Some(WakeUpSignal::Cancel(_)),
+                    WakeUpSignal::LingerWake | WakeUpSignal::SuspendLingerNow,
+                ) => {
+                    // Cancel already pending; do not downgrade it.
+                }
+                _ => {
+                    entry.pending_signal = Some(signal);
+                }
+            }
+            entry.bell.clone()
+        };
+        bell_to_wake.notify();
+        WakeUpSignalRouting::Routed
+    }
+
+    /// Broadcasts `SuspendLingerNow` to every currently held wake-up so waiting
+    /// work preempts any lingering seats promptly.
+    pub fn preempt_all_lingering(&self) -> usize {
+        let bells: Vec<CancelBell> = {
+            let mut guard = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut out = Vec::new();
+            for entry in guard.entries.values_mut() {
+                if !matches!(entry.pending_signal, Some(WakeUpSignal::Cancel(_))) {
+                    entry.pending_signal = Some(WakeUpSignal::SuspendLingerNow);
+                    out.push(entry.bell.clone());
+                }
+            }
+            out
+        };
+        let count = bells.len();
+        for bell in bells {
+            bell.notify();
+        }
+        count
+    }
+
+    /// Returns the set of `(workflow_run_id, claim_generation)` currently hosted
+    /// locally, ready to pass to `reconcile_worker_claimed_wake_ups` on reconnect.
+    pub fn held_keys(&self) -> std::collections::HashSet<(Uuid, i64)> {
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard
+            .entries
+            .keys()
+            .map(|k| (k.workflow_run_id, k.claim_generation))
+            .collect()
+    }
+
+    pub fn len(&self) -> usize {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .entries
+            .len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn close(&self) {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.closed = true;
+    }
+
+    pub fn current_run_lease(&self) -> RunLease {
+        let lease = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .current_lease;
+        duration_to_run_lease(lease)
+    }
+
+    fn take_signal(&self, key: WakeUpFenceKey) -> Option<WakeUpSignal> {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard
+            .entries
+            .get_mut(&key)
+            .and_then(|entry| entry.pending_signal.take())
+    }
+
+    fn release(&self, key: WakeUpFenceKey) {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.entries.remove(&key);
+    }
+}
+
+impl LeaseSink for LiveWakeUps {
+    fn on_lease_updated(&self, lease: Option<Duration>) {
+        let controls: Vec<Arc<dyn HeldChildControl>> = {
+            let mut guard = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.current_lease = lease;
+            guard
+                .entries
+                .values()
+                .filter_map(|entry| entry.child.clone())
+                .collect()
+        };
+        for control in controls {
+            control.update_seat_lease(lease);
+        }
+    }
+}
+
+impl ChildKillHook for LiveWakeUps {
+    fn kill_held_children(
+        &self,
+        _reason: &SelfStopReason,
+        _kill_wait: Duration,
+    ) -> ChildKillOutcome {
+        let controls: Vec<Arc<dyn HeldChildControl>> = {
+            let mut guard = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.closed = true;
+            guard
+                .entries
+                .values()
+                .filter_map(|entry| entry.child.clone())
+                .collect()
+        };
+        let mut killed = 0usize;
+        for control in controls {
+            if control.kill_for_self_stop() {
+                killed += 1;
+            }
+        }
+        ChildKillOutcome::AllExited { killed }
+    }
+}
+
+/// RAII guard for one held workflow wake-up in [`LiveWakeUps`].
+pub struct HeldWakeUp {
+    key: WakeUpFenceKey,
+    live: LiveWakeUps,
+}
+
+impl HeldWakeUp {
+    pub const fn key(&self) -> WakeUpFenceKey {
+        self.key
+    }
+
+    pub fn take_signal(&self) -> Option<WakeUpSignal> {
+        self.live.take_signal(self.key)
+    }
+
+    pub fn run_lease(&self) -> RunLease {
+        self.live.current_run_lease()
+    }
+}
+
+impl Drop for HeldWakeUp {
+    fn drop(&mut self) {
+        self.live.release(self.key);
+    }
+}

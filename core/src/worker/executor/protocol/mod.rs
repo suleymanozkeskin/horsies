@@ -158,7 +158,7 @@ pub use child_frames::{
     IsolatedEndPathFrame, LeftWorkEnd, LeftWorkEndedFrame, LeftWorkStuckFrame, LeftoverCancelFrame,
     LeftoverStuckFrame, LoopBlockedFrame, LoopCulprit, NoLeftWork, ReadyFrame, ReportedBootCause,
     ResultFrame, RunCancelledFrame, RunEnd, RunRef, RunStuckFrame, SeatEnd, SharedResultFrame,
-    ShortageErrno, SpanReadCounts, StopReason,
+    ShortageErrno, SpanReadCounts, StopReason, WakeUpEndedFrame, WakeUpPhase, WakeUpStuckFrame,
 };
 pub use event_batch::{EventBatch, EventCountOutOfBounds, WireEvent, WireEventRefusal};
 pub use exit_codes::{
@@ -177,7 +177,7 @@ pub use parent_frames::{
     ChildDatabaseInit, ChildKind, ChildLogLevel, ChildPool, ChildProgram, DatabaseUrl, EventsFrame,
     HandlerChild, InitFrame, IsolatedChild, IsolatedWork, ParentFrame, ParentFrameRefusal,
     PythonProgram, RunFrame, RunLease, ServerSessions, SharedAsyncChild, SharedRunFrame,
-    SharedThreadChild, SharedWork, StoredOptionsRefusal,
+    SharedThreadChild, SharedWork, StoredOptionsRefusal, WakeUpFrame,
 };
 pub use preload_frames::{
     decode_preload_frame, encode_preload_frame, PreloadFrame, SPAWN_REQUEST_BYTE,

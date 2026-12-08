@@ -498,7 +498,9 @@ async fn boot_reply(
             | ChildFrame::EndProgress(_)
             | ChildFrame::IsolatedEndPath(_)
             | ChildFrame::LoopBlocked(_)
-            | ChildFrame::HandlerStats(_),
+            | ChildFrame::HandlerStats(_)
+            | ChildFrame::WakeUpEnded(_)
+            | ChildFrame::WakeUpStuck(_),
         ) => {
             let lost = channel.discard_violating_child().await;
             let _ = channel.dispose().await;

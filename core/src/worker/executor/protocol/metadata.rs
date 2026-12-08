@@ -424,4 +424,28 @@ impl<'a> Fields<'a> {
         }
         i16::try_from(raw).map_err(|_| self.out_of_bounds(key))
     }
+
+    /// A non-negative signed 32-bit integer (`>= 0`).
+    pub(super) fn non_negative_i32(&self, key: &str) -> Result<i32, MalformedFrame> {
+        i32::try_from(self.whole(key)?).map_err(|_| self.out_of_bounds(key))
+    }
+
+    /// An optional strictly positive signed 32-bit integer (`null` or `>= 1`).
+    pub(super) fn optional_positive_i32(&self, key: &str) -> Result<Option<i32>, MalformedFrame> {
+        match self.value(key)? {
+            Value::Null => Ok(None),
+            _ => Ok(Some(self.positive_i32(key)?)),
+        }
+    }
+
+    /// An optional dispatch number (`null` or `>= 1`).
+    pub(super) fn optional_dispatch(
+        &self,
+        key: &str,
+    ) -> Result<Option<DispatchNumber>, MalformedFrame> {
+        match self.value(key)? {
+            Value::Null => Ok(None),
+            _ => Ok(Some(self.dispatch(key)?)),
+        }
+    }
 }

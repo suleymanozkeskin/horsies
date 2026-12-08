@@ -57,6 +57,9 @@ mod tests;
 /// Maximum skipped task name ids forwarded in one claim statement.
 pub const MAX_SKIPPED_TASK_NAME_IDS: usize = MONITORING_LIST_CAP;
 
+/// Maximum skipped workflow run ids forwarded in one wake-up claim statement.
+pub const MAX_SKIPPED_WORKFLOW_RUN_IDS: usize = MONITORING_LIST_CAP;
+
 /// PostgreSQL advisory lock namespace for workflow runs (`S(R)` / `X(R)`).
 pub const WORKFLOW_RUN_ADVISORY_LOCK_NS: i32 = 1_213_354_823;
 
@@ -487,6 +490,313 @@ static CLAIM_ATTEMPTS_CAPPED: TypedStatement = TypedStatement::new(
     ],
 );
 
+/// Fast-path wake-up claim when no individual queue cap is tighter than `effective_limit`.
+///
+/// Uses `NOT coalesce(e.workflow_run_id = ANY($4::uuid[]), false)` (never `<> ALL`) so
+/// PostgreSQL generic plans stay on `horsies_wake_up_queue_claim`.
+static CLAIM_WAKE_UPS_SIMPLE: TypedStatement = TypedStatement::new(
+    "claims_claim_wake_ups_simple",
+    "WITH routes AS ( \
+         SELECT r.route_id, r.queue_id, r.queue_priority \
+         FROM unnest($1::int4[], $2::int2[], $3::int2[]) \
+              AS r(route_id, queue_id, queue_priority) \
+     ), \
+     pairs AS MATERIALIZED ( \
+         SELECT \
+             r.route_id, \
+             r.queue_id, \
+             r.queue_priority, \
+             rp.priority \
+         FROM routes r \
+         JOIN horsies_route_priorities rp \
+           ON rp.route_id = r.route_id \
+         WHERE NOT EXISTS ( \
+             SELECT 1 \
+             FROM horsies_queue_pauses qp \
+             WHERE qp.queue_id = r.queue_id \
+         ) \
+         ORDER BY r.queue_priority, rp.priority, r.route_id \
+     ), \
+     picked AS ( \
+         SELECT \
+             c.workflow_run_id, \
+             p.queue_id, \
+             p.queue_priority, \
+             p.priority, \
+             c.due_at \
+         FROM ( \
+             SELECT route_id, queue_id, queue_priority, priority \
+             FROM pairs \
+             ORDER BY queue_priority, priority, route_id \
+         ) p \
+         CROSS JOIN LATERAL ( \
+             SELECT \
+                 e.workflow_run_id, \
+                 e.due_at \
+             FROM horsies_wake_up_queue e \
+             WHERE e.route_id = p.route_id \
+               AND e.priority = p.priority \
+               AND e.claimed_at IS NULL \
+               AND e.parked_at IS NULL \
+               AND e.due_at <= horsies_now() \
+               AND NOT coalesce(e.workflow_run_id = ANY($4::uuid[]), false) \
+             ORDER BY e.due_at, e.workflow_run_id \
+             LIMIT $5 \
+             FOR UPDATE OF e SKIP LOCKED \
+         ) c \
+         LIMIT $5 \
+     ), \
+     numbered AS ( \
+         SELECT \
+             workflow_run_id, \
+             queue_id, \
+             row_number() OVER ( \
+                 PARTITION BY queue_id \
+                 ORDER BY queue_priority, priority, due_at, workflow_run_id \
+             )::int4 AS q_rn, \
+             row_number() OVER ( \
+                 ORDER BY queue_priority, priority, due_at, workflow_run_id \
+             )::int4 AS g_rn \
+         FROM picked \
+     ), \
+     assigned AS ( \
+         SELECT \
+             n.workflow_run_id, \
+             n.g_rn, \
+             qs.stripe AS queue_stripe, \
+             cs.stripe AS cluster_stripe \
+         FROM numbered n \
+         LEFT JOIN unnest($7::int2[], $8::int4[], $9::int2[]) \
+              AS qs(queue_id, q_rn, stripe) \
+           ON qs.queue_id = n.queue_id \
+          AND qs.q_rn = n.q_rn \
+         LEFT JOIN unnest($10::int4[], $11::int2[]) \
+              AS cs(g_rn, stripe) \
+           ON cs.g_rn = n.g_rn \
+     ), \
+     updated AS ( \
+         UPDATE horsies_wake_up_queue q \
+         SET state = 2, \
+             worker_id = $6, \
+             claim_generation = nextval('horsies_claim_generation'), \
+             claimed_at = horsies_now(), \
+             queue_stripe = a.queue_stripe, \
+             cluster_stripe = a.cluster_stripe \
+         FROM assigned a \
+         WHERE q.workflow_run_id = a.workflow_run_id \
+           AND q.claimed_at IS NULL \
+           AND q.parked_at IS NULL \
+         RETURNING \
+             a.g_rn, \
+             q.workflow_run_id, \
+             q.limit_key_digest, \
+             q.due_at, \
+             q.claimed_at, \
+             q.claim_generation, \
+             q.route_id, \
+             q.run_limit_id, \
+             q.priority, \
+             q.retention_class_id, \
+             q.queue_stripe, \
+             q.cluster_stripe \
+     ) \
+     SELECT \
+         u.workflow_run_id, \
+         u.limit_key_digest, \
+         u.due_at, \
+         u.claimed_at, \
+         u.claim_generation, \
+         u.route_id, \
+         r.queue_id, \
+         r.execution_mode, \
+         r.workflow_version_id, \
+         wf.name AS workflow_name, \
+         wv.version AS workflow_version, \
+         u.run_limit_id, \
+         u.priority, \
+         u.retention_class_id, \
+         u.queue_stripe, \
+         u.cluster_stripe \
+     FROM updated u \
+     JOIN horsies_claim_routes r ON r.route_id = u.route_id \
+     JOIN horsies_workflow_versions wv ON wv.workflow_version_id = r.workflow_version_id \
+     JOIN horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
+     ORDER BY u.g_rn",
+    &[
+        ParameterType::Int4Array, // $1 route_ids
+        ParameterType::Int2Array, // $2 queue_ids
+        ParameterType::Int2Array, // $3 queue_priorities
+        ParameterType::UuidArray, // $4 skipped workflow_run_ids
+        ParameterType::Int4,      // $5 effective_limit
+        ParameterType::Int4,      // $6 worker_id
+        ParameterType::Int2Array, // $7 queue_slot_queues
+        ParameterType::Int4Array, // $8 queue_slot_ords
+        ParameterType::Int2Array, // $9 queue_slot_stripes
+        ParameterType::Int4Array, // $10 cluster_slot_ords
+        ParameterType::Int2Array, // $11 cluster_slot_stripes
+    ],
+);
+
+/// General-path wake-up claim enforcing distinct per-queue caps alongside the global limit.
+static CLAIM_WAKE_UPS_CAPPED: TypedStatement = TypedStatement::new(
+    "claims_claim_wake_ups_capped",
+    "WITH routes AS ( \
+         SELECT r.route_id, r.queue_id, r.queue_priority, r.queue_limit \
+         FROM unnest($1::int4[], $2::int2[], $3::int2[], $4::int4[]) \
+              AS r(route_id, queue_id, queue_priority, queue_limit) \
+     ), \
+     pairs AS MATERIALIZED ( \
+         SELECT \
+             r.route_id, \
+             r.queue_id, \
+             r.queue_priority, \
+             r.queue_limit, \
+             rp.priority \
+         FROM routes r \
+         JOIN horsies_route_priorities rp \
+           ON rp.route_id = r.route_id \
+         WHERE NOT EXISTS ( \
+             SELECT 1 \
+             FROM horsies_queue_pauses qp \
+             WHERE qp.queue_id = r.queue_id \
+         ) \
+         ORDER BY r.queue_priority, rp.priority, r.route_id \
+     ), \
+     candidates AS ( \
+         SELECT \
+             c.workflow_run_id, \
+             p.queue_id, \
+             p.queue_priority, \
+             p.queue_limit, \
+             p.priority, \
+             c.due_at \
+         FROM ( \
+             SELECT route_id, queue_id, queue_priority, queue_limit, priority \
+             FROM pairs \
+             ORDER BY queue_priority, priority, route_id \
+         ) p \
+         CROSS JOIN LATERAL ( \
+             SELECT \
+                 e.workflow_run_id, \
+                 e.due_at \
+             FROM horsies_wake_up_queue e \
+             WHERE e.route_id = p.route_id \
+               AND e.priority = p.priority \
+               AND e.claimed_at IS NULL \
+               AND e.parked_at IS NULL \
+               AND e.due_at <= horsies_now() \
+               AND NOT coalesce(e.workflow_run_id = ANY($5::uuid[]), false) \
+             ORDER BY e.due_at, e.workflow_run_id \
+             LIMIT least($6, p.queue_limit) \
+             FOR UPDATE OF e SKIP LOCKED \
+         ) c \
+     ), \
+     per_queue AS ( \
+         SELECT \
+             workflow_run_id, \
+             queue_id, \
+             queue_priority, \
+             queue_limit, \
+             priority, \
+             due_at, \
+             row_number() OVER ( \
+                 PARTITION BY queue_id \
+                 ORDER BY queue_priority, priority, due_at, workflow_run_id \
+             )::int4 AS q_rn \
+         FROM candidates \
+     ), \
+     bounded AS ( \
+         SELECT \
+             workflow_run_id, \
+             queue_id, \
+             q_rn, \
+             row_number() OVER ( \
+                 ORDER BY queue_priority, priority, due_at, workflow_run_id \
+             )::int4 AS g_rn \
+         FROM per_queue \
+         WHERE q_rn <= queue_limit \
+         ORDER BY queue_priority, priority, due_at, workflow_run_id \
+         LIMIT $6 \
+     ), \
+     assigned AS ( \
+         SELECT \
+             b.workflow_run_id, \
+             b.g_rn, \
+             qs.stripe AS queue_stripe, \
+             cs.stripe AS cluster_stripe \
+         FROM bounded b \
+         LEFT JOIN unnest($8::int2[], $9::int4[], $10::int2[]) \
+              AS qs(queue_id, q_rn, stripe) \
+           ON qs.queue_id = b.queue_id \
+          AND qs.q_rn = b.q_rn \
+         LEFT JOIN unnest($11::int4[], $12::int2[]) \
+              AS cs(g_rn, stripe) \
+           ON cs.g_rn = b.g_rn \
+     ), \
+     updated AS ( \
+         UPDATE horsies_wake_up_queue q \
+         SET state = 2, \
+             worker_id = $7, \
+             claim_generation = nextval('horsies_claim_generation'), \
+             claimed_at = horsies_now(), \
+             queue_stripe = a.queue_stripe, \
+             cluster_stripe = a.cluster_stripe \
+         FROM assigned a \
+         WHERE q.workflow_run_id = a.workflow_run_id \
+           AND q.claimed_at IS NULL \
+           AND q.parked_at IS NULL \
+         RETURNING \
+             a.g_rn, \
+             q.workflow_run_id, \
+             q.limit_key_digest, \
+             q.due_at, \
+             q.claimed_at, \
+             q.claim_generation, \
+             q.route_id, \
+             q.run_limit_id, \
+             q.priority, \
+             q.retention_class_id, \
+             q.queue_stripe, \
+             q.cluster_stripe \
+     ) \
+     SELECT \
+         u.workflow_run_id, \
+         u.limit_key_digest, \
+         u.due_at, \
+         u.claimed_at, \
+         u.claim_generation, \
+         u.route_id, \
+         r.queue_id, \
+         r.execution_mode, \
+         r.workflow_version_id, \
+         wf.name AS workflow_name, \
+         wv.version AS workflow_version, \
+         u.run_limit_id, \
+         u.priority, \
+         u.retention_class_id, \
+         u.queue_stripe, \
+         u.cluster_stripe \
+     FROM updated u \
+     JOIN horsies_claim_routes r ON r.route_id = u.route_id \
+     JOIN horsies_workflow_versions wv ON wv.workflow_version_id = r.workflow_version_id \
+     JOIN horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
+     ORDER BY u.g_rn",
+    &[
+        ParameterType::Int4Array, // $1 route_ids
+        ParameterType::Int2Array, // $2 queue_ids
+        ParameterType::Int2Array, // $3 queue_priorities
+        ParameterType::Int4Array, // $4 queue_limits
+        ParameterType::UuidArray, // $5 skipped workflow_run_ids
+        ParameterType::Int4,      // $6 effective_limit
+        ParameterType::Int4,      // $7 worker_id
+        ParameterType::Int2Array, // $8 queue_slot_queues
+        ParameterType::Int4Array, // $9 queue_slot_ords
+        ParameterType::Int2Array, // $10 queue_slot_stripes
+        ParameterType::Int4Array, // $11 cluster_slot_ords
+        ParameterType::Int2Array, // $12 cluster_slot_stripes
+    ],
+);
+
 static LOAD_RETENTION_CLASSES: TypedStatement = TypedStatement::new(
     "claims_load_retention_classes",
     "SELECT retention_class_id, kind, leaf_days \
@@ -796,6 +1106,107 @@ pub struct ClaimedAttempt {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClaimAttemptsOutcome {
     pub claimed: Vec<ClaimedAttempt>,
+    pub worker_live: bool,
+    pub cluster_permits_exhausted: bool,
+    pub exhausted_queue_ids: Vec<i16>,
+}
+
+/// Error returned when constructing [`SkippedWorkflowRunIds`] above [`MAX_SKIPPED_WORKFLOW_RUN_IDS`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "too many skipped workflow run ids: got {count}, maximum is {MAX_SKIPPED_WORKFLOW_RUN_IDS}"
+)]
+pub struct TooManySkippedWorkflowRuns {
+    pub count: usize,
+}
+
+/// Deduplicated, sorted list of `workflow_run_id`s skipped by a wake-up claim pass.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SkippedWorkflowRunIds {
+    ids: Vec<Uuid>,
+}
+
+impl SkippedWorkflowRunIds {
+    /// Empty skip list.
+    pub fn none() -> Self {
+        Self { ids: Vec::new() }
+    }
+
+    /// Build a bounded, sorted, deduplicated skip list.
+    pub fn from_ids(
+        ids: impl IntoIterator<Item = Uuid>,
+    ) -> Result<Self, TooManySkippedWorkflowRuns> {
+        let mut unique: BTreeSet<Uuid> = BTreeSet::new();
+        for id in ids {
+            unique.insert(id);
+        }
+        if unique.len() > MAX_SKIPPED_WORKFLOW_RUN_IDS {
+            return Err(TooManySkippedWorkflowRuns {
+                count: unique.len(),
+            });
+        }
+        Ok(Self {
+            ids: unique.into_iter().collect(),
+        })
+    }
+
+    pub fn as_slice(&self) -> &[Uuid] {
+        &self.ids
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.ids.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.ids.len()
+    }
+}
+
+/// One registered wake-up claim route eligible for a wake-up claim pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WakeUpClaimRouteInput {
+    pub route_id: i32,
+    pub workflow_version_id: i32,
+    pub queue_id: i16,
+    pub queue_priority: i16,
+    pub execution_mode: ExecutionMode,
+}
+
+/// Parameters for one [`claim_wake_ups`] transaction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaimWakeUpsRequest {
+    pub worker_id: i32,
+    pub routes: Vec<WakeUpClaimRouteInput>,
+    pub limit: usize,
+    pub skipped_workflow_run_ids: SkippedWorkflowRunIds,
+}
+
+/// One claimed wake-up entry returned by [`claim_wake_ups`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaimedWakeUp {
+    pub workflow_run_id: Uuid,
+    pub limit_key_digest: Option<Uuid>,
+    pub due_at: DateTime<Utc>,
+    pub claimed_at: DateTime<Utc>,
+    pub claim_generation: i64,
+    pub route_id: i32,
+    pub queue_id: i16,
+    pub execution_mode: ExecutionMode,
+    pub workflow_version_id: i32,
+    pub workflow_name: String,
+    pub workflow_version: i16,
+    pub run_limit_id: Option<i32>,
+    pub priority: i16,
+    pub retention_class_id: i16,
+    pub queue_stripe: Option<i16>,
+    pub cluster_stripe: Option<i16>,
+}
+
+/// Outcome of one [`claim_wake_ups`] call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaimWakeUpsOutcome {
+    pub claimed: Vec<ClaimedWakeUp>,
     pub worker_live: bool,
     pub cluster_permits_exhausted: bool,
     pub exhausted_queue_ids: Vec<i16>,
@@ -1472,6 +1883,336 @@ pub(crate) async fn claim_attempts(
     commit_or_error(tx, deadline).await?;
 
     Ok(ClaimAttemptsOutcome {
+        claimed,
+        worker_live: true,
+        cluster_permits_exhausted: false,
+        exhausted_queue_ids,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// 1b. Wake-up claim (`claim_wake_ups`)
+// ---------------------------------------------------------------------------
+
+/// Claims up to `request.limit` due waiting wake-ups for `request.worker_id`.
+///
+/// Enforces:
+/// - live worker check (`horsies_workers ... dead_at IS NULL FOR SHARE`)
+/// - queue pauses (`horsies_queue_pauses`)
+/// - queue and cluster permit stripes (`horsies_queue_permit_pools` /
+///   `horsies_queue_permit_stripes`, locked in ascending `(pool_id, stripe)` order;
+///   unlimited queues and clusters touch no stripe table)
+/// - generic-plan-safe skip filter (`NOT coalesce(e.workflow_run_id = ANY($skipped), false)`)
+/// - route priority ordering `(queue_priority, priority, due_at, workflow_run_id)`
+///   with `FOR UPDATE SKIP LOCKED`
+/// - zero prefetch: callers pass only free seats of the routes' execution mode.
+pub async fn claim_wake_ups(
+    pool: &CorePool,
+    log: StatementLog,
+    request: &ClaimWakeUpsRequest,
+) -> Result<ClaimWakeUpsOutcome, BrokerError> {
+    if request.limit == 0 || request.routes.is_empty() {
+        return Ok(ClaimWakeUpsOutcome {
+            claimed: Vec::new(),
+            worker_live: true,
+            cluster_permits_exhausted: false,
+            exhausted_queue_ids: Vec::new(),
+        });
+    }
+
+    let deadline = pool.worker_parent_work_deadline();
+    let mut conn = checkout_batch(pool, &LOCK_LIVE_WORKER_FOR_SHARE, deadline).await?;
+    let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+
+    let _ = execute_in(
+        &mut tx,
+        log,
+        &SET_LOCAL_SYNC_COMMIT_OFF.bind().finish(),
+        deadline,
+    )
+    .await?;
+
+    // 1. Load relevant permit pools (cluster pool + queue pools for requested queues)
+    //    ordered by ascending pool_id, and lock permit stripes in ascending (pool_id, stripe)
+    //    order BEFORE touching wake-up queue rows.
+    let distinct_queues: Vec<i16> = {
+        let mut set = BTreeSet::new();
+        for route in &request.routes {
+            set.insert(route.queue_id);
+        }
+        set.into_iter().collect()
+    };
+
+    let pool_rows = query_in(
+        &mut tx,
+        log,
+        &LOAD_PERMIT_POOLS.bind().value(&distinct_queues).finish(),
+        deadline,
+    )
+    .await?;
+
+    let mut cluster_pool_id: Option<i16> = None;
+    let mut queue_pool_ids: HashMap<i16, i16> = HashMap::new();
+    let mut locked_cluster: Option<LockedPoolStripes> = None;
+    let mut locked_queues: HashMap<i16, LockedPoolStripes> = HashMap::new();
+
+    for row in &pool_rows {
+        let pool_id: i16 = column(row, &LOAD_PERMIT_POOLS, "pool_id")?;
+        let kind: i16 = column(row, &LOAD_PERMIT_POOLS, "kind")?;
+        let queue_id: Option<i16> = column(row, &LOAD_PERMIT_POOLS, "queue_id")?;
+        let locked =
+            lock_pool_stripes_ascending(&mut tx, log, pool_id, request.limit, deadline).await?;
+        match kind {
+            2 => {
+                cluster_pool_id = Some(pool_id);
+                locked_cluster = Some(locked);
+            }
+            1 => {
+                if let Some(qid) = queue_id {
+                    queue_pool_ids.insert(qid, pool_id);
+                    locked_queues.insert(qid, locked);
+                }
+            }
+            other => {
+                roll_back(tx, deadline).await?;
+                return Err(RowDecodeError::Shape {
+                    statement: LOAD_PERMIT_POOLS.name(),
+                    reason: format!("unknown permit pool kind {other}"),
+                }
+                .into());
+            }
+        }
+    }
+
+    // 2. Lock live worker row FOR SHARE.
+    let worker_rows = query_in(
+        &mut tx,
+        log,
+        &LOCK_LIVE_WORKER_FOR_SHARE
+            .bind()
+            .value(&request.worker_id)
+            .finish(),
+        deadline,
+    )
+    .await?;
+    if worker_rows.is_empty() {
+        roll_back(tx, deadline).await?;
+        return Ok(ClaimWakeUpsOutcome {
+            claimed: Vec::new(),
+            worker_live: false,
+            cluster_permits_exhausted: false,
+            exhausted_queue_ids: Vec::new(),
+        });
+    }
+
+    // 3. Determine effective cluster limit and per-queue limits from locked stripes.
+    let effective_limit = match &locked_cluster {
+        Some(cluster) => {
+            if cluster.total_free == 0 {
+                roll_back(tx, deadline).await?;
+                return Ok(ClaimWakeUpsOutcome {
+                    claimed: Vec::new(),
+                    worker_live: true,
+                    cluster_permits_exhausted: true,
+                    exhausted_queue_ids: Vec::new(),
+                });
+            }
+            request.limit.min(cluster.total_free)
+        }
+        None => request.limit,
+    };
+
+    let mut exhausted_queue_ids = Vec::new();
+    let mut eligible_routes: Vec<(WakeUpClaimRouteInput, usize)> =
+        Vec::with_capacity(request.routes.len());
+    let mut seen_exhausted = BTreeSet::new();
+
+    for &route in &request.routes {
+        if let Some(q_locked) = locked_queues.get(&route.queue_id) {
+            if q_locked.total_free == 0 {
+                if seen_exhausted.insert(route.queue_id) {
+                    exhausted_queue_ids.push(route.queue_id);
+                }
+                continue;
+            }
+            eligible_routes.push((route, q_locked.total_free.min(effective_limit)));
+        } else {
+            eligible_routes.push((route, effective_limit));
+        }
+    }
+
+    if eligible_routes.is_empty() {
+        roll_back(tx, deadline).await?;
+        return Ok(ClaimWakeUpsOutcome {
+            claimed: Vec::new(),
+            worker_live: true,
+            cluster_permits_exhausted: false,
+            exhausted_queue_ids,
+        });
+    }
+
+    eligible_routes.sort_by_key(|(r, _)| (r.queue_priority, r.route_id));
+
+    // 4. Expand locked stripes into 1-based ordinal slot assignments.
+    let mut cluster_slot_ords: Vec<i32> = Vec::new();
+    let mut cluster_slot_stripes: Vec<i16> = Vec::new();
+    if let Some(cluster) = &locked_cluster {
+        let mut ord: i32 = 1;
+        'outer_cluster: for &(stripe, free) in &cluster.stripes {
+            for _ in 0..free {
+                if usize::try_from(ord).unwrap_or(usize::MAX) > effective_limit {
+                    break 'outer_cluster;
+                }
+                cluster_slot_ords.push(ord);
+                cluster_slot_stripes.push(stripe);
+                ord += 1;
+            }
+        }
+    }
+
+    let mut queue_slot_queues: Vec<i16> = Vec::new();
+    let mut queue_slot_ords: Vec<i32> = Vec::new();
+    let mut queue_slot_stripes: Vec<i16> = Vec::new();
+    for (&qid, q_locked) in &locked_queues {
+        let cap = q_locked.total_free.min(effective_limit);
+        if cap == 0 {
+            continue;
+        }
+        let mut ord: i32 = 1;
+        'outer_queue: for &(stripe, free) in &q_locked.stripes {
+            for _ in 0..free {
+                if usize::try_from(ord).unwrap_or(usize::MAX) > cap {
+                    break 'outer_queue;
+                }
+                queue_slot_queues.push(qid);
+                queue_slot_ords.push(ord);
+                queue_slot_stripes.push(stripe);
+                ord += 1;
+            }
+        }
+    }
+
+    let route_ids: Vec<i32> = eligible_routes.iter().map(|(r, _)| r.route_id).collect();
+    let queue_ids: Vec<i16> = eligible_routes.iter().map(|(r, _)| r.queue_id).collect();
+    let queue_priorities: Vec<i16> = eligible_routes
+        .iter()
+        .map(|(r, _)| r.queue_priority)
+        .collect();
+    let queue_limits: Vec<i32> = eligible_routes
+        .iter()
+        .map(|(_, lim)| i32::try_from(*lim).unwrap_or(i32::MAX))
+        .collect();
+    let needs_per_queue_cap = eligible_routes
+        .iter()
+        .any(|(_, lim)| *lim < effective_limit);
+    let skipped_ids: Vec<Uuid> = request.skipped_workflow_run_ids.as_slice().to_vec();
+    let limit_i32 = i32::try_from(effective_limit).unwrap_or(i32::MAX);
+
+    let (claim_stmt_def, rows) = if needs_per_queue_cap {
+        let bound = CLAIM_WAKE_UPS_CAPPED
+            .bind()
+            .value(&route_ids)
+            .value(&queue_ids)
+            .value(&queue_priorities)
+            .value(&queue_limits)
+            .value(&skipped_ids)
+            .value(&limit_i32)
+            .value(&request.worker_id)
+            .value(&queue_slot_queues)
+            .value(&queue_slot_ords)
+            .value(&queue_slot_stripes)
+            .value(&cluster_slot_ords)
+            .value(&cluster_slot_stripes)
+            .finish();
+        (
+            &CLAIM_WAKE_UPS_CAPPED,
+            query_in(&mut tx, log, &bound, deadline).await?,
+        )
+    } else {
+        let bound = CLAIM_WAKE_UPS_SIMPLE
+            .bind()
+            .value(&route_ids)
+            .value(&queue_ids)
+            .value(&queue_priorities)
+            .value(&skipped_ids)
+            .value(&limit_i32)
+            .value(&request.worker_id)
+            .value(&queue_slot_queues)
+            .value(&queue_slot_ords)
+            .value(&queue_slot_stripes)
+            .value(&cluster_slot_ords)
+            .value(&cluster_slot_stripes)
+            .finish();
+        (
+            &CLAIM_WAKE_UPS_SIMPLE,
+            query_in(&mut tx, log, &bound, deadline).await?,
+        )
+    };
+
+    // 5. Decode claimed rows and tally exact stripe consumption.
+    let mut claimed = Vec::with_capacity(rows.len());
+    let mut stripe_usage: BTreeMap<(i16, i16), i32> = BTreeMap::new();
+
+    for row in &rows {
+        let mode_code: i16 = column(row, claim_stmt_def, "execution_mode")?;
+        let execution_mode =
+            ExecutionMode::from_i16(mode_code).map_err(|_| RowDecodeError::Shape {
+                statement: claim_stmt_def.name(),
+                reason: format!("unknown execution_mode code {mode_code}"),
+            })?;
+        let queue_id: i16 = column(row, claim_stmt_def, "queue_id")?;
+        let queue_stripe: Option<i16> = column(row, claim_stmt_def, "queue_stripe")?;
+        let cluster_stripe: Option<i16> = column(row, claim_stmt_def, "cluster_stripe")?;
+
+        if let (Some(stripe), Some(&q_pool)) = (queue_stripe, queue_pool_ids.get(&queue_id)) {
+            *stripe_usage.entry((q_pool, stripe)).or_insert(0) += 1;
+        }
+        if let (Some(stripe), Some(c_pool)) = (cluster_stripe, cluster_pool_id) {
+            *stripe_usage.entry((c_pool, stripe)).or_insert(0) += 1;
+        }
+
+        claimed.push(ClaimedWakeUp {
+            workflow_run_id: column(row, claim_stmt_def, "workflow_run_id")?,
+            limit_key_digest: column(row, claim_stmt_def, "limit_key_digest")?,
+            due_at: column(row, claim_stmt_def, "due_at")?,
+            claimed_at: column(row, claim_stmt_def, "claimed_at")?,
+            claim_generation: column(row, claim_stmt_def, "claim_generation")?,
+            route_id: column(row, claim_stmt_def, "route_id")?,
+            queue_id,
+            execution_mode,
+            workflow_version_id: column(row, claim_stmt_def, "workflow_version_id")?,
+            workflow_name: column(row, claim_stmt_def, "workflow_name")?,
+            workflow_version: column(row, claim_stmt_def, "workflow_version")?,
+            run_limit_id: column(row, claim_stmt_def, "run_limit_id")?,
+            priority: column(row, claim_stmt_def, "priority")?,
+            retention_class_id: column(row, claim_stmt_def, "retention_class_id")?,
+            queue_stripe,
+            cluster_stripe,
+        });
+    }
+
+    // 6. Decrement only actually-consumed permit stripes in ascending (pool_id, stripe) order.
+    if !stripe_usage.is_empty() {
+        let mut up_pools = Vec::with_capacity(stripe_usage.len());
+        let mut up_stripes = Vec::with_capacity(stripe_usage.len());
+        let mut up_used = Vec::with_capacity(stripe_usage.len());
+        for ((pid, stripe), used) in stripe_usage {
+            up_pools.push(pid);
+            up_stripes.push(stripe);
+            up_used.push(used);
+        }
+        let consume_stmt = CONSUME_LOCKED_STRIPES
+            .bind()
+            .value(&up_pools)
+            .value(&up_stripes)
+            .value(&up_used)
+            .finish();
+        let _ = execute_in(&mut tx, log, &consume_stmt, deadline).await?;
+    }
+
+    commit_or_error(tx, deadline).await?;
+
+    Ok(ClaimWakeUpsOutcome {
         claimed,
         worker_live: true,
         cluster_permits_exhausted: false,

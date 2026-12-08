@@ -272,6 +272,11 @@ pub(super) async fn serve_isolated(
                 }
                 | ParentFrame::Init(_)
                 | ParentFrame::SharedRun { .. }
+                | ParentFrame::RunWakeUp { .. }
+                | ParentFrame::SharedRunWakeUp { .. }
+                | ParentFrame::WakeUpLingerWake { .. }
+                | ParentFrame::SuspendLingerNow { .. }
+                | ParentFrame::CancelWakeUp { .. }
                 | ParentFrame::RunLease(_)
                 | ParentFrame::Events(_),
             ) => return TaskServeEnd::BadParentFrame,
@@ -976,6 +981,11 @@ pub(super) async fn serve_shared_async(
                 }
                 | ParentFrame::Init(_)
                 | ParentFrame::Run { .. }
+                | ParentFrame::RunWakeUp { .. }
+                | ParentFrame::SharedRunWakeUp { .. }
+                | ParentFrame::WakeUpLingerWake { .. }
+                | ParentFrame::SuspendLingerNow { .. }
+                | ParentFrame::CancelWakeUp { .. }
                 | ParentFrame::RunLease(_)
                 | ParentFrame::Events(_),
             ) => return TaskServeEnd::BadParentFrame,
@@ -1600,6 +1610,11 @@ pub(super) async fn serve_shared_thread(
                 }
                 | ParentFrame::Init(_)
                 | ParentFrame::Run { .. }
+                | ParentFrame::RunWakeUp { .. }
+                | ParentFrame::SharedRunWakeUp { .. }
+                | ParentFrame::WakeUpLingerWake { .. }
+                | ParentFrame::SuspendLingerNow { .. }
+                | ParentFrame::CancelWakeUp { .. }
                 | ParentFrame::RunLease(_)
                 | ParentFrame::Events(_),
             ) => return TaskServeEnd::BadParentFrame,
