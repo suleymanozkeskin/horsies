@@ -1192,6 +1192,8 @@ BEGIN
       AND w.fact_kind = 1
     ON CONFLICT (target_id, fact_kind, value_name_id) DO NOTHING;
 
+    PERFORM horsies_owe_notice('task_done', v_deleted.task_run_id::text);
+
     RETURN QUERY SELECT 'APPLIED'::text, v_ended_at, NULL::smallint, NULL::timestamptz;
 END;
 $horsies$;

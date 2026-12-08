@@ -28,25 +28,34 @@
 //!   relay sees the existing `state = 2` row on the horsies database and
 //!   deletes the app-DB row idempotently without re-applying.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use crate::broker::claims::{is_undefined_table, retention_leaf_name, RetentionClassMeta};
 use crate::broker::core_rows::{
-    checkout_batch, column, execute_in, first_row, query_in, query_on, roll_back, RowDecodeError,
-    StatementLog,
+    checkout_batch, column, execute_in, first_row, query_in, query_on, query_unnamed_in, roll_back,
+    RowDecodeError, StatementLog,
 };
-use crate::broker::enqueue_task::{apply_send_items_on_tx, SendMode, SendTaskError, SendTxPolicy};
+use crate::broker::enqueue_task::{
+    apply_rerun_item_on_tx, apply_send_items_on_tx, RerunLineage, SendMode, SendTaskError,
+    SendTxPolicy,
+};
 use crate::broker::error::BrokerError;
+use crate::broker::history_reads::retention_family_of_task_run_id;
 use crate::broker::outbox::{
     decode_caller_command_payload, encode_applied_answer, encode_refused_answer,
-    CallRefusedAtApply, CallerCommandAnswerCode, CallerCommandKind, DecodedCallerCommand,
-    OutboxError,
+    encode_task_rerun_applied_answer, CallRefusedAtApply, CallerCommandAnswerCode,
+    CallerCommandKind, DecodedCallerCommand, OutboxError, TaskRerunCommandPayload,
 };
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
 use crate::core::defaults::RELAY_BATCH;
+use crate::core::history::reads::{
+    classify_covering_ranges, RangeAbsenceObservation, TaskAbsenceReason,
+};
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, SqlScript, Transaction, TypedStatement, WorkDeadline,
 };
@@ -56,7 +65,7 @@ static LOCK_NEXT_QUEUED_CALLER_COMMAND: TypedStatement = TypedStatement::new(
     "SELECT command_id, kind, payload \
      FROM horsies_caller_commands \
      WHERE applied_at IS NULL \
-       AND kind IN (3, 7) \
+       AND kind IN (3, 4, 7) \
      ORDER BY queued_at ASC, command_id ASC \
      LIMIT 1 \
      FOR UPDATE SKIP LOCKED",
@@ -83,7 +92,7 @@ static FETCH_APP_OUTBOX_BATCH: TypedStatement = TypedStatement::new(
     "relay_fetch_app_outbox_batch",
     "SELECT command_id, queued_at, kind, payload \
      FROM horsies_app_outbox \
-     WHERE kind IN (3, 7) \
+     WHERE kind IN (3, 4, 7) \
      ORDER BY queued_at ASC, command_id ASC \
      LIMIT $1",
     &[ParameterType::Int8],
@@ -125,6 +134,50 @@ static RELEASE_SAVEPOINT_RELAY_APPLY: SqlScript = SqlScript::new(
 static ROLLBACK_SAVEPOINT_RELAY_APPLY: SqlScript = SqlScript::new(
     "relay_rollback_savepoint_apply",
     "ROLLBACK TO SAVEPOINT horsies_relay_apply",
+);
+static SAVEPOINT_RELAY_LEAF: SqlScript =
+    SqlScript::new("relay_savepoint_leaf", "SAVEPOINT horsies_relay_leaf");
+static RELEASE_SAVEPOINT_RELAY_LEAF: SqlScript = SqlScript::new(
+    "relay_release_savepoint_leaf",
+    "RELEASE SAVEPOINT horsies_relay_leaf",
+);
+static ROLLBACK_SAVEPOINT_RELAY_LEAF: SqlScript = SqlScript::new(
+    "relay_rollback_savepoint_leaf",
+    "ROLLBACK TO SAVEPOINT horsies_relay_leaf",
+);
+
+static RELAY_CHECK_RERUN_SOURCE_LIVE: TypedStatement = TypedStatement::new(
+    "relay_check_rerun_source_live",
+    "SELECT 1 AS live FROM horsies_attempt_queue WHERE task_run_id = $1",
+    &[ParameterType::Uuid],
+);
+
+static RELAY_LOAD_FAMILY_CLASSES: TypedStatement = TypedStatement::new(
+    "relay_load_family_classes",
+    "SELECT retention_class_id, kind, leaf_days \
+     FROM horsies_retention_classes \
+     WHERE family = $1 \
+       AND ($2::smallint IS NULL OR retention_class_id = $2) \
+     ORDER BY retention_class_id ASC",
+    &[ParameterType::Int2, ParameterType::Int2],
+);
+
+static RELAY_PROBE_COVERING_RANGES: TypedStatement = TypedStatement::new(
+    "relay_probe_covering_ranges",
+    "SELECT p.retention_class_id, p.state, p.purged_at \
+     FROM horsies_partition_ranges p \
+     JOIN horsies_retention_classes rc \
+       ON rc.retention_class_id = p.retention_class_id \
+     WHERE rc.family = $1 \
+       AND rc.kind = 1 \
+       AND ($2::smallint IS NULL OR p.retention_class_id = $2) \
+       AND p.lower_id <= $3 \
+       AND p.upper_id > $3",
+    &[
+        ParameterType::Int2,
+        ParameterType::Int2,
+        ParameterType::Uuid,
+    ],
 );
 
 /// One queued row fetched from `horsies_app_outbox` on a separate app database.
@@ -696,6 +749,37 @@ async fn apply_command_inside_locked_tx(
             )
             .await
         }
+        DecodedCallerCommand::TaskRerun(rerun_cmd) => {
+            if let Some(refusal) = verify_rerun_source_in_tx(tx, log, rerun_cmd, deadline).await? {
+                log.log_script(&ROLLBACK_SAVEPOINT_RELAY_APPLY);
+                tx.rollback_to_savepoint(&ROLLBACK_SAVEPOINT_RELAY_APPLY, deadline)
+                    .await
+                    .map_err(BrokerError::from)?;
+                log.log_script(&RELEASE_SAVEPOINT_RELAY_APPLY);
+                tx.run_script(&RELEASE_SAVEPOINT_RELAY_APPLY, deadline)
+                    .await
+                    .map_err(BrokerError::from)?;
+                let (answer_code, answer_detail) = encode_refused_answer(&refusal)?;
+                return Ok(InnerTxApplyResult::Refused {
+                    answer_code,
+                    answer_detail,
+                });
+            }
+            let lineage = RerunLineage {
+                rerun_of_task_run_id: rerun_cmd.source_task_run_id,
+                rerun_root_task_run_id: rerun_cmd.rerun_root_task_run_id,
+            };
+            apply_rerun_item_on_tx(
+                tx,
+                log,
+                &rerun_cmd.send,
+                lineage,
+                SendMode::Repeat,
+                SendTxPolicy::EngineTransaction,
+                deadline,
+            )
+            .await
+        }
         DecodedCallerCommand::TaskSendBatch(batch) => {
             apply_send_items_on_tx(
                 tx,
@@ -715,7 +799,21 @@ async fn apply_command_inside_locked_tx(
             tx.run_script(&RELEASE_SAVEPOINT_RELAY_APPLY, deadline)
                 .await
                 .map_err(BrokerError::from)?;
-            let (answer_code, answer_detail) = encode_applied_answer(kind, &applied.answer)?;
+            let (answer_code, answer_detail) = match &decoded {
+                DecodedCallerCommand::TaskRerun(rerun_cmd) => {
+                    let Some(first_item) = applied.answer.items.first() else {
+                        return Err(RelayError::Outbox(OutboxError::CorruptCommandRecord {
+                            reason: "task rerun apply produced no outcome".to_owned(),
+                        }));
+                    };
+                    encode_task_rerun_applied_answer(
+                        rerun_cmd.source_task_run_id,
+                        rerun_cmd.rerun_root_task_run_id,
+                        first_item,
+                    )?
+                }
+                _ => encode_applied_answer(kind, &applied.answer)?,
+            };
             let poke_notices = !applied.notice_routes.is_empty() || applied.state7_drained > 0;
             Ok(InnerTxApplyResult::Applied {
                 answer_code,
@@ -741,6 +839,168 @@ async fn apply_command_inside_locked_tx(
             }
             RelayApplyDisposition::Transient => Ok(InnerTxApplyResult::Transient),
         },
+    }
+}
+
+async fn verify_rerun_source_in_tx(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    rerun_cmd: &TaskRerunCommandPayload,
+    deadline: WorkDeadline,
+) -> Result<Option<CallRefusedAtApply>, RelayError> {
+    let source_id = rerun_cmd.source_task_run_id;
+    let Some(family) = retention_family_of_task_run_id(source_id) else {
+        return Ok(Some(CallRefusedAtApply::RunNotFound {
+            target_id: source_id,
+        }));
+    };
+
+    let live_rows = query_in(
+        tx,
+        log,
+        &RELAY_CHECK_RERUN_SOURCE_LIVE
+            .bind()
+            .value(&source_id)
+            .finish(),
+        deadline,
+    )
+    .await
+    .map_err(BrokerError::from)?;
+    if !live_rows.is_empty() {
+        return Ok(Some(CallRefusedAtApply::RerunSourceNotEnded {
+            source_task_run_id: source_id,
+        }));
+    }
+
+    let family_code = family.as_i16();
+    let class_rows = query_in(
+        tx,
+        log,
+        &RELAY_LOAD_FAMILY_CLASSES
+            .bind()
+            .value(&family_code)
+            .value(&rerun_cmd.source_retention_class_id)
+            .finish(),
+        deadline,
+    )
+    .await
+    .map_err(BrokerError::from)?;
+
+    let mut missing_leaf_classes: HashSet<i16> = HashSet::new();
+    for row in &class_rows {
+        let class_id: i16 = column(row, &RELAY_LOAD_FAMILY_CLASSES, "retention_class_id")
+            .map_err(BrokerError::from)?;
+        let kind: i16 =
+            column(row, &RELAY_LOAD_FAMILY_CLASSES, "kind").map_err(BrokerError::from)?;
+        let leaf_days: Option<i16> =
+            column(row, &RELAY_LOAD_FAMILY_CLASSES, "leaf_days").map_err(BrokerError::from)?;
+        let meta = match kind {
+            1 => {
+                let Some(days) = leaf_days.and_then(|d| u16::try_from(d).ok()) else {
+                    continue;
+                };
+                RetentionClassMeta::Period { leaf_days: days }
+            }
+            2 => RetentionClassMeta::Forever,
+            _ => continue,
+        };
+
+        let ends_leaf = retention_leaf_name("horsies_task_run_ends", source_id, class_id, meta)?;
+        let sql = format!(
+            "SELECT outcome FROM {ends_leaf} WHERE task_run_id = $1 AND retention_class_id = $2"
+        );
+        log.log_script(&SAVEPOINT_RELAY_LEAF);
+        tx.run_script(&SAVEPOINT_RELAY_LEAF, deadline)
+            .await
+            .map_err(BrokerError::from)?;
+        match query_unnamed_in(
+            tx,
+            log,
+            "relay_probe_rerun_source_end",
+            &sql,
+            &[ParameterType::Uuid, ParameterType::Int2],
+            &[&source_id, &class_id],
+            deadline,
+        )
+        .await
+        {
+            Ok(rows) => {
+                log.log_script(&RELEASE_SAVEPOINT_RELAY_LEAF);
+                tx.run_script(&RELEASE_SAVEPOINT_RELAY_LEAF, deadline)
+                    .await
+                    .map_err(BrokerError::from)?;
+                if let Some(end_row) = rows.first() {
+                    let outcome: i16 = end_row.try_get("outcome").map_err(|cause| {
+                        BrokerError::RowDecode(RowDecodeError::Column {
+                            statement: "relay_probe_rerun_source_end",
+                            column: "outcome",
+                            cause,
+                        })
+                    })?;
+                    if outcome == 1 {
+                        return Ok(Some(CallRefusedAtApply::RerunSourceCompleted {
+                            source_task_run_id: source_id,
+                        }));
+                    }
+                    return Ok(None);
+                }
+            }
+            Err(failure) if is_undefined_table(&failure) => {
+                log.log_script(&ROLLBACK_SAVEPOINT_RELAY_LEAF);
+                tx.rollback_to_savepoint(&ROLLBACK_SAVEPOINT_RELAY_LEAF, deadline)
+                    .await
+                    .map_err(BrokerError::from)?;
+                log.log_script(&RELEASE_SAVEPOINT_RELAY_LEAF);
+                tx.run_script(&RELEASE_SAVEPOINT_RELAY_LEAF, deadline)
+                    .await
+                    .map_err(BrokerError::from)?;
+                missing_leaf_classes.insert(class_id);
+            }
+            Err(failure) => return Err(BrokerError::from(failure).into()),
+        }
+    }
+
+    let range_rows = query_in(
+        tx,
+        log,
+        &RELAY_PROBE_COVERING_RANGES
+            .bind()
+            .value(&family_code)
+            .value(&rerun_cmd.source_retention_class_id)
+            .value(&source_id)
+            .finish(),
+        deadline,
+    )
+    .await
+    .map_err(BrokerError::from)?;
+
+    let mut observations = Vec::with_capacity(range_rows.len());
+    for row in &range_rows {
+        let cid: i16 = column(row, &RELAY_PROBE_COVERING_RANGES, "retention_class_id")
+            .map_err(BrokerError::from)?;
+        let state: i16 =
+            column(row, &RELAY_PROBE_COVERING_RANGES, "state").map_err(BrokerError::from)?;
+        let purged_at: Option<DateTime<Utc>> =
+            column(row, &RELAY_PROBE_COVERING_RANGES, "purged_at").map_err(BrokerError::from)?;
+        observations.push(RangeAbsenceObservation {
+            retention_class_id: cid,
+            state,
+            purged_at,
+            leaf_missing_42p01: missing_leaf_classes.contains(&cid),
+        });
+    }
+
+    match classify_covering_ranges(&observations) {
+        TaskAbsenceReason::RunDroppedByRetention => {
+            Ok(Some(CallRefusedAtApply::RunDroppedByRetention {
+                target_id: source_id,
+            }))
+        }
+        TaskAbsenceReason::RunNotFound | TaskAbsenceReason::RunNotFoundMayStillCommit => {
+            Ok(Some(CallRefusedAtApply::RunNotFound {
+                target_id: source_id,
+            }))
+        }
     }
 }
 

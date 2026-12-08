@@ -7,8 +7,11 @@ use uuid::Uuid;
 
 use crate::core::value_codec::digest_plain_bytes;
 
-/// Domain tag for task send/fire/rerun 128-bit request digests.
+/// Domain tag for task send/fire 128-bit request digests.
 pub const DOMAIN_TASK_REQUEST_DIGEST: &[u8] = b"horsies:0.9:task_request";
+
+/// Domain tag for task rerun (`origin = 3`) 128-bit request digests.
+pub const DOMAIN_TASK_RERUN_REQUEST_DIGEST: &[u8] = b"horsies:0.9:task_rerun_request";
 
 /// Domain tag for workflow start/fire/rerun 128-bit request digests.
 pub const DOMAIN_WORKFLOW_REQUEST_DIGEST: &[u8] = b"horsies:0.9:workflow_request";
@@ -24,6 +27,28 @@ pub fn task_request_digest(
     digest_plain_bytes(
         DOMAIN_TASK_REQUEST_DIGEST,
         &[task_name.as_bytes(), plain_input_bytes, options_fingerprint],
+    )
+}
+
+/// Compute the 128-bit domain-separated request digest (`Uuid`) for a task
+/// rerun (`origin = 3`) strictly over plain canonical bytes and rerun lineage
+/// before any [`crate::ValueCodec`] encoding.
+pub fn task_rerun_request_digest(
+    task_name: &str,
+    plain_input_bytes: &[u8],
+    options_fingerprint: &[u8],
+    rerun_of_task_run_id: Uuid,
+    rerun_root_task_run_id: Uuid,
+) -> Uuid {
+    digest_plain_bytes(
+        DOMAIN_TASK_RERUN_REQUEST_DIGEST,
+        &[
+            task_name.as_bytes(),
+            plain_input_bytes,
+            options_fingerprint,
+            rerun_of_task_run_id.as_bytes(),
+            rerun_root_task_run_id.as_bytes(),
+        ],
     )
 }
 

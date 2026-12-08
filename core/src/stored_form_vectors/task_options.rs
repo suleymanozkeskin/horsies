@@ -1,11 +1,7 @@
-//! The task options vectors (`task_options.json`) through the core.
+//! The task options vectors (`task_options.json`) through the 0.9.0 core.
 //!
-//! The core writes the options text of a task (`TaskOptions::stored_options_text`),
-//! of a send with its deadline (`TaskOptions::stored_send_options_text`, which
-//! the Rust client's send calls) and of a workflow node with its deadline
-//! merged (`merge_good_until_into_options`). It reads every text at enqueue
-//! (`prepare_enqueue_facts`: the execution class; `stored_max_retries`) and
-//! at dispatch (`read_stored_options`: the timeout).
+//! Verifies `TaskOptions::stored_options_text`, `TaskOptions::stored_send_options_text`,
+//! `prepare_enqueue_facts`, `stored_max_retries`, and `read_stored_options`.
 
 use std::time::Duration;
 
@@ -20,7 +16,6 @@ use crate::core::task::{
     TaskOptions,
 };
 use crate::worker::retry::{read_stored_options, stored_max_retries, RunPermit};
-use crate::workflow_engine::merge_good_until_into_options;
 
 #[derive(Deserialize)]
 struct TaskOptionsForm {
@@ -130,27 +125,16 @@ fn deadline(vector: &OptionsVector) -> DateTime<Utc> {
 }
 
 #[test]
-fn each_task_send_and_node_options_set_encodes_to_its_text() {
+fn each_task_and_send_options_set_encodes_to_its_text() {
     for vector in form().vectors {
         let name = vector.name.as_str();
         let options = core_options(&vector);
         let task_text = options.stored_options_text();
         match vector.kind.as_str() {
             "task" => assert_eq!(task_text, vector.text, "{name}"),
-            "send" => assert_eq!(
+            "send" | "node" => assert_eq!(
                 options.stored_send_options_text(deadline(&vector)),
                 vector.text,
-                "{name}"
-            ),
-            "node" => assert_eq!(
-                merge_good_until_into_options(
-                    0,
-                    name,
-                    Some(deadline(&vector)),
-                    Some(task_text.as_str())
-                )
-                .unwrap_or_else(|error| panic!("{name}: {error}")),
-                Some(vector.text.clone()),
                 "{name}"
             ),
             other => panic!("{name}: unknown kind {other}"),

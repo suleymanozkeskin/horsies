@@ -1,132 +1,65 @@
-//! The staged result read: its SQL text and the decoding of its row. The
-//! read runs on the statement layer (`broker::history_reads::read_task_result`).
+//! Result, input, attempt-history, output-chunk, and published-value read
+//! answers for 0.9.0 task runs.
 
 use uuid::Uuid;
 
-use crate::core::history::archive::versions::{JSON_CONTENT_TYPE, JSON_UTF8_CODEC};
-use crate::core::history::errors::HistoryError;
-use crate::core::history::names::TASK_RESULT_FUNCTION;
+use crate::broker::output_chunks::OutputChunkRow;
+use crate::broker::published_values::TaskPublishedValue;
 
-/// SQLSTATE `undefined_function`.
-pub(crate) const UNDEFINED_FUNCTION: &str = "42883";
+use super::detail::{DecodedValue, LiveAttemptFacts, TaskRunAttemptEntry, TaskRunEndRecord};
 
-/// Whether the function named by `$1` (a `regprocedure` text) exists.
-pub(crate) const FUNCTION_PUBLISHED_SQL: &str = "SELECT to_regprocedure($1) IS NOT NULL";
-
-/// The staged result read: one row per task id that the live table or the
-/// history holds, none otherwise. `$1` is the task id. The columns are those
-/// of the RESULT reader that `horsies_render_history_reader` renders
-/// (`0008_history_maintenance_functions.sql`).
-pub(crate) fn task_result_sql() -> String {
-    format!(
-        "SELECT location, status, failed_reason,
-                result_envelope_version, result_payload, result_digest, task_name
-         FROM {TASK_RESULT_FUNCTION}($1)"
-    )
-}
-
-/// The `regprocedure` text of the staged result function.
-pub(crate) fn task_result_function_signature() -> String {
-    format!("{TASK_RESULT_FUNCTION}(uuid)")
-}
-
-/// The task is in the live table. A live row stores no result.
+/// Result of reading a task run's stored input bytes from its `horsies_task_runs`
+/// partition leaf.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LiveTaskResult {
-    pub task_name: String,
-    pub status: String,
+pub struct TaskInputRead {
+    pub task_run_id: Uuid,
+    pub retention_class_id: i16,
+    pub codec_root: Uuid,
+    pub input: DecodedValue,
 }
 
-/// Canonical result payload of a history row, still encoded.
+/// Result of probing a task run's terminal end status.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum HistoryResultPayload {
-    /// No canonical payload. A stored digest then belongs to the prior payload.
-    Absent,
-    Stored {
-        payload: Vec<u8>,
-        digest: Vec<u8>,
+pub enum TaskEndRead {
+    /// Run is still live in `horsies_attempt_queue`.
+    Pending {
+        retention_class_id: i16,
+        state: LiveAttemptFacts,
     },
+    /// Run has a committed terminal end row in `horsies_task_run_ends`.
+    Ended(Box<TaskRunEndRecord>),
 }
 
-/// Result columns of a history row.
+/// Ordered attempt history for a task run (superseded attempts in `attempt ASC`
+/// order, followed by either the final attempt or the live queue attempt).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HistoryTaskResult {
-    pub task_name: String,
-    pub status: String,
-    pub failed_reason: Option<String>,
-    pub envelope_version: i16,
-    /// Implied by `envelope_version`: the baseline stores the version only.
-    pub codec: String,
-    /// Implied by `envelope_version`.
-    pub content_type: String,
-    pub payload: HistoryResultPayload,
+pub struct TaskAttemptsRead {
+    pub task_run_id: Uuid,
+    pub retention_class_id: i16,
+    pub attempts: Vec<TaskRunAttemptEntry>,
 }
 
+/// Output chunk page read for a task run attempt with retention-loss awareness.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TaskResultRead {
-    Live(LiveTaskResult),
-    History(HistoryTaskResult),
-    Absent,
-    /// The staged result function is not installed in the current schema.
-    NotPublished,
+pub struct TaskOutputRead {
+    pub task_run_id: Uuid,
+    pub retention_class_id: i16,
+    pub chunks: Vec<OutputChunkRow>,
+    pub has_more: bool,
+    pub attempt_ended: bool,
 }
 
-#[derive(Debug, Clone)]
-pub struct ResultWireRow {
-    pub location: String,
-    pub status: Option<String>,
-    pub failed_reason: Option<String>,
-    pub result_envelope_version: Option<i16>,
-    pub result_payload: Option<Vec<u8>>,
-    pub result_digest: Option<Vec<u8>>,
-    pub task_name: Option<String>,
+/// One named published value read for a task run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TaskPublishedValueRead {
+    Found(TaskPublishedValue),
+    NotPublishedYet,
 }
 
-pub fn decode_result_row(
-    task_id: Uuid,
-    row: ResultWireRow,
-) -> Result<TaskResultRead, HistoryError> {
-    match row.location.as_str() {
-        "LIVE" => Ok(TaskResultRead::Live(LiveTaskResult {
-            task_name: required(row.task_name, "task_name", task_id)?,
-            status: required(row.status, "status", task_id)?,
-        })),
-        "HISTORY" => Ok(TaskResultRead::History(HistoryTaskResult {
-            task_name: required(row.task_name, "task_name", task_id)?,
-            status: required(row.status, "status", task_id)?,
-            failed_reason: row.failed_reason,
-            envelope_version: required(
-                row.result_envelope_version,
-                "result_envelope_version",
-                task_id,
-            )?,
-            // Version 1 implies these; the decode refuses any other version.
-            codec: JSON_UTF8_CODEC.to_owned(),
-            content_type: JSON_CONTENT_TYPE.to_owned(),
-            payload: decode_payload(row.result_payload, row.result_digest, task_id)?,
-        })),
-        other => Err(HistoryError::contract(format!(
-            "staged result for task {task_id} returned unknown location {other:?}"
-        ))),
-    }
-}
-
-fn decode_payload(
-    payload: Option<Vec<u8>>,
-    digest: Option<Vec<u8>>,
-    task_id: Uuid,
-) -> Result<HistoryResultPayload, HistoryError> {
-    match (payload, digest) {
-        (None, _) => Ok(HistoryResultPayload::Absent),
-        (Some(payload), Some(digest)) => Ok(HistoryResultPayload::Stored { payload, digest }),
-        (Some(_), None) => Err(HistoryError::contract(format!(
-            "history result digest is absent for task {task_id}"
-        ))),
-    }
-}
-
-fn required<T>(value: Option<T>, column: &str, task_id: Uuid) -> Result<T, HistoryError> {
-    value.ok_or_else(|| {
-        HistoryError::contract(format!("staged result for task {task_id} has no {column}"))
-    })
+/// All published values read for a task run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskPublishedValuesRead {
+    pub task_run_id: Uuid,
+    pub retention_class_id: i16,
+    pub values: Vec<TaskPublishedValue>,
 }

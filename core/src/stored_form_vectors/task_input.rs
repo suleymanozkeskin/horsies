@@ -1,16 +1,19 @@
-//! The task input vectors (`task_input.json`) through the core.
+//! The task input vectors (`task_input.json`) through the 0.9.0 core.
 //!
-//! The core does not encode a task input: a client sends its text, the send
-//! checks it with the strict read rule and stores it as written
-//! (`prepare_enqueue_facts`), and the child host passes an input without
-//! engine members to the task body byte for byte (`build_task_input`).
+//! Validates every golden input text against the strict JSON read rule
+//! (`prepare_enqueue_facts` and `check_json_text`) and verifies that 0.9.0
+//! `prepare_task_send` preserves plain canonical bytes byte-for-byte inside
+//! the `0x00` plain codec frame with deterministic pre-codec digests.
 
 use serde::Deserialize;
 
 use super::{refusal_name, vector_file};
-use crate::core::history::enqueue::{prepare_enqueue_facts, EnqueuePreparationError, SendPart};
-use crate::core::TaskRegistry;
-use crate::worker::execution::build_task_input;
+use crate::core::codec::check_json_text;
+use crate::core::history::enqueue::{
+    prepare_enqueue_facts, prepare_task_send, EnqueuePreparationError, PrepareSendConfig, SendPart,
+    TaskSendItem,
+};
+use crate::core::value_codec::{decode_stored_bytes, CodecContext, CodecRole, CODEC_HEADER_PLAIN};
 
 #[derive(Deserialize)]
 struct TaskInputForm {
@@ -39,7 +42,7 @@ fn form() -> TaskInputForm {
     serde_json::from_str(&vector_file("task_input.json")).expect("task_input.json parses")
 }
 
-/// The send's preparation of `input_json` for a plain send with no options.
+/// The legacy send's preparation of `input_json` for a plain send with no options.
 fn send(input_json: &str) -> Result<(), EnqueuePreparationError> {
     prepare_enqueue_facts(
         "stored_form_vector",
@@ -62,15 +65,45 @@ fn the_send_accepts_each_python_text() {
         if let Err(refused) = send(&vector.text) {
             panic!("{}: the send refused Python's text: {refused}", vector.name);
         }
+        check_json_text(&vector.text)
+            .unwrap_or_else(|err| panic!("{}: strict JSON check failed: {err}", vector.name));
     }
 }
 
 #[test]
-fn the_child_host_passes_each_python_text_byte_for_byte() {
+fn prepare_task_send_preserves_each_python_text_byte_for_byte() {
+    let cfg = PrepareSendConfig::default();
     for vector in form().vectors {
-        let passed = build_task_input(&vector.text, false, &TaskRegistry::new())
-            .unwrap_or_else(|refused| panic!("{}: the child host refused: {refused}", vector.name));
-        assert_eq!(passed, vector.text.as_bytes(), "{}", vector.name);
+        let item_a = TaskSendItem::new("stored_form_vector", 1, vector.text.as_bytes().to_vec());
+        let item_b = TaskSendItem::new("stored_form_vector", 1, vector.text.as_bytes().to_vec());
+        let prep_a = prepare_task_send(&item_a, &cfg)
+            .unwrap_or_else(|err| panic!("{}: prepare_task_send failed: {err}", vector.name));
+        let prep_b = prepare_task_send(&item_b, &cfg)
+            .unwrap_or_else(|err| panic!("{}: prepare_task_send failed: {err}", vector.name));
+
+        assert_eq!(
+            prep_a.request_digest, prep_b.request_digest,
+            "{}",
+            vector.name
+        );
+        assert_eq!(
+            prep_a.encoded_input[0], CODEC_HEADER_PLAIN,
+            "{}",
+            vector.name
+        );
+        assert_eq!(
+            &prep_a.encoded_input[1..],
+            vector.text.as_bytes(),
+            "{}",
+            vector.name
+        );
+        let decoded = decode_stored_bytes(
+            None,
+            &prep_a.encoded_input,
+            &CodecContext::new(CodecRole::Input, prep_a.task_run_id),
+        )
+        .expect("decode plain input");
+        assert_eq!(decoded, vector.text.as_bytes(), "{}", vector.name);
     }
 }
 
@@ -97,15 +130,9 @@ fn the_send_refuses_each_refused_text_with_its_refusal() {
                 refused.name, refused.core_refusal
             ),
         }
-    }
-}
-
-#[test]
-fn the_child_host_refuses_each_refused_text() {
-    for refused in form().refused_texts {
         assert!(
-            build_task_input(&refused.text, false, &TaskRegistry::new()).is_err(),
-            "{}",
+            check_json_text(&refused.text).is_err(),
+            "{}: check_json_text accepted refused text",
             refused.name
         );
     }

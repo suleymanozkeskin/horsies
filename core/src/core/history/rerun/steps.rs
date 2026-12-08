@@ -1,1082 +1,524 @@
-//! The rerun in the app's transaction as three pure steps, which the core's
-//! own path (`operations::rerun_task_in_transaction`) runs on its
-//! transaction. The core builds each statement and decides the outcome. No
-//! step does I/O or starts a runtime. A rerun in a transaction that the
-//! caller owns is a command of its own ([`super::rerun_in`]); it shares the
-//! source decision ([`decide_rerun_source`]).
-//!
-//! 1. [`rerun_read`]: the source read (`horsies_rerun_source_read`), with
-//!    the class check and the recorded client family.
-//! 2. [`prepare_rerun_write`]: from the read's row, the write
-//!    (`horsies_enqueue_task` with the lineage `RERUN`), or the answer that
-//!    ends the rerun with nothing written.
-//! 3. [`decode_rerun_write`]: the outcome of the write's row.
+//! Pure 0.9.0 task rerun request validation, source eligibility checks,
+//! `ValueCodec` re-framing, and pre-codec rerun digest preparation.
 
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::broker::client_family::{
-    recorded_family_from, ClientFamily, RecordedFamily, UnknownStoredFamily,
+use crate::broker::enqueue_task::RerunLineage;
+use crate::broker::error::BrokerError;
+use crate::broker::history_reads::TaskReadError;
+use crate::catalog::{RunEndKind, TaskRunStateCode};
+use crate::core::defaults::{
+    KEY_TEXT_PLAIN_MAXIMUM, KEY_TEXT_STORED_MAXIMUM, MAX_ATTEMPTS_MAX, MAX_ATTEMPTS_MIN,
+    OPERATOR_REASON_MAXIMUM, QUEUE_NAME_MAX_BYTES, STORED_VALUE_MAXIMUM, TRACE_CARRIER_MAXIMUM,
 };
-use crate::broker::enqueue_task::{decode_enqueue_outcome, EnqueueKey, EnqueueTaskOutcome};
-use crate::broker::release_line::RELEASE_LINE;
-use crate::core::history::archive::attempts::decode_attempt_snapshot;
-use crate::core::history::archive::versions::{JSON_CONTENT_TYPE, JSON_UTF8_CODEC};
-use crate::core::history::enqueue::{prepare_enqueue_facts_with_lineage, EnqueuePreparationError};
-use crate::core::history::errors::HistoryError;
-use crate::core::history::identity::key_horizon::KeyHorizon;
-use crate::core::history::identity::keys::IdempotencyKeyError;
-use crate::core::history::identity::uuid7::{mint_task_id, Uuid7Error};
-use crate::core::history::reads::detail::TaskAbsenceReason;
-use crate::core::python_text::python_repr;
-use crate::core::task::BuiltInTaskCode;
-use crate::core::types::status::TaskStatus;
-use crate::worker::retry::{read_stored_options, StoredOptions, StoredRetry};
-
-use super::caller::{
-    CallerColumn, CallerRow, CallerRowRefused, CallerStatement, CallerType, StatementValue,
+use crate::core::history::enqueue::{
+    encode_send_options_fingerprint, DeclaredRunLimit, PrepareSendConfig, PreparedOnceKey,
+    PreparedTaskSend, SendValidationError, TaskSendDeadline, TaskSendDue, TaskSendItem,
+    TaskSendTrace,
 };
-use super::input_envelope::{decode_framed_rerun_input, InputEnvelopeDecodeError};
-use super::operations::{
-    DeclaredCodes, NotEligibleReason, RegisteredTaskCodes, RerunCommand, RerunEnqueuePolicy,
-    RerunOutcome, RERUN_ENQUEUE, RERUN_SOURCE_READ,
+use crate::core::history::identity::fingerprint::task_rerun_request_digest;
+use crate::core::history::identity::key_horizon::{KeyKeepWindow, KeyKeepWindowError};
+use crate::core::history::identity::keys::task_key_digest;
+use crate::core::history::identity::uuid7::{is_client_uuid7, mint_task_id, uuid7_birth_at};
+use crate::core::history::reads::{
+    DecodedValue, TaskAbsenceReason, TaskRunEndRecord, TaskRunRecord,
 };
+use crate::core::task::SendOnce;
+use crate::core::value_codec::{
+    encode_stored_bytes, CodecContext, CodecRole, ValueCodecError, ValueErased,
+};
+use crate::db::StatementFailure;
 
-/// The result columns of the source read, in the order of its statement.
-pub(super) const RERUN_READ_COLUMNS: [CallerColumn; 19] = [
-    column("class_registered", CallerType::Bool),
-    column("client_family", CallerType::Text),
-    column("location", CallerType::Text),
-    column("absence_reason", CallerType::Text),
-    column("task_id", CallerType::Uuid),
-    column("task_name", CallerType::Text),
-    column("queue_name", CallerType::Text),
-    column("priority", CallerType::Int4),
-    column("max_retries", CallerType::Int4),
-    column("status", CallerType::Text),
-    column("task_origin", CallerType::Text),
-    column("rerun_root_task_id", CallerType::Uuid),
-    column("attempt_archive_version", CallerType::Int2),
-    column("attempt_snapshot", CallerType::Bytea),
-    column("attempt_snapshot_digest", CallerType::Bytea),
-    column("rerun_input_disposition", CallerType::Text),
-    column("rerun_input_version", CallerType::Int2),
-    column("rerun_input_digest", CallerType::Bytea),
-    column("rerun_input_inline", CallerType::Bytea),
-];
-
-/// The result columns of the write.
-pub(super) static RERUN_WRITE_COLUMNS: [CallerColumn; 2] = [
-    column("outcome", CallerType::Text),
-    column("task_id", CallerType::Uuid),
-];
-
-const fn column(name: &'static str, value_type: CallerType) -> CallerColumn {
-    CallerColumn { name, value_type }
+/// Caller request to rerun an ended non-completed task run (`origin = 3`).
+///
+/// Eligible source runs include plain tasks (`origin = 1`), scheduled fires
+/// (`origin = 2`), earlier reruns (`origin = 3`), workflow step tasks
+/// (`origin = 4`), step/run hook tasks (`origin = 5, 6`), and durable-sent
+/// tasks (`origin = 7`), provided the source has ended with `outcome IN (2, 3, 4)`
+/// (`Failed`, `Cancelled`, or `DeadlinePassed`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskRerunRequest {
+    /// Optional client-minted UUIDv7 command ID (`horsies_operator_commands.command_id`
+    /// or `horsies_caller_commands.command_id`). When `None`, minted automatically.
+    pub command_id: Option<Uuid>,
+    /// Optional client-minted UUIDv7 for the new rerun task run. When `None`,
+    /// uses `command_id`.
+    pub new_task_run_id: Option<Uuid>,
+    /// Source task run ID (client UUIDv7 for Family 1 or engine UUIDv8 for Family 2).
+    pub source_task_run_id: Uuid,
+    /// Optional hint naming the source's retention class for O(1) leaf lookup.
+    pub source_retention_class_id: Option<i16>,
+    /// Optional override for the [`crate::ValueCodec`] root UUID used to decode
+    /// the source's stored input when `input_override` is `None`.
+    pub source_codec_root_override: Option<Uuid>,
+    /// Family-1 (Task) retention class ID for the new rerun task run (`origin = 3`).
+    pub retention_class_id: i16,
+    /// Operator reason recorded on `horsies_operator_commands` (`1..=1,024` UTF-8 bytes).
+    pub operator_reason: String,
+    /// Optional plain canonical input bytes overriding the source's input.
+    /// When `None`, the source's stored input is decoded and re-encoded under
+    /// the new rerun's `task_run_id`.
+    pub input_override: Option<Vec<u8>>,
+    /// Optional queue override; defaults to the source's queue (or definition default).
+    pub queue_override: Option<String>,
+    /// Optional priority override (`1..=100`); defaults to the source's priority.
+    pub priority: Option<i16>,
+    /// Optional max_attempts override (`1..=32,767`); defaults to the source's max_attempts.
+    pub max_attempts: Option<i16>,
+    /// When the new rerun becomes due (defaults to [`TaskSendDue::Immediate`]).
+    pub due: TaskSendDue,
+    /// Optional deadline for the new rerun (never copied from source).
+    pub deadline: Option<TaskSendDeadline>,
+    /// Optional idempotency key (`Once(key, keep)` or `Once::forever(key)`).
+    pub once: Option<SendOnce>,
+    /// Optional declared run-limit binding verified against `horsies_task_names`.
+    pub declared_run_limit: Option<DeclaredRunLimit>,
+    /// Producer trace context of the rerun caller span ONLY (never copied from source).
+    pub trace: Option<TaskSendTrace>,
+    /// Optional explicit send timestamp; defaults to the new UUIDv7 birth timestamp.
+    pub sent_at: Option<DateTime<Utc>>,
 }
 
-/// The answer of the source read that ends a rerun with nothing written
-/// (Python's outcome classes). `task_id` is the source task id.
+impl TaskRerunRequest {
+    /// Construct a minimal immediate, unkeyed rerun request reusing the source's
+    /// input, queue, priority, and `max_attempts`.
+    pub fn new(
+        source_task_run_id: Uuid,
+        retention_class_id: i16,
+        operator_reason: impl Into<String>,
+    ) -> Self {
+        Self {
+            command_id: None,
+            new_task_run_id: None,
+            source_task_run_id,
+            source_retention_class_id: None,
+            source_codec_root_override: None,
+            retention_class_id,
+            operator_reason: operator_reason.into(),
+            input_override: None,
+            queue_override: None,
+            priority: None,
+            max_attempts: None,
+            due: TaskSendDue::Immediate,
+            deadline: None,
+            once: None,
+            declared_run_limit: None,
+            trace: None,
+            sent_at: None,
+        }
+    }
+}
+
+/// Snapshot of a source task run read from its leaf partitions prior to rerun
+/// eligibility evaluation and input re-framing.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RerunRefusal {
-    /// The source is live; its own lifecycle owns its retry.
-    SourceLive { task_id: Uuid },
-    /// No live or history record has the source id.
-    SourceAbsent {
-        task_id: Uuid,
+pub enum RerunSourceSnapshot {
+    Live {
+        source_task_run_id: Uuid,
+        state_code: TaskRunStateCode,
+    },
+    Absent {
+        source_task_run_id: Uuid,
         reason: TaskAbsenceReason,
     },
-    /// The source history row does not decode (a location, absence reason
-    /// or status outside its set, or an attempt snapshot that fails its
-    /// check). `detail` names it.
-    SourceCorrupt { task_id: Uuid, detail: String },
-    NotEligible {
-        task_id: Uuid,
-        reason: NotEligibleReason,
+    Ended {
+        run: Box<TaskRunRecord>,
+        end: Box<TaskRunEndRecord>,
+        /// Decoded input when `input_override` was not provided, or `None` if
+        /// the caller supplied an explicit override.
+        decoded_input: Option<DecodedValue>,
     },
-    /// The source stores no input envelope; `disposition` is its stored
-    /// reason.
-    InputUnavailable { task_id: Uuid, disposition: String },
-    /// The stored envelope, its input or its options fail their checks.
-    InputCorrupt { task_id: Uuid, detail: String },
 }
 
-impl From<RerunRefusal> for RerunOutcome {
-    fn from(refusal: RerunRefusal) -> Self {
-        match refusal {
-            RerunRefusal::SourceLive { task_id } => RerunOutcome::SourceLive {
-                source_task_id: task_id,
-            },
-            RerunRefusal::SourceAbsent { task_id, reason } => RerunOutcome::SourceAbsent {
-                source_task_id: task_id,
-                reason,
-            },
-            RerunRefusal::SourceCorrupt { task_id, detail } => RerunOutcome::SourceCorrupt {
-                source_task_id: task_id,
-                detail,
-            },
-            RerunRefusal::NotEligible { task_id, reason } => RerunOutcome::NotEligible {
-                source_task_id: task_id,
-                reason,
-            },
-            RerunRefusal::InputUnavailable {
-                task_id,
-                disposition,
-            } => RerunOutcome::InputUnavailable {
-                source_task_id: task_id,
-                disposition,
-            },
-            RerunRefusal::InputCorrupt { task_id, detail } => RerunOutcome::InputCorrupt {
-                source_task_id: task_id,
-                detail,
-            },
-        }
-    }
-}
-
-/// The write of one rerun: the statement for the caller's transaction and
-/// the ids that its outcome names. Frozen once built.
+/// Domain refusal returned when a task rerun cannot proceed without violating
+/// lifecycle, retention, erasure, idempotency, or run-limit invariants.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RerunWrite {
-    statement: CallerStatement,
-    new_task_id: Uuid,
-    source_task_id: Uuid,
-    rerun_root_task_id: Uuid,
+pub enum TaskRerunRefusal {
+    SourceNotEnded {
+        source_task_run_id: Uuid,
+        state_code: TaskRunStateCode,
+    },
+    SourceCompleted {
+        source_task_run_id: Uuid,
+    },
+    SourceAbsent {
+        source_task_run_id: Uuid,
+        reason: TaskAbsenceReason,
+    },
+    SourceInputErased {
+        source_task_run_id: Uuid,
+        erased: ValueErased,
+    },
+    KeyConflict {
+        key_digest: Uuid,
+        existing_task_run_id: Uuid,
+        existing_end_kind: Option<i16>,
+        kept_until: Option<DateTime<Utc>>,
+    },
+    RunLimitFull {
+        run_limit_id: i32,
+        limit_name: String,
+        limit_key_digest: Uuid,
+    },
+    IdRangeClosed {
+        retention_class_id: i16,
+        range_id: Option<i32>,
+    },
+    TaskRunIdConflict {
+        task_run_id: Uuid,
+    },
+    RequestRecordLostToRetention {
+        command_id: Uuid,
+        deleted_below: DateTime<Utc>,
+    },
 }
 
-impl RerunWrite {
-    /// `horsies_enqueue_task` with the lineage `RERUN`, start `NOW`, send
-    /// kind `FIRST`.
-    pub fn statement(&self) -> &CallerStatement {
-        &self.statement
-    }
-
-    /// The task id minted for the new task.
-    #[cfg(test)]
-    pub fn new_task_id(&self) -> Uuid {
-        self.new_task_id
-    }
-
-    #[cfg(test)]
-    pub fn source_task_id(&self) -> Uuid {
-        self.source_task_id
-    }
-
-    #[cfg(test)]
-    pub fn rerun_root_task_id(&self) -> Uuid {
-        self.rerun_root_task_id
-    }
-}
-
-/// What the read's row decides.
+/// Validated, pre-digested, codec-encoded task rerun ready for direct execution,
+/// inline caller-transaction execution, or held/outbox relay encoding.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RerunPreparation {
-    /// Run this write, then decode its row with [`decode_rerun_write`].
-    Write(RerunWrite),
-    /// The rerun ends with this answer; nothing is written.
-    Refused(RerunRefusal),
-    /// The new task's retention class has no class row: a precondition of
-    /// the call (Python raises `ValueError`). Nothing is written.
-    ClassNotRegistered { class_key: String },
-    /// The database records another client family, or none: a precondition
-    /// of the call. Nothing is written.
-    ClientFamilyMismatch {
-        stored: RecordedFamily,
-        own: ClientFamily,
-    },
-    /// The family row holds a value that is not a client family: corrupt
-    /// stored data, not retryable. Nothing is written.
-    UnknownStoredFamily(UnknownStoredFamily),
-    /// The idempotency key is not valid (Python raises `ValueError`).
-    /// Nothing is written.
-    IdempotencyKeyRefused(IdempotencyKeyError),
-    /// The stored retry list of the source names the custom code `retry_code`,
-    /// and the task `task_name` of the calling app does not declare it.
-    /// Nothing is written.
-    RetryCodeNotDeclared {
-        task_name: String,
-        retry_code: String,
-    },
-    /// The stored retry list of the source names a custom code, and the
-    /// calling app does not register the task `task_name`. Nothing is
-    /// written.
-    TaskNotRegistered { task_name: String },
-    /// The task id source refused to mint (the millisecond clock is outside
-    /// the 48-bit range; Python raises `ValueError`). Nothing is written.
-    MintRefused(Uuid7Error),
+pub struct PreparedTaskRerun {
+    pub command_id: Uuid,
+    pub source_retention_class_id: i16,
+    pub lineage: RerunLineage,
+    pub send: PreparedTaskSend,
+    pub operator_reason: String,
 }
 
-/// The outcome of a rerun write.
+/// Result of pure rerun preparation against a loaded [`RerunSourceSnapshot`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RerunWriteOutcome {
-    /// The new task exists (this write, or this write already run in the
-    /// caller's transaction).
-    Enqueued {
-        new_task_id: Uuid,
-        source_task_id: Uuid,
-        rerun_root_task_id: Uuid,
-    },
-    /// The idempotency key holds this rerun command already, as `existing_task_id`.
-    KeyReplay { existing_task_id: Uuid },
-    /// The idempotency key holds another command (the source's own included),
-    /// as `owner_task_id`.
-    KeyConflict { task_id: Uuid, owner_task_id: Uuid },
+pub enum PrepareTaskRerunOutcome {
+    Ready(Box<PreparedTaskRerun>),
+    Refused(TaskRerunRefusal),
 }
 
-impl From<RerunWriteOutcome> for RerunOutcome {
-    fn from(outcome: RerunWriteOutcome) -> Self {
-        match outcome {
-            RerunWriteOutcome::Enqueued {
-                new_task_id,
-                source_task_id,
-                rerun_root_task_id,
-            } => RerunOutcome::Enqueued {
-                new_task_id,
-                source_task_id,
-                rerun_root_task_id,
-            },
-            RerunWriteOutcome::KeyReplay { existing_task_id } => {
-                RerunOutcome::KeyReplay { existing_task_id }
-            }
-            RerunWriteOutcome::KeyConflict {
-                task_id,
-                owner_task_id,
-            } => RerunOutcome::KeyConflict {
-                source_task_id: task_id,
-                owner_task_id,
-            },
-        }
-    }
-}
-
-/// A row that does not fit its statement: a defect of the adapter that read
-/// it, or a row outside the function's contract. The same row meets it
-/// again, so it is not retryable.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum RerunRowError {
+/// Errors produced by 0.9.0 task rerun operations.
+#[derive(Debug, thiserror::Error)]
+pub enum TaskRerunError {
+    #[error(
+        "operator_reason of {actual_bytes} bytes must be 1..={OPERATOR_REASON_MAXIMUM} UTF-8 bytes"
+    )]
+    InvalidOperatorReason { actual_bytes: usize },
+    #[error("rerun command_id {command_id} must be a valid client UUIDv7")]
+    InvalidCommandId { command_id: Uuid },
     #[error(transparent)]
-    Row(#[from] CallerRowRefused),
-    #[error("statement `{statement}` returned NULL in column `{column}`, which its function sets")]
-    NullColumn {
+    Validation(#[from] SendValidationError),
+    #[error(transparent)]
+    Read(#[from] TaskReadError),
+    #[error(transparent)]
+    Send(#[from] crate::broker::enqueue_task::SendTaskError),
+    #[error(transparent)]
+    Outbox(#[from] crate::broker::outbox::OutboxError),
+    #[error(transparent)]
+    Broker(#[from] BrokerError),
+    #[error("commit reply for `{statement}` was lost; repeat with the same command_id: {source}")]
+    OutcomeUnknown {
         statement: &'static str,
-        column: &'static str,
+        source: StatementFailure,
     },
+    #[error("corrupt rerun command record: {reason}")]
+    CorruptCommandRecord { reason: String },
 }
 
-/// The source read of a rerun as a caller statement: `$1` the source task
-/// id, `$2` the retention class key of the new task (Python
-/// `_RERUN_SOURCE_SQL`). Reads only; the detail reader keeps ACCESS SHARE
-/// on the source leaf until the caller's transaction ends. Pure.
-pub fn rerun_read(command: &RerunCommand, policy: &RerunEnqueuePolicy) -> CallerStatement {
-    CallerStatement::new(
-        &RERUN_SOURCE_READ,
-        vec![
-            StatementValue::Uuid(command.source_task_id()),
-            StatementValue::Text(policy.retention_class_key()),
-        ],
-        &RERUN_READ_COLUMNS,
-    )
-    .expect("the source read declares a uuid and a text parameter")
-}
-
-/// The origin of a history row: each value that the history CHECK
-/// `horsies_task_history_task_origin_known` admits (a driver turn does not
-/// reach history). Only a `Plain` row can keep a rerun input.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum HistoryOrigin {
-    Plain,
-    GraphNode,
-    RunAction,
-    RunReaction,
-    QueuedStep,
-}
-
-/// The stored origin of a history row is not a value of the history CHECK.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct UnknownHistoryOrigin {
-    text: String,
-}
-
-impl std::fmt::Display for UnknownHistoryOrigin {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            formatter,
-            "task_origin '{}' is not PLAIN, GRAPH_NODE, RUN_ACTION, RUN_REACTION or QUEUED_STEP",
-            self.text,
-        )
-    }
-}
-
-impl HistoryOrigin {
-    /// Decodes the stored text. Any other text is an error that names it.
-    fn parse(text: &str) -> Result<Self, UnknownHistoryOrigin> {
-        match text {
-            "PLAIN" => Ok(Self::Plain),
-            "GRAPH_NODE" => Ok(Self::GraphNode),
-            "RUN_ACTION" => Ok(Self::RunAction),
-            "RUN_REACTION" => Ok(Self::RunReaction),
-            "QUEUED_STEP" => Ok(Self::QueuedStep),
-            other => Err(UnknownHistoryOrigin {
-                text: other.to_owned(),
-            }),
-        }
-    }
-}
-
-/// The facts of a history source that the rerun decides on and copies
-/// (Python `RerunSource`).
-struct RerunSource {
-    task_id: Uuid,
-    task_name: String,
-    queue_name: String,
-    priority: i32,
-    max_retries: i32,
-    status: TaskStatus,
-    task_origin: HistoryOrigin,
-    rerun_root_task_id: Option<Uuid>,
-    rerun_input_disposition: String,
-    rerun_input_version: Option<i16>,
-    rerun_input_digest: Option<Vec<u8>>,
-    rerun_input_inline: Option<Vec<u8>>,
-}
-
-/// What the read's row says before the eligibility ladder.
-enum SourceRead {
-    Refused(RerunRefusal),
-    History(RerunSource),
-}
-
-/// Decide the rerun from the row of `read` (Python `rerun_task_in_async` after its
-/// read): the client family (refused unless it is `own`, and refused as
-/// corrupt when it is not a client family), the class check,
-/// the location, the eligibility (workflow task, completed source), the
-/// input envelope, the stored options, the codes of the stored retry list
-/// against `codes` (the declared custom codes of the calling app's tasks);
-/// then the write with a minted task id, sent at `sent_at`. Pure apart from
-/// the id mint.
-///
-/// Errors: [`RerunRowError`] when the row does not fit the read's columns,
-/// or holds `NULL` where the function always sets a value.
-pub fn prepare_rerun_write(
-    read: &CallerStatement,
-    row: &CallerRow,
-    command: &RerunCommand,
-    policy: &RerunEnqueuePolicy,
-    codes: &RegisteredTaskCodes,
-    own: ClientFamily,
-    sent_at: DateTime<Utc>,
-) -> Result<RerunPreparation, RerunRowError> {
-    Ok(
-        match decide_rerun_source(read, row, command, policy, codes, own)? {
-            SourceDecision::Eligible(eligible) => match mint_task_id() {
-                Ok(new_task_id) => {
-                    RerunPreparation::Write(eligible.enqueue_write(new_task_id, command, sent_at))
-                }
-                Err(refused) => RerunPreparation::MintRefused(refused),
-            },
-            SourceDecision::Refused(refusal) => RerunPreparation::Refused(refusal),
-            SourceDecision::ClassNotRegistered { class_key } => {
-                RerunPreparation::ClassNotRegistered { class_key }
-            }
-            SourceDecision::ClientFamilyMismatch { stored, own } => {
-                RerunPreparation::ClientFamilyMismatch { stored, own }
-            }
-            SourceDecision::UnknownStoredFamily(unknown) => {
-                RerunPreparation::UnknownStoredFamily(unknown)
-            }
-            SourceDecision::IdempotencyKeyRefused(refused) => {
-                RerunPreparation::IdempotencyKeyRefused(refused)
-            }
-            SourceDecision::RetryCodeNotDeclared {
-                task_name,
-                retry_code,
-            } => RerunPreparation::RetryCodeNotDeclared {
-                task_name,
-                retry_code,
-            },
-            SourceDecision::TaskNotRegistered { task_name } => {
-                RerunPreparation::TaskNotRegistered { task_name }
-            }
-        },
-    )
-}
-
-/// What the source columns of a read row decide, before any id is minted:
-/// the eligible rerun, or the answer that ends it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum SourceDecision {
-    /// The source can be rerun: the facts of the new task (boxed: they
-    /// are larger than every other answer).
-    Eligible(Box<EligibleRerun>),
-    /// The rerun ends with this refusal of the source.
-    Refused(RerunRefusal),
-    /// The new task's retention class has no class row.
-    ClassNotRegistered { class_key: String },
-    /// The database records another client family, or none.
-    ClientFamilyMismatch {
-        stored: RecordedFamily,
-        own: ClientFamily,
-    },
-    /// The family row holds a value that is not a client family.
-    UnknownStoredFamily(UnknownStoredFamily),
-    /// The idempotency key is not valid.
-    IdempotencyKeyRefused(IdempotencyKeyError),
-    /// The stored retry list names a custom code that the task does not
-    /// declare.
-    RetryCodeNotDeclared {
-        task_name: String,
-        retry_code: String,
-    },
-    /// The stored retry list names a custom code of a task that the app does
-    /// not register.
-    TaskNotRegistered { task_name: String },
-}
-
-/// Decide the rerun from the source columns of `row`, a row of the
-/// statement `read` (the columns of [`RERUN_READ_COLUMNS`], by name): the
-/// client family (refused unless it is `own`, and refused as corrupt when it
-/// is not a client family), the class check, the location, the eligibility
-/// (workflow task, completed source), the input envelope, the stored
-/// options, and the codes of the stored retry list against `codes`. Pure.
-///
-/// Errors: [`RerunRowError`] when the row does not fit the read's columns,
-/// or holds `NULL` where the function always sets a value.
-pub(crate) fn decide_rerun_source(
-    read: &CallerStatement,
-    row: &CallerRow,
-    command: &RerunCommand,
-    policy: &RerunEnqueuePolicy,
-    codes: &RegisteredTaskCodes,
-    own: ClientFamily,
-) -> Result<SourceDecision, RerunRowError> {
-    let stored = match recorded_family_from(text(row, read, "client_family")?) {
-        Ok(stored) => stored,
-        Err(unknown) => return Ok(SourceDecision::UnknownStoredFamily(unknown)),
-    };
-    match stored {
-        RecordedFamily::Recorded(family) if family == own => {}
-        RecordedFamily::Recorded(_) | RecordedFamily::NotRecorded => {
-            return Ok(SourceDecision::ClientFamilyMismatch { stored, own });
-        }
-    }
-    match required(
-        boolean(row, read, "class_registered")?,
-        read,
-        "class_registered",
-    )? {
-        true => {}
-        false => {
-            return Ok(SourceDecision::ClassNotRegistered {
-                class_key: policy.retention_class_key(),
-            });
-        }
-    }
-    let source = match source_read(read, row, command.source_task_id())? {
-        SourceRead::Refused(refusal) => return Ok(SourceDecision::Refused(refusal)),
-        SourceRead::History(source) => source,
-    };
-    Ok(decide_history_source(source, command, policy, codes))
-}
-
-/// The location of the source and, for a history source, its facts.
-fn source_read(
-    read: &CallerStatement,
-    row: &CallerRow,
-    source_task_id: Uuid,
-) -> Result<SourceRead, RerunRowError> {
-    let location = required(text(row, read, "location")?, read, "location")?;
-    match location.as_str() {
-        "LIVE" => Ok(SourceRead::Refused(RerunRefusal::SourceLive {
-            task_id: source_task_id,
-        })),
-        "ABSENT" => Ok(SourceRead::Refused(absence_of(
-            source_task_id,
-            text(row, read, "absence_reason")?.as_deref(),
-        ))),
-        "HISTORY" => history_source(read, row, source_task_id),
-        other => Ok(SourceRead::Refused(RerunRefusal::SourceCorrupt {
-            task_id: source_task_id,
-            detail: format!(
-                "staged detail returned unknown location {}",
-                python_repr(other)
-            ),
-        })),
-    }
-}
-
-/// The absence of a source, or the corruption of its reason. Pure.
-fn absence_of(source_task_id: Uuid, reason: Option<&str>) -> RerunRefusal {
-    match reason.map(|text| (text, TaskAbsenceReason::parse(text))) {
-        Some((_, Ok(reason))) => RerunRefusal::SourceAbsent {
-            task_id: source_task_id,
-            reason,
-        },
-        Some((text, Err(_))) => RerunRefusal::SourceCorrupt {
-            task_id: source_task_id,
-            detail: absence_reason_refused(source_task_id, &python_repr(text)),
-        },
-        None => RerunRefusal::SourceCorrupt {
-            task_id: source_task_id,
-            detail: absence_reason_refused(source_task_id, "None"),
-        },
-    }
-}
-
-/// Python's text of a stored absence reason that is not a member
-/// (`absence_reason_of`), with the stored value as Python shows it.
-fn absence_reason_refused(source_task_id: Uuid, shown: &str) -> String {
-    format!("absence reason of {source_task_id} is {shown}, which is not a task absence reason")
-}
-
-/// The history source of one read row, or the corruption it carries: the
-/// stored status is read as a [`TaskStatus`], then the attempt snapshot is
-/// decoded (digest first), in Python's order.
-fn history_source(
-    read: &CallerStatement,
-    row: &CallerRow,
-    source_task_id: Uuid,
-) -> Result<SourceRead, RerunRowError> {
-    let task_id = required(uuid(row, read, "task_id")?, read, "task_id")?;
-    let status = required(text(row, read, "status")?, read, "status")?;
-    let Ok(status) = status.parse::<TaskStatus>() else {
-        return Ok(SourceRead::Refused(RerunRefusal::SourceCorrupt {
-            task_id: source_task_id,
-            detail: format!(
-                "history row {task_id} has status {}, which is not a task status",
-                python_repr(&status)
-            ),
-        }));
-    };
-    let attempt_archive_version = required(
-        int2(row, read, "attempt_archive_version")?,
-        read,
-        "attempt_archive_version",
-    )?;
-    let attempt_snapshot = required(
-        bytea(row, read, "attempt_snapshot")?,
-        read,
-        "attempt_snapshot",
-    )?;
-    let attempt_snapshot_digest = required(
-        bytea(row, read, "attempt_snapshot_digest")?,
-        read,
-        "attempt_snapshot_digest",
-    )?;
-    match decode_attempt_snapshot(
-        attempt_archive_version,
-        JSON_UTF8_CODEC,
-        JSON_CONTENT_TYPE,
-        &attempt_snapshot,
-        &attempt_snapshot_digest,
-    ) {
-        Ok(_) => {}
-        Err(error) => {
-            return Ok(SourceRead::Refused(RerunRefusal::SourceCorrupt {
-                task_id: source_task_id,
-                detail: HistoryError::from(error).to_string(),
-            }));
-        }
-    }
-    let task_origin_text = required(text(row, read, "task_origin")?, read, "task_origin")?;
-    let task_origin = match HistoryOrigin::parse(&task_origin_text) {
-        Ok(task_origin) => task_origin,
-        Err(refusal) => {
-            return Ok(SourceRead::Refused(RerunRefusal::SourceCorrupt {
-                task_id: source_task_id,
-                detail: format!("history row {task_id}: {refusal}"),
-            }));
-        }
-    };
-    Ok(SourceRead::History(RerunSource {
-        task_id,
-        task_name: required(text(row, read, "task_name")?, read, "task_name")?,
-        queue_name: required(text(row, read, "queue_name")?, read, "queue_name")?,
-        priority: required(int4(row, read, "priority")?, read, "priority")?,
-        max_retries: required(int4(row, read, "max_retries")?, read, "max_retries")?,
-        status,
-        task_origin,
-        rerun_root_task_id: uuid(row, read, "rerun_root_task_id")?,
-        rerun_input_disposition: required(
-            text(row, read, "rerun_input_disposition")?,
-            read,
-            "rerun_input_disposition",
-        )?,
-        rerun_input_version: int2(row, read, "rerun_input_version")?,
-        rerun_input_digest: bytea(row, read, "rerun_input_digest")?,
-        rerun_input_inline: bytea(row, read, "rerun_input_inline")?,
-    }))
-}
-
-/// The facts of the new task of an eligible source, before its id: the
-/// values that the write of a rerun sends. Frozen once built.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct EligibleRerun {
-    task_name: String,
-    queue_name: String,
-    priority: i32,
-    input: String,
-    options: Option<String>,
-    execution: String,
-    retention_class_key: String,
-    retain_rerun_input: bool,
-    max_retries: i32,
-    fingerprint_version: i16,
-    fingerprint: Vec<u8>,
-    source_task_id: Uuid,
-    rerun_root_task_id: Uuid,
-    key: EnqueueKey,
-}
-
-impl EligibleRerun {
-    /// The task that the rerun copies.
-    pub(crate) fn source_task_id(&self) -> Uuid {
-        self.source_task_id
-    }
-
-    /// The root of the rerun chain of the new task.
-    pub(crate) fn rerun_root_task_id(&self) -> Uuid {
-        self.rerun_root_task_id
-    }
-
-    /// The values of the new task from the task name to the trace id, in the
-    /// order that both writes of a rerun send them: task name, queue name,
-    /// priority, input, task options, execution, retention class key, retain
-    /// rerun input, max retries, good until, sent at, fingerprint version,
-    /// fingerprint, source task id, root task id, key kind, key digest, key
-    /// scope version, key window in microseconds, trace kind, trace carrier
-    /// text, trace id. Pure.
-    pub(crate) fn task_values(
-        &self,
-        command: &RerunCommand,
-        sent_at: DateTime<Utc>,
-    ) -> Vec<StatementValue> {
-        let (key_kind, key_scope_version, key_window_micros) = self.key.columns();
-        let (trace_kind, trace_carrier, trace_id) = command.trace().columns();
-        vec![
-            StatementValue::Text(self.task_name.clone()),
-            StatementValue::Text(self.queue_name.clone()),
-            StatementValue::Int4(self.priority),
-            StatementValue::Text(self.input.clone()),
-            optional_text(self.options.clone()),
-            StatementValue::Text(self.execution.clone()),
-            StatementValue::Text(self.retention_class_key.clone()),
-            StatementValue::Bool(self.retain_rerun_input),
-            StatementValue::Int4(self.max_retries),
-            optional_instant(command.good_until()),
-            StatementValue::Timestamptz(sent_at),
-            StatementValue::Int2(self.fingerprint_version),
-            StatementValue::Bytea(self.fingerprint.clone()),
-            StatementValue::Uuid(self.source_task_id),
-            StatementValue::Uuid(self.rerun_root_task_id),
-            StatementValue::Text(key_kind.to_owned()),
-            self.key
-                .digest()
-                .map_or(StatementValue::Null(CallerType::Bytea), |digest| {
-                    StatementValue::Bytea(digest.to_vec())
-                }),
-            key_scope_version.map_or(StatementValue::Null(CallerType::Int2), StatementValue::Int2),
-            key_window_micros.map_or(StatementValue::Null(CallerType::Int8), StatementValue::Int8),
-            StatementValue::Text(trace_kind.to_owned()),
-            trace_carrier.map_or(StatementValue::Null(CallerType::Text), |text| {
-                StatementValue::Text(text.to_owned())
-            }),
-            trace_id.map_or(StatementValue::Null(CallerType::Bytea), |id| {
-                StatementValue::Bytea(id.to_vec())
-            }),
-        ]
-    }
-
-    /// The write of the rerun as the task `new_task_id`
-    /// (`horsies_enqueue_task` with the lineage `RERUN`), sent at
-    /// `sent_at`. Pure.
-    fn enqueue_write(
-        self,
-        new_task_id: Uuid,
-        command: &RerunCommand,
-        sent_at: DateTime<Utc>,
-    ) -> RerunWrite {
-        let mut values = vec![StatementValue::Uuid(new_task_id)];
-        values.extend(self.task_values(command, sent_at));
-        values.push(StatementValue::Int4(RELEASE_LINE.as_sql()));
-        let statement = CallerStatement::new(&RERUN_ENQUEUE, values, &RERUN_WRITE_COLUMNS)
-            .expect("the rerun write values follow the declared parameters of its statement");
-        RerunWrite {
-            statement,
-            new_task_id,
-            source_task_id: self.source_task_id,
-            rerun_root_task_id: self.rerun_root_task_id,
-        }
-    }
-}
-
-/// The eligibility ladder of a history source (Python `rerun_task_in_async`
-/// after `read_rerun_source`): the facts of the new task, or the answer
-/// that ends the rerun. Pure.
-fn decide_history_source(
-    source: RerunSource,
-    command: &RerunCommand,
-    policy: &RerunEnqueuePolicy,
-    codes: &RegisteredTaskCodes,
-) -> SourceDecision {
-    let source_task_id = command.source_task_id();
-    match source.task_origin {
-        HistoryOrigin::Plain => {}
-        HistoryOrigin::GraphNode
-        | HistoryOrigin::RunAction
-        | HistoryOrigin::RunReaction
-        | HistoryOrigin::QueuedStep => {
-            return SourceDecision::Refused(RerunRefusal::NotEligible {
-                task_id: source_task_id,
-                reason: NotEligibleReason::NotAPlainTask,
-            });
-        }
-    }
-    if source.status == TaskStatus::Completed {
-        return SourceDecision::Refused(RerunRefusal::NotEligible {
-            task_id: source_task_id,
-            reason: NotEligibleReason::CompletedSource,
+/// Validates `operator_reason` (`1..=OPERATOR_REASON_MAXIMUM = 1,024` UTF-8 bytes).
+pub fn validate_operator_reason(reason: &str) -> Result<(), TaskRerunError> {
+    if reason.is_empty() || reason.len() > OPERATOR_REASON_MAXIMUM {
+        return Err(TaskRerunError::InvalidOperatorReason {
+            actual_bytes: reason.len(),
         });
-    }
-    if source.rerun_input_disposition != "INLINE" {
-        return SourceDecision::Refused(RerunRefusal::InputUnavailable {
-            task_id: source_task_id,
-            disposition: source.rerun_input_disposition,
-        });
-    }
-    let (Some(version), Some(payload), Some(digest)) = (
-        source.rerun_input_version,
-        source.rerun_input_inline.as_deref(),
-        source.rerun_input_digest.as_deref(),
-    ) else {
-        return input_corrupt(
-            source_task_id,
-            "inline disposition with an incomplete envelope",
-        );
-    };
-    let framed = match decode_framed_rerun_input(version, payload, digest) {
-        Ok(decoded) => decoded,
-        Err(InputEnvelopeDecodeError::VersionUnknown(version)) => {
-            return input_corrupt(
-                source_task_id,
-                &format!("unknown input-envelope version {version}"),
-            );
-        }
-        Err(InputEnvelopeDecodeError::Corrupt(detail)) => {
-            return input_corrupt(source_task_id, &detail);
-        }
-    };
-    let root_task_id = source.rerun_root_task_id.unwrap_or(source.task_id);
-    // The rerun runs with the execution class of the stored request; stored
-    // options or input that the send rules refuse are corrupt input.
-    let facts = match prepare_enqueue_facts_with_lineage(
-        &source.task_name,
-        &source.queue_name,
-        source.priority,
-        &framed.input,
-        command.good_until(),
-        None,
-        framed.options.as_deref(),
-        Some(policy.retention_class_key().as_str()),
-        policy.retain_rerun_input(),
-        command.idempotency_key(),
-        Some(source.task_id),
-        Some(root_task_id),
-    ) {
-        Ok(facts) => facts,
-        Err(EnqueuePreparationError::Idempotency(refused)) => {
-            return SourceDecision::IdempotencyKeyRefused(refused);
-        }
-        Err(EnqueuePreparationError::InvalidExecution(invalid)) => {
-            return input_corrupt(
-                source_task_id,
-                &format!("stored task options: {}", invalid.detail),
-            );
-        }
-        Err(
-            other @ (EnqueuePreparationError::StrictJson { .. }
-            | EnqueuePreparationError::Json { .. }
-            | EnqueuePreparationError::OptionsIntegerOutOfRange
-            | EnqueuePreparationError::InvalidTaskOptions
-            | EnqueuePreparationError::Fingerprint(_)),
-        ) => {
-            return input_corrupt(source_task_id, &format!("stored input: {other}"));
-        }
-    };
-    match check_retry_codes(&source.task_name, framed.options.as_deref(), codes) {
-        Ok(()) => {}
-        Err(RetryCodeRefusal::NotDeclared { code }) => {
-            return SourceDecision::RetryCodeNotDeclared {
-                task_name: source.task_name,
-                retry_code: code,
-            };
-        }
-        Err(RetryCodeRefusal::TaskNotRegistered) => {
-            return SourceDecision::TaskNotRegistered {
-                task_name: source.task_name,
-            };
-        }
-    }
-    // The policy was checked at construction (`validate_reservation_window`):
-    // above zero, at most `IDEMPOTENCY_WINDOW_MAX_DAYS` (30 days), a whole
-    // number of microseconds, so it is a key horizon.
-    let window = policy
-        .reservation_window()
-        .num_microseconds()
-        .and_then(|micros| u64::try_from(micros).ok())
-        .and_then(|micros| KeyHorizon::from_micros(micros).ok())
-        .expect("a checked reservation window is a key horizon");
-    let key = match facts.idempotency_key_digest {
-        Some(digest) => EnqueueKey::Keyed {
-            digest,
-            horizon: window,
-        },
-        None => EnqueueKey::Unkeyed,
-    };
-    SourceDecision::Eligible(Box::new(EligibleRerun {
-        task_name: source.task_name,
-        queue_name: source.queue_name,
-        priority: source.priority,
-        input: framed.input,
-        options: framed.options,
-        execution: facts.execution.as_str().to_owned(),
-        retention_class_key: facts.retention_class_key,
-        retain_rerun_input: facts.retain_rerun_input,
-        max_retries: source.max_retries,
-        fingerprint_version: facts.command_fingerprint_version,
-        fingerprint: facts.command_fingerprint.to_vec(),
-        source_task_id: source.task_id,
-        rerun_root_task_id: root_task_id,
-        key,
-    }))
-}
-
-/// Why the stored retry list of a source does not pass
-/// [`check_retry_codes`].
-enum RetryCodeRefusal {
-    /// The app registers the task, and the task does not declare the custom
-    /// code `code`.
-    NotDeclared { code: String },
-    /// The list names a custom code, and the app does not register the task.
-    TaskNotRegistered,
-}
-
-/// Check the codes of the stored retry list in `options` against the
-/// declared custom codes of the calling app. Pure.
-///
-/// A built-in code passes for every task. A custom code passes when the app
-/// registers the task `task_name` and the task declares the code. Options
-/// with no retry policy hold no list to check, and neither does a policy
-/// that does not fit its rule: the worker refuses that policy when it runs
-/// the task (`WORKER_SERIALIZATION_ERROR`).
-///
-/// Errors: [`RetryCodeRefusal`] for the first custom code of the list that
-/// does not pass.
-fn check_retry_codes(
-    task_name: &str,
-    options: Option<&str>,
-    codes: &RegisteredTaskCodes,
-) -> Result<(), RetryCodeRefusal> {
-    let rule = match read_stored_options(options) {
-        StoredOptions::Readable {
-            retry: StoredRetry::Policy(rule),
-            ..
-        } => rule,
-        StoredOptions::Readable {
-            retry: StoredRetry::NoPolicy | StoredRetry::Invalid { .. },
-            ..
-        }
-        | StoredOptions::Unreadable { .. } => return Ok(()),
-    };
-    let declared = codes.of(task_name);
-    for code in rule.retry_for() {
-        match (BuiltInTaskCode::parse(code), declared) {
-            (Some(_), _) => {}
-            (None, DeclaredCodes::Registered { custom }) if custom.get(code).is_some() => {}
-            (None, DeclaredCodes::Registered { .. }) => {
-                return Err(RetryCodeRefusal::NotDeclared { code: code.clone() });
-            }
-            (None, DeclaredCodes::TaskNotRegistered) => {
-                return Err(RetryCodeRefusal::TaskNotRegistered);
-            }
-        }
     }
     Ok(())
 }
 
-fn input_corrupt(task_id: Uuid, detail: &str) -> SourceDecision {
-    SourceDecision::Refused(RerunRefusal::InputCorrupt {
-        task_id,
-        detail: detail.to_owned(),
-    })
-}
-
-fn optional_text(value: Option<String>) -> StatementValue {
-    match value {
-        Some(text) => StatementValue::Text(text),
-        None => StatementValue::Null(CallerType::Text),
+/// Pure eligibility evaluation, input re-framing, and pre-codec rerun digest
+/// derivation from a loaded [`RerunSourceSnapshot`].
+pub fn prepare_task_rerun_from_source(
+    request: &TaskRerunRequest,
+    source: RerunSourceSnapshot,
+    config: &PrepareSendConfig<'_>,
+) -> Result<PrepareTaskRerunOutcome, TaskRerunError> {
+    if !config.sends_and_starts_enabled {
+        return Err(SendValidationError::SendsAndStartsTurnedOff.into());
     }
-}
+    validate_operator_reason(&request.operator_reason)?;
 
-fn optional_instant(value: Option<DateTime<Utc>>) -> StatementValue {
-    match value {
-        Some(instant) => StatementValue::Timestamptz(instant),
-        None => StatementValue::Null(CallerType::Timestamptz),
-    }
-}
-
-/// The outcome of the row of `write` (Python `_rerun_write_outcome` after
-/// `read_enqueue_outcome`). Pure.
-///
-/// Panics on an outcome outside the function's set, and on
-/// `PAYLOAD_MISMATCH` or `CONFLICT_UNVERIFIABLE`: the task id was minted for
-/// this write, so no other row can hold it; either answer is a defect of the
-/// id mint or of the function.
-///
-/// Errors: [`RerunRowError`] when the row does not fit the write's columns.
-pub fn decode_rerun_write(
-    write: &RerunWrite,
-    row: &CallerRow,
-) -> Result<RerunWriteOutcome, RerunRowError> {
-    let statement = write.statement();
-    let outcome = required(text(row, statement, "outcome")?, statement, "outcome")?;
-    let answering_task_id = required(uuid(row, statement, "task_id")?, statement, "task_id")?;
-    let written = match decode_enqueue_outcome(&outcome, answering_task_id) {
-        Ok(written) => written,
-        Err(defect) => panic!(
-            "statement `{}` returned a row outside the enqueue contract: {defect}",
-            statement.name(),
-        ),
+    let command_id = match request.command_id {
+        Some(id) => {
+            if !is_client_uuid7(id) {
+                return Err(TaskRerunError::InvalidCommandId { command_id: id });
+            }
+            id
+        }
+        None => mint_task_id().map_err(SendValidationError::from)?,
     };
-    Ok(rerun_write_outcome(
-        written,
-        write.new_task_id,
-        write.source_task_id,
-        write.rerun_root_task_id,
-    ))
-}
 
-/// The rerun outcome of the write of `new_task_id`. Pure.
-///
-/// `SAME_COMMAND` is the write of this id that already ran in the caller's
-/// transaction: the rerun is enqueued.
-///
-/// Panics on `PAYLOAD_MISMATCH` and `CONFLICT_UNVERIFIABLE`: `new_task_id`
-/// was minted for this write, so no other row can hold it.
-fn rerun_write_outcome(
-    written: EnqueueTaskOutcome,
-    new_task_id: Uuid,
-    source_task_id: Uuid,
-    rerun_root_task_id: Uuid,
-) -> RerunWriteOutcome {
-    match written {
-        EnqueueTaskOutcome::Inserted | EnqueueTaskOutcome::SameCommand => {
-            RerunWriteOutcome::Enqueued {
-                new_task_id,
-                source_task_id,
-                rerun_root_task_id,
+    let new_task_run_id = match request.new_task_run_id {
+        Some(id) => {
+            if !is_client_uuid7(id) {
+                return Err(SendValidationError::InvalidTaskRunId { id }.into());
+            }
+            id
+        }
+        None => command_id,
+    };
+
+    let (run, end, decoded_input) = match source {
+        RerunSourceSnapshot::Live {
+            source_task_run_id,
+            state_code,
+        } => {
+            return Ok(PrepareTaskRerunOutcome::Refused(
+                TaskRerunRefusal::SourceNotEnded {
+                    source_task_run_id,
+                    state_code,
+                },
+            ));
+        }
+        RerunSourceSnapshot::Absent {
+            source_task_run_id,
+            reason,
+        } => {
+            return Ok(PrepareTaskRerunOutcome::Refused(
+                TaskRerunRefusal::SourceAbsent {
+                    source_task_run_id,
+                    reason,
+                },
+            ));
+        }
+        RerunSourceSnapshot::Ended {
+            run,
+            end,
+            decoded_input,
+        } => (run, end, decoded_input),
+    };
+
+    if end.outcome == RunEndKind::Completed {
+        return Ok(PrepareTaskRerunOutcome::Refused(
+            TaskRerunRefusal::SourceCompleted {
+                source_task_run_id: run.task_run_id,
+            },
+        ));
+    }
+
+    let plain_input = match &request.input_override {
+        Some(bytes) => bytes.clone(),
+        None => match decoded_input {
+            Some(DecodedValue::Decoded(bytes)) => bytes,
+            Some(DecodedValue::Erased(erased)) => {
+                return Ok(PrepareTaskRerunOutcome::Refused(
+                    TaskRerunRefusal::SourceInputErased {
+                        source_task_run_id: run.task_run_id,
+                        erased,
+                    },
+                ));
+            }
+            None => {
+                return Err(TaskRerunError::CorruptCommandRecord {
+                    reason: "missing decoded source input when input_override is None".to_owned(),
+                });
+            }
+        },
+    };
+
+    let queue_override = request
+        .queue_override
+        .clone()
+        .or_else(|| run.queue_name.clone());
+    if let Some(queue) = &queue_override {
+        if queue.is_empty() || queue.len() > QUEUE_NAME_MAX_BYTES {
+            return Err(SendValidationError::InvalidQueueName {
+                name: queue.clone(),
+            }
+            .into());
+        }
+    }
+
+    let priority = request.priority.unwrap_or(run.priority);
+    if !(1..=100).contains(&priority) {
+        return Err(SendValidationError::PriorityOutOfRange { priority }.into());
+    }
+
+    let max_attempts = request.max_attempts.unwrap_or(run.max_attempts);
+    if !(i16::try_from(MAX_ATTEMPTS_MIN).unwrap_or(1)
+        ..=i16::try_from(MAX_ATTEMPTS_MAX).unwrap_or(i16::MAX))
+        .contains(&max_attempts)
+    {
+        return Err(SendValidationError::MaxAttemptsOutOfRange { max_attempts }.into());
+    }
+
+    if request.retention_class_id <= 0 {
+        return Err(SendValidationError::InvalidRetentionClassId {
+            retention_class_id: request.retention_class_id,
+        }
+        .into());
+    }
+
+    if let TaskSendDue::AfterDelay(delay) = request.due {
+        if chrono::Duration::from_std(delay).is_err() {
+            return Err(SendValidationError::DueTimeOverMaximum {
+                delay_secs: delay.as_secs(),
+            }
+            .into());
+        }
+    }
+
+    if let Some(deadline) = request.deadline {
+        match deadline {
+            TaskSendDeadline::AfterDue { duration, .. } => {
+                if duration.is_zero() {
+                    return Err(SendValidationError::DeadlineNotAfterDueTime.into());
+                }
+            }
+            TaskSendDeadline::At { instant, .. } => {
+                if let TaskSendDue::At(due_at) = request.due {
+                    if instant <= due_at {
+                        return Err(SendValidationError::DeadlineNotAfterDueTime.into());
+                    }
+                }
             }
         }
-        EnqueueTaskOutcome::KeyReplay { holder } => RerunWriteOutcome::KeyReplay {
-            existing_task_id: holder,
+    }
+
+    // Trace comes ONLY from the caller's rerun span, never from source.
+    if let Some(trace) = &request.trace {
+        if trace.trace_carrier.len() > TRACE_CARRIER_MAXIMUM {
+            return Err(SendValidationError::TraceCarrierTooLarge {
+                actual_bytes: trace.trace_carrier.len(),
+                limit_bytes: TRACE_CARRIER_MAXIMUM,
+            }
+            .into());
+        }
+    }
+
+    let sent_at = request
+        .sent_at
+        .or_else(|| uuid7_birth_at(new_task_run_id))
+        .unwrap_or_else(Utc::now);
+
+    let lineage = RerunLineage {
+        rerun_of_task_run_id: run.task_run_id,
+        rerun_root_task_run_id: run.chain_root_id(),
+    };
+
+    // Build an ephemeral TaskSendItem only to derive the exact canonical options fingerprint.
+    let fp_item = TaskSendItem {
+        task_run_id: Some(new_task_run_id),
+        task_name: run.task_name.clone(),
+        queue_override: queue_override.clone(),
+        priority,
+        max_attempts,
+        retention_class_id: request.retention_class_id,
+        plain_input: Vec::new(),
+        due: request.due,
+        deadline: request.deadline,
+        once: request.once.clone(),
+        declared_run_limit: request.declared_run_limit.clone(),
+        trace: None,
+        sent_at: Some(sent_at),
+    };
+    let options_fp = encode_send_options_fingerprint(&fp_item);
+    let request_digest = task_rerun_request_digest(
+        &run.task_name,
+        &plain_input,
+        &options_fp,
+        lineage.rerun_of_task_run_id,
+        lineage.rerun_root_task_run_id,
+    );
+
+    // Optional Once(key, keep) / Once.forever(key): digest plain key, then encode key_text.
+    let once = match &request.once {
+        None => None,
+        Some(once) => {
+            let plain_len = once.key.len();
+            if plain_len == 0 || plain_len > KEY_TEXT_PLAIN_MAXIMUM {
+                return Err(SendValidationError::InvalidKey {
+                    actual_bytes: plain_len,
+                }
+                .into());
+            }
+            let keep = KeyKeepWindow::from_send_once(once).map_err(|err| match err {
+                KeyKeepWindowError::MicrosOverflow
+                | KeyKeepWindowError::NotWholeMicroseconds { .. } => {
+                    SendValidationError::KeyWindowOutOfRange {
+                        keep_secs: once.keep_secs.unwrap_or(u64::MAX),
+                    }
+                }
+            })?;
+            let key_digest = task_key_digest(&run.task_name, &once.key);
+            let key_ctx = CodecContext::new(CodecRole::KeyText, new_task_run_id);
+            let encoded_key_text = encode_stored_bytes(
+                config.codec,
+                once.key.as_bytes(),
+                &key_ctx,
+                Some(KEY_TEXT_STORED_MAXIMUM),
+            )
+            .map_err(|err| match err {
+                ValueCodecError::KeyTextTooLong { actual, .. }
+                | ValueCodecError::StoredSizeExceeded { actual, .. } => {
+                    SendValidationError::InvalidKey {
+                        actual_bytes: actual,
+                    }
+                }
+                other => SendValidationError::ValueCodecRefused {
+                    item_index: 0,
+                    source: other,
+                },
+            })?;
+            Some(PreparedOnceKey {
+                key_digest,
+                encoded_key_text,
+                keep_micros: keep.micros_as_i64(),
+            })
+        }
+    };
+
+    // Re-encode plain input under the NEW rerun's task_run_id codec context.
+    let effective_limit = config.stored_value_limit.min(STORED_VALUE_MAXIMUM as usize);
+    let input_ctx = CodecContext::new(CodecRole::Input, new_task_run_id);
+    let encoded_input = encode_stored_bytes(
+        config.codec,
+        &plain_input,
+        &input_ctx,
+        Some(effective_limit),
+    )
+    .map_err(|err| match err {
+        ValueCodecError::StoredSizeExceeded { actual, limit, .. } => {
+            SendValidationError::ValueOverRegisteredLimit {
+                item_index: 0,
+                actual_bytes: actual,
+                limit_bytes: limit,
+            }
+        }
+        other => SendValidationError::ValueCodecRefused {
+            item_index: 0,
+            source: other,
         },
-        EnqueueTaskOutcome::KeyConflict { owner } => RerunWriteOutcome::KeyConflict {
-            task_id: source_task_id,
-            owner_task_id: owner,
+    })?;
+
+    let send = PreparedTaskSend {
+        task_run_id: new_task_run_id,
+        task_name: run.task_name,
+        queue_override,
+        priority,
+        max_attempts,
+        retention_class_id: request.retention_class_id,
+        request_digest,
+        encoded_input,
+        sent_at,
+        due: request.due,
+        deadline: request.deadline,
+        once,
+        declared_run_limit: request.declared_run_limit.clone(),
+        trace: request.trace.clone(),
+    };
+
+    Ok(PrepareTaskRerunOutcome::Ready(Box::new(
+        PreparedTaskRerun {
+            command_id,
+            source_retention_class_id: run.retention_class_id,
+            lineage,
+            send,
+            operator_reason: request.operator_reason.clone(),
         },
-        EnqueueTaskOutcome::PayloadMismatch | EnqueueTaskOutcome::ConflictUnverifiable => panic!(
-            "the rerun write of the minted task id {new_task_id} answered {written:?}: \
-             no other row can hold a minted id"
-        ),
-    }
+    )))
 }
-
-/// `value` when the function set it, else [`RerunRowError::NullColumn`].
-fn required<T>(
-    value: Option<T>,
-    statement: &CallerStatement,
-    column: &'static str,
-) -> Result<T, RerunRowError> {
-    value.ok_or(RerunRowError::NullColumn {
-        statement: statement.name(),
-        column,
-    })
-}
-
-fn unreachable_type(column: &str, value: &StatementValue) -> ! {
-    unreachable!("`CallerRow::value` checked the type of column `{column}`, and it holds {value:?}")
-}
-
-fn text(
-    row: &CallerRow,
-    statement: &CallerStatement,
-    column: &'static str,
-) -> Result<Option<String>, CallerRowRefused> {
-    match row.value(statement, column)? {
-        StatementValue::Text(value) => Ok(Some(value.clone())),
-        StatementValue::Null(_) => Ok(None),
-        other => unreachable_type(column, other),
-    }
-}
-
-fn boolean(
-    row: &CallerRow,
-    statement: &CallerStatement,
-    column: &'static str,
-) -> Result<Option<bool>, CallerRowRefused> {
-    match row.value(statement, column)? {
-        StatementValue::Bool(value) => Ok(Some(*value)),
-        StatementValue::Null(_) => Ok(None),
-        other => unreachable_type(column, other),
-    }
-}
-
-fn int2(
-    row: &CallerRow,
-    statement: &CallerStatement,
-    column: &'static str,
-) -> Result<Option<i16>, CallerRowRefused> {
-    match row.value(statement, column)? {
-        StatementValue::Int2(value) => Ok(Some(*value)),
-        StatementValue::Null(_) => Ok(None),
-        other => unreachable_type(column, other),
-    }
-}
-
-fn int4(
-    row: &CallerRow,
-    statement: &CallerStatement,
-    column: &'static str,
-) -> Result<Option<i32>, CallerRowRefused> {
-    match row.value(statement, column)? {
-        StatementValue::Int4(value) => Ok(Some(*value)),
-        StatementValue::Null(_) => Ok(None),
-        other => unreachable_type(column, other),
-    }
-}
-
-fn uuid(
-    row: &CallerRow,
-    statement: &CallerStatement,
-    column: &'static str,
-) -> Result<Option<Uuid>, CallerRowRefused> {
-    match row.value(statement, column)? {
-        StatementValue::Uuid(value) => Ok(Some(*value)),
-        StatementValue::Null(_) => Ok(None),
-        other => unreachable_type(column, other),
-    }
-}
-
-fn bytea(
-    row: &CallerRow,
-    statement: &CallerStatement,
-    column: &'static str,
-) -> Result<Option<Vec<u8>>, CallerRowRefused> {
-    match row.value(statement, column)? {
-        StatementValue::Bytea(value) => Ok(Some(value.clone())),
-        StatementValue::Null(_) => Ok(None),
-        other => unreachable_type(column, other),
-    }
-}
-
-#[cfg(test)]
-mod tests;

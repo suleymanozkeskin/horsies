@@ -1,319 +1,2540 @@
-//! The broker's reads of the staged history functions on the statement
-//! layer: the result read and the detail read.
+//! 0.9.0 leaf-named task reads, monotonic retention-loss absence classification,
+//! attempt history reads, `ValueCodec` decoding with `ValueErased`, and bounded
+//! keyset-paginated task run listings.
 //!
-//! The SQL text and the decoding are those of `core::history::reads`
-//! (`task_result_sql`, `task_detail_sql`, `decode_result_row`,
-//! `history_detail_from_wire`); only how the statements run differs. Each
-//! read checks out one connection of the given pool with
-//! `CheckoutClass::Batch` (broker reads are never reserved work) and runs
-//! its statements on it one by one, in autocommit.
+//! Critical query-plan invariant:
+//! - Every by-id query against a partitioned task fact leaf table
+//!   (`horsies_task_runs_<leaf>`, `horsies_task_run_ends_<leaf>`,
+//!   `horsies_task_run_superseded_attempts_<leaf>`) names BOTH primary-key
+//!   columns (`(id, retention_class_id)` or `(task_run_id, retention_class_id)`)
+//!   so `plan_cache_mode = force_generic_plan` always picks an index scan on an
+//!   unanalyzed leaf and never falls back to a sequential scan.
+//! - Multi-table by-id reads execute inside one `REPEATABLE READ` snapshot with
+//!   savepoint-guarded leaf probes so missing leaves (`42P01`) never abort the
+//!   outer snapshot across multiple candidate retention classes.
+//! - On miss, `horsies_partition_ranges` is queried in a fresh post-probe
+//!   snapshot so any concurrent purge (`purged_at IS NOT NULL`) or drop
+//!   (`state IN (3, 4, 5)` / `42P01`) monotonically produces
+//!   [`TaskAbsenceReason::RunDroppedByRetention`].
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::LazyLock;
+use std::collections::HashSet;
 
+use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use crate::broker::claims::{is_undefined_table, retention_leaf_name, RetentionClassMeta};
 use crate::broker::core_rows::{
-    checkout_batch, column, first_row, one_row, query_on, scalar, RowDecodeError, StatementLog,
+    checkout_batch, column, first_row, query_in, query_on, query_unnamed_in, roll_back,
+    RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
-use crate::core::history::errors::HistoryError;
-use crate::core::history::reads::detail::{
-    history_detail_from_wire, task_detail_sql, HistoryDetailWireRow, TaskAbsenceReason,
-    TaskDetailResult, TASK_ABSENCE_REASON_SQL,
+use crate::broker::output_chunks::{
+    read_output_chunks, OutputChunkError, ReadOutputChunksRequest, ReadOutputOutcome,
 };
-use crate::core::history::reads::result::{
-    decode_result_row, task_result_function_signature, task_result_sql, ResultWireRow,
-    TaskResultRead, FUNCTION_PUBLISHED_SQL, UNDEFINED_FUNCTION,
+use crate::broker::published_values::{
+    read_all_published_values, read_published_value, PublishedValueError,
+    ReadAllPublishedValuesOutcome, ReadPublishedValueOutcome,
+};
+use crate::broker::registries::RetentionFamily;
+use crate::catalog::{AttemptEndedBy, RunEndKind, TaskRunStateCode};
+use crate::core::defaults::LIVE_SCAN_MAXIMUM;
+use crate::core::history::identity::uuid7::{is_client_uuid7, is_engine_uuid8};
+use crate::core::history::reads::{
+    classify_covering_ranges, DecodedValue, LiveAttemptFacts, PageRequestError,
+    RangeAbsenceObservation, TaskAbsenceReason, TaskAttemptEntryStatus, TaskAttemptsRead,
+    TaskEndRead, TaskInputRead, TaskListCursor, TaskListEntry, TaskListPage, TaskListPageRequest,
+    TaskOutputRead, TaskPublishedValueRead, TaskPublishedValuesRead, TaskReadOutcome,
+    TaskRunAttemptEntry, TaskRunDetail, TaskRunEndRecord, TaskRunLifecycleState, TaskRunRecord,
+};
+use crate::core::lifecycle::AttemptQueueState;
+use crate::core::task::{DeadlineScope, InvocationKind, TaskRunOrigin};
+use crate::core::value_codec::{
+    decode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError,
 };
 use crate::db::{
-    CorePool, ParameterType, PooledConnection, Row, StatementFailure, TypedStatement, WorkDeadline,
+    CorePool, IsolationLevel, ParameterType, PooledConnection, Row, SqlScript, Transaction,
+    TypedStatement, WorkDeadline,
 };
 
-static TASK_RESULT_SQL: LazyLock<String> = LazyLock::new(task_result_sql);
+static HISTORY_READS_CHECKOUT_TAG: TypedStatement =
+    TypedStatement::new("history_reads_checkout", "SELECT 1", &[]);
 
-static TASK_RESULT: LazyLock<TypedStatement> = LazyLock::new(|| {
-    TypedStatement::new(
-        "task_result_staged",
-        TASK_RESULT_SQL.as_str(),
-        &[ParameterType::Uuid],
-    )
-});
-
-static TASK_DETAIL_SQL: LazyLock<String> = LazyLock::new(task_detail_sql);
-
-static TASK_DETAIL: LazyLock<TypedStatement> = LazyLock::new(|| {
-    TypedStatement::new(
-        "task_detail_staged",
-        TASK_DETAIL_SQL.as_str(),
-        &[ParameterType::Uuid],
-    )
-});
-
-static TASK_ABSENCE_REASON: TypedStatement = TypedStatement::new(
-    "task_absence_reason",
-    TASK_ABSENCE_REASON_SQL,
+static PROBE_ATTEMPT_QUEUE_BY_ID: TypedStatement = TypedStatement::new(
+    "history_reads_probe_attempt_queue",
+    "SELECT \
+         task_run_id, retention_class_id, state, attempt, claims, suspect_count, \
+         due_at, arrives_at, parked_at, claimed_at, begun_at, lease_until, \
+         stop_requested_at, stop_cause, worker_id, claim_generation, \
+         limit_wait_seq, run_limit_id, deadline \
+     FROM horsies_attempt_queue \
+     WHERE task_run_id = $1",
     &[ParameterType::Uuid],
 );
 
-static FUNCTION_PUBLISHED: TypedStatement = TypedStatement::new(
-    "staged_function_published",
-    FUNCTION_PUBLISHED_SQL,
-    &[ParameterType::Text],
+static LOAD_FAMILY_RETENTION_CLASSES: TypedStatement = TypedStatement::new(
+    "history_reads_load_family_classes",
+    "SELECT retention_class_id, kind, leaf_days \
+     FROM horsies_retention_classes \
+     WHERE family = $1 \
+       AND ($2::smallint IS NULL OR retention_class_id = $2) \
+     ORDER BY retention_class_id ASC",
+    &[ParameterType::Int2, ParameterType::Int2],
 );
 
-/// Whether a broker saw the staged result function published. One value per
-/// broker; it starts not seen.
-///
-/// Only a publication probe that finds the function marks it seen. A `42883`
-/// refusal of the result read clears it, so the next read probes again.
-/// Python: `PostgresBroker._staged_result_reader_published`.
-#[derive(Debug, Default)]
-pub(crate) struct ResultReaderSeen(AtomicBool);
+static PROBE_COVERING_RANGES: TypedStatement = TypedStatement::new(
+    "history_reads_probe_covering_ranges",
+    "SELECT p.retention_class_id, p.state, p.purged_at \
+     FROM horsies_partition_ranges p \
+     JOIN horsies_retention_classes rc \
+       ON rc.retention_class_id = p.retention_class_id \
+     WHERE rc.family = $1 \
+       AND rc.kind = 1 \
+       AND ($2::smallint IS NULL OR p.retention_class_id = $2) \
+       AND p.lower_id <= $3 \
+       AND p.upper_id > $3 \
+     ORDER BY p.retention_class_id ASC",
+    &[
+        ParameterType::Int2,
+        ParameterType::Int2,
+        ParameterType::Uuid,
+    ],
+);
 
-impl ResultReaderSeen {
-    fn is_seen(&self) -> bool {
-        self.0.load(Ordering::Relaxed)
-    }
+static LIST_TASK_RUNS_ALL: TypedStatement = TypedStatement::new(
+    "history_reads_list_task_runs_all",
+    "SELECT \
+         t.id, t.retention_class_id, t.task_name_id, tn.name AS task_name, \
+         t.origin, t.priority, t.max_attempts, t.sent_at, t.due_at, t.deadline, \
+         t.rerun_of_task_run_id, t.rerun_root_task_run_id, \
+         q.state AS live_state, \
+         e.outcome AS end_outcome, \
+         e.ended_at AS ended_at \
+     FROM horsies_task_runs t \
+     JOIN horsies_task_names tn ON tn.task_name_id = t.task_name_id \
+     LEFT JOIN horsies_attempt_queue q ON q.task_run_id = t.id \
+     LEFT JOIN horsies_task_run_ends e \
+       ON e.task_run_id = t.id \
+      AND e.retention_class_id = t.retention_class_id \
+     WHERE ($1::text IS NULL OR tn.name = $1) \
+       AND ($2::smallint IS NULL OR t.retention_class_id = $2) \
+       AND ($3::smallint IS NULL OR t.origin = $3) \
+       AND ($4::uuid IS NULL OR (t.id, t.retention_class_id) < ($4, $5)) \
+     ORDER BY t.id DESC, t.retention_class_id DESC \
+     LIMIT $6",
+    &[
+        ParameterType::Text,
+        ParameterType::Int2,
+        ParameterType::Int2,
+        ParameterType::Uuid,
+        ParameterType::Int2,
+        ParameterType::Int8,
+    ],
+);
 
-    fn mark_seen(&self) {
-        self.0.store(true, Ordering::Relaxed);
-    }
+static LIST_TASK_RUNS_LIVE_ONLY: TypedStatement = TypedStatement::new(
+    "history_reads_list_task_runs_live_only",
+    "WITH bounded_live AS ( \
+         SELECT q.task_run_id, q.retention_class_id, q.state AS live_state \
+         FROM horsies_attempt_queue q \
+         WHERE ($2::smallint IS NULL OR q.retention_class_id = $2) \
+           AND ($3::smallint IS NULL OR q.origin = $3) \
+           AND ($4::uuid IS NULL OR (q.task_run_id, q.retention_class_id) < ($4, $5)) \
+         ORDER BY q.task_run_id DESC, q.retention_class_id DESC \
+         LIMIT $7 \
+     ) \
+     SELECT \
+         t.id, t.retention_class_id, t.task_name_id, tn.name AS task_name, \
+         t.origin, t.priority, t.max_attempts, t.sent_at, t.due_at, t.deadline, \
+         t.rerun_of_task_run_id, t.rerun_root_task_run_id, \
+         bl.live_state, \
+         NULL::smallint AS end_outcome, \
+         NULL::timestamptz AS ended_at \
+     FROM bounded_live bl \
+     JOIN horsies_task_runs t \
+       ON t.id = bl.task_run_id \
+      AND t.retention_class_id = bl.retention_class_id \
+     JOIN horsies_task_names tn ON tn.task_name_id = t.task_name_id \
+     WHERE ($1::text IS NULL OR tn.name = $1) \
+     ORDER BY t.id DESC, t.retention_class_id DESC \
+     LIMIT $6",
+    &[
+        ParameterType::Text,
+        ParameterType::Int2,
+        ParameterType::Int2,
+        ParameterType::Uuid,
+        ParameterType::Int2,
+        ParameterType::Int8,
+        ParameterType::Int8,
+    ],
+);
 
-    fn forget(&self) {
-        self.0.store(false, Ordering::Relaxed);
-    }
+static SAVEPOINT_LEAF_PROBE: SqlScript = SqlScript::new(
+    "history_reads_savepoint_leaf",
+    "SAVEPOINT horsies_leaf_probe",
+);
+static RELEASE_SAVEPOINT_LEAF_PROBE: SqlScript = SqlScript::new(
+    "history_reads_release_savepoint_leaf",
+    "RELEASE SAVEPOINT horsies_leaf_probe",
+);
+static ROLLBACK_SAVEPOINT_LEAF_PROBE: SqlScript = SqlScript::new(
+    "history_reads_rollback_savepoint_leaf",
+    "ROLLBACK TO SAVEPOINT horsies_leaf_probe",
+);
+
+/// Errors returned by 0.9.0 task read operations.
+#[derive(Debug, thiserror::Error)]
+pub enum TaskReadError {
+    #[error(transparent)]
+    Page(#[from] PageRequestError),
+    #[error("value codec error: {0}")]
+    Codec(#[from] ValueCodecError),
+    #[error(transparent)]
+    OutputChunk(#[from] OutputChunkError),
+    #[error(transparent)]
+    PublishedValue(#[from] PublishedValueError),
+    #[error(transparent)]
+    Broker(#[from] BrokerError),
 }
 
-/// The result columns of one task through the staged result function.
-///
-/// Python's rule (`PostgresBroker._probe_result_row`):
-/// - While `reader` is not seen, the call first probes the function with
-///   `to_regprocedure` on the same connection. An absent function is
-///   `NotPublished`, and the result read is not sent. A present function
-///   marks `reader` seen.
-/// - A `42883` refusal of the result read clears `reader` and returns the
-///   refusal, which names the function. So a reader dropped out of band
-///   after a call saw it fails one call; the next call probes and answers
-///   `NotPublished` until the readers are published again.
-///
-/// Reads only. Changes only `reader`.
-///
-/// Errors: [`BrokerError::Statement`], [`BrokerError::RowDecode`], and
-/// [`BrokerError::HistoryReadContract`] for a row that breaks the read
-/// contract.
-pub(crate) async fn read_task_result(
-    pool: &CorePool,
-    log: StatementLog,
-    reader: &ResultReaderSeen,
-    task_id: Uuid,
-) -> Result<TaskResultRead, BrokerError> {
-    let seen = reader.is_seen();
-    let first_statement: &TypedStatement = match seen {
-        true => &TASK_RESULT,
-        false => &FUNCTION_PUBLISHED,
-    };
-    let deadline = pool.caller_work_deadline();
-    let mut connection = checkout_batch(pool, first_statement, deadline).await?;
-    let connection = &mut connection;
-    if !seen {
-        match function_published(connection, log, &task_result_function_signature(), deadline)
-            .await?
-        {
-            true => reader.mark_seen(),
-            false => return Ok(TaskResultRead::NotPublished),
-        }
-    }
-    let read = query_on(
-        connection,
-        log,
-        &TASK_RESULT.bind().value(&task_id).finish(),
-        deadline,
+// ---------------------------------------------------------------------------
+// Leaf-named SQL builders (always predicate on BOTH primary-key columns)
+// ---------------------------------------------------------------------------
+
+/// Builds the leaf-named by-id query on `horsies_task_runs_<leaf>`.
+/// Names both PK columns `(id, retention_class_id)` for generic-plan safety.
+pub(crate) fn build_task_run_by_id_sql(leaf_name: &str) -> String {
+    format!(
+        "SELECT \
+             t.id, t.retention_class_id, t.task_name_id, tn.name AS task_name, \
+             t.route_id, cr.queue_id, q.name AS queue_name, \
+             t.options_id, t.run_limit_id, t.limit_key_digest, \
+             t.priority, t.max_attempts, t.origin, t.invocation, \
+             t.workflow_run_id, t.step_seq, t.hook_index, \
+             t.sent_by_workflow_run_id, t.sent_by_step_seq, \
+             t.schedule_name_id, t.fired_by, t.fire_command_id, t.skipped_before, \
+             t.rerun_of_task_run_id, t.rerun_root_task_run_id, \
+             t.request_digest, t.key_digest, t.trace_id, t.trace_carrier, \
+             t.sent_at, t.due_at, t.deadline, t.deadline_scope \
+         FROM {leaf_name} t \
+         JOIN horsies_task_names tn ON tn.task_name_id = t.task_name_id \
+         LEFT JOIN horsies_claim_routes cr ON cr.route_id = t.route_id \
+         LEFT JOIN horsies_queues q ON q.queue_id = cr.queue_id \
+         WHERE t.id = $1 AND t.retention_class_id = $2"
     )
-    .await;
-    match read {
-        Ok(rows) => match first_row(rows) {
-            None => Ok(TaskResultRead::Absent),
-            Some(row) => decode_result_row(task_id, result_wire_row(&row)?)
-                .map_err(|error| history_contract(&error)),
-        },
-        Err(failure) if is_undefined_function(&failure) => {
-            reader.forget();
-            Err(BrokerError::Statement(failure))
-        }
-        Err(failure) => Err(BrokerError::Statement(failure)),
-    }
 }
 
-/// The staged detail of one task: live, history, or absent with its reason.
-///
-/// Statements: the detail read and, for a task that neither the live table
-/// nor the history holds, the absence reason. Reads only. The install and
-/// every coverage pass publish the detail reader, so the read sends no
-/// publication probe.
-///
-/// Errors: [`BrokerError::Statement`], [`BrokerError::RowDecode`], and
-/// [`BrokerError::HistoryReadContract`] for a row that breaks the read
-/// contract. A detail reader removed out of band is a
-/// [`BrokerError::Statement`] refusal with SQLSTATE `42883` that names
-/// `horsies_task_detail_staged`. The next coverage pass publishes the
-/// reader again, and the call after it finds the reader.
-pub(crate) async fn read_history_detail(
-    pool: &CorePool,
-    log: StatementLog,
-    task_id: Uuid,
-) -> Result<TaskDetailResult, BrokerError> {
-    let deadline = pool.caller_work_deadline();
-    let mut connection = checkout_batch(pool, &TASK_DETAIL, deadline).await?;
-    let connection = &mut connection;
-    let rows = query_on(
-        connection,
-        log,
-        &TASK_DETAIL.bind().value(&task_id).finish(),
-        deadline,
+/// Builds the leaf-named input read query on `horsies_task_runs_<leaf>`.
+/// Names both PK columns `(id, retention_class_id)` for generic-plan safety.
+pub(crate) fn build_task_run_input_by_id_sql(leaf_name: &str) -> String {
+    format!(
+        "SELECT t.id, t.retention_class_id, t.origin, t.workflow_run_id, t.input \
+         FROM {leaf_name} t \
+         WHERE t.id = $1 AND t.retention_class_id = $2"
     )
-    .await?;
-    let Some(row) = first_row(rows) else {
-        let reason = absence_reason(connection, log, task_id, deadline).await?;
-        return Ok(TaskDetailResult::Absent { task_id, reason });
-    };
-    let location: String = column(&row, &TASK_DETAIL, "location")?;
-    match location.as_str() {
-        "LIVE" => Ok(TaskDetailResult::Live { task_id }),
-        "HISTORY" => history_detail_from_wire(history_detail_wire_row(&row)?)
-            .map(|detail| TaskDetailResult::History(Box::new(detail)))
-            .map_err(|error| history_contract(&error)),
-        other => Err(history_contract(&HistoryError::contract(format!(
-            "staged detail returned unknown location {other:?}"
-        )))),
+}
+
+/// Builds the leaf-named workflow-owner probe on `horsies_task_runs_<leaf>`.
+/// Names both PK columns `(id, retention_class_id)` for generic-plan safety.
+pub(crate) fn build_task_run_owner_by_id_sql(leaf_name: &str) -> String {
+    format!(
+        "SELECT t.workflow_run_id \
+         FROM {leaf_name} t \
+         WHERE t.id = $1 AND t.retention_class_id = $2"
+    )
+}
+
+/// Builds the leaf-named by-id query on `horsies_task_run_ends_<leaf>`.
+/// Names both PK columns `(task_run_id, retention_class_id)` for generic-plan safety.
+pub(crate) fn build_task_run_end_by_id_sql(leaf_name: &str) -> String {
+    format!(
+        "SELECT \
+             e.task_run_id, e.retention_class_id, e.xact_id, e.origin, \
+             e.outcome, e.ended_by, e.ended_at, \
+             e.final_attempt, e.claims, e.worker_id, e.claim_generation, \
+             e.claimed_at, e.began_at, e.ended_how, e.exit_kind, e.exit_value, \
+             e.error_code_id, ec.code AS error_code, e.error_message, \
+             e.result, e.error_data \
+         FROM {leaf_name} e \
+         LEFT JOIN horsies_error_codes ec ON ec.error_code_id = e.error_code_id \
+         WHERE e.task_run_id = $1 AND e.retention_class_id = $2"
+    )
+}
+
+/// Builds the leaf-named attempt-history query on
+/// `horsies_task_run_superseded_attempts_<leaf>`.
+/// Names `(task_run_id, retention_class_id)` matching the primary-key prefix
+/// `(task_run_id, attempt, retention_class_id)` and walks `attempt ASC`.
+pub(crate) fn build_superseded_attempts_by_id_sql(leaf_name: &str) -> String {
+    format!(
+        "SELECT \
+             s.attempt, s.claims, s.worker_id, s.claim_generation, \
+             s.claimed_at, s.began_at, s.ended_at, s.retry_due_at, \
+             s.ended_by, s.ended_how, s.exit_kind, s.exit_value, \
+             s.error_code_id, ec.code AS error_code, s.error_message, s.error_data \
+         FROM {leaf_name} s \
+         LEFT JOIN horsies_error_codes ec ON ec.error_code_id = s.error_code_id \
+         WHERE s.task_run_id = $1 AND s.retention_class_id = $2 \
+         ORDER BY s.attempt ASC"
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Internal helpers
+// ---------------------------------------------------------------------------
+
+pub(crate) fn retention_family_of_task_run_id(task_run_id: Uuid) -> Option<RetentionFamily> {
+    if is_client_uuid7(task_run_id) {
+        Some(RetentionFamily::Task)
+    } else if is_engine_uuid8(task_run_id) {
+        Some(RetentionFamily::Workflow)
+    } else {
+        None
     }
 }
 
-/// Whether the function of a `regprocedure` text exists, within the
-/// caller's `deadline`.
-async fn function_published(
-    connection: &mut PooledConnection,
+async fn load_candidate_classes_in(
+    tx: &mut Transaction<'_>,
     log: StatementLog,
-    signature: &str,
+    family: RetentionFamily,
+    known_class_id: Option<i16>,
     deadline: WorkDeadline,
-) -> Result<bool, BrokerError> {
-    let rows = query_on(
-        connection,
+) -> Result<Vec<(i16, RetentionClassMeta)>, BrokerError> {
+    let family_code = family.as_i16();
+    let rows = query_in(
+        tx,
         log,
-        &FUNCTION_PUBLISHED.bind().value(&signature).finish(),
+        &LOAD_FAMILY_RETENTION_CLASSES
+            .bind()
+            .value(&family_code)
+            .value(&known_class_id)
+            .finish(),
         deadline,
     )
     .await?;
-    let row = one_row(rows, &FUNCTION_PUBLISHED)?;
-    Ok(scalar(&row, &FUNCTION_PUBLISHED)?)
+
+    let mut out = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let class_id: i16 = column(row, &LOAD_FAMILY_RETENTION_CLASSES, "retention_class_id")?;
+        let kind: i16 = column(row, &LOAD_FAMILY_RETENTION_CLASSES, "kind")?;
+        let leaf_days: Option<i16> = column(row, &LOAD_FAMILY_RETENTION_CLASSES, "leaf_days")?;
+        let meta = match kind {
+            1 => {
+                let days = leaf_days
+                    .and_then(|d| u16::try_from(d).ok())
+                    .ok_or_else(|| RowDecodeError::Shape {
+                        statement: LOAD_FAMILY_RETENTION_CLASSES.name(),
+                        reason: format!(
+                            "period retention class {class_id} has invalid leaf_days {leaf_days:?}"
+                        ),
+                    })?;
+                RetentionClassMeta::Period { leaf_days: days }
+            }
+            2 => RetentionClassMeta::Forever,
+            other => {
+                return Err(RowDecodeError::Shape {
+                    statement: LOAD_FAMILY_RETENTION_CLASSES.name(),
+                    reason: format!("unknown retention class kind {other}"),
+                }
+                .into());
+            }
+        };
+        out.push((class_id, meta));
+    }
+    Ok(out)
 }
 
-async fn absence_reason(
-    connection: &mut PooledConnection,
+enum LeafQueryOutcome {
+    Rows(Vec<Row>),
+    MissingLeaf,
+}
+
+async fn probe_leaf_with_savepoint(
+    tx: &mut Transaction<'_>,
     log: StatementLog,
-    task_id: Uuid,
+    stmt_name: &'static str,
+    sql: &str,
+    task_run_id: Uuid,
+    retention_class_id: i16,
+    deadline: WorkDeadline,
+) -> Result<LeafQueryOutcome, BrokerError> {
+    log.log_script(&SAVEPOINT_LEAF_PROBE);
+    tx.run_script(&SAVEPOINT_LEAF_PROBE, deadline).await?;
+
+    match query_unnamed_in(
+        tx,
+        log,
+        stmt_name,
+        sql,
+        &[ParameterType::Uuid, ParameterType::Int2],
+        &[&task_run_id, &retention_class_id],
+        deadline,
+    )
+    .await
+    {
+        Ok(rows) => {
+            log.log_script(&RELEASE_SAVEPOINT_LEAF_PROBE);
+            tx.run_script(&RELEASE_SAVEPOINT_LEAF_PROBE, deadline)
+                .await?;
+            Ok(LeafQueryOutcome::Rows(rows))
+        }
+        Err(failure) if is_undefined_table(&failure) => {
+            log.log_script(&ROLLBACK_SAVEPOINT_LEAF_PROBE);
+            tx.rollback_to_savepoint(&ROLLBACK_SAVEPOINT_LEAF_PROBE, deadline)
+                .await?;
+            log.log_script(&RELEASE_SAVEPOINT_LEAF_PROBE);
+            tx.run_script(&RELEASE_SAVEPOINT_LEAF_PROBE, deadline)
+                .await?;
+            Ok(LeafQueryOutcome::MissingLeaf)
+        }
+        Err(failure) => Err(BrokerError::from(failure)),
+    }
+}
+
+/// Post-probe monotonic absence classification against `horsies_partition_ranges`.
+///
+/// Must always execute on a fresh snapshot strictly AFTER probing the fact leaf(s)
+/// so any concurrent drop/purge is guaranteed to be visible.
+pub(crate) async fn classify_absent_task_run_on(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    family: RetentionFamily,
+    task_run_id: Uuid,
+    known_class_id: Option<i16>,
+    missing_leaf_classes: &HashSet<i16>,
     deadline: WorkDeadline,
 ) -> Result<TaskAbsenceReason, BrokerError> {
+    let family_code = family.as_i16();
     let rows = query_on(
-        connection,
+        conn,
         log,
-        &TASK_ABSENCE_REASON.bind().value(&task_id).finish(),
+        &PROBE_COVERING_RANGES
+            .bind()
+            .value(&family_code)
+            .value(&known_class_id)
+            .value(&task_run_id)
+            .finish(),
         deadline,
     )
     .await?;
-    let row = one_row(rows, &TASK_ABSENCE_REASON)?;
-    let reason: String = scalar(&row, &TASK_ABSENCE_REASON)?;
-    TaskAbsenceReason::parse(&reason).map_err(|error| history_contract(&error))
-}
 
-/// A refusal with SQLSTATE `42883` (`undefined_function`).
-fn is_undefined_function(failure: &StatementFailure) -> bool {
-    match failure {
-        StatementFailure::StatementRefused { cause, .. } => {
-            cause.server_error().code().code() == UNDEFINED_FUNCTION
-        }
-        StatementFailure::NotSent { .. } | StatementFailure::OutcomeUnknown { .. } => false,
+    let mut observations = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let retention_class_id: i16 = column(row, &PROBE_COVERING_RANGES, "retention_class_id")?;
+        let state: i16 = column(row, &PROBE_COVERING_RANGES, "state")?;
+        let purged_at: Option<DateTime<Utc>> = column(row, &PROBE_COVERING_RANGES, "purged_at")?;
+        observations.push(RangeAbsenceObservation {
+            retention_class_id,
+            state,
+            purged_at,
+            leaf_missing_42p01: missing_leaf_classes.contains(&retention_class_id),
+        });
     }
+
+    Ok(classify_covering_ranges(&observations))
 }
 
-/// A history read that breaks its contract (an unknown location, a missing
-/// column of a live row, an attempt snapshot that does not decode).
-fn history_contract(error: &HistoryError) -> BrokerError {
-    BrokerError::HistoryReadContract(error.to_string())
-}
-
-fn result_wire_row(row: &Row) -> Result<ResultWireRow, RowDecodeError> {
-    let statement: &TypedStatement = &TASK_RESULT;
-    Ok(ResultWireRow {
-        location: column(row, statement, "location")?,
-        status: column(row, statement, "status")?,
-        failed_reason: column(row, statement, "failed_reason")?,
-        result_envelope_version: column(row, statement, "result_envelope_version")?,
-        result_payload: column(row, statement, "result_payload")?,
-        result_digest: column(row, statement, "result_digest")?,
-        task_name: column(row, statement, "task_name")?,
+fn decode_col<'a, T: tokio_postgres::types::FromSql<'a>>(
+    row: &'a Row,
+    statement: &'static str,
+    col: &'static str,
+) -> Result<T, BrokerError> {
+    row.try_get(col).map_err(|cause| {
+        BrokerError::RowDecode(RowDecodeError::Column {
+            statement,
+            column: col,
+            cause,
+        })
     })
 }
 
-pub(crate) fn history_detail_wire_row(row: &Row) -> Result<HistoryDetailWireRow, RowDecodeError> {
-    let statement: &TypedStatement = &TASK_DETAIL;
-    Ok(HistoryDetailWireRow {
-        task_id: column(row, statement, "task_id")?,
-        task_name: column(row, statement, "task_name")?,
-        queue_name: column(row, statement, "queue_name")?,
-        priority: column(row, statement, "priority")?,
-        status: column(row, statement, "status")?,
-        terminalization_kind: column(row, statement, "terminalization_kind")?,
-        terminal_at: column(row, statement, "terminal_at")?,
-        retention_class_key: column(row, statement, "retention_class_key")?,
-        enqueued_at: column(row, statement, "enqueued_at")?,
-        created_at: column(row, statement, "created_at")?,
-        sent_at: column(row, statement, "sent_at")?,
-        claimed_at: column(row, statement, "claimed_at")?,
-        started_at: column(row, statement, "started_at")?,
-        good_until: column(row, statement, "good_until")?,
-        retry_count: column(row, statement, "retry_count")?,
-        max_retries: column(row, statement, "max_retries")?,
-        last_claimed_worker_id: column(row, statement, "last_claimed_worker_id")?,
-        last_worker_hostname: column(row, statement, "last_worker_hostname")?,
-        last_worker_pid: column(row, statement, "last_worker_pid")?,
-        result_envelope_version: column(row, statement, "result_envelope_version")?,
-        result_payload: column(row, statement, "result_payload")?,
-        result_digest: column(row, statement, "result_digest")?,
-        error_code: column(row, statement, "error_code")?,
-        final_failed_reason: column(row, statement, "final_failed_reason")?,
-        rerun_of_task_id: column(row, statement, "rerun_of_task_id")?,
-        rerun_root_task_id: column(row, statement, "rerun_root_task_id")?,
-        workflow_id: column(row, statement, "run_id")?,
-        task_origin: column(row, statement, "task_origin")?,
-        rerun_input_disposition: column(row, statement, "rerun_input_disposition")?,
-        rerun_input_version: column(row, statement, "rerun_input_version")?,
-        rerun_input_digest: column(row, statement, "rerun_input_digest")?,
-        rerun_input_inline: column(row, statement, "rerun_input_inline")?,
-        attempt_archive_version: column(row, statement, "attempt_archive_version")?,
-        attempt_snapshot: column(row, statement, "attempt_snapshot")?,
-        attempt_snapshot_digest: column(row, statement, "attempt_snapshot_digest")?,
+fn decode_value_with_codec(
+    codec: Option<&dyn ValueCodec>,
+    stored: &[u8],
+    role: CodecRole,
+    codec_root: Uuid,
+) -> Result<DecodedValue, ValueCodecError> {
+    let ctx = CodecContext::new(role, codec_root);
+    match decode_stored_bytes(codec, stored, &ctx) {
+        Ok(plain) => Ok(DecodedValue::Decoded(plain)),
+        Err(ValueCodecError::Erased(erased)) => Ok(DecodedValue::Erased(erased)),
+        Err(other) => Err(other),
+    }
+}
+
+fn decode_live_attempt_row(row: &Row) -> Result<(i16, LiveAttemptFacts), BrokerError> {
+    let stmt = &PROBE_ATTEMPT_QUEUE_BY_ID;
+    let retention_class_id: i16 = column(row, stmt, "retention_class_id")?;
+    let state_raw: i16 = column(row, stmt, "state")?;
+    let state = AttemptQueueState::from_db_code(state_raw).ok_or_else(|| {
+        BrokerError::RowDecode(RowDecodeError::Shape {
+            statement: stmt.name(),
+            reason: format!("unknown attempt queue state {state_raw}"),
+        })
+    })?;
+    let run_limit_id: Option<i32> = column(row, stmt, "run_limit_id")?;
+    let facts = LiveAttemptFacts {
+        state,
+        state_code: state.public_state_code(),
+        limit_place: LiveAttemptFacts::derive_limit_place(run_limit_id, state),
+        attempt: column(row, stmt, "attempt")?,
+        claims: column(row, stmt, "claims")?,
+        suspect_count: column(row, stmt, "suspect_count")?,
+        due_at: column(row, stmt, "due_at")?,
+        arrives_at: column(row, stmt, "arrives_at")?,
+        parked_at: column(row, stmt, "parked_at")?,
+        claimed_at: column(row, stmt, "claimed_at")?,
+        begun_at: column(row, stmt, "begun_at")?,
+        lease_until: column(row, stmt, "lease_until")?,
+        stop_requested_at: column(row, stmt, "stop_requested_at")?,
+        stop_cause: column(row, stmt, "stop_cause")?,
+        worker_id: column(row, stmt, "worker_id")?,
+        claim_generation: column(row, stmt, "claim_generation")?,
+        limit_wait_seq: column(row, stmt, "limit_wait_seq")?,
+        deadline: column(row, stmt, "deadline")?,
+    };
+    Ok((retention_class_id, facts))
+}
+
+fn decode_task_run_row(row: &Row) -> Result<TaskRunRecord, BrokerError> {
+    const STMT: &str = "history_reads_task_run_by_id";
+    let origin_raw: i16 = decode_col(row, STMT, "origin")?;
+    let origin = TaskRunOrigin::from_db_code(origin_raw).ok_or_else(|| {
+        BrokerError::RowDecode(RowDecodeError::Shape {
+            statement: STMT,
+            reason: format!("unknown task run origin {origin_raw}"),
+        })
+    })?;
+    let invocation_raw: i16 = decode_col(row, STMT, "invocation")?;
+    let invocation = InvocationKind::from_db_code(invocation_raw).ok_or_else(|| {
+        BrokerError::RowDecode(RowDecodeError::Shape {
+            statement: STMT,
+            reason: format!("unknown invocation kind {invocation_raw}"),
+        })
+    })?;
+    let deadline_scope_raw: Option<i16> = decode_col(row, STMT, "deadline_scope")?;
+    let deadline_scope = match deadline_scope_raw {
+        None => None,
+        Some(raw) => Some(DeadlineScope::from_db_code(raw).ok_or_else(|| {
+            BrokerError::RowDecode(RowDecodeError::Shape {
+                statement: STMT,
+                reason: format!("unknown deadline_scope {raw}"),
+            })
+        })?),
+    };
+
+    Ok(TaskRunRecord {
+        task_run_id: decode_col(row, STMT, "id")?,
+        retention_class_id: decode_col(row, STMT, "retention_class_id")?,
+        task_name_id: decode_col(row, STMT, "task_name_id")?,
+        task_name: decode_col(row, STMT, "task_name")?,
+        route_id: decode_col(row, STMT, "route_id")?,
+        queue_id: decode_col(row, STMT, "queue_id")?,
+        queue_name: decode_col(row, STMT, "queue_name")?,
+        options_id: decode_col(row, STMT, "options_id")?,
+        run_limit_id: decode_col(row, STMT, "run_limit_id")?,
+        limit_key_digest: decode_col(row, STMT, "limit_key_digest")?,
+        priority: decode_col(row, STMT, "priority")?,
+        max_attempts: decode_col(row, STMT, "max_attempts")?,
+        origin,
+        invocation,
+        workflow_run_id: decode_col(row, STMT, "workflow_run_id")?,
+        step_seq: decode_col(row, STMT, "step_seq")?,
+        hook_index: decode_col(row, STMT, "hook_index")?,
+        sent_by_workflow_run_id: decode_col(row, STMT, "sent_by_workflow_run_id")?,
+        sent_by_step_seq: decode_col(row, STMT, "sent_by_step_seq")?,
+        schedule_name_id: decode_col(row, STMT, "schedule_name_id")?,
+        fired_by: decode_col(row, STMT, "fired_by")?,
+        fire_command_id: decode_col(row, STMT, "fire_command_id")?,
+        skipped_before: decode_col(row, STMT, "skipped_before")?,
+        rerun_of_task_run_id: decode_col(row, STMT, "rerun_of_task_run_id")?,
+        rerun_root_task_run_id: decode_col(row, STMT, "rerun_root_task_run_id")?,
+        request_digest: decode_col(row, STMT, "request_digest")?,
+        key_digest: decode_col(row, STMT, "key_digest")?,
+        trace_id: decode_col(row, STMT, "trace_id")?,
+        trace_carrier: decode_col(row, STMT, "trace_carrier")?,
+        sent_at: decode_col(row, STMT, "sent_at")?,
+        due_at: decode_col(row, STMT, "due_at")?,
+        deadline: decode_col(row, STMT, "deadline")?,
+        deadline_scope,
+    })
+}
+
+fn decode_task_run_end_row(
+    row: &Row,
+    codec: Option<&dyn ValueCodec>,
+    codec_root: Uuid,
+) -> Result<TaskRunEndRecord, TaskReadError> {
+    const STMT: &str = "history_reads_task_run_end_by_id";
+    let origin_raw: i16 = decode_col(row, STMT, "origin")?;
+    let origin = TaskRunOrigin::from_db_code(origin_raw).ok_or_else(|| {
+        BrokerError::RowDecode(RowDecodeError::Shape {
+            statement: STMT,
+            reason: format!("unknown task run end origin {origin_raw}"),
+        })
+    })?;
+    let outcome_raw: i16 = decode_col(row, STMT, "outcome")?;
+    let outcome = RunEndKind::from_db_code(outcome_raw).ok_or_else(|| {
+        BrokerError::RowDecode(RowDecodeError::Shape {
+            statement: STMT,
+            reason: format!("unknown task run end outcome {outcome_raw}"),
+        })
+    })?;
+    let ended_by_raw: i16 = decode_col(row, STMT, "ended_by")?;
+    let ended_by = AttemptEndedBy::from_db_code(ended_by_raw).ok_or_else(|| {
+        BrokerError::RowDecode(RowDecodeError::Shape {
+            statement: STMT,
+            reason: format!("unknown task run ended_by {ended_by_raw}"),
+        })
+    })?;
+
+    let raw_result: Option<Vec<u8>> = decode_col(row, STMT, "result")?;
+    let result = match raw_result {
+        Some(bytes) => Some(decode_value_with_codec(
+            codec,
+            &bytes,
+            CodecRole::Output,
+            codec_root,
+        )?),
+        None => None,
+    };
+
+    let raw_error_data: Option<Vec<u8>> = decode_col(row, STMT, "error_data")?;
+    let error_data = match raw_error_data {
+        Some(bytes) => Some(decode_value_with_codec(
+            codec,
+            &bytes,
+            CodecRole::ErrorData,
+            codec_root,
+        )?),
+        None => None,
+    };
+
+    Ok(TaskRunEndRecord {
+        task_run_id: decode_col(row, STMT, "task_run_id")?,
+        retention_class_id: decode_col(row, STMT, "retention_class_id")?,
+        xact_id: decode_col(row, STMT, "xact_id")?,
+        origin,
+        outcome,
+        ended_by,
+        ended_at: decode_col(row, STMT, "ended_at")?,
+        final_attempt: decode_col(row, STMT, "final_attempt")?,
+        claims: decode_col(row, STMT, "claims")?,
+        worker_id: decode_col(row, STMT, "worker_id")?,
+        claim_generation: decode_col(row, STMT, "claim_generation")?,
+        claimed_at: decode_col(row, STMT, "claimed_at")?,
+        began_at: decode_col(row, STMT, "began_at")?,
+        ended_how: decode_col(row, STMT, "ended_how")?,
+        exit_kind: decode_col(row, STMT, "exit_kind")?,
+        exit_value: decode_col(row, STMT, "exit_value")?,
+        error_code_id: decode_col(row, STMT, "error_code_id")?,
+        error_code: decode_col(row, STMT, "error_code")?,
+        error_message: decode_col(row, STMT, "error_message")?,
+        result,
+        error_data,
+    })
+}
+
+fn decode_superseded_attempt_row(
+    row: &Row,
+    codec: Option<&dyn ValueCodec>,
+    codec_root: Uuid,
+) -> Result<TaskRunAttemptEntry, TaskReadError> {
+    const STMT: &str = "history_reads_superseded_attempts_by_id";
+    let ended_by_raw: i16 = decode_col(row, STMT, "ended_by")?;
+    let ended_by = AttemptEndedBy::from_db_code(ended_by_raw).ok_or_else(|| {
+        BrokerError::RowDecode(RowDecodeError::Shape {
+            statement: STMT,
+            reason: format!("unknown superseded attempt ended_by {ended_by_raw}"),
+        })
+    })?;
+    let raw_error_data: Option<Vec<u8>> = decode_col(row, STMT, "error_data")?;
+    let error_data = match raw_error_data {
+        Some(bytes) => Some(decode_value_with_codec(
+            codec,
+            &bytes,
+            CodecRole::ErrorData,
+            codec_root,
+        )?),
+        None => None,
+    };
+
+    Ok(TaskRunAttemptEntry {
+        attempt: decode_col(row, STMT, "attempt")?,
+        status: TaskAttemptEntryStatus::Superseded,
+        claims: decode_col(row, STMT, "claims")?,
+        worker_id: Some(decode_col(row, STMT, "worker_id")?),
+        claim_generation: Some(decode_col(row, STMT, "claim_generation")?),
+        claimed_at: Some(decode_col(row, STMT, "claimed_at")?),
+        began_at: Some(decode_col(row, STMT, "began_at")?),
+        ended_at: Some(decode_col(row, STMT, "ended_at")?),
+        retry_due_at: Some(decode_col(row, STMT, "retry_due_at")?),
+        ended_by: Some(ended_by),
+        ended_how: Some(decode_col(row, STMT, "ended_how")?),
+        exit_kind: decode_col(row, STMT, "exit_kind")?,
+        exit_value: decode_col(row, STMT, "exit_value")?,
+        error_code_id: Some(decode_col(row, STMT, "error_code_id")?),
+        error_code: decode_col(row, STMT, "error_code")?,
+        error_message: decode_col(row, STMT, "error_message")?,
+        error_data,
+    })
+}
+
+/// Locates a task run's `(retention_class_id, RetentionClassMeta, default_codec_root)`
+/// inside an already-open `REPEATABLE READ` transaction, recording any candidate
+/// classes whose leaf hit `42P01`.
+async fn locate_task_run_class_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    family: RetentionFamily,
+    task_run_id: Uuid,
+    known_class_id: Option<i16>,
+    deadline: WorkDeadline,
+) -> Result<(Option<(i16, RetentionClassMeta, Uuid)>, HashSet<i16>), BrokerError> {
+    let mut missing_leaf_classes = HashSet::new();
+    let candidates = load_candidate_classes_in(tx, log, family, known_class_id, deadline).await?;
+    for (class_id, meta) in candidates {
+        let leaf = retention_leaf_name("horsies_task_runs", task_run_id, class_id, meta)?;
+        let sql = build_task_run_owner_by_id_sql(&leaf);
+        match probe_leaf_with_savepoint(
+            tx,
+            log,
+            "history_reads_locate_owner",
+            &sql,
+            task_run_id,
+            class_id,
+            deadline,
+        )
+        .await?
+        {
+            LeafQueryOutcome::MissingLeaf => {
+                missing_leaf_classes.insert(class_id);
+            }
+            LeafQueryOutcome::Rows(rows) => {
+                if let Some(row) = rows.first() {
+                    let wf_id: Option<Uuid> =
+                        decode_col(row, "history_reads_locate_owner", "workflow_run_id")?;
+                    let default_root = wf_id.unwrap_or(task_run_id);
+                    return Ok((Some((class_id, meta, default_root)), missing_leaf_classes));
+                }
+            }
+        }
+    }
+    Ok((None, missing_leaf_classes))
+}
+
+// ---------------------------------------------------------------------------
+// Public read entry points
+// ---------------------------------------------------------------------------
+
+/// Reads the full task run detail (`horsies_task_runs` + live queue entry or
+/// `horsies_task_run_ends`) using leaf-named by-id queries that name both PK
+/// columns, decoding terminal result / error data via `codec`.
+pub async fn read_task_run_detail(
+    pool: &CorePool,
+    log: StatementLog,
+    task_run_id: Uuid,
+    known_retention_class_id: Option<i16>,
+    codec: Option<&dyn ValueCodec>,
+    codec_root_override: Option<Uuid>,
+) -> Result<TaskReadOutcome<TaskRunDetail>, TaskReadError> {
+    let Some(family) = retention_family_of_task_run_id(task_run_id) else {
+        return Ok(TaskReadOutcome::Absent {
+            task_run_id,
+            reason: TaskAbsenceReason::RunNotFound,
+        });
+    };
+
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, &HISTORY_READS_CHECKOUT_TAG, deadline).await?;
+    let mut tx = conn
+        .begin(IsolationLevel::RepeatableRead, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+
+    let mut missing_leaf_classes = HashSet::new();
+
+    // 1. Fast check: is the run currently live in horsies_attempt_queue?
+    let live_rows = query_in(
+        &mut tx,
+        log,
+        &PROBE_ATTEMPT_QUEUE_BY_ID
+            .bind()
+            .value(&task_run_id)
+            .finish(),
+        deadline,
+    )
+    .await
+    .map_err(BrokerError::from)?;
+
+    if let Some(live_row) = first_row(live_rows) {
+        let (live_class_id, live_facts) = decode_live_attempt_row(&live_row)?;
+        if known_retention_class_id.is_none_or(|known| known == live_class_id) {
+            let classes =
+                load_candidate_classes_in(&mut tx, log, family, Some(live_class_id), deadline)
+                    .await?;
+            if let Some(&(class_id, meta)) = classes.first() {
+                let leaf = retention_leaf_name("horsies_task_runs", task_run_id, class_id, meta)?;
+                let sql = build_task_run_by_id_sql(&leaf);
+                match probe_leaf_with_savepoint(
+                    &mut tx,
+                    log,
+                    "history_reads_task_run_by_id",
+                    &sql,
+                    task_run_id,
+                    class_id,
+                    deadline,
+                )
+                .await?
+                {
+                    LeafQueryOutcome::Rows(rows) => {
+                        if let Some(run_row) = rows.first() {
+                            let run = decode_task_run_row(run_row)?;
+                            roll_back(tx, deadline).await?;
+                            return Ok(TaskReadOutcome::Found(TaskRunDetail {
+                                run,
+                                state: TaskRunLifecycleState::Live(live_facts),
+                            }));
+                        }
+                    }
+                    LeafQueryOutcome::MissingLeaf => {
+                        missing_leaf_classes.insert(class_id);
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Probe candidate class leaves of horsies_task_runs + horsies_task_run_ends.
+    let candidates =
+        load_candidate_classes_in(&mut tx, log, family, known_retention_class_id, deadline).await?;
+
+    for (class_id, meta) in candidates {
+        let runs_leaf = retention_leaf_name("horsies_task_runs", task_run_id, class_id, meta)?;
+        let runs_sql = build_task_run_by_id_sql(&runs_leaf);
+        let run = match probe_leaf_with_savepoint(
+            &mut tx,
+            log,
+            "history_reads_task_run_by_id",
+            &runs_sql,
+            task_run_id,
+            class_id,
+            deadline,
+        )
+        .await?
+        {
+            LeafQueryOutcome::MissingLeaf => {
+                missing_leaf_classes.insert(class_id);
+                continue;
+            }
+            LeafQueryOutcome::Rows(rows) => {
+                let Some(run_row) = rows.first() else {
+                    continue;
+                };
+                decode_task_run_row(run_row)?
+            }
+        };
+
+        let ends_leaf = retention_leaf_name("horsies_task_run_ends", task_run_id, class_id, meta)?;
+        let ends_sql = build_task_run_end_by_id_sql(&ends_leaf);
+        match probe_leaf_with_savepoint(
+            &mut tx,
+            log,
+            "history_reads_task_run_end_by_id",
+            &ends_sql,
+            task_run_id,
+            class_id,
+            deadline,
+        )
+        .await?
+        {
+            LeafQueryOutcome::MissingLeaf => {
+                missing_leaf_classes.insert(class_id);
+                break;
+            }
+            LeafQueryOutcome::Rows(end_rows) => {
+                if let Some(end_row) = end_rows.first() {
+                    let codec_root =
+                        codec_root_override.unwrap_or_else(|| run.default_codec_root());
+                    let end = decode_task_run_end_row(end_row, codec, codec_root)?;
+                    roll_back(tx, deadline).await?;
+                    return Ok(TaskReadOutcome::Found(TaskRunDetail {
+                        run,
+                        state: TaskRunLifecycleState::Ended(Box::new(end)),
+                    }));
+                }
+                roll_back(tx, deadline).await?;
+                return Err(BrokerError::HistoryReadContract(format!(
+                    "task run {task_run_id} exists in {runs_leaf} with no attempt_queue or end row"
+                ))
+                .into());
+            }
+        }
+    }
+
+    // 3. Not found: roll back snapshot and classify absence monotonically in a fresh post-probe snapshot.
+    roll_back(tx, deadline).await?;
+    let reason = classify_absent_task_run_on(
+        &mut conn,
+        log,
+        family,
+        task_run_id,
+        known_retention_class_id,
+        &missing_leaf_classes,
+        deadline,
+    )
+    .await?;
+    Ok(TaskReadOutcome::Absent {
+        task_run_id,
+        reason,
+    })
+}
+
+/// Reads a task run's stored input bytes from its `horsies_task_runs_<leaf>`
+/// partition, decoding via `CodecRole::Input` and preserving [`DecodedValue::Erased`]
+/// when the encryption key was erased.
+pub async fn read_task_run_input(
+    pool: &CorePool,
+    log: StatementLog,
+    task_run_id: Uuid,
+    known_retention_class_id: Option<i16>,
+    codec: Option<&dyn ValueCodec>,
+    codec_root_override: Option<Uuid>,
+) -> Result<TaskReadOutcome<TaskInputRead>, TaskReadError> {
+    let Some(family) = retention_family_of_task_run_id(task_run_id) else {
+        return Ok(TaskReadOutcome::Absent {
+            task_run_id,
+            reason: TaskAbsenceReason::RunNotFound,
+        });
+    };
+
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, &HISTORY_READS_CHECKOUT_TAG, deadline).await?;
+    let mut tx = conn
+        .begin(IsolationLevel::RepeatableRead, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+
+    let mut missing_leaf_classes = HashSet::new();
+    let candidates =
+        load_candidate_classes_in(&mut tx, log, family, known_retention_class_id, deadline).await?;
+
+    for (class_id, meta) in candidates {
+        let leaf = retention_leaf_name("horsies_task_runs", task_run_id, class_id, meta)?;
+        let sql = build_task_run_input_by_id_sql(&leaf);
+        match probe_leaf_with_savepoint(
+            &mut tx,
+            log,
+            "history_reads_task_run_input_by_id",
+            &sql,
+            task_run_id,
+            class_id,
+            deadline,
+        )
+        .await?
+        {
+            LeafQueryOutcome::MissingLeaf => {
+                missing_leaf_classes.insert(class_id);
+            }
+            LeafQueryOutcome::Rows(rows) => {
+                if let Some(row) = rows.first() {
+                    let wf_id: Option<Uuid> =
+                        decode_col(row, "history_reads_task_run_input_by_id", "workflow_run_id")?;
+                    let raw_input: Vec<u8> =
+                        decode_col(row, "history_reads_task_run_input_by_id", "input")?;
+                    let codec_root =
+                        codec_root_override.unwrap_or_else(|| wf_id.unwrap_or(task_run_id));
+                    let input =
+                        decode_value_with_codec(codec, &raw_input, CodecRole::Input, codec_root)?;
+                    roll_back(tx, deadline).await?;
+                    return Ok(TaskReadOutcome::Found(TaskInputRead {
+                        task_run_id,
+                        retention_class_id: class_id,
+                        codec_root,
+                        input,
+                    }));
+                }
+            }
+        }
+    }
+
+    roll_back(tx, deadline).await?;
+    let reason = classify_absent_task_run_on(
+        &mut conn,
+        log,
+        family,
+        task_run_id,
+        known_retention_class_id,
+        &missing_leaf_classes,
+        deadline,
+    )
+    .await?;
+    Ok(TaskReadOutcome::Absent {
+        task_run_id,
+        reason,
+    })
+}
+
+/// Probes a task run's live-or-terminal end status (`Pending` vs `Ended` vs
+/// `Absent`). Checks out a pooled connection only for the duration of this
+/// momentary probe.
+pub async fn read_task_run_end(
+    pool: &CorePool,
+    log: StatementLog,
+    task_run_id: Uuid,
+    known_retention_class_id: Option<i16>,
+    codec: Option<&dyn ValueCodec>,
+    codec_root_override: Option<Uuid>,
+) -> Result<TaskReadOutcome<TaskEndRead>, TaskReadError> {
+    let Some(family) = retention_family_of_task_run_id(task_run_id) else {
+        return Ok(TaskReadOutcome::Absent {
+            task_run_id,
+            reason: TaskAbsenceReason::RunNotFound,
+        });
+    };
+
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, &HISTORY_READS_CHECKOUT_TAG, deadline).await?;
+    let mut tx = conn
+        .begin(IsolationLevel::RepeatableRead, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+
+    let live_rows = query_in(
+        &mut tx,
+        log,
+        &PROBE_ATTEMPT_QUEUE_BY_ID
+            .bind()
+            .value(&task_run_id)
+            .finish(),
+        deadline,
+    )
+    .await
+    .map_err(BrokerError::from)?;
+
+    if let Some(live_row) = first_row(live_rows) {
+        let (live_class_id, live_facts) = decode_live_attempt_row(&live_row)?;
+        if known_retention_class_id.is_none_or(|known| known == live_class_id) {
+            roll_back(tx, deadline).await?;
+            return Ok(TaskReadOutcome::Found(TaskEndRead::Pending {
+                retention_class_id: live_class_id,
+                state: live_facts,
+            }));
+        }
+    }
+
+    let mut missing_leaf_classes = HashSet::new();
+    let candidates =
+        load_candidate_classes_in(&mut tx, log, family, known_retention_class_id, deadline).await?;
+
+    for (class_id, meta) in candidates {
+        let ends_leaf = retention_leaf_name("horsies_task_run_ends", task_run_id, class_id, meta)?;
+        let ends_sql = build_task_run_end_by_id_sql(&ends_leaf);
+        match probe_leaf_with_savepoint(
+            &mut tx,
+            log,
+            "history_reads_task_run_end_by_id",
+            &ends_sql,
+            task_run_id,
+            class_id,
+            deadline,
+        )
+        .await?
+        {
+            LeafQueryOutcome::MissingLeaf => {
+                missing_leaf_classes.insert(class_id);
+            }
+            LeafQueryOutcome::Rows(rows) => {
+                if let Some(end_row) = rows.first() {
+                    let origin_raw: i16 =
+                        decode_col(end_row, "history_reads_task_run_end_by_id", "origin")?;
+                    let codec_root = if let Some(explicit) = codec_root_override {
+                        explicit
+                    } else if matches!(origin_raw, 4..=6) {
+                        let runs_leaf =
+                            retention_leaf_name("horsies_task_runs", task_run_id, class_id, meta)?;
+                        let owner_sql = build_task_run_owner_by_id_sql(&runs_leaf);
+                        match probe_leaf_with_savepoint(
+                            &mut tx,
+                            log,
+                            "history_reads_locate_owner",
+                            &owner_sql,
+                            task_run_id,
+                            class_id,
+                            deadline,
+                        )
+                        .await?
+                        {
+                            LeafQueryOutcome::Rows(owner_rows) => owner_rows
+                                .first()
+                                .and_then(|r| r.try_get::<_, Option<Uuid>>("workflow_run_id").ok())
+                                .flatten()
+                                .unwrap_or(task_run_id),
+                            LeafQueryOutcome::MissingLeaf => task_run_id,
+                        }
+                    } else {
+                        task_run_id
+                    };
+                    let end = decode_task_run_end_row(end_row, codec, codec_root)?;
+                    roll_back(tx, deadline).await?;
+                    return Ok(TaskReadOutcome::Found(TaskEndRead::Ended(Box::new(end))));
+                }
+            }
+        }
+    }
+
+    roll_back(tx, deadline).await?;
+    let reason = classify_absent_task_run_on(
+        &mut conn,
+        log,
+        family,
+        task_run_id,
+        known_retention_class_id,
+        &missing_leaf_classes,
+        deadline,
+    )
+    .await?;
+    Ok(TaskReadOutcome::Absent {
+        task_run_id,
+        reason,
+    })
+}
+
+/// Reads the ordered attempt history of a task run: all rows in
+/// `horsies_task_run_superseded_attempts_<leaf>` (`attempt ASC`) followed by
+/// either the live attempt (`horsies_attempt_queue`) or the final attempt
+/// recorded on `horsies_task_run_ends_<leaf>`.
+pub async fn read_task_run_attempts(
+    pool: &CorePool,
+    log: StatementLog,
+    task_run_id: Uuid,
+    known_retention_class_id: Option<i16>,
+    codec: Option<&dyn ValueCodec>,
+    codec_root_override: Option<Uuid>,
+) -> Result<TaskReadOutcome<TaskAttemptsRead>, TaskReadError> {
+    let Some(family) = retention_family_of_task_run_id(task_run_id) else {
+        return Ok(TaskReadOutcome::Absent {
+            task_run_id,
+            reason: TaskAbsenceReason::RunNotFound,
+        });
+    };
+
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, &HISTORY_READS_CHECKOUT_TAG, deadline).await?;
+    let mut tx = conn
+        .begin(IsolationLevel::RepeatableRead, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+
+    let live_rows = query_in(
+        &mut tx,
+        log,
+        &PROBE_ATTEMPT_QUEUE_BY_ID
+            .bind()
+            .value(&task_run_id)
+            .finish(),
+        deadline,
+    )
+    .await
+    .map_err(BrokerError::from)?;
+    let live_opt = match first_row(live_rows) {
+        Some(row) => {
+            let (cid, facts) = decode_live_attempt_row(&row)?;
+            if known_retention_class_id.is_none_or(|known| known == cid) {
+                Some((cid, facts))
+            } else {
+                None
+            }
+        }
+        None => None,
+    };
+
+    let effective_class_filter = live_opt
+        .as_ref()
+        .map(|(cid, _)| *cid)
+        .or(known_retention_class_id);
+    let (located, mut missing_leaf_classes) = locate_task_run_class_in(
+        &mut tx,
+        log,
+        family,
+        task_run_id,
+        effective_class_filter,
+        deadline,
+    )
+    .await?;
+
+    let Some((class_id, meta, default_root)) = located else {
+        roll_back(tx, deadline).await?;
+        let reason = classify_absent_task_run_on(
+            &mut conn,
+            log,
+            family,
+            task_run_id,
+            known_retention_class_id,
+            &missing_leaf_classes,
+            deadline,
+        )
+        .await?;
+        return Ok(TaskReadOutcome::Absent {
+            task_run_id,
+            reason,
+        });
+    };
+
+    let codec_root = codec_root_override.unwrap_or(default_root);
+    let sup_leaf = retention_leaf_name(
+        "horsies_task_run_superseded_attempts",
+        task_run_id,
+        class_id,
+        meta,
+    )?;
+    let sup_sql = build_superseded_attempts_by_id_sql(&sup_leaf);
+    let mut attempts = match probe_leaf_with_savepoint(
+        &mut tx,
+        log,
+        "history_reads_superseded_attempts_by_id",
+        &sup_sql,
+        task_run_id,
+        class_id,
+        deadline,
+    )
+    .await?
+    {
+        LeafQueryOutcome::MissingLeaf => {
+            missing_leaf_classes.insert(class_id);
+            roll_back(tx, deadline).await?;
+            let reason = classify_absent_task_run_on(
+                &mut conn,
+                log,
+                family,
+                task_run_id,
+                Some(class_id),
+                &missing_leaf_classes,
+                deadline,
+            )
+            .await?;
+            return Ok(TaskReadOutcome::Absent {
+                task_run_id,
+                reason,
+            });
+        }
+        LeafQueryOutcome::Rows(rows) => {
+            let mut entries = Vec::with_capacity(rows.len() + 1);
+            for row in &rows {
+                entries.push(decode_superseded_attempt_row(row, codec, codec_root)?);
+            }
+            entries
+        }
+    };
+
+    if let Some((_, live)) = live_opt {
+        attempts.push(TaskRunAttemptEntry {
+            attempt: live.attempt,
+            status: TaskAttemptEntryStatus::Live(live.state),
+            claims: live.claims,
+            worker_id: live.worker_id,
+            claim_generation: live.claim_generation,
+            claimed_at: live.claimed_at,
+            began_at: live.begun_at,
+            ended_at: None,
+            retry_due_at: None,
+            ended_by: None,
+            ended_how: None,
+            exit_kind: None,
+            exit_value: None,
+            error_code_id: None,
+            error_code: None,
+            error_message: None,
+            error_data: None,
+        });
+    } else {
+        let ends_leaf = retention_leaf_name("horsies_task_run_ends", task_run_id, class_id, meta)?;
+        let ends_sql = build_task_run_end_by_id_sql(&ends_leaf);
+        match probe_leaf_with_savepoint(
+            &mut tx,
+            log,
+            "history_reads_task_run_end_by_id",
+            &ends_sql,
+            task_run_id,
+            class_id,
+            deadline,
+        )
+        .await?
+        {
+            LeafQueryOutcome::MissingLeaf => {
+                missing_leaf_classes.insert(class_id);
+                roll_back(tx, deadline).await?;
+                let reason = classify_absent_task_run_on(
+                    &mut conn,
+                    log,
+                    family,
+                    task_run_id,
+                    Some(class_id),
+                    &missing_leaf_classes,
+                    deadline,
+                )
+                .await?;
+                return Ok(TaskReadOutcome::Absent {
+                    task_run_id,
+                    reason,
+                });
+            }
+            LeafQueryOutcome::Rows(end_rows) => {
+                if let Some(end_row) = end_rows.first() {
+                    let end = decode_task_run_end_row(end_row, codec, codec_root)?;
+                    if let Some(final_attempt) = end.final_attempt {
+                        attempts.push(TaskRunAttemptEntry {
+                            attempt: final_attempt,
+                            status: TaskAttemptEntryStatus::Final(end.outcome),
+                            claims: end.claims.unwrap_or(1),
+                            worker_id: end.worker_id,
+                            claim_generation: end.claim_generation,
+                            claimed_at: end.claimed_at,
+                            began_at: end.began_at,
+                            ended_at: Some(end.ended_at),
+                            retry_due_at: None,
+                            ended_by: Some(end.ended_by),
+                            ended_how: end.ended_how,
+                            exit_kind: end.exit_kind,
+                            exit_value: end.exit_value,
+                            error_code_id: end.error_code_id,
+                            error_code: end.error_code,
+                            error_message: end.error_message,
+                            error_data: end.error_data,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    roll_back(tx, deadline).await?;
+    Ok(TaskReadOutcome::Found(TaskAttemptsRead {
+        task_run_id,
+        retention_class_id: class_id,
+        attempts,
+    }))
+}
+
+/// Reads output chunks for a task run attempt, classifying missing leaves
+/// (`42P01`) or purged/dropped ranges monotonically into
+/// [`TaskAbsenceReason::RunDroppedByRetention`].
+pub async fn read_task_run_output_chunks(
+    pool: &CorePool,
+    log: StatementLog,
+    request: &ReadOutputChunksRequest,
+    codec: Option<&dyn ValueCodec>,
+) -> Result<TaskReadOutcome<TaskOutputRead>, TaskReadError> {
+    let Some(family) = retention_family_of_task_run_id(request.task_run_id) else {
+        return Ok(TaskReadOutcome::Absent {
+            task_run_id: request.task_run_id,
+            reason: TaskAbsenceReason::RunNotFound,
+        });
+    };
+
+    match read_output_chunks(pool, log, request, codec).await? {
+        ReadOutputOutcome::Chunks {
+            chunks,
+            has_more,
+            attempt_ended,
+        } => {
+            if chunks.is_empty() && !attempt_ended {
+                // Verify the run was not purged from a pinned leaf while returning zero rows.
+                let deadline = pool.caller_work_deadline();
+                let mut conn = checkout_batch(pool, &HISTORY_READS_CHECKOUT_TAG, deadline).await?;
+                let mut tx = conn
+                    .begin(IsolationLevel::RepeatableRead, deadline)
+                    .await
+                    .map_err(BrokerError::from)?;
+                let (located, missing) = locate_task_run_class_in(
+                    &mut tx,
+                    log,
+                    family,
+                    request.task_run_id,
+                    Some(request.retention_class_id),
+                    deadline,
+                )
+                .await?;
+                roll_back(tx, deadline).await?;
+                if located.is_none() {
+                    let reason = classify_absent_task_run_on(
+                        &mut conn,
+                        log,
+                        family,
+                        request.task_run_id,
+                        Some(request.retention_class_id),
+                        &missing,
+                        deadline,
+                    )
+                    .await?;
+                    return Ok(TaskReadOutcome::Absent {
+                        task_run_id: request.task_run_id,
+                        reason,
+                    });
+                }
+            }
+            Ok(TaskReadOutcome::Found(TaskOutputRead {
+                task_run_id: request.task_run_id,
+                retention_class_id: request.retention_class_id,
+                chunks,
+                has_more,
+                attempt_ended,
+            }))
+        }
+        ReadOutputOutcome::MissingLeaf { .. } => {
+            let deadline = pool.caller_work_deadline();
+            let mut conn = checkout_batch(pool, &HISTORY_READS_CHECKOUT_TAG, deadline).await?;
+            let mut missing = HashSet::new();
+            missing.insert(request.retention_class_id);
+            let reason = classify_absent_task_run_on(
+                &mut conn,
+                log,
+                family,
+                request.task_run_id,
+                Some(request.retention_class_id),
+                &missing,
+                deadline,
+            )
+            .await?;
+            Ok(TaskReadOutcome::Absent {
+                task_run_id: request.task_run_id,
+                reason,
+            })
+        }
+    }
+}
+
+/// Reads one named published value for a task run with monotonic retention-loss
+/// absence classification.
+pub async fn read_task_run_published_value(
+    pool: &CorePool,
+    log: StatementLog,
+    task_run_id: Uuid,
+    retention_class_id: i16,
+    value_name_id: i32,
+    codec: Option<&dyn ValueCodec>,
+    codec_root: Option<Uuid>,
+) -> Result<TaskReadOutcome<TaskPublishedValueRead>, TaskReadError> {
+    let Some(family) = retention_family_of_task_run_id(task_run_id) else {
+        return Ok(TaskReadOutcome::Absent {
+            task_run_id,
+            reason: TaskAbsenceReason::RunNotFound,
+        });
+    };
+
+    match read_published_value(
+        pool,
+        log,
+        task_run_id,
+        retention_class_id,
+        value_name_id,
+        codec,
+        codec_root,
+    )
+    .await?
+    {
+        ReadPublishedValueOutcome::Found(val) => {
+            Ok(TaskReadOutcome::Found(TaskPublishedValueRead::Found(val)))
+        }
+        ReadPublishedValueOutcome::NotPublishedYet => {
+            let deadline = pool.caller_work_deadline();
+            let mut conn = checkout_batch(pool, &HISTORY_READS_CHECKOUT_TAG, deadline).await?;
+            let mut tx = conn
+                .begin(IsolationLevel::RepeatableRead, deadline)
+                .await
+                .map_err(BrokerError::from)?;
+            let (located, missing) = locate_task_run_class_in(
+                &mut tx,
+                log,
+                family,
+                task_run_id,
+                Some(retention_class_id),
+                deadline,
+            )
+            .await?;
+            roll_back(tx, deadline).await?;
+            if located.is_none() {
+                let reason = classify_absent_task_run_on(
+                    &mut conn,
+                    log,
+                    family,
+                    task_run_id,
+                    Some(retention_class_id),
+                    &missing,
+                    deadline,
+                )
+                .await?;
+                return Ok(TaskReadOutcome::Absent {
+                    task_run_id,
+                    reason,
+                });
+            }
+            Ok(TaskReadOutcome::Found(
+                TaskPublishedValueRead::NotPublishedYet,
+            ))
+        }
+        ReadPublishedValueOutcome::MissingLeaf { .. } => {
+            let deadline = pool.caller_work_deadline();
+            let mut conn = checkout_batch(pool, &HISTORY_READS_CHECKOUT_TAG, deadline).await?;
+            let mut missing = HashSet::new();
+            missing.insert(retention_class_id);
+            let reason = classify_absent_task_run_on(
+                &mut conn,
+                log,
+                family,
+                task_run_id,
+                Some(retention_class_id),
+                &missing,
+                deadline,
+            )
+            .await?;
+            Ok(TaskReadOutcome::Absent {
+                task_run_id,
+                reason,
+            })
+        }
+    }
+}
+
+/// Reads all published values for a task run with monotonic retention-loss
+/// absence classification.
+pub async fn read_task_run_published_values(
+    pool: &CorePool,
+    log: StatementLog,
+    task_run_id: Uuid,
+    retention_class_id: i16,
+    codec: Option<&dyn ValueCodec>,
+    codec_root: Option<Uuid>,
+) -> Result<TaskReadOutcome<TaskPublishedValuesRead>, TaskReadError> {
+    let Some(family) = retention_family_of_task_run_id(task_run_id) else {
+        return Ok(TaskReadOutcome::Absent {
+            task_run_id,
+            reason: TaskAbsenceReason::RunNotFound,
+        });
+    };
+
+    match read_all_published_values(
+        pool,
+        log,
+        task_run_id,
+        retention_class_id,
+        codec,
+        codec_root,
+    )
+    .await?
+    {
+        ReadAllPublishedValuesOutcome::Values(values) => {
+            if values.is_empty() {
+                let deadline = pool.caller_work_deadline();
+                let mut conn = checkout_batch(pool, &HISTORY_READS_CHECKOUT_TAG, deadline).await?;
+                let mut tx = conn
+                    .begin(IsolationLevel::RepeatableRead, deadline)
+                    .await
+                    .map_err(BrokerError::from)?;
+                let (located, missing) = locate_task_run_class_in(
+                    &mut tx,
+                    log,
+                    family,
+                    task_run_id,
+                    Some(retention_class_id),
+                    deadline,
+                )
+                .await?;
+                roll_back(tx, deadline).await?;
+                if located.is_none() {
+                    let reason = classify_absent_task_run_on(
+                        &mut conn,
+                        log,
+                        family,
+                        task_run_id,
+                        Some(retention_class_id),
+                        &missing,
+                        deadline,
+                    )
+                    .await?;
+                    return Ok(TaskReadOutcome::Absent {
+                        task_run_id,
+                        reason,
+                    });
+                }
+            }
+            Ok(TaskReadOutcome::Found(TaskPublishedValuesRead {
+                task_run_id,
+                retention_class_id,
+                values,
+            }))
+        }
+        ReadAllPublishedValuesOutcome::MissingLeaf { .. } => {
+            let deadline = pool.caller_work_deadline();
+            let mut conn = checkout_batch(pool, &HISTORY_READS_CHECKOUT_TAG, deadline).await?;
+            let mut missing = HashSet::new();
+            missing.insert(retention_class_id);
+            let reason = classify_absent_task_run_on(
+                &mut conn,
+                log,
+                family,
+                task_run_id,
+                Some(retention_class_id),
+                &missing,
+                deadline,
+            )
+            .await?;
+            Ok(TaskReadOutcome::Absent {
+                task_run_id,
+                reason,
+            })
+        }
+    }
+}
+
+/// Lists task runs using bounded keyset pagination (`1..=PAGE_MAXIMUM = 1,000`),
+/// ordered descending by `(task_run_id DESC, retention_class_id DESC)`.
+pub async fn list_task_runs(
+    pool: &CorePool,
+    log: StatementLog,
+    request: &TaskListPageRequest,
+) -> Result<TaskListPage, TaskReadError> {
+    request.validate()?;
+    let fetch_limit = i64::try_from(request.size.saturating_add(1)).unwrap_or(1_001);
+    let origin_code = request.origin.map(TaskRunOrigin::to_db_code);
+    let cursor_id = request.after.map(|c| c.task_run_id);
+    let cursor_class = request.after.map(|c| c.retention_class_id);
+
+    let deadline = pool.caller_work_deadline();
+    let stmt = if request.live_only {
+        &LIST_TASK_RUNS_LIVE_ONLY
+    } else {
+        &LIST_TASK_RUNS_ALL
+    };
+    let mut conn = checkout_batch(pool, stmt, deadline).await?;
+
+    let rows = if request.live_only {
+        let live_cap = i64::try_from(LIVE_SCAN_MAXIMUM).unwrap_or(10_000);
+        query_on(
+            &mut conn,
+            log,
+            &LIST_TASK_RUNS_LIVE_ONLY
+                .bind()
+                .value(&request.task_name)
+                .value(&request.retention_class_id)
+                .value(&origin_code)
+                .value(&cursor_id)
+                .value(&cursor_class)
+                .value(&fetch_limit)
+                .value(&live_cap)
+                .finish(),
+            deadline,
+        )
+        .await
+        .map_err(BrokerError::from)?
+    } else {
+        query_on(
+            &mut conn,
+            log,
+            &LIST_TASK_RUNS_ALL
+                .bind()
+                .value(&request.task_name)
+                .value(&request.retention_class_id)
+                .value(&origin_code)
+                .value(&cursor_id)
+                .value(&cursor_class)
+                .value(&fetch_limit)
+                .finish(),
+            deadline,
+        )
+        .await
+        .map_err(BrokerError::from)?
+    };
+
+    let has_more = rows.len() > request.size;
+    let take_count = rows.len().min(request.size);
+    let mut entries = Vec::with_capacity(take_count);
+
+    for row in rows.iter().take(take_count) {
+        let origin_raw: i16 = column(row, stmt, "origin").map_err(BrokerError::from)?;
+        let origin = TaskRunOrigin::from_db_code(origin_raw).ok_or_else(|| {
+            BrokerError::RowDecode(RowDecodeError::Shape {
+                statement: stmt.name(),
+                reason: format!("unknown task run origin {origin_raw}"),
+            })
+        })?;
+        let live_state_raw: Option<i16> =
+            column(row, stmt, "live_state").map_err(BrokerError::from)?;
+        let end_outcome_raw: Option<i16> =
+            column(row, stmt, "end_outcome").map_err(BrokerError::from)?;
+
+        let end_outcome = match end_outcome_raw {
+            None => None,
+            Some(raw) => Some(RunEndKind::from_db_code(raw).ok_or_else(|| {
+                BrokerError::RowDecode(RowDecodeError::Shape {
+                    statement: stmt.name(),
+                    reason: format!("unknown task run end outcome {raw}"),
+                })
+            })?),
+        };
+
+        let state_code = match (live_state_raw, end_outcome) {
+            (Some(raw), _) => AttemptQueueState::from_db_code(raw)
+                .ok_or_else(|| {
+                    BrokerError::RowDecode(RowDecodeError::Shape {
+                        statement: stmt.name(),
+                        reason: format!("unknown live queue state {raw}"),
+                    })
+                })?
+                .public_state_code(),
+            (None, Some(_)) => TaskRunStateCode::Ended,
+            (None, None) => TaskRunStateCode::Waiting,
+        };
+
+        entries.push(TaskListEntry {
+            task_run_id: column(row, stmt, "id").map_err(BrokerError::from)?,
+            retention_class_id: column(row, stmt, "retention_class_id")
+                .map_err(BrokerError::from)?,
+            task_name_id: column(row, stmt, "task_name_id").map_err(BrokerError::from)?,
+            task_name: column(row, stmt, "task_name").map_err(BrokerError::from)?,
+            origin,
+            priority: column(row, stmt, "priority").map_err(BrokerError::from)?,
+            max_attempts: column(row, stmt, "max_attempts").map_err(BrokerError::from)?,
+            sent_at: column(row, stmt, "sent_at").map_err(BrokerError::from)?,
+            due_at: column(row, stmt, "due_at").map_err(BrokerError::from)?,
+            deadline: column(row, stmt, "deadline").map_err(BrokerError::from)?,
+            state_code,
+            end_outcome,
+            ended_at: column(row, stmt, "ended_at").map_err(BrokerError::from)?,
+            rerun_of_task_run_id: column(row, stmt, "rerun_of_task_run_id")
+                .map_err(BrokerError::from)?,
+            rerun_root_task_run_id: column(row, stmt, "rerun_root_task_run_id")
+                .map_err(BrokerError::from)?,
+        });
+    }
+
+    let next_cursor = if has_more {
+        entries.last().map(|last| TaskListCursor {
+            task_run_id: last.task_run_id,
+            retention_class_id: last.retention_class_id,
+        })
+    } else {
+        None
+    };
+
+    Ok(TaskListPage {
+        entries,
+        next_cursor,
+        has_more,
     })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
 
-    /// The statements run the SQL text of the history reads.
-    #[test]
-    fn the_statements_carry_the_history_read_sql() {
-        assert_eq!(TASK_RESULT.sql(), task_result_sql());
-        assert_eq!(TASK_DETAIL.sql(), task_detail_sql());
-        assert_eq!(FUNCTION_PUBLISHED.sql(), FUNCTION_PUBLISHED_SQL);
+    use chrono::Utc;
+    use serde_json::Value;
+    use uuid::Uuid;
+
+    use super::*;
+    use crate::broker::enqueue_task::{send_task, SendItemOutcome, SendMode};
+    use crate::broker::output_chunks::{
+        append_output_chunk, AppendOutputChunkRequest, OutputChunkData,
+    };
+    use crate::broker::partition_maintenance::{
+        close_eligible_ranges, drop_expired_ranges, ensure_partition_coverage,
+    };
+    use crate::broker::published_values::{
+        publish_task_value, PublishTaskValueRequest, PublishedValueData,
+    };
+    use crate::core::history::commands::{CloseOptions, CoverageOptions, DropOptions};
+    use crate::core::history::ddl::runtime_names::period_leaf_name;
+    use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+    use crate::core::history::identity::uuid7::mint_task_id_at;
+    use crate::core::history::periods::aligned_range_for_date;
+    use crate::core::lifecycle::AttemptFence;
+    use crate::core::value_codec::encode_stored_bytes;
+    use crate::test_support::sql;
+    use crate::test_support::task_send_fixture::TaskSendFixture;
+
+    struct ToggleEraseCodec {
+        key: u8,
+        erased: AtomicBool,
     }
 
-    /// The absence reason is the one SQL rule of the baseline, not a copy.
-    #[test]
-    fn the_absence_reason_calls_the_baseline_function() {
+    impl ToggleEraseCodec {
+        fn new(key: u8) -> Self {
+            Self {
+                key,
+                erased: AtomicBool::new(false),
+            }
+        }
+    }
+
+    impl ValueCodec for ToggleEraseCodec {
+        fn encode(&self, plain: &[u8], ctx: &CodecContext) -> Vec<u8> {
+            let salt = self.key ^ ctx.root.as_bytes()[15];
+            plain.iter().map(|b| b ^ salt).collect()
+        }
+
+        fn decode(&self, encoded: &[u8], ctx: &CodecContext) -> Option<Vec<u8>> {
+            if self.erased.load(Ordering::SeqCst) {
+                return None;
+            }
+            let salt = self.key ^ ctx.root.as_bytes()[15];
+            Some(encoded.iter().map(|b| b ^ salt).collect())
+        }
+    }
+
+    fn plan_contains_node_on_relation(plan: &Value, node_type: &str, relation: &str) -> bool {
+        let matches_here = plan.get("Node Type").and_then(Value::as_str) == Some(node_type)
+            && plan.get("Relation Name").and_then(Value::as_str) == Some(relation);
+        if matches_here {
+            return true;
+        }
+        if let Some(children) = plan.get("Plans").and_then(Value::as_array) {
+            return children
+                .iter()
+                .any(|child| plan_contains_node_on_relation(child, node_type, relation));
+        }
+        false
+    }
+
+    async fn seed_error_code(fx: &TaskSendFixture, id: i32, code: &str) {
+        sql::query(
+            "INSERT INTO horsies_error_codes (error_code_id, code) \
+             VALUES ($1, $2) ON CONFLICT (code) DO NOTHING",
+        )
+        .bind(id)
+        .bind(code)
+        .execute(&fx.pool)
+        .await
+        .unwrap();
+    }
+
+    async fn send_plain(
+        fx: &TaskSendFixture,
+        class_id: i16,
+        plain_input: &[u8],
+        cfg: &PrepareSendConfig<'_>,
+    ) -> Uuid {
+        let mut item = TaskSendItem::new("plain_task", class_id, plain_input.to_vec());
+        item.max_attempts = 3;
+        let prepared = prepare_task_send(&item, cfg).unwrap();
+        match send_task(
+            &fx.core,
+            StatementLog::Off,
+            None,
+            &prepared,
+            SendMode::Fresh,
+        )
+        .await
+        .unwrap()
+        .item
+        {
+            SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
+            other => panic!("expected Sent, got {other:?}"),
+        }
+    }
+
+    async fn mark_begun(fx: &TaskSendFixture, task_run_id: Uuid) -> i64 {
+        sql::query_scalar(
+            "UPDATE horsies_attempt_queue \
+             SET state = 3, \
+                 worker_id = $2, \
+                 claim_generation = nextval('horsies_claim_generation'), \
+                 claimed_at = horsies_now(), \
+                 begun_at = horsies_now(), \
+                 lease_until = horsies_now() + interval '60 seconds', \
+                 claims = 1 \
+             WHERE task_run_id = $1 \
+             RETURNING claim_generation",
+        )
+        .bind(task_run_id)
+        .bind(fx.ids.worker_id)
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn leaf_named_reads_cover_live_superseded_ended_output_published_and_erased_codec() {
+        let fx = TaskSendFixture::new().await;
+        seed_error_code(&fx, 9201, "RETRY_ME").await;
+        let codec = ToggleEraseCodec::new(0x4B);
+        let cfg = PrepareSendConfig::default().with_codec(&codec);
+
+        // Register a task published value slot.
+        sql::query(
+            "INSERT INTO horsies_value_names (value_name_id, owner_kind, task_name_id, name) \
+             VALUES (501, 1, $1, 'progress') ON CONFLICT DO NOTHING",
+        )
+        .bind(fx.ids.task_names["plain_task"])
+        .execute(&fx.pool)
+        .await
+        .unwrap();
+
+        let run_id = send_plain(&fx, fx.period_14d_class, b"{\"job\":7}", &cfg).await;
+
+        // 1. Live waiting detail read (with known_retention_class_id = None -> multi-class discovery).
+        let TaskReadOutcome::Found(live_detail) = read_task_run_detail(
+            &fx.core,
+            StatementLog::Off,
+            run_id,
+            None,
+            Some(&codec),
+            None,
+        )
+        .await
+        .unwrap() else {
+            panic!("expected live detail");
+        };
+        assert_eq!(live_detail.run.task_name, "plain_task");
+        assert_eq!(live_detail.run.origin, TaskRunOrigin::Send);
+        assert!(matches!(
+            live_detail.state,
+            TaskRunLifecycleState::Live(ref live)
+                if live.state == AttemptQueueState::Waiting
+                    && live.state_code == TaskRunStateCode::Waiting
+        ));
+
+        // 2. Begin attempt 1, write output chunk + published value, then retry (creates superseded attempt 1).
+        let gen1 = mark_begun(&fx, run_id).await;
+        let fence1 = AttemptFence::new(run_id, gen1, fx.ids.worker_id, 1).unwrap();
+        let out_res = append_output_chunk(
+            &fx.core,
+            StatementLog::Off,
+            &AppendOutputChunkRequest {
+                fence: fence1,
+                retention_class_id: fx.period_14d_class,
+                seq: 1,
+                data: b"chunk-1".to_vec(),
+                codec_root: None,
+            },
+            Some(&codec),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            out_res,
+            crate::broker::output_chunks::AppendOutputOutcome::Appended { seq: 1, .. }
+        ));
+
+        let pub_res = publish_task_value(
+            &fx.core,
+            StatementLog::Off,
+            &PublishTaskValueRequest {
+                fence: fence1,
+                retention_class_id: fx.period_14d_class,
+                value_name_id: 501,
+                value: b"{\"pct\":50}".to_vec(),
+                codec_root: None,
+                stored_value_limit: None,
+            },
+            Some(&codec),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            pub_res,
+            crate::broker::published_values::PublishTaskValueOutcome::Published {
+                publish_count: 1,
+                ..
+            }
+        ));
+
+        let err_data_1 = encode_stored_bytes(
+            Some(&codec),
+            b"{\"attempt\":1}",
+            &CodecContext::new(CodecRole::ErrorData, run_id),
+            None,
+        )
+        .unwrap();
+        let (retry_status, next_attempt): (String, Option<i16>) = sql::query_as(
+            "SELECT write_status, next_attempt FROM horsies_end_task_run( \
+                 p_task_run_id => $1, p_retention_class_id => $2, \
+                 p_ended_by => 1::smallint, p_outcome => 2::smallint, \
+                 p_worker_id => $3, p_claim_generation => $4, p_attempt => 1::smallint, \
+                 p_ended_how => 19::smallint, p_error_code => 'RETRY_ME', \
+                 p_error_message => 'transient', p_error_data => $5, \
+                 p_retry => true, p_retry_delay => interval '0 seconds' \
+             )",
+        )
+        .bind(run_id)
+        .bind(fx.period_14d_class)
+        .bind(fx.ids.worker_id)
+        .bind(gen1)
+        .bind(&err_data_1)
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap();
+        assert_eq!(retry_status, "APPLIED");
+        assert_eq!(next_attempt, Some(2));
+
+        // Attempt history while attempt 2 is live waiting: [Superseded(1), Live(2)].
+        let TaskReadOutcome::Found(live_attempts) = read_task_run_attempts(
+            &fx.core,
+            StatementLog::Off,
+            run_id,
+            None,
+            Some(&codec),
+            None,
+        )
+        .await
+        .unwrap() else {
+            panic!("expected attempts");
+        };
+        assert_eq!(live_attempts.attempts.len(), 2);
+        assert_eq!(live_attempts.attempts[0].attempt, 1);
         assert_eq!(
-            TASK_ABSENCE_REASON.sql(),
-            "SELECT horsies_task_absence_reason($1)"
+            live_attempts.attempts[0].status,
+            TaskAttemptEntryStatus::Superseded
         );
+        assert_eq!(
+            live_attempts.attempts[0].error_data,
+            Some(DecodedValue::Decoded(b"{\"attempt\":1}".to_vec()))
+        );
+        assert_eq!(live_attempts.attempts[1].attempt, 2);
+        assert_eq!(
+            live_attempts.attempts[1].status,
+            TaskAttemptEntryStatus::Live(AttemptQueueState::Waiting)
+        );
+
+        // 3. Begin attempt 2 and complete with codec-encoded output.
+        let gen2 = mark_begun(&fx, run_id).await;
+        let encoded_output = encode_stored_bytes(
+            Some(&codec),
+            b"{\"result\":\"ok\"}",
+            &CodecContext::new(CodecRole::Output, run_id),
+            None,
+        )
+        .unwrap();
+        let end_status: String = sql::query_scalar(
+            "SELECT write_status FROM horsies_end_task_run( \
+                 p_task_run_id => $1, p_retention_class_id => $2, \
+                 p_ended_by => 1::smallint, p_outcome => 1::smallint, \
+                 p_worker_id => $3, p_claim_generation => $4, p_attempt => 2::smallint, \
+                 p_ended_how => 19::smallint, p_result => $5 \
+             )",
+        )
+        .bind(run_id)
+        .bind(fx.period_14d_class)
+        .bind(fx.ids.worker_id)
+        .bind(gen2)
+        .bind(&encoded_output)
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap();
+        assert_eq!(end_status, "APPLIED");
+
+        // Verify ended detail, input, attempts, output chunks, and published values decode cleanly.
+        let TaskReadOutcome::Found(ended_detail) = read_task_run_detail(
+            &fx.core,
+            StatementLog::Off,
+            run_id,
+            None,
+            Some(&codec),
+            None,
+        )
+        .await
+        .unwrap() else {
+            panic!("expected ended detail");
+        };
+        match &ended_detail.state {
+            TaskRunLifecycleState::Ended(end) => {
+                assert_eq!(end.outcome, RunEndKind::Completed);
+                assert_eq!(end.final_attempt, Some(2));
+                assert_eq!(
+                    end.result,
+                    Some(DecodedValue::Decoded(b"{\"result\":\"ok\"}".to_vec()))
+                );
+            }
+            other => panic!("expected Ended, got {other:?}"),
+        }
+
+        let TaskReadOutcome::Found(input_read) = read_task_run_input(
+            &fx.core,
+            StatementLog::Off,
+            run_id,
+            None,
+            Some(&codec),
+            None,
+        )
+        .await
+        .unwrap() else {
+            panic!("expected input read");
+        };
+        assert_eq!(
+            input_read.input,
+            DecodedValue::Decoded(b"{\"job\":7}".to_vec())
+        );
+
+        let TaskReadOutcome::Found(final_attempts) = read_task_run_attempts(
+            &fx.core,
+            StatementLog::Off,
+            run_id,
+            None,
+            Some(&codec),
+            None,
+        )
+        .await
+        .unwrap() else {
+            panic!("expected final attempts");
+        };
+        assert_eq!(final_attempts.attempts.len(), 2);
+        assert_eq!(
+            final_attempts.attempts[1].status,
+            TaskAttemptEntryStatus::Final(RunEndKind::Completed)
+        );
+
+        let TaskReadOutcome::Found(out_page) = read_task_run_output_chunks(
+            &fx.core,
+            StatementLog::Off,
+            &ReadOutputChunksRequest::new(run_id, fx.period_14d_class, 1, 0),
+            Some(&codec),
+        )
+        .await
+        .unwrap() else {
+            panic!("expected output chunks");
+        };
+        assert!(out_page.attempt_ended);
+        assert_eq!(out_page.chunks.len(), 1);
+        assert_eq!(
+            out_page.chunks[0].data,
+            OutputChunkData::Decoded(b"chunk-1".to_vec())
+        );
+
+        let TaskReadOutcome::Found(TaskPublishedValueRead::Found(pub_val)) =
+            read_task_run_published_value(
+                &fx.core,
+                StatementLog::Off,
+                run_id,
+                fx.period_14d_class,
+                501,
+                Some(&codec),
+                None,
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected published value");
+        };
+        assert_eq!(
+            pub_val.value,
+            PublishedValueData::Decoded(b"{\"pct\":50}".to_vec())
+        );
+
+        // 4. Erase key -> reads still succeed structurally and return Erased(...)!
+        codec.erased.store(true, Ordering::SeqCst);
+        let TaskReadOutcome::Found(erased_in) = read_task_run_input(
+            &fx.core,
+            StatementLog::Off,
+            run_id,
+            None,
+            Some(&codec),
+            None,
+        )
+        .await
+        .unwrap() else {
+            panic!("expected input read with erased payload");
+        };
+        assert!(matches!(erased_in.input, DecodedValue::Erased(_)));
+
+        let TaskReadOutcome::Found(TaskEndRead::Ended(erased_end)) = read_task_run_end(
+            &fx.core,
+            StatementLog::Off,
+            run_id,
+            None,
+            Some(&codec),
+            None,
+        )
+        .await
+        .unwrap() else {
+            panic!("expected ended read with erased output");
+        };
+        assert!(matches!(erased_end.result, Some(DecodedValue::Erased(_))));
+
+        let TaskReadOutcome::Found(erased_attempts) = read_task_run_attempts(
+            &fx.core,
+            StatementLog::Off,
+            run_id,
+            None,
+            Some(&codec),
+            None,
+        )
+        .await
+        .unwrap() else {
+            panic!("expected attempts with erased error_data");
+        };
+        assert!(matches!(
+            erased_attempts.attempts[0].error_data,
+            Some(DecodedValue::Erased(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn retention_absence_handles_42p01_pinned_purge_open_closed_and_forever_precedence() {
+        let fx = TaskSendFixture::new().await;
+        let cfg = PrepareSendConfig::default();
+
+        // Unknown UUID inside currently open period range -> RunNotFoundMayStillCommit.
+        let db_now: DateTime<Utc> = sql::query_scalar("SELECT horsies_now()")
+            .fetch_one(&fx.pool)
+            .await
+            .unwrap();
+        let phantom_open = mint_task_id_at(db_now.timestamp_millis()).unwrap();
+        assert_eq!(
+            read_task_run_detail(&fx.core, StatementLog::Off, phantom_open, None, None, None)
+                .await
+                .unwrap(),
+            TaskReadOutcome::Absent {
+                task_run_id: phantom_open,
+                reason: TaskAbsenceReason::RunNotFoundMayStillCommit,
+            }
+        );
+
+        // Create runs across period_14d, period_30d (for closed/unpurged & pinned-purge checks),
+        // and forever classes before advancing the clock, then end all three.
+        let period_id = send_plain(&fx, fx.period_14d_class, b"{\"p\":1}", &cfg).await;
+        let purged_id = send_plain(&fx, fx.period_30d_class, b"{\"purged\":true}", &cfg).await;
+        let forever_id = send_plain(&fx, fx.forever_class, b"{\"f\":1}", &cfg).await;
+        for (id, cid) in [
+            (period_id, fx.period_14d_class),
+            (purged_id, fx.period_30d_class),
+            (forever_id, fx.forever_class),
+        ] {
+            let gen = mark_begun(&fx, id).await;
+            let _: String = sql::query_scalar(
+                "SELECT write_status FROM horsies_end_task_run( \
+                     p_task_run_id => $1, p_retention_class_id => $2, \
+                     p_ended_by => 1::smallint, p_outcome => 1::smallint, \
+                     p_worker_id => $3, p_claim_generation => $4, p_attempt => 1::smallint, \
+                     p_ended_how => 19::smallint, p_result => $5 \
+                 )",
+            )
+            .bind(id)
+            .bind(cid)
+            .bind(fx.ids.worker_id)
+            .bind(gen)
+            .bind(&b"\x00ok"[..])
+            .fetch_one(&fx.pool)
+            .await
+            .unwrap();
+        }
+
+        // Step 1: advance past both 1d and 7d range upper bounds and close eligible ranges.
+        fx.advance_clock(Duration::from_secs(8 * 86_400)).await;
+        let _ = close_eligible_ranges(&fx.core, StatementLog::Off, &CloseOptions::default())
+            .await
+            .unwrap();
+        // Step 2: advance past 14d retention (but still inside 30d retention) and drop period_14d leaf.
+        fx.advance_clock(Duration::from_secs(15 * 86_400)).await;
+        let _ = drop_expired_ranges(&fx.core, StatementLog::Off, &DropOptions::default())
+            .await
+            .unwrap();
+
+        // Period run -> RunDroppedByRetention across detail, end, input, output, published reads!
+        assert_eq!(
+            read_task_run_detail(&fx.core, StatementLog::Off, period_id, None, None, None)
+                .await
+                .unwrap(),
+            TaskReadOutcome::Absent {
+                task_run_id: period_id,
+                reason: TaskAbsenceReason::RunDroppedByRetention,
+            }
+        );
+        assert_eq!(
+            read_task_run_end(&fx.core, StatementLog::Off, period_id, None, None, None)
+                .await
+                .unwrap(),
+            TaskReadOutcome::Absent {
+                task_run_id: period_id,
+                reason: TaskAbsenceReason::RunDroppedByRetention,
+            }
+        );
+        assert_eq!(
+            read_task_run_output_chunks(
+                &fx.core,
+                StatementLog::Off,
+                &ReadOutputChunksRequest::new(period_id, fx.period_14d_class, 1, 0),
+                None,
+            )
+            .await
+            .unwrap(),
+            TaskReadOutcome::Absent {
+                task_run_id: period_id,
+                reason: TaskAbsenceReason::RunDroppedByRetention,
+            }
+        );
+        assert_eq!(
+            read_task_run_published_values(
+                &fx.core,
+                StatementLog::Off,
+                period_id,
+                fx.period_14d_class,
+                None,
+                None,
+            )
+            .await
+            .unwrap(),
+            TaskReadOutcome::Absent {
+                task_run_id: period_id,
+                reason: TaskAbsenceReason::RunDroppedByRetention,
+            }
+        );
+
+        // Multi-class precedence: forever_id lives in forever_class while period_14d leaf
+        // at the same timestamp was dropped (42P01) -> MUST still return Found!
+        assert!(matches!(
+            read_task_run_detail(&fx.core, StatementLog::Off, forever_id, None, None, None)
+                .await
+                .unwrap(),
+            TaskReadOutcome::Found(_)
+        ));
+
+        // Closed UNPURGED range (`state = 2, purged_at IS NULL` in period_30d_class) -> RunNotFound.
+        let unpurged_phantom = mint_task_id_at(db_now.timestamp_millis()).unwrap();
+        assert_eq!(
+            read_task_run_detail(
+                &fx.core,
+                StatementLog::Off,
+                unpurged_phantom,
+                Some(fx.period_30d_class),
+                None,
+                None
+            )
+            .await
+            .unwrap(),
+            TaskReadOutcome::Absent {
+                task_run_id: unpurged_phantom,
+                reason: TaskAbsenceReason::RunNotFound,
+            }
+        );
+
+        // Pinned-leaf purge (`state = 2, purged_at IS NOT NULL`) -> RunDroppedByRetention.
+        let lower_id: Uuid = sql::query_scalar(
+            "SELECT lower_id FROM horsies_partition_ranges \
+             WHERE retention_class_id = $1 AND lower_id <= $2 AND upper_id > $2",
+        )
+        .bind(fx.period_30d_class)
+        .bind(purged_id)
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap();
+        let lower_date = crate::core::history::periods::uuid_utc_date(lower_id).unwrap();
+        let runs_leaf =
+            period_leaf_name("horsies_task_runs", fx.period_30d_class, lower_date).unwrap();
+        let ends_leaf =
+            period_leaf_name("horsies_task_run_ends", fx.period_30d_class, lower_date).unwrap();
+        sql::query(&format!(
+            "DELETE FROM {} WHERE task_run_id = $1 AND retention_class_id = $2",
+            ends_leaf.as_str()
+        ))
+        .bind(purged_id)
+        .bind(fx.period_30d_class)
+        .execute(&fx.pool)
+        .await
+        .unwrap();
+        sql::query(&format!(
+            "DELETE FROM {} WHERE id = $1 AND retention_class_id = $2",
+            runs_leaf.as_str()
+        ))
+        .bind(purged_id)
+        .bind(fx.period_30d_class)
+        .execute(&fx.pool)
+        .await
+        .unwrap();
+        sql::query(
+            "UPDATE horsies_partition_ranges \
+             SET purged_at = horsies_now() \
+             WHERE retention_class_id = $1 AND lower_id <= $2 AND upper_id > $2",
+        )
+        .bind(fx.period_30d_class)
+        .bind(purged_id)
+        .execute(&fx.pool)
+        .await
+        .unwrap();
+
+        assert_eq!(
+            read_task_run_detail(
+                &fx.core,
+                StatementLog::Off,
+                purged_id,
+                Some(fx.period_30d_class),
+                None,
+                None
+            )
+            .await
+            .unwrap(),
+            TaskReadOutcome::Absent {
+                task_run_id: purged_id,
+                reason: TaskAbsenceReason::RunDroppedByRetention,
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn explain_under_force_generic_plan_uses_index_scan_with_zero_seqscan_on_unanalyzed_leaves(
+    ) {
+        let fx = TaskSendFixture::new().await;
+        let db_now: DateTime<Utc> = sql::query_scalar("SELECT horsies_now()")
+            .fetch_one(&fx.pool)
+            .await
+            .unwrap();
+        let sample_id = mint_task_id_at(db_now.timestamp_millis()).unwrap();
+        let (lower_date, _) = aligned_range_for_date(db_now.date_naive(), 1);
+
+        let runs_leaf =
+            period_leaf_name("horsies_task_runs", fx.period_14d_class, lower_date).unwrap();
+        let ends_leaf =
+            period_leaf_name("horsies_task_run_ends", fx.period_14d_class, lower_date).unwrap();
+        let sup_leaf = period_leaf_name(
+            "horsies_task_run_superseded_attempts",
+            fx.period_14d_class,
+            lower_date,
+        )
+        .unwrap();
+
+        let (client, connection) = tokio_postgres::connect(fx.pool.url(), tokio_postgres::NoTls)
+            .await
+            .unwrap();
+        let handle = tokio::spawn(async move {
+            let _ = connection.await;
+        });
+
+        // Force generic plan on an unanalyzed leaf table!
+        client
+            .batch_execute("SET plan_cache_mode = force_generic_plan;")
+            .await
+            .unwrap();
+
+        let cases = [
+            (
+                "p_runs",
+                runs_leaf.as_str(),
+                build_task_run_by_id_sql(runs_leaf.as_str()),
+            ),
+            (
+                "p_ends",
+                ends_leaf.as_str(),
+                build_task_run_end_by_id_sql(ends_leaf.as_str()),
+            ),
+            (
+                "p_sup",
+                sup_leaf.as_str(),
+                build_superseded_attempts_by_id_sql(sup_leaf.as_str()),
+            ),
+        ];
+
+        for (prep_name, leaf_rel, sql_text) in cases {
+            client
+                .batch_execute(&format!(
+                    "PREPARE {prep_name} (uuid, smallint) AS {sql_text};"
+                ))
+                .await
+                .unwrap();
+            let explain_row = client
+                .query_one(
+                    &format!(
+                        "EXPLAIN (FORMAT JSON) EXECUTE {prep_name} ('{}'::uuid, {}::smallint)",
+                        sample_id, fx.period_14d_class
+                    ),
+                    &[],
+                )
+                .await
+                .unwrap();
+            let explain_json: Value = explain_row.get(0);
+            let plan = &explain_json[0]["Plan"];
+
+            assert!(
+                !plan_contains_node_on_relation(plan, "Seq Scan", leaf_rel),
+                "generic plan for {prep_name} fell back to Seq Scan on unanalyzed leaf {leaf_rel}: {plan}"
+            );
+            assert!(
+                plan_contains_node_on_relation(plan, "Index Scan", leaf_rel)
+                    || plan_contains_node_on_relation(plan, "Index Only Scan", leaf_rel),
+                "generic plan for {prep_name} must use Index Scan on leaf {leaf_rel}: {plan}"
+            );
+        }
+
+        drop(client);
+        let _ = handle.await;
+    }
+
+    #[tokio::test]
+    async fn paginated_task_run_listing_walks_keyset_cursors_and_filters_cleanly() {
+        let fx = TaskSendFixture::new().await;
+        let cfg = PrepareSendConfig::default();
+
+        let mut created = Vec::new();
+        for i in 0..5 {
+            let id = send_plain(
+                &fx,
+                fx.period_14d_class,
+                format!("{{\"i\":{i}}}").as_bytes(),
+                &cfg,
+            )
+            .await;
+            created.push(id);
+        }
+        // End the first 2 so we have 3 live and 2 ended runs.
+        for &id in &created[..2] {
+            let gen = mark_begun(&fx, id).await;
+            let _: String = sql::query_scalar(
+                "SELECT write_status FROM horsies_end_task_run( \
+                     p_task_run_id => $1, p_retention_class_id => $2, \
+                     p_ended_by => 1::smallint, p_outcome => 1::smallint, \
+                     p_worker_id => $3, p_claim_generation => $4, p_attempt => 1::smallint, \
+                     p_ended_how => 19::smallint, p_result => $5 \
+                 )",
+            )
+            .bind(id)
+            .bind(fx.period_14d_class)
+            .bind(fx.ids.worker_id)
+            .bind(gen)
+            .bind(&b"\x00done"[..])
+            .fetch_one(&fx.pool)
+            .await
+            .unwrap();
+        }
+
+        // Walk all 5 runs 2 at a time using opaque pc_... cursors.
+        let mut seen = Vec::new();
+        let mut req = TaskListPageRequest::first(2)
+            .unwrap()
+            .with_task_name("plain_task");
+        loop {
+            let page = list_task_runs(&fx.core, StatementLog::Off, &req)
+                .await
+                .unwrap();
+            seen.extend(page.entries.iter().map(|e| e.task_run_id));
+            if let Some(cursor) = page.next_cursor {
+                assert!(page.has_more);
+                let text = cursor.to_text().unwrap();
+                let parsed = TaskListCursor::parse(&text).unwrap();
+                req = TaskListPageRequest::after(parsed, 2)
+                    .unwrap()
+                    .with_task_name("plain_task");
+            } else {
+                assert!(!page.has_more);
+                break;
+            }
+        }
+        assert_eq!(seen.len(), 5);
+        // Descending order by task_run_id.
+        let mut expected_desc = created.clone();
+        expected_desc.reverse();
+        assert_eq!(seen, expected_desc);
+
+        // Live-only filter returns only the 3 live runs.
+        let live_page = list_task_runs(
+            &fx.core,
+            StatementLog::Off,
+            &TaskListPageRequest::first(10).unwrap().with_live_only(true),
+        )
+        .await
+        .unwrap();
+        assert_eq!(live_page.entries.len(), 3);
+        assert!(!live_page.has_more);
+        assert!(live_page
+            .entries
+            .iter()
+            .all(|e| e.state_code == TaskRunStateCode::Waiting && e.end_outcome.is_none()));
     }
 }

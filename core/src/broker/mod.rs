@@ -16,8 +16,7 @@ pub mod error;
 pub mod expiry_and_orphans;
 // Deferred to observability phase
 // pub mod health;
-// Deferred to task-path phase
-// pub(crate) mod history_reads;
+pub mod history_reads;
 pub mod installation;
 pub mod lifecycle_operations;
 // Deferred to task-path phase
@@ -56,6 +55,7 @@ pub mod run_limits;
 // mod session_url_tests;
 // #[cfg(test)]
 // mod start_deadline_tests;
+pub mod task_waits;
 pub mod terminalization;
 // Deferred to task-path phase
 // #[cfg(test)]

@@ -1,11 +1,10 @@
 pub mod caller;
 pub mod codes;
 pub mod input_envelope;
-// Deferred to task-path phase
-// pub mod operations;
-// pub mod provenance;
-// pub mod rerun_in;
-// pub mod steps;
+pub mod operations;
+pub mod provenance;
+pub mod rerun_in;
+pub mod steps;
 
 pub use caller::{
     named_bind, named_bind_sql, positional_sql, CallerColumn, CallerCommit, CallerRow,
@@ -13,7 +12,20 @@ pub use caller::{
     OwnTransactionError, SqlStateCode, SqlStateCodeRefused, SqlStateOf, StatementValue,
 };
 pub use codes::RerunErrorCode;
+pub(crate) use operations::{read_rerun_source_on_pool, rerun_task};
+pub use operations::{TaskRerunAnswer, OPERATOR_ANSWER_RUN_CREATED, OPERATOR_COMMAND_TASK_RERUN};
+pub use provenance::{
+    disposition_of, RerunFieldDisposition, RerunFieldProvenance, RERUN_FIELD_PROVENANCE,
+};
+pub(crate) use rerun_in::{
+    outbox_rerun_task_in_tx, prepare_task_rerun_on_pool, rerun_task_in_caller_tx,
+    to_rerun_command_payload,
+};
+pub use rerun_in::{outcome_task_run_id, CallerRerunOutcome, OutboxRerunOutcome};
+pub use steps::{
+    prepare_task_rerun_from_source, validate_operator_reason, PrepareTaskRerunOutcome,
+    PreparedTaskRerun, RerunSourceSnapshot, TaskRerunError, TaskRerunRefusal, TaskRerunRequest,
+};
 
-// Deferred to task-path phase
-// #[cfg(test)]
-// mod tests;
+#[cfg(test)]
+mod tests;

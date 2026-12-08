@@ -44,8 +44,8 @@ use crate::broker::core_rows::{
     StatementLog,
 };
 use crate::broker::enqueue_task::{
-    apply_send_items_on_tx, ensure_route_priorities_for_items, SendItemOutcome, SendMode,
-    SendTaskBatchAnswer, SendTaskError, SendTxPolicy,
+    apply_rerun_item_on_tx, apply_send_items_on_tx, ensure_route_priorities_for_items,
+    RerunLineage, SendItemOutcome, SendMode, SendTaskBatchAnswer, SendTaskError, SendTxPolicy,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::installation::{
@@ -98,6 +98,7 @@ const ANSWER_TAG_TASK_SENT: u8 = 1;
 const ANSWER_TAG_TASK_BATCH_APPLIED: u8 = 2;
 const ANSWER_TAG_TASK_KEY_REPLAYED: u8 = 3;
 const ANSWER_TAG_REFUSED: u8 = 4;
+const ANSWER_TAG_TASK_RERUN_APPLIED: u8 = 5;
 
 const REFUSAL_TAG_KEY_CONFLICT: u8 = 1;
 const REFUSAL_TAG_RUN_LIMIT_FULL: u8 = 2;
@@ -106,6 +107,11 @@ const REFUSAL_TAG_TASK_RUN_ID_CONFLICT: u8 = 4;
 const REFUSAL_TAG_DEPLOY: u8 = 5;
 const REFUSAL_TAG_INVALID_CALL: u8 = 6;
 const REFUSAL_TAG_PAYLOAD_MALFORMED: u8 = 7;
+const REFUSAL_TAG_RERUN_SOURCE_COMPLETED: u8 = 8;
+const REFUSAL_TAG_RERUN_SOURCE_NOT_ENDED: u8 = 9;
+const REFUSAL_TAG_RUN_NOT_FOUND: u8 = 10;
+const REFUSAL_TAG_RUN_DROPPED_BY_RETENTION: u8 = 11;
+const REFUSAL_TAG_VALUE_ERASED: u8 = 12;
 
 /// Maximum per-item outcome entries included in a batch `answer_detail` so the
 /// encoded record always remains strictly within `COMMAND_ANSWER_DETAIL_MAXIMUM`
@@ -341,12 +347,9 @@ static PROBE_HORSIES_HELD_CALL: TypedStatement = TypedStatement::new(
 static PROBE_HORSIES_INLINE_CALL: TypedStatement = TypedStatement::new(
     "outbox_probe_horsies_inline_call",
     "SELECT \
-         EXISTS ( \
-             SELECT 1 \
-             FROM horsies_task_runs t \
-             WHERE t.retention_class_id = $1 \
-               AND t.id = $2 \
-         ) AS found, \
+         (t.id IS NOT NULL) AS found, \
+         t.rerun_of_task_run_id, \
+         t.rerun_root_task_run_id, \
          u.item_index, \
          u.retention_class_id, \
          rc.kind AS class_kind, \
@@ -355,6 +358,9 @@ static PROBE_HORSIES_INLINE_CALL: TypedStatement = TypedStatement::new(
          p.purged_at \
      FROM unnest($3::integer[], $4::smallint[], $5::uuid[]) \
           AS u(item_index, retention_class_id, task_run_id) \
+     LEFT JOIN horsies_task_runs t \
+       ON t.retention_class_id = $1 \
+      AND t.id = $2 \
      LEFT JOIN horsies_retention_classes rc \
        ON rc.retention_class_id = u.retention_class_id \
      LEFT JOIN horsies_partition_ranges p \
@@ -461,12 +467,18 @@ pub struct BatchAppliedItem {
     pub replayed: bool,
 }
 
-/// Applied outcome recorded for a caller-transaction send or send batch.
+/// Applied outcome recorded for a caller-transaction send, send batch, or rerun.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AppliedCommandOutcome {
     /// Single task run created.
     TaskSent { task_run_id: Uuid },
-    /// Single keyed task send replayed an existing open or kept task run.
+    /// Single task rerun (`origin = 3`) created with provenance lineage.
+    TaskRerunApplied {
+        new_task_run_id: Uuid,
+        source_task_run_id: Uuid,
+        rerun_root_task_run_id: Uuid,
+    },
+    /// Single keyed task send or rerun replayed an existing open or kept task run.
     TaskKeyReplayed {
         task_run_id: Uuid,
         end_kind: Option<i16>,
@@ -517,6 +529,21 @@ pub enum CallRefusedAtApply {
         code: InvalidCallCode,
     },
     PayloadMalformed,
+    RerunSourceCompleted {
+        source_task_run_id: Uuid,
+    },
+    RerunSourceNotEnded {
+        source_task_run_id: Uuid,
+    },
+    RunNotFound {
+        target_id: Uuid,
+    },
+    RunDroppedByRetention {
+        target_id: Uuid,
+    },
+    ValueErased {
+        target_id: Uuid,
+    },
 }
 
 /// Why `call_answer` could no longer prove whether a call committed.
@@ -766,11 +793,22 @@ impl CallerBatchOutcome {
     }
 }
 
+/// Held/outbox binary payload for a task rerun command (`kind = 4`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskRerunCommandPayload {
+    pub source_task_run_id: Uuid,
+    pub source_retention_class_id: Option<i16>,
+    pub rerun_root_task_run_id: Uuid,
+    pub send: PreparedTaskSend,
+}
+
 /// Decoded payload from `horsies_caller_commands.payload` or
 /// `horsies_app_outbox.payload`.
+#[allow(clippy::enum_variant_names)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum DecodedCallerCommand {
     TaskSend(Box<PreparedTaskSend>),
+    TaskRerun(Box<TaskRerunCommandPayload>),
     TaskSendBatch(PreparedTaskSendBatch),
 }
 
@@ -949,6 +987,30 @@ pub(crate) fn encode_task_send_command_payload(
     Ok(buf)
 }
 
+pub(crate) fn encode_task_rerun_command_payload(
+    rerun: &TaskRerunCommandPayload,
+) -> Result<Vec<u8>, OutboxError> {
+    let mut buf = Vec::with_capacity(rerun.send.encoded_input.len() + 192);
+    buf.push(COMMAND_PAYLOAD_VERSION);
+    buf.push(CallerCommandKind::TaskRerun.to_db_code() as u8);
+    buf.extend_from_slice(rerun.source_task_run_id.as_bytes());
+    write_opt_i16(&mut buf, rerun.source_retention_class_id);
+    buf.extend_from_slice(rerun.rerun_root_task_run_id.as_bytes());
+    write_prepared_task_send(&mut buf, &rerun.send).map_err(|_| {
+        OutboxError::PayloadOverMaximum {
+            actual_bytes: rerun.send.encoded_input.len(),
+            limit_bytes: CALLER_COMMAND_PAYLOAD_MAXIMUM,
+        }
+    })?;
+    if buf.is_empty() || buf.len() > CALLER_COMMAND_PAYLOAD_MAXIMUM {
+        return Err(OutboxError::PayloadOverMaximum {
+            actual_bytes: buf.len(),
+            limit_bytes: CALLER_COMMAND_PAYLOAD_MAXIMUM,
+        });
+    }
+    Ok(buf)
+}
+
 pub(crate) fn encode_task_send_batch_command_payload(
     batch: &PreparedTaskSendBatch,
 ) -> Result<Vec<u8>, OutboxError> {
@@ -1022,6 +1084,56 @@ pub(crate) fn decode_caller_command_payload(
                 reason: "trailing bytes in TaskSend payload",
             })?;
             Ok(DecodedCallerCommand::TaskSend(Box::new(send)))
+        }
+        CallerCommandKind::TaskRerun => {
+            let source_task_run_id =
+                reader
+                    .read_uuid()
+                    .map_err(|_| OutboxError::MalformedPayload {
+                        reason: "truncated source_task_run_id in TaskRerun payload",
+                    })?;
+            let has_source_class = reader
+                .read_u8()
+                .map_err(|_| OutboxError::MalformedPayload {
+                    reason: "truncated source_retention_class_id flag in TaskRerun payload",
+                })?;
+            let source_retention_class_id = match has_source_class {
+                0 => None,
+                1 => Some(
+                    reader
+                        .read_i16()
+                        .map_err(|_| OutboxError::MalformedPayload {
+                            reason: "truncated source_retention_class_id in TaskRerun payload",
+                        })?,
+                ),
+                _ => {
+                    return Err(OutboxError::MalformedPayload {
+                        reason: "invalid source_retention_class_id flag in TaskRerun payload",
+                    });
+                }
+            };
+            let rerun_root_task_run_id =
+                reader
+                    .read_uuid()
+                    .map_err(|_| OutboxError::MalformedPayload {
+                        reason: "truncated rerun_root_task_run_id in TaskRerun payload",
+                    })?;
+            let send = read_prepared_task_send(&mut reader).map_err(|_| {
+                OutboxError::MalformedPayload {
+                    reason: "invalid PreparedTaskSend in TaskRerun payload",
+                }
+            })?;
+            reader.finish().map_err(|_| OutboxError::MalformedPayload {
+                reason: "trailing bytes in TaskRerun payload",
+            })?;
+            Ok(DecodedCallerCommand::TaskRerun(Box::new(
+                TaskRerunCommandPayload {
+                    source_task_run_id,
+                    source_retention_class_id,
+                    rerun_root_task_run_id,
+                    send,
+                },
+            )))
         }
         CallerCommandKind::TaskSendBatch => {
             let count =
@@ -1149,6 +1261,42 @@ pub(crate) fn encode_applied_answer(
     Ok((code, buf))
 }
 
+pub(crate) fn encode_task_rerun_applied_answer(
+    source_task_run_id: Uuid,
+    rerun_root_task_run_id: Uuid,
+    item: &SendItemOutcome,
+) -> Result<(CallerCommandAnswerCode, Vec<u8>), OutboxError> {
+    let mut buf = Vec::with_capacity(64);
+    buf.push(ANSWER_DETAIL_VERSION);
+    let code = match item {
+        SendItemOutcome::Sent { task_run_id, .. } => {
+            buf.push(ANSWER_TAG_TASK_RERUN_APPLIED);
+            buf.extend_from_slice(task_run_id.as_bytes());
+            buf.extend_from_slice(source_task_run_id.as_bytes());
+            buf.extend_from_slice(rerun_root_task_run_id.as_bytes());
+            CallerCommandAnswerCode::Applied
+        }
+        SendItemOutcome::Replayed {
+            task_run_id,
+            end_kind,
+            kept_until,
+        } => {
+            buf.push(ANSWER_TAG_TASK_KEY_REPLAYED);
+            buf.extend_from_slice(task_run_id.as_bytes());
+            write_opt_i16(&mut buf, *end_kind);
+            write_opt_timestamp(&mut buf, *kept_until);
+            CallerCommandAnswerCode::KeyReplayed
+        }
+    };
+    if buf.len() > COMMAND_ANSWER_DETAIL_MAXIMUM {
+        return Err(OutboxError::AnswerDetailOverMaximum {
+            actual_bytes: buf.len(),
+            limit_bytes: COMMAND_ANSWER_DETAIL_MAXIMUM,
+        });
+    }
+    Ok((code, buf))
+}
+
 pub(crate) fn encode_refused_answer(
     refusal: &CallRefusedAtApply,
 ) -> Result<(CallerCommandAnswerCode, Vec<u8>), OutboxError> {
@@ -1208,6 +1356,26 @@ pub(crate) fn encode_refused_answer(
         CallRefusedAtApply::PayloadMalformed => {
             buf.push(REFUSAL_TAG_PAYLOAD_MALFORMED);
         }
+        CallRefusedAtApply::RerunSourceCompleted { source_task_run_id } => {
+            buf.push(REFUSAL_TAG_RERUN_SOURCE_COMPLETED);
+            buf.extend_from_slice(source_task_run_id.as_bytes());
+        }
+        CallRefusedAtApply::RerunSourceNotEnded { source_task_run_id } => {
+            buf.push(REFUSAL_TAG_RERUN_SOURCE_NOT_ENDED);
+            buf.extend_from_slice(source_task_run_id.as_bytes());
+        }
+        CallRefusedAtApply::RunNotFound { target_id } => {
+            buf.push(REFUSAL_TAG_RUN_NOT_FOUND);
+            buf.extend_from_slice(target_id.as_bytes());
+        }
+        CallRefusedAtApply::RunDroppedByRetention { target_id } => {
+            buf.push(REFUSAL_TAG_RUN_DROPPED_BY_RETENTION);
+            buf.extend_from_slice(target_id.as_bytes());
+        }
+        CallRefusedAtApply::ValueErased { target_id } => {
+            buf.push(REFUSAL_TAG_VALUE_ERASED);
+            buf.extend_from_slice(target_id.as_bytes());
+        }
     }
 
     if buf.len() > COMMAND_ANSWER_DETAIL_MAXIMUM {
@@ -1254,6 +1422,16 @@ pub(crate) fn decode_command_answer(
         (CallerCommandAnswerCode::Applied, ANSWER_TAG_TASK_SENT) => {
             let task_run_id = read_uuid_detail(&mut reader)?;
             CallAnswerOutcome::Applied(AppliedCommandOutcome::TaskSent { task_run_id })
+        }
+        (CallerCommandAnswerCode::Applied, ANSWER_TAG_TASK_RERUN_APPLIED) => {
+            let new_task_run_id = read_uuid_detail(&mut reader)?;
+            let source_task_run_id = read_uuid_detail(&mut reader)?;
+            let rerun_root_task_run_id = read_uuid_detail(&mut reader)?;
+            CallAnswerOutcome::Applied(AppliedCommandOutcome::TaskRerunApplied {
+                new_task_run_id,
+                source_task_run_id,
+                rerun_root_task_run_id,
+            })
         }
         (CallerCommandAnswerCode::KeyReplayed, ANSWER_TAG_TASK_KEY_REPLAYED) => {
             let task_run_id = read_uuid_detail(&mut reader)?;
@@ -1365,6 +1543,21 @@ pub(crate) fn decode_command_answer(
                     }
                 }
                 REFUSAL_TAG_PAYLOAD_MALFORMED => CallRefusedAtApply::PayloadMalformed,
+                REFUSAL_TAG_RERUN_SOURCE_COMPLETED => CallRefusedAtApply::RerunSourceCompleted {
+                    source_task_run_id: read_uuid_detail(&mut reader)?,
+                },
+                REFUSAL_TAG_RERUN_SOURCE_NOT_ENDED => CallRefusedAtApply::RerunSourceNotEnded {
+                    source_task_run_id: read_uuid_detail(&mut reader)?,
+                },
+                REFUSAL_TAG_RUN_NOT_FOUND => CallRefusedAtApply::RunNotFound {
+                    target_id: read_uuid_detail(&mut reader)?,
+                },
+                REFUSAL_TAG_RUN_DROPPED_BY_RETENTION => CallRefusedAtApply::RunDroppedByRetention {
+                    target_id: read_uuid_detail(&mut reader)?,
+                },
+                REFUSAL_TAG_VALUE_ERASED => CallRefusedAtApply::ValueErased {
+                    target_id: read_uuid_detail(&mut reader)?,
+                },
                 other => {
                     return Err(OutboxError::CorruptCommandRecord {
                         reason: format!("unknown refusal tag {other}"),
@@ -2034,6 +2227,122 @@ pub(crate) async fn outbox_send_in_tx(
     })
 }
 
+/// Runs a prepared task rerun (`origin = 3`) inside the caller's open
+/// transaction on the horsies database.
+///
+/// - **Unkeyed**: writes inline inside the caller transaction (`SendTxPolicy::InlineCallerTransaction`),
+///   with zero run-limit key locks (limited runs enter `state = 7, arrives_at = due_at`)
+///   and atomic rollback with the caller transaction.
+/// - **Keyed (`Once` finite or `Once.forever`)**: holds a `kind = 4` row in
+///   `horsies_caller_commands` (`state = 1`) after admitting the period range
+///   and owing a `horsies_relay` notice.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn rerun_prepared_in_caller_tx(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    app_database: AppDatabaseName,
+    command_id: Uuid,
+    rerun: &TaskRerunCommandPayload,
+    mode: SendMode,
+    deadline: WorkDeadline,
+) -> Result<CallerSendOutcome, OutboxError> {
+    if !is_client_uuid7(command_id) {
+        return Err(OutboxError::InvalidCommandId { command_id });
+    }
+    let run_entries = vec![(rerun.send.task_run_id, rerun.send.retention_class_id)];
+    if rerun.send.once.is_none() {
+        let lineage = RerunLineage {
+            rerun_of_task_run_id: rerun.source_task_run_id,
+            rerun_root_task_run_id: rerun.rerun_root_task_run_id,
+        };
+        let applied = apply_rerun_item_on_tx(
+            tx,
+            log,
+            &rerun.send,
+            lineage,
+            mode,
+            SendTxPolicy::InlineCallerTransaction,
+            deadline,
+        )
+        .await?;
+        let outcome = applied.answer.items.into_iter().next().ok_or_else(|| {
+            BrokerError::RowDecode(RowDecodeError::Shape {
+                statement: "rerun_prepared_in_caller_tx",
+                reason: "inline caller rerun produced no outcome".to_owned(),
+            })
+        })?;
+        return Ok(CallerSendOutcome::Written {
+            outcome,
+            call: DeferredCallRecord {
+                app_database,
+                storage: DeferredCallStorage::SameDbInline,
+                kind: CallerCommandKind::TaskRerun,
+                command_id: rerun.send.task_run_id,
+                run_entries,
+            },
+            notice_routes: applied.notice_routes,
+        });
+    }
+
+    let payload = encode_task_rerun_command_payload(rerun)?;
+    let caller_transaction = hold_command_in_same_db_tx(
+        tx,
+        log,
+        command_id,
+        CallerCommandKind::TaskRerun,
+        std::slice::from_ref(&rerun.send),
+        &payload,
+        mode,
+        deadline,
+    )
+    .await?;
+
+    Ok(CallerSendOutcome::Deferred {
+        call: DeferredCallRecord {
+            app_database,
+            storage: DeferredCallStorage::SameDbHeld,
+            kind: CallerCommandKind::TaskRerun,
+            command_id,
+            run_entries,
+        },
+        caller_transaction_xid: caller_transaction.as_i64(),
+    })
+}
+
+/// Inserts a prepared task rerun (`kind = 4`) into `horsies_app_outbox` inside
+/// the caller's open transaction on a separate app database while holding the
+/// shared `LOCK_NS_APP_OUTBOX_CALL` transaction advisory lock.
+pub(crate) async fn outbox_rerun_prepared_in_tx(
+    app_tx: &mut Transaction<'_>,
+    log: StatementLog,
+    app_database: AppDatabaseName,
+    command_id: Uuid,
+    rerun: &TaskRerunCommandPayload,
+    deadline: WorkDeadline,
+) -> Result<DeferredCallRecord, OutboxError> {
+    if !is_client_uuid7(command_id) {
+        return Err(OutboxError::InvalidCommandId { command_id });
+    }
+    let payload = encode_task_rerun_command_payload(rerun)?;
+    insert_into_app_outbox(
+        app_tx,
+        log,
+        command_id,
+        CallerCommandKind::TaskRerun,
+        &payload,
+        deadline,
+    )
+    .await?;
+
+    Ok(DeferredCallRecord {
+        app_database,
+        storage: DeferredCallStorage::SeparateAppOutbox,
+        kind: CallerCommandKind::TaskRerun,
+        command_id,
+        run_entries: vec![(rerun.send.task_run_id, rerun.send.retention_class_id)],
+    })
+}
+
 /// Inserts a task send batch (`kind = 7`) into `horsies_app_outbox` inside the
 /// caller's open transaction on a separate app database while holding the
 /// shared `LOCK_NS_APP_OUTBOX_CALL` transaction advisory lock.
@@ -2208,6 +2517,31 @@ async fn call_answer_horsies_inline(
             CallerCommandKind::TaskSend => AppliedCommandOutcome::TaskSent {
                 task_run_id: first_run_id,
             },
+            CallerCommandKind::TaskRerun => {
+                let source_task_run_id: Option<Uuid> = column(
+                    first_row,
+                    &PROBE_HORSIES_INLINE_CALL,
+                    "rerun_of_task_run_id",
+                )
+                .map_err(BrokerError::from)?;
+                let rerun_root_task_run_id: Option<Uuid> = column(
+                    first_row,
+                    &PROBE_HORSIES_INLINE_CALL,
+                    "rerun_root_task_run_id",
+                )
+                .map_err(BrokerError::from)?;
+                let (Some(src), Some(root)) = (source_task_run_id, rerun_root_task_run_id) else {
+                    return Err(OutboxError::CorruptCommandRecord {
+                        reason: "inline rerun task_runs row missing rerun lineage columns"
+                            .to_owned(),
+                    });
+                };
+                AppliedCommandOutcome::TaskRerunApplied {
+                    new_task_run_id: first_run_id,
+                    source_task_run_id: src,
+                    rerun_root_task_run_id: root,
+                }
+            }
             CallerCommandKind::TaskSendBatch => {
                 let count = u32::try_from(call.run_entries.len()).unwrap_or(0);
                 let items = call

@@ -407,7 +407,7 @@ impl SendValidationError {
 /// Deterministic binary fingerprint of logical send options (excluding
 /// ephemeral `task_run_id`, `sent_at`, and `trace` so identical keyed sends
 /// produce identical `request_digest` values).
-fn encode_send_options_fingerprint(item: &TaskSendItem) -> Vec<u8> {
+pub(crate) fn encode_send_options_fingerprint(item: &TaskSendItem) -> Vec<u8> {
     let mut out = Vec::with_capacity(64);
     match &item.queue_override {
         None => out.push(0),

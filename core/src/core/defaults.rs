@@ -126,6 +126,9 @@ pub const PURGE_VACUUM_ROW_THRESHOLD: u64 = 10_000;
 /// Maximum number of items in a single `send_batch` or `start_batch` request.
 pub const BATCH_ITEM_MAXIMUM: usize = 1_000;
 
+/// Maximum number of items returned per list page (`1..=1,000`).
+pub const PAGE_MAXIMUM: usize = 1_000;
+
 /// Default declared concurrent batches across the cluster.
 pub const DEFAULT_BATCHES_AT_ONCE: u32 = 4;
 

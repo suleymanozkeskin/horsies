@@ -248,22 +248,24 @@ static INSERT_TASK_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
          ) \
          SELECT \
              u.id, NULL, NULL, u.limit_key_digest, u.request_digest, \
-             u.key_digest, NULL, NULL, NULL, u.trace_id, \
+             u.key_digest, u.rerun_of_task_run_id, u.rerun_root_task_run_id, NULL, u.trace_id, \
              u.sent_at, u.due_at, u.deadline, u.task_name_id, u.route_id, \
              u.options_id, NULL, NULL, u.run_limit_id, NULL, \
-             NULL, u.priority, u.max_attempts, u.retention_class_id, 1::smallint, \
+             NULL, u.priority, u.max_attempts, u.retention_class_id, u.origin, \
              NULL, NULL, u.deadline_scope, 1::smallint, u.input, \
              u.trace_carrier, u.key_text \
          FROM unnest( \
              $1::uuid[], $2::uuid[], $3::uuid[], $4::uuid[], $5::uuid[], \
              $6::timestamptz[], $7::timestamptz[], $8::timestamptz[], $9::integer[], $10::integer[], \
              $11::integer[], $12::integer[], $13::smallint[], $14::smallint[], $15::smallint[], \
-             $16::smallint[], $17::bytea[], $18::text[], $19::bytea[] \
+             $16::smallint[], $17::bytea[], $18::text[], $19::bytea[], \
+             $20::smallint[], $21::uuid[], $22::uuid[] \
          ) AS u( \
              id, limit_key_digest, request_digest, key_digest, trace_id, \
              sent_at, due_at, deadline, task_name_id, route_id, \
              options_id, run_limit_id, priority, max_attempts, retention_class_id, \
-             deadline_scope, input, trace_carrier, key_text \
+             deadline_scope, input, trace_carrier, key_text, \
+             origin, rerun_of_task_run_id, rerun_root_task_run_id \
          ) \
          ORDER BY u.id \
          RETURNING id, origin, invocation, task_name_id, sent_at \
@@ -309,6 +311,9 @@ static INSERT_TASK_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
         ParameterType::ByteaArray,
         ParameterType::TextArray,
         ParameterType::ByteaArray,
+        ParameterType::Int2Array,
+        ParameterType::UuidArray,
+        ParameterType::UuidArray,
     ],
 );
 
@@ -327,16 +332,18 @@ static INSERT_ATTEMPT_QUEUE_BATCH: TypedStatement = TypedStatement::new(
          NULL, NULL, u.parked_at, NULL, u.limit_wait_seq, \
          NULL, NULL, u.deadline, u.route_id, NULL, \
          u.task_name_id, u.run_limit_id, u.priority, u.state, 1::smallint, 0::smallint, \
-         1::smallint, 0::smallint, NULL, u.retention_class_id, \
+         u.origin, 0::smallint, NULL, u.retention_class_id, \
          NULL, NULL \
      FROM unnest( \
          $1::uuid[], $2::uuid[], $3::timestamptz[], $4::timestamptz[], \
          $5::timestamptz[], $6::bigint[], $7::timestamptz[], $8::integer[], \
-         $9::integer[], $10::integer[], $11::smallint[], $12::smallint[], $13::smallint[] \
+         $9::integer[], $10::integer[], $11::smallint[], $12::smallint[], $13::smallint[], \
+         $14::smallint[] \
      ) AS u( \
          task_run_id, limit_key_digest, due_at, arrives_at, \
          parked_at, limit_wait_seq, deadline, route_id, \
-         task_name_id, run_limit_id, priority, state, retention_class_id \
+         task_name_id, run_limit_id, priority, state, retention_class_id, \
+         origin \
      ) \
      ORDER BY u.task_run_id",
     &[
@@ -350,6 +357,7 @@ static INSERT_ATTEMPT_QUEUE_BATCH: TypedStatement = TypedStatement::new(
         ParameterType::Int4Array,
         ParameterType::Int4Array,
         ParameterType::Int4Array,
+        ParameterType::Int2Array,
         ParameterType::Int2Array,
         ParameterType::Int2Array,
         ParameterType::Int2Array,
@@ -398,6 +406,13 @@ pub(crate) enum SendTxPolicy {
     /// - Never locks `horsies_run_limit_keys` or takes `LOCK_NS_LIMIT_KEY`.
     /// - Inserts all limited items in `state = 7, arrives_at = due_at`.
     InlineCallerTransaction,
+}
+
+/// Provenance attached when an enqueued task run is a rerun (`origin = 3`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RerunLineage {
+    pub rerun_of_task_run_id: Uuid,
+    pub rerun_root_task_run_id: Uuid,
 }
 
 /// Outcome returned by [`apply_send_items_on_tx`] before the caller commits.
@@ -1008,6 +1023,43 @@ pub(crate) async fn apply_send_items_on_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     items: &[PreparedTaskSend],
+    mode: SendMode,
+    policy: SendTxPolicy,
+    deadline: WorkDeadline,
+) -> Result<AppliedSendBatch, SendTaskError> {
+    apply_send_items_with_lineage_on_tx(tx, log, items, None, mode, policy, deadline).await
+}
+
+/// Applies one task rerun (`origin = 3`) inside an already-open `READ COMMITTED`
+/// transaction `tx`, sharing the full send lock order, run-limit arrival,
+/// idempotency key resolution, and feed-event pairing.
+pub(crate) async fn apply_rerun_item_on_tx(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    item: &PreparedTaskSend,
+    lineage: RerunLineage,
+    mode: SendMode,
+    policy: SendTxPolicy,
+    deadline: WorkDeadline,
+) -> Result<AppliedSendBatch, SendTaskError> {
+    let lineages = [Some(lineage)];
+    apply_send_items_with_lineage_on_tx(
+        tx,
+        log,
+        std::slice::from_ref(item),
+        Some(&lineages),
+        mode,
+        policy,
+        deadline,
+    )
+    .await
+}
+
+pub(crate) async fn apply_send_items_with_lineage_on_tx(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    items: &[PreparedTaskSend],
+    lineages: Option<&[Option<RerunLineage>]>,
     mode: SendMode,
     policy: SendTxPolicy,
     deadline: WorkDeadline,
@@ -1879,6 +1931,9 @@ pub(crate) async fn apply_send_items_on_tx(
     let mut tr_inputs = Vec::with_capacity(n);
     let mut tr_trace_carriers = Vec::with_capacity(n);
     let mut tr_key_texts = Vec::with_capacity(n);
+    let mut tr_origins = Vec::with_capacity(n);
+    let mut tr_rerun_ofs = Vec::with_capacity(n);
+    let mut tr_rerun_roots = Vec::with_capacity(n);
 
     let mut aq_ids = Vec::with_capacity(n);
     let mut aq_limit_keys = Vec::with_capacity(n);
@@ -1893,12 +1948,18 @@ pub(crate) async fn apply_send_items_on_tx(
     let mut aq_priorities = Vec::with_capacity(n);
     let mut aq_states = Vec::with_capacity(n);
     let mut aq_classes = Vec::with_capacity(n);
+    let mut aq_origins = Vec::with_capacity(n);
 
     let mut sent_outcomes: HashMap<usize, SendItemOutcome> = HashMap::with_capacity(n);
 
     for row in &to_insert {
         let item = &items[row.item_index];
         let meta = &resolved[row.item_index];
+        let lineage = lineages
+            .and_then(|slice| slice.get(row.item_index))
+            .copied()
+            .flatten();
+        let origin_code: i16 = if lineage.is_some() { 3 } else { 1 };
 
         tr_ids.push(item.task_run_id);
         tr_limit_keys.push(meta.limit_key_digest);
@@ -1919,6 +1980,9 @@ pub(crate) async fn apply_send_items_on_tx(
         tr_inputs.push(item.encoded_input.clone());
         tr_trace_carriers.push(item.trace.as_ref().map(|t| t.trace_carrier.clone()));
         tr_key_texts.push(item.once.as_ref().map(|k| k.encoded_key_text.clone()));
+        tr_origins.push(origin_code);
+        tr_rerun_ofs.push(lineage.map(|l| l.rerun_of_task_run_id));
+        tr_rerun_roots.push(lineage.map(|l| l.rerun_root_task_run_id));
 
         aq_ids.push(item.task_run_id);
         aq_limit_keys.push(meta.limit_key_digest);
@@ -1933,6 +1997,7 @@ pub(crate) async fn apply_send_items_on_tx(
         aq_priorities.push(item.priority);
         aq_states.push(row.state);
         aq_classes.push(item.retention_class_id);
+        aq_origins.push(origin_code);
 
         sent_outcomes.insert(
             row.item_index,
@@ -1970,6 +2035,9 @@ pub(crate) async fn apply_send_items_on_tx(
             .value(&tr_inputs)
             .value(&tr_trace_carriers)
             .value(&tr_key_texts)
+            .value(&tr_origins)
+            .value(&tr_rerun_ofs)
+            .value(&tr_rerun_roots)
             .finish(),
         deadline,
     )
@@ -2003,6 +2071,7 @@ pub(crate) async fn apply_send_items_on_tx(
             .value(&aq_priorities)
             .value(&aq_states)
             .value(&aq_classes)
+            .value(&aq_origins)
             .finish(),
         deadline,
     )

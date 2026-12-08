@@ -1,0 +1,705 @@
+//! 0.9.0 caller waits for task run completion over the shared process-wide
+//! [`ProcessListener`].
+//!
+//! Operating invariants:
+//! - Accepts any positive timeout duration (`> Duration::ZERO`) or unlimited
+//!   wait (`None` / [`crate::WaitLimit::NoLimit`]) via [`WaitLimit::parse`].
+//! - Subscribes to `TASK_DONE_CHANNEL` (`"task_done"`) filtered to the target
+//!   `task_run_id` payload on the shared [`ProcessListener`] (one deduplicated
+//!   `LISTEN` per process) and falls back cleanly to bounded internal repoll
+//!   slices when no listener session URL is configured or the listener stops.
+//! - Holds **zero pooled database connections** across awaits: pooled
+//!   connections are checked out only for momentary point probes via
+//!   [`crate::broker::history_reads::read_task_run_end`] and returned
+//!   immediately before sleeping or awaiting a listener wake.
+
+use std::time::Duration;
+
+use tokio::time::Instant;
+use uuid::Uuid;
+
+use crate::broker::core_rows::StatementLog;
+use crate::broker::history_reads::{read_task_run_end, TaskReadError};
+use crate::broker::process_listener::{fixed_channel, ProcessListener, TASK_DONE_CHANNEL};
+use crate::broker::wait_limit::{WaitLimit, WaitLimitRefused};
+use crate::catalog::TaskRunStateCode;
+use crate::core::history::reads::{
+    TaskAbsenceReason, TaskEndRead, TaskReadOutcome, TaskRunEndRecord,
+};
+use crate::core::value_codec::ValueCodec;
+use crate::db::{CorePool, PayloadFilter, WakeEvent};
+
+/// Default bounded internal repoll slice while awaiting a listener wake.
+pub const DEFAULT_TASK_WAIT_REPOLL_SLICE: Duration = Duration::from_secs(1);
+
+/// Minimum internal repoll slice to prevent busy-spinning.
+pub const MIN_TASK_WAIT_REPOLL_SLICE: Duration = Duration::from_millis(10);
+
+/// Options governing [`wait_task_run_end`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskWaitOptions {
+    /// Maximum wait duration (`None` = no timeout; `Some(Duration::ZERO)` is
+    /// refused before any database probe).
+    pub timeout: Option<Duration>,
+    /// Optional known `retention_class_id` for O(1) single-leaf point probes.
+    pub known_retention_class_id: Option<i16>,
+    /// Optional explicit [`ValueCodec`] root UUID override.
+    pub codec_root_override: Option<Uuid>,
+    /// Bounded internal repoll interval used alongside `ProcessListener` wakes
+    /// (and as the sole cadence when no listener is available).
+    pub repoll_slice: Duration,
+    /// When `true`, keeps waiting if the run is currently classified as
+    /// [`TaskAbsenceReason::RunNotFoundMayStillCommit`]; when `false` (default),
+    /// returns [`TaskWaitOutcome::Absent`] immediately.
+    pub wait_while_may_still_commit: bool,
+}
+
+impl Default for TaskWaitOptions {
+    fn default() -> Self {
+        Self {
+            timeout: None,
+            known_retention_class_id: None,
+            codec_root_override: None,
+            repoll_slice: DEFAULT_TASK_WAIT_REPOLL_SLICE,
+            wait_while_may_still_commit: false,
+        }
+    }
+}
+
+impl TaskWaitOptions {
+    pub fn with_timeout(mut self, timeout: Option<Duration>) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
+    pub fn with_retention_class(mut self, retention_class_id: i16) -> Self {
+        self.known_retention_class_id = Some(retention_class_id);
+        self
+    }
+
+    pub fn with_repoll_slice(mut self, slice: Duration) -> Self {
+        self.repoll_slice = slice;
+        self
+    }
+
+    pub fn with_codec_root(mut self, codec_root: Uuid) -> Self {
+        self.codec_root_override = Some(codec_root);
+        self
+    }
+
+    pub fn with_wait_while_may_still_commit(mut self, wait: bool) -> Self {
+        self.wait_while_may_still_commit = wait;
+        self
+    }
+
+    fn effective_repoll_slice(&self) -> Duration {
+        self.repoll_slice.max(MIN_TASK_WAIT_REPOLL_SLICE)
+    }
+}
+
+/// Terminal or bounded-timeout outcome of [`wait_task_run_end`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TaskWaitOutcome {
+    /// Task run reached a committed terminal end (`Completed`, `Failed`,
+    /// `Cancelled`, or `DeadlinePassed`).
+    Ended(Box<TaskRunEndRecord>),
+    /// Wait limit expired before the task run reached a terminal end.
+    TimedOut {
+        task_run_id: Uuid,
+        last_state: TaskRunStateCode,
+    },
+    /// Task run was absent (`RunNotFound`, `RunDroppedByRetention`, or
+    /// `RunNotFoundMayStillCommit`).
+    Absent {
+        task_run_id: Uuid,
+        reason: TaskAbsenceReason,
+    },
+}
+
+/// Failure returned by [`wait_task_run_end`].
+#[derive(Debug, thiserror::Error)]
+pub enum TaskWaitError {
+    #[error(transparent)]
+    InvalidLimit(#[from] WaitLimitRefused),
+    #[error(transparent)]
+    Read(#[from] TaskReadError),
+}
+
+/// Waits for `task_run_id` to reach a terminal end using the shared
+/// [`ProcessListener`] (`task_done` channel) and bounded internal repoll slices
+/// without holding any pooled database connection across awaits.
+pub async fn wait_task_run_end(
+    pool: &CorePool,
+    listener: Option<&ProcessListener>,
+    log: StatementLog,
+    task_run_id: Uuid,
+    options: &TaskWaitOptions,
+    codec: Option<&dyn ValueCodec>,
+) -> Result<TaskWaitOutcome, TaskWaitError> {
+    let checked_limit = WaitLimit::parse(options.timeout)?;
+    let start = Instant::now();
+    let deadline = checked_limit.deadline_from(start);
+
+    let mut known_class = options.known_retention_class_id;
+    let mut last_state = TaskRunStateCode::Waiting;
+
+    // 1. Initial momentary point probe (checks out and drops pooled conn).
+    match read_task_run_end(
+        pool,
+        log,
+        task_run_id,
+        known_class,
+        codec,
+        options.codec_root_override,
+    )
+    .await?
+    {
+        TaskReadOutcome::Found(TaskEndRead::Ended(end)) => {
+            return Ok(TaskWaitOutcome::Ended(end));
+        }
+        TaskReadOutcome::Found(TaskEndRead::Pending {
+            retention_class_id,
+            state,
+        }) => {
+            known_class = Some(retention_class_id);
+            last_state = state.state_code;
+        }
+        TaskReadOutcome::Absent {
+            task_run_id,
+            reason,
+        } => {
+            if !(reason == TaskAbsenceReason::RunNotFoundMayStillCommit
+                && options.wait_while_may_still_commit)
+            {
+                return Ok(TaskWaitOutcome::Absent {
+                    task_run_id,
+                    reason,
+                });
+            }
+        }
+    }
+
+    if let Some(dl) = deadline {
+        if Instant::now() >= dl {
+            return Ok(TaskWaitOutcome::TimedOut {
+                task_run_id,
+                last_state,
+            });
+        }
+    }
+
+    // 2. Subscribe on shared ProcessListener (bounded by remaining wait deadline).
+    let mut wake_sub = match listener {
+        Some(proc_listener) => {
+            let channel = fixed_channel(TASK_DONE_CHANNEL);
+            let filter = PayloadFilter::Payload(task_run_id.to_string());
+            match deadline {
+                Some(dl) => {
+                    let remaining = dl.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        return Ok(TaskWaitOutcome::TimedOut {
+                            task_run_id,
+                            last_state,
+                        });
+                    }
+                    match tokio::time::timeout(
+                        remaining,
+                        proc_listener.subscribe_wake(channel, filter),
+                    )
+                    .await
+                    {
+                        Ok(Ok(sub)) => Some(sub),
+                        Ok(Err(_)) => None,
+                        Err(_) => {
+                            return Ok(TaskWaitOutcome::TimedOut {
+                                task_run_id,
+                                last_state,
+                            });
+                        }
+                    }
+                }
+                None => proc_listener.subscribe_wake(channel, filter).await.ok(),
+            }
+        }
+        None => None,
+    };
+
+    // 3. Re-probe once immediately after LISTEN is established to close the
+    //    probe-then-subscribe race window (still zero held pooled connection).
+    if wake_sub.is_some() {
+        match read_task_run_end(
+            pool,
+            log,
+            task_run_id,
+            known_class,
+            codec,
+            options.codec_root_override,
+        )
+        .await?
+        {
+            TaskReadOutcome::Found(TaskEndRead::Ended(end)) => {
+                return Ok(TaskWaitOutcome::Ended(end));
+            }
+            TaskReadOutcome::Found(TaskEndRead::Pending {
+                retention_class_id,
+                state,
+            }) => {
+                known_class = Some(retention_class_id);
+                last_state = state.state_code;
+            }
+            TaskReadOutcome::Absent {
+                task_run_id,
+                reason,
+            } => {
+                if !(reason == TaskAbsenceReason::RunNotFoundMayStillCommit
+                    && options.wait_while_may_still_commit)
+                {
+                    return Ok(TaskWaitOutcome::Absent {
+                        task_run_id,
+                        reason,
+                    });
+                }
+            }
+        }
+    }
+
+    // 4. Bounded internal slice wait loop: zero pooled DB connection held across .await.
+    let slice = options.effective_repoll_slice();
+    loop {
+        let wait_for = match deadline {
+            Some(dl) => {
+                let now = Instant::now();
+                if now >= dl {
+                    return Ok(TaskWaitOutcome::TimedOut {
+                        task_run_id,
+                        last_state,
+                    });
+                }
+                dl.saturating_duration_since(now).min(slice)
+            }
+            None => slice,
+        };
+
+        if let Some(sub) = wake_sub.as_mut() {
+            tokio::select! {
+                event = sub.recv() => {
+                    match event {
+                        WakeEvent::Notified | WakeEvent::Gap => {}
+                        WakeEvent::Stopped => {
+                            wake_sub = None;
+                        }
+                    }
+                }
+                () = tokio::time::sleep(wait_for) => {}
+            }
+        } else {
+            tokio::time::sleep(wait_for).await;
+        }
+
+        // Momentary point probe after wake or repoll slice expiry.
+        match read_task_run_end(
+            pool,
+            log,
+            task_run_id,
+            known_class,
+            codec,
+            options.codec_root_override,
+        )
+        .await?
+        {
+            TaskReadOutcome::Found(TaskEndRead::Ended(end)) => {
+                return Ok(TaskWaitOutcome::Ended(end));
+            }
+            TaskReadOutcome::Found(TaskEndRead::Pending {
+                retention_class_id,
+                state,
+            }) => {
+                known_class = Some(retention_class_id);
+                last_state = state.state_code;
+            }
+            TaskReadOutcome::Absent {
+                task_run_id,
+                reason,
+            } => {
+                if !(reason == TaskAbsenceReason::RunNotFoundMayStillCommit
+                    && options.wait_while_may_still_commit)
+                {
+                    return Ok(TaskWaitOutcome::Absent {
+                        task_run_id,
+                        reason,
+                    });
+                }
+            }
+        }
+
+        if let Some(dl) = deadline {
+            if Instant::now() >= dl {
+                return Ok(TaskWaitOutcome::TimedOut {
+                    task_run_id,
+                    last_state,
+                });
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use tokio::time::Instant;
+    use uuid::Uuid;
+
+    use super::*;
+    use crate::broker::core_rows::checkout_batch;
+    use crate::broker::enqueue_task::{send_task, SendItemOutcome, SendMode};
+    use crate::broker::partition_maintenance::{close_eligible_ranges, drop_expired_ranges};
+    use crate::broker::pools::session_core_pool_for_test_url;
+    use crate::catalog::RunEndKind;
+    use crate::core::history::commands::{CloseOptions, DropOptions};
+    use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+    use crate::core::history::identity::uuid7::mint_task_id;
+    use crate::core::history::reads::DecodedValue;
+    use crate::db::{ConnectPurpose, TypedStatement, DEFAULT_SOCKET_SETTINGS};
+    use crate::test_support::sql;
+    use crate::test_support::task_send_fixture::TaskSendFixture;
+
+    async fn send_waiting_task(fx: &TaskSendFixture) -> Uuid {
+        let cfg = PrepareSendConfig::default();
+        let item = TaskSendItem::new("plain_task", fx.period_14d_class, b"{\"w\":1}".to_vec());
+        let prepared = prepare_task_send(&item, &cfg).unwrap();
+        match send_task(
+            &fx.core,
+            StatementLog::Off,
+            None,
+            &prepared,
+            SendMode::Fresh,
+        )
+        .await
+        .unwrap()
+        .item
+        {
+            SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
+            other => panic!("expected Sent, got {other:?}"),
+        }
+    }
+
+    async fn complete_task_and_drain_notices(fx: &TaskSendFixture, task_run_id: Uuid) {
+        let gen: i64 = sql::query_scalar(
+            "UPDATE horsies_attempt_queue \
+             SET state = 3, \
+                 worker_id = $2, \
+                 claim_generation = nextval('horsies_claim_generation'), \
+                 claimed_at = horsies_now(), \
+                 begun_at = horsies_now(), \
+                 lease_until = horsies_now() + interval '60 seconds', \
+                 claims = 1 \
+             WHERE task_run_id = $1 \
+             RETURNING claim_generation",
+        )
+        .bind(task_run_id)
+        .bind(fx.ids.worker_id)
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap();
+
+        let status: String = sql::query_scalar(
+            "SELECT write_status FROM horsies_end_task_run( \
+                 p_task_run_id => $1, p_retention_class_id => $2, \
+                 p_ended_by => 1::smallint, p_outcome => 1::smallint, \
+                 p_worker_id => $3, p_claim_generation => $4, p_attempt => 1::smallint, \
+                 p_ended_how => 19::smallint, p_result => $5 \
+             )",
+        )
+        .bind(task_run_id)
+        .bind(fx.period_14d_class)
+        .bind(fx.ids.worker_id)
+        .bind(gen)
+        .bind(&b"\x00\"hello\""[..])
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap();
+        assert_eq!(status, "APPLIED");
+
+        // Drain horsies_notice_outbox so NOTIFY task_done, '<task_run_id>' fires!
+        let (notices_sent, _): (i32, i32) = sql::query_as(
+            "SELECT notices_sent, gap_rows_taken FROM horsies_send_owed_notices(1000)",
+        )
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap();
+        assert!(
+            notices_sent >= 1,
+            "horsies_end_task_run must owe at least one task_done notice"
+        );
+    }
+
+    #[tokio::test]
+    async fn wait_rejects_zero_duration_and_accepts_unbounded_limits_above_one_hour() {
+        let fx = TaskSendFixture::new().await;
+        let run_id = send_waiting_task(&fx).await;
+
+        // Duration::ZERO refused before DB probe.
+        let err = wait_task_run_end(
+            &fx.core,
+            None,
+            StatementLog::Off,
+            run_id,
+            &TaskWaitOptions::default().with_timeout(Some(Duration::ZERO)),
+            None,
+        )
+        .await
+        .expect_err("zero wait timeout must be refused");
+        assert!(matches!(
+            err,
+            TaskWaitError::InvalidLimit(WaitLimitRefused::ZeroDuration)
+        ));
+
+        // End task immediately, then verify WaitLimit > 1 hour (7200s) and NoLimit (None) both work!
+        complete_task_and_drain_notices(&fx, run_id).await;
+
+        let over_one_hour = wait_task_run_end(
+            &fx.core,
+            None,
+            StatementLog::Off,
+            run_id,
+            &TaskWaitOptions::default().with_timeout(Some(Duration::from_secs(7_200))),
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            over_one_hour,
+            TaskWaitOutcome::Ended(ref end)
+                if end.outcome == RunEndKind::Completed
+                    && end.result == Some(DecodedValue::Decoded(b"\"hello\"".to_vec()))
+        ));
+
+        let no_limit = wait_task_run_end(
+            &fx.core,
+            None,
+            StatementLog::Off,
+            run_id,
+            &TaskWaitOptions::default().with_timeout(None),
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(matches!(no_limit, TaskWaitOutcome::Ended(_)));
+    }
+
+    #[tokio::test]
+    async fn wait_wakes_immediately_on_process_listener_notify_and_holds_zero_pooled_connections() {
+        let fx = TaskSendFixture::new().await;
+        let run_id = send_waiting_task(&fx).await;
+
+        // Build a SINGLE-connection CorePool (`size = 1, max_overflow = 0`) so that
+        // if wait_task_run_end held ANY pooled connection across its wait, checking
+        // out a connection from this exact same pool during the wait would deadlock!
+        let one_conn_pool = Arc::new(session_core_pool_for_test_url(fx.pool.url(), 1));
+        let listener = Arc::new(ProcessListener::on_session_url(
+            fx.pool.url(),
+            DEFAULT_SOCKET_SETTINGS,
+            ConnectPurpose::Writes,
+        ));
+
+        // Long repoll slice (30s) proves wake came from ProcessListener NOTIFY, not repoll!
+        let wait_pool = Arc::clone(&one_conn_pool);
+        let wait_listener = Arc::clone(&listener);
+        let start = Instant::now();
+        let waiter = tokio::spawn(async move {
+            wait_task_run_end(
+                &wait_pool,
+                Some(&wait_listener),
+                StatementLog::Off,
+                run_id,
+                &TaskWaitOptions::default()
+                    .with_timeout(Some(Duration::from_secs(10)))
+                    .with_repoll_slice(Duration::from_secs(30)),
+                None,
+            )
+            .await
+        });
+
+        // Give the waiter time to complete its initial probe + LISTEN subscribe + re-probe
+        // and suspend in the wait loop.
+        tokio::time::sleep(Duration::from_millis(150)).await;
+
+        // Checkout from the EXACT SAME 1-connection pool while the wait is suspended!
+        let probe_tag = TypedStatement::new("test_zero_held_conn_probe", "SELECT 1 AS ok", &[]);
+        let deadline = one_conn_pool.caller_work_deadline();
+        let mut conn = tokio::time::timeout(
+            Duration::from_secs(2),
+            checkout_batch(&one_conn_pool, &probe_tag, deadline),
+        )
+        .await
+        .expect("pool_size=1 checkout must NOT block while wait_task_run_end is waiting")
+        .expect("pool_size=1 checkout must succeed");
+        let rows = conn
+            .query(&probe_tag.bind().finish(), deadline)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        drop(conn);
+
+        // Now complete the task and drain owed notices -> ProcessListener wakes waiter promptly!
+        complete_task_and_drain_notices(&fx, run_id).await;
+
+        let outcome = tokio::time::timeout(Duration::from_secs(5), waiter)
+            .await
+            .expect("waiter must wake promptly on task_done NOTIFY")
+            .unwrap()
+            .unwrap();
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "expected prompt NOTIFY wake well below 30s repoll slice, took {elapsed:?}"
+        );
+        assert!(matches!(
+            outcome,
+            TaskWaitOutcome::Ended(ref end)
+                if end.outcome == RunEndKind::Completed
+                    && end.result == Some(DecodedValue::Decoded(b"\"hello\"".to_vec()))
+        ));
+    }
+
+    #[tokio::test]
+    async fn wait_handles_repoll_fallback_timeout_and_retention_drop() {
+        let fx = TaskSendFixture::new().await;
+        let run_id = send_waiting_task(&fx).await;
+
+        // 1. Short wait timeout -> TimedOut with last_state = Waiting.
+        let timed_out = wait_task_run_end(
+            &fx.core,
+            Some(&ProcessListener::without_session_url()),
+            StatementLog::Off,
+            run_id,
+            &TaskWaitOptions::default()
+                .with_timeout(Some(Duration::from_millis(80)))
+                .with_repoll_slice(Duration::from_millis(25)),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            timed_out,
+            TaskWaitOutcome::TimedOut {
+                task_run_id: run_id,
+                last_state: TaskRunStateCode::Waiting,
+            }
+        );
+
+        // 2. Repoll fallback without listener wakes when task ends on another task.
+        let pool_url = fx.pool.url().to_owned();
+        let worker_id = fx.ids.worker_id;
+        let class_id = fx.period_14d_class;
+        let ender = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            let (client, conn) = tokio_postgres::connect(&pool_url, tokio_postgres::NoTls)
+                .await
+                .unwrap();
+            let conn_task = tokio::spawn(async move {
+                let _ = conn.await;
+            });
+            let gen: i64 = client
+                .query_one(
+                    "UPDATE horsies_attempt_queue \
+                     SET state = 3, worker_id = $2, \
+                         claim_generation = nextval('horsies_claim_generation'), \
+                         claimed_at = horsies_now(), begun_at = horsies_now(), \
+                         lease_until = horsies_now() + interval '60 seconds', claims = 1 \
+                     WHERE task_run_id = $1 RETURNING claim_generation",
+                    &[&run_id, &worker_id],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            let payload: &[u8] = b"\x00\"repoll\"";
+            let _: String = client
+                .query_one(
+                    "SELECT write_status FROM horsies_end_task_run( \
+                         p_task_run_id => $1, p_retention_class_id => $2, \
+                         p_ended_by => 1::smallint, p_outcome => 1::smallint, \
+                         p_worker_id => $3, p_claim_generation => $4, p_attempt => 1::smallint, \
+                         p_ended_how => 19::smallint, p_result => $5 \
+                     )",
+                    &[&run_id, &class_id, &worker_id, &gen, &payload],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            drop(client);
+            let _ = conn_task.await;
+        });
+
+        let repolled = wait_task_run_end(
+            &fx.core,
+            None,
+            StatementLog::Off,
+            run_id,
+            &TaskWaitOptions::default()
+                .with_timeout(Some(Duration::from_secs(5)))
+                .with_repoll_slice(Duration::from_millis(25)),
+            None,
+        )
+        .await
+        .unwrap();
+        ender.await.unwrap();
+        assert!(matches!(
+            repolled,
+            TaskWaitOutcome::Ended(ref end)
+                if end.result == Some(DecodedValue::Decoded(b"\"repoll\"".to_vec()))
+        ));
+
+        // 3. Dropped by retention -> Absent { reason: RunDroppedByRetention }.
+        fx.advance_clock(Duration::from_secs(2 * 86_400)).await;
+        let _ = close_eligible_ranges(&fx.core, StatementLog::Off, &CloseOptions::default())
+            .await
+            .unwrap();
+        fx.advance_clock(Duration::from_secs(15 * 86_400)).await;
+        let _ = drop_expired_ranges(&fx.core, StatementLog::Off, &DropOptions::default())
+            .await
+            .unwrap();
+        let dropped = wait_task_run_end(
+            &fx.core,
+            None,
+            StatementLog::Off,
+            run_id,
+            &TaskWaitOptions::default().with_timeout(Some(Duration::from_secs(1))),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            dropped,
+            TaskWaitOutcome::Absent {
+                task_run_id: run_id,
+                reason: TaskAbsenceReason::RunDroppedByRetention,
+            }
+        );
+
+        // 4. Unknown non-UUIDv7 -> Absent { reason: RunNotFound }.
+        let unknown_v4 = Uuid::new_v4();
+        let absent = wait_task_run_end(
+            &fx.core,
+            None,
+            StatementLog::Off,
+            unknown_v4,
+            &TaskWaitOptions::default().with_timeout(Some(Duration::from_secs(1))),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            absent,
+            TaskWaitOutcome::Absent {
+                task_run_id: unknown_v4,
+                reason: TaskAbsenceReason::RunNotFound,
+            }
+        );
+
+        // Ensure unused import warning cannot occur if mint_task_id used below.
+        let _ = mint_task_id().unwrap();
+    }
+}

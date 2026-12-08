@@ -36,9 +36,8 @@ pub mod process_runtime;
 pub mod scheduler_manifest;
 #[cfg(test)]
 mod sql_tests;
-// Deferred to task-path phase
-// #[cfg(test)]
-// mod stored_form_vectors;
+#[cfg(test)]
+mod stored_form_vectors;
 pub mod telemetry;
 #[cfg(test)]
 pub(crate) mod test_support;
@@ -102,6 +101,8 @@ pub use crate::core::value_codec::{
 pub use crate::broker::attempt_writes::{
     FinishAttemptFailure, FinishAttemptSuccess, RetryPlacement,
 };
+pub use crate::broker::enqueue_task::RerunLineage;
+pub use crate::broker::history_reads::TaskReadError;
 pub use crate::broker::lifecycle_operations::{
     CancelTaskRunCause, CancelTaskRunError, CancelTaskRunOutcome,
 };
@@ -117,6 +118,10 @@ pub use crate::broker::queue_pauses::{
     PausedQueueInfo, QueuePauseError, QueuePauseOutcome, QueuePauseRequest, QueuePauseState,
     QueueResumeOutcome, QueueResumeRequest, OPERATOR_COMMAND_QUEUE_PAUSE,
     OPERATOR_COMMAND_QUEUE_RESUME, QUEUE_PAUSE_NOTICE_CHANNEL,
+};
+pub use crate::broker::task_waits::{
+    TaskWaitError, TaskWaitOptions, TaskWaitOutcome, DEFAULT_TASK_WAIT_REPOLL_SLICE,
+    MIN_TASK_WAIT_REPOLL_SLICE,
 };
 pub use crate::broker::terminalization::{
     truncate_utf8_to_bytes, EndBatchOptions, EndTaskRunBatchOutcome, EndTaskRunItem,
@@ -206,11 +211,22 @@ pub use crate::core::config::app_databases::{
 pub use crate::core::history::identity::uuid7::{
     mint_engine_v8_id, mint_task_id, try_mint_engine_v8_id, Uuid7Error,
 };
+pub use crate::core::history::reads::{
+    classify_covering_ranges, validate_page_size, DecodedValue, LiveAttemptFacts, PageRequestError,
+    RangeAbsenceObservation, TaskAbsenceReason, TaskAttemptEntryStatus, TaskAttemptsRead,
+    TaskEndRead, TaskInputRead, TaskListCursor, TaskListEntry, TaskListPage, TaskListPageRequest,
+    TaskOutputRead, TaskPublishedValueRead, TaskPublishedValuesRead, TaskReadOutcome,
+    TaskRunAttemptEntry, TaskRunDetail, TaskRunEndRecord, TaskRunLifecycleState, TaskRunRecord,
+};
 pub use crate::core::history::rerun::{
-    named_bind, named_bind_sql, positional_sql, CallerColumn, CallerCommit, CallerRow,
-    CallerRowRefused, CallerStatement, CallerStatementRefused, CallerTransaction, CallerType,
-    OwnTransactionError, RerunErrorCode, SqlStateCode, SqlStateCodeRefused, SqlStateOf,
-    StatementValue,
+    disposition_of, named_bind, named_bind_sql, outcome_task_run_id, positional_sql,
+    prepare_task_rerun_from_source, validate_operator_reason, CallerColumn, CallerCommit,
+    CallerRerunOutcome, CallerRow, CallerRowRefused, CallerStatement, CallerStatementRefused,
+    CallerTransaction, CallerType, OutboxRerunOutcome, OwnTransactionError,
+    PrepareTaskRerunOutcome, PreparedTaskRerun, RerunErrorCode, RerunFieldDisposition,
+    RerunFieldProvenance, RerunSourceSnapshot, SqlStateCode, SqlStateCodeRefused, SqlStateOf,
+    StatementValue, TaskRerunAnswer, TaskRerunError, TaskRerunRefusal, TaskRerunRequest,
+    OPERATOR_ANSWER_RUN_CREATED, OPERATOR_COMMAND_TASK_RERUN, RERUN_FIELD_PROVENANCE,
 };
 pub use crate::core::task::send_in::{
     app_outbox_insert_statement, classify_send_in_failure, held_caller_command_statement,

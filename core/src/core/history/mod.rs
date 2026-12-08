@@ -12,6 +12,5 @@ pub mod names;
 pub mod outcomes;
 pub mod partitions;
 pub mod periods;
-// Deferred to task-path phase
-// pub mod reads;
+pub mod reads;
 pub mod rerun;
