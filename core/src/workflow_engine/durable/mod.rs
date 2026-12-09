@@ -52,8 +52,7 @@ pub(crate) use database_step::{
     cancel_pg_backend, execute_database_step, DatabaseStepTarget, DatabaseStepTx,
 };
 pub use database_step::{
-    AppDatabaseStepSlot, DatabaseStepBodyError, DatabaseStepConfig, DatabaseStepOutcome,
-    DatabaseStepRequest,
+    DatabaseStepBodyError, DatabaseStepConfig, DatabaseStepOutcome, DatabaseStepRequest,
 };
 pub(crate) use frontier::{run_durable_wake_up, DurableContext, DurableRunOptions};
 pub use frontier::{

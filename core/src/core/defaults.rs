@@ -168,7 +168,9 @@ pub const RUN_LIMIT_MAXIMUM: u32 = 10_000;
 /// Maximum run-limit keys processed per grow-pass transaction.
 pub const GROW_BATCH: usize = 64;
 
-/// Maximum caller commands or app-DB outbox rows relayed per bounded pass.
+/// Caller commands or app-DB outbox rows answered per relay pass (a pass
+/// passes over the commands that fail, so they never count), and the rows of
+/// one outbox page read.
 pub const RELAY_BATCH: usize = 64;
 
 /// Connections of the relay pool of one separate app database on a worker.

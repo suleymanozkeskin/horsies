@@ -2,7 +2,8 @@
 //! one separate app database relays its outbox (its own relay, woken as its
 //! relay wake says) and the held commands of the horsies database (its
 //! recovery turn); a failure that retrying does not clear is reported and
-//! leaves its command queued without blocking the commands after it; the
+//! leaves its command queued without blocking the commands after it, even
+//! when a full pass of such commands sits at the head of a queue; the
 //! worker's shutdown closes the relay pools. The world of these tests also
 //! serves the relay wake tests (`wake_tests`).
 
@@ -43,6 +44,7 @@ use crate::core::config::app_databases::{
     AppDatabaseLocation, AppDatabaseName, AppDatabases, OutboxSchema, RelayPollEvery, RelayWake,
     SeparateAppDatabase,
 };
+use crate::core::defaults::RELAY_BATCH;
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::core::history::identity::uuid7::mint_workflow_id;
 use crate::core::task::send_types::SendOnce;
@@ -53,6 +55,7 @@ use crate::db::{
 };
 use crate::test_support::TestDatabase;
 use crate::worker::claim_pass::{RegisteredTaskBodies, RegisteredWorkflowVersions};
+use crate::worker::connection_fit::{SessionPoolTerm, WorkerConnectionNeed};
 use crate::worker::finalize_batch::CloseReport;
 use crate::worker::recovery::{ReaperPassOptions, ReaperPassReport};
 use crate::worker::worker::{WorkerCoordinator, WorkerCoordinatorConfig};
@@ -180,6 +183,18 @@ pub(super) async fn relay_world_with(wake: WorldWake, schema: OutboxSchema) -> R
     }
 }
 
+/// The worker's own connections in these tests: parent pool 2, listener 1,
+/// beat 1.
+pub(super) fn test_worker_own_connections() -> WorkerConnectionNeed {
+    WorkerConnectionNeed {
+        parent_pool: 2,
+        session_pool: SessionPoolTerm::SharedWithWorkerPool,
+        listener: 1,
+        worker_beat: 1,
+        child_pools: Vec::new(),
+    }
+}
+
 /// Starts the relays of `app_databases` for a worker of the horsies
 /// database at `horsies_url`.
 pub(super) async fn start_relays(
@@ -189,6 +204,7 @@ pub(super) async fn start_relays(
     AppOutboxRelays::start(
         app_databases,
         &PostgresConfig::from_database_url(horsies_url),
+        &test_worker_own_connections(),
         LoopWork::NoLoops,
         &ConnectionEnvironment::isolated(),
         StatementLog::Off,
@@ -674,6 +690,84 @@ async fn a_relayed_command_that_fails_without_a_retry_is_reported_stays_queued_a
     let same_db = cleared_same_db.relay.as_ref().expect("the relay ran");
     assert_eq!((same_db.applied, same_db.failed.len()), (1, 0));
     assert!(outbox_ids(&world).await.is_empty());
+    world.teardown().await;
+}
+
+/// The calls of the head-of-queue test: per source, [`RELAY_BATCH`] task
+/// sends at the head of the queue whose apply the database refuses, then
+/// one send behind them that applies.
+struct HeadOfQueueCalls {
+    /// The outbox rows that fail for good, in outbox order.
+    failing_outbox_ids: Vec<Uuid>,
+    behind_outbox: DeferredCallRecord,
+    /// The held commands that fail for good, in queue order.
+    failing_held_ids: Vec<Uuid>,
+    behind_held: DeferredCallRecord,
+}
+
+async fn write_head_of_queue_calls(world: &RelayWorld) -> HeadOfQueueCalls {
+    let h = &world.h;
+    let failing_outbox: Vec<_> = (0..RELAY_BATCH).map(|_| task_send(h, None)).collect();
+    let failing_held: Vec<_> = (0..RELAY_BATCH)
+        .map(|index| task_send(h, Some(&format!("head-{index}"))))
+        .collect();
+    let failing_outbox_ids: Vec<Uuid> = failing_outbox.iter().map(|s| s.task_run_id).collect();
+    let failing_held_ids: Vec<Uuid> = failing_held.iter().map(|s| s.task_run_id).collect();
+    let refused = [failing_outbox_ids.clone(), failing_held_ids.clone()].concat();
+    refuse_rows(h, &refused, Uuid::nil(), Uuid::nil()).await;
+    for send in &failing_outbox {
+        let _call = commit_outbox_call(world, OutboxCall::Send(send)).await;
+    }
+    let behind_outbox = commit_outbox_call(world, OutboxCall::Send(&task_send(h, None))).await;
+    for send in &failing_held {
+        let _call = hold_keyed_send(h, send).await;
+    }
+    let behind_held = hold_keyed_send(h, &task_send(h, Some("behind"))).await;
+    HeadOfQueueCalls {
+        failing_outbox_ids,
+        behind_outbox,
+        failing_held_ids,
+        behind_held,
+    }
+}
+
+#[tokio::test]
+async fn commands_that_fail_for_good_at_the_head_of_a_queue_never_keep_the_command_behind_them_from_the_relay(
+) {
+    let world = relay_world().await;
+    let calls = write_head_of_queue_calls(&world).await;
+
+    let reports = app_outbox_pass(&world).await;
+    let relayed = orders_relay(&reports);
+    assert_eq!(failed_applies(relayed), calls.failing_outbox_ids);
+    assert_eq!((relayed.applied, relayed.transient_deferred), (1, 0));
+    let answer = outbox_answer(&world, &calls.behind_outbox).await;
+    assert!(
+        matches!(answer, CallAnswerOutcome::Applied(_)),
+        "{answer:?}"
+    );
+    let report = recovery_turn(&world).await;
+    let same_db = report.relay.as_ref().expect("the relay ran");
+    assert_eq!(failed_applies(same_db), calls.failing_held_ids);
+    assert_eq!((same_db.applied, same_db.transient_deferred), (1, 0));
+    let answer = held_answer(&world, &calls.behind_held).await;
+    assert!(
+        matches!(answer, CallAnswerOutcome::Applied(_)),
+        "{answer:?}"
+    );
+
+    let again = app_outbox_pass(&world).await;
+    let relayed_again = orders_relay(&again);
+    assert_eq!(
+        failed_applies(relayed_again),
+        calls.failing_outbox_ids,
+        "every failing row is reported at every pass"
+    );
+    assert_eq!(relayed_again.applied, 0);
+    let report_again = recovery_turn(&world).await;
+    let same_db_again = report_again.relay.as_ref().expect("the relay ran");
+    assert_eq!(failed_applies(same_db_again), calls.failing_held_ids);
+    assert_eq!(outbox_ids(&world).await, calls.failing_outbox_ids);
     world.teardown().await;
 }
 

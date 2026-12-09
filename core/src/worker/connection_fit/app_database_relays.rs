@@ -1,5 +1,5 @@
 //! The connections that one worker opens to each separate app database for
-//! its relay, and whether they fit that database's server.
+//! its relay.
 //!
 //! One worker opens, to each separate app database:
 //! - its relay pool: [`APP_OUTBOX_RELAY_CONNECTIONS`] (1) connection;
@@ -7,11 +7,11 @@
 //!   [`RelayWake::ListenOnSessionUrl`]), one LISTEN connection
 //!   ([`RELAY_LISTEN_CONNECTIONS`]); a polling relay opens none.
 //!
-//! The count of each app database is compared with the usable slots of the
-//! server of that database (read through its relay pool), as the worker's
-//! own count is compared with the server of the horsies database. Two app
-//! databases whose relays listen on one URL share one process listener, so
-//! the count is an upper bound.
+//! The counts are compared per server (the `servers` module): with the
+//! worker's own connections on the server of the horsies database, and with
+//! the other app databases on the same server. Two app databases whose
+//! relays listen on one URL share one process listener, so the count is an
+//! upper bound.
 
 #![deny(
     clippy::too_many_lines,
@@ -22,11 +22,8 @@
     clippy::unused_result_ok
 )]
 
-use super::{read_connection_limit_on, ConnectionLimitUnreadable, ServerConnectionLimit};
-use crate::broker::core_rows::StatementLog;
 use crate::core::config::app_databases::{AppDatabaseName, AppDatabases, RelayWake};
 use crate::core::defaults::APP_OUTBOX_RELAY_CONNECTIONS;
-use crate::db::CorePool;
 
 /// The LISTEN connections of the relay of one app database whose relay
 /// listens: one subscription on the process listener of its URL.
@@ -87,81 +84,6 @@ pub fn app_database_relay_connections(
         .collect()
 }
 
-/// The relay connections of one app database against the usable slots of
-/// its server.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AppDatabaseRelayFit {
-    Fits {
-        need: AppDatabaseRelayConnections,
-        limit: ServerConnectionLimit,
-    },
-    ExceedsServer {
-        need: AppDatabaseRelayConnections,
-        limit: ServerConnectionLimit,
-    },
-}
-
-/// Compares `need` with `limit.usable()`. Pure.
-pub fn compare_app_database_relay(
-    need: AppDatabaseRelayConnections,
-    limit: ServerConnectionLimit,
-) -> AppDatabaseRelayFit {
-    match need.total() > u64::from(limit.usable()) {
-        true => AppDatabaseRelayFit::ExceedsServer { need, limit },
-        false => AppDatabaseRelayFit::Fits { need, limit },
-    }
-}
-
-/// Reads the connection limit of the server of an app database through its
-/// `relay_pool` ([`read_connection_limit_on`]) and compares `need` with it.
-/// Writes nothing.
-///
-/// Errors: [`ConnectionLimitUnreadable`].
-pub async fn app_database_relay_fit_on(
-    need: AppDatabaseRelayConnections,
-    relay_pool: &CorePool,
-    log: StatementLog,
-) -> Result<AppDatabaseRelayFit, ConnectionLimitUnreadable> {
-    let limit = read_connection_limit_on(relay_pool, log).await?;
-    Ok(compare_app_database_relay(need, limit))
-}
-
-/// Logs the relay connection fit of one app database at a worker's start:
-/// info when it fits, a warning when it exceeds the server or the limit
-/// could not be read. A warning does not stop the worker, as the horsies
-/// database's own count does not.
-pub fn log_app_database_relay_fit(
-    database: &AppDatabaseName,
-    fit: &Result<AppDatabaseRelayFit, ConnectionLimitUnreadable>,
-) {
-    match fit {
-        Ok(AppDatabaseRelayFit::Fits { need, limit }) => tracing::info!(
-            database = %database,
-            "app database {database}: one worker opens up to {} connections for its relay ({}), \
-             of {} usable on its server",
-            need.total(),
-            need.formula(),
-            limit.usable()
-        ),
-        Ok(AppDatabaseRelayFit::ExceedsServer { need, limit }) => tracing::warn!(
-            database = %database,
-            "app database {database}: one worker opens up to {} connections for its relay ({}); \
-             its server has {} usable slots (max_connections {} - reserved {})",
-            need.total(),
-            need.formula(),
-            limit.usable(),
-            limit.max_connections(),
-            limit.reserved()
-        ),
-        Err(cause) => tracing::warn!(
-            database = %database,
-            error = %cause,
-            "app database {database}: the server connection limit could not be read ({cause}); \
-             the relay connections were not compared with it"
-        ),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -170,7 +92,6 @@ mod tests {
     use crate::core::config::app_databases::{
         AppDatabaseLocation, OutboxSchema, RelayPollEvery, SeparateAppDatabase,
     };
-    use crate::worker::connection_fit::server_connection_limit;
 
     fn separate(wake: RelayWake) -> AppDatabaseLocation {
         AppDatabaseLocation::Separate(SeparateAppDatabase::new(
@@ -222,24 +143,5 @@ mod tests {
             ]
         );
         assert!(app_database_relay_connections(&AppDatabases::none()).is_empty());
-    }
-
-    #[test]
-    fn a_relay_count_above_the_usable_slots_of_its_server_exceeds_it() {
-        let need = AppDatabaseRelayConnections::of(
-            AppDatabaseName::parse("orders").expect("name"),
-            &RelayWake::ListenOnDatabaseUrl,
-        );
-        assert_eq!(need.formula(), "relay pool 1 + relay LISTEN 1 = 2");
-        let at = server_connection_limit(5, 3, 0).expect("limit");
-        assert!(matches!(
-            compare_app_database_relay(need.clone(), at),
-            AppDatabaseRelayFit::Fits { .. }
-        ));
-        let below = server_connection_limit(4, 3, 0).expect("limit");
-        assert!(matches!(
-            compare_app_database_relay(need, below),
-            AppDatabaseRelayFit::ExceedsServer { .. }
-        ));
     }
 }

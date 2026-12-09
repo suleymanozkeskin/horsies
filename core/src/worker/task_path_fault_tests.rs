@@ -77,7 +77,9 @@ use crate::worker::probation::{
     classify_child_exit, record_child_process_incident, ChildExitTrigger, ChildOccupantFacts,
     ProbationTracker, TaskProbationState,
 };
-use crate::worker::relay::{apply_outbox_row_to_horsies, fetch_app_outbox_batch, relay_app_outbox};
+use crate::worker::relay::{
+    apply_outbox_row_to_horsies, fetch_app_outbox_page, relay_app_outbox, PassPosition,
+};
 use crate::worker::worker_state::ChildState;
 
 /// Exact PostgreSQL wire-protocol v3 `CommandComplete("COMMIT")` frame:
@@ -1769,9 +1771,16 @@ async fn fault_separate_app_db_outbox_relay_crash_recovery_and_call_lock() {
     let proxy = TaskFaultProxy::start_for_url(fx.pool.url()).await;
     let proxy_horsies = proxy.open_warm_pool(fx.pool.url()).await;
 
-    let pending_rows = fetch_app_outbox_batch(&app_pool, &outbox, StatementLog::Off, 10)
-        .await
-        .expect("fetch outbox row");
+    let pending_rows = fetch_app_outbox_page(
+        &app_pool,
+        &outbox,
+        StatementLog::Off,
+        PassPosition::Start,
+        10,
+    )
+    .await
+    .expect("fetch outbox row")
+    .into_rows();
     assert_eq!(pending_rows.len(), 1);
 
     proxy.arm_reset_next_commit_reply();

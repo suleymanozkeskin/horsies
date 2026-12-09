@@ -10,9 +10,10 @@
 //!   process (isolated, shared async, shared thread; zero split-once incident
 //!   children).
 //!
-//! The relay connections of each separate app database are counted and
-//! compared per app database, against the server of that database
-//! (`app_database_relays`).
+//! The relay connections of each separate app database are counted per app
+//! database (`app_database_relays`) and compared per server (`servers`):
+//! with the worker's own connections when the app database is on the server
+//! of the horsies database, and with the other app databases on its server.
 //!
 //! The sum is compared against the usable slots on the PostgreSQL server:
 //! `max_connections - superuser_reserved_connections - reserved_connections`
@@ -23,11 +24,15 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 mod app_database_relays;
+mod servers;
 
 pub use app_database_relays::{
-    app_database_relay_connections, app_database_relay_fit_on, compare_app_database_relay,
-    log_app_database_relay_fit, AppDatabaseRelayConnections, AppDatabaseRelayFit,
-    RELAY_LISTEN_CONNECTIONS,
+    app_database_relay_connections, AppDatabaseRelayConnections, RELAY_LISTEN_CONNECTIONS,
+};
+pub use servers::{
+    compare_server_connections, connections_by_server, log_server_connection_fit,
+    server_connection_fit_on, ServerAddress, ServerConnectionCount, ServerConnectionFit,
+    WorkerOnServer,
 };
 
 use crate::broker::core_rows::{column, one_row, StatementLog};

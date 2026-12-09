@@ -1,7 +1,9 @@
-//! Durable database step execution (`kind = 3`, `invocation = 3`) on either
-//! the horsies database or a separate application database, with `SET LOCAL`
-//! statement/lock timeouts, `pg_cancel_backend` backend cancellation, savepoint
-//! rollback on declared errors, and atomic caller-transaction task sends.
+//! Durable database step execution (`kind = 3`, `invocation = 3`) on the
+//! horsies database, with `SET LOCAL` statement/lock timeouts,
+//! `pg_cancel_backend` backend cancellation, savepoint rollback on declared
+//! errors, and atomic caller-transaction task sends. A database step never
+//! runs on a separate app database: its writes and its end commit in one
+//! transaction.
 //!
 //! Safety & time-bound guarantees:
 //! 1. **Pre-flight zero-budget refusal**: computes `remaining_ms = min(step_timeout,
@@ -21,12 +23,6 @@
 //!    or task sends survive while the failed step is recorded cleanly.
 //!    `WAKE_UP_TIME_LIMIT` or unhandled interruption rolls back the entire
 //!    transaction (zero user SQL, zero step row, zero attempt row, zero code 22).
-//! 4. **Separate app-database durability**: executes user SQL, `outbox_send_in_tx`
-//!    and an idempotent slot insert (`horsies_app_db_step_slots`) in one app-DB
-//!    transaction with `SET LOCAL` timeouts and `pg_cancel_backend` targeting the
-//!    app-DB pool, then commits the horsies step + task-run end record. If a crash
-//!    occurs between the two commits, replay reads the committed slot without
-//!    re-running user SQL.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -44,10 +40,7 @@ use crate::broker::core_rows::{
     roll_back, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
-use crate::broker::outbox::{
-    outbox_send_in_tx, send_in_caller_tx, AppOutbox, CallerSendOutcome, DeferredCallRecord,
-    OutboxError,
-};
+use crate::broker::outbox::{send_in_caller_tx, CallerSendOutcome, OutboxError};
 use crate::broker::terminalization::{
     end_direct_step_task_in_tx, DirectStepTaskEnd, EndTaskRunItemOutcome,
 };
@@ -73,23 +66,6 @@ use crate::workflow_engine::durable::{
 use crate::workflow_engine::graph_runtime::mint_step_task_run_id;
 use crate::workflow_engine::hooks::model::DeclaredEndHooks;
 use crate::workflow_engine::hooks::steps::StepHookPlan;
-
-/// Idempotent slot table installed strictly on separate app databases (never on
-/// the horsies database) so a committed separate-DB database step reconciles
-/// idempotently into horsies without re-running user SQL.
-pub const APP_DB_STEP_SLOTS_DDL: &str = "\
-CREATE TABLE IF NOT EXISTS horsies_app_db_step_slots (
-    workflow_run_id uuid NOT NULL,
-    step_seq integer NOT NULL,
-    outcome_kind smallint NOT NULL,
-    payload bytea NOT NULL,
-    committed_at timestamptz NOT NULL DEFAULT now(),
-    CONSTRAINT horsies_app_db_step_slots_pkey PRIMARY KEY (workflow_run_id, step_seq),
-    CONSTRAINT horsies_app_db_step_slots_outcome_kind CHECK (outcome_kind = 1)
-);";
-
-static APP_DB_STEP_SLOTS_SCRIPT: SqlScript =
-    SqlScript::new("durable_ensure_app_db_step_slots", APP_DB_STEP_SLOTS_DDL);
 
 static READ_PG_BACKEND_PID: TypedStatement = TypedStatement::new(
     "durable_db_step_pg_backend_pid",
@@ -121,25 +97,6 @@ static LOOKUP_TASK_NAME_META: TypedStatement = TypedStatement::new(
      FROM horsies_task_names \
      WHERE name = $1",
     &[ParameterType::Text],
-);
-
-static PROBE_APP_STEP_SLOT: TypedStatement = TypedStatement::new(
-    "durable_db_step_probe_app_slot",
-    "SELECT payload FROM horsies_app_db_step_slots \
-     WHERE workflow_run_id = $1 AND step_seq = $2",
-    &[ParameterType::Uuid, ParameterType::Int4],
-);
-
-static INSERT_APP_STEP_SLOT: TypedStatement = TypedStatement::new(
-    "durable_db_step_insert_app_slot",
-    "INSERT INTO horsies_app_db_step_slots (workflow_run_id, step_seq, outcome_kind, payload) \
-     VALUES ($1, $2, 1::smallint, $3) \
-     ON CONFLICT (workflow_run_id, step_seq) DO NOTHING",
-    &[
-        ParameterType::Uuid,
-        ParameterType::Int4,
-        ParameterType::Bytea,
-    ],
 );
 
 static INSERT_DB_STEP_TASK_RUN_WITH_FEED: TypedStatement = TypedStatement::new(
@@ -210,22 +167,14 @@ const WATCHDOG_WAKE_UP_LIMIT: u8 = 2;
 // Public configuration, target, handle, and outcome types
 // ---------------------------------------------------------------------------
 
-/// Target database for a durable database step (`kind = 3`, `invocation = 3`).
+/// Where a durable database step (`kind = 3`, `invocation = 3`) runs: the
+/// horsies database, in one atomic Transaction C.
 #[derive(Clone)]
-pub enum DatabaseStepTarget {
-    /// Runs inside the horsies database in one atomic Transaction C.
-    HorsiesDatabase {
-        pool: Arc<CorePool>,
-        app_database: AppDatabaseName,
-    },
-    /// Runs inside a separate application database with idempotent slot
-    /// durability and app-outbox task sends (into the outbox of `outbox`, in
-    /// its schema), then commits the durable step in the horsies database.
-    SeparateAppDatabase {
-        horsies_pool: Arc<CorePool>,
-        app_pool: Arc<CorePool>,
-        outbox: AppOutbox,
-    },
+pub struct DatabaseStepTarget {
+    pub pool: Arc<CorePool>,
+    /// The app database entry on the horsies database: the step's task sends
+    /// are caller's-transaction calls of it.
+    pub app_database: AppDatabaseName,
 }
 
 /// Configuration for one durable database step execution.
@@ -270,21 +219,6 @@ pub struct DatabaseStepRequest {
     pub end_hooks: DeclaredEndHooks,
 }
 
-/// Result of calling [`DatabaseStepTx::send_task`] inside a database step.
-#[derive(Debug, Clone)]
-pub enum DatabaseStepTaskSend {
-    SameDb(CallerSendOutcome),
-    SeparateAppOutbox(DeferredCallRecord),
-}
-
-/// Reconciled separate-database step slot record.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AppDatabaseStepSlot {
-    pub workflow_run_id: Uuid,
-    pub step_seq: i32,
-    pub plain_payload: Vec<u8>,
-}
-
 /// Transaction handle passed to durable database step user code.
 ///
 /// Wraps the active PostgreSQL transaction with `SET LOCAL statement_timeout`
@@ -296,16 +230,9 @@ pub struct DatabaseStepTx<'a, 'tx> {
     deadline: WorkDeadline,
     backend_pid: i32,
     remaining_ms: u64,
-    database: StepDatabase,
-}
-
-/// The database whose transaction a database step runs in, and where its
-/// task sends go.
-enum StepDatabase {
-    /// The horsies database: a send runs in the caller's transaction.
-    HorsiesDatabase(AppDatabaseName),
-    /// A separate app database: a send is a row of its outbox.
-    SeparateAppDatabase(AppOutbox),
+    /// The app database entry on the horsies database whose calls the
+    /// step's task sends are.
+    app_database: AppDatabaseName,
 }
 
 impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
@@ -357,32 +284,22 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
             .await
     }
 
-    /// Sends a task atomically inside this database step's transaction:
-    /// - Same-DB target: inline / held caller command via `send_in_caller_tx`.
-    /// - Separate app-DB target: outbox row in `horsies_app_outbox` via `outbox_send_in_tx`.
+    /// Sends a task atomically inside this database step's transaction: an
+    /// inline send or a held caller command (`send_in_caller_tx`).
     pub(crate) async fn send_task(
         &mut self,
         item: &PreparedTaskSend,
         mode: crate::broker::enqueue_task::SendMode,
-    ) -> Result<DatabaseStepTaskSend, OutboxError> {
-        match &self.database {
-            StepDatabase::SeparateAppDatabase(outbox) => {
-                let rec = outbox_send_in_tx(self.tx, self.log, outbox, item, self.deadline).await?;
-                Ok(DatabaseStepTaskSend::SeparateAppOutbox(rec))
-            }
-            StepDatabase::HorsiesDatabase(app_database) => {
-                let outcome = send_in_caller_tx(
-                    self.tx,
-                    self.log,
-                    app_database.clone(),
-                    item,
-                    mode,
-                    self.deadline,
-                )
-                .await?;
-                Ok(DatabaseStepTaskSend::SameDb(outcome))
-            }
-        }
+    ) -> Result<CallerSendOutcome, OutboxError> {
+        send_in_caller_tx(
+            self.tx,
+            self.log,
+            self.app_database.clone(),
+            item,
+            mode,
+            self.deadline,
+        )
+        .await
     }
 }
 
@@ -475,33 +392,12 @@ pub(crate) async fn cancel_pg_backend(
     Ok(cancelled)
 }
 
-/// Ensures the separate-app-database idempotent step slot table exists on
-/// `app_pool`. Never call this on the horsies database.
-pub(crate) async fn ensure_app_db_step_slots_schema(
-    app_pool: &CorePool,
-    log: StatementLog,
-) -> Result<(), BrokerError> {
-    let deadline = app_pool.caller_work_deadline();
-    let mut conn = checkout_batch(app_pool, &READ_PG_BACKEND_PID, deadline).await?;
-    let mut tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
-        .await
-        .map_err(BrokerError::from)?;
-    log.log_script(&APP_DB_STEP_SLOTS_SCRIPT);
-    if let Err(err) = tx.run_script(&APP_DB_STEP_SLOTS_SCRIPT, deadline).await {
-        let _ = roll_back(tx, deadline).await;
-        return Err(BrokerError::from(err));
-    }
-    tx.commit(deadline).await.map_err(BrokerError::from)?;
-    Ok(())
-}
-
 // ---------------------------------------------------------------------------
 // Main database step executor
 // ---------------------------------------------------------------------------
 
-/// Executes a durable database step (`kind = 3`, `invocation = 3`) on either
-/// the horsies database or a separate application database.
+/// Executes a durable database step (`kind = 3`, `invocation = 3`) on the
+/// horsies database.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn execute_database_step<F>(
     target: &DatabaseStepTarget,
@@ -520,41 +416,18 @@ where
         Box<dyn Future<Output = Result<Vec<u8>, DatabaseStepBodyError>> + Send + 'a>,
     >,
 {
-    match target {
-        DatabaseStepTarget::HorsiesDatabase { pool, app_database } => {
-            execute_same_db_step(
-                pool,
-                app_database,
-                log,
-                codec,
-                req,
-                phase,
-                wake_up_deadline,
-                cancel,
-                body,
-            )
-            .await
-        }
-        DatabaseStepTarget::SeparateAppDatabase {
-            horsies_pool,
-            app_pool,
-            outbox,
-        } => {
-            execute_separate_db_step(
-                horsies_pool,
-                app_pool,
-                outbox,
-                log,
-                codec,
-                req,
-                phase,
-                wake_up_deadline,
-                cancel,
-                body,
-            )
-            .await
-        }
-    }
+    execute_same_db_step(
+        &target.pool,
+        &target.app_database,
+        log,
+        codec,
+        req,
+        phase,
+        wake_up_deadline,
+        cancel,
+        body,
+    )
+    .await
 }
 
 /// Computes the effective server-side timeout in whole milliseconds (`>= 1`)
@@ -861,7 +734,7 @@ where
             deadline,
             backend_pid,
             remaining_ms,
-            database: StepDatabase::HorsiesDatabase(app_database.clone()),
+            app_database: app_database.clone(),
         };
         body(step_tx).await
     };
@@ -1123,404 +996,13 @@ where
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn execute_separate_db_step<F>(
-    horsies_pool: &Arc<CorePool>,
-    app_pool: &Arc<CorePool>,
-    outbox: &AppOutbox,
-    log: StatementLog,
-    codec: &dyn ValueCodec,
-    req: &DatabaseStepRequest,
-    phase: &WakeUpPhaseTracker,
-    wake_up_deadline: Instant,
-    cancel: &CancellationToken,
-    body: F,
-) -> Result<DatabaseStepOutcome, DurableBodyError>
-where
-    F: for<'a, 'tx> FnOnce(
-        DatabaseStepTx<'a, 'tx>,
-    ) -> Pin<
-        Box<dyn Future<Output = Result<Vec<u8>, DatabaseStepBodyError>> + Send + 'a>,
-    >,
-{
-    if cancel.is_cancelled()
-        || compute_effective_budget_ms(req.config.step_timeout, wake_up_deadline).is_none()
-    {
-        return Ok(DatabaseStepOutcome::WakeUpTimeLimit {
-            step_seq: req.step_seq,
-            backend_cancelled: false,
-        });
-    }
-
-    let max_attempts = req.config.max_attempts.clamp(1, 32_767);
-    let task_run_id =
-        mint_step_task_run_id(req.root_workflow_run_id, req.workflow_run_id, req.step_seq)?;
-
-    let encoded_input = encode_stored_bytes(
-        Some(codec),
-        &req.plain_input,
-        &CodecContext {
-            root: req.root_workflow_run_id,
-            role: CodecRole::Input,
-        },
-        Some(req.config.stored_value_limit),
-    )
-    .map_err(|err| DurableBodyError::InvalidCall(format!("database step input invalid: {err}")))?;
-
-    // Ensure slot table exists on app_pool (idempotent).
-    ensure_app_db_step_slots_schema(app_pool, log).await?;
-
-    // Resolve horsies leaves & task_name_id up front.
-    let h_deadline = horsies_pool.worker_parent_work_deadline();
-    let mut h_conn = checkout_batch(horsies_pool, &LOCK_WORKFLOW_RUN_EXCL, h_deadline).await?;
-    let classes =
-        load_retention_classes_on(&mut h_conn, log, &[req.retention_class_id], h_deadline).await?;
-    let Some(&meta) = classes.get(&req.retention_class_id) else {
-        return Ok(DatabaseStepOutcome::RunAbsent);
-    };
-    let run_leaf = retention_leaf_name(
-        "horsies_workflow_runs",
-        req.workflow_run_id,
-        req.retention_class_id,
-        meta,
-    )?;
-    let steps_leaf = retention_leaf_name(
-        "horsies_workflow_run_steps",
-        req.workflow_run_id,
-        req.retention_class_id,
-        meta,
-    )?;
-    let outcomes_leaf = retention_leaf_name(
-        "horsies_workflow_run_step_outcomes",
-        req.workflow_run_id,
-        req.retention_class_id,
-        meta,
-    )?;
-    let tn_rows = query_on(
-        &mut h_conn,
-        log,
-        &LOOKUP_TASK_NAME_META.bind().value(&req.task_name).finish(),
-        h_deadline,
-    )
-    .await?;
-    let Some(tn_row) = tn_rows.first() else {
-        return Err(DurableBodyError::Quarantine {
-            reason: QuarantineReason::StepNotInDefinitions,
-            detail: format!("database step task {:?} is not registered", req.task_name),
-        });
-    };
-    let task_name_id: i32 = column(tn_row, &LOOKUP_TASK_NAME_META, "task_name_id")?;
-    let options_id: i32 = column(tn_row, &LOOKUP_TASK_NAME_META, "options_id")?;
-    let now_rows = query_on(&mut h_conn, log, &READ_DB_NOW.bind().finish(), h_deadline).await?;
-    let db_now: DateTime<Utc> = now_rows
-        .first()
-        .map(|r| column(r, &READ_DB_NOW, "db_now"))
-        .transpose()?
-        .unwrap_or_else(Utc::now);
-    let began_at = db_now.max(req.wake_up_claimed_at);
-    drop(h_conn);
-
-    // Open transaction on separate app database.
-    let app_deadline = app_pool.caller_work_deadline();
-    let mut app_conn = checkout_batch(app_pool, &READ_PG_BACKEND_PID, app_deadline).await?;
-    let mut app_tx = app_conn
-        .begin(IsolationLevel::ReadCommitted, app_deadline)
-        .await
-        .map_err(BrokerError::from)?;
-
-    let pid_rows = query_in(
-        &mut app_tx,
-        log,
-        &READ_PG_BACKEND_PID.bind().finish(),
-        app_deadline,
-    )
-    .await?;
-    let app_pid: i32 = pid_rows
-        .first()
-        .map(|r| column(r, &READ_PG_BACKEND_PID, "pid"))
-        .transpose()?
-        .unwrap_or(0);
-
-    // Idempotent crash-recovery probe: did an earlier wake-up already commit
-    // this step in the app database before crashing prior to horsies commit?
-    let slot_rows = query_in(
-        &mut app_tx,
-        log,
-        &PROBE_APP_STEP_SLOT
-            .bind()
-            .value(&req.workflow_run_id)
-            .value(&req.step_seq)
-            .finish(),
-        app_deadline,
-    )
-    .await?;
-
-    let plain_output = if let Some(srow) = slot_rows.first() {
-        let recovered_payload: Vec<u8> = column(srow, &PROBE_APP_STEP_SLOT, "payload")?;
-        let _ = roll_back(app_tx, app_deadline).await;
-        recovered_payload
-    } else {
-        let Some((remaining_ms, bound_is_step_timeout)) =
-            compute_effective_budget_ms(req.config.step_timeout, wake_up_deadline)
-        else {
-            let _ = roll_back(app_tx, app_deadline).await;
-            return Ok(DatabaseStepOutcome::WakeUpTimeLimit {
-                step_seq: req.step_seq,
-                backend_cancelled: false,
-            });
-        };
-
-        apply_local_timeouts(&mut app_tx, log, remaining_ms, app_deadline).await?;
-        create_savepoint(&mut app_tx, log, app_deadline).await?;
-
-        let watchdog = BackendWatchdog::arm(
-            Arc::clone(app_pool),
-            app_pid,
-            Duration::from_millis(remaining_ms),
-            bound_is_step_timeout,
-            cancel.clone(),
-            log,
-        );
-
-        let body_res = {
-            let _phase_guard = phase.enter(WakeUpPhase::DatabaseStepUserSql);
-            let step_tx = DatabaseStepTx {
-                tx: &mut app_tx,
-                log,
-                deadline: app_deadline,
-                backend_pid: app_pid,
-                remaining_ms,
-                database: StepDatabase::SeparateAppDatabase(outbox.clone()),
-            };
-            body(step_tx).await
-        };
-
-        let (watchdog_fired, backend_cancelled) = watchdog.disarm_and_join().await;
-
-        match body_res {
-            Ok(output) if watchdog_fired == WATCHDOG_NONE && !cancel.is_cancelled() => {
-                release_savepoint(&mut app_tx, log, app_deadline).await?;
-                restore_engine_local_timeouts(&mut app_tx, log, app_deadline).await?;
-                let _ = execute_in(
-                    &mut app_tx,
-                    log,
-                    &INSERT_APP_STEP_SLOT
-                        .bind()
-                        .value(&req.workflow_run_id)
-                        .value(&req.step_seq)
-                        .value(&output)
-                        .finish(),
-                    app_deadline,
-                )
-                .await?;
-                app_tx
-                    .commit(app_deadline)
-                    .await
-                    .map_err(BrokerError::from)?;
-                output
-            }
-            Ok(_) => {
-                let _ = roll_back(app_tx, app_deadline).await;
-                return Ok(DatabaseStepOutcome::WakeUpTimeLimit {
-                    step_seq: req.step_seq,
-                    backend_cancelled,
-                });
-            }
-            Err(DatabaseStepBodyError::Declared {
-                error_code,
-                error_message,
-                error_data,
-            }) => {
-                let _ = roll_back(app_tx, app_deadline).await;
-                return record_db_step_failure_standalone(
-                    horsies_pool,
-                    log,
-                    codec,
-                    &run_leaf,
-                    &steps_leaf,
-                    &outcomes_leaf,
-                    req,
-                    task_run_id,
-                    task_name_id,
-                    options_id,
-                    max_attempts,
-                    began_at,
-                    &encoded_input,
-                    SeatEndCode::BodyEnded,
-                    &error_code,
-                    error_message.as_deref(),
-                    error_data.as_deref(),
-                    backend_cancelled,
-                    h_deadline,
-                )
-                .await;
-            }
-            Err(DatabaseStepBodyError::Sql(sql_err)) => {
-                let _ = roll_back(app_tx, app_deadline).await;
-                let is_timeout_or_cancel =
-                    watchdog_fired != WATCHDOG_NONE || is_pg_timeout_or_cancel_sqlstate(&sql_err);
-                if watchdog_fired == WATCHDOG_WAKE_UP_LIMIT || cancel.is_cancelled() {
-                    return Ok(DatabaseStepOutcome::WakeUpTimeLimit {
-                        step_seq: req.step_seq,
-                        backend_cancelled,
-                    });
-                }
-                if is_timeout_or_cancel && bound_is_step_timeout {
-                    let msg = format!("separate-db database step timed out: {sql_err}");
-                    return record_db_step_failure_standalone(
-                        horsies_pool,
-                        log,
-                        codec,
-                        &run_leaf,
-                        &steps_leaf,
-                        &outcomes_leaf,
-                        req,
-                        task_run_id,
-                        task_name_id,
-                        options_id,
-                        max_attempts,
-                        began_at,
-                        &encoded_input,
-                        SeatEndCode::TimeLimitAloneInOwnCode,
-                        BuiltInCode::TaskTimeout.as_str(),
-                        Some(&msg),
-                        None,
-                        backend_cancelled,
-                        h_deadline,
-                    )
-                    .await;
-                }
-                if is_timeout_or_cancel {
-                    return Ok(DatabaseStepOutcome::WakeUpTimeLimit {
-                        step_seq: req.step_seq,
-                        backend_cancelled,
-                    });
-                }
-                return Ok(DatabaseStepOutcome::RolledBackUnhandled {
-                    step_seq: req.step_seq,
-                    message: sql_err.to_string(),
-                });
-            }
-            Err(DatabaseStepBodyError::Outbox(out_err)) => {
-                let _ = roll_back(app_tx, app_deadline).await;
-                return Ok(DatabaseStepOutcome::RolledBackUnhandled {
-                    step_seq: req.step_seq,
-                    message: out_err.to_string(),
-                });
-            }
-            Err(DatabaseStepBodyError::Unhandled(msg)) => {
-                let _ = roll_back(app_tx, app_deadline).await;
-                return Ok(DatabaseStepOutcome::RolledBackUnhandled {
-                    step_seq: req.step_seq,
-                    message: msg,
-                });
-            }
-        }
-    };
-
-    // App DB committed (or slot recovered): persist step + task_run_end into horsies DB.
-    let stored_output = encode_stored_bytes(
-        Some(codec),
-        &plain_output,
-        &CodecContext {
-            root: req.root_workflow_run_id,
-            role: CodecRole::Output,
-        },
-        Some(req.config.stored_value_limit),
-    )
-    .map_err(|err| DurableBodyError::Quarantine {
-        reason: QuarantineReason::RecordUnreadable,
-        detail: format!("failed to encode separate-db step output: {err}"),
-    })?;
-
-    let mut h_conn2 = checkout_batch(horsies_pool, &LOCK_WORKFLOW_RUN_EXCL, h_deadline).await?;
-    let mut h_tx = h_conn2
-        .begin(IsolationLevel::ReadCommitted, h_deadline)
-        .await
-        .map_err(BrokerError::from)?;
-
-    let lock_sql = format!(
-        "SELECT state, next_ended_rank, wake_up_state, wake_up_worker_id, wake_up_generation \
-         FROM {run_leaf} \
-         WHERE id = $1 AND retention_class_id = $2 \
-         FOR UPDATE"
-    );
-    let rrows = query_unnamed_in(
-        &mut h_tx,
-        log,
-        "durable_sep_db_step_lock_run",
-        &lock_sql,
-        &[ParameterType::Uuid, ParameterType::Int2],
-        &[&req.workflow_run_id, &req.retention_class_id],
-        h_deadline,
-    )
-    .await?;
-    let Some(rrow) = rrows.first() else {
-        let _ = roll_back(h_tx, h_deadline).await;
-        return Ok(DatabaseStepOutcome::RunAbsent);
-    };
-    let _ = query_in(
-        &mut h_tx,
-        log,
-        &LOCK_WORKFLOW_RUN_EXCL
-            .bind()
-            .value(&LOCK_NS_WORKFLOW_RUN)
-            .value(&req.workflow_run_id)
-            .finish(),
-        h_deadline,
-    )
-    .await?;
-
-    let next_rank: i32 = get_col(rrow, "durable_sep_db_step_lock_run", "next_ended_rank")?;
-    let wu_state: i16 = get_col(rrow, "durable_sep_db_step_lock_run", "wake_up_state")?;
-    let wu_worker: Option<i32> =
-        get_col(rrow, "durable_sep_db_step_lock_run", "wake_up_worker_id")?;
-    let wu_gen: Option<i64> = get_col(rrow, "durable_sep_db_step_lock_run", "wake_up_generation")?;
-    if wu_state != 2 || wu_worker != Some(req.worker_id) || wu_gen != Some(req.claim_generation) {
-        let _ = roll_back(h_tx, h_deadline).await;
-        return Ok(DatabaseStepOutcome::LostClaim);
-    }
-    let hooks = lock_database_step_hooks_in(&mut h_tx, log, req, h_deadline).await?;
-
-    let ended_at = commit_db_step_success_in_tx(
-        &mut h_tx,
-        log,
-        &run_leaf,
-        &steps_leaf,
-        &outcomes_leaf,
-        req,
-        &hooks,
-        task_run_id,
-        task_name_id,
-        options_id,
-        max_attempts,
-        began_at,
-        next_rank,
-        &encoded_input,
-        &stored_output,
-        h_deadline,
-    )
-    .await?;
-    h_tx.commit(h_deadline).await.map_err(BrokerError::from)?;
-
-    Ok(DatabaseStepOutcome::Succeeded {
-        step_seq: req.step_seq,
-        task_run_id,
-        plain_output,
-        stored_envelope: stored_output,
-        ended_at,
-        ended_rank: next_rank,
-        backend_pid: app_pid,
-    })
-}
-
 // ---------------------------------------------------------------------------
 // Internal SQL helpers
 // ---------------------------------------------------------------------------
 
 /// Reads the hook plan of the step from its declared list and takes the limit
 /// key locks of its targets, before the transaction's first in-flight write
-/// (and, on the horsies database, before the body's statements).
+/// and before the body's statements.
 async fn lock_database_step_hooks_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,

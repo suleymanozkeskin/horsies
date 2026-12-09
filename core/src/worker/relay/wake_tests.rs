@@ -3,9 +3,10 @@
 //! a call committed in an app database whose relay listens is relayed at its
 //! notice (LISTEN on the database URL, and on a session URL); a call whose
 //! notice is lost is relayed by the safety pass; a polling relay relays
-//! within its interval; the outbox lives in the declared schema; and a
-//! worker refuses to start when a LISTEN cannot be set up or does not
-//! receive the notices of the app database.
+//! within its interval; the outbox lives in the declared schema; a worker
+//! refuses to start when a LISTEN cannot be set up or does not receive the
+//! notices of the app database; and a listener that stops while the relays
+//! run ends every relay with the database and the cause.
 
 #![deny(
     clippy::too_many_lines,
@@ -18,6 +19,8 @@
 
 use std::time::{Duration, Instant};
 
+use tokio_util::sync::CancellationToken;
+
 use super::worker_pass_tests::{
     commit_outbox_call, commit_outbox_call_into, orders, outbox_answer, outbox_ids,
     relay_world_with, start_relays, task_send, wait_until_applied, with_running_relays, OutboxCall,
@@ -25,9 +28,12 @@ use super::worker_pass_tests::{
 };
 use super::{AppOutboxRelayRefusal, AppOutboxRelayRefused, RELAY_LISTEN_SAFETY_PASS_EVERY};
 use crate::broker::outbox::{AppOutbox, CallAnswerOutcome, OutboxNotice};
+use crate::broker::process_listener::ProcessListener;
 use crate::core::config::app_databases::{
     AppDatabaseLocation, AppDatabases, OutboxSchema, RelayWake, SeparateAppDatabase,
 };
+use crate::core::PostgresConfig;
+use crate::db::ConnectPurpose;
 use crate::test_support::TestDatabase;
 
 /// A URL with nothing listening on its port.
@@ -98,6 +104,47 @@ async fn a_call_whose_notice_is_lost_is_relayed_by_the_safety_pass() {
         );
     })
     .await;
+    world.teardown().await;
+}
+
+/// Closes the process listener that the relay of the world's app database
+/// holds (the key of its database URL, with the worker's socket settings),
+/// as its owner does.
+async fn close_the_relay_listener(world: &RelayWorld) {
+    let socket = PostgresConfig::from_database_url(world.h.db.url()).socket_settings();
+    let same_key =
+        ProcessListener::on_session_url(world.app_db.url(), socket, ConnectPurpose::Writes);
+    same_key.close_shared_for_test().await;
+}
+
+/// The relay runs and waits on its LISTEN; then its listener is closed. The
+/// relays end at once with `AppOutboxListenStopped`, which names the app
+/// database and the listen URL and says why no notice comes again.
+#[tokio::test]
+async fn a_listener_that_stops_while_the_relays_run_ends_every_relay_with_its_database_and_cause() {
+    let world = relay_world_with(WorldWake::ListenOnDatabaseUrl, OutboxSchema::public()).await;
+    let stop = CancellationToken::new();
+    let relays = world.worker.run_app_outbox_relays(&stop);
+    let close = async {
+        relay_one_send(&world).await;
+        close_the_relay_listener(&world).await;
+    };
+    let both = async { tokio::join!(relays, close) };
+    let (ended, ()) = tokio::time::timeout(RELAY_WAIT_BOUND, both)
+        .await
+        .expect("the relays end within the bound");
+    let stopped = ended.expect_err("a stopped listener ends the relays");
+    assert_eq!(stopped.database, orders());
+    let reported = stopped.to_string();
+    for part in [
+        "app database orders",
+        stopped.listen_url.as_str(),
+        "its listener was closed",
+        "every relay of the worker ended",
+    ] {
+        assert!(reported.contains(part), "{part:?} is not in: {reported}");
+    }
+    assert!(!stop.is_cancelled(), "the relays ended without a stop");
     world.teardown().await;
 }
 

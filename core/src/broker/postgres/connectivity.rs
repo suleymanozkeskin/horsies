@@ -6,59 +6,17 @@
 //! one implementation. Nothing is written: the steps read, and the probe
 //! sends one NOTIFY.
 
-use std::time::Duration;
-
 use uuid::Uuid;
 
 use super::{PostgresBroker, HEALTH_CHECK, SESSION_CHECK, SESSION_CHECK_NOTIFY};
 use crate::broker::error::is_retryable_statement_failure;
 use crate::broker::pools::{OpenPools, PoolSettingsError, SessionPool};
+pub use crate::broker::process_listener::ListenProbeFailure;
 use crate::broker::process_listener::{
-    fixed_channel, CheckInterruption, ListenError, ProcessListener, SessionCheckFailure,
+    fixed_channel, CheckInterruption, ProcessListener, SessionCheckFailure,
     SESSION_CAPABILITY_TIMEOUT, SESSION_CHECK_CHANNEL_PREFIX,
 };
-use crate::db::{CheckoutClass, MaskedUrl, PayloadFilter, StatementFailure, WakeEvent};
-
-/// Why the LISTEN probe did not prove that the session URL delivers a
-/// NOTIFY. The probe's subscription is dropped; nothing else changed.
-#[derive(Debug, thiserror::Error)]
-pub enum ListenProbeFailure {
-    /// LISTEN was accepted, but the NOTIFY did not arrive within the bound:
-    /// the session URL does not keep session state (for example PgBouncer
-    /// transaction pooling). Not retryable: the same URL fails again.
-    #[error(
-        "LISTEN on {session_url} received no NOTIFY within {} ms: the session URL does not \
-         keep session state (for example PgBouncer transaction pooling)",
-        .waited.as_millis()
-    )]
-    NotDelivered {
-        session_url: MaskedUrl,
-        waited: Duration,
-    },
-    /// The probe could not LISTEN on the session URL. Retryable when the
-    /// refusal is transient (a database that cannot be reached).
-    #[error("the probe could not LISTEN on the session URL: {0}")]
-    Subscribe(ListenError),
-    /// The NOTIFY on the main core pool failed.
-    #[error("the probe could not send its NOTIFY: {0}")]
-    Notify(StatementFailure),
-    /// The listener reconnected or stopped before the NOTIFY arrived, so the
-    /// probe proves nothing. Retryable.
-    #[error("the listener {0} during the probe")]
-    Interrupted(CheckInterruption),
-}
-
-impl ListenProbeFailure {
-    /// Whether a later probe can pass.
-    pub fn is_retryable(&self) -> bool {
-        match self {
-            ListenProbeFailure::NotDelivered { .. } => false,
-            ListenProbeFailure::Subscribe(refused) => refused.is_retryable(),
-            ListenProbeFailure::Notify(failure) => is_retryable_statement_failure(failure),
-            ListenProbeFailure::Interrupted(_) => true,
-        }
-    }
-}
+use crate::db::{CheckoutClass, PayloadFilter, StatementFailure, WakeEvent};
 
 /// The session check of a worker boot fails with the probe's cause, in the
 /// variants it had before the probe was shared.
@@ -244,6 +202,7 @@ impl PostgresBroker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::broker::process_listener::ListenError;
     use crate::core::config::PostgresConfig;
     use crate::test_support::TestDatabase;
 

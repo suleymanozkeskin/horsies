@@ -37,7 +37,7 @@ use crate::broker::output_chunks::{
 use crate::broker::partition_maintenance::{close_eligible_ranges, drop_expired_ranges};
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::process_listener::{
-    probe_session_listen_capability, ProcessListener, SessionCheckFailure,
+    probe_session_listen_capability, ListenProbeFailure, ProcessListener,
 };
 use crate::broker::published_values::{
     publish_task_value, PublishTaskValueRequest, PublishedValueData,
@@ -1829,7 +1829,7 @@ async fn session_listen_capability_probe_refuses_non_session_endpoint_as_not_ret
         .await
         .expect("matching session endpoint passes capability probe");
 
-    // 2. Endpoint that drops cross-connection LISTEN/NOTIFY delivery fails as NotCapable (non-retryable).
+    // 2. Endpoint that drops cross-connection LISTEN/NOTIFY delivery fails as NotDelivered (non-retryable).
     let broken_listener = ProcessListener::on_session_url(
         db_other.url(),
         DEFAULT_SOCKET_SETTINGS,
@@ -1839,7 +1839,7 @@ async fn session_listen_capability_probe_refuses_non_session_endpoint_as_not_ret
         probe_session_listen_capability(&main_pool, &broken_listener, Duration::from_millis(250))
             .await
             .expect_err("non-session endpoint must fail probe");
-    assert!(matches!(err, SessionCheckFailure::NotCapable { .. }));
+    assert!(matches!(err, ListenProbeFailure::NotDelivered { .. }));
     assert!(!err.is_retryable());
 
     main_pool.close();

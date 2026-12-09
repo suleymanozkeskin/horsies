@@ -5,8 +5,9 @@
 //! `wake` module): at a notice and at a safety pass, or at a poll interval.
 //!
 //! Operating invariants:
-//! - One command per synchronous `READ COMMITTED` engine transaction, bounded
-//!   by [`RELAY_BATCH`] (`64`) per pass.
+//! - One command per synchronous `READ COMMITTED` engine transaction; a pass
+//!   ends after [`RELAY_BATCH`] (`64`) answered commands, and passes over the
+//!   commands that fail for good (the `pass` module).
 //! - Lock order: the caller command row in `horsies_caller_commands` is locked
 //!   FIRST (via `FOR UPDATE SKIP LOCKED` for same-DB held rows, or via the
 //!   primary-key `INSERT ... ON CONFLICT (command_id) DO NOTHING` placeholder
@@ -87,23 +88,47 @@ pub use app_databases::{
     AppDatabaseRelayOutcome, AppDatabaseRelayReport, AppOutboxListenStopped, AppOutboxRelayRefused,
     AppOutboxRelays,
 };
-pub(crate) use pass::{apply_outbox_row_to_horsies, relay_app_outbox, relay_same_db_commands};
+pub(crate) use pass::{
+    apply_outbox_row_to_horsies, fetch_app_outbox_page, relay_app_outbox, relay_same_db_commands,
+    OutboxPage, PassPosition,
+};
 pub use pass::{RelayFailedStep, RelayFailure};
 pub use wake::{AppOutboxRelayRefusal, RELAY_LISTEN_SAFETY_PASS_EVERY};
 
-/// Locks the oldest queued held command that the pass has not failed yet
-/// (`$1`: the command ids that failed earlier in the same pass).
-static LOCK_NEXT_QUEUED_CALLER_COMMAND: TypedStatement = TypedStatement::new(
-    "relay_lock_next_queued_caller_command",
-    "SELECT command_id, kind, payload \
+/// Locks the oldest queued held command: the first command of a relay pass,
+/// with the database time of the read (the pass reads no command queued
+/// after it).
+static LOCK_FIRST_QUEUED_CALLER_COMMAND: TypedStatement = TypedStatement::new(
+    "relay_lock_first_queued_caller_command",
+    "SELECT command_id, queued_at, kind, payload, horsies_now() AS read_at \
      FROM horsies_caller_commands \
      WHERE applied_at IS NULL \
        AND kind IN (1, 2, 3, 4, 5, 6, 7) \
-       AND command_id <> ALL($1::uuid[]) \
      ORDER BY queued_at ASC, command_id ASC \
      LIMIT 1 \
      FOR UPDATE SKIP LOCKED",
-    &[ParameterType::UuidArray],
+    &[],
+);
+
+/// Locks the next queued held command of a relay pass: after the last
+/// command the pass read (`$1`, `$2`), queued at or before the time of the
+/// pass's first read (`$3`).
+static LOCK_NEXT_QUEUED_CALLER_COMMAND: TypedStatement = TypedStatement::new(
+    "relay_lock_next_queued_caller_command",
+    "SELECT command_id, queued_at, kind, payload \
+     FROM horsies_caller_commands \
+     WHERE applied_at IS NULL \
+       AND kind IN (1, 2, 3, 4, 5, 6, 7) \
+       AND (queued_at, command_id) > ($1, $2) \
+       AND queued_at <= $3 \
+     ORDER BY queued_at ASC, command_id ASC \
+     LIMIT 1 \
+     FOR UPDATE SKIP LOCKED",
+    &[
+        ParameterType::Timestamptz,
+        ParameterType::Uuid,
+        ParameterType::Timestamptz,
+    ],
 );
 
 static COMPLETE_CALLER_COMMAND: TypedStatement = TypedStatement::new(
@@ -301,47 +326,6 @@ enum InnerTxApplyResult {
     /// Nothing to commit and no failure: the command stays queued for a later
     /// pass (no partition range covers an id yet, or a key moved in every try).
     Transient,
-}
-
-/// Fetches up to `batch_limit` oldest pending rows (caller command kinds 1 to
-/// 7) from the table of `outbox` (in its schema) on a separate app database.
-pub(crate) async fn fetch_app_outbox_batch(
-    app_pool: &CorePool,
-    outbox: &AppOutbox,
-    log: StatementLog,
-    batch_limit: usize,
-) -> Result<Vec<AppOutboxRow>, RelayError> {
-    if batch_limit == 0 {
-        return Ok(Vec::new());
-    }
-    let fetch = &outbox.statements().fetch_batch;
-    let limit = i64::try_from(batch_limit.min(RELAY_BATCH)).unwrap_or(RELAY_BATCH as i64);
-    let deadline = app_pool.worker_parent_work_deadline();
-    let mut app_conn = checkout_batch(app_pool, fetch, deadline).await?;
-    let rows = query_on(
-        &mut app_conn,
-        log,
-        &fetch.bind().value(&limit).finish(),
-        deadline,
-    )
-    .await
-    .map_err(BrokerError::from)?;
-
-    let mut out = Vec::with_capacity(rows.len());
-    for row in &rows {
-        let command_id: Uuid = column(row, fetch, "command_id").map_err(BrokerError::from)?;
-        let queued_at: DateTime<Utc> =
-            column(row, fetch, "queued_at").map_err(BrokerError::from)?;
-        let kind: i16 = column(row, fetch, "kind").map_err(BrokerError::from)?;
-        let payload: Vec<u8> = column(row, fetch, "payload").map_err(BrokerError::from)?;
-        out.push(AppOutboxRow {
-            command_id,
-            queued_at,
-            kind,
-            payload,
-        });
-    }
-    Ok(out)
 }
 
 /// Deletes one already-committed outbox row from the table of `outbox` on
@@ -1313,10 +1297,13 @@ mod tests {
         .expect("prepare outbox batch");
 
         let app_deadline = app_pool.caller_work_deadline();
-        let mut app_conn =
-            checkout_batch(&app_pool, &outbox.statements().fetch_batch, app_deadline)
-                .await
-                .expect("checkout app conn");
+        let mut app_conn = checkout_batch(
+            &app_pool,
+            &outbox.statements().fetch_first_page,
+            app_deadline,
+        )
+        .await
+        .expect("checkout app conn");
         let mut app_tx = app_conn
             .begin(IsolationLevel::ReadCommitted, app_deadline)
             .await
@@ -1357,9 +1344,16 @@ mod tests {
         // Deterministic crash-replay test on command 1:
         // Step A: fetch row 1 and apply it to horsies DB (commits state = 2 + task run).
         // Step B: SIMULATE WORKER CRASH — DO NOT delete from horsies_app_outbox!
-        let fetched = fetch_app_outbox_batch(&app_pool, &outbox, StatementLog::Off, 1)
-            .await
-            .expect("fetch first outbox row");
+        let fetched = fetch_app_outbox_page(
+            &app_pool,
+            &outbox,
+            StatementLog::Off,
+            PassPosition::Start,
+            1,
+        )
+        .await
+        .expect("fetch first outbox row")
+        .into_rows();
         assert_eq!(fetched.len(), 1);
         assert_eq!(fetched[0].command_id, id1);
         let first_apply =
@@ -1420,9 +1414,16 @@ mod tests {
         assert_eq!(pass2.already_applied_cleaned, 0);
 
         // App-DB outbox is now completely empty.
-        let remaining = fetch_app_outbox_batch(&app_pool, &outbox, StatementLog::Off, RELAY_BATCH)
-            .await
-            .expect("verify outbox drained");
+        let remaining = fetch_app_outbox_page(
+            &app_pool,
+            &outbox,
+            StatementLog::Off,
+            PassPosition::Start,
+            RELAY_BATCH,
+        )
+        .await
+        .expect("verify outbox drained")
+        .into_rows();
         assert!(remaining.is_empty());
 
         // Exact single copy of every task run in horsies DB (zero duplicates!).
@@ -1513,12 +1514,17 @@ mod tests {
         .await
         .expect("relay app conflict");
         assert_eq!(conflict_report.refused, 1);
-        assert!(
-            fetch_app_outbox_batch(&app_pool, &outbox, StatementLog::Off, RELAY_BATCH)
-                .await
-                .expect("check outbox empty after refusal")
-                .is_empty()
-        );
+        assert!(fetch_app_outbox_page(
+            &app_pool,
+            &outbox,
+            StatementLog::Off,
+            PassPosition::Start,
+            RELAY_BATCH
+        )
+        .await
+        .expect("check outbox empty after refusal")
+        .into_rows()
+        .is_empty());
 
         match call_answer_outbox(
             &fx.core,

@@ -1235,7 +1235,7 @@ async fn a_database_step_end_starts_its_step_hooks_in_its_own_transaction() {
     let h = harness().await;
     let run = h.start_graph("dur.main", 1, b"{}").await;
     let begun = begin_durable(&h).await;
-    let target = DatabaseStepTarget::HorsiesDatabase {
+    let target = DatabaseStepTarget {
         pool: Arc::clone(&h.pool),
         app_database: AppDatabaseName::parse("main_db").expect("name"),
     };

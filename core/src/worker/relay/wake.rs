@@ -35,7 +35,7 @@ use crate::broker::outbox::{AppOutbox, APP_OUTBOX_NOTICE_CHANNEL};
 use crate::broker::pools::PoolSettingsError;
 use crate::broker::process_listener::{
     fixed_channel, probe_session_listen_capability, CheckInterruption, ListenError,
-    ProcessListener, SessionCheckFailure, SESSION_CAPABILITY_TIMEOUT,
+    ListenProbeFailure, ProcessListener, SESSION_CAPABILITY_TIMEOUT,
 };
 use crate::core::config::app_databases::{RelayWake, SeparateAppDatabase};
 use crate::db::{
@@ -89,28 +89,20 @@ pub enum AppOutboxRelayRefusal {
 }
 
 impl AppOutboxRelayRefusal {
-    /// The refusal of a failed LISTEN probe. Pure.
-    ///
-    /// Panics on a `SessionCheckFailure` that the probe never returns
-    /// (`PoolSettings`, `SessionPool`): that is a defect of the probe.
-    fn of_probe(failure: SessionCheckFailure) -> Self {
+    /// The refusal of a failed LISTEN probe: one refusal per outcome of the
+    /// probe. Pure.
+    fn of_probe(failure: ListenProbeFailure) -> Self {
         match failure {
-            SessionCheckFailure::NotCapable {
+            ListenProbeFailure::NotDelivered {
                 session_url,
                 waited,
             } => Self::ListenNotDelivered {
                 listen_url: session_url,
                 waited,
             },
-            SessionCheckFailure::Subscribe(refused) => Self::ListenNotSetUp(refused),
-            SessionCheckFailure::Notify(failure) => Self::ProbeNotifyFailed(failure),
-            SessionCheckFailure::Interrupted(interruption) => Self::ProbeInterrupted(interruption),
-            failure @ (SessionCheckFailure::PoolSettings(_)
-            | SessionCheckFailure::SessionPool(_)) => {
-                unreachable!(
-                    "the LISTEN probe never checks the core pools, yet it failed: {failure}"
-                )
-            }
+            ListenProbeFailure::Subscribe(refused) => Self::ListenNotSetUp(refused),
+            ListenProbeFailure::Notify(failure) => Self::ProbeNotifyFailed(failure),
+            ListenProbeFailure::Interrupted(interruption) => Self::ProbeInterrupted(interruption),
         }
     }
 }
@@ -128,19 +120,23 @@ pub(super) struct NoticeWake {
     /// Keeps the process listener of the subscription open while the relay
     /// runs.
     _listener: ProcessListener,
+    /// The URL of the listener, with the password masked.
+    listen_url: MaskedUrl,
     subscription: WakeSubscription,
 }
 
 /// What ended the wait of a relay.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum WaitEnd {
     /// Run a pass now: a notice, a reconnect of the listener, the safety
     /// pass, or the poll interval.
     Pass,
     /// The worker stops its relays.
     Stop,
-    /// The listener stopped while the relay ran; no notice comes again.
-    ListenerStopped,
+    /// The listener on `listen_url` stopped while the relay ran: it was
+    /// closed (a lost connection reconnects and reads as a pass). No notice
+    /// comes again.
+    ListenerStopped { listen_url: MaskedUrl },
 }
 
 /// Sets up the wake of the relay of `outbox`, as `declared` says. A listen
@@ -165,7 +161,12 @@ pub(super) async fn set_up_wake(
     probe_session_listen_capability(relay_pool, &listener, SESSION_CAPABILITY_TIMEOUT)
         .await
         .map_err(AppOutboxRelayRefusal::of_probe)?;
-    let subscription = listener
+    let started = listener
+        .start()
+        .await
+        .map_err(AppOutboxRelayRefusal::ListenNotSetUp)?;
+    let listen_url = started.masked_url().clone();
+    let subscription = started
         .subscribe_wake(
             fixed_channel(APP_OUTBOX_NOTICE_CHANNEL),
             PayloadFilter::Payload(outbox.database().as_str().to_owned()),
@@ -174,6 +175,7 @@ pub(super) async fn set_up_wake(
         .map_err(AppOutboxRelayRefusal::ListenNotSetUp)?;
     Ok(RelayWakeSource::Notices(NoticeWake {
         _listener: listener,
+        listen_url,
         subscription,
     }))
 }
@@ -195,7 +197,9 @@ impl RelayWakeSource {
                 () = stop.cancelled() => WaitEnd::Stop,
                 event = notices.subscription.recv() => match event {
                     WakeEvent::Notified | WakeEvent::Gap => WaitEnd::Pass,
-                    WakeEvent::Stopped => WaitEnd::ListenerStopped,
+                    WakeEvent::Stopped => WaitEnd::ListenerStopped {
+                        listen_url: notices.listen_url.clone(),
+                    },
                 },
                 () = tokio::time::sleep(safety_pass_every) => WaitEnd::Pass,
             },

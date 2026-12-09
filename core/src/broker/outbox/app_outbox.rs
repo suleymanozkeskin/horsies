@@ -87,7 +87,12 @@ pub(crate) struct AppOutboxStatements {
     /// when the relay listens.
     pub(crate) insert: TypedStatement,
     pub(crate) probe_row: TypedStatement,
-    pub(crate) fetch_batch: TypedStatement,
+    /// The first page of a relay pass: the oldest rows, and the database
+    /// time of the read (the pass reads no row queued after it).
+    pub(crate) fetch_first_page: TypedStatement,
+    /// A later page of a relay pass: the rows after the last row the pass
+    /// read, queued at or before the time of its first read.
+    pub(crate) fetch_page_after: TypedStatement,
     pub(crate) delete_row: TypedStatement,
 }
 
@@ -215,23 +220,55 @@ fn statements_of(schema: &OutboxSchema, notice: OutboxNotice) -> AppOutboxStatem
             format!("SELECT 1 AS present FROM {table} WHERE command_id = $1"),
             &[ParameterType::Uuid],
         ),
-        fetch_batch: TypedStatement::with_text(
-            "relay_fetch_app_outbox_batch",
-            format!(
-                "SELECT command_id, queued_at, kind, payload \
-                 FROM {table} \
-                 WHERE kind IN (1, 2, 3, 4, 5, 6, 7) \
-                 ORDER BY queued_at ASC, command_id ASC \
-                 LIMIT $1"
-            ),
-            &[ParameterType::Int8],
-        ),
+        fetch_first_page: fetch_first_page_statement(&table),
+        fetch_page_after: fetch_page_after_statement(&table),
         delete_row: TypedStatement::with_text(
             "relay_delete_app_outbox_row",
             format!("DELETE FROM {table} WHERE command_id = $1"),
             &[ParameterType::Uuid],
         ),
     }
+}
+
+/// The first page read of a relay pass on `table`: the oldest rows of caller
+/// command kinds 1 to 7 (`$1`: the page size), and the database time of the
+/// read (`read_at`). Pure.
+fn fetch_first_page_statement(table: &str) -> TypedStatement {
+    TypedStatement::with_text(
+        "relay_fetch_app_outbox_first_page",
+        format!(
+            "SELECT command_id, queued_at, kind, payload, now() AS read_at \
+             FROM {table} \
+             WHERE kind IN (1, 2, 3, 4, 5, 6, 7) \
+             ORDER BY queued_at ASC, command_id ASC \
+             LIMIT $1"
+        ),
+        &[ParameterType::Int8],
+    )
+}
+
+/// A later page read of a relay pass on `table`: the rows after the last row
+/// the pass read (`$2` `queued_at`, `$3` `command_id`), queued at or before
+/// the time of its first read (`$4`); `$1`: the page size. Pure.
+fn fetch_page_after_statement(table: &str) -> TypedStatement {
+    TypedStatement::with_text(
+        "relay_fetch_app_outbox_page_after",
+        format!(
+            "SELECT command_id, queued_at, kind, payload \
+             FROM {table} \
+             WHERE kind IN (1, 2, 3, 4, 5, 6, 7) \
+               AND (queued_at, command_id) > ($2, $3) \
+               AND queued_at <= $4 \
+             ORDER BY queued_at ASC, command_id ASC \
+             LIMIT $1"
+        ),
+        &[
+            ParameterType::Int8,
+            ParameterType::Timestamptz,
+            ParameterType::Uuid,
+            ParameterType::Timestamptz,
+        ],
+    )
 }
 
 /// The single-statement outbox insert into `table`: it takes the shared
@@ -291,7 +328,8 @@ mod tests {
             &statements.check_table,
             &statements.insert,
             &statements.probe_row,
-            &statements.fetch_batch,
+            &statements.fetch_first_page,
+            &statements.fetch_page_after,
             &statements.delete_row,
         ] {
             assert!(

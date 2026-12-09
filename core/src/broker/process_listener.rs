@@ -203,6 +203,49 @@ impl SessionCheckFailure {
     }
 }
 
+/// Why the LISTEN probe ([`probe_session_listen_capability`], and the probe
+/// of the live check and the worker boot's session check) did not prove that
+/// the listen URL delivers a NOTIFY: one variant per outcome of the probe.
+/// The probe's subscription is dropped; nothing else changed.
+#[derive(Debug, thiserror::Error)]
+pub enum ListenProbeFailure {
+    /// LISTEN was accepted, but the NOTIFY did not arrive within the bound:
+    /// the session URL does not keep session state (for example PgBouncer
+    /// transaction pooling). Not retryable: the same URL fails again.
+    #[error(
+        "LISTEN on {session_url} received no NOTIFY within {} ms: the session URL does not \
+         keep session state (for example PgBouncer transaction pooling)",
+        .waited.as_millis()
+    )]
+    NotDelivered {
+        session_url: MaskedUrl,
+        waited: Duration,
+    },
+    /// The probe could not LISTEN on the session URL. Retryable when the
+    /// refusal is transient (a database that cannot be reached).
+    #[error("the probe could not LISTEN on the session URL: {0}")]
+    Subscribe(ListenError),
+    /// The NOTIFY on the main core pool failed.
+    #[error("the probe could not send its NOTIFY: {0}")]
+    Notify(StatementFailure),
+    /// The listener reconnected or stopped before the NOTIFY arrived, so the
+    /// probe proves nothing. Retryable.
+    #[error("the listener {0} during the probe")]
+    Interrupted(CheckInterruption),
+}
+
+impl ListenProbeFailure {
+    /// Whether a later probe can pass.
+    pub fn is_retryable(&self) -> bool {
+        match self {
+            ListenProbeFailure::NotDelivered { .. } => false,
+            ListenProbeFailure::Subscribe(refused) => refused.is_retryable(),
+            ListenProbeFailure::Notify(failure) => is_retryable_statement_failure(failure),
+            ListenProbeFailure::Interrupted(_) => true,
+        }
+    }
+}
+
 /// The session URL text. `Debug` does not show it: the URL can hold a
 /// password.
 #[derive(Clone)]
@@ -511,28 +554,27 @@ static SESSION_CHECK_NOTIFY: TypedStatement = TypedStatement::new(
 /// dropped at the end; nothing is written.
 ///
 /// A transaction-mode pooler that drops session `LISTEN` registrations fails
-/// deterministically with [`SessionCheckFailure::NotCapable`]
+/// deterministically with [`ListenProbeFailure::NotDelivered`]
 /// (non-retryable). A worker runs it at its start for the LISTEN of each
 /// separate app database whose relay listens.
 ///
-/// Errors: [`SessionCheckFailure`] `NotCapable`, `Subscribe`, `Notify` or
-/// `Interrupted`; never `PoolSettings` or `SessionPool`.
+/// Errors: [`ListenProbeFailure`].
 pub async fn probe_session_listen_capability(
     main_pool: &CorePool,
     listener: &ProcessListener,
     timeout: Duration,
-) -> Result<(), SessionCheckFailure> {
+) -> Result<(), ListenProbeFailure> {
     let started = listener
         .start()
         .await
-        .map_err(SessionCheckFailure::Subscribe)?;
+        .map_err(ListenProbeFailure::Subscribe)?;
     let token = Uuid::new_v4().simple().to_string();
     let channel_name = format!("{SESSION_CHECK_CHANNEL_PREFIX}{token}");
     let channel = fixed_channel(&channel_name);
     let sub = started
         .subscribe_wake(channel, PayloadFilter::Payload(token.clone()))
         .await
-        .map_err(SessionCheckFailure::Subscribe)?;
+        .map_err(ListenProbeFailure::Subscribe)?;
 
     let stmt = SESSION_CHECK_NOTIFY
         .bind()
@@ -546,15 +588,15 @@ pub async fn probe_session_listen_capability(
             WorkDeadline::caller_work(timeout.max(Duration::from_secs(1))),
         )
         .await
-        .map_err(SessionCheckFailure::Notify)?;
+        .map_err(ListenProbeFailure::Notify)?;
 
     match tokio::time::timeout(timeout, sub.recv()).await {
         Ok(WakeEvent::Notified) => Ok(()),
-        Ok(WakeEvent::Gap) => Err(SessionCheckFailure::Interrupted(
+        Ok(WakeEvent::Gap) => Err(ListenProbeFailure::Interrupted(
             CheckInterruption::Reconnected,
         )),
-        Ok(WakeEvent::Stopped) => Err(SessionCheckFailure::Interrupted(CheckInterruption::Stopped)),
-        Err(_elapsed) => Err(SessionCheckFailure::NotCapable {
+        Ok(WakeEvent::Stopped) => Err(ListenProbeFailure::Interrupted(CheckInterruption::Stopped)),
+        Err(_elapsed) => Err(ListenProbeFailure::NotDelivered {
             session_url: started.masked_url().clone(),
             waited: timeout,
         }),
@@ -563,6 +605,17 @@ pub async fn probe_session_listen_capability(
 
 #[cfg(test)]
 impl ProcessListener {
+    /// Closes the process listener of this listener's key, as its owner
+    /// does: every subscription on it reads `Stopped`.
+    pub(crate) async fn close_shared_for_test(&self) {
+        let started = self.start().await.expect("the plan loads");
+        let closed = started.listener.close().await;
+        assert!(
+            matches!(closed, crate::db::ListenerClose::Closed),
+            "{closed:?}"
+        );
+    }
+
     /// The shared listener itself, so a test can hold a weak reference.
     async fn started_for_test(&self) -> &Arc<StartedListener> {
         let _started = self.start().await.expect("the plan loads");

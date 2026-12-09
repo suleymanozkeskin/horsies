@@ -3433,8 +3433,8 @@ impl DurableContext {
     }
 
     /// Executes a transactional durable database step (`kind = 3`, `invocation = 3`)
-    /// on either the horsies DB or a separate app DB, replaying the persisted
-    /// outcome verbatim on subsequent wake-ups without re-running user SQL.
+    /// on the horsies database, replaying the persisted outcome verbatim on
+    /// subsequent wake-ups without re-running user SQL.
     /// `end_hooks` (0 to `HOOKS_PER_SUBJECT_MAXIMUM` targets) start in the
     /// transaction that writes the step's end.
     pub async fn database_step<F>(

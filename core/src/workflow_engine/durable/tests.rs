@@ -12,7 +12,6 @@ use crate::broker::claims::{
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{ensure_route_priorities_for_items, SendMode};
-use crate::broker::outbox::{ensure_app_outbox_schema, AppOutbox};
 use crate::broker::partition_maintenance::ensure_partition_coverage;
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::registries::{
@@ -1282,7 +1281,8 @@ async fn durable_inline_step_replays_once_and_emits_code_22_on_wake_up_time_limi
 }
 
 #[tokio::test]
-async fn durable_database_step_same_db_separate_db_caller_tx_and_pg_cancel_backend() {
+async fn a_database_step_commits_its_sql_and_sends_once_rolls_both_back_on_a_declared_error_and_is_cancelled_at_the_wake_up_limit(
+) {
     let fx = DurableFixture::new().await;
     fx.db
         .client()
@@ -1295,7 +1295,7 @@ async fn durable_database_step_same_db_separate_db_caller_tx_and_pg_cancel_backe
         .unwrap();
 
     let app_db_name = AppDatabaseName::parse("main_db").unwrap();
-    let same_target = DatabaseStepTarget::HorsiesDatabase {
+    let same_target = DatabaseStepTarget {
         pool: Arc::clone(&fx.pool),
         app_database: app_db_name.clone(),
     };
@@ -1542,102 +1542,7 @@ async fn durable_database_step_same_db_separate_db_caller_tx_and_pg_cancel_backe
         "caller-tx task send must roll back with savepoint"
     );
 
-    // Part C: Separate application database + outbox_send_in_tx + replay without re-running SQL!
-    let app_db = TestDatabase::create_empty().await;
-    let app_pool = Arc::new(session_core_pool_for_test_url(app_db.url(), 4));
-    let separate_outbox = AppOutbox::in_public_schema_without_notice(
-        AppDatabaseName::parse("app_separate").expect("name"),
-    );
-    ensure_app_outbox_schema(&app_pool, &separate_outbox, StatementLog::Off)
-        .await
-        .unwrap();
-    app_db
-        .client()
-        .batch_execute("CREATE TABLE sep_ledger (id integer PRIMARY KEY, note text NOT NULL);")
-        .await
-        .unwrap();
-
-    let sep_target = DatabaseStepTarget::SeparateAppDatabase {
-        horsies_pool: Arc::clone(&fx.pool),
-        app_pool: Arc::clone(&app_pool),
-        outbox: separate_outbox.clone(),
-    };
-    let sep_send = prepare_task_send(
-        &TaskSendItem::new("work.echo", fx.task_rc_id, b"{\"sep\":true}".to_vec()),
-        &PrepareSendConfig::default(),
-    )
-    .unwrap();
-    let sep_cmd_id = sep_send.task_run_id;
-    let sep_runs = Arc::new(AtomicUsize::new(0));
-    let _run_c = fx.start_parent(b"{}").await;
-    let bc1 = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
-    let st1 = sep_target.clone();
-    let sr_c1 = Arc::clone(&sep_runs);
-    let rc1 = run_durable_wake_up(
-        Arc::clone(&fx.pool),
-        StatementLog::Off,
-        &bc1,
-        &DurableRunOptions::default(),
-        move |ctx| {
-            Box::pin(async move {
-                let out = ctx
-                    .database_step(
-                        &st1,
-                        "work.db",
-                        b"{\"sep\":1}".to_vec(),
-                        DatabaseStepConfig::default(),
-                        &[],
-                        move |mut db_tx| {
-                            let c = Arc::clone(&sr_c1);
-                            let ss = sep_send.clone();
-                            Box::pin(async move {
-                                c.fetch_add(1, Ordering::SeqCst);
-                                db_tx
-                                    .execute_sql(
-                                        "sep_insert",
-                                        "INSERT INTO sep_ledger (id, note) VALUES (10, 'sep_ok')",
-                                        &[],
-                                        &[],
-                                    )
-                                    .await?;
-                                let _ = db_tx.send_task(&ss, SendMode::Fresh).await?;
-                                Ok(b"{\"sep_done\":10}".to_vec())
-                            })
-                        },
-                    )
-                    .await?;
-                assert_eq!(
-                    out,
-                    DurableStepOutcome::Succeeded(b"{\"sep_done\":10}".to_vec())
-                );
-                Ok(DurableBodyResult::Completed(b"\"sep_complete\"".to_vec()))
-            })
-        },
-    )
-    .await
-    .unwrap();
-    assert!(matches!(rc1.outcome, DurableTurnOutcome::Completed { .. }));
-    assert_eq!(sep_runs.load(Ordering::SeqCst), 1);
-
-    let sep_ledger_cnt: i64 = app_db
-        .client()
-        .query_one("SELECT count(*) FROM sep_ledger WHERE id = 10", &[])
-        .await
-        .unwrap()
-        .get(0);
-    assert_eq!(sep_ledger_cnt, 1);
-    let outbox_cnt: i64 = app_db
-        .client()
-        .query_one(
-            "SELECT count(*) FROM horsies_app_outbox WHERE command_id = $1",
-            &[&sep_cmd_id],
-        )
-        .await
-        .unwrap()
-        .get(0);
-    assert_eq!(outbox_cnt, 1);
-
-    // Part D: Two-session lock-blocked query cancelled promptly via
+    // Part C: Two-session lock-blocked query cancelled promptly via
     // SET LOCAL + pg_cancel_backend with ZERO committed state and ZERO code 22!
     let blocker = crate::test_support::connect(fx.db.url()).await;
     blocker.batch_execute("BEGIN").await.unwrap();
