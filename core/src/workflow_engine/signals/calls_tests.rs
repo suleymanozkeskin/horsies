@@ -266,7 +266,7 @@ fn first_turn(
 
 /// Waits for `ask`, starts a step, waits for the second `ask` (keyed
 /// "second") and returns: with the step running, the run enters ending.
-async fn asks_then_ends_with_an_open_step(
+pub(super) async fn asks_then_ends_with_an_open_step(
     ctx: &mut DurableContext,
 ) -> Result<DurableBodyResult, DurableBodyError> {
     waits_for_ask_only(ctx).await?;
@@ -286,7 +286,11 @@ async fn send_second_ask(h: &GraphTestHarness, run: Uuid, workflow: &str) {
 
 /// Drives a parked `asks_then_ends_with_an_open_step` run into ending: its
 /// step task begins, then the second `ask` lets the body return.
-async fn drive_into_ending(h: &GraphTestHarness, run: Uuid, workflow: &str) -> RunningTestAttempt {
+pub(super) async fn drive_into_ending(
+    h: &GraphTestHarness,
+    run: Uuid,
+    workflow: &str,
+) -> RunningTestAttempt {
     park(h, |ctx| Box::pin(asks_then_ends_with_an_open_step(ctx))).await;
     let running = h
         .claim_and_begin_one_task()
@@ -490,7 +494,7 @@ fn publish_request(
 }
 
 /// Waits (bounded) until one session of the test database waits on a lock.
-async fn wait_for_lock_waiter(h: &GraphTestHarness) -> bool {
+pub(super) async fn wait_for_lock_waiter(h: &GraphTestHarness) -> bool {
     let client = crate::test_support::connect(h.db.url()).await;
     for _poll in 0..100 {
         let waiting: i64 = client
@@ -794,7 +798,7 @@ async fn a_held_start_writes_one_queued_command_and_the_relay_starts_the_run_aft
         .expect("answer");
     assert_eq!(answer, CallAnswerOutcome::NotYetApplied);
 
-    let report = relay_same_db_commands(&h.pool, StatementLog::Off, None, RELAY_BATCH)
+    let report = relay_same_db_commands(&h.pool, StatementLog::Off, None, None, RELAY_BATCH)
         .await
         .expect("relay");
     assert_eq!(report.applied, 1);
@@ -857,7 +861,7 @@ async fn a_held_start_batch_applies_all_or_none_and_a_key_conflict_is_stored_as_
     .expect("held conflict");
     tx.commit(deadline).await.expect("commit");
 
-    let report = relay_same_db_commands(&h.pool, StatementLog::Off, None, RELAY_BATCH)
+    let report = relay_same_db_commands(&h.pool, StatementLog::Off, None, None, RELAY_BATCH)
         .await
         .expect("relay");
     assert_eq!((report.applied, report.refused), (1, 1));

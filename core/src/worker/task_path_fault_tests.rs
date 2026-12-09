@@ -1791,10 +1791,15 @@ async fn fault_separate_app_db_outbox_relay_crash_recovery_and_call_lock() {
     assert_eq!(pending_rows.len(), 1);
 
     proxy.arm_reset_next_commit_reply();
-    let crashed =
-        apply_outbox_row_to_horsies(&proxy_horsies, StatementLog::Off, None, &pending_rows[0])
-            .await
-            .expect_err("simulated crash after horsies commit must fail with OutcomeUnknown");
+    let crashed = apply_outbox_row_to_horsies(
+        &proxy_horsies,
+        StatementLog::Off,
+        None,
+        None,
+        &pending_rows[0],
+    )
+    .await
+    .expect_err("simulated crash after horsies commit must fail with OutcomeUnknown");
     assert!(
         matches!(
             &crashed,
@@ -1825,7 +1830,7 @@ async fn fault_separate_app_db_outbox_relay_crash_recovery_and_call_lock() {
 
     // Second relay run recovers cleanly: sees state = 2 on horsies DB, deletes app-DB row
     // idempotently, and creates ZERO duplicate task runs!
-    let recovery_report = relay_app_outbox(&fx.core, &app_pool, StatementLog::Off, None, 10)
+    let recovery_report = relay_app_outbox(&fx.core, &app_pool, StatementLog::Off, None, None, 10)
         .await
         .expect("second relay pass recovers cleanly");
     assert_eq!(recovery_report.already_applied_cleaned, 1);

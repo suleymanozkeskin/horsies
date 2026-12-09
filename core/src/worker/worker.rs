@@ -49,7 +49,7 @@ use crate::worker::probation::{
 use crate::worker::reconnect_flush::LockRegains;
 use crate::worker::recovery::{
     run_reaper_pass, OwnerDeathTracker, ReaperPassError, ReaperPassOptions, ReaperPassReport,
-    TaskEndDeadWorkerReleaser,
+    ReaperRelayInputs, TaskEndDeadWorkerReleaser,
 };
 use crate::worker::retry::{evaluate_retry_config, RetryConfigDecision};
 use crate::workflow_engine::wake_up::{
@@ -1006,6 +1006,9 @@ impl WorkerCoordinator {
             Some(self.worker_id),
             &self.reaper_options,
             Some(&self.releaser),
+            ReaperRelayInputs {
+                codec: self.codec.as_deref(),
+            },
         )
         .await?;
 

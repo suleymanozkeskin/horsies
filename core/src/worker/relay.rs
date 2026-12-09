@@ -11,10 +11,16 @@
 //!   for separate app-DB outbox rows), before any apply advisory locks or
 //!   in-flight rows.
 //! - Applies task sends (`kind = 3`), task reruns (`kind = 4`) and task send
-//!   batches (`kind = 7`) using [`SendMode::Repeat`], and held workflow starts
+//!   batches (`kind = 7`) using [`SendMode::Repeat`], held workflow starts
 //!   (`kind = 1`) and start batches (`kind = 6`) in the root start's repeat
-//!   mode, so commands that sat queued past `MAX_CLIENT_CLOCK_SKEW_SECS` still
-//!   apply cleanly.
+//!   mode, and held signals (`kind = 2`) and signal-or-start calls
+//!   (`kind = 5`, its start in repeat mode), so commands that sat queued past
+//!   `MAX_CLIENT_CLOCK_SKEW_SECS` still apply cleanly. Every kind comes from
+//!   either source: a held row on the horsies database or an outbox row of a
+//!   separate app database.
+//! - The values of a held signal are stored encoded with the call id as their
+//!   codec root; the apply decodes them with the app's value codec (the
+//!   relay's argument) and encodes them again for the receiving run's tree.
 //! - Durable apply-time refusals (`KeyConflict`, `RunLimitFull`, closed
 //!   partition ranges, duplicate `task_run_id`, deployment/validation errors,
 //!   or malformed payloads) roll back only the inner savepoint and commit
@@ -50,7 +56,7 @@ use crate::broker::history_reads::retention_family_of_task_run_id;
 use crate::broker::outbox::{
     decode_caller_command_payload, encode_applied_answer, encode_refused_answer,
     encode_task_rerun_applied_answer, CallRefusedAtApply, CallerCommandAnswerCode,
-    CallerCommandKind, DecodedCallerCommand, HeldWorkflowKind, OutboxError,
+    CallerCommandKind, DecodedCallerCommand, HeldSignalKind, HeldWorkflowKind, OutboxError,
     TaskRerunCommandPayload,
 };
 use crate::broker::owed_notices::NoticePump;
@@ -59,10 +65,12 @@ use crate::core::defaults::RELAY_BATCH;
 use crate::core::history::reads::{
     classify_covering_ranges, RangeAbsenceObservation, TaskAbsenceReason,
 };
+use crate::core::value_codec::ValueCodec;
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, SqlScript, Transaction, TypedStatement, WorkDeadline,
 };
 
+mod signal_apply;
 mod workflow_apply;
 
 static LOCK_NEXT_QUEUED_CALLER_COMMAND: TypedStatement = TypedStatement::new(
@@ -70,7 +78,7 @@ static LOCK_NEXT_QUEUED_CALLER_COMMAND: TypedStatement = TypedStatement::new(
     "SELECT command_id, kind, payload \
      FROM horsies_caller_commands \
      WHERE applied_at IS NULL \
-       AND kind IN (1, 3, 4, 6, 7) \
+       AND kind IN (1, 2, 3, 4, 5, 6, 7) \
      ORDER BY queued_at ASC, command_id ASC \
      LIMIT 1 \
      FOR UPDATE SKIP LOCKED",
@@ -97,7 +105,7 @@ static FETCH_APP_OUTBOX_BATCH: TypedStatement = TypedStatement::new(
     "relay_fetch_app_outbox_batch",
     "SELECT command_id, queued_at, kind, payload \
      FROM horsies_app_outbox \
-     WHERE kind IN (3, 4, 7) \
+     WHERE kind IN (1, 2, 3, 4, 5, 6, 7) \
      ORDER BY queued_at ASC, command_id ASC \
      LIMIT $1",
     &[ParameterType::Int8],
@@ -283,12 +291,14 @@ enum InnerTxApplyResult {
 }
 
 /// Relays up to `batch_limit` queued same-database held commands
-/// (`horsies_caller_commands` with `applied_at IS NULL` and `kind IN (1, 3, 4, 6, 7)`),
-/// committing one command per synchronous engine transaction.
+/// (`horsies_caller_commands` with `applied_at IS NULL` and `kind IN (1, 2, 3, 4, 5, 6, 7)`),
+/// committing one command per synchronous engine transaction. `codec`: the
+/// app's value codec, for the values of held signals.
 pub(crate) async fn relay_same_db_commands(
     horsies_pool: &CorePool,
     log: StatementLog,
     notice_pump: Option<&Arc<OpenPools>>,
+    codec: Option<&dyn ValueCodec>,
     batch_limit: usize,
 ) -> Result<RelayPassReport, RelayError> {
     let mut report = RelayPassReport::default();
@@ -352,6 +362,7 @@ pub(crate) async fn relay_same_db_commands(
         let outcome = apply_command_inside_locked_tx(
             &mut tx,
             log,
+            codec,
             command_id,
             kind_raw,
             payload.as_deref(),
@@ -435,8 +446,8 @@ pub(crate) async fn relay_same_db_commands(
     Ok(report)
 }
 
-/// Fetches up to `batch_limit` oldest pending task-send/batch rows from
-/// `horsies_app_outbox` on a separate app database.
+/// Fetches up to `batch_limit` oldest pending rows (caller command kinds 1 to
+/// 7) from `horsies_app_outbox` on a separate app database.
 pub(crate) async fn fetch_app_outbox_batch(
     app_pool: &CorePool,
     log: StatementLog,
@@ -488,6 +499,7 @@ pub(crate) async fn apply_outbox_row_to_horsies(
     horsies_pool: &CorePool,
     log: StatementLog,
     notice_pump: Option<&Arc<OpenPools>>,
+    codec: Option<&dyn ValueCodec>,
     row: &AppOutboxRow,
 ) -> Result<OutboxApplyOutcome, RelayError> {
     let deadline = horsies_pool.worker_parent_work_deadline();
@@ -562,6 +574,7 @@ pub(crate) async fn apply_outbox_row_to_horsies(
     let apply_result = apply_command_inside_locked_tx(
         &mut tx,
         log,
+        codec,
         row.command_id,
         row.kind,
         Some(&row.payload),
@@ -662,12 +675,14 @@ pub(crate) async fn relay_app_outbox(
     app_pool: &CorePool,
     log: StatementLog,
     notice_pump: Option<&Arc<OpenPools>>,
+    codec: Option<&dyn ValueCodec>,
     batch_limit: usize,
 ) -> Result<RelayPassReport, RelayError> {
     let mut report = RelayPassReport::default();
     let rows = fetch_app_outbox_batch(app_pool, log, batch_limit).await?;
     for row in &rows {
-        let outcome = apply_outbox_row_to_horsies(horsies_pool, log, notice_pump, row).await?;
+        let outcome =
+            apply_outbox_row_to_horsies(horsies_pool, log, notice_pump, codec, row).await?;
         if outcome.safe_to_delete_app_outbox_row() {
             let _ = delete_app_outbox_row(app_pool, log, row.command_id).await?;
         }
@@ -693,20 +708,47 @@ pub(crate) async fn relay_all_sources(
     separate_app_pools: &[&CorePool],
     log: StatementLog,
     notice_pump: Option<&Arc<OpenPools>>,
+    codec: Option<&dyn ValueCodec>,
     batch_limit: usize,
 ) -> Result<RelayPassReport, RelayError> {
-    let mut total = relay_same_db_commands(horsies_pool, log, notice_pump, batch_limit).await?;
+    let mut total =
+        relay_same_db_commands(horsies_pool, log, notice_pump, codec, batch_limit).await?;
     for app_pool in separate_app_pools {
-        let sub = relay_app_outbox(horsies_pool, app_pool, log, notice_pump, batch_limit).await?;
+        let sub =
+            relay_app_outbox(horsies_pool, app_pool, log, notice_pump, codec, batch_limit).await?;
         total.merge(sub);
     }
     Ok(total)
 }
 
+/// The apply path of a caller command kind.
+enum ApplyPath {
+    HeldWorkflow(HeldWorkflowKind),
+    HeldSignal(HeldSignalKind),
+    /// Task sends, reruns and send batches.
+    TaskCommand,
+}
+
+const fn apply_path_of(kind: CallerCommandKind) -> ApplyPath {
+    match kind {
+        CallerCommandKind::WorkflowStart => ApplyPath::HeldWorkflow(HeldWorkflowKind::Start),
+        CallerCommandKind::WorkflowStartBatch => {
+            ApplyPath::HeldWorkflow(HeldWorkflowKind::StartBatch)
+        }
+        CallerCommandKind::Signal => ApplyPath::HeldSignal(HeldSignalKind::Signal),
+        CallerCommandKind::SignalOrStart => ApplyPath::HeldSignal(HeldSignalKind::SignalOrStart),
+        CallerCommandKind::TaskSend
+        | CallerCommandKind::TaskRerun
+        | CallerCommandKind::TaskSendBatch
+        | CallerCommandKind::WorkflowRerun => ApplyPath::TaskCommand,
+    }
+}
+
 async fn apply_command_inside_locked_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
-    _command_id: Uuid,
+    codec: Option<&dyn ValueCodec>,
+    command_id: Uuid,
     kind_raw: i16,
     payload: Option<&[u8]>,
     deadline: WorkDeadline,
@@ -727,25 +769,28 @@ async fn apply_command_inside_locked_tx(
             answer_detail,
         });
     };
-    let held_workflow = match kind {
-        CallerCommandKind::WorkflowStart => Some(HeldWorkflowKind::Start),
-        CallerCommandKind::WorkflowStartBatch => Some(HeldWorkflowKind::StartBatch),
-        CallerCommandKind::TaskSend
-        | CallerCommandKind::TaskRerun
-        | CallerCommandKind::TaskSendBatch
-        | CallerCommandKind::Signal
-        | CallerCommandKind::SignalOrStart
-        | CallerCommandKind::WorkflowRerun => None,
-    };
-    if let Some(workflow_kind) = held_workflow {
-        return workflow_apply::apply_held_workflow_command(
-            tx,
-            log,
-            workflow_kind,
-            payload_bytes,
-            deadline,
-        )
-        .await;
+    match apply_path_of(kind) {
+        ApplyPath::HeldSignal(signal_kind) => {
+            let apply = signal_apply::HeldSignalApply {
+                log,
+                codec,
+                command_id,
+                kind: signal_kind,
+                deadline,
+            };
+            return signal_apply::apply_held_signal_command(tx, &apply, payload_bytes).await;
+        }
+        ApplyPath::HeldWorkflow(workflow_kind) => {
+            return workflow_apply::apply_held_workflow_command(
+                tx,
+                log,
+                workflow_kind,
+                payload_bytes,
+                deadline,
+            )
+            .await;
+        }
+        ApplyPath::TaskCommand => {}
     }
 
     let Ok(decoded) = decode_caller_command_payload(kind, payload_bytes) else {
@@ -1235,7 +1280,7 @@ mod tests {
         // prove the relay applies with SendMode::Repeat (no skew rejection!).
         let _ = fx.advance_clock(Duration::from_secs(20 * 60)).await;
 
-        let report = relay_same_db_commands(&fx.core, StatementLog::Off, None, RELAY_BATCH)
+        let report = relay_same_db_commands(&fx.core, StatementLog::Off, None, None, RELAY_BATCH)
             .await
             .expect("relay same-db command");
         assert_eq!(report.applied, 1);
@@ -1291,9 +1336,10 @@ mod tests {
         };
         tx_dup.commit(deadline).await.expect("commit dup");
 
-        let dup_report = relay_same_db_commands(&fx.core, StatementLog::Off, None, RELAY_BATCH)
-            .await
-            .expect("relay dup");
+        let dup_report =
+            relay_same_db_commands(&fx.core, StatementLog::Off, None, None, RELAY_BATCH)
+                .await
+                .expect("relay dup");
         assert_eq!(dup_report.replayed, 1);
         assert_eq!(
             call_answer_horsies(&fx.core, StatementLog::Off, &db_name, &call_dup)
@@ -1351,9 +1397,10 @@ mod tests {
         };
         tx_b.commit(deadline).await.expect("commit batch");
 
-        let batch_report = relay_same_db_commands(&fx.core, StatementLog::Off, None, RELAY_BATCH)
-            .await
-            .expect("relay batch");
+        let batch_report =
+            relay_same_db_commands(&fx.core, StatementLog::Off, None, None, RELAY_BATCH)
+                .await
+                .expect("relay batch");
         assert_eq!(batch_report.applied, 1);
         assert_eq!(
             call_answer_horsies(&fx.core, StatementLog::Off, &db_name, &call_batch)
@@ -1491,7 +1538,7 @@ mod tests {
         tx2.commit(deadline).await.expect("commit tx2");
 
         // Relay both in a bounded pass -> both recorded as Refused (answer = 3).
-        let report = relay_same_db_commands(&fx.core, StatementLog::Off, None, RELAY_BATCH)
+        let report = relay_same_db_commands(&fx.core, StatementLog::Off, None, None, RELAY_BATCH)
             .await
             .expect("relay refusals");
         assert_eq!(report.refused, 2);
@@ -1641,7 +1688,7 @@ mod tests {
         assert_eq!(fetched.len(), 1);
         assert_eq!(fetched[0].command_id, id1);
         let first_apply =
-            apply_outbox_row_to_horsies(&fx.core, StatementLog::Off, None, &fetched[0])
+            apply_outbox_row_to_horsies(&fx.core, StatementLog::Off, None, None, &fetched[0])
                 .await
                 .expect("apply row 1 before simulated crash");
         assert_eq!(first_apply, OutboxApplyOutcome::Applied);
@@ -1659,7 +1706,7 @@ mod tests {
         // - Row 1 sees existing state = 2 on horsies DB -> AlreadyApplied (no duplicate!), deletes outbox row 1.
         // - Row 2 applies normally (Once.forever) and deletes outbox row 2.
         // - Row 3 stays queued for the next pass (bounded batch!).
-        let pass1 = relay_app_outbox(&fx.core, &app_pool, StatementLog::Off, None, 2)
+        let pass1 = relay_app_outbox(&fx.core, &app_pool, StatementLog::Off, None, None, 2)
             .await
             .expect("relay pass 1 after crash");
         assert_eq!(pass1.already_applied_cleaned, 1);
@@ -1675,9 +1722,16 @@ mod tests {
         );
 
         // Pass 2 drains row 3 via relay_all_sources.
-        let pass2 = relay_all_sources(&fx.core, &[&app_pool], StatementLog::Off, None, RELAY_BATCH)
-            .await
-            .expect("relay pass 2");
+        let pass2 = relay_all_sources(
+            &fx.core,
+            &[&app_pool],
+            StatementLog::Off,
+            None,
+            None,
+            RELAY_BATCH,
+        )
+        .await
+        .expect("relay pass 2");
         assert_eq!(pass2.applied, 1);
         assert_eq!(pass2.already_applied_cleaned, 0);
 
@@ -1763,10 +1817,16 @@ mod tests {
             .await
             .expect("commit app conflict tx");
 
-        let conflict_report =
-            relay_app_outbox(&fx.core, &app_pool, StatementLog::Off, None, RELAY_BATCH)
-                .await
-                .expect("relay app conflict");
+        let conflict_report = relay_app_outbox(
+            &fx.core,
+            &app_pool,
+            StatementLog::Off,
+            None,
+            None,
+            RELAY_BATCH,
+        )
+        .await
+        .expect("relay app conflict");
         assert_eq!(conflict_report.refused, 1);
         assert!(
             fetch_app_outbox_batch(&app_pool, StatementLog::Off, RELAY_BATCH)

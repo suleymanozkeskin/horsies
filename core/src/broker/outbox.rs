@@ -16,8 +16,11 @@
 //!      period partition ranges (`horsies_id_range_admit`) and owing a relay
 //!      notice (`horsies_owe_notice('horsies_relay', 'command')`). The worker
 //!      relay applies them after commit.
+//!    - Starts (`kind = 1`), start batches (`kind = 6`), signals (`kind = 2`)
+//!      and signal-or-start calls (`kind = 5`) are always held the same way
+//!      (`held_workflow_calls`, `held_signal_calls`).
 //! 2. **Separate app database**:
-//!    - Every call is inserted into `horsies_app_outbox` on the app database
+//!    - Every call (kinds 1 to 7) is inserted into `horsies_app_outbox` on the app database
 //!      inside the caller's transaction while holding the shared advisory lock
 //!      `pg_advisory_xact_lock_shared(LOCK_NS_APP_OUTBOX_CALL, hashtext(command_id::text))`
 //!      on the **app database only** (never on the horsies database).
@@ -56,6 +59,7 @@ use crate::broker::repeat::{
     read_prepared_task_send, write_len_prefixed, write_prepared_task_send, BinaryReader,
     DeferredCallText, TextFormError, TextFormKind,
 };
+use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::defaults::{
@@ -73,15 +77,30 @@ use crate::db::{
     CorePool, IsolationLevel, ParameterType, PooledConnection, SqlScript, Transaction,
     TypedStatement, WorkDeadline,
 };
+use crate::workflow_engine::signals::{SignalDelivery, SignalSendAnswer};
 use crate::workflow_engine::start_statement::StartWorkflowError;
 
 pub(crate) use crate::broker::enqueue_task::ensure_route_priorities_for_items as pre_insert_route_priorities;
 
+mod held_signal_answers;
+mod held_signal_calls;
 mod held_workflow_calls;
 
+pub use held_signal_answers::SignalRefusedAtApply;
+pub(crate) use held_signal_answers::{
+    encode_run_started_with_signal_answer, encode_signal_sent_answer,
+    encode_signaled_open_run_answer,
+};
+pub use held_signal_calls::HeldSignalCallError;
+pub(crate) use held_signal_calls::{
+    decode_held_signal_payload, outbox_signal_in_tx, outbox_signal_or_start_in_tx,
+    signal_in_caller_tx, signal_or_start_in_caller_tx, HeldMatchKey, HeldSignalCommand,
+    HeldSignalKind, HeldSignalValues,
+};
 pub(crate) use held_workflow_calls::{
-    decode_held_workflow_payload, encode_workflow_applied_answer, start_batch_in_caller_tx,
-    start_in_caller_tx, HeldWorkflowCall, HeldWorkflowCommand, HeldWorkflowKind,
+    decode_held_workflow_payload, encode_workflow_applied_answer, outbox_start_batch_in_tx,
+    outbox_start_in_tx, start_batch_in_caller_tx, start_in_caller_tx, HeldWorkflowCall,
+    HeldWorkflowCommand, HeldWorkflowKind,
 };
 
 /// Table name installed on separate app databases for caller-transaction outbox rows.
@@ -122,6 +141,9 @@ const REFUSAL_TAG_RUN_DROPPED_BY_RETENTION: u8 = 11;
 const REFUSAL_TAG_VALUE_ERASED: u8 = 12;
 const REFUSAL_TAG_WORKFLOW_KEY_CONFLICT: u8 = 13;
 const REFUSAL_TAG_WORKFLOW_RUN_ID_CONFLICT: u8 = 14;
+const REFUSAL_TAG_RUN_NOT_FOUND_MAY_STILL_COMMIT: u8 = 15;
+const REFUSAL_TAG_RUN_OF_ANOTHER_DEFINITION: u8 = 16;
+const REFUSAL_TAG_SIGNAL: u8 = 17;
 
 /// Maximum per-item outcome entries included in a batch `answer_detail` so the
 /// encoded record always remains strictly within `COMMAND_ANSWER_DETAIL_MAXIMUM`
@@ -526,6 +548,25 @@ pub enum AppliedCommandOutcome {
         replayed_count: u32,
         items: Option<Vec<WorkflowBatchAppliedItem>>,
     },
+    /// Held signal (kind 2): the receiving run's answer: accepted, a repeat of
+    /// the same request (its first answer), or a duplicate of another request.
+    SignalSent {
+        receiver: WorkflowRunLocation,
+        answer: SignalSendAnswer,
+    },
+    /// Held signal-or-start (kind 5): a new run started with the key, and the
+    /// signal waits in its inbox.
+    RunStartedWithSignal {
+        run: WorkflowRunLocation,
+        signal_seq: i64,
+        delivery: SignalDelivery,
+        buffered: u32,
+    },
+    /// Held signal-or-start (kind 5): the key's open run took the signal.
+    SignaledOpenRun {
+        run: WorkflowRunLocation,
+        answer: SignalSendAnswer,
+    },
 }
 
 /// Durable apply-time refusal stored in `horsies_caller_commands` (`state = 2`,
@@ -574,9 +615,23 @@ pub enum CallRefusedAtApply {
     RunDroppedByRetention {
         target_id: Uuid,
     },
-    ValueErased {
+    /// No run has the target id yet, and the id's range is open: a start of
+    /// that run may still commit.
+    RunNotFoundMayStillCommit {
         target_id: Uuid,
     },
+    /// The target run is a run of another workflow than the call names.
+    RunOfAnotherDefinition {
+        target_id: Uuid,
+    },
+    /// A stored value of the call could not be read: the codec key of `root`
+    /// was destroyed (for a held signal, `root` is the call id: the synthetic
+    /// root of its payload and match key text).
+    ValueErased {
+        root: Uuid,
+    },
+    /// The receiving run, or the key's run, refused a held signal.
+    Signal(SignalRefusedAtApply),
     /// A held workflow start met another run's key.
     WorkflowKeyConflict {
         item_index: u32,
@@ -865,6 +920,8 @@ pub enum OutboxError {
     #[error(transparent)]
     Start(#[from] StartWorkflowError),
     #[error(transparent)]
+    HeldSignal(#[from] HeldSignalCallError),
+    #[error(transparent)]
     Validation(#[from] SendValidationError),
     #[error(transparent)]
     Broker(#[from] BrokerError),
@@ -911,6 +968,7 @@ impl OutboxError {
         match self {
             Self::Send(err) => err.invalid_call_code(),
             Self::Start(err) => err.invalid_call_code(),
+            Self::HeldSignal(err) => err.invalid_call_code(),
             Self::Validation(err) => err.invalid_call_code(),
             Self::CallOfAnotherDatabase { .. } | Self::CallStorageMismatch { .. } => {
                 Some(InvalidCallCode::CallOfAnotherDatabase)
@@ -932,6 +990,7 @@ impl OutboxError {
         match self {
             Self::Send(err) => err.deploy_code(),
             Self::Start(err) => err.deploy_code(),
+            Self::HeldSignal(err) => err.deploy_code(),
             Self::Validation(err) => err.deploy_code(),
             Self::SeparateDatabaseIsHorsiesDatabase { .. } => {
                 Some(DeployCode::CallerConnectionOtherDatabase)
@@ -945,6 +1004,7 @@ impl OutboxError {
         match self {
             Self::Send(err) => err.transient_code(),
             Self::Start(err) => err.transient_code(),
+            Self::HeldSignal(err) => err.transient_code(),
             _ => None,
         }
     }
@@ -1422,9 +1482,21 @@ pub(crate) fn encode_refused_answer(
             buf.push(REFUSAL_TAG_RUN_DROPPED_BY_RETENTION);
             buf.extend_from_slice(target_id.as_bytes());
         }
-        CallRefusedAtApply::ValueErased { target_id } => {
-            buf.push(REFUSAL_TAG_VALUE_ERASED);
+        CallRefusedAtApply::RunNotFoundMayStillCommit { target_id } => {
+            buf.push(REFUSAL_TAG_RUN_NOT_FOUND_MAY_STILL_COMMIT);
             buf.extend_from_slice(target_id.as_bytes());
+        }
+        CallRefusedAtApply::RunOfAnotherDefinition { target_id } => {
+            buf.push(REFUSAL_TAG_RUN_OF_ANOTHER_DEFINITION);
+            buf.extend_from_slice(target_id.as_bytes());
+        }
+        CallRefusedAtApply::ValueErased { root } => {
+            buf.push(REFUSAL_TAG_VALUE_ERASED);
+            buf.extend_from_slice(root.as_bytes());
+        }
+        CallRefusedAtApply::Signal(refusal) => {
+            buf.push(REFUSAL_TAG_SIGNAL);
+            held_signal_answers::write_signal_refusal(&mut buf, refusal);
         }
         CallRefusedAtApply::WorkflowKeyConflict {
             item_index,
@@ -1572,6 +1644,16 @@ pub(crate) fn decode_command_answer(
             CallerCommandAnswerCode::Applied,
             held_workflow_calls::ANSWER_TAG_WORKFLOW_BATCH_APPLIED,
         ) => held_workflow_calls::read_workflow_batch_applied(&mut reader)?,
+        (CallerCommandAnswerCode::Applied, held_signal_answers::ANSWER_TAG_SIGNAL_SENT) => {
+            held_signal_answers::read_signal_sent(&mut reader)?
+        }
+        (
+            CallerCommandAnswerCode::Applied,
+            held_signal_answers::ANSWER_TAG_RUN_STARTED_WITH_SIGNAL,
+        ) => held_signal_answers::read_run_started_with_signal(&mut reader)?,
+        (CallerCommandAnswerCode::Applied, held_signal_answers::ANSWER_TAG_SIGNALED_OPEN_RUN) => {
+            held_signal_answers::read_signaled_open_run(&mut reader)?
+        }
         (CallerCommandAnswerCode::Refused, ANSWER_TAG_REFUSED) => {
             let refusal_tag = read_u8_detail(&mut reader)?;
             let refusal = match refusal_tag {
@@ -1634,9 +1716,22 @@ pub(crate) fn decode_command_answer(
                 REFUSAL_TAG_RUN_DROPPED_BY_RETENTION => CallRefusedAtApply::RunDroppedByRetention {
                     target_id: read_uuid_detail(&mut reader)?,
                 },
+                REFUSAL_TAG_RUN_NOT_FOUND_MAY_STILL_COMMIT => {
+                    CallRefusedAtApply::RunNotFoundMayStillCommit {
+                        target_id: read_uuid_detail(&mut reader)?,
+                    }
+                }
+                REFUSAL_TAG_RUN_OF_ANOTHER_DEFINITION => {
+                    CallRefusedAtApply::RunOfAnotherDefinition {
+                        target_id: read_uuid_detail(&mut reader)?,
+                    }
+                }
                 REFUSAL_TAG_VALUE_ERASED => CallRefusedAtApply::ValueErased {
-                    target_id: read_uuid_detail(&mut reader)?,
+                    root: read_uuid_detail(&mut reader)?,
                 },
+                REFUSAL_TAG_SIGNAL => CallRefusedAtApply::Signal(
+                    held_signal_answers::read_signal_refusal(&mut reader)?,
+                ),
                 REFUSAL_TAG_WORKFLOW_KEY_CONFLICT => CallRefusedAtApply::WorkflowKeyConflict {
                     item_index: read_u32_detail(&mut reader)?,
                     key_digest: read_uuid_detail(&mut reader)?,

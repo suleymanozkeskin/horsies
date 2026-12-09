@@ -1103,7 +1103,7 @@ async fn held_keyed_rerun_and_separate_app_outbox_rerun_apply_through_relay_and_
     );
 
     // Relay applies kind = 4 command -> Applied(TaskRerunApplied)
-    let pass1 = relay_same_db_commands(&fx.core, StatementLog::Off, None, 64)
+    let pass1 = relay_same_db_commands(&fx.core, StatementLog::Off, None, None, 64)
         .await
         .unwrap();
     assert_eq!(pass1.applied, 1);
@@ -1147,7 +1147,7 @@ async fn held_keyed_rerun_and_separate_app_outbox_rerun_apply_through_relay_and_
         panic!("expected Deferred");
     };
     tx2.commit(deadline).await.unwrap();
-    let pass2 = relay_same_db_commands(&fx.core, StatementLog::Off, None, 64)
+    let pass2 = relay_same_db_commands(&fx.core, StatementLog::Off, None, None, 64)
         .await
         .unwrap();
     assert_eq!(pass2.replayed, 1);
@@ -1187,7 +1187,7 @@ async fn held_keyed_rerun_and_separate_app_outbox_rerun_apply_through_relay_and_
         panic!("expected Deferred");
     };
     tx3.commit(deadline).await.unwrap();
-    let pass3 = relay_same_db_commands(&fx.core, StatementLog::Off, None, 64)
+    let pass3 = relay_same_db_commands(&fx.core, StatementLog::Off, None, None, 64)
         .await
         .unwrap();
     assert_eq!(pass3.refused, 1);
@@ -1263,7 +1263,7 @@ async fn held_keyed_rerun_and_separate_app_outbox_rerun_apply_through_relay_and_
     );
 
     // Relay drains app outbox -> Applied(TaskRerunApplied)
-    let outbox_report = relay_app_outbox(&fx.core, &app_pool, StatementLog::Off, None, 64)
+    let outbox_report = relay_app_outbox(&fx.core, &app_pool, StatementLog::Off, None, None, 64)
         .await
         .unwrap();
     assert_eq!(outbox_report.applied, 1);
@@ -1313,7 +1313,7 @@ async fn held_keyed_rerun_and_separate_app_outbox_rerun_apply_through_relay_and_
     .unwrap();
     app_tx2.commit(app_deadline).await.unwrap();
 
-    let bad_report = relay_app_outbox(&fx.core, &app_pool, StatementLog::Off, None, 64)
+    let bad_report = relay_app_outbox(&fx.core, &app_pool, StatementLog::Off, None, None, 64)
         .await
         .unwrap();
     assert_eq!(bad_report.refused, 1);

@@ -712,9 +712,10 @@ async fn signal_or_start_starts_one_run_with_the_signal_then_signals_the_open_ru
     let third = signal_or_start(&h.pool, StatementLog::Off, None, None, &call()).await;
     assert!(matches!(
         third,
-        Err(SignalOrStartError::Refused(SignalOrStartRefusal::Signal(
-            SignalRefusal::BufferFull { .. }
-        )))
+        Err(SignalOrStartError::Refused(SignalOrStartRefusal::Signal {
+            refusal: SignalRefusal::BufferFull { .. },
+            ..
+        }))
     ));
 }
 

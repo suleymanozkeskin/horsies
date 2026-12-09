@@ -44,7 +44,7 @@ use crate::workflow_engine::signals::target_run::{
 };
 use crate::workflow_engine::signals::{
     classify_found_signal, commit_signal_tx, poke_notices, prepare_signal, PreparedSignal,
-    SignalDedup, SignalMatchKey, SignalRefusal, SignalSendAnswer, SignalSendError,
+    SignalDedup, SignalDelivery, SignalMatchKey, SignalRefusal, SignalSendAnswer, SignalSendError,
     SignalSendRequest, SignalSender, SignalValidationError,
 };
 use crate::workflow_engine::start::PreparedWorkflowStart;
@@ -91,9 +91,12 @@ pub struct SignalOrStartRequest {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SignalOrStartAnswer {
     /// A new run started with the key, and the signal waits in its inbox.
+    /// `delivery` and `buffered`: the send path's answer for the new run.
     StartedWithSignal {
         workflow_run_id: Uuid,
         signal_seq: i64,
+        delivery: SignalDelivery,
+        buffered: u32,
         limit: StartLimitDisposition,
     },
     /// The key's open run took the signal by the send path.
@@ -115,8 +118,12 @@ pub enum SignalOrStartRefusal {
         workflow_run_id: Uuid,
         window_ends_at: Option<DateTime<Utc>>,
     },
-    /// The open run refused the signal.
-    Signal(SignalRefusal),
+    /// The run that the signal was for (the key's open run, or the new run)
+    /// refused it.
+    Signal {
+        workflow_run_id: Uuid,
+        refusal: SignalRefusal,
+    },
 }
 
 /// Why signal-or-start did not answer.
@@ -159,6 +166,10 @@ pub struct PreparedSignalOrStart {
     pub(crate) key_digest: Uuid,
     /// The signal, aimed at the new run; a call that meets an open run re-aims it.
     pub(crate) signal: PreparedSignal,
+    /// How the new run's id is admitted: a caller's direct call checks it
+    /// against the clock skew bound; an id that a durable run minted at its
+    /// frontier, or that a held call carried to the relay, by its range alone.
+    pub(crate) start_mode: StartMode,
 }
 
 impl PreparedSignalOrStart {
@@ -197,6 +208,26 @@ pub fn prepare_signal_or_start(
         start: request.start,
         key_digest,
         signal,
+        start_mode: start_mode_of(sender),
+    })
+}
+
+/// The call of a held signal-or-start, as the relay applies it: the decoded
+/// keyed start and its signal (aimed at the new run). The new run's id was
+/// minted at the call, so the relay admits it by its range alone. A start
+/// with no key is [`SignalOrStartError::KeyRequired`]. Pure.
+pub(crate) fn prepare_held_signal_or_start(
+    start: PreparedWorkflowStart,
+    signal: PreparedSignal,
+) -> Result<PreparedSignalOrStart, SignalOrStartError> {
+    let Some(once) = &start.once else {
+        return Err(SignalOrStartError::KeyRequired);
+    };
+    Ok(PreparedSignalOrStart {
+        key_digest: once.key_digest,
+        start,
+        signal,
+        start_mode: StartMode::Repeat,
     })
 }
 
@@ -407,10 +438,25 @@ async fn signal_open_run(
     let outcome = apply_signal_locked_in_tx(tx, log, codec, &signal, deadline)
         .await
         .map_err(SignalOrStartError::Signal)?;
+    open_run_try(&signal, location, outcome)
+}
+
+/// The try of a signal to the key's open run at `location`, by the send
+/// path's outcome. Pure.
+fn open_run_try(
+    signal: &PreparedSignal,
+    location: WorkflowRunLocation,
+    outcome: SignalApplyOutcome,
+) -> Result<SignalOrStartTry, SignalOrStartError> {
+    let run = location.workflow_run_id;
     let signaled = |answer| SignalOrStartAnswer::SignaledOpenRun {
         workflow_run_id: run,
         retention_class_id: location.retention_class_id,
         signal: answer,
+    };
+    let refused = |refusal| SignalOrStartRefusal::Signal {
+        workflow_run_id: run,
+        refusal,
     };
     Ok(match outcome {
         SignalApplyOutcome::Written(written) => {
@@ -424,12 +470,12 @@ async fn signal_open_run(
             stored,
             signal_name_id,
         } => SignalOrStartTry::NothingWritten(
-            classify_found_signal(&signal, &stored, signal_name_id)
+            classify_found_signal(signal, &stored, signal_name_id)
                 .map(signaled)
-                .map_err(SignalOrStartRefusal::Signal),
+                .map_err(refused),
         ),
         SignalApplyOutcome::Refused(refusal) => {
-            SignalOrStartTry::NothingWritten(Err(SignalOrStartRefusal::Signal(refusal)))
+            SignalOrStartTry::NothingWritten(Err(refused(refusal)))
         }
         SignalApplyOutcome::Absent(_) => {
             return Err(SignalOrStartError::KeyRunHasNoRow {
@@ -439,22 +485,27 @@ async fn signal_open_run(
     })
 }
 
-/// Who starts the run of a signal-or-start, and how its id is admitted: a
-/// caller's id is checked against the clock skew bound; an id that a durable
-/// run minted at its frontier is admitted by its range alone.
-const fn start_lineage_of(sender: SignalSender) -> (StartLineage, StartMode) {
+/// Who starts the run of a signal-or-start.
+const fn start_lineage_of(sender: SignalSender) -> StartLineage {
     match sender {
-        SignalSender::Caller => (StartLineage::Caller, StartMode::Fresh),
+        SignalSender::Caller => StartLineage::Caller,
         SignalSender::DurableRun {
             workflow_run_id,
             step_seq,
-        } => (
-            StartLineage::StartedByDurableRun {
-                started_by_workflow_run_id: workflow_run_id,
-                started_by_step_seq: step_seq,
-            },
-            StartMode::Repeat,
-        ),
+        } => StartLineage::StartedByDurableRun {
+            started_by_workflow_run_id: workflow_run_id,
+            started_by_step_seq: step_seq,
+        },
+    }
+}
+
+/// How a direct call admits the new run's id: a caller's id is checked
+/// against the clock skew bound; an id that a durable run minted at its
+/// frontier is admitted by its range alone.
+const fn start_mode_of(sender: SignalSender) -> StartMode {
+    match sender {
+        SignalSender::Caller => StartMode::Fresh,
+        SignalSender::DurableRun { .. } => StartMode::Repeat,
     }
 }
 
@@ -467,13 +518,13 @@ async fn start_with_signal(
     prepared: &PreparedSignalOrStart,
     deadline: WorkDeadline,
 ) -> Result<SignalOrStartTry, SignalOrStartError> {
-    let (lineage, mode) = start_lineage_of(prepared.signal.sender);
+    let lineage = start_lineage_of(prepared.signal.sender);
     let applied = match apply_start_items_with_lineage_on_tx(
         tx,
         log,
         std::slice::from_ref(&prepared.start),
         lineage,
-        mode,
+        prepared.start_mode,
         deadline,
     )
     .await
@@ -500,13 +551,18 @@ async fn start_with_signal(
             SignalOrStartAnswer::StartedWithSignal {
                 workflow_run_id: prepared.start.workflow_run_id,
                 signal_seq: written.signal_seq,
+                delivery: written.delivery,
+                buffered: written.buffered,
                 limit,
             },
         )),
         // The new run is unknown to every other transaction, so its first
         // signal can only be written or refused for its own facts.
         SignalApplyOutcome::Refused(refusal) => Ok(SignalOrStartTry::NothingWritten(Err(
-            SignalOrStartRefusal::Signal(refusal),
+            SignalOrStartRefusal::Signal {
+                workflow_run_id: prepared.start.workflow_run_id,
+                refusal,
+            },
         ))),
         SignalApplyOutcome::DedupRowFound { .. } | SignalApplyOutcome::Absent(_) => {
             Err(BrokerError::HistoryReadContract(format!(

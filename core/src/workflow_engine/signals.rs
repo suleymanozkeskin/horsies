@@ -25,6 +25,8 @@ mod apply;
 #[cfg(test)]
 mod calls_tests;
 mod end_request;
+#[cfg(test)]
+mod held_calls_tests;
 pub(crate) mod matching;
 mod replies;
 mod signal_or_start;
@@ -64,7 +66,9 @@ pub(crate) use replies::{read_reply_fact_in_tx, ReplyFact};
 pub use replies::{
     wait_for_reply, ReplyNotComingCause, ReplyWaitAnswer, ReplyWaitError, SentSignalRef,
 };
-pub(crate) use signal_or_start::{key_run_unlocked_in, signal_or_start_in_tx, SignalOrStartTry};
+pub(crate) use signal_or_start::{
+    key_run_unlocked_in, prepare_held_signal_or_start, signal_or_start_in_tx, SignalOrStartTry,
+};
 pub use signal_or_start::{
     prepare_signal_or_start, signal_or_start, PreparedSignalOrStart, SignalOrStartAnswer,
     SignalOrStartError, SignalOrStartRefusal, SignalOrStartRequest,
@@ -253,7 +257,43 @@ pub fn prepare_signal(
     })
 }
 
-fn validate_signal_name(name: &str) -> Result<(), SignalValidationError> {
+/// A signal that a caller's transaction held, as the relay reads it back
+/// after it decoded the values from the call's synthetic codec root: the
+/// plain payload, the match key with its digest, and the dedup digest that
+/// the call made (the dedup key text is never stored).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HeldSignalParts {
+    pub target: WorkflowRunLocation,
+    pub expected_workflow_name: String,
+    pub signal_name: String,
+    pub payload_plain: Vec<u8>,
+    pub match_key: PreparedMatchKey,
+    pub dedup_digest: Uuid,
+    /// The call id of the held call: the request id of the signal.
+    pub request_id: Uuid,
+}
+
+impl PreparedSignal {
+    /// The signal of a held call, sent by a caller. The payload digest is made
+    /// again from the plain payload. Pure.
+    pub(crate) fn from_held(parts: HeldSignalParts) -> Self {
+        Self {
+            target: parts.target,
+            expected_workflow_name: Some(parts.expected_workflow_name),
+            name: SignalNameKind::Declared(parts.signal_name),
+            payload_digest: signal_payload_digest(&parts.payload_plain),
+            payload_plain: parts.payload_plain,
+            match_key: parts.match_key,
+            dedup_digest: parts.dedup_digest,
+            request_id: parts.request_id,
+            sender: SignalSender::Caller,
+        }
+    }
+}
+
+/// Checks a signal name: 1 to [`SIGNAL_NAME_MAXIMUM`] bytes, not the reserved
+/// end request name. Pure.
+pub(crate) fn validate_signal_name(name: &str) -> Result<(), SignalValidationError> {
     validate_text_bound(name.len(), SIGNAL_NAME_MAXIMUM)
         .map_err(|bytes| SignalValidationError::SignalNameLength { bytes })?;
     if name == RESERVED_END_REQUEST_SIGNAL {

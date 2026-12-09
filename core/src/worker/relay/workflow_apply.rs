@@ -32,7 +32,7 @@ use crate::workflow_engine::start_statement::{
 };
 
 /// How the relay treats a start that did not apply.
-enum StartApplyFailure {
+pub(super) enum StartApplyFailure {
     Refused(CallRefusedAtApply),
     Transient,
 }
@@ -104,7 +104,7 @@ fn index(item_index: usize) -> u32 {
 }
 
 /// A refusal of the start that the command row stores, or a transient failure.
-fn classify_start_failure(error: StartWorkflowError) -> StartApplyFailure {
+pub(super) fn classify_start_failure(error: StartWorkflowError) -> StartApplyFailure {
     match error {
         StartWorkflowError::KeyConflict {
             item_index,

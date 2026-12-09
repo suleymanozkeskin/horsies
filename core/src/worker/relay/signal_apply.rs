@@ -1,0 +1,541 @@
+//! The relay's apply of a held signal (caller command kind 2) and a held
+//! signal-or-start (kind 5), inside the relay's engine transaction that holds
+//! the caller command row.
+//!
+//! 1. The stored values come back from the call's synthetic codec root (the
+//!    call id): a destroyed key answers the call `ValueErased`; any other
+//!    codec failure answers the deploy refusal `VALUE_CODEC_REFUSED`.
+//! 2. Under a savepoint, the signal path (kind 2: lock X of the receiving run
+//!    first) or the signal-or-start path (kind 5, its start in repeat mode)
+//!    runs with the plain values and encodes them again for the receiving
+//!    run's tree. A refusal rolls back to the savepoint and the row stores it.
+//! 3. A key move during a signal-or-start rolls back to the savepoint, which
+//!    also releases the advisory locks taken after it, and tries again, at
+//!    most `SIGNAL_OR_START_TRIES` times; then the command stays queued.
+//!
+//! A retryable database failure leaves the command queued; any other failure
+//! of the database layer ends the pass with its error.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use uuid::Uuid;
+
+use super::workflow_apply::{classify_start_failure, StartApplyFailure};
+use super::{
+    InnerTxApplyResult, RelayError, RELEASE_SAVEPOINT_RELAY_APPLY, ROLLBACK_SAVEPOINT_RELAY_APPLY,
+    SAVEPOINT_RELAY_APPLY,
+};
+use crate::broker::core_rows::StatementLog;
+use crate::broker::error::BrokerError;
+use crate::broker::outbox::{
+    decode_held_signal_payload, encode_refused_answer, encode_run_started_with_signal_answer,
+    encode_signal_sent_answer, encode_signaled_open_run_answer, CallRefusedAtApply,
+    CallerCommandAnswerCode, HeldMatchKey, HeldSignalCommand, HeldSignalKind, HeldSignalValues,
+    SignalRefusedAtApply,
+};
+use crate::broker::workflow_reads::{WorkflowAbsenceReason, WorkflowRunLocation};
+use crate::catalog::{DeployCode, InvalidCallCode};
+use crate::core::defaults::SIGNAL_OR_START_TRIES;
+use crate::core::value_codec::{
+    decode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError,
+};
+use crate::db::{Transaction, WorkDeadline};
+use crate::workflow_engine::signals::{
+    apply_signal_locked_in_tx, classify_found_signal, lock_run_exclusive_in,
+    prepare_held_signal_or_start, prepare_match_key, signal_or_start_in_tx, HeldSignalParts,
+    PreparedMatchKey, PreparedSignal, PreparedSignalOrStart, SignalApplyOutcome, SignalMatchKey,
+    SignalOrStartAnswer, SignalOrStartError, SignalOrStartRefusal, SignalOrStartTry, SignalRefusal,
+    SignalSendAnswer, SignalSendError,
+};
+
+/// The inputs of one held signal apply.
+pub(super) struct HeldSignalApply<'a> {
+    pub log: StatementLog,
+    /// The app's value codec: decodes from the call id, encodes for the receiving tree.
+    pub codec: Option<&'a dyn ValueCodec>,
+    /// The call id: the synthetic codec root of the stored values.
+    pub command_id: Uuid,
+    pub kind: HeldSignalKind,
+    pub deadline: WorkDeadline,
+}
+
+/// A held call with its values plain again.
+enum PlainCall {
+    Signal(Box<PreparedSignal>),
+    SignalOrStart(Box<PreparedSignalOrStart>),
+}
+
+/// What the apply under the savepoint gave.
+enum ApplyDisposition {
+    /// The call answered: rows written, or a repeat or a duplicate that wrote nothing.
+    Answered {
+        answer_code: CallerCommandAnswerCode,
+        answer_detail: Vec<u8>,
+        poke_notices: bool,
+    },
+    /// The run refused the call: roll back to the savepoint and store the refusal.
+    Refused(CallRefusedAtApply),
+    /// The command stays queued for a later pass (a retryable failure, or a
+    /// key that moved in every try).
+    StaysQueued,
+}
+
+/// Applies one held signal command with its payload.
+pub(super) async fn apply_held_signal_command(
+    tx: &mut Transaction<'_>,
+    apply: &HeldSignalApply<'_>,
+    payload: &[u8],
+) -> Result<InnerTxApplyResult, RelayError> {
+    let Ok(command) = decode_held_signal_payload(apply.kind, payload) else {
+        return refused(&CallRefusedAtApply::PayloadMalformed);
+    };
+    let call = match plain_call(apply.codec, apply.command_id, command) {
+        Ok(call) => call,
+        Err(refusal) => return refused(&refusal),
+    };
+    run_script(tx, apply, &SAVEPOINT_RELAY_APPLY).await?;
+    let disposition = match &call {
+        PlainCall::Signal(prepared) => apply_signal(tx, apply, prepared).await?,
+        PlainCall::SignalOrStart(prepared) => apply_signal_or_start(tx, apply, prepared).await?,
+    };
+    match disposition {
+        ApplyDisposition::Answered {
+            answer_code,
+            answer_detail,
+            poke_notices,
+        } => {
+            run_script(tx, apply, &RELEASE_SAVEPOINT_RELAY_APPLY).await?;
+            Ok(InnerTxApplyResult::Applied {
+                answer_code,
+                answer_detail,
+                poke_notices,
+            })
+        }
+        ApplyDisposition::Refused(refusal) => {
+            roll_back_to_savepoint(tx, apply).await?;
+            run_script(tx, apply, &RELEASE_SAVEPOINT_RELAY_APPLY).await?;
+            refused(&refusal)
+        }
+        ApplyDisposition::StaysQueued => Ok(InnerTxApplyResult::Transient),
+    }
+}
+
+async fn run_script(
+    tx: &mut Transaction<'_>,
+    apply: &HeldSignalApply<'_>,
+    script: &crate::db::SqlScript,
+) -> Result<(), RelayError> {
+    apply.log.log_script(script);
+    tx.run_script(script, apply.deadline)
+        .await
+        .map_err(BrokerError::from)?;
+    Ok(())
+}
+
+async fn roll_back_to_savepoint(
+    tx: &mut Transaction<'_>,
+    apply: &HeldSignalApply<'_>,
+) -> Result<(), RelayError> {
+    apply.log.log_script(&ROLLBACK_SAVEPOINT_RELAY_APPLY);
+    tx.rollback_to_savepoint(&ROLLBACK_SAVEPOINT_RELAY_APPLY, apply.deadline)
+        .await
+        .map_err(BrokerError::from)?;
+    Ok(())
+}
+
+fn refused(refusal: &CallRefusedAtApply) -> Result<InnerTxApplyResult, RelayError> {
+    let (answer_code, answer_detail) = encode_refused_answer(refusal)?;
+    Ok(InnerTxApplyResult::Refused {
+        answer_code,
+        answer_detail,
+    })
+}
+
+fn answered(encoded: (CallerCommandAnswerCode, Vec<u8>), poke_notices: bool) -> ApplyDisposition {
+    let (answer_code, answer_detail) = encoded;
+    ApplyDisposition::Answered {
+        answer_code,
+        answer_detail,
+        poke_notices,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The values, back from the call's synthetic root
+// ---------------------------------------------------------------------------
+
+/// The deploy refusal of a value that the codec could not decode or encode.
+const fn codec_refused() -> CallRefusedAtApply {
+    CallRefusedAtApply::DeployRefused {
+        item_index: 0,
+        code: DeployCode::ValueCodecRefused,
+    }
+}
+
+/// Decodes one stored value of the call: a destroyed key is `ValueErased`
+/// (of the root whose key was destroyed); every other codec failure is the
+/// codec refusal.
+fn decode_value(
+    codec: Option<&dyn ValueCodec>,
+    stored: &[u8],
+    context: CodecContext,
+) -> Result<Vec<u8>, CallRefusedAtApply> {
+    decode_stored_bytes(codec, stored, &context).map_err(|error| match error {
+        ValueCodecError::Erased(erased) => CallRefusedAtApply::ValueErased { root: erased.root },
+        ValueCodecError::StoredSizeExceeded { .. }
+        | ValueCodecError::KeyTextTooLong { .. }
+        | ValueCodecError::RecordedValueTooLarge { .. }
+        | ValueCodecError::CodecPanicked { .. }
+        | ValueCodecError::CodecMissingForEncodedValue { .. }
+        | ValueCodecError::MalformedHeader { .. } => codec_refused(),
+    })
+}
+
+/// The payload and the match key of a held signal, plain again. A match key
+/// text that does not decode to a valid key is the codec refusal.
+fn plain_values(
+    codec: Option<&dyn ValueCodec>,
+    command_id: Uuid,
+    values: &HeldSignalValues,
+) -> Result<(Vec<u8>, PreparedMatchKey), CallRefusedAtApply> {
+    let payload_context = CodecContext::new(CodecRole::SignalPayload, command_id);
+    let payload = decode_value(codec, &values.stored_payload, payload_context)?;
+    let match_key = match &values.match_key {
+        HeldMatchKey::NoKey => PreparedMatchKey::NoKey,
+        HeldMatchKey::Key { stored_text } => {
+            let context = CodecContext::new(CodecRole::MatchKeyText, command_id);
+            let plain = decode_value(codec, stored_text, context)?;
+            let text = String::from_utf8(plain).map_err(|_| codec_refused())?;
+            prepare_match_key(SignalMatchKey::Key(text)).map_err(|_| codec_refused())?
+        }
+    };
+    Ok((payload, match_key))
+}
+
+/// The held signal for `target`, with its values plain again.
+fn plain_signal(
+    codec: Option<&dyn ValueCodec>,
+    command_id: Uuid,
+    target: WorkflowRunLocation,
+    expected_workflow_name: String,
+    values: HeldSignalValues,
+) -> Result<PreparedSignal, CallRefusedAtApply> {
+    let (payload_plain, match_key) = plain_values(codec, command_id, &values)?;
+    Ok(PreparedSignal::from_held(HeldSignalParts {
+        target,
+        expected_workflow_name,
+        signal_name: values.signal_name,
+        payload_plain,
+        match_key,
+        dedup_digest: values.dedup_digest,
+        request_id: command_id,
+    }))
+}
+
+/// The call with its values plain again. A signal-or-start whose start is not
+/// the call's run, or has no key, is a malformed payload.
+fn plain_call(
+    codec: Option<&dyn ValueCodec>,
+    command_id: Uuid,
+    command: HeldSignalCommand,
+) -> Result<PlainCall, CallRefusedAtApply> {
+    match command {
+        HeldSignalCommand::Signal {
+            target,
+            expected_workflow_name,
+            values,
+        } => plain_signal(codec, command_id, target, expected_workflow_name, values)
+            .map(|signal| PlainCall::Signal(Box::new(signal))),
+        HeldSignalCommand::SignalOrStart { start, values } => {
+            if start.workflow_run_id != command_id {
+                return Err(CallRefusedAtApply::PayloadMalformed);
+            }
+            let new_run = WorkflowRunLocation {
+                workflow_run_id: start.workflow_run_id,
+                retention_class_id: start.retention_class_id,
+            };
+            let expected = start.workflow_name.clone();
+            let signal = plain_signal(codec, command_id, new_run, expected, values)?;
+            prepare_held_signal_or_start(*start, signal)
+                .map(|prepared| PlainCall::SignalOrStart(Box::new(prepared)))
+                .map_err(|_| CallRefusedAtApply::PayloadMalformed)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Kind 2: the signal
+// ---------------------------------------------------------------------------
+
+async fn apply_signal(
+    tx: &mut Transaction<'_>,
+    apply: &HeldSignalApply<'_>,
+    prepared: &PreparedSignal,
+) -> Result<ApplyDisposition, RelayError> {
+    let receiver = prepared.target();
+    let locked =
+        lock_run_exclusive_in(tx, apply.log, receiver.workflow_run_id, apply.deadline).await;
+    if let Err(error) = locked {
+        return broker_disposition(error);
+    }
+    let outcome =
+        apply_signal_locked_in_tx(tx, apply.log, apply.codec, prepared, apply.deadline).await;
+    match outcome {
+        Ok(SignalApplyOutcome::Written(written)) => {
+            let answer = SignalSendAnswer::Accepted {
+                signal_seq: written.signal_seq,
+                delivery: written.delivery,
+                buffered: written.buffered,
+            };
+            Ok(answered(
+                encode_signal_sent_answer(receiver, &answer)?,
+                true,
+            ))
+        }
+        Ok(SignalApplyOutcome::DedupRowFound {
+            stored,
+            signal_name_id,
+        }) => match classify_found_signal(prepared, &stored, signal_name_id) {
+            Ok(answer) => Ok(answered(
+                encode_signal_sent_answer(receiver, &answer)?,
+                false,
+            )),
+            Err(refusal) => Ok(ApplyDisposition::Refused(signal_refusal(
+                receiver.workflow_run_id,
+                refusal,
+            ))),
+        },
+        Ok(SignalApplyOutcome::Refused(refusal)) => Ok(ApplyDisposition::Refused(signal_refusal(
+            receiver.workflow_run_id,
+            refusal,
+        ))),
+        Ok(SignalApplyOutcome::Absent(reason)) => Ok(ApplyDisposition::Refused(absence_refusal(
+            receiver.workflow_run_id,
+            reason,
+        ))),
+        Err(error) => signal_failure(apply.command_id, error),
+    }
+}
+
+/// The stored refusal of a signal that `workflow_run_id` refused. Pure.
+fn signal_refusal(workflow_run_id: Uuid, refusal: SignalRefusal) -> CallRefusedAtApply {
+    match refusal {
+        SignalRefusal::RunEnding => {
+            CallRefusedAtApply::Signal(SignalRefusedAtApply::RunEnding { workflow_run_id })
+        }
+        SignalRefusal::RunEnded => {
+            CallRefusedAtApply::Signal(SignalRefusedAtApply::RunEnded { workflow_run_id })
+        }
+        SignalRefusal::RunOfAnotherDefinition => CallRefusedAtApply::RunOfAnotherDefinition {
+            target_id: workflow_run_id,
+        },
+        SignalRefusal::NotDeclared => CallRefusedAtApply::InvalidCallRefused {
+            item_index: 0,
+            code: InvalidCallCode::SignalNotDeclared,
+        },
+        SignalRefusal::BufferFull { buffer_limit } => {
+            CallRefusedAtApply::Signal(SignalRefusedAtApply::BufferFull {
+                workflow_run_id,
+                buffer_limit,
+            })
+        }
+        SignalRefusal::DedupKeyConflict { first_sent_at } => {
+            CallRefusedAtApply::Signal(SignalRefusedAtApply::DedupKeyConflict {
+                workflow_run_id,
+                first_sent_at,
+            })
+        }
+        SignalRefusal::PayloadOverLimit { .. } => CallRefusedAtApply::DeployRefused {
+            item_index: 0,
+            code: DeployCode::ValueOverRegisteredLimit,
+        },
+    }
+}
+
+/// The stored refusal of a receiving run that has no row. Pure.
+fn absence_refusal(target_id: Uuid, reason: WorkflowAbsenceReason) -> CallRefusedAtApply {
+    match reason {
+        WorkflowAbsenceReason::RunNotFound => CallRefusedAtApply::RunNotFound { target_id },
+        WorkflowAbsenceReason::RunDroppedByRetention => {
+            CallRefusedAtApply::RunDroppedByRetention { target_id }
+        }
+        WorkflowAbsenceReason::RunNotFoundMayStillCommit => {
+            CallRefusedAtApply::RunNotFoundMayStillCommit { target_id }
+        }
+    }
+}
+
+/// A retryable database failure leaves the command queued; any other ends the pass.
+fn broker_disposition(error: BrokerError) -> Result<ApplyDisposition, RelayError> {
+    if error.is_retryable() {
+        Ok(ApplyDisposition::StaysQueued)
+    } else {
+        Err(RelayError::Broker(error))
+    }
+}
+
+/// A failure of the locked signal path. The path does not commit and answers
+/// refusals and absences as outcomes, so those errors are defects.
+fn signal_failure(
+    command_id: Uuid,
+    error: SignalSendError,
+) -> Result<ApplyDisposition, RelayError> {
+    match error {
+        SignalSendError::NotEncodable(_) => Ok(ApplyDisposition::Refused(codec_refused())),
+        SignalSendError::ClusterSettingsNotRegistered => Ok(ApplyDisposition::Refused(
+            CallRefusedAtApply::DeployRefused {
+                item_index: 0,
+                code: DeployCode::ClusterSettingsNotRegistered,
+            },
+        )),
+        SignalSendError::Broker(error) => broker_disposition(error),
+        defect @ (SignalSendError::Refused(_)
+        | SignalSendError::Absent(_)
+        | SignalSendError::OutcomeUnknown { .. }) => panic!(
+            "held signal {command_id}: the locked signal path returned an error it never \
+             returns: {defect}"
+        ),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Kind 5: the signal-or-start
+// ---------------------------------------------------------------------------
+
+async fn apply_signal_or_start(
+    tx: &mut Transaction<'_>,
+    apply: &HeldSignalApply<'_>,
+    prepared: &PreparedSignalOrStart,
+) -> Result<ApplyDisposition, RelayError> {
+    for _try in 0..SIGNAL_OR_START_TRIES {
+        let attempt =
+            signal_or_start_in_tx(tx, apply.log, apply.codec, prepared, apply.deadline).await;
+        let disposition = match attempt {
+            Ok(SignalOrStartTry::KeyMoved) => {
+                roll_back_to_savepoint(tx, apply).await?;
+                continue;
+            }
+            Ok(SignalOrStartTry::Written(answer)) => {
+                answered(signal_or_start_answer(prepared, &answer)?, true)
+            }
+            Ok(SignalOrStartTry::NothingWritten(Ok(answer))) => {
+                answered(signal_or_start_answer(prepared, &answer)?, false)
+            }
+            Ok(SignalOrStartTry::NothingWritten(Err(refusal))) => {
+                ApplyDisposition::Refused(signal_or_start_refusal(refusal))
+            }
+            Err(error) => return signal_or_start_failure(apply.command_id, error),
+        };
+        return Ok(disposition);
+    }
+    Ok(ApplyDisposition::StaysQueued)
+}
+
+fn signal_or_start_answer(
+    prepared: &PreparedSignalOrStart,
+    answer: &SignalOrStartAnswer,
+) -> Result<(CallerCommandAnswerCode, Vec<u8>), RelayError> {
+    let encoded = match answer {
+        SignalOrStartAnswer::StartedWithSignal {
+            workflow_run_id,
+            signal_seq,
+            delivery,
+            buffered,
+            ..
+        } => {
+            let run = WorkflowRunLocation {
+                workflow_run_id: *workflow_run_id,
+                retention_class_id: prepared.start.retention_class_id,
+            };
+            encode_run_started_with_signal_answer(run, *signal_seq, *delivery, *buffered)?
+        }
+        SignalOrStartAnswer::SignaledOpenRun {
+            workflow_run_id,
+            retention_class_id,
+            signal,
+        } => {
+            let run = WorkflowRunLocation {
+                workflow_run_id: *workflow_run_id,
+                retention_class_id: *retention_class_id,
+            };
+            encode_signaled_open_run_answer(run, signal)?
+        }
+    };
+    Ok(encoded)
+}
+
+/// The stored refusal of a signal-or-start. Pure.
+fn signal_or_start_refusal(refusal: SignalOrStartRefusal) -> CallRefusedAtApply {
+    match refusal {
+        SignalOrStartRefusal::KeyRunEnding { workflow_run_id } => {
+            CallRefusedAtApply::Signal(SignalRefusedAtApply::KeyRunEnding { workflow_run_id })
+        }
+        SignalOrStartRefusal::KeyRunEndedInsideWindow {
+            workflow_run_id,
+            window_ends_at,
+        } => CallRefusedAtApply::Signal(SignalRefusedAtApply::KeyRunEndedInsideWindow {
+            workflow_run_id,
+            window_ends_at,
+        }),
+        SignalOrStartRefusal::Signal {
+            workflow_run_id,
+            refusal,
+        } => signal_refusal(workflow_run_id, refusal),
+    }
+}
+
+/// A failure of one signal-or-start try: the start's refusals as a held start
+/// stores them, the signal's as a held signal does.
+fn signal_or_start_failure(
+    command_id: Uuid,
+    error: SignalOrStartError,
+) -> Result<ApplyDisposition, RelayError> {
+    match error {
+        SignalOrStartError::Start(
+            crate::workflow_engine::start_statement::StartWorkflowError::Broker(error),
+        )
+        | SignalOrStartError::Broker(error) => broker_disposition(error),
+        SignalOrStartError::Start(start) => Ok(match classify_start_failure(start) {
+            StartApplyFailure::Refused(refusal) => ApplyDisposition::Refused(refusal),
+            StartApplyFailure::Transient => ApplyDisposition::StaysQueued,
+        }),
+        SignalOrStartError::Signal(signal) => signal_failure(command_id, signal),
+        defect @ (SignalOrStartError::Refused(_)
+        | SignalOrStartError::KeyRequired
+        | SignalOrStartError::Validation(_)
+        | SignalOrStartError::KeyMovedDuringCall { .. }
+        | SignalOrStartError::KeyRunHasNoRow { .. }) => panic!(
+            "held signal-or-start {command_id}: one try returned an error that a prepared \
+             call under its locks never meets: {defect}"
+        ),
+    }
+}
+
+#[cfg(test)]
+mod pure_tests {
+    use super::*;
+
+    #[test]
+    fn each_absence_of_the_receiving_run_is_stored_as_its_own_refusal() {
+        let run = Uuid::from_u128(5);
+        assert_eq!(
+            absence_refusal(run, WorkflowAbsenceReason::RunNotFound),
+            CallRefusedAtApply::RunNotFound { target_id: run }
+        );
+        assert_eq!(
+            absence_refusal(run, WorkflowAbsenceReason::RunDroppedByRetention),
+            CallRefusedAtApply::RunDroppedByRetention { target_id: run }
+        );
+        assert_eq!(
+            absence_refusal(run, WorkflowAbsenceReason::RunNotFoundMayStillCommit),
+            CallRefusedAtApply::RunNotFoundMayStillCommit { target_id: run }
+        );
+    }
+}

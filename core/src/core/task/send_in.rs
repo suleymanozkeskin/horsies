@@ -1667,8 +1667,8 @@ pub use crate::broker::outbox::{
     app_outbox_insert_statement, held_caller_command_statement, AppliedCommandOutcome,
     BatchAppliedItem, CallAnswerOutcome, CallRefusedAtApply, CallerBatchOutcome,
     CallerCommandAnswerCode, CallerCommandKind, CallerSendOutcome, DeferredCallRecord,
-    DeferredCallStorage, OutboxError, OutcomeUnknowableReason, APP_OUTBOX_INSERT,
-    APP_OUTBOX_INSERT_COLUMNS, APP_OUTBOX_SCHEMA_DDL, APP_OUTBOX_TABLE,
-    CALLER_COMMAND_PAYLOAD_MAXIMUM, HELD_CALLER_COMMAND_COLUMNS, HELD_CALLER_COMMAND_INSERT,
-    SWEEP_MARK_CALLER_COMMANDS,
+    DeferredCallStorage, HeldSignalCallError, OutboxError, OutcomeUnknowableReason,
+    SignalRefusedAtApply, APP_OUTBOX_INSERT, APP_OUTBOX_INSERT_COLUMNS, APP_OUTBOX_SCHEMA_DDL,
+    APP_OUTBOX_TABLE, CALLER_COMMAND_PAYLOAD_MAXIMUM, HELD_CALLER_COMMAND_COLUMNS,
+    HELD_CALLER_COMMAND_INSERT, SWEEP_MARK_CALLER_COMMANDS,
 };

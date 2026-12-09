@@ -1,5 +1,6 @@
-//! Held workflow starts of a caller's transaction on the horsies database: a
-//! start (caller command kind 1) and a start batch (kind 6).
+//! Held workflow starts of a caller's transaction: a start (caller command
+//! kind 1) and a start batch (kind 6), as a held row on the horsies database
+//! or as an outbox row on a separate app database.
 //!
 //! A start takes the root start id lock and a key row that other writers can
 //! name, so it never runs in the caller's transaction: the call inserts one
@@ -9,8 +10,14 @@
 //! relay applies the row after the caller's commit, in one engine transaction
 //! (a batch all or none), and stores the answer that `call_answer` reads.
 //!
-//! This module holds the payload and answer forms of kinds 1 and 6 and the
-//! held write. It does not commit: the caller owns the transaction.
+//! On a separate app database, the call inserts one `horsies_app_outbox` row
+//! with the same payload under the shared call lock; the relay applies it on
+//! the horsies database, commits the answer there, then deletes the outbox row.
+//!
+//! This module holds the payload and answer forms of kinds 1 and 6, the held
+//! and outbox writes, and the clock read, range resolution and held insert
+//! that the held signal kinds share. It does not commit: the caller owns the
+//! transaction.
 
 #![deny(
     clippy::too_many_lines,
@@ -442,11 +449,11 @@ pub(crate) async fn start_in_caller_tx(
     let payload = encode_start_payload(item)?;
     let held = HeldWrite {
         command_id: item.workflow_run_id,
-        kind: HeldWorkflowKind::Start,
-        items: std::slice::from_ref(item),
+        kind: CallerCommandKind::WorkflowStart,
         payload: &payload,
     };
-    hold_workflow_command(tx, log, app_database, &held, deadline).await
+    let items = std::slice::from_ref(item);
+    hold_workflow_command(tx, log, app_database, &held, items, deadline).await
 }
 
 /// Holds a start batch of `1..=BATCH_ITEM_MAXIMUM` items in the caller's open
@@ -469,19 +476,17 @@ pub(crate) async fn start_batch_in_caller_tx(
     };
     let held = HeldWrite {
         command_id,
-        kind: HeldWorkflowKind::StartBatch,
-        items: &batch.items,
+        kind: CallerCommandKind::WorkflowStartBatch,
         payload: &payload,
     };
-    hold_workflow_command(tx, log, app_database, &held, deadline).await
+    hold_workflow_command(tx, log, app_database, &held, &batch.items, deadline).await
 }
 
-/// One held workflow command to write.
-struct HeldWrite<'a> {
-    command_id: Uuid,
-    kind: HeldWorkflowKind,
-    items: &'a [PreparedWorkflowStart],
-    payload: &'a [u8],
+/// One held caller command to write: its id, its kind and its payload.
+pub(super) struct HeldWrite<'a> {
+    pub command_id: Uuid,
+    pub kind: CallerCommandKind,
+    pub payload: &'a [u8],
 }
 
 async fn hold_workflow_command(
@@ -489,6 +494,7 @@ async fn hold_workflow_command(
     log: StatementLog,
     app_database: AppDatabaseName,
     held: &HeldWrite<'_>,
+    items: &[PreparedWorkflowStart],
     deadline: WorkDeadline,
 ) -> Result<HeldWorkflowCall, OutboxError> {
     if !is_client_uuid7(held.command_id) {
@@ -496,32 +502,82 @@ async fn hold_workflow_command(
             command_id: held.command_id,
         });
     }
-    check_items_at_clock(tx, log, held.items, deadline).await?;
-    let ranges = resolve_period_ranges(tx, log, held.items, deadline).await?;
-    let caller_transaction = insert_held_row(tx, log, held, &ranges, deadline).await?;
+    let _limit_bytes = check_items_at_clock(tx, log, items, deadline).await?;
+    let caller_transaction = admit_and_hold_starts(tx, log, held, items, deadline).await?;
     Ok(HeldWorkflowCall {
         call: DeferredCallRecord {
             app_database,
             storage: DeferredCallStorage::SameDbHeld,
-            kind: held.kind.command_kind(),
+            kind: held.kind,
             command_id: held.command_id,
-            run_entries: held
-                .items
-                .iter()
-                .map(|item| (item.workflow_run_id, item.retention_class_id))
-                .collect(),
+            run_entries: run_entries_of(items),
         },
         caller_transaction,
     })
 }
 
-/// The stored value limit and the client clock skew bound, at the database clock.
-async fn check_items_at_clock(
+/// The `(run id, retention class)` entries of the starts, in item order.
+pub(super) fn run_entries_of(items: &[PreparedWorkflowStart]) -> Vec<(Uuid, i16)> {
+    items
+        .iter()
+        .map(|item| (item.workflow_run_id, item.retention_class_id))
+        .collect()
+}
+
+/// Resolves the period ranges of the starts' run ids, then admits them and
+/// inserts the held row (with its relay notice) in one statement.
+pub(super) async fn admit_and_hold_starts(
     tx: &mut Transaction<'_>,
     log: StatementLog,
+    held: &HeldWrite<'_>,
     items: &[PreparedWorkflowStart],
     deadline: WorkDeadline,
-) -> Result<(), OutboxError> {
+) -> Result<CallerTransactionId, OutboxError> {
+    let ranges = match resolve_period_ranges(tx, log, &run_entries_of(items), deadline).await? {
+        EntryRanges::Resolved(ranges) => ranges,
+        EntryRanges::NoOpenRange {
+            entry_index,
+            retention_class_id,
+        } => {
+            return Err(StartWorkflowError::IdRangeNotOpen {
+                item_index: entry_index,
+                retention_class_id,
+                range_id: None,
+            }
+            .into())
+        }
+        EntryRanges::NotAWorkflowClass {
+            entry_index,
+            retention_class_id,
+        } => {
+            return Err(StartWorkflowError::RetentionClassNotRegistered {
+                item_index: entry_index,
+                retention_class_id,
+            }
+            .into())
+        }
+    };
+    match insert_held_row(tx, log, held, &ranges, deadline).await? {
+        HeldInsert::Inserted(caller_transaction) => Ok(caller_transaction),
+        HeldInsert::RangesNotOpen(not_open) => Err(range_not_open(items, &not_open)),
+    }
+}
+
+/// The registered stored value limit, at the database clock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StoredValueLimit {
+    /// The limit of `horsies_cluster_settings`, bounded by `STORED_VALUE_MAXIMUM`.
+    Registered { limit_bytes: usize },
+    /// No cluster settings row: no value can be checked.
+    NotRegistered,
+}
+
+/// The database clock and the registered stored value limit, in one read.
+pub(super) async fn read_clock_and_limit(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    deadline: WorkDeadline,
+) -> Result<(DateTime<Utc>, StoredValueLimit), OutboxError> {
     let rows = query_in(tx, log, &READ_CLOCK_AND_LIMIT.bind().finish(), deadline)
         .await
         .map_err(BrokerError::from)?;
@@ -530,11 +586,31 @@ async fn check_items_at_clock(
         column(&row, &READ_CLOCK_AND_LIMIT, "db_now").map_err(BrokerError::from)?;
     let limit: Option<i64> =
         column(&row, &READ_CLOCK_AND_LIMIT, "stored_value_limit").map_err(BrokerError::from)?;
-    let Some(limit) = limit else {
-        return Err(StartWorkflowError::ClusterSettingsNotRegistered.into());
-    };
     let maximum = usize::try_from(STORED_VALUE_MAXIMUM).unwrap_or(usize::MAX);
-    let limit_bytes = usize::try_from(limit).unwrap_or(maximum).min(maximum);
+    let limit = match limit {
+        Some(limit) => StoredValueLimit::Registered {
+            limit_bytes: usize::try_from(limit).unwrap_or(maximum).min(maximum),
+        },
+        None => StoredValueLimit::NotRegistered,
+    };
+    Ok((db_now, limit))
+}
+
+/// The stored value limit and the client clock skew bound, at the database
+/// clock. Returns the registered limit in bytes.
+pub(super) async fn check_items_at_clock(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    items: &[PreparedWorkflowStart],
+    deadline: WorkDeadline,
+) -> Result<usize, OutboxError> {
+    let (db_now, limit) = read_clock_and_limit(tx, log, deadline).await?;
+    let limit_bytes = match limit {
+        StoredValueLimit::Registered { limit_bytes } => limit_bytes,
+        StoredValueLimit::NotRegistered => {
+            return Err(StartWorkflowError::ClusterSettingsNotRegistered.into())
+        }
+    };
     let mut total_bytes: usize = 0;
     for (item_index, item) in items.iter().enumerate() {
         check_item(item_index, item, limit_bytes, db_now)?;
@@ -547,7 +623,7 @@ async fn check_items_at_clock(
             .into());
         }
     }
-    Ok(())
+    Ok(limit_bytes)
 }
 
 fn check_item(
@@ -585,19 +661,37 @@ fn check_item(
     Ok(())
 }
 
-/// The period ranges of the new run ids (sorted, distinct); a class that is
-/// not a workflow class, or a run id with no range, refuses the call.
-async fn resolve_period_ranges(
+/// The period ranges of `(id, retention class)` entries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum EntryRanges {
+    /// Every period-class entry has its range (sorted, distinct); a forever
+    /// class adds none.
+    Resolved(BTreeSet<i32>),
+    /// No range covers the entry's id in its period class yet.
+    NoOpenRange {
+        entry_index: usize,
+        retention_class_id: i16,
+    },
+    /// The entry's class is not a workflow class, or has no row.
+    NotAWorkflowClass {
+        entry_index: usize,
+        retention_class_id: i16,
+    },
+}
+
+/// Resolves the period ranges of the entries' ids in their workflow classes,
+/// in one read (no lock).
+pub(super) async fn resolve_period_ranges(
     tx: &mut Transaction<'_>,
     log: StatementLog,
-    items: &[PreparedWorkflowStart],
+    entries: &[(Uuid, i16)],
     deadline: WorkDeadline,
-) -> Result<BTreeSet<i32>, OutboxError> {
-    let indexes: Vec<i32> = (0..items.len())
+) -> Result<EntryRanges, OutboxError> {
+    let indexes: Vec<i32> = (0..entries.len())
         .map(|index| i32::try_from(index).unwrap_or(i32::MAX))
         .collect();
-    let classes: Vec<i16> = items.iter().map(|item| item.retention_class_id).collect();
-    let ids: Vec<Uuid> = items.iter().map(|item| item.workflow_run_id).collect();
+    let classes: Vec<i16> = entries.iter().map(|(_, class)| *class).collect();
+    let ids: Vec<Uuid> = entries.iter().map(|(id, _)| *id).collect();
     let statement = RESOLVE_WORKFLOW_RANGES
         .bind()
         .value(&indexes)
@@ -608,51 +702,57 @@ async fn resolve_period_ranges(
         .await
         .map_err(BrokerError::from)?;
     let mut ranges = BTreeSet::new();
-    for (item_index, row) in rows.iter().enumerate() {
+    for (entry_index, row) in rows.iter().enumerate() {
         let family: Option<i16> =
             column(row, &RESOLVE_WORKFLOW_RANGES, "family").map_err(BrokerError::from)?;
         let class_kind: Option<i16> =
             column(row, &RESOLVE_WORKFLOW_RANGES, "kind").map_err(BrokerError::from)?;
         let range_id: Option<i32> =
             column(row, &RESOLVE_WORKFLOW_RANGES, "range_id").map_err(BrokerError::from)?;
-        let retention_class_id = classes[item_index];
+        let retention_class_id = classes[entry_index];
         match (StartClass::of_row(family, class_kind), range_id) {
             (StartClass::Period, Some(range)) => {
                 let _new = ranges.insert(range);
             }
             (StartClass::Period, None) => {
-                return Err(StartWorkflowError::IdRangeNotOpen {
-                    item_index,
+                return Ok(EntryRanges::NoOpenRange {
+                    entry_index,
                     retention_class_id,
-                    range_id: None,
-                }
-                .into())
+                })
             }
             (StartClass::Forever, _) => {}
             (StartClass::NotAWorkflowClass, _) => {
-                return Err(StartWorkflowError::RetentionClassNotRegistered {
-                    item_index,
+                return Ok(EntryRanges::NotAWorkflowClass {
+                    entry_index,
                     retention_class_id,
-                }
-                .into())
+                })
             }
         }
     }
-    Ok(ranges)
+    Ok(EntryRanges::Resolved(ranges))
+}
+
+/// What the held insert did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum HeldInsert {
+    /// The row is written in the caller's transaction, with its notice.
+    Inserted(CallerTransactionId),
+    /// A range closed before the admission: nothing was written.
+    RangesNotOpen(Vec<i32>),
 }
 
 /// Admits the ranges (shared range locks), inserts the held row in state 1
 /// and owes the relay its doorbell notice, in one statement.
-async fn insert_held_row(
+pub(super) async fn insert_held_row(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     held: &HeldWrite<'_>,
     ranges: &BTreeSet<i32>,
     deadline: WorkDeadline,
-) -> Result<CallerTransactionId, OutboxError> {
+) -> Result<HeldInsert, OutboxError> {
     let range_ids: Vec<i32> = ranges.iter().copied().collect();
     let range_csv = format_range_ids_csv(&range_ids);
-    let kind_code = held.kind.command_kind().to_db_code();
+    let kind_code = held.kind.to_db_code();
     let statement = HELD_CALLER_COMMAND_INSERT
         .bind()
         .value(&held.command_id)
@@ -673,10 +773,13 @@ async fn insert_held_row(
     let caller_xid: i64 = column(&row, &HELD_CALLER_COMMAND_INSERT, "caller_transaction")
         .map_err(BrokerError::from)?;
     if inserted.is_some() {
-        return Ok(CallerTransactionId::from_i64(caller_xid));
+        return Ok(HeldInsert::Inserted(CallerTransactionId::from_i64(
+            caller_xid,
+        )));
     }
-    let not_open = parse_range_ids(not_open.as_deref().unwrap_or(""))?;
-    Err(range_not_open(held.items, &not_open))
+    Ok(HeldInsert::RangesNotOpen(parse_range_ids(
+        not_open.as_deref().unwrap_or(""),
+    )?))
 }
 
 /// The range ids of the admission's "not open" list.
@@ -702,6 +805,91 @@ fn range_not_open(items: &[PreparedWorkflowStart], not_open: &[i32]) -> OutboxEr
         range_id: not_open.first().copied(),
     }
     .into()
+}
+
+// ---------------------------------------------------------------------------
+// The outbox write on a separate app database
+// ---------------------------------------------------------------------------
+
+/// Writes one start as an outbox row of kind 1 in the caller's open
+/// transaction on a separate app database, under the shared call lock. The
+/// relay applies it on the horsies database after the commit; its command id
+/// is the new run's id.
+pub(crate) async fn outbox_start_in_tx(
+    app_tx: &mut Transaction<'_>,
+    log: StatementLog,
+    app_database: AppDatabaseName,
+    item: &PreparedWorkflowStart,
+    deadline: WorkDeadline,
+) -> Result<DeferredCallRecord, OutboxError> {
+    let payload = encode_start_payload(item)?;
+    let held = HeldWrite {
+        command_id: item.workflow_run_id,
+        kind: CallerCommandKind::WorkflowStart,
+        payload: &payload,
+    };
+    let entries = run_entries_of(std::slice::from_ref(item));
+    write_outbox_row(app_tx, log, app_database, &held, entries, deadline).await
+}
+
+/// Writes a start batch of `1..=BATCH_ITEM_MAXIMUM` items as one outbox row
+/// of kind 6 (the relay applies it all or none). The command id is
+/// `explicit_command_id`, else the first item's run id.
+pub(crate) async fn outbox_start_batch_in_tx(
+    app_tx: &mut Transaction<'_>,
+    log: StatementLog,
+    app_database: AppDatabaseName,
+    batch: &PreparedWorkflowStartBatch,
+    explicit_command_id: Option<Uuid>,
+    deadline: WorkDeadline,
+) -> Result<DeferredCallRecord, OutboxError> {
+    let payload = encode_start_batch_payload(batch)?;
+    let first = batch.items.first().map(|item| item.workflow_run_id);
+    let Some(command_id) = explicit_command_id.or(first) else {
+        return Err(
+            StartWorkflowError::Validation(WorkflowStartValidationError::BatchEmpty).into(),
+        );
+    };
+    let held = HeldWrite {
+        command_id,
+        kind: CallerCommandKind::WorkflowStartBatch,
+        payload: &payload,
+    };
+    let entries = run_entries_of(&batch.items);
+    write_outbox_row(app_tx, log, app_database, &held, entries, deadline).await
+}
+
+/// Inserts one outbox row of a held call kind on the app database and names
+/// the call for `call_answer_outbox`.
+pub(super) async fn write_outbox_row(
+    app_tx: &mut Transaction<'_>,
+    log: StatementLog,
+    app_database: AppDatabaseName,
+    held: &HeldWrite<'_>,
+    run_entries: Vec<(Uuid, i16)>,
+    deadline: WorkDeadline,
+) -> Result<DeferredCallRecord, OutboxError> {
+    if !is_client_uuid7(held.command_id) {
+        return Err(OutboxError::InvalidCommandId {
+            command_id: held.command_id,
+        });
+    }
+    super::insert_into_app_outbox(
+        app_tx,
+        log,
+        held.command_id,
+        held.kind,
+        held.payload,
+        deadline,
+    )
+    .await?;
+    Ok(DeferredCallRecord {
+        app_database,
+        storage: DeferredCallStorage::SeparateAppOutbox,
+        kind: held.kind,
+        command_id: held.command_id,
+        run_entries,
+    })
 }
 
 #[cfg(test)]

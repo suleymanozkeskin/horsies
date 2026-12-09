@@ -37,6 +37,7 @@ use crate::core::history::errors::HistoryError;
 use crate::core::history::outcomes::MaintenancePassReport;
 use crate::core::lifecycle::AttemptFence;
 use crate::core::task::options::RetryConfig;
+use crate::core::value_codec::ValueCodec;
 use crate::db::{CheckoutClass, CorePool, ParameterType, TypedStatement};
 use crate::log_targets::STALE_RUNNING_PASS;
 use crate::worker::relay::{relay_same_db_commands, RelayError, RelayPassReport};
@@ -658,6 +659,14 @@ pub enum ReaperPassError {
     Relay(#[from] RelayError),
 }
 
+/// What the relay step of a reaper pass uses besides the pool.
+#[derive(Clone, Copy)]
+pub struct ReaperRelayInputs<'a> {
+    /// The app's value codec: the relay decodes a held signal's values from
+    /// the call's synthetic root and encodes them for the receiving run.
+    pub codec: Option<&'a dyn ValueCodec>,
+}
+
 /// Executes one complete reaper pass combining:
 /// 1. Two-read monotonic worker death declaration ([`declare_stalled_workers_dead`])
 /// 2. Crash-resumable unreaped worker reaping ([`reap_unreaped_workers`]) — defaults
@@ -681,6 +690,7 @@ pub async fn run_reaper_pass(
     self_worker_id: Option<i32>,
     options: &ReaperPassOptions,
     release_hook: Option<&dyn DeadWorkerEntryReleaser>,
+    relay_inputs: ReaperRelayInputs<'_>,
 ) -> Result<ReaperPassReport, ReaperPassError> {
     let default_releaser = TaskEndDeadWorkerReleaser::default();
     let effective_hook: &dyn DeadWorkerEntryReleaser = release_hook.unwrap_or(&default_releaser);
@@ -738,7 +748,16 @@ pub async fn run_reaper_pass(
     let operational_sweep =
         sweep_operational_tables(main_pool, log, options.operational_sweep_batch).await?;
     let relay = if options.run_same_db_relay {
-        Some(relay_same_db_commands(main_pool, log, None, options.relay_batch).await?)
+        Some(
+            relay_same_db_commands(
+                main_pool,
+                log,
+                None,
+                relay_inputs.codec,
+                options.relay_batch,
+            )
+            .await?,
+        )
     } else {
         None
     };
@@ -930,6 +949,7 @@ mod dead_worker_releaser_tests {
             Some(fx.ids.worker_id),
             &opts,
             None,
+            ReaperRelayInputs { codec: None },
         )
         .await
         .unwrap();
@@ -945,6 +965,7 @@ mod dead_worker_releaser_tests {
             Some(fx.ids.worker_id),
             &opts,
             None,
+            ReaperRelayInputs { codec: None },
         )
         .await
         .unwrap();
@@ -1207,6 +1228,7 @@ mod dead_worker_releaser_tests {
             Some(peer.worker_id),
             &opts,
             None,
+            ReaperRelayInputs { codec: None },
         )
         .await
         .unwrap();
@@ -1220,6 +1242,7 @@ mod dead_worker_releaser_tests {
             Some(peer.worker_id),
             &opts,
             None,
+            ReaperRelayInputs { codec: None },
         )
         .await
         .unwrap();
@@ -1240,6 +1263,7 @@ mod dead_worker_releaser_tests {
             Some(peer.worker_id),
             &opts,
             None,
+            ReaperRelayInputs { codec: None },
         )
         .await
         .unwrap();

@@ -313,6 +313,7 @@ fn recorded_answer(
             workflow_run_id,
             signal_seq,
             limit,
+            ..
         } => RecordedSignalOrStart::StartedWithSignal {
             workflow_run_id,
             signal_seq,
@@ -343,7 +344,9 @@ fn recorded_refusal(refusal: SignalOrStartRefusal) -> RecordedSignalOrStartRefus
             workflow_run_id,
             window_ends_at,
         },
-        SignalOrStartRefusal::Signal(refusal) => RecordedSignalOrStartRefusal::Signal(refusal),
+        SignalOrStartRefusal::Signal { refusal, .. } => {
+            RecordedSignalOrStartRefusal::Signal(refusal)
+        }
     }
 }
 
