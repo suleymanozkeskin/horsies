@@ -156,7 +156,8 @@ async fn cancel_waiting_or_claimed_only_vs_include_running_policies() {
 }
 
 #[tokio::test]
-async fn fail_refuses_a_paused_and_an_active_run_and_fails_a_quarantined_run() {
+async fn a_paused_run_resumes_to_completion_and_a_fail_ends_a_quarantined_run_with_the_operator_cause(
+) {
     let mut h = GraphTestHarness::default_harness().await;
     h.on_task("t.a", |_| TaskHandlerOutcome::ok_json(&json!("ok")));
     h.register_builder("wf.main", 1, |_| {
@@ -176,12 +177,6 @@ async fn fail_refuses_a_paused_and_an_active_run_and_fails_a_quarantined_run() {
 
     let run_id = h.start_graph("wf.main", 1, br#"{}"#).await;
     let _ = h.pump_one_wake_up(None).await.expect("build wake-up");
-    assert!(matches!(
-        h.command(run_id, fail).await,
-        Err(CommandError::Refused(CommandRefusal::NotAllowedInState {
-            state: WorkflowRunState::Active
-        }))
-    ));
     h.command_applies(run_id, WorkflowRunCommandAction::Pause)
         .await;
     while h.pump_one_wake_up(None).await.is_some() {}
@@ -189,13 +184,6 @@ async fn fail_refuses_a_paused_and_an_active_run_and_fails_a_quarantined_run() {
         h.read_run(run_id, None).await.run.state,
         WorkflowRunState::Paused
     );
-    assert!(matches!(
-        h.command(run_id, fail).await,
-        Err(CommandError::Refused(CommandRefusal::NotAllowedInState {
-            state: WorkflowRunState::Paused
-        }))
-    ));
-
     // A fresh run completes cleanly after pause -> resume.
     h.command_applies(run_id, WorkflowRunCommandAction::Resume)
         .await;
@@ -221,6 +209,9 @@ async fn fail_refuses_a_paused_and_an_active_run_and_fails_a_quarantined_run() {
     let ended = h.read_run(quarantined, None).await;
     assert_eq!(ended.run.state, WorkflowRunState::Failed);
     assert!(ended.result_or_error.is_none());
+    let failure = ended.failure.expect("the stored error of the fail");
+    assert_eq!(failure.code, "FAILED_BY_OPERATOR");
+    assert_eq!(failure.message.as_deref(), Some("operator test"));
 
     h.teardown().await;
 }

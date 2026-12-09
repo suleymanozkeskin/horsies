@@ -82,6 +82,7 @@ use crate::workflow_engine::durable::replay::{
 use crate::workflow_engine::durable::segments::{
     commit_new_segment, NewSegmentError, NewSegmentRequest, SegmentTransitionOutcome,
 };
+use crate::workflow_engine::durable::step_definitions::{require_step_listed_in, StepDefinition};
 use crate::workflow_engine::durable::step_hooks::{
     open_steps_with_work, read_step_hook_plan_in, steps_ended_since,
 };
@@ -279,6 +280,7 @@ static LOOKUP_ATTEMPT_ROUTE: TypedStatement = TypedStatement::new(
 static LOOKUP_CHILD_WORKFLOW_VERSION: TypedStatement = TypedStatement::new(
     "durable_frontier_lookup_child_workflow",
     "SELECT \
+         wf.workflow_id, \
          wv.workflow_version_id, \
          wv.version, \
          wf.form, \
@@ -1043,6 +1045,18 @@ impl DurableContext {
                 });
             };
             let task_name_id: i32 = column(tn_row, &LOOKUP_TASK_DISPATCH_META, "task_name_id")?;
+            require_step_listed_in(
+                &mut tx,
+                self.log,
+                self.version_meta.workflow_version_id,
+                step_seq,
+                StepDefinition::Task {
+                    task_name_id,
+                    name: &req.task_name,
+                },
+                deadline,
+            )
+            .await?;
             let default_queue_id: Option<i16> =
                 column(tn_row, &LOOKUP_TASK_DISPATCH_META, "queue_id")?;
             let execution_mode: i16 = column(tn_row, &LOOKUP_TASK_DISPATCH_META, "execution_mode")?;
@@ -1653,6 +1667,20 @@ impl DurableContext {
                     ),
                 });
             };
+            let child_workflow_id: i32 =
+                column(crow, &LOOKUP_CHILD_WORKFLOW_VERSION, "workflow_id")?;
+            require_step_listed_in(
+                &mut tx,
+                self.log,
+                self.version_meta.workflow_version_id,
+                step_seq,
+                StepDefinition::Workflow {
+                    workflow_id: child_workflow_id,
+                    name: &req.workflow_name,
+                },
+                deadline,
+            )
+            .await?;
             let child_version_id: i32 =
                 column(crow, &LOOKUP_CHILD_WORKFLOW_VERSION, "workflow_version_id")?;
             let child_version_num: i16 = column(crow, &LOOKUP_CHILD_WORKFLOW_VERSION, "version")?;
@@ -3252,6 +3280,7 @@ impl DurableContext {
             .await?;
         let req = InlineStepRequest {
             workflow_run_id: self.begun.workflow_run_id,
+            workflow_version_id: self.version_meta.workflow_version_id,
             root_workflow_run_id: self.root_workflow_run_id,
             retention_class_id: self.begun.retention_class_id,
             worker_id: self.begun.worker_id,
@@ -3484,6 +3513,7 @@ impl DurableContext {
             .await?;
         let req = DatabaseStepRequest {
             workflow_run_id: self.begun.workflow_run_id,
+            workflow_version_id: self.version_meta.workflow_version_id,
             root_workflow_run_id: self.root_workflow_run_id,
             retention_class_id: self.begun.retention_class_id,
             worker_id: self.begun.worker_id,

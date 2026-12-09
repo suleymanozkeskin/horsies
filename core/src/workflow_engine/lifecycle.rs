@@ -53,7 +53,7 @@ use crate::workflow_engine::signals::{poke_notices, wait_for_replication};
 
 pub use crate::workflow_engine::quarantine::QuarantineId;
 pub(crate) use decide::{decide, CommandDecision, RunStanding};
-pub(crate) use record::{decode_command_event_data, CommandEventData};
+pub(crate) use record::{decode_command_event_data, sweep_mark_applies, CommandEventData};
 
 /// Who issues a command on a run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,7 +78,9 @@ pub enum WorkflowRunCommandAction {
     Resume,
     /// Lifts the named quarantine, if it is still the run's current one.
     Unblock { quarantine: QuarantineId },
-    /// Quarantined to ending, failed, with the policy for running steps.
+    /// Active, paused, quarantined or quarantined while paused to ending,
+    /// failed, with the policy for running steps. The run's stored error names
+    /// the fail command and its reason.
     Fail { running_steps: EndingTaskPolicy },
     /// Every open state to ending, cancelled, with the policy for running
     /// steps; an ending keeps its intended end and widens its policy.
@@ -98,7 +100,7 @@ pub struct WorkflowRunCommand {
 }
 
 /// The answer of a command.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CommandAnswer {
     /// This command changed the run; its operator command row committed with it.
     Applied { applied_at: DateTime<Utc> },
@@ -110,7 +112,7 @@ pub enum CommandAnswer {
 }
 
 /// A command that the run refuses; nothing is written.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CommandRefusal {
     /// The run's state does not allow the command.
     NotAllowedInState { state: WorkflowRunState },

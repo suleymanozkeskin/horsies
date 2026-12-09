@@ -822,3 +822,192 @@ async fn a_command_on_an_absent_run_answers_its_absence() {
     ));
     h.teardown().await;
 }
+
+/// The crash limit of the begins of these tests.
+const CRASH_LIMIT: i16 = 3;
+const CRASH_COUNT: &str =
+    "SELECT wake_up_crash_count::int8 FROM horsies_workflow_runs WHERE id = $1";
+
+/// Puts the crash count of `run` at the limit, then begins its due wake-up
+/// under the limit: the begin quarantines the run and runs nothing.
+async fn stop_at_the_crash_limit(h: &GraphTestHarness, run: Uuid) {
+    let client = crate::test_support::connect(h.db.url()).await;
+    let _updated = client
+        .execute(
+            "UPDATE horsies_workflow_runs SET wake_up_crash_count = $2, wake_up_placement = 2 \
+             WHERE id = $1",
+            &[&run, &CRASH_LIMIT],
+        )
+        .await
+        .expect("crash count at the limit");
+    let begun = h
+        .claim_and_begin_wake_up(Some(CRASH_LIMIT))
+        .await
+        .expect("a wake-up is due");
+    assert!(
+        matches!(begun, BeginWakeUpOutcome::QuarantinedAtCrashLimit { .. }),
+        "{begun:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_cancel_or_a_fail_of_a_run_stopped_at_the_crash_limit_sets_the_crash_count_to_0_and_its_ending_runs_to_the_end(
+) {
+    let h = harness().await;
+    let cases = [
+        (
+            WorkflowRunCommandAction::Cancel {
+                running_steps: STOP,
+            },
+            WorkflowRunState::Cancelled,
+        ),
+        (
+            WorkflowRunCommandAction::Fail {
+                running_steps: STOP,
+            },
+            WorkflowRunState::Failed,
+        ),
+    ];
+    for (action, end) in cases {
+        let run = h.start_graph("wf.main", 1, b"{}").await;
+        stop_at_the_crash_limit(&h, run).await;
+        assert_eq!(
+            h.read_run(run, None).await.run.state,
+            WorkflowRunState::Quarantined
+        );
+        h.command_applies(run, action).await;
+        assert_eq!(count(&h, CRASH_COUNT, run).await, 0, "{action:?}");
+        let (woken, _) = h
+            .pump_one_wake_up_under(None, Some(CRASH_LIMIT))
+            .await
+            .expect("the ending wake-up");
+        assert_eq!(woken, run);
+        assert_eq!(h.read_run(run, None).await.run.state, end, "{action:?}");
+    }
+
+    // Stopped at the crash limit while ending: a cancel returns the run to its
+    // ending, which runs under the limit and ends the run.
+    let run = h.start_graph("wf.main", 1, b"{}").await;
+    h.command_applies(
+        run,
+        WorkflowRunCommandAction::Cancel {
+            running_steps: FINISH,
+        },
+    )
+    .await;
+    stop_at_the_crash_limit(&h, run).await;
+    assert_eq!(
+        h.read_run(run, None).await.run.state,
+        WorkflowRunState::QuarantinedWhileEnding
+    );
+    h.command_applies(
+        run,
+        WorkflowRunCommandAction::Cancel {
+            running_steps: STOP,
+        },
+    )
+    .await;
+    assert_eq!(count(&h, CRASH_COUNT, run).await, 0);
+    let _ending = h
+        .pump_one_wake_up_under(None, Some(CRASH_LIMIT))
+        .await
+        .expect("the ending wake-up");
+    assert_eq!(
+        h.read_run(run, None).await.run.state,
+        WorkflowRunState::Cancelled
+    );
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_fail_ends_an_active_a_paused_and_a_quarantined_while_paused_run_with_the_fail_cause_as_its_stored_error(
+) {
+    let h = harness().await;
+    let active = h.start_graph("wf.main", 1, b"{}").await;
+    let _built = h.pump_one_wake_up(None).await.expect("build wake-up");
+    let paused = h.start_graph("wf.main", 1, b"{}").await;
+    h.command_applies(paused, WorkflowRunCommandAction::Pause)
+        .await;
+    while h.pump_one_wake_up(None).await.is_some() {}
+    let stopped = h.start_graph("wf.main", 1, b"{}").await;
+    h.command_applies(stopped, WorkflowRunCommandAction::Pause)
+        .await;
+    let _q = quarantine_by_wake_up(&h, stopped, QuarantineReason::RecordUnreadable).await;
+    assert_eq!(
+        h.read_run(stopped, None).await.run.state,
+        WorkflowRunState::QuarantinedWhilePaused
+    );
+    for run in [active, paused, stopped] {
+        h.command_applies(
+            run,
+            WorkflowRunCommandAction::Fail {
+                running_steps: STOP,
+            },
+        )
+        .await;
+        assert_eq!(
+            last_event(&h, run).await.code,
+            Some(WorkflowStateChangeCause::EndingByOperatorFail.to_db_code())
+        );
+    }
+    let _ = h.drive_until_quiescent(None, 30).await;
+    for run in [active, paused, stopped] {
+        let ended = h.read_run(run, None).await;
+        assert_eq!(ended.run.state, WorkflowRunState::Failed, "run {run}");
+        let failure = ended.failure.expect("the stored error of the fail");
+        assert_eq!(failure.code, "FAILED_BY_OPERATOR");
+        assert_eq!(failure.message.as_deref(), Some("operator test"));
+        assert_eq!(count(&h, QUARANTINE_ROWS, run).await, 0);
+    }
+    h.teardown().await;
+}
+
+const PLACE_HOLDER: &str = "SELECT count(*) FROM horsies_run_limit_places WHERE holder_id = $1";
+const LIMIT_WAITERS: &str = "SELECT count(*) FROM horsies_run_limit_waiters WHERE subject_id = $1";
+
+#[tokio::test]
+async fn a_paused_or_quarantined_limited_run_keeps_its_place_and_the_waiting_run_takes_it_at_its_end(
+) {
+    let h = harness().await;
+    let holder = start_limited(&h).await;
+    let waiter = start_limited(&h).await;
+    assert_eq!(count(&h, PLACE_HOLDER, holder).await, 1);
+    assert_eq!(count(&h, LIMIT_WAITERS, waiter).await, 1);
+
+    h.command_applies(holder, WorkflowRunCommandAction::Pause)
+        .await;
+    while h.pump_one_wake_up(None).await.is_some() {}
+    assert_eq!(count(&h, PLACE_HOLDER, holder).await, 1, "paused: kept");
+    assert_eq!(count(&h, LIMIT_WAITERS, waiter).await, 1);
+
+    h.command_applies(holder, WorkflowRunCommandAction::Resume)
+        .await;
+    let _q = quarantine_by_wake_up(&h, holder, QuarantineReason::GraphBuildRefused).await;
+    assert_eq!(
+        count(&h, PLACE_HOLDER, holder).await,
+        1,
+        "quarantined: kept"
+    );
+    assert_eq!(count(&h, LIMIT_WAITERS, waiter).await, 1);
+
+    h.command_applies(
+        holder,
+        WorkflowRunCommandAction::Cancel {
+            running_steps: STOP,
+        },
+    )
+    .await;
+    let _ = h.drive_until_quiescent(None, 30).await;
+    assert_eq!(
+        h.read_run(holder, None).await.run.state,
+        WorkflowRunState::Cancelled
+    );
+    assert_eq!(count(&h, PLACE_HOLDER, holder).await, 0);
+    assert_eq!(count(&h, LIMIT_WAITERS, waiter).await, 0);
+    assert_eq!(
+        h.read_run(waiter, None).await.run.state,
+        WorkflowRunState::Completed,
+        "the waiting run took the place and ran"
+    );
+    h.teardown().await;
+}

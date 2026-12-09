@@ -26,6 +26,7 @@ pub(crate) mod observed_definitions;
 pub mod recorded_calls;
 pub mod replay;
 pub mod segments;
+pub(crate) mod step_definitions;
 pub(crate) mod step_hooks;
 pub mod waits;
 

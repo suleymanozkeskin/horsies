@@ -2,7 +2,9 @@
 //!
 //! Provides:
 //! - [`cancel_task_run`]: operator (`TaskRunCancel`) and run-triggered
-//!   (`TaskRunCancelByRun`) cancellation across every queue state (`1..=7`):
+//!   (`TaskRunCancelByRun`) cancellation across every queue state (`1..=7`);
+//!   a step task run of a workflow run (origin 4) is refused with
+//!   [`CancelTaskRunOutcome::TaskRunIsStepOfWorkflowRun`] and nothing locked:
 //!   - states `1, 2, 4, 6, 7` end directly via `horsies_end_task_run`;
 //!   - state `3` (`Begun`) transitions atomically to state `5` (`StopRequested`),
 //!     recording `stop_cause` and `stop_requested_at`, and owes a cancel notice on
@@ -35,8 +37,8 @@ use crate::broker::terminalization::{
     TerminalizationError,
 };
 use crate::catalog::{AttemptEndedBy, RunEndKind};
-use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
 use crate::core::lifecycle::AttemptQueueState;
+use crate::core::task::info::TaskRunOrigin;
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, StatementFailure, Transaction, TypedStatement,
 };
@@ -53,11 +55,7 @@ pub use crate::broker::terminalization::{
 
 static PEEK_CANCEL_LOCKS: TypedStatement = TypedStatement::new(
     "lifecycle_peek_cancel_locks",
-    "SELECT \
-         CASE WHEN origin = 4 AND workflow_run_id IS NOT NULL \
-              THEN horsies_workflow_run_lock_key(workflow_run_id) \
-              ELSE NULL \
-         END AS wf_lock_key, \
+    "SELECT origin, workflow_run_id, \
          CASE WHEN run_limit_id IS NOT NULL AND limit_key_digest IS NOT NULL \
               THEN horsies_run_limit_lock_key(run_limit_id, limit_key_digest) \
               ELSE NULL \
@@ -65,12 +63,6 @@ static PEEK_CANCEL_LOCKS: TypedStatement = TypedStatement::new(
      FROM horsies_attempt_queue \
      WHERE task_run_id = $1",
     &[ParameterType::Uuid],
-);
-
-static ACQUIRE_SINGLE_WORKFLOW_SHARED_LOCK: TypedStatement = TypedStatement::new(
-    "lifecycle_acquire_workflow_shared_lock",
-    "SELECT pg_advisory_xact_lock_shared($1, $2)",
-    &[ParameterType::Int4, ParameterType::Int4],
 );
 
 static LOCK_ATTEMPT_FOR_CANCEL: TypedStatement = TypedStatement::new(
@@ -177,6 +169,9 @@ pub enum CancelTaskRunOutcome {
     },
     /// No live entry or end record exists for this `task_run_id`.
     TaskAbsent,
+    /// The task run is a step of a workflow run (origin 4): its commands go
+    /// through its workflow run. Nothing was locked or written.
+    TaskRunIsStepOfWorkflowRun { workflow_run_id: Uuid },
     /// Required `horsies_task_run_ends` leaf partition does not exist yet.
     MissingLeaf { leaf_name: String },
 }
@@ -204,9 +199,11 @@ impl From<RowDecodeError> for CancelTaskRunError {
 
 /// Cancels a task run according to its live state in `horsies_attempt_queue`.
 ///
-/// Acquires advisory locks in global lock order (`LOCK_NS_WORKFLOW_RUN` shared
-/// before `LOCK_NS_LIMIT_KEY` exclusive) prior to locking the queue row
-/// `FOR UPDATE`.
+/// A step task run of a workflow run (origin 4) is refused before any lock: it
+/// is cancelled through its workflow run. A hook task run (origins 5, 6) and a
+/// task run that a durable function sent (origin 7) cancel as plain task runs.
+/// A limited task run takes its limit key lock (`LOCK_NS_LIMIT_KEY`) before
+/// the queue row lock `FOR UPDATE`.
 pub async fn cancel_task_run(
     pool: &CorePool,
     log: StatementLog,
@@ -259,20 +256,41 @@ async fn cancel_task_run_in_tx(
     cause: CancelTaskRunCause,
     deadline: crate::db::WorkDeadline,
 ) -> Result<(CancelTaskRunOutcome, bool), CancelTaskRunError> {
-    // Step 1: Peek workflow/limit advisory lock keys before taking row locks.
+    // Step 1: read the entry with no lock (its origin and its limit facts never
+    // change). A step task run of a workflow run is refused before any lock;
+    // a limited task run takes its limit key lock before the entry lock.
     let peek_stmt = PEEK_CANCEL_LOCKS.bind().value(&task_run_id).finish();
     let peek_rows = query_in(tx, log, &peek_stmt, deadline).await?;
     if let Some(row) = peek_rows.first() {
-        let wf_key: Option<i32> = column(row, &PEEK_CANCEL_LOCKS, "wf_lock_key")?;
-        let limit_key: Option<i32> = column(row, &PEEK_CANCEL_LOCKS, "limit_lock_key")?;
-        if let Some(k) = wf_key {
-            let wf_stmt = ACQUIRE_SINGLE_WORKFLOW_SHARED_LOCK
-                .bind()
-                .value(&LOCK_NS_WORKFLOW_RUN)
-                .value(&k)
-                .finish();
-            let _ = query_in(tx, log, &wf_stmt, deadline).await?;
+        let origin_code: i16 = column(row, &PEEK_CANCEL_LOCKS, "origin")?;
+        let workflow_run_id: Option<Uuid> = column(row, &PEEK_CANCEL_LOCKS, "workflow_run_id")?;
+        let origin = TaskRunOrigin::from_db_code(origin_code).unwrap_or_else(|| {
+            panic!(
+                "task run {task_run_id}: entry origin {origin_code} is no task run origin, \
+                 outside the entry's CHECK"
+            )
+        });
+        match origin {
+            TaskRunOrigin::WorkflowStep => {
+                let workflow_run_id = workflow_run_id.unwrap_or_else(|| {
+                    panic!(
+                        "task run {task_run_id}: a step entry has no workflow run, \
+                         outside the entry's CHECK"
+                    )
+                });
+                return Ok((
+                    CancelTaskRunOutcome::TaskRunIsStepOfWorkflowRun { workflow_run_id },
+                    false,
+                ));
+            }
+            TaskRunOrigin::Send
+            | TaskRunOrigin::ScheduleFire
+            | TaskRunOrigin::Rerun
+            | TaskRunOrigin::StepHook
+            | TaskRunOrigin::RunHook
+            | TaskRunOrigin::SentByDurableFunction => {}
         }
+        let limit_key: Option<i32> = column(row, &PEEK_CANCEL_LOCKS, "limit_lock_key")?;
         if let Some(k) = limit_key {
             acquire_limit_key_locks(tx, log, &[k], deadline).await?;
         }

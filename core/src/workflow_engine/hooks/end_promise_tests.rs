@@ -398,6 +398,48 @@ async fn a_hook_task_run_is_cancelled_by_a_task_cancel_as_a_plain_task_run() {
     h.teardown().await;
 }
 
+#[tokio::test]
+async fn a_task_cancel_of_a_step_task_run_is_refused_with_its_workflow_run_and_changes_nothing() {
+    let h = harness().await;
+    let run = h.start_graph("wf.with_hooks", 1, b"{}").await;
+    let _built = h.pump_one_wake_up(None).await.expect("build wake-up");
+    let client = crate::test_support::connect(h.db.url()).await;
+    let step: Uuid = client
+        .query_one(
+            "SELECT task_run_id FROM horsies_attempt_queue WHERE workflow_run_id = $1 AND origin = 4",
+            &[&run],
+        )
+        .await
+        .expect("the step task run")
+        .get(0);
+    let refused = cancel_task_run(
+        &h.pool,
+        StatementLog::Off,
+        step,
+        Some(h.workflow_class_id),
+        CancelTaskRunCause::Operator,
+        None,
+    )
+    .await
+    .expect("cancel");
+    assert_eq!(
+        refused,
+        CancelTaskRunOutcome::TaskRunIsStepOfWorkflowRun {
+            workflow_run_id: run
+        }
+    );
+    let entry = "SELECT state::int8 FROM horsies_attempt_queue WHERE task_run_id = $1";
+    assert_eq!(
+        scalar(&h, entry, step).await,
+        1,
+        "the step entry still waits"
+    );
+    let ends = "SELECT count(*) FROM horsies_task_run_ends WHERE task_run_id = $1";
+    assert_eq!(scalar(&h, ends, step).await, 0, "no task run end");
+    assert_eq!(run_state_and_reason(&h, run).await, (1, None));
+    h.teardown().await;
+}
+
 /// Claims the due wake-up of `run` and begins it with the crash limit
 /// `crash_limit`.
 pub(super) async fn begin_at_crash_limit(h: &GraphTestHarness, run: Uuid, crash_limit: i16) {

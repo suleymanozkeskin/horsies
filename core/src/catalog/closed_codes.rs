@@ -1805,23 +1805,36 @@ impl WorkflowRunStateCode {
     /// Commands accepted by a workflow run in this state (form-specific commands
     /// such as `RequestEnd` and `MoveToVersion` apply to durable functions only).
     /// Pause only in active; resume in paused and quarantined while paused;
-    /// unblock in the three quarantined states; fail in quarantined only; request
-    /// end in active only; cancel in every open state.
+    /// unblock in the three quarantined states; fail in every state that allows
+    /// cancel and does not end yet (active, paused, quarantined, quarantined
+    /// while paused); request end in active only; move to version in active,
+    /// paused, quarantined and quarantined while paused; cancel in every open
+    /// state.
     pub const fn allowed_commands(self, is_durable_function: bool) -> &'static [WorkflowCommand] {
         match (self, is_durable_function) {
             (Self::Active, true) => &[
                 WorkflowCommand::Pause,
+                WorkflowCommand::Fail,
                 WorkflowCommand::Cancel,
                 WorkflowCommand::RequestEnd,
                 WorkflowCommand::MoveToVersion,
             ],
-            (Self::Active, false) => &[WorkflowCommand::Pause, WorkflowCommand::Cancel],
+            (Self::Active, false) => &[
+                WorkflowCommand::Pause,
+                WorkflowCommand::Fail,
+                WorkflowCommand::Cancel,
+            ],
             (Self::Paused, true) => &[
                 WorkflowCommand::Resume,
+                WorkflowCommand::Fail,
                 WorkflowCommand::Cancel,
                 WorkflowCommand::MoveToVersion,
             ],
-            (Self::Paused, false) => &[WorkflowCommand::Resume, WorkflowCommand::Cancel],
+            (Self::Paused, false) => &[
+                WorkflowCommand::Resume,
+                WorkflowCommand::Fail,
+                WorkflowCommand::Cancel,
+            ],
             (Self::Quarantined, true) => &[
                 WorkflowCommand::Unblock,
                 WorkflowCommand::Fail,
@@ -1836,12 +1849,14 @@ impl WorkflowRunStateCode {
             (Self::QuarantinedWhilePaused, true) => &[
                 WorkflowCommand::Unblock,
                 WorkflowCommand::Resume,
+                WorkflowCommand::Fail,
                 WorkflowCommand::Cancel,
                 WorkflowCommand::MoveToVersion,
             ],
             (Self::QuarantinedWhilePaused, false) => &[
                 WorkflowCommand::Unblock,
                 WorkflowCommand::Resume,
+                WorkflowCommand::Fail,
                 WorkflowCommand::Cancel,
             ],
             (Self::Ending, _) => &[WorkflowCommand::Cancel],

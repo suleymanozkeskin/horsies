@@ -512,7 +512,8 @@ async fn probe_command_id(
         }
         return Ok(CommandProbe::AlreadyApplied);
     }
-    if column::<bool>(&row, &PROBE_COMMAND_ID, "lost_to_retention")? {
+    let lost = column::<bool>(&row, &PROBE_COMMAND_ID, "lost_to_retention")?;
+    if lost && crate::workflow_engine::lifecycle::sweep_mark_applies(command.issuer) {
         return Ok(CommandProbe::LostToRetention {
             deleted_below: column(&row, &PROBE_COMMAND_ID, "deleted_below")?,
         });

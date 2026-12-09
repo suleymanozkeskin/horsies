@@ -225,7 +225,21 @@ pub(crate) struct WorkflowSpecConfig {
     pub(crate) published_value_names: Vec<String>,
     pub(crate) run_hooks: Vec<HookTargetSpec>,
     pub(crate) observed_definitions: Vec<WaitTarget>,
+    pub(crate) step_definitions: StepDefinitionList,
     pub(crate) run_deadline: crate::broker::registries::WorkflowRunDeadline,
+}
+
+/// The `step_definitions` that the harness registers for a durable function.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum StepDefinitionList {
+    /// Every task and database step task of the configuration, every graph,
+    /// and every durable function with no run limit other than the function
+    /// itself: a durable function of the harness may run any of them as a
+    /// step, and no limited durable function is a step target, so the lists
+    /// never close a run limit cycle.
+    EveryOtherDefinition,
+    /// Exactly these definitions.
+    Only(Vec<WaitTarget>),
 }
 
 impl WorkflowSpecConfig {
@@ -239,8 +253,16 @@ impl WorkflowSpecConfig {
             published_value_names: Vec::new(),
             run_hooks: Vec::new(),
             observed_definitions: Vec::new(),
+            step_definitions: StepDefinitionList::EveryOtherDefinition,
             run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
         }
+    }
+
+    /// Registers exactly `targets` as the version's `step_definitions` (a
+    /// durable function; a graph registers none).
+    pub(crate) fn with_step_definitions(mut self, targets: Vec<WaitTarget>) -> Self {
+        self.step_definitions = StepDefinitionList::Only(targets);
+        self
     }
 
     /// Declares the version's run deadline.
@@ -448,7 +470,31 @@ fn registration_request(
     let mut wf_decls: Vec<WorkflowDeclaration> = Vec::new();
     let mut seen_wf: HashMap<String, usize> = HashMap::new();
     let mut ver_decls: Vec<WorkflowVersionDeclaration> = Vec::new();
+    let every_task: Vec<WaitTarget> = tasks
+        .iter()
+        .map(|task| WaitTarget::Task(task.name.clone()))
+        .collect();
+    let every_workflow: Vec<String> = cfg
+        .workflows
+        .iter()
+        .filter(|wf| wf.form == WorkflowForm::Graph || wf.run_limit.is_none())
+        .map(|wf| wf.name.clone())
+        .collect();
     for wf in cfg.workflows {
+        let step_definitions = match (&wf.form, &wf.step_definitions) {
+            (WorkflowForm::Graph, _) => Vec::new(),
+            (WorkflowForm::DurableFunction, StepDefinitionList::Only(targets)) => targets.clone(),
+            (WorkflowForm::DurableFunction, StepDefinitionList::EveryOtherDefinition) => {
+                let mut every = every_task.clone();
+                let mut seen = std::collections::BTreeSet::new();
+                for name in every_workflow.iter().filter(|name| **name != wf.name) {
+                    if seen.insert(name.clone()) {
+                        every.push(WaitTarget::Workflow(name.clone()));
+                    }
+                }
+                every
+            }
+        };
         if let Some(&idx) = seen_wf.get(&wf.name) {
             for s in wf.signals {
                 if !wf_decls[idx].signals.iter().any(|x| x.name == s.name) {
@@ -478,7 +524,7 @@ fn registration_request(
             run_limit: wf.run_limit,
             run_deadline: wf.run_deadline,
             run_hooks: wf.run_hooks,
-            step_definitions: Vec::new(),
+            step_definitions,
             observed_definitions: wf.observed_definitions,
             sent_definitions: Vec::new(),
         });
@@ -684,6 +730,15 @@ impl GraphTestHarness {
         &self,
         codec: Option<&dyn ValueCodec>,
     ) -> Option<(Uuid, GraphWakeUpOutcome)> {
+        self.pump_one_wake_up_under(codec, None).await
+    }
+
+    /// Claims the one due wake-up and begins it under `crash_limit`; `None`
+    /// when no wake-up is due.
+    pub(crate) async fn claim_and_begin_wake_up(
+        &self,
+        crash_limit: Option<i16>,
+    ) -> Option<BeginWakeUpOutcome> {
         let claim_req = ClaimWakeUpsRequest {
             worker_id: self.ids.worker_id,
             routes: self.all_wake_up_routes(),
@@ -700,7 +755,38 @@ impl GraphTestHarness {
             worker_id: self.ids.worker_id,
             claim_generation: entry.claim_generation,
             served_version_ids: None,
-            crash_limit: None,
+            crash_limit,
+        };
+        Some(
+            begin_wake_up(&self.pool, StatementLog::Off, &begin_req)
+                .await
+                .expect("begin_wake_up"),
+        )
+    }
+
+    /// As [`Self::pump_one_wake_up`], with the begin under `crash_limit`.
+    pub(crate) async fn pump_one_wake_up_under(
+        &self,
+        codec: Option<&dyn ValueCodec>,
+        crash_limit: Option<i16>,
+    ) -> Option<(Uuid, GraphWakeUpOutcome)> {
+        let claim_req = ClaimWakeUpsRequest {
+            worker_id: self.ids.worker_id,
+            routes: self.all_wake_up_routes(),
+            limit: 1,
+            skipped_workflow_run_ids: SkippedWorkflowRunIds::none(),
+        };
+        let claimed = claim_wake_ups(&self.pool, StatementLog::Off, &claim_req)
+            .await
+            .expect("claim_wake_ups");
+        let entry = claimed.claimed.into_iter().next()?;
+        let begin_req = BeginWakeUpRequest {
+            workflow_run_id: entry.workflow_run_id,
+            retention_class_id: entry.retention_class_id,
+            worker_id: self.ids.worker_id,
+            claim_generation: entry.claim_generation,
+            served_version_ids: None,
+            crash_limit,
         };
         let begun = match begin_wake_up(&self.pool, StatementLog::Off, &begin_req)
             .await

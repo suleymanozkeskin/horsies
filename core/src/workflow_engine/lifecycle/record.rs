@@ -144,7 +144,8 @@ pub(crate) async fn probe_command_id_in(
             applied_at: column(&row, &PROBE_COMMAND_ID, "applied_at")?,
         });
     }
-    if column::<bool>(&row, &PROBE_COMMAND_ID, "lost_to_retention")? {
+    let lost = column::<bool>(&row, &PROBE_COMMAND_ID, "lost_to_retention")?;
+    if lost && sweep_mark_applies(command.issuer) {
         let deleted_below: Option<DateTime<Utc>> =
             column(&row, &PROBE_COMMAND_ID, "deleted_below")?;
         let deleted_below = deleted_below.unwrap_or_else(|| {
@@ -156,6 +157,20 @@ pub(crate) async fn probe_command_id_in(
         return Ok(CommandProbe::LostToRetention { deleted_below });
     }
     Ok(CommandProbe::NotRecorded)
+}
+
+/// Whether the operator command sweep mark can tell that a first copy of a
+/// command committed. A client-made command id holds its call time, so an id
+/// older than the mark may name a row that the sweep deleted. A recorded
+/// command's id is made from its run's id (the run's birth time) and its step
+/// number, and its step, written in the same transaction, is the proof of a
+/// first copy: a frontier made again reads its step and never reaches the
+/// probe, so the mark never applies to it. Pure.
+pub(crate) const fn sweep_mark_applies(issuer: CommandIssuer) -> bool {
+    match issuer {
+        CommandIssuer::Operator | CommandIssuer::TaskRun { .. } => true,
+        CommandIssuer::DurableRun { .. } => false,
+    }
 }
 
 /// Inserts the operator command row of an applied command (answer 1).

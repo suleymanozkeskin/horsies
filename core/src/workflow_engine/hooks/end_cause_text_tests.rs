@@ -25,7 +25,7 @@ use super::tests::{
 use crate::broker::core_rows::StatementLog;
 use crate::broker::expiry_and_orphans::run_deadline_pass;
 use crate::broker::registries::{HookTargetSpec, WorkflowForm};
-use crate::catalog::{EndingTaskPolicy, WorkflowStateChangeCause};
+use crate::catalog::{EndingTaskPolicy, WorkflowRunState, WorkflowStateChangeCause};
 use crate::workflow_engine::durable::{
     DurableBodyResult, DurableChildRequest, DurableContext, DurableTaskRequest,
 };
@@ -226,7 +226,50 @@ async fn a_run_that_an_operator_fails_gives_both_hook_targets_the_fail_command_a
         text["end_cause"],
         json!({"kind": "WORKFLOW_FAILURE", "code": "FAILED_BY_OPERATOR", "reason": "operator test"})
     );
-    assert_eq!(text["outcome"], json!({"kind": "NONE"}));
+    assert_eq!(
+        text["outcome"],
+        json!({"kind": "ERROR", "code": "FAILED_BY_OPERATOR", "message": "operator test"})
+    );
+    h.teardown().await;
+}
+
+/// The wake-ups that a one-node graph's ending takes at most.
+const ENDING_WAKE_UPS: usize = 4;
+
+#[tokio::test]
+async fn a_graph_run_that_an_operator_fails_gives_both_hook_targets_the_fail_cause_as_cause_and_outcome(
+) {
+    let mut h = harness().await;
+    h.register_builder("wf.with_hooks", 1, |_| {
+        Ok(one_task_graph(GraphTaskNodeSpec::new("t.a")))
+    });
+    let run = h.start_graph("wf.with_hooks", 1, b"{}").await;
+    let _built = h.pump_one_wake_up(None).await.expect("build wake-up");
+    let fail = WorkflowRunCommandAction::Fail {
+        running_steps: EndingTaskPolicy::IncludeRunning,
+    };
+    h.command_applies(run, fail).await;
+    for _ in 0..ENDING_WAKE_UPS {
+        if h.read_run(run, None).await.run.state == WorkflowRunState::Failed {
+            break;
+        }
+        let _woken = h.pump_one_wake_up(None).await.expect("the ending wake-up");
+    }
+    assert_eq!(
+        h.read_run(run, None).await.run.state,
+        WorkflowRunState::Failed
+    );
+    let text = hook_text(&h, run).await;
+    assert_eq!(text["end_kind"], "FAILED");
+    assert_eq!(
+        text["end_cause"],
+        json!({"kind": "WORKFLOW_FAILURE", "code": "FAILED_BY_OPERATOR", "reason": "operator test"})
+    );
+    assert_eq!(
+        text["outcome"],
+        json!({"kind": "ERROR", "code": "FAILED_BY_OPERATOR", "message": "operator test"}),
+        "the stored error of the run states the fail, never END_JOIN_NOT_MET"
+    );
     h.teardown().await;
 }
 

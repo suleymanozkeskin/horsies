@@ -20,6 +20,7 @@
 //! - Subsequent wake-ups replay the stored `horsies_workflow_run_step_outcomes`
 //!   verbatim without re-running the closure.
 
+use crate::workflow_engine::durable::step_definitions::{require_step_listed_on, StepDefinition};
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::time::{Duration, Instant};
@@ -164,6 +165,8 @@ impl Default for InlineStepConfig {
 #[derive(Debug, Clone)]
 pub struct InlineStepRequest {
     pub workflow_run_id: Uuid,
+    /// The version of the run: its `step_definitions` must list the task.
+    pub workflow_version_id: i32,
     pub root_workflow_run_id: Uuid,
     pub retention_class_id: i16,
     pub worker_id: i32,
@@ -332,6 +335,18 @@ where
     };
     let task_name_id: i32 = column(tn_row, &LOOKUP_TASK_NAME_META, "task_name_id")?;
     let options_id: i32 = column(tn_row, &LOOKUP_TASK_NAME_META, "options_id")?;
+    require_step_listed_on(
+        &mut conn,
+        log,
+        req.workflow_version_id,
+        req.step_seq,
+        StepDefinition::Task {
+            task_name_id,
+            name: &req.task_name,
+        },
+        deadline,
+    )
+    .await?;
     drop(conn);
 
     loop {

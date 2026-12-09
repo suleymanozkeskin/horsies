@@ -11,7 +11,9 @@
 //! list bounds the waits that the run limit order proves free of cycles, and
 //! its fix is a version that lists the definition. The check runs in the
 //! frontier transaction of a new recorded read and of a new wait with a change
-//! member; a replay reads its record and checks nothing again.
+//! member; a reply member observes the run that received the signal, so its
+//! receiver is checked the same way. A replay reads its record and checks
+//! nothing again.
 
 #![deny(
     clippy::too_many_lines,
@@ -179,6 +181,26 @@ pub(crate) async fn require_observed_target_in(
         WatchedFact::WorkflowRun { .. } => ObservedDefinition::Workflow { name: &name },
         WatchedFact::TaskRun { .. } => ObservedDefinition::Task { name: &name },
     };
+    require_observed_in(tx, log, workflow_version_id, step_seq, definition, deadline).await
+}
+
+/// Checks the definition of the run that received a signal whose reply a
+/// change member waits for. A receiver with no row is not checked, as for
+/// [`require_observed_target_in`].
+///
+/// Errors: as [`require_observed_in`].
+pub(crate) async fn require_observed_receiver_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    workflow_version_id: i32,
+    step_seq: i32,
+    receiver: WorkflowRunLocation,
+    deadline: WorkDeadline,
+) -> Result<(), DurableBodyError> {
+    let TargetName::Found(name) = workflow_name_of(tx, log, receiver, deadline).await? else {
+        return Ok(());
+    };
+    let definition = ObservedDefinition::Workflow { name: &name };
     require_observed_in(tx, log, workflow_version_id, step_seq, definition, deadline).await
 }
 

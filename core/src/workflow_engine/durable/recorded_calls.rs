@@ -1,6 +1,7 @@
 //! Recorded calls of a durable function to other runs: a send (step kind 18),
 //! a start (kind 19), a signal (kind 16), signal or start (kind 12), a read of
-//! another run (kind 11), the end request command (kind 7), and the reply to a
+//! another run (kind 11), the commands to another workflow run (kind 7: the end
+//! request, pause, resume, unblock, fail and cancel), and the reply to a
 //! received signal (kind 10).
 //!
 //! Each call records one step, written ended, in the frontier transaction that
@@ -53,10 +54,12 @@ use crate::workflow_engine::signals::{
     SignalSendAnswer, SignalSendError, SignalSendRequest, SignalSender,
 };
 
+mod command;
 mod read;
 mod send_start;
 mod signal_or_start;
 
+pub use command::RecordedWorkflowCommand;
 pub use read::{RecordedRead, RecordedReadRefusal, RecordedReadTarget, RecordedReadWhat};
 pub use send_start::{
     KeptUntil, RecordedLimit, RecordedRunRefusal, RecordedSend, RecordedStart, ReplayedRunState,
@@ -116,6 +119,8 @@ enum RecordedRefusalCode {
     SignalAlreadyReplied,
     EndRequestRefused,
     EndRequestTargetAbsent,
+    CommandRefused,
+    CommandTargetAbsent,
     KeyConflict,
     RunLimitFull,
     InputRefused,
@@ -136,6 +141,8 @@ impl RecordedRefusalCode {
             Self::SignalAlreadyReplied => "SIGNAL_ALREADY_REPLIED",
             Self::EndRequestRefused => "RECORDED_END_REQUEST_REFUSED",
             Self::EndRequestTargetAbsent => "RECORDED_END_REQUEST_TARGET_ABSENT",
+            Self::CommandRefused => "RECORDED_COMMAND_REFUSED",
+            Self::CommandTargetAbsent => "RECORDED_COMMAND_TARGET_ABSENT",
             Self::KeyConflict => "KEY_CONFLICT",
             Self::RunLimitFull => "RUN_LIMIT_FULL",
             Self::InputRefused => "STEP_INPUT_REFUSED",
@@ -998,7 +1005,8 @@ impl DurableContext {
     }
 
     /// The run rows of this run and of the command's target, in ascending id
-    /// order, as the first rows of the transaction; then this run's fence.
+    /// order, as the first rows of the transaction; then this run's fence. A
+    /// command that names this run itself locks its row once.
     async fn lock_run_rows_in_id_order(
         &self,
         tx: &mut Transaction<'_>,
@@ -1006,8 +1014,9 @@ impl DurableContext {
         deadline: WorkDeadline,
     ) -> Result<(), DurableBodyError> {
         let own = self.own_location();
-        let mut order = [own, target];
+        let mut order = vec![own, target];
         order.sort_by_key(|location| location.workflow_run_id);
+        order.dedup();
         for location in order {
             if location == own {
                 self.fence_with_run_locks(tx, &[], deadline).await?;

@@ -24,6 +24,8 @@
 mod apply;
 #[cfg(test)]
 mod calls_tests;
+#[cfg(test)]
+mod command_tests;
 mod end_request;
 #[cfg(test)]
 mod held_calls_tests;

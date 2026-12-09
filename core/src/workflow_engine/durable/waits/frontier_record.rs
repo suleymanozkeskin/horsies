@@ -27,7 +27,9 @@ use crate::workflow_engine::change_waiters::{
 use crate::workflow_engine::durable::frontier::{
     load_durable_run_row_in, read_clock_and_limit_in, DurableContext, DurableRunRow,
 };
-use crate::workflow_engine::durable::observed_definitions::require_observed_target_in;
+use crate::workflow_engine::durable::observed_definitions::{
+    require_observed_receiver_in, require_observed_target_in,
+};
 use crate::workflow_engine::durable::replay::{
     RecordedStepOutcomeRow, RecordedStepRow, ReplayDecision,
 };
@@ -248,6 +250,37 @@ impl DurableContext {
         Ok(run)
     }
 
+    /// Checks the run that a change member observes against the version's
+    /// `observed_definitions`: the watched run of an observe member, and the
+    /// receiver of the signal of a reply member. Other members observe no run.
+    async fn require_member_observed_in(
+        &self,
+        tx: &mut Transaction<'_>,
+        member: &WaitMember,
+        step_seq: i32,
+        deadline: WorkDeadline,
+    ) -> Result<(), DurableBodyError> {
+        let version = self.version_meta.workflow_version_id;
+        match member {
+            WaitMember::Change(ChangeOfMember::Observe { watched, .. }) => {
+                require_observed_target_in(tx, self.log, version, step_seq, *watched, deadline)
+                    .await
+            }
+            WaitMember::Change(ChangeOfMember::Reply(sent)) => {
+                require_observed_receiver_in(
+                    tx,
+                    self.log,
+                    version,
+                    step_seq,
+                    sent.receiver,
+                    deadline,
+                )
+                .await
+            }
+            WaitMember::Step(_) | WaitMember::Signal(_) => Ok(()),
+        }
+    }
+
     async fn record_new_wait_in_tx(
         &self,
         tx: &mut Transaction<'_>,
@@ -260,17 +293,8 @@ impl DurableContext {
             .await?;
         let (db_now, _) = read_clock_and_limit_in(tx, self.log, deadline).await?;
         for member in &plan.members {
-            if let WaitMember::Change(ChangeOfMember::Observe { watched, .. }) = member {
-                require_observed_target_in(
-                    tx,
-                    self.log,
-                    self.version_meta.workflow_version_id,
-                    step_seq,
-                    *watched,
-                    deadline,
-                )
+            self.require_member_observed_in(tx, member, step_seq, deadline)
                 .await?;
-            }
         }
         let stored =
             resolve_stored_members(tx, self.log, self.version_meta.workflow_id, plan, deadline)

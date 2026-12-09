@@ -9,7 +9,7 @@
 //! | pause | active | paused |
 //! | resume | paused / quarantined while paused | active / quarantined |
 //! | unblock (current quarantine) | quarantined / while paused / while ending | active / paused / ending |
-//! | fail (policy) | quarantined | ending, failed |
+//! | fail (policy) | active, paused, quarantined, quarantined while paused | ending, failed |
 //! | cancel (policy) | active, paused, quarantined, quarantined while paused | ending, cancelled |
 //! | cancel (policy) | ending / quarantined while ending | ending, intended end kept, policy widened |
 //!
@@ -393,17 +393,23 @@ fn decide_unblock(expected: QuarantineId, standing: &RunStanding) -> CommandDeci
 }
 
 fn decide_fail(policy: EndingTaskPolicy, standing: &RunStanding) -> CommandDecision {
-    match standing {
-        RunStanding::Quarantined(quarantine) => CommandDecision::Apply(Transition::EnterEnding {
+    let enter = |from| {
+        CommandDecision::Apply(Transition::EnterEnding {
             end: IntendedEnd::Failed,
             policy,
-            from: EndingSource::Quarantined(*quarantine),
-        }),
-        RunStanding::Active
-        | RunStanding::Paused
-        | RunStanding::QuarantinedWhilePaused(_)
-        | RunStanding::Ending { .. }
-        | RunStanding::QuarantinedWhileEnding { .. } => not_allowed(standing),
+            from,
+        })
+    };
+    match standing {
+        RunStanding::Active => enter(EndingSource::Active),
+        RunStanding::Paused => enter(EndingSource::Paused),
+        RunStanding::Quarantined(quarantine) => enter(EndingSource::Quarantined(*quarantine)),
+        RunStanding::QuarantinedWhilePaused(quarantine) => {
+            enter(EndingSource::QuarantinedWhilePaused(*quarantine))
+        }
+        RunStanding::Ending { .. } | RunStanding::QuarantinedWhileEnding { .. } => {
+            not_allowed(standing)
+        }
         RunStanding::Ended { state, ended_at } => ended(*state, *ended_at),
     }
 }

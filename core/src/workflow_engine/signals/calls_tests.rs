@@ -1226,7 +1226,7 @@ async fn a_recorded_send_of_a_task_that_is_not_registered_quarantines_the_run_an
         matches!(
             quarantined.outcome,
             DurableTurnOutcome::Quarantined {
-                reason: crate::catalog::QuarantineReason::StepStartDeploymentProblem,
+                reason: crate::catalog::QuarantineReason::SentRunNotInDefinitions,
                 ..
             }
         ),

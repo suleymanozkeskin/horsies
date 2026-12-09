@@ -10,9 +10,12 @@
 //!   did not commit leaves neither, and a replay reads the record and never
 //!   calls again.
 //! - Recorded refusals (the step ended failed): a key conflict, a full key of a
-//!   REFUSE run limit, an input that the call refuses. A deployment cause writes
-//!   no step and quarantines the run (STEP_START_DEPLOYMENT_PROBLEM). A range of
-//!   the new id that is not open defers the call to the next wake-up.
+//!   REFUSE run limit, an input that the call refuses. A target that is not
+//!   registered writes no step and quarantines the run
+//!   (SENT_RUN_NOT_IN_DEFINITIONS: the registry is the check of a sent run,
+//!   which makes no wait edge); another deployment cause writes no step and
+//!   quarantines the run (STEP_START_DEPLOYMENT_PROBLEM). A range of the new id
+//!   that is not open defers the call to the next wake-up.
 
 #![deny(
     clippy::too_many_lines,
@@ -273,6 +276,20 @@ pub(super) fn deployment_quarantine(step_seq: i32, call: &str, cause: &str) -> D
     DurableBodyError::Quarantine {
         reason: QuarantineReason::StepStartDeploymentProblem,
         detail: format!("step {step_seq}: {call}: {cause}"),
+    }
+}
+
+/// The quarantine of a recorded send or start whose target is not registered:
+/// no step is written, so an unblock after a deploy that registers the target
+/// makes the call again.
+pub(super) fn sent_run_not_in_definitions(
+    step_seq: i32,
+    call: &str,
+    target: &str,
+) -> DurableBodyError {
+    DurableBodyError::Quarantine {
+        reason: QuarantineReason::SentRunNotInDefinitions,
+        detail: format!("step {step_seq}: {call}: {target} is not registered"),
     }
 }
 
@@ -670,12 +687,16 @@ fn send_refusal(
         | SendTaskError::DeadlineNotAfterDueTime { .. }) => Ok(RecordedRunRefusal::InputRefused {
             cause: refused.to_string(),
         }),
+        SendTaskError::TaskNotRegistered { task_name, .. } => Err(sent_run_not_in_definitions(
+            step_seq,
+            "send",
+            &format!("the task {task_name:?}"),
+        )),
         deployment @ (SendTaskError::ClusterSettingsNotRegistered
         | SendTaskError::ValueOverRegisteredLimit { .. }
         | SendTaskError::BatchTooLarge { .. }
         | SendTaskError::ClientClockSkewTooLarge { .. }
         | SendTaskError::RetentionClassNotRegistered { .. }
-        | SendTaskError::TaskNotRegistered { .. }
         | SendTaskError::TaskNotQueued { .. }
         | SendTaskError::QueueNotRegistered { .. }
         | SendTaskError::QueueNotServedForTaskMode { .. }
@@ -695,6 +716,28 @@ fn send_refusal(
             .into())
         }
     }
+}
+
+/// The quarantine of a recorded start (or the start of a signal-or-start) of a
+/// workflow version that is not registered. Pure.
+fn start_target_not_registered(
+    step_seq: i32,
+    workflow_name: &str,
+    version: Option<i16>,
+) -> DurableBodyError {
+    let target = match version {
+        Some(version) => format!("the workflow {workflow_name:?} version {version}"),
+        None => format!("the workflow {workflow_name:?}"),
+    };
+    sent_run_not_in_definitions(step_seq, "start", &target)
+}
+
+/// The quarantine of a recorded start that met another deployment cause. Pure.
+fn start_deployment_quarantine(step_seq: i32, deployment: &StartWorkflowError) -> DurableBodyError {
+    let cause = deployment
+        .deploy_code()
+        .map_or_else(|| deployment.to_string(), |code| code.as_str().to_owned());
+    deployment_quarantine(step_seq, "start", &cause)
 }
 
 /// The recorded refusal of a start, or the error that ends the call unrecorded
@@ -745,21 +788,20 @@ pub(super) fn start_refusal(
                 cause: refused.to_string(),
             })
         }
+        StartWorkflowError::WorkflowVersionNotRegistered {
+            workflow_name,
+            version,
+            ..
+        } => Err(start_target_not_registered(step_seq, &workflow_name, version)),
         deployment @ (StartWorkflowError::ClusterSettingsNotRegistered
         | StartWorkflowError::ValueOverRegisteredLimit { .. }
         | StartWorkflowError::BatchTooLarge { .. }
         | StartWorkflowError::ClientClockSkewTooLarge { .. }
         | StartWorkflowError::RetentionClassNotRegistered { .. }
-        | StartWorkflowError::WorkflowVersionNotRegistered { .. }
         | StartWorkflowError::WakeUpRouteNotRegistered { .. }
-        | StartWorkflowError::RunLimitOfDefinitionDiffers { .. }) => Err(deployment_quarantine(
-            step_seq,
-            "start",
-            &deployment.deploy_code().map_or_else(
-                || deployment.to_string(),
-                |code| code.as_str().to_owned(),
-            ),
-        )),
+        | StartWorkflowError::RunLimitOfDefinitionDiffers { .. }) => {
+            Err(start_deployment_quarantine(step_seq, &deployment))
+        }
         StartWorkflowError::OutcomeUnknown { source, .. } => Err(BrokerError::from(source).into()),
         StartWorkflowError::Broker(broker) => Err(broker.into()),
         StartWorkflowError::WorkflowRunIdConflict { workflow_run_id } => {

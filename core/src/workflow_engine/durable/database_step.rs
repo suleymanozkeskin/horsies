@@ -24,6 +24,7 @@
 //!    `WAKE_UP_TIME_LIMIT` or unhandled interruption rolls back the entire
 //!    transaction (zero user SQL, zero step row, zero attempt row, zero code 22).
 
+use crate::workflow_engine::durable::step_definitions::{require_step_listed_on, StepDefinition};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -203,6 +204,8 @@ impl Default for DatabaseStepConfig {
 #[derive(Debug, Clone)]
 pub struct DatabaseStepRequest {
     pub workflow_run_id: Uuid,
+    /// The version of the run: its `step_definitions` must list the task.
+    pub workflow_version_id: i32,
     pub root_workflow_run_id: Uuid,
     pub retention_class_id: i16,
     pub worker_id: i32,
@@ -617,6 +620,18 @@ where
     };
     let task_name_id: i32 = column(tn_row, &LOOKUP_TASK_NAME_META, "task_name_id")?;
     let options_id: i32 = column(tn_row, &LOOKUP_TASK_NAME_META, "options_id")?;
+    require_step_listed_on(
+        &mut conn,
+        log,
+        req.workflow_version_id,
+        req.step_seq,
+        StepDefinition::Task {
+            task_name_id,
+            name: &req.task_name,
+        },
+        deadline,
+    )
+    .await?;
 
     // Begin Transaction C.
     let mut tx = conn

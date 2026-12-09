@@ -433,3 +433,82 @@ fn a_run_that_names_itself_as_the_target_commands_its_own_run() {
         id
     )));
 }
+
+#[test]
+fn a_fail_stores_its_cause_by_issuer_with_the_command_reason_as_the_message() {
+    let id = mint_workflow_id().expect("id");
+    let run = mint_workflow_id().expect("run");
+    let cases = [
+        (CommandIssuer::Operator, "FAILED_BY_OPERATOR"),
+        (
+            CommandIssuer::DurableRun {
+                workflow_run_id: run,
+                step_seq: 4,
+            },
+            "FAILED_BY_RUN",
+        ),
+        (CommandIssuer::TaskRun { task_run_id: run }, "FAILED_BY_RUN"),
+    ];
+    for (issuer, code) in cases {
+        let stored = super::transitions::fail_command_error(&command(issuer, "the reason", id));
+        let envelope = crate::workflow_engine::args_merge::decode_step_error_envelope(&stored)
+            .expect("an error envelope");
+        assert_eq!(envelope.code, code);
+        assert_eq!(envelope.message.as_deref(), Some("the reason"));
+        assert_eq!(envelope.data_stored, None);
+    }
+}
+
+#[test]
+fn only_a_client_made_command_id_meets_the_operator_command_sweep_mark() {
+    let run = mint_workflow_id().expect("run");
+    assert!(super::sweep_mark_applies(CommandIssuer::Operator));
+    assert!(super::sweep_mark_applies(CommandIssuer::TaskRun {
+        task_run_id: run
+    }));
+    assert!(!super::sweep_mark_applies(CommandIssuer::DurableRun {
+        workflow_run_id: run,
+        step_seq: 1,
+    }));
+}
+
+#[test]
+fn a_fail_moves_every_state_that_a_cancel_moves_into_ending_failed_and_refuses_an_ending() {
+    let q = quarantine(7);
+    let fail = WorkflowRunCommandAction::Fail {
+        running_steps: STOP,
+    };
+    let cases = [
+        (RunStanding::Active, EndingSource::Active),
+        (RunStanding::Paused, EndingSource::Paused),
+        (RunStanding::Quarantined(q), EndingSource::Quarantined(q)),
+        (
+            RunStanding::QuarantinedWhilePaused(q),
+            EndingSource::QuarantinedWhilePaused(q),
+        ),
+    ];
+    for (standing, from) in cases {
+        assert_eq!(
+            decide(fail, &standing),
+            CommandDecision::Apply(Transition::EnterEnding {
+                end: IntendedEnd::Failed,
+                policy: STOP,
+                from,
+            })
+        );
+    }
+    for standing in [
+        RunStanding::Ending { policy: FINISH },
+        RunStanding::QuarantinedWhileEnding {
+            quarantine: q,
+            policy: FINISH,
+        },
+    ] {
+        assert_eq!(
+            decide(fail, &standing),
+            CommandDecision::Refuse(CommandRefusal::NotAllowedInState {
+                state: standing.state()
+            })
+        );
+    }
+}

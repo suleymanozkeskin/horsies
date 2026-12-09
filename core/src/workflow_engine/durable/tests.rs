@@ -18,7 +18,7 @@ use crate::broker::registries::{
     register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration, RegisteredIds,
     RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, TaskDeclaration,
-    TaskKind, TaskOptionsSpec, WorkerIdentity, WorkflowDeclaration, WorkflowForm,
+    TaskKind, TaskOptionsSpec, WaitTarget, WorkerIdentity, WorkflowDeclaration, WorkflowForm,
     WorkflowVersionDeclaration,
 };
 use crate::broker::terminalization::{
@@ -58,6 +58,22 @@ CREATE OR REPLACE FUNCTION horsies_clock_timestamp() RETURNS timestamptz LANGUAG
 CREATE FUNCTION horsies_test_clock_advance(p_by interval) RETURNS timestamptz LANGUAGE sql AS $$ \
     UPDATE horsies_test_clock SET offset_by = offset_by + p_by WHERE only_row RETURNING now() + offset_by \
 $$;";
+
+/// The `step_definitions` of the children: every task of the fixture.
+fn task_steps() -> Vec<WaitTarget> {
+    ["work.echo", "work.inline", "work.db"]
+        .into_iter()
+        .map(|name| WaitTarget::Task(name.to_owned()))
+        .collect()
+}
+
+/// The `step_definitions` of `dur.parent`: every task and both children.
+fn parent_steps() -> Vec<WaitTarget> {
+    let mut steps = task_steps();
+    steps.push(WaitTarget::Workflow("dur.child".to_owned()));
+    steps.push(WaitTarget::Workflow("dur.child_limited".to_owned()));
+    steps
+}
 
 struct DurableFixture {
     db: TestDatabase,
@@ -192,7 +208,7 @@ impl DurableFixture {
                         run_limit: None,
                         run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
                         run_hooks: vec![],
-                        step_definitions: vec![],
+                        step_definitions: parent_steps(),
                         observed_definitions: vec![],
                         sent_definitions: vec![],
                     },
@@ -205,7 +221,7 @@ impl DurableFixture {
                         run_limit: None,
                         run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
                         run_hooks: vec![],
-                        step_definitions: vec![],
+                        step_definitions: parent_steps(),
                         observed_definitions: vec![],
                         sent_definitions: vec![],
                     },
@@ -218,7 +234,7 @@ impl DurableFixture {
                         run_limit: None,
                         run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
                         run_hooks: vec![],
-                        step_definitions: vec![],
+                        step_definitions: task_steps(),
                         observed_definitions: vec![],
                         sent_definitions: vec![],
                     },
@@ -234,7 +250,7 @@ impl DurableFixture {
                         }),
                         run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
                         run_hooks: vec![],
-                        step_definitions: vec![],
+                        step_definitions: task_steps(),
                         observed_definitions: vec![],
                         sent_definitions: vec![],
                     },
@@ -2105,4 +2121,143 @@ async fn durable_child_runs_cancel_vs_keep_running_depth_refuse_and_atomic_end_i
     .await
     .unwrap();
     assert!(matches!(rl2.outcome, DurableTurnOutcome::Completed { .. }));
+}
+
+#[tokio::test]
+async fn a_new_segment_moves_the_run_to_another_registered_version_and_one_to_an_unregistered_version_quarantines_it(
+) {
+    let fx = DurableFixture::new().await;
+    let moved = fx.start_parent(b"{}").await;
+    let b1 = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let r1 = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &b1,
+        &DurableRunOptions::default(),
+        |ctx| Box::pin(async move { ctx.new_segment(b"{\"round\":2}".to_vec(), Some(2)) }),
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(r1.outcome, DurableTurnOutcome::NewSegment { .. }),
+        "{:?}",
+        r1.outcome
+    );
+    let version: i16 = fx
+        .db
+        .client()
+        .query_one(
+            "SELECT v.version FROM horsies_workflow_runs r \
+             JOIN horsies_workflow_versions v ON v.workflow_version_id = r.workflow_version_id \
+             WHERE r.id = $1",
+            &[&moved],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(version, 2, "the run continues on version 2");
+
+    let refused = fx.start_parent(b"{}").await;
+    let b2 = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let r2 = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &b2,
+        &DurableRunOptions::default(),
+        |ctx| Box::pin(async move { ctx.new_segment(b"{\"round\":2}".to_vec(), Some(9)) }),
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(
+            r2.outcome,
+            DurableTurnOutcome::Quarantined {
+                reason: QuarantineReason::NewSegmentVersionNotRegistered,
+                ..
+            }
+        ),
+        "{:?}",
+        r2.outcome
+    );
+    assert_eq!(
+        fx.read_run_state_and_quarantine(refused).await,
+        (
+            3,
+            Some(QuarantineReason::NewSegmentVersionNotRegistered.to_db_code())
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_lost_inline_attempt_of_a_wake_up_that_wrote_no_end_quarantines_the_run_as_wake_up_end_not_recorded(
+) {
+    let fx = DurableFixture::new().await;
+    let run_id = fx.start_parent(b"{}").await;
+    let b1 = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let lost = tokio::time::timeout(
+        Duration::from_millis(500),
+        run_durable_wake_up(
+            Arc::clone(&fx.pool),
+            StatementLog::Off,
+            &b1,
+            &DurableRunOptions::default(),
+            |ctx| {
+                Box::pin(async move {
+                    let _out = ctx
+                        .inline_step(
+                            "work.inline",
+                            b"\"lost\"".to_vec(),
+                            InlineStepConfig::default(),
+                            &[],
+                            |_| async {
+                                tokio::time::sleep(Duration::from_secs(30)).await;
+                                Ok(b"\"never\"".to_vec())
+                            },
+                        )
+                        .await?;
+                    Ok(DurableBodyResult::Completed(b"null".to_vec()))
+                })
+            },
+        ),
+    )
+    .await;
+    assert!(lost.is_err(), "the wake-up stops inside its inline step");
+    // The wake-up entry goes back to waiting with no wake-up end written, as
+    // no release path does: the next begin closes the older wake-up with
+    // ended how 15.
+    fx.db
+        .client()
+        .execute(
+            "UPDATE horsies_wake_up_queue SET state = 1, worker_id = NULL, claim_generation = NULL, \
+             claimed_at = NULL, queue_stripe = NULL, cluster_stripe = NULL, due_at = now() \
+             WHERE workflow_run_id = $1",
+            &[&run_id],
+        )
+        .await
+        .unwrap();
+    let b2 = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let r2 = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &b2,
+        &DurableRunOptions::default(),
+        |_ctx| Box::pin(async move { panic!("a quarantined replay runs no code") }),
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(
+            r2.outcome,
+            DurableTurnOutcome::Quarantined {
+                reason: QuarantineReason::WakeUpEndNotRecorded,
+                ..
+            }
+        ),
+        "{:?}",
+        r2.outcome
+    );
+    assert_eq!(
+        fx.read_run_state_and_quarantine(run_id).await,
+        (3, Some(QuarantineReason::WakeUpEndNotRecorded.to_db_code()))
+    );
 }

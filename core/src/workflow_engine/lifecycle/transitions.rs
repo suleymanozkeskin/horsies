@@ -13,7 +13,9 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use super::decide::{QuarantineChange, QuarantineFacts, RunStanding, Transition, TransitionEvent};
+use super::decide::{
+    IntendedEnd, QuarantineChange, QuarantineFacts, RunStanding, Transition, TransitionEvent,
+};
 use super::record::{
     encode_command_event_data, insert_command_row_in, CommandEventData, OperatorCommandKind,
 };
@@ -24,10 +26,12 @@ use crate::broker::workflow_reads::{
     classify_absent_run_in, LeafPresence, WorkflowAbsenceReason, WorkflowRunLocation,
 };
 use crate::catalog::{
-    EndingTaskPolicy, PauseReason, QuarantineReason, WorkflowEventKind, WorkflowRunState,
+    EndingTaskPolicy, PauseReason, QuarantineReason, WorkflowEventKind, WorkflowFailureCause,
+    WorkflowRunState,
 };
 use crate::core::defaults::LOCK_NS_LIMIT_KEY;
 use crate::db::{ParameterType, Row, Transaction, TypedStatement, WorkDeadline};
+use crate::workflow_engine::args_merge::encode_step_error_envelope;
 use crate::workflow_engine::quarantine::QuarantineId;
 use crate::workflow_engine::signals::target_run::{
     arm_run_wake_in_tx, decode_target_run_facts, RunLimitHold, RunWake, TargetRunFacts,
@@ -167,12 +171,12 @@ const fn inbox_command(transition: &Transition, stored_policy: EndingTaskPolicy)
         Transition::Resume(_) => InboxCommand::Resume,
         Transition::Unblock { .. } => InboxCommand::Unblock,
         Transition::EnterEnding {
-            end: super::decide::IntendedEnd::Failed,
+            end: IntendedEnd::Failed,
             policy,
             ..
         } => InboxCommand::Fail(*policy),
         Transition::EnterEnding {
-            end: super::decide::IntendedEnd::Cancelled,
+            end: IntendedEnd::Cancelled,
             policy,
             ..
         }
@@ -469,18 +473,37 @@ pub(crate) struct Swapped {
     pub event_seq: i64,
 }
 
+/// One value of a compare-and-swap's SET list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SetValue {
+    /// A smallint code: a state, an intended end, a policy, a pause reason.
+    Code(i16),
+    /// The stored error of a run that a fail command fails.
+    StoredError(Vec<u8>),
+}
+
 /// The SET list of a transition's compare-and-swap and its values ($4 on;
 /// $1 is the run id, $2 its class, $3 the state that the swap expects).
-fn set_list(transition: &Transition, issuer: CommandIssuer) -> (String, Vec<i16>) {
+///
+/// A transition into ending sets the crash count to 0, as resume and unblock
+/// do: an ending runs no code of the run (a durable ending drains its steps
+/// without the body, a graph ending runs in the engine), so the crashes that
+/// the run's code caused never stop the ending. The crash limit still bounds
+/// the wake-ups of the ending itself. A fail stores the run's error: the fail
+/// command's cause and its reason.
+fn set_list(transition: &Transition, command: &WorkflowRunCommand) -> (String, Vec<SetValue>) {
     let lift_quarantine = "quarantine_reason = NULL, quarantine_detail = NULL, \
                            quarantine_event_seq = NULL, quarantine_xact_id = NULL";
-    let to = transition.state_after().to_db_code();
+    let to = SetValue::Code(transition.state_after().to_db_code());
     match transition {
         Transition::Pause => (
             "state = $4, pause_reason = $5, \
              pause_event_seq = nextval('horsies_workflow_run_event_seq')"
                 .to_owned(),
-            vec![to, pause_reason_of(issuer).to_db_code()],
+            vec![
+                to,
+                SetValue::Code(pause_reason_of(command.issuer).to_db_code()),
+            ],
         ),
         Transition::Resume(_) => (
             "state = $4, pause_reason = NULL, pause_event_seq = NULL, wake_up_crash_count = 0"
@@ -491,23 +514,53 @@ fn set_list(transition: &Transition, issuer: CommandIssuer) -> (String, Vec<i16>
             format!("state = $4, {lift_quarantine}, wake_up_crash_count = 0"),
             vec![to],
         ),
-        Transition::EnterEnding { end, policy, .. } => (
-            format!(
+        Transition::EnterEnding { end, policy, .. } => {
+            let enter = format!(
                 "state = $4, intended_end = $5, ending_started_at = horsies_now(), \
                  ending_task_policy = $6, pause_reason = NULL, pause_event_seq = NULL, \
-                 {lift_quarantine}, pending_version_id = NULL"
-            ),
-            vec![to, end.run_state().to_db_code(), policy.to_db_code()],
-        ),
+                 {lift_quarantine}, pending_version_id = NULL, wake_up_crash_count = 0"
+            );
+            let mut values = vec![
+                to,
+                SetValue::Code(end.run_state().to_db_code()),
+                SetValue::Code(policy.to_db_code()),
+            ];
+            match end {
+                IntendedEnd::Failed => {
+                    values.push(SetValue::StoredError(fail_command_error(command)));
+                    (format!("{enter}, result_or_error = $7"), values)
+                }
+                IntendedEnd::Cancelled => (enter, values),
+            }
+        }
         Transition::WidenEndingPolicy => (
             "state = $4, ending_task_policy = $5".to_owned(),
-            vec![to, EndingTaskPolicy::IncludeRunning.to_db_code()],
+            vec![
+                to,
+                SetValue::Code(EndingTaskPolicy::IncludeRunning.to_db_code()),
+            ],
         ),
         Transition::CancelQuarantineWhileEnding { policy, .. } => (
-            format!("state = $4, ending_task_policy = $5, {lift_quarantine}"),
-            vec![to, policy.to_db_code()],
+            format!(
+                "state = $4, ending_task_policy = $5, {lift_quarantine}, wake_up_crash_count = 0"
+            ),
+            vec![to, SetValue::Code(policy.to_db_code())],
         ),
     }
+}
+
+/// The stored error of a run that a fail command fails: the cause of the fail
+/// (`FAILED_BY_OPERATOR` or `FAILED_BY_RUN`) with the command's reason as its
+/// message, so the run's outcome states the same cause as its ending event.
+/// Pure.
+pub(crate) fn fail_command_error(command: &WorkflowRunCommand) -> Vec<u8> {
+    let cause = match command.issuer {
+        CommandIssuer::Operator => WorkflowFailureCause::FailedByOperator,
+        CommandIssuer::DurableRun { .. } | CommandIssuer::TaskRun { .. } => {
+            WorkflowFailureCause::FailedByRun
+        }
+    };
+    encode_step_error_envelope(cause.as_str(), Some(&command.operator_reason), None)
 }
 
 /// The pause reason of a pause by this issuer. Pure.
@@ -531,24 +584,30 @@ async fn compare_and_swap_in(
     transition: &Transition,
     deadline: WorkDeadline,
 ) -> Result<Swapped, BrokerError> {
-    let swap = swap_statement(transition, command.issuer, &target.leaves.run);
+    let swap = swap_statement(transition, command, &target.leaves.run);
     let from = transition.state_before().to_db_code();
     let mut types = vec![
         ParameterType::Uuid,
         ParameterType::Int2,
         ParameterType::Int2,
     ];
-    types.extend(swap.set_values.iter().map(|_| ParameterType::Int2));
     let mut values: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = vec![
         &command.target.workflow_run_id,
         &command.target.retention_class_id,
         &from,
     ];
-    values.extend(
-        swap.set_values
-            .iter()
-            .map(|v| v as &(dyn tokio_postgres::types::ToSql + Sync)),
-    );
+    for value in &swap.set_values {
+        match value {
+            SetValue::Code(code) => {
+                types.push(ParameterType::Int2);
+                values.push(code);
+            }
+            SetValue::StoredError(bytes) => {
+                types.push(ParameterType::Bytea);
+                values.push(bytes);
+            }
+        }
+    }
     match &swap.guard {
         SwapGuard::State => {}
         SwapGuard::StateAndQuarantine(seq) => {
@@ -590,13 +649,17 @@ enum SwapGuard {
 /// The compare-and-swap statement of a transition.
 struct SwapStatement {
     sql: String,
-    set_values: Vec<i16>,
+    set_values: Vec<SetValue>,
     guard: SwapGuard,
 }
 
 /// Builds the compare-and-swap of a transition on the run leaf. Pure.
-fn swap_statement(transition: &Transition, issuer: CommandIssuer, run_leaf: &str) -> SwapStatement {
-    let (set, set_values) = set_list(transition, issuer);
+fn swap_statement(
+    transition: &Transition,
+    command: &WorkflowRunCommand,
+    run_leaf: &str,
+) -> SwapStatement {
+    let (set, set_values) = set_list(transition, command);
     let guard = match transition {
         Transition::Unblock { quarantine, .. } => {
             SwapGuard::StateAndQuarantine(quarantine.id.event_seq())
