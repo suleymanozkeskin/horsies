@@ -1,0 +1,830 @@
+//! Deterministic replay cursor, pre-codec input digesting, divergence
+//! classification, and `record` / `patch` / `now` / `new_id` replay helpers
+//! for durable functions.
+//!
+//! Replay invariants:
+//! - Only steps in the active segment (`step_seq > segment_first_seq`) are
+//!   loaded into the cursor, bounding replay memory and CPU to `O(segment)`.
+//! - Every durable call advances `next_seq` strictly in sequence order:
+//!   - If a persisted step exists at `next_seq`, the cursor validates kind,
+//!     target identity (`DurableStepMetadata` / wait member list), and
+//!     pre-codec `input_digest`:
+//!     - Kind, target identity, patch ID, record name/subtype, or wait member
+//!       list mismatch -> [`QuarantineReason::JournalMismatch`] (`2`).
+//!     - Same kind and identity with different `input_digest` ->
+//!       [`QuarantineReason::StepInputChanged`] (`3`).
+//!   - If no persisted step exists at `next_seq`, the cursor enforces the
+//!     active segment's step ceiling (`max_steps_per_segment`, default `1,000`,
+//!     cap `10,000`) -> [`QuarantineReason::SegmentFull`] (`6`).
+//! - Once a suspension signal is armed, calling any further durable context
+//!   operation or returning normally without propagating the suspension
+//!   triggers [`QuarantineReason::DurableSuspendSwallowed`] (`12`).
+//! - Returning normally while unconsumed recorded steps remain in the active
+//!   segment triggers [`QuarantineReason::JournalMismatch`] (`2`).
+
+use std::collections::{BTreeMap, HashMap};
+
+use chrono::{DateTime, Utc};
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
+
+use crate::catalog::QuarantineReason;
+use crate::core::defaults::{DEFAULT_MAX_STEPS_PER_SEGMENT, MAX_STEPS_PER_SEGMENT_MAXIMUM};
+use crate::core::value_codec::{decode_stored_bytes, CodecContext, CodecRole, ValueCodec};
+use crate::workflow_engine::args_merge::decode_step_error_envelope;
+use crate::workflow_engine::durable::{
+    DurableRecordSubtype, DurableStepKind, DurableStepMetadata, DurableStepOutcome,
+    DurableStepState, DurableSuspendSignal,
+};
+use crate::workflow_engine::graph_runtime::GraphTimerTarget;
+
+const DURABLE_INPUT_DIGEST_DOMAIN: &[u8] = b"horsies:0.9:durable_input:v1";
+const DURABLE_SLEEP_DIGEST_DOMAIN: &[u8] = b"horsies:0.9:durable_sleep:v1";
+
+// ---------------------------------------------------------------------------
+// Pre-codec deterministic digests
+// ---------------------------------------------------------------------------
+
+/// Computes a domain-separated 128-bit UUID digest over a durable step's
+/// canonical plain input bytes BEFORE `ValueCodec` framing.
+pub fn compute_durable_input_digest(
+    kind: DurableStepKind,
+    identity: &str,
+    plain_bytes: &[u8],
+) -> Uuid {
+    let mut hasher = Sha256::new();
+    hasher.update(DURABLE_INPUT_DIGEST_DOMAIN);
+    hasher.update(kind.to_db_code().to_be_bytes());
+    let id_len = u32::try_from(identity.len()).unwrap_or(u32::MAX);
+    hasher.update(id_len.to_be_bytes());
+    hasher.update(identity.as_bytes());
+    let val_len = u64::try_from(plain_bytes.len()).unwrap_or(u64::MAX);
+    hasher.update(val_len.to_be_bytes());
+    hasher.update(plain_bytes);
+    let hash = hasher.finalize();
+    let mut bytes = [0_u8; 16];
+    bytes.copy_from_slice(&hash[..16]);
+    Uuid::from_bytes(bytes)
+}
+
+/// Computes a deterministic 128-bit digest for a durable `sleep` target.
+///
+/// Relative sleeps hash their duration in microseconds (never the wall-clock
+/// `now + duration`), so replaying `ctx.sleep(Duration::from_secs(60))` later
+/// produces the exact same digest.
+pub fn compute_sleep_input_digest(target: &GraphTimerTarget) -> Uuid {
+    let mut hasher = Sha256::new();
+    hasher.update(DURABLE_SLEEP_DIGEST_DOMAIN);
+    match *target {
+        GraphTimerTarget::AfterDuration { duration_micros } => {
+            hasher.update(b"after");
+            hasher.update(duration_micros.to_be_bytes());
+        }
+        GraphTimerTarget::Until(ts) => {
+            hasher.update(b"until");
+            hasher.update(ts.timestamp_micros().to_be_bytes());
+        }
+    }
+    let hash = hasher.finalize();
+    let mut bytes = [0_u8; 16];
+    bytes.copy_from_slice(&hash[..16]);
+    Uuid::from_bytes(bytes)
+}
+
+// ---------------------------------------------------------------------------
+// Canonical value codecs for `patch`, `now`, and `new_id`
+// ---------------------------------------------------------------------------
+
+/// Canonical plain payload for a recorded `patch(patch_id)` boolean decision.
+pub fn encode_patch_decision(enabled: bool) -> Vec<u8> {
+    if enabled {
+        b"true".to_vec()
+    } else {
+        b"false".to_vec()
+    }
+}
+
+/// Decodes a recorded `patch(patch_id)` boolean decision.
+pub fn decode_patch_decision(plain_bytes: &[u8]) -> Option<bool> {
+    match plain_bytes {
+        b"true" => Some(true),
+        b"false" => Some(false),
+        _ => None,
+    }
+}
+
+/// Canonical plain payload for a recorded `now()` UTC timestamp (microseconds).
+pub fn encode_recorded_now(ts: DateTime<Utc>) -> Vec<u8> {
+    ts.timestamp_micros().to_string().into_bytes()
+}
+
+/// Decodes a recorded `now()` UTC timestamp.
+pub fn decode_recorded_now(plain_bytes: &[u8]) -> Option<DateTime<Utc>> {
+    let text = std::str::from_utf8(plain_bytes).ok()?;
+    let micros: i64 = text.parse().ok()?;
+    DateTime::<Utc>::from_timestamp_micros(micros)
+}
+
+/// Canonical plain payload for a recorded `new_id()` UUID.
+pub fn encode_recorded_id(id: Uuid) -> Vec<u8> {
+    id.hyphenated().to_string().into_bytes()
+}
+
+/// Decodes a recorded `new_id()` UUID.
+pub fn decode_recorded_id(plain_bytes: &[u8]) -> Option<Uuid> {
+    let text = std::str::from_utf8(plain_bytes).ok()?;
+    Uuid::parse_str(text).ok()
+}
+
+// ---------------------------------------------------------------------------
+// Loaded active-segment step & outcome rows
+// ---------------------------------------------------------------------------
+
+/// Persisted row loaded from `horsies_workflow_run_steps_<leaf>` for the active
+/// segment (`step_seq > segment_first_seq`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordedStepRow {
+    pub step_seq: i32,
+    pub kind: DurableStepKind,
+    pub state: DurableStepState,
+    pub segment: i32,
+    pub task_run_id: Option<Uuid>,
+    pub child_workflow_run_id: Option<Uuid>,
+    pub input_digest: Option<Uuid>,
+    pub due_at: Option<DateTime<Utc>>,
+    pub started_at: Option<DateTime<Utc>>,
+    pub ended_at: Option<DateTime<Utc>>,
+    pub ended_rank: Option<i32>,
+    pub wait_member_step_seqs: Option<Vec<i32>>,
+    pub remaining_members: Option<i32>,
+    pub inline_attempt_claimed_at: Option<DateTime<Utc>>,
+    pub inline_attempt_began_at: Option<DateTime<Utc>>,
+    pub inline_attempt_claim_generation: Option<i64>,
+    pub metadata: Option<DurableStepMetadata>,
+}
+
+/// Persisted outcome row loaded from `horsies_workflow_run_step_outcomes_<leaf>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordedStepOutcomeRow {
+    pub step_seq: i32,
+    pub outcome_kind: i16,
+    pub error_code_id: Option<i32>,
+    pub error_code: Option<String>,
+    pub envelope: Option<Vec<u8>>,
+    pub signal_seq: Option<i64>,
+}
+
+// ---------------------------------------------------------------------------
+// Replay operation descriptors & mismatch diagnostics
+// ---------------------------------------------------------------------------
+
+/// Operation descriptor presented to [`ReplayCursor::advance`] by each durable
+/// context call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DurableReplayOp {
+    TaskStep {
+        task_name: String,
+        input_digest: Uuid,
+    },
+    ChildWorkflow {
+        workflow_name: String,
+        version: Option<i16>,
+        input_digest: Uuid,
+    },
+    Sleep {
+        input_digest: Uuid,
+    },
+    InlineStep {
+        task_name: String,
+        input_digest: Uuid,
+    },
+    DatabaseStep {
+        task_name: String,
+        input_digest: Uuid,
+    },
+    Record {
+        name: String,
+    },
+    Patch {
+        patch_id: String,
+    },
+    Now,
+    NewId,
+    Publish {
+        name: String,
+        input_digest: Uuid,
+    },
+    StopSteps {
+        member_step_seqs: Vec<i32>,
+    },
+    /// Extensible replay slots for multi-member waits, signal operations, and
+    /// recorded cross-run calls.
+    WaitFirst {
+        input_digest: Uuid,
+    },
+    WaitAll {
+        input_digest: Uuid,
+    },
+    RecordedCall {
+        kind: DurableStepKind,
+        target: String,
+        input_digest: Option<Uuid>,
+    },
+}
+
+impl DurableReplayOp {
+    pub const fn step_kind(&self) -> DurableStepKind {
+        match self {
+            Self::TaskStep { .. } => DurableStepKind::QueuedTask,
+            Self::ChildWorkflow { .. } => DurableStepKind::ChildWorkflow,
+            Self::Sleep { .. } => DurableStepKind::Sleep,
+            Self::InlineStep { .. } => DurableStepKind::InlineTask,
+            Self::DatabaseStep { .. } => DurableStepKind::DatabaseTask,
+            Self::Record { .. } | Self::Patch { .. } | Self::Now | Self::NewId => {
+                DurableStepKind::RecordedValue
+            }
+            Self::Publish { .. } => DurableStepKind::PublishedValue,
+            Self::StopSteps { .. } => DurableStepKind::StopSteps,
+            Self::WaitFirst { .. } => DurableStepKind::WaitFirst,
+            Self::WaitAll { .. } => DurableStepKind::WaitAll,
+            Self::RecordedCall { kind, .. } => *kind,
+        }
+    }
+}
+
+/// Outcome of advancing [`ReplayCursor`] by one durable call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReplayDecision {
+    /// Matched the persisted step at `step.step_seq`; do NOT re-execute side effects.
+    Replayed(Box<RecordedStepRow>),
+    /// Past the recorded frontier; execute live and persist at `step_seq`.
+    NewStep { step_seq: i32 },
+}
+
+/// Replay invariant violation requiring quarantine of the workflow run.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("durable replay violation at step {step_seq} ({reason:?}): {detail}")]
+pub struct ReplayMismatch {
+    pub reason: QuarantineReason,
+    pub step_seq: i32,
+    pub detail: String,
+}
+
+// ---------------------------------------------------------------------------
+// Deterministic active-segment ReplayCursor
+// ---------------------------------------------------------------------------
+
+/// Active-segment step-by-step replay cursor for one durable function wake-up.
+#[derive(Debug, Clone)]
+pub struct ReplayCursor {
+    segment: i32,
+    segment_first_seq: i32,
+    next_seq: i32,
+    max_steps_per_segment: i32,
+    recorded_steps: BTreeMap<i32, RecordedStepRow>,
+    recorded_outcomes: HashMap<i32, RecordedStepOutcomeRow>,
+    armed_suspend: Option<DurableSuspendSignal>,
+    new_steps_recorded: i32,
+}
+
+impl ReplayCursor {
+    /// Creates a cursor over active-segment rows (`step_seq > segment_first_seq`).
+    pub fn new(
+        segment: i32,
+        segment_first_seq: i32,
+        max_steps_per_segment: Option<i32>,
+        steps: Vec<RecordedStepRow>,
+        outcomes: Vec<RecordedStepOutcomeRow>,
+    ) -> Self {
+        let cap = max_steps_per_segment
+            .unwrap_or(DEFAULT_MAX_STEPS_PER_SEGMENT as i32)
+            .clamp(1, MAX_STEPS_PER_SEGMENT_MAXIMUM as i32);
+        let mut recorded_steps = BTreeMap::new();
+        for step in steps {
+            if step.step_seq > segment_first_seq {
+                recorded_steps.insert(step.step_seq, step);
+            }
+        }
+        let mut recorded_outcomes = HashMap::with_capacity(outcomes.len());
+        for outcome in outcomes {
+            if outcome.step_seq > segment_first_seq {
+                recorded_outcomes.insert(outcome.step_seq, outcome);
+            }
+        }
+        Self {
+            segment,
+            segment_first_seq,
+            next_seq: segment_first_seq.saturating_add(1),
+            max_steps_per_segment: cap,
+            recorded_steps,
+            recorded_outcomes,
+            armed_suspend: None,
+            new_steps_recorded: 0,
+        }
+    }
+
+    pub const fn segment(&self) -> i32 {
+        self.segment
+    }
+
+    pub const fn segment_first_seq(&self) -> i32 {
+        self.segment_first_seq
+    }
+
+    pub const fn next_seq(&self) -> i32 {
+        self.next_seq
+    }
+
+    pub const fn max_steps_per_segment(&self) -> i32 {
+        self.max_steps_per_segment
+    }
+
+    /// Number of active-segment steps currently loaded in the cursor.
+    pub fn loaded_step_count(&self) -> usize {
+        self.recorded_steps.len()
+    }
+
+    /// Number of steps persisted in the active segment (replayed + newly written).
+    pub fn segment_steps_used(&self) -> i32 {
+        let highest_recorded = self
+            .recorded_steps
+            .keys()
+            .next_back()
+            .copied()
+            .unwrap_or(self.segment_first_seq);
+        highest_recorded.saturating_sub(self.segment_first_seq)
+    }
+
+    /// Remaining step capacity in the active segment before `SEGMENT_FULL`.
+    pub fn segment_steps_left(&self) -> i32 {
+        self.max_steps_per_segment
+            .saturating_sub(self.segment_steps_used())
+            .max(0)
+    }
+
+    /// Highest persisted step sequence in the active segment (or `segment_first_seq`
+    /// if no step has been written in this segment yet).
+    pub fn last_recorded_seq(&self) -> i32 {
+        self.recorded_steps
+            .keys()
+            .next_back()
+            .copied()
+            .unwrap_or(self.segment_first_seq)
+    }
+
+    pub const fn new_steps_recorded(&self) -> i32 {
+        self.new_steps_recorded
+    }
+
+    /// Looks up a step row in the active segment by sequence number.
+    pub fn step(&self, step_seq: i32) -> Option<&RecordedStepRow> {
+        self.recorded_steps.get(&step_seq)
+    }
+
+    /// Iterates over all loaded steps in the active segment in sequence order.
+    pub fn steps(&self) -> impl Iterator<Item = &RecordedStepRow> {
+        self.recorded_steps.values()
+    }
+
+    /// Looks up a raw step outcome row in the active segment.
+    pub fn raw_outcome(&self, step_seq: i32) -> Option<&RecordedStepOutcomeRow> {
+        self.recorded_outcomes.get(&step_seq)
+    }
+
+    /// Returns the currently armed suspend signal, if any.
+    pub fn armed_suspend(&self) -> Option<&DurableSuspendSignal> {
+        self.armed_suspend.as_ref()
+    }
+
+    /// Arms a suspension signal; any subsequent durable call or normal body
+    /// return will be detected as `DURABLE_SUSPEND_SWALLOWED`.
+    pub fn arm_suspend(&mut self, signal: DurableSuspendSignal) {
+        self.armed_suspend = Some(signal);
+    }
+
+    /// Verifies that no suspension signal was previously armed and swallowed.
+    pub fn guard_not_suspended(&self) -> Result<(), ReplayMismatch> {
+        if let Some(sig) = &self.armed_suspend {
+            return Err(ReplayMismatch {
+                reason: QuarantineReason::DurableSuspendSwallowed,
+                step_seq: sig.step_seq,
+                detail: format!(
+                    "durable function swallowed suspend signal from step {} ({:?}) and continued calling context methods",
+                    sig.step_seq, sig.reason
+                ),
+            });
+        }
+        Ok(())
+    }
+
+    /// Advances the cursor for the next live durable operation.
+    pub fn advance(&mut self, op: &DurableReplayOp) -> Result<ReplayDecision, ReplayMismatch> {
+        self.guard_not_suspended()?;
+
+        let seq = self.next_seq;
+        if let Some(recorded) = self.recorded_steps.get(&seq) {
+            verify_replay_match(seq, op, recorded)?;
+            self.next_seq = seq.saturating_add(1);
+            return Ok(ReplayDecision::Replayed(Box::new(recorded.clone())));
+        }
+
+        // New live step beyond the recorded journal: check segment step cap.
+        let steps_in_segment = seq.saturating_sub(self.segment_first_seq);
+        if steps_in_segment > self.max_steps_per_segment {
+            return Err(ReplayMismatch {
+                reason: QuarantineReason::SegmentFull,
+                step_seq: seq,
+                detail: format!(
+                    "segment {} reached its step limit of {} without calling new_segment",
+                    self.segment, self.max_steps_per_segment
+                ),
+            });
+        }
+
+        self.next_seq = seq.saturating_add(1);
+        Ok(ReplayDecision::NewStep { step_seq: seq })
+    }
+
+    /// Records a newly persisted step (and optional outcome) into the in-memory
+    /// cursor view so subsequent operations in the same wake-up see it.
+    pub fn register_persisted_step(
+        &mut self,
+        step: RecordedStepRow,
+        outcome: Option<RecordedStepOutcomeRow>,
+    ) {
+        let seq = step.step_seq;
+        self.recorded_steps.insert(seq, step);
+        if let Some(out) = outcome {
+            self.recorded_outcomes.insert(seq, out);
+        }
+        self.new_steps_recorded = self.new_steps_recorded.saturating_add(1);
+    }
+
+    /// Updates an existing in-memory step row (for example after an inline step
+    /// or `stop_steps` transitions from `Started` to an ended state).
+    pub fn update_step_state(
+        &mut self,
+        step_seq: i32,
+        new_state: DurableStepState,
+        ended_at: Option<DateTime<Utc>>,
+        ended_rank: Option<i32>,
+        outcome: Option<RecordedStepOutcomeRow>,
+    ) {
+        if let Some(step) = self.recorded_steps.get_mut(&step_seq) {
+            step.state = new_state;
+            step.ended_at = ended_at;
+            step.ended_rank = ended_rank;
+            step.inline_attempt_claimed_at = None;
+            step.inline_attempt_began_at = None;
+            step.inline_attempt_claim_generation = None;
+        }
+        if let Some(out) = outcome {
+            self.recorded_outcomes.insert(step_seq, out);
+        }
+    }
+
+    /// Validates that a durable body returning normally (completion, failure,
+    /// `new_segment`, or yield) neither swallowed a suspend signal nor stopped
+    /// early with unconsumed recorded steps still in the active segment.
+    pub fn verify_body_return_complete(&self) -> Result<(), ReplayMismatch> {
+        if let Some(sig) = &self.armed_suspend {
+            return Err(ReplayMismatch {
+                reason: QuarantineReason::DurableSuspendSwallowed,
+                step_seq: sig.step_seq,
+                detail: format!(
+                    "durable function swallowed suspend signal from step {} ({:?}) and returned normally",
+                    sig.step_seq, sig.reason
+                ),
+            });
+        }
+        if let Some((&unconsumed_seq, step)) = self.recorded_steps.range(self.next_seq..).next() {
+            return Err(ReplayMismatch {
+                reason: QuarantineReason::JournalMismatch,
+                step_seq: unconsumed_seq,
+                detail: format!(
+                    "durable body returned at step {} while recorded step {} ({}) remained unconsumed",
+                    self.next_seq,
+                    unconsumed_seq,
+                    step.kind.label()
+                ),
+            });
+        }
+        Ok(())
+    }
+
+    /// Decodes a persisted step outcome through `ValueCodec` or error envelope
+    /// framing, returning `RecordUnreadable` (`7`) on corrupt stored payloads.
+    pub fn decode_outcome(
+        &self,
+        step_seq: i32,
+        codec: &dyn ValueCodec,
+        root_workflow_run_id: Uuid,
+        success_role: CodecRole,
+    ) -> Result<Option<DurableStepOutcome>, ReplayMismatch> {
+        let Some(step) = self.recorded_steps.get(&step_seq) else {
+            return Ok(None);
+        };
+        match step.state {
+            DurableStepState::Pending | DurableStepState::Ready | DurableStepState::Started => {
+                return Ok(None);
+            }
+            DurableStepState::Cancelled | DurableStepState::Skipped => {
+                return Ok(Some(DurableStepOutcome::Cancelled));
+            }
+            DurableStepState::Released => {
+                return Ok(Some(DurableStepOutcome::Released));
+            }
+            DurableStepState::Succeeded | DurableStepState::Failed => {}
+        }
+
+        let Some(raw) = self.recorded_outcomes.get(&step_seq) else {
+            // Sleeps and stop_steps succeed with no outcome payload row required.
+            if step.state == DurableStepState::Succeeded
+                && matches!(
+                    step.kind,
+                    DurableStepKind::Sleep | DurableStepKind::StopSteps
+                )
+            {
+                return Ok(Some(DurableStepOutcome::Succeeded(Vec::new())));
+            }
+            return Err(ReplayMismatch {
+                reason: QuarantineReason::RecordUnreadable,
+                step_seq,
+                detail: format!(
+                    "ended step {} ({}) is missing its step outcome row",
+                    step_seq,
+                    step.kind.label()
+                ),
+            });
+        };
+
+        let Some(envelope) = raw.envelope.as_deref() else {
+            return Err(ReplayMismatch {
+                reason: QuarantineReason::RecordUnreadable,
+                step_seq,
+                detail: format!(
+                    "step {} outcome has NULL envelope without signal payload",
+                    step_seq
+                ),
+            });
+        };
+
+        match raw.outcome_kind {
+            1 => {
+                let plain = decode_stored_bytes(
+                    Some(codec),
+                    envelope,
+                    &CodecContext {
+                        root: root_workflow_run_id,
+                        role: success_role,
+                    },
+                )
+                .map_err(|err| ReplayMismatch {
+                    reason: QuarantineReason::RecordUnreadable,
+                    step_seq,
+                    detail: format!("failed to decode stored outcome of step {step_seq}: {err}"),
+                })?;
+                Ok(Some(DurableStepOutcome::Succeeded(plain)))
+            }
+            2 => {
+                let decoded_err =
+                    decode_step_error_envelope(envelope).map_err(|err| ReplayMismatch {
+                        reason: QuarantineReason::RecordUnreadable,
+                        step_seq,
+                        detail: format!(
+                            "failed to decode error envelope of step {step_seq}: {err}"
+                        ),
+                    })?;
+                let error_data = match decoded_err.data_stored {
+                    Some(stored_data) => Some(
+                        decode_stored_bytes(
+                            Some(codec),
+                            &stored_data,
+                            &CodecContext {
+                                root: root_workflow_run_id,
+                                role: CodecRole::ErrorData,
+                            },
+                        )
+                        .map_err(|err| ReplayMismatch {
+                            reason: QuarantineReason::RecordUnreadable,
+                            step_seq,
+                            detail: format!(
+                                "failed to decode error_data of step {step_seq}: {err}"
+                            ),
+                        })?,
+                    ),
+                    None => None,
+                };
+                Ok(Some(DurableStepOutcome::Failed {
+                    error_code: raw.error_code.clone().unwrap_or(decoded_err.code),
+                    error_message: decoded_err.message,
+                    error_data,
+                }))
+            }
+            other => Err(ReplayMismatch {
+                reason: QuarantineReason::RecordUnreadable,
+                step_seq,
+                detail: format!("unknown step outcome_kind {other} on step {step_seq}"),
+            }),
+        }
+    }
+}
+
+/// Checks one live durable call against its persisted journal row at `seq`,
+/// returning `JournalMismatch` (`2`) for kind/target/identity divergence and
+/// `StepInputChanged` (`3`) when kind & target match but `input_digest` changed.
+fn verify_replay_match(
+    seq: i32,
+    op: &DurableReplayOp,
+    recorded: &RecordedStepRow,
+) -> Result<(), ReplayMismatch> {
+    let expected_kind = op.step_kind();
+    if recorded.kind != expected_kind {
+        return Err(ReplayMismatch {
+            reason: QuarantineReason::JournalMismatch,
+            step_seq: seq,
+            detail: format!(
+                "step {seq} kind mismatch: recorded {} ({}), live {} ({})",
+                recorded.kind.label(),
+                recorded.kind.to_db_code(),
+                expected_kind.label(),
+                expected_kind.to_db_code()
+            ),
+        });
+    }
+
+    match op {
+        DurableReplayOp::TaskStep {
+            task_name,
+            input_digest,
+        }
+        | DurableReplayOp::InlineStep {
+            task_name,
+            input_digest,
+        }
+        | DurableReplayOp::DatabaseStep {
+            task_name,
+            input_digest,
+        } => {
+            if let Some(meta) = &recorded.metadata {
+                if meta.target_name != *task_name {
+                    return Err(ReplayMismatch {
+                        reason: QuarantineReason::JournalMismatch,
+                        step_seq: seq,
+                        detail: format!(
+                            "step {seq} task target mismatch: recorded {:?}, live {:?}",
+                            meta.target_name, task_name
+                        ),
+                    });
+                }
+            }
+            check_input_digest(seq, *input_digest, recorded.input_digest, expected_kind)
+        }
+        DurableReplayOp::ChildWorkflow {
+            workflow_name,
+            version,
+            input_digest,
+        } => {
+            if let Some(meta) = &recorded.metadata {
+                if meta.target_name != *workflow_name || meta.target_version != *version {
+                    return Err(ReplayMismatch {
+                        reason: QuarantineReason::JournalMismatch,
+                        step_seq: seq,
+                        detail: format!(
+                            "step {seq} child workflow mismatch: recorded ({:?}, {:?}), live ({:?}, {:?})",
+                            meta.target_name, meta.target_version, workflow_name, version
+                        ),
+                    });
+                }
+            }
+            check_input_digest(seq, *input_digest, recorded.input_digest, expected_kind)
+        }
+        DurableReplayOp::Sleep { input_digest } => {
+            check_input_digest(seq, *input_digest, recorded.input_digest, expected_kind)
+        }
+        DurableReplayOp::Record { name } => {
+            check_record_identity(seq, DurableRecordSubtype::UserRecord, name, recorded)
+        }
+        DurableReplayOp::Patch { patch_id } => {
+            check_record_identity(seq, DurableRecordSubtype::Patch, patch_id, recorded)
+        }
+        DurableReplayOp::Now => {
+            check_record_identity(seq, DurableRecordSubtype::Now, "now", recorded)
+        }
+        DurableReplayOp::NewId => {
+            check_record_identity(seq, DurableRecordSubtype::NewId, "new_id", recorded)
+        }
+        DurableReplayOp::Publish { name, input_digest } => {
+            if let Some(meta) = &recorded.metadata {
+                if meta.target_name != *name {
+                    return Err(ReplayMismatch {
+                        reason: QuarantineReason::JournalMismatch,
+                        step_seq: seq,
+                        detail: format!(
+                            "step {seq} publish name mismatch: recorded {:?}, live {:?}",
+                            meta.target_name, name
+                        ),
+                    });
+                }
+            }
+            check_input_digest(seq, *input_digest, recorded.input_digest, expected_kind)
+        }
+        DurableReplayOp::StopSteps { member_step_seqs } => {
+            if recorded.wait_member_step_seqs.as_deref() != Some(member_step_seqs.as_slice()) {
+                return Err(ReplayMismatch {
+                    reason: QuarantineReason::JournalMismatch,
+                    step_seq: seq,
+                    detail: format!(
+                        "step {seq} stop_steps targets mismatch: recorded {:?}, live {:?}",
+                        recorded.wait_member_step_seqs, member_step_seqs
+                    ),
+                });
+            }
+            Ok(())
+        }
+        DurableReplayOp::WaitFirst { input_digest } | DurableReplayOp::WaitAll { input_digest } => {
+            check_input_digest(seq, *input_digest, recorded.input_digest, expected_kind)
+        }
+        DurableReplayOp::RecordedCall {
+            kind,
+            target,
+            input_digest,
+        } => {
+            if let Some(meta) = &recorded.metadata {
+                if meta.target_name != *target {
+                    return Err(ReplayMismatch {
+                        reason: QuarantineReason::JournalMismatch,
+                        step_seq: seq,
+                        detail: format!(
+                            "step {seq} {} target mismatch: recorded {:?}, live {:?}",
+                            kind.label(),
+                            meta.target_name,
+                            target
+                        ),
+                    });
+                }
+            }
+            if let Some(expected_digest) = input_digest {
+                check_input_digest(seq, *expected_digest, recorded.input_digest, *kind)?;
+            }
+            Ok(())
+        }
+    }
+}
+
+fn check_record_identity(
+    seq: i32,
+    expected_subtype: DurableRecordSubtype,
+    expected_name: &str,
+    recorded: &RecordedStepRow,
+) -> Result<(), ReplayMismatch> {
+    let Some(meta) = &recorded.metadata else {
+        return Err(ReplayMismatch {
+            reason: QuarantineReason::RecordUnreadable,
+            step_seq: seq,
+            detail: format!("recorded value step {seq} is missing step metadata"),
+        });
+    };
+    if meta.record_subtype != expected_subtype {
+        return Err(ReplayMismatch {
+            reason: QuarantineReason::JournalMismatch,
+            step_seq: seq,
+            detail: format!(
+                "step {seq} recorded-value subtype mismatch: recorded {:?}, live {:?}",
+                meta.record_subtype, expected_subtype
+            ),
+        });
+    }
+    if meta.target_name != expected_name {
+        return Err(ReplayMismatch {
+            reason: QuarantineReason::JournalMismatch,
+            step_seq: seq,
+            detail: format!(
+                "step {seq} {:?} name mismatch: recorded {:?}, live {:?}",
+                expected_subtype, meta.target_name, expected_name
+            ),
+        });
+    }
+    Ok(())
+}
+
+fn check_input_digest(
+    seq: i32,
+    live_digest: Uuid,
+    recorded_digest: Option<Uuid>,
+    kind: DurableStepKind,
+) -> Result<(), ReplayMismatch> {
+    if recorded_digest != Some(live_digest) {
+        return Err(ReplayMismatch {
+            reason: QuarantineReason::StepInputChanged,
+            step_seq: seq,
+            detail: format!(
+                "step {seq} ({}) input digest changed: recorded {:?}, live {}",
+                kind.label(),
+                recorded_digest,
+                live_digest
+            ),
+        });
+    }
+    Ok(())
+}

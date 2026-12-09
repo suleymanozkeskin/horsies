@@ -4,6 +4,7 @@
 // pub mod lifecycle;
 
 pub mod args_merge;
+pub mod durable;
 pub mod engine;
 pub mod error;
 pub mod graph_runtime;

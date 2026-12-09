@@ -1,0 +1,1023 @@
+//! Durable function execution engine: frontier state, deterministic replay,
+//! segments, `record` / `patch`, in-process inline steps, transactional
+//! database steps (with `pg_cancel_backend` cancellation), `stop_steps`,
+//! durable publish, and durable child workflow runs.
+//!
+//! Locking & transaction invariants:
+//! - Every workflow-run state mutation acquires locks in global order:
+//!   1. `horsies_workflow_runs_<leaf>` row `FOR UPDATE` naming both primary-key
+//!      columns `(id, retention_class_id)`.
+//!   2. Workflow run advisory lock `X(R)` (`1213354823`).
+//!   3. Run-limit key advisory locks (`1213354828`) in ascending key order.
+//!   4. In-flight queue / open-wait / inbox rows.
+//! - Every task-run attempt end and superseded attempt (including inline
+//!   `invocation = 2` and database `invocation = 3` steps) flows exclusively
+//!   through `horsies_end_task_run_batch`.
+//! - Every workflow-run terminal end flows exclusively through
+//!   `horsies_end_workflow_run`.
+//! - Every `INSERT INTO horsies_task_runs`, `horsies_workflow_runs`, and
+//!   `horsies_workflow_run_events` pairs atomically with `horsies_feed_pending`
+//!   in the same SQL statement.
+
+pub mod database_step;
+pub mod frontier;
+pub mod inline_step;
+pub mod replay;
+pub mod segments;
+
+#[cfg(test)]
+mod tests;
+
+use chrono::{DateTime, Utc};
+use uuid::Uuid;
+
+use crate::broker::core_rows::{
+    column, execute_in, execute_unnamed_in, query_in, query_unnamed_in, RowDecodeError,
+    StatementLog,
+};
+use crate::broker::error::BrokerError;
+use crate::catalog::QuarantineReason;
+use crate::core::value_codec::{
+    encode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError,
+};
+use crate::db::{ParameterType, StatementFailure, Transaction, TypedStatement, WorkDeadline};
+use crate::workflow_engine::args_merge::encode_step_error_envelope;
+use crate::workflow_engine::graph_runtime::ChildAtParentEnd;
+
+pub(crate) use database_step::{
+    cancel_pg_backend, execute_database_step, DatabaseStepTarget, DatabaseStepTx,
+};
+pub use database_step::{
+    AppDatabaseStepSlot, DatabaseStepBodyError, DatabaseStepConfig, DatabaseStepOutcome,
+    DatabaseStepRequest,
+};
+pub(crate) use frontier::{run_durable_wake_up, DurableContext, DurableRunOptions};
+pub use frontier::{
+    DurableChildRequest, DurableSleepRequest, DurableTaskRequest, DurableWakeUpReport,
+};
+pub(crate) use inline_step::{execute_inline_step, reconcile_lost_inline_steps_in_tx};
+pub use inline_step::{
+    InlineStepBodyError, InlineStepConfig, InlineStepOutcome, InlineStepRequest,
+    LostInlineRecoveryReport,
+};
+pub use replay::{
+    compute_durable_input_digest, compute_sleep_input_digest, decode_patch_decision,
+    decode_recorded_id, decode_recorded_now, encode_patch_decision, encode_recorded_id,
+    encode_recorded_now, DurableReplayOp, RecordedStepOutcomeRow, RecordedStepRow, ReplayCursor,
+    ReplayDecision, ReplayMismatch,
+};
+pub(crate) use segments::commit_new_segment;
+pub use segments::{
+    check_segment_capacity, NewSegmentError, NewSegmentRequest, SegmentTransitionOutcome,
+};
+
+/// Magic prefix for engine-encoded durable step metadata stored in
+/// `horsies_workflow_run_steps.static_input` (`segment IS NOT NULL`).
+const DURABLE_STEP_META_MAGIC: &[u8; 4] = b"HDS1";
+
+/// Engine error code written when a task run is cancelled via `stop_steps`.
+pub const ERROR_CODE_STOPPED_BY_WORKFLOW_CODE: &str = "STOPPED_BY_WORKFLOW_CODE";
+/// Engine error code written when a task run is cancelled by its workflow ending.
+pub const ERROR_CODE_CANCELLED_BY_WORKFLOW_ENDING: &str = "CANCELLED_BY_WORKFLOW_ENDING";
+/// Engine error code written when a `record()` value exceeds `RECORDED_VALUE_MAXIMUM`.
+pub const ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD: &str = "VALUE_TOO_LARGE_TO_RECORD";
+/// Engine error code written when a `publish()` value exceeds `stored_value_limit`.
+pub const ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH: &str = "VALUE_TOO_LARGE_TO_PUBLISH";
+
+// ---------------------------------------------------------------------------
+// Step kind & state codes matching `horsies_workflow_run_steps` CHECKs verbatim
+// ---------------------------------------------------------------------------
+
+/// Step kind codes matching `horsies_workflow_run_steps.kind` (`1..=19`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(i16)]
+pub enum DurableStepKind {
+    QueuedTask = 1,
+    InlineTask = 2,
+    DatabaseTask = 3,
+    ChildWorkflow = 4,
+    Sleep = 5,
+    SignalWait = 6,
+    RecordedCommand = 7,
+    PublishedValue = 8,
+    RecordedValue = 9,
+    SignalReply = 10,
+    RecordedRead = 11,
+    SignalOrStart = 12,
+    WaitFirst = 13,
+    WaitAll = 14,
+    StopSteps = 15,
+    Signal = 16,
+    JoinNode = 17,
+    Send = 18,
+    Start = 19,
+}
+
+impl DurableStepKind {
+    pub const fn to_db_code(self) -> i16 {
+        self as i16
+    }
+
+    pub const fn from_db_code(code: i16) -> Option<Self> {
+        match code {
+            1 => Some(Self::QueuedTask),
+            2 => Some(Self::InlineTask),
+            3 => Some(Self::DatabaseTask),
+            4 => Some(Self::ChildWorkflow),
+            5 => Some(Self::Sleep),
+            6 => Some(Self::SignalWait),
+            7 => Some(Self::RecordedCommand),
+            8 => Some(Self::PublishedValue),
+            9 => Some(Self::RecordedValue),
+            10 => Some(Self::SignalReply),
+            11 => Some(Self::RecordedRead),
+            12 => Some(Self::SignalOrStart),
+            13 => Some(Self::WaitFirst),
+            14 => Some(Self::WaitAll),
+            15 => Some(Self::StopSteps),
+            16 => Some(Self::Signal),
+            17 => Some(Self::JoinNode),
+            18 => Some(Self::Send),
+            19 => Some(Self::Start),
+            _ => None,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::QueuedTask => "queued_task",
+            Self::InlineTask => "inline_task",
+            Self::DatabaseTask => "database_task",
+            Self::ChildWorkflow => "child_workflow",
+            Self::Sleep => "sleep",
+            Self::SignalWait => "signal_wait",
+            Self::RecordedCommand => "recorded_command",
+            Self::PublishedValue => "published_value",
+            Self::RecordedValue => "recorded_value",
+            Self::SignalReply => "signal_reply",
+            Self::RecordedRead => "recorded_read",
+            Self::SignalOrStart => "signal_or_start",
+            Self::WaitFirst => "wait_first",
+            Self::WaitAll => "wait_all",
+            Self::StopSteps => "stop_steps",
+            Self::Signal => "signal",
+            Self::JoinNode => "join_node",
+            Self::Send => "send",
+            Self::Start => "start",
+        }
+    }
+}
+
+/// Step state codes matching `horsies_workflow_run_steps.state` (`1..=8`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(i16)]
+pub enum DurableStepState {
+    Pending = 1,
+    Ready = 2,
+    Started = 3,
+    Succeeded = 4,
+    Failed = 5,
+    Skipped = 6,
+    Cancelled = 7,
+    Released = 8,
+}
+
+impl DurableStepState {
+    pub const fn to_db_code(self) -> i16 {
+        self as i16
+    }
+
+    pub const fn from_db_code(code: i16) -> Option<Self> {
+        match code {
+            1 => Some(Self::Pending),
+            2 => Some(Self::Ready),
+            3 => Some(Self::Started),
+            4 => Some(Self::Succeeded),
+            5 => Some(Self::Failed),
+            6 => Some(Self::Skipped),
+            7 => Some(Self::Cancelled),
+            8 => Some(Self::Released),
+            _ => None,
+        }
+    }
+
+    pub const fn is_ended(self) -> bool {
+        (self as i16) >= 4
+    }
+}
+
+/// Sub-classification for `kind = 9` (`RecordedValue`) durable steps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[repr(u8)]
+pub enum DurableRecordSubtype {
+    #[default]
+    UserRecord = 0,
+    Patch = 1,
+    Now = 2,
+    NewId = 3,
+}
+
+impl DurableRecordSubtype {
+    pub const fn to_u8(self) -> u8 {
+        self as u8
+    }
+
+    pub const fn from_u8(raw: u8) -> Option<Self> {
+        match raw {
+            0 => Some(Self::UserRecord),
+            1 => Some(Self::Patch),
+            2 => Some(Self::Now),
+            3 => Some(Self::NewId),
+            _ => None,
+        }
+    }
+}
+
+/// Compact engine metadata stored in `horsies_workflow_run_steps.static_input`
+/// for durable function steps (`segment IS NOT NULL`).
+///
+/// Allows replay verification to distinguish `JOURNAL_MISMATCH` (target name,
+/// version, patch ID, or record subtype changed) from `STEP_INPUT_CHANGED`
+/// (same operation & target identity, changed `input_digest`), and lets
+/// `ENDING` drain determine `ChildAtParentEnd` without replaying user code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DurableStepMetadata {
+    pub target_name: String,
+    pub target_version: Option<i16>,
+    pub when_parent_ends: ChildAtParentEnd,
+    pub record_subtype: DurableRecordSubtype,
+}
+
+impl DurableStepMetadata {
+    pub fn for_target(target_name: impl Into<String>) -> Self {
+        Self {
+            target_name: target_name.into(),
+            target_version: None,
+            when_parent_ends: ChildAtParentEnd::Cancel,
+            record_subtype: DurableRecordSubtype::UserRecord,
+        }
+    }
+
+    pub fn for_child(
+        workflow_name: impl Into<String>,
+        version: Option<i16>,
+        when_parent_ends: ChildAtParentEnd,
+    ) -> Self {
+        Self {
+            target_name: workflow_name.into(),
+            target_version: version,
+            when_parent_ends,
+            record_subtype: DurableRecordSubtype::UserRecord,
+        }
+    }
+
+    pub fn for_record(name: impl Into<String>, subtype: DurableRecordSubtype) -> Self {
+        Self {
+            target_name: name.into(),
+            target_version: None,
+            when_parent_ends: ChildAtParentEnd::Cancel,
+            record_subtype: subtype,
+        }
+    }
+
+    /// Encodes metadata into compact `"HDS1"` binary framing.
+    pub fn encode(&self) -> Vec<u8> {
+        let name_bytes = self.target_name.as_bytes();
+        let name_len = u32::try_from(name_bytes.len()).unwrap_or(u32::MAX);
+        let mut out = Vec::with_capacity(4 + 1 + 1 + 1 + 2 + 4 + name_bytes.len());
+        out.extend_from_slice(DURABLE_STEP_META_MAGIC);
+        let policy_byte: u8 = match self.when_parent_ends {
+            ChildAtParentEnd::Cancel => 0,
+            ChildAtParentEnd::KeepRunning => 1,
+        };
+        out.push(policy_byte);
+        out.push(self.record_subtype.to_u8());
+        match self.target_version {
+            Some(ver) => {
+                out.push(1);
+                out.extend_from_slice(&ver.to_be_bytes());
+            }
+            None => {
+                out.push(0);
+            }
+        }
+        out.extend_from_slice(&name_len.to_be_bytes());
+        out.extend_from_slice(&name_bytes[..name_len as usize]);
+        out
+    }
+
+    /// Decodes compact `"HDS1"` metadata bytes.
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() < 4 + 1 + 1 + 1 + 4 {
+            return None;
+        }
+        if &bytes[0..4] != DURABLE_STEP_META_MAGIC {
+            return None;
+        }
+        let when_parent_ends = match bytes[4] {
+            0 => ChildAtParentEnd::Cancel,
+            1 => ChildAtParentEnd::KeepRunning,
+            _ => return None,
+        };
+        let record_subtype = DurableRecordSubtype::from_u8(bytes[5])?;
+        let mut pos = 6;
+        let target_version = match bytes[pos] {
+            0 => {
+                pos += 1;
+                None
+            }
+            1 => {
+                pos += 1;
+                if bytes.len() < pos + 2 {
+                    return None;
+                }
+                let ver = i16::from_be_bytes([bytes[pos], bytes[pos + 1]]);
+                pos += 2;
+                Some(ver)
+            }
+            _ => return None,
+        };
+        if bytes.len() < pos + 4 {
+            return None;
+        }
+        let name_len =
+            u32::from_be_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]])
+                as usize;
+        pos += 4;
+        if bytes.len() != pos.checked_add(name_len)? {
+            return None;
+        }
+        let target_name = std::str::from_utf8(&bytes[pos..]).ok()?.to_owned();
+        Some(Self {
+            target_name,
+            target_version,
+            when_parent_ends,
+            record_subtype,
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Suspension signal, handles, body outcomes, and turn outcomes
+// ---------------------------------------------------------------------------
+
+/// Reason a durable function body suspended at its frontier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DurableSuspendReason {
+    WaitingOnStep,
+    WaitingOnChild,
+    WaitingOnSleep,
+    WaitingOnStopSteps,
+    WaitingOnInlineRetry,
+    WaitingOnOpenWait,
+}
+
+/// Internal suspension signal returned when a durable function awaits an
+/// unfinished step, child, sleep, or `stop_steps` call.
+///
+/// User code must propagate this signal unmodified (never swallow it and keep
+/// executing or return normally); swallowing triggers quarantine with
+/// [`QuarantineReason::DurableSuspendSwallowed`].
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("durable function suspended at step {step_seq} ({reason:?})")]
+pub struct DurableSuspendSignal {
+    pub step_seq: i32,
+    pub wake_up_generation: i64,
+    pub reason: DurableSuspendReason,
+    pub next_due_at: Option<DateTime<Utc>>,
+}
+
+/// Handle to a started durable task step, child workflow, sleep, or stop call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DurableHandle {
+    pub step_seq: i32,
+    pub kind: DurableStepKind,
+    pub task_run_id: Option<Uuid>,
+    pub child_workflow_run_id: Option<Uuid>,
+}
+
+/// Decoded outcome of a completed, failed, cancelled, or released durable step.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DurableStepOutcome {
+    Succeeded(Vec<u8>),
+    Failed {
+        error_code: String,
+        error_message: Option<String>,
+        error_data: Option<Vec<u8>>,
+    },
+    Cancelled,
+    Released,
+}
+
+/// Error returned by durable context operations or durable function bodies.
+#[derive(Debug, thiserror::Error)]
+pub enum DurableBodyError {
+    /// Normal suspension unwinding out of the durable body to the wake-up host.
+    #[error(transparent)]
+    Suspend(#[from] DurableSuspendSignal),
+    /// User code caught/swallowed a previous suspension and invoked another
+    /// durable context method.
+    #[error("durable suspend signal for step {} was swallowed", .0.step_seq)]
+    SuspendSwallowed(DurableSuspendSignal),
+    /// Deterministic replay divergence, segment overflow, unreadable record,
+    /// or unregistered target version requiring immediate quarantine.
+    #[error("durable run quarantined ({reason:?}): {detail}")]
+    Quarantine {
+        reason: QuarantineReason,
+        detail: String,
+    },
+    /// `new_segment(...)` refusal returned to user code (e.g. open steps remain).
+    #[error(transparent)]
+    NewSegment(#[from] NewSegmentError),
+    /// Declared failure returned by user workflow code.
+    #[error("durable workflow failed with {error_code}")]
+    WorkflowFailed {
+        error_code: String,
+        error_message: Option<String>,
+        error_data: Option<Vec<u8>>,
+    },
+    /// Invalid caller argument passed to a durable context method (e.g.
+    /// non-positive sleep duration or empty/oversized `stop_steps` list).
+    #[error("invalid durable call argument: {0}")]
+    InvalidCall(String),
+    /// Wake-up time limit or cancellation fired during an inline or database step.
+    #[error("durable wake-up time limit fired during step {step_seq}")]
+    WakeUpTimeLimit { step_seq: i32 },
+    /// Wake-up generation fence was lost during a synchronous step commit.
+    #[error("wake-up claim fence lost")]
+    LostClaim,
+    /// Workflow run row or partition leaf no longer exists.
+    #[error("workflow run or retention leaf absent")]
+    RunAbsent,
+    /// Database / broker failure.
+    #[error(transparent)]
+    Broker(#[from] BrokerError),
+}
+
+impl From<StatementFailure> for DurableBodyError {
+    fn from(err: StatementFailure) -> Self {
+        Self::Broker(BrokerError::from(err))
+    }
+}
+
+impl From<RowDecodeError> for DurableBodyError {
+    fn from(err: RowDecodeError) -> Self {
+        Self::Broker(BrokerError::from(err))
+    }
+}
+
+/// Value returned by a durable function body closure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DurableBodyResult {
+    /// Workflow completed with canonical plain output bytes.
+    Completed(Vec<u8>),
+    /// Workflow failed with a registered error code and optional message/data.
+    Failed {
+        error_code: String,
+        error_message: Option<String>,
+        error_data: Option<Vec<u8>>,
+    },
+    /// Workflow requested transition to the next segment with carried state.
+    NewSegment {
+        carry_bytes: Vec<u8>,
+        target_version: Option<i16>,
+    },
+    /// Workflow explicitly yielded its seat back to the immediate queue.
+    Yield,
+}
+
+/// Top-level result produced by [`run_durable_wake_up`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DurableTurnOutcome {
+    Suspend {
+        steps_recorded: i32,
+        next_due_at: Option<DateTime<Utc>>,
+        linger_eligible: bool,
+    },
+    Yield {
+        steps_recorded: i32,
+    },
+    Completed {
+        steps_recorded: i32,
+    },
+    Failed {
+        steps_recorded: i32,
+    },
+    Ending {
+        steps_recorded: i32,
+        open_steps_remaining: i32,
+    },
+    Quarantined {
+        reason: QuarantineReason,
+        steps_recorded: i32,
+    },
+    NewSegment {
+        new_segment: i32,
+        new_segment_first_seq: i32,
+        steps_recorded: i32,
+    },
+    WakeUpTimeLimit {
+        steps_recorded: i32,
+    },
+    LostClaim,
+    RunAbsent,
+}
+
+// ---------------------------------------------------------------------------
+// Durable published value persistence (kind = 8)
+// ---------------------------------------------------------------------------
+
+/// Result of recording a durable `publish(name, value)` step (`kind = 8`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DurablePublishOutcome {
+    Published {
+        step_seq: i32,
+        value_name_id: i32,
+    },
+    ValueTooLarge {
+        step_seq: i32,
+        stored_bytes: usize,
+        limit_bytes: usize,
+    },
+}
+
+static LOOKUP_WORKFLOW_VALUE_NAME: TypedStatement = TypedStatement::new(
+    "durable_lookup_workflow_value_name",
+    "SELECT value_name_id \
+     FROM horsies_value_names \
+     WHERE owner_kind = 2 AND workflow_id = $1 AND name = $2",
+    &[ParameterType::Int4, ParameterType::Text],
+);
+
+static LOOKUP_ERROR_CODE_ID: TypedStatement = TypedStatement::new(
+    "durable_lookup_error_code_id",
+    "SELECT error_code_id FROM horsies_error_codes WHERE code = $1",
+    &[ParameterType::Text],
+);
+
+static EMIT_DURABLE_PUBLISH_NOTICE: TypedStatement = TypedStatement::new(
+    "durable_emit_publish_change_notice",
+    "INSERT INTO horsies_run_change_notices ( \
+         target_id, noticed_at, value_name_id, target_kind, fact_kind \
+     ) \
+     SELECT DISTINCT w.target_id, $2, w.value_name_id, 2::smallint, 3::smallint \
+     FROM horsies_run_change_waiters w \
+     WHERE w.target_id = $1 \
+       AND w.target_kind = 2 \
+       AND w.fact_kind = 3 \
+       AND w.value_name_id = $3 \
+     ON CONFLICT (target_id, fact_kind, value_name_id) DO NOTHING",
+    &[
+        ParameterType::Uuid,
+        ParameterType::Timestamptz,
+        ParameterType::Int4,
+    ],
+);
+
+static OWE_DURABLE_NOTICE: TypedStatement = TypedStatement::new(
+    "durable_owe_notice",
+    "SELECT horsies_owe_notice($1, $2)",
+    &[ParameterType::Text, ParameterType::Text],
+);
+
+static ENSURE_ERROR_CODE_ID: TypedStatement = TypedStatement::new(
+    "durable_ensure_error_code_id",
+    "INSERT INTO horsies_error_codes (error_code_id, code) \
+     SELECT (coalesce(max(error_code_id), 0) + 1)::integer, $1 \
+     FROM horsies_error_codes \
+     ON CONFLICT (code) DO NOTHING \
+     RETURNING error_code_id",
+    &[ParameterType::Text],
+);
+
+/// Resolves or registers an error code name in `horsies_error_codes`.
+pub(crate) async fn lookup_error_code_id_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    code: &str,
+    deadline: WorkDeadline,
+) -> Result<i32, BrokerError> {
+    let rows = query_in(
+        tx,
+        log,
+        &LOOKUP_ERROR_CODE_ID.bind().value(&code).finish(),
+        deadline,
+    )
+    .await?;
+    if let Some(row) = rows.first() {
+        return Ok(column(row, &LOOKUP_ERROR_CODE_ID, "error_code_id")?);
+    }
+    let ins_rows = query_in(
+        tx,
+        log,
+        &ENSURE_ERROR_CODE_ID.bind().value(&code).finish(),
+        deadline,
+    )
+    .await?;
+    if let Some(row) = ins_rows.first() {
+        return Ok(column(row, &ENSURE_ERROR_CODE_ID, "error_code_id")?);
+    }
+    let rows2 = query_in(
+        tx,
+        log,
+        &LOOKUP_ERROR_CODE_ID.bind().value(&code).finish(),
+        deadline,
+    )
+    .await?;
+    let Some(row) = rows2.first() else {
+        return Err(BrokerError::HistoryReadContract(format!(
+            "error code {code:?} could not be resolved in horsies_error_codes"
+        )));
+    };
+    Ok(column(row, &LOOKUP_ERROR_CODE_ID, "error_code_id")?)
+}
+
+/// Parameters for persisting a durable `publish` step (`kind = 8`).
+pub(crate) struct DurablePublishWrite<'a> {
+    pub workflow_run_id: Uuid,
+    pub root_workflow_run_id: Uuid,
+    pub workflow_id: i32,
+    pub retention_class_id: i16,
+    pub segment: i32,
+    pub step_seq: i32,
+    pub ended_rank: i32,
+    pub name: &'a str,
+    pub plain_value: &'a [u8],
+    pub input_digest: Uuid,
+    pub stored_value_limit: usize,
+    pub steps_leaf: &'a str,
+    pub outcomes_leaf: &'a str,
+    pub published_leaf: &'a str,
+    pub now: DateTime<Utc>,
+    pub codec: &'a dyn ValueCodec,
+}
+
+/// Atomically records a durable `publish(name, value)` step (`kind = 8`), its
+/// outcome row, its `horsies_workflow_run_published_values` upsert, and any
+/// matching change notice (`fact_kind = 3`).
+///
+/// Returns `Ok(None)` if `name` is not registered for this workflow in
+/// `horsies_value_names` (caller should quarantine / reject).
+pub(crate) async fn persist_durable_publish_in_tx(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    write: &DurablePublishWrite<'_>,
+    deadline: WorkDeadline,
+) -> Result<Option<(DurablePublishOutcome, Vec<u8>, bool)>, DurableBodyError> {
+    let val_rows = query_in(
+        tx,
+        log,
+        &LOOKUP_WORKFLOW_VALUE_NAME
+            .bind()
+            .value(&write.workflow_id)
+            .value(&write.name)
+            .finish(),
+        deadline,
+    )
+    .await?;
+    let Some(val_row) = val_rows.first() else {
+        return Ok(None);
+    };
+    let value_name_id: i32 = column(val_row, &LOOKUP_WORKFLOW_VALUE_NAME, "value_name_id")?;
+
+    let meta_bytes = DurableStepMetadata::for_target(write.name).encode();
+    let encoded_res = encode_stored_bytes(
+        Some(write.codec),
+        write.plain_value,
+        &CodecContext {
+            root: write.root_workflow_run_id,
+            role: CodecRole::PublishedValue,
+        },
+        Some(write.stored_value_limit),
+    );
+
+    match encoded_res {
+        Ok(stored_bytes) => {
+            let insert_step_sql = format!(
+                "INSERT INTO {} ( \
+                     workflow_run_id, step_seq, retention_class_id, \
+                     kind, state, segment, input_digest, \
+                     started_at, ended_at, ended_rank, static_input \
+                 ) VALUES ( \
+                     $1, $2, $3, \
+                     8::smallint, 4::smallint, $4, $5, \
+                     $6, $6, $7, $8 \
+                 )",
+                write.steps_leaf
+            );
+            execute_unnamed_in(
+                tx,
+                log,
+                "durable_insert_publish_step",
+                &insert_step_sql,
+                &[
+                    ParameterType::Uuid,
+                    ParameterType::Int4,
+                    ParameterType::Int2,
+                    ParameterType::Int4,
+                    ParameterType::Uuid,
+                    ParameterType::Timestamptz,
+                    ParameterType::Int4,
+                    ParameterType::Bytea,
+                ],
+                &[
+                    &write.workflow_run_id,
+                    &write.step_seq,
+                    &write.retention_class_id,
+                    &write.segment,
+                    &write.input_digest,
+                    &write.now,
+                    &write.ended_rank,
+                    &meta_bytes,
+                ],
+                deadline,
+            )
+            .await?;
+
+            let insert_outcome_sql = format!(
+                "INSERT INTO {} ( \
+                     workflow_run_id, recorded_at, signal_seq, step_seq, \
+                     error_code_id, outcome_kind, retention_class_id, envelope \
+                 ) VALUES ($1, $2, NULL, $3, NULL, 1::smallint, $4, $5)",
+                write.outcomes_leaf
+            );
+            execute_unnamed_in(
+                tx,
+                log,
+                "durable_insert_publish_outcome",
+                &insert_outcome_sql,
+                &[
+                    ParameterType::Uuid,
+                    ParameterType::Timestamptz,
+                    ParameterType::Int4,
+                    ParameterType::Int2,
+                    ParameterType::Bytea,
+                ],
+                &[
+                    &write.workflow_run_id,
+                    &write.now,
+                    &write.step_seq,
+                    &write.retention_class_id,
+                    &stored_bytes,
+                ],
+                deadline,
+            )
+            .await?;
+
+            let upsert_pub_sql = format!(
+                "INSERT INTO {} ( \
+                     workflow_run_id, set_at, value_name_id, step_seq, retention_class_id \
+                 ) VALUES ($1, $2, $3, $4, $5) \
+                 ON CONFLICT (workflow_run_id, value_name_id, retention_class_id) \
+                 DO UPDATE SET set_at = EXCLUDED.set_at, step_seq = EXCLUDED.step_seq",
+                write.published_leaf
+            );
+            execute_unnamed_in(
+                tx,
+                log,
+                "durable_upsert_published_value",
+                &upsert_pub_sql,
+                &[
+                    ParameterType::Uuid,
+                    ParameterType::Timestamptz,
+                    ParameterType::Int4,
+                    ParameterType::Int4,
+                    ParameterType::Int2,
+                ],
+                &[
+                    &write.workflow_run_id,
+                    &write.now,
+                    &value_name_id,
+                    &write.step_seq,
+                    &write.retention_class_id,
+                ],
+                deadline,
+            )
+            .await?;
+
+            let noticed = execute_in(
+                tx,
+                log,
+                &EMIT_DURABLE_PUBLISH_NOTICE
+                    .bind()
+                    .value(&write.workflow_run_id)
+                    .value(&write.now)
+                    .value(&value_name_id)
+                    .finish(),
+                deadline,
+            )
+            .await?;
+
+            let mut emitted_notice = false;
+            if noticed > 0 {
+                let _ = query_in(
+                    tx,
+                    log,
+                    &OWE_DURABLE_NOTICE
+                        .bind()
+                        .value(&"run_change")
+                        .value(&write.workflow_run_id.to_string())
+                        .finish(),
+                    deadline,
+                )
+                .await?;
+                emitted_notice = true;
+            }
+
+            Ok(Some((
+                DurablePublishOutcome::Published {
+                    step_seq: write.step_seq,
+                    value_name_id,
+                },
+                stored_bytes,
+                emitted_notice,
+            )))
+        }
+        Err(ValueCodecError::StoredSizeExceeded {
+            actual: stored_bytes,
+            limit: limit_bytes,
+            ..
+        }) => {
+            let code_str = ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH;
+            let err_id = lookup_error_code_id_in(tx, log, code_str, deadline).await?;
+            let msg = format!(
+                "published value {:?} size {} exceeds limit {}",
+                write.name, stored_bytes, limit_bytes
+            );
+            let env = encode_step_error_envelope(code_str, Some(&msg), None);
+
+            let insert_step_sql = format!(
+                "INSERT INTO {} ( \
+                     workflow_run_id, step_seq, retention_class_id, \
+                     kind, state, segment, input_digest, \
+                     started_at, ended_at, ended_rank, static_input \
+                 ) VALUES ( \
+                     $1, $2, $3, \
+                     8::smallint, 5::smallint, $4, $5, \
+                     $6, $6, $7, $8 \
+                 )",
+                write.steps_leaf
+            );
+            execute_unnamed_in(
+                tx,
+                log,
+                "durable_insert_publish_failed_step",
+                &insert_step_sql,
+                &[
+                    ParameterType::Uuid,
+                    ParameterType::Int4,
+                    ParameterType::Int2,
+                    ParameterType::Int4,
+                    ParameterType::Uuid,
+                    ParameterType::Timestamptz,
+                    ParameterType::Int4,
+                    ParameterType::Bytea,
+                ],
+                &[
+                    &write.workflow_run_id,
+                    &write.step_seq,
+                    &write.retention_class_id,
+                    &write.segment,
+                    &write.input_digest,
+                    &write.now,
+                    &write.ended_rank,
+                    &meta_bytes,
+                ],
+                deadline,
+            )
+            .await?;
+
+            let insert_outcome_sql = format!(
+                "INSERT INTO {} ( \
+                     workflow_run_id, recorded_at, signal_seq, step_seq, \
+                     error_code_id, outcome_kind, retention_class_id, envelope \
+                 ) VALUES ($1, $2, NULL, $3, $4, 2::smallint, $5, $6)",
+                write.outcomes_leaf
+            );
+            execute_unnamed_in(
+                tx,
+                log,
+                "durable_insert_publish_failed_outcome",
+                &insert_outcome_sql,
+                &[
+                    ParameterType::Uuid,
+                    ParameterType::Timestamptz,
+                    ParameterType::Int4,
+                    ParameterType::Int4,
+                    ParameterType::Int2,
+                    ParameterType::Bytea,
+                ],
+                &[
+                    &write.workflow_run_id,
+                    &write.now,
+                    &write.step_seq,
+                    &err_id,
+                    &write.retention_class_id,
+                    &env,
+                ],
+                deadline,
+            )
+            .await?;
+
+            Ok(Some((
+                DurablePublishOutcome::ValueTooLarge {
+                    step_seq: write.step_seq,
+                    stored_bytes,
+                    limit_bytes,
+                },
+                env,
+                false,
+            )))
+        }
+        Err(other) => Err(DurableBodyError::Quarantine {
+            reason: QuarantineReason::RecordUnreadable,
+            detail: format!("failed to encode published value {:?}: {other}", write.name),
+        }),
+    }
+}
+
+/// Inserts a workflow event row and its paired `horsies_feed_pending` row
+/// atomically in the same SQL statement.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn insert_durable_workflow_event_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    events_leaf: &str,
+    workflow_run_id: Uuid,
+    retention_class_id: i16,
+    at: DateTime<Utc>,
+    kind: i16,
+    code: Option<i16>,
+    step_seq: Option<i32>,
+    data: Option<&[u8]>,
+    deadline: WorkDeadline,
+) -> Result<i64, BrokerError> {
+    let sql = format!(
+        "WITH ins AS ( \
+             INSERT INTO {events_leaf} ( \
+                 workflow_run_id, seq, at, step_seq, kind, code, retention_class_id, data \
+             ) VALUES ( \
+                 $1, nextval('horsies_workflow_run_event_seq'), $2, $3, $4, $5, $6, $7 \
+             ) \
+             RETURNING workflow_run_id, seq, kind, code, at, data \
+         ), \
+         feed AS ( \
+             INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events) \
+             SELECT \
+                 pg_current_xact_id()::text::bigint, \
+                 nextval('horsies_feed_pending_seq'), \
+                 1::smallint, \
+                 horsies_feed_event( \
+                     8::smallint, \
+                     ins.workflow_run_id, \
+                     NULL::uuid, \
+                     ins.kind, \
+                     ins.code, \
+                     ins.seq, \
+                     ins.at, \
+                     ins.data, \
+                     NULL::text \
+                 ) \
+             FROM ins \
+         ) \
+         SELECT seq FROM ins"
+    );
+    let rows = query_unnamed_in(
+        tx,
+        log,
+        "durable_insert_workflow_event_with_feed",
+        &sql,
+        &[
+            ParameterType::Uuid,
+            ParameterType::Timestamptz,
+            ParameterType::Int4,
+            ParameterType::Int2,
+            ParameterType::Int2,
+            ParameterType::Int2,
+            ParameterType::Bytea,
+        ],
+        &[
+            &workflow_run_id,
+            &at,
+            &step_seq,
+            &kind,
+            &code,
+            &retention_class_id,
+            &data,
+        ],
+        deadline,
+    )
+    .await?;
+    let Some(row) = rows.first() else {
+        return Err(BrokerError::HistoryReadContract(
+            "durable workflow event insert returned no seq".to_owned(),
+        ));
+    };
+    row.try_get("seq").map_err(|cause| {
+        BrokerError::RowDecode(crate::broker::core_rows::RowDecodeError::Column {
+            statement: "durable_insert_workflow_event_with_feed",
+            column: "seq",
+            cause,
+        })
+    })
+}

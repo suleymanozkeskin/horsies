@@ -146,6 +146,65 @@ static CALL_END_TASK_RUN_BATCH: TypedStatement = TypedStatement::new(
     ],
 );
 
+static CALL_END_DIRECT_STEP_TASK_BATCH: TypedStatement = TypedStatement::new(
+    "terminalization_call_end_direct_step_task_batch",
+    "SELECT task_run_id, write_status, ended_at, next_attempt, retry_due_at \
+     FROM horsies_end_task_run_batch( \
+         p_task_run_ids => $1, \
+         p_retention_class_ids => $2, \
+         p_ended_bys => $3, \
+         p_outcomes => $4, \
+         p_worker_ids => $5, \
+         p_claim_generations => $6, \
+         p_attempts => $7, \
+         p_ended_hows => $8, \
+         p_exit_kinds => $9, \
+         p_exit_values => $10, \
+         p_error_codes => $11, \
+         p_error_messages => $12, \
+         p_results => $13, \
+         p_error_datas => $14, \
+         p_retries => $15, \
+         p_retry_delay_us => $16, \
+         p_retry_route_ids => $17, \
+         p_next_suspect_counts => $18, \
+         p_key_digests => $19, \
+         p_lookup_key_digests => $20, \
+         p_direct_invocations => $21, \
+         p_direct_claimed_ats => $22, \
+         p_direct_began_ats => $23, \
+         p_direct_task_name_ids => $24, \
+         p_direct_workflow_run_ids => $25 \
+     )",
+    &[
+        ParameterType::UuidArray,
+        ParameterType::Int2Array,
+        ParameterType::Int2Array,
+        ParameterType::Int2Array,
+        ParameterType::Int4Array,
+        ParameterType::Int8Array,
+        ParameterType::Int2Array,
+        ParameterType::Int2Array,
+        ParameterType::Int2Array,
+        ParameterType::Int4Array,
+        ParameterType::TextArray,
+        ParameterType::TextArray,
+        ParameterType::ByteaArray,
+        ParameterType::ByteaArray,
+        ParameterType::BoolArray,
+        ParameterType::Int8Array,
+        ParameterType::Int4Array,
+        ParameterType::Int2Array,
+        ParameterType::UuidArray,
+        ParameterType::BoolArray,
+        ParameterType::Int2Array,
+        ParameterType::TimestamptzArray,
+        ParameterType::TimestamptzArray,
+        ParameterType::Int4Array,
+        ParameterType::UuidArray,
+    ],
+);
+
 static COMMIT_WAITS_FOR_REPLICATION: TypedStatement = TypedStatement::new(
     "terminalization_commit_waits_for_replication",
     "SELECT horsies_commit_waits_for_replication()",
@@ -1284,6 +1343,159 @@ pub async fn end_task_run(
         ))
     })?;
     Ok(outcome)
+}
+
+/// Direct (inline or database) step attempt end descriptor persisted through
+/// `horsies_end_task_run_batch` inside the owning wake-up transaction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DirectStepTaskEnd {
+    pub task_run_id: Uuid,
+    pub workflow_run_id: Uuid,
+    pub retention_class_id: i16,
+    /// `2` = inline step, `3` = database step.
+    pub invocation: i16,
+    pub task_name_id: i32,
+    pub worker_id: i32,
+    pub claim_generation: i64,
+    pub claimed_at: DateTime<Utc>,
+    pub began_at: DateTime<Utc>,
+    pub attempt: i16,
+    pub ended_by: AttemptEndedBy,
+    pub outcome: RunEndKind,
+    pub ended_how: SeatEndCode,
+    pub exit_facts: Option<ExitFacts>,
+    pub error_code: Option<String>,
+    pub error_message: Option<String>,
+    pub error_data: Option<Vec<u8>>,
+    pub retry: Option<EndTaskRunRetry>,
+}
+
+/// Records an inline (`invocation = 2`) or database (`invocation = 3`) step
+/// attempt end or superseded attempt via `horsies_end_task_run_batch` inside
+/// an existing caller/wake-up transaction.
+pub(crate) async fn end_direct_step_task_in_tx(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    item: &DirectStepTaskEnd,
+    deadline: WorkDeadline,
+) -> Result<EndTaskRunItemOutcome, TerminalizationError> {
+    if !matches!(item.invocation, 2 | 3) {
+        return Err(TerminalizationError::Broker(
+            BrokerError::HistoryReadContract(format!(
+                "invalid direct step invocation {} for task {}",
+                item.invocation, item.task_run_id
+            )),
+        ));
+    }
+
+    let truncated_msg = item
+        .error_message
+        .as_deref()
+        .map(|m| truncate_utf8_to_bytes(m, ERROR_MESSAGE_MAXIMUM));
+
+    let retry_flag = item.retry.is_some();
+    let retry_delay_us = item
+        .retry
+        .map(|r| i64::try_from(r.delay.as_micros()).unwrap_or(i64::MAX));
+    let (exit_kind, exit_value) = match item.exit_facts {
+        Some(f) => (Some(f.kind.to_db_code()), f.value),
+        None => (None, None),
+    };
+
+    let task_run_ids = vec![item.task_run_id];
+    let retention_class_ids = vec![item.retention_class_id];
+    let ended_bys = vec![item.ended_by.to_db_code()];
+    let outcomes = vec![item.outcome.to_db_code()];
+    let worker_ids = vec![Some(item.worker_id)];
+    let claim_generations = vec![Some(item.claim_generation)];
+    let attempts = vec![Some(item.attempt)];
+    let ended_hows = vec![Some(item.ended_how.to_db_code())];
+    let exit_kinds = vec![exit_kind];
+    let exit_values = vec![exit_value];
+    let error_codes = vec![item.error_code.as_deref()];
+    let error_messages = vec![truncated_msg.as_deref()];
+    let results: Vec<Option<&[u8]>> = vec![None];
+    let error_datas = vec![item.error_data.as_deref()];
+    let retries = vec![retry_flag];
+    let retry_delays = vec![retry_delay_us];
+    let retry_route_ids: Vec<Option<i32>> = vec![None];
+    let next_suspect_counts: Vec<Option<i16>> = vec![None];
+    let key_digests: Vec<Option<Uuid>> = vec![None];
+    let lookup_key_digests = vec![false];
+    let direct_invocations = vec![Some(item.invocation)];
+    let direct_claimed_ats = vec![Some(item.claimed_at)];
+    let direct_began_ats = vec![Some(item.began_at)];
+    let direct_task_name_ids = vec![Some(item.task_name_id)];
+    let direct_workflow_run_ids = vec![Some(item.workflow_run_id)];
+
+    let stmt = CALL_END_DIRECT_STEP_TASK_BATCH
+        .bind()
+        .value(&task_run_ids)
+        .value(&retention_class_ids)
+        .value(&ended_bys)
+        .value(&outcomes)
+        .value(&worker_ids)
+        .value(&claim_generations)
+        .value(&attempts)
+        .value(&ended_hows)
+        .value(&exit_kinds)
+        .value(&exit_values)
+        .value(&error_codes)
+        .value(&error_messages)
+        .value(&results)
+        .value(&error_datas)
+        .value(&retries)
+        .value(&retry_delays)
+        .value(&retry_route_ids)
+        .value(&next_suspect_counts)
+        .value(&key_digests)
+        .value(&lookup_key_digests)
+        .value(&direct_invocations)
+        .value(&direct_claimed_ats)
+        .value(&direct_began_ats)
+        .value(&direct_task_name_ids)
+        .value(&direct_workflow_run_ids)
+        .finish();
+
+    let rows = query_in(tx, log, &stmt, deadline).await?;
+    let row = rows.first().ok_or_else(|| {
+        TerminalizationError::Broker(BrokerError::HistoryReadContract(
+            "horsies_end_task_run_batch returned empty rows for direct step end".to_owned(),
+        ))
+    })?;
+    let decoded =
+        AttemptEndOutcome::decode_row(row).map_err(|source| TerminalizationError::Decode {
+            task_run_id: item.task_run_id,
+            source,
+        })?;
+
+    Ok(match decoded {
+        AttemptEndOutcome::Applied {
+            ended_at,
+            next_attempt,
+            retry_due_at,
+        } => EndTaskRunItemOutcome::Applied {
+            ended_at,
+            next_attempt,
+            retry_due_at,
+            converted_to_result_too_large: false,
+            dropped_oversized_error_data: false,
+        },
+        AttemptEndOutcome::AlreadyApplied {
+            ended_at,
+            next_attempt,
+            retry_due_at,
+        } => EndTaskRunItemOutcome::AlreadyApplied {
+            ended_at,
+            next_attempt,
+            retry_due_at,
+        },
+        AttemptEndOutcome::LostClaim { ended_at } => EndTaskRunItemOutcome::LostClaim { ended_at },
+        AttemptEndOutcome::SourceStateConflict { ended_at } => {
+            EndTaskRunItemOutcome::SourceStateConflict { ended_at }
+        }
+        AttemptEndOutcome::TaskAbsent => EndTaskRunItemOutcome::TaskAbsent,
+    })
 }
 
 #[cfg(test)]

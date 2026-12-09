@@ -1,0 +1,1769 @@
+//! In-process durable inline step execution (`kind = 2`, `invocation = 2`) and
+//! lost-inline-attempt recovery (`ended_by = 2`, `ended_how = 22`).
+//!
+//! Execution invariants:
+//! - Before running the inline body closure, a synchronous fenced commit writes
+//!   the live attempt facts (`inline_attempt_claimed_at`, `inline_attempt_began_at`,
+//!   `inline_attempt_claim_generation`) onto `horsies_workflow_run_steps_<leaf>`,
+//!   inserts `horsies_task_runs` (`origin = 4`, `invocation = 2`, `route_id = NULL`)
+//!   paired with `horsies_feed_pending` (event kind `1`), and increments
+//!   `open_steps`.
+//! - The body runs under [`WakeUpPhase::InlineStep`] bounded by
+//!   `min(attempt_timeout, remaining_wake_up_time_limit)`.
+//! - Every attempt end and superseded attempt flows exclusively through
+//!   `horsies_end_task_run_batch` (`end_direct_step_task_in_tx`).
+//! - When `WAKE_UP_TIME_LIMIT` elapses during an inline step (or when a later
+//!   wake-up recovers a lost inline attempt whose owning wake-up ended with
+//!   `ended_how IN (9, 17, 18)`), the attempt ends with code **`22`**
+//!   ([`SeatEndCode::InlineStepStoppedByWakeUpTimeLimit`] /
+//!   [`BuiltInCode::InlineStepStoppedByWakeUpTimeLimit`]).
+//! - Subsequent wake-ups replay the stored `horsies_workflow_run_step_outcomes`
+//!   verbatim without re-running the closure.
+
+use std::future::Future;
+use std::time::{Duration, Instant};
+
+use chrono::{DateTime, Utc};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+use crate::broker::claims::{is_undefined_table, load_retention_classes_on, retention_leaf_name};
+use crate::broker::core_rows::{
+    checkout_batch, column, execute_in, execute_unnamed_in, query_in, query_unnamed_in, roll_back,
+    RowDecodeError, StatementLog,
+};
+use crate::broker::error::BrokerError;
+use crate::broker::terminalization::{
+    end_direct_step_task_in_tx, DirectStepTaskEnd, EndTaskRunItemOutcome, EndTaskRunRetry,
+};
+use crate::catalog::{AttemptEndedBy, BuiltInCode, QuarantineReason, RunEndKind, SeatEndCode};
+use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
+use crate::core::value_codec::{
+    encode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError,
+};
+use crate::db::{
+    CorePool, IsolationLevel, ParameterType, Transaction, TypedStatement, WorkDeadline,
+};
+use crate::worker::executor::protocol::WakeUpPhase;
+use crate::worker::executor::wake_up_host::WakeUpPhaseTracker;
+use crate::workflow_engine::args_merge::encode_step_error_envelope;
+use crate::workflow_engine::durable::replay::RecordedStepRow;
+use crate::workflow_engine::durable::{
+    lookup_error_code_id_in, DurableBodyError, DurableStepKind, DurableStepMetadata,
+    DurableStepState,
+};
+use crate::workflow_engine::graph_runtime::mint_step_task_run_id;
+
+static LOCK_WORKFLOW_RUN_EXCL: TypedStatement = TypedStatement::new(
+    "durable_inline_lock_workflow_run_excl",
+    "SELECT pg_advisory_xact_lock($1, horsies_workflow_run_lock_key($2))",
+    &[ParameterType::Int4, ParameterType::Uuid],
+);
+
+static READ_DB_NOW: TypedStatement = TypedStatement::new(
+    "durable_inline_read_db_now",
+    "SELECT horsies_now() AS db_now",
+    &[],
+);
+
+static LOOKUP_TASK_NAME_META: TypedStatement = TypedStatement::new(
+    "durable_inline_lookup_task_name",
+    "SELECT task_name_id, options_id \
+     FROM horsies_task_names \
+     WHERE name = $1",
+    &[ParameterType::Text],
+);
+
+static INSERT_DIRECT_STEP_TASK_RUN_WITH_FEED: TypedStatement = TypedStatement::new(
+    "durable_inline_insert_task_run_with_feed",
+    "WITH ins AS ( \
+         INSERT INTO horsies_task_runs ( \
+             id, workflow_run_id, sent_by_workflow_run_id, limit_key_digest, request_digest, \
+             key_digest, rerun_of_task_run_id, rerun_root_task_run_id, fire_command_id, trace_id, \
+             sent_at, due_at, deadline, task_name_id, route_id, \
+             options_id, step_seq, sent_by_step_seq, run_limit_id, schedule_name_id, \
+             skipped_before, priority, max_attempts, retention_class_id, origin, \
+             hook_index, fired_by, deadline_scope, invocation, input, \
+             trace_carrier, key_text \
+         ) VALUES ( \
+             $1, $2, NULL, NULL, NULL, \
+             NULL, NULL, NULL, NULL, NULL, \
+             $3, $3, NULL, $4, NULL, \
+             $5, $6, NULL, NULL, NULL, \
+             NULL, 50::smallint, $7, $8, 4::smallint, \
+             NULL, NULL, NULL, 2::smallint, $9, \
+             NULL, NULL \
+         ) \
+         ON CONFLICT (id, retention_class_id) DO NOTHING \
+         RETURNING id, workflow_run_id, origin, invocation, task_name_id, sent_at \
+     ) \
+     INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events) \
+     SELECT \
+         pg_current_xact_id()::text::bigint, \
+         nextval('horsies_feed_pending_seq'), \
+         1::smallint, \
+         horsies_feed_event( \
+             1::smallint, \
+             ins.id, \
+             ins.workflow_run_id, \
+             ins.origin, \
+             ins.invocation, \
+             ins.task_name_id::bigint, \
+             ins.sent_at, \
+             NULL::bytea, \
+             NULL::text \
+         ) \
+     FROM ins",
+    &[
+        ParameterType::Uuid,        // $1 id
+        ParameterType::Uuid,        // $2 workflow_run_id
+        ParameterType::Timestamptz, // $3 sent_at / due_at
+        ParameterType::Int4,        // $4 task_name_id
+        ParameterType::Int4,        // $5 options_id
+        ParameterType::Int4,        // $6 step_seq
+        ParameterType::Int2,        // $7 max_attempts
+        ParameterType::Int2,        // $8 retention_class_id
+        ParameterType::Bytea,       // $9 input
+    ],
+);
+
+// ---------------------------------------------------------------------------
+// Public configuration, request, error, and outcome types
+// ---------------------------------------------------------------------------
+
+/// Execution options for a durable inline step (`kind = 2`, `invocation = 2`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InlineStepConfig {
+    /// Total attempts allowed (`1..=32,767`).
+    pub max_attempts: i16,
+    /// Optional per-attempt timeout (independent of the enclosing wake-up limit).
+    pub attempt_timeout: Option<Duration>,
+    /// Delay applied between retried attempts.
+    pub retry_delay: Duration,
+    /// Cluster `stored_value_limit` in bytes.
+    pub stored_value_limit: usize,
+}
+
+impl Default for InlineStepConfig {
+    fn default() -> Self {
+        Self {
+            max_attempts: 1,
+            attempt_timeout: None,
+            retry_delay: Duration::ZERO,
+            stored_value_limit: crate::core::defaults::DEFAULT_STORED_VALUE_LIMIT_BYTES as usize,
+        }
+    }
+}
+
+/// Request describing one live inline step execution inside a begun wake-up.
+#[derive(Debug, Clone)]
+pub struct InlineStepRequest {
+    pub workflow_run_id: Uuid,
+    pub root_workflow_run_id: Uuid,
+    pub retention_class_id: i16,
+    pub worker_id: i32,
+    pub claim_generation: i64,
+    pub wake_up_claimed_at: DateTime<Utc>,
+    pub segment: i32,
+    pub step_seq: i32,
+    pub task_name: String,
+    pub plain_input: Vec<u8>,
+    pub input_digest: Uuid,
+    pub config: InlineStepConfig,
+}
+
+/// Failure returned by an inline step body closure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InlineStepBodyError {
+    /// Declared business failure with a registered error code.
+    Declared {
+        error_code: String,
+        error_message: Option<String>,
+        error_data: Option<Vec<u8>>,
+        retryable: bool,
+    },
+    /// Unhandled runtime failure (`TASK_EXCEPTION`).
+    Unhandled { message: String, retryable: bool },
+}
+
+/// Result of running one durable inline step (`execute_inline_step`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InlineStepOutcome {
+    Succeeded {
+        step_seq: i32,
+        task_run_id: Uuid,
+        plain_output: Vec<u8>,
+        stored_envelope: Vec<u8>,
+        ended_at: DateTime<Utc>,
+        ended_rank: i32,
+    },
+    Failed {
+        step_seq: i32,
+        task_run_id: Uuid,
+        error_code: String,
+        error_message: Option<String>,
+        error_data: Option<Vec<u8>>,
+        stored_envelope: Vec<u8>,
+        seat_end: SeatEndCode,
+        ended_at: DateTime<Utc>,
+        ended_rank: i32,
+    },
+    /// Stopped because the enclosing wake-up's `WAKE_UP_TIME_LIMIT` elapsed;
+    /// recorded with seat end code **`22`** (`INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT`).
+    StoppedByWakeUpTimeLimit {
+        step_seq: i32,
+        task_run_id: Uuid,
+        ended_at: DateTime<Utc>,
+        ended_rank: Option<i32>,
+        stored_envelope: Option<Vec<u8>>,
+        retry_scheduled: bool,
+    },
+    /// Attempt failed and scheduled a retry on a later wake-up.
+    RetryScheduled {
+        step_seq: i32,
+        task_run_id: Uuid,
+        next_attempt: i16,
+        retry_due_at: DateTime<Utc>,
+    },
+    LostClaim,
+    RunAbsent,
+}
+
+/// Report from [`reconcile_lost_inline_steps_in_tx`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LostInlineRecoveryReport {
+    pub recovered_steps: Vec<i32>,
+    pub terminal_failed_steps: Vec<i32>,
+    /// Set if an older wake-up had `ended_how = 15` (`EndNotRecorded`),
+    /// requiring [`QuarantineReason::WakeUpEndNotRecorded`] (`9`).
+    pub wake_up_end_not_recorded_gen: Option<i64>,
+}
+
+// ---------------------------------------------------------------------------
+// Live inline step execution
+// ---------------------------------------------------------------------------
+
+/// Executes a durable inline step (`kind = 2`, `invocation = 2`) under
+/// `WakeUpPhase::InlineStep`, persisting the live begin facts BEFORE executing
+/// the body and writing the attempt end exclusively through
+/// `horsies_end_task_run_batch`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn execute_inline_step<F, Fut>(
+    pool: &CorePool,
+    log: StatementLog,
+    codec: &dyn ValueCodec,
+    req: &InlineStepRequest,
+    phase: &WakeUpPhaseTracker,
+    wake_up_deadline: Instant,
+    cancel: &CancellationToken,
+    mut body: F,
+) -> Result<InlineStepOutcome, DurableBodyError>
+where
+    F: FnMut(Vec<u8>) -> Fut,
+    Fut: Future<Output = Result<Vec<u8>, InlineStepBodyError>> + Send,
+{
+    let max_attempts = req.config.max_attempts.clamp(1, 32_767);
+    let task_run_id =
+        mint_step_task_run_id(req.root_workflow_run_id, req.workflow_run_id, req.step_seq)?;
+
+    let encoded_input = encode_stored_bytes(
+        Some(codec),
+        &req.plain_input,
+        &CodecContext {
+            root: req.root_workflow_run_id,
+            role: CodecRole::Input,
+        },
+        Some(req.config.stored_value_limit),
+    )
+    .map_err(|err| DurableBodyError::InvalidCall(format!("inline step input invalid: {err}")))?;
+
+    let deadline = pool.worker_parent_work_deadline();
+    let mut conn = checkout_batch(pool, &LOCK_WORKFLOW_RUN_EXCL, deadline).await?;
+    let classes =
+        load_retention_classes_on(&mut conn, log, &[req.retention_class_id], deadline).await?;
+    let Some(&meta) = classes.get(&req.retention_class_id) else {
+        return Ok(InlineStepOutcome::RunAbsent);
+    };
+    let run_leaf = retention_leaf_name(
+        "horsies_workflow_runs",
+        req.workflow_run_id,
+        req.retention_class_id,
+        meta,
+    )?;
+    let steps_leaf = retention_leaf_name(
+        "horsies_workflow_run_steps",
+        req.workflow_run_id,
+        req.retention_class_id,
+        meta,
+    )?;
+    let outcomes_leaf = retention_leaf_name(
+        "horsies_workflow_run_step_outcomes",
+        req.workflow_run_id,
+        req.retention_class_id,
+        meta,
+    )?;
+    let sup_leaf = retention_leaf_name(
+        "horsies_task_run_superseded_attempts",
+        task_run_id,
+        req.retention_class_id,
+        meta,
+    )?;
+
+    // Resolve registered task name (quarantine if undeclared).
+    let tn_rows = crate::broker::core_rows::query_on(
+        &mut conn,
+        log,
+        &LOOKUP_TASK_NAME_META.bind().value(&req.task_name).finish(),
+        deadline,
+    )
+    .await?;
+    let Some(tn_row) = tn_rows.first() else {
+        return Err(DurableBodyError::Quarantine {
+            reason: QuarantineReason::StepNotInDefinitions,
+            detail: format!("inline step task {:?} is not registered", req.task_name),
+        });
+    };
+    let task_name_id: i32 = column(tn_row, &LOOKUP_TASK_NAME_META, "task_name_id")?;
+    let options_id: i32 = column(tn_row, &LOOKUP_TASK_NAME_META, "options_id")?;
+    drop(conn);
+
+    loop {
+        // 1. Synchronous fenced begin transaction (writes inline_attempt_* live facts
+        //    + horsies_task_runs + horsies_feed_pending before running body).
+        let begin_res = {
+            let _db_phase = phase.enter(WakeUpPhase::HorsiesDbCall);
+            begin_inline_attempt_tx(
+                pool,
+                log,
+                &run_leaf,
+                &steps_leaf,
+                &sup_leaf,
+                req,
+                task_run_id,
+                task_name_id,
+                options_id,
+                max_attempts,
+                &encoded_input,
+                deadline,
+            )
+            .await?
+        };
+
+        let (attempt, began_at) = match begin_res {
+            InlineBeginStatus::Begun { attempt, began_at } => (attempt, began_at),
+            InlineBeginStatus::LostClaim => return Ok(InlineStepOutcome::LostClaim),
+            InlineBeginStatus::RunAbsent => return Ok(InlineStepOutcome::RunAbsent),
+        };
+
+        // 2. Run body under WakeUpPhase::InlineStep bounded by wake-up remaining time
+        //    and optional per-attempt timeout.
+        enum BodyRunOutcome {
+            Ok(Vec<u8>),
+            Err(InlineStepBodyError),
+            StepTimedOut,
+            WakeUpTimeLimitHit,
+        }
+
+        let wake_up_rem = wake_up_deadline.saturating_duration_since(Instant::now());
+        let body_outcome = if cancel.is_cancelled() || wake_up_rem.is_zero() {
+            BodyRunOutcome::WakeUpTimeLimitHit
+        } else {
+            let _inline_phase = phase.enter(WakeUpPhase::InlineStep);
+            let fut = body(req.plain_input.clone());
+            tokio::pin!(fut);
+
+            let wake_sleep = tokio::time::sleep(wake_up_rem);
+            tokio::pin!(wake_sleep);
+
+            if let Some(step_to) = req.config.attempt_timeout {
+                let step_sleep = tokio::time::sleep(step_to);
+                tokio::pin!(step_sleep);
+                tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => BodyRunOutcome::WakeUpTimeLimitHit,
+                    () = &mut wake_sleep => BodyRunOutcome::WakeUpTimeLimitHit,
+                    res = &mut fut => match res {
+                        Ok(out) => BodyRunOutcome::Ok(out),
+                        Err(err) => BodyRunOutcome::Err(err),
+                    },
+                    () = &mut step_sleep => BodyRunOutcome::StepTimedOut,
+                }
+            } else {
+                tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => BodyRunOutcome::WakeUpTimeLimitHit,
+                    () = &mut wake_sleep => BodyRunOutcome::WakeUpTimeLimitHit,
+                    res = &mut fut => match res {
+                        Ok(out) => BodyRunOutcome::Ok(out),
+                        Err(err) => BodyRunOutcome::Err(err),
+                    },
+                }
+            }
+        };
+
+        // 3. Commit fenced attempt end through `horsies_end_task_run_batch` + step CAS.
+        let _db_phase = phase.enter(WakeUpPhase::HorsiesDbCall);
+        match body_outcome {
+            BodyRunOutcome::Ok(plain_output) => {
+                match encode_stored_bytes(
+                    Some(codec),
+                    &plain_output,
+                    &CodecContext {
+                        root: req.root_workflow_run_id,
+                        role: CodecRole::Output,
+                    },
+                    Some(req.config.stored_value_limit),
+                ) {
+                    Ok(stored_output) => {
+                        return finish_inline_success_tx(
+                            pool,
+                            log,
+                            &run_leaf,
+                            &steps_leaf,
+                            &outcomes_leaf,
+                            req,
+                            task_run_id,
+                            task_name_id,
+                            attempt,
+                            began_at,
+                            plain_output,
+                            stored_output,
+                            deadline,
+                        )
+                        .await;
+                    }
+                    Err(ValueCodecError::StoredSizeExceeded {
+                        actual: stored_bytes,
+                        limit: limit_bytes,
+                        ..
+                    }) => {
+                        let msg = format!(
+                            "inline step result size {stored_bytes} exceeds limit {limit_bytes}"
+                        );
+                        return finish_inline_failure_tx(
+                            pool,
+                            log,
+                            codec,
+                            &run_leaf,
+                            &steps_leaf,
+                            &outcomes_leaf,
+                            req,
+                            task_run_id,
+                            task_name_id,
+                            attempt,
+                            max_attempts,
+                            began_at,
+                            SeatEndCode::BodyEnded,
+                            BuiltInCode::ResultTooLarge.as_str(),
+                            Some(&msg),
+                            None,
+                            false,
+                            false,
+                            deadline,
+                        )
+                        .await;
+                    }
+                    Err(err) => {
+                        return Err(DurableBodyError::Quarantine {
+                            reason: QuarantineReason::RecordUnreadable,
+                            detail: format!("failed to encode inline step output: {err}"),
+                        });
+                    }
+                }
+            }
+            BodyRunOutcome::Err(InlineStepBodyError::Declared {
+                error_code,
+                error_message,
+                error_data,
+                retryable,
+            }) => {
+                let res = finish_inline_failure_tx(
+                    pool,
+                    log,
+                    codec,
+                    &run_leaf,
+                    &steps_leaf,
+                    &outcomes_leaf,
+                    req,
+                    task_run_id,
+                    task_name_id,
+                    attempt,
+                    max_attempts,
+                    began_at,
+                    SeatEndCode::BodyEnded,
+                    &error_code,
+                    error_message.as_deref(),
+                    error_data.as_deref(),
+                    retryable && attempt < max_attempts,
+                    false,
+                    deadline,
+                )
+                .await?;
+                if matches!(res, InlineStepOutcome::RetryScheduled { .. })
+                    && req.config.retry_delay.is_zero()
+                    && !cancel.is_cancelled()
+                    && wake_up_deadline.saturating_duration_since(Instant::now()) > Duration::ZERO
+                {
+                    continue;
+                }
+                return Ok(res);
+            }
+            BodyRunOutcome::Err(InlineStepBodyError::Unhandled { message, retryable }) => {
+                let res = finish_inline_failure_tx(
+                    pool,
+                    log,
+                    codec,
+                    &run_leaf,
+                    &steps_leaf,
+                    &outcomes_leaf,
+                    req,
+                    task_run_id,
+                    task_name_id,
+                    attempt,
+                    max_attempts,
+                    began_at,
+                    SeatEndCode::BodyEnded,
+                    BuiltInCode::UnhandledException.as_str(),
+                    Some(&message),
+                    None,
+                    retryable && attempt < max_attempts,
+                    false,
+                    deadline,
+                )
+                .await?;
+                if matches!(res, InlineStepOutcome::RetryScheduled { .. })
+                    && req.config.retry_delay.is_zero()
+                    && !cancel.is_cancelled()
+                    && wake_up_deadline.saturating_duration_since(Instant::now()) > Duration::ZERO
+                {
+                    continue;
+                }
+                return Ok(res);
+            }
+            BodyRunOutcome::StepTimedOut => {
+                let msg = "inline step exceeded its configured attempt timeout";
+                let res = finish_inline_failure_tx(
+                    pool,
+                    log,
+                    codec,
+                    &run_leaf,
+                    &steps_leaf,
+                    &outcomes_leaf,
+                    req,
+                    task_run_id,
+                    task_name_id,
+                    attempt,
+                    max_attempts,
+                    began_at,
+                    SeatEndCode::TimeLimitAloneInOwnCode,
+                    BuiltInCode::TaskTimeout.as_str(),
+                    Some(msg),
+                    None,
+                    attempt < max_attempts,
+                    false,
+                    deadline,
+                )
+                .await?;
+                if matches!(res, InlineStepOutcome::RetryScheduled { .. })
+                    && req.config.retry_delay.is_zero()
+                    && !cancel.is_cancelled()
+                    && wake_up_deadline.saturating_duration_since(Instant::now()) > Duration::ZERO
+                {
+                    continue;
+                }
+                return Ok(res);
+            }
+            BodyRunOutcome::WakeUpTimeLimitHit => {
+                // Code 22: INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT!
+                let msg =
+                    "inline step stopped because enclosing wake-up reached WAKE_UP_TIME_LIMIT";
+                return finish_inline_failure_tx(
+                    pool,
+                    log,
+                    codec,
+                    &run_leaf,
+                    &steps_leaf,
+                    &outcomes_leaf,
+                    req,
+                    task_run_id,
+                    task_name_id,
+                    attempt,
+                    max_attempts,
+                    began_at,
+                    SeatEndCode::InlineStepStoppedByWakeUpTimeLimit,
+                    BuiltInCode::InlineStepStoppedByWakeUpTimeLimit.as_str(),
+                    Some(msg),
+                    None,
+                    attempt < max_attempts,
+                    true,
+                    deadline,
+                )
+                .await;
+            }
+        }
+    }
+}
+
+enum InlineBeginStatus {
+    Begun {
+        attempt: i16,
+        began_at: DateTime<Utc>,
+    },
+    LostClaim,
+    RunAbsent,
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn begin_inline_attempt_tx(
+    pool: &CorePool,
+    log: StatementLog,
+    run_leaf: &str,
+    steps_leaf: &str,
+    sup_leaf: &str,
+    req: &InlineStepRequest,
+    task_run_id: Uuid,
+    task_name_id: i32,
+    options_id: i32,
+    max_attempts: i16,
+    encoded_input: &[u8],
+    deadline: WorkDeadline,
+) -> Result<InlineBeginStatus, DurableBodyError> {
+    let mut conn = checkout_batch(pool, &LOCK_WORKFLOW_RUN_EXCL, deadline).await?;
+    let mut tx = conn
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+
+    let res = async {
+        let lock_sql = format!(
+            "SELECT state, wake_up_state, wake_up_worker_id, wake_up_generation \
+             FROM {run_leaf} \
+             WHERE id = $1 AND retention_class_id = $2 \
+             FOR UPDATE"
+        );
+        let run_rows = match query_unnamed_in(
+            &mut tx,
+            log,
+            "durable_inline_begin_lock_run",
+            &lock_sql,
+            &[ParameterType::Uuid, ParameterType::Int2],
+            &[&req.workflow_run_id, &req.retention_class_id],
+            deadline,
+        )
+        .await
+        {
+            Ok(rows) => rows,
+            Err(err) if is_undefined_table(&err) => return Ok(InlineBeginStatus::RunAbsent),
+            Err(err) => return Err(DurableBodyError::Broker(BrokerError::from(err))),
+        };
+        let Some(rrow) = run_rows.first() else {
+            return Ok(InlineBeginStatus::RunAbsent);
+        };
+
+        let _ = query_in(
+            &mut tx,
+            log,
+            &LOCK_WORKFLOW_RUN_EXCL
+                .bind()
+                .value(&LOCK_NS_WORKFLOW_RUN)
+                .value(&req.workflow_run_id)
+                .finish(),
+            deadline,
+        )
+        .await?;
+
+        let state: i16 = get_col(rrow, "durable_inline_begin_lock_run", "state")?;
+        let wu_state: i16 = get_col(rrow, "durable_inline_begin_lock_run", "wake_up_state")?;
+        let wu_worker: Option<i32> =
+            get_col(rrow, "durable_inline_begin_lock_run", "wake_up_worker_id")?;
+        let wu_gen: Option<i64> =
+            get_col(rrow, "durable_inline_begin_lock_run", "wake_up_generation")?;
+        if state != 1
+            || wu_state != 2
+            || wu_worker != Some(req.worker_id)
+            || wu_gen != Some(req.claim_generation)
+        {
+            return Ok(InlineBeginStatus::LostClaim);
+        }
+
+        let now_rows = query_in(&mut tx, log, &READ_DB_NOW.bind().finish(), deadline).await?;
+        let db_now: DateTime<Utc> = now_rows
+            .first()
+            .map(|r| column(r, &READ_DB_NOW, "db_now"))
+            .transpose()?
+            .unwrap_or_else(Utc::now);
+        let began_at = db_now.max(req.wake_up_claimed_at);
+
+        // Count prior superseded attempts (0 for attempt 1).
+        let sup_count_sql = format!(
+            "SELECT count(*)::smallint AS cnt \
+             FROM {sup_leaf} \
+             WHERE task_run_id = $1 AND retention_class_id = $2"
+        );
+        let prior_attempts: i16 = match query_unnamed_in(
+            &mut tx,
+            log,
+            "durable_inline_count_superseded",
+            &sup_count_sql,
+            &[ParameterType::Uuid, ParameterType::Int2],
+            &[&task_run_id, &req.retention_class_id],
+            deadline,
+        )
+        .await
+        {
+            Ok(rows) => rows
+                .first()
+                .map(|r| get_col::<i16>(r, "durable_inline_count_superseded", "cnt"))
+                .transpose()?
+                .unwrap_or(0),
+            Err(err) if is_undefined_table(&err) => 0,
+            Err(err) => return Err(DurableBodyError::Broker(BrokerError::from(err))),
+        };
+        let attempt = prior_attempts.saturating_add(1).clamp(1, 32_767);
+
+        // Check whether step row already exists (e.g. retrying attempt k > 1).
+        let check_step_sql = format!(
+            "SELECT state FROM {steps_leaf} \
+             WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3"
+        );
+        let existing_step = query_unnamed_in(
+            &mut tx,
+            log,
+            "durable_inline_check_step",
+            &check_step_sql,
+            &[
+                ParameterType::Uuid,
+                ParameterType::Int4,
+                ParameterType::Int2,
+            ],
+            &[&req.workflow_run_id, &req.step_seq, &req.retention_class_id],
+            deadline,
+        )
+        .await?;
+
+        if existing_step.is_empty() {
+            // Attempt 1: insert task run + feed, insert step row with live inline facts,
+            // and increment open_steps.
+            let _ = execute_in(
+                &mut tx,
+                log,
+                &INSERT_DIRECT_STEP_TASK_RUN_WITH_FEED
+                    .bind()
+                    .value(&task_run_id)
+                    .value(&req.workflow_run_id)
+                    .value(&began_at)
+                    .value(&task_name_id)
+                    .value(&options_id)
+                    .value(&req.step_seq)
+                    .value(&max_attempts)
+                    .value(&req.retention_class_id)
+                    .value(&encoded_input)
+                    .finish(),
+                deadline,
+            )
+            .await?;
+
+            let meta_bytes = DurableStepMetadata::for_target(&req.task_name).encode();
+            let ins_step_sql = format!(
+                "INSERT INTO {steps_leaf} ( \
+                     workflow_run_id, task_run_id, input_digest, \
+                     started_at, inline_attempt_claimed_at, inline_attempt_began_at, \
+                     inline_attempt_claim_generation, step_seq, segment, \
+                     kind, state, retention_class_id, static_input \
+                 ) VALUES ( \
+                     $1, $2, $3, \
+                     $4, $5, $4, \
+                     $6, $7, $8, \
+                     2::smallint, 3::smallint, $9, $10 \
+                 )"
+            );
+            execute_unnamed_in(
+                &mut tx,
+                log,
+                "durable_inline_insert_step",
+                &ins_step_sql,
+                &[
+                    ParameterType::Uuid,
+                    ParameterType::Uuid,
+                    ParameterType::Uuid,
+                    ParameterType::Timestamptz,
+                    ParameterType::Timestamptz,
+                    ParameterType::Int8,
+                    ParameterType::Int4,
+                    ParameterType::Int4,
+                    ParameterType::Int2,
+                    ParameterType::Bytea,
+                ],
+                &[
+                    &req.workflow_run_id,
+                    &task_run_id,
+                    &req.input_digest,
+                    &began_at,
+                    &req.wake_up_claimed_at,
+                    &req.claim_generation,
+                    &req.step_seq,
+                    &req.segment,
+                    &req.retention_class_id,
+                    &meta_bytes,
+                ],
+                deadline,
+            )
+            .await?;
+
+            let bump_open_sql = format!(
+                "UPDATE {run_leaf} \
+                 SET open_steps = open_steps + 1 \
+                 WHERE id = $1 AND retention_class_id = $2"
+            );
+            execute_unnamed_in(
+                &mut tx,
+                log,
+                "durable_inline_bump_open_steps",
+                &bump_open_sql,
+                &[ParameterType::Uuid, ParameterType::Int2],
+                &[&req.workflow_run_id, &req.retention_class_id],
+                deadline,
+            )
+            .await?;
+        } else {
+            // Retry attempt k > 1: set live inline_attempt_* columns on the started step.
+            let upd_live_sql = format!(
+                "UPDATE {steps_leaf} \
+                 SET inline_attempt_claimed_at = $4, \
+                     inline_attempt_began_at = $5, \
+                     inline_attempt_claim_generation = $6 \
+                 WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3 \
+                   AND state = 3"
+            );
+            execute_unnamed_in(
+                &mut tx,
+                log,
+                "durable_inline_set_retry_live_facts",
+                &upd_live_sql,
+                &[
+                    ParameterType::Uuid,
+                    ParameterType::Int4,
+                    ParameterType::Int2,
+                    ParameterType::Timestamptz,
+                    ParameterType::Timestamptz,
+                    ParameterType::Int8,
+                ],
+                &[
+                    &req.workflow_run_id,
+                    &req.step_seq,
+                    &req.retention_class_id,
+                    &req.wake_up_claimed_at,
+                    &began_at,
+                    &req.claim_generation,
+                ],
+                deadline,
+            )
+            .await?;
+        }
+
+        Ok(InlineBeginStatus::Begun { attempt, began_at })
+    }
+    .await;
+
+    match res {
+        Ok(status) => {
+            tx.commit(deadline).await.map_err(BrokerError::from)?;
+            Ok(status)
+        }
+        Err(err) => {
+            let _ = roll_back(tx, deadline).await;
+            Err(err)
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn finish_inline_success_tx(
+    pool: &CorePool,
+    log: StatementLog,
+    run_leaf: &str,
+    steps_leaf: &str,
+    outcomes_leaf: &str,
+    req: &InlineStepRequest,
+    task_run_id: Uuid,
+    task_name_id: i32,
+    attempt: i16,
+    began_at: DateTime<Utc>,
+    plain_output: Vec<u8>,
+    stored_output: Vec<u8>,
+    deadline: WorkDeadline,
+) -> Result<InlineStepOutcome, DurableBodyError> {
+    let mut conn = checkout_batch(pool, &LOCK_WORKFLOW_RUN_EXCL, deadline).await?;
+    let mut tx = conn
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+
+    let res = async {
+        let lock_sql = format!(
+            "SELECT next_ended_rank, wake_up_state, wake_up_worker_id, wake_up_generation \
+             FROM {run_leaf} \
+             WHERE id = $1 AND retention_class_id = $2 \
+             FOR UPDATE"
+        );
+        let rows = query_unnamed_in(
+            &mut tx,
+            log,
+            "durable_inline_end_lock_run",
+            &lock_sql,
+            &[ParameterType::Uuid, ParameterType::Int2],
+            &[&req.workflow_run_id, &req.retention_class_id],
+            deadline,
+        )
+        .await?;
+        let Some(rrow) = rows.first() else {
+            return Ok(InlineStepOutcome::RunAbsent);
+        };
+        let _ = query_in(
+            &mut tx,
+            log,
+            &LOCK_WORKFLOW_RUN_EXCL
+                .bind()
+                .value(&LOCK_NS_WORKFLOW_RUN)
+                .value(&req.workflow_run_id)
+                .finish(),
+            deadline,
+        )
+        .await?;
+
+        let next_rank: i32 = get_col(rrow, "durable_inline_end_lock_run", "next_ended_rank")?;
+        let wu_state: i16 = get_col(rrow, "durable_inline_end_lock_run", "wake_up_state")?;
+        let wu_worker: Option<i32> =
+            get_col(rrow, "durable_inline_end_lock_run", "wake_up_worker_id")?;
+        let wu_gen: Option<i64> =
+            get_col(rrow, "durable_inline_end_lock_run", "wake_up_generation")?;
+        if wu_state != 2 || wu_worker != Some(req.worker_id) || wu_gen != Some(req.claim_generation)
+        {
+            return Ok(InlineStepOutcome::LostClaim);
+        }
+
+        let end_res = end_direct_step_task_in_tx(
+            &mut tx,
+            log,
+            &DirectStepTaskEnd {
+                task_run_id,
+                workflow_run_id: req.workflow_run_id,
+                retention_class_id: req.retention_class_id,
+                invocation: 2,
+                task_name_id,
+                worker_id: req.worker_id,
+                claim_generation: req.claim_generation,
+                claimed_at: req.wake_up_claimed_at,
+                began_at,
+                attempt,
+                ended_by: AttemptEndedBy::Worker,
+                outcome: RunEndKind::Completed,
+                ended_how: SeatEndCode::BodyEnded,
+                exit_facts: None,
+                error_code: None,
+                error_message: None,
+                error_data: None,
+                retry: None,
+            },
+            deadline,
+        )
+        .await
+        .map_err(|err| {
+            DurableBodyError::Broker(BrokerError::HistoryReadContract(err.to_string()))
+        })?;
+
+        let ended_at = match end_res {
+            EndTaskRunItemOutcome::Applied { ended_at, .. }
+            | EndTaskRunItemOutcome::AlreadyApplied { ended_at, .. } => ended_at,
+            // The wake-up no longer holds this step's attempt (the same rule as a task end).
+            EndTaskRunItemOutcome::LostClaim { .. }
+            | EndTaskRunItemOutcome::SourceStateConflict { .. }
+            | EndTaskRunItemOutcome::TaskAbsent => return Ok(InlineStepOutcome::LostClaim),
+            EndTaskRunItemOutcome::MissingLeaf { .. } => return Ok(InlineStepOutcome::RunAbsent),
+        };
+
+        let ins_out_sql = format!(
+            "INSERT INTO {outcomes_leaf} ( \
+                 workflow_run_id, recorded_at, signal_seq, step_seq, \
+                 error_code_id, outcome_kind, retention_class_id, envelope \
+             ) VALUES ($1, $2, NULL, $3, NULL, 1::smallint, $4, $5) \
+             ON CONFLICT (workflow_run_id, step_seq, retention_class_id) DO NOTHING"
+        );
+        execute_unnamed_in(
+            &mut tx,
+            log,
+            "durable_inline_insert_success_outcome",
+            &ins_out_sql,
+            &[
+                ParameterType::Uuid,
+                ParameterType::Timestamptz,
+                ParameterType::Int4,
+                ParameterType::Int2,
+                ParameterType::Bytea,
+            ],
+            &[
+                &req.workflow_run_id,
+                &ended_at,
+                &req.step_seq,
+                &req.retention_class_id,
+                &stored_output,
+            ],
+            deadline,
+        )
+        .await?;
+
+        let upd_step_sql = format!(
+            "UPDATE {steps_leaf} \
+             SET state = 4::smallint, \
+                 ended_at = $4, \
+                 ended_rank = $5, \
+                 inline_attempt_claimed_at = NULL, \
+                 inline_attempt_began_at = NULL, \
+                 inline_attempt_claim_generation = NULL \
+             WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3 \
+               AND state = 3"
+        );
+        execute_unnamed_in(
+            &mut tx,
+            log,
+            "durable_inline_mark_step_succeeded",
+            &upd_step_sql,
+            &[
+                ParameterType::Uuid,
+                ParameterType::Int4,
+                ParameterType::Int2,
+                ParameterType::Timestamptz,
+                ParameterType::Int4,
+            ],
+            &[
+                &req.workflow_run_id,
+                &req.step_seq,
+                &req.retention_class_id,
+                &ended_at,
+                &next_rank,
+            ],
+            deadline,
+        )
+        .await?;
+
+        let upd_run_sql = format!(
+            "UPDATE {run_leaf} \
+             SET open_steps = greatest(open_steps - 1, 0), \
+                 next_ended_rank = next_ended_rank + 1 \
+             WHERE id = $1 AND retention_class_id = $2"
+        );
+        execute_unnamed_in(
+            &mut tx,
+            log,
+            "durable_inline_dec_open_steps",
+            &upd_run_sql,
+            &[ParameterType::Uuid, ParameterType::Int2],
+            &[&req.workflow_run_id, &req.retention_class_id],
+            deadline,
+        )
+        .await?;
+
+        Ok(InlineStepOutcome::Succeeded {
+            step_seq: req.step_seq,
+            task_run_id,
+            plain_output,
+            stored_envelope: stored_output,
+            ended_at,
+            ended_rank: next_rank,
+        })
+    }
+    .await;
+
+    match res {
+        Ok(out) => {
+            tx.commit(deadline).await.map_err(BrokerError::from)?;
+            Ok(out)
+        }
+        Err(err) => {
+            let _ = roll_back(tx, deadline).await;
+            Err(err)
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn finish_inline_failure_tx(
+    pool: &CorePool,
+    log: StatementLog,
+    codec: &dyn ValueCodec,
+    run_leaf: &str,
+    steps_leaf: &str,
+    outcomes_leaf: &str,
+    req: &InlineStepRequest,
+    task_run_id: Uuid,
+    task_name_id: i32,
+    attempt: i16,
+    max_attempts: i16,
+    began_at: DateTime<Utc>,
+    seat_end: SeatEndCode,
+    error_code: &str,
+    error_message: Option<&str>,
+    error_data_plain: Option<&[u8]>,
+    will_retry: bool,
+    stopped_by_wake_up_limit: bool,
+    deadline: WorkDeadline,
+) -> Result<InlineStepOutcome, DurableBodyError> {
+    let encoded_err_data = match error_data_plain {
+        Some(plain) => encode_stored_bytes(
+            Some(codec),
+            plain,
+            &CodecContext {
+                root: req.root_workflow_run_id,
+                role: CodecRole::ErrorData,
+            },
+            Some(req.config.stored_value_limit),
+        )
+        .ok(),
+        None => None,
+    };
+
+    let mut conn = checkout_batch(pool, &LOCK_WORKFLOW_RUN_EXCL, deadline).await?;
+    let mut tx = conn
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+
+    let res = async {
+        let lock_sql = format!(
+            "SELECT next_ended_rank, wake_up_state, wake_up_worker_id, wake_up_generation \
+             FROM {run_leaf} \
+             WHERE id = $1 AND retention_class_id = $2 \
+             FOR UPDATE"
+        );
+        let rows = query_unnamed_in(
+            &mut tx,
+            log,
+            "durable_inline_fail_lock_run",
+            &lock_sql,
+            &[ParameterType::Uuid, ParameterType::Int2],
+            &[&req.workflow_run_id, &req.retention_class_id],
+            deadline,
+        )
+        .await?;
+        let Some(rrow) = rows.first() else {
+            return Ok(InlineStepOutcome::RunAbsent);
+        };
+        let _ = query_in(
+            &mut tx,
+            log,
+            &LOCK_WORKFLOW_RUN_EXCL
+                .bind()
+                .value(&LOCK_NS_WORKFLOW_RUN)
+                .value(&req.workflow_run_id)
+                .finish(),
+            deadline,
+        )
+        .await?;
+
+        let next_rank: i32 = get_col(rrow, "durable_inline_fail_lock_run", "next_ended_rank")?;
+        let wu_state: i16 = get_col(rrow, "durable_inline_fail_lock_run", "wake_up_state")?;
+        let wu_worker: Option<i32> =
+            get_col(rrow, "durable_inline_fail_lock_run", "wake_up_worker_id")?;
+        let wu_gen: Option<i64> =
+            get_col(rrow, "durable_inline_fail_lock_run", "wake_up_generation")?;
+        if wu_state != 2 || wu_worker != Some(req.worker_id) || wu_gen != Some(req.claim_generation)
+        {
+            return Ok(InlineStepOutcome::LostClaim);
+        }
+
+        let retry_cfg = if will_retry && attempt < max_attempts {
+            Some(EndTaskRunRetry {
+                delay: req.config.retry_delay,
+                retry_route_id: None,
+                next_suspect_count: None,
+            })
+        } else {
+            None
+        };
+
+        let _ = lookup_error_code_id_in(&mut tx, log, error_code, deadline).await?;
+
+        let end_res = end_direct_step_task_in_tx(
+            &mut tx,
+            log,
+            &DirectStepTaskEnd {
+                task_run_id,
+                workflow_run_id: req.workflow_run_id,
+                retention_class_id: req.retention_class_id,
+                invocation: 2,
+                task_name_id,
+                worker_id: req.worker_id,
+                claim_generation: req.claim_generation,
+                claimed_at: req.wake_up_claimed_at,
+                began_at,
+                attempt,
+                ended_by: AttemptEndedBy::Worker,
+                outcome: RunEndKind::Failed,
+                ended_how: seat_end,
+                exit_facts: None,
+                error_code: Some(error_code.to_owned()),
+                error_message: error_message.map(str::to_owned),
+                error_data: encoded_err_data.clone(),
+                retry: retry_cfg,
+            },
+            deadline,
+        )
+        .await
+        .map_err(|err| {
+            DurableBodyError::Broker(BrokerError::HistoryReadContract(err.to_string()))
+        })?;
+
+        let (ended_at, next_attempt, retry_due_at) = match end_res {
+            EndTaskRunItemOutcome::Applied {
+                ended_at,
+                next_attempt,
+                retry_due_at,
+                ..
+            }
+            | EndTaskRunItemOutcome::AlreadyApplied {
+                ended_at,
+                next_attempt,
+                retry_due_at,
+            } => (ended_at, next_attempt, retry_due_at),
+            // The wake-up no longer holds this step's attempt (the same rule as a task end).
+            EndTaskRunItemOutcome::LostClaim { .. }
+            | EndTaskRunItemOutcome::SourceStateConflict { .. }
+            | EndTaskRunItemOutcome::TaskAbsent => return Ok(InlineStepOutcome::LostClaim),
+            EndTaskRunItemOutcome::MissingLeaf { .. } => return Ok(InlineStepOutcome::RunAbsent),
+        };
+
+        if let (Some(next_att), Some(due_at)) = (next_attempt, retry_due_at) {
+            // Superseded attempt: clear live inline_attempt_* columns, keep step state = 3.
+            let clear_live_sql = format!(
+                "UPDATE {steps_leaf} \
+                 SET inline_attempt_claimed_at = NULL, \
+                     inline_attempt_began_at = NULL, \
+                     inline_attempt_claim_generation = NULL \
+                 WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3 \
+                   AND state = 3"
+            );
+            execute_unnamed_in(
+                &mut tx,
+                log,
+                "durable_inline_clear_live_after_retry",
+                &clear_live_sql,
+                &[
+                    ParameterType::Uuid,
+                    ParameterType::Int4,
+                    ParameterType::Int2,
+                ],
+                &[&req.workflow_run_id, &req.step_seq, &req.retention_class_id],
+                deadline,
+            )
+            .await?;
+
+            if stopped_by_wake_up_limit {
+                return Ok(InlineStepOutcome::StoppedByWakeUpTimeLimit {
+                    step_seq: req.step_seq,
+                    task_run_id,
+                    ended_at,
+                    ended_rank: None,
+                    stored_envelope: None,
+                    retry_scheduled: true,
+                });
+            }
+            return Ok(InlineStepOutcome::RetryScheduled {
+                step_seq: req.step_seq,
+                task_run_id,
+                next_attempt: next_att,
+                retry_due_at: due_at,
+            });
+        }
+
+        // Terminal failure: persist step outcome envelope and mark step failed (state = 5).
+        let err_id = lookup_error_code_id_in(&mut tx, log, error_code, deadline).await?;
+        let env =
+            encode_step_error_envelope(error_code, error_message, encoded_err_data.as_deref());
+
+        let ins_out_sql = format!(
+            "INSERT INTO {outcomes_leaf} ( \
+                 workflow_run_id, recorded_at, signal_seq, step_seq, \
+                 error_code_id, outcome_kind, retention_class_id, envelope \
+             ) VALUES ($1, $2, NULL, $3, $4, 2::smallint, $5, $6) \
+             ON CONFLICT (workflow_run_id, step_seq, retention_class_id) DO NOTHING"
+        );
+        execute_unnamed_in(
+            &mut tx,
+            log,
+            "durable_inline_insert_failed_outcome",
+            &ins_out_sql,
+            &[
+                ParameterType::Uuid,
+                ParameterType::Timestamptz,
+                ParameterType::Int4,
+                ParameterType::Int4,
+                ParameterType::Int2,
+                ParameterType::Bytea,
+            ],
+            &[
+                &req.workflow_run_id,
+                &ended_at,
+                &req.step_seq,
+                &err_id,
+                &req.retention_class_id,
+                &env,
+            ],
+            deadline,
+        )
+        .await?;
+
+        let upd_step_sql = format!(
+            "UPDATE {steps_leaf} \
+             SET state = 5::smallint, \
+                 ended_at = $4, \
+                 ended_rank = $5, \
+                 inline_attempt_claimed_at = NULL, \
+                 inline_attempt_began_at = NULL, \
+                 inline_attempt_claim_generation = NULL \
+             WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3 \
+               AND state = 3"
+        );
+        execute_unnamed_in(
+            &mut tx,
+            log,
+            "durable_inline_mark_step_failed",
+            &upd_step_sql,
+            &[
+                ParameterType::Uuid,
+                ParameterType::Int4,
+                ParameterType::Int2,
+                ParameterType::Timestamptz,
+                ParameterType::Int4,
+            ],
+            &[
+                &req.workflow_run_id,
+                &req.step_seq,
+                &req.retention_class_id,
+                &ended_at,
+                &next_rank,
+            ],
+            deadline,
+        )
+        .await?;
+
+        let upd_run_sql = format!(
+            "UPDATE {run_leaf} \
+             SET open_steps = greatest(open_steps - 1, 0), \
+                 failed_steps = failed_steps + 1, \
+                 next_ended_rank = next_ended_rank + 1 \
+             WHERE id = $1 AND retention_class_id = $2"
+        );
+        execute_unnamed_in(
+            &mut tx,
+            log,
+            "durable_inline_fail_update_run",
+            &upd_run_sql,
+            &[ParameterType::Uuid, ParameterType::Int2],
+            &[&req.workflow_run_id, &req.retention_class_id],
+            deadline,
+        )
+        .await?;
+
+        if stopped_by_wake_up_limit {
+            Ok(InlineStepOutcome::StoppedByWakeUpTimeLimit {
+                step_seq: req.step_seq,
+                task_run_id,
+                ended_at,
+                ended_rank: Some(next_rank),
+                stored_envelope: Some(env),
+                retry_scheduled: false,
+            })
+        } else {
+            Ok(InlineStepOutcome::Failed {
+                step_seq: req.step_seq,
+                task_run_id,
+                error_code: error_code.to_owned(),
+                error_message: error_message.map(str::to_owned),
+                error_data: error_data_plain.map(|b| b.to_vec()),
+                stored_envelope: env,
+                seat_end,
+                ended_at,
+                ended_rank: next_rank,
+            })
+        }
+    }
+    .await;
+
+    match res {
+        Ok(out) => {
+            tx.commit(deadline).await.map_err(BrokerError::from)?;
+            Ok(out)
+        }
+        Err(err) => {
+            let _ = roll_back(tx, deadline).await;
+            Err(err)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Lost inline attempt recovery (`ended_by = 2`) on the next wake-up
+// ---------------------------------------------------------------------------
+
+/// Recovers any inline step whose `inline_attempt_claim_generation` belongs to
+/// an older wake-up generation inside the caller's locked `X(R)` transaction.
+///
+/// Maps the older wake-up's `ended_how` from `horsies_workflow_run_wake_ups`:
+/// - `ended_how = 15` (`EndNotRecorded`): signals `QuarantineReason::WakeUpEndNotRecorded` (`9`).
+/// - `ended_how IN (9, 17, 18)`: records attempt code **`22`**
+///   (`InlineStepStoppedByWakeUpTimeLimit`).
+/// - Other loss codes (`10`, `8`, `11`, etc.): records the matching loss code.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn reconcile_lost_inline_steps_in_tx(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    run_leaf: &str,
+    steps_leaf: &str,
+    outcomes_leaf: &str,
+    wake_ups_leaf: &str,
+    task_runs_leaf: &str,
+    sup_leaf: &str,
+    workflow_run_id: Uuid,
+    retention_class_id: i16,
+    current_claim_generation: i64,
+    next_ended_rank: &mut i32,
+    open_steps: &mut i32,
+    failed_steps: &mut i32,
+    steps: &mut [RecordedStepRow],
+    deadline: WorkDeadline,
+) -> Result<LostInlineRecoveryReport, BrokerError> {
+    let mut report = LostInlineRecoveryReport::default();
+
+    for step in steps.iter_mut() {
+        if step.kind != DurableStepKind::InlineTask || step.state != DurableStepState::Started {
+            continue;
+        }
+        let (Some(older_gen), Some(claimed_at), Some(began_at)) = (
+            step.inline_attempt_claim_generation,
+            step.inline_attempt_claimed_at,
+            step.inline_attempt_began_at,
+        ) else {
+            continue;
+        };
+        if older_gen >= current_claim_generation {
+            continue;
+        }
+        let Some(task_run_id) = step.task_run_id else {
+            continue;
+        };
+
+        // Read the ended wake-up row for `older_gen`.
+        let wu_sql = format!(
+            "SELECT worker_id, ended_how \
+             FROM {wake_ups_leaf} \
+             WHERE workflow_run_id = $1 AND wake_up_generation = $2 AND retention_class_id = $3"
+        );
+        let wu_rows = match query_unnamed_in(
+            tx,
+            log,
+            "durable_inline_recover_read_wake_up",
+            &wu_sql,
+            &[
+                ParameterType::Uuid,
+                ParameterType::Int8,
+                ParameterType::Int2,
+            ],
+            &[&workflow_run_id, &older_gen, &retention_class_id],
+            deadline,
+        )
+        .await
+        {
+            Ok(rows) => rows,
+            Err(err) if is_undefined_table(&err) => Vec::new(),
+            Err(err) => return Err(BrokerError::from(err)),
+        };
+
+        let (older_worker_id, wake_ended_how): (i32, i16) = match wu_rows.first() {
+            Some(row) => (
+                get_col(row, "durable_inline_recover_read_wake_up", "worker_id")?,
+                get_col(row, "durable_inline_recover_read_wake_up", "ended_how")?,
+            ),
+            None => {
+                // Missing wake-up fact row for an older inline attempt -> defect 15.
+                report.wake_up_end_not_recorded_gen = Some(older_gen);
+                return Ok(report);
+            }
+        };
+
+        if wake_ended_how == SeatEndCode::EndNotRecorded.to_db_code() {
+            report.wake_up_end_not_recorded_gen = Some(older_gen);
+            return Ok(report);
+        }
+
+        let (attempt_seat_end, built_in_code) = match wake_ended_how {
+            9 | 17 | 18 => (
+                SeatEndCode::InlineStepStoppedByWakeUpTimeLimit,
+                BuiltInCode::InlineStepStoppedByWakeUpTimeLimit,
+            ),
+            10 => (SeatEndCode::WorkerLost, BuiltInCode::AttemptLostWithWorker),
+            14 => (SeatEndCode::StuckChildKilled, BuiltInCode::TaskStuck),
+            _ => (SeatEndCode::WorkerLost, BuiltInCode::AttemptLostWithWorker),
+        };
+
+        // Read task_name_id and max_attempts from horsies_task_runs_<leaf>.
+        let tr_sql = format!(
+            "SELECT task_name_id, max_attempts \
+             FROM {task_runs_leaf} \
+             WHERE id = $1 AND retention_class_id = $2"
+        );
+        let tr_rows = query_unnamed_in(
+            tx,
+            log,
+            "durable_inline_recover_read_task",
+            &tr_sql,
+            &[ParameterType::Uuid, ParameterType::Int2],
+            &[&task_run_id, &retention_class_id],
+            deadline,
+        )
+        .await?;
+        let Some(tr_row) = tr_rows.first() else {
+            continue;
+        };
+        let task_name_id: i32 =
+            get_col(tr_row, "durable_inline_recover_read_task", "task_name_id")?;
+        let max_attempts: i16 =
+            get_col(tr_row, "durable_inline_recover_read_task", "max_attempts")?;
+
+        let sup_sql = format!(
+            "SELECT count(*)::smallint AS cnt \
+             FROM {sup_leaf} \
+             WHERE task_run_id = $1 AND retention_class_id = $2"
+        );
+        let prior_sup: i16 = match query_unnamed_in(
+            tx,
+            log,
+            "durable_inline_recover_count_sup",
+            &sup_sql,
+            &[ParameterType::Uuid, ParameterType::Int2],
+            &[&task_run_id, &retention_class_id],
+            deadline,
+        )
+        .await
+        {
+            Ok(rows) => rows
+                .first()
+                .map(|r| get_col::<i16>(r, "durable_inline_recover_count_sup", "cnt"))
+                .transpose()?
+                .unwrap_or(0),
+            Err(err) if is_undefined_table(&err) => 0,
+            Err(err) => return Err(BrokerError::from(err)),
+        };
+        let lost_attempt = prior_sup.saturating_add(1).clamp(1, 32_767);
+        let retry_cfg = if lost_attempt < max_attempts {
+            Some(EndTaskRunRetry {
+                delay: Duration::ZERO,
+                retry_route_id: None,
+                next_suspect_count: None,
+            })
+        } else {
+            None
+        };
+
+        let code_str = built_in_code.as_str();
+        let _ = lookup_error_code_id_in(tx, log, code_str, deadline).await?;
+        let msg = format!(
+            "recovered lost inline step attempt {} from wake-up generation {} (ended_how={})",
+            lost_attempt, older_gen, wake_ended_how
+        );
+
+        let end_res = end_direct_step_task_in_tx(
+            tx,
+            log,
+            &DirectStepTaskEnd {
+                task_run_id,
+                workflow_run_id,
+                retention_class_id,
+                invocation: 2,
+                task_name_id,
+                worker_id: older_worker_id,
+                claim_generation: older_gen,
+                claimed_at,
+                began_at,
+                attempt: lost_attempt,
+                ended_by: AttemptEndedBy::Recovery,
+                outcome: RunEndKind::Failed,
+                ended_how: attempt_seat_end,
+                exit_facts: None,
+                error_code: Some(code_str.to_owned()),
+                error_message: Some(msg.clone()),
+                error_data: None,
+                retry: retry_cfg,
+            },
+            deadline,
+        )
+        .await
+        .map_err(|err| BrokerError::HistoryReadContract(err.to_string()))?;
+
+        let (ended_at, will_retry) = match end_res {
+            EndTaskRunItemOutcome::Applied {
+                ended_at,
+                next_attempt,
+                ..
+            }
+            | EndTaskRunItemOutcome::AlreadyApplied {
+                ended_at,
+                next_attempt,
+                ..
+            } => (ended_at, next_attempt.is_some()),
+            _ => continue,
+        };
+
+        step.inline_attempt_claimed_at = None;
+        step.inline_attempt_began_at = None;
+        step.inline_attempt_claim_generation = None;
+        report.recovered_steps.push(step.step_seq);
+
+        if will_retry {
+            let clear_sql = format!(
+                "UPDATE {steps_leaf} \
+                 SET inline_attempt_claimed_at = NULL, \
+                     inline_attempt_began_at = NULL, \
+                     inline_attempt_claim_generation = NULL \
+                 WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3"
+            );
+            execute_unnamed_in(
+                tx,
+                log,
+                "durable_inline_recover_clear_live",
+                &clear_sql,
+                &[
+                    ParameterType::Uuid,
+                    ParameterType::Int4,
+                    ParameterType::Int2,
+                ],
+                &[&workflow_run_id, &step.step_seq, &retention_class_id],
+                deadline,
+            )
+            .await?;
+        } else {
+            let err_id = lookup_error_code_id_in(tx, log, code_str, deadline).await?;
+            let env = encode_step_error_envelope(code_str, Some(&msg), None);
+            let rank = *next_ended_rank;
+            *next_ended_rank += 1;
+            *open_steps = (*open_steps - 1).max(0);
+            *failed_steps += 1;
+
+            let ins_out_sql = format!(
+                "INSERT INTO {outcomes_leaf} ( \
+                     workflow_run_id, recorded_at, signal_seq, step_seq, \
+                     error_code_id, outcome_kind, retention_class_id, envelope \
+                 ) VALUES ($1, $2, NULL, $3, $4, 2::smallint, $5, $6) \
+                 ON CONFLICT (workflow_run_id, step_seq, retention_class_id) DO NOTHING"
+            );
+            execute_unnamed_in(
+                tx,
+                log,
+                "durable_inline_recover_insert_outcome",
+                &ins_out_sql,
+                &[
+                    ParameterType::Uuid,
+                    ParameterType::Timestamptz,
+                    ParameterType::Int4,
+                    ParameterType::Int4,
+                    ParameterType::Int2,
+                    ParameterType::Bytea,
+                ],
+                &[
+                    &workflow_run_id,
+                    &ended_at,
+                    &step.step_seq,
+                    &err_id,
+                    &retention_class_id,
+                    &env,
+                ],
+                deadline,
+            )
+            .await?;
+
+            let upd_step_sql = format!(
+                "UPDATE {steps_leaf} \
+                 SET state = 5::smallint, \
+                     ended_at = $4, \
+                     ended_rank = $5, \
+                     inline_attempt_claimed_at = NULL, \
+                     inline_attempt_began_at = NULL, \
+                     inline_attempt_claim_generation = NULL \
+                 WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3"
+            );
+            execute_unnamed_in(
+                tx,
+                log,
+                "durable_inline_recover_mark_failed",
+                &upd_step_sql,
+                &[
+                    ParameterType::Uuid,
+                    ParameterType::Int4,
+                    ParameterType::Int2,
+                    ParameterType::Timestamptz,
+                    ParameterType::Int4,
+                ],
+                &[
+                    &workflow_run_id,
+                    &step.step_seq,
+                    &retention_class_id,
+                    &ended_at,
+                    &rank,
+                ],
+                deadline,
+            )
+            .await?;
+
+            let upd_run_sql = format!(
+                "UPDATE {run_leaf} \
+                 SET open_steps = $3, failed_steps = $4, next_ended_rank = $5 \
+                 WHERE id = $1 AND retention_class_id = $2"
+            );
+            execute_unnamed_in(
+                tx,
+                log,
+                "durable_inline_recover_update_run",
+                &upd_run_sql,
+                &[
+                    ParameterType::Uuid,
+                    ParameterType::Int2,
+                    ParameterType::Int4,
+                    ParameterType::Int4,
+                    ParameterType::Int4,
+                ],
+                &[
+                    &workflow_run_id,
+                    &retention_class_id,
+                    &*open_steps,
+                    &*failed_steps,
+                    &*next_ended_rank,
+                ],
+                deadline,
+            )
+            .await?;
+
+            step.state = DurableStepState::Failed;
+            step.ended_at = Some(ended_at);
+            step.ended_rank = Some(rank);
+            report.terminal_failed_steps.push(step.step_seq);
+        }
+    }
+
+    Ok(report)
+}
+
+fn get_col<T>(
+    row: &tokio_postgres::Row,
+    statement: &'static str,
+    col: &'static str,
+) -> Result<T, BrokerError>
+where
+    T: for<'a> tokio_postgres::types::FromSql<'a>,
+{
+    row.try_get(col).map_err(|cause| {
+        BrokerError::RowDecode(RowDecodeError::Column {
+            statement,
+            column: col,
+            cause,
+        })
+    })
+}

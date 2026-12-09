@@ -744,7 +744,12 @@ CREATE FUNCTION horsies_end_task_run_batch(
     p_retry_route_ids integer[] DEFAULT NULL,
     p_next_suspect_counts smallint[] DEFAULT NULL,
     p_key_digests uuid[] DEFAULT NULL,
-    p_lookup_key_digests boolean[] DEFAULT NULL
+    p_lookup_key_digests boolean[] DEFAULT NULL,
+    p_direct_invocations smallint[] DEFAULT NULL,
+    p_direct_claimed_ats timestamptz[] DEFAULT NULL,
+    p_direct_began_ats timestamptz[] DEFAULT NULL,
+    p_direct_task_name_ids integer[] DEFAULT NULL,
+    p_direct_workflow_run_ids uuid[] DEFAULT NULL
 ) RETURNS TABLE (
     task_run_id uuid,
     write_status text,
@@ -764,6 +769,8 @@ DECLARE
     v_has_any_retry boolean := false;
     v_has_any_error_code boolean := false;
     v_needs_code_check boolean := false;
+    v_has_any_direct boolean := false;
+    v_direct_admitted boolean[];
     v_max_attempts_arr smallint[];
     v_error_code_ids integer[];
     v_leaf text;
@@ -786,6 +793,7 @@ DECLARE
     -- Deleted-item summary arrays populated by the single set-based CTE.
     v_del_ords integer[];
     v_del_ids uuid[];
+    v_del_is_direct boolean[];
     v_del_will_retry boolean[];
     v_del_ended_ats timestamptz[];
     v_del_next_attempts smallint[];
@@ -864,6 +872,7 @@ BEGIN
 
     v_max_attempts_arr := array_fill(NULL::smallint, ARRAY[v_n]);
     v_error_code_ids := array_fill(NULL::integer, ARRAY[v_n]);
+    v_direct_admitted := array_fill(false, ARRAY[v_n]);
     v_out_statuses := array_fill(NULL::text, ARRAY[v_n]);
     v_out_ended_ats := array_fill(NULL::timestamptz, ARRAY[v_n]);
     v_out_next_attempts := array_fill(NULL::smallint, ARRAY[v_n]);
@@ -872,6 +881,12 @@ BEGIN
     FOR v_i IN 1..v_n LOOP
         IF p_ended_bys[v_i] IS NULL OR p_ended_bys[v_i] NOT BETWEEN 1 AND 8 THEN
             RAISE EXCEPTION 'horsies_end_task_run: invalid ended_by code %', p_ended_bys[v_i];
+        END IF;
+        IF p_direct_invocations IS NOT NULL AND p_direct_invocations[v_i] IS NOT NULL THEN
+            IF p_direct_invocations[v_i] NOT IN (2, 3) THEN
+                RAISE EXCEPTION 'horsies_end_task_run: invalid direct invocation %', p_direct_invocations[v_i];
+            END IF;
+            v_has_any_direct := true;
         END IF;
         IF p_retries IS NOT NULL AND p_retries[v_i] IS TRUE THEN
             v_has_any_retry := true;
@@ -918,13 +933,52 @@ BEGIN
         LEFT JOIN horsies_error_codes ec ON ec.code = u.code;
     END IF;
 
+    -- Leaf-targeted idempotency admission check for direct (inline / database) step attempts.
+    IF v_has_any_direct THEN
+        FOR v_i IN 1..v_n LOOP
+            IF p_direct_invocations IS NULL OR p_direct_invocations[v_i] IS NULL THEN
+                CONTINUE;
+            END IF;
+            v_tid := p_task_run_ids[v_i];
+            v_cls := p_retention_class_ids[v_i];
+            v_att := CASE WHEN p_attempts IS NOT NULL THEN p_attempts[v_i] END;
+            v_exists := false;
+
+            v_leaf := horsies_task_fact_leaf_name('horsies_task_run_ends', v_cls, v_tid);
+            IF v_leaf IS NOT NULL AND to_regclass(format('%I', v_leaf)) IS NOT NULL THEN
+                EXECUTE format(
+                    'SELECT EXISTS (SELECT 1 FROM %I WHERE task_run_id = $1 AND retention_class_id = $2)',
+                    v_leaf
+                )
+                INTO v_exists
+                USING v_tid, v_cls;
+            END IF;
+
+            IF NOT v_exists AND v_att IS NOT NULL THEN
+                v_leaf := horsies_task_fact_leaf_name('horsies_task_run_superseded_attempts', v_cls, v_tid);
+                IF v_leaf IS NOT NULL AND to_regclass(format('%I', v_leaf)) IS NOT NULL THEN
+                    EXECUTE format(
+                        'SELECT EXISTS (SELECT 1 FROM %I WHERE task_run_id = $1 AND retention_class_id = $2 AND attempt = $3)',
+                        v_leaf
+                    )
+                    INTO v_exists
+                    USING v_tid, v_cls, v_att;
+                END IF;
+            END IF;
+
+            IF NOT v_exists THEN
+                v_direct_admitted[v_i] := true;
+            END IF;
+        END LOOP;
+    END IF;
+
     -- Validate error codes for any live candidate that requires one, and look up leaf-targeted
     -- max_attempts only for items requesting retry.
     IF v_has_any_retry OR v_needs_code_check THEN
         FOR v_i IN 1..v_n LOOP
             IF (p_outcomes[v_i] <> 1 OR (p_retries IS NOT NULL AND p_retries[v_i] IS TRUE))
                AND v_error_code_ids[v_i] IS NULL THEN
-                IF EXISTS (
+                IF v_direct_admitted[v_i] IS TRUE OR EXISTS (
                     SELECT 1 FROM horsies_attempt_queue q
                     WHERE q.task_run_id = p_task_run_ids[v_i]
                       AND q.state <> 5
@@ -991,7 +1045,13 @@ BEGIN
                 CASE WHEN p_lookup_key_digests IS NOT NULL THEN p_lookup_key_digests[u.ord] END,
                 (p_key_digests IS NULL OR p_key_digests[u.ord] IS NULL)
             ) AS lookup_key_digest,
-            v_max_attempts_arr[u.ord] AS max_attempts
+            v_max_attempts_arr[u.ord] AS max_attempts,
+            CASE WHEN p_direct_invocations IS NOT NULL THEN p_direct_invocations[u.ord] END AS direct_invocation,
+            CASE WHEN p_direct_claimed_ats IS NOT NULL THEN p_direct_claimed_ats[u.ord] END AS direct_claimed_at,
+            CASE WHEN p_direct_began_ats IS NOT NULL THEN p_direct_began_ats[u.ord] END AS direct_began_at,
+            CASE WHEN p_direct_task_name_ids IS NOT NULL THEN p_direct_task_name_ids[u.ord] END AS direct_task_name_id,
+            CASE WHEN p_direct_workflow_run_ids IS NOT NULL THEN p_direct_workflow_run_ids[u.ord] END AS direct_workflow_run_id,
+            v_direct_admitted[u.ord] AS direct_admitted
         FROM unnest(p_task_run_ids, p_retention_class_ids, p_ended_bys, p_outcomes)
              WITH ORDINALITY AS u(task_run_id, retention_class_id, ended_by, outcome, ord)
     ),
@@ -1000,6 +1060,7 @@ BEGIN
         USING inp
         WHERE q.task_run_id = ANY(p_task_run_ids)
           AND q.task_run_id = inp.task_run_id
+          AND inp.direct_invocation IS NULL
           AND (
               (inp.ended_by IN (1, 2)
                AND q.worker_id = inp.worker_id
@@ -1095,12 +1156,66 @@ BEGIN
                 AND (d.deadline IS NULL OR (greatest(v_now, d.begun_at) + inp.retry_delay) < d.deadline)
             ) AS will_retry,
             CASE WHEN d.state = 5 THEN 3::smallint ELSE inp.outcome END AS final_outcome,
-            CASE WHEN d.state = 5 THEN d.stop_cause ELSE inp.ended_by END AS final_ended_by
+            CASE WHEN d.state = 5 THEN d.stop_cause ELSE inp.ended_by END AS final_ended_by,
+            false AS is_direct
         FROM del d
         JOIN inp ON inp.task_run_id = d.task_run_id
         LEFT JOIN horsies_error_codes ec_cancel
           ON d.state = 5
          AND ec_cancel.code = CASE WHEN d.stop_cause = 7 THEN 'CANCELLED_BY_RUN' ELSE 'TASK_CANCELLED' END
+        UNION ALL
+        SELECT
+            inp.task_run_id,
+            inp.direct_workflow_run_id AS workflow_run_id,
+            NULL::uuid AS limit_key_digest,
+            inp.direct_claimed_at AS claimed_at,
+            greatest(inp.direct_began_at, inp.direct_claimed_at) AS begun_at,
+            inp.claim_generation,
+            inp.worker_id,
+            NULL::timestamptz AS deadline,
+            NULL::integer AS route_id,
+            inp.direct_task_name_id AS task_name_id,
+            NULL::integer AS run_limit_id,
+            NULL::smallint AS priority,
+            3::smallint AS state,
+            inp.attempt,
+            1::smallint AS claims,
+            4::smallint AS origin,
+            0::smallint AS suspect_count,
+            NULL::smallint AS stop_cause,
+            inp.retention_class_id,
+            NULL::smallint AS queue_stripe,
+            NULL::smallint AS cluster_stripe,
+            inp.ord,
+            inp.ended_by AS req_ended_by,
+            inp.outcome AS req_outcome,
+            inp.ended_how,
+            inp.exit_kind,
+            inp.exit_value,
+            inp.error_code_id AS req_error_code_id,
+            NULL::integer AS cancel_error_code_id,
+            inp.error_message AS req_error_message,
+            inp.result AS req_result,
+            inp.error_data AS req_error_data,
+            inp.retry_delay,
+            NULL::integer AS next_route_id,
+            0::smallint AS next_suspect_count,
+            NULL::uuid AS req_key_digest,
+            false AS lookup_key_digest,
+            true AS has_attempt,
+            greatest(v_now, greatest(inp.direct_began_at, inp.direct_claimed_at)) AS final_ended_at,
+            (
+                inp.do_retry IS TRUE
+                AND inp.ended_by IN (1, 2)
+                AND coalesce(inp.ended_how, 0::smallint) NOT IN (20::smallint, 23::smallint)
+                AND inp.attempt < least(coalesce(inp.max_attempts, 1::smallint), 32767::smallint)
+            ) AS will_retry,
+            inp.outcome AS final_outcome,
+            inp.ended_by AS final_ended_by,
+            true AS is_direct
+        FROM inp
+        WHERE inp.direct_invocation IN (2, 3)
+          AND inp.direct_admitted IS TRUE
     ),
     sup AS (
         INSERT INTO horsies_task_run_superseded_attempts (
@@ -1222,6 +1337,7 @@ BEGIN
         count(*)::integer,
         array_agg(c.ord ORDER BY c.task_run_id),
         array_agg(c.task_run_id ORDER BY c.task_run_id),
+        array_agg(c.is_direct ORDER BY c.task_run_id),
         array_agg(c.will_retry ORDER BY c.task_run_id),
         array_agg(c.final_ended_at ORDER BY c.task_run_id),
         array_agg(CASE WHEN c.will_retry THEN (c.attempt + 1)::smallint END ORDER BY c.task_run_id),
@@ -1255,21 +1371,23 @@ BEGIN
         array_agg(CASE WHEN c.state = 5 THEN NULL ELSE c.req_result END ORDER BY c.task_run_id),
         array_agg(CASE WHEN c.state = 5 THEN NULL ELSE c.req_error_data END ORDER BY c.task_run_id),
         coalesce(bool_or(c.queue_stripe IS NOT NULL OR c.cluster_stripe IS NOT NULL), false),
-        coalesce(bool_or(c.will_retry), false),
-        coalesce(bool_or(NOT c.will_retry AND c.run_limit_id IS NOT NULL), false),
+        coalesce(bool_or(c.will_retry AND NOT c.is_direct), false),
+        coalesce(bool_or(NOT c.will_retry AND NOT c.is_direct AND c.run_limit_id IS NOT NULL), false),
         coalesce(
             bool_or(
                 NOT c.will_retry
+                AND NOT c.is_direct
                 AND (c.req_key_digest IS NOT NULL OR (c.lookup_key_digest IS TRUE AND c.origin IN (1, 3, 7)))
             ),
             false
         ),
-        coalesce(bool_or(NOT c.will_retry AND c.origin = 4 AND c.workflow_run_id IS NOT NULL), false),
-        coalesce(bool_or(c.will_retry AND c.origin = 4 AND c.workflow_run_id IS NOT NULL), false)
+        coalesce(bool_or(NOT c.will_retry AND NOT c.is_direct AND c.origin = 4 AND c.workflow_run_id IS NOT NULL), false),
+        coalesce(bool_or(c.will_retry AND NOT c.is_direct AND c.origin = 4 AND c.workflow_run_id IS NOT NULL), false)
     INTO
         v_del_count,
         v_del_ords,
         v_del_ids,
+        v_del_is_direct,
         v_del_will_retry,
         v_del_ended_ats,
         v_del_next_attempts,
@@ -1352,6 +1470,7 @@ BEGIN
             IF v_has_step_retries THEN
                 FOR v_i IN 1..v_del_count LOOP
                     IF v_del_will_retry[v_i]
+                       AND NOT v_del_is_direct[v_i]
                        AND v_del_origins[v_i] = 4
                        AND v_del_wf_ids[v_i] IS NOT NULL THEN
                         v_wf_leaf := horsies_workflow_fact_leaf_name(
@@ -1375,9 +1494,9 @@ BEGIN
 
             INSERT INTO horsies_route_priorities (route_id, priority)
             SELECT DISTINCT u.next_route, u.prio
-            FROM unnest(v_del_will_retry, v_del_next_routes, v_del_priorities)
-                 AS u(will_retry, next_route, prio)
-            WHERE u.will_retry
+            FROM unnest(v_del_will_retry, v_del_is_direct, v_del_next_routes, v_del_priorities)
+                 AS u(will_retry, is_direct, next_route, prio)
+            WHERE u.will_retry AND NOT u.is_direct
             ORDER BY 1, 2
             ON CONFLICT (route_id, priority) DO NOTHING;
 
@@ -1418,21 +1537,21 @@ BEGIN
                 NULL,
                 NULL
             FROM unnest(
-                v_del_will_retry, v_del_ids, v_del_wf_ids, v_del_limit_keys,
+                v_del_will_retry, v_del_is_direct, v_del_ids, v_del_wf_ids, v_del_limit_keys,
                 v_del_retry_due_ats, v_del_deadlines, v_del_next_routes,
                 v_del_task_name_ids, v_del_limit_ids, v_del_priorities,
                 v_del_next_attempts, v_del_origins, v_del_next_suspects, v_del_classes,
                 v_retry_parked
             ) AS u(
-                will_retry, tid, wf_id, lkey, due_at, dl, next_route,
+                will_retry, is_direct, tid, wf_id, lkey, due_at, dl, next_route,
                 tname_id, lim_id, prio, next_att, orig, next_susp, cls,
                 parked
             )
-            WHERE u.will_retry
+            WHERE u.will_retry AND NOT u.is_direct
             ORDER BY u.tid;
 
             FOR v_i IN 1..v_del_count LOOP
-                IF v_del_will_retry[v_i] AND NOT v_retry_parked[v_i] THEN
+                IF v_del_will_retry[v_i] AND NOT v_del_is_direct[v_i] AND NOT v_retry_parked[v_i] THEN
                     PERFORM horsies_owe_notice(
                         'horsies_route_' || v_del_next_routes[v_i],
                         v_del_ids[v_i]::text
@@ -1445,6 +1564,7 @@ BEGIN
         IF v_has_step_ends THEN
             FOR v_i IN 1..v_del_count LOOP
                 IF v_del_will_retry[v_i]
+                   OR v_del_is_direct[v_i]
                    OR v_del_origins[v_i] <> 4
                    OR v_del_wf_ids[v_i] IS NULL THEN
                     CONTINUE;

@@ -1,0 +1,2188 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::Utc;
+use uuid::Uuid;
+
+use super::*;
+use crate::broker::claims::{
+    claim_attempts, claim_wake_ups, ClaimAttemptsRequest, ClaimRouteInput, ClaimWakeUpsRequest,
+    SkippedTaskNameIds, SkippedWorkflowRunIds, WakeUpClaimRouteInput,
+};
+use crate::broker::core_rows::StatementLog;
+use crate::broker::enqueue_task::{ensure_route_priorities_for_items, SendMode};
+use crate::broker::outbox::ensure_app_outbox_schema;
+use crate::broker::partition_maintenance::ensure_partition_coverage;
+use crate::broker::pools::session_core_pool_for_test_url;
+use crate::broker::registries::{
+    register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration, RegisteredIds,
+    RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
+    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, TaskDeclaration,
+    TaskKind, TaskOptionsSpec, WorkerIdentity, WorkflowDeclaration, WorkflowForm,
+    WorkflowVersionDeclaration,
+};
+use crate::broker::terminalization::{
+    end_task_run, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome,
+};
+use crate::broker::workflow_start::{
+    prepare_workflow_start, start_workflow, PrepareWorkflowStartConfig, StartMode,
+    StartWorkflowItemOutcome, WorkflowStartItem,
+};
+use crate::catalog::{BuiltInCode, QuarantineReason, SeatEndCode};
+use crate::core::config::app_databases::AppDatabaseName;
+use crate::core::history::commands::CoverageOptions;
+use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use crate::core::lifecycle::AttemptFence;
+use crate::core::value_codec::NoValueCodec;
+use crate::db::CorePool;
+use crate::test_support::TestDatabase;
+use crate::workflow_engine::graph_runtime::{ChildAtParentEnd, GraphTimerTarget};
+use crate::workflow_engine::steps::run_workflow_open_wait_timer_pass;
+use crate::workflow_engine::wake_up::{
+    begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest, BegunWakeUp,
+};
+
+const INSTALL_TEST_CLOCK_SQL: &str = "\
+CREATE TABLE horsies_test_clock ( \
+    only_row boolean NOT NULL, \
+    offset_by interval NOT NULL, \
+    CONSTRAINT horsies_test_clock_pkey PRIMARY KEY (only_row), \
+    CONSTRAINT horsies_test_clock_one_row CHECK (only_row), \
+    CONSTRAINT horsies_test_clock_forward CHECK (offset_by >= interval '0') \
+); \
+INSERT INTO horsies_test_clock (only_row, offset_by) VALUES (true, interval '0'); \
+CREATE OR REPLACE FUNCTION horsies_now() RETURNS timestamptz LANGUAGE sql STABLE PARALLEL SAFE \
+    AS 'SELECT now() + (SELECT offset_by FROM horsies_test_clock)'; \
+CREATE OR REPLACE FUNCTION horsies_clock_timestamp() RETURNS timestamptz LANGUAGE sql VOLATILE PARALLEL SAFE \
+    AS 'SELECT clock_timestamp() + (SELECT offset_by FROM horsies_test_clock)'; \
+CREATE FUNCTION horsies_test_clock_advance(p_by interval) RETURNS timestamptz LANGUAGE sql AS $$ \
+    UPDATE horsies_test_clock SET offset_by = offset_by + p_by WHERE only_row RETURNING now() + offset_by \
+$$;";
+
+struct DurableFixture {
+    db: TestDatabase,
+    pool: Arc<CorePool>,
+    ids: RegisteredIds,
+    wf_rc_id: i16,
+    task_rc_id: i16,
+    queue_id: i16,
+    parent_vid: i32,
+    child_vid: i32,
+    limited_child_vid: i32,
+    parent_route_id: i32,
+    child_route_id: i32,
+    limited_child_route_id: i32,
+    task_route_id: i32,
+}
+
+impl DurableFixture {
+    async fn new() -> Self {
+        let db = TestDatabase::create().await;
+        let mut client = crate::test_support::connect(db.url()).await;
+        client
+            .batch_execute(INSTALL_TEST_CLOCK_SQL)
+            .await
+            .expect("install test clock");
+
+        let wf_rc = RetentionClassDeclaration {
+            family: RetentionFamily::Workflow,
+            kind: RetentionKind::Period { days: 14 },
+        };
+        let task_rc = RetentionClassDeclaration {
+            family: RetentionFamily::Task,
+            kind: RetentionKind::Period { days: 14 },
+        };
+
+        let ids = register_worker(
+            &mut client,
+            &RegistrationRequest {
+                worker: WorkerIdentity {
+                    pid: 7701,
+                    hostname: "durable-test".to_owned(),
+                    process_name: "durable-test-worker".to_owned(),
+                    capabilities: vec![1, 2, 3],
+                },
+                prefetch_buffer: 0,
+                retention_classes: vec![wf_rc, task_rc],
+                error_codes: vec![
+                    "TASK_CANCELLED".to_owned(),
+                    "CANCELLED_BY_RUN".to_owned(),
+                    ERROR_CODE_CANCELLED_BY_WORKFLOW_ENDING.to_owned(),
+                    ERROR_CODE_STOPPED_BY_WORKFLOW_CODE.to_owned(),
+                    ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD.to_owned(),
+                    ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH.to_owned(),
+                    BuiltInCode::TaskTimeout.as_str().to_owned(),
+                    BuiltInCode::UnhandledException.as_str().to_owned(),
+                    BuiltInCode::RunLimitFull.as_str().to_owned(),
+                    BuiltInCode::ChildDepthLimitReached.as_str().to_owned(),
+                    BuiltInCode::InlineStepStoppedByWakeUpTimeLimit
+                        .as_str()
+                        .to_owned(),
+                    BuiltInCode::ResultTooLarge.as_str().to_owned(),
+                    "APP_DECLARED_ERR".to_owned(),
+                ],
+                queues: vec![QueueDeclaration {
+                    name: "default".to_owned(),
+                    priority: 50,
+                    permit_limit: Some(16),
+                    stripe_count: Some(2),
+                }],
+                run_limits: vec![RunLimitDeclaration {
+                    name: "refuse_one".to_owned(),
+                    initial_max_open: 1,
+                    place_reuse_after: None,
+                    when_full: RunLimitWhenFull::Refuse,
+                }],
+                tasks: vec![
+                    TaskDeclaration {
+                        name: "work.echo".to_owned(),
+                        kind: TaskKind::Queued,
+                        queue_name: Some("default".to_owned()),
+                        execution_mode: Some(ExecutionMode::Isolated),
+                        options: TaskOptionsSpec::from_encoded(b"{}".to_vec()),
+                        run_limit: None,
+                        published_value_names: vec![],
+                    },
+                    TaskDeclaration {
+                        name: "work.inline".to_owned(),
+                        kind: TaskKind::Queued,
+                        queue_name: Some("default".to_owned()),
+                        execution_mode: Some(ExecutionMode::Isolated),
+                        options: TaskOptionsSpec::from_encoded(b"{}".to_vec()),
+                        run_limit: None,
+                        published_value_names: vec![],
+                    },
+                    TaskDeclaration {
+                        name: "work.db".to_owned(),
+                        kind: TaskKind::DatabaseStep,
+                        queue_name: None,
+                        execution_mode: None,
+                        options: TaskOptionsSpec::from_encoded(b"{}".to_vec()),
+                        run_limit: None,
+                        published_value_names: vec![],
+                    },
+                ],
+                workflows: vec![
+                    WorkflowDeclaration {
+                        name: "dur.parent".to_owned(),
+                        form: WorkflowForm::DurableFunction,
+                        signals: vec![],
+                        published_value_names: vec!["status".to_owned()],
+                    },
+                    WorkflowDeclaration {
+                        name: "dur.child".to_owned(),
+                        form: WorkflowForm::DurableFunction,
+                        signals: vec![],
+                        published_value_names: vec![],
+                    },
+                    WorkflowDeclaration {
+                        name: "dur.child_limited".to_owned(),
+                        form: WorkflowForm::DurableFunction,
+                        signals: vec![],
+                        published_value_names: vec![],
+                    },
+                ],
+                workflow_versions: vec![
+                    WorkflowVersionDeclaration {
+                        workflow_name: "dur.parent".to_owned(),
+                        version: 1,
+                        wake_up_queue: "default".to_owned(),
+                        wake_up_priority: 50,
+                        execution_mode: ExecutionMode::Isolated,
+                        run_limit: None,
+                        run_hooks: vec![],
+                        step_definitions: vec![],
+                        observed_definitions: vec![],
+                        sent_definitions: vec![],
+                    },
+                    WorkflowVersionDeclaration {
+                        workflow_name: "dur.parent".to_owned(),
+                        version: 2,
+                        wake_up_queue: "default".to_owned(),
+                        wake_up_priority: 50,
+                        execution_mode: ExecutionMode::Isolated,
+                        run_limit: None,
+                        run_hooks: vec![],
+                        step_definitions: vec![],
+                        observed_definitions: vec![],
+                        sent_definitions: vec![],
+                    },
+                    WorkflowVersionDeclaration {
+                        workflow_name: "dur.child".to_owned(),
+                        version: 1,
+                        wake_up_queue: "default".to_owned(),
+                        wake_up_priority: 50,
+                        execution_mode: ExecutionMode::Isolated,
+                        run_limit: None,
+                        run_hooks: vec![],
+                        step_definitions: vec![],
+                        observed_definitions: vec![],
+                        sent_definitions: vec![],
+                    },
+                    WorkflowVersionDeclaration {
+                        workflow_name: "dur.child_limited".to_owned(),
+                        version: 1,
+                        wake_up_queue: "default".to_owned(),
+                        wake_up_priority: 50,
+                        execution_mode: ExecutionMode::Isolated,
+                        run_limit: Some(RunLimitBinding {
+                            limit_name: "refuse_one".to_owned(),
+                            scope: RunLimitScope::WholeLimit,
+                        }),
+                        run_hooks: vec![],
+                        step_definitions: vec![],
+                        observed_definitions: vec![],
+                        sent_definitions: vec![],
+                    },
+                ],
+                code_schedules: vec![],
+                cluster_settings: ClusterSettingsDeclaration {
+                    stored_value_limit: 8_388_608,
+                    cluster_cap: None,
+                    cluster_cap_stripes: None,
+                    worker_snapshot_days: 7,
+                    incident_record_days: 30,
+                    request_record_days: 1,
+                    batches_at_once: 4,
+                },
+            },
+        )
+        .await
+        .expect("register worker");
+
+        let pool = Arc::new(session_core_pool_for_test_url(db.url(), 8));
+        ensure_partition_coverage(&pool, StatementLog::Off, &CoverageOptions::default())
+            .await
+            .expect("ensure partition coverage");
+
+        let wf_rc_id = ids.retention_classes[&wf_rc];
+        let task_rc_id = ids.retention_classes[&task_rc];
+
+        let parent_vid = ids.workflow_versions[&("dur.parent".to_owned(), 1)];
+        let child_vid = ids.workflow_versions[&("dur.child".to_owned(), 1)];
+        let limited_child_vid = ids.workflow_versions[&("dur.child_limited".to_owned(), 1)];
+        let queue_id = ids.queues["default"];
+
+        let parent_route_id: i32 = db
+            .client()
+            .query_one(
+                "SELECT route_id FROM horsies_claim_routes \
+                 WHERE kind = 2 AND workflow_version_id = $1 AND execution_mode = 1",
+                &[&parent_vid],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        let child_route_id: i32 = db
+            .client()
+            .query_one(
+                "SELECT route_id FROM horsies_claim_routes \
+                 WHERE kind = 2 AND workflow_version_id = $1 AND execution_mode = 1",
+                &[&child_vid],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        let limited_child_route_id: i32 = db
+            .client()
+            .query_one(
+                "SELECT route_id FROM horsies_claim_routes \
+                 WHERE kind = 2 AND workflow_version_id = $1 AND execution_mode = 1",
+                &[&limited_child_vid],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        let task_route_id: i32 = db
+            .client()
+            .query_one(
+                "SELECT route_id FROM horsies_claim_routes \
+                 WHERE kind = 1 AND queue_id = $1 AND execution_mode = 1",
+                &[&queue_id],
+            )
+            .await
+            .unwrap()
+            .get(0);
+
+        Self {
+            db,
+            pool,
+            ids,
+            wf_rc_id,
+            task_rc_id,
+            queue_id,
+            parent_vid,
+            child_vid,
+            limited_child_vid,
+            parent_route_id,
+            child_route_id,
+            limited_child_route_id,
+            task_route_id,
+        }
+    }
+
+    async fn start_parent(&self, input: &[u8]) -> Uuid {
+        let item = WorkflowStartItem::new("dur.parent", Some(1), self.wf_rc_id, input.to_vec());
+        let prepared =
+            prepare_workflow_start(&item, &PrepareWorkflowStartConfig::default()).unwrap();
+        let started = start_workflow(
+            &self.pool,
+            StatementLog::Off,
+            None,
+            &prepared,
+            StartMode::Fresh,
+        )
+        .await
+        .unwrap();
+        match started.item {
+            StartWorkflowItemOutcome::Started {
+                workflow_run_id, ..
+            } => workflow_run_id,
+            other => panic!("expected Started, got {other:?}"),
+        }
+    }
+
+    async fn claim_and_begin(&self, route_id: i32, workflow_version_id: i32) -> BegunWakeUp {
+        let claimed = claim_wake_ups(
+            &self.pool,
+            StatementLog::Off,
+            &ClaimWakeUpsRequest {
+                worker_id: self.ids.worker_id,
+                routes: vec![WakeUpClaimRouteInput {
+                    route_id,
+                    workflow_version_id,
+                    queue_id: self.queue_id,
+                    queue_priority: 50,
+                    execution_mode: ExecutionMode::Isolated,
+                }],
+                limit: 1,
+                skipped_workflow_run_ids: SkippedWorkflowRunIds::none(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(claimed.claimed.len(), 1, "expected 1 claimed wake-up");
+        let first = &claimed.claimed[0];
+        match begin_wake_up(
+            &self.pool,
+            StatementLog::Off,
+            &BeginWakeUpRequest {
+                workflow_run_id: first.workflow_run_id,
+                retention_class_id: first.retention_class_id,
+                worker_id: self.ids.worker_id,
+                claim_generation: first.claim_generation,
+                served_version_ids: None,
+                crash_limit: Some(5),
+            },
+        )
+        .await
+        .unwrap()
+        {
+            BeginWakeUpOutcome::Begun(b) | BeginWakeUpOutcome::AlreadyBegun(b) => b,
+            other => panic!("expected Begun, got {other:?}"),
+        }
+    }
+
+    async fn complete_one_queued_task(&self, output: &[u8]) -> Uuid {
+        let claimed = claim_attempts(
+            &self.pool,
+            StatementLog::Off,
+            &ClaimAttemptsRequest {
+                worker_id: self.ids.worker_id,
+                routes: vec![ClaimRouteInput {
+                    route_id: self.task_route_id,
+                    queue_id: self.queue_id,
+                    queue_priority: 50,
+                    execution_mode: ExecutionMode::Isolated,
+                }],
+                limit: 1,
+                lease: Duration::from_secs(30),
+                skipped_task_name_ids: SkippedTaskNameIds::none(),
+            },
+        )
+        .await
+        .unwrap();
+        let item = claimed
+            .claimed
+            .into_iter()
+            .next()
+            .expect("expected one claimable task");
+
+        // Transition claimed -> begun (state 2 -> 3) before ending.
+        self.db
+            .client()
+            .execute(
+                "UPDATE horsies_attempt_queue \
+                 SET state = 3, begun_at = greatest(horsies_now(), claimed_at) \
+                 WHERE task_run_id = $1",
+                &[&item.task_run_id],
+            )
+            .await
+            .unwrap();
+
+        let fence = AttemptFence::new(
+            item.task_run_id,
+            item.claim_generation,
+            self.ids.worker_id,
+            item.attempt,
+        )
+        .unwrap();
+        let end_item =
+            EndTaskRunItem::worker_completed(fence, item.retention_class_id, Some(output.to_vec()))
+                .with_known_key_digest(None);
+        let outcome = end_task_run(
+            &self.pool,
+            StatementLog::Off,
+            Some(&NoValueCodec),
+            &end_item,
+            EndBatchOptions::default(),
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(outcome, EndTaskRunItemOutcome::Applied { .. }),
+            "expected Applied task end, got {outcome:?}"
+        );
+        item.task_run_id
+    }
+
+    async fn read_run_state_and_quarantine(&self, run_id: Uuid) -> (i16, Option<i16>) {
+        let row = self
+            .db
+            .client()
+            .query_one(
+                "SELECT state, quarantine_reason \
+                 FROM horsies_workflow_runs \
+                 WHERE id = $1 AND retention_class_id = $2",
+                &[&run_id, &self.wf_rc_id],
+            )
+            .await
+            .unwrap();
+        (row.get("state"), row.get("quarantine_reason"))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Pure Unit Tests
+// ---------------------------------------------------------------------------
+
+#[test]
+fn durable_step_kind_state_and_metadata_roundtrip() {
+    for code in 1..=19_i16 {
+        let k = DurableStepKind::from_db_code(code).expect("valid kind");
+        assert_eq!(k.to_db_code(), code);
+    }
+    assert!(DurableStepKind::from_db_code(0).is_none());
+    assert!(DurableStepKind::from_db_code(20).is_none());
+
+    for code in 1..=8_i16 {
+        let s = DurableStepState::from_db_code(code).expect("valid state");
+        assert_eq!(s.to_db_code(), code);
+        assert_eq!(s.is_ended(), code >= 4);
+    }
+
+    let meta = DurableStepMetadata::for_child("child.wf", Some(3), ChildAtParentEnd::KeepRunning);
+    let encoded = meta.encode();
+    let decoded = DurableStepMetadata::decode(&encoded).expect("decode HDS1");
+    assert_eq!(decoded, meta);
+
+    let patch_meta = DurableStepMetadata::for_record("fix-42", DurableRecordSubtype::Patch);
+    assert_eq!(
+        DurableStepMetadata::decode(&patch_meta.encode()).expect("decode patch"),
+        patch_meta
+    );
+}
+
+#[test]
+fn replay_cursor_classifies_all_divergences_and_bounds() {
+    let d1 = compute_durable_input_digest(DurableStepKind::QueuedTask, "task.a", b"{\"x\":1}");
+    let step1 = RecordedStepRow {
+        step_seq: 1,
+        kind: DurableStepKind::QueuedTask,
+        state: DurableStepState::Succeeded,
+        segment: 1,
+        task_run_id: Some(Uuid::nil()),
+        child_workflow_run_id: None,
+        input_digest: Some(d1),
+        due_at: None,
+        started_at: Some(Utc::now()),
+        ended_at: Some(Utc::now()),
+        ended_rank: Some(1),
+        wait_member_step_seqs: None,
+        remaining_members: None,
+        inline_attempt_claimed_at: None,
+        inline_attempt_began_at: None,
+        inline_attempt_claim_generation: None,
+        metadata: Some(DurableStepMetadata::for_target("task.a")),
+    };
+
+    // 1. Same task, changed input -> StepInputChanged (3).
+    let mut c_input = ReplayCursor::new(1, 0, Some(10), vec![step1.clone()], vec![]);
+    let err = c_input
+        .advance(&DurableReplayOp::TaskStep {
+            task_name: "task.a".to_owned(),
+            input_digest: compute_durable_input_digest(
+                DurableStepKind::QueuedTask,
+                "task.a",
+                b"{\"x\":2}",
+            ),
+        })
+        .unwrap_err();
+    assert_eq!(err.reason, QuarantineReason::StepInputChanged);
+
+    // 2. Different task target -> JournalMismatch (2).
+    let mut c_target = ReplayCursor::new(1, 0, Some(10), vec![step1.clone()], vec![]);
+    let err = c_target
+        .advance(&DurableReplayOp::TaskStep {
+            task_name: "task.b".to_owned(),
+            input_digest: d1,
+        })
+        .unwrap_err();
+    assert_eq!(err.reason, QuarantineReason::JournalMismatch);
+
+    // 3. Early return with unconsumed recorded step -> JournalMismatch (2).
+    let c_early = ReplayCursor::new(1, 0, Some(10), vec![step1.clone()], vec![]);
+    let err = c_early.verify_body_return_complete().unwrap_err();
+    assert_eq!(err.reason, QuarantineReason::JournalMismatch);
+
+    // 4. Armed suspend swallowed -> DurableSuspendSwallowed (12).
+    let mut c_swallow = ReplayCursor::new(1, 0, Some(10), vec![step1.clone()], vec![]);
+    c_swallow.arm_suspend(DurableSuspendSignal {
+        step_seq: 1,
+        wake_up_generation: 1,
+        reason: DurableSuspendReason::WaitingOnStep,
+        next_due_at: None,
+    });
+    assert_eq!(
+        c_swallow.verify_body_return_complete().unwrap_err().reason,
+        QuarantineReason::DurableSuspendSwallowed
+    );
+
+    // 5. Segment cap exceeded -> SegmentFull (6).
+    let mut c_cap = ReplayCursor::new(1, 0, Some(1), vec![step1], vec![]);
+    let _ = c_cap
+        .advance(&DurableReplayOp::TaskStep {
+            task_name: "task.a".to_owned(),
+            input_digest: d1,
+        })
+        .unwrap();
+    let cap_err = c_cap.advance(&DurableReplayOp::Now).unwrap_err();
+    assert_eq!(cap_err.reason, QuarantineReason::SegmentFull);
+
+    // 6. Sleep > 365 days relative digest is deterministic.
+    let s400 = GraphTimerTarget::after_duration(Duration::from_secs(400 * 86_400));
+    assert_eq!(
+        compute_sleep_input_digest(&s400),
+        compute_sleep_input_digest(&s400)
+    );
+}
+
+// ---------------------------------------------------------------------------
+// PostgreSQL 18.2 Integration Tests
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn durable_multi_wake_up_replay_record_patch_sleep_over_365d_publish_and_task() {
+    let fx = DurableFixture::new().await;
+    let run_id = fx.start_parent(b"{\"job\":\"alpha\"}").await;
+
+    let record_calls = Arc::new(AtomicUsize::new(0));
+    let recorded_now_seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let recorded_id_seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let patch_seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+
+    // Wake-up 1: record, now, new_id, patch(true), publish, sleep(400d) -> suspends on sleep.
+    let begun1 = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    assert_eq!(begun1.workflow_run_id, run_id);
+
+    let rc1 = Arc::clone(&record_calls);
+    let ns1 = Arc::clone(&recorded_now_seen);
+    let is1 = Arc::clone(&recorded_id_seen);
+    let ps1 = Arc::clone(&patch_seen);
+    let rep1 = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &begun1,
+        &DurableRunOptions::default(),
+        move |ctx| {
+            Box::pin(async move {
+                assert_eq!(ctx.input(), b"{\"job\":\"alpha\"}");
+                let rec = ctx
+                    .record("seed", || {
+                        rc1.fetch_add(1, Ordering::SeqCst);
+                        b"\"seed-42\"".to_vec()
+                    })
+                    .await?;
+                assert_eq!(rec, DurableStepOutcome::Succeeded(b"\"seed-42\"".to_vec()));
+                let ts = ctx.now().await?;
+                ns1.lock().unwrap().push(ts);
+                let uid = ctx.new_id().await?;
+                is1.lock().unwrap().push(uid);
+                let patched = ctx.patch("use_new_algo", true).await?;
+                ps1.lock().unwrap().push(patched);
+                let pub_out = ctx.publish("status", b"\"sleeping\"").await?;
+                assert!(matches!(pub_out, DurablePublishOutcome::Published { .. }));
+                // > 365 days sleep (400 days) accepted with NO 365-day cap!
+                ctx.sleep(DurableSleepRequest::after(Duration::from_secs(
+                    400 * 86_400,
+                )))
+                .await?;
+                let task_out = ctx
+                    .run_task(DurableTaskRequest::new("work.echo", b"{\"n\":1}".to_vec()))
+                    .await?;
+                match task_out {
+                    DurableStepOutcome::Succeeded(bytes) => Ok(DurableBodyResult::Completed(bytes)),
+                    other => panic!("unexpected task outcome {other:?}"),
+                }
+            })
+        },
+    )
+    .await
+    .unwrap();
+
+    assert!(matches!(
+        rep1.outcome,
+        DurableTurnOutcome::Suspend {
+            next_due_at: Some(_),
+            ..
+        }
+    ));
+    assert_eq!(record_calls.load(Ordering::SeqCst), 1);
+
+    // Verify published value exists in horsies_workflow_run_published_values.
+    let pub_count: i64 = fx
+        .db
+        .client()
+        .query_one(
+            "SELECT count(*) FROM horsies_workflow_run_published_values WHERE workflow_run_id = $1",
+            &[&run_id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(pub_count, 1);
+
+    // Advance test clock by 401 days and trigger the due-timer pass!
+    fx.db
+        .client()
+        .query_one(
+            "SELECT horsies_test_clock_advance(interval '401 days')",
+            &[],
+        )
+        .await
+        .unwrap();
+    let timer_rep = run_workflow_open_wait_timer_pass(&fx.pool, StatementLog::Off, 32, None)
+        .await
+        .unwrap();
+    assert!(timer_rep.due_runs_found >= 1);
+
+    // Wake-up 2: replays record/now/new_id/patch(false passed by new code, replays stored TRUE!)/publish/sleep,
+    // launches task step `work.echo` and suspends!
+    let begun2 = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let rc2 = Arc::clone(&record_calls);
+    let ns2 = Arc::clone(&recorded_now_seen);
+    let is2 = Arc::clone(&recorded_id_seen);
+    let ps2 = Arc::clone(&patch_seen);
+    let rep2 = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &begun2,
+        &DurableRunOptions::default(),
+        move |ctx| {
+            Box::pin(async move {
+                let rec = ctx
+                    .record("seed", || {
+                        rc2.fetch_add(1, Ordering::SeqCst);
+                        b"\"SHOULD_NOT_RUN\"".to_vec()
+                    })
+                    .await?;
+                assert_eq!(rec, DurableStepOutcome::Succeeded(b"\"seed-42\"".to_vec()));
+                let ts2 = ctx.now().await?;
+                ns2.lock().unwrap().push(ts2);
+                let uid2 = ctx.new_id().await?;
+                is2.lock().unwrap().push(uid2);
+                // Pass `false` as default for new runs -> old run MUST replay `true`!
+                let patched = ctx.patch("use_new_algo", false).await?;
+                ps2.lock().unwrap().push(patched);
+                let _ = ctx.publish("status", b"\"sleeping\"").await?;
+                ctx.sleep(DurableSleepRequest::after(Duration::from_secs(
+                    400 * 86_400,
+                )))
+                .await?;
+                let task_out = ctx
+                    .run_task(DurableTaskRequest::new("work.echo", b"{\"n\":1}".to_vec()))
+                    .await?;
+                match task_out {
+                    DurableStepOutcome::Succeeded(bytes) => Ok(DurableBodyResult::Completed(bytes)),
+                    other => panic!("unexpected task outcome {other:?}"),
+                }
+            })
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(rep2.outcome, DurableTurnOutcome::Suspend { .. }));
+    assert_eq!(record_calls.load(Ordering::SeqCst), 1);
+
+    // Complete queued task `work.echo` -> delivers inbox kind=1 & re-arms workflow!
+    let _tid = fx.complete_one_queued_task(b"{\"echoed\":true}").await;
+
+    // Wake-up 3: replays everything deterministically and completes!
+    let begun3 = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let rc3 = Arc::clone(&record_calls);
+    let ns3 = Arc::clone(&recorded_now_seen);
+    let is3 = Arc::clone(&recorded_id_seen);
+    let ps3 = Arc::clone(&patch_seen);
+    let rep3 = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &begun3,
+        &DurableRunOptions::default(),
+        move |ctx| {
+            Box::pin(async move {
+                let _ = ctx
+                    .record("seed", || {
+                        rc3.fetch_add(1, Ordering::SeqCst);
+                        Vec::new()
+                    })
+                    .await?;
+                let ts3 = ctx.now().await?;
+                ns3.lock().unwrap().push(ts3);
+                let uid3 = ctx.new_id().await?;
+                is3.lock().unwrap().push(uid3);
+                let patched3 = ctx.patch("use_new_algo", false).await?;
+                ps3.lock().unwrap().push(patched3);
+                let _ = ctx.publish("status", b"\"sleeping\"").await?;
+                ctx.sleep(DurableSleepRequest::after(Duration::from_secs(
+                    400 * 86_400,
+                )))
+                .await?;
+                let task_out = ctx
+                    .run_task(DurableTaskRequest::new("work.echo", b"{\"n\":1}".to_vec()))
+                    .await?;
+                match task_out {
+                    DurableStepOutcome::Succeeded(bytes) => Ok(DurableBodyResult::Completed(bytes)),
+                    other => panic!("unexpected task outcome {other:?}"),
+                }
+            })
+        },
+    )
+    .await
+    .unwrap();
+
+    assert!(matches!(rep3.outcome, DurableTurnOutcome::Completed { .. }));
+    assert_eq!(record_calls.load(Ordering::SeqCst), 1);
+    {
+        // The guards end here, before the next await.
+        let nows = recorded_now_seen.lock().unwrap();
+        assert_eq!(nows.len(), 3);
+        assert_eq!(nows[0], nows[1]);
+        assert_eq!(nows[1], nows[2]);
+        let ids = recorded_id_seen.lock().unwrap();
+        assert_eq!(ids.len(), 3);
+        assert_eq!(ids[0], ids[1]);
+        assert_eq!(ids[1], ids[2]);
+        assert_eq!(*patch_seen.lock().unwrap(), vec![true, true, true]);
+    }
+
+    let (state, q_reason) = fx.read_run_state_and_quarantine(run_id).await;
+    assert_eq!(state, 7);
+    assert_eq!(q_reason, None);
+}
+
+#[tokio::test]
+async fn durable_replay_divergence_quarantines_with_exact_reasons() {
+    let fx = DurableFixture::new().await;
+
+    // Case A: StepInputChanged (3)
+    let run_a = fx.start_parent(b"{}").await;
+    let b1 = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let r1 = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &b1,
+        &DurableRunOptions::default(),
+        |ctx| {
+            Box::pin(async move {
+                let _ = ctx
+                    .run_task(DurableTaskRequest::new("work.echo", b"{\"v\":1}".to_vec()))
+                    .await?;
+                Ok(DurableBodyResult::Completed(b"ok".to_vec()))
+            })
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(r1.outcome, DurableTurnOutcome::Suspend { .. }));
+    let _ = fx.complete_one_queued_task(b"\"done\"").await;
+
+    let b2 = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let r2 = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &b2,
+        &DurableRunOptions::default(),
+        |ctx| {
+            Box::pin(async move {
+                // Mutate input bytes on replay -> StepInputChanged (3)!
+                let _ = ctx
+                    .run_task(DurableTaskRequest::new(
+                        "work.echo",
+                        b"{\"v\":999}".to_vec(),
+                    ))
+                    .await?;
+                Ok(DurableBodyResult::Completed(b"ok".to_vec()))
+            })
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        r2.outcome,
+        DurableTurnOutcome::Quarantined {
+            reason: QuarantineReason::StepInputChanged,
+            ..
+        }
+    ));
+    let (st_a, qr_a) = fx.read_run_state_and_quarantine(run_a).await;
+    assert_eq!(st_a, 3);
+    assert_eq!(qr_a, Some(QuarantineReason::StepInputChanged.to_db_code()));
+
+    // Case B: JournalMismatch (2) on patch ID divergence
+    let run_b = fx.start_parent(b"{}").await;
+    let bb1 = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let _ = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &bb1,
+        &DurableRunOptions::default(),
+        |ctx| {
+            Box::pin(async move {
+                let _ = ctx.patch("patch_alpha", true).await?;
+                let _ = ctx
+                    .run_task(DurableTaskRequest::new("work.echo", b"1".to_vec()))
+                    .await?;
+                Ok(DurableBodyResult::Completed(b"ok".to_vec()))
+            })
+        },
+    )
+    .await
+    .unwrap();
+    let _ = fx.complete_one_queued_task(b"\"done\"").await;
+
+    let bb2 = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let rb2 = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &bb2,
+        &DurableRunOptions::default(),
+        |ctx| {
+            Box::pin(async move {
+                let _ = ctx.patch("patch_BETA_WRONG", true).await?;
+                Ok(DurableBodyResult::Completed(b"ok".to_vec()))
+            })
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        rb2.outcome,
+        DurableTurnOutcome::Quarantined {
+            reason: QuarantineReason::JournalMismatch,
+            ..
+        }
+    ));
+    let (st_b, qr_b) = fx.read_run_state_and_quarantine(run_b).await;
+    assert_eq!(st_b, 3);
+    assert_eq!(qr_b, Some(QuarantineReason::JournalMismatch.to_db_code()));
+}
+
+#[tokio::test]
+async fn durable_suspend_swallowed_quarantines_reason_12() {
+    let fx = DurableFixture::new().await;
+
+    // Form A: catches Suspend and returns Completed normally -> DurableSuspendSwallowed (12)!
+    let run_a = fx.start_parent(b"{}").await;
+    let b1 = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let r1 = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &b1,
+        &DurableRunOptions::default(),
+        |ctx| {
+            Box::pin(async move {
+                let res = ctx
+                    .run_task(DurableTaskRequest::new("work.echo", b"1".to_vec()))
+                    .await;
+                assert!(matches!(res, Err(DurableBodyError::Suspend(_))));
+                // Buggy user code swallows Suspend and returns Ok(Completed)!
+                Ok(DurableBodyResult::Completed(b"\"swallowed\"".to_vec()))
+            })
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        r1.outcome,
+        DurableTurnOutcome::Quarantined {
+            reason: QuarantineReason::DurableSuspendSwallowed,
+            ..
+        }
+    ));
+    let (st_a, qr_a) = fx.read_run_state_and_quarantine(run_a).await;
+    assert_eq!(st_a, 3);
+    assert_eq!(
+        qr_a,
+        Some(QuarantineReason::DurableSuspendSwallowed.to_db_code())
+    );
+
+    // Form B: catches Suspend and invokes another ctx method -> DurableSuspendSwallowed (12)!
+    let run_b = fx.start_parent(b"{}").await;
+    let b2 = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let r2 = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &b2,
+        &DurableRunOptions::default(),
+        |ctx| {
+            Box::pin(async move {
+                let _swallowed = ctx
+                    .run_task(DurableTaskRequest::new("work.echo", b"2".to_vec()))
+                    .await;
+                let _ = ctx.record("after_swallow", || b"123".to_vec()).await?;
+                Ok(DurableBodyResult::Completed(b"ok".to_vec()))
+            })
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        r2.outcome,
+        DurableTurnOutcome::Quarantined {
+            reason: QuarantineReason::DurableSuspendSwallowed,
+            ..
+        }
+    ));
+    let (st_b, qr_b) = fx.read_run_state_and_quarantine(run_b).await;
+    assert_eq!(st_b, 3);
+    assert_eq!(
+        qr_b,
+        Some(QuarantineReason::DurableSuspendSwallowed.to_db_code())
+    );
+}
+
+#[tokio::test]
+async fn durable_segments_open_step_refusal_o_segment_replay_and_segment_full() {
+    let fx = DurableFixture::new().await;
+    let run_id = fx.start_parent(b"{\"round\":1}").await;
+
+    // Wake-up 1: start task step, attempt new_segment while open -> refused with NewSegmentWithOpenSteps!
+    let b1 = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let r1 = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &b1,
+        &DurableRunOptions::default(),
+        |ctx| {
+            Box::pin(async move {
+                let h = ctx
+                    .start_task(DurableTaskRequest::new("work.echo", b"\"s1\"".to_vec()))
+                    .await?;
+                let err = ctx.new_segment(b"{\"round\":2}".to_vec(), None).unwrap_err();
+                assert!(matches!(
+                    err,
+                    DurableBodyError::NewSegment(NewSegmentError::NewSegmentWithOpenSteps { open_steps }) if open_steps >= 1
+                ));
+                let _ = ctx.await_step(h)?;
+                ctx.new_segment(b"{\"round\":2}".to_vec(), None)
+            })
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(r1.outcome, DurableTurnOutcome::Suspend { .. }));
+
+    // Complete task step so open_steps drops to 0.
+    let _ = fx.complete_one_queued_task(b"\"s1-done\"").await;
+
+    // Wake-up 2: step 1 is now closed -> new_segment succeeds, advances segment 1 -> 2!
+    let b2 = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let r2 = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &b2,
+        &DurableRunOptions::default(),
+        |ctx| {
+            Box::pin(async move {
+                let h = ctx
+                    .start_task(DurableTaskRequest::new("work.echo", b"\"s1\"".to_vec()))
+                    .await?;
+                let out = ctx.await_step(h)?;
+                assert_eq!(out, DurableStepOutcome::Succeeded(b"\"s1-done\"".to_vec()));
+                ctx.new_segment(b"{\"round\":2}".to_vec(), None)
+            })
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(r2.loaded_segment_steps, 1);
+    assert!(matches!(
+        r2.outcome,
+        DurableTurnOutcome::NewSegment {
+            new_segment: 2,
+            new_segment_first_seq: 1,
+            ..
+        }
+    ));
+
+    // Verify wake-up row recorded ended_how = 6 (NewSegment).
+    let wu_ended_how: i16 = fx
+        .db
+        .client()
+        .query_one(
+            "SELECT ended_how FROM horsies_workflow_run_wake_ups \
+             WHERE workflow_run_id = $1 AND wake_up_generation = $2",
+            &[&run_id, &b2.claim_generation],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(wu_ended_how, SeatEndCode::NewSegment.to_db_code());
+
+    // Wake-up 3 (Segment 2): MUST load 0 steps (O(segment) — segment 1 steps NOT loaded!)
+    // and see carried input `{"round":2}`!
+    let b3 = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let r3 = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &b3,
+        &DurableRunOptions::default(),
+        |ctx| {
+            Box::pin(async move {
+                assert_eq!(ctx.segment(), 2);
+                assert_eq!(ctx.segment_first_seq(), 1);
+                assert_eq!(ctx.loaded_step_count(), 0);
+                assert_eq!(ctx.input(), b"{\"round\":2}");
+                let r = ctx
+                    .record("seg2_val", || b"\"carried-ok\"".to_vec())
+                    .await?;
+                match r {
+                    DurableStepOutcome::Succeeded(b) => Ok(DurableBodyResult::Completed(b)),
+                    other => panic!("unexpected {other:?}"),
+                }
+            })
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(r3.loaded_segment_steps, 0);
+    assert!(matches!(r3.outcome, DurableTurnOutcome::Completed { .. }));
+
+    // Segment overflow (`SEGMENT_FULL` reason 6): cap segment to 2 steps, attempt 3rd!
+    let run_full = fx.start_parent(b"{}").await;
+    let bf = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let opts = DurableRunOptions {
+        max_steps_per_segment: 2,
+        ..DurableRunOptions::default()
+    };
+    let rf = run_durable_wake_up(Arc::clone(&fx.pool), StatementLog::Off, &bf, &opts, |ctx| {
+        Box::pin(async move {
+            let _ = ctx.record("s1", || b"1".to_vec()).await?;
+            let _ = ctx.record("s2", || b"2".to_vec()).await?;
+            let _ = ctx.record("s3_overflow", || b"3".to_vec()).await?;
+            Ok(DurableBodyResult::Completed(b"ok".to_vec()))
+        })
+    })
+    .await
+    .unwrap();
+    assert!(matches!(
+        rf.outcome,
+        DurableTurnOutcome::Quarantined {
+            reason: QuarantineReason::SegmentFull,
+            ..
+        }
+    ));
+    let (st_f, qr_f) = fx.read_run_state_and_quarantine(run_full).await;
+    assert_eq!(st_f, 3);
+    assert_eq!(qr_f, Some(QuarantineReason::SegmentFull.to_db_code()));
+}
+
+#[tokio::test]
+async fn durable_inline_step_replays_once_and_emits_code_22_on_wake_up_time_limit() {
+    let fx = DurableFixture::new().await;
+
+    // Part A: inline step executes once, records horsies_task_run_ends (invocation=2, ended_how=19),
+    // and replays verbatim on wake-up 2 without re-running body!
+    let run_a = fx.start_parent(b"{}").await;
+    let exec_count = Arc::new(AtomicUsize::new(0));
+    let b1 = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let ec1 = Arc::clone(&exec_count);
+    let r1 = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &b1,
+        &DurableRunOptions::default(),
+        move |ctx| {
+            Box::pin(async move {
+                let out = ctx
+                    .inline_step(
+                        "work.inline",
+                        b"{\"x\":7}".to_vec(),
+                        InlineStepConfig::default(),
+                        move |inp| {
+                            let c = Arc::clone(&ec1);
+                            async move {
+                                c.fetch_add(1, Ordering::SeqCst);
+                                assert_eq!(inp, b"{\"x\":7}");
+                                Ok(b"{\"y\":49}".to_vec())
+                            }
+                        },
+                    )
+                    .await?;
+                assert_eq!(out, DurableStepOutcome::Succeeded(b"{\"y\":49}".to_vec()));
+                // Suspend on queued task step to force wake-up 2 replay.
+                let _ = ctx
+                    .run_task(DurableTaskRequest::new("work.echo", b"\"after\"".to_vec()))
+                    .await?;
+                Ok(DurableBodyResult::Completed(b"{\"y\":49}".to_vec()))
+            })
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(r1.outcome, DurableTurnOutcome::Suspend { .. }));
+    assert_eq!(exec_count.load(Ordering::SeqCst), 1);
+
+    // Verify horsies_task_runs (invocation = 2, route_id IS NULL) & horsies_task_run_ends (ended_how = 19).
+    let inline_row = fx
+        .db
+        .client()
+        .query_one(
+            "SELECT r.invocation, r.route_id, e.outcome, e.ended_how \
+             FROM horsies_task_runs r \
+             JOIN horsies_task_run_ends e \
+               ON e.task_run_id = r.id AND e.retention_class_id = r.retention_class_id \
+             WHERE r.workflow_run_id = $1 AND r.step_seq = 1",
+            &[&run_a],
+        )
+        .await
+        .unwrap();
+    assert_eq!(inline_row.get::<_, i16>("invocation"), 2);
+    assert_eq!(inline_row.get::<_, Option<i32>>("route_id"), None);
+    assert_eq!(inline_row.get::<_, i16>("outcome"), 1);
+    assert_eq!(
+        inline_row.get::<_, Option<i16>>("ended_how"),
+        Some(SeatEndCode::BodyEnded.to_db_code())
+    );
+
+    let _ = fx.complete_one_queued_task(b"\"done\"").await;
+
+    // Wake-up 2: replays inline step WITHOUT invoking closure!
+    let b2 = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let ec2 = Arc::clone(&exec_count);
+    let r2 = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &b2,
+        &DurableRunOptions::default(),
+        move |ctx| {
+            Box::pin(async move {
+                let out = ctx
+                    .inline_step(
+                        "work.inline",
+                        b"{\"x\":7}".to_vec(),
+                        InlineStepConfig::default(),
+                        move |_| {
+                            let c = Arc::clone(&ec2);
+                            async move {
+                                c.fetch_add(1, Ordering::SeqCst);
+                                Ok(b"\"SHOULD_NOT_RUN\"".to_vec())
+                            }
+                        },
+                    )
+                    .await?;
+                assert_eq!(out, DurableStepOutcome::Succeeded(b"{\"y\":49}".to_vec()));
+                let _ = ctx
+                    .run_task(DurableTaskRequest::new("work.echo", b"\"after\"".to_vec()))
+                    .await?;
+                Ok(DurableBodyResult::Completed(b"{\"y\":49}".to_vec()))
+            })
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(r2.outcome, DurableTurnOutcome::Completed { .. }));
+    assert_eq!(exec_count.load(Ordering::SeqCst), 1);
+
+    // Part B: slow inline step exceeds WAKE_UP_TIME_LIMIT -> emits code 22!
+    let run_b = fx.start_parent(b"{}").await;
+    let bb = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let tight_opts = DurableRunOptions {
+        wake_up_time_limit: Duration::from_millis(120),
+        ..DurableRunOptions::default()
+    };
+    let rb = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &bb,
+        &tight_opts,
+        |ctx| {
+            Box::pin(async move {
+                let _ = ctx
+                    .inline_step(
+                        "work.inline",
+                        b"\"slow\"".to_vec(),
+                        InlineStepConfig::default(),
+                        |_| async {
+                            tokio::time::sleep(Duration::from_secs(5)).await;
+                            Ok(b"\"too-late\"".to_vec())
+                        },
+                    )
+                    .await?;
+                Ok(DurableBodyResult::Completed(b"ok".to_vec()))
+            })
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        rb.outcome,
+        DurableTurnOutcome::WakeUpTimeLimit { .. }
+    ));
+
+    let code22_row = fx
+        .db
+        .client()
+        .query_one(
+            "SELECT e.ended_how, e.outcome, ec.code \
+             FROM horsies_task_runs r \
+             JOIN horsies_task_run_ends e \
+               ON e.task_run_id = r.id AND e.retention_class_id = r.retention_class_id \
+             JOIN horsies_error_codes ec ON ec.error_code_id = e.error_code_id \
+             WHERE r.workflow_run_id = $1 AND r.step_seq = 1",
+            &[&run_b],
+        )
+        .await
+        .unwrap();
+    assert_eq!(code22_row.get::<_, Option<i16>>("ended_how"), Some(22));
+    assert_eq!(code22_row.get::<_, i16>("outcome"), 2);
+    assert_eq!(
+        code22_row.get::<_, String>("code"),
+        BuiltInCode::InlineStepStoppedByWakeUpTimeLimit.as_str()
+    );
+}
+
+#[tokio::test]
+async fn durable_database_step_same_db_separate_db_caller_tx_and_pg_cancel_backend() {
+    let fx = DurableFixture::new().await;
+    fx.db
+        .client()
+        .batch_execute(
+            "CREATE TABLE app_ledger (id integer PRIMARY KEY, label text NOT NULL); \
+             CREATE TABLE lock_target (id integer PRIMARY KEY, v integer NOT NULL); \
+             INSERT INTO lock_target (id, v) VALUES (1, 10);",
+        )
+        .await
+        .unwrap();
+
+    let app_db_name = AppDatabaseName::parse("main_db").unwrap();
+    let same_target = DatabaseStepTarget::HorsiesDatabase {
+        pool: Arc::clone(&fx.pool),
+        app_database: app_db_name.clone(),
+    };
+
+    // Prepare an unkeyed caller-tx task send (pre-insert route priority in autocommit first).
+    let send_item = TaskSendItem::new(
+        "work.echo",
+        fx.task_rc_id,
+        b"{\"from\":\"db_step\"}".to_vec(),
+    );
+    let prepared_send = prepare_task_send(&send_item, &PrepareSendConfig::default()).unwrap();
+    ensure_route_priorities_for_items(
+        &fx.pool,
+        StatementLog::Off,
+        std::slice::from_ref(&prepared_send),
+    )
+    .await
+    .unwrap();
+    let sent_task_id = prepared_send.task_run_id;
+
+    // Part A: Same-DB Transaction C writes user SQL + caller-tx task send atomically,
+    // and replays on wake-up 2 without re-running SQL!
+    let run_a = fx.start_parent(b"{}").await;
+    let sql_runs = Arc::new(AtomicUsize::new(0));
+    let b1 = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let target_a1 = same_target.clone();
+    let sr1 = Arc::clone(&sql_runs);
+    let ps1 = prepared_send.clone();
+    let r1 = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &b1,
+        &DurableRunOptions::default(),
+        move |ctx| {
+            Box::pin(async move {
+                let out = ctx
+                    .database_step(
+                        &target_a1,
+                        "work.db",
+                        b"{\"row\":1}".to_vec(),
+                        DatabaseStepConfig::default(),
+                        move |mut db_tx| {
+                            let c = Arc::clone(&sr1);
+                            let ps = ps1.clone();
+                            Box::pin(async move {
+                                c.fetch_add(1, Ordering::SeqCst);
+                                db_tx
+                                    .execute_sql(
+                                        "test_insert_app_ledger",
+                                        "INSERT INTO app_ledger (id, label) VALUES (1, 'committed')",
+                                        &[],
+                                        &[],
+                                    )
+                                    .await?;
+                                let _ = db_tx.send_task(&ps, SendMode::Fresh).await?;
+                                Ok(b"{\"ledger_id\":1}".to_vec())
+                            })
+                        },
+                    )
+                    .await?;
+                assert_eq!(out, DurableStepOutcome::Succeeded(b"{\"ledger_id\":1}".to_vec()));
+                // Suspend on sleep to trigger wake-up 2 replay!
+                ctx.sleep(DurableSleepRequest::after(Duration::from_secs(60)))
+                    .await?;
+                Ok(DurableBodyResult::Completed(b"{\"ledger_id\":1}".to_vec()))
+            })
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(r1.outcome, DurableTurnOutcome::Suspend { .. }));
+    assert_eq!(sql_runs.load(Ordering::SeqCst), 1);
+
+    // Verify app_ledger row, caller-tx sent task, and horsies_task_runs (invocation = 3).
+    let ledger_cnt: i64 = fx
+        .db
+        .client()
+        .query_one("SELECT count(*) FROM app_ledger WHERE id = 1", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(ledger_cnt, 1);
+
+    let sent_exists: bool = fx
+        .db
+        .client()
+        .query_one(
+            "SELECT EXISTS (SELECT 1 FROM horsies_attempt_queue WHERE task_run_id = $1)",
+            &[&sent_task_id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(
+        sent_exists,
+        "caller-tx task send must commit atomically with DB step"
+    );
+
+    let db_inv: i16 = fx
+        .db
+        .client()
+        .query_one(
+            "SELECT invocation FROM horsies_task_runs WHERE workflow_run_id = $1 AND step_seq = 1",
+            &[&run_a],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(db_inv, 3);
+
+    // Advance clock 65 s and run wake-up 2 -> replays DB step without re-running SQL!
+    fx.db
+        .client()
+        .query_one(
+            "SELECT horsies_test_clock_advance(interval '65 seconds')",
+            &[],
+        )
+        .await
+        .unwrap();
+    let _ = run_workflow_open_wait_timer_pass(&fx.pool, StatementLog::Off, 16, None)
+        .await
+        .unwrap();
+    let b2 = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let target_a2 = same_target.clone();
+    let sr2 = Arc::clone(&sql_runs);
+    let r2 = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &b2,
+        &DurableRunOptions::default(),
+        move |ctx| {
+            Box::pin(async move {
+                let out = ctx
+                    .database_step(
+                        &target_a2,
+                        "work.db",
+                        b"{\"row\":1}".to_vec(),
+                        DatabaseStepConfig::default(),
+                        move |_db_tx| {
+                            let c = Arc::clone(&sr2);
+                            Box::pin(async move {
+                                c.fetch_add(1, Ordering::SeqCst);
+                                Ok(b"\"SHOULD_NOT_RUN\"".to_vec())
+                            })
+                        },
+                    )
+                    .await?;
+                assert_eq!(
+                    out,
+                    DurableStepOutcome::Succeeded(b"{\"ledger_id\":1}".to_vec())
+                );
+                ctx.sleep(DurableSleepRequest::after(Duration::from_secs(60)))
+                    .await?;
+                Ok(DurableBodyResult::Completed(b"{\"ledger_id\":1}".to_vec()))
+            })
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(r2.outcome, DurableTurnOutcome::Completed { .. }));
+    assert_eq!(sql_runs.load(Ordering::SeqCst), 1);
+
+    // Part B: Declared error rolls back user SQL + task send to savepoint and records failed step!
+    let _run_b = fx.start_parent(b"{}").await;
+    let rb_send = prepare_task_send(
+        &TaskSendItem::new(
+            "work.echo",
+            fx.task_rc_id,
+            b"{\"rolled_back\":true}".to_vec(),
+        ),
+        &PrepareSendConfig::default(),
+    )
+    .unwrap();
+    let rb_tid = rb_send.task_run_id;
+    let bb = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let target_b = same_target.clone();
+    let rb = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &bb,
+        &DurableRunOptions::default(),
+        move |ctx| {
+            Box::pin(async move {
+                let out = ctx
+                    .database_step(
+                        &target_b,
+                        "work.db",
+                        b"{\"row\":2}".to_vec(),
+                        DatabaseStepConfig::default(),
+                        move |mut db_tx| {
+                            Box::pin(async move {
+                                db_tx
+                                    .execute_sql(
+                                        "test_insert_rolled_back",
+                                        "INSERT INTO app_ledger (id, label) VALUES (2, 'must_rollback')",
+                                        &[],
+                                        &[],
+                                    )
+                                    .await?;
+                                let _ = db_tx.send_task(&rb_send, SendMode::Fresh).await?;
+                                Err(DatabaseStepBodyError::Declared {
+                                    error_code: "APP_DECLARED_ERR".to_owned(),
+                                    error_message: Some("insufficient funds".to_owned()),
+                                    error_data: None,
+                                })
+                            })
+                        },
+                    )
+                    .await?;
+                assert!(matches!(
+                    out,
+                    DurableStepOutcome::Failed { ref error_code, .. } if error_code == "APP_DECLARED_ERR"
+                ));
+                Ok(DurableBodyResult::Completed(b"\"handled\"".to_vec()))
+            })
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(rb.outcome, DurableTurnOutcome::Completed { .. }));
+    let rb_ledger_cnt: i64 = fx
+        .db
+        .client()
+        .query_one("SELECT count(*) FROM app_ledger WHERE id = 2", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(rb_ledger_cnt, 0, "user SQL must roll back to savepoint");
+    let rb_task_exists: bool = fx
+        .db
+        .client()
+        .query_one(
+            "SELECT EXISTS (SELECT 1 FROM horsies_attempt_queue WHERE task_run_id = $1)",
+            &[&rb_tid],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(
+        !rb_task_exists,
+        "caller-tx task send must roll back with savepoint"
+    );
+
+    // Part C: Separate application database + outbox_send_in_tx + replay without re-running SQL!
+    let app_db = TestDatabase::create_empty().await;
+    let app_pool = Arc::new(session_core_pool_for_test_url(app_db.url(), 4));
+    ensure_app_outbox_schema(&app_pool, StatementLog::Off)
+        .await
+        .unwrap();
+    app_db
+        .client()
+        .batch_execute("CREATE TABLE sep_ledger (id integer PRIMARY KEY, note text NOT NULL);")
+        .await
+        .unwrap();
+
+    let sep_target = DatabaseStepTarget::SeparateAppDatabase {
+        horsies_pool: Arc::clone(&fx.pool),
+        app_pool: Arc::clone(&app_pool),
+        app_database: AppDatabaseName::parse("app_separate").unwrap(),
+    };
+    let sep_send = prepare_task_send(
+        &TaskSendItem::new("work.echo", fx.task_rc_id, b"{\"sep\":true}".to_vec()),
+        &PrepareSendConfig::default(),
+    )
+    .unwrap();
+    let sep_cmd_id = sep_send.task_run_id;
+    let sep_runs = Arc::new(AtomicUsize::new(0));
+    let _run_c = fx.start_parent(b"{}").await;
+    let bc1 = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let st1 = sep_target.clone();
+    let sr_c1 = Arc::clone(&sep_runs);
+    let rc1 = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &bc1,
+        &DurableRunOptions::default(),
+        move |ctx| {
+            Box::pin(async move {
+                let out = ctx
+                    .database_step(
+                        &st1,
+                        "work.db",
+                        b"{\"sep\":1}".to_vec(),
+                        DatabaseStepConfig::default(),
+                        move |mut db_tx| {
+                            let c = Arc::clone(&sr_c1);
+                            let ss = sep_send.clone();
+                            Box::pin(async move {
+                                c.fetch_add(1, Ordering::SeqCst);
+                                db_tx
+                                    .execute_sql(
+                                        "sep_insert",
+                                        "INSERT INTO sep_ledger (id, note) VALUES (10, 'sep_ok')",
+                                        &[],
+                                        &[],
+                                    )
+                                    .await?;
+                                let _ = db_tx.send_task(&ss, SendMode::Fresh).await?;
+                                Ok(b"{\"sep_done\":10}".to_vec())
+                            })
+                        },
+                    )
+                    .await?;
+                assert_eq!(
+                    out,
+                    DurableStepOutcome::Succeeded(b"{\"sep_done\":10}".to_vec())
+                );
+                Ok(DurableBodyResult::Completed(b"\"sep_complete\"".to_vec()))
+            })
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(rc1.outcome, DurableTurnOutcome::Completed { .. }));
+    assert_eq!(sep_runs.load(Ordering::SeqCst), 1);
+
+    let sep_ledger_cnt: i64 = app_db
+        .client()
+        .query_one("SELECT count(*) FROM sep_ledger WHERE id = 10", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(sep_ledger_cnt, 1);
+    let outbox_cnt: i64 = app_db
+        .client()
+        .query_one(
+            "SELECT count(*) FROM horsies_app_outbox WHERE command_id = $1",
+            &[&sep_cmd_id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(outbox_cnt, 1);
+
+    // Part D: Two-session lock-blocked query cancelled promptly via
+    // SET LOCAL + pg_cancel_backend with ZERO committed state and ZERO code 22!
+    let blocker = crate::test_support::connect(fx.db.url()).await;
+    blocker.batch_execute("BEGIN").await.unwrap();
+    let _locked: i32 = blocker
+        .query_one("SELECT v FROM lock_target WHERE id = 1 FOR UPDATE", &[])
+        .await
+        .unwrap()
+        .get(0);
+
+    let run_y7 = fx.start_parent(b"{}").await;
+    let by7 = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let target_y7 = same_target.clone();
+    let started = std::time::Instant::now();
+    let y7_opts = DurableRunOptions {
+        wake_up_time_limit: Duration::from_millis(200),
+        ..DurableRunOptions::default()
+    };
+    let ry7 = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &by7,
+        &y7_opts,
+        move |ctx| {
+            Box::pin(async move {
+                let _ = ctx
+                    .database_step(
+                        &target_y7,
+                        "work.db",
+                        b"\"blocked\"".to_vec(),
+                        DatabaseStepConfig::default(),
+                        |mut db_tx| {
+                            Box::pin(async move {
+                                // Blocked on Session A's FOR UPDATE row lock!
+                                db_tx
+                                    .execute_sql(
+                                        "blocked_update",
+                                        "UPDATE lock_target SET v = 999 WHERE id = 1",
+                                        &[],
+                                        &[],
+                                    )
+                                    .await?;
+                                Ok(b"\"unreachable\"".to_vec())
+                            })
+                        },
+                    )
+                    .await?;
+                Ok(DurableBodyResult::Completed(b"ok".to_vec()))
+            })
+        },
+    )
+    .await
+    .unwrap();
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(3),
+        "blocked database step must cancel promptly via SET LOCAL / pg_cancel_backend, took {elapsed:?}"
+    );
+    assert!(matches!(
+        ry7.outcome,
+        DurableTurnOutcome::WakeUpTimeLimit { .. }
+    ));
+
+    blocker.batch_execute("COMMIT").await.unwrap();
+
+    // Verify ZERO partial write, ZERO step row, and ZERO code 22!
+    let lock_val: i32 = fx
+        .db
+        .client()
+        .query_one("SELECT v FROM lock_target WHERE id = 1", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(lock_val, 10, "blocked update must NOT survive rollback");
+    let step_cnt: i64 = fx
+        .db
+        .client()
+        .query_one(
+            "SELECT count(*) FROM horsies_workflow_run_steps WHERE workflow_run_id = $1",
+            &[&run_y7],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(
+        step_cnt, 0,
+        "database step stopped by wake-up limit must record no step row"
+    );
+    let end_cnt: i64 = fx
+        .db
+        .client()
+        .query_one(
+            "SELECT count(*) FROM horsies_task_run_ends e \
+             JOIN horsies_task_runs r ON r.id = e.task_run_id AND r.retention_class_id = e.retention_class_id \
+             WHERE r.workflow_run_id = $1",
+            &[&run_y7],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(
+        end_cnt, 0,
+        "database step stopped by wake-up limit must never emit code 22"
+    );
+}
+
+#[tokio::test]
+async fn durable_stop_steps_cancels_step_1_while_step_2_completes() {
+    let fx = DurableFixture::new().await;
+    let run_id = fx.start_parent(b"{}").await;
+
+    let b1 = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let stopped_tid_slot = Arc::new(std::sync::Mutex::new(None::<Uuid>));
+    let s1 = Arc::clone(&stopped_tid_slot);
+    let r1 = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &b1,
+        &DurableRunOptions::default(),
+        move |ctx| {
+            Box::pin(async move {
+                let h1 = ctx
+                    .start_task(DurableTaskRequest::new("work.echo", b"\"one\"".to_vec()))
+                    .await?;
+                let h2 = ctx
+                    .start_task(DurableTaskRequest::new("work.echo", b"\"two\"".to_vec()))
+                    .await?;
+                *s1.lock().unwrap() = h1.task_run_id;
+                // Explicitly cancel h1 while keeping h2 running!
+                ctx.stop_steps(&[h1]).await?;
+                let o1 = ctx.await_step(h1)?;
+                assert_eq!(o1, DurableStepOutcome::Cancelled);
+                let o2 = ctx.await_step(h2)?;
+                match o2 {
+                    DurableStepOutcome::Succeeded(b) => Ok(DurableBodyResult::Completed(b)),
+                    other => panic!("unexpected {other:?}"),
+                }
+            })
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(r1.outcome, DurableTurnOutcome::Suspend { .. }));
+
+    // Verify h1 ended cancelled with ended_by = 6 (StoppedByWorkflowCode)!
+    let tid1 = stopped_tid_slot.lock().unwrap().unwrap();
+    let end1 = fx
+        .db
+        .client()
+        .query_one(
+            "SELECT e.outcome, e.ended_by, ec.code \
+             FROM horsies_task_run_ends e \
+             JOIN horsies_error_codes ec ON ec.error_code_id = e.error_code_id \
+             WHERE e.task_run_id = $1",
+            &[&tid1],
+        )
+        .await
+        .unwrap();
+    assert_eq!(end1.get::<_, i16>("outcome"), 3);
+    assert_eq!(end1.get::<_, i16>("ended_by"), 6);
+    assert_eq!(
+        end1.get::<_, String>("code"),
+        ERROR_CODE_STOPPED_BY_WORKFLOW_CODE
+    );
+
+    // Only h2 remains in horsies_attempt_queue -> complete it!
+    let _tid2 = fx.complete_one_queued_task(b"\"two-wins\"").await;
+
+    // Wake-up 2 completes durable workflow with h2's result!
+    let b2 = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let r2 = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &b2,
+        &DurableRunOptions::default(),
+        |ctx| {
+            Box::pin(async move {
+                let h1 = ctx
+                    .start_task(DurableTaskRequest::new("work.echo", b"\"one\"".to_vec()))
+                    .await?;
+                let h2 = ctx
+                    .start_task(DurableTaskRequest::new("work.echo", b"\"two\"".to_vec()))
+                    .await?;
+                ctx.stop_steps(&[h1]).await?;
+                assert_eq!(ctx.await_step(h1)?, DurableStepOutcome::Cancelled);
+                match ctx.await_step(h2)? {
+                    DurableStepOutcome::Succeeded(b) => Ok(DurableBodyResult::Completed(b)),
+                    other => panic!("unexpected {other:?}"),
+                }
+            })
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(r2.outcome, DurableTurnOutcome::Completed { .. }));
+    let (st, _) = fx.read_run_state_and_quarantine(run_id).await;
+    assert_eq!(st, 7);
+}
+
+#[tokio::test]
+async fn durable_child_runs_cancel_vs_keep_running_depth_refuse_and_atomic_end_inbox() {
+    let fx = DurableFixture::new().await;
+
+    // Part A: Normal child run completes and delivers atomic kind=3 inbox item back to parent!
+    let parent_a = fx.start_parent(b"{}").await;
+    let bp1 = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let rp1 = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &bp1,
+        &DurableRunOptions::default(),
+        |ctx| {
+            Box::pin(async move {
+                let child_out = ctx
+                    .run_child(DurableChildRequest::new("dur.child", b"{\"k\":9}".to_vec()))
+                    .await?;
+                match child_out {
+                    DurableStepOutcome::Succeeded(b) => Ok(DurableBodyResult::Completed(b)),
+                    other => panic!("unexpected {other:?}"),
+                }
+            })
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(rp1.outcome, DurableTurnOutcome::Suspend { .. }));
+
+    // Run child workflow to completion -> horsies_end_workflow_run atomically wakes parent!
+    let bc = fx.claim_and_begin(fx.child_route_id, fx.child_vid).await;
+    let rc = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &bc,
+        &DurableRunOptions::default(),
+        |ctx| {
+            Box::pin(async move {
+                assert_eq!(ctx.input(), b"{\"k\":9}");
+                Ok(DurableBodyResult::Completed(b"{\"child_ans\":81}".to_vec()))
+            })
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(rc.outcome, DurableTurnOutcome::Completed { .. }));
+
+    // Parent wakes up immediately and completes with child's output!
+    let bp2 = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    assert_eq!(bp2.workflow_run_id, parent_a);
+    let rp2 = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &bp2,
+        &DurableRunOptions::default(),
+        |ctx| {
+            Box::pin(async move {
+                let child_out = ctx
+                    .run_child(DurableChildRequest::new("dur.child", b"{\"k\":9}".to_vec()))
+                    .await?;
+                assert_eq!(
+                    child_out,
+                    DurableStepOutcome::Succeeded(b"{\"child_ans\":81}".to_vec())
+                );
+                Ok(DurableBodyResult::Completed(b"{\"child_ans\":81}".to_vec()))
+            })
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(rp2.outcome, DurableTurnOutcome::Completed { .. }));
+
+    // Part B: Cancel vs KeepRunning children when parent fails while both are open!
+    let parent_b = fx.start_parent(b"{}").await;
+    let cancel_child_id = Arc::new(std::sync::Mutex::new(None::<Uuid>));
+    let keep_child_id = Arc::new(std::sync::Mutex::new(None::<Uuid>));
+    let cc = Arc::clone(&cancel_child_id);
+    let kc = Arc::clone(&keep_child_id);
+    let bpb1 = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let rpb1 = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &bpb1,
+        &DurableRunOptions::default(),
+        move |ctx| {
+            Box::pin(async move {
+                let mut req_cancel =
+                    DurableChildRequest::new("dur.child", b"\"cancel_me\"".to_vec());
+                req_cancel.when_parent_ends = ChildAtParentEnd::Cancel;
+                let h_cancel = ctx.start_child(req_cancel).await?;
+
+                let mut req_keep = DurableChildRequest::new("dur.child", b"\"keep_me\"".to_vec());
+                req_keep.when_parent_ends = ChildAtParentEnd::KeepRunning;
+                let h_keep = ctx.start_child(req_keep).await?;
+
+                *cc.lock().unwrap() = h_cancel.child_workflow_run_id;
+                *kc.lock().unwrap() = h_keep.child_workflow_run_id;
+
+                Ok(DurableBodyResult::Failed {
+                    error_code: "APP_DECLARED_ERR".to_owned(),
+                    error_message: Some("parent failed".to_owned()),
+                    error_data: None,
+                })
+            })
+        },
+    )
+    .await
+    .unwrap();
+    // Parent entered ENDING waiting ONLY on the Cancel child (KeepRunning child was released!).
+    assert!(matches!(
+        rpb1.outcome,
+        DurableTurnOutcome::Ending {
+            open_steps_remaining: 1,
+            ..
+        }
+    ));
+
+    let cid_cancel = cancel_child_id.lock().unwrap().unwrap();
+    let cid_keep = keep_child_id.lock().unwrap().unwrap();
+
+    // Verify step 2 (KeepRunning) is already state 8 (Released) on parent!
+    let keep_step_state: i16 = fx
+        .db
+        .client()
+        .query_one(
+            "SELECT state FROM horsies_workflow_run_steps \
+             WHERE workflow_run_id = $1 AND step_seq = 2",
+            &[&parent_b],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(keep_step_state, DurableStepState::Released.to_db_code());
+
+    // Drive both children: Cancel child sees cancel inbox -> drains to state 9 (Cancelled);
+    // KeepRunning child has NO cancel -> runs normally and completes state 7 (Completed)!
+    for _ in 0..2 {
+        let child_begun = fx.claim_and_begin(fx.child_route_id, fx.child_vid).await;
+        let _ = run_durable_wake_up(
+            Arc::clone(&fx.pool),
+            StatementLog::Off,
+            &child_begun,
+            &DurableRunOptions::default(),
+            |_ctx| {
+                Box::pin(
+                    async move { Ok(DurableBodyResult::Completed(b"\"detached_ok\"".to_vec())) },
+                )
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    let (cancel_st, _) = fx.read_run_state_and_quarantine(cid_cancel).await;
+    let (keep_st, _) = fx.read_run_state_and_quarantine(cid_keep).await;
+    assert_eq!(cancel_st, 9, "Cancel child must be cancelled (state 9)");
+    assert_eq!(
+        keep_st, 7,
+        "KeepRunning detached child must complete (state 7)"
+    );
+
+    // Parent wakes up after Cancel child ended -> finishes Failed (state 8)!
+    let bpb2 = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    assert_eq!(bpb2.workflow_run_id, parent_b);
+    let rpb2 = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &bpb2,
+        &DurableRunOptions::default(),
+        |_ctx| Box::pin(async move { unreachable!("ENDING drain never replays user body") }),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(rpb2.outcome, DurableTurnOutcome::Failed { .. }));
+    let (parent_b_st, _) = fx.read_run_state_and_quarantine(parent_b).await;
+    assert_eq!(parent_b_st, 8);
+
+    // Part C: Depth > 32 -> CHILD_DEPTH_LIMIT_REACHED recorded failed step!
+    let deep_parent = fx.start_parent(b"{}").await;
+    let bdp1 = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    assert_eq!(bdp1.workflow_run_id, deep_parent);
+    let rdp1 = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &bdp1,
+        &DurableRunOptions::default(),
+        |ctx| {
+            Box::pin(async move {
+                let _ = ctx
+                    .run_child(DurableChildRequest::new(
+                        "dur.child",
+                        b"\"level1\"".to_vec(),
+                    ))
+                    .await?;
+                Ok(DurableBodyResult::Completed(b"\"unreachable\"".to_vec()))
+            })
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(rdp1.outcome, DurableTurnOutcome::Suspend { .. }));
+    let deep_child: Uuid = fx
+        .db
+        .client()
+        .query_one(
+            "SELECT child_workflow_run_id FROM horsies_workflow_run_steps \
+             WHERE workflow_run_id = $1 AND step_seq = 1",
+            &[&deep_parent],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    fx.db
+        .client()
+        .execute(
+            "UPDATE horsies_workflow_runs SET depth = 32 \
+             WHERE id = $1 AND retention_class_id = $2",
+            &[&deep_child, &fx.wf_rc_id],
+        )
+        .await
+        .unwrap();
+    let bd = fx.claim_and_begin(fx.child_route_id, fx.child_vid).await;
+    assert_eq!(bd.workflow_run_id, deep_child);
+    let rd = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &bd,
+        &DurableRunOptions::default(),
+        |ctx| {
+            Box::pin(async move {
+                let out = ctx
+                    .run_child(DurableChildRequest::new(
+                        "dur.child",
+                        b"\"too_deep\"".to_vec(),
+                    ))
+                    .await?;
+                assert!(matches!(
+                    out,
+                    DurableStepOutcome::Failed { ref error_code, .. }
+                        if error_code == BuiltInCode::ChildDepthLimitReached.as_str()
+                ));
+                Ok(DurableBodyResult::Completed(b"\"depth_handled\"".to_vec()))
+            })
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(rd.outcome, DurableTurnOutcome::Completed { .. }));
+
+    // Complete deep_parent so parent_route_id queue is empty before Part D.
+    let bdp2 = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    assert_eq!(bdp2.workflow_run_id, deep_parent);
+    let rdp2 = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &bdp2,
+        &DurableRunOptions::default(),
+        |ctx| {
+            Box::pin(async move {
+                let out = ctx
+                    .run_child(DurableChildRequest::new(
+                        "dur.child",
+                        b"\"level1\"".to_vec(),
+                    ))
+                    .await?;
+                assert_eq!(
+                    out,
+                    DurableStepOutcome::Succeeded(b"\"depth_handled\"".to_vec())
+                );
+                Ok(DurableBodyResult::Completed(
+                    b"\"deep_parent_done\"".to_vec(),
+                ))
+            })
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(rdp2.outcome, DurableTurnOutcome::Completed { .. }));
+
+    // Part D: REFUSE run limit (`refuse_one`, max_open = 1) -> second child gets RUN_LIMIT_FULL!
+    let lim_parent = fx.start_parent(b"{}").await;
+    let bl = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let rl = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &bl,
+        &DurableRunOptions::default(),
+        |ctx| {
+            Box::pin(async move {
+                let h1 = ctx
+                    .start_child(DurableChildRequest::new(
+                        "dur.child_limited",
+                        b"\"first\"".to_vec(),
+                    ))
+                    .await?;
+                let o2 = ctx
+                    .run_child(DurableChildRequest::new(
+                        "dur.child_limited",
+                        b"\"second\"".to_vec(),
+                    ))
+                    .await?;
+                assert!(matches!(
+                    o2,
+                    DurableStepOutcome::Failed { ref error_code, .. }
+                        if error_code == BuiltInCode::RunLimitFull.as_str()
+                ));
+                let _ = ctx.await_step(h1)?;
+                Ok(DurableBodyResult::Completed(b"\"done\"".to_vec()))
+            })
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(rl.outcome, DurableTurnOutcome::Suspend { .. }));
+
+    // Finish the first limited child so parent completes cleanly too!
+    let b_lim_c = fx
+        .claim_and_begin(fx.limited_child_route_id, fx.limited_child_vid)
+        .await;
+    let _ = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &b_lim_c,
+        &DurableRunOptions::default(),
+        |_ctx| Box::pin(async move { Ok(DurableBodyResult::Completed(b"\"lim_ok\"".to_vec())) }),
+    )
+    .await
+    .unwrap();
+
+    let bl2 = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    assert_eq!(bl2.workflow_run_id, lim_parent);
+    let rl2 = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &bl2,
+        &DurableRunOptions::default(),
+        |ctx| {
+            Box::pin(async move {
+                let h1 = ctx
+                    .start_child(DurableChildRequest::new(
+                        "dur.child_limited",
+                        b"\"first\"".to_vec(),
+                    ))
+                    .await?;
+                let o2 = ctx
+                    .run_child(DurableChildRequest::new(
+                        "dur.child_limited",
+                        b"\"second\"".to_vec(),
+                    ))
+                    .await?;
+                assert!(matches!(
+                    o2,
+                    DurableStepOutcome::Failed { ref error_code, .. }
+                        if error_code == BuiltInCode::RunLimitFull.as_str()
+                ));
+                let o1 = ctx.await_step(h1)?;
+                assert_eq!(o1, DurableStepOutcome::Succeeded(b"\"lim_ok\"".to_vec()));
+                Ok(DurableBodyResult::Completed(b"\"all_done\"".to_vec()))
+            })
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(rl2.outcome, DurableTurnOutcome::Completed { .. }));
+}
