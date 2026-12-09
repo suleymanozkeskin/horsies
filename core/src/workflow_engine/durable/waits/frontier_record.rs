@@ -50,6 +50,7 @@ use crate::workflow_engine::durable::{
     DurableBodyError, DurableReplayOp, DurableStepKind, DurableStepOutcome, DurableStepState,
     DurableSuspendReason, DurableSuspendSignal,
 };
+use crate::workflow_engine::quarantine::{QuarantineDetail, UnreadableRecord};
 use crate::workflow_engine::signals::matching::{match_signals, read_matching_inputs_in_tx};
 use crate::workflow_engine::signals::{
     decode_end_request_payload, lock_runs_in_key_order_in, signal_match_key_digest, EndRequested,
@@ -787,10 +788,7 @@ impl DurableContext {
                 self.root_workflow_run_id,
                 CodecRole::Output,
             )
-            .map_err(|mismatch| DurableBodyError::Quarantine {
-                reason: mismatch.reason,
-                detail: mismatch.detail,
-            })?;
+            .map_err(|mismatch| DurableBodyError::Quarantine(mismatch.detail))?;
         decoded.ok_or_else(|| record_unreadable(handle.step_seq, "member has not ended"))
     }
 
@@ -921,10 +919,10 @@ fn micros_to_time(micros: i64) -> Result<DateTime<Utc>, DurableBodyError> {
 }
 
 fn record_unreadable(step_seq: i32, detail: &str) -> DurableBodyError {
-    DurableBodyError::Quarantine {
-        reason: crate::catalog::QuarantineReason::RecordUnreadable,
-        detail: format!("wait step {step_seq}: {detail}"),
-    }
+    DurableBodyError::Quarantine(QuarantineDetail::record_unreadable(
+        UnreadableRecord::WaitAnswer,
+        &format!("wait step {step_seq}: {detail}"),
+    ))
 }
 
 fn received_value<'row, T: tokio_postgres::types::FromSql<'row>>(

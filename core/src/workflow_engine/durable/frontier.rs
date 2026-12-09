@@ -103,8 +103,7 @@ use crate::workflow_engine::durable::{
     ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH, ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD,
 };
 use crate::workflow_engine::graph_runtime::{
-    encode_quarantine_detail, mint_child_workflow_run_id, mint_step_task_run_id, ChildAtParentEnd,
-    GraphTimerTarget,
+    mint_child_workflow_run_id, mint_step_task_run_id, ChildAtParentEnd, GraphTimerTarget,
 };
 use crate::workflow_engine::hooks::model::DeclaredEndHooks;
 use crate::workflow_engine::hooks::resolve::resolve_end_hook_input_text;
@@ -114,7 +113,8 @@ use crate::workflow_engine::hooks::run_end::{
 use crate::workflow_engine::hooks::steps::{lock_limit_key_pairs_in, StepHookPlan};
 use crate::workflow_engine::hooks::target_ids::HookTargetCache;
 use crate::workflow_engine::quarantine::{
-    self, quarantine_run_in, QuarantineRequest, QuarantineWrite, WakeUpFence,
+    self, quarantine_run_in, CodePlace, DetailTarget, QuarantineDetail, QuarantineRequest,
+    QuarantineWrite, StepCallKind, StepDefinitionMiss, UnreadableRecord, WakeUpFence,
 };
 use crate::workflow_engine::steps::child_entry_deadline;
 use crate::workflow_engine::wake_up::{
@@ -432,7 +432,7 @@ static INSERT_CHILD_WORKFLOW_RUN_WITH_FEED: TypedStatement = TypedStatement::new
              limit_key_digest, rerun_of_workflow_run_id, rerun_root_workflow_run_id, \
              started_by_workflow_run_id, fire_command_id, hook_of_workflow_run_id, trace_id, \
              started_at, due_at, ended_at, ending_started_at, deadline, end_window_ends_at, \
-             pause_event_seq, quarantine_event_seq, quarantine_xact_id, ended_xact_id, \
+             pause_event_seq, quarantine_event_seq, quarantined_at, ended_xact_id, \
              wake_up_generation, wake_up_began_at, workflow_version_id, shape_id, \
              parent_step_seq, open_steps, failed_steps, next_ended_rank, segment, \
              segment_first_seq, wake_up_worker_id, pending_version_id, run_limit_id, \
@@ -1011,7 +1011,7 @@ impl DurableContext {
         .map_err(|err| DurableBodyError::InvalidCall(format!("task step input invalid: {err}")))?;
 
         let end_hooks = self
-            .step_end_hooks(step_seq, "run_step", &req.end_hooks)
+            .step_end_hooks(step_seq, StepCallKind::RunStep, &req.end_hooks)
             .await?;
         let max_attempts = req.max_attempts.clamp(1, 32_767);
         let task_run_id = mint_step_task_run_id(
@@ -1046,10 +1046,13 @@ impl DurableContext {
             )
             .await?;
             let Some(tn_row) = tn_rows.first() else {
-                return Err(DurableBodyError::Quarantine {
-                    reason: QuarantineReason::StepNotInDefinitions,
-                    detail: format!("durable task step {:?} is not registered", req.task_name),
-                });
+                return Err(DurableBodyError::Quarantine(
+                    QuarantineDetail::StepNotInDefinitions {
+                        step_seq,
+                        target: DetailTarget::task(&req.task_name),
+                        miss: StepDefinitionMiss::NotRegistered,
+                    },
+                ));
             };
             let task_name_id: i32 = column(tn_row, &LOOKUP_TASK_DISPATCH_META, "task_name_id")?;
             require_step_listed_in(
@@ -1446,7 +1449,7 @@ impl DurableContext {
     async fn step_end_hooks(
         &self,
         step_seq: i32,
-        call: &str,
+        call: StepCallKind,
         declared: &[HookTargetSpec],
     ) -> Result<DeclaredEndHooks, DurableBodyError> {
         if declared.is_empty() {
@@ -1486,10 +1489,7 @@ impl DurableContext {
         handle: DurableHandle,
     ) -> Result<DurableStepOutcome, DurableBodyError> {
         if let Err(mismatch) = self.cursor.guard_not_suspended() {
-            return Err(DurableBodyError::Quarantine {
-                reason: mismatch.reason,
-                detail: mismatch.detail,
-            });
+            return Err(DurableBodyError::Quarantine(mismatch.detail));
         }
 
         let Some(step) = self.cursor.step(handle.step_seq) else {
@@ -1513,10 +1513,7 @@ impl DurableContext {
                     self.root_workflow_run_id,
                     role,
                 )
-                .map_err(|m| DurableBodyError::Quarantine {
-                    reason: m.reason,
-                    detail: m.detail,
-                })?;
+                .map_err(|m| DurableBodyError::Quarantine(m.detail))?;
             return Ok(decoded.unwrap_or(DurableStepOutcome::Cancelled));
         }
 
@@ -1578,7 +1575,7 @@ impl DurableContext {
         .map_err(|err| DurableBodyError::InvalidCall(format!("child input invalid: {err}")))?;
 
         let end_hooks = self
-            .step_end_hooks(step_seq, "run_child", &req.end_hooks)
+            .step_end_hooks(step_seq, StepCallKind::RunChild, &req.end_hooks)
             .await?;
         let meta =
             DurableStepMetadata::for_child(&req.workflow_name, req.version, req.when_parent_ends);
@@ -1666,13 +1663,18 @@ impl DurableContext {
             )
             .await?;
             let Some(crow) = child_rows.first() else {
-                return Err(DurableBodyError::Quarantine {
-                    reason: QuarantineReason::StepNotInDefinitions,
-                    detail: format!(
-                        "child workflow ({:?}, {:?}) is not registered",
-                        req.workflow_name, req.version
-                    ),
-                });
+                return Err(DurableBodyError::Quarantine(
+                    QuarantineDetail::StepNotInDefinitions {
+                        step_seq,
+                        target: match req.version {
+                            Some(version) => {
+                                DetailTarget::workflow_version(&req.workflow_name, version)
+                            }
+                            None => DetailTarget::workflow(&req.workflow_name),
+                        },
+                        miss: StepDefinitionMiss::NotRegistered,
+                    },
+                ));
             };
             let child_workflow_id: i32 =
                 column(crow, &LOOKUP_CHILD_WORKFLOW_VERSION, "workflow_id")?;
@@ -2916,10 +2918,7 @@ impl DurableContext {
                         self.root_workflow_run_id,
                         CodecRole::RecordedValue,
                     )
-                    .map_err(|m| DurableBodyError::Quarantine {
-                        reason: m.reason,
-                        detail: m.detail,
-                    })?;
+                    .map_err(|m| DurableBodyError::Quarantine(m.detail))?;
                 return Ok(decoded.unwrap_or(DurableStepOutcome::Succeeded(Vec::new())));
             }
             ReplayDecision::NewStep { step_seq } => step_seq,
@@ -2954,22 +2953,21 @@ impl DurableContext {
                         self.root_workflow_run_id,
                         CodecRole::RecordedValue,
                     )
-                    .map_err(|m| DurableBodyError::Quarantine {
-                        reason: m.reason,
-                        detail: m.detail,
-                    })?;
+                    .map_err(|m| DurableBodyError::Quarantine(m.detail))?;
                 if let Some(DurableStepOutcome::Succeeded(bytes)) = decoded {
                     if let Some(val) = decode_patch_decision(&bytes) {
                         return Ok(val);
                     }
                 }
-                return Err(DurableBodyError::Quarantine {
-                    reason: QuarantineReason::RecordUnreadable,
-                    detail: format!(
-                        "recorded patch {:?} at step {} is unreadable",
-                        patch_id, row.step_seq
+                return Err(DurableBodyError::Quarantine(
+                    QuarantineDetail::record_unreadable(
+                        UnreadableRecord::RecordedValue,
+                        &format!(
+                            "recorded patch {:?} at step {} is unreadable",
+                            patch_id, row.step_seq
+                        ),
                     ),
-                });
+                ));
             }
             ReplayDecision::NewStep { step_seq } => step_seq,
         };
@@ -2996,19 +2994,18 @@ impl DurableContext {
                         self.root_workflow_run_id,
                         CodecRole::RecordedValue,
                     )
-                    .map_err(|m| DurableBodyError::Quarantine {
-                        reason: m.reason,
-                        detail: m.detail,
-                    })?;
+                    .map_err(|m| DurableBodyError::Quarantine(m.detail))?;
                 if let Some(DurableStepOutcome::Succeeded(bytes)) = decoded {
                     if let Some(ts) = decode_recorded_now(&bytes) {
                         return Ok(ts);
                     }
                 }
-                return Err(DurableBodyError::Quarantine {
-                    reason: QuarantineReason::RecordUnreadable,
-                    detail: format!("recorded now() at step {} is unreadable", row.step_seq),
-                });
+                return Err(DurableBodyError::Quarantine(
+                    QuarantineDetail::record_unreadable(
+                        UnreadableRecord::RecordedValue,
+                        &format!("recorded now() at step {} is unreadable", row.step_seq),
+                    ),
+                ));
             }
             ReplayDecision::NewStep { step_seq } => step_seq,
         };
@@ -3054,19 +3051,18 @@ impl DurableContext {
                         self.root_workflow_run_id,
                         CodecRole::RecordedValue,
                     )
-                    .map_err(|m| DurableBodyError::Quarantine {
-                        reason: m.reason,
-                        detail: m.detail,
-                    })?;
+                    .map_err(|m| DurableBodyError::Quarantine(m.detail))?;
                 if let Some(DurableStepOutcome::Succeeded(bytes)) = decoded {
                     if let Some(id) = decode_recorded_id(&bytes) {
                         return Ok(id);
                     }
                 }
-                return Err(DurableBodyError::Quarantine {
-                    reason: QuarantineReason::RecordUnreadable,
-                    detail: format!("recorded new_id() at step {} is unreadable", row.step_seq),
-                });
+                return Err(DurableBodyError::Quarantine(
+                    QuarantineDetail::record_unreadable(
+                        UnreadableRecord::RecordedValue,
+                        &format!("recorded new_id() at step {} is unreadable", row.step_seq),
+                    ),
+                ));
             }
             ReplayDecision::NewStep { step_seq } => step_seq,
         };
@@ -3270,10 +3266,7 @@ impl DurableContext {
                             self.root_workflow_run_id,
                             CodecRole::Output,
                         )
-                        .map_err(|m| DurableBodyError::Quarantine {
-                            reason: m.reason,
-                            detail: m.detail,
-                        })?;
+                        .map_err(|m| DurableBodyError::Quarantine(m.detail))?;
                     return Ok(decoded.unwrap_or(DurableStepOutcome::Cancelled));
                 }
                 // Step is still in state 3 (e.g. recovered for retry): execute next attempt!
@@ -3283,7 +3276,7 @@ impl DurableContext {
         };
 
         let end_hooks = self
-            .step_end_hooks(step_seq, "run_inline_step", end_hooks)
+            .step_end_hooks(step_seq, StepCallKind::RunInlineStep, end_hooks)
             .await?;
         let req = InlineStepRequest {
             workflow_run_id: self.begun.workflow_run_id,
@@ -3506,17 +3499,14 @@ impl DurableContext {
                         self.root_workflow_run_id,
                         CodecRole::Output,
                     )
-                    .map_err(|m| DurableBodyError::Quarantine {
-                        reason: m.reason,
-                        detail: m.detail,
-                    })?;
+                    .map_err(|m| DurableBodyError::Quarantine(m.detail))?;
                 return Ok(decoded.unwrap_or(DurableStepOutcome::Cancelled));
             }
             ReplayDecision::NewStep { step_seq } => step_seq,
         };
 
         let end_hooks = self
-            .step_end_hooks(step_seq, "run_database_step", end_hooks)
+            .step_end_hooks(step_seq, StepCallKind::RunDatabaseStep, end_hooks)
             .await?;
         let req = DatabaseStepRequest {
             workflow_run_id: self.begun.workflow_run_id,
@@ -3662,10 +3652,7 @@ impl DurableContext {
         target_version: Option<i16>,
     ) -> Result<DurableBodyResult, DurableBodyError> {
         if let Err(mismatch) = self.cursor.guard_not_suspended() {
-            return Err(DurableBodyError::Quarantine {
-                reason: mismatch.reason,
-                detail: mismatch.detail,
-            });
+            return Err(DurableBodyError::Quarantine(mismatch.detail));
         }
         let open_in_cursor = self.cursor.steps().filter(|s| !s.state.is_ended()).count();
         let total_open = self
@@ -3720,18 +3707,9 @@ impl DurableContext {
         }
     }
 
-    /// The body error of a replay mismatch: a swallowed suspension, or the
-    /// quarantine of its reason.
+    /// The body error of a replay mismatch: the quarantine with its detail.
     pub(super) fn replay_mismatch_error(&self, mismatch: ReplayMismatch) -> DurableBodyError {
-        if mismatch.reason == QuarantineReason::DurableSuspendSwallowed {
-            if let Some(sig) = self.cursor.armed_suspend().cloned() {
-                return DurableBodyError::SuspendSwallowed(sig);
-            }
-        }
-        DurableBodyError::Quarantine {
-            reason: mismatch.reason,
-            detail: mismatch.detail,
-        }
+        DurableBodyError::Quarantine(mismatch.detail)
     }
 
     pub(super) async fn lock_and_fence_in_tx(
@@ -4103,10 +4081,12 @@ impl DurableContext {
                         true,
                     ))
                 }
-                Err(err) => Err(DurableBodyError::Quarantine {
-                    reason: QuarantineReason::RecordUnreadable,
-                    detail: format!("failed to encode recorded value: {err}"),
-                }),
+                Err(err) => Err(DurableBodyError::Quarantine(
+                    QuarantineDetail::record_unreadable(
+                        UnreadableRecord::ValueToStore,
+                        &format!("failed to encode recorded value: {err}"),
+                    ),
+                )),
             }
         }
         .await;
@@ -4357,12 +4337,11 @@ where
     let active_segment_first_seq = run.segment_first_seq;
 
     // Quarantine immediately if Phase 1 detected an unrecorded older wake-up defect (code 15).
-    if let Some((reason, detail)) = quarantine_defect {
+    if let Some(detail) = quarantine_defect {
         quarantine_durable_run(
             &pool,
             log,
             begun,
-            reason,
             &detail,
             phase1_steps_recorded,
             options.notice_pump.as_ref(),
@@ -4370,7 +4349,7 @@ where
         .await?;
         return Ok(DurableWakeUpReport {
             outcome: DurableTurnOutcome::Quarantined {
-                reason,
+                reason: detail.reason(),
                 steps_recorded: phase1_steps_recorded,
             },
             loaded_segment_steps,
@@ -4433,13 +4412,16 @@ where
     let decoded_input = match durable_run_input(&pool, log, &run, options.codec.as_ref()).await? {
         Ok(bytes) => bytes,
         Err(err) => {
-            let reason = QuarantineReason::RecordUnreadable;
+            let detail = QuarantineDetail::record_unreadable(
+                UnreadableRecord::RunInput,
+                &format!("failed to decode durable run input: {err}"),
+            );
+            let reason = detail.reason();
             quarantine_durable_run(
                 &pool,
                 log,
                 begun,
-                reason,
-                &format!("failed to decode durable run input: {err}"),
+                &detail,
                 phase1_steps_recorded,
                 options.notice_pump.as_ref(),
             )
@@ -4538,37 +4520,11 @@ where
                 segment_first_seq: active_segment_first_seq,
             })
         }
-        Err(DurableBodyError::SuspendSwallowed(sig)) => {
-            let reason = QuarantineReason::DurableSuspendSwallowed;
+        Err(DurableBodyError::Quarantine(detail)) => {
             quarantine_durable_run(
                 &pool,
                 log,
                 begun,
-                reason,
-                &format!(
-                    "durable function swallowed suspend signal from step {} ({:?})",
-                    sig.step_seq, sig.reason
-                ),
-                total_steps_recorded,
-                options.notice_pump.as_ref(),
-            )
-            .await?;
-            Ok(DurableWakeUpReport {
-                outcome: DurableTurnOutcome::Quarantined {
-                    reason,
-                    steps_recorded: total_steps_recorded,
-                },
-                loaded_segment_steps,
-                segment: active_segment,
-                segment_first_seq: active_segment_first_seq,
-            })
-        }
-        Err(DurableBodyError::Quarantine { reason, detail }) => {
-            quarantine_durable_run(
-                &pool,
-                log,
-                begun,
-                reason,
                 &detail,
                 total_steps_recorded,
                 options.notice_pump.as_ref(),
@@ -4576,7 +4532,7 @@ where
             .await?;
             Ok(DurableWakeUpReport {
                 outcome: DurableTurnOutcome::Quarantined {
-                    reason,
+                    reason: detail.reason(),
                     steps_recorded: total_steps_recorded,
                 },
                 loaded_segment_steps,
@@ -4654,13 +4610,16 @@ where
         Err(DurableBodyError::Broker(err)) => Err(err),
         Err(DurableBodyError::NewSegment(err)) => {
             // Uncaught new_segment error (e.g. NewSegmentWithOpenSteps) -> WorkflowCodeRaised.
-            let reason = QuarantineReason::WorkflowCodeRaised;
+            let detail = QuarantineDetail::code_raised(
+                CodePlace::DurableFunctionBody,
+                &format!("uncaught new_segment error: {err}"),
+            );
+            let reason = detail.reason();
             quarantine_durable_run(
                 &pool,
                 log,
                 begun,
-                reason,
-                &format!("uncaught new_segment error: {err}"),
+                &detail,
                 total_steps_recorded,
                 options.notice_pump.as_ref(),
             )
@@ -4676,13 +4635,13 @@ where
             })
         }
         Err(DurableBodyError::InvalidCall(msg)) => {
-            let reason = QuarantineReason::WorkflowCodeRaised;
+            let detail = QuarantineDetail::code_raised(CodePlace::DurableFunctionBody, &msg);
+            let reason = detail.reason();
             quarantine_durable_run(
                 &pool,
                 log,
                 begun,
-                reason,
-                &msg,
+                &detail,
                 total_steps_recorded,
                 options.notice_pump.as_ref(),
             )
@@ -4708,7 +4667,6 @@ where
                     &pool,
                     log,
                     begun,
-                    mismatch.reason,
                     &mismatch.detail,
                     total_steps_recorded,
                     options.notice_pump.as_ref(),
@@ -4716,7 +4674,7 @@ where
                 .await?;
                 return Ok(DurableWakeUpReport {
                     outcome: DurableTurnOutcome::Quarantined {
-                        reason: mismatch.reason,
+                        reason: mismatch.reason(),
                         steps_recorded: total_steps_recorded,
                     },
                     loaded_segment_steps,
@@ -4756,7 +4714,6 @@ where
                     &pool,
                     log,
                     begun,
-                    mismatch.reason,
                     &mismatch.detail,
                     total_steps_recorded,
                     options.notice_pump.as_ref(),
@@ -4764,7 +4721,7 @@ where
                 .await?;
                 return Ok(DurableWakeUpReport {
                     outcome: DurableTurnOutcome::Quarantined {
-                        reason: mismatch.reason,
+                        reason: mismatch.reason(),
                         steps_recorded: total_steps_recorded,
                     },
                     loaded_segment_steps,
@@ -4891,13 +4848,16 @@ where
                         }),
                         Err(NewSegmentError::Broker(err)) => Err(err),
                         Err(other) => {
-                            let reason = QuarantineReason::WorkflowCodeRaised;
+                            let detail = QuarantineDetail::code_raised(
+                                CodePlace::DurableFunctionBody,
+                                &format!("new_segment refused at commit: {other}"),
+                            );
+                            let reason = detail.reason();
                             quarantine_durable_run(
                                 &pool,
                                 log,
                                 begun,
-                                reason,
-                                &format!("new_segment refused at commit: {other}"),
+                                &detail,
                                 total_steps_recorded,
                                 options.notice_pump.as_ref(),
                             )
@@ -4981,7 +4941,7 @@ struct Phase1Output {
     outcomes: Vec<RecordedStepOutcomeRow>,
     child_cascades: Vec<ChildCascadeAction>,
     emitted_notices: bool,
-    quarantine_defect: Option<(QuarantineReason, String)>,
+    quarantine_defect: Option<QuarantineDetail>,
     phase1_steps_recorded: i32,
     /// The steps that were open with work when phase 1 read them, with their
     /// hooks; the hooks of those that phase 1 ended start before its commit.
@@ -5139,12 +5099,9 @@ async fn phase1_reconcile_in_tx(
             outcomes,
             child_cascades,
             emitted_notices,
-            quarantine_defect: Some((
-                QuarantineReason::WakeUpEndNotRecorded,
-                format!(
-                    "inline step attempt from wake-up generation {defect_gen} had unrecorded wake-up end (code 15)"
-                ),
-            )),
+            quarantine_defect: Some(QuarantineDetail::WakeUpEndNotRecorded {
+                wake_up_generation: defect_gen,
+            }),
             phase1_steps_recorded,
             step_hooks,
             open_with_work,
@@ -6652,12 +6609,10 @@ async fn quarantine_durable_run(
     pool: &CorePool,
     log: StatementLog,
     begun: &BegunWakeUp,
-    reason: QuarantineReason,
-    message: &str,
+    detail: &QuarantineDetail,
     steps_recorded: i32,
     notice_pump: Option<&Arc<OpenPools>>,
 ) -> Result<QuarantineWrite, BrokerError> {
-    let detail = encode_quarantine_detail(reason, message, &[]);
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(pool, quarantine::first_statement(), deadline).await?;
     let mut tx = conn
@@ -6669,8 +6624,7 @@ async fn quarantine_durable_run(
             workflow_run_id: begun.workflow_run_id,
             retention_class_id: begun.retention_class_id,
         },
-        reason,
-        detail: &detail,
+        detail,
         fence: WakeUpFence {
             worker_id: begun.worker_id,
             claim_generation: begun.claim_generation,

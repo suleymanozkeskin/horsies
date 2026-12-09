@@ -39,7 +39,7 @@ use crate::broker::terminalization::{
     end_direct_step_task_in_tx, DirectStepTaskEnd, EndTaskRunItemOutcome, EndTaskRunRetry,
 };
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::{AttemptEndedBy, BuiltInCode, QuarantineReason, RunEndKind, SeatEndCode};
+use crate::catalog::{AttemptEndedBy, BuiltInCode, RunEndKind, SeatEndCode};
 use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
 use crate::core::value_codec::{
     encode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError,
@@ -59,6 +59,9 @@ use crate::workflow_engine::durable::{
 use crate::workflow_engine::graph_runtime::mint_step_task_run_id;
 use crate::workflow_engine::hooks::model::DeclaredEndHooks;
 use crate::workflow_engine::hooks::steps::StepHookPlan;
+use crate::workflow_engine::quarantine::{
+    DetailTarget, QuarantineDetail, StepDefinitionMiss, UnreadableRecord,
+};
 
 static LOCK_WORKFLOW_RUN_EXCL: TypedStatement = TypedStatement::new(
     "durable_inline_lock_workflow_run_excl",
@@ -328,10 +331,13 @@ where
     )
     .await?;
     let Some(tn_row) = tn_rows.first() else {
-        return Err(DurableBodyError::Quarantine {
-            reason: QuarantineReason::StepNotInDefinitions,
-            detail: format!("inline step task {:?} is not registered", req.task_name),
-        });
+        return Err(DurableBodyError::Quarantine(
+            QuarantineDetail::StepNotInDefinitions {
+                step_seq: req.step_seq,
+                target: DetailTarget::task(&req.task_name),
+                miss: StepDefinitionMiss::NotRegistered,
+            },
+        ));
     };
     let task_name_id: i32 = column(tn_row, &LOOKUP_TASK_NAME_META, "task_name_id")?;
     let options_id: i32 = column(tn_row, &LOOKUP_TASK_NAME_META, "options_id")?;
@@ -486,10 +492,12 @@ where
                         .await;
                     }
                     Err(err) => {
-                        return Err(DurableBodyError::Quarantine {
-                            reason: QuarantineReason::RecordUnreadable,
-                            detail: format!("failed to encode inline step output: {err}"),
-                        });
+                        return Err(DurableBodyError::Quarantine(
+                            QuarantineDetail::record_unreadable(
+                                UnreadableRecord::ValueToStore,
+                                &format!("failed to encode inline step output: {err}"),
+                            ),
+                        ));
                     }
                 }
             }

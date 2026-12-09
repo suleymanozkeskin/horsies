@@ -24,9 +24,9 @@
 
 use crate::broker::core_rows::{column, one_row, query_in, query_on, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::catalog::QuarantineReason;
 use crate::db::{ParameterType, PooledConnection, Row, Transaction, TypedStatement, WorkDeadline};
 use crate::workflow_engine::durable::DurableBodyError;
+use crate::workflow_engine::quarantine::{DetailTarget, QuarantineDetail, StepDefinitionMiss};
 
 /// `horsies_workflow_version_waits.edge_kind` of a `step_definitions` entry.
 const EDGE_KIND_STEP: i16 = 1;
@@ -64,18 +64,11 @@ impl StepDefinition<'_> {
         }
     }
 
-    const fn kind_label(self) -> &'static str {
+    /// The definition as a detail's target. Pure.
+    fn detail_target(self) -> DetailTarget {
         match self {
-            Self::Task { .. } => "task",
-            Self::Workflow { .. } => "workflow",
-        }
-    }
-
-    fn describe(self) -> String {
-        match self {
-            Self::Task { name, .. } | Self::Workflow { name, .. } => {
-                format!("the {} {name:?}", self.kind_label())
-            }
+            Self::Task { name, .. } => DetailTarget::task(name),
+            Self::Workflow { name, .. } => DetailTarget::workflow(name),
         }
     }
 }
@@ -143,11 +136,9 @@ fn listed_or_quarantine(
 /// The quarantine of a step whose definition is registered but not in the
 /// version's `step_definitions`. Pure.
 pub(crate) fn step_not_listed(step_seq: i32, definition: StepDefinition<'_>) -> DurableBodyError {
-    DurableBodyError::Quarantine {
-        reason: QuarantineReason::StepNotInDefinitions,
-        detail: format!(
-            "step {step_seq} runs {}, which the version's step_definitions do not list",
-            definition.describe()
-        ),
-    }
+    DurableBodyError::Quarantine(QuarantineDetail::StepNotInDefinitions {
+        step_seq,
+        target: definition.detail_target(),
+        miss: StepDefinitionMiss::NotListed,
+    })
 }

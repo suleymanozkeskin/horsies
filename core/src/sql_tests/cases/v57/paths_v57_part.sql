@@ -722,10 +722,10 @@ BEGIN
                                        '\x01', NULL) RETURNING workflow_run_id AS feed_subject, at AS feed_at)
 INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events) SELECT pg_current_xact_id()::text::bigint, nextval('horsies_feed_pending_seq'), count(*)::smallint, string_agg(horsies_feed_event(8::smallint, feed_subject, NULL, NULL, NULL, NULL, feed_at, NULL, NULL), ''::bytea) FROM feed_w HAVING count(*) > 0;
     UPDATE horsies_workflow_runs SET state = 3, quarantine_reason = 14, quarantine_detail = '\x01',
-        quarantine_event_seq = v_seq, quarantine_xact_id = pg_current_xact_id()::text::bigint
+        quarantine_event_seq = v_seq, quarantined_at = horsies_now()
     WHERE id = p_run AND retention_class_id = 3;
-    INSERT INTO horsies_workflow_run_quarantines (workflow_run_id, quarantine_xact_id, quarantine_event_seq,
+    INSERT INTO horsies_workflow_run_quarantines (workflow_run_id, quarantined_at, quarantine_event_seq,
         workflow_version_id, quarantine_reason, retention_class_id)
-    VALUES (p_run, pg_current_xact_id()::text::bigint, v_seq, 2, 14, 3);
+    VALUES (p_run, horsies_now(), v_seq, 2, 14, 3);
     RETURN 'quarantined: STEP_START_DEPLOYMENT_PROBLEM';
 END $f$;

@@ -19,7 +19,7 @@ use crate::broker::core_rows::{query_unnamed_in, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::registries::HookTargetSpec;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::{DeployCode, QuarantineReason};
+use crate::catalog::DeployCode;
 use crate::db::{CorePool, ParameterType, Transaction, WorkDeadline};
 use crate::workflow_engine::durable::replay::RecordedStepRow;
 use crate::workflow_engine::durable::{DurableBodyError, DurableStepKind, DurableStepState};
@@ -29,13 +29,14 @@ use crate::workflow_engine::hooks::steps::StepHookPlan;
 use crate::workflow_engine::hooks::target_ids::{
     resolve_end_hook_targets, EndHookDeclarationRefusal, HookTargetCache, ResolveEndHooksError,
 };
+use crate::workflow_engine::quarantine::{DetailTarget, QuarantineDetail, StepCallKind};
 
 /// The step and the context call that declare end hooks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct StepCall<'a> {
+pub(crate) struct StepCall {
     pub step_seq: i32,
-    /// The API name of the call, for the quarantine detail.
-    pub call: &'a str,
+    /// The call that declares the hooks, for the quarantine detail.
+    pub call: StepCallKind,
 }
 
 /// The ids of the end hooks that `step` declares, written as target rows on
@@ -52,39 +53,45 @@ pub(crate) async fn resolve_step_end_hooks(
     pool: &CorePool,
     cache: &HookTargetCache,
     log: StatementLog,
-    step: StepCall<'_>,
+    step: StepCall,
     declared: &[HookTargetSpec],
     deadline: WorkDeadline,
 ) -> Result<DeclaredEndHooks, DurableBodyError> {
     match resolve_end_hook_targets(pool, cache, log, declared, deadline).await {
         Ok(hooks) => Ok(hooks),
         Err(ResolveEndHooksError::Database(cause)) => Err(DurableBodyError::Broker(cause)),
-        Err(ResolveEndHooksError::MaximumReached(reached)) => Err(DurableBodyError::Quarantine {
-            reason: QuarantineReason::StepStartDeploymentProblem,
-            detail: format!(
-                "step {}: {}: {}: {reached}",
-                step.step_seq,
-                step.call,
-                DeployCode::EndHookTargetMaximumReached.as_str()
+        Err(ResolveEndHooksError::MaximumReached(_reached)) => Err(DurableBodyError::Quarantine(
+            QuarantineDetail::StepStartDeploymentProblem {
+                step_seq: step.step_seq,
+                call: step.call,
+                deploy_code: DeployCode::EndHookTargetMaximumReached,
+            },
+        )),
+        Err(ResolveEndHooksError::Refused(refusal)) => match refusal {
+            EndHookDeclarationRefusal::TargetNotRegistered { target, .. } => Err(
+                DurableBodyError::Quarantine(QuarantineDetail::EndHookTargetNotInDefinitions {
+                    step_seq: step.step_seq,
+                    target: hook_detail_target(&target),
+                }),
             ),
-        }),
-        Err(ResolveEndHooksError::Refused(refusal)) => {
-            let detail = format!("step {}: {}: {refusal}", step.step_seq, step.call);
-            match refusal {
-                EndHookDeclarationRefusal::TargetNotRegistered { .. } => {
-                    Err(DurableBodyError::Quarantine {
-                        reason: QuarantineReason::EndHookTargetNotInDefinitions,
-                        detail,
-                    })
-                }
-                EndHookDeclarationRefusal::TooManyHooks { .. }
-                | EndHookDeclarationRefusal::InvalidDeadline { .. }
-                | EndHookDeclarationRefusal::TaskTargetNotQueued { .. }
-                | EndHookDeclarationRefusal::TargetRunLimitKeyedByInputField { .. } => {
-                    Err(DurableBodyError::InvalidCall(detail))
-                }
-            }
-        }
+            refused @ (EndHookDeclarationRefusal::TooManyHooks { .. }
+            | EndHookDeclarationRefusal::InvalidDeadline { .. }
+            | EndHookDeclarationRefusal::TaskTargetNotQueued { .. }
+            | EndHookDeclarationRefusal::TargetRunLimitKeyedByInputField { .. }) => Err(
+                DurableBodyError::InvalidCall(format!("step {}: {refused}", step.step_seq)),
+            ),
+        },
+    }
+}
+
+/// The detail target of an end hook target. Pure.
+pub(crate) fn hook_detail_target(target: &HookTargetSpec) -> DetailTarget {
+    match target {
+        HookTargetSpec::Task { task_name, .. } => DetailTarget::task(task_name),
+        HookTargetSpec::WorkflowVersion {
+            workflow_name,
+            version,
+        } => DetailTarget::workflow_version(workflow_name, *version),
     }
 }
 

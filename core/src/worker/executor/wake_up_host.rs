@@ -449,7 +449,6 @@ impl WakeUpCommitter for PostgresWakeUpCommitter {
                                     ended_how: code,
                                     exit: None,
                                     steps_recorded: request.steps_recorded,
-                                    quarantine_detail: None,
                                     next_due_at: request.next_due_at,
                                     next_route_id: request.next_route_id,
                                 },

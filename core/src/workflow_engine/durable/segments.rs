@@ -29,7 +29,7 @@ use crate::broker::error::BrokerError;
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::{QuarantineReason, SeatEndCode, WorkflowEventKind};
+use crate::catalog::{SeatEndCode, WorkflowEventKind};
 use crate::core::defaults::{
     DEFAULT_MAX_STEPS_PER_SEGMENT, LOCK_NS_WORKFLOW_RUN, MAX_STEPS_PER_SEGMENT_MAXIMUM,
 };
@@ -41,8 +41,9 @@ use crate::db::{
 };
 use crate::workflow_engine::durable::insert_durable_workflow_event_in;
 use crate::workflow_engine::durable::replay::ReplayMismatch;
-use crate::workflow_engine::graph_runtime::encode_quarantine_detail;
-use crate::workflow_engine::quarantine::{quarantine_run_in, QuarantineRequest, WakeUpFence};
+use crate::workflow_engine::quarantine::{
+    quarantine_run_in, QuarantineDetail, QuarantineRequest, WakeUpFence,
+};
 
 static LOCK_WORKFLOW_RUN_EXCL: TypedStatement = TypedStatement::new(
     "durable_segments_lock_workflow_run_excl",
@@ -69,7 +70,7 @@ static RESOLVE_WORKFLOW_VERSION: TypedStatement = TypedStatement::new(
 static CALL_RELEASE_WAKE_UP_NEW_SEGMENT: TypedStatement = TypedStatement::new(
     "durable_segments_release_wake_up_new_segment",
     "SELECT horsies_release_wake_up( \
-         $1, $2, $3, $4, $5, NULL, NULL, $6, NULL, NULL, NULL, NULL \
+         $1, $2, $3, $4, $5, NULL, NULL, $6, NULL, NULL, NULL \
      ) AS status",
     &[
         ParameterType::Uuid,
@@ -174,13 +175,14 @@ pub fn check_segment_capacity(
         .clamp(1, MAX_STEPS_PER_SEGMENT_MAXIMUM as i32);
     let used = next_seq.saturating_sub(segment_first_seq);
     if used > cap {
-        return Err(ReplayMismatch {
-            reason: QuarantineReason::SegmentFull,
-            step_seq: next_seq,
-            detail: format!(
-                "segment {segment} exceeded maximum {cap} steps without calling new_segment"
-            ),
-        });
+        return Err(ReplayMismatch::of(
+            next_seq,
+            QuarantineDetail::SegmentFull {
+                step_seq: next_seq,
+                segment,
+                step_limit: cap,
+            },
+        ));
     }
     Ok(())
 }
@@ -386,21 +388,14 @@ async fn commit_new_segment_in_tx(
                 let vid: i32 = column(vrow, &RESOLVE_WORKFLOW_VERSION, "workflow_version_id")?;
                 (vid, vid != stored_ver_id)
             } else {
-                let reason = QuarantineReason::NewSegmentVersionNotRegistered;
-                let detail = encode_quarantine_detail(
-                    reason,
-                    &format!(
-                        "new_segment requested unregistered version {ver_num} for workflow_id {}",
-                        req.workflow_id
-                    ),
-                    &[],
-                );
+                let detail = QuarantineDetail::NewSegmentVersionNotRegistered {
+                    requested_version: ver_num,
+                };
                 let request = QuarantineRequest {
                     run: WorkflowRunLocation {
                         workflow_run_id: req.workflow_run_id,
                         retention_class_id: req.retention_class_id,
                     },
-                    reason,
                     detail: &detail,
                     fence: WakeUpFence {
                         worker_id: req.worker_id,

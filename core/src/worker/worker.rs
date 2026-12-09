@@ -951,7 +951,6 @@ impl WorkerCoordinator {
                     ended_how: verdict.seat_end,
                     exit: Some(exit),
                     steps_recorded: 0,
-                    quarantine_detail: None,
                     next_due_at: None,
                     next_route_id,
                 }

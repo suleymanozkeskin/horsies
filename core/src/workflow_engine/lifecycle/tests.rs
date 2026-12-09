@@ -14,8 +14,7 @@ use crate::catalog::{
 };
 use crate::core::history::identity::uuid7::{mint_task_id_at, mint_workflow_id};
 use crate::workflow_engine::graph_runtime::{
-    encode_quarantine_detail, GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec,
-    GraphTaskNodeSpec,
+    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
@@ -147,10 +146,9 @@ pub(crate) async fn quarantine_by_wake_up(
     reason: QuarantineReason,
 ) -> CurrentQuarantine {
     let begun = begin_for(h, run).await;
-    let detail = encode_quarantine_detail(reason, "test quarantine", &[]);
+    let detail = crate::workflow_engine::quarantine::detail::tests::sample_detail(reason);
     let request = QuarantineRequest {
         run: at(h, run),
-        reason,
         detail: &detail,
         fence: WakeUpFence {
             worker_id: begun.worker_id,

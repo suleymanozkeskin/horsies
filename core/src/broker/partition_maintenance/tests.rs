@@ -152,7 +152,7 @@ async fn insert_open_workflow_run(pool: &TestPool, covered: &CoveredWorkflowRang
               limit_key_digest, rerun_of_workflow_run_id, rerun_root_workflow_run_id, \
               started_by_workflow_run_id, fire_command_id, hook_of_workflow_run_id, trace_id, \
               started_at, due_at, ended_at, ending_started_at, deadline, end_window_ends_at, \
-              pause_event_seq, quarantine_event_seq, quarantine_xact_id, ended_xact_id, \
+              pause_event_seq, quarantine_event_seq, quarantined_at, ended_xact_id, \
               wake_up_generation, wake_up_began_at, workflow_version_id, shape_id, \
               parent_step_seq, open_steps, failed_steps, next_ended_rank, segment, \
               segment_first_seq, wake_up_worker_id, pending_version_id, run_limit_id, \

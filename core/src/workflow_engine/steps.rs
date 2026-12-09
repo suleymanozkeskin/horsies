@@ -67,13 +67,15 @@ use crate::workflow_engine::args_merge::{
     encode_plain_null_bytes, encode_step_error_envelope, is_step_error_envelope,
     EndJoinNotMetDetail, UpstreamStepOutcome,
 };
+use crate::workflow_engine::durable::step_hooks::hook_detail_target;
 use crate::workflow_engine::graph_runtime::{
-    encode_graph_shape, encode_quarantine_detail, load_graph_shape_in, mint_child_workflow_run_id,
-    mint_step_task_run_id, persist_and_lock_graph_shape_in, validate_graph_blueprint,
-    ChildAtParentEnd, DecodedGraphShape, GraphBlueprint, GraphBuildContext, GraphBuilderRegistry,
-    GraphChildNodeSpec, GraphEdge, GraphJoinRule, GraphNodeKind, GraphTaskNodeSpec,
-    ShapePersistOutcome, DEFAULT_SHAPE_TRIES,
+    encode_graph_shape, load_graph_shape_in, mint_child_workflow_run_id, mint_step_task_run_id,
+    persist_and_lock_graph_shape_in, validate_graph_blueprint, ChildAtParentEnd, DecodedGraphShape,
+    GraphBlueprint, GraphBuildContext, GraphBuilderRegistry, GraphChildNodeSpec, GraphEdge,
+    GraphJoinRule, GraphNodeKind, GraphTaskNodeSpec, GraphValidationProblem, ShapePersistOutcome,
+    DEFAULT_SHAPE_TRIES,
 };
+use crate::workflow_engine::graph_step_definitions::nodes_outside_step_definitions_on;
 use crate::workflow_engine::hooks::model::{DeclaredEndHooks, EndHookList, HookOwnerRun};
 use crate::workflow_engine::hooks::read::shape_node_hooks;
 use crate::workflow_engine::hooks::resolve::resolve_end_hook_input_text_in;
@@ -86,7 +88,8 @@ use crate::workflow_engine::hooks::target_ids::{
     HookTargetMaximumReached, ResolveEndHooksError,
 };
 use crate::workflow_engine::quarantine::{
-    self, quarantine_run_in, QuarantineRequest, QuarantineWrite, WakeUpFence,
+    self, quarantine_run_in, CodePlace, DetailProblem, DetailText, QuarantineDetail,
+    QuarantineRequest, QuarantineWrite, StepCallKind, UnreadableRecord, WakeUpFence,
 };
 use crate::workflow_engine::wake_up::{
     rearm_wake_up, suspend_wake_up, yield_wake_up, BegunWakeUp, RearmWakeUpRequest,
@@ -454,7 +457,7 @@ static INSERT_CHILD_WORKFLOW_RUN_WITH_FEED: TypedStatement = TypedStatement::new
              limit_key_digest, rerun_of_workflow_run_id, rerun_root_workflow_run_id, \
              started_by_workflow_run_id, fire_command_id, hook_of_workflow_run_id, trace_id, \
              started_at, due_at, ended_at, ending_started_at, deadline, end_window_ends_at, \
-             pause_event_seq, quarantine_event_seq, quarantine_xact_id, ended_xact_id, \
+             pause_event_seq, quarantine_event_seq, quarantined_at, ended_xact_id, \
              wake_up_generation, wake_up_began_at, workflow_version_id, shape_id, \
              parent_step_seq, open_steps, failed_steps, next_ended_rank, segment, \
              segment_first_seq, wake_up_worker_id, pending_version_id, run_limit_id, \
@@ -755,7 +758,7 @@ pub enum GraphWakeUpOutcome {
     Quarantined {
         reason: QuarantineReason,
         quarantine_event_seq: i64,
-        quarantine_xact_id: i64,
+        quarantined_at: DateTime<Utc>,
     },
     AlreadyEnded {
         state: WorkflowRunState,
@@ -963,8 +966,7 @@ enum PostSliceAction {
         steps_recorded: i32,
     },
     Quarantine {
-        reason: QuarantineReason,
-        detail: Vec<u8>,
+        detail: QuarantineDetail,
         steps_recorded: i32,
     },
     AlreadyEnded(WorkflowRunState),
@@ -1134,24 +1136,11 @@ pub async fn execute_graph_wake_up(
         // Run the registered GraphBuilder OUTSIDE any database transaction!
         let Some(builder) = builders.get(&version_meta.workflow_name, version_meta.version) else {
             drop(conn);
-            let detail = encode_quarantine_detail(
-                QuarantineReason::GraphBuilderNotOnWorker,
-                &format!(
-                    "graph builder ({}, v{}) is not registered on worker {}",
-                    version_meta.workflow_name, version_meta.version, begun.worker_id
-                ),
-                &[],
-            );
-            return quarantine_run(
-                pool,
-                log,
-                begun,
-                QuarantineReason::GraphBuilderNotOnWorker,
-                &detail,
-                0,
-                notice_pump,
-            )
-            .await;
+            let detail = QuarantineDetail::GraphBuilderNotOnWorker {
+                workflow: DetailText::cut(&version_meta.workflow_name),
+                version: version_meta.version,
+            };
+            return quarantine_run(pool, log, begun, &detail, 0, notice_pump).await;
         };
 
         let plain_input = match build_input_on(&mut conn, log, codec, &initial_run, deadline)
@@ -1161,17 +1150,8 @@ pub async fn execute_graph_wake_up(
             Err(reason_text) => {
                 drop(conn);
                 let detail =
-                    encode_quarantine_detail(QuarantineReason::RecordUnreadable, &reason_text, &[]);
-                return quarantine_run(
-                    pool,
-                    log,
-                    begun,
-                    QuarantineReason::RecordUnreadable,
-                    &detail,
-                    0,
-                    notice_pump,
-                )
-                .await;
+                    QuarantineDetail::record_unreadable(UnreadableRecord::RunInput, &reason_text);
+                return quarantine_run(pool, log, begun, &detail, 0, notice_pump).await;
             }
         };
 
@@ -1209,61 +1189,39 @@ pub async fn execute_graph_wake_up(
             Ok(Ok(bp)) => bp,
             Ok(Err(user_err)) => {
                 drop(conn);
-                let detail = encode_quarantine_detail(
-                    QuarantineReason::WorkflowCodeRaised,
+                let detail = QuarantineDetail::code_raised(
+                    CodePlace::GraphBuilder,
                     &format!("graph builder failed: {user_err}"),
-                    &[],
                 );
-                return quarantine_run(
-                    pool,
-                    log,
-                    begun,
-                    QuarantineReason::WorkflowCodeRaised,
-                    &detail,
-                    0,
-                    notice_pump,
-                )
-                .await;
+                return quarantine_run(pool, log, begun, &detail, 0, notice_pump).await;
             }
             Err(_) => {
                 drop(conn);
-                let detail = encode_quarantine_detail(
-                    QuarantineReason::WorkflowCodeRaised,
+                let detail = QuarantineDetail::code_raised(
+                    CodePlace::GraphBuilder,
                     "graph builder panicked during first-wake-up build",
-                    &[],
                 );
-                return quarantine_run(
-                    pool,
-                    log,
-                    begun,
-                    QuarantineReason::WorkflowCodeRaised,
-                    &detail,
-                    0,
-                    notice_pump,
-                )
-                .await;
+                return quarantine_run(pool, log, begun, &detail, 0, notice_pump).await;
             }
         };
 
         if let Err(problems) = validate_graph_blueprint(&blueprint) {
             drop(conn);
-            let summary = format!(
-                "graph build refused with {} validation problem(s): first={}",
-                problems.len(),
-                problems.first().map_or("UNKNOWN", |p| p.code())
-            );
-            let detail =
-                encode_quarantine_detail(QuarantineReason::GraphBuildRefused, &summary, &problems);
-            return quarantine_run(
-                pool,
-                log,
-                begun,
-                QuarantineReason::GraphBuildRefused,
-                &detail,
-                0,
-                notice_pump,
-            )
-            .await;
+            let detail = graph_build_refused_detail(&problems);
+            return quarantine_run(pool, log, begun, &detail, 0, notice_pump).await;
+        }
+        let not_listed = nodes_outside_step_definitions_on(
+            &mut conn,
+            log,
+            initial_run.workflow_version_id,
+            &blueprint,
+            deadline,
+        )
+        .await?;
+        if !not_listed.is_empty() {
+            drop(conn);
+            let detail = graph_build_refused_detail(&not_listed);
+            return quarantine_run(pool, log, begun, &detail, 0, notice_pump).await;
         }
 
         let node_hooks = match resolve_graph_node_hooks_on(
@@ -1278,20 +1236,17 @@ pub async fn execute_graph_wake_up(
             NodeHooks::Resolved(node_hooks) => node_hooks,
             NodeHooks::Refused { step_seq, refusal } => {
                 drop(conn);
-                let reason = node_hook_refusal_reason(&refusal);
-                let summary = format!("graph node {step_seq}: {refusal}");
-                let detail = encode_quarantine_detail(reason, &summary, &[]);
-                return quarantine_run(pool, log, begun, reason, &detail, 0, notice_pump).await;
+                let detail = node_hook_refusal_detail(step_seq, &refusal);
+                return quarantine_run(pool, log, begun, &detail, 0, notice_pump).await;
             }
-            NodeHooks::MaximumReached { step_seq, reached } => {
+            NodeHooks::MaximumReached { step_seq, .. } => {
                 drop(conn);
-                let reason = QuarantineReason::StepStartDeploymentProblem;
-                let summary = format!(
-                    "graph node {step_seq}: {}: {reached}",
-                    DeployCode::EndHookTargetMaximumReached.as_str()
-                );
-                let detail = encode_quarantine_detail(reason, &summary, &[]);
-                return quarantine_run(pool, log, begun, reason, &detail, 0, notice_pump).await;
+                let detail = QuarantineDetail::StepStartDeploymentProblem {
+                    step_seq,
+                    call: StepCallKind::GraphNode,
+                    deploy_code: DeployCode::EndHookTargetMaximumReached,
+                };
+                return quarantine_run(pool, log, begun, &detail, 0, notice_pump).await;
             }
         };
         let encoded_shape = encode_graph_shape(&blueprint, &node_hooks)?;
@@ -1809,15 +1764,9 @@ async fn commit_stage2_build_and_dispatch_in(
     let reg = load_registry_lookup_in(tx, log, version_meta.workflow_id, &shape, deadline).await?;
 
     // Validate all referenced tasks, child workflows, and signals exist in registry!
-    if let Some(missing_msg) = validate_registry_targets(&shape, &reg) {
-        let detail = encode_quarantine_detail(
-            QuarantineReason::StepStartDeploymentProblem,
-            &missing_msg,
-            &[],
-        );
+    if let Some(detail) = validate_registry_targets(&shape, &reg) {
         return Ok((
             PostSliceAction::Quarantine {
-                reason: QuarantineReason::StepStartDeploymentProblem,
                 detail,
                 steps_recorded: 0,
             },
@@ -2911,20 +2860,39 @@ async fn resolve_graph_node_hooks_on(
     Ok(NodeHooks::Resolved(resolved))
 }
 
-/// The quarantine reason of a node whose hooks cannot be written: a target
-/// that is not registered, or a graph whose hook declaration is invalid.
-const fn node_hook_refusal_reason(refusal: &EndHookDeclarationRefusal) -> QuarantineReason {
+/// The quarantine detail of a node whose hooks cannot be written: a target
+/// that is not registered, or a graph whose hook declaration is invalid. Pure.
+fn node_hook_refusal_detail(
+    step_seq: i32,
+    refusal: &EndHookDeclarationRefusal,
+) -> QuarantineDetail {
     match refusal {
-        EndHookDeclarationRefusal::TargetNotRegistered { .. } => {
-            QuarantineReason::EndHookTargetNotInDefinitions
+        EndHookDeclarationRefusal::TargetNotRegistered { target, .. } => {
+            QuarantineDetail::EndHookTargetNotInDefinitions {
+                step_seq,
+                target: hook_detail_target(target),
+            }
         }
         EndHookDeclarationRefusal::TooManyHooks { .. }
         | EndHookDeclarationRefusal::InvalidDeadline { .. }
         | EndHookDeclarationRefusal::TaskTargetNotQueued { .. }
         | EndHookDeclarationRefusal::TargetRunLimitKeyedByInputField { .. } => {
-            QuarantineReason::GraphBuildRefused
+            graph_build_refused_detail(&[GraphValidationProblem::InvalidEndHooks {
+                step_seq,
+                reason: refusal.to_string(),
+            }])
         }
     }
+}
+
+/// The detail of a refused graph build: each problem with its code and its
+/// text. Pure.
+fn graph_build_refused_detail(problems: &[GraphValidationProblem]) -> QuarantineDetail {
+    QuarantineDetail::graph_build_refused(
+        problems
+            .iter()
+            .map(|problem| DetailProblem::new(problem.code(), &format!("{problem:?}"))),
+    )
 }
 
 /// The run deadline of a child version row of `LOAD_CHILD_WORKFLOW_VERSIONS`.
@@ -3184,7 +3152,7 @@ async fn advance_graph_state_in(
                                 newly_ended_steps.push_back(seq);
                                 dispatched_any_immediate_end = true;
                             }
-                            DispatchStepResult::Quarantine(reason, msg) => {
+                            DispatchStepResult::Quarantine(detail) => {
                                 flush_dirty_steps_and_run_in(
                                     tx,
                                     log,
@@ -3198,9 +3166,7 @@ async fn advance_graph_state_in(
                                     deadline,
                                 )
                                 .await?;
-                                let detail = encode_quarantine_detail(reason, &msg, &[]);
                                 return Ok(PostSliceAction::Quarantine {
-                                    reason,
                                     detail,
                                     steps_recorded: *steps_recorded,
                                 });
@@ -3417,7 +3383,7 @@ async fn advance_graph_state_in(
                                 newly_ended_steps.push_back(seq);
                                 dispatched_any_immediate_end = true;
                             }
-                            DispatchStepResult::Quarantine(reason, msg) => {
+                            DispatchStepResult::Quarantine(detail) => {
                                 flush_dirty_steps_and_run_in(
                                     tx,
                                     log,
@@ -3431,9 +3397,7 @@ async fn advance_graph_state_in(
                                     deadline,
                                 )
                                 .await?;
-                                let detail = encode_quarantine_detail(reason, &msg, &[]);
                                 return Ok(PostSliceAction::Quarantine {
-                                    reason,
                                     detail,
                                     steps_recorded: *steps_recorded,
                                 });
@@ -3824,7 +3788,7 @@ enum DispatchStepResult {
     FailedImmediately,
     #[allow(dead_code)]
     SucceededImmediately,
-    Quarantine(QuarantineReason, String),
+    Quarantine(QuarantineDetail),
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3847,8 +3811,11 @@ async fn dispatch_task_step_in(
 ) -> Result<DispatchStepResult, BrokerError> {
     let Some((route_id, priority, meta)) = reg.resolve_task_route(spec) else {
         return Ok(DispatchStepResult::Quarantine(
-            QuarantineReason::StepStartDeploymentProblem,
-            format!("task {:?} or its route is not registered", spec.task_name),
+            QuarantineDetail::StepStartDeploymentProblem {
+                step_seq,
+                call: StepCallKind::GraphNode,
+                deploy_code: DeployCode::TaskNotRegistered,
+            },
         ));
     };
 
@@ -3867,8 +3834,10 @@ async fn dispatch_task_step_in(
         Ok(bytes) => bytes,
         Err(err) => {
             return Ok(DispatchStepResult::Quarantine(
-                QuarantineReason::RecordUnreadable,
-                format!("failed to assemble input for step {step_seq}: {err}"),
+                QuarantineDetail::record_unreadable(
+                    UnreadableRecord::StepInput,
+                    &format!("failed to assemble input for step {step_seq}: {err}"),
+                ),
             ));
         }
     };
@@ -4070,11 +4039,11 @@ async fn dispatch_child_step_in(
 
     let Some(child_meta) = reg.resolve_child_version(&spec.workflow_name, spec.version) else {
         return Ok(DispatchStepResult::Quarantine(
-            QuarantineReason::StepStartDeploymentProblem,
-            format!(
-                "child workflow {:?} (version {:?}) is not registered",
-                spec.workflow_name, spec.version
-            ),
+            QuarantineDetail::StepStartDeploymentProblem {
+                step_seq,
+                call: StepCallKind::GraphNode,
+                deploy_code: DeployCode::WorkflowVersionNotRegistered,
+            },
         ));
     };
 
@@ -4091,8 +4060,10 @@ async fn dispatch_child_step_in(
         Ok(bytes) => bytes,
         Err(err) => {
             return Ok(DispatchStepResult::Quarantine(
-                QuarantineReason::RecordUnreadable,
-                format!("failed to assemble input for child step {step_seq}: {err}"),
+                QuarantineDetail::record_unreadable(
+                    UnreadableRecord::StepInput,
+                    &format!("failed to assemble input for child step {step_seq}: {err}"),
+                ),
             ));
         }
     };
@@ -4533,21 +4504,9 @@ async fn finalize_release_action(
             Ok(map_release_outcome(rel, GraphWakeUpOutcome::Suspended))
         }
         PostSliceAction::Quarantine {
-            reason,
             detail,
             steps_recorded,
-        } => {
-            quarantine_run(
-                pool,
-                log,
-                begun,
-                reason,
-                &detail,
-                steps_recorded,
-                notice_pump,
-            )
-            .await
-        }
+        } => quarantine_run(pool, log, begun, &detail, steps_recorded, notice_pump).await,
         PostSliceAction::AlreadyEnded(state) => Ok(GraphWakeUpOutcome::AlreadyEnded { state }),
         PostSliceAction::LostClaim => Ok(GraphWakeUpOutcome::LostClaim),
         PostSliceAction::RunAbsent => Ok(GraphWakeUpOutcome::RunAbsent),
@@ -4643,8 +4602,7 @@ async fn quarantine_run(
     pool: &CorePool,
     log: StatementLog,
     begun: &BegunWakeUp,
-    reason: QuarantineReason,
-    detail: &[u8],
+    detail: &QuarantineDetail,
     steps_recorded: i32,
     notice_pump: Option<&Arc<OpenPools>>,
 ) -> Result<GraphWakeUpOutcome, BrokerError> {
@@ -4656,7 +4614,6 @@ async fn quarantine_run(
             workflow_run_id: begun.workflow_run_id,
             retention_class_id: begun.retention_class_id,
         },
-        reason,
         detail,
         fence: WakeUpFence {
             worker_id: begun.worker_id,
@@ -4672,9 +4629,9 @@ async fn quarantine_run(
                 NoticePump::poke(open_pools);
             }
             Ok(GraphWakeUpOutcome::Quarantined {
-                reason,
+                reason: detail.reason(),
                 quarantine_event_seq: current.quarantine.event_seq(),
-                quarantine_xact_id: current.quarantine_xact_id,
+                quarantined_at: current.quarantined_at,
             })
         }
         QuarantineWrite::AlreadyEnded(state) => Ok(GraphWakeUpOutcome::AlreadyEnded { state }),
@@ -5942,15 +5899,26 @@ async fn load_registry_lookup_in(
     Ok(reg)
 }
 
-fn validate_registry_targets(shape: &DecodedGraphShape, reg: &RegistryLookup) -> Option<String> {
+/// The quarantine of the first node whose target the registry does not hold:
+/// a task or its claim route, a child workflow version (a deployment cause of
+/// the node's start), or a signal name that the workflow does not declare (a
+/// build problem). Pure.
+fn validate_registry_targets(
+    shape: &DecodedGraphShape,
+    reg: &RegistryLookup,
+) -> Option<QuarantineDetail> {
+    let deployment = |step_seq: i32, deploy_code: DeployCode| {
+        Some(QuarantineDetail::StepStartDeploymentProblem {
+            step_seq,
+            call: StepCallKind::GraphNode,
+            deploy_code,
+        })
+    };
     for node in &shape.nodes {
         match &node.kind {
             GraphNodeKind::Task(spec) => {
                 if reg.resolve_task_route(spec).is_none() {
-                    return Some(format!(
-                        "step {} ({}) task {:?} or its claim route is not registered",
-                        node.step_seq, node.node_id, spec.task_name
-                    ));
+                    return deployment(node.step_seq, DeployCode::TaskNotRegistered);
                 }
             }
             GraphNodeKind::ChildWorkflow(spec) => {
@@ -5958,18 +5926,20 @@ fn validate_registry_targets(shape: &DecodedGraphShape, reg: &RegistryLookup) ->
                     .resolve_child_version(&spec.workflow_name, spec.version)
                     .is_none()
                 {
-                    return Some(format!(
-                        "step {} ({}) child workflow {:?} (version {:?}) is not registered",
-                        node.step_seq, node.node_id, spec.workflow_name, spec.version
-                    ));
+                    return deployment(node.step_seq, DeployCode::WorkflowVersionNotRegistered);
                 }
             }
             GraphNodeKind::SignalWait(spec) => {
                 if !reg.signal_ids_by_name.contains_key(&spec.signal_name) {
-                    return Some(format!(
-                        "step {} ({}) signal {:?} is not declared on workflow",
-                        node.step_seq, node.node_id, spec.signal_name
-                    ));
+                    return Some(QuarantineDetail::graph_build_refused(std::iter::once(
+                        DetailProblem::new(
+                            "SIGNAL_NOT_DECLARED",
+                            &format!(
+                                "step {} ({}) waits for the signal {:?}, which the workflow does not declare",
+                                node.step_seq, node.node_id, spec.signal_name
+                            ),
+                        ),
+                    )));
                 }
             }
             GraphNodeKind::Sleep(_) | GraphNodeKind::Join => {}

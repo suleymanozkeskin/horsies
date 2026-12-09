@@ -119,7 +119,7 @@ pub(crate) const fn mismatch_in_replay(
     journal_replayed: bool,
 ) -> MismatchInReplay {
     let step_seq = mismatch.step_seq;
-    match mismatch.reason {
+    match mismatch.reason() {
         QuarantineReason::JournalMismatch => {
             MismatchInReplay::Differs(MoveDifference::JournalMismatch { step_seq })
         }
@@ -192,8 +192,7 @@ pub(crate) fn replay_end_of(
             }
         }
         Err(
-            DurableBodyError::Quarantine { .. }
-            | DurableBodyError::SuspendSwallowed(_)
+            DurableBodyError::Quarantine(_)
             | DurableBodyError::InvalidCall(_)
             | DurableBodyError::NewSegment(_),
         ) => stopped_here(),
@@ -484,8 +483,7 @@ async fn refuse_move(
         }
         Err(
             unexpected @ (DurableBodyError::Suspend(_)
-            | DurableBodyError::SuspendSwallowed(_)
-            | DurableBodyError::Quarantine { .. }
+            | DurableBodyError::Quarantine(_)
             | DurableBodyError::NewSegment(_)
             | DurableBodyError::WorkflowFailed { .. }
             | DurableBodyError::InvalidCall(_)

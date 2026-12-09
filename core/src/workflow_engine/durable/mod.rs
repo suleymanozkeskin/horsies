@@ -49,6 +49,9 @@ use crate::core::value_codec::{
 use crate::db::{ParameterType, StatementFailure, Transaction, TypedStatement, WorkDeadline};
 use crate::workflow_engine::args_merge::encode_step_error_envelope;
 use crate::workflow_engine::graph_runtime::ChildAtParentEnd;
+use crate::workflow_engine::quarantine::{
+    render_quarantine_detail, QuarantineDetail, UnreadableRecord,
+};
 
 pub(crate) use database_step::{
     cancel_pg_backend, execute_database_step, DatabaseStepTarget, DatabaseStepTx,
@@ -421,17 +424,12 @@ pub enum DurableBodyError {
     /// Normal suspension unwinding out of the durable body to the wake-up host.
     #[error(transparent)]
     Suspend(#[from] DurableSuspendSignal),
-    /// User code caught/swallowed a previous suspension and invoked another
-    /// durable context method.
-    #[error("durable suspend signal for step {} was swallowed", .0.step_seq)]
-    SuspendSwallowed(DurableSuspendSignal),
-    /// Deterministic replay divergence, segment overflow, unreadable record,
-    /// or unregistered target version requiring immediate quarantine.
-    #[error("durable run quarantined ({reason:?}): {detail}")]
-    Quarantine {
-        reason: QuarantineReason,
-        detail: String,
-    },
+    /// The run must be quarantined with this detail (a replay divergence, a
+    /// swallowed suspension, a full segment, an unreadable record, a step
+    /// outside its definitions, a deployment cause); its reason is the
+    /// detail's.
+    #[error("durable run quarantined: {}", render_quarantine_detail(.0))]
+    Quarantine(QuarantineDetail),
     /// `new_segment(...)` refusal returned to user code (e.g. open steps remain).
     #[error(transparent)]
     NewSegment(#[from] NewSegmentError),
@@ -499,6 +497,9 @@ pub enum DeferredCallCause {
         retention_class_id: i16,
         range_id: Option<i32>,
     },
+    /// The end leaf of the task run that a cancel would end is not created
+    /// yet; the partition maintenance creates it.
+    TaskRunEndLeafMissing { task_run_id: Uuid },
 }
 
 /// Value returned by a durable function body closure.
@@ -981,10 +982,12 @@ pub(crate) async fn persist_durable_publish_in_tx(
                 false,
             )))
         }
-        Err(other) => Err(DurableBodyError::Quarantine {
-            reason: QuarantineReason::RecordUnreadable,
-            detail: format!("failed to encode published value {:?}: {other}", write.name),
-        }),
+        Err(other) => Err(DurableBodyError::Quarantine(
+            QuarantineDetail::record_unreadable(
+                UnreadableRecord::ValueToStore,
+                &format!("failed to encode published value {:?}: {other}", write.name),
+            ),
+        )),
     }
 }
 

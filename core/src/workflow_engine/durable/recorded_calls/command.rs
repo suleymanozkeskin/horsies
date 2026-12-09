@@ -1,11 +1,15 @@
-//! The recorded commands of a durable function to another workflow run (step
-//! kind 7): pause, resume, unblock, fail, cancel and the version move.
+//! The recorded commands of a durable function (step kind 7): pause, resume,
+//! unblock, fail, cancel and the version move of another workflow run, and
+//! the cancel of a task run.
 //!
 //! One frontier transaction applies the command and records its answer:
 //! - the run rows of this run and of the target, in ascending id order, as
 //!   the first rows (this run's row with its fence and lock X), then the
 //!   command's body (the target's lock X, the command id probe, the decision
-//!   and the writes; `workflow_engine::lifecycle`);
+//!   and the writes; `workflow_engine::lifecycle`); a task run cancel takes
+//!   this run's row and fence, then the cancel's body
+//!   (`broker::task_run_cancel`: the limit key lock, the entry lock, the
+//!   command id probe and the writes);
 //! - the step, written ended: completed with the answer, or failed with the
 //!   recorded refusal (`RECORDED_COMMAND_REFUSED`) or the target's absence
 //!   (`RECORDED_COMMAND_TARGET_ABSENT`).
@@ -25,6 +29,7 @@
     clippy::unused_result_ok
 )]
 
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -32,17 +37,24 @@ use super::{
     decode_record, encode_record, RecordedOutcome, RecordedRefusalCode, RecordedStepWrite,
     RECORDED_CALL_CHECKOUT,
 };
-use crate::broker::core_rows::checkout_batch;
+use crate::broker::core_rows::{checkout_batch, roll_back};
 use crate::broker::error::BrokerError;
+use crate::broker::task_run_cancel::{
+    cancel_task_run_in_tx, validate_task_run_cancel, CancelScope, CancelTaskRunError,
+    CancelTaskRunOutcome, TaskRunCancel,
+};
 use crate::broker::workflow_reads::{WorkflowAbsenceReason, WorkflowRunLocation};
+use crate::catalog::RunEndKind;
 use crate::db::IsolationLevel;
 use crate::worker::executor::protocol::WakeUpPhase;
+use crate::workflow_engine::change_waiters::TaskRunLocation;
 use crate::workflow_engine::durable::frontier::{read_clock_and_limit_in, DurableContext};
 use crate::workflow_engine::durable::replay::{compute_durable_input_digest, ReplayDecision};
-use crate::workflow_engine::durable::{DurableBodyError, DurableStepKind};
+use crate::workflow_engine::durable::{DeferredCallCause, DurableBodyError, DurableStepKind};
 use crate::workflow_engine::lifecycle::{
     run_command_locked_in_tx, validate_command, CommandAnswer, CommandError, CommandIssuer,
-    CommandOutcome, CommandRefusal, NoWriteAnswer, WorkflowRunCommand, WorkflowRunCommandAction,
+    CommandOutcome, CommandRefusal, NoWriteAnswer, StoredAnswer, WorkflowRunCommand,
+    WorkflowRunCommandAction,
 };
 
 /// The recorded answer of a command from this run to another workflow run.
@@ -212,6 +224,229 @@ impl DurableContext {
             target_text: command.target.workflow_run_id.to_string(),
             now: db_now,
             outcome: command_step_outcome(&recorded)?,
+        };
+        self.finish_recorded_call(tx, write, deadline).await?;
+        Ok(recorded)
+    }
+}
+
+/// The recorded answer of a cancel from this run to a task run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RecordedTaskRunCancel {
+    /// The cancel ended the task run (`Applied`), or requested the stop of
+    /// its running body (`StopRequested`).
+    Applied {
+        applied_at: DateTime<Utc>,
+        answer: StoredAnswer,
+    },
+    /// The stop of the task run was requested already; nothing changed.
+    AlreadyCancelling { stop_requested_at: DateTime<Utc> },
+    /// The task run has ended; nothing changed.
+    AlreadyEnded {
+        outcome: RunEndKind,
+        ended_at: DateTime<Utc>,
+    },
+    /// The body runs and the scope is `OnlyIfNotRunning`; nothing changed.
+    RefusedTaskRunning,
+    /// The task run is a step of a workflow run, which its workflow run
+    /// commands; nothing changed.
+    TaskRunIsStepOfWorkflowRun { workflow_run_id: Uuid },
+    /// No task run.
+    Absent,
+}
+
+/// The digest input of a task run cancel: its own kind byte, its scope and
+/// its reason. Pure.
+fn task_cancel_digest_input(scope: CancelScope, reason: &str) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(2 + reason.len());
+    bytes.push(7);
+    bytes.push(scope.digest_code());
+    bytes.extend_from_slice(reason.as_bytes());
+    bytes
+}
+
+/// What a recorded task run cancel does with the cancel's outcome.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TaskCancelRecord {
+    /// The step records this answer.
+    Record(RecordedTaskRunCancel),
+    /// Nothing of the call is recorded: the next wake-up makes it again.
+    Defer(DeferredCallCause),
+}
+
+/// The record of a task run cancel's outcome. Pure.
+///
+/// Panics (a defect, with the cancel and the outcome): an outcome that a
+/// cancel from a durable function run never gives (a run's cancel of itself;
+/// a lost record, as the sweep mark never applies to a recorded command).
+fn task_cancel_record_of(
+    cancel: &TaskRunCancel,
+    outcome: CancelTaskRunOutcome,
+) -> TaskCancelRecord {
+    let record = match outcome {
+        CancelTaskRunOutcome::Cancelled { ended_at, .. } => RecordedTaskRunCancel::Applied {
+            applied_at: ended_at,
+            answer: StoredAnswer::Applied,
+        },
+        CancelTaskRunOutcome::CancelRequested {
+            stop_requested_at, ..
+        } => RecordedTaskRunCancel::Applied {
+            applied_at: stop_requested_at,
+            answer: StoredAnswer::StopRequested,
+        },
+        CancelTaskRunOutcome::AlreadyApplied { applied_at, answer } => {
+            RecordedTaskRunCancel::Applied { applied_at, answer }
+        }
+        CancelTaskRunOutcome::AlreadyCancelling {
+            stop_requested_at, ..
+        } => RecordedTaskRunCancel::AlreadyCancelling { stop_requested_at },
+        CancelTaskRunOutcome::AlreadyEnded { outcome, ended_at } => {
+            RecordedTaskRunCancel::AlreadyEnded { outcome, ended_at }
+        }
+        CancelTaskRunOutcome::RefusedTaskRunning => RecordedTaskRunCancel::RefusedTaskRunning,
+        CancelTaskRunOutcome::TaskRunIsStepOfWorkflowRun { workflow_run_id } => {
+            RecordedTaskRunCancel::TaskRunIsStepOfWorkflowRun { workflow_run_id }
+        }
+        CancelTaskRunOutcome::TaskAbsent => RecordedTaskRunCancel::Absent,
+        CancelTaskRunOutcome::MissingLeaf { .. } => {
+            return TaskCancelRecord::Defer(DeferredCallCause::TaskRunEndLeafMissing {
+                task_run_id: cancel.task_run_id,
+            })
+        }
+        other @ (CancelTaskRunOutcome::CommandOnOwnRun
+        | CancelTaskRunOutcome::RequestRecordLostToRetention { .. }) => panic!(
+            "recorded cancel {} of task run {}: the cancel gave {other:?}, which a cancel from a \
+             durable function run never gives",
+            cancel.command_id, cancel.task_run_id
+        ),
+    };
+    TaskCancelRecord::Record(record)
+}
+
+/// How a recorded task run cancel's step ends: completed with an applied or
+/// unchanged answer, or failed with its refusal or the target's absence.
+fn task_cancel_step_outcome(
+    recorded: &RecordedTaskRunCancel,
+) -> Result<RecordedOutcome, DurableBodyError> {
+    Ok(match recorded {
+        RecordedTaskRunCancel::Applied { .. } | RecordedTaskRunCancel::AlreadyCancelling { .. } => {
+            RecordedOutcome::Completed(encode_record(recorded)?)
+        }
+        RecordedTaskRunCancel::AlreadyEnded { .. }
+        | RecordedTaskRunCancel::RefusedTaskRunning
+        | RecordedTaskRunCancel::TaskRunIsStepOfWorkflowRun { .. } => RecordedOutcome::Refused {
+            code: RecordedRefusalCode::CommandRefused,
+            detail: encode_record(recorded)?,
+        },
+        RecordedTaskRunCancel::Absent => RecordedOutcome::Refused {
+            code: RecordedRefusalCode::CommandTargetAbsent,
+            detail: encode_record(recorded)?,
+        },
+    })
+}
+
+/// The body error of a cancel that failed.
+///
+/// Panics (a defect): a failure that the cancel body never gives inside a
+/// caller's transaction (a validation error, a lost commit reply, an end item
+/// that the cancel built wrong).
+fn task_cancel_failure(cancel: &TaskRunCancel, error: CancelTaskRunError) -> DurableBodyError {
+    match error {
+        CancelTaskRunError::Broker(broker)
+        | CancelTaskRunError::Terminalization(
+            crate::broker::terminalization::TerminalizationError::Broker(broker),
+        ) => DurableBodyError::Broker(broker),
+        other @ (CancelTaskRunError::Invalid(_)
+        | CancelTaskRunError::OutcomeUnknown { .. }
+        | CancelTaskRunError::Terminalization(_)) => panic!(
+            "recorded cancel {} of task run {}: the cancel body gave {other}, which it never gives \
+             inside a frontier",
+            cancel.command_id, cancel.task_run_id
+        ),
+    }
+}
+
+impl DurableContext {
+    /// Cancels a task run as a recorded command (step kind 7), with the
+    /// cancel's scope for a running body.
+    ///
+    /// Errors: an invalid reason ([`DurableBodyError::InvalidCall`], nothing
+    /// recorded); a task run end leaf not created yet
+    /// ([`DurableBodyError::CallDeferred`], nothing recorded); a lost fence; a
+    /// failed statement (nothing committed).
+    pub async fn cancel_task_run(
+        &mut self,
+        target: TaskRunLocation,
+        scope: CancelScope,
+        reason: &str,
+    ) -> Result<RecordedTaskRunCancel, DurableBodyError> {
+        let target_text = target.task_run_id.to_string();
+        let digest = compute_durable_input_digest(
+            DurableStepKind::RecordedCommand,
+            &target_text,
+            &task_cancel_digest_input(scope, reason),
+        );
+        let step_seq = match self
+            .recorded_call(DurableStepKind::RecordedCommand, &target_text, digest)
+            .await?
+        {
+            ReplayDecision::Replayed(row) => {
+                return decode_record(row.step_seq, &self.replayed_record(&row)?)
+            }
+            ReplayDecision::NewStep { step_seq } => step_seq,
+        };
+        let cancel = TaskRunCancel {
+            task_run_id: target.task_run_id,
+            retention_class_id: Some(target.retention_class_id),
+            scope,
+            command_id: self.recorded_command_id(step_seq),
+            operator_reason: reason.to_owned(),
+            issuer: CommandIssuer::DurableRun {
+                workflow_run_id: self.begun.workflow_run_id,
+                step_seq,
+            },
+        };
+        validate_task_run_cancel(&cancel)
+            .map_err(|err| DurableBodyError::InvalidCall(format!("recorded cancel: {err}")))?;
+        self.apply_recorded_task_cancel(&cancel, (step_seq, digest))
+            .await
+    }
+
+    /// The frontier transaction of a recorded task run cancel: this run's
+    /// row and fence, the cancel, the step, the commit.
+    async fn apply_recorded_task_cancel(
+        &mut self,
+        cancel: &TaskRunCancel,
+        (step_seq, digest): (i32, Uuid),
+    ) -> Result<RecordedTaskRunCancel, DurableBodyError> {
+        let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
+        let deadline = self.pool.worker_parent_work_deadline();
+        let mut conn = checkout_batch(&self.pool, &RECORDED_CALL_CHECKOUT, deadline).await?;
+        let mut tx = conn
+            .begin(IsolationLevel::ReadCommitted, deadline)
+            .await
+            .map_err(BrokerError::from)?;
+        self.fence_with_run_locks(&mut tx, &[], deadline).await?;
+        let (db_now, _) = read_clock_and_limit_in(&mut tx, self.log, deadline).await?;
+        let (outcome, _writes) = cancel_task_run_in_tx(&mut tx, self.log, cancel, deadline)
+            .await
+            .map_err(|err| task_cancel_failure(cancel, err))?;
+        let recorded = match task_cancel_record_of(cancel, outcome) {
+            TaskCancelRecord::Record(recorded) => recorded,
+            TaskCancelRecord::Defer(cause) => {
+                roll_back(tx, deadline).await?;
+                return Err(DurableBodyError::CallDeferred { step_seq, cause });
+            }
+        };
+        let write = RecordedStepWrite {
+            step_seq,
+            kind: DurableStepKind::RecordedCommand,
+            task_run_id: Some(cancel.task_run_id),
+            target_workflow_run_id: None,
+            input_digest: digest,
+            target_text: cancel.task_run_id.to_string(),
+            now: db_now,
+            outcome: task_cancel_step_outcome(&recorded)?,
         };
         self.finish_recorded_call(tx, write, deadline).await?;
         Ok(recorded)

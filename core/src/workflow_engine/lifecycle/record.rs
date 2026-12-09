@@ -1,6 +1,7 @@
-//! The record of a command on a workflow run: the command id probe with the
-//! operator command sweep mark, the operator command row, and the ids that the
-//! command's event holds.
+//! The record of a command on a run: the command id probe with the operator
+//! command sweep mark, the operator command row, and the ids that the event of
+//! a workflow run command holds. A workflow run command and a task run cancel
+//! share the probe and the row.
 
 #![deny(
     clippy::too_many_lines,
@@ -22,12 +23,10 @@ use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
 
 /// `horsies_sweep_marks.record_kind` of operator commands.
 const OPERATOR_COMMAND_SWEEP_MARK: i16 = 2;
-/// `horsies_operator_commands.answer`: the compare-and-swap changed the run.
-const ANSWER_APPLIED: i16 = 1;
 
 static PROBE_COMMAND_ID: TypedStatement = TypedStatement::new(
     "workflow_command_probe_command_id",
-    "SELECT c.command_id, c.kind, c.subject_id, c.applied_at, \
+    "SELECT c.command_id, c.kind, c.subject_id, c.applied_at, c.answer, \
             CASE WHEN m.deleted_below IS NOT NULL AND isfinite(m.deleted_below) \
                  THEN m.deleted_below ELSE NULL END AS deleted_below, \
             coalesce(horsies_uuid_time($1) - ($2::bigint * interval '1 second') \
@@ -60,7 +59,8 @@ static INSERT_COMMAND_ROW: TypedStatement = TypedStatement::new(
     ],
 );
 
-/// `horsies_operator_commands.kind` of the commands on a workflow run.
+/// `horsies_operator_commands.kind` of the commands on a workflow run and of
+/// the cancel of a task run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OperatorCommandKind {
     Pause,
@@ -69,6 +69,7 @@ pub(crate) enum OperatorCommandKind {
     Fail,
     Cancel,
     VersionMove,
+    TaskRunCancel,
 }
 
 impl OperatorCommandKind {
@@ -93,8 +94,71 @@ impl OperatorCommandKind {
             Self::Fail => 4,
             Self::Cancel => 5,
             Self::VersionMove => 6,
+            Self::TaskRunCancel => 9,
         }
     }
+}
+
+/// `horsies_operator_commands.answer` of the commands that this module records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum StoredAnswer {
+    /// The command changed its run (1): a workflow run command, or the cancel
+    /// of a task run that had not begun.
+    Applied,
+    /// The cancel of a running task run requested its stop (2).
+    StopRequested,
+}
+
+impl StoredAnswer {
+    /// The stored code. Pure.
+    pub(crate) const fn to_db_code(self) -> i16 {
+        match self {
+            Self::Applied => 1,
+            Self::StopRequested => 2,
+        }
+    }
+
+    /// The answer of a stored code; `None` for an answer of another kind
+    /// (3, a run created). Pure.
+    pub(crate) const fn from_db_code(code: i16) -> Option<Self> {
+        match code {
+            1 => Some(Self::Applied),
+            2 => Some(Self::StopRequested),
+            _ => None,
+        }
+    }
+}
+
+/// The stored identity of one command: its id, its issuer, its kind and the
+/// run that it names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CommandRecordKey {
+    pub command_id: Uuid,
+    pub issuer: CommandIssuer,
+    pub kind: OperatorCommandKind,
+    pub subject_id: Uuid,
+}
+
+impl CommandRecordKey {
+    /// The key of a workflow run command. Pure.
+    pub(crate) const fn of_workflow_command(command: &WorkflowRunCommand) -> Self {
+        Self {
+            command_id: command.command_id,
+            issuer: command.issuer,
+            kind: OperatorCommandKind::of(command.action),
+            subject_id: command.target.workflow_run_id,
+        }
+    }
+}
+
+/// One operator command row: the command, its answer, its reason and when it
+/// applied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CommandRecord<'a> {
+    pub key: CommandRecordKey,
+    pub answer: StoredAnswer,
+    pub operator_reason: &'a str,
+    pub applied_at: DateTime<Utc>,
 }
 
 /// What the command id probe found.
@@ -103,7 +167,10 @@ pub(crate) enum CommandProbe {
     /// No row: a first call, or a first copy that did not commit.
     NotRecorded,
     /// The row of this command: a repeat after a lost reply.
-    AlreadyApplied { applied_at: DateTime<Utc> },
+    AlreadyApplied {
+        applied_at: DateTime<Utc>,
+        answer: StoredAnswer,
+    },
     /// No row, and the command id is older than the sweep mark.
     LostToRetention { deleted_below: DateTime<Utc> },
 }
@@ -116,7 +183,7 @@ pub(crate) enum CommandProbe {
 pub(crate) async fn probe_command_id_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
-    command: &WorkflowRunCommand,
+    command: &CommandRecordKey,
     deadline: WorkDeadline,
 ) -> Result<CommandProbe, BrokerError> {
     let skew_secs = i64::try_from(MAX_CLIENT_CLOCK_SKEW_SECS).unwrap_or_else(|_| {
@@ -134,17 +201,25 @@ pub(crate) async fn probe_command_id_in(
     if found.is_some() {
         let kind: i16 = column(&row, &PROBE_COMMAND_ID, "kind")?;
         let subject: Option<Uuid> = column(&row, &PROBE_COMMAND_ID, "subject_id")?;
-        let expected_kind = OperatorCommandKind::of(command.action).to_db_code();
+        let expected_kind = command.kind.to_db_code();
         assert!(
-            kind == expected_kind && subject == Some(command.target.workflow_run_id),
-            "command id {} of a {:?} command on workflow run {} is the id of a stored command of kind {kind} \
+            kind == expected_kind && subject == Some(command.subject_id),
+            "command id {} of a {:?} command on run {} is the id of a stored command of kind {kind} \
              on subject {subject:?}: a client reused a command id",
             command.command_id,
-            command.action,
-            command.target.workflow_run_id,
+            command.kind,
+            command.subject_id,
         );
+        let code: i16 = column(&row, &PROBE_COMMAND_ID, "answer")?;
+        let answer = StoredAnswer::from_db_code(code).unwrap_or_else(|| {
+            panic!(
+                "command {} of kind {kind}: stored answer {code} is outside the answers of its kind",
+                command.command_id
+            )
+        });
         return Ok(CommandProbe::AlreadyApplied {
             applied_at: column(&row, &PROBE_COMMAND_ID, "applied_at")?,
+            answer,
         });
     }
     let lost = column::<bool>(&row, &PROBE_COMMAND_ID, "lost_to_retention")?;
@@ -176,7 +251,8 @@ pub(crate) const fn sweep_mark_applies(issuer: CommandIssuer) -> bool {
     }
 }
 
-/// Inserts the operator command row of an applied command (answer 1).
+/// Inserts the operator command row of an applied workflow run command
+/// (answer 1).
 pub(crate) async fn insert_command_row_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -184,6 +260,23 @@ pub(crate) async fn insert_command_row_in(
     applied_at: DateTime<Utc>,
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
+    let record = CommandRecord {
+        key: CommandRecordKey::of_workflow_command(command),
+        answer: StoredAnswer::Applied,
+        operator_reason: &command.operator_reason,
+        applied_at,
+    };
+    insert_command_record_in(tx, log, &record, deadline).await
+}
+
+/// Inserts one operator command row.
+pub(crate) async fn insert_command_record_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    record: &CommandRecord<'_>,
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    let command = &record.key;
     let (issued_by_run, issued_by_step): (Option<Uuid>, Option<i32>) = match command.issuer {
         CommandIssuer::Operator => (None, None),
         CommandIssuer::DurableRun {
@@ -192,17 +285,18 @@ pub(crate) async fn insert_command_row_in(
         } => (Some(workflow_run_id), Some(step_seq)),
         CommandIssuer::TaskRun { task_run_id } => (Some(task_run_id), None),
     };
-    let kind = OperatorCommandKind::of(command.action).to_db_code();
+    let kind = command.kind.to_db_code();
+    let answer = record.answer.to_db_code();
     let statement = INSERT_COMMAND_ROW
         .bind()
         .value(&command.command_id)
-        .value(&command.target.workflow_run_id)
+        .value(&command.subject_id)
         .value(&issued_by_run)
-        .value(&applied_at)
+        .value(&record.applied_at)
         .value(&issued_by_step)
         .value(&kind)
-        .value(&ANSWER_APPLIED)
-        .value(&command.operator_reason)
+        .value(&answer)
+        .value(&record.operator_reason)
         .finish();
     let _inserted_rows = query_in(tx, log, &statement, deadline).await?;
     Ok(())

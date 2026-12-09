@@ -315,10 +315,12 @@ async fn a_replay_whose_step_input_changed_refuses_the_move_with_that_step() {
 fn records_the_time_then_raises(ctx: &mut DurableContext) -> BodyFuture<'_> {
     Box::pin(async move {
         let _now = ctx.now().await?;
-        Err(DurableBodyError::Quarantine {
-            reason: QuarantineReason::WorkflowCodeRaised,
-            detail: "the old code raises".to_owned(),
-        })
+        Err(DurableBodyError::Quarantine(
+            crate::workflow_engine::quarantine::QuarantineDetail::code_raised(
+                crate::workflow_engine::quarantine::CodePlace::DurableFunctionBody,
+                "the old code raises",
+            ),
+        ))
     })
 }
 

@@ -22,6 +22,7 @@ use super::tests::{at, count, durable, request, send, state_of, turn, until_hour
 use super::{SentSignalRef, SignalDedup, SignalMatchKey, SignalSendRequest};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::registries::WaitTarget;
+use crate::broker::task_run_cancel::CancelScope;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{
     EndingTaskPolicy, QuarantineReason, WorkflowRunState, WorkflowStateChangeCause,
@@ -29,12 +30,15 @@ use crate::catalog::{
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::history::enqueue::TaskSendItem;
 use crate::core::history::identity::uuid7::mint_workflow_id;
+use crate::workflow_engine::change_waiters::TaskRunLocation;
 use crate::workflow_engine::change_waiters::{
     run_change_waiter_pass, ObservedFact, SeenToken, WatchedFact, WorkflowRunFact,
 };
 use crate::workflow_engine::durable::database_step::{DatabaseStepConfig, DatabaseStepTarget};
 use crate::workflow_engine::durable::inline_step::InlineStepConfig;
-use crate::workflow_engine::durable::recorded_calls::RecordedWorkflowCommand;
+use crate::workflow_engine::durable::recorded_calls::{
+    RecordedSend, RecordedTaskRunCancel, RecordedWorkflowCommand,
+};
 use crate::workflow_engine::durable::waits::{
     ChangeAnswer, ChangeOfMember, WaitFirstAnswer, WaitMember,
 };
@@ -42,6 +46,7 @@ use crate::workflow_engine::durable::{
     DurableBodyError, DurableBodyResult, DurableChildRequest, DurableContext, DurableTaskRequest,
     DurableTurnOutcome, DurableWakeUpReport,
 };
+use crate::workflow_engine::lifecycle::StoredAnswer;
 use crate::workflow_engine::lifecycle::{
     CommandAnswer, CommandRefusal, QuarantineId, WorkflowRunCommandAction,
 };
@@ -470,10 +475,12 @@ async fn records_then_raises(
 ) -> Result<DurableBodyResult, DurableBodyError> {
     let now = ctx.now().await?;
     seen.lock().expect("seen").push(now);
-    Err(DurableBodyError::Quarantine {
-        reason: QuarantineReason::WorkflowCodeRaised,
-        detail: "the code raised".to_owned(),
-    })
+    Err(DurableBodyError::Quarantine(
+        crate::workflow_engine::quarantine::QuarantineDetail::code_raised(
+            crate::workflow_engine::quarantine::CodePlace::DurableFunctionBody,
+            "the code raised",
+        ),
+    ))
 }
 
 /// The body of [`waits_for_ask`] up to its wait; then the code raises.
@@ -487,10 +494,12 @@ async fn waits_for_ask_then_raises(
         },
     );
     let _answer = ctx.wait_first(&[ask], until_hour()).await?;
-    Err(DurableBodyError::Quarantine {
-        reason: QuarantineReason::WorkflowCodeRaised,
-        detail: "the code raised".to_owned(),
-    })
+    Err(DurableBodyError::Quarantine(
+        crate::workflow_engine::quarantine::QuarantineDetail::code_raised(
+            crate::workflow_engine::quarantine::CodePlace::DurableFunctionBody,
+            "the code raised",
+        ),
+    ))
 }
 
 async fn current_quarantine(h: &GraphTestHarness, run: Uuid) -> QuarantineId {
@@ -815,5 +824,109 @@ async fn a_recorded_cancel_ends_another_run_cancelled_with_the_run_cause() {
         DurableTurnOutcome::Cancelled { .. }
     ));
     assert_eq!(state_of(&h, target).await, WorkflowRunState::Cancelled);
+    h.teardown().await;
+}
+
+// ---------------------------------------------------------------------------
+// The recorded cancel of a task run
+// ---------------------------------------------------------------------------
+
+type CancelAnswers = Arc<Mutex<Vec<RecordedTaskRunCancel>>>;
+
+/// Sends a task run, cancels it twice, cancels a task run that does not
+/// exist, keeps the three answers, then waits for `ask`.
+async fn sends_and_cancels(
+    ctx: &mut DurableContext,
+    class: i16,
+    absent: Uuid,
+    answers: CancelAnswers,
+) -> Result<DurableBodyResult, DurableBodyError> {
+    let item = TaskSendItem::new("t.a", class, b"\"to cancel\"".to_vec());
+    let RecordedSend::Sent { task_run_id, .. } = ctx.send(item).await? else {
+        panic!("expected a sent task run");
+    };
+    let sent = TaskRunLocation {
+        task_run_id,
+        retention_class_id: class,
+    };
+    let missing = TaskRunLocation {
+        task_run_id: absent,
+        retention_class_id: class,
+    };
+    let first = ctx
+        .cancel_task_run(sent, CancelScope::OnlyIfNotRunning, "boss cancels")
+        .await?;
+    let second = ctx
+        .cancel_task_run(sent, CancelScope::StopIfRunning, "boss cancels again")
+        .await?;
+    let gone = ctx
+        .cancel_task_run(missing, CancelScope::StopIfRunning, "boss cancels nothing")
+        .await?;
+    answers
+        .lock()
+        .expect("answers")
+        .extend([first, second, gone]);
+    waits_for_ask(ctx).await
+}
+
+const TASK_CANCEL_ROWS: &str = "SELECT count(*) FROM horsies_operator_commands \
+     WHERE issued_by_run_id = $1 AND kind = 9 AND answer = 1 AND issued_by_step_seq IS NOT NULL";
+
+const CANCELLED_BY_RUN_ENDS: &str = "SELECT count(*) FROM horsies_task_run_ends e \
+     JOIN horsies_task_runs t ON t.id = e.task_run_id \
+     WHERE t.sent_by_workflow_run_id = $1 AND e.ended_by = 7";
+
+#[tokio::test]
+async fn a_recorded_task_run_cancel_ends_the_task_run_once_with_the_run_cause_and_its_replay_cancels_nothing_again(
+) {
+    let h = fixture().await;
+    let boss = h.start_graph("dur.boss", 1, b"{}").await;
+    let class = h.task_class_id;
+    let absent = mint_workflow_id().expect("an id");
+    let answers: CancelAnswers = Arc::new(Mutex::new(Vec::new()));
+    let first = Arc::clone(&answers);
+    let parked = turn(&h, move |ctx| {
+        Box::pin(sends_and_cancels(ctx, class, absent, first))
+    })
+    .await;
+    assert!(matches!(parked.outcome, DurableTurnOutcome::Suspend { .. }));
+    assert_eq!(count(&h, TASK_CANCEL_ROWS, boss).await, 1);
+    assert_eq!(count(&h, CANCELLED_BY_RUN_ENDS, boss).await, 1);
+    {
+        let seen = answers.lock().expect("answers");
+        assert!(matches!(
+            seen[0],
+            RecordedTaskRunCancel::Applied {
+                answer: StoredAnswer::Applied,
+                ..
+            }
+        ));
+        assert!(matches!(
+            seen[1],
+            RecordedTaskRunCancel::AlreadyEnded { .. }
+        ));
+        assert_eq!(seen[2], RecordedTaskRunCancel::Absent);
+    }
+
+    send(&h, request(&h, boss, "dur.boss", "ask", b"1"))
+        .await
+        .expect("delivered");
+    let second = Arc::clone(&answers);
+    let done = turn(&h, move |ctx| {
+        Box::pin(sends_and_cancels(ctx, class, absent, second))
+    })
+    .await;
+    assert!(matches!(done.outcome, DurableTurnOutcome::Completed { .. }));
+    assert_eq!(
+        count(&h, TASK_CANCEL_ROWS, boss).await,
+        1,
+        "the replay cancels nothing"
+    );
+    let answers = answers.lock().expect("answers").clone();
+    assert_eq!(
+        answers[..3],
+        answers[3..],
+        "the replay reads the recorded answers"
+    );
     h.teardown().await;
 }

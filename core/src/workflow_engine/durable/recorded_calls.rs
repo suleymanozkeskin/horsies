@@ -44,6 +44,7 @@ use crate::workflow_engine::durable::{
     lookup_error_code_id_in, DurableBodyError, DurableReplayOp, DurableStepKind,
     DurableStepMetadata, DurableStepState,
 };
+use crate::workflow_engine::quarantine::{QuarantineDetail, UnreadableRecord};
 use crate::workflow_engine::signals::target_run::{
     arm_run_wake_in_tx, read_target_run_facts_in, workflow_run_leaves_in, RunRowLock,
 };
@@ -59,7 +60,7 @@ mod read;
 mod send_start;
 mod signal_or_start;
 
-pub use command::RecordedWorkflowCommand;
+pub use command::{RecordedTaskRunCancel, RecordedWorkflowCommand};
 pub use read::{RecordedRead, RecordedReadRefusal, RecordedReadTarget, RecordedReadWhat};
 pub use send_start::{
     KeptUntil, RecordedLimit, RecordedRunRefusal, RecordedSend, RecordedStart, ReplayedRunState,
@@ -191,9 +192,11 @@ fn decode_record<T: for<'de> Deserialize<'de>>(
     step_seq: i32,
     bytes: &[u8],
 ) -> Result<T, DurableBodyError> {
-    serde_json::from_slice(bytes).map_err(|err| DurableBodyError::Quarantine {
-        reason: crate::catalog::QuarantineReason::RecordUnreadable,
-        detail: format!("recorded call step {step_seq} did not decode: {err}"),
+    serde_json::from_slice(bytes).map_err(|err| {
+        DurableBodyError::Quarantine(QuarantineDetail::record_unreadable(
+            UnreadableRecord::RecordedCall,
+            &format!("recorded call step {step_seq} did not decode: {err}"),
+        ))
     })
 }
 
@@ -215,21 +218,20 @@ impl DurableContext {
 
     /// The stored record of an ended recorded step: its answer bytes, or its refusal detail.
     fn replayed_record(&self, row: &RecordedStepRow) -> Result<Vec<u8>, DurableBodyError> {
-        let raw =
-            self.cursor
-                .raw_outcome(row.step_seq)
-                .ok_or_else(|| DurableBodyError::Quarantine {
-                    reason: crate::catalog::QuarantineReason::RecordUnreadable,
-                    detail: format!("recorded call step {} has no outcome row", row.step_seq),
-                })?;
+        let raw = self.cursor.raw_outcome(row.step_seq).ok_or_else(|| {
+            DurableBodyError::Quarantine(QuarantineDetail::record_unreadable(
+                UnreadableRecord::RecordedCall,
+                &format!("recorded call step {} has no outcome row", row.step_seq),
+            ))
+        })?;
         let envelope = raw.envelope.clone().unwrap_or_default();
         match row.state {
             DurableStepState::Failed => {
                 let decoded = decode_step_error_envelope(&envelope).map_err(|err| {
-                    DurableBodyError::Quarantine {
-                        reason: crate::catalog::QuarantineReason::RecordUnreadable,
-                        detail: format!("recorded refusal of step {}: {err}", row.step_seq),
-                    }
+                    DurableBodyError::Quarantine(QuarantineDetail::record_unreadable(
+                        UnreadableRecord::RecordedCall,
+                        &format!("recorded refusal of step {}: {err}", row.step_seq),
+                    ))
                 })?;
                 Ok(decoded.data_stored.unwrap_or_default())
             }

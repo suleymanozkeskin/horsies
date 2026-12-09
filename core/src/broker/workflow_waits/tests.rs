@@ -52,10 +52,12 @@ fn completes(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
 
 fn raises(_ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
     Box::pin(async move {
-        Err(DurableBodyError::Quarantine {
-            reason: QuarantineReason::WorkflowCodeRaised,
-            detail: "the code raises".to_owned(),
-        })
+        Err(DurableBodyError::Quarantine(
+            crate::workflow_engine::quarantine::QuarantineDetail::code_raised(
+                crate::workflow_engine::quarantine::CodePlace::DurableFunctionBody,
+                "the code raises",
+            ),
+        ))
     })
 }
 

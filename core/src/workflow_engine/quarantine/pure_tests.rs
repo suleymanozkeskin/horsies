@@ -1,7 +1,9 @@
 //! Pure tests of the quarantine transitions and of the quarantine answer.
 
+use chrono::{DateTime, TimeZone, Utc};
 use uuid::Uuid;
 
+use super::detail::tests::sample_detail;
 use super::*;
 
 fn request(reason: QuarantineReason) -> QuarantineRequest<'static> {
@@ -10,8 +12,7 @@ fn request(reason: QuarantineReason) -> QuarantineRequest<'static> {
             workflow_run_id: Uuid::from_u128(11),
             retention_class_id: 1,
         },
-        reason,
-        detail: b"{}",
+        detail: Box::leak(Box::new(sample_detail(reason))),
         fence: WakeUpFence {
             worker_id: 1,
             claim_generation: 2,
@@ -24,14 +25,20 @@ fn answer(
     status: &str,
     run_state: Option<i16>,
     seq: Option<i64>,
-    xact: Option<i64>,
+    at: Option<DateTime<Utc>>,
 ) -> QuarantineAnswerRow {
     QuarantineAnswerRow {
         status: status.to_owned(),
         run_state,
         event_seq: seq,
-        xact_id: xact,
+        quarantined_at: at,
     }
+}
+
+fn quarantine_time() -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(2026, 12, 9, 10, 0, 0)
+        .single()
+        .expect("a valid time")
 }
 
 #[test]
@@ -104,16 +111,24 @@ fn the_quarantine_answer_decodes_each_status_of_the_function() {
     let current = CurrentQuarantine {
         state: QuarantinedState::QuarantinedWhilePaused,
         quarantine: QuarantineId::from_event_seq(40),
-        quarantine_xact_id: 900,
+        quarantined_at: quarantine_time(),
     };
     assert_eq!(
-        decode_quarantine_answer(&req, &answer("QUARANTINED", Some(6), Some(40), Some(900))),
+        decode_quarantine_answer(
+            &req,
+            &answer("QUARANTINED", Some(6), Some(40), Some(quarantine_time()))
+        ),
         QuarantineWrite::Quarantined(current)
     );
     assert_eq!(
         decode_quarantine_answer(
             &req,
-            &answer("ALREADY_QUARANTINED", Some(6), Some(40), Some(900))
+            &answer(
+                "ALREADY_QUARANTINED",
+                Some(6),
+                Some(40),
+                Some(quarantine_time())
+            )
         ),
         QuarantineWrite::AlreadyQuarantined(current)
     );
@@ -145,7 +160,10 @@ fn a_reason_of_an_active_run_that_meets_a_paused_run_fails_loud() {
 #[should_panic(expected = "which only the crash limit")]
 fn a_reason_of_an_active_run_written_into_quarantined_while_ending_fails_loud() {
     let req = request(QuarantineReason::SegmentFull);
-    let _write = decode_quarantine_answer(&req, &answer("QUARANTINED", Some(5), Some(1), Some(2)));
+    let _write = decode_quarantine_answer(
+        &req,
+        &answer("QUARANTINED", Some(5), Some(1), Some(quarantine_time())),
+    );
 }
 
 #[test]

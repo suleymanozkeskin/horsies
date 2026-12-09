@@ -240,14 +240,17 @@ pub(crate) struct WorkflowSpecConfig {
     pub(crate) run_deadline: crate::broker::registries::WorkflowRunDeadline,
 }
 
-/// The `step_definitions` that the harness registers for a durable function.
+/// The `step_definitions` that the harness registers for a workflow version.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum StepDefinitionList {
-    /// Every task and database step task of the configuration, every graph,
-    /// and every durable function with no run limit other than the function
-    /// itself: a durable function of the harness may run any of them as a
-    /// step, and no limited durable function is a step target, so the lists
-    /// never close a run limit cycle.
+    /// For a durable function: every task and database step task of the
+    /// configuration, every graph, and every durable function with no run
+    /// limit other than the function itself. For a graph with no run limit:
+    /// every task, every graph and every durable function with no run limit.
+    /// For a graph with a run limit: every task. A workflow of the harness may
+    /// run any of them as a step, no limited durable function is a step
+    /// target, and a limited graph runs no child, so the lists never close a
+    /// run limit cycle.
     EveryOtherDefinition,
     /// Exactly these definitions.
     Only(Vec<WaitTarget>),
@@ -269,8 +272,7 @@ impl WorkflowSpecConfig {
         }
     }
 
-    /// Registers exactly `targets` as the version's `step_definitions` (a
-    /// durable function; a graph registers none).
+    /// Registers exactly `targets` as the version's `step_definitions`.
     pub(crate) fn with_step_definitions(mut self, targets: Vec<WaitTarget>) -> Self {
         self.step_definitions = StepDefinitionList::Only(targets);
         self
@@ -493,8 +495,22 @@ fn registration_request(
         .collect();
     for wf in cfg.workflows {
         let step_definitions = match (&wf.form, &wf.step_definitions) {
-            (WorkflowForm::Graph, _) => Vec::new(),
-            (WorkflowForm::DurableFunction, StepDefinitionList::Only(targets)) => targets.clone(),
+            (
+                WorkflowForm::Graph | WorkflowForm::DurableFunction,
+                StepDefinitionList::Only(targets),
+            ) => targets.clone(),
+            (WorkflowForm::Graph, StepDefinitionList::EveryOtherDefinition) => {
+                let mut every = every_task.clone();
+                if wf.run_limit.is_none() {
+                    let mut seen = std::collections::BTreeSet::new();
+                    for name in &every_workflow {
+                        if seen.insert(name.clone()) {
+                            every.push(WaitTarget::Workflow(name.clone()));
+                        }
+                    }
+                }
+                every
+            }
             (WorkflowForm::DurableFunction, StepDefinitionList::EveryOtherDefinition) => {
                 let mut every = every_task.clone();
                 let mut seen = std::collections::BTreeSet::new();

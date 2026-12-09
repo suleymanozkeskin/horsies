@@ -56,7 +56,12 @@ use crate::workflow_engine::signals::{poke_notices, wait_for_replication};
 pub use crate::workflow_engine::quarantine::QuarantineId;
 pub(crate) use decide::{decide, CommandDecision, RunStanding, TransitionEvent};
 pub(crate) use record::insert_command_row_in;
+pub use record::StoredAnswer;
 pub(crate) use record::{decode_command_event_data, sweep_mark_applies, CommandEventData};
+pub(crate) use record::{
+    insert_command_record_in, probe_command_id_in, CommandProbe, CommandRecord, CommandRecordKey,
+    OperatorCommandKind,
+};
 pub(crate) use transitions::{
     insert_command_event_in, insert_inbox_follow_up_in, CommandTarget, InboxCommand, Swapped,
 };
@@ -336,9 +341,10 @@ pub(crate) async fn run_command_locked_in_tx(
         Ok(target) => target,
         Err(reason) => return nothing(NoWriteAnswer::Absent(reason)),
     };
-    match record::probe_command_id_in(tx, log, command, deadline).await? {
+    let key = record::CommandRecordKey::of_workflow_command(command);
+    match record::probe_command_id_in(tx, log, &key, deadline).await? {
         record::CommandProbe::NotRecorded => {}
-        record::CommandProbe::AlreadyApplied { applied_at } => {
+        record::CommandProbe::AlreadyApplied { applied_at, .. } => {
             return nothing(NoWriteAnswer::Answer(CommandAnswer::AlreadyApplied {
                 applied_at,
             }));

@@ -381,9 +381,12 @@ async fn a_hook_task_run_is_cancelled_by_a_task_cancel_as_a_plain_task_run() {
     let cancelled = cancel_task_run(
         &h.pool,
         StatementLog::Off,
-        hook,
-        Some(h.workflow_class_id),
-        CancelTaskRunCause::Operator,
+        &crate::broker::task_run_cancel::test_cancels::cancel_of(
+            hook,
+            Some(h.workflow_class_id),
+            CancelTaskRunCause::Operator,
+            crate::broker::task_run_cancel::CancelScope::StopIfRunning,
+        ),
         None,
     )
     .await
@@ -415,9 +418,12 @@ async fn a_task_cancel_of_a_step_task_run_is_refused_with_its_workflow_run_and_c
     let refused = cancel_task_run(
         &h.pool,
         StatementLog::Off,
-        step,
-        Some(h.workflow_class_id),
-        CancelTaskRunCause::Operator,
+        &crate::broker::task_run_cancel::test_cancels::cancel_of(
+            step,
+            Some(h.workflow_class_id),
+            CancelTaskRunCause::Operator,
+            crate::broker::task_run_cancel::CancelScope::StopIfRunning,
+        ),
         None,
     )
     .await

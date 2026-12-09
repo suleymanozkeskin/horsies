@@ -29,7 +29,7 @@ fn quarantine(seq: i64) -> QuarantineFacts {
     QuarantineFacts {
         id: QuarantineId::from_event_seq(seq),
         reason: QuarantineReason::WorkflowCodeRaised,
-        xact_id: 900,
+        quarantined_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
         workflow_version_id: 1,
     }
 }

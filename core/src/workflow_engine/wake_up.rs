@@ -95,7 +95,7 @@ static CALL_BEGIN_WAKE_UP: TypedStatement = TypedStatement::new(
 static CALL_RELEASE_WAKE_UP: TypedStatement = TypedStatement::new(
     "wake_up_call_release_wake_up",
     "SELECT horsies_release_wake_up( \
-         $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12 \
+         $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11 \
      ) AS status",
     &[
         ParameterType::Uuid,
@@ -109,7 +109,6 @@ static CALL_RELEASE_WAKE_UP: TypedStatement = TypedStatement::new(
         ParameterType::Timestamptz,
         ParameterType::Int4,
         ParameterType::Int2,
-        ParameterType::Bytea,
     ],
 );
 
@@ -573,7 +572,6 @@ pub enum WakeUpFailureKind {
         ended_how: SeatEndCode,
         exit: Option<WakeUpExitFacts>,
         steps_recorded: i32,
-        quarantine_detail: Option<Vec<u8>>,
         next_due_at: Option<DateTime<Utc>>,
         next_route_id: Option<i32>,
     },
@@ -717,7 +715,6 @@ async fn invoke_release_wake_up(
     next_due_at: Option<DateTime<Utc>>,
     next_route_id: Option<i32>,
     crash_limit: Option<i16>,
-    quarantine_detail: Option<&[u8]>,
 ) -> Result<WakeUpReleaseOutcome, BrokerError> {
     if !ended_how.is_wake_up_code() {
         return Err(BrokerError::ClaimContract(format!(
@@ -745,7 +742,6 @@ async fn invoke_release_wake_up(
     let exit_kind_code = exit.map(|f| f.exit_kind.to_db_code());
     let exit_value = exit.and_then(|f| f.exit_value);
     let steps = steps_recorded.max(0);
-    let detail_bytes = quarantine_detail.map(|b| b.to_vec());
 
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(pool, &CALL_RELEASE_WAKE_UP, deadline).await?;
@@ -763,7 +759,6 @@ async fn invoke_release_wake_up(
         .value(&next_due_at)
         .value(&next_route_id)
         .value(&crash_limit)
-        .value(&detail_bytes)
         .finish();
     let rows = query_in(&mut tx, log, &stmt, deadline).await?;
     let row = one_row(rows, &CALL_RELEASE_WAKE_UP)?;
@@ -1181,7 +1176,6 @@ pub async fn suspend_wake_up(
         request.next_due_at,
         request.next_route_id,
         None,
-        None,
     )
     .await
 }
@@ -1205,7 +1199,6 @@ pub async fn rearm_wake_up(
         Some(request.next_due_at),
         request.next_route_id,
         None,
-        None,
     )
     .await
 }
@@ -1228,7 +1221,6 @@ pub async fn yield_wake_up(
         request.steps_recorded,
         None,
         request.next_route_id,
-        None,
         None,
     )
     .await
@@ -1259,7 +1251,6 @@ pub async fn release_wake_up_unhosted(
         0,
         next_due_at,
         next_route_id,
-        None,
         None,
     )
     .await
@@ -1341,7 +1332,6 @@ pub async fn record_wake_up_crash_or_quarantine(
             ended_how,
             exit,
             steps_recorded,
-            quarantine_detail,
             next_due_at,
             next_route_id,
         } => {
@@ -1364,7 +1354,6 @@ pub async fn record_wake_up_crash_or_quarantine(
                 *next_due_at,
                 *next_route_id,
                 Some(request.crash_limit),
-                quarantine_detail.as_deref(),
             )
             .await
         }
@@ -1394,7 +1383,6 @@ pub async fn record_wake_up_crash_or_quarantine(
                 *next_due_at,
                 *next_route_id,
                 None,
-                None,
             )
             .await
         }
@@ -1415,7 +1403,6 @@ pub async fn record_wake_up_crash_or_quarantine(
                 None,
                 *steps_recorded,
                 *retry_due_at,
-                None,
                 None,
                 None,
             )
@@ -1702,7 +1689,6 @@ pub async fn reconcile_worker_claimed_wake_ups(
             SeatEndCode::WorkerLost,
             None,
             0,
-            None,
             None,
             None,
             None,
@@ -2862,7 +2848,6 @@ mod tests {
                     ended_how: SeatEndCode::CrashedAloneInFreshChildProcess,
                     exit: Some(WakeUpExitFacts::os_signal(11)),
                     steps_recorded: 0,
-                    quarantine_detail: None,
                     next_due_at: None,
                     next_route_id: None,
                 },
@@ -2926,7 +2911,6 @@ mod tests {
                     ended_how: SeatEndCode::TimeLimitAloneInOwnCode,
                     exit: None,
                     steps_recorded: 0,
-                    quarantine_detail: Some(vec![4, 1]),
                     next_due_at: None,
                     next_route_id: None,
                 },

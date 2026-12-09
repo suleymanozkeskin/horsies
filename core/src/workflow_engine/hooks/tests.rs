@@ -597,10 +597,13 @@ async fn a_full_refuse_limit_starts_no_hook_run_and_writes_the_event_while_a_ful
 }
 
 /// Registers `t.hook` again as a database step task, as a later deploy does.
+/// The deploy lists no workflow version: a version's definition lists are
+/// written once, and a deploy that lists the version again must list the same
+/// definitions.
 async fn redeploy_the_hook_task_as_a_database_step_task(h: &GraphTestHarness) {
-    let registered = h
-        .register(HarnessConfig::default().with_database_step_task("t.hook"))
-        .await;
+    let mut redeploy = HarnessConfig::default().with_database_step_task("t.hook");
+    redeploy.workflows.clear();
+    let registered = h.register(redeploy).await;
     assert!(registered.is_ok(), "{registered:?}");
     let client = crate::test_support::connect(h.db.url()).await;
     let kind: i16 = client

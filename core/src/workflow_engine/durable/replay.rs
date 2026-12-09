@@ -37,6 +37,9 @@ use crate::workflow_engine::durable::{
     DurableStepState, DurableSuspendSignal,
 };
 use crate::workflow_engine::graph_runtime::GraphTimerTarget;
+use crate::workflow_engine::quarantine::{
+    render_quarantine_detail, NextCall, QuarantineDetail, UnreadableRecord,
+};
 
 const DURABLE_INPUT_DIGEST_DOMAIN: &[u8] = b"horsies:0.9:durable_input:v1";
 const DURABLE_SLEEP_DIGEST_DOMAIN: &[u8] = b"horsies:0.9:durable_sleep:v1";
@@ -261,13 +264,25 @@ pub enum ReplayDecision {
     NewStep { step_seq: i32 },
 }
 
-/// Replay invariant violation requiring quarantine of the workflow run.
+/// Replay invariant violation requiring quarantine of the workflow run: the
+/// step where the replay stopped and the quarantine's detail.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("durable replay violation at step {step_seq} ({reason:?}): {detail}")]
+#[error("durable replay violation at step {step_seq}: {}", render_quarantine_detail(.detail))]
 pub struct ReplayMismatch {
-    pub reason: QuarantineReason,
     pub step_seq: i32,
-    pub detail: String,
+    pub detail: QuarantineDetail,
+}
+
+impl ReplayMismatch {
+    /// The mismatch at `step_seq` with its detail. Pure.
+    pub const fn of(step_seq: i32, detail: QuarantineDetail) -> Self {
+        Self { step_seq, detail }
+    }
+
+    /// The quarantine reason of the mismatch: its detail's. Pure.
+    pub const fn reason(&self) -> QuarantineReason {
+        self.detail.reason()
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -405,14 +420,15 @@ impl ReplayCursor {
     /// Verifies that no suspension signal was previously armed and swallowed.
     pub fn guard_not_suspended(&self) -> Result<(), ReplayMismatch> {
         if let Some(sig) = &self.armed_suspend {
-            return Err(ReplayMismatch {
-                reason: QuarantineReason::DurableSuspendSwallowed,
-                step_seq: sig.step_seq,
-                detail: format!(
-                    "durable function swallowed suspend signal from step {} ({:?}) and continued calling context methods",
-                    sig.step_seq, sig.reason
-                ),
-            });
+            return Err(ReplayMismatch::of(
+                sig.step_seq,
+                QuarantineDetail::DurableSuspendSwallowed {
+                    suspended_step: sig.step_seq,
+                    next_call: NextCall::ContextCall {
+                        step_seq: self.next_seq,
+                    },
+                },
+            ));
         }
         Ok(())
     }
@@ -431,14 +447,14 @@ impl ReplayCursor {
         // New live step beyond the recorded journal: check segment step cap.
         let steps_in_segment = seq.saturating_sub(self.segment_first_seq);
         if steps_in_segment > self.max_steps_per_segment {
-            return Err(ReplayMismatch {
-                reason: QuarantineReason::SegmentFull,
-                step_seq: seq,
-                detail: format!(
-                    "segment {} reached its step limit of {} without calling new_segment",
-                    self.segment, self.max_steps_per_segment
-                ),
-            });
+            return Err(ReplayMismatch::of(
+                seq,
+                QuarantineDetail::SegmentFull {
+                    step_seq: seq,
+                    segment: self.segment,
+                    step_limit: self.max_steps_per_segment,
+                },
+            ));
         }
 
         self.next_seq = seq.saturating_add(1);
@@ -494,26 +510,21 @@ impl ReplayCursor {
     /// early with unconsumed recorded steps still in the active segment.
     pub fn verify_body_return_complete(&self) -> Result<(), ReplayMismatch> {
         if let Some(sig) = &self.armed_suspend {
-            return Err(ReplayMismatch {
-                reason: QuarantineReason::DurableSuspendSwallowed,
-                step_seq: sig.step_seq,
-                detail: format!(
-                    "durable function swallowed suspend signal from step {} ({:?}) and returned normally",
-                    sig.step_seq, sig.reason
-                ),
-            });
+            return Err(ReplayMismatch::of(
+                sig.step_seq,
+                QuarantineDetail::DurableSuspendSwallowed {
+                    suspended_step: sig.step_seq,
+                    next_call: NextCall::BodyReturned,
+                },
+            ));
         }
         if let Some((&unconsumed_seq, step)) = self.recorded_steps.range(self.next_seq..).next() {
-            return Err(ReplayMismatch {
-                reason: QuarantineReason::JournalMismatch,
-                step_seq: unconsumed_seq,
-                detail: format!(
+            return Err(ReplayMismatch::of(unconsumed_seq, QuarantineDetail::journal_mismatch(unconsumed_seq, &format!(
                     "durable body returned at step {} while recorded step {} ({}) remained unconsumed",
                     self.next_seq,
                     unconsumed_seq,
                     step.kind.label()
-                ),
-            });
+                ))));
         }
         Ok(())
     }
@@ -553,26 +564,30 @@ impl ReplayCursor {
             {
                 return Ok(Some(DurableStepOutcome::Succeeded(Vec::new())));
             }
-            return Err(ReplayMismatch {
-                reason: QuarantineReason::RecordUnreadable,
+            return Err(ReplayMismatch::of(
                 step_seq,
-                detail: format!(
-                    "ended step {} ({}) is missing its step outcome row",
-                    step_seq,
-                    step.kind.label()
+                QuarantineDetail::record_unreadable(
+                    UnreadableRecord::StepOutcome,
+                    &format!(
+                        "ended step {} ({}) is missing its step outcome row",
+                        step_seq,
+                        step.kind.label()
+                    ),
                 ),
-            });
+            ));
         };
 
         let Some(envelope) = raw.envelope.as_deref() else {
-            return Err(ReplayMismatch {
-                reason: QuarantineReason::RecordUnreadable,
+            return Err(ReplayMismatch::of(
                 step_seq,
-                detail: format!(
-                    "step {} outcome has NULL envelope without signal payload",
-                    step_seq
+                QuarantineDetail::record_unreadable(
+                    UnreadableRecord::StepOutcome,
+                    &format!(
+                        "step {} outcome has NULL envelope without signal payload",
+                        step_seq
+                    ),
                 ),
-            });
+            ));
         };
 
         match raw.outcome_kind {
@@ -585,22 +600,27 @@ impl ReplayCursor {
                         role: success_role,
                     },
                 )
-                .map_err(|err| ReplayMismatch {
-                    reason: QuarantineReason::RecordUnreadable,
-                    step_seq,
-                    detail: format!("failed to decode stored outcome of step {step_seq}: {err}"),
+                .map_err(|err| {
+                    ReplayMismatch::of(
+                        step_seq,
+                        QuarantineDetail::record_unreadable(
+                            UnreadableRecord::StepOutcome,
+                            &format!("failed to decode stored outcome of step {step_seq}: {err}"),
+                        ),
+                    )
                 })?;
                 Ok(Some(DurableStepOutcome::Succeeded(plain)))
             }
             2 => {
-                let decoded_err =
-                    decode_step_error_envelope(envelope).map_err(|err| ReplayMismatch {
-                        reason: QuarantineReason::RecordUnreadable,
+                let decoded_err = decode_step_error_envelope(envelope).map_err(|err| {
+                    ReplayMismatch::of(
                         step_seq,
-                        detail: format!(
-                            "failed to decode error envelope of step {step_seq}: {err}"
+                        QuarantineDetail::record_unreadable(
+                            UnreadableRecord::StepOutcome,
+                            &format!("failed to decode error envelope of step {step_seq}: {err}"),
                         ),
-                    })?;
+                    )
+                })?;
                 let error_data = match decoded_err.data_stored {
                     Some(stored_data) => Some(
                         decode_stored_bytes(
@@ -611,12 +631,16 @@ impl ReplayCursor {
                                 role: CodecRole::ErrorData,
                             },
                         )
-                        .map_err(|err| ReplayMismatch {
-                            reason: QuarantineReason::RecordUnreadable,
-                            step_seq,
-                            detail: format!(
-                                "failed to decode error_data of step {step_seq}: {err}"
-                            ),
+                        .map_err(|err| {
+                            ReplayMismatch::of(
+                                step_seq,
+                                QuarantineDetail::record_unreadable(
+                                    UnreadableRecord::StepOutcome,
+                                    &format!(
+                                        "failed to decode error_data of step {step_seq}: {err}"
+                                    ),
+                                ),
+                            )
                         })?,
                     ),
                     None => None,
@@ -627,11 +651,13 @@ impl ReplayCursor {
                     error_data,
                 }))
             }
-            other => Err(ReplayMismatch {
-                reason: QuarantineReason::RecordUnreadable,
+            other => Err(ReplayMismatch::of(
                 step_seq,
-                detail: format!("unknown step outcome_kind {other} on step {step_seq}"),
-            }),
+                QuarantineDetail::record_unreadable(
+                    UnreadableRecord::StepOutcome,
+                    &format!("unknown step outcome_kind {other} on step {step_seq}"),
+                ),
+            )),
         }
     }
 }
@@ -646,17 +672,19 @@ fn verify_replay_match(
 ) -> Result<(), ReplayMismatch> {
     let expected_kind = op.step_kind();
     if recorded.kind != expected_kind {
-        return Err(ReplayMismatch {
-            reason: QuarantineReason::JournalMismatch,
-            step_seq: seq,
-            detail: format!(
-                "step {seq} kind mismatch: recorded {} ({}), live {} ({})",
-                recorded.kind.label(),
-                recorded.kind.to_db_code(),
-                expected_kind.label(),
-                expected_kind.to_db_code()
+        return Err(ReplayMismatch::of(
+            seq,
+            QuarantineDetail::journal_mismatch(
+                seq,
+                &format!(
+                    "step {seq} kind mismatch: recorded {} ({}), live {} ({})",
+                    recorded.kind.label(),
+                    recorded.kind.to_db_code(),
+                    expected_kind.label(),
+                    expected_kind.to_db_code()
+                ),
             ),
-        });
+        ));
     }
 
     match op {
@@ -674,14 +702,16 @@ fn verify_replay_match(
         } => {
             if let Some(meta) = &recorded.metadata {
                 if meta.target_name != *task_name {
-                    return Err(ReplayMismatch {
-                        reason: QuarantineReason::JournalMismatch,
-                        step_seq: seq,
-                        detail: format!(
-                            "step {seq} task target mismatch: recorded {:?}, live {:?}",
-                            meta.target_name, task_name
+                    return Err(ReplayMismatch::of(
+                        seq,
+                        QuarantineDetail::journal_mismatch(
+                            seq,
+                            &format!(
+                                "step {seq} task target mismatch: recorded {:?}, live {:?}",
+                                meta.target_name, task_name
+                            ),
                         ),
-                    });
+                    ));
                 }
             }
             check_input_digest(seq, *input_digest, recorded.input_digest, expected_kind)
@@ -693,14 +723,10 @@ fn verify_replay_match(
         } => {
             if let Some(meta) = &recorded.metadata {
                 if meta.target_name != *workflow_name || meta.target_version != *version {
-                    return Err(ReplayMismatch {
-                        reason: QuarantineReason::JournalMismatch,
-                        step_seq: seq,
-                        detail: format!(
+                    return Err(ReplayMismatch::of(seq, QuarantineDetail::journal_mismatch(seq, &format!(
                             "step {seq} child workflow mismatch: recorded ({:?}, {:?}), live ({:?}, {:?})",
                             meta.target_name, meta.target_version, workflow_name, version
-                        ),
-                    });
+                        ))));
                 }
             }
             check_input_digest(seq, *input_digest, recorded.input_digest, expected_kind)
@@ -723,28 +749,32 @@ fn verify_replay_match(
         DurableReplayOp::Publish { name, input_digest } => {
             if let Some(meta) = &recorded.metadata {
                 if meta.target_name != *name {
-                    return Err(ReplayMismatch {
-                        reason: QuarantineReason::JournalMismatch,
-                        step_seq: seq,
-                        detail: format!(
-                            "step {seq} publish name mismatch: recorded {:?}, live {:?}",
-                            meta.target_name, name
+                    return Err(ReplayMismatch::of(
+                        seq,
+                        QuarantineDetail::journal_mismatch(
+                            seq,
+                            &format!(
+                                "step {seq} publish name mismatch: recorded {:?}, live {:?}",
+                                meta.target_name, name
+                            ),
                         ),
-                    });
+                    ));
                 }
             }
             check_input_digest(seq, *input_digest, recorded.input_digest, expected_kind)
         }
         DurableReplayOp::StopSteps { member_step_seqs } => {
             if recorded.wait_member_step_seqs.as_deref() != Some(member_step_seqs.as_slice()) {
-                return Err(ReplayMismatch {
-                    reason: QuarantineReason::JournalMismatch,
-                    step_seq: seq,
-                    detail: format!(
-                        "step {seq} stop_steps targets mismatch: recorded {:?}, live {:?}",
-                        recorded.wait_member_step_seqs, member_step_seqs
+                return Err(ReplayMismatch::of(
+                    seq,
+                    QuarantineDetail::journal_mismatch(
+                        seq,
+                        &format!(
+                            "step {seq} stop_steps targets mismatch: recorded {:?}, live {:?}",
+                            recorded.wait_member_step_seqs, member_step_seqs
+                        ),
                     ),
-                });
+                ));
             }
             Ok(())
         }
@@ -758,16 +788,18 @@ fn verify_replay_match(
         } => {
             if let Some(meta) = &recorded.metadata {
                 if meta.target_name != *target {
-                    return Err(ReplayMismatch {
-                        reason: QuarantineReason::JournalMismatch,
-                        step_seq: seq,
-                        detail: format!(
-                            "step {seq} {} target mismatch: recorded {:?}, live {:?}",
-                            kind.label(),
-                            meta.target_name,
-                            target
+                    return Err(ReplayMismatch::of(
+                        seq,
+                        QuarantineDetail::journal_mismatch(
+                            seq,
+                            &format!(
+                                "step {seq} {} target mismatch: recorded {:?}, live {:?}",
+                                kind.label(),
+                                meta.target_name,
+                                target
+                            ),
                         ),
-                    });
+                    ));
                 }
             }
             if let Some(expected_digest) = input_digest {
@@ -785,31 +817,37 @@ fn check_record_identity(
     recorded: &RecordedStepRow,
 ) -> Result<(), ReplayMismatch> {
     let Some(meta) = &recorded.metadata else {
-        return Err(ReplayMismatch {
-            reason: QuarantineReason::RecordUnreadable,
-            step_seq: seq,
-            detail: format!("recorded value step {seq} is missing step metadata"),
-        });
+        return Err(ReplayMismatch::of(
+            seq,
+            QuarantineDetail::record_unreadable(
+                UnreadableRecord::RecordedValue,
+                &format!("recorded value step {seq} is missing step metadata"),
+            ),
+        ));
     };
     if meta.record_subtype != expected_subtype {
-        return Err(ReplayMismatch {
-            reason: QuarantineReason::JournalMismatch,
-            step_seq: seq,
-            detail: format!(
-                "step {seq} recorded-value subtype mismatch: recorded {:?}, live {:?}",
-                meta.record_subtype, expected_subtype
+        return Err(ReplayMismatch::of(
+            seq,
+            QuarantineDetail::journal_mismatch(
+                seq,
+                &format!(
+                    "step {seq} recorded-value subtype mismatch: recorded {:?}, live {:?}",
+                    meta.record_subtype, expected_subtype
+                ),
             ),
-        });
+        ));
     }
     if meta.target_name != expected_name {
-        return Err(ReplayMismatch {
-            reason: QuarantineReason::JournalMismatch,
-            step_seq: seq,
-            detail: format!(
-                "step {seq} {:?} name mismatch: recorded {:?}, live {:?}",
-                expected_subtype, meta.target_name, expected_name
+        return Err(ReplayMismatch::of(
+            seq,
+            QuarantineDetail::journal_mismatch(
+                seq,
+                &format!(
+                    "step {seq} {:?} name mismatch: recorded {:?}, live {:?}",
+                    expected_subtype, meta.target_name, expected_name
+                ),
             ),
-        });
+        ));
     }
     Ok(())
 }
@@ -821,16 +859,18 @@ fn check_input_digest(
     kind: DurableStepKind,
 ) -> Result<(), ReplayMismatch> {
     if recorded_digest != Some(live_digest) {
-        return Err(ReplayMismatch {
-            reason: QuarantineReason::StepInputChanged,
-            step_seq: seq,
-            detail: format!(
-                "step {seq} ({}) input digest changed: recorded {:?}, live {}",
-                kind.label(),
-                recorded_digest,
-                live_digest
+        return Err(ReplayMismatch::of(
+            seq,
+            QuarantineDetail::step_input_changed(
+                seq,
+                &format!(
+                    "step {seq} ({}) input digest changed: recorded {:?}, live {}",
+                    kind.label(),
+                    recorded_digest,
+                    live_digest
+                ),
             ),
-        });
+        ));
     }
     Ok(())
 }

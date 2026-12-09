@@ -4,11 +4,11 @@
 
 use uuid::Uuid;
 
+use super::detail::tests::sample_detail;
 use super::*;
 use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest, SkippedWorkflowRunIds};
 use crate::catalog::{EndingTaskPolicy, PauseReason, WorkflowEventKind};
 use crate::db::{CheckoutClass, IsolationLevel};
-use crate::workflow_engine::graph_runtime::encode_quarantine_detail;
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::support::GraphTestHarness;
 use crate::workflow_engine::wake_up::{
@@ -70,10 +70,9 @@ async fn quarantine(
     reason: QuarantineReason,
     fence: WakeUpFence,
 ) -> QuarantineWrite {
-    let detail = encode_quarantine_detail(reason, "quarantine test", &[]);
+    let detail = sample_detail(reason);
     let request = QuarantineRequest {
         run: at(h, run),
-        reason,
         detail: &detail,
         fence,
         steps_recorded: 0,
@@ -123,7 +122,7 @@ const QUARANTINE_ROW: &str = "SELECT count(*) FROM horsies_workflow_run_quaranti
      JOIN horsies_workflow_runs w ON w.id = q.workflow_run_id \
      WHERE q.workflow_run_id = $1 AND q.quarantine_reason = w.quarantine_reason \
        AND q.quarantine_event_seq = w.quarantine_event_seq \
-       AND q.quarantine_xact_id = w.quarantine_xact_id \
+       AND q.quarantined_at = w.quarantined_at \
        AND q.workflow_version_id = w.workflow_version_id";
 const QUARANTINE_EVENT: &str = "SELECT count(*) FROM horsies_workflow_run_events e \
      JOIN horsies_workflow_runs w ON w.id = e.workflow_run_id \
@@ -132,6 +131,35 @@ const QUARANTINE_EVENT: &str = "SELECT count(*) FROM horsies_workflow_run_events
 const WAKE_UP_RECORD: &str = "SELECT count(*) FROM horsies_workflow_run_wake_ups \
      WHERE workflow_run_id = $1 AND ended_how = 5";
 const WAKE_UP_ENTRY: &str = "SELECT count(*) FROM horsies_wake_up_queue WHERE workflow_run_id = $1";
+
+/// The stored detail on the run row decodes to `expected`, and the typed
+/// event's data is its event form.
+pub(crate) async fn assert_stored_detail_and_event_data(
+    h: &GraphTestHarness,
+    run: Uuid,
+    expected: &QuarantineDetail,
+) {
+    let client = crate::test_support::connect(h.db.url()).await;
+    let row = client
+        .query_one(
+            "SELECT w.quarantine_detail, e.data FROM horsies_workflow_runs w \
+             JOIN horsies_workflow_run_events e \
+               ON e.workflow_run_id = w.id AND e.seq = w.quarantine_event_seq AND e.kind = 2 \
+             WHERE w.id = $1",
+            &[&run],
+        )
+        .await
+        .expect("the stored detail and the event data");
+    let stored: Vec<u8> = row.get(0);
+    let data: Option<Vec<u8>> = row.get(1);
+    let decoded = QuarantineDetail::decode(&stored).expect("the stored detail decodes");
+    assert_eq!(&decoded, expected, "stored detail of run {run}");
+    assert_eq!(data, Some(expected.event_data()), "event data of run {run}");
+    assert_eq!(
+        render_quarantine_detail(&decoded),
+        render_quarantine_detail(expected)
+    );
+}
 
 #[tokio::test]
 async fn every_reason_quarantines_an_active_run_with_its_row_facts_typed_event_and_current_row() {
@@ -151,7 +179,8 @@ async fn every_reason_quarantines_an_active_run_with_its_row_facts_typed_event_a
             detail.quarantine_event_seq,
             Some(current.quarantine.event_seq())
         );
-        assert_eq!(detail.quarantine_xact_id, Some(current.quarantine_xact_id));
+        assert_eq!(detail.quarantined_at, Some(current.quarantined_at));
+        assert_stored_detail_and_event_data(&h, run, &sample_detail(reason)).await;
         assert_eq!(
             scalar(&h, QUARANTINE_ROW, run).await,
             1,
@@ -384,5 +413,70 @@ async fn a_quarantined_run_never_ends_on_its_own_and_its_deadline_moves_it_to_en
                 == Some(crate::catalog::WorkflowStateChangeCause::EndingByDeadline.to_db_code())
     });
     assert!(ending.is_some(), "the run entered ending by its deadline");
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn the_begin_and_the_release_at_the_crash_limit_store_the_typed_detail_and_its_event_data() {
+    use crate::catalog::SeatEndCode;
+    use crate::workflow_engine::wake_up::{
+        record_wake_up_crash_or_quarantine, WakeUpCrashRecordRequest, WakeUpFailureKind,
+        WakeUpReleaseOutcome,
+    };
+
+    let h = harness().await;
+    let at_begin = h.start_graph("wf.main", 1, b"{}").await;
+    let client = crate::test_support::connect(h.db.url()).await;
+    let _updated = client
+        .execute(
+            "UPDATE horsies_workflow_runs SET wake_up_crash_count = 3, wake_up_placement = 2 \
+             WHERE id = $1",
+            &[&at_begin],
+        )
+        .await
+        .expect("crash count at the limit");
+    let begun = h
+        .claim_and_begin_wake_up(Some(3))
+        .await
+        .expect("a wake-up is due");
+    assert!(
+        matches!(begun, BeginWakeUpOutcome::QuarantinedAtCrashLimit { .. }),
+        "{begun:?}"
+    );
+    let expected = QuarantineDetail::WakeUpCrashLimitReached {
+        crash_count: 3,
+        crash_limit: 3,
+    };
+    assert_stored_detail_and_event_data(&h, at_begin, &expected).await;
+
+    let at_release = h.start_graph("wf.main", 1, b"{}").await;
+    let begun = begin_for(&h, at_release).await;
+    let request = WakeUpCrashRecordRequest {
+        workflow_run_id: at_release,
+        retention_class_id: h.workflow_class_id,
+        worker_id: begun.worker_id,
+        claim_generation: begun.claim_generation,
+        crash_limit: 1,
+        failure: WakeUpFailureKind::BlamedCrash {
+            ended_how: SeatEndCode::TimeLimitAloneInOwnCode,
+            exit: None,
+            steps_recorded: 0,
+            next_due_at: None,
+            next_route_id: None,
+        },
+    };
+    let released = record_wake_up_crash_or_quarantine(&h.pool, StatementLog::Off, &request)
+        .await
+        .expect("release at the crash limit");
+    assert_eq!(released, WakeUpReleaseOutcome::Quarantined);
+    let expected = QuarantineDetail::WakeUpCrashLimitReached {
+        crash_count: 1,
+        crash_limit: 1,
+    };
+    assert_stored_detail_and_event_data(&h, at_release, &expected).await;
+    assert_eq!(
+        render_quarantine_detail(&expected),
+        "the wake-up crash count reached 1; the crash limit is 1"
+    );
     h.teardown().await;
 }

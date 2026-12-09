@@ -442,13 +442,13 @@ ALTER TABLE horsies_workflow_runs
     -- readable: OR (state NOT IN (3, 5, 6) AND quarantine_reason IS NULL))
     -- readable: AND (quarantine_reason IS NULL) = (quarantine_detail IS NULL)
     -- readable: AND (quarantine_reason IS NULL) = (quarantine_event_seq IS NULL)
-    -- readable: AND (quarantine_reason IS NULL) = (quarantine_xact_id IS NULL)
+    -- readable: AND (quarantine_reason IS NULL) = (quarantined_at IS NULL)
     ADD CONSTRAINT horsies_workflow_runs_quarantine_by_state CHECK (((state = 3 AND quarantine_reason IS NOT NULL AND quarantine_reason BETWEEN 1 AND 16)
          OR (state = ANY ('{5,6}'::smallint[]) AND quarantine_reason IS NOT NULL AND quarantine_reason = ANY ('{4,7,9}'::smallint[]))
          OR (state <> ALL ('{3,5,6}'::smallint[]) AND quarantine_reason IS NULL))
         AND (quarantine_reason IS NULL) = (quarantine_detail IS NULL)
         AND (quarantine_reason IS NULL) = (quarantine_event_seq IS NULL)
-        AND (quarantine_reason IS NULL) = (quarantine_xact_id IS NULL)),
+        AND (quarantine_reason IS NULL) = (quarantined_at IS NULL)),
     -- readable: (state IN (4, 5) AND intended_end IS NOT NULL AND intended_end BETWEEN 7 AND 10)
     -- readable: OR (state NOT IN (4, 5) AND intended_end IS NULL)
     ADD CONSTRAINT horsies_workflow_runs_intended_end_by_state CHECK ((state = ANY ('{4,5}'::smallint[]) AND intended_end IS NOT NULL AND intended_end BETWEEN 7 AND 10)
@@ -531,7 +531,7 @@ ALTER TABLE horsies_workflow_runs
         AND (hook_index IS NULL OR hook_index BETWEEN 1 AND 8));
 COMMENT ON CONSTRAINT horsies_workflow_runs_form_known ON horsies_workflow_runs IS 'readable form: form IN (1, 2)';
 COMMENT ON CONSTRAINT horsies_workflow_runs_pause_by_state ON horsies_workflow_runs IS 'readable form: (state IN (2, 6)) = (pause_reason IS NOT NULL) AND (pause_reason IS NULL OR pause_reason IN (1, 2, 3)) AND (pause_reason IS NULL) = (pause_event_seq IS NULL)';
-COMMENT ON CONSTRAINT horsies_workflow_runs_quarantine_by_state ON horsies_workflow_runs IS 'readable form: ((state = 3 AND quarantine_reason IS NOT NULL AND quarantine_reason BETWEEN 1 AND 16) OR (state IN (5, 6) AND quarantine_reason IS NOT NULL AND quarantine_reason IN (4, 7, 9)) OR (state NOT IN (3, 5, 6) AND quarantine_reason IS NULL)) AND (quarantine_reason IS NULL) = (quarantine_detail IS NULL) AND (quarantine_reason IS NULL) = (quarantine_event_seq IS NULL) AND (quarantine_reason IS NULL) = (quarantine_xact_id IS NULL)';
+COMMENT ON CONSTRAINT horsies_workflow_runs_quarantine_by_state ON horsies_workflow_runs IS 'readable form: ((state = 3 AND quarantine_reason IS NOT NULL AND quarantine_reason BETWEEN 1 AND 16) OR (state IN (5, 6) AND quarantine_reason IS NOT NULL AND quarantine_reason IN (4, 7, 9)) OR (state NOT IN (3, 5, 6) AND quarantine_reason IS NULL)) AND (quarantine_reason IS NULL) = (quarantine_detail IS NULL) AND (quarantine_reason IS NULL) = (quarantine_event_seq IS NULL) AND (quarantine_reason IS NULL) = (quarantined_at IS NULL)';
 COMMENT ON CONSTRAINT horsies_workflow_runs_intended_end_by_state ON horsies_workflow_runs IS 'readable form: (state IN (4, 5) AND intended_end IS NOT NULL AND intended_end BETWEEN 7 AND 10) OR (state NOT IN (4, 5) AND intended_end IS NULL)';
 COMMENT ON CONSTRAINT horsies_workflow_runs_ending_shape ON horsies_workflow_runs IS 'readable form: (ending_started_at IS NULL) = (ending_task_policy IS NULL) AND (state NOT IN (4, 5) OR ending_started_at IS NOT NULL) AND (state NOT IN (1, 2, 3, 6) OR ending_started_at IS NULL) AND (ending_task_policy IS NULL OR ending_task_policy IN (1, 2))';
 COMMENT ON CONSTRAINT horsies_workflow_runs_parent_shape ON horsies_workflow_runs IS 'readable form: (parent_workflow_run_id IS NULL) = (parent_step_seq IS NULL) AND (origin IN (3, 6)) = (depth > 0) AND (depth > 0 OR root_workflow_run_id = id) AND (origin <> 6 OR root_workflow_run_id <> id)';

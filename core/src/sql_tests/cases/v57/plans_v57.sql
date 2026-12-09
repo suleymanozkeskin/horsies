@@ -267,15 +267,15 @@ BEGIN
     PERFORM bench_plan(p_phase, 'run list QuarantinedWorkflowRuns page, recorded before a position (the side table)', 'horsies_workflow_run_quarantines_pkey',
         $q$SELECT workflow_run_id, quarantine_event_seq FROM horsies_workflow_run_quarantines
            WHERE quarantine_reason = ANY ($1::smallint[]) AND workflow_version_id = ANY ($2::integer[])
-             AND quarantine_xact_id < $3::bigint
-             AND (quarantine_reason, workflow_version_id, quarantine_xact_id, workflow_run_id) > ($4::smallint, $5::integer, $6::bigint, $7::uuid)
-           ORDER BY quarantine_reason, workflow_version_id, quarantine_xact_id, workflow_run_id LIMIT 100$q$);
+             AND quarantined_at < $3::timestamptz
+             AND (quarantine_reason, workflow_version_id, quarantined_at, workflow_run_id) > ($4::smallint, $5::integer, $6::timestamptz, $7::uuid)
+           ORDER BY quarantine_reason, workflow_version_id, quarantined_at, workflow_run_id LIMIT 100$q$);
     PERFORM bench_plan(p_phase, 'the delete of a lifted quarantine (the side table, by its key)', 'horsies_workflow_run_quarantines_pkey',
         $q$DELETE FROM horsies_workflow_run_quarantines
-           WHERE quarantine_reason = $1 AND workflow_version_id = $2 AND quarantine_xact_id = $3 AND workflow_run_id = $4$q$);
+           WHERE quarantine_reason = $1 AND workflow_version_id = $2 AND quarantined_at = $3 AND workflow_run_id = $4$q$);
     PERFORM bench_plan(p_phase, 'the per-run unblock by quarantine id (primary key; loop)', 'horsies_workflow_runs_c3',
         $q$UPDATE horsies_workflow_runs_c3_@D SET state = 1, quarantine_reason = NULL, quarantine_detail = NULL,
-               quarantine_event_seq = NULL, quarantine_xact_id = NULL, wake_up_crash_count = 0
+               quarantine_event_seq = NULL, quarantined_at = NULL, wake_up_crash_count = 0
            WHERE id = $1 AND retention_class_id = 3 AND state = ANY ('{3,5,11}'::smallint[]) AND quarantine_event_seq = $2
              AND id >= $3::uuid AND id < $4::uuid$q$);
     PERFORM bench_plan(p_phase, 'request_end, the end window of either form (primary key)', 'horsies_workflow_runs_c3',
@@ -636,9 +636,10 @@ SELECT md5((k % 1000)::text)::uuid, nextval('horsies_workflow_run_inbox_seq'), N
 FROM generate_series(1, 20000) k;
 INSERT INTO horsies_workflow_run_open_waits (workflow_run_id, due_at, step_seq, kind)
 SELECT md5(k::text)::uuid, NULL, 7, 13 FROM generate_series(1, 2000) k;
-INSERT INTO horsies_workflow_run_quarantines (workflow_run_id, quarantine_xact_id, quarantine_event_seq,
+INSERT INTO horsies_workflow_run_quarantines (workflow_run_id, quarantined_at, quarantine_event_seq,
     workflow_version_id, quarantine_reason, retention_class_id)
-SELECT uuidv7(), 1000 + k, k, 1 + k % 50, 1 + k % 6, 3 FROM generate_series(1, 5000) k;
+SELECT uuidv7(), timestamptz '2026-01-01 00:00:00+00' + k * interval '1 second', k, 1 + k % 50, 1 + k % 6, 3
+FROM generate_series(1, 5000) k;
 -- (plans_v54_mix.sql, inserted by before the ANALYZE of the mix): rows in the tables that the plans
 -- read, so that ANALYZE sees rows. 5,000 plain task run ends in today's leaf of class 1 (task 1 holds 70 %; 10 % not
 -- completed); 200 failed workflow runs in today's leaf of class 3; 50

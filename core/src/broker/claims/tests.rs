@@ -1206,7 +1206,7 @@ async fn begin_attempt_batch_group_b_workflow_states() {
         let q_reason: Option<i16> = if state == 3 { Some(1) } else { None };
         let q_detail: Option<Vec<u8>> = if state == 3 { Some(vec![1]) } else { None };
         let q_seq: Option<i64> = if state == 3 { Some(2) } else { None };
-        let q_xact: Option<i64> = if state == 3 { Some(100) } else { None };
+        let q_at: Option<chrono::DateTime<Utc>> = if state == 3 { Some(Utc::now()) } else { None };
         let intended_end: Option<i16> = if state == 4 { Some(9) } else { None };
         let ending_policy: Option<i16> = if state == 4 { Some(2) } else { None };
         let is_ending = state == 4;
@@ -1215,7 +1215,7 @@ async fn begin_attempt_batch_group_b_workflow_states() {
             .execute(
                 "INSERT INTO horsies_workflow_runs ( \
                      id, root_workflow_run_id, request_digest, started_at, due_at, \
-                     ending_started_at, pause_event_seq, quarantine_event_seq, quarantine_xact_id, \
+                     ending_started_at, pause_event_seq, quarantine_event_seq, quarantined_at, \
                      workflow_version_id, open_steps, failed_steps, next_ended_rank, \
                      segment, segment_first_seq, state, pause_reason, quarantine_reason, \
                      intended_end, form, depth, wake_up_state, wake_up_crash_count, \
@@ -1240,7 +1240,7 @@ async fn begin_attempt_batch_group_b_workflow_states() {
                     &pause_seq,
                     &q_reason,
                     &q_seq,
-                    &q_xact,
+                    &q_at,
                     &intended_end,
                     &ending_policy,
                     &is_ending,

@@ -32,6 +32,7 @@ use super::{
 use crate::broker::core_rows::{checkout_batch, roll_back};
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
+use crate::catalog::DeployCode;
 use crate::core::defaults::SIGNAL_OR_START_TRIES;
 use crate::core::value_codec::ValueCodec;
 use crate::db::{IsolationLevel, Transaction, WorkDeadline};
@@ -39,6 +40,7 @@ use crate::worker::executor::protocol::WakeUpPhase;
 use crate::workflow_engine::durable::frontier::{read_clock_and_limit_in, DurableContext};
 use crate::workflow_engine::durable::replay::{compute_durable_input_digest, ReplayDecision};
 use crate::workflow_engine::durable::{DeferredCallCause, DurableBodyError, DurableStepKind};
+use crate::workflow_engine::quarantine::{SentCall, StepCallKind};
 use crate::workflow_engine::signals::{
     key_run_unlocked_in, prepare_signal_or_start, signal_or_start_in_tx, RunLockMode,
     SentSignalRef, SignalDedup, SignalMatchKey, SignalOrStartAnswer, SignalOrStartError,
@@ -177,7 +179,7 @@ impl DurableContext {
         let start = match self.prepare_frontier_start(request.start) {
             Ok(start) => start,
             Err(refused) => {
-                let deployment = refused.deploy_code().map(|code| code.as_str().to_owned());
+                let deployment = refused.deploy_code();
                 return self
                     .refuse_input(&step, deployment, refused.to_string())
                     .await;
@@ -206,14 +208,14 @@ impl DurableContext {
     async fn refuse_input(
         &mut self,
         step: &NewRecordedStep,
-        deployment_cause: Option<String>,
+        deployment_cause: Option<DeployCode>,
         cause: String,
     ) -> Result<RecordedSignalOrStart, DurableBodyError> {
         if let Some(deployment) = deployment_cause {
             return Err(deployment_quarantine(
                 step.step_seq,
-                "signal_or_start",
-                &deployment,
+                StepCallKind::SignalOrStart,
+                deployment,
             ));
         }
         let recorded = RecordedSignalOrStart::Refused(RecordedSignalOrStartRefusal::Start(
@@ -360,9 +362,10 @@ fn signal_or_start_failure_recorded(
     error: SignalOrStartError,
 ) -> Result<RecordedSignalOrStart, DurableBodyError> {
     match error {
-        SignalOrStartError::Start(start) => start_refusal(step_seq, start).map(|refusal| {
-            RecordedSignalOrStart::Refused(RecordedSignalOrStartRefusal::Start(refusal))
-        }),
+        SignalOrStartError::Start(start) => start_refusal(step_seq, SentCall::SignalOrStart, start)
+            .map(|refusal| {
+                RecordedSignalOrStart::Refused(RecordedSignalOrStartRefusal::Start(refusal))
+            }),
         other @ (SignalOrStartError::Refused(_)
         | SignalOrStartError::KeyRequired
         | SignalOrStartError::Validation(_)

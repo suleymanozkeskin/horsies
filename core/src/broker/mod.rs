@@ -58,6 +58,7 @@ pub mod schedules;
 // mod start_deadline_tests;
 #[cfg(test)]
 mod task_contract_tests;
+pub mod task_run_cancel;
 pub mod task_waits;
 pub mod terminalization;
 // Deferred to task-path phase

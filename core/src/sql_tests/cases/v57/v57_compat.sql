@@ -48,9 +48,9 @@ CREATE TRIGGER bench_v52_compat_exit BEFORE INSERT ON horsies_task_run_supersede
 CREATE FUNCTION bench_v53_compat_quarantine() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     IF NEW.quarantine_reason IS NULL THEN
-        NEW.quarantine_xact_id := NULL;
-    ELSIF NEW.quarantine_xact_id IS NULL THEN
-        NEW.quarantine_xact_id := pg_current_xact_id()::text::bigint;
+        NEW.quarantined_at := NULL;
+    ELSIF NEW.quarantined_at IS NULL THEN
+        NEW.quarantined_at := horsies_now();
     END IF;
     RETURN NEW;
 END $$;

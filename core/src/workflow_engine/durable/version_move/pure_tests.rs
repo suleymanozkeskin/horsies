@@ -169,11 +169,10 @@ fn a_wake_up_replays_the_pending_version_that_its_begin_read() {
 }
 
 fn mismatch(reason: QuarantineReason, step_seq: i32) -> ReplayMismatch {
-    ReplayMismatch {
-        reason,
+    ReplayMismatch::of(
         step_seq,
-        detail: "test".to_owned(),
-    }
+        crate::workflow_engine::quarantine::detail::tests::sample_detail(reason),
+    )
 }
 
 #[test]
@@ -260,10 +259,12 @@ fn a_body_end_decides_the_move_only_at_the_end_of_the_recorded_steps() {
         replay_end_of(&done, &cursor_after(1)),
         ReplayEnd::Differs(MoveDifference::JournalMismatch { step_seq: 2 })
     );
-    let raised: Result<DurableBodyResult, DurableBodyError> = Err(DurableBodyError::Quarantine {
-        reason: QuarantineReason::WorkflowCodeRaised,
-        detail: "raised".to_owned(),
-    });
+    let raised: Result<DurableBodyResult, DurableBodyError> = Err(DurableBodyError::Quarantine(
+        crate::workflow_engine::quarantine::QuarantineDetail::code_raised(
+            crate::workflow_engine::quarantine::CodePlace::DurableFunctionBody,
+            "raised",
+        ),
+    ));
     assert_eq!(
         replay_end_of(&raised, &cursor_after(0)),
         ReplayEnd::Differs(MoveDifference::JournalMismatch { step_seq: 1 })

@@ -512,9 +512,12 @@ async fn committed_cancelled_end_is_final_against_claim_begin_end_retry_and_reap
     let cancelled = cancel_task_run(
         &fx.core,
         StatementLog::Off,
-        task_run_id,
-        Some(fx.period_14d_class),
-        CancelTaskRunCause::Operator,
+        &crate::broker::task_run_cancel::test_cancels::cancel_of(
+            task_run_id,
+            Some(fx.period_14d_class),
+            CancelTaskRunCause::Operator,
+            crate::broker::task_run_cancel::CancelScope::StopIfRunning,
+        ),
         None,
     )
     .await
@@ -953,9 +956,12 @@ async fn wait_task_run_end_wakes_with_cancelled_outcome_and_split_cancel_cause()
         let out = cancel_task_run(
             &cancel_pool,
             StatementLog::Off,
-            op_cancel_id,
-            Some(class_id),
-            CancelTaskRunCause::Operator,
+            &crate::broker::task_run_cancel::test_cancels::cancel_of(
+                op_cancel_id,
+                Some(class_id),
+                CancelTaskRunCause::Operator,
+                crate::broker::task_run_cancel::CancelScope::StopIfRunning,
+            ),
             None,
         )
         .await

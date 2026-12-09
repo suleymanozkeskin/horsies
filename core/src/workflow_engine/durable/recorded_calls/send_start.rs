@@ -40,7 +40,7 @@ use crate::broker::enqueue_task::{
     SendMode, SendTaskError, SendTaskLineage, SendTxPolicy,
 };
 use crate::broker::error::BrokerError;
-use crate::catalog::{QuarantineReason, RunEndKind};
+use crate::catalog::{DeployCode, RunEndKind};
 use crate::core::history::enqueue::{
     encode_send_options_fingerprint, prepare_task_send, PrepareSendConfig, TaskSendItem,
 };
@@ -50,6 +50,7 @@ use crate::worker::executor::protocol::WakeUpPhase;
 use crate::workflow_engine::durable::frontier::{read_clock_and_limit_in, DurableContext};
 use crate::workflow_engine::durable::replay::{compute_durable_input_digest, ReplayDecision};
 use crate::workflow_engine::durable::{DeferredCallCause, DurableBodyError, DurableStepKind};
+use crate::workflow_engine::quarantine::{DetailTarget, QuarantineDetail, SentCall, StepCallKind};
 use crate::workflow_engine::start::{
     prepare_workflow_start, PrepareWorkflowStartConfig, PreparedWorkflowStart, WorkflowStartItem,
 };
@@ -272,11 +273,30 @@ fn keyed_digest(kind: DurableStepKind, name: &str, request: Uuid, key: Option<&s
 }
 
 /// The quarantine of a call that meets a deployment cause: no step is written.
-pub(super) fn deployment_quarantine(step_seq: i32, call: &str, cause: &str) -> DurableBodyError {
-    DurableBodyError::Quarantine {
-        reason: QuarantineReason::StepStartDeploymentProblem,
-        detail: format!("step {step_seq}: {call}: {cause}"),
-    }
+pub(super) fn deployment_quarantine(
+    step_seq: i32,
+    call: StepCallKind,
+    deploy_code: DeployCode,
+) -> DurableBodyError {
+    DurableBodyError::Quarantine(QuarantineDetail::StepStartDeploymentProblem {
+        step_seq,
+        call,
+        deploy_code,
+    })
+}
+
+/// The deploy code of a refusal that a call names as a deployment cause.
+///
+/// Panics (a defect, with the step and the refusal): a deployment cause with
+/// no deploy code.
+fn deployment_code_of(
+    step_seq: i32,
+    refusal: &dyn std::fmt::Display,
+    code: Option<DeployCode>,
+) -> DeployCode {
+    code.unwrap_or_else(|| {
+        panic!("step {step_seq}: the deployment cause {refusal} has no deploy code")
+    })
 }
 
 /// The quarantine of a recorded send or start whose target is not registered:
@@ -284,13 +304,14 @@ pub(super) fn deployment_quarantine(step_seq: i32, call: &str, cause: &str) -> D
 /// makes the call again.
 pub(super) fn sent_run_not_in_definitions(
     step_seq: i32,
-    call: &str,
-    target: &str,
+    call: SentCall,
+    target: DetailTarget,
 ) -> DurableBodyError {
-    DurableBodyError::Quarantine {
-        reason: QuarantineReason::SentRunNotInDefinitions,
-        detail: format!("step {step_seq}: {call}: {target} is not registered"),
-    }
+    DurableBodyError::Quarantine(QuarantineDetail::SentRunNotInDefinitions {
+        step_seq,
+        call,
+        target,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -329,7 +350,7 @@ impl DurableContext {
             Ok(prepared) => self.apply_recorded_send(&step, &prepared).await?,
             Err(refused) => {
                 if let Some(code) = refused.deploy_code() {
-                    return Err(deployment_quarantine(step_seq, "send", code.as_str()));
+                    return Err(deployment_quarantine(step_seq, StepCallKind::Send, code));
                 }
                 let recorded = RecordedSend::Refused(RecordedRunRefusal::InputRefused {
                     cause: refused.to_string(),
@@ -367,7 +388,7 @@ impl DurableContext {
             Ok(prepared) => self.apply_recorded_start(&step, &prepared).await,
             Err(refused) => {
                 if let Some(code) = refused.deploy_code() {
-                    return Err(deployment_quarantine(step_seq, "start", code.as_str()));
+                    return Err(deployment_quarantine(step_seq, StepCallKind::Start, code));
                 }
                 let recorded = RecordedStart::Refused(RecordedRunRefusal::InputRefused {
                     cause: refused.to_string(),
@@ -524,7 +545,7 @@ impl DurableContext {
         let recorded = match applied {
             Ok(applied) => start_answer(applied.answer.items.first())?,
             Err(error) => {
-                let refusal = start_refusal(step.step_seq, error)?;
+                let refusal = start_refusal(step.step_seq, SentCall::Start, error)?;
                 roll_back_call(&mut tx, self, deadline).await?;
                 RecordedStart::Refused(refusal)
             }
@@ -684,7 +705,7 @@ fn send_refusal(
             },
         }),
         SendTaskError::Validation(refused) => match refused.deploy_code() {
-            Some(code) => Err(deployment_quarantine(step_seq, "send", code.as_str())),
+            Some(code) => Err(deployment_quarantine(step_seq, StepCallKind::Send, code)),
             None => Ok(RecordedRunRefusal::InputRefused {
                 cause: refused.to_string(),
             }),
@@ -695,8 +716,8 @@ fn send_refusal(
         }),
         SendTaskError::TaskNotRegistered { task_name, .. } => Err(sent_run_not_in_definitions(
             step_seq,
-            "send",
-            &format!("the task {task_name:?}"),
+            SentCall::Send,
+            DetailTarget::task(&task_name),
         )),
         deployment @ (SendTaskError::ClusterSettingsNotRegistered
         | SendTaskError::ValueOverRegisteredLimit { .. }
@@ -708,10 +729,8 @@ fn send_refusal(
         | SendTaskError::QueueNotServedForTaskMode { .. }
         | SendTaskError::RunLimitOfDefinitionDiffers { .. }) => Err(deployment_quarantine(
             step_seq,
-            "send",
-            &deployment
-                .deploy_code()
-                .map_or_else(|| deployment.to_string(), |code| code.as_str().to_owned()),
+            StepCallKind::Send,
+            deployment_code_of(step_seq, &deployment, deployment.deploy_code()),
         )),
         SendTaskError::OutcomeUnknown { source, .. } => Err(BrokerError::from(source).into()),
         SendTaskError::Broker(broker) => Err(broker.into()),
@@ -728,28 +747,44 @@ fn send_refusal(
 /// workflow version that is not registered. Pure.
 fn start_target_not_registered(
     step_seq: i32,
+    call: SentCall,
     workflow_name: &str,
     version: Option<i16>,
 ) -> DurableBodyError {
     let target = match version {
-        Some(version) => format!("the workflow {workflow_name:?} version {version}"),
-        None => format!("the workflow {workflow_name:?}"),
+        Some(version) => DetailTarget::workflow_version(workflow_name, version),
+        None => DetailTarget::workflow(workflow_name),
     };
-    sent_run_not_in_definitions(step_seq, "start", &target)
+    sent_run_not_in_definitions(step_seq, call, target)
+}
+
+/// The step call of a sent call. Pure.
+pub(super) const fn step_call_of(call: SentCall) -> StepCallKind {
+    match call {
+        SentCall::Send => StepCallKind::Send,
+        SentCall::Start => StepCallKind::Start,
+        SentCall::SignalOrStart => StepCallKind::SignalOrStart,
+    }
 }
 
 /// The quarantine of a recorded start that met another deployment cause. Pure.
-fn start_deployment_quarantine(step_seq: i32, deployment: &StartWorkflowError) -> DurableBodyError {
-    let cause = deployment
-        .deploy_code()
-        .map_or_else(|| deployment.to_string(), |code| code.as_str().to_owned());
-    deployment_quarantine(step_seq, "start", &cause)
+fn start_deployment_quarantine(
+    step_seq: i32,
+    call: SentCall,
+    deployment: &StartWorkflowError,
+) -> DurableBodyError {
+    deployment_quarantine(
+        step_seq,
+        step_call_of(call),
+        deployment_code_of(step_seq, deployment, deployment.deploy_code()),
+    )
 }
 
 /// The recorded refusal of a start, or the error that ends the call unrecorded
 /// (as [`send_refusal`]).
 pub(super) fn start_refusal(
     step_seq: i32,
+    call: SentCall,
     error: StartWorkflowError,
 ) -> Result<RecordedRunRefusal, DurableBodyError> {
     match error {
@@ -784,7 +819,7 @@ pub(super) fn start_refusal(
             },
         }),
         StartWorkflowError::Validation(refused) => match refused.deploy_code() {
-            Some(code) => Err(deployment_quarantine(step_seq, "start", code.as_str())),
+            Some(code) => Err(deployment_quarantine(step_seq, step_call_of(call), code)),
             None => Ok(RecordedRunRefusal::InputRefused {
                 cause: refused.to_string(),
             }),
@@ -798,7 +833,12 @@ pub(super) fn start_refusal(
             workflow_name,
             version,
             ..
-        } => Err(start_target_not_registered(step_seq, &workflow_name, version)),
+        } => Err(start_target_not_registered(
+            step_seq,
+            call,
+            &workflow_name,
+            version,
+        )),
         deployment @ (StartWorkflowError::ClusterSettingsNotRegistered
         | StartWorkflowError::ValueOverRegisteredLimit { .. }
         | StartWorkflowError::BatchTooLarge { .. }
@@ -806,7 +846,7 @@ pub(super) fn start_refusal(
         | StartWorkflowError::RetentionClassNotRegistered { .. }
         | StartWorkflowError::WakeUpRouteNotRegistered { .. }
         | StartWorkflowError::RunLimitOfDefinitionDiffers { .. }) => {
-            Err(start_deployment_quarantine(step_seq, &deployment))
+            Err(start_deployment_quarantine(step_seq, call, &deployment))
         }
         StartWorkflowError::OutcomeUnknown { source, .. } => Err(BrokerError::from(source).into()),
         StartWorkflowError::Broker(broker) => Err(broker.into()),

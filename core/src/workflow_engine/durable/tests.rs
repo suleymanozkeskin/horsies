@@ -549,7 +549,7 @@ fn replay_cursor_classifies_all_divergences_and_bounds() {
             ),
         })
         .unwrap_err();
-    assert_eq!(err.reason, QuarantineReason::StepInputChanged);
+    assert_eq!(err.reason(), QuarantineReason::StepInputChanged);
 
     // 2. Different task target -> JournalMismatch (2).
     let mut c_target = ReplayCursor::new(1, 0, Some(10), vec![step1.clone()], vec![]);
@@ -559,12 +559,12 @@ fn replay_cursor_classifies_all_divergences_and_bounds() {
             input_digest: d1,
         })
         .unwrap_err();
-    assert_eq!(err.reason, QuarantineReason::JournalMismatch);
+    assert_eq!(err.reason(), QuarantineReason::JournalMismatch);
 
     // 3. Early return with unconsumed recorded step -> JournalMismatch (2).
     let c_early = ReplayCursor::new(1, 0, Some(10), vec![step1.clone()], vec![]);
     let err = c_early.verify_body_return_complete().unwrap_err();
-    assert_eq!(err.reason, QuarantineReason::JournalMismatch);
+    assert_eq!(err.reason(), QuarantineReason::JournalMismatch);
 
     // 4. Armed suspend swallowed -> DurableSuspendSwallowed (12).
     let mut c_swallow = ReplayCursor::new(1, 0, Some(10), vec![step1.clone()], vec![]);
@@ -575,7 +575,10 @@ fn replay_cursor_classifies_all_divergences_and_bounds() {
         next_due_at: None,
     });
     assert_eq!(
-        c_swallow.verify_body_return_complete().unwrap_err().reason,
+        c_swallow
+            .verify_body_return_complete()
+            .unwrap_err()
+            .reason(),
         QuarantineReason::DurableSuspendSwallowed
     );
 
@@ -588,7 +591,7 @@ fn replay_cursor_classifies_all_divergences_and_bounds() {
         })
         .unwrap();
     let cap_err = c_cap.advance(&DurableReplayOp::Now).unwrap_err();
-    assert_eq!(cap_err.reason, QuarantineReason::SegmentFull);
+    assert_eq!(cap_err.reason(), QuarantineReason::SegmentFull);
 
     // 6. Sleep > 365 days relative digest is deterministic.
     let s400 = GraphTimerTarget::after_duration(Duration::from_secs(400 * 86_400));

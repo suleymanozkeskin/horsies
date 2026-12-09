@@ -254,7 +254,9 @@ pub struct WorkflowRunRecord {
     pub pause_event_seq: Option<i64>,
     pub quarantine_reason: Option<QuarantineReason>,
     pub quarantine_event_seq: Option<i64>,
-    pub quarantine_xact_id: Option<i64>,
+    /// States 3, 5 and 6: `horsies_now()` of the transaction that wrote the
+    /// current quarantine.
+    pub quarantined_at: Option<DateTime<Utc>>,
     pub intended_end: Option<WorkflowRunState>,
     pub ending_task_policy: Option<EndingTaskPolicy>,
     pub pending_version_id: Option<i32>,
@@ -721,7 +723,7 @@ pub(crate) fn build_workflow_run_by_id_sql(leaf_name: &str) -> String {
              w.build_stage, w.shape_id, w.segment, w.segment_first_seq, \
              w.open_steps, w.failed_steps, w.next_ended_rank, \
              w.pause_reason, w.pause_event_seq, \
-             w.quarantine_reason, w.quarantine_event_seq, w.quarantine_xact_id, \
+             w.quarantine_reason, w.quarantine_event_seq, w.quarantined_at, \
              w.intended_end, w.ending_task_policy, w.pending_version_id, \
              w.run_limit_id, w.limit_key_digest, w.request_digest, w.key_digest, \
              w.trace_id, w.trace_carrier, \
@@ -2538,7 +2540,7 @@ fn decode_workflow_run_row(
         pause_event_seq: row_col(row, STMT, "pause_event_seq")?,
         quarantine_reason,
         quarantine_event_seq: row_col(row, STMT, "quarantine_event_seq")?,
-        quarantine_xact_id: row_col(row, STMT, "quarantine_xact_id")?,
+        quarantined_at: row_col(row, STMT, "quarantined_at")?,
         intended_end,
         ending_task_policy,
         pending_version_id: row_col(row, STMT, "pending_version_id")?,

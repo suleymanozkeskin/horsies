@@ -218,7 +218,7 @@ ALTER TABLE horsies_workflow_runs DROP CONSTRAINT horsies_workflow_runs_quaranti
          OR (state NOT IN (3, 5, 11) AND quarantine_reason IS NULL))
         AND (quarantine_reason IS NULL) = (quarantine_detail IS NULL)
         AND (quarantine_reason IS NULL) = (quarantine_event_seq IS NULL)
-        AND (quarantine_reason IS NULL) = (quarantine_xact_id IS NULL));
+        AND (quarantine_reason IS NULL) = (quarantined_at IS NULL));
 ALTER TABLE horsies_workflow_run_quarantines DROP CONSTRAINT horsies_workflow_run_quarantines_reason_known,
     ADD CONSTRAINT horsies_workflow_run_quarantines_reason_known CHECK (quarantine_reason BETWEEN 1 AND 20);
 ALTER TABLE horsies_workflow_run_events DROP CONSTRAINT horsies_workflow_run_events_code_by_kind,
@@ -226,9 +226,9 @@ ALTER TABLE horsies_workflow_run_events DROP CONSTRAINT horsies_workflow_run_eve
         (kind <> 1 OR (code IS NOT NULL AND code IN (1, 3, 4, 5, 7, 8, 9, 10, 11, 13, 18, 19, 20, 21, 22)))
         AND (kind <> 2 OR (code IS NOT NULL AND code BETWEEN 1 AND 20)));
 SELECT alt_case('a quarantine row of reason 19 (one reason per deployment cause)', 'ACCEPT',
-    $q$INSERT INTO horsies_workflow_run_quarantines VALUES (uuidv7(), 1, 1, 1, 19, 3)$q$);
+    $q$INSERT INTO horsies_workflow_run_quarantines VALUES (uuidv7(), '2026-01-01 00:00:01+00', 1, 1, 19, 3)$q$);
 SELECT alt_case('reason 21 (unknown)', 'REFUSE horsies_workflow_run_quarantines_reason_known',
-    $q$INSERT INTO horsies_workflow_run_quarantines VALUES (uuidv7(), 1, 1, 1, 21, 3)$q$);
+    $q$INSERT INTO horsies_workflow_run_quarantines VALUES (uuidv7(), '2026-01-01 00:00:01+00', 1, 1, 21, 3)$q$);
 ROLLBACK;
 
 -- ---- three sibling codes; the alternative keeps one code per timer with a "waited for a limit place" fact ----

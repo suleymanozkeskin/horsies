@@ -6,6 +6,7 @@ pub mod durable;
 pub mod engine;
 pub mod error;
 pub mod graph_runtime;
+pub(crate) mod graph_step_definitions;
 pub mod hooks;
 pub mod lifecycle;
 #[cfg(test)]

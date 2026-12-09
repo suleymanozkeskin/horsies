@@ -5,9 +5,11 @@
 //! One transition, in the transaction that met the reason, under the run row
 //! lock and lock X(R) (`horsies_quarantine_workflow_run`):
 //! - the run row facts: the stopped state, the reason, the detail, the
-//!   quarantine id (the seq of the typed "quarantined" event) and the id of
-//!   the transaction (the order key of the quarantine list);
-//! - the typed event (kind 2, code the reason) and its feed row;
+//!   quarantine id (the seq of the typed "quarantined" event) and the
+//!   quarantine time (`horsies_now()` of the transaction: the order key of the
+//!   quarantine list);
+//! - the typed event (kind 2, code the reason, data the event form of the
+//!   detail) and its feed row;
 //! - the current quarantine row of `horsies_workflow_run_quarantines`;
 //! - the wake-up entry re-armed to the run's next timer, or deleted;
 //! - the wake-up record of a fenced wake-up (ended how 5).
@@ -32,19 +34,28 @@
     clippy::unused_result_ok
 )]
 
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::broker::core_rows::{column, one_row, query_in, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{QuarantineReason, WorkflowRunState};
-use crate::core::defaults::QUARANTINE_DETAIL_MAXIMUM;
 use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
+
+pub mod detail;
+pub mod list;
+
+pub use detail::{
+    render_quarantine_detail, CodePlace, DetailProblem, DetailTarget, DetailText, NextCall,
+    QuarantineDetail, QuarantineDetailUnreadable, SentCall, StepCallKind, StepDefinitionMiss,
+    UnreadableRecord,
+};
 
 static QUARANTINE_WORKFLOW_RUN: TypedStatement = TypedStatement::new(
     "quarantine_workflow_run",
-    "SELECT write_status, run_state, quarantine_event_seq, quarantine_xact_id \
-     FROM horsies_quarantine_workflow_run($1, $2, $3, $4, $5, $6, $7, NULL)",
+    "SELECT write_status, run_state, quarantine_event_seq, quarantined_at \
+     FROM horsies_quarantine_workflow_run($1, $2, $3, $4, $5, $6, $7, $8)",
     &[
         ParameterType::Uuid,
         ParameterType::Int2,
@@ -53,6 +64,7 @@ static QUARANTINE_WORKFLOW_RUN: TypedStatement = TypedStatement::new(
         ParameterType::Int4,
         ParameterType::Int8,
         ParameterType::Int4,
+        ParameterType::Bytea,
     ],
 );
 
@@ -221,26 +233,23 @@ pub struct WakeUpFence {
     pub claim_generation: i64,
 }
 
-/// One quarantine of a run.
+/// One quarantine of a run. Its reason is the variant of its detail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct QuarantineRequest<'a> {
     pub run: WorkflowRunLocation,
-    pub reason: QuarantineReason,
-    /// The detail of the reason, as the core encodes it: 1 to
-    /// `QUARANTINE_DETAIL_MAXIMUM` bytes.
-    pub detail: &'a [u8],
+    pub detail: &'a QuarantineDetail,
     pub fence: WakeUpFence,
     /// The steps that the fenced wake-up recorded before it met the reason.
     pub steps_recorded: i32,
 }
 
-/// The current quarantine of a run: its id and the id of the transaction that
-/// wrote it.
+/// The current quarantine of a run: its id and its time (`horsies_now()` of
+/// the transaction that wrote it).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CurrentQuarantine {
     pub state: QuarantinedState,
     pub quarantine: QuarantineId,
-    pub quarantine_xact_id: i64,
+    pub quarantined_at: DateTime<Utc>,
 }
 
 /// What the quarantine transition did.
@@ -262,10 +271,10 @@ pub enum QuarantineWrite {
 ///
 /// Errors: a failed statement or an undecodable row ([`BrokerError`]).
 ///
-/// Panics (defects, with the run and the cause): a detail outside 1 to
-/// `QUARANTINE_DETAIL_MAXIMUM` bytes; a reason that cannot stop the run's
-/// state (a reason of an active run met by a paused or an ending run); an
-/// answer outside the function's contract.
+/// Panics (defects, with the run and the cause): a detail whose stored form
+/// is outside the column bound; a reason that cannot stop the run's state (a
+/// reason of an active run met by a paused or an ending run); an answer
+/// outside the function's contract.
 pub(crate) async fn quarantine_run_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -273,26 +282,23 @@ pub(crate) async fn quarantine_run_in(
     deadline: WorkDeadline,
 ) -> Result<QuarantineWrite, BrokerError> {
     let run_id = request.run.workflow_run_id;
-    assert!(
-        (1..=QUARANTINE_DETAIL_MAXIMUM).contains(&request.detail.len()),
-        "quarantine of workflow run {run_id} ({:?}): detail of {} bytes is outside 1..={QUARANTINE_DETAIL_MAXIMUM}",
-        request.reason,
-        request.detail.len(),
-    );
     let WakeUpFence {
         worker_id,
         claim_generation,
     } = request.fence;
-    let reason = request.reason.to_db_code();
+    let reason = request.detail.reason().to_db_code();
+    let stored = request.detail.encode();
+    let event_data = request.detail.event_data();
     let statement = QUARANTINE_WORKFLOW_RUN
         .bind()
         .value(&run_id)
         .value(&request.run.retention_class_id)
         .value(&reason)
-        .value(&request.detail)
+        .value(&stored)
         .value(&worker_id)
         .value(&claim_generation)
         .value(&request.steps_recorded)
+        .value(&event_data)
         .finish();
     let rows = query_in(tx, log, &statement, deadline).await?;
     let row = one_row(rows, &QUARANTINE_WORKFLOW_RUN)?;
@@ -300,7 +306,7 @@ pub(crate) async fn quarantine_run_in(
         status: column(&row, &QUARANTINE_WORKFLOW_RUN, "write_status")?,
         run_state: column(&row, &QUARANTINE_WORKFLOW_RUN, "run_state")?,
         event_seq: column(&row, &QUARANTINE_WORKFLOW_RUN, "quarantine_event_seq")?,
-        xact_id: column(&row, &QUARANTINE_WORKFLOW_RUN, "quarantine_xact_id")?,
+        quarantined_at: column(&row, &QUARANTINE_WORKFLOW_RUN, "quarantined_at")?,
     };
     Ok(decode_quarantine_answer(request, &answer))
 }
@@ -311,7 +317,7 @@ pub(crate) struct QuarantineAnswerRow {
     pub status: String,
     pub run_state: Option<i16>,
     pub event_seq: Option<i64>,
-    pub xact_id: Option<i64>,
+    pub quarantined_at: Option<DateTime<Utc>>,
 }
 
 /// Decodes the answer of the quarantine function. Pure.
@@ -338,13 +344,14 @@ pub(crate) fn decode_quarantine_answer(
         let QuarantineStanding::Quarantined(quarantined) = QuarantineStanding::of(state) else {
             panic!("quarantine of workflow run {run_id}: answer {answer:?} names a state that is not quarantined")
         };
-        let (Some(event_seq), Some(xact_id)) = (answer.event_seq, answer.xact_id) else {
+        let (Some(event_seq), Some(quarantined_at)) = (answer.event_seq, answer.quarantined_at)
+        else {
             panic!("quarantine of workflow run {run_id}: answer {answer:?} has no quarantine id")
         };
         CurrentQuarantine {
             state: quarantined,
             quarantine: QuarantineId::from_event_seq(event_seq),
-            quarantine_xact_id: xact_id,
+            quarantined_at,
         }
     };
     match answer.status.as_str() {
@@ -352,10 +359,10 @@ pub(crate) fn decode_quarantine_answer(
             let written = current(state());
             assert!(
                 written.state == QuarantinedState::Quarantined
-                    || reach_of(request.reason) == QuarantineReach::AnyRunThatRunsWakeUps,
+                    || reach_of(request.detail.reason()) == QuarantineReach::AnyRunThatRunsWakeUps,
                 "quarantine of workflow run {run_id}: reason {:?} entered {:?}, which only the crash limit, \
                  an unreadable record or a wake-up end not recorded enter",
-                request.reason,
+                request.detail.reason(),
                 written.state,
             );
             QuarantineWrite::Quarantined(written)
@@ -368,7 +375,7 @@ pub(crate) fn decode_quarantine_answer(
             "quarantine of workflow run {run_id}: reason {:?} cannot stop a run in state {:?}; \
              only the crash limit, an unreadable record or a wake-up end not recorded stop a paused \
              or an ending run",
-            request.reason,
+            request.detail.reason(),
             state(),
         ),
         other => panic!(

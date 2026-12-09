@@ -47,13 +47,13 @@ use crate::workflow_engine::signals::{
 static DELETE_CURRENT_QUARANTINE: TypedStatement = TypedStatement::new(
     "workflow_command_delete_current_quarantine",
     "DELETE FROM horsies_workflow_run_quarantines \
-     WHERE quarantine_reason = $1 AND workflow_version_id = $2 AND quarantine_xact_id = $3 \
+     WHERE quarantine_reason = $1 AND workflow_version_id = $2 AND quarantined_at = $3 \
        AND workflow_run_id = $4 \
      RETURNING workflow_run_id",
     &[
         ParameterType::Int2,
         ParameterType::Int4,
-        ParameterType::Int8,
+        ParameterType::Timestamptz,
         ParameterType::Uuid,
     ],
 );
@@ -291,7 +291,7 @@ async fn read_run_row_for_update(
                 coalesce(w.pending_version_id, w.workflow_version_id) AS wake_version_id, \
                 w.root_workflow_run_id, w.wake_up_placement, w.run_limit_id, \
                 w.limit_key_digest, w.end_window_ends_at, w.ended_at, w.workflow_version_id, \
-                w.quarantine_reason, w.quarantine_event_seq, w.quarantine_xact_id, \
+                w.quarantine_reason, w.quarantine_event_seq, w.quarantined_at, \
                 w.ending_task_policy, w.pending_version_id, \
                 wv.run_limit_id AS version_run_limit_id, \
                 wv.run_limit_scope AS version_run_limit_scope \
@@ -341,15 +341,15 @@ fn decode_standing(row: &Row, run_id: Uuid) -> Result<RunStanding, BrokerError> 
     let quarantine = || -> Result<QuarantineFacts, BrokerError> {
         let reason: Option<i16> = row_value(row, "quarantine_reason")?;
         let seq: Option<i64> = row_value(row, "quarantine_event_seq")?;
-        let xact: Option<i64> = row_value(row, "quarantine_xact_id")?;
-        let (Some(reason), Some(seq), Some(xact_id)) = (reason, seq, xact) else {
+        let at: Option<DateTime<Utc>> = row_value(row, "quarantined_at")?;
+        let (Some(reason), Some(seq), Some(quarantined_at)) = (reason, seq, at) else {
             defect("current quarantine")
         };
         Ok(QuarantineFacts {
             id: QuarantineId::from_event_seq(seq),
             reason: QuarantineReason::from_db_code(reason)
                 .unwrap_or_else(|| defect("known quarantine reason")),
-            xact_id,
+            quarantined_at,
             workflow_version_id: row_value(row, "workflow_version_id")?,
         })
     };
@@ -597,7 +597,7 @@ enum SetValue {
 /// command's cause and its reason.
 fn set_list(transition: &Transition, command: &WorkflowRunCommand) -> (String, Vec<SetValue>) {
     let lift_quarantine = "quarantine_reason = NULL, quarantine_detail = NULL, \
-                           quarantine_event_seq = NULL, quarantine_xact_id = NULL";
+                           quarantine_event_seq = NULL, quarantined_at = NULL";
     let to = SetValue::Code(transition.state_after().to_db_code());
     match transition {
         Transition::Pause => (
@@ -829,7 +829,7 @@ async fn delete_current_quarantine_in(
         .bind()
         .value(&reason)
         .value(&quarantine.workflow_version_id)
-        .value(&quarantine.xact_id)
+        .value(&quarantine.quarantined_at)
         .value(&workflow_run_id)
         .finish();
     let deleted = query_in(tx, log, &statement, deadline).await?;

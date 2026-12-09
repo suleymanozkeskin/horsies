@@ -934,20 +934,21 @@ CREATE TABLE horsies_workflow_run_wait_answers (
 
 -- one current quarantine of a workflow run (states 3, 5 and 6): the lookup of the run list QuarantinedWorkflowRuns,
 -- as the open waits are the lookup of open timed steps. The run row keeps the facts (quarantine_reason,
--- quarantine_event_seq, quarantine_xact_id); this row copies the keys. The transaction that quarantines a run inserts
+-- quarantine_event_seq, quarantined_at); this row copies the keys. The transaction that quarantines a run inserts
 -- it; the transaction that lifts the quarantine (unblock to active, paused or ending; the move to ending) deletes it
 -- by its primary key, under the run row lock and lock X(R); resume from 6 to 3 keeps the quarantine and the row. Not
 -- partitioned and with no nullable column, so a page is one ordered scan of one index whatever the statistics (5
 -- buffers per page; the partial index of on the partitioned workflow runs sorted every matching run).
 CREATE TABLE horsies_workflow_run_quarantines (
     workflow_run_id uuid NOT NULL,
-    quarantine_xact_id bigint NOT NULL,   -- the order of the quarantine
+    quarantined_at timestamptz NOT NULL,  -- horsies_now() of the quarantining transaction: the order of the
+                                          -- quarantine list, which a list call compares with its time bound
     quarantine_event_seq bigint NOT NULL, -- the quarantine id that the per-run unblock names
     workflow_version_id integer NOT NULL,
     quarantine_reason smallint NOT NULL,
     retention_class_id smallint NOT NULL,
     CONSTRAINT horsies_workflow_run_quarantines_pkey PRIMARY KEY (quarantine_reason, workflow_version_id,
-        quarantine_xact_id, workflow_run_id),
+        quarantined_at, workflow_run_id),
     -- reason 16, SENT_RUN_NOT_IN_SENT_DEFINITIONS
     CONSTRAINT horsies_workflow_run_quarantines_reason_known CHECK (quarantine_reason BETWEEN 1 AND 16)
 ) WITH (fillfactor = 100, autovacuum_vacuum_scale_factor = 0, autovacuum_vacuum_threshold = 1000);
@@ -1515,7 +1516,7 @@ CREATE TABLE horsies_workflow_runs (
                                           -- current quarantine (horsies_workflow_run_event_seq never repeats a
                                           -- value): the identity that a compare-and-swap unblock names. No index
                                           -- predicate names it
-    quarantine_xact_id bigint NULL,       -- states 3, 5 and 6: pg_current_xact_id of the transaction that wrote the
+    quarantined_at timestamptz NULL,      -- states 3, 5 and 6: horsies_now() of the transaction that wrote the
                                           -- current quarantine: the order of the quarantine list
     ended_xact_id bigint NULL,            -- pg_current_xact_id of the transaction that wrote the end: the end order
                                           -- of NotCompletedWorkflowRuns
@@ -1587,7 +1588,8 @@ CREATE TABLE horsies_workflow_runs (
     result_or_error bytea NULL,           -- durable: the return value or the error; graph: an error no step holds
     key_text bytea NULL,                  -- the idempotency key text, set exactly with key_digest; the codec's stored
                                           -- bytes, 1 to 1,024 bytes
-    quarantine_detail bytea NULL,         -- with quarantine_reason: one variant per reason, encoded by the core
+    quarantine_detail bytea NULL,         -- with quarantine_reason: one variant per reason (tagged JSON, encoded by
+                                          -- the core)
     trace_carrier text NULL,              -- the carrier of that span, canonical JSON text
     CONSTRAINT horsies_workflow_runs_pkey PRIMARY KEY (id, retention_class_id),
     CONSTRAINT horsies_workflow_runs_state_known CHECK (state BETWEEN 1 AND 10),
@@ -1605,7 +1607,7 @@ CREATE TABLE horsies_workflow_runs (
          OR (state NOT IN (3, 5, 6) AND quarantine_reason IS NULL))
         AND (quarantine_reason IS NULL) = (quarantine_detail IS NULL)
         AND (quarantine_reason IS NULL) = (quarantine_event_seq IS NULL)
-        AND (quarantine_reason IS NULL) = (quarantine_xact_id IS NULL)
+        AND (quarantine_reason IS NULL) = (quarantined_at IS NULL)
     ),
     -- Gate: bound quarantine_detail encoded length to QUARANTINE_DETAIL_MAXIMUM (65,536 bytes)
     CONSTRAINT horsies_workflow_runs_quarantine_detail_length CHECK (

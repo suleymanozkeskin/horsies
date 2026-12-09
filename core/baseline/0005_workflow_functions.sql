@@ -277,6 +277,32 @@ END;
 $horsies$;
 
 ------------------------------------------------------------------------------------------------------------------------
+-- The detail and the event data of a quarantine at the wake-up crash limit (reason 4, WAKE_UP_CRASH_LIMIT_REACHED).
+-- The detail is the core's tagged JSON of the reason: the crash count and the crash limit. The event data holds the
+-- same two numbers, 2 bytes each, big-endian. The begin and the release write them; every other quarantine passes
+-- its detail and its event data from the core.
+------------------------------------------------------------------------------------------------------------------------
+
+CREATE FUNCTION horsies_crash_limit_detail(p_crash_count smallint, p_crash_limit smallint) RETURNS bytea
+LANGUAGE sql IMMUTABLE STRICT
+AS $horsies$
+    SELECT convert_to(
+        json_build_object(
+            'reason', 'WAKE_UP_CRASH_LIMIT_REACHED',
+            'crash_count', p_crash_count,
+            'crash_limit', p_crash_limit
+        )::text,
+        'UTF8'
+    );
+$horsies$;
+
+CREATE FUNCTION horsies_crash_limit_event_data(p_crash_count smallint, p_crash_limit smallint) RETURNS bytea
+LANGUAGE sql IMMUTABLE STRICT
+AS $horsies$
+    SELECT int2send(p_crash_count) || int2send(p_crash_limit);
+$horsies$;
+
+------------------------------------------------------------------------------------------------------------------------
 -- Wake-up begin helper (strict lock order: run row -> 1213354823 -> wake_up_queue)
 ------------------------------------------------------------------------------------------------------------------------
 
@@ -561,7 +587,7 @@ BEGIN
             DELETE FROM horsies_workflow_run_quarantines q
             WHERE q.quarantine_reason = v_run.quarantine_reason
               AND q.workflow_version_id = v_run.workflow_version_id
-              AND q.quarantine_xact_id = v_run.quarantine_xact_id
+              AND q.quarantined_at = v_run.quarantined_at
               AND q.workflow_run_id = v_run.id;
 
             v_event_leaf := horsies_workflow_fact_leaf_name(
@@ -630,7 +656,7 @@ BEGIN
                      quarantine_reason = NULL,
                      quarantine_detail = NULL,
                      quarantine_event_seq = NULL,
-                     quarantine_xact_id = NULL,
+                     quarantined_at = NULL,
                      pending_version_id = NULL,
                      result_or_error = NULL,
                      wake_up_state = 2::smallint,
@@ -739,7 +765,7 @@ BEGIN
                     workflow_run_id, seq, at, step_seq, kind, code,
                     retention_class_id, data, operator_reason
                 )
-                VALUES ($1, $2, $3, NULL, 2::smallint, 4::smallint, $4, NULL, NULL)
+                VALUES ($1, $2, $3, NULL, 2::smallint, 4::smallint, $4, $6, NULL)
                 RETURNING workflow_run_id, seq, at, kind, code, data, operator_reason
             )
             INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events)
@@ -766,14 +792,15 @@ BEGIN
             v_q_seq,
             v_now,
             p_retention_class_id,
-            v_xact_id;
+            v_xact_id,
+            horsies_crash_limit_event_data(v_run.wake_up_crash_count, p_crash_limit);
 
         INSERT INTO horsies_workflow_run_quarantines (
-            workflow_run_id, quarantine_xact_id, quarantine_event_seq,
+            workflow_run_id, quarantined_at, quarantine_event_seq,
             workflow_version_id, quarantine_reason, retention_class_id
         )
         VALUES (
-            p_workflow_run_id, v_xact_id, v_q_seq,
+            p_workflow_run_id, v_now, v_q_seq,
             v_run.workflow_version_id, 4::smallint, p_retention_class_id
         );
 
@@ -781,9 +808,9 @@ BEGIN
             'UPDATE %I
              SET state = $3,
                  quarantine_reason = 4::smallint,
-                 quarantine_detail = ''\x04''::bytea,
+                 quarantine_detail = $6,
                  quarantine_event_seq = $4,
-                 quarantine_xact_id = $5,
+                 quarantined_at = $5,
                  wake_up_state = 1::smallint,
                  wake_up_began_at = NULL,
                  wake_up_worker_id = NULL,
@@ -796,7 +823,8 @@ BEGIN
             p_retention_class_id,
             v_q_state,
             v_q_seq,
-            v_xact_id;
+            v_now,
+            horsies_crash_limit_detail(v_run.wake_up_crash_count, p_crash_limit);
 
         v_timer := least(v_run.deadline, v_run.end_window_ends_at);
         IF v_q_state IN (3, 6) AND v_timer IS NOT NULL THEN
@@ -899,8 +927,7 @@ CREATE FUNCTION horsies_release_wake_up(
     p_steps_recorded integer DEFAULT 0,
     p_next_due_at timestamptz DEFAULT NULL,
     p_next_route_id integer DEFAULT NULL,
-    p_crash_limit smallint DEFAULT NULL,
-    p_quarantine_detail bytea DEFAULT NULL
+    p_crash_limit smallint DEFAULT NULL
 ) RETURNS text
 LANGUAGE plpgsql
 AS $horsies$
@@ -919,7 +946,6 @@ DECLARE
     v_new_placement smallint;
     v_q_state smallint;
     v_q_seq bigint;
-    v_q_detail bytea;
     v_timer timestamptz;
     v_has_inbox boolean;
     v_has_ready boolean := false;
@@ -1087,7 +1113,6 @@ BEGIN
                 ELSE 5::smallint
             END;
             v_q_seq := nextval('horsies_workflow_run_event_seq');
-            v_q_detail := coalesce(p_quarantine_detail, '\x04'::bytea);
 
             v_event_leaf := horsies_workflow_fact_leaf_name(
                 'horsies_workflow_run_events', p_retention_class_id, p_workflow_run_id
@@ -1103,7 +1128,7 @@ BEGIN
                         workflow_run_id, seq, at, step_seq, kind, code,
                         retention_class_id, data, operator_reason
                     )
-                    VALUES ($1, $2, $3, NULL, 2::smallint, 4::smallint, $4, NULL, NULL)
+                    VALUES ($1, $2, $3, NULL, 2::smallint, 4::smallint, $4, $6, NULL)
                     RETURNING workflow_run_id, seq, at, kind, code, data, operator_reason
                 )
                 INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events)
@@ -1130,14 +1155,15 @@ BEGIN
                 v_q_seq,
                 v_ended_at,
                 p_retention_class_id,
-                v_xact_id;
+                v_xact_id,
+                horsies_crash_limit_event_data(v_new_crash_count, p_crash_limit);
 
             INSERT INTO horsies_workflow_run_quarantines (
-                workflow_run_id, quarantine_xact_id, quarantine_event_seq,
+                workflow_run_id, quarantined_at, quarantine_event_seq,
                 workflow_version_id, quarantine_reason, retention_class_id
             )
             VALUES (
-                p_workflow_run_id, v_xact_id, v_q_seq,
+                p_workflow_run_id, v_now, v_q_seq,
                 v_run.workflow_version_id, 4::smallint, p_retention_class_id
             );
 
@@ -1147,7 +1173,7 @@ BEGIN
                      quarantine_reason = 4::smallint,
                      quarantine_detail = $4,
                      quarantine_event_seq = $5,
-                     quarantine_xact_id = $6,
+                     quarantined_at = $6,
                      wake_up_state = 1::smallint,
                      wake_up_began_at = NULL,
                      wake_up_worker_id = NULL,
@@ -1161,9 +1187,9 @@ BEGIN
                 p_workflow_run_id,
                 p_retention_class_id,
                 v_q_state,
-                v_q_detail,
+                horsies_crash_limit_detail(v_new_crash_count, p_crash_limit),
                 v_q_seq,
-                v_xact_id,
+                v_now,
                 v_new_crash_count,
                 v_new_suspect_count;
 
@@ -1703,7 +1729,7 @@ BEGIN
         DELETE FROM horsies_workflow_run_quarantines q
         WHERE q.quarantine_reason = v_run.quarantine_reason
           AND q.workflow_version_id = v_run.workflow_version_id
-          AND q.quarantine_xact_id = v_run.quarantine_xact_id
+          AND q.quarantined_at = v_run.quarantined_at
           AND q.workflow_run_id = v_run.id;
     END IF;
 
@@ -1719,7 +1745,7 @@ BEGIN
              quarantine_reason = NULL,
              quarantine_detail = NULL,
              quarantine_event_seq = NULL,
-             quarantine_xact_id = NULL,
+             quarantined_at = NULL,
              intended_end = NULL,
              pending_version_id = NULL,
              wake_up_state = 1::smallint,
@@ -2049,7 +2075,7 @@ CREATE FUNCTION horsies_quarantine_workflow_run(
     write_status text,
     run_state smallint,
     quarantine_event_seq bigint,
-    quarantine_xact_id bigint
+    quarantined_at timestamptz
 )
 LANGUAGE plpgsql
 AS $horsies$
@@ -2079,7 +2105,7 @@ BEGIN
         'horsies_workflow_runs', p_retention_class_id, p_workflow_run_id
     );
     IF v_run_leaf IS NULL OR to_regclass(format('%I', v_run_leaf)) IS NULL THEN
-        RETURN QUERY SELECT 'RUN_ABSENT'::text, NULL::smallint, NULL::bigint, NULL::bigint;
+        RETURN QUERY SELECT 'RUN_ABSENT'::text, NULL::smallint, NULL::bigint, NULL::timestamptz;
         RETURN;
     END IF;
 
@@ -2091,20 +2117,20 @@ BEGIN
     USING p_workflow_run_id, p_retention_class_id;
     GET DIAGNOSTICS v_rowcount = ROW_COUNT;
     IF v_rowcount = 0 THEN
-        RETURN QUERY SELECT 'RUN_ABSENT'::text, NULL::smallint, NULL::bigint, NULL::bigint;
+        RETURN QUERY SELECT 'RUN_ABSENT'::text, NULL::smallint, NULL::bigint, NULL::timestamptz;
         RETURN;
     END IF;
 
     PERFORM pg_advisory_xact_lock(1213354823, horsies_workflow_run_lock_key(p_workflow_run_id));
 
     IF v_run.state BETWEEN 7 AND 10 THEN
-        RETURN QUERY SELECT 'ALREADY_ENDED'::text, v_run.state, NULL::bigint, NULL::bigint;
+        RETURN QUERY SELECT 'ALREADY_ENDED'::text, v_run.state, NULL::bigint, NULL::timestamptz;
         RETURN;
     END IF;
 
     IF v_run.state IN (3, 5, 6) THEN
         RETURN QUERY SELECT 'ALREADY_QUARANTINED'::text, v_run.state, v_run.quarantine_event_seq,
-            v_run.quarantine_xact_id;
+            v_run.quarantined_at;
         RETURN;
     END IF;
 
@@ -2112,7 +2138,7 @@ BEGIN
         IF v_run.wake_up_state <> 2
            OR v_run.wake_up_generation IS DISTINCT FROM p_claim_generation
            OR (p_worker_id IS NOT NULL AND v_run.wake_up_worker_id IS DISTINCT FROM p_worker_id) THEN
-            RETURN QUERY SELECT 'LOST_CLAIM'::text, NULL::smallint, NULL::bigint, NULL::bigint;
+            RETURN QUERY SELECT 'LOST_CLAIM'::text, NULL::smallint, NULL::bigint, NULL::timestamptz;
             RETURN;
         END IF;
     END IF;
@@ -2128,7 +2154,7 @@ BEGIN
            OR v_entry.state <> 2
            OR v_entry.claim_generation IS DISTINCT FROM p_claim_generation
            OR (p_worker_id IS NOT NULL AND v_entry.worker_id IS DISTINCT FROM p_worker_id) THEN
-            RETURN QUERY SELECT 'LOST_CLAIM'::text, NULL::smallint, NULL::bigint, NULL::bigint;
+            RETURN QUERY SELECT 'LOST_CLAIM'::text, NULL::smallint, NULL::bigint, NULL::timestamptz;
             RETURN;
         END IF;
     END IF;
@@ -2142,7 +2168,7 @@ BEGIN
     -- Only the crash limit (4), an unreadable record (7) and a wake-up end not recorded (9) stop a paused or an
     -- ending run; every other reason stops an active run only. The caller treats this answer as a defect.
     IF v_q_state IN (5, 6) AND p_quarantine_reason NOT IN (4, 7, 9) THEN
-        RETURN QUERY SELECT 'REASON_NOT_ALLOWED_IN_STATE'::text, v_run.state, NULL::bigint, NULL::bigint;
+        RETURN QUERY SELECT 'REASON_NOT_ALLOWED_IN_STATE'::text, v_run.state, NULL::bigint, NULL::timestamptz;
         RETURN;
     END IF;
 
@@ -2256,7 +2282,7 @@ BEGIN
              quarantine_reason = $4,
              quarantine_detail = $5,
              quarantine_event_seq = $6,
-             quarantine_xact_id = $7,
+             quarantined_at = $7,
              wake_up_state = 1::smallint,
              wake_up_began_at = NULL,
              wake_up_worker_id = NULL,
@@ -2271,14 +2297,14 @@ BEGIN
         p_quarantine_reason,
         p_quarantine_detail,
         v_q_seq,
-        v_xact_id;
+        v_now;
 
     INSERT INTO horsies_workflow_run_quarantines (
-        workflow_run_id, quarantine_xact_id, quarantine_event_seq,
+        workflow_run_id, quarantined_at, quarantine_event_seq,
         workflow_version_id, quarantine_reason, retention_class_id
     )
     VALUES (
-        p_workflow_run_id, v_xact_id, v_q_seq,
+        p_workflow_run_id, v_now, v_q_seq,
         v_run.workflow_version_id, p_quarantine_reason, p_retention_class_id
     );
 
@@ -2323,7 +2349,7 @@ BEGIN
       AND w.fact_kind = 2
     ON CONFLICT (target_id, fact_kind, value_name_id) DO NOTHING;
 
-    RETURN QUERY SELECT 'QUARANTINED'::text, v_q_state, v_q_seq, v_xact_id;
+    RETURN QUERY SELECT 'QUARANTINED'::text, v_q_state, v_q_seq, v_now;
 END;
 $horsies$;
 
@@ -2406,7 +2432,7 @@ BEGIN
         DELETE FROM horsies_workflow_run_quarantines q
         WHERE q.quarantine_reason = v_run.quarantine_reason
           AND q.workflow_version_id = v_run.workflow_version_id
-          AND q.quarantine_xact_id = v_run.quarantine_xact_id
+          AND q.quarantined_at = v_run.quarantined_at
           AND q.workflow_run_id = v_run.id;
     END IF;
 
@@ -2476,7 +2502,7 @@ BEGIN
              quarantine_reason = NULL,
              quarantine_detail = NULL,
              quarantine_event_seq = NULL,
-             quarantine_xact_id = NULL,
+             quarantined_at = NULL,
              pending_version_id = NULL,
              result_or_error = CASE WHEN $3 IN (7, 8) THEN coalesce($6, result_or_error) ELSE NULL::bytea END
          WHERE id = $1 AND retention_class_id = $2',

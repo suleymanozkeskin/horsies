@@ -1241,7 +1241,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT horsies_release_wake_up($1, $2, $3, 11::bigint, 8::smallint, 1::smallint, 11, 0, NULL, NULL, 1::smallint, '\\x0102'::bytea)",
+                "SELECT horsies_release_wake_up($1, $2, $3, 11::bigint, 8::smallint, 1::smallint, 11, 0, NULL, NULL, 1::smallint)",
                 &[&wf_id, &fx.period_class_id, &fx.worker_id],
             )
             .await

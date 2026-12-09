@@ -30,10 +30,10 @@ use crate::broker::core_rows::{
 };
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::QuarantineReason;
 use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
 use crate::workflow_engine::change_waiters::{TaskRunLocation, WatchedFact};
 use crate::workflow_engine::durable::DurableBodyError;
+use crate::workflow_engine::quarantine::{DetailTarget, QuarantineDetail};
 use crate::workflow_engine::signals::target_run::{read_target_run_facts_in, RunRowLock};
 use crate::workflow_engine::signals::workflow_run_leaves_in;
 
@@ -73,10 +73,11 @@ impl ObservedDefinition<'_> {
         }
     }
 
-    const fn kind_label(self) -> &'static str {
+    /// The definition as a detail's target. Pure.
+    fn detail_target(self) -> DetailTarget {
         match self {
-            Self::Task { .. } => "task",
-            Self::Workflow { .. } => "workflow",
+            Self::Task { name } => DetailTarget::task(name),
+            Self::Workflow { name } => DetailTarget::workflow(name),
         }
     }
 
@@ -141,14 +142,10 @@ pub(crate) async fn require_observed_in(
 
 /// The quarantine of a ref whose definition is not in the list. Pure.
 pub(crate) fn not_observed(step_seq: i32, definition: ObservedDefinition<'_>) -> DurableBodyError {
-    DurableBodyError::Quarantine {
-        reason: QuarantineReason::ObservedRunNotInDefinitions,
-        detail: format!(
-            "step {step_seq} names a run of the {} {:?}, which the version's observed_definitions do not list",
-            definition.kind_label(),
-            definition.definition_name(),
-        ),
-    }
+    DurableBodyError::Quarantine(QuarantineDetail::ObservedRunNotInDefinitions {
+        step_seq,
+        target: definition.detail_target(),
+    })
 }
 
 static LEAF_PRESENT: TypedStatement = TypedStatement::new(

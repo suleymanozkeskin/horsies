@@ -42,7 +42,8 @@ use crate::workflow_engine::quarantine::QuarantineId;
 pub(crate) struct QuarantineFacts {
     pub id: QuarantineId,
     pub reason: QuarantineReason,
-    pub xact_id: i64,
+    /// The quarantine time: the third key column of the current quarantine row.
+    pub quarantined_at: DateTime<Utc>,
     pub workflow_version_id: i32,
 }
 

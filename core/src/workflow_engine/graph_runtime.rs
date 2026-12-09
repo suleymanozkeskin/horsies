@@ -31,10 +31,9 @@ use crate::broker::core_rows::{
 };
 use crate::broker::error::BrokerError;
 use crate::broker::registries::{HookTargetSpec, RESERVED_END_REQUEST_SIGNAL};
-use crate::catalog::{QuarantineReason, WorkflowOrigin};
+use crate::catalog::WorkflowOrigin;
 use crate::core::defaults::{
     GRAPH_NODE_COUNT_MAXIMUM, LOCK_NS_SHAPE, MAX_ATTEMPTS_MAX, MAX_ATTEMPTS_MIN,
-    QUARANTINE_DETAIL_MAXIMUM,
 };
 use crate::core::history::identity::uuid7::{try_mint_engine_v8_id, uuid_time_birth_at};
 use crate::core::workflow::definition::{MAX_WAKE_UP_PRIORITY, MIN_WAKE_UP_PRIORITY};
@@ -828,6 +827,9 @@ pub enum GraphValidationProblem {
     InvalidStaticInput { step_seq: i32, reason: String },
     /// Builder raised a user error while running one of `check_inputs`.
     BuilderRaised { input_index: usize, message: String },
+    /// A node's definition (its task or its child workflow) is outside the
+    /// `step_definitions` of the graph's version, or is not registered.
+    NodeDefinitionNotInDefinitions { step_seq: i32, definition: String },
 }
 
 impl GraphValidationProblem {
@@ -863,6 +865,7 @@ impl GraphValidationProblem {
             Self::SinkNodeNotInEndJoin { .. } => "SINK_NODE_NOT_IN_END_JOIN",
             Self::InvalidStaticInput { .. } => "GRAPH_INVALID_STATIC_INPUT",
             Self::BuilderRaised { .. } => "GRAPH_BUILDER_RAISED",
+            Self::NodeDefinitionNotInDefinitions { .. } => "NODE_DEFINITION_NOT_IN_DEFINITIONS",
         }
     }
 }
@@ -1726,63 +1729,6 @@ fn decode_graph_shape_row(
         })
     })?;
     Ok(Some(decoded))
-}
-
-// ---------------------------------------------------------------------------
-// Bounded quarantine detail encoding (`1..=65,536` bytes)
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Serialize, Deserialize)]
-struct QuarantineDetailPayload {
-    reason: String,
-    summary: String,
-    problem_count: usize,
-    problems: Vec<GraphValidationProblem>,
-}
-
-/// Encodes a bounded `quarantine_detail` blob guaranteed to satisfy the schema
-/// CHECK `octet_length(quarantine_detail) BETWEEN 1 AND 65536`.
-pub fn encode_quarantine_detail(
-    reason: QuarantineReason,
-    summary: &str,
-    problems: &[GraphValidationProblem],
-) -> Vec<u8> {
-    let payload = QuarantineDetailPayload {
-        reason: reason.as_str().to_owned(),
-        summary: summary.to_owned(),
-        problem_count: problems.len(),
-        problems: problems.iter().take(100).cloned().collect(),
-    };
-    let mut bytes = serde_json::to_vec(&payload)
-        .unwrap_or_else(|_| format!(r#"{{"reason":"{}"}}"#, reason.as_str()).into_bytes());
-    if bytes.len() > QUARANTINE_DETAIL_MAXIMUM {
-        let minimal = QuarantineDetailPayload {
-            reason: reason.as_str().to_owned(),
-            summary: truncate_utf8(summary, 4_096).to_owned(),
-            problem_count: problems.len(),
-            problems: Vec::new(),
-        };
-        bytes = serde_json::to_vec(&minimal)
-            .unwrap_or_else(|_| format!(r#"{{"reason":"{}"}}"#, reason.as_str()).into_bytes());
-        if bytes.len() > QUARANTINE_DETAIL_MAXIMUM {
-            bytes.truncate(QUARANTINE_DETAIL_MAXIMUM);
-        }
-    }
-    if bytes.is_empty() {
-        bytes.extend_from_slice(b"{}");
-    }
-    bytes
-}
-
-fn truncate_utf8(s: &str, max_bytes: usize) -> &str {
-    if s.len() <= max_bytes {
-        return s;
-    }
-    let mut end = max_bytes;
-    while end > 0 && !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    &s[..end]
 }
 
 #[cfg(test)]
