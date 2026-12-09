@@ -46,6 +46,9 @@ pub const MATCH_KEY_PLAIN_MAXIMUM: usize = 255;
 /// Maximum encoded byte length of a codec-wrapped signal match key.
 pub const MATCH_KEY_STORED_MAXIMUM: usize = 1_024;
 
+/// Maximum plain UTF-8 byte length of a signal dedup key.
+pub const DEDUP_KEY_PLAIN_MAXIMUM: usize = 255;
+
 /// Maximum UTF-8 byte length of an operator command reason.
 pub const OPERATOR_REASON_MAXIMUM: usize = 1_024;
 
@@ -207,6 +210,12 @@ pub const FRONTIER_TARGETS_MAXIMUM: usize = 64;
 
 /// Maximum retry attempts on key-transition races in `signal_or_start`.
 pub const SIGNAL_OR_START_TRIES: u32 = 8;
+
+/// Maximum change notices that one change-waiter pass transaction delivers.
+pub const CHANGE_NOTICE_BATCH: usize = 16;
+
+/// Maximum waiter rows of one change notice that one pass transaction delivers.
+pub const CHANGE_WAITER_BATCH: usize = 64;
 
 /// Maximum entries in one workflow version's role definition list.
 pub const WORKFLOW_DEFINITION_LIST_MAXIMUM: usize = 1_000;

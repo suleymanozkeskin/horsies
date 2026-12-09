@@ -39,9 +39,11 @@ use crate::broker::registries::RunLimitScope;
 use crate::broker::terminalization::{
     end_task_run_batch_in_tx, EndBatchOptions, EndTaskRunItem, EndTaskRunKind,
 };
+use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{
     AttemptEndedBy, BuiltInCode, EndingTaskPolicy, QuarantineReason, WorkflowEventKind,
 };
+use crate::catalog::{WorkflowRunState, WorkflowStateChangeCause};
 use crate::core::defaults::{
     DEFAULT_MAX_STEPS_PER_SEGMENT, DEFAULT_STORED_VALUE_LIMIT_BYTES, LOCK_NS_LIMIT_KEY,
     LOCK_NS_WORKFLOW_RUN, MAX_STEPS_PER_SEGMENT_MAXIMUM, STOP_STEPS_MAXIMUM,
@@ -78,6 +80,10 @@ use crate::workflow_engine::durable::replay::{
 };
 use crate::workflow_engine::durable::segments::{
     commit_new_segment, NewSegmentError, NewSegmentRequest, SegmentTransitionOutcome,
+};
+use crate::workflow_engine::durable::waits::{
+    lock_open_wait_targets_in_phase1, settle_open_wait_in_phase1, Phase1Counters, Phase1Wait,
+    WaitInboxItem,
 };
 use crate::workflow_engine::durable::{
     insert_durable_workflow_event_in, lookup_error_code_id_in, persist_durable_publish_in_tx,
@@ -183,6 +189,12 @@ static DELETE_INBOX_BY_STEPS: TypedStatement = TypedStatement::new(
        AND kind = 1 \
        AND step_seq = ANY($2::int4[])",
     &[ParameterType::Uuid, ParameterType::Int4Array],
+);
+
+static DELETE_OWN_CHANGE_WAITERS: TypedStatement = TypedStatement::new(
+    "durable_frontier_delete_own_change_waiters",
+    "DELETE FROM horsies_run_change_waiters WHERE waiter_run_id = $1",
+    &[ParameterType::Uuid],
 );
 
 static LOAD_OPEN_WAITS: TypedStatement = TypedStatement::new(
@@ -768,11 +780,11 @@ impl DurableTurnOutcome {
             Self::Yield { steps_recorded } => Some(WakeUpBodyDecision::Yield {
                 steps_recorded: *steps_recorded,
             }),
-            Self::Completed { steps_recorded } | Self::Failed { steps_recorded } => {
-                Some(WakeUpBodyDecision::WorkflowRunEnded {
-                    steps_recorded: *steps_recorded,
-                })
-            }
+            Self::Completed { steps_recorded }
+            | Self::Failed { steps_recorded }
+            | Self::Cancelled { steps_recorded } => Some(WakeUpBodyDecision::WorkflowRunEnded {
+                steps_recorded: *steps_recorded,
+            }),
             Self::Ending { steps_recorded, .. } => Some(WakeUpBodyDecision::Suspend {
                 steps_recorded: *steps_recorded,
                 next_due_at: None,
@@ -796,37 +808,38 @@ impl DurableTurnOutcome {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone)]
-struct DurableRunRow {
-    id: Uuid,
-    root_workflow_run_id: Uuid,
-    parent_workflow_run_id: Option<Uuid>,
-    workflow_version_id: i32,
-    pending_version_id: Option<i32>,
-    state: i16,
-    intended_end: Option<i16>,
-    ending_task_policy: Option<i16>,
-    depth: i16,
-    open_steps: i32,
-    failed_steps: i32,
-    next_ended_rank: i32,
-    segment: i32,
-    segment_first_seq: i32,
-    wake_up_state: i16,
-    wake_up_worker_id: Option<i32>,
-    wake_up_generation: Option<i64>,
-    wake_up_placement: i16,
-    run_limit_id: Option<i32>,
-    limit_key_digest: Option<Uuid>,
-    input: Vec<u8>,
-    result_or_error: Option<Vec<u8>>,
+pub(super) struct DurableRunRow {
+    pub(super) id: Uuid,
+    pub(super) root_workflow_run_id: Uuid,
+    pub(super) parent_workflow_run_id: Option<Uuid>,
+    pub(super) workflow_version_id: i32,
+    pub(super) pending_version_id: Option<i32>,
+    pub(super) state: i16,
+    pub(super) intended_end: Option<i16>,
+    pub(super) ending_task_policy: Option<i16>,
+    pub(super) depth: i16,
+    pub(super) open_steps: i32,
+    pub(super) failed_steps: i32,
+    pub(super) next_ended_rank: i32,
+    pub(super) segment: i32,
+    pub(super) segment_first_seq: i32,
+    pub(super) wake_up_state: i16,
+    pub(super) wake_up_worker_id: Option<i32>,
+    pub(super) wake_up_generation: Option<i64>,
+    pub(super) wake_up_placement: i16,
+    pub(super) run_limit_id: Option<i32>,
+    pub(super) limit_key_digest: Option<Uuid>,
+    pub(super) input: Vec<u8>,
+    pub(super) result_or_error: Option<Vec<u8>>,
+    pub(super) end_window_ends_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone)]
-struct VersionMeta {
-    workflow_id: i32,
-    workflow_version_id: i32,
-    workflow_name: String,
-    version: i16,
+pub(super) struct VersionMeta {
+    pub(super) workflow_id: i32,
+    pub(super) workflow_version_id: i32,
+    pub(super) workflow_name: String,
+    pub(super) version: i16,
 }
 
 #[derive(Debug, Clone)]
@@ -837,6 +850,9 @@ struct InboxItemRow {
     outcome_kind: Option<i16>,
     command: Option<i16>,
     ending_task_policy: Option<i16>,
+    signal_seq: Option<i64>,
+    other_run_id: Option<Uuid>,
+    fact_kind: Option<i16>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -847,13 +863,15 @@ enum ChildCascadeAction {
 }
 
 #[derive(Debug, Clone)]
-struct LeafNames {
-    run_leaf: String,
-    steps_leaf: String,
-    outcomes_leaf: String,
-    published_leaf: String,
-    events_leaf: String,
-    wake_ups_leaf: String,
+pub(super) struct LeafNames {
+    pub(super) run_leaf: String,
+    pub(super) steps_leaf: String,
+    pub(super) outcomes_leaf: String,
+    pub(super) published_leaf: String,
+    pub(super) events_leaf: String,
+    pub(super) wake_ups_leaf: String,
+    pub(super) signals_leaf: String,
+    pub(super) replies_leaf: String,
 }
 
 // ---------------------------------------------------------------------------
@@ -863,26 +881,26 @@ struct LeafNames {
 /// Live deterministic execution context passed to a durable function body
 /// during one begun wake-up turn.
 pub struct DurableContext {
-    pool: Arc<CorePool>,
-    log: StatementLog,
-    codec: Arc<dyn ValueCodec>,
-    leaves: LeafNames,
-    begun: BegunWakeUp,
-    wake_up_claimed_at: DateTime<Utc>,
-    version_meta: VersionMeta,
-    root_workflow_run_id: Uuid,
-    depth: i16,
-    stored_value_limit: usize,
-    decoded_input: Vec<u8>,
-    cursor: ReplayCursor,
-    open_steps: i32,
-    failed_steps: i32,
-    next_ended_rank: i32,
-    phase: WakeUpPhaseTracker,
-    wake_up_deadline: Instant,
-    cancel: CancellationToken,
-    notice_pump: Option<Arc<OpenPools>>,
-    emitted_notices: bool,
+    pub(super) pool: Arc<CorePool>,
+    pub(super) log: StatementLog,
+    pub(super) codec: Arc<dyn ValueCodec>,
+    pub(super) leaves: LeafNames,
+    pub(super) begun: BegunWakeUp,
+    pub(super) wake_up_claimed_at: DateTime<Utc>,
+    pub(super) version_meta: VersionMeta,
+    pub(super) root_workflow_run_id: Uuid,
+    pub(super) depth: i16,
+    pub(super) stored_value_limit: usize,
+    pub(super) decoded_input: Vec<u8>,
+    pub(super) cursor: ReplayCursor,
+    pub(super) open_steps: i32,
+    pub(super) failed_steps: i32,
+    pub(super) next_ended_rank: i32,
+    pub(super) phase: WakeUpPhaseTracker,
+    pub(super) wake_up_deadline: Instant,
+    pub(super) cancel: CancellationToken,
+    pub(super) notice_pump: Option<Arc<OpenPools>>,
+    pub(super) emitted_notices: bool,
     pending_child_cascades: Vec<ChildCascadeAction>,
 }
 
@@ -3548,7 +3566,10 @@ impl DurableContext {
 
     // --- internal context helpers ---
 
-    fn advance_cursor(&mut self, op: &DurableReplayOp) -> Result<ReplayDecision, DurableBodyError> {
+    pub(super) fn advance_cursor(
+        &mut self,
+        op: &DurableReplayOp,
+    ) -> Result<ReplayDecision, DurableBodyError> {
         self.cursor.advance(op).map_err(|mismatch| {
             if mismatch.reason == QuarantineReason::DurableSuspendSwallowed {
                 if let Some(sig) = self.cursor.armed_suspend().cloned() {
@@ -4043,6 +4064,18 @@ where
             begun.retention_class_id,
             class_meta,
         )?,
+        signals_leaf: retention_leaf_name(
+            "horsies_workflow_run_signals",
+            begun.workflow_run_id,
+            begun.retention_class_id,
+            class_meta,
+        )?,
+        replies_leaf: retention_leaf_name(
+            "horsies_workflow_run_signal_replies",
+            begun.workflow_run_id,
+            begun.retention_class_id,
+            class_meta,
+        )?,
     };
     let task_runs_leaf = retention_leaf_name(
         "horsies_task_runs",
@@ -4157,6 +4190,12 @@ where
     }
 
     let loaded_segment_steps = steps.len();
+    let end_window_ends_at = run.end_window_ends_at;
+    let open_wait_due = steps
+        .iter()
+        .filter(|step| !step.state.is_ended())
+        .filter_map(|step| step.due_at)
+        .min();
     let active_segment = run.segment;
     let active_segment_first_seq = run.segment_first_seq;
 
@@ -4194,7 +4233,7 @@ where
                 worker_id: begun.worker_id,
                 claim_generation: begun.claim_generation,
                 steps_recorded: phase1_steps_recorded,
-                next_due_at: None,
+                next_due_at: earliest_due(open_wait_due, end_window_ends_at),
                 next_route_id: None,
             },
         )
@@ -4202,7 +4241,7 @@ where
         return Ok(DurableWakeUpReport {
             outcome: DurableTurnOutcome::Suspend {
                 steps_recorded: phase1_steps_recorded,
-                next_due_at: None,
+                next_due_at: earliest_due(open_wait_due, end_window_ends_at),
                 linger_eligible: false,
             },
             loaded_segment_steps,
@@ -4319,6 +4358,7 @@ where
     // Phase 3: settle the wake-up turn based on body result.
     match body_res {
         Err(DurableBodyError::Suspend(sig)) => {
+            let next_due_at = earliest_due(sig.next_due_at, end_window_ends_at);
             let _ = suspend_wake_up(
                 &pool,
                 log,
@@ -4328,7 +4368,7 @@ where
                     worker_id: begun.worker_id,
                     claim_generation: begun.claim_generation,
                     steps_recorded: total_steps_recorded,
-                    next_due_at: sig.next_due_at,
+                    next_due_at,
                     next_route_id: None,
                 },
             )
@@ -4336,8 +4376,8 @@ where
             Ok(DurableWakeUpReport {
                 outcome: DurableTurnOutcome::Suspend {
                     steps_recorded: total_steps_recorded,
-                    next_due_at: sig.next_due_at,
-                    linger_eligible: sig.next_due_at.is_none(),
+                    next_due_at,
+                    linger_eligible: next_due_at.is_none(),
                 },
                 loaded_segment_steps,
                 segment: active_segment,
@@ -4673,6 +4713,27 @@ where
                         }
                     }
                 }
+                DurableBodyResult::CancelledByEndRequest(_accepted) => {
+                    let outcome = settle_durable_terminal_return(
+                        &pool,
+                        log,
+                        &leaves,
+                        begun,
+                        &ctx,
+                        WorkflowRunState::Cancelled.to_db_code(),
+                        None,
+                        None,
+                        total_steps_recorded,
+                        options.notice_pump.as_ref(),
+                    )
+                    .await?;
+                    Ok(DurableWakeUpReport {
+                        outcome,
+                        loaded_segment_steps,
+                        segment: active_segment,
+                        segment_first_seq: active_segment_first_seq,
+                    })
+                }
                 DurableBodyResult::Yield => {
                     let _ = yield_wake_up(
                         &pool,
@@ -4748,17 +4809,11 @@ async fn phase1_reconcile_in_tx(
         return Ok(Phase1Result::RunAbsent);
     };
 
-    let _ = query_in(
-        tx,
-        log,
-        &LOCK_WORKFLOW_RUN_EXCL
-            .bind()
-            .value(&LOCK_NS_WORKFLOW_RUN)
-            .value(&begun.workflow_run_id)
-            .finish(),
-        deadline,
-    )
-    .await?;
+    let own_location = WorkflowRunLocation {
+        workflow_run_id: begun.workflow_run_id,
+        retention_class_id: begun.retention_class_id,
+    };
+    lock_open_wait_targets_in_phase1(tx, log, leaves, own_location, deadline).await?;
 
     if run.wake_up_state != 2
         || run.wake_up_worker_id != Some(begun.worker_id)
@@ -4872,6 +4927,7 @@ async fn phase1_reconcile_in_tx(
     )
     .await?;
     let mut consumed_inbox_seqs: Vec<i64> = Vec::with_capacity(inbox_rows.len());
+    let mut wait_items: Vec<WaitInboxItem> = Vec::with_capacity(inbox_rows.len());
     let mut run_counters_dirty = false;
 
     for row in &inbox_rows {
@@ -4882,7 +4938,18 @@ async fn phase1_reconcile_in_tx(
             outcome_kind: column(row, &LOAD_INBOX_ITEMS, "outcome_kind")?,
             command: column(row, &LOAD_INBOX_ITEMS, "command")?,
             ending_task_policy: column(row, &LOAD_INBOX_ITEMS, "ending_task_policy")?,
+            signal_seq: column(row, &LOAD_INBOX_ITEMS, "signal_seq")?,
+            other_run_id: column(row, &LOAD_INBOX_ITEMS, "other_run_id")?,
+            fact_kind: column(row, &LOAD_INBOX_ITEMS, "fact_kind")?,
         };
+        wait_items.push(WaitInboxItem {
+            seq: item.seq,
+            kind: item.kind,
+            step_seq: item.step_seq,
+            signal_seq: item.signal_seq,
+            other_run_id: item.other_run_id,
+            fact_kind: item.fact_kind,
+        });
         match item.kind {
             1 | 3 => {
                 consumed_inbox_seqs.push(item.seq);
@@ -5242,7 +5309,9 @@ async fn phase1_reconcile_in_tx(
                 }
             }
             _ => {
-                // Leave signal / change-waiter / reply inbox items untouched for wait steps.
+                // Signal, change and reply items: the open wait settles them below;
+                // an item that answers no wait leaves its signal buffered.
+                consumed_inbox_seqs.push(item.seq);
             }
         }
     }
@@ -5259,6 +5328,56 @@ async fn phase1_reconcile_in_tx(
             deadline,
         )
         .await?;
+    }
+
+    // 2b. The open wait for first or wait for all: its answer in inbox order, then its time.
+    let mut wait_counters = Phase1Counters {
+        open_steps: run.open_steps,
+        next_ended_rank: run.next_ended_rank,
+    };
+    let settled = settle_open_wait_in_phase1(
+        tx,
+        log,
+        &Phase1Wait {
+            run: own_location,
+            leaves,
+            db_now,
+            items: &wait_items,
+        },
+        &mut steps,
+        &mut wait_counters,
+        deadline,
+    )
+    .await?;
+    if settled > 0 {
+        run.open_steps = wait_counters.open_steps;
+        run.next_ended_rank = wait_counters.next_ended_rank;
+        run_counters_dirty = true;
+        phase1_steps_recorded += settled;
+    }
+
+    // 2c. The end window of an end request: past it, the run ends cancelled by the window.
+    if end_window_passed(&run, db_now) {
+        let _ending_status = query_in(
+            tx,
+            log,
+            &CALL_ENTER_WORKFLOW_ENDING
+                .bind()
+                .value(&begun.workflow_run_id)
+                .value(&begun.retention_class_id)
+                .value(&WorkflowRunState::Cancelled.to_db_code())
+                .value(&EndingTaskPolicy::IncludeRunning.to_db_code())
+                .value(&WorkflowStateChangeCause::EndingByEndWindow.to_db_code())
+                .value(&None::<Vec<u8>>)
+                .value(&None::<String>)
+                .value(&None::<Vec<u8>>)
+                .finish(),
+            deadline,
+        )
+        .await?;
+        run.state = WorkflowRunState::Ending.to_db_code();
+        run.intended_end = Some(WorkflowRunState::Cancelled.to_db_code());
+        run.ending_task_policy = Some(EndingTaskPolicy::IncludeRunning.to_db_code());
     }
 
     // 3. Resolve due sleeps (`kind = 5`) and open `stop_steps` (`kind = 15`).
@@ -5556,6 +5675,7 @@ async fn settle_durable_terminal_return(
         None
     };
 
+    let return_cause = return_end_cause(intended_end).to_db_code();
     // If no open steps remain, call `horsies_end_workflow_run` directly!
     if ctx.open_steps <= 0 {
         return finish_end_durable_run(
@@ -5565,7 +5685,7 @@ async fn settle_durable_terminal_return(
             intended_end,
             payload.as_deref(),
             None,
-            8,
+            return_cause,
             steps_recorded,
             notice_pump,
         )
@@ -5588,7 +5708,7 @@ async fn settle_durable_terminal_return(
             .value(&begun.retention_class_id)
             .value(&intended_end)
             .value(&EndingTaskPolicy::IncludeRunning.to_db_code())
-            .value(&8_i16) // EndingByReturn
+            .value(&return_cause)
             .value(&payload)
             .value(&None::<String>)
             .value(&None::<Vec<u8>>)
@@ -5690,7 +5810,10 @@ async fn drive_ending_drain(
                     continue;
                 }
                 match step.kind {
-                    DurableStepKind::Sleep | DurableStepKind::StopSteps => {
+                    DurableStepKind::Sleep
+                    | DurableStepKind::StopSteps
+                    | DurableStepKind::WaitFirst
+                    | DurableStepKind::WaitAll => {
                         open_wait_seqs_to_delete.push(step.step_seq);
                         let rank = run.next_ended_rank;
                         run.next_ended_rank += 1;
@@ -5811,6 +5934,17 @@ async fn drive_ending_drain(
                 )
                 .await?;
             }
+            // The ending ends every wait: the run waits on no other run any more.
+            let _deleted_waiters = execute_in(
+                &mut tx,
+                log,
+                &DELETE_OWN_CHANGE_WAITERS
+                    .bind()
+                    .value(&begun.workflow_run_id)
+                    .finish(),
+                deadline,
+            )
+            .await?;
 
             if !open_task_steps.is_empty() {
                 let tids: Vec<Uuid> = open_task_steps.iter().map(|(_, tid)| *tid).collect();
@@ -6141,11 +6275,26 @@ async fn finish_end_durable_run(
 
     match status.as_str() {
         "ENDED" | "ALREADY_ENDED" => {
-            if end_state == 7 {
-                Ok(DurableTurnOutcome::Completed { steps_recorded })
-            } else {
-                Ok(DurableTurnOutcome::Failed { steps_recorded })
-            }
+            Ok(match WorkflowRunState::from_db_code(end_state) {
+                Some(WorkflowRunState::Completed) => {
+                    DurableTurnOutcome::Completed { steps_recorded }
+                }
+                Some(WorkflowRunState::Cancelled) => {
+                    DurableTurnOutcome::Cancelled { steps_recorded }
+                }
+                // Failed and expired ends, and a code outside the end states, report a failed turn.
+                Some(
+                    WorkflowRunState::Failed
+                    | WorkflowRunState::Expired
+                    | WorkflowRunState::Active
+                    | WorkflowRunState::Paused
+                    | WorkflowRunState::Quarantined
+                    | WorkflowRunState::Ending
+                    | WorkflowRunState::QuarantinedWhileEnding
+                    | WorkflowRunState::QuarantinedWhilePaused,
+                )
+                | None => DurableTurnOutcome::Failed { steps_recorded },
+            })
         }
         "RUN_ABSENT" => Ok(DurableTurnOutcome::RunAbsent),
         _ => Ok(DurableTurnOutcome::LostClaim),
@@ -6200,7 +6349,7 @@ async fn quarantine_durable_run(
 // Low-level leaf readers & child cascade delivery
 // ---------------------------------------------------------------------------
 
-async fn read_clock_and_limit_in(
+pub(super) async fn read_clock_and_limit_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     deadline: WorkDeadline,
@@ -6225,7 +6374,7 @@ async fn read_clock_and_limit_in(
     Ok((db_now, limit))
 }
 
-async fn load_durable_run_row_in(
+pub(super) async fn load_durable_run_row_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     run_leaf: &str,
@@ -6245,7 +6394,7 @@ async fn load_durable_run_row_in(
              coalesce(segment_first_seq, 0) AS segment_first_seq, \
              wake_up_state, wake_up_worker_id, wake_up_generation, \
              wake_up_placement, run_limit_id, limit_key_digest, \
-             input, result_or_error \
+             input, result_or_error, end_window_ends_at \
          FROM {run_leaf} \
          WHERE id = $1 AND retention_class_id = $2{suffix}"
     );
@@ -6290,6 +6439,7 @@ async fn load_durable_run_row_in(
         limit_key_digest: get_col(row, "durable_load_run_row", "limit_key_digest")?,
         input: get_col(row, "durable_load_run_row", "input")?,
         result_or_error: get_col(row, "durable_load_run_row", "result_or_error")?,
+        end_window_ends_at: get_col(row, "durable_load_run_row", "end_window_ends_at")?,
     }))
 }
 
@@ -6621,4 +6771,50 @@ where
             cause,
         })
     })
+}
+
+/// Whether the end window of the run's end request has passed while the run
+/// is active or paused (the states whose wake-up applies the window).
+fn end_window_passed(run: &DurableRunRow, db_now: DateTime<Utc>) -> bool {
+    let window_passed = run
+        .end_window_ends_at
+        .is_some_and(|ends_at| ends_at <= db_now);
+    let applies = matches!(
+        WorkflowRunState::from_db_code(run.state),
+        Some(WorkflowRunState::Active | WorkflowRunState::Paused)
+    );
+    window_passed && applies
+}
+
+/// The state change cause of a run that its code ends: after an accepted end
+/// request it is its own cause, else the return.
+fn return_end_cause(intended_end: i16) -> WorkflowStateChangeCause {
+    match WorkflowRunState::from_db_code(intended_end) {
+        Some(WorkflowRunState::Cancelled) => WorkflowStateChangeCause::EndingByCodeAfterEndRequest,
+        // Completed and failed returns; the other codes are not an intended end of a return.
+        Some(
+            WorkflowRunState::Completed
+            | WorkflowRunState::Failed
+            | WorkflowRunState::Expired
+            | WorkflowRunState::Active
+            | WorkflowRunState::Paused
+            | WorkflowRunState::Quarantined
+            | WorkflowRunState::Ending
+            | WorkflowRunState::QuarantinedWhileEnding
+            | WorkflowRunState::QuarantinedWhilePaused,
+        )
+        | None => WorkflowStateChangeCause::EndingByReturn,
+    }
+}
+
+/// The earliest of a wait's due time and the run's end window: the next timer.
+fn earliest_due(
+    wait_due: Option<DateTime<Utc>>,
+    end_window_ends_at: Option<DateTime<Utc>>,
+) -> Option<DateTime<Utc>> {
+    match (wait_due, end_window_ends_at) {
+        (Some(due), Some(window)) => Some(due.min(window)),
+        (Some(due), None) => Some(due),
+        (None, window) => window,
+    }
 }

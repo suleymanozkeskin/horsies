@@ -1482,6 +1482,7 @@ DECLARE
     v_parent_limit_key uuid;
     v_parent_route_id integer;
     v_parent_priority smallint;
+    v_signal_leaf text;
 BEGIN
     IF p_end_state IS NULL OR p_end_state NOT BETWEEN 7 AND 10 THEN
         RAISE EXCEPTION 'horsies_end_workflow_run: p_end_state must be in 7..10, got %', p_end_state;
@@ -1742,6 +1743,51 @@ BEGIN
         p_event_data,
         p_operator_reason,
         v_xact_id;
+
+    -- Each signal that no wait consumed gets one event "signal not consumed" (kind 4) with its feed event:
+    -- data holds the signal name id, the signal_seq and the dedup digest. The buffer limits bound the rows.
+    v_signal_leaf := horsies_workflow_fact_leaf_name(
+        'horsies_workflow_run_signals', p_retention_class_id, p_workflow_run_id
+    );
+    IF v_signal_leaf IS NOT NULL AND to_regclass(format('%I', v_signal_leaf)) IS NOT NULL THEN
+        EXECUTE format(
+            'WITH ev AS (
+                INSERT INTO %I (
+                    workflow_run_id, seq, at, step_seq, kind, code,
+                    retention_class_id, data, operator_reason
+                )
+                SELECT s.workflow_run_id, nextval(''horsies_workflow_run_event_seq''), $3, NULL,
+                       4::smallint, NULL, $2,
+                       int4send(s.signal_name_id) || int8send(s.signal_seq) || uuid_send(s.dedup_digest),
+                       NULL
+                FROM %I s
+                WHERE s.workflow_run_id = $1 AND s.retention_class_id = $2
+                  AND s.consumed_by_step_seq IS NULL
+                ORDER BY s.signal_seq
+                RETURNING workflow_run_id, seq, at, kind, code, data, operator_reason
+            )
+            INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events)
+            SELECT
+                $4,
+                nextval(''horsies_feed_pending_seq''),
+                1::smallint,
+                horsies_feed_event(
+                    8::smallint,
+                    ev.workflow_run_id,
+                    NULL::uuid,
+                    ev.kind,
+                    ev.code,
+                    ev.seq,
+                    ev.at,
+                    ev.data,
+                    ev.operator_reason
+                )
+            FROM ev',
+            v_event_leaf,
+            v_signal_leaf
+        )
+        USING p_workflow_run_id, p_retention_class_id, v_ended_at, v_xact_id;
+    END IF;
 
     -- Clean up live workflow-owned in-flight rows.
     DELETE FROM horsies_workflow_run_inbox

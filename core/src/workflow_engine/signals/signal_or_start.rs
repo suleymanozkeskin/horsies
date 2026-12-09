@@ -1,0 +1,482 @@
+//! Signal or start by key: signal the open run of a key, or start a run with the
+//! key and the signal, in one transaction.
+//!
+//! 1. Read the key row with no lock: the run R that it names, or none.
+//! 2. Take every advisory lock before any in-flight row: X(R) when step 1 found
+//!    R; the start takes its own root start id, id range and limit key locks.
+//! 3. Lock the key row; when it names another run than step 1 read, the key
+//!    moved: roll back and try again, at most `SIGNAL_OR_START_TRIES` times.
+//! 4. Act by the key's run: signal the open run, refuse an ending run or an ended
+//!    run inside its window, else start the run with the key and the signal.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::sync::Arc;
+
+use chrono::{DateTime, Utc};
+use uuid::Uuid;
+
+use crate::broker::core_rows::{
+    checkout_batch, column, first_row, query_in, roll_back, StatementLog,
+};
+use crate::broker::error::BrokerError;
+use crate::broker::pools::OpenPools;
+use crate::broker::workflow_reads::WorkflowRunLocation;
+use crate::catalog::WorkflowRunState;
+use crate::core::defaults::SIGNAL_OR_START_TRIES;
+use crate::core::value_codec::ValueCodec;
+use crate::db::{
+    CorePool, IsolationLevel, ParameterType, Transaction, TypedStatement, WorkDeadline,
+};
+use crate::workflow_engine::signals::apply::{
+    apply_signal_locked_in_tx, wait_for_replication, SignalApplyOutcome,
+};
+use crate::workflow_engine::signals::target_run::{
+    locate_run_in_tx, lock_run_exclusive_in, read_target_run_facts_in, workflow_run_leaves_in,
+    RunRowLock,
+};
+use crate::workflow_engine::signals::{
+    classify_found_signal, commit_signal_tx, poke_notices, prepare_signal, PreparedSignal,
+    SignalDedup, SignalMatchKey, SignalRefusal, SignalSendAnswer, SignalSendError,
+    SignalSendRequest, SignalSender, SignalValidationError,
+};
+use crate::workflow_engine::start::PreparedWorkflowStart;
+use crate::workflow_engine::start_statement::{
+    apply_start_items_on_tx, StartLimitDisposition, StartMode, StartWorkflowError,
+    StartWorkflowItemOutcome,
+};
+
+static READ_KEY_ROW: TypedStatement = TypedStatement::new(
+    "signal_or_start_read_key_row",
+    "SELECT subject_id, state, \
+            CASE WHEN expires_at IS NOT NULL AND isfinite(expires_at) THEN expires_at END \
+                AS expires_at, \
+            (state = 1 OR (state = 2 AND expires_at IS NOT NULL \
+                           AND horsies_clock_timestamp() < expires_at)) AS still_active \
+     FROM horsies_idempotency_keys WHERE key_digest = $1 AND subject_kind = 2",
+    &[ParameterType::Uuid],
+);
+
+static LOCK_KEY_ROW: TypedStatement = TypedStatement::new(
+    "signal_or_start_lock_key_row",
+    "SELECT subject_id, state, \
+            CASE WHEN expires_at IS NOT NULL AND isfinite(expires_at) THEN expires_at END \
+                AS expires_at, \
+            (state = 1 OR (state = 2 AND expires_at IS NOT NULL \
+                           AND horsies_clock_timestamp() < expires_at)) AS still_active \
+     FROM horsies_idempotency_keys WHERE key_digest = $1 AND subject_kind = 2 FOR UPDATE",
+    &[ParameterType::Uuid],
+);
+
+/// One signal-or-start call, as the caller gives it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignalOrStartRequest {
+    /// The keyed start (its `once` names the key). Its run id is the request id of the call.
+    pub start: PreparedWorkflowStart,
+    pub signal_name: String,
+    /// The plain canonical signal payload.
+    pub payload: Vec<u8>,
+    pub match_key: SignalMatchKey,
+    pub dedup: SignalDedup,
+}
+
+/// The answer of signal-or-start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignalOrStartAnswer {
+    /// A new run started with the key, and the signal waits in its inbox.
+    StartedWithSignal {
+        workflow_run_id: Uuid,
+        signal_seq: i64,
+        limit: StartLimitDisposition,
+    },
+    /// The key's open run took the signal by the send path.
+    SignaledOpenRun {
+        workflow_run_id: Uuid,
+        signal: SignalSendAnswer,
+    },
+}
+
+/// A signal-or-start that the key's run refuses; nothing is written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum SignalOrStartRefusal {
+    /// The key's run is ending; after it ends, a call with a window of 0 starts a new run.
+    KeyRunEnding { workflow_run_id: Uuid },
+    /// The key's run ended and its key window has not passed.
+    KeyRunEndedInsideWindow {
+        workflow_run_id: Uuid,
+        window_ends_at: Option<DateTime<Utc>>,
+    },
+    /// The open run refused the signal.
+    Signal(SignalRefusal),
+}
+
+/// Why signal-or-start did not answer.
+#[derive(Debug, thiserror::Error)]
+pub enum SignalOrStartError {
+    #[error("signal or start refused: {0:?}")]
+    Refused(SignalOrStartRefusal),
+    #[error("signal or start needs a keyed start (Once)")]
+    KeyRequired,
+    #[error(transparent)]
+    Validation(#[from] SignalValidationError),
+    #[error("the key moved during the call {tries} times")]
+    KeyMovedDuringCall { tries: u32 },
+    #[error(transparent)]
+    Start(StartWorkflowError),
+    #[error(transparent)]
+    Signal(SignalSendError),
+    #[error("the key names run {workflow_run_id}, which has no row")]
+    KeyRunHasNoRow { workflow_run_id: Uuid },
+    #[error(transparent)]
+    Broker(#[from] BrokerError),
+}
+
+impl From<crate::broker::core_rows::RowDecodeError> for SignalOrStartError {
+    fn from(error: crate::broker::core_rows::RowDecodeError) -> Self {
+        Self::Broker(BrokerError::from(error))
+    }
+}
+
+impl From<crate::db::StatementFailure> for SignalOrStartError {
+    fn from(failure: crate::db::StatementFailure) -> Self {
+        Self::Broker(BrokerError::from(failure))
+    }
+}
+
+/// A validated signal-or-start call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreparedSignalOrStart {
+    pub(crate) start: PreparedWorkflowStart,
+    pub(crate) key_digest: Uuid,
+    /// The signal, aimed at the new run; a call that meets an open run re-aims it.
+    pub(crate) signal: PreparedSignal,
+}
+
+impl PreparedSignalOrStart {
+    pub fn new_run_id(&self) -> Uuid {
+        self.start.workflow_run_id
+    }
+}
+
+/// Validates a call: a keyed start and a valid signal. The signal's request id
+/// is the new run's id. Pure.
+pub fn prepare_signal_or_start(
+    request: SignalOrStartRequest,
+    sender: SignalSender,
+) -> Result<PreparedSignalOrStart, SignalOrStartError> {
+    let Some(once) = &request.start.once else {
+        return Err(SignalOrStartError::KeyRequired);
+    };
+    let key_digest = once.key_digest;
+    let new_run = WorkflowRunLocation {
+        workflow_run_id: request.start.workflow_run_id,
+        retention_class_id: request.start.retention_class_id,
+    };
+    let signal = prepare_signal(
+        SignalSendRequest {
+            target: new_run,
+            expected_workflow_name: request.start.workflow_name.clone(),
+            signal_name: request.signal_name,
+            payload: request.payload,
+            match_key: request.match_key,
+            dedup: request.dedup,
+            request_id: request.start.workflow_run_id,
+        },
+        sender,
+    )?;
+    Ok(PreparedSignalOrStart {
+        start: request.start,
+        key_digest,
+        signal,
+    })
+}
+
+/// Signals the open run of the key, or starts a run with the key and the signal.
+pub async fn signal_or_start(
+    pool: &CorePool,
+    log: StatementLog,
+    notice_pump: Option<&Arc<OpenPools>>,
+    codec: Option<&dyn ValueCodec>,
+    prepared: &PreparedSignalOrStart,
+) -> Result<SignalOrStartAnswer, SignalOrStartError> {
+    let deadline = pool.caller_work_deadline();
+    for _try in 0..SIGNAL_OR_START_TRIES {
+        let mut conn = checkout_batch(pool, &READ_KEY_ROW, deadline).await?;
+        let mut tx = conn
+            .begin(IsolationLevel::ReadCommitted, deadline)
+            .await
+            .map_err(BrokerError::from)?;
+        match signal_or_start_in_tx(&mut tx, log, codec, prepared, deadline).await? {
+            SignalOrStartTry::Written(answer) => {
+                commit_signal_tx(tx, deadline)
+                    .await
+                    .map_err(SignalOrStartError::Signal)?;
+                poke_notices(notice_pump);
+                return Ok(answer);
+            }
+            SignalOrStartTry::NothingWritten(answer) => {
+                roll_back(tx, deadline).await?;
+                wait_for_replication(&mut conn, log, deadline).await?;
+                return answer.map_err(SignalOrStartError::Refused);
+            }
+            SignalOrStartTry::KeyMoved => roll_back(tx, deadline).await?,
+        }
+    }
+    Err(SignalOrStartError::KeyMovedDuringCall {
+        tries: SIGNAL_OR_START_TRIES,
+    })
+}
+
+/// What one try of signal-or-start did.
+#[derive(Debug)]
+pub(crate) enum SignalOrStartTry {
+    /// Rows were written: commit.
+    Written(SignalOrStartAnswer),
+    /// Nothing was written: roll back and give this answer.
+    NothingWritten(Result<SignalOrStartAnswer, SignalOrStartRefusal>),
+    /// The key moved since the unlocked read: roll back and try again.
+    KeyMoved,
+}
+
+/// What the key row says about the key's run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeyRow {
+    NoRow,
+    OpenRun {
+        run: Uuid,
+    },
+    EndedInsideWindow {
+        run: Uuid,
+        window_ends_at: Option<DateTime<Utc>>,
+    },
+    EndedWindowPassed {
+        run: Uuid,
+    },
+}
+
+impl KeyRow {
+    const fn run(self) -> Option<Uuid> {
+        match self {
+            Self::NoRow => None,
+            Self::OpenRun { run }
+            | Self::EndedInsideWindow { run, .. }
+            | Self::EndedWindowPassed { run } => Some(run),
+        }
+    }
+}
+
+/// One try of signal-or-start in the caller's transaction.
+pub(crate) async fn signal_or_start_in_tx(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    codec: Option<&dyn ValueCodec>,
+    prepared: &PreparedSignalOrStart,
+    deadline: WorkDeadline,
+) -> Result<SignalOrStartTry, SignalOrStartError> {
+    let first_read = read_key_row(tx, log, &READ_KEY_ROW, prepared.key_digest, deadline).await?;
+    if let Some(run) = first_read.run() {
+        lock_run_exclusive_in(tx, log, run, deadline).await?;
+    }
+    let locked = read_key_row(tx, log, &LOCK_KEY_ROW, prepared.key_digest, deadline).await?;
+    if locked.run() != first_read.run() {
+        return Ok(SignalOrStartTry::KeyMoved);
+    }
+    match locked {
+        KeyRow::OpenRun { run } => signal_open_run(tx, log, codec, prepared, run, deadline).await,
+        KeyRow::EndedInsideWindow {
+            run,
+            window_ends_at,
+        } => Ok(SignalOrStartTry::NothingWritten(Err(
+            SignalOrStartRefusal::KeyRunEndedInsideWindow {
+                workflow_run_id: run,
+                window_ends_at,
+            },
+        ))),
+        KeyRow::NoRow | KeyRow::EndedWindowPassed { .. } => {
+            start_with_signal(tx, log, codec, prepared, deadline).await
+        }
+    }
+}
+
+async fn read_key_row(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    statement: &TypedStatement,
+    key_digest: Uuid,
+    deadline: WorkDeadline,
+) -> Result<KeyRow, SignalOrStartError> {
+    let rows = query_in(
+        tx,
+        log,
+        &statement.bind().value(&key_digest).finish(),
+        deadline,
+    )
+    .await?;
+    let Some(row) = first_row(rows) else {
+        return Ok(KeyRow::NoRow);
+    };
+    let run: Uuid = column(&row, statement, "subject_id")?;
+    let state: i16 = column(&row, statement, "state")?;
+    let still_active: bool = column(&row, statement, "still_active")?;
+    let window_ends_at: Option<DateTime<Utc>> = column(&row, statement, "expires_at")?;
+    Ok(match (state, still_active) {
+        (1, _) => KeyRow::OpenRun { run },
+        (2, true) => KeyRow::EndedInsideWindow {
+            run,
+            window_ends_at,
+        },
+        (2, false) => KeyRow::EndedWindowPassed { run },
+        (other, _) => {
+            return Err(BrokerError::HistoryReadContract(format!(
+                "idempotency key state {other} is not 1 or 2"
+            ))
+            .into())
+        }
+    })
+}
+
+/// The key's run is open (by its key row): the signal by the send path, or the
+/// refusal of an ending run.
+async fn signal_open_run(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    codec: Option<&dyn ValueCodec>,
+    prepared: &PreparedSignalOrStart,
+    run: Uuid,
+    deadline: WorkDeadline,
+) -> Result<SignalOrStartTry, SignalOrStartError> {
+    let Some(location) = locate_run_in_tx(tx, log, run, deadline).await? else {
+        return Err(SignalOrStartError::KeyRunHasNoRow {
+            workflow_run_id: run,
+        });
+    };
+    let Some(leaves) = workflow_run_leaves_in(tx, log, location, deadline).await? else {
+        return Err(SignalOrStartError::KeyRunHasNoRow {
+            workflow_run_id: run,
+        });
+    };
+    let facts =
+        read_target_run_facts_in(tx, log, &leaves, location, RunRowLock::NoRowLock, deadline)
+            .await?
+            .ok_or(SignalOrStartError::KeyRunHasNoRow {
+                workflow_run_id: run,
+            })?;
+    match facts.state {
+        WorkflowRunState::Ending | WorkflowRunState::QuarantinedWhileEnding => {
+            return Ok(SignalOrStartTry::NothingWritten(Err(
+                SignalOrStartRefusal::KeyRunEnding {
+                    workflow_run_id: run,
+                },
+            )));
+        }
+        // An open run takes the signal; an ended run's key is in state 2, so the
+        // send path's own state rule answers for the remaining states.
+        WorkflowRunState::Active
+        | WorkflowRunState::Paused
+        | WorkflowRunState::Quarantined
+        | WorkflowRunState::QuarantinedWhilePaused
+        | WorkflowRunState::Completed
+        | WorkflowRunState::Failed
+        | WorkflowRunState::Cancelled
+        | WorkflowRunState::Expired => {}
+    }
+    let mut signal = prepared.signal.clone();
+    signal.target = location;
+    let outcome = apply_signal_locked_in_tx(tx, log, codec, &signal, deadline)
+        .await
+        .map_err(SignalOrStartError::Signal)?;
+    let signaled = |answer| SignalOrStartAnswer::SignaledOpenRun {
+        workflow_run_id: run,
+        signal: answer,
+    };
+    Ok(match outcome {
+        SignalApplyOutcome::Written(written) => {
+            SignalOrStartTry::Written(signaled(SignalSendAnswer::Accepted {
+                signal_seq: written.signal_seq,
+                delivery: written.delivery,
+                buffered: written.buffered,
+            }))
+        }
+        SignalApplyOutcome::DedupRowFound {
+            stored,
+            signal_name_id,
+        } => SignalOrStartTry::NothingWritten(
+            classify_found_signal(&signal, &stored, signal_name_id)
+                .map(signaled)
+                .map_err(SignalOrStartRefusal::Signal),
+        ),
+        SignalApplyOutcome::Refused(refusal) => {
+            SignalOrStartTry::NothingWritten(Err(SignalOrStartRefusal::Signal(refusal)))
+        }
+        SignalApplyOutcome::Absent(_) => {
+            return Err(SignalOrStartError::KeyRunHasNoRow {
+                workflow_run_id: run,
+            })
+        }
+    })
+}
+
+/// No open run holds the key: the keyed start, then the signal to the new run
+/// before its first wake-up. A start that meets a key taken meanwhile is a moved key.
+async fn start_with_signal(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    codec: Option<&dyn ValueCodec>,
+    prepared: &PreparedSignalOrStart,
+    deadline: WorkDeadline,
+) -> Result<SignalOrStartTry, SignalOrStartError> {
+    let applied = match apply_start_items_on_tx(
+        tx,
+        log,
+        std::slice::from_ref(&prepared.start),
+        StartMode::Fresh,
+        deadline,
+    )
+    .await
+    {
+        Ok(applied) => applied,
+        Err(StartWorkflowError::KeyConflict { .. }) => return Ok(SignalOrStartTry::KeyMoved),
+        Err(other) => return Err(SignalOrStartError::Start(other)),
+    };
+    let limit = match applied.answer.items.first() {
+        Some(StartWorkflowItemOutcome::Started { limit, .. }) => *limit,
+        Some(StartWorkflowItemOutcome::Replayed { .. }) => return Ok(SignalOrStartTry::KeyMoved),
+        None => {
+            return Err(BrokerError::HistoryReadContract(
+                "a single-item start produced no item outcome".to_owned(),
+            )
+            .into())
+        }
+    };
+    let outcome = apply_signal_locked_in_tx(tx, log, codec, &prepared.signal, deadline)
+        .await
+        .map_err(SignalOrStartError::Signal)?;
+    match outcome {
+        SignalApplyOutcome::Written(written) => Ok(SignalOrStartTry::Written(
+            SignalOrStartAnswer::StartedWithSignal {
+                workflow_run_id: prepared.start.workflow_run_id,
+                signal_seq: written.signal_seq,
+                limit,
+            },
+        )),
+        // The new run is unknown to every other transaction, so its first
+        // signal can only be written or refused for its own facts.
+        SignalApplyOutcome::Refused(refusal) => Ok(SignalOrStartTry::NothingWritten(Err(
+            SignalOrStartRefusal::Signal(refusal),
+        ))),
+        SignalApplyOutcome::DedupRowFound { .. } | SignalApplyOutcome::Absent(_) => {
+            Err(BrokerError::HistoryReadContract(format!(
+                "the new run {} met a signal row or no row in its own start transaction",
+                prepared.start.workflow_run_id
+            ))
+            .into())
+        }
+    }
+}

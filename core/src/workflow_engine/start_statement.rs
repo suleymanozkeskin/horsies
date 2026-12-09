@@ -695,10 +695,10 @@ struct PreparedInsertRow {
     disposition: StartLimitDisposition,
 }
 
-struct AppliedStartBatch {
-    answer: StartWorkflowBatchAnswer,
-    notice_routes: Vec<i32>,
-    state7_drained: usize,
+pub(crate) struct AppliedStartBatch {
+    pub(crate) answer: StartWorkflowBatchAnswer,
+    pub(crate) notice_routes: Vec<i32>,
+    pub(crate) state7_drained: usize,
 }
 
 async fn wait_for_replication_autocommit(
@@ -793,7 +793,7 @@ async fn start_items_in_tx(
     Ok(applied.answer)
 }
 
-async fn apply_start_items_on_tx(
+pub(crate) async fn apply_start_items_on_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     items: &[PreparedWorkflowStart],

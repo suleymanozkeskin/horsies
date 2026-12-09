@@ -1,0 +1,484 @@
+//! Signals of workflow runs.
+//!
+//! - [`send_signal`]: one signal to one run, in one transaction under the
+//!   run's exclusive lock: the dedup probe, the matching rule, the buffer
+//!   limit, the signal row, its inbox item and the wake.
+//! - [`request_end`]: the end request command. The end request is one signal
+//!   of the reserved name; a graph run refuses it with nothing written.
+//! - [`signal_or_start`]: signal the open run of a key, or start a run with the
+//!   key and the signal, in one transaction.
+//! - [`wait_for_reply`]: the caller's wait for the reply to a signal.
+//!
+//! Every write path takes its advisory locks before its first in-flight row,
+//! and a refusal writes nothing.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+mod apply;
+mod end_request;
+pub(crate) mod matching;
+mod replies;
+mod signal_or_start;
+pub(crate) mod target_run;
+#[cfg(test)]
+mod tests;
+
+use std::sync::Arc;
+
+use chrono::{DateTime, Utc};
+use uuid::Uuid;
+
+use crate::broker::core_rows::{checkout_batch, roll_back, StatementLog};
+use crate::broker::error::BrokerError;
+use crate::broker::owed_notices::NoticePump;
+use crate::broker::pools::OpenPools;
+use crate::broker::registries::RESERVED_END_REQUEST_SIGNAL;
+use crate::broker::workflow_reads::{WorkflowAbsenceReason, WorkflowRunLocation};
+use crate::core::defaults::{DEDUP_KEY_PLAIN_MAXIMUM, MATCH_KEY_PLAIN_MAXIMUM};
+use crate::core::history::identity::uuid7::is_client_uuid7;
+use crate::core::value_codec::{digest_plain_bytes, ValueCodec, ValueCodecError};
+use crate::db::{
+    CorePool, FailedTransactionOutcome, IsolationLevel, StatementFailure, WorkDeadline,
+};
+
+pub(crate) use apply::{apply_signal_locked_in_tx, SignalApplyOutcome, StoredSignalRequest};
+pub(crate) use end_request::{
+    decode_end_request_payload, request_end_locked_in_tx, EndRequestOutcome,
+};
+pub use end_request::{
+    request_end, validate_end_request, EndRequestAnswer, EndRequestCommand, EndRequestError,
+    EndRequestIssuer, EndRequestRefusal, EndRequestValidationError, EndRequested, EndRunCancelled,
+};
+pub(crate) use replies::{read_reply_fact_in_tx, ReplyFact};
+pub use replies::{
+    wait_for_reply, ReplyNotComingCause, ReplyWaitAnswer, ReplyWaitError, SentSignalRef,
+};
+pub use signal_or_start::{
+    prepare_signal_or_start, signal_or_start, PreparedSignalOrStart, SignalOrStartAnswer,
+    SignalOrStartError, SignalOrStartRefusal, SignalOrStartRequest,
+};
+pub(crate) use signal_or_start::{signal_or_start_in_tx, SignalOrStartTry};
+pub(crate) use target_run::{
+    lock_run_exclusive_in, lock_runs_in_key_order_in, workflow_run_leaves_in, RunLockMode,
+    WorkflowRunLeaves,
+};
+
+/// Upper bound of a signal name, in UTF-8 bytes (the registry's name bound).
+pub const SIGNAL_NAME_MAXIMUM: usize = 255;
+
+const DOMAIN_SIGNAL_DEDUP_KEY: &[u8] = b"horsies:0.9:signal:dedup_key";
+const DOMAIN_SIGNAL_REQUEST_ID: &[u8] = b"horsies:0.9:signal:request_id";
+const DOMAIN_SIGNAL_END_REQUEST: &[u8] = b"horsies:0.9:signal:end_request";
+const DOMAIN_SIGNAL_MATCH_KEY: &[u8] = b"horsies:0.9:signal:match_key";
+const DOMAIN_SIGNAL_PAYLOAD: &[u8] = b"horsies:0.9:signal:payload";
+
+/// The digest of a match key: a graph signal wait, a durable signal arrival and
+/// a sent signal all compare this digest, never the text.
+pub fn signal_match_key_digest(match_key: &str) -> Uuid {
+    digest_plain_bytes(DOMAIN_SIGNAL_MATCH_KEY, &[match_key.as_bytes()])
+}
+
+/// The digest of a plain canonical signal payload, made before the value codec.
+pub fn signal_payload_digest(plain_payload: &[u8]) -> Uuid {
+    digest_plain_bytes(DOMAIN_SIGNAL_PAYLOAD, &[plain_payload])
+}
+
+/// The dedup digest of a signal sent with a dedup key.
+fn dedup_key_digest(dedup_key: &str) -> Uuid {
+    digest_plain_bytes(DOMAIN_SIGNAL_DEDUP_KEY, &[dedup_key.as_bytes()])
+}
+
+/// The dedup digest of a signal sent with no dedup key: the digest of its request id.
+fn request_id_digest(request_id: Uuid) -> Uuid {
+    digest_plain_bytes(DOMAIN_SIGNAL_REQUEST_ID, &[request_id.as_bytes()])
+}
+
+/// The dedup digest of the end request of one run: one per run, in a domain of its own.
+pub(crate) fn end_request_dedup_digest(workflow_run_id: Uuid) -> Uuid {
+    digest_plain_bytes(DOMAIN_SIGNAL_END_REQUEST, &[workflow_run_id.as_bytes()])
+}
+
+// ---------------------------------------------------------------------------
+// Request types
+// ---------------------------------------------------------------------------
+
+/// The match key of a signal or of a signal member: a signal with a key reaches
+/// only a member with the same key; a signal with no key only a member with no key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SignalMatchKey {
+    NoKey,
+    Key(String),
+}
+
+/// What makes a signal's dedup digest: the caller's dedup key, or the request id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SignalDedup {
+    ByRequestId,
+    ByKey(String),
+}
+
+/// Who sent a signal: a caller, or a durable function run by a recorded call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignalSender {
+    Caller,
+    DurableRun {
+        workflow_run_id: Uuid,
+        step_seq: i32,
+    },
+}
+
+/// One signal send, as the caller gives it (unvalidated).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignalSendRequest {
+    pub target: WorkflowRunLocation,
+    /// The workflow name of the caller's typed ref; another run answers
+    /// [`SignalRefusal::RunOfAnotherDefinition`].
+    pub expected_workflow_name: String,
+    pub signal_name: String,
+    /// The plain canonical payload, before the value codec.
+    pub payload: Vec<u8>,
+    pub match_key: SignalMatchKey,
+    pub dedup: SignalDedup,
+    /// The client-made UUIDv7 of this request: a repeat finds its own row by it.
+    pub request_id: Uuid,
+}
+
+/// A match key with its digest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PreparedMatchKey {
+    NoKey,
+    Key { text: String, digest: Uuid },
+}
+
+impl PreparedMatchKey {
+    pub(crate) fn digest(&self) -> Option<Uuid> {
+        match self {
+            Self::NoKey => None,
+            Self::Key { digest, .. } => Some(*digest),
+        }
+    }
+}
+
+/// What the signal is: a user signal of a declared name, or the end request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SignalNameKind {
+    Declared(String),
+    EndRequest { reason: String },
+}
+
+/// A validated signal with its digests, ready for the send transaction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreparedSignal {
+    pub(crate) target: WorkflowRunLocation,
+    pub(crate) expected_workflow_name: Option<String>,
+    pub(crate) name: SignalNameKind,
+    pub(crate) payload_plain: Vec<u8>,
+    pub(crate) payload_digest: Uuid,
+    pub(crate) match_key: PreparedMatchKey,
+    pub(crate) dedup_digest: Uuid,
+    pub(crate) request_id: Uuid,
+    pub(crate) sender: SignalSender,
+}
+
+impl PreparedSignal {
+    pub fn target(&self) -> WorkflowRunLocation {
+        self.target
+    }
+
+    pub fn request_id(&self) -> Uuid {
+        self.request_id
+    }
+
+    pub fn dedup_digest(&self) -> Uuid {
+        self.dedup_digest
+    }
+}
+
+/// A signal request that the client boundary refuses before any database work.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SignalValidationError {
+    #[error("signal name of {bytes} bytes is outside 1..={SIGNAL_NAME_MAXIMUM} bytes")]
+    SignalNameLength { bytes: usize },
+    #[error("signal name `{RESERVED_END_REQUEST_SIGNAL}` is reserved for the end request")]
+    SignalNameReserved,
+    #[error("match key of {bytes} bytes is outside 1..={MATCH_KEY_PLAIN_MAXIMUM} bytes")]
+    MatchKeyLength { bytes: usize },
+    #[error("dedup key of {bytes} bytes is outside 1..={DEDUP_KEY_PLAIN_MAXIMUM} bytes")]
+    DedupKeyLength { bytes: usize },
+    #[error("request id {request_id} is not a client UUIDv7")]
+    RequestIdNotUuid7 { request_id: Uuid },
+}
+
+/// Validates one signal request and computes its digests. Pure.
+pub fn prepare_signal(
+    request: SignalSendRequest,
+    sender: SignalSender,
+) -> Result<PreparedSignal, SignalValidationError> {
+    validate_signal_name(&request.signal_name)?;
+    if !is_client_uuid7(request.request_id) {
+        return Err(SignalValidationError::RequestIdNotUuid7 {
+            request_id: request.request_id,
+        });
+    }
+    let match_key = prepare_match_key(request.match_key)?;
+    let dedup_digest = match &request.dedup {
+        SignalDedup::ByRequestId => request_id_digest(request.request_id),
+        SignalDedup::ByKey(key) => {
+            validate_text_bound(key.len(), DEDUP_KEY_PLAIN_MAXIMUM)
+                .map_err(|bytes| SignalValidationError::DedupKeyLength { bytes })?;
+            dedup_key_digest(key)
+        }
+    };
+    Ok(PreparedSignal {
+        target: request.target,
+        expected_workflow_name: Some(request.expected_workflow_name),
+        name: SignalNameKind::Declared(request.signal_name),
+        payload_digest: signal_payload_digest(&request.payload),
+        payload_plain: request.payload,
+        match_key,
+        dedup_digest,
+        request_id: request.request_id,
+        sender,
+    })
+}
+
+fn validate_signal_name(name: &str) -> Result<(), SignalValidationError> {
+    validate_text_bound(name.len(), SIGNAL_NAME_MAXIMUM)
+        .map_err(|bytes| SignalValidationError::SignalNameLength { bytes })?;
+    if name == RESERVED_END_REQUEST_SIGNAL {
+        return Err(SignalValidationError::SignalNameReserved);
+    }
+    Ok(())
+}
+
+/// Validates and digests a match key. Pure.
+pub(crate) fn prepare_match_key(
+    match_key: SignalMatchKey,
+) -> Result<PreparedMatchKey, SignalValidationError> {
+    match match_key {
+        SignalMatchKey::NoKey => Ok(PreparedMatchKey::NoKey),
+        SignalMatchKey::Key(text) => {
+            validate_text_bound(text.len(), MATCH_KEY_PLAIN_MAXIMUM)
+                .map_err(|bytes| SignalValidationError::MatchKeyLength { bytes })?;
+            let digest = signal_match_key_digest(&text);
+            Ok(PreparedMatchKey::Key { text, digest })
+        }
+    }
+}
+
+/// `Ok` when `bytes` is in `1..=maximum`, else the length.
+fn validate_text_bound(bytes: usize, maximum: usize) -> Result<(), usize> {
+    if (1..=maximum).contains(&bytes) {
+        Ok(())
+    } else {
+        Err(bytes)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Answers and refusals
+// ---------------------------------------------------------------------------
+
+/// The first answer of an accepted signal (`horsies_workflow_run_signals.accept_answer`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum SignalDelivery {
+    /// The matching gave the signal an open wait.
+    Delivered,
+    /// No open wait took it: it waits in the run's buffer.
+    Buffered,
+}
+
+impl SignalDelivery {
+    pub const fn to_db_code(self) -> i16 {
+        match self {
+            Self::Delivered => 1,
+            Self::Buffered => 2,
+        }
+    }
+
+    pub const fn from_db_code(code: i16) -> Option<Self> {
+        match code {
+            1 => Some(Self::Delivered),
+            2 => Some(Self::Buffered),
+            _ => None,
+        }
+    }
+}
+
+/// The answer of a signal send.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum SignalSendAnswer {
+    /// This send wrote the signal. `buffered`: the signals of this name that
+    /// the matching leaves without a wait after this one, this one counted.
+    Accepted {
+        signal_seq: i64,
+        delivery: SignalDelivery,
+        buffered: u32,
+    },
+    /// A repeat of this request found its own row: the first answer.
+    AlreadyApplied {
+        signal_seq: i64,
+        delivery: SignalDelivery,
+    },
+    /// Another request with this dedup key, name, match key and payload was accepted first.
+    Duplicate { signal_seq: i64 },
+}
+
+/// A signal send that the run refuses; nothing is written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum SignalRefusal {
+    /// The run is ending: no wait can take a new signal.
+    RunEnding,
+    /// The run has ended.
+    RunEnded,
+    /// The run is a run of another workflow than the caller's ref names.
+    RunOfAnotherDefinition,
+    /// The run's workflow declares no signal of this name.
+    NotDeclared,
+    /// The signals of this name that the matching leaves without a wait would pass the buffer limit.
+    BufferFull { buffer_limit: u32 },
+    /// Another request with this dedup key and another name, match key or payload was accepted first.
+    DedupKeyConflict { first_sent_at: DateTime<Utc> },
+    /// The stored payload passes the registered stored value limit.
+    PayloadOverLimit {
+        stored_bytes: usize,
+        limit_bytes: usize,
+    },
+}
+
+/// Why a signal send did not answer.
+#[derive(Debug, thiserror::Error)]
+pub enum SignalSendError {
+    #[error("signal refused: {0:?}")]
+    Refused(SignalRefusal),
+    #[error("signal target is absent: {0:?}")]
+    Absent(WorkflowAbsenceReason),
+    #[error("signal payload or match key could not be encoded: {0}")]
+    NotEncodable(ValueCodecError),
+    #[error("cluster settings are not registered in horsies_cluster_settings")]
+    ClusterSettingsNotRegistered,
+    #[error("commit reply for `{statement}` was lost; repeat with the same request id: {source}")]
+    OutcomeUnknown {
+        statement: &'static str,
+        source: StatementFailure,
+    },
+    #[error(transparent)]
+    Broker(#[from] BrokerError),
+}
+
+impl From<crate::broker::core_rows::RowDecodeError> for SignalSendError {
+    fn from(error: crate::broker::core_rows::RowDecodeError) -> Self {
+        Self::Broker(BrokerError::from(error))
+    }
+}
+
+impl From<StatementFailure> for SignalSendError {
+    fn from(failure: StatementFailure) -> Self {
+        Self::Broker(BrokerError::from(failure))
+    }
+}
+
+/// Classifies one dedup row found for a user signal. Pure.
+pub(crate) fn classify_found_signal(
+    prepared: &PreparedSignal,
+    stored: &StoredSignalRequest,
+    signal_name_id: Option<i32>,
+) -> Result<SignalSendAnswer, SignalRefusal> {
+    if stored.request_id == prepared.request_id {
+        return Ok(SignalSendAnswer::AlreadyApplied {
+            signal_seq: stored.signal_seq,
+            delivery: stored.delivery,
+        });
+    }
+    let same_request_shape = Some(stored.signal_name_id) == signal_name_id
+        && stored.match_key_digest == prepared.match_key.digest()
+        && stored.payload_digest == prepared.payload_digest;
+    if same_request_shape {
+        Ok(SignalSendAnswer::Duplicate {
+            signal_seq: stored.signal_seq,
+        })
+    } else {
+        Err(SignalRefusal::DedupKeyConflict {
+            first_sent_at: stored.arrived_at,
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The caller's send
+// ---------------------------------------------------------------------------
+
+/// Sends one prepared signal in one synchronous transaction.
+///
+/// Locks: the target run's lock X, then its rows. Writes on acceptance: the
+/// signal row and its feed event, the inbox item, the wake. A refusal, a
+/// duplicate and a repeat write nothing (their answer waits for replication).
+pub async fn send_signal(
+    pool: &CorePool,
+    log: StatementLog,
+    notice_pump: Option<&Arc<OpenPools>>,
+    codec: Option<&dyn ValueCodec>,
+    prepared: &PreparedSignal,
+) -> Result<SignalSendAnswer, SignalSendError> {
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, target_run::lock_statement(), deadline).await?;
+    let mut tx = conn
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+    lock_run_exclusive_in(&mut tx, log, prepared.target.workflow_run_id, deadline).await?;
+    let outcome = apply_signal_locked_in_tx(&mut tx, log, codec, prepared, deadline).await?;
+    let answer = match outcome {
+        SignalApplyOutcome::Written(written) => {
+            commit_signal_tx(tx, deadline).await?;
+            poke_notices(notice_pump);
+            return Ok(SignalSendAnswer::Accepted {
+                signal_seq: written.signal_seq,
+                delivery: written.delivery,
+                buffered: written.buffered,
+            });
+        }
+        SignalApplyOutcome::DedupRowFound {
+            stored,
+            signal_name_id,
+        } => classify_found_signal(prepared, &stored, signal_name_id),
+        SignalApplyOutcome::Refused(refusal) => Err(refusal),
+        SignalApplyOutcome::Absent(reason) => {
+            roll_back(tx, deadline).await?;
+            return Err(SignalSendError::Absent(reason));
+        }
+    };
+    roll_back(tx, deadline).await?;
+    apply::wait_for_replication(&mut conn, log, deadline).await?;
+    answer.map_err(SignalSendError::Refused)
+}
+
+/// Commits a signal transaction; a lost commit reply is [`SignalSendError::OutcomeUnknown`].
+pub(crate) async fn commit_signal_tx(
+    tx: crate::db::Transaction<'_>,
+    deadline: WorkDeadline,
+) -> Result<(), SignalSendError> {
+    match tx.commit(deadline).await {
+        Ok(()) => Ok(()),
+        Err(failure) => match FailedTransactionOutcome::of(&failure) {
+            FailedTransactionOutcome::Unknown => Err(SignalSendError::OutcomeUnknown {
+                statement: failure.statement(),
+                source: failure,
+            }),
+            FailedTransactionOutcome::NotCommitted => Err(SignalSendError::from(failure)),
+        },
+    }
+}
+
+pub(crate) fn poke_notices(notice_pump: Option<&Arc<OpenPools>>) {
+    if let Some(open_pools) = notice_pump {
+        NoticePump::poke(open_pools);
+    }
+}

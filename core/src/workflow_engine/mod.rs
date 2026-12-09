@@ -4,6 +4,7 @@
 // pub mod lifecycle;
 
 pub mod args_merge;
+pub mod change_waiters;
 pub mod durable;
 pub mod engine;
 pub mod error;
@@ -11,6 +12,7 @@ pub mod graph_runtime;
 #[cfg(test)]
 mod port_tests;
 pub mod query;
+pub mod signals;
 pub mod spec_data;
 pub mod start;
 pub(crate) mod start_fingerprint;

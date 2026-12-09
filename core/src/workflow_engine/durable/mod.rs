@@ -22,8 +22,10 @@
 pub mod database_step;
 pub mod frontier;
 pub mod inline_step;
+pub mod recorded_calls;
 pub mod replay;
 pub mod segments;
+pub mod waits;
 
 #[cfg(test)]
 mod tests;
@@ -484,6 +486,8 @@ pub enum DurableBodyResult {
     },
     /// Workflow explicitly yielded its seat back to the immediate queue.
     Yield,
+    /// The code ends its run cancelled after a wait took the run's end request.
+    CancelledByEndRequest(crate::workflow_engine::signals::EndRunCancelled),
 }
 
 /// Top-level result produced by [`run_durable_wake_up`].
@@ -501,6 +505,10 @@ pub enum DurableTurnOutcome {
         steps_recorded: i32,
     },
     Failed {
+        steps_recorded: i32,
+    },
+    /// The run ended cancelled by its code after an end request.
+    Cancelled {
         steps_recorded: i32,
     },
     Ending {

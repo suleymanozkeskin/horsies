@@ -44,6 +44,7 @@ use crate::worker::retry::{
     admit_retry, evaluate_retry_config, read_stored_options, RetryAdmission, RetryConfigDecision,
     RECLAIM_FLOOR,
 };
+use crate::workflow_engine::change_waiters::{run_change_waiter_pass, ChangeWaiterPassReport};
 
 pub(crate) mod early_coverage;
 pub(crate) mod failure_log;
@@ -593,6 +594,7 @@ pub struct ReaperPassOptions {
     pub run_partition_maintenance: bool,
     pub run_same_db_relay: bool,
     pub relay_batch: usize,
+    pub run_change_waiter_pass: bool,
     pub coverage: CoverageOptions,
     pub close: CloseOptions,
     pub drop: DropOptions,
@@ -619,6 +621,7 @@ impl Default for ReaperPassOptions {
             run_partition_maintenance: true,
             run_same_db_relay: true,
             relay_batch: RELAY_BATCH,
+            run_change_waiter_pass: true,
             coverage: CoverageOptions::default(),
             close: CloseOptions::default(),
             drop: DropOptions::default(),
@@ -641,6 +644,7 @@ pub struct ReaperPassReport {
     pub partition_maintenance: Option<MaintenancePassReport>,
     pub operational_sweep: OperationalSweepReport,
     pub relay: Option<RelayPassReport>,
+    pub change_waiter_pass: Option<ChangeWaiterPassReport>,
 }
 
 /// Errors produced by [`run_reaper_pass`].
@@ -666,6 +670,7 @@ pub enum ReaperPassError {
 /// 7. Partition maintenance (`run_partition_maintenance_pass`) when enabled
 /// 8. Operational table retention sweeps ([`sweep_operational_tables`])
 /// 9. Bounded same-DB held caller-command relay ([`relay_same_db_commands`]) when enabled
+/// 10. One bounded change-waiter pass ([`run_change_waiter_pass`]) when enabled
 #[allow(clippy::too_many_arguments)]
 pub async fn run_reaper_pass(
     main_pool: &CorePool,
@@ -737,6 +742,11 @@ pub async fn run_reaper_pass(
     } else {
         None
     };
+    let change_waiter_pass = if options.run_change_waiter_pass {
+        Some(run_change_waiter_pass(main_pool, log).await?)
+    } else {
+        None
+    };
 
     Ok(ReaperPassReport {
         declared_dead,
@@ -750,6 +760,7 @@ pub async fn run_reaper_pass(
         partition_maintenance,
         operational_sweep,
         relay,
+        change_waiter_pass,
     })
 }
 

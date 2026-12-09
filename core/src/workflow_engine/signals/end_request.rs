@@ -1,0 +1,669 @@
+//! The end request command: it asks the code of a durable function run to end
+//! its run. One transaction under the run row and lock X(R): the command id
+//! probe, the compare-and-swap that writes the end window, the end request
+//! signal through the send path, the operator command row (kind 11) and the
+//! wake. A graph run refuses it with nothing written.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::broker::core_rows::{
+    checkout_batch, column, first_row, query_in, query_unnamed_in, roll_back, RowDecodeError,
+    StatementLog,
+};
+use crate::broker::error::BrokerError;
+use crate::broker::pools::OpenPools;
+use crate::broker::registries::WorkflowForm;
+use crate::broker::workflow_reads::{WorkflowAbsenceReason, WorkflowRunLocation};
+use crate::catalog::WorkflowRunState;
+use crate::core::defaults::{MAX_CLIENT_CLOCK_SKEW_SECS, OPERATOR_REASON_MAXIMUM};
+use crate::core::history::identity::uuid7::is_client_uuid7;
+use crate::core::value_codec::ValueCodec;
+use crate::db::{
+    CorePool, FailedTransactionOutcome, IsolationLevel, ParameterType, StatementFailure,
+    Transaction, TypedStatement, WorkDeadline,
+};
+use crate::workflow_engine::signals::apply::{
+    apply_signal_locked_in_tx, wait_for_replication, SignalApplyOutcome,
+};
+use crate::workflow_engine::signals::target_run::{
+    lock_run_exclusive_in, read_target_run_facts_in, workflow_run_leaves_in, EndWindow, RunRowLock,
+    TargetRunFacts, WorkflowRunLeaves,
+};
+use crate::workflow_engine::signals::{
+    end_request_dedup_digest, poke_notices, signal_payload_digest, PreparedMatchKey,
+    PreparedSignal, SignalNameKind, SignalRefusal, SignalSendError, SignalSender,
+};
+
+/// `horsies_operator_commands.kind` of an end request.
+const END_REQUEST_COMMAND_KIND: i16 = 11;
+/// `horsies_sweep_marks.record_kind` of operator commands.
+const OPERATOR_COMMAND_SWEEP_MARK: i16 = 2;
+
+static PROBE_COMMAND_ID: TypedStatement = TypedStatement::new(
+    "end_request_probe_command_id",
+    "SELECT c.command_id, c.kind, c.subject_id, \
+            CASE WHEN m.deleted_below IS NOT NULL AND isfinite(m.deleted_below) \
+                 THEN m.deleted_below ELSE NULL END AS deleted_below, \
+            coalesce(horsies_uuid_time($1) - ($2::bigint * interval '1 second') \
+                     < m.deleted_below, false) AS lost_to_retention \
+     FROM (SELECT 1) AS _probe \
+     LEFT JOIN horsies_operator_commands c ON c.command_id = $1 \
+     LEFT JOIN horsies_sweep_marks m ON m.record_kind = $3",
+    &[
+        ParameterType::Uuid,
+        ParameterType::Int8,
+        ParameterType::Int2,
+    ],
+);
+
+static INSERT_END_REQUEST_COMMAND: TypedStatement = TypedStatement::new(
+    "end_request_insert_operator_command",
+    "INSERT INTO horsies_operator_commands ( \
+         command_id, subject_id, issued_by_run_id, applied_at, subject_number, \
+         issued_by_step_seq, kind, answer, answer_detail, operator_reason \
+     ) VALUES ($1, $2, $3, $4, NULL, $5, $6, 1::smallint, NULL, $7)",
+    &[
+        ParameterType::Uuid,
+        ParameterType::Uuid,
+        ParameterType::Uuid,
+        ParameterType::Timestamptz,
+        ParameterType::Int4,
+        ParameterType::Int2,
+        ParameterType::Text,
+    ],
+);
+
+static SET_LIMIT_WAITER_DEADLINE: TypedStatement = TypedStatement::new(
+    "end_request_set_limit_waiter_deadline",
+    "UPDATE horsies_wake_up_queue \
+     SET deadline = least(coalesce(deadline, $2), $2) \
+     WHERE workflow_run_id = $1 AND state = 6",
+    &[ParameterType::Uuid, ParameterType::Timestamptz],
+);
+
+/// Who issues an end request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndRequestIssuer {
+    /// An operator, through the app.
+    Operator,
+    /// A durable function run, by a recorded command (its step).
+    DurableRun {
+        workflow_run_id: Uuid,
+        step_seq: i32,
+    },
+    /// A task body, through its no-wait app.
+    TaskRun { task_run_id: Uuid },
+}
+
+/// One end request command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EndRequestCommand {
+    pub target: WorkflowRunLocation,
+    /// The end window: above 0, no maximum.
+    pub window: Duration,
+    /// A client-made UUIDv7, or the engine-made id of a recorded command.
+    pub command_id: Uuid,
+    /// 1 to 1,024 bytes.
+    pub operator_reason: String,
+    pub issuer: EndRequestIssuer,
+}
+
+/// The answer of an end request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum EndRequestAnswer {
+    /// This command set the end window and sent the end request signal.
+    Recorded { window_ends_at: DateTime<Utc> },
+    /// The run had an end request already; nothing was written (the earlier window stays).
+    AlreadyRequested { window_ends_at: DateTime<Utc> },
+    /// A repeat of this command id found its own row.
+    AlreadyApplied { window_ends_at: DateTime<Utc> },
+}
+
+/// An end request that the run refuses; nothing is written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum EndRequestRefusal {
+    /// A graph run takes no end request (a graph's graceful stop is a cancel).
+    GraphRunRefusesEndRequest,
+    /// The run is paused, quarantined or ending.
+    NotAllowedInState { state: WorkflowRunState },
+    /// The run has ended.
+    RunAlreadyEnded { state: WorkflowRunState },
+    /// A run's recorded command named the run itself.
+    CommandOnOwnRun,
+    /// No row of this command id, and the sweep may have deleted it.
+    RequestRecordLostToRetention {
+        deleted_below: Option<DateTime<Utc>>,
+    },
+}
+
+/// An end request command that the client boundary refuses.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum EndRequestValidationError {
+    #[error("end window must be above 0")]
+    WindowNotPositive,
+    #[error("end window of {window:?} passes the representable time")]
+    WindowNotRepresentable { window: Duration },
+    #[error("operator reason of {bytes} bytes is outside 1..={OPERATOR_REASON_MAXIMUM}")]
+    ReasonLength { bytes: usize },
+    #[error("command id {command_id} is not a client UUIDv7")]
+    CommandIdNotUuid7 { command_id: Uuid },
+}
+
+/// Why an end request did not answer.
+#[derive(Debug, thiserror::Error)]
+pub enum EndRequestError {
+    #[error("end request refused: {0:?}")]
+    Refused(EndRequestRefusal),
+    #[error("end request target is absent: {0:?}")]
+    Absent(WorkflowAbsenceReason),
+    #[error(transparent)]
+    Invalid(#[from] EndRequestValidationError),
+    #[error("command id {command_id} names kind {stored_kind} of subject {stored_subject:?}")]
+    CommandIdReused {
+        command_id: Uuid,
+        stored_kind: i16,
+        stored_subject: Option<Uuid>,
+    },
+    #[error("the reserved end request signal is not registered for workflow {workflow_name}")]
+    ReservedSignalNotRegistered { workflow_name: String },
+    #[error("the end request signal was refused by the send path: {0:?}")]
+    SignalRefused(SignalRefusal),
+    #[error(transparent)]
+    Signal(SignalSendError),
+    #[error("commit reply for `{statement}` was lost; repeat with the same command id: {source}")]
+    OutcomeUnknown {
+        statement: &'static str,
+        source: StatementFailure,
+    },
+    #[error(transparent)]
+    Broker(#[from] BrokerError),
+}
+
+impl From<crate::broker::core_rows::RowDecodeError> for EndRequestError {
+    fn from(error: crate::broker::core_rows::RowDecodeError) -> Self {
+        Self::Broker(BrokerError::from(error))
+    }
+}
+
+impl From<StatementFailure> for EndRequestError {
+    fn from(failure: StatementFailure) -> Self {
+        Self::Broker(BrokerError::from(failure))
+    }
+}
+
+/// The received end request, as a wait answers it: who asked, when, and the
+/// time at which the engine ends the run cancelled when the code has not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EndRequested {
+    pub requested_at: DateTime<Utc>,
+    pub window_ends_at: DateTime<Utc>,
+    pub command_id: Uuid,
+    pub reason: String,
+}
+
+impl EndRequested {
+    /// The cancelled end that the code returns after it took the end request.
+    pub fn end_run_cancelled(&self) -> EndRunCancelled {
+        EndRunCancelled {
+            command_id: self.command_id,
+        }
+    }
+}
+
+/// The return value that ends a durable function run cancelled by its code,
+/// after a wait took the run's end request. Only [`EndRequested::end_run_cancelled`] makes one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EndRunCancelled {
+    command_id: Uuid,
+}
+
+impl EndRunCancelled {
+    /// The command id of the end request that the code accepted.
+    pub fn command_id(&self) -> Uuid {
+        self.command_id
+    }
+}
+
+/// The canonical plain payload of the end request signal.
+#[derive(Debug, Serialize, Deserialize)]
+struct EndRequestPayload {
+    command_id: Uuid,
+    reason: String,
+    requested_at_micros: i64,
+    window_ends_at_micros: i64,
+}
+
+fn encode_end_request_payload(requested: &EndRequested) -> Result<Vec<u8>, BrokerError> {
+    let payload = EndRequestPayload {
+        command_id: requested.command_id,
+        reason: requested.reason.clone(),
+        requested_at_micros: requested.requested_at.timestamp_micros(),
+        window_ends_at_micros: requested.window_ends_at.timestamp_micros(),
+    };
+    serde_json::to_vec(&payload).map_err(|err| {
+        BrokerError::HistoryReadContract(format!("end request payload did not encode: {err}"))
+    })
+}
+
+/// Decodes the plain payload of an end request signal.
+pub(crate) fn decode_end_request_payload(plain: &[u8]) -> Result<EndRequested, String> {
+    let payload: EndRequestPayload =
+        serde_json::from_slice(plain).map_err(|err| format!("end request payload: {err}"))?;
+    let at = |micros: i64| {
+        DateTime::<Utc>::from_timestamp_micros(micros)
+            .ok_or_else(|| format!("end request time {micros} is out of range"))
+    };
+    Ok(EndRequested {
+        requested_at: at(payload.requested_at_micros)?,
+        window_ends_at: at(payload.window_ends_at_micros)?,
+        command_id: payload.command_id,
+        reason: payload.reason,
+    })
+}
+
+/// Validates an end request command. Pure.
+pub fn validate_end_request(command: &EndRequestCommand) -> Result<(), EndRequestValidationError> {
+    if command.window.is_zero() {
+        return Err(EndRequestValidationError::WindowNotPositive);
+    }
+    if chrono::Duration::from_std(command.window).is_err() {
+        return Err(EndRequestValidationError::WindowNotRepresentable {
+            window: command.window,
+        });
+    }
+    let bytes = command.operator_reason.len();
+    if !(1..=OPERATOR_REASON_MAXIMUM).contains(&bytes) {
+        return Err(EndRequestValidationError::ReasonLength { bytes });
+    }
+    let needs_client_id = match command.issuer {
+        EndRequestIssuer::Operator | EndRequestIssuer::TaskRun { .. } => true,
+        EndRequestIssuer::DurableRun { .. } => false,
+    };
+    if needs_client_id && !is_client_uuid7(command.command_id) {
+        return Err(EndRequestValidationError::CommandIdNotUuid7 {
+            command_id: command.command_id,
+        });
+    }
+    Ok(())
+}
+
+/// Requests the end of a durable function run, in one synchronous transaction.
+pub async fn request_end(
+    pool: &CorePool,
+    log: StatementLog,
+    notice_pump: Option<&Arc<OpenPools>>,
+    codec: Option<&dyn ValueCodec>,
+    command: &EndRequestCommand,
+) -> Result<EndRequestAnswer, EndRequestError> {
+    validate_end_request(command)?;
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, &PROBE_COMMAND_ID, deadline).await?;
+    let mut tx = conn
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+    let outcome = request_end_locked_in_tx(&mut tx, log, codec, command, deadline).await?;
+    match outcome {
+        EndRequestOutcome::Recorded { window_ends_at } => {
+            commit_end_request(tx, deadline).await?;
+            poke_notices(notice_pump);
+            Ok(EndRequestAnswer::Recorded { window_ends_at })
+        }
+        EndRequestOutcome::NothingWritten(answer) => {
+            roll_back(tx, deadline).await?;
+            wait_for_replication(&mut conn, log, deadline).await?;
+            answer
+        }
+    }
+}
+
+async fn commit_end_request(
+    tx: Transaction<'_>,
+    deadline: WorkDeadline,
+) -> Result<(), EndRequestError> {
+    match tx.commit(deadline).await {
+        Ok(()) => Ok(()),
+        Err(failure) => match FailedTransactionOutcome::of(&failure) {
+            FailedTransactionOutcome::Unknown => Err(EndRequestError::OutcomeUnknown {
+                statement: failure.statement(),
+                source: failure,
+            }),
+            FailedTransactionOutcome::NotCommitted => Err(EndRequestError::from(failure)),
+        },
+    }
+}
+
+/// What the locked end request did.
+#[derive(Debug)]
+pub(crate) enum EndRequestOutcome {
+    /// Written: the caller commits.
+    Recorded { window_ends_at: DateTime<Utc> },
+    /// Nothing written: the caller rolls back and gives this answer.
+    NothingWritten(Result<EndRequestAnswer, EndRequestError>),
+}
+
+/// The end request body: the run row lock, lock X(R), the probe, the CAS, the
+/// signal, the command row. The caller owns the transaction.
+pub(crate) async fn request_end_locked_in_tx(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    codec: Option<&dyn ValueCodec>,
+    command: &EndRequestCommand,
+    deadline: WorkDeadline,
+) -> Result<EndRequestOutcome, EndRequestError> {
+    let refuse = |refusal| {
+        Ok(EndRequestOutcome::NothingWritten(Err(
+            EndRequestError::Refused(refusal),
+        )))
+    };
+    let (leaves, facts) = match read_and_lock_target(tx, log, command.target, deadline).await? {
+        Ok(found) => found,
+        Err(reason) => {
+            return Ok(EndRequestOutcome::NothingWritten(Err(
+                EndRequestError::Absent(reason),
+            )));
+        }
+    };
+    match probe_command_id(tx, log, command, deadline).await? {
+        CommandProbe::NotRecorded => {}
+        CommandProbe::AlreadyApplied => {
+            let answer = match facts.end_window {
+                EndWindow::EndsAt(window_ends_at) => {
+                    Ok(EndRequestAnswer::AlreadyApplied { window_ends_at })
+                }
+                EndWindow::NotRequested => Err(EndRequestError::Broker(
+                    BrokerError::HistoryReadContract(format!(
+                        "end request command {} applied but the run has no end window",
+                        command.command_id
+                    )),
+                )),
+            };
+            return Ok(EndRequestOutcome::NothingWritten(answer));
+        }
+        CommandProbe::LostToRetention { deleted_below } => {
+            return refuse(EndRequestRefusal::RequestRecordLostToRetention { deleted_below });
+        }
+    }
+    if let Some(refusal) = static_refusal(command, &facts) {
+        return refuse(refusal);
+    }
+    if let EndWindow::EndsAt(window_ends_at) = facts.end_window {
+        return Ok(EndRequestOutcome::NothingWritten(Ok(
+            EndRequestAnswer::AlreadyRequested { window_ends_at },
+        )));
+    }
+    let requested = write_end_window(tx, log, &leaves, command, deadline).await?;
+    send_end_request_signal(tx, log, codec, command, &facts, &requested, deadline).await?;
+    insert_command_row(tx, log, command, requested.requested_at, deadline).await?;
+    let limit_waiter = SET_LIMIT_WAITER_DEADLINE
+        .bind()
+        .value(&command.target.workflow_run_id)
+        .value(&requested.window_ends_at)
+        .finish();
+    let _waiting_entries = query_in(tx, log, &limit_waiter, deadline).await?;
+    Ok(EndRequestOutcome::Recorded {
+        window_ends_at: requested.window_ends_at,
+    })
+}
+
+async fn read_and_lock_target(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    location: WorkflowRunLocation,
+    deadline: WorkDeadline,
+) -> Result<Result<(WorkflowRunLeaves, TargetRunFacts), WorkflowAbsenceReason>, EndRequestError> {
+    let Some(leaves) = workflow_run_leaves_in(tx, log, location, deadline).await? else {
+        return Ok(Err(WorkflowAbsenceReason::RunDroppedByRetention));
+    };
+    let facts =
+        read_target_run_facts_in(tx, log, &leaves, location, RunRowLock::ForUpdate, deadline)
+            .await?;
+    let Some(facts) = facts else {
+        return Ok(Err(WorkflowAbsenceReason::RunNotFound));
+    };
+    lock_run_exclusive_in(tx, log, location.workflow_run_id, deadline).await?;
+    Ok(Ok((leaves, facts)))
+}
+
+/// The refusals that the run's form, state and the issuer give. Pure.
+fn static_refusal(
+    command: &EndRequestCommand,
+    facts: &TargetRunFacts,
+) -> Option<EndRequestRefusal> {
+    if let EndRequestIssuer::DurableRun {
+        workflow_run_id, ..
+    } = command.issuer
+    {
+        if workflow_run_id == command.target.workflow_run_id {
+            return Some(EndRequestRefusal::CommandOnOwnRun);
+        }
+    }
+    match facts.form {
+        WorkflowForm::Graph => return Some(EndRequestRefusal::GraphRunRefusesEndRequest),
+        WorkflowForm::DurableFunction => {}
+    }
+    match facts.state {
+        WorkflowRunState::Active => None,
+        WorkflowRunState::Paused
+        | WorkflowRunState::Quarantined
+        | WorkflowRunState::Ending
+        | WorkflowRunState::QuarantinedWhileEnding
+        | WorkflowRunState::QuarantinedWhilePaused => {
+            Some(EndRequestRefusal::NotAllowedInState { state: facts.state })
+        }
+        WorkflowRunState::Completed
+        | WorkflowRunState::Failed
+        | WorkflowRunState::Cancelled
+        | WorkflowRunState::Expired => {
+            Some(EndRequestRefusal::RunAlreadyEnded { state: facts.state })
+        }
+    }
+}
+
+enum CommandProbe {
+    NotRecorded,
+    AlreadyApplied,
+    LostToRetention {
+        deleted_below: Option<DateTime<Utc>>,
+    },
+}
+
+async fn probe_command_id(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    command: &EndRequestCommand,
+    deadline: WorkDeadline,
+) -> Result<CommandProbe, EndRequestError> {
+    let skew_secs = i64::try_from(MAX_CLIENT_CLOCK_SKEW_SECS).unwrap_or(i64::MAX);
+    let statement = PROBE_COMMAND_ID
+        .bind()
+        .value(&command.command_id)
+        .value(&skew_secs)
+        .value(&OPERATOR_COMMAND_SWEEP_MARK)
+        .finish();
+    let rows = query_in(tx, log, &statement, deadline).await?;
+    let row = first_row(rows)
+        .ok_or(RowDecodeError::NoRow {
+            statement: PROBE_COMMAND_ID.name(),
+        })
+        .map_err(BrokerError::from)?;
+    let found: Option<Uuid> = column(&row, &PROBE_COMMAND_ID, "command_id")?;
+    if found.is_some() {
+        let stored_kind: i16 = column(&row, &PROBE_COMMAND_ID, "kind")?;
+        let stored_subject: Option<Uuid> = column(&row, &PROBE_COMMAND_ID, "subject_id")?;
+        if stored_kind != END_REQUEST_COMMAND_KIND
+            || stored_subject != Some(command.target.workflow_run_id)
+        {
+            return Err(EndRequestError::CommandIdReused {
+                command_id: command.command_id,
+                stored_kind,
+                stored_subject,
+            });
+        }
+        return Ok(CommandProbe::AlreadyApplied);
+    }
+    if column::<bool>(&row, &PROBE_COMMAND_ID, "lost_to_retention")? {
+        return Ok(CommandProbe::LostToRetention {
+            deleted_below: column(&row, &PROBE_COMMAND_ID, "deleted_below")?,
+        });
+    }
+    Ok(CommandProbe::NotRecorded)
+}
+
+/// The compare-and-swap that writes the end window (state 1, no window yet).
+async fn write_end_window(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    leaves: &WorkflowRunLeaves,
+    command: &EndRequestCommand,
+    deadline: WorkDeadline,
+) -> Result<EndRequested, EndRequestError> {
+    let window = chrono::Duration::from_std(command.window).map_err(|_| {
+        EndRequestValidationError::WindowNotRepresentable {
+            window: command.window,
+        }
+    })?;
+    let window_micros = window.num_microseconds().unwrap_or(i64::MAX);
+    let sql = format!(
+        "UPDATE {} SET end_window_ends_at = horsies_now() + $3 * interval '1 microsecond' \
+         WHERE id = $1 AND retention_class_id = $2 AND state = 1 AND end_window_ends_at IS NULL \
+         RETURNING horsies_now() AS requested_at, end_window_ends_at",
+        leaves.run
+    );
+    let rows = query_unnamed_in(
+        tx,
+        log,
+        "end_request_write_end_window",
+        &sql,
+        &[
+            ParameterType::Uuid,
+            ParameterType::Int2,
+            ParameterType::Int8,
+        ],
+        &[
+            &command.target.workflow_run_id,
+            &command.target.retention_class_id,
+            &window_micros,
+        ],
+        deadline,
+    )
+    .await?;
+    let row = first_row(rows).ok_or_else(|| {
+        BrokerError::HistoryReadContract(format!(
+            "end window CAS of run {} changed no row under its row lock",
+            command.target.workflow_run_id
+        ))
+    })?;
+    let column_of = |name: &'static str| {
+        row.try_get::<_, DateTime<Utc>>(name)
+            .map_err(|cause| RowDecodeError::Column {
+                statement: "end_request_write_end_window",
+                column: name,
+                cause,
+            })
+    };
+    Ok(EndRequested {
+        requested_at: column_of("requested_at").map_err(BrokerError::from)?,
+        window_ends_at: column_of("end_window_ends_at").map_err(BrokerError::from)?,
+        command_id: command.command_id,
+        reason: command.operator_reason.clone(),
+    })
+}
+
+/// Sends the end request signal through the send path (lock X is held).
+async fn send_end_request_signal(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    codec: Option<&dyn ValueCodec>,
+    command: &EndRequestCommand,
+    facts: &TargetRunFacts,
+    requested: &EndRequested,
+    deadline: WorkDeadline,
+) -> Result<(), EndRequestError> {
+    let payload = encode_end_request_payload(requested)?;
+    let sender = match command.issuer {
+        EndRequestIssuer::DurableRun {
+            workflow_run_id,
+            step_seq,
+        } => SignalSender::DurableRun {
+            workflow_run_id,
+            step_seq,
+        },
+        EndRequestIssuer::Operator | EndRequestIssuer::TaskRun { .. } => SignalSender::Caller,
+    };
+    let prepared = PreparedSignal {
+        target: command.target,
+        expected_workflow_name: None,
+        name: SignalNameKind::EndRequest {
+            reason: command.operator_reason.clone(),
+        },
+        payload_digest: signal_payload_digest(&payload),
+        payload_plain: payload,
+        match_key: PreparedMatchKey::NoKey,
+        dedup_digest: end_request_dedup_digest(command.target.workflow_run_id),
+        request_id: command.command_id,
+        sender,
+    };
+    let outcome = apply_signal_locked_in_tx(tx, log, codec, &prepared, deadline)
+        .await
+        .map_err(EndRequestError::Signal)?;
+    match outcome {
+        SignalApplyOutcome::Written(_) => Ok(()),
+        SignalApplyOutcome::Refused(SignalRefusal::NotDeclared) => {
+            Err(EndRequestError::ReservedSignalNotRegistered {
+                workflow_name: facts.workflow_name.clone(),
+            })
+        }
+        SignalApplyOutcome::Refused(refusal) => Err(EndRequestError::SignalRefused(refusal)),
+        SignalApplyOutcome::DedupRowFound { .. } => Err(EndRequestError::Broker(
+            BrokerError::HistoryReadContract(format!(
+                "run {} has an end request signal but no end window",
+                command.target.workflow_run_id
+            )),
+        )),
+        SignalApplyOutcome::Absent(reason) => Err(EndRequestError::Absent(reason)),
+    }
+}
+
+async fn insert_command_row(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    command: &EndRequestCommand,
+    applied_at: DateTime<Utc>,
+    deadline: WorkDeadline,
+) -> Result<(), EndRequestError> {
+    let (issued_by_run, issued_by_step): (Option<Uuid>, Option<i32>) = match command.issuer {
+        EndRequestIssuer::Operator => (None, None),
+        EndRequestIssuer::DurableRun {
+            workflow_run_id,
+            step_seq,
+        } => (Some(workflow_run_id), Some(step_seq)),
+        EndRequestIssuer::TaskRun { task_run_id } => (Some(task_run_id), None),
+    };
+    let statement = INSERT_END_REQUEST_COMMAND
+        .bind()
+        .value(&command.command_id)
+        .value(&command.target.workflow_run_id)
+        .value(&issued_by_run)
+        .value(&applied_at)
+        .value(&issued_by_step)
+        .value(&END_REQUEST_COMMAND_KIND)
+        .value(&command.operator_reason)
+        .finish();
+    let _inserted = query_in(tx, log, &statement, deadline).await?;
+    Ok(())
+}

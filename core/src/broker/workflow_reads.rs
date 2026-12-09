@@ -177,7 +177,7 @@ static ROLLBACK_SAVEPOINT_WF_LEAF_PROBE: SqlScript = SqlScript::new(
 // ---------------------------------------------------------------------------
 
 /// Monotonic absence classification for a workflow run lookup by ID.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum WorkflowAbsenceReason {
     /// No workflow run with this ID exists and its covering partition range is
     /// neither open nor retention-dropped.
@@ -970,6 +970,85 @@ pub async fn read_workflow_run(
         result_or_error,
         failure,
     }))
+}
+
+/// A workflow run found by its id: the id and the retention class that names its leaves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct WorkflowRunLocation {
+    pub workflow_run_id: Uuid,
+    pub retention_class_id: i16,
+}
+
+/// Finds the retention class of a workflow run by its id.
+///
+/// The class of a run never changes, so a write path may locate the run here
+/// and then re-read its row under its own locks. Reads only; writes nothing.
+/// Absence keeps the monotonic classification of [`read_workflow_run`].
+pub async fn locate_workflow_run(
+    pool: &CorePool,
+    log: StatementLog,
+    workflow_run_id: Uuid,
+) -> Result<WorkflowReadOutcome<WorkflowRunLocation>, WorkflowReadError> {
+    if !is_valid_workflow_uuid(workflow_run_id) {
+        return Ok(WorkflowReadOutcome::Absent(
+            WorkflowAbsenceReason::RunNotFound,
+        ));
+    }
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, &WORKFLOW_READS_CHECKOUT_TAG, deadline).await?;
+    let mut tx = conn
+        .begin(IsolationLevel::RepeatableRead, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+    let live_row = probe_wake_up_queue_in(&mut tx, log, workflow_run_id, deadline).await?;
+    let class_hint = live_row.as_ref().map(|(class_id, _)| *class_id);
+    let classes = load_workflow_classes_in(&mut tx, log, class_hint, deadline).await?;
+    let mut missing_leaf_classes: HashSet<i16> = HashSet::new();
+    let mut found_class: Option<i16> = None;
+    for (class_id, meta) in &classes {
+        let leaf_name =
+            retention_leaf_name("horsies_workflow_runs", workflow_run_id, *class_id, *meta)?;
+        let sql = build_workflow_run_exists_by_id_sql(&leaf_name);
+        let probe = query_leaf_with_savepoint(
+            &mut tx,
+            log,
+            "workflow_reads_locate_by_id",
+            &sql,
+            workflow_run_id,
+            *class_id,
+            deadline,
+        )
+        .await?;
+        match probe {
+            LeafProbe::MissingTable => {
+                missing_leaf_classes.insert(*class_id);
+            }
+            LeafProbe::Rows(rows) if rows.is_empty() => {}
+            LeafProbe::Rows(_) => {
+                found_class = Some(*class_id);
+                break;
+            }
+        }
+    }
+    roll_back(tx, deadline).await?;
+    match found_class {
+        Some(retention_class_id) => Ok(WorkflowReadOutcome::Found(WorkflowRunLocation {
+            workflow_run_id,
+            retention_class_id,
+        })),
+        None => {
+            let reason = classify_workflow_absence(
+                &mut conn,
+                log,
+                workflow_run_id,
+                class_hint,
+                &missing_leaf_classes,
+                deadline,
+            )
+            .await?;
+            Ok(WorkflowReadOutcome::Absent(reason))
+        }
+    }
 }
 
 /// Reads and `ValueCodec`-decodes the stored input payload of a workflow run.

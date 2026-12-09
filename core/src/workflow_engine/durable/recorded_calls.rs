@@ -1,0 +1,1034 @@
+//! Recorded calls of a durable function to other runs: a signal (step kind 16),
+//! signal or start (kind 12), the end request command (kind 7), and the reply
+//! to a received signal (kind 10).
+//!
+//! Each call records one step, written ended, in the frontier transaction that
+//! writes its effect: completed with its answer, or failed with its recorded
+//! refusal. The record and its effect commit together, synchronously (another
+//! caller can read and act on the effect), so a replay reads the record and
+//! never calls again.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::broker::core_rows::{
+    checkout_batch, first_row, query_in, query_unnamed_in, StatementLog,
+};
+use crate::broker::error::BrokerError;
+use crate::broker::workflow_reads::{WorkflowAbsenceReason, WorkflowRunLocation};
+use crate::core::history::identity::uuid7::{mint_engine_v8_id, uuid7_birth_at};
+use crate::core::value_codec::{encode_stored_bytes, CodecContext, CodecRole};
+use crate::db::{IsolationLevel, ParameterType, Transaction, TypedStatement, WorkDeadline};
+use crate::worker::executor::protocol::WakeUpPhase;
+use crate::workflow_engine::args_merge::{decode_step_error_envelope, encode_step_error_envelope};
+use crate::workflow_engine::durable::frontier::DurableContext;
+use crate::workflow_engine::durable::replay::{
+    compute_durable_input_digest, RecordedStepOutcomeRow, RecordedStepRow, ReplayDecision,
+};
+use crate::workflow_engine::durable::waits::ReceivedSignal;
+use crate::workflow_engine::durable::{
+    lookup_error_code_id_in, DurableBodyError, DurableReplayOp, DurableStepKind,
+    DurableStepMetadata, DurableStepState,
+};
+use crate::workflow_engine::signals::target_run::{
+    arm_run_wake_in_tx, read_target_run_facts_in, workflow_run_leaves_in, RunRowLock,
+};
+use crate::workflow_engine::signals::{
+    apply_signal_locked_in_tx, classify_found_signal, prepare_signal, request_end_locked_in_tx,
+    EndRequestAnswer, EndRequestCommand, EndRequestError, EndRequestIssuer, EndRequestOutcome,
+    EndRequestRefusal, RunLockMode, SentSignalRef, SignalApplyOutcome, SignalRefusal,
+    SignalSendAnswer, SignalSendError, SignalSendRequest, SignalSender,
+};
+
+const DOMAIN_RECORDED_COMMAND_ID: &[u8] = b"horsies:0.9:recorded_command_id";
+
+static RECORDED_CALL_CHECKOUT: TypedStatement =
+    TypedStatement::new("durable_recorded_call_checkout", "SELECT 1", &[]);
+
+/// The recorded answer of a recorded signal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RecordedSignal {
+    /// The target took the signal (or an earlier request of the same dedup key);
+    /// `sent` names it for a reply wait.
+    Accepted {
+        answer: SignalSendAnswer,
+        sent: SentSignalRef,
+    },
+    /// The target refused the signal.
+    Refused(RecordedSignalRefusal),
+}
+
+/// A recorded signal refusal: a refusal that does not depend on the deployment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RecordedSignalRefusal {
+    Signal(SignalRefusal),
+    Absent(WorkflowAbsenceReason),
+}
+
+/// The recorded answer of a reply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RecordedReply {
+    Replied,
+    /// The signal had a reply already; the first reply stays.
+    AlreadyReplied {
+        replied_at_micros: i64,
+    },
+}
+
+/// The recorded answer of an end request command from this run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RecordedEndRequest {
+    Answered(EndRequestAnswer),
+    Refused(EndRequestRefusal),
+    Absent(WorkflowAbsenceReason),
+}
+
+/// The closed codes of recorded refusals (`horsies_error_codes`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RecordedRefusalCode {
+    SignalRefused,
+    SignalTargetAbsent,
+    SignalAlreadyReplied,
+    EndRequestRefused,
+    EndRequestTargetAbsent,
+}
+
+impl RecordedRefusalCode {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::SignalRefused => "RECORDED_SIGNAL_REFUSED",
+            Self::SignalTargetAbsent => "RECORDED_SIGNAL_TARGET_ABSENT",
+            Self::SignalAlreadyReplied => "SIGNAL_ALREADY_REPLIED",
+            Self::EndRequestRefused => "RECORDED_END_REQUEST_REFUSED",
+            Self::EndRequestTargetAbsent => "RECORDED_END_REQUEST_TARGET_ABSENT",
+        }
+    }
+}
+
+/// How a recorded step ended: its answer, or its refusal with its code.
+enum RecordedOutcome {
+    Completed(Vec<u8>),
+    Refused {
+        code: RecordedRefusalCode,
+        detail: Vec<u8>,
+    },
+}
+
+/// One recorded step row to write.
+struct RecordedStepWrite {
+    step_seq: i32,
+    kind: DurableStepKind,
+    target_workflow_run_id: Option<Uuid>,
+    input_digest: Uuid,
+    target_text: String,
+    now: DateTime<Utc>,
+    outcome: RecordedOutcome,
+}
+
+fn encode_record<T: Serialize>(value: &T) -> Result<Vec<u8>, DurableBodyError> {
+    serde_json::to_vec(value).map_err(|err| {
+        DurableBodyError::Broker(BrokerError::HistoryReadContract(format!(
+            "recorded call did not encode: {err}"
+        )))
+    })
+}
+
+fn decode_record<T: for<'de> Deserialize<'de>>(
+    step_seq: i32,
+    bytes: &[u8],
+) -> Result<T, DurableBodyError> {
+    serde_json::from_slice(bytes).map_err(|err| DurableBodyError::Quarantine {
+        reason: crate::catalog::QuarantineReason::RecordUnreadable,
+        detail: format!("recorded call step {step_seq} did not decode: {err}"),
+    })
+}
+
+impl DurableContext {
+    /// The recorded step of a call: replayed, or a new step number.
+    fn recorded_call(
+        &mut self,
+        kind: DurableStepKind,
+        target_text: &str,
+        input_digest: Uuid,
+    ) -> Result<ReplayDecision, DurableBodyError> {
+        self.advance_cursor(&DurableReplayOp::RecordedCall {
+            kind,
+            target: target_text.to_owned(),
+            input_digest: Some(input_digest),
+        })
+    }
+
+    /// The stored record of an ended recorded step: its answer bytes, or its refusal detail.
+    fn replayed_record(&self, row: &RecordedStepRow) -> Result<Vec<u8>, DurableBodyError> {
+        let raw =
+            self.cursor
+                .raw_outcome(row.step_seq)
+                .ok_or_else(|| DurableBodyError::Quarantine {
+                    reason: crate::catalog::QuarantineReason::RecordUnreadable,
+                    detail: format!("recorded call step {} has no outcome row", row.step_seq),
+                })?;
+        let envelope = raw.envelope.clone().unwrap_or_default();
+        match row.state {
+            DurableStepState::Failed => {
+                let decoded = decode_step_error_envelope(&envelope).map_err(|err| {
+                    DurableBodyError::Quarantine {
+                        reason: crate::catalog::QuarantineReason::RecordUnreadable,
+                        detail: format!("recorded refusal of step {}: {err}", row.step_seq),
+                    }
+                })?;
+                Ok(decoded.data_stored.unwrap_or_default())
+            }
+            DurableStepState::Succeeded
+            | DurableStepState::Pending
+            | DurableStepState::Ready
+            | DurableStepState::Started
+            | DurableStepState::Skipped
+            | DurableStepState::Cancelled
+            | DurableStepState::Released => Ok(envelope),
+        }
+    }
+
+    /// Inserts one recorded step, ended, with its outcome row.
+    async fn insert_recorded_step_in_tx(
+        &self,
+        tx: &mut Transaction<'_>,
+        write: &RecordedStepWrite,
+        rank: i32,
+        deadline: WorkDeadline,
+    ) -> Result<(RecordedStepRow, RecordedStepOutcomeRow), DurableBodyError> {
+        let (state, outcome_kind, error_code_id, envelope) = match &write.outcome {
+            RecordedOutcome::Completed(bytes) => {
+                (DurableStepState::Succeeded, 1_i16, None, bytes.clone())
+            }
+            RecordedOutcome::Refused { code, detail } => {
+                let id = lookup_error_code_id_in(tx, self.log, code.as_str(), deadline).await?;
+                let envelope = encode_step_error_envelope(code.as_str(), None, Some(detail));
+                (DurableStepState::Failed, 2_i16, Some(id), envelope)
+            }
+        };
+        let meta = DurableStepMetadata::for_target(write.target_text.clone());
+        self.insert_recorded_step_row(tx, write, state, rank, &meta, deadline)
+            .await?;
+        self.insert_recorded_outcome_in_tx(
+            tx,
+            write,
+            outcome_kind,
+            error_code_id,
+            &envelope,
+            deadline,
+        )
+        .await?;
+        let (mut row, outcome) = recorded_rows(
+            write,
+            state,
+            rank,
+            meta,
+            outcome_kind,
+            error_code_id,
+            envelope,
+        );
+        row.segment = self.cursor.segment();
+        Ok((row, outcome))
+    }
+
+    async fn insert_recorded_step_row(
+        &self,
+        tx: &mut Transaction<'_>,
+        write: &RecordedStepWrite,
+        state: DurableStepState,
+        rank: i32,
+        meta: &DurableStepMetadata,
+        deadline: WorkDeadline,
+    ) -> Result<(), DurableBodyError> {
+        let step_sql = format!(
+            "INSERT INTO {} ( \
+                 workflow_run_id, step_seq, retention_class_id, kind, state, segment, input_digest, \
+                 target_workflow_run_id, started_at, ended_at, ended_rank, static_input \
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, $10, $11)",
+            self.leaves.steps_leaf
+        );
+        query_unnamed_in(
+            tx,
+            self.log,
+            "durable_recorded_call_insert_step",
+            &step_sql,
+            &[
+                ParameterType::Uuid,
+                ParameterType::Int4,
+                ParameterType::Int2,
+                ParameterType::Int2,
+                ParameterType::Int2,
+                ParameterType::Int4,
+                ParameterType::Uuid,
+                ParameterType::Uuid,
+                ParameterType::Timestamptz,
+                ParameterType::Int4,
+                ParameterType::Bytea,
+            ],
+            &[
+                &self.begun.workflow_run_id,
+                &write.step_seq,
+                &self.begun.retention_class_id,
+                &write.kind.to_db_code(),
+                &state.to_db_code(),
+                &self.cursor.segment(),
+                &write.input_digest,
+                &write.target_workflow_run_id,
+                &write.now,
+                &rank,
+                &meta.encode(),
+            ],
+            deadline,
+        )
+        .await
+        .map_err(BrokerError::from)?;
+        Ok(())
+    }
+
+    async fn insert_recorded_outcome_in_tx(
+        &self,
+        tx: &mut Transaction<'_>,
+        write: &RecordedStepWrite,
+        outcome_kind: i16,
+        error_code_id: Option<i32>,
+        envelope: &[u8],
+        deadline: WorkDeadline,
+    ) -> Result<(), DurableBodyError> {
+        let sql = format!(
+            "INSERT INTO {} ( \
+                 workflow_run_id, recorded_at, signal_seq, step_seq, error_code_id, outcome_kind, \
+                 retention_class_id, envelope \
+             ) VALUES ($1, $2, NULL, $3, $4, $5, $6, $7)",
+            self.leaves.outcomes_leaf
+        );
+        query_unnamed_in(
+            tx,
+            self.log,
+            "durable_recorded_call_insert_outcome",
+            &sql,
+            &[
+                ParameterType::Uuid,
+                ParameterType::Timestamptz,
+                ParameterType::Int4,
+                ParameterType::Int4,
+                ParameterType::Int2,
+                ParameterType::Int2,
+                ParameterType::Bytea,
+            ],
+            &[
+                &self.begun.workflow_run_id,
+                &write.now,
+                &write.step_seq,
+                &error_code_id,
+                &outcome_kind,
+                &self.begun.retention_class_id,
+                &envelope,
+            ],
+            deadline,
+        )
+        .await
+        .map_err(BrokerError::from)?;
+        Ok(())
+    }
+
+    /// Writes the step, the run counters, and commits; then the cursor and the
+    /// counters of the context take the step.
+    async fn finish_recorded_call(
+        &mut self,
+        mut tx: Transaction<'_>,
+        write: RecordedStepWrite,
+        deadline: WorkDeadline,
+    ) -> Result<(), DurableBodyError> {
+        let rank = self.next_ended_rank;
+        let failed = matches!(write.outcome, RecordedOutcome::Refused { .. });
+        let (row, outcome) = self
+            .insert_recorded_step_in_tx(&mut tx, &write, rank, deadline)
+            .await?;
+        let failed_steps = self.failed_steps + i32::from(failed);
+        let sql = format!(
+            "UPDATE {} SET next_ended_rank = $3, failed_steps = $4 WHERE id = $1 AND retention_class_id = $2",
+            self.leaves.run_leaf
+        );
+        crate::broker::core_rows::execute_unnamed_in(
+            &mut tx,
+            self.log,
+            "durable_recorded_call_update_run",
+            &sql,
+            &[
+                ParameterType::Uuid,
+                ParameterType::Int2,
+                ParameterType::Int4,
+                ParameterType::Int4,
+            ],
+            &[
+                &self.begun.workflow_run_id,
+                &self.begun.retention_class_id,
+                &(rank + 1),
+                &failed_steps,
+            ],
+            deadline,
+        )
+        .await
+        .map_err(BrokerError::from)?;
+        tx.commit(deadline).await.map_err(BrokerError::from)?;
+        self.next_ended_rank = rank + 1;
+        self.failed_steps = failed_steps;
+        self.emitted_notices = true;
+        self.cursor.register_persisted_step(row, Some(outcome));
+        Ok(())
+    }
+}
+
+fn recorded_rows(
+    write: &RecordedStepWrite,
+    state: DurableStepState,
+    rank: i32,
+    meta: DurableStepMetadata,
+    outcome_kind: i16,
+    error_code_id: Option<i32>,
+    envelope: Vec<u8>,
+) -> (RecordedStepRow, RecordedStepOutcomeRow) {
+    let error_code = match &write.outcome {
+        RecordedOutcome::Completed(_) => None,
+        RecordedOutcome::Refused { code, .. } => Some(code.as_str().to_owned()),
+    };
+    (
+        RecordedStepRow {
+            step_seq: write.step_seq,
+            kind: write.kind,
+            state,
+            segment: 0,
+            task_run_id: None,
+            child_workflow_run_id: None,
+            input_digest: Some(write.input_digest),
+            due_at: None,
+            started_at: Some(write.now),
+            ended_at: Some(write.now),
+            ended_rank: Some(rank),
+            wait_member_step_seqs: None,
+            remaining_members: None,
+            inline_attempt_claimed_at: None,
+            inline_attempt_began_at: None,
+            inline_attempt_claim_generation: None,
+            metadata: Some(meta),
+        },
+        RecordedStepOutcomeRow {
+            step_seq: write.step_seq,
+            outcome_kind,
+            error_code_id,
+            error_code,
+            envelope: Some(envelope),
+            signal_seq: None,
+        },
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Recorded signal (kind 16)
+// ---------------------------------------------------------------------------
+
+/// The canonical form of a recorded signal for its input digest.
+#[derive(Serialize)]
+struct SignalDigestForm<'a> {
+    target: Uuid,
+    name: &'a str,
+    payload_digest: Uuid,
+    match_key: Option<&'a str>,
+    dedup_key: Option<&'a str>,
+}
+
+impl DurableContext {
+    /// Sends a signal to another run as a recorded call (step kind 16).
+    pub async fn signal(
+        &mut self,
+        request: SignalSendRequest,
+    ) -> Result<RecordedSignal, DurableBodyError> {
+        let target = request.target;
+        let digest = signal_digest(&request)?;
+        let target_text = target.workflow_run_id.to_string();
+        let step_seq = match self.recorded_call(DurableStepKind::Signal, &target_text, digest)? {
+            ReplayDecision::Replayed(row) => {
+                return decode_record(row.step_seq, &self.replayed_record(&row)?)
+            }
+            ReplayDecision::NewStep { step_seq } => step_seq,
+        };
+        let sender = SignalSender::DurableRun {
+            workflow_run_id: self.begun.workflow_run_id,
+            step_seq,
+        };
+        let prepared = prepare_signal(request, sender)
+            .map_err(|err| DurableBodyError::InvalidCall(format!("recorded signal: {err}")))?;
+        let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
+        let deadline = self.pool.worker_parent_work_deadline();
+        let mut conn = checkout_batch(&self.pool, &RECORDED_CALL_CHECKOUT, deadline).await?;
+        let mut tx = conn
+            .begin(IsolationLevel::ReadCommitted, deadline)
+            .await
+            .map_err(BrokerError::from)?;
+        let _run = self
+            .fence_with_run_locks(
+                &mut tx,
+                &[(target.workflow_run_id, RunLockMode::Exclusive)],
+                deadline,
+            )
+            .await?;
+        let (db_now, _) = crate::workflow_engine::durable::frontier::read_clock_and_limit_in(
+            &mut tx, self.log, deadline,
+        )
+        .await?;
+        let outcome = apply_signal_locked_in_tx(
+            &mut tx,
+            self.log,
+            Some(self.codec.as_ref()),
+            &prepared,
+            deadline,
+        )
+        .await
+        .map_err(signal_send_failure)?;
+        let recorded = recorded_signal_of(outcome, &prepared, target);
+        let outcome = recorded_signal_outcome(&recorded)?;
+        let write = RecordedStepWrite {
+            step_seq,
+            kind: DurableStepKind::Signal,
+            target_workflow_run_id: Some(target.workflow_run_id),
+            input_digest: digest,
+            target_text,
+            now: db_now,
+            outcome,
+        };
+        self.finish_recorded_call(tx, write, deadline).await?;
+        Ok(recorded)
+    }
+}
+
+/// The recorded answer of a signal from the send path's outcome. Pure.
+fn recorded_signal_of(
+    outcome: SignalApplyOutcome,
+    prepared: &crate::workflow_engine::signals::PreparedSignal,
+    target: WorkflowRunLocation,
+) -> RecordedSignal {
+    let sent = SentSignalRef {
+        receiver: target,
+        dedup_digest: prepared.dedup_digest(),
+    };
+    match outcome {
+        SignalApplyOutcome::Written(written) => RecordedSignal::Accepted {
+            answer: SignalSendAnswer::Accepted {
+                signal_seq: written.signal_seq,
+                delivery: written.delivery,
+                buffered: written.buffered,
+            },
+            sent,
+        },
+        SignalApplyOutcome::DedupRowFound {
+            stored,
+            signal_name_id,
+        } => match classify_found_signal(prepared, &stored, signal_name_id) {
+            Ok(answer) => RecordedSignal::Accepted { answer, sent },
+            Err(refusal) => RecordedSignal::Refused(RecordedSignalRefusal::Signal(refusal)),
+        },
+        SignalApplyOutcome::Refused(refusal) => {
+            RecordedSignal::Refused(RecordedSignalRefusal::Signal(refusal))
+        }
+        SignalApplyOutcome::Absent(reason) => {
+            RecordedSignal::Refused(RecordedSignalRefusal::Absent(reason))
+        }
+    }
+}
+
+/// How a recorded signal's step ends: completed, or failed with its refusal.
+fn recorded_signal_outcome(recorded: &RecordedSignal) -> Result<RecordedOutcome, DurableBodyError> {
+    Ok(match recorded {
+        RecordedSignal::Accepted { .. } => RecordedOutcome::Completed(encode_record(recorded)?),
+        RecordedSignal::Refused(RecordedSignalRefusal::Signal(_)) => RecordedOutcome::Refused {
+            code: RecordedRefusalCode::SignalRefused,
+            detail: encode_record(recorded)?,
+        },
+        RecordedSignal::Refused(RecordedSignalRefusal::Absent(_)) => RecordedOutcome::Refused {
+            code: RecordedRefusalCode::SignalTargetAbsent,
+            detail: encode_record(recorded)?,
+        },
+    })
+}
+
+fn signal_digest(request: &SignalSendRequest) -> Result<Uuid, DurableBodyError> {
+    use crate::workflow_engine::signals::{signal_payload_digest, SignalDedup, SignalMatchKey};
+    let form = SignalDigestForm {
+        target: request.target.workflow_run_id,
+        name: &request.signal_name,
+        payload_digest: signal_payload_digest(&request.payload),
+        match_key: match &request.match_key {
+            SignalMatchKey::NoKey => None,
+            SignalMatchKey::Key(text) => Some(text.as_str()),
+        },
+        dedup_key: match &request.dedup {
+            SignalDedup::ByRequestId => None,
+            SignalDedup::ByKey(text) => Some(text.as_str()),
+        },
+    };
+    let canonical = encode_record(&form)?;
+    Ok(compute_durable_input_digest(
+        DurableStepKind::Signal,
+        "signal",
+        &canonical,
+    ))
+}
+
+fn signal_send_failure(error: SignalSendError) -> DurableBodyError {
+    match error {
+        SignalSendError::Broker(broker) => DurableBodyError::Broker(broker),
+        other @ (SignalSendError::Refused(_)
+        | SignalSendError::Absent(_)
+        | SignalSendError::NotEncodable(_)
+        | SignalSendError::ClusterSettingsNotRegistered
+        | SignalSendError::OutcomeUnknown { .. }) => DurableBodyError::Broker(
+            BrokerError::HistoryReadContract(format!("recorded signal: {other}")),
+        ),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Reply (kind 10)
+// ---------------------------------------------------------------------------
+
+static SIGNAL_SENDER: &str = "durable_reply_read_signal_sender";
+
+impl DurableContext {
+    /// Replies to a received signal (step kind 10). A second reply to the same
+    /// signal is recorded failed (`SIGNAL_ALREADY_REPLIED`); the first reply stays.
+    pub async fn reply(
+        &mut self,
+        received: &ReceivedSignal,
+        plain_value: &[u8],
+    ) -> Result<RecordedReply, DurableBodyError> {
+        let target_text = received.dedup_digest.to_string();
+        let digest =
+            compute_durable_input_digest(DurableStepKind::SignalReply, &target_text, plain_value);
+        let step_seq =
+            match self.recorded_call(DurableStepKind::SignalReply, &target_text, digest)? {
+                ReplayDecision::Replayed(row) => {
+                    return decode_record(row.step_seq, &self.replayed_record(&row)?)
+                }
+                ReplayDecision::NewStep { step_seq } => step_seq,
+            };
+        let stored_value = encode_stored_bytes(
+            Some(self.codec.as_ref()),
+            plain_value,
+            &CodecContext {
+                root: self.root_workflow_run_id,
+                role: CodecRole::Reply,
+            },
+            Some(self.stored_value_limit),
+        )
+        .map_err(|err| DurableBodyError::InvalidCall(format!("reply value: {err}")))?;
+        let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
+        let deadline = self.pool.worker_parent_work_deadline();
+        let mut conn = checkout_batch(&self.pool, &RECORDED_CALL_CHECKOUT, deadline).await?;
+        let mut tx = conn
+            .begin(IsolationLevel::ReadCommitted, deadline)
+            .await
+            .map_err(BrokerError::from)?;
+        let requester = self
+            .signal_sender_in_tx(&mut tx, received.signal_seq, deadline)
+            .await?;
+        let locks: Vec<(Uuid, RunLockMode)> = requester
+            .iter()
+            .map(|run| (run.workflow_run_id, RunLockMode::Shared))
+            .collect();
+        let _run = self.fence_with_run_locks(&mut tx, &locks, deadline).await?;
+        let (db_now, _) = crate::workflow_engine::durable::frontier::read_clock_and_limit_in(
+            &mut tx, self.log, deadline,
+        )
+        .await?;
+        let recorded = self
+            .insert_reply_row(&mut tx, received, step_seq, db_now, deadline)
+            .await?;
+        if let (RecordedReply::Replied, Some(requester)) = (recorded, requester) {
+            self.notify_requester(&mut tx, requester, received.signal_seq, deadline)
+                .await?;
+        }
+        let outcome = match recorded {
+            RecordedReply::Replied => RecordedOutcome::Completed(stored_value),
+            RecordedReply::AlreadyReplied { .. } => RecordedOutcome::Refused {
+                code: RecordedRefusalCode::SignalAlreadyReplied,
+                detail: encode_record(&recorded)?,
+            },
+        };
+        let write = RecordedStepWrite {
+            step_seq,
+            kind: DurableStepKind::SignalReply,
+            target_workflow_run_id: None,
+            input_digest: digest,
+            target_text,
+            now: db_now,
+            outcome,
+        };
+        self.finish_recorded_call(tx, write, deadline).await?;
+        Ok(recorded)
+    }
+
+    /// The run that sent a signal by a recorded call, located; `None` for a caller's signal.
+    async fn signal_sender_in_tx(
+        &self,
+        tx: &mut Transaction<'_>,
+        signal_seq: i64,
+        deadline: WorkDeadline,
+    ) -> Result<Option<WorkflowRunLocation>, DurableBodyError> {
+        let sql = format!(
+            "SELECT sent_by_workflow_run_id FROM {} \
+             WHERE workflow_run_id = $1 AND signal_seq = $2 AND retention_class_id = $3",
+            self.leaves.signals_leaf
+        );
+        let rows = query_unnamed_in(
+            tx,
+            self.log,
+            SIGNAL_SENDER,
+            &sql,
+            &[
+                ParameterType::Uuid,
+                ParameterType::Int8,
+                ParameterType::Int2,
+            ],
+            &[
+                &self.begun.workflow_run_id,
+                &signal_seq,
+                &self.begun.retention_class_id,
+            ],
+            deadline,
+        )
+        .await
+        .map_err(BrokerError::from)?;
+        let sender: Option<Uuid> = match first_row(rows) {
+            Some(row) => row.try_get("sent_by_workflow_run_id").map_err(|cause| {
+                BrokerError::from(crate::broker::core_rows::RowDecodeError::Column {
+                    statement: SIGNAL_SENDER,
+                    column: "sent_by_workflow_run_id",
+                    cause,
+                })
+            })?,
+            None => None,
+        };
+        match sender {
+            Some(run) => Ok(
+                crate::workflow_engine::signals::target_run::locate_run_in_tx(
+                    tx, self.log, run, deadline,
+                )
+                .await?,
+            ),
+            None => Ok(None),
+        }
+    }
+
+    async fn insert_reply_row(
+        &self,
+        tx: &mut Transaction<'_>,
+        received: &ReceivedSignal,
+        step_seq: i32,
+        now: DateTime<Utc>,
+        deadline: WorkDeadline,
+    ) -> Result<RecordedReply, DurableBodyError> {
+        let sql = format!(
+            "WITH ins AS ( \
+                 INSERT INTO {replies} (workflow_run_id, dedup_digest, signal_seq, replied_at, step_seq, \
+                                        retention_class_id) \
+                 VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING RETURNING step_seq \
+             ) \
+             SELECT (SELECT step_seq FROM ins) AS inserted_step, \
+                    (SELECT replied_at FROM {replies} \
+                     WHERE workflow_run_id = $1 AND dedup_digest = $2 AND retention_class_id = $6) AS earlier_at",
+            replies = self.leaves.replies_leaf
+        );
+        let rows = query_unnamed_in(
+            tx,
+            self.log,
+            "durable_reply_insert_reply",
+            &sql,
+            &[
+                ParameterType::Uuid,
+                ParameterType::Uuid,
+                ParameterType::Int8,
+                ParameterType::Timestamptz,
+                ParameterType::Int4,
+                ParameterType::Int2,
+            ],
+            &[
+                &self.begun.workflow_run_id,
+                &received.dedup_digest,
+                &received.signal_seq,
+                &now,
+                &step_seq,
+                &self.begun.retention_class_id,
+            ],
+            deadline,
+        )
+        .await
+        .map_err(BrokerError::from)?;
+        let row = first_row(rows).ok_or_else(|| {
+            BrokerError::HistoryReadContract("reply insert returned no row".to_owned())
+        })?;
+        let inserted: Option<i32> = row.try_get("inserted_step").map_err(|cause| {
+            BrokerError::from(crate::broker::core_rows::RowDecodeError::Column {
+                statement: "durable_reply_insert_reply",
+                column: "inserted_step",
+                cause,
+            })
+        })?;
+        let earlier: Option<DateTime<Utc>> = row.try_get("earlier_at").map_err(|cause| {
+            BrokerError::from(crate::broker::core_rows::RowDecodeError::Column {
+                statement: "durable_reply_insert_reply",
+                column: "earlier_at",
+                cause,
+            })
+        })?;
+        Ok(match (inserted, earlier) {
+            (Some(_), _) => RecordedReply::Replied,
+            (None, Some(at)) => RecordedReply::AlreadyReplied {
+                replied_at_micros: at.timestamp_micros(),
+            },
+            (None, None) => {
+                return Err(BrokerError::HistoryReadContract(
+                    "a reply met a conflict and no row".to_owned(),
+                )
+                .into())
+            }
+        })
+    }
+
+    /// The requester's inbox item of kind 6 and its wake (nothing for a requester that ended).
+    async fn notify_requester(
+        &self,
+        tx: &mut Transaction<'_>,
+        requester: WorkflowRunLocation,
+        signal_seq: i64,
+        deadline: WorkDeadline,
+    ) -> Result<(), DurableBodyError> {
+        let Some(leaves) = workflow_run_leaves_in(tx, self.log, requester, deadline).await? else {
+            return Ok(());
+        };
+        let Some(facts) = read_target_run_facts_in(
+            tx,
+            self.log,
+            &leaves,
+            requester,
+            RunRowLock::NoRowLock,
+            deadline,
+        )
+        .await?
+        else {
+            return Ok(());
+        };
+        let ended = matches!(
+            facts.state,
+            crate::catalog::WorkflowRunState::Completed
+                | crate::catalog::WorkflowRunState::Failed
+                | crate::catalog::WorkflowRunState::Cancelled
+                | crate::catalog::WorkflowRunState::Expired
+        );
+        if ended {
+            return Ok(());
+        }
+        let item = REPLY_ITEM
+            .bind()
+            .value(&requester.workflow_run_id)
+            .value(&self.begun.workflow_run_id)
+            .value(&signal_seq)
+            .finish();
+        let _inserted = query_in(tx, self.log, &item, deadline)
+            .await
+            .map_err(BrokerError::from)?;
+        let _wake = arm_run_wake_in_tx(tx, self.log, requester, &facts, deadline).await?;
+        Ok(())
+    }
+}
+
+static REPLY_ITEM: TypedStatement = TypedStatement::new(
+    "durable_reply_insert_requester_item",
+    "INSERT INTO horsies_workflow_run_inbox ( \
+         workflow_run_id, seq, other_run_id, signal_seq, step_seq, \
+         kind, outcome_kind, command, fact_kind, ending_task_policy \
+     ) VALUES ($1, nextval('horsies_workflow_run_inbox_seq'), $2, $3, NULL, \
+               6::smallint, NULL, NULL, NULL, NULL)",
+    &[
+        ParameterType::Uuid,
+        ParameterType::Uuid,
+        ParameterType::Int8,
+    ],
+);
+
+// ---------------------------------------------------------------------------
+// Recorded end request (kind 7)
+// ---------------------------------------------------------------------------
+
+impl DurableContext {
+    /// Requests the end of another durable function run, as a recorded command
+    /// (step kind 7). The command id is made from this run's id and the step
+    /// number, so a frontier made again has no second effect.
+    pub async fn request_end(
+        &mut self,
+        target: WorkflowRunLocation,
+        window: Duration,
+        reason: &str,
+    ) -> Result<RecordedEndRequest, DurableBodyError> {
+        let target_text = target.workflow_run_id.to_string();
+        let mut digest_input = window.as_micros().to_be_bytes().to_vec();
+        digest_input.extend_from_slice(reason.as_bytes());
+        let digest = compute_durable_input_digest(
+            DurableStepKind::RecordedCommand,
+            &target_text,
+            &digest_input,
+        );
+        let step_seq =
+            match self.recorded_call(DurableStepKind::RecordedCommand, &target_text, digest)? {
+                ReplayDecision::Replayed(row) => {
+                    return decode_record(row.step_seq, &self.replayed_record(&row)?)
+                }
+                ReplayDecision::NewStep { step_seq } => step_seq,
+            };
+        let command = EndRequestCommand {
+            target,
+            window,
+            command_id: self.recorded_command_id(step_seq),
+            operator_reason: reason.to_owned(),
+            issuer: EndRequestIssuer::DurableRun {
+                workflow_run_id: self.begun.workflow_run_id,
+                step_seq,
+            },
+        };
+        crate::workflow_engine::signals::validate_end_request(&command)
+            .map_err(|err| DurableBodyError::InvalidCall(format!("recorded end request: {err}")))?;
+        let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
+        let deadline = self.pool.worker_parent_work_deadline();
+        let mut conn = checkout_batch(&self.pool, &RECORDED_CALL_CHECKOUT, deadline).await?;
+        let mut tx = conn
+            .begin(IsolationLevel::ReadCommitted, deadline)
+            .await
+            .map_err(BrokerError::from)?;
+        self.lock_run_rows_in_id_order(&mut tx, target, deadline)
+            .await?;
+        let (db_now, _) = crate::workflow_engine::durable::frontier::read_clock_and_limit_in(
+            &mut tx, self.log, deadline,
+        )
+        .await?;
+        let outcome = request_end_locked_in_tx(
+            &mut tx,
+            self.log,
+            Some(self.codec.as_ref()),
+            &command,
+            deadline,
+        )
+        .await;
+        let recorded = recorded_end_request(outcome)?;
+        let outcome = end_request_outcome(&recorded)?;
+        let write = RecordedStepWrite {
+            step_seq,
+            kind: DurableStepKind::RecordedCommand,
+            target_workflow_run_id: Some(target.workflow_run_id),
+            input_digest: digest,
+            target_text,
+            now: db_now,
+            outcome,
+        };
+        self.finish_recorded_call(tx, write, deadline).await?;
+        Ok(recorded)
+    }
+
+    fn recorded_command_id(&self, step_seq: i32) -> Uuid {
+        let birth_ms =
+            uuid7_birth_at(self.begun.workflow_run_id).map_or(0, |at| at.timestamp_millis());
+        mint_engine_v8_id(
+            birth_ms,
+            DOMAIN_RECORDED_COMMAND_ID,
+            &[
+                self.begun.workflow_run_id.as_bytes(),
+                &step_seq.to_be_bytes(),
+            ],
+        )
+    }
+
+    /// The run rows of this run and of the command's target, in ascending id
+    /// order, as the first rows of the transaction; then this run's fence.
+    async fn lock_run_rows_in_id_order(
+        &self,
+        tx: &mut Transaction<'_>,
+        target: WorkflowRunLocation,
+        deadline: WorkDeadline,
+    ) -> Result<(), DurableBodyError> {
+        let own = self.own_location();
+        let mut order = [own, target];
+        order.sort_by_key(|location| location.workflow_run_id);
+        for location in order {
+            if location == own {
+                self.fence_with_run_locks(tx, &[], deadline).await?;
+            } else if let Some(leaves) =
+                workflow_run_leaves_in(tx, self.log, location, deadline).await?
+            {
+                let _facts = read_target_run_facts_in(
+                    tx,
+                    self.log,
+                    &leaves,
+                    location,
+                    RunRowLock::ForUpdate,
+                    deadline,
+                )
+                .await?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// How a recorded end request's step ends: completed, or failed with its refusal.
+fn end_request_outcome(recorded: &RecordedEndRequest) -> Result<RecordedOutcome, DurableBodyError> {
+    Ok(match recorded {
+        RecordedEndRequest::Answered(_) => RecordedOutcome::Completed(encode_record(recorded)?),
+        RecordedEndRequest::Refused(_) => RecordedOutcome::Refused {
+            code: RecordedRefusalCode::EndRequestRefused,
+            detail: encode_record(recorded)?,
+        },
+        RecordedEndRequest::Absent(_) => RecordedOutcome::Refused {
+            code: RecordedRefusalCode::EndRequestTargetAbsent,
+            detail: encode_record(recorded)?,
+        },
+    })
+}
+
+/// The recorded form of an end request's outcome; a transient or defect error stays an error.
+fn recorded_end_request(
+    outcome: Result<EndRequestOutcome, EndRequestError>,
+) -> Result<RecordedEndRequest, DurableBodyError> {
+    let answer = match outcome {
+        Ok(EndRequestOutcome::Recorded { window_ends_at }) => {
+            Ok(EndRequestAnswer::Recorded { window_ends_at })
+        }
+        Ok(EndRequestOutcome::NothingWritten(answer)) => answer,
+        Err(error) => Err(error),
+    };
+    match answer {
+        Ok(answer) => Ok(RecordedEndRequest::Answered(answer)),
+        Err(EndRequestError::Refused(refusal)) => Ok(RecordedEndRequest::Refused(refusal)),
+        Err(EndRequestError::Absent(reason)) => Ok(RecordedEndRequest::Absent(reason)),
+        Err(EndRequestError::Broker(broker)) => Err(DurableBodyError::Broker(broker)),
+        Err(
+            other @ (EndRequestError::Invalid(_)
+            | EndRequestError::CommandIdReused { .. }
+            | EndRequestError::ReservedSignalNotRegistered { .. }
+            | EndRequestError::SignalRefused(_)
+            | EndRequestError::Signal(_)
+            | EndRequestError::OutcomeUnknown { .. }),
+        ) => Err(DurableBodyError::Broker(BrokerError::HistoryReadContract(
+            format!("recorded end request: {other}"),
+        ))),
+    }
+}

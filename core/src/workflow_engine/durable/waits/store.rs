@@ -1,0 +1,670 @@
+//! The rows of a wait step: the open step with its open wait row, the answer
+//! (the step compare-and-swap, the outcome row, the open wait delete, the
+//! waiter rows delete, a consumed signal with its event), the member reads.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use chrono::{DateTime, Utc};
+use uuid::Uuid;
+
+use crate::broker::core_rows::{
+    column, first_row, query_in, query_unnamed_in, RowDecodeError, StatementLog,
+};
+use crate::broker::error::BrokerError;
+use crate::broker::registries::RESERVED_END_REQUEST_SIGNAL;
+use crate::broker::workflow_reads::WorkflowRunLocation;
+use crate::catalog::WorkflowEventKind;
+use crate::db::{ParameterType, Row, Transaction, TypedStatement, WorkDeadline};
+use crate::workflow_engine::change_waiters::{
+    delete_waiter_rows_of_step_in_tx, read_change_fact_in_tx, ChangeFact, ChangeMemberRefusal,
+    MemberFactRead, SeenToken,
+};
+use crate::workflow_engine::durable::frontier::LeafNames;
+use crate::workflow_engine::durable::insert_durable_workflow_event_in;
+use crate::workflow_engine::durable::waits::{
+    ArrivalKind, ChangeAnswer, ChangeOfMember, SignalArrival, StoredMember, StoredMembers,
+    StoredWaitKind, WaitAnswerDraft, WaitMember, WaitPlan,
+};
+use crate::workflow_engine::signals::matching::{OpenSignalWait, OpenWaitKind, SignalMember};
+use crate::workflow_engine::signals::{
+    prepare_match_key, read_reply_fact_in_tx, ReplyFact, SentSignalRef, SignalMatchKey,
+    WorkflowRunLeaves,
+};
+
+static INSERT_OPEN_WAIT_ROW: TypedStatement = TypedStatement::new(
+    "durable_waits_insert_open_wait",
+    "INSERT INTO horsies_workflow_run_open_waits (workflow_run_id, due_at, step_seq, kind) \
+     VALUES ($1, $2, $3, $4)",
+    &[
+        ParameterType::Uuid,
+        ParameterType::Timestamptz,
+        ParameterType::Int4,
+        ParameterType::Int2,
+    ],
+);
+
+static DELETE_OPEN_WAIT_ROW: TypedStatement = TypedStatement::new(
+    "durable_waits_delete_open_wait",
+    "DELETE FROM horsies_workflow_run_open_waits WHERE workflow_run_id = $1 AND step_seq = $2",
+    &[ParameterType::Uuid, ParameterType::Int4],
+);
+
+static LOOKUP_SIGNAL_NAME_ID: TypedStatement = TypedStatement::new(
+    "durable_waits_lookup_signal_name",
+    "SELECT signal_name_id FROM horsies_signal_names WHERE workflow_id = $1 AND name = $2",
+    &[ParameterType::Int4, ParameterType::Text],
+);
+
+/// The step kind code of a wait.
+pub(super) const fn step_kind_code(kind: StoredWaitKind) -> i16 {
+    match kind {
+        StoredWaitKind::First => 13,
+        StoredWaitKind::All => 14,
+    }
+}
+
+/// The signals leaves of a durable run, as the signal paths name them.
+pub(super) fn run_leaves(leaves: &LeafNames) -> WorkflowRunLeaves {
+    WorkflowRunLeaves {
+        run: leaves.run_leaf.clone(),
+        steps: leaves.steps_leaf.clone(),
+        outcomes: leaves.outcomes_leaf.clone(),
+        signals: leaves.signals_leaf.clone(),
+        replies: leaves.replies_leaf.clone(),
+        events: leaves.events_leaf.clone(),
+        published: leaves.published_leaf.clone(),
+    }
+}
+
+/// Resolves the signal names of a plan to the ids of the run's workflow. An
+/// undeclared name is a defect of the workflow code.
+pub(super) async fn resolve_stored_members(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    workflow_id: i32,
+    plan: &WaitPlan,
+    deadline: WorkDeadline,
+) -> Result<StoredMembers, crate::workflow_engine::durable::DurableBodyError> {
+    let mut members = Vec::with_capacity(plan.members.len());
+    for member in &plan.members {
+        members.push(match member {
+            WaitMember::Step(handle) => StoredMember::Step {
+                step_seq: handle.step_seq,
+            },
+            WaitMember::Signal(arrival) => {
+                resolve_arrival(tx, log, workflow_id, arrival, deadline).await?
+            }
+            WaitMember::Change(ChangeOfMember::Observe {
+                target,
+                fact,
+                after,
+            }) => StoredMember::Observe {
+                target: *target,
+                fact: *fact,
+                after: *after,
+            },
+            WaitMember::Change(ChangeOfMember::Reply(sent)) => StoredMember::Reply(*sent),
+        });
+    }
+    Ok(StoredMembers {
+        kind: plan.kind,
+        members,
+        main_members: plan.main_members,
+    })
+}
+
+async fn resolve_arrival(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    workflow_id: i32,
+    arrival: &SignalArrival,
+    deadline: WorkDeadline,
+) -> Result<StoredMember, crate::workflow_engine::durable::DurableBodyError> {
+    use crate::workflow_engine::durable::DurableBodyError;
+    let (name, match_key, kind) = match arrival {
+        SignalArrival::Declared { name, match_key } => {
+            (name.as_str(), match_key.clone(), ArrivalKind::Declared)
+        }
+        SignalArrival::EndRequest => (
+            RESERVED_END_REQUEST_SIGNAL,
+            SignalMatchKey::NoKey,
+            ArrivalKind::EndRequest,
+        ),
+    };
+    let key = prepare_match_key(match_key)
+        .map_err(|err| DurableBodyError::InvalidCall(format!("signal member match key: {err}")))?;
+    let statement = LOOKUP_SIGNAL_NAME_ID
+        .bind()
+        .value(&workflow_id)
+        .value(&name)
+        .finish();
+    let rows = query_in(tx, log, &statement, deadline).await?;
+    let Some(row) = first_row(rows) else {
+        return Err(DurableBodyError::InvalidCall(format!(
+            "the workflow declares no signal named {name:?}"
+        )));
+    };
+    Ok(StoredMember::Signal {
+        name_id: column(&row, &LOOKUP_SIGNAL_NAME_ID, "signal_name_id")?,
+        match_key_digest: key.digest(),
+        arrival: kind,
+    })
+}
+
+/// The columns of a wait step's member lists.
+struct MemberColumns {
+    signal_name_ids: Option<Vec<i32>>,
+    signal_match_key_digests: Option<Vec<Option<Uuid>>>,
+    wait_member_step_seqs: Option<Vec<i32>>,
+    change_target_ids: Option<Vec<Uuid>>,
+    change_fact_kinds: Option<Vec<i16>>,
+    change_value_name_ids: Option<Vec<i32>>,
+}
+
+fn member_columns(stored: &StoredMembers) -> MemberColumns {
+    let mut names = Vec::new();
+    let mut keys = Vec::new();
+    let mut work = Vec::new();
+    let mut targets = Vec::new();
+    let mut facts = Vec::new();
+    let mut values = Vec::new();
+    for member in &stored.members {
+        match member {
+            StoredMember::Step { step_seq } => work.push(*step_seq),
+            StoredMember::Signal {
+                name_id,
+                match_key_digest,
+                ..
+            } => {
+                names.push(*name_id);
+                keys.push(*match_key_digest);
+            }
+            StoredMember::Observe { target, fact, .. } => {
+                targets.push(target.id());
+                facts.push(fact.code());
+                values.push(fact.value_name_id());
+            }
+            StoredMember::Reply(sent) => {
+                targets.push(sent.receiver.workflow_run_id);
+                facts.push(ChangeFact::End.code());
+                values.push(0);
+            }
+        }
+    }
+    let some = |list_is_empty: bool| !list_is_empty;
+    MemberColumns {
+        signal_match_key_digests: some(keys.is_empty()).then_some(keys),
+        signal_name_ids: some(names.is_empty()).then_some(names),
+        wait_member_step_seqs: some(work.is_empty()).then_some(work),
+        change_fact_kinds: some(facts.is_empty()).then_some(facts),
+        change_value_name_ids: some(values.is_empty()).then_some(values),
+        change_target_ids: some(targets.is_empty()).then_some(targets),
+    }
+}
+
+/// A wait step that opens.
+pub(super) struct OpenWaitStep<'a> {
+    pub run: WorkflowRunLocation,
+    pub step_seq: i32,
+    pub segment: i32,
+    pub input_digest: Uuid,
+    pub started_at: DateTime<Utc>,
+    pub due_at: Option<DateTime<Utc>>,
+    pub stored: &'a StoredMembers,
+    /// A wait for all: the members that have not answered.
+    pub remaining_members: Option<i32>,
+}
+
+/// Inserts the wait step (state 3) and its open wait row.
+pub(super) async fn insert_open_wait_step_in_tx(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    leaves: &LeafNames,
+    step: &OpenWaitStep<'_>,
+    deadline: WorkDeadline,
+) -> Result<(), crate::workflow_engine::durable::DurableBodyError> {
+    let columns = member_columns(step.stored);
+    let static_input = step.stored.encode()?;
+    let kind = step_kind_code(step.stored.kind);
+    let sql = format!(
+        "INSERT INTO {} ( \
+             workflow_run_id, step_seq, retention_class_id, kind, state, segment, input_digest, \
+             started_at, due_at, signal_name_ids, signal_match_key_digests, wait_member_step_seqs, \
+             change_target_ids, change_fact_kinds, change_value_name_ids, remaining_members, \
+             static_input \
+         ) VALUES ($1, $2, $3, $4, 3::smallint, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)",
+        leaves.steps_leaf
+    );
+    query_unnamed_in(
+        tx,
+        log,
+        "durable_waits_insert_open_step",
+        &sql,
+        &[
+            ParameterType::Uuid,
+            ParameterType::Int4,
+            ParameterType::Int2,
+            ParameterType::Int2,
+            ParameterType::Int4,
+            ParameterType::Uuid,
+            ParameterType::Timestamptz,
+            ParameterType::Timestamptz,
+            ParameterType::Int4Array,
+            ParameterType::UuidArray,
+            ParameterType::Int4Array,
+            ParameterType::UuidArray,
+            ParameterType::Int2Array,
+            ParameterType::Int4Array,
+            ParameterType::Int4,
+            ParameterType::Bytea,
+        ],
+        &[
+            &step.run.workflow_run_id,
+            &step.step_seq,
+            &step.run.retention_class_id,
+            &kind,
+            &step.segment,
+            &step.input_digest,
+            &step.started_at,
+            &step.due_at,
+            &columns.signal_name_ids,
+            &columns.signal_match_key_digests,
+            &columns.wait_member_step_seqs,
+            &columns.change_target_ids,
+            &columns.change_fact_kinds,
+            &columns.change_value_name_ids,
+            &step.remaining_members,
+            &static_input,
+        ],
+        deadline,
+    )
+    .await
+    .map_err(BrokerError::from)?;
+    let open = INSERT_OPEN_WAIT_ROW
+        .bind()
+        .value(&step.run.workflow_run_id)
+        .value(&step.due_at)
+        .value(&step.step_seq)
+        .value(&kind)
+        .finish();
+    let _inserted = query_in(tx, log, &open, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+    Ok(())
+}
+
+/// The answer write of one wait step.
+pub(super) struct WaitAnswerWrite<'a> {
+    pub run: WorkflowRunLocation,
+    pub step_seq: i32,
+    pub ended_at: DateTime<Utc>,
+    pub ended_rank: i32,
+    pub answer: &'a WaitAnswerDraft,
+    /// A wait for all that every member answered: its remaining count becomes 0.
+    pub all_members_answered: bool,
+}
+
+/// Records the answer of an open wait: the step 3 -> 4, its outcome row, the
+/// open wait row and the waiter rows deleted, and a taken signal consumed with
+/// its event "signal consumed" (kind 11).
+pub(super) async fn write_wait_answer_in_tx(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    leaves: &LeafNames,
+    write: &WaitAnswerWrite<'_>,
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    let step_sql = format!(
+        "UPDATE {} SET state = 4::smallint, ended_at = $4, ended_rank = $5, \
+             remaining_members = CASE WHEN $6 THEN 0 ELSE remaining_members END \
+         WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3 AND state = 3 \
+         RETURNING step_seq",
+        leaves.steps_leaf
+    );
+    let changed = query_unnamed_in(
+        tx,
+        log,
+        "durable_waits_end_step",
+        &step_sql,
+        &[
+            ParameterType::Uuid,
+            ParameterType::Int4,
+            ParameterType::Int2,
+            ParameterType::Timestamptz,
+            ParameterType::Int4,
+            ParameterType::Bool,
+        ],
+        &[
+            &write.run.workflow_run_id,
+            &write.step_seq,
+            &write.run.retention_class_id,
+            &write.ended_at,
+            &write.ended_rank,
+            &write.all_members_answered,
+        ],
+        deadline,
+    )
+    .await?;
+    if changed.is_empty() {
+        return Err(BrokerError::HistoryReadContract(format!(
+            "wait step {} of run {} was not open at its answer",
+            write.step_seq, write.run.workflow_run_id
+        )));
+    }
+    insert_wait_outcome(tx, log, leaves, write, deadline).await?;
+    let open = DELETE_OPEN_WAIT_ROW
+        .bind()
+        .value(&write.run.workflow_run_id)
+        .value(&write.step_seq)
+        .finish();
+    let _deleted = query_in(tx, log, &open, deadline).await?;
+    delete_waiter_rows_of_step_in_tx(tx, log, write.run.workflow_run_id, write.step_seq, deadline)
+        .await?;
+    match write.answer {
+        WaitAnswerDraft::Signal { signal_seq, .. } => {
+            consume_signal(tx, log, leaves, write, *signal_seq, deadline).await
+        }
+        WaitAnswerDraft::Recorded(_) => Ok(()),
+    }
+}
+
+async fn insert_wait_outcome(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    leaves: &LeafNames,
+    write: &WaitAnswerWrite<'_>,
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    let (signal_seq, envelope): (Option<i64>, Option<Vec<u8>>) = match write.answer {
+        WaitAnswerDraft::Signal { signal_seq, .. } => (Some(*signal_seq), None),
+        WaitAnswerDraft::Recorded(recorded) => (
+            None,
+            Some(
+                recorded
+                    .encode()
+                    .map_err(BrokerError::HistoryReadContract)?,
+            ),
+        ),
+    };
+    let sql = format!(
+        "INSERT INTO {} ( \
+             workflow_run_id, recorded_at, signal_seq, step_seq, error_code_id, outcome_kind, \
+             retention_class_id, envelope \
+         ) VALUES ($1, $2, $3, $4, NULL, 1::smallint, $5, $6)",
+        leaves.outcomes_leaf
+    );
+    query_unnamed_in(
+        tx,
+        log,
+        "durable_waits_insert_outcome",
+        &sql,
+        &[
+            ParameterType::Uuid,
+            ParameterType::Timestamptz,
+            ParameterType::Int8,
+            ParameterType::Int4,
+            ParameterType::Int2,
+            ParameterType::Bytea,
+        ],
+        &[
+            &write.run.workflow_run_id,
+            &write.ended_at,
+            &signal_seq,
+            &write.step_seq,
+            &write.run.retention_class_id,
+            &envelope,
+        ],
+        deadline,
+    )
+    .await?;
+    Ok(())
+}
+
+async fn consume_signal(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    leaves: &LeafNames,
+    write: &WaitAnswerWrite<'_>,
+    signal_seq: i64,
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    let sql = format!(
+        "UPDATE {} SET consumed_by_step_seq = $4 \
+         WHERE workflow_run_id = $1 AND signal_seq = $2 AND retention_class_id = $3 \
+           AND consumed_by_step_seq IS NULL \
+         RETURNING signal_name_id, dedup_digest",
+        leaves.signals_leaf
+    );
+    let rows = query_unnamed_in(
+        tx,
+        log,
+        "durable_waits_consume_signal",
+        &sql,
+        &[
+            ParameterType::Uuid,
+            ParameterType::Int8,
+            ParameterType::Int2,
+            ParameterType::Int4,
+        ],
+        &[
+            &write.run.workflow_run_id,
+            &signal_seq,
+            &write.run.retention_class_id,
+            &write.step_seq,
+        ],
+        deadline,
+    )
+    .await?;
+    let row = first_row(rows).ok_or_else(|| {
+        BrokerError::HistoryReadContract(format!(
+            "signal {signal_seq} of run {} was consumed before its wait took it",
+            write.run.workflow_run_id
+        ))
+    })?;
+    let name_id: i32 = row_value(&row, "durable_waits_consume_signal", "signal_name_id")?;
+    let dedup: Uuid = row_value(&row, "durable_waits_consume_signal", "dedup_digest")?;
+    let mut data = Vec::with_capacity(28);
+    data.extend_from_slice(&name_id.to_be_bytes());
+    data.extend_from_slice(dedup.as_bytes());
+    data.extend_from_slice(&signal_seq.to_be_bytes());
+    let _event_seq = insert_durable_workflow_event_in(
+        tx,
+        log,
+        &leaves.events_leaf,
+        write.run.workflow_run_id,
+        write.run.retention_class_id,
+        write.ended_at,
+        WorkflowEventKind::SignalConsumed.to_db_code(),
+        None,
+        Some(write.step_seq),
+        Some(&data),
+        deadline,
+    )
+    .await?;
+    Ok(())
+}
+
+/// The facts of one signal row that a wait's matching needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct SignalRowFacts {
+    pub signal_name_id: i32,
+    pub match_key_digest: Option<Uuid>,
+    pub arrived_at: DateTime<Utc>,
+    pub consumed: bool,
+}
+
+/// Reads one signal row of the run. `None`: no row.
+pub(super) async fn read_signal_facts_in_tx(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    leaves: &LeafNames,
+    run: WorkflowRunLocation,
+    signal_seq: i64,
+    deadline: WorkDeadline,
+) -> Result<Option<SignalRowFacts>, BrokerError> {
+    let sql = format!(
+        "SELECT signal_name_id, match_key_digest, arrived_at, consumed_by_step_seq IS NOT NULL AS consumed \
+         FROM {} WHERE workflow_run_id = $1 AND signal_seq = $2 AND retention_class_id = $3",
+        leaves.signals_leaf
+    );
+    let rows = query_unnamed_in(
+        tx,
+        log,
+        "durable_waits_read_signal_facts",
+        &sql,
+        &[
+            ParameterType::Uuid,
+            ParameterType::Int8,
+            ParameterType::Int2,
+        ],
+        &[&run.workflow_run_id, &signal_seq, &run.retention_class_id],
+        deadline,
+    )
+    .await?;
+    let Some(row) = first_row(rows) else {
+        return Ok(None);
+    };
+    let name = "durable_waits_read_signal_facts";
+    Ok(Some(SignalRowFacts {
+        signal_name_id: row_value(&row, name, "signal_name_id")?,
+        match_key_digest: row_value(&row, name, "match_key_digest")?,
+        arrived_at: row_value(&row, name, "arrived_at")?,
+        consumed: row_value(&row, name, "consumed")?,
+    }))
+}
+
+/// The open wait of a plan as the matching sees it.
+pub(super) fn open_signal_wait(
+    stored: &StoredMembers,
+    step_seq: i32,
+    due_at: Option<DateTime<Utc>>,
+    remaining: Option<i32>,
+) -> OpenSignalWait {
+    let mut wait = OpenSignalWait {
+        step_seq,
+        kind: match (stored.kind, remaining) {
+            (StoredWaitKind::All, Some(remaining_members)) => {
+                OpenWaitKind::WaitAll { remaining_members }
+            }
+            (StoredWaitKind::All, None) | (StoredWaitKind::First, _) => OpenWaitKind::WaitFirst,
+        },
+        due_at,
+        signal_members: Vec::new(),
+        work_members: Vec::new(),
+        change_targets: Vec::new(),
+    };
+    for member in &stored.members {
+        match member {
+            StoredMember::Step { step_seq } => wait.work_members.push(*step_seq),
+            StoredMember::Signal {
+                name_id,
+                match_key_digest,
+                ..
+            } => wait.signal_members.push(SignalMember {
+                name_id: *name_id,
+                match_key_digest: *match_key_digest,
+            }),
+            StoredMember::Observe { target, .. } => wait.change_targets.push(target.id()),
+            StoredMember::Reply(sent) => wait.change_targets.push(sent.receiver.workflow_run_id),
+        }
+    }
+    wait
+}
+
+/// The read of one other-run member: its answer, or the token it waits with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ChangeMemberRead {
+    Answered(ChangeAnswer),
+    Waiting(SeenToken),
+}
+
+/// Reads one other-run member's fact (the caller holds the target's lock S).
+pub(super) async fn read_change_member_in_tx(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    member: &StoredMember,
+    deadline: WorkDeadline,
+) -> Result<Option<ChangeMemberRead>, BrokerError> {
+    match member {
+        StoredMember::Observe {
+            target,
+            fact,
+            after,
+        } => {
+            let read = read_change_fact_in_tx(tx, log, *target, *fact, *after, deadline).await?;
+            Ok(Some(match read {
+                MemberFactRead::Changed(fact) => {
+                    ChangeMemberRead::Answered(ChangeAnswer::Observed(fact))
+                }
+                MemberFactRead::Refused(refusal) => {
+                    ChangeMemberRead::Answered(ChangeAnswer::Refused(refusal))
+                }
+                MemberFactRead::Unchanged(token) => ChangeMemberRead::Waiting(token),
+            }))
+        }
+        StoredMember::Reply(sent) => Ok(Some(read_reply_member(tx, log, *sent, deadline).await?)),
+        StoredMember::Step { .. } | StoredMember::Signal { .. } => Ok(None),
+    }
+}
+
+async fn read_reply_member(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    sent: SentSignalRef,
+    deadline: WorkDeadline,
+) -> Result<ChangeMemberRead, BrokerError> {
+    use crate::broker::workflow_reads::WorkflowAbsenceReason;
+    Ok(
+        match read_reply_fact_in_tx(tx, log, sent, deadline).await? {
+            ReplyFact::Replied {
+                stored_value,
+                receiver_root,
+                ..
+            } => ChangeMemberRead::Answered(ChangeAnswer::Replied {
+                stored_value,
+                codec_root: receiver_root,
+            }),
+            ReplyFact::NotComing {
+                cause,
+                receiver_end,
+            } => ChangeMemberRead::Answered(ChangeAnswer::ReplyNotComing {
+                cause,
+                receiver_end,
+            }),
+            ReplyFact::NotYet { .. } => ChangeMemberRead::Waiting(SeenToken::NotSeenYet),
+            ReplyFact::SignalNotFound => {
+                ChangeMemberRead::Answered(ChangeAnswer::ReplySignalNotFound)
+            }
+            ReplyFact::ReceiverAbsent(reason) => {
+                ChangeMemberRead::Answered(ChangeAnswer::Refused(match reason {
+                    WorkflowAbsenceReason::RunDroppedByRetention => {
+                        ChangeMemberRefusal::RunDroppedByRetention
+                    }
+                    WorkflowAbsenceReason::RunNotFound => ChangeMemberRefusal::RunNotFound,
+                    WorkflowAbsenceReason::RunNotFoundMayStillCommit => {
+                        ChangeMemberRefusal::RunNotFoundMayStillCommit
+                    }
+                }))
+            }
+        },
+    )
+}
+
+fn row_value<'row, T: tokio_postgres::types::FromSql<'row>>(
+    row: &'row Row,
+    statement: &'static str,
+    name: &'static str,
+) -> Result<T, RowDecodeError> {
+    row.try_get(name).map_err(|cause| RowDecodeError::Column {
+        statement,
+        column: name,
+        cause,
+    })
+}
