@@ -1,0 +1,289 @@
+//! Live PostgreSQL tests of the relay wake of a separate app database, each
+//! through a worker's relays ([`crate::worker::worker::WorkerCoordinator::run_app_outbox_relays`]):
+//! a call committed in an app database whose relay listens is relayed at its
+//! notice (LISTEN on the database URL, and on a session URL); a call whose
+//! notice is lost is relayed by the safety pass; a polling relay relays
+//! within its interval; the outbox lives in the declared schema; and a
+//! worker refuses to start when a LISTEN cannot be set up or does not
+//! receive the notices of the app database.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::time::{Duration, Instant};
+
+use super::worker_pass_tests::{
+    commit_outbox_call, commit_outbox_call_into, orders, outbox_answer, outbox_ids,
+    relay_world_with, start_relays, task_send, wait_until_applied, with_running_relays, OutboxCall,
+    RelayWorld, WorldWake, RELAY_WAIT_BOUND,
+};
+use super::{AppOutboxRelayRefusal, AppOutboxRelayRefused, RELAY_LISTEN_SAFETY_PASS_EVERY};
+use crate::broker::outbox::{AppOutbox, CallAnswerOutcome, OutboxNotice};
+use crate::core::config::app_databases::{
+    AppDatabaseLocation, AppDatabases, OutboxSchema, RelayWake, SeparateAppDatabase,
+};
+use crate::test_support::TestDatabase;
+
+/// A URL with nothing listening on its port.
+const UNREACHABLE_URL: &str = "postgresql://user@127.0.0.1:1/none";
+
+/// Commits one send and waits until the relay applied it: the relay runs and
+/// waits for its next wake after the pass that applied it.
+async fn relay_one_send(world: &RelayWorld) {
+    let send = task_send(&world.h, None);
+    let call = commit_outbox_call(world, OutboxCall::Send(&send)).await;
+    let _waited = wait_until_applied(world, &call, RELAY_WAIT_BOUND).await;
+}
+
+/// A send committed while the relay waits is applied well before the
+/// safety pass: its notice woke the relay.
+async fn assert_a_notice_wakes_the_relay(wake: WorldWake) {
+    let world = relay_world_with(wake, OutboxSchema::public()).await;
+    with_running_relays(&world, async {
+        relay_one_send(&world).await;
+        let send = task_send(&world.h, None);
+        let call = commit_outbox_call(&world, OutboxCall::Send(&send)).await;
+        let waited = wait_until_applied(&world, &call, RELAY_WAIT_BOUND).await;
+        assert!(
+            waited < RELAY_LISTEN_SAFETY_PASS_EVERY / 2,
+            "{wake:?}: relayed after {waited:?}, not at its notice"
+        );
+    })
+    .await;
+    assert!(outbox_ids(&world).await.is_empty());
+    world.teardown().await;
+}
+
+#[tokio::test]
+async fn a_held_send_in_an_app_database_whose_relay_listens_on_its_database_url_is_relayed_at_its_notice(
+) {
+    assert_a_notice_wakes_the_relay(WorldWake::ListenOnDatabaseUrl).await;
+}
+
+#[tokio::test]
+async fn a_held_send_in_an_app_database_whose_relay_listens_on_a_session_url_is_relayed_at_its_notice(
+) {
+    assert_a_notice_wakes_the_relay(WorldWake::ListenOnSessionUrlOfTheSameDatabase).await;
+}
+
+/// A row written with no notice (as when a notice is lost) waits for the
+/// safety pass: not applied a second after its commit, applied by the
+/// safety pass that follows the last pass.
+#[tokio::test]
+async fn a_call_whose_notice_is_lost_is_relayed_by_the_safety_pass() {
+    let world = relay_world_with(WorldWake::ListenOnDatabaseUrl, OutboxSchema::public()).await;
+    let silent = AppOutbox::new(orders(), OutboxSchema::public(), OutboxNotice::NoNotice);
+    with_running_relays(&world, async {
+        relay_one_send(&world).await;
+        let after_last_pass = Instant::now();
+        let send = task_send(&world.h, None);
+        let call = commit_outbox_call_into(&world, &silent, OutboxCall::Send(&send)).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(
+            outbox_answer(&world, &call).await,
+            CallAnswerOutcome::NotYetApplied,
+            "no notice was sent, and the safety pass is not due"
+        );
+        let _waited = wait_until_applied(&world, &call, RELAY_WAIT_BOUND).await;
+        let since_last_pass = after_last_pass.elapsed();
+        assert!(
+            since_last_pass >= RELAY_LISTEN_SAFETY_PASS_EVERY - Duration::from_millis(500),
+            "applied after {since_last_pass:?}, before the safety pass was due"
+        );
+    })
+    .await;
+    world.teardown().await;
+}
+
+#[tokio::test]
+async fn a_worker_that_polls_relays_a_committed_call_within_its_interval() {
+    let every = Duration::from_millis(300);
+    let world = relay_world_with(WorldWake::Poll(every), OutboxSchema::public()).await;
+    assert_eq!(world.outbox.notice(), OutboxNotice::NoNotice);
+    with_running_relays(&world, async {
+        relay_one_send(&world).await;
+        let send = task_send(&world.h, None);
+        let call = commit_outbox_call(&world, OutboxCall::Send(&send)).await;
+        let waited = wait_until_applied(&world, &call, RELAY_WAIT_BOUND).await;
+        assert!(
+            waited < every + Duration::from_secs(1),
+            "relayed after {waited:?} with a poll every {every:?}"
+        );
+    })
+    .await;
+    world.teardown().await;
+}
+
+/// The outbox table is created in the declared schema (a name that needs
+/// quoting) and nowhere else; a call is written there, probed there, and
+/// relayed from there.
+#[tokio::test]
+async fn the_outbox_of_an_app_database_lives_in_its_declared_schema() {
+    let schema = OutboxSchema::parse("Relay \"Box\" $1").expect("schema");
+    let wake = WorldWake::Poll(Duration::from_millis(100));
+    let world = relay_world_with(wake, schema.clone()).await;
+    let client = world.app_db.client();
+    let placed: Vec<String> = client
+        .query(
+            "SELECT schemaname::text FROM pg_tables WHERE tablename = 'horsies_app_outbox'",
+            &[],
+        )
+        .await
+        .expect("tables")
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert_eq!(placed, [schema.as_str()]);
+    let send = task_send(&world.h, None);
+    let call = commit_outbox_call(&world, OutboxCall::Send(&send)).await;
+    assert_eq!(outbox_ids(&world).await, [send.task_run_id]);
+    assert_eq!(
+        outbox_answer(&world, &call).await,
+        CallAnswerOutcome::NotYetApplied
+    );
+    with_running_relays(&world, async {
+        let _waited = wait_until_applied(&world, &call, RELAY_WAIT_BOUND).await;
+    })
+    .await;
+    assert!(outbox_ids(&world).await.is_empty());
+    world.teardown().await;
+}
+
+/// The app databases with one separate entry `orders` at `url` woken by
+/// `wake`.
+fn orders_at(url: &str, wake: RelayWake) -> AppDatabases {
+    AppDatabases::new([(
+        "orders",
+        AppDatabaseLocation::Separate(SeparateAppDatabase::new(url, OutboxSchema::public(), wake)),
+    )])
+    .expect("app databases")
+}
+
+/// A LISTEN URL whose LISTEN does not receive the NOTIFY sent through the
+/// database URL (here another database, as a transaction pooler that drops
+/// the LISTEN does) refuses the start, naming the app database; it is not
+/// retryable.
+#[tokio::test]
+async fn a_worker_refuses_to_start_when_its_listen_url_does_not_receive_the_notices_of_the_app_database(
+) {
+    let app_db = TestDatabase::create_empty().await;
+    let other = TestDatabase::create_empty().await;
+    let declared = orders_at(
+        app_db.url(),
+        RelayWake::ListenOnSessionUrl {
+            session_url: other.url().to_owned(),
+        },
+    );
+    let refused = start_relays(&declared, app_db.url()).await.err();
+    match &refused {
+        Some(AppOutboxRelayRefused {
+            database,
+            cause: AppOutboxRelayRefusal::ListenNotDelivered { .. },
+        }) if *database == orders() => {}
+        other => panic!("a refusal for a LISTEN that receives nothing expected: {other:?}"),
+    }
+    let text = refused
+        .map(|refusal| refusal.to_string())
+        .unwrap_or_default();
+    assert!(
+        text.contains("app database orders") && text.contains("transaction pooler"),
+        "{text}"
+    );
+    app_db.drop().await;
+    other.drop().await;
+}
+
+/// A LISTEN that cannot be set up (nothing listens on its port), on the
+/// database URL or on a session URL, refuses the start with its cause.
+#[tokio::test]
+async fn a_worker_refuses_to_start_when_the_listen_of_an_app_database_cannot_be_set_up() {
+    let app_db = TestDatabase::create_empty().await;
+    for declared in [
+        orders_at(UNREACHABLE_URL, RelayWake::ListenOnDatabaseUrl),
+        orders_at(
+            app_db.url(),
+            RelayWake::ListenOnSessionUrl {
+                session_url: UNREACHABLE_URL.to_owned(),
+            },
+        ),
+    ] {
+        let refused = start_relays(&declared, app_db.url()).await.err();
+        assert!(
+            matches!(
+                &refused,
+                Some(AppOutboxRelayRefused {
+                    database,
+                    cause: AppOutboxRelayRefusal::ListenNotSetUp(_),
+                }) if *database == orders()
+            ),
+            "{refused:?}"
+        );
+    }
+    app_db.drop().await;
+}
+
+/// The variable of the transaction pooler URL of the PgBouncer fixture
+/// (`clients/python/tests/fixtures/pgbouncer/`).
+const TRANSACTION_POOLER_URL_VARIABLE: &str = "HORSIES_TEST_DATABASE_URL_TRANSACTION";
+
+/// The URL of the database `database` through the transaction pooler of the
+/// fixture. Panics when the variable is unset: the test never falls back to
+/// another URL.
+fn through_transaction_pooler(database: &str) -> String {
+    let pooler = std::env::var(TRANSACTION_POOLER_URL_VARIABLE)
+        .ok()
+        .filter(|url| !url.trim().is_empty())
+        .unwrap_or_else(|| {
+            panic!("{TRANSACTION_POOLER_URL_VARIABLE} is not set to the transaction pooler URL")
+        });
+    crate::test_support::with_database(
+        &pooler.replacen("postgresql+psycopg://", "postgresql://", 1),
+        database,
+    )
+}
+
+/// A relay that listens on a database URL that goes through a transaction
+/// pooler refuses the start: the LISTEN is accepted and the NOTIFY never
+/// reaches it. The same database URL with a LISTEN on a direct session URL
+/// starts.
+#[tokio::test]
+#[cfg_attr(
+    not(feature = "pgbouncer-fixture-tests"),
+    ignore = "needs the PgBouncer fixture of clients/python/tests/fixtures/pgbouncer and the feature pgbouncer-fixture-tests"
+)]
+async fn a_worker_refuses_to_start_when_its_relay_listens_on_a_database_url_through_a_transaction_pooler(
+) {
+    let app_db = TestDatabase::create_empty().await;
+    let pooled = through_transaction_pooler(app_db.name());
+    let refused = start_relays(
+        &orders_at(&pooled, RelayWake::ListenOnDatabaseUrl),
+        app_db.url(),
+    )
+    .await
+    .err();
+    assert!(
+        matches!(
+            &refused,
+            Some(AppOutboxRelayRefused {
+                cause: AppOutboxRelayRefusal::ListenNotDelivered { .. },
+                ..
+            })
+        ),
+        "{refused:?}"
+    );
+    let direct_session = RelayWake::ListenOnSessionUrl {
+        session_url: app_db.url().to_owned(),
+    };
+    let started = start_relays(&orders_at(&pooled, direct_session), app_db.url())
+        .await
+        .expect("a LISTEN on the direct session URL receives the NOTIFY sent through the pooler");
+    started.close();
+    drop(started);
+    app_db.drop().await;
+}

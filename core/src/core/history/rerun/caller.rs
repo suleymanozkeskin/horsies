@@ -169,7 +169,8 @@ pub enum CallerStatementRefused {
 #[derive(Debug, Clone)]
 pub struct CallerStatement {
     name: &'static str,
-    statement: &'static TypedStatement,
+    /// The statement as the core declared it, for the core's own path.
+    statement: TypedStatement,
     sql: String,
     named_sql: String,
     parameters: Vec<StatementValue>,
@@ -197,7 +198,7 @@ impl CallerStatement {
     /// type is not a [`CallerType`], or when the text names a parameter it
     /// does not declare.
     pub fn new(
-        statement: &'static TypedStatement,
+        statement: &TypedStatement,
         parameters: Vec<StatementValue>,
         columns: &'static [CallerColumn],
     ) -> Result<Self, CallerStatementRefused> {
@@ -234,7 +235,7 @@ impl CallerStatement {
         let named_sql = named_bind_sql(statement)?;
         Ok(Self {
             name: statement.name(),
-            statement,
+            statement: statement.clone(),
             sql,
             named_sql,
             parameters,
@@ -259,11 +260,6 @@ impl CallerStatement {
         &self.named_sql
     }
 
-    /// The frozen statement, for the statement log of the core's own path.
-    pub(crate) fn typed_statement(&self) -> &'static TypedStatement {
-        self.statement
-    }
-
     /// One value per parameter: `$1` is the first.
     pub fn parameters(&self) -> &[StatementValue] {
         &self.parameters
@@ -276,7 +272,7 @@ impl CallerStatement {
 }
 
 /// The text of `statement` with a cast on each `$n` that has none, outside
-/// quoted literals: `$1` becomes `$1::uuid`. Pure.
+/// quoted literals and quoted identifiers: `$1` becomes `$1::uuid`. Pure.
 ///
 /// Errors: [`CallerStatementRefused::UndeclaredParameter`] for a `$n` past
 /// the declared parameters, or `$0`.
@@ -297,7 +293,7 @@ pub fn named_bind(position: usize) -> String {
 }
 
 /// The text of `statement` for a driver with named binds (SQLAlchemy
-/// `text()`): each `$n` outside quoted literals becomes
+/// `text()`): each `$n` outside quoted literals and quoted identifiers becomes
 /// `CAST(:p<n> AS <type>)`, so the driver infers no type. A cast that the
 /// text writes after `$n` stays and applies to the cast value. Pure.
 ///
@@ -312,8 +308,34 @@ pub fn named_bind_sql(statement: &TypedStatement) -> Result<String, CallerStatem
     })
 }
 
-/// The text of `statement` with each `$n` outside quoted literals replaced
-/// by `placeholder(n, declared type, whether "::" follows)`. Pure.
+/// Where a character of a statement text stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TextPart {
+    /// SQL code: a `$n` here is a parameter.
+    Code,
+    /// Inside a quoted literal (`'...'`).
+    Literal,
+    /// Inside a quoted identifier (`"..."`), such as a schema name that a
+    /// configuration chose.
+    QuotedIdentifier,
+}
+
+impl TextPart {
+    /// The part after `character`: a quote opens or closes its own part. A
+    /// doubled quote closes and opens again, so it stays inside. Pure.
+    fn after(self, character: char) -> TextPart {
+        match (self, character) {
+            (TextPart::Code, '\'') => TextPart::Literal,
+            (TextPart::Code, '"') => TextPart::QuotedIdentifier,
+            (TextPart::Literal, '\'') | (TextPart::QuotedIdentifier, '"') => TextPart::Code,
+            (part, _) => part,
+        }
+    }
+}
+
+/// The text of `statement` with each `$n` in its code (outside quoted
+/// literals and quoted identifiers) replaced by `placeholder(n, declared
+/// type, whether "::" follows)`. Pure.
 ///
 /// Errors: [`CallerStatementRefused::UndeclaredParameter`] for a `$n` past
 /// the declared parameters, or `$0`.
@@ -324,46 +346,42 @@ fn render_parameters(
     let sql = statement.sql();
     let declared = statement.parameter_types();
     let mut text = String::with_capacity(sql.len() + declared.len() * 24);
-    let mut in_literal = false;
+    let mut part = TextPart::Code;
     let mut chars = sql.char_indices().peekable();
     while let Some((index, character)) = chars.next() {
-        match (in_literal, character) {
-            (true, '\'') | (false, '\'') => {
-                in_literal = !in_literal;
-                text.push(character);
-            }
-            (false, '$') => {
-                let start = index + 1;
-                let mut end = start;
-                while let Some((at, digit)) = chars.peek().copied() {
-                    if !digit.is_ascii_digit() {
-                        break;
-                    }
-                    end = at + 1;
-                    let _digit = chars.next();
-                }
-                if end == start {
-                    text.push(character);
-                    continue;
-                }
-                let position: usize = sql[start..end]
-                    .parse()
-                    .expect("a run of ASCII digits reads as a parameter number");
-                let parameter = position
-                    .checked_sub(1)
-                    .and_then(|slot| declared.get(slot))
-                    .ok_or(CallerStatementRefused::UndeclaredParameter {
-                        statement: statement.name(),
-                        position,
-                    })?;
-                text.push_str(&placeholder(
-                    position,
-                    *parameter,
-                    sql[end..].starts_with("::"),
-                ));
-            }
-            (true, _) | (false, _) => text.push(character),
+        if part != TextPart::Code || character != '$' {
+            part = part.after(character);
+            text.push(character);
+            continue;
         }
+        let start = index + 1;
+        let mut end = start;
+        while let Some((at, digit)) = chars.peek().copied() {
+            if !digit.is_ascii_digit() {
+                break;
+            }
+            end = at + 1;
+            let _digit = chars.next();
+        }
+        if end == start {
+            text.push(character);
+            continue;
+        }
+        let position: usize = sql[start..end]
+            .parse()
+            .expect("a run of ASCII digits reads as a parameter number");
+        let parameter = position
+            .checked_sub(1)
+            .and_then(|slot| declared.get(slot))
+            .ok_or(CallerStatementRefused::UndeclaredParameter {
+                statement: statement.name(),
+                position,
+            })?;
+        text.push_str(&placeholder(
+            position,
+            *parameter,
+            sql[end..].starts_with("::"),
+        ));
     }
     Ok(text)
 }
@@ -611,7 +629,7 @@ impl CallerTransaction for OwnTransaction<'_, '_> {
         }
         let bound = binder.finish();
         let rows = self.transaction.query(&bound, self.deadline).await?;
-        let row = one_row(rows, statement.statement)?;
+        let row = one_row(rows, &statement.statement)?;
         Ok(decode_row(&row, statement)?)
     }
 
@@ -1034,6 +1052,31 @@ mod tests {
                 position: 1,
                 declared: "jsonb",
             })
+        );
+    }
+
+    /// A `$n` inside a quoted identifier (a schema name that a configuration
+    /// chose, quotes doubled) is a part of the name, not a parameter; a quote
+    /// of one kind inside a part of the other kind does not end that part.
+    #[test]
+    fn a_dollar_number_in_a_quoted_identifier_stays_as_it_is() {
+        let statement = TypedStatement::with_text(
+            "quoted_schema",
+            "INSERT INTO \"app$1 \"\"x'$2\".outbox (id, note) VALUES ($1, 'say \"$2\"')".to_owned(),
+            &[ParameterType::Uuid],
+        );
+        assert_eq!(
+            positional_sql(&statement),
+            Ok(
+                "INSERT INTO \"app$1 \"\"x'$2\".outbox (id, note) VALUES ($1::uuid, 'say \"$2\"')"
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            named_bind_sql(&statement),
+            Ok("INSERT INTO \"app$1 \"\"x'$2\".outbox (id, note) \
+                 VALUES (CAST(:p1 AS uuid), 'say \"$2\"')"
+                .to_owned())
         );
     }
 

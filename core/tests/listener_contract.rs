@@ -27,7 +27,7 @@ fn test_deadline() -> WorkDeadline {
     WorkDeadline::caller_work(TEST_WORK_BOUND)
 }
 
-const NOTIFY: TypedStatement = TypedStatement::new(
+static NOTIFY: TypedStatement = TypedStatement::new(
     "listener_contract_notify",
     "SELECT pg_notify($1, $2)",
     &[ParameterType::Text, ParameterType::Text],

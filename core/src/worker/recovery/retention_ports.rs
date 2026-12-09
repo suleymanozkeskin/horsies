@@ -88,10 +88,7 @@ async fn run_maintenance_pass(
             std::time::Duration::from_secs(3_600),
         ),
         &WorkerTelemetry::Off,
-        ReaperRelayInputs {
-            codec: None,
-            app_outboxes: &crate::worker::relay::AppOutboxPools::none(),
-        },
+        ReaperRelayInputs { codec: None },
     )
     .await;
     let snapshot = health.read().await.clone();

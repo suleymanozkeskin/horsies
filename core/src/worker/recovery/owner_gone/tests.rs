@@ -24,7 +24,6 @@ use crate::worker::recovery::{
     run_reaper_pass, sweep_operational_tables, ReaperPassOptions, ReaperRelayInputs,
     DEFAULT_OPERATIONAL_SWEEP_BATCH,
 };
-use crate::worker::relay::AppOutboxPools;
 use crate::worker::worker_state::{
     write_worker_state_snapshot, TelemetryState, WorkerStateSnapshot,
 };
@@ -991,10 +990,7 @@ async fn run_reaper_pass_combines_death_declaration_reaping_partitions_and_sweep
         Some(self_worker.worker_id),
         &options,
         None,
-        ReaperRelayInputs {
-            codec: None,
-            app_outboxes: &AppOutboxPools::none(),
-        },
+        ReaperRelayInputs { codec: None },
     )
     .await
     .expect("reaper pass 1");
@@ -1012,10 +1008,7 @@ async fn run_reaper_pass_combines_death_declaration_reaping_partitions_and_sweep
         Some(self_worker.worker_id),
         &options,
         None,
-        ReaperRelayInputs {
-            codec: None,
-            app_outboxes: &AppOutboxPools::none(),
-        },
+        ReaperRelayInputs { codec: None },
     )
     .await
     .expect("reaper pass 2");

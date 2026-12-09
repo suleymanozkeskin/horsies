@@ -20,8 +20,10 @@
 //!      and signal-or-start calls (`kind = 5`) are always held the same way
 //!      (`held_workflow_calls`, `held_signal_calls`).
 //! 2. **Separate app database**:
-//!    - Every call (kinds 1 to 7) is inserted into `horsies_app_outbox` on the app database
-//!      inside the caller's transaction while holding the shared advisory lock
+//!    - Every call (kinds 1 to 7) is inserted into `horsies_app_outbox` in the
+//!      declared schema of the app database ([`AppOutbox`]) inside the
+//!      caller's transaction, with a NOTIFY for a relay that listens, while
+//!      holding the shared advisory lock
 //!      `pg_advisory_xact_lock_shared(LOCK_NS_APP_OUTBOX_CALL, hashtext(command_id::text))`
 //!      on the **app database only** (never on the horsies database).
 //!    - `call_answer_outbox` resolves the call in three ordered steps without
@@ -74,17 +76,21 @@ use crate::core::history::rerun::caller::{
     StatementValue,
 };
 use crate::db::{
-    CorePool, IsolationLevel, ParameterType, PooledConnection, SqlScript, Transaction,
-    TypedStatement, WorkDeadline,
+    CorePool, IsolationLevel, ParameterType, PooledConnection, Transaction, TypedStatement,
+    WorkDeadline,
 };
 use crate::workflow_engine::signals::{SignalDelivery, SignalSendAnswer};
 use crate::workflow_engine::start_statement::StartWorkflowError;
 
 pub(crate) use crate::broker::enqueue_task::ensure_route_priorities_for_items as pre_insert_route_priorities;
 
+mod app_outbox;
 mod held_signal_answers;
 mod held_signal_calls;
 mod held_workflow_calls;
+
+pub(crate) use app_outbox::AppOutboxStatements;
+pub use app_outbox::{AppOutbox, OutboxNotice, APP_OUTBOX_NOTICE_CHANNEL};
 
 pub use held_signal_answers::SignalRefusedAtApply;
 pub(crate) use held_signal_answers::{
@@ -103,7 +109,9 @@ pub(crate) use held_workflow_calls::{
     HeldWorkflowCommand, HeldWorkflowKind,
 };
 
-/// Table name installed on separate app databases for caller-transaction outbox rows.
+/// Table name installed on separate app databases for caller-transaction
+/// outbox rows, in the schema that the app declares for each
+/// ([`AppOutbox`]).
 ///
 /// This table lives strictly on separate app databases and is never part of
 /// the horsies baseline schema.
@@ -149,31 +157,6 @@ const REFUSAL_TAG_SIGNAL: u8 = 17;
 /// encoded record always remains strictly within `COMMAND_ANSWER_DETAIL_MAXIMUM`
 /// (`1,024` bytes): `15 + 58 * 17 = 1,001 <= 1,024`.
 const MAX_INLINE_BATCH_ANSWER_ITEMS: usize = 58;
-
-/// Idempotent DDL installed on a separate app database for [`APP_OUTBOX_TABLE`].
-///
-/// Never apply this DDL to the horsies database itself.
-pub const APP_OUTBOX_SCHEMA_DDL: &str = "\
-CREATE TABLE IF NOT EXISTS horsies_app_outbox (
-    command_id uuid NOT NULL,
-    queued_at timestamptz NOT NULL DEFAULT now(),
-    kind smallint NOT NULL,
-    payload bytea NOT NULL,
-    CONSTRAINT horsies_app_outbox_pkey PRIMARY KEY (command_id),
-    CONSTRAINT horsies_app_outbox_kind_known CHECK (kind BETWEEN 1 AND 8),
-    CONSTRAINT horsies_app_outbox_payload_length CHECK (octet_length(payload) BETWEEN 1 AND 269484032)
-) WITH (fillfactor = 90, autovacuum_vacuum_scale_factor = 0, autovacuum_vacuum_threshold = 1000);
-CREATE INDEX IF NOT EXISTS horsies_app_outbox_queued
-    ON horsies_app_outbox (queued_at, command_id);";
-
-static APP_OUTBOX_SCHEMA_SCRIPT: SqlScript =
-    SqlScript::new("ensure_app_outbox_schema", APP_OUTBOX_SCHEMA_DDL);
-
-static CHECK_APP_OUTBOX_TABLE_EXISTS: TypedStatement = TypedStatement::new(
-    "outbox_check_table_exists",
-    "SELECT 1 AS present FROM horsies_app_outbox LIMIT 0",
-    &[],
-);
 
 static READ_CLOCK_AND_SETTINGS: TypedStatement = TypedStatement::new(
     "outbox_read_clock_and_settings",
@@ -271,30 +254,7 @@ pub const HELD_CALLER_COMMAND_COLUMNS: &[CallerColumn] = &[
     },
 ];
 
-/// Single-statement separate app-database outbox insert.
-///
-/// Acquires the shared transaction advisory lock
-/// `pg_advisory_xact_lock_shared(LOCK_NS_APP_OUTBOX_CALL, hashtext(($2)::text))`
-/// on the **app database only** before inserting into `horsies_app_outbox`
-/// using built-in `now()`.
-pub static APP_OUTBOX_INSERT: TypedStatement = TypedStatement::new(
-    "app_outbox_insert",
-    "WITH lock_acq AS MATERIALIZED ( \
-         SELECT pg_advisory_xact_lock_shared($1, hashtext(($2)::text)) \
-     ) \
-     INSERT INTO horsies_app_outbox (command_id, queued_at, kind, payload) \
-     SELECT $2, now(), $3, $4 \
-     FROM lock_acq \
-     RETURNING command_id",
-    &[
-        ParameterType::Int4,
-        ParameterType::Uuid,
-        ParameterType::Int2,
-        ParameterType::Bytea,
-    ],
-);
-
-/// Result columns of [`APP_OUTBOX_INSERT`].
+/// Result columns of the outbox insert of an [`AppOutbox`].
 pub const APP_OUTBOX_INSERT_COLUMNS: &[CallerColumn] = &[CallerColumn {
     name: "command_id",
     value_type: CallerType::Uuid,
@@ -304,12 +264,6 @@ static TRY_APP_OUTBOX_CALL_LOCK: TypedStatement = TypedStatement::new(
     "outbox_try_app_call_lock",
     "SELECT pg_try_advisory_xact_lock($1, hashtext(($2)::text)) AS acquired",
     &[ParameterType::Int4, ParameterType::Uuid],
-);
-
-static PROBE_APP_OUTBOX_ROW: TypedStatement = TypedStatement::new(
-    "outbox_probe_app_row",
-    "SELECT 1 AS present FROM horsies_app_outbox WHERE command_id = $1",
-    &[ParameterType::Uuid],
 );
 
 static PROBE_HORSIES_CALLER_COMMAND_OUTBOX: TypedStatement = TypedStatement::new(
@@ -1014,36 +968,47 @@ impl OutboxError {
 // Separate app-DB outbox schema installer & verification
 // ---------------------------------------------------------------------------
 
-/// Idempotently creates [`APP_OUTBOX_TABLE`] and its ordered queue index on a
-/// separate app database.
+/// Idempotently creates [`APP_OUTBOX_TABLE`] and its ordered queue index in
+/// the schema of `outbox` on a separate app database, in one transaction.
+/// The schema must exist: the install does not create it (a role without
+/// `CREATE` on the database cannot run `CREATE SCHEMA IF NOT EXISTS` even
+/// for a schema that exists).
 ///
 /// Never call this on the horsies database itself; pair with
 /// [`verify_separate_app_database`] when installing on a configured separate
 /// app database.
+///
+/// Errors: [`OutboxError::Broker`] for a failed statement (a missing schema
+/// is the server's refusal); nothing committed.
 pub(crate) async fn ensure_app_outbox_schema(
     app_pool: &CorePool,
+    outbox: &AppOutbox,
     log: StatementLog,
 ) -> Result<(), OutboxError> {
+    let statements = outbox.statements();
     let deadline = app_pool.caller_work_deadline();
-    let mut conn = checkout_batch(app_pool, &CHECK_APP_OUTBOX_TABLE_EXISTS, deadline).await?;
+    let mut conn = checkout_batch(app_pool, &statements.create_table, deadline).await?;
     let mut tx = conn
         .begin(IsolationLevel::ReadCommitted, deadline)
         .await
         .map_err(BrokerError::from)?;
-    log.log_script(&APP_OUTBOX_SCHEMA_SCRIPT);
-    if let Err(failure) = tx.run_script(&APP_OUTBOX_SCHEMA_SCRIPT, deadline).await {
-        let _ = roll_back(tx, deadline).await;
-        return Err(BrokerError::from(failure).into());
+    for statement in [&statements.create_table, &statements.create_queued_index] {
+        if let Err(failure) = execute_in(&mut tx, log, &statement.bind().finish(), deadline).await {
+            let _rolled_back = roll_back(tx, deadline).await;
+            return Err(BrokerError::from(failure).into());
+        }
     }
     tx.commit(deadline).await.map_err(BrokerError::from)?;
     Ok(())
 }
 
 /// Verifies that `app_pool` is a distinct database from `horsies_pool` (not
-/// the same horsies installation) and that `horsies_app_outbox` is installed.
+/// the same horsies installation) and that the table of `outbox` is
+/// installed in its schema.
 pub(crate) async fn verify_separate_app_database(
     horsies_pool: &CorePool,
     app_pool: &CorePool,
+    outbox: &AppOutbox,
     log: StatementLog,
 ) -> Result<(), OutboxError> {
     let horsies_install = read_installation_on(horsies_pool).await?;
@@ -1058,16 +1023,10 @@ pub(crate) async fn verify_separate_app_database(
         }
     }
 
+    let check_table = &outbox.statements().check_table;
     let deadline = app_pool.caller_work_deadline();
-    let mut conn = checkout_batch(app_pool, &CHECK_APP_OUTBOX_TABLE_EXISTS, deadline).await?;
-    match query_on(
-        &mut conn,
-        log,
-        &CHECK_APP_OUTBOX_TABLE_EXISTS.bind().finish(),
-        deadline,
-    )
-    .await
-    {
+    let mut conn = checkout_batch(app_pool, check_table, deadline).await?;
+    match query_on(&mut conn, log, &check_table.bind().finish(), deadline).await {
         Ok(_) => Ok(()),
         Err(failure) if names_a_missing_object(&failure) => Err(OutboxError::AppOutboxTableMissing),
         Err(failure) => Err(BrokerError::from(failure).into()),
@@ -1889,10 +1848,12 @@ fn read_short_ascii_detail(reader: &mut BinaryReader<'_>) -> Result<String, Outb
 // External driver single-statement builders (CallerStatement)
 // ---------------------------------------------------------------------------
 
-/// Builds the single `CallerStatement` that inserts a command into
-/// `horsies_app_outbox` on a separate app database under the shared
-/// `LOCK_NS_APP_OUTBOX_CALL` advisory lock.
+/// Builds the single `CallerStatement` that inserts a command into the table
+/// of `outbox` (in its schema) on a separate app database under the shared
+/// `LOCK_NS_APP_OUTBOX_CALL` advisory lock, with the NOTIFY of a relay that
+/// listens ([`OutboxNotice`]).
 pub fn app_outbox_insert_statement(
+    outbox: &AppOutbox,
     command_id: Uuid,
     kind: CallerCommandKind,
     payload: Vec<u8>,
@@ -1906,14 +1867,22 @@ pub fn app_outbox_insert_statement(
             limit_bytes: CALLER_COMMAND_PAYLOAD_MAXIMUM,
         });
     }
+    let mut values = vec![
+        StatementValue::Int4(LOCK_NS_APP_OUTBOX_CALL),
+        StatementValue::Uuid(command_id),
+        StatementValue::Int2(kind.to_db_code()),
+        StatementValue::Bytea(payload),
+    ];
+    match outbox.notice() {
+        OutboxNotice::NoNotice => {}
+        OutboxNotice::NotifyAtCommit => values.extend([
+            StatementValue::Text(APP_OUTBOX_NOTICE_CHANNEL.to_owned()),
+            StatementValue::Text(outbox.database().as_str().to_owned()),
+        ]),
+    }
     let stmt = CallerStatement::new(
-        &APP_OUTBOX_INSERT,
-        vec![
-            StatementValue::Int4(LOCK_NS_APP_OUTBOX_CALL),
-            StatementValue::Uuid(command_id),
-            StatementValue::Int2(kind.to_db_code()),
-            StatementValue::Bytea(payload),
-        ],
+        &outbox.statements().insert,
+        values,
         APP_OUTBOX_INSERT_COLUMNS,
     )?;
     Ok(stmt)
@@ -2382,7 +2351,7 @@ async fn hold_command_in_same_db_tx(
 pub(crate) async fn outbox_send_in_tx(
     app_tx: &mut Transaction<'_>,
     log: StatementLog,
-    app_database: AppDatabaseName,
+    outbox: &AppOutbox,
     item: &PreparedTaskSend,
     deadline: WorkDeadline,
 ) -> Result<DeferredCallRecord, OutboxError> {
@@ -2395,6 +2364,7 @@ pub(crate) async fn outbox_send_in_tx(
     insert_into_app_outbox(
         app_tx,
         log,
+        outbox,
         item.task_run_id,
         CallerCommandKind::TaskSend,
         &payload,
@@ -2403,7 +2373,7 @@ pub(crate) async fn outbox_send_in_tx(
     .await?;
 
     Ok(DeferredCallRecord {
-        app_database,
+        app_database: outbox.database().clone(),
         storage: DeferredCallStorage::SeparateAppOutbox,
         kind: CallerCommandKind::TaskSend,
         command_id: item.task_run_id,
@@ -2499,7 +2469,7 @@ pub(crate) async fn rerun_prepared_in_caller_tx(
 pub(crate) async fn outbox_rerun_prepared_in_tx(
     app_tx: &mut Transaction<'_>,
     log: StatementLog,
-    app_database: AppDatabaseName,
+    outbox: &AppOutbox,
     command_id: Uuid,
     rerun: &TaskRerunCommandPayload,
     deadline: WorkDeadline,
@@ -2511,6 +2481,7 @@ pub(crate) async fn outbox_rerun_prepared_in_tx(
     insert_into_app_outbox(
         app_tx,
         log,
+        outbox,
         command_id,
         CallerCommandKind::TaskRerun,
         &payload,
@@ -2519,7 +2490,7 @@ pub(crate) async fn outbox_rerun_prepared_in_tx(
     .await?;
 
     Ok(DeferredCallRecord {
-        app_database,
+        app_database: outbox.database().clone(),
         storage: DeferredCallStorage::SeparateAppOutbox,
         kind: CallerCommandKind::TaskRerun,
         command_id,
@@ -2533,7 +2504,7 @@ pub(crate) async fn outbox_rerun_prepared_in_tx(
 pub(crate) async fn outbox_send_batch_in_tx(
     app_tx: &mut Transaction<'_>,
     log: StatementLog,
-    app_database: AppDatabaseName,
+    outbox: &AppOutbox,
     batch: &PreparedTaskSendBatch,
     explicit_command_id: Option<Uuid>,
     deadline: WorkDeadline,
@@ -2558,6 +2529,7 @@ pub(crate) async fn outbox_send_batch_in_tx(
     insert_into_app_outbox(
         app_tx,
         log,
+        outbox,
         command_id,
         CallerCommandKind::TaskSendBatch,
         &payload,
@@ -2571,7 +2543,7 @@ pub(crate) async fn outbox_send_batch_in_tx(
         .map(|item| (item.task_run_id, item.retention_class_id))
         .collect();
     Ok(DeferredCallRecord {
-        app_database,
+        app_database: outbox.database().clone(),
         storage: DeferredCallStorage::SeparateAppOutbox,
         kind: CallerCommandKind::TaskSendBatch,
         command_id,
@@ -2579,31 +2551,38 @@ pub(crate) async fn outbox_send_batch_in_tx(
     })
 }
 
+/// Inserts one call into the table of `outbox` in the caller's open
+/// transaction `app_tx`, under the shared call lock, with the NOTIFY of a
+/// relay that listens (delivered at the caller's commit). Commits nothing.
+///
+/// Errors: [`OutboxError::Broker`] for a failed statement.
 async fn insert_into_app_outbox(
     app_tx: &mut Transaction<'_>,
     log: StatementLog,
+    outbox: &AppOutbox,
     command_id: Uuid,
     kind: CallerCommandKind,
     payload: &[u8],
     deadline: WorkDeadline,
 ) -> Result<(), OutboxError> {
+    let insert = &outbox.statements().insert;
     let lock_ns = LOCK_NS_APP_OUTBOX_CALL;
     let kind_code = kind.to_db_code();
-    let rows = query_in(
-        app_tx,
-        log,
-        &APP_OUTBOX_INSERT
-            .bind()
-            .value(&lock_ns)
-            .value(&command_id)
-            .value(&kind_code)
-            .value(&payload)
-            .finish(),
-        deadline,
-    )
-    .await
-    .map_err(BrokerError::from)?;
-    let _row = one_row(rows, &APP_OUTBOX_INSERT).map_err(BrokerError::from)?;
+    let database = outbox.database().as_str();
+    let bound = insert
+        .bind()
+        .value(&lock_ns)
+        .value(&command_id)
+        .value(&kind_code)
+        .value(&payload);
+    let bound = match outbox.notice() {
+        OutboxNotice::NoNotice => bound,
+        OutboxNotice::NotifyAtCommit => bound.value(&APP_OUTBOX_NOTICE_CHANNEL).value(&database),
+    };
+    let rows = query_in(app_tx, log, &bound.finish(), deadline)
+        .await
+        .map_err(BrokerError::from)?;
+    let _row = one_row(rows, insert).map_err(BrokerError::from)?;
     Ok(())
 }
 
@@ -2912,7 +2891,7 @@ fn classify_absent_partition_ranges(
 ///    hashtext(command_id::text))` on `app_pool`; `false` ->
 ///    [`CallAnswerOutcome::NotCommittedYet`].
 /// 2. Separate `READ COMMITTED` statement inside the same `app_pool`
-///    transaction probing `horsies_app_outbox` (taking its snapshot strictly
+///    transaction probing the table of `outbox` (taking its snapshot strictly
 ///    after acquiring the exclusive lock); row present ->
 ///    [`CallAnswerOutcome::NotYetApplied`].
 /// 3. Probe `horsies_caller_commands` + `horsies_sweep_marks (record_kind = 1)`
@@ -2922,10 +2901,10 @@ pub(crate) async fn call_answer_outbox(
     horsies_pool: &CorePool,
     app_pool: &CorePool,
     log: StatementLog,
-    expected_database: &AppDatabaseName,
+    outbox: &AppOutbox,
     call: &DeferredCallRecord,
 ) -> Result<CallAnswerOutcome, OutboxError> {
-    call.verify_app_database(expected_database)?;
+    call.verify_app_database(outbox.database())?;
     if call.storage != DeferredCallStorage::SeparateAppOutbox {
         return Err(OutboxError::CallStorageMismatch {
             expected: DeferredCallStorage::SeparateAppOutbox,
@@ -2991,7 +2970,12 @@ pub(crate) async fn call_answer_outbox(
     let probe_rows = match query_in(
         &mut app_tx,
         log,
-        &PROBE_APP_OUTBOX_ROW.bind().value(&call.command_id).finish(),
+        &outbox
+            .statements()
+            .probe_row
+            .bind()
+            .value(&call.command_id)
+            .finish(),
         app_deadline,
     )
     .await
@@ -3322,12 +3306,38 @@ mod tests {
     #[test]
     fn caller_statements_render_both_positional_and_named_sql() {
         let cmd_id = mint_task_id().expect("mint cmd id");
-        let outbox_stmt =
-            app_outbox_insert_statement(cmd_id, CallerCommandKind::TaskSend, vec![1, 2, 3])
-                .expect("build app_outbox_insert_statement");
+        let polled = AppOutbox::in_public_schema_without_notice(
+            AppDatabaseName::parse("orders").expect("name"),
+        );
+        let outbox_stmt = app_outbox_insert_statement(
+            &polled,
+            cmd_id,
+            CallerCommandKind::TaskSend,
+            vec![1, 2, 3],
+        )
+        .expect("build app_outbox_insert_statement");
         assert!(outbox_stmt.sql().contains("pg_advisory_xact_lock_shared"));
         assert!(outbox_stmt.sql().contains("($2::uuid)::text"));
+        assert!(outbox_stmt.sql().contains("\"public\".horsies_app_outbox"));
         assert!(outbox_stmt.named_sql().contains("CAST(:p2 AS uuid)"));
+        assert_eq!(outbox_stmt.parameters().len(), 4);
+        let listening = AppOutbox::new(
+            AppDatabaseName::parse("orders").expect("name"),
+            crate::core::config::app_databases::OutboxSchema::parse("app box").expect("schema"),
+            OutboxNotice::NotifyAtCommit,
+        );
+        let notifying =
+            app_outbox_insert_statement(&listening, cmd_id, CallerCommandKind::TaskSend, vec![1])
+                .expect("build the notifying insert");
+        assert!(notifying.sql().contains("\"app box\".horsies_app_outbox"));
+        assert!(notifying.sql().contains("pg_notify($5::text, $6::text)"));
+        assert_eq!(
+            notifying.parameters()[4..],
+            [
+                StatementValue::Text(APP_OUTBOX_NOTICE_CHANNEL.to_owned()),
+                StatementValue::Text("orders".to_owned()),
+            ]
+        );
 
         let held_stmt = held_caller_command_statement(
             cmd_id,
@@ -3772,6 +3782,7 @@ mod tests {
         let app_db = TestDatabase::create_empty().await;
         let app_pool = session_core_pool_for_test_url(app_db.url(), 6);
         let db_name = AppDatabaseName::parse("billing_app").expect("valid db name");
+        let outbox = AppOutbox::in_public_schema_without_notice(db_name.clone());
 
         // Horsies DB must NEVER contain horsies_app_outbox.
         let horsies_has_outbox: bool =
@@ -3786,28 +3797,29 @@ mod tests {
 
         // Verification refuses missing table on separate app DB and refuses
         // pointing separate config at the horsies DB itself.
-        let missing = verify_separate_app_database(&fx.core, &app_pool, StatementLog::Off)
+        let missing = verify_separate_app_database(&fx.core, &app_pool, &outbox, StatementLog::Off)
             .await
             .expect_err("missing horsies_app_outbox must be refused");
         assert!(matches!(missing, OutboxError::AppOutboxTableMissing));
 
-        let same_db_err = verify_separate_app_database(&fx.core, &fx.core, StatementLog::Off)
-            .await
-            .expect_err("separate app DB pointing to horsies DB must be refused");
+        let same_db_err =
+            verify_separate_app_database(&fx.core, &fx.core, &outbox, StatementLog::Off)
+                .await
+                .expect_err("separate app DB pointing to horsies DB must be refused");
         assert!(matches!(
             same_db_err,
             OutboxError::SeparateDatabaseIsHorsiesDatabase { .. }
         ));
 
         // Install horsies_app_outbox on the separate app DB and verify again.
-        ensure_app_outbox_schema(&app_pool, StatementLog::Off)
+        ensure_app_outbox_schema(&app_pool, &outbox, StatementLog::Off)
             .await
             .expect("install horsies_app_outbox");
         // Idempotent re-install succeeds.
-        ensure_app_outbox_schema(&app_pool, StatementLog::Off)
+        ensure_app_outbox_schema(&app_pool, &outbox, StatementLog::Off)
             .await
             .expect("idempotent re-install");
-        verify_separate_app_database(&fx.core, &app_pool, StatementLog::Off)
+        verify_separate_app_database(&fx.core, &app_pool, &outbox, StatementLog::Off)
             .await
             .expect("separate app DB verified");
 
@@ -3829,21 +3841,15 @@ mod tests {
             .begin(IsolationLevel::ReadCommitted, app_deadline)
             .await
             .expect("begin app tx");
-        let call = outbox_send_in_tx(
-            &mut app_tx,
-            StatementLog::Off,
-            db_name.clone(),
-            &item,
-            app_deadline,
-        )
-        .await
-        .expect("insert app outbox row");
+        let call = outbox_send_in_tx(&mut app_tx, StatementLog::Off, &outbox, &item, app_deadline)
+            .await
+            .expect("insert app outbox row");
 
         // While app_tx is open, concurrent call_answer_outbox MUST return
         // NotCommittedYet immediately without blocking!
         let while_open = tokio::time::timeout(
             Duration::from_secs(2),
-            call_answer_outbox(&fx.core, &app_pool, StatementLog::Off, &db_name, &call),
+            call_answer_outbox(&fx.core, &app_pool, StatementLog::Off, &outbox, &call),
         )
         .await
         .expect("call_answer_outbox must not block on open app_tx")
@@ -3853,7 +3859,7 @@ mod tests {
         // Commit app_tx -> before relay, call_answer_outbox returns NotYetApplied.
         app_tx.commit(app_deadline).await.expect("commit app_tx");
         assert_eq!(
-            call_answer_outbox(&fx.core, &app_pool, StatementLog::Off, &db_name, &call)
+            call_answer_outbox(&fx.core, &app_pool, StatementLog::Off, &outbox, &call)
                 .await
                 .expect("call_answer after commit"),
             CallAnswerOutcome::NotYetApplied
@@ -3875,7 +3881,7 @@ mod tests {
         let rb_call = outbox_send_in_tx(
             &mut rb_tx,
             StatementLog::Off,
-            db_name.clone(),
+            &outbox,
             &rb_item,
             app_deadline,
         )
@@ -3883,7 +3889,7 @@ mod tests {
         .expect("insert rb outbox row");
         rb_tx.rollback(app_deadline).await;
         assert_eq!(
-            call_answer_outbox(&fx.core, &app_pool, StatementLog::Off, &db_name, &rb_call)
+            call_answer_outbox(&fx.core, &app_pool, StatementLog::Off, &outbox, &rb_call)
                 .await
                 .expect("call_answer after rollback"),
             CallAnswerOutcome::NotCommitted
@@ -3898,7 +3904,7 @@ mod tests {
                 .await
                 .expect("raise caller command sweep mark");
         assert!(matches!(
-            call_answer_outbox(&fx.core, &app_pool, StatementLog::Off, &db_name, &rb_call)
+            call_answer_outbox(&fx.core, &app_pool, StatementLog::Off, &outbox, &rb_call)
                 .await
                 .expect("call_answer past sweep mark"),
             CallAnswerOutcome::OutcomeUnknowable(OutcomeUnknowableReason::SweptPastMark { .. })

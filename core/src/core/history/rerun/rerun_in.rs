@@ -26,7 +26,7 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{RerunLineage, SendItemOutcome, SendMode};
 use crate::broker::outbox::{
     outbox_rerun_prepared_in_tx, pre_insert_route_priorities, rerun_prepared_in_caller_tx,
-    CallerSendOutcome, DeferredCallRecord, TaskRerunCommandPayload,
+    AppOutbox, CallerSendOutcome, DeferredCallRecord, TaskRerunCommandPayload,
 };
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::history::enqueue::PrepareSendConfig;
@@ -172,7 +172,7 @@ pub(crate) async fn outbox_rerun_task_in_tx(
     horsies_pool: &CorePool,
     app_tx: &mut Transaction<'_>,
     log: StatementLog,
-    app_database: AppDatabaseName,
+    outbox: &AppOutbox,
     request: &TaskRerunRequest,
     config: &PrepareSendConfig<'_>,
     deadline: WorkDeadline,
@@ -186,15 +186,9 @@ pub(crate) async fn outbox_rerun_task_in_tx(
         };
 
     let payload = to_rerun_command_payload(&prepared);
-    let call = outbox_rerun_prepared_in_tx(
-        app_tx,
-        log,
-        app_database,
-        prepared.command_id,
-        &payload,
-        deadline,
-    )
-    .await?;
+    let call =
+        outbox_rerun_prepared_in_tx(app_tx, log, outbox, prepared.command_id, &payload, deadline)
+            .await?;
 
     Ok(OutboxRerunOutcome::Queued {
         lineage: prepared.lineage,

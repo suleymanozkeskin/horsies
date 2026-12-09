@@ -29,7 +29,7 @@ use std::collections::BTreeMap;
 
 use chrono::NaiveTime;
 
-use crate::core::config::app_databases::AppDatabaseManifest;
+use crate::core::config::app_databases::{AppDatabaseManifest, RelayWakeManifest};
 use crate::core::config::schedule::{
     CronEnumTerm, CronNumericTerm, CronSchedule, DailySchedule, DaySelector, HourlySchedule,
     IntervalSchedule, Month, MonthlySchedule, SchedulePattern, Weekday, WeeklySchedule,
@@ -379,6 +379,7 @@ pub const PRODUCER_MANIFEST: ManifestModule = ManifestModule {
         <TcpUserTimeoutConfig as ManifestItem>::ITEM,
         <DatabaseManifest as ManifestItem>::ITEM,
         <SendManifest as ManifestItem>::ITEM,
+        <RelayWakeManifest as ManifestItem>::ITEM,
         <AppDatabaseManifest as ManifestItem>::ITEM,
         <ProducerManifest as ManifestItem>::ITEM,
     ],
@@ -948,6 +949,7 @@ mod tests {
                 "TCP_USER_TIMEOUT_MS",
                 "POOL_SIZE",
                 "POOL_CONNECTIONS",
+                "RELAY_POLL_EVERY_MS",
                 "MANIFEST_VERSION"
             ]
         );

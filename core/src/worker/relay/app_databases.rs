@@ -1,14 +1,16 @@
 //! A worker's relay of the outboxes of the app's separate app databases.
 //!
-//! - Each separate app database that the app declares has one relay pool of
-//!   `APP_OUTBOX_RELAY_CONNECTIONS` (1) connection on each worker
-//!   ([`AppOutboxPools`]); an entry on the horsies database has none. The
-//!   worker owns the pools and closes them when it shuts down.
-//! - Each reaper pass of a worker relays every separate app database in name
-//!   order, one bounded pass each (`RELAY_BATCH` rows), after the held
-//!   commands of the horsies database. The failure of one database's pass is
-//!   that database's outcome: it stops neither the other databases nor the
-//!   reaper pass.
+//! - Each separate app database that the app declares has, on each worker,
+//!   one relay pool of `APP_OUTBOX_RELAY_CONNECTIONS` (1) connection and its
+//!   relay wake (the `wake` module): one LISTEN connection when its relay
+//!   listens, none when it polls ([`AppOutboxRelays`]). An entry on the
+//!   horsies database has neither. The worker owns them and closes the pools
+//!   when it shuts down.
+//! - The relay of each database runs on its own: one bounded pass
+//!   (`RELAY_BATCH` rows) at the start, then one at each wake. A pass that
+//!   finalized rows of a full batch runs the next pass at once, since more
+//!   rows may wait. The failure of one database's pass is that database's
+//!   outcome: it stops neither its relay nor the others.
 //! - Every failure is logged with its subject (the database, the command id
 //!   and the step) and its cause.
 
@@ -22,82 +24,275 @@
 )]
 
 use std::fmt;
+use std::sync::Arc;
+use std::time::Duration;
 
+use tokio::task::JoinSet;
+use tokio_util::sync::CancellationToken;
+
+use super::wake::{set_up_wake, AppOutboxRelayRefusal, RelayWakeSource, WaitEnd};
 use super::{relay_app_outbox, RelayError, RelayFailure, RelayPassReport};
 use crate::broker::core_rows::StatementLog;
-use crate::broker::pools::{app_outbox_relay_pool, PoolSettingsError};
-use crate::core::config::app_databases::{AppDatabaseName, AppDatabases};
+use crate::broker::outbox::AppOutbox;
+use crate::broker::pools::app_outbox_relay_pool;
+use crate::core::config::app_databases::{AppDatabaseName, AppDatabases, SeparateAppDatabase};
+use crate::core::defaults::RELAY_BATCH;
 use crate::core::value_codec::ValueCodec;
 use crate::core::PostgresConfig;
 use crate::db::{ConnectionEnvironment, CorePool, LoopWork};
+use crate::worker::connection_fit::{
+    app_database_relay_fit_on, log_app_database_relay_fit, AppDatabaseRelayConnections,
+};
 
-/// The relay pools of a worker: one for each separate app database that the
-/// app declares, in name order. At most `MAX_APP_DATABASES` (the declared
-/// set's bound).
-pub struct AppOutboxPools {
-    pools: Vec<AppOutboxPool>,
+/// The relays of a worker: one for each separate app database that the app
+/// declares, in name order. At most `MAX_APP_DATABASES` (the declared set's
+/// bound).
+pub struct AppOutboxRelays {
+    relays: Vec<Arc<AppOutboxRelay>>,
 }
 
-/// The relay pool of one separate app database.
-struct AppOutboxPool {
-    database: AppDatabaseName,
+/// The relay of one separate app database: its outbox, its relay pool and
+/// its wake.
+pub(super) struct AppOutboxRelay {
+    outbox: AppOutbox,
     pool: CorePool,
+    wake: RelayWakeSource,
 }
 
-/// The relay pool settings of a separate app database were refused before
-/// any connection opened. The same settings are refused again.
+/// The relay of a separate app database cannot start. Nothing of any relay
+/// stays open: every pool opened before is closed.
 #[derive(Debug, thiserror::Error)]
-#[error("the relay pool of app database {database} is refused: {cause}")]
-pub struct AppOutboxPoolRefused {
+#[error("the relay of app database {database} cannot start: {cause}")]
+pub struct AppOutboxRelayRefused {
     pub database: AppDatabaseName,
-    pub cause: PoolSettingsError,
+    pub cause: AppOutboxRelayRefusal,
 }
 
-impl AppOutboxPools {
-    /// No separate app database: the relay reads no outbox.
+/// The listener of an app database's relay stopped while the relays ran:
+/// no notice reaches that relay again. Every relay of the worker ended.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "the LISTEN of the relay of app database {database} stopped while the relay ran; every \
+     relay of the worker ended"
+)]
+pub struct AppOutboxListenStopped {
+    pub database: AppDatabaseName,
+}
+
+/// What every relay of a worker uses besides its own pool and wake.
+#[derive(Clone)]
+pub(crate) struct RelayLoopInputs {
+    pub(crate) horsies_pool: Arc<CorePool>,
+    pub(crate) log: StatementLog,
+    /// The app's value codec, for the values of held signals.
+    pub(crate) codec: Option<Arc<dyn ValueCodec>>,
+    /// The wait of a listening relay with no notice
+    /// ([`super::wake::RELAY_LISTEN_SAFETY_PASS_EVERY`] in a worker).
+    pub(crate) safety_pass_every: Duration,
+}
+
+impl AppOutboxRelays {
+    /// No separate app database: the worker relays no outbox.
     pub fn none() -> Self {
-        Self { pools: Vec::new() }
+        Self { relays: Vec::new() }
     }
 
-    /// One relay pool for each separate app database of `app_databases`, in
-    /// name order ([`app_outbox_relay_pool`] with the worker's `config`,
-    /// `loops` and `environment`). Connects to nothing.
+    /// Starts the relay of each separate app database of `app_databases`, in
+    /// name order: its pool ([`app_outbox_relay_pool`] with the worker's
+    /// `config`, `loops` and `environment`), its outbox (in its schema), and
+    /// its wake (a listen wake runs the LISTEN probe and subscribes; a poll
+    /// wake connects to nothing).
     ///
-    /// Errors: [`AppOutboxPoolRefused`] for the first entry whose pool
-    /// settings are refused; no pool is kept.
-    pub(crate) fn open(
+    /// Logs the relay connections of each database against its server
+    /// ([`app_database_relay_fit_on`]); a count above the server's slots is a
+    /// warning, not a refusal.
+    ///
+    /// Errors: [`AppOutboxRelayRefused`] for the first database whose relay
+    /// cannot start; every pool opened before is closed.
+    pub(crate) async fn start(
         app_databases: &AppDatabases,
         config: &PostgresConfig,
         loops: LoopWork,
         environment: &ConnectionEnvironment,
-    ) -> Result<Self, AppOutboxPoolRefused> {
-        let mut pools = Vec::new();
-        for (database, url) in app_databases.separate_entries() {
-            let pool = app_outbox_relay_pool(url, config, loops, environment).map_err(|cause| {
-                AppOutboxPoolRefused {
-                    database: database.clone(),
-                    cause,
+        log: StatementLog,
+    ) -> Result<Self, AppOutboxRelayRefused> {
+        let mut started = Self::none();
+        for (database, declared) in app_databases.separate_entries() {
+            let settings = RelaySettings {
+                config,
+                loops,
+                environment,
+                log,
+            };
+            match start_relay(database, declared, settings).await {
+                Ok(relay) => started.relays.push(Arc::new(relay)),
+                Err(cause) => {
+                    started.close();
+                    return Err(AppOutboxRelayRefused {
+                        database: database.clone(),
+                        cause,
+                    });
                 }
-            })?;
-            pools.push(AppOutboxPool {
-                database: database.clone(),
-                pool,
-            });
+            }
         }
-        Ok(Self { pools })
+        Ok(started)
     }
 
-    /// The names of the databases that have a relay pool, in name order.
+    /// The names of the databases that have a relay, in name order.
     pub fn databases(&self) -> impl Iterator<Item = &AppDatabaseName> {
-        self.pools.iter().map(|entry| &entry.database)
+        self.relays.iter().map(|relay| relay.outbox.database())
     }
 
-    /// Closes every pool: each later checkout fails with `PoolClosed`.
+    /// Closes every relay pool: each later checkout fails with `PoolClosed`.
     /// Checked-out connections end when their guards drop.
     pub fn close(&self) {
-        for entry in &self.pools {
-            entry.pool.close();
+        for relay in &self.relays {
+            relay.pool.close();
         }
+    }
+
+    /// Runs the relay of every database, each on its own task, until `stop`
+    /// is cancelled. With no separate app database it waits for `stop`.
+    ///
+    /// Errors: [`AppOutboxListenStopped`] when the listener of a relay stopped
+    /// while the relays ran; every other relay is ended then. A panic of a
+    /// relay is resumed here.
+    pub(crate) async fn run_until_stopped(
+        &self,
+        inputs: RelayLoopInputs,
+        stop: CancellationToken,
+    ) -> Result<(), AppOutboxListenStopped> {
+        if self.relays.is_empty() {
+            stop.cancelled().await;
+            return Ok(());
+        }
+        let mut relays = JoinSet::new();
+        for relay in &self.relays {
+            let _task = relays.spawn(relay_until_stopped(
+                Arc::clone(relay),
+                inputs.clone(),
+                stop.clone(),
+            ));
+        }
+        while let Some(ended) = relays.join_next().await {
+            match ended {
+                Ok(Ok(())) => {}
+                Ok(Err(stopped)) => return Err(stopped),
+                Err(join_error) => match join_error.try_into_panic() {
+                    Ok(panic) => std::panic::resume_unwind(panic),
+                    Err(cancelled) => unreachable!(
+                        "a relay task is aborted only when its JoinSet drops, yet: {cancelled}"
+                    ),
+                },
+            }
+        }
+        Ok(())
+    }
+
+    /// One pass over each database in name order, as each relay runs at a
+    /// wake: the relay of the tests that read the report of each pass.
+    #[cfg(test)]
+    pub(crate) async fn relay_each_once(
+        &self,
+        horsies_pool: &CorePool,
+        codec: Option<&dyn ValueCodec>,
+    ) -> Vec<AppDatabaseRelayReport> {
+        let mut reports = Vec::with_capacity(self.relays.len());
+        for relay in &self.relays {
+            reports.push(relay_pass(relay, horsies_pool, StatementLog::Off, codec).await);
+        }
+        reports
+    }
+}
+
+/// The worker's settings that each relay pool takes.
+#[derive(Clone, Copy)]
+struct RelaySettings<'a> {
+    config: &'a PostgresConfig,
+    loops: LoopWork,
+    environment: &'a ConnectionEnvironment,
+    log: StatementLog,
+}
+
+/// Starts the relay of one database: its pool, its outbox, its wake, then
+/// the log of its connection count against its server.
+///
+/// Errors: [`AppOutboxRelayRefusal`]; the pool of a refused wake is closed.
+async fn start_relay(
+    database: &AppDatabaseName,
+    declared: &SeparateAppDatabase,
+    settings: RelaySettings<'_>,
+) -> Result<AppOutboxRelay, AppOutboxRelayRefusal> {
+    let RelaySettings {
+        config,
+        loops,
+        environment,
+        log,
+    } = settings;
+    let pool = app_outbox_relay_pool(declared.database_url(), config, loops, environment)
+        .map_err(AppOutboxRelayRefusal::PoolSettings)?;
+    let outbox = AppOutbox::of_declaration(database.clone(), declared);
+    let wake = match set_up_wake(declared, &outbox, &pool, config.socket_settings()).await {
+        Ok(wake) => wake,
+        Err(refusal) => {
+            pool.close();
+            return Err(refusal);
+        }
+    };
+    let need = AppDatabaseRelayConnections::of(database.clone(), declared.relay_wake());
+    let fit = app_database_relay_fit_on(need, &pool, log).await;
+    log_app_database_relay_fit(database, &fit);
+    Ok(AppOutboxRelay { outbox, pool, wake })
+}
+
+/// The relay of one database until `stop`: a pass at the start, then a pass
+/// at each wake, or at once after a pass that may have left rows.
+///
+/// Errors: [`AppOutboxListenStopped`] when its listener stopped.
+async fn relay_until_stopped(
+    relay: Arc<AppOutboxRelay>,
+    inputs: RelayLoopInputs,
+    stop: CancellationToken,
+) -> Result<(), AppOutboxListenStopped> {
+    while !stop.is_cancelled() {
+        let report = relay_pass(
+            &relay,
+            &inputs.horsies_pool,
+            inputs.log,
+            inputs.codec.as_deref(),
+        )
+        .await;
+        if more_rows_may_wait(&report.outcome) {
+            continue;
+        }
+        match relay.wake.wait(&stop, inputs.safety_pass_every).await {
+            WaitEnd::Pass => {}
+            WaitEnd::Stop => return Ok(()),
+            WaitEnd::ListenerStopped => {
+                let stopped = AppOutboxListenStopped {
+                    database: relay.outbox.database().clone(),
+                };
+                tracing::error!(database = %stopped.database, error = %stopped, "{stopped}");
+                return Err(stopped);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether a pass read a full batch, finalized rows of it, and stopped at
+/// no transient failure: more rows may wait. A pass whose every row failed
+/// waits for the next wake, so a row that fails at every pass never keeps
+/// the relay busy. Pure.
+fn more_rows_may_wait(outcome: &AppDatabaseRelayOutcome) -> bool {
+    match outcome {
+        AppDatabaseRelayOutcome::Relayed(report) => {
+            report.stopped_by_retryable_failure.is_none()
+                && report.transient_deferred == 0
+                && report.total_processed() > 0
+                && report.total_processed() + report.failed.len() >= RELAY_BATCH
+        }
+        AppDatabaseRelayOutcome::BatchReadFailed(_) => false,
     }
 }
 
@@ -120,40 +315,41 @@ pub enum AppDatabaseRelayOutcome {
     BatchReadFailed(RelayError),
 }
 
-/// One bounded relay pass over each separate app database of `pools`, in
-/// name order, each with up to `batch_limit` rows (at most `RELAY_BATCH`).
-/// `codec`: the app's value codec, for the values of held signals. Logs each
-/// failure.
-///
-/// Never fails as a whole: each database's failure is its own outcome.
-pub(crate) async fn relay_app_databases(
+/// One bounded pass (`RELAY_BATCH` rows) over the outbox of `relay`. Logs
+/// each failure. `codec`: the app's value codec, for the values of held
+/// signals.
+async fn relay_pass(
+    relay: &AppOutboxRelay,
     horsies_pool: &CorePool,
-    pools: &AppOutboxPools,
     log: StatementLog,
     codec: Option<&dyn ValueCodec>,
-    batch_limit: usize,
-) -> Vec<AppDatabaseRelayReport> {
-    let mut reports = Vec::with_capacity(pools.pools.len());
-    for entry in &pools.pools {
-        let relayed =
-            relay_app_outbox(horsies_pool, &entry.pool, log, None, codec, batch_limit).await;
-        let source = RelaySource::AppDatabase(&entry.database);
-        let outcome = match relayed {
-            Ok(report) => {
-                log_relay_failures(source, &report);
-                AppDatabaseRelayOutcome::Relayed(report)
-            }
-            Err(error) => {
-                log_batch_read_failure(source, &error);
-                AppDatabaseRelayOutcome::BatchReadFailed(error)
-            }
-        };
-        reports.push(AppDatabaseRelayReport {
-            database: entry.database.clone(),
-            outcome,
-        });
+) -> AppDatabaseRelayReport {
+    let relayed = relay_app_outbox(
+        horsies_pool,
+        &relay.pool,
+        &relay.outbox,
+        log,
+        None,
+        codec,
+        RELAY_BATCH,
+    )
+    .await;
+    let database = relay.outbox.database();
+    let source = RelaySource::AppDatabase(database);
+    let outcome = match relayed {
+        Ok(report) => {
+            log_relay_failures(source, &report);
+            AppDatabaseRelayOutcome::Relayed(report)
+        }
+        Err(error) => {
+            log_batch_read_failure(source, &error);
+            AppDatabaseRelayOutcome::BatchReadFailed(error)
+        }
+    };
+    AppDatabaseRelayReport {
+        database: database.clone(),
+        outcome,
     }
-    reports
 }
 
 /// Where a relay pass reads its commands.
@@ -234,56 +430,63 @@ fn log_batch_read_failure(source: RelaySource<'_>, error: &RelayError) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::config::app_databases::AppDatabaseLocation;
+    use crate::broker::pools::PoolSettingsError;
+    use crate::core::config::app_databases::{
+        AppDatabaseLocation, OutboxSchema, RelayPollEvery, RelayWake,
+    };
 
-    #[test]
-    fn a_relay_pool_opens_for_each_separate_app_database_and_none_for_the_horsies_database() {
-        let declared = AppDatabases::new([
-            ("main", AppDatabaseLocation::SameAsHorsiesDatabase),
-            (
-                "orders",
-                AppDatabaseLocation::separate("postgresql://app@127.0.0.1:1/orders"),
-            ),
-            (
-                "billing",
-                AppDatabaseLocation::separate("postgresql://app@127.0.0.1:1/billing"),
-            ),
-        ])
-        .expect("app databases");
-        let pools = AppOutboxPools::open(
-            &declared,
-            &PostgresConfig::from_database_url("postgresql://horsies@127.0.0.1:1/horsies"),
-            LoopWork::NoLoops,
-            &ConnectionEnvironment::isolated(),
-        )
-        .expect("relay pools");
-        let names: Vec<&str> = pools.databases().map(AppDatabaseName::as_str).collect();
-        assert_eq!(names, ["billing", "orders"]);
-        assert_eq!(AppOutboxPools::none().databases().count(), 0);
+    /// A separate entry at `url` that polls every 100 ms: its relay starts
+    /// with no connection.
+    fn polled(url: &str) -> AppDatabaseLocation {
+        AppDatabaseLocation::Separate(SeparateAppDatabase::new(
+            url,
+            OutboxSchema::public(),
+            RelayWake::Poll {
+                every: RelayPollEvery::parse(Duration::from_millis(100)).expect("interval"),
+            },
+        ))
     }
 
-    #[test]
-    fn a_refused_url_names_its_app_database() {
-        let declared = AppDatabases::new([(
-            "orders",
-            AppDatabaseLocation::separate("mysql://app@127.0.0.1:1/orders"),
-        )])
-        .expect("app databases");
-        let refused = AppOutboxPools::open(
-            &declared,
+    async fn start(declared: &AppDatabases) -> Result<AppOutboxRelays, AppOutboxRelayRefused> {
+        AppOutboxRelays::start(
+            declared,
             &PostgresConfig::from_database_url("postgresql://horsies@127.0.0.1:1/horsies"),
             LoopWork::NoLoops,
             &ConnectionEnvironment::isolated(),
-        );
+            StatementLog::Off,
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn a_relay_starts_for_each_separate_app_database_and_none_for_the_horsies_database() {
+        let declared = AppDatabases::new([
+            ("main", AppDatabaseLocation::SameAsHorsiesDatabase),
+            ("orders", polled("postgresql://app@127.0.0.1:1/orders")),
+            ("billing", polled("postgresql://app@127.0.0.1:1/billing")),
+        ])
+        .expect("app databases");
+        let relays = start(&declared).await.expect("relays");
+        let names: Vec<&str> = relays.databases().map(AppDatabaseName::as_str).collect();
+        assert_eq!(names, ["billing", "orders"]);
+        assert_eq!(AppOutboxRelays::none().databases().count(), 0);
+        relays.close();
+    }
+
+    #[tokio::test]
+    async fn a_refused_url_names_its_app_database() {
+        let declared = AppDatabases::new([("orders", polled("mysql://app@127.0.0.1:1/orders"))])
+            .expect("app databases");
+        let refused = start(&declared).await;
         assert!(
             matches!(
                 &refused,
-                Err(AppOutboxPoolRefused {
+                Err(AppOutboxRelayRefused {
                     database,
-                    cause: PoolSettingsError::Url {
+                    cause: AppOutboxRelayRefusal::PoolSettings(PoolSettingsError::Url {
                         role: crate::db::PoolRole::AppOutboxRelay,
                         ..
-                    },
+                    }),
                 }) if database.as_str() == "orders"
             ),
             "{:?}",

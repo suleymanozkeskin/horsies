@@ -1,0 +1,332 @@
+//! The outbox table of one separate app database, in the schema that the app
+//! declares for it, and every statement that names the table.
+//!
+//! - Each statement names the table as `<schema>.horsies_app_outbox`, the
+//!   schema quoted as an identifier ([`OutboxSchema::quoted`]); no value is
+//!   ever pasted into a text (values are parameters).
+//! - The statements of one database are built once, with its declaration
+//!   ([`AppOutbox::of_declaration`]), and shared by every clone.
+//! - A call written to the outbox of a database whose relay listens sends a
+//!   NOTIFY on [`APP_OUTBOX_NOTICE_CHANNEL`] with the database name as the
+//!   payload, in the caller's transaction, so it arrives at the commit only.
+//!   A database whose relay polls sends none.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::fmt;
+use std::sync::Arc;
+
+use crate::core::config::app_databases::{
+    AppDatabaseName, OutboxSchema, RelayWake, SeparateAppDatabase,
+};
+use crate::db::{ParameterType, TypedStatement};
+
+/// The channel of the NOTIFY that a call on an app database's outbox sends
+/// when its relay listens. The payload is the app database name, so the
+/// relays of two app databases in one PostgreSQL database tell their calls
+/// apart. A channel is at most 63 bytes, and a name is up to 63 bytes, so
+/// the name is the payload rather than a part of the channel.
+pub const APP_OUTBOX_NOTICE_CHANNEL: &str = "horsies_app_outbox";
+
+/// Whether a call written to the outbox of an app database wakes the relay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OutboxNotice {
+    /// The relay listens: the insert sends a NOTIFY in the caller's
+    /// transaction, delivered at its commit.
+    NotifyAtCommit,
+    /// The relay polls: the insert sends no NOTIFY.
+    NoNotice,
+}
+
+impl OutboxNotice {
+    /// The notice that the relay wake `wake` needs. Pure.
+    pub fn of(wake: &RelayWake) -> Self {
+        match wake {
+            RelayWake::ListenOnDatabaseUrl | RelayWake::ListenOnSessionUrl { .. } => {
+                Self::NotifyAtCommit
+            }
+            RelayWake::Poll { .. } => Self::NoNotice,
+        }
+    }
+}
+
+/// The parameters of the outbox insert: the call lock namespace, the
+/// command id, the kind and the payload.
+const INSERT_PARAMETERS: &[ParameterType] = &[
+    ParameterType::Int4,
+    ParameterType::Uuid,
+    ParameterType::Int2,
+    ParameterType::Bytea,
+];
+
+/// The parameters of the outbox insert that notifies: those of the insert,
+/// then the channel and the payload of the NOTIFY.
+const NOTIFYING_INSERT_PARAMETERS: &[ParameterType] = &[
+    ParameterType::Int4,
+    ParameterType::Uuid,
+    ParameterType::Int2,
+    ParameterType::Bytea,
+    ParameterType::Text,
+    ParameterType::Text,
+];
+
+/// The statements of one outbox table.
+#[derive(Debug)]
+pub(crate) struct AppOutboxStatements {
+    pub(crate) create_table: TypedStatement,
+    pub(crate) create_queued_index: TypedStatement,
+    pub(crate) check_table: TypedStatement,
+    /// The insert of one call under the shared call lock; with the NOTIFY
+    /// when the relay listens.
+    pub(crate) insert: TypedStatement,
+    pub(crate) probe_row: TypedStatement,
+    pub(crate) fetch_batch: TypedStatement,
+    pub(crate) delete_row: TypedStatement,
+}
+
+/// The outbox of one separate app database: its name, the schema of its
+/// table, whether a call wakes its relay, and the statements. Cloning shares
+/// the statements.
+#[derive(Clone)]
+pub struct AppOutbox {
+    database: AppDatabaseName,
+    schema: OutboxSchema,
+    notice: OutboxNotice,
+    statements: Arc<AppOutboxStatements>,
+}
+
+impl fmt::Debug for AppOutbox {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("AppOutbox")
+            .field("database", &self.database)
+            .field("schema", &self.schema)
+            .field("notice", &self.notice)
+            .finish()
+    }
+}
+
+impl AppOutbox {
+    /// The outbox of the separate app database `database`, as `declared`
+    /// says: its schema, and a notice when its relay listens. Pure.
+    pub fn of_declaration(database: AppDatabaseName, declared: &SeparateAppDatabase) -> Self {
+        Self::new(
+            database,
+            declared.schema().clone(),
+            OutboxNotice::of(declared.relay_wake()),
+        )
+    }
+
+    /// The outbox of `database` in `schema`, with `notice`. Pure.
+    pub fn new(database: AppDatabaseName, schema: OutboxSchema, notice: OutboxNotice) -> Self {
+        let statements = Arc::new(statements_of(&schema, notice));
+        Self {
+            database,
+            schema,
+            notice,
+            statements,
+        }
+    }
+
+    /// The outbox of `database` in the schema `public`, with no notice: the
+    /// form of the tests that do not name a schema or a relay wake.
+    #[cfg(test)]
+    pub(crate) fn in_public_schema_without_notice(database: AppDatabaseName) -> Self {
+        Self::new(database, OutboxSchema::public(), OutboxNotice::NoNotice)
+    }
+
+    pub fn database(&self) -> &AppDatabaseName {
+        &self.database
+    }
+
+    pub fn schema(&self) -> &OutboxSchema {
+        &self.schema
+    }
+
+    pub fn notice(&self) -> OutboxNotice {
+        self.notice
+    }
+
+    /// The DDL that creates the outbox table and its queue index in the
+    /// schema, each statement idempotent, for an installer that runs SQL
+    /// text. The schema must exist. Pure.
+    pub fn install_sql(&self) -> String {
+        format!(
+            "{};\n{};",
+            self.statements.create_table.sql(),
+            self.statements.create_queued_index.sql()
+        )
+    }
+
+    pub(crate) fn statements(&self) -> &AppOutboxStatements {
+        &self.statements
+    }
+}
+
+/// The table name in `schema`, the schema quoted. Pure.
+fn table_in(schema: &OutboxSchema) -> String {
+    format!("{}.horsies_app_outbox", schema.quoted())
+}
+
+/// The statements of the outbox table in `schema`. Pure.
+fn statements_of(schema: &OutboxSchema, notice: OutboxNotice) -> AppOutboxStatements {
+    let table = table_in(schema);
+    AppOutboxStatements {
+        create_table: TypedStatement::with_text(
+            "ensure_app_outbox_table",
+            format!(
+                "CREATE TABLE IF NOT EXISTS {table} (\n    \
+                 command_id uuid NOT NULL,\n    \
+                 queued_at timestamptz NOT NULL DEFAULT now(),\n    \
+                 kind smallint NOT NULL,\n    \
+                 payload bytea NOT NULL,\n    \
+                 CONSTRAINT horsies_app_outbox_pkey PRIMARY KEY (command_id),\n    \
+                 CONSTRAINT horsies_app_outbox_kind_known CHECK (kind BETWEEN 1 AND 8),\n    \
+                 CONSTRAINT horsies_app_outbox_payload_length \
+                 CHECK (octet_length(payload) BETWEEN 1 AND 269484032)\n) \
+                 WITH (fillfactor = 90, autovacuum_vacuum_scale_factor = 0, \
+                 autovacuum_vacuum_threshold = 1000)"
+            ),
+            &[],
+        ),
+        create_queued_index: TypedStatement::with_text(
+            "ensure_app_outbox_queued_index",
+            format!(
+                "CREATE INDEX IF NOT EXISTS horsies_app_outbox_queued \
+                 ON {table} (queued_at, command_id)"
+            ),
+            &[],
+        ),
+        check_table: TypedStatement::with_text(
+            "outbox_check_table_exists",
+            format!("SELECT 1 AS present FROM {table} LIMIT 0"),
+            &[],
+        ),
+        insert: insert_statement(&table, notice),
+        probe_row: TypedStatement::with_text(
+            "outbox_probe_app_row",
+            format!("SELECT 1 AS present FROM {table} WHERE command_id = $1"),
+            &[ParameterType::Uuid],
+        ),
+        fetch_batch: TypedStatement::with_text(
+            "relay_fetch_app_outbox_batch",
+            format!(
+                "SELECT command_id, queued_at, kind, payload \
+                 FROM {table} \
+                 WHERE kind IN (1, 2, 3, 4, 5, 6, 7) \
+                 ORDER BY queued_at ASC, command_id ASC \
+                 LIMIT $1"
+            ),
+            &[ParameterType::Int8],
+        ),
+        delete_row: TypedStatement::with_text(
+            "relay_delete_app_outbox_row",
+            format!("DELETE FROM {table} WHERE command_id = $1"),
+            &[ParameterType::Uuid],
+        ),
+    }
+}
+
+/// The single-statement outbox insert into `table`: it takes the shared
+/// call lock `pg_advisory_xact_lock_shared($1, hashtext($2::text))` on the
+/// app database, inserts the row with the built-in `now()`, and, with
+/// [`OutboxNotice::NotifyAtCommit`], sends `pg_notify($5, $6)` in the same
+/// transaction. Returns `command_id`. Pure.
+fn insert_statement(table: &str, notice: OutboxNotice) -> TypedStatement {
+    let lock_and_insert = format!(
+        "WITH lock_acq AS MATERIALIZED ( \
+             SELECT pg_advisory_xact_lock_shared($1, hashtext(($2)::text)) \
+         ), \
+         inserted AS ( \
+             INSERT INTO {table} (command_id, queued_at, kind, payload) \
+             SELECT $2, now(), $3, $4 \
+             FROM lock_acq \
+             RETURNING command_id \
+         ) "
+    );
+    match notice {
+        OutboxNotice::NoNotice => TypedStatement::with_text(
+            "app_outbox_insert",
+            format!("{lock_and_insert}SELECT command_id FROM inserted"),
+            INSERT_PARAMETERS,
+        ),
+        OutboxNotice::NotifyAtCommit => TypedStatement::with_text(
+            "app_outbox_insert_notify",
+            format!(
+                "{lock_and_insert}SELECT inserted.command_id \
+                 FROM inserted CROSS JOIN (SELECT pg_notify($5, $6)) AS noticed"
+            ),
+            NOTIFYING_INSERT_PARAMETERS,
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn outbox(schema: &str, notice: OutboxNotice) -> AppOutbox {
+        AppOutbox::new(
+            AppDatabaseName::parse("orders").expect("name"),
+            OutboxSchema::parse(schema).expect("schema"),
+            notice,
+        )
+    }
+
+    #[test]
+    fn every_statement_names_the_table_in_the_quoted_schema() {
+        let outbox = outbox("App \"Box\"", OutboxNotice::NoNotice);
+        let table = "\"App \"\"Box\"\"\".horsies_app_outbox";
+        let statements = outbox.statements();
+        for statement in [
+            &statements.create_table,
+            &statements.create_queued_index,
+            &statements.check_table,
+            &statements.insert,
+            &statements.probe_row,
+            &statements.fetch_batch,
+            &statements.delete_row,
+        ] {
+            assert!(
+                statement.sql().contains(table),
+                "{}: {}",
+                statement.name(),
+                statement.sql()
+            );
+        }
+        assert!(outbox
+            .install_sql()
+            .starts_with("CREATE TABLE IF NOT EXISTS \"App"));
+    }
+
+    #[test]
+    fn only_the_outbox_of_a_listening_relay_notifies_at_commit() {
+        let listening = outbox("public", OutboxNotice::NotifyAtCommit);
+        assert!(listening
+            .statements()
+            .insert
+            .sql()
+            .contains("pg_notify($5, $6)"));
+        assert_eq!(listening.statements().insert.parameter_types().len(), 6);
+        let polled = outbox("public", OutboxNotice::NoNotice);
+        assert!(!polled.statements().insert.sql().contains("pg_notify"));
+        assert_eq!(polled.statements().insert.parameter_types().len(), 4);
+        assert_eq!(
+            OutboxNotice::of(&RelayWake::ListenOnDatabaseUrl),
+            OutboxNotice::NotifyAtCommit
+        );
+        assert_eq!(
+            OutboxNotice::of(&RelayWake::ListenOnSessionUrl {
+                session_url: "postgresql://db/o".to_owned()
+            }),
+            OutboxNotice::NotifyAtCommit
+        );
+    }
+}

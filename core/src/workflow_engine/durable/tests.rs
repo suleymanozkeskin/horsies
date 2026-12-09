@@ -12,7 +12,7 @@ use crate::broker::claims::{
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{ensure_route_priorities_for_items, SendMode};
-use crate::broker::outbox::ensure_app_outbox_schema;
+use crate::broker::outbox::{ensure_app_outbox_schema, AppOutbox};
 use crate::broker::partition_maintenance::ensure_partition_coverage;
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::registries::{
@@ -1545,7 +1545,10 @@ async fn durable_database_step_same_db_separate_db_caller_tx_and_pg_cancel_backe
     // Part C: Separate application database + outbox_send_in_tx + replay without re-running SQL!
     let app_db = TestDatabase::create_empty().await;
     let app_pool = Arc::new(session_core_pool_for_test_url(app_db.url(), 4));
-    ensure_app_outbox_schema(&app_pool, StatementLog::Off)
+    let separate_outbox = AppOutbox::in_public_schema_without_notice(
+        AppDatabaseName::parse("app_separate").expect("name"),
+    );
+    ensure_app_outbox_schema(&app_pool, &separate_outbox, StatementLog::Off)
         .await
         .unwrap();
     app_db
@@ -1557,7 +1560,7 @@ async fn durable_database_step_same_db_separate_db_caller_tx_and_pg_cancel_backe
     let sep_target = DatabaseStepTarget::SeparateAppDatabase {
         horsies_pool: Arc::clone(&fx.pool),
         app_pool: Arc::clone(&app_pool),
-        app_database: AppDatabaseName::parse("app_separate").unwrap(),
+        outbox: separate_outbox.clone(),
     };
     let sep_send = prepare_task_send(
         &TaskSendItem::new("work.echo", fx.task_rc_id, b"{\"sep\":true}".to_vec()),

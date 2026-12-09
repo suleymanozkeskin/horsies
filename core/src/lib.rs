@@ -236,7 +236,9 @@ pub use crate::catalog::{
 };
 pub use crate::core::config::app_databases::{
     AppDatabaseLocation, AppDatabaseName, AppDatabaseNameRefused, AppDatabaseNotDeclared,
-    AppDatabases, AppDatabasesRefused, DeclaredAppDatabase,
+    AppDatabases, AppDatabasesRefused, DeclaredAppDatabase, OutboxSchema, OutboxSchemaRefused,
+    RelayPollEvery, RelayPollEveryRefused, RelayWake, SeparateAppDatabase, DEFAULT_OUTBOX_SCHEMA,
+    OUTBOX_SCHEMA_MAX_BYTES, RELAY_POLL_EVERY_MIN,
 };
 pub use crate::core::history::identity::fingerprint::{
     schedule_codec_root, schedule_task_request_digest, schedule_workflow_request_digest,
@@ -264,17 +266,17 @@ pub use crate::core::history::rerun::{
 };
 pub use crate::core::task::send_in::{
     app_outbox_insert_statement, classify_send_in_failure, held_caller_command_statement,
-    statement_retry, AppliedCommandOutcome, BatchAppliedItem, CallAnswerOutcome,
+    statement_retry, AppOutbox, AppliedCommandOutcome, BatchAppliedItem, CallAnswerOutcome,
     CallRefusedAtApply, CallerBatchOutcome, CallerCommandAnswerCode, CallerCommandKind,
     CallerSendOutcome, CallerStatementFailure, CallerTransactionAfter, CommandId, CommandIdInvalid,
     CommandReadError, CommandReadErrorCode, CommandReadHandleError, CommandResult,
     DeferredCallRecord, DeferredCallStorage, FoundInstallation, HeldSignalCallError,
-    LineAdvanceSeen, LineReadFailure, OutboxError, OutcomeUnknowableReason, SendInFailure,
-    SendInHandleError, SendInRefusal, SendInRetry, SignalRefusedAtApply, TaskSendApplied,
-    TaskSendInError, TaskSendInErrorCode, TaskSendRefused, TransactionNotUsableReason,
-    APP_OUTBOX_INSERT, APP_OUTBOX_INSERT_COLUMNS, APP_OUTBOX_SCHEMA_DDL, APP_OUTBOX_TABLE,
-    CALLER_COMMAND_PAYLOAD_MAXIMUM, HELD_CALLER_COMMAND_COLUMNS, HELD_CALLER_COMMAND_INSERT,
-    SWEEP_MARK_CALLER_COMMANDS,
+    LineAdvanceSeen, LineReadFailure, OutboxError, OutboxNotice, OutcomeUnknowableReason,
+    SendInFailure, SendInHandleError, SendInRefusal, SendInRetry, SignalRefusedAtApply,
+    TaskSendApplied, TaskSendInError, TaskSendInErrorCode, TaskSendRefused,
+    TransactionNotUsableReason, APP_OUTBOX_INSERT_COLUMNS, APP_OUTBOX_NOTICE_CHANNEL,
+    APP_OUTBOX_TABLE, CALLER_COMMAND_PAYLOAD_MAXIMUM, HELD_CALLER_COMMAND_COLUMNS,
+    HELD_CALLER_COMMAND_INSERT, SWEEP_MARK_CALLER_COMMANDS,
 };
 pub use crate::core::workflow::{
     WorkflowCancelGrace, WorkflowDefinitionDecl, WorkflowDefinitionError, WorkflowEndWindow,
@@ -295,7 +297,9 @@ pub use crate::worker::probation::{
     MIN_INCIDENT_SUSPECTS,
 };
 pub use crate::worker::relay::{
+    AppOutboxListenStopped, AppOutboxRelayRefusal, AppOutboxRelayRefused, AppOutboxRelays,
     AppOutboxRow, OutboxApplyOutcome, RelayError, RelayFailedStep, RelayFailure, RelayPassReport,
+    RELAY_LISTEN_SAFETY_PASS_EVERY,
 };
 pub use crate::worker::scheduler::service::{
     SchedulerConfig, SchedulerConfigError, SchedulerService, SchedulerStop, SchedulerTickFailure,

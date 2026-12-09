@@ -51,7 +51,9 @@ use crate::worker::recovery::{
     run_reaper_pass, OwnerDeathTracker, ReaperPassError, ReaperPassOptions, ReaperPassReport,
     ReaperRelayInputs, TaskEndDeadWorkerReleaser,
 };
-use crate::worker::relay::AppOutboxPools;
+use crate::worker::relay::{
+    AppOutboxListenStopped, AppOutboxRelays, RelayLoopInputs, RELAY_LISTEN_SAFETY_PASS_EVERY,
+};
 use crate::worker::retry::{evaluate_retry_config, RetryConfigDecision};
 use crate::workflow_engine::wake_up::{
     keep_wake_up_for_fresh_confirmation, reconcile_worker_claimed_wake_ups,
@@ -190,8 +192,9 @@ pub struct WorkerCoordinator {
     log: StatementLog,
     codec: Option<Arc<dyn ValueCodec>>,
     notice_pump: Option<Arc<OpenPools>>,
-    /// The relay pools of the app's separate app databases; closed at shutdown.
-    app_outboxes: AppOutboxPools,
+    /// The relays of the app's separate app databases (each its pool, its
+    /// outbox and its wake); their pools close at shutdown.
+    app_outboxes: AppOutboxRelays,
     routes: Vec<ClaimRouteInput>,
     isolated_routes: HashMap<i16, i32>,
     registered_bodies: RegisteredTaskBodies,
@@ -216,15 +219,17 @@ pub struct WorkerCoordinator {
 impl WorkerCoordinator {
     /// Creates a new [`WorkerCoordinator`] backed by a unified 64-item
     /// [`FinalizeBatcher`] and [`TaskEndDeadWorkerReleaser`]. The coordinator
-    /// owns `app_outboxes`: each recovery turn relays their outboxes, and
-    /// [`WorkerCoordinator::shutdown`] closes them.
+    /// owns `app_outboxes`, started with their wakes
+    /// ([`AppOutboxRelays::start`]): [`WorkerCoordinator::run_app_outbox_relays`]
+    /// relays their outboxes, and [`WorkerCoordinator::shutdown`] closes their
+    /// pools.
     pub fn new(
         main_pool: Arc<CorePool>,
         session_pool: Arc<CorePool>,
         log: StatementLog,
         codec: Option<Arc<dyn ValueCodec>>,
         notice_pump: Option<Arc<OpenPools>>,
-        app_outboxes: AppOutboxPools,
+        app_outboxes: AppOutboxRelays,
         config: WorkerCoordinatorConfig,
     ) -> Self {
         let regains = LockRegains::new();
@@ -1015,7 +1020,6 @@ impl WorkerCoordinator {
             Some(&self.releaser),
             ReaperRelayInputs {
                 codec: self.codec.as_deref(),
-                app_outboxes: &self.app_outboxes,
             },
         )
         .await?;
@@ -1029,6 +1033,37 @@ impl WorkerCoordinator {
         }
 
         Ok(report)
+    }
+
+    /// Relays the outbox of each separate app database until `stop` is
+    /// cancelled, each database on its own, woken as its relay wake says: at
+    /// each notice and every [`RELAY_LISTEN_SAFETY_PASS_EVERY`] with no
+    /// notice for a listening relay, at each interval for a polling one. Each
+    /// relay starts with one pass. Failures of a pass are logged and leave
+    /// their rows in the outbox.
+    ///
+    /// Errors: [`AppOutboxListenStopped`] when the listener of a relay stopped
+    /// while the relays ran; every relay ended then.
+    pub async fn run_app_outbox_relays(
+        &self,
+        stop: &CancellationToken,
+    ) -> Result<(), AppOutboxListenStopped> {
+        let inputs = RelayLoopInputs {
+            horsies_pool: Arc::clone(&self.main_pool),
+            log: self.log,
+            codec: self.codec.clone(),
+            safety_pass_every: RELAY_LISTEN_SAFETY_PASS_EVERY,
+        };
+        self.app_outboxes
+            .run_until_stopped(inputs, stop.clone())
+            .await
+    }
+
+    /// The relays of the app's separate app databases, for the tests that
+    /// read the report of each pass.
+    #[cfg(test)]
+    pub(crate) fn app_outbox_relays(&self) -> &AppOutboxRelays {
+        &self.app_outboxes
     }
 
     /// Gracefully drains and closes the unified end batcher, then closes the
@@ -1145,7 +1180,7 @@ mod tests {
             StatementLog::Off,
             None,
             None,
-            AppOutboxPools::none(),
+            AppOutboxRelays::none(),
             WorkerCoordinatorConfig {
                 worker_id: fx.ids.worker_id,
                 routes: vec![
@@ -1528,7 +1563,7 @@ mod tests {
             StatementLog::Off,
             None,
             None,
-            AppOutboxPools::none(),
+            AppOutboxRelays::none(),
             WorkerCoordinatorConfig {
                 worker_id: ids.worker_id,
                 routes: Vec::new(),

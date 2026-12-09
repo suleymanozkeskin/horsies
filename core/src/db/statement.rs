@@ -18,6 +18,7 @@
 //!   counts its largest row as each row arrives ([`LargestRow`]), for the
 //!   payload limit of a pooled connection (`super::payload`).
 
+use std::borrow::Cow;
 use std::error::Error;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -126,19 +127,24 @@ impl ParameterType {
 }
 
 /// One SQL statement with the types of its parameters (`$1` is the first
-/// type). Statements are constants:
+/// type). Most statements are statics built by a `const fn`:
 ///
 /// ```ignore
-/// const CLAIM_PROBE: TypedStatement = TypedStatement::new(
+/// static CLAIM_PROBE: TypedStatement = TypedStatement::new(
 ///     "claim_probe",
 ///     "SELECT count(*) FROM horsies_tasks WHERE queue_name = $1",
 ///     &[ParameterType::Text],
 /// );
 /// ```
-#[derive(Debug)]
+///
+/// A statement whose text names an object that a configuration chooses (the
+/// schema of an app database's outbox) is built once from that checked name
+/// with [`TypedStatement::with_text`]. A clone of a constant statement
+/// borrows the same text.
+#[derive(Debug, Clone)]
 pub struct TypedStatement {
     name: &'static str,
-    sql: &'static str,
+    sql: Cow<'static, str>,
     parameter_types: &'static [ParameterType],
 }
 
@@ -151,7 +157,22 @@ impl TypedStatement {
     ) -> TypedStatement {
         TypedStatement {
             name,
-            sql,
+            sql: Cow::Borrowed(sql),
+            parameter_types,
+        }
+    }
+
+    /// A statement whose text was built at run time. `sql` names only
+    /// identifiers that a parser checked and quoted; never a value (values
+    /// are parameters).
+    pub fn with_text(
+        name: &'static str,
+        sql: String,
+        parameter_types: &'static [ParameterType],
+    ) -> TypedStatement {
+        TypedStatement {
+            name,
+            sql: Cow::Owned(sql),
             parameter_types,
         }
     }
@@ -160,8 +181,8 @@ impl TypedStatement {
         self.name
     }
 
-    pub const fn sql(&self) -> &'static str {
-        self.sql
+    pub fn sql(&self) -> &str {
+        &self.sql
     }
 
     pub const fn parameter_types(&self) -> &'static [ParameterType] {
@@ -564,7 +585,7 @@ pub(crate) async fn run_command(client: &ClientWrapper, sql: &str) -> Result<(),
 mod tests {
     use super::*;
 
-    const TWO_PARAMETERS: TypedStatement = TypedStatement::new(
+    static TWO_PARAMETERS: TypedStatement = TypedStatement::new(
         "two_parameters",
         "SELECT $1::text, $2::int8",
         &[ParameterType::Text, ParameterType::Int8],
@@ -602,7 +623,7 @@ mod tests {
     /// for a NULL.
     #[test]
     fn the_meter_counts_the_encoded_bytes_of_each_value() {
-        const THREE_PARAMETERS: TypedStatement = TypedStatement::new(
+        static THREE_PARAMETERS: TypedStatement = TypedStatement::new(
             "three_parameters",
             "SELECT $1::text, $2::int8, $3::text",
             &[

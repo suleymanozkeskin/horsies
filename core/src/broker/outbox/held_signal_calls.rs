@@ -36,8 +36,8 @@ use super::held_workflow_calls::{
     StoredValueLimit,
 };
 use super::{
-    CallerCommandKind, DeferredCallRecord, DeferredCallStorage, HeldWorkflowCall, OutboxError,
-    CALLER_COMMAND_PAYLOAD_MAXIMUM, COMMAND_PAYLOAD_VERSION,
+    AppOutbox, CallerCommandKind, DeferredCallRecord, DeferredCallStorage, HeldWorkflowCall,
+    OutboxError, CALLER_COMMAND_PAYLOAD_MAXIMUM, COMMAND_PAYLOAD_VERSION,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::repeat::{
@@ -614,7 +614,7 @@ pub(crate) async fn signal_or_start_in_caller_tx(
 pub(crate) async fn outbox_signal_in_tx(
     app_tx: &mut Transaction<'_>,
     log: StatementLog,
-    app_database: AppDatabaseName,
+    outbox: &AppOutbox,
     codec: Option<&dyn ValueCodec>,
     prepared: &PreparedSignal,
     deadline: WorkDeadline,
@@ -629,7 +629,7 @@ pub(crate) async fn outbox_signal_in_tx(
         payload: &payload,
     };
     let entries = vec![(command_id, prepared.target.retention_class_id)];
-    write_outbox_row(app_tx, log, app_database, &held, entries, deadline).await
+    write_outbox_row(app_tx, log, outbox, &held, entries, deadline).await
 }
 
 /// Writes one signal-or-start as an outbox row of kind 5 in the caller's open
@@ -637,7 +637,7 @@ pub(crate) async fn outbox_signal_in_tx(
 pub(crate) async fn outbox_signal_or_start_in_tx(
     app_tx: &mut Transaction<'_>,
     log: StatementLog,
-    app_database: AppDatabaseName,
+    outbox: &AppOutbox,
     codec: Option<&dyn ValueCodec>,
     prepared: &PreparedSignalOrStart,
     deadline: WorkDeadline,
@@ -653,7 +653,7 @@ pub(crate) async fn outbox_signal_or_start_in_tx(
         payload: &payload,
     };
     let entries = run_entries_of(std::slice::from_ref(start));
-    write_outbox_row(app_tx, log, app_database, &held, entries, deadline).await
+    write_outbox_row(app_tx, log, outbox, &held, entries, deadline).await
 }
 
 #[cfg(test)]

@@ -1,6 +1,8 @@
 //! Bounded worker relay for same-database held caller commands
 //! (`horsies_caller_commands`, `state = 1`) and separate app-database outbox
-//! rows (`horsies_app_outbox`).
+//! rows (`horsies_app_outbox`, in the declared schema of each app database).
+//! Each separate app database is relayed when its relay wake says (the
+//! `wake` module): at a notice and at a safety pass, or at a poll interval.
 //!
 //! Operating invariants:
 //! - One command per synchronous `READ COMMITTED` engine transaction, bounded
@@ -57,7 +59,7 @@ use crate::broker::error::BrokerError;
 use crate::broker::history_reads::retention_family_of_task_run_id;
 use crate::broker::outbox::{
     decode_caller_command_payload, encode_applied_answer, encode_refused_answer,
-    encode_task_rerun_applied_answer, CallRefusedAtApply, CallerCommandAnswerCode,
+    encode_task_rerun_applied_answer, AppOutbox, CallRefusedAtApply, CallerCommandAnswerCode,
     CallerCommandKind, DecodedCallerCommand, HeldSignalKind, HeldWorkflowKind, OutboxError,
     TaskRerunCommandPayload,
 };
@@ -73,16 +75,21 @@ use crate::db::{
 mod app_databases;
 mod pass;
 mod signal_apply;
+mod wake;
+#[cfg(test)]
+mod wake_tests;
 #[cfg(test)]
 mod worker_pass_tests;
 mod workflow_apply;
 
-pub(crate) use app_databases::{log_relay_failures, relay_app_databases, RelaySource};
+pub(crate) use app_databases::{log_relay_failures, RelayLoopInputs, RelaySource};
 pub use app_databases::{
-    AppDatabaseRelayOutcome, AppDatabaseRelayReport, AppOutboxPoolRefused, AppOutboxPools,
+    AppDatabaseRelayOutcome, AppDatabaseRelayReport, AppOutboxListenStopped, AppOutboxRelayRefused,
+    AppOutboxRelays,
 };
 pub(crate) use pass::{apply_outbox_row_to_horsies, relay_app_outbox, relay_same_db_commands};
 pub use pass::{RelayFailedStep, RelayFailure};
+pub use wake::{AppOutboxRelayRefusal, RELAY_LISTEN_SAFETY_PASS_EVERY};
 
 /// Locks the oldest queued held command that the pass has not failed yet
 /// (`$1`: the command ids that failed earlier in the same pass).
@@ -115,16 +122,6 @@ static COMPLETE_CALLER_COMMAND: TypedStatement = TypedStatement::new(
     ],
 );
 
-static FETCH_APP_OUTBOX_BATCH: TypedStatement = TypedStatement::new(
-    "relay_fetch_app_outbox_batch",
-    "SELECT command_id, queued_at, kind, payload \
-     FROM horsies_app_outbox \
-     WHERE kind IN (1, 2, 3, 4, 5, 6, 7) \
-     ORDER BY queued_at ASC, command_id ASC \
-     LIMIT $1",
-    &[ParameterType::Int8],
-);
-
 static CLAIM_OUTBOX_COMMAND_SLOT: TypedStatement = TypedStatement::new(
     "relay_claim_outbox_command_slot",
     "INSERT INTO horsies_caller_commands ( \
@@ -142,13 +139,6 @@ static READ_EXISTING_COMMAND_STATE: TypedStatement = TypedStatement::new(
      FROM horsies_caller_commands \
      WHERE command_id = $1 \
      FOR SHARE",
-    &[ParameterType::Uuid],
-);
-
-static DELETE_APP_OUTBOX_ROW: TypedStatement = TypedStatement::new(
-    "relay_delete_app_outbox_row",
-    "DELETE FROM horsies_app_outbox \
-     WHERE command_id = $1",
     &[ParameterType::Uuid],
 );
 
@@ -314,22 +304,24 @@ enum InnerTxApplyResult {
 }
 
 /// Fetches up to `batch_limit` oldest pending rows (caller command kinds 1 to
-/// 7) from `horsies_app_outbox` on a separate app database.
+/// 7) from the table of `outbox` (in its schema) on a separate app database.
 pub(crate) async fn fetch_app_outbox_batch(
     app_pool: &CorePool,
+    outbox: &AppOutbox,
     log: StatementLog,
     batch_limit: usize,
 ) -> Result<Vec<AppOutboxRow>, RelayError> {
     if batch_limit == 0 {
         return Ok(Vec::new());
     }
+    let fetch = &outbox.statements().fetch_batch;
     let limit = i64::try_from(batch_limit.min(RELAY_BATCH)).unwrap_or(RELAY_BATCH as i64);
     let deadline = app_pool.worker_parent_work_deadline();
-    let mut app_conn = checkout_batch(app_pool, &FETCH_APP_OUTBOX_BATCH, deadline).await?;
+    let mut app_conn = checkout_batch(app_pool, fetch, deadline).await?;
     let rows = query_on(
         &mut app_conn,
         log,
-        &FETCH_APP_OUTBOX_BATCH.bind().value(&limit).finish(),
+        &fetch.bind().value(&limit).finish(),
         deadline,
     )
     .await
@@ -337,13 +329,11 @@ pub(crate) async fn fetch_app_outbox_batch(
 
     let mut out = Vec::with_capacity(rows.len());
     for row in &rows {
-        let command_id: Uuid =
-            column(row, &FETCH_APP_OUTBOX_BATCH, "command_id").map_err(BrokerError::from)?;
+        let command_id: Uuid = column(row, fetch, "command_id").map_err(BrokerError::from)?;
         let queued_at: DateTime<Utc> =
-            column(row, &FETCH_APP_OUTBOX_BATCH, "queued_at").map_err(BrokerError::from)?;
-        let kind: i16 = column(row, &FETCH_APP_OUTBOX_BATCH, "kind").map_err(BrokerError::from)?;
-        let payload: Vec<u8> =
-            column(row, &FETCH_APP_OUTBOX_BATCH, "payload").map_err(BrokerError::from)?;
+            column(row, fetch, "queued_at").map_err(BrokerError::from)?;
+        let kind: i16 = column(row, fetch, "kind").map_err(BrokerError::from)?;
+        let payload: Vec<u8> = column(row, fetch, "payload").map_err(BrokerError::from)?;
         out.push(AppOutboxRow {
             command_id,
             queued_at,
@@ -354,18 +344,20 @@ pub(crate) async fn fetch_app_outbox_batch(
     Ok(out)
 }
 
-/// Deletes one already-committed outbox row from `horsies_app_outbox` on the
-/// separate app database. Must only be called AFTER
+/// Deletes one already-committed outbox row from the table of `outbox` on
+/// the separate app database. Must only be called AFTER
 /// [`apply_outbox_row_to_horsies`] committed on the horsies database.
 pub(crate) async fn delete_app_outbox_row(
     app_pool: &CorePool,
+    outbox: &AppOutbox,
     log: StatementLog,
     command_id: Uuid,
 ) -> Result<bool, RelayError> {
+    let delete = &outbox.statements().delete_row;
     let deadline = app_pool.worker_parent_work_deadline();
-    let mut app_conn = checkout_batch(app_pool, &DELETE_APP_OUTBOX_ROW, deadline).await?;
-    let bound = DELETE_APP_OUTBOX_ROW.bind().value(&command_id).finish();
-    log.log(&DELETE_APP_OUTBOX_ROW);
+    let mut app_conn = checkout_batch(app_pool, delete, deadline).await?;
+    let bound = delete.bind().value(&command_id).finish();
+    log.log(delete);
     let deleted = app_conn
         .execute(&bound, deadline)
         .await
@@ -864,8 +856,9 @@ mod tests {
     use crate::broker::enqueue_task::send_task;
     use crate::broker::outbox::{
         call_answer_horsies, call_answer_outbox, ensure_app_outbox_schema, outbox_send_batch_in_tx,
-        outbox_send_in_tx, send_batch_in_caller_tx, send_in_caller_tx, AppliedCommandOutcome,
-        BatchAppliedItem, CallAnswerOutcome, CallerBatchOutcome, CallerSendOutcome,
+        outbox_send_in_tx, send_batch_in_caller_tx, send_in_caller_tx, AppOutbox,
+        AppliedCommandOutcome, BatchAppliedItem, CallAnswerOutcome, CallerBatchOutcome,
+        CallerSendOutcome,
     };
     use crate::broker::pools::session_core_pool_for_test_url;
     use crate::core::config::app_databases::AppDatabaseName;
@@ -1265,10 +1258,11 @@ mod tests {
         let fx = TaskSendFixture::new().await;
         let app_db = TestDatabase::create_empty().await;
         let app_pool = session_core_pool_for_test_url(app_db.url(), 6);
-        ensure_app_outbox_schema(&app_pool, StatementLog::Off)
+        let db_name = AppDatabaseName::parse("orders_app").expect("valid db name");
+        let outbox = AppOutbox::in_public_schema_without_notice(db_name.clone());
+        ensure_app_outbox_schema(&app_pool, &outbox, StatementLog::Off)
             .await
             .expect("install horsies_app_outbox");
-        let db_name = AppDatabaseName::parse("orders_app").expect("valid db name");
         let now = fx.db_now().await;
 
         // Insert 3 commands with strictly increasing UUIDv7 timestamps so
@@ -1319,9 +1313,10 @@ mod tests {
         .expect("prepare outbox batch");
 
         let app_deadline = app_pool.caller_work_deadline();
-        let mut app_conn = checkout_batch(&app_pool, &FETCH_APP_OUTBOX_BATCH, app_deadline)
-            .await
-            .expect("checkout app conn");
+        let mut app_conn =
+            checkout_batch(&app_pool, &outbox.statements().fetch_batch, app_deadline)
+                .await
+                .expect("checkout app conn");
         let mut app_tx = app_conn
             .begin(IsolationLevel::ReadCommitted, app_deadline)
             .await
@@ -1329,7 +1324,7 @@ mod tests {
         let call1 = outbox_send_in_tx(
             &mut app_tx,
             StatementLog::Off,
-            db_name.clone(),
+            &outbox,
             &item1,
             app_deadline,
         )
@@ -1338,7 +1333,7 @@ mod tests {
         let call2 = outbox_send_in_tx(
             &mut app_tx,
             StatementLog::Off,
-            db_name.clone(),
+            &outbox,
             &item2,
             app_deadline,
         )
@@ -1347,7 +1342,7 @@ mod tests {
         let call3 = outbox_send_batch_in_tx(
             &mut app_tx,
             StatementLog::Off,
-            db_name.clone(),
+            &outbox,
             &batch3,
             None,
             app_deadline,
@@ -1362,7 +1357,7 @@ mod tests {
         // Deterministic crash-replay test on command 1:
         // Step A: fetch row 1 and apply it to horsies DB (commits state = 2 + task run).
         // Step B: SIMULATE WORKER CRASH — DO NOT delete from horsies_app_outbox!
-        let fetched = fetch_app_outbox_batch(&app_pool, StatementLog::Off, 1)
+        let fetched = fetch_app_outbox_batch(&app_pool, &outbox, StatementLog::Off, 1)
             .await
             .expect("fetch first outbox row");
         assert_eq!(fetched.len(), 1);
@@ -1376,7 +1371,7 @@ mod tests {
         // Verify horsies_app_outbox STILL has row 1 (crash before delete), and
         // call_answer_outbox sees NotYetApplied while outbox row remains.
         assert_eq!(
-            call_answer_outbox(&fx.core, &app_pool, StatementLog::Off, &db_name, &call1)
+            call_answer_outbox(&fx.core, &app_pool, StatementLog::Off, &outbox, &call1)
                 .await
                 .expect("call_answer during crash window"),
             CallAnswerOutcome::NotYetApplied
@@ -1386,16 +1381,24 @@ mod tests {
         // - Row 1 sees existing state = 2 on horsies DB -> AlreadyApplied (no duplicate!), deletes outbox row 1.
         // - Row 2 applies normally (Once.forever) and deletes outbox row 2.
         // - Row 3 stays queued for the next pass (bounded batch!).
-        let pass1 = relay_app_outbox(&fx.core, &app_pool, StatementLog::Off, None, None, 2)
-            .await
-            .expect("relay pass 1 after crash");
+        let pass1 = relay_app_outbox(
+            &fx.core,
+            &app_pool,
+            &outbox,
+            StatementLog::Off,
+            None,
+            None,
+            2,
+        )
+        .await
+        .expect("relay pass 1 after crash");
         assert_eq!(pass1.already_applied_cleaned, 1);
         assert_eq!(pass1.applied, 1);
         assert_eq!(pass1.refused, 0);
 
         // Row 3 is still pending before pass 2.
         assert_eq!(
-            call_answer_outbox(&fx.core, &app_pool, StatementLog::Off, &db_name, &call3)
+            call_answer_outbox(&fx.core, &app_pool, StatementLog::Off, &outbox, &call3)
                 .await
                 .expect("call_answer batch 3 before pass 2"),
             CallAnswerOutcome::NotYetApplied
@@ -1405,6 +1408,7 @@ mod tests {
         let pass2 = relay_app_outbox(
             &fx.core,
             &app_pool,
+            &outbox,
             StatementLog::Off,
             None,
             None,
@@ -1416,7 +1420,7 @@ mod tests {
         assert_eq!(pass2.already_applied_cleaned, 0);
 
         // App-DB outbox is now completely empty.
-        let remaining = fetch_app_outbox_batch(&app_pool, StatementLog::Off, RELAY_BATCH)
+        let remaining = fetch_app_outbox_batch(&app_pool, &outbox, StatementLog::Off, RELAY_BATCH)
             .await
             .expect("verify outbox drained");
         assert!(remaining.is_empty());
@@ -1432,19 +1436,19 @@ mod tests {
 
         // call_answer_outbox returns exact applied outcomes for all 3 calls.
         assert_eq!(
-            call_answer_outbox(&fx.core, &app_pool, StatementLog::Off, &db_name, &call1)
+            call_answer_outbox(&fx.core, &app_pool, StatementLog::Off, &outbox, &call1)
                 .await
                 .expect("call_answer 1"),
             CallAnswerOutcome::Applied(AppliedCommandOutcome::TaskSent { task_run_id: id1 })
         );
         assert_eq!(
-            call_answer_outbox(&fx.core, &app_pool, StatementLog::Off, &db_name, &call2)
+            call_answer_outbox(&fx.core, &app_pool, StatementLog::Off, &outbox, &call2)
                 .await
                 .expect("call_answer 2"),
             CallAnswerOutcome::Applied(AppliedCommandOutcome::TaskSent { task_run_id: id2 })
         );
         assert_eq!(
-            call_answer_outbox(&fx.core, &app_pool, StatementLog::Off, &db_name, &call3)
+            call_answer_outbox(&fx.core, &app_pool, StatementLog::Off, &outbox, &call3)
                 .await
                 .expect("call_answer 3"),
             CallAnswerOutcome::Applied(AppliedCommandOutcome::TaskBatchApplied {
@@ -1486,7 +1490,7 @@ mod tests {
         let call_conflict = outbox_send_in_tx(
             &mut tx_conflict,
             StatementLog::Off,
-            db_name.clone(),
+            &outbox,
             &conflict_item,
             app_deadline,
         )
@@ -1500,6 +1504,7 @@ mod tests {
         let conflict_report = relay_app_outbox(
             &fx.core,
             &app_pool,
+            &outbox,
             StatementLog::Off,
             None,
             None,
@@ -1509,7 +1514,7 @@ mod tests {
         .expect("relay app conflict");
         assert_eq!(conflict_report.refused, 1);
         assert!(
-            fetch_app_outbox_batch(&app_pool, StatementLog::Off, RELAY_BATCH)
+            fetch_app_outbox_batch(&app_pool, &outbox, StatementLog::Off, RELAY_BATCH)
                 .await
                 .expect("check outbox empty after refusal")
                 .is_empty()
@@ -1519,7 +1524,7 @@ mod tests {
             &fx.core,
             &app_pool,
             StatementLog::Off,
-            &db_name,
+            &outbox,
             &call_conflict,
         )
         .await

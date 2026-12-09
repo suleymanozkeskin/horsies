@@ -35,11 +35,11 @@ use uuid::Uuid;
 
 use super::{
     format_range_ids_csv, read_opt_i16_detail, read_opt_timestamp_detail, read_u32_detail,
-    read_u8_detail, read_uuid_detail, write_opt_i16, write_opt_timestamp, AppliedCommandOutcome,
-    CallAnswerOutcome, CallerCommandAnswerCode, CallerCommandKind, DeferredCallRecord,
-    DeferredCallStorage, OutboxError, WorkflowBatchAppliedItem, ANSWER_DETAIL_VERSION,
-    CALLER_COMMAND_PAYLOAD_MAXIMUM, COMMAND_PAYLOAD_VERSION, HELD_CALLER_COMMAND_INSERT,
-    MAX_INLINE_BATCH_ANSWER_ITEMS,
+    read_u8_detail, read_uuid_detail, write_opt_i16, write_opt_timestamp, AppOutbox,
+    AppliedCommandOutcome, CallAnswerOutcome, CallerCommandAnswerCode, CallerCommandKind,
+    DeferredCallRecord, DeferredCallStorage, OutboxError, WorkflowBatchAppliedItem,
+    ANSWER_DETAIL_VERSION, CALLER_COMMAND_PAYLOAD_MAXIMUM, COMMAND_PAYLOAD_VERSION,
+    HELD_CALLER_COMMAND_INSERT, MAX_INLINE_BATCH_ANSWER_ITEMS,
 };
 use crate::broker::core_rows::{column, one_row, query_in, StatementLog};
 use crate::broker::error::BrokerError;
@@ -818,7 +818,7 @@ fn range_not_open(items: &[PreparedWorkflowStart], not_open: &[i32]) -> OutboxEr
 pub(crate) async fn outbox_start_in_tx(
     app_tx: &mut Transaction<'_>,
     log: StatementLog,
-    app_database: AppDatabaseName,
+    outbox: &AppOutbox,
     item: &PreparedWorkflowStart,
     deadline: WorkDeadline,
 ) -> Result<DeferredCallRecord, OutboxError> {
@@ -829,7 +829,7 @@ pub(crate) async fn outbox_start_in_tx(
         payload: &payload,
     };
     let entries = run_entries_of(std::slice::from_ref(item));
-    write_outbox_row(app_tx, log, app_database, &held, entries, deadline).await
+    write_outbox_row(app_tx, log, outbox, &held, entries, deadline).await
 }
 
 /// Writes a start batch of `1..=BATCH_ITEM_MAXIMUM` items as one outbox row
@@ -838,7 +838,7 @@ pub(crate) async fn outbox_start_in_tx(
 pub(crate) async fn outbox_start_batch_in_tx(
     app_tx: &mut Transaction<'_>,
     log: StatementLog,
-    app_database: AppDatabaseName,
+    outbox: &AppOutbox,
     batch: &PreparedWorkflowStartBatch,
     explicit_command_id: Option<Uuid>,
     deadline: WorkDeadline,
@@ -856,7 +856,7 @@ pub(crate) async fn outbox_start_batch_in_tx(
         payload: &payload,
     };
     let entries = run_entries_of(&batch.items);
-    write_outbox_row(app_tx, log, app_database, &held, entries, deadline).await
+    write_outbox_row(app_tx, log, outbox, &held, entries, deadline).await
 }
 
 /// Inserts one outbox row of a held call kind on the app database and names
@@ -864,7 +864,7 @@ pub(crate) async fn outbox_start_batch_in_tx(
 pub(super) async fn write_outbox_row(
     app_tx: &mut Transaction<'_>,
     log: StatementLog,
-    app_database: AppDatabaseName,
+    outbox: &AppOutbox,
     held: &HeldWrite<'_>,
     run_entries: Vec<(Uuid, i16)>,
     deadline: WorkDeadline,
@@ -877,6 +877,7 @@ pub(super) async fn write_outbox_row(
     super::insert_into_app_outbox(
         app_tx,
         log,
+        outbox,
         held.command_id,
         held.kind,
         held.payload,
@@ -884,7 +885,7 @@ pub(super) async fn write_outbox_row(
     )
     .await?;
     Ok(DeferredCallRecord {
-        app_database,
+        app_database: outbox.database().clone(),
         storage: DeferredCallStorage::SeparateAppOutbox,
         kind: held.kind,
         command_id: held.command_id,

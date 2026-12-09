@@ -44,7 +44,7 @@ use crate::broker::core_rows::{
     checkout_batch, column, execute_in, first_row, query_in, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
-use crate::broker::outbox::{CallerCommandAnswerCode, OutboxError};
+use crate::broker::outbox::{AppOutbox, CallerCommandAnswerCode, OutboxError};
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
 use crate::core::defaults::RELAY_BATCH;
@@ -443,21 +443,22 @@ async fn end_without_commit(tx: Transaction<'_>, deadline: WorkDeadline) {
 // Separate app database: the outbox rows
 // ---------------------------------------------------------------------------
 
-/// Relays up to `batch_limit` (at most [`RELAY_BATCH`]) rows of the outbox
-/// of a separate app database, oldest first: each command commits on the
-/// horsies database before its outbox row is deleted.
+/// Relays up to `batch_limit` (at most [`RELAY_BATCH`]) rows of `outbox` on
+/// a separate app database (through `app_pool`), oldest first: each command
+/// commits on the horsies database before its outbox row is deleted.
 ///
 /// Errors: the read of the outbox batch failed; every row stays in the
 /// outbox.
 pub(crate) async fn relay_app_outbox(
     horsies_pool: &CorePool,
     app_pool: &CorePool,
+    outbox: &AppOutbox,
     log: StatementLog,
     notice_pump: Option<&Arc<OpenPools>>,
     codec: Option<&dyn ValueCodec>,
     batch_limit: usize,
 ) -> Result<RelayPassReport, RelayError> {
-    let rows = fetch_app_outbox_batch(app_pool, log, batch_limit).await?;
+    let rows = fetch_app_outbox_batch(app_pool, outbox, log, batch_limit).await?;
     let inputs = RelayInputs {
         log,
         notice_pump,
@@ -465,7 +466,7 @@ pub(crate) async fn relay_app_outbox(
     };
     let mut report = RelayPassReport::default();
     for row in &rows {
-        let end = relay_outbox_row(horsies_pool, app_pool, inputs, row).await;
+        let end = relay_outbox_row(horsies_pool, (app_pool, outbox), inputs, row).await;
         match report.record(end) {
             PassStep::Continue => {}
             PassStep::Stop => break,
@@ -478,7 +479,7 @@ pub(crate) async fn relay_app_outbox(
 /// app database when the horsies database holds its command in state 2.
 async fn relay_outbox_row(
     horsies_pool: &CorePool,
-    app_pool: &CorePool,
+    (app_pool, outbox): (&CorePool, &AppOutbox),
     inputs: RelayInputs<'_>,
     row: &AppOutboxRow,
 ) -> CommandEnd {
@@ -507,7 +508,7 @@ async fn relay_outbox_row(
         Ok(OutboxApplyOutcome::TransientDeferred) => return CommandEnd::Deferred,
         Err(cause) => return failed(RelayFailedStep::Apply, cause),
     };
-    match delete_app_outbox_row(app_pool, inputs.log, row.command_id).await {
+    match delete_app_outbox_row(app_pool, outbox, inputs.log, row.command_id).await {
         // `false`: another relay deleted the row first.
         Ok(_deleted_by_this_call) => end,
         Err(cause) => failed(RelayFailedStep::OutboxRowDelete, cause),

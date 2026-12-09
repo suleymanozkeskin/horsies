@@ -1,8 +1,10 @@
-//! Live PostgreSQL tests of a worker's relay: the recovery turn of a
-//! [`WorkerCoordinator`] with one separate app database relays its outbox and
-//! the held commands of the horsies database; a failure that retrying does
-//! not clear is reported and leaves its command queued without blocking the
-//! commands after it; the worker's shutdown closes the relay pools.
+//! Live PostgreSQL tests of a worker's relay: a [`WorkerCoordinator`] with
+//! one separate app database relays its outbox (its own relay, woken as its
+//! relay wake says) and the held commands of the horsies database (its
+//! recovery turn); a failure that retrying does not clear is reported and
+//! leaves its command queued without blocking the commands after it; the
+//! worker's shutdown closes the relay pools. The world of these tests also
+//! serves the relay wake tests (`wake_tests`).
 
 #![deny(
     clippy::too_many_lines,
@@ -14,25 +16,33 @@
 )]
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::{AppDatabaseRelayOutcome, AppOutboxPools, RelayError, RelayFailedStep};
+use super::{
+    AppDatabaseRelayOutcome, AppDatabaseRelayReport, AppOutboxRelays, RelayError, RelayFailedStep,
+    RelayPassReport,
+};
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::enqueue_task::SendMode;
 use crate::broker::error::BrokerError;
 use crate::broker::outbox::{
     call_answer_horsies, call_answer_outbox, ensure_app_outbox_schema, outbox_send_in_tx,
-    outbox_signal_in_tx, outbox_start_in_tx, send_in_caller_tx, AppliedCommandOutcome,
+    outbox_signal_in_tx, outbox_start_in_tx, send_in_caller_tx, AppOutbox, AppliedCommandOutcome,
     CallAnswerOutcome, CallerSendOutcome, DeferredCallRecord,
 };
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::terminalization::EndBatchOptions;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::core::config::app_databases::{AppDatabaseLocation, AppDatabaseName, AppDatabases};
+use crate::core::config::app_databases::{
+    AppDatabaseLocation, AppDatabaseName, AppDatabases, OutboxSchema, RelayPollEvery, RelayWake,
+    SeparateAppDatabase,
+};
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::core::history::identity::uuid7::mint_workflow_id;
 use crate::core::task::send_types::SendOnce;
@@ -57,8 +67,14 @@ use crate::workflow_engine::start::{prepare_workflow_start, WorkflowStartItem};
 static TEST_CHECKOUT: TypedStatement =
     TypedStatement::new("worker_pass_tests_checkout", "SELECT 1", &[]);
 
+/// The longest a test waits for the relay to apply a call.
+pub(super) const RELAY_WAIT_BOUND: Duration = Duration::from_secs(15);
+
+/// The pause between two answer reads while a test waits for the relay.
+const ANSWER_POLL_PAUSE: Duration = Duration::from_millis(20);
+
 /// The separate app database of these tests.
-fn orders() -> AppDatabaseName {
+pub(super) fn orders() -> AppDatabaseName {
     AppDatabaseName::parse("orders").expect("name")
 }
 
@@ -67,55 +83,129 @@ fn main_database() -> AppDatabaseName {
     AppDatabaseName::parse("main").expect("name")
 }
 
-/// A horsies database (the default tasks and graphs, and `wf.sig` with the
-/// signal `ask`), one separate app database with its outbox, a pool on it
-/// for the caller's transactions, and a worker that relays it.
-struct RelayWorld {
-    h: GraphTestHarness,
-    app_db: TestDatabase,
-    app_pool: CorePool,
-    worker: WorkerCoordinator,
+/// The relay wake of the world's app database.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum WorldWake {
+    ListenOnDatabaseUrl,
+    /// A session URL of the same database (another `application_name`).
+    ListenOnSessionUrlOfTheSameDatabase,
+    Poll(Duration),
 }
 
+impl WorldWake {
+    fn relay_wake(self, app_url: &str) -> RelayWake {
+        match self {
+            WorldWake::ListenOnDatabaseUrl => RelayWake::ListenOnDatabaseUrl,
+            WorldWake::ListenOnSessionUrlOfTheSameDatabase => RelayWake::ListenOnSessionUrl {
+                session_url: with_application_name(app_url, "relay_session"),
+            },
+            WorldWake::Poll(every) => RelayWake::Poll {
+                every: RelayPollEvery::parse(every).expect("interval"),
+            },
+        }
+    }
+}
+
+/// `url` with `application_name` added: the same database under another URL.
+pub(super) fn with_application_name(url: &str, application_name: &str) -> String {
+    let separator = if url.contains('?') { '&' } else { '?' };
+    format!("{url}{separator}application_name={application_name}")
+}
+
+/// A horsies database (the default tasks and graphs, and `wf.sig` with the
+/// signal `ask`), one separate app database with its outbox in `schema`, a
+/// pool on it for the caller's transactions, and a worker that relays it.
+pub(super) struct RelayWorld {
+    pub(super) h: GraphTestHarness,
+    pub(super) app_db: TestDatabase,
+    pub(super) app_pool: CorePool,
+    /// The outbox as the app declares it: a call notifies when the relay
+    /// listens.
+    pub(super) outbox: AppOutbox,
+    pub(super) worker: WorkerCoordinator,
+}
+
+/// The world with an outbox in `public` whose relay polls every 100 ms.
 async fn relay_world() -> RelayWorld {
+    relay_world_with(
+        WorldWake::Poll(Duration::from_millis(100)),
+        OutboxSchema::public(),
+    )
+    .await
+}
+
+/// The world whose app database relay wakes as `wake` says, with its outbox
+/// in `schema` (created when it is not `public`).
+pub(super) async fn relay_world_with(wake: WorldWake, schema: OutboxSchema) -> RelayWorld {
     let cfg = HarnessConfig::default()
         .with_workflow(WorkflowSpecConfig::graph("wf.sig").with_signal("ask", 4));
     let h = GraphTestHarness::new(cfg).await;
     let app_db = TestDatabase::create_empty().await;
     let app_pool = session_core_pool_for_test_url(app_db.url(), 2);
-    ensure_app_outbox_schema(&app_pool, StatementLog::Off)
+    if schema != OutboxSchema::public() {
+        app_db
+            .client()
+            .batch_execute(&format!("CREATE SCHEMA {}", schema.quoted()))
+            .await
+            .expect("create the outbox schema");
+    }
+    let declared = SeparateAppDatabase::new(app_db.url(), schema, wake.relay_wake(app_db.url()));
+    let outbox = AppOutbox::of_declaration(orders(), &declared);
+    ensure_app_outbox_schema(&app_pool, &outbox, StatementLog::Off)
         .await
         .expect("install the outbox");
-    let declared = AppDatabases::new([
+    let app_databases = AppDatabases::new([
         ("main", AppDatabaseLocation::SameAsHorsiesDatabase),
-        ("orders", AppDatabaseLocation::separate(app_db.url())),
+        ("orders", AppDatabaseLocation::Separate(declared)),
     ])
     .expect("app databases");
-    let app_outboxes = AppOutboxPools::open(
-        &declared,
-        &PostgresConfig::from_database_url(h.db.url()),
-        LoopWork::NoLoops,
-        &ConnectionEnvironment::isolated(),
-    )
-    .expect("relay pools");
+    let relays = start_relays(&app_databases, h.db.url())
+        .await
+        .expect("the relays start");
     let worker = WorkerCoordinator::new(
         Arc::clone(&h.pool),
         Arc::new(session_core_pool_for_test_url(h.db.url(), 2)),
         StatementLog::Off,
         None,
         None,
-        app_outboxes,
+        relays,
         worker_config(&h),
     );
     RelayWorld {
         h,
         app_db,
         app_pool,
+        outbox,
         worker,
     }
 }
 
-/// A worker that serves no route: only its recovery turn runs here.
+/// Starts the relays of `app_databases` for a worker of the horsies
+/// database at `horsies_url`.
+pub(super) async fn start_relays(
+    app_databases: &AppDatabases,
+    horsies_url: &str,
+) -> Result<AppOutboxRelays, super::AppOutboxRelayRefused> {
+    AppOutboxRelays::start(
+        app_databases,
+        &PostgresConfig::from_database_url(horsies_url),
+        LoopWork::NoLoops,
+        &ConnectionEnvironment::isolated(),
+        StatementLog::Off,
+    )
+    .await
+}
+
+impl RelayWorld {
+    pub(super) async fn teardown(self) {
+        self.worker.app_outbox_relays().close();
+        self.app_pool.close();
+        self.h.teardown().await;
+        self.app_db.drop().await;
+    }
+}
+
+/// A worker that serves no route: only its relays and recovery turn run.
 fn worker_config(h: &GraphTestHarness) -> WorkerCoordinatorConfig {
     WorkerCoordinatorConfig {
         worker_id: h.ids.worker_id,
@@ -137,7 +227,50 @@ fn worker_config(h: &GraphTestHarness) -> WorkerCoordinatorConfig {
     }
 }
 
-fn task_send(
+/// Runs `body` while the worker's relays run, then stops them.
+pub(super) async fn with_running_relays(world: &RelayWorld, body: impl Future<Output = ()>) {
+    let stop = CancellationToken::new();
+    let relays = world.worker.run_app_outbox_relays(&stop);
+    let body = async {
+        body.await;
+        stop.cancel();
+    };
+    let (ended, ()) = tokio::join!(relays, body);
+    ended.expect("the relays end at the stop");
+}
+
+/// Waits until the relay applied `call` (its answer is `Applied`), at most
+/// `bound`; returns the time it waited.
+///
+/// Panics when the bound passes first.
+pub(super) async fn wait_until_applied(
+    world: &RelayWorld,
+    call: &DeferredCallRecord,
+    bound: Duration,
+) -> Duration {
+    let started = Instant::now();
+    loop {
+        let answer = outbox_answer(world, call).await;
+        match answer {
+            CallAnswerOutcome::Applied(_) => return started.elapsed(),
+            CallAnswerOutcome::NotYetApplied => {}
+            other @ (CallAnswerOutcome::RefusedAtApply(_)
+            | CallAnswerOutcome::NotCommittedYet
+            | CallAnswerOutcome::NotCommitted
+            | CallAnswerOutcome::OutcomeUnknowable(_)) => {
+                panic!("the call {} has the answer {other:?}", call.command_id)
+            }
+        }
+        assert!(
+            started.elapsed() < bound,
+            "the relay did not apply {} within {bound:?}",
+            call.command_id
+        );
+        tokio::time::sleep(ANSWER_POLL_PAUSE).await;
+    }
+}
+
+pub(super) fn task_send(
     h: &GraphTestHarness,
     key: Option<&str>,
 ) -> crate::core::history::enqueue::PreparedTaskSend {
@@ -168,15 +301,28 @@ fn signal_to(h: &GraphTestHarness, run: Uuid) -> crate::workflow_engine::signals
 }
 
 /// One outbox call of the app, in a caller's transaction of its own.
-enum OutboxCall<'a> {
+pub(super) enum OutboxCall<'a> {
     Send(&'a crate::core::history::enqueue::PreparedTaskSend),
     Start(&'a crate::workflow_engine::start::PreparedWorkflowStart),
     Signal(&'a crate::workflow_engine::signals::PreparedSignal),
 }
 
-/// Commits `call` in its own caller's transaction on the app database: the
-/// outbox rows keep the order of the calls.
-async fn commit_outbox_call(world: &RelayWorld, call: OutboxCall<'_>) -> DeferredCallRecord {
+/// Commits `call` in its own caller's transaction on the app database, into
+/// the world's outbox: the outbox rows keep the order of the calls.
+pub(super) async fn commit_outbox_call(
+    world: &RelayWorld,
+    call: OutboxCall<'_>,
+) -> DeferredCallRecord {
+    commit_outbox_call_into(world, &world.outbox, call).await
+}
+
+/// Commits `call` as [`commit_outbox_call`] does, into `outbox`: an outbox of
+/// the same table with another notice simulates a lost notice.
+pub(super) async fn commit_outbox_call_into(
+    world: &RelayWorld,
+    outbox: &AppOutbox,
+    call: OutboxCall<'_>,
+) -> DeferredCallRecord {
     let deadline = world.app_pool.caller_work_deadline();
     let mut conn = checkout_batch(&world.app_pool, &TEST_CHECKOUT, deadline)
         .await
@@ -187,10 +333,10 @@ async fn commit_outbox_call(world: &RelayWorld, call: OutboxCall<'_>) -> Deferre
         .expect("begin");
     let log = StatementLog::Off;
     let record = match call {
-        OutboxCall::Send(item) => outbox_send_in_tx(&mut tx, log, orders(), item, deadline).await,
-        OutboxCall::Start(item) => outbox_start_in_tx(&mut tx, log, orders(), item, deadline).await,
+        OutboxCall::Send(item) => outbox_send_in_tx(&mut tx, log, outbox, item, deadline).await,
+        OutboxCall::Start(item) => outbox_start_in_tx(&mut tx, log, outbox, item, deadline).await,
         OutboxCall::Signal(item) => {
-            outbox_signal_in_tx(&mut tx, log, orders(), None, item, deadline).await
+            outbox_signal_in_tx(&mut tx, log, outbox, None, item, deadline).await
         }
     }
     .expect("outbox call");
@@ -228,12 +374,15 @@ async fn hold_keyed_send(
     }
 }
 
-async fn outbox_answer(world: &RelayWorld, call: &DeferredCallRecord) -> CallAnswerOutcome {
+pub(super) async fn outbox_answer(
+    world: &RelayWorld,
+    call: &DeferredCallRecord,
+) -> CallAnswerOutcome {
     call_answer_outbox(
         &world.h.pool,
         &world.app_pool,
         StatementLog::Off,
-        &orders(),
+        &world.outbox,
         call,
     )
     .await
@@ -246,14 +395,16 @@ async fn held_answer(world: &RelayWorld, call: &DeferredCallRecord) -> CallAnswe
         .expect("answer")
 }
 
-async fn outbox_ids(world: &RelayWorld) -> Vec<Uuid> {
+/// The command ids in the world's outbox table, oldest first.
+pub(super) async fn outbox_ids(world: &RelayWorld) -> Vec<Uuid> {
+    let sql = format!(
+        "SELECT command_id FROM {}.horsies_app_outbox ORDER BY queued_at, command_id",
+        world.outbox.schema().quoted()
+    );
     world
         .app_db
         .client()
-        .query(
-            "SELECT command_id FROM horsies_app_outbox ORDER BY queued_at, command_id",
-            &[],
-        )
+        .query(&sql, &[])
         .await
         .expect("outbox")
         .iter()
@@ -269,9 +420,18 @@ async fn recovery_turn(world: &RelayWorld) -> ReaperPassReport {
         .expect("recovery turn")
 }
 
-/// The relay report of the app database `orders` in a recovery turn.
-fn orders_relay(report: &ReaperPassReport) -> &super::RelayPassReport {
-    match report.app_database_relays.as_slice() {
+/// One relay pass over each app database, as each relay runs at a wake.
+async fn app_outbox_pass(world: &RelayWorld) -> Vec<AppDatabaseRelayReport> {
+    world
+        .worker
+        .app_outbox_relays()
+        .relay_each_once(&world.h.pool, None)
+        .await
+}
+
+/// The report of the app database `orders` in one pass.
+fn orders_relay(reports: &[AppDatabaseRelayReport]) -> &RelayPassReport {
+    match reports {
         [only] if only.database == orders() => match &only.outcome {
             AppDatabaseRelayOutcome::Relayed(relayed) => relayed,
             AppDatabaseRelayOutcome::BatchReadFailed(error) => {
@@ -299,10 +459,11 @@ async fn a_worker_relays_a_held_task_send_and_a_held_workflow_start_from_its_sep
         CallAnswerOutcome::NotYetApplied
     );
 
-    let report = recovery_turn(&world).await;
-    let relayed = orders_relay(&report);
-    assert_eq!((relayed.applied, relayed.transient_deferred), (2, 0));
-    assert!(relayed.failed.is_empty() && relayed.stopped_by_retryable_failure.is_none());
+    with_running_relays(&world, async {
+        let _waited = wait_until_applied(&world, &sent, RELAY_WAIT_BOUND).await;
+        let _waited = wait_until_applied(&world, &started, RELAY_WAIT_BOUND).await;
+    })
+    .await;
 
     assert_eq!(
         outbox_answer(&world, &sent).await,
@@ -342,8 +503,7 @@ async fn a_worker_relays_a_held_task_send_and_a_held_workflow_start_from_its_sep
         outbox_ids(&world).await.is_empty(),
         "each relayed row is deleted"
     );
-    world.h.teardown().await;
-    world.app_db.drop().await;
+    world.teardown().await;
 }
 
 /// Refuses the insert of the queue entry or signal row of the given ids with
@@ -376,7 +536,7 @@ async fn stop_refusing_rows(h: &GraphTestHarness) {
 
 /// The command ids of the failures of a pass, each at the apply step with a
 /// database refusal that retrying does not clear.
-fn failed_applies(relayed: &super::RelayPassReport) -> Vec<Uuid> {
+fn failed_applies(relayed: &RelayPassReport) -> Vec<Uuid> {
     relayed
         .failed
         .iter()
@@ -488,7 +648,8 @@ async fn a_relayed_command_that_fails_without_a_retry_is_reported_stays_queued_a
     let same_db = report.relay.as_ref().expect("the relay ran");
     assert_eq!(failed_applies(same_db), vec![calls.refused_held_id]);
     assert_eq!((same_db.applied, same_db.transient_deferred), (1, 0));
-    let relayed = orders_relay(&report);
+    let reports = app_outbox_pass(&world).await;
+    let relayed = orders_relay(&reports);
     assert_eq!(failed_applies(relayed), calls.refused_outbox_ids);
     assert_eq!((relayed.applied, relayed.transient_deferred), (3, 0));
     assert!(relayed.stopped_by_retryable_failure.is_none());
@@ -499,32 +660,32 @@ async fn a_relayed_command_that_fails_without_a_retry_is_reported_stays_queued_a
     );
     assert_refused_calls_wait_and_the_others_applied(&world, &calls).await;
 
-    let again = recovery_turn(&world).await;
+    let again = app_outbox_pass(&world).await;
     let reported_again = failed_applies(orders_relay(&again));
     assert_eq!(
         reported_again, calls.refused_outbox_ids,
         "reported at every pass"
     );
     stop_refusing_rows(&world.h).await;
-    let cleared = recovery_turn(&world).await;
+    let cleared = app_outbox_pass(&world).await;
     let relayed = orders_relay(&cleared);
     assert_eq!((relayed.applied, relayed.failed.len()), (3, 0));
-    let same_db = cleared.relay.as_ref().expect("the relay ran");
+    let cleared_same_db = recovery_turn(&world).await;
+    let same_db = cleared_same_db.relay.as_ref().expect("the relay ran");
     assert_eq!((same_db.applied, same_db.failed.len()), (1, 0));
     assert!(outbox_ids(&world).await.is_empty());
-    world.h.teardown().await;
-    world.app_db.drop().await;
+    world.teardown().await;
 }
 
 #[tokio::test]
 async fn shutting_down_the_worker_closes_the_relay_pools_of_its_app_databases() {
     let world = relay_world().await;
-    let report = recovery_turn(&world).await;
-    assert_eq!(orders_relay(&report).total_processed(), 0);
+    let reports = app_outbox_pass(&world).await;
+    assert_eq!(orders_relay(&reports).total_processed(), 0);
 
     assert_eq!(world.worker.shutdown().await, CloseReport::FlushersDrained);
-    let report = recovery_turn(&world).await;
-    let [only] = report.app_database_relays.as_slice() else {
+    let reports = app_outbox_pass(&world).await;
+    let [only] = reports.as_slice() else {
         panic!("one relay of `orders` expected");
     };
     assert!(
@@ -542,6 +703,5 @@ async fn shutting_down_the_worker_closes_the_relay_pools_of_its_app_databases() 
         "{:?}",
         only.outcome
     );
-    world.h.teardown().await;
-    world.app_db.drop().await;
+    world.teardown().await;
 }

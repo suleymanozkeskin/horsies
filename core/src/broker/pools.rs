@@ -1415,7 +1415,7 @@ mod kept_session_tests {
 
     /// The values and `pg_settings.source` of `jit` and `plan_cache_mode` on
     /// the connection.
-    const KEPT_SESSION_SETTINGS: TypedStatement = TypedStatement::new(
+    static KEPT_SESSION_SETTINGS: TypedStatement = TypedStatement::new(
         "test_kept_session_settings",
         "SELECT current_setting('jit') AS jit, \
                 (SELECT source FROM pg_settings WHERE name = 'jit') AS jit_source, \
@@ -1426,7 +1426,7 @@ mod kept_session_tests {
     );
 
     /// A statement inside the transaction that the test rolls back.
-    const STATEMENT_IN_TRANSACTION: TypedStatement =
+    static STATEMENT_IN_TRANSACTION: TypedStatement =
         TypedStatement::new("test_statement_in_transaction", "SELECT 1", &[]);
 
     /// `jit` and `plan_cache_mode` as the connection runs them: each value and

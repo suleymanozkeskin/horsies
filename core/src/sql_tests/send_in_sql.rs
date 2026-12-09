@@ -10,9 +10,9 @@ use uuid::Uuid;
 
 use super::harness::{describe, BaselineDatabase, Session};
 use crate::broker::outbox::{
-    app_outbox_insert_statement, held_caller_command_statement, CallerCommandKind,
-    APP_OUTBOX_SCHEMA_DDL,
+    app_outbox_insert_statement, held_caller_command_statement, AppOutbox, CallerCommandKind,
 };
+use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::defaults::{
     LOCK_NS_APP_OUTBOX_CALL, LOCK_NS_ID_RANGE, RELAY_NOTICE_CHANNEL, RELAY_NOTICE_PAYLOAD,
 };
@@ -354,9 +354,11 @@ async fn same_db_held_command_two_sessions_range_lock_notice_commit_and_rollback
 #[tokio::test]
 async fn separate_app_outbox_two_sessions_advisory_call_lock_and_check_constraints() {
     let app_db = TestDatabase::create_empty().await;
+    let outbox =
+        AppOutbox::in_public_schema_without_notice(AppDatabaseName::parse("orders").expect("name"));
     app_db
         .client()
-        .batch_execute(APP_OUTBOX_SCHEMA_DDL)
+        .batch_execute(&outbox.install_sql())
         .await
         .unwrap_or_else(|e| panic!("install app outbox DDL failed: {}", describe(&e)));
 
@@ -369,11 +371,15 @@ async fn separate_app_outbox_two_sessions_advisory_call_lock_and_check_constrain
         .expect("set lock_timeout");
 
     let bad_id = mint_task_id().expect("mint bad_id");
-    let outbox_sql =
-        app_outbox_insert_statement(bad_id, CallerCommandKind::TaskSend, vec![1, 3, 9, 9])
-            .expect("build app outbox statement")
-            .sql()
-            .to_owned();
+    let outbox_sql = app_outbox_insert_statement(
+        &outbox,
+        bad_id,
+        CallerCommandKind::TaskSend,
+        vec![1, 3, 9, 9],
+    )
+    .expect("build app outbox statement")
+    .sql()
+    .to_owned();
 
     // Empty payload must fail CHECK on horsies_app_outbox.
     let empty: Vec<u8> = Vec::new();

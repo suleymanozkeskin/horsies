@@ -10,7 +10,8 @@
 //!   inline and keyed sends/batches are held in `horsies_caller_commands`.
 //! - [`AppDatabaseLocation::Separate`] means the caller's transaction runs on a
 //!   separate application PostgreSQL database holding its own
-//!   `horsies_app_outbox` table, drained asynchronously by the worker relay.
+//!   `horsies_app_outbox` table in its declared schema, drained by the worker
+//!   relay as its relay wake says ([`SeparateAppDatabase`]).
 //!
 //! The parser of the manifest builds [`AppDatabases`]; later code trusts it.
 
@@ -20,9 +21,17 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::core::error::HorsiesErrorCode;
-use crate::core::mask_database_url;
 use crate::manifest::DatabaseUrl;
 use crate::manifest_schema::{ItemType, ManifestValue, ValueType};
+
+mod separate;
+
+pub use separate::{
+    OutboxSchema, OutboxSchemaRefused, RelayPollEvery, RelayPollEveryMs, RelayPollEveryRefused,
+    RelayWake, RelayWakeManifest, SeparateAppDatabase, DEFAULT_OUTBOX_SCHEMA,
+    OUTBOX_SCHEMA_MAX_BYTES, RELAY_POLL_EVERY_MIN, RELAY_POLL_EVERY_MS_MAX,
+    RELAY_POLL_EVERY_MS_MIN,
+};
 
 /// The longest app database name in bytes: `NAMEDATALEN` − 1 of PostgreSQL.
 pub const APP_DATABASE_NAME_MAX_BYTES: usize = 63;
@@ -96,28 +105,22 @@ impl fmt::Display for AppDatabaseName {
 
 /// Where an app database lives.
 ///
-/// `Debug` masks any separate database URL so connection credentials are never
-/// written to logs or error displays.
-#[derive(Clone, PartialEq, Eq, Hash)]
+/// `Debug` masks every URL of a separate database so connection credentials
+/// are never written to logs or error displays.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum AppDatabaseLocation {
     /// The app's tables and the horsies tables are in one database: unkeyed
     /// sends/batches run inline and keyed sends/batches are held in
     /// `horsies_caller_commands`.
     SameAsHorsiesDatabase,
     /// The app's tables live in a separate PostgreSQL database that holds its
-    /// own `horsies_app_outbox` table; every caller-transaction call writes an
-    /// outbox row relayed to horsies after commit.
-    Separate { database_url: String },
+    /// own `horsies_app_outbox` table in its declared schema; every
+    /// caller-transaction call writes an outbox row relayed to horsies after
+    /// commit.
+    Separate(SeparateAppDatabase),
 }
 
 impl AppDatabaseLocation {
-    /// Declares a separate application database reachable at `database_url`.
-    pub fn separate(database_url: impl Into<String>) -> Self {
-        Self::Separate {
-            database_url: database_url.into(),
-        }
-    }
-
     /// Whether this entry shares the horsies database.
     pub const fn is_same_as_horsies_database(&self) -> bool {
         matches!(self, Self::SameAsHorsiesDatabase)
@@ -125,26 +128,14 @@ impl AppDatabaseLocation {
 
     /// Whether this entry is a separate application database with its own outbox.
     pub const fn is_separate(&self) -> bool {
-        matches!(self, Self::Separate { .. })
+        matches!(self, Self::Separate(_))
     }
 
-    /// The connection URL when this entry is [`Self::Separate`]. Never log it.
-    pub fn database_url(&self) -> Option<&str> {
+    /// The declaration when this entry is [`Self::Separate`].
+    pub fn separate(&self) -> Option<&SeparateAppDatabase> {
         match self {
             Self::SameAsHorsiesDatabase => None,
-            Self::Separate { database_url } => Some(database_url.as_str()),
-        }
-    }
-}
-
-impl fmt::Debug for AppDatabaseLocation {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::SameAsHorsiesDatabase => formatter.write_str("SameAsHorsiesDatabase"),
-            Self::Separate { database_url } => formatter
-                .debug_struct("Separate")
-                .field("database_url", &mask_database_url(database_url))
-                .finish(),
+            Self::Separate(declared) => Some(declared),
         }
     }
 }
@@ -196,6 +187,9 @@ pub enum AppDatabasesRefused {
     /// A separate app database entry has an empty connection URL.
     #[error("app database entry {position} has an empty database URL")]
     EmptyDatabaseUrl { position: usize },
+    /// A separate app database entry listens on an empty session URL.
+    #[error("app database entry {position} has an empty relay session URL")]
+    EmptySessionUrl { position: usize },
 }
 
 impl AppDatabasesRefused {
@@ -207,7 +201,8 @@ impl AppDatabasesRefused {
             Self::Name { .. }
             | Self::TooMany { .. }
             | Self::Duplicate { .. }
-            | Self::EmptyDatabaseUrl { .. } => HorsiesErrorCode::ConfigInvalidAppDatabases,
+            | Self::EmptyDatabaseUrl { .. }
+            | Self::EmptySessionUrl { .. } => HorsiesErrorCode::ConfigInvalidAppDatabases,
         }
     }
 }
@@ -235,7 +230,8 @@ impl AppDatabases {
     /// opaque location value, so its users never match on the core enum.
     ///
     /// Errors: [`AppDatabasesRefused`] for more than [`MAX_APP_DATABASES`]
-    /// entries, a name outside the name rule, or a name given twice.
+    /// entries, a name outside the name rule, a name given twice, or an
+    /// empty database URL or relay session URL of a separate entry.
     pub fn new<'a, L: Into<AppDatabaseLocation>>(
         entries: impl IntoIterator<Item = (&'a str, L)>,
     ) -> Result<Self, AppDatabasesRefused> {
@@ -248,11 +244,7 @@ impl AppDatabases {
             let name = AppDatabaseName::parse(name)
                 .map_err(|cause| AppDatabasesRefused::Name { position, cause })?;
             let location = location.into();
-            if let AppDatabaseLocation::Separate { database_url } = &location {
-                if database_url.trim().is_empty() {
-                    return Err(AppDatabasesRefused::EmptyDatabaseUrl { position });
-                }
-            }
+            check_separate_urls(&location, position)?;
             if parsed.insert(name, location).is_some() {
                 return Err(AppDatabasesRefused::Duplicate { position });
             }
@@ -289,12 +281,13 @@ impl AppDatabases {
         self.entries.iter()
     }
 
-    /// Separate application databases declared by this app, in name order,
-    /// yielding `(name, database_url)`.
-    pub fn separate_entries(&self) -> impl Iterator<Item = (&AppDatabaseName, &str)> {
+    /// Separate application databases declared by this app, in name order.
+    pub fn separate_entries(
+        &self,
+    ) -> impl Iterator<Item = (&AppDatabaseName, &SeparateAppDatabase)> {
         self.entries
             .iter()
-            .filter_map(|(name, location)| location.database_url().map(|url| (name, url)))
+            .filter_map(|(name, location)| location.separate().map(|declared| (name, declared)))
     }
 
     /// The manifest form of the set. Hidden from the docs: the manifest is
@@ -309,11 +302,11 @@ impl AppDatabases {
                         AppDatabaseLocation::SameAsHorsiesDatabase => {
                             AppDatabaseManifest::SameAsHorsiesDatabase
                         }
-                        AppDatabaseLocation::Separate { database_url } => {
-                            AppDatabaseManifest::Separate {
-                                database_url: DatabaseUrl::new(database_url.clone()),
-                            }
-                        }
+                        AppDatabaseLocation::Separate(declared) => AppDatabaseManifest::Separate {
+                            database_url: DatabaseUrl::new(declared.database_url().to_owned()),
+                            schema: declared.schema().clone(),
+                            relay_wake: RelayWakeManifest::of(declared.relay_wake()),
+                        },
                     };
                     (name.as_str().to_owned(), entry)
                 })
@@ -331,8 +324,54 @@ pub enum AppDatabaseManifest {
     /// The app's tables are in the horsies database.
     SameAsHorsiesDatabase,
     /// The app's tables live in a separate PostgreSQL database with its own
-    /// outbox table.
-    Separate { database_url: DatabaseUrl },
+    /// outbox table in `schema`, relayed as `relay_wake` says.
+    Separate {
+        database_url: DatabaseUrl,
+        schema: OutboxSchema,
+        relay_wake: RelayWakeManifest,
+    },
+}
+
+impl AppDatabaseManifest {
+    /// The location of the entry. Pure.
+    fn location(&self) -> AppDatabaseLocation {
+        match self {
+            AppDatabaseManifest::SameAsHorsiesDatabase => {
+                AppDatabaseLocation::SameAsHorsiesDatabase
+            }
+            AppDatabaseManifest::Separate {
+                database_url,
+                schema,
+                relay_wake,
+            } => AppDatabaseLocation::Separate(SeparateAppDatabase::new(
+                database_url.expose(),
+                schema.clone(),
+                relay_wake.relay_wake(),
+            )),
+        }
+    }
+}
+
+/// Refuses an empty database URL or relay session URL of a separate entry
+/// at `position`. Pure.
+fn check_separate_urls(
+    location: &AppDatabaseLocation,
+    position: usize,
+) -> Result<(), AppDatabasesRefused> {
+    let Some(declared) = location.separate() else {
+        return Ok(());
+    };
+    if declared.database_url().trim().is_empty() {
+        return Err(AppDatabasesRefused::EmptyDatabaseUrl { position });
+    }
+    match declared.relay_wake() {
+        RelayWake::ListenOnSessionUrl { session_url } if session_url.trim().is_empty() => {
+            Err(AppDatabasesRefused::EmptySessionUrl { position })
+        }
+        RelayWake::ListenOnDatabaseUrl
+        | RelayWake::ListenOnSessionUrl { .. }
+        | RelayWake::Poll { .. } => Ok(()),
+    }
 }
 
 /// The manifest form of the app databases: a map from the entry name to its
@@ -349,17 +388,10 @@ pub struct AppDatabasesManifest(BTreeMap<String, AppDatabaseManifest>);
 impl AppDatabasesManifest {
     /// The declared set. Pure: the parser checked every rule.
     pub fn app_databases(&self) -> AppDatabases {
-        let entries = self.0.iter().map(|(name, entry)| {
-            let location = match entry {
-                AppDatabaseManifest::SameAsHorsiesDatabase => {
-                    AppDatabaseLocation::SameAsHorsiesDatabase
-                }
-                AppDatabaseManifest::Separate { database_url } => AppDatabaseLocation::Separate {
-                    database_url: database_url.expose().to_owned(),
-                },
-            };
-            (name.as_str(), location)
-        });
+        let entries = self
+            .0
+            .iter()
+            .map(|(name, entry)| (name.as_str(), entry.location()));
         AppDatabases::new(entries)
             .expect("the manifest parser admits only entries that AppDatabases admits")
     }
@@ -370,17 +402,12 @@ impl TryFrom<BTreeMap<String, AppDatabaseManifest>> for AppDatabasesManifest {
 
     fn try_from(entries: BTreeMap<String, AppDatabaseManifest>) -> Result<Self, Self::Error> {
         let manifest = Self(entries);
-        let _checked = AppDatabases::new(manifest.0.iter().map(|(name, entry)| {
-            let location = match entry {
-                AppDatabaseManifest::SameAsHorsiesDatabase => {
-                    AppDatabaseLocation::SameAsHorsiesDatabase
-                }
-                AppDatabaseManifest::Separate { database_url } => AppDatabaseLocation::Separate {
-                    database_url: database_url.expose().to_owned(),
-                },
-            };
-            (name.as_str(), location)
-        }))?;
+        let _checked = AppDatabases::new(
+            manifest
+                .0
+                .iter()
+                .map(|(name, entry)| (name.as_str(), entry.location())),
+        )?;
         Ok(manifest)
     }
 }
@@ -525,6 +552,7 @@ mod tests {
             AppDatabasesRefused::TooMany { given: 65 },
             AppDatabasesRefused::Duplicate { position: 1 },
             AppDatabasesRefused::EmptyDatabaseUrl { position: 0 },
+            AppDatabasesRefused::EmptySessionUrl { position: 0 },
             AppDatabasesRefused::Name {
                 position: 0,
                 cause: AppDatabaseNameRefused::FirstNotLowercaseLetter,
@@ -534,19 +562,37 @@ mod tests {
         }
     }
 
+    /// A separate entry at `url` with its outbox in `public`.
+    fn separate(url: &str, relay_wake: RelayWake) -> AppDatabaseLocation {
+        AppDatabaseLocation::Separate(SeparateAppDatabase::new(
+            url,
+            OutboxSchema::public(),
+            relay_wake,
+        ))
+    }
+
     #[test]
     fn separate_app_database_round_trips_masks_credentials_and_refuses_empty_url() {
         let secret_url = "postgresql://app_user:super_secret_pw@127.0.0.1:55433/orders";
         let databases = AppDatabases::new([
             ("core", AppDatabaseLocation::SameAsHorsiesDatabase),
-            ("orders", AppDatabaseLocation::separate(secret_url)),
+            (
+                "orders",
+                separate(secret_url, RelayWake::ListenOnDatabaseUrl),
+            ),
         ])
         .unwrap();
 
         let orders = databases.declared("orders").expect("declared");
         assert!(orders.location().is_separate());
         assert!(!orders.location().is_same_as_horsies_database());
-        assert_eq!(orders.location().database_url(), Some(secret_url));
+        assert_eq!(
+            orders
+                .location()
+                .separate()
+                .map(SeparateAppDatabase::database_url),
+            Some(secret_url)
+        );
 
         // Debug output MUST mask credentials.
         let debug_text = format!("{:?}", orders.location());
@@ -555,11 +601,11 @@ mod tests {
             "Debug must mask database URL password: {debug_text}"
         );
 
-        let separate: Vec<(&str, &str)> = databases
+        let separate_names: Vec<(&str, &str)> = databases
             .separate_entries()
-            .map(|(n, u)| (n.as_str(), u))
+            .map(|(name, declared)| (name.as_str(), declared.database_url()))
             .collect();
-        assert_eq!(separate, vec![("orders", secret_url)]);
+        assert_eq!(separate_names, vec![("orders", secret_url)]);
 
         let manifest_json = serde_json::to_string(&databases.manifest()).unwrap();
         let parsed: AppDatabasesManifest = serde_json::from_str(&manifest_json).unwrap();
@@ -572,13 +618,72 @@ mod tests {
         );
 
         assert_eq!(
-            AppDatabases::new([("orders", AppDatabaseLocation::separate("   "))]),
+            AppDatabases::new([("orders", separate("   ", RelayWake::ListenOnDatabaseUrl))]),
             Err(AppDatabasesRefused::EmptyDatabaseUrl { position: 0 })
         );
         assert!(serde_json::from_str::<AppDatabasesManifest>(
-            r#"{"orders":{"kind":"SEPARATE","database_url":""}}"#
+            r#"{"orders":{"kind":"SEPARATE","database_url":"","schema":"public",
+                "relay_wake":{"kind":"LISTEN_ON_DATABASE_URL"}}}"#
         )
         .is_err());
+    }
+
+    /// The manifest carries the schema and the relay wake of a separate
+    /// entry; both are required, each is parsed at the boundary, and an empty
+    /// session URL is refused.
+    #[test]
+    fn a_separate_entry_carries_its_outbox_schema_and_its_relay_wake_through_the_manifest() {
+        let text = r#"{"orders":{"kind":"SEPARATE","database_url":"postgresql://app@db/orders",
+            "schema":"App Outbox","relay_wake":{"kind":"POLL","every_ms":250}}}"#;
+        let parsed: AppDatabasesManifest = serde_json::from_str(text).expect("manifest");
+        let databases = parsed.app_databases();
+        let (_, orders) = databases
+            .separate_entries()
+            .next()
+            .expect("one separate entry");
+        assert_eq!(orders.schema().as_str(), "App Outbox");
+        assert_eq!(
+            orders.relay_wake(),
+            &RelayWake::Poll {
+                every: RelayPollEvery::parse(std::time::Duration::from_millis(250))
+                    .expect("interval"),
+            }
+        );
+        let round = serde_json::to_string(&databases.manifest()).expect("json");
+        assert_eq!(
+            serde_json::from_str::<AppDatabasesManifest>(&round)
+                .expect("parse")
+                .app_databases(),
+            databases
+        );
+        for refused in [
+            r#"{"orders":{"kind":"SEPARATE","database_url":"postgresql://db/o","schema":"",
+                "relay_wake":{"kind":"LISTEN_ON_DATABASE_URL"}}}"#,
+            r#"{"orders":{"kind":"SEPARATE","database_url":"postgresql://db/o","schema":"public",
+                "relay_wake":{"kind":"POLL","every_ms":99}}}"#,
+            r#"{"orders":{"kind":"SEPARATE","database_url":"postgresql://db/o","schema":"public"}}"#,
+            r#"{"orders":{"kind":"SEPARATE","database_url":"postgresql://db/o",
+                "relay_wake":{"kind":"LISTEN_ON_DATABASE_URL"}}}"#,
+            r#"{"orders":{"kind":"SEPARATE","database_url":"postgresql://db/o","schema":"public",
+                "relay_wake":{"kind":"LISTEN_ON_SESSION_URL","session_url":" "}}}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<AppDatabasesManifest>(refused).is_err(),
+                "{refused}"
+            );
+        }
+        assert_eq!(
+            AppDatabases::new([(
+                "orders",
+                separate(
+                    "postgresql://db/o",
+                    RelayWake::ListenOnSessionUrl {
+                        session_url: String::new()
+                    }
+                )
+            )]),
+            Err(AppDatabasesRefused::EmptySessionUrl { position: 0 })
+        );
     }
 
     #[test]

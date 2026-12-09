@@ -45,7 +45,8 @@ use crate::broker::core_rows::{
 };
 use crate::broker::error::BrokerError;
 use crate::broker::outbox::{
-    outbox_send_in_tx, send_in_caller_tx, CallerSendOutcome, DeferredCallRecord, OutboxError,
+    outbox_send_in_tx, send_in_caller_tx, AppOutbox, CallerSendOutcome, DeferredCallRecord,
+    OutboxError,
 };
 use crate::broker::terminalization::{
     end_direct_step_task_in_tx, DirectStepTaskEnd, EndTaskRunItemOutcome,
@@ -218,12 +219,12 @@ pub enum DatabaseStepTarget {
         app_database: AppDatabaseName,
     },
     /// Runs inside a separate application database with idempotent slot
-    /// durability and app-outbox task sends, then commits the durable step in
-    /// the horsies database.
+    /// durability and app-outbox task sends (into the outbox of `outbox`, in
+    /// its schema), then commits the durable step in the horsies database.
     SeparateAppDatabase {
         horsies_pool: Arc<CorePool>,
         app_pool: Arc<CorePool>,
-        app_database: AppDatabaseName,
+        outbox: AppOutbox,
     },
 }
 
@@ -295,8 +296,16 @@ pub struct DatabaseStepTx<'a, 'tx> {
     deadline: WorkDeadline,
     backend_pid: i32,
     remaining_ms: u64,
-    app_database: AppDatabaseName,
-    is_separate_db: bool,
+    database: StepDatabase,
+}
+
+/// The database whose transaction a database step runs in, and where its
+/// task sends go.
+enum StepDatabase {
+    /// The horsies database: a send runs in the caller's transaction.
+    HorsiesDatabase(AppDatabaseName),
+    /// A separate app database: a send is a row of its outbox.
+    SeparateAppDatabase(AppOutbox),
 }
 
 impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
@@ -356,27 +365,23 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
         item: &PreparedTaskSend,
         mode: crate::broker::enqueue_task::SendMode,
     ) -> Result<DatabaseStepTaskSend, OutboxError> {
-        if self.is_separate_db {
-            let rec = outbox_send_in_tx(
-                self.tx,
-                self.log,
-                self.app_database.clone(),
-                item,
-                self.deadline,
-            )
-            .await?;
-            Ok(DatabaseStepTaskSend::SeparateAppOutbox(rec))
-        } else {
-            let outcome = send_in_caller_tx(
-                self.tx,
-                self.log,
-                self.app_database.clone(),
-                item,
-                mode,
-                self.deadline,
-            )
-            .await?;
-            Ok(DatabaseStepTaskSend::SameDb(outcome))
+        match &self.database {
+            StepDatabase::SeparateAppDatabase(outbox) => {
+                let rec = outbox_send_in_tx(self.tx, self.log, outbox, item, self.deadline).await?;
+                Ok(DatabaseStepTaskSend::SeparateAppOutbox(rec))
+            }
+            StepDatabase::HorsiesDatabase(app_database) => {
+                let outcome = send_in_caller_tx(
+                    self.tx,
+                    self.log,
+                    app_database.clone(),
+                    item,
+                    mode,
+                    self.deadline,
+                )
+                .await?;
+                Ok(DatabaseStepTaskSend::SameDb(outcome))
+            }
         }
     }
 }
@@ -533,12 +538,12 @@ where
         DatabaseStepTarget::SeparateAppDatabase {
             horsies_pool,
             app_pool,
-            app_database,
+            outbox,
         } => {
             execute_separate_db_step(
                 horsies_pool,
                 app_pool,
-                app_database,
+                outbox,
                 log,
                 codec,
                 req,
@@ -856,8 +861,7 @@ where
             deadline,
             backend_pid,
             remaining_ms,
-            app_database: app_database.clone(),
-            is_separate_db: false,
+            database: StepDatabase::HorsiesDatabase(app_database.clone()),
         };
         body(step_tx).await
     };
@@ -1123,7 +1127,7 @@ where
 async fn execute_separate_db_step<F>(
     horsies_pool: &Arc<CorePool>,
     app_pool: &Arc<CorePool>,
-    app_database: &AppDatabaseName,
+    outbox: &AppOutbox,
     log: StatementLog,
     codec: &dyn ValueCodec,
     req: &DatabaseStepRequest,
@@ -1286,8 +1290,7 @@ where
                 deadline: app_deadline,
                 backend_pid: app_pid,
                 remaining_ms,
-                app_database: app_database.clone(),
-                is_separate_db: true,
+                database: StepDatabase::SeparateAppDatabase(outbox.clone()),
             };
             body(step_tx).await
         };

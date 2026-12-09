@@ -507,10 +507,16 @@ static SESSION_CHECK_NOTIFY: TypedStatement = TypedStatement::new(
 /// Verifies that `listener` maintains persistent session state (`LISTEN`) on
 /// the same PostgreSQL database reached by `main_pool` by subscribing to a
 /// unique check channel on `listener`, emitting `pg_notify` through
-/// `main_pool`, and waiting up to `timeout` for delivery.
+/// `main_pool`, and waiting up to `timeout` for delivery. The subscription is
+/// dropped at the end; nothing is written.
 ///
 /// A transaction-mode pooler that drops session `LISTEN` registrations fails
-/// deterministically with [`SessionCheckFailure::NotCapable`] (non-retryable).
+/// deterministically with [`SessionCheckFailure::NotCapable`]
+/// (non-retryable). A worker runs it at its start for the LISTEN of each
+/// separate app database whose relay listens.
+///
+/// Errors: [`SessionCheckFailure`] `NotCapable`, `Subscribe`, `Notify` or
+/// `Interrupted`; never `PoolSettings` or `SessionPool`.
 pub async fn probe_session_listen_capability(
     main_pool: &CorePool,
     listener: &ProcessListener,
@@ -533,7 +539,7 @@ pub async fn probe_session_listen_capability(
         .value(&channel_name)
         .value(&token)
         .finish();
-    let _ = main_pool
+    let _notified = main_pool
         .query(
             CheckoutClass::Batch,
             &stmt,
@@ -548,7 +554,7 @@ pub async fn probe_session_listen_capability(
             CheckInterruption::Reconnected,
         )),
         Ok(WakeEvent::Stopped) => Err(SessionCheckFailure::Interrupted(CheckInterruption::Stopped)),
-        Err(_) => Err(SessionCheckFailure::NotCapable {
+        Err(_elapsed) => Err(SessionCheckFailure::NotCapable {
             session_url: started.masked_url().clone(),
             waited: timeout,
         }),

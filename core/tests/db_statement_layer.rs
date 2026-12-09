@@ -43,16 +43,16 @@ fn test_deadline() -> WorkDeadline {
     WorkDeadline::caller_work(TEST_WORK_BOUND)
 }
 
-const PID: TypedStatement =
+static PID: TypedStatement =
     TypedStatement::new("stmt_test_pid", "SELECT pg_backend_pid() AS pid", &[]);
 
-const SLEEP: TypedStatement = TypedStatement::new(
+static SLEEP: TypedStatement = TypedStatement::new(
     "stmt_test_sleep",
     "SELECT pg_sleep($1)",
     &[ParameterType::Float8],
 );
 
-const ECHO: TypedStatement = TypedStatement::new(
+static ECHO: TypedStatement = TypedStatement::new(
     "stmt_test_echo",
     "SELECT $1::int8 AS number, $2::text AS label, $3::bool AS flag, $4::uuid AS id, \
      $5::jsonb AS document, $6::timestamptz AS at, $7::int4[] AS numbers, $8::bytea AS bytes",
@@ -68,55 +68,55 @@ const ECHO: TypedStatement = TypedStatement::new(
     ],
 );
 
-const RAISE: TypedStatement = TypedStatement::new(
+static RAISE: TypedStatement = TypedStatement::new(
     "stmt_test_raise",
     "SELECT stmt_raise($1)",
     &[ParameterType::Text],
 );
 
-const INSERT_ITEM: TypedStatement = TypedStatement::new(
+static INSERT_ITEM: TypedStatement = TypedStatement::new(
     "stmt_test_insert_item",
     "INSERT INTO stmt_items (id, label) VALUES ($1, $2)",
     &[ParameterType::Int4, ParameterType::Text],
 );
 
-const NOTIFY: TypedStatement = TypedStatement::new(
+static NOTIFY: TypedStatement = TypedStatement::new(
     "stmt_test_notify",
     "SELECT pg_notify($1, $2)",
     &[ParameterType::Text, ParameterType::Text],
 );
 
-const ADD: TypedStatement = TypedStatement::new(
+static ADD: TypedStatement = TypedStatement::new(
     "stmt_test_add",
     "SELECT $1::int8 + $2::int8 AS total",
     &[ParameterType::Int8, ParameterType::Int8],
 );
 
-const COUNT_ITEMS: TypedStatement = TypedStatement::new(
+static COUNT_ITEMS: TypedStatement = TypedStatement::new(
     "stmt_test_count_items",
     "SELECT count(*) AS total FROM stmt_items WHERE id = $1",
     &[ParameterType::Int4],
 );
 
-const INSERT_DEFERRED: TypedStatement = TypedStatement::new(
+static INSERT_DEFERRED: TypedStatement = TypedStatement::new(
     "stmt_test_insert_deferred",
     "INSERT INTO stmt_deferred (id) VALUES ($1)",
     &[ParameterType::Int4],
 );
 
-const INSERT_SLOW_COMMIT: TypedStatement = TypedStatement::new(
+static INSERT_SLOW_COMMIT: TypedStatement = TypedStatement::new(
     "stmt_test_insert_slow_commit",
     "INSERT INTO stmt_slow_commit (id) VALUES ($1)",
     &[ParameterType::Int4],
 );
 
-const COUNT_SLOW_COMMIT: TypedStatement = TypedStatement::new(
+static COUNT_SLOW_COMMIT: TypedStatement = TypedStatement::new(
     "stmt_test_count_slow_commit",
     "SELECT count(*) AS total FROM stmt_slow_commit WHERE id = $1",
     &[ParameterType::Int4],
 );
 
-const WARN: TypedStatement = TypedStatement::new("stmt_test_warn", "SELECT stmt_warn()", &[]);
+static WARN: TypedStatement = TypedStatement::new("stmt_test_warn", "SELECT stmt_warn()", &[]);
 
 const EVENT_BOUND: Duration = Duration::from_secs(15);
 
@@ -1935,7 +1935,7 @@ const SYNC_STANDBY_URL_VARIABLE: &str = "HORSIES_TEST_DATABASE_URL_SYNC_STANDBY"
 const SYNC_STANDBY_TABLE_SQL: &str = "SET synchronous_commit = local; \
      CREATE TABLE IF NOT EXISTS stmt_sync_standby_items (id uuid PRIMARY KEY)";
 
-const INSERT_SYNC_STANDBY_ITEM: TypedStatement = TypedStatement::new(
+static INSERT_SYNC_STANDBY_ITEM: TypedStatement = TypedStatement::new(
     "stmt_test_insert_sync_standby_item",
     "INSERT INTO stmt_sync_standby_items (id) VALUES ($1)",
     &[ParameterType::Uuid],

@@ -27,7 +27,7 @@ use crate::broker::expiry_and_orphans::run_arrival_pass;
 use crate::broker::history_reads::{read_task_run_detail, read_task_run_input};
 use crate::broker::outbox::{
     call_answer_horsies, call_answer_outbox, ensure_app_outbox_schema, outbox_rerun_prepared_in_tx,
-    AppliedCommandOutcome, CallAnswerOutcome, CallRefusedAtApply, CallerCommandKind,
+    AppOutbox, AppliedCommandOutcome, CallAnswerOutcome, CallRefusedAtApply, CallerCommandKind,
     DeferredCallStorage, TaskRerunCommandPayload,
 };
 use crate::broker::partition_maintenance::{
@@ -1204,7 +1204,8 @@ async fn held_keyed_rerun_and_separate_app_outbox_rerun_apply_through_relay_and_
     // 2. Separate app-DB outbox rerun (kind = 4) + call_answer_outbox + relay_app_outbox.
     let separate_db = TestDatabase::create().await;
     let app_pool = core_pool_for_test_url(separate_db.url());
-    ensure_app_outbox_schema(&app_pool, StatementLog::Off)
+    let outbox = AppOutbox::in_public_schema_without_notice(app_db.clone());
+    ensure_app_outbox_schema(&app_pool, &outbox, StatementLog::Off)
         .await
         .unwrap();
 
@@ -1222,7 +1223,7 @@ async fn held_keyed_rerun_and_separate_app_outbox_rerun_apply_through_relay_and_
         &fx.core,
         &mut app_tx,
         StatementLog::Off,
-        app_db.clone(),
+        &outbox,
         &req_outbox,
         &cfg,
         app_deadline,
@@ -1239,7 +1240,7 @@ async fn held_keyed_rerun_and_separate_app_outbox_rerun_apply_through_relay_and_
             &fx.core,
             &app_pool,
             StatementLog::Off,
-            &app_db,
+            &outbox,
             &outbox_call
         )
         .await
@@ -1254,7 +1255,7 @@ async fn held_keyed_rerun_and_separate_app_outbox_rerun_apply_through_relay_and_
             &fx.core,
             &app_pool,
             StatementLog::Off,
-            &app_db,
+            &outbox,
             &outbox_call
         )
         .await
@@ -1263,12 +1264,20 @@ async fn held_keyed_rerun_and_separate_app_outbox_rerun_apply_through_relay_and_
     );
 
     // Relay drains app outbox -> Applied(TaskRerunApplied)
-    let outbox_report = relay_app_outbox(&fx.core, &app_pool, StatementLog::Off, None, None, 64)
-        .await
-        .unwrap();
+    let outbox_report = relay_app_outbox(
+        &fx.core,
+        &app_pool,
+        &outbox,
+        StatementLog::Off,
+        None,
+        None,
+        64,
+    )
+    .await
+    .unwrap();
     assert_eq!(outbox_report.applied, 1);
     assert!(matches!(
-        call_answer_outbox(&fx.core, &app_pool, StatementLog::Off, &app_db, &outbox_call)
+        call_answer_outbox(&fx.core, &app_pool, StatementLog::Off, &outbox, &outbox_call)
             .await
             .unwrap(),
         CallAnswerOutcome::Applied(AppliedCommandOutcome::TaskRerunApplied {
@@ -1304,7 +1313,7 @@ async fn held_keyed_rerun_and_separate_app_outbox_rerun_apply_through_relay_and_
     let bad_call = outbox_rerun_prepared_in_tx(
         &mut app_tx2,
         StatementLog::Off,
-        app_db.clone(),
+        &outbox,
         prepared_base.command_id,
         &bad_payload,
         app_deadline,
@@ -1313,12 +1322,20 @@ async fn held_keyed_rerun_and_separate_app_outbox_rerun_apply_through_relay_and_
     .unwrap();
     app_tx2.commit(app_deadline).await.unwrap();
 
-    let bad_report = relay_app_outbox(&fx.core, &app_pool, StatementLog::Off, None, None, 64)
-        .await
-        .unwrap();
+    let bad_report = relay_app_outbox(
+        &fx.core,
+        &app_pool,
+        &outbox,
+        StatementLog::Off,
+        None,
+        None,
+        64,
+    )
+    .await
+    .unwrap();
     assert_eq!(bad_report.refused, 1);
     assert_eq!(
-        call_answer_outbox(&fx.core, &app_pool, StatementLog::Off, &app_db, &bad_call)
+        call_answer_outbox(&fx.core, &app_pool, StatementLog::Off, &outbox, &bad_call)
             .await
             .unwrap(),
         CallAnswerOutcome::RefusedAtApply(CallRefusedAtApply::RerunSourceCompleted {

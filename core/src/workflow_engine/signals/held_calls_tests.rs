@@ -15,8 +15,8 @@ use crate::broker::core_rows::{checkout_batch, roll_back, StatementLog};
 use crate::broker::outbox::{
     call_answer_horsies, call_answer_outbox, ensure_app_outbox_schema, outbox_signal_in_tx,
     outbox_signal_or_start_in_tx, outbox_start_batch_in_tx, outbox_start_in_tx,
-    signal_in_caller_tx, signal_or_start_in_caller_tx, AppliedCommandOutcome, CallAnswerOutcome,
-    CallRefusedAtApply, DeferredCallRecord, SignalRefusedAtApply,
+    signal_in_caller_tx, signal_or_start_in_caller_tx, AppOutbox, AppliedCommandOutcome,
+    CallAnswerOutcome, CallRefusedAtApply, DeferredCallRecord, SignalRefusedAtApply,
 };
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::registries::{
@@ -862,6 +862,7 @@ async fn write_outbox_calls(
     run: Uuid,
 ) -> Vec<DeferredCallRecord> {
     let database = AppDatabaseName::parse("orders_app").expect("name");
+    let outbox = AppOutbox::in_public_schema_without_notice(database.clone());
     let deadline = app_pool.caller_work_deadline();
     let mut conn = checkout_batch(app_pool, &TEST_CHECKOUT, deadline)
         .await
@@ -886,26 +887,19 @@ async fn write_outbox_calls(
     let item = keyed_item(h, "dur.peer", "app-sos");
     let signal_or_start = signal_or_start_call(&item, b"1", SignalDedup::ByRequestId);
     let calls = vec![
-        outbox_start_in_tx(&mut tx, log, database.clone(), &start, deadline)
+        outbox_start_in_tx(&mut tx, log, &outbox, &start, deadline)
             .await
             .expect("start"),
-        outbox_start_batch_in_tx(&mut tx, log, database.clone(), &batch, None, deadline)
+        outbox_start_batch_in_tx(&mut tx, log, &outbox, &batch, None, deadline)
             .await
             .expect("batch"),
-        outbox_signal_in_tx(
-            &mut tx,
-            log,
-            database.clone(),
-            with(codec),
-            &signal,
-            deadline,
-        )
-        .await
-        .expect("signal"),
+        outbox_signal_in_tx(&mut tx, log, &outbox, with(codec), &signal, deadline)
+            .await
+            .expect("signal"),
         outbox_signal_or_start_in_tx(
             &mut tx,
             log,
-            database,
+            &outbox,
             with(codec),
             &signal_or_start,
             deadline,
@@ -923,15 +917,17 @@ async fn held_starts_signals_and_signal_or_start_calls_from_a_separate_app_datab
     let h = held_fixture().await;
     let app_db = TestDatabase::create_empty().await;
     let app_pool = session_core_pool_for_test_url(app_db.url(), 4);
-    ensure_app_outbox_schema(&app_pool, StatementLog::Off)
+    let outbox = AppOutbox::in_public_schema_without_notice(
+        AppDatabaseName::parse("orders_app").expect("name"),
+    );
+    ensure_app_outbox_schema(&app_pool, &outbox, StatementLog::Off)
         .await
         .expect("install the outbox");
     let codec = RecordingCodec::new();
     let run = h.start_graph("dur.sig", 1, b"{}").await;
     let calls = write_outbox_calls(&h, &app_pool, &codec, run).await;
-    let database = AppDatabaseName::parse("orders_app").expect("name");
     for call in &calls {
-        let answer = call_answer_outbox(&h.pool, &app_pool, StatementLog::Off, &database, call)
+        let answer = call_answer_outbox(&h.pool, &app_pool, StatementLog::Off, &outbox, call)
             .await
             .expect("answer");
         assert_eq!(answer, CallAnswerOutcome::NotYetApplied);
@@ -939,6 +935,7 @@ async fn held_starts_signals_and_signal_or_start_calls_from_a_separate_app_datab
     let report = relay_app_outbox(
         &h.pool,
         &app_pool,
+        &outbox,
         StatementLog::Off,
         None,
         with(&codec),
@@ -949,7 +946,7 @@ async fn held_starts_signals_and_signal_or_start_calls_from_a_separate_app_datab
     assert_eq!((report.applied, report.refused), (4, 0));
     let mut answers = Vec::new();
     for call in &calls {
-        let answer = call_answer_outbox(&h.pool, &app_pool, StatementLog::Off, &database, call)
+        let answer = call_answer_outbox(&h.pool, &app_pool, StatementLog::Off, &outbox, call)
             .await
             .expect("answer");
         answers.push(answer);

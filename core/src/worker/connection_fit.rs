@@ -10,6 +10,10 @@
 //!   process (isolated, shared async, shared thread; zero split-once incident
 //!   children).
 //!
+//! The relay connections of each separate app database are counted and
+//! compared per app database, against the server of that database
+//! (`app_database_relays`).
+//!
 //! The sum is compared against the usable slots on the PostgreSQL server:
 //! `max_connections - superuser_reserved_connections - reserved_connections`
 //! (PostgreSQL 16+). In PgBouncer transaction mode nothing is read because
@@ -17,6 +21,14 @@
 
 use std::collections::BTreeMap;
 use std::time::Duration;
+
+mod app_database_relays;
+
+pub use app_database_relays::{
+    app_database_relay_connections, app_database_relay_fit_on, compare_app_database_relay,
+    log_app_database_relay_fit, AppDatabaseRelayConnections, AppDatabaseRelayFit,
+    RELAY_LISTEN_CONNECTIONS,
+};
 
 use crate::broker::core_rows::{column, one_row, StatementLog};
 use crate::broker::BrokerError;

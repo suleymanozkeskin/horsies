@@ -29,7 +29,7 @@ use crate::broker::enqueue_task::{
 use crate::broker::error::BrokerError;
 use crate::broker::outbox::{
     call_answer_outbox, ensure_app_outbox_schema, outbox_send_in_tx, verify_separate_app_database,
-    AppliedCommandOutcome, CallAnswerOutcome,
+    AppOutbox, AppliedCommandOutcome, CallAnswerOutcome,
 };
 use crate::broker::output_chunks::{
     append_output_chunk, append_output_end_marker, read_output_chunks, AppendOutputChunkRequest,
@@ -1707,11 +1707,12 @@ async fn fault_separate_app_db_outbox_relay_crash_recovery_and_call_lock() {
     let app_db = TestDatabase::create_empty().await;
     let app_pool = session_core_pool_for_test_url(app_db.url(), 4);
     let app_db_name = AppDatabaseName::parse("orders_app").expect("valid app db name");
+    let outbox = AppOutbox::in_public_schema_without_notice(app_db_name.clone());
 
-    ensure_app_outbox_schema(&app_pool, StatementLog::Off)
+    ensure_app_outbox_schema(&app_pool, &outbox, StatementLog::Off)
         .await
         .expect("install horsies_app_outbox");
-    verify_separate_app_database(&fx.core, &app_pool, StatementLog::Off)
+    verify_separate_app_database(&fx.core, &app_pool, &outbox, StatementLog::Off)
         .await
         .expect("app DB is distinct from horsies DB");
 
@@ -1738,27 +1739,16 @@ async fn fault_separate_app_db_outbox_relay_crash_recovery_and_call_lock() {
         .await
         .expect("begin app DB tx");
 
-    let deferred = outbox_send_in_tx(
-        &mut app_tx,
-        StatementLog::Off,
-        app_db_name.clone(),
-        &prepared,
-        deadline,
-    )
-    .await
-    .expect("insert row into horsies_app_outbox");
+    let deferred = outbox_send_in_tx(&mut app_tx, StatementLog::Off, &outbox, &prepared, deadline)
+        .await
+        .expect("insert row into horsies_app_outbox");
 
     // While caller tx is STILL OPEN: call_answer_outbox MUST return NotCommittedYet without blocking!
     let probe_start = Instant::now();
-    let open_answer = call_answer_outbox(
-        &fx.core,
-        &app_pool,
-        StatementLog::Off,
-        &app_db_name,
-        &deferred,
-    )
-    .await
-    .expect("probe open outbox tx");
+    let open_answer =
+        call_answer_outbox(&fx.core, &app_pool, StatementLog::Off, &outbox, &deferred)
+            .await
+            .expect("probe open outbox tx");
     assert_eq!(open_answer, CallAnswerOutcome::NotCommittedYet);
     assert!(
         probe_start.elapsed() < Duration::from_secs(2),
@@ -1769,15 +1759,9 @@ async fn fault_separate_app_db_outbox_relay_crash_recovery_and_call_lock() {
     app_tx.commit(deadline).await.expect("commit app DB tx");
     drop(app_conn);
 
-    let pre_relay = call_answer_outbox(
-        &fx.core,
-        &app_pool,
-        StatementLog::Off,
-        &app_db_name,
-        &deferred,
-    )
-    .await
-    .expect("probe committed outbox before relay");
+    let pre_relay = call_answer_outbox(&fx.core, &app_pool, StatementLog::Off, &outbox, &deferred)
+        .await
+        .expect("probe committed outbox before relay");
     assert_eq!(pre_relay, CallAnswerOutcome::NotYetApplied);
 
     // Simulate worker crash RIGHT AFTER committing horsies_caller_commands (state = 2)
@@ -1785,7 +1769,7 @@ async fn fault_separate_app_db_outbox_relay_crash_recovery_and_call_lock() {
     let proxy = TaskFaultProxy::start_for_url(fx.pool.url()).await;
     let proxy_horsies = proxy.open_warm_pool(fx.pool.url()).await;
 
-    let pending_rows = fetch_app_outbox_batch(&app_pool, StatementLog::Off, 10)
+    let pending_rows = fetch_app_outbox_batch(&app_pool, &outbox, StatementLog::Off, 10)
         .await
         .expect("fetch outbox row");
     assert_eq!(pending_rows.len(), 1);
@@ -1830,9 +1814,17 @@ async fn fault_separate_app_db_outbox_relay_crash_recovery_and_call_lock() {
 
     // Second relay run recovers cleanly: sees state = 2 on horsies DB, deletes app-DB row
     // idempotently, and creates ZERO duplicate task runs!
-    let recovery_report = relay_app_outbox(&fx.core, &app_pool, StatementLog::Off, None, None, 10)
-        .await
-        .expect("second relay pass recovers cleanly");
+    let recovery_report = relay_app_outbox(
+        &fx.core,
+        &app_pool,
+        &outbox,
+        StatementLog::Off,
+        None,
+        None,
+        10,
+    )
+    .await
+    .expect("second relay pass recovers cleanly");
     assert_eq!(recovery_report.already_applied_cleaned, 1);
     assert_eq!(recovery_report.applied, 0);
 
@@ -1852,15 +1844,10 @@ async fn fault_separate_app_db_outbox_relay_crash_recovery_and_call_lock() {
             .expect("count task runs");
     assert_eq!(task_run_count, 1);
 
-    let final_answer = call_answer_outbox(
-        &fx.core,
-        &app_pool,
-        StatementLog::Off,
-        &app_db_name,
-        &deferred,
-    )
-    .await
-    .expect("call_answer_outbox after recovery");
+    let final_answer =
+        call_answer_outbox(&fx.core, &app_pool, StatementLog::Off, &outbox, &deferred)
+            .await
+            .expect("call_answer_outbox after recovery");
     assert_eq!(
         final_answer,
         CallAnswerOutcome::Applied(AppliedCommandOutcome::TaskSent {
