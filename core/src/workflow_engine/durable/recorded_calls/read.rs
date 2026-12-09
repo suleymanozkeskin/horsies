@@ -40,6 +40,9 @@ use crate::workflow_engine::change_waiters::{
     TaskRunLocation, WatchedFact, WorkflowRunFact,
 };
 use crate::workflow_engine::durable::frontier::{read_clock_and_limit_in, DurableContext};
+use crate::workflow_engine::durable::observed_definitions::{
+    require_observed_in, ObservedDefinition,
+};
 use crate::workflow_engine::durable::replay::{compute_durable_input_digest, ReplayDecision};
 use crate::workflow_engine::durable::{DurableBodyError, DurableStepKind};
 use crate::workflow_engine::signals::target_run::{
@@ -73,6 +76,16 @@ impl RecordedReadTarget {
         match self {
             Self::WorkflowRun { run, .. } => run.workflow_run_id,
             Self::TaskRun { run, .. } => run.task_run_id,
+        }
+    }
+
+    /// The definition that the caller's ref names.
+    fn observed_definition(&self) -> ObservedDefinition<'_> {
+        match self {
+            Self::WorkflowRun { workflow_name, .. } => ObservedDefinition::Workflow {
+                name: workflow_name,
+            },
+            Self::TaskRun { task_name, .. } => ObservedDefinition::Task { name: task_name },
         }
     }
 }
@@ -222,6 +235,15 @@ impl DurableContext {
             .fence_with_run_locks(&mut tx, &shared, deadline)
             .await?;
         let (db_now, _) = read_clock_and_limit_in(&mut tx, self.log, deadline).await?;
+        require_observed_in(
+            &mut tx,
+            self.log,
+            self.version_meta.workflow_version_id,
+            step.step_seq,
+            target.observed_definition(),
+            deadline,
+        )
+        .await?;
         let recorded = match &target {
             RecordedReadTarget::WorkflowRun { run, workflow_name } => {
                 read_workflow_run(&mut tx, self.log, *run, workflow_name, what, deadline).await?

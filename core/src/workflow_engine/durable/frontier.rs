@@ -105,6 +105,9 @@ use crate::workflow_engine::hooks::run_end::{
     end_workflow_run_in, EndLimitLocks, EndingWakeUp, WorkflowRunEnd, WorkflowRunEndWrite,
 };
 use crate::workflow_engine::hooks::steps::{lock_limit_key_pairs_in, StepHookPlan};
+use crate::workflow_engine::quarantine::{
+    self, quarantine_run_in, QuarantineRequest, QuarantineWrite, WakeUpFence,
+};
 use crate::workflow_engine::wake_up::{
     suspend_wake_up, yield_wake_up, BegunWakeUp, SuspendWakeUpRequest, YieldWakeUpRequest,
 };
@@ -560,22 +563,6 @@ static UNPARK_WAITING_STEP_TASKS: TypedStatement = TypedStatement::new(
        AND state = 4 \
      RETURNING task_run_id, route_id",
     &[ParameterType::Uuid],
-);
-
-static CALL_QUARANTINE_WORKFLOW_RUN: TypedStatement = TypedStatement::new(
-    "durable_frontier_call_quarantine_workflow_run",
-    "SELECT write_status, quarantine_event_seq, quarantine_xact_id \
-     FROM horsies_quarantine_workflow_run($1, $2, $3, $4, $5, $6, $7, $8)",
-    &[
-        ParameterType::Uuid,
-        ParameterType::Int2,
-        ParameterType::Int2,
-        ParameterType::Bytea,
-        ParameterType::Int4,
-        ParameterType::Int8,
-        ParameterType::Int4,
-        ParameterType::Bytea,
-    ],
 );
 
 static CALL_ENTER_WORKFLOW_ENDING: TypedStatement = TypedStatement::new(
@@ -5249,8 +5236,79 @@ async fn phase1_reconcile_in_tx(
             4 => {
                 consumed_inbox_seqs.push(item.seq);
                 match item.command {
-                    Some(1) | Some(8) if run.state == 1 => {
-                        let pause_reason: i16 = if item.command == Some(8) { 3 } else { 1 };
+                    // Commands 1 to 5 are the follow-up of a command whose compare-and-swap
+                    // already changed the state (`workflow_engine::lifecycle`); commands 7
+                    // and 8 are a parent's cascade, which this wake-up applies.
+                    Some(1) if run.state == 2 => {
+                        // The pause follow-up: park the waiting step tasks, pause the children.
+                        let _parked_rows = execute_in(
+                            tx,
+                            log,
+                            &PARK_WAITING_STEP_TASKS
+                                .bind()
+                                .value(&begun.workflow_run_id)
+                                .value(&db_now)
+                                .finish(),
+                            deadline,
+                        )
+                        .await?;
+                        for s in &steps {
+                            if s.kind == DurableStepKind::ChildWorkflow
+                                && s.state == DurableStepState::Started
+                            {
+                                if let Some(cid) = s.child_workflow_run_id {
+                                    child_cascades
+                                        .push(ChildCascadeAction::Pause { child_run_id: cid });
+                                }
+                            }
+                        }
+                    }
+                    Some(2) | Some(4) if run.state == 1 => {
+                        // The resume and unblock follow-up (the restore): unpark the step
+                        // tasks; a resume also resumes the children.
+                        let unparked = query_in(
+                            tx,
+                            log,
+                            &UNPARK_WAITING_STEP_TASKS
+                                .bind()
+                                .value(&begun.workflow_run_id)
+                                .finish(),
+                            deadline,
+                        )
+                        .await?;
+                        for urow in &unparked {
+                            let tid: Uuid =
+                                column(urow, &UNPARK_WAITING_STEP_TASKS, "task_run_id")?;
+                            let rid: i32 = column(urow, &UNPARK_WAITING_STEP_TASKS, "route_id")?;
+                            let ch = format!("horsies_route_{rid}");
+                            let _owed_rows = query_in(
+                                tx,
+                                log,
+                                &OWE_NOTICE
+                                    .bind()
+                                    .value(&ch)
+                                    .value(&tid.to_string())
+                                    .finish(),
+                                deadline,
+                            )
+                            .await?;
+                            emitted_notices = true;
+                        }
+                        if item.command == Some(2) {
+                            for s in &steps {
+                                if s.kind == DurableStepKind::ChildWorkflow
+                                    && s.state == DurableStepState::Started
+                                {
+                                    if let Some(cid) = s.child_workflow_run_id {
+                                        child_cascades
+                                            .push(ChildCascadeAction::Resume { child_run_id: cid });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Some(8) if run.state == 1 => {
+                        let pause_reason: i16 = 3;
                         let ev_seq = insert_durable_workflow_event_in(
                             tx,
                             log,
@@ -5313,8 +5371,8 @@ async fn phase1_reconcile_in_tx(
                             }
                         }
                     }
-                    Some(2) | Some(7) if run.state == 2 => {
-                        let resume_code: i16 = if item.command == Some(7) { 5 } else { 4 };
+                    Some(7) if run.state == 2 => {
+                        let resume_code: i16 = 5;
                         let _ = insert_durable_workflow_event_in(
                             tx,
                             log,
@@ -6461,40 +6519,33 @@ async fn quarantine_durable_run(
     message: &str,
     steps_recorded: i32,
     notice_pump: Option<&Arc<OpenPools>>,
-) -> Result<(), BrokerError> {
+) -> Result<QuarantineWrite, BrokerError> {
     let detail = encode_quarantine_detail(reason, message, &[]);
     let deadline = pool.worker_parent_work_deadline();
-    let mut conn = checkout_batch(pool, &CALL_QUARANTINE_WORKFLOW_RUN, deadline).await?;
+    let mut conn = checkout_batch(pool, quarantine::first_statement(), deadline).await?;
     let mut tx = conn
         .begin(IsolationLevel::ReadCommitted, deadline)
         .await
         .map_err(BrokerError::from)?;
-    if let Err(err) = query_in(
-        &mut tx,
-        log,
-        &CALL_QUARANTINE_WORKFLOW_RUN
-            .bind()
-            .value(&begun.workflow_run_id)
-            .value(&begun.retention_class_id)
-            .value(&reason.to_db_code())
-            .value(&detail)
-            .value(&Some(begun.worker_id))
-            .value(&Some(begun.claim_generation))
-            .value(&steps_recorded)
-            .value(&None::<Vec<u8>>)
-            .finish(),
-        deadline,
-    )
-    .await
-    {
-        let _ = roll_back(tx, deadline).await;
-        return Err(BrokerError::from(err));
-    }
+    let request = QuarantineRequest {
+        run: WorkflowRunLocation {
+            workflow_run_id: begun.workflow_run_id,
+            retention_class_id: begun.retention_class_id,
+        },
+        reason,
+        detail: &detail,
+        fence: WakeUpFence {
+            worker_id: begun.worker_id,
+            claim_generation: begun.claim_generation,
+        },
+        steps_recorded,
+    };
+    let written = quarantine_run_in(&mut tx, log, &request, deadline).await?;
     tx.commit(deadline).await.map_err(BrokerError::from)?;
     if let Some(open_pools) = notice_pump {
         NoticePump::poke(open_pools);
     }
-    Ok(())
+    Ok(written)
 }
 
 // ---------------------------------------------------------------------------

@@ -97,19 +97,8 @@ static SET_LIMIT_WAITER_DEADLINE: TypedStatement = TypedStatement::new(
     &[ParameterType::Uuid, ParameterType::Timestamptz],
 );
 
-/// Who issues an end request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EndRequestIssuer {
-    /// An operator, through the app.
-    Operator,
-    /// A durable function run, by a recorded command (its step).
-    DurableRun {
-        workflow_run_id: Uuid,
-        step_seq: i32,
-    },
-    /// A task body, through its no-wait app.
-    TaskRun { task_run_id: Uuid },
-}
+/// Who issues an end request: the issuer of every command on a run.
+pub use crate::workflow_engine::lifecycle::CommandIssuer as EndRequestIssuer;
 
 /// One end request command.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -32,8 +32,6 @@ pub use crate::workflow_engine::graph_runtime::{
     GraphSleepNodeSpec, GraphTaskNodeSpec, GraphTimerTarget, GraphValidationProblem,
 };
 pub use crate::workflow_engine::steps::{
-    cancel_workflow_run, execute_graph_wake_up, fail_workflow_run, pause_workflow_run,
-    resume_workflow_run, run_workflow_open_wait_timer_pass, unblock_workflow_run,
-    GraphCommandOutcome, GraphWakeUpOptions, GraphWakeUpOutcome, OpenWaitTimerPassReport,
-    DEFAULT_TIMER_PASS_BATCH, DEFAULT_WAKE_UP_STARTS,
+    execute_graph_wake_up, run_workflow_open_wait_timer_pass, GraphWakeUpOptions,
+    GraphWakeUpOutcome, OpenWaitTimerPassReport, DEFAULT_TIMER_PASS_BATCH, DEFAULT_WAKE_UP_STARTS,
 };

@@ -5,7 +5,6 @@
 
 use serde_json::json;
 
-use crate::broker::core_rows::StatementLog;
 use crate::broker::registries::{
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
 };
@@ -17,10 +16,10 @@ use crate::core::history::reads::DecodedValue;
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
+use crate::workflow_engine::lifecycle::{QuarantineId, WorkflowRunCommandAction};
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
-use crate::workflow_engine::steps::{unblock_workflow_run, GraphCommandOutcome};
 
 #[tokio::test]
 async fn skip_propagates_across_task_to_child_and_child_to_task_in_both_directions() {
@@ -255,19 +254,15 @@ async fn quarantined_child_keeps_parent_waiting_and_atomic_child_end_wakes_paren
             end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
         })
     });
-    assert_eq!(
-        unblock_workflow_run(
-            &h.pool,
-            StatementLog::Off,
-            child_id,
-            h.workflow_class_id,
-            child_mid.run.quarantine_event_seq,
-            None,
-        )
-        .await
-        .unwrap(),
-        GraphCommandOutcome::Applied
-    );
+    h.command_applies(
+        child_id,
+        WorkflowRunCommandAction::Unblock {
+            quarantine: QuarantineId::from_event_seq(
+                child_mid.run.quarantine_event_seq.expect("quarantine id"),
+            ),
+        },
+    )
+    .await;
 
     // Drive child's build, task, and end (STOP before parent's wake-up) to assert atomic inbox + wake-up arming!
     let _ = h.pump_one_wake_up(None).await.expect("child build wake-up");

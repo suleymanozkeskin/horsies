@@ -309,7 +309,11 @@ pub(crate) async fn read_target_run_facts_in(
     }
 }
 
-fn decode_target_run_facts(row: &crate::db::Row) -> Result<TargetRunFacts, RowDecodeError> {
+/// Decodes the facts of a target run from a row that names the columns of
+/// [`read_target_run_facts_in`].
+pub(crate) fn decode_target_run_facts(
+    row: &crate::db::Row,
+) -> Result<TargetRunFacts, RowDecodeError> {
     let state_code: i16 = row_value(row, "state")?;
     let form_code: i16 = row_value(row, "form")?;
     let limit_id: Option<i32> = row_value(row, "run_limit_id")?;

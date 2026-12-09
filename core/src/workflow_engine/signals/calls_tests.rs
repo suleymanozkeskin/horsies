@@ -70,7 +70,8 @@ async fn calls_fixture() -> GraphTestHarness {
             durable("dur.pub")
                 .with_signal("ask", 4)
                 .with_published_value("progress"),
-        );
+        )
+        .observing_all_definitions();
     GraphTestHarness::new(cfg).await
 }
 
@@ -1231,4 +1232,116 @@ async fn a_recorded_send_of_a_task_that_is_not_registered_quarantines_the_run_an
         "SELECT count(*) FROM horsies_workflow_run_steps WHERE workflow_run_id = $1 AND kind = 18";
     assert_eq!(count(&h, steps, sender).await, 0);
     assert!(seen.lock().expect("seen").is_empty());
+}
+
+const STEP_ROWS: &str =
+    "SELECT count(*) FROM horsies_workflow_run_steps WHERE workflow_run_id = $1";
+
+/// `dur.blind` observes only `dur.seen`; `dur.unseen` is outside its list.
+async fn blind_fixture() -> GraphTestHarness {
+    let cfg = HarnessConfig::default()
+        .with_workflow(
+            durable("dur.blind")
+                .with_signal("approval", 2)
+                .with_observed(crate::broker::registries::WaitTarget::Workflow(
+                    "dur.seen".to_owned(),
+                )),
+        )
+        .with_workflow(durable("dur.seen"))
+        .with_workflow(durable("dur.unseen"));
+    GraphTestHarness::new(cfg).await
+}
+
+fn assert_quarantined_observed(report: &crate::workflow_engine::durable::DurableWakeUpReport) {
+    assert!(
+        matches!(
+            report.outcome,
+            DurableTurnOutcome::Quarantined {
+                reason: crate::catalog::QuarantineReason::ObservedRunNotInDefinitions,
+                ..
+            }
+        ),
+        "expected the observed-definitions quarantine, got {:?}",
+        report.outcome
+    );
+}
+
+#[tokio::test]
+async fn a_read_or_a_change_wait_outside_observed_definitions_quarantines_the_run_and_writes_no_step(
+) {
+    let h = blind_fixture().await;
+    let unseen = h.start_graph("dur.unseen", 1, b"{}").await;
+    let ended = turn(&h, |_ctx| {
+        Box::pin(async move { Ok(DurableBodyResult::Completed(b"null".to_vec())) })
+    })
+    .await;
+    assert!(matches!(
+        ended.outcome,
+        DurableTurnOutcome::Completed { .. }
+    ));
+    let target = at(&h, unseen);
+
+    let reader = h.start_graph("dur.blind", 1, b"{}").await;
+    let report = turn(&h, move |ctx| {
+        Box::pin(async move {
+            let read = RecordedReadTarget::WorkflowRun {
+                run: target,
+                workflow_name: "dur.unseen".to_owned(),
+            };
+            let _read = ctx.read_other_run(read, RecordedReadWhat::State).await?;
+            Ok(DurableBodyResult::Completed(b"null".to_vec()))
+        })
+    })
+    .await;
+    assert_quarantined_observed(&report);
+    assert_eq!(state_of(&h, reader).await, WorkflowRunState::Quarantined);
+    assert_eq!(count(&h, STEP_ROWS, reader).await, 0);
+
+    let waiter = h.start_graph("dur.blind", 1, b"{}").await;
+    let member = WaitMember::Change(ChangeOfMember::Observe {
+        watched: WatchedFact::WorkflowRun {
+            run: target,
+            fact: WorkflowRunFact::End,
+        },
+        after: SeenToken::NotSeenYet,
+    });
+    let report = turn(&h, move |ctx| {
+        Box::pin(async move {
+            let _answer = ctx.wait_first(&[member], until_hour()).await?;
+            Ok(DurableBodyResult::Completed(b"null".to_vec()))
+        })
+    })
+    .await;
+    assert_quarantined_observed(&report);
+    assert_eq!(count(&h, STEP_ROWS, waiter).await, 0);
+}
+
+#[tokio::test]
+async fn a_read_of_a_definition_in_observed_definitions_is_recorded() {
+    let h = blind_fixture().await;
+    let reader = h.start_graph("dur.blind", 1, b"{}").await;
+    let absent = WorkflowRunLocation {
+        workflow_run_id: mint_workflow_id().expect("id"),
+        retention_class_id: h.workflow_class_id,
+    };
+    let report = turn(&h, move |ctx| {
+        Box::pin(async move {
+            let read = RecordedReadTarget::WorkflowRun {
+                run: absent,
+                workflow_name: "dur.seen".to_owned(),
+            };
+            let _read = ctx.read_other_run(read, RecordedReadWhat::State).await?;
+            Ok(DurableBodyResult::Completed(b"null".to_vec()))
+        })
+    })
+    .await;
+    assert!(matches!(
+        report.outcome,
+        DurableTurnOutcome::Completed { .. }
+    ));
+    assert_eq!(
+        count(&h, STEP_ROWS, reader).await,
+        1,
+        "the read is recorded"
+    );
 }

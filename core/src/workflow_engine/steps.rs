@@ -80,6 +80,9 @@ use crate::workflow_engine::hooks::run_end::{
     end_workflow_run_in, EndLimitLocks, EndingWakeUp, WorkflowRunEnd, WorkflowRunEndWrite,
 };
 use crate::workflow_engine::hooks::steps::StepHookPlan;
+use crate::workflow_engine::quarantine::{
+    self, quarantine_run_in, QuarantineRequest, QuarantineWrite, WakeUpFence,
+};
 use crate::workflow_engine::wake_up::{
     rearm_wake_up, suspend_wake_up, yield_wake_up, BegunWakeUp, RearmWakeUpRequest,
     SuspendWakeUpRequest, WakeUpReleaseOutcome, YieldWakeUpRequest,
@@ -604,22 +607,6 @@ static EMIT_PUBLISH_CHANGE_NOTICES: TypedStatement = TypedStatement::new(
     ],
 );
 
-static CALL_QUARANTINE_WORKFLOW_RUN: TypedStatement = TypedStatement::new(
-    "graph_steps_call_quarantine_workflow_run",
-    "SELECT write_status, quarantine_event_seq, quarantine_xact_id \
-     FROM horsies_quarantine_workflow_run($1, $2, $3, $4, $5, $6, $7, $8)",
-    &[
-        ParameterType::Uuid,
-        ParameterType::Int2,
-        ParameterType::Int2,
-        ParameterType::Bytea,
-        ParameterType::Int4,
-        ParameterType::Int8,
-        ParameterType::Int4,
-        ParameterType::Bytea,
-    ],
-);
-
 static CALL_ENTER_WORKFLOW_ENDING: TypedStatement = TypedStatement::new(
     "graph_steps_call_enter_workflow_ending",
     "SELECT horsies_enter_workflow_ending($1, $2, $3, $4, $5, $6, $7, $8) AS status",
@@ -711,21 +698,6 @@ static FIND_DUE_OPEN_WAITS: TypedStatement = TypedStatement::new(
     &[ParameterType::Int4],
 );
 
-static DELETE_QUARANTINE_ENTRY: TypedStatement = TypedStatement::new(
-    "graph_steps_delete_quarantine_entry",
-    "DELETE FROM horsies_workflow_run_quarantines \
-     WHERE quarantine_reason = $1 \
-       AND workflow_version_id = $2 \
-       AND quarantine_xact_id = $3 \
-       AND workflow_run_id = $4",
-    &[
-        ParameterType::Int2,
-        ParameterType::Int4,
-        ParameterType::Int8,
-        ParameterType::Uuid,
-    ],
-);
-
 // ---------------------------------------------------------------------------
 // Public Options, Outcomes & Command Types
 // ---------------------------------------------------------------------------
@@ -785,17 +757,6 @@ pub enum GraphWakeUpOutcome {
 pub struct OpenWaitTimerPassReport {
     pub due_runs_found: usize,
     pub armed_or_updated: usize,
-}
-
-/// Outcome of a graph operator command helper (`pause`, `resume`, `cancel`, `fail`, `unblock`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GraphCommandOutcome {
-    Applied,
-    AlreadyInState,
-    AlreadyEnded(WorkflowRunState),
-    NotAllowedInState(WorkflowRunState),
-    QuarantineNotCurrent,
-    RunAbsent,
 }
 
 // ---------------------------------------------------------------------------
@@ -1100,29 +1061,21 @@ pub async fn execute_graph_wake_up(
 
     // Determine whether we must build the graph (stage 2 -> 1) first.
     if initial_run.build_stage == Some(2) {
-        // Check if inbox already contains cancel/fail/pause before running user builder code!
+        // A run that is ending (a cancel or a fail moved it there) or that a parent's
+        // cascade cancels is never built: it ends at once.
         let pre_inbox = load_inbox_on(&mut conn, log, begun.workflow_run_id, deadline).await?;
-        let pre_has_cancel_or_fail = pre_inbox
+        let pre_has_cascade_cancel = pre_inbox
             .iter()
-            .any(|item| item.kind == 4 && matches!(item.command, Some(3) | Some(5)));
-        let pre_has_pause = pre_inbox
-            .iter()
-            .any(|item| item.kind == 4 && matches!(item.command, Some(1) | Some(8)));
-
-        if initial_run.state == 4 || pre_has_cancel_or_fail {
-            // Run is ending before being built: never run builder; drain directly to end.
-            let end_state = if initial_run.state == 4 {
-                initial_run.intended_end.unwrap_or(9)
-            } else if pre_inbox
-                .iter()
-                .any(|item| item.kind == 4 && item.command == Some(5))
-            {
-                8
+            .any(|item| item.kind == 4 && item.command == Some(3));
+        if initial_run.state == 4 || pre_has_cascade_cancel {
+            // The ending event was written when the run entered ending; a parent's
+            // cascade cancel ends the unbuilt child cancelled.
+            let (end_state, cause) = if initial_run.state == 4 {
+                (initial_run.intended_end.unwrap_or(9), 18)
             } else {
-                9
+                (9, 11)
             };
             let ending_policy = initial_run.ending_task_policy.unwrap_or(2);
-            let cause = if end_state == 8 { 9 } else { 10 };
             drop(conn);
             return finish_end_workflow_run(
                 pool,
@@ -1138,12 +1091,22 @@ pub async fn execute_graph_wake_up(
             .await;
         }
 
-        if initial_run.state == 2
-            && !pre_inbox
-                .iter()
-                .any(|i| i.kind == 4 && matches!(i.command, Some(2) | Some(7)))
-        {
-            // Still paused in stage 2: do not build; suspend cleanly.
+        // Commands before the build: the follow-ups of commands are consumed (nothing
+        // was built, so nothing is parked or restored), and a parent's pause or resume
+        // is applied. A run that is paused afterwards is not built yet.
+        let pre_has_commands = pre_inbox.iter().any(|item| item.kind == 4);
+        let pre_outcome = if pre_has_commands {
+            let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+            let outcome =
+                apply_stage2_commands_in(&mut tx, log, &run_leaf, begun, deadline).await?;
+            tx.commit(deadline).await?;
+            outcome
+        } else if initial_run.state == 2 {
+            Stage2PreOutcome::Paused
+        } else {
+            Stage2PreOutcome::Continue
+        };
+        if pre_outcome == Stage2PreOutcome::Paused {
             drop(conn);
             return finalize_release_action(
                 pool,
@@ -1153,25 +1116,6 @@ pub async fn execute_graph_wake_up(
                 notice_pump,
             )
             .await;
-        }
-
-        if pre_has_pause && initial_run.state == 1 {
-            // Apply pause command in stage 2 without building.
-            let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
-            let applied_pause =
-                apply_stage2_commands_in(&mut tx, log, &run_leaf, begun, deadline).await?;
-            tx.commit(deadline).await?;
-            if applied_pause == Stage2PreOutcome::Paused {
-                drop(conn);
-                return finalize_release_action(
-                    pool,
-                    log,
-                    begun,
-                    PostSliceAction::Suspend { steps_recorded: 0 },
-                    notice_pump,
-                )
-                .await;
-            }
         }
 
         // Run the registered GraphBuilder OUTSIDE any database transaction!
@@ -1581,547 +1525,6 @@ pub async fn run_workflow_open_wait_timer_pass(
 }
 
 // ---------------------------------------------------------------------------
-// Graph Operator Command Helpers (Pause / Resume / Cancel / Fail / Unblock)
-// ---------------------------------------------------------------------------
-
-/// Enqueues a pause command (`command = 1`) for an active workflow run and
-/// arms its wake-up so open children are paused and waiting step tasks are parked.
-pub async fn pause_workflow_run(
-    pool: &CorePool,
-    log: StatementLog,
-    workflow_run_id: Uuid,
-    retention_class_id: i16,
-    notice_pump: Option<&Arc<OpenPools>>,
-) -> Result<GraphCommandOutcome, BrokerError> {
-    enqueue_simple_command(
-        pool,
-        log,
-        workflow_run_id,
-        retention_class_id,
-        1,
-        None,
-        notice_pump,
-    )
-    .await
-}
-
-/// Enqueues a resume command (`command = 2`) for a paused workflow run and
-/// arms its wake-up so parked tasks unpark and paused children resume.
-pub async fn resume_workflow_run(
-    pool: &CorePool,
-    log: StatementLog,
-    workflow_run_id: Uuid,
-    retention_class_id: i16,
-    notice_pump: Option<&Arc<OpenPools>>,
-) -> Result<GraphCommandOutcome, BrokerError> {
-    enqueue_simple_command(
-        pool,
-        log,
-        workflow_run_id,
-        retention_class_id,
-        2,
-        None,
-        notice_pump,
-    )
-    .await
-}
-
-/// Enqueues a cancel command (`command = 3`) with explicit [`EndingTaskPolicy`]
-/// and arms the workflow run's wake-up to enter `ENDING` and drain open work.
-pub async fn cancel_workflow_run(
-    pool: &CorePool,
-    log: StatementLog,
-    workflow_run_id: Uuid,
-    retention_class_id: i16,
-    policy: EndingTaskPolicy,
-    notice_pump: Option<&Arc<OpenPools>>,
-) -> Result<GraphCommandOutcome, BrokerError> {
-    enqueue_simple_command(
-        pool,
-        log,
-        workflow_run_id,
-        retention_class_id,
-        3,
-        Some(policy.to_db_code()),
-        notice_pump,
-    )
-    .await
-}
-
-/// Enqueues an operator fail command (`command = 5`) with explicit
-/// [`EndingTaskPolicy`] and arms the workflow run's wake-up.
-pub async fn fail_workflow_run(
-    pool: &CorePool,
-    log: StatementLog,
-    workflow_run_id: Uuid,
-    retention_class_id: i16,
-    policy: EndingTaskPolicy,
-    notice_pump: Option<&Arc<OpenPools>>,
-) -> Result<GraphCommandOutcome, BrokerError> {
-    enqueue_simple_command(
-        pool,
-        log,
-        workflow_run_id,
-        retention_class_id,
-        5,
-        Some(policy.to_db_code()),
-        notice_pump,
-    )
-    .await
-}
-
-/// Unblocks a quarantined workflow run (`state 3 -> 1`, `6 -> 2`, `5 -> 4`),
-/// verifying optional `expected_quarantine_event_seq`, deleting its
-/// `horsies_workflow_run_quarantines` row, recording event `kind = 1, code = 7`
-/// paired with `horsies_feed_pending`, and re-arming its wake-up so a stage-2
-/// graph retries building cleanly.
-pub async fn unblock_workflow_run(
-    pool: &CorePool,
-    log: StatementLog,
-    workflow_run_id: Uuid,
-    retention_class_id: i16,
-    expected_quarantine_event_seq: Option<i64>,
-    notice_pump: Option<&Arc<OpenPools>>,
-) -> Result<GraphCommandOutcome, BrokerError> {
-    let deadline = pool.caller_work_deadline();
-    let mut conn = checkout_batch(pool, &LOCK_WORKFLOW_RUN_EXCL, deadline).await?;
-    let classes =
-        load_retention_classes_on(&mut conn, log, &[retention_class_id], deadline).await?;
-    let Some(&meta) = classes.get(&retention_class_id) else {
-        return Ok(GraphCommandOutcome::RunAbsent);
-    };
-    let run_leaf = retention_leaf_name(
-        "horsies_workflow_runs",
-        workflow_run_id,
-        retention_class_id,
-        meta,
-    )?;
-    let event_leaf = retention_leaf_name(
-        "horsies_workflow_run_events",
-        workflow_run_id,
-        retention_class_id,
-        meta,
-    )?;
-
-    let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
-    let run_sql = format!(
-        "SELECT state, workflow_version_id, pending_version_id, wake_up_placement, \
-                run_limit_id, limit_key_digest, quarantine_reason, quarantine_event_seq, \
-                quarantine_xact_id \
-         FROM {run_leaf} \
-         WHERE id = $1 AND retention_class_id = $2 \
-         FOR UPDATE"
-    );
-    let rows = match query_unnamed_in(
-        &mut tx,
-        log,
-        "graph_unblock_lock_run",
-        &run_sql,
-        &[ParameterType::Uuid, ParameterType::Int2],
-        &[&workflow_run_id, &retention_class_id],
-        deadline,
-    )
-    .await
-    {
-        Ok(r) => r,
-        Err(err) if is_undefined_table(&err) => {
-            roll_back(tx, deadline).await?;
-            return Ok(GraphCommandOutcome::RunAbsent);
-        }
-        Err(err) => {
-            let _ = roll_back(tx, deadline).await;
-            return Err(BrokerError::Statement(err));
-        }
-    };
-    let Some(row) = first_row(rows) else {
-        roll_back(tx, deadline).await?;
-        return Ok(GraphCommandOutcome::RunAbsent);
-    };
-
-    let _ = query_in(
-        &mut tx,
-        log,
-        &LOCK_WORKFLOW_RUN_EXCL
-            .bind()
-            .value(&LOCK_NS_WORKFLOW_RUN)
-            .value(&workflow_run_id)
-            .finish(),
-        deadline,
-    )
-    .await?;
-
-    let state_code: i16 = row
-        .try_get("state")
-        .map_err(|cause| RowDecodeError::Column {
-            statement: "graph_unblock_lock_run",
-            column: "state",
-            cause,
-        })?;
-    let run_state =
-        WorkflowRunState::from_db_code(state_code).ok_or_else(|| RowDecodeError::Shape {
-            statement: "graph_unblock_lock_run",
-            reason: format!("unknown state {state_code}"),
-        })?;
-    if run_state.is_terminal() {
-        roll_back(tx, deadline).await?;
-        return Ok(GraphCommandOutcome::AlreadyEnded(run_state));
-    }
-    let next_state: i16 = match state_code {
-        3 => 1,
-        6 => 2,
-        5 => 4,
-        _ => {
-            roll_back(tx, deadline).await?;
-            return Ok(GraphCommandOutcome::NotAllowedInState(run_state));
-        }
-    };
-
-    let q_reason: Option<i16> =
-        row.try_get("quarantine_reason")
-            .map_err(|cause| RowDecodeError::Column {
-                statement: "graph_unblock_lock_run",
-                column: "quarantine_reason",
-                cause,
-            })?;
-    let q_seq: Option<i64> =
-        row.try_get("quarantine_event_seq")
-            .map_err(|cause| RowDecodeError::Column {
-                statement: "graph_unblock_lock_run",
-                column: "quarantine_event_seq",
-                cause,
-            })?;
-    let q_xact: Option<i64> =
-        row.try_get("quarantine_xact_id")
-            .map_err(|cause| RowDecodeError::Column {
-                statement: "graph_unblock_lock_run",
-                column: "quarantine_xact_id",
-                cause,
-            })?;
-    if let Some(expected) = expected_quarantine_event_seq {
-        if q_seq != Some(expected) {
-            roll_back(tx, deadline).await?;
-            return Ok(GraphCommandOutcome::QuarantineNotCurrent);
-        }
-    }
-
-    let wf_ver: i32 =
-        row.try_get("workflow_version_id")
-            .map_err(|cause| RowDecodeError::Column {
-                statement: "graph_unblock_lock_run",
-                column: "workflow_version_id",
-                cause,
-            })?;
-    let pending_ver: Option<i32> =
-        row.try_get("pending_version_id")
-            .map_err(|cause| RowDecodeError::Column {
-                statement: "graph_unblock_lock_run",
-                column: "pending_version_id",
-                cause,
-            })?;
-    let placement: i16 =
-        row.try_get("wake_up_placement")
-            .map_err(|cause| RowDecodeError::Column {
-                statement: "graph_unblock_lock_run",
-                column: "wake_up_placement",
-                cause,
-            })?;
-    let limit_id: Option<i32> =
-        row.try_get("run_limit_id")
-            .map_err(|cause| RowDecodeError::Column {
-                statement: "graph_unblock_lock_run",
-                column: "run_limit_id",
-                cause,
-            })?;
-    let limit_key: Option<Uuid> =
-        row.try_get("limit_key_digest")
-            .map_err(|cause| RowDecodeError::Column {
-                statement: "graph_unblock_lock_run",
-                column: "limit_key_digest",
-                cause,
-            })?;
-
-    if let (Some(qr), Some(qx)) = (q_reason, q_xact) {
-        let _ = execute_in(
-            &mut tx,
-            log,
-            &DELETE_QUARANTINE_ENTRY
-                .bind()
-                .value(&qr)
-                .value(&wf_ver)
-                .value(&qx)
-                .value(&workflow_run_id)
-                .finish(),
-            deadline,
-        )
-        .await?;
-    }
-
-    let (db_now, _) = read_clock_and_limit_in(&mut tx, log, deadline).await?;
-
-    let update_sql = format!(
-        "UPDATE {run_leaf} \
-         SET state = $3, \
-             quarantine_reason = NULL, \
-             quarantine_detail = NULL, \
-             quarantine_event_seq = NULL, \
-             quarantine_xact_id = NULL, \
-             wake_up_crash_count = 0::smallint \
-         WHERE id = $1 AND retention_class_id = $2"
-    );
-    execute_unnamed_in(
-        &mut tx,
-        log,
-        "graph_unblock_update_run",
-        &update_sql,
-        &[
-            ParameterType::Uuid,
-            ParameterType::Int2,
-            ParameterType::Int2,
-        ],
-        &[&workflow_run_id, &retention_class_id, &next_state],
-        deadline,
-    )
-    .await?;
-
-    let ev_sql = format!(
-        "WITH ev AS ( \
-             INSERT INTO {event_leaf} ( \
-                 workflow_run_id, seq, at, step_seq, kind, code, \
-                 retention_class_id, data, operator_reason \
-             ) VALUES ( \
-                 $1, nextval('horsies_workflow_run_event_seq'), $2, NULL, 1::smallint, 7::smallint, \
-                 $3, NULL, NULL \
-             ) \
-             RETURNING workflow_run_id, seq, at, kind, code, data, operator_reason \
-         ) \
-         INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events) \
-         SELECT \
-             pg_current_xact_id()::text::bigint, \
-             nextval('horsies_feed_pending_seq'), \
-             1::smallint, \
-             horsies_feed_event( \
-                 8::smallint, ev.workflow_run_id, NULL::uuid, ev.kind, ev.code, \
-                 ev.seq, ev.at, ev.data, ev.operator_reason \
-             ) \
-         FROM ev"
-    );
-    execute_unnamed_in(
-        &mut tx,
-        log,
-        "graph_unblock_insert_event",
-        &ev_sql,
-        &[
-            ParameterType::Uuid,
-            ParameterType::Timestamptz,
-            ParameterType::Int2,
-        ],
-        &[&workflow_run_id, &db_now, &retention_class_id],
-        deadline,
-    )
-    .await?;
-
-    if matches!(next_state, 1 | 4) {
-        let eff_ver = pending_ver.unwrap_or(wf_ver);
-        if let Some((route_id, priority)) =
-            resolve_wake_up_route_in(&mut tx, log, eff_ver, placement, deadline).await?
-        {
-            let _ = query_in(
-                &mut tx,
-                log,
-                &CALL_ARM_WAKE_UP
-                    .bind()
-                    .value(&workflow_run_id)
-                    .value(&retention_class_id)
-                    .value(&route_id)
-                    .value(&priority)
-                    .value(&db_now)
-                    .value(&limit_id)
-                    .value(&limit_key)
-                    .finish(),
-                deadline,
-            )
-            .await?;
-        }
-    }
-
-    tx.commit(deadline).await?;
-    if let Some(open_pools) = notice_pump {
-        NoticePump::poke(open_pools);
-    }
-    Ok(GraphCommandOutcome::Applied)
-}
-
-async fn enqueue_simple_command(
-    pool: &CorePool,
-    log: StatementLog,
-    workflow_run_id: Uuid,
-    retention_class_id: i16,
-    command: i16,
-    ending_task_policy: Option<i16>,
-    notice_pump: Option<&Arc<OpenPools>>,
-) -> Result<GraphCommandOutcome, BrokerError> {
-    let deadline = pool.caller_work_deadline();
-    let mut conn = checkout_batch(pool, &LOCK_WORKFLOW_RUN_EXCL, deadline).await?;
-    let classes =
-        load_retention_classes_on(&mut conn, log, &[retention_class_id], deadline).await?;
-    let Some(&meta) = classes.get(&retention_class_id) else {
-        return Ok(GraphCommandOutcome::RunAbsent);
-    };
-    let run_leaf = retention_leaf_name(
-        "horsies_workflow_runs",
-        workflow_run_id,
-        retention_class_id,
-        meta,
-    )?;
-
-    let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
-    let run = match load_run_row_in(
-        &mut tx,
-        log,
-        &run_leaf,
-        workflow_run_id,
-        retention_class_id,
-        true,
-        deadline,
-    )
-    .await?
-    {
-        RunRowProbe::Found(r) => r,
-        RunRowProbe::Absent => {
-            roll_back(tx, deadline).await?;
-            return Ok(GraphCommandOutcome::RunAbsent);
-        }
-    };
-
-    let _ = query_in(
-        &mut tx,
-        log,
-        &LOCK_WORKFLOW_RUN_EXCL
-            .bind()
-            .value(&LOCK_NS_WORKFLOW_RUN)
-            .value(&workflow_run_id)
-            .finish(),
-        deadline,
-    )
-    .await?;
-
-    let state = WorkflowRunState::from_db_code(run.state).ok_or_else(|| RowDecodeError::Shape {
-        statement: "graph_cmd_lock_run",
-        reason: format!("unknown state {}", run.state),
-    })?;
-    if state.is_terminal() {
-        roll_back(tx, deadline).await?;
-        return Ok(GraphCommandOutcome::AlreadyEnded(state));
-    }
-
-    match command {
-        1 => {
-            // Pause
-            if run.state == 2 {
-                roll_back(tx, deadline).await?;
-                return Ok(GraphCommandOutcome::AlreadyInState);
-            }
-            if run.state != 1 {
-                roll_back(tx, deadline).await?;
-                return Ok(GraphCommandOutcome::NotAllowedInState(state));
-            }
-        }
-        2 => {
-            // Resume
-            if run.state == 1 {
-                roll_back(tx, deadline).await?;
-                return Ok(GraphCommandOutcome::AlreadyInState);
-            }
-            if run.state != 2 {
-                roll_back(tx, deadline).await?;
-                return Ok(GraphCommandOutcome::NotAllowedInState(state));
-            }
-        }
-        // Cancel (allowed in Active, Paused, Quarantined, Ending, QuarantinedWhile*)
-        3 if run.state == 4
-            && run.intended_end == Some(9)
-            && run.ending_task_policy == ending_task_policy =>
-        {
-            roll_back(tx, deadline).await?;
-            return Ok(GraphCommandOutcome::AlreadyInState);
-        }
-        // Operator fail is not allowed while paused.
-        5 if run.state == 2 || run.state == 6 => {
-            roll_back(tx, deadline).await?;
-            return Ok(GraphCommandOutcome::NotAllowedInState(state));
-        }
-        _ => {}
-    }
-
-    let (db_now, _) = read_clock_and_limit_in(&mut tx, log, deadline).await?;
-
-    // If run is quarantined and command is cancel/fail, lift quarantine straight into ENDING.
-    if matches!(command, 3 | 5) && matches!(run.state, 3 | 5 | 6) {
-        let intended = if command == 3 { 9_i16 } else { 8_i16 };
-        let cause = if command == 3 { 10_i16 } else { 9_i16 };
-        let pol = ending_task_policy.unwrap_or(2);
-        let _ = query_in(
-            &mut tx,
-            log,
-            &CALL_ENTER_WORKFLOW_ENDING
-                .bind()
-                .value(&workflow_run_id)
-                .value(&retention_class_id)
-                .value(&intended)
-                .value(&pol)
-                .value(&cause)
-                .value(&Option::<Vec<u8>>::None)
-                .value(&Option::<String>::None)
-                .value(&Option::<Vec<u8>>::None)
-                .finish(),
-            deadline,
-        )
-        .await?;
-    } else {
-        let _ = execute_in(
-            &mut tx,
-            log,
-            &INSERT_INBOX_COMMAND
-                .bind()
-                .value(&workflow_run_id)
-                .value(&command)
-                .value(&ending_task_policy)
-                .finish(),
-            deadline,
-        )
-        .await?;
-    }
-
-    let eff_ver = run.pending_version_id.unwrap_or(run.workflow_version_id);
-    if let Some((route_id, priority)) =
-        resolve_wake_up_route_in(&mut tx, log, eff_ver, run.wake_up_placement, deadline).await?
-    {
-        let _ = query_in(
-            &mut tx,
-            log,
-            &CALL_ARM_WAKE_UP
-                .bind()
-                .value(&workflow_run_id)
-                .value(&retention_class_id)
-                .value(&route_id)
-                .value(&priority)
-                .value(&db_now)
-                .value(&run.run_limit_id)
-                .value(&run.limit_key_digest)
-                .finish(),
-            deadline,
-        )
-        .await?;
-    }
-
-    tx.commit(deadline).await?;
-    if let Some(open_pools) = notice_pump {
-        NoticePump::poke(open_pools);
-    }
-    Ok(GraphCommandOutcome::Applied)
-}
-
-// ---------------------------------------------------------------------------
 // Stage 2 Build & Stage 1 Slice Transactions
 // ---------------------------------------------------------------------------
 
@@ -2168,32 +1571,33 @@ async fn apply_stage2_commands_in(
         return Ok(Stage2PreOutcome::Continue);
     }
     let inbox = load_inbox_in(tx, log, begun.workflow_run_id, deadline).await?;
-    let mut paused = run.state == 2;
-    let mut pause_reason: i16 = 1;
+    // Commands 1, 2 and 4 are follow-ups of a state that a command already set;
+    // commands 8 and 7 are a parent's pause and resume, applied here.
+    let mut state = run.state;
     let mut consumed = Vec::new();
     for item in &inbox {
-        if item.kind == 4 {
-            match item.command {
-                Some(1) => {
-                    paused = true;
-                    pause_reason = 1;
-                    consumed.push(item.seq);
+        if item.kind != 4 {
+            continue;
+        }
+        match item.command {
+            Some(1) | Some(2) | Some(4) => consumed.push(item.seq),
+            Some(8) => {
+                consumed.push(item.seq);
+                if state == 1 {
+                    state = 2;
                 }
-                Some(8) => {
-                    paused = true;
-                    pause_reason = 3;
-                    consumed.push(item.seq);
-                }
-                Some(2) | Some(7) => {
-                    paused = false;
-                    consumed.push(item.seq);
-                }
-                _ => {}
             }
+            Some(7) => {
+                consumed.push(item.seq);
+                if state == 2 {
+                    state = 1;
+                }
+            }
+            _ => {}
         }
     }
     if !consumed.is_empty() {
-        let _ = execute_in(
+        let _deleted_rows = execute_in(
             tx,
             log,
             &DELETE_INBOX_ITEMS
@@ -2205,11 +1609,12 @@ async fn apply_stage2_commands_in(
         )
         .await?;
     }
-    if paused && run.state == 1 {
+    if state != run.state {
         let (db_now, _) = read_clock_and_limit_in(tx, log, deadline).await?;
         let event_leaf =
             run_leaf.replacen("horsies_workflow_runs", "horsies_workflow_run_events", 1);
-        let pause_code: i16 = if pause_reason == 3 { 3 } else { 1 };
+        // Cause 3: paused by the parent; cause 5: resumed by the parent.
+        let cause: i16 = if state == 2 { 3 } else { 5 };
         let ev_seq = insert_workflow_event_in(
             tx,
             log,
@@ -2218,23 +1623,29 @@ async fn apply_stage2_commands_in(
             begun.retention_class_id,
             db_now,
             1,
-            Some(pause_code),
+            Some(cause),
             None,
             deadline,
         )
         .await?;
+        let (pause_reason, pause_seq): (Option<i16>, Option<i64>) = if state == 2 {
+            (Some(3), Some(ev_seq))
+        } else {
+            (None, None)
+        };
         let upd_sql = format!(
             "UPDATE {run_leaf} \
-             SET state = 2::smallint, pause_reason = $3, pause_event_seq = $4 \
+             SET state = $3, pause_reason = $4, pause_event_seq = $5 \
              WHERE id = $1 AND retention_class_id = $2"
         );
         execute_unnamed_in(
             tx,
             log,
-            "graph_stage2_set_paused",
+            "graph_stage2_set_pause_state",
             &upd_sql,
             &[
                 ParameterType::Uuid,
+                ParameterType::Int2,
                 ParameterType::Int2,
                 ParameterType::Int2,
                 ParameterType::Int8,
@@ -2242,15 +1653,19 @@ async fn apply_stage2_commands_in(
             &[
                 &begun.workflow_run_id,
                 &begun.retention_class_id,
+                &state,
                 &pause_reason,
-                &ev_seq,
+                &pause_seq,
             ],
             deadline,
         )
         .await?;
-        return Ok(Stage2PreOutcome::Paused);
     }
-    Ok(Stage2PreOutcome::Continue)
+    if state == 2 {
+        Ok(Stage2PreOutcome::Paused)
+    } else {
+        Ok(Stage2PreOutcome::Continue)
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2947,11 +2362,76 @@ async fn execute_stage1_slice_in(
                     }
                 }
             }
-            // Kind 4: Command (pause / resume / cancel / fail / parent pause / parent resume).
+            // Kind 4: Command. Commands 1 to 5 are the follow-up of a command whose
+            // compare-and-swap already changed the state (`workflow_engine::lifecycle`);
+            // commands 7 and 8 are a parent's cascade, which this wake-up applies.
             4 => match item.command {
-                Some(1) | Some(8) if run.state == 1 => {
-                    let pause_reason: i16 = if item.command == Some(8) { 3 } else { 1 };
-                    let pause_code: i16 = if item.command == Some(8) { 3 } else { 1 };
+                Some(1) if run.state == 2 => {
+                    // The pause follow-up: park the waiting step tasks, pause the children.
+                    let _parked_rows = execute_in(
+                        tx,
+                        log,
+                        &PARK_WAITING_STEP_TASKS
+                            .bind()
+                            .value(&begun.workflow_run_id)
+                            .value(&db_now)
+                            .finish(),
+                        deadline,
+                    )
+                    .await?;
+                    for step in steps.values() {
+                        if step.kind == 4 && step.state == 3 {
+                            if let Some(cid) = step.child_workflow_run_id {
+                                child_cascades
+                                    .push(ChildCascadeAction::Pause { child_run_id: cid });
+                            }
+                        }
+                    }
+                }
+                Some(2) | Some(4) if run.state == 1 => {
+                    // The resume and unblock follow-up (the restore): unpark the step
+                    // tasks; a resume also resumes the children.
+                    let unparked = query_in(
+                        tx,
+                        log,
+                        &UNPARK_WAITING_STEP_TASKS
+                            .bind()
+                            .value(&begun.workflow_run_id)
+                            .finish(),
+                        deadline,
+                    )
+                    .await?;
+                    for urow in &unparked {
+                        let tid: Uuid = column(urow, &UNPARK_WAITING_STEP_TASKS, "task_run_id")?;
+                        let rid: i32 = column(urow, &UNPARK_WAITING_STEP_TASKS, "route_id")?;
+                        let ch = format!("horsies_route_{rid}");
+                        let _owed_rows = query_in(
+                            tx,
+                            log,
+                            &OWE_NOTICE
+                                .bind()
+                                .value(&ch)
+                                .value(&tid.to_string())
+                                .finish(),
+                            deadline,
+                        )
+                        .await?;
+                        emitted_notices = true;
+                    }
+                    if item.command == Some(2) {
+                        for step in steps.values() {
+                            if step.kind == 4 && step.state == 3 {
+                                if let Some(cid) = step.child_workflow_run_id {
+                                    child_cascades
+                                        .push(ChildCascadeAction::Resume { child_run_id: cid });
+                                }
+                            }
+                        }
+                    }
+                }
+                Some(8) if run.state == 1 => {
+                    let pause_reason: i16 = 3;
+                    let pause_code: i16 = 3;
                     let event_leaf = run_leaf.replacen(
                         "horsies_workflow_runs",
                         "horsies_workflow_run_events",
@@ -3020,8 +2500,8 @@ async fn execute_stage1_slice_in(
                         }
                     }
                 }
-                Some(2) | Some(7) if run.state == 2 => {
-                    let resume_code: i16 = if item.command == Some(7) { 5 } else { 4 };
+                Some(7) if run.state == 2 => {
+                    let resume_code: i16 = 5;
                     let event_leaf = run_leaf.replacen(
                         "horsies_workflow_runs",
                         "horsies_workflow_run_events",
@@ -5044,52 +4524,37 @@ async fn quarantine_run(
     notice_pump: Option<&Arc<OpenPools>>,
 ) -> Result<GraphWakeUpOutcome, BrokerError> {
     let deadline = pool.worker_parent_work_deadline();
-    let mut conn = checkout_batch(pool, &CALL_QUARANTINE_WORKFLOW_RUN, deadline).await?;
+    let mut conn = checkout_batch(pool, quarantine::first_statement(), deadline).await?;
     let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
-    let reason_code = reason.to_db_code();
-
-    let rows = query_in(
-        &mut tx,
-        log,
-        &CALL_QUARANTINE_WORKFLOW_RUN
-            .bind()
-            .value(&begun.workflow_run_id)
-            .value(&begun.retention_class_id)
-            .value(&reason_code)
-            .value(&detail)
-            .value(&Some(begun.worker_id))
-            .value(&Some(begun.claim_generation))
-            .value(&steps_recorded)
-            .value(&Option::<Vec<u8>>::None)
-            .finish(),
-        deadline,
-    )
-    .await?;
-    let row = one_row(rows, &CALL_QUARANTINE_WORKFLOW_RUN)?;
-    let status: String = column(&row, &CALL_QUARANTINE_WORKFLOW_RUN, "write_status")?;
-    let q_seq: Option<i64> = column(&row, &CALL_QUARANTINE_WORKFLOW_RUN, "quarantine_event_seq")?;
-    let q_xact: Option<i64> = column(&row, &CALL_QUARANTINE_WORKFLOW_RUN, "quarantine_xact_id")?;
+    let request = QuarantineRequest {
+        run: WorkflowRunLocation {
+            workflow_run_id: begun.workflow_run_id,
+            retention_class_id: begun.retention_class_id,
+        },
+        reason,
+        detail,
+        fence: WakeUpFence {
+            worker_id: begun.worker_id,
+            claim_generation: begun.claim_generation,
+        },
+        steps_recorded,
+    };
+    let written = quarantine_run_in(&mut tx, log, &request, deadline).await?;
     tx.commit(deadline).await?;
-
-    if status == "QUARANTINED" || status == "ALREADY_QUARANTINED" {
-        if let Some(open_pools) = notice_pump {
-            NoticePump::poke(open_pools);
+    match written {
+        QuarantineWrite::Quarantined(current) | QuarantineWrite::AlreadyQuarantined(current) => {
+            if let Some(open_pools) = notice_pump {
+                NoticePump::poke(open_pools);
+            }
+            Ok(GraphWakeUpOutcome::Quarantined {
+                reason,
+                quarantine_event_seq: current.quarantine.event_seq(),
+                quarantine_xact_id: current.quarantine_xact_id,
+            })
         }
-        return Ok(GraphWakeUpOutcome::Quarantined {
-            reason,
-            quarantine_event_seq: q_seq.unwrap_or(0),
-            quarantine_xact_id: q_xact.unwrap_or(0),
-        });
-    }
-    match status.as_str() {
-        "LOST_CLAIM" => Ok(GraphWakeUpOutcome::LostClaim),
-        "RUN_ABSENT" => Ok(GraphWakeUpOutcome::RunAbsent),
-        "ALREADY_ENDED" => Ok(GraphWakeUpOutcome::AlreadyEnded {
-            state: WorkflowRunState::Cancelled,
-        }),
-        other => Err(BrokerError::HistoryReadContract(format!(
-            "unexpected horsies_quarantine_workflow_run status {other:?}"
-        ))),
+        QuarantineWrite::AlreadyEnded(state) => Ok(GraphWakeUpOutcome::AlreadyEnded { state }),
+        QuarantineWrite::LostClaim => Ok(GraphWakeUpOutcome::LostClaim),
+        QuarantineWrite::RunAbsent => Ok(GraphWakeUpOutcome::RunAbsent),
     }
 }
 

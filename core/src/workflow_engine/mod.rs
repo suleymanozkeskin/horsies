@@ -1,8 +1,5 @@
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
-// Deferred to subsequent workflow-engine milestones
-// pub mod lifecycle;
-
 pub mod args_merge;
 pub mod change_waiters;
 pub mod durable;
@@ -10,8 +7,10 @@ pub mod engine;
 pub mod error;
 pub mod graph_runtime;
 pub mod hooks;
+pub mod lifecycle;
 #[cfg(test)]
 mod port_tests;
+pub mod quarantine;
 pub mod query;
 pub mod signals;
 pub mod spec_data;

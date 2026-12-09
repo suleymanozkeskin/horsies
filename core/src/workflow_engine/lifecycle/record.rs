@@ -1,0 +1,260 @@
+//! The record of a command on a workflow run: the command id probe with the
+//! operator command sweep mark, the operator command row, and the ids that the
+//! command's event holds.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use chrono::{DateTime, Utc};
+use uuid::Uuid;
+
+use super::{CommandIssuer, WorkflowRunCommand, WorkflowRunCommandAction};
+use crate::broker::core_rows::{column, one_row, query_in, StatementLog};
+use crate::broker::error::BrokerError;
+use crate::core::defaults::MAX_CLIENT_CLOCK_SKEW_SECS;
+use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
+
+/// `horsies_sweep_marks.record_kind` of operator commands.
+const OPERATOR_COMMAND_SWEEP_MARK: i16 = 2;
+/// `horsies_operator_commands.answer`: the compare-and-swap changed the run.
+const ANSWER_APPLIED: i16 = 1;
+
+static PROBE_COMMAND_ID: TypedStatement = TypedStatement::new(
+    "workflow_command_probe_command_id",
+    "SELECT c.command_id, c.kind, c.subject_id, c.applied_at, \
+            CASE WHEN m.deleted_below IS NOT NULL AND isfinite(m.deleted_below) \
+                 THEN m.deleted_below ELSE NULL END AS deleted_below, \
+            coalesce(horsies_uuid_time($1) - ($2::bigint * interval '1 second') \
+                     < m.deleted_below, false) AS lost_to_retention \
+     FROM (SELECT 1) AS _probe \
+     LEFT JOIN horsies_operator_commands c ON c.command_id = $1 \
+     LEFT JOIN horsies_sweep_marks m ON m.record_kind = $3",
+    &[
+        ParameterType::Uuid,
+        ParameterType::Int8,
+        ParameterType::Int2,
+    ],
+);
+
+static INSERT_COMMAND_ROW: TypedStatement = TypedStatement::new(
+    "workflow_command_insert_operator_command",
+    "INSERT INTO horsies_operator_commands ( \
+         command_id, subject_id, issued_by_run_id, applied_at, subject_number, \
+         issued_by_step_seq, kind, answer, answer_detail, operator_reason \
+     ) VALUES ($1, $2, $3, $4, NULL, $5, $6, $7, NULL, $8)",
+    &[
+        ParameterType::Uuid,
+        ParameterType::Uuid,
+        ParameterType::Uuid,
+        ParameterType::Timestamptz,
+        ParameterType::Int4,
+        ParameterType::Int2,
+        ParameterType::Int2,
+        ParameterType::Text,
+    ],
+);
+
+/// `horsies_operator_commands.kind` of the commands on a workflow run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OperatorCommandKind {
+    Pause,
+    Resume,
+    Unblock,
+    Fail,
+    Cancel,
+}
+
+impl OperatorCommandKind {
+    /// The kind of an action. Pure.
+    pub(crate) const fn of(action: WorkflowRunCommandAction) -> Self {
+        match action {
+            WorkflowRunCommandAction::Pause => Self::Pause,
+            WorkflowRunCommandAction::Resume => Self::Resume,
+            WorkflowRunCommandAction::Unblock { .. } => Self::Unblock,
+            WorkflowRunCommandAction::Fail { .. } => Self::Fail,
+            WorkflowRunCommandAction::Cancel { .. } => Self::Cancel,
+        }
+    }
+
+    /// The stored code. Pure.
+    pub(crate) const fn to_db_code(self) -> i16 {
+        match self {
+            Self::Pause => 1,
+            Self::Resume => 2,
+            Self::Unblock => 3,
+            Self::Fail => 4,
+            Self::Cancel => 5,
+        }
+    }
+}
+
+/// What the command id probe found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CommandProbe {
+    /// No row: a first call, or a first copy that did not commit.
+    NotRecorded,
+    /// The row of this command: a repeat after a lost reply.
+    AlreadyApplied { applied_at: DateTime<Utc> },
+    /// No row, and the command id is older than the sweep mark.
+    LostToRetention { deleted_below: DateTime<Utc> },
+}
+
+/// Probes the command id after the command's locks, with the sweep mark in the
+/// same statement.
+///
+/// Panics (a defect of the client, which never reuses a command id): a row of
+/// this id with another kind or another subject; a lost row with no mark time.
+pub(crate) async fn probe_command_id_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    command: &WorkflowRunCommand,
+    deadline: WorkDeadline,
+) -> Result<CommandProbe, BrokerError> {
+    let skew_secs = i64::try_from(MAX_CLIENT_CLOCK_SKEW_SECS).unwrap_or_else(|_| {
+        panic!("MAX_CLIENT_CLOCK_SKEW_SECS {MAX_CLIENT_CLOCK_SKEW_SECS} passes i64")
+    });
+    let statement = PROBE_COMMAND_ID
+        .bind()
+        .value(&command.command_id)
+        .value(&skew_secs)
+        .value(&OPERATOR_COMMAND_SWEEP_MARK)
+        .finish();
+    let rows = query_in(tx, log, &statement, deadline).await?;
+    let row = one_row(rows, &PROBE_COMMAND_ID)?;
+    let found: Option<Uuid> = column(&row, &PROBE_COMMAND_ID, "command_id")?;
+    if found.is_some() {
+        let kind: i16 = column(&row, &PROBE_COMMAND_ID, "kind")?;
+        let subject: Option<Uuid> = column(&row, &PROBE_COMMAND_ID, "subject_id")?;
+        let expected_kind = OperatorCommandKind::of(command.action).to_db_code();
+        assert!(
+            kind == expected_kind && subject == Some(command.target.workflow_run_id),
+            "command id {} of a {:?} command on workflow run {} is the id of a stored command of kind {kind} \
+             on subject {subject:?}: a client reused a command id",
+            command.command_id,
+            command.action,
+            command.target.workflow_run_id,
+        );
+        return Ok(CommandProbe::AlreadyApplied {
+            applied_at: column(&row, &PROBE_COMMAND_ID, "applied_at")?,
+        });
+    }
+    if column::<bool>(&row, &PROBE_COMMAND_ID, "lost_to_retention")? {
+        let deleted_below: Option<DateTime<Utc>> =
+            column(&row, &PROBE_COMMAND_ID, "deleted_below")?;
+        let deleted_below = deleted_below.unwrap_or_else(|| {
+            panic!(
+                "command id {} lost to retention with no finite sweep mark time",
+                command.command_id
+            )
+        });
+        return Ok(CommandProbe::LostToRetention { deleted_below });
+    }
+    Ok(CommandProbe::NotRecorded)
+}
+
+/// Inserts the operator command row of an applied command (answer 1).
+pub(crate) async fn insert_command_row_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    command: &WorkflowRunCommand,
+    applied_at: DateTime<Utc>,
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    let (issued_by_run, issued_by_step): (Option<Uuid>, Option<i32>) = match command.issuer {
+        CommandIssuer::Operator => (None, None),
+        CommandIssuer::DurableRun {
+            workflow_run_id,
+            step_seq,
+        } => (Some(workflow_run_id), Some(step_seq)),
+        CommandIssuer::TaskRun { task_run_id } => (Some(task_run_id), None),
+    };
+    let kind = OperatorCommandKind::of(command.action).to_db_code();
+    let statement = INSERT_COMMAND_ROW
+        .bind()
+        .value(&command.command_id)
+        .value(&command.target.workflow_run_id)
+        .value(&issued_by_run)
+        .value(&applied_at)
+        .value(&issued_by_step)
+        .value(&kind)
+        .value(&ANSWER_APPLIED)
+        .value(&command.operator_reason)
+        .finish();
+    let _inserted_rows = query_in(tx, log, &statement, deadline).await?;
+    Ok(())
+}
+
+/// The ids that a command's event holds: the command id, and for a command
+/// from a run the issuing run and, for a recorded command, its step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CommandEventData {
+    pub command_id: Uuid,
+    pub issuer: CommandIssuer,
+}
+
+/// Bytes of a command id and of an issuing run id.
+const ID_BYTES: usize = 16;
+/// Bytes of a step number.
+const STEP_BYTES: usize = 4;
+
+/// Encodes the event data of a command: the command id, then the issuing run
+/// (a task run: 32 bytes), then its step (a durable function run: 36 bytes).
+/// An operator's command holds the command id alone (16 bytes). Pure.
+pub(crate) fn encode_command_event_data(data: &CommandEventData) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(ID_BYTES * 2 + STEP_BYTES);
+    bytes.extend_from_slice(data.command_id.as_bytes());
+    match data.issuer {
+        CommandIssuer::Operator => {}
+        CommandIssuer::TaskRun { task_run_id } => bytes.extend_from_slice(task_run_id.as_bytes()),
+        CommandIssuer::DurableRun {
+            workflow_run_id,
+            step_seq,
+        } => {
+            bytes.extend_from_slice(workflow_run_id.as_bytes());
+            bytes.extend_from_slice(&step_seq.to_be_bytes());
+        }
+    }
+    bytes
+}
+
+/// Event data that is not the data of a command event.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("command event data of {bytes} bytes is not 16, 32 or 36 bytes")]
+pub(crate) struct CommandEventDataLength {
+    pub bytes: usize,
+}
+
+/// Decodes the event data of a command. Pure.
+pub(crate) fn decode_command_event_data(
+    bytes: &[u8],
+) -> Result<CommandEventData, CommandEventDataLength> {
+    let id_at = |from: usize| -> Result<Uuid, CommandEventDataLength> {
+        let slice = bytes
+            .get(from..from + ID_BYTES)
+            .ok_or(CommandEventDataLength { bytes: bytes.len() })?;
+        Uuid::from_slice(slice).map_err(|_| CommandEventDataLength { bytes: bytes.len() })
+    };
+    let command_id = id_at(0)?;
+    let issuer = match bytes.len() {
+        16 => CommandIssuer::Operator,
+        32 => CommandIssuer::TaskRun {
+            task_run_id: id_at(ID_BYTES)?,
+        },
+        36 => {
+            let mut step = [0_u8; STEP_BYTES];
+            step.copy_from_slice(&bytes[ID_BYTES * 2..]);
+            CommandIssuer::DurableRun {
+                workflow_run_id: id_at(ID_BYTES)?,
+                step_seq: i32::from_be_bytes(step),
+            }
+        }
+        other => return Err(CommandEventDataLength { bytes: other }),
+    };
+    Ok(CommandEventData { command_id, issuer })
+}

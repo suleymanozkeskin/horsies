@@ -54,7 +54,8 @@ pub(super) async fn fixture() -> GraphTestHarness {
                 .with_signal("approval", 2)
                 .with_signal("ask", 4),
         )
-        .with_workflow(durable("dur.peer").with_signal("ask", 4));
+        .with_workflow(durable("dur.peer").with_signal("ask", 4))
+        .observing_all_definitions();
     let mut h = GraphTestHarness::new(cfg).await;
     h.register_builder("wf.sig", 1, |_| {
         Ok(GraphBlueprint {

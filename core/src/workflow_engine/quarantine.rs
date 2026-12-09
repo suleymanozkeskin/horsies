@@ -1,0 +1,383 @@
+//! The quarantine of a workflow run: the engine stops a run that it cannot
+//! continue, and only a command, the run deadline or the end window moves the
+//! run on. A quarantine never fails the run on its own.
+//!
+//! One transition, in the transaction that met the reason, under the run row
+//! lock and lock X(R) (`horsies_quarantine_workflow_run`):
+//! - the run row facts: the stopped state, the reason, the detail, the
+//!   quarantine id (the seq of the typed "quarantined" event) and the id of
+//!   the transaction (the order key of the quarantine list);
+//! - the typed event (kind 2, code the reason) and its feed row;
+//! - the current quarantine row of `horsies_workflow_run_quarantines`;
+//! - the wake-up entry re-armed to the run's next timer, or deleted;
+//! - the wake-up record of a fenced wake-up (ended how 5).
+//!
+//! The state that a reason enters depends on the state of the run:
+//! - active: quarantined (every reason);
+//! - paused: quarantined while paused, with the pause kept (the crash limit,
+//!   an unreadable record, a wake-up end not recorded);
+//! - ending: quarantined while ending, with the intended end and the ending
+//!   policy kept (the same three reasons).
+//!
+//! Every transaction that lifts a quarantine deletes the current quarantine
+//! row: an unblock, a cancel or a fail (`workflow_engine::lifecycle`), the
+//! begin that enters ending at a timer, and the end of the run.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use serde::{Deserialize, Serialize};
+
+use crate::broker::core_rows::{column, one_row, query_in, StatementLog};
+use crate::broker::error::BrokerError;
+use crate::broker::workflow_reads::WorkflowRunLocation;
+use crate::catalog::{QuarantineReason, WorkflowRunState};
+use crate::core::defaults::QUARANTINE_DETAIL_MAXIMUM;
+use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
+
+static QUARANTINE_WORKFLOW_RUN: TypedStatement = TypedStatement::new(
+    "quarantine_workflow_run",
+    "SELECT write_status, run_state, quarantine_event_seq, quarantine_xact_id \
+     FROM horsies_quarantine_workflow_run($1, $2, $3, $4, $5, $6, $7, NULL)",
+    &[
+        ParameterType::Uuid,
+        ParameterType::Int2,
+        ParameterType::Int2,
+        ParameterType::Bytea,
+        ParameterType::Int4,
+        ParameterType::Int8,
+        ParameterType::Int4,
+    ],
+);
+
+/// The first statement of a transaction that quarantines a run.
+pub(crate) fn first_statement() -> &'static TypedStatement {
+    &QUARANTINE_WORKFLOW_RUN
+}
+
+/// The id of one quarantine of a workflow run: the seq of its typed
+/// "quarantined" event. The event seq never repeats, so a quarantine id never
+/// becomes current again; the compare-and-swap unblock names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct QuarantineId(i64);
+
+impl QuarantineId {
+    /// The quarantine whose typed event has this seq.
+    pub const fn from_event_seq(event_seq: i64) -> Self {
+        Self(event_seq)
+    }
+
+    /// The seq of the typed "quarantined" event of this quarantine.
+    pub const fn event_seq(self) -> i64 {
+        self.0
+    }
+}
+
+/// The three stopped states of a quarantine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum QuarantinedState {
+    /// Stopped while active (state 3).
+    Quarantined,
+    /// Stopped while paused (state 6): the pause is kept.
+    QuarantinedWhilePaused,
+    /// Stopped while ending (state 5): the intended end and the policy are kept.
+    QuarantinedWhileEnding,
+}
+
+impl QuarantinedState {
+    /// The run state of this stopped state. Pure.
+    pub const fn run_state(self) -> WorkflowRunState {
+        match self {
+            Self::Quarantined => WorkflowRunState::Quarantined,
+            Self::QuarantinedWhilePaused => WorkflowRunState::QuarantinedWhilePaused,
+            Self::QuarantinedWhileEnding => WorkflowRunState::QuarantinedWhileEnding,
+        }
+    }
+}
+
+/// Where a run stands for a quarantine: the read of its state. Pure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuarantineStanding {
+    /// The run runs wake-ups: active, paused or ending.
+    RunsWakeUps(RunningState),
+    /// The run is in one of the three quarantined states.
+    Quarantined(QuarantinedState),
+    /// The run has ended.
+    Ended(WorkflowRunState),
+}
+
+/// The three states in which wake-ups run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunningState {
+    Active,
+    Paused,
+    Ending,
+}
+
+impl QuarantineStanding {
+    /// The standing of a run state. Pure.
+    pub const fn of(state: WorkflowRunState) -> Self {
+        match state {
+            WorkflowRunState::Active => Self::RunsWakeUps(RunningState::Active),
+            WorkflowRunState::Paused => Self::RunsWakeUps(RunningState::Paused),
+            WorkflowRunState::Ending => Self::RunsWakeUps(RunningState::Ending),
+            WorkflowRunState::Quarantined => Self::Quarantined(QuarantinedState::Quarantined),
+            WorkflowRunState::QuarantinedWhilePaused => {
+                Self::Quarantined(QuarantinedState::QuarantinedWhilePaused)
+            }
+            WorkflowRunState::QuarantinedWhileEnding => {
+                Self::Quarantined(QuarantinedState::QuarantinedWhileEnding)
+            }
+            WorkflowRunState::Completed
+            | WorkflowRunState::Failed
+            | WorkflowRunState::Cancelled
+            | WorkflowRunState::Expired => Self::Ended(state),
+        }
+    }
+}
+
+/// Which runs a quarantine reason can stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuarantineReach {
+    /// The reason stops an active run only: its cause is code or a step start,
+    /// which only an active run runs.
+    ActiveRunOnly,
+    /// The reason stops any run whose wake-ups run: active, paused or ending.
+    AnyRunThatRunsWakeUps,
+}
+
+/// The runs that a reason can stop. Pure.
+pub const fn reach_of(reason: QuarantineReason) -> QuarantineReach {
+    match reason {
+        QuarantineReason::WakeUpCrashLimitReached
+        | QuarantineReason::RecordUnreadable
+        | QuarantineReason::WakeUpEndNotRecorded => QuarantineReach::AnyRunThatRunsWakeUps,
+        QuarantineReason::WorkflowCodeRaised
+        | QuarantineReason::JournalMismatch
+        | QuarantineReason::StepInputChanged
+        | QuarantineReason::StepNotInDefinitions
+        | QuarantineReason::SentRunNotInDefinitions
+        | QuarantineReason::ObservedRunNotInDefinitions
+        | QuarantineReason::SegmentFull
+        | QuarantineReason::GraphBuilderNotOnWorker
+        | QuarantineReason::GraphBuildRefused
+        | QuarantineReason::EndHookTargetNotInEndHooks
+        | QuarantineReason::NewSegmentVersionNotRegistered
+        | QuarantineReason::DurableSuspendSwallowed
+        | QuarantineReason::StepStartDeploymentProblem => QuarantineReach::ActiveRunOnly,
+    }
+}
+
+/// What a quarantine reason does to a run in a state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuarantineEntry {
+    /// The run enters this stopped state.
+    Enters(QuarantinedState),
+    /// The reason cannot stop a run in this state: a defect of its caller.
+    ReasonStopsOnlyAnActiveRun(RunningState),
+    /// The run is quarantined already; nothing changes.
+    AlreadyQuarantined(QuarantinedState),
+    /// The run has ended; nothing changes.
+    AlreadyEnded(WorkflowRunState),
+}
+
+/// The transition of a quarantine reason from a run state. Pure.
+pub const fn quarantine_entry(from: WorkflowRunState, reason: QuarantineReason) -> QuarantineEntry {
+    let running = match QuarantineStanding::of(from) {
+        QuarantineStanding::RunsWakeUps(running) => running,
+        QuarantineStanding::Quarantined(state) => {
+            return QuarantineEntry::AlreadyQuarantined(state)
+        }
+        QuarantineStanding::Ended(state) => return QuarantineEntry::AlreadyEnded(state),
+    };
+    match (running, reach_of(reason)) {
+        (
+            RunningState::Active,
+            QuarantineReach::ActiveRunOnly | QuarantineReach::AnyRunThatRunsWakeUps,
+        ) => QuarantineEntry::Enters(QuarantinedState::Quarantined),
+        (RunningState::Paused, QuarantineReach::AnyRunThatRunsWakeUps) => {
+            QuarantineEntry::Enters(QuarantinedState::QuarantinedWhilePaused)
+        }
+        (RunningState::Ending, QuarantineReach::AnyRunThatRunsWakeUps) => {
+            QuarantineEntry::Enters(QuarantinedState::QuarantinedWhileEnding)
+        }
+        (RunningState::Paused | RunningState::Ending, QuarantineReach::ActiveRunOnly) => {
+            QuarantineEntry::ReasonStopsOnlyAnActiveRun(running)
+        }
+    }
+}
+
+/// The begun wake-up that quarantines a run: the write applies only while it
+/// still holds its claim.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WakeUpFence {
+    pub worker_id: i32,
+    pub claim_generation: i64,
+}
+
+/// One quarantine of a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QuarantineRequest<'a> {
+    pub run: WorkflowRunLocation,
+    pub reason: QuarantineReason,
+    /// The detail of the reason, as the core encodes it: 1 to
+    /// `QUARANTINE_DETAIL_MAXIMUM` bytes.
+    pub detail: &'a [u8],
+    pub fence: WakeUpFence,
+    /// The steps that the fenced wake-up recorded before it met the reason.
+    pub steps_recorded: i32,
+}
+
+/// The current quarantine of a run: its id and the id of the transaction that
+/// wrote it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CurrentQuarantine {
+    pub state: QuarantinedState,
+    pub quarantine: QuarantineId,
+    pub quarantine_xact_id: i64,
+}
+
+/// What the quarantine transition did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuarantineWrite {
+    /// The run entered a quarantined state with this quarantine.
+    Quarantined(CurrentQuarantine),
+    /// The run was quarantined already; nothing was written.
+    AlreadyQuarantined(CurrentQuarantine),
+    /// The run has ended; nothing was written.
+    AlreadyEnded(WorkflowRunState),
+    /// The wake-up no longer holds the claim; nothing was written.
+    LostClaim,
+    /// No run row; nothing was written.
+    RunAbsent,
+}
+
+/// Quarantines one run inside the caller's transaction. The caller commits.
+///
+/// Errors: a failed statement or an undecodable row ([`BrokerError`]).
+///
+/// Panics (defects, with the run and the cause): a detail outside 1 to
+/// `QUARANTINE_DETAIL_MAXIMUM` bytes; a reason that cannot stop the run's
+/// state (a reason of an active run met by a paused or an ending run); an
+/// answer outside the function's contract.
+pub(crate) async fn quarantine_run_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    request: &QuarantineRequest<'_>,
+    deadline: WorkDeadline,
+) -> Result<QuarantineWrite, BrokerError> {
+    let run_id = request.run.workflow_run_id;
+    assert!(
+        (1..=QUARANTINE_DETAIL_MAXIMUM).contains(&request.detail.len()),
+        "quarantine of workflow run {run_id} ({:?}): detail of {} bytes is outside 1..={QUARANTINE_DETAIL_MAXIMUM}",
+        request.reason,
+        request.detail.len(),
+    );
+    let WakeUpFence {
+        worker_id,
+        claim_generation,
+    } = request.fence;
+    let reason = request.reason.to_db_code();
+    let statement = QUARANTINE_WORKFLOW_RUN
+        .bind()
+        .value(&run_id)
+        .value(&request.run.retention_class_id)
+        .value(&reason)
+        .value(&request.detail)
+        .value(&worker_id)
+        .value(&claim_generation)
+        .value(&request.steps_recorded)
+        .finish();
+    let rows = query_in(tx, log, &statement, deadline).await?;
+    let row = one_row(rows, &QUARANTINE_WORKFLOW_RUN)?;
+    let answer = QuarantineAnswerRow {
+        status: column(&row, &QUARANTINE_WORKFLOW_RUN, "write_status")?,
+        run_state: column(&row, &QUARANTINE_WORKFLOW_RUN, "run_state")?,
+        event_seq: column(&row, &QUARANTINE_WORKFLOW_RUN, "quarantine_event_seq")?,
+        xact_id: column(&row, &QUARANTINE_WORKFLOW_RUN, "quarantine_xact_id")?,
+    };
+    Ok(decode_quarantine_answer(request, &answer))
+}
+
+/// The row of `horsies_quarantine_workflow_run`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct QuarantineAnswerRow {
+    pub status: String,
+    pub run_state: Option<i16>,
+    pub event_seq: Option<i64>,
+    pub xact_id: Option<i64>,
+}
+
+/// Decodes the answer of the quarantine function. Pure.
+///
+/// Panics (defects, with the run and the answer): an unknown status or state
+/// code; a quarantine with no id; a stopped state that the reason cannot
+/// enter; a reason that the run's state does not admit.
+pub(crate) fn decode_quarantine_answer(
+    request: &QuarantineRequest<'_>,
+    answer: &QuarantineAnswerRow,
+) -> QuarantineWrite {
+    let run_id = request.run.workflow_run_id;
+    let state = || {
+        let code = answer.run_state.unwrap_or_else(|| {
+            panic!("quarantine of workflow run {run_id}: answer {answer:?} has no run state")
+        });
+        WorkflowRunState::from_db_code(code).unwrap_or_else(|| {
+            panic!(
+                "quarantine of workflow run {run_id}: answer {answer:?} names unknown state {code}"
+            )
+        })
+    };
+    let current = |state: WorkflowRunState| {
+        let QuarantineStanding::Quarantined(quarantined) = QuarantineStanding::of(state) else {
+            panic!("quarantine of workflow run {run_id}: answer {answer:?} names a state that is not quarantined")
+        };
+        let (Some(event_seq), Some(xact_id)) = (answer.event_seq, answer.xact_id) else {
+            panic!("quarantine of workflow run {run_id}: answer {answer:?} has no quarantine id")
+        };
+        CurrentQuarantine {
+            state: quarantined,
+            quarantine: QuarantineId::from_event_seq(event_seq),
+            quarantine_xact_id: xact_id,
+        }
+    };
+    match answer.status.as_str() {
+        "QUARANTINED" => {
+            let written = current(state());
+            assert!(
+                written.state == QuarantinedState::Quarantined
+                    || reach_of(request.reason) == QuarantineReach::AnyRunThatRunsWakeUps,
+                "quarantine of workflow run {run_id}: reason {:?} entered {:?}, which only the crash limit, \
+                 an unreadable record or a wake-up end not recorded enter",
+                request.reason,
+                written.state,
+            );
+            QuarantineWrite::Quarantined(written)
+        }
+        "ALREADY_QUARANTINED" => QuarantineWrite::AlreadyQuarantined(current(state())),
+        "ALREADY_ENDED" => QuarantineWrite::AlreadyEnded(state()),
+        "LOST_CLAIM" => QuarantineWrite::LostClaim,
+        "RUN_ABSENT" => QuarantineWrite::RunAbsent,
+        "REASON_NOT_ALLOWED_IN_STATE" => panic!(
+            "quarantine of workflow run {run_id}: reason {:?} cannot stop a run in state {:?}; \
+             only the crash limit, an unreadable record or a wake-up end not recorded stop a paused \
+             or an ending run",
+            request.reason,
+            state(),
+        ),
+        other => panic!(
+            "quarantine of workflow run {run_id}: unknown answer status {other:?} of horsies_quarantine_workflow_run"
+        ),
+    }
+}
+
+#[cfg(test)]
+mod pure_tests;
+#[cfg(test)]
+mod tests;

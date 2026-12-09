@@ -50,7 +50,9 @@ use crate::db::{
     CorePool, FailedTransactionOutcome, IsolationLevel, StatementFailure, WorkDeadline,
 };
 
-pub(crate) use apply::{apply_signal_locked_in_tx, SignalApplyOutcome, StoredSignalRequest};
+pub(crate) use apply::{
+    apply_signal_locked_in_tx, wait_for_replication, SignalApplyOutcome, StoredSignalRequest,
+};
 pub(crate) use end_request::{
     decode_end_request_payload, request_end_locked_in_tx, EndRequestOutcome,
 };

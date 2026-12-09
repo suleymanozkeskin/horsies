@@ -20,7 +20,8 @@ use crate::broker::registries::{
     register_worker, ClusterSettingsDeclaration, ExecutionMode, HookTargetSpec, QueueDeclaration,
     RegisteredIds, RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
     RunLimitBinding, RunLimitDeclaration, SignalDeclaration, TaskDeclaration, TaskKind,
-    TaskOptionsSpec, WorkerIdentity, WorkflowDeclaration, WorkflowForm, WorkflowVersionDeclaration,
+    TaskOptionsSpec, WaitTarget, WorkerIdentity, WorkflowDeclaration, WorkflowForm,
+    WorkflowVersionDeclaration,
 };
 use crate::broker::terminalization::{
     end_task_run_batch, EndBatchOptions, EndTaskRunItem, EndTaskRunKind, EndTaskRunRetry,
@@ -43,6 +44,10 @@ use crate::test_support::TestDatabase;
 use crate::workflow_engine::args_merge::{decode_opaque_input_bag, is_opaque_input_bag};
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphBuildContext, GraphBuildUserError, GraphBuilder, GraphBuilderRegistry,
+};
+use crate::workflow_engine::lifecycle::{
+    run_workflow_run_command, CommandAnswer, CommandError, CommandIssuer, WorkflowRunCommand,
+    WorkflowRunCommandAction,
 };
 use crate::workflow_engine::steps::{
     execute_graph_wake_up, run_workflow_open_wait_timer_pass, GraphWakeUpOptions,
@@ -217,6 +222,7 @@ pub(crate) struct WorkflowSpecConfig {
     pub(crate) signals: Vec<SignalDeclaration>,
     pub(crate) published_value_names: Vec<String>,
     pub(crate) run_hooks: Vec<HookTargetSpec>,
+    pub(crate) observed_definitions: Vec<WaitTarget>,
 }
 
 impl WorkflowSpecConfig {
@@ -229,7 +235,14 @@ impl WorkflowSpecConfig {
             signals: Vec::new(),
             published_value_names: Vec::new(),
             run_hooks: Vec::new(),
+            observed_definitions: Vec::new(),
         }
+    }
+
+    /// Lists a definition in the version's `observed_definitions`.
+    pub(crate) fn with_observed(mut self, target: WaitTarget) -> Self {
+        self.observed_definitions.push(target);
+        self
     }
 
     pub(crate) fn with_run_hook(mut self, hook: HookTargetSpec) -> Self {
@@ -304,6 +317,27 @@ impl HarnessConfig {
 
     pub(crate) fn with_run_limit(mut self, lim: RunLimitDeclaration) -> Self {
         self.run_limits.push(lim);
+        self
+    }
+
+    /// Lists every task and workflow of the configuration in the
+    /// `observed_definitions` of each durable function of the configuration.
+    pub(crate) fn observing_all_definitions(mut self) -> Self {
+        let mut every: Vec<WaitTarget> = self
+            .tasks
+            .iter()
+            .map(|(name, _)| WaitTarget::Task(name.clone()))
+            .collect();
+        every.extend(
+            self.workflows
+                .iter()
+                .map(|wf| WaitTarget::Workflow(wf.name.clone())),
+        );
+        for wf in &mut self.workflows {
+            if wf.form == WorkflowForm::DurableFunction {
+                wf.observed_definitions.clone_from(&every);
+            }
+        }
         self
     }
 }
@@ -407,7 +441,7 @@ impl GraphTestHarness {
                 run_limit: wf.run_limit,
                 run_hooks: wf.run_hooks,
                 step_definitions: Vec::new(),
-                observed_definitions: Vec::new(),
+                observed_definitions: wf.observed_definitions,
                 sent_definitions: Vec::new(),
             });
         }
@@ -893,6 +927,35 @@ impl GraphTestHarness {
         {
             WorkflowReadOutcome::Found(ev) => ev,
             other => panic!("expected Found events for {run_id}, got {other:?}"),
+        }
+    }
+
+    /// Runs one operator command on a run of the workflow class, with a fresh
+    /// command id.
+    pub(crate) async fn command(
+        &self,
+        run_id: Uuid,
+        action: WorkflowRunCommandAction,
+    ) -> Result<CommandAnswer, CommandError> {
+        let command = WorkflowRunCommand {
+            target: crate::broker::workflow_reads::WorkflowRunLocation {
+                workflow_run_id: run_id,
+                retention_class_id: self.workflow_class_id,
+            },
+            command_id: crate::core::history::identity::uuid7::mint_workflow_id()
+                .expect("command id"),
+            operator_reason: "operator test".to_owned(),
+            issuer: CommandIssuer::Operator,
+            action,
+        };
+        run_workflow_run_command(&self.pool, StatementLog::Off, None, &command).await
+    }
+
+    /// Runs one operator command that must apply.
+    pub(crate) async fn command_applies(&self, run_id: Uuid, action: WorkflowRunCommandAction) {
+        match self.command(run_id, action).await {
+            Ok(CommandAnswer::Applied { .. }) => {}
+            other => panic!("command {action:?} on run {run_id}: expected Applied, got {other:?}"),
         }
     }
 

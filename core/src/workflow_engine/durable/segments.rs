@@ -28,6 +28,7 @@ use crate::broker::core_rows::{
 use crate::broker::error::BrokerError;
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
+use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{QuarantineReason, SeatEndCode, WorkflowEventKind};
 use crate::core::defaults::{
     DEFAULT_MAX_STEPS_PER_SEGMENT, LOCK_NS_WORKFLOW_RUN, MAX_STEPS_PER_SEGMENT_MAXIMUM,
@@ -41,6 +42,7 @@ use crate::db::{
 use crate::workflow_engine::durable::insert_durable_workflow_event_in;
 use crate::workflow_engine::durable::replay::ReplayMismatch;
 use crate::workflow_engine::graph_runtime::encode_quarantine_detail;
+use crate::workflow_engine::quarantine::{quarantine_run_in, QuarantineRequest, WakeUpFence};
 
 static LOCK_WORKFLOW_RUN_EXCL: TypedStatement = TypedStatement::new(
     "durable_segments_lock_workflow_run_excl",
@@ -76,22 +78,6 @@ static CALL_RELEASE_WAKE_UP_NEW_SEGMENT: TypedStatement = TypedStatement::new(
         ParameterType::Int8,
         ParameterType::Int2,
         ParameterType::Int4,
-    ],
-);
-
-static CALL_QUARANTINE_RUN: TypedStatement = TypedStatement::new(
-    "durable_segments_quarantine_run",
-    "SELECT write_status, quarantine_event_seq, quarantine_xact_id \
-     FROM horsies_quarantine_workflow_run($1, $2, $3, $4, $5, $6, $7, $8)",
-    &[
-        ParameterType::Uuid,
-        ParameterType::Int2,
-        ParameterType::Int2,
-        ParameterType::Bytea,
-        ParameterType::Int4,
-        ParameterType::Int8,
-        ParameterType::Int4,
-        ParameterType::Bytea,
     ],
 );
 
@@ -409,23 +395,20 @@ async fn commit_new_segment_in_tx(
                     ),
                     &[],
                 );
-                let _ = query_in(
-                    tx,
-                    log,
-                    &CALL_QUARANTINE_RUN
-                        .bind()
-                        .value(&req.workflow_run_id)
-                        .value(&req.retention_class_id)
-                        .value(&reason.to_db_code())
-                        .value(&detail)
-                        .value(&Some(req.worker_id))
-                        .value(&Some(req.claim_generation))
-                        .value(&req.steps_recorded)
-                        .value(&None::<Vec<u8>>)
-                        .finish(),
-                    deadline,
-                )
-                .await?;
+                let request = QuarantineRequest {
+                    run: WorkflowRunLocation {
+                        workflow_run_id: req.workflow_run_id,
+                        retention_class_id: req.retention_class_id,
+                    },
+                    reason,
+                    detail: &detail,
+                    fence: WakeUpFence {
+                        worker_id: req.worker_id,
+                        claim_generation: req.claim_generation,
+                    },
+                    steps_recorded: req.steps_recorded,
+                };
+                let _written = quarantine_run_in(tx, log, &request, deadline).await?;
                 return Ok(SegmentTransitionOutcome::QuarantinedVersionNotRegistered {
                     requested_version: ver_num,
                 });

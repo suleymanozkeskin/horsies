@@ -27,6 +27,7 @@ use crate::workflow_engine::change_waiters::{
 use crate::workflow_engine::durable::frontier::{
     load_durable_run_row_in, read_clock_and_limit_in, DurableContext, DurableRunRow,
 };
+use crate::workflow_engine::durable::observed_definitions::require_observed_target_in;
 use crate::workflow_engine::durable::replay::{
     RecordedStepOutcomeRow, RecordedStepRow, ReplayDecision,
 };
@@ -39,9 +40,9 @@ use crate::workflow_engine::durable::waits::store::{
     WaitAnswerWrite,
 };
 use crate::workflow_engine::durable::waits::{
-    ChangeAnswer, ReceivedSignal, RecordedWaitAnswer, SignalArrival, StoredMember, StoredMembers,
-    StoredWaitKind, WaitAllAnswer, WaitAllMemberAnswer, WaitAnswerDraft, WaitFirstAnswer,
-    WaitMember, WaitPlan, WaitUntil,
+    ChangeAnswer, ChangeOfMember, ReceivedSignal, RecordedWaitAnswer, SignalArrival, StoredMember,
+    StoredMembers, StoredWaitKind, WaitAllAnswer, WaitAllMemberAnswer, WaitAnswerDraft,
+    WaitFirstAnswer, WaitMember, WaitPlan, WaitUntil,
 };
 use crate::workflow_engine::durable::{
     DurableBodyError, DurableReplayOp, DurableStepKind, DurableStepOutcome, DurableStepState,
@@ -258,6 +259,19 @@ impl DurableContext {
             .fence_with_targets(tx, &plan.workflow_targets(), deadline)
             .await?;
         let (db_now, _) = read_clock_and_limit_in(tx, self.log, deadline).await?;
+        for member in &plan.members {
+            if let WaitMember::Change(ChangeOfMember::Observe { watched, .. }) = member {
+                require_observed_target_in(
+                    tx,
+                    self.log,
+                    self.version_meta.workflow_version_id,
+                    step_seq,
+                    *watched,
+                    deadline,
+                )
+                .await?;
+            }
+        }
         let stored =
             resolve_stored_members(tx, self.log, self.version_meta.workflow_id, plan, deadline)
                 .await?;

@@ -4,17 +4,14 @@
 
 use serde_json::json;
 
-use crate::broker::core_rows::StatementLog;
 use crate::broker::workflow_reads::{StepSelector, WorkflowStepReadOutcome};
 use crate::catalog::{EndingTaskPolicy, WorkflowRunState};
 use crate::core::history::reads::DecodedValue;
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
+use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::support::{GraphTestHarness, TaskHandlerOutcome};
-use crate::workflow_engine::steps::{
-    cancel_workflow_run, pause_workflow_run, resume_workflow_run, GraphCommandOutcome,
-};
 
 #[tokio::test]
 async fn parent_pause_and_resume_cascade_through_child_and_grandchild() {
@@ -77,18 +74,8 @@ async fn parent_pause_and_resume_cascade_through_child_and_grandchild() {
     };
 
     // Pause root -> pump wake-ups to cascade pause to child and grandchild!
-    assert_eq!(
-        pause_workflow_run(
-            &h.pool,
-            StatementLog::Off,
-            root_id,
-            h.workflow_class_id,
-            None
-        )
-        .await
-        .unwrap(),
-        GraphCommandOutcome::Applied
-    );
+    h.command_applies(root_id, WorkflowRunCommandAction::Pause)
+        .await;
     while h.pump_one_wake_up(None).await.is_some() {}
 
     assert_eq!(
@@ -111,18 +98,8 @@ async fn parent_pause_and_resume_cascade_through_child_and_grandchild() {
     );
 
     // Resume root -> full tree unparks and completes!
-    assert_eq!(
-        resume_workflow_run(
-            &h.pool,
-            StatementLog::Off,
-            root_id,
-            h.workflow_class_id,
-            None
-        )
-        .await
-        .unwrap(),
-        GraphCommandOutcome::Applied
-    );
+    h.command_applies(root_id, WorkflowRunCommandAction::Resume)
+        .await;
     let _ = h.drive_until_quiescent(None, 80).await;
 
     let root_end = h.read_run(root_id, None).await;
@@ -176,19 +153,13 @@ async fn parent_cancel_drains_running_child_task_before_child_and_parent_reach_c
     };
 
     // Cancel root with IncludeRunning -> both root and child enter ENDING while child's task is running!
-    assert_eq!(
-        cancel_workflow_run(
-            &h.pool,
-            StatementLog::Off,
-            root_id,
-            h.workflow_class_id,
-            EndingTaskPolicy::IncludeRunning,
-            None,
-        )
-        .await
-        .unwrap(),
-        GraphCommandOutcome::Applied
-    );
+    h.command_applies(
+        root_id,
+        WorkflowRunCommandAction::Cancel {
+            running_steps: EndingTaskPolicy::IncludeRunning,
+        },
+    )
+    .await;
     while h.pump_one_wake_up(None).await.is_some() {}
 
     assert_eq!(

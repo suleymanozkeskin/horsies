@@ -67,8 +67,7 @@ pub mod wait_limit;
 // Deferred to observability phase
 // #[cfg(test)]
 // mod worker_state_read_tests;
-// Deferred to workflow-engine phase
-// mod workflow_operations;
+pub mod workflow_operations;
 pub mod workflow_reads;
 pub mod workflow_start;
 

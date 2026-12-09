@@ -11,7 +11,6 @@ use std::time::Duration;
 
 use serde_json::json;
 
-use crate::broker::core_rows::StatementLog;
 use crate::broker::registries::{
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
 };
@@ -23,13 +22,11 @@ use crate::core::history::reads::DecodedValue;
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphBuildUserError, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
+use crate::workflow_engine::lifecycle::{QuarantineId, WorkflowRunCommandAction};
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, TaskExecContext, TaskHandlerOutcome,
 };
-use crate::workflow_engine::steps::{
-    pause_workflow_run, resume_workflow_run, unblock_workflow_run, GraphCommandOutcome,
-    GraphWakeUpOutcome,
-};
+use crate::workflow_engine::steps::GraphWakeUpOutcome;
 
 #[tokio::test]
 async fn missing_raising_and_invalid_builders_quarantine_and_unblock_rebuilds_cleanly() {
@@ -58,19 +55,15 @@ async fn missing_raising_and_invalid_builders_quarantine_and_unblock_rebuilds_cl
     h.register_builder("wf.main", 1, |_| {
         Err(GraphBuildUserError::new("simulated builder exception").with_detail("BUILD_ERR"))
     });
-    assert_eq!(
-        unblock_workflow_run(
-            &h.pool,
-            StatementLog::Off,
-            run_id,
-            h.workflow_class_id,
-            d1.run.quarantine_event_seq,
-            None,
-        )
-        .await
-        .unwrap(),
-        GraphCommandOutcome::Applied
-    );
+    h.command_applies(
+        run_id,
+        WorkflowRunCommandAction::Unblock {
+            quarantine: QuarantineId::from_event_seq(
+                d1.run.quarantine_event_seq.expect("quarantine id"),
+            ),
+        },
+    )
+    .await;
     let (_, outcome2) = h.pump_one_wake_up(None).await.expect("wake-up 2");
     assert!(matches!(
         outcome2,
@@ -97,19 +90,15 @@ async fn missing_raising_and_invalid_builders_quarantine_and_unblock_rebuilds_cl
             end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
         })
     });
-    assert_eq!(
-        unblock_workflow_run(
-            &h.pool,
-            StatementLog::Off,
-            run_id,
-            h.workflow_class_id,
-            d2.run.quarantine_event_seq,
-            None,
-        )
-        .await
-        .unwrap(),
-        GraphCommandOutcome::Applied
-    );
+    h.command_applies(
+        run_id,
+        WorkflowRunCommandAction::Unblock {
+            quarantine: QuarantineId::from_event_seq(
+                d2.run.quarantine_event_seq.expect("quarantine id"),
+            ),
+        },
+    )
+    .await;
     let (_, outcome3) = h.pump_one_wake_up(None).await.expect("wake-up 3");
     assert!(matches!(
         outcome3,
@@ -132,19 +121,15 @@ async fn missing_raising_and_invalid_builders_quarantine_and_unblock_rebuilds_cl
         })
     });
     let d3 = h.read_run(run_id, None).await;
-    assert_eq!(
-        unblock_workflow_run(
-            &h.pool,
-            StatementLog::Off,
-            run_id,
-            h.workflow_class_id,
-            d3.run.quarantine_event_seq,
-            None,
-        )
-        .await
-        .unwrap(),
-        GraphCommandOutcome::Applied
-    );
+    h.command_applies(
+        run_id,
+        WorkflowRunCommandAction::Unblock {
+            quarantine: QuarantineId::from_event_seq(
+                d3.run.quarantine_event_seq.expect("quarantine id"),
+            ),
+        },
+    )
+    .await;
     let _ = h.drive_until_quiescent(None, 40).await;
 
     let final_detail = h.read_run(run_id, None).await;
@@ -412,18 +397,8 @@ async fn step_retries_park_when_workflow_paused_and_succeed_after_resume() {
         .expect("attempt 1 claimed");
 
     // Pause the workflow WHILE attempt 1 is running and execute wake-up to enter Paused!
-    assert_eq!(
-        pause_workflow_run(
-            &h.pool,
-            StatementLog::Off,
-            run_id,
-            h.workflow_class_id,
-            None
-        )
-        .await
-        .unwrap(),
-        GraphCommandOutcome::Applied
-    );
+    h.command_applies(run_id, WorkflowRunCommandAction::Pause)
+        .await;
     let _ = h.pump_one_wake_up(None).await.expect("pause wake-up");
     assert_eq!(
         h.read_run(run_id, None).await.run.state,
@@ -446,18 +421,8 @@ async fn step_retries_park_when_workflow_paused_and_succeed_after_resume() {
     );
 
     // Resume workflow -> wake-up unparks attempt 2, which runs and completes the workflow!
-    assert_eq!(
-        resume_workflow_run(
-            &h.pool,
-            StatementLog::Off,
-            run_id,
-            h.workflow_class_id,
-            None
-        )
-        .await
-        .unwrap(),
-        GraphCommandOutcome::Applied
-    );
+    h.command_applies(run_id, WorkflowRunCommandAction::Resume)
+        .await;
     let _ = h.drive_until_quiescent(None, 40).await;
 
     let final_detail = h.read_run(run_id, None).await;

@@ -22,6 +22,7 @@
 pub mod database_step;
 pub mod frontier;
 pub mod inline_step;
+pub(crate) mod observed_definitions;
 pub mod recorded_calls;
 pub mod replay;
 pub mod segments;

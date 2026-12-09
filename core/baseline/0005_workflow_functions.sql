@@ -500,11 +500,12 @@ BEGIN
                 v_event_code := 13::smallint;
             END IF;
 
-            DELETE FROM horsies_workflow_run_quarantines
-            WHERE quarantine_reason = v_run.quarantine_reason
-              AND workflow_version_id = v_run.workflow_version_id
-              AND quarantine_xact_id = v_run.quarantine_xact_id
-              AND workflow_run_id = v_run.id;
+            -- Qualified: an output column of the function may share a column name.
+            DELETE FROM horsies_workflow_run_quarantines q
+            WHERE q.quarantine_reason = v_run.quarantine_reason
+              AND q.workflow_version_id = v_run.workflow_version_id
+              AND q.quarantine_xact_id = v_run.quarantine_xact_id
+              AND q.workflow_run_id = v_run.id;
 
             v_event_leaf := horsies_workflow_fact_leaf_name(
                 'horsies_workflow_run_events', p_retention_class_id, p_workflow_run_id
@@ -1634,11 +1635,12 @@ BEGIN
     END;
 
     IF v_run.quarantine_reason IS NOT NULL THEN
-        DELETE FROM horsies_workflow_run_quarantines
-        WHERE quarantine_reason = v_run.quarantine_reason
-          AND workflow_version_id = v_run.workflow_version_id
-          AND quarantine_xact_id = v_run.quarantine_xact_id
-          AND workflow_run_id = v_run.id;
+        -- Qualified: an output column of the function may share a column name.
+        DELETE FROM horsies_workflow_run_quarantines q
+        WHERE q.quarantine_reason = v_run.quarantine_reason
+          AND q.workflow_version_id = v_run.workflow_version_id
+          AND q.quarantine_xact_id = v_run.quarantine_xact_id
+          AND q.workflow_run_id = v_run.id;
     END IF;
 
     EXECUTE format(
@@ -1981,6 +1983,7 @@ CREATE FUNCTION horsies_quarantine_workflow_run(
     p_event_data bytea DEFAULT NULL
 ) RETURNS TABLE (
     write_status text,
+    run_state smallint,
     quarantine_event_seq bigint,
     quarantine_xact_id bigint
 )
@@ -2012,7 +2015,7 @@ BEGIN
         'horsies_workflow_runs', p_retention_class_id, p_workflow_run_id
     );
     IF v_run_leaf IS NULL OR to_regclass(format('%I', v_run_leaf)) IS NULL THEN
-        RETURN QUERY SELECT 'RUN_ABSENT'::text, NULL::bigint, NULL::bigint;
+        RETURN QUERY SELECT 'RUN_ABSENT'::text, NULL::smallint, NULL::bigint, NULL::bigint;
         RETURN;
     END IF;
 
@@ -2024,19 +2027,20 @@ BEGIN
     USING p_workflow_run_id, p_retention_class_id;
     GET DIAGNOSTICS v_rowcount = ROW_COUNT;
     IF v_rowcount = 0 THEN
-        RETURN QUERY SELECT 'RUN_ABSENT'::text, NULL::bigint, NULL::bigint;
+        RETURN QUERY SELECT 'RUN_ABSENT'::text, NULL::smallint, NULL::bigint, NULL::bigint;
         RETURN;
     END IF;
 
     PERFORM pg_advisory_xact_lock(1213354823, horsies_workflow_run_lock_key(p_workflow_run_id));
 
     IF v_run.state BETWEEN 7 AND 10 THEN
-        RETURN QUERY SELECT 'ALREADY_ENDED'::text, NULL::bigint, NULL::bigint;
+        RETURN QUERY SELECT 'ALREADY_ENDED'::text, v_run.state, NULL::bigint, NULL::bigint;
         RETURN;
     END IF;
 
     IF v_run.state IN (3, 5, 6) THEN
-        RETURN QUERY SELECT 'ALREADY_QUARANTINED'::text, v_run.quarantine_event_seq, v_run.quarantine_xact_id;
+        RETURN QUERY SELECT 'ALREADY_QUARANTINED'::text, v_run.state, v_run.quarantine_event_seq,
+            v_run.quarantine_xact_id;
         RETURN;
     END IF;
 
@@ -2044,7 +2048,7 @@ BEGIN
         IF v_run.wake_up_state <> 2
            OR v_run.wake_up_generation IS DISTINCT FROM p_claim_generation
            OR (p_worker_id IS NOT NULL AND v_run.wake_up_worker_id IS DISTINCT FROM p_worker_id) THEN
-            RETURN QUERY SELECT 'LOST_CLAIM'::text, NULL::bigint, NULL::bigint;
+            RETURN QUERY SELECT 'LOST_CLAIM'::text, NULL::smallint, NULL::bigint, NULL::bigint;
             RETURN;
         END IF;
     END IF;
@@ -2060,7 +2064,7 @@ BEGIN
            OR v_entry.state <> 2
            OR v_entry.claim_generation IS DISTINCT FROM p_claim_generation
            OR (p_worker_id IS NOT NULL AND v_entry.worker_id IS DISTINCT FROM p_worker_id) THEN
-            RETURN QUERY SELECT 'LOST_CLAIM'::text, NULL::bigint, NULL::bigint;
+            RETURN QUERY SELECT 'LOST_CLAIM'::text, NULL::smallint, NULL::bigint, NULL::bigint;
             RETURN;
         END IF;
     END IF;
@@ -2071,9 +2075,11 @@ BEGIN
         ELSE 5::smallint
     END;
 
+    -- Only the crash limit (4), an unreadable record (7) and a wake-up end not recorded (9) stop a paused or an
+    -- ending run; every other reason stops an active run only. The caller treats this answer as a defect.
     IF v_q_state IN (5, 6) AND p_quarantine_reason NOT IN (4, 7, 9) THEN
-        RAISE EXCEPTION 'horsies_quarantine_workflow_run: reason % is invalid for state %',
-            p_quarantine_reason, v_q_state;
+        RETURN QUERY SELECT 'REASON_NOT_ALLOWED_IN_STATE'::text, v_run.state, NULL::bigint, NULL::bigint;
+        RETURN;
     END IF;
 
     v_q_seq := nextval('horsies_workflow_run_event_seq');
@@ -2253,7 +2259,7 @@ BEGIN
       AND w.fact_kind = 2
     ON CONFLICT (target_id, fact_kind, value_name_id) DO NOTHING;
 
-    RETURN QUERY SELECT 'QUARANTINED'::text, v_q_seq, v_xact_id;
+    RETURN QUERY SELECT 'QUARANTINED'::text, v_q_state, v_q_seq, v_xact_id;
 END;
 $horsies$;
 
@@ -2332,11 +2338,12 @@ BEGIN
     END IF;
 
     IF v_run.quarantine_reason IS NOT NULL THEN
-        DELETE FROM horsies_workflow_run_quarantines
-        WHERE quarantine_reason = v_run.quarantine_reason
-          AND workflow_version_id = v_run.workflow_version_id
-          AND quarantine_xact_id = v_run.quarantine_xact_id
-          AND workflow_run_id = v_run.id;
+        -- Qualified: an output column of the function may share a column name.
+        DELETE FROM horsies_workflow_run_quarantines q
+        WHERE q.quarantine_reason = v_run.quarantine_reason
+          AND q.workflow_version_id = v_run.workflow_version_id
+          AND q.quarantine_xact_id = v_run.quarantine_xact_id
+          AND q.workflow_run_id = v_run.id;
     END IF;
 
     v_event_leaf := horsies_workflow_fact_leaf_name(

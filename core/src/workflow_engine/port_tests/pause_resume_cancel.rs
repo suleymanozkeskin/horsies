@@ -1,24 +1,21 @@
 //! Live PostgreSQL tests for graph operator commands: pause/resume parking,
 //! cancel with `WaitingOrClaimedOnly` vs `IncludeRunning`, cancelling an
 //! unbuilt `build_stage = 2` graph without invoking its builder, `fail`
-//! refusing paused runs, and idempotent/already-ended checks on terminal runs.
+//! refusing paused and active runs and failing a quarantined run, and the
+//! refusal of a command on an ended run.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use serde_json::json;
 
-use crate::broker::core_rows::StatementLog;
-use crate::catalog::{EndingTaskPolicy, GraphBuildStage, WorkflowRunState};
+use crate::catalog::{EndingTaskPolicy, GraphBuildStage, QuarantineReason, WorkflowRunState};
 use crate::core::history::reads::DecodedValue;
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
+use crate::workflow_engine::lifecycle::{CommandError, CommandRefusal, WorkflowRunCommandAction};
 use crate::workflow_engine::port_tests::support::{GraphTestHarness, TaskHandlerOutcome};
-use crate::workflow_engine::steps::{
-    cancel_workflow_run, fail_workflow_run, pause_workflow_run, resume_workflow_run,
-    GraphCommandOutcome,
-};
 
 #[tokio::test]
 async fn cancel_before_first_wake_up_ends_stage_2_graph_without_running_builder() {
@@ -40,19 +37,10 @@ async fn cancel_before_first_wake_up_ends_stage_2_graph_without_running_builder(
     });
 
     let run_id = h.start_graph("wf.main", 1, br#"{}"#).await;
-    assert_eq!(
-        cancel_workflow_run(
-            &h.pool,
-            StatementLog::Off,
-            run_id,
-            h.workflow_class_id,
-            EndingTaskPolicy::IncludeRunning,
-            None,
-        )
-        .await
-        .unwrap(),
-        GraphCommandOutcome::Applied
-    );
+    let cancel = WorkflowRunCommandAction::Cancel {
+        running_steps: EndingTaskPolicy::IncludeRunning,
+    };
+    h.command_applies(run_id, cancel).await;
 
     let _ = h.drive_until_quiescent(None, 20).await;
     assert!(
@@ -63,20 +51,14 @@ async fn cancel_before_first_wake_up_ends_stage_2_graph_without_running_builder(
     assert_eq!(end.run.state, WorkflowRunState::Cancelled);
     assert_eq!(end.run.build_stage, Some(GraphBuildStage::AwaitingBuild));
 
-    // Subsequent cancel on terminal run reports AlreadyEnded!
-    assert_eq!(
-        cancel_workflow_run(
-            &h.pool,
-            StatementLog::Off,
-            run_id,
-            h.workflow_class_id,
-            EndingTaskPolicy::IncludeRunning,
-            None,
-        )
-        .await
-        .unwrap(),
-        GraphCommandOutcome::AlreadyEnded(WorkflowRunState::Cancelled)
-    );
+    // A cancel of the ended run is refused with its end.
+    assert!(matches!(
+        h.command(run_id, cancel).await,
+        Err(CommandError::Refused(CommandRefusal::RunAlreadyEnded {
+            state: WorkflowRunState::Cancelled,
+            ..
+        }))
+    ));
 
     h.teardown().await;
 }
@@ -120,19 +102,13 @@ async fn cancel_waiting_or_claimed_only_vs_include_running_policies() {
         }
         let running = running.expect("one running step");
 
-        assert_eq!(
-            cancel_workflow_run(
-                &h.pool,
-                StatementLog::Off,
-                run_id,
-                h.workflow_class_id,
-                policy,
-                None
-            )
-            .await
-            .unwrap(),
-            GraphCommandOutcome::Applied
-        );
+        h.command_applies(
+            run_id,
+            WorkflowRunCommandAction::Cancel {
+                running_steps: policy,
+            },
+        )
+        .await;
         while h.pump_one_wake_up(None).await.is_some() {}
 
         let mid = h.read_run(run_id, None).await;
@@ -180,10 +156,9 @@ async fn cancel_waiting_or_claimed_only_vs_include_running_policies() {
 }
 
 #[tokio::test]
-async fn fail_refuses_paused_run_and_succeeds_on_active_run() {
+async fn fail_refuses_a_paused_and_an_active_run_and_fails_a_quarantined_run() {
     let mut h = GraphTestHarness::default_harness().await;
     h.on_task("t.a", |_| TaskHandlerOutcome::ok_json(&json!("ok")));
-
     h.register_builder("wf.main", 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![GraphNodeSpec::task(
@@ -195,105 +170,57 @@ async fn fail_refuses_paused_run_and_succeeds_on_active_run() {
             end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
         })
     });
+    let fail = WorkflowRunCommandAction::Fail {
+        running_steps: EndingTaskPolicy::IncludeRunning,
+    };
 
     let run_id = h.start_graph("wf.main", 1, br#"{}"#).await;
     let _ = h.pump_one_wake_up(None).await.expect("build wake-up");
-
-    // Pause run & execute pause wake-up.
-    assert_eq!(
-        pause_workflow_run(
-            &h.pool,
-            StatementLog::Off,
-            run_id,
-            h.workflow_class_id,
-            None
-        )
-        .await
-        .unwrap(),
-        GraphCommandOutcome::Applied
-    );
+    assert!(matches!(
+        h.command(run_id, fail).await,
+        Err(CommandError::Refused(CommandRefusal::NotAllowedInState {
+            state: WorkflowRunState::Active
+        }))
+    ));
+    h.command_applies(run_id, WorkflowRunCommandAction::Pause)
+        .await;
     while h.pump_one_wake_up(None).await.is_some() {}
     assert_eq!(
         h.read_run(run_id, None).await.run.state,
         WorkflowRunState::Paused
     );
+    assert!(matches!(
+        h.command(run_id, fail).await,
+        Err(CommandError::Refused(CommandRefusal::NotAllowedInState {
+            state: WorkflowRunState::Paused
+        }))
+    ));
 
-    // Operator `fail` MUST refuse a Paused run!
-    assert_eq!(
-        fail_workflow_run(
-            &h.pool,
-            StatementLog::Off,
-            run_id,
-            h.workflow_class_id,
-            EndingTaskPolicy::IncludeRunning,
-            None,
-        )
-        .await
-        .unwrap(),
-        GraphCommandOutcome::NotAllowedInState(WorkflowRunState::Paused)
-    );
-
-    // Resume, then operator `fail` succeeds and transitions run to Failed!
-    assert_eq!(
-        resume_workflow_run(
-            &h.pool,
-            StatementLog::Off,
-            run_id,
-            h.workflow_class_id,
-            None
-        )
-        .await
-        .unwrap(),
-        GraphCommandOutcome::Applied
-    );
-    while h.pump_one_wake_up(None).await.is_some() {}
-    assert_eq!(
-        h.read_run(run_id, None).await.run.state,
-        WorkflowRunState::Active
-    );
-
-    assert_eq!(
-        fail_workflow_run(
-            &h.pool,
-            StatementLog::Off,
-            run_id,
-            h.workflow_class_id,
-            EndingTaskPolicy::IncludeRunning,
-            None,
-        )
-        .await
-        .unwrap(),
-        GraphCommandOutcome::Applied
-    );
+    // A fresh run completes cleanly after pause -> resume.
+    h.command_applies(run_id, WorkflowRunCommandAction::Resume)
+        .await;
     let _ = h.drive_until_quiescent(None, 30).await;
-
-    let ended = h.read_run(run_id, None).await;
-    assert_eq!(ended.run.state, WorkflowRunState::Failed);
-    assert!(ended.result_or_error.is_none());
-
-    // Also verify a fresh run completes cleanly after pause -> resume.
-    let run2 = h.start_graph("wf.main", 1, br#"{}"#).await;
-    let _ = h.pump_one_wake_up(None).await.expect("build run2");
+    let end = h.read_run(run_id, None).await;
+    assert_eq!(end.run.state, WorkflowRunState::Completed);
     assert_eq!(
-        pause_workflow_run(&h.pool, StatementLog::Off, run2, h.workflow_class_id, None)
-            .await
-            .unwrap(),
-        GraphCommandOutcome::Applied
-    );
-    while h.pump_one_wake_up(None).await.is_some() {}
-    assert_eq!(
-        resume_workflow_run(&h.pool, StatementLog::Off, run2, h.workflow_class_id, None)
-            .await
-            .unwrap(),
-        GraphCommandOutcome::Applied
-    );
-    let _ = h.drive_until_quiescent(None, 30).await;
-    let end2 = h.read_run(run2, None).await;
-    assert_eq!(end2.run.state, WorkflowRunState::Completed);
-    assert_eq!(
-        end2.result_or_error,
+        end.result_or_error,
         Some(DecodedValue::Decoded(br#""ok""#.to_vec()))
     );
+
+    // A run of a version with no builder on the worker is quarantined; fail ends it failed.
+    let quarantined = h.start_graph("wf.child", 1, br#"{}"#).await;
+    let _ = h.pump_one_wake_up(None).await.expect("build wake-up");
+    let detail = h.read_run(quarantined, None).await;
+    assert_eq!(detail.run.state, WorkflowRunState::Quarantined);
+    assert_eq!(
+        detail.run.quarantine_reason,
+        Some(QuarantineReason::GraphBuilderNotOnWorker)
+    );
+    h.command_applies(quarantined, fail).await;
+    let _ = h.drive_until_quiescent(None, 30).await;
+    let ended = h.read_run(quarantined, None).await;
+    assert_eq!(ended.run.state, WorkflowRunState::Failed);
+    assert!(ended.result_or_error.is_none());
 
     h.teardown().await;
 }

@@ -37,10 +37,10 @@ use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
 use crate::workflow_engine::hooks::model::DeclaredEndHooks;
+use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
-use crate::workflow_engine::steps::cancel_workflow_run;
 use crate::workflow_engine::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
 
 static TEST_CHECKOUT: TypedStatement = TypedStatement::new("hooks_tests_checkout", "SELECT 1", &[]);
@@ -99,7 +99,8 @@ async fn harness() -> GraphTestHarness {
         .with_workflow(WorkflowSpecConfig {
             form: WorkflowForm::DurableFunction,
             ..WorkflowSpecConfig::graph("dur.with_hooks").with_run_hook(task_target("t.hook", None))
-        });
+        })
+        .observing_all_definitions();
     let mut h = GraphTestHarness::new(cfg).await;
     for name in ["wf.with_hooks", "wf.plain"] {
         h.register_builder(name, 1, |_| {
@@ -310,16 +311,13 @@ async fn a_graph_cancel_that_lets_running_steps_finish_ends_cancelled_after_the_
     let _built = h.pump_one_wake_up(None).await.expect("build wake-up");
     let running = h.claim_and_begin_one_task().await.expect("step task");
     let cancel = EndingTaskPolicy::WaitingOrClaimedOnly;
-    let _applied = cancel_workflow_run(
-        &h.pool,
-        StatementLog::Off,
+    h.command_applies(
         run,
-        h.workflow_class_id,
-        cancel,
-        None,
+        WorkflowRunCommandAction::Cancel {
+            running_steps: cancel,
+        },
     )
-    .await
-    .expect("cancel");
+    .await;
     let _ending = h.pump_one_wake_up(None).await.expect("ending wake-up");
     assert!(
         hook_task_runs(&h, run).await.is_empty(),
