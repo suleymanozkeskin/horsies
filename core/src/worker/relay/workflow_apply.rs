@@ -4,8 +4,10 @@
 //!
 //! The starts run the root start path in [`StartMode::Repeat`] (a held command
 //! can sit queued past the clock skew bound; admission by range stays), under
-//! a savepoint: a refusal rolls back to it and the row stores the refusal; a
-//! transient failure leaves the command queued for the next pass.
+//! a savepoint: a refusal rolls back to it and the row stores the refusal; an
+//! id that no partition range covers yet leaves the command queued for the
+//! next pass; a database failure returns to the relay pass, which applies one
+//! rule to every caller command kind.
 
 #![deny(
     clippy::too_many_lines,
@@ -33,8 +35,13 @@ use crate::workflow_engine::start_statement::{
 
 /// How the relay treats a start that did not apply.
 pub(super) enum StartApplyFailure {
+    /// A refusal that the command row stores.
     Refused(CallRefusedAtApply),
-    Transient,
+    /// No partition range covers a run id yet: partition maintenance creates
+    /// it; the command stays queued.
+    RangeNotYetCovered,
+    /// The database failed the apply: the relay pass applies its one rule.
+    Database(BrokerError),
 }
 
 /// Applies one held workflow command of `kind` with its payload.
@@ -74,7 +81,8 @@ pub(super) async fn apply_held_workflow_command(
                 release_savepoint(tx, log, deadline).await?;
                 refused(&refusal)
             }
-            StartApplyFailure::Transient => Ok(InnerTxApplyResult::Transient),
+            StartApplyFailure::RangeNotYetCovered => Ok(InnerTxApplyResult::Transient),
+            StartApplyFailure::Database(error) => Err(RelayError::Broker(error)),
         },
     }
 }
@@ -103,7 +111,12 @@ fn index(item_index: usize) -> u32 {
     u32::try_from(item_index).unwrap_or(u32::MAX)
 }
 
-/// A refusal of the start that the command row stores, or a transient failure.
+/// A refusal of the start that the command row stores, a range that is not
+/// covered yet, or a database failure. Pure.
+///
+/// Panics on `OutcomeUnknown`: the apply runs in the relay's own uncommitted
+/// transaction, so the start path never commits and never meets a lost commit
+/// reply.
 pub(super) fn classify_start_failure(error: StartWorkflowError) -> StartApplyFailure {
     match error {
         StartWorkflowError::KeyConflict {
@@ -139,15 +152,19 @@ pub(super) fn classify_start_failure(error: StartWorkflowError) -> StartApplyFai
             range_id,
         }),
         // No range covers the id yet: partition maintenance creates it; keep the command queued.
-        StartWorkflowError::IdRangeNotOpen { range_id: None, .. } => StartApplyFailure::Transient,
+        StartWorkflowError::IdRangeNotOpen { range_id: None, .. } => {
+            StartApplyFailure::RangeNotYetCovered
+        }
         StartWorkflowError::WorkflowRunIdConflict { workflow_run_id } => {
             StartApplyFailure::Refused(CallRefusedAtApply::WorkflowRunIdConflict {
                 workflow_run_id,
             })
         }
-        StartWorkflowError::OutcomeUnknown { .. } | StartWorkflowError::Broker(_) => {
-            StartApplyFailure::Transient
-        }
+        StartWorkflowError::Broker(error) => StartApplyFailure::Database(error),
+        StartWorkflowError::OutcomeUnknown { statement, source } => panic!(
+            "the relay's apply of a held start reported a lost commit reply of `{statement}` \
+             although it runs in the relay's uncommitted transaction: {source}"
+        ),
         other @ (StartWorkflowError::Validation(_)
         | StartWorkflowError::ClusterSettingsNotRegistered
         | StartWorkflowError::ValueOverRegisteredLimit { .. }
@@ -161,8 +178,10 @@ pub(super) fn classify_start_failure(error: StartWorkflowError) -> StartApplyFai
     }
 }
 
-/// A deployment or invalid-call refusal, by its closed code. A refusal with
-/// neither code can clear (the next pass applies it again).
+/// A deployment or invalid-call refusal, by its closed code. Pure.
+///
+/// Panics when the refusal has neither code: each of these variants has one,
+/// so a variant without one is a defect of the code tables.
 fn refusal_by_code(error: &StartWorkflowError) -> StartApplyFailure {
     let item_index = match error {
         StartWorkflowError::ValueOverRegisteredLimit { item_index, .. }
@@ -189,6 +208,9 @@ fn refusal_by_code(error: &StartWorkflowError) -> StartApplyFailure {
         (None, Some(code)) => {
             StartApplyFailure::Refused(CallRefusedAtApply::InvalidCallRefused { item_index, code })
         }
-        (None, None) => StartApplyFailure::Transient,
+        (None, None) => panic!(
+            "the workflow start refusal `{error}` has neither a deployment code nor an \
+             invalid-call code, so the relay cannot store it"
+        ),
     }
 }

@@ -26,9 +26,13 @@
 //!   or malformed payloads) roll back only the inner savepoint and commit
 //!   `state = 2, answer = 3, answer_detail = <refusal>, payload = NULL` so
 //!   `call_answer` returns [`CallAnswerOutcome::RefusedAtApply`].
-//! - Transient failures (`53200`, connection/lock/serialization failures,
-//!   unprovisioned range coverage) roll back the entire transaction so the
-//!   command remains queued for the next pass.
+//! - Every other end of a command follows one rule for every kind (the
+//!   `pass` module): a transient stop (no partition range covers an id yet, a
+//!   key moved in every try, or a retryable database failure such as `53200`
+//!   or a lost connection) rolls back the whole transaction, the command stays
+//!   queued and the pass stops; a failure that retrying does not clear rolls
+//!   back too, the command stays queued, and the pass reports it with its
+//!   command id and cause and goes on with the next command.
 //! - Separate app-database outbox relay commits the `state = 2` row in
 //!   `horsies_caller_commands` on the horsies database FIRST, and only THEN
 //!   deletes the row from `horsies_app_outbox` on the app database. If the
@@ -37,15 +41,13 @@
 //!   deletes the app-DB row idempotently without re-applying.
 
 use std::collections::HashSet;
-use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::claims::{is_undefined_table, retention_leaf_name, RetentionClassMeta};
 use crate::broker::core_rows::{
-    checkout_batch, column, execute_in, first_row, query_in, query_on, query_unnamed_in, roll_back,
-    RowDecodeError, StatementLog,
+    checkout_batch, column, query_in, query_on, query_unnamed_in, RowDecodeError, StatementLog,
 };
 use crate::broker::enqueue_task::{
     apply_rerun_item_on_tx, apply_send_items_on_tx, RerunLineage, SendMode, SendTaskError,
@@ -59,8 +61,6 @@ use crate::broker::outbox::{
     CallerCommandKind, DecodedCallerCommand, HeldSignalKind, HeldWorkflowKind, OutboxError,
     TaskRerunCommandPayload,
 };
-use crate::broker::owed_notices::NoticePump;
-use crate::broker::pools::OpenPools;
 use crate::core::defaults::RELAY_BATCH;
 use crate::core::history::reads::{
     classify_covering_ranges, RangeAbsenceObservation, TaskAbsenceReason,
@@ -70,19 +70,33 @@ use crate::db::{
     CorePool, IsolationLevel, ParameterType, SqlScript, Transaction, TypedStatement, WorkDeadline,
 };
 
+mod app_databases;
+mod pass;
 mod signal_apply;
+#[cfg(test)]
+mod worker_pass_tests;
 mod workflow_apply;
 
+pub(crate) use app_databases::{log_relay_failures, relay_app_databases, RelaySource};
+pub use app_databases::{
+    AppDatabaseRelayOutcome, AppDatabaseRelayReport, AppOutboxPoolRefused, AppOutboxPools,
+};
+pub(crate) use pass::{apply_outbox_row_to_horsies, relay_app_outbox, relay_same_db_commands};
+pub use pass::{RelayFailedStep, RelayFailure};
+
+/// Locks the oldest queued held command that the pass has not failed yet
+/// (`$1`: the command ids that failed earlier in the same pass).
 static LOCK_NEXT_QUEUED_CALLER_COMMAND: TypedStatement = TypedStatement::new(
     "relay_lock_next_queued_caller_command",
     "SELECT command_id, kind, payload \
      FROM horsies_caller_commands \
      WHERE applied_at IS NULL \
        AND kind IN (1, 2, 3, 4, 5, 6, 7) \
+       AND command_id <> ALL($1::uuid[]) \
      ORDER BY queued_at ASC, command_id ASC \
      LIMIT 1 \
      FOR UPDATE SKIP LOCKED",
-    &[],
+    &[ParameterType::UuidArray],
 );
 
 static COMPLETE_CALLER_COMMAND: TypedStatement = TypedStatement::new(
@@ -216,8 +230,9 @@ pub enum OutboxApplyOutcome {
     /// a prior relay run before a crash or by a concurrent worker. Nothing was
     /// re-applied; the app-database outbox row may now be deleted safely.
     AlreadyApplied,
-    /// Transient database failure rolled back the horsies transaction; keep
-    /// the app-database outbox row for the next pass.
+    /// Nothing committed and no failure: no partition range covers an id of
+    /// the command yet, a key moved in every try, or the command row exists
+    /// in another state. Keep the app-database outbox row for the next pass.
     TransientDeferred,
 }
 
@@ -232,8 +247,8 @@ impl OutboxApplyOutcome {
     }
 }
 
-/// Counters returned by one bounded relay pass.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// Counters and failures of one bounded relay pass over one source.
+#[derive(Debug, Default)]
 pub struct RelayPassReport {
     /// Commands applied with `answer = 1` (single send created or batch committed).
     pub applied: usize,
@@ -244,22 +259,21 @@ pub struct RelayPassReport {
     /// Separate app-DB outbox rows whose `state = 2` record already existed on
     /// the horsies database (crash-replay cleanup without re-applying).
     pub already_applied_cleaned: usize,
-    /// Commands deferred to a later pass due to a transient error.
+    /// Commands that stopped the pass for a transient reason and stay queued:
+    /// 0 or 1, because the pass stops at the first.
     pub transient_deferred: usize,
+    /// The commands that failed with an error that retrying does not clear,
+    /// in pass order. Each stays queued; the pass went on after each.
+    pub failed: Vec<RelayFailure>,
+    /// The retryable failure that stopped the pass, when one did. Its command
+    /// stays queued and is counted in `transient_deferred`.
+    pub stopped_by_retryable_failure: Option<RelayFailure>,
 }
 
 impl RelayPassReport {
     /// Total commands finalized (applied, replayed, refused, or crash-cleaned).
     pub const fn total_processed(&self) -> usize {
         self.applied + self.replayed + self.refused + self.already_applied_cleaned
-    }
-
-    pub fn merge(&mut self, other: Self) {
-        self.applied += other.applied;
-        self.replayed += other.replayed;
-        self.refused += other.refused;
-        self.already_applied_cleaned += other.already_applied_cleaned;
-        self.transient_deferred += other.transient_deferred;
     }
 }
 
@@ -272,9 +286,16 @@ pub enum RelayError {
     Outbox(#[from] OutboxError),
 }
 
+/// How the relay treats a task command (send, rerun, send batch) that did
+/// not apply.
 enum RelayApplyDisposition {
+    /// A refusal that the command row stores.
     TerminalRefusal(CallRefusedAtApply),
-    Transient,
+    /// No partition range covers an id of the command yet: partition
+    /// maintenance creates it; the command stays queued.
+    RangeNotYetCovered,
+    /// The database failed the apply: the relay pass applies its one rule.
+    Database(BrokerError),
 }
 
 enum InnerTxApplyResult {
@@ -287,163 +308,9 @@ enum InnerTxApplyResult {
         answer_code: CallerCommandAnswerCode,
         answer_detail: Vec<u8>,
     },
+    /// Nothing to commit and no failure: the command stays queued for a later
+    /// pass (no partition range covers an id yet, or a key moved in every try).
     Transient,
-}
-
-/// Relays up to `batch_limit` queued same-database held commands
-/// (`horsies_caller_commands` with `applied_at IS NULL` and `kind IN (1, 2, 3, 4, 5, 6, 7)`),
-/// committing one command per synchronous engine transaction. `codec`: the
-/// app's value codec, for the values of held signals.
-pub(crate) async fn relay_same_db_commands(
-    horsies_pool: &CorePool,
-    log: StatementLog,
-    notice_pump: Option<&Arc<OpenPools>>,
-    codec: Option<&dyn ValueCodec>,
-    batch_limit: usize,
-) -> Result<RelayPassReport, RelayError> {
-    let mut report = RelayPassReport::default();
-    if batch_limit == 0 {
-        return Ok(report);
-    }
-
-    let limit = batch_limit.min(RELAY_BATCH);
-    let deadline = horsies_pool.worker_parent_work_deadline();
-    let mut conn = checkout_batch(horsies_pool, &LOCK_NEXT_QUEUED_CALLER_COMMAND, deadline).await?;
-
-    for _ in 0..limit {
-        let mut tx = conn
-            .begin(IsolationLevel::ReadCommitted, deadline)
-            .await
-            .map_err(BrokerError::from)?;
-
-        let rows = match query_in(
-            &mut tx,
-            log,
-            &LOCK_NEXT_QUEUED_CALLER_COMMAND.bind().finish(),
-            deadline,
-        )
-        .await
-        {
-            Ok(rows) => rows,
-            Err(failure) => {
-                let _ = roll_back(tx, deadline).await;
-                return Err(BrokerError::from(failure).into());
-            }
-        };
-
-        let Some(row) = first_row(rows) else {
-            let _ = roll_back(tx, deadline).await;
-            break;
-        };
-
-        let command_id: Uuid = match column(&row, &LOCK_NEXT_QUEUED_CALLER_COMMAND, "command_id") {
-            Ok(id) => id,
-            Err(err) => {
-                let _ = roll_back(tx, deadline).await;
-                return Err(BrokerError::from(err).into());
-            }
-        };
-        let kind_raw: i16 = match column(&row, &LOCK_NEXT_QUEUED_CALLER_COMMAND, "kind") {
-            Ok(k) => k,
-            Err(err) => {
-                let _ = roll_back(tx, deadline).await;
-                return Err(BrokerError::from(err).into());
-            }
-        };
-        let payload: Option<Vec<u8>> =
-            match column(&row, &LOCK_NEXT_QUEUED_CALLER_COMMAND, "payload") {
-                Ok(p) => p,
-                Err(err) => {
-                    let _ = roll_back(tx, deadline).await;
-                    return Err(BrokerError::from(err).into());
-                }
-            };
-
-        let outcome = apply_command_inside_locked_tx(
-            &mut tx,
-            log,
-            codec,
-            command_id,
-            kind_raw,
-            payload.as_deref(),
-            deadline,
-        )
-        .await?;
-
-        match outcome {
-            InnerTxApplyResult::Applied {
-                answer_code,
-                answer_detail,
-                poke_notices,
-            } => {
-                let code_i16 = answer_code.to_db_code();
-                if let Err(failure) = execute_in(
-                    &mut tx,
-                    log,
-                    &COMPLETE_CALLER_COMMAND
-                        .bind()
-                        .value(&command_id)
-                        .value(&code_i16)
-                        .value(&answer_detail)
-                        .finish(),
-                    deadline,
-                )
-                .await
-                {
-                    let _ = roll_back(tx, deadline).await;
-                    return Err(BrokerError::from(failure).into());
-                }
-                if let Err(failure) = tx.commit(deadline).await {
-                    return Err(BrokerError::from(failure).into());
-                }
-                if poke_notices {
-                    if let Some(open_pools) = notice_pump {
-                        NoticePump::poke(open_pools);
-                    }
-                }
-                match answer_code {
-                    CallerCommandAnswerCode::KeyReplayed => report.replayed += 1,
-                    CallerCommandAnswerCode::Applied => report.applied += 1,
-                    CallerCommandAnswerCode::Refused => report.refused += 1,
-                }
-            }
-            InnerTxApplyResult::Refused {
-                answer_code,
-                answer_detail,
-            } => {
-                let code_i16 = answer_code.to_db_code();
-                if let Err(failure) = execute_in(
-                    &mut tx,
-                    log,
-                    &COMPLETE_CALLER_COMMAND
-                        .bind()
-                        .value(&command_id)
-                        .value(&code_i16)
-                        .value(&answer_detail)
-                        .finish(),
-                    deadline,
-                )
-                .await
-                {
-                    let _ = roll_back(tx, deadline).await;
-                    return Err(BrokerError::from(failure).into());
-                }
-                if let Err(failure) = tx.commit(deadline).await {
-                    return Err(BrokerError::from(failure).into());
-                }
-                report.refused += 1;
-            }
-            InnerTxApplyResult::Transient => {
-                let _ = roll_back(tx, deadline).await;
-                report.transient_deferred += 1;
-                // Stop scanning in this pass so we do not repeatedly retry the
-                // exact same blocked oldest command inside one tick.
-                break;
-            }
-        }
-    }
-
-    Ok(report)
 }
 
 /// Fetches up to `batch_limit` oldest pending rows (caller command kinds 1 to
@@ -487,167 +354,6 @@ pub(crate) async fn fetch_app_outbox_batch(
     Ok(out)
 }
 
-/// Applies one separate app-DB [`AppOutboxRow`] to the horsies database in a
-/// single synchronous transaction, committing `horsies_caller_commands`
-/// (`state = 2`) FIRST before the caller deletes the app-DB outbox row.
-///
-/// If `horsies_caller_commands` already holds a committed `state = 2` record
-/// for `row.command_id` (crash replay after horsies commit and before app-DB
-/// delete, or a concurrent worker racing on the same outbox row), nothing is
-/// re-applied and [`OutboxApplyOutcome::AlreadyApplied`] is returned.
-pub(crate) async fn apply_outbox_row_to_horsies(
-    horsies_pool: &CorePool,
-    log: StatementLog,
-    notice_pump: Option<&Arc<OpenPools>>,
-    codec: Option<&dyn ValueCodec>,
-    row: &AppOutboxRow,
-) -> Result<OutboxApplyOutcome, RelayError> {
-    let deadline = horsies_pool.worker_parent_work_deadline();
-    let mut conn = checkout_batch(horsies_pool, &CLAIM_OUTBOX_COMMAND_SLOT, deadline).await?;
-    let mut tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
-        .await
-        .map_err(BrokerError::from)?;
-
-    // Acquire primary-key lock on horsies_caller_commands FIRST.
-    let slot_rows = match query_in(
-        &mut tx,
-        log,
-        &CLAIM_OUTBOX_COMMAND_SLOT
-            .bind()
-            .value(&row.command_id)
-            .value(&row.kind)
-            .finish(),
-        deadline,
-    )
-    .await
-    {
-        Ok(rows) => rows,
-        Err(failure) => {
-            let _ = roll_back(tx, deadline).await;
-            if is_transient_relay_failure(&BrokerError::from(failure)) {
-                return Ok(OutboxApplyOutcome::TransientDeferred);
-            }
-            return Err(RelayError::Outbox(OutboxError::CorruptCommandRecord {
-                reason: "failed to claim horsies_caller_commands slot for outbox row".to_owned(),
-            }));
-        }
-    };
-
-    if slot_rows.is_empty() {
-        // Another relay already inserted this command_id (either previously
-        // committed before a crash or concurrently in progress).
-        let state_rows = match query_in(
-            &mut tx,
-            log,
-            &READ_EXISTING_COMMAND_STATE
-                .bind()
-                .value(&row.command_id)
-                .finish(),
-            deadline,
-        )
-        .await
-        {
-            Ok(rows) => rows,
-            Err(failure) => {
-                let _ = roll_back(tx, deadline).await;
-                return Err(BrokerError::from(failure).into());
-            }
-        };
-        let existing_state: Option<i16> = match first_row(state_rows) {
-            Some(r) => match column(&r, &READ_EXISTING_COMMAND_STATE, "state") {
-                Ok(st) => Some(st),
-                Err(err) => {
-                    let _ = roll_back(tx, deadline).await;
-                    return Err(BrokerError::from(err).into());
-                }
-            },
-            None => None,
-        };
-        let _ = roll_back(tx, deadline).await;
-        return match existing_state {
-            Some(2) => Ok(OutboxApplyOutcome::AlreadyApplied),
-            _ => Ok(OutboxApplyOutcome::TransientDeferred),
-        };
-    }
-
-    let apply_result = apply_command_inside_locked_tx(
-        &mut tx,
-        log,
-        codec,
-        row.command_id,
-        row.kind,
-        Some(&row.payload),
-        deadline,
-    )
-    .await?;
-
-    match apply_result {
-        InnerTxApplyResult::Applied {
-            answer_code,
-            answer_detail,
-            poke_notices,
-        } => {
-            let code_i16 = answer_code.to_db_code();
-            if let Err(failure) = execute_in(
-                &mut tx,
-                log,
-                &COMPLETE_CALLER_COMMAND
-                    .bind()
-                    .value(&row.command_id)
-                    .value(&code_i16)
-                    .value(&answer_detail)
-                    .finish(),
-                deadline,
-            )
-            .await
-            {
-                let _ = roll_back(tx, deadline).await;
-                return Err(BrokerError::from(failure).into());
-            }
-            tx.commit(deadline).await.map_err(BrokerError::from)?;
-            if poke_notices {
-                if let Some(open_pools) = notice_pump {
-                    NoticePump::poke(open_pools);
-                }
-            }
-            Ok(match answer_code {
-                CallerCommandAnswerCode::KeyReplayed => OutboxApplyOutcome::KeyReplayed,
-                CallerCommandAnswerCode::Applied => OutboxApplyOutcome::Applied,
-                CallerCommandAnswerCode::Refused => OutboxApplyOutcome::Refused,
-            })
-        }
-        InnerTxApplyResult::Refused {
-            answer_code,
-            answer_detail,
-        } => {
-            let code_i16 = answer_code.to_db_code();
-            if let Err(failure) = execute_in(
-                &mut tx,
-                log,
-                &COMPLETE_CALLER_COMMAND
-                    .bind()
-                    .value(&row.command_id)
-                    .value(&code_i16)
-                    .value(&answer_detail)
-                    .finish(),
-                deadline,
-            )
-            .await
-            {
-                let _ = roll_back(tx, deadline).await;
-                return Err(BrokerError::from(failure).into());
-            }
-            tx.commit(deadline).await.map_err(BrokerError::from)?;
-            Ok(OutboxApplyOutcome::Refused)
-        }
-        InnerTxApplyResult::Transient => {
-            let _ = roll_back(tx, deadline).await;
-            Ok(OutboxApplyOutcome::TransientDeferred)
-        }
-    }
-}
-
 /// Deletes one already-committed outbox row from `horsies_app_outbox` on the
 /// separate app database. Must only be called AFTER
 /// [`apply_outbox_row_to_horsies`] committed on the horsies database.
@@ -665,60 +371,6 @@ pub(crate) async fn delete_app_outbox_row(
         .await
         .map_err(BrokerError::from)?;
     Ok(deleted > 0)
-}
-
-/// Relays up to `batch_limit` pending rows from a separate app database's
-/// `horsies_app_outbox` into the horsies database, committing each command on
-/// the horsies database BEFORE deleting its row from `horsies_app_outbox`.
-pub(crate) async fn relay_app_outbox(
-    horsies_pool: &CorePool,
-    app_pool: &CorePool,
-    log: StatementLog,
-    notice_pump: Option<&Arc<OpenPools>>,
-    codec: Option<&dyn ValueCodec>,
-    batch_limit: usize,
-) -> Result<RelayPassReport, RelayError> {
-    let mut report = RelayPassReport::default();
-    let rows = fetch_app_outbox_batch(app_pool, log, batch_limit).await?;
-    for row in &rows {
-        let outcome =
-            apply_outbox_row_to_horsies(horsies_pool, log, notice_pump, codec, row).await?;
-        if outcome.safe_to_delete_app_outbox_row() {
-            let _ = delete_app_outbox_row(app_pool, log, row.command_id).await?;
-        }
-        match outcome {
-            OutboxApplyOutcome::Applied => report.applied += 1,
-            OutboxApplyOutcome::KeyReplayed => report.replayed += 1,
-            OutboxApplyOutcome::Refused => report.refused += 1,
-            OutboxApplyOutcome::AlreadyApplied => report.already_applied_cleaned += 1,
-            OutboxApplyOutcome::TransientDeferred => {
-                report.transient_deferred += 1;
-                break;
-            }
-        }
-    }
-    Ok(report)
-}
-
-/// Runs one bounded relay pass draining BOTH same-database held commands
-/// (`horsies_caller_commands`) and every configured separate app-database
-/// outbox pool (`horsies_app_outbox`).
-pub(crate) async fn relay_all_sources(
-    horsies_pool: &CorePool,
-    separate_app_pools: &[&CorePool],
-    log: StatementLog,
-    notice_pump: Option<&Arc<OpenPools>>,
-    codec: Option<&dyn ValueCodec>,
-    batch_limit: usize,
-) -> Result<RelayPassReport, RelayError> {
-    let mut total =
-        relay_same_db_commands(horsies_pool, log, notice_pump, codec, batch_limit).await?;
-    for app_pool in separate_app_pools {
-        let sub =
-            relay_app_outbox(horsies_pool, app_pool, log, notice_pump, codec, batch_limit).await?;
-        total.merge(sub);
-    }
-    Ok(total)
 }
 
 /// The apply path of a caller command kind.
@@ -891,7 +543,7 @@ async fn apply_command_inside_locked_tx(
                 poke_notices,
             })
         }
-        Err(send_err) => match classify_relay_apply_error(&send_err) {
+        Err(send_err) => match classify_relay_apply_error(send_err) {
             RelayApplyDisposition::TerminalRefusal(refusal) => {
                 log.log_script(&ROLLBACK_SAVEPOINT_RELAY_APPLY);
                 tx.rollback_to_savepoint(&ROLLBACK_SAVEPOINT_RELAY_APPLY, deadline)
@@ -907,7 +559,8 @@ async fn apply_command_inside_locked_tx(
                     answer_detail,
                 })
             }
-            RelayApplyDisposition::Transient => Ok(InnerTxApplyResult::Transient),
+            RelayApplyDisposition::RangeNotYetCovered => Ok(InnerTxApplyResult::Transient),
+            RelayApplyDisposition::Database(error) => Err(RelayError::Broker(error)),
         },
     }
 }
@@ -1074,7 +727,14 @@ async fn verify_rerun_source_in_tx(
     }
 }
 
-fn classify_relay_apply_error(err: &SendTaskError) -> RelayApplyDisposition {
+/// How the relay treats a task command that did not apply: a refusal that the
+/// command row stores, a range that is not covered yet, or a database failure
+/// for the pass's one rule. Pure.
+///
+/// Panics on `OutcomeUnknown`: the apply runs in the relay's own uncommitted
+/// transaction, so the send path never commits and never meets a lost commit
+/// reply.
+fn classify_relay_apply_error(err: SendTaskError) -> RelayApplyDisposition {
     match err {
         SendTaskError::KeyConflict {
             item_index,
@@ -1083,11 +743,11 @@ fn classify_relay_apply_error(err: &SendTaskError) -> RelayApplyDisposition {
             existing_end_kind,
             kept_until,
         } => RelayApplyDisposition::TerminalRefusal(CallRefusedAtApply::KeyConflict {
-            item_index: u32::try_from(*item_index).unwrap_or(0),
-            key_digest: *key_digest,
-            existing_task_run_id: *existing_task_run_id,
-            existing_end_kind: *existing_end_kind,
-            kept_until: *kept_until,
+            item_index: u32::try_from(item_index).unwrap_or(0),
+            key_digest,
+            existing_task_run_id,
+            existing_end_kind,
+            kept_until,
         }),
         SendTaskError::RunLimitFull {
             item_index,
@@ -1095,49 +755,73 @@ fn classify_relay_apply_error(err: &SendTaskError) -> RelayApplyDisposition {
             limit_key_digest,
             ..
         } => RelayApplyDisposition::TerminalRefusal(CallRefusedAtApply::RunLimitFull {
-            item_index: u32::try_from(*item_index).unwrap_or(0),
-            run_limit_id: *run_limit_id,
-            limit_key_digest: *limit_key_digest,
+            item_index: u32::try_from(item_index).unwrap_or(0),
+            run_limit_id,
+            limit_key_digest,
         }),
         SendTaskError::IdRangeNotOpen {
             item_index,
             retention_class_id,
             range_id: Some(rid),
         } => RelayApplyDisposition::TerminalRefusal(CallRefusedAtApply::IdRangeClosed {
-            item_index: u32::try_from(*item_index).unwrap_or(0),
-            retention_class_id: *retention_class_id,
-            range_id: *rid,
+            item_index: u32::try_from(item_index).unwrap_or(0),
+            retention_class_id,
+            range_id: rid,
         }),
+        // No range covers the id yet: partition maintenance creates it.
         SendTaskError::IdRangeNotOpen { range_id: None, .. } => {
-            // Partition coverage for this future timestamp has not been created
-            // yet: keep the command queued for a later relay pass.
-            RelayApplyDisposition::Transient
+            RelayApplyDisposition::RangeNotYetCovered
         }
         SendTaskError::TaskRunIdConflict { task_run_id } => {
             RelayApplyDisposition::TerminalRefusal(CallRefusedAtApply::TaskRunIdConflict {
-                task_run_id: *task_run_id,
+                task_run_id,
             })
         }
-        SendTaskError::OutcomeUnknown { .. } | SendTaskError::Broker(_) => {
-            RelayApplyDisposition::Transient
+        SendTaskError::Broker(error) => RelayApplyDisposition::Database(error),
+        SendTaskError::OutcomeUnknown { statement, source } => panic!(
+            "the relay's apply of a task command reported a lost commit reply of `{statement}` \
+             although it runs in the relay's uncommitted transaction: {source}"
+        ),
+        other @ (SendTaskError::Validation(_)
+        | SendTaskError::ClusterSettingsNotRegistered
+        | SendTaskError::ValueOverRegisteredLimit { .. }
+        | SendTaskError::BatchTooLarge { .. }
+        | SendTaskError::ClientClockSkewTooLarge { .. }
+        | SendTaskError::DueTimeOverMaximum { .. }
+        | SendTaskError::DeadlineNotAfterDueTime { .. }
+        | SendTaskError::RetentionClassNotRegistered { .. }
+        | SendTaskError::TaskNotRegistered { .. }
+        | SendTaskError::TaskNotQueued { .. }
+        | SendTaskError::QueueNotRegistered { .. }
+        | SendTaskError::QueueNotServedForTaskMode { .. }
+        | SendTaskError::RunLimitOfDefinitionDiffers { .. }) => send_refusal_by_code(&other),
+    }
+}
+
+/// The stored refusal of a deployment or invalid-call failure, by its closed
+/// code. Pure.
+///
+/// Panics when the failure has neither code: each of these variants has one,
+/// so a variant without one is a defect of the code tables.
+fn send_refusal_by_code(err: &SendTaskError) -> RelayApplyDisposition {
+    let item_index = item_index_of(err);
+    match (err.deploy_code(), err.invalid_call_code()) {
+        (Some(code), _) => {
+            RelayApplyDisposition::TerminalRefusal(CallRefusedAtApply::DeployRefused {
+                item_index,
+                code,
+            })
         }
-        other => {
-            if let Some(code) = other.deploy_code() {
-                return RelayApplyDisposition::TerminalRefusal(CallRefusedAtApply::DeployRefused {
-                    item_index: item_index_of(other),
-                    code,
-                });
-            }
-            if let Some(code) = other.invalid_call_code() {
-                return RelayApplyDisposition::TerminalRefusal(
-                    CallRefusedAtApply::InvalidCallRefused {
-                        item_index: item_index_of(other),
-                        code,
-                    },
-                );
-            }
-            RelayApplyDisposition::Transient
+        (None, Some(code)) => {
+            RelayApplyDisposition::TerminalRefusal(CallRefusedAtApply::InvalidCallRefused {
+                item_index,
+                code,
+            })
         }
+        (None, None) => panic!(
+            "the task send refusal `{err}` has neither a deployment code nor an invalid-call \
+             code, so the relay cannot store it"
+        ),
     }
 }
 
@@ -1164,10 +848,6 @@ fn item_index_of(err: &SendTaskError) -> u32 {
         | SendTaskError::Broker(_) => 0,
     };
     u32::try_from(idx).unwrap_or(0)
-}
-
-fn is_transient_relay_failure(err: &BrokerError) -> bool {
-    err.is_retryable()
 }
 
 // Keep RowDecodeError cleanly imported if callers match on RelayError::Broker.
@@ -1721,10 +1401,10 @@ mod tests {
             CallAnswerOutcome::NotYetApplied
         );
 
-        // Pass 2 drains row 3 via relay_all_sources.
-        let pass2 = relay_all_sources(
+        // Pass 2 drains row 3.
+        let pass2 = relay_app_outbox(
             &fx.core,
-            &[&app_pool],
+            &app_pool,
             StatementLog::Off,
             None,
             None,

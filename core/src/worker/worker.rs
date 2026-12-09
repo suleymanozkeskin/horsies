@@ -51,6 +51,7 @@ use crate::worker::recovery::{
     run_reaper_pass, OwnerDeathTracker, ReaperPassError, ReaperPassOptions, ReaperPassReport,
     ReaperRelayInputs, TaskEndDeadWorkerReleaser,
 };
+use crate::worker::relay::AppOutboxPools;
 use crate::worker::retry::{evaluate_retry_config, RetryConfigDecision};
 use crate::workflow_engine::wake_up::{
     keep_wake_up_for_fresh_confirmation, reconcile_worker_claimed_wake_ups,
@@ -189,6 +190,8 @@ pub struct WorkerCoordinator {
     log: StatementLog,
     codec: Option<Arc<dyn ValueCodec>>,
     notice_pump: Option<Arc<OpenPools>>,
+    /// The relay pools of the app's separate app databases; closed at shutdown.
+    app_outboxes: AppOutboxPools,
     routes: Vec<ClaimRouteInput>,
     isolated_routes: HashMap<i16, i32>,
     registered_bodies: RegisteredTaskBodies,
@@ -212,13 +215,16 @@ pub struct WorkerCoordinator {
 
 impl WorkerCoordinator {
     /// Creates a new [`WorkerCoordinator`] backed by a unified 64-item
-    /// [`FinalizeBatcher`] and [`TaskEndDeadWorkerReleaser`].
+    /// [`FinalizeBatcher`] and [`TaskEndDeadWorkerReleaser`]. The coordinator
+    /// owns `app_outboxes`: each recovery turn relays their outboxes, and
+    /// [`WorkerCoordinator::shutdown`] closes them.
     pub fn new(
         main_pool: Arc<CorePool>,
         session_pool: Arc<CorePool>,
         log: StatementLog,
         codec: Option<Arc<dyn ValueCodec>>,
         notice_pump: Option<Arc<OpenPools>>,
+        app_outboxes: AppOutboxPools,
         config: WorkerCoordinatorConfig,
     ) -> Self {
         let regains = LockRegains::new();
@@ -244,6 +250,7 @@ impl WorkerCoordinator {
             log,
             codec,
             notice_pump,
+            app_outboxes,
             routes: config.routes,
             isolated_routes: config.isolated_routes,
             registered_bodies: config.registered_bodies,
@@ -1008,6 +1015,7 @@ impl WorkerCoordinator {
             Some(&self.releaser),
             ReaperRelayInputs {
                 codec: self.codec.as_deref(),
+                app_outboxes: &self.app_outboxes,
             },
         )
         .await?;
@@ -1023,9 +1031,13 @@ impl WorkerCoordinator {
         Ok(report)
     }
 
-    /// Gracefully drains and closes the unified end batcher.
+    /// Gracefully drains and closes the unified end batcher, then closes the
+    /// relay pools of the separate app databases: a later checkout on them
+    /// fails with `PoolClosed`.
     pub async fn shutdown(&self) -> CloseReport {
-        self.batcher.close(FINALIZE_BATCH_CLOSE_TIMEOUT).await
+        let closed = self.batcher.close(FINALIZE_BATCH_CLOSE_TIMEOUT).await;
+        self.app_outboxes.close();
+        closed
     }
 
     async fn submit_checked(
@@ -1133,6 +1145,7 @@ mod tests {
             StatementLog::Off,
             None,
             None,
+            AppOutboxPools::none(),
             WorkerCoordinatorConfig {
                 worker_id: fx.ids.worker_id,
                 routes: vec![
@@ -1514,6 +1527,7 @@ mod tests {
             StatementLog::Off,
             None,
             None,
+            AppOutboxPools::none(),
             WorkerCoordinatorConfig {
                 worker_id: ids.worker_id,
                 routes: Vec::new(),

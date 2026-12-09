@@ -9,7 +9,7 @@ pub mod graph_runtime;
 pub mod hooks;
 pub mod lifecycle;
 #[cfg(test)]
-mod port_tests;
+pub(crate) mod port_tests;
 pub mod quarantine;
 pub mod query;
 pub mod signals;

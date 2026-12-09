@@ -137,6 +137,8 @@ pub enum PoolRole {
     WorkerProfile,
     /// The fenced runner heartbeat, on its own connection.
     RunnerHeartbeat,
+    /// A worker's relay of the outbox of one separate app database.
+    AppOutboxRelay,
 }
 
 impl PoolRole {
@@ -146,6 +148,7 @@ impl PoolRole {
             PoolRole::Session => "session",
             PoolRole::WorkerProfile => "worker profile",
             PoolRole::RunnerHeartbeat => "runner heartbeat",
+            PoolRole::AppOutboxRelay => "app outbox relay",
         }
     }
 }

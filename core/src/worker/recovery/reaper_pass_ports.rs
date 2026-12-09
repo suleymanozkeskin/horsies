@@ -1013,7 +1013,10 @@ async fn a_reaper_pass_tells_each_expired_and_cancelled_row_once() {
             std::time::Duration::from_secs(3_600),
         ),
         &watched.telemetry,
-        ReaperRelayInputs { codec: None },
+        ReaperRelayInputs {
+            codec: None,
+            app_outboxes: &crate::worker::relay::AppOutboxPools::none(),
+        },
     )
     .await;
 
@@ -1055,7 +1058,10 @@ async fn reaper_pass_with_coverage_due(pool: &TestPool, health: &ReaperHealth) {
             std::time::Duration::from_secs(3_600),
         ),
         &WorkerTelemetry::Off,
-        ReaperRelayInputs { codec: None },
+        ReaperRelayInputs {
+            codec: None,
+            app_outboxes: &crate::worker::relay::AppOutboxPools::none(),
+        },
     )
     .await;
 }
@@ -1148,7 +1154,10 @@ async fn reaper_pass_with_coverage_due_counting(
             std::time::Duration::from_secs(3_600),
         ),
         &WorkerTelemetry::Off,
-        ReaperRelayInputs { codec: None },
+        ReaperRelayInputs {
+            codec: None,
+            app_outboxes: &crate::worker::relay::AppOutboxPools::none(),
+        },
     )
     .await;
 }
@@ -1241,7 +1250,10 @@ async fn reaper_pass_with_coverage_not_due(pool: &TestPool, health: &ReaperHealt
             Duration::from_secs(3_600),
         ),
         &WorkerTelemetry::Off,
-        ReaperRelayInputs { codec: None },
+        ReaperRelayInputs {
+            codec: None,
+            app_outboxes: &crate::worker::relay::AppOutboxPools::none(),
+        },
     )
     .await;
 }

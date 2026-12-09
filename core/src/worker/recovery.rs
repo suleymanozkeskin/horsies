@@ -40,7 +40,10 @@ use crate::core::task::options::RetryConfig;
 use crate::core::value_codec::ValueCodec;
 use crate::db::{CheckoutClass, CorePool, ParameterType, TypedStatement};
 use crate::log_targets::STALE_RUNNING_PASS;
-use crate::worker::relay::{relay_same_db_commands, RelayError, RelayPassReport};
+use crate::worker::relay::{
+    log_relay_failures, relay_app_databases, relay_same_db_commands, AppDatabaseRelayReport,
+    AppOutboxPools, RelayError, RelayPassReport, RelaySource,
+};
 use crate::worker::retry::{
     admit_retry, evaluate_retry_config, read_stored_options, RetryAdmission, RetryConfigDecision,
     RECLAIM_FLOOR,
@@ -593,7 +596,9 @@ pub struct ReaperPassOptions {
     pub run_grow_pass: bool,
     pub grow_batch: usize,
     pub run_partition_maintenance: bool,
-    pub run_same_db_relay: bool,
+    /// The bounded relay of the held commands of the horsies database and of
+    /// the outbox of each separate app database.
+    pub run_relay: bool,
     pub relay_batch: usize,
     pub run_change_waiter_pass: bool,
     pub coverage: CoverageOptions,
@@ -620,7 +625,7 @@ impl Default for ReaperPassOptions {
             run_grow_pass: true,
             grow_batch: DEFAULT_GROW_BATCH,
             run_partition_maintenance: true,
-            run_same_db_relay: true,
+            run_relay: true,
             relay_batch: RELAY_BATCH,
             run_change_waiter_pass: true,
             coverage: CoverageOptions::default(),
@@ -632,7 +637,7 @@ impl Default for ReaperPassOptions {
 }
 
 /// Combined outcome of [`run_reaper_pass`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct ReaperPassReport {
     pub declared_dead: Vec<DeadWorkerDeclared>,
     pub reaped: ReapWorkersReport,
@@ -645,6 +650,9 @@ pub struct ReaperPassReport {
     pub partition_maintenance: Option<MaintenancePassReport>,
     pub operational_sweep: OperationalSweepReport,
     pub relay: Option<RelayPassReport>,
+    /// One report per separate app database, in name order; empty when the
+    /// relay is off or the app declares none.
+    pub app_database_relays: Vec<AppDatabaseRelayReport>,
     pub change_waiter_pass: Option<ChangeWaiterPassReport>,
 }
 
@@ -665,6 +673,8 @@ pub struct ReaperRelayInputs<'a> {
     /// The app's value codec: the relay decodes a held signal's values from
     /// the call's synthetic root and encodes them for the receiving run.
     pub codec: Option<&'a dyn ValueCodec>,
+    /// The relay pools of the app's separate app databases.
+    pub app_outboxes: &'a AppOutboxPools,
 }
 
 /// Executes one complete reaper pass combining:
@@ -678,7 +688,10 @@ pub struct ReaperRelayInputs<'a> {
 /// 6. Run-limit grow pass (`run_grow_pass`)
 /// 7. Partition maintenance (`run_partition_maintenance_pass`) when enabled
 /// 8. Operational table retention sweeps ([`sweep_operational_tables`])
-/// 9. Bounded same-DB held caller-command relay ([`relay_same_db_commands`]) when enabled
+/// 9. Bounded relay when enabled: the held caller commands of the horsies
+///    database ([`relay_same_db_commands`]), then the outbox of each separate
+///    app database ([`relay_app_databases`]; a database's failure is its own
+///    outcome and never fails the pass)
 /// 10. One bounded change-waiter pass ([`run_change_waiter_pass`]) when enabled
 #[allow(clippy::too_many_arguments)]
 pub async fn run_reaper_pass(
@@ -747,19 +760,31 @@ pub async fn run_reaper_pass(
     };
     let operational_sweep =
         sweep_operational_tables(main_pool, log, options.operational_sweep_batch).await?;
-    let relay = if options.run_same_db_relay {
-        Some(
-            relay_same_db_commands(
-                main_pool,
-                log,
-                None,
-                relay_inputs.codec,
-                options.relay_batch,
-            )
-            .await?,
+    let relay = if options.run_relay {
+        let report = relay_same_db_commands(
+            main_pool,
+            log,
+            None,
+            relay_inputs.codec,
+            options.relay_batch,
         )
+        .await?;
+        log_relay_failures(RelaySource::HorsiesDatabase, &report);
+        Some(report)
     } else {
         None
+    };
+    let app_database_relays = if options.run_relay {
+        relay_app_databases(
+            main_pool,
+            relay_inputs.app_outboxes,
+            log,
+            relay_inputs.codec,
+            options.relay_batch,
+        )
+        .await
+    } else {
+        Vec::new()
     };
     let change_waiter_pass = if options.run_change_waiter_pass {
         Some(run_change_waiter_pass(main_pool, log).await?)
@@ -779,6 +804,7 @@ pub async fn run_reaper_pass(
         partition_maintenance,
         operational_sweep,
         relay,
+        app_database_relays,
         change_waiter_pass,
     })
 }
@@ -935,7 +961,7 @@ mod dead_worker_releaser_tests {
         let t0 = Instant::now();
         let opts = ReaperPassOptions {
             run_partition_maintenance: false,
-            run_same_db_relay: false,
+            run_relay: false,
             ..Default::default()
         };
 
@@ -949,7 +975,10 @@ mod dead_worker_releaser_tests {
             Some(fx.ids.worker_id),
             &opts,
             None,
-            ReaperRelayInputs { codec: None },
+            ReaperRelayInputs {
+                codec: None,
+                app_outboxes: &AppOutboxPools::none(),
+            },
         )
         .await
         .unwrap();
@@ -965,7 +994,10 @@ mod dead_worker_releaser_tests {
             Some(fx.ids.worker_id),
             &opts,
             None,
-            ReaperRelayInputs { codec: None },
+            ReaperRelayInputs {
+                codec: None,
+                app_outboxes: &AppOutboxPools::none(),
+            },
         )
         .await
         .unwrap();
@@ -1214,7 +1246,7 @@ mod dead_worker_releaser_tests {
         let t0 = Instant::now();
         let mut opts = ReaperPassOptions {
             run_partition_maintenance: false,
-            run_same_db_relay: false,
+            run_relay: false,
             ..ReaperPassOptions::default()
         };
         opts.reap.max_entries_per_step = 1;
@@ -1228,7 +1260,10 @@ mod dead_worker_releaser_tests {
             Some(peer.worker_id),
             &opts,
             None,
-            ReaperRelayInputs { codec: None },
+            ReaperRelayInputs {
+                codec: None,
+                app_outboxes: &AppOutboxPools::none(),
+            },
         )
         .await
         .unwrap();
@@ -1242,7 +1277,10 @@ mod dead_worker_releaser_tests {
             Some(peer.worker_id),
             &opts,
             None,
-            ReaperRelayInputs { codec: None },
+            ReaperRelayInputs {
+                codec: None,
+                app_outboxes: &AppOutboxPools::none(),
+            },
         )
         .await
         .unwrap();
@@ -1263,7 +1301,10 @@ mod dead_worker_releaser_tests {
             Some(peer.worker_id),
             &opts,
             None,
-            ReaperRelayInputs { codec: None },
+            ReaperRelayInputs {
+                codec: None,
+                app_outboxes: &AppOutboxPools::none(),
+            },
         )
         .await
         .unwrap();

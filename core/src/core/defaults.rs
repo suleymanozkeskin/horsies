@@ -171,6 +171,12 @@ pub const GROW_BATCH: usize = 64;
 /// Maximum caller commands or app-DB outbox rows relayed per bounded pass.
 pub const RELAY_BATCH: usize = 64;
 
+/// Connections of the relay pool of one separate app database on a worker.
+/// The relay holds at most one connection to an app database at a time: it
+/// reads the outbox batch, then deletes each relayed row, one statement after
+/// the other.
+pub const APP_OUTBOX_RELAY_CONNECTIONS: u32 = 1;
+
 /// Owed-notice channel notifying workers that a held caller command is queued.
 pub const RELAY_NOTICE_CHANNEL: &str = "horsies_relay";
 

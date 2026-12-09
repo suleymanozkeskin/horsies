@@ -294,7 +294,9 @@ pub use crate::worker::probation::{
     ProbationVerdict, RecordedIncident, TaskProbationState, MAX_INCIDENT_SUSPECTS,
     MIN_INCIDENT_SUSPECTS,
 };
-pub use crate::worker::relay::{AppOutboxRow, OutboxApplyOutcome, RelayError, RelayPassReport};
+pub use crate::worker::relay::{
+    AppOutboxRow, OutboxApplyOutcome, RelayError, RelayFailedStep, RelayFailure, RelayPassReport,
+};
 pub use crate::worker::scheduler::service::{
     SchedulerConfig, SchedulerConfigError, SchedulerService, SchedulerStop, SchedulerTickFailure,
     SchedulerTickReport, DEFAULT_MAX_SCHEDULES_PER_TICK, MAX_CHECK_INTERVAL_SECONDS,

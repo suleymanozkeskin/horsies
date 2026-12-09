@@ -40,6 +40,7 @@ use tokio_util::task::{task_tracker::TaskTrackerToken, TaskTracker};
 use crate::broker::owed_notices::{
     drain_run, log_drain_run_end, NoticePump, PumpPool, RunDeadline, WatchStart,
 };
+use crate::core::defaults::APP_OUTBOX_RELAY_CONNECTIONS;
 use crate::core::history::rerun::caller::CallerTransactionId;
 use crate::core::PostgresConfig;
 use crate::db::{
@@ -646,6 +647,47 @@ fn connection_age(recycle: PoolRecycle) -> ConnectionAge {
             ConnectionAge::ReplaceAfter(Duration::from_secs(u64::from(seconds.get())))
         }
     }
+}
+
+/// The relay pool of one separate app database at `url`, for a worker:
+/// [`APP_OUTBOX_RELAY_CONNECTIONS`] connection with no reserve; unnamed
+/// statements only, because the app database may sit behind a transaction
+/// pooler that the worker's config does not describe; the checkout wait, the
+/// idle ping, the recycle age and the socket settings of the worker's
+/// `config` (never its URLs); and the worker's `loops`, so each unit of the
+/// relay has the deadline of the other units of the worker parent. Connects to
+/// nothing until the first checkout.
+///
+/// Errors: [`PoolSettingsError`] for a URL that the statement layer refuses, or
+/// TLS files, a password file or a user name that cannot be read; nothing was
+/// built.
+pub(crate) fn app_outbox_relay_pool(
+    url: &str,
+    config: &PostgresConfig,
+    loops: LoopWork,
+    environment: &ConnectionEnvironment,
+) -> Result<CorePool, PoolSettingsError> {
+    let role = PoolRole::AppOutboxRelay;
+    let plan = PoolPlan {
+        role,
+        sizing: PoolSizing::new(APP_OUTBOX_RELAY_CONNECTIONS, Reserve::NoReserve)
+            .map_err(|cause| PoolSettingsError::Sizing { role, cause })?,
+        checkout_wait: Duration::from_secs(u64::from(config.pool_timeout_seconds)),
+        idle_ping: match config.pool_pre_ping {
+            true => IdlePing::AfterIdle(DEFAULT_IDLE_PING_AFTER),
+            false => IdlePing::Off,
+        },
+        max_age: connection_age(config.pool_recycle),
+        protocol: StatementProtocol::UnnamedOnly,
+    };
+    let pool = open_pool(
+        url,
+        plan,
+        environment,
+        &config.socket_settings(),
+        ConnectPurpose::Writes,
+    )?;
+    Ok(pool.with_loop_work(loops))
 }
 
 /// Parses one URL, loads its connection plan with `socket` for connections

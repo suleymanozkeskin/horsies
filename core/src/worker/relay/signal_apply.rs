@@ -13,8 +13,10 @@
 //!    also releases the advisory locks taken after it, and tries again, at
 //!    most `SIGNAL_OR_START_TRIES` times; then the command stays queued.
 //!
-//! A retryable database failure leaves the command queued; any other failure
-//! of the database layer ends the pass with its error.
+//! A failure of the database layer returns to the relay pass, which applies
+//! one rule to every caller command kind: a retryable failure leaves the
+//! command queued and stops the pass; any other failure leaves it queued and
+//! is reported while the pass goes on.
 
 #![deny(
     clippy::too_many_lines,
@@ -82,8 +84,8 @@ enum ApplyDisposition {
     },
     /// The run refused the call: roll back to the savepoint and store the refusal.
     Refused(CallRefusedAtApply),
-    /// The command stays queued for a later pass (a retryable failure, or a
-    /// key that moved in every try).
+    /// The command stays queued for a later pass with no failure: a key that
+    /// moved in every try, or a new run id that no partition range covers yet.
     StaysQueued,
 }
 
@@ -283,7 +285,7 @@ async fn apply_signal(
     let locked =
         lock_run_exclusive_in(tx, apply.log, receiver.workflow_run_id, apply.deadline).await;
     if let Err(error) = locked {
-        return broker_disposition(error);
+        return database_failure(error);
     }
     let outcome =
         apply_signal_locked_in_tx(tx, apply.log, apply.codec, prepared, apply.deadline).await;
@@ -372,13 +374,9 @@ fn absence_refusal(target_id: Uuid, reason: WorkflowAbsenceReason) -> CallRefuse
     }
 }
 
-/// A retryable database failure leaves the command queued; any other ends the pass.
-fn broker_disposition(error: BrokerError) -> Result<ApplyDisposition, RelayError> {
-    if error.is_retryable() {
-        Ok(ApplyDisposition::StaysQueued)
-    } else {
-        Err(RelayError::Broker(error))
-    }
+/// A failure of the database layer returns to the relay pass for its one rule.
+fn database_failure(error: BrokerError) -> Result<ApplyDisposition, RelayError> {
+    Err(RelayError::Broker(error))
 }
 
 /// A failure of the locked signal path. The path does not commit and answers
@@ -395,7 +393,7 @@ fn signal_failure(
                 code: DeployCode::ClusterSettingsNotRegistered,
             },
         )),
-        SignalSendError::Broker(error) => broker_disposition(error),
+        SignalSendError::Broker(error) => database_failure(error),
         defect @ (SignalSendError::Refused(_)
         | SignalSendError::Absent(_)
         | SignalSendError::OutcomeUnknown { .. }) => panic!(
@@ -501,11 +499,12 @@ fn signal_or_start_failure(
         SignalOrStartError::Start(
             crate::workflow_engine::start_statement::StartWorkflowError::Broker(error),
         )
-        | SignalOrStartError::Broker(error) => broker_disposition(error),
-        SignalOrStartError::Start(start) => Ok(match classify_start_failure(start) {
-            StartApplyFailure::Refused(refusal) => ApplyDisposition::Refused(refusal),
-            StartApplyFailure::Transient => ApplyDisposition::StaysQueued,
-        }),
+        | SignalOrStartError::Broker(error) => database_failure(error),
+        SignalOrStartError::Start(start) => match classify_start_failure(start) {
+            StartApplyFailure::Refused(refusal) => Ok(ApplyDisposition::Refused(refusal)),
+            StartApplyFailure::RangeNotYetCovered => Ok(ApplyDisposition::StaysQueued),
+            StartApplyFailure::Database(error) => database_failure(error),
+        },
         SignalOrStartError::Signal(signal) => signal_failure(command_id, signal),
         defect @ (SignalOrStartError::Refused(_)
         | SignalOrStartError::KeyRequired
