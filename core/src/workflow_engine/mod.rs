@@ -1,19 +1,20 @@
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
 // Deferred to subsequent workflow-engine milestones
-// pub mod args_merge;
 // pub mod lifecycle;
-// pub(crate) mod steps;
-// #[cfg(test)]
-// mod port_tests;
 
+pub mod args_merge;
 pub mod engine;
 pub mod error;
+pub mod graph_runtime;
+#[cfg(test)]
+mod port_tests;
 pub mod query;
 pub mod spec_data;
 pub mod start;
 pub(crate) mod start_fingerprint;
 pub(crate) mod start_statement;
+pub mod steps;
 pub mod wake_up;
 
 pub use error::WorkflowError;

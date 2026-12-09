@@ -198,6 +198,30 @@ pub(crate) async fn query_unnamed_in(
         .await
 }
 
+/// Runs a leaf-targeted unnamed DML statement inside `transaction` within `deadline`.
+/// Use [`query_unnamed_in`] with a `RETURNING` clause whenever affected-row presence is needed.
+pub(crate) async fn execute_unnamed_in(
+    transaction: &mut Transaction<'_>,
+    log: StatementLog,
+    name: &'static str,
+    sql: &str,
+    parameter_types: &[ParameterType],
+    values: &[&(dyn ToSql + Sync)],
+    deadline: WorkDeadline,
+) -> Result<(), StatementFailure> {
+    let _ = query_unnamed_in(
+        transaction,
+        log,
+        name,
+        sql,
+        parameter_types,
+        values,
+        deadline,
+    )
+    .await?;
+    Ok(())
+}
+
 /// Runs a leaf-targeted unnamed query on `connection` within `deadline`.
 pub(crate) async fn query_unnamed_on(
     connection: &mut PooledConnection,

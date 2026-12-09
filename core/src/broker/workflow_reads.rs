@@ -49,6 +49,8 @@ use crate::db::{
     CorePool, IsolationLevel, ParameterType, PooledConnection, Row, SqlScript, Transaction,
     TypedStatement, WorkDeadline,
 };
+use crate::workflow_engine::args_merge::{decode_step_error_envelope, is_step_error_envelope};
+use crate::workflow_engine::graph_runtime::{load_graph_shape_in, DecodedGraphShape};
 
 const WORKFLOW_LIST_CURSOR_VERSION: u8 = 1;
 const WORKFLOW_LIST_CURSOR_LIST_TAG: u8 = 4;
@@ -278,12 +280,205 @@ pub struct WorkflowRunRecord {
     pub wake_up_placement: i16,
 }
 
+/// Decoded structured failure details from a failed workflow run's stored error envelope.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkflowRunFailureRead {
+    pub code: String,
+    pub message: Option<String>,
+    pub data: Option<DecodedValue>,
+}
+
 /// Complete detail read for a single workflow run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkflowRunDetail {
     pub run: WorkflowRunRecord,
     pub live_wake_up: Option<LiveWakeUpFacts>,
+    /// Decoded output payload for completed runs (or raw codec-framed error
+    /// payload when no structured error envelope is stored). Always `None` on
+    /// failed runs carrying a structured error envelope.
     pub result_or_error: Option<DecodedValue>,
+    /// Decoded structured error envelope when the run failed with one.
+    pub failure: Option<WorkflowRunFailureRead>,
+}
+
+/// Selector for reading a single step of a workflow run.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum StepSelector {
+    /// Zero-based step index (`horsies_workflow_run_steps.step_seq`).
+    BySeq(i32),
+    /// Graph node identifier resolved via the run's persisted canonical shape.
+    ByNodeId(String),
+}
+
+/// Stored lifecycle state of one workflow step (`horsies_workflow_run_steps.state`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(i16)]
+pub enum WorkflowStepState {
+    Pending = 1,
+    Ready = 2,
+    Started = 3,
+    Succeeded = 4,
+    Failed = 5,
+    Skipped = 6,
+    Cancelled = 7,
+    Released = 8,
+}
+
+impl WorkflowStepState {
+    pub const fn from_db_code(code: i16) -> Option<Self> {
+        match code {
+            1 => Some(Self::Pending),
+            2 => Some(Self::Ready),
+            3 => Some(Self::Started),
+            4 => Some(Self::Succeeded),
+            5 => Some(Self::Failed),
+            6 => Some(Self::Skipped),
+            7 => Some(Self::Cancelled),
+            8 => Some(Self::Released),
+            _ => None,
+        }
+    }
+
+    pub const fn is_terminal(self) -> bool {
+        matches!(
+            self,
+            Self::Succeeded | Self::Failed | Self::Skipped | Self::Cancelled | Self::Released
+        )
+    }
+}
+
+/// Stored step kind (`horsies_workflow_run_steps.kind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(i16)]
+pub enum WorkflowStepKind {
+    QueuedTask = 1,
+    InlineTask = 2,
+    DatabaseTask = 3,
+    ChildWorkflow = 4,
+    Sleep = 5,
+    SignalWait = 6,
+    RecordedCommand = 7,
+    PublishedValue = 8,
+    RecordedValue = 9,
+    SignalReply = 10,
+    RecordedRead = 11,
+    SignalOrStart = 12,
+    WaitForFirst = 13,
+    WaitForAll = 14,
+    StopSteps = 15,
+    Signal = 16,
+    Join = 17,
+    Send = 18,
+    Start = 19,
+}
+
+impl WorkflowStepKind {
+    pub const fn from_db_code(code: i16) -> Option<Self> {
+        match code {
+            1 => Some(Self::QueuedTask),
+            2 => Some(Self::InlineTask),
+            3 => Some(Self::DatabaseTask),
+            4 => Some(Self::ChildWorkflow),
+            5 => Some(Self::Sleep),
+            6 => Some(Self::SignalWait),
+            7 => Some(Self::RecordedCommand),
+            8 => Some(Self::PublishedValue),
+            9 => Some(Self::RecordedValue),
+            10 => Some(Self::SignalReply),
+            11 => Some(Self::RecordedRead),
+            12 => Some(Self::SignalOrStart),
+            13 => Some(Self::WaitForFirst),
+            14 => Some(Self::WaitForAll),
+            15 => Some(Self::StopSteps),
+            16 => Some(Self::Signal),
+            17 => Some(Self::Join),
+            18 => Some(Self::Send),
+            19 => Some(Self::Start),
+            _ => None,
+        }
+    }
+}
+
+/// Decoded terminal outcome recorded in `horsies_workflow_run_step_outcomes_<leaf>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkflowStepOutcomeRead {
+    /// Step succeeded with a stored output value.
+    Succeeded { value: DecodedValue },
+    /// Step failed with a registered error code and optional message/data.
+    Failed {
+        code: String,
+        message: Option<String>,
+        data: Option<DecodedValue>,
+        error_code_id: i32,
+    },
+    /// Signal-wait step resolved by a stored signal row.
+    SignalConsumed {
+        signal_seq: i64,
+        payload: Option<DecodedValue>,
+    },
+}
+
+/// Complete step record read from `horsies_workflow_run_steps_<leaf>` and its
+/// optional outcome row in `horsies_workflow_run_step_outcomes_<leaf>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkflowStepRecord {
+    pub workflow_run_id: Uuid,
+    pub step_seq: i32,
+    pub node_id: Option<String>,
+    pub kind: WorkflowStepKind,
+    pub state: WorkflowStepState,
+    pub task_run_id: Option<Uuid>,
+    pub child_workflow_run_id: Option<Uuid>,
+    pub due_at: Option<DateTime<Utc>>,
+    pub started_at: Option<DateTime<Utc>>,
+    pub ended_at: Option<DateTime<Utc>>,
+    pub ended_rank: Option<i32>,
+    pub remaining_dependencies: Option<i16>,
+    pub succeeded_dependencies: Option<i16>,
+    pub failed_dependencies: Option<i16>,
+    pub outcome: Option<WorkflowStepOutcomeRead>,
+}
+
+/// Outcome of reading a single step of a workflow run.
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkflowStepReadOutcome {
+    /// Step found and decoded.
+    Found(WorkflowStepRecord),
+    /// Durable workflow run exists, but the requested step sequence has not been
+    /// recorded yet.
+    StepNotRecordedYet,
+    /// Graph run has been built, but no node matches the requested selector (or
+    /// `ByNodeId` was requested against a non-graph run).
+    StepNotInGraph,
+    /// Graph run is still in `build_stage = 2` (awaiting its first wake-up build).
+    GraphNotBuiltYet,
+    /// Workflow run itself is absent or dropped by retention.
+    Absent(WorkflowAbsenceReason),
+}
+
+/// Outcome of reading all steps of a workflow run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkflowStepsReadOutcome {
+    /// All stored step rows in ascending `step_seq` order.
+    Found(Vec<WorkflowStepRecord>),
+    /// Graph run is still in `build_stage = 2` (awaiting its first wake-up build).
+    GraphNotBuiltYet,
+    /// Workflow run itself is absent or dropped by retention.
+    Absent(WorkflowAbsenceReason),
+}
+
+/// Outcome of reading a graph workflow run's canonical persisted shape.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GraphShapeReadOutcome {
+    /// Persisted canonical shape found and decoded.
+    Found(DecodedGraphShape),
+    /// Graph run is still in `build_stage = 2` (awaiting its first wake-up build).
+    GraphNotBuiltYet,
+    /// Run exists, but is a durable function workflow rather than a graph.
+    NotAGraphWorkflow,
+    /// Workflow run itself is absent or dropped by retention.
+    Absent(WorkflowAbsenceReason),
 }
 
 /// Decoded input payload for a workflow run.
@@ -575,6 +770,80 @@ pub(crate) fn build_workflow_run_events_by_id_sql(leaf_name: &str) -> String {
     )
 }
 
+/// Builds the leaf-named metadata probe on `horsies_workflow_runs_<leaf>` used
+/// by step and shape reads. Names both PK columns `(id, retention_class_id)`.
+pub(crate) fn build_workflow_run_step_header_sql(leaf_name: &str) -> String {
+    format!(
+        "SELECT \
+             w.id, w.root_workflow_run_id, w.retention_class_id, \
+             w.form, w.build_stage, w.shape_id \
+         FROM {leaf_name} w \
+         WHERE w.id = $1 AND w.retention_class_id = $2"
+    )
+}
+
+/// Builds the leaf-named single-step query on `horsies_workflow_run_steps_<leaf>`
+/// joined with `horsies_workflow_run_step_outcomes_<leaf>`. Names every PK column
+/// `(workflow_run_id, step_seq, retention_class_id)` on both leaves.
+pub(crate) fn build_workflow_step_by_seq_sql(steps_leaf: &str, outcomes_leaf: &str) -> String {
+    format!(
+        "SELECT \
+             s.workflow_run_id, s.step_seq, s.kind, s.state, \
+             s.task_run_id, s.child_workflow_run_id, \
+             s.due_at, s.started_at, s.ended_at, s.ended_rank, \
+             s.remaining_dependencies, s.succeeded_dependencies, s.failed_dependencies, \
+             o.outcome_kind, o.error_code_id, o.signal_seq, o.envelope, \
+             ec.code AS error_code \
+         FROM {steps_leaf} s \
+         LEFT JOIN {outcomes_leaf} o \
+           ON o.workflow_run_id = s.workflow_run_id \
+          AND o.step_seq = s.step_seq \
+          AND o.retention_class_id = s.retention_class_id \
+         LEFT JOIN horsies_error_codes ec \
+           ON ec.error_code_id = o.error_code_id \
+         WHERE s.workflow_run_id = $1 \
+           AND s.step_seq = $2 \
+           AND s.retention_class_id = $3"
+    )
+}
+
+/// Builds the leaf-named all-steps query on `horsies_workflow_run_steps_<leaf>`
+/// joined with `horsies_workflow_run_step_outcomes_<leaf>`. Names both partition
+/// PK columns `(workflow_run_id, retention_class_id)` on both leaves.
+pub(crate) fn build_workflow_steps_by_run_sql(steps_leaf: &str, outcomes_leaf: &str) -> String {
+    format!(
+        "SELECT \
+             s.workflow_run_id, s.step_seq, s.kind, s.state, \
+             s.task_run_id, s.child_workflow_run_id, \
+             s.due_at, s.started_at, s.ended_at, s.ended_rank, \
+             s.remaining_dependencies, s.succeeded_dependencies, s.failed_dependencies, \
+             o.outcome_kind, o.error_code_id, o.signal_seq, o.envelope, \
+             ec.code AS error_code \
+         FROM {steps_leaf} s \
+         LEFT JOIN {outcomes_leaf} o \
+           ON o.workflow_run_id = s.workflow_run_id \
+          AND o.step_seq = s.step_seq \
+          AND o.retention_class_id = s.retention_class_id \
+         LEFT JOIN horsies_error_codes ec \
+           ON ec.error_code_id = o.error_code_id \
+         WHERE s.workflow_run_id = $1 \
+           AND s.retention_class_id = $2 \
+         ORDER BY s.step_seq ASC"
+    )
+}
+
+/// Builds the leaf-named signal payload query on `horsies_workflow_run_signals_<leaf>`.
+/// Names all three PK columns `(workflow_run_id, signal_seq, retention_class_id)`.
+pub(crate) fn build_workflow_signal_payload_sql(signals_leaf: &str) -> String {
+    format!(
+        "SELECT payload \
+         FROM {signals_leaf} \
+         WHERE workflow_run_id = $1 \
+           AND signal_seq = $2 \
+           AND retention_class_id = $3"
+    )
+}
+
 // ---------------------------------------------------------------------------
 // Public read entry points
 // ---------------------------------------------------------------------------
@@ -655,8 +924,31 @@ pub async fn read_workflow_run(
 
     let live_wake_up = live_row.map(|(_, facts)| facts);
     let (run, raw_outcome) = decode_workflow_run_row(&run_row, live_wake_up.as_ref())?;
-    let result_or_error = match raw_outcome {
-        None => None,
+    let (result_or_error, failure) = match raw_outcome {
+        None => (None, None),
+        Some(bytes) if is_step_error_envelope(&bytes) => {
+            let env = decode_step_error_envelope(&bytes).map_err(|err| {
+                BrokerError::RowDecode(RowDecodeError::Shape {
+                    statement: "workflow_reads_by_id",
+                    reason: format!("malformed workflow error envelope: {err}"),
+                })
+            })?;
+            let decoded_data = match env.data_stored {
+                None => None,
+                Some(raw_data) => {
+                    let ctx = CodecContext::new(CodecRole::ErrorData, run.root_workflow_run_id);
+                    Some(decode_value_with_erasure(codec, &raw_data, &ctx)?)
+                }
+            };
+            (
+                None,
+                Some(WorkflowRunFailureRead {
+                    code: env.code,
+                    message: env.message,
+                    data: decoded_data,
+                }),
+            )
+        }
         Some(bytes) => {
             let role = match run.state {
                 WorkflowRunState::Failed => CodecRole::ErrorData,
@@ -668,7 +960,7 @@ pub async fn read_workflow_run(
                 _ => CodecRole::Output,
             };
             let ctx = CodecContext::new(role, run.root_workflow_run_id);
-            Some(decode_value_with_erasure(codec, &bytes, &ctx)?)
+            (Some(decode_value_with_erasure(codec, &bytes, &ctx)?), None)
         }
     };
 
@@ -676,6 +968,7 @@ pub async fn read_workflow_run(
         run,
         live_wake_up,
         result_or_error,
+        failure,
     }))
 }
 
@@ -866,6 +1159,484 @@ pub async fn read_workflow_run_events(
 
     roll_back(tx, deadline).await?;
     Ok(WorkflowReadOutcome::Found(events))
+}
+
+/// Reads a single step (and its optional outcome) of a workflow run by either
+/// zero-based `step_seq` or graph `node_id` inside one `REPEATABLE READ`
+/// snapshot using leaf-named queries.
+pub async fn read_workflow_step(
+    pool: &CorePool,
+    log: StatementLog,
+    workflow_run_id: Uuid,
+    selector: &StepSelector,
+    retention_class_hint: Option<i16>,
+    codec: Option<&dyn ValueCodec>,
+) -> Result<WorkflowStepReadOutcome, WorkflowReadError> {
+    if !is_valid_workflow_uuid(workflow_run_id) {
+        return Ok(WorkflowStepReadOutcome::Absent(
+            WorkflowAbsenceReason::RunNotFound,
+        ));
+    }
+
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, &WORKFLOW_READS_CHECKOUT_TAG, deadline).await?;
+    let mut tx = conn
+        .begin(IsolationLevel::RepeatableRead, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+
+    let live_row = probe_wake_up_queue_in(&mut tx, log, workflow_run_id, deadline).await?;
+    let effective_hint = live_row
+        .as_ref()
+        .map(|(cid, _)| *cid)
+        .or(retention_class_hint);
+    let classes = load_workflow_classes_in(&mut tx, log, effective_hint, deadline).await?;
+
+    let mut missing_leaf_classes: HashSet<i16> = HashSet::new();
+    let mut header_match: Option<(Row, i16, RetentionClassMeta)> = None;
+    for (class_id, meta) in &classes {
+        let leaf_name =
+            retention_leaf_name("horsies_workflow_runs", workflow_run_id, *class_id, *meta)?;
+        let sql = build_workflow_run_step_header_sql(&leaf_name);
+        match query_leaf_with_savepoint(
+            &mut tx,
+            log,
+            "workflow_reads_step_header",
+            &sql,
+            workflow_run_id,
+            *class_id,
+            deadline,
+        )
+        .await?
+        {
+            LeafProbe::MissingTable => {
+                missing_leaf_classes.insert(*class_id);
+            }
+            LeafProbe::Rows(mut rows) => {
+                if let Some(row) = rows.pop() {
+                    header_match = Some((row, *class_id, *meta));
+                    break;
+                }
+            }
+        }
+    }
+
+    let Some((header_row, matched_class_id, meta)) = header_match else {
+        roll_back(tx, deadline).await?;
+        let reason = classify_workflow_absence(
+            &mut conn,
+            log,
+            workflow_run_id,
+            effective_hint,
+            &missing_leaf_classes,
+            deadline,
+        )
+        .await?;
+        return Ok(WorkflowStepReadOutcome::Absent(reason));
+    };
+
+    let root_workflow_run_id: Uuid = row_col(
+        &header_row,
+        "workflow_reads_step_header",
+        "root_workflow_run_id",
+    )?;
+    let form_code: i16 = row_col(&header_row, "workflow_reads_step_header", "form")?;
+    let build_stage_raw: Option<i16> =
+        row_col(&header_row, "workflow_reads_step_header", "build_stage")?;
+    let shape_id: Option<i32> = row_col(&header_row, "workflow_reads_step_header", "shape_id")?;
+
+    let (target_seq, resolved_node_id): (i32, Option<String>) = if form_code == 1 {
+        if build_stage_raw == Some(2) {
+            roll_back(tx, deadline).await?;
+            return Ok(WorkflowStepReadOutcome::GraphNotBuiltYet);
+        }
+        let Some(sid) = shape_id else {
+            roll_back(tx, deadline).await?;
+            return Ok(WorkflowStepReadOutcome::GraphNotBuiltYet);
+        };
+        let Some(shape) = load_graph_shape_in(&mut tx, log, sid, deadline).await? else {
+            roll_back(tx, deadline).await?;
+            return Ok(WorkflowStepReadOutcome::GraphNotBuiltYet);
+        };
+        match selector {
+            StepSelector::ByNodeId(node_id) => {
+                let Some(meta_node) = shape.node_by_id(node_id) else {
+                    roll_back(tx, deadline).await?;
+                    return Ok(WorkflowStepReadOutcome::StepNotInGraph);
+                };
+                (meta_node.step_seq, Some(meta_node.node_id.clone()))
+            }
+            StepSelector::BySeq(seq) => {
+                let Some(meta_node) = shape.node(*seq) else {
+                    roll_back(tx, deadline).await?;
+                    return Ok(WorkflowStepReadOutcome::StepNotInGraph);
+                };
+                (*seq, Some(meta_node.node_id.clone()))
+            }
+        }
+    } else {
+        match selector {
+            StepSelector::ByNodeId(_) => {
+                roll_back(tx, deadline).await?;
+                return Ok(WorkflowStepReadOutcome::StepNotInGraph);
+            }
+            StepSelector::BySeq(seq) => {
+                if *seq < 0 {
+                    roll_back(tx, deadline).await?;
+                    return Ok(WorkflowStepReadOutcome::StepNotRecordedYet);
+                }
+                (*seq, None)
+            }
+        }
+    };
+
+    let steps_leaf = retention_leaf_name(
+        "horsies_workflow_run_steps",
+        workflow_run_id,
+        matched_class_id,
+        meta,
+    )?;
+    let outcomes_leaf = retention_leaf_name(
+        "horsies_workflow_run_step_outcomes",
+        workflow_run_id,
+        matched_class_id,
+        meta,
+    )?;
+    let signals_leaf = retention_leaf_name(
+        "horsies_workflow_run_signals",
+        workflow_run_id,
+        matched_class_id,
+        meta,
+    )?;
+    let step_sql = build_workflow_step_by_seq_sql(&steps_leaf, &outcomes_leaf);
+
+    let step_row = match query_step_leaf_with_savepoint(
+        &mut tx,
+        log,
+        "workflow_reads_step_by_seq",
+        &step_sql,
+        workflow_run_id,
+        target_seq,
+        matched_class_id,
+        deadline,
+    )
+    .await?
+    {
+        LeafProbe::MissingTable => None,
+        LeafProbe::Rows(mut rows) => rows.pop(),
+    };
+
+    let Some(row) = step_row else {
+        roll_back(tx, deadline).await?;
+        return Ok(if form_code == 1 {
+            WorkflowStepReadOutcome::StepNotInGraph
+        } else {
+            WorkflowStepReadOutcome::StepNotRecordedYet
+        });
+    };
+
+    let signal_seq_opt: Option<i64> = row_col(&row, "workflow_reads_step_by_seq", "signal_seq")?;
+    let signal_payload_raw = match signal_seq_opt {
+        Some(sseq) => {
+            load_signal_payload_in_snapshot(
+                &mut tx,
+                log,
+                &signals_leaf,
+                workflow_run_id,
+                sseq,
+                matched_class_id,
+                deadline,
+            )
+            .await?
+        }
+        None => None,
+    };
+
+    roll_back(tx, deadline).await?;
+
+    let record = decode_workflow_step_row(
+        &row,
+        "workflow_reads_step_by_seq",
+        resolved_node_id,
+        root_workflow_run_id,
+        signal_payload_raw.as_deref(),
+        codec,
+    )?;
+    Ok(WorkflowStepReadOutcome::Found(record))
+}
+
+/// Reads all stored steps (and their optional outcomes) of a workflow run in
+/// ascending `step_seq` order inside one `REPEATABLE READ` snapshot using
+/// leaf-named queries.
+pub async fn read_workflow_steps(
+    pool: &CorePool,
+    log: StatementLog,
+    workflow_run_id: Uuid,
+    retention_class_hint: Option<i16>,
+    codec: Option<&dyn ValueCodec>,
+) -> Result<WorkflowStepsReadOutcome, WorkflowReadError> {
+    if !is_valid_workflow_uuid(workflow_run_id) {
+        return Ok(WorkflowStepsReadOutcome::Absent(
+            WorkflowAbsenceReason::RunNotFound,
+        ));
+    }
+
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, &WORKFLOW_READS_CHECKOUT_TAG, deadline).await?;
+    let mut tx = conn
+        .begin(IsolationLevel::RepeatableRead, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+
+    let live_row = probe_wake_up_queue_in(&mut tx, log, workflow_run_id, deadline).await?;
+    let effective_hint = live_row
+        .as_ref()
+        .map(|(cid, _)| *cid)
+        .or(retention_class_hint);
+    let classes = load_workflow_classes_in(&mut tx, log, effective_hint, deadline).await?;
+
+    let mut missing_leaf_classes: HashSet<i16> = HashSet::new();
+    let mut header_match: Option<(Row, i16, RetentionClassMeta)> = None;
+    for (class_id, meta) in &classes {
+        let leaf_name =
+            retention_leaf_name("horsies_workflow_runs", workflow_run_id, *class_id, *meta)?;
+        let sql = build_workflow_run_step_header_sql(&leaf_name);
+        match query_leaf_with_savepoint(
+            &mut tx,
+            log,
+            "workflow_reads_steps_header",
+            &sql,
+            workflow_run_id,
+            *class_id,
+            deadline,
+        )
+        .await?
+        {
+            LeafProbe::MissingTable => {
+                missing_leaf_classes.insert(*class_id);
+            }
+            LeafProbe::Rows(mut rows) => {
+                if let Some(row) = rows.pop() {
+                    header_match = Some((row, *class_id, *meta));
+                    break;
+                }
+            }
+        }
+    }
+
+    let Some((header_row, matched_class_id, meta)) = header_match else {
+        roll_back(tx, deadline).await?;
+        let reason = classify_workflow_absence(
+            &mut conn,
+            log,
+            workflow_run_id,
+            effective_hint,
+            &missing_leaf_classes,
+            deadline,
+        )
+        .await?;
+        return Ok(WorkflowStepsReadOutcome::Absent(reason));
+    };
+
+    let root_workflow_run_id: Uuid = row_col(
+        &header_row,
+        "workflow_reads_steps_header",
+        "root_workflow_run_id",
+    )?;
+    let form_code: i16 = row_col(&header_row, "workflow_reads_steps_header", "form")?;
+    let build_stage_raw: Option<i16> =
+        row_col(&header_row, "workflow_reads_steps_header", "build_stage")?;
+    let shape_id: Option<i32> = row_col(&header_row, "workflow_reads_steps_header", "shape_id")?;
+
+    let shape: Option<DecodedGraphShape> = if form_code == 1 {
+        if build_stage_raw == Some(2) {
+            roll_back(tx, deadline).await?;
+            return Ok(WorkflowStepsReadOutcome::GraphNotBuiltYet);
+        }
+        let Some(sid) = shape_id else {
+            roll_back(tx, deadline).await?;
+            return Ok(WorkflowStepsReadOutcome::GraphNotBuiltYet);
+        };
+        let Some(loaded) = load_graph_shape_in(&mut tx, log, sid, deadline).await? else {
+            roll_back(tx, deadline).await?;
+            return Ok(WorkflowStepsReadOutcome::GraphNotBuiltYet);
+        };
+        Some(loaded)
+    } else {
+        None
+    };
+
+    let steps_leaf = retention_leaf_name(
+        "horsies_workflow_run_steps",
+        workflow_run_id,
+        matched_class_id,
+        meta,
+    )?;
+    let outcomes_leaf = retention_leaf_name(
+        "horsies_workflow_run_step_outcomes",
+        workflow_run_id,
+        matched_class_id,
+        meta,
+    )?;
+    let signals_leaf = retention_leaf_name(
+        "horsies_workflow_run_signals",
+        workflow_run_id,
+        matched_class_id,
+        meta,
+    )?;
+    let steps_sql = build_workflow_steps_by_run_sql(&steps_leaf, &outcomes_leaf);
+
+    let step_rows = match query_leaf_with_savepoint(
+        &mut tx,
+        log,
+        "workflow_reads_steps_by_run",
+        &steps_sql,
+        workflow_run_id,
+        matched_class_id,
+        deadline,
+    )
+    .await?
+    {
+        LeafProbe::MissingTable => Vec::new(),
+        LeafProbe::Rows(rows) => rows,
+    };
+
+    let mut signal_payloads: Vec<Option<Vec<u8>>> = Vec::with_capacity(step_rows.len());
+    for row in &step_rows {
+        let sseq_opt: Option<i64> = row_col(row, "workflow_reads_steps_by_run", "signal_seq")?;
+        let raw = match sseq_opt {
+            Some(sseq) => {
+                load_signal_payload_in_snapshot(
+                    &mut tx,
+                    log,
+                    &signals_leaf,
+                    workflow_run_id,
+                    sseq,
+                    matched_class_id,
+                    deadline,
+                )
+                .await?
+            }
+            None => None,
+        };
+        signal_payloads.push(raw);
+    }
+
+    roll_back(tx, deadline).await?;
+
+    let mut out = Vec::with_capacity(step_rows.len());
+    for (row, sig_raw) in step_rows.iter().zip(signal_payloads.iter()) {
+        let seq: i32 = row_col(row, "workflow_reads_steps_by_run", "step_seq")?;
+        let node_id = shape
+            .as_ref()
+            .and_then(|s| s.node(seq))
+            .map(|n| n.node_id.clone());
+        out.push(decode_workflow_step_row(
+            row,
+            "workflow_reads_steps_by_run",
+            node_id,
+            root_workflow_run_id,
+            sig_raw.as_deref(),
+            codec,
+        )?);
+    }
+
+    Ok(WorkflowStepsReadOutcome::Found(out))
+}
+
+/// Reads the persisted canonical [`DecodedGraphShape`] for a graph workflow run.
+pub async fn read_graph_shape(
+    pool: &CorePool,
+    log: StatementLog,
+    workflow_run_id: Uuid,
+    retention_class_hint: Option<i16>,
+) -> Result<GraphShapeReadOutcome, WorkflowReadError> {
+    if !is_valid_workflow_uuid(workflow_run_id) {
+        return Ok(GraphShapeReadOutcome::Absent(
+            WorkflowAbsenceReason::RunNotFound,
+        ));
+    }
+
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, &WORKFLOW_READS_CHECKOUT_TAG, deadline).await?;
+    let mut tx = conn
+        .begin(IsolationLevel::RepeatableRead, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+
+    let live_row = probe_wake_up_queue_in(&mut tx, log, workflow_run_id, deadline).await?;
+    let effective_hint = live_row
+        .as_ref()
+        .map(|(cid, _)| *cid)
+        .or(retention_class_hint);
+    let classes = load_workflow_classes_in(&mut tx, log, effective_hint, deadline).await?;
+
+    let mut missing_leaf_classes: HashSet<i16> = HashSet::new();
+    let mut header_match: Option<Row> = None;
+    for (class_id, meta) in &classes {
+        let leaf_name =
+            retention_leaf_name("horsies_workflow_runs", workflow_run_id, *class_id, *meta)?;
+        let sql = build_workflow_run_step_header_sql(&leaf_name);
+        match query_leaf_with_savepoint(
+            &mut tx,
+            log,
+            "workflow_reads_shape_header",
+            &sql,
+            workflow_run_id,
+            *class_id,
+            deadline,
+        )
+        .await?
+        {
+            LeafProbe::MissingTable => {
+                missing_leaf_classes.insert(*class_id);
+            }
+            LeafProbe::Rows(mut rows) => {
+                if let Some(row) = rows.pop() {
+                    header_match = Some(row);
+                    break;
+                }
+            }
+        }
+    }
+
+    let Some(header_row) = header_match else {
+        roll_back(tx, deadline).await?;
+        let reason = classify_workflow_absence(
+            &mut conn,
+            log,
+            workflow_run_id,
+            effective_hint,
+            &missing_leaf_classes,
+            deadline,
+        )
+        .await?;
+        return Ok(GraphShapeReadOutcome::Absent(reason));
+    };
+
+    let form_code: i16 = row_col(&header_row, "workflow_reads_shape_header", "form")?;
+    if form_code != 1 {
+        roll_back(tx, deadline).await?;
+        return Ok(GraphShapeReadOutcome::NotAGraphWorkflow);
+    }
+    let build_stage_raw: Option<i16> =
+        row_col(&header_row, "workflow_reads_shape_header", "build_stage")?;
+    let shape_id: Option<i32> = row_col(&header_row, "workflow_reads_shape_header", "shape_id")?;
+    if build_stage_raw == Some(2) {
+        roll_back(tx, deadline).await?;
+        return Ok(GraphShapeReadOutcome::GraphNotBuiltYet);
+    }
+    let Some(sid) = shape_id else {
+        roll_back(tx, deadline).await?;
+        return Ok(GraphShapeReadOutcome::GraphNotBuiltYet);
+    };
+
+    let Some(shape) = load_graph_shape_in(&mut tx, log, sid, deadline).await? else {
+        roll_back(tx, deadline).await?;
+        return Ok(GraphShapeReadOutcome::GraphNotBuiltYet);
+    };
+    roll_back(tx, deadline).await?;
+    Ok(GraphShapeReadOutcome::Found(shape))
 }
 
 /// Looks up a workflow run by its `(workflow_name, key)` idempotency key in
@@ -1068,6 +1839,242 @@ async fn query_leaf_with_savepoint(
         }
         Err(failure) => Err(BrokerError::from(failure).into()),
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn query_step_leaf_with_savepoint(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    label: &'static str,
+    sql: &str,
+    workflow_run_id: Uuid,
+    step_seq: i32,
+    retention_class_id: i16,
+    deadline: WorkDeadline,
+) -> Result<LeafProbe, WorkflowReadError> {
+    log.log_script(&SAVEPOINT_WF_LEAF_PROBE);
+    tx.run_script(&SAVEPOINT_WF_LEAF_PROBE, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+    match query_unnamed_in(
+        tx,
+        log,
+        label,
+        sql,
+        &[
+            ParameterType::Uuid,
+            ParameterType::Int4,
+            ParameterType::Int2,
+        ],
+        &[&workflow_run_id, &step_seq, &retention_class_id],
+        deadline,
+    )
+    .await
+    {
+        Ok(rows) => {
+            log.log_script(&RELEASE_SAVEPOINT_WF_LEAF_PROBE);
+            tx.run_script(&RELEASE_SAVEPOINT_WF_LEAF_PROBE, deadline)
+                .await
+                .map_err(BrokerError::from)?;
+            Ok(LeafProbe::Rows(rows))
+        }
+        Err(failure) if is_undefined_table(&failure) => {
+            log.log_script(&ROLLBACK_SAVEPOINT_WF_LEAF_PROBE);
+            tx.rollback_to_savepoint(&ROLLBACK_SAVEPOINT_WF_LEAF_PROBE, deadline)
+                .await
+                .map_err(BrokerError::from)?;
+            log.log_script(&RELEASE_SAVEPOINT_WF_LEAF_PROBE);
+            tx.run_script(&RELEASE_SAVEPOINT_WF_LEAF_PROBE, deadline)
+                .await
+                .map_err(BrokerError::from)?;
+            Ok(LeafProbe::MissingTable)
+        }
+        Err(failure) => Err(BrokerError::from(failure).into()),
+    }
+}
+
+async fn load_signal_payload_in_snapshot(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    signals_leaf: &str,
+    workflow_run_id: Uuid,
+    signal_seq: i64,
+    retention_class_id: i16,
+    deadline: WorkDeadline,
+) -> Result<Option<Vec<u8>>, WorkflowReadError> {
+    let sql = build_workflow_signal_payload_sql(signals_leaf);
+    log.log_script(&SAVEPOINT_WF_LEAF_PROBE);
+    tx.run_script(&SAVEPOINT_WF_LEAF_PROBE, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+    match query_unnamed_in(
+        tx,
+        log,
+        "workflow_reads_signal_payload",
+        &sql,
+        &[
+            ParameterType::Uuid,
+            ParameterType::Int8,
+            ParameterType::Int2,
+        ],
+        &[&workflow_run_id, &signal_seq, &retention_class_id],
+        deadline,
+    )
+    .await
+    {
+        Ok(mut rows) => {
+            log.log_script(&RELEASE_SAVEPOINT_WF_LEAF_PROBE);
+            tx.run_script(&RELEASE_SAVEPOINT_WF_LEAF_PROBE, deadline)
+                .await
+                .map_err(BrokerError::from)?;
+            let Some(row) = rows.pop() else {
+                return Ok(None);
+            };
+            let payload: Vec<u8> = row_col(&row, "workflow_reads_signal_payload", "payload")?;
+            Ok(Some(payload))
+        }
+        Err(failure) if is_undefined_table(&failure) => {
+            log.log_script(&ROLLBACK_SAVEPOINT_WF_LEAF_PROBE);
+            tx.rollback_to_savepoint(&ROLLBACK_SAVEPOINT_WF_LEAF_PROBE, deadline)
+                .await
+                .map_err(BrokerError::from)?;
+            log.log_script(&RELEASE_SAVEPOINT_WF_LEAF_PROBE);
+            tx.run_script(&RELEASE_SAVEPOINT_WF_LEAF_PROBE, deadline)
+                .await
+                .map_err(BrokerError::from)?;
+            Ok(None)
+        }
+        Err(failure) => Err(BrokerError::from(failure).into()),
+    }
+}
+
+fn decode_workflow_step_row(
+    row: &Row,
+    stmt: &'static str,
+    node_id: Option<String>,
+    root_workflow_run_id: Uuid,
+    signal_payload_raw: Option<&[u8]>,
+    codec: Option<&dyn ValueCodec>,
+) -> Result<WorkflowStepRecord, WorkflowReadError> {
+    let kind_raw: i16 = row_col(row, stmt, "kind")?;
+    let kind = WorkflowStepKind::from_db_code(kind_raw).ok_or_else(|| {
+        BrokerError::RowDecode(RowDecodeError::Shape {
+            statement: stmt,
+            reason: format!("unknown workflow step kind {kind_raw}"),
+        })
+    })?;
+    let state_raw: i16 = row_col(row, stmt, "state")?;
+    let state = WorkflowStepState::from_db_code(state_raw).ok_or_else(|| {
+        BrokerError::RowDecode(RowDecodeError::Shape {
+            statement: stmt,
+            reason: format!("unknown workflow step state {state_raw}"),
+        })
+    })?;
+
+    let outcome_kind: Option<i16> = row_col(row, stmt, "outcome_kind")?;
+    let error_code_id: Option<i32> = row_col(row, stmt, "error_code_id")?;
+    let signal_seq: Option<i64> = row_col(row, stmt, "signal_seq")?;
+    let envelope: Option<Vec<u8>> = row_col(row, stmt, "envelope")?;
+    let error_code_col: Option<String> = row_col(row, stmt, "error_code")?;
+
+    let outcome = match outcome_kind {
+        None => None,
+        Some(1) => {
+            if let Some(sseq) = signal_seq {
+                let decoded_payload = match signal_payload_raw {
+                    Some(raw) => {
+                        let ctx = CodecContext::new(CodecRole::SignalPayload, root_workflow_run_id);
+                        Some(decode_value_with_erasure(codec, raw, &ctx)?)
+                    }
+                    None => None,
+                };
+                Some(WorkflowStepOutcomeRead::SignalConsumed {
+                    signal_seq: sseq,
+                    payload: decoded_payload,
+                })
+            } else {
+                let raw = envelope.ok_or_else(|| {
+                    BrokerError::RowDecode(RowDecodeError::Shape {
+                        statement: stmt,
+                        reason: "succeeded step outcome missing both envelope and signal_seq"
+                            .to_owned(),
+                    })
+                })?;
+                let ctx = CodecContext::new(CodecRole::Output, root_workflow_run_id);
+                let value = decode_value_with_erasure(codec, &raw, &ctx)?;
+                Some(WorkflowStepOutcomeRead::Succeeded { value })
+            }
+        }
+        Some(2) => {
+            let err_id = error_code_id.ok_or_else(|| {
+                BrokerError::RowDecode(RowDecodeError::Shape {
+                    statement: stmt,
+                    reason: "failed step outcome missing error_code_id".to_owned(),
+                })
+            })?;
+            let raw = envelope.ok_or_else(|| {
+                BrokerError::RowDecode(RowDecodeError::Shape {
+                    statement: stmt,
+                    reason: "failed step outcome missing envelope".to_owned(),
+                })
+            })?;
+            if is_step_error_envelope(&raw) {
+                let env = decode_step_error_envelope(&raw).map_err(|err| {
+                    BrokerError::RowDecode(RowDecodeError::Shape {
+                        statement: stmt,
+                        reason: format!("malformed step error envelope: {err}"),
+                    })
+                })?;
+                let data = match env.data_stored {
+                    None => None,
+                    Some(data_bytes) => {
+                        let ctx = CodecContext::new(CodecRole::ErrorData, root_workflow_run_id);
+                        Some(decode_value_with_erasure(codec, &data_bytes, &ctx)?)
+                    }
+                };
+                Some(WorkflowStepOutcomeRead::Failed {
+                    code: env.code,
+                    message: env.message,
+                    data,
+                    error_code_id: err_id,
+                })
+            } else {
+                let ctx = CodecContext::new(CodecRole::ErrorData, root_workflow_run_id);
+                let data = Some(decode_value_with_erasure(codec, &raw, &ctx)?);
+                Some(WorkflowStepOutcomeRead::Failed {
+                    code: error_code_col.unwrap_or_else(|| "UNKNOWN_ERROR".to_owned()),
+                    message: None,
+                    data,
+                    error_code_id: err_id,
+                })
+            }
+        }
+        Some(other) => {
+            return Err(BrokerError::RowDecode(RowDecodeError::Shape {
+                statement: stmt,
+                reason: format!("unknown step outcome_kind {other}"),
+            })
+            .into());
+        }
+    };
+
+    Ok(WorkflowStepRecord {
+        workflow_run_id: row_col(row, stmt, "workflow_run_id")?,
+        step_seq: row_col(row, stmt, "step_seq")?,
+        node_id,
+        kind,
+        state,
+        task_run_id: row_col(row, stmt, "task_run_id")?,
+        child_workflow_run_id: row_col(row, stmt, "child_workflow_run_id")?,
+        due_at: row_col(row, stmt, "due_at")?,
+        started_at: row_col(row, stmt, "started_at")?,
+        ended_at: row_col(row, stmt, "ended_at")?,
+        ended_rank: row_col(row, stmt, "ended_rank")?,
+        remaining_dependencies: row_col(row, stmt, "remaining_dependencies")?,
+        succeeded_dependencies: row_col(row, stmt, "succeeded_dependencies")?,
+        failed_dependencies: row_col(row, stmt, "failed_dependencies")?,
+        outcome,
+    })
 }
 
 async fn probe_wake_up_queue_in(
@@ -2393,6 +3400,169 @@ mod tests {
             .unwrap();
         assert_eq!(comp_page.entries.len(), 1);
         assert_eq!(comp_page.entries[0].workflow_run_id, all_ids[0]);
+
+        fx.pool.close();
+        fx.db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn read_workflow_step_and_shape_handle_unbuilt_missing_durable_and_built_runs() {
+        let fx = setup_reads_fixture().await;
+        let mut gen = MonotonicUuid7Generator::new(|| Utc::now().timestamp_millis(), || 42);
+        let missing_id = gen.mint().unwrap();
+
+        let graph_item = WorkflowStartItem::new(
+            "reads.graph",
+            Some(1),
+            fx.period_class_id,
+            br#"{}"#.to_vec(),
+        );
+        let dur_item = WorkflowStartItem::new(
+            "reads.durable",
+            Some(1),
+            fx.period_class_id,
+            br#"{}"#.to_vec(),
+        );
+
+        let cfg = PrepareWorkflowStartConfig::default();
+        let pg = prepare_workflow_start(&graph_item, &cfg).unwrap();
+        let pd = prepare_workflow_start(&dur_item, &cfg).unwrap();
+        let graph_id =
+            match start_workflow(&fx.pool, StatementLog::Off, None, &pg, StartMode::Fresh)
+                .await
+                .unwrap()
+                .item
+            {
+                StartWorkflowItemOutcome::Started {
+                    workflow_run_id, ..
+                } => workflow_run_id,
+                other => panic!("expected Started graph run, got {other:?}"),
+            };
+        let dur_id = match start_workflow(&fx.pool, StatementLog::Off, None, &pd, StartMode::Fresh)
+            .await
+            .unwrap()
+            .item
+        {
+            StartWorkflowItemOutcome::Started {
+                workflow_run_id, ..
+            } => workflow_run_id,
+            other => panic!("expected Started durable run, got {other:?}"),
+        };
+
+        // Missing run -> Absent(RunNotFoundMayStillCommit or RunNotFound)
+        assert!(matches!(
+            read_workflow_step(
+                &fx.pool,
+                StatementLog::Off,
+                missing_id,
+                &StepSelector::BySeq(0),
+                Some(fx.period_class_id),
+                None,
+            )
+            .await
+            .unwrap(),
+            WorkflowStepReadOutcome::Absent(_)
+        ));
+        assert!(matches!(
+            read_workflow_steps(
+                &fx.pool,
+                StatementLog::Off,
+                missing_id,
+                Some(fx.period_class_id),
+                None,
+            )
+            .await
+            .unwrap(),
+            WorkflowStepsReadOutcome::Absent(_)
+        ));
+        assert!(matches!(
+            read_graph_shape(
+                &fx.pool,
+                StatementLog::Off,
+                missing_id,
+                Some(fx.period_class_id)
+            )
+            .await
+            .unwrap(),
+            GraphShapeReadOutcome::Absent(_)
+        ));
+
+        // Unbuilt graph (build_stage = 2) -> GraphNotBuiltYet for step, steps, and shape!
+        assert_eq!(
+            read_workflow_step(
+                &fx.pool,
+                StatementLog::Off,
+                graph_id,
+                &StepSelector::ByNodeId("a".to_owned()),
+                Some(fx.period_class_id),
+                None,
+            )
+            .await
+            .unwrap(),
+            WorkflowStepReadOutcome::GraphNotBuiltYet
+        );
+        assert_eq!(
+            read_workflow_steps(
+                &fx.pool,
+                StatementLog::Off,
+                graph_id,
+                Some(fx.period_class_id),
+                None,
+            )
+            .await
+            .unwrap(),
+            WorkflowStepsReadOutcome::GraphNotBuiltYet
+        );
+        assert_eq!(
+            read_graph_shape(
+                &fx.pool,
+                StatementLog::Off,
+                graph_id,
+                Some(fx.period_class_id)
+            )
+            .await
+            .unwrap(),
+            GraphShapeReadOutcome::GraphNotBuiltYet
+        );
+
+        // Durable function run: unrecorded seq -> StepNotRecordedYet; ByNodeId -> StepNotInGraph; shape -> NotAGraphWorkflow!
+        assert_eq!(
+            read_workflow_step(
+                &fx.pool,
+                StatementLog::Off,
+                dur_id,
+                &StepSelector::BySeq(0),
+                Some(fx.period_class_id),
+                None,
+            )
+            .await
+            .unwrap(),
+            WorkflowStepReadOutcome::StepNotRecordedYet
+        );
+        assert_eq!(
+            read_workflow_step(
+                &fx.pool,
+                StatementLog::Off,
+                dur_id,
+                &StepSelector::ByNodeId("a".to_owned()),
+                Some(fx.period_class_id),
+                None,
+            )
+            .await
+            .unwrap(),
+            WorkflowStepReadOutcome::StepNotInGraph
+        );
+        assert_eq!(
+            read_graph_shape(
+                &fx.pool,
+                StatementLog::Off,
+                dur_id,
+                Some(fx.period_class_id)
+            )
+            .await
+            .unwrap(),
+            GraphShapeReadOutcome::NotAGraphWorkflow
+        );
 
         fx.pool.close();
         fx.db.drop().await;

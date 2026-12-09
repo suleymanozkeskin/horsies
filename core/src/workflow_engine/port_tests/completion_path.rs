@@ -1,160 +1,513 @@
-//! What phase 2 writes for one finished node of a chain A -> B: the node
-//! write is idempotent, `on_error` decides between failing and pausing, a
-//! paused workflow stores the result and promotes nothing, and a task with no
-//! node changes nothing.
-//!
-//! Each node's task finishes as a worker finishes it (phase 1, then phase 2).
+//! Live PostgreSQL tests for durable sleeps (including > 365-day durations and
+//! past-instant sleeps), `run_workflow_open_wait_timer_pass`, graph
+//! `signal_wait` delivery & `SIGNAL_WAIT_TIMED_OUT`, atomic `origin = 4`
+//! step-end inbox + wake-up delivery + single-store invariant, deterministic
+//! engine-minted UUIDv8s, `check_graph_inputs`, and `GRAPH_TOO_MANY_NODES`.
 
+use std::time::Duration;
+
+use chrono::{TimeDelta, Utc};
+use serde_json::json;
 use uuid::Uuid;
 
-use super::support::{
-    code, end_workflows, err, finish_node, node, ok, shared_pool, spec, start, stored_error,
-    task_node, workflow, workflow_error_code,
+use crate::broker::core_rows::StatementLog;
+use crate::broker::workflow_reads::{
+    StepSelector, WorkflowStepOutcomeRead, WorkflowStepReadOutcome, WorkflowStepState,
 };
-use crate::broker::PostgresBroker;
-use crate::core::OnError;
-use crate::test_support::child_specs::TestChildSpecs;
-use crate::test_support::sql::{self, TestPool};
-use crate::workflow_engine::engine::on_workflow_task_complete_with;
+use crate::catalog::WorkflowRunState;
+use crate::core::defaults::GRAPH_NODE_COUNT_MAXIMUM;
+use crate::core::history::identity::uuid7::uuid_time_birth_at;
+use crate::core::history::reads::DecodedValue;
+use crate::test_support::partitions::covered_workflow_range;
+use crate::workflow_engine::graph_runtime::{
+    check_graph_inputs, mint_child_workflow_run_id, mint_step_task_run_id,
+    validate_graph_blueprint, GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec,
+    GraphSignalWaitNodeSpec, GraphTaskNodeSpec, GraphTimerTarget, GraphValidationProblem,
+};
+use crate::workflow_engine::port_tests::support::{
+    plain_stored, FnGraphBuilder, GraphTestHarness, HarnessConfig, TaskHandlerOutcome,
+    WorkflowSpecConfig,
+};
+use crate::workflow_engine::wake_up::arm_wake_up;
 
-/// A -> B with `on_error` (Python's `_chain_spec`).
-async fn start_chain(pool: &TestPool, name: &str, on_error: OnError) -> Uuid {
-    let mut dependent = task_node(1, &format!("{name}_dep"));
-    dependent.dependencies = vec![0];
-    let mut chain = spec(name, vec![task_node(0, &format!("{name}_root")), dependent]);
-    chain.on_error = on_error;
-    start(pool, &chain, &TestChildSpecs::empty()).await
-}
-
-/// `test_terminal_cas_is_idempotent`: a second phase 2 of the same task does
-/// not write the node again.
 #[tokio::test]
-async fn a_second_completion_of_a_node_keeps_the_first_result() {
-    let pool = shared_pool().await;
-    let workflow_id = start_chain(&pool, "completion_idempotent", OnError::Fail).await;
-    let task_id = finish_node(
-        &pool,
-        workflow_id,
-        0,
-        &ok(serde_json::json!(1)),
-        &TestChildSpecs::empty(),
-    )
-    .await;
-    let first = node(&pool, workflow_id, 0).await;
-    assert_eq!(first.status, "COMPLETED");
+async fn durable_sleep_including_over_365_days_and_past_instant_sleep_complete_cleanly() {
+    let mut h = GraphTestHarness::default_harness().await;
+    h.on_task("t.a", |_| TaskHandlerOutcome::ok_json(&json!("woke_up")));
 
-    on_workflow_task_complete_with(
-        &PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust),
-        task_id,
-        &TestChildSpecs::empty(),
-    )
-    .await
-    .expect("a second phase 2 of the task");
+    let past_instant = Utc::now() - TimeDelta::minutes(5);
+    // 500 days (> 365 days) exercises unbounded positive durable sleep durations!
+    let long_sleep = Duration::from_secs(500 * 86_400);
 
-    let second = node(&pool, workflow_id, 0).await;
-    assert_eq!(second.status, "COMPLETED");
-    assert_eq!(
-        second.result, first.result,
-        "the stored result is the first"
-    );
-    assert_eq!(second.completed_at, first.completed_at);
-}
+    h.register_builder("wf.main", 1, move |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![
+                GraphNodeSpec::sleep(
+                    0,
+                    "past_sleep",
+                    GraphTimerTarget::until(past_instant),
+                    vec![],
+                ),
+                GraphNodeSpec::sleep(
+                    1,
+                    "long_sleep",
+                    GraphTimerTarget::after_duration(long_sleep),
+                    vec![GraphEdge::succeeded(0)],
+                ),
+                GraphNodeSpec::task(
+                    2,
+                    "after_sleep",
+                    GraphTaskNodeSpec::new("t.a"),
+                    vec![GraphEdge::succeeded(1)],
+                ),
+            ],
+            end: GraphEndRule::all_of(Some(2), vec![GraphEdge::succeeded(2)]),
+        })
+    });
 
-/// `test_on_error_fail_records_error_and_resolves_dag`: under
-/// `on_error = fail`, the failure is stored as the workflow error, the
-/// dependent is skipped and the workflow ends FAILED in the same phase 2.
-#[tokio::test]
-async fn a_failure_under_on_error_fail_stores_the_error_and_resolves_the_workflow() {
-    let pool = shared_pool().await;
-    let workflow_id = start_chain(&pool, "completion_fail", OnError::Fail).await;
+    let run_id = h.start_graph("wf.main", 1, br#"{}"#).await;
+    let _ = h.drive_until_quiescent(None, 20).await;
 
-    let _task = finish_node(
-        &pool,
-        workflow_id,
-        0,
-        &err("BENCH_FAIL", "forced"),
-        &TestChildSpecs::empty(),
-    )
-    .await;
-
-    assert_eq!(
-        workflow_error_code(&pool, workflow_id).await.as_deref(),
-        Some("BENCH_FAIL")
-    );
-    assert_eq!(node(&pool, workflow_id, 1).await.status, "SKIPPED");
-    assert_eq!(workflow(&pool, workflow_id).await.status, "FAILED");
-}
-
-/// `test_on_error_pause_stops_propagation`: under `on_error = pause`, the
-/// failure pauses the workflow with the failure as its error, and the
-/// dependent stays PENDING for a resume.
-#[tokio::test]
-async fn a_failure_under_on_error_pause_pauses_and_leaves_the_dependent_pending() {
-    let pool = shared_pool().await;
-    let workflow_id = start_chain(&pool, "completion_pause", OnError::Pause).await;
-
-    let _task = finish_node(
-        &pool,
-        workflow_id,
-        0,
-        &err("BENCH_FAIL", "forced"),
-        &TestChildSpecs::empty(),
-    )
-    .await;
-
-    let paused = workflow(&pool, workflow_id).await;
-    assert_eq!(paused.status, "PAUSED");
-    let error = stored_error(&paused.error.expect("the pause stores its error"));
-    assert_eq!(code(&error).as_deref(), Some("BENCH_FAIL"));
-    assert_eq!(node(&pool, workflow_id, 0).await.status, "FAILED");
-    assert_eq!(node(&pool, workflow_id, 1).await.status, "PENDING");
-    end_workflows(&pool, &[workflow_id]).await;
-}
-
-/// `test_paused_workflow_stores_result_without_promoting`: a node of a
-/// PAUSED workflow takes its result, and its dependent stays PENDING.
-#[tokio::test]
-async fn a_node_of_a_paused_workflow_stores_its_result_and_promotes_nothing() {
-    let pool = shared_pool().await;
-    let workflow_id = start_chain(&pool, "completion_paused", OnError::Fail).await;
-    sql::query("UPDATE horsies_runs SET status = 'PAUSED' WHERE id = $1")
-        .bind(workflow_id)
-        .execute(&pool)
+    // Past sleep completed immediately in the build slice; long_sleep is open in horsies_workflow_run_open_waits!
+    let past_step = match h
+        .read_step(
+            run_id,
+            &StepSelector::ByNodeId("past_sleep".to_owned()),
+            None,
+        )
         .await
-        .expect("pause the workflow row");
+    {
+        WorkflowStepReadOutcome::Found(s) => s,
+        other => panic!("expected Found past_sleep, got {other:?}"),
+    };
+    assert_eq!(past_step.state, WorkflowStepState::Succeeded);
 
-    let _task = finish_node(
-        &pool,
-        workflow_id,
-        0,
-        &ok(serde_json::json!(1)),
-        &TestChildSpecs::empty(),
+    let long_step = match h
+        .read_step(
+            run_id,
+            &StepSelector::ByNodeId("long_sleep".to_owned()),
+            None,
+        )
+        .await
+    {
+        WorkflowStepReadOutcome::Found(s) => s,
+        other => panic!("expected Found long_sleep, got {other:?}"),
+    };
+    assert_eq!(long_step.state, WorkflowStepState::Started);
+    assert!(long_step.due_at.is_some());
+
+    // Advance the non-partitioned open-wait due_at into the past so the due-timer pass fires it!
+    let client = crate::test_support::connect(h.db.url()).await;
+    client
+        .execute(
+            "UPDATE horsies_workflow_run_open_waits \
+             SET due_at = horsies_now() - interval '1 second' \
+             WHERE workflow_run_id = $1 AND step_seq = 1",
+            &[&run_id],
+        )
+        .await
+        .unwrap();
+
+    let timer_report = h.run_timer_pass().await;
+    assert_eq!(timer_report.due_runs_found, 1);
+    assert_eq!(timer_report.armed_or_updated, 1);
+
+    // Clear the future wake_up_queue due_at if already armed for now, then drive to completion!
+    let _ = h.drive_until_quiescent(None, 30).await;
+
+    let ended = h.read_run(run_id, None).await;
+    assert_eq!(ended.run.state, WorkflowRunState::Completed);
+    assert_eq!(
+        ended.result_or_error,
+        Some(DecodedValue::Decoded(br#""woke_up""#.to_vec()))
+    );
+
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn graph_signal_wait_times_out_with_signal_wait_timed_out_via_timer_pass() {
+    let cfg = HarnessConfig::default()
+        .with_workflow(WorkflowSpecConfig::graph("wf.sig").with_signal("approval", 8));
+    let mut h = GraphTestHarness::new(cfg).await;
+
+    h.register_builder("wf.sig", 1, |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![GraphNodeSpec::signal_wait(
+                0,
+                "wait_approval",
+                GraphSignalWaitNodeSpec {
+                    signal_name: "approval".to_owned(),
+                    match_key_digest: None,
+                    until: GraphTimerTarget::after_duration(Duration::from_secs(3600)),
+                    publish_as: None,
+                },
+                vec![],
+            )],
+            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+        })
+    });
+
+    let run_id = h.start_graph("wf.sig", 1, br#"{}"#).await;
+    let _ = h.drive_until_quiescent(None, 20).await;
+    assert_eq!(
+        h.read_run(run_id, None).await.run.state,
+        WorkflowRunState::Active
+    );
+
+    // Expire open wait due_at and fire timer pass!
+    let client = crate::test_support::connect(h.db.url()).await;
+    client
+        .execute(
+            "UPDATE horsies_workflow_run_open_waits \
+             SET due_at = horsies_now() - interval '1 second' \
+             WHERE workflow_run_id = $1 AND step_seq = 0",
+            &[&run_id],
+        )
+        .await
+        .unwrap();
+    let timer_report = h.run_timer_pass().await;
+    assert_eq!(timer_report.armed_or_updated, 1);
+
+    let _ = h.drive_until_quiescent(None, 30).await;
+
+    let ended = h.read_run(run_id, None).await;
+    assert_eq!(ended.run.state, WorkflowRunState::Failed);
+    let wait_step = match h
+        .read_step(
+            run_id,
+            &StepSelector::ByNodeId("wait_approval".to_owned()),
+            None,
+        )
+        .await
+    {
+        WorkflowStepReadOutcome::Found(s) => s,
+        other => panic!("expected Found wait_approval, got {other:?}"),
+    };
+    assert_eq!(wait_step.state, WorkflowStepState::Failed);
+    match wait_step.outcome {
+        Some(WorkflowStepOutcomeRead::Failed { ref code, .. }) => {
+            assert_eq!(code, "SIGNAL_WAIT_TIMED_OUT");
+        }
+        other => panic!("expected SIGNAL_WAIT_TIMED_OUT, got {other:?}"),
+    }
+
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn graph_signal_wait_consumes_matching_signal_and_exposes_payload_as_output() {
+    let cfg = HarnessConfig::default().with_workflow(
+        WorkflowSpecConfig::graph("wf.sig_ok")
+            .with_signal("approval", 8)
+            .with_published_value("sig_pub"),
+    );
+    let mut h = GraphTestHarness::new(cfg).await;
+
+    h.register_builder("wf.sig_ok", 1, |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![GraphNodeSpec::signal_wait(
+                0,
+                "wait_approval",
+                GraphSignalWaitNodeSpec {
+                    signal_name: "approval".to_owned(),
+                    match_key_digest: None,
+                    until: GraphTimerTarget::after_duration(Duration::from_secs(3600)),
+                    publish_as: Some("sig_pub".to_owned()),
+                },
+                vec![],
+            )],
+            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+        })
+    });
+
+    let run_id = h.start_graph("wf.sig_ok", 1, br#"{}"#).await;
+    let _ = h.drive_until_quiescent(None, 20).await;
+    assert_eq!(
+        h.read_run(run_id, None).await.run.state,
+        WorkflowRunState::Active
+    );
+
+    // Deliver a matching signal row (guarded by covered_workflow_range) + inbox kind=2 + arm wake-up.
+    let sig_name_id = *h
+        .ids
+        .signal_names
+        .get(&("wf.sig_ok".to_owned(), "approval".to_owned()))
+        .expect("signal_name_id registered");
+    let client = crate::test_support::connect(h.db.url()).await;
+    let _covered = covered_workflow_range(
+        &h.pool,
+        h.workflow_class_id,
+        uuid_time_birth_at(run_id).unwrap(),
+    )
+    .await;
+    let dedup = Uuid::from_u128(0x1111_2222_3333_4444_5555_6666_7777_8888);
+    let req_id = Uuid::from_u128(0x9999_aaaa_bbbb_cccc_dddd_eeee_ffff_0001);
+    let pay_digest = Uuid::from_u128(0x1234_5678_9abc_def0_1234_5678_9abc_def0);
+    let payload = plain_stored(br#"{"approved":true,"by":"alice"}"#);
+    let sig_seq: i64 = client
+        .query_one(
+            "INSERT INTO horsies_workflow_run_signals ( \
+                 workflow_run_id, dedup_digest, request_id, payload_digest, \
+                 signal_seq, arrived_at, signal_name_id, retention_class_id, \
+                 accept_answer, payload \
+             ) VALUES ( \
+                 $1, $2, $3, $4, \
+                 nextval('horsies_workflow_run_signal_seq'), horsies_now(), $5, $6, \
+                 1, $7 \
+             ) RETURNING signal_seq",
+            &[
+                &run_id,
+                &dedup,
+                &req_id,
+                &pay_digest,
+                &sig_name_id,
+                &h.workflow_class_id,
+                &payload,
+            ],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    client
+        .execute(
+            "INSERT INTO horsies_workflow_run_inbox ( \
+                 workflow_run_id, seq, kind, signal_seq \
+             ) VALUES ($1, nextval('horsies_workflow_run_inbox_seq'), 2, $2)",
+            &[&run_id, &sig_seq],
+        )
+        .await
+        .unwrap();
+    let wf_ver_id = *h
+        .ids
+        .workflow_versions
+        .get(&("wf.sig_ok".to_owned(), 1))
+        .expect("wf.sig_ok version id");
+    let route_id = h
+        .all_wake_up_routes()
+        .into_iter()
+        .find(|r| r.workflow_version_id == wf_ver_id)
+        .expect("wf.sig_ok route")
+        .route_id;
+    let _ = arm_wake_up(
+        &h.pool,
+        StatementLog::Off,
+        run_id,
+        h.workflow_class_id,
+        route_id,
+        50,
+        Utc::now(),
+        None,
+    )
+    .await
+    .unwrap();
+
+    let _ = h.drive_until_quiescent(None, 30).await;
+
+    let ended = h.read_run(run_id, None).await;
+    assert_eq!(ended.run.state, WorkflowRunState::Completed);
+    assert_eq!(
+        ended.result_or_error,
+        Some(DecodedValue::Decoded(
+            br#"{"approved":true,"by":"alice"}"#.to_vec()
+        ))
+    );
+
+    let wait_step = match h
+        .read_step(
+            run_id,
+            &StepSelector::ByNodeId("wait_approval".to_owned()),
+            None,
+        )
+        .await
+    {
+        WorkflowStepReadOutcome::Found(s) => s,
+        other => panic!("expected Found wait_approval, got {other:?}"),
+    };
+    assert_eq!(wait_step.state, WorkflowStepState::Succeeded);
+    assert_eq!(
+        wait_step.outcome,
+        Some(WorkflowStepOutcomeRead::SignalConsumed {
+            signal_seq: sig_seq,
+            payload: Some(DecodedValue::Decoded(
+                br#"{"approved":true,"by":"alice"}"#.to_vec()
+            )),
+        })
+    );
+
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn origin_4_step_end_atomically_writes_single_store_outcome_inbox_and_arms_wake_up() {
+    let mut h = GraphTestHarness::default_harness().await;
+    h.on_task("t.a", |_| TaskHandlerOutcome::ok_json(&json!({"v": 123})));
+
+    h.register_builder("wf.main", 1, |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![GraphNodeSpec::task(
+                0,
+                "only_step",
+                GraphTaskNodeSpec::new("t.a"),
+                vec![],
+            )],
+            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+        })
+    });
+
+    let run_id = h.start_graph("wf.main", 1, br#"{}"#).await;
+    let _ = h.pump_one_wake_up(None).await.expect("build wake-up");
+    let running = h
+        .claim_and_begin_one_task()
+        .await
+        .expect("claimed step task");
+
+    // Verify deterministic engine-minted step task_run_id anchored to root birth time!
+    let expected_tid = mint_step_task_run_id(run_id, run_id, 0).unwrap();
+    assert_eq!(running.claimed.task_run_id, expected_tid);
+    assert_eq!(
+        uuid_time_birth_at(run_id).unwrap(),
+        uuid_time_birth_at(running.claimed.task_run_id).unwrap()
+    );
+    let expected_cid = mint_child_workflow_run_id(run_id, run_id, 0).unwrap();
+    assert_ne!(expected_tid, expected_cid);
+    assert_eq!(
+        uuid_time_birth_at(run_id).unwrap(),
+        uuid_time_birth_at(expected_cid).unwrap()
+    );
+
+    // End the step task via `horsies_end_task_run_batch` (BEFORE running parent's next wake-up)!
+    h.finish_running_attempt(
+        &running,
+        TaskHandlerOutcome::ok_json(&json!({"v": 123})),
+        None,
     )
     .await;
 
-    let root = node(&pool, workflow_id, 0).await;
-    assert_eq!(root.status, "COMPLETED");
-    assert!(root.result.is_some(), "the root stores its result");
-    let dependent = node(&pool, workflow_id, 1).await;
-    assert_eq!(
-        (dependent.status.as_str(), dependent.task_id),
-        ("PENDING", None)
+    let client = crate::test_support::connect(h.db.url()).await;
+
+    // 1. Single-store invariant: `horsies_task_run_ends.result` MUST be NULL for origin = 4!
+    let end_row = client
+        .query_one(
+            "SELECT outcome, result IS NULL AS res_null, error_data IS NULL AS err_null \
+             FROM horsies_task_run_ends WHERE task_run_id = $1",
+            &[&running.claimed.task_run_id],
+        )
+        .await
+        .unwrap();
+    let outcome: i16 = end_row.get("outcome");
+    let res_null: bool = end_row.get("res_null");
+    let err_null: bool = end_row.get("err_null");
+    assert_eq!(outcome, 1);
+    assert!(
+        res_null && err_null,
+        "origin=4 must NOT duplicate payload on task_run_ends"
     );
-    end_workflows(&pool, &[workflow_id]).await;
+
+    // 2. Step outcome written once to `horsies_workflow_run_step_outcomes`!
+    let out_count: i64 = client
+        .query_one(
+            "SELECT count(*) FROM horsies_workflow_run_step_outcomes \
+             WHERE workflow_run_id = $1 AND step_seq = 0 AND outcome_kind = 1",
+            &[&run_id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(out_count, 1);
+
+    // 3. Atomic inbox item (kind = 1) + armed wake-up row in same commit!
+    let inbox_count: i64 = client
+        .query_one(
+            "SELECT count(*) FROM horsies_workflow_run_inbox \
+             WHERE workflow_run_id = $1 AND kind = 1 AND step_seq = 0 AND outcome_kind = 1",
+            &[&run_id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(inbox_count, 1);
+
+    let wake_count: i64 = client
+        .query_one(
+            "SELECT count(*) FROM horsies_wake_up_queue \
+             WHERE workflow_run_id = $1 AND state = 1",
+            &[&run_id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(wake_count, 1);
+
+    // Now drive parent wake-up to finish workflow!
+    let _ = h.drive_until_quiescent(None, 20).await;
+    let detail = h.read_run(run_id, None).await;
+    assert_eq!(detail.run.state, WorkflowRunState::Completed);
+    assert_eq!(
+        detail.result_or_error,
+        Some(DecodedValue::Decoded(br#"{"v":123}"#.to_vec()))
+    );
+
+    h.teardown().await;
 }
 
-/// `test_non_workflow_task_is_noop`: phase 2 of a task that no node links
-/// returns without an error.
-#[tokio::test]
-async fn phase_two_of_a_task_with_no_node_changes_nothing() {
-    let pool = shared_pool().await;
-    let task_id = Uuid::new_v4();
+#[test]
+fn check_inputs_and_max_10000_nodes_validation_work_offline() {
+    let builder = FnGraphBuilder(|ctx| {
+        let j: serde_json::Value =
+            serde_json::from_slice(ctx.plain_input.as_deref().unwrap()).unwrap();
+        let count = j["count"].as_i64().unwrap() as i32;
+        let mut nodes = Vec::new();
+        let mut edges = Vec::new();
+        for i in 0..count {
+            nodes.push(GraphNodeSpec::task(
+                i,
+                format!("n{i}"),
+                GraphTaskNodeSpec::new("t.a"),
+                vec![],
+            ));
+            edges.push(GraphEdge::succeeded(i));
+        }
+        Ok(GraphBlueprint {
+            nodes,
+            end: GraphEndRule::all_of(None, edges),
+        })
+    });
 
-    on_workflow_task_complete_with(
-        &PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust),
-        task_id,
-        &TestChildSpecs::empty(),
+    // Empty check_inputs rejected.
+    let empty_err = check_graph_inputs("wf.main", 1, &builder, &[]).unwrap_err();
+    assert!(empty_err
+        .iter()
+        .any(|p| matches!(p, GraphValidationProblem::CheckInputsEmpty)));
+
+    // Valid inputs pass offline.
+    let bps = check_graph_inputs(
+        "wf.main",
+        1,
+        &builder,
+        &[br#"{"count":1}"#.to_vec(), br#"{"count":3}"#.to_vec()],
     )
-    .await
-    .expect("phase 2 of a task with no node returns");
+    .unwrap();
+    assert_eq!(bps.len(), 2);
+
+    // 10,001 nodes rejected with GraphTooManyNodes!
+    let mut too_many_nodes = Vec::with_capacity(GRAPH_NODE_COUNT_MAXIMUM + 1);
+    let mut too_many_edges = Vec::with_capacity(GRAPH_NODE_COUNT_MAXIMUM + 1);
+    for i in 0..=(GRAPH_NODE_COUNT_MAXIMUM as i32) {
+        too_many_nodes.push(GraphNodeSpec::task(
+            i,
+            format!("n{i}"),
+            GraphTaskNodeSpec::new("t.a"),
+            vec![],
+        ));
+        too_many_edges.push(GraphEdge::succeeded(i));
+    }
+    let bp = GraphBlueprint {
+        nodes: too_many_nodes,
+        end: GraphEndRule::all_of(None, too_many_edges),
+    };
+    let errs = validate_graph_blueprint(&bp).unwrap_err();
+    assert!(errs
+        .iter()
+        .any(|p| matches!(p, GraphValidationProblem::GraphTooManyNodes { .. })));
 }

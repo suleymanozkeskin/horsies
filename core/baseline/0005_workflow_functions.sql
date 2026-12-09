@@ -145,54 +145,77 @@ LANGUAGE plpgsql
 AS $horsies$
 DECLARE
     v_entry horsies_wake_up_queue%ROWTYPE;
+    v_attempt integer := 0;
 BEGIN
     IF (p_run_limit_id IS NULL) <> (p_limit_key_digest IS NULL) THEN
         RAISE EXCEPTION 'horsies_arm_wake_up: run_limit_id and limit_key_digest must be paired';
     END IF;
 
-    SELECT * INTO v_entry
-    FROM horsies_wake_up_queue
-    WHERE workflow_run_id = p_workflow_run_id
-    FOR UPDATE;
-
-    IF FOUND THEN
-        IF v_entry.state = 1 THEN
-            IF p_due_at < v_entry.due_at
-               OR p_route_id <> v_entry.route_id
-               OR p_priority <> v_entry.priority THEN
-                UPDATE horsies_wake_up_queue
-                SET due_at = least(due_at, p_due_at),
-                    route_id = p_route_id,
-                    priority = p_priority
-                WHERE workflow_run_id = p_workflow_run_id
-                  AND state = 1;
-
-                PERFORM horsies_owe_notice('horsies_route_' || p_route_id, p_workflow_run_id::text);
-                RETURN 'UPDATED';
-            END IF;
-            RETURN 'ALREADY_ARMED';
-        ELSIF v_entry.state = 2 THEN
-            RETURN 'ALREADY_CLAIMED';
-        ELSE
-            RETURN 'PARKED_FOR_LIMIT';
-        END IF;
+    IF NOT EXISTS (
+        SELECT 1
+        FROM horsies_route_priorities rp
+        WHERE rp.route_id = p_route_id
+          AND rp.priority = p_priority
+    ) THEN
+        INSERT INTO horsies_route_priorities (route_id, priority)
+        VALUES (p_route_id, p_priority)
+        ON CONFLICT (route_id, priority) DO NOTHING;
     END IF;
 
-    INSERT INTO horsies_wake_up_queue (
-        workflow_run_id, limit_key_digest, due_at, arrives_at, claimed_at,
-        parked_at, claim_generation, limit_wait_seq, deadline, route_id,
-        worker_id, run_limit_id, priority, state, retention_class_id,
-        queue_stripe, cluster_stripe
-    )
-    VALUES (
-        p_workflow_run_id, p_limit_key_digest, p_due_at, NULL, NULL,
-        NULL, NULL, NULL, NULL, p_route_id,
-        NULL, p_run_limit_id, p_priority, 1::smallint, p_retention_class_id,
-        NULL, NULL
-    );
+    LOOP
+        v_attempt := v_attempt + 1;
 
-    PERFORM horsies_owe_notice('horsies_route_' || p_route_id, p_workflow_run_id::text);
-    RETURN 'ARMED';
+        INSERT INTO horsies_wake_up_queue (
+            workflow_run_id, limit_key_digest, due_at, arrives_at, claimed_at,
+            parked_at, claim_generation, limit_wait_seq, deadline, route_id,
+            worker_id, run_limit_id, priority, state, retention_class_id,
+            queue_stripe, cluster_stripe
+        )
+        VALUES (
+            p_workflow_run_id, p_limit_key_digest, p_due_at, NULL, NULL,
+            NULL, NULL, NULL, NULL, p_route_id,
+            NULL, p_run_limit_id, p_priority, 1::smallint, p_retention_class_id,
+            NULL, NULL
+        )
+        ON CONFLICT (workflow_run_id) DO NOTHING;
+
+        IF FOUND THEN
+            PERFORM horsies_owe_notice('horsies_route_' || p_route_id, p_workflow_run_id::text);
+            RETURN 'ARMED';
+        END IF;
+
+        SELECT * INTO v_entry
+        FROM horsies_wake_up_queue
+        WHERE workflow_run_id = p_workflow_run_id
+        FOR UPDATE;
+
+        IF FOUND THEN
+            IF v_entry.state = 1 THEN
+                IF p_due_at < v_entry.due_at
+                   OR p_route_id <> v_entry.route_id
+                   OR p_priority <> v_entry.priority THEN
+                    UPDATE horsies_wake_up_queue
+                    SET due_at = least(due_at, p_due_at),
+                        route_id = p_route_id,
+                        priority = p_priority
+                    WHERE workflow_run_id = p_workflow_run_id
+                      AND state = 1;
+
+                    PERFORM horsies_owe_notice('horsies_route_' || p_route_id, p_workflow_run_id::text);
+                    RETURN 'UPDATED';
+                END IF;
+                RETURN 'ALREADY_ARMED';
+            ELSIF v_entry.state = 2 THEN
+                RETURN 'ALREADY_CLAIMED';
+            ELSE
+                RETURN 'PARKED_FOR_LIMIT';
+            END IF;
+        END IF;
+
+        EXIT WHEN v_attempt >= 4;
+    END LOOP;
+
+    RETURN 'ALREADY_CLAIMED';
 END;
 $horsies$;
 
@@ -1448,6 +1471,17 @@ DECLARE
     v_event_code smallint := coalesce(p_ending_cause, 18::smallint);
     v_end_kind smallint;
     v_rowcount integer;
+    v_child_lock_key integer;
+    v_parent_lock_key integer;
+    v_parent_leaf text;
+    v_parent_state smallint;
+    v_parent_version_id integer;
+    v_parent_pending_version_id integer;
+    v_parent_placement smallint;
+    v_parent_limit_id integer;
+    v_parent_limit_key uuid;
+    v_parent_route_id integer;
+    v_parent_priority smallint;
 BEGIN
     IF p_end_state IS NULL OR p_end_state NOT BETWEEN 7 AND 10 THEN
         RAISE EXCEPTION 'horsies_end_workflow_run: p_end_state must be in 7..10, got %', p_end_state;
@@ -1482,8 +1516,24 @@ BEGIN
         RETURN;
     END IF;
 
-    -- Lock order step 2: workflow run advisory lock X(R).
-    PERFORM pg_advisory_xact_lock(1213354823, horsies_workflow_run_lock_key(p_workflow_run_id));
+    -- Lock order step 2: workflow run advisory locks in namespace 1213354823 in ascending key order.
+    -- When ending a child workflow run, take X(child) and S(parent) before 1213354828 and before
+    -- any in-flight row lock so parent inbox delivery and wake-up arming commit atomically.
+    v_child_lock_key := horsies_workflow_run_lock_key(p_workflow_run_id);
+    IF v_run.parent_workflow_run_id IS NOT NULL THEN
+        v_parent_lock_key := horsies_workflow_run_lock_key(v_run.parent_workflow_run_id);
+        IF v_parent_lock_key < v_child_lock_key THEN
+            PERFORM pg_advisory_xact_lock_shared(1213354823, v_parent_lock_key);
+            PERFORM pg_advisory_xact_lock(1213354823, v_child_lock_key);
+        ELSIF v_parent_lock_key > v_child_lock_key THEN
+            PERFORM pg_advisory_xact_lock(1213354823, v_child_lock_key);
+            PERFORM pg_advisory_xact_lock_shared(1213354823, v_parent_lock_key);
+        ELSE
+            PERFORM pg_advisory_xact_lock(1213354823, v_child_lock_key);
+        END IF;
+    ELSE
+        PERFORM pg_advisory_xact_lock(1213354823, v_child_lock_key);
+    END IF;
 
     IF v_run.state BETWEEN 7 AND 10 THEN
         IF v_run.state = p_end_state THEN
@@ -1744,6 +1794,78 @@ BEGIN
         END IF;
     END IF;
 
+    -- Atomic child-to-parent inbox delivery and wake-up arming in the same transaction.
+    IF v_run.parent_workflow_run_id IS NOT NULL AND v_run.parent_step_seq IS NOT NULL THEN
+        v_parent_leaf := horsies_workflow_fact_leaf_name(
+            'horsies_workflow_runs', p_retention_class_id, v_run.parent_workflow_run_id
+        );
+        IF v_parent_leaf IS NOT NULL AND to_regclass(format('%I', v_parent_leaf)) IS NOT NULL THEN
+            EXECUTE format(
+                'SELECT state, workflow_version_id, pending_version_id,
+                        wake_up_placement, run_limit_id, limit_key_digest
+                 FROM %I WHERE id = $1 AND retention_class_id = $2',
+                v_parent_leaf
+            )
+            INTO
+                v_parent_state,
+                v_parent_version_id,
+                v_parent_pending_version_id,
+                v_parent_placement,
+                v_parent_limit_id,
+                v_parent_limit_key
+            USING v_run.parent_workflow_run_id, p_retention_class_id;
+            GET DIAGNOSTICS v_rowcount = ROW_COUNT;
+
+            IF v_rowcount > 0 AND v_parent_state NOT IN (7, 8, 9, 10) THEN
+                INSERT INTO horsies_workflow_run_inbox (
+                    workflow_run_id, seq, other_run_id, signal_seq, step_seq,
+                    kind, outcome_kind, command, fact_kind, ending_task_policy
+                )
+                VALUES (
+                    v_run.parent_workflow_run_id,
+                    nextval('horsies_workflow_run_inbox_seq'),
+                    NULL,
+                    NULL,
+                    v_run.parent_step_seq,
+                    3::smallint,
+                    CASE WHEN p_end_state = 7 THEN 1::smallint ELSE 2::smallint END,
+                    NULL,
+                    NULL,
+                    NULL
+                );
+
+                IF v_parent_state IN (1, 2, 4) THEN
+                    v_parent_route_id := NULL;
+                    v_parent_priority := NULL;
+                    SELECT r.route_id, v.wake_up_priority
+                    INTO v_parent_route_id, v_parent_priority
+                    FROM horsies_workflow_versions v
+                    JOIN horsies_claim_routes r
+                      ON r.kind = 2
+                     AND r.workflow_version_id = v.workflow_version_id
+                     AND r.queue_id = v.wake_up_queue_id
+                     AND r.execution_mode = CASE
+                         WHEN v_parent_placement = 2 THEN 1::smallint
+                         ELSE v.execution_mode
+                     END
+                    WHERE v.workflow_version_id = coalesce(v_parent_pending_version_id, v_parent_version_id);
+
+                    IF v_parent_route_id IS NOT NULL THEN
+                        PERFORM horsies_arm_wake_up(
+                            v_run.parent_workflow_run_id,
+                            p_retention_class_id,
+                            v_parent_route_id,
+                            v_parent_priority,
+                            v_now,
+                            v_parent_limit_id,
+                            v_parent_limit_key
+                        );
+                    END IF;
+                END IF;
+            END IF;
+        END IF;
+    END IF;
+
     -- Separate statement after terminal write so READ COMMITTED sees newly committed change waiters
     -- across all watched fact kinds (end, state, published values).
     INSERT INTO horsies_run_change_notices (
@@ -1758,6 +1880,466 @@ BEGIN
     PERFORM horsies_owe_notice('run_done', p_workflow_run_id::text);
 
     RETURN QUERY SELECT 'ENDED'::text, v_ended_at;
+END;
+$horsies$;
+
+------------------------------------------------------------------------------------------------------------------------
+-- Quarantine helper for live workflow runs (builder/code/replay/deploy refusals)
+------------------------------------------------------------------------------------------------------------------------
+
+CREATE FUNCTION horsies_quarantine_workflow_run(
+    p_workflow_run_id uuid,
+    p_retention_class_id smallint,
+    p_quarantine_reason smallint,
+    p_quarantine_detail bytea,
+    p_worker_id integer DEFAULT NULL,
+    p_claim_generation bigint DEFAULT NULL,
+    p_steps_recorded integer DEFAULT 0,
+    p_event_data bytea DEFAULT NULL
+) RETURNS TABLE (
+    write_status text,
+    quarantine_event_seq bigint,
+    quarantine_xact_id bigint
+)
+LANGUAGE plpgsql
+AS $horsies$
+DECLARE
+    v_now timestamptz := horsies_now();
+    v_xact_id bigint := pg_current_xact_id()::text::bigint;
+    v_run_leaf text;
+    v_wake_leaf text;
+    v_event_leaf text;
+    v_run horsies_workflow_runs%ROWTYPE;
+    v_entry horsies_wake_up_queue%ROWTYPE;
+    v_has_entry boolean := false;
+    v_q_state smallint;
+    v_q_seq bigint;
+    v_ended_at timestamptz;
+    v_timer timestamptz;
+    v_rowcount integer;
+BEGIN
+    IF p_quarantine_reason IS NULL OR p_quarantine_reason NOT BETWEEN 1 AND 16 THEN
+        RAISE EXCEPTION 'horsies_quarantine_workflow_run: invalid quarantine_reason %', p_quarantine_reason;
+    END IF;
+    IF p_quarantine_detail IS NULL OR octet_length(p_quarantine_detail) NOT BETWEEN 1 AND 65536 THEN
+        RAISE EXCEPTION 'horsies_quarantine_workflow_run: quarantine_detail must be 1..65536 bytes';
+    END IF;
+
+    v_run_leaf := horsies_workflow_fact_leaf_name(
+        'horsies_workflow_runs', p_retention_class_id, p_workflow_run_id
+    );
+    IF v_run_leaf IS NULL OR to_regclass(format('%I', v_run_leaf)) IS NULL THEN
+        RETURN QUERY SELECT 'RUN_ABSENT'::text, NULL::bigint, NULL::bigint;
+        RETURN;
+    END IF;
+
+    EXECUTE format(
+        'SELECT * FROM %I WHERE id = $1 AND retention_class_id = $2 FOR UPDATE',
+        v_run_leaf
+    )
+    INTO v_run
+    USING p_workflow_run_id, p_retention_class_id;
+    GET DIAGNOSTICS v_rowcount = ROW_COUNT;
+    IF v_rowcount = 0 THEN
+        RETURN QUERY SELECT 'RUN_ABSENT'::text, NULL::bigint, NULL::bigint;
+        RETURN;
+    END IF;
+
+    PERFORM pg_advisory_xact_lock(1213354823, horsies_workflow_run_lock_key(p_workflow_run_id));
+
+    IF v_run.state BETWEEN 7 AND 10 THEN
+        RETURN QUERY SELECT 'ALREADY_ENDED'::text, NULL::bigint, NULL::bigint;
+        RETURN;
+    END IF;
+
+    IF v_run.state IN (3, 5, 6) THEN
+        RETURN QUERY SELECT 'ALREADY_QUARANTINED'::text, v_run.quarantine_event_seq, v_run.quarantine_xact_id;
+        RETURN;
+    END IF;
+
+    IF p_claim_generation IS NOT NULL THEN
+        IF v_run.wake_up_state <> 2
+           OR v_run.wake_up_generation IS DISTINCT FROM p_claim_generation
+           OR (p_worker_id IS NOT NULL AND v_run.wake_up_worker_id IS DISTINCT FROM p_worker_id) THEN
+            RETURN QUERY SELECT 'LOST_CLAIM'::text, NULL::bigint, NULL::bigint;
+            RETURN;
+        END IF;
+    END IF;
+
+    SELECT * INTO v_entry
+    FROM horsies_wake_up_queue
+    WHERE workflow_run_id = p_workflow_run_id
+    FOR UPDATE;
+    v_has_entry := FOUND;
+
+    IF p_claim_generation IS NOT NULL THEN
+        IF NOT v_has_entry
+           OR v_entry.state <> 2
+           OR v_entry.claim_generation IS DISTINCT FROM p_claim_generation
+           OR (p_worker_id IS NOT NULL AND v_entry.worker_id IS DISTINCT FROM p_worker_id) THEN
+            RETURN QUERY SELECT 'LOST_CLAIM'::text, NULL::bigint, NULL::bigint;
+            RETURN;
+        END IF;
+    END IF;
+
+    v_q_state := CASE v_run.state
+        WHEN 1 THEN 3::smallint
+        WHEN 2 THEN 6::smallint
+        ELSE 5::smallint
+    END;
+
+    IF v_q_state IN (5, 6) AND p_quarantine_reason NOT IN (4, 7, 9) THEN
+        RAISE EXCEPTION 'horsies_quarantine_workflow_run: reason % is invalid for state %',
+            p_quarantine_reason, v_q_state;
+    END IF;
+
+    v_q_seq := nextval('horsies_workflow_run_event_seq');
+
+    v_event_leaf := horsies_workflow_fact_leaf_name(
+        'horsies_workflow_run_events', p_retention_class_id, p_workflow_run_id
+    );
+    IF v_event_leaf IS NULL OR to_regclass(format('%I', v_event_leaf)) IS NULL THEN
+        RAISE EXCEPTION 'horsies_quarantine_workflow_run: missing event leaf for class % run %',
+            p_retention_class_id, p_workflow_run_id;
+    END IF;
+
+    EXECUTE format(
+        'WITH ev AS (
+            INSERT INTO %I (
+                workflow_run_id, seq, at, step_seq, kind, code,
+                retention_class_id, data, operator_reason
+            )
+            VALUES ($1, $2, $3, NULL, 2::smallint, $4, $5, $6, NULL)
+            RETURNING workflow_run_id, seq, at, kind, code, data, operator_reason
+        )
+        INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events)
+        SELECT
+            $7,
+            nextval(''horsies_feed_pending_seq''),
+            1::smallint,
+            horsies_feed_event(
+                8::smallint,
+                ev.workflow_run_id,
+                NULL::uuid,
+                ev.kind,
+                ev.code,
+                ev.seq,
+                ev.at,
+                ev.data,
+                ev.operator_reason
+            )
+        FROM ev',
+        v_event_leaf
+    )
+    USING
+        p_workflow_run_id,
+        v_q_seq,
+        v_now,
+        p_quarantine_reason,
+        p_retention_class_id,
+        p_event_data,
+        v_xact_id;
+
+    IF v_run.wake_up_state = 2
+       AND v_run.wake_up_generation IS NOT NULL
+       AND v_run.wake_up_worker_id IS NOT NULL THEN
+        v_ended_at := greatest(v_now, v_run.wake_up_began_at);
+
+        v_wake_leaf := horsies_workflow_fact_leaf_name(
+            'horsies_workflow_run_wake_ups', p_retention_class_id, p_workflow_run_id
+        );
+        IF v_wake_leaf IS NULL OR to_regclass(format('%I', v_wake_leaf)) IS NULL THEN
+            RAISE EXCEPTION 'horsies_quarantine_workflow_run: missing wake-up leaf for class % run %',
+                p_retention_class_id, p_workflow_run_id;
+        END IF;
+
+        EXECUTE format(
+            'WITH wu AS (
+                INSERT INTO %I (
+                    workflow_run_id, wake_up_generation, began_at, ended_at,
+                    worker_id, steps_recorded, exit_value, ended_how,
+                    exit_kind, retention_class_id
+                )
+                VALUES ($1, $2, $3, $4, $5, $6, NULL, 5::smallint, NULL, $7)
+                RETURNING workflow_run_id, wake_up_generation, began_at, ended_at,
+                          worker_id, steps_recorded, exit_value, ended_how, exit_kind
+            )
+            INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events)
+            SELECT
+                $8,
+                nextval(''horsies_feed_pending_seq''),
+                1::smallint,
+                horsies_feed_event(
+                    7::smallint,
+                    wu.workflow_run_id,
+                    NULL::uuid,
+                    wu.ended_how,
+                    wu.exit_kind,
+                    wu.wake_up_generation,
+                    wu.ended_at,
+                    timestamptz_send(wu.began_at)
+                        || int4send(wu.worker_id)
+                        || int4send(wu.steps_recorded)
+                        || int4send(coalesce(wu.exit_value, 0)),
+                    NULL::text
+                )
+            FROM wu',
+            v_wake_leaf
+        )
+        USING
+            p_workflow_run_id,
+            v_run.wake_up_generation,
+            v_run.wake_up_began_at,
+            v_ended_at,
+            v_run.wake_up_worker_id,
+            greatest(coalesce(p_steps_recorded, 0), 0),
+            p_retention_class_id,
+            v_xact_id;
+    END IF;
+
+    EXECUTE format(
+        'UPDATE %I
+         SET state = $3,
+             quarantine_reason = $4,
+             quarantine_detail = $5,
+             quarantine_event_seq = $6,
+             quarantine_xact_id = $7,
+             wake_up_state = 1::smallint,
+             wake_up_began_at = NULL,
+             wake_up_worker_id = NULL,
+             wake_up_placement = CASE WHEN $4 = 4 THEN 2::smallint ELSE wake_up_placement END
+         WHERE id = $1 AND retention_class_id = $2',
+        v_run_leaf
+    )
+    USING
+        p_workflow_run_id,
+        p_retention_class_id,
+        v_q_state,
+        p_quarantine_reason,
+        p_quarantine_detail,
+        v_q_seq,
+        v_xact_id;
+
+    INSERT INTO horsies_workflow_run_quarantines (
+        workflow_run_id, quarantine_xact_id, quarantine_event_seq,
+        workflow_version_id, quarantine_reason, retention_class_id
+    )
+    VALUES (
+        p_workflow_run_id, v_xact_id, v_q_seq,
+        v_run.workflow_version_id, p_quarantine_reason, p_retention_class_id
+    );
+
+    v_timer := least(v_run.deadline, v_run.end_window_ends_at);
+
+    IF v_has_entry THEN
+        IF v_q_state IN (3, 6) AND v_timer IS NOT NULL THEN
+            UPDATE horsies_wake_up_queue
+            SET state = 1::smallint,
+                worker_id = NULL,
+                claim_generation = NULL,
+                claimed_at = NULL,
+                queue_stripe = NULL,
+                cluster_stripe = NULL,
+                due_at = v_timer
+            WHERE workflow_run_id = p_workflow_run_id;
+
+            IF v_entry.state = 2 THEN
+                PERFORM horsies_return_wake_up_permits(
+                    v_entry.route_id, v_entry.queue_stripe, v_entry.cluster_stripe
+                );
+            END IF;
+        ELSE
+            DELETE FROM horsies_wake_up_queue
+            WHERE workflow_run_id = p_workflow_run_id;
+
+            IF v_entry.state = 2 THEN
+                PERFORM horsies_return_wake_up_permits(
+                    v_entry.route_id, v_entry.queue_stripe, v_entry.cluster_stripe
+                );
+            END IF;
+        END IF;
+    END IF;
+
+    INSERT INTO horsies_run_change_notices (
+        target_id, noticed_at, value_name_id, target_kind, fact_kind
+    )
+    SELECT DISTINCT w.target_id, v_now, 0, 2::smallint, 2::smallint
+    FROM horsies_run_change_waiters w
+    WHERE w.target_id = p_workflow_run_id
+      AND w.target_kind = 2
+      AND w.fact_kind = 2
+    ON CONFLICT (target_id, fact_kind, value_name_id) DO NOTHING;
+
+    RETURN QUERY SELECT 'QUARANTINED'::text, v_q_seq, v_xact_id;
+END;
+$horsies$;
+
+------------------------------------------------------------------------------------------------------------------------
+-- Ending-state transition helper (state 1/2 -> state 4 ENDING with paired workflow event + feed row)
+------------------------------------------------------------------------------------------------------------------------
+
+CREATE FUNCTION horsies_enter_workflow_ending(
+    p_workflow_run_id uuid,
+    p_retention_class_id smallint,
+    p_intended_end smallint,
+    p_ending_task_policy smallint,
+    p_cause smallint,
+    p_result_or_error bytea DEFAULT NULL,
+    p_operator_reason text DEFAULT NULL,
+    p_event_data bytea DEFAULT NULL
+) RETURNS text
+LANGUAGE plpgsql
+AS $horsies$
+DECLARE
+    v_now timestamptz := horsies_now();
+    v_xact_id bigint := pg_current_xact_id()::text::bigint;
+    v_run_leaf text;
+    v_event_leaf text;
+    v_run horsies_workflow_runs%ROWTYPE;
+    v_event_seq bigint;
+    v_rowcount integer;
+BEGIN
+    IF p_intended_end IS NULL OR p_intended_end NOT BETWEEN 7 AND 10 THEN
+        RAISE EXCEPTION 'horsies_enter_workflow_ending: intended_end must be in 7..10, got %', p_intended_end;
+    END IF;
+    IF p_ending_task_policy IS NULL OR p_ending_task_policy NOT IN (1, 2) THEN
+        RAISE EXCEPTION 'horsies_enter_workflow_ending: ending_task_policy must be 1 or 2, got %', p_ending_task_policy;
+    END IF;
+    IF p_cause IS NULL OR p_cause NOT BETWEEN 1 AND 23 THEN
+        RAISE EXCEPTION 'horsies_enter_workflow_ending: cause must be in 1..23, got %', p_cause;
+    END IF;
+    IF p_result_or_error IS NOT NULL AND p_intended_end NOT IN (7, 8) THEN
+        RAISE EXCEPTION 'horsies_enter_workflow_ending: result_or_error allowed only for intended_end 7 or 8';
+    END IF;
+
+    v_run_leaf := horsies_workflow_fact_leaf_name(
+        'horsies_workflow_runs', p_retention_class_id, p_workflow_run_id
+    );
+    IF v_run_leaf IS NULL OR to_regclass(format('%I', v_run_leaf)) IS NULL THEN
+        RETURN 'RUN_ABSENT';
+    END IF;
+
+    EXECUTE format(
+        'SELECT * FROM %I WHERE id = $1 AND retention_class_id = $2 FOR UPDATE',
+        v_run_leaf
+    )
+    INTO v_run
+    USING p_workflow_run_id, p_retention_class_id;
+    GET DIAGNOSTICS v_rowcount = ROW_COUNT;
+    IF v_rowcount = 0 THEN
+        RETURN 'RUN_ABSENT';
+    END IF;
+
+    PERFORM pg_advisory_xact_lock(1213354823, horsies_workflow_run_lock_key(p_workflow_run_id));
+
+    IF v_run.state BETWEEN 7 AND 10 THEN
+        RETURN 'ALREADY_ENDED';
+    END IF;
+
+    IF v_run.state = 4 THEN
+        IF p_ending_task_policy = 2 AND v_run.ending_task_policy = 1 THEN
+            EXECUTE format(
+                'UPDATE %I SET ending_task_policy = 2::smallint WHERE id = $1 AND retention_class_id = $2',
+                v_run_leaf
+            )
+            USING p_workflow_run_id, p_retention_class_id;
+            RETURN 'POLICY_WIDENED';
+        END IF;
+        RETURN 'ALREADY_ENDING';
+    END IF;
+
+    IF v_run.quarantine_reason IS NOT NULL THEN
+        DELETE FROM horsies_workflow_run_quarantines
+        WHERE quarantine_reason = v_run.quarantine_reason
+          AND workflow_version_id = v_run.workflow_version_id
+          AND quarantine_xact_id = v_run.quarantine_xact_id
+          AND workflow_run_id = v_run.id;
+    END IF;
+
+    v_event_leaf := horsies_workflow_fact_leaf_name(
+        'horsies_workflow_run_events', p_retention_class_id, p_workflow_run_id
+    );
+    IF v_event_leaf IS NULL OR to_regclass(format('%I', v_event_leaf)) IS NULL THEN
+        RAISE EXCEPTION 'horsies_enter_workflow_ending: missing event leaf for class % run %',
+            p_retention_class_id, p_workflow_run_id;
+    END IF;
+
+    v_event_seq := nextval('horsies_workflow_run_event_seq');
+
+    EXECUTE format(
+        'WITH ev AS (
+            INSERT INTO %I (
+                workflow_run_id, seq, at, step_seq, kind, code,
+                retention_class_id, data, operator_reason
+            )
+            VALUES ($1, $2, $3, NULL, 1::smallint, $4, $5, $6, $7)
+            RETURNING workflow_run_id, seq, at, kind, code, data, operator_reason
+        )
+        INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events)
+        SELECT
+            $8,
+            nextval(''horsies_feed_pending_seq''),
+            1::smallint,
+            horsies_feed_event(
+                8::smallint,
+                ev.workflow_run_id,
+                NULL::uuid,
+                ev.kind,
+                ev.code,
+                ev.seq,
+                ev.at,
+                ev.data,
+                ev.operator_reason
+            )
+        FROM ev',
+        v_event_leaf
+    )
+    USING
+        p_workflow_run_id,
+        v_event_seq,
+        v_now,
+        p_cause,
+        p_retention_class_id,
+        p_event_data,
+        p_operator_reason,
+        v_xact_id;
+
+    EXECUTE format(
+        'UPDATE %I
+         SET state = 4::smallint,
+             intended_end = $3,
+             ending_started_at = $4,
+             ending_task_policy = $5,
+             pause_reason = NULL,
+             pause_event_seq = NULL,
+             quarantine_reason = NULL,
+             quarantine_detail = NULL,
+             quarantine_event_seq = NULL,
+             quarantine_xact_id = NULL,
+             pending_version_id = NULL,
+             result_or_error = CASE WHEN $3 IN (7, 8) THEN coalesce($6, result_or_error) ELSE NULL::bytea END
+         WHERE id = $1 AND retention_class_id = $2',
+        v_run_leaf
+    )
+    USING
+        p_workflow_run_id,
+        p_retention_class_id,
+        p_intended_end,
+        v_now,
+        p_ending_task_policy,
+        p_result_or_error;
+
+    INSERT INTO horsies_run_change_notices (
+        target_id, noticed_at, value_name_id, target_kind, fact_kind
+    )
+    SELECT DISTINCT w.target_id, v_now, 0, 2::smallint, 2::smallint
+    FROM horsies_run_change_waiters w
+    WHERE w.target_id = p_workflow_run_id
+      AND w.target_kind = 2
+      AND w.fact_kind = 2
+    ON CONFLICT (target_id, fact_kind, value_name_id) DO NOTHING;
+
+    RETURN 'ENDING';
 END;
 $horsies$;
 

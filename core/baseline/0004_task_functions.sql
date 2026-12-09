@@ -807,12 +807,43 @@ DECLARE
     v_del_outcomes smallint[];
     v_del_key_digests uuid[];
     v_del_lookup_keys boolean[];
+    v_del_final_err_ids integer[];
+    v_del_final_err_msgs text[];
+    v_del_final_results bytea[];
+    v_del_final_err_datas bytea[];
 
     v_del_count integer := 0;
     v_has_permits boolean := false;
     v_has_retries boolean := false;
     v_has_limits boolean := false;
     v_has_key_work boolean := false;
+    v_has_step_ends boolean := false;
+    v_has_step_retries boolean := false;
+    v_retry_parked boolean[];
+    v_step_seq integer;
+    v_outcome_leaf text;
+    v_wf_leaf text;
+    v_wf_state smallint;
+    v_wf_version_id integer;
+    v_wf_pending_version_id integer;
+    v_wf_placement smallint;
+    v_wf_limit_id integer;
+    v_wf_limit_key uuid;
+    v_step_outcome_kind smallint;
+    v_step_err_id integer;
+    v_err_code_text text;
+    v_code_bytes bytea;
+    v_msg_bytes bytea;
+    v_envelope bytea;
+    v_arm_wf_ids uuid[] := '{}';
+    v_arm_classes smallint[] := '{}';
+    v_arm_eff_versions integer[] := '{}';
+    v_arm_placements smallint[] := '{}';
+    v_arm_limit_ids integer[] := '{}';
+    v_arm_limit_keys uuid[] := '{}';
+    v_arm_rec record;
+    v_arm_route_id integer;
+    v_arm_priority smallint;
     v_ended_ids uuid[] := '{}';
     v_ended_ats timestamptz[] := '{}';
     v_key_update_digests uuid[] := '{}';
@@ -852,6 +883,19 @@ BEGIN
         IF p_error_codes IS NOT NULL AND p_error_codes[v_i] IS NOT NULL THEN
             v_has_any_error_code := true;
         END IF;
+    END LOOP;
+
+    -- Acquire shared workflow run advisory locks S(R) (1213354823) in ascending order
+    -- BEFORE limit key locks (1213354828) and before locking/mutating any queue row.
+    FOR v_lock_key IN
+        SELECT DISTINCT horsies_workflow_run_lock_key(q.workflow_run_id)
+        FROM horsies_attempt_queue q
+        WHERE q.task_run_id = ANY(p_task_run_ids)
+          AND q.origin = 4
+          AND q.workflow_run_id IS NOT NULL
+        ORDER BY 1
+    LOOP
+        PERFORM pg_advisory_xact_lock_shared(1213354823, v_lock_key);
     END LOOP;
 
     -- Acquire limit key advisory locks in ascending order before locking/mutating any queue row.
@@ -1142,9 +1186,9 @@ BEGIN
             c.final_ended_by,
             c.retention_class_id,
             c.origin,
-            CASE WHEN c.state = 5 THEN NULL ELSE c.req_error_message END,
-            CASE WHEN c.state = 5 THEN NULL ELSE c.req_result END,
-            CASE WHEN c.state = 5 THEN NULL ELSE c.req_error_data END
+            CASE WHEN c.state = 5 OR c.origin = 4 THEN NULL ELSE c.req_error_message END,
+            CASE WHEN c.state = 5 OR c.origin = 4 THEN NULL ELSE c.req_result END,
+            CASE WHEN c.state = 5 OR c.origin = 4 THEN NULL ELSE c.req_error_data END
         FROM classified c
         WHERE NOT c.will_retry
         ORDER BY c.task_run_id
@@ -1199,6 +1243,17 @@ BEGIN
         array_agg(c.final_outcome ORDER BY c.task_run_id),
         array_agg(c.req_key_digest ORDER BY c.task_run_id),
         array_agg(c.lookup_key_digest ORDER BY c.task_run_id),
+        array_agg(
+            CASE
+                WHEN c.state = 5 THEN c.cancel_error_code_id
+                WHEN c.final_outcome = 1 THEN NULL
+                ELSE c.req_error_code_id
+            END
+            ORDER BY c.task_run_id
+        ),
+        array_agg(CASE WHEN c.state = 5 THEN NULL ELSE c.req_error_message END ORDER BY c.task_run_id),
+        array_agg(CASE WHEN c.state = 5 THEN NULL ELSE c.req_result END ORDER BY c.task_run_id),
+        array_agg(CASE WHEN c.state = 5 THEN NULL ELSE c.req_error_data END ORDER BY c.task_run_id),
         coalesce(bool_or(c.queue_stripe IS NOT NULL OR c.cluster_stripe IS NOT NULL), false),
         coalesce(bool_or(c.will_retry), false),
         coalesce(bool_or(NOT c.will_retry AND c.run_limit_id IS NOT NULL), false),
@@ -1208,7 +1263,9 @@ BEGIN
                 AND (c.req_key_digest IS NOT NULL OR (c.lookup_key_digest IS TRUE AND c.origin IN (1, 3, 7)))
             ),
             false
-        )
+        ),
+        coalesce(bool_or(NOT c.will_retry AND c.origin = 4 AND c.workflow_run_id IS NOT NULL), false),
+        coalesce(bool_or(c.will_retry AND c.origin = 4 AND c.workflow_run_id IS NOT NULL), false)
     INTO
         v_del_count,
         v_del_ords,
@@ -1234,10 +1291,16 @@ BEGIN
         v_del_outcomes,
         v_del_key_digests,
         v_del_lookup_keys,
+        v_del_final_err_ids,
+        v_del_final_err_msgs,
+        v_del_final_results,
+        v_del_final_err_datas,
         v_has_permits,
         v_has_retries,
         v_has_limits,
-        v_has_key_work
+        v_has_key_work,
+        v_has_step_ends,
+        v_has_step_retries
     FROM classified c;
 
     IF v_del_count > 0 THEN
@@ -1282,8 +1345,34 @@ BEGIN
         END IF;
 
         -- Re-enqueue retrying attempts in a subsequent command ID (after DELETE) while keeping
-        -- held run-limit places intact.
+        -- held run-limit places intact. Retrying workflow step tasks whose owning workflow run
+        -- is paused or quarantined are parked (state 4) until the run resumes.
         IF v_has_retries THEN
+            v_retry_parked := array_fill(false, ARRAY[v_del_count]);
+            IF v_has_step_retries THEN
+                FOR v_i IN 1..v_del_count LOOP
+                    IF v_del_will_retry[v_i]
+                       AND v_del_origins[v_i] = 4
+                       AND v_del_wf_ids[v_i] IS NOT NULL THEN
+                        v_wf_leaf := horsies_workflow_fact_leaf_name(
+                            'horsies_workflow_runs', v_del_classes[v_i], v_del_wf_ids[v_i]
+                        );
+                        IF v_wf_leaf IS NOT NULL AND to_regclass(format('%I', v_wf_leaf)) IS NOT NULL THEN
+                            EXECUTE format(
+                                'SELECT state FROM %I WHERE id = $1 AND retention_class_id = $2',
+                                v_wf_leaf
+                            )
+                            INTO v_wf_state
+                            USING v_del_wf_ids[v_i], v_del_classes[v_i];
+                            GET DIAGNOSTICS v_rowcount = ROW_COUNT;
+                            IF v_rowcount > 0 AND v_wf_state IN (2, 3, 5, 6) THEN
+                                v_retry_parked[v_i] := true;
+                            END IF;
+                        END IF;
+                    END IF;
+                END LOOP;
+            END IF;
+
             INSERT INTO horsies_route_priorities (route_id, priority)
             SELECT DISTINCT u.next_route, u.prio
             FROM unnest(v_del_will_retry, v_del_next_routes, v_del_priorities)
@@ -1308,7 +1397,7 @@ BEGIN
                 NULL,
                 NULL,
                 NULL,
-                NULL,
+                CASE WHEN u.parked THEN v_now ELSE NULL END,
                 NULL,
                 NULL,
                 NULL,
@@ -1319,7 +1408,7 @@ BEGIN
                 u.tname_id,
                 u.lim_id,
                 u.prio,
-                1::smallint,
+                CASE WHEN u.parked THEN 4::smallint ELSE 1::smallint END,
                 u.next_att,
                 0::smallint,
                 u.orig,
@@ -1332,22 +1421,221 @@ BEGIN
                 v_del_will_retry, v_del_ids, v_del_wf_ids, v_del_limit_keys,
                 v_del_retry_due_ats, v_del_deadlines, v_del_next_routes,
                 v_del_task_name_ids, v_del_limit_ids, v_del_priorities,
-                v_del_next_attempts, v_del_origins, v_del_next_suspects, v_del_classes
+                v_del_next_attempts, v_del_origins, v_del_next_suspects, v_del_classes,
+                v_retry_parked
             ) AS u(
                 will_retry, tid, wf_id, lkey, due_at, dl, next_route,
-                tname_id, lim_id, prio, next_att, orig, next_susp, cls
+                tname_id, lim_id, prio, next_att, orig, next_susp, cls,
+                parked
             )
             WHERE u.will_retry
             ORDER BY u.tid;
 
             FOR v_i IN 1..v_del_count LOOP
-                IF v_del_will_retry[v_i] THEN
+                IF v_del_will_retry[v_i] AND NOT v_retry_parked[v_i] THEN
                     PERFORM horsies_owe_notice(
                         'horsies_route_' || v_del_next_routes[v_i],
                         v_del_ids[v_i]::text
                     );
                 END IF;
             END LOOP;
+        END IF;
+
+        -- Atomic workflow step-end outcome + inbox delivery + wake-up arming for origin = 4.
+        IF v_has_step_ends THEN
+            FOR v_i IN 1..v_del_count LOOP
+                IF v_del_will_retry[v_i]
+                   OR v_del_origins[v_i] <> 4
+                   OR v_del_wf_ids[v_i] IS NULL THEN
+                    CONTINUE;
+                END IF;
+
+                v_step_seq := NULL;
+                v_leaf := horsies_task_fact_leaf_name(
+                    'horsies_task_runs', v_del_classes[v_i], v_del_ids[v_i]
+                );
+                IF v_leaf IS NOT NULL AND to_regclass(format('%I', v_leaf)) IS NOT NULL THEN
+                    EXECUTE format(
+                        'SELECT step_seq FROM %I WHERE id = $1 AND retention_class_id = $2',
+                        v_leaf
+                    )
+                    INTO v_step_seq
+                    USING v_del_ids[v_i], v_del_classes[v_i];
+                    GET DIAGNOSTICS v_rowcount = ROW_COUNT;
+                    IF v_rowcount = 0 THEN
+                        v_step_seq := NULL;
+                    END IF;
+                END IF;
+
+                IF v_step_seq IS NULL THEN
+                    CONTINUE;
+                END IF;
+
+                -- Cancelled step task ends (outcome = 3) write no step outcome row.
+                IF v_del_outcomes[v_i] IN (1, 2, 4) THEN
+                    v_outcome_leaf := horsies_workflow_fact_leaf_name(
+                        'horsies_workflow_run_step_outcomes',
+                        v_del_classes[v_i],
+                        v_del_wf_ids[v_i]
+                    );
+                    IF v_del_outcomes[v_i] = 1 THEN
+                        v_step_outcome_kind := 1::smallint;
+                        v_step_err_id := NULL;
+                        v_envelope := coalesce(v_del_final_results[v_i], '\x006e756c6c'::bytea);
+                    ELSE
+                        v_step_outcome_kind := 2::smallint;
+                        v_step_err_id := v_del_final_err_ids[v_i];
+                        SELECT ec.code INTO v_err_code_text
+                        FROM horsies_error_codes ec
+                        WHERE ec.error_code_id = v_step_err_id;
+                        v_code_bytes := convert_to(coalesce(v_err_code_text, 'UNKNOWN_ERROR'), 'UTF8');
+                        IF v_del_final_err_msgs[v_i] IS NOT NULL THEN
+                            v_msg_bytes := convert_to(v_del_final_err_msgs[v_i], 'UTF8');
+                        ELSE
+                            v_msg_bytes := NULL;
+                        END IF;
+                        v_envelope := '\x4853544501'::bytea
+                            || int4send(octet_length(v_code_bytes))
+                            || v_code_bytes
+                            || CASE
+                                   WHEN v_msg_bytes IS NOT NULL THEN
+                                       '\x01'::bytea || int4send(octet_length(v_msg_bytes)) || v_msg_bytes
+                                   ELSE '\x00'::bytea
+                               END
+                            || CASE
+                                   WHEN v_del_final_err_datas[v_i] IS NOT NULL THEN
+                                       '\x01'::bytea
+                                       || int4send(octet_length(v_del_final_err_datas[v_i]))
+                                       || v_del_final_err_datas[v_i]
+                                   ELSE '\x00'::bytea
+                               END;
+                    END IF;
+
+                    IF v_outcome_leaf IS NOT NULL AND to_regclass(format('%I', v_outcome_leaf)) IS NOT NULL THEN
+                        EXECUTE format(
+                            'INSERT INTO %I (
+                                 workflow_run_id, recorded_at, signal_seq, step_seq,
+                                 error_code_id, outcome_kind, retention_class_id, envelope
+                             ) VALUES ($1, $2, NULL, $3, $4, $5, $6, $7)
+                             ON CONFLICT (workflow_run_id, step_seq, retention_class_id) DO NOTHING',
+                            v_outcome_leaf
+                        )
+                        USING
+                            v_del_wf_ids[v_i],
+                            v_del_ended_ats[v_i],
+                            v_step_seq,
+                            v_step_err_id,
+                            v_step_outcome_kind,
+                            v_del_classes[v_i],
+                            v_envelope;
+                    END IF;
+                END IF;
+
+                v_wf_leaf := horsies_workflow_fact_leaf_name(
+                    'horsies_workflow_runs', v_del_classes[v_i], v_del_wf_ids[v_i]
+                );
+                IF v_wf_leaf IS NOT NULL AND to_regclass(format('%I', v_wf_leaf)) IS NOT NULL THEN
+                    EXECUTE format(
+                        'SELECT state, workflow_version_id, pending_version_id,
+                                wake_up_placement, run_limit_id, limit_key_digest
+                         FROM %I WHERE id = $1 AND retention_class_id = $2',
+                        v_wf_leaf
+                    )
+                    INTO
+                        v_wf_state,
+                        v_wf_version_id,
+                        v_wf_pending_version_id,
+                        v_wf_placement,
+                        v_wf_limit_id,
+                        v_wf_limit_key
+                    USING v_del_wf_ids[v_i], v_del_classes[v_i];
+                    GET DIAGNOSTICS v_rowcount = ROW_COUNT;
+
+                    IF v_rowcount > 0 AND v_wf_state NOT IN (7, 8, 9, 10) THEN
+                        INSERT INTO horsies_workflow_run_inbox (
+                            workflow_run_id, seq, other_run_id, signal_seq, step_seq,
+                            kind, outcome_kind, command, fact_kind, ending_task_policy
+                        )
+                        VALUES (
+                            v_del_wf_ids[v_i],
+                            nextval('horsies_workflow_run_inbox_seq'),
+                            NULL,
+                            NULL,
+                            v_step_seq,
+                            1::smallint,
+                            CASE v_del_outcomes[v_i]
+                                WHEN 1 THEN 1::smallint
+                                WHEN 3 THEN 3::smallint
+                                ELSE 2::smallint
+                            END,
+                            NULL,
+                            NULL,
+                            NULL
+                        );
+
+                        IF v_wf_state IN (1, 2, 4) THEN
+                            v_arm_wf_ids := array_append(v_arm_wf_ids, v_del_wf_ids[v_i]);
+                            v_arm_classes := array_append(v_arm_classes, v_del_classes[v_i]);
+                            v_arm_eff_versions := array_append(
+                                v_arm_eff_versions,
+                                coalesce(v_wf_pending_version_id, v_wf_version_id)
+                            );
+                            v_arm_placements := array_append(v_arm_placements, v_wf_placement);
+                            v_arm_limit_ids := array_append(v_arm_limit_ids, v_wf_limit_id);
+                            v_arm_limit_keys := array_append(v_arm_limit_keys, v_wf_limit_key);
+                        END IF;
+                    END IF;
+                END IF;
+            END LOOP;
+
+            -- Arm each distinct affected workflow run in ascending workflow_run_id order.
+            IF cardinality(v_arm_wf_ids) > 0 THEN
+                FOR v_arm_rec IN
+                    SELECT DISTINCT ON (u.wf_id)
+                        u.wf_id,
+                        u.cls,
+                        u.eff_ver,
+                        u.placement,
+                        u.lim_id,
+                        u.lim_key
+                    FROM unnest(
+                        v_arm_wf_ids,
+                        v_arm_classes,
+                        v_arm_eff_versions,
+                        v_arm_placements,
+                        v_arm_limit_ids,
+                        v_arm_limit_keys
+                    ) AS u(wf_id, cls, eff_ver, placement, lim_id, lim_key)
+                    ORDER BY u.wf_id
+                LOOP
+                    v_arm_route_id := NULL;
+                    v_arm_priority := NULL;
+                    SELECT r.route_id, v.wake_up_priority
+                    INTO v_arm_route_id, v_arm_priority
+                    FROM horsies_workflow_versions v
+                    JOIN horsies_claim_routes r
+                      ON r.kind = 2
+                     AND r.workflow_version_id = v.workflow_version_id
+                     AND r.queue_id = v.wake_up_queue_id
+                     AND r.execution_mode = CASE
+                         WHEN v_arm_rec.placement = 2 THEN 1::smallint
+                         ELSE v.execution_mode
+                     END
+                    WHERE v.workflow_version_id = v_arm_rec.eff_ver;
+
+                    IF v_arm_route_id IS NOT NULL THEN
+                        PERFORM horsies_arm_wake_up(
+                            v_arm_rec.wf_id,
+                            v_arm_rec.cls,
+                            v_arm_route_id,
+                            v_arm_priority,
+                            v_now,
+                            v_arm_rec.lim_id,
+                            v_arm_rec.lim_key
+                        );
+                    END IF;
+                END LOOP;
+            END IF;
         END IF;
 
         -- Transition idempotency keys to ended using explicit hint or leaf-targeted lookup.

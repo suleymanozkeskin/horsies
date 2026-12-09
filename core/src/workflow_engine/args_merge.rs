@@ -1,1228 +1,1318 @@
-use std::collections::HashMap;
+//! Opaque stored-bytes dataflow assembly and step error envelopes for 0.9.0
+//! graph workflows.
+//!
+//! Design invariants:
+//! - Downstream task and child inputs (`node.value()`, `values_of(...)`,
+//!   `node.outcome()`, `outcomes_of(...)`, `join_outcomes_of(...)`) copy
+//!   stored result bytes opaquely without decoding or re-encoding user values
+//!   through `serde_json::Value` or `ValueCodec`.
+//! - Plain (`0x00`) JSON stored values are spliced directly into the assembled
+//!   JSON object using raw byte slices so integers outside `i64`/`u64`, float
+//!   formatting, and escapes survive bit-for-bit.
+//! - Custom-codec (`0x01`) stored values are copied verbatim into a binary
+//!   opaque input bag (`0x01 || "HGI1"`) without calling `ValueCodec::decode`
+//!   or `ValueCodec::encode`.
+//! - Step errors use a compact binary envelope (`"HSTE\x01"`) matching
+//!   `horsies_end_task_run_batch` (`0004_task_functions.sql`) so `error_data`
+//!   remains raw codec-framed bytes.
 
-use serde::de::IgnoredAny;
-use serde::Serialize;
-use serde_json::value::RawValue;
-use uuid::Uuid;
+use std::collections::{HashMap, HashSet};
+use std::fmt;
 
-use crate::core::task::result::TaskResult;
-use crate::core::{OperationalCode, OutcomeCode, TaskError, TaskErrorKind};
+use serde::{Deserialize, Serialize};
 
-use crate::workflow_engine::error::WorkflowError;
+use crate::core::codec::{check_json_text, object_members};
+use crate::core::defaults::{END_JOIN_NOT_MET_CAP, STORED_VALUE_MAXIMUM};
+use crate::core::value_codec::{CODEC_HEADER_CUSTOM, CODEC_HEADER_PLAIN, STORED_WRAPPER_MAXIMUM};
 
-/// The marker key of an `args_from` entry (Python `_ENGINE_KEY_TASKRESULT_ENVELOPE`,
-/// `core/workflows/engine.py:143`).
-pub const ARGS_FROM_ENVELOPE_KEY: &str = "__h_taskresult_envelope__";
+/// Binary magic + version header for step error envelopes (`"HSTE\x01"`),
+/// matching the byte layout written by `horsies_end_task_run_batch`.
+pub const STEP_ERROR_ENVELOPE_MAGIC: &[u8; 5] = b"HSTE\x01";
 
-/// The keys of an `args_from` entry, besides the marker.
-pub const ARGS_FROM_ENTRY_KEYS: [&str; 3] = ["source_task_name", "source_definition_key", "inner"];
+/// Binary magic header (after the leading `0x01` codec header byte) for opaque
+/// custom-codec graph input bags (`"HGI1"`).
+pub const OPAQUE_INPUT_BAG_MAGIC: &[u8; 4] = b"HGI1";
 
-/// A dependency row of the node that receives `args_from`: every status, not only terminal ones.
-pub struct DepResult {
-    /// The node id of the dependency; `None` for a node stored without one.
-    pub node_id: Option<String>,
-    /// The task name of the dependency node (`__sub_workflow:<name>` for a sub-workflow node).
-    pub task_name: String,
-    /// The definition key of a sub-workflow node; `None` for a task node.
-    pub sub_definition_key: Option<String>,
-    pub status: String,
-    pub result: Option<String>,
-}
+/// Binary magic header for `EndJoinNotMet` structured detail inside
+/// `StepErrorEnvelope::data_stored` (stored as plain `0x00` JSON).
+pub const END_JOIN_NOT_MET_CODE: &str = "END_JOIN_NOT_MET";
 
-/// The stored form of one `args_from` kwarg: Python's wrap around the dependency's result envelope
-/// (`core/workflows/engine.py:891-896`).
-#[derive(Serialize)]
-struct ArgsFromEntry<'a> {
-    #[serde(rename = "__h_taskresult_envelope__")]
-    marker: bool,
-    source_task_name: &'a str,
-    source_definition_key: Option<&'a str>,
-    inner: DependencyEnvelope<'a>,
-}
+/// Outcome sentinel code for a skipped upstream graph node (`NodeSkipped`).
+pub const NODE_SKIPPED_CODE: &str = "NODE_SKIPPED";
 
-/// The `inner` result envelope of an `args_from` entry.
-#[derive(Serialize)]
-#[serde(untagged)]
-enum DependencyEnvelope<'a> {
-    /// The dependency's stored result envelope, as its text: each value
-    /// keeps the text it was stored with, an integer outside the `i64` and
-    /// `u64` range included (Python reads any integer, `loads_json`,
-    /// `core/codec/json_io.py:97`).
-    Stored(&'a RawValue),
-    /// The error that the engine writes in place of a stored result: a
-    /// SKIPPED dependency, a dependency with no stored result, or a stored
-    /// result that does not read.
-    Written(TaskResult<serde_json::Value>),
-}
+/// Outcome sentinel code for a cancelled upstream graph step.
+pub const STEP_CANCELLED_CODE: &str = "STEP_CANCELLED";
 
-/// The members of a node input that injected members merge into, each value
-/// as its text, in text order.
-///
-/// The stored text must pass the core's strict read rule: 300 levels of
-/// room, so a user value of 200 levels inside its envelopes reads (Python
-/// `core/codec/json_value.py:54-75`), and no key repeats. Only an object
-/// takes named members: any other input, `null` included, is refused. The
-/// client gives a node with members an object input such as `{}`; the core
-/// does not read `null` as `{}`.
-///
-/// Errors: [`WorkflowError::Validation`] for a text that the strict read
-/// refuses, and for a value that is not an object;
-/// [`WorkflowError::Serialization`], logged, when serde_json does not read
-/// the members of a text that the strict read took.
-pub(crate) fn input_members(input: &str) -> Result<Vec<(String, &RawValue)>, WorkflowError> {
-    crate::core::codec::check_json_text(input).map_err(|refusal| {
-        WorkflowError::Validation(format!("stored node input refused: {refusal}"))
-    })?;
-    match is_object_text(input) {
-        true => object_members(input).map_err(|error| {
-            tracing::error!(
-                error = %error,
-                "failed to parse a node input for a member merge: {error}",
-            );
-            WorkflowError::Serialization(error)
-        }),
-        false => Err(WorkflowError::Validation(
-            "a node input that takes args_from, workflow context or workflow meta members \
-             must be a JSON object"
-                .to_owned(),
-        )),
-    }
-}
+/// Outcome sentinel code for a released child workflow step (`ChildStepReleased`).
+pub const CHILD_STEP_RELEASED_CODE: &str = "CHILD_STEP_RELEASED";
 
-/// The members of a JSON object text, each value as its text, in text order
-/// (`crate::core::codec::object_members`).
-pub(crate) use crate::core::codec::object_members;
-
-/// Whether `text`, a JSON text that the strict read rule took, is an object.
-/// Pure.
-fn is_object_text(text: &str) -> bool {
-    text.trim_start_matches(JSON_WHITESPACE).starts_with('{')
-}
-
-/// The JSON object text of `members`, in their order: each key as a JSON
-/// string, each value as the text given. Pure.
-pub(crate) fn object_text(members: &[(&str, &str)]) -> String {
-    let mut text = String::from("{");
-    for (position, (key, value)) in members.iter().enumerate() {
-        if position > 0 {
-            text.push(',');
-        }
-        text.push_str(&serde_json::Value::String((*key).to_owned()).to_string());
-        text.push(':');
-        text.push_str(value);
-    }
-    text.push('}');
-    text
-}
-
-/// The stored input of a sub-workflow node, read as Python reads it before
-/// the child build (`_input_kwargs`, `core/workflows/child_build.py`;
-/// `enqueue_subworkflow_task`, `core/workflows/engine.py:1094-1108`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ChildStaticInput<'a> {
-    /// An object: the stored text, whose members are the static members.
-    Members(&'a str),
-    /// A value that is not an object: no static members. Python reads it as
-    /// `{}`.
-    NoMembers,
-}
-
-/// A stored node input that Python refuses before the child build: the node
-/// fails with `Corrupt kwargs JSON for subworkflow task <index>`. A node
-/// without params stores `{}`; no writer stores an empty text.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct StaticInputCorrupt {
-    /// Why the text is refused, for the log.
-    pub(crate) cause: String,
-}
-
-/// Read the stored input `text` of a sub-workflow node: the text must not be
-/// empty, must pass the strict read rule (`crate::core::codec::check_json_text`,
-/// Python `loads_json`) and must not be `null`; an object gives its members,
-/// any other value none.
-///
-/// Errors: [`StaticInputCorrupt`] for an empty text, for a text that the
-/// strict read refuses, and for `null`. Pure.
-pub(crate) fn child_static_input(text: &str) -> Result<ChildStaticInput<'_>, StaticInputCorrupt> {
-    if text.is_empty() {
-        return Err(StaticInputCorrupt {
-            cause: "the stored text is empty".to_owned(),
-        });
-    }
-    crate::core::codec::check_json_text(text).map_err(|error| StaticInputCorrupt {
-        cause: error.to_string(),
-    })?;
-    // The text passed the strict read, so its first character after the
-    // whitespace names the kind of its value.
-    match text
-        .trim_start_matches(JSON_WHITESPACE)
-        .as_bytes()
-        .first()
-        .copied()
-    {
-        Some(b'{') => Ok(ChildStaticInput::Members(text)),
-        Some(b'n') => Err(StaticInputCorrupt {
-            cause: "the text reads as null".to_owned(),
-        }),
-        Some(_) | None => Ok(ChildStaticInput::NoMembers),
-    }
-}
-
-/// The whitespace characters of the JSON grammar.
+/// JSON whitespace bytes per RFC 8259.
 const JSON_WHITESPACE: [char; 4] = [' ', '\t', '\n', '\r'];
 
-/// The stored `args_from` text of a sub-workflow node (the CHILD_START row
-/// gives a `jsonb` string as its text, any other value as its JSON text),
-/// read as Python reads it (`_args_from_map`, `core/workflows/child_build.py`;
-/// `enqueue_subworkflow_task`, `core/workflows/engine.py:1128-1155`).
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) enum ArgsFromRead {
-    /// No `args_from` members: no text (NULL), or a value that is not an
-    /// object.
-    NoMembers,
-    /// An object whose every value is a JSON integer: the key to index map,
-    /// in text order.
-    Indexes(serde_json::Map<String, serde_json::Value>),
-    /// The text is empty, breaks the strict read rule, or reads as `null`:
-    /// the node fails with `Corrupt args_from JSON for subworkflow task
-    /// <index>`. A node without `args_from` stores NULL; no writer stores an
-    /// empty text.
-    Corrupt { cause: String },
-    /// An object with a value that is not a JSON integer: the node fails
-    /// with `args_from has non-int values for subworkflow task <index>`.
-    /// `true` and `false` are refused, as Python's `_args_from_map` refuses a
-    /// `bool` and `horsies_run_task_node_refusal` refuses them for a
-    /// task node.
-    NotIndexes,
+/// Errors returned while encoding, decoding, or assembling opaque step inputs
+/// and error envelopes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ArgsMergeError {
+    /// Stored byte slice is empty or starts with an unknown codec header byte.
+    InvalidCodecHeader { header: Option<u8> },
+    /// Plain JSON static input or stored value failed strict JSON validation or
+    /// was not a JSON object where named bindings were required.
+    InvalidPlainJson { reason: String },
+    /// Two bindings target the same field name, or a binding collides with a
+    /// static input key.
+    DuplicateField { field: String },
+    /// A `node.value()` / `values_of(...)` binding referenced a step whose
+    /// outcome was not `Succeeded`.
+    ValueBindingNotSucceeded { field: String, source_step_seq: i32 },
+    /// A binding referenced an upstream step not present in the outcome map.
+    MissingOutcome { field: String, source_step_seq: i32 },
+    /// Assembled step input exceeded the configured stored-value byte ceiling.
+    InputTooLarge { actual: usize, limit: usize },
+    /// Malformed binary `StepErrorEnvelope` or `GraphOpaqueInputBag`.
+    MalformedEnvelope { reason: String },
 }
 
-/// Read the stored `args_from` text of a sub-workflow node ([`ArgsFromRead`]).
-/// An integer is a number literal with no fraction and no exponent, whatever
-/// its size; an index outside the `integer` range names no node, so the merge
-/// leaves its member out. Pure.
-pub(crate) fn read_args_from(text: Option<&str>) -> ArgsFromRead {
-    let text = match text {
-        None => return ArgsFromRead::NoMembers,
-        Some("") => {
-            return ArgsFromRead::Corrupt {
-                cause: "the stored text is empty".to_owned(),
+impl fmt::Display for ArgsMergeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidCodecHeader { header } => {
+                write!(f, "invalid stored-value codec header: {header:?}")
             }
+            Self::InvalidPlainJson { reason } => write!(f, "invalid plain JSON payload: {reason}"),
+            Self::DuplicateField { field } => {
+                write!(f, "input binding collides on field {field:?}")
+            }
+            Self::ValueBindingNotSucceeded {
+                field,
+                source_step_seq,
+            } => write!(
+                f,
+                "value binding {field:?} requires succeeded step {source_step_seq}"
+            ),
+            Self::MissingOutcome {
+                field,
+                source_step_seq,
+            } => write!(
+                f,
+                "binding {field:?} missing outcome for upstream step {source_step_seq}"
+            ),
+            Self::InputTooLarge { actual, limit } => {
+                write!(
+                    f,
+                    "assembled step input size {actual} exceeds limit {limit}"
+                )
+            }
+            Self::MalformedEnvelope { reason } => write!(f, "malformed step envelope: {reason}"),
         }
-        Some(text) => text,
-    };
-    let value: serde_json::Value = match crate::core::codec::from_json_str(text) {
-        Ok(value) => value,
-        Err(error) => {
-            return ArgsFromRead::Corrupt {
-                cause: error.to_string(),
-            }
+    }
+}
+
+impl std::error::Error for ArgsMergeError {}
+
+// ---------------------------------------------------------------------------
+// Step error envelope (`"HSTE\x01"`)
+// ---------------------------------------------------------------------------
+
+/// Decoded step or workflow error envelope preserving `data_stored` opaquely.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StepErrorEnvelope {
+    pub code: String,
+    pub message: Option<String>,
+    /// Raw codec-framed error data bytes (`0x00...` or `0x01...`), never decoded
+    /// through `serde_json::Value`.
+    pub data_stored: Option<Vec<u8>>,
+}
+
+/// Encodes `(code, message, data_stored)` into the binary `"HSTE\x01"` layout
+/// shared with `horsies_end_task_run_batch`.
+pub fn encode_step_error_envelope(
+    code: &str,
+    message: Option<&str>,
+    data_stored: Option<&[u8]>,
+) -> Vec<u8> {
+    let code_bytes = code.as_bytes();
+    let msg_bytes = message.map(str::as_bytes);
+    let capacity = STEP_ERROR_ENVELOPE_MAGIC.len()
+        + 4
+        + code_bytes.len()
+        + 1
+        + msg_bytes.map_or(0, |b| 4 + b.len())
+        + 1
+        + data_stored.map_or(0, |b| 4 + b.len());
+
+    let mut out = Vec::with_capacity(capacity);
+    out.extend_from_slice(STEP_ERROR_ENVELOPE_MAGIC);
+    let code_len = u32::try_from(code_bytes.len()).unwrap_or(u32::MAX);
+    out.extend_from_slice(&code_len.to_be_bytes());
+    out.extend_from_slice(code_bytes);
+
+    match msg_bytes {
+        Some(bytes) => {
+            out.push(1);
+            let len = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
+            out.extend_from_slice(&len.to_be_bytes());
+            out.extend_from_slice(bytes);
         }
-    };
-    let map = match value {
-        serde_json::Value::Object(map) => map,
-        serde_json::Value::Null => {
-            return ArgsFromRead::Corrupt {
-                cause: "the text reads as null".to_owned(),
-            }
+        None => out.push(0),
+    }
+
+    match data_stored {
+        Some(bytes) => {
+            out.push(1);
+            let len = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
+            out.extend_from_slice(&len.to_be_bytes());
+            out.extend_from_slice(bytes);
         }
-        serde_json::Value::Bool(_)
-        | serde_json::Value::Number(_)
-        | serde_json::Value::String(_)
-        | serde_json::Value::Array(_) => return ArgsFromRead::NoMembers,
-    };
-    // The literal of each value: serde_json reads an integer above the u64
-    // range as a float, so the kind is read from the text.
-    let literals: std::collections::BTreeMap<String, Box<serde_json::value::RawValue>> =
-        match crate::core::codec::from_json_str(text) {
-            Ok(literals) => literals,
-            Err(error) => {
-                return ArgsFromRead::Corrupt {
-                    cause: error.to_string(),
-                }
-            }
-        };
-    match literals
-        .values()
-        .all(|literal| is_integer_literal(literal.get()))
+        None => out.push(0),
+    }
+
+    out
+}
+
+/// Decodes a binary `"HSTE\x01"` step error envelope without decoding its
+/// `data_stored` payload.
+pub fn decode_step_error_envelope(bytes: &[u8]) -> Result<StepErrorEnvelope, ArgsMergeError> {
+    if bytes.len() < STEP_ERROR_ENVELOPE_MAGIC.len()
+        || &bytes[..STEP_ERROR_ENVELOPE_MAGIC.len()] != STEP_ERROR_ENVELOPE_MAGIC
     {
-        true => ArgsFromRead::Indexes(map),
-        false => ArgsFromRead::NotIndexes,
-    }
-}
-
-/// Whether `literal`, the text of one JSON value, is an integer number: an
-/// optional minus sign, then digits only. Pure.
-fn is_integer_literal(literal: &str) -> bool {
-    let trimmed = literal.trim_matches(JSON_WHITESPACE);
-    let digits = trimmed.strip_prefix('-').unwrap_or(trimmed);
-    !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
-}
-
-/// The node input after the `args_from` merge.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ArgsFromMerge {
-    /// The input with one member per `args_from` key; the input unchanged when the node has no
-    /// `args_from`.
-    Merged(String),
-    /// An `args_from` key is also a member of the node's static input. Nothing is merged: the node
-    /// fails with [`ArgsFromConflict::node_error`] (Python `core/workflows/engine.py:834-839`,
-    /// `:1151-1163`).
-    StaticMemberConflict(ArgsFromConflict),
-}
-
-/// An `args_from` key that the node's static input also sets.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ArgsFromConflict {
-    /// The conflicting key.
-    pub(crate) key: String,
-}
-
-/// The kind of the node whose input takes the `args_from` members. It names the node in the
-/// conflict message, as Python does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum MergedNodeKind {
-    /// Only the stored-form vectors and the tests build it.
-    #[cfg(test)]
-    Task,
-    SubWorkflow,
-}
-
-impl ArgsFromConflict {
-    /// The error that the failed node stores: `RUN_ENQUEUE_FAILED` with Python's message and
-    /// `data` (`core/workflows/engine.py:472-555`, `:620-631`, `:834-839`, `:1151-1163`).
-    pub(crate) fn node_error(
-        &self,
-        workflow_id: Uuid,
-        task_index: i32,
-        kind: MergedNodeKind,
-    ) -> TaskError {
-        let node = match kind {
-            #[cfg(test)]
-            MergedNodeKind::Task => format!("task {task_index}"),
-            MergedNodeKind::SubWorkflow => format!("subworkflow task {task_index}"),
-        };
-        TaskError {
-            data: Some(crate::core::codec::JsonText::of_engine_value(
-                &serde_json::json!({
-                    "run_id": workflow_id.to_string(),
-                    "node_index": task_index,
-                }),
-            )),
-            ..TaskError::built_in(
-                OperationalCode::RunEnqueueFailed,
-                format!(
-                    "args_from key '{}' conflicts with static kwarg ({node})",
-                    self.key
-                ),
-            )
-        }
-    }
-}
-
-/// The `args_from` key that the static input also sets, if any.
-///
-/// With several, the first in the order in which Python reads the stored `args_from` (`jsonb` key
-/// order: shorter keys first, then by bytes), so the core names the key that Python names.
-fn static_member_conflict(
-    members: &[(String, &RawValue)],
-    args_from: &serde_json::Map<String, serde_json::Value>,
-) -> Option<ArgsFromConflict> {
-    args_from
-        .keys()
-        .filter(|key| members.iter().any(|(name, _)| name == *key))
-        .min_by(|left, right| (left.len(), left.as_bytes()).cmp(&(right.len(), right.as_bytes())))
-        .map(|key| ArgsFromConflict { key: key.clone() })
-}
-
-/// Merge args_from dependency results into the node's input.
-///
-/// With no args_from the input is returned unchanged. An `args_from` key that the static input
-/// also sets gives [`ArgsFromMerge::StaticMemberConflict`] and merges nothing. Otherwise, for each
-/// (field_name, dep_index) in args_from, the field holds Python's `args_from` wrap around the
-/// dependency's result ([`dependency_result`]). A dependency index with no node row gets no field
-/// (Python injects only the results that exist, `core/workflows/engine.py:841`); every node of a
-/// workflow has a row from its start, so this is logged as an error.
-///
-/// The merged text holds the static members first, in their stored order, then the `args_from`
-/// members in `args_from` order. Each static member and each stored dependency envelope keeps
-/// its stored text: no value is parsed and written again.
-///
-/// Errors: the errors of [`input_members`]; [`WorkflowError::Serialization`] for an entry that
-/// does not encode.
-pub(crate) fn merge_args_from_sync(
-    input: &str,
-    args_from: &Option<serde_json::Value>,
-    dep_results: &HashMap<i32, DepResult>,
-) -> Result<ArgsFromMerge, WorkflowError> {
-    let args_from_map = match args_from {
-        Some(v) => match v.as_object() {
-            Some(obj) if !obj.is_empty() => obj,
-            _ => return Ok(ArgsFromMerge::Merged(input.to_owned())),
-        },
-        None => return Ok(ArgsFromMerge::Merged(input.to_owned())),
-    };
-
-    let members = input_members(input)?;
-    if let Some(conflict) = static_member_conflict(&members, args_from_map) {
-        return Ok(ArgsFromMerge::StaticMemberConflict(conflict));
-    }
-
-    let entries = args_from_entry_texts(args_from_map, dep_results)?;
-    let mut written: Vec<(&str, &str)> = members
-        .iter()
-        .map(|(name, value)| (name.as_str(), value.get()))
-        .collect();
-    written.extend(
-        entries
-            .iter()
-            .map(|(name, entry)| (name.as_str(), entry.as_str())),
-    );
-    Ok(ArgsFromMerge::Merged(object_text(&written)))
-}
-
-/// The text of one `args_from` entry per kwarg of `args_from_map` that names a terminal dependency,
-/// with its kwarg, in `args_from_map` order.
-///
-/// Errors: [`WorkflowError::Serialization`] for an entry that does not encode.
-fn args_from_entry_texts(
-    args_from_map: &serde_json::Map<String, serde_json::Value>,
-    dep_results: &HashMap<i32, DepResult>,
-) -> Result<Vec<(String, String)>, WorkflowError> {
-    let mut entries: Vec<(String, String)> = Vec::with_capacity(args_from_map.len());
-    for (kwarg_name, dep_idx_value) in args_from_map {
-        // An index outside the `integer` range names no node row ([`read_args_from`] took any integer).
-        let Some(dep_idx) = dep_idx_value
-            .as_i64()
-            .and_then(|index| i32::try_from(index).ok())
-        else {
-            tracing::debug!(
-                kwarg = %kwarg_name,
-                "args_from names an index outside the integer range; the kwarg is left out",
-            );
-            continue;
-        };
-        // No row in the read: the child start reads terminal dependencies only (its `SOURCE` rows), so a
-        // dependency that is not terminal is absent here too; an index with no node row is left out the same way.
-        let Some(dep) = dep_results.get(&dep_idx) else {
-            tracing::debug!(
-                dep_idx,
-                kwarg = %kwarg_name,
-                "args_from names a dependency with no terminal row in the read; the kwarg is left out",
-            );
-            continue;
-        };
-        // A dependency that is not terminal (join `any` or `quorum` promoted the node first) gets no kwarg:
-        // the receiving task uses its default (Python `core/workflows/engine.py:841`).
-        let Some(inner) = dependency_result(dep_idx, dep) else {
-            continue;
-        };
-        let entry = ArgsFromEntry {
-            marker: true,
-            source_task_name: &dep.task_name,
-            source_definition_key: dep.sub_definition_key.as_deref(),
-            inner,
-        };
-        entries.push((kwarg_name.clone(), serde_json::to_string(&entry)?));
-    }
-    Ok(entries)
-}
-
-/// Why an `args_from` entry of a node's kwargs does not read (Python `core/worker/child_runner.py:1573-1612`).
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum ArgsFromEntryRefused {
-    #[error("args_from envelope for kwarg '{kwarg}' has the unexpected key {key:?}")]
-    UnexpectedKey { kwarg: String, key: String },
-    #[error("args_from envelope for kwarg '{kwarg}' is missing source_task_name")]
-    MissingSourceTaskName { kwarg: String },
-    #[error("args_from envelope for kwarg '{kwarg}' has a source_definition_key that is not text")]
-    SourceDefinitionKeyNotText { kwarg: String },
-    #[error("args_from envelope for kwarg '{kwarg}' has no inner result")]
-    MissingInner { kwarg: String },
-}
-
-/// The `inner` result envelope of the kwarg `name`, as its text, when `value` is an `args_from` entry;
-/// `None` when it is not one. An entry is an object with `ARGS_FROM_ENVELOPE_KEY: true`; it must have a
-/// text `source_task_name`, a text or null `source_definition_key`, an `inner` value and no other key.
-/// The receiving `TaskOutcome` parameter decodes the envelope with its own type (Python
-/// `core/worker/child_runner.py:1362-1436`).
-///
-/// `value` is JSON, so its members read unless it is not an object.
-///
-/// Errors: [`ArgsFromEntryRefused`] for an entry that breaks a rule. Pure.
-pub(crate) fn args_from_inner_text<'a>(
-    name: &str,
-    value: &'a RawValue,
-) -> Result<Option<&'a RawValue>, ArgsFromEntryRefused> {
-    let entry = match object_members(value.get()) {
-        Ok(members) => members,
-        Err(_not_an_object) => return Ok(None),
-    };
-    let member = |key: &str| {
-        entry
-            .iter()
-            .find(|(member_name, _)| member_name == key)
-            .map(|(_, text)| *text)
-    };
-    match member(ARGS_FROM_ENVELOPE_KEY).map(RawValue::get) {
-        Some("true") => {}
-        Some(_) | None => return Ok(None),
-    }
-    if let Some((key, _)) = entry.iter().find(|(key, _)| {
-        key.as_str() != ARGS_FROM_ENVELOPE_KEY && !ARGS_FROM_ENTRY_KEYS.contains(&key.as_str())
-    }) {
-        return Err(ArgsFromEntryRefused::UnexpectedKey {
-            kwarg: name.to_owned(),
-            key: key.clone(),
+        return Err(ArgsMergeError::MalformedEnvelope {
+            reason: "missing HSTE v1 header".to_owned(),
         });
     }
-    match member("source_task_name").map(is_json_string) {
-        Some(true) => {}
-        Some(false) | None => {
-            return Err(ArgsFromEntryRefused::MissingSourceTaskName {
-                kwarg: name.to_owned(),
-            });
-        }
-    }
-    match member("source_definition_key") {
-        None => {}
-        Some(key) if key.get() == "null" || is_json_string(key) => {}
-        Some(_) => {
-            return Err(ArgsFromEntryRefused::SourceDefinitionKeyNotText {
-                kwarg: name.to_owned(),
-            });
-        }
-    }
-    member("inner")
-        .map(Some)
-        .ok_or_else(|| ArgsFromEntryRefused::MissingInner {
-            kwarg: name.to_owned(),
-        })
-}
-
-/// The node that an `args_from` entry takes its result from.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ArgsFromSource {
-    /// A task node: the entry has no definition key. The text is its task name.
-    Task(String),
-    /// A sub-workflow node: the entry has a definition key.
-    SubWorkflow,
-}
-
-/// The source of the `args_from` entry `value`, or `None` when `value` is not an
-/// entry that [`args_from_inner_text`] accepts. Pure.
-pub(crate) fn args_from_source(value: &RawValue) -> Option<ArgsFromSource> {
-    let entry = object_members(value.get()).ok()?;
-    let member = |key: &str| {
-        entry
-            .iter()
-            .find(|(member_name, _)| member_name == key)
-            .map(|(_, text)| *text)
-    };
-    match member("source_definition_key").map(RawValue::get) {
-        None | Some("null") => {}
-        Some(_) => return Some(ArgsFromSource::SubWorkflow),
-    }
-    let name = member("source_task_name")?;
-    serde_json::from_str::<String>(name.get())
-        .ok()
-        .map(ArgsFromSource::Task)
-}
-
-/// Whether `value` is a JSON string. A raw value starts at its first
-/// character. Pure.
-fn is_json_string(value: &RawValue) -> bool {
-    value.get().starts_with('"')
-}
-
-/// A merged node input from which [`child_build_input`] cannot make the builder input: the text does not
-/// parse, it is not an object while the node has `args_from` keys, or an `args_from` entry is malformed. The
-/// engine wrote that text, so this is corrupt stored data, not a user error.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct StoredInputRefused {
-    /// Why the text is refused.
-    pub(crate) refusal: String,
-}
-
-/// The result of one dependency, as the `inner` envelope of its `args_from` entry. Python:
-/// `get_dependency_results` (`core/workflows/engine.py:2816-2850`).
-///
-/// - SKIPPED: `UPSTREAM_SKIPPED` with `data.dependency_index`, also when a result is stored.
-/// - COMPLETED or FAILED with a stored result: that result as its stored text, when it reads under the
-///   stored result rules ([`stored_envelope`]); one that does not read gives `RESULT_DESERIALIZATION_ERROR`.
-/// - COMPLETED or FAILED with a NULL or empty stored result: [`missing_result_error`] (decided: no writer stores
-///   such a node, so it is stored data that does not parse).
-/// - A dependency that is not terminal: `None`, and the key is left out. Python reads the dependency results
-///   from terminal rows only (`core/workflows/sql.py:523-530`), and the baseline input builder
-///   (`horsies_run_task_input`) does the same.
-fn dependency_result(dep_idx: i32, dep: &DepResult) -> Option<DependencyEnvelope<'_>> {
-    match (dep.status.as_str(), dep.result.as_deref()) {
-        ("SKIPPED", _) => Some(DependencyEnvelope::Written(TaskResult::Err(
-            upstream_skipped_error(dep_idx),
-        ))),
-        ("COMPLETED" | "FAILED", Some(text)) if !text.is_empty() => {
-            Some(stored_envelope(dep_idx, text))
-        }
-        (status @ ("COMPLETED" | "FAILED"), _) => {
-            Some(DependencyEnvelope::Written(TaskResult::Err(
-                missing_result_error(dep_idx, dep.node_id.as_deref(), &dep.task_name, status),
-            )))
-        }
-        (_, _) => None,
-    }
-}
-
-/// The stored result `text` of the dependency `dep_idx` as an `inner` envelope: the text itself when it
-/// reads as a result envelope (the reader of [`TaskResult`]: the envelope shape, the `ok` slot under the
-/// rules of a user value, the `err` slot as a stored error), else `RESULT_DESERIALIZATION_ERROR`. The read
-/// checks the text and keeps no value, so the envelope keeps every literal as stored. A text that
-/// does not read is logged.
-fn stored_envelope(dep_idx: i32, text: &str) -> DependencyEnvelope<'_> {
-    let read = serde_json::from_str::<TaskResult<IgnoredAny>>(text)
-        .and_then(|_reads| serde_json::from_str::<&RawValue>(text));
-    match read {
-        Ok(envelope) => DependencyEnvelope::Stored(envelope),
-        Err(e) => {
-            tracing::warn!(dep_idx, error = %e, "failed to parse dep result JSON: {e}");
-            DependencyEnvelope::Written(TaskResult::Err(dep_parse_error(dep_idx, &e)))
-        }
-    }
-}
-
-/// The entry of a SKIPPED dependency (Python `core/workflows/engine.py:2830-2835`).
-pub(crate) fn upstream_skipped_error(dep_idx: i32) -> TaskError {
-    TaskError {
-        exception: None,
-        error_code: OutcomeCode::UpstreamSkipped.into(),
-        data: Some(crate::core::codec::JsonText::of_engine_value(
-            &serde_json::json!({ "dependency_index": dep_idx }),
-        )),
-        message: Some("Upstream dependency was SKIPPED".to_owned()),
-        kind: TaskErrorKind::Plain,
-    }
-}
-
-/// The entry of a COMPLETED or FAILED dependency whose stored result is NULL or empty:
-/// `RESULT_DESERIALIZATION_ERROR` naming the source node (its id, or `-` when it has none, its index and its
-/// task) and its status, with `data` `{"dependency_index": <index>}`. One form for the three readers: the
-/// baseline function `horsies_run_source_value` (`0005_workflow_functions.sql`) and Python
-/// `_missing_result_entry` (`core/workflows/engine.py`) build the same entry. Pure.
-pub(crate) fn missing_result_error(
-    dep_idx: i32,
-    node_id: Option<&str>,
-    task_name: &str,
-    status: &str,
-) -> TaskError {
-    let node = node_id.unwrap_or("-");
-    TaskError {
-        exception: None,
-        error_code: OperationalCode::ResultDeserializationError.into(),
-        data: Some(crate::core::codec::JsonText::of_engine_value(&serde_json::json!({ "dependency_index": dep_idx }))),
-        message: Some(format!(
-            "Dependency node {node} (index {dep_idx}, task {task_name}) is {status} with no stored result"
-        )),
-        kind: TaskErrorKind::Plain,
-    }
-}
-
-fn dep_parse_error(dep_idx: i32, error: &serde_json::Error) -> TaskError {
-    TaskError::built_in(
-        OperationalCode::ResultDeserializationError,
-        format!(
-            "failed to parse upstream task result at index {}: {}",
-            dep_idx, error
-        ),
-    )
-}
-
-/// The input of a child build: the node input after the `args_from` merge, with its members in the
-/// order in which Python checks them, and the `args_from` keys.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ChildBuildInput {
-    /// The input text: the members of the stored input, then one member per `args_from` key in
-    /// [`args_from_keys`](Self::args_from_keys) order, each `args_from` entry replaced by its `inner`
-    /// result envelope. For a node with no `args_from`: the stored text, unchanged.
-    pub(crate) text: String,
-    /// The `args_from` keys in the order in which Python reads the stored `args_from` (`jsonb` key
-    /// order: shorter keys first, then by bytes). Empty for a node with no `args_from`.
-    pub(crate) args_from_keys: Vec<String>,
-}
-
-impl ChildBuildInput {
-    /// The stored input of a node with no `args_from`, unchanged.
-    pub(crate) fn without_args_from(text: String) -> Self {
-        Self {
-            text,
-            args_from_keys: Vec::new(),
-        }
-    }
-
-    /// The input text that the child's builder decodes.
-    pub fn text(&self) -> &str {
-        &self.text
-    }
-
-    /// The members of [`Self::text`] that hold `args_from` results; the
-    /// other members are the static members of the stored input.
-    pub fn args_from_keys(&self) -> &[String] {
-        &self.args_from_keys
-    }
-}
-
-/// The child build input of `merged`, the text of [`ArgsFromMerge::Merged`] for the same
-/// `args_from`: the one place where a child's builder input is made. Each `args_from` entry is
-/// replaced by its `inner` result envelope, because the builder runs in the engine and gets the
-/// result itself, not the wrap that crosses to a worker (Python `core/workflows/engine.py:1164-1173`).
-/// The members are written static members first, then the `args_from` members in `jsonb` key
-/// order, so a decode in text order meets every static member before any `args_from` member, as
-/// Python decodes the static members before it checks the `args_from` values (`:1063-1157`).
-/// Each member keeps its text from `merged`, and each `args_from` member is the text of its
-/// `inner` envelope: no value is parsed and written again.
-///
-/// Errors: [`StoredInputRefused`] for a merged text that does not parse, that is not an object
-/// while `args_from` has keys (the merge writes an object then), or that holds a malformed
-/// `args_from` entry. Pure.
-pub(crate) fn child_build_input(
-    merged: String,
-    args_from: Option<&serde_json::Value>,
-) -> Result<ChildBuildInput, StoredInputRefused> {
-    let args_from_keys = jsonb_key_order(args_from);
-    if args_from_keys.is_empty() {
-        return Ok(ChildBuildInput::without_args_from(merged));
-    }
-    let members = merged_members(&merged)?;
-    let mut unwrapped: Vec<(&str, &str)> = Vec::with_capacity(members.len());
-    for (name, value) in &members {
-        let value: &RawValue = value;
-        let inner = args_from_inner_text(name, value).map_err(|refusal| StoredInputRefused {
-            refusal: refusal.to_string(),
+    let mut cursor = ByteCursor::new(&bytes[STEP_ERROR_ENVELOPE_MAGIC.len()..]);
+    let code_raw = cursor.read_len_prefixed_bytes("error code")?;
+    let code =
+        String::from_utf8(code_raw.to_vec()).map_err(|_| ArgsMergeError::MalformedEnvelope {
+            reason: "error code is not valid UTF-8".to_owned(),
         })?;
-        unwrapped.push((name.as_str(), inner.unwrap_or(value).get()));
+
+    let message = match cursor.read_u8("has_message")? {
+        0 => None,
+        1 => {
+            let msg_raw = cursor.read_len_prefixed_bytes("error message")?;
+            let msg = String::from_utf8(msg_raw.to_vec()).map_err(|_| {
+                ArgsMergeError::MalformedEnvelope {
+                    reason: "error message is not valid UTF-8".to_owned(),
+                }
+            })?;
+            Some(msg)
+        }
+        flag => {
+            return Err(ArgsMergeError::MalformedEnvelope {
+                reason: format!("invalid has_message flag {flag}"),
+            });
+        }
+    };
+
+    let data_stored = match cursor.read_u8("has_data")? {
+        0 => None,
+        1 => Some(cursor.read_len_prefixed_bytes("error data")?.to_vec()),
+        flag => {
+            return Err(ArgsMergeError::MalformedEnvelope {
+                reason: format!("invalid has_data flag {flag}"),
+            });
+        }
+    };
+
+    if !cursor.is_empty() {
+        return Err(ArgsMergeError::MalformedEnvelope {
+            reason: format!("trailing {} bytes in HSTE envelope", cursor.remaining()),
+        });
     }
-    let mut written: Vec<(&str, &str)> = unwrapped
-        .iter()
-        .filter(|(name, _)| !args_from_keys.iter().any(|key| key == *name))
-        .copied()
-        .collect();
-    written.extend(args_from_keys.iter().filter_map(|key| {
-        unwrapped
-            .iter()
-            .find(|(name, _)| *name == key.as_str())
-            .copied()
-    }));
-    let text = object_text(&written);
-    Ok(ChildBuildInput {
-        text,
-        args_from_keys,
+
+    Ok(StepErrorEnvelope {
+        code,
+        message,
+        data_stored,
     })
 }
 
-/// The members of a merged node input, each value as its text, in text order.
-///
-/// Errors: [`StoredInputRefused`] for a text that does not parse or that is not an object. Pure.
-fn merged_members(merged: &str) -> Result<Vec<(String, &RawValue)>, StoredInputRefused> {
-    let whole = serde_json::from_str::<&RawValue>(merged).map_err(|error| StoredInputRefused {
-        refusal: error.to_string(),
-    })?;
-    match is_object_text(whole.get()) {
-        true => object_members(whole.get()).map_err(|error| StoredInputRefused {
-            refusal: error.to_string(),
-        }),
-        false => Err(StoredInputRefused {
-            refusal: "a node input merged with args_from members is not a JSON object".to_owned(),
+/// Returns `true` if `bytes` carries the binary `StepErrorEnvelope` header.
+pub fn is_step_error_envelope(bytes: &[u8]) -> bool {
+    bytes.len() >= STEP_ERROR_ENVELOPE_MAGIC.len()
+        && &bytes[..STEP_ERROR_ENVELOPE_MAGIC.len()] == STEP_ERROR_ENVELOPE_MAGIC
+}
+
+// ---------------------------------------------------------------------------
+// EndJoinNotMet structured detail (capped at END_JOIN_NOT_MET_CAP = 100)
+// ---------------------------------------------------------------------------
+
+/// Structured diagnostic stored when a graph's `completes_when` end join cannot
+/// be satisfied.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndJoinNotMetDetail {
+    pub failed_node_ids: Vec<String>,
+    pub skipped_node_ids: Vec<String>,
+    pub total_failed: usize,
+    pub total_skipped: usize,
+    pub primary_error_code: Option<String>,
+    pub primary_error_message: Option<String>,
+}
+
+impl EndJoinNotMetDetail {
+    /// Constructs a bounded diagnostic capping both node-id lists at
+    /// [`END_JOIN_NOT_MET_CAP`] (`100`) while recording exact total counts.
+    pub fn bounded(
+        failed_node_ids: Vec<String>,
+        skipped_node_ids: Vec<String>,
+        primary_error_code: Option<String>,
+        primary_error_message: Option<String>,
+    ) -> Self {
+        let total_failed = failed_node_ids.len();
+        let total_skipped = skipped_node_ids.len();
+        let mut failed_capped = failed_node_ids;
+        failed_capped.truncate(END_JOIN_NOT_MET_CAP);
+        let mut skipped_capped = skipped_node_ids;
+        skipped_capped.truncate(END_JOIN_NOT_MET_CAP);
+        Self {
+            failed_node_ids: failed_capped,
+            skipped_node_ids: skipped_capped,
+            total_failed,
+            total_skipped,
+            primary_error_code,
+            primary_error_message,
+        }
+    }
+}
+
+/// Encodes an [`EndJoinNotMetDetail`] inside a [`StepErrorEnvelope`] with error
+/// code `END_JOIN_NOT_MET`.
+pub fn encode_end_join_not_met_envelope(detail: &EndJoinNotMetDetail) -> Vec<u8> {
+    let json = serde_json::to_vec(detail).unwrap_or_else(|_| b"{}".to_vec());
+    let mut plain_stored = Vec::with_capacity(1 + json.len());
+    plain_stored.push(CODEC_HEADER_PLAIN);
+    plain_stored.extend_from_slice(&json);
+
+    let msg = match (&detail.primary_error_code, &detail.primary_error_message) {
+        (Some(code), Some(msg)) => format!("end join not met ({code}: {msg})"),
+        (Some(code), None) => format!("end join not met ({code})"),
+        (None, _) => format!(
+            "end join not met (failed={}, skipped={})",
+            detail.total_failed, detail.total_skipped
+        ),
+    };
+
+    encode_step_error_envelope(END_JOIN_NOT_MET_CODE, Some(&msg), Some(&plain_stored))
+}
+
+/// Decodes an [`EndJoinNotMetDetail`] from a [`StepErrorEnvelope`]'s plain JSON
+/// `data_stored` payload.
+pub fn decode_end_join_not_met_detail(
+    envelope: &StepErrorEnvelope,
+) -> Result<Option<EndJoinNotMetDetail>, ArgsMergeError> {
+    if envelope.code != END_JOIN_NOT_MET_CODE {
+        return Ok(None);
+    }
+    let Some(data) = envelope.data_stored.as_deref() else {
+        return Ok(None);
+    };
+    if data.first().copied() != Some(CODEC_HEADER_PLAIN) {
+        return Err(ArgsMergeError::InvalidCodecHeader {
+            header: data.first().copied(),
+        });
+    }
+    let detail: EndJoinNotMetDetail =
+        serde_json::from_slice(&data[1..]).map_err(|err| ArgsMergeError::MalformedEnvelope {
+            reason: format!("invalid EndJoinNotMet detail JSON: {err}"),
+        })?;
+    Ok(Some(detail))
+}
+
+// ---------------------------------------------------------------------------
+// Input bindings & upstream outcomes
+// ---------------------------------------------------------------------------
+
+/// One dataflow binding attached to a graph task or child workflow node.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NodeInputBinding {
+    /// `node.value()`: copies a single succeeded upstream node's stored value.
+    NodeValue { field: String, source_step_seq: i32 },
+    /// `values_of([...])`: ordered list of succeeded upstream node values.
+    ValuesOf {
+        field: String,
+        source_step_seqs: Vec<i32>,
+    },
+    /// `node.outcome()`: typed outcome (`ok`, `err`, `skipped`, `cancelled`,
+    /// `released`, `not_ended`) of one upstream dependency.
+    NodeOutcome { field: String, source_step_seq: i32 },
+    /// `outcomes_of([...])`: ordered list of typed outcomes.
+    OutcomesOf {
+        field: String,
+        source_step_seqs: Vec<i32>,
+    },
+    /// `join_outcomes_of([...])`: ordered list of typed outcomes for members of
+    /// a join (tolerates members that have not ended yet at `input_rank_bound`).
+    JoinOutcomesOf {
+        field: String,
+        source_step_seqs: Vec<i32>,
+    },
+}
+
+impl NodeInputBinding {
+    /// Target input field name injected by this binding.
+    pub fn field(&self) -> &str {
+        match self {
+            Self::NodeValue { field, .. }
+            | Self::ValuesOf { field, .. }
+            | Self::NodeOutcome { field, .. }
+            | Self::OutcomesOf { field, .. }
+            | Self::JoinOutcomesOf { field, .. } => field,
+        }
+    }
+
+    /// Upstream step sequences referenced by this binding, in order.
+    pub fn source_step_seqs(&self) -> Vec<i32> {
+        match self {
+            Self::NodeValue {
+                source_step_seq, ..
+            }
+            | Self::NodeOutcome {
+                source_step_seq, ..
+            } => vec![*source_step_seq],
+            Self::ValuesOf {
+                source_step_seqs, ..
+            }
+            | Self::OutcomesOf {
+                source_step_seqs, ..
+            }
+            | Self::JoinOutcomesOf {
+                source_step_seqs, ..
+            } => source_step_seqs.clone(),
+        }
+    }
+
+    /// Whether this binding requires every referenced source to have succeeded.
+    pub const fn requires_succeeded(&self) -> bool {
+        matches!(self, Self::NodeValue { .. } | Self::ValuesOf { .. })
+    }
+}
+
+/// Upstream step state and raw stored bytes seen by downstream input assembly.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpstreamStepOutcome {
+    /// Upstream step succeeded; `stored_value` carries the 1-byte codec header.
+    Succeeded { stored_value: Vec<u8> },
+    /// Upstream step failed; `error_envelope` carries the `"HSTE\x01"` bytes.
+    Failed { error_envelope: Vec<u8> },
+    /// Upstream step was skipped (`NodeSkipped`).
+    Skipped { node_id: String, step_seq: i32 },
+    /// Upstream step was cancelled (`STEP_CANCELLED`).
+    Cancelled { node_id: String, step_seq: i32 },
+    /// Upstream child workflow step was released (`ChildStepReleased`).
+    Released { node_id: String, step_seq: i32 },
+    /// Upstream join member has not ended yet at `input_rank_bound`.
+    NotEnded { node_id: String, step_seq: i32 },
+}
+
+/// Frames a plain UTF-8 JSON text with [`CODEC_HEADER_PLAIN`] (`0x00`).
+pub fn encode_plain_json_bytes(json_text: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(1 + json_text.len());
+    out.push(CODEC_HEADER_PLAIN);
+    out.extend_from_slice(json_text.as_bytes());
+    out
+}
+
+/// Encodes plain JSON `null` (`0x00 || "null"`).
+pub fn encode_plain_null_bytes() -> Vec<u8> {
+    encode_plain_json_bytes("null")
+}
+
+/// Encodes an empty plain JSON object (`0x00 || "{}"`).
+pub fn encode_plain_empty_object_bytes() -> Vec<u8> {
+    encode_plain_json_bytes("{}")
+}
+
+// ---------------------------------------------------------------------------
+// Opaque custom-codec input bag (`0x01 || "HGI1"`)
+// ---------------------------------------------------------------------------
+
+/// Binding kind discriminator in [`GraphOpaqueInputBag`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum OpaqueBindingKind {
+    NodeValue = 1,
+    ValuesOf = 2,
+    NodeOutcome = 3,
+    OutcomesOf = 4,
+    JoinOutcomesOf = 5,
+}
+
+impl OpaqueBindingKind {
+    fn from_u8(v: u8) -> Result<Self, ArgsMergeError> {
+        match v {
+            1 => Ok(Self::NodeValue),
+            2 => Ok(Self::ValuesOf),
+            3 => Ok(Self::NodeOutcome),
+            4 => Ok(Self::OutcomesOf),
+            5 => Ok(Self::JoinOutcomesOf),
+            other => Err(ArgsMergeError::MalformedEnvelope {
+                reason: format!("unknown opaque binding kind {other}"),
+            }),
+        }
+    }
+}
+
+/// One bound field inside a [`GraphOpaqueInputBag`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpaqueInputField {
+    pub field: String,
+    pub kind: OpaqueBindingKind,
+    pub entries: Vec<UpstreamStepOutcome>,
+}
+
+/// Decoded representation of a custom-codec opaque graph step input bag.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GraphOpaqueInputBag {
+    pub static_input: Option<Vec<u8>>,
+    pub fields: Vec<OpaqueInputField>,
+}
+
+/// Returns `true` when `stored` is a binary opaque input bag (`0x01 || "HGI1"`).
+pub fn is_opaque_input_bag(stored: &[u8]) -> bool {
+    stored.len() > OPAQUE_INPUT_BAG_MAGIC.len()
+        && stored[0] == CODEC_HEADER_CUSTOM
+        && &stored[1..5] == OPAQUE_INPUT_BAG_MAGIC
+}
+
+/// Decodes a binary opaque input bag (`0x01 || "HGI1"`).
+pub fn decode_opaque_input_bag(stored: &[u8]) -> Result<GraphOpaqueInputBag, ArgsMergeError> {
+    if !is_opaque_input_bag(stored) {
+        return Err(ArgsMergeError::MalformedEnvelope {
+            reason: "missing opaque input bag header".to_owned(),
+        });
+    }
+    let mut cursor = ByteCursor::new(&stored[5..]);
+    let static_input = match cursor.read_u8("has_static")? {
+        0 => None,
+        1 => Some(cursor.read_len_prefixed_bytes("static_input")?.to_vec()),
+        other => {
+            return Err(ArgsMergeError::MalformedEnvelope {
+                reason: format!("invalid has_static flag {other}"),
+            });
+        }
+    };
+
+    let field_count = cursor.read_u32("field_count")? as usize;
+    let mut fields = Vec::with_capacity(field_count.min(1_024));
+    for _ in 0..field_count {
+        let field_bytes = cursor.read_len_prefixed_bytes("field_name")?;
+        let field = String::from_utf8(field_bytes.to_vec()).map_err(|_| {
+            ArgsMergeError::MalformedEnvelope {
+                reason: "field name is not valid UTF-8".to_owned(),
+            }
+        })?;
+        let kind = OpaqueBindingKind::from_u8(cursor.read_u8("binding_kind")?)?;
+        let entry_count = cursor.read_u32("entry_count")? as usize;
+        let mut entries = Vec::with_capacity(entry_count.min(1_024));
+        for _ in 0..entry_count {
+            let tag = cursor.read_u8("outcome_tag")?;
+            let entry = match tag {
+                1 => UpstreamStepOutcome::Succeeded {
+                    stored_value: cursor.read_len_prefixed_bytes("stored_value")?.to_vec(),
+                },
+                2 => UpstreamStepOutcome::Failed {
+                    error_envelope: cursor.read_len_prefixed_bytes("error_envelope")?.to_vec(),
+                },
+                3..=6 => {
+                    let node_id_bytes = cursor.read_len_prefixed_bytes("node_id")?;
+                    let node_id = String::from_utf8(node_id_bytes.to_vec()).map_err(|_| {
+                        ArgsMergeError::MalformedEnvelope {
+                            reason: "node_id is not valid UTF-8".to_owned(),
+                        }
+                    })?;
+                    let step_seq = cursor.read_i32("step_seq")?;
+                    match tag {
+                        3 => UpstreamStepOutcome::Skipped { node_id, step_seq },
+                        4 => UpstreamStepOutcome::Cancelled { node_id, step_seq },
+                        5 => UpstreamStepOutcome::Released { node_id, step_seq },
+                        _ => UpstreamStepOutcome::NotEnded { node_id, step_seq },
+                    }
+                }
+                other => {
+                    return Err(ArgsMergeError::MalformedEnvelope {
+                        reason: format!("unknown opaque outcome tag {other}"),
+                    });
+                }
+            };
+            entries.push(entry);
+        }
+        fields.push(OpaqueInputField {
+            field,
+            kind,
+            entries,
+        });
+    }
+
+    if !cursor.is_empty() {
+        return Err(ArgsMergeError::MalformedEnvelope {
+            reason: format!("trailing {} bytes in opaque input bag", cursor.remaining()),
+        });
+    }
+
+    Ok(GraphOpaqueInputBag {
+        static_input,
+        fields,
+    })
+}
+
+fn encode_opaque_input_bag(static_input: Option<&[u8]>, fields: &[OpaqueInputField]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.push(CODEC_HEADER_CUSTOM);
+    out.extend_from_slice(OPAQUE_INPUT_BAG_MAGIC);
+
+    match static_input {
+        Some(bytes) => {
+            out.push(1);
+            push_len_prefixed(&mut out, bytes);
+        }
+        None => out.push(0),
+    }
+
+    let field_count = u32::try_from(fields.len()).unwrap_or(u32::MAX);
+    out.extend_from_slice(&field_count.to_be_bytes());
+    for field in fields {
+        push_len_prefixed(&mut out, field.field.as_bytes());
+        out.push(field.kind as u8);
+        let entry_count = u32::try_from(field.entries.len()).unwrap_or(u32::MAX);
+        out.extend_from_slice(&entry_count.to_be_bytes());
+        for entry in &field.entries {
+            match entry {
+                UpstreamStepOutcome::Succeeded { stored_value } => {
+                    out.push(1);
+                    push_len_prefixed(&mut out, stored_value);
+                }
+                UpstreamStepOutcome::Failed { error_envelope } => {
+                    out.push(2);
+                    push_len_prefixed(&mut out, error_envelope);
+                }
+                UpstreamStepOutcome::Skipped { node_id, step_seq } => {
+                    out.push(3);
+                    push_len_prefixed(&mut out, node_id.as_bytes());
+                    out.extend_from_slice(&step_seq.to_be_bytes());
+                }
+                UpstreamStepOutcome::Cancelled { node_id, step_seq } => {
+                    out.push(4);
+                    push_len_prefixed(&mut out, node_id.as_bytes());
+                    out.extend_from_slice(&step_seq.to_be_bytes());
+                }
+                UpstreamStepOutcome::Released { node_id, step_seq } => {
+                    out.push(5);
+                    push_len_prefixed(&mut out, node_id.as_bytes());
+                    out.extend_from_slice(&step_seq.to_be_bytes());
+                }
+                UpstreamStepOutcome::NotEnded { node_id, step_seq } => {
+                    out.push(6);
+                    push_len_prefixed(&mut out, node_id.as_bytes());
+                    out.extend_from_slice(&step_seq.to_be_bytes());
+                }
+            }
+        }
+    }
+    out
+}
+
+fn push_len_prefixed(out: &mut Vec<u8>, bytes: &[u8]) {
+    let len = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
+    out.extend_from_slice(&len.to_be_bytes());
+    out.extend_from_slice(bytes);
+}
+
+// ---------------------------------------------------------------------------
+// Core step input assembler
+// ---------------------------------------------------------------------------
+
+/// Assembles a downstream task or child workflow step's stored input bytes from
+/// its optional `static_input` and ordered `bindings`, copying every upstream
+/// stored value byte-for-byte without decoding user payloads.
+pub fn assemble_step_input(
+    static_input: Option<&[u8]>,
+    bindings: &[NodeInputBinding],
+    outcomes: &HashMap<i32, UpstreamStepOutcome>,
+    max_stored_bytes: usize,
+) -> Result<Vec<u8>, ArgsMergeError> {
+    let effective_limit = max_stored_bytes.min(STORED_VALUE_MAXIMUM as usize);
+
+    // No dynamic bindings: return static_input verbatim (or empty plain JSON object).
+    if bindings.is_empty() {
+        let out = match static_input {
+            Some(bytes) => {
+                validate_codec_header(bytes)?;
+                bytes.to_vec()
+            }
+            None => encode_plain_empty_object_bytes(),
+        };
+        if out.len() > effective_limit {
+            return Err(ArgsMergeError::InputTooLarge {
+                actual: out.len(),
+                limit: effective_limit,
+            });
+        }
+        return Ok(out);
+    }
+
+    // Validate duplicate binding fields and collect resolved outcomes.
+    let mut seen_fields: HashSet<&str> = HashSet::with_capacity(bindings.len());
+    let mut resolved_fields: Vec<OpaqueInputField> = Vec::with_capacity(bindings.len());
+    let mut uses_custom_codec = false;
+
+    if let Some(static_bytes) = static_input {
+        match validate_codec_header(static_bytes)? {
+            CODEC_HEADER_CUSTOM => uses_custom_codec = true,
+            CODEC_HEADER_PLAIN => {}
+            _ => unreachable!(),
+        }
+    }
+
+    for binding in bindings {
+        let field_name = binding.field();
+        if !seen_fields.insert(field_name) {
+            return Err(ArgsMergeError::DuplicateField {
+                field: field_name.to_owned(),
+            });
+        }
+
+        let (kind, seqs) = match binding {
+            NodeInputBinding::NodeValue {
+                source_step_seq, ..
+            } => (OpaqueBindingKind::NodeValue, vec![*source_step_seq]),
+            NodeInputBinding::ValuesOf {
+                source_step_seqs, ..
+            } => (OpaqueBindingKind::ValuesOf, source_step_seqs.clone()),
+            NodeInputBinding::NodeOutcome {
+                source_step_seq, ..
+            } => (OpaqueBindingKind::NodeOutcome, vec![*source_step_seq]),
+            NodeInputBinding::OutcomesOf {
+                source_step_seqs, ..
+            } => (OpaqueBindingKind::OutcomesOf, source_step_seqs.clone()),
+            NodeInputBinding::JoinOutcomesOf {
+                source_step_seqs, ..
+            } => (OpaqueBindingKind::JoinOutcomesOf, source_step_seqs.clone()),
+        };
+
+        let mut entries = Vec::with_capacity(seqs.len());
+        for seq in seqs {
+            let outcome = outcomes
+                .get(&seq)
+                .ok_or_else(|| ArgsMergeError::MissingOutcome {
+                    field: field_name.to_owned(),
+                    source_step_seq: seq,
+                })?;
+
+            match outcome {
+                UpstreamStepOutcome::Succeeded { stored_value } => {
+                    if validate_codec_header(stored_value)? == CODEC_HEADER_CUSTOM {
+                        uses_custom_codec = true;
+                    }
+                }
+                UpstreamStepOutcome::Failed { error_envelope } => {
+                    if binding.requires_succeeded() {
+                        return Err(ArgsMergeError::ValueBindingNotSucceeded {
+                            field: field_name.to_owned(),
+                            source_step_seq: seq,
+                        });
+                    }
+                    let decoded = decode_step_error_envelope(error_envelope)?;
+                    if let Some(data) = decoded.data_stored.as_deref() {
+                        if validate_codec_header(data)? == CODEC_HEADER_CUSTOM {
+                            uses_custom_codec = true;
+                        }
+                    }
+                }
+                UpstreamStepOutcome::Skipped { .. }
+                | UpstreamStepOutcome::Cancelled { .. }
+                | UpstreamStepOutcome::Released { .. }
+                | UpstreamStepOutcome::NotEnded { .. } => {
+                    if binding.requires_succeeded() {
+                        return Err(ArgsMergeError::ValueBindingNotSucceeded {
+                            field: field_name.to_owned(),
+                            source_step_seq: seq,
+                        });
+                    }
+                }
+            }
+
+            entries.push(outcome.clone());
+        }
+
+        resolved_fields.push(OpaqueInputField {
+            field: field_name.to_owned(),
+            kind,
+            entries,
+        });
+    }
+
+    let assembled = if uses_custom_codec {
+        encode_opaque_input_bag(static_input, &resolved_fields)
+    } else {
+        assemble_plain_json_object(static_input, &resolved_fields)?
+    };
+
+    if assembled.len() > effective_limit {
+        return Err(ArgsMergeError::InputTooLarge {
+            actual: assembled.len(),
+            limit: effective_limit,
+        });
+    }
+
+    Ok(assembled)
+}
+
+/// Checks whether a plain JSON static input object contains any key that
+/// collides with `bindings`. Used by `validate_graph_blueprint` as well.
+pub fn static_json_object_keys(static_input: &[u8]) -> Result<Option<Vec<String>>, ArgsMergeError> {
+    match validate_codec_header(static_input)? {
+        CODEC_HEADER_CUSTOM => Ok(None),
+        CODEC_HEADER_PLAIN => {
+            let text = std::str::from_utf8(&static_input[1..]).map_err(|_| {
+                ArgsMergeError::InvalidPlainJson {
+                    reason: "static input is not valid UTF-8".to_owned(),
+                }
+            })?;
+            check_json_text(text).map_err(|refusal| ArgsMergeError::InvalidPlainJson {
+                reason: refusal.to_string(),
+            })?;
+            if !text.trim_start_matches(JSON_WHITESPACE).starts_with('{') {
+                return Ok(None);
+            }
+            let members = object_members(text).map_err(|err| ArgsMergeError::InvalidPlainJson {
+                reason: err.to_string(),
+            })?;
+            Ok(Some(members.into_iter().map(|(k, _)| k).collect()))
+        }
+        _ => unreachable!(),
+    }
+}
+
+fn assemble_plain_json_object(
+    static_input: Option<&[u8]>,
+    fields: &[OpaqueInputField],
+) -> Result<Vec<u8>, ArgsMergeError> {
+    let mut out = Vec::new();
+    out.push(CODEC_HEADER_PLAIN);
+    out.push(b'{');
+    let mut first = true;
+    let mut static_keys: HashSet<String> = HashSet::new();
+
+    if let Some(static_bytes) = static_input {
+        let text = std::str::from_utf8(&static_bytes[1..]).map_err(|_| {
+            ArgsMergeError::InvalidPlainJson {
+                reason: "static input is not valid UTF-8".to_owned(),
+            }
+        })?;
+        check_json_text(text).map_err(|refusal| ArgsMergeError::InvalidPlainJson {
+            reason: refusal.to_string(),
+        })?;
+        if !text.trim_start_matches(JSON_WHITESPACE).starts_with('{') {
+            return Err(ArgsMergeError::InvalidPlainJson {
+                reason: "static input with dynamic bindings must be a JSON object".to_owned(),
+            });
+        }
+        let members = object_members(text).map_err(|err| ArgsMergeError::InvalidPlainJson {
+            reason: err.to_string(),
+        })?;
+        for (key, raw_val) in members {
+            if !first {
+                out.push(b',');
+            }
+            first = false;
+            write_json_string(&mut out, &key);
+            out.push(b':');
+            out.extend_from_slice(raw_val.get().as_bytes());
+            static_keys.insert(key);
+        }
+    }
+
+    for field in fields {
+        if static_keys.contains(&field.field) {
+            return Err(ArgsMergeError::DuplicateField {
+                field: field.field.clone(),
+            });
+        }
+        if !first {
+            out.push(b',');
+        }
+        first = false;
+        write_json_string(&mut out, &field.field);
+        out.push(b':');
+
+        match field.kind {
+            OpaqueBindingKind::NodeValue => {
+                let entry =
+                    field
+                        .entries
+                        .first()
+                        .ok_or_else(|| ArgsMergeError::MalformedEnvelope {
+                            reason: "NodeValue binding had zero entries".to_owned(),
+                        })?;
+                write_plain_succeeded_raw(&mut out, entry)?;
+            }
+            OpaqueBindingKind::ValuesOf => {
+                out.push(b'[');
+                for (idx, entry) in field.entries.iter().enumerate() {
+                    if idx > 0 {
+                        out.push(b',');
+                    }
+                    write_plain_succeeded_raw(&mut out, entry)?;
+                }
+                out.push(b']');
+            }
+            OpaqueBindingKind::NodeOutcome => {
+                let entry =
+                    field
+                        .entries
+                        .first()
+                        .ok_or_else(|| ArgsMergeError::MalformedEnvelope {
+                            reason: "NodeOutcome binding had zero entries".to_owned(),
+                        })?;
+                write_plain_outcome_json(&mut out, entry)?;
+            }
+            OpaqueBindingKind::OutcomesOf | OpaqueBindingKind::JoinOutcomesOf => {
+                out.push(b'[');
+                for (idx, entry) in field.entries.iter().enumerate() {
+                    if idx > 0 {
+                        out.push(b',');
+                    }
+                    write_plain_outcome_json(&mut out, entry)?;
+                }
+                out.push(b']');
+            }
+        }
+    }
+
+    out.push(b'}');
+    Ok(out)
+}
+
+fn write_plain_succeeded_raw(
+    out: &mut Vec<u8>,
+    outcome: &UpstreamStepOutcome,
+) -> Result<(), ArgsMergeError> {
+    match outcome {
+        UpstreamStepOutcome::Succeeded { stored_value } => {
+            if stored_value.first().copied() != Some(CODEC_HEADER_PLAIN) {
+                return Err(ArgsMergeError::InvalidCodecHeader {
+                    header: stored_value.first().copied(),
+                });
+            }
+            let raw = &stored_value[1..];
+            if raw.is_empty() {
+                return Err(ArgsMergeError::InvalidPlainJson {
+                    reason: "stored value payload is empty".to_owned(),
+                });
+            }
+            // Copy stored JSON bytes directly without decoding/re-encoding.
+            out.extend_from_slice(raw);
+            Ok(())
+        }
+        _ => Err(ArgsMergeError::MalformedEnvelope {
+            reason: "expected succeeded outcome for value binding".to_owned(),
         }),
     }
 }
 
-/// The keys of a stored `args_from` object in `jsonb` key order (shorter keys first, then by
-/// bytes), the order in which Python reads them. Empty when `args_from` is absent, not an object,
-/// or empty. Pure.
-fn jsonb_key_order(args_from: Option<&serde_json::Value>) -> Vec<String> {
-    let mut keys: Vec<String> = args_from
-        .and_then(serde_json::Value::as_object)
-        .map(|object| object.keys().cloned().collect())
-        .unwrap_or_default();
-    keys.sort_by(|left, right| (left.len(), left.as_bytes()).cmp(&(right.len(), right.as_bytes())));
-    keys
+fn write_plain_outcome_json(
+    out: &mut Vec<u8>,
+    outcome: &UpstreamStepOutcome,
+) -> Result<(), ArgsMergeError> {
+    match outcome {
+        UpstreamStepOutcome::Succeeded { stored_value } => {
+            if stored_value.first().copied() != Some(CODEC_HEADER_PLAIN) {
+                return Err(ArgsMergeError::InvalidCodecHeader {
+                    header: stored_value.first().copied(),
+                });
+            }
+            out.extend_from_slice(br#"{"kind":"ok","value":"#);
+            out.extend_from_slice(&stored_value[1..]);
+            out.push(b'}');
+        }
+        UpstreamStepOutcome::Failed { error_envelope } => {
+            let env = decode_step_error_envelope(error_envelope)?;
+            out.extend_from_slice(br#"{"kind":"err","code":"#);
+            write_json_string(out, &env.code);
+            out.extend_from_slice(br#","message":"#);
+            match env.message.as_deref() {
+                Some(msg) => write_json_string(out, msg),
+                None => out.extend_from_slice(b"null"),
+            }
+            out.extend_from_slice(br#","data":"#);
+            match env.data_stored.as_deref() {
+                Some(data) => {
+                    if data.first().copied() != Some(CODEC_HEADER_PLAIN) {
+                        return Err(ArgsMergeError::InvalidCodecHeader {
+                            header: data.first().copied(),
+                        });
+                    }
+                    out.extend_from_slice(&data[1..]);
+                }
+                None => out.extend_from_slice(b"null"),
+            }
+            out.push(b'}');
+        }
+        UpstreamStepOutcome::Skipped { node_id, step_seq } => {
+            out.extend_from_slice(br#"{"kind":"skipped","code":"#);
+            write_json_string(out, NODE_SKIPPED_CODE);
+            out.extend_from_slice(br#","node_id":"#);
+            write_json_string(out, node_id);
+            out.extend_from_slice(br#","step_seq":"#);
+            out.extend_from_slice(step_seq.to_string().as_bytes());
+            out.push(b'}');
+        }
+        UpstreamStepOutcome::Cancelled { node_id, step_seq } => {
+            out.extend_from_slice(br#"{"kind":"cancelled","code":"#);
+            write_json_string(out, STEP_CANCELLED_CODE);
+            out.extend_from_slice(br#","node_id":"#);
+            write_json_string(out, node_id);
+            out.extend_from_slice(br#","step_seq":"#);
+            out.extend_from_slice(step_seq.to_string().as_bytes());
+            out.push(b'}');
+        }
+        UpstreamStepOutcome::Released { node_id, step_seq } => {
+            out.extend_from_slice(br#"{"kind":"released","code":"#);
+            write_json_string(out, CHILD_STEP_RELEASED_CODE);
+            out.extend_from_slice(br#","node_id":"#);
+            write_json_string(out, node_id);
+            out.extend_from_slice(br#","step_seq":"#);
+            out.extend_from_slice(step_seq.to_string().as_bytes());
+            out.push(b'}');
+        }
+        UpstreamStepOutcome::NotEnded { node_id, step_seq } => {
+            out.extend_from_slice(br#"{"kind":"not_ended","node_id":"#);
+            write_json_string(out, node_id);
+            out.extend_from_slice(br#","step_seq":"#);
+            out.extend_from_slice(step_seq.to_string().as_bytes());
+            out.push(b'}');
+        }
+    }
+    Ok(())
+}
+
+/// Writes a JSON-escaped UTF-8 string without allocating a `serde_json::Value`.
+fn write_json_string(out: &mut Vec<u8>, s: &str) {
+    let encoded = serde_json::to_string(s).unwrap_or_else(|_| "\"\"".to_owned());
+    out.extend_from_slice(encoded.as_bytes());
+}
+
+fn validate_codec_header(bytes: &[u8]) -> Result<u8, ArgsMergeError> {
+    match bytes.first().copied() {
+        Some(CODEC_HEADER_PLAIN) => Ok(CODEC_HEADER_PLAIN),
+        Some(CODEC_HEADER_CUSTOM) => Ok(CODEC_HEADER_CUSTOM),
+        other => Err(ArgsMergeError::InvalidCodecHeader { header: other }),
+    }
+}
+
+/// Bounded binary reader over an immutable byte slice.
+struct ByteCursor<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> ByteCursor<'a> {
+    fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes, pos: 0 }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.pos >= self.bytes.len()
+    }
+
+    fn remaining(&self) -> usize {
+        self.bytes.len().saturating_sub(self.pos)
+    }
+
+    fn read_u8(&mut self, label: &str) -> Result<u8, ArgsMergeError> {
+        let Some(&b) = self.bytes.get(self.pos) else {
+            return Err(ArgsMergeError::MalformedEnvelope {
+                reason: format!("truncated {label}"),
+            });
+        };
+        self.pos += 1;
+        Ok(b)
+    }
+
+    fn read_u32(&mut self, label: &str) -> Result<u32, ArgsMergeError> {
+        let slice = self.read_exact(4, label)?;
+        let arr: [u8; 4] = slice
+            .try_into()
+            .map_err(|_| ArgsMergeError::MalformedEnvelope {
+                reason: format!("truncated {label}"),
+            })?;
+        Ok(u32::from_be_bytes(arr))
+    }
+
+    fn read_i32(&mut self, label: &str) -> Result<i32, ArgsMergeError> {
+        let slice = self.read_exact(4, label)?;
+        let arr: [u8; 4] = slice
+            .try_into()
+            .map_err(|_| ArgsMergeError::MalformedEnvelope {
+                reason: format!("truncated {label}"),
+            })?;
+        Ok(i32::from_be_bytes(arr))
+    }
+
+    fn read_exact(&mut self, len: usize, label: &str) -> Result<&'a [u8], ArgsMergeError> {
+        let end = self
+            .pos
+            .checked_add(len)
+            .ok_or_else(|| ArgsMergeError::MalformedEnvelope {
+                reason: format!("length overflow reading {label}"),
+            })?;
+        if end > self.bytes.len() {
+            return Err(ArgsMergeError::MalformedEnvelope {
+                reason: format!("truncated {label}: need {len}, have {}", self.remaining()),
+            });
+        }
+        let slice = &self.bytes[self.pos..end];
+        self.pos = end;
+        Ok(slice)
+    }
+
+    fn read_len_prefixed_bytes(&mut self, label: &str) -> Result<&'a [u8], ArgsMergeError> {
+        let len = self.read_u32(label)? as usize;
+        if len > STORED_WRAPPER_MAXIMUM {
+            return Err(ArgsMergeError::MalformedEnvelope {
+                reason: format!("{label} length {len} exceeds wrapper maximum"),
+            });
+        }
+        self.read_exact(len, label)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
-    fn dep(status: &str, result: Option<String>) -> DepResult {
-        DepResult {
-            node_id: Some("source".to_owned()),
-            task_name: "produce".to_owned(),
-            sub_definition_key: None,
-            status: status.to_owned(),
-            result,
-        }
-    }
-
-    /// The `inner` envelope of the entry of `kwarg`, after a check of the wrap.
-    fn inner_of(merged: &str, kwarg: &str) -> TaskResult<serde_json::Value> {
-        let parsed: serde_json::Value = serde_json::from_str(merged).unwrap();
-        let entry = parsed[kwarg].as_object().expect("an args_from entry");
-        assert_eq!(entry[ARGS_FROM_ENVELOPE_KEY], true);
-        assert_eq!(entry.len(), 1 + ARGS_FROM_ENTRY_KEYS.len());
-        serde_json::from_value(entry["inner"].clone()).unwrap()
-    }
-
-    /// The merged input; a test that reaches a conflict fails.
-    fn merged(
-        input: &str,
-        args_from: &Option<serde_json::Value>,
-        dep_results: &HashMap<i32, DepResult>,
-    ) -> String {
-        match merge_args_from_sync(input, args_from, dep_results).unwrap() {
-            ArgsFromMerge::Merged(merged) => merged,
-            ArgsFromMerge::StaticMemberConflict(conflict) => {
-                panic!("unexpected args_from conflict on '{}'", conflict.key)
-            }
-        }
-    }
-
-    /// The child build input holds the static members first, in their stored order, and the
-    /// `args_from` members after them, in `jsonb` key order; it holds the members of the merged
-    /// input, each `args_from` entry replaced by its `inner` envelope. Python builds the kwargs of
-    /// `build_with` in the same order: the decoded node input, then the `args_from` map as it reads
-    /// it from its `jsonb` column (`clients/python/horsies/core/workflows/child_build.py`, `_input_kwargs`).
     #[test]
-    fn a_child_build_input_holds_its_static_members_first() {
-        let mut deps = HashMap::new();
-        for index in [0, 1] {
-            deps.insert(
-                index,
-                dep(
-                    "COMPLETED",
-                    Some(serde_json::to_string(&TaskResult::Ok(json!(index))).unwrap()),
-                ),
-            );
-        }
-        let args_from = Some(json!({"bb": 0, "a": 1}));
-        let merged_text = merged(r#"{"z": 1, "c": 2}"#, &args_from, &deps);
+    fn step_error_envelope_round_trips_plain_and_custom_error_data() {
+        let plain_data = encode_plain_json_bytes(r#"{"huge":12345678901234567890123456789012345}"#);
+        let encoded =
+            encode_step_error_envelope("PAYMENT_DECLINED", Some("card refused"), Some(&plain_data));
+        assert!(is_step_error_envelope(&encoded));
+        let decoded = decode_step_error_envelope(&encoded).unwrap();
+        assert_eq!(decoded.code, "PAYMENT_DECLINED");
+        assert_eq!(decoded.message.as_deref(), Some("card refused"));
+        assert_eq!(decoded.data_stored.as_deref(), Some(plain_data.as_slice()));
 
-        let input = child_build_input(merged_text, args_from.as_ref()).unwrap();
-
-        assert_eq!(input.args_from_keys, vec!["a".to_owned(), "bb".to_owned()]);
-        let position = |member: &str| {
-            input
-                .text
-                .find(&format!("\"{member}\":"))
-                .unwrap_or_else(|| panic!("member {member} in {}", input.text))
-        };
-        assert!(position("z") < position("c"), "{}", input.text);
-        assert!(position("c") < position("a"), "{}", input.text);
-        assert!(position("a") < position("bb"), "{}", input.text);
+        let custom_data = vec![CODEC_HEADER_CUSTOM, 0xDE, 0xAD, 0xBE, 0xEF];
+        let encoded_custom = encode_step_error_envelope("ENCRYPTED_ERR", None, Some(&custom_data));
+        let decoded_custom = decode_step_error_envelope(&encoded_custom).unwrap();
+        assert_eq!(decoded_custom.code, "ENCRYPTED_ERR");
+        assert_eq!(decoded_custom.message, None);
         assert_eq!(
-            serde_json::from_str::<serde_json::Value>(&input.text).unwrap(),
-            json!({
-                "z": 1,
-                "c": 2,
-                "bb": {"__h_task_result__": true, "ok": 0, "err": null},
-                "a": {"__h_task_result__": true, "ok": 1, "err": null},
-            })
+            decoded_custom.data_stored.as_deref(),
+            Some(custom_data.as_slice())
         );
     }
 
-    /// With no `args_from` the child build input is the stored text, unchanged, also when it is
-    /// not an object.
     #[test]
-    fn a_child_build_input_without_args_from_is_the_stored_text() {
-        for args_from in [None, Some(json!({}))] {
-            let input = child_build_input("null".to_owned(), args_from.as_ref()).unwrap();
-            assert_eq!(input, ChildBuildInput::without_args_from("null".to_owned()));
-        }
+    fn end_join_not_met_caps_lists_at_100_and_preserves_totals() {
+        let failed: Vec<String> = (0..145).map(|i| format!("f_{i}")).collect();
+        let skipped: Vec<String> = (0..120).map(|i| format!("s_{i}")).collect();
+        let detail = EndJoinNotMetDetail::bounded(
+            failed,
+            skipped,
+            Some("BOOM".to_owned()),
+            Some("exploded".to_owned()),
+        );
+        assert_eq!(detail.failed_node_ids.len(), END_JOIN_NOT_MET_CAP);
+        assert_eq!(detail.skipped_node_ids.len(), END_JOIN_NOT_MET_CAP);
+        assert_eq!(detail.total_failed, 145);
+        assert_eq!(detail.total_skipped, 120);
+
+        let envelope_bytes = encode_end_join_not_met_envelope(&detail);
+        let env = decode_step_error_envelope(&envelope_bytes).unwrap();
+        assert_eq!(env.code, END_JOIN_NOT_MET_CODE);
+        let round_trip = decode_end_join_not_met_detail(&env).unwrap().unwrap();
+        assert_eq!(round_trip, detail);
     }
 
     #[test]
-    fn an_args_from_key_that_names_a_static_member_is_a_conflict() {
-        let mut deps = HashMap::new();
-        deps.insert(
+    fn plain_json_dataflow_copies_raw_bytes_without_precision_loss() {
+        let static_in = encode_plain_json_bytes(r#"{"static_k":"hello"}"#);
+        let big_int_raw = r#"{"big":999999999999999999999999999999999999999,"float":1.000}"#;
+        let big_int_stored = encode_plain_json_bytes(big_int_raw);
+        let failed_env = encode_step_error_envelope(
+            "UPSTREAM_FAIL",
+            Some("bad input"),
+            Some(&encode_plain_json_bytes(
+                r#"{"exact":18446744073709551616000}"#,
+            )),
+        );
+
+        let mut outcomes = HashMap::new();
+        outcomes.insert(
             0,
-            dep(
-                "COMPLETED",
-                Some(serde_json::to_string(&TaskResult::Ok(json!(1))).unwrap()),
-            ),
-        );
-        let outcome =
-            merge_args_from_sync(r#"{"x": 5, "y": 6}"#, &Some(json!({"x": 0})), &deps).unwrap();
-        assert_eq!(
-            outcome,
-            ArgsFromMerge::StaticMemberConflict(ArgsFromConflict {
-                key: "x".to_owned()
-            })
-        );
-    }
-
-    #[test]
-    fn with_several_conflicts_the_first_key_in_stored_order_is_named() {
-        // jsonb key order: shorter keys first, then by bytes. Python iterates in that order.
-        let outcome = merge_args_from_sync(
-            r#"{"aa": 1, "b": 2, "c": 3}"#,
-            &Some(json!({"aa": 0, "c": 0, "b": 0})),
-            &HashMap::new(),
-        )
-        .unwrap();
-        assert_eq!(
-            outcome,
-            ArgsFromMerge::StaticMemberConflict(ArgsFromConflict {
-                key: "b".to_owned()
-            })
-        );
-    }
-
-    #[test]
-    fn the_conflict_error_follows_python() {
-        let workflow_id = Uuid::nil();
-        let conflict = ArgsFromConflict {
-            key: "x".to_owned(),
-        };
-        let task = conflict.node_error(workflow_id, 3, MergedNodeKind::Task);
-        assert_eq!(task.error_code.to_string(), "RUN_ENQUEUE_FAILED");
-        assert_eq!(
-            task.message.as_deref(),
-            Some("args_from key 'x' conflicts with static kwarg (task 3)")
-        );
-        assert_eq!(
-            task.data_value(),
-            Some(json!({"run_id": workflow_id.to_string(), "node_index": 3}))
-        );
-        let child = conflict.node_error(workflow_id, 4, MergedNodeKind::SubWorkflow);
-        assert_eq!(
-            child.message.as_deref(),
-            Some("args_from key 'x' conflicts with static kwarg (subworkflow task 4)")
-        );
-    }
-
-    #[test]
-    fn merge_no_args_from_returns_existing() {
-        let result = merged(r#"{"x": 1}"#, &None, &HashMap::new());
-        assert_eq!(result, r#"{"x": 1}"#);
-    }
-
-    #[test]
-    fn merge_empty_args_from_returns_existing() {
-        let args_from = Some(json!({}));
-        let result = merged(r#"{"x": 1}"#, &args_from, &HashMap::new());
-        assert_eq!(result, r#"{"x": 1}"#);
-    }
-
-    /// Python `core/workflows/engine.py:891-896`: the kwarg holds the wrap with the source task name, the source
-    /// definition key and the dependency's envelope.
-    #[test]
-    fn a_completed_dependency_is_stored_in_pythons_wrap() {
-        let mut deps = HashMap::new();
-        let stored = serde_json::to_string(&TaskResult::Ok(serde_json::Value::from(42))).unwrap();
-        deps.insert(0, dep("COMPLETED", Some(stored)));
-
-        let result = merged("{}", &Some(json!({"answer": 0})), &deps);
-        let parsed: serde_json::Value = serde_json::from_str(&result).unwrap();
-        assert_eq!(
-            parsed,
-            json!({"answer": {
-                "__h_taskresult_envelope__": true,
-                "source_task_name": "produce",
-                "source_definition_key": null,
-                "inner": {"__h_task_result__": true, "ok": 42, "err": null},
-            }})
-        );
-        assert!(matches!(inner_of(&result, "answer"), TaskResult::Ok(value) if value == json!(42)));
-    }
-
-    #[test]
-    fn a_sub_workflow_dependency_names_its_definition_key() {
-        let mut deps = HashMap::new();
-        let stored = serde_json::to_string(&TaskResult::Ok(json!({"n": 1}))).unwrap();
-        deps.insert(
-            1,
-            DepResult {
-                node_id: Some("child".to_owned()),
-                task_name: "__sub_workflow:child".to_owned(),
-                sub_definition_key: Some("app.child".to_owned()),
-                status: "COMPLETED".to_owned(),
-                result: Some(stored),
+            UpstreamStepOutcome::Succeeded {
+                stored_value: big_int_stored,
             },
         );
-        let result = merged("{}", &Some(json!({"child": 1})), &deps);
-        let parsed: serde_json::Value = serde_json::from_str(&result).unwrap();
-        assert_eq!(parsed["child"]["source_task_name"], "__sub_workflow:child");
-        assert_eq!(parsed["child"]["source_definition_key"], "app.child");
-    }
-
-    #[test]
-    fn merge_failed_dep_wraps_in_task_result_err() {
-        let mut deps = HashMap::new();
-        deps.insert(0, dep("FAILED", None));
-
-        let result = merged("{}", &Some(json!({"answer": 0})), &deps);
-        let TaskResult::Err(error) = inner_of(&result, "answer") else {
-            panic!("a dependency with no result must give an error entry");
-        };
-        assert!(error.message.unwrap().contains("no stored result"));
-    }
-
-    /// Python injects only the results that exist (`core/workflows/engine.py:841`): an index with no node row
-    /// gets no kwarg.
-    #[test]
-    fn a_dependency_with_no_row_gets_no_kwarg() {
-        let result = merged("{}", &Some(json!({"answer": 0})), &HashMap::new());
-        assert_eq!(result, "{}");
-    }
-
-    /// Python reads dependency results from terminal rows only (`core/workflows/sql.py:523-530`): a dependency
-    /// that is not terminal when join `any` or `quorum` promotes the node gets no kwarg, and the kwargs of the
-    /// terminal dependencies stay (#892).
-    #[test]
-    fn a_dependency_that_is_not_terminal_gets_no_kwarg() {
-        let stored = serde_json::to_string(&TaskResult::Ok(json!(1))).unwrap();
-        for status in ["PENDING", "READY", "ENQUEUED", "RUNNING"] {
-            let mut deps = HashMap::new();
-            deps.insert(0, dep(status, None));
-            deps.insert(1, dep("COMPLETED", Some(stored.clone())));
-            let result = merged("{}", &Some(json!({"waiting": 0, "done": 1})), &deps);
-            let parsed: serde_json::Value = serde_json::from_str(&result).unwrap();
-            assert!(parsed.get("waiting").is_none(), "{status}: {result}");
-            assert!(
-                matches!(inner_of(&result, "done"), TaskResult::Ok(value) if value == json!(1)),
-                "{status}: {result}"
-            );
-        }
-    }
-
-    #[test]
-    fn merge_preserves_existing_input_fields() {
-        let mut deps = HashMap::new();
-        let stored =
-            serde_json::to_string(&TaskResult::Ok(serde_json::Value::from("hello"))).unwrap();
-        deps.insert(0, dep("COMPLETED", Some(stored)));
-
-        let args_from = Some(json!({"dep_val": 0}));
-        let result = merged(r#"{"existing": true}"#, &args_from, &deps);
-        let parsed: serde_json::Value = serde_json::from_str(&result).unwrap();
-        assert_eq!(parsed["existing"], true);
-        assert!(
-            matches!(inner_of(&result, "dep_val"), TaskResult::Ok(value) if value == json!("hello"))
+        outcomes.insert(
+            1,
+            UpstreamStepOutcome::Failed {
+                error_envelope: failed_env,
+            },
         );
-    }
-
-    #[test]
-    fn a_skipped_dependency_gives_upstream_skipped_with_its_index() {
-        let mut deps = HashMap::new();
-        deps.insert(
+        outcomes.insert(
+            2,
+            UpstreamStepOutcome::Skipped {
+                node_id: "step_c".to_owned(),
+                step_seq: 2,
+            },
+        );
+        outcomes.insert(
             3,
-            dep(
-                "SKIPPED",
-                Some(serde_json::to_string(&TaskResult::Ok(json!(1))).unwrap()),
-            ),
+            UpstreamStepOutcome::NotEnded {
+                node_id: "step_d".to_owned(),
+                step_seq: 3,
+            },
         );
-        let result = merged("{}", &Some(json!({"answer": 3})), &deps);
-        let TaskResult::Err(error) = inner_of(&result, "answer") else {
-            panic!("a skipped dependency must give an error entry");
-        };
-        assert_eq!(error.error_code.to_string(), "UPSTREAM_SKIPPED");
-        assert_eq!(
-            error.message.as_deref(),
-            Some("Upstream dependency was SKIPPED")
+
+        let bindings = vec![
+            NodeInputBinding::NodeValue {
+                field: "val_a".to_owned(),
+                source_step_seq: 0,
+            },
+            NodeInputBinding::ValuesOf {
+                field: "vals".to_owned(),
+                source_step_seqs: vec![0, 0],
+            },
+            NodeInputBinding::NodeOutcome {
+                field: "out_b".to_owned(),
+                source_step_seq: 1,
+            },
+            NodeInputBinding::OutcomesOf {
+                field: "outs".to_owned(),
+                source_step_seqs: vec![0, 1, 2],
+            },
+            NodeInputBinding::JoinOutcomesOf {
+                field: "join_outs".to_owned(),
+                source_step_seqs: vec![0, 3],
+            },
+        ];
+
+        let assembled =
+            assemble_step_input(Some(&static_in), &bindings, &outcomes, 1_048_576).unwrap();
+        assert_eq!(assembled[0], CODEC_HEADER_PLAIN);
+        let json_str = std::str::from_utf8(&assembled[1..]).unwrap();
+        // Exact unrounded raw digits survive bit-for-bit!
+        assert!(
+            json_str.contains(big_int_raw),
+            "raw JSON must survive verbatim: {json_str}"
         );
-        assert_eq!(error.data_value(), Some(json!({"dependency_index": 3})));
+        assert!(json_str.contains("18446744073709551616000"));
+        assert!(json_str.contains(r#""code":"NODE_SKIPPED""#));
+        assert!(json_str.contains(r#""kind":"not_ended""#));
+        // Valid strict JSON.
+        check_json_text(json_str).unwrap();
     }
 
-    /// The entry of `horsies_run_source_value` (0005) and Python `_missing_result_entry`, for a NULL and an
-    /// empty stored result.
     #[test]
-    fn a_terminal_dependency_with_no_result_gives_result_deserialization_error() {
-        for status in ["COMPLETED", "FAILED"] {
-            for result in [None, Some(String::new())] {
-                let mut deps = HashMap::new();
-                deps.insert(2, dep(status, result.clone()));
-                let merged = merged("{}", &Some(json!({"answer": 2})), &deps);
-                let TaskResult::Err(error) = inner_of(&merged, "answer") else {
-                    panic!("a {status} dependency with result {result:?} must give an error entry");
-                };
-                let expected = format!(
-                    "Dependency node source (index 2, task produce) is {status} with no stored result"
-                );
-                assert_eq!(error.error_code.to_string(), "RESULT_DESERIALIZATION_ERROR");
-                assert_eq!(error.message.as_deref(), Some(expected.as_str()));
-                assert_eq!(error.data_value(), Some(json!({"dependency_index": 2})));
-            }
-        }
-    }
-
-    /// A node stored without a node id is named `-`, as in the baseline function.
-    #[test]
-    fn a_dependency_with_no_node_id_is_named_with_a_dash() {
-        let error = missing_result_error(4, None, "produce", "COMPLETED");
-        assert_eq!(
-            error.message.as_deref(),
-            Some("Dependency node - (index 4, task produce) is COMPLETED with no stored result")
+    fn custom_codec_bytes_are_copied_opaquely_without_decoding() {
+        let encrypted_static = vec![CODEC_HEADER_CUSTOM, 0x10, 0x20, 0x30];
+        let encrypted_a = vec![CODEC_HEADER_CUSTOM, 0xAA, 0xBB, 0xCC, 0xDD, 0x00, 0xFF];
+        let mut outcomes = HashMap::new();
+        outcomes.insert(
+            0,
+            UpstreamStepOutcome::Succeeded {
+                stored_value: encrypted_a.clone(),
+            },
         );
-        assert_eq!(error.data_value(), Some(json!({"dependency_index": 4})));
-    }
-
-    /// A child workflow's builder gets the result envelope, not the wrap (Python
-    /// `core/workflows/engine.py:1164-1173`).
-    #[test]
-    fn a_child_builder_reads_the_inner_envelope() {
-        let mut deps = HashMap::new();
-        let stored = serde_json::to_string(&TaskResult::Ok(json!(3))).unwrap();
-        deps.insert(0, dep("COMPLETED", Some(stored)));
-        let args_from = Some(json!({"answer": 0}));
-        let merged = merged(r#"{"x": 1}"#, &args_from, &deps);
-        let input = child_build_input(merged, args_from.as_ref()).unwrap();
-        let parsed: serde_json::Value = serde_json::from_str(&input.text).unwrap();
-        assert_eq!(
-            parsed,
-            json!({"x": 1, "answer": {"__h_task_result__": true, "ok": 3, "err": null}})
+        outcomes.insert(
+            1,
+            UpstreamStepOutcome::Skipped {
+                node_id: "skipped_branch".to_owned(),
+                step_seq: 1,
+            },
         );
-    }
 
-    /// The stored result of `u128::MAX`.
-    const U128_MAX_ENVELOPE: &str =
-        r#"{"__h_task_result__":true,"ok":340282366920938463463374607431768211455,"err":null}"#;
-    /// The stored result of `i64::MIN - 1`.
-    const BELOW_I64_ENVELOPE: &str =
-        r#"{"__h_task_result__":true,"ok":-9223372036854775809,"err":null}"#;
+        let bindings = vec![
+            NodeInputBinding::NodeValue {
+                field: "a".to_owned(),
+                source_step_seq: 0,
+            },
+            NodeInputBinding::NodeOutcome {
+                field: "b".to_owned(),
+                source_step_seq: 1,
+            },
+        ];
 
-    /// A dependency result and a static member with an integer outside the `i64` and `u64`
-    /// range keep their stored text through the merge and the child build input, as Python
-    /// reads any integer (`clients/python/horsies/core/workflows/child_build.py`, `_input_kwargs`).
-    #[test]
-    fn an_integer_outside_the_i64_and_u64_range_keeps_its_stored_text() {
-        let mut deps = HashMap::new();
-        deps.insert(0, dep("COMPLETED", Some(U128_MAX_ENVELOPE.to_owned())));
-        deps.insert(1, dep("COMPLETED", Some(BELOW_I64_ENVELOPE.to_owned())));
-        let args_from = Some(json!({"max": 0, "below": 1}));
-        let static_members =
-            r#"{"limit":340282366920938463463374607431768211455,"floor":-9223372036854775809}"#;
-        let wrap = |inner: &str| {
-            format!(
-                r#"{{"__h_taskresult_envelope__":true,"source_task_name":"produce","source_definition_key":null,"inner":{inner}}}"#
-            )
-        };
+        let assembled =
+            assemble_step_input(Some(&encrypted_static), &bindings, &outcomes, 1_048_576).unwrap();
+        assert!(is_opaque_input_bag(&assembled));
 
-        let merged_text = merged(static_members, &args_from, &deps);
-
+        let bag = decode_opaque_input_bag(&assembled).unwrap();
         assert_eq!(
-            merged_text,
-            format!(
-                r#"{{"limit":340282366920938463463374607431768211455,"floor":-9223372036854775809,"max":{},"below":{}}}"#,
-                wrap(U128_MAX_ENVELOPE),
-                wrap(BELOW_I64_ENVELOPE),
-            )
+            bag.static_input.as_deref(),
+            Some(encrypted_static.as_slice())
         );
-        let input = child_build_input(merged_text, args_from.as_ref()).unwrap();
+        assert_eq!(bag.fields.len(), 2);
+        assert_eq!(bag.fields[0].field, "a");
         assert_eq!(
-            input.text,
-            format!(
-                r#"{{"limit":340282366920938463463374607431768211455,"floor":-9223372036854775809,"max":{U128_MAX_ENVELOPE},"below":{BELOW_I64_ENVELOPE}}}"#
-            )
+            bag.fields[0].entries,
+            vec![UpstreamStepOutcome::Succeeded {
+                stored_value: encrypted_a
+            }]
         );
-    }
-
-    /// A merged input that holds a malformed `args_from` entry, that does not parse, or that is
-    /// not an object is a refused stored input.
-    #[test]
-    fn a_merged_input_the_builder_cannot_read_is_a_refused_stored_input() {
-        let args_from = Some(json!({"answer": 0}));
-        let no_inner =
-            json!({"answer": {"__h_taskresult_envelope__": true, "source_task_name": "t"}})
-                .to_string();
+        assert_eq!(bag.fields[1].field, "b");
         assert_eq!(
-            child_build_input(no_inner, args_from.as_ref()),
-            Err(StoredInputRefused {
-                refusal: "args_from envelope for kwarg 'answer' has no inner result".to_owned(),
-            })
-        );
-        assert!(child_build_input("{".to_owned(), args_from.as_ref()).is_err());
-        assert_eq!(
-            child_build_input("[1]".to_owned(), args_from.as_ref()),
-            Err(StoredInputRefused {
-                refusal: "a node input merged with args_from members is not a JSON object"
-                    .to_owned(),
-            })
+            bag.fields[1].entries,
+            vec![UpstreamStepOutcome::Skipped {
+                node_id: "skipped_branch".to_owned(),
+                step_seq: 1
+            }]
         );
     }
 
     #[test]
-    fn a_malformed_entry_names_its_kwarg() {
-        let entry: &RawValue =
-            serde_json::from_str(r#"{"__h_taskresult_envelope__": true, "inner": null}"#).unwrap();
-        assert_eq!(
-            args_from_inner_text("dep", entry).err(),
-            Some(ArgsFromEntryRefused::MissingSourceTaskName {
-                kwarg: "dep".to_owned()
-            })
+    fn rejects_field_collision_and_non_succeeded_value_binding() {
+        let static_in = encode_plain_json_bytes(r#"{"x":1}"#);
+        let mut outcomes = HashMap::new();
+        outcomes.insert(
+            0,
+            UpstreamStepOutcome::Succeeded {
+                stored_value: encode_plain_json_bytes("42"),
+            },
         );
-    }
-
-    /// An entry gives the text of its `inner` envelope, as written; a value that is not an
-    /// object, or an object whose marker is not `true`, is not an entry.
-    #[test]
-    fn an_entry_gives_the_text_of_its_inner_envelope() {
-        let entry: &RawValue = serde_json::from_str(
-            r#"{"__h_taskresult_envelope__": true, "source_task_name": "produce", "source_definition_key": "app.child", "inner": {"ok": 1.2300}}"#,
+        let err = assemble_step_input(
+            Some(&static_in),
+            &[NodeInputBinding::NodeValue {
+                field: "x".to_owned(),
+                source_step_seq: 0,
+            }],
+            &outcomes,
+            1_048_576,
         )
-        .unwrap();
-        let inner = args_from_inner_text("dep", entry)
-            .unwrap()
-            .map(RawValue::get);
-        assert_eq!(inner, Some(r#"{"ok": 1.2300}"#));
-        for value in [
-            "[1]",
-            "7",
-            r#""text""#,
-            r#"{"__h_taskresult_envelope__": false, "inner": 1}"#,
-            r#"{"__h_taskresult_envelope__": "true", "inner": 1}"#,
-            r#"{"inner": 1}"#,
-        ] {
-            let value: &RawValue = serde_json::from_str(value).unwrap();
-            assert!(
-                matches!(args_from_inner_text("dep", value), Ok(None)),
-                "{value}"
-            );
-        }
-    }
+        .unwrap_err();
+        assert_eq!(
+            err,
+            ArgsMergeError::DuplicateField {
+                field: "x".to_owned()
+            }
+        );
 
-    #[test]
-    fn merge_invalid_existing_input_is_error() {
-        let args_from = Some(json!({"dep_val": 0}));
-        for input in [r#"{"existing": true"#, r#"{"a":1,"a":2}"#] {
-            let err = merge_args_from_sync(input, &args_from, &HashMap::new()).unwrap_err();
-            assert!(matches!(err, WorkflowError::Validation(_)), "{input}");
-        }
-    }
-
-    #[test]
-    fn merge_into_a_non_object_input_is_refused() {
-        // `null` is not read as `{}`: only an object takes named members.
-        let args_from = Some(json!({"dep_val": 0}));
-        for input in ["[1]", "null"] {
-            let err = merge_args_from_sync(input, &args_from, &HashMap::new()).unwrap_err();
-            assert!(matches!(err, WorkflowError::Validation(_)), "{input}");
-        }
-    }
-
-    #[test]
-    fn merge_corrupt_dep_result_wraps_parse_error() {
-        for stored in [
-            "{not-json",
-            r#"{"__h_task_result__":true,"ok":{"__h_task_result__":true},"err":null}"#,
-        ] {
-            let mut deps = HashMap::new();
-            deps.insert(0, dep("COMPLETED", Some(stored.to_owned())));
-
-            let result = merged("{}", &Some(json!({"answer": 0})), &deps);
-            let TaskResult::Err(error) = inner_of(&result, "answer") else {
-                panic!("a stored result that does not read must give an error entry");
-            };
-            assert_eq!(error.error_code.to_string(), "RESULT_DESERIALIZATION_ERROR");
-            assert!(error
-                .message
-                .unwrap()
-                .contains("failed to parse upstream task result"));
-        }
+        let mut fail_outcomes = HashMap::new();
+        fail_outcomes.insert(
+            0,
+            UpstreamStepOutcome::Skipped {
+                node_id: "n0".to_owned(),
+                step_seq: 0,
+            },
+        );
+        let err2 = assemble_step_input(
+            None,
+            &[NodeInputBinding::NodeValue {
+                field: "v".to_owned(),
+                source_step_seq: 0,
+            }],
+            &fail_outcomes,
+            1_048_576,
+        )
+        .unwrap_err();
+        assert_eq!(
+            err2,
+            ArgsMergeError::ValueBindingNotSucceeded {
+                field: "v".to_owned(),
+                source_step_seq: 0,
+            }
+        );
     }
 }

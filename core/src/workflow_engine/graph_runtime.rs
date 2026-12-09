@@ -1,0 +1,2000 @@
+//! Graph workflow blueprints, `check_inputs` static validation, canonical
+//! `horsies_graph_shapes` persistence, deterministic step/child ID minting,
+//! and worker-side graph builder registration for horsies 0.9.0.
+//!
+//! Design invariants:
+//! - Every graph workflow run starts in `build_stage = 2` with no shape and no
+//!   step rows; its first active wake-up runs the registered [`GraphBuilder`],
+//!   validates the built [`GraphBlueprint`], persists/locks its canonical
+//!   `horsies_graph_shapes` row under `LOCK_NS_SHAPE` (`1213354824`), writes
+//!   the initial `horsies_workflow_run_steps` rows, and freezes
+//!   `build_stage = 1` forever.
+//! - Graphs have no `on_error` / pause-on-failure mode: completion and failure
+//!   are determined exclusively by `g.end(output, completes_when)`.
+//! - Sleep durations must be strictly positive (`> 0`) with no 365-day upper
+//!   cap.
+//! - Graph size is capped at [`GRAPH_NODE_COUNT_MAXIMUM`] (`10,000`) nodes
+//!   (`GRAPH_TOO_MANY_NODES`).
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::fmt;
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
+
+use crate::broker::core_rows::{
+    column, first_row, query_in, query_on, RowDecodeError, StatementLog,
+};
+use crate::broker::error::BrokerError;
+use crate::broker::registries::RESERVED_END_REQUEST_SIGNAL;
+use crate::catalog::{QuarantineReason, WorkflowOrigin};
+use crate::core::defaults::{
+    GRAPH_NODE_COUNT_MAXIMUM, LOCK_NS_SHAPE, MAX_ATTEMPTS_MAX, MAX_ATTEMPTS_MIN,
+    QUARANTINE_DETAIL_MAXIMUM,
+};
+use crate::core::history::identity::uuid7::{try_mint_engine_v8_id, uuid_time_birth_at};
+use crate::core::workflow::definition::{MAX_WAKE_UP_PRIORITY, MIN_WAKE_UP_PRIORITY};
+use crate::db::{ParameterType, PooledConnection, Transaction, TypedStatement, WorkDeadline};
+use crate::workflow_engine::args_merge::{static_json_object_keys, NodeInputBinding};
+
+/// Maximum UTF-8 byte length of a graph node ID.
+pub const GRAPH_NODE_ID_MAX_BYTES: usize = 255;
+
+/// Default retry count for shape lookup + shared lock races against shape sweep.
+pub const DEFAULT_SHAPE_TRIES: usize = 8;
+
+/// Engine-minted UUIDv8 domain tag for workflow step task runs (`origin = 4`).
+const STEP_TASK_ID_DOMAIN: &[u8] = b"horsies:0.9:step_task";
+
+/// Engine-minted UUIDv8 domain tag for child workflow runs (`origin = 3`).
+const CHILD_WORKFLOW_ID_DOMAIN: &[u8] = b"horsies:0.9:child_workflow";
+
+/// Domain prefix for canonical `horsies_graph_shapes.shape_digest`.
+const GRAPH_SHAPE_DIGEST_DOMAIN: &[u8] = b"horsies:0.9:graph_shape:v1";
+
+// ---------------------------------------------------------------------------
+// Prepared SQL statements for `horsies_graph_shapes`
+// ---------------------------------------------------------------------------
+
+static FIND_GRAPH_SHAPE_BY_DIGEST: TypedStatement = TypedStatement::new(
+    "graph_shapes_find_by_digest",
+    "SELECT shape_id FROM horsies_graph_shapes WHERE shape_digest = $1",
+    &[ParameterType::Uuid],
+);
+
+static LOCK_SHAPE_SHARED: TypedStatement = TypedStatement::new(
+    "graph_shapes_lock_shared",
+    "SELECT pg_advisory_xact_lock_shared($1, $2)",
+    &[ParameterType::Int4, ParameterType::Int4],
+);
+
+static LOCK_SHAPE_ALLOC_EXCL: TypedStatement = TypedStatement::new(
+    "graph_shapes_lock_alloc_excl",
+    "SELECT pg_advisory_xact_lock($1, 0)",
+    &[ParameterType::Int4],
+);
+
+static VERIFY_GRAPH_SHAPE_EXISTS: TypedStatement = TypedStatement::new(
+    "graph_shapes_verify_exists",
+    "SELECT shape_id FROM horsies_graph_shapes WHERE shape_id = $1",
+    &[ParameterType::Int4],
+);
+
+static INSERT_GRAPH_SHAPE_NEXT_ID: TypedStatement = TypedStatement::new(
+    "graph_shapes_insert_next_id",
+    "INSERT INTO horsies_graph_shapes ( \
+         shape_id, shape_digest, created_at, node_count, nodes, edges, policy \
+     ) \
+     SELECT \
+         (coalesce(max(shape_id), 0) + 1)::integer, \
+         $1, \
+         horsies_now(), \
+         $2, \
+         $3, \
+         $4, \
+         $5 \
+     FROM horsies_graph_shapes \
+     ON CONFLICT (shape_digest) DO NOTHING \
+     RETURNING shape_id",
+    &[
+        ParameterType::Uuid,
+        ParameterType::Int2,
+        ParameterType::Bytea,
+        ParameterType::Bytea,
+        ParameterType::Bytea,
+    ],
+);
+
+static LOAD_GRAPH_SHAPE_BY_ID: TypedStatement = TypedStatement::new(
+    "graph_shapes_load_by_id",
+    "SELECT shape_id, shape_digest, created_at, node_count, nodes, edges, policy \
+     FROM horsies_graph_shapes \
+     WHERE shape_id = $1",
+    &[ParameterType::Int4],
+);
+
+// ---------------------------------------------------------------------------
+// Deterministic engine-minted step task & child workflow IDs
+// ---------------------------------------------------------------------------
+
+/// Mints the deterministic UUIDv8 for a workflow step task run (`origin = 4`)
+/// anchored to the root workflow run's birth timestamp so it lands in the exact
+/// same retention leaf partition as the root tree.
+pub fn mint_step_task_run_id(
+    root_workflow_run_id: Uuid,
+    owner_workflow_run_id: Uuid,
+    step_seq: i32,
+) -> Result<Uuid, BrokerError> {
+    let birth = uuid_time_birth_at(root_workflow_run_id).ok_or_else(|| {
+        BrokerError::HistoryReadContract(format!(
+            "cannot extract birth timestamp from root_workflow_run_id {root_workflow_run_id}"
+        ))
+    })?;
+    let birth_ms = birth.timestamp_millis();
+    if birth_ms < 0 {
+        return Err(BrokerError::HistoryReadContract(format!(
+            "negative birth timestamp on root_workflow_run_id {root_workflow_run_id}"
+        )));
+    }
+    let seq_bytes = step_seq.to_be_bytes();
+    try_mint_engine_v8_id(
+        birth_ms,
+        STEP_TASK_ID_DOMAIN,
+        &[owner_workflow_run_id.as_bytes(), &seq_bytes],
+    )
+    .map_err(|err| {
+        BrokerError::HistoryReadContract(format!(
+            "failed to mint step task_run_id for {owner_workflow_run_id} step {step_seq}: {err}"
+        ))
+    })
+}
+
+/// Mints the deterministic UUIDv8 for a child workflow run (`origin = 3`)
+/// anchored to the root workflow run's birth timestamp.
+pub fn mint_child_workflow_run_id(
+    root_workflow_run_id: Uuid,
+    parent_workflow_run_id: Uuid,
+    step_seq: i32,
+) -> Result<Uuid, BrokerError> {
+    let birth = uuid_time_birth_at(root_workflow_run_id).ok_or_else(|| {
+        BrokerError::HistoryReadContract(format!(
+            "cannot extract birth timestamp from root_workflow_run_id {root_workflow_run_id}"
+        ))
+    })?;
+    let birth_ms = birth.timestamp_millis();
+    if birth_ms < 0 {
+        return Err(BrokerError::HistoryReadContract(format!(
+            "negative birth timestamp on root_workflow_run_id {root_workflow_run_id}"
+        )));
+    }
+    let seq_bytes = step_seq.to_be_bytes();
+    try_mint_engine_v8_id(
+        birth_ms,
+        CHILD_WORKFLOW_ID_DOMAIN,
+        &[parent_workflow_run_id.as_bytes(), &seq_bytes],
+    )
+    .map_err(|err| {
+        BrokerError::HistoryReadContract(format!(
+            "failed to mint child workflow_run_id for {parent_workflow_run_id} step {step_seq}: {err}"
+        ))
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Graph Blueprint Domain Types
+// ---------------------------------------------------------------------------
+
+/// Directed dependency edge into a graph node or end join.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct GraphEdge {
+    /// Upstream step sequence (`0..node_count`).
+    pub from_step_seq: i32,
+    /// `false`: plain `node` (requires upstream step to succeed).
+    /// `true`: `node.ended()` (satisfied by any terminal upstream state:
+    /// succeeded, failed, skipped, or cancelled).
+    pub allow_failure: bool,
+}
+
+impl GraphEdge {
+    /// Plain dependency edge requiring the upstream step to succeed.
+    pub const fn succeeded(from_step_seq: i32) -> Self {
+        Self {
+            from_step_seq,
+            allow_failure: false,
+        }
+    }
+
+    /// Failure-tolerating `node.ended()` dependency edge.
+    pub const fn ended(from_step_seq: i32) -> Self {
+        Self {
+            from_step_seq,
+            allow_failure: true,
+        }
+    }
+}
+
+/// Join combinator evaluated over a node's incoming edges or `g.end(completes_when=...)`.
+#[allow(clippy::enum_variant_names)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum GraphJoinRule {
+    /// Every listed member edge must be satisfied.
+    AllOf,
+    /// At least one listed member edge must be satisfied.
+    AnyOf,
+    /// At least `min_met` (`1..=members.len()`) listed member edges must be satisfied.
+    QuorumOf { min_met: u16 },
+}
+
+impl GraphJoinRule {
+    /// Minimum satisfied edges required for this rule over `member_count` edges.
+    pub const fn needed(self, member_count: usize) -> usize {
+        match self {
+            Self::AllOf => member_count,
+            Self::AnyOf => 1,
+            Self::QuorumOf { min_met } => min_met as usize,
+        }
+    }
+}
+
+/// Child lifecycle policy when a parent workflow run enters `ENDING`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum ChildAtParentEnd {
+    /// Cancel the open child workflow when the parent ends (default for graphs).
+    #[default]
+    Cancel,
+    /// Release the child workflow to finish independently.
+    KeepRunning,
+}
+
+/// Timer specification for a graph `Sleep` or `SignalWait` deadline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GraphTimerTarget {
+    /// Relative duration strictly `> 0` (no 365-day upper cap) evaluated on `horsies_now()`.
+    AfterDuration { duration_micros: i64 },
+    /// Absolute UTC instant evaluated on `horsies_now()`.
+    Until(DateTime<Utc>),
+}
+
+impl GraphTimerTarget {
+    /// Creates a relative duration target from a [`Duration`].
+    /// Saturates at `i64::MAX` microseconds (~292,000 years); `Duration::ZERO`
+    /// is preserved so validation can report `SleepDurationNotPositive`.
+    pub fn after_duration(duration: Duration) -> Self {
+        let micros = i64::try_from(duration.as_micros()).unwrap_or(i64::MAX);
+        Self::AfterDuration {
+            duration_micros: micros,
+        }
+    }
+
+    /// Creates an absolute timestamp target.
+    pub const fn until(instant: DateTime<Utc>) -> Self {
+        Self::Until(instant)
+    }
+
+    /// Resolves this target to a concrete UTC timestamp against `now`.
+    pub fn resolve_due_at(self, now: DateTime<Utc>) -> DateTime<Utc> {
+        match self {
+            Self::AfterDuration { duration_micros } => {
+                now + chrono::TimeDelta::microseconds(duration_micros.max(0))
+            }
+            Self::Until(ts) => ts,
+        }
+    }
+}
+
+/// Specification of a queued task step node (`step.kind = 1`, `origin = 4`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GraphTaskNodeSpec {
+    pub task_name: String,
+    pub queue_override: Option<String>,
+    pub priority_override: Option<i16>,
+    /// Total attempts allowed (`1..=32,767`).
+    pub max_attempts: i16,
+    /// Optional per-run static input bytes (1-byte codec header + payload).
+    /// Stored on `horsies_workflow_run_steps.static_input` (NOT inside the shared shape).
+    #[serde(default, skip_serializing)]
+    pub static_input: Option<Vec<u8>>,
+    /// Dataflow bindings resolved from upstream steps at dispatch time.
+    pub input_bindings: Vec<NodeInputBinding>,
+    /// Optional published value name updated atomically when this step succeeds.
+    pub publish_as: Option<String>,
+    /// Optional end hook target IDs (`horsies_hook_targets.hook_target_id`).
+    pub end_hooks: Vec<i32>,
+    /// Optional run-limit input field name (forbidden to reference another node).
+    pub run_limit_key_field: Option<String>,
+    /// Optional resolved run-limit key text (for `InputField` scope limits).
+    #[serde(default, skip_serializing)]
+    pub static_limit_key_text: Option<String>,
+}
+
+impl GraphTaskNodeSpec {
+    /// Minimal task node with 1 attempt and no overrides or bindings.
+    pub fn new(task_name: impl Into<String>) -> Self {
+        Self {
+            task_name: task_name.into(),
+            queue_override: None,
+            priority_override: None,
+            max_attempts: 1,
+            static_input: None,
+            input_bindings: Vec::new(),
+            publish_as: None,
+            end_hooks: Vec::new(),
+            run_limit_key_field: None,
+            static_limit_key_text: None,
+        }
+    }
+}
+
+/// Specification of a child workflow node (`step.kind = 4`, `origin = 3`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GraphChildNodeSpec {
+    pub workflow_name: String,
+    /// Explicit version, or `None` to start the newest registered version.
+    pub version: Option<i16>,
+    pub priority_override: Option<i16>,
+    /// Optional per-run static input bytes (stored per-run on the step row).
+    #[serde(default, skip_serializing)]
+    pub static_input: Option<Vec<u8>>,
+    /// Dataflow bindings resolved from upstream steps at child dispatch time.
+    pub input_bindings: Vec<NodeInputBinding>,
+    /// Optional published value name updated atomically when this child succeeds.
+    pub publish_as: Option<String>,
+    /// Optional end hook target IDs.
+    pub end_hooks: Vec<i32>,
+    pub when_parent_ends: ChildAtParentEnd,
+    /// Optional run-limit input field name (forbidden to reference another node).
+    pub run_limit_key_field: Option<String>,
+    #[serde(default, skip_serializing)]
+    pub static_limit_key_text: Option<String>,
+}
+
+impl GraphChildNodeSpec {
+    /// Minimal child workflow node cancelling when the parent ends.
+    pub fn new(workflow_name: impl Into<String>) -> Self {
+        Self {
+            workflow_name: workflow_name.into(),
+            version: None,
+            priority_override: None,
+            static_input: None,
+            input_bindings: Vec::new(),
+            publish_as: None,
+            end_hooks: Vec::new(),
+            when_parent_ends: ChildAtParentEnd::Cancel,
+            run_limit_key_field: None,
+            static_limit_key_text: None,
+        }
+    }
+}
+
+/// Specification of a durable graph sleep node (`step.kind = 5`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GraphSleepNodeSpec {
+    pub target: GraphTimerTarget,
+}
+
+/// Specification of a graph signal-wait node (`step.kind = 6`, no reply, no `END_REQUEST`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GraphSignalWaitNodeSpec {
+    pub signal_name: String,
+    pub match_key_digest: Option<Uuid>,
+    pub until: GraphTimerTarget,
+    pub publish_as: Option<String>,
+}
+
+/// Variant of one node inside a [`GraphBlueprint`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GraphNodeKind {
+    Task(GraphTaskNodeSpec),
+    ChildWorkflow(GraphChildNodeSpec),
+    Sleep(GraphSleepNodeSpec),
+    SignalWait(GraphSignalWaitNodeSpec),
+    /// Task-free join node (`step.kind = 17`): no work, no input, no outcome row.
+    Join,
+}
+
+impl GraphNodeKind {
+    /// Returns the `horsies_workflow_run_steps.kind` smallint code.
+    pub const fn step_kind_code(&self) -> i16 {
+        match self {
+            Self::Task(_) => 1,
+            Self::ChildWorkflow(_) => 4,
+            Self::Sleep(_) => 5,
+            Self::SignalWait(_) => 6,
+            Self::Join => 17,
+        }
+    }
+
+    /// Whether this node produces a user value readable by `node.value()` or `g.end(output=...)`.
+    pub const fn produces_value(&self) -> bool {
+        matches!(
+            self,
+            Self::Task(_) | Self::ChildWorkflow(_) | Self::SignalWait(_)
+        )
+    }
+
+    /// Dataflow input bindings declared on this node (empty for Sleep/SignalWait/Join).
+    pub fn input_bindings(&self) -> &[NodeInputBinding] {
+        match self {
+            Self::Task(spec) => &spec.input_bindings,
+            Self::ChildWorkflow(spec) => &spec.input_bindings,
+            Self::Sleep(_) | Self::SignalWait(_) | Self::Join => &[],
+        }
+    }
+
+    /// Per-run static input bytes stored on `horsies_workflow_run_steps.static_input`.
+    pub fn static_input(&self) -> Option<&[u8]> {
+        match self {
+            Self::Task(spec) => spec.static_input.as_deref(),
+            Self::ChildWorkflow(spec) => spec.static_input.as_deref(),
+            Self::Sleep(_) | Self::SignalWait(_) | Self::Join => None,
+        }
+    }
+
+    /// Optional published value name set when this step succeeds.
+    pub fn publish_as(&self) -> Option<&str> {
+        match self {
+            Self::Task(spec) => spec.publish_as.as_deref(),
+            Self::ChildWorkflow(spec) => spec.publish_as.as_deref(),
+            Self::SignalWait(spec) => spec.publish_as.as_deref(),
+            Self::Sleep(_) | Self::Join => None,
+        }
+    }
+
+    /// Optional run-limit input field name declared on this node.
+    pub fn run_limit_key_field(&self) -> Option<&str> {
+        match self {
+            Self::Task(spec) => spec.run_limit_key_field.as_deref(),
+            Self::ChildWorkflow(spec) => spec.run_limit_key_field.as_deref(),
+            Self::Sleep(_) | Self::SignalWait(_) | Self::Join => None,
+        }
+    }
+}
+
+/// One node in a [`GraphBlueprint`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GraphNodeSpec {
+    /// Dense 0-based node index matching `horsies_workflow_run_steps.step_seq`.
+    pub step_seq: i32,
+    /// Stable human-readable node identifier (`1..=255` UTF-8 bytes, unique per graph).
+    pub node_id: String,
+    pub kind: GraphNodeKind,
+    /// Incoming dependency edges (empty for root nodes).
+    pub dependencies: Vec<GraphEdge>,
+    /// Join rule evaluated over `dependencies`.
+    pub join_rule: GraphJoinRule,
+}
+
+impl GraphNodeSpec {
+    /// Creates a task node with `AllOf` join over `dependencies`.
+    pub fn task(
+        step_seq: i32,
+        node_id: impl Into<String>,
+        spec: GraphTaskNodeSpec,
+        dependencies: Vec<GraphEdge>,
+    ) -> Self {
+        Self {
+            step_seq,
+            node_id: node_id.into(),
+            kind: GraphNodeKind::Task(spec),
+            dependencies,
+            join_rule: GraphJoinRule::AllOf,
+        }
+    }
+
+    /// Creates a child workflow node with `AllOf` join over `dependencies`.
+    pub fn child(
+        step_seq: i32,
+        node_id: impl Into<String>,
+        spec: GraphChildNodeSpec,
+        dependencies: Vec<GraphEdge>,
+    ) -> Self {
+        Self {
+            step_seq,
+            node_id: node_id.into(),
+            kind: GraphNodeKind::ChildWorkflow(spec),
+            dependencies,
+            join_rule: GraphJoinRule::AllOf,
+        }
+    }
+
+    /// Creates a durable sleep node (`step.kind = 5`).
+    pub fn sleep(
+        step_seq: i32,
+        node_id: impl Into<String>,
+        target: GraphTimerTarget,
+        dependencies: Vec<GraphEdge>,
+    ) -> Self {
+        Self {
+            step_seq,
+            node_id: node_id.into(),
+            kind: GraphNodeKind::Sleep(GraphSleepNodeSpec { target }),
+            dependencies,
+            join_rule: GraphJoinRule::AllOf,
+        }
+    }
+
+    /// Creates a graph signal-wait node (`step.kind = 6`).
+    pub fn signal_wait(
+        step_seq: i32,
+        node_id: impl Into<String>,
+        spec: GraphSignalWaitNodeSpec,
+        dependencies: Vec<GraphEdge>,
+    ) -> Self {
+        Self {
+            step_seq,
+            node_id: node_id.into(),
+            kind: GraphNodeKind::SignalWait(spec),
+            dependencies,
+            join_rule: GraphJoinRule::AllOf,
+        }
+    }
+
+    /// Creates a task-free join node (`step.kind = 17`).
+    pub fn join(
+        step_seq: i32,
+        node_id: impl Into<String>,
+        join_rule: GraphJoinRule,
+        dependencies: Vec<GraphEdge>,
+    ) -> Self {
+        Self {
+            step_seq,
+            node_id: node_id.into(),
+            kind: GraphNodeKind::Join,
+            dependencies,
+            join_rule,
+        }
+    }
+
+    /// Overrides the join rule of this node.
+    pub fn with_join_rule(mut self, join_rule: GraphJoinRule) -> Self {
+        self.join_rule = join_rule;
+        self
+    }
+}
+
+/// Required completion rule declared by `g.end(output=..., completes_when=...)`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GraphEndRule {
+    /// Optional output node whose succeeded stored bytes become the workflow's output.
+    pub output_step_seq: Option<i32>,
+    /// Join members determining whether the workflow completes or fails (`EndJoinNotMet`).
+    pub completes_when_members: Vec<GraphEdge>,
+    /// Join combinator over `completes_when_members`.
+    pub completes_when_rule: GraphJoinRule,
+}
+
+impl GraphEndRule {
+    /// Builds `g.end(output, AllOf(members))`.
+    pub fn all_of(output_step_seq: Option<i32>, members: Vec<GraphEdge>) -> Self {
+        Self {
+            output_step_seq,
+            completes_when_members: members,
+            completes_when_rule: GraphJoinRule::AllOf,
+        }
+    }
+
+    /// Builds `g.end(output, AnyOf(members))`.
+    pub fn any_of(output_step_seq: Option<i32>, members: Vec<GraphEdge>) -> Self {
+        Self {
+            output_step_seq,
+            completes_when_members: members,
+            completes_when_rule: GraphJoinRule::AnyOf,
+        }
+    }
+
+    /// Builds `g.end(output, QuorumOf(min_met, members))`.
+    pub fn quorum_of(output_step_seq: Option<i32>, min_met: u16, members: Vec<GraphEdge>) -> Self {
+        Self {
+            output_step_seq,
+            completes_when_members: members,
+            completes_when_rule: GraphJoinRule::QuorumOf { min_met },
+        }
+    }
+}
+
+/// Complete graph workflow blueprint returned by a [`GraphBuilder`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GraphBlueprint {
+    pub nodes: Vec<GraphNodeSpec>,
+    pub end: GraphEndRule,
+}
+
+// ---------------------------------------------------------------------------
+// Graph Builder Trait & Registry
+// ---------------------------------------------------------------------------
+
+/// Context supplied to a [`GraphBuilder`] during first-wake-up build or
+/// `check_inputs` validation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GraphBuildContext {
+    pub workflow_run_id: Uuid,
+    pub root_workflow_run_id: Uuid,
+    pub parent_workflow_run_id: Option<Uuid>,
+    pub workflow_name: String,
+    pub version: i16,
+    pub origin: WorkflowOrigin,
+    pub root_origin: WorkflowOrigin,
+    pub depth: i16,
+    /// Decoded plain canonical input bytes when readable, or `None` if opaque.
+    pub plain_input: Option<Vec<u8>>,
+    /// Raw stored input bytes (1-byte codec header + payload).
+    pub stored_input: Vec<u8>,
+}
+
+/// Error returned by user graph builder code (quarantines the workflow run with
+/// `QuarantineReason::WorkflowCodeRaised`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GraphBuildUserError {
+    pub message: String,
+    pub detail: Option<String>,
+}
+
+impl GraphBuildUserError {
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            detail: None,
+        }
+    }
+
+    pub fn with_detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
+        self
+    }
+}
+
+impl fmt::Display for GraphBuildUserError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.message)
+    }
+}
+
+impl std::error::Error for GraphBuildUserError {}
+
+/// Worker-side builder producing a [`GraphBlueprint`] for a graph workflow version.
+pub trait GraphBuilder: Send + Sync {
+    fn build(&self, ctx: &GraphBuildContext) -> Result<GraphBlueprint, GraphBuildUserError>;
+}
+
+impl<F> GraphBuilder for F
+where
+    F: Fn(&GraphBuildContext) -> Result<GraphBlueprint, GraphBuildUserError> + Send + Sync,
+{
+    fn build(&self, ctx: &GraphBuildContext) -> Result<GraphBlueprint, GraphBuildUserError> {
+        self(ctx)
+    }
+}
+
+/// Registry of graph builders hosted by a worker, keyed by `(workflow_name, version)`.
+#[derive(Default, Clone)]
+pub struct GraphBuilderRegistry {
+    builders: HashMap<(String, i16), Arc<dyn GraphBuilder>>,
+}
+
+impl fmt::Debug for GraphBuilderRegistry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut keys: Vec<(&str, i16)> = self
+            .builders
+            .keys()
+            .map(|(name, ver)| (name.as_str(), *ver))
+            .collect();
+        keys.sort();
+        f.debug_struct("GraphBuilderRegistry")
+            .field("versions", &keys)
+            .finish()
+    }
+}
+
+impl GraphBuilderRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Registers a builder for `(workflow_name, version)`.
+    pub fn register(
+        &mut self,
+        workflow_name: impl Into<String>,
+        version: i16,
+        builder: Arc<dyn GraphBuilder>,
+    ) -> &mut Self {
+        self.builders
+            .insert((workflow_name.into(), version), builder);
+        self
+    }
+
+    /// Registers a closure builder for `(workflow_name, version)`.
+    pub fn register_fn<F>(
+        &mut self,
+        workflow_name: impl Into<String>,
+        version: i16,
+        builder: F,
+    ) -> &mut Self
+    where
+        F: Fn(&GraphBuildContext) -> Result<GraphBlueprint, GraphBuildUserError>
+            + Send
+            + Sync
+            + 'static,
+    {
+        self.register(workflow_name, version, Arc::new(builder))
+    }
+
+    /// Looks up the builder for `(workflow_name, version)`.
+    pub fn get(&self, workflow_name: &str, version: i16) -> Option<Arc<dyn GraphBuilder>> {
+        self.builders
+            .get(&(workflow_name.to_owned(), version))
+            .cloned()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Graph Validation & Caller-Side `check_inputs`
+// ---------------------------------------------------------------------------
+
+/// Descriptive validation problem returned by [`validate_graph_blueprint`] and
+/// [`check_graph_inputs`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GraphValidationProblem {
+    /// `check_inputs` was empty (at least one sample input is required).
+    CheckInputsEmpty,
+    /// Graph contains zero nodes.
+    GraphEmpty,
+    /// Graph exceeds [`GRAPH_NODE_COUNT_MAXIMUM`] (`10,000`) nodes.
+    GraphTooManyNodes { count: usize, maximum: usize },
+    /// Node `step_seq` values are not dense `0..node_count`.
+    InvalidStepSeq { expected: i32, actual: i32 },
+    /// Node ID is empty or exceeds 255 UTF-8 bytes.
+    InvalidNodeId { step_seq: i32, node_id: String },
+    /// Two nodes share the same `node_id`.
+    DuplicateNodeId {
+        node_id: String,
+        first_step_seq: i32,
+        second_step_seq: i32,
+    },
+    /// Dependency references a non-existent `step_seq` or self.
+    DependencyNotFound { step_seq: i32, dep_step_seq: i32 },
+    /// A node lists the same dependency more than once.
+    DuplicateDependency { step_seq: i32, dep_step_seq: i32 },
+    /// Graph dependency edges contain a cycle.
+    GraphCycleDetected,
+    /// Join node or end join has zero members.
+    EmptyJoin { context: String },
+    /// `QuorumOf(k)` requires `1 <= k <= member_count`.
+    QuorumOutOfBounds {
+        context: String,
+        min_met: u16,
+        member_count: usize,
+    },
+    /// `node.value()` or `values_of(...)` references a node that is not
+    /// guaranteed to have succeeded when this node starts, or produces no value.
+    ValueBindingNotGuaranteedSucceeded {
+        step_seq: i32,
+        field: String,
+        source_step_seq: i32,
+    },
+    /// `node.outcome()` / `outcomes_of(...)` / `join_outcomes_of(...)`
+    /// references a node outside this node's dependency set.
+    OutcomeBindingNotDependency {
+        step_seq: i32,
+        field: String,
+        source_step_seq: i32,
+    },
+    /// Duplicate input binding field name or collision with a static JSON key.
+    DuplicateInputField { step_seq: i32, field: String },
+    /// Task `max_attempts` out of `1..=32,767`.
+    InvalidMaxAttempts { step_seq: i32, max_attempts: i16 },
+    /// Priority override out of `1..=100`.
+    InvalidPriority { step_seq: i32, priority: i16 },
+    /// Sleep or signal-wait relative duration is `<= 0` (no upper cap!).
+    TimerDurationNotPositive { step_seq: i32, duration_micros: i64 },
+    /// Graph signal wait names reserved `horsies.end_request` (forbidden on graphs).
+    SignalWaitEndRequestForbidden { step_seq: i32 },
+    /// Signal wait has empty signal name.
+    SignalWaitNameEmpty { step_seq: i32 },
+    /// Run-limit key field names a field bound from another node.
+    RunLimitFieldIsNodeReference { step_seq: i32, field: String },
+    /// `g.end(output=...)` references a missing or non-value-producing node.
+    OutputNodeInvalid { output_step_seq: i32 },
+    /// `g.end(output=...)` is not guaranteed to succeed when `completes_when` is met.
+    OutputNodeNotRequiredByEndJoin { output_step_seq: i32 },
+    /// `g.end(completes_when=...)` references a missing or duplicate member.
+    EndJoinMemberInvalid { member_step_seq: i32 },
+    /// Sink node (out-degree 0) is not covered by `g.end(completes_when=...)`.
+    SinkNodeNotInEndJoin { step_seq: i32, node_id: String },
+    /// Static input bytes had an invalid codec header or malformed plain JSON.
+    InvalidStaticInput { step_seq: i32, reason: String },
+    /// Builder raised a user error while running one of `check_inputs`.
+    BuilderRaised { input_index: usize, message: String },
+}
+
+impl GraphValidationProblem {
+    /// Stable descriptive problem code matching the 0.9.0 catalog.
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::CheckInputsEmpty => "GRAPH_CHECK_INPUTS_EMPTY",
+            Self::GraphEmpty => "GRAPH_EMPTY",
+            Self::GraphTooManyNodes { .. } => "GRAPH_TOO_MANY_NODES",
+            Self::InvalidStepSeq { .. } => "GRAPH_INVALID_STEP_SEQ",
+            Self::InvalidNodeId { .. } => "GRAPH_INVALID_NODE_ID",
+            Self::DuplicateNodeId { .. } => "GRAPH_DUPLICATE_NODE_ID",
+            Self::DependencyNotFound { .. } => "GRAPH_DEPENDENCY_NOT_FOUND",
+            Self::DuplicateDependency { .. } => "GRAPH_DUPLICATE_DEPENDENCY",
+            Self::GraphCycleDetected => "GRAPH_CYCLE_DETECTED",
+            Self::EmptyJoin { .. } => "GRAPH_EMPTY_JOIN",
+            Self::QuorumOutOfBounds { .. } => "GRAPH_QUORUM_OUT_OF_BOUNDS",
+            Self::ValueBindingNotGuaranteedSucceeded { .. } => {
+                "GRAPH_VALUE_BINDING_NOT_GUARANTEED_SUCCEEDED"
+            }
+            Self::OutcomeBindingNotDependency { .. } => "GRAPH_OUTCOME_BINDING_NOT_DEPENDENCY",
+            Self::DuplicateInputField { .. } => "GRAPH_DUPLICATE_INPUT_FIELD",
+            Self::InvalidMaxAttempts { .. } => "GRAPH_INVALID_MAX_ATTEMPTS",
+            Self::InvalidPriority { .. } => "GRAPH_INVALID_PRIORITY",
+            Self::TimerDurationNotPositive { .. } => "GRAPH_TIMER_DURATION_NOT_POSITIVE",
+            Self::SignalWaitEndRequestForbidden { .. } => "GRAPH_SIGNAL_WAIT_END_REQUEST_FORBIDDEN",
+            Self::SignalWaitNameEmpty { .. } => "GRAPH_SIGNAL_WAIT_NAME_EMPTY",
+            Self::RunLimitFieldIsNodeReference { .. } => "RUN_LIMIT_FIELD_IS_NODE_REFERENCE",
+            Self::OutputNodeInvalid { .. } => "GRAPH_OUTPUT_NODE_INVALID",
+            Self::OutputNodeNotRequiredByEndJoin { .. } => "OUTPUT_NODE_NOT_REQUIRED_BY_END_JOIN",
+            Self::EndJoinMemberInvalid { .. } => "GRAPH_END_JOIN_MEMBER_INVALID",
+            Self::SinkNodeNotInEndJoin { .. } => "SINK_NODE_NOT_IN_END_JOIN",
+            Self::InvalidStaticInput { .. } => "GRAPH_INVALID_STATIC_INPUT",
+            Self::BuilderRaised { .. } => "GRAPH_BUILDER_RAISED",
+        }
+    }
+}
+
+/// Validates a built [`GraphBlueprint`] against all 0.9.0 structural, typing,
+/// join, dataflow, timer, and end-rule invariants.
+pub fn validate_graph_blueprint(bp: &GraphBlueprint) -> Result<(), Vec<GraphValidationProblem>> {
+    let mut problems = Vec::new();
+
+    if bp.nodes.is_empty() {
+        problems.push(GraphValidationProblem::GraphEmpty);
+        return Err(problems);
+    }
+
+    if bp.nodes.len() > GRAPH_NODE_COUNT_MAXIMUM {
+        problems.push(GraphValidationProblem::GraphTooManyNodes {
+            count: bp.nodes.len(),
+            maximum: GRAPH_NODE_COUNT_MAXIMUM,
+        });
+        return Err(problems);
+    }
+
+    let node_count = bp.nodes.len();
+    let mut node_by_seq: HashMap<i32, &GraphNodeSpec> = HashMap::with_capacity(node_count);
+    let mut seen_ids: HashMap<&str, i32> = HashMap::with_capacity(node_count);
+
+    for (idx, node) in bp.nodes.iter().enumerate() {
+        let expected_seq = i32::try_from(idx).unwrap_or(i32::MAX);
+        if node.step_seq != expected_seq {
+            problems.push(GraphValidationProblem::InvalidStepSeq {
+                expected: expected_seq,
+                actual: node.step_seq,
+            });
+        }
+        if node.node_id.is_empty() || node.node_id.len() > GRAPH_NODE_ID_MAX_BYTES {
+            problems.push(GraphValidationProblem::InvalidNodeId {
+                step_seq: node.step_seq,
+                node_id: node.node_id.clone(),
+            });
+        } else if let Some(&first_step_seq) = seen_ids.get(node.node_id.as_str()) {
+            problems.push(GraphValidationProblem::DuplicateNodeId {
+                node_id: node.node_id.clone(),
+                first_step_seq,
+                second_step_seq: node.step_seq,
+            });
+        } else {
+            seen_ids.insert(node.node_id.as_str(), node.step_seq);
+        }
+        node_by_seq.insert(node.step_seq, node);
+    }
+
+    // Track in-degree and outgoing edges for Kahn cycle detection and sink check.
+    let mut in_degree: HashMap<i32, usize> = HashMap::with_capacity(node_count);
+    let mut outgoing: HashMap<i32, Vec<i32>> = HashMap::with_capacity(node_count);
+    for node in &bp.nodes {
+        in_degree.insert(node.step_seq, 0);
+        outgoing.insert(node.step_seq, Vec::new());
+    }
+
+    for node in &bp.nodes {
+        // Validate per-kind settings.
+        match &node.kind {
+            GraphNodeKind::Task(spec) => {
+                let min_att = i16::try_from(MAX_ATTEMPTS_MIN).unwrap_or(1);
+                let max_att = i16::try_from(MAX_ATTEMPTS_MAX).unwrap_or(i16::MAX);
+                if !(min_att..=max_att).contains(&spec.max_attempts) {
+                    problems.push(GraphValidationProblem::InvalidMaxAttempts {
+                        step_seq: node.step_seq,
+                        max_attempts: spec.max_attempts,
+                    });
+                }
+                if let Some(prio) = spec.priority_override {
+                    if !(MIN_WAKE_UP_PRIORITY..=MAX_WAKE_UP_PRIORITY).contains(&prio) {
+                        problems.push(GraphValidationProblem::InvalidPriority {
+                            step_seq: node.step_seq,
+                            priority: prio,
+                        });
+                    }
+                }
+            }
+            GraphNodeKind::ChildWorkflow(spec) => {
+                if let Some(prio) = spec.priority_override {
+                    if !(MIN_WAKE_UP_PRIORITY..=MAX_WAKE_UP_PRIORITY).contains(&prio) {
+                        problems.push(GraphValidationProblem::InvalidPriority {
+                            step_seq: node.step_seq,
+                            priority: prio,
+                        });
+                    }
+                }
+            }
+            GraphNodeKind::Sleep(spec) => {
+                if let GraphTimerTarget::AfterDuration { duration_micros } = spec.target {
+                    if duration_micros <= 0 {
+                        problems.push(GraphValidationProblem::TimerDurationNotPositive {
+                            step_seq: node.step_seq,
+                            duration_micros,
+                        });
+                    }
+                }
+            }
+            GraphNodeKind::SignalWait(spec) => {
+                if spec.signal_name.is_empty() {
+                    problems.push(GraphValidationProblem::SignalWaitNameEmpty {
+                        step_seq: node.step_seq,
+                    });
+                } else if spec.signal_name == RESERVED_END_REQUEST_SIGNAL {
+                    problems.push(GraphValidationProblem::SignalWaitEndRequestForbidden {
+                        step_seq: node.step_seq,
+                    });
+                }
+                if let GraphTimerTarget::AfterDuration { duration_micros } = spec.until {
+                    if duration_micros <= 0 {
+                        problems.push(GraphValidationProblem::TimerDurationNotPositive {
+                            step_seq: node.step_seq,
+                            duration_micros,
+                        });
+                    }
+                }
+            }
+            GraphNodeKind::Join => {
+                if node.dependencies.is_empty() {
+                    problems.push(GraphValidationProblem::EmptyJoin {
+                        context: format!("join node {}", node.node_id),
+                    });
+                }
+            }
+        }
+
+        // Validate dependencies & join bounds.
+        let mut seen_deps: HashSet<i32> = HashSet::with_capacity(node.dependencies.len());
+        for edge in &node.dependencies {
+            if edge.from_step_seq == node.step_seq || !node_by_seq.contains_key(&edge.from_step_seq)
+            {
+                problems.push(GraphValidationProblem::DependencyNotFound {
+                    step_seq: node.step_seq,
+                    dep_step_seq: edge.from_step_seq,
+                });
+                continue;
+            }
+            if !seen_deps.insert(edge.from_step_seq) {
+                problems.push(GraphValidationProblem::DuplicateDependency {
+                    step_seq: node.step_seq,
+                    dep_step_seq: edge.from_step_seq,
+                });
+                continue;
+            }
+            if let Some(deg) = in_degree.get_mut(&node.step_seq) {
+                *deg += 1;
+            }
+            if let Some(outs) = outgoing.get_mut(&edge.from_step_seq) {
+                outs.push(node.step_seq);
+            }
+        }
+
+        if let GraphJoinRule::QuorumOf { min_met } = node.join_rule {
+            if min_met == 0 || usize::from(min_met) > node.dependencies.len() {
+                problems.push(GraphValidationProblem::QuorumOutOfBounds {
+                    context: format!("node {}", node.node_id),
+                    min_met,
+                    member_count: node.dependencies.len(),
+                });
+            }
+        } else if node.join_rule == GraphJoinRule::AnyOf && node.dependencies.is_empty() {
+            problems.push(GraphValidationProblem::EmptyJoin {
+                context: format!("node {}", node.node_id),
+            });
+        }
+    }
+
+    // Kahn topological sort to detect cycles before recursive join reachability checks.
+    let mut queue: VecDeque<i32> = in_degree
+        .iter()
+        .filter_map(|(&seq, &deg)| (deg == 0).then_some(seq))
+        .collect();
+    let mut visited = 0usize;
+    while let Some(seq) = queue.pop_front() {
+        visited += 1;
+        if let Some(children) = outgoing.get(&seq) {
+            for &child in children {
+                if let Some(deg) = in_degree.get_mut(&child) {
+                    *deg = deg.saturating_sub(1);
+                    if *deg == 0 {
+                        queue.push_back(child);
+                    }
+                }
+            }
+        }
+    }
+    let is_acyclic = visited == node_count;
+    if !is_acyclic {
+        problems.push(GraphValidationProblem::GraphCycleDetected);
+    }
+
+    // Validate per-node dataflow bindings, static input collisions, and run-limit fields.
+    if is_acyclic {
+        for node in &bp.nodes {
+            let bindings = node.kind.input_bindings();
+            let mut static_keys: HashSet<String> = HashSet::new();
+            if let Some(static_bytes) = node.kind.static_input() {
+                match static_json_object_keys(static_bytes) {
+                    Ok(Some(keys)) => {
+                        for k in keys {
+                            static_keys.insert(k);
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(err) => {
+                        problems.push(GraphValidationProblem::InvalidStaticInput {
+                            step_seq: node.step_seq,
+                            reason: err.to_string(),
+                        });
+                    }
+                }
+            }
+
+            let direct_deps: HashSet<i32> =
+                node.dependencies.iter().map(|e| e.from_step_seq).collect();
+            let expanded_join_deps = expanded_join_members(&node.dependencies, &node_by_seq);
+            let guaranteed_succeeded = required_succeeded_nodes(
+                node.join_rule,
+                &node.dependencies,
+                &node_by_seq,
+                &mut HashSet::new(),
+            );
+
+            let mut seen_fields: HashSet<&str> = HashSet::with_capacity(bindings.len());
+            for binding in bindings {
+                let field = binding.field();
+                if !seen_fields.insert(field) || static_keys.contains(field) {
+                    problems.push(GraphValidationProblem::DuplicateInputField {
+                        step_seq: node.step_seq,
+                        field: field.to_owned(),
+                    });
+                }
+                if node.kind.run_limit_key_field() == Some(field) {
+                    problems.push(GraphValidationProblem::RunLimitFieldIsNodeReference {
+                        step_seq: node.step_seq,
+                        field: field.to_owned(),
+                    });
+                }
+
+                for src in binding.source_step_seqs() {
+                    if binding.requires_succeeded() {
+                        let produces = node_by_seq
+                            .get(&src)
+                            .is_some_and(|n| n.kind.produces_value());
+                        if !produces || !guaranteed_succeeded.contains(&src) {
+                            problems.push(
+                                GraphValidationProblem::ValueBindingNotGuaranteedSucceeded {
+                                    step_seq: node.step_seq,
+                                    field: field.to_owned(),
+                                    source_step_seq: src,
+                                },
+                            );
+                        }
+                    } else {
+                        let allowed = match binding {
+                            NodeInputBinding::JoinOutcomesOf { .. } => {
+                                direct_deps.contains(&src) || expanded_join_deps.contains(&src)
+                            }
+                            _ => direct_deps.contains(&src),
+                        };
+                        if !allowed {
+                            problems.push(GraphValidationProblem::OutcomeBindingNotDependency {
+                                step_seq: node.step_seq,
+                                field: field.to_owned(),
+                                source_step_seq: src,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Validate `g.end(output, completes_when)`.
+    if bp.end.completes_when_members.is_empty() {
+        problems.push(GraphValidationProblem::EmptyJoin {
+            context: "g.end(completes_when)".to_owned(),
+        });
+    } else {
+        let mut seen_end_members: HashSet<i32> =
+            HashSet::with_capacity(bp.end.completes_when_members.len());
+        for edge in &bp.end.completes_when_members {
+            if !node_by_seq.contains_key(&edge.from_step_seq)
+                || !seen_end_members.insert(edge.from_step_seq)
+            {
+                problems.push(GraphValidationProblem::EndJoinMemberInvalid {
+                    member_step_seq: edge.from_step_seq,
+                });
+            }
+        }
+        if let GraphJoinRule::QuorumOf { min_met } = bp.end.completes_when_rule {
+            if min_met == 0 || usize::from(min_met) > bp.end.completes_when_members.len() {
+                problems.push(GraphValidationProblem::QuorumOutOfBounds {
+                    context: "g.end(completes_when)".to_owned(),
+                    min_met,
+                    member_count: bp.end.completes_when_members.len(),
+                });
+            }
+        }
+
+        // Every sink node (out-degree 0) must be named in `completes_when`.
+        for node in &bp.nodes {
+            let out_deg = outgoing.get(&node.step_seq).map_or(0, Vec::len);
+            if out_deg == 0 && !seen_end_members.contains(&node.step_seq) {
+                problems.push(GraphValidationProblem::SinkNodeNotInEndJoin {
+                    step_seq: node.step_seq,
+                    node_id: node.node_id.clone(),
+                });
+            }
+        }
+
+        // Validate `output_step_seq` is value-producing AND guaranteed to succeed by `completes_when`.
+        if let Some(out_seq) = bp.end.output_step_seq {
+            match node_by_seq.get(&out_seq) {
+                Some(out_node) if out_node.kind.produces_value() => {
+                    if is_acyclic {
+                        let required = required_succeeded_nodes(
+                            bp.end.completes_when_rule,
+                            &bp.end.completes_when_members,
+                            &node_by_seq,
+                            &mut HashSet::new(),
+                        );
+                        if !required.contains(&out_seq) {
+                            problems.push(GraphValidationProblem::OutputNodeNotRequiredByEndJoin {
+                                output_step_seq: out_seq,
+                            });
+                        }
+                    }
+                }
+                _ => {
+                    problems.push(GraphValidationProblem::OutputNodeInvalid {
+                        output_step_seq: out_seq,
+                    });
+                }
+            }
+        }
+    }
+
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems)
+    }
+}
+
+/// Computes the set of node `step_seq`s that are mathematically guaranteed to
+/// have reached `Succeeded` whenever `(rule, members)` is satisfied.
+fn required_succeeded_nodes(
+    rule: GraphJoinRule,
+    members: &[GraphEdge],
+    node_by_seq: &HashMap<i32, &GraphNodeSpec>,
+    visiting: &mut HashSet<i32>,
+) -> BTreeSet<i32> {
+    if members.is_empty() {
+        return BTreeSet::new();
+    }
+    let needed = rule.needed(members.len());
+    if needed >= members.len() {
+        // All members must satisfy their edge predicate.
+        let mut required = BTreeSet::new();
+        for edge in members {
+            if !edge.allow_failure {
+                required.insert(edge.from_step_seq);
+                if let Some(dep) = node_by_seq.get(&edge.from_step_seq) {
+                    if matches!(dep.kind, GraphNodeKind::Join) && visiting.insert(dep.step_seq) {
+                        let sub = required_succeeded_nodes(
+                            dep.join_rule,
+                            &dep.dependencies,
+                            node_by_seq,
+                            visiting,
+                        );
+                        visiting.remove(&dep.step_seq);
+                        required.extend(sub);
+                    }
+                }
+            }
+        }
+        required
+    } else {
+        // Partial join (`AnyOf` or `QuorumOf(k < n)`): a node is guaranteed only
+        // if EVERY individual member requires it (intersection across members).
+        let mut iter = members.iter().map(|edge| {
+            let mut set = BTreeSet::new();
+            if !edge.allow_failure {
+                set.insert(edge.from_step_seq);
+                if let Some(dep) = node_by_seq.get(&edge.from_step_seq) {
+                    if matches!(dep.kind, GraphNodeKind::Join) && visiting.insert(dep.step_seq) {
+                        let sub = required_succeeded_nodes(
+                            dep.join_rule,
+                            &dep.dependencies,
+                            node_by_seq,
+                            visiting,
+                        );
+                        visiting.remove(&dep.step_seq);
+                        set.extend(sub);
+                    }
+                }
+            }
+            set
+        });
+        let Some(first) = iter.next() else {
+            return BTreeSet::new();
+        };
+        iter.fold(first, |acc, s| acc.intersection(&s).copied().collect())
+    }
+}
+
+/// Expands direct `Join`-node dependencies to their underlying members (for
+/// `join_outcomes_of(...)` validation).
+fn expanded_join_members(
+    dependencies: &[GraphEdge],
+    node_by_seq: &HashMap<i32, &GraphNodeSpec>,
+) -> HashSet<i32> {
+    let mut out = HashSet::new();
+    let mut stack: Vec<i32> = dependencies.iter().map(|e| e.from_step_seq).collect();
+    let mut seen = HashSet::new();
+    while let Some(seq) = stack.pop() {
+        if !seen.insert(seq) {
+            continue;
+        }
+        if let Some(node) = node_by_seq.get(&seq) {
+            if matches!(node.kind, GraphNodeKind::Join) {
+                for edge in &node.dependencies {
+                    out.insert(edge.from_step_seq);
+                    stack.push(edge.from_step_seq);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Offline caller-side `check_inputs` validation: executes `builder`
+/// on every provided input without touching any database and validates every
+/// produced [`GraphBlueprint`].
+pub fn check_graph_inputs(
+    workflow_name: &str,
+    version: i16,
+    builder: &dyn GraphBuilder,
+    check_inputs: &[Vec<u8>],
+) -> Result<Vec<GraphBlueprint>, Vec<GraphValidationProblem>> {
+    if check_inputs.is_empty() {
+        return Err(vec![GraphValidationProblem::CheckInputsEmpty]);
+    }
+
+    let mut built = Vec::with_capacity(check_inputs.len());
+    let mut all_problems = Vec::new();
+    for (idx, plain) in check_inputs.iter().enumerate() {
+        let mut stored = Vec::with_capacity(1 + plain.len());
+        stored.push(crate::core::value_codec::CODEC_HEADER_PLAIN);
+        stored.extend_from_slice(plain);
+        let ctx = GraphBuildContext {
+            workflow_run_id: Uuid::nil(),
+            root_workflow_run_id: Uuid::nil(),
+            parent_workflow_run_id: None,
+            workflow_name: workflow_name.to_owned(),
+            version,
+            origin: WorkflowOrigin::CallerStart,
+            root_origin: WorkflowOrigin::CallerStart,
+            depth: 0,
+            plain_input: Some(plain.clone()),
+            stored_input: stored,
+        };
+        match builder.build(&ctx) {
+            Ok(bp) => match validate_graph_blueprint(&bp) {
+                Ok(()) => built.push(bp),
+                Err(probs) => all_problems.extend(probs),
+            },
+            Err(err) => all_problems.push(GraphValidationProblem::BuilderRaised {
+                input_index: idx,
+                message: err.message,
+            }),
+        }
+    }
+
+    if all_problems.is_empty() {
+        Ok(built)
+    } else {
+        Err(all_problems)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Canonical `horsies_graph_shapes` Serialization & Persistence
+// ---------------------------------------------------------------------------
+
+/// Decoded canonical graph shape persisted in `horsies_graph_shapes`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecodedGraphShape {
+    pub shape_id: i32,
+    pub shape_digest: Uuid,
+    pub created_at: DateTime<Utc>,
+    pub nodes: Vec<ShapeNodeMeta>,
+    /// Outgoing adjacency list keyed by `from_step_seq`: `(to_step_seq, allow_failure)`.
+    pub outgoing_edges: BTreeMap<i32, Vec<(i32, bool)>>,
+    pub policy: GraphEndRule,
+}
+
+impl DecodedGraphShape {
+    /// Looks up a node metadata entry by `step_seq`.
+    pub fn node(&self, step_seq: i32) -> Option<&ShapeNodeMeta> {
+        let idx = usize::try_from(step_seq).ok()?;
+        let found = self.nodes.get(idx)?;
+        (found.step_seq == step_seq).then_some(found)
+    }
+
+    /// Looks up a node metadata entry by human-readable `node_id`.
+    pub fn node_by_id(&self, node_id: &str) -> Option<&ShapeNodeMeta> {
+        self.nodes.iter().find(|n| n.node_id == node_id)
+    }
+}
+
+/// Immutable per-node metadata stored inside `horsies_graph_shapes.nodes`
+/// (contains NO per-run static input bytes so identical graph shapes deduplicate).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShapeNodeMeta {
+    pub step_seq: i32,
+    pub node_id: String,
+    pub kind: GraphNodeKind,
+    pub dependencies: Vec<GraphEdge>,
+    pub join_rule: GraphJoinRule,
+}
+
+/// Outgoing adjacency edge persisted in `horsies_graph_shapes.edges`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+struct ShapeEdgeTuple {
+    from_step_seq: i32,
+    to_step_seq: i32,
+    allow_failure: bool,
+}
+
+/// Encoded `(shape_digest, node_count, nodes, edges, policy)` ready for
+/// `horsies_graph_shapes`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EncodedGraphShape {
+    pub shape_digest: Uuid,
+    pub node_count: i16,
+    pub nodes: Vec<u8>,
+    pub edges: Vec<u8>,
+    pub policy: Vec<u8>,
+}
+
+/// Encodes a validated [`GraphBlueprint`] into canonical `horsies_graph_shapes`
+/// byte columns and computes its deterministic 128-bit `shape_digest`.
+pub fn encode_graph_shape(bp: &GraphBlueprint) -> Result<EncodedGraphShape, BrokerError> {
+    let node_count = i16::try_from(bp.nodes.len()).map_err(|_| {
+        BrokerError::HistoryReadContract(format!(
+            "graph node count {} exceeds smallint range",
+            bp.nodes.len()
+        ))
+    })?;
+
+    let mut shape_nodes = Vec::with_capacity(bp.nodes.len());
+    let mut edge_tuples = Vec::new();
+    for node in &bp.nodes {
+        let sanitized_kind = match &node.kind {
+            GraphNodeKind::Task(spec) => {
+                let mut cloned = spec.clone();
+                cloned.static_input = None;
+                cloned.static_limit_key_text = None;
+                GraphNodeKind::Task(cloned)
+            }
+            GraphNodeKind::ChildWorkflow(spec) => {
+                let mut cloned = spec.clone();
+                cloned.static_input = None;
+                cloned.static_limit_key_text = None;
+                GraphNodeKind::ChildWorkflow(cloned)
+            }
+            GraphNodeKind::Sleep(spec) => GraphNodeKind::Sleep(*spec),
+            GraphNodeKind::SignalWait(spec) => GraphNodeKind::SignalWait(spec.clone()),
+            GraphNodeKind::Join => GraphNodeKind::Join,
+        };
+        shape_nodes.push(ShapeNodeMeta {
+            step_seq: node.step_seq,
+            node_id: node.node_id.clone(),
+            kind: sanitized_kind,
+            dependencies: node.dependencies.clone(),
+            join_rule: node.join_rule,
+        });
+        for edge in &node.dependencies {
+            edge_tuples.push(ShapeEdgeTuple {
+                from_step_seq: edge.from_step_seq,
+                to_step_seq: node.step_seq,
+                allow_failure: edge.allow_failure,
+            });
+        }
+    }
+    edge_tuples.sort_by_key(|e| (e.from_step_seq, e.to_step_seq, e.allow_failure));
+
+    let nodes = serde_json::to_vec(&shape_nodes).map_err(|err| {
+        BrokerError::HistoryReadContract(format!("failed to encode graph shape nodes: {err}"))
+    })?;
+    let edges = serde_json::to_vec(&edge_tuples).map_err(|err| {
+        BrokerError::HistoryReadContract(format!("failed to encode graph shape edges: {err}"))
+    })?;
+    let policy = serde_json::to_vec(&bp.end).map_err(|err| {
+        BrokerError::HistoryReadContract(format!("failed to encode graph shape policy: {err}"))
+    })?;
+
+    let mut hasher = Sha256::new();
+    hasher.update(GRAPH_SHAPE_DIGEST_DOMAIN);
+    hasher.update((nodes.len() as u64).to_be_bytes());
+    hasher.update(&nodes);
+    hasher.update((edges.len() as u64).to_be_bytes());
+    hasher.update(&edges);
+    hasher.update((policy.len() as u64).to_be_bytes());
+    hasher.update(&policy);
+    let digest_bytes = hasher.finalize();
+    let mut uuid_bytes = [0u8; 16];
+    uuid_bytes.copy_from_slice(&digest_bytes[..16]);
+    // Set RFC 9562 version 8 + variant bits for clean canonical UUID representation.
+    uuid_bytes[6] = (uuid_bytes[6] & 0x0f) | 0x80;
+    uuid_bytes[8] = (uuid_bytes[8] & 0x3f) | 0x80;
+    let shape_digest = Uuid::from_bytes(uuid_bytes);
+
+    Ok(EncodedGraphShape {
+        shape_digest,
+        node_count,
+        nodes,
+        edges,
+        policy,
+    })
+}
+
+/// Decodes a `horsies_graph_shapes` row into [`DecodedGraphShape`].
+pub fn decode_graph_shape(
+    shape_id: i32,
+    shape_digest: Uuid,
+    created_at: DateTime<Utc>,
+    nodes_bytes: &[u8],
+    edges_bytes: &[u8],
+    policy_bytes: &[u8],
+) -> Result<DecodedGraphShape, BrokerError> {
+    let nodes: Vec<ShapeNodeMeta> = serde_json::from_slice(nodes_bytes).map_err(|err| {
+        BrokerError::HistoryReadContract(format!(
+            "failed to decode horsies_graph_shapes({shape_id}).nodes: {err}"
+        ))
+    })?;
+    let edge_tuples: Vec<ShapeEdgeTuple> = serde_json::from_slice(edges_bytes).map_err(|err| {
+        BrokerError::HistoryReadContract(format!(
+            "failed to decode horsies_graph_shapes({shape_id}).edges: {err}"
+        ))
+    })?;
+    let policy: GraphEndRule = serde_json::from_slice(policy_bytes).map_err(|err| {
+        BrokerError::HistoryReadContract(format!(
+            "failed to decode horsies_graph_shapes({shape_id}).policy: {err}"
+        ))
+    })?;
+
+    let mut outgoing_edges: BTreeMap<i32, Vec<(i32, bool)>> = BTreeMap::new();
+    for edge in edge_tuples {
+        outgoing_edges
+            .entry(edge.from_step_seq)
+            .or_default()
+            .push((edge.to_step_seq, edge.allow_failure));
+    }
+
+    Ok(DecodedGraphShape {
+        shape_id,
+        shape_digest,
+        created_at,
+        nodes,
+        outgoing_edges,
+        policy,
+    })
+}
+
+/// Outcome of persisting or finding and locking a canonical graph shape.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShapePersistOutcome {
+    /// Canonical `shape_id` exists and is locked in shared mode under `LOCK_NS_SHAPE`.
+    Locked { shape_id: i32 },
+    /// Shape sweeper concurrently deleted the shape across all retry attempts
+    /// (`GRAPH_SHAPE_RACE_REPEATED`); caller should roll back and yield.
+    ShapeRaceRepeated,
+}
+
+/// Finds or inserts `encoded` in `horsies_graph_shapes`, acquires
+/// `pg_advisory_xact_lock_shared(LOCK_NS_SHAPE, shape_id)`, and verifies the
+/// row still exists, retrying up to `max_tries` times (`DEFAULT_SHAPE_TRIES`).
+///
+/// Lock order: caller has already locked the workflow run row + `1213354823`
+/// and has NOT yet acquired `1213354828` or locked any in-flight rows.
+/// Cold inserts serialize under sentinel key `(LOCK_NS_SHAPE, 0)` (which is
+/// strictly `<` any positive `shape_id >= 1`, preserving ascending second-key
+/// order within `LOCK_NS_SHAPE`).
+pub async fn persist_and_lock_graph_shape_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    encoded: &EncodedGraphShape,
+    max_tries: usize,
+    deadline: WorkDeadline,
+) -> Result<ShapePersistOutcome, BrokerError> {
+    let tries = max_tries.max(1);
+    for _ in 0..tries {
+        // Fast path: look up existing shape by digest without taking sentinel lock 0.
+        let found_rows = query_in(
+            tx,
+            log,
+            &FIND_GRAPH_SHAPE_BY_DIGEST
+                .bind()
+                .value(&encoded.shape_digest)
+                .finish(),
+            deadline,
+        )
+        .await?;
+
+        let shape_id = if let Some(row) = first_row(found_rows) {
+            column(&row, &FIND_GRAPH_SHAPE_BY_DIGEST, "shape_id")?
+        } else {
+            // Cold path: serialize new shape_id allocation under sentinel (LOCK_NS_SHAPE, 0).
+            let _ = query_in(
+                tx,
+                log,
+                &LOCK_SHAPE_ALLOC_EXCL.bind().value(&LOCK_NS_SHAPE).finish(),
+                deadline,
+            )
+            .await?;
+
+            let ins_rows = query_in(
+                tx,
+                log,
+                &INSERT_GRAPH_SHAPE_NEXT_ID
+                    .bind()
+                    .value(&encoded.shape_digest)
+                    .value(&encoded.node_count)
+                    .value(&encoded.nodes)
+                    .value(&encoded.edges)
+                    .value(&encoded.policy)
+                    .finish(),
+                deadline,
+            )
+            .await?;
+            if let Some(row) = first_row(ins_rows) {
+                column(&row, &INSERT_GRAPH_SHAPE_NEXT_ID, "shape_id")?
+            } else {
+                let recheck = query_in(
+                    tx,
+                    log,
+                    &FIND_GRAPH_SHAPE_BY_DIGEST
+                        .bind()
+                        .value(&encoded.shape_digest)
+                        .finish(),
+                    deadline,
+                )
+                .await?;
+                let Some(row) = first_row(recheck) else {
+                    continue;
+                };
+                column(&row, &FIND_GRAPH_SHAPE_BY_DIGEST, "shape_id")?
+            }
+        };
+
+        let _ = query_in(
+            tx,
+            log,
+            &LOCK_SHAPE_SHARED
+                .bind()
+                .value(&LOCK_NS_SHAPE)
+                .value(&shape_id)
+                .finish(),
+            deadline,
+        )
+        .await?;
+
+        let verified = query_in(
+            tx,
+            log,
+            &VERIFY_GRAPH_SHAPE_EXISTS.bind().value(&shape_id).finish(),
+            deadline,
+        )
+        .await?;
+        if !verified.is_empty() {
+            return Ok(ShapePersistOutcome::Locked { shape_id });
+        }
+    }
+
+    Ok(ShapePersistOutcome::ShapeRaceRepeated)
+}
+
+/// Loads and decodes one `horsies_graph_shapes` row inside an open transaction.
+pub async fn load_graph_shape_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    shape_id: i32,
+    deadline: WorkDeadline,
+) -> Result<Option<DecodedGraphShape>, BrokerError> {
+    let rows = query_in(
+        tx,
+        log,
+        &LOAD_GRAPH_SHAPE_BY_ID.bind().value(&shape_id).finish(),
+        deadline,
+    )
+    .await?;
+    decode_graph_shape_row(first_row(rows))
+}
+
+/// Loads and decodes one `horsies_graph_shapes` row on a pooled connection.
+pub async fn load_graph_shape_on(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    shape_id: i32,
+    deadline: WorkDeadline,
+) -> Result<Option<DecodedGraphShape>, BrokerError> {
+    let rows = query_on(
+        conn,
+        log,
+        &LOAD_GRAPH_SHAPE_BY_ID.bind().value(&shape_id).finish(),
+        deadline,
+    )
+    .await?;
+    decode_graph_shape_row(first_row(rows))
+}
+
+fn decode_graph_shape_row(
+    row: Option<crate::db::Row>,
+) -> Result<Option<DecodedGraphShape>, BrokerError> {
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let shape_id: i32 = column(&row, &LOAD_GRAPH_SHAPE_BY_ID, "shape_id")?;
+    let shape_digest: Uuid = column(&row, &LOAD_GRAPH_SHAPE_BY_ID, "shape_digest")?;
+    let created_at: DateTime<Utc> = column(&row, &LOAD_GRAPH_SHAPE_BY_ID, "created_at")?;
+    let _node_count: i16 = column(&row, &LOAD_GRAPH_SHAPE_BY_ID, "node_count")?;
+    let nodes: Vec<u8> = column(&row, &LOAD_GRAPH_SHAPE_BY_ID, "nodes")?;
+    let edges: Vec<u8> = column(&row, &LOAD_GRAPH_SHAPE_BY_ID, "edges")?;
+    let policy: Vec<u8> = column(&row, &LOAD_GRAPH_SHAPE_BY_ID, "policy")?;
+
+    let decoded = decode_graph_shape(shape_id, shape_digest, created_at, &nodes, &edges, &policy)
+        .map_err(|err| {
+        BrokerError::RowDecode(RowDecodeError::Shape {
+            statement: LOAD_GRAPH_SHAPE_BY_ID.name(),
+            reason: err.to_string(),
+        })
+    })?;
+    Ok(Some(decoded))
+}
+
+// ---------------------------------------------------------------------------
+// Bounded quarantine detail encoding (`1..=65,536` bytes)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Serialize, Deserialize)]
+struct QuarantineDetailPayload {
+    reason: String,
+    summary: String,
+    problem_count: usize,
+    problems: Vec<GraphValidationProblem>,
+}
+
+/// Encodes a bounded `quarantine_detail` blob guaranteed to satisfy the schema
+/// CHECK `octet_length(quarantine_detail) BETWEEN 1 AND 65536`.
+pub fn encode_quarantine_detail(
+    reason: QuarantineReason,
+    summary: &str,
+    problems: &[GraphValidationProblem],
+) -> Vec<u8> {
+    let payload = QuarantineDetailPayload {
+        reason: reason.as_str().to_owned(),
+        summary: summary.to_owned(),
+        problem_count: problems.len(),
+        problems: problems.iter().take(100).cloned().collect(),
+    };
+    let mut bytes = serde_json::to_vec(&payload)
+        .unwrap_or_else(|_| format!(r#"{{"reason":"{}"}}"#, reason.as_str()).into_bytes());
+    if bytes.len() > QUARANTINE_DETAIL_MAXIMUM {
+        let minimal = QuarantineDetailPayload {
+            reason: reason.as_str().to_owned(),
+            summary: truncate_utf8(summary, 4_096).to_owned(),
+            problem_count: problems.len(),
+            problems: Vec::new(),
+        };
+        bytes = serde_json::to_vec(&minimal)
+            .unwrap_or_else(|_| format!(r#"{{"reason":"{}"}}"#, reason.as_str()).into_bytes());
+        if bytes.len() > QUARANTINE_DETAIL_MAXIMUM {
+            bytes.truncate(QUARANTINE_DETAIL_MAXIMUM);
+        }
+    }
+    if bytes.is_empty() {
+        bytes.extend_from_slice(b"{}");
+    }
+    bytes
+}
+
+fn truncate_utf8(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::history::identity::uuid7::mint_workflow_id;
+    use crate::workflow_engine::args_merge::encode_plain_json_bytes;
+
+    fn sample_linear_blueprint() -> GraphBlueprint {
+        let mut t1 = GraphTaskNodeSpec::new("step_b");
+        t1.input_bindings.push(NodeInputBinding::NodeValue {
+            field: "a_out".to_owned(),
+            source_step_seq: 0,
+        });
+        GraphBlueprint {
+            nodes: vec![
+                GraphNodeSpec::task(0, "a", GraphTaskNodeSpec::new("step_a"), vec![]),
+                GraphNodeSpec::task(1, "b", t1, vec![GraphEdge::succeeded(0)]),
+            ],
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+        }
+    }
+
+    #[test]
+    fn deterministic_step_and_child_ids_anchor_to_root_birth_time() {
+        let root = mint_workflow_id().unwrap();
+        let parent = mint_child_workflow_run_id(root, root, 0).unwrap();
+        let parent_again = mint_child_workflow_run_id(root, root, 0).unwrap();
+        assert_eq!(parent, parent_again);
+        assert_eq!(
+            uuid_time_birth_at(root).unwrap(),
+            uuid_time_birth_at(parent).unwrap()
+        );
+
+        let task_a = mint_step_task_run_id(root, parent, 0).unwrap();
+        let task_a_again = mint_step_task_run_id(root, parent, 0).unwrap();
+        let task_b = mint_step_task_run_id(root, parent, 1).unwrap();
+        assert_eq!(task_a, task_a_again);
+        assert_ne!(task_a, task_b);
+        assert_ne!(task_a, parent);
+        assert_eq!(
+            uuid_time_birth_at(root).unwrap(),
+            uuid_time_birth_at(task_a).unwrap()
+        );
+    }
+
+    #[test]
+    fn validate_accepts_valid_dag_and_unbounded_long_sleep_duration() {
+        // 1,000-day sleep (> 365 days) is accepted: durable sleep durations have no upper cap.
+        let sleep_1000d = Duration::from_secs(1_000 * 86_400);
+        let bp = GraphBlueprint {
+            nodes: vec![
+                GraphNodeSpec::sleep(
+                    0,
+                    "long_sleep",
+                    GraphTimerTarget::after_duration(sleep_1000d),
+                    vec![],
+                ),
+                GraphNodeSpec::task(
+                    1,
+                    "after_sleep",
+                    GraphTaskNodeSpec::new("wake_task"),
+                    vec![GraphEdge::succeeded(0)],
+                ),
+            ],
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+        };
+        validate_graph_blueprint(&bp).unwrap();
+    }
+
+    #[test]
+    fn validate_enforces_max_10000_nodes_and_zero_sleep_rejection() {
+        let mut too_many = Vec::with_capacity(GRAPH_NODE_COUNT_MAXIMUM + 1);
+        for i in 0..=GRAPH_NODE_COUNT_MAXIMUM {
+            too_many.push(GraphNodeSpec::task(
+                i as i32,
+                format!("n_{i}"),
+                GraphTaskNodeSpec::new("t"),
+                vec![],
+            ));
+        }
+        let bp_huge = GraphBlueprint {
+            nodes: too_many,
+            end: GraphEndRule::all_of(None, vec![GraphEdge::succeeded(0)]),
+        };
+        let errs = validate_graph_blueprint(&bp_huge).unwrap_err();
+        assert!(errs.iter().any(|p| p.code() == "GRAPH_TOO_MANY_NODES"));
+
+        let bp_zero_sleep = GraphBlueprint {
+            nodes: vec![GraphNodeSpec::sleep(
+                0,
+                "bad_sleep",
+                GraphTimerTarget::after_duration(Duration::ZERO),
+                vec![],
+            )],
+            end: GraphEndRule::all_of(None, vec![GraphEdge::succeeded(0)]),
+        };
+        let errs2 = validate_graph_blueprint(&bp_zero_sleep).unwrap_err();
+        assert!(errs2
+            .iter()
+            .any(|p| p.code() == "GRAPH_TIMER_DURATION_NOT_POSITIVE"));
+    }
+
+    #[test]
+    fn validate_enforces_output_required_by_end_join_and_value_vs_ended_rules() {
+        // Output node marked `.ended()` in end join -> refused OUTPUT_NODE_NOT_REQUIRED_BY_END_JOIN.
+        let bp_bad_out = GraphBlueprint {
+            nodes: vec![GraphNodeSpec::task(
+                0,
+                "a",
+                GraphTaskNodeSpec::new("t"),
+                vec![],
+            )],
+            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::ended(0)]),
+        };
+        let errs = validate_graph_blueprint(&bp_bad_out).unwrap_err();
+        assert!(errs
+            .iter()
+            .any(|p| p.code() == "OUTPUT_NODE_NOT_REQUIRED_BY_END_JOIN"));
+
+        // Output node in AnyOf([a, b]) -> refused OUTPUT_NODE_NOT_REQUIRED_BY_END_JOIN.
+        let bp_any_out = GraphBlueprint {
+            nodes: vec![
+                GraphNodeSpec::task(0, "a", GraphTaskNodeSpec::new("t"), vec![]),
+                GraphNodeSpec::task(1, "b", GraphTaskNodeSpec::new("t"), vec![]),
+            ],
+            end: GraphEndRule::any_of(
+                Some(0),
+                vec![GraphEdge::succeeded(0), GraphEdge::succeeded(1)],
+            ),
+        };
+        let errs2 = validate_graph_blueprint(&bp_any_out).unwrap_err();
+        assert!(errs2
+            .iter()
+            .any(|p| p.code() == "OUTPUT_NODE_NOT_REQUIRED_BY_END_JOIN"));
+
+        // `node.value()` on an `.ended()` edge -> refused.
+        let mut t1 = GraphTaskNodeSpec::new("consumer");
+        t1.input_bindings.push(NodeInputBinding::NodeValue {
+            field: "v".to_owned(),
+            source_step_seq: 0,
+        });
+        let bp_val_on_ended = GraphBlueprint {
+            nodes: vec![
+                GraphNodeSpec::task(0, "a", GraphTaskNodeSpec::new("t"), vec![]),
+                GraphNodeSpec::task(1, "b", t1, vec![GraphEdge::ended(0)]),
+            ],
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+        };
+        let errs3 = validate_graph_blueprint(&bp_val_on_ended).unwrap_err();
+        assert!(errs3
+            .iter()
+            .any(|p| p.code() == "GRAPH_VALUE_BINDING_NOT_GUARANTEED_SUCCEEDED"));
+
+        // `node.outcome()` on an `.ended()` edge -> valid!
+        let mut t1_ok = GraphTaskNodeSpec::new("consumer");
+        t1_ok.input_bindings.push(NodeInputBinding::NodeOutcome {
+            field: "o".to_owned(),
+            source_step_seq: 0,
+        });
+        let bp_outcome_ok = GraphBlueprint {
+            nodes: vec![
+                GraphNodeSpec::task(0, "a", GraphTaskNodeSpec::new("t"), vec![]),
+                GraphNodeSpec::task(1, "b", t1_ok, vec![GraphEdge::ended(0)]),
+            ],
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+        };
+        validate_graph_blueprint(&bp_outcome_ok).unwrap();
+    }
+
+    #[test]
+    fn validate_catches_cycles_sinks_end_request_and_run_limit_node_refs() {
+        let bp_cycle = GraphBlueprint {
+            nodes: vec![
+                GraphNodeSpec::task(
+                    0,
+                    "a",
+                    GraphTaskNodeSpec::new("t"),
+                    vec![GraphEdge::succeeded(1)],
+                ),
+                GraphNodeSpec::task(
+                    1,
+                    "b",
+                    GraphTaskNodeSpec::new("t"),
+                    vec![GraphEdge::succeeded(0)],
+                ),
+            ],
+            end: GraphEndRule::all_of(None, vec![GraphEdge::succeeded(1)]),
+        };
+        let errs = validate_graph_blueprint(&bp_cycle).unwrap_err();
+        assert!(errs.iter().any(|p| p.code() == "GRAPH_CYCLE_DETECTED"));
+
+        let bp_missing_sink = GraphBlueprint {
+            nodes: vec![
+                GraphNodeSpec::task(0, "a", GraphTaskNodeSpec::new("t"), vec![]),
+                GraphNodeSpec::task(1, "orphan_sink", GraphTaskNodeSpec::new("t"), vec![]),
+            ],
+            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+        };
+        let errs2 = validate_graph_blueprint(&bp_missing_sink).unwrap_err();
+        assert!(errs2
+            .iter()
+            .any(|p| p.code() == "SINK_NODE_NOT_IN_END_JOIN"));
+
+        let bp_end_req = GraphBlueprint {
+            nodes: vec![GraphNodeSpec::signal_wait(
+                0,
+                "bad_sig",
+                GraphSignalWaitNodeSpec {
+                    signal_name: RESERVED_END_REQUEST_SIGNAL.to_owned(),
+                    match_key_digest: None,
+                    until: GraphTimerTarget::after_duration(Duration::from_secs(10)),
+                    publish_as: None,
+                },
+                vec![],
+            )],
+            end: GraphEndRule::all_of(None, vec![GraphEdge::succeeded(0)]),
+        };
+        let errs3 = validate_graph_blueprint(&bp_end_req).unwrap_err();
+        assert!(errs3
+            .iter()
+            .any(|p| p.code() == "GRAPH_SIGNAL_WAIT_END_REQUEST_FORBIDDEN"));
+
+        let mut lim_task = GraphTaskNodeSpec::new("limited");
+        lim_task.run_limit_key_field = Some("tenant".to_owned());
+        lim_task.input_bindings.push(NodeInputBinding::NodeValue {
+            field: "tenant".to_owned(),
+            source_step_seq: 0,
+        });
+        let bp_lim_ref = GraphBlueprint {
+            nodes: vec![
+                GraphNodeSpec::task(0, "src", GraphTaskNodeSpec::new("t"), vec![]),
+                GraphNodeSpec::task(1, "dst", lim_task, vec![GraphEdge::succeeded(0)]),
+            ],
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+        };
+        let errs4 = validate_graph_blueprint(&bp_lim_ref).unwrap_err();
+        assert!(errs4
+            .iter()
+            .any(|p| p.code() == "RUN_LIMIT_FIELD_IS_NODE_REFERENCE"));
+    }
+
+    #[test]
+    fn check_graph_inputs_requires_non_empty_and_deduplicates_shape_digests() {
+        let builder = |_ctx: &GraphBuildContext| Ok(sample_linear_blueprint());
+        let empty_err = check_graph_inputs("wf", 1, &builder, &[]).unwrap_err();
+        assert_eq!(empty_err, vec![GraphValidationProblem::CheckInputsEmpty]);
+
+        let built = check_graph_inputs("wf", 1, &builder, &[b"{}".to_vec()]).unwrap();
+        assert_eq!(built.len(), 1);
+
+        let mut bp_other_static = sample_linear_blueprint();
+        if let GraphNodeKind::Task(ref mut t) = bp_other_static.nodes[0].kind {
+            t.static_input = Some(encode_plain_json_bytes(r#"{"x":999}"#));
+        }
+        // Per-run static inputs do NOT affect shared shape digest!
+        let enc_a = encode_graph_shape(&built[0]).unwrap();
+        let enc_b = encode_graph_shape(&bp_other_static).unwrap();
+        assert_eq!(enc_a.shape_digest, enc_b.shape_digest);
+    }
+}
