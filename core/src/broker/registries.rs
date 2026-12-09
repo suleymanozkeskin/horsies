@@ -19,7 +19,8 @@ use tokio_postgres::{Client, Transaction};
 use uuid::Uuid;
 
 use crate::workflow_engine::hooks::target_ids::{
-    HookTargetKey, INSERT_HOOK_TARGET_SQL, READ_TASK_HOOK_TARGET_SQL, READ_WORKFLOW_HOOK_TARGET_SQL,
+    stored_run_limit_scope, HookTargetKey, COUNT_HOOK_TARGETS_SQL, HOOK_TARGET_ROWS_MAXIMUM,
+    INSERT_HOOK_TARGET_SQL, READ_TASK_HOOK_TARGET_SQL, READ_WORKFLOW_HOOK_TARGET_SQL,
 };
 
 #[cfg(test)]
@@ -911,6 +912,25 @@ pub enum RegistrationError {
 
     #[error("invalid registration declaration: {0}")]
     InvalidDeclaration(String),
+
+    /// The new run hook targets of the registration would make more end hook
+    /// target rows than [`HOOK_TARGET_ROWS_MAXIMUM`]; the registration rolled
+    /// back. The check problem `END_HOOK_TARGET_MAXIMUM_REACHED`.
+    #[error(
+        "END_HOOK_TARGET_MAXIMUM_REACHED: the run hooks of the registration make {rows} end hook \
+         target rows; the maximum is {HOOK_TARGET_ROWS_MAXIMUM}"
+    )]
+    EndHookTargetMaximumReached { rows: i64 },
+
+    /// A run hook names a task or a workflow version whose run limit is keyed
+    /// by an input field: a hook run's input is its subject's end, resolved
+    /// after the start, so no key exists at the start. The check problem
+    /// `RUN_LIMIT_KEY_ON_END_HOOK_TARGET`.
+    #[error(
+        "RUN_LIMIT_KEY_ON_END_HOOK_TARGET: run hook target {target:?} has a run limit keyed by an \
+         input field"
+    )]
+    EndHookTargetRunLimitKeyedByInputField { target: HookTargetSpec },
 
     #[error("database error during registry operation: {0}")]
     Database(String),
@@ -2151,12 +2171,22 @@ async fn hook_target_key(
     }
 }
 
-/// The id of a run hook target row, read by its identity.
+/// What the read of a run hook target by its identity found.
+struct RunHookTargetRow {
+    /// The id of the target row, when it exists.
+    hook_target_id: Option<i32>,
+    /// The scope of the run limit of the target's task or version, when it
+    /// has one.
+    run_limit_scope: Option<RunLimitScope>,
+}
+
+/// The id of a run hook target row, read by its identity, with the run limit
+/// scope of its task or version.
 async fn read_hook_target_id(
     tx: &Transaction<'_>,
     key: &HookTargetKey,
     spec: &HookTargetSpec,
-) -> Result<Option<i32>, RegistrationError> {
+) -> Result<RunHookTargetRow, RegistrationError> {
     let row = match spec {
         HookTargetSpec::Task { task_name, .. } => {
             tx.query_opt(
@@ -2173,7 +2203,14 @@ async fn read_hook_target_id(
                 .await?
         }
     };
-    Ok(row.and_then(|found| found.get::<_, Option<i32>>("hook_target_id")))
+    let Some(found) = row else {
+        panic!("run hook target {spec:?} has no task or version row after its key was read");
+    };
+    let scope: Option<i16> = found.try_get("run_limit_scope")?;
+    Ok(RunHookTargetRow {
+        hook_target_id: found.try_get("hook_target_id")?,
+        run_limit_scope: scope.map(stored_run_limit_scope),
+    })
 }
 
 /// Writes the target rows of the run hooks of every declared version that do
@@ -2190,8 +2227,15 @@ async fn ensure_hook_targets(
         let key = hook_target_key(tx, spec, workflow_version_cache).await?;
         let _replaced = keyed.insert(key, spec.clone());
     }
+    let mut inserted_any = false;
     for (key, spec) in &keyed {
-        if read_hook_target_id(tx, key, spec).await?.is_none() {
+        let found = read_hook_target_id(tx, key, spec).await?;
+        if matches!(found.run_limit_scope, Some(RunLimitScope::InputField)) {
+            return Err(RegistrationError::EndHookTargetRunLimitKeyedByInputField {
+                target: spec.clone(),
+            });
+        }
+        if found.hook_target_id.is_none() {
             let _inserted = tx
                 .execute(
                     INSERT_HOOK_TARGET_SQL,
@@ -2204,11 +2248,31 @@ async fn ensure_hook_targets(
                     ],
                 )
                 .await?;
+            inserted_any = true;
         }
-        let Some(id) = read_hook_target_id(tx, key, spec).await? else {
+        let Some(id) = read_hook_target_id(tx, key, spec).await?.hook_target_id else {
             panic!("hook target {spec:?} has no row after its insert in the registration");
         };
         let _replaced = hook_cache.insert(spec.clone(), id);
+    }
+    if inserted_any {
+        refuse_hook_target_rows_over_maximum(tx).await?;
+    }
+    Ok(())
+}
+
+/// Counts the end hook target rows after the registration's inserts, under the
+/// registry order lock that the registration took first (so the count is
+/// exact), and refuses a count over [`HOOK_TARGET_ROWS_MAXIMUM`].
+async fn refuse_hook_target_rows_over_maximum(
+    tx: &Transaction<'_>,
+) -> Result<(), RegistrationError> {
+    let rows: i64 = tx
+        .query_one(COUNT_HOOK_TARGETS_SQL, &[])
+        .await?
+        .try_get(0)?;
+    if rows > HOOK_TARGET_ROWS_MAXIMUM {
+        return Err(RegistrationError::EndHookTargetMaximumReached { rows });
     }
     Ok(())
 }

@@ -57,6 +57,8 @@ use crate::db::{
     CorePool, IsolationLevel, ParameterType, PooledConnection, Row, SqlScript, Transaction,
     TypedStatement, WorkDeadline,
 };
+use crate::workflow_engine::hooks::input_text::EndHookInputTextError;
+use crate::workflow_engine::hooks::resolve::resolve_end_hook_input_text_in;
 
 static HISTORY_READS_CHECKOUT_TAG: TypedStatement =
     TypedStatement::new("history_reads_checkout", "SELECT 1", &[]);
@@ -489,6 +491,27 @@ fn decode_col<'a, T: tokio_postgres::types::FromSql<'a>>(
             cause,
         })
     })
+}
+
+/// The input of a hook task run (origin 5 or 6): the end hook input text that
+/// its stored reference resolves to in `tx`, each value decoded with `codec`
+/// ([`crate::workflow_engine::hooks::input_text`]). A rerun stores it as its
+/// own input. An erased value of the subject is an erased input.
+async fn hook_input_in(
+    tx: &mut crate::db::Transaction<'_>,
+    log: StatementLog,
+    stored_reference: &[u8],
+    codec: Option<&dyn ValueCodec>,
+    deadline: WorkDeadline,
+) -> Result<DecodedValue, TaskReadError> {
+    let text = resolve_end_hook_input_text_in(tx, log, stored_reference, codec, deadline).await?;
+    match text {
+        Ok(text) => Ok(DecodedValue::Decoded(text)),
+        Err(EndHookInputTextError::ValueErased { erased, .. }) => Ok(DecodedValue::Erased(erased)),
+        Err(EndHookInputTextError::ValueNotDecoded { cause, .. }) => {
+            Err(TaskReadError::Codec(cause))
+        }
+    }
 }
 
 fn decode_value_with_codec(
@@ -1000,7 +1023,21 @@ pub async fn read_task_run_input(
                         (Some(override_root), _, _) => (CodecRole::Input, override_root),
                         (None, _, _) => (CodecRole::Input, wf_id.unwrap_or(task_run_id)),
                     };
-                    let input = decode_value_with_codec(codec, &raw_input, role, codec_root)?;
+                    let input = match TaskRunOrigin::from_db_code(origin_raw) {
+                        Some(TaskRunOrigin::StepHook | TaskRunOrigin::RunHook) => {
+                            hook_input_in(&mut tx, log, &raw_input, codec, deadline).await?
+                        }
+                        Some(
+                            TaskRunOrigin::Send
+                            | TaskRunOrigin::ScheduleFire
+                            | TaskRunOrigin::Rerun
+                            | TaskRunOrigin::WorkflowStep
+                            | TaskRunOrigin::SentByDurableFunction,
+                        ) => decode_value_with_codec(codec, &raw_input, role, codec_root)?,
+                        None => panic!(
+                            "task run {task_run_id} has origin {origin_raw}, outside its CHECK"
+                        ),
+                    };
                     roll_back(tx, deadline).await?;
                     return Ok(TaskReadOutcome::Found(TaskInputRead {
                         task_run_id,

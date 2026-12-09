@@ -246,13 +246,10 @@ pub(crate) async fn start_end_hooks_in(
     input: HookStartInput<'_>,
     deadline: WorkDeadline,
 ) -> Result<HookStartReport, BrokerError> {
-    let indexed = input
-        .list
-        .indexed()
-        .map_err(|cause| BrokerError::HistoryReadContract(format!("end hook list: {cause}")))?;
+    let indexed = input.list.indexed();
     let mut starts = Vec::with_capacity(indexed.len());
     for (index, target_id) in indexed {
-        let start = match input.targets.get(target_id)? {
+        let start = match input.targets.get(target_id) {
             HookTarget::Task(target) => {
                 start_task_hook_in(tx, log, &input, index, target, deadline).await?
             }
@@ -351,9 +348,10 @@ async fn arrive_in(
                 due_at: due_at.map_or(now, |due| due.max(now)),
             },
         }),
-        (other, found_seq) => Err(BrokerError::HistoryReadContract(format!(
-            "end hook limit arrival of {subject_id}: status {other:?} with wait seq {found_seq:?}"
-        ))),
+        (other, found_seq) => panic!(
+            "end hook limit arrival of {subject_id}: horsies_arrive_at_limit answered status \
+             {other:?} with wait seq {found_seq:?}, outside its answers"
+        ),
     }
 }
 
@@ -399,12 +397,12 @@ async fn hook_run_exists_in(
         && found_origin == expected.origin
         && found_step == expected.step_seq
         && found_index == Some(expected.index.get());
-    if !same {
-        return Err(BrokerError::HistoryReadContract(format!(
-            "end hook run {id} exists with owner {found_owner:?}, origin {found_origin}, step \
-             {found_step:?}, hook {found_index:?}; this end expected {expected:?}"
-        )));
-    }
+    assert!(
+        same,
+        "end hook run {id} exists with owner {found_owner:?}, origin {found_origin}, step \
+         {found_step:?}, hook {found_index:?}; this end expected {expected:?}: an engine-made id \
+         names one hook only"
+    );
     Ok(true)
 }
 
@@ -474,7 +472,7 @@ async fn start_task_hook_in(
     target: &TaskHookTarget,
     deadline: WorkDeadline,
 ) -> Result<HookStart, BrokerError> {
-    let id = hook_task_run_id(input.owner, input.subject, index)?;
+    let id = hook_task_run_id(input.owner, input.subject, index);
     let run = HookRun::Task(id);
     let origin = task_origin(input.subject);
     let expected = ExpectedHookOwner::of(input, origin, index);
@@ -598,12 +596,12 @@ async fn insert_task_run_in(
         .value(&reference)
         .finish();
     let inserted = query_in(tx, log, &bound, deadline).await?;
-    if inserted.is_empty() {
-        return Err(BrokerError::HistoryReadContract(format!(
-            "end hook task run {} was written by another transaction after this end's probe",
-            rows.id
-        )));
-    }
+    assert!(
+        !inserted.is_empty(),
+        "end hook task run {} was written by another transaction after this end's probe; the \
+         locks of the end let one transaction write it",
+        rows.id
+    );
     Ok(())
 }
 
@@ -658,7 +656,7 @@ async fn start_workflow_hook_in(
         write_hook_not_started_in(tx, log, input, index, cause, deadline).await?;
         return Ok(HookStart::NotStarted { index, cause });
     }
-    let id = hook_workflow_run_id(input.owner, input.subject, index)?;
+    let id = hook_workflow_run_id(input.owner, input.subject, index);
     let run = HookRun::Workflow(id);
     let expected = ExpectedHookOwner::of(input, 6, index);
     let class = input.owner.run.retention_class_id;
@@ -772,12 +770,12 @@ async fn insert_workflow_run_in(
         .value(&run_deadline_at)
         .finish();
     let inserted = query_in(tx, log, &bound, deadline).await?;
-    if inserted.is_empty() {
-        return Err(BrokerError::HistoryReadContract(format!(
-            "end hook workflow run {} was written by another transaction after this end's probe",
-            rows.id
-        )));
-    }
+    assert!(
+        !inserted.is_empty(),
+        "end hook workflow run {} was written by another transaction after this end's probe; the \
+         locks of the end let one transaction write it",
+        rows.id
+    );
     Ok(())
 }
 

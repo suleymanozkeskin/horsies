@@ -49,9 +49,9 @@ pub enum WorkflowStartDue {
     AfterDelay(Duration),
 }
 
-/// The deadline that a start names (strictly after `due_at`). The run's
-/// deadline is the version's run deadline, or the earlier of it and the
-/// start's own: a start can only make the deadline earlier.
+/// The deadline that a start names (strictly after `due_at`). A named
+/// deadline is the run's deadline, earlier or later than the version's run
+/// deadline; with none named, the run takes the version's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkflowStartDeadline {
     /// The run deadline of the started version (its row): its due time plus

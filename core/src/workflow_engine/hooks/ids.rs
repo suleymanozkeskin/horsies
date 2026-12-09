@@ -7,7 +7,6 @@
 
 use uuid::Uuid;
 
-use crate::broker::error::BrokerError;
 use crate::core::history::identity::uuid7::{try_mint_engine_v8_id, uuid_time_birth_at};
 use crate::workflow_engine::hooks::model::{HookIndex, HookOwnerRun, HookSubject};
 
@@ -23,7 +22,7 @@ pub(crate) fn hook_task_run_id(
     owner: &HookOwnerRun,
     subject: HookSubject,
     index: HookIndex,
-) -> Result<Uuid, BrokerError> {
+) -> Uuid {
     let run = owner.run.workflow_run_id;
     let index_bytes = index.get().to_be_bytes();
     match subject {
@@ -48,7 +47,7 @@ pub(crate) fn hook_workflow_run_id(
     owner: &HookOwnerRun,
     subject: HookSubject,
     index: HookIndex,
-) -> Result<Uuid, BrokerError> {
+) -> Uuid {
     let run = owner.run.workflow_run_id;
     let index_bytes = index.get().to_be_bytes();
     match subject {
@@ -69,17 +68,18 @@ pub(crate) fn hook_workflow_run_id(
     }
 }
 
-fn mint(owner: &HookOwnerRun, domain: &[u8], parts: &[&[u8]]) -> Result<Uuid, BrokerError> {
+/// The engine-made id under the owner's tree root. A root id is a client id
+/// (version 7) or an engine-made id (version 8), both with a birth time in the
+/// range of an id, so the id is always made.
+fn mint(owner: &HookOwnerRun, domain: &[u8], parts: &[&[u8]]) -> Uuid {
     let root = owner.root_workflow_run_id;
     let Some(birth) = uuid_time_birth_at(root) else {
-        return Err(BrokerError::HistoryReadContract(format!(
-            "end hook id: the root workflow run id {root} has no birth time"
-        )));
+        panic!("end hook id: the root workflow run id {root} has no birth time");
     };
-    try_mint_engine_v8_id(birth.timestamp_millis(), domain, parts).map_err(|cause| {
-        BrokerError::HistoryReadContract(format!(
+    try_mint_engine_v8_id(birth.timestamp_millis(), domain, parts).unwrap_or_else(|cause| {
+        panic!(
             "end hook id: cannot make the id under root {root} for run {}: {cause}",
             owner.run.workflow_run_id
-        ))
+        )
     })
 }

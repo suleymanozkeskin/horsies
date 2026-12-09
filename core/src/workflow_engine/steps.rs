@@ -44,8 +44,8 @@ use crate::broker::terminalization::{
 };
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{
-    AttemptEndedBy, BuiltInCode, CancelCause, EndingTaskPolicy, QuarantineReason, WorkflowOrigin,
-    WorkflowRunState,
+    AttemptEndedBy, BuiltInCode, CancelCause, DeployCode, EndingTaskPolicy, QuarantineReason,
+    WorkflowOrigin, WorkflowRunState,
 };
 use crate::core::defaults::{
     DEFAULT_STORED_VALUE_LIMIT_BYTES, LOCK_NS_LIMIT_KEY, LOCK_NS_WORKFLOW_RUN,
@@ -74,15 +74,16 @@ use crate::workflow_engine::graph_runtime::{
     GraphChildNodeSpec, GraphEdge, GraphJoinRule, GraphNodeKind, GraphTaskNodeSpec,
     ShapePersistOutcome, DEFAULT_SHAPE_TRIES,
 };
-use crate::workflow_engine::hooks::model::{
-    DeclaredEndHooks, EndHookList, EndHookListError, HookOwnerRun, HookTargetId,
-};
+use crate::workflow_engine::hooks::model::{DeclaredEndHooks, EndHookList, HookOwnerRun};
+use crate::workflow_engine::hooks::read::shape_node_hooks;
+use crate::workflow_engine::hooks::resolve::resolve_end_hook_input_text_in;
 use crate::workflow_engine::hooks::run_end::{
     end_workflow_run_in, EndLimitLocks, EndingWakeUp, WorkflowRunEnd, WorkflowRunEndWrite,
 };
 use crate::workflow_engine::hooks::steps::StepHookPlan;
 use crate::workflow_engine::hooks::target_ids::{
-    resolve_end_hook_targets_on, EndHookDeclarationRefusal, HookTargetCache, ResolveEndHooksError,
+    resolve_end_hook_targets_on, EndHookDeclarationRefusal, HookTargetCache,
+    HookTargetMaximumReached, ResolveEndHooksError,
 };
 use crate::workflow_engine::quarantine::{
     self, quarantine_run_in, QuarantineRequest, QuarantineWrite, WakeUpFence,
@@ -1153,7 +1154,9 @@ pub async fn execute_graph_wake_up(
             .await;
         };
 
-        let plain_input = match decode_build_input(codec, &initial_run) {
+        let plain_input = match build_input_on(&mut conn, log, codec, &initial_run, deadline)
+            .await?
+        {
             Ok(plain) => plain,
             Err(reason_text) => {
                 drop(conn);
@@ -1277,6 +1280,16 @@ pub async fn execute_graph_wake_up(
                 drop(conn);
                 let reason = node_hook_refusal_reason(&refusal);
                 let summary = format!("graph node {step_seq}: {refusal}");
+                let detail = encode_quarantine_detail(reason, &summary, &[]);
+                return quarantine_run(pool, log, begun, reason, &detail, 0, notice_pump).await;
+            }
+            NodeHooks::MaximumReached { step_seq, reached } => {
+                drop(conn);
+                let reason = QuarantineReason::StepStartDeploymentProblem;
+                let summary = format!(
+                    "graph node {step_seq}: {}: {reached}",
+                    DeployCode::EndHookTargetMaximumReached.as_str()
+                );
                 let detail = encode_quarantine_detail(reason, &summary, &[]);
                 return quarantine_run(pool, log, begun, reason, &detail, 0, notice_pump).await;
             }
@@ -2122,7 +2135,7 @@ async fn execute_stage1_slice_in(
         depth: run.depth,
         wake_up_priority: version_meta.wake_up_priority,
     };
-    let hook_lists = graph_step_hook_lists(&shape, &open_with_work)?;
+    let hook_lists = graph_step_hook_lists(&shape, &open_with_work);
     let step_hooks = StepHookPlan::read_in(tx, log, hook_owner, hook_lists, deadline).await?;
     extra_limit_keys.extend(step_hooks.limit_keys());
 
@@ -2853,6 +2866,11 @@ enum NodeHooks {
         step_seq: i32,
         refusal: EndHookDeclarationRefusal,
     },
+    /// The node's new targets would pass the maximum of target rows.
+    MaximumReached {
+        step_seq: i32,
+        reached: HookTargetMaximumReached,
+    },
 }
 
 /// The registered ids of the end hooks of each node of `blueprint`, written
@@ -2881,6 +2899,12 @@ async fn resolve_graph_node_hooks_on(
                     refusal,
                 });
             }
+            Err(ResolveEndHooksError::MaximumReached(reached)) => {
+                return Ok(NodeHooks::MaximumReached {
+                    step_seq: node.step_seq,
+                    reached,
+                });
+            }
             Err(ResolveEndHooksError::Database(cause)) => return Err(cause),
         }
     }
@@ -2896,7 +2920,8 @@ const fn node_hook_refusal_reason(refusal: &EndHookDeclarationRefusal) -> Quaran
         }
         EndHookDeclarationRefusal::TooManyHooks { .. }
         | EndHookDeclarationRefusal::InvalidDeadline { .. }
-        | EndHookDeclarationRefusal::TaskTargetNotQueued { .. } => {
+        | EndHookDeclarationRefusal::TaskTargetNotQueued { .. }
+        | EndHookDeclarationRefusal::TargetRunLimitKeyedByInputField { .. } => {
             QuarantineReason::GraphBuildRefused
         }
     }
@@ -2928,34 +2953,20 @@ pub(crate) fn child_entry_deadline(
 fn graph_step_hook_lists(
     shape: &DecodedGraphShape,
     open: &BTreeSet<i32>,
-) -> Result<BTreeMap<i32, EndHookList>, BrokerError> {
+) -> BTreeMap<i32, EndHookList> {
     let mut lists = BTreeMap::new();
     for seq in open {
         let Some(node) = shape.node(*seq) else {
-            return Err(BrokerError::HistoryReadContract(format!(
-                "graph step {seq} has no node in its shape"
-            )));
+            panic!("graph step {seq} has no node in the shape that wrote it");
         };
-        let targets = node
-            .hook_target_ids
-            .iter()
-            .map(|id| HookTargetId::new(*id))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|cause| hook_list_defect(*seq, &cause))?;
-        let declared = DeclaredEndHooks::from_targets(targets)
-            .map_err(|cause| hook_list_defect(*seq, &cause))?;
-        match declared {
+        match shape_node_hooks(*seq, &node.hook_target_ids) {
             DeclaredEndHooks::NoHooks => {}
             DeclaredEndHooks::Listed(list) => {
                 let _replaced = lists.insert(*seq, list);
             }
         }
     }
-    Ok(lists)
-}
-
-fn hook_list_defect(seq: i32, cause: &EndHookListError) -> BrokerError {
-    BrokerError::HistoryReadContract(format!("graph step {seq}: node hook list: {cause}"))
+    lists
 }
 
 // ---------------------------------------------------------------------------
@@ -4567,9 +4578,10 @@ async fn finish_end_workflow_run(
     notice_pump: Option<&Arc<OpenPools>>,
 ) -> Result<GraphWakeUpOutcome, BrokerError> {
     let Some(state) = WorkflowRunState::from_db_code(end_state) else {
-        return Err(BrokerError::HistoryReadContract(format!(
-            "graph run end with state code {end_state}"
-        )));
+        panic!(
+            "graph run {}: the engine ends it with state code {end_state}, which is no state",
+            begun.workflow_run_id
+        );
     };
     let end = WorkflowRunEnd {
         run: WorkflowRunLocation {
@@ -4989,6 +5001,40 @@ async fn load_workflow_version_meta_on(
         version: column(&row, &LOAD_WORKFLOW_VERSION_META, "version")?,
         wake_up_priority: column(&row, &LOAD_WORKFLOW_VERSION_META, "wake_up_priority")?,
     })
+}
+
+/// The input that the graph build gives the builder: the stored input decoded
+/// with `codec`; for a hook workflow run (origin 6), the end hook input text
+/// that its stored reference resolves to, read in a snapshot on `conn` (in no
+/// transaction). Errors: a failed statement (outer); a value that cannot be
+/// read, with its cause (inner).
+async fn build_input_on(
+    conn: &mut crate::db::PooledConnection,
+    log: StatementLog,
+    codec: Option<&dyn ValueCodec>,
+    run: &WorkflowRunLeafRow,
+    deadline: WorkDeadline,
+) -> Result<Result<Vec<u8>, String>, BrokerError> {
+    let Some(origin) = WorkflowOrigin::from_db_code(run.origin) else {
+        panic!(
+            "graph run {} has origin {}, outside its CHECK",
+            run.id, run.origin
+        );
+    };
+    match origin {
+        WorkflowOrigin::EndHook => {
+            let mut tx = conn.begin(IsolationLevel::RepeatableRead, deadline).await?;
+            let text =
+                resolve_end_hook_input_text_in(&mut tx, log, &run.input, codec, deadline).await;
+            roll_back(tx, deadline).await?;
+            Ok(text?.map_err(|cause| cause.to_string()))
+        }
+        WorkflowOrigin::CallerStart
+        | WorkflowOrigin::ScheduleFire
+        | WorkflowOrigin::ChildStart
+        | WorkflowOrigin::Rerun
+        | WorkflowOrigin::DurableStart => Ok(decode_build_input(codec, run)),
+    }
 }
 
 fn decode_build_input(

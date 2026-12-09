@@ -303,7 +303,10 @@ pub enum SharedWork {
     Refusal(StoredOptionsRefusal),
 }
 
-/// Run one already-begun attempt in an isolated child. The body is the decoded task input.
+/// Run one already-begun attempt in an isolated child. The body is the decoded
+/// task input; for a hook task run (`origin` 5 or 6), the end hook input text
+/// that the parent built from the run's subject
+/// ([`crate::workflow_engine::hooks::input_text`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunFrame {
     pub task_id: Uuid,
@@ -339,7 +342,9 @@ impl RunFrame {
 }
 
 /// Run one already-begun attempt on a free seat of a shared child. Every frame
-/// of the child about this run carries `dispatch`. The body is the decoded task input.
+/// of the child about this run carries `dispatch`. The body is as the body of
+/// [`RunFrame`]: the decoded task input, or a hook task run's end hook input
+/// text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SharedRunFrame {
     pub dispatch: DispatchNumber,

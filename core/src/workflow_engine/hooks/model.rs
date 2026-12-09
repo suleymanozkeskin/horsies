@@ -90,12 +90,22 @@ impl EndHookList {
         &self.targets
     }
 
-    /// Each hook with its 1-based index.
-    pub(crate) fn indexed(&self) -> Result<Vec<(HookIndex, HookTargetId)>, EndHookListError> {
+    /// Each hook with its 1-based index. [`Self::new`] keeps a list at
+    /// `HOOKS_PER_SUBJECT_MAXIMUM` targets or fewer, so every place has an
+    /// index.
+    pub(crate) fn indexed(&self) -> Vec<(HookIndex, HookTargetId)> {
         self.targets
             .iter()
             .enumerate()
-            .map(|(position, target)| Ok((HookIndex::of_position(position)?, *target)))
+            .map(|(position, target)| {
+                let index = HookIndex::of_position(position).unwrap_or_else(|cause| {
+                    panic!(
+                        "hook list of {} targets: place {position}: {cause}",
+                        self.targets.len()
+                    )
+                });
+                (index, *target)
+            })
             .collect()
     }
 

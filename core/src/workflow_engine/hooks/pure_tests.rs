@@ -62,7 +62,7 @@ fn a_hook_list_takes_one_to_eight_targets_and_an_empty_declaration_is_no_hooks()
 #[test]
 fn a_hook_list_gives_each_place_its_one_based_index_and_keeps_a_repeated_target() {
     let list = EndHookList::new(ids(&[7, 7, 9])).expect("list");
-    let indexed = list.indexed().expect("indexes");
+    let indexed = list.indexed();
     let indexes: Vec<i16> = indexed.iter().map(|(index, _)| index.get()).collect();
     assert_eq!(indexes, vec![1, 2, 3]);
     assert_eq!(list.stored_ids(), vec![7, 7, 9]);
@@ -119,14 +119,14 @@ fn hook_run_ids_repeat_for_the_same_hook_differ_per_hook_and_carry_the_root_birt
     let first = HookIndex::from_stored(1).expect("index");
     let second = HookIndex::from_stored(2).expect("index");
     let step = HookSubject::StepEnd { step_seq: 3 };
-    let a = hook_task_run_id(&owner, step, first).expect("id");
-    assert_eq!(a, hook_task_run_id(&owner, step, first).expect("id"));
+    let a = hook_task_run_id(&owner, step, first);
+    assert_eq!(a, hook_task_run_id(&owner, step, first));
     let others = [
-        hook_task_run_id(&owner, step, second).expect("id"),
-        hook_task_run_id(&owner, HookSubject::RunEnd, first).expect("id"),
-        hook_task_run_id(&owner, HookSubject::StepEnd { step_seq: 4 }, first).expect("id"),
-        hook_workflow_run_id(&owner, step, first).expect("id"),
-        hook_workflow_run_id(&owner, HookSubject::RunEnd, first).expect("id"),
+        hook_task_run_id(&owner, step, second),
+        hook_task_run_id(&owner, HookSubject::RunEnd, first),
+        hook_task_run_id(&owner, HookSubject::StepEnd { step_seq: 4 }, first),
+        hook_workflow_run_id(&owner, step, first),
+        hook_workflow_run_id(&owner, HookSubject::RunEnd, first),
     ];
     for other in others {
         assert_ne!(a, other);

@@ -633,7 +633,7 @@ impl TransientCode {
 impl_str_code_boilerplate!(TransientCode, "TransientCode");
 
 // ---------------------------------------------------------------------------
-// 7. DeployCode (29 variants)
+// 7. DeployCode (30 variants)
 // ---------------------------------------------------------------------------
 
 /// Causes of a deployment failure (retry after deployment change).
@@ -669,10 +669,11 @@ pub enum DeployCode {
     RunValueUnreadable,
     RunErrorCodeUnknown,
     ValueCodecRefused,
+    EndHookTargetMaximumReached,
 }
 
 impl DeployCode {
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 30] = [
         Self::DatabaseServerDiskFull,
         Self::DatabaseAuthenticationRefused,
         Self::DatabasePermissionDenied,
@@ -702,6 +703,7 @@ impl DeployCode {
         Self::RunValueUnreadable,
         Self::RunErrorCodeUnknown,
         Self::ValueCodecRefused,
+        Self::EndHookTargetMaximumReached,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -735,6 +737,7 @@ impl DeployCode {
             Self::RunValueUnreadable => "RUN_VALUE_UNREADABLE",
             Self::RunErrorCodeUnknown => "RUN_ERROR_CODE_UNKNOWN",
             Self::ValueCodecRefused => "VALUE_CODEC_REFUSED",
+            Self::EndHookTargetMaximumReached => "END_HOOK_TARGET_MAXIMUM_REACHED",
         }
     }
 
@@ -769,6 +772,7 @@ impl DeployCode {
             "RUN_VALUE_UNREADABLE" => Some(Self::RunValueUnreadable),
             "RUN_ERROR_CODE_UNKNOWN" => Some(Self::RunErrorCodeUnknown),
             "VALUE_CODEC_REFUSED" => Some(Self::ValueCodecRefused),
+            "END_HOOK_TARGET_MAXIMUM_REACHED" => Some(Self::EndHookTargetMaximumReached),
             _ => None,
         }
     }
@@ -2612,7 +2616,7 @@ mod tests {
         assert_eq!(DeadlineCause::ALL.len(), 6);
         assert_eq!(QuarantineReason::ALL.len(), 16);
         assert_eq!(TransientCode::ALL.len(), 15);
-        assert_eq!(DeployCode::ALL.len(), 29);
+        assert_eq!(DeployCode::ALL.len(), 30);
         assert_eq!(InvalidCallCode::ALL.len(), 33);
         assert_eq!(RetryCondition::ALL.len(), 9);
         assert_eq!(RunEndKind::ALL.len(), 4);

@@ -192,7 +192,9 @@ impl RssReading {
 }
 
 /// The task input: the text of the one `input` JSON value. The child
-/// decodes it with the task's declared input type.
+/// decodes it with the task's declared input type. For a hook task run
+/// (origins 5 and 6) it is the end hook input text, which the task's declared
+/// input type (`RunEndHookInput`, `StepEndHookInput`) reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskInputText(String);
 

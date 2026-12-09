@@ -12,6 +12,11 @@
 //! of the id. Registration writes the targets of run hooks with the same
 //! statements, the same id sequence and the same order, so two writers never
 //! wait for each other in a cycle.
+//!
+//! The rows are counted against [`HOOK_TARGET_ROWS_MAXIMUM`]: every writer
+//! inserts under the registry order lock and counts the rows after its
+//! inserts, in the same transaction; a count over the maximum rolls the
+//! inserts back.
 
 #![deny(
     clippy::too_many_lines,
@@ -25,9 +30,14 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, PoisonError};
 
-use crate::broker::core_rows::{checkout_batch, column, execute_in, query_on, StatementLog};
+use crate::broker::core_rows::{
+    checkout_batch, column, execute_in, one_row, query_in, query_on, StatementLog,
+};
 use crate::broker::error::BrokerError;
-use crate::broker::registries::{HookTargetSpec, StoredLengthError};
+use crate::broker::registries::{
+    HookTargetSpec, RunLimitScope, StoredLengthError, TaskKind, REGISTRY_ORDER_LOCK_KEY1,
+    REGISTRY_ORDER_LOCK_KEY2,
+};
 use crate::core::defaults::HOOKS_PER_SUBJECT_MAXIMUM;
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, PooledConnection, RollbackOutcome, Row,
@@ -40,10 +50,22 @@ use crate::workflow_engine::hooks::model::{DeclaredEndHooks, HookTargetId};
 /// cleared and fills again from reads.
 pub const HOOK_TARGET_CACHE_ENTRIES: usize = 4_096;
 
-/// The read of a task target by identity: the task name row, and the target
-/// row when it exists.
+/// The most rows of `horsies_hook_targets`. Reason: no path deletes a target
+/// row, and a step's hook with a deadline computed per call writes a new
+/// target each time; without a maximum the table grows without limit. A
+/// write that would pass it is refused (`END_HOOK_TARGET_MAXIMUM_REACHED`).
+pub const HOOK_TARGET_ROWS_MAXIMUM: i64 = 100_000;
+
+/// The count of the target rows. The sequence of the ids is no count: an
+/// insert that rolls back or loses a race to the same identity still takes a
+/// value.
+pub(crate) const COUNT_HOOK_TARGETS_SQL: &str =
+    "SELECT count(*) AS target_rows FROM horsies_hook_targets";
+
+/// The read of a task target by identity: the task name row with the scope of
+/// its run limit, and the target row when it exists.
 pub(crate) const READ_TASK_HOOK_TARGET_SQL: &str = "SELECT tn.task_name_id, tn.kind AS task_kind, \
-            t.hook_target_id \
+            tn.run_limit_scope, t.hook_target_id \
      FROM horsies_task_names tn \
      LEFT JOIN horsies_hook_targets t \
        ON t.kind = 1 AND t.task_name_id = tn.task_name_id AND t.workflow_version_id IS NULL \
@@ -51,10 +73,10 @@ pub(crate) const READ_TASK_HOOK_TARGET_SQL: &str = "SELECT tn.task_name_id, tn.k
       AND t.deadline_length IS NOT DISTINCT FROM $3::int8 * interval '1 microsecond' \
      WHERE tn.name = $1::text";
 
-/// The read of a workflow version target by identity: the version row, and
-/// the target row when it exists.
+/// The read of a workflow version target by identity: the version row with
+/// the scope of its run limit, and the target row when it exists.
 pub(crate) const READ_WORKFLOW_HOOK_TARGET_SQL: &str = "SELECT wv.workflow_version_id, \
-            t.hook_target_id \
+            wv.run_limit_scope, t.hook_target_id \
      FROM horsies_workflows wf \
      JOIN horsies_workflow_versions wv \
        ON wv.workflow_id = wf.workflow_id AND wv.version = $2::int2 \
@@ -88,6 +110,15 @@ static READ_WORKFLOW_HOOK_TARGET: TypedStatement = TypedStatement::new(
     READ_WORKFLOW_HOOK_TARGET_SQL,
     &[ParameterType::Text, ParameterType::Int2],
 );
+
+static TAKE_REGISTRY_ORDER_LOCK: TypedStatement = TypedStatement::new(
+    "end_hooks_take_registry_order_lock",
+    "SELECT pg_advisory_xact_lock($1, $2)",
+    &[ParameterType::Int4, ParameterType::Int4],
+);
+
+static COUNT_HOOK_TARGETS: TypedStatement =
+    TypedStatement::new("end_hooks_count_targets", COUNT_HOOK_TARGETS_SQL, &[]);
 
 static INSERT_HOOK_TARGET: TypedStatement = TypedStatement::new(
     "end_hooks_insert_target",
@@ -188,6 +219,30 @@ pub enum EndHookDeclarationRefusal {
         hook_index: usize,
         task_name: String,
     },
+    /// The target's run limit is keyed by a field of the run's input; a hook
+    /// run's input is its subject's end, resolved after the start, so no key
+    /// exists at the start (`RUN_LIMIT_KEY_ON_END_HOOK_TARGET`).
+    #[error(
+        "end hook {hook_index} names {target:?}, whose run limit is keyed by an input field \
+         (RUN_LIMIT_KEY_ON_END_HOOK_TARGET)"
+    )]
+    TargetRunLimitKeyedByInputField {
+        hook_index: usize,
+        target: HookTargetSpec,
+    },
+}
+
+/// The target rows would pass [`HOOK_TARGET_ROWS_MAXIMUM`]: the inserts of
+/// the declaration's new targets rolled back. Its deploy cause is
+/// `END_HOOK_TARGET_MAXIMUM_REACHED`, which each caller names with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "{rows} end hook target rows with the new targets; the maximum is \
+     {HOOK_TARGET_ROWS_MAXIMUM}"
+)]
+pub struct HookTargetMaximumReached {
+    /// The rows that the insert transaction counted, its new rows included.
+    pub rows: i64,
 }
 
 /// The failure of [`resolve_end_hook_targets`].
@@ -196,6 +251,10 @@ pub(crate) enum ResolveEndHooksError {
     /// The declaration cannot be written; nothing was written.
     #[error(transparent)]
     Refused(EndHookDeclarationRefusal),
+    /// A new target would pass the maximum of target rows; nothing was
+    /// written. A deployment problem: the code declares targets without end.
+    #[error(transparent)]
+    MaximumReached(HookTargetMaximumReached),
     /// A statement failed. Targets inserted before it may be committed; each
     /// is a registered target like any other.
     #[error(transparent)]
@@ -234,8 +293,9 @@ pub(crate) fn check_end_hook_declaration(
 ///
 /// Refuses (nothing written) a declaration of more than
 /// `HOOKS_PER_SUBJECT_MAXIMUM` hooks, a deadline that cannot be stored, a
-/// target whose task or workflow version is not registered, and a task
-/// target that is not a queued task.
+/// target whose task or workflow version is not registered, a task target
+/// that is not a queued task, a target whose run limit is keyed by an input
+/// field, and new targets that would pass [`HOOK_TARGET_ROWS_MAXIMUM`].
 pub(crate) async fn resolve_end_hook_targets(
     pool: &CorePool,
     cache: &HookTargetCache,
@@ -272,7 +332,9 @@ pub(crate) async fn resolve_end_hook_targets_on(
     if !missing.is_empty() {
         let found = read_targets_on(conn, log, &missing, deadline).await?;
         refuse_unregistered(declared, &found).map_err(ResolveEndHooksError::Refused)?;
-        let written = write_missing_targets_on(conn, log, &missing, found, deadline).await?;
+        let written = write_missing_targets_on(conn, log, &missing, found, deadline)
+            .await?
+            .map_err(ResolveEndHooksError::MaximumReached)?;
         for (spec, id) in written {
             cache.remember(spec, id);
             let _replaced = known.insert(spec, id);
@@ -335,6 +397,9 @@ enum TargetLookup {
     NotRegistered,
     /// The task name is registered as a database step task.
     TaskNotQueued,
+    /// The task or the workflow version has a run limit keyed by an input
+    /// field.
+    RunLimitKeyedByInputField,
 }
 
 async fn read_targets_on<'a>(
@@ -404,15 +469,29 @@ fn decode_task_lookup(
     };
     let task_name_id: i32 = column(row, &READ_TASK_HOOK_TARGET, "task_name_id")?;
     let task_kind: i16 = column(row, &READ_TASK_HOOK_TARGET, "task_kind")?;
+    let scope: Option<i16> = column(row, &READ_TASK_HOOK_TARGET, "run_limit_scope")?;
     let id: Option<i32> = column(row, &READ_TASK_HOOK_TARGET, "hook_target_id")?;
-    match task_kind {
-        1 => Ok(TargetLookup::Registered {
-            key: HookTargetKey::task(task_name_id, stored),
-            id: id.map(stored_target_id),
-        }),
-        2 => Ok(TargetLookup::TaskNotQueued),
-        other => panic!("task name {task_name_id} has kind {other}, outside its CHECK"),
+    let kind = TaskKind::from_i16(task_kind)
+        .unwrap_or_else(|cause| panic!("task name {task_name_id}: {cause}, outside its CHECK"));
+    match (kind, scope.map(stored_run_limit_scope)) {
+        (TaskKind::DatabaseStep, _) => Ok(TargetLookup::TaskNotQueued),
+        (TaskKind::Queued, Some(RunLimitScope::InputField)) => {
+            Ok(TargetLookup::RunLimitKeyedByInputField)
+        }
+        (TaskKind::Queued, None | Some(RunLimitScope::WholeLimit | RunLimitScope::CreatingRun)) => {
+            Ok(TargetLookup::Registered {
+                key: HookTargetKey::task(task_name_id, stored),
+                id: id.map(stored_target_id),
+            })
+        }
     }
+}
+
+/// The run limit scope of a stored `run_limit_scope`, which its CHECK keeps
+/// at 1 to 3.
+pub(crate) fn stored_run_limit_scope(code: i16) -> RunLimitScope {
+    RunLimitScope::from_i16(code)
+        .unwrap_or_else(|cause| panic!("stored run limit scope: {cause}, outside its CHECK"))
 }
 
 fn decode_workflow_lookup(row: Option<&Row>) -> Result<TargetLookup, BrokerError> {
@@ -420,11 +499,17 @@ fn decode_workflow_lookup(row: Option<&Row>) -> Result<TargetLookup, BrokerError
         return Ok(TargetLookup::NotRegistered);
     };
     let version_id: i32 = column(row, &READ_WORKFLOW_HOOK_TARGET, "workflow_version_id")?;
+    let scope: Option<i16> = column(row, &READ_WORKFLOW_HOOK_TARGET, "run_limit_scope")?;
     let id: Option<i32> = column(row, &READ_WORKFLOW_HOOK_TARGET, "hook_target_id")?;
-    Ok(TargetLookup::Registered {
-        key: HookTargetKey::workflow_version(version_id),
-        id: id.map(stored_target_id),
-    })
+    match scope.map(stored_run_limit_scope) {
+        Some(RunLimitScope::InputField) => Ok(TargetLookup::RunLimitKeyedByInputField),
+        None | Some(RunLimitScope::WholeLimit | RunLimitScope::CreatingRun) => {
+            Ok(TargetLookup::Registered {
+                key: HookTargetKey::workflow_version(version_id),
+                id: id.map(stored_target_id),
+            })
+        }
+    }
 }
 
 fn stored_target_id(id: i32) -> HookTargetId {
@@ -453,35 +538,48 @@ fn refuse_unregistered(
             (Some(TargetLookup::TaskNotQueued), HookTargetSpec::WorkflowVersion { .. }) => {
                 panic!("a workflow target {spec:?} was read as a task that is not queued")
             }
+            (Some(TargetLookup::RunLimitKeyedByInputField), _) => {
+                return Err(EndHookDeclarationRefusal::TargetRunLimitKeyedByInputField {
+                    hook_index: position + 1,
+                    target: spec.clone(),
+                });
+            }
             (Some(TargetLookup::Registered { .. }) | None, _) => {}
         }
     }
     Ok(())
 }
 
+/// The spec of each target with its id.
+type WrittenTargets<'a> = Vec<(&'a HookTargetSpec, HookTargetId)>;
+
 /// Inserts the targets of `found` that have no row, in ascending key, in one
 /// transaction; then reads each id again. Returns every spec of `specs` with
-/// its id.
+/// its id, or the refusal of new targets that would pass the maximum (nothing
+/// written).
 async fn write_missing_targets_on<'a>(
     conn: &mut PooledConnection,
     log: StatementLog,
     specs: &[&'a HookTargetSpec],
     found: HashMap<&'a HookTargetSpec, TargetLookup>,
     deadline: WorkDeadline,
-) -> Result<Vec<(&'a HookTargetSpec, HookTargetId)>, BrokerError> {
+) -> Result<Result<WrittenTargets<'a>, HookTargetMaximumReached>, BrokerError> {
     let mut keys: Vec<HookTargetKey> = found
         .values()
         .filter_map(|lookup| match lookup {
             TargetLookup::Registered { key, id: None } => Some(*key),
             TargetLookup::Registered { id: Some(_), .. }
             | TargetLookup::NotRegistered
-            | TargetLookup::TaskNotQueued => None,
+            | TargetLookup::TaskNotQueued
+            | TargetLookup::RunLimitKeyedByInputField => None,
         })
         .collect();
     keys.sort_unstable();
     keys.dedup();
     if !keys.is_empty() {
-        insert_targets_on(conn, log, &keys, deadline).await?;
+        if let Err(reached) = insert_targets_on(conn, log, &keys, deadline).await? {
+            return Ok(Err(reached));
+        }
     }
     let mut written = Vec::with_capacity(specs.len());
     for spec in specs {
@@ -490,13 +588,18 @@ async fn write_missing_targets_on<'a>(
             Some(TargetLookup::Registered { id: None, .. }) => {
                 read_written_id_on(conn, log, spec, deadline).await?
             }
-            Some(TargetLookup::NotRegistered | TargetLookup::TaskNotQueued) | None => {
+            Some(
+                TargetLookup::NotRegistered
+                | TargetLookup::TaskNotQueued
+                | TargetLookup::RunLimitKeyedByInputField,
+            )
+            | None => {
                 panic!("end hook target {spec:?} reached the write after its refusal check")
             }
         };
         written.push((*spec, id));
     }
-    Ok(written)
+    Ok(Ok(written))
 }
 
 async fn read_written_id_on(
@@ -509,21 +612,55 @@ async fn read_written_id_on(
         TargetLookup::Registered { id: Some(id), .. } => Ok(id),
         other @ (TargetLookup::Registered { id: None, .. }
         | TargetLookup::NotRegistered
-        | TargetLookup::TaskNotQueued) => panic!(
+        | TargetLookup::TaskNotQueued
+        | TargetLookup::RunLimitKeyedByInputField) => panic!(
             "end hook target {spec:?} has no row after its insert committed; the read found \
              {other:?}"
         ),
     }
 }
 
-/// Inserts `keys` (ascending) in one transaction of their own.
+/// Inserts `keys` (ascending) in one transaction of their own, under the
+/// registry order lock (taken first, alone), and counts the rows after the
+/// inserts. A count over [`HOOK_TARGET_ROWS_MAXIMUM`] rolls the inserts back.
+/// Every writer of target rows counts under the same lock, so the count is
+/// exact.
 async fn insert_targets_on(
     conn: &mut PooledConnection,
     log: StatementLog,
     keys: &[HookTargetKey],
     deadline: WorkDeadline,
-) -> Result<(), BrokerError> {
+) -> Result<Result<(), HookTargetMaximumReached>, BrokerError> {
     let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+    match insert_and_count_in(&mut tx, log, keys, deadline).await {
+        Ok(rows) if rows <= HOOK_TARGET_ROWS_MAXIMUM => {
+            tx.commit(deadline).await?;
+            Ok(Ok(()))
+        }
+        Ok(rows) => {
+            roll_back_targets(tx, deadline).await;
+            Ok(Err(HookTargetMaximumReached { rows }))
+        }
+        Err(cause) => {
+            roll_back_targets(tx, deadline).await;
+            Err(BrokerError::from(cause))
+        }
+    }
+}
+
+/// The lock, the inserts and the count of [`insert_targets_on`].
+async fn insert_and_count_in(
+    tx: &mut crate::db::Transaction<'_>,
+    log: StatementLog,
+    keys: &[HookTargetKey],
+    deadline: WorkDeadline,
+) -> Result<i64, crate::db::StatementFailure> {
+    let lock = TAKE_REGISTRY_ORDER_LOCK
+        .bind()
+        .value(&REGISTRY_ORDER_LOCK_KEY1)
+        .value(&REGISTRY_ORDER_LOCK_KEY2)
+        .finish();
+    let _locked = query_in(tx, log, &lock, deadline).await?;
     for key in keys {
         let bound = INSERT_HOOK_TARGET
             .bind()
@@ -533,13 +670,20 @@ async fn insert_targets_on(
             .value(&key.kind)
             .value(&key.deadline_kind)
             .finish();
-        if let Err(cause) = execute_in(&mut tx, log, &bound, deadline).await {
-            match tx.rollback(deadline).await {
-                RollbackOutcome::RolledBack | RollbackOutcome::ConnectionDiscarded(_) => {}
-            }
-            return Err(BrokerError::from(cause));
-        }
+        let _inserted = execute_in(tx, log, &bound, deadline).await?;
     }
-    tx.commit(deadline).await?;
-    Ok(())
+    let rows = query_in(tx, log, &COUNT_HOOK_TARGETS.bind().finish(), deadline).await?;
+    let row = one_row(rows, &COUNT_HOOK_TARGETS).unwrap_or_else(|cause| {
+        panic!("the count of the end hook target rows returned no row: {cause}")
+    });
+    Ok(column(&row, &COUNT_HOOK_TARGETS, "target_rows")
+        .unwrap_or_else(|cause| panic!("the count of the end hook target rows: {cause}")))
+}
+
+/// Ends the insert transaction with nothing written. A connection that cannot
+/// roll back is discarded by the pool, which ends the transaction too.
+async fn roll_back_targets(tx: crate::db::Transaction<'_>, deadline: WorkDeadline) {
+    match tx.rollback(deadline).await {
+        RollbackOutcome::RolledBack | RollbackOutcome::ConnectionDiscarded(_) => {}
+    }
 }

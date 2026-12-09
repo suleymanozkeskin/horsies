@@ -1,0 +1,314 @@
+//! The input that a host receives for a hook run: one JSON text built from
+//! the subject's end that the run's stored reference names.
+//!
+//! The begin of each attempt of a hook task run (origins 5 and 6) gives this
+//! text as the body of the run frame (`run`, `shared_run`), where a plain task
+//! run gives the text of its input value. Each wake-up of a hook workflow run
+//! (origin 6) gives it as the run's input to the graph build and to the
+//! durable function body. A rerun of a hook task run stores it as its own
+//! input. The host reads it as `RunEndHookInput` or `StepEndHookInput`.
+//!
+//! Each stored value of the subject is decoded with the value codec (its role,
+//! the tree's root as codec root) and placed in the text as the plain JSON
+//! that the codec gives, byte for byte. The members, in this order:
+//!
+//! - Run end: `end_hook_input` (the format version, 1), `subject`
+//!   (`"RUN_END"`), `run_id`, `workflow_name`, `workflow_version`, `input`,
+//!   `end_kind` (`COMPLETED`, `FAILED`, `CANCELLED`, `DEADLINE_PASSED`),
+//!   `outcome`, `ended_at` (RFC 3339, microseconds, UTC), `end_request`
+//!   (`{"kind":"NOT_REQUESTED"}` or `{"kind":"REQUESTED","window_ends_at":..}`).
+//! - Step end: `end_hook_input` (1), `subject` (`"STEP_END"`), `run_id`,
+//!   `step_seq` (the stored step number), `step_state` (`SUCCEEDED`, `FAILED`,
+//!   `CANCELLED`, `RELEASED`), `work` (`{"kind":"TASK_RUN","id":..}` or
+//!   `{"kind":"CHILD_RUN","id":..}`), `input` (the input of the step's task
+//!   run or child run), `outcome`.
+//! - `outcome`: `{"kind":"VALUE","value":..}` (a stored value: a run's or a
+//!   step's result), `{"kind":"ERROR","code":..,"message":..,"data":..}` (a
+//!   stored error; `message` and `data` are left out when the error has
+//!   none), or `{"kind":"NONE"}` (nothing stored: a cancelled or released
+//!   step, a run that ended with no value of its own).
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use chrono::{DateTime, SecondsFormat, Utc};
+use uuid::Uuid;
+
+use crate::catalog::RunEndKind;
+use crate::core::value_codec::{
+    decode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError, ValueErased,
+};
+use crate::workflow_engine::args_merge::decode_step_error_envelope;
+use crate::workflow_engine::hooks::resolve::{
+    ResolvedEndHookInput, ResolvedEndRequest, ResolvedRunEnd, ResolvedStepEnd, ResolvedStepOutcome,
+    ResolvedStepState, ResolvedStepWork,
+};
+
+/// The format version that the text names in `end_hook_input`.
+pub const END_HOOK_INPUT_TEXT_VERSION: u8 = 1;
+
+/// The value of a subject that a text holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndHookInputValue {
+    /// The input of the run, or of the step's task run or child run.
+    Input,
+    /// The result of a completed run or a succeeded step.
+    Result,
+    /// The data of a stored error.
+    ErrorData,
+}
+
+/// Why the text cannot be built. Nothing was written.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum EndHookInputTextError {
+    /// The codec cannot decode a value now: no codec for a value with the
+    /// custom header, the codec panicked, or the stored header is unknown.
+    /// It can clear after a deployment change.
+    #[error("end hook input: the {value:?} value cannot be decoded: {cause}")]
+    ValueNotDecoded {
+        value: EndHookInputValue,
+        cause: ValueCodecError,
+    },
+    /// The codec erased a value (its key is destroyed): the input can never
+    /// be read again.
+    #[error("end hook input: the {value:?} value is erased: {erased}")]
+    ValueErased {
+        value: EndHookInputValue,
+        erased: ValueErased,
+    },
+}
+
+/// The JSON text of `resolved`, its values decoded with `codec`.
+pub fn end_hook_input_text(
+    resolved: &ResolvedEndHookInput,
+    codec: Option<&dyn ValueCodec>,
+) -> Result<Vec<u8>, EndHookInputTextError> {
+    match resolved {
+        ResolvedEndHookInput::Run(end) => run_end_text(end, codec),
+        ResolvedEndHookInput::Step(end) => step_end_text(end, codec),
+    }
+}
+
+fn run_end_text(
+    end: &ResolvedRunEnd,
+    codec: Option<&dyn ValueCodec>,
+) -> Result<Vec<u8>, EndHookInputTextError> {
+    let values = Values {
+        codec,
+        root: end.root_workflow_run_id,
+    };
+    let mut text = Text::open("RUN_END");
+    text.text_member("run_id", &end.run.workflow_run_id.to_string());
+    text.text_member("workflow_name", &end.workflow_name);
+    text.raw_member(
+        "workflow_version",
+        end.workflow_version.to_string().as_bytes(),
+    );
+    text.raw_member(
+        "input",
+        &values.plain(EndHookInputValue::Input, &end.stored_input)?,
+    );
+    text.text_member("end_kind", end.end.as_str());
+    let outcome = run_outcome(end, &values)?;
+    text.raw_member("outcome", &outcome);
+    text.text_member("ended_at", &instant(end.ended_at));
+    let request = match end.end_request {
+        ResolvedEndRequest::NotRequested => r#"{"kind":"NOT_REQUESTED"}"#.to_owned(),
+        ResolvedEndRequest::WindowEndsAt(at) => format!(
+            r#"{{"kind":"REQUESTED","window_ends_at":{}}}"#,
+            json_string(&instant(at))
+        ),
+    };
+    text.raw_member("end_request", request.as_bytes());
+    Ok(text.close())
+}
+
+/// The outcome of a run: its stored result or error, by its end kind. The
+/// table's CHECK keeps a stored value to the completed and failed ends.
+fn run_outcome(
+    end: &ResolvedRunEnd,
+    values: &Values<'_>,
+) -> Result<Vec<u8>, EndHookInputTextError> {
+    let run = end.run.workflow_run_id;
+    match (&end.stored_result_or_error, end.end) {
+        (None, _) => Ok(br#"{"kind":"NONE"}"#.to_vec()),
+        (Some(stored), RunEndKind::Completed) => values.value_outcome(stored),
+        (Some(stored), RunEndKind::Failed) => values.error_outcome(stored, &format!("run {run}")),
+        (Some(_), RunEndKind::Cancelled | RunEndKind::DeadlinePassed) => panic!(
+            "end hook input: run {run} ended {} with a stored result or error, outside its CHECK",
+            end.end.as_str()
+        ),
+    }
+}
+
+fn step_end_text(
+    end: &ResolvedStepEnd,
+    codec: Option<&dyn ValueCodec>,
+) -> Result<Vec<u8>, EndHookInputTextError> {
+    let values = Values {
+        codec,
+        root: end.root_workflow_run_id,
+    };
+    let mut text = Text::open("STEP_END");
+    text.text_member("run_id", &end.run.workflow_run_id.to_string());
+    text.raw_member("step_seq", end.step_seq.to_string().as_bytes());
+    let state = match end.step_state {
+        ResolvedStepState::Succeeded => "SUCCEEDED",
+        ResolvedStepState::Failed => "FAILED",
+        ResolvedStepState::Cancelled => "CANCELLED",
+        ResolvedStepState::Released => "RELEASED",
+    };
+    text.text_member("step_state", state);
+    let work = match end.work {
+        ResolvedStepWork::TaskRun(id) => format!(r#"{{"kind":"TASK_RUN","id":"{id}"}}"#),
+        ResolvedStepWork::ChildRun(id) => format!(r#"{{"kind":"CHILD_RUN","id":"{id}"}}"#),
+    };
+    text.raw_member("work", work.as_bytes());
+    text.raw_member(
+        "input",
+        &values.plain(EndHookInputValue::Input, &end.stored_input)?,
+    );
+    let outcome = step_outcome(end, &values)?;
+    text.raw_member("outcome", &outcome);
+    Ok(text.close())
+}
+
+/// The outcome of a step with work. Its outcome row always stores the
+/// envelope (the row's CHECK: only a signal wait names a signal instead).
+fn step_outcome(
+    end: &ResolvedStepEnd,
+    values: &Values<'_>,
+) -> Result<Vec<u8>, EndHookInputTextError> {
+    let subject = format!("step {} of run {}", end.step_seq, end.run.workflow_run_id);
+    match &end.outcome {
+        ResolvedStepOutcome::NoOutcomeRow => Ok(br#"{"kind":"NONE"}"#.to_vec()),
+        ResolvedStepOutcome::Succeeded {
+            stored_envelope: Some(stored),
+        } => values.value_outcome(stored),
+        ResolvedStepOutcome::Failed {
+            stored_envelope: Some(stored),
+            ..
+        } => values.error_outcome(stored, &subject),
+        ResolvedStepOutcome::Succeeded {
+            stored_envelope: None,
+        }
+        | ResolvedStepOutcome::Failed {
+            stored_envelope: None,
+            ..
+        } => panic!("end hook input: {subject} has an outcome row with no envelope"),
+    }
+}
+
+/// The decoder of the stored values of one tree.
+struct Values<'a> {
+    codec: Option<&'a dyn ValueCodec>,
+    root: Uuid,
+}
+
+impl Values<'_> {
+    /// The plain JSON of one stored value.
+    fn plain(
+        &self,
+        value: EndHookInputValue,
+        stored: &[u8],
+    ) -> Result<Vec<u8>, EndHookInputTextError> {
+        let role = match value {
+            EndHookInputValue::Input => CodecRole::Input,
+            EndHookInputValue::Result => CodecRole::Output,
+            EndHookInputValue::ErrorData => CodecRole::ErrorData,
+        };
+        match decode_stored_bytes(self.codec, stored, &CodecContext::new(role, self.root)) {
+            Ok(plain) => Ok(plain),
+            Err(ValueCodecError::Erased(erased)) => {
+                Err(EndHookInputTextError::ValueErased { value, erased })
+            }
+            Err(
+                cause @ (ValueCodecError::StoredSizeExceeded { .. }
+                | ValueCodecError::KeyTextTooLong { .. }
+                | ValueCodecError::RecordedValueTooLarge { .. }
+                | ValueCodecError::CodecPanicked { .. }
+                | ValueCodecError::CodecMissingForEncodedValue { .. }
+                | ValueCodecError::MalformedHeader { .. }),
+            ) => Err(EndHookInputTextError::ValueNotDecoded { value, cause }),
+        }
+    }
+
+    /// `{"kind":"VALUE","value":..}` of a stored result.
+    fn value_outcome(&self, stored: &[u8]) -> Result<Vec<u8>, EndHookInputTextError> {
+        let plain = self.plain(EndHookInputValue::Result, stored)?;
+        let mut out = br#"{"kind":"VALUE","value":"#.to_vec();
+        out.extend_from_slice(&plain);
+        out.push(b'}');
+        Ok(out)
+    }
+
+    /// `{"kind":"ERROR",..}` of a stored error envelope of `subject`.
+    fn error_outcome(
+        &self,
+        stored: &[u8],
+        subject: &str,
+    ) -> Result<Vec<u8>, EndHookInputTextError> {
+        let envelope = decode_step_error_envelope(stored).unwrap_or_else(|cause| {
+            panic!("end hook input: the stored error of {subject} is no error envelope: {cause}")
+        });
+        let mut out =
+            format!(r#"{{"kind":"ERROR","code":{}"#, json_string(&envelope.code)).into_bytes();
+        if let Some(message) = &envelope.message {
+            out.extend_from_slice(format!(r#","message":{}"#, json_string(message)).as_bytes());
+        }
+        if let Some(data) = &envelope.data_stored {
+            out.extend_from_slice(br#","data":"#);
+            out.extend_from_slice(&self.plain(EndHookInputValue::ErrorData, data)?);
+        }
+        out.push(b'}');
+        Ok(out)
+    }
+}
+
+/// One JSON object in its member order.
+struct Text {
+    bytes: Vec<u8>,
+}
+
+impl Text {
+    /// The object with its format version and its subject.
+    fn open(subject: &str) -> Self {
+        let bytes = format!(
+            r#"{{"end_hook_input":{END_HOOK_INPUT_TEXT_VERSION},"subject":{}"#,
+            json_string(subject)
+        )
+        .into_bytes();
+        Self { bytes }
+    }
+
+    fn text_member(&mut self, name: &str, value: &str) {
+        self.raw_member(name, json_string(value).as_bytes());
+    }
+
+    /// A member whose value is JSON text already.
+    fn raw_member(&mut self, name: &str, json: &[u8]) {
+        self.bytes.push(b',');
+        self.bytes.extend_from_slice(json_string(name).as_bytes());
+        self.bytes.push(b':');
+        self.bytes.extend_from_slice(json);
+    }
+
+    fn close(mut self) -> Vec<u8> {
+        self.bytes.push(b'}');
+        self.bytes
+    }
+}
+
+fn json_string(text: &str) -> String {
+    serde_json::Value::String(text.to_owned()).to_string()
+}
+
+fn instant(at: DateTime<Utc>) -> String {
+    at.to_rfc3339_opts(SecondsFormat::Micros, true)
+}

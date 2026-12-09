@@ -54,29 +54,42 @@ use crate::workflow_engine::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWa
 
 static TEST_CHECKOUT: TypedStatement = TypedStatement::new("hooks_tests_checkout", "SELECT 1", &[]);
 
-type BodyFuture<'a> =
+pub(super) type BodyFuture<'a> =
     Pin<Box<dyn Future<Output = Result<DurableBodyResult, DurableBodyError>> + Send + 'a>>;
 
-fn task_target(name: &str, deadline: Option<Duration>) -> HookTargetSpec {
+pub(super) fn task_target(name: &str, deadline: Option<Duration>) -> HookTargetSpec {
     HookTargetSpec::Task {
         task_name: name.to_owned(),
         deadline: deadline.map_or(EndHookDeadline::NoDeadline, EndHookDeadline::AfterEnd),
     }
 }
 
-fn workflow_target(name: &str) -> HookTargetSpec {
+pub(super) fn workflow_target(name: &str) -> HookTargetSpec {
     HookTargetSpec::WorkflowVersion {
         workflow_name: name.to_owned(),
         version: 1,
     }
 }
 
-/// The harness of these tests: `wf.main` (a graph with two run hooks: the task
-/// `t.hook` with a one-hour deadline and the workflow `wf.hooked`), `wf.plain`
-/// (a graph with no run hook), `dur.main` (a durable function), and the
-/// limited tasks `t.refused` (REFUSE, one place) and `t.waits` (WAIT, one place).
-async fn harness() -> GraphTestHarness {
-    let cfg = HarnessConfig::default()
+/// The harness of these tests: `wf.with_hooks` (a graph with two run hooks:
+/// the task `t.hook` with a one-hour deadline and the workflow `wf.hooked`),
+/// `wf.plain` (a graph with no run hook), `dur.main` (a durable function),
+/// `dur.with_hooks` (a durable function with the run hook `t.hook`), and the
+/// limited tasks `t.refused` (REFUSE, one place), `t.waits` (WAIT, one place)
+/// and `t.keyed` (keyed by an input field).
+pub(super) async fn harness() -> GraphTestHarness {
+    let mut h = GraphTestHarness::new(harness_config()).await;
+    for name in ["wf.with_hooks", "wf.plain", "wf.timed"] {
+        h.register_builder(name, 1, |_| {
+            Ok(one_task_graph(GraphTaskNodeSpec::new("t.a")))
+        });
+    }
+    h
+}
+
+/// The definitions of [`harness`].
+pub(super) fn harness_config() -> HarnessConfig {
+    HarnessConfig::default()
         .with_task("t.hook", None)
         .with_task(
             "t.refused",
@@ -92,6 +105,14 @@ async fn harness() -> GraphTestHarness {
                 scope: RunLimitScope::WholeLimit,
             }),
         )
+        .with_task(
+            "t.keyed",
+            Some(RunLimitBinding {
+                limit_name: "hooks.keyed".to_owned(),
+                scope: RunLimitScope::InputField,
+            }),
+        )
+        .with_run_limit(limit("hooks.keyed", RunLimitWhenFull::Wait))
         .with_run_limit(limit("hooks.refuse", RunLimitWhenFull::Refuse))
         .with_run_limit(limit("hooks.wait", RunLimitWhenFull::Wait))
         .with_database_step_task("db.write")
@@ -114,17 +135,10 @@ async fn harness() -> GraphTestHarness {
             form: WorkflowForm::DurableFunction,
             ..WorkflowSpecConfig::graph("dur.with_hooks").with_run_hook(task_target("t.hook", None))
         })
-        .observing_all_definitions();
-    let mut h = GraphTestHarness::new(cfg).await;
-    for name in ["wf.with_hooks", "wf.plain", "wf.timed"] {
-        h.register_builder(name, 1, |_| {
-            Ok(one_task_graph(GraphTaskNodeSpec::new("t.a")))
-        });
-    }
-    h
+        .observing_all_definitions()
 }
 
-fn limit(name: &str, when_full: RunLimitWhenFull) -> RunLimitDeclaration {
+pub(super) fn limit(name: &str, when_full: RunLimitWhenFull) -> RunLimitDeclaration {
     RunLimitDeclaration {
         name: name.to_owned(),
         initial_max_open: 1,
@@ -133,14 +147,14 @@ fn limit(name: &str, when_full: RunLimitWhenFull) -> RunLimitDeclaration {
     }
 }
 
-fn one_task_graph(node: GraphTaskNodeSpec) -> GraphBlueprint {
+pub(super) fn one_task_graph(node: GraphTaskNodeSpec) -> GraphBlueprint {
     GraphBlueprint {
         nodes: vec![GraphNodeSpec::task(0, "only", node, vec![])],
         end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
     }
 }
 
-fn at(h: &GraphTestHarness, run: Uuid) -> WorkflowRunLocation {
+pub(super) fn at(h: &GraphTestHarness, run: Uuid) -> WorkflowRunLocation {
     WorkflowRunLocation {
         workflow_run_id: run,
         retention_class_id: h.workflow_class_id,
@@ -168,7 +182,7 @@ async fn step_hook_target(h: &GraphTestHarness, spec: &HookTargetSpec) -> HookTa
 }
 
 /// Runs the one-task graph `run` to its end: build, the task, the end.
-async fn run_one_task_graph(h: &GraphTestHarness) {
+pub(super) async fn run_one_task_graph(h: &GraphTestHarness) {
     let _built = h.pump_one_wake_up(None).await.expect("build wake-up");
     let running = h.claim_and_begin_one_task().await.expect("step task");
     h.finish_running_attempt(&running, TaskHandlerOutcome::Completed(b"7".to_vec()), None)
@@ -177,7 +191,7 @@ async fn run_one_task_graph(h: &GraphTestHarness) {
 }
 
 /// The hook task runs of `owner`: (origin, step, index, deadline scope, input).
-async fn hook_task_runs(
+pub(super) async fn hook_task_runs(
     h: &GraphTestHarness,
     owner: Uuid,
 ) -> Vec<(i16, Option<i32>, i16, Option<i16>, Vec<u8>)> {
@@ -196,7 +210,7 @@ async fn hook_task_runs(
 }
 
 /// The hook workflow runs of `owner`: (depth, root, step, index).
-async fn hook_workflow_runs(
+pub(super) async fn hook_workflow_runs(
     h: &GraphTestHarness,
     owner: Uuid,
 ) -> Vec<(i16, Uuid, Option<i32>, i16)> {
@@ -231,7 +245,11 @@ async fn not_started_events(h: &GraphTestHarness, owner: Uuid) -> Vec<(Option<i3
         .collect()
 }
 
-async fn read(h: &GraphTestHarness, run: Uuid, subject: EndHooksSubject) -> EndHooksRead {
+pub(super) async fn read(
+    h: &GraphTestHarness,
+    run: Uuid,
+    subject: EndHooksSubject,
+) -> EndHooksRead {
     read_end_hooks(&h.pool, StatementLog::Off, at(h, run), &subject)
         .await
         .expect("end hooks read")
@@ -368,7 +386,9 @@ async fn a_graph_step_end_starts_its_step_hooks_once_and_end_hooks_reads_the_ste
     h.teardown().await;
 }
 
-async fn begin_durable(h: &GraphTestHarness) -> crate::workflow_engine::wake_up::BegunWakeUp {
+pub(super) async fn begin_durable(
+    h: &GraphTestHarness,
+) -> crate::workflow_engine::wake_up::BegunWakeUp {
     let request = ClaimWakeUpsRequest {
         worker_id: h.ids.worker_id,
         routes: h.all_wake_up_routes(),
@@ -406,14 +426,14 @@ async fn begin_durable(h: &GraphTestHarness) -> crate::workflow_engine::wake_up:
 }
 
 /// Gives a body closure the signature that a durable wake-up takes.
-fn durable_body<F>(body: F) -> F
+pub(super) fn durable_body<F>(body: F) -> F
 where
     F: for<'a> FnOnce(&'a mut DurableContext) -> BodyFuture<'a>,
 {
     body
 }
 
-fn hooked_step_body(
+pub(super) fn hooked_step_body(
     hooks: Vec<HookTargetSpec>,
 ) -> impl for<'a> FnOnce(&'a mut DurableContext) -> BodyFuture<'a> {
     move |ctx: &mut DurableContext| -> BodyFuture<'_> {
@@ -999,12 +1019,12 @@ fn child_start_body() -> impl for<'a> FnOnce(&'a mut DurableContext) -> BodyFutu
 
 /// One `horsies_hook_targets` row: (id, key (kind, task name id, version id,
 /// deadline kind, deadline in µs)).
-type TargetRow = (
+pub(super) type TargetRow = (
     i32,
     (i16, Option<i32>, Option<i32>, Option<i16>, Option<i64>),
 );
 
-async fn hook_target_rows(h: &GraphTestHarness) -> Vec<TargetRow> {
+pub(super) async fn hook_target_rows(h: &GraphTestHarness) -> Vec<TargetRow> {
     let client = crate::test_support::connect(h.db.url()).await;
     client
         .query(
@@ -1035,7 +1055,7 @@ async fn hook_target_sequence_value(h: &GraphTestHarness) -> i64 {
 }
 
 /// (state, quarantine reason) of `run`.
-async fn run_state_and_reason(h: &GraphTestHarness, run: Uuid) -> (i16, Option<i16>) {
+pub(super) async fn run_state_and_reason(h: &GraphTestHarness, run: Uuid) -> (i16, Option<i16>) {
     let client = crate::test_support::connect(h.db.url()).await;
     let row = client
         .query_one(
@@ -1048,7 +1068,7 @@ async fn run_state_and_reason(h: &GraphTestHarness, run: Uuid) -> (i16, Option<i
 }
 
 /// The steps of `run`.
-async fn step_count(h: &GraphTestHarness, run: Uuid) -> i64 {
+pub(super) async fn step_count(h: &GraphTestHarness, run: Uuid) -> i64 {
     let client = crate::test_support::connect(h.db.url()).await;
     client
         .query_one(
@@ -1234,7 +1254,7 @@ async fn a_database_step_end_starts_its_step_hooks_in_its_own_transaction() {
 }
 
 #[tokio::test]
-async fn a_root_start_with_no_deadline_takes_the_version_run_deadline_and_a_named_deadline_only_makes_it_earlier(
+async fn a_root_start_with_no_deadline_takes_the_version_run_deadline_and_a_named_deadline_replaces_it_earlier_or_later(
 ) {
     let h = harness().await;
     let root = h.start_graph("wf.timed", 1, b"{}").await;
@@ -1265,7 +1285,7 @@ async fn a_root_start_with_no_deadline_takes_the_version_run_deadline_and_a_name
     later.deadline = WorkflowStartDeadline::AfterDue(Duration::from_secs(7200));
     let prepared =
         prepare_workflow_start(&later, &PrepareWorkflowStartConfig::default()).expect("prepare");
-    let capped = match start_workflow(
+    let extended = match start_workflow(
         &h.pool,
         StatementLog::Off,
         None,
@@ -1282,9 +1302,9 @@ async fn a_root_start_with_no_deadline_takes_the_version_run_deadline_and_a_name
         other => panic!("expected a start, got {other:?}"),
     };
     assert_eq!(
-        run_deadline_seconds(&h, capped).await,
-        Some(3600.0),
-        "a start can only make the deadline earlier"
+        run_deadline_seconds(&h, extended).await,
+        Some(7200.0),
+        "a named deadline later than the version's is the run's deadline"
     );
     let plain = h.start_graph("wf.plain", 1, b"{}").await;
     assert_eq!(run_deadline_seconds(&h, plain).await, None);

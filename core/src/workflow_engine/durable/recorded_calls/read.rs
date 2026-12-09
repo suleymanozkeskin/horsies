@@ -348,12 +348,10 @@ fn published_read(read: MemberFactRead) -> Result<RecordedRead, DurableBodyError
             | ObservedFact::TaskEnded { .. }
             | ObservedFact::TaskPublished { .. },
         )
-        | MemberFactRead::Refused(ChangeMemberRefusal::WaitTargetRunsInsideWakeUp)) => {
-            Err(BrokerError::HistoryReadContract(format!(
-                "a published value read of a workflow run answered {other:?}"
-            ))
-            .into())
-        }
+        | MemberFactRead::Refused(ChangeMemberRefusal::WaitTargetRunsInsideWakeUp)) => panic!(
+            "a published value read of a workflow run answered {other:?}, which that read never \
+             answers"
+        ),
     }
 }
 

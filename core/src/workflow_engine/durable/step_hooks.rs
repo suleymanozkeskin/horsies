@@ -19,7 +19,7 @@ use crate::broker::core_rows::{query_unnamed_in, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::registries::HookTargetSpec;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::QuarantineReason;
+use crate::catalog::{DeployCode, QuarantineReason};
 use crate::db::{CorePool, ParameterType, Transaction, WorkDeadline};
 use crate::workflow_engine::durable::replay::RecordedStepRow;
 use crate::workflow_engine::durable::{DurableBodyError, DurableStepKind, DurableStepState};
@@ -42,9 +42,12 @@ pub(crate) struct StepCall<'a> {
 /// first use. Runs before the step's transaction.
 ///
 /// Errors: a target whose task or workflow version is not registered
-/// quarantines the run with `END_HOOK_TARGET_NOT_IN_DEFINITIONS` (no step is
-/// written, so the next wake-up after an unblock makes the call again); a
-/// declaration that cannot be stored is an invalid call; a failed statement.
+/// quarantines the run with `END_HOOK_TARGET_NOT_IN_DEFINITIONS`; new targets
+/// that would pass the maximum of target rows quarantine it with
+/// `STEP_START_DEPLOYMENT_PROBLEM` and the cause
+/// `END_HOOK_TARGET_MAXIMUM_REACHED` (in both, no step is written, so the next
+/// wake-up after an unblock makes the call again); a declaration that cannot
+/// be stored is an invalid call; a failed statement.
 pub(crate) async fn resolve_step_end_hooks(
     pool: &CorePool,
     cache: &HookTargetCache,
@@ -56,6 +59,15 @@ pub(crate) async fn resolve_step_end_hooks(
     match resolve_end_hook_targets(pool, cache, log, declared, deadline).await {
         Ok(hooks) => Ok(hooks),
         Err(ResolveEndHooksError::Database(cause)) => Err(DurableBodyError::Broker(cause)),
+        Err(ResolveEndHooksError::MaximumReached(reached)) => Err(DurableBodyError::Quarantine {
+            reason: QuarantineReason::StepStartDeploymentProblem,
+            detail: format!(
+                "step {}: {}: {}: {reached}",
+                step.step_seq,
+                step.call,
+                DeployCode::EndHookTargetMaximumReached.as_str()
+            ),
+        }),
         Err(ResolveEndHooksError::Refused(refusal)) => {
             let detail = format!("step {}: {}: {refusal}", step.step_seq, step.call);
             match refusal {
@@ -67,7 +79,8 @@ pub(crate) async fn resolve_step_end_hooks(
                 }
                 EndHookDeclarationRefusal::TooManyHooks { .. }
                 | EndHookDeclarationRefusal::InvalidDeadline { .. }
-                | EndHookDeclarationRefusal::TaskTargetNotQueued { .. } => {
+                | EndHookDeclarationRefusal::TaskTargetNotQueued { .. }
+                | EndHookDeclarationRefusal::TargetRunLimitKeyedByInputField { .. } => {
                     Err(DurableBodyError::InvalidCall(detail))
                 }
             }
@@ -156,10 +169,10 @@ pub(crate) async fn read_step_hook_plan_in(
     deadline: WorkDeadline,
 ) -> Result<StepHookPlan, BrokerError> {
     let Some(owner) = read_hook_owner_in(tx, log, run, deadline).await? else {
-        return Err(BrokerError::HistoryReadContract(format!(
-            "durable run {} has no row while its steps end",
+        panic!(
+            "durable run {} has no row while its steps end under its row lock",
             run.workflow_run_id
-        )));
+        );
     };
     let lists = read_hook_lists_in(tx, log, steps_leaf, run, open, deadline).await?;
     StepHookPlan::read_in(tx, log, owner, lists, deadline).await
@@ -200,12 +213,16 @@ async fn read_hook_lists_in(
     for row in &rows {
         let seq: i32 = row
             .try_get("step_seq")
-            .map_err(|cause| defect(&cause.to_string()))?;
+            .unwrap_or_else(|cause| defect(&cause.to_string()));
         let stored: Option<Vec<i32>> = row
             .try_get("hook_target_ids")
-            .map_err(|cause| defect(&cause.to_string()))?;
-        let declared = DeclaredEndHooks::from_stored(stored)
-            .map_err(|cause| defect(&format!("step {seq}: {cause}")))?;
+            .unwrap_or_else(|cause| defect(&cause.to_string()));
+        let shown = stored.clone();
+        let declared = DeclaredEndHooks::from_stored(stored).unwrap_or_else(|cause| {
+            defect(&format!(
+                "step {seq}: stored list {shown:?}: {cause}, outside its CHECK"
+            ))
+        });
         match declared {
             DeclaredEndHooks::NoHooks => {}
             DeclaredEndHooks::Listed(list) => {
@@ -216,6 +233,7 @@ async fn read_hook_lists_in(
     Ok(lists)
 }
 
-fn defect(cause: &str) -> BrokerError {
-    BrokerError::HistoryReadContract(format!("durable step hook lists: {cause}"))
+/// A step hook list row that breaks its statement or its CHECK: fails loud.
+fn defect(cause: &str) -> ! {
+    panic!("durable step hook lists: {cause}")
 }

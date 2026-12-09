@@ -18,10 +18,10 @@ use crate::broker::partition_maintenance::ensure_partition_coverage;
 use crate::broker::pools::core_pool_for_test_url;
 use crate::broker::registries::{
     register_worker, ClusterSettingsDeclaration, ExecutionMode, HookTargetSpec, QueueDeclaration,
-    RegisteredIds, RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
-    RunLimitBinding, RunLimitDeclaration, SignalDeclaration, TaskDeclaration, TaskKind,
-    TaskOptionsSpec, WaitTarget, WorkerIdentity, WorkflowDeclaration, WorkflowForm,
-    WorkflowVersionDeclaration,
+    RegisteredIds, RegistrationError, RegistrationRequest, RetentionClassDeclaration,
+    RetentionFamily, RetentionKind, RunLimitBinding, RunLimitDeclaration, SignalDeclaration,
+    TaskDeclaration, TaskKind, TaskOptionsSpec, WaitTarget, WorkerIdentity, WorkflowDeclaration,
+    WorkflowForm, WorkflowVersionDeclaration,
 };
 use crate::broker::terminalization::{
     end_task_run_batch, EndBatchOptions, EndTaskRunItem, EndTaskRunKind, EndTaskRunRetry,
@@ -383,135 +383,146 @@ pub(crate) struct GraphTestHarness {
     pub(crate) wake_up_options: GraphWakeUpOptions,
 }
 
+/// The registration request of a harness configuration, with its workflow
+/// and task retention classes.
+fn registration_request(
+    cfg: HarnessConfig,
+) -> (
+    RegistrationRequest,
+    RetentionClassDeclaration,
+    RetentionClassDeclaration,
+) {
+    let wf_rc = RetentionClassDeclaration {
+        family: RetentionFamily::Workflow,
+        kind: RetentionKind::Period { days: 14 },
+    };
+    let task_rc = RetentionClassDeclaration {
+        family: RetentionFamily::Task,
+        kind: RetentionKind::Period { days: 14 },
+    };
+
+    let mut error_codes: Vec<String> = BuiltInCode::ALL
+        .iter()
+        .map(|c| c.as_str().to_owned())
+        .collect();
+    for c in CancelCause::ALL {
+        let s = c.as_str().to_owned();
+        if !error_codes.contains(&s) {
+            error_codes.push(s);
+        }
+    }
+    for c in cfg.error_codes {
+        if !error_codes.contains(&c) {
+            error_codes.push(c);
+        }
+    }
+
+    let mut tasks: Vec<TaskDeclaration> = cfg
+        .tasks
+        .into_iter()
+        .map(|(name, run_limit)| TaskDeclaration {
+            name,
+            kind: TaskKind::Queued,
+            queue_name: Some("default".to_owned()),
+            execution_mode: Some(ExecutionMode::SharedAsync),
+            options: TaskOptionsSpec::from_encoded(b"{}".to_vec()),
+            run_limit,
+            published_value_names: Vec::new(),
+        })
+        .collect();
+    tasks.extend(
+        cfg.database_step_tasks
+            .into_iter()
+            .map(|name| TaskDeclaration {
+                name,
+                kind: TaskKind::DatabaseStep,
+                queue_name: None,
+                execution_mode: None,
+                options: TaskOptionsSpec::from_encoded(b"{}".to_vec()),
+                run_limit: None,
+                published_value_names: Vec::new(),
+            }),
+    );
+
+    // Deduplicate WorkflowDeclaration by name while collecting versions.
+    let mut wf_decls: Vec<WorkflowDeclaration> = Vec::new();
+    let mut seen_wf: HashMap<String, usize> = HashMap::new();
+    let mut ver_decls: Vec<WorkflowVersionDeclaration> = Vec::new();
+    for wf in cfg.workflows {
+        if let Some(&idx) = seen_wf.get(&wf.name) {
+            for s in wf.signals {
+                if !wf_decls[idx].signals.iter().any(|x| x.name == s.name) {
+                    wf_decls[idx].signals.push(s);
+                }
+            }
+            for p in wf.published_value_names {
+                if !wf_decls[idx].published_value_names.contains(&p) {
+                    wf_decls[idx].published_value_names.push(p);
+                }
+            }
+        } else {
+            seen_wf.insert(wf.name.clone(), wf_decls.len());
+            wf_decls.push(WorkflowDeclaration {
+                name: wf.name.clone(),
+                form: wf.form,
+                signals: wf.signals,
+                published_value_names: wf.published_value_names,
+            });
+        }
+        ver_decls.push(WorkflowVersionDeclaration {
+            workflow_name: wf.name,
+            version: wf.version,
+            wake_up_queue: "default".to_owned(),
+            wake_up_priority: 50,
+            execution_mode: ExecutionMode::SharedAsync,
+            run_limit: wf.run_limit,
+            run_deadline: wf.run_deadline,
+            run_hooks: wf.run_hooks,
+            step_definitions: Vec::new(),
+            observed_definitions: wf.observed_definitions,
+            sent_definitions: Vec::new(),
+        });
+    }
+
+    let req = RegistrationRequest {
+        worker: WorkerIdentity {
+            pid: 4242,
+            hostname: "graph-port-host".to_owned(),
+            process_name: "graph-port-worker".to_owned(),
+            capabilities: vec![1],
+        },
+        prefetch_buffer: 0,
+        retention_classes: vec![wf_rc, task_rc],
+        error_codes,
+        queues: vec![QueueDeclaration {
+            name: "default".to_owned(),
+            priority: 50,
+            permit_limit: None,
+            stripe_count: None,
+        }],
+        run_limits: cfg.run_limits,
+        tasks,
+        workflows: wf_decls,
+        workflow_versions: ver_decls,
+        code_schedules: Vec::new(),
+        cluster_settings: ClusterSettingsDeclaration {
+            stored_value_limit: 8_388_608,
+            cluster_cap: None,
+            cluster_cap_stripes: None,
+            worker_snapshot_days: 7,
+            incident_record_days: 30,
+            request_record_days: 1,
+            batches_at_once: 4,
+        },
+    };
+    (req, wf_rc, task_rc)
+}
+
 impl GraphTestHarness {
     pub(crate) async fn new(cfg: HarnessConfig) -> Self {
         let db = TestDatabase::create().await;
         let mut reg_client = crate::test_support::connect(db.url()).await;
-
-        let wf_rc = RetentionClassDeclaration {
-            family: RetentionFamily::Workflow,
-            kind: RetentionKind::Period { days: 14 },
-        };
-        let task_rc = RetentionClassDeclaration {
-            family: RetentionFamily::Task,
-            kind: RetentionKind::Period { days: 14 },
-        };
-
-        let mut error_codes: Vec<String> = BuiltInCode::ALL
-            .iter()
-            .map(|c| c.as_str().to_owned())
-            .collect();
-        for c in CancelCause::ALL {
-            let s = c.as_str().to_owned();
-            if !error_codes.contains(&s) {
-                error_codes.push(s);
-            }
-        }
-        for c in cfg.error_codes {
-            if !error_codes.contains(&c) {
-                error_codes.push(c);
-            }
-        }
-
-        let mut tasks: Vec<TaskDeclaration> = cfg
-            .tasks
-            .into_iter()
-            .map(|(name, run_limit)| TaskDeclaration {
-                name,
-                kind: TaskKind::Queued,
-                queue_name: Some("default".to_owned()),
-                execution_mode: Some(ExecutionMode::SharedAsync),
-                options: TaskOptionsSpec::from_encoded(b"{}".to_vec()),
-                run_limit,
-                published_value_names: Vec::new(),
-            })
-            .collect();
-        tasks.extend(
-            cfg.database_step_tasks
-                .into_iter()
-                .map(|name| TaskDeclaration {
-                    name,
-                    kind: TaskKind::DatabaseStep,
-                    queue_name: None,
-                    execution_mode: None,
-                    options: TaskOptionsSpec::from_encoded(b"{}".to_vec()),
-                    run_limit: None,
-                    published_value_names: Vec::new(),
-                }),
-        );
-
-        // Deduplicate WorkflowDeclaration by name while collecting versions.
-        let mut wf_decls: Vec<WorkflowDeclaration> = Vec::new();
-        let mut seen_wf: HashMap<String, usize> = HashMap::new();
-        let mut ver_decls: Vec<WorkflowVersionDeclaration> = Vec::new();
-        for wf in cfg.workflows {
-            if let Some(&idx) = seen_wf.get(&wf.name) {
-                for s in wf.signals {
-                    if !wf_decls[idx].signals.iter().any(|x| x.name == s.name) {
-                        wf_decls[idx].signals.push(s);
-                    }
-                }
-                for p in wf.published_value_names {
-                    if !wf_decls[idx].published_value_names.contains(&p) {
-                        wf_decls[idx].published_value_names.push(p);
-                    }
-                }
-            } else {
-                seen_wf.insert(wf.name.clone(), wf_decls.len());
-                wf_decls.push(WorkflowDeclaration {
-                    name: wf.name.clone(),
-                    form: wf.form,
-                    signals: wf.signals,
-                    published_value_names: wf.published_value_names,
-                });
-            }
-            ver_decls.push(WorkflowVersionDeclaration {
-                workflow_name: wf.name,
-                version: wf.version,
-                wake_up_queue: "default".to_owned(),
-                wake_up_priority: 50,
-                execution_mode: ExecutionMode::SharedAsync,
-                run_limit: wf.run_limit,
-                run_deadline: wf.run_deadline,
-                run_hooks: wf.run_hooks,
-                step_definitions: Vec::new(),
-                observed_definitions: wf.observed_definitions,
-                sent_definitions: Vec::new(),
-            });
-        }
-
-        let req = RegistrationRequest {
-            worker: WorkerIdentity {
-                pid: 4242,
-                hostname: "graph-port-host".to_owned(),
-                process_name: "graph-port-worker".to_owned(),
-                capabilities: vec![1],
-            },
-            prefetch_buffer: 0,
-            retention_classes: vec![wf_rc, task_rc],
-            error_codes,
-            queues: vec![QueueDeclaration {
-                name: "default".to_owned(),
-                priority: 50,
-                permit_limit: None,
-                stripe_count: None,
-            }],
-            run_limits: cfg.run_limits,
-            tasks,
-            workflows: wf_decls,
-            workflow_versions: ver_decls,
-            code_schedules: Vec::new(),
-            cluster_settings: ClusterSettingsDeclaration {
-                stored_value_limit: 8_388_608,
-                cluster_cap: None,
-                cluster_cap_stripes: None,
-                worker_snapshot_days: 7,
-                incident_record_days: 30,
-                request_record_days: 1,
-                batches_at_once: 4,
-            },
-        };
-
+        let (req, wf_rc, task_rc) = registration_request(cfg);
         let ids = register_worker(&mut reg_client, &req)
             .await
             .expect("register_worker failed");
@@ -552,6 +563,17 @@ impl GraphTestHarness {
             task_handlers,
             wake_up_options: GraphWakeUpOptions::default(),
         }
+    }
+
+    /// Registers one more worker with the definitions of `cfg` on this
+    /// harness's database.
+    pub(crate) async fn register(
+        &self,
+        cfg: HarnessConfig,
+    ) -> Result<RegisteredIds, RegistrationError> {
+        let mut client = crate::test_support::connect(self.db.url()).await;
+        let (req, _, _) = registration_request(cfg);
+        register_worker(&mut client, &req).await
     }
 
     pub(crate) async fn default_harness() -> Self {

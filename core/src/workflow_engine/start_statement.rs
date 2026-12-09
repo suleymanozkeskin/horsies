@@ -714,19 +714,17 @@ enum TimingDeadline {
     OfVersion,
 }
 
-/// The deadline of a started run: the version's run deadline after the due
-/// time, or the earlier of it and the start's own (a start can only make the
-/// deadline earlier).
+/// The deadline of a started run: the start's own deadline when it names one,
+/// earlier or later than the version's; otherwise the version's run deadline
+/// after the due time (or none).
 fn run_deadline_of(
     start: TimingDeadline,
     version: WorkflowRunDeadline,
     due_at: DateTime<Utc>,
 ) -> Option<DateTime<Utc>> {
-    let of_version = version.instant_after(due_at);
-    match (start, of_version) {
-        (TimingDeadline::OfVersion, _) => of_version,
-        (TimingDeadline::At(instant), None) => Some(instant),
-        (TimingDeadline::At(instant), Some(version_instant)) => Some(instant.min(version_instant)),
+    match start {
+        TimingDeadline::At(instant) => Some(instant),
+        TimingDeadline::OfVersion => version.instant_after(due_at),
     }
 }
 

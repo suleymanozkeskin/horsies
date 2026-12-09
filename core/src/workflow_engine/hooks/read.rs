@@ -127,13 +127,16 @@ async fn read_in(
             classify_absent_run_in(tx, log, absent(run), LeafPresence::Present, deadline).await?;
         return Ok(EndHooksRead::Absent(reason));
     };
-    let version = one(query_in(
-        tx,
-        log,
-        &READ_VERSION_FACTS.bind().value(&row.version_id).finish(),
-        deadline,
-    )
-    .await?)?;
+    let version = version_row(
+        query_in(
+            tx,
+            log,
+            &READ_VERSION_FACTS.bind().value(&row.version_id).finish(),
+            deadline,
+        )
+        .await?,
+        row.version_id,
+    );
     let owner = HookOwnerRun {
         run,
         root_workflow_run_id: row.root,
@@ -144,7 +147,7 @@ async fn read_in(
         EndHooksSubject::Run => {
             let stored: Option<Vec<i32>> =
                 column(&version, &READ_VERSION_FACTS, "hook_target_ids")?;
-            SubjectHooks::Ended(HookSubject::RunEnd, declared(stored)?).unless_open(row.ended)
+            SubjectHooks::Ended(HookSubject::RunEnd, declared(stored)).unless_open(row.ended)
         }
         EndHooksSubject::Step(selector) => {
             step_hooks_in(tx, log, &leaves, run, &row, selector, deadline).await?
@@ -179,14 +182,18 @@ impl SubjectHooks {
     }
 }
 
-fn declared(stored: Option<Vec<i32>>) -> Result<DeclaredEndHooks, BrokerError> {
+/// The hooks of a stored `hook_target_ids` column, which its CHECK keeps at 1
+/// to `HOOKS_PER_SUBJECT_MAXIMUM` ids from the target id sequence.
+fn declared(stored: Option<Vec<i32>>) -> DeclaredEndHooks {
+    let shown = stored.clone();
     DeclaredEndHooks::from_stored(stored)
-        .map_err(|cause| BrokerError::HistoryReadContract(format!("stored hook list: {cause}")))
+        .unwrap_or_else(|cause| panic!("stored hook list {shown:?}: {cause}, outside its CHECK"))
 }
 
-fn one(rows: Vec<Row>) -> Result<Row, BrokerError> {
-    first_row(rows).ok_or_else(|| {
-        BrokerError::HistoryReadContract("end hooks read: the version row is missing".to_owned())
+/// The row of a run's version, which the run's foreign key keeps.
+fn version_row(rows: Vec<Row>, version_id: i32) -> Row {
+    first_row(rows).unwrap_or_else(|| {
+        panic!("end hooks read: workflow version {version_id} of a run has no row")
     })
 }
 
@@ -216,22 +223,24 @@ async fn read_run_row_in(
     let Some(row) = first_row(rows) else {
         return Ok(None);
     };
-    let get = |name: &'static str| {
-        BrokerError::HistoryReadContract(format!("end hooks read: run row column {name}"))
-    };
     Ok(Some(RunRow {
-        root: row
-            .try_get("root_workflow_run_id")
-            .map_err(|_| get("root_workflow_run_id"))?,
-        depth: row.try_get("depth").map_err(|_| get("depth"))?,
-        version_id: row
-            .try_get("workflow_version_id")
-            .map_err(|_| get("workflow_version_id"))?,
-        form: row.try_get("form").map_err(|_| get("form"))?,
-        build_stage: row.try_get("build_stage").map_err(|_| get("build_stage"))?,
-        shape_id: row.try_get("shape_id").map_err(|_| get("shape_id"))?,
-        ended: row.try_get("ended").map_err(|_| get("ended"))?,
+        root: run_column(&row, "root_workflow_run_id"),
+        depth: run_column(&row, "depth"),
+        version_id: run_column(&row, "workflow_version_id"),
+        form: run_column(&row, "form"),
+        build_stage: run_column(&row, "build_stage"),
+        shape_id: run_column(&row, "shape_id"),
+        ended: run_column(&row, "ended"),
     }))
+}
+
+/// One column of a row of this read: each statement names its type.
+fn run_column<'row, T: tokio_postgres::types::FromSql<'row>>(
+    row: &'row Row,
+    name: &'static str,
+) -> T {
+    row.try_get(name)
+        .unwrap_or_else(|cause| panic!("end hooks read: run row column {name}: {cause}"))
 }
 
 async fn step_hooks_in(
@@ -266,7 +275,7 @@ async fn step_hooks_in(
     };
     let hooks = match shape_hooks {
         Some(hooks) => hooks,
-        None => declared(stored)?,
+        None => declared(stored),
     };
     Ok(SubjectHooks::Ended(HookSubject::StepEnd { step_seq }, hooks).unless_open(ended))
 }
@@ -298,18 +307,21 @@ async fn graph_step_in(
     let Some(node) = node else {
         return Ok(StepLocated::Answer(EndHooksRead::StepNotInGraph));
     };
-    let ids = node
-        .hook_target_ids
+    let hooks = shape_node_hooks(node.step_seq, &node.hook_target_ids);
+    Ok(StepLocated::Graph(node.step_seq, hooks))
+}
+
+/// The hooks of a graph node: the build wrote its ids from a checked hook
+/// list.
+pub(crate) fn shape_node_hooks(step_seq: i32, stored: &[i32]) -> DeclaredEndHooks {
+    let ids = stored
         .iter()
         .map(|id| crate::workflow_engine::hooks::model::HookTargetId::new(*id))
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|cause| {
-            BrokerError::HistoryReadContract(format!("graph node hook list: {cause}"))
-        })?;
-    let hooks = DeclaredEndHooks::from_targets(ids).map_err(|cause| {
-        BrokerError::HistoryReadContract(format!("graph node hook list: {cause}"))
-    })?;
-    Ok(StepLocated::Graph(node.step_seq, hooks))
+        .and_then(DeclaredEndHooks::from_targets);
+    ids.unwrap_or_else(|cause| {
+        panic!("graph node of step {step_seq}: stored hook list {stored:?}: {cause}")
+    })
 }
 
 async fn read_step_row_in(
@@ -342,12 +354,8 @@ async fn read_step_row_in(
     let Some(row) = first_row(rows) else {
         return Ok(None);
     };
-    let ended: bool = row.try_get("ended").map_err(|cause| {
-        BrokerError::HistoryReadContract(format!("end hooks read: step state: {cause}"))
-    })?;
-    let stored: Option<Vec<i32>> = row.try_get("hook_target_ids").map_err(|cause| {
-        BrokerError::HistoryReadContract(format!("end hooks read: step hooks: {cause}"))
-    })?;
+    let ended: bool = run_column(&row, "ended");
+    let stored: Option<Vec<i32>> = run_column(&row, "hook_target_ids");
     Ok(Some((ended, stored)))
 }
 
@@ -364,19 +372,16 @@ async fn started_runs_in(
         DeclaredEndHooks::Listed(list) => list,
     };
     let targets: HookTargets = read_hook_targets_in(tx, log, list.targets(), deadline).await?;
-    let indexed = list
-        .indexed()
-        .map_err(|cause| BrokerError::HistoryReadContract(format!("hook list: {cause}")))?;
     let class = owner.run.retention_class_id;
     let mut runs = Vec::new();
-    for (index, target_id) in indexed {
-        let (run, probe) = match targets.get(target_id)? {
+    for (index, target_id) in list.indexed() {
+        let (run, probe) = match targets.get(target_id) {
             HookTarget::Task(_) => (
-                HookRun::Task(hook_task_run_id(owner, subject, index)?),
+                HookRun::Task(hook_task_run_id(owner, subject, index)),
                 &PROBE_TASK_RUN,
             ),
             HookTarget::Workflow(_) => (
-                HookRun::Workflow(hook_workflow_run_id(owner, subject, index)?),
+                HookRun::Workflow(hook_workflow_run_id(owner, subject, index)),
                 &PROBE_WORKFLOW_RUN,
             ),
         };

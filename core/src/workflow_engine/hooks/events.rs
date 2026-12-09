@@ -24,10 +24,11 @@ pub(crate) async fn write_hook_not_started_in(
 ) -> Result<(), BrokerError> {
     let owner = input.owner.run;
     let Some(leaves) = workflow_run_leaves_in(tx, log, owner, deadline).await? else {
-        return Err(BrokerError::HistoryReadContract(format!(
-            "end hook not started: workflow run {} has no leaf while its end is written",
+        panic!(
+            "end hook not started: workflow run {} has no leaf while this transaction writes its \
+             end",
             owner.workflow_run_id
-        )));
+        );
     };
     let sql = format!(
         "WITH ev AS ( \
@@ -80,11 +81,10 @@ pub(crate) async fn write_hook_not_started_in(
         deadline,
     )
     .await?;
-    if rows.is_empty() {
-        return Err(BrokerError::HistoryReadContract(format!(
-            "end hook not started: the event insert of run {} wrote no row",
-            owner.workflow_run_id
-        )));
-    }
+    assert!(
+        !rows.is_empty(),
+        "end hook not started: the event insert of run {} returned no row",
+        owner.workflow_run_id
+    );
     Ok(())
 }

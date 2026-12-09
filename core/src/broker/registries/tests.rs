@@ -268,8 +268,10 @@ async fn full_registration_round_trip_populates_every_registry_table() {
         task_name: "task.isolated".to_owned(),
         deadline: EndHookDeadline::AfterEnd(Duration::from_secs(60)),
     };
+    // A hook target's task has no run limit keyed by an input field: the
+    // registration refuses one (RUN_LIMIT_KEY_ON_END_HOOK_TARGET).
     let hook_task_no_deadline = HookTargetSpec::Task {
-        task_name: "task.shared_async".to_owned(),
+        task_name: "task.shared_thread".to_owned(),
         deadline: EndHookDeadline::NoDeadline,
     };
     let hook_wf_durable = HookTargetSpec::WorkflowVersion {

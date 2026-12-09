@@ -44,7 +44,7 @@ use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{
     AttemptEndedBy, BuiltInCode, EndingTaskPolicy, QuarantineReason, WorkflowEventKind,
 };
-use crate::catalog::{WorkflowRunState, WorkflowStateChangeCause};
+use crate::catalog::{WorkflowOrigin, WorkflowRunState, WorkflowStateChangeCause};
 use crate::core::defaults::{
     DEFAULT_MAX_STEPS_PER_SEGMENT, DEFAULT_STORED_VALUE_LIMIT_BYTES, LOCK_NS_LIMIT_KEY,
     LOCK_NS_WORKFLOW_RUN, MAX_STEPS_PER_SEGMENT_MAXIMUM, STOP_STEPS_MAXIMUM,
@@ -103,6 +103,7 @@ use crate::workflow_engine::graph_runtime::{
     GraphTimerTarget,
 };
 use crate::workflow_engine::hooks::model::DeclaredEndHooks;
+use crate::workflow_engine::hooks::resolve::resolve_end_hook_input_text;
 use crate::workflow_engine::hooks::run_end::{
     end_workflow_run_in, EndLimitLocks, EndingWakeUp, WorkflowRunEnd, WorkflowRunEndWrite,
 };
@@ -833,6 +834,9 @@ pub(super) struct DurableRunRow {
     pub(super) intended_end: Option<i16>,
     pub(super) ending_task_policy: Option<i16>,
     pub(super) depth: i16,
+    /// How the run started: a hook workflow run stores a reference to its
+    /// subject as its input.
+    pub(super) origin: WorkflowOrigin,
     pub(super) open_steps: i32,
     pub(super) failed_steps: i32,
     pub(super) next_ended_rank: i32,
@@ -1415,8 +1419,9 @@ impl DurableContext {
 
     /// The ids of the end hooks that the call of step `step_seq` declares;
     /// writes the rows of new targets first, outside the step's transaction.
-    /// A target that is not registered quarantines the run (no step is
-    /// written); a declaration that cannot be stored is an invalid call.
+    /// A target that is not registered, and new targets that would pass the
+    /// maximum of target rows, quarantine the run (no step is written); a
+    /// declaration that cannot be stored is an invalid call.
     async fn step_end_hooks(
         &self,
         step_seq: i32,
@@ -4378,14 +4383,7 @@ where
     }
 
     // Decode active-segment input bytes through ValueCodec.
-    let decoded_input = match decode_stored_bytes(
-        Some(options.codec.as_ref()),
-        &run.input,
-        &CodecContext {
-            root: run.root_workflow_run_id,
-            role: CodecRole::Input,
-        },
-    ) {
+    let decoded_input = match durable_run_input(&pool, log, &run, options.codec.as_ref()).await? {
         Ok(bytes) => bytes,
         Err(err) => {
             let reason = QuarantineReason::RecordUnreadable;
@@ -6515,9 +6513,10 @@ async fn finish_end_durable_run(
     notice_pump: Option<&Arc<OpenPools>>,
 ) -> Result<DurableTurnOutcome, BrokerError> {
     let Some(state) = WorkflowRunState::from_db_code(end_state) else {
-        return Err(BrokerError::HistoryReadContract(format!(
-            "durable run end with state code {end_state}"
-        )));
+        panic!(
+            "durable run {}: the engine ends it with state code {end_state}, which is no state",
+            begun.workflow_run_id
+        );
     };
     let end = WorkflowRunEnd {
         run: WorkflowRunLocation {
@@ -6659,7 +6658,7 @@ pub(super) async fn load_durable_run_row_in(
         "SELECT \
              id, root_workflow_run_id, parent_workflow_run_id, \
              workflow_version_id, pending_version_id, state, \
-             intended_end, ending_task_policy, depth, \
+             intended_end, ending_task_policy, depth, origin, \
              open_steps, failed_steps, next_ended_rank, \
              coalesce(segment, 1) AS segment, \
              coalesce(segment_first_seq, 0) AS segment_first_seq, \
@@ -6687,8 +6686,13 @@ pub(super) async fn load_durable_run_row_in(
     let Some(row) = rows.first() else {
         return Ok(None);
     };
+    let origin_code: i16 = get_col(row, "durable_load_run_row", "origin")?;
+    let Some(origin) = WorkflowOrigin::from_db_code(origin_code) else {
+        panic!("durable run {workflow_run_id} has origin {origin_code}, outside its CHECK");
+    };
     Ok(Some(DurableRunRow {
         id: get_col(row, "durable_load_run_row", "id")?,
+        origin,
         root_workflow_run_id: get_col(row, "durable_load_run_row", "root_workflow_run_id")?,
         parent_workflow_run_id: get_col(row, "durable_load_run_row", "parent_workflow_run_id")?,
         workflow_version_id: get_col(row, "durable_load_run_row", "workflow_version_id")?,
@@ -6712,6 +6716,37 @@ pub(super) async fn load_durable_run_row_in(
         result_or_error: get_col(row, "durable_load_run_row", "result_or_error")?,
         end_window_ends_at: get_col(row, "durable_load_run_row", "end_window_ends_at")?,
     }))
+}
+
+/// The input that the body of `run` receives: the stored input decoded with
+/// `codec`; for a hook workflow run (origin 6), the end hook input text that
+/// its stored reference resolves to, in a snapshot of its own (each wake-up
+/// resolves it again). Errors: a failed statement (outer); a value that cannot
+/// be read, with its cause (inner).
+async fn durable_run_input(
+    pool: &CorePool,
+    log: StatementLog,
+    run: &DurableRunRow,
+    codec: &dyn ValueCodec,
+) -> Result<Result<Vec<u8>, String>, BrokerError> {
+    match run.origin {
+        WorkflowOrigin::EndHook => {
+            let text = resolve_end_hook_input_text(pool, log, &run.input, Some(codec)).await?;
+            Ok(text.map_err(|cause| cause.to_string()))
+        }
+        WorkflowOrigin::CallerStart
+        | WorkflowOrigin::ScheduleFire
+        | WorkflowOrigin::ChildStart
+        | WorkflowOrigin::Rerun
+        | WorkflowOrigin::DurableStart => {
+            let context = CodecContext {
+                root: run.root_workflow_run_id,
+                role: CodecRole::Input,
+            };
+            Ok(decode_stored_bytes(Some(codec), &run.input, &context)
+                .map_err(|cause| cause.to_string()))
+        }
+    }
 }
 
 async fn load_active_segment_steps_in(

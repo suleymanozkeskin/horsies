@@ -17,6 +17,8 @@
 //! - [`read::read_end_hooks`]: the runs that a subject's hooks started.
 //! - [`resolve::resolve_end_hook_input_in`]: the subject's end that a hook
 //!   run's stored reference names.
+//! - [`input_text::end_hook_input_text`]: the input text that a host receives
+//!   for a hook run, built from that end.
 //! - [`cycle::find_end_hook_cycle`]: a cycle of hook edges among definitions.
 //! - [`target_ids::resolve_end_hook_targets`]: the ids of the targets that a
 //!   step declares, with the rows of new targets written on first use.
@@ -31,8 +33,15 @@
 )]
 
 pub mod cycle;
+#[cfg(test)]
+mod end_promise_tests;
 mod events;
+#[cfg(test)]
+mod host_input_tests;
 pub(crate) mod ids;
+pub mod input_text;
+#[cfg(test)]
+mod input_text_tests;
 pub mod model;
 #[cfg(test)]
 mod pure_tests;
@@ -48,6 +57,9 @@ pub(crate) mod targets;
 mod tests;
 
 pub use cycle::{find_end_hook_cycle, EndHookCycle, HookGraphEdge, HookGraphEdgeKind};
+pub use input_text::{
+    end_hook_input_text, EndHookInputTextError, EndHookInputValue, END_HOOK_INPUT_TEXT_VERSION,
+};
 pub use model::{
     DeclaredEndHooks, EndHookList, EndHookListError, HookIndex, HookNotStartedCause, HookOwnerRun,
     HookRun, HookStart, HookStartReport, HookSubject, HookTargetId,
@@ -58,4 +70,7 @@ pub use resolve::{
     resolve_end_hook_input, ResolveEndHookInputError, ResolvedEndHookInput, ResolvedEndRequest,
     ResolvedRunEnd, ResolvedStepEnd, ResolvedStepOutcome, ResolvedStepState, ResolvedStepWork,
 };
-pub use target_ids::{EndHookDeclarationRefusal, HookTargetCache, HOOK_TARGET_CACHE_ENTRIES};
+pub use target_ids::{
+    EndHookDeclarationRefusal, HookTargetCache, HookTargetMaximumReached,
+    HOOK_TARGET_CACHE_ENTRIES, HOOK_TARGET_ROWS_MAXIMUM,
+};

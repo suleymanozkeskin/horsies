@@ -129,13 +129,14 @@ pub(crate) struct HookTargets {
 }
 
 impl HookTargets {
-    /// The target of `id`. A list names only read targets, so a miss is a defect.
-    pub(crate) fn get(&self, id: HookTargetId) -> Result<&HookTarget, BrokerError> {
-        self.by_id.get(&id).ok_or_else(|| {
-            BrokerError::HistoryReadContract(format!(
+    /// The target of `id`. Every caller reads the targets of a list with the
+    /// list, so each id of the list is here.
+    pub(crate) fn get(&self, id: HookTargetId) -> &HookTarget {
+        self.by_id.get(&id).unwrap_or_else(|| {
+            panic!(
                 "end hook target {} was not read with its hook list",
                 id.get()
-            ))
+            )
         })
     }
 
@@ -172,8 +173,9 @@ impl HookTargets {
     }
 }
 
-/// Reads the targets of `ids`. A missing row is a defect: registration writes
-/// every target row and no path deletes one.
+/// Reads the targets of `ids`. Every id comes from a stored hook list, which
+/// holds only ids of written target rows, and no path deletes a target row;
+/// so a missing row fails loud.
 pub(crate) async fn read_hook_targets_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -197,41 +199,44 @@ pub(crate) async fn read_hook_targets_in(
         .iter()
         .find(|id| !by_id.keys().any(|found| found.get() == **id))
     {
-        return Err(BrokerError::HistoryReadContract(format!(
-            "end hook target {missing} has no registered row"
-        )));
+        panic!("end hook target {missing} of a stored hook list has no row");
     }
     Ok(HookTargets { by_id })
 }
 
 fn decode_target(row: &Row) -> Result<(HookTargetId, HookTarget), BrokerError> {
     let raw_id: i32 = column(row, &READ_HOOK_TARGETS, "hook_target_id")?;
-    let id = HookTargetId::new(raw_id).map_err(|cause| defect(raw_id, &cause.to_string()))?;
+    let id = HookTargetId::new(raw_id).unwrap_or_else(|cause| defect(raw_id, &cause.to_string()));
     let kind: i16 = column(row, &READ_HOOK_TARGETS, "kind")?;
     let target = match kind {
         1 => HookTarget::Task(decode_task_target(row, raw_id)?),
         2 => HookTarget::Workflow(decode_workflow_target(row, raw_id)?),
-        other => return Err(defect(raw_id, &format!("unknown target kind {other}"))),
+        other => defect(raw_id, &format!("target kind {other}, outside its CHECK")),
     };
     Ok((id, target))
 }
 
 fn decode_task_target(row: &Row, raw_id: i32) -> Result<TaskHookTarget, BrokerError> {
-    let missing = |what: &str| defect(raw_id, &format!("task target has no {what}"));
     let task_name_id: Option<i32> = column(row, &READ_HOOK_TARGETS, "task_name_id")?;
     let options_id: Option<i32> = column(row, &READ_HOOK_TARGETS, "options_id")?;
     let task_kind: Option<i16> = column(row, &READ_HOOK_TARGETS, "task_kind")?;
     let options: Option<Vec<u8>> = column(row, &READ_HOOK_TARGETS, "task_options")?;
     let route: Option<i32> = column(row, &READ_HOOK_TARGETS, "attempt_route_id")?;
     if task_kind != Some(1) {
-        return Err(defect(raw_id, "the task is not a queued task"));
+        defect(
+            raw_id,
+            &format!(
+                "the task of the target has kind {task_kind:?}, not a queued task: a registration \
+                 changed the kind of a task that a hook target names"
+            ),
+        );
     }
-    let options = options.ok_or_else(|| missing("stored options"))?;
+    let options = options.unwrap_or_else(|| missing(raw_id, "stored options"));
     Ok(TaskHookTarget {
-        task_name_id: task_name_id.ok_or_else(|| missing("task name"))?,
-        options_id: options_id.ok_or_else(|| missing("options id"))?,
-        attempt_route_id: route.ok_or_else(|| missing("attempt route"))?,
-        max_attempts: max_attempts_of(raw_id, &options)?,
+        task_name_id: task_name_id.unwrap_or_else(|| missing(raw_id, "task name")),
+        options_id: options_id.unwrap_or_else(|| missing(raw_id, "options id")),
+        attempt_route_id: route.unwrap_or_else(|| missing(raw_id, "attempt route")),
+        max_attempts: max_attempts_of(raw_id, &options),
         deadline: decode_deadline(row, raw_id)?,
         limit: decode_limit(
             row,
@@ -246,29 +251,28 @@ fn decode_task_target(row: &Row, raw_id: i32) -> Result<TaskHookTarget, BrokerEr
 }
 
 fn decode_workflow_target(row: &Row, raw_id: i32) -> Result<WorkflowHookTarget, BrokerError> {
-    let missing = |what: &str| defect(raw_id, &format!("workflow target has no {what}"));
     let version_id: Option<i32> = column(row, &READ_HOOK_TARGETS, "workflow_version_id")?;
     let version: Option<i16> = column(row, &READ_HOOK_TARGETS, "version")?;
     let name: Option<String> = column(row, &READ_HOOK_TARGETS, "workflow_name")?;
     let form: Option<i16> = column(row, &READ_HOOK_TARGETS, "form")?;
     let route: Option<i32> = column(row, &READ_HOOK_TARGETS, "wake_up_route_id")?;
     let priority: Option<i16> = column(row, &READ_HOOK_TARGETS, "wake_up_priority")?;
-    let form = WorkflowForm::from_i16(form.ok_or_else(|| missing("form"))?)
-        .map_err(|cause| defect(raw_id, &cause.to_string()))?;
+    let form = WorkflowForm::from_i16(form.unwrap_or_else(|| missing(raw_id, "form")))
+        .unwrap_or_else(|cause| defect(raw_id, &cause.to_string()));
     let deadline_kind: Option<i16> = column(row, &READ_HOOK_TARGETS, "run_deadline_kind")?;
     let deadline_micros: Option<i64> = column(row, &READ_HOOK_TARGETS, "run_deadline_micros")?;
     let run_deadline = WorkflowRunDeadline::from_stored(
-        deadline_kind.ok_or_else(|| missing("run deadline kind"))?,
+        deadline_kind.unwrap_or_else(|| missing(raw_id, "run deadline kind")),
         deadline_micros,
     )
-    .map_err(|cause| defect(raw_id, &cause.to_string()))?;
+    .unwrap_or_else(|cause| defect(raw_id, &cause.to_string()));
     Ok(WorkflowHookTarget {
-        workflow_version_id: version_id.ok_or_else(|| missing("version id"))?,
-        workflow_name: name.ok_or_else(|| missing("workflow name"))?,
-        version: version.ok_or_else(|| missing("version number"))?,
+        workflow_version_id: version_id.unwrap_or_else(|| missing(raw_id, "version id")),
+        workflow_name: name.unwrap_or_else(|| missing(raw_id, "workflow name")),
+        version: version.unwrap_or_else(|| missing(raw_id, "version number")),
         form,
-        wake_up_route_id: route.ok_or_else(|| missing("wake-up route"))?,
-        wake_up_priority: priority.ok_or_else(|| missing("wake-up priority"))?,
+        wake_up_route_id: route.unwrap_or_else(|| missing(raw_id, "wake-up route")),
+        wake_up_priority: priority.unwrap_or_else(|| missing(raw_id, "wake-up priority")),
         run_deadline,
         limit: decode_limit(
             row,
@@ -286,9 +290,13 @@ fn decode_deadline(row: &Row, raw_id: i32) -> Result<EndHookDeadline, BrokerErro
     let kind: Option<i16> = column(row, &READ_HOOK_TARGETS, "deadline_kind")?;
     let micros: Option<i64> = column(row, &READ_HOOK_TARGETS, "deadline_micros")?;
     let Some(kind) = kind else {
-        return Err(defect(raw_id, "task target has no deadline kind"));
+        defect(
+            raw_id,
+            "task target has no deadline kind, outside its CHECK",
+        );
     };
-    EndHookDeadline::from_stored(kind, micros).map_err(|cause| defect(raw_id, &cause.to_string()))
+    Ok(EndHookDeadline::from_stored(kind, micros)
+        .unwrap_or_else(|cause| defect(raw_id, &cause.to_string())))
 }
 
 fn decode_limit(
@@ -309,28 +317,31 @@ fn decode_limit(
         (Some(run_limit_id), Some(3), Some(_)) => {
             Ok(HookTargetLimit::PerCreatingRun { run_limit_id })
         }
-        (Some(_), Some(2), Some(_)) => Err(defect(
+        (Some(_), Some(2), Some(_)) => defect(
             raw_id,
-            "the target's run limit is keyed by an input field, which a hook target cannot take",
-        )),
-        (found_id, found_scope, _) => Err(defect(
+            "the target's run limit is keyed by an input field: the declaration of the target \
+             refuses it, and the limit of a definition never changes",
+        ),
+        (found_id, found_scope, _) => defect(
             raw_id,
-            &format!("run limit {found_id:?} with scope {found_scope:?}"),
-        )),
+            &format!("run limit {found_id:?} with scope {found_scope:?}, outside its CHECK"),
+        ),
     }
 }
 
-fn max_attempts_of(raw_id: i32, options: &[u8]) -> Result<i16, BrokerError> {
-    let text = std::str::from_utf8(options).map_err(|cause| {
+/// The attempts of the target's task: one plus the retries of its stored
+/// options, which the registration checked.
+fn max_attempts_of(raw_id: i32, options: &[u8]) -> i16 {
+    let text = std::str::from_utf8(options).unwrap_or_else(|cause| {
         defect(
             raw_id,
             &format!("stored task options are not UTF-8: {cause}"),
         )
-    })?;
+    });
     let retries = stored_max_retries(Some(text))
-        .map_err(|cause| defect(raw_id, &format!("stored task options: {cause}")))?;
+        .unwrap_or_else(|cause| defect(raw_id, &format!("stored task options: {cause}")));
     let attempts = i64::from(retries).saturating_add(1);
-    i16::try_from(attempts).map_err(|_| {
+    i16::try_from(attempts).unwrap_or_else(|_| {
         defect(
             raw_id,
             &format!("{attempts} attempts exceed the stored maximum"),
@@ -338,6 +349,13 @@ fn max_attempts_of(raw_id: i32, options: &[u8]) -> Result<i16, BrokerError> {
     })
 }
 
-fn defect(raw_id: i32, cause: &str) -> BrokerError {
-    BrokerError::HistoryReadContract(format!("end hook target {raw_id}: {cause}"))
+/// A target row that breaks what its registration wrote: fails loud with the
+/// target and the cause.
+fn defect(raw_id: i32, cause: &str) -> ! {
+    panic!("end hook target {raw_id}: {cause}")
+}
+
+/// A column that a target row of its kind always holds.
+fn missing<T>(raw_id: i32, what: &str) -> T {
+    defect(raw_id, &format!("the target row has no {what}"))
 }

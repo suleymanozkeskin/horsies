@@ -40,10 +40,13 @@ use crate::broker::pools::OpenPools;
 use crate::broker::registries::{ExecutionMode, WorkflowForm};
 use crate::catalog::WorkflowRunState;
 use crate::core::defaults::NO_BODY_RELEASE_DELAY_SECS;
+use crate::core::task::TaskRunOrigin;
 use crate::core::value_codec::{
     decode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError,
 };
 use crate::db::CorePool;
+use crate::workflow_engine::hooks::input_text::EndHookInputTextError;
+use crate::workflow_engine::hooks::resolve::resolve_end_hook_input_text;
 use crate::workflow_engine::wake_up::{
     begin_wake_up, release_wake_up_unhosted, BeginWakeUpOutcome, BeginWakeUpRequest,
 };
@@ -247,12 +250,10 @@ pub(crate) async fn run_claim_and_begin_pass(
             continue;
         };
 
-        let root_id = entry.workflow_run_id.unwrap_or(entry.task_run_id);
-        let ctx = CodecContext::new(CodecRole::Input, root_id);
-        let decoded_input = match decode_stored_bytes(codec, &input_row.input, &ctx) {
-            Ok(plain) => Some(plain),
-            Err(ValueCodecError::Erased(_)) => None,
-            Err(err) => {
+        let decoded_input = match claimed_input(pool, log, &entry, &input_row.input, codec).await? {
+            ClaimedInput::Decoded(plain) => Some(plain),
+            ClaimedInput::Erased => None,
+            ClaimedInput::NotDecoded(err) => {
                 tracing::warn!(
                     task_run_id = %entry.task_run_id,
                     error = %err,
@@ -372,6 +373,62 @@ pub(crate) async fn run_claim_and_begin_pass(
     }
 
     Ok(outcome)
+}
+
+/// The input of a claimed attempt, as its host receives it.
+enum ClaimedInput {
+    /// The plain input value; for a hook task run, its end hook input text.
+    Decoded(Vec<u8>),
+    /// The codec erased the input, or a value of a hook's subject: the input
+    /// can never be read.
+    Erased,
+    /// The codec cannot decode the input now; the cause, for the log.
+    NotDecoded(String),
+}
+
+/// The input of `entry` from its stored input. A hook task run (origins 5
+/// and 6) stores a reference to its subject: its input is the end hook input
+/// text that the reference resolves to, each value decoded with `codec`
+/// ([`crate::workflow_engine::hooks::input_text`]). Any other task run's input
+/// is its stored value decoded with `codec`. Reads only.
+async fn claimed_input(
+    pool: &CorePool,
+    log: StatementLog,
+    entry: &ClaimedAttempt,
+    stored: &[u8],
+    codec: Option<&dyn ValueCodec>,
+) -> Result<ClaimedInput, BrokerError> {
+    let Some(origin) = TaskRunOrigin::from_db_code(entry.origin) else {
+        panic!(
+            "claimed task run {} has origin {}, outside its CHECK",
+            entry.task_run_id, entry.origin
+        );
+    };
+    match origin {
+        TaskRunOrigin::StepHook | TaskRunOrigin::RunHook => {
+            let text = resolve_end_hook_input_text(pool, log, stored, codec).await?;
+            Ok(match text {
+                Ok(text) => ClaimedInput::Decoded(text),
+                Err(EndHookInputTextError::ValueErased { .. }) => ClaimedInput::Erased,
+                Err(cause @ EndHookInputTextError::ValueNotDecoded { .. }) => {
+                    ClaimedInput::NotDecoded(cause.to_string())
+                }
+            })
+        }
+        TaskRunOrigin::Send
+        | TaskRunOrigin::ScheduleFire
+        | TaskRunOrigin::Rerun
+        | TaskRunOrigin::WorkflowStep
+        | TaskRunOrigin::SentByDurableFunction => {
+            let root_id = entry.workflow_run_id.unwrap_or(entry.task_run_id);
+            let ctx = CodecContext::new(CodecRole::Input, root_id);
+            Ok(match decode_stored_bytes(codec, stored, &ctx) {
+                Ok(plain) => ClaimedInput::Decoded(plain),
+                Err(ValueCodecError::Erased(_)) => ClaimedInput::Erased,
+                Err(err) => ClaimedInput::NotDecoded(err.to_string()),
+            })
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
