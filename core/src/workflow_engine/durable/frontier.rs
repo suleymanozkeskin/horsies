@@ -6460,11 +6460,9 @@ async fn drive_ending_drain(
     }
 
     if remaining_open <= 0 {
-        let cause = match end_state {
-            7 => 8,
-            8 => 9,
-            _ => 10,
-        };
+        // The run went through its ending, whose event names the cause: the
+        // end event is 'ended'.
+        let cause = WorkflowStateChangeCause::Ended.to_db_code();
         return finish_end_durable_run(
             pool,
             log,

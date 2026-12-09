@@ -219,6 +219,9 @@ pub enum HookNotStartedCause {
     DepthLimitReached,
     /// A target whose `REFUSE` run limit had no free place for the key.
     RunLimitFull,
+    /// A task target whose task a later deploy made a database step task,
+    /// which runs only inside a wake-up.
+    TargetIsNotAQueuedTask,
 }
 
 impl HookNotStartedCause {
@@ -227,6 +230,7 @@ impl HookNotStartedCause {
         match self {
             Self::DepthLimitReached => 1,
             Self::RunLimitFull => 2,
+            Self::TargetIsNotAQueuedTask => 3,
         }
     }
 
@@ -235,6 +239,7 @@ impl HookNotStartedCause {
         match code {
             1 => Some(Self::DepthLimitReached),
             2 => Some(Self::RunLimitFull),
+            3 => Some(Self::TargetIsNotAQueuedTask),
             _ => None,
         }
     }

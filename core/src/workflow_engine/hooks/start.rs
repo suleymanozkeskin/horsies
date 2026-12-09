@@ -11,9 +11,9 @@
 //! its task run (origin 5 or 6) and its attempt entry; a workflow target gets
 //! its route pair, its workflow run (origin 6, one level deeper in the tree)
 //! and its first wake-up entry. A target whose run would pass the tree depth
-//! bound, or whose `REFUSE` limit has no free place, gets no run: the owner
-//! run gets the event 'end hook not started' with the cause, and the end goes
-//! on. A hook run that exists already (a repeated end) is checked for its
+//! bound, whose `REFUSE` limit has no free place, or whose task a later deploy
+//! made a database step task, gets no run: the owner run gets the event 'end
+//! hook not started' with the cause, and the end goes on. A hook run that exists already (a repeated end) is checked for its
 //! owner and left as it is. Nothing here locks, checks or wakes the owner run.
 //! It does not commit.
 
@@ -255,6 +255,11 @@ pub(crate) async fn start_end_hooks_in(
             }
             HookTarget::Workflow(target) => {
                 start_workflow_hook_in(tx, log, &input, index, target, deadline).await?
+            }
+            HookTarget::DatabaseStepTask => {
+                let cause = HookNotStartedCause::TargetIsNotAQueuedTask;
+                write_hook_not_started_in(tx, log, &input, index, cause, deadline).await?;
+                HookStart::NotStarted { index, cause }
             }
         };
         starts.push(start);

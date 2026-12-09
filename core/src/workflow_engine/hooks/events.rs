@@ -1,9 +1,10 @@
 //! The event 'end hook not started' of the owner run.
 //!
 //! Kind 10 of the workflow run events: `code` is the cause (1 the depth limit,
-//! 2 a full `REFUSE` run limit), `step_seq` the subject step (NULL for a run
-//! end), `data` the 1-based hook index as a big-endian `i16`. The insert
-//! writes its feed event in the same statement.
+//! 2 a full `REFUSE` run limit, 3 a task target that is no longer a queued
+//! task), `step_seq` the subject step (NULL for a run end), `data` the 1-based
+//! hook index as a big-endian `i16`: the `hook` of the API's event, 1-based
+//! like its `step`. The insert writes its feed event in the same statement.
 
 use crate::broker::core_rows::{query_unnamed_in, StatementLog};
 use crate::broker::error::BrokerError;

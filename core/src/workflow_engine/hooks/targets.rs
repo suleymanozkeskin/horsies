@@ -3,7 +3,9 @@
 //! A hook start runs no workflow code, so each target row says what to start:
 //! a queued task with its written deadline, or a workflow version. The read
 //! joins the task name, its options and attempt route, or the version, its
-//! form and wake-up route, and the run limit of either.
+//! form and wake-up route, and the run limit of either. A task target whose
+//! task a later deploy made a database step task starts nothing: a database
+//! step task runs only inside a wake-up.
 
 use std::collections::BTreeMap;
 
@@ -11,7 +13,7 @@ use uuid::Uuid;
 
 use crate::broker::core_rows::{column, query_in, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::broker::registries::{EndHookDeadline, WorkflowForm, WorkflowRunDeadline};
+use crate::broker::registries::{EndHookDeadline, TaskKind, WorkflowForm, WorkflowRunDeadline};
 use crate::core::history::identity::keys::{creating_run_limit_key_digest, whole_limit_key_digest};
 use crate::db::{ParameterType, Row, Transaction, TypedStatement, WorkDeadline};
 use crate::worker::retry::stored_max_retries;
@@ -109,15 +111,24 @@ pub(crate) struct WorkflowHookTarget {
 /// One registered hook target.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum HookTarget {
+    /// A queued task: the hook starts a hook task run.
     Task(TaskHookTarget),
+    /// A task target whose task a later deploy made a database step task: the
+    /// hook starts nothing, and the owner run gets the event 'end hook not
+    /// started' (`TARGET_IS_NOT_A_QUEUED_TASK`). A hook task run that an
+    /// earlier end started for it stays a hook task run.
+    DatabaseStepTask,
+    /// A workflow version: the hook starts a hook workflow run.
     Workflow(WorkflowHookTarget),
 }
 
 impl HookTarget {
-    pub(crate) fn limit(&self) -> &HookTargetLimit {
+    /// The limit key that a start of this target under `owner_run_id` takes.
+    pub(crate) fn limit_key(&self, owner_run_id: Uuid) -> Option<(i32, Uuid)> {
         match self {
-            Self::Task(target) => &target.limit,
-            Self::Workflow(target) => &target.limit,
+            Self::Task(target) => target.limit.key(owner_run_id),
+            Self::Workflow(target) => target.limit.key(owner_run_id),
+            Self::DatabaseStepTask => None,
         }
     }
 }
@@ -148,11 +159,12 @@ impl HookTargets {
         let mut pairs: Vec<(i32, i16)> = self
             .by_id
             .values()
-            .map(|target| match target {
-                HookTarget::Task(task) => (task.attempt_route_id, task_priority),
+            .filter_map(|target| match target {
+                HookTarget::Task(task) => Some((task.attempt_route_id, task_priority)),
                 HookTarget::Workflow(workflow) => {
-                    (workflow.wake_up_route_id, workflow.wake_up_priority)
+                    Some((workflow.wake_up_route_id, workflow.wake_up_priority))
                 }
+                HookTarget::DatabaseStepTask => None,
             })
             .collect();
         pairs.sort_unstable();
@@ -165,7 +177,7 @@ impl HookTargets {
         let mut keys: Vec<(i32, Uuid)> = self
             .by_id
             .values()
-            .filter_map(|target| target.limit().key(owner_run_id))
+            .filter_map(|target| target.limit_key(owner_run_id))
             .collect();
         keys.sort_unstable();
         keys.dedup();
@@ -209,28 +221,36 @@ fn decode_target(row: &Row) -> Result<(HookTargetId, HookTarget), BrokerError> {
     let id = HookTargetId::new(raw_id).unwrap_or_else(|cause| defect(raw_id, &cause.to_string()));
     let kind: i16 = column(row, &READ_HOOK_TARGETS, "kind")?;
     let target = match kind {
-        1 => HookTarget::Task(decode_task_target(row, raw_id)?),
+        1 => decode_task_target(row, raw_id)?,
         2 => HookTarget::Workflow(decode_workflow_target(row, raw_id)?),
         other => defect(raw_id, &format!("target kind {other}, outside its CHECK")),
     };
     Ok((id, target))
 }
 
-fn decode_task_target(row: &Row, raw_id: i32) -> Result<TaskHookTarget, BrokerError> {
-    let task_name_id: Option<i32> = column(row, &READ_HOOK_TARGETS, "task_name_id")?;
-    let options_id: Option<i32> = column(row, &READ_HOOK_TARGETS, "options_id")?;
+/// A task target: a queued task, or a task that a later deploy made a
+/// database step task (the registration of a task name writes its newest
+/// kind).
+fn decode_task_target(row: &Row, raw_id: i32) -> Result<HookTarget, BrokerError> {
     let task_kind: Option<i16> = column(row, &READ_HOOK_TARGETS, "task_kind")?;
-    let options: Option<Vec<u8>> = column(row, &READ_HOOK_TARGETS, "task_options")?;
-    let route: Option<i32> = column(row, &READ_HOOK_TARGETS, "attempt_route_id")?;
-    if task_kind != Some(1) {
+    let task_kind = task_kind.unwrap_or_else(|| missing(raw_id, "task kind"));
+    let kind = TaskKind::from_i16(task_kind).unwrap_or_else(|cause| {
         defect(
             raw_id,
-            &format!(
-                "the task of the target has kind {task_kind:?}, not a queued task: a registration \
-                 changed the kind of a task that a hook target names"
-            ),
-        );
+            &format!("task kind {task_kind}, outside its CHECK: {cause}"),
+        )
+    });
+    match kind {
+        TaskKind::Queued => Ok(HookTarget::Task(decode_queued_task_target(row, raw_id)?)),
+        TaskKind::DatabaseStep => Ok(HookTarget::DatabaseStepTask),
     }
+}
+
+fn decode_queued_task_target(row: &Row, raw_id: i32) -> Result<TaskHookTarget, BrokerError> {
+    let task_name_id: Option<i32> = column(row, &READ_HOOK_TARGETS, "task_name_id")?;
+    let options_id: Option<i32> = column(row, &READ_HOOK_TARGETS, "options_id")?;
+    let options: Option<Vec<u8>> = column(row, &READ_HOOK_TARGETS, "task_options")?;
+    let route: Option<i32> = column(row, &READ_HOOK_TARGETS, "attempt_route_id")?;
     let options = options.unwrap_or_else(|| missing(raw_id, "stored options"));
     Ok(TaskHookTarget {
         task_name_id: task_name_id.unwrap_or_else(|| missing(raw_id, "task name")),

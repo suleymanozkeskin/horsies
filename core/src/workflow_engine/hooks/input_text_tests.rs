@@ -1,5 +1,5 @@
 //! Pure tests of the end hook input text: its members for a run end and a
-//! step end, each outcome form, and the codec failures.
+//! step end, each end cause and each outcome form, and the codec failures.
 
 #![deny(
     clippy::too_many_lines,
@@ -13,13 +13,14 @@
 use chrono::{DateTime, TimeZone, Utc};
 use uuid::Uuid;
 
+use super::end_cause::{FailCommandIssuer, ResolvedEndCause, ResolvedStepEndCause};
 use super::input_text::{end_hook_input_text, EndHookInputTextError, EndHookInputValue};
 use super::resolve::{
     ResolvedEndHookInput, ResolvedEndRequest, ResolvedRunEnd, ResolvedStepEnd, ResolvedStepOutcome,
     ResolvedStepState, ResolvedStepWork,
 };
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::RunEndKind;
+use crate::catalog::{CancelCause, DeadlineCause, RunEndKind};
 use crate::core::value_codec::{CodecContext, CodecRole, ValueCodec};
 use crate::workflow_engine::args_merge::encode_step_error_envelope;
 
@@ -75,6 +76,23 @@ fn ended_at() -> DateTime<Utc> {
 }
 
 fn run_end(end: RunEndKind, stored: Option<Vec<u8>>, input: Vec<u8>) -> ResolvedEndHookInput {
+    let cause = match end {
+        RunEndKind::Completed => ResolvedEndCause::NoCause,
+        RunEndKind::Failed => ResolvedEndCause::StoredError,
+        RunEndKind::Cancelled => ResolvedEndCause::Cancel(CancelCause::CancelledByOperator),
+        RunEndKind::DeadlinePassed => {
+            ResolvedEndCause::Deadline(DeadlineCause::WorkflowRunDeadlinePassed)
+        }
+    };
+    run_end_with(end, cause, stored, input)
+}
+
+fn run_end_with(
+    end: RunEndKind,
+    end_cause: ResolvedEndCause,
+    stored: Option<Vec<u8>>,
+    input: Vec<u8>,
+) -> ResolvedEndHookInput {
     let (root, run, _) = ids();
     ResolvedEndHookInput::Run(ResolvedRunEnd {
         run: WorkflowRunLocation {
@@ -87,6 +105,7 @@ fn run_end(end: RunEndKind, stored: Option<Vec<u8>>, input: Vec<u8>) -> Resolved
         workflow_version: 2,
         stored_input: input,
         end,
+        end_cause,
         stored_result_or_error: stored,
         ended_at: ended_at(),
         end_request: ResolvedEndRequest::WindowEndsAt(ended_at()),
@@ -94,6 +113,23 @@ fn run_end(end: RunEndKind, stored: Option<Vec<u8>>, input: Vec<u8>) -> Resolved
 }
 
 fn step_end(state: ResolvedStepState, outcome: ResolvedStepOutcome) -> ResolvedEndHookInput {
+    let ended = ResolvedStepEndCause::WorkEnded;
+    let cause = match state {
+        ResolvedStepState::Succeeded => ended(ResolvedEndCause::NoCause),
+        ResolvedStepState::Failed => ended(ResolvedEndCause::StoredError),
+        ResolvedStepState::Cancelled => ended(ResolvedEndCause::Cancel(
+            CancelCause::CancelledByWorkflowEnding,
+        )),
+        ResolvedStepState::Released => ResolvedStepEndCause::ChildReleased,
+    };
+    step_end_with(state, cause, outcome)
+}
+
+fn step_end_with(
+    state: ResolvedStepState,
+    end_cause: ResolvedStepEndCause,
+    outcome: ResolvedStepOutcome,
+) -> ResolvedEndHookInput {
     let (root, run, task) = ids();
     ResolvedEndHookInput::Step(ResolvedStepEnd {
         run: WorkflowRunLocation {
@@ -103,9 +139,14 @@ fn step_end(state: ResolvedStepState, outcome: ResolvedStepOutcome) -> ResolvedE
         root_workflow_run_id: root,
         step_seq: 4,
         step_state: state,
-        work: ResolvedStepWork::TaskRun(task),
+        end_cause,
+        work: ResolvedStepWork::TaskRun {
+            id: task,
+            superseded_attempts: 2,
+        },
         stored_input: plain("[1,2]"),
         outcome,
+        ended_at: ended_at(),
     })
 }
 
@@ -123,7 +164,7 @@ fn a_run_end_text_holds_its_members_in_order_with_the_plain_values_byte_for_byte
     );
     let (_, run, _) = ids();
     let expected = format!(
-        r#"{{"end_hook_input":1,"subject":"RUN_END","run_id":"{run}","workflow_name":"wf.orders","workflow_version":2,"input":{{"order":7}},"end_kind":"COMPLETED","outcome":{{"kind":"VALUE","value":1.50}},"ended_at":"2026-12-09T10:30:00.000000Z","end_request":{{"kind":"REQUESTED","window_ends_at":"2026-12-09T10:30:00.000000Z"}}}}"#
+        r#"{{"end_hook_input":2,"subject":"RUN_END","run_id":"{run}","workflow_name":"wf.orders","workflow_version":2,"input":{{"order":7}},"end_kind":"COMPLETED","end_cause":{{"kind":"NONE"}},"outcome":{{"kind":"VALUE","value":1.50}},"ended_at":"2026-12-09T10:30:00.000000Z","end_request":{{"kind":"REQUESTED","window_ends_at":"2026-12-09T10:30:00.000000Z"}}}}"#
     );
     assert_eq!(text(&resolved, None), expected);
     let cancelled = run_end(RunEndKind::Cancelled, None, plain("{}"));
@@ -161,7 +202,7 @@ fn a_failed_run_and_a_failed_step_give_their_error_with_the_decoded_data_and_no_
 }
 
 #[test]
-fn a_step_end_text_names_the_step_its_state_its_work_and_its_outcome() {
+fn a_step_end_text_names_the_step_its_state_its_cause_its_work_its_outcome_and_its_end_time() {
     let (_, run, task) = ids();
     let succeeded = step_end(
         ResolvedStepState::Succeeded,
@@ -170,7 +211,7 @@ fn a_step_end_text_names_the_step_its_state_its_work_and_its_outcome() {
         },
     );
     let expected = format!(
-        r#"{{"end_hook_input":1,"subject":"STEP_END","run_id":"{run}","step_seq":4,"step_state":"SUCCEEDED","work":{{"kind":"TASK_RUN","id":"{task}"}},"input":[1,2],"outcome":{{"kind":"VALUE","value":"ok"}}}}"#
+        r#"{{"end_hook_input":2,"subject":"STEP_END","run_id":"{run}","step_seq":4,"step_state":"SUCCEEDED","end_cause":{{"kind":"NONE"}},"work":{{"kind":"TASK_RUN","id":"{task}","superseded_attempts":2}},"input":[1,2],"outcome":{{"kind":"VALUE","value":"ok"}},"ended_at":"2026-12-09T10:30:00.000000Z"}}"#
     );
     assert_eq!(text(&succeeded, None), expected);
     for (state, name) in [
@@ -203,4 +244,79 @@ fn a_value_that_the_codec_cannot_decode_or_erased_names_the_value_and_builds_no_
             ..
         })
     ));
+}
+
+/// Each end cause with the `end_cause` member that the text writes for it.
+fn causes_and_members() -> Vec<(ResolvedEndCause, serde_json::Value)> {
+    let mut causes = vec![
+        (
+            ResolvedEndCause::NoCause,
+            serde_json::json!({"kind": "NONE"}),
+        ),
+        (
+            ResolvedEndCause::StoredError,
+            serde_json::json!({"kind": "STORED_ERROR"}),
+        ),
+        (
+            ResolvedEndCause::FailedByCommand {
+                issuer: FailCommandIssuer::Operator,
+                reason: r#"a "quoted" reason"#.to_owned(),
+            },
+            serde_json::json!({
+                "kind": "WORKFLOW_FAILURE", "code": "FAILED_BY_OPERATOR",
+                "reason": r#"a "quoted" reason"#
+            }),
+        ),
+        (
+            ResolvedEndCause::FailedByCommand {
+                issuer: FailCommandIssuer::Run,
+                reason: "from the run".to_owned(),
+            },
+            serde_json::json!({
+                "kind": "WORKFLOW_FAILURE", "code": "FAILED_BY_RUN", "reason": "from the run"
+            }),
+        ),
+    ];
+    for cancel in CancelCause::ALL {
+        let member = serde_json::json!({"kind": "CANCEL", "code": cancel.as_str()});
+        causes.push((ResolvedEndCause::Cancel(cancel), member));
+    }
+    for deadline in DeadlineCause::ALL {
+        let member = serde_json::json!({"kind": "DEADLINE", "code": deadline.as_str()});
+        causes.push((ResolvedEndCause::Deadline(deadline), member));
+    }
+    causes
+}
+
+#[test]
+fn each_end_cause_is_written_in_the_text_of_a_run_end_and_of_a_step_end() {
+    let causes = causes_and_members();
+    assert_eq!(
+        causes.len(),
+        4 + CancelCause::ALL.len() + DeadlineCause::ALL.len()
+    );
+    for (cause, member) in causes {
+        let run = run_end_with(RunEndKind::Failed, cause.clone(), None, plain("{}"));
+        let parsed: serde_json::Value = serde_json::from_str(&text(&run, None)).expect("JSON text");
+        assert_eq!(parsed["end_cause"], member, "run end, {cause:?}");
+        let step = step_end_with(
+            ResolvedStepState::Failed,
+            ResolvedStepEndCause::WorkEnded(cause.clone()),
+            ResolvedStepOutcome::NoOutcomeRow,
+        );
+        let parsed: serde_json::Value =
+            serde_json::from_str(&text(&step, None)).expect("JSON text");
+        assert_eq!(parsed["end_cause"], member, "step end, {cause:?}");
+    }
+    let released = step_end_with(
+        ResolvedStepState::Released,
+        ResolvedStepEndCause::ChildReleased,
+        ResolvedStepOutcome::NoOutcomeRow,
+    );
+    let parsed: serde_json::Value =
+        serde_json::from_str(&text(&released, None)).expect("JSON text");
+    assert_eq!(
+        parsed["end_cause"],
+        serde_json::json!({"kind": "CHILD_RELEASED"})
+    );
 }

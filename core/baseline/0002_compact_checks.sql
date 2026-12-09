@@ -714,13 +714,13 @@ ALTER TABLE horsies_workflow_run_events
     DROP CONSTRAINT horsies_workflow_run_events_code_by_kind,
     -- readable: (kind <> 1 OR (code IS NOT NULL AND code BETWEEN 1 AND 23))
     -- readable: AND (kind <> 2 OR (code IS NOT NULL AND code BETWEEN 1 AND 16))
-    -- readable: AND (kind <> 10 OR (code IS NOT NULL AND code IN (1, 2)))
+    -- readable: AND (kind <> 10 OR (code IS NOT NULL AND code IN (1, 2, 3)))
     -- readable: AND (kind <> 11 OR (code IS NULL AND step_seq IS NOT NULL))
     ADD CONSTRAINT horsies_workflow_run_events_code_by_kind CHECK ((kind <> 1 OR (code IS NOT NULL AND code BETWEEN 1 AND 23))
         AND (kind <> 2 OR (code IS NOT NULL AND code BETWEEN 1 AND 16))
-        AND (kind <> 10 OR (code IS NOT NULL AND code = ANY ('{1,2}'::smallint[])))
+        AND (kind <> 10 OR (code IS NOT NULL AND code = ANY ('{1,2,3}'::smallint[])))
         AND (kind <> 11 OR (code IS NULL AND step_seq IS NOT NULL)));
-COMMENT ON CONSTRAINT horsies_workflow_run_events_code_by_kind ON horsies_workflow_run_events IS 'readable form: (kind <> 1 OR (code IS NOT NULL AND code BETWEEN 1 AND 23)) AND (kind <> 2 OR (code IS NOT NULL AND code BETWEEN 1 AND 16)) AND (kind <> 10 OR (code IS NOT NULL AND code IN (1, 2))) AND (kind <> 11 OR (code IS NULL AND step_seq IS NOT NULL))';
+COMMENT ON CONSTRAINT horsies_workflow_run_events_code_by_kind ON horsies_workflow_run_events IS 'readable form: (kind <> 1 OR (code IS NOT NULL AND code BETWEEN 1 AND 23)) AND (kind <> 2 OR (code IS NOT NULL AND code BETWEEN 1 AND 16)) AND (kind <> 10 OR (code IS NOT NULL AND code IN (1, 2, 3))) AND (kind <> 11 OR (code IS NULL AND step_seq IS NOT NULL))';
 
 -- horsies_partition_ranges: 2 of 3 CHECKs in form A
 ALTER TABLE horsies_partition_ranges

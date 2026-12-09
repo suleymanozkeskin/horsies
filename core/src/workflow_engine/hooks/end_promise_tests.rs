@@ -66,7 +66,7 @@ async fn step_hook_end_state(h: &GraphTestHarness, owner: Uuid) -> ResolvedStepS
 }
 
 /// Runs one durable wake-up of the due run with `body`.
-async fn durable_turn(
+pub(super) async fn durable_turn(
     h: &GraphTestHarness,
     body: impl for<'a> FnOnce(&'a mut DurableContext) -> BodyFuture<'a>,
 ) {
@@ -400,7 +400,7 @@ async fn a_hook_task_run_is_cancelled_by_a_task_cancel_as_a_plain_task_run() {
 
 /// Claims the due wake-up of `run` and begins it with the crash limit
 /// `crash_limit`.
-async fn begin_at_crash_limit(h: &GraphTestHarness, run: Uuid, crash_limit: i16) {
+pub(super) async fn begin_at_crash_limit(h: &GraphTestHarness, run: Uuid, crash_limit: i16) {
     let request = ClaimWakeUpsRequest {
         worker_id: h.ids.worker_id,
         routes: h.all_wake_up_routes(),

@@ -596,6 +596,93 @@ async fn a_full_refuse_limit_starts_no_hook_run_and_writes_the_event_while_a_ful
     h.teardown().await;
 }
 
+/// Registers `t.hook` again as a database step task, as a later deploy does.
+async fn redeploy_the_hook_task_as_a_database_step_task(h: &GraphTestHarness) {
+    let registered = h
+        .register(HarnessConfig::default().with_database_step_task("t.hook"))
+        .await;
+    assert!(registered.is_ok(), "{registered:?}");
+    let client = crate::test_support::connect(h.db.url()).await;
+    let kind: i16 = client
+        .query_one(
+            "SELECT kind FROM horsies_task_names WHERE name = 't.hook'",
+            &[],
+        )
+        .await
+        .expect("task name")
+        .get(0);
+    assert_eq!(kind, 2, "a database step task");
+}
+
+#[tokio::test]
+async fn a_run_hook_whose_task_a_later_deploy_made_a_database_step_task_starts_nothing_and_the_run_ends(
+) {
+    let h = harness().await;
+    let run = h.start_graph("wf.with_hooks", 1, b"{}").await;
+    redeploy_the_hook_task_as_a_database_step_task(&h).await;
+    run_one_task_graph(&h).await;
+    assert_eq!(
+        h.read_run(run, None).await.run.state,
+        WorkflowRunState::Completed,
+        "the end is written"
+    );
+    assert!(
+        hook_task_runs(&h, run).await.is_empty(),
+        "hook 1 starts nothing"
+    );
+    assert_eq!(
+        not_started_events(&h, run).await,
+        vec![(None, 3, 1)],
+        "TARGET_IS_NOT_A_QUEUED_TASK at the 1-based hook 1"
+    );
+    assert_eq!(
+        hook_workflow_runs(&h, run).await,
+        vec![(1, run, None, 2)],
+        "hook 2, a workflow target, starts"
+    );
+    let EndHooksRead::Started(runs) = read(&h, run, EndHooksSubject::Run).await else {
+        panic!("the run ended");
+    };
+    assert!(
+        matches!(runs.as_slice(), [HookRun::Workflow(_)]),
+        "{runs:?}"
+    );
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_step_hook_whose_task_a_later_deploy_made_a_database_step_task_starts_nothing_and_the_step_ends(
+) {
+    let mut h = harness().await;
+    h.register_builder("wf.plain", 1, |_| {
+        let mut node = GraphTaskNodeSpec::new("t.a");
+        node.end_hooks = vec![task_target("t.hook", None)];
+        Ok(one_task_graph(node))
+    });
+    let run = h.start_graph("wf.plain", 1, b"{}").await;
+    let _built = h.pump_one_wake_up(None).await.expect("build wake-up");
+    redeploy_the_hook_task_as_a_database_step_task(&h).await;
+    let running = h.claim_and_begin_one_task().await.expect("step task");
+    h.finish_running_attempt(&running, TaskHandlerOutcome::Completed(b"5".to_vec()), None)
+        .await;
+    let _ended = h.pump_one_wake_up(None).await.expect("step end wake-up");
+    assert_eq!(
+        h.read_run(run, None).await.run.state,
+        WorkflowRunState::Completed,
+        "the step's end and the run's end are written"
+    );
+    assert!(
+        hook_task_runs(&h, run).await.is_empty(),
+        "the hook starts nothing"
+    );
+    assert_eq!(not_started_events(&h, run).await, vec![(Some(0), 3, 1)]);
+    let step = EndHooksSubject::Step(StepSelector::BySeq(0));
+    assert_eq!(read(&h, run, step).await, EndHooksRead::Started(Vec::new()));
+    let code = HookNotStartedCause::from_db_code(3);
+    assert_eq!(code, Some(HookNotStartedCause::TargetIsNotAQueuedTask));
+    h.teardown().await;
+}
+
 #[tokio::test]
 async fn a_repeated_end_finds_its_hook_runs_and_writes_nothing_more() {
     let h = harness().await;

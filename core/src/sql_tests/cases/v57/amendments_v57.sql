@@ -153,8 +153,8 @@ SELECT z57_check('L10b the end wrote event kind 10 with code 2 and the hook inde
 SELECT z57_run(z57_id('r3'));
 SELECT z57_check('L10c a run hook of a REFUSE-limited task at a free key starts its hook task run (origin 6)',
     z57_end_with_hook(z57_id('r3'), 2::smallint, 4, md5('key H')::uuid) = 'ended (state 7); hook 2 started: holds 1');
-SELECT z57_check('L10d the CHECK: event kind 10 takes code 1 (the depth limit) or 2 (RUN_LIMIT_FULL) only',
-    z57_try(format($q$INSERT INTO horsies_workflow_run_events VALUES (%L, 999003, horsies_now(), NULL, 10, 3, 3, NULL, NULL)$q$,
+SELECT z57_check('L10d the CHECK: event kind 10 takes code 1 (the depth limit), 2 (RUN_LIMIT_FULL) or 3 (TARGET_IS_NOT_A_QUEUED_TASK) only',
+    z57_try(format($q$INSERT INTO horsies_workflow_run_events VALUES (%L, 999003, horsies_now(), NULL, 10, 4, 3, NULL, NULL)$q$,
                    z57_id('r3'))) = 'REFUSE horsies_workflow_run_events_code_by_kind'
     AND z57_try(format($q$INSERT INTO horsies_workflow_run_events VALUES (%L, 999004, horsies_now(), NULL, 10, NULL, 3, NULL, NULL)$q$,
                    z57_id('r3'))) = 'REFUSE horsies_workflow_run_events_code_by_kind');

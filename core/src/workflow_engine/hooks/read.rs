@@ -5,7 +5,8 @@
 //! from the step row or the shape), whether the subject ended, then one probe
 //! by primary key per hook at its fixed id (at most `HOOKS_PER_SUBJECT_MAXIMUM`
 //! probes). A hook that started no run (the depth limit, a full `REFUSE`
-//! limit) has no run to list. Reads only.
+//! limit, a task target that a later deploy made a database step task) has no
+//! run to list. Reads only.
 
 use uuid::Uuid;
 
@@ -376,7 +377,9 @@ async fn started_runs_in(
     let mut runs = Vec::new();
     for (index, target_id) in list.indexed() {
         let (run, probe) = match targets.get(target_id) {
-            HookTarget::Task(_) => (
+            // A task target that is a database step task now: an end before
+            // that deploy may have started its hook task run.
+            HookTarget::Task(_) | HookTarget::DatabaseStepTask => (
                 HookRun::Task(hook_task_run_id(owner, subject, index)),
                 &PROBE_TASK_RUN,
             ),

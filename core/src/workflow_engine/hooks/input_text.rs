@@ -12,16 +12,26 @@
 //! the tree's root as codec root) and placed in the text as the plain JSON
 //! that the codec gives, byte for byte. The members, in this order:
 //!
-//! - Run end: `end_hook_input` (the format version, 1), `subject`
+//! - Run end: `end_hook_input` (the format version, 2), `subject`
 //!   (`"RUN_END"`), `run_id`, `workflow_name`, `workflow_version`, `input`,
 //!   `end_kind` (`COMPLETED`, `FAILED`, `CANCELLED`, `DEADLINE_PASSED`),
-//!   `outcome`, `ended_at` (RFC 3339, microseconds, UTC), `end_request`
-//!   (`{"kind":"NOT_REQUESTED"}` or `{"kind":"REQUESTED","window_ends_at":..}`).
-//! - Step end: `end_hook_input` (1), `subject` (`"STEP_END"`), `run_id`,
+//!   `end_cause`, `outcome`, `ended_at` (RFC 3339, microseconds, UTC),
+//!   `end_request` (`{"kind":"NOT_REQUESTED"}` or
+//!   `{"kind":"REQUESTED","window_ends_at":..}`).
+//! - Step end: `end_hook_input` (2), `subject` (`"STEP_END"`), `run_id`,
 //!   `step_seq` (the stored step number), `step_state` (`SUCCEEDED`, `FAILED`,
-//!   `CANCELLED`, `RELEASED`), `work` (`{"kind":"TASK_RUN","id":..}` or
+//!   `CANCELLED`, `RELEASED`), `end_cause`, `work`
+//!   (`{"kind":"TASK_RUN","id":..,"superseded_attempts":..}` or
 //!   `{"kind":"CHILD_RUN","id":..}`), `input` (the input of the step's task
-//!   run or child run), `outcome`.
+//!   run or child run), `outcome`, `ended_at` (when the run recorded the
+//!   step's end).
+//! - `end_cause`: `{"kind":"NONE"}` (completed), `{"kind":"STORED_ERROR"}`
+//!   (failed with the error of `outcome`, whose code names the cause),
+//!   `{"kind":"WORKFLOW_FAILURE","code":"FAILED_BY_OPERATOR"|"FAILED_BY_RUN",
+//!   "reason":..}` (a fail command and its reason), `{"kind":"CANCEL","code":..}`
+//!   (a `CancelCause`), `{"kind":"DEADLINE","code":..}` (a `DeadlineCause`),
+//!   or, for a step end only, `{"kind":"CHILD_RELEASED"}` (the run ended and
+//!   left the child run running). A child step names its child run's cause.
 //! - `outcome`: `{"kind":"VALUE","value":..}` (a stored value: a run's or a
 //!   step's result), `{"kind":"ERROR","code":..,"message":..,"data":..}` (a
 //!   stored error; `message` and `data` are left out when the error has
@@ -45,13 +55,14 @@ use crate::core::value_codec::{
     decode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError, ValueErased,
 };
 use crate::workflow_engine::args_merge::decode_step_error_envelope;
+use crate::workflow_engine::hooks::end_cause::{ResolvedEndCause, ResolvedStepEndCause};
 use crate::workflow_engine::hooks::resolve::{
     ResolvedEndHookInput, ResolvedEndRequest, ResolvedRunEnd, ResolvedStepEnd, ResolvedStepOutcome,
     ResolvedStepState, ResolvedStepWork,
 };
 
 /// The format version that the text names in `end_hook_input`.
-pub const END_HOOK_INPUT_TEXT_VERSION: u8 = 1;
+pub const END_HOOK_INPUT_TEXT_VERSION: u8 = 2;
 
 /// The value of a subject that a text holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,6 +126,7 @@ fn run_end_text(
         &values.plain(EndHookInputValue::Input, &end.stored_input)?,
     );
     text.text_member("end_kind", end.end.as_str());
+    text.raw_member("end_cause", end_cause_json(&end.end_cause).as_bytes());
     let outcome = run_outcome(end, &values)?;
     text.raw_member("outcome", &outcome);
     text.text_member("ended_at", &instant(end.ended_at));
@@ -165,8 +177,18 @@ fn step_end_text(
         ResolvedStepState::Released => "RELEASED",
     };
     text.text_member("step_state", state);
+    let cause = match &end.end_cause {
+        ResolvedStepEndCause::WorkEnded(cause) => end_cause_json(cause),
+        ResolvedStepEndCause::ChildReleased => r#"{"kind":"CHILD_RELEASED"}"#.to_owned(),
+    };
+    text.raw_member("end_cause", cause.as_bytes());
     let work = match end.work {
-        ResolvedStepWork::TaskRun(id) => format!(r#"{{"kind":"TASK_RUN","id":"{id}"}}"#),
+        ResolvedStepWork::TaskRun {
+            id,
+            superseded_attempts,
+        } => format!(
+            r#"{{"kind":"TASK_RUN","id":"{id}","superseded_attempts":{superseded_attempts}}}"#
+        ),
         ResolvedStepWork::ChildRun(id) => format!(r#"{{"kind":"CHILD_RUN","id":"{id}"}}"#),
     };
     text.raw_member("work", work.as_bytes());
@@ -176,7 +198,29 @@ fn step_end_text(
     );
     let outcome = step_outcome(end, &values)?;
     text.raw_member("outcome", &outcome);
+    text.text_member("ended_at", &instant(end.ended_at));
     Ok(text.close())
+}
+
+/// The `end_cause` member of a run's end or of a step's ended work.
+fn end_cause_json(cause: &ResolvedEndCause) -> String {
+    match cause {
+        ResolvedEndCause::NoCause => r#"{"kind":"NONE"}"#.to_owned(),
+        ResolvedEndCause::StoredError => r#"{"kind":"STORED_ERROR"}"#.to_owned(),
+        ResolvedEndCause::FailedByCommand { issuer, reason } => format!(
+            r#"{{"kind":"WORKFLOW_FAILURE","code":{},"reason":{}}}"#,
+            json_string(issuer.failure_cause().as_str()),
+            json_string(reason)
+        ),
+        ResolvedEndCause::Cancel(cancel) => format!(
+            r#"{{"kind":"CANCEL","code":{}}}"#,
+            json_string(cancel.as_str())
+        ),
+        ResolvedEndCause::Deadline(deadline) => format!(
+            r#"{{"kind":"DEADLINE","code":{}}}"#,
+            json_string(deadline.as_str())
+        ),
+    }
 }
 
 /// The outcome of a step with work. Its outcome row always stores the

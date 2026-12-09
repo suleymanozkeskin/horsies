@@ -123,13 +123,14 @@ async fn the_begin_of_a_run_hook_task_run_gives_its_host_the_run_end_as_the_end_
             .as_deref()
             .expect("an input"),
     );
-    assert_eq!(text["end_hook_input"], 1);
+    assert_eq!(text["end_hook_input"], 2);
     assert_eq!(text["subject"], "RUN_END");
     assert_eq!(text["run_id"], run.to_string());
     assert_eq!(text["workflow_name"], "dur.with_hooks");
     assert_eq!(text["workflow_version"], 1);
     assert_eq!(text["input"], serde_json::json!({"n": 1}));
     assert_eq!(text["end_kind"], "COMPLETED");
+    assert_eq!(text["end_cause"], serde_json::json!({"kind": "NONE"}));
     assert_eq!(
         text["outcome"],
         serde_json::json!({"kind": "VALUE", "value": 42})
@@ -170,15 +171,19 @@ async fn the_begin_of_a_step_hook_task_run_gives_its_host_the_step_end_as_the_en
     assert_eq!(text["run_id"], run.to_string());
     assert_eq!(text["step_seq"], 0);
     assert_eq!(text["step_state"], "SUCCEEDED");
+    assert_eq!(text["end_cause"], serde_json::json!({"kind": "NONE"}));
     assert_eq!(
         text["work"],
-        serde_json::json!({"kind": "TASK_RUN", "id": step_task.to_string()})
+        serde_json::json!({
+            "kind": "TASK_RUN", "id": step_task.to_string(), "superseded_attempts": 0
+        })
     );
     assert_eq!(text["input"], task_input(&h, step_task).await);
     assert_eq!(
         text["outcome"],
         serde_json::json!({"kind": "VALUE", "value": 5})
     );
+    assert!(text["ended_at"].is_string(), "the step's end time");
     h.teardown().await;
 }
 

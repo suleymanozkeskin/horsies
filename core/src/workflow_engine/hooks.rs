@@ -17,6 +17,8 @@
 //! - [`read::read_end_hooks`]: the runs that a subject's hooks started.
 //! - [`resolve::resolve_end_hook_input_in`]: the subject's end that a hook
 //!   run's stored reference names.
+//! - [`end_cause`]: why that end happened, from the run's ending event or the
+//!   step's task run end.
 //! - [`input_text::end_hook_input_text`]: the input text that a host receives
 //!   for a hook run, built from that end.
 //! - [`cycle::find_end_hook_cycle`]: a cycle of hook edges among definitions.
@@ -33,6 +35,11 @@
 )]
 
 pub mod cycle;
+pub mod end_cause;
+#[cfg(test)]
+mod end_cause_tests;
+#[cfg(test)]
+mod end_cause_text_tests;
 #[cfg(test)]
 mod end_promise_tests;
 mod events;
@@ -57,6 +64,7 @@ pub(crate) mod targets;
 mod tests;
 
 pub use cycle::{find_end_hook_cycle, EndHookCycle, HookGraphEdge, HookGraphEdgeKind};
+pub use end_cause::{FailCommandIssuer, ResolvedEndCause, ResolvedStepEndCause};
 pub use input_text::{
     end_hook_input_text, EndHookInputTextError, EndHookInputValue, END_HOOK_INPUT_TEXT_VERSION,
 };

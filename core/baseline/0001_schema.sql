@@ -2141,11 +2141,12 @@ CREATE TABLE horsies_workflow_run_events (
     -- the kinds 1 to 11 with no gap
     CONSTRAINT horsies_workflow_run_events_kind_known CHECK (kind BETWEEN 1 AND 11),
     -- the code of a state change is a cause; of a quarantine, a reason; the causes 1 to 23 with no gap; reasons 1 to
-    -- 16
+    -- 16; of an end hook that started nothing, its cause: 1 the depth limit, 2 a full REFUSE run limit, 3 a task
+    -- target that a later deploy made a database step task
     CONSTRAINT horsies_workflow_run_events_code_by_kind CHECK (
         (kind <> 1 OR (code IS NOT NULL AND code BETWEEN 1 AND 23))
         AND (kind <> 2 OR (code IS NOT NULL AND code BETWEEN 1 AND 16))
-        AND (kind <> 10 OR (code IS NOT NULL AND code IN (1, 2)))
+        AND (kind <> 10 OR (code IS NOT NULL AND code IN (1, 2, 3)))
         AND (kind <> 11 OR (code IS NULL AND step_seq IS NOT NULL))
     ),
     CONSTRAINT horsies_workflow_run_events_data_length CHECK (octet_length(data) <= 1024),

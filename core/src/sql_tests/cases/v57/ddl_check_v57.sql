@@ -3245,7 +3245,8 @@ SELECT ddl_case('L', 'L13 event: kind 8, a version move refused', 'ACCEPT', ddl_
 SELECT ddl_case('L', 'L13 event: kind 10, an end hook not started at the depth limit', 'ACCEPT', ddl_event53_sql(10, '1'));
 SELECT ddl_case('L', 'L13 event: kind 10, an end hook not started: its REFUSE limit was full (code 2, RUN_LIMIT_FULL)', 'ACCEPT', ddl_event53_sql(10, '2'));
 SELECT ddl_case('L', 'L13 event: kind 10 with no cause code', 'REFUSE horsies_workflow_run_events_code_by_kind', ddl_event53_sql(10, 'NULL'));
-SELECT ddl_case('L', 'L13 event: kind 10 with cause code 3', 'REFUSE horsies_workflow_run_events_code_by_kind', ddl_event53_sql(10, '3'));
+SELECT ddl_case('L', 'L13 event: kind 10, an end hook not started: its task target is a database step task now (code 3, TARGET_IS_NOT_A_QUEUED_TASK)', 'ACCEPT', ddl_event53_sql(10, '3'));
+SELECT ddl_case('L', 'L13 event: kind 10 with cause code 4', 'REFUSE horsies_workflow_run_events_code_by_kind', ddl_event53_sql(10, '4'));
 SELECT ddl_case('L', 'L13 event: kind 12 (no such kind in admitted 14 to 32)', 'REFUSE horsies_workflow_run_events_kind_known', ddl_event53_sql(12, 'NULL'));
 SELECT ddl_case('L', 'L13 event: kind 11, a signal consumed, with its step', 'ACCEPT',
     $q$INSERT INTO horsies_workflow_run_events (workflow_run_id, seq, at, step_seq, kind, code, retention_class_id, data, operator_reason) VALUES (uuidv7(), 1, now(), 4, 11, NULL, 3, '\x01', NULL)$q$);
