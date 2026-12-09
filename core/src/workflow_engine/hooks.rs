@@ -1,0 +1,57 @@
+//! End hooks: when a subject ends, start one run of each of its hooks' targets
+//! with that end as the run's input.
+//!
+//! A subject is a workflow run (run hooks, from its version's list) or a step
+//! that has work (step hooks: a durable task or child step from its step row,
+//! a graph node from its shape). A hook target is a queued task with its
+//! written deadline, or a workflow version. Each start writes a run that is
+//! outside its subject's lifecycle: no lock of the subject run, no state check
+//! of it, no inbox item and no wake.
+//!
+//! - [`start::start_end_hooks_in`]: the writes of one end's hooks, in the
+//!   transaction that writes the end.
+//! - [`run_end::end_workflow_run_in`]: the end of a run with its run hooks.
+//! - [`steps::StepHookPlan`]: the step hooks of the steps that a transaction
+//!   may end, read before its first in-flight write so it can take their limit
+//!   key locks in order.
+//! - [`read::read_end_hooks`]: the runs that a subject's hooks started.
+//! - [`resolve::resolve_end_hook_input_in`]: the subject's end that a hook
+//!   run's stored reference names.
+//! - [`cycle::find_end_hook_cycle`]: a cycle of hook edges among definitions.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+pub mod cycle;
+mod events;
+pub(crate) mod ids;
+pub mod model;
+#[cfg(test)]
+mod pure_tests;
+pub mod read;
+pub mod reference;
+pub mod resolve;
+pub(crate) mod run_end;
+pub(crate) mod start;
+pub(crate) mod steps;
+pub(crate) mod targets;
+#[cfg(test)]
+mod tests;
+
+pub use cycle::{find_end_hook_cycle, EndHookCycle, HookGraphEdge, HookGraphEdgeKind};
+pub use model::{
+    DeclaredEndHooks, EndHookList, EndHookListError, HookIndex, HookNotStartedCause, HookOwnerRun,
+    HookRun, HookStart, HookStartReport, HookSubject, HookTargetId,
+};
+pub use read::{read_end_hooks, EndHooksRead, EndHooksReadError, EndHooksSubject};
+pub use reference::{EndHookReference, EndHookReferenceError, END_HOOK_REFERENCE_FORMAT};
+pub use resolve::{
+    resolve_end_hook_input, ResolveEndHookInputError, ResolvedEndHookInput, ResolvedEndRequest,
+    ResolvedRunEnd, ResolvedStepEnd, ResolvedStepOutcome, ResolvedStepState, ResolvedStepWork,
+};

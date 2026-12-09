@@ -30,7 +30,9 @@ use crate::broker::core_rows::{
     checkout_batch, column, first_row, query_in, query_unnamed_in, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
-use crate::broker::workflow_reads::WorkflowRunLocation;
+use crate::broker::workflow_reads::{
+    classify_absent_run_in, LeafPresence, WorkflowAbsenceReason, WorkflowRunLocation,
+};
 use crate::catalog::WorkflowRunState;
 use crate::core::defaults::{CHANGE_NOTICE_BATCH, CHANGE_WAITER_BATCH};
 use crate::db::{
@@ -269,6 +271,25 @@ pub(crate) async fn read_change_fact_in_tx(
 
 const WORKFLOW_FACT: &str = "change_waiters_read_workflow_fact";
 
+/// The refusal of a member whose target has no row: the state of the id range
+/// that covers the id decides it (an open range: the run may still commit).
+async fn absent_member(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    absent_id: (Uuid, i16),
+    leaf: LeafPresence,
+    deadline: WorkDeadline,
+) -> Result<MemberFactRead, BrokerError> {
+    let reason = classify_absent_run_in(tx, log, absent_id, leaf, deadline).await?;
+    Ok(MemberFactRead::Refused(match reason {
+        WorkflowAbsenceReason::RunNotFound => ChangeMemberRefusal::RunNotFound,
+        WorkflowAbsenceReason::RunNotFoundMayStillCommit => {
+            ChangeMemberRefusal::RunNotFoundMayStillCommit
+        }
+        WorkflowAbsenceReason::RunDroppedByRetention => ChangeMemberRefusal::RunDroppedByRetention,
+    }))
+}
+
 async fn read_workflow_fact(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -277,10 +298,9 @@ async fn read_workflow_fact(
     token: SeenToken,
     deadline: WorkDeadline,
 ) -> Result<MemberFactRead, BrokerError> {
+    let absent_id = (location.workflow_run_id, location.retention_class_id);
     let Some(leaves) = workflow_run_leaves_in(tx, log, location, deadline).await? else {
-        return Ok(MemberFactRead::Refused(
-            ChangeMemberRefusal::RunDroppedByRetention,
-        ));
+        return absent_member(tx, log, absent_id, LeafPresence::Missing, deadline).await;
     };
     let value_name_id = WatchedFact::WorkflowRun {
         run: location,
@@ -306,7 +326,7 @@ async fn read_workflow_fact(
     )
     .await?;
     let Some(row) = first_row(rows) else {
-        return Ok(MemberFactRead::Refused(ChangeMemberRefusal::RunNotFound));
+        return absent_member(tx, log, absent_id, LeafPresence::Present, deadline).await;
     };
     Ok(compare_workflow_fact(
         &decode_workflow_fact(&row)?,
@@ -476,10 +496,9 @@ async fn read_task_fact(
     token: SeenToken,
     deadline: WorkDeadline,
 ) -> Result<MemberFactRead, BrokerError> {
+    let absent_id = (location.task_run_id, location.retention_class_id);
     let Some(leaves) = task_run_leaves_in(tx, log, location, deadline).await? else {
-        return Ok(MemberFactRead::Refused(
-            ChangeMemberRefusal::RunDroppedByRetention,
-        ));
+        return absent_member(tx, log, absent_id, LeafPresence::Missing, deadline).await;
     };
     let present_rows = query_in(
         tx,
@@ -493,9 +512,7 @@ async fn read_task_fact(
         None => false,
     };
     if !present {
-        return Ok(MemberFactRead::Refused(
-            ChangeMemberRefusal::RunDroppedByRetention,
-        ));
+        return absent_member(tx, log, absent_id, LeafPresence::Missing, deadline).await;
     }
     let invocation_sql = format!(
         "SELECT invocation FROM {} WHERE id = $1 AND retention_class_id = $2",
@@ -512,7 +529,7 @@ async fn read_task_fact(
     )
     .await?;
     let Some(row) = first_row(rows) else {
-        return Ok(MemberFactRead::Refused(ChangeMemberRefusal::RunNotFound));
+        return absent_member(tx, log, absent_id, LeafPresence::Present, deadline).await;
     };
     let invocation: i16 = value(&row, TASK_FACT, "invocation")?;
     match invocation {

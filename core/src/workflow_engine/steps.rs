@@ -42,6 +42,7 @@ use crate::broker::registries::{RunLimitScope, WorkflowForm};
 use crate::broker::terminalization::{
     end_task_run_batch_in_tx, EndBatchOptions, EndTaskRunItem, EndTaskRunKind,
 };
+use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{
     AttemptEndedBy, BuiltInCode, CancelCause, EndingTaskPolicy, QuarantineReason, WorkflowOrigin,
     WorkflowRunState,
@@ -72,6 +73,13 @@ use crate::workflow_engine::graph_runtime::{
     GraphChildNodeSpec, GraphEdge, GraphJoinRule, GraphNodeKind, GraphTaskNodeSpec,
     ShapePersistOutcome, DEFAULT_SHAPE_TRIES,
 };
+use crate::workflow_engine::hooks::model::{
+    DeclaredEndHooks, EndHookList, EndHookListError, HookOwnerRun, HookTargetId,
+};
+use crate::workflow_engine::hooks::run_end::{
+    end_workflow_run_in, EndLimitLocks, EndingWakeUp, WorkflowRunEnd, WorkflowRunEndWrite,
+};
+use crate::workflow_engine::hooks::steps::StepHookPlan;
 use crate::workflow_engine::wake_up::{
     rearm_wake_up, suspend_wake_up, yield_wake_up, BegunWakeUp, RearmWakeUpRequest,
     SuspendWakeUpRequest, WakeUpReleaseOutcome, YieldWakeUpRequest,
@@ -2658,6 +2666,21 @@ async fn execute_stage1_slice_in(
         }
     }
 
+    // The step hooks of the steps that this slice may end: their limit keys join the prelock.
+    let open_with_work = open_steps_with_work(&steps);
+    let hook_owner = HookOwnerRun {
+        run: WorkflowRunLocation {
+            workflow_run_id: begun.workflow_run_id,
+            retention_class_id: begun.retention_class_id,
+        },
+        root_workflow_run_id: run.root_workflow_run_id,
+        depth: run.depth,
+        wake_up_priority: version_meta.wake_up_priority,
+    };
+    let hook_lists = graph_step_hook_lists(&shape, &open_with_work)?;
+    let step_hooks = StepHookPlan::read_in(tx, log, hook_owner, hook_lists, deadline).await?;
+    extra_limit_keys.extend(step_hooks.limit_keys());
+
     // 3. Acquire ALL 1213354828 limit key locks in ascending order BEFORE writing any in-flight row.
     let empty_static_limit_keys: HashMap<i32, String> = HashMap::new();
     prelock_dispatch_limit_keys_in(
@@ -3280,7 +3303,72 @@ async fn execute_stage1_slice_in(
     )
     .await?;
 
+    // The hooks of each step with work that this slice ended start in this transaction.
+    let ended = steps_ended_since(&open_with_work, &steps);
+    let _hook_reports = step_hooks
+        .start_for_ended_in(tx, log, &ended, db_now, deadline)
+        .await?;
+
     Ok((post_action, child_cascades, emitted_notices))
+}
+
+/// The steps that are open with work: a task step or a child step in state 3
+/// (started).
+fn open_steps_with_work(steps: &BTreeMap<i32, StepRow>) -> BTreeSet<i32> {
+    steps
+        .values()
+        .filter(|step| matches!(step.kind, 1 | 4) && step.state == 3)
+        .map(|step| step.step_seq)
+        .collect()
+}
+
+/// The steps of `open` whose state is now an end with work: succeeded (4),
+/// failed (5), cancelled (7) or released (8).
+fn steps_ended_since(open: &BTreeSet<i32>, steps: &BTreeMap<i32, StepRow>) -> Vec<i32> {
+    open.iter()
+        .copied()
+        .filter(|seq| {
+            steps
+                .get(seq)
+                .is_some_and(|step| matches!(step.state, 4 | 5 | 7 | 8))
+        })
+        .collect()
+}
+
+/// The hook lists of `open` from the shape's nodes (steps with no hook are
+/// left out).
+fn graph_step_hook_lists(
+    shape: &DecodedGraphShape,
+    open: &BTreeSet<i32>,
+) -> Result<BTreeMap<i32, EndHookList>, BrokerError> {
+    let mut lists = BTreeMap::new();
+    for seq in open {
+        let Some(node) = shape.node(*seq) else {
+            return Err(BrokerError::HistoryReadContract(format!(
+                "graph step {seq} has no node in its shape"
+            )));
+        };
+        let targets = node
+            .kind
+            .end_hooks()
+            .iter()
+            .map(|id| HookTargetId::new(*id))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|cause| hook_list_defect(*seq, &cause))?;
+        let declared = DeclaredEndHooks::from_targets(targets)
+            .map_err(|cause| hook_list_defect(*seq, &cause))?;
+        match declared {
+            DeclaredEndHooks::NoHooks => {}
+            DeclaredEndHooks::Listed(list) => {
+                let _replaced = lists.insert(*seq, list);
+            }
+        }
+    }
+    Ok(lists)
+}
+
+fn hook_list_defect(seq: i32, cause: &EndHookListError) -> BrokerError {
+    BrokerError::HistoryReadContract(format!("graph step {seq}: node hook list: {cause}"))
 }
 
 // ---------------------------------------------------------------------------
@@ -4885,58 +4973,64 @@ async fn finish_end_workflow_run(
     steps_recorded: i32,
     notice_pump: Option<&Arc<OpenPools>>,
 ) -> Result<GraphWakeUpOutcome, BrokerError> {
+    let Some(state) = WorkflowRunState::from_db_code(end_state) else {
+        return Err(BrokerError::HistoryReadContract(format!(
+            "graph run end with state code {end_state}"
+        )));
+    };
+    let end = WorkflowRunEnd {
+        run: WorkflowRunLocation {
+            workflow_run_id: begun.workflow_run_id,
+            retention_class_id: begun.retention_class_id,
+        },
+        end_state: state,
+        wake_up: EndingWakeUp::Claimed {
+            worker_id: begun.worker_id,
+            generation: begun.claim_generation,
+        },
+        steps_recorded,
+        result_or_error,
+        ending_task_policy,
+        ending_cause,
+        operator_reason: None,
+        event_data: None,
+        limit_locks: EndLimitLocks::TakenByTheEnd,
+    };
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(pool, &CALL_END_WORKFLOW_RUN, deadline).await?;
     let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
-
-    let rows = query_in(
-        &mut tx,
-        log,
-        &CALL_END_WORKFLOW_RUN
-            .bind()
-            .value(&begun.workflow_run_id)
-            .value(&begun.retention_class_id)
-            .value(&end_state)
-            .value(&Some(begun.worker_id))
-            .value(&Some(begun.claim_generation))
-            .value(&steps_recorded)
-            .value(&result_or_error)
-            .value(&ending_task_policy)
-            .value(&ending_cause)
-            .value(&Option::<String>::None)
-            .value(&Option::<Vec<u8>>::None)
-            .value(&false)
-            .finish(),
-        deadline,
-    )
-    .await?;
-    let row = one_row(rows, &CALL_END_WORKFLOW_RUN)?;
-    let status: String = column(&row, &CALL_END_WORKFLOW_RUN, "write_status")?;
-    let ended_at: Option<DateTime<Utc>> = column(&row, &CALL_END_WORKFLOW_RUN, "ended_at")?;
+    let written = match end_workflow_run_in(&mut tx, log, &end, deadline).await {
+        Ok(written) => written,
+        Err(err) => {
+            roll_back(tx, deadline).await?;
+            return Err(err);
+        }
+    };
     tx.commit(deadline).await?;
 
-    if status == "ENDED" {
-        if let Some(open_pools) = notice_pump {
-            NoticePump::poke(open_pools);
+    match written {
+        WorkflowRunEndWrite::Ended { ended_at, .. } => {
+            if let Some(open_pools) = notice_pump {
+                NoticePump::poke(open_pools);
+            }
+            Ok(match state {
+                WorkflowRunState::Completed => GraphWakeUpOutcome::Completed { ended_at },
+                WorkflowRunState::Failed => GraphWakeUpOutcome::Failed { ended_at },
+                WorkflowRunState::Cancelled => GraphWakeUpOutcome::Cancelled { ended_at },
+                WorkflowRunState::Expired
+                | WorkflowRunState::Active
+                | WorkflowRunState::Paused
+                | WorkflowRunState::Quarantined
+                | WorkflowRunState::Ending
+                | WorkflowRunState::QuarantinedWhileEnding
+                | WorkflowRunState::QuarantinedWhilePaused => {
+                    GraphWakeUpOutcome::Expired { ended_at }
+                }
+            })
         }
-        let ts = ended_at.unwrap_or_else(Utc::now);
-        return Ok(match end_state {
-            7 => GraphWakeUpOutcome::Completed { ended_at: ts },
-            8 => GraphWakeUpOutcome::Failed { ended_at: ts },
-            9 => GraphWakeUpOutcome::Cancelled { ended_at: ts },
-            _ => GraphWakeUpOutcome::Expired { ended_at: ts },
-        });
-    }
-
-    match status.as_str() {
-        "ALREADY_ENDED" | "ALREADY_ENDED_OTHER_STATE" => Ok(GraphWakeUpOutcome::AlreadyEnded {
-            state: WorkflowRunState::from_db_code(end_state).unwrap_or(WorkflowRunState::Failed),
-        }),
-        "LOST_CLAIM" => Ok(GraphWakeUpOutcome::LostClaim),
-        "RUN_ABSENT" => Ok(GraphWakeUpOutcome::RunAbsent),
-        other => Err(BrokerError::HistoryReadContract(format!(
-            "unexpected horsies_end_workflow_run status {other:?}"
-        ))),
+        WorkflowRunEndWrite::AlreadyEnded { .. } => Ok(GraphWakeUpOutcome::AlreadyEnded { state }),
+        WorkflowRunEndWrite::LostClaim => Ok(GraphWakeUpOutcome::LostClaim),
+        WorkflowRunEndWrite::RunAbsent => Ok(GraphWakeUpOutcome::RunAbsent),
     }
 }
 

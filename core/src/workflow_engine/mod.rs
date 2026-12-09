@@ -9,6 +9,7 @@ pub mod durable;
 pub mod engine;
 pub mod error;
 pub mod graph_runtime;
+pub mod hooks;
 #[cfg(test)]
 mod port_tests;
 pub mod query;

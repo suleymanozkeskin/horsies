@@ -81,6 +81,9 @@ use crate::workflow_engine::durable::replay::{
 use crate::workflow_engine::durable::segments::{
     commit_new_segment, NewSegmentError, NewSegmentRequest, SegmentTransitionOutcome,
 };
+use crate::workflow_engine::durable::step_hooks::{
+    open_steps_with_work, read_step_hook_plan_in, steps_ended_since,
+};
 use crate::workflow_engine::durable::waits::{
     delete_member_answers_in_tx, lock_open_wait_targets_in_phase1, settle_open_wait_in_phase1,
     Phase1Counters, Phase1Wait, WaitInboxItem,
@@ -97,6 +100,11 @@ use crate::workflow_engine::graph_runtime::{
     encode_quarantine_detail, mint_child_workflow_run_id, mint_step_task_run_id, ChildAtParentEnd,
     GraphTimerTarget,
 };
+use crate::workflow_engine::hooks::model::DeclaredEndHooks;
+use crate::workflow_engine::hooks::run_end::{
+    end_workflow_run_in, EndLimitLocks, EndingWakeUp, WorkflowRunEnd, WorkflowRunEndWrite,
+};
+use crate::workflow_engine::hooks::steps::{lock_limit_key_pairs_in, StepHookPlan};
 use crate::workflow_engine::wake_up::{
     suspend_wake_up, yield_wake_up, BegunWakeUp, SuspendWakeUpRequest, YieldWakeUpRequest,
 };
@@ -692,6 +700,9 @@ pub struct DurableTaskRequest {
     pub max_attempts: i16,
     /// Optional resolved run-limit key text for `InputField`-scoped limits.
     pub limit_key_text: Option<String>,
+    /// The step's end hooks, written with the step row; not part of the
+    /// call's identity (a changed list is no journal mismatch).
+    pub end_hooks: DeclaredEndHooks,
 }
 
 impl DurableTaskRequest {
@@ -703,6 +714,7 @@ impl DurableTaskRequest {
             priority_override: None,
             max_attempts: 1,
             limit_key_text: None,
+            end_hooks: DeclaredEndHooks::NoHooks,
         }
     }
 }
@@ -717,6 +729,8 @@ pub struct DurableChildRequest {
     pub when_parent_ends: ChildAtParentEnd,
     /// Optional resolved run-limit key text for `InputField`-scoped limits.
     pub limit_key_text: Option<String>,
+    /// The step's end hooks, written with the step row.
+    pub end_hooks: DeclaredEndHooks,
 }
 
 impl DurableChildRequest {
@@ -728,6 +742,7 @@ impl DurableChildRequest {
             priority_override: None,
             when_parent_ends: ChildAtParentEnd::Cancel,
             limit_key_text: None,
+            end_hooks: DeclaredEndHooks::NoHooks,
         }
     }
 }
@@ -1263,15 +1278,16 @@ impl DurableContext {
             )
             .await?;
 
+            let hook_target_ids = req.end_hooks.stored_ids();
             let ins_step_sql = format!(
                 "INSERT INTO {} ( \
                      workflow_run_id, task_run_id, input_digest, \
                      started_at, step_seq, segment, \
-                     kind, state, retention_class_id, static_input \
+                     kind, state, retention_class_id, static_input, hook_target_ids \
                  ) VALUES ( \
                      $1, $2, $3, \
                      $4, $5, $6, \
-                     1::smallint, 3::smallint, $7, $8 \
+                     1::smallint, 3::smallint, $7, $8, $9 \
                  )",
                 self.leaves.steps_leaf
             );
@@ -1289,6 +1305,7 @@ impl DurableContext {
                     ParameterType::Int4,
                     ParameterType::Int2,
                     ParameterType::Bytea,
+                    ParameterType::Int4Array,
                 ],
                 &[
                     &self.begun.workflow_run_id,
@@ -1299,6 +1316,7 @@ impl DurableContext {
                     &self.cursor.segment(),
                     &self.begun.retention_class_id,
                     &meta_bytes,
+                    &hook_target_ids,
                 ],
                 deadline,
             )
@@ -1823,15 +1841,16 @@ impl DurableContext {
             )
             .await?;
 
+            let hook_target_ids = req.end_hooks.stored_ids();
             let ins_step_sql = format!(
                 "INSERT INTO {} ( \
                      workflow_run_id, child_workflow_run_id, input_digest, \
                      started_at, step_seq, segment, \
-                     kind, state, retention_class_id, static_input \
+                     kind, state, retention_class_id, static_input, hook_target_ids \
                  ) VALUES ( \
                      $1, $2, $3, \
                      $4, $5, $6, \
-                     4::smallint, 3::smallint, $7, $8 \
+                     4::smallint, 3::smallint, $7, $8, $9 \
                  )",
                 self.leaves.steps_leaf
             );
@@ -1849,6 +1868,7 @@ impl DurableContext {
                     ParameterType::Int4,
                     ParameterType::Int2,
                     ParameterType::Bytea,
+                    ParameterType::Int4Array,
                 ],
                 &[
                     &self.begun.workflow_run_id,
@@ -1859,6 +1879,7 @@ impl DurableContext {
                     &self.cursor.segment(),
                     &self.begun.retention_class_id,
                     &meta_bytes,
+                    &hook_target_ids,
                 ],
                 deadline,
             )
@@ -2293,6 +2314,23 @@ impl DurableContext {
                 }
             }
 
+            // The task members that this transaction may end, with their hooks.
+            let stop_open: BTreeSet<i32> = open_task_members.iter().map(|(seq, _)| *seq).collect();
+            let own_run = WorkflowRunLocation {
+                workflow_run_id: self.begun.workflow_run_id,
+                retention_class_id: self.begun.retention_class_id,
+            };
+            let stop_hooks = read_step_hook_plan_in(
+                &mut tx,
+                self.log,
+                &self.leaves.steps_leaf,
+                own_run,
+                &stop_open,
+                deadline,
+            )
+            .await?;
+            let hook_pairs = stop_hooks.limit_keys();
+
             let mut remaining_members: i32 = 0;
 
             // Cancel open sleeps directly.
@@ -2400,6 +2438,10 @@ impl DurableContext {
                     }
                 }
 
+                for &(hook_limit_id, hook_key) in &hook_pairs {
+                    limit_ids.push(hook_limit_id);
+                    limit_keys.push(hook_key);
+                }
                 if !limit_ids.is_empty() {
                     let _ = query_in(
                         &mut tx,
@@ -2493,6 +2535,9 @@ impl DurableContext {
                             .await?;
                             newly_cancelled_members.push((mseq, db_now, rank));
                         }
+                        let _hook_reports = stop_hooks
+                            .start_for_ended_in(&mut tx, self.log, &applied_seqs, db_now, deadline)
+                            .await?;
                     }
                 }
 
@@ -4130,6 +4175,10 @@ where
         .await
         {
             Ok(p1) => {
+                if let Err(err) = start_phase1_step_hooks_in(&mut tx, log, &p1, deadline).await {
+                    let _ = roll_back(tx, deadline).await;
+                    return Err(err);
+                }
                 tx.commit(deadline).await.map_err(BrokerError::from)?;
                 p1
             }
@@ -4150,6 +4199,8 @@ where
         emitted_notices,
         quarantine_defect,
         phase1_steps_recorded,
+        step_hooks: _,
+        open_with_work: _,
     } = match phase1 {
         Phase1Result::Ready(out) => *out,
         Phase1Result::LostClaim => {
@@ -4807,6 +4858,33 @@ struct Phase1Output {
     emitted_notices: bool,
     quarantine_defect: Option<(QuarantineReason, String)>,
     phase1_steps_recorded: i32,
+    /// The steps that were open with work when phase 1 read them, with their
+    /// hooks; the hooks of those that phase 1 ended start before its commit.
+    step_hooks: StepHookPlan,
+    open_with_work: BTreeSet<i32>,
+}
+
+/// Starts the hooks of the steps that phase 1 ended, in its transaction.
+async fn start_phase1_step_hooks_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    phase1: &Phase1Result,
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    let out = match phase1 {
+        Phase1Result::Ready(out) => out,
+        Phase1Result::LostClaim | Phase1Result::RunAbsent => return Ok(()),
+    };
+    let ended = steps_ended_since(&out.open_with_work, &out.steps);
+    if ended.is_empty() {
+        return Ok(());
+    }
+    let (now, _limit) = read_clock_and_limit_in(tx, log, deadline).await?;
+    let _reports = out
+        .step_hooks
+        .start_for_ended_in(tx, log, &ended, now, deadline)
+        .await?;
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4884,6 +4962,19 @@ async fn phase1_reconcile_in_tx(
     let mut child_cascades: Vec<ChildCascadeAction> = Vec::new();
     let mut emitted_notices = false;
 
+    // The steps that phase 1 may end: their hooks' limit key locks before the first in-flight write.
+    let open_with_work = open_steps_with_work(&steps);
+    let step_hooks = read_step_hook_plan_in(
+        tx,
+        log,
+        &leaves.steps_leaf,
+        own_location,
+        &open_with_work,
+        deadline,
+    )
+    .await?;
+    step_hooks.lock_limit_keys_in(tx, log, deadline).await?;
+
     // 1. Recover any stale inline step attempts (`ended_by = 2`).
     let inline_recovery = reconcile_lost_inline_steps_in_tx(
         tx,
@@ -4930,6 +5021,8 @@ async fn phase1_reconcile_in_tx(
                 ),
             )),
             phase1_steps_recorded,
+            step_hooks,
+            open_with_work,
         })));
     }
 
@@ -5623,6 +5716,8 @@ async fn phase1_reconcile_in_tx(
         emitted_notices,
         quarantine_defect: None,
         phase1_steps_recorded,
+        step_hooks,
+        open_with_work,
     })))
 }
 
@@ -5822,6 +5917,23 @@ async fn drive_ending_drain(
             .await?;
 
             let (db_now, _) = read_clock_and_limit_in(&mut tx, log, deadline).await?;
+            // The steps with work that the drain may end, with their hooks.
+            let drain_open = open_steps_with_work(steps_snapshot);
+            let own_run = WorkflowRunLocation {
+                workflow_run_id: begun.workflow_run_id,
+                retention_class_id: begun.retention_class_id,
+            };
+            let drain_hooks = read_step_hook_plan_in(
+                &mut tx,
+                log,
+                &leaves.steps_leaf,
+                own_run,
+                &drain_open,
+                deadline,
+            )
+            .await?;
+            let hook_pairs = drain_hooks.limit_keys();
+            let mut drain_ended: Vec<i32> = Vec::new();
             let pol = run.ending_task_policy.unwrap_or(2);
             let mut cascades: Vec<ChildCascadeAction> = Vec::new();
             let mut emitted_notices = false;
@@ -5897,10 +6009,10 @@ async fn drive_ending_drain(
                                     let upd = format!(
                                         "UPDATE {} SET state = 8::smallint, ended_at = $4, ended_rank = $5 \
                                          WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3 \
-                                           AND state = 3",
+                                           AND state = 3 RETURNING step_seq",
                                         leaves.steps_leaf
                                     );
-                                    execute_unnamed_in(
+                                    let released_rows = query_unnamed_in(
                                         &mut tx,
                                         log,
                                         "durable_ending_release_child_step",
@@ -5922,6 +6034,9 @@ async fn drive_ending_drain(
                                         deadline,
                                     )
                                     .await?;
+                                    if !released_rows.is_empty() {
+                                        drain_ended.push(step.step_seq);
+                                    }
                                     let _ = insert_durable_workflow_event_in(
                                         &mut tx,
                                         log,
@@ -5977,6 +6092,9 @@ async fn drive_ending_drain(
             )
             .await?;
 
+            if open_task_steps.is_empty() {
+                lock_limit_key_pairs_in(&mut tx, log, &hook_pairs, deadline).await?;
+            }
             if !open_task_steps.is_empty() {
                 let tids: Vec<Uuid> = open_task_steps.iter().map(|(_, tid)| *tid).collect();
                 let by_tid: HashMap<Uuid, i32> =
@@ -6022,6 +6140,10 @@ async fn drive_ending_drain(
                     }
                 }
 
+                for &(hook_limit_id, hook_key) in &hook_pairs {
+                    limit_ids.push(hook_limit_id);
+                    limit_keys.push(hook_key);
+                }
                 if !limit_ids.is_empty() {
                     let _ = query_in(
                         &mut tx,
@@ -6082,10 +6204,10 @@ async fn drive_ending_drain(
                             let upd = format!(
                                 "UPDATE {} SET state = 7::smallint, ended_at = $4, ended_rank = $5 \
                                  WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3 \
-                                   AND state = 3",
+                                   AND state = 3 RETURNING step_seq",
                                 leaves.steps_leaf
                             );
-                            execute_unnamed_in(
+                            let cancelled_rows = query_unnamed_in(
                                 &mut tx,
                                 log,
                                 "durable_ending_mark_task_cancelled",
@@ -6107,6 +6229,9 @@ async fn drive_ending_drain(
                                 deadline,
                             )
                             .await?;
+                            if !cancelled_rows.is_empty() {
+                                drain_ended.push(sseq);
+                            }
                         }
                     }
                 }
@@ -6152,6 +6277,10 @@ async fn drive_ending_drain(
                 deadline,
             )
             .await?;
+
+            let _hook_reports = drain_hooks
+                .start_for_ended_in(&mut tx, log, &drain_ended, db_now, deadline)
+                .await?;
 
             let end_state = run
                 .intended_end
@@ -6259,76 +6388,68 @@ async fn finish_end_durable_run(
     steps_recorded: i32,
     notice_pump: Option<&Arc<OpenPools>>,
 ) -> Result<DurableTurnOutcome, BrokerError> {
+    let Some(state) = WorkflowRunState::from_db_code(end_state) else {
+        return Err(BrokerError::HistoryReadContract(format!(
+            "durable run end with state code {end_state}"
+        )));
+    };
+    let end = WorkflowRunEnd {
+        run: WorkflowRunLocation {
+            workflow_run_id: begun.workflow_run_id,
+            retention_class_id: begun.retention_class_id,
+        },
+        end_state: state,
+        wake_up: EndingWakeUp::Claimed {
+            worker_id: begun.worker_id,
+            generation: begun.claim_generation,
+        },
+        steps_recorded,
+        result_or_error: result_or_error.map(<[u8]>::to_vec),
+        ending_task_policy,
+        ending_cause: cause,
+        operator_reason: None,
+        event_data: None,
+        limit_locks: EndLimitLocks::TakenByTheEnd,
+    };
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(pool, &CALL_END_WORKFLOW_RUN, deadline).await?;
     let mut tx = conn
         .begin(IsolationLevel::ReadCommitted, deadline)
         .await
         .map_err(BrokerError::from)?;
-    let rows = match query_in(
-        &mut tx,
-        log,
-        &CALL_END_WORKFLOW_RUN
-            .bind()
-            .value(&begun.workflow_run_id)
-            .value(&begun.retention_class_id)
-            .value(&end_state)
-            .value(&Some(begun.worker_id))
-            .value(&Some(begun.claim_generation))
-            .value(&steps_recorded)
-            .value(&result_or_error)
-            .value(&ending_task_policy)
-            .value(&cause)
-            .value(&None::<String>)
-            .value(&None::<Vec<u8>>)
-            .value(&false)
-            .finish(),
-        deadline,
-    )
-    .await
-    {
-        Ok(rows) => rows,
+    let written = match end_workflow_run_in(&mut tx, log, &end, deadline).await {
+        Ok(written) => written,
         Err(err) => {
-            let _ = roll_back(tx, deadline).await;
-            return Err(BrokerError::from(err));
+            roll_back(tx, deadline).await?;
+            return Err(err);
         }
     };
     tx.commit(deadline).await.map_err(BrokerError::from)?;
     if let Some(open_pools) = notice_pump {
         NoticePump::poke(open_pools);
     }
-
-    let status: String = rows
-        .first()
-        .map(|r| column(r, &CALL_END_WORKFLOW_RUN, "write_status"))
-        .transpose()?
-        .unwrap_or_else(|| "LOST_CLAIM".to_owned());
-
-    match status.as_str() {
-        "ENDED" | "ALREADY_ENDED" => {
-            Ok(match WorkflowRunState::from_db_code(end_state) {
-                Some(WorkflowRunState::Completed) => {
-                    DurableTurnOutcome::Completed { steps_recorded }
+    match written {
+        WorkflowRunEndWrite::Ended { .. }
+        | WorkflowRunEndWrite::AlreadyEnded { same_state: true } => {
+            Ok(match state {
+                WorkflowRunState::Completed => DurableTurnOutcome::Completed { steps_recorded },
+                WorkflowRunState::Cancelled => DurableTurnOutcome::Cancelled { steps_recorded },
+                // Failed and expired ends report a failed turn.
+                WorkflowRunState::Failed
+                | WorkflowRunState::Expired
+                | WorkflowRunState::Active
+                | WorkflowRunState::Paused
+                | WorkflowRunState::Quarantined
+                | WorkflowRunState::Ending
+                | WorkflowRunState::QuarantinedWhileEnding
+                | WorkflowRunState::QuarantinedWhilePaused => {
+                    DurableTurnOutcome::Failed { steps_recorded }
                 }
-                Some(WorkflowRunState::Cancelled) => {
-                    DurableTurnOutcome::Cancelled { steps_recorded }
-                }
-                // Failed and expired ends, and a code outside the end states, report a failed turn.
-                Some(
-                    WorkflowRunState::Failed
-                    | WorkflowRunState::Expired
-                    | WorkflowRunState::Active
-                    | WorkflowRunState::Paused
-                    | WorkflowRunState::Quarantined
-                    | WorkflowRunState::Ending
-                    | WorkflowRunState::QuarantinedWhileEnding
-                    | WorkflowRunState::QuarantinedWhilePaused,
-                )
-                | None => DurableTurnOutcome::Failed { steps_recorded },
             })
         }
-        "RUN_ABSENT" => Ok(DurableTurnOutcome::RunAbsent),
-        _ => Ok(DurableTurnOutcome::LostClaim),
+        WorkflowRunEndWrite::RunAbsent => Ok(DurableTurnOutcome::RunAbsent),
+        WorkflowRunEndWrite::AlreadyEnded { same_state: false }
+        | WorkflowRunEndWrite::LostClaim => Ok(DurableTurnOutcome::LostClaim),
     }
 }
 

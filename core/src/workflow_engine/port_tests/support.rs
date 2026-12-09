@@ -17,8 +17,8 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::partition_maintenance::ensure_partition_coverage;
 use crate::broker::pools::core_pool_for_test_url;
 use crate::broker::registries::{
-    register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration, RegisteredIds,
-    RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
+    register_worker, ClusterSettingsDeclaration, ExecutionMode, HookTargetSpec, QueueDeclaration,
+    RegisteredIds, RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
     RunLimitBinding, RunLimitDeclaration, SignalDeclaration, TaskDeclaration, TaskKind,
     TaskOptionsSpec, WorkerIdentity, WorkflowDeclaration, WorkflowForm, WorkflowVersionDeclaration,
 };
@@ -216,6 +216,7 @@ pub(crate) struct WorkflowSpecConfig {
     pub(crate) run_limit: Option<RunLimitBinding>,
     pub(crate) signals: Vec<SignalDeclaration>,
     pub(crate) published_value_names: Vec<String>,
+    pub(crate) run_hooks: Vec<HookTargetSpec>,
 }
 
 impl WorkflowSpecConfig {
@@ -227,7 +228,13 @@ impl WorkflowSpecConfig {
             run_limit: None,
             signals: Vec::new(),
             published_value_names: Vec::new(),
+            run_hooks: Vec::new(),
         }
+    }
+
+    pub(crate) fn with_run_hook(mut self, hook: HookTargetSpec) -> Self {
+        self.run_hooks.push(hook);
+        self
     }
 
     pub(crate) fn with_run_limit(mut self, binding: RunLimitBinding) -> Self {
@@ -398,7 +405,7 @@ impl GraphTestHarness {
                 wake_up_priority: 50,
                 execution_mode: ExecutionMode::SharedAsync,
                 run_limit: wf.run_limit,
-                run_hooks: Vec::new(),
+                run_hooks: wf.run_hooks,
                 step_definitions: Vec::new(),
                 observed_definitions: Vec::new(),
                 sent_definitions: Vec::new(),

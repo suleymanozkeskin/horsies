@@ -24,6 +24,7 @@ use crate::broker::core_rows::{
 };
 use crate::broker::error::BrokerError;
 use crate::broker::registries::RunLimitWhenFull;
+use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{DeployCode, InvalidCallCode};
 use crate::core::defaults::{
     DEFINITION_NAME_MAX_BYTES, GROW_BATCH, LOCK_NS_LIMIT_KEY, LOCK_NS_WORKFLOW_RUN,
@@ -34,6 +35,10 @@ use crate::db::{
     CorePool, FailedTransactionOutcome, IsolationLevel, ParameterType, StatementFailure,
     Transaction, TypedStatement, WorkDeadline,
 };
+use crate::workflow_engine::hooks::run_end::{
+    read_run_hook_plan_in, start_run_hooks_of_ended_run_in,
+};
+use crate::workflow_engine::hooks::start::insert_route_pairs_in;
 
 /// Default number of run-limit keys promoted per grow-pass transaction.
 pub const DEFAULT_GROW_BATCH: usize = GROW_BATCH;
@@ -770,19 +775,39 @@ pub async fn run_workflow_arrival_pass(
         )
         .await?;
 
-        // Lock order step 3: limit key advisory lock (1213354828).
+        // Lock order step 3: limit key advisory locks (1213354828): the run's key, and the keys of
+        // its run hook targets (a refusal ends the run, and its end starts its run hooks), in
+        // ascending second key.
+        let location = WorkflowRunLocation {
+            workflow_run_id,
+            retention_class_id,
+        };
+        let Some(hook_plan) = read_run_hook_plan_in(&mut tx, log, location, deadline).await? else {
+            roll_back(tx, deadline).await?;
+            report.skipped += 1;
+            continue;
+        };
+        let hook_pairs = hook_plan.limit_keys();
         let lim_ns = LOCK_NS_LIMIT_KEY;
-        let _ = query_in(
-            &mut tx,
-            log,
-            &ACQUIRE_SINGLE_ADVISORY_LOCK
-                .bind()
-                .value(&lim_ns)
-                .value(&limit_lock_key)
-                .finish(),
-            deadline,
-        )
-        .await?;
+        if hook_pairs.is_empty() {
+            let _ = query_in(
+                &mut tx,
+                log,
+                &ACQUIRE_SINGLE_ADVISORY_LOCK
+                    .bind()
+                    .value(&lim_ns)
+                    .value(&limit_lock_key)
+                    .finish(),
+                deadline,
+            )
+            .await?;
+        } else {
+            lock_run_and_hook_limit_keys_in(&mut tx, log, limit_lock_key, &hook_pairs, deadline)
+                .await?;
+        }
+        // The route pairs of the run hooks, before the arrival locks the wake-up entry and a
+        // refusal's end moves the key row that a send can wait for.
+        insert_route_pairs_in(&mut tx, log, &hook_plan.route_pairs(), deadline).await?;
 
         let status_rows = query_in(
             &mut tx,
@@ -797,6 +822,14 @@ pub async fn run_workflow_arrival_pass(
         .await?;
         let status_row = one_row(status_rows, &ARRIVE_WAKE_UP_LOCKED)?;
         let status: String = column(&status_row, &ARRIVE_WAKE_UP_LOCKED, "status")?;
+        if status == "REFUSED" {
+            if let Err(err) =
+                start_run_hooks_of_ended_run_in(&mut tx, log, &hook_plan, deadline).await
+            {
+                roll_back(tx, deadline).await?;
+                return Err(err);
+            }
+        }
 
         tx.commit(deadline).await?;
 
@@ -1270,6 +1303,48 @@ pub async fn read_run_limit_facts(
         total_waiters,
         active_keys,
     }))
+}
+
+static LOCK_RUN_AND_HOOK_LIMIT_KEYS: TypedStatement = TypedStatement::new(
+    "run_limit_lock_run_and_hook_limit_keys",
+    "SELECT pg_advisory_xact_lock($1, k) \
+     FROM ( \
+         SELECT DISTINCT k FROM ( \
+             SELECT $2::int4 AS k \
+             UNION ALL \
+             SELECT horsies_run_limit_lock_key(lim_id, key_digest) \
+             FROM unnest($3::int4[], $4::uuid[]) AS u(lim_id, key_digest) \
+         ) keys \
+         ORDER BY 1 \
+     ) s",
+    &[
+        ParameterType::Int4,
+        ParameterType::Int4,
+        ParameterType::Int4Array,
+        ParameterType::UuidArray,
+    ],
+);
+
+/// Takes the run's own limit key lock (by its lock key) and the limit key
+/// locks of its run hook targets, in ascending second key.
+async fn lock_run_and_hook_limit_keys_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    run_lock_key: i32,
+    hook_pairs: &[(i32, Uuid)],
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    let limit_ids: Vec<i32> = hook_pairs.iter().map(|pair| pair.0).collect();
+    let digests: Vec<Uuid> = hook_pairs.iter().map(|pair| pair.1).collect();
+    let bound = LOCK_RUN_AND_HOOK_LIMIT_KEYS
+        .bind()
+        .value(&LOCK_NS_LIMIT_KEY)
+        .value(&run_lock_key)
+        .value(&limit_ids)
+        .value(&digests)
+        .finish();
+    let _locked = query_in(tx, log, &bound, deadline).await?;
+    Ok(())
 }
 
 #[cfg(test)]

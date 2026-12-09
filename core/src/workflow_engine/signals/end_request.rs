@@ -27,7 +27,9 @@ use crate::broker::core_rows::{
 use crate::broker::error::BrokerError;
 use crate::broker::pools::OpenPools;
 use crate::broker::registries::WorkflowForm;
-use crate::broker::workflow_reads::{WorkflowAbsenceReason, WorkflowRunLocation};
+use crate::broker::workflow_reads::{
+    classify_absent_run_in, LeafPresence, WorkflowAbsenceReason, WorkflowRunLocation,
+};
 use crate::catalog::WorkflowRunState;
 use crate::core::defaults::{MAX_CLIENT_CLOCK_SKEW_SECS, OPERATOR_REASON_MAXIMUM};
 use crate::core::history::identity::uuid7::is_client_uuid7;
@@ -426,14 +428,19 @@ async fn read_and_lock_target(
     location: WorkflowRunLocation,
     deadline: WorkDeadline,
 ) -> Result<Result<(WorkflowRunLeaves, TargetRunFacts), WorkflowAbsenceReason>, EndRequestError> {
+    let absent_id = (location.workflow_run_id, location.retention_class_id);
     let Some(leaves) = workflow_run_leaves_in(tx, log, location, deadline).await? else {
-        return Ok(Err(WorkflowAbsenceReason::RunDroppedByRetention));
+        let reason =
+            classify_absent_run_in(tx, log, absent_id, LeafPresence::Missing, deadline).await?;
+        return Ok(Err(reason));
     };
     let facts =
         read_target_run_facts_in(tx, log, &leaves, location, RunRowLock::ForUpdate, deadline)
             .await?;
     let Some(facts) = facts else {
-        return Ok(Err(WorkflowAbsenceReason::RunNotFound));
+        let reason =
+            classify_absent_run_in(tx, log, absent_id, LeafPresence::Present, deadline).await?;
+        return Ok(Err(reason));
     };
     lock_run_exclusive_in(tx, log, location.workflow_run_id, deadline).await?;
     Ok(Ok((leaves, facts)))

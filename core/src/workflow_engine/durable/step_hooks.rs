@@ -1,0 +1,142 @@
+//! The step hooks of a durable function run, for the transactions that end
+//! its steps: the steps that are open with work, their hook lists from their
+//! step rows, and the steps of those that a transaction ended.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::broker::core_rows::{query_unnamed_in, StatementLog};
+use crate::broker::error::BrokerError;
+use crate::broker::workflow_reads::WorkflowRunLocation;
+use crate::db::{ParameterType, Transaction, WorkDeadline};
+use crate::workflow_engine::durable::replay::RecordedStepRow;
+use crate::workflow_engine::durable::{DurableStepKind, DurableStepState};
+use crate::workflow_engine::hooks::model::{DeclaredEndHooks, EndHookList};
+use crate::workflow_engine::hooks::run_end::read_hook_owner_in;
+use crate::workflow_engine::hooks::steps::StepHookPlan;
+
+/// Whether a step of this kind has work outside its record: a task run or a
+/// child run.
+const fn kind_has_work(kind: DurableStepKind) -> bool {
+    match kind {
+        DurableStepKind::QueuedTask
+        | DurableStepKind::InlineTask
+        | DurableStepKind::DatabaseTask
+        | DurableStepKind::ChildWorkflow => true,
+        DurableStepKind::Sleep
+        | DurableStepKind::SignalWait
+        | DurableStepKind::RecordedCommand
+        | DurableStepKind::PublishedValue
+        | DurableStepKind::RecordedValue
+        | DurableStepKind::SignalReply
+        | DurableStepKind::RecordedRead
+        | DurableStepKind::SignalOrStart
+        | DurableStepKind::WaitFirst
+        | DurableStepKind::WaitAll
+        | DurableStepKind::StopSteps
+        | DurableStepKind::Signal
+        | DurableStepKind::JoinNode
+        | DurableStepKind::Send
+        | DurableStepKind::Start => false,
+    }
+}
+
+/// The steps that are open with work (started task or child steps).
+pub(crate) fn open_steps_with_work(steps: &[RecordedStepRow]) -> BTreeSet<i32> {
+    steps
+        .iter()
+        .filter(|step| kind_has_work(step.kind) && step.state == DurableStepState::Started)
+        .map(|step| step.step_seq)
+        .collect()
+}
+
+/// The steps of `open` that are ended now.
+pub(crate) fn steps_ended_since(open: &BTreeSet<i32>, steps: &[RecordedStepRow]) -> Vec<i32> {
+    steps
+        .iter()
+        .filter(|step| open.contains(&step.step_seq) && step.state.is_ended())
+        .map(|step| step.step_seq)
+        .collect()
+}
+
+/// Reads the step hook plan of `open` (steps of `run`, rows in `steps_leaf`).
+pub(crate) async fn read_step_hook_plan_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    steps_leaf: &str,
+    run: WorkflowRunLocation,
+    open: &BTreeSet<i32>,
+    deadline: WorkDeadline,
+) -> Result<StepHookPlan, BrokerError> {
+    let Some(owner) = read_hook_owner_in(tx, log, run, deadline).await? else {
+        return Err(BrokerError::HistoryReadContract(format!(
+            "durable run {} has no row while its steps end",
+            run.workflow_run_id
+        )));
+    };
+    let lists = read_hook_lists_in(tx, log, steps_leaf, run, open, deadline).await?;
+    StepHookPlan::read_in(tx, log, owner, lists, deadline).await
+}
+
+async fn read_hook_lists_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    steps_leaf: &str,
+    run: WorkflowRunLocation,
+    open: &BTreeSet<i32>,
+    deadline: WorkDeadline,
+) -> Result<BTreeMap<i32, EndHookList>, BrokerError> {
+    if open.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let seqs: Vec<i32> = open.iter().copied().collect();
+    let sql = format!(
+        "SELECT step_seq, hook_target_ids FROM {steps_leaf} \
+         WHERE workflow_run_id = $1 AND retention_class_id = $2 AND step_seq = ANY($3) \
+           AND hook_target_ids IS NOT NULL"
+    );
+    let rows = query_unnamed_in(
+        tx,
+        log,
+        "durable_read_step_hook_lists",
+        &sql,
+        &[
+            ParameterType::Uuid,
+            ParameterType::Int2,
+            ParameterType::Int4Array,
+        ],
+        &[&run.workflow_run_id, &run.retention_class_id, &seqs],
+        deadline,
+    )
+    .await?;
+    let mut lists = BTreeMap::new();
+    for row in &rows {
+        let seq: i32 = row
+            .try_get("step_seq")
+            .map_err(|cause| defect(&cause.to_string()))?;
+        let stored: Option<Vec<i32>> = row
+            .try_get("hook_target_ids")
+            .map_err(|cause| defect(&cause.to_string()))?;
+        let declared = DeclaredEndHooks::from_stored(stored)
+            .map_err(|cause| defect(&format!("step {seq}: {cause}")))?;
+        match declared {
+            DeclaredEndHooks::NoHooks => {}
+            DeclaredEndHooks::Listed(list) => {
+                let _replaced = lists.insert(seq, list);
+            }
+        }
+    }
+    Ok(lists)
+}
+
+fn defect(cause: &str) -> BrokerError {
+    BrokerError::HistoryReadContract(format!("durable step hook lists: {cause}"))
+}

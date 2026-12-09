@@ -2275,6 +2275,51 @@ async fn load_workflow_classes_in(
     Ok(out)
 }
 
+static PROBE_RANGES_OF_CLASS: TypedStatement = TypedStatement::new(
+    "workflow_reads_probe_ranges_of_class",
+    "SELECT retention_class_id, state, purged_at FROM horsies_partition_ranges \
+     WHERE retention_class_id = $1 AND lower_id <= $2 AND upper_id > $2",
+    &[ParameterType::Int2, ParameterType::Uuid],
+);
+
+/// Whether the leaf of a run's id exists in its class.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LeafPresence {
+    Present,
+    /// The leaf table of the id's range is gone (or was never made).
+    Missing,
+}
+
+/// Classifies a run (task or workflow) that has no row in its class, by the
+/// state of the id range that covers its id, in `tx`'s snapshot: an open range
+/// answers [`WorkflowAbsenceReason::RunNotFoundMayStillCommit`]; a closed range,
+/// or no range, [`WorkflowAbsenceReason::RunNotFound`]; a dropped range or a
+/// missing leaf, [`WorkflowAbsenceReason::RunDroppedByRetention`]. Reads only.
+pub(crate) async fn classify_absent_run_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    (run_id, retention_class_id): (Uuid, i16),
+    leaf: LeafPresence,
+    deadline: WorkDeadline,
+) -> Result<WorkflowAbsenceReason, BrokerError> {
+    let bound = PROBE_RANGES_OF_CLASS
+        .bind()
+        .value(&retention_class_id)
+        .value(&run_id)
+        .finish();
+    let rows = query_in(tx, log, &bound, deadline).await?;
+    let mut observations = Vec::with_capacity(rows.len());
+    for row in &rows {
+        observations.push(RangeAbsenceObservation {
+            retention_class_id: column(row, &PROBE_RANGES_OF_CLASS, "retention_class_id")?,
+            state: column(row, &PROBE_RANGES_OF_CLASS, "state")?,
+            purged_at: column(row, &PROBE_RANGES_OF_CLASS, "purged_at")?,
+            leaf_missing_42p01: leaf == LeafPresence::Missing,
+        });
+    }
+    Ok(classify_covering_ranges(&observations).into())
+}
+
 async fn classify_workflow_absence(
     conn: &mut PooledConnection,
     log: StatementLog,

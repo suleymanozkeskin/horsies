@@ -1447,7 +1447,11 @@ CREATE FUNCTION horsies_end_workflow_run(
     p_ending_cause smallint DEFAULT 18,
     p_operator_reason text DEFAULT NULL,
     p_event_data bytea DEFAULT NULL,
-    p_limit_lock_already_held boolean DEFAULT false
+    p_limit_lock_already_held boolean DEFAULT false,
+    p_hook_run_limit_ids integer[] DEFAULT NULL,
+    p_hook_limit_key_digests uuid[] DEFAULT NULL,
+    p_hook_route_ids integer[] DEFAULT NULL,
+    p_hook_route_priorities smallint[] DEFAULT NULL
 ) RETURNS TABLE (
     write_status text,
     ended_at timestamptz
@@ -1554,13 +1558,43 @@ BEGIN
         END IF;
     END IF;
 
-    -- Lock order step 3: limit key advisory lock (1213354828) before any in-flight row lock.
-    IF v_run.run_limit_id IS NOT NULL AND NOT coalesce(p_limit_lock_already_held, false) THEN
-        PERFORM pg_advisory_xact_lock(
-            1213354828,
-            horsies_run_limit_lock_key(v_run.run_limit_id, v_run.limit_key_digest)
-        );
+    -- Lock order step 3: limit key advisory locks (1213354828) before any in-flight row lock: the run's own
+    -- key and the keys of its limited run hook targets (p_hook_run_limit_ids with p_hook_limit_key_digests, by
+    -- position), in ascending second key. With p_limit_lock_already_held the caller holds all of them.
+    IF cardinality(coalesce(p_hook_run_limit_ids, '{}'::integer[]))
+       <> cardinality(coalesce(p_hook_limit_key_digests, '{}'::uuid[])) THEN
+        RAISE EXCEPTION 'horsies_end_workflow_run: % hook limit ids with % key digests',
+            cardinality(p_hook_run_limit_ids), cardinality(p_hook_limit_key_digests);
     END IF;
+    IF NOT coalesce(p_limit_lock_already_held, false) THEN
+        PERFORM pg_advisory_xact_lock(1213354828, k.lock_key)
+        FROM (
+            SELECT DISTINCT horsies_run_limit_lock_key(l.run_limit_id, l.key_digest) AS lock_key
+            FROM (
+                SELECT v_run.run_limit_id AS run_limit_id, v_run.limit_key_digest AS key_digest
+                WHERE v_run.run_limit_id IS NOT NULL
+                UNION ALL
+                SELECT u.run_limit_id, u.key_digest
+                FROM unnest(coalesce(p_hook_run_limit_ids, '{}'::integer[]),
+                            coalesce(p_hook_limit_key_digests, '{}'::uuid[])) AS u(run_limit_id, key_digest)
+            ) l
+            ORDER BY 1
+        ) k;
+    END IF;
+
+    -- The route pairs of the run hook targets (route, priority), before any row that a send can wait for (the
+    -- idempotency key row below): the hook starts after this function insert their runs on these routes.
+    IF cardinality(coalesce(p_hook_route_ids, '{}'::integer[]))
+       <> cardinality(coalesce(p_hook_route_priorities, '{}'::smallint[])) THEN
+        RAISE EXCEPTION 'horsies_end_workflow_run: % hook routes with % priorities',
+            cardinality(p_hook_route_ids), cardinality(p_hook_route_priorities);
+    END IF;
+    INSERT INTO horsies_route_priorities (route_id, priority)
+    SELECT DISTINCT u.route_id, u.priority
+    FROM unnest(coalesce(p_hook_route_ids, '{}'::integer[]),
+                coalesce(p_hook_route_priorities, '{}'::smallint[])) AS u(route_id, priority)
+    ORDER BY 1, 2
+    ON CONFLICT (route_id, priority) DO NOTHING;
 
     SELECT * INTO v_entry
     FROM horsies_wake_up_queue

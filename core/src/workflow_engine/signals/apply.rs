@@ -19,7 +19,9 @@ use crate::broker::core_rows::{
 };
 use crate::broker::error::BrokerError;
 use crate::broker::registries::RESERVED_END_REQUEST_SIGNAL;
-use crate::broker::workflow_reads::{WorkflowAbsenceReason, WorkflowRunLocation};
+use crate::broker::workflow_reads::{
+    classify_absent_run_in, LeafPresence, WorkflowAbsenceReason, WorkflowRunLocation,
+};
 use crate::catalog::WorkflowRunState;
 use crate::core::defaults::MATCH_KEY_STORED_MAXIMUM;
 use crate::core::value_codec::{
@@ -198,16 +200,23 @@ async fn read_locked_target(
     location: WorkflowRunLocation,
     deadline: WorkDeadline,
 ) -> Result<Result<LockedTarget, WorkflowAbsenceReason>, SignalSendError> {
+    let absent_id = (location.workflow_run_id, location.retention_class_id);
     let Some(leaves) = workflow_run_leaves_in(tx, log, location, deadline).await? else {
-        return Ok(Err(WorkflowAbsenceReason::RunDroppedByRetention));
+        let reason =
+            classify_absent_run_in(tx, log, absent_id, LeafPresence::Missing, deadline).await?;
+        return Ok(Err(reason));
     };
     let facts =
         read_target_run_facts_in(tx, log, &leaves, location, RunRowLock::NoRowLock, deadline)
             .await?;
-    Ok(match facts {
-        Some(facts) => Ok(LockedTarget { leaves, facts }),
-        None => Err(WorkflowAbsenceReason::RunNotFound),
-    })
+    match facts {
+        Some(facts) => Ok(Ok(LockedTarget { leaves, facts })),
+        None => {
+            let reason =
+                classify_absent_run_in(tx, log, absent_id, LeafPresence::Present, deadline).await?;
+            Ok(Err(reason))
+        }
+    }
 }
 
 /// The refusal of a send that the run's state gives (no dedup row was found).

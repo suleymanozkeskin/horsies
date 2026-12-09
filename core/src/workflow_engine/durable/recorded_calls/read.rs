@@ -28,7 +28,9 @@ use crate::broker::core_rows::{
     checkout_batch, column, first_row, query_in, query_unnamed_in, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
-use crate::broker::workflow_reads::WorkflowRunLocation;
+use crate::broker::workflow_reads::{
+    classify_absent_run_in, LeafPresence, WorkflowAbsenceReason, WorkflowRunLocation,
+};
 use crate::catalog::{TaskRunStateCode, WorkflowRunState};
 use crate::core::lifecycle::AttemptQueueState;
 use crate::db::{IsolationLevel, ParameterType, Row, Transaction, TypedStatement, WorkDeadline};
@@ -93,6 +95,8 @@ pub enum RecordedReadWhat {
 )]
 pub enum RecordedReadRefusal {
     RunNotFound,
+    /// No row, and the id range of the run is open: a start may still commit.
+    RunNotFoundMayStillCommit,
     RunDroppedByRetention,
     /// The run is a run of another definition than the caller's ref names.
     RunOfAnotherDefinition,
@@ -134,6 +138,9 @@ impl RecordedRead {
             }
             Self::NotPublished => RecordedRefusalCode::ValueNotPublished,
             Self::Refused(RecordedReadRefusal::RunNotFound) => RecordedRefusalCode::RunNotFound,
+            Self::Refused(RecordedReadRefusal::RunNotFoundMayStillCommit) => {
+                RecordedRefusalCode::RunNotFoundMayStillCommit
+            }
             Self::Refused(RecordedReadRefusal::RunDroppedByRetention) => {
                 RecordedRefusalCode::RunDroppedByRetention
             }
@@ -238,6 +245,25 @@ impl DurableContext {
     }
 }
 
+/// The recorded refusal of a target that has no row: the state of the id
+/// range that covers the id decides it.
+async fn absent_target(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    absent_id: (Uuid, i16),
+    leaf: LeafPresence,
+    deadline: WorkDeadline,
+) -> Result<RecordedRead, DurableBodyError> {
+    let reason = classify_absent_run_in(tx, log, absent_id, leaf, deadline).await?;
+    Ok(RecordedRead::Refused(match reason {
+        WorkflowAbsenceReason::RunNotFound => RecordedReadRefusal::RunNotFound,
+        WorkflowAbsenceReason::RunNotFoundMayStillCommit => {
+            RecordedReadRefusal::RunNotFoundMayStillCommit
+        }
+        WorkflowAbsenceReason::RunDroppedByRetention => RecordedReadRefusal::RunDroppedByRetention,
+    }))
+}
+
 async fn read_workflow_run(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -246,15 +272,14 @@ async fn read_workflow_run(
     what: RecordedReadWhat,
     deadline: WorkDeadline,
 ) -> Result<RecordedRead, DurableBodyError> {
+    let absent_id = (run.workflow_run_id, run.retention_class_id);
     let Some(leaves) = workflow_run_leaves_in(tx, log, run, deadline).await? else {
-        return Ok(RecordedRead::Refused(
-            RecordedReadRefusal::RunDroppedByRetention,
-        ));
+        return absent_target(tx, log, absent_id, LeafPresence::Missing, deadline).await;
     };
     let facts =
         read_target_run_facts_in(tx, log, &leaves, run, RunRowLock::NoRowLock, deadline).await?;
     let Some(facts) = facts else {
-        return Ok(RecordedRead::Refused(RecordedReadRefusal::RunNotFound));
+        return absent_target(tx, log, absent_id, LeafPresence::Present, deadline).await;
     };
     if facts.workflow_name != workflow_name {
         return Ok(RecordedRead::Refused(
@@ -292,19 +317,21 @@ fn published_read(read: MemberFactRead) -> Result<RecordedRead, DurableBodyError
         MemberFactRead::Refused(ChangeMemberRefusal::RunDroppedByRetention) => Ok(
             RecordedRead::Refused(RecordedReadRefusal::RunDroppedByRetention),
         ),
+        MemberFactRead::Refused(ChangeMemberRefusal::RunNotFoundMayStillCommit) => Ok(
+            RecordedRead::Refused(RecordedReadRefusal::RunNotFoundMayStillCommit),
+        ),
         other @ (MemberFactRead::Changed(
             ObservedFact::WorkflowEnded { .. }
             | ObservedFact::WorkflowState { .. }
             | ObservedFact::TaskEnded { .. }
             | ObservedFact::TaskPublished { .. },
         )
-        | MemberFactRead::Refused(
-            ChangeMemberRefusal::RunNotFoundMayStillCommit
-            | ChangeMemberRefusal::WaitTargetRunsInsideWakeUp,
-        )) => Err(BrokerError::HistoryReadContract(format!(
-            "a published value read of a workflow run answered {other:?}"
-        ))
-        .into()),
+        | MemberFactRead::Refused(ChangeMemberRefusal::WaitTargetRunsInsideWakeUp)) => {
+            Err(BrokerError::HistoryReadContract(format!(
+                "a published value read of a workflow run answered {other:?}"
+            ))
+            .into())
+        }
     }
 }
 
@@ -354,10 +381,9 @@ async fn read_task_run(
     what: RecordedReadWhat,
     deadline: WorkDeadline,
 ) -> Result<RecordedRead, DurableBodyError> {
+    let absent_id = (run.task_run_id, run.retention_class_id);
     let Some(leaves) = task_leaves_in(tx, log, run, deadline).await? else {
-        return Ok(RecordedRead::Refused(
-            RecordedReadRefusal::RunDroppedByRetention,
-        ));
+        return absent_target(tx, log, absent_id, LeafPresence::Missing, deadline).await;
     };
     let sql = format!(
         "SELECT tn.name AS task_name, q.state AS entry_state, e.outcome AS end_outcome \
@@ -381,7 +407,7 @@ async fn read_task_run(
     .await
     .map_err(BrokerError::from)?;
     let Some(row) = first_row(rows) else {
-        return Ok(RecordedRead::Refused(RecordedReadRefusal::RunNotFound));
+        return absent_target(tx, log, absent_id, LeafPresence::Present, deadline).await;
     };
     if task_value::<String>(&row, "task_name")? != task_name {
         return Ok(RecordedRead::Refused(

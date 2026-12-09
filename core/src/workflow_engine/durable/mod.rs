@@ -25,6 +25,7 @@ pub mod inline_step;
 pub mod recorded_calls;
 pub mod replay;
 pub mod segments;
+pub(crate) mod step_hooks;
 pub mod waits;
 
 #[cfg(test)]

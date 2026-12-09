@@ -444,6 +444,15 @@ impl GraphNodeKind {
         }
     }
 
+    /// The end hook target ids of the node (none for a node with no work).
+    pub fn end_hooks(&self) -> &[i32] {
+        match self {
+            Self::Task(spec) => &spec.end_hooks,
+            Self::ChildWorkflow(spec) => &spec.end_hooks,
+            Self::Sleep(_) | Self::SignalWait(_) | Self::Join => &[],
+        }
+    }
+
     /// Optional run-limit input field name declared on this node.
     pub fn run_limit_key_field(&self) -> Option<&str> {
         match self {
@@ -760,6 +769,9 @@ pub enum GraphValidationProblem {
     DuplicateDependency { step_seq: i32, dep_step_seq: i32 },
     /// Graph dependency edges contain a cycle.
     GraphCycleDetected,
+    /// A node's end hook list is not 1 to `HOOKS_PER_SUBJECT_MAXIMUM`
+    /// registered target ids.
+    InvalidEndHooks { step_seq: i32, reason: String },
     /// Join node or end join has zero members.
     EmptyJoin { context: String },
     /// `QuorumOf(k)` requires `1 <= k <= member_count`.
@@ -823,6 +835,7 @@ impl GraphValidationProblem {
             Self::DependencyNotFound { .. } => "GRAPH_DEPENDENCY_NOT_FOUND",
             Self::DuplicateDependency { .. } => "GRAPH_DUPLICATE_DEPENDENCY",
             Self::GraphCycleDetected => "GRAPH_CYCLE_DETECTED",
+            Self::InvalidEndHooks { .. } => "GRAPH_INVALID_END_HOOKS",
             Self::EmptyJoin { .. } => "GRAPH_EMPTY_JOIN",
             Self::QuorumOutOfBounds { .. } => "GRAPH_QUORUM_OUT_OF_BOUNDS",
             Self::ValueBindingNotGuaranteedSucceeded { .. } => {
@@ -848,6 +861,18 @@ impl GraphValidationProblem {
 
 /// Validates a built [`GraphBlueprint`] against all 0.9.0 structural, typing,
 /// join, dataflow, timer, and end-rule invariants.
+/// A node's end hook list: none, or 1 to `HOOKS_PER_SUBJECT_MAXIMUM` ids.
+fn validate_node_end_hooks(ids: &[i32]) -> Result<(), String> {
+    let targets = ids
+        .iter()
+        .map(|id| crate::workflow_engine::hooks::HookTargetId::new(*id))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|cause| cause.to_string())?;
+    crate::workflow_engine::hooks::DeclaredEndHooks::from_targets(targets)
+        .map(|_declared| ())
+        .map_err(|cause| cause.to_string())
+}
+
 pub fn validate_graph_blueprint(bp: &GraphBlueprint) -> Result<(), Vec<GraphValidationProblem>> {
     let mut problems = Vec::new();
 
@@ -902,6 +927,12 @@ pub fn validate_graph_blueprint(bp: &GraphBlueprint) -> Result<(), Vec<GraphVali
     }
 
     for node in &bp.nodes {
+        if let Err(reason) = validate_node_end_hooks(node.kind.end_hooks()) {
+            problems.push(GraphValidationProblem::InvalidEndHooks {
+                step_seq: node.step_seq,
+                reason,
+            });
+        }
         // Validate per-kind settings.
         match &node.kind {
             GraphNodeKind::Task(spec) => {

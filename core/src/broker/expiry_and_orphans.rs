@@ -17,9 +17,15 @@ use crate::broker::core_rows::{
 };
 use crate::broker::error::BrokerError;
 use crate::broker::run_limits::acquire_limit_key_locks;
-use crate::catalog::BuiltInCode;
-use crate::core::defaults::{LOCK_NS_LIMIT_KEY, LOCK_NS_WORKFLOW_RUN};
+use crate::broker::workflow_reads::WorkflowRunLocation;
+use crate::catalog::{BuiltInCode, WorkflowRunState};
+use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
 use crate::db::{CorePool, IsolationLevel, ParameterType, TypedStatement};
+use crate::workflow_engine::hooks::run_end::{
+    end_workflow_run_with_plan_in, read_run_hook_plan_in, EndLimitLocks, EndingWakeUp,
+    WorkflowRunEnd, WorkflowRunEndWrite,
+};
+use crate::workflow_engine::hooks::steps::lock_limit_key_pairs_in;
 
 pub use crate::broker::run_limits::{
     run_arrival_pass, run_grow_pass, run_workflow_arrival_pass, sweep_idle_limit_keys,
@@ -120,16 +126,6 @@ static ACQUIRE_WORKFLOW_RUN_EXCLUSIVE_LOCK: TypedStatement = TypedStatement::new
     &[ParameterType::Int4, ParameterType::Uuid],
 );
 
-static ACQUIRE_SINGLE_LIMIT_KEY_LOCK: TypedStatement = TypedStatement::new(
-    "expiry_acquire_single_limit_key_lock",
-    "SELECT pg_advisory_xact_lock($1, horsies_run_limit_lock_key($2, $3))",
-    &[
-        ParameterType::Int4,
-        ParameterType::Int4,
-        ParameterType::Uuid,
-    ],
-);
-
 static LOCK_STATE6_WAKE_UP_DEADLINE: TypedStatement = TypedStatement::new(
     "expiry_lock_state6_wake_up_deadline",
     "SELECT state \
@@ -140,26 +136,6 @@ static LOCK_STATE6_WAKE_UP_DEADLINE: TypedStatement = TypedStatement::new(
        AND deadline <= horsies_now() \
      FOR UPDATE",
     &[ParameterType::Uuid],
-);
-
-static END_EXPIRED_WAITING_WORKFLOW_RUN: TypedStatement = TypedStatement::new(
-    "expiry_end_expired_waiting_workflow_run",
-    "SELECT write_status \
-     FROM horsies_end_workflow_run( \
-         p_workflow_run_id => $1, \
-         p_retention_class_id => $2, \
-         p_end_state => $3, \
-         p_ending_task_policy => 2::smallint, \
-         p_ending_cause => $4, \
-         p_limit_lock_already_held => $5 \
-     )",
-    &[
-        ParameterType::Uuid,
-        ParameterType::Int2,
-        ParameterType::Int2,
-        ParameterType::Int2,
-        ParameterType::Bool,
-    ],
 );
 
 /// Counts produced by one [`run_wake_up_deadline_pass`] execution.
@@ -500,26 +476,22 @@ pub async fn run_wake_up_deadline_pass(
         )
         .await?;
 
-        // Lock order step 3: limit key lock (1213354828) before in-flight row lock.
-        let limit_locked =
-            if let (Some(limit_id), Some(key_digest)) = (run_limit_id, limit_key_digest) {
-                let limit_ns = LOCK_NS_LIMIT_KEY;
-                let _ = query_in(
-                    &mut tx,
-                    log,
-                    &ACQUIRE_SINGLE_LIMIT_KEY_LOCK
-                        .bind()
-                        .value(&limit_ns)
-                        .value(&limit_id)
-                        .value(&key_digest)
-                        .finish(),
-                    deadline,
-                )
-                .await?;
-                true
-            } else {
-                false
-            };
+        // Lock order step 3: the limit key locks (1213354828) of the run and of its run hook
+        // targets, in ascending second key, before the first in-flight row lock.
+        let location = WorkflowRunLocation {
+            workflow_run_id,
+            retention_class_id,
+        };
+        let Some(hook_plan) = read_run_hook_plan_in(&mut tx, log, location, deadline).await? else {
+            roll_back(tx, deadline).await?;
+            report.skipped += 1;
+            continue;
+        };
+        let mut limit_pairs = hook_plan.limit_keys();
+        if let (Some(limit_id), Some(key_digest)) = (run_limit_id, limit_key_digest) {
+            limit_pairs.push((limit_id, key_digest));
+        }
+        lock_limit_key_pairs_in(&mut tx, log, &limit_pairs, deadline).await?;
 
         // Lock order step 4: confirm wake-up entry is still state = 6 and expired.
         let entry_rows = query_in(
@@ -542,29 +514,37 @@ pub async fn run_wake_up_deadline_pass(
             Some(dl) => ew <= dl,
             None => true,
         });
-        let (end_state, ending_cause): (i16, i16) = if is_end_window { (9, 22) } else { (10, 21) };
+        let ending_cause: i16 = if is_end_window { 22 } else { 21 };
 
-        let end_rows = query_in(
-            &mut tx,
-            log,
-            &END_EXPIRED_WAITING_WORKFLOW_RUN
-                .bind()
-                .value(&workflow_run_id)
-                .value(&retention_class_id)
-                .value(&end_state)
-                .value(&ending_cause)
-                .value(&limit_locked)
-                .finish(),
-            deadline,
-        )
-        .await?;
-        let end_row = one_row(end_rows, &END_EXPIRED_WAITING_WORKFLOW_RUN)?;
-        let write_status: String =
-            column(&end_row, &END_EXPIRED_WAITING_WORKFLOW_RUN, "write_status")?;
+        let end_state = if is_end_window {
+            WorkflowRunState::Cancelled
+        } else {
+            WorkflowRunState::Expired
+        };
+        let end = WorkflowRunEnd {
+            run: location,
+            end_state,
+            wake_up: EndingWakeUp::NoWakeUp,
+            steps_recorded: 0,
+            result_or_error: None,
+            ending_task_policy: Some(2),
+            ending_cause,
+            operator_reason: None,
+            event_data: None,
+            limit_locks: EndLimitLocks::HeldByTheCaller,
+        };
+        let written =
+            match end_workflow_run_with_plan_in(&mut tx, log, &end, &hook_plan, deadline).await {
+                Ok(written) => written,
+                Err(err) => {
+                    roll_back(tx, deadline).await?;
+                    return Err(err);
+                }
+            };
 
         tx.commit(deadline).await?;
 
-        if write_status == "ENDED" {
+        if let WorkflowRunEndWrite::Ended { .. } = written {
             if is_end_window {
                 report.cancelled_by_end_window_waiting_for_limit_place += 1;
             } else {
