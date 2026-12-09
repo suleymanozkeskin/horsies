@@ -73,8 +73,16 @@ use crate::db::{
     CorePool, IsolationLevel, ParameterType, PooledConnection, SqlScript, Transaction,
     TypedStatement, WorkDeadline,
 };
+use crate::workflow_engine::start_statement::StartWorkflowError;
 
 pub(crate) use crate::broker::enqueue_task::ensure_route_priorities_for_items as pre_insert_route_priorities;
+
+mod held_workflow_calls;
+
+pub(crate) use held_workflow_calls::{
+    decode_held_workflow_payload, encode_workflow_applied_answer, start_batch_in_caller_tx,
+    start_in_caller_tx, HeldWorkflowCall, HeldWorkflowCommand, HeldWorkflowKind,
+};
 
 /// Table name installed on separate app databases for caller-transaction outbox rows.
 ///
@@ -112,6 +120,8 @@ const REFUSAL_TAG_RERUN_SOURCE_NOT_ENDED: u8 = 9;
 const REFUSAL_TAG_RUN_NOT_FOUND: u8 = 10;
 const REFUSAL_TAG_RUN_DROPPED_BY_RETENTION: u8 = 11;
 const REFUSAL_TAG_VALUE_ERASED: u8 = 12;
+const REFUSAL_TAG_WORKFLOW_KEY_CONFLICT: u8 = 13;
+const REFUSAL_TAG_WORKFLOW_RUN_ID_CONFLICT: u8 = 14;
 
 /// Maximum per-item outcome entries included in a batch `answer_detail` so the
 /// encoded record always remains strictly within `COMMAND_ANSWER_DETAIL_MAXIMUM`
@@ -467,6 +477,13 @@ pub struct BatchAppliedItem {
     pub replayed: bool,
 }
 
+/// Per-item summary inside [`AppliedCommandOutcome::WorkflowBatchApplied`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorkflowBatchAppliedItem {
+    pub workflow_run_id: Uuid,
+    pub replayed: bool,
+}
+
 /// Applied outcome recorded for a caller-transaction send, send batch, or rerun.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AppliedCommandOutcome {
@@ -492,6 +509,22 @@ pub enum AppliedCommandOutcome {
         sent_count: u32,
         replayed_count: u32,
         items: Option<Vec<BatchAppliedItem>>,
+    },
+    /// Held workflow start (kind 1): the root run started.
+    WorkflowStarted { workflow_run_id: Uuid },
+    /// Held keyed workflow start replayed the open or kept run of its key.
+    WorkflowKeyReplayed {
+        workflow_run_id: Uuid,
+        end_kind: Option<i16>,
+        kept_until: Option<DateTime<Utc>>,
+    },
+    /// Held workflow start batch (kind 6) committed atomically; `items` is set
+    /// when the batch fits the answer detail bound (`<= 58` items).
+    WorkflowBatchApplied {
+        item_count: u32,
+        started_count: u32,
+        replayed_count: u32,
+        items: Option<Vec<WorkflowBatchAppliedItem>>,
     },
 }
 
@@ -543,6 +576,18 @@ pub enum CallRefusedAtApply {
     },
     ValueErased {
         target_id: Uuid,
+    },
+    /// A held workflow start met another run's key.
+    WorkflowKeyConflict {
+        item_index: u32,
+        key_digest: Uuid,
+        existing_workflow_run_id: Uuid,
+        existing_end_kind: Option<i16>,
+        kept_until: Option<DateTime<Utc>>,
+    },
+    /// A held workflow start's run id exists already.
+    WorkflowRunIdConflict {
+        workflow_run_id: Uuid,
     },
 }
 
@@ -818,6 +863,8 @@ pub enum OutboxError {
     #[error(transparent)]
     Send(#[from] SendTaskError),
     #[error(transparent)]
+    Start(#[from] StartWorkflowError),
+    #[error(transparent)]
     Validation(#[from] SendValidationError),
     #[error(transparent)]
     Broker(#[from] BrokerError),
@@ -863,6 +910,7 @@ impl OutboxError {
     pub const fn invalid_call_code(&self) -> Option<InvalidCallCode> {
         match self {
             Self::Send(err) => err.invalid_call_code(),
+            Self::Start(err) => err.invalid_call_code(),
             Self::Validation(err) => err.invalid_call_code(),
             Self::CallOfAnotherDatabase { .. } | Self::CallStorageMismatch { .. } => {
                 Some(InvalidCallCode::CallOfAnotherDatabase)
@@ -883,6 +931,7 @@ impl OutboxError {
     pub const fn deploy_code(&self) -> Option<DeployCode> {
         match self {
             Self::Send(err) => err.deploy_code(),
+            Self::Start(err) => err.deploy_code(),
             Self::Validation(err) => err.deploy_code(),
             Self::SeparateDatabaseIsHorsiesDatabase { .. } => {
                 Some(DeployCode::CallerConnectionOtherDatabase)
@@ -895,6 +944,7 @@ impl OutboxError {
     pub const fn transient_code(&self) -> Option<TransientCode> {
         match self {
             Self::Send(err) => err.transient_code(),
+            Self::Start(err) => err.transient_code(),
             _ => None,
         }
     }
@@ -1376,6 +1426,24 @@ pub(crate) fn encode_refused_answer(
             buf.push(REFUSAL_TAG_VALUE_ERASED);
             buf.extend_from_slice(target_id.as_bytes());
         }
+        CallRefusedAtApply::WorkflowKeyConflict {
+            item_index,
+            key_digest,
+            existing_workflow_run_id,
+            existing_end_kind,
+            kept_until,
+        } => {
+            buf.push(REFUSAL_TAG_WORKFLOW_KEY_CONFLICT);
+            buf.extend_from_slice(&item_index.to_be_bytes());
+            buf.extend_from_slice(key_digest.as_bytes());
+            buf.extend_from_slice(existing_workflow_run_id.as_bytes());
+            write_opt_i16(&mut buf, *existing_end_kind);
+            write_opt_timestamp(&mut buf, *kept_until);
+        }
+        CallRefusedAtApply::WorkflowRunIdConflict { workflow_run_id } => {
+            buf.push(REFUSAL_TAG_WORKFLOW_RUN_ID_CONFLICT);
+            buf.extend_from_slice(workflow_run_id.as_bytes());
+        }
     }
 
     if buf.len() > COMMAND_ANSWER_DETAIL_MAXIMUM {
@@ -1493,6 +1561,17 @@ pub(crate) fn decode_command_answer(
                 items,
             })
         }
+        (CallerCommandAnswerCode::Applied, held_workflow_calls::ANSWER_TAG_WORKFLOW_STARTED) => {
+            held_workflow_calls::read_workflow_started(&mut reader)?
+        }
+        (
+            CallerCommandAnswerCode::KeyReplayed,
+            held_workflow_calls::ANSWER_TAG_WORKFLOW_KEY_REPLAYED,
+        ) => held_workflow_calls::read_workflow_key_replayed(&mut reader)?,
+        (
+            CallerCommandAnswerCode::Applied,
+            held_workflow_calls::ANSWER_TAG_WORKFLOW_BATCH_APPLIED,
+        ) => held_workflow_calls::read_workflow_batch_applied(&mut reader)?,
         (CallerCommandAnswerCode::Refused, ANSWER_TAG_REFUSED) => {
             let refusal_tag = read_u8_detail(&mut reader)?;
             let refusal = match refusal_tag {
@@ -1557,6 +1636,16 @@ pub(crate) fn decode_command_answer(
                 },
                 REFUSAL_TAG_VALUE_ERASED => CallRefusedAtApply::ValueErased {
                     target_id: read_uuid_detail(&mut reader)?,
+                },
+                REFUSAL_TAG_WORKFLOW_KEY_CONFLICT => CallRefusedAtApply::WorkflowKeyConflict {
+                    item_index: read_u32_detail(&mut reader)?,
+                    key_digest: read_uuid_detail(&mut reader)?,
+                    existing_workflow_run_id: read_uuid_detail(&mut reader)?,
+                    existing_end_kind: read_opt_i16_detail(&mut reader)?,
+                    kept_until: read_opt_timestamp_detail(&mut reader)?,
+                },
+                REFUSAL_TAG_WORKFLOW_RUN_ID_CONFLICT => CallRefusedAtApply::WorkflowRunIdConflict {
+                    workflow_run_id: read_uuid_detail(&mut reader)?,
                 },
                 other => {
                     return Err(OutboxError::CorruptCommandRecord {

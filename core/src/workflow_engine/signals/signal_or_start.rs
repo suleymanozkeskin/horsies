@@ -49,8 +49,8 @@ use crate::workflow_engine::signals::{
 };
 use crate::workflow_engine::start::PreparedWorkflowStart;
 use crate::workflow_engine::start_statement::{
-    apply_start_items_on_tx, StartLimitDisposition, StartMode, StartWorkflowError,
-    StartWorkflowItemOutcome,
+    apply_start_items_with_lineage_on_tx, StartLimitDisposition, StartLineage, StartMode,
+    StartWorkflowError, StartWorkflowItemOutcome,
 };
 
 static READ_KEY_ROW: TypedStatement = TypedStatement::new(
@@ -99,6 +99,8 @@ pub enum SignalOrStartAnswer {
     /// The key's open run took the signal by the send path.
     SignaledOpenRun {
         workflow_run_id: Uuid,
+        /// The retention class of the open run (it names the run's leaves).
+        retention_class_id: i16,
         signal: SignalSendAnswer,
     },
 }
@@ -305,6 +307,19 @@ pub(crate) async fn signal_or_start_in_tx(
     }
 }
 
+/// The run that the key row names, read with no lock: a frontier takes its
+/// lock among its other run locks before it locks the key row.
+pub(crate) async fn key_run_unlocked_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    key_digest: Uuid,
+    deadline: WorkDeadline,
+) -> Result<Option<Uuid>, SignalOrStartError> {
+    Ok(read_key_row(tx, log, &READ_KEY_ROW, key_digest, deadline)
+        .await?
+        .run())
+}
+
 async fn read_key_row(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -394,6 +409,7 @@ async fn signal_open_run(
         .map_err(SignalOrStartError::Signal)?;
     let signaled = |answer| SignalOrStartAnswer::SignaledOpenRun {
         workflow_run_id: run,
+        retention_class_id: location.retention_class_id,
         signal: answer,
     };
     Ok(match outcome {
@@ -423,6 +439,25 @@ async fn signal_open_run(
     })
 }
 
+/// Who starts the run of a signal-or-start, and how its id is admitted: a
+/// caller's id is checked against the clock skew bound; an id that a durable
+/// run minted at its frontier is admitted by its range alone.
+const fn start_lineage_of(sender: SignalSender) -> (StartLineage, StartMode) {
+    match sender {
+        SignalSender::Caller => (StartLineage::Caller, StartMode::Fresh),
+        SignalSender::DurableRun {
+            workflow_run_id,
+            step_seq,
+        } => (
+            StartLineage::StartedByDurableRun {
+                started_by_workflow_run_id: workflow_run_id,
+                started_by_step_seq: step_seq,
+            },
+            StartMode::Repeat,
+        ),
+    }
+}
+
 /// No open run holds the key: the keyed start, then the signal to the new run
 /// before its first wake-up. A start that meets a key taken meanwhile is a moved key.
 async fn start_with_signal(
@@ -432,11 +467,13 @@ async fn start_with_signal(
     prepared: &PreparedSignalOrStart,
     deadline: WorkDeadline,
 ) -> Result<SignalOrStartTry, SignalOrStartError> {
-    let applied = match apply_start_items_on_tx(
+    let (lineage, mode) = start_lineage_of(prepared.signal.sender);
+    let applied = match apply_start_items_with_lineage_on_tx(
         tx,
         log,
         std::slice::from_ref(&prepared.start),
-        StartMode::Fresh,
+        lineage,
+        mode,
         deadline,
     )
     .await

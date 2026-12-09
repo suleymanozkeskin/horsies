@@ -2395,6 +2395,18 @@ SELECT ddl_case('J', 'change notice: a second notice of one target and fact', 'R
     $q$INSERT INTO horsies_run_change_notices (target_id, noticed_at, value_name_id, target_kind, fact_kind) VALUES ('00000000-0000-7000-8000-00000000a001', now(), 0, 1, 1)$q$);
 SELECT ddl_case('J', 'change notice: target kind 3 (unknown)', 'REFUSE horsies_run_change_notices_kind',
     $q$INSERT INTO horsies_run_change_notices (target_id, noticed_at, value_name_id, target_kind, fact_kind) VALUES (uuidv7(), now(), 0, 3, 1)$q$);
+SELECT ddl_case('J', 'wait answer: the answer of member 0 of an open wait for all', 'ACCEPT',
+    $q$INSERT INTO horsies_workflow_run_wait_answers VALUES ('00000000-0000-7000-8000-00000000a002', now(), 4, 0, '\x00')$q$);
+SELECT ddl_case('J', 'wait answer: the last member position (WAIT_MEMBER_MAXIMUM - 1)', 'ACCEPT',
+    $q$INSERT INTO horsies_workflow_run_wait_answers VALUES ('00000000-0000-7000-8000-00000000a002', now(), 4, 9999, '\x00')$q$);
+SELECT ddl_case('J', 'wait answer: a second answer of one member', 'REFUSE horsies_workflow_run_wait_answers_pkey',
+    $q$INSERT INTO horsies_workflow_run_wait_answers VALUES ('00000000-0000-7000-8000-00000000a002', now(), 4, 0, '\x00')$q$);
+SELECT ddl_case('J', 'wait answer: a member position past WAIT_MEMBER_MAXIMUM - 1', 'REFUSE horsies_workflow_run_wait_answers_member',
+    $q$INSERT INTO horsies_workflow_run_wait_answers VALUES (uuidv7(), now(), 4, 10000, '\x00')$q$);
+SELECT ddl_case('J', 'wait answer: a negative member position', 'REFUSE horsies_workflow_run_wait_answers_member',
+    $q$INSERT INTO horsies_workflow_run_wait_answers VALUES (uuidv7(), now(), 4, -1, '\x00')$q$);
+SELECT ddl_case('J', 'wait answer: no answer', 'REFUSE not_null:answer',
+    $q$INSERT INTO horsies_workflow_run_wait_answers VALUES (uuidv7(), now(), 4, 1, NULL)$q$);
 SELECT ddl_case('J', 'the end waiter table is gone', 'REFUSE undefined_table:horsies_run_end_waiters',
     $q$INSERT INTO horsies_run_end_waiters VALUES (uuidv7(), uuidv7(), 4, 3, 1)$q$);
 SELECT ddl_case('J', 'the end notice table is gone', 'REFUSE undefined_table:horsies_run_end_notices',
@@ -3852,7 +3864,8 @@ SELECT ddl_width('operator command: a worker drain request (subject_number), a 4
 TRUNCATE horsies_attempt_queue, horsies_wake_up_queue, horsies_task_runs, horsies_workflow_runs,
     horsies_workflow_run_steps, horsies_workflow_run_inbox, horsies_workflow_run_signals,
     horsies_workflow_run_signal_replies,
-    horsies_run_change_waiters, horsies_run_change_notices, horsies_queue_pauses, horsies_run_limit_growths,
+    horsies_run_change_waiters, horsies_run_change_notices, horsies_workflow_run_wait_answers,
+    horsies_queue_pauses, horsies_run_limit_growths,
     horsies_schedule_definitions, horsies_schedule_fire_refusals, horsies_task_run_output,
     horsies_workflow_version_waits, horsies_retention_classes, horsies_cluster_settings CASCADE;
 SELECT ddl_case('W', 'w62 task run: a schedule fire by the scheduler, 200-byte input', 'ACCEPT',
@@ -3903,6 +3916,9 @@ SELECT ddl_width('change waiter: the target, the waiting run, its wait step, fac
 SELECT ddl_case('W', 'w75 change notice of fact 1', 'ACCEPT',
     $q$INSERT INTO horsies_run_change_notices VALUES (uuidv7(), now(), 0, 2, 1)$q$);
 SELECT ddl_width('change notice: one changed target and fact that owes its waiters an inbox item', 'horsies_run_change_notices');
+SELECT ddl_case('W', 'w75a wait answer: one answered member of an open wait for all, a 100-byte answer', 'ACCEPT',
+    $q$INSERT INTO horsies_workflow_run_wait_answers VALUES (uuidv7(), now(), 4, 0, decode(repeat('ab', 100), 'hex'))$q$);
+SELECT ddl_width('wait answer: one answered member of an open wait for all, a 100-byte answer', 'horsies_workflow_run_wait_answers');
 -- the registry seed rows and run limit 1 again (the registry foreign keys of w76 to w82)
 SELECT ddl_seed();
 INSERT INTO horsies_run_limits VALUES (1, 5, NULL, 1, 'ddl.seed.limit') ON CONFLICT DO NOTHING;

@@ -22,6 +22,8 @@
 )]
 
 mod apply;
+#[cfg(test)]
+mod calls_tests;
 mod end_request;
 pub(crate) mod matching;
 mod replies;
@@ -60,11 +62,11 @@ pub(crate) use replies::{read_reply_fact_in_tx, ReplyFact};
 pub use replies::{
     wait_for_reply, ReplyNotComingCause, ReplyWaitAnswer, ReplyWaitError, SentSignalRef,
 };
+pub(crate) use signal_or_start::{key_run_unlocked_in, signal_or_start_in_tx, SignalOrStartTry};
 pub use signal_or_start::{
     prepare_signal_or_start, signal_or_start, PreparedSignalOrStart, SignalOrStartAnswer,
     SignalOrStartError, SignalOrStartRefusal, SignalOrStartRequest,
 };
-pub(crate) use signal_or_start::{signal_or_start_in_tx, SignalOrStartTry};
 pub(crate) use target_run::{
     lock_run_exclusive_in, lock_runs_in_key_order_in, workflow_run_leaves_in, RunLockMode,
     WorkflowRunLeaves,

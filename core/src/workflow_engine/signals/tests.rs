@@ -15,7 +15,7 @@ use crate::broker::registries::WorkflowForm;
 use crate::catalog::WorkflowRunState;
 use crate::core::history::identity::uuid7::mint_workflow_id;
 use crate::workflow_engine::change_waiters::{
-    run_change_waiter_pass, ChangeFact, ChangeTarget, ObservedFact, SeenToken,
+    run_change_waiter_pass, ObservedFact, SeenToken, WatchedFact, WorkflowRunFact,
 };
 use crate::workflow_engine::durable::waits::{
     ChangeAnswer, ChangeOfMember, SignalArrival, WaitAllAnswer, WaitAllMemberAnswer,
@@ -36,17 +36,17 @@ use crate::workflow_engine::wake_up::{
     begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest, BegunWakeUp,
 };
 
-type BodyFuture<'a> =
+pub(super) type BodyFuture<'a> =
     Pin<Box<dyn Future<Output = Result<DurableBodyResult, DurableBodyError>> + Send + 'a>>;
 
-fn durable(name: &str) -> WorkflowSpecConfig {
+pub(super) fn durable(name: &str) -> WorkflowSpecConfig {
     WorkflowSpecConfig {
         form: WorkflowForm::DurableFunction,
         ..WorkflowSpecConfig::graph(name)
     }
 }
 
-async fn fixture() -> GraphTestHarness {
+pub(super) async fn fixture() -> GraphTestHarness {
     let cfg = HarnessConfig::default()
         .with_workflow(WorkflowSpecConfig::graph("wf.sig").with_signal("approval", 2))
         .with_workflow(
@@ -75,14 +75,14 @@ async fn fixture() -> GraphTestHarness {
     h
 }
 
-fn at(h: &GraphTestHarness, run: Uuid) -> WorkflowRunLocation {
+pub(super) fn at(h: &GraphTestHarness, run: Uuid) -> WorkflowRunLocation {
     WorkflowRunLocation {
         workflow_run_id: run,
         retention_class_id: h.workflow_class_id,
     }
 }
 
-fn request(
+pub(super) fn request(
     h: &GraphTestHarness,
     run: Uuid,
     workflow: &str,
@@ -100,7 +100,7 @@ fn request(
     }
 }
 
-async fn send(
+pub(super) async fn send(
     h: &GraphTestHarness,
     req: SignalSendRequest,
 ) -> Result<SignalSendAnswer, SignalSendError> {
@@ -108,7 +108,7 @@ async fn send(
     send_signal(&h.pool, StatementLog::Off, None, None, &prepared).await
 }
 
-async fn begin_next(h: &GraphTestHarness) -> Option<BegunWakeUp> {
+pub(super) async fn begin_next(h: &GraphTestHarness) -> Option<BegunWakeUp> {
     let request = ClaimWakeUpsRequest {
         worker_id: h.ids.worker_id,
         routes: h.all_wake_up_routes(),
@@ -144,7 +144,7 @@ async fn begin_next(h: &GraphTestHarness) -> Option<BegunWakeUp> {
     }
 }
 
-async fn turn<F>(h: &GraphTestHarness, body: F) -> DurableWakeUpReport
+pub(super) async fn turn<F>(h: &GraphTestHarness, body: F) -> DurableWakeUpReport
 where
     F: for<'a> FnOnce(&'a mut DurableContext) -> BodyFuture<'a>,
 {
@@ -160,22 +160,22 @@ where
     .expect("durable wake-up")
 }
 
-async fn state_of(h: &GraphTestHarness, run: Uuid) -> WorkflowRunState {
+pub(super) async fn state_of(h: &GraphTestHarness, run: Uuid) -> WorkflowRunState {
     h.read_run(run, None).await.run.state
 }
 
-fn until_hour() -> WaitUntil {
+pub(super) fn until_hour() -> WaitUntil {
     WaitUntil::Bound(GraphTimerTarget::after_duration(Duration::from_secs(3600)))
 }
 
-fn approval() -> WaitMember {
+pub(super) fn approval() -> WaitMember {
     WaitMember::Signal(SignalArrival::Declared {
         name: "approval".to_owned(),
         match_key: SignalMatchKey::NoKey,
     })
 }
 
-async fn count(h: &GraphTestHarness, sql: &str, run: Uuid) -> i64 {
+pub(super) async fn count(h: &GraphTestHarness, sql: &str, run: Uuid) -> i64 {
     let client = crate::test_support::connect(h.db.url()).await;
     client.query_one(sql, &[&run]).await.expect("count").get(0)
 }
@@ -706,7 +706,7 @@ async fn signal_or_start_starts_one_run_with_the_signal_then_signals_the_open_ru
         .await
         .expect("signaled");
     assert!(
-        matches!(second, SignalOrStartAnswer::SignaledOpenRun { workflow_run_id: run, signal: SignalSendAnswer::Accepted { buffered: 2, .. } } if run == workflow_run_id)
+        matches!(second, SignalOrStartAnswer::SignaledOpenRun { workflow_run_id: run, signal: SignalSendAnswer::Accepted { buffered: 2, .. }, .. } if run == workflow_run_id)
     );
     let third = signal_or_start(&h.pool, StatementLog::Off, None, None, &call()).await;
     assert!(matches!(
@@ -801,8 +801,10 @@ async fn a_change_wait_on_another_runs_end_is_woken_by_the_change_waiter_pass() 
     let _parked = turn(&h, |ctx| Box::pin(waits_for_ask(ctx))).await;
     let waiter = h.start_graph("dur.sig", 1, b"{}").await;
     let member = WaitMember::Change(ChangeOfMember::Observe {
-        target: ChangeTarget::WorkflowRun(at(&h, target)),
-        fact: ChangeFact::End,
+        watched: WatchedFact::WorkflowRun {
+            run: at(&h, target),
+            fact: WorkflowRunFact::End,
+        },
         after: SeenToken::NotSeenYet,
     });
     let seen = Arc::new(Mutex::new(None));
@@ -981,7 +983,7 @@ async fn requests_end_of(
     Ok(DurableBodyResult::Completed(b"null".to_vec()))
 }
 
-async fn finish_step_tasks(h: &GraphTestHarness, count: usize) {
+pub(super) async fn finish_step_tasks(h: &GraphTestHarness, count: usize) {
     for _task in 0..count {
         let running = h
             .claim_and_begin_one_task()
@@ -994,7 +996,9 @@ async fn finish_step_tasks(h: &GraphTestHarness, count: usize) {
     }
 }
 
-async fn waits_for_ask(ctx: &mut DurableContext) -> Result<DurableBodyResult, DurableBodyError> {
+pub(super) async fn waits_for_ask(
+    ctx: &mut DurableContext,
+) -> Result<DurableBodyResult, DurableBodyError> {
     let ask = WaitMember::Signal(SignalArrival::Declared {
         name: "ask".to_owned(),
         match_key: SignalMatchKey::NoKey,

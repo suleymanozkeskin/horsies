@@ -26,6 +26,7 @@
     clippy::unused_result_ok
 )]
 
+mod answers;
 mod frontier_record;
 pub(super) mod phase1;
 mod store;
@@ -37,7 +38,7 @@ use uuid::Uuid;
 use crate::catalog::WorkflowRunState;
 use crate::core::defaults::{FRONTIER_TARGETS_MAXIMUM, WAIT_MEMBER_MAXIMUM};
 use crate::workflow_engine::change_waiters::{
-    ChangeFact, ChangeMemberRefusal, ChangeTarget, ObservedFact, SeenToken,
+    ChangeMemberRefusal, ObservedFact, SeenToken, WatchedFact,
 };
 use crate::workflow_engine::durable::replay::compute_durable_input_digest;
 use crate::workflow_engine::durable::{
@@ -48,6 +49,7 @@ use crate::workflow_engine::signals::{
     EndRequested, ReplyNotComingCause, SentSignalRef, SignalMatchKey,
 };
 
+pub(super) use answers::delete_member_answers_in_tx;
 pub(super) use phase1::{
     lock_open_wait_targets_in_phase1, settle_open_wait_in_phase1, Phase1Counters, Phase1Wait,
     WaitInboxItem,
@@ -88,8 +90,7 @@ pub enum SignalArrival {
 pub enum ChangeOfMember {
     /// The end, the state or one published value of another run, after a token.
     Observe {
-        target: ChangeTarget,
-        fact: ChangeFact,
+        watched: WatchedFact,
         after: SeenToken,
     },
     /// The reply to a signal that this run sent with a reply type.
@@ -218,8 +219,7 @@ pub(super) enum StoredMember {
         arrival: ArrivalKind,
     },
     Observe {
-        target: ChangeTarget,
-        fact: ChangeFact,
+        watched: WatchedFact,
         after: SeenToken,
     },
     Reply(SentSignalRef),
@@ -367,19 +367,13 @@ impl WaitPlan {
             .members
             .iter()
             .filter_map(|member| match member {
-                WaitMember::Change(ChangeOfMember::Observe {
-                    target: ChangeTarget::WorkflowRun(location),
-                    ..
-                }) => Some(location.workflow_run_id),
+                WaitMember::Change(ChangeOfMember::Observe { watched, .. }) => watched
+                    .workflow_run()
+                    .map(|location| location.workflow_run_id),
                 WaitMember::Change(ChangeOfMember::Reply(sent)) => {
                     Some(sent.receiver.workflow_run_id)
                 }
-                WaitMember::Change(ChangeOfMember::Observe {
-                    target: ChangeTarget::TaskRun(_),
-                    ..
-                })
-                | WaitMember::Step(_)
-                | WaitMember::Signal(_) => None,
+                WaitMember::Step(_) | WaitMember::Signal(_) => None,
             })
             .collect();
         ids.sort_unstable();
@@ -483,11 +477,12 @@ fn digest_member(member: &WaitMember) -> DigestMember<'_> {
             DigestMember::Signal(name, key)
         }
         WaitMember::Signal(SignalArrival::EndRequest) => DigestMember::EndRequest,
-        WaitMember::Change(ChangeOfMember::Observe {
-            target,
-            fact,
-            after,
-        }) => DigestMember::Observe(target.id(), fact.code(), fact.value_name_id(), *after),
+        WaitMember::Change(ChangeOfMember::Observe { watched, after }) => DigestMember::Observe(
+            watched.target_id(),
+            watched.fact_code(),
+            watched.value_name_id(),
+            *after,
+        ),
         WaitMember::Change(ChangeOfMember::Reply(sent)) => {
             DigestMember::Reply(sent.receiver.workflow_run_id, sent.dedup_digest)
         }
@@ -566,17 +561,19 @@ mod pure_tests {
 
     #[test]
     fn stored_members_and_recorded_answers_round_trip() {
-        let target = ChangeTarget::WorkflowRun(WorkflowRunLocation {
-            workflow_run_id: Uuid::from_u128(5),
-            retention_class_id: 2,
-        });
+        let watched = WatchedFact::WorkflowRun {
+            run: WorkflowRunLocation {
+                workflow_run_id: Uuid::from_u128(5),
+                retention_class_id: 2,
+            },
+            fact: crate::workflow_engine::change_waiters::WorkflowRunFact::State,
+        };
         let stored = StoredMembers {
             kind: StoredWaitKind::All,
             members: vec![
                 StoredMember::Step { step_seq: 3 },
                 StoredMember::Observe {
-                    target,
-                    fact: ChangeFact::State,
+                    watched,
                     after: SeenToken::State(WorkflowRunState::Active),
                 },
             ],

@@ -1,0 +1,772 @@
+//! The recorded send (step kind 18) and the recorded start (step kind 19).
+//!
+//! - A send makes a task run of origin 7 (`sent_by_workflow_run_id`,
+//!   `sent_by_step_seq`) with its entry, by the send path; a start makes a root
+//!   workflow run of origin 5 (`started_by_workflow_run_id`,
+//!   `started_by_step_seq`), by the root start path. A limited run arrives at
+//!   its key as any send or start does.
+//! - The run id is a UUIDv7 that the wake-up mints at its frontier. The record
+//!   and its effect commit in one synchronous transaction, so a frontier that
+//!   did not commit leaves neither, and a replay reads the record and never
+//!   calls again.
+//! - Recorded refusals (the step ended failed): a key conflict, a full key of a
+//!   REFUSE run limit, an input that the call refuses. A deployment cause writes
+//!   no step and quarantines the run (STEP_START_DEPLOYMENT_PROBLEM). A range of
+//!   the new id that is not open defers the call to the next wake-up.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use super::{
+    decode_record, encode_record, RecordedOutcome, RecordedRefusalCode, RecordedStepWrite,
+    RECORDED_CALL_CHECKOUT,
+};
+use crate::broker::core_rows::checkout_batch;
+use crate::broker::enqueue_task::{
+    apply_send_items_with_lineage_on_tx, DurableSendLineage, SendItemOutcome, SendLimitDisposition,
+    SendMode, SendTaskError, SendTaskLineage, SendTxPolicy,
+};
+use crate::broker::error::BrokerError;
+use crate::catalog::{QuarantineReason, RunEndKind};
+use crate::core::history::enqueue::{
+    encode_send_options_fingerprint, prepare_task_send, PrepareSendConfig, TaskSendItem,
+};
+use crate::core::history::identity::fingerprint::task_request_digest;
+use crate::db::{IsolationLevel, SqlScript, Transaction, WorkDeadline};
+use crate::worker::executor::protocol::WakeUpPhase;
+use crate::workflow_engine::durable::frontier::{read_clock_and_limit_in, DurableContext};
+use crate::workflow_engine::durable::replay::{compute_durable_input_digest, ReplayDecision};
+use crate::workflow_engine::durable::{DeferredCallCause, DurableBodyError, DurableStepKind};
+use crate::workflow_engine::start::{
+    prepare_workflow_start, PrepareWorkflowStartConfig, PreparedWorkflowStart, WorkflowStartItem,
+};
+use crate::workflow_engine::start_fingerprint::compute_workflow_start_digest;
+use crate::workflow_engine::start_statement::{
+    apply_start_items_with_lineage_on_tx, StartLimitDisposition, StartLineage, StartMode,
+    StartWorkflowError, StartWorkflowItemOutcome,
+};
+
+static SAVEPOINT_CALL: SqlScript = SqlScript::new(
+    "durable_recorded_call_savepoint",
+    "SAVEPOINT horsies_recorded_call",
+);
+static ROLLBACK_TO_CALL: SqlScript = SqlScript::new(
+    "durable_recorded_call_rollback_to_savepoint",
+    "ROLLBACK TO SAVEPOINT horsies_recorded_call",
+);
+
+/// The limit place of the run that a recorded send or start made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RecordedLimit {
+    Unlimited,
+    HoldsPlace {
+        run_limit_id: i32,
+    },
+    WaitingForPlace {
+        run_limit_id: i32,
+        wait_seq: i64,
+    },
+    ArrivesWhenDue {
+        run_limit_id: i32,
+        arrives_at_micros: i64,
+    },
+}
+
+impl RecordedLimit {
+    fn of_send(limit: SendLimitDisposition) -> Self {
+        match limit {
+            SendLimitDisposition::Unlimited => Self::Unlimited,
+            SendLimitDisposition::HoldsPlace { run_limit_id, .. } => {
+                Self::HoldsPlace { run_limit_id }
+            }
+            SendLimitDisposition::WaitingForPlace {
+                run_limit_id,
+                wait_seq,
+            } => Self::WaitingForPlace {
+                run_limit_id,
+                wait_seq,
+            },
+            SendLimitDisposition::ArrivesWhenDue {
+                run_limit_id,
+                arrives_at,
+            } => Self::ArrivesWhenDue {
+                run_limit_id,
+                arrives_at_micros: arrives_at.timestamp_micros(),
+            },
+        }
+    }
+
+    pub(super) fn of_start(limit: StartLimitDisposition) -> Self {
+        match limit {
+            StartLimitDisposition::Unlimited => Self::Unlimited,
+            StartLimitDisposition::HoldsPlace { run_limit_id, .. } => {
+                Self::HoldsPlace { run_limit_id }
+            }
+            StartLimitDisposition::WaitingForPlace {
+                run_limit_id,
+                wait_seq,
+            } => Self::WaitingForPlace {
+                run_limit_id,
+                wait_seq,
+            },
+            StartLimitDisposition::ArrivesWhenDue {
+                run_limit_id,
+                arrives_at,
+            } => Self::ArrivesWhenDue {
+                run_limit_id,
+                arrives_at_micros: arrives_at.timestamp_micros(),
+            },
+        }
+    }
+}
+
+/// How long an ended run keeps its business key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum KeptUntil {
+    Forever,
+    Until { at_micros: i64 },
+}
+
+/// The run of a business key, as a recorded call found it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReplayedRunState {
+    Open,
+    Ended {
+        end_kind: RunEndKind,
+        kept: KeptUntil,
+    },
+}
+
+impl ReplayedRunState {
+    /// From the key row's end kind and keep time; an open run has neither.
+    fn of_key_row(
+        end_kind: Option<i16>,
+        kept_until: Option<DateTime<Utc>>,
+    ) -> Result<Self, BrokerError> {
+        let kept = match kept_until {
+            Some(at) => KeptUntil::Until {
+                at_micros: at.timestamp_micros(),
+            },
+            None => KeptUntil::Forever,
+        };
+        match end_kind {
+            None => Ok(Self::Open),
+            Some(code) => RunEndKind::from_db_code(code)
+                .map(|end_kind| Self::Ended { end_kind, kept })
+                .ok_or_else(|| {
+                    BrokerError::HistoryReadContract(format!(
+                        "idempotency key end kind {code} is not a run end kind"
+                    ))
+                }),
+        }
+    }
+}
+
+/// A recorded refusal of a send or a start: a cause that does not depend on
+/// the deployment, so a replay gives the same answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RecordedRunRefusal {
+    /// Another request holds the business key.
+    KeyConflict {
+        key_digest: Uuid,
+        existing_run_id: Uuid,
+        existing: ReplayedRunState,
+    },
+    /// The key of a REFUSE run limit is full.
+    RunLimitFull {
+        run_limit_id: i32,
+        limit_key_digest: Uuid,
+    },
+    /// The call's input is refused (its cause as text).
+    InputRefused { cause: String },
+}
+
+impl RecordedRunRefusal {
+    const fn code(&self) -> RecordedRefusalCode {
+        match self {
+            Self::KeyConflict { .. } => RecordedRefusalCode::KeyConflict,
+            Self::RunLimitFull { .. } => RecordedRefusalCode::RunLimitFull,
+            Self::InputRefused { .. } => RecordedRefusalCode::InputRefused,
+        }
+    }
+}
+
+/// The recorded answer of a recorded send.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RecordedSend {
+    Sent {
+        task_run_id: Uuid,
+        limit: RecordedLimit,
+    },
+    KeyReplayed {
+        task_run_id: Uuid,
+        run: ReplayedRunState,
+    },
+    Refused(RecordedRunRefusal),
+}
+
+/// The recorded answer of a recorded start.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RecordedStart {
+    Started {
+        workflow_run_id: Uuid,
+        limit: RecordedLimit,
+    },
+    KeyReplayed {
+        workflow_run_id: Uuid,
+        run: ReplayedRunState,
+    },
+    Refused(RecordedRunRefusal),
+}
+
+/// The step of a recorded call: its number, kind, input digest and target text.
+pub(super) struct NewRecordedStep {
+    pub step_seq: i32,
+    pub kind: DurableStepKind,
+    pub input_digest: Uuid,
+    pub target_text: String,
+}
+
+/// The step input digest of a send: the request digest (the task, the plain
+/// input and the options, never the run id) and the key text.
+fn send_digest(item: &TaskSendItem) -> Uuid {
+    let request = task_request_digest(
+        &item.task_name,
+        &item.plain_input,
+        &encode_send_options_fingerprint(item),
+    );
+    let key = item.once.as_ref().map(|once| once.key.as_str());
+    keyed_digest(DurableStepKind::Send, &item.task_name, request, key)
+}
+
+/// The step input digest of a start: the start's request digest and its key text.
+pub(super) fn start_digest(item: &WorkflowStartItem) -> Uuid {
+    let request = compute_workflow_start_digest(item);
+    let key = item.once.as_ref().map(|once| once.key.as_str());
+    keyed_digest(DurableStepKind::Start, &item.workflow_name, request, key)
+}
+
+fn keyed_digest(kind: DurableStepKind, name: &str, request: Uuid, key: Option<&str>) -> Uuid {
+    let mut bytes = request.as_bytes().to_vec();
+    match key {
+        Some(text) => {
+            bytes.push(1);
+            bytes.extend_from_slice(text.as_bytes());
+        }
+        None => bytes.push(0),
+    }
+    compute_durable_input_digest(kind, name, &bytes)
+}
+
+/// The quarantine of a call that meets a deployment cause: no step is written.
+pub(super) fn deployment_quarantine(step_seq: i32, call: &str, cause: &str) -> DurableBodyError {
+    DurableBodyError::Quarantine {
+        reason: QuarantineReason::StepStartDeploymentProblem,
+        detail: format!("step {step_seq}: {call}: {cause}"),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The calls
+// ---------------------------------------------------------------------------
+
+impl DurableContext {
+    /// Sends a task run as a recorded call (step kind 18). The run is outside
+    /// this run: its ending and stop steps never stop it.
+    pub async fn send(&mut self, item: TaskSendItem) -> Result<RecordedSend, DurableBodyError> {
+        let step = NewRecordedStep {
+            step_seq: 0,
+            kind: DurableStepKind::Send,
+            input_digest: send_digest(&item),
+            target_text: item.task_name.clone(),
+        };
+        let step_seq = match self.recorded_call(step.kind, &step.target_text, step.input_digest)? {
+            ReplayDecision::Replayed(row) => {
+                return decode_record(row.step_seq, &self.replayed_record(&row)?)
+            }
+            ReplayDecision::NewStep { step_seq } => step_seq,
+        };
+        let step = NewRecordedStep { step_seq, ..step };
+        let mut fresh = item;
+        fresh.task_run_id = None;
+        fresh.sent_at = None;
+        let config = PrepareSendConfig {
+            codec: Some(self.codec.as_ref()),
+            stored_value_limit: self.stored_value_limit,
+            sends_and_starts_enabled: true,
+        };
+        let recorded = match prepare_task_send(&fresh, &config) {
+            Ok(prepared) => self.apply_recorded_send(&step, &prepared).await?,
+            Err(refused) => {
+                if let Some(code) = refused.deploy_code() {
+                    return Err(deployment_quarantine(step_seq, "send", code.as_str()));
+                }
+                let recorded = RecordedSend::Refused(RecordedRunRefusal::InputRefused {
+                    cause: refused.to_string(),
+                });
+                self.record_without_effect(&step, &recorded).await?;
+                recorded
+            }
+        };
+        Ok(recorded)
+    }
+
+    /// Starts a root workflow run as a recorded call (step kind 19). The run is
+    /// a root of its own tree: this run's end does not reach it.
+    pub async fn start(
+        &mut self,
+        item: WorkflowStartItem,
+    ) -> Result<RecordedStart, DurableBodyError> {
+        let step = NewRecordedStep {
+            step_seq: 0,
+            kind: DurableStepKind::Start,
+            input_digest: start_digest(&item),
+            target_text: item.workflow_name.clone(),
+        };
+        let step_seq = match self.recorded_call(step.kind, &step.target_text, step.input_digest)? {
+            ReplayDecision::Replayed(row) => {
+                return decode_record(row.step_seq, &self.replayed_record(&row)?)
+            }
+            ReplayDecision::NewStep { step_seq } => step_seq,
+        };
+        let step = NewRecordedStep { step_seq, ..step };
+        match self.prepare_frontier_start(item) {
+            Ok(prepared) => self.apply_recorded_start(&step, &prepared).await,
+            Err(refused) => {
+                if let Some(code) = refused.deploy_code() {
+                    return Err(deployment_quarantine(step_seq, "start", code.as_str()));
+                }
+                let recorded = RecordedStart::Refused(RecordedRunRefusal::InputRefused {
+                    cause: refused.to_string(),
+                });
+                self.record_without_effect(&step, &recorded).await?;
+                Ok(recorded)
+            }
+        }
+    }
+
+    /// Prepares a start with a run id that this frontier mints now.
+    pub(super) fn prepare_frontier_start(
+        &self,
+        item: WorkflowStartItem,
+    ) -> Result<PreparedWorkflowStart, crate::workflow_engine::start::WorkflowStartValidationError>
+    {
+        let mut fresh = item;
+        fresh.workflow_run_id = None;
+        fresh.started_at = None;
+        let config = PrepareWorkflowStartConfig {
+            codec: Some(self.codec.as_ref()),
+            stored_value_limit: self.stored_value_limit,
+            sends_and_starts_enabled: true,
+        };
+        prepare_workflow_start(&fresh, &config)
+    }
+
+    /// Records a refused call that has no effect: the step ended failed.
+    pub(super) async fn record_without_effect<T: Serialize>(
+        &mut self,
+        step: &NewRecordedStep,
+        recorded: &T,
+    ) -> Result<(), DurableBodyError> {
+        let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
+        let deadline = self.pool.worker_parent_work_deadline();
+        let mut conn = checkout_batch(&self.pool, &RECORDED_CALL_CHECKOUT, deadline).await?;
+        let mut tx = conn
+            .begin(IsolationLevel::ReadCommitted, deadline)
+            .await
+            .map_err(BrokerError::from)?;
+        let _run = self.fence_with_run_locks(&mut tx, &[], deadline).await?;
+        let (db_now, _) = read_clock_and_limit_in(&mut tx, self.log, deadline).await?;
+        let write = RecordedStepWrite {
+            step_seq: step.step_seq,
+            kind: step.kind,
+            task_run_id: None,
+            target_workflow_run_id: None,
+            input_digest: step.input_digest,
+            target_text: step.target_text.clone(),
+            now: db_now,
+            outcome: RecordedOutcome::Refused {
+                code: RecordedRefusalCode::InputRefused,
+                detail: encode_record(recorded)?,
+            },
+        };
+        self.finish_recorded_call(tx, write, deadline).await
+    }
+
+    async fn apply_recorded_send(
+        &mut self,
+        step: &NewRecordedStep,
+        prepared: &crate::core::history::enqueue::PreparedTaskSend,
+    ) -> Result<RecordedSend, DurableBodyError> {
+        let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
+        let deadline = self.pool.worker_parent_work_deadline();
+        let mut conn = checkout_batch(&self.pool, &RECORDED_CALL_CHECKOUT, deadline).await?;
+        let mut tx = conn
+            .begin(IsolationLevel::ReadCommitted, deadline)
+            .await
+            .map_err(BrokerError::from)?;
+        let _run = self.fence_with_run_locks(&mut tx, &[], deadline).await?;
+        let (db_now, _) = read_clock_and_limit_in(&mut tx, self.log, deadline).await?;
+        let lineage = [Some(SendTaskLineage::SentByDurableRun(
+            DurableSendLineage {
+                sent_by_workflow_run_id: self.begun.workflow_run_id,
+                sent_by_step_seq: step.step_seq,
+            },
+        ))];
+        open_call_savepoint(&mut tx, self, deadline).await?;
+        let applied = apply_send_items_with_lineage_on_tx(
+            &mut tx,
+            self.log,
+            std::slice::from_ref(prepared),
+            Some(&lineage),
+            SendMode::Repeat,
+            SendTxPolicy::EngineTransaction,
+            deadline,
+        )
+        .await;
+        let recorded = match applied {
+            Ok(applied) => send_answer(applied.answer.items.first())?,
+            Err(error) => {
+                let refusal = send_refusal(step.step_seq, error)?;
+                roll_back_call(&mut tx, self, deadline).await?;
+                RecordedSend::Refused(refusal)
+            }
+        };
+        let (task_run_id, outcome) = match &recorded {
+            RecordedSend::Sent { task_run_id, .. }
+            | RecordedSend::KeyReplayed { task_run_id, .. } => (
+                Some(*task_run_id),
+                RecordedOutcome::Completed(encode_record(&recorded)?),
+            ),
+            RecordedSend::Refused(refusal) => (
+                None,
+                RecordedOutcome::Refused {
+                    code: refusal.code(),
+                    detail: encode_record(&recorded)?,
+                },
+            ),
+        };
+        let write = RecordedStepWrite {
+            step_seq: step.step_seq,
+            kind: step.kind,
+            task_run_id,
+            target_workflow_run_id: None,
+            input_digest: step.input_digest,
+            target_text: step.target_text.clone(),
+            now: db_now,
+            outcome,
+        };
+        self.finish_recorded_call(tx, write, deadline).await?;
+        Ok(recorded)
+    }
+
+    async fn apply_recorded_start(
+        &mut self,
+        step: &NewRecordedStep,
+        prepared: &PreparedWorkflowStart,
+    ) -> Result<RecordedStart, DurableBodyError> {
+        let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
+        let deadline = self.pool.worker_parent_work_deadline();
+        let mut conn = checkout_batch(&self.pool, &RECORDED_CALL_CHECKOUT, deadline).await?;
+        let mut tx = conn
+            .begin(IsolationLevel::ReadCommitted, deadline)
+            .await
+            .map_err(BrokerError::from)?;
+        let _run = self.fence_with_run_locks(&mut tx, &[], deadline).await?;
+        let (db_now, _) = read_clock_and_limit_in(&mut tx, self.log, deadline).await?;
+        let lineage = StartLineage::StartedByDurableRun {
+            started_by_workflow_run_id: self.begun.workflow_run_id,
+            started_by_step_seq: step.step_seq,
+        };
+        open_call_savepoint(&mut tx, self, deadline).await?;
+        let applied = apply_start_items_with_lineage_on_tx(
+            &mut tx,
+            self.log,
+            std::slice::from_ref(prepared),
+            lineage,
+            StartMode::Repeat,
+            deadline,
+        )
+        .await;
+        let recorded = match applied {
+            Ok(applied) => start_answer(applied.answer.items.first())?,
+            Err(error) => {
+                let refusal = start_refusal(step.step_seq, error)?;
+                roll_back_call(&mut tx, self, deadline).await?;
+                RecordedStart::Refused(refusal)
+            }
+        };
+        let write = start_step_write(step, &recorded, db_now)?;
+        self.finish_recorded_call(tx, write, deadline).await?;
+        Ok(recorded)
+    }
+}
+
+fn start_step_write(
+    step: &NewRecordedStep,
+    recorded: &RecordedStart,
+    now: DateTime<Utc>,
+) -> Result<RecordedStepWrite, DurableBodyError> {
+    let (target, outcome) = match recorded {
+        RecordedStart::Started {
+            workflow_run_id, ..
+        }
+        | RecordedStart::KeyReplayed {
+            workflow_run_id, ..
+        } => (
+            Some(*workflow_run_id),
+            RecordedOutcome::Completed(encode_record(recorded)?),
+        ),
+        RecordedStart::Refused(refusal) => (
+            None,
+            RecordedOutcome::Refused {
+                code: refusal.code(),
+                detail: encode_record(recorded)?,
+            },
+        ),
+    };
+    Ok(RecordedStepWrite {
+        step_seq: step.step_seq,
+        kind: step.kind,
+        task_run_id: None,
+        target_workflow_run_id: target,
+        input_digest: step.input_digest,
+        target_text: step.target_text.clone(),
+        now,
+        outcome,
+    })
+}
+
+async fn open_call_savepoint(
+    tx: &mut Transaction<'_>,
+    ctx: &DurableContext,
+    deadline: WorkDeadline,
+) -> Result<(), DurableBodyError> {
+    ctx.log.log_script(&SAVEPOINT_CALL);
+    tx.run_script(&SAVEPOINT_CALL, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+    Ok(())
+}
+
+/// A refused call wrote nothing that stays: its partial rows roll back to the savepoint.
+async fn roll_back_call(
+    tx: &mut Transaction<'_>,
+    ctx: &DurableContext,
+    deadline: WorkDeadline,
+) -> Result<(), DurableBodyError> {
+    ctx.log.log_script(&ROLLBACK_TO_CALL);
+    tx.rollback_to_savepoint(&ROLLBACK_TO_CALL, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+    Ok(())
+}
+
+fn send_answer(item: Option<&SendItemOutcome>) -> Result<RecordedSend, DurableBodyError> {
+    match item {
+        Some(SendItemOutcome::Sent {
+            task_run_id, limit, ..
+        }) => Ok(RecordedSend::Sent {
+            task_run_id: *task_run_id,
+            limit: RecordedLimit::of_send(*limit),
+        }),
+        Some(SendItemOutcome::Replayed {
+            task_run_id,
+            end_kind,
+            kept_until,
+        }) => Ok(RecordedSend::KeyReplayed {
+            task_run_id: *task_run_id,
+            run: ReplayedRunState::of_key_row(*end_kind, *kept_until)?,
+        }),
+        None => Err(BrokerError::HistoryReadContract(
+            "a recorded send produced no item outcome".to_owned(),
+        )
+        .into()),
+    }
+}
+
+fn start_answer(
+    item: Option<&StartWorkflowItemOutcome>,
+) -> Result<RecordedStart, DurableBodyError> {
+    match item {
+        Some(StartWorkflowItemOutcome::Started {
+            workflow_run_id,
+            limit,
+            ..
+        }) => Ok(RecordedStart::Started {
+            workflow_run_id: *workflow_run_id,
+            limit: RecordedLimit::of_start(*limit),
+        }),
+        Some(StartWorkflowItemOutcome::Replayed {
+            workflow_run_id,
+            end_kind,
+            kept_until,
+        }) => Ok(RecordedStart::KeyReplayed {
+            workflow_run_id: *workflow_run_id,
+            run: ReplayedRunState::of_key_row(*end_kind, *kept_until)?,
+        }),
+        None => Err(BrokerError::HistoryReadContract(
+            "a recorded start produced no item outcome".to_owned(),
+        )
+        .into()),
+    }
+}
+
+/// The recorded refusal of a send, or the error that ends the call unrecorded:
+/// a deployment cause quarantines the run, a range that is not open defers the
+/// call, and a failure of the database or a defect ends the wake-up.
+fn send_refusal(
+    step_seq: i32,
+    error: SendTaskError,
+) -> Result<RecordedRunRefusal, DurableBodyError> {
+    match error {
+        SendTaskError::KeyConflict {
+            key_digest,
+            existing_task_run_id,
+            existing_end_kind,
+            kept_until,
+            ..
+        } => Ok(RecordedRunRefusal::KeyConflict {
+            key_digest,
+            existing_run_id: existing_task_run_id,
+            existing: ReplayedRunState::of_key_row(existing_end_kind, kept_until)?,
+        }),
+        SendTaskError::RunLimitFull {
+            run_limit_id,
+            limit_key_digest,
+            ..
+        } => Ok(RecordedRunRefusal::RunLimitFull {
+            run_limit_id,
+            limit_key_digest,
+        }),
+        SendTaskError::IdRangeNotOpen {
+            retention_class_id,
+            range_id,
+            ..
+        } => Err(DurableBodyError::CallDeferred {
+            step_seq,
+            cause: DeferredCallCause::IdRangeNotOpen {
+                retention_class_id,
+                range_id,
+            },
+        }),
+        SendTaskError::Validation(refused) => match refused.deploy_code() {
+            Some(code) => Err(deployment_quarantine(step_seq, "send", code.as_str())),
+            None => Ok(RecordedRunRefusal::InputRefused {
+                cause: refused.to_string(),
+            }),
+        },
+        refused @ (SendTaskError::DueTimeOverMaximum { .. }
+        | SendTaskError::DeadlineNotAfterDueTime { .. }) => Ok(RecordedRunRefusal::InputRefused {
+            cause: refused.to_string(),
+        }),
+        deployment @ (SendTaskError::ClusterSettingsNotRegistered
+        | SendTaskError::ValueOverRegisteredLimit { .. }
+        | SendTaskError::BatchTooLarge { .. }
+        | SendTaskError::ClientClockSkewTooLarge { .. }
+        | SendTaskError::RetentionClassNotRegistered { .. }
+        | SendTaskError::TaskNotRegistered { .. }
+        | SendTaskError::TaskNotQueued { .. }
+        | SendTaskError::QueueNotRegistered { .. }
+        | SendTaskError::QueueNotServedForTaskMode { .. }
+        | SendTaskError::RunLimitOfDefinitionDiffers { .. }) => Err(deployment_quarantine(
+            step_seq,
+            "send",
+            &deployment
+                .deploy_code()
+                .map_or_else(|| deployment.to_string(), |code| code.as_str().to_owned()),
+        )),
+        SendTaskError::OutcomeUnknown { source, .. } => Err(BrokerError::from(source).into()),
+        SendTaskError::Broker(broker) => Err(broker.into()),
+        SendTaskError::TaskRunIdConflict { task_run_id } => {
+            Err(BrokerError::HistoryReadContract(format!(
+                "step {step_seq}: the frontier-minted task run id {task_run_id} already exists"
+            ))
+            .into())
+        }
+    }
+}
+
+/// The recorded refusal of a start, or the error that ends the call unrecorded
+/// (as [`send_refusal`]).
+pub(super) fn start_refusal(
+    step_seq: i32,
+    error: StartWorkflowError,
+) -> Result<RecordedRunRefusal, DurableBodyError> {
+    match error {
+        StartWorkflowError::KeyConflict {
+            key_digest,
+            existing_workflow_run_id,
+            existing_end_kind,
+            kept_until,
+            ..
+        } => Ok(RecordedRunRefusal::KeyConflict {
+            key_digest,
+            existing_run_id: existing_workflow_run_id,
+            existing: ReplayedRunState::of_key_row(existing_end_kind, kept_until)?,
+        }),
+        StartWorkflowError::RunLimitFull {
+            run_limit_id,
+            limit_key_digest,
+            ..
+        } => Ok(RecordedRunRefusal::RunLimitFull {
+            run_limit_id,
+            limit_key_digest,
+        }),
+        StartWorkflowError::IdRangeNotOpen {
+            retention_class_id,
+            range_id,
+            ..
+        } => Err(DurableBodyError::CallDeferred {
+            step_seq,
+            cause: DeferredCallCause::IdRangeNotOpen {
+                retention_class_id,
+                range_id,
+            },
+        }),
+        StartWorkflowError::Validation(refused) => match refused.deploy_code() {
+            Some(code) => Err(deployment_quarantine(step_seq, "start", code.as_str())),
+            None => Ok(RecordedRunRefusal::InputRefused {
+                cause: refused.to_string(),
+            }),
+        },
+        refused @ StartWorkflowError::DeadlineNotAfterDueTime { .. } => {
+            Ok(RecordedRunRefusal::InputRefused {
+                cause: refused.to_string(),
+            })
+        }
+        deployment @ (StartWorkflowError::ClusterSettingsNotRegistered
+        | StartWorkflowError::ValueOverRegisteredLimit { .. }
+        | StartWorkflowError::BatchTooLarge { .. }
+        | StartWorkflowError::ClientClockSkewTooLarge { .. }
+        | StartWorkflowError::RetentionClassNotRegistered { .. }
+        | StartWorkflowError::WorkflowVersionNotRegistered { .. }
+        | StartWorkflowError::WakeUpRouteNotRegistered { .. }
+        | StartWorkflowError::RunLimitOfDefinitionDiffers { .. }) => Err(deployment_quarantine(
+            step_seq,
+            "start",
+            &deployment.deploy_code().map_or_else(
+                || deployment.to_string(),
+                |code| code.as_str().to_owned(),
+            ),
+        )),
+        StartWorkflowError::OutcomeUnknown { source, .. } => Err(BrokerError::from(source).into()),
+        StartWorkflowError::Broker(broker) => Err(broker.into()),
+        StartWorkflowError::WorkflowRunIdConflict { workflow_run_id } => {
+            Err(BrokerError::HistoryReadContract(format!(
+                "step {step_seq}: the frontier-minted workflow run id {workflow_run_id} already exists"
+            ))
+            .into())
+        }
+    }
+}

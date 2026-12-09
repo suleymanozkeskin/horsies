@@ -22,13 +22,16 @@ use crate::core::value_codec::{decode_stored_bytes, CodecContext, CodecRole};
 use crate::db::{IsolationLevel, ParameterType, Row, Transaction, TypedStatement, WorkDeadline};
 use crate::worker::executor::protocol::WakeUpPhase;
 use crate::workflow_engine::change_waiters::{
-    register_change_waiter_in_tx, ChangeFact, ChangeTarget, ChangeWaiterRegistration, SeenToken,
+    register_change_waiter_in_tx, ChangeWaiterRegistration, SeenToken, WatchedFact, WorkflowRunFact,
 };
 use crate::workflow_engine::durable::frontier::{
     load_durable_run_row_in, read_clock_and_limit_in, DurableContext, DurableRunRow,
 };
 use crate::workflow_engine::durable::replay::{
     RecordedStepOutcomeRow, RecordedStepRow, ReplayDecision,
+};
+use crate::workflow_engine::durable::waits::answers::{
+    insert_member_answer_in_tx, MemberAnswerRow, MemberPosition,
 };
 use crate::workflow_engine::durable::waits::store::{
     insert_open_wait_step_in_tx, open_signal_wait, read_change_member_in_tx,
@@ -79,6 +82,9 @@ struct RecordedWait {
 /// The answer of a wait at its call, and the members that wait.
 struct AnswerAtCall {
     answer: Option<RecordedWaitAnswer>,
+    /// A wait for all that stays open: its other-run members whose fact was
+    /// past their token at the registration (their answers are stored).
+    answered: Vec<(usize, ChangeAnswer)>,
     waiting: Vec<(usize, SeenToken)>,
     remaining_members: i32,
 }
@@ -259,7 +265,7 @@ impl DurableContext {
             WaitUntil::NoTimeBound => None,
             WaitUntil::Bound(target) => Some(target.resolve_due_at(db_now)),
         };
-        let at_call = self.answer_at_call(tx, &stored, deadline).await?;
+        let mut at_call = self.answer_at_call(tx, &stored, deadline).await?;
         let remaining = match stored.kind {
             StoredWaitKind::All => Some(at_call.remaining_members),
             StoredWaitKind::First => None,
@@ -275,7 +281,7 @@ impl DurableContext {
             remaining_members: remaining,
         };
         insert_open_wait_step_in_tx(tx, self.log, &self.leaves, &open, deadline).await?;
-        let draft = match at_call.answer {
+        let draft = match at_call.answer.take() {
             Some(answer) => Some(WaitAnswerDraft::Recorded(answer)),
             None => {
                 self.answer_after_open(tx, &stored, &open, db_now, deadline)
@@ -294,7 +300,7 @@ impl DurableContext {
                     .await
             }
             None => {
-                self.finish_open_wait(tx, &recorded, &stored, &at_call.waiting, deadline)
+                self.finish_open_wait(tx, &recorded, &stored, &at_call, deadline)
                     .await
             }
         }
@@ -331,6 +337,7 @@ impl DurableContext {
         if let (StoredWaitKind::First, Some((_, member))) = (stored.kind, first_ended) {
             return Ok(AnswerAtCall {
                 answer: Some(RecordedWaitAnswer::StepEnded { member }),
+                answered: Vec::new(),
                 waiting: Vec::new(),
                 remaining_members: 0,
             });
@@ -345,18 +352,23 @@ impl DurableContext {
             }
         }
         let remaining_members = unended_work + i32::try_from(waiting.len()).unwrap_or(i32::MAX);
-        let answer = match stored.kind {
-            StoredWaitKind::First => answered
-                .into_iter()
-                .next()
-                .map(|(member, answer)| RecordedWaitAnswer::Changed { member, answer }),
-            StoredWaitKind::All if remaining_members == 0 => {
-                Some(RecordedWaitAnswer::AllEnded { changes: answered })
-            }
-            StoredWaitKind::All => None,
+        let (answer, answered) = match stored.kind {
+            StoredWaitKind::First => (
+                answered
+                    .into_iter()
+                    .next()
+                    .map(|(member, answer)| RecordedWaitAnswer::Changed { member, answer }),
+                Vec::new(),
+            ),
+            StoredWaitKind::All if remaining_members == 0 => (
+                Some(RecordedWaitAnswer::AllEnded { changes: answered }),
+                Vec::new(),
+            ),
+            StoredWaitKind::All => (None, answered),
         };
         Ok(AnswerAtCall {
             answer,
+            answered,
             waiting,
             remaining_members,
         })
@@ -471,10 +483,20 @@ impl DurableContext {
         tx: &mut Transaction<'_>,
         facts: &WaitRecordFacts<'_>,
         stored: &StoredMembers,
-        waiting: &[(usize, SeenToken)],
+        at_call: &AnswerAtCall,
         deadline: WorkDeadline,
     ) -> Result<RecordedWait, DurableBodyError> {
-        for (index, token) in waiting {
+        for (index, answer) in &at_call.answered {
+            let row = MemberAnswerRow {
+                workflow_run_id: facts.open.run.workflow_run_id,
+                step_seq: facts.open.step_seq,
+                member: MemberPosition::of_index(*index)?,
+                answered_at: facts.db_now,
+                answer,
+            };
+            insert_member_answer_in_tx(tx, self.log, &row, deadline).await?;
+        }
+        for (index, token) in &at_call.waiting {
             let Some(registration) = registration_of(
                 &stored.members[*index],
                 *token,
@@ -538,14 +560,16 @@ pub(super) fn registration_of(
     waiter: WorkflowRunLocation,
     waiter_step_seq: i32,
 ) -> Option<ChangeWaiterRegistration> {
-    let (target, fact) = match member {
-        StoredMember::Observe { target, fact, .. } => (*target, *fact),
-        StoredMember::Reply(sent) => (ChangeTarget::WorkflowRun(sent.receiver), ChangeFact::End),
+    let watched = match member {
+        StoredMember::Observe { watched, .. } => *watched,
+        StoredMember::Reply(sent) => WatchedFact::WorkflowRun {
+            run: sent.receiver,
+            fact: WorkflowRunFact::End,
+        },
         StoredMember::Step { .. } | StoredMember::Signal { .. } => return None,
     };
     Some(ChangeWaiterRegistration {
-        target,
-        fact,
+        watched,
         token,
         waiter,
         waiter_step_seq,

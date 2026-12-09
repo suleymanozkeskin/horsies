@@ -1,6 +1,7 @@
-//! Recorded calls of a durable function to other runs: a signal (step kind 16),
-//! signal or start (kind 12), the end request command (kind 7), and the reply
-//! to a received signal (kind 10).
+//! Recorded calls of a durable function to other runs: a send (step kind 18),
+//! a start (kind 19), a signal (kind 16), signal or start (kind 12), a read of
+//! another run (kind 11), the end request command (kind 7), and the reply to a
+//! received signal (kind 10).
 //!
 //! Each call records one step, written ended, in the frontier transaction that
 //! writes its effect: completed with its answer, or failed with its recorded
@@ -50,6 +51,18 @@ use crate::workflow_engine::signals::{
     EndRequestAnswer, EndRequestCommand, EndRequestError, EndRequestIssuer, EndRequestOutcome,
     EndRequestRefusal, RunLockMode, SentSignalRef, SignalApplyOutcome, SignalRefusal,
     SignalSendAnswer, SignalSendError, SignalSendRequest, SignalSender,
+};
+
+mod read;
+mod send_start;
+mod signal_or_start;
+
+pub use read::{RecordedRead, RecordedReadRefusal, RecordedReadTarget, RecordedReadWhat};
+pub use send_start::{
+    KeptUntil, RecordedLimit, RecordedRunRefusal, RecordedSend, RecordedStart, ReplayedRunState,
+};
+pub use signal_or_start::{
+    DurableSignalOrStartRequest, RecordedSignalOrStart, RecordedSignalOrStartRefusal,
 };
 
 const DOMAIN_RECORDED_COMMAND_ID: &[u8] = b"horsies:0.9:recorded_command_id";
@@ -103,6 +116,15 @@ enum RecordedRefusalCode {
     SignalAlreadyReplied,
     EndRequestRefused,
     EndRequestTargetAbsent,
+    KeyConflict,
+    RunLimitFull,
+    InputRefused,
+    KeyRunEnding,
+    KeyRunEndedInsideWindow,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunOfAnotherDefinition,
+    ValueNotPublished,
 }
 
 impl RecordedRefusalCode {
@@ -113,6 +135,15 @@ impl RecordedRefusalCode {
             Self::SignalAlreadyReplied => "SIGNAL_ALREADY_REPLIED",
             Self::EndRequestRefused => "RECORDED_END_REQUEST_REFUSED",
             Self::EndRequestTargetAbsent => "RECORDED_END_REQUEST_TARGET_ABSENT",
+            Self::KeyConflict => "KEY_CONFLICT",
+            Self::RunLimitFull => "RUN_LIMIT_FULL",
+            Self::InputRefused => "STEP_INPUT_REFUSED",
+            Self::KeyRunEnding => "KEY_RUN_ENDING",
+            Self::KeyRunEndedInsideWindow => "KEY_RUN_ENDED_INSIDE_WINDOW",
+            Self::RunNotFound => "RUN_NOT_FOUND",
+            Self::RunDroppedByRetention => "RUN_DROPPED_BY_RETENTION",
+            Self::RunOfAnotherDefinition => "RUN_OF_ANOTHER_DEFINITION",
+            Self::ValueNotPublished => "VALUE_NOT_PUBLISHED",
         }
     }
 }
@@ -130,6 +161,8 @@ enum RecordedOutcome {
 struct RecordedStepWrite {
     step_seq: i32,
     kind: DurableStepKind,
+    /// Kind 18: the task run that the send made or replayed.
+    task_run_id: Option<Uuid>,
     target_workflow_run_id: Option<Uuid>,
     input_digest: Uuid,
     target_text: String,
@@ -255,8 +288,8 @@ impl DurableContext {
         let step_sql = format!(
             "INSERT INTO {} ( \
                  workflow_run_id, step_seq, retention_class_id, kind, state, segment, input_digest, \
-                 target_workflow_run_id, started_at, ended_at, ended_rank, static_input \
-             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, $10, $11)",
+                 target_workflow_run_id, started_at, ended_at, ended_rank, static_input, task_run_id \
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, $10, $11, $12)",
             self.leaves.steps_leaf
         );
         query_unnamed_in(
@@ -276,6 +309,7 @@ impl DurableContext {
                 ParameterType::Timestamptz,
                 ParameterType::Int4,
                 ParameterType::Bytea,
+                ParameterType::Uuid,
             ],
             &[
                 &self.begun.workflow_run_id,
@@ -289,6 +323,7 @@ impl DurableContext {
                 &write.now,
                 &rank,
                 &meta.encode(),
+                &write.task_run_id,
             ],
             deadline,
         )
@@ -410,7 +445,7 @@ fn recorded_rows(
             kind: write.kind,
             state,
             segment: 0,
-            task_run_id: None,
+            task_run_id: write.task_run_id,
             child_workflow_run_id: None,
             input_digest: Some(write.input_digest),
             due_at: None,
@@ -502,6 +537,7 @@ impl DurableContext {
         let write = RecordedStepWrite {
             step_seq,
             kind: DurableStepKind::Signal,
+            task_run_id: None,
             target_workflow_run_id: Some(target.workflow_run_id),
             input_digest: digest,
             target_text,
@@ -669,6 +705,7 @@ impl DurableContext {
         let write = RecordedStepWrite {
             step_seq,
             kind: DurableStepKind::SignalReply,
+            task_run_id: None,
             target_workflow_run_id: None,
             input_digest: digest,
             target_text,
@@ -934,6 +971,7 @@ impl DurableContext {
         let write = RecordedStepWrite {
             step_seq,
             kind: DurableStepKind::RecordedCommand,
+            task_run_id: None,
             target_workflow_run_id: Some(target.workflow_run_id),
             input_digest: digest,
             target_text,

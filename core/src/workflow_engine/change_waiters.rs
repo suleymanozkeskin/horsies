@@ -48,34 +48,10 @@ pub struct TaskRunLocation {
     pub retention_class_id: i16,
 }
 
-/// The run whose change a member waits for.
+/// The fact of a workflow run that a member waits on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum ChangeTarget {
-    WorkflowRun(WorkflowRunLocation),
-    TaskRun(TaskRunLocation),
-}
-
-impl ChangeTarget {
-    pub const fn id(self) -> Uuid {
-        match self {
-            Self::WorkflowRun(location) => location.workflow_run_id,
-            Self::TaskRun(location) => location.task_run_id,
-        }
-    }
-
-    const fn kind_code(self) -> i16 {
-        match self {
-            Self::TaskRun(_) => 1,
-            Self::WorkflowRun(_) => 2,
-        }
-    }
-}
-
-/// The fact of a target that a member waits on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum ChangeFact {
+pub enum WorkflowRunFact {
     End,
-    /// The state of a workflow run.
     State,
     /// One published value, by its registered name id.
     PublishedValue {
@@ -83,19 +59,100 @@ pub enum ChangeFact {
     },
 }
 
-impl ChangeFact {
-    pub(crate) const fn code(self) -> i16 {
+/// The fact of a task run that a member waits on. A task run has no state
+/// wait: its state changes on the task path, which pays no waiter probe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum TaskRunFact {
+    End,
+    /// One published value, by its registered name id.
+    PublishedValue {
+        value_name_id: i32,
+    },
+}
+
+/// One fact of one other run that a member waits on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum WatchedFact {
+    WorkflowRun {
+        run: WorkflowRunLocation,
+        fact: WorkflowRunFact,
+    },
+    TaskRun {
+        run: TaskRunLocation,
+        fact: TaskRunFact,
+    },
+}
+
+impl WatchedFact {
+    /// The id of the watched run.
+    pub const fn target_id(self) -> Uuid {
         match self {
-            Self::End => 1,
-            Self::State => 2,
-            Self::PublishedValue { .. } => 3,
+            Self::WorkflowRun { run, .. } => run.workflow_run_id,
+            Self::TaskRun { run, .. } => run.task_run_id,
         }
     }
 
+    /// The watched workflow run; `None` for a task run.
+    pub const fn workflow_run(self) -> Option<WorkflowRunLocation> {
+        match self {
+            Self::WorkflowRun { run, .. } => Some(run),
+            Self::TaskRun { .. } => None,
+        }
+    }
+
+    /// `target_kind` of a waiter row and a notice: 1 task run, 2 workflow run.
+    const fn target_kind_code(self) -> i16 {
+        match self {
+            Self::TaskRun { .. } => 1,
+            Self::WorkflowRun { .. } => 2,
+        }
+    }
+
+    /// `fact_kind` of a waiter row, a notice and an inbox item: 1 end, 2 state, 3 one published value.
+    pub(crate) const fn fact_code(self) -> i16 {
+        match self {
+            Self::WorkflowRun {
+                fact: WorkflowRunFact::End,
+                ..
+            }
+            | Self::TaskRun {
+                fact: TaskRunFact::End,
+                ..
+            } => 1,
+            Self::WorkflowRun {
+                fact: WorkflowRunFact::State,
+                ..
+            } => 2,
+            Self::WorkflowRun {
+                fact: WorkflowRunFact::PublishedValue { .. },
+                ..
+            }
+            | Self::TaskRun {
+                fact: TaskRunFact::PublishedValue { .. },
+                ..
+            } => 3,
+        }
+    }
+
+    /// The published value name id of fact 3; 0 for the other facts (a key column holds no NULL).
     pub(crate) const fn value_name_id(self) -> i32 {
         match self {
-            Self::End | Self::State => 0,
-            Self::PublishedValue { value_name_id } => value_name_id,
+            Self::WorkflowRun {
+                fact: WorkflowRunFact::PublishedValue { value_name_id },
+                ..
+            }
+            | Self::TaskRun {
+                fact: TaskRunFact::PublishedValue { value_name_id },
+                ..
+            } => value_name_id,
+            Self::WorkflowRun {
+                fact: WorkflowRunFact::End | WorkflowRunFact::State,
+                ..
+            }
+            | Self::TaskRun {
+                fact: TaskRunFact::End,
+                ..
+            } => 0,
         }
     }
 }
@@ -196,17 +253,16 @@ pub(crate) enum MemberFactRead {
 pub(crate) async fn read_change_fact_in_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
-    target: ChangeTarget,
-    fact: ChangeFact,
+    watched: WatchedFact,
     token: SeenToken,
     deadline: WorkDeadline,
 ) -> Result<MemberFactRead, BrokerError> {
-    match target {
-        ChangeTarget::WorkflowRun(location) => {
-            read_workflow_fact(tx, log, location, fact, token, deadline).await
+    match watched {
+        WatchedFact::WorkflowRun { run, fact } => {
+            read_workflow_fact(tx, log, run, fact, token, deadline).await
         }
-        ChangeTarget::TaskRun(location) => {
-            read_task_fact(tx, log, location, fact, token, deadline).await
+        WatchedFact::TaskRun { run, fact } => {
+            read_task_fact(tx, log, run, fact, token, deadline).await
         }
     }
 }
@@ -217,7 +273,7 @@ async fn read_workflow_fact(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     location: WorkflowRunLocation,
-    fact: ChangeFact,
+    fact: WorkflowRunFact,
     token: SeenToken,
     deadline: WorkDeadline,
 ) -> Result<MemberFactRead, BrokerError> {
@@ -226,7 +282,11 @@ async fn read_workflow_fact(
             ChangeMemberRefusal::RunDroppedByRetention,
         ));
     };
-    let value_name_id = fact.value_name_id();
+    let value_name_id = WatchedFact::WorkflowRun {
+        run: location,
+        fact,
+    }
+    .value_name_id();
     let rows = query_unnamed_in(
         tx,
         log,
@@ -328,19 +388,19 @@ fn is_ended(state: WorkflowRunState) -> bool {
 /// Compares a workflow run's fact with the member's token. Pure.
 fn compare_workflow_fact(
     row: &WorkflowFactRow,
-    fact: ChangeFact,
+    fact: WorkflowRunFact,
     token: SeenToken,
 ) -> MemberFactRead {
     match fact {
-        ChangeFact::End if is_ended(row.state) => {
+        WorkflowRunFact::End if is_ended(row.state) => {
             MemberFactRead::Changed(ObservedFact::WorkflowEnded {
                 state: row.state,
                 stored_result: row.result.clone(),
                 codec_root: row.root,
             })
         }
-        ChangeFact::End => MemberFactRead::Unchanged(SeenToken::NotSeenYet),
-        ChangeFact::State => match token {
+        WorkflowRunFact::End => MemberFactRead::Unchanged(SeenToken::NotSeenYet),
+        WorkflowRunFact::State => match token {
             SeenToken::State(seen) if seen == row.state => MemberFactRead::Unchanged(token),
             SeenToken::State(_)
             | SeenToken::NotSeenYet
@@ -349,7 +409,7 @@ fn compare_workflow_fact(
                 MemberFactRead::Changed(ObservedFact::WorkflowState { state: row.state })
             }
         },
-        ChangeFact::PublishedValue { .. } => {
+        WorkflowRunFact::PublishedValue { .. } => {
             let seen_step = match token {
                 SeenToken::PublishStep(step) => step,
                 SeenToken::NotSeenYet | SeenToken::State(_) | SeenToken::PublishCount(_) => 0,
@@ -412,7 +472,7 @@ async fn read_task_fact(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     location: TaskRunLocation,
-    fact: ChangeFact,
+    fact: TaskRunFact,
     token: SeenToken,
     deadline: WorkDeadline,
 ) -> Result<MemberFactRead, BrokerError> {
@@ -475,11 +535,11 @@ async fn read_task_fact(
     )
     .await?;
     match fact {
-        ChangeFact::End if entry.is_empty() => {
+        TaskRunFact::End if entry.is_empty() => {
             read_task_end(tx, log, &leaves, location, deadline).await
         }
-        ChangeFact::End | ChangeFact::State => Ok(MemberFactRead::Unchanged(SeenToken::NotSeenYet)),
-        ChangeFact::PublishedValue { value_name_id } => {
+        TaskRunFact::End => Ok(MemberFactRead::Unchanged(SeenToken::NotSeenYet)),
+        TaskRunFact::PublishedValue { value_name_id } => {
             read_task_published(tx, log, &leaves, location, value_name_id, token, deadline).await
         }
     }
@@ -583,8 +643,7 @@ async fn read_task_published(
 /// One waiter row: a durable run's wait step waits for one fact of one target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ChangeWaiterRegistration {
-    pub target: ChangeTarget,
-    pub fact: ChangeFact,
+    pub watched: WatchedFact,
     pub token: SeenToken,
     pub waiter: WorkflowRunLocation,
     pub waiter_step_seq: i32,
@@ -626,25 +685,55 @@ fn token_columns(registration: &ChangeWaiterRegistration) -> TokenColumns {
         seen_step_seq: None,
         seen_publish_count: None,
     };
-    match (registration.fact, registration.target, registration.token) {
-        (ChangeFact::End, _, _) => none,
-        (ChangeFact::State, _, SeenToken::State(state)) => TokenColumns {
+    match (registration.watched, registration.token) {
+        (
+            WatchedFact::WorkflowRun {
+                fact: WorkflowRunFact::End,
+                ..
+            }
+            | WatchedFact::TaskRun {
+                fact: TaskRunFact::End,
+                ..
+            },
+            _,
+        ) => none,
+        (
+            WatchedFact::WorkflowRun {
+                fact: WorkflowRunFact::State,
+                ..
+            },
+            SeenToken::State(state),
+        ) => TokenColumns {
             seen_state: Some(state.to_db_code()),
             ..none
         },
         (
-            ChangeFact::State,
-            _,
+            WatchedFact::WorkflowRun {
+                fact: WorkflowRunFact::State,
+                ..
+            },
             SeenToken::NotSeenYet | SeenToken::PublishStep(_) | SeenToken::PublishCount(_),
         ) => none,
-        (ChangeFact::PublishedValue { .. }, ChangeTarget::WorkflowRun(_), token) => TokenColumns {
+        (
+            WatchedFact::WorkflowRun {
+                fact: WorkflowRunFact::PublishedValue { .. },
+                ..
+            },
+            token,
+        ) => TokenColumns {
             seen_step_seq: Some(match token {
                 SeenToken::PublishStep(step) => step,
                 SeenToken::NotSeenYet | SeenToken::State(_) | SeenToken::PublishCount(_) => 0,
             }),
             ..none
         },
-        (ChangeFact::PublishedValue { .. }, ChangeTarget::TaskRun(_), token) => TokenColumns {
+        (
+            WatchedFact::TaskRun {
+                fact: TaskRunFact::PublishedValue { .. },
+                ..
+            },
+            token,
+        ) => TokenColumns {
             seen_publish_count: Some(match token {
                 SeenToken::PublishCount(count) => count,
                 SeenToken::NotSeenYet | SeenToken::State(_) | SeenToken::PublishStep(_) => 0,
@@ -662,10 +751,10 @@ pub(crate) async fn register_change_waiter_in_tx(
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
     let columns = token_columns(registration);
-    let target_id = registration.target.id();
-    let value_name_id = registration.fact.value_name_id();
-    let target_kind = registration.target.kind_code();
-    let fact_kind = registration.fact.code();
+    let target_id = registration.watched.target_id();
+    let value_name_id = registration.watched.value_name_id();
+    let target_kind = registration.watched.target_kind_code();
+    let fact_kind = registration.watched.fact_code();
     let statement = REGISTER_WAITER
         .bind()
         .value(&target_id)
@@ -961,26 +1050,26 @@ mod pure_tests {
     fn a_state_wait_answers_at_once_from_not_seen_yet_and_waits_while_the_state_is_the_seen_one() {
         let active = row(WorkflowRunState::Active, None);
         assert!(matches!(
-            compare_workflow_fact(&active, ChangeFact::State, SeenToken::NotSeenYet),
+            compare_workflow_fact(&active, WorkflowRunFact::State, SeenToken::NotSeenYet),
             MemberFactRead::Changed(ObservedFact::WorkflowState {
                 state: WorkflowRunState::Active
             })
         ));
         let token = SeenToken::State(WorkflowRunState::Active);
         assert_eq!(
-            compare_workflow_fact(&active, ChangeFact::State, token),
+            compare_workflow_fact(&active, WorkflowRunFact::State, token),
             MemberFactRead::Unchanged(token)
         );
         let paused = row(WorkflowRunState::Paused, None);
         assert!(matches!(
-            compare_workflow_fact(&paused, ChangeFact::State, token),
+            compare_workflow_fact(&paused, WorkflowRunFact::State, token),
             MemberFactRead::Changed(_)
         ));
     }
 
     #[test]
     fn a_published_value_wait_answers_only_for_a_publish_step_past_its_token() {
-        let fact = ChangeFact::PublishedValue { value_name_id: 4 };
+        let fact = WorkflowRunFact::PublishedValue { value_name_id: 4 };
         let published = row(WorkflowRunState::Active, Some((7, b"v".to_vec())));
         assert!(matches!(
             compare_workflow_fact(&published, fact, SeenToken::NotSeenYet),
@@ -1001,12 +1090,12 @@ mod pure_tests {
     fn an_end_wait_answers_only_for_an_ended_run() {
         let ending = row(WorkflowRunState::Ending, None);
         assert_eq!(
-            compare_workflow_fact(&ending, ChangeFact::End, SeenToken::NotSeenYet),
+            compare_workflow_fact(&ending, WorkflowRunFact::End, SeenToken::NotSeenYet),
             MemberFactRead::Unchanged(SeenToken::NotSeenYet)
         );
         let failed = row(WorkflowRunState::Failed, None);
         assert!(matches!(
-            compare_workflow_fact(&failed, ChangeFact::End, SeenToken::NotSeenYet),
+            compare_workflow_fact(&failed, WorkflowRunFact::End, SeenToken::NotSeenYet),
             MemberFactRead::Changed(ObservedFact::WorkflowEnded {
                 state: WorkflowRunState::Failed,
                 ..

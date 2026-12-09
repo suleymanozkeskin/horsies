@@ -247,10 +247,10 @@ static INSERT_TASK_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
              trace_carrier, key_text \
          ) \
          SELECT \
-             u.id, NULL, NULL, u.limit_key_digest, u.request_digest, \
+             u.id, NULL, u.sent_by_workflow_run_id, u.limit_key_digest, u.request_digest, \
              u.key_digest, u.rerun_of_task_run_id, u.rerun_root_task_run_id, u.fire_command_id, u.trace_id, \
              u.sent_at, u.due_at, u.deadline, u.task_name_id, u.route_id, \
-             u.options_id, NULL, NULL, u.run_limit_id, u.schedule_name_id, \
+             u.options_id, NULL, u.sent_by_step_seq, u.run_limit_id, u.schedule_name_id, \
              u.skipped_before, u.priority, u.max_attempts, u.retention_class_id, u.origin, \
              NULL, u.fired_by, u.deadline_scope, 1::smallint, u.input, \
              u.trace_carrier, u.key_text \
@@ -260,14 +260,16 @@ static INSERT_TASK_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
              $11::integer[], $12::integer[], $13::smallint[], $14::smallint[], $15::smallint[], \
              $16::smallint[], $17::bytea[], $18::text[], $19::bytea[], \
              $20::smallint[], $21::uuid[], $22::uuid[], \
-             $23::integer[], $24::smallint[], $25::uuid[], $26::integer[] \
+             $23::integer[], $24::smallint[], $25::uuid[], $26::integer[], \
+             $27::uuid[], $28::integer[] \
          ) AS u( \
              id, limit_key_digest, request_digest, key_digest, trace_id, \
              sent_at, due_at, deadline, task_name_id, route_id, \
              options_id, run_limit_id, priority, max_attempts, retention_class_id, \
              deadline_scope, input, trace_carrier, key_text, \
              origin, rerun_of_task_run_id, rerun_root_task_run_id, \
-             schedule_name_id, fired_by, fire_command_id, skipped_before \
+             schedule_name_id, fired_by, fire_command_id, skipped_before, \
+             sent_by_workflow_run_id, sent_by_step_seq \
          ) \
          ORDER BY u.id \
          RETURNING id, origin, invocation, task_name_id, sent_at \
@@ -318,6 +320,8 @@ static INSERT_TASK_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
         ParameterType::UuidArray,
         ParameterType::Int4Array,
         ParameterType::Int2Array,
+        ParameterType::UuidArray,
+        ParameterType::Int4Array,
         ParameterType::UuidArray,
         ParameterType::Int4Array,
     ],
@@ -434,11 +438,20 @@ pub struct ScheduleFireLineage {
     pub skipped_before: i32,
 }
 
+/// Provenance attached when an enqueued task run is sent by a durable
+/// function run's recorded send (`origin = 7`): the run and its send step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DurableSendLineage {
+    pub sent_by_workflow_run_id: Uuid,
+    pub sent_by_step_seq: i32,
+}
+
 /// Optional non-plain provenance attached to an enqueued task run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SendTaskLineage {
     Rerun(RerunLineage),
     ScheduleFire(ScheduleFireLineage),
+    SentByDurableRun(DurableSendLineage),
 }
 
 /// Outcome returned by [`apply_send_items_on_tx`] before the caller commits.
@@ -1991,6 +2004,8 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
     let mut tr_fired_bys = Vec::with_capacity(n);
     let mut tr_fire_command_ids = Vec::with_capacity(n);
     let mut tr_skipped_befores = Vec::with_capacity(n);
+    let mut tr_sent_by_runs = Vec::with_capacity(n);
+    let mut tr_sent_by_steps = Vec::with_capacity(n);
 
     let mut aq_ids = Vec::with_capacity(n);
     let mut aq_limit_keys = Vec::with_capacity(n);
@@ -2044,11 +2059,32 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
                 sf.fire_command_id,
                 Some(sf.skipped_before),
             ),
+            Some(SendTaskLineage::SentByDurableRun(_)) => {
+                (7_i16, None, None, None, None, None, None)
+            }
         };
+        let (sent_by_run, sent_by_step) = match lineage {
+            Some(SendTaskLineage::SentByDurableRun(sent_by)) => (
+                Some(sent_by.sent_by_workflow_run_id),
+                Some(sent_by.sent_by_step_seq),
+            ),
+            Some(SendTaskLineage::Rerun(_) | SendTaskLineage::ScheduleFire(_)) | None => {
+                (None, None)
+            }
+        };
+        tr_sent_by_runs.push(sent_by_run);
+        tr_sent_by_steps.push(sent_by_step);
 
         tr_ids.push(item.task_run_id);
         tr_limit_keys.push(meta.limit_key_digest);
-        tr_req_digests.push(item.request_digest);
+        // Origin 7 (a durable run's recorded send) keeps its request digest on
+        // its key row only: the run row holds it for origins 1 to 3.
+        tr_req_digests.push(match lineage {
+            Some(SendTaskLineage::SentByDurableRun(_)) => None,
+            Some(SendTaskLineage::Rerun(_) | SendTaskLineage::ScheduleFire(_)) | None => {
+                Some(item.request_digest)
+            }
+        });
         tr_key_digests.push(item.once.as_ref().map(|k| k.key_digest));
         tr_trace_ids.push(item.trace.as_ref().map(|t| t.trace_id));
         tr_sent_ats.push(item.sent_at);
@@ -2131,6 +2167,8 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
             .value(&tr_fired_bys)
             .value(&tr_fire_command_ids)
             .value(&tr_skipped_befores)
+            .value(&tr_sent_by_runs)
+            .value(&tr_sent_by_steps)
             .finish(),
         deadline,
     )

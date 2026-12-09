@@ -451,6 +451,14 @@ pub enum DurableBodyError {
     /// Workflow run row or partition leaf no longer exists.
     #[error("workflow run or retention leaf absent")]
     RunAbsent,
+    /// A recorded call to another run could not complete for a cause that can
+    /// clear; nothing of the call is recorded, and the next wake-up replays to
+    /// the call and makes it again.
+    #[error("the recorded call of step {step_seq} is deferred to the next wake-up: {cause:?}")]
+    CallDeferred {
+        step_seq: i32,
+        cause: DeferredCallCause,
+    },
     /// Database / broker failure.
     #[error(transparent)]
     Broker(#[from] BrokerError),
@@ -466,6 +474,18 @@ impl From<RowDecodeError> for DurableBodyError {
     fn from(err: RowDecodeError) -> Self {
         Self::Broker(BrokerError::from(err))
     }
+}
+
+/// Why a recorded call to another run is deferred to the next wake-up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeferredCallCause {
+    /// The key of a signal-or-start named another run at each of `tries` tries.
+    KeyMovedDuringCall { tries: u32 },
+    /// The id range of the new run's id is not open in its retention class.
+    IdRangeNotOpen {
+        retention_class_id: i16,
+        range_id: Option<i32>,
+    },
 }
 
 /// Value returned by a durable function body closure.

@@ -23,11 +23,12 @@ use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::WorkflowEventKind;
 use crate::db::{ParameterType, Row, Transaction, TypedStatement, WorkDeadline};
 use crate::workflow_engine::change_waiters::{
-    delete_waiter_rows_of_step_in_tx, read_change_fact_in_tx, ChangeFact, ChangeMemberRefusal,
-    MemberFactRead, SeenToken,
+    delete_waiter_rows_of_step_in_tx, read_change_fact_in_tx, ChangeMemberRefusal, MemberFactRead,
+    SeenToken, WatchedFact, WorkflowRunFact,
 };
 use crate::workflow_engine::durable::frontier::LeafNames;
 use crate::workflow_engine::durable::insert_durable_workflow_event_in;
+use crate::workflow_engine::durable::waits::answers::delete_member_answers_in_tx;
 use crate::workflow_engine::durable::waits::{
     ArrivalKind, ChangeAnswer, ChangeOfMember, SignalArrival, StoredMember, StoredMembers,
     StoredWaitKind, WaitAnswerDraft, WaitMember, WaitPlan,
@@ -101,15 +102,12 @@ pub(super) async fn resolve_stored_members(
             WaitMember::Signal(arrival) => {
                 resolve_arrival(tx, log, workflow_id, arrival, deadline).await?
             }
-            WaitMember::Change(ChangeOfMember::Observe {
-                target,
-                fact,
-                after,
-            }) => StoredMember::Observe {
-                target: *target,
-                fact: *fact,
-                after: *after,
-            },
+            WaitMember::Change(ChangeOfMember::Observe { watched, after }) => {
+                StoredMember::Observe {
+                    watched: *watched,
+                    after: *after,
+                }
+            }
             WaitMember::Change(ChangeOfMember::Reply(sent)) => StoredMember::Reply(*sent),
         });
     }
@@ -186,15 +184,19 @@ fn member_columns(stored: &StoredMembers) -> MemberColumns {
                 names.push(*name_id);
                 keys.push(*match_key_digest);
             }
-            StoredMember::Observe { target, fact, .. } => {
-                targets.push(target.id());
-                facts.push(fact.code());
-                values.push(fact.value_name_id());
+            StoredMember::Observe { watched, .. } => {
+                targets.push(watched.target_id());
+                facts.push(watched.fact_code());
+                values.push(watched.value_name_id());
             }
             StoredMember::Reply(sent) => {
-                targets.push(sent.receiver.workflow_run_id);
-                facts.push(ChangeFact::End.code());
-                values.push(0);
+                let receiver_end = WatchedFact::WorkflowRun {
+                    run: sent.receiver,
+                    fact: WorkflowRunFact::End,
+                };
+                targets.push(receiver_end.target_id());
+                facts.push(receiver_end.fact_code());
+                values.push(receiver_end.value_name_id());
             }
         }
     }
@@ -312,8 +314,8 @@ pub(super) struct WaitAnswerWrite<'a> {
 }
 
 /// Records the answer of an open wait: the step 3 -> 4, its outcome row, the
-/// open wait row and the waiter rows deleted, and a taken signal consumed with
-/// its event "signal consumed" (kind 11).
+/// open wait row, the stored member answers and the waiter rows deleted, and a
+/// taken signal consumed with its event "signal consumed" (kind 11).
 pub(super) async fn write_wait_answer_in_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -365,6 +367,14 @@ pub(super) async fn write_wait_answer_in_tx(
         .value(&write.step_seq)
         .finish();
     let _deleted = query_in(tx, log, &open, deadline).await?;
+    delete_member_answers_in_tx(
+        tx,
+        log,
+        write.run.workflow_run_id,
+        &[write.step_seq],
+        deadline,
+    )
+    .await?;
     delete_waiter_rows_of_step_in_tx(tx, log, write.run.workflow_run_id, write.step_seq, deadline)
         .await?;
     match write.answer {
@@ -571,7 +581,9 @@ pub(super) fn open_signal_wait(
                 name_id: *name_id,
                 match_key_digest: *match_key_digest,
             }),
-            StoredMember::Observe { target, .. } => wait.change_targets.push(target.id()),
+            StoredMember::Observe { watched, .. } => {
+                wait.change_targets.push(watched.target_id());
+            }
             StoredMember::Reply(sent) => wait.change_targets.push(sent.receiver.workflow_run_id),
         }
     }
@@ -593,12 +605,8 @@ pub(super) async fn read_change_member_in_tx(
     deadline: WorkDeadline,
 ) -> Result<Option<ChangeMemberRead>, BrokerError> {
     match member {
-        StoredMember::Observe {
-            target,
-            fact,
-            after,
-        } => {
-            let read = read_change_fact_in_tx(tx, log, *target, *fact, *after, deadline).await?;
+        StoredMember::Observe { watched, after } => {
+            let read = read_change_fact_in_tx(tx, log, *watched, *after, deadline).await?;
             Ok(Some(match read {
                 MemberFactRead::Changed(fact) => {
                     ChangeMemberRead::Answered(ChangeAnswer::Observed(fact))

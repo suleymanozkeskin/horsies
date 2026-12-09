@@ -1796,6 +1796,9 @@ BEGIN
     DELETE FROM horsies_workflow_run_open_waits
     WHERE workflow_run_id = p_workflow_run_id;
 
+    DELETE FROM horsies_workflow_run_wait_answers
+    WHERE workflow_run_id = p_workflow_run_id;
+
     DELETE FROM horsies_workflow_run_ready_steps
     WHERE workflow_run_id = p_workflow_run_id;
 

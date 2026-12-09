@@ -1,0 +1,194 @@
+//! The relay's apply of a held workflow start (caller command kind 1) and a
+//! held start batch (kind 6), inside the relay's engine transaction that holds
+//! the caller command row.
+//!
+//! The starts run the root start path in [`StartMode::Repeat`] (a held command
+//! can sit queued past the clock skew bound; admission by range stays), under
+//! a savepoint: a refusal rolls back to it and the row stores the refusal; a
+//! transient failure leaves the command queued for the next pass.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use super::{
+    InnerTxApplyResult, RelayError, RELEASE_SAVEPOINT_RELAY_APPLY, ROLLBACK_SAVEPOINT_RELAY_APPLY,
+    SAVEPOINT_RELAY_APPLY,
+};
+use crate::broker::core_rows::StatementLog;
+use crate::broker::error::BrokerError;
+use crate::broker::outbox::{
+    decode_held_workflow_payload, encode_refused_answer, encode_workflow_applied_answer,
+    CallRefusedAtApply, HeldWorkflowKind,
+};
+use crate::db::{Transaction, WorkDeadline};
+use crate::workflow_engine::start_statement::{
+    apply_start_items_on_tx, StartMode, StartWorkflowError,
+};
+
+/// How the relay treats a start that did not apply.
+enum StartApplyFailure {
+    Refused(CallRefusedAtApply),
+    Transient,
+}
+
+/// Applies one held workflow command of `kind` with its payload.
+pub(super) async fn apply_held_workflow_command(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    kind: HeldWorkflowKind,
+    payload: &[u8],
+    deadline: WorkDeadline,
+) -> Result<InnerTxApplyResult, RelayError> {
+    let Ok(command) = decode_held_workflow_payload(kind, payload) else {
+        return refused(&CallRefusedAtApply::PayloadMalformed);
+    };
+    log.log_script(&SAVEPOINT_RELAY_APPLY);
+    tx.run_script(&SAVEPOINT_RELAY_APPLY, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+    let applied =
+        apply_start_items_on_tx(tx, log, command.items(), StartMode::Repeat, deadline).await;
+    match applied {
+        Ok(applied) => {
+            release_savepoint(tx, log, deadline).await?;
+            let (answer_code, answer_detail) =
+                encode_workflow_applied_answer(kind, &applied.answer)?;
+            Ok(InnerTxApplyResult::Applied {
+                answer_code,
+                answer_detail,
+                poke_notices: !applied.notice_routes.is_empty() || applied.state7_drained > 0,
+            })
+        }
+        Err(error) => match classify_start_failure(error) {
+            StartApplyFailure::Refused(refusal) => {
+                log.log_script(&ROLLBACK_SAVEPOINT_RELAY_APPLY);
+                tx.rollback_to_savepoint(&ROLLBACK_SAVEPOINT_RELAY_APPLY, deadline)
+                    .await
+                    .map_err(BrokerError::from)?;
+                release_savepoint(tx, log, deadline).await?;
+                refused(&refusal)
+            }
+            StartApplyFailure::Transient => Ok(InnerTxApplyResult::Transient),
+        },
+    }
+}
+
+async fn release_savepoint(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    deadline: WorkDeadline,
+) -> Result<(), RelayError> {
+    log.log_script(&RELEASE_SAVEPOINT_RELAY_APPLY);
+    tx.run_script(&RELEASE_SAVEPOINT_RELAY_APPLY, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+    Ok(())
+}
+
+fn refused(refusal: &CallRefusedAtApply) -> Result<InnerTxApplyResult, RelayError> {
+    let (answer_code, answer_detail) = encode_refused_answer(refusal)?;
+    Ok(InnerTxApplyResult::Refused {
+        answer_code,
+        answer_detail,
+    })
+}
+
+fn index(item_index: usize) -> u32 {
+    u32::try_from(item_index).unwrap_or(u32::MAX)
+}
+
+/// A refusal of the start that the command row stores, or a transient failure.
+fn classify_start_failure(error: StartWorkflowError) -> StartApplyFailure {
+    match error {
+        StartWorkflowError::KeyConflict {
+            item_index,
+            key_digest,
+            existing_workflow_run_id,
+            existing_end_kind,
+            kept_until,
+        } => StartApplyFailure::Refused(CallRefusedAtApply::WorkflowKeyConflict {
+            item_index: index(item_index),
+            key_digest,
+            existing_workflow_run_id,
+            existing_end_kind,
+            kept_until,
+        }),
+        StartWorkflowError::RunLimitFull {
+            item_index,
+            run_limit_id,
+            limit_key_digest,
+            ..
+        } => StartApplyFailure::Refused(CallRefusedAtApply::RunLimitFull {
+            item_index: index(item_index),
+            run_limit_id,
+            limit_key_digest,
+        }),
+        StartWorkflowError::IdRangeNotOpen {
+            item_index,
+            retention_class_id,
+            range_id: Some(range_id),
+        } => StartApplyFailure::Refused(CallRefusedAtApply::IdRangeClosed {
+            item_index: index(item_index),
+            retention_class_id,
+            range_id,
+        }),
+        // No range covers the id yet: partition maintenance creates it; keep the command queued.
+        StartWorkflowError::IdRangeNotOpen { range_id: None, .. } => StartApplyFailure::Transient,
+        StartWorkflowError::WorkflowRunIdConflict { workflow_run_id } => {
+            StartApplyFailure::Refused(CallRefusedAtApply::WorkflowRunIdConflict {
+                workflow_run_id,
+            })
+        }
+        StartWorkflowError::OutcomeUnknown { .. } | StartWorkflowError::Broker(_) => {
+            StartApplyFailure::Transient
+        }
+        other @ (StartWorkflowError::Validation(_)
+        | StartWorkflowError::ClusterSettingsNotRegistered
+        | StartWorkflowError::ValueOverRegisteredLimit { .. }
+        | StartWorkflowError::BatchTooLarge { .. }
+        | StartWorkflowError::ClientClockSkewTooLarge { .. }
+        | StartWorkflowError::DeadlineNotAfterDueTime { .. }
+        | StartWorkflowError::RetentionClassNotRegistered { .. }
+        | StartWorkflowError::WorkflowVersionNotRegistered { .. }
+        | StartWorkflowError::WakeUpRouteNotRegistered { .. }
+        | StartWorkflowError::RunLimitOfDefinitionDiffers { .. }) => refusal_by_code(&other),
+    }
+}
+
+/// A deployment or invalid-call refusal, by its closed code. A refusal with
+/// neither code can clear (the next pass applies it again).
+fn refusal_by_code(error: &StartWorkflowError) -> StartApplyFailure {
+    let item_index = match error {
+        StartWorkflowError::ValueOverRegisteredLimit { item_index, .. }
+        | StartWorkflowError::ClientClockSkewTooLarge { item_index, .. }
+        | StartWorkflowError::DeadlineNotAfterDueTime { item_index, .. }
+        | StartWorkflowError::RetentionClassNotRegistered { item_index, .. }
+        | StartWorkflowError::WorkflowVersionNotRegistered { item_index, .. }
+        | StartWorkflowError::WakeUpRouteNotRegistered { item_index, .. }
+        | StartWorkflowError::RunLimitOfDefinitionDiffers { item_index, .. }
+        | StartWorkflowError::IdRangeNotOpen { item_index, .. }
+        | StartWorkflowError::KeyConflict { item_index, .. }
+        | StartWorkflowError::RunLimitFull { item_index, .. } => index(*item_index),
+        StartWorkflowError::Validation(_)
+        | StartWorkflowError::ClusterSettingsNotRegistered
+        | StartWorkflowError::BatchTooLarge { .. }
+        | StartWorkflowError::WorkflowRunIdConflict { .. }
+        | StartWorkflowError::OutcomeUnknown { .. }
+        | StartWorkflowError::Broker(_) => 0,
+    };
+    match (error.deploy_code(), error.invalid_call_code()) {
+        (Some(code), _) => {
+            StartApplyFailure::Refused(CallRefusedAtApply::DeployRefused { item_index, code })
+        }
+        (None, Some(code)) => {
+            StartApplyFailure::Refused(CallRefusedAtApply::InvalidCallRefused { item_index, code })
+        }
+        (None, None) => StartApplyFailure::Transient,
+    }
+}

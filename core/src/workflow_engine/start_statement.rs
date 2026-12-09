@@ -263,7 +263,7 @@ static INSERT_WORKFLOW_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
          SELECT \
              u.id, u.id, NULL, u.request_digest, u.key_digest, \
              u.limit_key_digest, NULL, NULL, \
-             NULL, NULL, NULL, u.trace_id, \
+             u.started_by_workflow_run_id, NULL, NULL, u.trace_id, \
              u.started_at, u.due_at, NULL, NULL, u.deadline, NULL, \
              NULL, NULL, NULL, NULL, \
              NULL, NULL, u.workflow_version_id, NULL, \
@@ -271,22 +271,24 @@ static INSERT_WORKFLOW_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
              CASE WHEN u.form = 2 THEN 1 ELSE NULL END, \
              CASE WHEN u.form = 2 THEN 0 ELSE NULL END, \
              NULL, NULL, u.run_limit_id, \
-             NULL, NULL, NULL, NULL, 1::smallint, \
+             u.started_by_step_seq, NULL, NULL, NULL, 1::smallint, \
              NULL, NULL, NULL, u.form, 0::smallint, 1::smallint, \
              0::smallint, 0::smallint, 1::smallint, \
              CASE WHEN u.form = 1 THEN 2::smallint ELSE NULL END, \
-             1::smallint, NULL, NULL, NULL, u.retention_class_id, u.input, \
+             u.origin, NULL, NULL, NULL, u.retention_class_id, u.input, \
              NULL, u.key_text, NULL, u.trace_carrier \
          FROM unnest( \
              $1::uuid[], $2::uuid[], $3::uuid[], $4::uuid[], $5::uuid[], \
              $6::timestamptz[], $7::timestamptz[], $8::timestamptz[], \
              $9::integer[], $10::integer[], $11::smallint[], $12::smallint[], \
-             $13::bytea[], $14::bytea[], $15::text[] \
+             $13::bytea[], $14::bytea[], $15::text[], \
+             $16::smallint[], $17::uuid[], $18::integer[] \
          ) AS u( \
              id, request_digest, key_digest, limit_key_digest, trace_id, \
              started_at, due_at, deadline, \
              workflow_version_id, run_limit_id, form, retention_class_id, \
-             input, key_text, trace_carrier \
+             input, key_text, trace_carrier, \
+             origin, started_by_workflow_run_id, started_by_step_seq \
          ) \
          ORDER BY u.id \
          RETURNING id, origin, form, workflow_version_id, started_at \
@@ -328,6 +330,9 @@ static INSERT_WORKFLOW_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
         ParameterType::ByteaArray,
         ParameterType::ByteaArray,
         ParameterType::TextArray,
+        ParameterType::Int2Array,
+        ParameterType::UuidArray,
+        ParameterType::Int4Array,
     ],
 );
 
@@ -391,6 +396,34 @@ pub enum StartMode {
     /// `app.repeat` recovery after `OutcomeUnknown`: skips clock-skew check
     /// while keeping full `horsies_id_range_admit` admission safety.
     Repeat,
+}
+
+/// Who started a root workflow run: a caller (origin 1), or a durable
+/// function run by a recorded start or signal-or-start (origin 5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartLineage {
+    Caller,
+    StartedByDurableRun {
+        started_by_workflow_run_id: Uuid,
+        started_by_step_seq: i32,
+    },
+}
+
+impl StartLineage {
+    /// The run's origin code and its starter columns.
+    const fn columns(self) -> (i16, Option<Uuid>, Option<i32>) {
+        match self {
+            Self::Caller => (1, None, None),
+            Self::StartedByDurableRun {
+                started_by_workflow_run_id,
+                started_by_step_seq,
+            } => (
+                5,
+                Some(started_by_workflow_run_id),
+                Some(started_by_step_seq),
+            ),
+        }
+    }
 }
 
 /// Run-limit admission outcome for a newly inserted workflow run.
@@ -793,10 +826,24 @@ async fn start_items_in_tx(
     Ok(applied.answer)
 }
 
+/// Applies root starts of a caller (origin 1) inside an open transaction.
 pub(crate) async fn apply_start_items_on_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     items: &[PreparedWorkflowStart],
+    mode: StartMode,
+    deadline: WorkDeadline,
+) -> Result<AppliedStartBatch, StartWorkflowError> {
+    apply_start_items_with_lineage_on_tx(tx, log, items, StartLineage::Caller, mode, deadline).await
+}
+
+/// Applies root starts inside an open transaction; `lineage` names who
+/// started them. The caller owns the commit.
+pub(crate) async fn apply_start_items_with_lineage_on_tx(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    items: &[PreparedWorkflowStart],
+    lineage: StartLineage,
     mode: StartMode,
     deadline: WorkDeadline,
 ) -> Result<AppliedStartBatch, StartWorkflowError> {
@@ -1664,6 +1711,10 @@ pub(crate) async fn apply_start_items_on_tx(
         );
     }
 
+    let (origin, started_by_run, started_by_step) = lineage.columns();
+    let wr_origins = vec![origin; wr_ids.len()];
+    let wr_started_by_runs = vec![started_by_run; wr_ids.len()];
+    let wr_started_by_steps = vec![started_by_step; wr_ids.len()];
     let insert_runs_res = execute_in(
         tx,
         log,
@@ -1684,6 +1735,9 @@ pub(crate) async fn apply_start_items_on_tx(
             .value(&wr_inputs)
             .value(&wr_key_texts)
             .value(&wr_trace_carriers)
+            .value(&wr_origins)
+            .value(&wr_started_by_runs)
+            .value(&wr_started_by_steps)
             .finish(),
         deadline,
     )

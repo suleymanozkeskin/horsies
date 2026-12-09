@@ -897,6 +897,23 @@ CREATE TABLE horsies_workflow_run_open_waits (
 CREATE INDEX horsies_workflow_run_open_waits_due ON horsies_workflow_run_open_waits (workflow_run_id, due_at)
     WHERE due_at IS NOT NULL;
 
+-- One answered other-run member (ChangeOf) of the open durable wait for all of a workflow run: the member's answer,
+-- stored when it arrives, so a change that a later change undoes is not lost. A row exists only while the wait is
+-- open. The transaction that answers the member inserts it: the frontier that records the wait (the fact is past
+-- the member's token at the registration), or the wake-up that consumes the member's change notice. The
+-- transaction that ends the wait step writes the outcome from the rows and deletes them, with the open wait row;
+-- the end of the run deletes the rows of an open wait. Phase 1 loads the answered members of the run's one open
+-- wait by the primary key prefix, and never reads a member with a row again.
+CREATE TABLE horsies_workflow_run_wait_answers (
+    workflow_run_id uuid NOT NULL,
+    answered_at timestamptz NOT NULL,
+    step_seq integer NOT NULL,            -- the wait step (kind 14)
+    member smallint NOT NULL,             -- the member's position in the wait call, 0 to WAIT_MEMBER_MAXIMUM - 1
+    answer bytea NOT NULL,                -- the member's recorded answer (the target's fact or its refusal)
+    CONSTRAINT horsies_workflow_run_wait_answers_pkey PRIMARY KEY (workflow_run_id, step_seq, member),
+    CONSTRAINT horsies_workflow_run_wait_answers_member CHECK (member BETWEEN 0 AND 9999)
+) WITH (fillfactor = 100);
+
 -- one current quarantine of a workflow run (states 3, 5 and 6): the lookup of the run list QuarantinedWorkflowRuns,
 -- as the open waits are the lookup of open timed steps. The run row keeps the facts (quarantine_reason,
 -- quarantine_event_seq, quarantine_xact_id); this row copies the keys. The transaction that quarantines a run inserts

@@ -1,0 +1,1234 @@
+//! Live PostgreSQL tests of the held workflow calls of a caller's transaction,
+//! the recorded calls of a durable function (send, start, read,
+//! signal-or-start), the stored answers of a wait for all, the change waits on
+//! a workflow run's state and published value, the race of a change wait with
+//! a task publish, and the key-run refusals of signal-or-start.
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use uuid::Uuid;
+
+use super::tests::{
+    approval, at, count, durable, finish_step_tasks, request, send, state_of, turn, until_hour,
+    waits_for_ask, BodyFuture,
+};
+use super::*;
+use crate::broker::core_rows::{checkout_batch, StatementLog};
+use crate::broker::enqueue_task::{send_task, SendMode};
+use crate::broker::outbox::{
+    call_answer_horsies, start_batch_in_caller_tx, start_in_caller_tx, AppliedCommandOutcome,
+    CallAnswerOutcome, CallRefusedAtApply,
+};
+use crate::broker::published_values::{
+    publish_task_value, PublishTaskValueOutcome, PublishTaskValueRequest,
+};
+use crate::catalog::{TaskRunStateCode, WorkflowRunState};
+use crate::core::config::app_databases::AppDatabaseName;
+use crate::core::defaults::RELAY_BATCH;
+use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use crate::core::history::identity::uuid7::mint_workflow_id;
+use crate::core::lifecycle::AttemptFence;
+use crate::core::task::send_types::SendOnce;
+use crate::db::{IsolationLevel, TypedStatement};
+use crate::worker::relay::relay_same_db_commands;
+use crate::workflow_engine::change_waiters::{
+    read_change_fact_in_tx, register_change_waiter_in_tx, run_change_waiter_pass,
+    ChangeMemberRefusal, ChangeWaiterRegistration, MemberFactRead, ObservedFact, SeenToken,
+    TaskRunFact, TaskRunLocation, WatchedFact, WorkflowRunFact,
+};
+use crate::workflow_engine::durable::inline_step::InlineStepConfig;
+use crate::workflow_engine::durable::recorded_calls::{
+    DurableSignalOrStartRequest, RecordedRead, RecordedReadRefusal, RecordedReadTarget,
+    RecordedReadWhat, RecordedRunRefusal, RecordedSend, RecordedSignalOrStart, RecordedStart,
+};
+use crate::workflow_engine::durable::waits::{
+    ChangeAnswer, ChangeOfMember, SignalArrival, WaitAllAnswer, WaitAllMemberAnswer,
+    WaitFirstAnswer, WaitMember,
+};
+use crate::workflow_engine::durable::{
+    DurableBodyError, DurableBodyResult, DurableContext, DurableTaskRequest, DurableTurnOutcome,
+};
+use crate::workflow_engine::port_tests::support::{
+    GraphTestHarness, HarnessConfig, RunningTestAttempt,
+};
+use crate::workflow_engine::start::{prepare_workflow_start, WorkflowStartItem};
+
+static TEST_CHECKOUT: TypedStatement = TypedStatement::new("calls_tests_checkout", "SELECT 1", &[]);
+
+/// The workflows of these tests: `dur.sig` (signals approval and ask),
+/// `dur.peer` (signal ask) and `dur.pub` (signal ask, published value progress).
+async fn calls_fixture() -> GraphTestHarness {
+    let cfg = HarnessConfig::default()
+        .with_workflow(
+            durable("dur.sig")
+                .with_signal("approval", 2)
+                .with_signal("ask", 4),
+        )
+        .with_workflow(durable("dur.peer").with_signal("ask", 4))
+        .with_workflow(
+            durable("dur.pub")
+                .with_signal("ask", 4)
+                .with_published_value("progress"),
+        );
+    GraphTestHarness::new(cfg).await
+}
+
+async fn scalar_uuid(h: &GraphTestHarness, sql: &str, run: Uuid) -> Option<Uuid> {
+    let client = crate::test_support::connect(h.db.url()).await;
+    client
+        .query_opt(sql, &[&run])
+        .await
+        .expect("query")
+        .map(|row| row.get(0))
+}
+
+async fn execute(h: &GraphTestHarness, sql: &str, run: Uuid) {
+    let client = crate::test_support::connect(h.db.url()).await;
+    let _rows = client.execute(sql, &[&run]).await.expect("execute");
+}
+
+async fn pass(h: &GraphTestHarness) -> usize {
+    run_change_waiter_pass(&h.pool, StatementLog::Off)
+        .await
+        .expect("pass")
+        .waiters_woken
+}
+
+fn keyed_start(h: &GraphTestHarness, workflow: &str, key: &str, input: &[u8]) -> WorkflowStartItem {
+    let mut item = WorkflowStartItem::new(workflow, Some(1), h.workflow_class_id, input.to_vec());
+    item.once = Some(SendOnce::new(key, 3600).expect("once"));
+    item
+}
+
+fn state_member(h: &GraphTestHarness, run: Uuid, seen: WorkflowRunState) -> WaitMember {
+    WaitMember::Change(ChangeOfMember::Observe {
+        watched: WatchedFact::WorkflowRun {
+            run: at(h, run),
+            fact: WorkflowRunFact::State,
+        },
+        after: SeenToken::State(seen),
+    })
+}
+
+fn end_member(h: &GraphTestHarness, run: Uuid) -> WaitMember {
+    WaitMember::Change(ChangeOfMember::Observe {
+        watched: WatchedFact::WorkflowRun {
+            run: at(h, run),
+            fact: WorkflowRunFact::End,
+        },
+        after: SeenToken::NotSeenYet,
+    })
+}
+
+/// A state change of a run with its change notice, as an operator pause or
+/// resume writes it (the pause and resume commands are not part of these tests).
+async fn set_paused(h: &GraphTestHarness, run: Uuid, paused: bool) {
+    let set = if paused {
+        "UPDATE horsies_workflow_runs SET state = 2, pause_reason = 1, pause_event_seq = 1 WHERE id = $1"
+    } else {
+        "UPDATE horsies_workflow_runs SET state = 1, pause_reason = NULL, pause_event_seq = NULL WHERE id = $1"
+    };
+    execute(h, set, run).await;
+    execute(
+        h,
+        "INSERT INTO horsies_run_change_notices (target_id, noticed_at, value_name_id, target_kind, fact_kind) \
+         SELECT DISTINCT w.target_id, now(), 0, 2, 2 FROM horsies_run_change_waiters w \
+         WHERE w.target_id = $1 AND w.fact_kind = 2 ON CONFLICT DO NOTHING",
+        run,
+    )
+    .await;
+}
+
+async fn park<F>(h: &GraphTestHarness, body: F)
+where
+    F: for<'a> FnOnce(&'a mut DurableContext) -> BodyFuture<'a>,
+{
+    let parked = turn(h, body).await;
+    assert!(
+        matches!(parked.outcome, DurableTurnOutcome::Suspend { .. }),
+        "expected a suspend, got {:?}",
+        parked.outcome
+    );
+}
+
+// ---------------------------------------------------------------------------
+// The stored answers of a wait for all
+// ---------------------------------------------------------------------------
+
+async fn waits_for_all(
+    ctx: &mut DurableContext,
+    members: Vec<WaitMember>,
+    seen: Arc<Mutex<Vec<WaitAllAnswer>>>,
+) -> Result<DurableBodyResult, DurableBodyError> {
+    let answer = ctx.wait_all(&members, &[], until_hour()).await?;
+    seen.lock().expect("seen").push(answer);
+    ctx.wait_first(&[approval()], until_hour()).await?;
+    Ok(DurableBodyResult::Completed(b"null".to_vec()))
+}
+
+fn all_turn(
+    members: &[WaitMember],
+    seen: &Arc<Mutex<Vec<WaitAllAnswer>>>,
+) -> impl for<'a> FnOnce(&'a mut DurableContext) -> BodyFuture<'a> {
+    let (members, seen) = (members.to_vec(), Arc::clone(seen));
+    move |ctx| Box::pin(waits_for_all(ctx, members, seen))
+}
+
+#[tokio::test]
+async fn a_change_member_answered_and_then_changed_back_still_counts_its_row_goes_when_the_step_ends_and_replay_reads_the_outcome(
+) {
+    let h = calls_fixture().await;
+    let target = h.start_graph("dur.peer", 1, b"{}").await;
+    park(&h, |ctx| Box::pin(waits_for_ask(ctx))).await;
+    let other = h.start_graph("dur.peer", 1, b"{}").await;
+    park(&h, |ctx| Box::pin(waits_for_ask(ctx))).await;
+    let waiter = h.start_graph("dur.sig", 1, b"{}").await;
+    let members = vec![
+        state_member(&h, target, WorkflowRunState::Active),
+        end_member(&h, other),
+    ];
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    park(&h, all_turn(&members, &seen)).await;
+    let answers =
+        "SELECT count(*) FROM horsies_workflow_run_wait_answers WHERE workflow_run_id = $1";
+    assert_eq!(count(&h, answers, waiter).await, 0);
+
+    set_paused(&h, target, true).await;
+    assert_eq!(pass(&h).await, 1);
+    park(&h, all_turn(&members, &seen)).await;
+    assert_eq!(
+        count(&h, answers, waiter).await,
+        1,
+        "the state change is stored"
+    );
+    set_paused(&h, target, false).await;
+
+    send(&h, request(&h, other, "dur.peer", "ask", b"1"))
+        .await
+        .expect("delivered");
+    let _other_done = turn(&h, |ctx| Box::pin(waits_for_ask(ctx))).await;
+    assert_eq!(pass(&h).await, 1);
+    park(&h, all_turn(&members, &seen)).await;
+    assert_eq!(
+        count(&h, answers, waiter).await,
+        0,
+        "the step end deletes the rows"
+    );
+    send(&h, request(&h, waiter, "dur.sig", "approval", b"1"))
+        .await
+        .expect("delivered");
+    let done = turn(&h, all_turn(&members, &seen)).await;
+    assert!(matches!(done.outcome, DurableTurnOutcome::Completed { .. }));
+
+    let seen = seen.lock().expect("seen").clone();
+    assert_eq!(seen.len(), 2, "the answer and its replay");
+    assert_eq!(seen[0], seen[1], "the replay reads the recorded outcome");
+    let WaitAllAnswer::AllEnded { members: answered } = &seen[0] else {
+        panic!("expected AllEnded, got {:?}", seen[0]);
+    };
+    assert!(matches!(
+        answered.as_slice(),
+        [
+            WaitAllMemberAnswer::Change(ChangeAnswer::Observed(ObservedFact::WorkflowState {
+                state: WorkflowRunState::Paused
+            })),
+            WaitAllMemberAnswer::Change(ChangeAnswer::Observed(ObservedFact::WorkflowEnded {
+                state: WorkflowRunState::Completed,
+                ..
+            })),
+        ]
+    ));
+}
+
+// ---------------------------------------------------------------------------
+// Live change waits on a workflow run's state and published value
+// ---------------------------------------------------------------------------
+
+async fn waits_on(
+    ctx: &mut DurableContext,
+    member: WaitMember,
+    seen: Arc<Mutex<Option<WaitFirstAnswer>>>,
+) -> Result<DurableBodyResult, DurableBodyError> {
+    let answer = ctx.wait_first(&[member], until_hour()).await?;
+    *seen.lock().expect("seen") = Some(answer);
+    Ok(DurableBodyResult::Completed(b"null".to_vec()))
+}
+
+fn first_turn(
+    member: &WaitMember,
+    seen: &Arc<Mutex<Option<WaitFirstAnswer>>>,
+) -> impl for<'a> FnOnce(&'a mut DurableContext) -> BodyFuture<'a> {
+    let (member, seen) = (member.clone(), Arc::clone(seen));
+    move |ctx| Box::pin(waits_on(ctx, member, seen))
+}
+
+/// Waits for `ask`, starts a step, waits for the second `ask` (keyed
+/// "second") and returns: with the step running, the run enters ending.
+async fn asks_then_ends_with_an_open_step(
+    ctx: &mut DurableContext,
+) -> Result<DurableBodyResult, DurableBodyError> {
+    waits_for_ask_only(ctx).await?;
+    let _open = ctx
+        .start_task(DurableTaskRequest::new("t.echo", b"\"x\"".to_vec()))
+        .await?;
+    ctx.wait_first(&[second_ask()], until_hour()).await?;
+    Ok(DurableBodyResult::Completed(b"null".to_vec()))
+}
+
+/// Sends the second `ask` (match key "second") to a run.
+async fn send_second_ask(h: &GraphTestHarness, run: Uuid, workflow: &str) {
+    let mut second = request(h, run, workflow, "ask", b"2");
+    second.match_key = SignalMatchKey::Key("second".to_owned());
+    let _delivered = send(h, second).await.expect("delivered");
+}
+
+/// Drives a parked `asks_then_ends_with_an_open_step` run into ending: its
+/// step task begins, then the second `ask` lets the body return.
+async fn drive_into_ending(h: &GraphTestHarness, run: Uuid, workflow: &str) -> RunningTestAttempt {
+    park(h, |ctx| Box::pin(asks_then_ends_with_an_open_step(ctx))).await;
+    let running = h
+        .claim_and_begin_one_task()
+        .await
+        .expect("the step task is due");
+    send_second_ask(h, run, workflow).await;
+    let ending = turn(h, |ctx| Box::pin(asks_then_ends_with_an_open_step(ctx))).await;
+    assert!(
+        matches!(ending.outcome, DurableTurnOutcome::Ending { .. }),
+        "expected ending, got {:?}",
+        ending.outcome
+    );
+    running
+}
+
+async fn waits_for_ask_only(ctx: &mut DurableContext) -> Result<(), DurableBodyError> {
+    let ask = WaitMember::Signal(SignalArrival::Declared {
+        name: "ask".to_owned(),
+        match_key: SignalMatchKey::NoKey,
+    });
+    ctx.wait_first(&[ask], until_hour()).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_live_state_wait_on_a_workflow_run_is_answered_by_its_change_to_ending() {
+    let h = calls_fixture().await;
+    let target = h.start_graph("dur.peer", 1, b"{}").await;
+    park(&h, |ctx| Box::pin(asks_then_ends_with_an_open_step(ctx))).await;
+    let _waiter = h.start_graph("dur.sig", 1, b"{}").await;
+    let member = state_member(&h, target, WorkflowRunState::Active);
+    let seen = Arc::new(Mutex::new(None));
+    park(&h, first_turn(&member, &seen)).await;
+    send(&h, request(&h, target, "dur.peer", "ask", b"1"))
+        .await
+        .expect("delivered");
+    let _running = drive_into_ending(&h, target, "dur.peer").await;
+    assert_eq!(state_of(&h, target).await, WorkflowRunState::Ending);
+    assert_eq!(pass(&h).await, 1);
+    let _woken = turn(&h, first_turn(&member, &seen)).await;
+    assert!(matches!(
+        seen.lock().expect("seen").clone(),
+        Some(WaitFirstAnswer::Changed {
+            answer: ChangeAnswer::Observed(ObservedFact::WorkflowState {
+                state: WorkflowRunState::Ending
+            }),
+            ..
+        })
+    ));
+}
+
+async fn publishes_progress(
+    ctx: &mut DurableContext,
+) -> Result<DurableBodyResult, DurableBodyError> {
+    waits_for_ask_only(ctx).await?;
+    let _published = ctx.publish("progress", b"7").await?;
+    ctx.wait_first(&[second_ask()], until_hour()).await?;
+    Ok(DurableBodyResult::Completed(b"null".to_vec()))
+}
+
+fn second_ask() -> WaitMember {
+    WaitMember::Signal(SignalArrival::Declared {
+        name: "ask".to_owned(),
+        match_key: SignalMatchKey::Key("second".to_owned()),
+    })
+}
+
+#[tokio::test]
+async fn a_live_published_value_wait_on_a_workflow_run_is_answered_by_its_publish() {
+    let h = calls_fixture().await;
+    let target = h.start_graph("dur.pub", 1, b"{}").await;
+    park(&h, |ctx| Box::pin(publishes_progress(ctx))).await;
+    let client = crate::test_support::connect(h.db.url()).await;
+    let value_name_id: i32 = client
+        .query_one(
+            "SELECT value_name_id FROM horsies_value_names WHERE owner_kind = 2 AND name = 'progress'",
+            &[],
+        )
+        .await
+        .expect("value name")
+        .get(0);
+    let _waiter = h.start_graph("dur.sig", 1, b"{}").await;
+    let member = WaitMember::Change(ChangeOfMember::Observe {
+        watched: WatchedFact::WorkflowRun {
+            run: at(&h, target),
+            fact: WorkflowRunFact::PublishedValue { value_name_id },
+        },
+        after: SeenToken::NotSeenYet,
+    });
+    let seen = Arc::new(Mutex::new(None));
+    park(&h, first_turn(&member, &seen)).await;
+    send(&h, request(&h, target, "dur.pub", "ask", b"1"))
+        .await
+        .expect("delivered");
+    park(&h, |ctx| Box::pin(publishes_progress(ctx))).await;
+    assert_eq!(pass(&h).await, 1);
+    let _woken = turn(&h, first_turn(&member, &seen)).await;
+    assert!(matches!(
+        seen.lock().expect("seen").clone(),
+        Some(WaitFirstAnswer::Changed {
+            answer: ChangeAnswer::Observed(ObservedFact::WorkflowPublished { .. }),
+            ..
+        })
+    ));
+}
+
+#[tokio::test]
+async fn a_change_wait_on_the_task_run_of_an_inline_step_is_refused_as_running_inside_a_wake_up() {
+    let h = calls_fixture().await;
+    let owner = h.start_graph("dur.peer", 1, b"{}").await;
+    park(&h, |ctx| {
+        Box::pin(async move {
+            let _out = ctx
+                .inline_step(
+                    "t.echo",
+                    b"\"in\"".to_vec(),
+                    InlineStepConfig::default(),
+                    |input| async move { Ok(input) },
+                )
+                .await?;
+            waits_for_ask_only(ctx).await?;
+            Ok(DurableBodyResult::Completed(b"null".to_vec()))
+        })
+    })
+    .await;
+    let client = crate::test_support::connect(h.db.url()).await;
+    let row = client
+        .query_one(
+            "SELECT id, retention_class_id FROM horsies_task_runs WHERE workflow_run_id = $1 AND invocation = 2",
+            &[&owner],
+        )
+        .await
+        .expect("the inline step's task run");
+    let member = WaitMember::Change(ChangeOfMember::Observe {
+        watched: WatchedFact::TaskRun {
+            run: TaskRunLocation {
+                task_run_id: row.get(0),
+                retention_class_id: row.get(1),
+            },
+            fact: TaskRunFact::End,
+        },
+        after: SeenToken::NotSeenYet,
+    });
+    let _waiter = h.start_graph("dur.sig", 1, b"{}").await;
+    let seen = Arc::new(Mutex::new(None));
+    let answered = turn(&h, first_turn(&member, &seen)).await;
+    assert!(matches!(
+        answered.outcome,
+        DurableTurnOutcome::Completed { .. }
+    ));
+    assert!(matches!(
+        seen.lock().expect("seen").clone(),
+        Some(WaitFirstAnswer::Changed {
+            answer: ChangeAnswer::Refused(ChangeMemberRefusal::WaitTargetRunsInsideWakeUp),
+            ..
+        })
+    ));
+}
+
+// ---------------------------------------------------------------------------
+// The race of a change wait with a task publish
+// ---------------------------------------------------------------------------
+
+async fn running_task_with_value(h: &GraphTestHarness) -> (RunningTestAttempt, i32) {
+    let item = TaskSendItem::new("t.echo", h.task_class_id, b"\"x\"".to_vec());
+    let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepared");
+    let _sent = send_task(&h.pool, StatementLog::Off, None, &prepared, SendMode::Fresh)
+        .await
+        .expect("sent");
+    let running = h.claim_and_begin_one_task().await.expect("a task is due");
+    let client = crate::test_support::connect(h.db.url()).await;
+    let _named = client
+        .execute(
+            "INSERT INTO horsies_value_names (value_name_id, owner_kind, task_name_id, name) \
+             VALUES (9101, 1, $1, 'progress')",
+            &[&running.claimed.task_name_id],
+        )
+        .await
+        .expect("value name");
+    (running, 9101)
+}
+
+fn publish_request(
+    running: &RunningTestAttempt,
+    worker_id: i32,
+    value_name_id: i32,
+) -> PublishTaskValueRequest {
+    PublishTaskValueRequest {
+        fence: AttemptFence {
+            task_run_id: running.claimed.task_run_id,
+            claim_generation: running.claimed.claim_generation,
+            worker_id,
+            attempt: running.claimed.attempt,
+        },
+        retention_class_id: running.claimed.retention_class_id,
+        value_name_id,
+        value: b"1".to_vec(),
+        codec_root: None,
+        stored_value_limit: None,
+    }
+}
+
+/// Waits (bounded) until one session of the test database waits on a lock.
+async fn wait_for_lock_waiter(h: &GraphTestHarness) -> bool {
+    let client = crate::test_support::connect(h.db.url()).await;
+    for _poll in 0..100 {
+        let waiting: i64 = client
+            .query_one(
+                "SELECT count(*) FROM pg_stat_activity \
+                 WHERE datname = current_database() AND wait_event_type = 'Lock'",
+                &[],
+            )
+            .await
+            .expect("activity")
+            .get(0);
+        if waiting > 0 {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    false
+}
+
+/// The registration of a published value wait in its own transaction: the
+/// fact read under the entry's `FOR SHARE`, then a waiter row when it waits.
+async fn register_publish_wait(
+    pool: Arc<crate::db::CorePool>,
+    watched: WatchedFact,
+    token: SeenToken,
+    waiter: WorkflowRunLocation,
+) -> MemberFactRead {
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(&pool, &TEST_CHECKOUT, deadline)
+        .await
+        .expect("checkout");
+    let mut tx = conn
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .expect("begin");
+    let read = read_change_fact_in_tx(&mut tx, StatementLog::Off, watched, token, deadline)
+        .await
+        .expect("read");
+    if let MemberFactRead::Unchanged(seen) = read {
+        let registration = ChangeWaiterRegistration {
+            watched,
+            token: seen,
+            waiter,
+            waiter_step_seq: 1,
+        };
+        register_change_waiter_in_tx(&mut tx, StatementLog::Off, &registration, deadline)
+            .await
+            .expect("register");
+    }
+    tx.commit(deadline).await.expect("commit");
+    read
+}
+
+#[tokio::test]
+async fn a_change_wait_and_a_task_publish_serialize_on_the_entry_lock_in_both_orders() {
+    let h = calls_fixture().await;
+    let (running, value_name_id) = running_task_with_value(&h).await;
+    let watched = WatchedFact::TaskRun {
+        run: TaskRunLocation {
+            task_run_id: running.claimed.task_run_id,
+            retention_class_id: running.claimed.retention_class_id,
+        },
+        fact: TaskRunFact::PublishedValue { value_name_id },
+    };
+    let waiter = at(&h, mint_workflow_id().expect("waiter id"));
+    registration_first_then_publish(&h, &running, value_name_id, waiter).await;
+    publish_first_then_registration(&h, &running, watched, waiter).await;
+}
+
+/// The registration holds the entry FOR SHARE first: the publish waits for it,
+/// and its later statement sees the waiter row and writes the notice.
+async fn registration_first_then_publish(
+    h: &GraphTestHarness,
+    running: &RunningTestAttempt,
+    value_name_id: i32,
+    waiter: WorkflowRunLocation,
+) {
+    let client = crate::test_support::connect(h.db.url()).await;
+    client.batch_execute("BEGIN").await.expect("begin");
+    let _locked = client
+        .execute(
+            "SELECT state FROM horsies_attempt_queue WHERE task_run_id = $1 FOR SHARE",
+            &[&running.claimed.task_run_id],
+        )
+        .await
+        .expect("for share");
+    let _row = client
+        .execute(
+            "INSERT INTO horsies_run_change_waiters VALUES ($1, $2, 1, $3, NULL, 0, $4, 1, 3, NULL)",
+            &[
+                &running.claimed.task_run_id,
+                &waiter.workflow_run_id,
+                &value_name_id,
+                &waiter.retention_class_id,
+            ],
+        )
+        .await
+        .expect("waiter row");
+    let pool = Arc::clone(&h.pool);
+    let publish_call = publish_request(running, h.ids.worker_id, value_name_id);
+    let publish = tokio::spawn(async move {
+        publish_task_value(&pool, StatementLog::Off, &publish_call, None).await
+    });
+    assert!(
+        wait_for_lock_waiter(h).await,
+        "the publish waits for the registration"
+    );
+    client.batch_execute("COMMIT").await.expect("commit");
+    let published = publish.await.expect("join").expect("publish");
+    assert!(matches!(
+        published,
+        PublishTaskValueOutcome::Published {
+            publish_count: 1,
+            change_notice_emitted: true,
+            ..
+        }
+    ));
+}
+
+/// The publish holds the entry FOR NO KEY UPDATE first: the registration waits
+/// for it, and its read sees the new value past its token.
+async fn publish_first_then_registration(
+    h: &GraphTestHarness,
+    running: &RunningTestAttempt,
+    watched: WatchedFact,
+    waiter: WorkflowRunLocation,
+) {
+    let client = crate::test_support::connect(h.db.url()).await;
+    client.batch_execute("BEGIN").await.expect("begin");
+    let _locked = client
+        .execute(
+            "SELECT state FROM horsies_attempt_queue WHERE task_run_id = $1 FOR NO KEY UPDATE",
+            &[&running.claimed.task_run_id],
+        )
+        .await
+        .expect("for no key update");
+    let _bumped = client
+        .execute(
+            "UPDATE horsies_task_run_published_values SET publish_count = publish_count + 1 \
+             WHERE task_run_id = $1",
+            &[&running.claimed.task_run_id],
+        )
+        .await
+        .expect("publish again");
+    let registration = tokio::spawn(register_publish_wait(
+        Arc::clone(&h.pool),
+        watched,
+        SeenToken::PublishCount(1),
+        waiter,
+    ));
+    assert!(
+        wait_for_lock_waiter(h).await,
+        "the registration waits for the publish"
+    );
+    client.batch_execute("COMMIT").await.expect("commit");
+    let read = registration.await.expect("join");
+    assert!(matches!(
+        read,
+        MemberFactRead::Changed(ObservedFact::TaskPublished {
+            publish_count: 2,
+            ..
+        })
+    ));
+}
+
+// ---------------------------------------------------------------------------
+// Signal-or-start: the key's run is ending, or ended inside its window
+// ---------------------------------------------------------------------------
+
+fn keyed_signal_or_start(h: &GraphTestHarness) -> PreparedSignalOrStart {
+    let start = prepare_workflow_start(
+        &keyed_start(h, "dur.peer", "peer-1", b"{}"),
+        &Default::default(),
+    )
+    .expect("start");
+    prepare_signal_or_start(
+        SignalOrStartRequest {
+            start,
+            signal_name: "ask".to_owned(),
+            payload: b"1".to_vec(),
+            match_key: SignalMatchKey::NoKey,
+            dedup: SignalDedup::ByRequestId,
+        },
+        SignalSender::Caller,
+    )
+    .expect("prepared")
+}
+
+#[tokio::test]
+async fn signal_or_start_refuses_a_key_run_that_is_ending_and_one_that_ended_inside_its_window() {
+    let h = calls_fixture().await;
+    let first = signal_or_start(
+        &h.pool,
+        StatementLog::Off,
+        None,
+        None,
+        &keyed_signal_or_start(&h),
+    )
+    .await
+    .expect("started");
+    let SignalOrStartAnswer::StartedWithSignal {
+        workflow_run_id: run,
+        ..
+    } = first
+    else {
+        panic!("expected StartedWithSignal, got {first:?}");
+    };
+    let running = drive_into_ending(&h, run, "dur.peer").await;
+    let refused = signal_or_start(
+        &h.pool,
+        StatementLog::Off,
+        None,
+        None,
+        &keyed_signal_or_start(&h),
+    )
+    .await;
+    assert!(
+        matches!(refused, Err(SignalOrStartError::Refused(SignalOrStartRefusal::KeyRunEnding { workflow_run_id })) if workflow_run_id == run),
+        "got {refused:?}"
+    );
+    let echoed = running.ctx.raw_input[1..].to_vec();
+    let outcome =
+        crate::workflow_engine::port_tests::support::TaskHandlerOutcome::Completed(echoed);
+    h.finish_running_attempt(&running, outcome, None).await;
+    let _ended = turn(&h, |ctx| Box::pin(asks_then_ends_with_an_open_step(ctx))).await;
+    assert_eq!(state_of(&h, run).await, WorkflowRunState::Completed);
+    let refused = signal_or_start(
+        &h.pool,
+        StatementLog::Off,
+        None,
+        None,
+        &keyed_signal_or_start(&h),
+    )
+    .await;
+    assert!(
+        matches!(refused, Err(SignalOrStartError::Refused(SignalOrStartRefusal::KeyRunEndedInsideWindow { workflow_run_id, window_ends_at: Some(_) })) if workflow_run_id == run),
+        "got {refused:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Held workflow starts of a caller's transaction
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn a_held_start_writes_one_queued_command_and_the_relay_starts_the_run_after_the_commit() {
+    let h = calls_fixture().await;
+    let database = AppDatabaseName::parse("main").expect("name");
+    let item = keyed_start(&h, "dur.peer", "held-1", b"{}");
+    let prepared = prepare_workflow_start(&item, &Default::default()).expect("prepared");
+    let run = prepared.workflow_run_id;
+    let deadline = h.pool.caller_work_deadline();
+    let mut conn = checkout_batch(&h.pool, &TEST_CHECKOUT, deadline)
+        .await
+        .expect("checkout");
+    let mut tx = conn
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .expect("begin");
+    let rolled = start_in_caller_tx(
+        &mut tx,
+        StatementLog::Off,
+        database.clone(),
+        &prepared,
+        deadline,
+    )
+    .await
+    .expect("held");
+    crate::broker::core_rows::roll_back(tx, deadline)
+        .await
+        .expect("rollback");
+    let commands = "SELECT count(*) FROM horsies_caller_commands WHERE command_id = $1";
+    assert_eq!(
+        count(&h, commands, rolled.call.command_id).await,
+        0,
+        "a rollback leaves no row"
+    );
+
+    let mut tx = conn
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .expect("begin");
+    let held = start_in_caller_tx(
+        &mut tx,
+        StatementLog::Off,
+        database.clone(),
+        &prepared,
+        deadline,
+    )
+    .await
+    .expect("held");
+    let runs = "SELECT count(*) FROM horsies_workflow_runs WHERE id = $1";
+    assert_eq!(
+        count(&h, runs, run).await,
+        0,
+        "the start is held, not written"
+    );
+    tx.commit(deadline).await.expect("commit");
+    let answer = call_answer_horsies(&h.pool, StatementLog::Off, &database, &held.call)
+        .await
+        .expect("answer");
+    assert_eq!(answer, CallAnswerOutcome::NotYetApplied);
+
+    let report = relay_same_db_commands(&h.pool, StatementLog::Off, None, RELAY_BATCH)
+        .await
+        .expect("relay");
+    assert_eq!(report.applied, 1);
+    assert_eq!(count(&h, runs, run).await, 1);
+    let answer = call_answer_horsies(&h.pool, StatementLog::Off, &database, &held.call)
+        .await
+        .expect("answer");
+    assert_eq!(
+        answer,
+        CallAnswerOutcome::Applied(AppliedCommandOutcome::WorkflowStarted {
+            workflow_run_id: run
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_held_start_batch_applies_all_or_none_and_a_key_conflict_is_stored_as_its_answer() {
+    let h = calls_fixture().await;
+    let database = AppDatabaseName::parse("main").expect("name");
+    let items = vec![
+        keyed_start(&h, "dur.peer", "batch-a", b"{}"),
+        keyed_start(&h, "dur.peer", "batch-b", b"{}"),
+    ];
+    let batch = crate::workflow_engine::start::prepare_workflow_start_batch(
+        &crate::workflow_engine::start::WorkflowStartBatch::new(items),
+        &Default::default(),
+    )
+    .expect("batch");
+    let deadline = h.pool.caller_work_deadline();
+    let mut conn = checkout_batch(&h.pool, &TEST_CHECKOUT, deadline)
+        .await
+        .expect("checkout");
+    let mut tx = conn
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .expect("begin");
+    let held = start_batch_in_caller_tx(
+        &mut tx,
+        StatementLog::Off,
+        database.clone(),
+        &batch,
+        None,
+        deadline,
+    )
+    .await
+    .expect("held batch");
+    let conflicting = prepare_workflow_start(
+        &keyed_start(&h, "dur.peer", "batch-a", b"{\"other\":1}"),
+        &Default::default(),
+    )
+    .expect("prepared");
+    let conflict = start_in_caller_tx(
+        &mut tx,
+        StatementLog::Off,
+        database.clone(),
+        &conflicting,
+        deadline,
+    )
+    .await
+    .expect("held conflict");
+    tx.commit(deadline).await.expect("commit");
+
+    let report = relay_same_db_commands(&h.pool, StatementLog::Off, None, RELAY_BATCH)
+        .await
+        .expect("relay");
+    assert_eq!((report.applied, report.refused), (1, 1));
+    let batch_answer = call_answer_horsies(&h.pool, StatementLog::Off, &database, &held.call)
+        .await
+        .expect("answer");
+    assert!(matches!(
+        batch_answer,
+        CallAnswerOutcome::Applied(AppliedCommandOutcome::WorkflowBatchApplied {
+            item_count: 2,
+            started_count: 2,
+            replayed_count: 0,
+            items: Some(_),
+        })
+    ));
+    let conflict_answer =
+        call_answer_horsies(&h.pool, StatementLog::Off, &database, &conflict.call)
+            .await
+            .expect("answer");
+    assert!(matches!(
+        conflict_answer,
+        CallAnswerOutcome::RefusedAtApply(CallRefusedAtApply::WorkflowKeyConflict { existing_workflow_run_id, .. })
+            if existing_workflow_run_id == batch.items[0].workflow_run_id
+    ));
+}
+
+// ---------------------------------------------------------------------------
+// Recorded calls of a durable function
+// ---------------------------------------------------------------------------
+
+type Seen<T> = Arc<Mutex<Vec<T>>>;
+
+async fn sends_then_waits(
+    ctx: &mut DurableContext,
+    item: TaskSendItem,
+    seen: Seen<RecordedSend>,
+) -> Result<DurableBodyResult, DurableBodyError> {
+    let sent = ctx.send(item).await?;
+    seen.lock().expect("seen").push(sent);
+    ctx.wait_first(&[approval()], until_hour()).await?;
+    Ok(DurableBodyResult::Completed(b"null".to_vec()))
+}
+
+fn send_turn(
+    item: &TaskSendItem,
+    seen: &Seen<RecordedSend>,
+) -> impl for<'a> FnOnce(&'a mut DurableContext) -> BodyFuture<'a> {
+    let (item, seen) = (item.clone(), Arc::clone(seen));
+    move |ctx| Box::pin(sends_then_waits(ctx, item, seen))
+}
+
+#[tokio::test]
+async fn a_recorded_send_makes_one_task_run_sent_by_the_run_and_its_replay_sends_nothing_again() {
+    let h = calls_fixture().await;
+    let sender = h.start_graph("dur.sig", 1, b"{}").await;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let item = TaskSendItem::new("t.echo", h.task_class_id, b"\"sent\"".to_vec());
+    park(&h, send_turn(&item, &seen)).await;
+    let sent_rows = "SELECT count(*) FROM horsies_task_runs \
+                     WHERE sent_by_workflow_run_id = $1 AND origin = 7 AND sent_by_step_seq IS NOT NULL";
+    assert_eq!(count(&h, sent_rows, sender).await, 1);
+    let step = "SELECT task_run_id FROM horsies_workflow_run_steps \
+                WHERE workflow_run_id = $1 AND kind = 18 AND state = 4";
+    let recorded_run = scalar_uuid(&h, step, sender)
+        .await
+        .expect("the send step names its run");
+    send(&h, request(&h, sender, "dur.sig", "approval", b"1"))
+        .await
+        .expect("delivered");
+    let done = turn(&h, send_turn(&item, &seen)).await;
+    assert!(matches!(done.outcome, DurableTurnOutcome::Completed { .. }));
+    assert_eq!(
+        count(&h, sent_rows, sender).await,
+        1,
+        "the replay sends nothing again"
+    );
+    let seen = seen.lock().expect("seen").clone();
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[0], seen[1]);
+    assert!(
+        matches!(seen[0], RecordedSend::Sent { task_run_id, .. } if task_run_id == recorded_run)
+    );
+}
+
+async fn starts_twice_then_waits(
+    ctx: &mut DurableContext,
+    items: (WorkflowStartItem, WorkflowStartItem),
+    seen: Seen<(RecordedStart, RecordedStart)>,
+) -> Result<DurableBodyResult, DurableBodyError> {
+    let started = ctx.start(items.0).await?;
+    let conflict = ctx.start(items.1).await?;
+    seen.lock().expect("seen").push((started, conflict));
+    ctx.wait_first(&[approval()], until_hour()).await?;
+    Ok(DurableBodyResult::Completed(b"null".to_vec()))
+}
+
+fn start_turn(
+    items: &(WorkflowStartItem, WorkflowStartItem),
+    seen: &Seen<(RecordedStart, RecordedStart)>,
+) -> impl for<'a> FnOnce(&'a mut DurableContext) -> BodyFuture<'a> {
+    let (items, seen) = (items.clone(), Arc::clone(seen));
+    move |ctx| Box::pin(starts_twice_then_waits(ctx, items, seen))
+}
+
+#[tokio::test]
+async fn a_recorded_start_makes_one_root_run_started_by_the_run_and_a_key_conflict_is_recorded_failed(
+) {
+    let h = calls_fixture().await;
+    let starter = h.start_graph("dur.sig", 1, b"{}").await;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let items = (
+        keyed_start(&h, "dur.peer", "rec-start", b"{}"),
+        keyed_start(&h, "dur.peer", "rec-start", b"{\"other\":1}"),
+    );
+    park(&h, start_turn(&items, &seen)).await;
+    let started_rows = "SELECT count(*) FROM horsies_workflow_runs \
+                        WHERE started_by_workflow_run_id = $1 AND origin = 5";
+    assert_eq!(count(&h, started_rows, starter).await, 1);
+    let failed = "SELECT count(*) FROM horsies_workflow_run_steps s \
+                  JOIN horsies_workflow_run_step_outcomes o \
+                    ON o.workflow_run_id = s.workflow_run_id AND o.step_seq = s.step_seq \
+                  JOIN horsies_error_codes c ON c.error_code_id = o.error_code_id \
+                  WHERE s.workflow_run_id = $1 AND s.kind = 19 AND s.state = 5 AND c.code = 'KEY_CONFLICT'";
+    assert_eq!(count(&h, failed, starter).await, 1);
+    send(&h, request(&h, starter, "dur.sig", "approval", b"1"))
+        .await
+        .expect("delivered");
+    let done = turn(&h, start_turn(&items, &seen)).await;
+    assert!(matches!(done.outcome, DurableTurnOutcome::Completed { .. }));
+    assert_eq!(
+        count(&h, started_rows, starter).await,
+        1,
+        "the replay starts nothing again"
+    );
+    let seen = seen.lock().expect("seen").clone();
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[0], seen[1]);
+    let (
+        RecordedStart::Started {
+            workflow_run_id, ..
+        },
+        RecordedStart::Refused(RecordedRunRefusal::KeyConflict {
+            existing_run_id, ..
+        }),
+    ) = &seen[0]
+    else {
+        panic!("expected a start and a key conflict, got {:?}", seen[0]);
+    };
+    assert_eq!(workflow_run_id, existing_run_id);
+}
+
+async fn reads_then_waits(
+    ctx: &mut DurableContext,
+    peer: WorkflowRunLocation,
+    seen: Seen<Vec<RecordedRead>>,
+) -> Result<DurableBodyResult, DurableBodyError> {
+    let as_peer = RecordedReadTarget::WorkflowRun {
+        run: peer,
+        workflow_name: "dur.peer".to_owned(),
+    };
+    let as_other = RecordedReadTarget::WorkflowRun {
+        run: peer,
+        workflow_name: "dur.sig".to_owned(),
+    };
+    let unpublished = RecordedReadWhat::PublishedValue {
+        value_name_id: 424_242,
+    };
+    let reads = vec![
+        ctx.read_other_run(as_peer.clone(), RecordedReadWhat::State)
+            .await?,
+        ctx.read_other_run(as_other, RecordedReadWhat::State)
+            .await?,
+        ctx.read_other_run(as_peer, unpublished).await?,
+    ];
+    seen.lock().expect("seen").push(reads);
+    ctx.wait_first(&[approval()], until_hour()).await?;
+    Ok(DurableBodyResult::Completed(b"null".to_vec()))
+}
+
+fn read_turn(
+    peer: WorkflowRunLocation,
+    seen: &Seen<Vec<RecordedRead>>,
+) -> impl for<'a> FnOnce(&'a mut DurableContext) -> BodyFuture<'a> {
+    let seen = Arc::clone(seen);
+    move |ctx| Box::pin(reads_then_waits(ctx, peer, seen))
+}
+
+#[tokio::test]
+async fn a_recorded_read_records_a_state_a_refusal_and_an_unpublished_value_once_and_replays_them()
+{
+    let h = calls_fixture().await;
+    let target = h.start_graph("dur.peer", 1, b"{}").await;
+    park(&h, |ctx| Box::pin(waits_for_ask(ctx))).await;
+    let reader = h.start_graph("dur.sig", 1, b"{}").await;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    park(&h, read_turn(at(&h, target), &seen)).await;
+    send(&h, request(&h, target, "dur.peer", "ask", b"1"))
+        .await
+        .expect("delivered");
+    let _peer_done = turn(&h, |ctx| Box::pin(waits_for_ask(ctx))).await;
+    assert_eq!(state_of(&h, target).await, WorkflowRunState::Completed);
+    send(&h, request(&h, reader, "dur.sig", "approval", b"1"))
+        .await
+        .expect("delivered");
+    let done = turn(&h, read_turn(at(&h, target), &seen)).await;
+    assert!(matches!(done.outcome, DurableTurnOutcome::Completed { .. }));
+    let seen = seen.lock().expect("seen").clone();
+    assert_eq!(seen.len(), 2);
+    assert_eq!(
+        seen[0], seen[1],
+        "the replay reads the record, not the target"
+    );
+    assert_eq!(
+        seen[0],
+        vec![
+            RecordedRead::WorkflowState {
+                state: WorkflowRunState::Active
+            },
+            RecordedRead::Refused(RecordedReadRefusal::RunOfAnotherDefinition),
+            RecordedRead::NotPublished,
+        ]
+    );
+    let reads =
+        "SELECT count(*) FROM horsies_workflow_run_steps WHERE workflow_run_id = $1 AND kind = 11";
+    assert_eq!(count(&h, reads, reader).await, 3);
+}
+
+async fn sends_a_task_and_reads_its_state(
+    ctx: &mut DurableContext,
+    class: i16,
+    seen: Seen<RecordedRead>,
+) -> Result<DurableBodyResult, DurableBodyError> {
+    let item = TaskSendItem::new("t.echo", class, b"\"read me\"".to_vec());
+    let RecordedSend::Sent { task_run_id, .. } = ctx.send(item).await? else {
+        panic!("expected a sent task run");
+    };
+    let target = RecordedReadTarget::TaskRun {
+        run: TaskRunLocation {
+            task_run_id,
+            retention_class_id: class,
+        },
+        task_name: "t.echo".to_owned(),
+    };
+    let read = ctx.read_other_run(target, RecordedReadWhat::State).await?;
+    seen.lock().expect("seen").push(read);
+    ctx.wait_first(&[approval()], until_hour()).await?;
+    Ok(DurableBodyResult::Completed(b"null".to_vec()))
+}
+
+fn task_read_turn(
+    class: i16,
+    seen: &Seen<RecordedRead>,
+) -> impl for<'a> FnOnce(&'a mut DurableContext) -> BodyFuture<'a> {
+    let seen = Arc::clone(seen);
+    move |ctx| Box::pin(sends_a_task_and_reads_its_state(ctx, class, seen))
+}
+
+#[tokio::test]
+async fn a_recorded_read_of_a_task_run_records_its_state_and_a_replay_keeps_it_after_the_run_ends()
+{
+    let h = calls_fixture().await;
+    let reader = h.start_graph("dur.sig", 1, b"{}").await;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let class = h.task_class_id;
+    park(&h, task_read_turn(class, &seen)).await;
+    finish_step_tasks(&h, 1).await;
+    send(&h, request(&h, reader, "dur.sig", "approval", b"1"))
+        .await
+        .expect("delivered");
+    let done = turn(&h, task_read_turn(class, &seen)).await;
+    assert!(matches!(done.outcome, DurableTurnOutcome::Completed { .. }));
+    let seen = seen.lock().expect("seen").clone();
+    assert_eq!(
+        seen,
+        vec![
+            RecordedRead::TaskState {
+                state: TaskRunStateCode::Waiting
+            };
+            2
+        ]
+    );
+}
+
+async fn signals_or_starts_twice_then_waits(
+    ctx: &mut DurableContext,
+    start: WorkflowStartItem,
+    seen: Seen<(RecordedSignalOrStart, RecordedSignalOrStart)>,
+) -> Result<DurableBodyResult, DurableBodyError> {
+    let call = |payload: &[u8]| DurableSignalOrStartRequest {
+        start: start.clone(),
+        signal_name: "ask".to_owned(),
+        payload: payload.to_vec(),
+        match_key: SignalMatchKey::NoKey,
+        dedup: SignalDedup::ByRequestId,
+    };
+    let first = ctx.signal_or_start(call(b"1")).await?;
+    let second = ctx.signal_or_start(call(b"2")).await?;
+    seen.lock().expect("seen").push((first, second));
+    ctx.wait_first(&[approval()], until_hour()).await?;
+    Ok(DurableBodyResult::Completed(b"null".to_vec()))
+}
+
+fn signal_or_start_turn(
+    start: &WorkflowStartItem,
+    seen: &Seen<(RecordedSignalOrStart, RecordedSignalOrStart)>,
+) -> impl for<'a> FnOnce(&'a mut DurableContext) -> BodyFuture<'a> {
+    let (start, seen) = (start.clone(), Arc::clone(seen));
+    move |ctx| Box::pin(signals_or_starts_twice_then_waits(ctx, start, seen))
+}
+
+#[tokio::test]
+async fn a_recorded_signal_or_start_starts_one_run_with_the_signal_then_signals_it_and_replays_both(
+) {
+    let h = calls_fixture().await;
+    let caller = h.start_graph("dur.sig", 1, b"{}").await;
+    let start = keyed_start(&h, "dur.peer", "rec-sos", b"{}");
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    park(&h, signal_or_start_turn(&start, &seen)).await;
+    let started = "SELECT count(*) FROM horsies_workflow_runs \
+                   WHERE started_by_workflow_run_id = $1 AND origin = 5";
+    assert_eq!(count(&h, started, caller).await, 1);
+    send(&h, request(&h, caller, "dur.sig", "approval", b"1"))
+        .await
+        .expect("delivered");
+    let done = turn(&h, signal_or_start_turn(&start, &seen)).await;
+    assert!(matches!(done.outcome, DurableTurnOutcome::Completed { .. }));
+    assert_eq!(
+        count(&h, started, caller).await,
+        1,
+        "the replay starts nothing again"
+    );
+    let seen = seen.lock().expect("seen").clone();
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[0], seen[1]);
+    let (
+        RecordedSignalOrStart::StartedWithSignal {
+            workflow_run_id: started_run,
+            ..
+        },
+        RecordedSignalOrStart::SignaledOpenRun {
+            workflow_run_id: signalled_run,
+            ..
+        },
+    ) = &seen[0]
+    else {
+        panic!("expected a start then a signal, got {:?}", seen[0]);
+    };
+    assert_eq!(started_run, signalled_run);
+    let signals = "SELECT count(*) FROM horsies_workflow_run_signals WHERE workflow_run_id = $1";
+    assert_eq!(count(&h, signals, *started_run).await, 2);
+}
+
+#[tokio::test]
+async fn a_recorded_send_of_a_task_that_is_not_registered_quarantines_the_run_and_writes_no_step() {
+    let h = calls_fixture().await;
+    let sender = h.start_graph("dur.sig", 1, b"{}").await;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let item = TaskSendItem::new("t.not_registered", h.task_class_id, b"\"x\"".to_vec());
+    let quarantined = turn(&h, send_turn(&item, &seen)).await;
+    assert!(
+        matches!(
+            quarantined.outcome,
+            DurableTurnOutcome::Quarantined {
+                reason: crate::catalog::QuarantineReason::StepStartDeploymentProblem,
+                ..
+            }
+        ),
+        "got {:?}",
+        quarantined.outcome
+    );
+    let steps =
+        "SELECT count(*) FROM horsies_workflow_run_steps WHERE workflow_run_id = $1 AND kind = 18";
+    assert_eq!(count(&h, steps, sender).await, 0);
+    assert!(seen.lock().expect("seen").is_empty());
+}

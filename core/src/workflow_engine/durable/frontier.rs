@@ -82,8 +82,8 @@ use crate::workflow_engine::durable::segments::{
     commit_new_segment, NewSegmentError, NewSegmentRequest, SegmentTransitionOutcome,
 };
 use crate::workflow_engine::durable::waits::{
-    lock_open_wait_targets_in_phase1, settle_open_wait_in_phase1, Phase1Counters, Phase1Wait,
-    WaitInboxItem,
+    delete_member_answers_in_tx, lock_open_wait_targets_in_phase1, settle_open_wait_in_phase1,
+    Phase1Counters, Phase1Wait, WaitInboxItem,
 };
 use crate::workflow_engine::durable::{
     insert_durable_workflow_event_in, lookup_error_code_id_in, persist_durable_publish_in_tx,
@@ -4438,6 +4438,31 @@ where
             segment: active_segment,
             segment_first_seq: active_segment_first_seq,
         }),
+        Err(DurableBodyError::CallDeferred { .. }) => {
+            // Nothing of the call is recorded: the wake-up yields, and the
+            // next wake-up replays to the call and makes it again.
+            let _ = yield_wake_up(
+                &pool,
+                log,
+                &YieldWakeUpRequest {
+                    workflow_run_id: begun.workflow_run_id,
+                    retention_class_id: begun.retention_class_id,
+                    worker_id: begun.worker_id,
+                    claim_generation: begun.claim_generation,
+                    steps_recorded: total_steps_recorded,
+                    next_route_id: None,
+                },
+            )
+            .await?;
+            Ok(DurableWakeUpReport {
+                outcome: DurableTurnOutcome::Yield {
+                    steps_recorded: total_steps_recorded,
+                },
+                loaded_segment_steps,
+                segment: active_segment,
+                segment_first_seq: active_segment_first_seq,
+            })
+        }
         Err(DurableBodyError::LostClaim) => Ok(DurableWakeUpReport {
             outcome: DurableTurnOutcome::LostClaim,
             loaded_segment_steps,
@@ -4942,14 +4967,12 @@ async fn phase1_reconcile_in_tx(
             other_run_id: column(row, &LOAD_INBOX_ITEMS, "other_run_id")?,
             fact_kind: column(row, &LOAD_INBOX_ITEMS, "fact_kind")?,
         };
-        wait_items.push(WaitInboxItem {
-            seq: item.seq,
-            kind: item.kind,
-            step_seq: item.step_seq,
-            signal_seq: item.signal_seq,
-            other_run_id: item.other_run_id,
-            fact_kind: item.fact_kind,
-        });
+        wait_items.push(WaitInboxItem::from_row(
+            item.kind,
+            item.step_seq,
+            item.signal_seq,
+            item.other_run_id,
+        )?);
         match item.kind {
             1 | 3 => {
                 consumed_inbox_seqs.push(item.seq);
@@ -5930,6 +5953,14 @@ async fn drive_ending_drain(
                         .value(&begun.workflow_run_id)
                         .value(&open_wait_seqs_to_delete)
                         .finish(),
+                    deadline,
+                )
+                .await?;
+                delete_member_answers_in_tx(
+                    &mut tx,
+                    log,
+                    begun.workflow_run_id,
+                    &open_wait_seqs_to_delete,
                     deadline,
                 )
                 .await?;

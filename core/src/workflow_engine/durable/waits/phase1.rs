@@ -4,9 +4,17 @@
 //!
 //! For a wait for first, the first item that ends a work member, delivers a
 //! matched signal, or carries a change past an other-run member's token answers.
-//! For a wait for all, an early signal answers; else the wait answers when
-//! every work member ended and every other-run member's fact is past its token,
-//! and otherwise its remaining count is written and its waiters registered again.
+//! For a wait for all, an early signal answers; else each change item answers
+//! the other-run members on its run whose fact is past their token, and each
+//! such answer is stored when it arrives (a member with a stored answer is never
+//! read again, so a change that a later change undoes is not lost); the wait
+//! answers when every work member ended and every other-run member has its
+//! answer, and otherwise its remaining count is written.
+//!
+//! The lock order: the open wait is read with no lock (only the wake-up that
+//! holds the claim changes it), then lock X of the run and lock S of the wait's
+//! workflow run targets are taken in ascending key, then the open wait is read
+//! again. A difference is a defect: it fails loud.
 
 #![deny(
     clippy::too_many_lines,
@@ -24,16 +32,20 @@ use crate::broker::core_rows::{first_row, query_unnamed_in, RowDecodeError, Stat
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::db::{ParameterType, Row, Transaction, WorkDeadline};
-use crate::workflow_engine::change_waiters::{register_change_waiter_in_tx, ChangeTarget};
+use crate::workflow_engine::change_waiters::register_change_waiter_in_tx;
 use crate::workflow_engine::durable::frontier::LeafNames;
 use crate::workflow_engine::durable::replay::RecordedStepRow;
+use crate::workflow_engine::durable::waits::answers::{
+    insert_member_answer_in_tx, load_member_answers_in_tx, AnsweredMembers, MemberAnswerRow,
+    MemberPosition,
+};
 use crate::workflow_engine::durable::waits::frontier_record::registration_of;
 use crate::workflow_engine::durable::waits::store::{
     open_signal_wait, read_change_member_in_tx, read_signal_facts_in_tx, write_wait_answer_in_tx,
     ChangeMemberRead, WaitAnswerWrite,
 };
 use crate::workflow_engine::durable::waits::{
-    ChangeAnswer, RecordedWaitAnswer, StoredMember, StoredMembers, StoredWaitKind, WaitAnswerDraft,
+    RecordedWaitAnswer, StoredMember, StoredMembers, StoredWaitKind, WaitAnswerDraft,
 };
 use crate::workflow_engine::durable::DurableStepState;
 use crate::workflow_engine::signals::matching::UnconsumedSignal;
@@ -41,15 +53,39 @@ use crate::workflow_engine::signals::{lock_runs_in_key_order_in, RunLockMode};
 
 const LOAD_OPEN_WAIT: &str = "durable_waits_load_open_wait";
 
-/// One inbox item, as phase 1 read it.
+/// One inbox item, as the open wait of phase 1 sees it. Made from the row by
+/// [`WaitInboxItem::from_row`]; the inbox CHECK fixes the columns of each kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::workflow_engine::durable) struct WaitInboxItem {
-    pub seq: i64,
-    pub kind: i16,
-    pub step_seq: Option<i32>,
-    pub signal_seq: Option<i64>,
-    pub other_run_id: Option<Uuid>,
-    pub fact_kind: Option<i16>,
+pub(in crate::workflow_engine::durable) enum WaitInboxItem {
+    /// Kind 1 (a step ended) or 3 (a child ended).
+    StepEnded { step_seq: i32 },
+    /// Kind 2: a signal arrived.
+    SignalArrived { signal_seq: i64 },
+    /// Kind 5 (another run changed) or 6 (a reply arrived).
+    RunChanged { other_run_id: Uuid },
+    /// Kind 4: a command; it answers no wait.
+    Command,
+}
+
+impl WaitInboxItem {
+    /// Parses one inbox row. A kind outside 1 to 6, or a kind without its
+    /// columns, is a defect of the row (the inbox CHECK refuses both).
+    pub(in crate::workflow_engine::durable) fn from_row(
+        kind: i16,
+        step_seq: Option<i32>,
+        signal_seq: Option<i64>,
+        other_run_id: Option<Uuid>,
+    ) -> Result<Self, BrokerError> {
+        match (kind, step_seq, signal_seq, other_run_id) {
+            (1 | 3, Some(step_seq), _, _) => Ok(Self::StepEnded { step_seq }),
+            (2, _, Some(signal_seq), _) => Ok(Self::SignalArrived { signal_seq }),
+            (5 | 6, _, _, Some(other_run_id)) => Ok(Self::RunChanged { other_run_id }),
+            (4, _, _, _) => Ok(Self::Command),
+            (other, _, _, _) => Err(BrokerError::HistoryReadContract(format!(
+                "inbox item kind {other} has no wait form (or lacks the columns of its kind)"
+            ))),
+        }
+    }
 }
 
 /// The inputs of phase 1 for the open wait.
@@ -67,6 +103,7 @@ pub(in crate::workflow_engine::durable) struct Phase1Counters {
 }
 
 /// The open wait of the run with its stored members.
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct OpenWait {
     step_seq: i32,
     stored: StoredMembers,
@@ -128,27 +165,42 @@ pub(in crate::workflow_engine::durable) async fn lock_open_wait_targets_in_phase
     run: WorkflowRunLocation,
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
+    let unlocked = load_open_wait(tx, log, leaves, run, deadline).await?;
     let mut locks = vec![(run.workflow_run_id, RunLockMode::Exclusive)];
-    if let Some(open) = load_open_wait(tx, log, leaves, run, deadline).await? {
+    if let Some(open) = &unlocked {
         for member in &open.stored.members {
-            match member {
-                StoredMember::Observe {
-                    target: ChangeTarget::WorkflowRun(location),
-                    ..
-                } => locks.push((location.workflow_run_id, RunLockMode::Shared)),
-                StoredMember::Reply(sent) => {
-                    locks.push((sent.receiver.workflow_run_id, RunLockMode::Shared));
-                }
-                StoredMember::Observe {
-                    target: ChangeTarget::TaskRun(_),
-                    ..
-                }
-                | StoredMember::Step { .. }
-                | StoredMember::Signal { .. } => {}
+            let target = match member {
+                StoredMember::Observe { watched, .. } => watched.workflow_run(),
+                StoredMember::Reply(sent) => Some(sent.receiver),
+                StoredMember::Step { .. } | StoredMember::Signal { .. } => None,
+            };
+            if let Some(location) = target {
+                locks.push((location.workflow_run_id, RunLockMode::Shared));
             }
         }
     }
-    lock_runs_in_key_order_in(tx, log, &locks, deadline).await
+    lock_runs_in_key_order_in(tx, log, &locks, deadline).await?;
+    let locked = load_open_wait(tx, log, leaves, run, deadline).await?;
+    assert_open_wait_unchanged(run, unlocked.as_ref(), locked.as_ref());
+    Ok(())
+}
+
+/// The open wait read before the locks and the one read under them are the
+/// same: only the wake-up that holds the claim changes the open wait, and this
+/// wake-up holds it. A difference is a defect, not a catalog outcome: it fails
+/// loud with the run and both reads.
+fn assert_open_wait_unchanged(
+    run: WorkflowRunLocation,
+    unlocked: Option<&OpenWait>,
+    locked: Option<&OpenWait>,
+) {
+    assert!(
+        unlocked == locked,
+        "defect: the open wait of workflow run {} changed while phase 1 took its locks; \
+         read with no lock: {unlocked:?}; read under lock X of the run and lock S of its \
+         targets: {locked:?}",
+        run.workflow_run_id
+    );
 }
 
 /// Answers the run's open wait from the inbox items and its time, and writes
@@ -218,17 +270,17 @@ async fn first_from_items(
     deadline: WorkDeadline,
 ) -> Result<Option<WaitAnswerDraft>, BrokerError> {
     for item in wait.items {
-        let answer = match (item.kind, item.step_seq, item.signal_seq, item.other_run_id) {
-            (1 | 3, Some(step_seq), _, _) => work_member_index(open, step_seq)
+        let answer = match *item {
+            WaitInboxItem::StepEnded { step_seq } => work_member_index(open, step_seq)
                 .filter(|_| step_ended(steps, step_seq))
                 .map(|member| WaitAnswerDraft::Recorded(RecordedWaitAnswer::StepEnded { member })),
-            (2, _, Some(signal_seq), _) => {
+            WaitInboxItem::SignalArrived { signal_seq } => {
                 taken_signal(tx, log, wait, open, signal_seq, deadline).await?
             }
-            (5 | 6, _, _, Some(other_run_id)) => {
+            WaitInboxItem::RunChanged { other_run_id } => {
                 changed_member(tx, log, wait, open, other_run_id, deadline).await?
             }
-            _not_a_wait_item => None,
+            WaitInboxItem::Command => None,
         };
         if answer.is_some() {
             return Ok(answer);
@@ -237,8 +289,10 @@ async fn first_from_items(
     Ok(None)
 }
 
-/// An early signal answers a wait for all; else the wait answers when every
-/// member answered, and otherwise its remaining count and waiters are written.
+/// An early signal answers a wait for all; else the change items answer the
+/// other-run members on their runs (each answer stored when it arrives), and
+/// the wait answers when every member answered; otherwise its remaining count
+/// is written.
 async fn all_from_items(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -248,43 +302,32 @@ async fn all_from_items(
     deadline: WorkDeadline,
 ) -> Result<Option<WaitAnswerDraft>, BrokerError> {
     for item in wait.items {
-        if let (2, Some(signal_seq)) = (item.kind, item.signal_seq) {
-            if let Some(answer) = taken_signal(tx, log, wait, open, signal_seq, deadline).await? {
-                return Ok(Some(answer));
-            }
+        let WaitInboxItem::SignalArrived { signal_seq } = *item else {
+            continue;
+        };
+        if let Some(answer) = taken_signal(tx, log, wait, open, signal_seq, deadline).await? {
+            return Ok(Some(answer));
         }
     }
+    let mut answered =
+        load_member_answers_in_tx(tx, log, wait.run.workflow_run_id, open.step_seq, deadline)
+            .await?;
+    store_arrived_answers(tx, log, wait, open, &mut answered, deadline).await?;
     let unended_work = open
         .stored
         .work_members()
         .into_iter()
         .filter(|step_seq| !step_ended(steps, *step_seq))
         .count();
-    let mut answered: Vec<(usize, ChangeAnswer)> = Vec::new();
-    let mut waiting = 0_usize;
-    for (index, member) in open
-        .stored
-        .members
-        .iter()
-        .enumerate()
-        .take(open.stored.main_members)
-    {
-        match read_change_member_in_tx(tx, log, member, deadline).await? {
-            Some(ChangeMemberRead::Answered(answer)) => answered.push((index, answer)),
-            Some(ChangeMemberRead::Waiting(token)) => {
-                waiting += 1;
-                if let Some(registration) = registration_of(member, token, wait.run, open.step_seq)
-                {
-                    register_change_waiter_in_tx(tx, log, &registration, deadline).await?;
-                }
-            }
-            None => {}
-        }
-    }
+    let waiting = change_members(open)
+        .filter(|index| !answered.contains_key(index))
+        .count();
     let remaining = i32::try_from(unended_work + waiting).unwrap_or(i32::MAX);
     if remaining == 0 {
         return Ok(Some(WaitAnswerDraft::Recorded(
-            RecordedWaitAnswer::AllEnded { changes: answered },
+            RecordedWaitAnswer::AllEnded {
+                changes: answered.into_iter().collect(),
+            },
         )));
     }
     if open.remaining_members != Some(remaining) {
@@ -294,6 +337,83 @@ async fn all_from_items(
         }
     }
     Ok(None)
+}
+
+/// The positions of the other-run members among the members of a wait for all
+/// (the early signal members come after them).
+fn change_members(open: &OpenWait) -> impl Iterator<Item = usize> + '_ {
+    open.stored
+        .members
+        .iter()
+        .enumerate()
+        .take(open.stored.main_members)
+        .filter(|(_, member)| match member {
+            StoredMember::Observe { .. } | StoredMember::Reply(_) => true,
+            StoredMember::Step { .. } | StoredMember::Signal { .. } => false,
+        })
+        .map(|(index, _)| index)
+}
+
+/// The run that an other-run member waits on.
+fn member_run(member: &StoredMember) -> Option<Uuid> {
+    match member {
+        StoredMember::Observe { watched, .. } => Some(watched.target_id()),
+        StoredMember::Reply(sent) => Some(sent.receiver.workflow_run_id),
+        StoredMember::Step { .. } | StoredMember::Signal { .. } => None,
+    }
+}
+
+/// For each change or reply item, the members on its run with no stored answer
+/// read their fact once: an answer is stored now; no change past the token (a
+/// change and a change back) registers the member again.
+async fn store_arrived_answers(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    wait: &Phase1Wait<'_>,
+    open: &OpenWait,
+    answered: &mut AnsweredMembers,
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    let changed_runs: Vec<Uuid> = wait
+        .items
+        .iter()
+        .filter_map(|item| match *item {
+            WaitInboxItem::RunChanged { other_run_id } => Some(other_run_id),
+            WaitInboxItem::StepEnded { .. }
+            | WaitInboxItem::SignalArrived { .. }
+            | WaitInboxItem::Command => None,
+        })
+        .collect();
+    let arrived: Vec<usize> = change_members(open)
+        .filter(|index| !answered.contains_key(index))
+        .filter(|index| {
+            member_run(&open.stored.members[*index]).is_some_and(|run| changed_runs.contains(&run))
+        })
+        .collect();
+    for index in arrived {
+        let member = &open.stored.members[index];
+        match read_change_member_in_tx(tx, log, member, deadline).await? {
+            Some(ChangeMemberRead::Answered(answer)) => {
+                let row = MemberAnswerRow {
+                    workflow_run_id: wait.run.workflow_run_id,
+                    step_seq: open.step_seq,
+                    member: MemberPosition::of_index(index)?,
+                    answered_at: wait.db_now,
+                    answer: &answer,
+                };
+                insert_member_answer_in_tx(tx, log, &row, deadline).await?;
+                let _first = answered.insert(index, answer);
+            }
+            Some(ChangeMemberRead::Waiting(token)) => {
+                if let Some(registration) = registration_of(member, token, wait.run, open.step_seq)
+                {
+                    register_change_waiter_in_tx(tx, log, &registration, deadline).await?;
+                }
+            }
+            None => {}
+        }
+    }
+    Ok(())
 }
 
 async fn write_remaining(
@@ -386,12 +506,7 @@ async fn changed_member(
     deadline: WorkDeadline,
 ) -> Result<Option<WaitAnswerDraft>, BrokerError> {
     for (member, stored) in open.stored.members.iter().enumerate() {
-        let on_run = match stored {
-            StoredMember::Observe { target, .. } => target.id() == other_run_id,
-            StoredMember::Reply(sent) => sent.receiver.workflow_run_id == other_run_id,
-            StoredMember::Step { .. } | StoredMember::Signal { .. } => false,
-        };
-        if !on_run {
+        if member_run(stored) != Some(other_run_id) {
             continue;
         }
         match read_change_member_in_tx(tx, log, stored, deadline).await? {
@@ -421,4 +536,41 @@ fn value<'row, T: tokio_postgres::types::FromSql<'row>>(
         column: name,
         cause,
     })
+}
+
+#[cfg(test)]
+mod pure_tests {
+    use super::*;
+
+    fn open_wait(step_seq: i32) -> OpenWait {
+        OpenWait {
+            step_seq,
+            stored: StoredMembers {
+                kind: StoredWaitKind::All,
+                members: vec![StoredMember::Step { step_seq: 1 }],
+                main_members: 1,
+            },
+            due_at: None,
+            remaining_members: Some(1),
+        }
+    }
+
+    fn run() -> WorkflowRunLocation {
+        WorkflowRunLocation {
+            workflow_run_id: Uuid::from_u128(77),
+            retention_class_id: 2,
+        }
+    }
+
+    #[test]
+    fn phase_one_goes_on_when_the_open_wait_read_under_its_locks_is_the_same() {
+        assert_open_wait_unchanged(run(), Some(&open_wait(3)), Some(&open_wait(3)));
+        assert_open_wait_unchanged(run(), None, None);
+    }
+
+    #[test]
+    #[should_panic(expected = "changed while phase 1 took its locks")]
+    fn phase_one_fails_loud_when_the_open_wait_changed_while_it_took_its_locks() {
+        assert_open_wait_unchanged(run(), Some(&open_wait(3)), Some(&open_wait(4)));
+    }
 }

@@ -1,0 +1,416 @@
+//! The recorded signal-or-start (step kind 12): signal the open run of a key,
+//! or start a root run with the key and the signal, as one recorded call.
+//!
+//! The key's run is a lock target that the frontier knows only from the key
+//! row. So each try reads the key row with no lock, takes the run row lock and
+//! lock X of this run with lock X of the key's run in ascending key, then the
+//! signal-or-start path locks the key row. A key that moved since the read
+//! rolls the whole try back; after `SIGNAL_OR_START_TRIES` tries the call is
+//! deferred unrecorded to the next wake-up.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use super::send_start::{
+    deployment_quarantine, start_digest, start_refusal, NewRecordedStep, RecordedLimit,
+    RecordedRunRefusal,
+};
+use super::{
+    decode_record, encode_record, signal_digest, signal_send_failure, RecordedOutcome,
+    RecordedRefusalCode, RecordedStepWrite, RECORDED_CALL_CHECKOUT,
+};
+use crate::broker::core_rows::{checkout_batch, roll_back};
+use crate::broker::error::BrokerError;
+use crate::broker::workflow_reads::WorkflowRunLocation;
+use crate::core::defaults::SIGNAL_OR_START_TRIES;
+use crate::core::value_codec::ValueCodec;
+use crate::db::{IsolationLevel, Transaction, WorkDeadline};
+use crate::worker::executor::protocol::WakeUpPhase;
+use crate::workflow_engine::durable::frontier::{read_clock_and_limit_in, DurableContext};
+use crate::workflow_engine::durable::replay::{compute_durable_input_digest, ReplayDecision};
+use crate::workflow_engine::durable::{DeferredCallCause, DurableBodyError, DurableStepKind};
+use crate::workflow_engine::signals::{
+    key_run_unlocked_in, prepare_signal_or_start, signal_or_start_in_tx, RunLockMode,
+    SentSignalRef, SignalDedup, SignalMatchKey, SignalOrStartAnswer, SignalOrStartError,
+    SignalOrStartRefusal, SignalOrStartRequest, SignalOrStartTry, SignalRefusal, SignalSendAnswer,
+    SignalSendRequest, SignalSender,
+};
+use crate::workflow_engine::start::{PreparedWorkflowStart, WorkflowStartItem};
+
+/// One recorded signal-or-start call, as the durable function gives it. The
+/// start must carry its key (`once`); the frontier mints the new run's id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DurableSignalOrStartRequest {
+    pub start: WorkflowStartItem,
+    pub signal_name: String,
+    /// The plain canonical signal payload.
+    pub payload: Vec<u8>,
+    pub match_key: SignalMatchKey,
+    pub dedup: SignalDedup,
+}
+
+/// A recorded refusal of a signal-or-start.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RecordedSignalOrStartRefusal {
+    /// The key's run is ending.
+    KeyRunEnding { workflow_run_id: Uuid },
+    /// The key's run ended and its key window has not passed.
+    KeyRunEndedInsideWindow {
+        workflow_run_id: Uuid,
+        window_ends_at: Option<DateTime<Utc>>,
+    },
+    /// The open run of the key refused the signal.
+    Signal(SignalRefusal),
+    /// The start refused: a full key of a REFUSE limit, or a refused input.
+    Start(RecordedRunRefusal),
+}
+
+/// The recorded answer of a signal-or-start.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RecordedSignalOrStart {
+    /// A new run started with the key, and the signal waits in its inbox.
+    StartedWithSignal {
+        workflow_run_id: Uuid,
+        signal_seq: i64,
+        limit: RecordedLimit,
+        sent: SentSignalRef,
+    },
+    /// The key's open run took the signal.
+    SignaledOpenRun {
+        workflow_run_id: Uuid,
+        answer: SignalSendAnswer,
+        sent: SentSignalRef,
+    },
+    Refused(RecordedSignalOrStartRefusal),
+}
+
+impl RecordedSignalOrStart {
+    /// The run that the step names: the started or signalled run; none for a refusal.
+    const fn target(&self) -> Option<Uuid> {
+        match self {
+            Self::StartedWithSignal {
+                workflow_run_id, ..
+            }
+            | Self::SignaledOpenRun {
+                workflow_run_id, ..
+            } => Some(*workflow_run_id),
+            Self::Refused(_) => None,
+        }
+    }
+}
+
+const fn refusal_code(refusal: &RecordedSignalOrStartRefusal) -> RecordedRefusalCode {
+    match refusal {
+        RecordedSignalOrStartRefusal::KeyRunEnding { .. } => RecordedRefusalCode::KeyRunEnding,
+        RecordedSignalOrStartRefusal::KeyRunEndedInsideWindow { .. } => {
+            RecordedRefusalCode::KeyRunEndedInsideWindow
+        }
+        RecordedSignalOrStartRefusal::Signal(_) => RecordedRefusalCode::SignalRefused,
+        RecordedSignalOrStartRefusal::Start(RecordedRunRefusal::KeyConflict { .. }) => {
+            RecordedRefusalCode::KeyConflict
+        }
+        RecordedSignalOrStartRefusal::Start(RecordedRunRefusal::RunLimitFull { .. }) => {
+            RecordedRefusalCode::RunLimitFull
+        }
+        RecordedSignalOrStartRefusal::Start(RecordedRunRefusal::InputRefused { .. }) => {
+            RecordedRefusalCode::InputRefused
+        }
+    }
+}
+
+/// The step input digest: the start's digest and the signal's digest form.
+fn signal_or_start_digest(request: &DurableSignalOrStartRequest) -> Result<Uuid, DurableBodyError> {
+    let signal = SignalSendRequest {
+        target: WorkflowRunLocation {
+            workflow_run_id: Uuid::nil(),
+            retention_class_id: request.start.retention_class_id,
+        },
+        expected_workflow_name: request.start.workflow_name.clone(),
+        signal_name: request.signal_name.clone(),
+        payload: request.payload.clone(),
+        match_key: request.match_key.clone(),
+        dedup: request.dedup.clone(),
+        request_id: Uuid::nil(),
+    };
+    let mut bytes = start_digest(&request.start).as_bytes().to_vec();
+    bytes.extend_from_slice(signal_digest(&signal)?.as_bytes());
+    Ok(compute_durable_input_digest(
+        DurableStepKind::SignalOrStart,
+        &request.start.workflow_name,
+        &bytes,
+    ))
+}
+
+impl DurableContext {
+    /// Signals the open run of the start's key, or starts a root run with the
+    /// key and the signal, as a recorded call (step kind 12).
+    pub async fn signal_or_start(
+        &mut self,
+        request: DurableSignalOrStartRequest,
+    ) -> Result<RecordedSignalOrStart, DurableBodyError> {
+        let step = NewRecordedStep {
+            step_seq: 0,
+            kind: DurableStepKind::SignalOrStart,
+            input_digest: signal_or_start_digest(&request)?,
+            target_text: request.start.workflow_name.clone(),
+        };
+        let step_seq = match self.recorded_call(step.kind, &step.target_text, step.input_digest)? {
+            ReplayDecision::Replayed(row) => {
+                return decode_record(row.step_seq, &self.replayed_record(&row)?)
+            }
+            ReplayDecision::NewStep { step_seq } => step_seq,
+        };
+        let step = NewRecordedStep { step_seq, ..step };
+        let start = match self.prepare_frontier_start(request.start) {
+            Ok(start) => start,
+            Err(refused) => {
+                let deployment = refused.deploy_code().map(|code| code.as_str().to_owned());
+                return self
+                    .refuse_input(&step, deployment, refused.to_string())
+                    .await;
+            }
+        };
+        let call = SignalOrStartRequest {
+            start,
+            signal_name: request.signal_name,
+            payload: request.payload,
+            match_key: request.match_key,
+            dedup: request.dedup,
+        };
+        let sender = SignalSender::DurableRun {
+            workflow_run_id: self.begun.workflow_run_id,
+            step_seq,
+        };
+        let prepared = match prepare_signal_or_start(call, sender) {
+            Ok(prepared) => prepared,
+            Err(refused) => return self.refuse_input(&step, None, refused.to_string()).await,
+        };
+        self.apply_signal_or_start_tries(&step, &prepared).await
+    }
+
+    /// A refused input: a deployment cause quarantines the run; any other
+    /// cause is recorded failed.
+    async fn refuse_input(
+        &mut self,
+        step: &NewRecordedStep,
+        deployment_cause: Option<String>,
+        cause: String,
+    ) -> Result<RecordedSignalOrStart, DurableBodyError> {
+        if let Some(deployment) = deployment_cause {
+            return Err(deployment_quarantine(
+                step.step_seq,
+                "signal_or_start",
+                &deployment,
+            ));
+        }
+        let recorded = RecordedSignalOrStart::Refused(RecordedSignalOrStartRefusal::Start(
+            RecordedRunRefusal::InputRefused { cause },
+        ));
+        self.record_without_effect(step, &recorded).await?;
+        Ok(recorded)
+    }
+
+    async fn apply_signal_or_start_tries(
+        &mut self,
+        step: &NewRecordedStep,
+        prepared: &crate::workflow_engine::signals::PreparedSignalOrStart,
+    ) -> Result<RecordedSignalOrStart, DurableBodyError> {
+        let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
+        let deadline = self.pool.worker_parent_work_deadline();
+        for _try in 0..SIGNAL_OR_START_TRIES {
+            let mut conn = checkout_batch(&self.pool, &RECORDED_CALL_CHECKOUT, deadline).await?;
+            let mut tx = conn
+                .begin(IsolationLevel::ReadCommitted, deadline)
+                .await
+                .map_err(BrokerError::from)?;
+            let attempt = self
+                .signal_or_start_try(&mut tx, step, prepared, deadline)
+                .await?;
+            match attempt {
+                Some(recorded) => {
+                    let now = attempt_now(&mut tx, self, deadline).await?;
+                    let write = signal_or_start_write(step, &recorded, now)?;
+                    self.finish_recorded_call(tx, write, deadline).await?;
+                    return Ok(recorded);
+                }
+                None => roll_back(tx, deadline).await?,
+            }
+        }
+        Err(DurableBodyError::CallDeferred {
+            step_seq: step.step_seq,
+            cause: DeferredCallCause::KeyMovedDuringCall {
+                tries: SIGNAL_OR_START_TRIES,
+            },
+        })
+    }
+
+    /// One try under the locks: the recorded answer, or `None` when the key moved.
+    async fn signal_or_start_try(
+        &self,
+        tx: &mut Transaction<'_>,
+        step: &NewRecordedStep,
+        prepared: &crate::workflow_engine::signals::PreparedSignalOrStart,
+        deadline: WorkDeadline,
+    ) -> Result<Option<RecordedSignalOrStart>, DurableBodyError> {
+        let key_run = key_run_unlocked_in(tx, self.log, prepared.key_digest, deadline)
+            .await
+            .map_err(|error| signal_or_start_failure(step.step_seq, error))?;
+        let others: Vec<(Uuid, RunLockMode)> = key_run
+            .into_iter()
+            .map(|run| (run, RunLockMode::Exclusive))
+            .collect();
+        let _run = self.fence_with_run_locks(tx, &others, deadline).await?;
+        let codec: &dyn ValueCodec = self.codec.as_ref();
+        let outcome = signal_or_start_in_tx(tx, self.log, Some(codec), prepared, deadline).await;
+        let dedup_digest = prepared.signal.dedup_digest();
+        match outcome {
+            Ok(SignalOrStartTry::KeyMoved) => Ok(None),
+            Ok(
+                SignalOrStartTry::Written(answer) | SignalOrStartTry::NothingWritten(Ok(answer)),
+            ) => Ok(Some(recorded_answer(answer, &prepared.start, dedup_digest))),
+            Ok(SignalOrStartTry::NothingWritten(Err(refusal))) => Ok(Some(
+                RecordedSignalOrStart::Refused(recorded_refusal(refusal)),
+            )),
+            Err(error) => signal_or_start_failure_recorded(step.step_seq, error).map(Some),
+        }
+    }
+}
+
+async fn attempt_now(
+    tx: &mut Transaction<'_>,
+    ctx: &DurableContext,
+    deadline: WorkDeadline,
+) -> Result<DateTime<Utc>, DurableBodyError> {
+    let (db_now, _) = read_clock_and_limit_in(tx, ctx.log, deadline).await?;
+    Ok(db_now)
+}
+
+/// The recorded answer; `sent` names the signal for a reply wait.
+fn recorded_answer(
+    answer: SignalOrStartAnswer,
+    start: &PreparedWorkflowStart,
+    dedup_digest: Uuid,
+) -> RecordedSignalOrStart {
+    let sent = |workflow_run_id: Uuid, retention_class_id: i16| SentSignalRef {
+        receiver: WorkflowRunLocation {
+            workflow_run_id,
+            retention_class_id,
+        },
+        dedup_digest,
+    };
+    match answer {
+        SignalOrStartAnswer::StartedWithSignal {
+            workflow_run_id,
+            signal_seq,
+            limit,
+        } => RecordedSignalOrStart::StartedWithSignal {
+            workflow_run_id,
+            signal_seq,
+            limit: RecordedLimit::of_start(limit),
+            sent: sent(workflow_run_id, start.retention_class_id),
+        },
+        SignalOrStartAnswer::SignaledOpenRun {
+            workflow_run_id,
+            retention_class_id,
+            signal,
+        } => RecordedSignalOrStart::SignaledOpenRun {
+            workflow_run_id,
+            answer: signal,
+            sent: sent(workflow_run_id, retention_class_id),
+        },
+    }
+}
+
+fn recorded_refusal(refusal: SignalOrStartRefusal) -> RecordedSignalOrStartRefusal {
+    match refusal {
+        SignalOrStartRefusal::KeyRunEnding { workflow_run_id } => {
+            RecordedSignalOrStartRefusal::KeyRunEnding { workflow_run_id }
+        }
+        SignalOrStartRefusal::KeyRunEndedInsideWindow {
+            workflow_run_id,
+            window_ends_at,
+        } => RecordedSignalOrStartRefusal::KeyRunEndedInsideWindow {
+            workflow_run_id,
+            window_ends_at,
+        },
+        SignalOrStartRefusal::Signal(refusal) => RecordedSignalOrStartRefusal::Signal(refusal),
+    }
+}
+
+/// A failure of the call that the step records (a start refusal), or the error
+/// that ends the call unrecorded.
+fn signal_or_start_failure_recorded(
+    step_seq: i32,
+    error: SignalOrStartError,
+) -> Result<RecordedSignalOrStart, DurableBodyError> {
+    match error {
+        SignalOrStartError::Start(start) => start_refusal(step_seq, start).map(|refusal| {
+            RecordedSignalOrStart::Refused(RecordedSignalOrStartRefusal::Start(refusal))
+        }),
+        other @ (SignalOrStartError::Refused(_)
+        | SignalOrStartError::KeyRequired
+        | SignalOrStartError::Validation(_)
+        | SignalOrStartError::KeyMovedDuringCall { .. }
+        | SignalOrStartError::Signal(_)
+        | SignalOrStartError::KeyRunHasNoRow { .. }
+        | SignalOrStartError::Broker(_)) => Err(signal_or_start_failure(step_seq, other)),
+    }
+}
+
+/// The error that ends a signal-or-start call unrecorded.
+fn signal_or_start_failure(step_seq: i32, error: SignalOrStartError) -> DurableBodyError {
+    match error {
+        SignalOrStartError::Broker(broker) => DurableBodyError::Broker(broker),
+        SignalOrStartError::Signal(signal) => signal_send_failure(signal),
+        SignalOrStartError::KeyMovedDuringCall { tries } => DurableBodyError::CallDeferred {
+            step_seq,
+            cause: DeferredCallCause::KeyMovedDuringCall { tries },
+        },
+        other @ (SignalOrStartError::Refused(_)
+        | SignalOrStartError::KeyRequired
+        | SignalOrStartError::Validation(_)
+        | SignalOrStartError::Start(_)
+        | SignalOrStartError::KeyRunHasNoRow { .. }) => {
+            DurableBodyError::Broker(BrokerError::HistoryReadContract(format!(
+                "step {step_seq}: recorded signal or start: {other}"
+            )))
+        }
+    }
+}
+
+fn signal_or_start_write(
+    step: &NewRecordedStep,
+    recorded: &RecordedSignalOrStart,
+    now: DateTime<Utc>,
+) -> Result<RecordedStepWrite, DurableBodyError> {
+    let outcome = match recorded {
+        RecordedSignalOrStart::StartedWithSignal { .. }
+        | RecordedSignalOrStart::SignaledOpenRun { .. } => {
+            RecordedOutcome::Completed(encode_record(recorded)?)
+        }
+        RecordedSignalOrStart::Refused(refusal) => RecordedOutcome::Refused {
+            code: refusal_code(refusal),
+            detail: encode_record(recorded)?,
+        },
+    };
+    Ok(RecordedStepWrite {
+        step_seq: step.step_seq,
+        kind: step.kind,
+        task_run_id: None,
+        target_workflow_run_id: recorded.target(),
+        input_digest: step.input_digest,
+        target_text: step.target_text.clone(),
+        now,
+        outcome,
+    })
+}

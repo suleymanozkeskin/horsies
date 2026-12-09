@@ -10,9 +10,11 @@
 //!   primary-key `INSERT ... ON CONFLICT (command_id) DO NOTHING` placeholder
 //!   for separate app-DB outbox rows), before any apply advisory locks or
 //!   in-flight rows.
-//! - Applies task sends (`kind = 3`) and task send batches (`kind = 7`) using
-//!   [`SendMode::Repeat`] so commands that sat queued past
-//!   `MAX_CLIENT_CLOCK_SKEW_SECS` still apply cleanly.
+//! - Applies task sends (`kind = 3`), task reruns (`kind = 4`) and task send
+//!   batches (`kind = 7`) using [`SendMode::Repeat`], and held workflow starts
+//!   (`kind = 1`) and start batches (`kind = 6`) in the root start's repeat
+//!   mode, so commands that sat queued past `MAX_CLIENT_CLOCK_SKEW_SECS` still
+//!   apply cleanly.
 //! - Durable apply-time refusals (`KeyConflict`, `RunLimitFull`, closed
 //!   partition ranges, duplicate `task_run_id`, deployment/validation errors,
 //!   or malformed payloads) roll back only the inner savepoint and commit
@@ -48,7 +50,8 @@ use crate::broker::history_reads::retention_family_of_task_run_id;
 use crate::broker::outbox::{
     decode_caller_command_payload, encode_applied_answer, encode_refused_answer,
     encode_task_rerun_applied_answer, CallRefusedAtApply, CallerCommandAnswerCode,
-    CallerCommandKind, DecodedCallerCommand, OutboxError, TaskRerunCommandPayload,
+    CallerCommandKind, DecodedCallerCommand, HeldWorkflowKind, OutboxError,
+    TaskRerunCommandPayload,
 };
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
@@ -60,12 +63,14 @@ use crate::db::{
     CorePool, IsolationLevel, ParameterType, SqlScript, Transaction, TypedStatement, WorkDeadline,
 };
 
+mod workflow_apply;
+
 static LOCK_NEXT_QUEUED_CALLER_COMMAND: TypedStatement = TypedStatement::new(
     "relay_lock_next_queued_caller_command",
     "SELECT command_id, kind, payload \
      FROM horsies_caller_commands \
      WHERE applied_at IS NULL \
-       AND kind IN (3, 4, 7) \
+       AND kind IN (1, 3, 4, 6, 7) \
      ORDER BY queued_at ASC, command_id ASC \
      LIMIT 1 \
      FOR UPDATE SKIP LOCKED",
@@ -278,7 +283,7 @@ enum InnerTxApplyResult {
 }
 
 /// Relays up to `batch_limit` queued same-database held commands
-/// (`horsies_caller_commands` with `applied_at IS NULL` and `kind IN (3, 7)`),
+/// (`horsies_caller_commands` with `applied_at IS NULL` and `kind IN (1, 3, 4, 6, 7)`),
 /// committing one command per synchronous engine transaction.
 pub(crate) async fn relay_same_db_commands(
     horsies_pool: &CorePool,
@@ -722,6 +727,26 @@ async fn apply_command_inside_locked_tx(
             answer_detail,
         });
     };
+    let held_workflow = match kind {
+        CallerCommandKind::WorkflowStart => Some(HeldWorkflowKind::Start),
+        CallerCommandKind::WorkflowStartBatch => Some(HeldWorkflowKind::StartBatch),
+        CallerCommandKind::TaskSend
+        | CallerCommandKind::TaskRerun
+        | CallerCommandKind::TaskSendBatch
+        | CallerCommandKind::Signal
+        | CallerCommandKind::SignalOrStart
+        | CallerCommandKind::WorkflowRerun => None,
+    };
+    if let Some(workflow_kind) = held_workflow {
+        return workflow_apply::apply_held_workflow_command(
+            tx,
+            log,
+            workflow_kind,
+            payload_bytes,
+            deadline,
+        )
+        .await;
+    }
 
     let Ok(decoded) = decode_caller_command_payload(kind, payload_bytes) else {
         let (answer_code, answer_detail) =
