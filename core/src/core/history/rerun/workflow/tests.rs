@@ -1,0 +1,280 @@
+//! Live PostgreSQL tests of the workflow run rerun: the new root run of the
+//! source's version with its input and its lineage, the refusals that write
+//! nothing, the keyed rerun and the repeat of a command.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use uuid::Uuid;
+
+use super::*;
+use crate::broker::registries::WorkflowForm;
+use crate::core::history::identity::uuid7::mint_workflow_id;
+use crate::workflow_engine::durable::{
+    DurableBodyResult, DurableChildRequest, DurableContext, DurableTurnOutcome,
+};
+use crate::workflow_engine::port_tests::support::{
+    DurableBodyFuture, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
+};
+
+fn durable(name: &str) -> WorkflowSpecConfig {
+    WorkflowSpecConfig {
+        form: WorkflowForm::DurableFunction,
+        ..WorkflowSpecConfig::graph(name)
+    }
+}
+
+async fn fixture() -> GraphTestHarness {
+    let cfg = HarnessConfig::default()
+        .with_workflow(durable("dur.rr"))
+        .with_workflow(durable("dur.kid"));
+    GraphTestHarness::new(cfg).await
+}
+
+fn fails(_ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
+    Box::pin(async move {
+        Ok(DurableBodyResult::Failed {
+            error_code: "USER_ERR".to_owned(),
+            error_message: None,
+            error_data: None,
+        })
+    })
+}
+
+fn completes(_ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
+    Box::pin(async move { Ok(DurableBodyResult::Completed(b"null".to_vec())) })
+}
+
+fn at(h: &GraphTestHarness, run: Uuid) -> WorkflowRunLocation {
+    WorkflowRunLocation {
+        workflow_run_id: run,
+        retention_class_id: h.workflow_class_id,
+    }
+}
+
+fn request(h: &GraphTestHarness, source: Uuid, key: RerunKey) -> WorkflowRerunRequest {
+    WorkflowRerunRequest {
+        command_id: mint_workflow_id().expect("command id"),
+        source: at(h, source),
+        operator_reason: "rerun after the fix".to_owned(),
+        key,
+    }
+}
+
+async fn rerun(
+    h: &GraphTestHarness,
+    request: &WorkflowRerunRequest,
+    mode: StartMode,
+) -> Result<WorkflowRerunAnswer, WorkflowRerunError> {
+    rerun_workflow_run(&h.pool, StatementLog::Off, None, None, request, mode).await
+}
+
+/// Starts a run of `dur.rr` with `input` and ends it failed.
+async fn failed_run(h: &GraphTestHarness, input: &[u8]) -> Uuid {
+    let run = h.start_graph("dur.rr", 1, input).await;
+    let report = h.durable_turn_of("dur.rr", fails).await;
+    assert!(matches!(report.outcome, DurableTurnOutcome::Failed { .. }));
+    run
+}
+
+fn started_run(answer: &WorkflowRerunAnswer) -> Uuid {
+    match answer {
+        WorkflowRerunAnswer::Started {
+            workflow_run_id, ..
+        } => *workflow_run_id,
+        other @ (WorkflowRerunAnswer::KeyReplayed { .. }
+        | WorkflowRerunAnswer::AlreadyApplied { .. }) => {
+            panic!("expected a started rerun, got {other:?}")
+        }
+    }
+}
+
+/// The rerun columns of a run: origin, source, chain root, version id.
+async fn lineage_of(h: &GraphTestHarness, run: Uuid) -> (i16, Option<Uuid>, Option<Uuid>, i32) {
+    let client = crate::test_support::connect(h.db.url()).await;
+    let row = client
+        .query_one(
+            "SELECT origin, rerun_of_workflow_run_id, rerun_root_workflow_run_id, \
+                    workflow_version_id FROM horsies_workflow_runs WHERE id = $1",
+            &[&run],
+        )
+        .await
+        .expect("lineage");
+    (row.get(0), row.get(1), row.get(2), row.get(3))
+}
+
+#[tokio::test]
+async fn a_rerun_of_a_failed_root_starts_a_root_run_of_its_version_and_input_on_the_chain_root() {
+    let h = fixture().await;
+    let source = failed_run(&h, b"{\"n\":7}").await;
+    let first = rerun(
+        &h,
+        &request(&h, source, RerunKey::Unkeyed),
+        StartMode::Fresh,
+    )
+    .await
+    .expect("rerun");
+    let first_run = started_run(&first);
+    let version = h.ids.workflow_versions[&("dur.rr".to_owned(), 1)];
+    assert_eq!(
+        lineage_of(&h, first_run).await,
+        (4, Some(source), Some(source), version)
+    );
+    assert_eq!(
+        h.read_run(first_run, None).await.run.state,
+        WorkflowRunState::Active
+    );
+    let client = crate::test_support::connect(h.db.url()).await;
+    let row = client
+        .query_one(
+            "SELECT kind, answer, subject_id FROM horsies_operator_commands WHERE command_id = $1",
+            &[&first_run],
+        )
+        .await
+        .expect("command row");
+    assert_eq!(
+        (
+            row.get::<_, i16>(0),
+            row.get::<_, i16>(1),
+            row.get::<_, Uuid>(2)
+        ),
+        (12, 3, source)
+    );
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let kept = std::sync::Arc::clone(&seen);
+    let _rerun_turn = h
+        .durable_turn_of("dur.rr", move |ctx| {
+            kept.lock().expect("seen").push(ctx.input().to_vec());
+            fails(ctx)
+        })
+        .await;
+    assert_eq!(
+        seen.lock().expect("seen").clone(),
+        vec![b"{\"n\":7}".to_vec()]
+    );
+    let second = rerun(
+        &h,
+        &request(&h, first_run, RerunKey::Unkeyed),
+        StartMode::Fresh,
+    )
+    .await
+    .expect("rerun of the rerun");
+    assert_eq!(
+        lineage_of(&h, started_run(&second)).await,
+        (4, Some(first_run), Some(source), version),
+        "the chain root stays the first run"
+    );
+    h.teardown().await;
+}
+
+fn starts_a_child(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
+    Box::pin(async move {
+        let _child = ctx
+            .start_child(DurableChildRequest::new("dur.kid", b"{}".to_vec()))
+            .await?;
+        Ok(DurableBodyResult::Yield)
+    })
+}
+
+async fn child_of(h: &GraphTestHarness, parent: Uuid) -> Uuid {
+    let client = crate::test_support::connect(h.db.url()).await;
+    client
+        .query_one(
+            "SELECT id FROM horsies_workflow_runs WHERE parent_workflow_run_id = $1",
+            &[&parent],
+        )
+        .await
+        .expect("child")
+        .get(0)
+}
+
+fn refusal(answer: Result<WorkflowRerunAnswer, WorkflowRerunError>) -> WorkflowRerunRefusal {
+    match answer {
+        Err(WorkflowRerunError::Refused(refusal)) => refusal,
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_rerun_refuses_a_completed_an_open_a_child_and_an_absent_source_and_writes_nothing() {
+    let h = fixture().await;
+    let parent = h.start_graph("dur.rr", 1, b"{}").await;
+    let _parent_turn = h.durable_turn_of("dur.rr", starts_a_child).await;
+    let child = child_of(&h, parent).await;
+    let fresh = |source| request(&h, source, RerunKey::Unkeyed);
+    assert_eq!(
+        refusal(rerun(&h, &fresh(parent), StartMode::Fresh).await),
+        WorkflowRerunRefusal::SourceNotEnded {
+            state: WorkflowRunState::Active
+        }
+    );
+    assert_eq!(
+        refusal(rerun(&h, &fresh(child), StartMode::Fresh).await),
+        WorkflowRerunRefusal::SourceIsChild {
+            root_workflow_run_id: parent
+        }
+    );
+    let done = h.start_graph("dur.kid", 1, b"{}").await;
+    let _done_turn = h.durable_turn_of("dur.kid", completes).await;
+    let _child_turn = h.durable_turn_of("dur.kid", completes).await;
+    assert_eq!(
+        refusal(rerun(&h, &fresh(done), StartMode::Fresh).await),
+        WorkflowRerunRefusal::SourceCompleted
+    );
+    let absent = mint_workflow_id().expect("absent id");
+    assert!(matches!(
+        refusal(rerun(&h, &fresh(absent), StartMode::Fresh).await),
+        WorkflowRerunRefusal::SourceAbsent(_)
+    ));
+    let client = crate::test_support::connect(h.db.url()).await;
+    let reruns: i64 = client
+        .query_one(
+            "SELECT count(*) FROM horsies_workflow_runs WHERE origin = 4",
+            &[],
+        )
+        .await
+        .expect("reruns")
+        .get(0);
+    assert_eq!(reruns, 0);
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_keyed_rerun_answers_its_first_run_and_a_copy_of_a_command_answers_already_applied() {
+    let h = fixture().await;
+    let source = failed_run(&h, b"{}").await;
+    let key = || {
+        RerunKey::Keyed(SendOnce {
+            key: "rerun-once".to_owned(),
+            keep_secs: Some(3600),
+        })
+    };
+    let first_request = request(&h, source, key());
+    let first = started_run(
+        &rerun(&h, &first_request, StartMode::Fresh)
+            .await
+            .expect("first"),
+    );
+    let second = rerun(&h, &request(&h, source, key()), StartMode::Fresh)
+        .await
+        .expect("second");
+    assert!(matches!(
+        second,
+        WorkflowRerunAnswer::KeyReplayed { workflow_run_id, .. } if workflow_run_id == first
+    ));
+    for mode in [StartMode::Repeat, StartMode::Fresh] {
+        assert_eq!(
+            rerun(&h, &first_request, mode).await.expect("copy"),
+            WorkflowRerunAnswer::AlreadyApplied {
+                workflow_run_id: first
+            }
+        );
+    }
+    h.teardown().await;
+}

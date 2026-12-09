@@ -166,7 +166,7 @@ impl DurableContext {
                 input_digest: plan.input_digest,
             },
         };
-        match self.advance_cursor(&op)? {
+        match self.advance_cursor(&op).await? {
             ReplayDecision::Replayed(row) => Ok(*row),
             ReplayDecision::NewStep { step_seq } => self.record_new_wait(plan, step_seq).await,
         }

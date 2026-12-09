@@ -77,7 +77,7 @@ use crate::workflow_engine::durable::replay::{
     compute_durable_input_digest, compute_sleep_input_digest, decode_patch_decision,
     decode_recorded_id, decode_recorded_now, encode_patch_decision, encode_recorded_id,
     encode_recorded_now, DurableReplayOp, RecordedStepOutcomeRow, RecordedStepRow, ReplayCursor,
-    ReplayDecision,
+    ReplayDecision, ReplayMismatch,
 };
 use crate::workflow_engine::durable::segments::{
     commit_new_segment, NewSegmentError, NewSegmentRequest, SegmentTransitionOutcome,
@@ -87,6 +87,9 @@ use crate::workflow_engine::durable::step_hooks::{
     open_steps_with_work, read_step_hook_plan_in, steps_ended_since,
 };
 use crate::workflow_engine::durable::step_hooks::{resolve_step_end_hooks, StepCall};
+use crate::workflow_engine::durable::version_move::{
+    end_wake_up_of_unsettled_move, settle_move_replay, MoveReplay, UnsettledMove,
+};
 use crate::workflow_engine::durable::waits::{
     delete_member_answers_in_tx, lock_open_wait_targets_in_phase1, settle_open_wait_in_phase1,
     Phase1Counters, Phase1Wait, WaitInboxItem,
@@ -795,7 +798,9 @@ impl DurableTurnOutcome {
                 next_due_at: *next_due_at,
                 linger_eligible: *linger_eligible,
             }),
-            Self::Yield { steps_recorded } => Some(WakeUpBodyDecision::Yield {
+            Self::Yield { steps_recorded }
+            | Self::VersionMoveRefused { steps_recorded, .. }
+            | Self::VersionMoveSuperseded { steps_recorded } => Some(WakeUpBodyDecision::Yield {
                 steps_recorded: *steps_recorded,
             }),
             Self::Completed { steps_recorded }
@@ -924,6 +929,8 @@ pub struct DurableContext {
     pub(super) emitted_notices: bool,
     pending_child_cascades: Vec<ChildCascadeAction>,
     pub(super) hook_targets: Arc<HookTargetCache>,
+    /// The version move that this wake-up replays, if any.
+    pub(super) version_move: MoveReplay,
 }
 
 impl DurableContext {
@@ -980,7 +987,7 @@ impl DurableContext {
             task_name: req.task_name.clone(),
             input_digest,
         };
-        let step_seq = match self.advance_cursor(&op)? {
+        let step_seq = match self.advance_cursor(&op).await? {
             ReplayDecision::Replayed(row) => {
                 return Ok(DurableHandle {
                     step_seq: row.step_seq,
@@ -1547,7 +1554,7 @@ impl DurableContext {
             version: req.version,
             input_digest,
         };
-        let step_seq = match self.advance_cursor(&op)? {
+        let step_seq = match self.advance_cursor(&op).await? {
             ReplayDecision::Replayed(row) => {
                 return Ok(DurableHandle {
                     step_seq: row.step_seq,
@@ -2067,7 +2074,7 @@ impl DurableContext {
         }
         let input_digest = compute_sleep_input_digest(&req.target);
         let op = DurableReplayOp::Sleep { input_digest };
-        let step_seq = match self.advance_cursor(&op)? {
+        let step_seq = match self.advance_cursor(&op).await? {
             ReplayDecision::Replayed(row) => {
                 if row.state.is_ended() {
                     return Ok(());
@@ -2323,7 +2330,7 @@ impl DurableContext {
         let op = DurableReplayOp::StopSteps {
             member_step_seqs: member_seqs.clone(),
         };
-        let step_seq = match self.advance_cursor(&op)? {
+        let step_seq = match self.advance_cursor(&op).await? {
             ReplayDecision::Replayed(row) => {
                 if row.state.is_ended() {
                     return Ok(());
@@ -2899,7 +2906,7 @@ impl DurableContext {
         let op = DurableReplayOp::Record {
             name: name.to_owned(),
         };
-        let step_seq = match self.advance_cursor(&op)? {
+        let step_seq = match self.advance_cursor(&op).await? {
             ReplayDecision::Replayed(row) => {
                 let decoded = self
                     .cursor
@@ -2937,7 +2944,7 @@ impl DurableContext {
         let op = DurableReplayOp::Patch {
             patch_id: patch_id.to_owned(),
         };
-        let step_seq = match self.advance_cursor(&op)? {
+        let step_seq = match self.advance_cursor(&op).await? {
             ReplayDecision::Replayed(row) => {
                 let decoded = self
                     .cursor
@@ -2979,7 +2986,7 @@ impl DurableContext {
     /// replays the exact stored timestamp on subsequent wake-ups.
     pub async fn now(&mut self) -> Result<DateTime<Utc>, DurableBodyError> {
         let op = DurableReplayOp::Now;
-        let step_seq = match self.advance_cursor(&op)? {
+        let step_seq = match self.advance_cursor(&op).await? {
             ReplayDecision::Replayed(row) => {
                 let decoded = self
                     .cursor
@@ -3037,7 +3044,7 @@ impl DurableContext {
     /// stored UUID on subsequent wake-ups.
     pub async fn new_id(&mut self) -> Result<Uuid, DurableBodyError> {
         let op = DurableReplayOp::NewId;
-        let step_seq = match self.advance_cursor(&op)? {
+        let step_seq = match self.advance_cursor(&op).await? {
             ReplayDecision::Replayed(row) => {
                 let decoded = self
                     .cursor
@@ -3089,7 +3096,7 @@ impl DurableContext {
             name: name.to_owned(),
             input_digest,
         };
-        let step_seq = match self.advance_cursor(&op)? {
+        let step_seq = match self.advance_cursor(&op).await? {
             ReplayDecision::Replayed(row) => {
                 if row.state == DurableStepState::Failed {
                     return Ok(DurablePublishOutcome::ValueTooLarge {
@@ -3252,7 +3259,7 @@ impl DurableContext {
             task_name: task_name.to_owned(),
             input_digest,
         };
-        let step_seq = match self.advance_cursor(&op)? {
+        let step_seq = match self.advance_cursor(&op).await? {
             ReplayDecision::Replayed(row) => {
                 if row.state.is_ended() {
                     let decoded = self
@@ -3489,7 +3496,7 @@ impl DurableContext {
             task_name: task_name.to_owned(),
             input_digest,
         };
-        let step_seq = match self.advance_cursor(&op)? {
+        let step_seq = match self.advance_cursor(&op).await? {
             ReplayDecision::Replayed(row) => {
                 let decoded = self
                     .cursor
@@ -3700,24 +3707,34 @@ impl DurableContext {
 
     // --- internal context helpers ---
 
-    pub(super) fn advance_cursor(
+    pub(super) async fn advance_cursor(
         &mut self,
         op: &DurableReplayOp,
     ) -> Result<ReplayDecision, DurableBodyError> {
-        self.cursor.advance(op).map_err(|mismatch| {
-            if mismatch.reason == QuarantineReason::DurableSuspendSwallowed {
-                if let Some(sig) = self.cursor.armed_suspend().cloned() {
-                    return DurableBodyError::SuspendSwallowed(sig);
-                }
+        let advanced = self.cursor.advance(op);
+        match self.version_move {
+            MoveReplay::Replaying(pair) => self.advance_move_replay(advanced, pair).await,
+            MoveReplay::OwnVersion | MoveReplay::Moved => {
+                advanced.map_err(|mismatch| self.replay_mismatch_error(mismatch))
             }
-            DurableBodyError::Quarantine {
-                reason: mismatch.reason,
-                detail: mismatch.detail,
-            }
-        })
+        }
     }
 
-    async fn lock_and_fence_in_tx(
+    /// The body error of a replay mismatch: a swallowed suspension, or the
+    /// quarantine of its reason.
+    pub(super) fn replay_mismatch_error(&self, mismatch: ReplayMismatch) -> DurableBodyError {
+        if mismatch.reason == QuarantineReason::DurableSuspendSwallowed {
+            if let Some(sig) = self.cursor.armed_suspend().cloned() {
+                return DurableBodyError::SuspendSwallowed(sig);
+            }
+        }
+        DurableBodyError::Quarantine {
+            reason: mismatch.reason,
+            detail: mismatch.detail,
+        }
+    }
+
+    pub(super) async fn lock_and_fence_in_tx(
         &self,
         tx: &mut Transaction<'_>,
         deadline: WorkDeadline,
@@ -4473,6 +4490,7 @@ where
         emitted_notices: false,
         pending_child_cascades: Vec::new(),
         hook_targets: Arc::clone(&options.hook_targets),
+        version_move: MoveReplay::of_begun(begun),
     };
 
     // Phase 2: execute user durable function body over the deterministic replay cursor.
@@ -4480,6 +4498,8 @@ where
         let _user_phase = options.phase.enter(WakeUpPhase::ReplayOrUserCode);
         body(&mut ctx).await
     };
+    // A wake-up that replays a pending version settles the move first.
+    let body_res = settle_move_replay(&mut ctx, body_res).await;
 
     let total_steps_recorded =
         phase1_steps_recorded.saturating_add(ctx.cursor.new_steps_recorded());
@@ -4599,6 +4619,28 @@ where
         }
         Err(DurableBodyError::LostClaim) => Ok(DurableWakeUpReport {
             outcome: DurableTurnOutcome::LostClaim,
+            loaded_segment_steps,
+            segment: active_segment,
+            segment_first_seq: active_segment_first_seq,
+        }),
+        Err(DurableBodyError::VersionMoveRefused(difference)) => Ok(DurableWakeUpReport {
+            outcome: end_wake_up_of_unsettled_move(
+                &ctx,
+                UnsettledMove::Refused(difference),
+                total_steps_recorded,
+            )
+            .await?,
+            loaded_segment_steps,
+            segment: active_segment,
+            segment_first_seq: active_segment_first_seq,
+        }),
+        Err(DurableBodyError::VersionMoveSuperseded) => Ok(DurableWakeUpReport {
+            outcome: end_wake_up_of_unsettled_move(
+                &ctx,
+                UnsettledMove::Superseded,
+                total_steps_recorded,
+            )
+            .await?,
             loaded_segment_steps,
             segment: active_segment,
             segment_first_seq: active_segment_first_seq,

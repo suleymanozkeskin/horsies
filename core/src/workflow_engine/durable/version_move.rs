@@ -1,0 +1,464 @@
+//! The version move of a durable function run (‹move_to_version›).
+//!
+//! The command is one transaction of `workflow_engine::lifecycle`: after the
+//! run row lock, lock X(R), the command id probe and the state decision, it
+//! checks the static facts of the named version and records the move:
+//! `pending_version_id`, the command's event (no state change), its operator
+//! command row (kind 6), the inbox item of command 6 and the wake on the route
+//! of the pending version. A move to the run's current version clears a
+//! pending move. The checks refuse a version that is not registered for the
+//! run's workflow and a version whose run limit facts differ (a run's limit
+//! place cannot change); the state decision refuses a graph run.
+//!
+//! The next wake-up that runs the body runs the code of the pending version
+//! and replays the current segment with it (`replay`): every call matches, and
+//! one transaction moves the run; or the first difference refuses the move,
+//! and nothing of the replay is written. A move never quarantines its run. The
+//! move to ending clears a pending move and writes the refused event with the
+//! difference "entered ending".
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+mod replay;
+
+use crate::broker::core_rows::{column, first_row, query_in, query_unnamed_in, StatementLog};
+use crate::broker::error::BrokerError;
+use crate::broker::workflow_reads::WorkflowRunLocation;
+use crate::catalog::WorkflowEventKind;
+use crate::db::{ParameterType, Row, Transaction, TypedStatement, WorkDeadline};
+use crate::workflow_engine::lifecycle::{
+    insert_command_event_in, insert_command_row_in, insert_inbox_follow_up_in, CommandAnswer,
+    CommandError, CommandOutcome, CommandRefusal, CommandTarget, InboxCommand, NoWriteAnswer,
+    Swapped, TransitionEvent, WorkflowRunCommand, WrittenAnswer,
+};
+use crate::workflow_engine::signals::target_run::{arm_run_wake_in_tx, RunWake, TargetRunFacts};
+
+pub(super) use replay::{end_wake_up_of_unsettled_move, UnsettledMove};
+pub(crate) use replay::{settle_move_replay, MoveReplay, VersionPair};
+
+static READ_TARGET_VERSION: TypedStatement = TypedStatement::new(
+    "version_move_read_target_version",
+    "SELECT workflow_version_id, run_limit_id, run_limit_scope \
+     FROM horsies_workflow_versions WHERE workflow_id = $1 AND version = $2",
+    &[ParameterType::Int4, ParameterType::Int2],
+);
+
+/// A run's pending version move, as its row holds it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PendingMove {
+    NoMove,
+    ToVersion { workflow_version_id: i32 },
+}
+
+/// The run limit facts of a workflow version. A run's limit place cannot
+/// change, so a move keeps them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum VersionRunLimit {
+    Unlimited,
+    Limited { run_limit_id: i32, scope: i16 },
+}
+
+/// The version facts of a run that a command reads under its row lock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RunVersions {
+    pub current_version_id: i32,
+    pub current_run_limit: VersionRunLimit,
+    pub pending: PendingMove,
+}
+
+/// The registry row of the version that a move names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TargetVersion {
+    NotRegistered,
+    Registered {
+        workflow_version_id: i32,
+        run_limit: VersionRunLimit,
+    },
+}
+
+/// What a version move writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MoveTransition {
+    /// The move is recorded as pending.
+    Record { to_version_id: i32 },
+    /// A move to the run's current version clears the pending move.
+    ClearPending,
+}
+
+/// The decision of a version move from its static facts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MoveDecision {
+    Apply(MoveTransition),
+    /// A move to that version is pending, or the run is on it with no move
+    /// pending; nothing is written.
+    AlreadyInTargetState,
+    Refuse(CommandRefusal),
+}
+
+/// Decides a version move whose run state allows it. Pure.
+pub(crate) fn decide_version_move(
+    version: i16,
+    versions: &RunVersions,
+    target: TargetVersion,
+) -> MoveDecision {
+    let (to_version_id, run_limit) = match target {
+        TargetVersion::NotRegistered => {
+            return MoveDecision::Refuse(CommandRefusal::VersionNotRegistered { version });
+        }
+        TargetVersion::Registered {
+            workflow_version_id,
+            run_limit,
+        } => (workflow_version_id, run_limit),
+    };
+    if run_limit != versions.current_run_limit {
+        return MoveDecision::Refuse(CommandRefusal::VersionMoveChangesRunLimit { version });
+    }
+    match versions.pending {
+        PendingMove::ToVersion {
+            workflow_version_id,
+        } if workflow_version_id == to_version_id => MoveDecision::AlreadyInTargetState,
+        PendingMove::ToVersion { .. } if to_version_id == versions.current_version_id => {
+            MoveDecision::Apply(MoveTransition::ClearPending)
+        }
+        PendingMove::NoMove if to_version_id == versions.current_version_id => {
+            MoveDecision::AlreadyInTargetState
+        }
+        PendingMove::NoMove | PendingMove::ToVersion { .. } => {
+            MoveDecision::Apply(MoveTransition::Record { to_version_id })
+        }
+    }
+}
+
+/// The version move of one command, inside the command's transaction: the
+/// run row lock, lock X(R) and the command id probe are taken; the state
+/// allows a move. Reads the named version, decides, and writes the move.
+pub(crate) async fn move_to_version_locked_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    command: &WorkflowRunCommand,
+    target: &CommandTarget,
+    version: i16,
+    deadline: WorkDeadline,
+) -> Result<CommandOutcome, CommandError> {
+    let named = read_target_version_in(tx, log, target.wake.workflow_id, version, deadline).await?;
+    let nothing = |answer| Ok(CommandOutcome::NothingWritten(answer));
+    match decide_version_move(version, &target.versions, named) {
+        MoveDecision::Apply(transition) => {
+            let written =
+                apply_version_move_in(tx, log, command, target, transition, version, deadline)
+                    .await?;
+            Ok(CommandOutcome::Written(written))
+        }
+        MoveDecision::AlreadyInTargetState => {
+            nothing(NoWriteAnswer::Answer(CommandAnswer::AlreadyInTargetState {
+                state: target.standing.state(),
+            }))
+        }
+        MoveDecision::Refuse(refusal) => nothing(NoWriteAnswer::Refused(refusal)),
+    }
+}
+
+/// Reads the registry row of `version` of the run's workflow.
+async fn read_target_version_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    workflow_id: i32,
+    version: i16,
+    deadline: WorkDeadline,
+) -> Result<TargetVersion, BrokerError> {
+    let statement = READ_TARGET_VERSION
+        .bind()
+        .value(&workflow_id)
+        .value(&version)
+        .finish();
+    let Some(row) = first_row(query_in(tx, log, &statement, deadline).await?) else {
+        return Ok(TargetVersion::NotRegistered);
+    };
+    let limit_id: Option<i32> = column(&row, &READ_TARGET_VERSION, "run_limit_id")?;
+    let scope: Option<i16> = column(&row, &READ_TARGET_VERSION, "run_limit_scope")?;
+    let run_limit = match (limit_id, scope) {
+        (None, None) => VersionRunLimit::Unlimited,
+        (Some(run_limit_id), Some(scope)) => VersionRunLimit::Limited {
+            run_limit_id,
+            scope,
+        },
+        (Some(_), None) | (None, Some(_)) => panic!(
+            "version {version} of workflow {workflow_id}: run limit {limit_id:?} and scope \
+             {scope:?} break the run limit shape CHECK"
+        ),
+    };
+    Ok(TargetVersion::Registered {
+        workflow_version_id: column(&row, &READ_TARGET_VERSION, "workflow_version_id")?,
+        run_limit,
+    })
+}
+
+/// Writes a version move: the compare-and-swap of `pending_version_id`, the
+/// command's event (no state change), the operator command row, the inbox
+/// item and the wake on the route of the run's next version.
+async fn apply_version_move_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    command: &WorkflowRunCommand,
+    target: &CommandTarget,
+    transition: MoveTransition,
+    version: i16,
+    deadline: WorkDeadline,
+) -> Result<WrittenAnswer, BrokerError> {
+    let next_pending = match transition {
+        MoveTransition::Record { to_version_id } => Some(to_version_id),
+        MoveTransition::ClearPending => None,
+    };
+    let swapped = swap_pending_version_in(tx, log, command, target, next_pending, deadline).await?;
+    let event = TransitionEvent::NoStateChange;
+    insert_command_event_in(tx, log, command, target, event, swapped, deadline).await?;
+    insert_command_row_in(tx, log, command, swapped.applied_at, deadline).await?;
+    let run_id = command.target.workflow_run_id;
+    insert_inbox_follow_up_in(tx, log, run_id, InboxCommand::VersionMove, deadline).await?;
+    let facts = TargetRunFacts {
+        wake_version_id: next_pending.unwrap_or(target.versions.current_version_id),
+        ..target.wake.clone()
+    };
+    match arm_run_wake_in_tx(tx, log, command.target, &facts, deadline).await? {
+        RunWake::Armed | RunWake::NoWakeInState => {}
+    }
+    Ok(match transition {
+        MoveTransition::Record { .. } => WrittenAnswer::VersionMoveRecorded {
+            version,
+            applied_at: swapped.applied_at,
+        },
+        MoveTransition::ClearPending => WrittenAnswer::Applied {
+            applied_at: swapped.applied_at,
+        },
+    })
+}
+
+/// The compare-and-swap of a run's pending version on its locked row: the
+/// state and the pending move that the decision read.
+///
+/// Panics (a defect): the swap changed no row, although the decision read the
+/// row under its row lock.
+async fn swap_pending_version_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    command: &WorkflowRunCommand,
+    target: &CommandTarget,
+    next_pending: Option<i32>,
+    deadline: WorkDeadline,
+) -> Result<Swapped, BrokerError> {
+    let sql = format!(
+        "UPDATE {} SET pending_version_id = $4 \
+         WHERE id = $1 AND retention_class_id = $2 AND state = $3 \
+           AND pending_version_id IS NOT DISTINCT FROM $5 \
+         RETURNING horsies_now() AS applied_at, \
+                   nextval('horsies_workflow_run_event_seq') AS event_seq",
+        target.leaves.run
+    );
+    let state = target.standing.state().to_db_code();
+    let read_pending = match target.versions.pending {
+        PendingMove::NoMove => None,
+        PendingMove::ToVersion {
+            workflow_version_id,
+        } => Some(workflow_version_id),
+    };
+    let rows = query_unnamed_in(
+        tx,
+        log,
+        "version_move_swap_pending_version",
+        &sql,
+        &[
+            ParameterType::Uuid,
+            ParameterType::Int2,
+            ParameterType::Int2,
+            ParameterType::Int4,
+            ParameterType::Int4,
+        ],
+        &[
+            &command.target.workflow_run_id,
+            &command.target.retention_class_id,
+            &state,
+            &next_pending,
+            &read_pending,
+        ],
+        deadline,
+    )
+    .await?;
+    let row = first_row(rows).unwrap_or_else(|| {
+        panic!(
+            "workflow run {}: the version move swap changed no row under the run row lock",
+            command.target.workflow_run_id
+        )
+    });
+    Ok(Swapped {
+        applied_at: swap_value(&row, "applied_at")?,
+        event_seq: swap_value(&row, "event_seq")?,
+    })
+}
+
+fn swap_value<'row, T: tokio_postgres::types::FromSql<'row>>(
+    row: &'row Row,
+    name: &'static str,
+) -> Result<T, BrokerError> {
+    row.try_get(name).map_err(|cause| {
+        BrokerError::from(crate::broker::core_rows::RowDecodeError::Column {
+            statement: "version_move_swap_pending_version",
+            column: name,
+            cause,
+        })
+    })
+}
+
+/// Where the replay of a pending version first differs from the recorded
+/// steps of the run's current segment, or why a pending move ended unreplayed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MoveDifference {
+    /// The code's call at this step is not the recorded call, or the code
+    /// ended (returned, failed or raised) before the recorded steps ended.
+    JournalMismatch { step_seq: i32 },
+    /// The call at this step is the recorded call with another input.
+    StepInputChanged { step_seq: i32 },
+    /// The run entered ending before a wake-up replayed the move.
+    EnteredEnding,
+}
+
+impl MoveDifference {
+    /// The event's `code`: the difference kind. Pure.
+    pub const fn code(self) -> i16 {
+        match self {
+            Self::JournalMismatch { .. } => 1,
+            Self::StepInputChanged { .. } => 2,
+            Self::EnteredEnding => 3,
+        }
+    }
+
+    /// The step of the first difference. Pure.
+    pub const fn step_seq(self) -> Option<i32> {
+        match self {
+            Self::JournalMismatch { step_seq } | Self::StepInputChanged { step_seq } => {
+                Some(step_seq)
+            }
+            Self::EnteredEnding => None,
+        }
+    }
+}
+
+/// The event of a version move's end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum VersionMoveEvent {
+    /// Event kind 9: the replay matched and the run moved.
+    Moved {
+        from_version_id: i32,
+        to_version_id: i32,
+    },
+    /// Event kind 8: the move was cleared with its difference.
+    Refused {
+        from_version_id: i32,
+        to_version_id: i32,
+        difference: MoveDifference,
+    },
+}
+
+impl VersionMoveEvent {
+    const fn kind(&self) -> WorkflowEventKind {
+        match self {
+            Self::Moved { .. } => WorkflowEventKind::VersionMoved,
+            Self::Refused { .. } => WorkflowEventKind::VersionMoveRefused,
+        }
+    }
+
+    const fn code(&self) -> Option<i16> {
+        match self {
+            Self::Moved { .. } => None,
+            Self::Refused { difference, .. } => Some(difference.code()),
+        }
+    }
+}
+
+/// The event data of a version move: the run's version id, then the moved-to
+/// (or refused) version id, 4 bytes each, big-endian; a refusal at a step adds
+/// the step number (4 bytes). The difference kind is the event's `code`. Pure.
+pub(crate) fn encode_version_move_event_data(event: &VersionMoveEvent) -> Vec<u8> {
+    let (from, to, step) = match *event {
+        VersionMoveEvent::Moved {
+            from_version_id,
+            to_version_id,
+        } => (from_version_id, to_version_id, None),
+        VersionMoveEvent::Refused {
+            from_version_id,
+            to_version_id,
+            difference,
+        } => (from_version_id, to_version_id, difference.step_seq()),
+    };
+    let mut bytes = Vec::with_capacity(12);
+    bytes.extend_from_slice(&from.to_be_bytes());
+    bytes.extend_from_slice(&to.to_be_bytes());
+    if let Some(step_seq) = step {
+        bytes.extend_from_slice(&step_seq.to_be_bytes());
+    }
+    bytes
+}
+
+/// Inserts the event of a version move's end and its feed row, at the
+/// transaction's time.
+pub(crate) async fn insert_version_move_event_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    events_leaf: &str,
+    run: WorkflowRunLocation,
+    event: &VersionMoveEvent,
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    let sql = format!(
+        "WITH ev AS ( \
+             INSERT INTO {events_leaf} ( \
+                 workflow_run_id, seq, at, step_seq, kind, code, retention_class_id, data \
+             ) VALUES ($1, nextval('horsies_workflow_run_event_seq'), horsies_now(), NULL, \
+                       $2, $3, $4, $5) \
+             RETURNING workflow_run_id, seq, at, kind, code, data \
+         ) \
+         INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events) \
+         SELECT pg_current_xact_id()::text::bigint, nextval('horsies_feed_pending_seq'), \
+                1::smallint, \
+                horsies_feed_event(8::smallint, ev.workflow_run_id, NULL::uuid, ev.kind, ev.code, \
+                                   ev.seq, ev.at, ev.data, NULL::text) \
+         FROM ev"
+    );
+    let kind = event.kind().to_db_code();
+    let code = event.code();
+    let data = encode_version_move_event_data(event);
+    let _event_rows = query_unnamed_in(
+        tx,
+        log,
+        "version_move_insert_event",
+        &sql,
+        &[
+            ParameterType::Uuid,
+            ParameterType::Int2,
+            ParameterType::Int2,
+            ParameterType::Int2,
+            ParameterType::Bytea,
+        ],
+        &[
+            &run.workflow_run_id,
+            &kind,
+            &code,
+            &run.retention_class_id,
+            &data,
+        ],
+        deadline,
+    )
+    .await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod pure_tests;
+#[cfg(test)]
+mod tests;

@@ -68,6 +68,7 @@ pub(crate) enum OperatorCommandKind {
     Unblock,
     Fail,
     Cancel,
+    VersionMove,
 }
 
 impl OperatorCommandKind {
@@ -79,6 +80,7 @@ impl OperatorCommandKind {
             WorkflowRunCommandAction::Unblock { .. } => Self::Unblock,
             WorkflowRunCommandAction::Fail { .. } => Self::Fail,
             WorkflowRunCommandAction::Cancel { .. } => Self::Cancel,
+            WorkflowRunCommandAction::MoveToVersion { .. } => Self::VersionMove,
         }
     }
 
@@ -90,6 +92,7 @@ impl OperatorCommandKind {
             Self::Unblock => 3,
             Self::Fail => 4,
             Self::Cancel => 5,
+            Self::VersionMove => 6,
         }
     }
 }

@@ -164,7 +164,10 @@ impl DurableContext {
             input_digest: signal_or_start_digest(&request)?,
             target_text: request.start.workflow_name.clone(),
         };
-        let step_seq = match self.recorded_call(step.kind, &step.target_text, step.input_digest)? {
+        let step_seq = match self
+            .recorded_call(step.kind, &step.target_text, step.input_digest)
+            .await?
+        {
             ReplayDecision::Replayed(row) => {
                 return decode_record(row.step_seq, &self.replayed_record(&row)?)
             }

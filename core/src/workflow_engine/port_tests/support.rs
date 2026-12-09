@@ -42,6 +42,10 @@ use crate::core::value_codec::{CodecContext, CodecRole, ValueCodec, CODEC_HEADER
 use crate::db::CorePool;
 use crate::test_support::TestDatabase;
 use crate::workflow_engine::args_merge::{decode_opaque_input_bag, is_opaque_input_bag};
+use crate::workflow_engine::durable::{
+    run_durable_wake_up, DurableBodyError, DurableBodyResult, DurableContext, DurableRunOptions,
+    DurableWakeUpReport,
+};
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphBuildContext, GraphBuildUserError, GraphBuilder, GraphBuilderRegistry,
 };
@@ -53,7 +57,14 @@ use crate::workflow_engine::steps::{
     execute_graph_wake_up, run_workflow_open_wait_timer_pass, GraphWakeUpOptions,
     GraphWakeUpOutcome, OpenWaitTimerPassReport,
 };
-use crate::workflow_engine::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
+use crate::workflow_engine::wake_up::{
+    begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest, BegunWakeUp,
+};
+
+/// The future of a durable function body in a test.
+pub(crate) type DurableBodyFuture<'a> = std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<DurableBodyResult, DurableBodyError>> + Send + 'a>,
+>;
 
 /// Simple deterministic XOR codec for exercising opaque stored-bytes dataflow
 /// (`0x01` codec framing) without decoding user values in the graph engine.
@@ -731,6 +742,75 @@ impl GraphTestHarness {
         codec: Option<&dyn ValueCodec>,
     ) -> Option<(Uuid, GraphWakeUpOutcome)> {
         self.pump_one_wake_up_under(codec, None).await
+    }
+
+    /// Claims and begins the next due wake-up of a run of `workflow` (any of
+    /// its versions); panics when none is due or the begin runs no wake-up.
+    pub(crate) async fn begin_next_wake_up_of(&self, workflow: &str) -> BegunWakeUp {
+        let versions: Vec<i32> = self
+            .ids
+            .workflow_versions
+            .iter()
+            .filter(|((name, _), _)| name == workflow)
+            .map(|(_, id)| *id)
+            .collect();
+        let routes = self
+            .all_wake_up_routes()
+            .into_iter()
+            .filter(|route| versions.contains(&route.workflow_version_id))
+            .collect();
+        let claim_req = ClaimWakeUpsRequest {
+            worker_id: self.ids.worker_id,
+            routes,
+            limit: 1,
+            skipped_workflow_run_ids: SkippedWorkflowRunIds::none(),
+        };
+        let entry = claim_wake_ups(&self.pool, StatementLog::Off, &claim_req)
+            .await
+            .expect("claim_wake_ups")
+            .claimed
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| panic!("no wake-up of {workflow} is due"));
+        let begin_req = BeginWakeUpRequest {
+            workflow_run_id: entry.workflow_run_id,
+            retention_class_id: entry.retention_class_id,
+            worker_id: self.ids.worker_id,
+            claim_generation: entry.claim_generation,
+            served_version_ids: None,
+            crash_limit: None,
+        };
+        match begin_wake_up(&self.pool, StatementLog::Off, &begin_req)
+            .await
+            .expect("begin_wake_up")
+        {
+            BeginWakeUpOutcome::Begun(begun) | BeginWakeUpOutcome::AlreadyBegun(begun) => begun,
+            other @ (BeginWakeUpOutcome::EndedOwedE2 { .. }
+            | BeginWakeUpOutcome::StoppedNoWakeUp { .. }
+            | BeginWakeUpOutcome::QuarantinedAtCrashLimit { .. }
+            | BeginWakeUpOutcome::ReleasedToVersionRoute { .. }
+            | BeginWakeUpOutcome::LostClaim
+            | BeginWakeUpOutcome::RunAbsent
+            | BeginWakeUpOutcome::Defect) => panic!("unexpected begin {other:?}"),
+        }
+    }
+
+    /// Runs the next due wake-up of a durable function run of `workflow` with
+    /// `body` as its code.
+    pub(crate) async fn durable_turn_of<F>(&self, workflow: &str, body: F) -> DurableWakeUpReport
+    where
+        F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a>,
+    {
+        let begun = self.begin_next_wake_up_of(workflow).await;
+        run_durable_wake_up(
+            Arc::clone(&self.pool),
+            StatementLog::Off,
+            &begun,
+            &DurableRunOptions::default(),
+            body,
+        )
+        .await
+        .expect("durable wake-up")
     }
 
     /// Claims the one due wake-up and begins it under `crash_limit`; `None`

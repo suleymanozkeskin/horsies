@@ -483,6 +483,12 @@ impl ReplayCursor {
         }
     }
 
+    /// Whether every recorded step of the active segment was replayed: no
+    /// recorded step is at or after the next step number.
+    pub fn journal_replayed(&self) -> bool {
+        self.recorded_steps.range(self.next_seq..).next().is_none()
+    }
+
     /// Validates that a durable body returning normally (completion, failure,
     /// `new_segment`, or yield) neither swallowed a suspend signal nor stopped
     /// early with unconsumed recorded steps still in the active segment.

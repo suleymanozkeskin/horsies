@@ -12,10 +12,11 @@
 //! | fail (policy) | active, paused, quarantined, quarantined while paused | ending, failed |
 //! | cancel (policy) | active, paused, quarantined, quarantined while paused | ending, cancelled |
 //! | cancel (policy) | ending / quarantined while ending | ending, intended end kept, policy widened |
+//! | move to version (a durable function) | active, paused, quarantined, quarantined while paused | the same state, the static facts of the version checked next |
 //!
 //! A command in the state that it sets answers that the run is in its target
 //! state; a command in any other state is refused with the state; an ended run
-//! refuses every command.
+//! refuses every command; a graph run refuses every version move.
 
 #![deny(
     clippy::too_many_lines,
@@ -29,6 +30,7 @@
 use chrono::{DateTime, Utc};
 
 use super::{CommandIssuer, CommandRefusal, WorkflowRunCommandAction};
+use crate::broker::registries::WorkflowForm;
 use crate::catalog::{
     EndingTaskPolicy, QuarantineReason, WorkflowRunState, WorkflowStateChangeCause,
 };
@@ -317,10 +319,19 @@ pub(crate) enum CommandDecision {
     Apply(Transition),
     AlreadyInTargetState(WorkflowRunState),
     Refuse(CommandRefusal),
+    /// The state of the durable function run allows a version move; the
+    /// static facts of the named version decide (`durable::version_move`).
+    CheckVersionMove {
+        version: i16,
+    },
 }
 
-/// Decides a command from the state of its run. Pure.
-pub(crate) fn decide(action: WorkflowRunCommandAction, standing: &RunStanding) -> CommandDecision {
+/// Decides a command from the state and the form of its run. Pure.
+pub(crate) fn decide(
+    action: WorkflowRunCommandAction,
+    standing: &RunStanding,
+    form: WorkflowForm,
+) -> CommandDecision {
     match action {
         WorkflowRunCommandAction::Pause => decide_pause(standing),
         WorkflowRunCommandAction::Resume => decide_resume(standing),
@@ -329,6 +340,45 @@ pub(crate) fn decide(action: WorkflowRunCommandAction, standing: &RunStanding) -
         WorkflowRunCommandAction::Cancel { running_steps } => {
             decide_cancel(running_steps, standing)
         }
+        WorkflowRunCommandAction::MoveToVersion { version } => {
+            decide_move_to_version(version, standing, form)
+        }
+    }
+}
+
+/// A version move: an ended run refuses it as every command; a graph run
+/// refuses it in every other state; a durable function run takes it in the
+/// states whose wake-ups can replay the move later.
+fn decide_move_to_version(
+    version: i16,
+    standing: &RunStanding,
+    form: WorkflowForm,
+) -> CommandDecision {
+    match (standing, form) {
+        (
+            RunStanding::Ended { state, ended_at },
+            WorkflowForm::Graph | WorkflowForm::DurableFunction,
+        ) => ended(*state, *ended_at),
+        (
+            RunStanding::Active
+            | RunStanding::Paused
+            | RunStanding::Quarantined(_)
+            | RunStanding::QuarantinedWhilePaused(_)
+            | RunStanding::Ending { .. }
+            | RunStanding::QuarantinedWhileEnding { .. },
+            WorkflowForm::Graph,
+        ) => CommandDecision::Refuse(CommandRefusal::VersionMoveOfGraphRun),
+        (
+            RunStanding::Active
+            | RunStanding::Paused
+            | RunStanding::Quarantined(_)
+            | RunStanding::QuarantinedWhilePaused(_),
+            WorkflowForm::DurableFunction,
+        ) => CommandDecision::CheckVersionMove { version },
+        (
+            RunStanding::Ending { .. } | RunStanding::QuarantinedWhileEnding { .. },
+            WorkflowForm::DurableFunction,
+        ) => not_allowed(standing),
     }
 }
 

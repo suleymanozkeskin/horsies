@@ -1,5 +1,5 @@
 //! The recorded commands of a durable function to another workflow run (step
-//! kind 7): pause, resume, unblock, fail and cancel.
+//! kind 7): pause, resume, unblock, fail, cancel and the version move.
 //!
 //! One frontier transaction applies the command and records its answer:
 //! - the run rows of this run and of the target, in ascending id order, as
@@ -75,6 +75,10 @@ fn command_digest_input(action: WorkflowRunCommandAction, reason: &str) -> Vec<u
             bytes.push(5);
             bytes.extend_from_slice(&running_steps.to_db_code().to_be_bytes());
         }
+        WorkflowRunCommandAction::MoveToVersion { version } => {
+            bytes.push(6);
+            bytes.extend_from_slice(&version.to_be_bytes());
+        }
     }
     bytes.extend_from_slice(reason.as_bytes());
     bytes
@@ -90,10 +94,8 @@ fn recorded_command_of(
     outcome: Result<CommandOutcome, CommandError>,
 ) -> Result<RecordedWorkflowCommand, DurableBodyError> {
     match outcome {
-        Ok(CommandOutcome::Written { applied_at }) => {
-            Ok(RecordedWorkflowCommand::Answered(CommandAnswer::Applied {
-                applied_at,
-            }))
+        Ok(CommandOutcome::Written(written)) => {
+            Ok(RecordedWorkflowCommand::Answered(written.answer()))
         }
         Ok(CommandOutcome::NothingWritten(NoWriteAnswer::Answer(answer))) => {
             Ok(RecordedWorkflowCommand::Answered(answer))
@@ -140,7 +142,7 @@ fn command_step_outcome(
 
 impl DurableContext {
     /// Commands another workflow run as a recorded command (step kind 7):
-    /// pause, resume, unblock, fail or cancel.
+    /// pause, resume, unblock, fail, cancel or a version move.
     ///
     /// Errors: an invalid reason ([`DurableBodyError::InvalidCall`], nothing
     /// recorded); a lost fence; a failed statement (nothing committed).
@@ -156,13 +158,15 @@ impl DurableContext {
             &target_text,
             &command_digest_input(action, reason),
         );
-        let step_seq =
-            match self.recorded_call(DurableStepKind::RecordedCommand, &target_text, digest)? {
-                ReplayDecision::Replayed(row) => {
-                    return decode_record(row.step_seq, &self.replayed_record(&row)?)
-                }
-                ReplayDecision::NewStep { step_seq } => step_seq,
-            };
+        let step_seq = match self
+            .recorded_call(DurableStepKind::RecordedCommand, &target_text, digest)
+            .await?
+        {
+            ReplayDecision::Replayed(row) => {
+                return decode_record(row.step_seq, &self.replayed_record(&row)?)
+            }
+            ReplayDecision::NewStep { step_seq } => step_seq,
+        };
         let command = WorkflowRunCommand {
             target,
             command_id: self.recorded_command_id(step_seq),
@@ -240,6 +244,8 @@ mod pure_tests {
             WorkflowRunCommandAction::Cancel {
                 running_steps: EndingTaskPolicy::WaitingOrClaimedOnly,
             },
+            WorkflowRunCommandAction::MoveToVersion { version: 2 },
+            WorkflowRunCommandAction::MoveToVersion { version: 3 },
         ];
         let mut inputs: Vec<Vec<u8>> = actions
             .iter()

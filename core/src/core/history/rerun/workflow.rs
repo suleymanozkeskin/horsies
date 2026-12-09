@@ -1,0 +1,825 @@
+//! The rerun of a workflow run (origin 4): a new root run of the source's
+//! version with the source's input; the source does not change.
+//!
+//! The source is an ended root run that did not complete (failed, cancelled
+//! or expired). A child is rerun through its root (`SourceIsChild`). The new
+//! run continues the source's operation: the same version, the same input
+//! (a hook workflow run's resolved input, stored as its own), its rerun chain
+//! root (`rerun_root_workflow_run_id`, the chain's first run), due now, the
+//! version's run deadline, and the source's run limit key. One synchronous
+//! transaction: the root start of the new run (its id range, its root start
+//! id, its limit key, its key row, its arrival and its wake-up entry) and the
+//! operator command row (kind 12, answer 3, the new run in the detail). The
+//! command id is the new run's id, so a copy of a committed rerun meets the
+//! run's key and answers from the command row. A refusal writes nothing.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::sync::Arc;
+
+use chrono::{DateTime, Utc};
+use uuid::Uuid;
+
+use super::operations::{encode_rerun_operator_detail, OPERATOR_ANSWER_RUN_CREATED};
+use crate::broker::core_rows::{
+    checkout_batch, first_row, query_in, query_unnamed_in, roll_back, RowDecodeError, StatementLog,
+};
+use crate::broker::error::BrokerError;
+use crate::broker::owed_notices::NoticePump;
+use crate::broker::pools::OpenPools;
+use crate::broker::registries::RunLimitScope;
+use crate::broker::repeat::{probe_operator_command_repeat, OperatorCommandRepeatProbe};
+use crate::broker::run_limits::RunLimitError;
+use crate::broker::workflow_reads::{
+    classify_absent_run_in, LeafPresence, WorkflowAbsenceReason, WorkflowRunLocation,
+};
+use crate::catalog::{WorkflowOrigin, WorkflowRunState};
+use crate::core::defaults::OPERATOR_REASON_MAXIMUM;
+use crate::core::history::enqueue::DeclaredRunLimit;
+use crate::core::history::identity::fingerprint::workflow_rerun_request_digest;
+use crate::core::history::identity::uuid7::is_client_uuid7;
+use crate::core::task::send_types::SendOnce;
+use crate::core::value_codec::{decode_stored_bytes, CodecContext, CodecRole, ValueCodec};
+use crate::core::value_codec::{ValueCodecError, ValueErased};
+use crate::db::{
+    CorePool, FailedTransactionOutcome, IsolationLevel, ParameterType, RefusalCause, Row,
+    StatementFailure, Transaction, TypedStatement, WorkDeadline,
+};
+use crate::workflow_engine::hooks::input_text::EndHookInputTextError;
+use crate::workflow_engine::hooks::resolve::resolve_end_hook_input_text;
+use crate::workflow_engine::signals::target_run::workflow_run_leaves_in;
+use crate::workflow_engine::start::{
+    prepare_workflow_start, PrepareWorkflowStartConfig, PreparedWorkflowStart,
+    WorkflowStartDeadline, WorkflowStartDue, WorkflowStartItem, WorkflowStartValidationError,
+};
+use crate::workflow_engine::start_statement::{
+    apply_start_items_with_lineage_on_tx, StartLimitDisposition, StartLineage, StartMode,
+    StartWorkflowError, StartWorkflowItemOutcome,
+};
+
+/// `horsies_operator_commands.kind` of a workflow run rerun.
+pub const OPERATOR_COMMAND_WORKFLOW_RERUN: i16 = 12;
+
+static READ_SOURCE_CHECKOUT: TypedStatement =
+    TypedStatement::new("workflow_rerun_read_source_checkout", "SELECT 1", &[]);
+
+static INSERT_WORKFLOW_RERUN_COMMAND: TypedStatement = TypedStatement::new(
+    "workflow_rerun_insert_operator_command",
+    "INSERT INTO horsies_operator_commands ( \
+         command_id, subject_id, issued_by_run_id, applied_at, \
+         subject_number, issued_by_step_seq, kind, answer, answer_detail, operator_reason \
+     ) \
+     VALUES ($1, $2, NULL, horsies_now(), NULL, NULL, 12::smallint, 3::smallint, $3, $4)",
+    &[
+        ParameterType::Uuid,
+        ParameterType::Uuid,
+        ParameterType::Bytea,
+        ParameterType::Text,
+    ],
+);
+
+/// One rerun of a workflow run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkflowRerunRequest {
+    /// A client-made UUIDv7: the operator command id and the new run's id.
+    pub command_id: Uuid,
+    pub source: WorkflowRunLocation,
+    /// 1 to `OPERATOR_REASON_MAXIMUM` bytes.
+    pub operator_reason: String,
+    pub key: RerunKey,
+}
+
+/// The idempotency key of a rerun.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RerunKey {
+    Unkeyed,
+    /// A keyed rerun: a second rerun with this key answers the first run.
+    Keyed(SendOnce),
+}
+
+/// The answer of a workflow rerun.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkflowRerunAnswer {
+    /// The new run committed.
+    Started {
+        workflow_run_id: Uuid,
+        rerun_root_workflow_run_id: Uuid,
+        due_at: DateTime<Utc>,
+        limit: StartLimitDisposition,
+    },
+    /// A keyed rerun found the run of its key.
+    KeyReplayed {
+        workflow_run_id: Uuid,
+        end_kind: Option<i16>,
+        kept_until: Option<DateTime<Utc>>,
+    },
+    /// A copy of this command committed before: its run.
+    AlreadyApplied { workflow_run_id: Uuid },
+}
+
+/// A rerun that is refused; nothing is written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkflowRerunRefusal {
+    /// No source run.
+    SourceAbsent(WorkflowAbsenceReason),
+    /// The source is a child run: a child is rerun through its root.
+    SourceIsChild { root_workflow_run_id: Uuid },
+    /// The source has not ended; retry after its end.
+    SourceNotEnded { state: WorkflowRunState },
+    /// The source completed; only failed, cancelled or expired runs are rerun.
+    SourceCompleted,
+    /// The codec erased the source's input.
+    SourceInputErased(ValueErased),
+    /// The key names another request's run.
+    KeyConflict {
+        key_digest: Uuid,
+        existing_workflow_run_id: Uuid,
+        existing_end_kind: Option<i16>,
+        kept_until: Option<DateTime<Utc>>,
+    },
+    /// The REFUSE run limit of the source's version is full for its key.
+    RunLimitFull {
+        run_limit_id: i32,
+        limit_name: String,
+        limit_key_digest: Uuid,
+    },
+    /// The id range of the new run is closed in the source's retention class.
+    IdRangeClosed {
+        retention_class_id: i16,
+        range_id: Option<i32>,
+    },
+    /// No copy of this command id is recorded, and the sweep may have
+    /// deleted it: whether a first copy committed cannot be known.
+    RequestRecordLostToRetention { deleted_below: DateTime<Utc> },
+}
+
+/// Why a rerun did not answer.
+#[derive(Debug, thiserror::Error)]
+pub enum WorkflowRerunError {
+    #[error("workflow rerun refused: {0:?}")]
+    Refused(WorkflowRerunRefusal),
+    #[error("operator reason of {bytes} bytes is outside 1..={OPERATOR_REASON_MAXIMUM}")]
+    ReasonLength { bytes: usize },
+    #[error("command id {command_id} is not a client UUIDv7")]
+    CommandIdNotUuid7 { command_id: Uuid },
+    /// The source's stored input cannot be decoded now (no codec for its
+    /// header, a codec panic): it can clear after a deployment change.
+    #[error("the stored input of workflow run {source_run} cannot be decoded: {cause}")]
+    SourceInputNotDecoded { source_run: Uuid, cause: String },
+    /// The new run's start failed a deployment or validation check (its
+    /// version, its retention class, its value limit, its codec).
+    #[error("the start of the rerun failed: {0}")]
+    Start(StartWorkflowError),
+    #[error("the start of the rerun is invalid: {0}")]
+    Prepare(WorkflowStartValidationError),
+    #[error("commit reply for `{statement}` was lost; repeat with the same command id: {source}")]
+    OutcomeUnknown {
+        statement: &'static str,
+        source: StatementFailure,
+    },
+    #[error(transparent)]
+    Broker(#[from] BrokerError),
+}
+
+impl From<StatementFailure> for WorkflowRerunError {
+    fn from(failure: StatementFailure) -> Self {
+        Self::Broker(BrokerError::from(failure))
+    }
+}
+
+impl From<RowDecodeError> for WorkflowRerunError {
+    fn from(error: RowDecodeError) -> Self {
+        Self::Broker(BrokerError::from(error))
+    }
+}
+
+/// The source facts that a rerun reads, with no lock (an ended run never
+/// changes).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RerunSource {
+    location: WorkflowRunLocation,
+    origin: WorkflowOrigin,
+    state: WorkflowRunState,
+    root_workflow_run_id: Uuid,
+    rerun_root_workflow_run_id: Option<Uuid>,
+    workflow_name: String,
+    version: i16,
+    stored_input: Vec<u8>,
+    run_limit: SourceRunLimit,
+}
+
+/// The run limit place of the source: its limit and key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SourceRunLimit {
+    Unlimited,
+    Limited {
+        limit_name: String,
+        scope: RunLimitScope,
+        limit_key_digest: Uuid,
+    },
+}
+
+/// Reruns an ended workflow run that did not complete: one synchronous
+/// transaction.
+///
+/// Errors: a refusal (nothing written); an invalid command; a source input
+/// that cannot be decoded now; a failed start check; a lost commit reply
+/// ([`WorkflowRerunError::OutcomeUnknown`]: repeat with the same command id
+/// and `StartMode::Repeat`); a failed statement (nothing committed).
+pub async fn rerun_workflow_run(
+    pool: &CorePool,
+    log: StatementLog,
+    notice_pump: Option<&Arc<OpenPools>>,
+    codec: Option<&dyn ValueCodec>,
+    request: &WorkflowRerunRequest,
+    mode: StartMode,
+) -> Result<WorkflowRerunAnswer, WorkflowRerunError> {
+    validate_rerun(request)?;
+    if mode == StartMode::Repeat {
+        if let Some(answer) = probe_rerun_command(pool, log, request).await? {
+            return Ok(answer);
+        }
+    }
+    let source = read_rerun_source(pool, log, request.source).await?;
+    let source = eligible_source(source).map_err(WorkflowRerunError::Refused)?;
+    let plain_input = source_plain_input(pool, log, codec, &source).await?;
+    let prepared = prepare_rerun_start(request, &source, &plain_input, codec)?;
+    let lineage = StartLineage::RerunOf {
+        rerun_of_workflow_run_id: source.location.workflow_run_id,
+        rerun_root_workflow_run_id: rerun_root_of(&source),
+    };
+    let outcome = commit_rerun(pool, log, request, &prepared, lineage, mode).await?;
+    match outcome {
+        RerunCommit::Committed(answer) => {
+            if let Some(open_pools) = notice_pump {
+                NoticePump::poke(open_pools);
+            }
+            Ok(answer)
+        }
+        RerunCommit::CopyCommitted => {
+            probe_rerun_command(pool, log, request)
+                .await?
+                .ok_or_else(|| {
+                    panic!(
+                    "workflow run {} exists, but no rerun command {} names it: a client reused a \
+                     command id",
+                    request.command_id, request.command_id
+                )
+                })
+        }
+    }
+}
+
+/// Validates a rerun at the client boundary. Pure.
+pub fn validate_rerun(request: &WorkflowRerunRequest) -> Result<(), WorkflowRerunError> {
+    let bytes = request.operator_reason.len();
+    if !(1..=OPERATOR_REASON_MAXIMUM).contains(&bytes) {
+        return Err(WorkflowRerunError::ReasonLength { bytes });
+    }
+    if !is_client_uuid7(request.command_id) {
+        return Err(WorkflowRerunError::CommandIdNotUuid7 {
+            command_id: request.command_id,
+        });
+    }
+    Ok(())
+}
+
+/// The first run of the source's rerun chain. Pure.
+fn rerun_root_of(source: &RerunSource) -> Uuid {
+    source
+        .rerun_root_workflow_run_id
+        .unwrap_or(source.location.workflow_run_id)
+}
+
+/// The source when a rerun may take it: an ended root run that did not
+/// complete. Pure.
+fn eligible_source(source: SourceRead) -> Result<RerunSource, WorkflowRerunRefusal> {
+    let source = match source {
+        SourceRead::Absent(reason) => return Err(WorkflowRerunRefusal::SourceAbsent(reason)),
+        SourceRead::Found(source) => *source,
+    };
+    match source.origin {
+        WorkflowOrigin::ChildStart => {
+            return Err(WorkflowRerunRefusal::SourceIsChild {
+                root_workflow_run_id: source.root_workflow_run_id,
+            });
+        }
+        WorkflowOrigin::CallerStart
+        | WorkflowOrigin::ScheduleFire
+        | WorkflowOrigin::Rerun
+        | WorkflowOrigin::DurableStart
+        | WorkflowOrigin::EndHook => {}
+    }
+    match source.state {
+        WorkflowRunState::Failed | WorkflowRunState::Cancelled | WorkflowRunState::Expired => {
+            Ok(source)
+        }
+        WorkflowRunState::Completed => Err(WorkflowRerunRefusal::SourceCompleted),
+        state @ (WorkflowRunState::Active
+        | WorkflowRunState::Paused
+        | WorkflowRunState::Quarantined
+        | WorkflowRunState::Ending
+        | WorkflowRunState::QuarantinedWhileEnding
+        | WorkflowRunState::QuarantinedWhilePaused) => {
+            Err(WorkflowRerunRefusal::SourceNotEnded { state })
+        }
+    }
+}
+
+/// What the read of a rerun's source found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SourceRead {
+    Found(Box<RerunSource>),
+    Absent(WorkflowAbsenceReason),
+}
+
+/// Reads the source run, its version, its workflow and its run limit, with
+/// no lock.
+async fn read_rerun_source(
+    pool: &CorePool,
+    log: StatementLog,
+    location: WorkflowRunLocation,
+) -> Result<SourceRead, WorkflowRerunError> {
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, &READ_SOURCE_CHECKOUT, deadline).await?;
+    let mut tx = conn
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+    let absent_id = (location.workflow_run_id, location.retention_class_id);
+    let read = match workflow_run_leaves_in(&mut tx, log, location, deadline).await? {
+        None => SourceRead::Absent(
+            classify_absent_run_in(&mut tx, log, absent_id, LeafPresence::Missing, deadline)
+                .await?,
+        ),
+        Some(leaves) => match read_source_row_in(&mut tx, log, &leaves.run, location, deadline)
+            .await?
+        {
+            Some(row) => SourceRead::Found(Box::new(decode_source(&row, location)?)),
+            None => SourceRead::Absent(
+                classify_absent_run_in(&mut tx, log, absent_id, LeafPresence::Present, deadline)
+                    .await?,
+            ),
+        },
+    };
+    roll_back(tx, deadline).await?;
+    Ok(read)
+}
+
+async fn read_source_row_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    run_leaf: &str,
+    location: WorkflowRunLocation,
+    deadline: WorkDeadline,
+) -> Result<Option<Row>, BrokerError> {
+    let sql = format!(
+        "SELECT w.origin, w.state, w.root_workflow_run_id, w.rerun_root_workflow_run_id, \
+                w.input, w.limit_key_digest, wv.version, wf.name AS workflow_name, \
+                rl.name AS run_limit_name, wv.run_limit_scope \
+         FROM {run_leaf} w \
+         JOIN horsies_workflow_versions wv ON wv.workflow_version_id = w.workflow_version_id \
+         JOIN horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
+         LEFT JOIN horsies_run_limits rl ON rl.run_limit_id = wv.run_limit_id \
+         WHERE w.id = $1 AND w.retention_class_id = $2"
+    );
+    let rows = query_unnamed_in(
+        tx,
+        log,
+        "workflow_rerun_read_source",
+        &sql,
+        &[ParameterType::Uuid, ParameterType::Int2],
+        &[&location.workflow_run_id, &location.retention_class_id],
+        deadline,
+    )
+    .await?;
+    Ok(first_row(rows))
+}
+
+fn source_value<'row, T: tokio_postgres::types::FromSql<'row>>(
+    row: &'row Row,
+    name: &'static str,
+) -> Result<T, RowDecodeError> {
+    row.try_get(name).map_err(|cause| RowDecodeError::Column {
+        statement: "workflow_rerun_read_source",
+        column: name,
+        cause,
+    })
+}
+
+/// Decodes the source row.
+///
+/// Panics (a defect: the row breaks its CHECKs): an unknown origin or state,
+/// a run limit name with no scope or key, or a scope that is not a scope.
+fn decode_source(row: &Row, location: WorkflowRunLocation) -> Result<RerunSource, RowDecodeError> {
+    let run = location.workflow_run_id;
+    let origin_code: i16 = source_value(row, "origin")?;
+    let state_code: i16 = source_value(row, "state")?;
+    let limit_name: Option<String> = source_value(row, "run_limit_name")?;
+    let scope: Option<i16> = source_value(row, "run_limit_scope")?;
+    let key: Option<Uuid> = source_value(row, "limit_key_digest")?;
+    let run_limit = match (limit_name, scope, key) {
+        (None, None, None) => SourceRunLimit::Unlimited,
+        (Some(limit_name), Some(scope), Some(limit_key_digest)) => SourceRunLimit::Limited {
+            limit_name,
+            scope: RunLimitScope::from_i16(scope)
+                .unwrap_or_else(|cause| panic!("workflow run {run}: run limit scope: {cause}")),
+            limit_key_digest,
+        },
+        (name, scope, key) => panic!(
+            "workflow run {run}: run limit {name:?}, scope {scope:?} and key {key:?} break the \
+             run limit CHECKs"
+        ),
+    };
+    Ok(RerunSource {
+        location,
+        origin: WorkflowOrigin::from_db_code(origin_code)
+            .unwrap_or_else(|| panic!("workflow run {run}: unknown origin {origin_code}")),
+        state: WorkflowRunState::from_db_code(state_code)
+            .unwrap_or_else(|| panic!("workflow run {run}: unknown state {state_code}")),
+        root_workflow_run_id: source_value(row, "root_workflow_run_id")?,
+        rerun_root_workflow_run_id: source_value(row, "rerun_root_workflow_run_id")?,
+        workflow_name: source_value(row, "workflow_name")?,
+        version: source_value(row, "version")?,
+        stored_input: source_value(row, "input")?,
+        run_limit,
+    })
+}
+
+/// The plain input of the source: its stored input decoded under its run
+/// tree's root, or, for a hook workflow run, the end hook input text that its
+/// stored reference resolves to (the rerun stores it as its own input).
+async fn source_plain_input(
+    pool: &CorePool,
+    log: StatementLog,
+    codec: Option<&dyn ValueCodec>,
+    source: &RerunSource,
+) -> Result<Vec<u8>, WorkflowRerunError> {
+    let source_run = source.location.workflow_run_id;
+    let not_decoded =
+        |cause: String| WorkflowRerunError::SourceInputNotDecoded { source_run, cause };
+    match source.origin {
+        WorkflowOrigin::EndHook => {
+            match resolve_end_hook_input_text(pool, log, &source.stored_input, codec).await? {
+                Ok(text) => Ok(text),
+                Err(EndHookInputTextError::ValueErased { erased, .. }) => Err(
+                    WorkflowRerunError::Refused(WorkflowRerunRefusal::SourceInputErased(erased)),
+                ),
+                Err(other) => Err(not_decoded(other.to_string())),
+            }
+        }
+        WorkflowOrigin::CallerStart
+        | WorkflowOrigin::ScheduleFire
+        | WorkflowOrigin::ChildStart
+        | WorkflowOrigin::Rerun
+        | WorkflowOrigin::DurableStart => {
+            let context = CodecContext::new(CodecRole::Input, source.root_workflow_run_id);
+            match decode_stored_bytes(codec, &source.stored_input, &context) {
+                Ok(plain) => Ok(plain),
+                Err(ValueCodecError::Erased(erased)) => Err(WorkflowRerunError::Refused(
+                    WorkflowRerunRefusal::SourceInputErased(erased),
+                )),
+                Err(other) => Err(not_decoded(other.to_string())),
+            }
+        }
+    }
+}
+
+/// The root start of the rerun: the source's workflow, version, retention
+/// class and limit key, its input encoded for the new run's tree, due now,
+/// the version's run deadline, and a request digest of the rerun's own domain
+/// (a keyed rerun and a keyed start of one key never replay each other).
+fn prepare_rerun_start(
+    request: &WorkflowRerunRequest,
+    source: &RerunSource,
+    plain_input: &[u8],
+    codec: Option<&dyn ValueCodec>,
+) -> Result<PreparedWorkflowStart, WorkflowRerunError> {
+    let declared_run_limit = match &source.run_limit {
+        SourceRunLimit::Unlimited => None,
+        SourceRunLimit::Limited {
+            limit_name,
+            scope,
+            limit_key_digest,
+        } => Some(DeclaredRunLimit {
+            limit_name: limit_name.clone(),
+            scope: *scope,
+            limit_key_digest: *limit_key_digest,
+        }),
+    };
+    let item = WorkflowStartItem {
+        workflow_run_id: Some(request.command_id),
+        due: WorkflowStartDue::Immediate,
+        deadline: WorkflowStartDeadline::OfVersion,
+        once: match &request.key {
+            RerunKey::Unkeyed => None,
+            RerunKey::Keyed(once) => Some(once.clone()),
+        },
+        declared_run_limit,
+        ..WorkflowStartItem::new(
+            source.workflow_name.clone(),
+            Some(source.version),
+            source.location.retention_class_id,
+            plain_input.to_vec(),
+        )
+    };
+    let config = match codec {
+        Some(codec) => PrepareWorkflowStartConfig::default().with_codec(codec),
+        None => PrepareWorkflowStartConfig::default(),
+    };
+    let mut prepared =
+        prepare_workflow_start(&item, &config).map_err(WorkflowRerunError::Prepare)?;
+    prepared.request_digest = workflow_rerun_request_digest(
+        &source.workflow_name,
+        source.version,
+        plain_input,
+        source.location.workflow_run_id,
+        rerun_root_of(source),
+    );
+    Ok(prepared)
+}
+
+/// What the rerun's transaction did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RerunCommit {
+    Committed(WorkflowRerunAnswer),
+    /// The new run's id exists: a copy of this command committed before.
+    CopyCommitted,
+}
+
+/// The rerun's transaction: the root start with the rerun lineage, then the
+/// operator command row, then the commit.
+async fn commit_rerun(
+    pool: &CorePool,
+    log: StatementLog,
+    request: &WorkflowRerunRequest,
+    prepared: &PreparedWorkflowStart,
+    lineage: StartLineage,
+    mode: StartMode,
+) -> Result<RerunCommit, WorkflowRerunError> {
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, &INSERT_WORKFLOW_RERUN_COMMAND, deadline).await?;
+    let mut tx = conn
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+    let items = std::slice::from_ref(prepared);
+    let applied =
+        match apply_start_items_with_lineage_on_tx(&mut tx, log, items, lineage, mode, deadline)
+            .await
+        {
+            Ok(applied) => applied,
+            Err(StartWorkflowError::WorkflowRunIdConflict { .. }) => {
+                roll_back(tx, deadline).await?;
+                return Ok(RerunCommit::CopyCommitted);
+            }
+            Err(failure) => {
+                roll_back(tx, deadline).await?;
+                return Err(start_failure(failure));
+            }
+        };
+    let outcome = applied.answer.items.into_iter().next().unwrap_or_else(|| {
+        panic!(
+            "the start of rerun {} returned no item outcome",
+            request.command_id
+        )
+    });
+    let (answer, recorded_run, replayed) = rerun_answer(&outcome, lineage);
+    let detail = encode_rerun_operator_detail(recorded_run, rerun_root(lineage), replayed);
+    let insert = INSERT_WORKFLOW_RERUN_COMMAND
+        .bind()
+        .value(&request.command_id)
+        .value(&request.source.workflow_run_id)
+        .value(&detail)
+        .value(&request.operator_reason)
+        .finish();
+    match query_in(&mut tx, log, &insert, deadline).await {
+        Ok(_inserted_rows) => {}
+        Err(failure) if is_command_row_conflict(&failure) => {
+            roll_back(tx, deadline).await?;
+            return Ok(RerunCommit::CopyCommitted);
+        }
+        Err(failure) => return Err(WorkflowRerunError::from(failure)),
+    }
+    match tx.commit(deadline).await {
+        Ok(()) => Ok(RerunCommit::Committed(answer)),
+        Err(failure) => match FailedTransactionOutcome::of(&failure) {
+            FailedTransactionOutcome::Unknown => Err(WorkflowRerunError::OutcomeUnknown {
+                statement: failure.statement(),
+                source: failure,
+            }),
+            FailedTransactionOutcome::NotCommitted => Err(WorkflowRerunError::from(failure)),
+        },
+    }
+}
+
+/// Whether the operator command row of a rerun met a row of its command id: a
+/// copy of a keyed rerun replays its key and then meets the first copy's
+/// command row. Pure.
+fn is_command_row_conflict(failure: &StatementFailure) -> bool {
+    match failure {
+        StatementFailure::StatementRefused {
+            cause: RefusalCause::Server(server),
+            ..
+        } => {
+            server.code().code() == "23505"
+                && server.constraint() == Some("horsies_operator_commands_pkey")
+        }
+        StatementFailure::StatementRefused { .. }
+        | StatementFailure::NotSent { .. }
+        | StatementFailure::OutcomeUnknown { .. } => false,
+    }
+}
+
+/// The rerun chain root of a rerun lineage. Pure.
+///
+/// Panics (a defect): another lineage.
+fn rerun_root(lineage: StartLineage) -> Uuid {
+    match lineage {
+        StartLineage::RerunOf {
+            rerun_root_workflow_run_id,
+            ..
+        } => rerun_root_workflow_run_id,
+        StartLineage::Caller | StartLineage::StartedByDurableRun { .. } => {
+            panic!("a workflow rerun committed with the lineage {lineage:?}")
+        }
+    }
+}
+
+/// The answer of a committed rerun, the run that its command row names, and
+/// whether a key replayed it. Pure.
+fn rerun_answer(
+    outcome: &StartWorkflowItemOutcome,
+    lineage: StartLineage,
+) -> (WorkflowRerunAnswer, Uuid, bool) {
+    match *outcome {
+        StartWorkflowItemOutcome::Started {
+            workflow_run_id,
+            due_at,
+            limit,
+            ..
+        } => (
+            WorkflowRerunAnswer::Started {
+                workflow_run_id,
+                rerun_root_workflow_run_id: rerun_root(lineage),
+                due_at,
+                limit,
+            },
+            workflow_run_id,
+            false,
+        ),
+        StartWorkflowItemOutcome::Replayed {
+            workflow_run_id,
+            end_kind,
+            kept_until,
+        } => (
+            WorkflowRerunAnswer::KeyReplayed {
+                workflow_run_id,
+                end_kind,
+                kept_until,
+            },
+            workflow_run_id,
+            true,
+        ),
+    }
+}
+
+/// A start failure as the rerun's answer: the refusals of the start that a
+/// rerun can meet, or the start's own error. Pure.
+fn start_failure(failure: StartWorkflowError) -> WorkflowRerunError {
+    let refused = |refusal| WorkflowRerunError::Refused(refusal);
+    match failure {
+        StartWorkflowError::KeyConflict {
+            key_digest,
+            existing_workflow_run_id,
+            existing_end_kind,
+            kept_until,
+            ..
+        } => refused(WorkflowRerunRefusal::KeyConflict {
+            key_digest,
+            existing_workflow_run_id,
+            existing_end_kind,
+            kept_until,
+        }),
+        StartWorkflowError::RunLimitFull {
+            run_limit_id,
+            limit_name,
+            limit_key_digest,
+            ..
+        } => refused(WorkflowRerunRefusal::RunLimitFull {
+            run_limit_id,
+            limit_name,
+            limit_key_digest,
+        }),
+        StartWorkflowError::IdRangeNotOpen {
+            retention_class_id,
+            range_id,
+            ..
+        } => refused(WorkflowRerunRefusal::IdRangeClosed {
+            retention_class_id,
+            range_id,
+        }),
+        StartWorkflowError::Broker(broker) => WorkflowRerunError::Broker(broker),
+        other @ (StartWorkflowError::Validation(_)
+        | StartWorkflowError::ClusterSettingsNotRegistered
+        | StartWorkflowError::ValueOverRegisteredLimit { .. }
+        | StartWorkflowError::BatchTooLarge { .. }
+        | StartWorkflowError::ClientClockSkewTooLarge { .. }
+        | StartWorkflowError::DeadlineNotAfterDueTime { .. }
+        | StartWorkflowError::RetentionClassNotRegistered { .. }
+        | StartWorkflowError::WorkflowVersionNotRegistered { .. }
+        | StartWorkflowError::WakeUpRouteNotRegistered { .. }
+        | StartWorkflowError::RunLimitOfDefinitionDiffers { .. }
+        | StartWorkflowError::WorkflowRunIdConflict { .. }
+        | StartWorkflowError::OutcomeUnknown { .. }) => WorkflowRerunError::Start(other),
+    }
+}
+
+/// Probes the rerun's command id: a recorded copy answers with its run; a
+/// lost record refuses; no record lets the rerun run (`None`).
+///
+/// Panics (a defect of the client, which never reuses a command id): a row of
+/// this id with another kind, answer or subject, or a detail that is not a
+/// rerun's.
+async fn probe_rerun_command(
+    pool: &CorePool,
+    log: StatementLog,
+    request: &WorkflowRerunRequest,
+) -> Result<Option<WorkflowRerunAnswer>, WorkflowRerunError> {
+    let probe = probe_operator_command_repeat(pool, log, request.command_id)
+        .await
+        .map_err(|cause| match cause {
+            RunLimitError::Broker(broker) => WorkflowRerunError::Broker(broker),
+            other @ (RunLimitError::MaxOpenOutOfRange { .. }
+            | RunLimitError::InvalidLimitName { .. }
+            | RunLimitError::InvalidOperatorReason { .. }
+            | RunLimitError::InvalidCommandId { .. }
+            | RunLimitError::NotRegistered { .. }
+            | RunLimitError::RequestRecordLostToRetention { .. }
+            | RunLimitError::CommandIdReused { .. }
+            | RunLimitError::OutcomeUnknown { .. }) => panic!(
+                "the command id probe of rerun {} gave {other}, which a probe of a validated \
+                 command id never gives",
+                request.command_id
+            ),
+        })?;
+    match probe {
+        OperatorCommandRepeatProbe::NotCommitted => Ok(None),
+        OperatorCommandRepeatProbe::LostToRetention { deleted_below, .. } => {
+            Err(WorkflowRerunError::Refused(
+                WorkflowRerunRefusal::RequestRecordLostToRetention { deleted_below },
+            ))
+        }
+        OperatorCommandRepeatProbe::AlreadyApplied {
+            kind,
+            subject_id,
+            answer,
+            answer_detail,
+            ..
+        } => {
+            assert!(
+                kind == OPERATOR_COMMAND_WORKFLOW_RERUN
+                    && answer == OPERATOR_ANSWER_RUN_CREATED
+                    && subject_id == Some(request.source.workflow_run_id),
+                "command id {} of a workflow rerun of {} names a stored command of kind {kind}, \
+                 answer {answer}, subject {subject_id:?}: a client reused a command id",
+                request.command_id,
+                request.source.workflow_run_id,
+            );
+            let workflow_run_id = rerun_detail_run(answer_detail.as_deref()).unwrap_or_else(|| {
+                panic!(
+                    "rerun command {} has no readable detail",
+                    request.command_id
+                )
+            });
+            Ok(Some(WorkflowRerunAnswer::AlreadyApplied {
+                workflow_run_id,
+            }))
+        }
+    }
+}
+
+/// Bytes of a rerun command's detail: its format byte, the run, the chain
+/// root and the replay flag.
+const RERUN_DETAIL_BYTES: usize = 34;
+
+/// The run that a rerun command's detail names: bytes 1 to 16. Pure.
+fn rerun_detail_run(detail: Option<&[u8]>) -> Option<Uuid> {
+    let bytes = detail?;
+    if bytes.len() != RERUN_DETAIL_BYTES {
+        return None;
+    }
+    let mut run = [0_u8; 16];
+    run.copy_from_slice(bytes.get(1..17)?);
+    Some(Uuid::from_bytes(run))
+}
+
+#[cfg(test)]
+mod tests;

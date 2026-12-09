@@ -220,6 +220,63 @@ END;
 $horsies$;
 
 ------------------------------------------------------------------------------------------------------------------------
+-- The event "version move refused" (kind 8) of a move to ending: the move to ending clears a pending version move, and
+-- writes this event with the difference kind 3 (the run entered ending before a wake-up replayed the move) as its code
+-- and the run's version id and the pending version id (4 bytes each, big-endian) as its data, with its feed group.
+------------------------------------------------------------------------------------------------------------------------
+
+CREATE FUNCTION horsies_insert_version_move_refused_at_ending(
+    p_event_leaf text,
+    p_workflow_run_id uuid,
+    p_retention_class_id smallint,
+    p_from_version_id integer,
+    p_pending_version_id integer,
+    p_now timestamptz,
+    p_xact_id bigint
+) RETURNS void
+LANGUAGE plpgsql
+AS $horsies$
+BEGIN
+    EXECUTE format(
+        'WITH ev AS (
+            INSERT INTO %I (
+                workflow_run_id, seq, at, step_seq, kind, code,
+                retention_class_id, data, operator_reason
+            )
+            VALUES ($1, nextval(''horsies_workflow_run_event_seq''), $2, NULL, 8::smallint, 3::smallint,
+                    $3, int4send($4) || int4send($5), NULL)
+            RETURNING workflow_run_id, seq, at, kind, code, data, operator_reason
+        )
+        INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events)
+        SELECT
+            $6,
+            nextval(''horsies_feed_pending_seq''),
+            1::smallint,
+            horsies_feed_event(
+                8::smallint,
+                ev.workflow_run_id,
+                NULL::uuid,
+                ev.kind,
+                ev.code,
+                ev.seq,
+                ev.at,
+                ev.data,
+                ev.operator_reason
+            )
+        FROM ev',
+        p_event_leaf
+    )
+    USING
+        p_workflow_run_id,
+        p_now,
+        p_retention_class_id,
+        p_from_version_id,
+        p_pending_version_id,
+        p_xact_id;
+END;
+$horsies$;
+
+------------------------------------------------------------------------------------------------------------------------
 -- Wake-up begin helper (strict lock order: run row -> 1213354823 -> wake_up_queue)
 ------------------------------------------------------------------------------------------------------------------------
 
@@ -552,6 +609,13 @@ BEGIN
                 v_event_code,
                 p_retention_class_id,
                 v_xact_id;
+
+            IF v_run.pending_version_id IS NOT NULL THEN
+                PERFORM horsies_insert_version_move_refused_at_ending(
+                    v_event_leaf, p_workflow_run_id, p_retention_class_id, v_run.workflow_version_id,
+                    v_run.pending_version_id, v_now, v_xact_id
+                );
+            END IF;
 
             v_began_at := greatest(v_now, v_entry.claimed_at);
 
@@ -2393,6 +2457,13 @@ BEGIN
         p_event_data,
         p_operator_reason,
         v_xact_id;
+
+    IF v_run.pending_version_id IS NOT NULL THEN
+        PERFORM horsies_insert_version_move_refused_at_ending(
+            v_event_leaf, p_workflow_run_id, p_retention_class_id, v_run.workflow_version_id,
+            v_run.pending_version_id, v_now, v_xact_id
+        );
+    END IF;
 
     EXECUTE format(
         'UPDATE %I

@@ -199,7 +199,7 @@ fn decode_record<T: for<'de> Deserialize<'de>>(
 
 impl DurableContext {
     /// The recorded step of a call: replayed, or a new step number.
-    fn recorded_call(
+    async fn recorded_call(
         &mut self,
         kind: DurableStepKind,
         target_text: &str,
@@ -210,6 +210,7 @@ impl DurableContext {
             target: target_text.to_owned(),
             input_digest: Some(input_digest),
         })
+        .await
     }
 
     /// The stored record of an ended recorded step: its answer bytes, or its refusal detail.
@@ -502,7 +503,10 @@ impl DurableContext {
         let target = request.target;
         let digest = signal_digest(&request)?;
         let target_text = target.workflow_run_id.to_string();
-        let step_seq = match self.recorded_call(DurableStepKind::Signal, &target_text, digest)? {
+        let step_seq = match self
+            .recorded_call(DurableStepKind::Signal, &target_text, digest)
+            .await?
+        {
             ReplayDecision::Replayed(row) => {
                 return decode_record(row.step_seq, &self.replayed_record(&row)?)
             }
@@ -661,13 +665,15 @@ impl DurableContext {
         let target_text = received.dedup_digest.to_string();
         let digest =
             compute_durable_input_digest(DurableStepKind::SignalReply, &target_text, plain_value);
-        let step_seq =
-            match self.recorded_call(DurableStepKind::SignalReply, &target_text, digest)? {
-                ReplayDecision::Replayed(row) => {
-                    return decode_record(row.step_seq, &self.replayed_record(&row)?)
-                }
-                ReplayDecision::NewStep { step_seq } => step_seq,
-            };
+        let step_seq = match self
+            .recorded_call(DurableStepKind::SignalReply, &target_text, digest)
+            .await?
+        {
+            ReplayDecision::Replayed(row) => {
+                return decode_record(row.step_seq, &self.replayed_record(&row)?)
+            }
+            ReplayDecision::NewStep { step_seq } => step_seq,
+        };
         let stored_value = encode_stored_bytes(
             Some(self.codec.as_ref()),
             plain_value,
@@ -935,13 +941,15 @@ impl DurableContext {
             &target_text,
             &digest_input,
         );
-        let step_seq =
-            match self.recorded_call(DurableStepKind::RecordedCommand, &target_text, digest)? {
-                ReplayDecision::Replayed(row) => {
-                    return decode_record(row.step_seq, &self.replayed_record(&row)?)
-                }
-                ReplayDecision::NewStep { step_seq } => step_seq,
-            };
+        let step_seq = match self
+            .recorded_call(DurableStepKind::RecordedCommand, &target_text, digest)
+            .await?
+        {
+            ReplayDecision::Replayed(row) => {
+                return decode_record(row.step_seq, &self.replayed_record(&row)?)
+            }
+            ReplayDecision::NewStep { step_seq } => step_seq,
+        };
         let command = EndRequestCommand {
             target,
             window,

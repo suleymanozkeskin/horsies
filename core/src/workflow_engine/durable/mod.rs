@@ -28,6 +28,7 @@ pub mod replay;
 pub mod segments;
 pub(crate) mod step_definitions;
 pub(crate) mod step_hooks;
+pub mod version_move;
 pub mod waits;
 
 #[cfg(test)]
@@ -74,6 +75,7 @@ pub(crate) use segments::commit_new_segment;
 pub use segments::{
     check_segment_capacity, NewSegmentError, NewSegmentRequest, SegmentTransitionOutcome,
 };
+pub use version_move::MoveDifference;
 
 /// Magic prefix for engine-encoded durable step metadata stored in
 /// `horsies_workflow_run_steps.static_input` (`segment IS NOT NULL`).
@@ -461,6 +463,15 @@ pub enum DurableBodyError {
         step_seq: i32,
         cause: DeferredCallCause,
     },
+    /// The replay of a pending version move differs from the recorded steps:
+    /// nothing of the replay is written, and the wake-up refuses the move.
+    #[error("the replay of the pending version differs from the recorded steps: {0:?}")]
+    VersionMoveRefused(MoveDifference),
+    /// Another version move committed while this wake-up replayed a pending
+    /// version: its code is neither the run's version nor its pending one, so
+    /// it writes nothing more and yields.
+    #[error("another version move committed during the replay of the pending version")]
+    VersionMoveSuperseded,
     /// Database / broker failure.
     #[error(transparent)]
     Broker(#[from] BrokerError),
@@ -547,6 +558,17 @@ pub enum DurableTurnOutcome {
         steps_recorded: i32,
     },
     WakeUpTimeLimit {
+        steps_recorded: i32,
+    },
+    /// The replay of the pending version differed: the move is cleared and the
+    /// wake-up yielded to the route of the run's own version.
+    VersionMoveRefused {
+        difference: MoveDifference,
+        steps_recorded: i32,
+    },
+    /// Another version move committed during the replay: nothing of either
+    /// move was written, and the wake-up yielded.
+    VersionMoveSuperseded {
         steps_recorded: i32,
     },
     LostClaim,

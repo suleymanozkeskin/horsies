@@ -265,7 +265,7 @@ static INSERT_WORKFLOW_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
          ) \
          SELECT \
              u.id, u.id, NULL, u.request_digest, u.key_digest, \
-             u.limit_key_digest, NULL, NULL, \
+             u.limit_key_digest, u.rerun_of_workflow_run_id, u.rerun_root_workflow_run_id, \
              u.started_by_workflow_run_id, NULL, NULL, u.trace_id, \
              u.started_at, u.due_at, NULL, NULL, u.deadline, NULL, \
              NULL, NULL, NULL, NULL, \
@@ -285,16 +285,17 @@ static INSERT_WORKFLOW_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
              $6::timestamptz[], $7::timestamptz[], $8::timestamptz[], \
              $9::integer[], $10::integer[], $11::smallint[], $12::smallint[], \
              $13::bytea[], $14::bytea[], $15::text[], \
-             $16::smallint[], $17::uuid[], $18::integer[] \
+             $16::smallint[], $17::uuid[], $18::integer[], $19::uuid[], $20::uuid[] \
          ) AS u( \
              id, request_digest, key_digest, limit_key_digest, trace_id, \
              started_at, due_at, deadline, \
              workflow_version_id, run_limit_id, form, retention_class_id, \
              input, key_text, trace_carrier, \
-             origin, started_by_workflow_run_id, started_by_step_seq \
+             origin, started_by_workflow_run_id, started_by_step_seq, \
+             rerun_of_workflow_run_id, rerun_root_workflow_run_id \
          ) \
          ORDER BY u.id \
-         RETURNING id, origin, form, workflow_version_id, started_at \
+         RETURNING id, origin, form, workflow_version_id, started_at, rerun_of_workflow_run_id \
      ) \
      INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events) \
      SELECT \
@@ -305,7 +306,7 @@ static INSERT_WORKFLOW_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
              horsies_feed_event( \
                  4::smallint, \
                  i.id, \
-                 NULL::uuid, \
+                 i.rerun_of_workflow_run_id, \
                  i.origin, \
                  i.form, \
                  i.workflow_version_id::bigint, \
@@ -336,6 +337,8 @@ static INSERT_WORKFLOW_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
         ParameterType::Int2Array,
         ParameterType::UuidArray,
         ParameterType::Int4Array,
+        ParameterType::UuidArray,
+        ParameterType::UuidArray,
     ],
 );
 
@@ -401,14 +404,21 @@ pub enum StartMode {
     Repeat,
 }
 
-/// Who started a root workflow run: a caller (origin 1), or a durable
-/// function run by a recorded start or signal-or-start (origin 5).
+/// Who started a root workflow run: a caller (origin 1), a durable function
+/// run by a recorded start or signal-or-start (origin 5), or a rerun of an
+/// ended root run that did not complete (origin 4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartLineage {
     Caller,
     StartedByDurableRun {
         started_by_workflow_run_id: Uuid,
         started_by_step_seq: i32,
+    },
+    RerunOf {
+        /// The rerun's source run.
+        rerun_of_workflow_run_id: Uuid,
+        /// The first run of the source's rerun chain.
+        rerun_root_workflow_run_id: Uuid,
     },
 }
 
@@ -425,6 +435,21 @@ impl StartLineage {
                 Some(started_by_workflow_run_id),
                 Some(started_by_step_seq),
             ),
+            Self::RerunOf { .. } => (4, None, None),
+        }
+    }
+
+    /// The run's rerun source and rerun chain root.
+    const fn rerun_columns(self) -> (Option<Uuid>, Option<Uuid>) {
+        match self {
+            Self::RerunOf {
+                rerun_of_workflow_run_id,
+                rerun_root_workflow_run_id,
+            } => (
+                Some(rerun_of_workflow_run_id),
+                Some(rerun_root_workflow_run_id),
+            ),
+            Self::Caller | Self::StartedByDurableRun { .. } => (None, None),
         }
     }
 }
@@ -1752,6 +1777,9 @@ pub(crate) async fn apply_start_items_with_lineage_on_tx(
     let wr_origins = vec![origin; wr_ids.len()];
     let wr_started_by_runs = vec![started_by_run; wr_ids.len()];
     let wr_started_by_steps = vec![started_by_step; wr_ids.len()];
+    let (rerun_of, rerun_root) = lineage.rerun_columns();
+    let wr_rerun_ofs = vec![rerun_of; wr_ids.len()];
+    let wr_rerun_roots = vec![rerun_root; wr_ids.len()];
     let insert_runs_res = execute_in(
         tx,
         log,
@@ -1775,6 +1803,8 @@ pub(crate) async fn apply_start_items_with_lineage_on_tx(
             .value(&wr_origins)
             .value(&wr_started_by_runs)
             .value(&wr_started_by_steps)
+            .value(&wr_rerun_ofs)
+            .value(&wr_rerun_roots)
             .finish(),
         deadline,
     )

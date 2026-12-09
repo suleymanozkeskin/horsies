@@ -1,0 +1,177 @@
+//! Live PostgreSQL tests of the workflow run wait: the end that a notice
+//! wakes, through a pause; the limit that passes on a quarantined run; a zero
+//! limit and an absent run.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::time::Duration;
+
+use uuid::Uuid;
+
+use super::*;
+use crate::broker::registries::WorkflowForm;
+use crate::catalog::QuarantineReason;
+use crate::core::history::identity::uuid7::mint_workflow_id;
+use crate::db::{ConnectPurpose, DEFAULT_SOCKET_SETTINGS};
+use crate::workflow_engine::durable::{
+    DurableBodyError, DurableBodyResult, DurableContext, DurableTurnOutcome,
+};
+use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
+use crate::workflow_engine::port_tests::support::{
+    DurableBodyFuture, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
+};
+
+async fn fixture() -> GraphTestHarness {
+    let cfg = HarnessConfig::default().with_workflow(WorkflowSpecConfig {
+        form: WorkflowForm::DurableFunction,
+        ..WorkflowSpecConfig::graph("dur.w")
+    });
+    GraphTestHarness::new(cfg).await
+}
+
+fn yields(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
+    Box::pin(async move {
+        let _now = ctx.now().await?;
+        Ok(DurableBodyResult::Yield)
+    })
+}
+
+fn completes(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
+    Box::pin(async move {
+        let _now = ctx.now().await?;
+        Ok(DurableBodyResult::Completed(b"\"done\"".to_vec()))
+    })
+}
+
+fn raises(_ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
+    Box::pin(async move {
+        Err(DurableBodyError::Quarantine {
+            reason: QuarantineReason::WorkflowCodeRaised,
+            detail: "the code raises".to_owned(),
+        })
+    })
+}
+
+fn options(h: &GraphTestHarness, max_wait: Duration, slice: Duration) -> WorkflowWaitOptions {
+    WorkflowWaitOptions {
+        max_wait: Some(max_wait),
+        known_retention_class_id: Some(h.workflow_class_id),
+        repoll_slice: slice,
+    }
+}
+
+async fn send_owed_notices(h: &GraphTestHarness) {
+    let client = crate::test_support::connect(h.db.url()).await;
+    let _sent = client
+        .query_one(
+            "SELECT notices_sent FROM horsies_send_owed_notices(1000)",
+            &[],
+        )
+        .await
+        .expect("send the owed notices");
+}
+
+#[tokio::test]
+async fn a_wait_waits_through_a_pause_and_answers_the_end_at_the_run_end_notice() {
+    let h = fixture().await;
+    let run = h.start_graph("dur.w", 1, b"{}").await;
+    let first = h.durable_turn_of("dur.w", yields).await;
+    assert!(matches!(first.outcome, DurableTurnOutcome::Yield { .. }));
+    h.command_applies(run, WorkflowRunCommandAction::Pause)
+        .await;
+    let listener = ProcessListener::on_session_url(
+        h.db.url(),
+        DEFAULT_SOCKET_SETTINGS,
+        ConnectPurpose::Writes,
+    );
+    let wait_pool = std::sync::Arc::clone(&h.pool);
+    let opts = options(&h, Duration::from_secs(60), Duration::from_secs(30));
+    let started = Instant::now();
+    let waiter = tokio::spawn(async move {
+        wait_workflow_run_end(
+            &wait_pool,
+            Some(&listener),
+            StatementLog::Off,
+            run,
+            &opts,
+            None,
+        )
+        .await
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        !waiter.is_finished(),
+        "a paused run does not answer the wait"
+    );
+    h.command_applies(run, WorkflowRunCommandAction::Resume)
+        .await;
+    let ended = h.durable_turn_of("dur.w", completes).await;
+    assert!(matches!(
+        ended.outcome,
+        DurableTurnOutcome::Completed { .. }
+    ));
+    send_owed_notices(&h).await;
+    let outcome = waiter.await.expect("the wait task").expect("the wait");
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "the notice woke the wait before its 30 s slice"
+    );
+    match outcome {
+        WorkflowWaitOutcome::Ended(detail) => {
+            assert_eq!(detail.run.state, WorkflowRunState::Completed);
+        }
+        other @ (WorkflowWaitOutcome::TimedOut { .. } | WorkflowWaitOutcome::Absent { .. }) => {
+            panic!("expected the end, got {other:?}")
+        }
+    }
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_wait_whose_limit_passes_answers_the_quarantined_state_of_its_run() {
+    let h = fixture().await;
+    let run = h.start_graph("dur.w", 1, b"{}").await;
+    let raised = h.durable_turn_of("dur.w", raises).await;
+    assert!(matches!(
+        raised.outcome,
+        DurableTurnOutcome::Quarantined { .. }
+    ));
+    let opts = options(&h, Duration::from_millis(300), Duration::from_millis(50));
+    let outcome = wait_workflow_run_end(&h.pool, None, StatementLog::Off, run, &opts, None)
+        .await
+        .expect("the wait");
+    assert_eq!(
+        outcome,
+        WorkflowWaitOutcome::TimedOut {
+            workflow_run_id: run,
+            state: WorkflowRunStateCode::Quarantined,
+        }
+    );
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_zero_limit_is_refused_before_any_read_and_an_absent_run_answers_its_absence() {
+    let h = fixture().await;
+    let absent: Uuid = mint_workflow_id().expect("an id");
+    let zero = options(&h, Duration::ZERO, Duration::from_millis(50));
+    assert!(matches!(
+        wait_workflow_run_end(&h.pool, None, StatementLog::Off, absent, &zero, None).await,
+        Err(WorkflowWaitError::InvalidLimit(
+            WaitLimitRefused::ZeroDuration
+        ))
+    ));
+    let short = options(&h, Duration::from_millis(100), Duration::from_millis(50));
+    assert!(matches!(
+        wait_workflow_run_end(&h.pool, None, StatementLog::Off, absent, &short, None).await,
+        Ok(WorkflowWaitOutcome::Absent { workflow_run_id, .. }) if workflow_run_id == absent
+    ));
+    h.teardown().await;
+}

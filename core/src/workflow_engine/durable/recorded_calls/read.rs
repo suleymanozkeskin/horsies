@@ -205,13 +205,15 @@ impl DurableContext {
     ) -> Result<RecordedRead, DurableBodyError> {
         let target_text = target.id().to_string();
         let digest = read_digest(&target, what)?;
-        let step_seq =
-            match self.recorded_call(DurableStepKind::RecordedRead, &target_text, digest)? {
-                ReplayDecision::Replayed(row) => {
-                    return decode_record(row.step_seq, &self.replayed_record(&row)?)
-                }
-                ReplayDecision::NewStep { step_seq } => step_seq,
-            };
+        let step_seq = match self
+            .recorded_call(DurableStepKind::RecordedRead, &target_text, digest)
+            .await?
+        {
+            ReplayDecision::Replayed(row) => {
+                return decode_record(row.step_seq, &self.replayed_record(&row)?)
+            }
+            ReplayDecision::NewStep { step_seq } => step_seq,
+        };
         let step = NewRecordedStep {
             step_seq,
             kind: DurableStepKind::RecordedRead,

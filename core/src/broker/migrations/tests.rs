@@ -941,6 +941,7 @@ async fn task_functions_install_on_both_compact_and_readable_forms() {
         "horsies_end_task_run_batch",
         "horsies_end_workflow_run",
         "horsies_enter_workflow_ending",
+        "horsies_insert_version_move_refused_at_ending",
         "horsies_keep_wake_up_for_fresh_confirmation",
         "horsies_lease_expiry_pass",
         "horsies_quarantine_workflow_run",

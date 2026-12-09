@@ -32,6 +32,10 @@ use crate::catalog::{
 use crate::core::defaults::LOCK_NS_LIMIT_KEY;
 use crate::db::{ParameterType, Row, Transaction, TypedStatement, WorkDeadline};
 use crate::workflow_engine::args_merge::encode_step_error_envelope;
+use crate::workflow_engine::durable::version_move::{
+    insert_version_move_event_in, MoveDifference, PendingMove, RunVersions, VersionMoveEvent,
+    VersionRunLimit,
+};
 use crate::workflow_engine::quarantine::QuarantineId;
 use crate::workflow_engine::signals::target_run::{
     arm_run_wake_in_tx, decode_target_run_facts, RunLimitHold, RunWake, TargetRunFacts,
@@ -137,12 +141,15 @@ pub(crate) fn first_statement() -> &'static TypedStatement {
 
 /// The `horsies_workflow_run_inbox.command` code of a command's follow-up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum InboxCommand {
+pub(crate) enum InboxCommand {
     Pause,
     Resume,
     Cancel(EndingTaskPolicy),
     Unblock,
     Fail(EndingTaskPolicy),
+    /// A version move recorded or cleared: it wakes the run, which replays
+    /// on the pending version (or runs its own version again).
+    VersionMove,
 }
 
 impl InboxCommand {
@@ -153,15 +160,35 @@ impl InboxCommand {
             Self::Cancel(_) => 3,
             Self::Unblock => 4,
             Self::Fail(_) => 5,
+            Self::VersionMove => 6,
         }
     }
 
     const fn policy_code(self) -> Option<i16> {
         match self {
             Self::Cancel(policy) | Self::Fail(policy) => Some(policy.to_db_code()),
-            Self::Pause | Self::Resume | Self::Unblock => None,
+            Self::Pause | Self::Resume | Self::Unblock | Self::VersionMove => None,
         }
     }
+}
+
+/// Inserts the inbox item of a command's follow-up.
+pub(crate) async fn insert_inbox_follow_up_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    workflow_run_id: Uuid,
+    follow_up: InboxCommand,
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    let (code, policy) = (follow_up.code(), follow_up.policy_code());
+    let inbox = INSERT_INBOX_COMMAND
+        .bind()
+        .value(&workflow_run_id)
+        .value(&code)
+        .value(&policy)
+        .finish();
+    let _inbox_rows = query_in(tx, log, &inbox, deadline).await?;
+    Ok(())
 }
 
 /// The follow-up of a transition, which the next wake-up runs.
@@ -191,6 +218,8 @@ pub(crate) struct CommandTarget {
     pub leaves: WorkflowRunLeaves,
     pub standing: RunStanding,
     pub wake: TargetRunFacts,
+    /// The run's version, its run limit facts and its pending version move.
+    pub versions: RunVersions,
     /// Whether the run's wake-up entry waits for a limit place: read with no
     /// lock before the limit key lock; a cancel takes that lock.
     pub limit_wait: LimitWait,
@@ -229,6 +258,7 @@ pub(crate) async fn read_and_lock_target(
     };
     let wake = decode_target_run_facts(&row)?;
     let standing = decode_standing(&row, location.workflow_run_id)?;
+    let versions = decode_run_versions(&row, location.workflow_run_id)?;
     lock_run_exclusive_in(tx, log, location.workflow_run_id, deadline).await?;
     let limit_wait = match command.action {
         super::WorkflowRunCommandAction::Cancel { .. } => {
@@ -237,12 +267,14 @@ pub(crate) async fn read_and_lock_target(
         super::WorkflowRunCommandAction::Pause
         | super::WorkflowRunCommandAction::Resume
         | super::WorkflowRunCommandAction::Unblock { .. }
-        | super::WorkflowRunCommandAction::Fail { .. } => LimitWait::NotWaiting,
+        | super::WorkflowRunCommandAction::Fail { .. }
+        | super::WorkflowRunCommandAction::MoveToVersion { .. } => LimitWait::NotWaiting,
     };
     Ok(Ok(CommandTarget {
         leaves,
         standing,
         wake,
+        versions,
         limit_wait,
     }))
 }
@@ -260,7 +292,9 @@ async fn read_run_row_for_update(
                 w.root_workflow_run_id, w.wake_up_placement, w.run_limit_id, \
                 w.limit_key_digest, w.end_window_ends_at, w.ended_at, w.workflow_version_id, \
                 w.quarantine_reason, w.quarantine_event_seq, w.quarantine_xact_id, \
-                w.ending_task_policy \
+                w.ending_task_policy, w.pending_version_id, \
+                wv.run_limit_id AS version_run_limit_id, \
+                wv.run_limit_scope AS version_run_limit_scope \
          FROM {} w \
          JOIN horsies_workflow_versions wv ON wv.workflow_version_id = w.workflow_version_id \
          JOIN horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
@@ -350,6 +384,37 @@ fn decode_standing(row: &Row, run_id: Uuid) -> Result<RunStanding, BrokerError> 
     })
 }
 
+/// Decodes the run's version facts from its row.
+///
+/// Panics (a defect: the row breaks the CHECK of its version's run limit
+/// shape): a run limit with no scope, or a scope with no run limit.
+fn decode_run_versions(row: &Row, run_id: Uuid) -> Result<RunVersions, BrokerError> {
+    let pending: Option<i32> = row_value(row, "pending_version_id")?;
+    let limit_id: Option<i32> = row_value(row, "version_run_limit_id")?;
+    let scope: Option<i16> = row_value(row, "version_run_limit_scope")?;
+    let current_run_limit = match (limit_id, scope) {
+        (None, None) => VersionRunLimit::Unlimited,
+        (Some(run_limit_id), Some(scope)) => VersionRunLimit::Limited {
+            run_limit_id,
+            scope,
+        },
+        (Some(_), None) | (None, Some(_)) => panic!(
+            "workflow run {run_id}: its version's run limit {limit_id:?} and scope {scope:?} \
+             break the run limit shape CHECK"
+        ),
+    };
+    Ok(RunVersions {
+        current_version_id: row_value(row, "workflow_version_id")?,
+        current_run_limit,
+        pending: match pending {
+            None => PendingMove::NoMove,
+            Some(workflow_version_id) => PendingMove::ToVersion {
+                workflow_version_id,
+            },
+        },
+    })
+}
+
 /// A cancel of a run whose wake-up entry waits for a limit place takes the
 /// run's limit key lock after lock X(R), before its first in-flight row. The
 /// entry is read with no lock: an entry that took its place meanwhile is
@@ -408,6 +473,7 @@ pub(crate) async fn apply_transition_in(
     deadline: WorkDeadline,
 ) -> Result<DateTime<Utc>, BrokerError> {
     let swapped = compare_and_swap_in(tx, log, command, target, transition, deadline).await?;
+    refuse_pending_move_at_ending_in(tx, log, command, target, transition, deadline).await?;
     if let QuarantineChange::Lifted(quarantine) = transition.quarantine_change() {
         delete_current_quarantine_in(
             tx,
@@ -442,16 +508,54 @@ pub(crate) async fn apply_transition_in(
         | RunStanding::Ended { .. } => EndingTaskPolicy::IncludeRunning,
     };
     let follow_up = inbox_command(transition, widen_to(transition, stored_policy));
-    let (follow_up_code, follow_up_policy) = (follow_up.code(), follow_up.policy_code());
-    let inbox = INSERT_INBOX_COMMAND
-        .bind()
-        .value(&command.target.workflow_run_id)
-        .value(&follow_up_code)
-        .value(&follow_up_policy)
-        .finish();
-    let _inbox_rows = query_in(tx, log, &inbox, deadline).await?;
+    insert_inbox_follow_up_in(tx, log, command.target.workflow_run_id, follow_up, deadline).await?;
     wake_after_transition_in(tx, log, command, target, transition, deadline).await?;
     Ok(swapped.applied_at)
+}
+
+/// The move to ending clears a pending version move (the swap's SET list)
+/// and writes the event "version move refused" with the difference "entered
+/// ending". Every other transition keeps a pending move.
+async fn refuse_pending_move_at_ending_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    command: &WorkflowRunCommand,
+    target: &CommandTarget,
+    transition: &Transition,
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    match (transition, target.versions.pending) {
+        (
+            Transition::EnterEnding { .. },
+            PendingMove::ToVersion {
+                workflow_version_id,
+            },
+        ) => {
+            let event = VersionMoveEvent::Refused {
+                from_version_id: target.versions.current_version_id,
+                to_version_id: workflow_version_id,
+                difference: MoveDifference::EnteredEnding,
+            };
+            insert_version_move_event_in(
+                tx,
+                log,
+                &target.leaves.events,
+                command.target,
+                &event,
+                deadline,
+            )
+            .await
+        }
+        (
+            Transition::Pause
+            | Transition::Resume(_)
+            | Transition::Unblock { .. }
+            | Transition::EnterEnding { .. }
+            | Transition::WidenEndingPolicy
+            | Transition::CancelQuarantineWhileEnding { .. },
+            PendingMove::NoMove | PendingMove::ToVersion { .. },
+        ) => Ok(()),
+    }
 }
 
 /// The policy that a widening writes: include running.
@@ -741,7 +845,7 @@ async fn delete_current_quarantine_in(
 /// Inserts the command's event and its feed row: a state change with its cause,
 /// or a command that changed no state; the data holds the command id and the
 /// issuer, and the operator reason is kept.
-async fn insert_command_event_in(
+pub(crate) async fn insert_command_event_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     command: &WorkflowRunCommand,

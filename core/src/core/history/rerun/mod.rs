@@ -5,6 +5,7 @@ pub mod operations;
 pub mod provenance;
 pub mod rerun_in;
 pub mod steps;
+pub mod workflow;
 
 pub use caller::{
     named_bind, named_bind_sql, positional_sql, CallerColumn, CallerCommit, CallerRow,
@@ -25,6 +26,10 @@ pub use rerun_in::{outcome_task_run_id, CallerRerunOutcome, OutboxRerunOutcome};
 pub use steps::{
     prepare_task_rerun_from_source, validate_operator_reason, PrepareTaskRerunOutcome,
     PreparedTaskRerun, RerunSourceSnapshot, TaskRerunError, TaskRerunRefusal, TaskRerunRequest,
+};
+pub use workflow::{
+    rerun_workflow_run, validate_rerun, RerunKey, WorkflowRerunAnswer, WorkflowRerunError,
+    WorkflowRerunRefusal, WorkflowRerunRequest, OPERATOR_COMMAND_WORKFLOW_RERUN,
 };
 
 #[cfg(test)]

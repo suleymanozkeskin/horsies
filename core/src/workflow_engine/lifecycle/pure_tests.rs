@@ -4,8 +4,8 @@ use chrono::{TimeZone, Utc};
 use uuid::Uuid;
 
 use super::decide::{
-    decide, CommandDecision, EndingSource, IntendedEnd, QuarantineFacts, ResumeTransition,
-    RunStanding, Transition, TransitionEvent, UnblockTarget,
+    CommandDecision, EndingSource, IntendedEnd, QuarantineFacts, ResumeTransition, RunStanding,
+    Transition, TransitionEvent, UnblockTarget,
 };
 use super::record::{decode_command_event_data, encode_command_event_data, CommandEventData};
 use super::*;
@@ -14,6 +14,13 @@ use crate::catalog::{
     EndingTaskPolicy, QuarantineReason, WorkflowCommand, WorkflowRunState, WorkflowStateChangeCause,
 };
 use crate::core::history::identity::uuid7::mint_workflow_id;
+
+use crate::broker::registries::WorkflowForm;
+
+/// The decision of a command on a durable function run.
+fn decide(action: WorkflowRunCommandAction, standing: &RunStanding) -> CommandDecision {
+    super::decide::decide(action, standing, WorkflowForm::DurableFunction)
+}
 
 const STOP: EndingTaskPolicy = EndingTaskPolicy::IncludeRunning;
 const FINISH: EndingTaskPolicy = EndingTaskPolicy::WaitingOrClaimedOnly;
@@ -68,6 +75,10 @@ fn actions() -> Vec<(WorkflowCommand, WorkflowRunCommandAction)> {
                 running_steps: STOP,
             },
         ),
+        (
+            WorkflowCommand::MoveToVersion,
+            WorkflowRunCommandAction::MoveToVersion { version: 2 },
+        ),
     ]
 }
 
@@ -75,15 +86,20 @@ fn actions() -> Vec<(WorkflowCommand, WorkflowRunCommandAction)> {
 fn every_command_applies_exactly_in_the_states_whose_allowed_commands_name_it() {
     for standing in standings() {
         let state = standing.state();
-        for form_is_durable in [false, true] {
-            let allowed = state.state_code().allowed_commands(form_is_durable);
+        for form in [WorkflowForm::Graph, WorkflowForm::DurableFunction] {
+            let allowed = state
+                .state_code()
+                .allowed_commands(form == WorkflowForm::DurableFunction);
             for (command, action) in actions() {
-                let applies = matches!(decide(action, &standing), CommandDecision::Apply(_));
+                let decision = super::decide::decide(action, &standing, form);
+                let applies = matches!(
+                    decision,
+                    CommandDecision::Apply(_) | CommandDecision::CheckVersionMove { .. }
+                );
                 assert_eq!(
                     allowed.contains(&command),
                     applies,
-                    "{command:?} in {state:?}: allowed {allowed:?}, decision {:?}",
-                    decide(action, &standing)
+                    "{command:?} in {state:?} of a {form:?}: allowed {allowed:?}, decision {decision:?}",
                 );
             }
         }
@@ -146,7 +162,9 @@ fn an_unblock_and_a_resume_go_to_the_state_that_the_quarantine_was_entered_from(
     let q = quarantine(7);
     let to = |action, standing| match decide(action, &standing) {
         CommandDecision::Apply(transition) => transition.state_after(),
-        other @ (CommandDecision::AlreadyInTargetState(_) | CommandDecision::Refuse(_)) => {
+        other @ (CommandDecision::AlreadyInTargetState(_)
+        | CommandDecision::Refuse(_)
+        | CommandDecision::CheckVersionMove { .. }) => {
             panic!("{action:?} in {standing:?}: {other:?}")
         }
     };

@@ -307,7 +307,10 @@ impl DurableContext {
             input_digest: send_digest(&item),
             target_text: item.task_name.clone(),
         };
-        let step_seq = match self.recorded_call(step.kind, &step.target_text, step.input_digest)? {
+        let step_seq = match self
+            .recorded_call(step.kind, &step.target_text, step.input_digest)
+            .await?
+        {
             ReplayDecision::Replayed(row) => {
                 return decode_record(row.step_seq, &self.replayed_record(&row)?)
             }
@@ -350,7 +353,10 @@ impl DurableContext {
             input_digest: start_digest(&item),
             target_text: item.workflow_name.clone(),
         };
-        let step_seq = match self.recorded_call(step.kind, &step.target_text, step.input_digest)? {
+        let step_seq = match self
+            .recorded_call(step.kind, &step.target_text, step.input_digest)
+            .await?
+        {
             ReplayDecision::Replayed(row) => {
                 return decode_record(row.step_seq, &self.replayed_record(&row)?)
             }

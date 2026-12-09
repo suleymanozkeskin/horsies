@@ -16,6 +16,9 @@ pub const DOMAIN_TASK_RERUN_REQUEST_DIGEST: &[u8] = b"horsies:0.9:task_rerun_req
 /// Domain tag for workflow start/fire/rerun 128-bit request digests.
 pub const DOMAIN_WORKFLOW_REQUEST_DIGEST: &[u8] = b"horsies:0.9:workflow_request";
 
+/// Domain tag for workflow run rerun (`origin = 4`) 128-bit request digests.
+pub const DOMAIN_WORKFLOW_RERUN_REQUEST_DIGEST: &[u8] = b"horsies:0.9:workflow_rerun_request";
+
 /// Domain tag for deterministic synthetic codec roots of stored schedule inputs.
 pub const DOMAIN_SCHEDULE_CODEC_ROOT: &[u8] = b"horsies:0.9:schedule_codec_root";
 
@@ -131,6 +134,31 @@ pub fn workflow_request_digest(
             &version_bytes,
             plain_input_bytes,
             options_fingerprint,
+        ],
+    )
+}
+
+/// Compute the 128-bit domain-separated request digest (`Uuid`) of a workflow
+/// run rerun over plain canonical bytes before any [`crate::ValueCodec`]
+/// encoding: the workflow, its version, the input, the source run and the
+/// rerun chain root. Its own domain keeps a keyed rerun from replaying a keyed
+/// start of the same key and input.
+pub fn workflow_rerun_request_digest(
+    workflow_name: &str,
+    version: i16,
+    plain_input_bytes: &[u8],
+    rerun_of_workflow_run_id: Uuid,
+    rerun_root_workflow_run_id: Uuid,
+) -> Uuid {
+    let version_bytes = version.to_be_bytes();
+    digest_plain_bytes(
+        DOMAIN_WORKFLOW_RERUN_REQUEST_DIGEST,
+        &[
+            workflow_name.as_bytes(),
+            &version_bytes,
+            plain_input_bytes,
+            rerun_of_workflow_run_id.as_bytes(),
+            rerun_root_workflow_run_id.as_bytes(),
         ],
     )
 }

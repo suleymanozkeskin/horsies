@@ -70,6 +70,7 @@ pub mod wait_limit;
 pub mod workflow_operations;
 pub mod workflow_reads;
 pub mod workflow_start;
+pub mod workflow_waits;
 
 pub use core_rows::RowDecodeError;
 pub use error::{is_retryable_statement_failure, BrokerError, EnqueueRefusal, EnqueueRefusalCause};

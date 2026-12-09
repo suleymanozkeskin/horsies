@@ -43,8 +43,9 @@ use crate::db::{
 /// The channel of task completions; the payload is the task id.
 pub const TASK_DONE_CHANNEL: &str = "task_done";
 
-/// The channel of run ends, pauses and blocks; the payload is the run id.
-pub const RUN_DONE_CHANNEL: &str = "horsies_run_done";
+/// The channel of workflow run ends (the end of a workflow run owes this
+/// notice); the payload is the run id.
+pub const RUN_DONE_CHANNEL: &str = "run_done";
 
 /// The prefix of a worker ping's reply channel; a 32-digit hex correlation id
 /// follows it.

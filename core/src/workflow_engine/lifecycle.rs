@@ -1,12 +1,13 @@
-//! Commands on a workflow run: pause, resume, unblock, fail and cancel. Each
-//! command is one synchronous transaction that answers with the result of a
-//! compare-and-swap on the run's state:
+//! Commands on a workflow run: pause, resume, unblock, fail, cancel and the
+//! version move of a durable function run. Each command is one synchronous
+//! transaction that answers with the result of a compare-and-swap on the run:
 //!
 //! 1. the run row lock, then lock X(R) (no waker is in flight);
 //! 2. a cancel of a run that waits for a limit place: its limit key lock;
 //! 3. the command id probe with the operator command sweep mark: a repeat
 //!    answers with its own row; a lost row answers that the record is gone;
-//! 4. the decision from the state that the locked row holds;
+//! 4. the decision from the state that the locked row holds (a version move
+//!    then checks the static facts of its version: `durable::version_move`);
 //! 5. the compare-and-swap, the current quarantine row deleted when the command
 //!    lifts a quarantine, the event (the cause, the command id, the issuer and
 //!    the operator reason), the state change notice, the operator command row,
@@ -49,11 +50,16 @@ use crate::core::history::identity::uuid7::is_client_uuid7;
 use crate::db::{
     CorePool, FailedTransactionOutcome, IsolationLevel, StatementFailure, Transaction, WorkDeadline,
 };
+use crate::workflow_engine::durable::version_move;
 use crate::workflow_engine::signals::{poke_notices, wait_for_replication};
 
 pub use crate::workflow_engine::quarantine::QuarantineId;
-pub(crate) use decide::{decide, CommandDecision, RunStanding};
+pub(crate) use decide::{decide, CommandDecision, RunStanding, TransitionEvent};
+pub(crate) use record::insert_command_row_in;
 pub(crate) use record::{decode_command_event_data, sweep_mark_applies, CommandEventData};
+pub(crate) use transitions::{
+    insert_command_event_in, insert_inbox_follow_up_in, CommandTarget, InboxCommand, Swapped,
+};
 
 /// Who issues a command on a run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,6 +91,11 @@ pub enum WorkflowRunCommandAction {
     /// Every open state to ending, cancelled, with the policy for running
     /// steps; an ending keeps its intended end and widens its policy.
     Cancel { running_steps: EndingTaskPolicy },
+    /// A durable function run that is active, paused, quarantined or
+    /// quarantined while paused: its next wake-up replays the current segment
+    /// with the code of this registered version of its workflow (1 or more),
+    /// and moves the run when every call matches. The state does not change.
+    MoveToVersion { version: i16 },
 }
 
 /// One command on one workflow run.
@@ -107,8 +118,43 @@ pub enum CommandAnswer {
     /// A repeat of this command id found its own row; nothing was written.
     AlreadyApplied { applied_at: DateTime<Utc> },
     /// The run is in the state that this command sets, set by another command
-    /// or by the engine; nothing was written.
+    /// or by the engine; nothing was written. For a version move: the run is
+    /// on that version with no move pending, or a move to it is pending.
     AlreadyInTargetState { state: WorkflowRunState },
+    /// A version move is pending: the run's next wake-up replays on `version`.
+    VersionMoveRecorded {
+        version: i16,
+        applied_at: DateTime<Utc>,
+    },
+}
+
+/// The answer of a command that wrote its change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WrittenAnswer {
+    /// A state change, a policy widening, or a pending move cleared by a move
+    /// to the run's current version.
+    Applied { applied_at: DateTime<Utc> },
+    /// A version move recorded as pending.
+    VersionMoveRecorded {
+        version: i16,
+        applied_at: DateTime<Utc>,
+    },
+}
+
+impl WrittenAnswer {
+    /// The answer that the caller receives. Pure.
+    pub(crate) const fn answer(self) -> CommandAnswer {
+        match self {
+            Self::Applied { applied_at } => CommandAnswer::Applied { applied_at },
+            Self::VersionMoveRecorded {
+                version,
+                applied_at,
+            } => CommandAnswer::VersionMoveRecorded {
+                version,
+                applied_at,
+            },
+        }
+    }
 }
 
 /// A command that the run refuses; nothing is written.
@@ -129,6 +175,14 @@ pub enum CommandRefusal {
     CommandOnOwnRun,
     /// No row of this command id, and the sweep may have deleted it.
     RequestRecordLostToRetention { deleted_below: DateTime<Utc> },
+    /// A version move of a graph run: a started graph never changes version.
+    VersionMoveOfGraphRun,
+    /// A version move to a version that is not registered for the run's
+    /// workflow (a deployment problem: retry after a worker registers it).
+    VersionNotRegistered { version: i16 },
+    /// A version move to a version whose run limit facts differ from the
+    /// run's version: a run's limit place cannot change.
+    VersionMoveChangesRunLimit { version: i16 },
 }
 
 /// A command that the client boundary refuses.
@@ -138,6 +192,8 @@ pub enum CommandValidationError {
     ReasonLength { bytes: usize },
     #[error("command id {command_id} is not a client UUIDv7")]
     CommandIdNotUuid7 { command_id: Uuid },
+    #[error("version {version} of a version move is not 1 or more")]
+    VersionNotPositive { version: i16 },
 }
 
 /// Why a command did not answer.
@@ -176,6 +232,17 @@ pub fn validate_command(command: &WorkflowRunCommand) -> Result<(), CommandValid
     if !(1..=OPERATOR_REASON_MAXIMUM).contains(&bytes) {
         return Err(CommandValidationError::ReasonLength { bytes });
     }
+    match command.action {
+        WorkflowRunCommandAction::MoveToVersion { version } if version < 1 => {
+            return Err(CommandValidationError::VersionNotPositive { version });
+        }
+        WorkflowRunCommandAction::MoveToVersion { .. }
+        | WorkflowRunCommandAction::Pause
+        | WorkflowRunCommandAction::Resume
+        | WorkflowRunCommandAction::Unblock { .. }
+        | WorkflowRunCommandAction::Fail { .. }
+        | WorkflowRunCommandAction::Cancel { .. } => {}
+    }
     let needs_client_id = match command.issuer {
         CommandIssuer::Operator | CommandIssuer::TaskRun { .. } => true,
         CommandIssuer::DurableRun { .. } => false,
@@ -208,10 +275,10 @@ pub async fn run_workflow_run_command(
         .map_err(BrokerError::from)?;
     let outcome = run_command_locked_in_tx(&mut tx, log, command, deadline).await?;
     match outcome {
-        CommandOutcome::Written { applied_at } => {
+        CommandOutcome::Written(written) => {
             commit_command(tx, deadline).await?;
             poke_notices(notice_pump);
-            Ok(CommandAnswer::Applied { applied_at })
+            Ok(written.answer())
         }
         CommandOutcome::NothingWritten(answer) => {
             roll_back(tx, deadline).await?;
@@ -242,7 +309,7 @@ async fn commit_command(tx: Transaction<'_>, deadline: WorkDeadline) -> Result<(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CommandOutcome {
     /// Written: the caller commits.
-    Written { applied_at: DateTime<Utc> },
+    Written(WrittenAnswer),
     /// Nothing written: the caller rolls back and gives this answer.
     NothingWritten(NoWriteAnswer),
 }
@@ -285,12 +352,18 @@ pub(crate) async fn run_command_locked_in_tx(
     if issued_by_target(command) {
         return nothing(NoWriteAnswer::Refused(CommandRefusal::CommandOnOwnRun));
     }
-    match decide(command.action, &target.standing) {
+    match decide(command.action, &target.standing, target.wake.form) {
         CommandDecision::Apply(transition) => {
             let applied_at =
                 transitions::apply_transition_in(tx, log, command, &target, &transition, deadline)
                     .await?;
-            Ok(CommandOutcome::Written { applied_at })
+            Ok(CommandOutcome::Written(WrittenAnswer::Applied {
+                applied_at,
+            }))
+        }
+        CommandDecision::CheckVersionMove { version } => {
+            version_move::move_to_version_locked_in(tx, log, command, &target, version, deadline)
+                .await
         }
         CommandDecision::AlreadyInTargetState(state) => {
             nothing(NoWriteAnswer::Answer(CommandAnswer::AlreadyInTargetState {
