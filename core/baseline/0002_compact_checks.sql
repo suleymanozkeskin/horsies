@@ -39,16 +39,24 @@ ALTER TABLE horsies_workflows
     ADD CONSTRAINT horsies_workflows_form_known CHECK (form = ANY ('{1,2}'::smallint[]));
 COMMENT ON CONSTRAINT horsies_workflows_form_known ON horsies_workflows IS 'readable form: form IN (1, 2)';
 
--- horsies_workflow_versions: 2 of 5 CHECKs in form A
+-- horsies_workflow_versions: 3 of 6 CHECKs in form A
 ALTER TABLE horsies_workflow_versions
     DROP CONSTRAINT horsies_workflow_versions_mode_known,
     DROP CONSTRAINT horsies_workflow_versions_run_limit_shape,
+    DROP CONSTRAINT horsies_workflow_versions_run_deadline_shape,
     -- readable: execution_mode IN (1, 2, 3)
     ADD CONSTRAINT horsies_workflow_versions_mode_known CHECK (execution_mode = ANY ('{1,2,3}'::smallint[])),
     -- readable: (run_limit_id IS NULL) = (run_limit_scope IS NULL) AND (run_limit_scope IS NULL OR run_limit_scope IN (1, 2, 3))
-    ADD CONSTRAINT horsies_workflow_versions_run_limit_shape CHECK ((run_limit_id IS NULL) = (run_limit_scope IS NULL) AND (run_limit_scope IS NULL OR run_limit_scope = ANY ('{1,2,3}'::smallint[])));
+    ADD CONSTRAINT horsies_workflow_versions_run_limit_shape CHECK ((run_limit_id IS NULL) = (run_limit_scope IS NULL) AND (run_limit_scope IS NULL OR run_limit_scope = ANY ('{1,2,3}'::smallint[]))),
+    -- readable: run_deadline_kind IN (1, 2)
+    -- readable: AND (run_deadline_kind = 1) = (run_deadline_length IS NOT NULL)
+    -- readable: AND (run_deadline_length IS NULL OR run_deadline_length > interval '0')
+    ADD CONSTRAINT horsies_workflow_versions_run_deadline_shape CHECK (run_deadline_kind = ANY ('{1,2}'::smallint[])
+        AND (run_deadline_kind = 1) = (run_deadline_length IS NOT NULL)
+        AND (run_deadline_length IS NULL OR run_deadline_length > interval '0'));
 COMMENT ON CONSTRAINT horsies_workflow_versions_mode_known ON horsies_workflow_versions IS 'readable form: execution_mode IN (1, 2, 3)';
 COMMENT ON CONSTRAINT horsies_workflow_versions_run_limit_shape ON horsies_workflow_versions IS 'readable form: (run_limit_id IS NULL) = (run_limit_scope IS NULL) AND (run_limit_scope IS NULL OR run_limit_scope IN (1, 2, 3))';
+COMMENT ON CONSTRAINT horsies_workflow_versions_run_deadline_shape ON horsies_workflow_versions IS 'readable form: run_deadline_kind IN (1, 2) AND (run_deadline_kind = 1) = (run_deadline_length IS NOT NULL) AND (run_deadline_length IS NULL OR run_deadline_length > interval ''0'')';
 
 -- horsies_run_limits: 1 of 4 CHECKs in form A
 ALTER TABLE horsies_run_limits

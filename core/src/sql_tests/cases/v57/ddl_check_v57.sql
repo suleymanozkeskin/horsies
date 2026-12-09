@@ -114,8 +114,8 @@ CREATE FUNCTION ddl_seed() RETURNS void LANGUAGE sql AS $$
         (7, 0, now(), now(), NULL, NULL, NULL, NULL, 1, 'h', 'p', '\x00') ON CONFLICT DO NOTHING;
     INSERT INTO horsies_workflows VALUES (1, 1, 'ddl.seed.graph'), (2, 2, 'ddl.seed.durable'), (3, 2, 'ddl.seed.limited'),
         (9, 2, 'ddl.seed.v55') ON CONFLICT DO NOTHING;
-    INSERT INTO horsies_workflow_versions VALUES (1, 1, NULL, 1, 50, 100, 2, NULL, NULL),
-        (2, 2, NULL, 1, 50, 100, 2, NULL, NULL) ON CONFLICT DO NOTHING;
+    INSERT INTO horsies_workflow_versions VALUES (1, 1, NULL, NULL, 1, 50, 100, 2, NULL, 2, NULL),
+        (2, 2, NULL, NULL, 1, 50, 100, 2, NULL, 2, NULL) ON CONFLICT DO NOTHING;
     INSERT INTO horsies_retention_classes VALUES (1, 1, 1, 30, 2), (3, 2, 1, 30, 2) ON CONFLICT DO NOTHING;
     INSERT INTO horsies_task_names VALUES (1, 1, 7, NULL, 1, 1, 2, NULL, 'ddl.seed.task') ON CONFLICT DO NOTHING;
     INSERT INTO horsies_schedule_names SELECT k, 'ddl.seed.schedule.' || k
@@ -499,11 +499,24 @@ SELECT ddl_case('D', 'task name (a queued task) without a declared mode', 'REFUS
 SELECT ddl_case('D', 'task name with an unknown mode', 'REFUSE horsies_task_names_mode_known',
     $q$INSERT INTO horsies_task_names VALUES (103, 1, 1, NULL, 1, 1, 4, NULL, 'd.task.bad')$q$);
 SELECT ddl_case('D', 'workflow version with its declared mode (isolated)', 'ACCEPT',
-    $q$INSERT INTO horsies_workflow_versions VALUES (101, 1, NULL, 1, 50, 9, 1, NULL, NULL)$q$);
+    $q$INSERT INTO horsies_workflow_versions VALUES (101, 1, NULL, NULL, 1, 50, 9, 1, NULL, 2, NULL)$q$);
 SELECT ddl_case('D', 'workflow version without a declared mode', 'REFUSE not_null:execution_mode',
-    $q$INSERT INTO horsies_workflow_versions VALUES (102, 1, NULL, 1, 50, 10, NULL, NULL, NULL)$q$);
+    $q$INSERT INTO horsies_workflow_versions VALUES (102, 1, NULL, NULL, 1, 50, 10, NULL, NULL, 2, NULL)$q$);
 SELECT ddl_case('D', 'workflow version with an unknown mode', 'REFUSE horsies_workflow_versions_mode_known',
-    $q$INSERT INTO horsies_workflow_versions VALUES (103, 1, NULL, 1, 50, 11, 0, NULL, NULL)$q$);
+    $q$INSERT INTO horsies_workflow_versions VALUES (103, 1, NULL, NULL, 1, 50, 11, 0, NULL, 2, NULL)$q$);
+-- the run deadline of the definition: a positive length exactly with kind 1 (after a length), none with kind 2
+SELECT ddl_case('D', 'workflow version with a run deadline after a length', 'ACCEPT',
+    $q$INSERT INTO horsies_workflow_versions VALUES (104, 1, interval '1 hour', NULL, 1, 50, 12, 1, NULL, 1, NULL)$q$);
+SELECT ddl_case('D', 'workflow version with run deadline kind 1 and no length', 'REFUSE horsies_workflow_versions_run_deadline_shape',
+    $q$INSERT INTO horsies_workflow_versions VALUES (105, 1, NULL, NULL, 1, 50, 13, 1, NULL, 1, NULL)$q$);
+SELECT ddl_case('D', 'workflow version with no run deadline and a length', 'REFUSE horsies_workflow_versions_run_deadline_shape',
+    $q$INSERT INTO horsies_workflow_versions VALUES (106, 1, interval '1 hour', NULL, 1, 50, 14, 1, NULL, 2, NULL)$q$);
+SELECT ddl_case('D', 'workflow version with a zero run deadline length', 'REFUSE horsies_workflow_versions_run_deadline_shape',
+    $q$INSERT INTO horsies_workflow_versions VALUES (107, 1, interval '0', NULL, 1, 50, 15, 1, NULL, 1, NULL)$q$);
+SELECT ddl_case('D', 'workflow version with an unknown run deadline kind', 'REFUSE horsies_workflow_versions_run_deadline_shape',
+    $q$INSERT INTO horsies_workflow_versions VALUES (108, 1, NULL, NULL, 1, 50, 16, 1, NULL, 3, NULL)$q$);
+SELECT ddl_case('D', 'workflow version without a run deadline kind', 'REFUSE not_null:run_deadline_kind',
+    $q$INSERT INTO horsies_workflow_versions VALUES (109, 1, NULL, NULL, 1, 50, 17, 1, NULL, NULL, NULL)$q$);
 SELECT ddl_case('D', 'wake-up route: declared shared async route of a version', 'ACCEPT',
     $q$INSERT INTO horsies_claim_routes VALUES (101, 101, 1, 2, 2)$q$);
 SELECT ddl_case('D', 'wake-up route: the ISOLATED route of the same version', 'ACCEPT',
@@ -1423,11 +1436,11 @@ SELECT ddl_case('H', 'entry: the code''s stop of a step (cause 6, origin 4)', 'A
 -- (3): the run hooks of a workflow version. Columns: workflow_version_id, workflow_id, wake_up_queue_id,
 -- wake_up_priority, version, execution_mode, run_limit_policy, max_open, hook_task_name_ids, hook_deadlines.
 SELECT ddl_case('H', 'version: 2 run hook targets, in hook index order', 'ACCEPT',
-    $q$INSERT INTO horsies_workflow_versions VALUES (201, 2, NULL, 1, 50, 1, 1, NULL, '{11,12}')$q$);
+    $q$INSERT INTO horsies_workflow_versions VALUES (201, 2, NULL, NULL, 1, 50, 1, 1, NULL, 2, '{11,12}')$q$);
 SELECT ddl_case('H', 'version: no run hook', 'ACCEPT',
-    $q$INSERT INTO horsies_workflow_versions VALUES (202, 2, NULL, 1, 50, 2, 1, NULL, NULL)$q$);
+    $q$INSERT INTO horsies_workflow_versions VALUES (202, 2, NULL, NULL, 1, 50, 2, 1, NULL, 2, NULL)$q$);
 SELECT ddl_case('H', 'version: 9 run hook targets', 'REFUSE horsies_workflow_versions_hooks_shape',
-    $q$INSERT INTO horsies_workflow_versions VALUES (203, 2, NULL, 1, 50, 3, 1, NULL, '{1,2,3,4,5,6,7,8,9}')$q$);
+    $q$INSERT INTO horsies_workflow_versions VALUES (203, 2, NULL, NULL, 1, 50, 3, 1, NULL, 2, '{1,2,3,4,5,6,7,8,9}')$q$);
 -- (7): the written deadline of each hook is stored with its list, element by element
 SELECT ddl_case('H', 'step: a hook target list', 'ACCEPT',
     ddl_step53_sql(1, 3, p_task => true, p_hooks => $x$'{11}'$x$, p_deadlines => 'NULL'));
@@ -1440,7 +1453,7 @@ SELECT ddl_case('H', 'step: a hook deadline list (zero): the column is removed',
 SELECT ddl_case('H', 'step: a NULL element for HookDeadline.NONE: the deadline list is removed', 'REFUSE undefined_column:hook_deadlines',
     ddl_step53_sql(1, 3, p_task => true, p_hooks => $x$'{11,12}'$x$, p_deadlines => $x$'{NULL, 1 hour}'$x$));
 SELECT ddl_case('H', 'version: run hook targets with no deadline list', 'ACCEPT',
-    $q$INSERT INTO horsies_workflow_versions VALUES (204, 2, NULL, 1, 50, 4, 1, NULL, '{11}')$q$);
+    $q$INSERT INTO horsies_workflow_versions VALUES (204, 2, NULL, NULL, 1, 50, 4, 1, NULL, 2, '{11}')$q$);
 SELECT ddl_case('H', 'version: the run hook deadline list is removed', 'REFUSE undefined_column:hook_deadlines',
     $q$INSERT INTO horsies_workflow_versions (workflow_version_id, workflow_id, run_limit_id, wake_up_queue_id,
     wake_up_priority, version, execution_mode, run_limit_scope, hook_target_ids, hook_deadlines)
@@ -1717,11 +1730,11 @@ SELECT ddl_case('I', 'task name: scope 3 is the creating run', 'ACCEPT',
 SELECT ddl_case('I', 'task name: a database step task that names a limit', 'REFUSE horsies_task_names_run_limit_shape',
     $q$INSERT INTO horsies_task_names VALUES (705, 1, 7, 1, NULL, 2, NULL, 1, 'limited.dbstep')$q$);
 SELECT ddl_case('I', 'version: a workflow that names a limit for the whole limit', 'ACCEPT',
-    $q$INSERT INTO horsies_workflow_versions VALUES (301, 3, 1, 1, 50, 1, 1, 1, NULL)$q$);
+    $q$INSERT INTO horsies_workflow_versions VALUES (301, 3, NULL, 1, 1, 50, 1, 1, 1, 2, NULL)$q$);
 SELECT ddl_case('I', 'version: a scope with no limit', 'REFUSE horsies_workflow_versions_run_limit_shape',
-    $q$INSERT INTO horsies_workflow_versions VALUES (302, 3, NULL, 1, 50, 2, 1, 1, NULL)$q$);
+    $q$INSERT INTO horsies_workflow_versions VALUES (302, 3, NULL, NULL, 1, 50, 2, 1, 1, 2, NULL)$q$);
 SELECT ddl_case('I', 'version: scope 3 is the creating run', 'ACCEPT',
-    $q$INSERT INTO horsies_workflow_versions VALUES (303, 3, 1, 1, 50, 3, 1, 3, NULL)$q$);
+    $q$INSERT INTO horsies_workflow_versions VALUES (303, 3, NULL, 1, 1, 50, 3, 1, 3, 2, NULL)$q$);
 SELECT ddl_case('I', 'version: the refuse-only workflow run limit is removed: no column run_limit_policy', 'REFUSE undefined_column:run_limit_policy',
     $q$INSERT INTO horsies_workflow_versions (run_limit_policy) VALUES (2)$q$);
 SELECT ddl_case('I', 'version: no column max_open (the count is in horsies_run_limits)', 'REFUSE undefined_column:max_open',
@@ -1963,7 +1976,7 @@ SELECT ddl_case('I', 'hook target: the same target twice (the identity, NULLS NO
 SELECT ddl_case('I', 'step: a hook list on a send step (kinds 1 to 4 only)', 'REFUSE horsies_workflow_run_steps_hooks_shape',
     ddl_step53_sql(18, 4, p_task => true, p_hooks => $x$'{11}'$x$));
 SELECT ddl_case('I', 'version: 8 run hook targets (HOOKS_PER_SUBJECT_MAXIMUM 8 here)', 'ACCEPT',
-    $q$INSERT INTO horsies_workflow_versions VALUES (304, 3, NULL, 1, 50, 4, 1, NULL, '{11,12,13,11,12,13,11,12}')$q$);
+    $q$INSERT INTO horsies_workflow_versions VALUES (304, 3, NULL, NULL, 1, 50, 4, 1, NULL, 2, '{11,12,13,11,12,13,11,12}')$q$);
 
 -- (24): workflow run origins 4, 5, 6 with their lineage; the due time; the workflow run rerun command
 SELECT ddl_case('I', 'run: a rerun (origin 4) with its source and its chain root', 'ACCEPT',
@@ -2228,9 +2241,9 @@ SELECT ddl_case('J', 'task name: scope 4 (unknown)', 'REFUSE horsies_task_names_
 SELECT ddl_case('J', 'task name: scope 3 on a database step task', 'REFUSE horsies_task_names_run_limit_shape',
     $q$INSERT INTO horsies_task_names VALUES (803, 1, 7, 1, NULL, 2, NULL, 3, 'v55.limited.dbstep')$q$);
 SELECT ddl_case('J', 'version: scope 3 (the creating run)', 'ACCEPT',
-    $q$INSERT INTO horsies_workflow_versions VALUES (901, 9, 1, 1, 50, 1, 1, 3, NULL)$q$);
+    $q$INSERT INTO horsies_workflow_versions VALUES (901, 9, NULL, 1, 1, 50, 1, 1, 3, 2, NULL)$q$);
 SELECT ddl_case('J', 'version: scope 4 (unknown)', 'REFUSE horsies_workflow_versions_run_limit_shape',
-    $q$INSERT INTO horsies_workflow_versions VALUES (902, 9, 1, 1, 50, 2, 1, 4, NULL)$q$);
+    $q$INSERT INTO horsies_workflow_versions VALUES (902, 9, NULL, 1, 1, 50, 2, 1, 4, 2, NULL)$q$);
 SELECT ddl_case('J', 'wait edge: creates and waits for a task', 'ACCEPT',
     $q$INSERT INTO horsies_workflow_version_waits VALUES (901, 801, 1, 1, NULL)$q$);
 SELECT ddl_case('J', 'wait edge: creates and waits for a child of a workflow', 'ACCEPT',
@@ -2957,15 +2970,15 @@ SELECT ddl_case('L', 'L2 run limit: no when_full', 'REFUSE not_null:when_full',
 
 -- L3 the workflow versions of part L (registry foreign keys: workflow, run limit, queue)
 SELECT ddl_case('L', 'L3 version 9001 of workflow 9001', 'ACCEPT',
-    $q$INSERT INTO horsies_workflow_versions VALUES (9001, 9001, NULL, 9001, 50, 1, 2, NULL, NULL)$q$);
+    $q$INSERT INTO horsies_workflow_versions VALUES (9001, 9001, NULL, NULL, 9001, 50, 1, 2, NULL, 2, NULL)$q$);
 SELECT ddl_case('L', 'L3 version 9002 of workflow 9002 (a graph)', 'ACCEPT',
-    $q$INSERT INTO horsies_workflow_versions VALUES (9002, 9002, 9002, 9001, 50, 1, 2, 1, NULL)$q$);
+    $q$INSERT INTO horsies_workflow_versions VALUES (9002, 9002, NULL, 9002, 9001, 50, 1, 2, 1, 2, NULL)$q$);
 SELECT ddl_case('L', 'L3 FK version: an unknown workflow', 'REFUSE horsies_workflow_versions_workflow_fkey',
-    $q$INSERT INTO horsies_workflow_versions VALUES (9003, 9999, NULL, 9001, 50, 1, 2, NULL, NULL)$q$);
+    $q$INSERT INTO horsies_workflow_versions VALUES (9003, 9999, NULL, NULL, 9001, 50, 1, 2, NULL, 2, NULL)$q$);
 SELECT ddl_case('L', 'L3 FK version: an unknown run limit', 'REFUSE horsies_workflow_versions_run_limit_fkey',
-    $q$INSERT INTO horsies_workflow_versions VALUES (9004, 9001, 9999, 9001, 50, 2, 2, 1, NULL)$q$);
+    $q$INSERT INTO horsies_workflow_versions VALUES (9004, 9001, NULL, 9999, 9001, 50, 2, 2, 1, 2, NULL)$q$);
 SELECT ddl_case('L', 'L3 FK version: an unknown wake-up queue', 'REFUSE horsies_workflow_versions_queue_fkey',
-    $q$INSERT INTO horsies_workflow_versions VALUES (9005, 9001, NULL, 9999, 50, 3, 2, NULL, NULL)$q$);
+    $q$INSERT INTO horsies_workflow_versions VALUES (9005, 9001, NULL, NULL, 9999, 50, 3, 2, NULL, 2, NULL)$q$);
 
 -- L4 the other registry foreign keys: one refused row per key, with every other reference valid
 SELECT ddl_case('L', 'L4 FK task name: unknown options', 'REFUSE horsies_task_names_options_fkey',
@@ -3423,7 +3436,7 @@ SELECT ddl_case('L', 'L19 workflow 9201', 'ACCEPT', $q$INSERT INTO horsies_workf
 SELECT ddl_case('L', 'L19 workflow 9202 (the parent)', 'ACCEPT', $q$INSERT INTO horsies_workflows VALUES (9202, 2, 'l.cycle.parent')$q$);
 SELECT ddl_case('L', 'L19 workflow 9203 (the child)', 'ACCEPT', $q$INSERT INTO horsies_workflows VALUES (9203, 2, 'l.cycle.child')$q$);
 SELECT ddl_case('L', 'L19 version 9201: version 1 of workflow 9201, limit 9201, scope 1', 'ACCEPT',
-    $q$INSERT INTO horsies_workflow_versions VALUES (9201, 9201, 9201, 9001, 50, 1, 2, 1, NULL)$q$);
+    $q$INSERT INTO horsies_workflow_versions VALUES (9201, 9201, NULL, 9201, 9001, 50, 1, 2, 1, 2, NULL)$q$);
 SELECT ddl_case('L', 'L19 wait edge: version 9201 waits for the end of a run of its own workflow (kind 2)', 'ACCEPT',
     $q$INSERT INTO horsies_workflow_version_waits VALUES (9201, 9201, 2, 2, NULL)$q$);
 SELECT ddl_case('L', 'L19 the newest version 9201 is a source: the cycle l.cycle.own -> l.cycle.own', 'ACCEPT',
@@ -3433,7 +3446,7 @@ SELECT ddl_case('L', 'L19 the newest version 9201 is a source: the cycle l.cycle
         END IF;
     END $d$$q$);
 SELECT ddl_case('L', 'L19 version 9202: version 2 of workflow 9201, no limit, no edges', 'ACCEPT',
-    $q$INSERT INTO horsies_workflow_versions VALUES (9202, 9201, NULL, 9001, 50, 2, 2, NULL, NULL)$q$);
+    $q$INSERT INTO horsies_workflow_versions VALUES (9202, 9201, NULL, NULL, 9001, 50, 2, 2, NULL, 2, NULL)$q$);
 SELECT ddl_case('L', 'L19 version 9201 is not the newest and no worker serves it: not a source, no cycle', 'ACCEPT',
     $q$DO $d$ BEGIN
         IF position('l.cycle.own -> l.cycle.own' IN coalesce(horsies_limit_wait_cycle(), '')) > 0 THEN
@@ -3456,11 +3469,11 @@ SELECT ddl_case('L', 'L19 the reap of the worker deletes its served version: no 
         END IF;
     END $d$$q$);
 SELECT ddl_case('L', 'L19 version 9203: version 1 of workflow 9203 (the child), limit 9202, scope 1', 'ACCEPT',
-    $q$INSERT INTO horsies_workflow_versions VALUES (9203, 9203, 9202, 9001, 50, 1, 2, 1, NULL)$q$);
+    $q$INSERT INTO horsies_workflow_versions VALUES (9203, 9203, NULL, 9202, 9001, 50, 1, 2, 1, 2, NULL)$q$);
 SELECT ddl_case('L', 'L19 version 9204: version 2 of workflow 9203 (the child), no limit', 'ACCEPT',
-    $q$INSERT INTO horsies_workflow_versions VALUES (9204, 9203, NULL, 9001, 50, 2, 2, NULL, NULL)$q$);
+    $q$INSERT INTO horsies_workflow_versions VALUES (9204, 9203, NULL, NULL, 9001, 50, 2, 2, NULL, 2, NULL)$q$);
 SELECT ddl_case('L', 'L19 version 9205: version 1 of workflow 9202 (the parent), limit 9202, scope 1', 'ACCEPT',
-    $q$INSERT INTO horsies_workflow_versions VALUES (9205, 9202, 9202, 9001, 50, 1, 2, 1, NULL)$q$);
+    $q$INSERT INTO horsies_workflow_versions VALUES (9205, 9202, NULL, 9202, 9001, 50, 1, 2, 1, 2, NULL)$q$);
 SELECT ddl_case('L', 'L19 wait edge: version 9205 creates child runs of workflow 9203 from version 2 (kind 1, lowest 2)', 'ACCEPT',
     $q$INSERT INTO horsies_workflow_version_waits VALUES (9205, 9203, 1, 2, 2)$q$);
 SELECT ddl_case('L', 'L19 a kind 1 edge with lowest target version 2 does not reach version 1 of the target: no cycle', 'ACCEPT',
@@ -3470,7 +3483,7 @@ SELECT ddl_case('L', 'L19 a kind 1 edge with lowest target version 2 does not re
         END IF;
     END $d$$q$);
 SELECT ddl_case('L', 'L19 version 9206: version 2 of workflow 9202 (the parent), limit 9202, scope 1', 'ACCEPT',
-    $q$INSERT INTO horsies_workflow_versions VALUES (9206, 9202, 9202, 9001, 50, 2, 2, 1, NULL)$q$);
+    $q$INSERT INTO horsies_workflow_versions VALUES (9206, 9202, NULL, 9202, 9001, 50, 2, 2, 1, 2, NULL)$q$);
 SELECT ddl_case('L', 'L19 wait edge: version 9206 creates child runs of workflow 9203 from version 1 (kind 1, lowest 1)', 'ACCEPT',
     $q$INSERT INTO horsies_workflow_version_waits VALUES (9206, 9203, 1, 2, 1)$q$);
 SELECT ddl_case('L', 'L19 a kind 1 edge with lowest target version 1 reaches version 1 of the target (scope 1, not tree-safe): the cycle l.cycle.lowest -> l.cycle.lowest', 'ACCEPT',

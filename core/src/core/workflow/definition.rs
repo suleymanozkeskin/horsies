@@ -7,7 +7,7 @@ use std::time::Duration;
 use crate::broker::registries::{
     ExecutionMode, HookTargetSpec, RetentionClassDeclaration, RetentionFamily, RetentionKind,
     RunLimitBinding, SignalDeclaration, WaitTarget, WorkflowDeclaration, WorkflowForm,
-    WorkflowVersionDeclaration, RESERVED_END_REQUEST_SIGNAL,
+    WorkflowRunDeadline, WorkflowVersionDeclaration, RESERVED_END_REQUEST_SIGNAL,
 };
 use crate::catalog::{GraphBuildStage, InvalidCallCode};
 use crate::core::defaults::{
@@ -188,6 +188,8 @@ pub struct WorkflowDefinitionDecl {
     pub wake_up_priority: i16,
     pub retention: RetentionClassDeclaration,
     pub run_limit: Option<RunLimitBinding>,
+    /// The run deadline of the definition (required; no default).
+    pub run_deadline: WorkflowRunDeadline,
     pub wake_up_policy: WorkflowWakeUpPolicy,
     /// Durable function segment step ceiling (`1..=10,000`, default `1,000`);
     /// must be `None` for graph workflows.
@@ -214,6 +216,7 @@ impl WorkflowDefinitionDecl {
         execution_mode: ExecutionMode,
         wake_up_queue: impl Into<String>,
         retention: RetentionClassDeclaration,
+        run_deadline: WorkflowRunDeadline,
     ) -> Self {
         Self {
             name: name.into(),
@@ -224,6 +227,7 @@ impl WorkflowDefinitionDecl {
             wake_up_priority: 50,
             retention,
             run_limit: None,
+            run_deadline,
             wake_up_policy: WorkflowWakeUpPolicy::default(),
             max_steps_per_segment: None,
             end_hooks: Vec::new(),
@@ -242,6 +246,7 @@ impl WorkflowDefinitionDecl {
         execution_mode: ExecutionMode,
         wake_up_queue: impl Into<String>,
         retention: RetentionClassDeclaration,
+        run_deadline: WorkflowRunDeadline,
     ) -> Self {
         Self {
             name: name.into(),
@@ -252,6 +257,7 @@ impl WorkflowDefinitionDecl {
             wake_up_priority: 50,
             retention,
             run_limit: None,
+            run_deadline,
             wake_up_policy: WorkflowWakeUpPolicy::default(),
             max_steps_per_segment: Some(DEFAULT_MAX_STEPS_PER_SEGMENT),
             end_hooks: Vec::new(),
@@ -401,6 +407,7 @@ impl WorkflowDefinitionDecl {
             wake_up_priority: self.wake_up_priority,
             execution_mode: self.execution_mode,
             run_limit: self.run_limit.clone(),
+            run_deadline: self.run_deadline,
             run_hooks: self.end_hooks.clone(),
             step_definitions: self.step_definitions.clone(),
             observed_definitions: self.observed_definitions.clone(),
@@ -539,6 +546,7 @@ mod tests {
             ExecutionMode::SharedAsync,
             "default",
             workflow_retention(),
+            crate::broker::registries::WorkflowRunDeadline::NoDeadline,
         );
         assert_eq!(
             graph.initial_build_stage(),
@@ -565,6 +573,7 @@ mod tests {
             ExecutionMode::SharedAsync,
             "default",
             workflow_retention(),
+            crate::broker::registries::WorkflowRunDeadline::NoDeadline,
         );
         assert_eq!(durable.initial_build_stage(), None);
         durable.signal_names.push(SignalDeclaration {

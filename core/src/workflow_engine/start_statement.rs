@@ -43,6 +43,7 @@ use crate::broker::error::BrokerError;
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
 use crate::broker::registries::WorkflowForm;
+use crate::broker::registries::WorkflowRunDeadline;
 use crate::broker::run_limits::{arrive_due_state7_for_key, arrive_due_state7_wake_ups_for_key};
 use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
 use crate::core::defaults::{
@@ -107,7 +108,9 @@ static LOAD_WORKFLOW_VERSIONS: TypedStatement = TypedStatement::new(
          wv.run_limit_id, \
          wv.run_limit_scope, \
          l.name AS run_limit_name, \
-         r.route_id \
+         r.route_id, \
+         wv.run_deadline_kind, \
+         (EXTRACT(EPOCH FROM wv.run_deadline_length) * 1000000)::int8 AS run_deadline_micros \
      FROM horsies_workflows w \
      JOIN horsies_workflow_versions wv ON wv.workflow_id = w.workflow_id \
      LEFT JOIN horsies_run_limits l ON l.run_limit_id = wv.run_limit_id \
@@ -692,13 +695,39 @@ struct RegisteredVersionMeta {
     run_limit_scope: Option<i16>,
     run_limit_name: Option<String>,
     route_id: Option<i32>,
+    run_deadline: WorkflowRunDeadline,
 }
 
 struct ResolvedTiming {
     started_at: DateTime<Utc>,
     due_at: DateTime<Utc>,
     is_delayed: bool,
-    deadline: Option<DateTime<Utc>>,
+    deadline: TimingDeadline,
+}
+
+/// The deadline of a start item before its version is known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TimingDeadline {
+    /// The item names its deadline.
+    At(DateTime<Utc>),
+    /// The run takes its version's run deadline after its due time.
+    OfVersion,
+}
+
+/// The deadline of a started run: the version's run deadline after the due
+/// time, or the earlier of it and the start's own (a start can only make the
+/// deadline earlier).
+fn run_deadline_of(
+    start: TimingDeadline,
+    version: WorkflowRunDeadline,
+    due_at: DateTime<Utc>,
+) -> Option<DateTime<Utc>> {
+    let of_version = version.instant_after(due_at);
+    match (start, of_version) {
+        (TimingDeadline::OfVersion, _) => of_version,
+        (TimingDeadline::At(instant), None) => Some(instant),
+        (TimingDeadline::At(instant), Some(version_instant)) => Some(instant.min(version_instant)),
+    }
 }
 
 struct ResolvedWorkflowItem {
@@ -951,8 +980,8 @@ pub(crate) async fn apply_start_items_with_lineage_on_tx(
         let is_delayed = due_at > db_now;
 
         let resolved_deadline = match item.deadline {
-            None => None,
-            Some(WorkflowStartDeadline::At(instant)) => {
+            WorkflowStartDeadline::OfVersion => TimingDeadline::OfVersion,
+            WorkflowStartDeadline::At(instant) => {
                 if instant <= due_at {
                     return Err(StartWorkflowError::DeadlineNotAfterDueTime {
                         item_index: idx,
@@ -960,9 +989,9 @@ pub(crate) async fn apply_start_items_with_lineage_on_tx(
                         deadline: instant,
                     });
                 }
-                Some(instant)
+                TimingDeadline::At(instant)
             }
-            Some(WorkflowStartDeadline::AfterDue(duration)) => {
+            WorkflowStartDeadline::AfterDue(duration) => {
                 if duration.is_zero() {
                     return Err(StartWorkflowError::DeadlineNotAfterDueTime {
                         item_index: idx,
@@ -982,7 +1011,7 @@ pub(crate) async fn apply_start_items_with_lineage_on_tx(
                         deadline: instant,
                     });
                 }
-                Some(instant)
+                TimingDeadline::At(instant)
             }
         };
 
@@ -1132,8 +1161,18 @@ pub(crate) async fn apply_start_items_with_lineage_on_tx(
             column(row, &LOAD_WORKFLOW_VERSIONS, "run_limit_name").map_err(BrokerError::from)?;
         let route_id: Option<i32> =
             column(row, &LOAD_WORKFLOW_VERSIONS, "route_id").map_err(BrokerError::from)?;
+        let run_deadline_kind: i16 =
+            column(row, &LOAD_WORKFLOW_VERSIONS, "run_deadline_kind").map_err(BrokerError::from)?;
+        let run_deadline_micros: Option<i64> =
+            column(row, &LOAD_WORKFLOW_VERSIONS, "run_deadline_micros")
+                .map_err(BrokerError::from)?;
+        let run_deadline = WorkflowRunDeadline::from_stored(run_deadline_kind, run_deadline_micros)
+            .unwrap_or_else(|cause| {
+                panic!("workflow version {workflow_version_id}: {cause}, outside its CHECK")
+            });
 
         let meta = RegisteredVersionMeta {
+            run_deadline,
             workflow_version_id,
             version,
             form,
@@ -1201,7 +1240,7 @@ pub(crate) async fn apply_start_items_with_lineage_on_tx(
             started_at: timing.started_at,
             due_at: timing.due_at,
             is_delayed: timing.is_delayed,
-            deadline: timing.deadline,
+            deadline: run_deadline_of(timing.deadline, meta.run_deadline, timing.due_at),
             workflow_version_id: meta.workflow_version_id,
             version: meta.version,
             form: meta.form,

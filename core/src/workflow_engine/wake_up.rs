@@ -1876,6 +1876,7 @@ mod tests {
                     wake_up_priority: 25,
                     execution_mode: ExecutionMode::SharedAsync,
                     run_limit: None,
+                    run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
                     run_hooks: vec![],
                     step_definitions: vec![],
                     observed_definitions: vec![],
@@ -1888,6 +1889,7 @@ mod tests {
                     wake_up_priority: 30,
                     execution_mode: ExecutionMode::SharedAsync,
                     run_limit: None,
+                    run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
                     run_hooks: vec![],
                     step_definitions: vec![],
                     observed_definitions: vec![],
@@ -1900,6 +1902,7 @@ mod tests {
                     wake_up_priority: 40,
                     execution_mode: ExecutionMode::SharedAsync,
                     run_limit: None,
+                    run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
                     run_hooks: vec![],
                     step_definitions: vec![],
                     observed_definitions: vec![],
@@ -1915,6 +1918,7 @@ mod tests {
                         limit_name: "wu.wait_one".to_owned(),
                         scope: RunLimitScope::WholeLimit,
                     }),
+                    run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
                     run_hooks: vec![],
                     step_definitions: vec![],
                     observed_definitions: vec![],
@@ -2002,7 +2006,7 @@ mod tests {
         let mut item =
             WorkflowStartItem::new(name, Some(1), fx.period_class_id, b"{\"k\":1}".to_vec());
         if let Some(d) = deadline {
-            item.deadline = Some(WorkflowStartDeadline::AfterDue(d));
+            item.deadline = WorkflowStartDeadline::AfterDue(d);
         }
         if let Some(d) = delay {
             item.due = WorkflowStartDue::AfterDelay(d);

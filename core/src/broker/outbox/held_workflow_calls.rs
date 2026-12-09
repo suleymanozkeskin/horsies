@@ -907,7 +907,7 @@ mod pure_tests {
             encoded_input: b"{}".to_vec(),
             started_at: DateTime::<Utc>::UNIX_EPOCH,
             due: crate::workflow_engine::start::WorkflowStartDue::Immediate,
-            deadline: None,
+            deadline: crate::workflow_engine::start::WorkflowStartDeadline::OfVersion,
             once: None,
             declared_run_limit: None,
             trace: None,

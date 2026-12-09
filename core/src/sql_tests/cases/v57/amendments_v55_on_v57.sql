@@ -57,7 +57,8 @@ INSERT INTO horsies_task_names (task_name_id, options_id, registered_by, run_lim
 $f$;
 CREATE FUNCTION r_version(p_id int, p_workflow int, p_limit int, p_scope int) RETURNS void LANGUAGE sql AS $f$
 INSERT INTO horsies_workflow_versions (workflow_version_id, workflow_id, run_limit_id, wake_up_queue_id, wake_up_priority,
-    version, execution_mode, run_limit_scope, hook_target_ids) VALUES (p_id, p_workflow, p_limit, 2, 50, 1, 1, p_scope, NULL);
+    version, execution_mode, run_limit_scope, hook_target_ids, run_deadline_kind)
+    VALUES (p_id, p_workflow, p_limit, 2, 50, 1, 1, p_scope, NULL, 2);
 $f$;
 -- a kind 1 edge to a workflow names lowest_target_version: the newest version of the target at the
 -- registration of the edge's version (1 when the target has no version); every other edge names NULL

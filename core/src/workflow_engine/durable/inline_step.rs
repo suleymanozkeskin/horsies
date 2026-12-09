@@ -20,6 +20,7 @@
 //! - Subsequent wake-ups replay the stored `horsies_workflow_run_step_outcomes`
 //!   verbatim without re-running the closure.
 
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::time::{Duration, Instant};
 
@@ -36,6 +37,7 @@ use crate::broker::error::BrokerError;
 use crate::broker::terminalization::{
     end_direct_step_task_in_tx, DirectStepTaskEnd, EndTaskRunItemOutcome, EndTaskRunRetry,
 };
+use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{AttemptEndedBy, BuiltInCode, QuarantineReason, RunEndKind, SeatEndCode};
 use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
 use crate::core::value_codec::{
@@ -48,11 +50,14 @@ use crate::worker::executor::protocol::WakeUpPhase;
 use crate::worker::executor::wake_up_host::WakeUpPhaseTracker;
 use crate::workflow_engine::args_merge::encode_step_error_envelope;
 use crate::workflow_engine::durable::replay::RecordedStepRow;
+use crate::workflow_engine::durable::step_hooks::read_step_hook_plan_in;
 use crate::workflow_engine::durable::{
     lookup_error_code_id_in, DurableBodyError, DurableStepKind, DurableStepMetadata,
     DurableStepState,
 };
 use crate::workflow_engine::graph_runtime::mint_step_task_run_id;
+use crate::workflow_engine::hooks::model::DeclaredEndHooks;
+use crate::workflow_engine::hooks::steps::StepHookPlan;
 
 static LOCK_WORKFLOW_RUN_EXCL: TypedStatement = TypedStatement::new(
     "durable_inline_lock_workflow_run_excl",
@@ -170,6 +175,8 @@ pub struct InlineStepRequest {
     pub plain_input: Vec<u8>,
     pub input_digest: Uuid,
     pub config: InlineStepConfig,
+    /// The step's end hooks, written with the step row at its first attempt.
+    pub end_hooks: DeclaredEndHooks,
 }
 
 /// Failure returned by an inline step body closure.
@@ -769,12 +776,12 @@ async fn begin_inline_attempt_tx(
                      workflow_run_id, task_run_id, input_digest, \
                      started_at, inline_attempt_claimed_at, inline_attempt_began_at, \
                      inline_attempt_claim_generation, step_seq, segment, \
-                     kind, state, retention_class_id, static_input \
+                     kind, state, retention_class_id, static_input, hook_target_ids \
                  ) VALUES ( \
                      $1, $2, $3, \
                      $4, $5, $4, \
                      $6, $7, $8, \
-                     2::smallint, 3::smallint, $9, $10 \
+                     2::smallint, 3::smallint, $9, $10, $11 \
                  )"
             );
             execute_unnamed_in(
@@ -793,6 +800,7 @@ async fn begin_inline_attempt_tx(
                     ParameterType::Int4,
                     ParameterType::Int2,
                     ParameterType::Bytea,
+                    ParameterType::Int4Array,
                 ],
                 &[
                     &req.workflow_run_id,
@@ -805,6 +813,7 @@ async fn begin_inline_attempt_tx(
                     &req.segment,
                     &req.retention_class_id,
                     &meta_bytes,
+                    &req.end_hooks.stored_ids(),
                 ],
                 deadline,
             )
@@ -941,6 +950,7 @@ async fn finish_inline_success_tx(
         {
             return Ok(InlineStepOutcome::LostClaim);
         }
+        let hooks = lock_inline_step_hooks_in(&mut tx, log, steps_leaf, req, deadline).await?;
 
         let end_res = end_direct_step_task_in_tx(
             &mut tx,
@@ -1062,6 +1072,9 @@ async fn finish_inline_success_tx(
             deadline,
         )
         .await?;
+        let _reports = hooks
+            .start_for_ended_in(&mut tx, log, &[req.step_seq], ended_at, deadline)
+            .await?;
 
         Ok(InlineStepOutcome::Succeeded {
             step_seq: req.step_seq,
@@ -1170,6 +1183,7 @@ async fn finish_inline_failure_tx(
         {
             return Ok(InlineStepOutcome::LostClaim);
         }
+        let hooks = lock_inline_step_hooks_in(&mut tx, log, steps_leaf, req, deadline).await?;
 
         let retry_cfg = if will_retry && attempt < max_attempts {
             Some(EndTaskRunRetry {
@@ -1363,6 +1377,9 @@ async fn finish_inline_failure_tx(
             deadline,
         )
         .await?;
+        let _reports = hooks
+            .start_for_ended_in(&mut tx, log, &[req.step_seq], ended_at, deadline)
+            .await?;
 
         if stopped_by_wake_up_limit {
             Ok(InlineStepOutcome::StoppedByWakeUpTimeLimit {
@@ -1749,6 +1766,26 @@ pub(crate) async fn reconcile_lost_inline_steps_in_tx(
     }
 
     Ok(report)
+}
+
+/// Reads the hook list of the inline step from its row and takes the limit
+/// key locks of its targets, before the end's first in-flight write. A step
+/// with no hook gives an empty plan.
+async fn lock_inline_step_hooks_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    steps_leaf: &str,
+    req: &InlineStepRequest,
+    deadline: WorkDeadline,
+) -> Result<StepHookPlan, BrokerError> {
+    let run = WorkflowRunLocation {
+        workflow_run_id: req.workflow_run_id,
+        retention_class_id: req.retention_class_id,
+    };
+    let step = BTreeSet::from([req.step_seq]);
+    let plan = read_step_hook_plan_in(tx, log, steps_leaf, run, &step, deadline).await?;
+    plan.lock_limit_keys_in(tx, log, deadline).await?;
+    Ok(plan)
 }
 
 fn get_col<T>(

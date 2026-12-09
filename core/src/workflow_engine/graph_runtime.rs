@@ -30,7 +30,7 @@ use crate::broker::core_rows::{
     column, first_row, query_in, query_on, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
-use crate::broker::registries::RESERVED_END_REQUEST_SIGNAL;
+use crate::broker::registries::{HookTargetSpec, RESERVED_END_REQUEST_SIGNAL};
 use crate::catalog::{QuarantineReason, WorkflowOrigin};
 use crate::core::defaults::{
     GRAPH_NODE_COUNT_MAXIMUM, LOCK_NS_SHAPE, MAX_ATTEMPTS_MAX, MAX_ATTEMPTS_MIN,
@@ -40,6 +40,8 @@ use crate::core::history::identity::uuid7::{try_mint_engine_v8_id, uuid_time_bir
 use crate::core::workflow::definition::{MAX_WAKE_UP_PRIORITY, MIN_WAKE_UP_PRIORITY};
 use crate::db::{ParameterType, PooledConnection, Transaction, TypedStatement, WorkDeadline};
 use crate::workflow_engine::args_merge::{static_json_object_keys, NodeInputBinding};
+use crate::workflow_engine::hooks::model::DeclaredEndHooks;
+use crate::workflow_engine::hooks::target_ids::check_end_hook_declaration;
 
 /// Maximum UTF-8 byte length of a graph node ID.
 pub const GRAPH_NODE_ID_MAX_BYTES: usize = 255;
@@ -302,8 +304,11 @@ pub struct GraphTaskNodeSpec {
     pub input_bindings: Vec<NodeInputBinding>,
     /// Optional published value name updated atomically when this step succeeds.
     pub publish_as: Option<String>,
-    /// Optional end hook target IDs (`horsies_hook_targets.hook_target_id`).
-    pub end_hooks: Vec<i32>,
+    /// The node's end hooks (0 to `HOOKS_PER_SUBJECT_MAXIMUM` targets). The
+    /// build writes their target ids into the shape ([`ShapeNodeMeta`]); the
+    /// stored node kind does not hold them.
+    #[serde(skip)]
+    pub end_hooks: Vec<HookTargetSpec>,
     /// Optional run-limit input field name (forbidden to reference another node).
     pub run_limit_key_field: Option<String>,
     /// Optional resolved run-limit key text (for `InputField` scope limits).
@@ -343,8 +348,11 @@ pub struct GraphChildNodeSpec {
     pub input_bindings: Vec<NodeInputBinding>,
     /// Optional published value name updated atomically when this child succeeds.
     pub publish_as: Option<String>,
-    /// Optional end hook target IDs.
-    pub end_hooks: Vec<i32>,
+    /// The node's end hooks (0 to `HOOKS_PER_SUBJECT_MAXIMUM` targets). The
+    /// build writes their target ids into the shape ([`ShapeNodeMeta`]); the
+    /// stored node kind does not hold them.
+    #[serde(skip)]
+    pub end_hooks: Vec<HookTargetSpec>,
     pub when_parent_ends: ChildAtParentEnd,
     /// Optional run-limit input field name (forbidden to reference another node).
     pub run_limit_key_field: Option<String>,
@@ -444,8 +452,8 @@ impl GraphNodeKind {
         }
     }
 
-    /// The end hook target ids of the node (none for a node with no work).
-    pub fn end_hooks(&self) -> &[i32] {
+    /// The end hooks that the node declares (none for a node with no work).
+    pub fn end_hooks(&self) -> &[HookTargetSpec] {
         match self {
             Self::Task(spec) => &spec.end_hooks,
             Self::ChildWorkflow(spec) => &spec.end_hooks,
@@ -861,16 +869,10 @@ impl GraphValidationProblem {
 
 /// Validates a built [`GraphBlueprint`] against all 0.9.0 structural, typing,
 /// join, dataflow, timer, and end-rule invariants.
-/// A node's end hook list: none, or 1 to `HOOKS_PER_SUBJECT_MAXIMUM` ids.
-fn validate_node_end_hooks(ids: &[i32]) -> Result<(), String> {
-    let targets = ids
-        .iter()
-        .map(|id| crate::workflow_engine::hooks::HookTargetId::new(*id))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|cause| cause.to_string())?;
-    crate::workflow_engine::hooks::DeclaredEndHooks::from_targets(targets)
-        .map(|_declared| ())
-        .map_err(|cause| cause.to_string())
+/// A node's end hook list: 0 to `HOOKS_PER_SUBJECT_MAXIMUM` hooks, each task
+/// target with a deadline that can be stored.
+fn validate_node_end_hooks(declared: &[HookTargetSpec]) -> Result<(), String> {
+    check_end_hook_declaration(declared).map_err(|cause| cause.to_string())
 }
 
 pub fn validate_graph_blueprint(bp: &GraphBlueprint) -> Result<(), Vec<GraphValidationProblem>> {
@@ -1396,6 +1398,9 @@ pub struct ShapeNodeMeta {
     pub kind: GraphNodeKind,
     pub dependencies: Vec<GraphEdge>,
     pub join_rule: GraphJoinRule,
+    /// The node's end hooks as registered target ids, in hook index order
+    /// (empty: no hook).
+    pub hook_target_ids: Vec<i32>,
 }
 
 /// Outgoing adjacency edge persisted in `horsies_graph_shapes.edges`.
@@ -1419,7 +1424,12 @@ pub struct EncodedGraphShape {
 
 /// Encodes a validated [`GraphBlueprint`] into canonical `horsies_graph_shapes`
 /// byte columns and computes its deterministic 128-bit `shape_digest`.
-pub fn encode_graph_shape(bp: &GraphBlueprint) -> Result<EncodedGraphShape, BrokerError> {
+/// `node_hooks` holds the registered hook list of each node that declares end
+/// hooks, by step number.
+pub fn encode_graph_shape(
+    bp: &GraphBlueprint,
+    node_hooks: &BTreeMap<i32, DeclaredEndHooks>,
+) -> Result<EncodedGraphShape, BrokerError> {
     let node_count = i16::try_from(bp.nodes.len()).map_err(|_| {
         BrokerError::HistoryReadContract(format!(
             "graph node count {} exceeds smallint range",
@@ -1447,12 +1457,17 @@ pub fn encode_graph_shape(bp: &GraphBlueprint) -> Result<EncodedGraphShape, Brok
             GraphNodeKind::SignalWait(spec) => GraphNodeKind::SignalWait(spec.clone()),
             GraphNodeKind::Join => GraphNodeKind::Join,
         };
+        let hook_target_ids = node_hooks
+            .get(&node.step_seq)
+            .and_then(DeclaredEndHooks::stored_ids)
+            .unwrap_or_default();
         shape_nodes.push(ShapeNodeMeta {
             step_seq: node.step_seq,
             node_id: node.node_id.clone(),
             kind: sanitized_kind,
             dependencies: node.dependencies.clone(),
             join_rule: node.join_rule,
+            hook_target_ids,
         });
         for edge in &node.dependencies {
             edge_tuples.push(ShapeEdgeTuple {
@@ -2024,8 +2039,8 @@ mod tests {
             t.static_input = Some(encode_plain_json_bytes(r#"{"x":999}"#));
         }
         // Per-run static inputs do NOT affect shared shape digest!
-        let enc_a = encode_graph_shape(&built[0]).unwrap();
-        let enc_b = encode_graph_shape(&bp_other_static).unwrap();
+        let enc_a = encode_graph_shape(&built[0], &BTreeMap::new()).unwrap();
+        let enc_b = encode_graph_shape(&bp_other_static, &BTreeMap::new()).unwrap();
         assert_eq!(enc_a.shape_digest, enc_b.shape_digest);
     }
 }

@@ -112,8 +112,9 @@ VALUES (1, 1, 1, NULL, 1, 1, 1, NULL, 'bench.task'), (2, 1, 1, NULL, 1, 1, 2, NU
     (3, 1, 1, NULL, 1, 1, 2, NULL, 'bench.join');
 INSERT INTO horsies_workflows VALUES (1, 1, 'bench.graph'), (2, 2, 'bench.durable');
 INSERT INTO horsies_workflow_versions (workflow_version_id, workflow_id, run_limit_id, wake_up_queue_id,
-    wake_up_priority, version, execution_mode, run_limit_scope, hook_target_ids)
-VALUES (1, 1, NULL, 2, 50, 1, 2, NULL, NULL), (2, 2, NULL, 2, 50, 1, 2, NULL, NULL);
+    wake_up_priority, version, execution_mode, run_limit_scope, hook_target_ids,
+    run_deadline_kind)
+VALUES (1, 1, NULL, 2, 50, 1, 2, NULL, NULL, 2), (2, 2, NULL, 2, 50, 1, 2, NULL, NULL, 2);
 -- attempt routes (queue 1, isolated) and (queue 1, shared async); per workflow version a declared wake-up route
 -- (shared async) and its ISOLATED wake-up route
 INSERT INTO horsies_claim_routes VALUES (1, NULL, 1, 1, 1), (2, NULL, 1, 1, 2), (3, 1, 2, 2, 2), (4, 2, 2, 2, 2),

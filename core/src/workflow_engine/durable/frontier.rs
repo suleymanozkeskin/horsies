@@ -35,7 +35,8 @@ use crate::broker::core_rows::{
 use crate::broker::error::BrokerError;
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
-use crate::broker::registries::RunLimitScope;
+use crate::broker::registries::HookTargetSpec;
+use crate::broker::registries::{RunLimitScope, WorkflowRunDeadline};
 use crate::broker::terminalization::{
     end_task_run_batch_in_tx, EndBatchOptions, EndTaskRunItem, EndTaskRunKind,
 };
@@ -84,6 +85,7 @@ use crate::workflow_engine::durable::segments::{
 use crate::workflow_engine::durable::step_hooks::{
     open_steps_with_work, read_step_hook_plan_in, steps_ended_since,
 };
+use crate::workflow_engine::durable::step_hooks::{resolve_step_end_hooks, StepCall};
 use crate::workflow_engine::durable::waits::{
     delete_member_answers_in_tx, lock_open_wait_targets_in_phase1, settle_open_wait_in_phase1,
     Phase1Counters, Phase1Wait, WaitInboxItem,
@@ -105,9 +107,11 @@ use crate::workflow_engine::hooks::run_end::{
     end_workflow_run_in, EndLimitLocks, EndingWakeUp, WorkflowRunEnd, WorkflowRunEndWrite,
 };
 use crate::workflow_engine::hooks::steps::{lock_limit_key_pairs_in, StepHookPlan};
+use crate::workflow_engine::hooks::target_ids::HookTargetCache;
 use crate::workflow_engine::quarantine::{
     self, quarantine_run_in, QuarantineRequest, QuarantineWrite, WakeUpFence,
 };
+use crate::workflow_engine::steps::child_entry_deadline;
 use crate::workflow_engine::wake_up::{
     suspend_wake_up, yield_wake_up, BegunWakeUp, SuspendWakeUpRequest, YieldWakeUpRequest,
 };
@@ -283,7 +287,9 @@ static LOOKUP_CHILD_WORKFLOW_VERSION: TypedStatement = TypedStatement::new(
          wv.run_limit_id, \
          wv.run_limit_scope, \
          rl.name AS run_limit_name, \
-         r.route_id \
+         r.route_id, \
+         wv.run_deadline_kind, \
+         (EXTRACT(EPOCH FROM wv.run_deadline_length) * 1000000)::int8 AS run_deadline_micros \
      FROM horsies_workflows wf \
      JOIN horsies_workflow_versions wv ON wv.workflow_id = wf.workflow_id \
      JOIN horsies_claim_routes r \
@@ -433,7 +439,7 @@ static INSERT_CHILD_WORKFLOW_RUN_WITH_FEED: TypedStatement = TypedStatement::new
              $1, $2, $3, $4, NULL, \
              $5, NULL, NULL, \
              NULL, NULL, NULL, NULL, \
-             $6, $7, NULL, NULL, NULL, NULL, \
+             $6, $7, NULL, NULL, $18, NULL, \
              NULL, NULL, NULL, NULL, \
              NULL, NULL, $8, NULL, \
              $9, 0, 0, 1, $10, \
@@ -482,6 +488,7 @@ static INSERT_CHILD_WORKFLOW_RUN_WITH_FEED: TypedStatement = TypedStatement::new
         ParameterType::Int2,        // $15 build_stage
         ParameterType::Int2,        // $16 retention_class_id
         ParameterType::Bytea,       // $17 input
+        ParameterType::Timestamptz, // $18 deadline (the version's run deadline)
     ],
 );
 
@@ -494,7 +501,7 @@ static INSERT_CHILD_WAKE_UP_QUEUE: TypedStatement = TypedStatement::new(
          queue_stripe, cluster_stripe \
      ) VALUES ( \
          $1, $2, $3, NULL, NULL, \
-         $4, NULL, $5, NULL, $6, \
+         $4, NULL, $5, $11, $6, \
          NULL, $7, $8, $9, $10, \
          NULL, NULL \
      ) \
@@ -510,6 +517,7 @@ static INSERT_CHILD_WAKE_UP_QUEUE: TypedStatement = TypedStatement::new(
         ParameterType::Int2,        // $8 priority
         ParameterType::Int2,        // $9 state (1 or 6)
         ParameterType::Int2,        // $10 retention_class_id
+        ParameterType::Timestamptz, // $11 deadline (state 6: the run deadline)
     ],
 );
 
@@ -662,6 +670,8 @@ pub struct DurableRunOptions {
     pub cancel: CancellationToken,
     /// Optional notice pump poked after committing notices.
     pub(crate) notice_pump: Option<Arc<OpenPools>>,
+    /// The worker's hook target ids for this database, shared by its wake-ups.
+    pub hook_targets: Arc<HookTargetCache>,
 }
 
 impl Default for DurableRunOptions {
@@ -673,6 +683,7 @@ impl Default for DurableRunOptions {
             phase: WakeUpPhaseTracker::default(),
             cancel: CancellationToken::new(),
             notice_pump: None,
+            hook_targets: Arc::new(HookTargetCache::new()),
         }
     }
 }
@@ -687,9 +698,10 @@ pub struct DurableTaskRequest {
     pub max_attempts: i16,
     /// Optional resolved run-limit key text for `InputField`-scoped limits.
     pub limit_key_text: Option<String>,
-    /// The step's end hooks, written with the step row; not part of the
-    /// call's identity (a changed list is no journal mismatch).
-    pub end_hooks: DeclaredEndHooks,
+    /// The step's end hooks (0 to `HOOKS_PER_SUBJECT_MAXIMUM` targets), written
+    /// as target ids with the step row; not part of the call's identity (a
+    /// changed list is no journal mismatch).
+    pub end_hooks: Vec<HookTargetSpec>,
 }
 
 impl DurableTaskRequest {
@@ -701,7 +713,7 @@ impl DurableTaskRequest {
             priority_override: None,
             max_attempts: 1,
             limit_key_text: None,
-            end_hooks: DeclaredEndHooks::NoHooks,
+            end_hooks: Vec::new(),
         }
     }
 }
@@ -716,8 +728,9 @@ pub struct DurableChildRequest {
     pub when_parent_ends: ChildAtParentEnd,
     /// Optional resolved run-limit key text for `InputField`-scoped limits.
     pub limit_key_text: Option<String>,
-    /// The step's end hooks, written with the step row.
-    pub end_hooks: DeclaredEndHooks,
+    /// The step's end hooks (0 to `HOOKS_PER_SUBJECT_MAXIMUM` targets), written
+    /// as target ids with the step row.
+    pub end_hooks: Vec<HookTargetSpec>,
 }
 
 impl DurableChildRequest {
@@ -729,7 +742,7 @@ impl DurableChildRequest {
             priority_override: None,
             when_parent_ends: ChildAtParentEnd::Cancel,
             limit_key_text: None,
-            end_hooks: DeclaredEndHooks::NoHooks,
+            end_hooks: Vec::new(),
         }
     }
 }
@@ -904,6 +917,7 @@ pub struct DurableContext {
     pub(super) notice_pump: Option<Arc<OpenPools>>,
     pub(super) emitted_notices: bool,
     pending_child_cascades: Vec<ChildCascadeAction>,
+    pub(super) hook_targets: Arc<HookTargetCache>,
 }
 
 impl DurableContext {
@@ -983,6 +997,9 @@ impl DurableContext {
         )
         .map_err(|err| DurableBodyError::InvalidCall(format!("task step input invalid: {err}")))?;
 
+        let end_hooks = self
+            .step_end_hooks(step_seq, "run_step", &req.end_hooks)
+            .await?;
         let max_attempts = req.max_attempts.clamp(1, 32_767);
         let task_run_id = mint_step_task_run_id(
             self.root_workflow_run_id,
@@ -1265,7 +1282,7 @@ impl DurableContext {
             )
             .await?;
 
-            let hook_target_ids = req.end_hooks.stored_ids();
+            let hook_target_ids = end_hooks.stored_ids();
             let ins_step_sql = format!(
                 "INSERT INTO {} ( \
                      workflow_run_id, task_run_id, input_digest, \
@@ -1396,6 +1413,32 @@ impl DurableContext {
         }
     }
 
+    /// The ids of the end hooks that the call of step `step_seq` declares;
+    /// writes the rows of new targets first, outside the step's transaction.
+    /// A target that is not registered quarantines the run (no step is
+    /// written); a declaration that cannot be stored is an invalid call.
+    async fn step_end_hooks(
+        &self,
+        step_seq: i32,
+        call: &str,
+        declared: &[HookTargetSpec],
+    ) -> Result<DeclaredEndHooks, DurableBodyError> {
+        if declared.is_empty() {
+            return Ok(DeclaredEndHooks::NoHooks);
+        }
+        let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
+        let deadline = self.pool.worker_parent_work_deadline();
+        resolve_step_end_hooks(
+            &self.pool,
+            &self.hook_targets,
+            self.log,
+            StepCall { step_seq, call },
+            declared,
+            deadline,
+        )
+        .await
+    }
+
     /// Starts a queued task step and awaits its completion, suspending cleanly
     /// if the step has not finished yet.
     pub async fn run_task(
@@ -1508,6 +1551,9 @@ impl DurableContext {
         )
         .map_err(|err| DurableBodyError::InvalidCall(format!("child input invalid: {err}")))?;
 
+        let end_hooks = self
+            .step_end_hooks(step_seq, "run_child", &req.end_hooks)
+            .await?;
         let meta =
             DurableStepMetadata::for_child(&req.workflow_name, req.version, req.when_parent_ends);
         let meta_bytes = meta.encode();
@@ -1615,6 +1661,11 @@ impl DurableContext {
             let run_limit_name: Option<String> =
                 column(crow, &LOOKUP_CHILD_WORKFLOW_VERSION, "run_limit_name")?;
             let route_id: i32 = column(crow, &LOOKUP_CHILD_WORKFLOW_VERSION, "route_id")?;
+            let run_deadline = WorkflowRunDeadline::from_stored(
+                column(crow, &LOOKUP_CHILD_WORKFLOW_VERSION, "run_deadline_kind")?,
+                column(crow, &LOOKUP_CHILD_WORKFLOW_VERSION, "run_deadline_micros")?,
+            )
+            .unwrap_or_else(|cause| panic!("child version {child_version_id}: {cause}"));
             let priority = req
                 .priority_override
                 .unwrap_or(wake_up_priority)
@@ -1803,6 +1854,7 @@ impl DurableContext {
                     .value(&child_build_stage)
                     .value(&self.begun.retention_class_id)
                     .value(&encoded_input)
+                    .value(&run_deadline.instant_after(due_at))
                     .finish(),
                 deadline,
             )
@@ -1823,12 +1875,13 @@ impl DurableContext {
                     .value(&priority)
                     .value(&queue_state)
                     .value(&self.begun.retention_class_id)
+                    .value(&child_entry_deadline(queue_state, run_deadline, due_at))
                     .finish(),
                 deadline,
             )
             .await?;
 
-            let hook_target_ids = req.end_hooks.stored_ids();
+            let hook_target_ids = end_hooks.stored_ids();
             let ins_step_sql = format!(
                 "INSERT INTO {} ( \
                      workflow_run_id, child_workflow_run_id, input_digest, \
@@ -3144,12 +3197,15 @@ impl DurableContext {
 
     /// Executes an in-process durable inline step (`kind = 2`, `invocation = 2`)
     /// on first execution and replays its stored outcome verbatim on subsequent
-    /// wake-ups without re-running `body`.
+    /// wake-ups without re-running `body`. `end_hooks` (0 to
+    /// `HOOKS_PER_SUBJECT_MAXIMUM` targets) start when the step ends; a step
+    /// whose row exists keeps the hooks of its first attempt.
     pub async fn inline_step<F, Fut>(
         &mut self,
         task_name: &str,
         plain_input: Vec<u8>,
         mut config: InlineStepConfig,
+        end_hooks: &[HookTargetSpec],
         body: F,
     ) -> Result<DurableStepOutcome, DurableBodyError>
     where
@@ -3186,6 +3242,9 @@ impl DurableContext {
             ReplayDecision::NewStep { step_seq } => step_seq,
         };
 
+        let end_hooks = self
+            .step_end_hooks(step_seq, "run_inline_step", end_hooks)
+            .await?;
         let req = InlineStepRequest {
             workflow_run_id: self.begun.workflow_run_id,
             root_workflow_run_id: self.root_workflow_run_id,
@@ -3199,6 +3258,7 @@ impl DurableContext {
             plain_input,
             input_digest,
             config,
+            end_hooks,
         };
 
         let out = execute_inline_step(
@@ -3370,12 +3430,15 @@ impl DurableContext {
     /// Executes a transactional durable database step (`kind = 3`, `invocation = 3`)
     /// on either the horsies DB or a separate app DB, replaying the persisted
     /// outcome verbatim on subsequent wake-ups without re-running user SQL.
+    /// `end_hooks` (0 to `HOOKS_PER_SUBJECT_MAXIMUM` targets) start in the
+    /// transaction that writes the step's end.
     pub async fn database_step<F>(
         &mut self,
         target: &DatabaseStepTarget,
         task_name: &str,
         plain_input: Vec<u8>,
         mut config: DatabaseStepConfig,
+        end_hooks: &[HookTargetSpec],
         body: F,
     ) -> Result<DurableStepOutcome, DurableBodyError>
     where
@@ -3411,6 +3474,9 @@ impl DurableContext {
             ReplayDecision::NewStep { step_seq } => step_seq,
         };
 
+        let end_hooks = self
+            .step_end_hooks(step_seq, "run_database_step", end_hooks)
+            .await?;
         let req = DatabaseStepRequest {
             workflow_run_id: self.begun.workflow_run_id,
             root_workflow_run_id: self.root_workflow_run_id,
@@ -3424,6 +3490,7 @@ impl DurableContext {
             plain_input,
             input_digest,
             config,
+            end_hooks,
         };
 
         let out = execute_database_step(
@@ -4377,6 +4444,7 @@ where
         notice_pump: options.notice_pump.clone(),
         emitted_notices: false,
         pending_child_cascades: Vec::new(),
+        hook_targets: Arc::clone(&options.hook_targets),
     };
 
     // Phase 2: execute user durable function body over the deterministic replay cursor.

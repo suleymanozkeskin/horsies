@@ -23,20 +23,29 @@ use super::targets::read_hook_targets_in;
 use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest, SkippedWorkflowRunIds};
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::registries::WorkflowForm;
+use crate::broker::registries::{EndHookDeadline, WorkflowRunDeadline};
 use crate::broker::registries::{
     HookTargetSpec, RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
 };
 use crate::broker::workflow_reads::{StepSelector, WorkflowRunLocation};
+use crate::broker::workflow_start::{
+    prepare_workflow_start, start_workflow, PrepareWorkflowStartConfig, StartMode,
+    StartWorkflowItemOutcome, WorkflowStartDeadline, WorkflowStartItem,
+};
+use crate::catalog::QuarantineReason;
 use crate::catalog::{EndingTaskPolicy, RunEndKind, WorkflowRunState};
+use crate::core::config::app_databases::AppDatabaseName;
 use crate::db::{IsolationLevel, TypedStatement};
 use crate::workflow_engine::durable::{
-    run_durable_wake_up, DurableBodyError, DurableBodyResult, DurableContext, DurableRunOptions,
-    DurableTaskRequest,
+    run_durable_wake_up, DatabaseStepConfig, DatabaseStepTarget, DurableBodyError,
+    DurableBodyResult, DurableChildRequest, DurableContext, DurableRunOptions, DurableTaskRequest,
+    DurableTurnOutcome, InlineStepConfig,
 };
 use crate::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
+    GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
 use crate::workflow_engine::hooks::model::DeclaredEndHooks;
+use crate::workflow_engine::hooks::target_ids::{resolve_end_hook_targets, HookTargetCache};
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
@@ -51,7 +60,7 @@ type BodyFuture<'a> =
 fn task_target(name: &str, deadline: Option<Duration>) -> HookTargetSpec {
     HookTargetSpec::Task {
         task_name: name.to_owned(),
-        deadline_length: deadline,
+        deadline: deadline.map_or(EndHookDeadline::NoDeadline, EndHookDeadline::AfterEnd),
     }
 }
 
@@ -85,7 +94,12 @@ async fn harness() -> GraphTestHarness {
         )
         .with_run_limit(limit("hooks.refuse", RunLimitWhenFull::Refuse))
         .with_run_limit(limit("hooks.wait", RunLimitWhenFull::Wait))
+        .with_database_step_task("db.write")
         .with_workflow(WorkflowSpecConfig::graph("wf.hooked"))
+        .with_workflow(
+            WorkflowSpecConfig::graph("wf.timed")
+                .with_run_deadline(WorkflowRunDeadline::AfterDue(Duration::from_secs(3600))),
+        )
         .with_workflow(WorkflowSpecConfig::graph("wf.plain").with_signal("ping", 2))
         .with_workflow(
             WorkflowSpecConfig::graph("wf.with_hooks")
@@ -102,7 +116,7 @@ async fn harness() -> GraphTestHarness {
         })
         .observing_all_definitions();
     let mut h = GraphTestHarness::new(cfg).await;
-    for name in ["wf.with_hooks", "wf.plain"] {
+    for name in ["wf.with_hooks", "wf.plain", "wf.timed"] {
         h.register_builder(name, 1, |_| {
             Ok(one_task_graph(GraphTaskNodeSpec::new("t.a")))
         });
@@ -133,59 +147,24 @@ fn at(h: &GraphTestHarness, run: Uuid) -> WorkflowRunLocation {
     }
 }
 
-/// Registers one hook target row the way registration writes a run hook's
-/// target, for a step hook (the production registration of step hook targets
-/// is not part of this change).
+/// The registered id of one hook target, through the production path of a
+/// step's end hook (registered on first use).
 async fn step_hook_target(h: &GraphTestHarness, spec: &HookTargetSpec) -> HookTargetId {
-    let (kind, task_id, version_id, deadline_micros): (i16, Option<i32>, Option<i32>, Option<i64>) =
-        match spec {
-            HookTargetSpec::Task {
-                task_name,
-                deadline_length,
-            } => (
-                1,
-                Some(h.ids.task_names[task_name.as_str()]),
-                None,
-                deadline_length.map(|d| i64::try_from(d.as_micros()).expect("micros")),
-            ),
-            HookTargetSpec::WorkflowVersion {
-                workflow_name,
-                version,
-            } => (
-                2,
-                None,
-                Some(h.ids.workflow_versions[&(workflow_name.clone(), *version)]),
-                None,
-            ),
-        };
-    let client = crate::test_support::connect(h.db.url()).await;
-    let row = client
-        .query_one(
-            "WITH wanted AS ( \
-                 SELECT $1::int2 AS kind, $2::int4 AS task_name_id, $3::int4 AS workflow_version_id, \
-                        CASE WHEN $1::int2 = 2 THEN NULL::int2 \
-                             WHEN $4::int8 IS NULL THEN 2::int2 ELSE 1::int2 END AS deadline_kind, \
-                        ($4::int8 || ' microseconds')::interval AS deadline_length \
-             ), found AS ( \
-                 SELECT t.hook_target_id FROM horsies_hook_targets t, wanted w \
-                 WHERE (t.kind, t.task_name_id, t.workflow_version_id, t.deadline_kind, t.deadline_length) \
-                       IS NOT DISTINCT FROM (w.kind, w.task_name_id, w.workflow_version_id, \
-                                             w.deadline_kind, w.deadline_length) \
-             ), made AS ( \
-                 INSERT INTO horsies_hook_targets (hook_target_id, task_name_id, workflow_version_id, \
-                                                   deadline_length, kind, deadline_kind) \
-                 SELECT m.next_id, w.task_name_id, w.workflow_version_id, w.deadline_length, w.kind, \
-                        w.deadline_kind \
-                 FROM wanted w, (SELECT coalesce(max(hook_target_id), 0) + 1 AS next_id \
-                                 FROM horsies_hook_targets) m \
-                 WHERE NOT EXISTS (SELECT 1 FROM found) RETURNING hook_target_id \
-             ) \
-             SELECT hook_target_id FROM found UNION ALL SELECT hook_target_id FROM made",
-            &[&kind, &task_id, &version_id, &deadline_micros],
-        )
-        .await
-        .expect("hook target");
-    HookTargetId::new(row.get(0)).expect("id")
+    let cache = HookTargetCache::new();
+    let deadline = h.pool.caller_work_deadline();
+    let declared = resolve_end_hook_targets(
+        &h.pool,
+        &cache,
+        StatementLog::Off,
+        std::slice::from_ref(spec),
+        deadline,
+    )
+    .await
+    .expect("hook target");
+    match declared {
+        DeclaredEndHooks::Listed(list) => list.targets()[0],
+        DeclaredEndHooks::NoHooks => panic!("one declared hook gave no list"),
+    }
 }
 
 /// Runs the one-task graph `run` to its end: build, the task, the end.
@@ -338,9 +317,7 @@ async fn a_graph_cancel_that_lets_running_steps_finish_ends_cancelled_after_the_
 #[tokio::test]
 async fn a_graph_step_end_starts_its_step_hooks_once_and_end_hooks_reads_the_step() {
     let mut h = harness().await;
-    let task = step_hook_target(&h, &task_target("t.hook", None)).await;
-    let workflow = step_hook_target(&h, &workflow_target("wf.hooked")).await;
-    let hooks = vec![task.get(), workflow.get()];
+    let hooks = vec![task_target("t.hook", None), workflow_target("wf.hooked")];
     h.register_builder("wf.plain", 1, move |_| {
         let mut node = GraphTaskNodeSpec::new("t.a");
         node.end_hooks = hooks.clone();
@@ -437,7 +414,7 @@ where
 }
 
 fn hooked_step_body(
-    hooks: DeclaredEndHooks,
+    hooks: Vec<HookTargetSpec>,
 ) -> impl for<'a> FnOnce(&'a mut DurableContext) -> BodyFuture<'a> {
     move |ctx: &mut DurableContext| -> BodyFuture<'_> {
         Box::pin(async move {
@@ -452,8 +429,7 @@ fn hooked_step_body(
 #[tokio::test]
 async fn a_durable_task_step_writes_its_hook_list_and_its_end_in_phase_one_starts_the_hooks() {
     let h = harness().await;
-    let task = step_hook_target(&h, &task_target("t.hook", Some(Duration::from_secs(60)))).await;
-    let list = EndHookList::new(vec![task]).expect("list");
+    let hooks = vec![task_target("t.hook", Some(Duration::from_secs(60)))];
     let run = h.start_graph("dur.main", 1, b"{}").await;
     let options = DurableRunOptions::default();
     let begun = begin_durable(&h).await;
@@ -462,7 +438,7 @@ async fn a_durable_task_step_writes_its_hook_list_and_its_end_in_phase_one_start
         StatementLog::Off,
         &begun,
         &options,
-        hooked_step_body(DeclaredEndHooks::Listed(list.clone())),
+        hooked_step_body(hooks.clone()),
     )
     .await
     .expect("first wake-up");
@@ -476,7 +452,7 @@ async fn a_durable_task_step_writes_its_hook_list_and_its_end_in_phase_one_start
         StatementLog::Off,
         &begun,
         &options,
-        hooked_step_body(DeclaredEndHooks::Listed(list)),
+        hooked_step_body(hooks),
     )
     .await
     .expect("second wake-up");
@@ -960,5 +936,425 @@ async fn a_durable_function_end_starts_its_run_hook_in_the_end_transaction_for_a
         WorkflowRunState::Failed
     );
     assert_eq!(hook_task_runs(&h, failed).await.len(), 1);
+    h.teardown().await;
+}
+
+// ---------------------------------------------------------------------------
+// Hook targets registered on first use; inline and database step hooks; the
+// run deadline of a version
+// ---------------------------------------------------------------------------
+
+/// A body that runs one inline step of `t.a` with a task end hook.
+fn inline_step_body() -> impl for<'a> FnOnce(&'a mut DurableContext) -> BodyFuture<'a> {
+    move |ctx: &mut DurableContext| -> BodyFuture<'_> {
+        Box::pin(async move {
+            let hooks = [task_target("t.hook", None)];
+            let _out = ctx
+                .inline_step(
+                    "t.a",
+                    b"1".to_vec(),
+                    InlineStepConfig::default(),
+                    &hooks,
+                    |input| async move { Ok(input) },
+                )
+                .await?;
+            Ok(DurableBodyResult::Completed(b"\"done\"".to_vec()))
+        })
+    }
+}
+
+/// A body that runs one database step of `db.write` with a workflow end hook.
+fn database_step_body(
+    target: DatabaseStepTarget,
+) -> impl for<'a> FnOnce(&'a mut DurableContext) -> BodyFuture<'a> {
+    move |ctx: &mut DurableContext| -> BodyFuture<'_> {
+        Box::pin(async move {
+            let hooks = [workflow_target("wf.hooked")];
+            let _out = ctx
+                .database_step(
+                    &target,
+                    "db.write",
+                    b"1".to_vec(),
+                    DatabaseStepConfig::default(),
+                    &hooks,
+                    move |_db_tx| Box::pin(async move { Ok(b"2".to_vec()) }),
+                )
+                .await?;
+            Ok(DurableBodyResult::Completed(b"\"done\"".to_vec()))
+        })
+    }
+}
+
+/// A body that starts one child run of `wf.timed`.
+fn child_start_body() -> impl for<'a> FnOnce(&'a mut DurableContext) -> BodyFuture<'a> {
+    move |ctx: &mut DurableContext| -> BodyFuture<'_> {
+        Box::pin(async move {
+            let _handle = ctx
+                .start_child(DurableChildRequest::new("wf.timed", b"{}".to_vec()))
+                .await?;
+            Ok(DurableBodyResult::Completed(b"\"done\"".to_vec()))
+        })
+    }
+}
+
+/// One `horsies_hook_targets` row: (id, key (kind, task name id, version id,
+/// deadline kind, deadline in µs)).
+type TargetRow = (
+    i32,
+    (i16, Option<i32>, Option<i32>, Option<i16>, Option<i64>),
+);
+
+async fn hook_target_rows(h: &GraphTestHarness) -> Vec<TargetRow> {
+    let client = crate::test_support::connect(h.db.url()).await;
+    client
+        .query(
+            "SELECT hook_target_id, kind, task_name_id, workflow_version_id, deadline_kind, \
+                    (EXTRACT(EPOCH FROM deadline_length) * 1000000)::int8 \
+             FROM horsies_hook_targets ORDER BY hook_target_id",
+            &[],
+        )
+        .await
+        .expect("hook targets")
+        .iter()
+        .map(|row| {
+            (
+                row.get(0),
+                (row.get(1), row.get(2), row.get(3), row.get(4), row.get(5)),
+            )
+        })
+        .collect()
+}
+
+async fn hook_target_sequence_value(h: &GraphTestHarness) -> i64 {
+    let client = crate::test_support::connect(h.db.url()).await;
+    client
+        .query_one("SELECT last_value FROM horsies_hook_target_id", &[])
+        .await
+        .expect("sequence")
+        .get(0)
+}
+
+/// (state, quarantine reason) of `run`.
+async fn run_state_and_reason(h: &GraphTestHarness, run: Uuid) -> (i16, Option<i16>) {
+    let client = crate::test_support::connect(h.db.url()).await;
+    let row = client
+        .query_one(
+            "SELECT state, quarantine_reason FROM horsies_workflow_runs WHERE id = $1",
+            &[&run],
+        )
+        .await
+        .expect("run row");
+    (row.get(0), row.get(1))
+}
+
+/// The steps of `run`.
+async fn step_count(h: &GraphTestHarness, run: Uuid) -> i64 {
+    let client = crate::test_support::connect(h.db.url()).await;
+    client
+        .query_one(
+            "SELECT count(*) FROM horsies_workflow_run_steps WHERE workflow_run_id = $1",
+            &[&run],
+        )
+        .await
+        .expect("steps")
+        .get(0)
+}
+
+/// (deadline - due_at) of a workflow run in seconds, or none.
+async fn run_deadline_seconds(h: &GraphTestHarness, run: Uuid) -> Option<f64> {
+    let client = crate::test_support::connect(h.db.url()).await;
+    client
+        .query_one(
+            "SELECT EXTRACT(EPOCH FROM deadline - due_at)::float8 FROM horsies_workflow_runs \
+             WHERE id = $1",
+            &[&run],
+        )
+        .await
+        .expect("run deadline")
+        .get(0)
+}
+
+#[tokio::test]
+async fn a_step_end_hook_registers_its_new_targets_at_first_use_in_key_order_from_the_shared_sequence(
+) {
+    let h = harness().await;
+    let registered = hook_target_rows(&h).await;
+    let registered_max = registered
+        .iter()
+        .map(|row| row.0)
+        .max()
+        .expect("run hook targets");
+    assert_eq!(
+        hook_target_sequence_value(&h).await,
+        i64::from(registered_max),
+        "registration takes its ids from the sequence"
+    );
+    let declared = vec![
+        workflow_target("wf.plain"),
+        task_target("t.b", Some(Duration::from_secs(90))),
+        task_target("t.a", None),
+        task_target("t.b", Some(Duration::from_secs(90))),
+    ];
+    let cache = HookTargetCache::new();
+    let deadline = h.pool.caller_work_deadline();
+    let hooks = resolve_end_hook_targets(&h.pool, &cache, StatementLog::Off, &declared, deadline)
+        .await
+        .expect("first use");
+    let rows = hook_target_rows(&h).await;
+    let new: Vec<&TargetRow> = rows.iter().filter(|row| row.0 > registered_max).collect();
+    assert_eq!(new.len(), 3, "one row per distinct target: {new:?}");
+    let mut by_key = new.clone();
+    by_key.sort_by_key(|row| row.1);
+    assert_eq!(by_key, new, "ids follow the ascending key: {new:?}");
+    let DeclaredEndHooks::Listed(list) = &hooks else {
+        panic!("four declared hooks give a list");
+    };
+    let ids: Vec<i32> = list.targets().iter().map(|id| id.get()).collect();
+    assert_eq!(
+        ids[1], ids[3],
+        "a repeated target is one row with two hooks"
+    );
+    for spec in &declared {
+        assert!(cache.get(spec).is_some(), "{spec:?} is cached");
+    }
+    let again = resolve_end_hook_targets(
+        &h.pool,
+        &HookTargetCache::new(),
+        StatementLog::Off,
+        &declared,
+        deadline,
+    )
+    .await
+    .expect("second use");
+    assert_eq!(again, hooks);
+    assert_eq!(
+        hook_target_rows(&h).await.len(),
+        rows.len(),
+        "no second row"
+    );
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_durable_step_whose_end_hook_names_an_unregistered_task_quarantines_the_run_with_reason_13_and_writes_no_step(
+) {
+    let h = harness().await;
+    let run = h.start_graph("dur.main", 1, b"{}").await;
+    let targets_before = hook_target_rows(&h).await.len();
+    let begun = begin_durable(&h).await;
+    let report = run_durable_wake_up(
+        Arc::clone(&h.pool),
+        StatementLog::Off,
+        &begun,
+        &DurableRunOptions::default(),
+        hooked_step_body(vec![task_target("t.never_registered", None)]),
+    )
+    .await
+    .expect("wake-up");
+    assert!(
+        matches!(
+            report.outcome,
+            DurableTurnOutcome::Quarantined {
+                reason: QuarantineReason::EndHookTargetNotInDefinitions,
+                ..
+            }
+        ),
+        "got {:?}",
+        report.outcome
+    );
+    assert_eq!(run_state_and_reason(&h, run).await, (3, Some(13)));
+    assert_eq!(step_count(&h, run).await, 0, "no step is written");
+    assert_eq!(hook_target_rows(&h).await.len(), targets_before);
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_graph_node_whose_end_hook_names_an_unregistered_workflow_version_quarantines_the_build_with_reason_13(
+) {
+    let mut h = harness().await;
+    h.register_builder("wf.plain", 1, |_| {
+        let mut node = GraphTaskNodeSpec::new("t.a");
+        node.end_hooks = vec![HookTargetSpec::WorkflowVersion {
+            workflow_name: "wf.hooked".to_owned(),
+            version: 9,
+        }];
+        Ok(one_task_graph(node))
+    });
+    let run = h.start_graph("wf.plain", 1, b"{}").await;
+    let _built = h.pump_one_wake_up(None).await.expect("build wake-up");
+    assert_eq!(run_state_and_reason(&h, run).await, (3, Some(13)));
+    assert_eq!(step_count(&h, run).await, 0, "the graph is not built");
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn an_inline_step_end_starts_its_step_hooks_in_the_transaction_that_writes_its_end() {
+    let h = harness().await;
+    let run = h.start_graph("dur.main", 1, b"{}").await;
+    let begun = begin_durable(&h).await;
+    let _report = run_durable_wake_up(
+        Arc::clone(&h.pool),
+        StatementLog::Off,
+        &begun,
+        &DurableRunOptions::default(),
+        inline_step_body(),
+    )
+    .await
+    .expect("wake-up");
+    let tasks = hook_task_runs(&h, run).await;
+    assert_eq!(tasks.len(), 1, "one step hook task run: {tasks:?}");
+    assert_eq!(
+        (tasks[0].0, tasks[0].1, tasks[0].2, tasks[0].3),
+        (5, Some(1), 1, None)
+    );
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_database_step_end_starts_its_step_hooks_in_its_own_transaction() {
+    let h = harness().await;
+    let run = h.start_graph("dur.main", 1, b"{}").await;
+    let begun = begin_durable(&h).await;
+    let target = DatabaseStepTarget::HorsiesDatabase {
+        pool: Arc::clone(&h.pool),
+        app_database: AppDatabaseName::parse("main_db").expect("name"),
+    };
+    let _report = run_durable_wake_up(
+        Arc::clone(&h.pool),
+        StatementLog::Off,
+        &begun,
+        &DurableRunOptions::default(),
+        database_step_body(target),
+    )
+    .await
+    .expect("wake-up");
+    let workflows = hook_workflow_runs(&h, run).await;
+    assert_eq!(workflows, vec![(1, run, Some(1), 1)]);
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_root_start_with_no_deadline_takes_the_version_run_deadline_and_a_named_deadline_only_makes_it_earlier(
+) {
+    let h = harness().await;
+    let root = h.start_graph("wf.timed", 1, b"{}").await;
+    assert_eq!(run_deadline_seconds(&h, root).await, Some(3600.0));
+    let mut item = WorkflowStartItem::new("wf.timed", Some(1), h.workflow_class_id, b"{}".to_vec());
+    item.deadline = WorkflowStartDeadline::AfterDue(Duration::from_secs(60));
+    let prepared =
+        prepare_workflow_start(&item, &PrepareWorkflowStartConfig::default()).expect("prepare");
+    let named = match start_workflow(
+        &h.pool,
+        StatementLog::Off,
+        None,
+        &prepared,
+        StartMode::Fresh,
+    )
+    .await
+    .expect("start")
+    .item
+    {
+        StartWorkflowItemOutcome::Started {
+            workflow_run_id, ..
+        } => workflow_run_id,
+        other => panic!("expected a start, got {other:?}"),
+    };
+    assert_eq!(run_deadline_seconds(&h, named).await, Some(60.0));
+    let mut later = item.clone();
+    later.workflow_run_id = None;
+    later.deadline = WorkflowStartDeadline::AfterDue(Duration::from_secs(7200));
+    let prepared =
+        prepare_workflow_start(&later, &PrepareWorkflowStartConfig::default()).expect("prepare");
+    let capped = match start_workflow(
+        &h.pool,
+        StatementLog::Off,
+        None,
+        &prepared,
+        StartMode::Fresh,
+    )
+    .await
+    .expect("start")
+    .item
+    {
+        StartWorkflowItemOutcome::Started {
+            workflow_run_id, ..
+        } => workflow_run_id,
+        other => panic!("expected a start, got {other:?}"),
+    };
+    assert_eq!(
+        run_deadline_seconds(&h, capped).await,
+        Some(3600.0),
+        "a start can only make the deadline earlier"
+    );
+    let plain = h.start_graph("wf.plain", 1, b"{}").await;
+    assert_eq!(run_deadline_seconds(&h, plain).await, None);
+    h.teardown().await;
+}
+
+/// The run that `column` of `horsies_workflow_runs` names as `owner`.
+async fn run_named_by(h: &GraphTestHarness, column: &str, owner: Uuid) -> Uuid {
+    let client = crate::test_support::connect(h.db.url()).await;
+    client
+        .query_one(
+            &format!("SELECT id FROM horsies_workflow_runs WHERE {column} = $1"),
+            &[&owner],
+        )
+        .await
+        .expect("run")
+        .get(0)
+}
+
+#[tokio::test]
+async fn a_graph_child_run_takes_its_version_run_deadline() {
+    let mut h = harness().await;
+    h.register_builder("wf.plain", 1, |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![GraphNodeSpec::child(
+                0,
+                "kid",
+                GraphChildNodeSpec::new("wf.timed"),
+                vec![],
+            )],
+            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+        })
+    });
+    let parent = h.start_graph("wf.plain", 1, b"{}").await;
+    let _built = h.pump_one_wake_up(None).await.expect("build wake-up");
+    let child = run_named_by(&h, "parent_workflow_run_id", parent).await;
+    assert_eq!(run_deadline_seconds(&h, child).await, Some(3600.0));
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_durable_child_run_takes_its_version_run_deadline() {
+    let h = harness().await;
+    let parent = h.start_graph("dur.main", 1, b"{}").await;
+    let begun = begin_durable(&h).await;
+    let _report = run_durable_wake_up(
+        Arc::clone(&h.pool),
+        StatementLog::Off,
+        &begun,
+        &DurableRunOptions::default(),
+        child_start_body(),
+    )
+    .await
+    .expect("wake-up");
+    let child = run_named_by(&h, "parent_workflow_run_id", parent).await;
+    assert_eq!(run_deadline_seconds(&h, child).await, Some(3600.0));
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_hook_workflow_run_takes_its_version_run_deadline() {
+    let mut h = harness().await;
+    h.register_builder("wf.plain", 1, |_| {
+        let mut node = GraphTaskNodeSpec::new("t.a");
+        node.end_hooks = vec![workflow_target("wf.timed")];
+        Ok(one_task_graph(node))
+    });
+    let parent = h.start_graph("wf.plain", 1, b"{}").await;
+    run_one_task_graph(&h).await;
+    let hook = run_named_by(&h, "hook_of_workflow_run_id", parent).await;
+    assert_eq!(run_deadline_seconds(&h, hook).await, Some(3600.0));
     h.teardown().await;
 }

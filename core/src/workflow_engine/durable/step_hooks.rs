@@ -1,6 +1,8 @@
-//! The step hooks of a durable function run, for the transactions that end
-//! its steps: the steps that are open with work, their hook lists from their
-//! step rows, and the steps of those that a transaction ended.
+//! The step hooks of a durable function run: the ids of the targets that a
+//! step call declares (before the step's transaction), and, for the
+//! transactions that end steps, the steps that are open with work, their hook
+//! lists from their step rows, and the steps of those that a transaction
+//! ended.
 
 #![deny(
     clippy::too_many_lines,
@@ -15,13 +17,90 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::broker::core_rows::{query_unnamed_in, StatementLog};
 use crate::broker::error::BrokerError;
+use crate::broker::registries::HookTargetSpec;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::db::{ParameterType, Transaction, WorkDeadline};
+use crate::catalog::QuarantineReason;
+use crate::db::{CorePool, ParameterType, Transaction, WorkDeadline};
 use crate::workflow_engine::durable::replay::RecordedStepRow;
-use crate::workflow_engine::durable::{DurableStepKind, DurableStepState};
+use crate::workflow_engine::durable::{DurableBodyError, DurableStepKind, DurableStepState};
 use crate::workflow_engine::hooks::model::{DeclaredEndHooks, EndHookList};
 use crate::workflow_engine::hooks::run_end::read_hook_owner_in;
 use crate::workflow_engine::hooks::steps::StepHookPlan;
+use crate::workflow_engine::hooks::target_ids::{
+    resolve_end_hook_targets, EndHookDeclarationRefusal, HookTargetCache, ResolveEndHooksError,
+};
+
+/// The step and the context call that declare end hooks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct StepCall<'a> {
+    pub step_seq: i32,
+    /// The API name of the call, for the quarantine detail.
+    pub call: &'a str,
+}
+
+/// The ids of the end hooks that `step` declares, written as target rows on
+/// first use. Runs before the step's transaction.
+///
+/// Errors: a target whose task or workflow version is not registered
+/// quarantines the run with `END_HOOK_TARGET_NOT_IN_DEFINITIONS` (no step is
+/// written, so the next wake-up after an unblock makes the call again); a
+/// declaration that cannot be stored is an invalid call; a failed statement.
+pub(crate) async fn resolve_step_end_hooks(
+    pool: &CorePool,
+    cache: &HookTargetCache,
+    log: StatementLog,
+    step: StepCall<'_>,
+    declared: &[HookTargetSpec],
+    deadline: WorkDeadline,
+) -> Result<DeclaredEndHooks, DurableBodyError> {
+    match resolve_end_hook_targets(pool, cache, log, declared, deadline).await {
+        Ok(hooks) => Ok(hooks),
+        Err(ResolveEndHooksError::Database(cause)) => Err(DurableBodyError::Broker(cause)),
+        Err(ResolveEndHooksError::Refused(refusal)) => {
+            let detail = format!("step {}: {}: {refusal}", step.step_seq, step.call);
+            match refusal {
+                EndHookDeclarationRefusal::TargetNotRegistered { .. } => {
+                    Err(DurableBodyError::Quarantine {
+                        reason: QuarantineReason::EndHookTargetNotInDefinitions,
+                        detail,
+                    })
+                }
+                EndHookDeclarationRefusal::TooManyHooks { .. }
+                | EndHookDeclarationRefusal::InvalidDeadline { .. }
+                | EndHookDeclarationRefusal::TaskTargetNotQueued { .. } => {
+                    Err(DurableBodyError::InvalidCall(detail))
+                }
+            }
+        }
+    }
+}
+
+/// The plan of the hooks of one step that a transaction ends, from a list
+/// that the caller holds (a step whose row the transaction writes with its
+/// end). Reads only; the caller takes the plan's limit key locks before its
+/// first in-flight write.
+pub(crate) async fn read_declared_step_hook_plan_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    run: WorkflowRunLocation,
+    (step_seq, hooks): (i32, &DeclaredEndHooks),
+    deadline: WorkDeadline,
+) -> Result<StepHookPlan, BrokerError> {
+    let Some(owner) = read_hook_owner_in(tx, log, run, deadline).await? else {
+        panic!(
+            "durable run {} has no row while its step {step_seq} ends under its row lock",
+            run.workflow_run_id
+        );
+    };
+    let mut lists = BTreeMap::new();
+    match hooks {
+        DeclaredEndHooks::NoHooks => {}
+        DeclaredEndHooks::Listed(list) => {
+            let _replaced = lists.insert(step_seq, list.clone());
+        }
+    }
+    StepHookPlan::read_in(tx, log, owner, lists, deadline).await
+}
 
 /// Whether a step of this kind has work outside its record: a task run or a
 /// child run.

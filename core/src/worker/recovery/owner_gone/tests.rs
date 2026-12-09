@@ -130,6 +130,7 @@ fn full_worker_request(name: &str) -> RegistrationRequest {
             wake_up_priority: 50,
             execution_mode: ExecutionMode::SharedAsync,
             run_limit: None,
+            run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
             run_hooks: vec![],
             step_definitions: vec![],
             observed_definitions: vec![],

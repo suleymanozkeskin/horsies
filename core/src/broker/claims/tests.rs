@@ -1134,6 +1134,7 @@ async fn begin_attempt_batch_group_b_workflow_states() {
                 wake_up_priority: 50,
                 execution_mode: ExecutionMode::Isolated,
                 run_limit: None,
+                run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
                 run_hooks: Vec::new(),
                 step_definitions: vec![WaitTarget::Task("wf_step_task".to_owned())],
                 observed_definitions: Vec::new(),

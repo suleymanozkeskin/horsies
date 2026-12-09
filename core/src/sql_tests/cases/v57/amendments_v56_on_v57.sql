@@ -396,9 +396,10 @@ INSERT INTO horsies_run_limits (run_limit_id, max_open, place_reuse_after, name,
 INSERT INTO horsies_workflows VALUES (10, 2, 'r.self'), (11, 2, 'r.sender'), (12, 2, 'r.sent'), (13, 2, 'r.replier'),
     (14, 2, 'r.signal_waiter');
 INSERT INTO horsies_workflow_versions (workflow_version_id, workflow_id, run_limit_id, wake_up_queue_id,
-    wake_up_priority, version, execution_mode, run_limit_scope, hook_target_ids)
-VALUES (10, 10, 11, 2, 50, 1, 2, 3, NULL), (11, 11, 12, 2, 50, 1, 2, 1, NULL), (12, 12, 12, 2, 50, 1, 2, 1, NULL),
-       (13, 13, 12, 2, 50, 1, 2, 1, NULL), (14, 14, 12, 2, 50, 1, 2, 1, NULL);
+    wake_up_priority, version, execution_mode, run_limit_scope, hook_target_ids,
+    run_deadline_kind)
+VALUES (10, 10, 11, 2, 50, 1, 2, 3, NULL, 2), (11, 11, 12, 2, 50, 1, 2, 1, NULL, 2), (12, 12, 12, 2, 50, 1, 2, 1, NULL, 2),
+       (13, 13, 12, 2, 50, 1, 2, 1, NULL, 2), (14, 14, 12, 2, 50, 1, 2, 1, NULL, 2);
 -- step_definitions of r.self: itself (kind 1); lowest_target_version 1, the newest version of
 -- r.self at the registration of version 10
 INSERT INTO horsies_workflow_version_waits VALUES (10, 10, 1, 2, 1);

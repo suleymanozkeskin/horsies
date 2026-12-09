@@ -17,8 +17,9 @@ INSERT INTO horsies_signal_names (signal_name_id, workflow_id, buffer_limit, nam
 ON CONFLICT DO NOTHING;
 INSERT INTO horsies_value_names (value_name_id, workflow_id, name, owner_kind) VALUES (1, 2, 'progress', 2) ON CONFLICT DO NOTHING;
 INSERT INTO horsies_workflow_versions (workflow_version_id, workflow_id, run_limit_id, wake_up_queue_id,
-    wake_up_priority, version, execution_mode, run_limit_scope, hook_target_ids)
-VALUES (3, 2, NULL, 2, 50, 2, 2, NULL, NULL), (4, 2, NULL, 2, 50, 3, 2, NULL, NULL) ON CONFLICT DO NOTHING;
+    wake_up_priority, version, execution_mode, run_limit_scope, hook_target_ids,
+    run_deadline_kind)
+VALUES (3, 2, NULL, 2, 50, 2, 2, NULL, NULL, 2), (4, 2, NULL, 2, 50, 3, 2, NULL, NULL, 2) ON CONFLICT DO NOTHING;
 INSERT INTO horsies_claim_routes VALUES (7, 3, 2, 2, 2), (8, 4, 2, 2, 2) ON CONFLICT DO NOTHING;
 INSERT INTO horsies_route_priorities VALUES (7, 50), (8, 50) ON CONFLICT DO NOTHING;
 $$;

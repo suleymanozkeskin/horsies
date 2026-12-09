@@ -86,6 +86,7 @@ fn simple_version(
         wake_up_priority: 50,
         execution_mode: mode,
         run_limit: None,
+        run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
         run_hooks: vec![],
         step_definitions: vec![],
         observed_definitions: vec![],
@@ -265,11 +266,11 @@ async fn full_registration_round_trip_populates_every_registry_table() {
 
     let hook_task_timed = HookTargetSpec::Task {
         task_name: "task.isolated".to_owned(),
-        deadline_length: Some(Duration::from_secs(60)),
+        deadline: EndHookDeadline::AfterEnd(Duration::from_secs(60)),
     };
     let hook_task_no_deadline = HookTargetSpec::Task {
         task_name: "task.shared_async".to_owned(),
-        deadline_length: None,
+        deadline: EndHookDeadline::NoDeadline,
     };
     let hook_wf_durable = HookTargetSpec::WorkflowVersion {
         workflow_name: "wf.durable".to_owned(),
@@ -394,6 +395,7 @@ async fn full_registration_round_trip_populates_every_registry_table() {
                 wake_up_priority: 25,
                 execution_mode: ExecutionMode::SharedAsync,
                 run_limit: None,
+                run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
                 run_hooks: vec![hook_task_timed.clone(), hook_wf_durable.clone()],
                 step_definitions: vec![WaitTarget::Task("task.shared_thread".to_owned())],
                 observed_definitions: vec![],
@@ -406,6 +408,7 @@ async fn full_registration_round_trip_populates_every_registry_table() {
                 wake_up_priority: 40,
                 execution_mode: ExecutionMode::Isolated,
                 run_limit: None,
+                run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
                 run_hooks: vec![hook_task_no_deadline.clone(), hook_wf_graph.clone()],
                 step_definitions: vec![WaitTarget::Task("task.db_step".to_owned())],
                 observed_definitions: vec![],
@@ -823,7 +826,7 @@ async fn registration_conflicts_roll_back_cleanly_and_live_max_open_emits_findin
     });
     wv.run_hooks.push(HookTargetSpec::Task {
         task_name: "task.free".to_owned(),
-        deadline_length: Some(Duration::from_secs(60)),
+        deadline: EndHookDeadline::AfterEnd(Duration::from_secs(60)),
     });
     wv.step_definitions
         .push(WaitTarget::Task("task.free".to_owned()));
@@ -998,7 +1001,7 @@ async fn registration_conflicts_roll_back_cleanly_and_live_max_open_emits_findin
     let mut v_hooks = base.clone();
     v_hooks.workflow_versions[0].run_hooks = vec![HookTargetSpec::Task {
         task_name: "task.free".to_owned(),
-        deadline_length: Some(Duration::from_secs(120)),
+        deadline: EndHookDeadline::AfterEnd(Duration::from_secs(120)),
     }];
     assert!(matches!(
         register_worker(&mut client, &v_hooks).await,
@@ -1934,7 +1937,7 @@ async fn registration_accepts_extended_reuse_hook_deadline_schedule_deadline_and
     let mut wv = simple_version("wf.long_hook", 1, "default", ExecutionMode::Isolated);
     let hook = HookTargetSpec::Task {
         task_name: "task.long_bounds".to_owned(),
-        deadline_length: Some(ninety_day_hook),
+        deadline: EndHookDeadline::AfterEnd(ninety_day_hook),
     };
     wv.run_hooks.push(hook.clone());
     req.workflow_versions.push(wv);
@@ -2006,10 +2009,69 @@ async fn registration_accepts_extended_reuse_hook_deadline_schedule_deadline_and
     let mut bad_hook = req.clone();
     bad_hook.workflow_versions[0].run_hooks = vec![HookTargetSpec::Task {
         task_name: "task.long_bounds".to_owned(),
-        deadline_length: Some(Duration::ZERO),
+        deadline: EndHookDeadline::AfterEnd(Duration::ZERO),
     }];
     assert!(matches!(
         validate_registration_request(&bad_hook),
+        Err(RegistrationError::InvalidDeclaration(_))
+    ));
+}
+
+#[tokio::test]
+async fn registration_writes_the_run_deadline_of_a_version_and_refuses_another_for_the_same_version(
+) {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+    let mut base = empty_request("deadline-worker");
+    base.queues.push(uncapped_queue("default", 50));
+    base.workflows
+        .push(simple_workflow("wf.timed", WorkflowForm::Graph));
+    let mut timed = simple_version("wf.timed", 1, "default", ExecutionMode::SharedAsync);
+    timed.run_deadline = WorkflowRunDeadline::AfterDue(Duration::from_secs(5400));
+    let mut open = simple_version("wf.timed", 2, "default", ExecutionMode::SharedAsync);
+    open.run_deadline = WorkflowRunDeadline::NoDeadline;
+    base.workflow_versions.push(timed);
+    base.workflow_versions.push(open);
+    let _ids = register_worker(&mut client, &base).await.expect("register");
+
+    let rows: Vec<(i16, i16, Option<f64>)> = client
+        .query(
+            "SELECT v.version, v.run_deadline_kind, \
+                    EXTRACT(EPOCH FROM v.run_deadline_length)::float8 \
+             FROM horsies_workflow_versions v ORDER BY v.version",
+            &[],
+        )
+        .await
+        .expect("versions")
+        .iter()
+        .map(|row| (row.get(0), row.get(1), row.get(2)))
+        .collect();
+    assert_eq!(rows, vec![(1, 1, Some(5400.0)), (2, 2, None)]);
+
+    let _again = register_worker(&mut client, &base)
+        .await
+        .expect("the same deadline registers again");
+    let mut changed = base.clone();
+    changed.workflow_versions[0].run_deadline = WorkflowRunDeadline::NoDeadline;
+    assert!(matches!(
+        register_worker(&mut client, &changed).await,
+        Err(RegistrationError::VersionDefinitionConflict {
+            field: "run_deadline",
+            ..
+        })
+    ));
+
+    let mut too_long = base.clone();
+    too_long.workflow_versions[0].run_deadline =
+        WorkflowRunDeadline::AfterDue(DEADLINE_LENGTH_MAXIMUM + Duration::from_secs(1));
+    assert!(matches!(
+        validate_registration_request(&too_long),
+        Err(RegistrationError::InvalidDeclaration(_))
+    ));
+    let mut zero = base.clone();
+    zero.workflow_versions[1].run_deadline = WorkflowRunDeadline::AfterDue(Duration::ZERO);
+    assert!(matches!(
+        validate_registration_request(&zero),
         Err(RegistrationError::InvalidDeclaration(_))
     ));
 }

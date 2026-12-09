@@ -1127,6 +1127,7 @@ mod dead_worker_releaser_tests {
                 wake_up_priority: 50,
                 execution_mode: ExecutionMode::SharedAsync,
                 run_limit: None,
+                run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
                 run_hooks: vec![],
                 step_definitions: vec![],
                 observed_definitions: vec![],

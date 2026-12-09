@@ -35,12 +35,12 @@ pub(crate) fn encode_workflow_start_options_fingerprint(item: &WorkflowStartItem
         }
     }
     match item.deadline {
-        None => out.push(0),
-        Some(WorkflowStartDeadline::At(instant)) => {
+        WorkflowStartDeadline::OfVersion => out.push(0),
+        WorkflowStartDeadline::At(instant) => {
             out.push(1);
             out.extend_from_slice(&instant.timestamp_micros().to_be_bytes());
         }
-        Some(WorkflowStartDeadline::AfterDue(duration)) => {
+        WorkflowStartDeadline::AfterDue(duration) => {
             out.push(2);
             out.extend_from_slice(&duration.as_micros().to_be_bytes());
         }
@@ -116,7 +116,7 @@ mod tests {
         assert_ne!(d_base, compute_workflow_start_digest(&delayed));
 
         let mut with_deadline = base.clone();
-        with_deadline.deadline = Some(WorkflowStartDeadline::AfterDue(Duration::from_secs(60)));
+        with_deadline.deadline = WorkflowStartDeadline::AfterDue(Duration::from_secs(60));
         assert_ne!(d_base, compute_workflow_start_digest(&with_deadline));
 
         let mut with_limit = base.clone();

@@ -7,12 +7,11 @@
 
 use std::collections::BTreeMap;
 
-use chrono::Duration as ChronoDuration;
 use uuid::Uuid;
 
 use crate::broker::core_rows::{column, query_in, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::broker::registries::WorkflowForm;
+use crate::broker::registries::{EndHookDeadline, WorkflowForm, WorkflowRunDeadline};
 use crate::core::history::identity::keys::{creating_run_limit_key_digest, whole_limit_key_digest};
 use crate::db::{ParameterType, Row, Transaction, TypedStatement, WorkDeadline};
 use crate::worker::retry::stored_max_retries;
@@ -28,6 +27,8 @@ static READ_HOOK_TARGETS: TypedStatement = TypedStatement::new(
          tn.run_limit_id AS task_run_limit_id, tn.run_limit_scope AS task_run_limit_scope, \
          trl.name AS task_run_limit_name, \
          wv.workflow_version_id, wv.version, wf.name AS workflow_name, wf.form, wv.wake_up_priority, \
+         wv.run_deadline_kind, \
+         (EXTRACT(EPOCH FROM wv.run_deadline_length) * 1000000)::int8 AS run_deadline_micros, \
          wr.route_id AS wake_up_route_id, \
          wv.run_limit_id AS workflow_run_limit_id, wv.run_limit_scope AS workflow_run_limit_scope, \
          wrl.name AS workflow_run_limit_name \
@@ -47,15 +48,6 @@ static READ_HOOK_TARGETS: TypedStatement = TypedStatement::new(
      ORDER BY t.hook_target_id",
     &[ParameterType::Int4Array],
 );
-
-/// The written deadline of a hook task run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum HookTaskDeadline {
-    /// The task run's deadline is its start (the subject's end) plus this length.
-    AfterEnd(ChronoDuration),
-    /// The task run has no deadline.
-    NoDeadline,
-}
 
 /// The run limit that a target names, with the key that a hook start takes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,7 +88,7 @@ pub(crate) struct TaskHookTarget {
     pub attempt_route_id: i32,
     /// One attempt plus the retries of the task's stored retry policy.
     pub max_attempts: i16,
-    pub deadline: HookTaskDeadline,
+    pub deadline: EndHookDeadline,
     pub limit: HookTargetLimit,
 }
 
@@ -109,6 +101,8 @@ pub(crate) struct WorkflowHookTarget {
     pub form: WorkflowForm,
     pub wake_up_route_id: i32,
     pub wake_up_priority: i16,
+    /// The run deadline of the version: the deadline of the hook workflow run.
+    pub run_deadline: WorkflowRunDeadline,
     pub limit: HookTargetLimit,
 }
 
@@ -261,6 +255,13 @@ fn decode_workflow_target(row: &Row, raw_id: i32) -> Result<WorkflowHookTarget, 
     let priority: Option<i16> = column(row, &READ_HOOK_TARGETS, "wake_up_priority")?;
     let form = WorkflowForm::from_i16(form.ok_or_else(|| missing("form"))?)
         .map_err(|cause| defect(raw_id, &cause.to_string()))?;
+    let deadline_kind: Option<i16> = column(row, &READ_HOOK_TARGETS, "run_deadline_kind")?;
+    let deadline_micros: Option<i64> = column(row, &READ_HOOK_TARGETS, "run_deadline_micros")?;
+    let run_deadline = WorkflowRunDeadline::from_stored(
+        deadline_kind.ok_or_else(|| missing("run deadline kind"))?,
+        deadline_micros,
+    )
+    .map_err(|cause| defect(raw_id, &cause.to_string()))?;
     Ok(WorkflowHookTarget {
         workflow_version_id: version_id.ok_or_else(|| missing("version id"))?,
         workflow_name: name.ok_or_else(|| missing("workflow name"))?,
@@ -268,6 +269,7 @@ fn decode_workflow_target(row: &Row, raw_id: i32) -> Result<WorkflowHookTarget, 
         form,
         wake_up_route_id: route.ok_or_else(|| missing("wake-up route"))?,
         wake_up_priority: priority.ok_or_else(|| missing("wake-up priority"))?,
+        run_deadline,
         limit: decode_limit(
             row,
             raw_id,
@@ -280,19 +282,13 @@ fn decode_workflow_target(row: &Row, raw_id: i32) -> Result<WorkflowHookTarget, 
     })
 }
 
-fn decode_deadline(row: &Row, raw_id: i32) -> Result<HookTaskDeadline, BrokerError> {
+fn decode_deadline(row: &Row, raw_id: i32) -> Result<EndHookDeadline, BrokerError> {
     let kind: Option<i16> = column(row, &READ_HOOK_TARGETS, "deadline_kind")?;
     let micros: Option<i64> = column(row, &READ_HOOK_TARGETS, "deadline_micros")?;
-    match (kind, micros) {
-        (Some(1), Some(length)) if length > 0 => Ok(HookTaskDeadline::AfterEnd(
-            ChronoDuration::microseconds(length),
-        )),
-        (Some(2), None) => Ok(HookTaskDeadline::NoDeadline),
-        (found_kind, found_length) => Err(defect(
-            raw_id,
-            &format!("deadline kind {found_kind:?} with length {found_length:?} µs"),
-        )),
-    }
+    let Some(kind) = kind else {
+        return Err(defect(raw_id, "task target has no deadline kind"));
+    };
+    EndHookDeadline::from_stored(kind, micros).map_err(|cause| defect(raw_id, &cause.to_string()))
 }
 
 fn decode_limit(

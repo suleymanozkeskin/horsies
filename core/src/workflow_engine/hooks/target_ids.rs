@@ -1,0 +1,545 @@
+//! The ids of the end hook targets that a declaration names, registered on
+//! first use.
+//!
+//! A step's end hook names its target by identity ([`HookTargetSpec`]): a
+//! queued task with its written deadline, or a workflow version. The step row
+//! and the graph shape store target ids. Before the transaction that writes
+//! the step (or builds the graph), the engine finds the id of each target: in
+//! the worker's [`HookTargetCache`], then by a read of the identity. A target
+//! with no row gets one in a short transaction of its own, never inside the
+//! step's transaction: the missing targets in ascending [`HookTargetKey`],
+//! each an insert on the identity with `ON CONFLICT DO NOTHING`, then a read
+//! of the id. Registration writes the targets of run hooks with the same
+//! statements, the same id sequence and the same order, so two writers never
+//! wait for each other in a cycle.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, PoisonError};
+
+use crate::broker::core_rows::{checkout_batch, column, execute_in, query_on, StatementLog};
+use crate::broker::error::BrokerError;
+use crate::broker::registries::{HookTargetSpec, StoredLengthError};
+use crate::core::defaults::HOOKS_PER_SUBJECT_MAXIMUM;
+use crate::db::{
+    CorePool, IsolationLevel, ParameterType, PooledConnection, RollbackOutcome, Row,
+    TypedStatement, WorkDeadline,
+};
+use crate::workflow_engine::hooks::model::{DeclaredEndHooks, HookTargetId};
+
+/// The most target ids that one worker's cache holds. Reason: it bounds the
+/// worker's memory; a worker's code names few targets, and a full cache is
+/// cleared and fills again from reads.
+pub const HOOK_TARGET_CACHE_ENTRIES: usize = 4_096;
+
+/// The read of a task target by identity: the task name row, and the target
+/// row when it exists.
+pub(crate) const READ_TASK_HOOK_TARGET_SQL: &str = "SELECT tn.task_name_id, tn.kind AS task_kind, \
+            t.hook_target_id \
+     FROM horsies_task_names tn \
+     LEFT JOIN horsies_hook_targets t \
+       ON t.kind = 1 AND t.task_name_id = tn.task_name_id AND t.workflow_version_id IS NULL \
+      AND t.deadline_kind = $2::int2 \
+      AND t.deadline_length IS NOT DISTINCT FROM $3::int8 * interval '1 microsecond' \
+     WHERE tn.name = $1::text";
+
+/// The read of a workflow version target by identity: the version row, and
+/// the target row when it exists.
+pub(crate) const READ_WORKFLOW_HOOK_TARGET_SQL: &str = "SELECT wv.workflow_version_id, \
+            t.hook_target_id \
+     FROM horsies_workflows wf \
+     JOIN horsies_workflow_versions wv \
+       ON wv.workflow_id = wf.workflow_id AND wv.version = $2::int2 \
+     LEFT JOIN horsies_hook_targets t \
+       ON t.kind = 2 AND t.task_name_id IS NULL AND t.workflow_version_id = wv.workflow_version_id \
+      AND t.deadline_kind IS NULL AND t.deadline_length IS NULL \
+     WHERE wf.name = $1::text";
+
+/// The insert of one target on its identity. A row with the identity stays as
+/// it is; the sequence value that the insert took is not reused.
+pub(crate) const INSERT_HOOK_TARGET_SQL: &str = "INSERT INTO horsies_hook_targets ( \
+         hook_target_id, task_name_id, workflow_version_id, deadline_length, kind, deadline_kind \
+     ) VALUES ( \
+         nextval('horsies_hook_target_id'), $1::int4, $2::int4, \
+         $3::int8 * interval '1 microsecond', $4::int2, $5::int2 \
+     ) \
+     ON CONFLICT ON CONSTRAINT horsies_hook_targets_identity DO NOTHING";
+
+static READ_TASK_HOOK_TARGET: TypedStatement = TypedStatement::new(
+    "end_hooks_read_task_target",
+    READ_TASK_HOOK_TARGET_SQL,
+    &[
+        ParameterType::Text,
+        ParameterType::Int2,
+        ParameterType::Int8,
+    ],
+);
+
+static READ_WORKFLOW_HOOK_TARGET: TypedStatement = TypedStatement::new(
+    "end_hooks_read_workflow_target",
+    READ_WORKFLOW_HOOK_TARGET_SQL,
+    &[ParameterType::Text, ParameterType::Int2],
+);
+
+static INSERT_HOOK_TARGET: TypedStatement = TypedStatement::new(
+    "end_hooks_insert_target",
+    INSERT_HOOK_TARGET_SQL,
+    &[
+        ParameterType::Int4,
+        ParameterType::Int4,
+        ParameterType::Int8,
+        ParameterType::Int2,
+        ParameterType::Int2,
+    ],
+);
+
+/// The identity of a target in the columns of its unique key. Every writer
+/// inserts several targets in ascending order of this key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct HookTargetKey {
+    pub kind: i16,
+    pub task_name_id: Option<i32>,
+    pub workflow_version_id: Option<i32>,
+    pub deadline_kind: Option<i16>,
+    pub deadline_micros: Option<i64>,
+}
+
+impl HookTargetKey {
+    /// The key of a queued task target.
+    pub(crate) const fn task(task_name_id: i32, deadline: (i16, Option<i64>)) -> Self {
+        Self {
+            kind: 1,
+            task_name_id: Some(task_name_id),
+            workflow_version_id: None,
+            deadline_kind: Some(deadline.0),
+            deadline_micros: deadline.1,
+        }
+    }
+
+    /// The key of a workflow version target.
+    pub(crate) const fn workflow_version(workflow_version_id: i32) -> Self {
+        Self {
+            kind: 2,
+            task_name_id: None,
+            workflow_version_id: Some(workflow_version_id),
+            deadline_kind: None,
+            deadline_micros: None,
+        }
+    }
+}
+
+/// The target ids that one worker found, by identity. A target's id never
+/// changes (no path changes or deletes a target row), so an entry is never
+/// stale. One cache serves one database.
+#[derive(Debug, Default)]
+pub struct HookTargetCache {
+    ids: Mutex<HashMap<HookTargetSpec, HookTargetId>>,
+}
+
+impl HookTargetCache {
+    /// An empty cache.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The id of `spec`, when the cache holds it.
+    pub(crate) fn get(&self, spec: &HookTargetSpec) -> Option<HookTargetId> {
+        // A panic while the lock was held leaves a map of whole entries.
+        let ids = self.ids.lock().unwrap_or_else(PoisonError::into_inner);
+        ids.get(spec).copied()
+    }
+
+    /// Keeps the id of `spec`; a full cache is cleared first.
+    pub(crate) fn remember(&self, spec: &HookTargetSpec, id: HookTargetId) {
+        let mut ids = self.ids.lock().unwrap_or_else(PoisonError::into_inner);
+        if ids.len() >= HOOK_TARGET_CACHE_ENTRIES && !ids.contains_key(spec) {
+            ids.clear();
+        }
+        let _replaced = ids.insert(spec.clone(), id);
+    }
+}
+
+/// Why a declared hook list cannot be written. `hook_index` is the 1-based
+/// place of the hook in its list.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum EndHookDeclarationRefusal {
+    #[error("{count} end hooks; the maximum is {HOOKS_PER_SUBJECT_MAXIMUM}")]
+    TooManyHooks { count: usize },
+    #[error("end hook {hook_index}: deadline: {cause}")]
+    InvalidDeadline {
+        hook_index: usize,
+        cause: StoredLengthError,
+    },
+    #[error("end hook {hook_index} names {target:?}, which is not registered")]
+    TargetNotRegistered {
+        hook_index: usize,
+        target: HookTargetSpec,
+    },
+    #[error("end hook {hook_index} names task `{task_name}`, which is not a queued task")]
+    TaskTargetNotQueued {
+        hook_index: usize,
+        task_name: String,
+    },
+}
+
+/// The failure of [`resolve_end_hook_targets`].
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ResolveEndHooksError {
+    /// The declaration cannot be written; nothing was written.
+    #[error(transparent)]
+    Refused(EndHookDeclarationRefusal),
+    /// A statement failed. Targets inserted before it may be committed; each
+    /// is a registered target like any other.
+    #[error(transparent)]
+    Database(#[from] BrokerError),
+}
+
+/// Checks the count and the deadlines of a declaration. Pure.
+pub(crate) fn check_end_hook_declaration(
+    declared: &[HookTargetSpec],
+) -> Result<(), EndHookDeclarationRefusal> {
+    if declared.len() > HOOKS_PER_SUBJECT_MAXIMUM {
+        return Err(EndHookDeclarationRefusal::TooManyHooks {
+            count: declared.len(),
+        });
+    }
+    for (position, spec) in declared.iter().enumerate() {
+        match spec {
+            HookTargetSpec::Task { deadline, .. } => {
+                if let Err(cause) = deadline.stored() {
+                    return Err(EndHookDeclarationRefusal::InvalidDeadline {
+                        hook_index: position + 1,
+                        cause,
+                    });
+                }
+            }
+            HookTargetSpec::WorkflowVersion { .. } => {}
+        }
+    }
+    Ok(())
+}
+
+/// The registered ids of the targets of `declared`, in hook index order,
+/// writing the target rows that do not exist yet. Checks out a connection
+/// only when the cache misses. Runs outside any other transaction of the
+/// caller: its inserts commit in their own transaction.
+///
+/// Refuses (nothing written) a declaration of more than
+/// `HOOKS_PER_SUBJECT_MAXIMUM` hooks, a deadline that cannot be stored, a
+/// target whose task or workflow version is not registered, and a task
+/// target that is not a queued task.
+pub(crate) async fn resolve_end_hook_targets(
+    pool: &CorePool,
+    cache: &HookTargetCache,
+    log: StatementLog,
+    declared: &[HookTargetSpec],
+    deadline: WorkDeadline,
+) -> Result<DeclaredEndHooks, ResolveEndHooksError> {
+    check_end_hook_declaration(declared).map_err(ResolveEndHooksError::Refused)?;
+    let known = cached_ids(cache, declared);
+    if known.len() == distinct_count(declared) {
+        return Ok(hooks_of(declared, &known));
+    }
+    let mut conn = checkout_batch(pool, &READ_TASK_HOOK_TARGET, deadline).await?;
+    resolve_end_hook_targets_on(&mut conn, cache, log, declared, deadline).await
+}
+
+/// [`resolve_end_hook_targets`] on a connection that the caller holds and
+/// that is in no transaction.
+pub(crate) async fn resolve_end_hook_targets_on(
+    conn: &mut PooledConnection,
+    cache: &HookTargetCache,
+    log: StatementLog,
+    declared: &[HookTargetSpec],
+    deadline: WorkDeadline,
+) -> Result<DeclaredEndHooks, ResolveEndHooksError> {
+    check_end_hook_declaration(declared).map_err(ResolveEndHooksError::Refused)?;
+    let mut known = cached_ids(cache, declared);
+    let missing = distinct(
+        declared
+            .iter()
+            .filter(|spec| !known.contains_key(*spec))
+            .collect(),
+    );
+    if !missing.is_empty() {
+        let found = read_targets_on(conn, log, &missing, deadline).await?;
+        refuse_unregistered(declared, &found).map_err(ResolveEndHooksError::Refused)?;
+        let written = write_missing_targets_on(conn, log, &missing, found, deadline).await?;
+        for (spec, id) in written {
+            cache.remember(spec, id);
+            let _replaced = known.insert(spec, id);
+        }
+    }
+    Ok(hooks_of(declared, &known))
+}
+
+/// The ids of the specs of `declared` that the cache holds.
+fn cached_ids<'a>(
+    cache: &HookTargetCache,
+    declared: &'a [HookTargetSpec],
+) -> HashMap<&'a HookTargetSpec, HookTargetId> {
+    declared
+        .iter()
+        .filter_map(|spec| cache.get(spec).map(|id| (spec, id)))
+        .collect()
+}
+
+fn distinct_count(declared: &[HookTargetSpec]) -> usize {
+    declared.iter().collect::<HashSet<_>>().len()
+}
+
+/// The specs of `specs` without repeats, in first-seen order.
+fn distinct(specs: Vec<&HookTargetSpec>) -> Vec<&HookTargetSpec> {
+    let mut seen = HashSet::new();
+    specs
+        .into_iter()
+        .filter(|spec| seen.insert(*spec))
+        .collect()
+}
+
+/// The hook list of `declared`, each target of which `known` holds.
+fn hooks_of(
+    declared: &[HookTargetSpec],
+    known: &HashMap<&HookTargetSpec, HookTargetId>,
+) -> DeclaredEndHooks {
+    let ids = declared
+        .iter()
+        .map(|spec| match known.get(spec) {
+            Some(id) => *id,
+            None => panic!("end hook target {spec:?} has no id after its row was read or written"),
+        })
+        .collect::<Vec<_>>();
+    DeclaredEndHooks::from_targets(ids).unwrap_or_else(|cause| {
+        panic!("a checked end hook declaration of {declared:?} gave no hook list: {cause}")
+    })
+}
+
+/// What the read of one identity found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TargetLookup {
+    /// The task or workflow version is registered; the target row exists when
+    /// `id` holds one.
+    Registered {
+        key: HookTargetKey,
+        id: Option<HookTargetId>,
+    },
+    /// No task name or no workflow version of the identity.
+    NotRegistered,
+    /// The task name is registered as a database step task.
+    TaskNotQueued,
+}
+
+async fn read_targets_on<'a>(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    specs: &[&'a HookTargetSpec],
+    deadline: WorkDeadline,
+) -> Result<HashMap<&'a HookTargetSpec, TargetLookup>, BrokerError> {
+    let mut found = HashMap::with_capacity(specs.len());
+    for spec in specs {
+        let lookup = read_target_on(conn, log, spec, deadline).await?;
+        let _replaced = found.insert(*spec, lookup);
+    }
+    Ok(found)
+}
+
+async fn read_target_on(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    spec: &HookTargetSpec,
+    deadline: WorkDeadline,
+) -> Result<TargetLookup, BrokerError> {
+    match spec {
+        HookTargetSpec::Task {
+            task_name,
+            deadline: hook_deadline,
+        } => {
+            let stored = stored_task_deadline(spec, hook_deadline.stored());
+            let bound = READ_TASK_HOOK_TARGET
+                .bind()
+                .value(task_name)
+                .value(&stored.0)
+                .value(&stored.1)
+                .finish();
+            let rows = query_on(conn, log, &bound, deadline).await?;
+            decode_task_lookup(rows.first(), stored)
+        }
+        HookTargetSpec::WorkflowVersion {
+            workflow_name,
+            version,
+        } => {
+            let bound = READ_WORKFLOW_HOOK_TARGET
+                .bind()
+                .value(workflow_name)
+                .value(version)
+                .finish();
+            let rows = query_on(conn, log, &bound, deadline).await?;
+            decode_workflow_lookup(rows.first())
+        }
+    }
+}
+
+/// The stored deadline of a checked declaration.
+fn stored_task_deadline(
+    spec: &HookTargetSpec,
+    stored: Result<(i16, Option<i64>), StoredLengthError>,
+) -> (i16, Option<i64>) {
+    stored.unwrap_or_else(|cause| panic!("checked end hook {spec:?} has a bad deadline: {cause}"))
+}
+
+fn decode_task_lookup(
+    row: Option<&Row>,
+    stored: (i16, Option<i64>),
+) -> Result<TargetLookup, BrokerError> {
+    let Some(row) = row else {
+        return Ok(TargetLookup::NotRegistered);
+    };
+    let task_name_id: i32 = column(row, &READ_TASK_HOOK_TARGET, "task_name_id")?;
+    let task_kind: i16 = column(row, &READ_TASK_HOOK_TARGET, "task_kind")?;
+    let id: Option<i32> = column(row, &READ_TASK_HOOK_TARGET, "hook_target_id")?;
+    match task_kind {
+        1 => Ok(TargetLookup::Registered {
+            key: HookTargetKey::task(task_name_id, stored),
+            id: id.map(stored_target_id),
+        }),
+        2 => Ok(TargetLookup::TaskNotQueued),
+        other => panic!("task name {task_name_id} has kind {other}, outside its CHECK"),
+    }
+}
+
+fn decode_workflow_lookup(row: Option<&Row>) -> Result<TargetLookup, BrokerError> {
+    let Some(row) = row else {
+        return Ok(TargetLookup::NotRegistered);
+    };
+    let version_id: i32 = column(row, &READ_WORKFLOW_HOOK_TARGET, "workflow_version_id")?;
+    let id: Option<i32> = column(row, &READ_WORKFLOW_HOOK_TARGET, "hook_target_id")?;
+    Ok(TargetLookup::Registered {
+        key: HookTargetKey::workflow_version(version_id),
+        id: id.map(stored_target_id),
+    })
+}
+
+fn stored_target_id(id: i32) -> HookTargetId {
+    HookTargetId::new(id).unwrap_or_else(|cause| panic!("stored hook target id {id}: {cause}"))
+}
+
+/// Refuses the first hook, in hook index order, whose target cannot be named.
+fn refuse_unregistered(
+    declared: &[HookTargetSpec],
+    found: &HashMap<&HookTargetSpec, TargetLookup>,
+) -> Result<(), EndHookDeclarationRefusal> {
+    for (position, spec) in declared.iter().enumerate() {
+        match (found.get(spec), spec) {
+            (Some(TargetLookup::NotRegistered), _) => {
+                return Err(EndHookDeclarationRefusal::TargetNotRegistered {
+                    hook_index: position + 1,
+                    target: spec.clone(),
+                });
+            }
+            (Some(TargetLookup::TaskNotQueued), HookTargetSpec::Task { task_name, .. }) => {
+                return Err(EndHookDeclarationRefusal::TaskTargetNotQueued {
+                    hook_index: position + 1,
+                    task_name: task_name.clone(),
+                });
+            }
+            (Some(TargetLookup::TaskNotQueued), HookTargetSpec::WorkflowVersion { .. }) => {
+                panic!("a workflow target {spec:?} was read as a task that is not queued")
+            }
+            (Some(TargetLookup::Registered { .. }) | None, _) => {}
+        }
+    }
+    Ok(())
+}
+
+/// Inserts the targets of `found` that have no row, in ascending key, in one
+/// transaction; then reads each id again. Returns every spec of `specs` with
+/// its id.
+async fn write_missing_targets_on<'a>(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    specs: &[&'a HookTargetSpec],
+    found: HashMap<&'a HookTargetSpec, TargetLookup>,
+    deadline: WorkDeadline,
+) -> Result<Vec<(&'a HookTargetSpec, HookTargetId)>, BrokerError> {
+    let mut keys: Vec<HookTargetKey> = found
+        .values()
+        .filter_map(|lookup| match lookup {
+            TargetLookup::Registered { key, id: None } => Some(*key),
+            TargetLookup::Registered { id: Some(_), .. }
+            | TargetLookup::NotRegistered
+            | TargetLookup::TaskNotQueued => None,
+        })
+        .collect();
+    keys.sort_unstable();
+    keys.dedup();
+    if !keys.is_empty() {
+        insert_targets_on(conn, log, &keys, deadline).await?;
+    }
+    let mut written = Vec::with_capacity(specs.len());
+    for spec in specs {
+        let id = match found.get(spec) {
+            Some(TargetLookup::Registered { id: Some(id), .. }) => *id,
+            Some(TargetLookup::Registered { id: None, .. }) => {
+                read_written_id_on(conn, log, spec, deadline).await?
+            }
+            Some(TargetLookup::NotRegistered | TargetLookup::TaskNotQueued) | None => {
+                panic!("end hook target {spec:?} reached the write after its refusal check")
+            }
+        };
+        written.push((*spec, id));
+    }
+    Ok(written)
+}
+
+async fn read_written_id_on(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    spec: &HookTargetSpec,
+    deadline: WorkDeadline,
+) -> Result<HookTargetId, BrokerError> {
+    match read_target_on(conn, log, spec, deadline).await? {
+        TargetLookup::Registered { id: Some(id), .. } => Ok(id),
+        other @ (TargetLookup::Registered { id: None, .. }
+        | TargetLookup::NotRegistered
+        | TargetLookup::TaskNotQueued) => panic!(
+            "end hook target {spec:?} has no row after its insert committed; the read found \
+             {other:?}"
+        ),
+    }
+}
+
+/// Inserts `keys` (ascending) in one transaction of their own.
+async fn insert_targets_on(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    keys: &[HookTargetKey],
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+    for key in keys {
+        let bound = INSERT_HOOK_TARGET
+            .bind()
+            .value(&key.task_name_id)
+            .value(&key.workflow_version_id)
+            .value(&key.deadline_micros)
+            .value(&key.kind)
+            .value(&key.deadline_kind)
+            .finish();
+        if let Err(cause) = execute_in(&mut tx, log, &bound, deadline).await {
+            match tx.rollback(deadline).await {
+                RollbackOutcome::RolledBack | RollbackOutcome::ConnectionDiscarded(_) => {}
+            }
+            return Err(BrokerError::from(cause));
+        }
+    }
+    tx.commit(deadline).await?;
+    Ok(())
+}

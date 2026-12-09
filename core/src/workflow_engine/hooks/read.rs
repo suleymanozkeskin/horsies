@@ -299,8 +299,7 @@ async fn graph_step_in(
         return Ok(StepLocated::Answer(EndHooksRead::StepNotInGraph));
     };
     let ids = node
-        .kind
-        .end_hooks()
+        .hook_target_ids
         .iter()
         .map(|id| crate::workflow_engine::hooks::model::HookTargetId::new(*id))
         .collect::<Result<Vec<_>, _>>()

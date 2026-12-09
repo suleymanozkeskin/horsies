@@ -49,9 +49,14 @@ pub enum WorkflowStartDue {
     AfterDelay(Duration),
 }
 
-/// Optional overall deadline for a workflow run (strictly after `due_at`).
+/// The deadline that a start names (strictly after `due_at`). The run's
+/// deadline is the version's run deadline, or the earlier of it and the
+/// start's own: a start can only make the deadline earlier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkflowStartDeadline {
+    /// The run deadline of the started version (its row): its due time plus
+    /// the version's length, or no deadline.
+    OfVersion,
     /// Absolute UTC instant (`must be strictly after effective due_at`).
     At(DateTime<Utc>),
     /// Positive duration after the resolved `due_at`, computed on the database clock.
@@ -82,7 +87,7 @@ pub struct WorkflowStartItem {
     /// Plain canonical input bytes (before any [`ValueCodec`] framing).
     pub plain_input: Vec<u8>,
     pub due: WorkflowStartDue,
-    pub deadline: Option<WorkflowStartDeadline>,
+    pub deadline: WorkflowStartDeadline,
     /// Optional `Once(key, keep)` or `Once.forever(key)` idempotency key specification.
     pub once: Option<SendOnce>,
     /// Run limit declared on the caller's workflow definition, if any.
@@ -109,7 +114,7 @@ impl WorkflowStartItem {
             retention_class_id,
             plain_input,
             due: WorkflowStartDue::Immediate,
-            deadline: None,
+            deadline: WorkflowStartDeadline::OfVersion,
             once: None,
             declared_run_limit: None,
             trace: None,
@@ -177,7 +182,7 @@ pub struct PreparedWorkflowStart {
     pub encoded_input: Vec<u8>,
     pub started_at: DateTime<Utc>,
     pub due: WorkflowStartDue,
-    pub deadline: Option<WorkflowStartDeadline>,
+    pub deadline: WorkflowStartDeadline,
     pub once: Option<PreparedOnceKey>,
     pub declared_run_limit: Option<DeclaredRunLimit>,
     pub trace: Option<WorkflowStartTrace>,
@@ -354,18 +359,17 @@ fn prepare_single_item(
         }
     }
 
-    if let Some(deadline) = item.deadline {
-        match deadline {
-            WorkflowStartDeadline::AfterDue(duration) => {
-                if duration.is_zero() || chrono::Duration::from_std(duration).is_err() {
-                    return Err(WorkflowStartValidationError::DeadlineNotAfterDueTime);
-                }
+    match item.deadline {
+        WorkflowStartDeadline::OfVersion => {}
+        WorkflowStartDeadline::AfterDue(duration) => {
+            if duration.is_zero() || chrono::Duration::from_std(duration).is_err() {
+                return Err(WorkflowStartValidationError::DeadlineNotAfterDueTime);
             }
-            WorkflowStartDeadline::At(instant) => {
-                if let WorkflowStartDue::At(due_at) = item.due {
-                    if instant <= due_at {
-                        return Err(WorkflowStartValidationError::DeadlineNotAfterDueTime);
-                    }
+        }
+        WorkflowStartDeadline::At(instant) => {
+            if let WorkflowStartDue::At(due_at) = item.due {
+                if instant <= due_at {
+                    return Err(WorkflowStartValidationError::DeadlineNotAfterDueTime);
                 }
             }
         }

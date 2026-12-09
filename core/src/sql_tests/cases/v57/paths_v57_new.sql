@@ -22,12 +22,14 @@ INSERT INTO horsies_task_names (task_name_id, options_id, registered_by, run_lim
     run_limit_scope, name)
 VALUES (4, 1, 1, 1, 1, 1, 1, 2, 'bench.refused'), (5, 1, 1, 2, 1, 1, 1, 2, 'bench.waited') ON CONFLICT DO NOTHING;
 INSERT INTO horsies_workflow_versions (workflow_version_id, workflow_id, run_limit_id, wake_up_queue_id,
-    wake_up_priority, version, execution_mode, run_limit_scope, hook_target_ids)
-VALUES (3, 2, NULL, 2, 50, 2, 2, NULL, NULL) ON CONFLICT DO NOTHING;
+    wake_up_priority, version, execution_mode, run_limit_scope, hook_target_ids,
+    run_deadline_kind)
+VALUES (3, 2, NULL, 2, 50, 2, 2, NULL, NULL, 2) ON CONFLICT DO NOTHING;
 INSERT INTO horsies_workflows VALUES (3, 2, 'bench.refused_flow') ON CONFLICT DO NOTHING;
 INSERT INTO horsies_workflow_versions (workflow_version_id, workflow_id, run_limit_id, wake_up_queue_id,
-    wake_up_priority, version, execution_mode, run_limit_scope, hook_target_ids)
-VALUES (4, 3, 1, 2, 50, 1, 2, 1, NULL) ON CONFLICT DO NOTHING;
+    wake_up_priority, version, execution_mode, run_limit_scope, hook_target_ids,
+    run_deadline_kind)
+VALUES (4, 3, 1, 2, 50, 1, 2, 1, NULL, 2) ON CONFLICT DO NOTHING;
 INSERT INTO horsies_claim_routes VALUES (7, 3, 2, 2, 2), (8, 4, 2, 2, 2) ON CONFLICT DO NOTHING;
 INSERT INTO horsies_route_priorities VALUES (7, 50), (8, 50) ON CONFLICT DO NOTHING;
 INSERT INTO horsies_schedule_names (schedule_name_id, name) VALUES (1, 'nightly'), (2, 'removed.one')
@@ -893,9 +895,10 @@ CREATE FUNCTION z57_cycle_base(p_edge_kind smallint) RETURNS void LANGUAGE sql A
 INSERT INTO horsies_run_limits VALUES (11, 1, NULL, 1, 'L1'), (12, 1, NULL, 1, 'L2');
 INSERT INTO horsies_workflows VALUES (10, 2, 'cycle.A'), (11, 2, 'cycle.B');
 INSERT INTO horsies_workflow_versions (workflow_version_id, workflow_id, run_limit_id, wake_up_queue_id,
-    wake_up_priority, version, execution_mode, run_limit_scope, hook_target_ids)
-VALUES (111, 11, 11, 2, 50, 1, 2, 1, NULL), (112, 11, NULL, 2, 50, 2, 2, NULL, NULL),
-       (110, 10, 12, 2, 50, 1, 2, 1, NULL);
+    wake_up_priority, version, execution_mode, run_limit_scope, hook_target_ids,
+    run_deadline_kind)
+VALUES (111, 11, 11, 2, 50, 1, 2, 1, NULL, 2), (112, 11, NULL, 2, 50, 2, 2, NULL, NULL, 2),
+       (110, 10, 12, 2, 50, 1, 2, 1, NULL, 2);
 INSERT INTO horsies_workflow_version_waits (workflow_version_id, target_id, edge_kind, target_kind, lowest_target_version)
 VALUES (111, 10, 1, 2, 1), (110, 11, p_edge_kind, 2, CASE WHEN p_edge_kind = 1 THEN 2::smallint END);
 $$;
@@ -935,8 +938,8 @@ BEGIN
     PERFORM pg_advisory_xact_lock(1213354829, 0);
     BEGIN
         INSERT INTO horsies_workflow_versions (workflow_version_id, workflow_id, run_limit_id, wake_up_queue_id,
-            wake_up_priority, version, execution_mode, run_limit_scope, hook_target_ids)
-        VALUES (p_version, p_workflow, p_limit, 2, 50, p_number, 2, CASE WHEN p_limit IS NOT NULL THEN 1 END, NULL);
+            wake_up_priority, version, execution_mode, run_limit_scope, hook_target_ids, run_deadline_kind)
+        VALUES (p_version, p_workflow, p_limit, 2, 50, p_number, 2, CASE WHEN p_limit IS NOT NULL THEN 1 END, NULL, 2);
         INSERT INTO horsies_workflow_version_waits (workflow_version_id, target_id, edge_kind, target_kind,
             lowest_target_version)
         SELECT p_version, t.target_id, p_edge_kind, 2,

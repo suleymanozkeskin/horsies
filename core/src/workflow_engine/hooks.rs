@@ -18,6 +18,8 @@
 //! - [`resolve::resolve_end_hook_input_in`]: the subject's end that a hook
 //!   run's stored reference names.
 //! - [`cycle::find_end_hook_cycle`]: a cycle of hook edges among definitions.
+//! - [`target_ids::resolve_end_hook_targets`]: the ids of the targets that a
+//!   step declares, with the rows of new targets written on first use.
 
 #![deny(
     clippy::too_many_lines,
@@ -40,6 +42,7 @@ pub mod resolve;
 pub(crate) mod run_end;
 pub(crate) mod start;
 pub(crate) mod steps;
+pub mod target_ids;
 pub(crate) mod targets;
 #[cfg(test)]
 mod tests;
@@ -55,3 +58,4 @@ pub use resolve::{
     resolve_end_hook_input, ResolveEndHookInputError, ResolvedEndHookInput, ResolvedEndRequest,
     ResolvedRunEnd, ResolvedStepEnd, ResolvedStepOutcome, ResolvedStepState, ResolvedStepWork,
 };
+pub use target_ids::{EndHookDeclarationRefusal, HookTargetCache, HOOK_TARGET_CACHE_ENTRIES};

@@ -34,7 +34,7 @@ use crate::workflow_engine::hooks::model::{
 };
 use crate::workflow_engine::hooks::reference::EndHookReference;
 use crate::workflow_engine::hooks::targets::{
-    HookTarget, HookTargetLimit, HookTargets, HookTaskDeadline, TaskHookTarget, WorkflowHookTarget,
+    HookTarget, HookTargetLimit, HookTargets, TaskHookTarget, WorkflowHookTarget,
 };
 
 /// `deadline_scope` 2: the deadline holds before every attempt.
@@ -159,10 +159,11 @@ static INSERT_HOOK_WORKFLOW_RUN: TypedStatement = TypedStatement::new(
              started_at, due_at, workflow_version_id, open_steps, failed_steps, next_ended_rank, \
              segment, segment_first_seq, run_limit_id, hook_of_step_seq, state, form, depth, \
              wake_up_state, wake_up_crash_count, wake_up_suspect_count, wake_up_placement, \
-             build_stage, origin, hook_index, retention_class_id, input \
+             build_stage, origin, hook_index, retention_class_id, input, deadline \
          ) VALUES ( \
              $1, $2, $3, $4, $5, $6, $7, $8, 0, 0, 1, $9, $10, $11, $12, 1::smallint, $13, $14, \
-             1::smallint, 0::smallint, 0::smallint, 1::smallint, $15, 6::smallint, $16, $17, $18 \
+             1::smallint, 0::smallint, 0::smallint, 1::smallint, $15, 6::smallint, $16, $17, $18, \
+             $19 \
          ) \
          ON CONFLICT (id, retention_class_id) DO NOTHING \
          RETURNING id, hook_of_workflow_run_id, origin, form, workflow_version_id, started_at \
@@ -195,6 +196,7 @@ static INSERT_HOOK_WORKFLOW_RUN: TypedStatement = TypedStatement::new(
         ParameterType::Int2,        // $16 hook_index
         ParameterType::Int2,        // $17 retention_class_id
         ParameterType::Bytea,       // $18 input (the reference)
+        ParameterType::Timestamptz, // $19 deadline (the version's run deadline)
     ],
 );
 
@@ -202,8 +204,8 @@ static INSERT_HOOK_WAKE_UP_ENTRY: TypedStatement = TypedStatement::new(
     "end_hooks_insert_wake_up_entry",
     "INSERT INTO horsies_wake_up_queue ( \
          workflow_run_id, limit_key_digest, due_at, parked_at, limit_wait_seq, route_id, \
-         run_limit_id, priority, state, retention_class_id \
-     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
+         run_limit_id, priority, state, retention_class_id, deadline \
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) \
      ON CONFLICT (workflow_run_id) DO NOTHING",
     &[
         ParameterType::Uuid,        // $1 workflow_run_id
@@ -216,6 +218,7 @@ static INSERT_HOOK_WAKE_UP_ENTRY: TypedStatement = TypedStatement::new(
         ParameterType::Int2,        // $8 priority
         ParameterType::Int2,        // $9 state (1 or 6)
         ParameterType::Int2,        // $10 retention_class_id
+        ParameterType::Timestamptz, // $11 deadline (state 6: the run deadline)
     ],
 );
 
@@ -528,10 +531,7 @@ impl<'a> TaskRunRows<'a> {
         arrival: LimitArrival,
         id: Uuid,
     ) -> Self {
-        let deadline_at = match target.deadline {
-            HookTaskDeadline::AfterEnd(length) => Some(input.now + length),
-            HookTaskDeadline::NoDeadline => None,
-        };
+        let deadline_at = target.deadline.instant_after(input.now);
         Self {
             id,
             input,
@@ -715,6 +715,11 @@ impl WorkflowRunRows<'_> {
     }
 
     /// `(build_stage, segment, segment_first_seq)` of a new run of the form.
+    /// The run deadline: the version's run deadline after the run's due time.
+    fn run_deadline_at(&self) -> Option<DateTime<Utc>> {
+        self.target.run_deadline.instant_after(self.due_at())
+    }
+
     const fn form_facts(&self) -> (Option<i16>, Option<i32>, Option<i32>) {
         match self.target.form {
             WorkflowForm::Graph => (Some(2), None, None),
@@ -743,6 +748,7 @@ async fn insert_workflow_run_in(
     let step_seq = rows.input.subject.stored_step_seq();
     let form = target.form.as_i16();
     let hook_index = rows.index.get();
+    let run_deadline_at = rows.run_deadline_at();
     let bound = INSERT_HOOK_WORKFLOW_RUN
         .bind()
         .value(&rows.id)
@@ -763,6 +769,7 @@ async fn insert_workflow_run_in(
         .value(&hook_index)
         .value(&owner.run.retention_class_id)
         .value(&reference)
+        .value(&run_deadline_at)
         .finish();
     let inserted = query_in(tx, log, &bound, deadline).await?;
     if inserted.is_empty() {
@@ -780,9 +787,11 @@ async fn insert_wake_up_entry_in(
     rows: &WorkflowRunRows<'_>,
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
-    let (parked_at, wait_seq) = match rows.place {
-        EntryPlace::Waiting { .. } => (None, None),
-        EntryPlace::WaitsForLimitPlace { wait_seq } => (Some(rows.input.now), Some(wait_seq)),
+    let (parked_at, wait_seq, entry_deadline) = match rows.place {
+        EntryPlace::Waiting { .. } => (None, None, None),
+        EntryPlace::WaitsForLimitPlace { wait_seq } => {
+            (Some(rows.input.now), Some(wait_seq), rows.run_deadline_at())
+        }
     };
     let due_at = rows.due_at();
     let state = rows.place.state();
@@ -798,6 +807,7 @@ async fn insert_wake_up_entry_in(
         .value(&rows.target.wake_up_priority)
         .value(&state)
         .value(&rows.input.owner.run.retention_class_id)
+        .value(&entry_deadline)
         .finish();
     let _inserted: u64 = execute_in(tx, log, &bound, deadline).await?;
     Ok(())

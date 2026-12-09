@@ -155,6 +155,7 @@ mod tests {
                     wake_up_priority: 40,
                     execution_mode: ExecutionMode::SharedAsync,
                     run_limit: None,
+                    run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
                     run_hooks: vec![],
                     step_definitions: vec![],
                     observed_definitions: vec![],
@@ -167,6 +168,7 @@ mod tests {
                     wake_up_priority: 50,
                     execution_mode: ExecutionMode::SharedAsync,
                     run_limit: None,
+                    run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
                     run_hooks: vec![],
                     step_definitions: vec![],
                     observed_definitions: vec![],
@@ -179,6 +181,7 @@ mod tests {
                     wake_up_priority: 55,
                     execution_mode: ExecutionMode::Isolated,
                     run_limit: None,
+                    run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
                     run_hooks: vec![],
                     step_definitions: vec![],
                     observed_definitions: vec![],
@@ -194,6 +197,7 @@ mod tests {
                         limit_name: "wf.wait_limit".to_owned(),
                         scope: RunLimitScope::WholeLimit,
                     }),
+                    run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
                     run_hooks: vec![],
                     step_definitions: vec![],
                     observed_definitions: vec![],
@@ -209,6 +213,7 @@ mod tests {
                         limit_name: "wf.refuse_limit".to_owned(),
                         scope: RunLimitScope::WholeLimit,
                     }),
+                    run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
                     run_hooks: vec![],
                     step_definitions: vec![],
                     observed_definitions: vec![],
@@ -893,7 +898,7 @@ mod tests {
             );
             item.declared_run_limit = Some(DeclaredRunLimit::whole("wf.wait_limit"));
             if i == 2 {
-                item.deadline = Some(WorkflowStartDeadline::AfterDue(Duration::from_secs(600)));
+                item.deadline = WorkflowStartDeadline::AfterDue(Duration::from_secs(600));
             }
             let prep = prepare_workflow_start(&item, &cfg).unwrap();
             let ans = start_workflow(&fx.pool, StatementLog::Off, None, &prep, StartMode::Fresh)
@@ -1470,6 +1475,7 @@ mod tests {
             ExecutionMode::SharedAsync,
             "default",
             wf_rc,
+            crate::broker::registries::WorkflowRunDeadline::NoDeadline,
         );
         tree_decl.run_limit = Some(RunLimitBinding {
             limit_name: "lim.tree".to_owned(),
@@ -1560,6 +1566,7 @@ mod tests {
             ExecutionMode::SharedAsync,
             "default",
             wf_rc,
+            crate::broker::registries::WorkflowRunDeadline::NoDeadline,
         );
         bad_decl.run_limit = Some(RunLimitBinding {
             limit_name: "lim.cycle".to_owned(),

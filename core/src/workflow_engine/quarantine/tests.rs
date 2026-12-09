@@ -137,9 +137,6 @@ const WAKE_UP_ENTRY: &str = "SELECT count(*) FROM horsies_wake_up_queue WHERE wo
 async fn every_reason_quarantines_an_active_run_with_its_row_facts_typed_event_and_current_row() {
     let h = harness().await;
     for reason in QuarantineReason::ALL {
-        if reason == QuarantineReason::EndHookTargetNotInEndHooks {
-            continue;
-        }
         let run = h.start_graph("wf.main", 1, b"{}").await;
         let begun = begin_for(&h, run).await;
         let written = quarantine(&h, run, reason, fence_of(&begun)).await;
@@ -334,10 +331,8 @@ async fn a_quarantined_run_never_ends_on_its_own_and_its_deadline_moves_it_to_en
         h.workflow_class_id,
         b"{}".to_vec(),
     );
-    item.deadline = Some(
-        crate::broker::workflow_start::WorkflowStartDeadline::AfterDue(
-            std::time::Duration::from_secs(2),
-        ),
+    item.deadline = crate::broker::workflow_start::WorkflowStartDeadline::AfterDue(
+        std::time::Duration::from_secs(2),
     );
     let config = crate::broker::workflow_start::PrepareWorkflowStartConfig::default();
     let prepared =

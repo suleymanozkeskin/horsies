@@ -119,6 +119,9 @@ CREATE SEQUENCE horsies_child_process_incident_id AS bigint NO CYCLE CACHE 1;
 -- the arrival order of the members of a limit key. CACHE 1, taken under the limit key lock, so the numbers of one key
 -- follow the order of the transactions that created its members.
 CREATE SEQUENCE horsies_run_limit_arrival_seq AS bigint NO CYCLE CACHE 1;
+-- The ids of hook targets. Registration and the first use of a step's end hook both take ids from it; an insert
+-- whose identity exists already uses no row, and its value is not reused.
+CREATE SEQUENCE horsies_hook_target_id AS integer NO CYCLE CACHE 1;
 
 ------------------------------------------------------------------------------------------------------------------------
 -- Registries (small; read through a client cache; written at registration)
@@ -190,6 +193,8 @@ CREATE TABLE horsies_workflows (
 CREATE TABLE horsies_workflow_versions (
     workflow_version_id integer NOT NULL,
     workflow_id integer NOT NULL,
+    run_deadline_length interval NULL,    -- run deadline kind 1: the workflow run deadline is the run's due time plus
+                                          -- this length
     run_limit_id integer NULL,            -- the run limit that the workflow names (horsies_run_limits)
     wake_up_queue_id smallint NOT NULL,   -- the queue of the wake-ups (D62p), for both forms
     wake_up_priority smallint NOT NULL,   -- orders wake-ups in the claim
@@ -198,6 +203,9 @@ CREATE TABLE horsies_workflow_versions (
                                           -- thread
     run_limit_scope smallint NULL,        -- with run_limit_id: 1 one key for the whole limit, 2 the value of one
                                           -- top-level field of the input; 3 the creating run
+    run_deadline_kind smallint NOT NULL,  -- the run deadline of the definition: 1 after a length, 2 none. A run that
+                                          -- the engine starts (a child, a hook workflow run) and a start with no
+                                          -- deadline of its own take it. Part of the version's definition
     hook_target_ids integer[] NULL,       -- the run hooks of the version: one hook target per hook
                                           -- (horsies_hook_targets: a task with its written deadline, or a workflow),
                                           -- in hook index order (1 to HOOKS_PER_SUBJECT_MAXIMUM); NULL: no run hook.
@@ -210,6 +218,12 @@ CREATE TABLE horsies_workflow_versions (
     -- at most one run limit, with its scope; scope 3, the creating run
     CONSTRAINT horsies_workflow_versions_run_limit_shape CHECK (
         (run_limit_id IS NULL) = (run_limit_scope IS NULL) AND (run_limit_scope IS NULL OR run_limit_scope IN (1, 2, 3))
+    ),
+    -- the run deadline: a positive length exactly with kind 1
+    CONSTRAINT horsies_workflow_versions_run_deadline_shape CHECK (
+        run_deadline_kind IN (1, 2)
+        AND (run_deadline_kind = 1) = (run_deadline_length IS NOT NULL)
+        AND (run_deadline_length IS NULL OR run_deadline_length > interval '0')
     ),
     -- the run hook list: one dimension from 1, 1 to HOOKS_PER_SUBJECT_MAXIMUM elements, no NULL
     CONSTRAINT horsies_workflow_versions_hooks_shape CHECK (
@@ -259,7 +273,11 @@ CREATE TABLE horsies_run_limits (
 
 -- one hook target: a queued task with its written deadline, or a workflow version, in the subject's run tree at depth
 -- + 1, bounded by its own workflow run deadline. Steps and versions name hook targets by id (hook_target_ids). Rows
--- are never changed or deleted.
+-- are never changed or deleted. Registration writes the targets of the run hooks; the first step that declares an end
+-- hook writes its target in a short transaction of its own, before the transaction that writes the step (or builds
+-- the graph). Both take ids from horsies_hook_target_id, insert on the identity with ON CONFLICT DO NOTHING and read
+-- the id, and insert several targets in ascending (kind, task_name_id, workflow_version_id, deadline_kind,
+-- deadline_length).
 CREATE TABLE horsies_hook_targets (
     hook_target_id integer NOT NULL,
     task_name_id integer NULL,            -- kind 1
@@ -1533,7 +1551,7 @@ CREATE TABLE horsies_workflow_runs (
                                           -- GRAPH_BUILDER_NOT_ON_WORKER (a child or a root start), 9
                                           -- WAKE_UP_END_NOT_RECORDED, 10 NEW_SEGMENT_VERSION_NOT_REGISTERED, 11
                                           -- GRAPH_BUILD_REFUSED, 12 DURABLE_SUSPEND_SWALLOWED; 13
-                                          -- END_HOOK_TARGET_NOT_IN_END_HOOKS, 14 STEP_START_DEPLOYMENT_PROBLEM, 15
+                                          -- END_HOOK_TARGET_NOT_IN_DEFINITIONS, 14 STEP_START_DEPLOYMENT_PROBLEM, 15
                                           -- OBSERVED_RUN_NOT_IN_OBSERVED_DEFINITIONS, 16
                                           -- SENT_RUN_NOT_IN_SENT_DEFINITIONS; 13 to 16 state 3 only; states 5 and 6:
                                           -- 4, 7 and 9 only

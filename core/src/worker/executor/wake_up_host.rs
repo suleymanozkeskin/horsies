@@ -1696,6 +1696,7 @@ mod tests {
                     wake_up_priority: 50,
                     execution_mode: ExecutionMode::Isolated,
                     run_limit: None,
+                    run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
                     run_hooks: vec![],
                     step_definitions: vec![],
                     observed_definitions: vec![],

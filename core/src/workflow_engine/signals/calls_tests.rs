@@ -408,6 +408,7 @@ async fn a_change_wait_on_the_task_run_of_an_inline_step_is_refused_as_running_i
                     "t.echo",
                     b"\"in\"".to_vec(),
                     InlineStepConfig::default(),
+                    &[],
                     |input| async move { Ok(input) },
                 )
                 .await?;

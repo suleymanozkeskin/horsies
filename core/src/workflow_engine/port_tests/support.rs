@@ -209,6 +209,8 @@ pub(crate) struct RunningTestAttempt {
 /// Configuration builder for [`GraphTestHarness`].
 pub(crate) struct HarnessConfig {
     pub(crate) tasks: Vec<(String, Option<RunLimitBinding>)>,
+    /// Database step tasks (kind 2: no queue, no mode, no run limit).
+    pub(crate) database_step_tasks: Vec<String>,
     pub(crate) workflows: Vec<WorkflowSpecConfig>,
     pub(crate) run_limits: Vec<RunLimitDeclaration>,
     pub(crate) error_codes: Vec<String>,
@@ -223,6 +225,7 @@ pub(crate) struct WorkflowSpecConfig {
     pub(crate) published_value_names: Vec<String>,
     pub(crate) run_hooks: Vec<HookTargetSpec>,
     pub(crate) observed_definitions: Vec<WaitTarget>,
+    pub(crate) run_deadline: crate::broker::registries::WorkflowRunDeadline,
 }
 
 impl WorkflowSpecConfig {
@@ -236,7 +239,17 @@ impl WorkflowSpecConfig {
             published_value_names: Vec::new(),
             run_hooks: Vec::new(),
             observed_definitions: Vec::new(),
+            run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
         }
+    }
+
+    /// Declares the version's run deadline.
+    pub(crate) fn with_run_deadline(
+        mut self,
+        run_deadline: crate::broker::registries::WorkflowRunDeadline,
+    ) -> Self {
+        self.run_deadline = run_deadline;
+        self
     }
 
     /// Lists a definition in the version's `observed_definitions`.
@@ -282,6 +295,7 @@ impl Default for HarnessConfig {
                 ("t.slow".to_owned(), None),
                 ("t.fail".to_owned(), None),
             ],
+            database_step_tasks: Vec::new(),
             workflows: vec![
                 WorkflowSpecConfig::graph("wf.main"),
                 WorkflowSpecConfig::graph("wf.child"),
@@ -307,6 +321,12 @@ impl HarnessConfig {
         lim: Option<RunLimitBinding>,
     ) -> Self {
         self.tasks.push((name.into(), lim));
+        self
+    }
+
+    /// Registers a database step task.
+    pub(crate) fn with_database_step_task(mut self, name: impl Into<String>) -> Self {
+        self.database_step_tasks.push(name.into());
         self
     }
 
@@ -393,7 +413,7 @@ impl GraphTestHarness {
             }
         }
 
-        let tasks: Vec<TaskDeclaration> = cfg
+        let mut tasks: Vec<TaskDeclaration> = cfg
             .tasks
             .into_iter()
             .map(|(name, run_limit)| TaskDeclaration {
@@ -406,6 +426,19 @@ impl GraphTestHarness {
                 published_value_names: Vec::new(),
             })
             .collect();
+        tasks.extend(
+            cfg.database_step_tasks
+                .into_iter()
+                .map(|name| TaskDeclaration {
+                    name,
+                    kind: TaskKind::DatabaseStep,
+                    queue_name: None,
+                    execution_mode: None,
+                    options: TaskOptionsSpec::from_encoded(b"{}".to_vec()),
+                    run_limit: None,
+                    published_value_names: Vec::new(),
+                }),
+        );
 
         // Deduplicate WorkflowDeclaration by name while collecting versions.
         let mut wf_decls: Vec<WorkflowDeclaration> = Vec::new();
@@ -439,6 +472,7 @@ impl GraphTestHarness {
                 wake_up_priority: 50,
                 execution_mode: ExecutionMode::SharedAsync,
                 run_limit: wf.run_limit,
+                run_deadline: wf.run_deadline,
                 run_hooks: wf.run_hooks,
                 step_definitions: Vec::new(),
                 observed_definitions: wf.observed_definitions,
@@ -659,7 +693,7 @@ impl GraphTestHarness {
             codec,
             &begun,
             &self.builders,
-            self.wake_up_options,
+            self.wake_up_options.clone(),
             None,
         )
         .await

@@ -824,12 +824,12 @@ pub(crate) fn write_prepared_workflow_start(
         }
     }
     match item.deadline {
-        None => buf.push(0),
-        Some(WorkflowStartDeadline::At(instant)) => {
+        WorkflowStartDeadline::OfVersion => buf.push(0),
+        WorkflowStartDeadline::At(instant) => {
             buf.push(1);
             buf.extend_from_slice(&instant.timestamp_micros().to_be_bytes());
         }
-        Some(WorkflowStartDeadline::AfterDue(duration)) => {
+        WorkflowStartDeadline::AfterDue(duration) => {
             buf.push(2);
             buf.extend_from_slice(&duration.as_secs().to_be_bytes());
             buf.extend_from_slice(&duration.subsec_nanos().to_be_bytes());
@@ -911,9 +911,9 @@ pub(crate) fn read_prepared_workflow_start(
         }
     };
     let deadline = match reader.read_u8()? {
-        0 => None,
-        1 => Some(WorkflowStartDeadline::At(reader.read_timestamp()?)),
-        2 => Some(WorkflowStartDeadline::AfterDue(reader.read_duration()?)),
+        0 => WorkflowStartDeadline::OfVersion,
+        1 => WorkflowStartDeadline::At(reader.read_timestamp()?),
+        2 => WorkflowStartDeadline::AfterDue(reader.read_duration()?),
         _ => {
             return Err(TextFormError::Malformed {
                 expected: TextFormKind::OutcomeUnknown,

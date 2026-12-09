@@ -50,6 +50,7 @@ use crate::broker::outbox::{
 use crate::broker::terminalization::{
     end_direct_step_task_in_tx, DirectStepTaskEnd, EndTaskRunItemOutcome,
 };
+use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{AttemptEndedBy, BuiltInCode, QuarantineReason, RunEndKind, SeatEndCode};
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
@@ -64,10 +65,13 @@ use crate::db::{
 use crate::worker::executor::protocol::WakeUpPhase;
 use crate::worker::executor::wake_up_host::WakeUpPhaseTracker;
 use crate::workflow_engine::args_merge::encode_step_error_envelope;
+use crate::workflow_engine::durable::step_hooks::read_declared_step_hook_plan_in;
 use crate::workflow_engine::durable::{
     lookup_error_code_id_in, DurableBodyError, DurableStepMetadata,
 };
 use crate::workflow_engine::graph_runtime::mint_step_task_run_id;
+use crate::workflow_engine::hooks::model::DeclaredEndHooks;
+use crate::workflow_engine::hooks::steps::StepHookPlan;
 
 /// Idempotent slot table installed strictly on separate app databases (never on
 /// the horsies database) so a committed separate-DB database step reconciles
@@ -260,6 +264,9 @@ pub struct DatabaseStepRequest {
     pub plain_input: Vec<u8>,
     pub input_digest: Uuid,
     pub config: DatabaseStepConfig,
+    /// The step's end hooks, written with the step row in the transaction
+    /// that writes the step's end.
+    pub end_hooks: DeclaredEndHooks,
 }
 
 /// Result of calling [`DatabaseStepTx::send_task`] inside a database step.
@@ -805,6 +812,8 @@ where
         let _ = roll_back(tx, deadline).await;
         return Ok(DatabaseStepOutcome::LostClaim);
     }
+    // The hook targets' limit key locks come before the body's statements.
+    let hooks = lock_database_step_hooks_in(&mut tx, log, req, deadline).await?;
 
     let now_rows = query_in(&mut tx, log, &READ_DB_NOW.bind().finish(), deadline).await?;
     let db_now: DateTime<Utc> = now_rows
@@ -878,6 +887,7 @@ where
                         &steps_leaf,
                         &outcomes_leaf,
                         req,
+                        &hooks,
                         task_run_id,
                         task_name_id,
                         options_id,
@@ -967,6 +977,7 @@ where
                 &steps_leaf,
                 &outcomes_leaf,
                 req,
+                &hooks,
                 task_run_id,
                 task_name_id,
                 options_id,
@@ -1023,6 +1034,7 @@ where
                         &steps_leaf,
                         &outcomes_leaf,
                         req,
+                        &hooks,
                         task_run_id,
                         task_name_id,
                         options_id,
@@ -1465,6 +1477,7 @@ where
         let _ = roll_back(h_tx, h_deadline).await;
         return Ok(DatabaseStepOutcome::LostClaim);
     }
+    let hooks = lock_database_step_hooks_in(&mut h_tx, log, req, h_deadline).await?;
 
     let ended_at = commit_db_step_success_in_tx(
         &mut h_tx,
@@ -1473,6 +1486,7 @@ where
         &steps_leaf,
         &outcomes_leaf,
         req,
+        &hooks,
         task_run_id,
         task_name_id,
         options_id,
@@ -1500,6 +1514,25 @@ where
 // ---------------------------------------------------------------------------
 // Internal SQL helpers
 // ---------------------------------------------------------------------------
+
+/// Reads the hook plan of the step from its declared list and takes the limit
+/// key locks of its targets, before the transaction's first in-flight write
+/// (and, on the horsies database, before the body's statements).
+async fn lock_database_step_hooks_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    req: &DatabaseStepRequest,
+    deadline: WorkDeadline,
+) -> Result<StepHookPlan, BrokerError> {
+    let run = WorkflowRunLocation {
+        workflow_run_id: req.workflow_run_id,
+        retention_class_id: req.retention_class_id,
+    };
+    let declared = (req.step_seq, &req.end_hooks);
+    let plan = read_declared_step_hook_plan_in(tx, log, run, declared, deadline).await?;
+    plan.lock_limit_keys_in(tx, log, deadline).await?;
+    Ok(plan)
+}
 
 async fn apply_local_timeouts(
     tx: &mut Transaction<'_>,
@@ -1619,6 +1652,7 @@ async fn commit_db_step_success_in_tx(
     steps_leaf: &str,
     outcomes_leaf: &str,
     req: &DatabaseStepRequest,
+    hooks: &StepHookPlan,
     task_run_id: Uuid,
     task_name_id: i32,
     options_id: i32,
@@ -1691,11 +1725,11 @@ async fn commit_db_step_success_in_tx(
         "INSERT INTO {steps_leaf} ( \
              workflow_run_id, task_run_id, input_digest, \
              started_at, ended_at, step_seq, ended_rank, segment, \
-             kind, state, retention_class_id, static_input \
+             kind, state, retention_class_id, static_input, hook_target_ids \
          ) VALUES ( \
              $1, $2, $3, \
              $4, $5, $6, $7, $8, \
-             3::smallint, 4::smallint, $9, $10 \
+             3::smallint, 4::smallint, $9, $10, $11 \
          ) \
          ON CONFLICT (workflow_run_id, step_seq, retention_class_id) DO NOTHING"
     );
@@ -1715,6 +1749,7 @@ async fn commit_db_step_success_in_tx(
             ParameterType::Int4,
             ParameterType::Int2,
             ParameterType::Bytea,
+            ParameterType::Int4Array,
         ],
         &[
             &req.workflow_run_id,
@@ -1727,6 +1762,7 @@ async fn commit_db_step_success_in_tx(
             &req.segment,
             &req.retention_class_id,
             &meta_bytes,
+            &req.end_hooks.stored_ids(),
         ],
         deadline,
     )
@@ -1777,6 +1813,9 @@ async fn commit_db_step_success_in_tx(
         deadline,
     )
     .await?;
+    let _reports = hooks
+        .start_for_ended_in(tx, log, &[req.step_seq], ended_at, deadline)
+        .await?;
 
     Ok(ended_at)
 }
@@ -1790,6 +1829,7 @@ async fn commit_db_step_failure_in_tx(
     steps_leaf: &str,
     outcomes_leaf: &str,
     req: &DatabaseStepRequest,
+    hooks: &StepHookPlan,
     task_run_id: Uuid,
     task_name_id: i32,
     options_id: i32,
@@ -1883,11 +1923,11 @@ async fn commit_db_step_failure_in_tx(
         "INSERT INTO {steps_leaf} ( \
              workflow_run_id, task_run_id, input_digest, \
              started_at, ended_at, step_seq, ended_rank, segment, \
-             kind, state, retention_class_id, static_input \
+             kind, state, retention_class_id, static_input, hook_target_ids \
          ) VALUES ( \
              $1, $2, $3, \
              $4, $5, $6, $7, $8, \
-             3::smallint, 5::smallint, $9, $10 \
+             3::smallint, 5::smallint, $9, $10, $11 \
          ) \
          ON CONFLICT (workflow_run_id, step_seq, retention_class_id) DO NOTHING"
     );
@@ -1907,6 +1947,7 @@ async fn commit_db_step_failure_in_tx(
             ParameterType::Int4,
             ParameterType::Int2,
             ParameterType::Bytea,
+            ParameterType::Int4Array,
         ],
         &[
             &req.workflow_run_id,
@@ -1919,6 +1960,7 @@ async fn commit_db_step_failure_in_tx(
             &req.segment,
             &req.retention_class_id,
             &meta_bytes,
+            &req.end_hooks.stored_ids(),
         ],
         deadline,
     )
@@ -1973,6 +2015,9 @@ async fn commit_db_step_failure_in_tx(
     )
     .await?;
 
+    let _reports = hooks
+        .start_for_ended_in(tx, log, &[req.step_seq], ended_at, deadline)
+        .await?;
     Ok((ended_at, env))
 }
 
@@ -2060,6 +2105,7 @@ async fn record_db_step_failure_standalone(
         let _ = roll_back(tx, deadline).await;
         return Ok(DatabaseStepOutcome::LostClaim);
     }
+    let hooks = lock_database_step_hooks_in(&mut tx, log, req, deadline).await?;
 
     let (ended_at, env) = commit_db_step_failure_in_tx(
         &mut tx,
@@ -2069,6 +2115,7 @@ async fn record_db_step_failure_standalone(
         steps_leaf,
         outcomes_leaf,
         req,
+        &hooks,
         task_run_id,
         task_name_id,
         options_id,

@@ -191,6 +191,7 @@ impl DurableFixture {
                         wake_up_priority: 50,
                         execution_mode: ExecutionMode::Isolated,
                         run_limit: None,
+                        run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
                         run_hooks: vec![],
                         step_definitions: vec![],
                         observed_definitions: vec![],
@@ -203,6 +204,7 @@ impl DurableFixture {
                         wake_up_priority: 50,
                         execution_mode: ExecutionMode::Isolated,
                         run_limit: None,
+                        run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
                         run_hooks: vec![],
                         step_definitions: vec![],
                         observed_definitions: vec![],
@@ -215,6 +217,7 @@ impl DurableFixture {
                         wake_up_priority: 50,
                         execution_mode: ExecutionMode::Isolated,
                         run_limit: None,
+                        run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
                         run_hooks: vec![],
                         step_definitions: vec![],
                         observed_definitions: vec![],
@@ -230,6 +233,7 @@ impl DurableFixture {
                             limit_name: "refuse_one".to_owned(),
                             scope: RunLimitScope::WholeLimit,
                         }),
+                        run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
                         run_hooks: vec![],
                         step_definitions: vec![],
                         observed_definitions: vec![],
@@ -1131,6 +1135,7 @@ async fn durable_inline_step_replays_once_and_emits_code_22_on_wake_up_time_limi
                         "work.inline",
                         b"{\"x\":7}".to_vec(),
                         InlineStepConfig::default(),
+                        &[],
                         move |inp| {
                             let c = Arc::clone(&ec1);
                             async move {
@@ -1194,6 +1199,7 @@ async fn durable_inline_step_replays_once_and_emits_code_22_on_wake_up_time_limi
                         "work.inline",
                         b"{\"x\":7}".to_vec(),
                         InlineStepConfig::default(),
+                        &[],
                         move |_| {
                             let c = Arc::clone(&ec2);
                             async move {
@@ -1235,6 +1241,7 @@ async fn durable_inline_step_replays_once_and_emits_code_22_on_wake_up_time_limi
                         "work.inline",
                         b"\"slow\"".to_vec(),
                         InlineStepConfig::default(),
+                        &[],
                         |_| async {
                             tokio::time::sleep(Duration::from_secs(5)).await;
                             Ok(b"\"too-late\"".to_vec())
@@ -1330,6 +1337,7 @@ async fn durable_database_step_same_db_separate_db_caller_tx_and_pg_cancel_backe
                         "work.db",
                         b"{\"row\":1}".to_vec(),
                         DatabaseStepConfig::default(),
+                        &[],
                         move |mut db_tx| {
                             let c = Arc::clone(&sr1);
                             let ps = ps1.clone();
@@ -1427,6 +1435,7 @@ async fn durable_database_step_same_db_separate_db_caller_tx_and_pg_cancel_backe
                         "work.db",
                         b"{\"row\":1}".to_vec(),
                         DatabaseStepConfig::default(),
+                        &[],
                         move |_db_tx| {
                             let c = Arc::clone(&sr2);
                             Box::pin(async move {
@@ -1478,6 +1487,7 @@ async fn durable_database_step_same_db_separate_db_caller_tx_and_pg_cancel_backe
                         "work.db",
                         b"{\"row\":2}".to_vec(),
                         DatabaseStepConfig::default(),
+                        &[],
                         move |mut db_tx| {
                             Box::pin(async move {
                                 db_tx
@@ -1573,6 +1583,7 @@ async fn durable_database_step_same_db_separate_db_caller_tx_and_pg_cancel_backe
                         "work.db",
                         b"{\"sep\":1}".to_vec(),
                         DatabaseStepConfig::default(),
+                        &[],
                         move |mut db_tx| {
                             let c = Arc::clone(&sr_c1);
                             let ss = sep_send.clone();
@@ -1654,6 +1665,7 @@ async fn durable_database_step_same_db_separate_db_caller_tx_and_pg_cancel_backe
                         "work.db",
                         b"\"blocked\"".to_vec(),
                         DatabaseStepConfig::default(),
+                        &[],
                         |mut db_tx| {
                             Box::pin(async move {
                                 // Blocked on Session A's FOR UPDATE row lock!

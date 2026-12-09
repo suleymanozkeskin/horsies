@@ -38,7 +38,7 @@ use crate::broker::core_rows::{
 use crate::broker::error::BrokerError;
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
-use crate::broker::registries::{RunLimitScope, WorkflowForm};
+use crate::broker::registries::{RunLimitScope, WorkflowForm, WorkflowRunDeadline};
 use crate::broker::terminalization::{
     end_task_run_batch_in_tx, EndBatchOptions, EndTaskRunItem, EndTaskRunKind,
 };
@@ -59,7 +59,8 @@ use crate::core::value_codec::{
     decode_stored_bytes, CodecContext, CodecRole, ValueCodec, CODEC_HEADER_PLAIN,
 };
 use crate::db::{
-    CorePool, IsolationLevel, ParameterType, Transaction, TypedStatement, WorkDeadline,
+    CorePool, IsolationLevel, ParameterType, PooledConnection, Transaction, TypedStatement,
+    WorkDeadline,
 };
 use crate::workflow_engine::args_merge::{
     assemble_step_input, decode_step_error_envelope, encode_end_join_not_met_envelope,
@@ -80,6 +81,9 @@ use crate::workflow_engine::hooks::run_end::{
     end_workflow_run_in, EndLimitLocks, EndingWakeUp, WorkflowRunEnd, WorkflowRunEndWrite,
 };
 use crate::workflow_engine::hooks::steps::StepHookPlan;
+use crate::workflow_engine::hooks::target_ids::{
+    resolve_end_hook_targets_on, EndHookDeclarationRefusal, HookTargetCache, ResolveEndHooksError,
+};
 use crate::workflow_engine::quarantine::{
     self, quarantine_run_in, QuarantineRequest, QuarantineWrite, WakeUpFence,
 };
@@ -288,7 +292,9 @@ static LOAD_CHILD_WORKFLOW_VERSIONS: TypedStatement = TypedStatement::new(
          wv.run_limit_id, \
          wv.run_limit_scope, \
          rl.name AS run_limit_name, \
-         r.route_id \
+         r.route_id, \
+         wv.run_deadline_kind, \
+         (EXTRACT(EPOCH FROM wv.run_deadline_length) * 1000000)::int8 AS run_deadline_micros \
      FROM horsies_workflows wf \
      JOIN horsies_workflow_versions wv ON wv.workflow_id = wf.workflow_id \
      JOIN horsies_claim_routes r \
@@ -460,7 +466,7 @@ static INSERT_CHILD_WORKFLOW_RUN_WITH_FEED: TypedStatement = TypedStatement::new
              $1, $2, $3, $4, NULL, \
              $5, NULL, NULL, \
              NULL, NULL, NULL, NULL, \
-             $6, $7, NULL, NULL, NULL, NULL, \
+             $6, $7, NULL, NULL, $18, NULL, \
              NULL, NULL, NULL, NULL, \
              NULL, NULL, $8, NULL, \
              $9, 0, 0, 1, $10, \
@@ -509,6 +515,7 @@ static INSERT_CHILD_WORKFLOW_RUN_WITH_FEED: TypedStatement = TypedStatement::new
         ParameterType::Int2,        // $15 build_stage (2 for graph, NULL for durable)
         ParameterType::Int2,        // $16 retention_class_id
         ParameterType::Bytea,       // $17 input
+        ParameterType::Timestamptz, // $18 deadline (the version's run deadline)
     ],
 );
 
@@ -521,7 +528,7 @@ static INSERT_CHILD_WAKE_UP_QUEUE: TypedStatement = TypedStatement::new(
          queue_stripe, cluster_stripe \
      ) VALUES ( \
          $1, $2, $3, NULL, NULL, \
-         $4, NULL, $5, NULL, $6, \
+         $4, NULL, $5, $11, $6, \
          NULL, $7, $8, $9, $10, \
          NULL, NULL \
      ) \
@@ -537,6 +544,7 @@ static INSERT_CHILD_WAKE_UP_QUEUE: TypedStatement = TypedStatement::new(
         ParameterType::Int2,        // $8 priority
         ParameterType::Int2,        // $9 state (1 or 6)
         ParameterType::Int2,        // $10 retention_class_id
+        ParameterType::Timestamptz, // $11 deadline (state 6: the run deadline)
     ],
 );
 
@@ -703,12 +711,14 @@ static FIND_DUE_OPEN_WAITS: TypedStatement = TypedStatement::new(
 // ---------------------------------------------------------------------------
 
 /// Configuration for one graph wake-up execution turn.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct GraphWakeUpOptions {
     /// Maximum steps started per wake-up slice (`WAKE_UP_STARTS`, default 64).
     pub max_starts_per_slice: usize,
     /// Maximum retries for `horsies_graph_shapes` lookup + shared lock races.
     pub shape_tries: usize,
+    /// The worker's hook target ids for this database, shared by its wake-ups.
+    pub hook_targets: Arc<HookTargetCache>,
 }
 
 impl Default for GraphWakeUpOptions {
@@ -716,6 +726,7 @@ impl Default for GraphWakeUpOptions {
         Self {
             max_starts_per_slice: DEFAULT_WAKE_UP_STARTS,
             shape_tries: DEFAULT_SHAPE_TRIES,
+            hook_targets: Arc::new(HookTargetCache::new()),
         }
     }
 }
@@ -862,6 +873,7 @@ struct ChildVersionDispatchMeta {
     run_limit_scope: Option<i16>,
     run_limit_name: Option<String>,
     route_id: i32,
+    run_deadline: WorkflowRunDeadline,
 }
 
 #[derive(Debug, Default)]
@@ -1251,7 +1263,25 @@ pub async fn execute_graph_wake_up(
             .await;
         }
 
-        let encoded_shape = encode_graph_shape(&blueprint)?;
+        let node_hooks = match resolve_graph_node_hooks_on(
+            &mut conn,
+            &options.hook_targets,
+            log,
+            &blueprint,
+            deadline,
+        )
+        .await?
+        {
+            NodeHooks::Resolved(node_hooks) => node_hooks,
+            NodeHooks::Refused { step_seq, refusal } => {
+                drop(conn);
+                let reason = node_hook_refusal_reason(&refusal);
+                let summary = format!("graph node {step_seq}: {refusal}");
+                let detail = encode_quarantine_detail(reason, &summary, &[]);
+                return quarantine_run(pool, log, begun, reason, &detail, 0, notice_pump).await;
+            }
+        };
+        let encoded_shape = encode_graph_shape(&blueprint, &node_hooks)?;
 
         // Commit Stage 2 -> 1 build + root dispatch in one fenced transaction.
         let (post_action, child_cascades, emitted_notices) = {
@@ -2815,6 +2845,84 @@ fn steps_ended_since(open: &BTreeSet<i32>, steps: &BTreeMap<i32, StepRow>) -> Ve
         .collect()
 }
 
+/// The registered hook lists of the nodes of a built graph, or the first
+/// node whose hooks cannot be written.
+enum NodeHooks {
+    Resolved(BTreeMap<i32, DeclaredEndHooks>),
+    Refused {
+        step_seq: i32,
+        refusal: EndHookDeclarationRefusal,
+    },
+}
+
+/// The registered ids of the end hooks of each node of `blueprint`, written
+/// as target rows on first use, on `conn` (in no transaction), before the
+/// transaction that builds the graph.
+async fn resolve_graph_node_hooks_on(
+    conn: &mut PooledConnection,
+    cache: &HookTargetCache,
+    log: StatementLog,
+    blueprint: &GraphBlueprint,
+    deadline: WorkDeadline,
+) -> Result<NodeHooks, BrokerError> {
+    let mut resolved = BTreeMap::new();
+    for node in &blueprint.nodes {
+        let declared = node.kind.end_hooks();
+        if declared.is_empty() {
+            continue;
+        }
+        match resolve_end_hook_targets_on(conn, cache, log, declared, deadline).await {
+            Ok(hooks) => {
+                let _replaced = resolved.insert(node.step_seq, hooks);
+            }
+            Err(ResolveEndHooksError::Refused(refusal)) => {
+                return Ok(NodeHooks::Refused {
+                    step_seq: node.step_seq,
+                    refusal,
+                });
+            }
+            Err(ResolveEndHooksError::Database(cause)) => return Err(cause),
+        }
+    }
+    Ok(NodeHooks::Resolved(resolved))
+}
+
+/// The quarantine reason of a node whose hooks cannot be written: a target
+/// that is not registered, or a graph whose hook declaration is invalid.
+const fn node_hook_refusal_reason(refusal: &EndHookDeclarationRefusal) -> QuarantineReason {
+    match refusal {
+        EndHookDeclarationRefusal::TargetNotRegistered { .. } => {
+            QuarantineReason::EndHookTargetNotInDefinitions
+        }
+        EndHookDeclarationRefusal::TooManyHooks { .. }
+        | EndHookDeclarationRefusal::InvalidDeadline { .. }
+        | EndHookDeclarationRefusal::TaskTargetNotQueued { .. } => {
+            QuarantineReason::GraphBuildRefused
+        }
+    }
+}
+
+/// The run deadline of a child version row of `LOAD_CHILD_WORKFLOW_VERSIONS`.
+fn child_run_deadline(row: &crate::db::Row) -> Result<WorkflowRunDeadline, BrokerError> {
+    let kind: i16 = column(row, &LOAD_CHILD_WORKFLOW_VERSIONS, "run_deadline_kind")?;
+    let micros: Option<i64> = column(row, &LOAD_CHILD_WORKFLOW_VERSIONS, "run_deadline_micros")?;
+    Ok(WorkflowRunDeadline::from_stored(kind, micros)
+        .unwrap_or_else(|cause| panic!("child workflow version row: {cause}, outside its CHECK")))
+}
+
+/// The deadline of a new child's first wake-up entry: the run deadline in
+/// state 6 (it waits for a limit place), none in state 1.
+pub(crate) fn child_entry_deadline(
+    entry_state: i16,
+    run_deadline: WorkflowRunDeadline,
+    due_at: DateTime<Utc>,
+) -> Option<DateTime<Utc>> {
+    match entry_state {
+        6 => run_deadline.instant_after(due_at),
+        _ => None,
+    }
+}
+
 /// The hook lists of `open` from the shape's nodes (steps with no hook are
 /// left out).
 fn graph_step_hook_lists(
@@ -2829,8 +2937,7 @@ fn graph_step_hook_lists(
             )));
         };
         let targets = node
-            .kind
-            .end_hooks()
+            .hook_target_ids
             .iter()
             .map(|id| HookTargetId::new(*id))
             .collect::<Result<Vec<_>, _>>()
@@ -4096,6 +4203,7 @@ async fn dispatch_child_step_in(
             .value(&build_stage)
             .value(&begun.retention_class_id)
             .value(&assembled_input)
+            .value(&child_meta.run_deadline.instant_after(due_at))
             .finish(),
         deadline,
     )
@@ -4116,6 +4224,11 @@ async fn dispatch_child_step_in(
             .value(&priority)
             .value(&queue_state)
             .value(&begun.retention_class_id)
+            .value(&child_entry_deadline(
+                queue_state,
+                child_meta.run_deadline,
+                due_at,
+            ))
             .finish(),
         deadline,
     )
@@ -5714,6 +5827,7 @@ async fn load_registry_lookup_in(
                     run_limit_scope: column(row, &LOAD_CHILD_WORKFLOW_VERSIONS, "run_limit_scope")?,
                     run_limit_name: column(row, &LOAD_CHILD_WORKFLOW_VERSIONS, "run_limit_name")?,
                     route_id: column(row, &LOAD_CHILD_WORKFLOW_VERSIONS, "route_id")?,
+                    run_deadline: child_run_deadline(row)?,
                 });
         }
     }

@@ -167,7 +167,7 @@ pub const fn reach_of(reason: QuarantineReason) -> QuarantineReach {
         | QuarantineReason::SegmentFull
         | QuarantineReason::GraphBuilderNotOnWorker
         | QuarantineReason::GraphBuildRefused
-        | QuarantineReason::EndHookTargetNotInEndHooks
+        | QuarantineReason::EndHookTargetNotInDefinitions
         | QuarantineReason::NewSegmentVersionNotRegistered
         | QuarantineReason::DurableSuspendSwallowed
         | QuarantineReason::StepStartDeploymentProblem => QuarantineReach::ActiveRunOnly,
