@@ -1,6 +1,6 @@
 //! Live PostgreSQL tests for durable sleeps (including > 365-day durations and
-//! past-instant sleeps), `run_workflow_open_wait_timer_pass`, graph
-//! `signal_wait` delivery & `SIGNAL_WAIT_TIMED_OUT`, atomic `origin = 4`
+//! past-instant sleeps) woken at their due wake-up, graph `signal_wait`
+//! delivery & `SIGNAL_WAIT_TIMED_OUT` at its due wake-up, atomic `origin = 4`
 //! step-end inbox + wake-up delivery + single-store invariant, deterministic
 //! engine-minted UUIDv8s, `check_graph_inputs`, and `GRAPH_TOO_MANY_NODES`.
 
@@ -33,6 +33,7 @@ use crate::workflow_engine::wake_up::arm_wake_up;
 #[tokio::test]
 async fn durable_sleep_including_over_365_days_and_past_instant_sleep_complete_cleanly() {
     let mut h = GraphTestHarness::default_harness().await;
+    h.install_test_clock().await;
     h.on_task("t.a", |_| TaskHandlerOutcome::ok_json(&json!("woke_up")));
 
     let past_instant = Utc::now() - TimeDelta::minutes(5);
@@ -96,23 +97,18 @@ async fn durable_sleep_including_over_365_days_and_past_instant_sleep_complete_c
     assert_eq!(long_step.state, WorkflowStepState::Started);
     assert!(long_step.due_at.is_some());
 
-    // Advance the non-partitioned open-wait due_at into the past so the due-timer pass fires it!
-    let client = crate::test_support::connect(h.db.url()).await;
-    client
-        .execute(
-            "UPDATE horsies_workflow_run_open_waits \
-             SET due_at = horsies_now() - interval '1 second' \
-             WHERE workflow_run_id = $1 AND step_seq = 1",
-            &[&run_id],
-        )
-        .await
-        .unwrap();
+    // The suspend armed the wake-up entry at the sleep's due time; before
+    // it, no wake-up is due.
+    assert!(h.wake_up_waits_for_open_wait(run_id, 1).await);
+    let _ = h.drive_until_quiescent(None, 5).await;
+    assert_eq!(
+        h.read_run(run_id, None).await.run.state,
+        WorkflowRunState::Active
+    );
 
-    let timer_report = h.run_timer_pass().await;
-    assert_eq!(timer_report.due_runs_found, 1);
-    assert_eq!(timer_report.armed_or_updated, 1);
-
-    // Clear the future wake_up_queue due_at if already armed for now, then drive to completion!
+    // The clock passes the due time: the due wake-up entry is claimed and
+    // begun, and its wake-up ends the sleep.
+    h.advance_clock(501 * 86_400).await;
     let _ = h.drive_until_quiescent(None, 30).await;
 
     let ended = h.read_run(run_id, None).await;
@@ -126,10 +122,11 @@ async fn durable_sleep_including_over_365_days_and_past_instant_sleep_complete_c
 }
 
 #[tokio::test]
-async fn graph_signal_wait_times_out_with_signal_wait_timed_out_via_timer_pass() {
+async fn graph_signal_wait_times_out_with_signal_wait_timed_out_at_its_due_wake_up() {
     let cfg = HarnessConfig::default()
         .with_workflow(WorkflowSpecConfig::graph("wf.sig").with_signal("approval", 8));
     let mut h = GraphTestHarness::new(cfg).await;
+    h.install_test_clock().await;
 
     h.register_builder("wf.sig", 1, |_| {
         Ok(GraphBlueprint {
@@ -155,20 +152,10 @@ async fn graph_signal_wait_times_out_with_signal_wait_timed_out_via_timer_pass()
         WorkflowRunState::Active
     );
 
-    // Expire open wait due_at and fire timer pass!
-    let client = crate::test_support::connect(h.db.url()).await;
-    client
-        .execute(
-            "UPDATE horsies_workflow_run_open_waits \
-             SET due_at = horsies_now() - interval '1 second' \
-             WHERE workflow_run_id = $1 AND step_seq = 0",
-            &[&run_id],
-        )
-        .await
-        .unwrap();
-    let timer_report = h.run_timer_pass().await;
-    assert_eq!(timer_report.armed_or_updated, 1);
-
+    // The suspend armed the wake-up entry at the wait's time limit; the
+    // clock passes it, and the due wake-up ends the wait.
+    assert!(h.wake_up_waits_for_open_wait(run_id, 0).await);
+    h.advance_clock(3_601).await;
     let _ = h.drive_until_quiescent(None, 30).await;
 
     let ended = h.read_run(run_id, None).await;

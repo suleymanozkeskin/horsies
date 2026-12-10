@@ -14,6 +14,9 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{ensure_route_priorities_for_items, SendMode};
 use crate::broker::partition_maintenance::ensure_partition_coverage;
 use crate::broker::pools::session_core_pool_for_test_url;
+use crate::broker::published_values::{
+    read_workflow_published_value, PublishedValueData, ReadWorkflowPublishedValueOutcome,
+};
 use crate::broker::registries::{
     register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration, RegisteredIds,
     RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
@@ -24,6 +27,7 @@ use crate::broker::registries::{
 use crate::broker::terminalization::{
     end_task_run, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome,
 };
+use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::broker::workflow_start::{
     prepare_workflow_start, start_workflow, PrepareWorkflowStartConfig, StartMode,
     StartWorkflowItemOutcome, WorkflowStartItem,
@@ -31,13 +35,15 @@ use crate::broker::workflow_start::{
 use crate::catalog::{BuiltInCode, QuarantineReason, SeatEndCode};
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::history::commands::CoverageOptions;
-use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use crate::core::history::enqueue::{
+    prepare_task_send, PrepareSendConfig, TaskSendDeadline, TaskSendItem,
+};
 use crate::core::lifecycle::AttemptFence;
+use crate::core::task::DeadlineScope;
 use crate::core::value_codec::NoValueCodec;
 use crate::db::CorePool;
 use crate::test_support::TestDatabase;
 use crate::workflow_engine::graph_runtime::{ChildAtParentEnd, GraphTimerTarget};
-use crate::workflow_engine::steps::run_workflow_open_wait_timer_pass;
 use crate::workflow_engine::wake_up::{
     begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest, BegunWakeUp,
 };
@@ -518,6 +524,77 @@ fn durable_step_kind_state_and_metadata_roundtrip() {
     );
 }
 
+/// Whether the wake-up entry of `run` waits for the due time of its one
+/// open wait: the suspend armed the entry at its least timer.
+async fn wake_up_waits_for_open_wait(fx: &DurableFixture, run: Uuid) -> bool {
+    fx.db
+        .client()
+        .query_one(
+            "SELECT q.state = 1 AND q.due_at = w.due_at \
+             FROM horsies_wake_up_queue q \
+             JOIN horsies_workflow_run_open_waits w ON w.workflow_run_id = q.workflow_run_id \
+             WHERE q.workflow_run_id = $1",
+            &[&run],
+        )
+        .await
+        .unwrap()
+        .get(0)
+}
+
+/// A recorded `now` step of segment 2 at `step_seq`.
+fn recorded_now_step(step_seq: i32) -> RecordedStepRow {
+    RecordedStepRow {
+        step_seq,
+        kind: DurableStepKind::RecordedValue,
+        state: DurableStepState::Succeeded,
+        segment: 2,
+        task_run_id: None,
+        child_workflow_run_id: None,
+        input_digest: None,
+        due_at: None,
+        started_at: Some(Utc::now()),
+        ended_at: Some(Utc::now()),
+        ended_rank: Some(step_seq),
+        wait_member_step_seqs: None,
+        remaining_members: None,
+        inline_attempt_claimed_at: None,
+        inline_attempt_began_at: None,
+        inline_attempt_claim_generation: None,
+        metadata: Some(DurableStepMetadata::for_record(
+            "now",
+            DurableRecordSubtype::Now,
+        )),
+    }
+}
+
+/// `segment_steps_left` counts the steps of the active segment from its
+/// first step number: a replayed step and a new recorded step each take one,
+/// it reaches 0 at the segment's last step, and the next call is
+/// `SEGMENT_FULL`.
+#[test]
+fn the_steps_left_in_a_segment_count_down_to_zero_at_its_last_step() {
+    let mut cursor = ReplayCursor::new(2, 7, Some(3), vec![recorded_now_step(8)], vec![]);
+    assert_eq!(
+        cursor.segment_steps_left(),
+        2,
+        "the replayed step 8 is used"
+    );
+    let ReplayDecision::Replayed(_) = cursor.advance(&DurableReplayOp::Now).expect("step 8") else {
+        panic!("step 8 replays");
+    };
+    for (step_seq, left) in [(9, 1), (10, 0)] {
+        let decision = cursor.advance(&DurableReplayOp::Now).expect("a new step");
+        assert_eq!(decision, ReplayDecision::NewStep { step_seq });
+        cursor.register_persisted_step(recorded_now_step(step_seq), None);
+        assert_eq!(cursor.segment_steps_left(), left, "after step {step_seq}");
+    }
+    let full = cursor
+        .advance(&DurableReplayOp::Now)
+        .expect_err("the segment is full");
+    assert_eq!(full.reason(), QuarantineReason::SegmentFull);
+    assert_eq!(cursor.segment_steps_left(), 0);
+}
+
 #[test]
 fn replay_cursor_classifies_all_divergences_and_bounds() {
     let d1 = compute_durable_input_digest(DurableStepKind::QueuedTask, "task.a", b"{\"x\":1}");
@@ -690,7 +767,9 @@ async fn durable_multi_wake_up_replay_record_patch_sleep_over_365d_publish_and_t
         .get(0);
     assert_eq!(pub_count, 1);
 
-    // Advance test clock by 401 days and trigger the due-timer pass!
+    // The suspend armed the wake-up entry at the sleep's due time; the clock
+    // passes it, and the due entry is claimed and begun.
+    assert!(wake_up_waits_for_open_wait(&fx, run_id).await);
     fx.db
         .client()
         .query_one(
@@ -699,10 +778,6 @@ async fn durable_multi_wake_up_replay_record_patch_sleep_over_365d_publish_and_t
         )
         .await
         .unwrap();
-    let timer_rep = run_workflow_open_wait_timer_pass(&fx.pool, StatementLog::Off, 32, None)
-        .await
-        .unwrap();
-    assert!(timer_rep.due_runs_found >= 1);
 
     // Wake-up 2: replays record/now/new_id/patch(false passed by new code, replays stored TRUE!)/publish/sleep,
     // launches task step `work.echo` and suspends!
@@ -1439,9 +1514,6 @@ async fn a_database_step_commits_its_sql_and_sends_once_rolls_both_back_on_a_dec
         )
         .await
         .unwrap();
-    let _ = run_workflow_open_wait_timer_pass(&fx.pool, StatementLog::Off, 16, None)
-        .await
-        .unwrap();
     let b2 = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
     let target_a2 = same_target.clone();
     let sr2 = Arc::clone(&sql_runs);
@@ -1512,6 +1584,7 @@ async fn a_database_step_commits_its_sql_and_sends_once_rolls_both_back_on_a_dec
                         DatabaseStepConfig::default(),
                         &[],
                         move |mut db_tx| {
+                            let rb_send = rb_send.clone();
                             Box::pin(async move {
                                 db_tx
                                     .execute_sql(
@@ -1708,6 +1781,7 @@ async fn a_database_step_with_no_time_left_never_begins_its_body_and_the_wake_up
                         DatabaseStepConfig::default(),
                         &[],
                         move |mut db_tx| {
+                            let runs = Arc::clone(&runs);
                             Box::pin(async move {
                                 runs.fetch_add(1, Ordering::SeqCst);
                                 db_tx
@@ -1744,6 +1818,657 @@ async fn a_database_step_with_no_time_left_never_begins_its_body_and_the_wake_up
         .unwrap()
         .get(0);
     assert_eq!(steps, 0, "no step row");
+}
+
+/// The rows of a database step's task run: its superseded attempt rows (by
+/// attempt) and its end (attempt, seat end code, error code).
+async fn database_step_attempts(
+    fx: &DurableFixture,
+    run: Uuid,
+) -> (Vec<i16>, (i16, i16, Option<String>)) {
+    let client = fx.db.client();
+    let superseded: Vec<i16> = client
+        .query(
+            "SELECT s.attempt FROM horsies_task_run_superseded_attempts s \
+             JOIN horsies_task_runs r ON r.id = s.task_run_id \
+             WHERE r.workflow_run_id = $1 ORDER BY s.attempt",
+            &[&run],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    let end = client
+        .query_one(
+            "SELECT e.final_attempt, e.ended_how, c.code FROM horsies_task_run_ends e \
+             JOIN horsies_task_runs r ON r.id = e.task_run_id \
+             LEFT JOIN horsies_error_codes c ON c.error_code_id = e.error_code_id \
+             WHERE r.workflow_run_id = $1",
+            &[&run],
+        )
+        .await
+        .unwrap();
+    (superseded, (end.get(0), end.get(1), end.get(2)))
+}
+
+/// A database step whose body raises an error that it does not declare
+/// ends failed with that error as its outcome: its writes roll back, the
+/// step is failed with `UNHANDLED_EXCEPTION` (seat end 19), and the
+/// function receives the failure and goes on; the run is neither
+/// quarantined nor failed. A statement of the body whose text holds
+/// "57014" while its SQLSTATE is another is the body's own error, not the
+/// step's timeout, also when the step's own timeout is the tighter bound.
+#[tokio::test]
+async fn a_database_step_that_raises_ends_failed_and_the_function_goes_on() {
+    let fx = DurableFixture::new().await;
+    fx.db
+        .client()
+        .batch_execute("CREATE TABLE app_ledger (id integer PRIMARY KEY, label text NOT NULL)")
+        .await
+        .unwrap();
+    let target = DatabaseStepTarget {
+        pool: Arc::clone(&fx.pool),
+        app_database: AppDatabaseName::parse("main_db").unwrap(),
+    };
+    let run = fx.start_parent(b"{}").await;
+    let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let report = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &begun,
+        &DurableRunOptions::default(),
+        move |ctx| {
+            Box::pin(async move {
+                let raised = ctx
+                    .database_step(
+                        &target,
+                        "work.db",
+                        b"{\"n\":1}".to_vec(),
+                        DatabaseStepConfig::default(),
+                        &[],
+                        |mut db_tx| {
+                            Box::pin(async move {
+                                db_tx
+                                    .execute_sql(
+                                        "ledger",
+                                        "INSERT INTO app_ledger (id, label) VALUES (1, 'raised')",
+                                        &[],
+                                        &[],
+                                    )
+                                    .await?;
+                                Err(DatabaseStepBodyError::Unhandled("the body raised".to_owned()))
+                            })
+                        },
+                    )
+                    .await?;
+                let timed = DatabaseStepConfig {
+                    step_timeout: Some(Duration::from_secs(5)),
+                    ..DatabaseStepConfig::default()
+                };
+                let text_only = ctx
+                    .database_step(&target, "work.db", b"{\"n\":2}".to_vec(), timed, &[], |mut db_tx| {
+                        Box::pin(async move {
+                            db_tx
+                                .execute_sql(
+                                    "raise",
+                                    "DO $$ BEGIN RAISE EXCEPTION 'code 57014 in the text only'; END $$",
+                                    &[],
+                                    &[],
+                                )
+                                .await?;
+                            Ok(b"\"unreachable\"".to_vec())
+                        })
+                    })
+                    .await?;
+                let codes = [raised, text_only].map(|outcome| match outcome {
+                    DurableStepOutcome::Failed { error_code, .. } => error_code,
+                    other => format!("not failed: {other:?}"),
+                });
+                Ok(DurableBodyResult::Completed(
+                    serde_json::to_vec(&codes).expect("the codes encode"),
+                ))
+            })
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(report.outcome, DurableTurnOutcome::Completed { .. }),
+        "{:?}",
+        report.outcome
+    );
+    let result: Vec<u8> = fx
+        .db
+        .client()
+        .query_one(
+            "SELECT result_or_error FROM horsies_workflow_runs WHERE id = $1",
+            &[&run],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let result = String::from_utf8_lossy(&result).into_owned();
+    assert!(
+        result.contains(r#"["UNHANDLED_EXCEPTION","UNHANDLED_EXCEPTION"]"#),
+        "the function received both failures: {result}"
+    );
+    let ledger: i64 = fx
+        .db
+        .client()
+        .query_one("SELECT count(*) FROM app_ledger", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(ledger, 0, "the raised body's write rolled back");
+    let failed_steps: i64 = fx
+        .db
+        .client()
+        .query_one(
+            "SELECT count(*) FROM horsies_workflow_run_steps \
+             WHERE workflow_run_id = $1 AND kind = 3 AND state = 5",
+            &[&run],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(failed_steps, 2, "both steps ended failed");
+}
+
+/// Each attempt of a database step runs in its own transaction with its own
+/// attempt row. A policy of 3 attempts that names `FLAKY` retries the first
+/// two failures in the same wake-up (zero delay): their writes roll back and
+/// each leaves its superseded attempt row; the third attempt's write
+/// commits with the step's end. A retry with a delay commits the started
+/// step and suspends the function to the retry's due time; the wake-up at
+/// that time runs the next attempt.
+#[tokio::test]
+async fn each_attempt_of_a_database_step_has_its_own_transaction_and_attempt_row() {
+    let fx = DurableFixture::new().await;
+    fx.db
+        .client()
+        .batch_execute("CREATE TABLE app_ledger (id integer PRIMARY KEY, label text NOT NULL)")
+        .await
+        .unwrap();
+    let target = DatabaseStepTarget {
+        pool: Arc::clone(&fx.pool),
+        app_database: AppDatabaseName::parse("main_db").unwrap(),
+    };
+    let flaky = |max_attempts: i16, delay: Duration| DatabaseStepConfig {
+        retry: DatabaseStepRetry::Retry(
+            StepRetryPolicy::new(max_attempts, delay, vec!["FLAKY".to_owned()]).expect("a policy"),
+        ),
+        ..DatabaseStepConfig::default()
+    };
+    // Part A: three attempts in one wake-up.
+    let run_a = fx.start_parent(b"{}").await;
+    let begun_a = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let tries_a = Arc::new(AtomicUsize::new(0));
+    let (target_a, counted_a) = (target.clone(), Arc::clone(&tries_a));
+    let config_a = flaky(3, Duration::ZERO);
+    let report_a = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &begun_a,
+        &DurableRunOptions::default(),
+        move |ctx| {
+            Box::pin(async move {
+                let outcome = flaky_attempts(ctx, &target_a, config_a, 100, 3, counted_a).await?;
+                assert_eq!(outcome, DurableStepOutcome::Succeeded(b"\"done\"".to_vec()));
+                Ok(DurableBodyResult::Completed(b"\"ok\"".to_vec()))
+            })
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        report_a.outcome,
+        DurableTurnOutcome::Completed { .. }
+    ));
+    assert_eq!(tries_a.load(Ordering::SeqCst), 3);
+    let ledger_a: Vec<i32> = fx
+        .db
+        .client()
+        .query(
+            "SELECT id FROM app_ledger WHERE id > 100 AND id < 200 ORDER BY id",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert_eq!(ledger_a, vec![103], "only the third attempt's write stays");
+    let (superseded_a, end_a) = database_step_attempts(&fx, run_a).await;
+    assert_eq!(
+        superseded_a,
+        vec![1, 2],
+        "one superseded row per failed attempt"
+    );
+    assert_eq!(end_a, (3, SeatEndCode::BodyEnded.to_db_code(), None));
+
+    // Part B: a retry due 60 s later suspends the function to its due time.
+    let run_b = fx.start_parent(b"{}").await;
+    let tries_b = Arc::new(AtomicUsize::new(0));
+    let mut outcomes = Vec::new();
+    for _wake_up in 0..2 {
+        let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+        let (target_b, counted_b) = (target.clone(), Arc::clone(&tries_b));
+        let config_b = flaky(2, Duration::from_secs(60));
+        let report = run_durable_wake_up(
+            Arc::clone(&fx.pool),
+            StatementLog::Off,
+            &begun,
+            &DurableRunOptions::default(),
+            move |ctx| {
+                Box::pin(async move {
+                    let _ = flaky_attempts(ctx, &target_b, config_b, 200, 2, counted_b).await?;
+                    Ok(DurableBodyResult::Completed(b"\"ok\"".to_vec()))
+                })
+            },
+        )
+        .await
+        .unwrap();
+        outcomes.push(report.outcome);
+        fx.db
+            .client()
+            .query_one(
+                "SELECT horsies_test_clock_advance(interval '61 seconds')",
+                &[],
+            )
+            .await
+            .unwrap();
+    }
+    assert!(
+        matches!(
+            outcomes[0],
+            DurableTurnOutcome::Suspend {
+                next_due_at: Some(_),
+                ..
+            }
+        ),
+        "the first wake-up suspends to the retry: {:?}",
+        outcomes[0]
+    );
+    assert!(
+        matches!(outcomes[1], DurableTurnOutcome::Completed { .. }),
+        "{:?}",
+        outcomes[1]
+    );
+    assert_eq!(tries_b.load(Ordering::SeqCst), 2);
+    let (superseded_b, end_b) = database_step_attempts(&fx, run_b).await;
+    assert_eq!(superseded_b, vec![1]);
+    assert_eq!(end_b, (2, SeatEndCode::BodyEnded.to_db_code(), None));
+    // The retried step's end closed its open step: the return ended the run
+    // with no open step, not through an ending.
+    let ending_started: Option<chrono::DateTime<chrono::Utc>> = fx
+        .db
+        .client()
+        .query_one(
+            "SELECT ending_started_at FROM horsies_workflow_runs WHERE id = $1",
+            &[&run_b],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(ending_started, None, "the run ended with no open step");
+}
+
+/// Runs one database step `work.db` of `config` whose attempt n writes the
+/// ledger row `first_id + n` and fails with `FLAKY` while n is below
+/// `succeeds_at`; `tries` counts the attempts.
+async fn flaky_attempts(
+    ctx: &mut DurableContext,
+    target: &DatabaseStepTarget,
+    config: DatabaseStepConfig,
+    first_id: i32,
+    succeeds_at: usize,
+    tries: Arc<AtomicUsize>,
+) -> Result<DurableStepOutcome, DurableBodyError> {
+    ctx.database_step(
+        target,
+        "work.db",
+        b"{}".to_vec(),
+        config,
+        &[],
+        move |mut db_tx| {
+            let tries = Arc::clone(&tries);
+            Box::pin(async move {
+                let n = tries.fetch_add(1, Ordering::SeqCst) + 1;
+                let id = first_id + i32::try_from(n).expect("a small count");
+                db_tx
+                    .execute_sql(
+                        "ledger",
+                        "INSERT INTO app_ledger (id, label) VALUES ($1, 'attempt')",
+                        &[ParameterType::Int4],
+                        &[&id],
+                    )
+                    .await?;
+                match n < succeeds_at {
+                    true => Err(DatabaseStepBodyError::Declared {
+                        error_code: "FLAKY".to_owned(),
+                        error_message: None,
+                        error_data: None,
+                    }),
+                    false => Ok(b"\"done\"".to_vec()),
+                }
+            })
+        },
+    )
+    .await
+}
+
+/// A durable function body that panics has raised: the engine quarantines
+/// its run with `WORKFLOW_CODE_RAISED` in its own transaction, and the
+/// wake-up ends quarantined (seat end 5), never as a crash of its child
+/// with no exit facts. The panic is raised with `resume_unwind`, which runs
+/// no panic hook, so the test prints nothing.
+#[tokio::test]
+async fn a_panicking_durable_body_quarantines_its_run_as_code_raised() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let report = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &begun,
+        &DurableRunOptions::default(),
+        |_ctx| {
+            Box::pin(async {
+                if std::hint::black_box(true) {
+                    std::panic::resume_unwind(Box::new("the body failed"));
+                }
+                Ok(DurableBodyResult::Completed(Vec::new()))
+            })
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(
+            report.outcome,
+            DurableTurnOutcome::Quarantined {
+                reason: QuarantineReason::WorkflowCodeRaised,
+                ..
+            }
+        ),
+        "{:?}",
+        report.outcome
+    );
+    let row = fx
+        .db
+        .client()
+        .query_one(
+            "SELECT r.state, r.quarantine_reason, w.ended_how \
+             FROM horsies_workflow_runs r \
+             JOIN horsies_workflow_run_wake_ups w ON w.workflow_run_id = r.id \
+             WHERE r.id = $1",
+            &[&run],
+        )
+        .await
+        .unwrap();
+    assert_eq!(row.get::<_, i16>(0), 3, "quarantined");
+    assert_eq!(
+        row.get::<_, Option<i16>>(1),
+        Some(1),
+        "WORKFLOW_CODE_RAISED"
+    );
+    assert_eq!(
+        row.get::<_, i16>(2),
+        SeatEndCode::QuarantinedWorkflowRun.to_db_code()
+    );
+}
+
+/// A body that starts a `work.echo` step with a deadline `deadline` after its
+/// due time, has a second start with a deadline in the past refused, and
+/// returns the first step's output.
+async fn deadline_step_body(
+    ctx: &mut DurableContext,
+    deadline: Duration,
+) -> Result<DurableBodyResult, DurableBodyError> {
+    let mut timed = DurableTaskRequest::new("work.echo", b"{\"n\":1}".to_vec());
+    timed.deadline = Some(TaskSendDeadline::AfterDue {
+        duration: deadline,
+        scope: DeadlineScope::BeforeEveryAttempt,
+    });
+    let handle = ctx.start_task(timed).await?;
+    let mut late = DurableTaskRequest::new("work.echo", b"{\"n\":2}".to_vec());
+    late.deadline = Some(TaskSendDeadline::At {
+        instant: chrono::DateTime::from_timestamp(1_000, 0).expect("a time"),
+        scope: DeadlineScope::BeforeFirstAttempt,
+    });
+    let refusal = match ctx.start_task(late).await {
+        Err(DurableBodyError::InvalidCall(text)) => text,
+        other => format!("not refused: {other:?}"),
+    };
+    assert!(
+        refusal.starts_with("DEADLINE_NOT_AFTER_DUE_TIME"),
+        "{refusal}"
+    );
+    match ctx.await_step(handle)? {
+        DurableStepOutcome::Succeeded(output) => Ok(DurableBodyResult::Completed(output)),
+        other => panic!("the step ends: {other:?}"),
+    }
+}
+
+/// The deadline of a queued task step is written on its task run, with its
+/// scope, and on its entry, resolved at the step's due time. A deadline not
+/// after the due time is refused to the body (`DEADLINE_NOT_AFTER_DUE_TIME`)
+/// and writes nothing. The deadline is a call option, not the call's
+/// identity: a replay that passes another deadline replays the step.
+#[tokio::test]
+async fn a_task_step_deadline_is_written_at_its_due_time_and_is_no_part_of_the_call() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let first = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let report = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &first,
+        &DurableRunOptions::default(),
+        |ctx| Box::pin(deadline_step_body(ctx, Duration::from_secs(30))),
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(report.outcome, DurableTurnOutcome::Suspend { .. }),
+        "{:?}",
+        report.outcome
+    );
+    let row = fx
+        .db
+        .client()
+        .query_one(
+            "SELECT extract(epoch FROM r.deadline - r.due_at)::float8, r.deadline_scope, \
+                    q.deadline = r.deadline, \
+                    (SELECT count(*) FROM horsies_task_runs WHERE workflow_run_id = $1) \
+             FROM horsies_task_runs r JOIN horsies_attempt_queue q ON q.task_run_id = r.id \
+             WHERE r.workflow_run_id = $1",
+            &[&run],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        row.get::<_, f64>(0),
+        30.0,
+        "the deadline is 30 s after the due time"
+    );
+    assert_eq!(
+        row.get::<_, Option<i16>>(1),
+        Some(2),
+        "before every attempt"
+    );
+    assert_eq!(
+        row.get::<_, Option<bool>>(2),
+        Some(true),
+        "the entry has the run's deadline"
+    );
+    assert_eq!(
+        row.get::<_, i64>(3),
+        1,
+        "the refused call wrote no task run"
+    );
+
+    let _ended = fx.complete_one_queued_task(b"{\"echoed\":true}").await;
+    let second = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let replayed = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &second,
+        &DurableRunOptions::default(),
+        |ctx| Box::pin(deadline_step_body(ctx, Duration::from_secs(99))),
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(replayed.outcome, DurableTurnOutcome::Completed { .. }),
+        "another deadline replays the step: {:?}",
+        replayed.outcome
+    );
+}
+
+/// The context gives the run's origin and its root's origin, from the run
+/// rows: a root run started by a caller is `SentByCaller` for both; its
+/// child run (started at the parent's step 1) is `SentByRun` of the parent
+/// at step 1, with the root's `SentByCaller` as its root origin.
+#[tokio::test]
+async fn a_durable_run_reads_its_origin_and_its_roots_origin() {
+    let fx = DurableFixture::new().await;
+    let parent = fx.start_parent(b"{}").await;
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let parent_begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let parent_seen = Arc::clone(&seen);
+    let parent_report = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &parent_begun,
+        &DurableRunOptions::default(),
+        move |ctx| {
+            Box::pin(async move {
+                parent_seen
+                    .lock()
+                    .expect("the seen list")
+                    .push((ctx.origin().clone(), ctx.root_origin().clone()));
+                let _ = ctx
+                    .run_child(DurableChildRequest::new("dur.child", b"{}".to_vec()))
+                    .await?;
+                Ok(DurableBodyResult::Completed(b"1".to_vec()))
+            })
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        parent_report.outcome,
+        DurableTurnOutcome::Suspend { .. }
+    ));
+    let child_begun = fx.claim_and_begin(fx.child_route_id, fx.child_vid).await;
+    let child_seen = Arc::clone(&seen);
+    let child_report = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &child_begun,
+        &DurableRunOptions::default(),
+        move |ctx| {
+            Box::pin(async move {
+                child_seen
+                    .lock()
+                    .expect("the seen list")
+                    .push((ctx.origin().clone(), ctx.root_origin().clone()));
+                Ok(DurableBodyResult::Completed(b"2".to_vec()))
+            })
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        child_report.outcome,
+        DurableTurnOutcome::Completed { .. }
+    ));
+    let seen = seen.lock().expect("the seen list").clone();
+    assert_eq!(
+        seen,
+        vec![
+            (
+                WorkflowRunOrigin::SentByCaller,
+                WorkflowRunOrigin::SentByCaller
+            ),
+            (
+                WorkflowRunOrigin::SentByRun {
+                    run: parent,
+                    step: 1
+                },
+                WorkflowRunOrigin::SentByCaller
+            ),
+        ]
+    );
+}
+
+/// The core read of one published value of a workflow run, in one
+/// statement and with no worker: not published yet before the publish, the
+/// value after it (decoded), a name that the run's workflow does not
+/// declare, and a run that does not exist.
+#[tokio::test]
+async fn a_workflow_runs_published_value_is_read_with_no_worker() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let location = WorkflowRunLocation {
+        workflow_run_id: run,
+        retention_class_id: fx.wf_rc_id,
+    };
+    let read = |location: WorkflowRunLocation, name: &'static str| {
+        let pool = Arc::clone(&fx.pool);
+        async move {
+            read_workflow_published_value(&pool, StatementLog::Off, location, name, None)
+                .await
+                .expect("the read")
+        }
+    };
+    assert_eq!(
+        read(location, "status").await,
+        ReadWorkflowPublishedValueOutcome::NotPublishedYet
+    );
+    let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let report = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &begun,
+        &DurableRunOptions::default(),
+        |ctx| {
+            Box::pin(async move {
+                let _ = ctx.publish("status", b"\"ready\"").await?;
+                Ok(DurableBodyResult::Completed(b"1".to_vec()))
+            })
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        report.outcome,
+        DurableTurnOutcome::Completed { .. }
+    ));
+    match read(location, "status").await {
+        ReadWorkflowPublishedValueOutcome::Found(found) => {
+            assert_eq!(found.workflow_run_id, run);
+            assert_eq!(
+                found.value,
+                PublishedValueData::Decoded(b"\"ready\"".to_vec())
+            );
+        }
+        other => panic!("the published value reads: {other:?}"),
+    }
+    assert_eq!(
+        read(location, "not_declared").await,
+        ReadWorkflowPublishedValueOutcome::ValueNameNotDeclared
+    );
+    let unknown = WorkflowRunLocation {
+        workflow_run_id: crate::core::history::identity::uuid7::mint_workflow_id().unwrap(),
+        retention_class_id: fx.wf_rc_id,
+    };
+    assert_eq!(
+        read(unknown, "status").await,
+        ReadWorkflowPublishedValueOutcome::RunNotFound
+    );
 }
 
 #[tokio::test]

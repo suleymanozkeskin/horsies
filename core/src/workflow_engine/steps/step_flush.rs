@@ -99,8 +99,9 @@ const BUILT_STEPS_INSERT_TYPES: [ParameterType; 18] = [
 pub(super) enum StepRowsInLeaf {
     /// The build: the leaf holds no step row of the run, and the run has no
     /// ready step row. The flush inserts the row of every step and the ready
-    /// step rows.
-    NoneYet,
+    /// step rows, and its run row update also freezes the build
+    /// (`build_stage = 1` with the shape `shape_id`).
+    NoneYet { shape_id: i32 },
     /// A slice: the leaf holds the row of every step of the run, written by
     /// the build. The flush updates the rows of the changed steps.
     EveryStep,
@@ -509,7 +510,7 @@ pub(super) async fn flush_dirty_steps_and_run_in(
     // a debug build keeps a stack slot for every awaited future, so the box
     // keeps each slot to a pointer.
     match run.step_rows {
-        StepRowsInLeaf::NoneYet => {
+        StepRowsInLeaf::NoneYet { .. } => {
             Box::pin(insert_built_steps_in(
                 tx, log, run, steps, ready_set, deadline,
             ))
@@ -529,7 +530,9 @@ pub(super) async fn flush_dirty_steps_and_run_in(
     Ok(())
 }
 
-/// Writes the step counters of `counters` to `run`'s row.
+/// Writes the step counters of `counters` to `run`'s row; the build's
+/// flush also freezes the build (`build_stage = 1` and its shape), so the
+/// build updates the run row once.
 ///
 /// Errors: the statement failed; the transaction is aborted then.
 async fn update_run_counters_in(
@@ -539,35 +542,40 @@ async fn update_run_counters_in(
     counters: &WorkflowRunLeafRow,
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
+    let (name, frozen_build, shape_id) = match run.step_rows {
+        StepRowsInLeaf::NoneYet { shape_id } => (
+            "graph_build_flush_run",
+            ", build_stage = 1::smallint, shape_id = $6",
+            Some(shape_id),
+        ),
+        StepRowsInLeaf::EveryStep => ("graph_steps_flush_run_counters", "", None),
+    };
     let sql = format!(
         "UPDATE {} \
          SET open_steps = $3, \
              failed_steps = $4, \
-             next_ended_rank = $5 \
+             next_ended_rank = $5{frozen_build} \
          WHERE id = $1 AND retention_class_id = $2",
         run.run_leaf
     );
-    execute_unnamed_in(
-        tx,
-        log,
-        "graph_steps_flush_run_counters",
-        &sql,
-        &[
-            ParameterType::Uuid,
-            ParameterType::Int2,
-            ParameterType::Int4,
-            ParameterType::Int4,
-            ParameterType::Int4,
-        ],
-        &[
-            &run.workflow_run_id,
-            &run.retention_class_id,
-            &counters.open_steps,
-            &counters.failed_steps,
-            &counters.next_ended_rank,
-        ],
-        deadline,
-    )
-    .await?;
+    let mut types = vec![
+        ParameterType::Uuid,
+        ParameterType::Int2,
+        ParameterType::Int4,
+        ParameterType::Int4,
+        ParameterType::Int4,
+    ];
+    let mut values: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = vec![
+        &run.workflow_run_id,
+        &run.retention_class_id,
+        &counters.open_steps,
+        &counters.failed_steps,
+        &counters.next_ended_rank,
+    ];
+    if let Some(shape_id) = &shape_id {
+        types.push(ParameterType::Int4);
+        values.push(shape_id);
+    }
+    execute_unnamed_in(tx, log, name, &sql, &types, &values, deadline).await?;
     Ok(())
 }

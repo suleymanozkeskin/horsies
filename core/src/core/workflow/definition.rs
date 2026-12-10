@@ -17,9 +17,6 @@ use crate::core::defaults::{
     WORKFLOW_DEFINITION_LIST_MAXIMUM,
 };
 
-/// Default consecutive blamed wake-up crashes before a workflow run is quarantined.
-pub const DEFAULT_WAKE_UP_CRASH_LIMIT: i16 = 3;
-
 /// Minimum allowed workflow version number.
 pub const MIN_WORKFLOW_VERSION: i16 = 1;
 
@@ -139,18 +136,19 @@ pub struct WorkflowWakeUpPolicy {
     pub wake_up_linger: Duration,
 }
 
-impl Default for WorkflowWakeUpPolicy {
-    fn default() -> Self {
+impl WorkflowWakeUpPolicy {
+    /// The policy with the caller's crash limit, which has no built-in
+    /// value, and the documented engine timings (time limit, time slice,
+    /// linger). Pure; [`Self::validate`] checks the bounds.
+    pub const fn new(wake_up_crash_limit: i16) -> Self {
         Self {
-            wake_up_crash_limit: DEFAULT_WAKE_UP_CRASH_LIMIT,
+            wake_up_crash_limit,
             wake_up_time_limit: Duration::from_millis(DEFAULT_WAKE_UP_TIME_LIMIT_MS),
             wake_up_time_slice: Duration::from_millis(DEFAULT_WAKE_UP_TIME_SLICE_MS),
             wake_up_linger: Duration::from_millis(DEFAULT_WAKE_UP_LINGER_MS),
         }
     }
-}
 
-impl WorkflowWakeUpPolicy {
     pub fn validate(&self) -> Result<(), WorkflowDefinitionError> {
         if self.wake_up_crash_limit < 1 {
             return Err(WorkflowDefinitionError::WakeUpCrashLimitOutOfRange {
@@ -217,6 +215,7 @@ impl WorkflowDefinitionDecl {
         wake_up_queue: impl Into<String>,
         retention: RetentionClassDeclaration,
         run_deadline: WorkflowRunDeadline,
+        wake_up_policy: WorkflowWakeUpPolicy,
     ) -> Self {
         Self {
             name: name.into(),
@@ -228,7 +227,7 @@ impl WorkflowDefinitionDecl {
             retention,
             run_limit: None,
             run_deadline,
-            wake_up_policy: WorkflowWakeUpPolicy::default(),
+            wake_up_policy,
             max_steps_per_segment: None,
             end_hooks: Vec::new(),
             published_value_names: Vec::new(),
@@ -247,6 +246,7 @@ impl WorkflowDefinitionDecl {
         wake_up_queue: impl Into<String>,
         retention: RetentionClassDeclaration,
         run_deadline: WorkflowRunDeadline,
+        wake_up_policy: WorkflowWakeUpPolicy,
     ) -> Self {
         Self {
             name: name.into(),
@@ -258,7 +258,7 @@ impl WorkflowDefinitionDecl {
             retention,
             run_limit: None,
             run_deadline,
-            wake_up_policy: WorkflowWakeUpPolicy::default(),
+            wake_up_policy,
             max_steps_per_segment: Some(DEFAULT_MAX_STEPS_PER_SEGMENT),
             end_hooks: Vec::new(),
             published_value_names: Vec::new(),
@@ -499,6 +499,9 @@ impl WorkflowDefinitionError {
 mod tests {
     use super::*;
 
+    /// A test value of the crash limit, which has no production default.
+    const TEST_WAKE_UP_CRASH_LIMIT: i16 = 3;
+
     fn workflow_retention() -> RetentionClassDeclaration {
         RetentionClassDeclaration {
             family: RetentionFamily::Workflow,
@@ -528,7 +531,7 @@ mod tests {
         assert!(WorkflowTimerDuration::new(Duration::ZERO).is_err());
         assert!(WorkflowTimerDuration::new(Duration::from_secs(86_400 * 365)).is_ok());
 
-        let mut pol = WorkflowWakeUpPolicy::default();
+        let mut pol = WorkflowWakeUpPolicy::new(TEST_WAKE_UP_CRASH_LIMIT);
         assert!(pol.validate().is_ok());
         pol.wake_up_crash_limit = 0;
         assert!(matches!(
@@ -543,6 +546,30 @@ mod tests {
         ));
     }
 
+    /// The crash limit has no built-in value: a policy holds the caller's
+    /// limit with the documented engine timings, and a declaration keeps the
+    /// policy that its caller gives.
+    #[test]
+    fn a_declaration_keeps_the_crash_limit_that_its_caller_gives() {
+        let policy = WorkflowWakeUpPolicy::new(7);
+        assert_eq!(policy.wake_up_crash_limit, 7);
+        assert_eq!(
+            policy.wake_up_time_limit,
+            Duration::from_millis(DEFAULT_WAKE_UP_TIME_LIMIT_MS)
+        );
+        let durable = WorkflowDefinitionDecl::durable_function(
+            "orders.durable",
+            WorkflowVersionNumber::new(1).unwrap(),
+            ExecutionMode::SharedAsync,
+            "default",
+            workflow_retention(),
+            crate::broker::registries::WorkflowRunDeadline::NoDeadline,
+            policy,
+        );
+        assert_eq!(durable.wake_up_policy, policy);
+        assert!(durable.validate().is_ok());
+    }
+
     #[test]
     fn graph_and_durable_declarations_validate_and_bridge_to_registry() {
         let graph = WorkflowDefinitionDecl::graph(
@@ -552,6 +579,7 @@ mod tests {
             "default",
             workflow_retention(),
             crate::broker::registries::WorkflowRunDeadline::NoDeadline,
+            WorkflowWakeUpPolicy::new(TEST_WAKE_UP_CRASH_LIMIT),
         );
         assert_eq!(
             graph.initial_build_stage(),
@@ -579,6 +607,7 @@ mod tests {
             "default",
             workflow_retention(),
             crate::broker::registries::WorkflowRunDeadline::NoDeadline,
+            WorkflowWakeUpPolicy::new(TEST_WAKE_UP_CRASH_LIMIT),
         );
         assert_eq!(durable.initial_build_stage(), None);
         durable.signal_names.push(SignalDeclaration {

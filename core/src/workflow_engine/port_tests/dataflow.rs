@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::json;
 
 use crate::broker::workflow_reads::{StepSelector, WorkflowStepReadOutcome, WorkflowStepState};
-use crate::catalog::WorkflowRunState;
+use crate::catalog::{QuarantineReason, WorkflowRunState};
 use crate::core::history::reads::DecodedValue;
 use crate::core::value_codec::{CodecContext, CodecRole, ValueCodec, CODEC_HEADER_CUSTOM};
 use crate::workflow_engine::args_merge::{NodeInputBinding, UpstreamStepOutcome};
@@ -19,6 +19,7 @@ use crate::workflow_engine::port_tests::support::{
     plain_stored, GraphTestHarness, HarnessConfig, TaskExecContext, TaskHandlerOutcome,
     WorkflowSpecConfig, XorCodec,
 };
+use crate::workflow_engine::quarantine::{render_quarantine_detail, QuarantineDetail};
 
 #[tokio::test]
 async fn outcome_inspector_receives_node_skipped_without_skipping() {
@@ -227,6 +228,57 @@ async fn custom_value_codec_bytes_are_copied_opaquely_without_engine_decoding() 
             br#"{"final":"encrypted_ok"}"#.to_vec()
         ))
     );
+
+    h.teardown().await;
+}
+
+/// A node that publishes its output under a name that its workflow does not
+/// declare is a build problem: the first wake-up quarantines the run with
+/// `GRAPH_BUILD_REFUSED`, whose detail names `PUBLISHED_VALUE_NOT_DECLARED`,
+/// and writes no step. The value is never dropped in silence.
+#[tokio::test]
+async fn a_node_that_publishes_under_an_undeclared_name_refuses_the_build() {
+    let cfg = HarnessConfig::default()
+        .with_workflow(WorkflowSpecConfig::graph("wf.pub").with_published_value("stage_result"));
+    let mut h = GraphTestHarness::new(cfg).await;
+    h.on_task("t.a", |_| {
+        TaskHandlerOutcome::ok_json(&json!({"progress": 50}))
+    });
+    h.register_builder("wf.pub", 1, |_| {
+        let mut step_a = GraphTaskNodeSpec::new("t.a");
+        step_a.publish_as = Some("not_declared".to_owned());
+        Ok(GraphBlueprint {
+            nodes: vec![GraphNodeSpec::task(0, "a", step_a, vec![])],
+            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+        })
+    });
+
+    let run_id = h.start_graph("wf.pub", 1, br#"{}"#).await;
+    let _ = h.drive_until_quiescent(None, 20).await;
+
+    let detail = h.read_run(run_id, None).await;
+    assert_eq!(detail.run.state, WorkflowRunState::Quarantined);
+    assert_eq!(
+        detail.run.quarantine_reason,
+        Some(QuarantineReason::GraphBuildRefused)
+    );
+    let client = crate::test_support::connect(h.db.url()).await;
+    let row = client
+        .query_one(
+            "SELECT quarantine_detail, \
+                    (SELECT count(*) FROM horsies_workflow_run_steps WHERE workflow_run_id = $1) \
+             FROM horsies_workflow_runs WHERE id = $1",
+            &[&run_id],
+        )
+        .await
+        .expect("read the run");
+    let stored: Vec<u8> = row.get(0);
+    let refusal = QuarantineDetail::decode(&stored).expect("the detail reads");
+    assert!(
+        render_quarantine_detail(&refusal).contains("PUBLISHED_VALUE_NOT_DECLARED"),
+        "{refusal:?}"
+    );
+    assert_eq!(row.get::<_, i64>(1), 0, "the refused build wrote no step");
 
     h.teardown().await;
 }

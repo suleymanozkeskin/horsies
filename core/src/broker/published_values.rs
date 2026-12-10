@@ -38,6 +38,12 @@ use crate::db::{
     CorePool, IsolationLevel, ParameterType, PooledConnection, TypedStatement, WorkDeadline,
 };
 
+mod workflow_run;
+
+pub use workflow_run::{
+    read_workflow_published_value, ReadWorkflowPublishedValueOutcome, WorkflowPublishedValue,
+};
+
 static PUBLISHED_CHECKOUT_TAG: TypedStatement =
     TypedStatement::new("published_values_checkout", "SELECT 1", &[]);
 

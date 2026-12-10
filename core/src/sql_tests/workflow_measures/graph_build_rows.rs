@@ -445,6 +445,40 @@ async fn a_graph_build_writes_no_update_record_of_a_step_row() {
     h.teardown().await;
 }
 
+/// The row versions that the build's wake-up writes of its run row: one in
+/// the build transaction (the frozen build with the step counters, in the
+/// flush; it sets the indexed `shape_id`, so it is not heap-only), and two
+/// heap-only ones after the build. Measured on PostgreSQL 18.2; the build
+/// that wrote the frozen build in a second update wrote 4.
+const RUN_ROW_VERSIONS_OF_A_BUILD_WAKE_UP: i64 = 3;
+
+/// The build updates its run row once: the flush writes the step counters
+/// with the frozen build (`build_stage = 1` and the shape), where an earlier
+/// form wrote the frozen build in a second update.
+#[tokio::test]
+async fn a_graph_build_updates_its_run_row_once_with_its_counters_and_its_shape() {
+    let h = harness().await;
+    let parts = build_in_a_window(&h).await;
+    let versions = ["UPDATE", "HOT_UPDATE", "UPDATE+INIT", "HOT_UPDATE+INIT"];
+    assert_eq!(
+        records_of(&parts, "horsies_workflow_runs", &versions),
+        RUN_ROW_VERSIONS_OF_A_BUILD_WAKE_UP,
+        "{parts}"
+    );
+    let observer = h.db.connect().await;
+    let frozen = observer
+        .query_one(
+            "SELECT build_stage::int4, shape_id IS NOT NULL FROM horsies_workflow_runs \
+             WHERE form = 1 AND parent_workflow_run_id IS NULL",
+            &[],
+        )
+        .await
+        .expect("read the built run");
+    assert_eq!(frozen.get::<_, i32>(0), 1);
+    assert!(frozen.get::<_, bool>(1));
+    h.teardown().await;
+}
+
 #[tokio::test]
 async fn a_graph_build_writes_no_confirm_record_of_an_insert_of_the_build_or_its_dispatch() {
     let h = harness().await;

@@ -19,14 +19,17 @@
 //!   `horsies_workflow_run_events` pairs atomically with `horsies_feed_pending`
 //!   in the same SQL statement.
 
+mod body_panic;
 pub mod database_step;
 pub mod frontier;
 pub mod inline_step;
 pub(crate) mod linger;
 pub(crate) mod observed_definitions;
+mod origin;
 pub mod recorded_calls;
 pub mod replay;
 pub mod segments;
+mod step_deadline;
 pub(crate) mod step_definitions;
 pub(crate) mod step_hooks;
 pub mod version_move;
@@ -59,6 +62,7 @@ pub(crate) use database_step::{
 };
 pub use database_step::{
     DatabaseStepBodyError, DatabaseStepConfig, DatabaseStepOutcome, DatabaseStepRequest,
+    DatabaseStepRetry, StepRetryPolicy, StepRetryPolicyRefused,
 };
 pub(crate) use frontier::{run_durable_wake_up, DurableContext, DurableRunOptions, DurableTurnEnd};
 pub use frontier::{
@@ -70,6 +74,7 @@ pub use inline_step::{
     LostInlineRecoveryReport,
 };
 pub(crate) use linger::{LingerWait, LingerWindow};
+pub use origin::{HookSubject, WorkflowRunOrigin};
 pub use replay::{
     compute_durable_input_digest, compute_sleep_input_digest, decode_patch_decision,
     decode_recorded_id, decode_recorded_now, encode_patch_decision, encode_recorded_id,
@@ -380,6 +385,7 @@ pub enum DurableSuspendReason {
     WaitingOnSleep,
     WaitingOnStopSteps,
     WaitingOnInlineRetry,
+    WaitingOnDatabaseStepRetry,
     WaitingOnOpenWait,
 }
 

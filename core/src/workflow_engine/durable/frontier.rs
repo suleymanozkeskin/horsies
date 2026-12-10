@@ -50,6 +50,7 @@ use crate::core::defaults::{
     LOCK_NS_WORKFLOW_RUN, MAX_STEPS_PER_SEGMENT_MAXIMUM, STOP_STEPS_MAXIMUM,
     WORKFLOW_TREE_DEPTH_MAXIMUM,
 };
+use crate::core::history::enqueue::TaskSendDeadline;
 use crate::core::history::identity::fingerprint::workflow_request_digest;
 use crate::core::history::identity::keys::{
     creating_run_limit_key_digest, input_field_limit_key_digest, whole_limit_key_digest,
@@ -67,15 +68,19 @@ use crate::worker::executor::wake_up_host::{
     SuspendLinger, WakeUpBodyDecision, WakeUpPhaseTracker,
 };
 use crate::workflow_engine::args_merge::encode_step_error_envelope;
+use crate::workflow_engine::durable::body_panic::CaughtBody;
 use crate::workflow_engine::durable::database_step::{
-    execute_database_step, DatabaseStepBodyError, DatabaseStepConfig, DatabaseStepOutcome,
-    DatabaseStepRequest, DatabaseStepTarget, DatabaseStepTx,
+    execute_database_step, DatabaseStepBodyError, DatabaseStepCall, DatabaseStepConfig,
+    DatabaseStepOutcome, DatabaseStepRequest, DatabaseStepTarget, DatabaseStepTx,
 };
 use crate::workflow_engine::durable::inline_step::{
     execute_inline_step, reconcile_lost_inline_steps_in_tx, InlineStepBodyError, InlineStepConfig,
     InlineStepOutcome, InlineStepRequest,
 };
 use crate::workflow_engine::durable::linger::{read_linger, LingerReading, LingerWindow};
+use crate::workflow_engine::durable::origin::{
+    load_root_origin_on, OriginFacts, RunLineage, WorkflowRunOrigin, LINEAGE_COLUMNS,
+};
 use crate::workflow_engine::durable::replay::{
     compute_durable_input_digest, compute_sleep_input_digest, decode_patch_decision,
     decode_recorded_id, decode_recorded_now, encode_patch_decision, encode_recorded_id,
@@ -85,6 +90,7 @@ use crate::workflow_engine::durable::replay::{
 use crate::workflow_engine::durable::segments::{
     commit_new_segment, NewSegmentError, NewSegmentRequest, SegmentTransitionOutcome,
 };
+use crate::workflow_engine::durable::step_deadline::resolve_step_deadline;
 use crate::workflow_engine::durable::step_definitions::{require_step_listed_in, StepDefinition};
 use crate::workflow_engine::durable::step_hooks::{
     open_steps_with_work, read_step_hook_plan_in, steps_ended_since,
@@ -351,10 +357,10 @@ static INSERT_STEP_TASK_RUN_WITH_FEED: TypedStatement = TypedStatement::new(
          ) VALUES ( \
              $1, $2, NULL, $3, NULL, \
              NULL, NULL, NULL, NULL, NULL, \
-             $4, $5, NULL, $6, $7, \
+             $4, $5, $15, $6, $7, \
              $8, $9, NULL, $10, NULL, \
              NULL, $11, $12, $13, 4::smallint, \
-             NULL, NULL, NULL, 1::smallint, $14, \
+             NULL, NULL, $16, 1::smallint, $14, \
              NULL, NULL \
          ) \
          ON CONFLICT (id, retention_class_id) DO NOTHING \
@@ -392,6 +398,8 @@ static INSERT_STEP_TASK_RUN_WITH_FEED: TypedStatement = TypedStatement::new(
         ParameterType::Int2,        // $12 max_attempts
         ParameterType::Int2,        // $13 retention_class_id
         ParameterType::Bytea,       // $14 input
+        ParameterType::Timestamptz, // $15 deadline
+        ParameterType::Int2,        // $16 deadline_scope
     ],
 );
 
@@ -407,7 +415,7 @@ static INSERT_STEP_ATTEMPT_QUEUE: TypedStatement = TypedStatement::new(
      ) VALUES ( \
          $1, $2, $3, $4, NULL, \
          NULL, NULL, $5, NULL, $6, \
-         NULL, NULL, NULL, $7, NULL, \
+         NULL, NULL, $13, $7, NULL, \
          $8, $9, $10, $11, 1::smallint, 0::smallint, \
          4::smallint, 0::smallint, NULL, $12, \
          NULL, NULL \
@@ -426,6 +434,7 @@ static INSERT_STEP_ATTEMPT_QUEUE: TypedStatement = TypedStatement::new(
         ParameterType::Int2,        // $10 priority
         ParameterType::Int2,        // $11 state (1 or 6)
         ParameterType::Int2,        // $12 retention_class_id
+        ParameterType::Timestamptz, // $13 deadline
     ],
 );
 
@@ -722,6 +731,10 @@ pub struct DurableTaskRequest {
     /// as target ids with the step row; not part of the call's identity (a
     /// changed list is no journal mismatch).
     pub end_hooks: Vec<HookTargetSpec>,
+    /// The latest time at which an attempt of the step may begin (the
+    /// call's `deadline`), resolved at the step's due time; `None`: no
+    /// deadline. Not part of the call's identity.
+    pub deadline: Option<TaskSendDeadline>,
 }
 
 impl DurableTaskRequest {
@@ -734,6 +747,7 @@ impl DurableTaskRequest {
             max_attempts: 1,
             limit_key_text: None,
             end_hooks: Vec::new(),
+            deadline: None,
         }
     }
 }
@@ -907,6 +921,22 @@ pub(super) struct DurableRunRow {
     pub(super) end_window_ends_at: Option<DateTime<Utc>>,
     /// The name of the schedule that fired the run (origin 2).
     pub(super) schedule_name: Option<String>,
+    /// The lineage columns that the run's origin reads.
+    pub(super) lineage: RunLineage,
+}
+
+impl DurableRunRow {
+    /// The origin of the run, from its row. Pure.
+    fn run_origin(&self) -> WorkflowRunOrigin {
+        OriginFacts {
+            run: self.id,
+            origin: self.origin,
+            schedule_name: self.schedule_name.as_deref(),
+            parent_workflow_run_id: self.parent_workflow_run_id,
+            lineage: self.lineage,
+        }
+        .origin()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -980,6 +1010,11 @@ pub struct DurableContext {
     pub(super) hook_targets: Arc<HookTargetCache>,
     /// The version move that this wake-up replays, if any.
     pub(super) version_move: MoveReplay,
+    /// Who made the run.
+    origin: WorkflowRunOrigin,
+    /// Who made the root run of the run's tree (the run's own origin for a
+    /// root run).
+    root_origin: WorkflowRunOrigin,
 }
 
 impl DurableContext {
@@ -995,6 +1030,19 @@ impl DurableContext {
 
     pub const fn root_workflow_run_id(&self) -> Uuid {
         self.root_workflow_run_id
+    }
+
+    /// Who made this run: a caller, a schedule's fire, another run (a child
+    /// step or a recorded start), a rerun, or an end hook. Records nothing:
+    /// the run row's origin facts never change.
+    pub const fn origin(&self) -> &WorkflowRunOrigin {
+        &self.origin
+    }
+
+    /// Who made the root run of this run's tree; for a root run, its own
+    /// origin. Records nothing.
+    pub const fn root_origin(&self) -> &WorkflowRunOrigin {
+        &self.root_origin
     }
 
     pub const fn segment(&self) -> i32 {
@@ -1313,6 +1361,10 @@ impl DurableContext {
                 }
             }
 
+            let (step_deadline, deadline_scope) = resolve_step_deadline(req.deadline, due_at)
+                .map_err(DurableBodyError::InvalidCall)?
+                .columns();
+
             let _ = execute_in(
                 &mut tx,
                 self.log,
@@ -1344,6 +1396,8 @@ impl DurableContext {
                     .value(&max_attempts)
                     .value(&self.begun.retention_class_id)
                     .value(&encoded_input)
+                    .value(&step_deadline)
+                    .value(&deadline_scope)
                     .finish(),
                 deadline,
             )
@@ -1366,6 +1420,7 @@ impl DurableContext {
                     .value(&priority)
                     .value(&queue_state)
                     .value(&self.begun.retention_class_id)
+                    .value(&step_deadline)
                     .finish(),
                 deadline,
             )
@@ -3537,7 +3592,7 @@ impl DurableContext {
         body: F,
     ) -> Result<DurableStepOutcome, DurableBodyError>
     where
-        F: for<'a, 'tx> FnOnce(
+        F: for<'a, 'tx> FnMut(
             DatabaseStepTx<'a, 'tx>,
         ) -> Pin<
             Box<dyn Future<Output = Result<Vec<u8>, DatabaseStepBodyError>> + Send + 'a>,
@@ -3550,8 +3605,8 @@ impl DurableContext {
             task_name: task_name.to_owned(),
             input_digest,
         };
-        let step_seq = match self.advance_cursor(&op).await? {
-            ReplayDecision::Replayed(row) => {
+        let (step_seq, open_before_this_call) = match self.advance_cursor(&op).await? {
+            ReplayDecision::Replayed(row) if row.state.is_ended() => {
                 let decoded = self
                     .cursor
                     .decode_outcome(
@@ -3563,7 +3618,10 @@ impl DurableContext {
                     .map_err(|m| DurableBodyError::Quarantine(m.detail))?;
                 return Ok(decoded.unwrap_or(DurableStepOutcome::Cancelled));
             }
-            ReplayDecision::NewStep { step_seq } => step_seq,
+            // A started step has a retry due: its next attempt runs when due,
+            // and its end closes one of the run's open steps.
+            ReplayDecision::Replayed(row) => (row.step_seq, true),
+            ReplayDecision::NewStep { step_seq } => (step_seq, false),
         };
 
         let end_hooks = self
@@ -3586,17 +3644,16 @@ impl DurableContext {
             end_hooks,
         };
 
-        let out = execute_database_step(
+        let call = DatabaseStepCall {
             target,
-            self.log,
-            self.codec.as_ref(),
-            &req,
-            &self.phase,
-            self.wake_up_deadline,
-            &self.cancel,
-            body,
-        )
-        .await?;
+            log: self.log,
+            codec: self.codec.as_ref(),
+            req: &req,
+            phase: &self.phase,
+            wake_up_deadline: self.wake_up_deadline,
+            cancel: &self.cancel,
+        };
+        let out = execute_database_step(&call, body).await?;
 
         match out {
             DatabaseStepOutcome::Succeeded {
@@ -3608,6 +3665,9 @@ impl DurableContext {
                 ended_rank,
                 ..
             } => {
+                if open_before_this_call {
+                    self.open_steps -= 1;
+                }
                 self.next_ended_rank = ended_rank + 1;
                 let step_row = RecordedStepRow {
                     step_seq,
@@ -3650,6 +3710,9 @@ impl DurableContext {
                 ended_rank,
                 ..
             } => {
+                if open_before_this_call {
+                    self.open_steps -= 1;
+                }
                 self.failed_steps += 1;
                 self.next_ended_rank = ended_rank + 1;
                 let step_row = RecordedStepRow {
@@ -3689,12 +3752,19 @@ impl DurableContext {
             DatabaseStepOutcome::WakeUpTimeLimit { step_seq, .. } => {
                 Err(DurableBodyError::WakeUpTimeLimit { step_seq })
             }
-            DatabaseStepOutcome::RolledBackUnhandled { message, .. } => {
-                Err(DurableBodyError::WorkflowFailed {
-                    error_code: BuiltInCode::UnhandledException.as_str().to_owned(),
-                    error_message: Some(message),
-                    error_data: None,
-                })
+            DatabaseStepOutcome::RetryScheduled {
+                step_seq,
+                retry_due_at,
+                ..
+            } => {
+                let signal = DurableSuspendSignal {
+                    step_seq,
+                    wake_up_generation: self.begun.claim_generation,
+                    reason: DurableSuspendReason::WaitingOnDatabaseStepRetry,
+                    next_due_at: Some(retry_due_at),
+                };
+                self.cursor.arm_suspend(signal.clone());
+                Err(DurableBodyError::Suspend(signal))
             }
             DatabaseStepOutcome::LostClaim => Err(DurableBodyError::LostClaim),
             DatabaseStepOutcome::RunAbsent => Err(DurableBodyError::RunAbsent),
@@ -4384,6 +4454,14 @@ where
         )
         .await?;
     }
+    let origin = run.run_origin();
+    let root_origin = match run.root_workflow_run_id == run.id {
+        true => origin.clone(),
+        false => {
+            let root = (run.root_workflow_run_id, begun.retention_class_id);
+            load_root_origin_on(&mut conn, log, &leaves.run_leaf, root, deadline).await?
+        }
+    };
     drop(conn);
 
     if emitted_notices {
@@ -4538,12 +4616,14 @@ where
         pending_child_cascades: Vec::new(),
         hook_targets: Arc::clone(&options.hook_targets),
         version_move: MoveReplay::of_begun(begun),
+        origin,
+        root_origin,
     };
 
     // Phase 2: execute user durable function body over the deterministic replay cursor.
     let body_res = {
         let _user_phase = options.phase.enter(WakeUpPhase::ReplayOrUserCode);
-        body(&mut ctx).await
+        CaughtBody::new(body(&mut ctx)).await
     };
     // A wake-up that replays a pending version settles the move first.
     let body_res = settle_move_replay(&mut ctx, body_res).await;
@@ -6744,7 +6824,7 @@ pub(super) async fn load_durable_run_row_in(
              coalesce(segment_first_seq, 0) AS segment_first_seq, \
              wake_up_state, wake_up_worker_id, wake_up_generation, \
              wake_up_placement, run_limit_id, limit_key_digest, \
-             input, result_or_error, end_window_ends_at, \
+             input, result_or_error, end_window_ends_at, {LINEAGE_COLUMNS}, \
              (SELECT sn.name FROM horsies_schedule_names sn \
               WHERE sn.schedule_name_id = r.schedule_name_id) AS schedule_name \
          FROM {run_leaf} r \
@@ -6798,6 +6878,7 @@ pub(super) async fn load_durable_run_row_in(
         result_or_error: get_col(row, "durable_load_run_row", "result_or_error")?,
         end_window_ends_at: get_col(row, "durable_load_run_row", "end_window_ends_at")?,
         schedule_name: get_col(row, "durable_load_run_row", "schedule_name")?,
+        lineage: RunLineage::of_row(row, "durable_load_run_row")?,
     }))
 }
 

@@ -48,7 +48,9 @@ mod tests {
     use crate::core::history::reads::DecodedValue;
     use crate::core::task::SendOnce;
     use crate::core::value_codec::{CodecContext, ValueCodec};
-    use crate::core::workflow::{WorkflowDefinitionDecl, WorkflowVersionNumber};
+    use crate::core::workflow::{
+        WorkflowDefinitionDecl, WorkflowVersionNumber, WorkflowWakeUpPolicy,
+    };
     use crate::test_support::partitions::covered_workflow_range;
     use crate::test_support::TestDatabase;
 
@@ -1481,6 +1483,7 @@ mod tests {
             "default",
             wf_rc,
             crate::broker::registries::WorkflowRunDeadline::NoDeadline,
+            WorkflowWakeUpPolicy::new(3),
         );
         tree_decl.run_limit = Some(RunLimitBinding {
             limit_name: "lim.tree".to_owned(),
@@ -1572,6 +1575,7 @@ mod tests {
             "default",
             wf_rc,
             crate::broker::registries::WorkflowRunDeadline::NoDeadline,
+            WorkflowWakeUpPolicy::new(3),
         );
         bad_decl.run_limit = Some(RunLimitBinding {
             limit_name: "lim.cycle".to_owned(),

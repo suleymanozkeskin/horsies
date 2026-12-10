@@ -44,8 +44,8 @@ use crate::broker::terminalization::{
 };
 use crate::broker::workflow_reads::{WorkflowRunLocation, WorkflowStepState};
 use crate::catalog::{
-    AttemptEndedBy, BuiltInCode, CancelCause, DeployCode, EndingTaskPolicy, QuarantineReason,
-    WorkflowOrigin, WorkflowRunState,
+    AttemptEndedBy, BuiltInCode, CancelCause, DeployCode, EndingTaskPolicy, InvalidCallCode,
+    QuarantineReason, WorkflowOrigin, WorkflowRunState,
 };
 use crate::core::defaults::{
     DEFAULT_STORED_VALUE_LIMIT_BYTES, LOCK_NS_LIMIT_KEY, LOCK_NS_WORKFLOW_RUN,
@@ -98,9 +98,6 @@ use step_flush::{flush_dirty_steps_and_run_in, FlushedRun, StepRowsInLeaf};
 
 /// Default maximum new steps started in a single graph wake-up slice (`WAKE_UP_STARTS`).
 pub const DEFAULT_WAKE_UP_STARTS: usize = 64;
-
-/// Maximum due open waits scanned per due-timer wake-up pass.
-pub const DEFAULT_TIMER_PASS_BATCH: usize = 256;
 
 // ---------------------------------------------------------------------------
 // Prepared SQL Statements
@@ -718,19 +715,6 @@ static RESOLVE_WORKFLOW_WAKE_UP_ROUTE: TypedStatement = TypedStatement::new(
     &[ParameterType::Int4, ParameterType::Int2],
 );
 
-static FIND_DUE_OPEN_WAITS: TypedStatement = TypedStatement::new(
-    "graph_steps_find_due_open_waits",
-    "SELECT DISTINCT ON (w.workflow_run_id) \
-         w.workflow_run_id, \
-         w.due_at \
-     FROM horsies_workflow_run_open_waits w \
-     WHERE w.due_at IS NOT NULL \
-       AND w.due_at <= horsies_now() \
-     ORDER BY w.workflow_run_id, w.due_at ASC \
-     LIMIT $1",
-    &[ParameterType::Int4],
-);
-
 // ---------------------------------------------------------------------------
 // Public Options, Outcomes & Command Types
 // ---------------------------------------------------------------------------
@@ -786,13 +770,6 @@ pub enum GraphWakeUpOutcome {
     },
     LostClaim,
     RunAbsent,
-}
-
-/// Summary returned by [`run_workflow_open_wait_timer_pass`].
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct OpenWaitTimerPassReport {
-    pub due_runs_found: usize,
-    pub armed_or_updated: usize,
 }
 
 // ---------------------------------------------------------------------------
@@ -915,6 +892,25 @@ struct RegistryLookup {
 }
 
 impl RegistryLookup {
+    /// The value name id of `name`, which step `step_seq` of graph run `run`
+    /// publishes its output as.
+    ///
+    /// # Panics
+    ///
+    /// When the run's workflow does not declare `name`: the build refuses a
+    /// shape with such a node (`PUBLISHED_VALUE_NOT_DECLARED`), and no path
+    /// deletes a value name, so a built run never names one.
+    fn declared_value_name_id(&self, run: Uuid, step_seq: i32, name: &str) -> i32 {
+        match self.published_ids_by_name.get(name) {
+            Some(&value_name_id) => value_name_id,
+            None => panic!(
+                "graph run {run}: step {step_seq} publishes its output as {name:?}, which the \
+                 workflow does not declare; the build refuses such a shape and no path deletes \
+                 a value name"
+            ),
+        }
+    }
+
     fn resolve_child_version(
         &self,
         workflow_name: &str,
@@ -1378,173 +1374,6 @@ pub async fn execute_graph_wake_up(
 }
 
 // ---------------------------------------------------------------------------
-// Due-Timer Wake-Up Pass (`horsies_workflow_run_open_waits`)
-// ---------------------------------------------------------------------------
-
-/// Scans expired open waits (`horsies_workflow_run_open_waits` with
-/// `due_at <= horsies_now()`) and arms/pulls-forward the owning workflow runs
-/// in `horsies_wake_up_queue` so due sleeps and timed signal waits run promptly.
-pub async fn run_workflow_open_wait_timer_pass(
-    pool: &CorePool,
-    log: StatementLog,
-    max_batch: usize,
-    notice_pump: Option<&Arc<OpenPools>>,
-) -> Result<OpenWaitTimerPassReport, BrokerError> {
-    let limit = i32::try_from(max_batch.clamp(1, 10_000)).unwrap_or(256);
-    let deadline = pool.worker_parent_work_deadline();
-    let mut conn = checkout_batch(pool, &FIND_DUE_OPEN_WAITS, deadline).await?;
-
-    let rows = query_on(
-        &mut conn,
-        log,
-        &FIND_DUE_OPEN_WAITS.bind().value(&limit).finish(),
-        deadline,
-    )
-    .await?;
-
-    if rows.is_empty() {
-        return Ok(OpenWaitTimerPassReport::default());
-    }
-
-    let mut due_runs: Vec<(Uuid, DateTime<Utc>)> = Vec::with_capacity(rows.len());
-    for row in &rows {
-        due_runs.push((
-            column(row, &FIND_DUE_OPEN_WAITS, "workflow_run_id")?,
-            column(row, &FIND_DUE_OPEN_WAITS, "due_at")?,
-        ));
-    }
-
-    // Load all workflow retention classes to probe each run's leaf.
-    let class_rows = query_on(
-        &mut conn,
-        log,
-        &TypedStatement::new(
-            "graph_timer_pass_load_wf_classes",
-            "SELECT retention_class_id, kind, leaf_days \
-             FROM horsies_retention_classes WHERE family = 2 ORDER BY retention_class_id",
-            &[],
-        )
-        .bind()
-        .finish(),
-        deadline,
-    )
-    .await?;
-
-    let mut wf_classes: Vec<(i16, RetentionClassMeta)> = Vec::with_capacity(class_rows.len());
-    for row in &class_rows {
-        let cid: i16 = row.try_get("retention_class_id").map_err(|cause| {
-            BrokerError::RowDecode(RowDecodeError::Column {
-                statement: "graph_timer_pass_load_wf_classes",
-                column: "retention_class_id",
-                cause,
-            })
-        })?;
-        let kind: i16 = row.try_get("kind").map_err(|cause| {
-            BrokerError::RowDecode(RowDecodeError::Column {
-                statement: "graph_timer_pass_load_wf_classes",
-                column: "kind",
-                cause,
-            })
-        })?;
-        let leaf_days: Option<i16> = row.try_get("leaf_days").map_err(|cause| {
-            BrokerError::RowDecode(RowDecodeError::Column {
-                statement: "graph_timer_pass_load_wf_classes",
-                column: "leaf_days",
-                cause,
-            })
-        })?;
-        let meta = match (kind, leaf_days) {
-            (1, Some(ld)) if ld >= 1 => RetentionClassMeta::Period {
-                leaf_days: u16::try_from(ld).unwrap_or(1),
-            },
-            (2, None) => RetentionClassMeta::Forever,
-            _ => continue,
-        };
-        wf_classes.push((cid, meta));
-    }
-
-    let mut report = OpenWaitTimerPassReport {
-        due_runs_found: due_runs.len(),
-        armed_or_updated: 0,
-    };
-
-    for (wf_id, _due_at) in due_runs {
-        let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
-        let _ = query_in(
-            &mut tx,
-            log,
-            &LOCK_WORKFLOW_RUNS_SHARED_ASC
-                .bind()
-                .value(&LOCK_NS_WORKFLOW_RUN)
-                .value(&vec![wf_id])
-                .finish(),
-            deadline,
-        )
-        .await?;
-
-        let (db_now, _) = read_clock_and_limit_in(&mut tx, log, deadline).await?;
-
-        let mut matched: Option<(i16, WorkflowRunLeafRow)> = None;
-        for &(cid, meta) in &wf_classes {
-            let leaf = retention_leaf_name("horsies_workflow_runs", wf_id, cid, meta)?;
-            match load_run_row_in(&mut tx, log, &leaf, wf_id, cid, false, deadline).await? {
-                RunRowProbe::Found(r) => {
-                    matched = Some((cid, *r));
-                    break;
-                }
-                RunRowProbe::Absent => {}
-            }
-        }
-
-        let Some((cid, run)) = matched else {
-            roll_back(tx, deadline).await?;
-            continue;
-        };
-
-        if matches!(run.state, 1 | 2 | 4) {
-            let eff_ver = run.pending_version_id.unwrap_or(run.workflow_version_id);
-            if let Some((route_id, priority)) =
-                resolve_wake_up_route_in(&mut tx, log, eff_ver, run.wake_up_placement, deadline)
-                    .await?
-            {
-                let status_rows = query_in(
-                    &mut tx,
-                    log,
-                    &CALL_ARM_WAKE_UP
-                        .bind()
-                        .value(&wf_id)
-                        .value(&cid)
-                        .value(&route_id)
-                        .value(&priority)
-                        .value(&db_now)
-                        .value(&run.run_limit_id)
-                        .value(&run.limit_key_digest)
-                        .finish(),
-                    deadline,
-                )
-                .await?;
-                if let Some(row) = first_row(status_rows) {
-                    let st: String = column(&row, &CALL_ARM_WAKE_UP, "status")?;
-                    if st == "ARMED" || st == "UPDATED" {
-                        report.armed_or_updated += 1;
-                    }
-                }
-            }
-        }
-
-        tx.commit(deadline).await?;
-    }
-
-    if report.armed_or_updated > 0 {
-        if let Some(open_pools) = notice_pump {
-            NoticePump::poke(open_pools);
-        }
-    }
-
-    Ok(report)
-}
-
-// ---------------------------------------------------------------------------
 // Stage 2 Build & Stage 1 Slice Transactions
 // ---------------------------------------------------------------------------
 
@@ -1832,26 +1661,8 @@ async fn commit_stage2_build_and_dispatch_in(
     )
     .await?;
 
-    // 5. Freeze `build_stage = 1, shape_id = $shape_id`.
-    let set_built_sql = format!(
-        "UPDATE {run_leaf} \
-         SET build_stage = 1::smallint, shape_id = $3 \
-         WHERE id = $1 AND retention_class_id = $2"
-    );
-    execute_unnamed_in(
-        tx,
-        log,
-        "graph_build_set_stage1",
-        &set_built_sql,
-        &[
-            ParameterType::Uuid,
-            ParameterType::Int2,
-            ParameterType::Int4,
-        ],
-        &[&begun.workflow_run_id, &begun.retention_class_id, &shape_id],
-        deadline,
-    )
-    .await?;
+    // 5. Freeze `build_stage = 1, shape_id = $shape_id`: in memory now; the flush at the end
+    //    of the build writes it with the step counters, in the build's one run row update.
     run.build_stage = Some(1);
     run.shape_id = Some(shape_id);
 
@@ -1883,10 +1694,17 @@ async fn commit_stage2_build_and_dispatch_in(
         }
     }
 
-    let post_action = advance_graph_state_in(
+    // Boxed: the advance's future is large, and a debug build keeps a stack
+    // slot for it in every caller's frame.
+    let post_action = Box::pin(advance_graph_state_in(
         tx,
         log,
-        FlushedRun::of(run_leaf, steps_leaf, begun, StepRowsInLeaf::NoneYet),
+        FlushedRun::of(
+            run_leaf,
+            steps_leaf,
+            begun,
+            StepRowsInLeaf::NoneYet { shape_id },
+        ),
         outcomes_leaf,
         signals_leaf,
         pub_leaf,
@@ -1907,7 +1725,7 @@ async fn commit_stage2_build_and_dispatch_in(
         stored_value_limit,
         options,
         deadline,
-    )
+    ))
     .await?;
 
     Ok((post_action, child_cascades, emitted_notices))
@@ -2109,21 +1927,21 @@ async fn execute_stage1_slice_in(
                 if new_state == 4 {
                     if let Some(node) = shape.node(seq) {
                         if let Some(pub_name) = node.kind.publish_as() {
-                            if let Some(&val_id) = reg.published_ids_by_name.get(pub_name) {
-                                upsert_published_value_in(
-                                    tx,
-                                    log,
-                                    pub_leaf,
-                                    begun.workflow_run_id,
-                                    begun.retention_class_id,
-                                    val_id,
-                                    seq,
-                                    db_now,
-                                    deadline,
-                                )
-                                .await?;
-                                published_value_ids.push(val_id);
-                            }
+                            let val_id =
+                                reg.declared_value_name_id(begun.workflow_run_id, seq, pub_name);
+                            upsert_published_value_in(
+                                tx,
+                                log,
+                                pub_leaf,
+                                begun.workflow_run_id,
+                                begun.retention_class_id,
+                                val_id,
+                                seq,
+                                db_now,
+                                deadline,
+                            )
+                            .await?;
+                            published_value_ids.push(val_id);
                         }
                     }
                 }
@@ -2262,21 +2080,21 @@ async fn execute_stage1_slice_in(
                 if step.state == 4 {
                     if let Some(node) = shape.node(seq) {
                         if let Some(pub_name) = node.kind.publish_as() {
-                            if let Some(&val_id) = reg.published_ids_by_name.get(pub_name) {
-                                upsert_published_value_in(
-                                    tx,
-                                    log,
-                                    pub_leaf,
-                                    begun.workflow_run_id,
-                                    begun.retention_class_id,
-                                    val_id,
-                                    seq,
-                                    db_now,
-                                    deadline,
-                                )
-                                .await?;
-                                published_value_ids.push(val_id);
-                            }
+                            let val_id =
+                                reg.declared_value_name_id(begun.workflow_run_id, seq, pub_name);
+                            upsert_published_value_in(
+                                tx,
+                                log,
+                                pub_leaf,
+                                begun.workflow_run_id,
+                                begun.retention_class_id,
+                                val_id,
+                                seq,
+                                db_now,
+                                deadline,
+                            )
+                            .await?;
+                            published_value_ids.push(val_id);
                         }
                     }
                 }
@@ -2710,7 +2528,9 @@ async fn execute_stage1_slice_in(
     }
 
     // 6. Run fixpoint join propagation, skip cascade, dispatch, ending drain, and end check.
-    let post_action = advance_graph_state_in(
+    // Boxed: the advance's future is large, and a debug build keeps a stack
+    // slot for it in every caller's frame.
+    let post_action = Box::pin(advance_graph_state_in(
         tx,
         log,
         FlushedRun::of(run_leaf, steps_leaf, begun, StepRowsInLeaf::EveryStep),
@@ -2734,7 +2554,7 @@ async fn execute_stage1_slice_in(
         stored_value_limit,
         options,
         deadline,
-    )
+    ))
     .await?;
 
     // The hooks of each step with work that this slice ended start in this transaction.
@@ -5740,6 +5560,20 @@ fn validate_registry_targets(
             }
             GraphNodeKind::Sleep(_) | GraphNodeKind::Join => {}
         }
+        if let Some(name) = node.kind.publish_as() {
+            if !reg.published_ids_by_name.contains_key(name) {
+                return Some(QuarantineDetail::graph_build_refused(std::iter::once(
+                    DetailProblem::new(
+                        InvalidCallCode::PublishedValueNotDeclared.as_str(),
+                        &format!(
+                            "step {} ({}) publishes its output as {name:?}, which the workflow \
+                             does not declare",
+                            node.step_seq, node.node_id
+                        ),
+                    ),
+                )));
+            }
+        }
     }
     None
 }
@@ -6089,21 +5923,20 @@ async fn try_match_graph_signal_in(
 
     if let Some(node) = shape.node(step_seq) {
         if let Some(pub_name) = node.kind.publish_as() {
-            if let Some(&val_id) = reg.published_ids_by_name.get(pub_name) {
-                upsert_published_value_in(
-                    tx,
-                    log,
-                    pub_leaf,
-                    workflow_run_id,
-                    retention_class_id,
-                    val_id,
-                    step_seq,
-                    db_now,
-                    deadline,
-                )
-                .await?;
-                published_value_ids.push(val_id);
-            }
+            let val_id = reg.declared_value_name_id(workflow_run_id, step_seq, pub_name);
+            upsert_published_value_in(
+                tx,
+                log,
+                pub_leaf,
+                workflow_run_id,
+                retention_class_id,
+                val_id,
+                step_seq,
+                db_now,
+                deadline,
+            )
+            .await?;
+            published_value_ids.push(val_id);
         }
     }
 
@@ -6283,21 +6116,20 @@ async fn try_consume_buffered_signal_in(
     );
 
     if let Some(pub_name) = sig_spec.publish_as.as_deref() {
-        if let Some(&val_id) = reg.published_ids_by_name.get(pub_name) {
-            upsert_published_value_in(
-                tx,
-                log,
-                pub_leaf,
-                workflow_run_id,
-                retention_class_id,
-                val_id,
-                step_seq,
-                db_now,
-                deadline,
-            )
-            .await?;
-            published_value_ids.push(val_id);
-        }
+        let val_id = reg.declared_value_name_id(workflow_run_id, step_seq, pub_name);
+        upsert_published_value_in(
+            tx,
+            log,
+            pub_leaf,
+            workflow_run_id,
+            retention_class_id,
+            val_id,
+            step_seq,
+            db_now,
+            deadline,
+        )
+        .await?;
+        published_value_ids.push(val_id);
     }
 
     Ok(true)

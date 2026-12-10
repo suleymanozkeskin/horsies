@@ -280,8 +280,8 @@ pub use crate::core::task::send_in::{
 pub use crate::core::workflow::{
     WorkflowCancelGrace, WorkflowDefinitionDecl, WorkflowDefinitionError, WorkflowEndWindow,
     WorkflowHookDeadline, WorkflowKind, WorkflowTimerDuration, WorkflowVersionNumber,
-    WorkflowWakeUpPolicy, DEFAULT_WAKE_UP_CRASH_LIMIT, MAX_WAKE_UP_PRIORITY, MAX_WORKFLOW_VERSION,
-    MIN_WAKE_UP_PRIORITY, MIN_WORKFLOW_VERSION,
+    WorkflowWakeUpPolicy, MAX_WAKE_UP_PRIORITY, MAX_WORKFLOW_VERSION, MIN_WAKE_UP_PRIORITY,
+    MIN_WORKFLOW_VERSION,
 };
 pub use crate::failure_cause::{FailureCause, ServerErrorFacts};
 pub use crate::worker::draining_child::{

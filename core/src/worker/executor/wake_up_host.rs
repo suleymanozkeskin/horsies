@@ -2085,12 +2085,18 @@ mod tests {
         let (_tx, mut rx) = mpsc::channel(4);
         let cp = Arc::clone(&control_pool);
         let bd = Arc::clone(&body_dropped);
+        // The SQLSTATE that ended the body's blocked statement, read after
+        // the turn: an assertion inside the body would panic in its task,
+        // which the host has already stopped.
+        let ended_by = Arc::new(std::sync::Mutex::new(None::<String>));
+        let body_ended_by = Arc::clone(&ended_by);
         let started = Instant::now();
 
         let out = WakeUpHost::run_turn(&hosted, &committer, &mut rx, move |ctx| {
             let cp = Arc::clone(&cp);
             let url = blocked_url.clone();
             let drop_rec = DropRecorder(Arc::clone(&bd));
+            let ended_by = Arc::clone(&body_ended_by);
             async move {
                 let _drop_rec = drop_rec;
                 let client = crate::test_support::connect(&url).await;
@@ -2102,19 +2108,27 @@ mod tests {
                 let _phase = ctx.phase.enter(WakeUpPhase::DatabaseStepUserSql);
                 let _hook = ctx.register_active_db_backend(cp, pid, StatementLog::Off);
                 // Blocked on `blocker`'s row lock until WakeUpHost fires pg_cancel_backend!
-                let err = client
+                let code = match client
                     .execute("UPDATE host_lock_target SET v = 99 WHERE id = 1", &[])
                     .await
-                    .expect_err("expected pg_cancel_backend cancellation");
-                assert!(
-                    err.to_string().contains("canceling statement"),
-                    "unexpected sql error: {err}"
-                );
+                {
+                    Ok(rows) => format!("the blocked update ended with {rows} rows"),
+                    Err(error) => match error.code() {
+                        Some(code) => code.code().to_owned(),
+                        None => format!("an error with no SQLSTATE: {error}"),
+                    },
+                };
+                *ended_by.lock().expect("the ended-by slot") = Some(code);
                 WakeUpBodyDecision::Yield { steps_recorded: 0 }
             }
         })
         .await
         .expect("host turn should finish cleanly within cancel_grace");
+        assert_eq!(
+            ended_by.lock().expect("the ended-by slot").as_deref(),
+            Some("57014"),
+            "the server cancelled the blocked statement (query_canceled)"
+        );
 
         let elapsed = started.elapsed();
         assert!(

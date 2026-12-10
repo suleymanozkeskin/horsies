@@ -54,8 +54,7 @@ use crate::workflow_engine::lifecycle::{
     WorkflowRunCommandAction,
 };
 use crate::workflow_engine::steps::{
-    execute_graph_wake_up, run_workflow_open_wait_timer_pass, GraphWakeUpOptions,
-    GraphWakeUpOutcome, OpenWaitTimerPassReport,
+    execute_graph_wake_up, GraphWakeUpOptions, GraphWakeUpOutcome,
 };
 use crate::workflow_engine::wake_up::{
     begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest, BegunWakeUp,
@@ -1084,12 +1083,6 @@ impl GraphTestHarness {
         report
     }
 
-    pub(crate) async fn run_timer_pass(&self) -> OpenWaitTimerPassReport {
-        run_workflow_open_wait_timer_pass(&self.pool, StatementLog::Off, 256, None)
-            .await
-            .expect("run_workflow_open_wait_timer_pass")
-    }
-
     pub(crate) async fn read_run(
         &self,
         run_id: Uuid,
@@ -1202,6 +1195,46 @@ impl GraphTestHarness {
     pub(crate) async fn teardown(self) {
         self.pool.close();
         self.db.drop().await;
+    }
+
+    /// Installs the test clock: `horsies_now()` becomes the server clock
+    /// plus an offset that [`Self::advance_clock`] moves forward. Call it
+    /// before the run starts.
+    pub(crate) async fn install_test_clock(&self) {
+        self.db
+            .client()
+            .batch_execute(crate::test_support::task_send_fixture::INSTALL_TEST_CLOCK_SQL)
+            .await
+            .expect("install the test clock");
+    }
+
+    /// Moves the test clock forward by `seconds`.
+    pub(crate) async fn advance_clock(&self, seconds: i64) {
+        self.db
+            .client()
+            .query_one(
+                "SELECT horsies_test_clock_advance(make_interval(secs => $1::float8))",
+                &[&(seconds as f64)],
+            )
+            .await
+            .expect("advance the test clock");
+    }
+
+    /// Whether the wake-up entry of `run` waits for the due time of its open
+    /// wait at `step_seq`: the suspend armed the entry at its least timer.
+    pub(crate) async fn wake_up_waits_for_open_wait(&self, run: Uuid, step_seq: i32) -> bool {
+        self.db
+            .client()
+            .query_one(
+                "SELECT q.state = 1 AND q.due_at = w.due_at \
+                 FROM horsies_wake_up_queue q \
+                 JOIN horsies_workflow_run_open_waits w ON w.workflow_run_id = q.workflow_run_id \
+                 WHERE q.workflow_run_id = $1 AND w.step_seq = $2",
+                &[&run, &step_seq],
+            )
+            .await
+            .expect("read the wake-up entry and the open wait")
+            .get(0)
     }
 }
 

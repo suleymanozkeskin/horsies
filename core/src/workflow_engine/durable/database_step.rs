@@ -1,30 +1,46 @@
 //! Durable database step execution (`kind = 3`, `invocation = 3`) on the
-//! horsies database, with `SET LOCAL` statement/lock timeouts,
-//! `pg_cancel_backend` backend cancellation, savepoint rollback on declared
-//! errors, and atomic caller-transaction task sends. A database step never
-//! runs on a separate app database: its writes and its end commit in one
-//! transaction.
+//! horsies database: each attempt is one transaction (Transaction C) that
+//! holds the workflow run fence, the user's writes, the row of the attempt,
+//! and, at the step's end, the outcome row, the step row and the step's hook
+//! runs. A database step never runs on a separate app database.
 //!
-//! Safety & time-bound guarantees:
-//! 1. **Pre-flight zero-budget refusal**: computes `remaining_ms = min(step_timeout,
-//!    wake_up_remaining)`. If `remaining_ms < 1`, refuses BEFORE `BEGIN` (because
-//!    PostgreSQL `SET LOCAL statement_timeout = '0ms'` disables timeouts!).
-//! 2. **Server-side bounds + backend cancel**: immediately after `BEGIN`, captures
-//!    `pg_backend_pid()`, applies `SET LOCAL statement_timeout = '<remaining_ms>ms'`
-//!    and `SET LOCAL lock_timeout = '<remaining_ms>ms'`, and arms a watchdog that
-//!    executes `SELECT pg_cancel_backend($pid)` on a control connection whenever
-//!    the step budget, `WAKE_UP_TIME_LIMIT`, or external cancel fires while user
-//!    SQL is running or blocked on a row lock.
-//! 3. **Same-database Transaction C**: user SQL + caller-tx task sends +
-//!    `horsies_task_runs` (`invocation = 3`) + `horsies_end_task_run_batch` +
-//!    `horsies_workflow_run_steps` + `horsies_workflow_run_step_outcomes` commit
-//!    atomically in ONE PostgreSQL transaction. Declared errors or step-own
-//!    timeouts roll back to `SAVEPOINT horsies_db_step_body` so zero user SQL
-//!    or task sends survive while the failed step is recorded cleanly.
-//!    `WAKE_UP_TIME_LIMIT` or unhandled interruption rolls back the entire
-//!    transaction (zero user SQL, zero step row, zero attempt row, zero code 22).
+//! One attempt:
+//! 1. **Pre-flight budget**: `min(step_timeout, wake-up remaining)`; below
+//!    1 ms the attempt does not begin (PostgreSQL reads a `statement_timeout`
+//!    of 0 as no timeout).
+//! 2. **Open**: `BEGIN`, the backend pid, the run row `FOR UPDATE` and its
+//!    advisory lock (the fence), the attempt number and the due time of a
+//!    retried step from its superseded attempt rows, the hook targets' limit
+//!    key locks; a retry that is not due yet ends the attempt unbegun.
+//! 3. **Body**: `SET LOCAL statement_timeout` and `lock_timeout` to the
+//!    budget, `SAVEPOINT horsies_db_step_body`, and a watchdog that sends
+//!    `pg_cancel_backend` at the budget or at the wake-up's cancel.
+//! 4. **End** (by how the body ended):
+//!    - it returned: the output, the attempt's end, the step's end, its
+//!      outcome and its hook runs commit with the user's writes;
+//!    - it raised its own error (a declared error, an unhandled error, a
+//!      failed statement of its own SQL) or passed its own time limit: the
+//!      user's writes roll back to the savepoint, and the same transaction
+//!      writes the failure (seat end 19, or 9 with `TASK_TIMEOUT`): the
+//!      step's end, or a superseded attempt row when the retry policy names
+//!      the code and attempts are left (the step stays started);
+//!    - the wake-up's time limit or its cancel stopped it, or the
+//!      transaction was lost (a lost connection, a transient abort): nothing
+//!      commits, no attempt is used, and the next wake-up runs the step
+//!      again.
+//!
+//! The time-limit test reads the SQLSTATE of the failed statement
+//! (`query_canceled` 57014, `lock_not_available` 55P03), never its text.
 
-use crate::workflow_engine::durable::step_definitions::{require_step_listed_on, StepDefinition};
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -32,34 +48,36 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
+use tokio_postgres::error::SqlState;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::broker::claims::{is_undefined_table, load_retention_classes_on, retention_leaf_name};
 use crate::broker::core_rows::{
     checkout_batch, column, execute_in, execute_unnamed_in, query_in, query_on, query_unnamed_in,
-    roll_back, RowDecodeError, StatementLog,
+    RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::outbox::{send_in_caller_tx, CallerSendOutcome, OutboxError};
 use crate::broker::terminalization::{
-    end_direct_step_task_in_tx, DirectStepTaskEnd, EndTaskRunItemOutcome,
+    end_direct_step_task_in_tx, DirectStepTaskEnd, EndTaskRunItemOutcome, EndTaskRunRetry,
 };
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{AttemptEndedBy, BuiltInCode, RunEndKind, SeatEndCode};
 use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
+use crate::core::defaults::{LOCK_NS_WORKFLOW_RUN, MAX_ATTEMPTS_MAX};
 use crate::core::history::enqueue::PreparedTaskSend;
 use crate::core::value_codec::{
     encode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError,
 };
 use crate::db::{
-    CorePool, IsolationLevel, ParameterType, SqlScript, StatementFailure, Transaction,
-    TypedStatement, WorkDeadline,
+    CorePool, DiscardReason, IsolationLevel, ParameterType, RollbackOutcome, SqlScript,
+    StatementFailure, Transaction, TypedStatement, WorkDeadline,
 };
 use crate::worker::executor::protocol::WakeUpPhase;
 use crate::worker::executor::wake_up_host::WakeUpPhaseTracker;
 use crate::workflow_engine::args_merge::encode_step_error_envelope;
+use crate::workflow_engine::durable::step_definitions::{require_step_listed_on, StepDefinition};
 use crate::workflow_engine::durable::step_hooks::read_declared_step_hook_plan_in;
 use crate::workflow_engine::durable::{
     lookup_error_code_id_in, DurableBodyError, DurableStepMetadata,
@@ -163,10 +181,6 @@ static ROLLBACK_SAVEPOINT_SCRIPT: SqlScript = SqlScript::new(
     "ROLLBACK TO SAVEPOINT horsies_db_step_body",
 );
 
-const WATCHDOG_NONE: u8 = 0;
-const WATCHDOG_STEP_TIMEOUT: u8 = 1;
-const WATCHDOG_WAKE_UP_LIMIT: u8 = 2;
-
 // ---------------------------------------------------------------------------
 // Public configuration, target, handle, and outcome types
 // ---------------------------------------------------------------------------
@@ -181,13 +195,98 @@ pub struct DatabaseStepTarget {
     pub app_database: AppDatabaseName,
 }
 
-/// Configuration for one durable database step execution.
+/// A retry policy of a database step that its parser checked: up to
+/// `max_attempts` attempts in all (2 to [`MAX_ATTEMPTS_MAX`], the
+/// `smallint` ceiling of the attempt number), the next attempt due `delay`
+/// after a failed one, for the error codes of `retry_on` only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StepRetryPolicy {
+    max_attempts: i16,
+    delay: Duration,
+    retry_on: Vec<String>,
+}
+
+/// Why a retry policy of a database step is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum StepRetryPolicyRefused {
+    #[error("a retry policy counts 2 to {MAX_ATTEMPTS_MAX} attempts, not {max_attempts}")]
+    AttemptsOutOfRange { max_attempts: i16 },
+    #[error("a retry policy names at least one error code that retries")]
+    NoRetryCode,
+}
+
+impl StepRetryPolicy {
+    /// The policy, or the refusal of its attempt count or of its empty code
+    /// list. Pure.
+    pub fn new(
+        max_attempts: i16,
+        delay: Duration,
+        retry_on: Vec<String>,
+    ) -> Result<Self, StepRetryPolicyRefused> {
+        let in_range =
+            i64::from(max_attempts) >= 2 && i64::from(max_attempts) <= i64::from(MAX_ATTEMPTS_MAX);
+        match (in_range, retry_on.is_empty()) {
+            (false, _) => Err(StepRetryPolicyRefused::AttemptsOutOfRange { max_attempts }),
+            (true, true) => Err(StepRetryPolicyRefused::NoRetryCode),
+            (true, false) => Ok(Self {
+                max_attempts,
+                delay,
+                retry_on,
+            }),
+        }
+    }
+}
+
+/// Whether a failed attempt of a database step starts another attempt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DatabaseStepRetry {
+    /// The first failed attempt ends the step.
+    NoRetry,
+    /// A failed attempt whose code the policy names starts the next attempt
+    /// while attempts are left.
+    Retry(StepRetryPolicy),
+}
+
+/// What follows a failed attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AfterFailure {
+    /// The next attempt is due `delay` after this one ends.
+    RetryAfter(Duration),
+    /// The failure ends the step.
+    EndStep,
+}
+
+impl DatabaseStepRetry {
+    /// The attempts that the step may use in all. Pure.
+    pub const fn max_attempts(&self) -> i16 {
+        match self {
+            Self::NoRetry => 1,
+            Self::Retry(policy) => policy.max_attempts,
+        }
+    }
+
+    /// What follows attempt `attempt` that failed with `error_code`: a retry
+    /// when the policy names the code and attempts are left. Pure.
+    fn after_failure(&self, attempt: i16, error_code: &str) -> AfterFailure {
+        match self {
+            Self::Retry(policy)
+                if attempt < policy.max_attempts
+                    && policy.retry_on.iter().any(|code| code == error_code) =>
+            {
+                AfterFailure::RetryAfter(policy.delay)
+            }
+            Self::Retry(_) | Self::NoRetry => AfterFailure::EndStep,
+        }
+    }
+}
+
+/// Configuration for one durable database step execution.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DatabaseStepConfig {
-    /// Total attempts allowed (`1..=32,767`).
-    pub max_attempts: i16,
-    /// Optional per-step timeout bound; effective timeout is always
-    /// `min(step_timeout, remaining_wake_up_time_limit)`.
+    /// Whether a failed attempt starts another attempt.
+    pub retry: DatabaseStepRetry,
+    /// Optional per-attempt timeout; each attempt's effective bound is
+    /// `min(step_timeout, remaining wake-up time)`.
     pub step_timeout: Option<Duration>,
     /// Cluster `stored_value_limit` in bytes.
     pub stored_value_limit: usize,
@@ -196,7 +295,7 @@ pub struct DatabaseStepConfig {
 impl Default for DatabaseStepConfig {
     fn default() -> Self {
         Self {
-            max_attempts: 1,
+            retry: DatabaseStepRetry::NoRetry,
             step_timeout: None,
             stored_value_limit: crate::core::defaults::DEFAULT_STORED_VALUE_LIMIT_BYTES as usize,
         }
@@ -221,8 +320,19 @@ pub struct DatabaseStepRequest {
     pub input_digest: Uuid,
     pub config: DatabaseStepConfig,
     /// The step's end hooks, written with the step row in the transaction
-    /// that writes the step's end.
+    /// that writes the step's first attempt end.
     pub end_hooks: DeclaredEndHooks,
+}
+
+/// The wake-up facts that one database step call runs under.
+pub(crate) struct DatabaseStepCall<'a> {
+    pub(crate) target: &'a DatabaseStepTarget,
+    pub(crate) log: StatementLog,
+    pub(crate) codec: &'a dyn ValueCodec,
+    pub(crate) req: &'a DatabaseStepRequest,
+    pub(crate) phase: &'a WakeUpPhaseTracker,
+    pub(crate) wake_up_deadline: Instant,
+    pub(crate) cancel: &'a CancellationToken,
 }
 
 /// Transaction handle passed to durable database step user code.
@@ -312,20 +422,23 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
 /// Error returned by a durable database step body closure.
 #[derive(Debug, thiserror::Error)]
 pub enum DatabaseStepBodyError {
-    /// Declared failure: rolls back to savepoint and persists failed step outcome.
+    /// The body's declared failure: the user's writes roll back to the
+    /// savepoint and the failure is the attempt's end.
     #[error("database step failed with {error_code}")]
     Declared {
         error_code: String,
         error_message: Option<String>,
         error_data: Option<Vec<u8>>,
     },
-    /// SQL or statement failure (checked against timeout / cancellation SQLSTATEs).
+    /// A statement of the body failed: a time bound (its SQLSTATE), a lost
+    /// transaction (a transient cause), or the body's own SQL error.
     #[error("database step SQL error: {0}")]
     Sql(#[from] StatementFailure),
-    /// Outbox/caller-tx send error inside the database step.
+    /// A caller-transaction send of the body failed.
     #[error("database step caller-tx send error: {0}")]
     Outbox(#[from] OutboxError),
-    /// Unhandled user error (rolls back full transaction; no step/attempt recorded).
+    /// The body raised an error that it did not declare: the attempt ends
+    /// with `UNHANDLED_EXCEPTION`.
     #[error("database step unhandled error: {0}")]
     Unhandled(String),
 }
@@ -354,20 +467,134 @@ pub enum DatabaseStepOutcome {
         ended_rank: i32,
         backend_cancelled: bool,
     },
-    /// Stopped by enclosing `WAKE_UP_TIME_LIMIT` or external cancel (or 0 ms
-    /// remaining pre-flight): entire transaction rolled back, zero user SQL
-    /// survived, zero attempt row written, and zero code 22 emitted.
+    /// A failed attempt's retry is written (its superseded attempt row; the
+    /// step stays started), or the step's next attempt is not due yet: the
+    /// next attempt is due at `retry_due_at`.
+    RetryScheduled {
+        step_seq: i32,
+        task_run_id: Uuid,
+        retry_due_at: DateTime<Utc>,
+    },
+    /// Stopped by the enclosing `WAKE_UP_TIME_LIMIT` or the wake-up's cancel
+    /// (or less than 1 ms left before `BEGIN`): the transaction rolled back,
+    /// no user write and no attempt row stayed.
     WakeUpTimeLimit {
         step_seq: i32,
         backend_cancelled: bool,
     },
-    /// Unhandled error rolled back the transaction cleanly with no recorded step.
-    RolledBackUnhandled {
-        step_seq: i32,
-        message: String,
-    },
     LostClaim,
     RunAbsent,
+}
+
+/// Which bound the watchdog met.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WatchdogFire {
+    NotFired,
+    StepTimeout,
+    WakeUpLimit,
+}
+
+impl WatchdogFire {
+    const fn code(self) -> u8 {
+        match self {
+            Self::NotFired => 0,
+            Self::StepTimeout => 1,
+            Self::WakeUpLimit => 2,
+        }
+    }
+
+    /// The fire of a code that [`Self::code`] wrote.
+    ///
+    /// # Panics
+    ///
+    /// On a code that `code` never writes: only the watchdog writes it.
+    fn of_code(code: u8) -> Self {
+        match code {
+            0 => Self::NotFired,
+            1 => Self::StepTimeout,
+            2 => Self::WakeUpLimit,
+            other => panic!("the database step watchdog stored the fire code {other}"),
+        }
+    }
+}
+
+/// Which bound an attempt's budget comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StepBound {
+    /// The step's own timeout is the tighter bound.
+    StepTimeout,
+    /// The wake-up's remaining time is the tighter bound.
+    WakeUpLimit,
+}
+
+/// The server-side time budget of one attempt (`>= 1` ms).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct StepBudget {
+    millis: u64,
+    bound: StepBound,
+}
+
+/// How the body of one attempt ended, after its classification.
+#[derive(Debug)]
+enum BodyEnd {
+    /// The body returned its output, within its bounds.
+    Returned(Vec<u8>),
+    /// The wake-up's time limit or its cancel stopped the body.
+    StoppedByWakeUp { backend_cancelled: bool },
+    /// The body raised its own error or passed its own time limit.
+    Failed(AttemptFailure),
+    /// The transaction cannot commit (a lost connection, a transient abort).
+    TransactionLost(BrokerError),
+}
+
+/// The failure that ends one attempt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AttemptFailure {
+    seat_end: SeatEndCode,
+    error_code: String,
+    error_message: Option<String>,
+    error_data: Option<Vec<u8>>,
+    backend_cancelled: bool,
+}
+
+/// What one attempt left.
+#[derive(Debug)]
+enum AttemptEnd {
+    /// The step ended, or the wake-up cannot go on with it.
+    Ended(DatabaseStepOutcome),
+    /// The attempt failed and its retry is written: due `delay` after it.
+    Retried {
+        retry_due_at: DateTime<Utc>,
+        delay: Duration,
+    },
+    /// The next attempt is not due yet; nothing was written.
+    NotDue { retry_due_at: DateTime<Utc> },
+}
+
+/// The facts of the step that every attempt uses.
+struct PreparedStep {
+    task_run_id: Uuid,
+    task_name_id: i32,
+    options_id: i32,
+    encoded_input: Vec<u8>,
+    run_leaf: String,
+    steps_leaf: String,
+    outcomes_leaf: String,
+}
+
+/// The facts that the open of one attempt read under the fence.
+struct OpenAttempt {
+    backend_pid: i32,
+    began_at: DateTime<Utc>,
+    attempt: i16,
+    next_rank: i32,
+    hooks: StepHookPlan,
+}
+
+/// The open of an attempt: begun, or ended before its body.
+enum AttemptOpening {
+    Open(OpenAttempt),
+    Closed(AttemptEnd),
 }
 
 // ---------------------------------------------------------------------------
@@ -403,219 +630,138 @@ pub(crate) async fn cancel_pg_backend(
 // ---------------------------------------------------------------------------
 
 /// Executes a durable database step (`kind = 3`, `invocation = 3`) on the
-/// horsies database.
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn execute_database_step<F>(
-    target: &DatabaseStepTarget,
-    log: StatementLog,
-    codec: &dyn ValueCodec,
-    req: &DatabaseStepRequest,
-    phase: &WakeUpPhaseTracker,
-    wake_up_deadline: Instant,
-    cancel: &CancellationToken,
-    body: F,
-) -> Result<DatabaseStepOutcome, DurableBodyError>
-where
-    F: for<'a, 'tx> FnOnce(
-        DatabaseStepTx<'a, 'tx>,
-    ) -> Pin<
-        Box<dyn Future<Output = Result<Vec<u8>, DatabaseStepBodyError>> + Send + 'a>,
-    >,
-{
-    execute_same_db_step(
-        &target.pool,
-        &target.app_database,
-        log,
-        codec,
-        req,
-        phase,
-        wake_up_deadline,
-        cancel,
-        body,
-    )
-    .await
-}
-
-/// Computes the effective server-side timeout in whole milliseconds (`>= 1`)
-/// and whether the tighter bound is the step's own timeout (`true`) or the
-/// enclosing wake-up's time limit (`false`).
+/// horsies database: its attempts, each in its own transaction, until one
+/// ends the step, a retry is due later, or the wake-up stops it. `body` runs
+/// once per attempt. A retry whose delay is zero runs in this wake-up while
+/// its time lasts; a later retry suspends the function to its due time.
 ///
-/// Returns `None` when remaining budget is `< 1 ms` so callers refuse BEFORE
-/// `BEGIN` (preventing PostgreSQL `statement_timeout = 0` unlimited mode).
-fn compute_effective_budget_ms(
-    step_timeout: Option<Duration>,
-    wake_up_deadline: Instant,
-) -> Option<(u64, bool)> {
-    let wake_rem = wake_up_deadline.saturating_duration_since(Instant::now());
-    let wake_ms = u64::try_from(wake_rem.as_millis()).unwrap_or(u64::MAX);
-    if wake_ms < 1 {
-        return None;
-    }
-    match step_timeout {
-        Some(st) => {
-            let st_ms = u64::try_from(st.as_millis()).unwrap_or(u64::MAX);
-            if st_ms < 1 {
-                return None;
-            }
-            if st_ms <= wake_ms {
-                Some((st_ms.min(i32::MAX as u64), true))
-            } else {
-                Some((wake_ms.min(i32::MAX as u64), false))
-            }
-        }
-        None => Some((wake_ms.min(i32::MAX as u64), false)),
-    }
-}
-
-fn is_pg_timeout_or_cancel_sqlstate(err: &StatementFailure) -> bool {
-    let text = err.to_string();
-    text.contains("57014")
-        || text.contains("55P03")
-        || text.contains("statement timeout")
-        || text.contains("lock timeout")
-        || text.contains("canceling statement")
-}
-
-struct BackendWatchdog {
-    disarm: CancellationToken,
-    fired_kind: Arc<AtomicU8>,
-    backend_cancelled: Arc<AtomicBool>,
-    handle: tokio::task::JoinHandle<()>,
-}
-
-impl BackendWatchdog {
-    fn arm(
-        control_pool: Arc<CorePool>,
-        backend_pid: i32,
-        budget: Duration,
-        bound_is_step_timeout: bool,
-        wake_up_cancel: CancellationToken,
-        log: StatementLog,
-    ) -> Self {
-        let disarm = CancellationToken::new();
-        let disarm_child = disarm.clone();
-        let fired_kind = Arc::new(AtomicU8::new(WATCHDOG_NONE));
-        let fired_child = Arc::clone(&fired_kind);
-        let backend_cancelled = Arc::new(AtomicBool::new(false));
-        let cancelled_child = Arc::clone(&backend_cancelled);
-
-        let handle = tokio::spawn(async move {
-            let reason = tokio::select! {
-                biased;
-                () = disarm_child.cancelled() => return,
-                () = wake_up_cancel.cancelled() => WATCHDOG_WAKE_UP_LIMIT,
-                () = tokio::time::sleep(budget) => {
-                    if bound_is_step_timeout {
-                        WATCHDOG_STEP_TIMEOUT
-                    } else {
-                        WATCHDOG_WAKE_UP_LIMIT
-                    }
-                }
-            };
-            fired_child.store(reason, Ordering::SeqCst);
-            if let Ok(did_cancel) = cancel_pg_backend(&control_pool, backend_pid, log).await {
-                if did_cancel {
-                    cancelled_child.store(true, Ordering::SeqCst);
-                }
-            }
-        });
-
-        Self {
-            disarm,
-            fired_kind,
-            backend_cancelled,
-            handle,
-        }
-    }
-
-    async fn disarm_and_join(self) -> (u8, bool) {
-        self.disarm.cancel();
-        let _ = self.handle.await;
-        (
-            self.fired_kind.load(Ordering::SeqCst),
-            self.backend_cancelled.load(Ordering::SeqCst),
-        )
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn execute_same_db_step<F>(
-    pool: &Arc<CorePool>,
-    app_database: &AppDatabaseName,
-    log: StatementLog,
-    codec: &dyn ValueCodec,
-    req: &DatabaseStepRequest,
-    phase: &WakeUpPhaseTracker,
-    wake_up_deadline: Instant,
-    cancel: &CancellationToken,
-    body: F,
+/// Errors: a failed statement outside the body or a lost transaction
+/// (transient: nothing of the attempt committed, the next wake-up runs the
+/// step again); a step outside the version's definitions or an output that
+/// does not encode (the run's quarantine); an input that does not encode
+/// (the call's refusal).
+pub(crate) async fn execute_database_step<F>(
+    call: &DatabaseStepCall<'_>,
+    mut body: F,
 ) -> Result<DatabaseStepOutcome, DurableBodyError>
 where
-    F: for<'a, 'tx> FnOnce(
+    F: for<'a, 'tx> FnMut(
         DatabaseStepTx<'a, 'tx>,
     ) -> Pin<
         Box<dyn Future<Output = Result<Vec<u8>, DatabaseStepBodyError>> + Send + 'a>,
     >,
 {
-    // Pre-flight check BEFORE BEGIN: never allow 0 ms -> PostgreSQL unlimited timeout.
-    if cancel.is_cancelled()
-        || compute_effective_budget_ms(req.config.step_timeout, wake_up_deadline).is_none()
-    {
-        return Ok(DatabaseStepOutcome::WakeUpTimeLimit {
-            step_seq: req.step_seq,
-            backend_cancelled: false,
-        });
+    let Some(step) = prepare_step(call).await? else {
+        return Ok(DatabaseStepOutcome::RunAbsent);
+    };
+    let attempts = call.req.config.retry.max_attempts();
+    for _ in 0..attempts {
+        match run_attempt(call, &step, &mut body).await? {
+            AttemptEnd::Ended(outcome) => return Ok(outcome),
+            AttemptEnd::NotDue { retry_due_at } => {
+                return Ok(retry_scheduled(call, &step, retry_due_at));
+            }
+            AttemptEnd::Retried {
+                retry_due_at,
+                delay,
+            } => {
+                if !retry_runs_in_this_wake_up(call, delay) {
+                    return Ok(retry_scheduled(call, &step, retry_due_at));
+                }
+            }
+        }
     }
+    panic!(
+        "database step {} of workflow run {}: {attempts} attempts ran in one wake-up and none \
+         ended the step; the last attempt always ends it",
+        call.req.step_seq, call.req.workflow_run_id
+    )
+}
 
-    let max_attempts = req.config.max_attempts.clamp(1, 32_767);
+/// Whether a retry due `delay` after its failed attempt runs now in this
+/// wake-up: a zero delay, while the wake-up is not cancelled and has time.
+fn retry_runs_in_this_wake_up(call: &DatabaseStepCall<'_>, delay: Duration) -> bool {
+    delay.is_zero() && !call.cancel.is_cancelled() && Instant::now() < call.wake_up_deadline
+}
+
+fn retry_scheduled(
+    call: &DatabaseStepCall<'_>,
+    step: &PreparedStep,
+    retry_due_at: DateTime<Utc>,
+) -> DatabaseStepOutcome {
+    DatabaseStepOutcome::RetryScheduled {
+        step_seq: call.req.step_seq,
+        task_run_id: step.task_run_id,
+        retry_due_at,
+    }
+}
+
+fn stopped_by_wake_up(call: &DatabaseStepCall<'_>, backend_cancelled: bool) -> AttemptEnd {
+    AttemptEnd::Ended(DatabaseStepOutcome::WakeUpTimeLimit {
+        step_seq: call.req.step_seq,
+        backend_cancelled,
+    })
+}
+
+/// The facts of the step that every attempt uses: its task run id, its
+/// stored input, its registered task and its leaves. `None`: the run's
+/// retention class is not registered (the run is gone).
+async fn prepare_step(
+    call: &DatabaseStepCall<'_>,
+) -> Result<Option<PreparedStep>, DurableBodyError> {
+    let req = call.req;
     let task_run_id =
         mint_step_task_run_id(req.root_workflow_run_id, req.workflow_run_id, req.step_seq)?;
-
+    let input_context = CodecContext {
+        root: req.root_workflow_run_id,
+        role: CodecRole::Input,
+    };
     let encoded_input = encode_stored_bytes(
-        Some(codec),
+        Some(call.codec),
         &req.plain_input,
-        &CodecContext {
-            root: req.root_workflow_run_id,
-            role: CodecRole::Input,
-        },
+        &input_context,
         Some(req.config.stored_value_limit),
     )
     .map_err(|err| DurableBodyError::InvalidCall(format!("database step input invalid: {err}")))?;
-
+    let pool = &call.target.pool;
     let deadline = pool.worker_parent_work_deadline();
-    let mut conn = checkout_batch(pool, &LOCK_WORKFLOW_RUN_EXCL, deadline).await?;
+    let mut conn = checkout_batch(pool, &LOOKUP_TASK_NAME_META, deadline).await?;
     let classes =
-        load_retention_classes_on(&mut conn, log, &[req.retention_class_id], deadline).await?;
+        load_retention_classes_on(&mut conn, call.log, &[req.retention_class_id], deadline).await?;
     let Some(&meta) = classes.get(&req.retention_class_id) else {
-        return Ok(DatabaseStepOutcome::RunAbsent);
+        return Ok(None);
     };
-    let run_leaf = retention_leaf_name(
-        "horsies_workflow_runs",
-        req.workflow_run_id,
-        req.retention_class_id,
-        meta,
-    )?;
-    let steps_leaf = retention_leaf_name(
-        "horsies_workflow_run_steps",
-        req.workflow_run_id,
-        req.retention_class_id,
-        meta,
-    )?;
-    let outcomes_leaf = retention_leaf_name(
-        "horsies_workflow_run_step_outcomes",
-        req.workflow_run_id,
-        req.retention_class_id,
-        meta,
-    )?;
+    let class = req.retention_class_id;
+    let run = req.workflow_run_id;
+    let (task_name_id, options_id) = registered_task_on(&mut conn, call, deadline).await?;
+    Ok(Some(PreparedStep {
+        task_run_id,
+        task_name_id,
+        options_id,
+        encoded_input,
+        run_leaf: retention_leaf_name("horsies_workflow_runs", run, class, meta)?,
+        steps_leaf: retention_leaf_name("horsies_workflow_run_steps", run, class, meta)?,
+        outcomes_leaf: retention_leaf_name("horsies_workflow_run_step_outcomes", run, class, meta)?,
+    }))
+}
 
-    let tn_rows = query_on(
-        &mut conn,
-        log,
+/// The registered task of the step and its options, checked against the
+/// version's `step_definitions`. Errors: a task that is not registered or
+/// not listed quarantines the run.
+async fn registered_task_on(
+    conn: &mut crate::db::PooledConnection,
+    call: &DatabaseStepCall<'_>,
+    deadline: WorkDeadline,
+) -> Result<(i32, i32), DurableBodyError> {
+    let req = call.req;
+    let rows = query_on(
+        conn,
+        call.log,
         &LOOKUP_TASK_NAME_META.bind().value(&req.task_name).finish(),
         deadline,
     )
     .await?;
-    let Some(tn_row) = tn_rows.first() else {
+    let Some(row) = rows.first() else {
         return Err(DurableBodyError::Quarantine(
             QuarantineDetail::StepNotInDefinitions {
                 step_seq: req.step_seq,
@@ -624,11 +770,11 @@ where
             },
         ));
     };
-    let task_name_id: i32 = column(tn_row, &LOOKUP_TASK_NAME_META, "task_name_id")?;
-    let options_id: i32 = column(tn_row, &LOOKUP_TASK_NAME_META, "options_id")?;
+    let task_name_id: i32 = column(row, &LOOKUP_TASK_NAME_META, "task_name_id")?;
+    let options_id: i32 = column(row, &LOOKUP_TASK_NAME_META, "options_id")?;
     require_step_listed_on(
-        &mut conn,
-        log,
+        conn,
+        call.log,
         req.workflow_version_id,
         req.step_seq,
         StepDefinition::Task {
@@ -638,32 +784,127 @@ where
         deadline,
     )
     .await?;
+    Ok((task_name_id, options_id))
+}
 
-    // Begin Transaction C.
+/// Runs one attempt in its own transaction: open it under the fence, run
+/// the body inside its savepoint and bounds, and end it by how the body
+/// ended. Every path ends the transaction: a commit, or a rollback after
+/// which nothing of the attempt stays.
+async fn run_attempt<F>(
+    call: &DatabaseStepCall<'_>,
+    step: &PreparedStep,
+    body: &mut F,
+) -> Result<AttemptEnd, DurableBodyError>
+where
+    F: for<'a, 'tx> FnMut(
+        DatabaseStepTx<'a, 'tx>,
+    ) -> Pin<
+        Box<dyn Future<Output = Result<Vec<u8>, DatabaseStepBodyError>> + Send + 'a>,
+    >,
+{
+    if call.cancel.is_cancelled() || budget_of(call).is_none() {
+        return Ok(stopped_by_wake_up(call, false));
+    }
+    let pool = &call.target.pool;
+    let deadline = pool.worker_parent_work_deadline();
+    let mut conn = checkout_batch(pool, &LOCK_WORKFLOW_RUN_EXCL, deadline).await?;
     let mut tx = conn
         .begin(IsolationLevel::ReadCommitted, deadline)
         .await
         .map_err(BrokerError::from)?;
+    let opened = open_attempt_in(&mut tx, call, step, deadline).await;
+    let open = match opened {
+        Ok(AttemptOpening::Open(open)) => open,
+        Ok(AttemptOpening::Closed(end)) => {
+            roll_back_attempt(tx, deadline).await;
+            return Ok(end);
+        }
+        Err(error) => {
+            roll_back_attempt(tx, deadline).await;
+            return Err(error);
+        }
+    };
+    // The budget again, right before the body's statements.
+    let Some(budget) = budget_of(call) else {
+        roll_back_attempt(tx, deadline).await;
+        return Ok(stopped_by_wake_up(call, false));
+    };
+    if let Err(error) = enter_body_scope_in(&mut tx, call.log, budget, deadline).await {
+        roll_back_attempt(tx, deadline).await;
+        return Err(error.into());
+    }
+    let end = run_body_in(&mut tx, call, &open, budget, body, deadline).await;
+    end_attempt(tx, call, step, &open, end, deadline).await
+}
 
-    let pid_rows = query_in(&mut tx, log, &READ_PG_BACKEND_PID.bind().finish(), deadline).await?;
-    let backend_pid: i32 = pid_rows
-        .first()
-        .map(|r| column(r, &READ_PG_BACKEND_PID, "pid"))
-        .transpose()?
-        .ok_or_else(|| {
-            BrokerError::HistoryReadContract("SELECT pg_backend_pid() returned no row".to_owned())
-        })?;
+/// Opens one attempt: the backend pid, the run row and its fence, the
+/// attempt number and the due time of a retried step, and the hook targets'
+/// limit key locks (before the body's statements).
+async fn open_attempt_in(
+    tx: &mut Transaction<'_>,
+    call: &DatabaseStepCall<'_>,
+    step: &PreparedStep,
+    deadline: WorkDeadline,
+) -> Result<AttemptOpening, DurableBodyError> {
+    let req = call.req;
+    let pid_rows = query_in(tx, call.log, &READ_PG_BACKEND_PID.bind().finish(), deadline).await?;
+    let Some(pid_row) = pid_rows.first() else {
+        return Err(BrokerError::HistoryReadContract(
+            "SELECT pg_backend_pid() returned no row".to_owned(),
+        )
+        .into());
+    };
+    let backend_pid: i32 = column(pid_row, &READ_PG_BACKEND_PID, "pid")?;
+    let next_rank = match fence_run_in(tx, call, step, deadline).await? {
+        RunFence::Held { next_rank } => next_rank,
+        RunFence::Lost => return Ok(AttemptOpening::Closed(AttemptEnd::Ended(LOST_CLAIM))),
+        RunFence::Absent => return Ok(AttemptOpening::Closed(AttemptEnd::Ended(RUN_ABSENT))),
+    };
+    let before = attempts_before_in(tx, call, step, deadline).await?;
+    if let Some(retry_due_at) = before.retry_due_at.filter(|due| *due > before.db_now) {
+        return Ok(AttemptOpening::Closed(AttemptEnd::NotDue { retry_due_at }));
+    }
+    let hooks = lock_database_step_hooks_in(tx, call.log, req, deadline).await?;
+    Ok(AttemptOpening::Open(OpenAttempt {
+        backend_pid,
+        began_at: before.db_now.max(req.wake_up_claimed_at),
+        attempt: before.attempts.saturating_add(1),
+        next_rank,
+        hooks,
+    }))
+}
 
-    // Lock workflow run row FOR UPDATE + X(R) fence.
+const LOST_CLAIM: DatabaseStepOutcome = DatabaseStepOutcome::LostClaim;
+const RUN_ABSENT: DatabaseStepOutcome = DatabaseStepOutcome::RunAbsent;
+
+/// The fence of the run row for this wake-up.
+enum RunFence {
+    /// The run is active and this wake-up holds its claim.
+    Held { next_rank: i32 },
+    /// The run is not active, or another generation holds it.
+    Lost,
+    /// The run row or its leaf is gone.
+    Absent,
+}
+
+/// Locks the run row `FOR UPDATE` and its advisory lock X(R), and reads
+/// whether this wake-up still holds the run.
+async fn fence_run_in(
+    tx: &mut Transaction<'_>,
+    call: &DatabaseStepCall<'_>,
+    step: &PreparedStep,
+    deadline: WorkDeadline,
+) -> Result<RunFence, DurableBodyError> {
+    let req = call.req;
     let lock_sql = format!(
         "SELECT state, next_ended_rank, wake_up_state, wake_up_worker_id, wake_up_generation \
-         FROM {run_leaf} \
-         WHERE id = $1 AND retention_class_id = $2 \
-         FOR UPDATE"
+         FROM {} WHERE id = $1 AND retention_class_id = $2 FOR UPDATE",
+        step.run_leaf
     );
-    let run_rows = match query_unnamed_in(
-        &mut tx,
-        log,
+    let rows = match query_unnamed_in(
+        tx,
+        call.log,
         "durable_db_step_lock_run",
         &lock_sql,
         &[ParameterType::Uuid, ParameterType::Int2],
@@ -673,359 +914,1155 @@ where
     .await
     {
         Ok(rows) => rows,
-        Err(err) if is_undefined_table(&err) => {
-            let _ = roll_back(tx, deadline).await;
-            return Ok(DatabaseStepOutcome::RunAbsent);
-        }
-        Err(err) => {
-            let _ = roll_back(tx, deadline).await;
-            return Err(DurableBodyError::Broker(BrokerError::from(err)));
-        }
+        Err(failure) if is_undefined_table(&failure) => return Ok(RunFence::Absent),
+        Err(failure) => return Err(BrokerError::from(failure).into()),
     };
-    let Some(rrow) = run_rows.first() else {
-        let _ = roll_back(tx, deadline).await;
-        return Ok(DatabaseStepOutcome::RunAbsent);
+    let Some(row) = rows.first() else {
+        return Ok(RunFence::Absent);
     };
-    let _ = query_in(
-        &mut tx,
-        log,
-        &LOCK_WORKFLOW_RUN_EXCL
-            .bind()
-            .value(&LOCK_NS_WORKFLOW_RUN)
-            .value(&req.workflow_run_id)
-            .finish(),
-        deadline,
-    )
-    .await?;
-
-    let state: i16 = get_col(rrow, "durable_db_step_lock_run", "state")?;
-    let next_rank: i32 = get_col(rrow, "durable_db_step_lock_run", "next_ended_rank")?;
-    let wu_state: i16 = get_col(rrow, "durable_db_step_lock_run", "wake_up_state")?;
-    let wu_worker: Option<i32> = get_col(rrow, "durable_db_step_lock_run", "wake_up_worker_id")?;
-    let wu_gen: Option<i64> = get_col(rrow, "durable_db_step_lock_run", "wake_up_generation")?;
-    if state != 1
-        || wu_state != 2
-        || wu_worker != Some(req.worker_id)
-        || wu_gen != Some(req.claim_generation)
-    {
-        let _ = roll_back(tx, deadline).await;
-        return Ok(DatabaseStepOutcome::LostClaim);
+    let fence = LOCK_WORKFLOW_RUN_EXCL
+        .bind()
+        .value(&LOCK_NS_WORKFLOW_RUN)
+        .value(&req.workflow_run_id)
+        .finish();
+    let _locked: Vec<crate::db::Row> = query_in(tx, call.log, &fence, deadline).await?;
+    let statement = "durable_db_step_lock_run";
+    let state: i16 = get_col(row, statement, "state")?;
+    let wake_up_state: i16 = get_col(row, statement, "wake_up_state")?;
+    let worker: Option<i32> = get_col(row, statement, "wake_up_worker_id")?;
+    let generation: Option<i64> = get_col(row, statement, "wake_up_generation")?;
+    let held = state == 1
+        && wake_up_state == 2
+        && worker == Some(req.worker_id)
+        && generation == Some(req.claim_generation);
+    match held {
+        true => Ok(RunFence::Held {
+            next_rank: get_col(row, statement, "next_ended_rank")?,
+        }),
+        false => Ok(RunFence::Lost),
     }
-    // The hook targets' limit key locks come before the body's statements.
-    let hooks = lock_database_step_hooks_in(&mut tx, log, req, deadline).await?;
+}
 
-    let now_rows = query_in(&mut tx, log, &READ_DB_NOW.bind().finish(), deadline).await?;
-    let db_now: DateTime<Utc> = now_rows
-        .first()
-        .map(|r| column(r, &READ_DB_NOW, "db_now"))
-        .transpose()?
-        .unwrap_or_else(Utc::now);
-    let began_at = db_now.max(req.wake_up_claimed_at);
+/// The attempts that the step used before this one, the due time of its
+/// next attempt, and the database clock.
+struct AttemptsBefore {
+    attempts: i16,
+    retry_due_at: Option<DateTime<Utc>>,
+    db_now: DateTime<Utc>,
+}
 
-    // Re-check remaining budget immediately before entering user SQL.
-    let Some((remaining_ms, bound_is_step_timeout)) =
-        compute_effective_budget_ms(req.config.step_timeout, wake_up_deadline)
-    else {
-        let _ = roll_back(tx, deadline).await;
-        return Ok(DatabaseStepOutcome::WakeUpTimeLimit {
-            step_seq: req.step_seq,
-            backend_cancelled: false,
-        });
+/// Reads the superseded attempt rows of the step's task run (none for its
+/// first attempt) and the clock. The read names the partitioned table, so a
+/// leaf that holds no row of the run yet reads as no attempt.
+async fn attempts_before_in(
+    tx: &mut Transaction<'_>,
+    call: &DatabaseStepCall<'_>,
+    step: &PreparedStep,
+    deadline: WorkDeadline,
+) -> Result<AttemptsBefore, DurableBodyError> {
+    let bound = READ_ATTEMPTS_BEFORE
+        .bind()
+        .value(&step.task_run_id)
+        .value(&call.req.retention_class_id)
+        .finish();
+    let rows = query_in(tx, call.log, &bound, deadline).await?;
+    let Some(row) = rows.first() else {
+        return Err(BrokerError::HistoryReadContract(format!(
+            "{} returned no row",
+            READ_ATTEMPTS_BEFORE.name()
+        ))
+        .into());
     };
+    Ok(AttemptsBefore {
+        attempts: column(row, &READ_ATTEMPTS_BEFORE, "attempts")?,
+        retry_due_at: column(row, &READ_ATTEMPTS_BEFORE, "retry_due_at")?,
+        db_now: column(row, &READ_ATTEMPTS_BEFORE, "db_now")?,
+    })
+}
 
-    // Apply SET LOCAL statement_timeout & lock_timeout and open savepoint.
-    apply_local_timeouts(&mut tx, log, remaining_ms, deadline).await?;
-    create_savepoint(&mut tx, log, deadline).await?;
+static READ_ATTEMPTS_BEFORE: TypedStatement = TypedStatement::new(
+    "durable_db_step_attempts_before",
+    "SELECT horsies_now() AS db_now, count(*)::smallint AS attempts, \
+            max(retry_due_at) AS retry_due_at \
+     FROM horsies_task_run_superseded_attempts \
+     WHERE task_run_id = $1 AND retention_class_id = $2",
+    &[ParameterType::Uuid, ParameterType::Int2],
+);
 
-    // Arm pg_cancel_backend watchdog on a control connection and run user SQL.
-    let watchdog = BackendWatchdog::arm(
-        Arc::clone(pool),
-        backend_pid,
-        Duration::from_millis(remaining_ms),
-        bound_is_step_timeout,
-        cancel.clone(),
-        log,
-    );
+// ---------------------------------------------------------------------------
+// The body of one attempt: its bounds, its watchdog, its classification
+// ---------------------------------------------------------------------------
 
-    let body_res = {
-        let _phase_guard = phase.enter(WakeUpPhase::DatabaseStepUserSql);
+/// The server-side budget of an attempt that starts now: the tighter of the
+/// step's own timeout and the wake-up's remaining time, in whole
+/// milliseconds. `None` below 1 ms: PostgreSQL reads a `statement_timeout`
+/// of 0 as no timeout, so the attempt does not begin.
+fn budget_of(call: &DatabaseStepCall<'_>) -> Option<StepBudget> {
+    let wake_up_left = call
+        .wake_up_deadline
+        .saturating_duration_since(Instant::now());
+    budget_within(call.req.config.step_timeout, wake_up_left)
+}
+
+/// The budget within `step_timeout` and `wake_up_left`, capped at the
+/// largest `statement_timeout` (`i32::MAX` ms). Pure.
+fn budget_within(step_timeout: Option<Duration>, wake_up_left: Duration) -> Option<StepBudget> {
+    let millis = |duration: Duration| -> u64 {
+        u64::try_from(duration.as_millis())
+            .unwrap_or(u64::MAX)
+            .min(STATEMENT_TIMEOUT_MAXIMUM_MS)
+    };
+    let wake_up_ms = millis(wake_up_left);
+    let budget = match step_timeout {
+        Some(timeout) if millis(timeout) <= wake_up_ms => StepBudget {
+            millis: millis(timeout),
+            bound: StepBound::StepTimeout,
+        },
+        Some(_) | None => StepBudget {
+            millis: wake_up_ms,
+            bound: StepBound::WakeUpLimit,
+        },
+    };
+    (budget.millis >= 1).then_some(budget)
+}
+
+/// The largest `statement_timeout` and `lock_timeout` that PostgreSQL takes
+/// (an `integer` of milliseconds).
+const STATEMENT_TIMEOUT_MAXIMUM_MS: u64 = i32::MAX as u64;
+
+/// Opens the scope of the body: the budget as `SET LOCAL` timeouts, then
+/// the savepoint that a failed body rolls back to.
+async fn enter_body_scope_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    budget: StepBudget,
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    apply_local_timeouts(tx, log, budget.millis, deadline).await?;
+    create_savepoint(tx, log, deadline).await
+}
+
+/// Runs the body of one attempt under the user SQL phase, with the watchdog
+/// armed at its budget, and classifies how it ended.
+async fn run_body_in<F>(
+    tx: &mut Transaction<'_>,
+    call: &DatabaseStepCall<'_>,
+    open: &OpenAttempt,
+    budget: StepBudget,
+    body: &mut F,
+    deadline: WorkDeadline,
+) -> BodyEnd
+where
+    F: for<'a, 'tx> FnMut(
+        DatabaseStepTx<'a, 'tx>,
+    ) -> Pin<
+        Box<dyn Future<Output = Result<Vec<u8>, DatabaseStepBodyError>> + Send + 'a>,
+    >,
+{
+    let watchdog = BackendWatchdog::arm(WatchdogArm {
+        control_pool: Arc::clone(&call.target.pool),
+        backend_pid: open.backend_pid,
+        budget,
+        wake_up_cancel: call.cancel.clone(),
+        log: call.log,
+    });
+    let result = {
+        let _phase_guard = call.phase.enter(WakeUpPhase::DatabaseStepUserSql);
         let step_tx = DatabaseStepTx {
-            tx: &mut tx,
-            log,
+            tx,
+            log: call.log,
             deadline,
-            backend_pid,
-            remaining_ms,
-            app_database: app_database.clone(),
+            backend_pid: open.backend_pid,
+            remaining_ms: budget.millis,
+            app_database: call.target.app_database.clone(),
         };
         body(step_tx).await
     };
+    let watched = watchdog.disarm_and_join().await;
+    classify_body_end(
+        BodyRun {
+            result,
+            fired: watched.fired,
+            backend_cancelled: watched.backend_cancelled,
+        },
+        budget.bound,
+        call.cancel.is_cancelled(),
+    )
+}
 
-    let (watchdog_fired, backend_cancelled) = watchdog.disarm_and_join().await;
+/// The body's result with what the watchdog saw.
+struct BodyRun {
+    result: Result<Vec<u8>, DatabaseStepBodyError>,
+    fired: WatchdogFire,
+    backend_cancelled: bool,
+}
 
-    // Classify user SQL outcome against timeouts, cancellation, and declared errors.
-    match body_res {
-        Ok(plain_output) if watchdog_fired == WATCHDOG_NONE && !cancel.is_cancelled() => {
-            release_savepoint(&mut tx, log, deadline).await?;
-            restore_engine_local_timeouts(&mut tx, log, deadline).await?;
-
-            match encode_stored_bytes(
-                Some(codec),
-                &plain_output,
-                &CodecContext {
-                    root: req.root_workflow_run_id,
-                    role: CodecRole::Output,
-                },
-                Some(req.config.stored_value_limit),
-            ) {
-                Ok(stored_output) => {
-                    let ended_at = commit_db_step_success_in_tx(
-                        &mut tx,
-                        log,
-                        &run_leaf,
-                        &steps_leaf,
-                        &outcomes_leaf,
-                        req,
-                        &hooks,
-                        task_run_id,
-                        task_name_id,
-                        options_id,
-                        max_attempts,
-                        began_at,
-                        next_rank,
-                        &encoded_input,
-                        &stored_output,
-                        deadline,
-                    )
-                    .await?;
-                    tx.commit(deadline).await.map_err(BrokerError::from)?;
-                    Ok(DatabaseStepOutcome::Succeeded {
-                        step_seq: req.step_seq,
-                        task_run_id,
-                        plain_output,
-                        stored_envelope: stored_output,
-                        ended_at,
-                        ended_rank: next_rank,
-                        backend_pid,
-                    })
-                }
-                Err(ValueCodecError::StoredSizeExceeded {
-                    actual: stored_bytes,
-                    limit: limit_bytes,
-                    ..
-                }) => {
-                    // Result too large: undo user SQL to savepoint? Wait: savepoint was released;
-                    // rollback full tx and re-commit failed step cleanly in a fresh tx.
-                    let _ = roll_back(tx, deadline).await;
-                    let msg = format!(
-                        "database step result size {stored_bytes} exceeds limit {limit_bytes}"
-                    );
-                    record_db_step_failure_standalone(
-                        pool,
-                        log,
-                        codec,
-                        &run_leaf,
-                        &steps_leaf,
-                        &outcomes_leaf,
-                        req,
-                        task_run_id,
-                        task_name_id,
-                        options_id,
-                        max_attempts,
-                        began_at,
-                        &encoded_input,
-                        SeatEndCode::BodyEnded,
-                        BuiltInCode::ResultTooLarge.as_str(),
-                        Some(&msg),
-                        None,
-                        false,
-                        deadline,
-                    )
-                    .await
-                }
-                Err(err) => {
-                    let _ = roll_back(tx, deadline).await;
-                    Err(DurableBodyError::Quarantine(
-                        QuarantineDetail::record_unreadable(
-                            UnreadableRecord::ValueToStore,
-                            &format!("failed to encode database step output: {err}"),
-                        ),
-                    ))
-                }
-            }
+/// How the body of an attempt ended. The wake-up's bounds come first: its
+/// cancel, or a watchdog fire at the wake-up's limit, stops the attempt
+/// whatever the body returned; a fire at the step's own timeout is
+/// `TASK_TIMEOUT`. Then the body's result: a statement refused at a time
+/// bound (its SQLSTATE) is the timeout of the bound that the budget came
+/// from; a transient statement failure loses the transaction; any other
+/// error is the body's own. Pure.
+fn classify_body_end(run: BodyRun, bound: StepBound, wake_up_cancelled: bool) -> BodyEnd {
+    let BodyRun {
+        result,
+        fired,
+        backend_cancelled,
+    } = run;
+    match (wake_up_cancelled, fired) {
+        (true, _) | (false, WatchdogFire::WakeUpLimit) => {
+            return BodyEnd::StoppedByWakeUp { backend_cancelled };
         }
-        Ok(_) => {
-            // Wake-up time limit or cancel fired concurrently -> full rollback, zero partial work.
-            let _ = roll_back(tx, deadline).await;
-            Ok(DatabaseStepOutcome::WakeUpTimeLimit {
-                step_seq: req.step_seq,
-                backend_cancelled,
-            })
+        (false, WatchdogFire::StepTimeout) => {
+            return BodyEnd::Failed(timed_out(backend_cancelled));
         }
+        (false, WatchdogFire::NotFired) => {}
+    }
+    match result {
+        Ok(output) => BodyEnd::Returned(output),
         Err(DatabaseStepBodyError::Declared {
             error_code,
             error_message,
             error_data,
-        }) => {
-            // Roll back user SQL + caller-tx task sends to savepoint, then record failed step.
-            rollback_and_release_savepoint(&mut tx, log, deadline).await?;
-            restore_engine_local_timeouts(&mut tx, log, deadline).await?;
-            let (ended_at, env) = commit_db_step_failure_in_tx(
-                &mut tx,
-                log,
-                codec,
-                &run_leaf,
-                &steps_leaf,
-                &outcomes_leaf,
-                req,
-                &hooks,
-                task_run_id,
-                task_name_id,
-                options_id,
-                max_attempts,
-                began_at,
-                next_rank,
-                &encoded_input,
-                SeatEndCode::BodyEnded,
-                &error_code,
-                error_message.as_deref(),
-                error_data.as_deref(),
-                deadline,
-            )
-            .await?;
-            tx.commit(deadline).await.map_err(BrokerError::from)?;
-            Ok(DatabaseStepOutcome::Failed {
-                step_seq: req.step_seq,
-                task_run_id,
-                error_code,
-                error_message,
-                error_data,
-                stored_envelope: env,
-                seat_end: SeatEndCode::BodyEnded,
-                ended_at,
-                ended_rank: next_rank,
-                backend_cancelled,
-            })
+        }) => BodyEnd::Failed(AttemptFailure {
+            seat_end: SeatEndCode::BodyEnded,
+            error_code,
+            error_message,
+            error_data,
+            backend_cancelled,
+        }),
+        Err(DatabaseStepBodyError::Unhandled(message)) => {
+            BodyEnd::Failed(unhandled(message, backend_cancelled))
         }
-        Err(DatabaseStepBodyError::Sql(sql_err)) => {
-            let is_timeout_or_cancel =
-                watchdog_fired != WATCHDOG_NONE || is_pg_timeout_or_cancel_sqlstate(&sql_err);
-            if watchdog_fired == WATCHDOG_WAKE_UP_LIMIT || cancel.is_cancelled() {
-                let _ = roll_back(tx, deadline).await;
-                return Ok(DatabaseStepOutcome::WakeUpTimeLimit {
-                    step_seq: req.step_seq,
-                    backend_cancelled,
-                });
-            }
-            if is_timeout_or_cancel && bound_is_step_timeout {
-                // Step's own timeout fired: roll back to savepoint and record TASK_TIMEOUT!
-                if rollback_and_release_savepoint(&mut tx, log, deadline)
-                    .await
-                    .is_ok()
-                    && restore_engine_local_timeouts(&mut tx, log, deadline)
-                        .await
-                        .is_ok()
-                {
-                    let msg = format!("database step timed out: {sql_err}");
-                    let (ended_at, env) = commit_db_step_failure_in_tx(
-                        &mut tx,
-                        log,
-                        codec,
-                        &run_leaf,
-                        &steps_leaf,
-                        &outcomes_leaf,
-                        req,
-                        &hooks,
-                        task_run_id,
-                        task_name_id,
-                        options_id,
-                        max_attempts,
-                        began_at,
-                        next_rank,
-                        &encoded_input,
-                        SeatEndCode::TimeLimitAloneInOwnCode,
-                        BuiltInCode::TaskTimeout.as_str(),
-                        Some(&msg),
-                        None,
-                        deadline,
-                    )
-                    .await?;
-                    tx.commit(deadline).await.map_err(BrokerError::from)?;
-                    return Ok(DatabaseStepOutcome::Failed {
-                        step_seq: req.step_seq,
-                        task_run_id,
-                        error_code: BuiltInCode::TaskTimeout.as_str().to_owned(),
-                        error_message: Some(msg),
-                        error_data: None,
-                        stored_envelope: env,
-                        seat_end: SeatEndCode::TimeLimitAloneInOwnCode,
-                        ended_at,
-                        ended_rank: next_rank,
-                        backend_cancelled,
-                    });
-                }
-                let _ = roll_back(tx, deadline).await;
-                let msg = format!("database step timed out: {sql_err}");
-                return record_db_step_failure_standalone(
-                    pool,
-                    log,
-                    codec,
-                    &run_leaf,
-                    &steps_leaf,
-                    &outcomes_leaf,
-                    req,
-                    task_run_id,
-                    task_name_id,
-                    options_id,
-                    max_attempts,
-                    began_at,
-                    &encoded_input,
-                    SeatEndCode::TimeLimitAloneInOwnCode,
-                    BuiltInCode::TaskTimeout.as_str(),
-                    Some(&msg),
-                    None,
-                    backend_cancelled,
-                    deadline,
-                )
-                .await;
-            }
-            if is_timeout_or_cancel {
-                // Wake-up time limit fired via PG timeout: full rollback, zero code 22!
-                let _ = roll_back(tx, deadline).await;
-                return Ok(DatabaseStepOutcome::WakeUpTimeLimit {
-                    step_seq: req.step_seq,
-                    backend_cancelled,
-                });
-            }
-            let _ = roll_back(tx, deadline).await;
-            Ok(DatabaseStepOutcome::RolledBackUnhandled {
-                step_seq: req.step_seq,
-                message: sql_err.to_string(),
-            })
+        Err(DatabaseStepBodyError::Sql(failure)) => {
+            classify_sql_failure(failure, bound, backend_cancelled)
         }
-        Err(DatabaseStepBodyError::Outbox(out_err)) => {
-            let _ = roll_back(tx, deadline).await;
-            Ok(DatabaseStepOutcome::RolledBackUnhandled {
-                step_seq: req.step_seq,
-                message: out_err.to_string(),
-            })
-        }
-        Err(DatabaseStepBodyError::Unhandled(msg)) => {
-            let _ = roll_back(tx, deadline).await;
-            Ok(DatabaseStepOutcome::RolledBackUnhandled {
-                step_seq: req.step_seq,
-                message: msg,
-            })
+        Err(DatabaseStepBodyError::Outbox(error)) => {
+            classify_outbox_failure(error, backend_cancelled)
         }
     }
+}
+
+/// A failed statement of the body: refused at a time bound (by SQLSTATE),
+/// lost with its transaction (a transient cause), or the body's own error.
+/// Pure.
+fn classify_sql_failure(
+    failure: StatementFailure,
+    bound: StepBound,
+    backend_cancelled: bool,
+) -> BodyEnd {
+    match (is_time_bound_refusal(&failure), bound) {
+        (true, StepBound::StepTimeout) => BodyEnd::Failed(timed_out(backend_cancelled)),
+        (true, StepBound::WakeUpLimit) => BodyEnd::StoppedByWakeUp { backend_cancelled },
+        (false, StepBound::StepTimeout | StepBound::WakeUpLimit) => {
+            body_error_end(BrokerError::from(failure), backend_cancelled)
+        }
+    }
+}
+
+/// A failed caller-transaction send of the body: a transient database cause
+/// loses the transaction; any other cause is the body's own error. Pure.
+fn classify_outbox_failure(error: OutboxError, backend_cancelled: bool) -> BodyEnd {
+    match error {
+        OutboxError::Broker(broker) => body_error_end(broker, backend_cancelled),
+        refused @ (OutboxError::Send(_)
+        | OutboxError::Start(_)
+        | OutboxError::HeldSignal(_)
+        | OutboxError::Validation(_)
+        | OutboxError::StatementBuild(_)
+        | OutboxError::Installation(_)
+        | OutboxError::InvalidCommandId { .. }
+        | OutboxError::PayloadOverMaximum { .. }
+        | OutboxError::AnswerDetailOverMaximum { .. }
+        | OutboxError::SeparateDatabaseIsHorsiesDatabase { .. }
+        | OutboxError::AppOutboxTableMissing
+        | OutboxError::CallOfAnotherDatabase { .. }
+        | OutboxError::CallStorageMismatch { .. }
+        | OutboxError::MalformedPayload { .. }
+        | OutboxError::CorruptCommandRecord { .. }) => {
+            BodyEnd::Failed(unhandled(refused.to_string(), backend_cancelled))
+        }
+    }
+}
+
+/// A database error that the body raised: transient, the transaction is
+/// lost; permanent, the body's unhandled error. Pure.
+fn body_error_end(error: BrokerError, backend_cancelled: bool) -> BodyEnd {
+    match error.is_retryable() {
+        true => BodyEnd::TransactionLost(error),
+        false => BodyEnd::Failed(unhandled(error.to_string(), backend_cancelled)),
+    }
+}
+
+/// Whether a statement was refused at a server time bound: `query_canceled`
+/// (57014: the statement timeout, or the watchdog's `pg_cancel_backend`) or
+/// `lock_not_available` (55P03: the lock timeout). Read from the SQLSTATE,
+/// never from the error text. Pure.
+fn is_time_bound_refusal(failure: &StatementFailure) -> bool {
+    match failure {
+        StatementFailure::StatementRefused { cause, .. } => {
+            let code = cause.server_error().code();
+            *code == SqlState::QUERY_CANCELED || *code == SqlState::LOCK_NOT_AVAILABLE
+        }
+        StatementFailure::NotSent { .. } | StatementFailure::OutcomeUnknown { .. } => false,
+    }
+}
+
+fn timed_out(backend_cancelled: bool) -> AttemptFailure {
+    AttemptFailure {
+        seat_end: SeatEndCode::TimeLimitAloneInOwnCode,
+        error_code: BuiltInCode::TaskTimeout.as_str().to_owned(),
+        error_message: Some("the database step passed its own timeout".to_owned()),
+        error_data: None,
+        backend_cancelled,
+    }
+}
+
+fn unhandled(message: String, backend_cancelled: bool) -> AttemptFailure {
+    AttemptFailure {
+        seat_end: SeatEndCode::BodyEnded,
+        error_code: BuiltInCode::UnhandledException.as_str().to_owned(),
+        error_message: Some(message),
+        error_data: None,
+        backend_cancelled,
+    }
+}
+
+/// What the watchdog saw when it was disarmed.
+struct Watched {
+    fired: WatchdogFire,
+    backend_cancelled: bool,
+}
+
+/// What the watchdog of one attempt watches.
+struct WatchdogArm {
+    control_pool: Arc<CorePool>,
+    backend_pid: i32,
+    budget: StepBudget,
+    wake_up_cancel: CancellationToken,
+    log: StatementLog,
+}
+
+/// Cancels the attempt's backend (`pg_cancel_backend`) at its budget or at
+/// the wake-up's cancel, from a control connection.
+struct BackendWatchdog {
+    disarm: CancellationToken,
+    fired: Arc<AtomicU8>,
+    backend_cancelled: Arc<AtomicBool>,
+    handle: tokio::task::JoinHandle<()>,
+}
+
+impl BackendWatchdog {
+    fn arm(arm: WatchdogArm) -> Self {
+        let disarm = CancellationToken::new();
+        let fired = Arc::new(AtomicU8::new(WatchdogFire::NotFired.code()));
+        let backend_cancelled = Arc::new(AtomicBool::new(false));
+        let handle = tokio::spawn(watch_backend(
+            arm,
+            disarm.clone(),
+            Arc::clone(&fired),
+            Arc::clone(&backend_cancelled),
+        ));
+        Self {
+            disarm,
+            fired,
+            backend_cancelled,
+            handle,
+        }
+    }
+
+    /// Stops the watchdog and reads what it saw.
+    ///
+    /// # Panics
+    ///
+    /// When the watchdog task panicked: the panic goes on here.
+    async fn disarm_and_join(self) -> Watched {
+        self.disarm.cancel();
+        match self.handle.await {
+            Ok(()) => {}
+            Err(join) if join.is_panic() => std::panic::resume_unwind(join.into_panic()),
+            // The runtime is shutting down: the task did not finish.
+            Err(_cancelled) => {}
+        }
+        Watched {
+            fired: WatchdogFire::of_code(self.fired.load(Ordering::SeqCst)),
+            backend_cancelled: self.backend_cancelled.load(Ordering::SeqCst),
+        }
+    }
+}
+
+/// The watchdog task: waits for the disarm, the wake-up's cancel or the
+/// budget, and at a fire records it and cancels the backend.
+async fn watch_backend(
+    arm: WatchdogArm,
+    disarm: CancellationToken,
+    fired: Arc<AtomicU8>,
+    backend_cancelled: Arc<AtomicBool>,
+) {
+    let fire = tokio::select! {
+        biased;
+        () = disarm.cancelled() => return,
+        () = arm.wake_up_cancel.cancelled() => WatchdogFire::WakeUpLimit,
+        () = tokio::time::sleep(Duration::from_millis(arm.budget.millis)) => match arm.budget.bound {
+            StepBound::StepTimeout => WatchdogFire::StepTimeout,
+            StepBound::WakeUpLimit => WatchdogFire::WakeUpLimit,
+        },
+    };
+    fired.store(fire.code(), Ordering::SeqCst);
+    match cancel_pg_backend(&arm.control_pool, arm.backend_pid, arm.log).await {
+        Ok(cancelled) => backend_cancelled.store(cancelled, Ordering::SeqCst),
+        // The statement timeout of the attempt still ends the statement.
+        Err(error) => tracing::warn!(
+            backend_pid = arm.backend_pid,
+            "the cancel of a database step backend failed; its statement timeout ends it: {error}"
+        ),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The end of one attempt
+// ---------------------------------------------------------------------------
+
+/// Ends the transaction of one attempt by how its body ended.
+async fn end_attempt(
+    tx: Transaction<'_>,
+    call: &DatabaseStepCall<'_>,
+    step: &PreparedStep,
+    open: &OpenAttempt,
+    end: BodyEnd,
+    deadline: WorkDeadline,
+) -> Result<AttemptEnd, DurableBodyError> {
+    match end {
+        BodyEnd::StoppedByWakeUp { backend_cancelled } => {
+            roll_back_attempt(tx, deadline).await;
+            Ok(stopped_by_wake_up(call, backend_cancelled))
+        }
+        BodyEnd::TransactionLost(error) => {
+            roll_back_attempt(tx, deadline).await;
+            Err(DurableBodyError::Broker(error))
+        }
+        BodyEnd::Returned(output) => end_returned(tx, call, step, open, output, deadline).await,
+        BodyEnd::Failed(failure) => end_failed(tx, call, step, open, failure, deadline).await,
+    }
+}
+
+/// The body returned: its output, stored; an output above the stored value
+/// limit is the attempt's failure `RESULT_TOO_LARGE`.
+async fn end_returned(
+    mut tx: Transaction<'_>,
+    call: &DatabaseStepCall<'_>,
+    step: &PreparedStep,
+    open: &OpenAttempt,
+    output: Vec<u8>,
+    deadline: WorkDeadline,
+) -> Result<AttemptEnd, DurableBodyError> {
+    let context = CodecContext {
+        root: call.req.root_workflow_run_id,
+        role: CodecRole::Output,
+    };
+    let limit = Some(call.req.config.stored_value_limit);
+    let stored = match encode_stored_bytes(Some(call.codec), &output, &context, limit) {
+        Ok(stored) => stored,
+        Err(ValueCodecError::StoredSizeExceeded { actual, limit, .. }) => {
+            let failure = AttemptFailure {
+                seat_end: SeatEndCode::BodyEnded,
+                error_code: BuiltInCode::ResultTooLarge.as_str().to_owned(),
+                error_message: Some(format!(
+                    "database step result size {actual} exceeds limit {limit}"
+                )),
+                error_data: None,
+                backend_cancelled: false,
+            };
+            return end_failed(tx, call, step, open, failure, deadline).await;
+        }
+        Err(error) => {
+            roll_back_attempt(tx, deadline).await;
+            return Err(DurableBodyError::Quarantine(
+                QuarantineDetail::record_unreadable(
+                    UnreadableRecord::ValueToStore,
+                    &format!("failed to encode database step output: {error}"),
+                ),
+            ));
+        }
+    };
+    let written = write_success_in(&mut tx, call, step, open, &stored, deadline).await;
+    let ended_at = finish_attempt_tx(tx, written, deadline).await?;
+    Ok(AttemptEnd::Ended(DatabaseStepOutcome::Succeeded {
+        step_seq: call.req.step_seq,
+        task_run_id: step.task_run_id,
+        plain_output: output,
+        stored_envelope: stored,
+        ended_at,
+        ended_rank: open.next_rank,
+        backend_pid: open.backend_pid,
+    }))
+}
+
+/// Writes a returned attempt: its savepoint released, the engine's bounds
+/// back, the attempt's end, the step's end with its output, and its hooks.
+async fn write_success_in(
+    tx: &mut Transaction<'_>,
+    call: &DatabaseStepCall<'_>,
+    step: &PreparedStep,
+    open: &OpenAttempt,
+    stored_output: &[u8],
+    deadline: WorkDeadline,
+) -> Result<DateTime<Utc>, DurableBodyError> {
+    release_savepoint(tx, call.log, deadline).await?;
+    restore_engine_local_timeouts(tx, call.log, deadline).await?;
+    let ended =
+        end_attempt_row_in(tx, call, step, open, AttemptRowEnd::Completed, deadline).await?;
+    let end = StepEndWrite {
+        state: StepEndState::Succeeded,
+        ended_at: ended.ended_at,
+        error_code_id: None,
+        envelope: stored_output,
+    };
+    write_step_end_in(tx, call, step, open, &end, deadline).await?;
+    Ok(ended.ended_at)
+}
+
+/// The body failed: its writes roll back to the savepoint, and the same
+/// transaction writes the attempt's failure, a retry when the policy names
+/// its code and attempts are left, else the step's failed end. A savepoint
+/// that does not roll back loses the transaction.
+async fn end_failed(
+    mut tx: Transaction<'_>,
+    call: &DatabaseStepCall<'_>,
+    step: &PreparedStep,
+    open: &OpenAttempt,
+    failure: AttemptFailure,
+    deadline: WorkDeadline,
+) -> Result<AttemptEnd, DurableBodyError> {
+    if let Err(error) = undo_body_in(&mut tx, call.log, deadline).await {
+        roll_back_attempt(tx, deadline).await;
+        return Err(DurableBodyError::Broker(error));
+    }
+    let error_data = match stored_error_data(call, failure.error_data.as_deref()) {
+        Ok(error_data) => error_data,
+        Err(error) => {
+            roll_back_attempt(tx, deadline).await;
+            return Err(error);
+        }
+    };
+    let retry = call
+        .req
+        .config
+        .retry
+        .after_failure(open.attempt, &failure.error_code);
+    match retry {
+        AfterFailure::RetryAfter(delay) => {
+            let row_end = AttemptRowEnd::Failed {
+                failure: &failure,
+                error_data,
+                retry: Some(delay),
+            };
+            let written = write_retry_in(&mut tx, call, step, open, row_end, deadline).await;
+            let retry_due_at = finish_attempt_tx(tx, written, deadline).await?;
+            Ok(AttemptEnd::Retried {
+                retry_due_at,
+                delay,
+            })
+        }
+        AfterFailure::EndStep => {
+            let row_end = AttemptRowEnd::Failed {
+                failure: &failure,
+                error_data: error_data.clone(),
+                retry: None,
+            };
+            let written =
+                write_final_failure_in(&mut tx, call, step, open, row_end, deadline).await;
+            let (ended_at, envelope) = finish_attempt_tx(tx, written, deadline).await?;
+            Ok(AttemptEnd::Ended(DatabaseStepOutcome::Failed {
+                step_seq: call.req.step_seq,
+                task_run_id: step.task_run_id,
+                error_code: failure.error_code,
+                error_message: failure.error_message,
+                error_data: failure.error_data,
+                stored_envelope: envelope,
+                seat_end: failure.seat_end,
+                ended_at,
+                ended_rank: open.next_rank,
+                backend_cancelled: failure.backend_cancelled,
+            }))
+        }
+    }
+}
+
+/// Rolls the body's writes back to its savepoint and puts the engine's
+/// bounds back.
+async fn undo_body_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    rollback_and_release_savepoint(tx, log, deadline).await?;
+    restore_engine_local_timeouts(tx, log, deadline).await
+}
+
+/// The stored form of a failure's error data. Data above the stored value
+/// limit is dropped (the rule of every attempt end); any other codec
+/// failure quarantines the run.
+fn stored_error_data(
+    call: &DatabaseStepCall<'_>,
+    plain: Option<&[u8]>,
+) -> Result<Option<Vec<u8>>, DurableBodyError> {
+    let Some(plain) = plain else {
+        return Ok(None);
+    };
+    let context = CodecContext {
+        root: call.req.root_workflow_run_id,
+        role: CodecRole::ErrorData,
+    };
+    let limit = Some(call.req.config.stored_value_limit);
+    match encode_stored_bytes(Some(call.codec), plain, &context, limit) {
+        Ok(stored) => Ok(Some(stored)),
+        Err(ValueCodecError::StoredSizeExceeded { .. }) => Ok(None),
+        Err(error) => Err(DurableBodyError::Quarantine(
+            QuarantineDetail::record_unreadable(
+                UnreadableRecord::ValueToStore,
+                &format!("failed to encode database step error data: {error}"),
+            ),
+        )),
+    }
+}
+
+/// Writes a failed attempt whose retry is due later: the task run at the
+/// first attempt, the superseded attempt row, and, at the first attempt,
+/// the started step (it has not ended: no hook). Gives the retry's due time.
+async fn write_retry_in(
+    tx: &mut Transaction<'_>,
+    call: &DatabaseStepCall<'_>,
+    step: &PreparedStep,
+    open: &OpenAttempt,
+    row_end: AttemptRowEnd<'_>,
+    deadline: WorkDeadline,
+) -> Result<DateTime<Utc>, DurableBodyError> {
+    if let AttemptRowEnd::Failed { failure, .. } = &row_end {
+        // The end statement takes registered codes only: the code is
+        // registered on its first use, as every step end does.
+        let _code_id = lookup_error_code_id_in(tx, call.log, &failure.error_code, deadline).await?;
+    }
+    let ended = end_attempt_row_in(tx, call, step, open, row_end, deadline).await?;
+    let Some(retry_due_at) = ended.retry_due_at else {
+        return Err(BrokerError::HistoryReadContract(format!(
+            "the retried attempt {} of database step {} has no retry due time",
+            open.attempt, call.req.step_seq
+        ))
+        .into());
+    };
+    if open.attempt == 1 {
+        insert_started_step_in(tx, call, step, open.began_at, deadline).await?;
+    }
+    Ok(retry_due_at)
+}
+
+/// Writes the failed end of the step: the attempt's end, the step's end
+/// with its error envelope, its counters and its hooks. Gives the end time
+/// and the envelope.
+async fn write_final_failure_in(
+    tx: &mut Transaction<'_>,
+    call: &DatabaseStepCall<'_>,
+    step: &PreparedStep,
+    open: &OpenAttempt,
+    row_end: AttemptRowEnd<'_>,
+    deadline: WorkDeadline,
+) -> Result<(DateTime<Utc>, Vec<u8>), DurableBodyError> {
+    let AttemptRowEnd::Failed {
+        failure,
+        error_data,
+        ..
+    } = &row_end
+    else {
+        unreachable!("the final failure of a database step writes a failed attempt end");
+    };
+    let envelope = encode_step_error_envelope(
+        &failure.error_code,
+        failure.error_message.as_deref(),
+        error_data.as_deref(),
+    );
+    let error_code_id =
+        lookup_error_code_id_in(tx, call.log, &failure.error_code, deadline).await?;
+    let ended = end_attempt_row_in(tx, call, step, open, row_end, deadline).await?;
+    let end = StepEndWrite {
+        state: StepEndState::Failed,
+        ended_at: ended.ended_at,
+        error_code_id: Some(error_code_id),
+        envelope: &envelope,
+    };
+    write_step_end_in(tx, call, step, open, &end, deadline).await?;
+    Ok((ended.ended_at, envelope))
+}
+
+/// How an attempt's row ends.
+enum AttemptRowEnd<'f> {
+    Completed,
+    Failed {
+        failure: &'f AttemptFailure,
+        error_data: Option<Vec<u8>>,
+        retry: Option<Duration>,
+    },
+}
+
+/// The end of an attempt's row: its time, and a retry's due time.
+struct EndedAttemptRow {
+    ended_at: DateTime<Utc>,
+    retry_due_at: Option<DateTime<Utc>>,
+}
+
+/// Writes the end of the attempt (`horsies_end_task_run_batch`, invocation
+/// 3), with the task run at the step's first attempt: the run end of a
+/// final attempt, or the superseded attempt row of a retried one.
+async fn end_attempt_row_in(
+    tx: &mut Transaction<'_>,
+    call: &DatabaseStepCall<'_>,
+    step: &PreparedStep,
+    open: &OpenAttempt,
+    row_end: AttemptRowEnd<'_>,
+    deadline: WorkDeadline,
+) -> Result<EndedAttemptRow, DurableBodyError> {
+    if open.attempt == 1 {
+        insert_task_run_in(tx, call, step, open.began_at, deadline).await?;
+    }
+    let req = call.req;
+    let mut end = DirectStepTaskEnd {
+        task_run_id: step.task_run_id,
+        workflow_run_id: req.workflow_run_id,
+        retention_class_id: req.retention_class_id,
+        invocation: 3,
+        task_name_id: step.task_name_id,
+        worker_id: req.worker_id,
+        claim_generation: req.claim_generation,
+        claimed_at: req.wake_up_claimed_at,
+        began_at: open.began_at,
+        attempt: open.attempt,
+        ended_by: AttemptEndedBy::Worker,
+        outcome: RunEndKind::Completed,
+        ended_how: SeatEndCode::BodyEnded,
+        exit_facts: None,
+        error_code: None,
+        error_message: None,
+        error_data: None,
+        retry: None,
+    };
+    if let AttemptRowEnd::Failed {
+        failure,
+        error_data,
+        retry,
+    } = row_end
+    {
+        end.outcome = RunEndKind::Failed;
+        end.ended_how = failure.seat_end;
+        end.error_code = Some(failure.error_code.clone());
+        end.error_message = failure.error_message.clone();
+        end.error_data = error_data;
+        end.retry = retry.map(|delay| EndTaskRunRetry {
+            delay,
+            retry_route_id: None,
+            next_suspect_count: None,
+        });
+    }
+    let written = end_direct_step_task_in_tx(tx, call.log, &end, deadline)
+        .await
+        .map_err(|err| BrokerError::HistoryReadContract(err.to_string()))?;
+    match written {
+        EndTaskRunItemOutcome::Applied {
+            ended_at,
+            retry_due_at,
+            ..
+        }
+        | EndTaskRunItemOutcome::AlreadyApplied {
+            ended_at,
+            retry_due_at,
+            ..
+        } => Ok(EndedAttemptRow {
+            ended_at,
+            retry_due_at,
+        }),
+        // The wake-up no longer holds this step's attempt (the same rule as a task end).
+        EndTaskRunItemOutcome::LostClaim { .. }
+        | EndTaskRunItemOutcome::SourceStateConflict { .. }
+        | EndTaskRunItemOutcome::TaskAbsent => Err(DurableBodyError::LostClaim),
+        EndTaskRunItemOutcome::MissingLeaf { .. } => Err(DurableBodyError::RunAbsent),
+    }
+}
+
+/// Commits the attempt's transaction after its writes, or rolls it back
+/// after a failed write (nothing of the attempt stays).
+async fn finish_attempt_tx<T>(
+    tx: Transaction<'_>,
+    written: Result<T, DurableBodyError>,
+    deadline: WorkDeadline,
+) -> Result<T, DurableBodyError> {
+    match written {
+        Ok(value) => {
+            tx.commit(deadline).await.map_err(BrokerError::from)?;
+            Ok(value)
+        }
+        Err(error) => {
+            roll_back_attempt(tx, deadline).await;
+            Err(error)
+        }
+    }
+}
+
+/// Ends the attempt's transaction with a rollback: nothing of it stays. A
+/// rollback that fails, or a transaction that an earlier failure broke,
+/// leaves a discarded connection, which the server rolls back at its close.
+async fn roll_back_attempt(tx: Transaction<'_>, deadline: WorkDeadline) {
+    match tx.rollback(deadline).await {
+        RollbackOutcome::RolledBack
+        | RollbackOutcome::ConnectionDiscarded(DiscardReason::EarlierFailure) => {}
+        RollbackOutcome::ConnectionDiscarded(DiscardReason::RollbackFailed(failure)) => {
+            tracing::warn!(
+                "the rollback of a database step attempt failed; its connection is discarded \
+                 and the server rolls the attempt back: {failure}"
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The step's rows
+// ---------------------------------------------------------------------------
+
+/// The state of an ended step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StepEndState {
+    Succeeded,
+    Failed,
+}
+
+impl StepEndState {
+    const fn to_db_code(self) -> i16 {
+        match self {
+            Self::Succeeded => 4,
+            Self::Failed => 5,
+        }
+    }
+
+    /// The `outcome_kind` of the step's outcome row.
+    const fn outcome_kind(self) -> i16 {
+        match self {
+            Self::Succeeded => 1,
+            Self::Failed => 2,
+        }
+    }
+}
+
+/// The end of a step: its state, its time, and its outcome row's error code
+/// (a failure) and envelope.
+struct StepEndWrite<'e> {
+    state: StepEndState,
+    ended_at: DateTime<Utc>,
+    error_code_id: Option<i32>,
+    envelope: &'e [u8],
+}
+
+/// Writes the step's end: its row (inserted ended at the first attempt,
+/// moved from started after a retry), its outcome row, the run's counters
+/// and the step's hook runs.
+async fn write_step_end_in(
+    tx: &mut Transaction<'_>,
+    call: &DatabaseStepCall<'_>,
+    step: &PreparedStep,
+    open: &OpenAttempt,
+    end: &StepEndWrite<'_>,
+    deadline: WorkDeadline,
+) -> Result<(), DurableBodyError> {
+    let req = call.req;
+    match open.attempt {
+        1 => insert_ended_step_in(tx, call, step, open, end, deadline).await?,
+        _ => end_started_step_in(tx, call, step, open.next_rank, end, deadline).await?,
+    }
+    let outcome_sql = format!(
+        "INSERT INTO {} ( \
+             workflow_run_id, recorded_at, signal_seq, step_seq, \
+             error_code_id, outcome_kind, retention_class_id, envelope \
+         ) VALUES ($1, $2, NULL, $3, $4, $5, $6, $7)",
+        step.outcomes_leaf
+    );
+    execute_unnamed_in(
+        tx,
+        call.log,
+        "durable_db_step_insert_outcome",
+        &outcome_sql,
+        &[
+            ParameterType::Uuid,
+            ParameterType::Timestamptz,
+            ParameterType::Int4,
+            ParameterType::Int4,
+            ParameterType::Int2,
+            ParameterType::Int2,
+            ParameterType::Bytea,
+        ],
+        &[
+            &req.workflow_run_id,
+            &end.ended_at,
+            &req.step_seq,
+            &end.error_code_id,
+            &end.state.outcome_kind(),
+            &req.retention_class_id,
+            &end.envelope,
+        ],
+        deadline,
+    )
+    .await?;
+    count_step_end_in(tx, call, step, open.attempt, end.state, deadline).await?;
+    let _reports = open
+        .hooks
+        .start_for_ended_in(tx, call.log, &[req.step_seq], end.ended_at, deadline)
+        .await?;
+    Ok(())
+}
+
+/// Inserts the step's task run (invocation 3) and its feed event, at the
+/// step's first attempt.
+async fn insert_task_run_in(
+    tx: &mut Transaction<'_>,
+    call: &DatabaseStepCall<'_>,
+    step: &PreparedStep,
+    began_at: DateTime<Utc>,
+    deadline: WorkDeadline,
+) -> Result<(), DurableBodyError> {
+    let req = call.req;
+    let max_attempts = req.config.retry.max_attempts();
+    let bound = INSERT_DB_STEP_TASK_RUN_WITH_FEED
+        .bind()
+        .value(&step.task_run_id)
+        .value(&req.workflow_run_id)
+        .value(&began_at)
+        .value(&step.task_name_id)
+        .value(&step.options_id)
+        .value(&req.step_seq)
+        .value(&max_attempts)
+        .value(&req.retention_class_id)
+        .value(&step.encoded_input)
+        .finish();
+    let _inserted: u64 = execute_in(tx, call.log, &bound, deadline).await?;
+    Ok(())
+}
+
+/// The columns of a step row that every insert of a database step writes.
+const STEP_ROW_COLUMNS: &str = "workflow_run_id, task_run_id, input_digest, started_at, \
+                                step_seq, segment, kind, retention_class_id, static_input, \
+                                hook_target_ids";
+
+/// Inserts the started step (state 3) of a step whose first attempt
+/// failed with a retry due, and counts it open.
+async fn insert_started_step_in(
+    tx: &mut Transaction<'_>,
+    call: &DatabaseStepCall<'_>,
+    step: &PreparedStep,
+    began_at: DateTime<Utc>,
+    deadline: WorkDeadline,
+) -> Result<(), DurableBodyError> {
+    let req = call.req;
+    let meta_bytes = DurableStepMetadata::for_target(&req.task_name).encode();
+    let sql = format!(
+        "WITH step AS ( \
+             INSERT INTO {steps} ({STEP_ROW_COLUMNS}, state) \
+             VALUES ($1, $2, $3, $4, $5, $6, 3::smallint, $7, $8, $9, 3::smallint)) \
+         UPDATE {runs} SET open_steps = open_steps + 1 \
+         WHERE id = $1 AND retention_class_id = $7",
+        steps = step.steps_leaf,
+        runs = step.run_leaf,
+    );
+    execute_unnamed_in(
+        tx,
+        call.log,
+        "durable_db_step_insert_started_step",
+        &sql,
+        &STEP_ROW_TYPES,
+        &[
+            &req.workflow_run_id,
+            &step.task_run_id,
+            &req.input_digest,
+            &began_at,
+            &req.step_seq,
+            &req.segment,
+            &req.retention_class_id,
+            &meta_bytes,
+            &req.end_hooks.stored_ids(),
+        ],
+        deadline,
+    )
+    .await?;
+    Ok(())
+}
+
+/// The parameter types of [`STEP_ROW_COLUMNS`] (with the kind as a
+/// literal).
+const STEP_ROW_TYPES: [ParameterType; 9] = [
+    ParameterType::Uuid,
+    ParameterType::Uuid,
+    ParameterType::Uuid,
+    ParameterType::Timestamptz,
+    ParameterType::Int4,
+    ParameterType::Int4,
+    ParameterType::Int2,
+    ParameterType::Bytea,
+    ParameterType::Int4Array,
+];
+
+/// Inserts the ended step of a step whose first attempt ends it: the row
+/// is written once, in its final state.
+async fn insert_ended_step_in(
+    tx: &mut Transaction<'_>,
+    call: &DatabaseStepCall<'_>,
+    step: &PreparedStep,
+    open: &OpenAttempt,
+    end: &StepEndWrite<'_>,
+    deadline: WorkDeadline,
+) -> Result<(), DurableBodyError> {
+    let req = call.req;
+    let meta_bytes = DurableStepMetadata::for_target(&req.task_name).encode();
+    let sql = format!(
+        "INSERT INTO {} ({STEP_ROW_COLUMNS}, state, ended_at, ended_rank) \
+         VALUES ($1, $2, $3, $4, $5, $6, 3::smallint, $7, $8, $9, $10, $11, $12)",
+        step.steps_leaf
+    );
+    let mut types = STEP_ROW_TYPES.to_vec();
+    types.extend([
+        ParameterType::Int2,
+        ParameterType::Timestamptz,
+        ParameterType::Int4,
+    ]);
+    execute_unnamed_in(
+        tx,
+        call.log,
+        "durable_db_step_insert_ended_step",
+        &sql,
+        &types,
+        &[
+            &req.workflow_run_id,
+            &step.task_run_id,
+            &req.input_digest,
+            &open.began_at,
+            &req.step_seq,
+            &req.segment,
+            &req.retention_class_id,
+            &meta_bytes,
+            &req.end_hooks.stored_ids(),
+            &end.state.to_db_code(),
+            &end.ended_at,
+            &open.next_rank,
+        ],
+        deadline,
+    )
+    .await?;
+    Ok(())
+}
+
+/// Moves the started step of a retried step (state 3) to its end.
+///
+/// # Panics
+///
+/// When no started step row moved: the open of this attempt read its
+/// superseded attempts, which only a started step has, under the run's
+/// fence.
+async fn end_started_step_in(
+    tx: &mut Transaction<'_>,
+    call: &DatabaseStepCall<'_>,
+    step: &PreparedStep,
+    next_rank: i32,
+    end: &StepEndWrite<'_>,
+    deadline: WorkDeadline,
+) -> Result<(), DurableBodyError> {
+    let req = call.req;
+    let sql = format!(
+        "UPDATE {} SET state = $4, ended_at = $5, ended_rank = $6 \
+         WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3 \
+           AND state = 3 \
+         RETURNING step_seq",
+        step.steps_leaf
+    );
+    let moved = query_unnamed_in(
+        tx,
+        call.log,
+        "durable_db_step_end_started_step",
+        &sql,
+        &[
+            ParameterType::Uuid,
+            ParameterType::Int4,
+            ParameterType::Int2,
+            ParameterType::Int2,
+            ParameterType::Timestamptz,
+            ParameterType::Int4,
+        ],
+        &[
+            &req.workflow_run_id,
+            &req.step_seq,
+            &req.retention_class_id,
+            &end.state.to_db_code(),
+            &end.ended_at,
+            &next_rank,
+        ],
+        deadline,
+    )
+    .await?;
+    assert_eq!(
+        moved.len(),
+        1,
+        "database step {} of workflow run {}: its retried attempt found no started step row",
+        req.step_seq,
+        req.workflow_run_id
+    );
+    Ok(())
+}
+
+/// Counts the step's end on the run row: the next ended rank, a failed
+/// step, and, after a retry, one open step less.
+async fn count_step_end_in(
+    tx: &mut Transaction<'_>,
+    call: &DatabaseStepCall<'_>,
+    step: &PreparedStep,
+    attempt: i16,
+    state: StepEndState,
+    deadline: WorkDeadline,
+) -> Result<(), DurableBodyError> {
+    let failed: i32 = match state {
+        StepEndState::Succeeded => 0,
+        StepEndState::Failed => 1,
+    };
+    let closed: i32 = match attempt {
+        1 => 0,
+        _ => 1,
+    };
+    let sql = format!(
+        "UPDATE {} SET next_ended_rank = next_ended_rank + 1, \
+             failed_steps = failed_steps + $3, open_steps = open_steps - $4 \
+         WHERE id = $1 AND retention_class_id = $2",
+        step.run_leaf
+    );
+    execute_unnamed_in(
+        tx,
+        call.log,
+        "durable_db_step_count_end",
+        &sql,
+        &[
+            ParameterType::Uuid,
+            ParameterType::Int2,
+            ParameterType::Int4,
+            ParameterType::Int4,
+        ],
+        &[
+            &call.req.workflow_run_id,
+            &call.req.retention_class_id,
+            &failed,
+            &closed,
+        ],
+        deadline,
+    )
+    .await?;
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
 // Internal SQL helpers
 // ---------------------------------------------------------------------------
 
-/// Reads the hook plan of the step from its declared list and takes the limit
-/// key locks of its targets, before the transaction's first in-flight write
-/// and before the body's statements.
 async fn lock_database_step_hooks_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -1152,508 +2189,6 @@ async fn rollback_and_release_savepoint(
     release_savepoint(tx, log, deadline).await
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn commit_db_step_success_in_tx(
-    tx: &mut Transaction<'_>,
-    log: StatementLog,
-    run_leaf: &str,
-    steps_leaf: &str,
-    outcomes_leaf: &str,
-    req: &DatabaseStepRequest,
-    hooks: &StepHookPlan,
-    task_run_id: Uuid,
-    task_name_id: i32,
-    options_id: i32,
-    max_attempts: i16,
-    began_at: DateTime<Utc>,
-    next_rank: i32,
-    encoded_input: &[u8],
-    stored_output: &[u8],
-    deadline: WorkDeadline,
-) -> Result<DateTime<Utc>, DurableBodyError> {
-    let _ = execute_in(
-        tx,
-        log,
-        &INSERT_DB_STEP_TASK_RUN_WITH_FEED
-            .bind()
-            .value(&task_run_id)
-            .value(&req.workflow_run_id)
-            .value(&began_at)
-            .value(&task_name_id)
-            .value(&options_id)
-            .value(&req.step_seq)
-            .value(&max_attempts)
-            .value(&req.retention_class_id)
-            .value(&encoded_input)
-            .finish(),
-        deadline,
-    )
-    .await?;
-
-    let end_res = end_direct_step_task_in_tx(
-        tx,
-        log,
-        &DirectStepTaskEnd {
-            task_run_id,
-            workflow_run_id: req.workflow_run_id,
-            retention_class_id: req.retention_class_id,
-            invocation: 3,
-            task_name_id,
-            worker_id: req.worker_id,
-            claim_generation: req.claim_generation,
-            claimed_at: req.wake_up_claimed_at,
-            began_at,
-            attempt: 1,
-            ended_by: AttemptEndedBy::Worker,
-            outcome: RunEndKind::Completed,
-            ended_how: SeatEndCode::BodyEnded,
-            exit_facts: None,
-            error_code: None,
-            error_message: None,
-            error_data: None,
-            retry: None,
-        },
-        deadline,
-    )
-    .await
-    .map_err(|err| DurableBodyError::Broker(BrokerError::HistoryReadContract(err.to_string())))?;
-
-    let ended_at = match end_res {
-        EndTaskRunItemOutcome::Applied { ended_at, .. }
-        | EndTaskRunItemOutcome::AlreadyApplied { ended_at, .. } => ended_at,
-        // The wake-up no longer holds this step's attempt (the same rule as a task end).
-        EndTaskRunItemOutcome::LostClaim { .. }
-        | EndTaskRunItemOutcome::SourceStateConflict { .. }
-        | EndTaskRunItemOutcome::TaskAbsent => return Err(DurableBodyError::LostClaim),
-        EndTaskRunItemOutcome::MissingLeaf { .. } => return Err(DurableBodyError::RunAbsent),
-    };
-
-    let meta_bytes = DurableStepMetadata::for_target(&req.task_name).encode();
-    let ins_step_sql = format!(
-        "INSERT INTO {steps_leaf} ( \
-             workflow_run_id, task_run_id, input_digest, \
-             started_at, ended_at, step_seq, ended_rank, segment, \
-             kind, state, retention_class_id, static_input, hook_target_ids \
-         ) VALUES ( \
-             $1, $2, $3, \
-             $4, $5, $6, $7, $8, \
-             3::smallint, 4::smallint, $9, $10, $11 \
-         ) \
-         ON CONFLICT (workflow_run_id, step_seq, retention_class_id) DO NOTHING"
-    );
-    execute_unnamed_in(
-        tx,
-        log,
-        "durable_db_step_insert_succeeded_step",
-        &ins_step_sql,
-        &[
-            ParameterType::Uuid,
-            ParameterType::Uuid,
-            ParameterType::Uuid,
-            ParameterType::Timestamptz,
-            ParameterType::Timestamptz,
-            ParameterType::Int4,
-            ParameterType::Int4,
-            ParameterType::Int4,
-            ParameterType::Int2,
-            ParameterType::Bytea,
-            ParameterType::Int4Array,
-        ],
-        &[
-            &req.workflow_run_id,
-            &task_run_id,
-            &req.input_digest,
-            &began_at,
-            &ended_at,
-            &req.step_seq,
-            &next_rank,
-            &req.segment,
-            &req.retention_class_id,
-            &meta_bytes,
-            &req.end_hooks.stored_ids(),
-        ],
-        deadline,
-    )
-    .await?;
-
-    let ins_out_sql = format!(
-        "INSERT INTO {outcomes_leaf} ( \
-             workflow_run_id, recorded_at, signal_seq, step_seq, \
-             error_code_id, outcome_kind, retention_class_id, envelope \
-         ) VALUES ($1, $2, NULL, $3, NULL, 1::smallint, $4, $5) \
-         ON CONFLICT (workflow_run_id, step_seq, retention_class_id) DO NOTHING"
-    );
-    execute_unnamed_in(
-        tx,
-        log,
-        "durable_db_step_insert_succeeded_outcome",
-        &ins_out_sql,
-        &[
-            ParameterType::Uuid,
-            ParameterType::Timestamptz,
-            ParameterType::Int4,
-            ParameterType::Int2,
-            ParameterType::Bytea,
-        ],
-        &[
-            &req.workflow_run_id,
-            &ended_at,
-            &req.step_seq,
-            &req.retention_class_id,
-            &stored_output,
-        ],
-        deadline,
-    )
-    .await?;
-
-    let upd_run_sql = format!(
-        "UPDATE {run_leaf} \
-         SET next_ended_rank = next_ended_rank + 1 \
-         WHERE id = $1 AND retention_class_id = $2"
-    );
-    execute_unnamed_in(
-        tx,
-        log,
-        "durable_db_step_bump_rank",
-        &upd_run_sql,
-        &[ParameterType::Uuid, ParameterType::Int2],
-        &[&req.workflow_run_id, &req.retention_class_id],
-        deadline,
-    )
-    .await?;
-    let _reports = hooks
-        .start_for_ended_in(tx, log, &[req.step_seq], ended_at, deadline)
-        .await?;
-
-    Ok(ended_at)
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn commit_db_step_failure_in_tx(
-    tx: &mut Transaction<'_>,
-    log: StatementLog,
-    codec: &dyn ValueCodec,
-    run_leaf: &str,
-    steps_leaf: &str,
-    outcomes_leaf: &str,
-    req: &DatabaseStepRequest,
-    hooks: &StepHookPlan,
-    task_run_id: Uuid,
-    task_name_id: i32,
-    options_id: i32,
-    max_attempts: i16,
-    began_at: DateTime<Utc>,
-    next_rank: i32,
-    encoded_input: &[u8],
-    seat_end: SeatEndCode,
-    error_code: &str,
-    error_message: Option<&str>,
-    error_data_plain: Option<&[u8]>,
-    deadline: WorkDeadline,
-) -> Result<(DateTime<Utc>, Vec<u8>), DurableBodyError> {
-    let encoded_err_data = match error_data_plain {
-        Some(plain) => encode_stored_bytes(
-            Some(codec),
-            plain,
-            &CodecContext {
-                root: req.root_workflow_run_id,
-                role: CodecRole::ErrorData,
-            },
-            Some(req.config.stored_value_limit),
-        )
-        .ok(),
-        None => None,
-    };
-
-    let _ = execute_in(
-        tx,
-        log,
-        &INSERT_DB_STEP_TASK_RUN_WITH_FEED
-            .bind()
-            .value(&task_run_id)
-            .value(&req.workflow_run_id)
-            .value(&began_at)
-            .value(&task_name_id)
-            .value(&options_id)
-            .value(&req.step_seq)
-            .value(&max_attempts)
-            .value(&req.retention_class_id)
-            .value(&encoded_input)
-            .finish(),
-        deadline,
-    )
-    .await?;
-
-    let err_id = lookup_error_code_id_in(tx, log, error_code, deadline).await?;
-
-    let end_res = end_direct_step_task_in_tx(
-        tx,
-        log,
-        &DirectStepTaskEnd {
-            task_run_id,
-            workflow_run_id: req.workflow_run_id,
-            retention_class_id: req.retention_class_id,
-            invocation: 3,
-            task_name_id,
-            worker_id: req.worker_id,
-            claim_generation: req.claim_generation,
-            claimed_at: req.wake_up_claimed_at,
-            began_at,
-            attempt: 1,
-            ended_by: AttemptEndedBy::Worker,
-            outcome: RunEndKind::Failed,
-            ended_how: seat_end,
-            exit_facts: None,
-            error_code: Some(error_code.to_owned()),
-            error_message: error_message.map(str::to_owned),
-            error_data: encoded_err_data.clone(),
-            retry: None,
-        },
-        deadline,
-    )
-    .await
-    .map_err(|err| DurableBodyError::Broker(BrokerError::HistoryReadContract(err.to_string())))?;
-
-    let ended_at = match end_res {
-        EndTaskRunItemOutcome::Applied { ended_at, .. }
-        | EndTaskRunItemOutcome::AlreadyApplied { ended_at, .. } => ended_at,
-        // The wake-up no longer holds this step's attempt (the same rule as a task end).
-        EndTaskRunItemOutcome::LostClaim { .. }
-        | EndTaskRunItemOutcome::SourceStateConflict { .. }
-        | EndTaskRunItemOutcome::TaskAbsent => return Err(DurableBodyError::LostClaim),
-        EndTaskRunItemOutcome::MissingLeaf { .. } => return Err(DurableBodyError::RunAbsent),
-    };
-
-    let env = encode_step_error_envelope(error_code, error_message, encoded_err_data.as_deref());
-    let meta_bytes = DurableStepMetadata::for_target(&req.task_name).encode();
-
-    let ins_step_sql = format!(
-        "INSERT INTO {steps_leaf} ( \
-             workflow_run_id, task_run_id, input_digest, \
-             started_at, ended_at, step_seq, ended_rank, segment, \
-             kind, state, retention_class_id, static_input, hook_target_ids \
-         ) VALUES ( \
-             $1, $2, $3, \
-             $4, $5, $6, $7, $8, \
-             3::smallint, 5::smallint, $9, $10, $11 \
-         ) \
-         ON CONFLICT (workflow_run_id, step_seq, retention_class_id) DO NOTHING"
-    );
-    execute_unnamed_in(
-        tx,
-        log,
-        "durable_db_step_insert_failed_step",
-        &ins_step_sql,
-        &[
-            ParameterType::Uuid,
-            ParameterType::Uuid,
-            ParameterType::Uuid,
-            ParameterType::Timestamptz,
-            ParameterType::Timestamptz,
-            ParameterType::Int4,
-            ParameterType::Int4,
-            ParameterType::Int4,
-            ParameterType::Int2,
-            ParameterType::Bytea,
-            ParameterType::Int4Array,
-        ],
-        &[
-            &req.workflow_run_id,
-            &task_run_id,
-            &req.input_digest,
-            &began_at,
-            &ended_at,
-            &req.step_seq,
-            &next_rank,
-            &req.segment,
-            &req.retention_class_id,
-            &meta_bytes,
-            &req.end_hooks.stored_ids(),
-        ],
-        deadline,
-    )
-    .await?;
-
-    let ins_out_sql = format!(
-        "INSERT INTO {outcomes_leaf} ( \
-             workflow_run_id, recorded_at, signal_seq, step_seq, \
-             error_code_id, outcome_kind, retention_class_id, envelope \
-         ) VALUES ($1, $2, NULL, $3, $4, 2::smallint, $5, $6) \
-         ON CONFLICT (workflow_run_id, step_seq, retention_class_id) DO NOTHING"
-    );
-    execute_unnamed_in(
-        tx,
-        log,
-        "durable_db_step_insert_failed_outcome",
-        &ins_out_sql,
-        &[
-            ParameterType::Uuid,
-            ParameterType::Timestamptz,
-            ParameterType::Int4,
-            ParameterType::Int4,
-            ParameterType::Int2,
-            ParameterType::Bytea,
-        ],
-        &[
-            &req.workflow_run_id,
-            &ended_at,
-            &req.step_seq,
-            &err_id,
-            &req.retention_class_id,
-            &env,
-        ],
-        deadline,
-    )
-    .await?;
-
-    let upd_run_sql = format!(
-        "UPDATE {run_leaf} \
-         SET failed_steps = failed_steps + 1, \
-             next_ended_rank = next_ended_rank + 1 \
-         WHERE id = $1 AND retention_class_id = $2"
-    );
-    execute_unnamed_in(
-        tx,
-        log,
-        "durable_db_step_fail_bump_rank",
-        &upd_run_sql,
-        &[ParameterType::Uuid, ParameterType::Int2],
-        &[&req.workflow_run_id, &req.retention_class_id],
-        deadline,
-    )
-    .await?;
-
-    let _reports = hooks
-        .start_for_ended_in(tx, log, &[req.step_seq], ended_at, deadline)
-        .await?;
-    Ok((ended_at, env))
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn record_db_step_failure_standalone(
-    horsies_pool: &CorePool,
-    log: StatementLog,
-    codec: &dyn ValueCodec,
-    run_leaf: &str,
-    steps_leaf: &str,
-    outcomes_leaf: &str,
-    req: &DatabaseStepRequest,
-    task_run_id: Uuid,
-    task_name_id: i32,
-    options_id: i32,
-    max_attempts: i16,
-    began_at: DateTime<Utc>,
-    encoded_input: &[u8],
-    seat_end: SeatEndCode,
-    error_code: &str,
-    error_message: Option<&str>,
-    error_data_plain: Option<&[u8]>,
-    backend_cancelled: bool,
-    deadline: WorkDeadline,
-) -> Result<DatabaseStepOutcome, DurableBodyError> {
-    let mut conn = checkout_batch(horsies_pool, &LOCK_WORKFLOW_RUN_EXCL, deadline).await?;
-    let mut tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
-        .await
-        .map_err(BrokerError::from)?;
-
-    let lock_sql = format!(
-        "SELECT next_ended_rank, wake_up_state, wake_up_worker_id, wake_up_generation \
-         FROM {run_leaf} \
-         WHERE id = $1 AND retention_class_id = $2 \
-         FOR UPDATE"
-    );
-    let rrows = query_unnamed_in(
-        &mut tx,
-        log,
-        "durable_db_step_standalone_fail_lock",
-        &lock_sql,
-        &[ParameterType::Uuid, ParameterType::Int2],
-        &[&req.workflow_run_id, &req.retention_class_id],
-        deadline,
-    )
-    .await?;
-    let Some(rrow) = rrows.first() else {
-        let _ = roll_back(tx, deadline).await;
-        return Ok(DatabaseStepOutcome::RunAbsent);
-    };
-    let _ = query_in(
-        &mut tx,
-        log,
-        &LOCK_WORKFLOW_RUN_EXCL
-            .bind()
-            .value(&LOCK_NS_WORKFLOW_RUN)
-            .value(&req.workflow_run_id)
-            .finish(),
-        deadline,
-    )
-    .await?;
-
-    let next_rank: i32 = get_col(
-        rrow,
-        "durable_db_step_standalone_fail_lock",
-        "next_ended_rank",
-    )?;
-    let wu_state: i16 = get_col(
-        rrow,
-        "durable_db_step_standalone_fail_lock",
-        "wake_up_state",
-    )?;
-    let wu_worker: Option<i32> = get_col(
-        rrow,
-        "durable_db_step_standalone_fail_lock",
-        "wake_up_worker_id",
-    )?;
-    let wu_gen: Option<i64> = get_col(
-        rrow,
-        "durable_db_step_standalone_fail_lock",
-        "wake_up_generation",
-    )?;
-    if wu_state != 2 || wu_worker != Some(req.worker_id) || wu_gen != Some(req.claim_generation) {
-        let _ = roll_back(tx, deadline).await;
-        return Ok(DatabaseStepOutcome::LostClaim);
-    }
-    let hooks = lock_database_step_hooks_in(&mut tx, log, req, deadline).await?;
-
-    let (ended_at, env) = commit_db_step_failure_in_tx(
-        &mut tx,
-        log,
-        codec,
-        run_leaf,
-        steps_leaf,
-        outcomes_leaf,
-        req,
-        &hooks,
-        task_run_id,
-        task_name_id,
-        options_id,
-        max_attempts,
-        began_at,
-        next_rank,
-        encoded_input,
-        seat_end,
-        error_code,
-        error_message,
-        error_data_plain,
-        deadline,
-    )
-    .await?;
-    tx.commit(deadline).await.map_err(BrokerError::from)?;
-
-    Ok(DatabaseStepOutcome::Failed {
-        step_seq: req.step_seq,
-        task_run_id,
-        error_code: error_code.to_owned(),
-        error_message: error_message.map(str::to_owned),
-        error_data: error_data_plain.map(|b| b.to_vec()),
-        stored_envelope: env,
-        seat_end,
-        ended_at,
-        ended_rank: next_rank,
-        backend_cancelled,
-    })
-}
-
 fn get_col<T>(
     row: &tokio_postgres::Row,
     statement: &'static str,
@@ -1669,4 +2204,140 @@ where
             cause,
         })
     })
+}
+
+#[cfg(test)]
+mod pure_tests {
+    use super::*;
+
+    fn run(result: Result<Vec<u8>, DatabaseStepBodyError>, fired: WatchdogFire) -> BodyRun {
+        BodyRun {
+            result,
+            fired,
+            backend_cancelled: false,
+        }
+    }
+
+    fn failed_code(end: &BodyEnd) -> Option<(&str, SeatEndCode)> {
+        match end {
+            BodyEnd::Failed(failure) => Some((failure.error_code.as_str(), failure.seat_end)),
+            BodyEnd::Returned(_)
+            | BodyEnd::StoppedByWakeUp { .. }
+            | BodyEnd::TransactionLost(_) => None,
+        }
+    }
+
+    #[test]
+    fn a_retry_policy_counts_two_to_the_smallint_ceiling_and_names_a_code() {
+        let codes = || vec!["FLAKY".to_owned()];
+        assert_eq!(
+            StepRetryPolicy::new(1, Duration::ZERO, codes()),
+            Err(StepRetryPolicyRefused::AttemptsOutOfRange { max_attempts: 1 })
+        );
+        assert_eq!(
+            StepRetryPolicy::new(2, Duration::ZERO, Vec::new()),
+            Err(StepRetryPolicyRefused::NoRetryCode)
+        );
+        let most = StepRetryPolicy::new(i16::MAX, Duration::ZERO, codes()).expect("the ceiling");
+        assert_eq!(DatabaseStepRetry::Retry(most).max_attempts(), i16::MAX);
+        assert_eq!(DatabaseStepRetry::NoRetry.max_attempts(), 1);
+    }
+
+    #[test]
+    fn a_failed_attempt_retries_only_for_a_named_code_while_attempts_are_left() {
+        let delay = Duration::from_secs(3);
+        let policy = StepRetryPolicy::new(3, delay, vec!["FLAKY".to_owned()]).expect("a policy");
+        let retry = DatabaseStepRetry::Retry(policy);
+        assert_eq!(
+            retry.after_failure(1, "FLAKY"),
+            AfterFailure::RetryAfter(delay)
+        );
+        assert_eq!(
+            retry.after_failure(2, "FLAKY"),
+            AfterFailure::RetryAfter(delay)
+        );
+        assert_eq!(retry.after_failure(3, "FLAKY"), AfterFailure::EndStep);
+        assert_eq!(retry.after_failure(1, "OTHER"), AfterFailure::EndStep);
+        assert_eq!(
+            DatabaseStepRetry::NoRetry.after_failure(1, "FLAKY"),
+            AfterFailure::EndStep
+        );
+    }
+
+    #[test]
+    fn the_wake_ups_bounds_come_before_the_bodys_result() {
+        let returned = || Ok(b"1".to_vec());
+        assert!(matches!(
+            classify_body_end(
+                run(returned(), WatchdogFire::NotFired),
+                StepBound::StepTimeout,
+                true
+            ),
+            BodyEnd::StoppedByWakeUp { .. }
+        ));
+        assert!(matches!(
+            classify_body_end(
+                run(returned(), WatchdogFire::WakeUpLimit),
+                StepBound::WakeUpLimit,
+                false
+            ),
+            BodyEnd::StoppedByWakeUp { .. }
+        ));
+        let timed = classify_body_end(
+            run(returned(), WatchdogFire::StepTimeout),
+            StepBound::StepTimeout,
+            false,
+        );
+        assert_eq!(
+            failed_code(&timed),
+            Some(("TASK_TIMEOUT", SeatEndCode::TimeLimitAloneInOwnCode))
+        );
+        assert!(matches!(
+            classify_body_end(
+                run(returned(), WatchdogFire::NotFired),
+                StepBound::StepTimeout,
+                false
+            ),
+            BodyEnd::Returned(_)
+        ));
+    }
+
+    #[test]
+    fn a_declared_or_an_unhandled_error_is_the_attempts_own_failure() {
+        let declared = Err(DatabaseStepBodyError::Declared {
+            error_code: "FLAKY".to_owned(),
+            error_message: None,
+            error_data: None,
+        });
+        let unhandled = Err(DatabaseStepBodyError::Unhandled("raised".to_owned()));
+        for (result, code) in [(declared, "FLAKY"), (unhandled, "UNHANDLED_EXCEPTION")] {
+            let end = classify_body_end(
+                run(result, WatchdogFire::NotFired),
+                StepBound::WakeUpLimit,
+                false,
+            );
+            assert_eq!(failed_code(&end), Some((code, SeatEndCode::BodyEnded)));
+        }
+    }
+
+    #[test]
+    fn a_budget_comes_from_the_tighter_bound_and_is_at_least_one_millisecond() {
+        let wake_up_left = Duration::from_millis(500);
+        assert_eq!(
+            budget_within(Some(Duration::from_millis(200)), wake_up_left),
+            Some(StepBudget {
+                millis: 200,
+                bound: StepBound::StepTimeout
+            })
+        );
+        assert_eq!(
+            budget_within(Some(Duration::from_secs(2)), wake_up_left),
+            Some(StepBudget {
+                millis: 500,
+                bound: StepBound::WakeUpLimit
+            })
+        );
+        assert_eq!(budget_within(None, Duration::from_micros(900)), None);
+        assert_eq!(budget_within(Some(Duration::ZERO), wake_up_left), None);
+    }
 }

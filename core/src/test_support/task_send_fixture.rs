@@ -19,7 +19,10 @@ use crate::core::history::commands::CoverageOptions;
 use crate::db::CorePool;
 use crate::test_support::sql::{self, TestPool};
 
-const INSTALL_TEST_CLOCK_SQL: &str = "\
+/// Replaces `horsies_now()` and `horsies_clock_timestamp()` with the server
+/// clock plus a forward offset, which `horsies_test_clock_advance(interval)`
+/// moves. Install it before the first statement that reads the clock.
+pub(crate) const INSTALL_TEST_CLOCK_SQL: &str = "\
 CREATE TABLE horsies_test_clock ( \
     only_row boolean NOT NULL, \
     offset_by interval NOT NULL, \

@@ -218,7 +218,12 @@ BEGIN
         EXIT WHEN v_attempt >= 4;
     END LOOP;
 
-    RETURN 'ALREADY_CLAIMED';
+    -- Each try found the entry at the insert and no entry at the read: a writer deleted it four
+    -- times while the caller held the run's lock, which every delete of a live run's entry also
+    -- takes. No claimed entry was read, so no seat lingers on it and no notice is owed; the
+    -- broken lock rule is a defect, not an answer.
+    RAISE EXCEPTION 'horsies_arm_wake_up: the wake-up entry of workflow run % was neither inserted nor read in % tries',
+        p_workflow_run_id, v_attempt;
 END;
 $horsies$;
 
