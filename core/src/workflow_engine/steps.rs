@@ -94,6 +94,7 @@ use crate::workflow_engine::wake_up::{
     rearm_wake_up, suspend_wake_up, yield_wake_up, BegunWakeUp, RearmWakeUpRequest,
     SuspendWakeUpRequest, WakeUpReleaseOutcome, YieldWakeUpRequest,
 };
+use step_flush::{flush_dirty_steps_and_run_in, FlushedRun};
 
 /// Default maximum new steps started in a single graph wake-up slice (`WAKE_UP_STARTS`).
 pub const DEFAULT_WAKE_UP_STARTS: usize = 64;
@@ -3021,10 +3022,7 @@ async fn advance_graph_state_in(
                     flush_dirty_steps_and_run_in(
                         tx,
                         log,
-                        run_leaf,
-                        steps_leaf,
-                        begun.workflow_run_id,
-                        begun.retention_class_id,
+                        FlushedRun::of(run_leaf, steps_leaf, begun),
                         run,
                         steps,
                         ready_set,
@@ -3103,10 +3101,7 @@ async fn advance_graph_state_in(
                                 flush_dirty_steps_and_run_in(
                                     tx,
                                     log,
-                                    run_leaf,
-                                    steps_leaf,
-                                    begun.workflow_run_id,
-                                    begun.retention_class_id,
+                                    FlushedRun::of(run_leaf, steps_leaf, begun),
                                     run,
                                     steps,
                                     ready_set,
@@ -3334,10 +3329,7 @@ async fn advance_graph_state_in(
                                 flush_dirty_steps_and_run_in(
                                     tx,
                                     log,
-                                    run_leaf,
-                                    steps_leaf,
-                                    begun.workflow_run_id,
-                                    begun.retention_class_id,
+                                    FlushedRun::of(run_leaf, steps_leaf, begun),
                                     run,
                                     steps,
                                     ready_set,
@@ -3585,10 +3577,7 @@ async fn advance_graph_state_in(
         flush_dirty_steps_and_run_in(
             tx,
             log,
-            run_leaf,
-            steps_leaf,
-            begun.workflow_run_id,
-            begun.retention_class_id,
+            FlushedRun::of(run_leaf, steps_leaf, begun),
             run,
             steps,
             ready_set,
@@ -3628,10 +3617,7 @@ async fn advance_graph_state_in(
         flush_dirty_steps_and_run_in(
             tx,
             log,
-            run_leaf,
-            steps_leaf,
-            begun.workflow_run_id,
-            begun.retention_class_id,
+            FlushedRun::of(run_leaf, steps_leaf, begun),
             run,
             steps,
             ready_set,
@@ -3695,10 +3681,7 @@ async fn advance_graph_state_in(
     flush_dirty_steps_and_run_in(
         tx,
         log,
-        run_leaf,
-        steps_leaf,
-        begun.workflow_run_id,
-        begun.retention_class_id,
+        FlushedRun::of(run_leaf, steps_leaf, begun),
         run,
         steps,
         ready_set,
@@ -5554,148 +5537,6 @@ async fn insert_workflow_event_in(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn flush_dirty_steps_and_run_in(
-    tx: &mut Transaction<'_>,
-    log: StatementLog,
-    run_leaf: &str,
-    steps_leaf: &str,
-    workflow_run_id: Uuid,
-    retention_class_id: i16,
-    run: &WorkflowRunLeafRow,
-    steps: &mut BTreeMap<i32, StepRow>,
-    ready_set: &BTreeSet<i32>,
-    deadline: WorkDeadline,
-) -> Result<(), BrokerError> {
-    let update_step_sql = format!(
-        "UPDATE {steps_leaf} \
-         SET state = $4, \
-             task_run_id = $5, \
-             child_workflow_run_id = $6, \
-             due_at = $7, \
-             started_at = $8, \
-             ended_at = $9, \
-             ended_rank = $10, \
-             input_rank_bound = $11, \
-             remaining_dependencies = $12, \
-             succeeded_dependencies = $13, \
-             failed_dependencies = $14 \
-         WHERE workflow_run_id = $1 \
-           AND step_seq = $2 \
-           AND retention_class_id = $3"
-    );
-
-    let mut non_ready_seqs: Vec<i32> = Vec::new();
-    for step in steps.values_mut() {
-        if step.dirty {
-            execute_unnamed_in(
-                tx,
-                log,
-                "graph_steps_flush_step_row",
-                &update_step_sql,
-                &[
-                    ParameterType::Uuid,
-                    ParameterType::Int4,
-                    ParameterType::Int2,
-                    ParameterType::Int2,
-                    ParameterType::Uuid,
-                    ParameterType::Uuid,
-                    ParameterType::Timestamptz,
-                    ParameterType::Timestamptz,
-                    ParameterType::Timestamptz,
-                    ParameterType::Int4,
-                    ParameterType::Int4,
-                    ParameterType::Int2,
-                    ParameterType::Int2,
-                    ParameterType::Int2,
-                ],
-                &[
-                    &workflow_run_id,
-                    &step.step_seq,
-                    &retention_class_id,
-                    &step.state,
-                    &step.task_run_id,
-                    &step.child_workflow_run_id,
-                    &step.due_at,
-                    &step.started_at,
-                    &step.ended_at,
-                    &step.ended_rank,
-                    &step.input_rank_bound,
-                    &step.remaining_dependencies,
-                    &step.succeeded_dependencies,
-                    &step.failed_dependencies,
-                ],
-                deadline,
-            )
-            .await?;
-            if step.state != 2 {
-                non_ready_seqs.push(step.step_seq);
-            }
-            step.dirty = false;
-        }
-    }
-
-    if !non_ready_seqs.is_empty() {
-        let _ = execute_in(
-            tx,
-            log,
-            &DELETE_READY_STEPS
-                .bind()
-                .value(&workflow_run_id)
-                .value(&non_ready_seqs)
-                .finish(),
-            deadline,
-        )
-        .await?;
-    }
-    if !ready_set.is_empty() {
-        let ready_vec: Vec<i32> = ready_set.iter().copied().collect();
-        let _ = execute_in(
-            tx,
-            log,
-            &UPSERT_READY_STEPS
-                .bind()
-                .value(&workflow_run_id)
-                .value(&ready_vec)
-                .finish(),
-            deadline,
-        )
-        .await?;
-    }
-
-    let update_run_sql = format!(
-        "UPDATE {run_leaf} \
-         SET open_steps = $3, \
-             failed_steps = $4, \
-             next_ended_rank = $5 \
-         WHERE id = $1 AND retention_class_id = $2"
-    );
-    execute_unnamed_in(
-        tx,
-        log,
-        "graph_steps_flush_run_counters",
-        &update_run_sql,
-        &[
-            ParameterType::Uuid,
-            ParameterType::Int2,
-            ParameterType::Int4,
-            ParameterType::Int4,
-            ParameterType::Int4,
-        ],
-        &[
-            &workflow_run_id,
-            &retention_class_id,
-            &run.open_steps,
-            &run.failed_steps,
-            &run.next_ended_rank,
-        ],
-        deadline,
-    )
-    .await?;
-
-    Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
 async fn record_immediate_step_failure_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -6626,6 +6467,8 @@ pub(crate) fn evaluate_join_counters(
 ) -> bool {
     succeeded_deps >= rule.needed(edges.len()) && remaining_deps <= edges.len()
 }
+
+mod step_flush;
 
 #[cfg(test)]
 mod set_writes_tests;

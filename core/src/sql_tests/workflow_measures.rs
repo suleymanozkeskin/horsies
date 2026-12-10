@@ -2,11 +2,13 @@
 //! core's own statements do per unit, for comparison with the reference SQL
 //! of the data design.
 //!
-//! Every test here is ignored. Each runs alone on a quiet server, through
+//! Every measure here is ignored. Each runs alone on a quiet server, through
 //! `cargo test -- --ignored --exact --nocapture <name>`, and prints one
-//! `MEASURE <json>` line per measured unit. A test asserts that its run did
+//! `MEASURE <json>` line per measured unit. A measure asserts that its run did
 //! the work that it measures (every send recorded, every node built, every
-//! row relayed), never a bound on a number.
+//! row relayed), never a bound on a number. The WAL check of
+//! `recorded_call_wal` is not a measure: it asserts that a path writes no
+//! record of one kind, and it runs in the regression set.
 //!
 //! - The WAL of a window: the records of this database between two WAL
 //!   positions, without full-page images (`wal_work.sql`, `pg_walinspect`):
@@ -35,4 +37,5 @@ mod frontier;
 mod graph_build;
 mod lock_entries;
 mod outbox_relays;
+mod recorded_call_wal;
 mod support;

@@ -10,7 +10,8 @@
 //!   against `0001_schema.sql` and `0002_compact_checks.sql`.
 //! - The `workflow_measures` module measures the work of the workflow write
 //!   paths (WAL, SQL time, lock entries, statements and their generic plans);
-//!   its tests are ignored and run one at a time on a quiet server.
+//!   its measures are ignored and run one at a time on a quiet server, and
+//!   its WAL check of the recorded calls runs in the regression set.
 
 mod harness;
 mod installation_sql;

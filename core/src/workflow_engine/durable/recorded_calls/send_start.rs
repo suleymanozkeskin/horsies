@@ -60,13 +60,24 @@ use crate::workflow_engine::start_statement::{
     StartWorkflowError, StartWorkflowItemOutcome,
 };
 
+/// Opens the savepoint of a call's apply: a refused apply rolls back to it.
 static SAVEPOINT_CALL: SqlScript = SqlScript::new(
     "durable_recorded_call_savepoint",
     "SAVEPOINT horsies_recorded_call",
 );
-static ROLLBACK_TO_CALL: SqlScript = SqlScript::new(
-    "durable_recorded_call_rollback_to_savepoint",
-    "ROLLBACK TO SAVEPOINT horsies_recorded_call",
+/// Closes the savepoint of an applied call: the apply's rows stay, and the
+/// step, its outcome and the run counters that follow are written by the top
+/// transaction, which holds the run row lock. A write of the run row inside
+/// the savepoint would give the row a MultiXact (the lock of the top
+/// transaction and the update of the subtransaction).
+static RELEASE_CALL: SqlScript = SqlScript::new(
+    "durable_recorded_call_release_savepoint",
+    "RELEASE SAVEPOINT horsies_recorded_call",
+);
+/// Undoes a refused apply and closes its savepoint, for the same reason.
+static ROLLBACK_AND_RELEASE_CALL: SqlScript = SqlScript::new(
+    "durable_recorded_call_rollback_and_release_savepoint",
+    "ROLLBACK TO SAVEPOINT horsies_recorded_call; RELEASE SAVEPOINT horsies_recorded_call",
 );
 
 /// The limit place of the run that a recorded send or start made.
@@ -479,7 +490,11 @@ impl DurableContext {
         )
         .await;
         let recorded = match applied {
-            Ok(applied) => send_answer(applied.answer.items.first())?,
+            Ok(applied) => {
+                let answer = send_answer(applied.answer.items.first())?;
+                release_call(&mut tx, self, deadline).await?;
+                answer
+            }
             Err(error) => {
                 let refusal = send_refusal(step.step_seq, error)?;
                 roll_back_call(&mut tx, self, deadline).await?;
@@ -543,7 +558,11 @@ impl DurableContext {
         )
         .await;
         let recorded = match applied {
-            Ok(applied) => start_answer(applied.answer.items.first())?,
+            Ok(applied) => {
+                let answer = start_answer(applied.answer.items.first())?;
+                release_call(&mut tx, self, deadline).await?;
+                answer
+            }
             Err(error) => {
                 let refusal = start_refusal(step.step_seq, SentCall::Start, error)?;
                 roll_back_call(&mut tx, self, deadline).await?;
@@ -603,14 +622,30 @@ async fn open_call_savepoint(
     Ok(())
 }
 
-/// A refused call wrote nothing that stays: its partial rows roll back to the savepoint.
+/// An applied call keeps its rows and closes its savepoint, so the writes
+/// after it run in the top transaction.
+async fn release_call(
+    tx: &mut Transaction<'_>,
+    ctx: &DurableContext,
+    deadline: WorkDeadline,
+) -> Result<(), DurableBodyError> {
+    ctx.log.log_script(&RELEASE_CALL);
+    tx.run_script(&RELEASE_CALL, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+    Ok(())
+}
+
+/// A refused call wrote nothing that stays: its partial rows roll back to the
+/// savepoint, which then closes, so the writes after it run in the top
+/// transaction.
 async fn roll_back_call(
     tx: &mut Transaction<'_>,
     ctx: &DurableContext,
     deadline: WorkDeadline,
 ) -> Result<(), DurableBodyError> {
-    ctx.log.log_script(&ROLLBACK_TO_CALL);
-    tx.rollback_to_savepoint(&ROLLBACK_TO_CALL, deadline)
+    ctx.log.log_script(&ROLLBACK_AND_RELEASE_CALL);
+    tx.rollback_to_savepoint(&ROLLBACK_AND_RELEASE_CALL, deadline)
         .await
         .map_err(BrokerError::from)?;
     Ok(())
