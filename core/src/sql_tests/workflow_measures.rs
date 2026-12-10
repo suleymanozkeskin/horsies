@@ -6,9 +6,10 @@
 //! `cargo test -- --ignored --exact --nocapture <name>`, and prints one
 //! `MEASURE <json>` line per measured unit. A measure asserts that its run did
 //! the work that it measures (every send recorded, every node built, every
-//! row relayed), never a bound on a number. The WAL check of
-//! `recorded_call_wal` is not a measure: it asserts that a path writes no
-//! record of one kind, and it runs in the regression set.
+//! row relayed), never a bound on a number. The WAL checks of
+//! `recorded_call_wal` and `graph_build_rows` are not measures: each asserts
+//! that a path writes no record of a kind, and they run in the regression
+//! set.
 //!
 //! - The WAL of a window: the records of this database between two WAL
 //!   positions, without full-page images (`wal_work.sql`, `pg_walinspect`):
@@ -35,6 +36,7 @@
 mod census;
 mod frontier;
 mod graph_build;
+mod graph_build_rows;
 mod lock_entries;
 mod outbox_relays;
 mod recorded_call_wal;

@@ -42,7 +42,7 @@ use crate::broker::registries::{RunLimitScope, WorkflowForm, WorkflowRunDeadline
 use crate::broker::terminalization::{
     end_task_run_batch_in_tx, EndBatchOptions, EndTaskRunItem, EndTaskRunKind,
 };
-use crate::broker::workflow_reads::WorkflowRunLocation;
+use crate::broker::workflow_reads::{WorkflowRunLocation, WorkflowStepState};
 use crate::catalog::{
     AttemptEndedBy, BuiltInCode, CancelCause, DeployCode, EndingTaskPolicy, QuarantineReason,
     WorkflowOrigin, WorkflowRunState,
@@ -94,7 +94,7 @@ use crate::workflow_engine::wake_up::{
     rearm_wake_up, suspend_wake_up, yield_wake_up, BegunWakeUp, RearmWakeUpRequest,
     SuspendWakeUpRequest, WakeUpReleaseOutcome, YieldWakeUpRequest,
 };
-use step_flush::{flush_dirty_steps_and_run_in, FlushedRun};
+use step_flush::{flush_dirty_steps_and_run_in, FlushedRun, StepRowsInLeaf};
 
 /// Default maximum new steps started in a single graph wake-up slice (`WAKE_UP_STARTS`).
 pub const DEFAULT_WAKE_UP_STARTS: usize = 64;
@@ -198,11 +198,13 @@ static LOAD_OPEN_WAITS: TypedStatement = TypedStatement::new(
     &[ParameterType::Uuid],
 );
 
+// No row of the key can exist: only the start of a sleep or signal wait step
+// writes its open wait, and a step starts once, from ready, under the run row
+// lock and the workflow run lock.
 static INSERT_OPEN_WAIT: TypedStatement = TypedStatement::new(
     "graph_steps_insert_open_wait",
     "INSERT INTO horsies_workflow_run_open_waits (workflow_run_id, due_at, step_seq, kind) \
-     VALUES ($1, $2, $3, $4) \
-     ON CONFLICT (workflow_run_id, step_seq) DO NOTHING",
+     VALUES ($1, $2, $3, $4)",
     &[
         ParameterType::Uuid,
         ParameterType::Timestamptz,
@@ -228,6 +230,19 @@ static LOAD_READY_STEPS: TypedStatement = TypedStatement::new(
     &[ParameterType::Uuid],
 );
 
+// The build's ready step rows: no row of the run can exist, as the build is
+// the run's first wake-up and only a wake-up of the run writes them.
+static INSERT_READY_STEPS: TypedStatement = TypedStatement::new(
+    "graph_steps_insert_ready_steps",
+    "INSERT INTO horsies_workflow_run_ready_steps (workflow_run_id, step_seq) \
+     SELECT $1, u.seq \
+     FROM unnest($2::int4[]) AS u(seq) \
+     ORDER BY u.seq",
+    &[ParameterType::Uuid, ParameterType::Int4Array],
+);
+
+// A slice's ready step rows: the steps that earlier slices left ready keep
+// their rows, so a row of the key can exist.
 static UPSERT_READY_STEPS: TypedStatement = TypedStatement::new(
     "graph_steps_upsert_ready_steps",
     "INSERT INTO horsies_workflow_run_ready_steps (workflow_run_id, step_seq) \
@@ -357,6 +372,9 @@ static CALL_RUN_LIMIT_ARRIVE_LOCKED: TypedStatement = TypedStatement::new(
     ],
 );
 
+// No task run of the id can exist: the id is minted from the run and the
+// step, and a step starts once, from ready, under the run row lock and the
+// workflow run lock.
 static INSERT_STEP_TASK_RUN_WITH_FEED: TypedStatement = TypedStatement::new(
     "graph_steps_insert_step_task_run_with_feed",
     "WITH ins AS ( \
@@ -377,7 +395,6 @@ static INSERT_STEP_TASK_RUN_WITH_FEED: TypedStatement = TypedStatement::new(
              NULL, NULL, NULL, 1::smallint, $14, \
              NULL, NULL \
          ) \
-         ON CONFLICT (id, retention_class_id) DO NOTHING \
          RETURNING id, workflow_run_id, origin, invocation, task_name_id, sent_at \
      ) \
      INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events) \
@@ -415,6 +432,8 @@ static INSERT_STEP_TASK_RUN_WITH_FEED: TypedStatement = TypedStatement::new(
     ],
 );
 
+// No entry of the key can exist: its task run is the one that the statement
+// before inserted in this transaction, and only that start writes its entry.
 static INSERT_STEP_ATTEMPT_QUEUE: TypedStatement = TypedStatement::new(
     "graph_steps_insert_step_attempt_queue",
     "INSERT INTO horsies_attempt_queue ( \
@@ -431,8 +450,7 @@ static INSERT_STEP_ATTEMPT_QUEUE: TypedStatement = TypedStatement::new(
          $8, $9, $10, $11, 1::smallint, 0::smallint, \
          4::smallint, 0::smallint, NULL, $12, \
          NULL, NULL \
-     ) \
-     ON CONFLICT (task_run_id) DO NOTHING",
+     )",
     &[
         ParameterType::Uuid,        // $1 task_run_id
         ParameterType::Uuid,        // $2 workflow_run_id
@@ -449,6 +467,9 @@ static INSERT_STEP_ATTEMPT_QUEUE: TypedStatement = TypedStatement::new(
     ],
 );
 
+// No run of the id can exist: the id is minted from the parent run and the
+// step, and a step starts once, from ready, under the run row lock and the
+// workflow run lock.
 static INSERT_CHILD_WORKFLOW_RUN_WITH_FEED: TypedStatement = TypedStatement::new(
     "graph_steps_insert_child_workflow_run_with_feed",
     "WITH ins AS ( \
@@ -481,7 +502,6 @@ static INSERT_CHILD_WORKFLOW_RUN_WITH_FEED: TypedStatement = TypedStatement::new
              $15, 3::smallint, NULL, NULL, NULL, \
              $16, $17, NULL, NULL, NULL, NULL \
          ) \
-         ON CONFLICT (id, retention_class_id) DO NOTHING \
          RETURNING id, parent_workflow_run_id, origin, form, workflow_version_id, started_at \
      ) \
      INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events) \
@@ -523,6 +543,8 @@ static INSERT_CHILD_WORKFLOW_RUN_WITH_FEED: TypedStatement = TypedStatement::new
     ],
 );
 
+// No entry of the key can exist: its run is the child run that the statement
+// before inserted in this transaction, and only that start writes its entry.
 static INSERT_CHILD_WAKE_UP_QUEUE: TypedStatement = TypedStatement::new(
     "graph_steps_insert_child_wake_up_queue",
     "INSERT INTO horsies_wake_up_queue ( \
@@ -535,8 +557,7 @@ static INSERT_CHILD_WAKE_UP_QUEUE: TypedStatement = TypedStatement::new(
          $4, NULL, $5, $11, $6, \
          NULL, $7, $8, $9, $10, \
          NULL, NULL \
-     ) \
-     ON CONFLICT (workflow_run_id) DO NOTHING",
+     )",
     &[
         ParameterType::Uuid,        // $1 workflow_run_id
         ParameterType::Uuid,        // $2 limit_key_digest
@@ -843,8 +864,7 @@ struct StepRow {
     succeeded_dependencies: i16,
     failed_dependencies: i16,
     static_input: Option<Vec<u8>>,
-    signal_name_ids: Option<Vec<i32>>,
-    signal_match_key_digests: Option<Vec<Option<Uuid>>>,
+    signal_wait: Option<StepSignalWait>,
     dirty: bool,
 }
 
@@ -1835,18 +1855,14 @@ async fn commit_stage2_build_and_dispatch_in(
     run.build_stage = Some(1);
     run.shape_id = Some(shape_id);
 
-    // 6. Insert ALL initial step rows (state = 1 pending, remaining_dependencies = deps.len())
-    //    in one statement.
-    let initial_rows = initial_step_rows(&shape, &reg, &static_inputs_by_seq)?;
-    insert_initial_step_rows_in(tx, log, steps_leaf, begun, &initial_rows, deadline).await?;
-    let mut initial_ready: BTreeSet<i32> = initial_rows
-        .iter()
-        .filter(|row| row.remaining_dependencies == 0)
-        .map(|row| row.step_seq)
-        .collect();
-    let mut steps: BTreeMap<i32, StepRow> = initial_rows
-        .into_iter()
-        .map(|row| (row.step_seq, row.into_step_row()))
+    // 6. The step of every node, pending, in memory (state = 1, remaining_dependencies =
+    //    deps.len()). The flush at the end of the build inserts every row in one statement, in
+    //    its state at that point, so no step row is written twice.
+    let mut steps = initial_steps(&shape, &reg, &static_inputs_by_seq)?;
+    let mut initial_ready: BTreeSet<i32> = steps
+        .values()
+        .filter(|step| step.remaining_dependencies == 0)
+        .map(|step| step.step_seq)
         .collect();
 
     // 7. Run root dispatch + propagation + end evaluation inside the build transaction!
@@ -1870,8 +1886,7 @@ async fn commit_stage2_build_and_dispatch_in(
     let post_action = advance_graph_state_in(
         tx,
         log,
-        run_leaf,
-        steps_leaf,
+        FlushedRun::of(run_leaf, steps_leaf, begun, StepRowsInLeaf::NoneYet),
         outcomes_leaf,
         signals_leaf,
         pub_leaf,
@@ -2698,8 +2713,7 @@ async fn execute_stage1_slice_in(
     let post_action = advance_graph_state_in(
         tx,
         log,
-        run_leaf,
-        steps_leaf,
+        FlushedRun::of(run_leaf, steps_leaf, begun, StepRowsInLeaf::EveryStep),
         outcomes_leaf,
         signals_leaf,
         pub_leaf,
@@ -2893,8 +2907,7 @@ fn graph_step_hook_lists(
 async fn advance_graph_state_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
-    run_leaf: &str,
-    steps_leaf: &str,
+    flushed: FlushedRun<'_>,
     outcomes_leaf: &str,
     signals_leaf: &str,
     pub_leaf: &str,
@@ -3019,16 +3032,8 @@ async fn advance_graph_state_in(
                 } else {
                     // Skip any remaining pending/ready steps before ending FAILED!
                     skip_all_unstarted_steps(run, steps, ready_set, db_now, steps_recorded);
-                    flush_dirty_steps_and_run_in(
-                        tx,
-                        log,
-                        FlushedRun::of(run_leaf, steps_leaf, begun),
-                        run,
-                        steps,
-                        ready_set,
-                        deadline,
-                    )
-                    .await?;
+                    flush_dirty_steps_and_run_in(tx, log, flushed, run, steps, ready_set, deadline)
+                        .await?;
                     return Ok(PostSliceAction::EndRun {
                         end_state: 8,
                         result_or_error: Some(fail_env),
@@ -3099,13 +3104,7 @@ async fn advance_graph_state_in(
                             }
                             DispatchStepResult::Quarantine(detail) => {
                                 flush_dirty_steps_and_run_in(
-                                    tx,
-                                    log,
-                                    FlushedRun::of(run_leaf, steps_leaf, begun),
-                                    run,
-                                    steps,
-                                    ready_set,
-                                    deadline,
+                                    tx, log, flushed, run, steps, ready_set, deadline,
                                 )
                                 .await?;
                                 return Ok(PostSliceAction::Quarantine {
@@ -3327,13 +3326,7 @@ async fn advance_graph_state_in(
                             }
                             DispatchStepResult::Quarantine(detail) => {
                                 flush_dirty_steps_and_run_in(
-                                    tx,
-                                    log,
-                                    FlushedRun::of(run_leaf, steps_leaf, begun),
-                                    run,
-                                    steps,
-                                    ready_set,
-                                    deadline,
+                                    tx, log, flushed, run, steps, ready_set, deadline,
                                 )
                                 .await?;
                                 return Ok(PostSliceAction::Quarantine {
@@ -3574,16 +3567,7 @@ async fn advance_graph_state_in(
         }
 
         // Flush step & run updates.
-        flush_dirty_steps_and_run_in(
-            tx,
-            log,
-            FlushedRun::of(run_leaf, steps_leaf, begun),
-            run,
-            steps,
-            ready_set,
-            deadline,
-        )
-        .await?;
+        flush_dirty_steps_and_run_in(tx, log, flushed, run, steps, ready_set, deadline).await?;
 
         // Only transition to terminal state once every open step/child is terminal.
         if run.open_steps == 0 {
@@ -3614,16 +3598,7 @@ async fn advance_graph_state_in(
     // E. Active state completion / failure evaluation once no open steps or ready steps remain!
     let has_any_non_terminal = steps.values().any(|s| s.state < 4);
     if run.state == 1 && run.open_steps == 0 && ready_set.is_empty() && !has_any_non_terminal {
-        flush_dirty_steps_and_run_in(
-            tx,
-            log,
-            FlushedRun::of(run_leaf, steps_leaf, begun),
-            run,
-            steps,
-            ready_set,
-            deadline,
-        )
-        .await?;
+        flush_dirty_steps_and_run_in(tx, log, flushed, run, steps, ready_set, deadline).await?;
 
         match evaluate_end_join(shape, steps) {
             EndJoinEval::Met => {
@@ -3678,16 +3653,7 @@ async fn advance_graph_state_in(
     }
 
     // F. Flush dirty steps & ready-steps table and decide Suspend / ReArm / Yield.
-    flush_dirty_steps_and_run_in(
-        tx,
-        log,
-        FlushedRun::of(run_leaf, steps_leaf, begun),
-        run,
-        steps,
-        ready_set,
-        deadline,
-    )
-    .await?;
+    flush_dirty_steps_and_run_in(tx, log, flushed, run, steps, ready_set, deadline).await?;
 
     if run.state == 1 && !ready_set.is_empty() {
         return Ok(PostSliceAction::Yield {
@@ -5108,6 +5074,12 @@ async fn load_all_steps_in(
         let fail: Option<i16> = row
             .try_get("failed_dependencies")
             .map_err(col("failed_dependencies"))?;
+        let signal_name_ids: Option<Vec<i32>> = row
+            .try_get("signal_name_ids")
+            .map_err(col("signal_name_ids"))?;
+        let match_key_digests: Option<Vec<Option<Uuid>>> = row
+            .try_get("signal_match_key_digests")
+            .map_err(col("signal_match_key_digests"))?;
         map.insert(
             step_seq,
             StepRow {
@@ -5129,12 +5101,11 @@ async fn load_all_steps_in(
                 succeeded_dependencies: succ.unwrap_or(0),
                 failed_dependencies: fail.unwrap_or(0),
                 static_input: row.try_get("static_input").map_err(col("static_input"))?,
-                signal_name_ids: row
-                    .try_get("signal_name_ids")
-                    .map_err(col("signal_name_ids"))?,
-                signal_match_key_digests: row
-                    .try_get("signal_match_key_digests")
-                    .map_err(col("signal_match_key_digests"))?,
+                signal_wait: StepSignalWait::from_columns(
+                    step_seq,
+                    signal_name_ids.as_deref(),
+                    match_key_digests.as_deref(),
+                )?,
                 dirty: false,
             },
         );
@@ -5191,68 +5162,63 @@ async fn load_all_outcomes_in(
     Ok(map)
 }
 
-/// The signal that a signal wait node waits for, as its initial step row
-/// stores it.
-#[derive(Debug, Clone, Copy)]
-struct InitialSignalWait {
+/// The signal that a graph signal wait step waits for: its name and its
+/// match key. The step row stores each as an array of one element.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct StepSignalWait {
     signal_name_id: i32,
     match_key_digest: Option<Uuid>,
 }
 
-/// The initial row of one node of a graph build: state 1, the node's kind,
-/// its dependency count, its static input and the signal it waits for.
-#[derive(Debug, Clone)]
-struct InitialStepRow {
-    step_seq: i32,
-    kind: i16,
-    remaining_dependencies: i16,
-    static_input: Option<Vec<u8>>,
-    signal_wait: Option<InitialSignalWait>,
-}
-
-impl InitialStepRow {
-    /// The in-memory step of this row as the build writes it.
-    fn into_step_row(self) -> StepRow {
-        StepRow {
-            step_seq: self.step_seq,
-            kind: self.kind,
-            state: 1,
-            task_run_id: None,
-            child_workflow_run_id: None,
-            due_at: None,
-            started_at: None,
-            ended_at: None,
-            ended_rank: None,
-            input_rank_bound: None,
-            remaining_dependencies: self.remaining_dependencies,
-            succeeded_dependencies: 0,
-            failed_dependencies: 0,
-            static_input: self.static_input,
-            signal_name_ids: self.signal_wait.map(|wait| vec![wait.signal_name_id]),
-            signal_match_key_digests: self
-                .signal_wait
-                .and_then(|wait| wait.match_key_digest)
-                .map(|digest| vec![Some(digest)]),
-            dirty: false,
+impl StepSignalWait {
+    /// The signal wait of the step `step_seq` from the two signal columns of
+    /// its row. Pure.
+    ///
+    /// Errors: columns that hold no single signal wait: a name list of
+    /// another length than one, or a key list with no name or of another
+    /// length than one.
+    fn from_columns(
+        step_seq: i32,
+        signal_name_ids: Option<&[i32]>,
+        match_key_digests: Option<&[Option<Uuid>]>,
+    ) -> Result<Option<Self>, BrokerError> {
+        match (signal_name_ids, match_key_digests) {
+            (None, None) => Ok(None),
+            (Some(&[signal_name_id]), None) => Ok(Some(Self {
+                signal_name_id,
+                match_key_digest: None,
+            })),
+            (Some(&[signal_name_id]), Some(&[match_key_digest])) => Ok(Some(Self {
+                signal_name_id,
+                match_key_digest,
+            })),
+            (None, Some(_)) | (Some(_), None | Some(_)) => {
+                Err(BrokerError::HistoryReadContract(format!(
+                    "graph step {step_seq}: signal_name_ids {signal_name_ids:?} and \
+                     signal_match_key_digests {match_key_digests:?} hold no single signal wait"
+                )))
+            }
         }
     }
 }
 
-/// The initial rows of every node of `shape`, in the shape's order. Pure.
+/// The steps of every node of `shape` as the build begins them, in memory:
+/// pending, with the node's kind, its dependency count, its static input and
+/// the signal it waits for. The flush of the build writes their rows. Pure.
 ///
 /// Errors: a signal wait node whose signal `reg` does not hold (the registry
 /// check of the build refuses such a graph first).
-fn initial_step_rows(
+fn initial_steps(
     shape: &DecodedGraphShape,
     reg: &RegistryLookup,
     static_inputs_by_seq: &HashMap<i32, Vec<u8>>,
-) -> Result<Vec<InitialStepRow>, BrokerError> {
+) -> Result<BTreeMap<i32, StepRow>, BrokerError> {
     shape
         .nodes
         .iter()
         .map(|node| {
             let signal_wait = match &node.kind {
-                GraphNodeKind::SignalWait(spec) => Some(InitialSignalWait {
+                GraphNodeKind::SignalWait(spec) => Some(StepSignalWait {
                     signal_name_id: *reg.signal_ids_by_name.get(&spec.signal_name).ok_or_else(
                         || {
                             BrokerError::HistoryReadContract(format!(
@@ -5268,102 +5234,27 @@ fn initial_step_rows(
                 | GraphNodeKind::Sleep(_)
                 | GraphNodeKind::Join => None,
             };
-            Ok(InitialStepRow {
+            let step = StepRow {
                 step_seq: node.step_seq,
                 kind: node.kind.step_kind_code(),
+                state: WorkflowStepState::Pending as i16,
+                task_run_id: None,
+                child_workflow_run_id: None,
+                due_at: None,
+                started_at: None,
+                ended_at: None,
+                ended_rank: None,
+                input_rank_bound: None,
                 remaining_dependencies: i16::try_from(node.dependencies.len()).unwrap_or(i16::MAX),
+                succeeded_dependencies: 0,
+                failed_dependencies: 0,
                 static_input: static_inputs_by_seq.get(&node.step_seq).cloned(),
                 signal_wait,
-            })
+                dirty: false,
+            };
+            Ok((node.step_seq, step))
         })
         .collect()
-}
-
-/// The insert of the initial step rows of a graph build into `steps_leaf`:
-/// one row per element of the arrays `$3` to `$8`.
-fn initial_steps_insert_sql(steps_leaf: &str) -> String {
-    format!(
-        "INSERT INTO {steps_leaf} ( \
-             workflow_run_id, task_run_id, child_workflow_run_id, input_digest, \
-             target_workflow_run_id, due_at, started_at, ended_at, \
-             inline_attempt_claimed_at, inline_attempt_began_at, inline_attempt_claim_generation, \
-             step_seq, ended_rank, input_rank_bound, segment, remaining_members, \
-             remaining_dependencies, succeeded_dependencies, failed_dependencies, \
-             kind, state, retention_class_id, static_input, signal_name_ids, \
-             wait_member_step_seqs, hook_target_ids, change_target_ids, change_fact_kinds, \
-             change_value_name_ids, signal_match_key_digests \
-         ) \
-         SELECT \
-             $1, NULL, NULL, NULL, \
-             NULL, NULL, NULL, NULL, \
-             NULL, NULL, NULL, \
-             u.step_seq, NULL, NULL, NULL, NULL, \
-             u.remaining_dependencies, 0::smallint, 0::smallint, \
-             u.kind, 1::smallint, $2, u.static_input, \
-             CASE WHEN u.signal_name_id IS NULL THEN NULL ELSE ARRAY[u.signal_name_id] END, \
-             NULL, NULL, NULL, NULL, \
-             NULL, CASE WHEN u.match_key_digest IS NULL THEN NULL ELSE ARRAY[u.match_key_digest] END \
-         FROM unnest($3::int4[], $4::int2[], $5::int2[], $6::bytea[], $7::int4[], $8::uuid[]) \
-             AS u(step_seq, kind, remaining_dependencies, static_input, signal_name_id, match_key_digest) \
-         ORDER BY u.step_seq"
-    )
-}
-
-/// Inserts the initial row of every node of a graph build into the run's
-/// steps leaf, in one statement. The build runs once per run under its row
-/// lock (`build_stage` 2 to 1 in the same transaction), so no row of the run
-/// exists before: a row that does fails the statement.
-async fn insert_initial_step_rows_in(
-    tx: &mut Transaction<'_>,
-    log: StatementLog,
-    steps_leaf: &str,
-    begun: &BegunWakeUp,
-    rows: &[InitialStepRow],
-    deadline: WorkDeadline,
-) -> Result<(), BrokerError> {
-    let sql = initial_steps_insert_sql(steps_leaf);
-    let step_seqs: Vec<i32> = rows.iter().map(|row| row.step_seq).collect();
-    let kinds: Vec<i16> = rows.iter().map(|row| row.kind).collect();
-    let remaining: Vec<i16> = rows.iter().map(|row| row.remaining_dependencies).collect();
-    let static_inputs: Vec<Option<&[u8]>> =
-        rows.iter().map(|row| row.static_input.as_deref()).collect();
-    let signal_name_ids: Vec<Option<i32>> = rows
-        .iter()
-        .map(|row| row.signal_wait.map(|wait| wait.signal_name_id))
-        .collect();
-    let match_key_digests: Vec<Option<Uuid>> = rows
-        .iter()
-        .map(|row| row.signal_wait.and_then(|wait| wait.match_key_digest))
-        .collect();
-    execute_unnamed_in(
-        tx,
-        log,
-        "graph_steps_insert_initial_steps",
-        &sql,
-        &[
-            ParameterType::Uuid,
-            ParameterType::Int2,
-            ParameterType::Int4Array,
-            ParameterType::Int2Array,
-            ParameterType::Int2Array,
-            ParameterType::ByteaArray,
-            ParameterType::Int4Array,
-            ParameterType::UuidArray,
-        ],
-        &[
-            &begun.workflow_run_id,
-            &begun.retention_class_id,
-            &step_seqs,
-            &kinds,
-            &remaining,
-            &static_inputs,
-            &signal_name_ids,
-            &match_key_digests,
-        ],
-        deadline,
-    )
-    .await?;
-    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -5381,12 +5272,16 @@ async fn insert_step_outcome_in(
     envelope: Option<&[u8]>,
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
+    // No outcome of the step can exist: a step's outcome is written once, by
+    // the transaction that ends the step (the end of its task run for a step
+    // that has one, this function for any other), and every caller ends a
+    // step that has not ended, under the run row lock and the workflow run
+    // lock.
     let sql = format!(
         "INSERT INTO {outcomes_leaf} ( \
              workflow_run_id, recorded_at, signal_seq, step_seq, \
              error_code_id, outcome_kind, retention_class_id, envelope \
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
-         ON CONFLICT (workflow_run_id, step_seq, retention_class_id) DO NOTHING"
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)"
     );
     execute_unnamed_in(
         tx,
@@ -6110,13 +6005,9 @@ async fn try_match_graph_signal_in(
         .find(|s| {
             s.kind == 6
                 && s.state == 3
-                && s.signal_name_ids
-                    .as_deref()
-                    .is_some_and(|ids| ids.first() == Some(&sig_name_id))
-                && s.signal_match_key_digests
-                    .as_deref()
-                    .and_then(|keys| keys.first().copied().flatten())
-                    == match_key
+                && s.signal_wait.is_some_and(|wait| {
+                    wait.signal_name_id == sig_name_id && wait.match_key_digest == match_key
+                })
                 && s.due_at.is_none_or(|d| arrived_at < d)
         })
         .map(|s| s.step_seq);
@@ -6472,3 +6363,6 @@ mod step_flush;
 
 #[cfg(test)]
 mod set_writes_tests;
+
+#[cfg(test)]
+mod signal_wait_tests;

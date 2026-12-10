@@ -1,18 +1,23 @@
-//! The flush at the end of a graph slice: the rows of the steps that the
-//! slice changed, the ready step rows, and the run's step counters. The flush
-//! runs at most four statements, whatever the number of changed steps.
+//! The flush at the end of a graph wake-up: the rows of its steps, the ready
+//! step rows, and the run's step counters. The flush runs at most four
+//! statements, whatever the number of steps.
 //!
-//! The changed steps are written by one `UPDATE` of the run's steps leaf: an
-//! index probe of the leaf's primary key for each changed step (a `LATERAL`
-//! subquery with `OFFSET 0`, which the planner cannot flatten into a join),
-//! then an update of each probed row by its row id (`ctid`). A plain join of
-//! the leaf with the arrays can take a nested loop over the run's rows for
-//! each element (quadratic in the steps) under a generic plan, or a scan of
-//! the whole leaf when the leaf was never analyzed; the probe per element
+//! The build (the run's first wake-up) writes no step row before its flush.
+//! Its flush inserts the row of every step in one statement, each in its
+//! state at the end of the build: a root that the build starts, marks ready or
+//! ends, and a step whose counters the build changes, is written once.
+//!
+//! A slice writes its changed steps with one `UPDATE` of the run's steps
+//! leaf: an index probe of the leaf's primary key for each changed step (a
+//! `LATERAL` subquery with `OFFSET 0`, which the planner cannot flatten into a
+//! join), then an update of each probed row by its row id (`ctid`). A plain
+//! join of the leaf with the arrays can take a nested loop over the run's rows
+//! for each element (quadratic in the steps) under a generic plan, or a scan
+//! of the whole leaf when the leaf was never analyzed; the probe per element
 //! keeps the work linear in the changed steps under any plan and any
 //! statistics.
 //!
-//! The slice holds the run row lock and the workflow run lock, and every
+//! The wake-up holds the run row lock and the workflow run lock, and every
 //! writer of a graph run's step rows takes them first, so no row that the
 //! probe found changes before the update in the same statement.
 
@@ -30,7 +35,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use super::{StepRow, WorkflowRunLeafRow, DELETE_READY_STEPS, UPSERT_READY_STEPS};
+use super::{
+    StepRow, WorkflowRunLeafRow, DELETE_READY_STEPS, INSERT_READY_STEPS, UPSERT_READY_STEPS,
+};
 use crate::broker::core_rows::{
     execute_in, execute_unnamed_in, first_row, query_unnamed_in, RowDecodeError, StatementLog,
 };
@@ -42,9 +49,11 @@ use crate::workflow_engine::wake_up::BegunWakeUp;
 /// The statement name of the update of the changed step rows.
 const CHANGED_STEPS_UPDATE: &str = "graph_steps_flush_changed_steps";
 
+/// The statement name of the insert of every step row of a build.
+pub(super) const BUILT_STEPS_INSERT: &str = "graph_steps_insert_built_steps";
+
 /// The parameter types of the update of the changed step rows: the run, its
-/// retention class, then one array per written column (see
-/// [`ChangedStepColumns`]).
+/// retention class, then one array per column of [`StepStateColumns`].
 const CHANGED_STEPS_UPDATE_TYPES: [ParameterType; 14] = [
     ParameterType::Uuid,
     ParameterType::Int2,
@@ -62,31 +71,75 @@ const CHANGED_STEPS_UPDATE_TYPES: [ParameterType; 14] = [
     ParameterType::Int2Array,
 ];
 
-/// The graph run whose steps a flush writes: its leaves and its identity.
+/// The parameter types of the insert of every step row of a build: those of
+/// the update, then one array per column of [`StepDefinitionColumns`].
+const BUILT_STEPS_INSERT_TYPES: [ParameterType; 18] = [
+    ParameterType::Uuid,
+    ParameterType::Int2,
+    ParameterType::Int4Array,
+    ParameterType::Int2Array,
+    ParameterType::UuidArray,
+    ParameterType::UuidArray,
+    ParameterType::TimestamptzArray,
+    ParameterType::TimestamptzArray,
+    ParameterType::TimestamptzArray,
+    ParameterType::Int4Array,
+    ParameterType::Int4Array,
+    ParameterType::Int2Array,
+    ParameterType::Int2Array,
+    ParameterType::Int2Array,
+    ParameterType::Int2Array,
+    ParameterType::ByteaArray,
+    ParameterType::Int4Array,
+    ParameterType::UuidArray,
+];
+
+/// The run's step rows in its steps leaf when the flush runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StepRowsInLeaf {
+    /// The build: the leaf holds no step row of the run, and the run has no
+    /// ready step row. The flush inserts the row of every step and the ready
+    /// step rows.
+    NoneYet,
+    /// A slice: the leaf holds the row of every step of the run, written by
+    /// the build. The flush updates the rows of the changed steps.
+    EveryStep,
+}
+
+/// The graph run whose steps a flush writes: its leaves, its identity and
+/// the step rows that its steps leaf holds.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct FlushedRun<'a> {
     pub(super) run_leaf: &'a str,
     pub(super) steps_leaf: &'a str,
     pub(super) workflow_run_id: Uuid,
     pub(super) retention_class_id: i16,
+    pub(super) step_rows: StepRowsInLeaf,
 }
 
 impl<'a> FlushedRun<'a> {
-    /// The run of the wake-up `begun`, in its leaves.
-    pub(super) const fn of(run_leaf: &'a str, steps_leaf: &'a str, begun: &BegunWakeUp) -> Self {
+    /// The run of the wake-up `begun`, in its leaves, whose steps leaf holds
+    /// `step_rows`.
+    pub(super) const fn of(
+        run_leaf: &'a str,
+        steps_leaf: &'a str,
+        begun: &BegunWakeUp,
+        step_rows: StepRowsInLeaf,
+    ) -> Self {
         Self {
             run_leaf,
             steps_leaf,
             workflow_run_id: begun.workflow_run_id,
             retention_class_id: begun.retention_class_id,
+            step_rows,
         }
     }
 }
 
-/// The written columns of the changed steps of a slice: one array per
-/// column, an element per step, in step order.
+/// The columns of steps that a wake-up writes as a step moves through its
+/// states: one array per column, an element per step, in step order.
 #[derive(Debug, Default)]
-struct ChangedStepColumns {
+struct StepStateColumns {
     step_seqs: Vec<i32>,
     states: Vec<i16>,
     task_run_ids: Vec<Option<Uuid>>,
@@ -101,11 +154,11 @@ struct ChangedStepColumns {
     failed_dependencies: Vec<i16>,
 }
 
-impl ChangedStepColumns {
-    /// The columns of every step of `steps` that the slice changed. Pure.
-    fn of_changed(steps: &BTreeMap<i32, StepRow>) -> Self {
+impl StepStateColumns {
+    /// The columns of `steps`, in their order. Pure.
+    fn of<'s>(steps: impl Iterator<Item = &'s StepRow>) -> Self {
         let mut columns = Self::default();
-        for step in steps.values().filter(|step| step.dirty) {
+        for step in steps {
             columns.step_seqs.push(step.step_seq);
             columns.states.push(step.state);
             columns.task_run_ids.push(step.task_run_id);
@@ -128,7 +181,12 @@ impl ChangedStepColumns {
         columns
     }
 
-    /// The changed steps that are not ready: their ready step rows go. Pure.
+    /// The columns of every step of `steps` that the slice changed. Pure.
+    fn of_changed(steps: &BTreeMap<i32, StepRow>) -> Self {
+        Self::of(steps.values().filter(|step| step.dirty))
+    }
+
+    /// The steps that are not ready: their ready step rows go. Pure.
     fn not_ready_step_seqs(&self) -> Vec<i32> {
         let ready = WorkflowStepState::Ready as i16;
         self.step_seqs
@@ -138,6 +196,119 @@ impl ChangedStepColumns {
             .map(|(step_seq, _)| *step_seq)
             .collect()
     }
+}
+
+/// The columns that the build fixes for each step from its node, which no
+/// wake-up changes: the kind, the static input and the signal it waits for;
+/// one array per column, an element per step, in step order.
+#[derive(Debug, Default)]
+struct StepDefinitionColumns<'s> {
+    kinds: Vec<i16>,
+    static_inputs: Vec<Option<&'s [u8]>>,
+    signal_name_ids: Vec<Option<i32>>,
+    match_key_digests: Vec<Option<Uuid>>,
+}
+
+impl<'s> StepDefinitionColumns<'s> {
+    /// The columns of every step of `steps`, in step order. Pure.
+    fn of_every(steps: &'s BTreeMap<i32, StepRow>) -> Self {
+        let mut columns = Self::default();
+        for step in steps.values() {
+            columns.kinds.push(step.kind);
+            columns.static_inputs.push(step.static_input.as_deref());
+            columns
+                .signal_name_ids
+                .push(step.signal_wait.map(|wait| wait.signal_name_id));
+            columns
+                .match_key_digests
+                .push(step.signal_wait.and_then(|wait| wait.match_key_digest));
+        }
+        columns
+    }
+}
+
+/// The insert of the rows of every step of one run into `steps_leaf`: one
+/// row per element of the arrays `$3` to `$18`, in step order. A graph step
+/// has no durable column: those are NULL.
+fn built_steps_insert_sql(steps_leaf: &str) -> String {
+    format!(
+        "INSERT INTO {steps_leaf} ( \
+             workflow_run_id, task_run_id, child_workflow_run_id, input_digest, \
+             target_workflow_run_id, due_at, started_at, ended_at, \
+             inline_attempt_claimed_at, inline_attempt_began_at, inline_attempt_claim_generation, \
+             step_seq, ended_rank, input_rank_bound, segment, remaining_members, \
+             remaining_dependencies, succeeded_dependencies, failed_dependencies, \
+             kind, state, retention_class_id, static_input, signal_name_ids, \
+             wait_member_step_seqs, hook_target_ids, change_target_ids, change_fact_kinds, \
+             change_value_name_ids, signal_match_key_digests \
+         ) \
+         SELECT \
+             $1, u.task_run_id, u.child_workflow_run_id, NULL, \
+             NULL, u.due_at, u.started_at, u.ended_at, \
+             NULL, NULL, NULL, \
+             u.step_seq, u.ended_rank, u.input_rank_bound, NULL, NULL, \
+             u.remaining_dependencies, u.succeeded_dependencies, u.failed_dependencies, \
+             u.kind, u.state, $2, u.static_input, \
+             CASE WHEN u.signal_name_id IS NULL THEN NULL ELSE ARRAY[u.signal_name_id] END, \
+             NULL, NULL, NULL, NULL, \
+             NULL, CASE WHEN u.match_key_digest IS NULL THEN NULL ELSE ARRAY[u.match_key_digest] END \
+         FROM unnest($3::int4[], $4::int2[], $5::uuid[], $6::uuid[], $7::timestamptz[], \
+                     $8::timestamptz[], $9::timestamptz[], $10::int4[], $11::int4[], \
+                     $12::int2[], $13::int2[], $14::int2[], $15::int2[], $16::bytea[], \
+                     $17::int4[], $18::uuid[]) \
+              AS u(step_seq, state, task_run_id, child_workflow_run_id, due_at, \
+                   started_at, ended_at, ended_rank, input_rank_bound, \
+                   remaining_dependencies, succeeded_dependencies, failed_dependencies, \
+                   kind, static_input, signal_name_id, match_key_digest) \
+         ORDER BY u.step_seq"
+    )
+}
+
+/// Inserts the row of every step of `steps` into `run`'s steps leaf, in one
+/// statement.
+///
+/// Errors: the statement failed (a row of the run already in the leaf fails
+/// it on the primary key); the transaction is aborted then.
+async fn insert_every_step_row_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    run: FlushedRun<'_>,
+    steps: &BTreeMap<i32, StepRow>,
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    let state = StepStateColumns::of(steps.values());
+    let definition = StepDefinitionColumns::of_every(steps);
+    let sql = built_steps_insert_sql(run.steps_leaf);
+    execute_unnamed_in(
+        tx,
+        log,
+        BUILT_STEPS_INSERT,
+        &sql,
+        &BUILT_STEPS_INSERT_TYPES,
+        &[
+            &run.workflow_run_id,
+            &run.retention_class_id,
+            &state.step_seqs,
+            &state.states,
+            &state.task_run_ids,
+            &state.child_workflow_run_ids,
+            &state.due_ats,
+            &state.started_ats,
+            &state.ended_ats,
+            &state.ended_ranks,
+            &state.input_rank_bounds,
+            &state.remaining_dependencies,
+            &state.succeeded_dependencies,
+            &state.failed_dependencies,
+            &definition.kinds,
+            &definition.static_inputs,
+            &definition.signal_name_ids,
+            &definition.match_key_digests,
+        ],
+        deadline,
+    )
+    .await?;
+    Ok(())
 }
 
 /// The update of the changed step rows of one run in `steps_leaf`: an index
@@ -189,12 +360,12 @@ pub(super) fn changed_steps_update_sql(steps_leaf: &str) -> String {
 ///
 /// Panics (a defect, with the run and the counts): an updated row count other
 /// than the changed steps. Every changed step has its row: the build inserted
-/// it, or the slice loaded it under the run's locks.
+/// it, and the slice loaded it under the run's locks.
 async fn update_changed_step_rows_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     run: FlushedRun<'_>,
-    changed: &ChangedStepColumns,
+    changed: &StepStateColumns,
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
     let sql = changed_steps_update_sql(run.steps_leaf);
@@ -250,24 +421,49 @@ fn updated_count(row: Option<crate::db::Row>) -> Result<i64, BrokerError> {
     })
 }
 
-/// Writes the slice's changes of `run`: the changed steps of `steps` (then
-/// none is marked changed), the ready step rows (the changed steps that are
-/// not ready lose theirs; every step of `ready_set` has one), and the step
-/// counters of `counters`. Commits nothing.
+/// Writes the build's steps of `run`: the row of every step of `steps`, then
+/// a ready step row for every step of `ready_set`.
+///
+/// Errors: a statement failed (a step row or a ready step row of the run
+/// already written fails it on the primary key); the transaction is aborted
+/// then.
+async fn insert_built_steps_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    run: FlushedRun<'_>,
+    steps: &BTreeMap<i32, StepRow>,
+    ready_set: &BTreeSet<i32>,
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    insert_every_step_row_in(tx, log, run, steps, deadline).await?;
+    if !ready_set.is_empty() {
+        let ready: Vec<i32> = ready_set.iter().copied().collect();
+        let insert = INSERT_READY_STEPS
+            .bind()
+            .value(&run.workflow_run_id)
+            .value(&ready)
+            .finish();
+        let _inserted_rows = execute_in(tx, log, &insert, deadline).await?;
+    }
+    Ok(())
+}
+
+/// Writes the slice's changed steps of `run`: the rows of the changed steps
+/// of `steps`, the ready step rows (the changed steps that are not ready lose
+/// theirs; every step of `ready_set` has one).
 ///
 /// Errors: a statement failed; the transaction is aborted then.
 ///
 /// Panics: see [`update_changed_step_rows_in`].
-pub(super) async fn flush_dirty_steps_and_run_in(
+async fn update_changed_steps_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     run: FlushedRun<'_>,
-    counters: &WorkflowRunLeafRow,
-    steps: &mut BTreeMap<i32, StepRow>,
+    steps: &BTreeMap<i32, StepRow>,
     ready_set: &BTreeSet<i32>,
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
-    let changed = ChangedStepColumns::of_changed(steps);
+    let changed = StepStateColumns::of_changed(steps);
     if !changed.step_seqs.is_empty() {
         update_changed_step_rows_in(tx, log, run, &changed, deadline).await?;
     }
@@ -288,6 +484,43 @@ pub(super) async fn flush_dirty_steps_and_run_in(
             .value(&ready)
             .finish();
         let _inserted_rows = execute_in(tx, log, &upsert, deadline).await?;
+    }
+    Ok(())
+}
+
+/// Writes the wake-up's steps of `run` (by `run.step_rows`: the build inserts
+/// every step row, a slice updates the changed ones; then none is marked
+/// changed), the ready step rows of `ready_set`, and the step counters of
+/// `counters`. Commits nothing.
+///
+/// Errors: a statement failed; the transaction is aborted then.
+///
+/// Panics: see [`update_changed_step_rows_in`].
+pub(super) async fn flush_dirty_steps_and_run_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    run: FlushedRun<'_>,
+    counters: &WorkflowRunLeafRow,
+    steps: &mut BTreeMap<i32, StepRow>,
+    ready_set: &BTreeSet<i32>,
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    // Each write is boxed: a graph wake-up awaits the flush at six places, and
+    // a debug build keeps a stack slot for every awaited future, so the box
+    // keeps each slot to a pointer.
+    match run.step_rows {
+        StepRowsInLeaf::NoneYet => {
+            Box::pin(insert_built_steps_in(
+                tx, log, run, steps, ready_set, deadline,
+            ))
+            .await?;
+        }
+        StepRowsInLeaf::EveryStep => {
+            Box::pin(update_changed_steps_in(
+                tx, log, run, steps, ready_set, deadline,
+            ))
+            .await?;
+        }
     }
     update_run_counters_in(tx, log, run, counters, deadline).await?;
     for step in steps.values_mut() {

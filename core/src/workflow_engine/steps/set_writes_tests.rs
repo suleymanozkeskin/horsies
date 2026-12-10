@@ -1,8 +1,7 @@
 //! The set writes of a graph wake-up:
-//! - the build writes the initial rows of every node in one statement: the
-//!   build's statements do not grow with the nodes that it does not start,
-//!   and each row holds its node's kind, dependency count, static input and
-//!   signal;
+//! - the build writes the rows of every node in one statement: the build's
+//!   statements do not grow with the nodes that it does not start, and each
+//!   row holds its node's kind, dependency count, static input and signal;
 //! - the flush of a slice writes the rows of its changed steps in one
 //!   statement, with an index probe and a fetch by row id per step in a
 //!   generic plan, on a leaf never analyzed and after `ANALYZE`.
@@ -23,7 +22,7 @@ use tokio_postgres::{Client, SimpleQueryMessage};
 use uuid::Uuid;
 
 use super::execute_graph_wake_up;
-use super::step_flush::changed_steps_update_sql;
+use super::step_flush::{changed_steps_update_sql, BUILT_STEPS_INSERT};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::core_pool_for_test_url;
 use crate::broker::workflow_reads::WorkflowStepState;
@@ -33,7 +32,8 @@ use crate::workflow_engine::graph_runtime::{
     GraphTaskNodeSpec, GraphTimerTarget,
 };
 use crate::workflow_engine::port_tests::support::{
-    plain_stored, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
+    plain_stored, GraphTestHarness, HarnessConfig, RunningTestAttempt, TaskHandlerOutcome,
+    WorkflowSpecConfig,
 };
 
 const GRAPH: &str = "wf.set_writes";
@@ -53,7 +53,6 @@ const NARROW_AFTER: i32 = ROOT_TASKS;
 const WIDE_AFTER: i32 = 60;
 /// The match key of the signal wait root.
 const MATCH_KEY: Uuid = Uuid::from_u128(0x5e7_0001);
-const INITIAL_INSERT: &str = "graph_steps_insert_initial_steps";
 
 fn static_input(root: i32) -> Vec<u8> {
     plain_stored(format!("{{\"root\":{root}}}").as_bytes())
@@ -208,7 +207,7 @@ async fn a_graph_build_writes_the_rows_of_every_node_in_one_statement_with_their
         "a build of {WIDE_AFTER} unstarted steps runs the statements of a build of {NARROW_AFTER}"
     );
     assert_eq!(
-        runs_of(&narrow, INITIAL_INSERT),
+        runs_of(&narrow, BUILT_STEPS_INSERT),
         1,
         "one insert writes every node"
     );
@@ -257,14 +256,15 @@ async fn a_graph_build_writes_the_rows_of_every_node_in_one_statement_with_their
 // The flush of the changed steps of a slice
 // ---------------------------------------------------------------------------
 
-/// A graph of [`NARROW_ROOTS`] root tasks.
+/// A graph of one root task and [`NARROW_DEPENDENTS`] steps after it.
 const FLUSH_NARROW: &str = "wf.flush_narrow";
-/// A graph of [`WIDE_ROOTS`] root tasks.
+/// A graph of one root task and [`WIDE_DEPENDENTS`] steps after it.
 const FLUSH_WIDE: &str = "wf.flush_wide";
-const NARROW_ROOTS: i32 = 6;
-const WIDE_ROOTS: i32 = 40;
-/// The start bound of a slice in these tests: the build starts this many
-/// roots and marks the others ready, so each root is a changed step.
+const NARROW_DEPENDENTS: i32 = 6;
+const WIDE_DEPENDENTS: i32 = 40;
+/// The start bound of a slice in these tests: the slice that ends the root
+/// starts this many of its dependents and marks the others ready, so the root
+/// and each dependent is a changed step.
 const STARTS_PER_SLICE: usize = 2;
 const CHANGED_STEPS_UPDATE: &str = "graph_steps_flush_changed_steps";
 /// The step rows of other runs (one each, ids at the database clock) that
@@ -273,21 +273,21 @@ const OTHER_RUN_ROWS: i32 = 20_000;
 const STEP_STATE_READY: i16 = WorkflowStepState::Ready as i16;
 const STEP_STATE_STARTED: i16 = WorkflowStepState::Started as i16;
 
-/// `roots` root tasks; the run ends when every root succeeded.
-fn roots_blueprint(roots: i32) -> GraphBlueprint {
-    let nodes = (0..roots)
-        .map(|root| {
-            GraphNodeSpec::task(
-                root,
-                format!("root{root}"),
-                GraphTaskNodeSpec::new("t.a"),
-                vec![],
-            )
-        })
-        .collect();
-    let end = (0..roots).map(GraphEdge::succeeded).collect();
+/// A root task (step 0) and `dependents` tasks after it (steps 1 to
+/// `dependents`); the run ends when every dependent succeeded.
+fn fan_out_blueprint(dependents: i32) -> GraphBlueprint {
+    let root = GraphNodeSpec::task(0, "root", GraphTaskNodeSpec::new("t.a"), vec![]);
+    let after = (1..=dependents).map(|step| {
+        GraphNodeSpec::task(
+            step,
+            format!("after{step}"),
+            GraphTaskNodeSpec::new("t.a"),
+            vec![GraphEdge::succeeded(0)],
+        )
+    });
+    let end = (1..=dependents).map(GraphEdge::succeeded).collect();
     GraphBlueprint {
-        nodes,
+        nodes: std::iter::once(root).chain(after).collect(),
         end: GraphEndRule::all_of(None, end),
     }
 }
@@ -297,8 +297,10 @@ async fn flush_harness() -> GraphTestHarness {
         .with_workflow(WorkflowSpecConfig::graph(FLUSH_NARROW))
         .with_workflow(WorkflowSpecConfig::graph(FLUSH_WIDE));
     let mut h = GraphTestHarness::new(cfg).await;
-    h.register_builder(FLUSH_NARROW, 1, |_| Ok(roots_blueprint(NARROW_ROOTS)));
-    h.register_builder(FLUSH_WIDE, 1, |_| Ok(roots_blueprint(WIDE_ROOTS)));
+    h.register_builder(FLUSH_NARROW, 1, |_| {
+        Ok(fan_out_blueprint(NARROW_DEPENDENTS))
+    });
+    h.register_builder(FLUSH_WIDE, 1, |_| Ok(fan_out_blueprint(WIDE_DEPENDENTS)));
     h.wake_up_options.max_starts_per_slice = STARTS_PER_SLICE;
     h
 }
@@ -386,20 +388,46 @@ async fn ready_rows(observer: &Client, run: Uuid) -> Vec<i32> {
         .collect()
 }
 
+/// Starts and builds a run of `workflow`, ends its root task, then runs the
+/// slice that takes the root's end with the statement log on; answers the run
+/// and the slice's statement events.
+async fn slice_after_the_root(h: &GraphTestHarness, workflow: &str) -> (Uuid, Vec<CapturedEvent>) {
+    let run = h.start_graph(workflow, 1, b"{}").await;
+    let _build = logged_wake_up(h, workflow).await;
+    let root = begin_the_root_task_of(h, run).await;
+    h.finish_running_attempt(&root, TaskHandlerOutcome::ok_bytes(b"null".to_vec()), None)
+        .await;
+    (run, logged_wake_up(h, workflow).await)
+}
+
+/// Claims and begins queued task attempts until the one of `run`, the only
+/// task that its build started. The attempts of another run's slice (at most
+/// [`STARTS_PER_SLICE`], queued before it) stay begun.
+async fn begin_the_root_task_of(h: &GraphTestHarness, run: Uuid) -> RunningTestAttempt {
+    for _ in 0..=STARTS_PER_SLICE {
+        let attempt = h
+            .claim_and_begin_one_task()
+            .await
+            .expect("a queued task attempt");
+        if attempt.claimed.workflow_run_id == Some(run) {
+            return attempt;
+        }
+    }
+    panic!("the root task of {run} was not claimed after the earlier attempts");
+}
+
 #[tokio::test]
 async fn a_slice_writes_its_changed_steps_in_one_statement_under_generic_plans_on_a_leaf_never_analyzed(
 ) {
     let mut h = flush_harness().await;
     force_generic_plans(&mut h).await;
-    let _narrow_run = h.start_graph(FLUSH_NARROW, 1, b"{}").await;
-    let narrow = logged_wake_up(&h, FLUSH_NARROW).await;
-    let wide_run = h.start_graph(FLUSH_WIDE, 1, b"{}").await;
-    let wide = logged_wake_up(&h, FLUSH_WIDE).await;
+    let (_narrow_run, narrow) = slice_after_the_root(&h, FLUSH_NARROW).await;
+    let (wide_run, wide) = slice_after_the_root(&h, FLUSH_WIDE).await;
     assert_eq!(
         wide.len(),
         narrow.len(),
-        "a slice that changes {WIDE_ROOTS} steps runs the statements of one that changes \
-         {NARROW_ROOTS}"
+        "a slice that changes {WIDE_DEPENDENTS} steps after the root runs the statements of one \
+         that changes {NARROW_DEPENDENTS}"
     );
     let flushes = runs_of(&wide, CHANGED_STEPS_UPDATE);
     assert!(flushes >= 1, "the slice flushes its changed steps");
@@ -424,7 +452,7 @@ async fn a_slice_writes_its_changed_steps_in_one_statement_under_generic_plans_o
             "started step {step}: {facts:?}"
         );
     }
-    let expected_ready = usize::try_from(WIDE_ROOTS).expect("a count") - STARTS_PER_SLICE;
+    let expected_ready = usize::try_from(WIDE_DEPENDENTS).expect("a count") - STARTS_PER_SLICE;
     assert_eq!(ready.len(), expected_ready, "{facts:?}");
     for (step, state, task_run, started_at, rank_bound) in &facts {
         if *state == STEP_STATE_READY {
