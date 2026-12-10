@@ -1834,73 +1834,19 @@ async fn commit_stage2_build_and_dispatch_in(
     run.build_stage = Some(1);
     run.shape_id = Some(shape_id);
 
-    // 6. Insert ALL initial step rows (state = 1 pending, remaining_dependencies = deps.len()).
-    let mut steps: BTreeMap<i32, StepRow> = BTreeMap::new();
-    let mut initial_ready: BTreeSet<i32> = BTreeSet::new();
-
-    for node in &shape.nodes {
-        let rem = i16::try_from(node.dependencies.len()).unwrap_or(i16::MAX);
-        let static_in = static_inputs_by_seq.get(&node.step_seq).cloned();
-        let (sig_ids, sig_match_keys) = match &node.kind {
-            GraphNodeKind::SignalWait(spec) => {
-                let sig_id = *reg
-                    .signal_ids_by_name
-                    .get(&spec.signal_name)
-                    .ok_or_else(|| {
-                        BrokerError::HistoryReadContract(format!(
-                            "signal {:?} missing after registry check",
-                            spec.signal_name
-                        ))
-                    })?;
-                let match_keys = spec.match_key_digest.map(|d| vec![Some(d)]);
-                (Some(vec![sig_id]), match_keys)
-            }
-            _ => (None, None),
-        };
-
-        insert_initial_step_row_in(
-            tx,
-            log,
-            steps_leaf,
-            begun.workflow_run_id,
-            begun.retention_class_id,
-            node.step_seq,
-            node.kind.step_kind_code(),
-            rem,
-            static_in.as_deref(),
-            sig_ids.as_deref(),
-            sig_match_keys.as_deref(),
-            deadline,
-        )
-        .await?;
-
-        if rem == 0 {
-            initial_ready.insert(node.step_seq);
-        }
-
-        steps.insert(
-            node.step_seq,
-            StepRow {
-                step_seq: node.step_seq,
-                kind: node.kind.step_kind_code(),
-                state: 1,
-                task_run_id: None,
-                child_workflow_run_id: None,
-                due_at: None,
-                started_at: None,
-                ended_at: None,
-                ended_rank: None,
-                input_rank_bound: None,
-                remaining_dependencies: rem,
-                succeeded_dependencies: 0,
-                failed_dependencies: 0,
-                static_input: static_in,
-                signal_name_ids: sig_ids,
-                signal_match_key_digests: sig_match_keys,
-                dirty: false,
-            },
-        );
-    }
+    // 6. Insert ALL initial step rows (state = 1 pending, remaining_dependencies = deps.len())
+    //    in one statement.
+    let initial_rows = initial_step_rows(&shape, &reg, &static_inputs_by_seq)?;
+    insert_initial_step_rows_in(tx, log, steps_leaf, begun, &initial_rows, deadline).await?;
+    let mut initial_ready: BTreeSet<i32> = initial_rows
+        .iter()
+        .filter(|row| row.remaining_dependencies == 0)
+        .map(|row| row.step_seq)
+        .collect();
+    let mut steps: BTreeMap<i32, StepRow> = initial_rows
+        .into_iter()
+        .map(|row| (row.step_seq, row.into_step_row()))
+        .collect();
 
     // 7. Run root dispatch + propagation + end evaluation inside the build transaction!
     let mut outcomes: HashMap<i32, StepOutcomeRow> = HashMap::new();
@@ -5262,22 +5208,98 @@ async fn load_all_outcomes_in(
     Ok(map)
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn insert_initial_step_row_in(
-    tx: &mut Transaction<'_>,
-    log: StatementLog,
-    steps_leaf: &str,
-    workflow_run_id: Uuid,
-    retention_class_id: i16,
+/// The signal that a signal wait node waits for, as its initial step row
+/// stores it.
+#[derive(Debug, Clone, Copy)]
+struct InitialSignalWait {
+    signal_name_id: i32,
+    match_key_digest: Option<Uuid>,
+}
+
+/// The initial row of one node of a graph build: state 1, the node's kind,
+/// its dependency count, its static input and the signal it waits for.
+#[derive(Debug, Clone)]
+struct InitialStepRow {
     step_seq: i32,
     kind: i16,
     remaining_dependencies: i16,
-    static_input: Option<&[u8]>,
-    signal_name_ids: Option<&[i32]>,
-    signal_match_key_digests: Option<&[Option<Uuid>]>,
-    deadline: WorkDeadline,
-) -> Result<(), BrokerError> {
-    let sql = format!(
+    static_input: Option<Vec<u8>>,
+    signal_wait: Option<InitialSignalWait>,
+}
+
+impl InitialStepRow {
+    /// The in-memory step of this row as the build writes it.
+    fn into_step_row(self) -> StepRow {
+        StepRow {
+            step_seq: self.step_seq,
+            kind: self.kind,
+            state: 1,
+            task_run_id: None,
+            child_workflow_run_id: None,
+            due_at: None,
+            started_at: None,
+            ended_at: None,
+            ended_rank: None,
+            input_rank_bound: None,
+            remaining_dependencies: self.remaining_dependencies,
+            succeeded_dependencies: 0,
+            failed_dependencies: 0,
+            static_input: self.static_input,
+            signal_name_ids: self.signal_wait.map(|wait| vec![wait.signal_name_id]),
+            signal_match_key_digests: self
+                .signal_wait
+                .and_then(|wait| wait.match_key_digest)
+                .map(|digest| vec![Some(digest)]),
+            dirty: false,
+        }
+    }
+}
+
+/// The initial rows of every node of `shape`, in the shape's order. Pure.
+///
+/// Errors: a signal wait node whose signal `reg` does not hold (the registry
+/// check of the build refuses such a graph first).
+fn initial_step_rows(
+    shape: &DecodedGraphShape,
+    reg: &RegistryLookup,
+    static_inputs_by_seq: &HashMap<i32, Vec<u8>>,
+) -> Result<Vec<InitialStepRow>, BrokerError> {
+    shape
+        .nodes
+        .iter()
+        .map(|node| {
+            let signal_wait = match &node.kind {
+                GraphNodeKind::SignalWait(spec) => Some(InitialSignalWait {
+                    signal_name_id: *reg.signal_ids_by_name.get(&spec.signal_name).ok_or_else(
+                        || {
+                            BrokerError::HistoryReadContract(format!(
+                                "signal {:?} missing after registry check",
+                                spec.signal_name
+                            ))
+                        },
+                    )?,
+                    match_key_digest: spec.match_key_digest,
+                }),
+                GraphNodeKind::Task(_)
+                | GraphNodeKind::ChildWorkflow(_)
+                | GraphNodeKind::Sleep(_)
+                | GraphNodeKind::Join => None,
+            };
+            Ok(InitialStepRow {
+                step_seq: node.step_seq,
+                kind: node.kind.step_kind_code(),
+                remaining_dependencies: i16::try_from(node.dependencies.len()).unwrap_or(i16::MAX),
+                static_input: static_inputs_by_seq.get(&node.step_seq).cloned(),
+                signal_wait,
+            })
+        })
+        .collect()
+}
+
+/// The insert of the initial step rows of a graph build into `steps_leaf`:
+/// one row per element of the arrays `$3` to `$8`.
+fn initial_steps_insert_sql(steps_leaf: &str) -> String {
+    format!(
         "INSERT INTO {steps_leaf} ( \
              workflow_run_id, task_run_id, child_workflow_run_id, input_digest, \
              target_workflow_run_id, due_at, started_at, ended_at, \
@@ -5287,42 +5309,73 @@ async fn insert_initial_step_row_in(
              kind, state, retention_class_id, static_input, signal_name_ids, \
              wait_member_step_seqs, hook_target_ids, change_target_ids, change_fact_kinds, \
              change_value_name_ids, signal_match_key_digests \
-         ) VALUES ( \
+         ) \
+         SELECT \
              $1, NULL, NULL, NULL, \
              NULL, NULL, NULL, NULL, \
              NULL, NULL, NULL, \
-             $2, NULL, NULL, NULL, NULL, \
-             $3, 0::smallint, 0::smallint, \
-             $4, 1::smallint, $5, $6, $7, \
+             u.step_seq, NULL, NULL, NULL, NULL, \
+             u.remaining_dependencies, 0::smallint, 0::smallint, \
+             u.kind, 1::smallint, $2, u.static_input, \
+             CASE WHEN u.signal_name_id IS NULL THEN NULL ELSE ARRAY[u.signal_name_id] END, \
              NULL, NULL, NULL, NULL, \
-             NULL, $8 \
-         ) \
-         ON CONFLICT (workflow_run_id, step_seq, retention_class_id) DO NOTHING"
-    );
+             NULL, CASE WHEN u.match_key_digest IS NULL THEN NULL ELSE ARRAY[u.match_key_digest] END \
+         FROM unnest($3::int4[], $4::int2[], $5::int2[], $6::bytea[], $7::int4[], $8::uuid[]) \
+             AS u(step_seq, kind, remaining_dependencies, static_input, signal_name_id, match_key_digest) \
+         ORDER BY u.step_seq"
+    )
+}
+
+/// Inserts the initial row of every node of a graph build into the run's
+/// steps leaf, in one statement. The build runs once per run under its row
+/// lock (`build_stage` 2 to 1 in the same transaction), so no row of the run
+/// exists before: a row that does fails the statement.
+async fn insert_initial_step_rows_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    steps_leaf: &str,
+    begun: &BegunWakeUp,
+    rows: &[InitialStepRow],
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    let sql = initial_steps_insert_sql(steps_leaf);
+    let step_seqs: Vec<i32> = rows.iter().map(|row| row.step_seq).collect();
+    let kinds: Vec<i16> = rows.iter().map(|row| row.kind).collect();
+    let remaining: Vec<i16> = rows.iter().map(|row| row.remaining_dependencies).collect();
+    let static_inputs: Vec<Option<&[u8]>> =
+        rows.iter().map(|row| row.static_input.as_deref()).collect();
+    let signal_name_ids: Vec<Option<i32>> = rows
+        .iter()
+        .map(|row| row.signal_wait.map(|wait| wait.signal_name_id))
+        .collect();
+    let match_key_digests: Vec<Option<Uuid>> = rows
+        .iter()
+        .map(|row| row.signal_wait.and_then(|wait| wait.match_key_digest))
+        .collect();
     execute_unnamed_in(
         tx,
         log,
-        "graph_steps_insert_initial_step",
+        "graph_steps_insert_initial_steps",
         &sql,
         &[
             ParameterType::Uuid,
-            ParameterType::Int4,
             ParameterType::Int2,
-            ParameterType::Int2,
-            ParameterType::Int2,
-            ParameterType::Bytea,
+            ParameterType::Int4Array,
+            ParameterType::Int2Array,
+            ParameterType::Int2Array,
+            ParameterType::ByteaArray,
             ParameterType::Int4Array,
             ParameterType::UuidArray,
         ],
         &[
-            &workflow_run_id,
-            &step_seq,
-            &remaining_dependencies,
-            &kind,
-            &retention_class_id,
-            &static_input,
+            &begun.workflow_run_id,
+            &begun.retention_class_id,
+            &step_seqs,
+            &kinds,
+            &remaining,
+            &static_inputs,
             &signal_name_ids,
-            &signal_match_key_digests,
+            &match_key_digests,
         ],
         deadline,
     )
@@ -6573,3 +6626,6 @@ pub(crate) fn evaluate_join_counters(
 ) -> bool {
     succeeded_deps >= rule.needed(edges.len()) && remaining_deps <= edges.len()
 }
+
+#[cfg(test)]
+mod set_writes_tests;

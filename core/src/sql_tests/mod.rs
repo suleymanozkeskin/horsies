@@ -8,6 +8,9 @@
 //!   row unless the test applies one.
 //! - The `v57` module runs the 11 baseline schema verification suites directly
 //!   against `0001_schema.sql` and `0002_compact_checks.sql`.
+//! - The `workflow_measures` module measures the work of the workflow write
+//!   paths (WAL, SQL time, lock entries, statements and their generic plans);
+//!   its tests are ignored and run one at a time on a quiet server.
 
 mod harness;
 mod installation_sql;
@@ -18,3 +21,4 @@ mod retry_count_rule;
 mod send_in_sql;
 mod terminalization_functions;
 mod v57;
+mod workflow_measures;
