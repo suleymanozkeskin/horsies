@@ -94,8 +94,9 @@ fn schedule_cursors_round_trip_and_reject_cross_list_cursors() {
             .and_hms_opt(12, 30, 0)
             .unwrap()
             .and_utc(),
-        entry_kind: 0,
-        run_id: mint_task_id().unwrap(),
+        entry: FireCursorEntry::FiredRun(FiredRun::Task {
+            task_run_id: mint_task_id().unwrap(),
+        }),
     };
     let fires_text = fires_cursor.to_text().unwrap();
     assert!(fires_text.starts_with("pc_"));
@@ -1426,7 +1427,7 @@ async fn all_five_refused_fire_causes_feed_events_and_list_fires_pagination() {
         if pair[0].fire_time == pair[1].fire_time {
             assert!(matches!(
                 pair[0].kind,
-                ScheduleFireEntryKind::FiredRun { .. }
+                ScheduleFireEntryKind::FiredTaskRun { .. }
             ));
             assert!(matches!(
                 pair[1].kind,
@@ -1438,7 +1439,8 @@ async fn all_five_refused_fire_causes_feed_events_and_list_fires_pagination() {
         .iter()
         .filter_map(|e| match &e.kind {
             ScheduleFireEntryKind::Refused { cause, .. } => Some(*cause),
-            ScheduleFireEntryKind::FiredRun { .. } => None,
+            ScheduleFireEntryKind::FiredTaskRun { .. }
+            | ScheduleFireEntryKind::FiredWorkflowRun { .. } => None,
         })
         .collect();
     for expected in ScheduleRefusalCause::ALL {

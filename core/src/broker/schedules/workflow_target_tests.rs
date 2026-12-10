@@ -1,8 +1,8 @@
 //! Live PostgreSQL tests of the schedules whose target is a workflow: one
 //! root run per fire time with origin 2 and its fire facts, the stored input
 //! decoded under the schedule's synthetic root by the durable frontier, the
-//! graph build and the read, the manual fire and its repeat, and the refused
-//! fire time that another run holds.
+//! graph build and the read, the manual fire and its repeat, the refused
+//! fire time that another run holds, and the fire list of a workflow target.
 
 #![deny(
     clippy::too_many_lines,
@@ -19,7 +19,7 @@ use std::time::Duration;
 use super::*;
 use crate::broker::registries::WorkflowForm;
 use crate::broker::workflow_reads::{read_workflow_run_input, WorkflowReadOutcome};
-use crate::catalog::WorkflowOrigin;
+use crate::catalog::{RunEndKind, WorkflowOrigin, WorkflowRunStateCode};
 use crate::core::config::IntervalSchedule;
 use crate::core::history::identity::uuid7::mint_workflow_id;
 use crate::core::history::reads::DecodedValue;
@@ -399,4 +399,182 @@ async fn a_fire_time_that_another_definitions_run_holds_is_refused_by_both_fires
         .get(0);
     assert_eq!(refusals, 1);
     h.teardown().await;
+}
+
+/// Reads the fire list of `name` page by page through the cursor's text form.
+async fn every_fire_page(
+    h: &GraphTestHarness,
+    name: &str,
+    size: usize,
+) -> Vec<Vec<ScheduleFireEntry>> {
+    let mut pages = Vec::new();
+    let mut request = ScheduleFiresPageRequest::first(name, size).expect("a page size");
+    loop {
+        let page = list_fires(&h.pool, StatementLog::Off, &request)
+            .await
+            .expect("a page");
+        pages.push(page.entries);
+        let Some(cursor) = page.next_cursor else {
+            assert!(!page.has_more);
+            return pages;
+        };
+        let text = cursor.to_text().expect("cursor text");
+        let parsed = ScheduleFiresCursor::parse(&text).expect("cursor");
+        request = ScheduleFiresPageRequest::after(name, parsed, size).expect("a page size");
+    }
+}
+
+#[tokio::test]
+async fn the_fire_list_of_a_workflow_schedule_pages_its_fired_runs_and_its_refused_fire_newest_first(
+) {
+    let h = fixture().await;
+    let (schedule, next_fire_at) = create(&h, "listed.durable", "dur.sched", PLAIN_INPUT).await;
+    make_due(&h, schedule, past_fire_time(next_fire_at)).await;
+    let (scheduled_time, scheduled_run) = the_fired_run(
+        &fire_schedule_slot(&h.pool, StatementLog::Off, None, schedule, 32)
+            .await
+            .expect("fire"),
+    );
+    complete_the_next_wake_up(&h).await;
+    let (manual_run, manual_command) = fire_by_hand(&h, "listed.durable", next_fire_at).await;
+    refuse_the_fire_time_by_another_input(&h, schedule, scheduled_time).await;
+
+    let pages = every_fire_page(&h, "listed.durable", 1).await;
+    assert_eq!(pages.len(), 3, "one entry per page: {pages:?}");
+    let entries: Vec<ScheduleFireEntry> = pages.into_iter().flatten().collect();
+    assert_fired_workflow_run(&entries[0], next_fire_at, manual_run);
+    assert!(matches!(
+        &entries[0].kind,
+        ScheduleFireEntryKind::FiredWorkflowRun {
+            fired_by: FireIssuer::Command { command_id },
+            skipped_before: 0,
+            state: FiredRunState::Open { state_code: WorkflowRunStateCode::Active },
+            ..
+        } if *command_id == manual_command
+    ));
+    assert_fired_workflow_run(&entries[1], scheduled_time, scheduled_run);
+    assert!(matches!(
+        &entries[1].kind,
+        ScheduleFireEntryKind::FiredWorkflowRun {
+            fired_by: FireIssuer::Scheduler,
+            state: FiredRunState::Ended {
+                end_kind: RunEndKind::Completed,
+                ..
+            },
+            ..
+        }
+    ));
+    assert_eq!(entries[2].fire_time, scheduled_time);
+    assert!(matches!(
+        entries[2].kind,
+        ScheduleFireEntryKind::Refused {
+            cause: ScheduleRefusalCause::FireTimeHeldByAnotherRun,
+            ..
+        }
+    ));
+    let whole = every_fire_page(&h, "listed.durable", 10).await;
+    assert_eq!(whole, vec![entries.clone()], "one page holds all three");
+    let window = ScheduleFiresPageRequest::first("listed.durable", 10)
+        .expect("a page size")
+        .with_window(Some(scheduled_time), Some(scheduled_time));
+    let windowed = list_fires(&h.pool, StatementLog::Off, &window)
+        .await
+        .expect("a window page");
+    assert_eq!(windowed.entries, entries[1..].to_vec());
+    h.teardown().await;
+}
+
+/// Runs the next wake-up of `dur.sched` with the code that completes it.
+async fn complete_the_next_wake_up(h: &GraphTestHarness) {
+    let begun = h.begin_next_wake_up_of("dur.sched").await;
+    let options = DurableRunOptions {
+        codec: Arc::new(ContextKeyedCodec),
+        ..DurableRunOptions::default()
+    };
+    let report = run_durable_wake_up(
+        Arc::clone(&h.pool),
+        StatementLog::Off,
+        &begun,
+        &options,
+        reads_its_input,
+    )
+    .await
+    .expect("wake-up");
+    assert!(matches!(
+        report.outcome,
+        DurableTurnOutcome::Completed { .. }
+    ));
+}
+
+/// Fires `fire_time` of schedule `name` by a ‹fire_slot› command: the run
+/// and the command id.
+async fn fire_by_hand(h: &GraphTestHarness, name: &str, fire_time: DateTime<Utc>) -> (Uuid, Uuid) {
+    let manual = FireScheduleNowRequest {
+        name: name.to_owned(),
+        fire_time,
+        command_id: mint_workflow_id().expect("command id"),
+        operator_reason: "fire by hand".to_owned(),
+    };
+    match fire_schedule_now(&h.pool, StatementLog::Off, None, &manual)
+        .await
+        .expect("manual fire")
+    {
+        FireScheduleNowOutcome::Fired {
+            run: FiredRun::Workflow { workflow_run_id },
+            ..
+        } => (workflow_run_id, manual.command_id),
+        other @ (FireScheduleNowOutcome::Fired { .. }
+        | FireScheduleNowOutcome::AlreadyApplied { .. }
+        | FireScheduleNowOutcome::AlreadyFired { .. }) => {
+            panic!("expected a fired workflow run, got {other:?}")
+        }
+    }
+}
+
+/// Changes the schedule's input and fires `fire_time` again: its run holds
+/// the old input's digest, so the fire is refused with cause 5.
+async fn refuse_the_fire_time_by_another_input(
+    h: &GraphTestHarness,
+    schedule: i32,
+    fire_time: DateTime<Utc>,
+) {
+    let update = UpdateDataScheduleRequest {
+        name: "listed.durable".to_owned(),
+        command_id: mint_workflow_id().expect("command id"),
+        operator_reason: "another input".to_owned(),
+        pattern: every_minute(),
+        timezone: "UTC".to_owned(),
+        target: ScheduleTarget::Workflow {
+            workflow_name: "dur.sched".to_owned(),
+        },
+        plain_input: br#"{"n":6}"#.to_vec(),
+        retention_class_id: h.workflow_class_id,
+        catch_up: 1,
+    };
+    let _changed = update_data_schedule(&h.pool, StatementLog::Off, &update, None)
+        .await
+        .expect("change the input");
+    make_due(h, schedule, fire_time).await;
+    let _refused = fire_schedule_slot(&h.pool, StatementLog::Off, None, schedule, 32)
+        .await
+        .expect("fire");
+}
+
+fn assert_fired_workflow_run(entry: &ScheduleFireEntry, fire_time: DateTime<Utc>, run: Uuid) {
+    assert_eq!(entry.fire_time, fire_time);
+    match &entry.kind {
+        ScheduleFireEntryKind::FiredWorkflowRun {
+            workflow_run_id,
+            workflow_name,
+            version,
+            ..
+        } => {
+            assert_eq!(*workflow_run_id, run);
+            assert_eq!((workflow_name.as_str(), *version), ("dur.sched", 1));
+        }
+        other @ (ScheduleFireEntryKind::FiredTaskRun { .. }
+        | ScheduleFireEntryKind::Refused { .. }) => {
+            panic!("expected a fired workflow run, got {other:?}")
+        }
+    }
 }

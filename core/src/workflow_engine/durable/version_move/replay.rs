@@ -6,7 +6,11 @@
 //!   (its first new call, or its end): one transaction under the wake-up's
 //!   fence moves the run (`workflow_version_id` set, the pending move cleared
 //!   by a compare-and-swap on the replayed version) and writes the event
-//!   "version moved"; the frontier goes on with the new code.
+//!   "version moved"; the frontier goes on with the new code. That
+//!   transaction first checks the buffered signals under lock X(R): the
+//!   oldest one whose name the replayed version does not accept (a signal
+//!   that arrived after the move was recorded) refuses the move as a
+//!   difference, and nothing of the replay is written.
 //! - The first difference (a journal mismatch, a changed step input, or the
 //!   code's end before the recorded steps end): the body unwinds with nothing
 //!   of the replay written; one transaction clears the pending move by the
@@ -29,7 +33,10 @@
     clippy::unused_result_ok
 )]
 
-use super::{insert_version_move_event_in, MoveDifference, VersionMoveEvent};
+use super::{
+    insert_version_move_event_in, read_signal_not_accepted_in, BufferedSignals, MoveDifference,
+    VersionMoveEvent,
+};
 use crate::broker::core_rows::{checkout_batch, column, first_row, query_in, roll_back};
 use crate::broker::core_rows::{query_unnamed_in, StatementLog};
 use crate::broker::error::BrokerError;
@@ -256,13 +263,17 @@ impl DurableContext {
     }
 
     /// Moves the run to the replayed version: one transaction under the
-    /// wake-up's fence, the compare-and-swap on the pending version and the
-    /// event "version moved". The frontier then checks its calls against the
-    /// new version.
+    /// wake-up's fence and lock X(R), the check of the buffered signals
+    /// against the replayed version, the compare-and-swap on the pending
+    /// version and the event "version moved". The frontier then checks its
+    /// calls against the new version.
     ///
-    /// Errors: another move committed during the replay
-    /// ([`DurableBodyError::VersionMoveSuperseded`], nothing written); a lost
-    /// fence; a failed statement.
+    /// Errors: a buffered signal whose name the replayed version does not
+    /// accept ([`DurableBodyError::VersionMoveRefused`] with
+    /// [`MoveDifference::BufferedSignalNotAccepted`], nothing written; the
+    /// wake-up's end refuses the move); another move committed during the
+    /// replay ([`DurableBodyError::VersionMoveSuperseded`], nothing written);
+    /// a lost fence; a failed statement.
     async fn commit_version_move(&mut self, pair: VersionPair) -> Result<(), DurableBodyError> {
         let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
         let deadline = self.pool.worker_parent_work_deadline();
@@ -272,6 +283,23 @@ impl DurableContext {
             .await
             .map_err(BrokerError::from)?;
         let _fenced_run = self.lock_and_fence_in_tx(&mut tx, deadline).await?;
+        let buffered = read_signal_not_accepted_in(
+            &mut tx,
+            self.log,
+            &self.leaves.signals_leaf,
+            self.own_location(),
+            pair.to_version_id,
+            deadline,
+        )
+        .await?;
+        match buffered {
+            BufferedSignals::AllAccepted => {}
+            BufferedSignals::NotAccepted { signal_name_id, .. } => {
+                roll_back(tx, deadline).await?;
+                let difference = MoveDifference::BufferedSignalNotAccepted { signal_name_id };
+                return Err(DurableBodyError::VersionMoveRefused(difference));
+            }
+        }
         match self
             .swap_move_in(&mut tx, pair, MoveSwap::Move, deadline)
             .await?

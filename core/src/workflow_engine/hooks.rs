@@ -16,7 +16,8 @@
 //!   key locks in order.
 //! - [`read::read_end_hooks`]: the runs that a subject's hooks started.
 //! - [`resolve::resolve_end_hook_input_in`]: the subject's end that a hook
-//!   run's stored reference names.
+//!   run's stored reference names (a subject that is itself a hook run with
+//!   its own input resolved the same way).
 //! - [`end_cause`]: why that end happened, from the run's ending event or the
 //!   step's task run end.
 //! - [`input_text::end_hook_input_text`]: the input text that a host receives
@@ -76,7 +77,8 @@ pub use read::{read_end_hooks, EndHooksRead, EndHooksReadError, EndHooksSubject}
 pub use reference::{EndHookReference, EndHookReferenceError, END_HOOK_REFERENCE_FORMAT};
 pub use resolve::{
     resolve_end_hook_input, ResolveEndHookInputError, ResolvedEndHookInput, ResolvedEndRequest,
-    ResolvedRunEnd, ResolvedStepEnd, ResolvedStepOutcome, ResolvedStepState, ResolvedStepWork,
+    ResolvedRunEnd, ResolvedRunInput, ResolvedStepEnd, ResolvedStepOutcome, ResolvedStepState,
+    ResolvedStepWork, HOOK_SUBJECT_CHAIN_MAXIMUM,
 };
 pub use target_ids::{
     EndHookDeclarationRefusal, HookTargetCache, HookTargetMaximumReached,

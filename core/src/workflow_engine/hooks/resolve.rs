@@ -9,6 +9,12 @@
 //! value stays in its stored form (its codec root is the tree's root). The
 //! rows exist while the hook run lives: a hook run keeps its tree's range
 //! open. Reads only.
+//!
+//! A run end whose run is itself a hook workflow run stores no input value:
+//! its input is the end that its own reference names, resolved the same way
+//! in the same snapshot, down to a subject whose input is a value. Each such
+//! subject is one level shallower in the same tree, so the chain has at most
+//! [`HOOK_SUBJECT_CHAIN_MAXIMUM`] levels; a longer one is a defect.
 
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
@@ -19,7 +25,8 @@ use crate::broker::core_rows::{
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{AttemptEndedBy, RunEndKind, WorkflowOrigin, WorkflowRunState};
-use crate::core::value_codec::{CodecContext, CodecRole, ValueCodec};
+use crate::core::defaults::WORKFLOW_TREE_DEPTH_MAXIMUM;
+use crate::core::value_codec::{CodecContext, ValueCodec};
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, Row, Transaction, TypedStatement, WorkDeadline,
 };
@@ -43,9 +50,43 @@ pub enum ResolvedEndRequest {
     WindowEndsAt(DateTime<Utc>),
 }
 
-/// The end of a run, as a run hook receives it.
+/// The most hook runs in a chain of run end subjects that are themselves
+/// hook runs: each is one level shallower in the same tree than the hook run
+/// whose subject it is, and a hook run's depth is at least 1, so the tree
+/// depth bound bounds the chain.
+pub const HOOK_SUBJECT_CHAIN_MAXIMUM: usize = WORKFLOW_TREE_DEPTH_MAXIMUM as usize;
+
+/// The input of a run whose end a run hook receives.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ResolvedRunEnd {
+pub enum ResolvedRunInput {
+    /// A stored value and the codec context it is stored under: a scheduled
+    /// run's first segment under its schedule's synthetic root, any other
+    /// input under the tree's root.
+    Value {
+        stored: Vec<u8>,
+        context: CodecContext,
+    },
+    /// The run is itself a hook run: its input is the end that its own
+    /// stored reference names.
+    EndHookInput(Box<ResolvedEndHookInput>),
+}
+
+/// The input of a run end as its row stores it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum StoredRunInput {
+    Value {
+        stored: Vec<u8>,
+        context: CodecContext,
+    },
+    /// A hook run's reference to its own subject.
+    Reference(EndHookReference),
+}
+
+/// The end of a run, as a run hook receives it. `Input` is
+/// [`ResolvedRunInput`]; the resolve reads the row with its stored input
+/// first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedRunEnd<Input = ResolvedRunInput> {
     pub run: WorkflowRunLocation,
     pub root_workflow_run_id: Uuid,
     pub workflow_version_id: i32,
@@ -53,13 +94,8 @@ pub struct ResolvedRunEnd {
     pub workflow_name: String,
     /// The number of the run's version.
     pub workflow_version: i16,
-    /// The run's input, stored form.
-    pub stored_input: Vec<u8>,
-    /// The codec context of `stored_input`: a scheduled run's first segment
-    /// is under its schedule's synthetic root, any other input under the
-    /// tree's root. A subject that is itself a hook run stores a reference,
-    /// which the text decodes under the tree's root.
-    pub input_context: CodecContext,
+    /// The run's input.
+    pub input: Input,
     pub end: RunEndKind,
     /// Why the run ended so: from its ending event.
     pub end_cause: ResolvedEndCause,
@@ -67,6 +103,56 @@ pub struct ResolvedRunEnd {
     pub stored_result_or_error: Option<Vec<u8>>,
     pub ended_at: DateTime<Utc>,
     pub end_request: ResolvedEndRequest,
+}
+
+impl<Input> ResolvedRunEnd<Input> {
+    /// The end with no input, and its input. Pure.
+    fn split_input(self) -> (ResolvedRunEnd<()>, Input) {
+        let Self {
+            run,
+            root_workflow_run_id,
+            workflow_version_id,
+            workflow_name,
+            workflow_version,
+            input,
+            end,
+            end_cause,
+            stored_result_or_error,
+            ended_at,
+            end_request,
+        } = self;
+        let without_input = ResolvedRunEnd {
+            run,
+            root_workflow_run_id,
+            workflow_version_id,
+            workflow_name,
+            workflow_version,
+            input: (),
+            end,
+            end_cause,
+            stored_result_or_error,
+            ended_at,
+            end_request,
+        };
+        (without_input, input)
+    }
+
+    /// The same end with `input` as its input. Pure.
+    fn with_input<Other>(self, input: Other) -> ResolvedRunEnd<Other> {
+        ResolvedRunEnd {
+            run: self.run,
+            root_workflow_run_id: self.root_workflow_run_id,
+            workflow_version_id: self.workflow_version_id,
+            workflow_name: self.workflow_name,
+            workflow_version: self.workflow_version,
+            input,
+            end: self.end,
+            end_cause: self.end_cause,
+            stored_result_or_error: self.stored_result_or_error,
+            ended_at: self.ended_at,
+            end_request: self.end_request,
+        }
+    }
 }
 
 /// The work of a step: a task run or a child workflow run.
@@ -162,13 +248,65 @@ pub async fn resolve_end_hook_input(
     resolved
 }
 
-/// Resolves `reference` in `tx`.
+/// Resolves `reference` in `tx`, with the input of a subject that is itself
+/// a hook run resolved from its own reference (see the module documentation).
+///
+/// Panics (a defect) on a chain of hook run subjects longer than
+/// [`HOOK_SUBJECT_CHAIN_MAXIMUM`]: the depth rule of the hook start stops a
+/// hook run past the tree depth bound.
 pub(crate) async fn resolve_end_hook_input_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     reference: EndHookReference,
     deadline: WorkDeadline,
 ) -> Result<ResolvedEndHookInput, ResolveEndHookInputError> {
+    let mut hook_subjects: Vec<ResolvedRunEnd<()>> = Vec::new();
+    let mut next = reference;
+    let innermost = loop {
+        let end = match resolve_one_end_in(tx, log, next, deadline).await? {
+            OneEnd::Step(step) => break ResolvedEndHookInput::Step(step),
+            OneEnd::Run(end) => end,
+        };
+        let (end, stored_input) = end.split_input();
+        match stored_input {
+            StoredRunInput::Value { stored, context } => {
+                let input = ResolvedRunInput::Value { stored, context };
+                break ResolvedEndHookInput::Run(end.with_input(input));
+            }
+            StoredRunInput::Reference(inner) => {
+                assert!(
+                    hook_subjects.len() < HOOK_SUBJECT_CHAIN_MAXIMUM,
+                    "end hook reference {reference:?}: the chain of run end subjects that \
+                         are hook runs passes {HOOK_SUBJECT_CHAIN_MAXIMUM} levels at {inner:?}, \
+                         deeper than the tree depth bound that the hook start enforces"
+                );
+                next = inner;
+                hook_subjects.push(end);
+            }
+        }
+    };
+    Ok(hook_subjects
+        .into_iter()
+        .rev()
+        .fold(innermost, |inner, end| {
+            let input = ResolvedRunInput::EndHookInput(Box::new(inner));
+            ResolvedEndHookInput::Run(end.with_input(input))
+        }))
+}
+
+/// One end that a reference names, its run input as stored.
+enum OneEnd {
+    Run(ResolvedRunEnd<StoredRunInput>),
+    Step(ResolvedStepEnd),
+}
+
+/// Resolves the one end that `reference` names in `tx`.
+async fn resolve_one_end_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    reference: EndHookReference,
+    deadline: WorkDeadline,
+) -> Result<OneEnd, ResolveEndHookInputError> {
     let not_resolvable = |cause: &str| ResolveEndHookInputError::SubjectNotResolvable {
         reference,
         cause: cause.to_owned(),
@@ -179,12 +317,12 @@ pub(crate) async fn resolve_end_hook_input_in(
     match reference.subject {
         HookSubject::RunEnd => {
             let run = read_run_end_in(tx, log, &leaves, reference.owner, deadline).await?;
-            run.map(ResolvedEndHookInput::Run)
+            run.map(OneEnd::Run)
                 .ok_or_else(|| not_resolvable("the run has no ended row"))
         }
         HookSubject::StepEnd { step_seq } => {
             match read_step_end_in(tx, log, &leaves, reference.owner, step_seq, deadline).await? {
-                StepEndRead::Ended(step) => Ok(ResolvedEndHookInput::Step(step)),
+                StepEndRead::Ended(step) => Ok(OneEnd::Step(step)),
                 StepEndRead::NotResolvable(cause) => Err(not_resolvable(cause)),
             }
         }
@@ -270,7 +408,7 @@ async fn read_run_end_in(
     leaves: &WorkflowRunLeaves,
     run: WorkflowRunLocation,
     deadline: WorkDeadline,
-) -> Result<Option<ResolvedRunEnd>, BrokerError> {
+) -> Result<Option<ResolvedRunEnd<StoredRunInput>>, BrokerError> {
     let sql = format!(
         "SELECT r.root_workflow_run_id, r.workflow_version_id, wf.name AS workflow_name, \
                 wv.version AS workflow_version, r.input, r.state, r.result_or_error, \
@@ -309,11 +447,10 @@ async fn read_run_end_in(
     Ok(Some(ResolvedRunEnd {
         run,
         root_workflow_run_id,
-        input_context: run_input_context(run.workflow_run_id, root_workflow_run_id, &row),
+        input: stored_run_input(run.workflow_run_id, root_workflow_run_id, &row),
         workflow_version_id: get(&row, "workflow_version_id"),
         workflow_name: get(&row, "workflow_name"),
         workflow_version: get(&row, "workflow_version"),
-        stored_input: get(&row, "input"),
         end,
         end_cause: run_end_cause(run.workflow_run_id, end, event),
         stored_result_or_error: get(&row, "result_or_error"),
@@ -325,10 +462,12 @@ async fn read_run_end_in(
     }))
 }
 
-/// The codec context of the stored input of the ended run of `row`. Pure.
+/// The stored input of the ended run of `row`: a value with its codec
+/// context, or the reference of a hook run to its own subject. Pure.
 ///
-/// Panics on an origin outside the run table's CHECK.
-fn run_input_context(run: Uuid, root_workflow_run_id: Uuid, row: &Row) -> CodecContext {
+/// Panics on an origin outside the run table's CHECK, and on a hook run's
+/// input that is no end hook reference (the engine writes it).
+fn stored_run_input(run: Uuid, root_workflow_run_id: Uuid, row: &Row) -> StoredRunInput {
     let origin_code: i16 = get(row, "origin");
     let origin = WorkflowOrigin::from_db_code(origin_code).unwrap_or_else(|| {
         panic!("end hook resolve: run {run} has origin {origin_code}, outside its CHECK")
@@ -341,10 +480,17 @@ fn run_input_context(run: Uuid, root_workflow_run_id: Uuid, row: &Row) -> CodecC
         segment: get(row, "segment"),
         schedule_name: schedule_name.as_deref(),
     };
+    let stored: Vec<u8> = get(row, "input");
     match owner.input_form() {
-        StoredInputForm::Value(context) => context,
+        StoredInputForm::Value(context) => StoredRunInput::Value { stored, context },
         StoredInputForm::SubjectReference => {
-            CodecContext::new(CodecRole::Input, root_workflow_run_id)
+            let reference = EndHookReference::decode(&stored).unwrap_or_else(|cause| {
+                panic!(
+                    "end hook resolve: the stored input of hook run {run} is no end hook \
+                     reference: {cause}"
+                )
+            });
+            StoredRunInput::Reference(reference)
         }
     }
 }

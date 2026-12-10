@@ -26,10 +26,10 @@
 //!   (`AlreadyApplied` / `AlreadyFired`), and content mismatch refusal
 //!   (`FireTimeHeldByAnotherRun`).
 //! - Bounded keyset-paginated listing ([`list_schedules`], [`list_fires`]) capped
-//!   at [`PAGE_MAXIMUM`] (`1,000`) with opaque `pc_...` cursors and leaf-named,
-//!   `SAVEPOINT`-guarded (`42P01`-safe) task fact queries naming both PK columns.
+//!   at [`PAGE_MAXIMUM`] (`1,000`) with opaque `pc_...` cursors; the fire list
+//!   reads the fired task runs and root workflow runs of both run families
+//!   with leaf-named, `SAVEPOINT`-guarded (`42P01`-safe) queries (`fire_list`).
 
-use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::sync::Arc;
@@ -51,14 +51,12 @@ use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
 use crate::broker::registries::RetentionFamily;
 use crate::broker::repeat::{BinaryReader, PageCursorText, TextFormError, TextFormKind};
-use crate::catalog::{DeployCode, InvalidCallCode, RunEndKind, TaskRunStateCode};
+use crate::catalog::{DeployCode, InvalidCallCode};
 use crate::core::config::SchedulePattern;
 use crate::core::defaults::{
     DEFINITION_NAME_MAX_BYTES, LOCK_NS_REGISTRY_ORDER, MAX_CLIENT_CLOCK_SKEW_SECS,
     OPERATOR_REASON_MAXIMUM, PAGE_MAXIMUM, STORED_VALUE_MAXIMUM,
 };
-use crate::core::history::ddl::classes::class_partition_name;
-use crate::core::history::ddl::runtime_names::period_leaf_name;
 use crate::core::history::enqueue::{
     DeclaredRunLimit, PreparedTaskSend, TaskSendDeadline, TaskSendDue,
 };
@@ -66,9 +64,7 @@ use crate::core::history::identity::fingerprint::{
     schedule_codec_root, schedule_task_request_digest, schedule_workflow_request_digest,
 };
 use crate::core::history::identity::uuid7::{is_client_uuid7, try_mint_schedule_fire_id};
-use crate::core::history::periods::boundary_uuid_from_millis;
 use crate::core::history::reads::{validate_page_size, PageRequestError};
-use crate::core::lifecycle::AttemptQueueState;
 use crate::core::task::DeadlineScope;
 use crate::core::value_codec::{
     encode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError,
@@ -85,11 +81,18 @@ use crate::worker::scheduler::calculator::{
 };
 use crate::worker::scheduler::config_digest::config_digest;
 
+mod fire_list;
 mod fire_targets;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod workflow_target_tests;
+
+pub(crate) use fire_list::list_fires;
+pub use fire_list::{
+    FireCursorEntry, FireIssuer, FiredRunState, ScheduleFireEntry, ScheduleFireEntryKind,
+    ScheduleFiresCursor, ScheduleFiresPage, ScheduleFiresPageRequest,
+};
 
 // ---------------------------------------------------------------------------
 // Schema codes and constants
@@ -154,10 +157,6 @@ pub const MAX_SCHEDULE_FIRE_BATCH: usize = 100;
 
 const SCHEDULE_CURSOR_VERSION: u8 = 1;
 const SCHEDULE_LIST_CURSOR_LIST_TAG: u8 = 2;
-const SCHEDULE_FIRES_CURSOR_LIST_TAG: u8 = 3;
-
-const FIRE_ENTRY_KIND_FIRED: u8 = 0;
-const FIRE_ENTRY_KIND_REFUSED: u8 = 1;
 
 /// The layout of a fire_slot answer detail: the version, the kind of the run
 /// (1 a task run, 2 a workflow run), its 16 id bytes and its 2 class bytes.
@@ -755,185 +754,6 @@ pub enum FireScheduleNowOutcome {
         fire_time: DateTime<Utc>,
         run: FiredRun,
     },
-}
-
-/// Keyset pagination cursor for [`list_fires`], encoded as `pc_...`.
-///
-/// Ordered descending by `fire_time DESC`, then `entry_kind ASC` (`0` = fired run,
-/// `1` = refused fire), then `run_id DESC`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct ScheduleFiresCursor {
-    pub fire_time: DateTime<Utc>,
-    pub entry_kind: u8,
-    pub run_id: Uuid,
-}
-
-impl ScheduleFiresCursor {
-    pub fn to_text(self) -> Result<String, TextFormError> {
-        let mut payload = Vec::with_capacity(2 + 8 + 1 + 16);
-        payload.push(SCHEDULE_CURSOR_VERSION);
-        payload.push(SCHEDULE_FIRES_CURSOR_LIST_TAG);
-        payload.extend_from_slice(&self.fire_time.timestamp_micros().to_be_bytes());
-        payload.push(self.entry_kind);
-        payload.extend_from_slice(self.run_id.as_bytes());
-        PageCursorText(payload).to_text()
-    }
-
-    pub fn parse(text: &str) -> Result<Self, PageRequestError> {
-        let wrapped = PageCursorText::parse(text)?;
-        let mut reader = BinaryReader::new(&wrapped.0, TextFormKind::PageCursor);
-        let version = reader.read_u8()?;
-        if version == 0 {
-            return Err(TextFormError::Malformed {
-                expected: TextFormKind::PageCursor,
-                reason: "schedule fires cursor version must be >= 1",
-            }
-            .into());
-        }
-        if version > SCHEDULE_CURSOR_VERSION {
-            return Err(TextFormError::NewerFormat {
-                expected: TextFormKind::PageCursor,
-                version,
-            }
-            .into());
-        }
-        let list_tag = reader.read_u8()?;
-        if list_tag != SCHEDULE_FIRES_CURSOR_LIST_TAG {
-            return Err(PageRequestError::CursorOfAnotherList);
-        }
-        let fire_time = reader.read_timestamp()?;
-        let entry_kind = reader.read_u8()?;
-        if entry_kind > FIRE_ENTRY_KIND_REFUSED {
-            return Err(TextFormError::Malformed {
-                expected: TextFormKind::PageCursor,
-                reason: "invalid schedule fires cursor entry kind",
-            }
-            .into());
-        }
-        let run_id = reader.read_uuid()?;
-        reader.finish()?;
-        Ok(Self {
-            fire_time,
-            entry_kind,
-            run_id,
-        })
-    }
-}
-
-/// Request for one page of fired runs and refused fires of a schedule
-/// (`size` in `1..=PAGE_MAXIMUM`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ScheduleFiresPageRequest {
-    pub schedule_name: String,
-    pub size: usize,
-    pub from: Option<DateTime<Utc>>,
-    pub to: Option<DateTime<Utc>>,
-    pub after: Option<ScheduleFiresCursor>,
-}
-
-impl ScheduleFiresPageRequest {
-    pub fn first(schedule_name: impl Into<String>, size: usize) -> Result<Self, PageRequestError> {
-        validate_page_size(size)?;
-        Ok(Self {
-            schedule_name: schedule_name.into(),
-            size,
-            from: None,
-            to: None,
-            after: None,
-        })
-    }
-
-    pub fn after(
-        schedule_name: impl Into<String>,
-        cursor: ScheduleFiresCursor,
-        size: usize,
-    ) -> Result<Self, PageRequestError> {
-        validate_page_size(size)?;
-        Ok(Self {
-            schedule_name: schedule_name.into(),
-            size,
-            from: None,
-            to: None,
-            after: Some(cursor),
-        })
-    }
-
-    pub fn with_window(mut self, from: Option<DateTime<Utc>>, to: Option<DateTime<Utc>>) -> Self {
-        self.from = from;
-        self.to = to;
-        self
-    }
-}
-
-/// Discriminated payload of one [`ScheduleFireEntry`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ScheduleFireEntryKind {
-    FiredRun {
-        task_run_id: Uuid,
-        retention_class_id: i16,
-        task_name_id: i32,
-        task_name: String,
-        fired_by: ScheduleFiredBy,
-        fire_command_id: Option<Uuid>,
-        skipped_before: i32,
-        sent_at: DateTime<Utc>,
-        state_code: TaskRunStateCode,
-        end_outcome: Option<RunEndKind>,
-        ended_at: Option<DateTime<Utc>>,
-    },
-    Refused {
-        cause: ScheduleRefusalCause,
-        refused_at: DateTime<Utc>,
-        skipped_before: i32,
-    },
-}
-
-/// One entry in a schedule's merged fire history.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ScheduleFireEntry {
-    pub fire_time: DateTime<Utc>,
-    pub kind: ScheduleFireEntryKind,
-}
-
-impl ScheduleFireEntry {
-    fn sort_key(&self) -> (Reverse<DateTime<Utc>>, u8, Reverse<Uuid>) {
-        match &self.kind {
-            ScheduleFireEntryKind::FiredRun { task_run_id, .. } => (
-                Reverse(self.fire_time),
-                FIRE_ENTRY_KIND_FIRED,
-                Reverse(*task_run_id),
-            ),
-            ScheduleFireEntryKind::Refused { .. } => (
-                Reverse(self.fire_time),
-                FIRE_ENTRY_KIND_REFUSED,
-                Reverse(Uuid::nil()),
-            ),
-        }
-    }
-
-    fn cursor(&self) -> ScheduleFiresCursor {
-        match &self.kind {
-            ScheduleFireEntryKind::FiredRun { task_run_id, .. } => ScheduleFiresCursor {
-                fire_time: self.fire_time,
-                entry_kind: FIRE_ENTRY_KIND_FIRED,
-                run_id: *task_run_id,
-            },
-            ScheduleFireEntryKind::Refused { .. } => ScheduleFiresCursor {
-                fire_time: self.fire_time,
-                entry_kind: FIRE_ENTRY_KIND_REFUSED,
-                run_id: Uuid::nil(),
-            },
-        }
-    }
-}
-
-/// One page of merged fired runs and refused fires returned by [`list_fires`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ScheduleFiresPage {
-    pub schedule_name_id: i32,
-    pub entries: Vec<ScheduleFireEntry>,
-    pub next_cursor: Option<ScheduleFiresCursor>,
-    pub has_more: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -1635,23 +1455,6 @@ static LOAD_FAMILY_RETENTION_CLASSES: TypedStatement = TypedStatement::new(
     &[ParameterType::Int2],
 );
 
-static LOAD_TASK_PERIOD_LEAVES: TypedStatement = TypedStatement::new(
-    "schedules_load_task_period_leaves",
-    "SELECT \
-         p.retention_class_id, \
-         rc.leaf_days, \
-         horsies_uuid_time(p.lower_id) AS lower_at, \
-         p.lower_id, \
-         p.upper_id \
-     FROM horsies_partition_ranges p \
-     JOIN horsies_retention_classes rc ON rc.retention_class_id = p.retention_class_id \
-     WHERE rc.family = 1 \
-       AND rc.kind = 1 \
-       AND p.state IN (1, 2, 5) \
-     ORDER BY p.lower_id DESC, p.retention_class_id DESC",
-    &[],
-);
-
 static INSERT_SCHEDULE_FIRE_REFUSAL_AND_FEED: TypedStatement = TypedStatement::new(
     "schedules_insert_fire_refusal_and_feed",
     "WITH inserted AS ( \
@@ -1724,25 +1527,6 @@ static UPDATE_SCHEDULE_STATE_AFTER_FIRE: TypedStatement = TypedStatement::new(
         ParameterType::Int4,
         ParameterType::Int4,
         ParameterType::Timestamptz,
-    ],
-);
-
-static LIST_SCHEDULE_FIRE_REFUSALS: TypedStatement = TypedStatement::new(
-    "schedules_list_fire_refusals",
-    "SELECT fire_time, refused_at, skipped_before, refusal_cause \
-     FROM horsies_schedule_fire_refusals \
-     WHERE schedule_name_id = $1 \
-       AND ($2::timestamptz IS NULL OR fire_time >= $2) \
-       AND ($3::timestamptz IS NULL OR fire_time <= $3) \
-       AND ($4::timestamptz IS NULL OR fire_time < $4) \
-     ORDER BY fire_time DESC \
-     LIMIT $5",
-    &[
-        ParameterType::Int4,
-        ParameterType::Timestamptz,
-        ParameterType::Timestamptz,
-        ParameterType::Timestamptz,
-        ParameterType::Int8,
     ],
 );
 
@@ -4666,22 +4450,6 @@ async fn fire_schedule_now_in_tx(
     ))
 }
 
-// ---------------------------------------------------------------------------
-// 8. Paginated fire history: list_fires
-// ---------------------------------------------------------------------------
-
-fn timestamp_to_lower_uuid_bound(ts: DateTime<Utc>) -> Uuid {
-    let ms = u64::try_from(ts.timestamp_millis()).unwrap_or(0);
-    boundary_uuid_from_millis(ms)
-}
-
-fn timestamp_to_upper_exclusive_uuid_bound(ts: DateTime<Utc>) -> Uuid {
-    let ms = u64::try_from(ts.timestamp_millis())
-        .unwrap_or(0)
-        .saturating_add(1);
-    boundary_uuid_from_millis(ms)
-}
-
 fn col_unnamed<'a, T: crate::db::FromSql<'a>>(
     row: &'a crate::db::Row,
     statement: &'static str,
@@ -4693,381 +4461,5 @@ fn col_unnamed<'a, T: crate::db::FromSql<'a>>(
             column: column_name,
             cause,
         })
-    })
-}
-
-fn derive_fire_run_state(
-    live_state: Option<i16>,
-    end_outcome: Option<i16>,
-) -> Result<(TaskRunStateCode, Option<RunEndKind>), BrokerError> {
-    if let Some(outcome_code) = end_outcome {
-        let end_kind = RunEndKind::from_db_code(outcome_code).ok_or_else(|| {
-            BrokerError::RowDecode(RowDecodeError::Shape {
-                statement: "schedules_list_fires_leaf",
-                reason: format!("unknown task run end outcome {outcome_code}"),
-            })
-        })?;
-        return Ok((TaskRunStateCode::Ended, Some(end_kind)));
-    }
-    let state_code = match live_state.and_then(AttemptQueueState::from_db_code) {
-        Some(
-            AttemptQueueState::Waiting
-            | AttemptQueueState::WaitsForLimitPlace
-            | AttemptQueueState::ArrivesWhenDue,
-        ) => TaskRunStateCode::Waiting,
-        Some(AttemptQueueState::Claimed) => TaskRunStateCode::Claimed,
-        Some(AttemptQueueState::Begun) => TaskRunStateCode::Running,
-        Some(AttemptQueueState::Parked) => TaskRunStateCode::WaitsForWorkflowRun,
-        Some(AttemptQueueState::StopRequested) => TaskRunStateCode::Cancelling,
-        None => TaskRunStateCode::Waiting,
-    };
-    Ok((state_code, None))
-}
-
-/// Keyset-paginated listing of fired task runs (`origin = 2`) merged with
-/// refused fires (`horsies_schedule_fire_refusals`) for `request.schedule_name`,
-/// ordered newest-first (`fire_time DESC, entry_kind ASC, run_id DESC`).
-///
-/// Works for both live and removed schedules (uses `horsies_schedule_names`).
-/// Executes inside one `REPEATABLE READ` snapshot using leaf-named,
-/// `SAVEPOINT`-guarded (`42P01`-safe) queries on `horsies_task_runs_<leaf>`
-/// and `horsies_task_run_ends_<leaf>` naming both PK columns.
-pub(crate) async fn list_fires(
-    pool: &CorePool,
-    log: StatementLog,
-    request: &ScheduleFiresPageRequest,
-) -> Result<ScheduleFiresPage, ScheduleError> {
-    validate_schedule_name(&request.schedule_name)?;
-    validate_page_size(request.size)?;
-
-    let deadline = pool.caller_work_deadline();
-    let mut conn = checkout_batch(pool, &SCHEDULE_CHECKOUT_TAG, deadline).await?;
-    let mut tx = conn
-        .begin(IsolationLevel::RepeatableRead, deadline)
-        .await
-        .map_err(BrokerError::from)?;
-
-    let res = list_fires_in_tx(&mut tx, log, request, deadline).await;
-    let _ = roll_back(tx, deadline).await;
-    res
-}
-
-async fn list_fires_in_tx(
-    tx: &mut Transaction<'_>,
-    log: StatementLog,
-    request: &ScheduleFiresPageRequest,
-    deadline: WorkDeadline,
-) -> Result<ScheduleFiresPage, ScheduleError> {
-    let name_rows = query_in(
-        tx,
-        log,
-        &LOOKUP_SCHEDULE_NAME
-            .bind()
-            .value(&request.schedule_name)
-            .finish(),
-        deadline,
-    )
-    .await
-    .map_err(BrokerError::from)?;
-    let Some(name_row) = first_row(name_rows) else {
-        return Err(ScheduleError::ScheduleNotRegistered {
-            name: request.schedule_name.clone(),
-        });
-    };
-    let schedule_name_id: i32 =
-        column(&name_row, &LOOKUP_SCHEDULE_NAME, "schedule_name_id").map_err(BrokerError::from)?;
-
-    // Short-circuit empty window.
-    if let (Some(from), Some(to)) = (request.from, request.to) {
-        if from > to {
-            return Ok(ScheduleFiresPage {
-                schedule_name_id,
-                entries: Vec::new(),
-                next_cursor: None,
-                has_more: false,
-            });
-        }
-    }
-
-    let min_id: Option<Uuid> = request.from.map(timestamp_to_lower_uuid_bound);
-    let mut max_id_exclusive: Option<Uuid> =
-        request.to.map(timestamp_to_upper_exclusive_uuid_bound);
-
-    let mut refusal_to_inclusive: Option<DateTime<Utc>> = request.to;
-    let mut refusal_before_exclusive: Option<DateTime<Utc>> = None;
-
-    if let Some(after) = request.after {
-        if after.entry_kind == FIRE_ENTRY_KIND_FIRED {
-            max_id_exclusive = Some(match max_id_exclusive {
-                Some(existing) => existing.min(after.run_id),
-                None => after.run_id,
-            });
-            refusal_to_inclusive = Some(match refusal_to_inclusive {
-                Some(existing) => existing.min(after.fire_time),
-                None => after.fire_time,
-            });
-        } else {
-            let cursor_bound = timestamp_to_lower_uuid_bound(after.fire_time);
-            max_id_exclusive = Some(match max_id_exclusive {
-                Some(existing) => existing.min(cursor_bound),
-                None => cursor_bound,
-            });
-            refusal_before_exclusive = Some(after.fire_time);
-        }
-    }
-
-    let limit_plus_one = (request.size as i64) + 1;
-    let mut merged: Vec<ScheduleFireEntry> = Vec::with_capacity(request.size.saturating_mul(2) + 2);
-
-    // 1. Collect candidate leaf pairs (runs_leaf, ends_leaf, class_id) for family 1.
-    let mut leaves: Vec<(i16, String, String)> = Vec::new();
-    let period_rows = query_in(tx, log, &LOAD_TASK_PERIOD_LEAVES.bind().finish(), deadline)
-        .await
-        .map_err(BrokerError::from)?;
-    for row in &period_rows {
-        let class_id: i16 = column(row, &LOAD_TASK_PERIOD_LEAVES, "retention_class_id")
-            .map_err(BrokerError::from)?;
-        let lower_at: DateTime<Utc> =
-            column(row, &LOAD_TASK_PERIOD_LEAVES, "lower_at").map_err(BrokerError::from)?;
-        let lower_id: Uuid =
-            column(row, &LOAD_TASK_PERIOD_LEAVES, "lower_id").map_err(BrokerError::from)?;
-        let upper_id: Uuid =
-            column(row, &LOAD_TASK_PERIOD_LEAVES, "upper_id").map_err(BrokerError::from)?;
-
-        // Prune period leaves completely outside [min_id, max_id_exclusive).
-        if let Some(min) = min_id {
-            if upper_id <= min {
-                continue;
-            }
-        }
-        if let Some(max_ex) = max_id_exclusive {
-            if lower_id >= max_ex {
-                continue;
-            }
-        }
-
-        let lower_date = lower_at.date_naive();
-        let runs_leaf = period_leaf_name("horsies_task_runs", class_id, lower_date)
-            .map_err(|err| BrokerError::HistoryReadContract(err.to_string()))?
-            .as_str()
-            .to_owned();
-        let ends_leaf = period_leaf_name("horsies_task_run_ends", class_id, lower_date)
-            .map_err(|err| BrokerError::HistoryReadContract(err.to_string()))?
-            .as_str()
-            .to_owned();
-        leaves.push((class_id, runs_leaf, ends_leaf));
-    }
-
-    let classes =
-        load_family_retention_classes_in_tx(tx, log, RetentionFamily::Task, deadline).await?;
-    for &(class_id, meta) in &classes {
-        if matches!(meta, RetentionClassMeta::Forever) {
-            let runs_leaf = class_partition_name("horsies_task_runs", class_id)
-                .map_err(|err| BrokerError::HistoryReadContract(err.to_string()))?
-                .as_str()
-                .to_owned();
-            let ends_leaf = class_partition_name("horsies_task_run_ends", class_id)
-                .map_err(|err| BrokerError::HistoryReadContract(err.to_string()))?
-                .as_str()
-                .to_owned();
-            leaves.push((class_id, runs_leaf, ends_leaf));
-        }
-    }
-
-    // 2. Probe each candidate leaf inside a SAVEPOINT (42P01-safe).
-    let leaf_range_empty = match (min_id, max_id_exclusive) {
-        (Some(min), Some(max_ex)) => min >= max_ex,
-        _ => false,
-    };
-    if !leaf_range_empty {
-        for (class_id, runs_leaf, ends_leaf) in leaves {
-            let sql = format!(
-                "SELECT \
-                     t.id, \
-                     t.retention_class_id, \
-                     t.task_name_id, \
-                     tn.name AS task_name, \
-                     t.fired_by, \
-                     t.fire_command_id, \
-                     t.skipped_before, \
-                     t.sent_at, \
-                     horsies_uuid_time(t.id) AS fire_time, \
-                     q.state AS live_state, \
-                     e.outcome AS end_outcome, \
-                     e.ended_at AS ended_at \
-                 FROM {runs_leaf} t \
-                 JOIN horsies_task_names tn ON tn.task_name_id = t.task_name_id \
-                 LEFT JOIN horsies_attempt_queue q ON q.task_run_id = t.id \
-                 LEFT JOIN {ends_leaf} e \
-                   ON e.task_run_id = t.id \
-                  AND e.retention_class_id = t.retention_class_id \
-                 WHERE t.origin = 2 \
-                   AND t.schedule_name_id = $1 \
-                   AND t.retention_class_id = $2 \
-                   AND ($3::uuid IS NULL OR t.id >= $3) \
-                   AND ($4::uuid IS NULL OR t.id < $4) \
-                 ORDER BY t.id DESC \
-                 LIMIT $5"
-            );
-
-            log.log_script(&SAVEPOINT_LEAF_PROBE);
-            tx.run_script(&SAVEPOINT_LEAF_PROBE, deadline)
-                .await
-                .map_err(BrokerError::from)?;
-
-            let query_res = query_unnamed_in(
-                tx,
-                log,
-                "schedules_list_fires_leaf",
-                &sql,
-                &[
-                    ParameterType::Int4,
-                    ParameterType::Int2,
-                    ParameterType::Uuid,
-                    ParameterType::Uuid,
-                    ParameterType::Int8,
-                ],
-                &[
-                    &schedule_name_id,
-                    &class_id,
-                    &min_id,
-                    &max_id_exclusive,
-                    &limit_plus_one,
-                ],
-                deadline,
-            )
-            .await;
-
-            match query_res {
-                Ok(rows) => {
-                    log.log_script(&RELEASE_SAVEPOINT_LEAF_PROBE);
-                    tx.run_script(&RELEASE_SAVEPOINT_LEAF_PROBE, deadline)
-                        .await
-                        .map_err(BrokerError::from)?;
-
-                    for row in rows {
-                        let task_run_id: Uuid =
-                            col_unnamed(&row, "schedules_list_fires_leaf", "id")?;
-                        let retention_class_id: i16 =
-                            col_unnamed(&row, "schedules_list_fires_leaf", "retention_class_id")?;
-                        let task_name_id: i32 =
-                            col_unnamed(&row, "schedules_list_fires_leaf", "task_name_id")?;
-                        let task_name: String =
-                            col_unnamed(&row, "schedules_list_fires_leaf", "task_name")?;
-                        let fired_by_code: i16 =
-                            col_unnamed(&row, "schedules_list_fires_leaf", "fired_by")?;
-                        let fired_by =
-                            ScheduleFiredBy::from_db_code(fired_by_code).ok_or_else(|| {
-                                BrokerError::RowDecode(RowDecodeError::Shape {
-                                    statement: "schedules_list_fires_leaf",
-                                    reason: format!("unknown fired_by code {fired_by_code}"),
-                                })
-                            })?;
-                        let fire_command_id: Option<Uuid> =
-                            col_unnamed(&row, "schedules_list_fires_leaf", "fire_command_id")?;
-                        let skipped_before: i32 =
-                            col_unnamed(&row, "schedules_list_fires_leaf", "skipped_before")?;
-                        let sent_at: DateTime<Utc> =
-                            col_unnamed(&row, "schedules_list_fires_leaf", "sent_at")?;
-                        let fire_time: DateTime<Utc> =
-                            col_unnamed(&row, "schedules_list_fires_leaf", "fire_time")?;
-                        let live_state: Option<i16> =
-                            col_unnamed(&row, "schedules_list_fires_leaf", "live_state")?;
-                        let end_outcome_raw: Option<i16> =
-                            col_unnamed(&row, "schedules_list_fires_leaf", "end_outcome")?;
-                        let ended_at: Option<DateTime<Utc>> =
-                            col_unnamed(&row, "schedules_list_fires_leaf", "ended_at")?;
-                        let (state_code, end_outcome) =
-                            derive_fire_run_state(live_state, end_outcome_raw)?;
-                        merged.push(ScheduleFireEntry {
-                            fire_time,
-                            kind: ScheduleFireEntryKind::FiredRun {
-                                task_run_id,
-                                retention_class_id,
-                                task_name_id,
-                                task_name,
-                                fired_by,
-                                fire_command_id,
-                                skipped_before,
-                                sent_at,
-                                state_code,
-                                end_outcome,
-                                ended_at,
-                            },
-                        });
-                    }
-                }
-                Err(failure) if is_undefined_table(&failure) => {
-                    log.log_script(&ROLLBACK_SAVEPOINT_LEAF_PROBE);
-                    tx.rollback_to_savepoint(&ROLLBACK_SAVEPOINT_LEAF_PROBE, deadline)
-                        .await
-                        .map_err(BrokerError::from)?;
-                    log.log_script(&RELEASE_SAVEPOINT_LEAF_PROBE);
-                    tx.run_script(&RELEASE_SAVEPOINT_LEAF_PROBE, deadline)
-                        .await
-                        .map_err(BrokerError::from)?;
-                }
-                Err(failure) => return Err(BrokerError::from(failure).into()),
-            }
-        }
-    }
-
-    // 3. Query refused fires from horsies_schedule_fire_refusals.
-    let refusal_rows = query_in(
-        tx,
-        log,
-        &LIST_SCHEDULE_FIRE_REFUSALS
-            .bind()
-            .value(&schedule_name_id)
-            .value(&request.from)
-            .value(&refusal_to_inclusive)
-            .value(&refusal_before_exclusive)
-            .value(&limit_plus_one)
-            .finish(),
-        deadline,
-    )
-    .await
-    .map_err(BrokerError::from)?;
-
-    for row in &refusal_rows {
-        let fire_time: DateTime<Utc> =
-            column(row, &LIST_SCHEDULE_FIRE_REFUSALS, "fire_time").map_err(BrokerError::from)?;
-        let refused_at: DateTime<Utc> =
-            column(row, &LIST_SCHEDULE_FIRE_REFUSALS, "refused_at").map_err(BrokerError::from)?;
-        let skipped_before: i32 = column(row, &LIST_SCHEDULE_FIRE_REFUSALS, "skipped_before")
-            .map_err(BrokerError::from)?;
-        let cause_code: i16 = column(row, &LIST_SCHEDULE_FIRE_REFUSALS, "refusal_cause")
-            .map_err(BrokerError::from)?;
-        let cause = ScheduleRefusalCause::from_db_code(cause_code).ok_or_else(|| {
-            BrokerError::RowDecode(RowDecodeError::Shape {
-                statement: LIST_SCHEDULE_FIRE_REFUSALS.name(),
-                reason: format!("unknown schedule refusal_cause {cause_code}"),
-            })
-        })?;
-        merged.push(ScheduleFireEntry {
-            fire_time,
-            kind: ScheduleFireEntryKind::Refused {
-                cause,
-                refused_at,
-                skipped_before,
-            },
-        });
-    }
-
-    // 4. Sort merged stream by (fire_time DESC, entry_kind ASC, run_id DESC) and paginate.
-    merged.sort_by_key(ScheduleFireEntry::sort_key);
-    let has_more = merged.len() > request.size;
-    merged.truncate(request.size);
-    let next_cursor = if has_more {
-        merged.last().map(ScheduleFireEntry::cursor)
-    } else {
-        None
-    };
-
-    Ok(ScheduleFiresPage {
-        schedule_name_id,
-        entries: merged,
-        next_cursor,
-        has_more,
     })
 }

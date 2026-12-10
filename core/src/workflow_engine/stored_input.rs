@@ -1,14 +1,16 @@
-//! The codec context of the stored `input` of a workflow run.
+//! The codec context of the stored `input` of a workflow run or a task run:
+//! the one rule that every reader of a run's stored input follows.
 //!
 //! A run's stored input is a value that the value codec encoded under one of
 //! two contexts:
-//! - the run's tree (role `INPUT`, the tree's root): every start that a
-//!   client or the engine makes, and the carry that a durable function's new
-//!   segment stores in place of its input;
+//! - the run's tree (role `INPUT`): for a workflow run, the tree's root, for
+//!   every start that a client or the engine makes and for the carry that a
+//!   durable function's new segment stores in place of its input; for a task
+//!   run, its owning workflow run, or the task run itself when it has none;
 //! - the schedule that fired the run (origin 2; role `STORED_SCHEDULE_INPUT`,
 //!   the schedule's synthetic root): the scheduler runs no user code, so it
 //!   stores the definition's input as the schedule's create or registration
-//!   encoded it, until a new segment replaces it.
+//!   encoded it, for a workflow run until a new segment replaces it.
 //!
 //! An end hook run's input is a reference to its subject, not a value: its
 //! readers resolve it to the end hook input text and never decode it.
@@ -26,6 +28,7 @@ use uuid::Uuid;
 
 use crate::catalog::WorkflowOrigin;
 use crate::core::history::identity::fingerprint::schedule_codec_root;
+use crate::core::task::TaskRunOrigin;
 use crate::core::value_codec::{CodecContext, CodecRole};
 
 /// The first segment of a durable function run; a graph run has none.
@@ -84,6 +87,54 @@ impl StoredInputOwner<'_> {
     }
 }
 
+/// The facts of a task run that name the encoder of its stored input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct StoredTaskInputOwner<'a> {
+    pub task_run_id: Uuid,
+    pub origin: TaskRunOrigin,
+    /// The owning workflow run of a step or hook task run (origins 4, 5, 6).
+    pub workflow_run_id: Option<Uuid>,
+    /// The name of the schedule that fired the task run (origin 2), read by
+    /// its `schedule_name_id`; no path deletes a schedule name.
+    pub schedule_name: Option<&'a str>,
+}
+
+impl StoredTaskInputOwner<'_> {
+    /// The form of the task run's stored input. Pure.
+    ///
+    /// Panics on a scheduled task run with no schedule name: the task run
+    /// table's CHECK pairs origin 2 with its schedule.
+    pub(crate) fn input_form(&self) -> StoredInputForm {
+        match self.origin {
+            TaskRunOrigin::ScheduleFire => {
+                let Some(name) = self.schedule_name else {
+                    panic!(
+                        "task run {} has origin 2 and no schedule name, outside its CHECK",
+                        self.task_run_id
+                    );
+                };
+                StoredInputForm::Value(CodecContext::new(
+                    CodecRole::StoredScheduleInput,
+                    schedule_codec_root(name),
+                ))
+            }
+            TaskRunOrigin::Send
+            | TaskRunOrigin::Rerun
+            | TaskRunOrigin::WorkflowStep
+            | TaskRunOrigin::SentByDurableFunction => {
+                StoredInputForm::Value(CodecContext::new(CodecRole::Input, self.tree_root()))
+            }
+            TaskRunOrigin::StepHook | TaskRunOrigin::RunHook => StoredInputForm::SubjectReference,
+        }
+    }
+
+    /// The codec root of the task run's tree: its owning workflow run, or
+    /// the task run itself when it has none. Pure.
+    pub(crate) fn tree_root(&self) -> Uuid {
+        self.workflow_run_id.unwrap_or(self.task_run_id)
+    }
+}
+
 #[cfg(test)]
 mod pure_tests {
     use super::*;
@@ -136,5 +187,49 @@ mod pure_tests {
             owner(WorkflowOrigin::EndHook, None, None).input_form(),
             StoredInputForm::SubjectReference
         );
+    }
+
+    fn task_owner(
+        origin: TaskRunOrigin,
+        workflow_run_id: Option<Uuid>,
+        name: Option<&str>,
+    ) -> StoredTaskInputOwner<'_> {
+        StoredTaskInputOwner {
+            task_run_id: Uuid::from_u128(3),
+            origin,
+            workflow_run_id,
+            schedule_name: name,
+        }
+    }
+
+    #[test]
+    fn a_scheduled_task_run_decodes_with_the_schedule_root_and_another_with_its_owner_or_itself() {
+        assert_eq!(
+            task_owner(TaskRunOrigin::ScheduleFire, None, Some("nightly")).input_form(),
+            StoredInputForm::Value(CodecContext::new(
+                CodecRole::StoredScheduleInput,
+                schedule_codec_root("nightly"),
+            ))
+        );
+        for origin in [
+            TaskRunOrigin::Send,
+            TaskRunOrigin::Rerun,
+            TaskRunOrigin::SentByDurableFunction,
+        ] {
+            assert_eq!(
+                task_owner(origin, None, None).input_form(),
+                StoredInputForm::Value(CodecContext::new(CodecRole::Input, Uuid::from_u128(3)))
+            );
+        }
+        assert_eq!(
+            task_owner(TaskRunOrigin::WorkflowStep, Some(Uuid::from_u128(4)), None).input_form(),
+            StoredInputForm::Value(CodecContext::new(CodecRole::Input, Uuid::from_u128(4)))
+        );
+        for origin in [TaskRunOrigin::StepHook, TaskRunOrigin::RunHook] {
+            assert_eq!(
+                task_owner(origin, Some(Uuid::from_u128(4)), None).input_form(),
+                StoredInputForm::SubjectReference
+            );
+        }
     }
 }

@@ -1,5 +1,6 @@
 //! Live PostgreSQL tests of the version move: the command and its records and
-//! refusals, the replay that moves the run or refuses the move, the move of a
+//! refusals, the replay that moves the run or refuses the move (also for a
+//! signal that arrived after the move was recorded), the move of a
 //! quarantined run that its unblock replays, the move to ending, and the
 //! recorded move of a durable function.
 
@@ -683,6 +684,79 @@ async fn a_move_to_a_version_that_does_not_accept_a_buffered_signal_is_refused_a
     );
     assert_eq!(versions_of(&h, run).await, (version_of(1), None));
     assert_eq!(count(&h, VERSION_MOVE_COMMAND_ROWS, run).await, 2);
+    h.teardown().await;
+}
+
+/// The id of the signal name `name` of `dur.sg`.
+async fn signal_name_id(h: &GraphTestHarness, name: &str) -> i32 {
+    let client = crate::test_support::connect(h.db.url()).await;
+    client
+        .query_one(
+            "SELECT sn.signal_name_id FROM horsies_signal_names sn \
+             JOIN horsies_workflows w ON w.workflow_id = sn.workflow_id \
+             WHERE w.name = 'dur.sg' AND sn.name = $1",
+            &[&name],
+        )
+        .await
+        .expect("signal name")
+        .get(0)
+}
+
+const BUFFERED_SIGNALS: &str = "SELECT count(*) FROM horsies_workflow_run_signals \
+     WHERE workflow_run_id = $1 AND consumed_by_step_seq IS NULL";
+
+#[tokio::test]
+async fn a_signal_that_arrives_after_a_move_is_recorded_refuses_the_move_when_its_replay_would_commit(
+) {
+    let h = signals_fixture().await;
+    let run = h.start_graph("dur.sg", 1, b"{}").await;
+    let _first = h.durable_turn_of("dur.sg", records_the_time).await;
+    assert!(matches!(
+        move_to(&h, run, 2).await,
+        Ok(CommandAnswer::VersionMoveRecorded { version: 2, .. })
+    ));
+    buffer_signal(&h, run, "reject").await;
+    let reject = signal_name_id(&h, "reject").await;
+
+    let refused = h.durable_turn_of("dur.sg", records_two_times).await;
+    assert_eq!(
+        refused.outcome,
+        DurableTurnOutcome::VersionMoveRefused {
+            difference: MoveDifference::BufferedSignalNotAccepted {
+                signal_name_id: reject
+            },
+            steps_recorded: 0,
+        }
+    );
+    let version_of = |version: i16| h.ids.workflow_versions[&("dur.sg".to_owned(), version)];
+    assert_eq!(versions_of(&h, run).await, (version_of(1), None));
+    let data = [
+        pair_data(version_of(1), version_of(2)),
+        reject.to_be_bytes().to_vec(),
+    ]
+    .concat();
+    assert_eq!(events_of(&h, run, 8).await, vec![(Some(4), None, data)]);
+    assert!(
+        events_of(&h, run, 9).await.is_empty(),
+        "the run never moved"
+    );
+    assert_eq!(
+        count(&h, STEP_ROWS, run).await,
+        1,
+        "nothing of the replay is written"
+    );
+    assert_eq!(
+        count(&h, BUFFERED_SIGNALS, run).await,
+        1,
+        "the signal stays"
+    );
+    let old_code = h.durable_turn_of("dur.sg", records_two_times).await;
+    assert!(matches!(old_code.outcome, DurableTurnOutcome::Yield { .. }));
+    assert_eq!(
+        count(&h, STEP_ROWS, run).await,
+        2,
+        "the run's own code runs"
+    );
     h.teardown().await;
 }
 

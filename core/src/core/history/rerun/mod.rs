@@ -36,4 +36,6 @@ pub use workflow::{
 };
 
 #[cfg(test)]
+mod scheduled_source_tests;
+#[cfg(test)]
 mod tests;

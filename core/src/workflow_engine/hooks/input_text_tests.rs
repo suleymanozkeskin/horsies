@@ -16,8 +16,8 @@ use uuid::Uuid;
 use super::end_cause::{FailCommandIssuer, ResolvedEndCause, ResolvedStepEndCause};
 use super::input_text::{end_hook_input_text, EndHookInputTextError, EndHookInputValue};
 use super::resolve::{
-    ResolvedEndHookInput, ResolvedEndRequest, ResolvedRunEnd, ResolvedStepEnd, ResolvedStepOutcome,
-    ResolvedStepState, ResolvedStepWork,
+    ResolvedEndHookInput, ResolvedEndRequest, ResolvedRunEnd, ResolvedRunInput, ResolvedStepEnd,
+    ResolvedStepOutcome, ResolvedStepState, ResolvedStepWork,
 };
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{CancelCause, DeadlineCause, RunEndKind};
@@ -103,8 +103,10 @@ fn run_end_with(
         workflow_version_id: 9,
         workflow_name: "wf.orders".to_owned(),
         workflow_version: 2,
-        stored_input: input,
-        input_context: CodecContext::new(CodecRole::Input, root),
+        input: ResolvedRunInput::Value {
+            stored: input,
+            context: CodecContext::new(CodecRole::Input, root),
+        },
         end,
         end_cause,
         stored_result_or_error: stored,
@@ -319,5 +321,46 @@ fn each_end_cause_is_written_in_the_text_of_a_run_end_and_of_a_step_end() {
     assert_eq!(
         parsed["end_cause"],
         serde_json::json!({"kind": "CHILD_RELEASED"})
+    );
+}
+
+/// `end` with the end `inner` as its input: the end of a run that is itself
+/// a hook run.
+fn hook_run_end(end: ResolvedEndHookInput, inner: ResolvedEndHookInput) -> ResolvedEndHookInput {
+    match end {
+        ResolvedEndHookInput::Run(run) => ResolvedEndHookInput::Run(ResolvedRunEnd {
+            input: ResolvedRunInput::EndHookInput(Box::new(inner)),
+            ..run
+        }),
+        step @ ResolvedEndHookInput::Step(_) => panic!("a step end has no run input: {step:?}"),
+    }
+}
+
+#[test]
+fn the_run_end_of_a_hook_run_holds_its_subjects_end_hook_input_text_as_its_input() {
+    let step = step_end(
+        ResolvedStepState::Succeeded,
+        ResolvedStepOutcome::Succeeded {
+            stored_envelope: Some(plain("5")),
+        },
+    );
+    let middle = hook_run_end(
+        run_end(RunEndKind::Completed, Some(plain("8")), plain("0")),
+        step.clone(),
+    );
+    let outer = hook_run_end(
+        run_end(RunEndKind::Failed, None, plain("0")),
+        middle.clone(),
+    );
+    let parsed: serde_json::Value = serde_json::from_str(&text(&outer, None)).expect("JSON text");
+    let middle_text: serde_json::Value =
+        serde_json::from_str(&text(&middle, None)).expect("JSON text");
+    let step_text: serde_json::Value = serde_json::from_str(&text(&step, None)).expect("JSON text");
+    assert_eq!(parsed["end_kind"], "FAILED");
+    assert_eq!(parsed["input"], middle_text, "the subject's own input text");
+    assert_eq!(parsed["input"]["input"], step_text, "two levels down");
+    assert_eq!(
+        parsed["input"]["outcome"],
+        serde_json::json!({"kind": "VALUE", "value": 8})
     );
 }

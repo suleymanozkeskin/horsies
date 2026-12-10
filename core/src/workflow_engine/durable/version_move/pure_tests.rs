@@ -125,12 +125,32 @@ fn the_event_data_holds_both_versions_and_the_step_of_a_difference_and_the_code_
         difference: MoveDifference::EnteredEnding,
     };
     assert_eq!(encode_version_move_event_data(&ending).len(), 8);
+    let signal = VersionMoveEvent::Refused {
+        from_version_id: 10,
+        to_version_id: 20,
+        difference: MoveDifference::BufferedSignalNotAccepted { signal_name_id: 7 },
+    };
+    assert_eq!(
+        encode_version_move_event_data(&signal),
+        [
+            10_i32.to_be_bytes(),
+            20_i32.to_be_bytes(),
+            7_i32.to_be_bytes()
+        ]
+        .concat(),
+        "a refusal for a buffered signal adds the signal's name id"
+    );
     let codes = [
         MoveDifference::JournalMismatch { step_seq: 1 }.code(),
         MoveDifference::StepInputChanged { step_seq: 1 }.code(),
         MoveDifference::EnteredEnding.code(),
+        MoveDifference::BufferedSignalNotAccepted { signal_name_id: 7 }.code(),
     ];
-    assert_eq!(codes, [1, 2, 3]);
+    assert_eq!(codes, [1, 2, 3, 4]);
+    assert_eq!(
+        MoveDifference::BufferedSignalNotAccepted { signal_name_id: 7 }.step_seq(),
+        None
+    );
 }
 
 fn begun(workflow_version_id: i32, pending_version_id: Option<i32>) -> BegunWakeUp {
@@ -296,6 +316,7 @@ fn a_move_that_would_drop_a_buffered_signal_is_refused_with_its_name_and_one_tha
             2,
             11,
             BufferedSignals::NotAccepted {
+                signal_name_id: 5,
                 signal: "reject".to_owned()
             }
         ),

@@ -38,7 +38,6 @@ use crate::broker::published_values::{
 use crate::broker::registries::RetentionFamily;
 use crate::catalog::{AttemptEndedBy, RunEndKind, TaskRunStateCode};
 use crate::core::defaults::{DEFINITION_NAME_MAX_BYTES, KEY_TEXT_PLAIN_MAXIMUM, LIVE_SCAN_MAXIMUM};
-use crate::core::history::identity::fingerprint::schedule_codec_root;
 use crate::core::history::identity::keys::task_key_digest;
 use crate::core::history::identity::uuid7::{is_client_uuid7, is_engine_uuid8};
 use crate::core::history::reads::{
@@ -59,6 +58,7 @@ use crate::db::{
 };
 use crate::workflow_engine::hooks::input_text::EndHookInputTextError;
 use crate::workflow_engine::hooks::resolve::resolve_end_hook_input_text_in;
+use crate::workflow_engine::stored_input::{StoredInputForm, StoredTaskInputOwner};
 
 static HISTORY_READS_CHECKOUT_TAG: TypedStatement =
     TypedStatement::new("history_reads_checkout", "SELECT 1", &[]);
@@ -957,8 +957,12 @@ pub async fn read_task_run_detail(
 }
 
 /// Reads a task run's stored input bytes from its `horsies_task_runs_<leaf>`
-/// partition, decoding via `CodecRole::Input` and preserving [`DecodedValue::Erased`]
-/// when the encryption key was erased.
+/// partition, decoding it under the context of its stored input
+/// ([`crate::workflow_engine::stored_input`]: a scheduled task run under its
+/// schedule's synthetic root, any other under its tree's root; a hook task
+/// run's reference resolves to its end hook input text) and preserving
+/// [`DecodedValue::Erased`] when the encryption key was erased.
+/// `codec_root_override` replaces the root of that context, not its role.
 pub async fn read_task_run_input(
     pool: &CorePool,
     log: StatementLog,
@@ -1012,31 +1016,27 @@ pub async fn read_task_run_input(
                         decode_col(row, "history_reads_task_run_input_by_id", "schedule_name")?;
                     let raw_input: Vec<u8> =
                         decode_col(row, "history_reads_task_run_input_by_id", "input")?;
-                    let (role, codec_root) = match (codec_root_override, origin_raw, schedule_name)
-                    {
-                        (Some(override_root), 2, _) => {
-                            (CodecRole::StoredScheduleInput, override_root)
-                        }
-                        (None, 2, Some(ref name)) => {
-                            (CodecRole::StoredScheduleInput, schedule_codec_root(name))
-                        }
-                        (Some(override_root), _, _) => (CodecRole::Input, override_root),
-                        (None, _, _) => (CodecRole::Input, wf_id.unwrap_or(task_run_id)),
+                    let Some(origin) = TaskRunOrigin::from_db_code(origin_raw) else {
+                        panic!("task run {task_run_id} has origin {origin_raw}, outside its CHECK")
                     };
-                    let input = match TaskRunOrigin::from_db_code(origin_raw) {
-                        Some(TaskRunOrigin::StepHook | TaskRunOrigin::RunHook) => {
-                            hook_input_in(&mut tx, log, &raw_input, codec, deadline).await?
+                    let owner = StoredTaskInputOwner {
+                        task_run_id,
+                        origin,
+                        workflow_run_id: wf_id,
+                        schedule_name: schedule_name.as_deref(),
+                    };
+                    let (input, codec_root) = match owner.input_form() {
+                        StoredInputForm::Value(context) => {
+                            let root = codec_root_override.unwrap_or(context.root);
+                            let input =
+                                decode_value_with_codec(codec, &raw_input, context.role, root)?;
+                            (input, root)
                         }
-                        Some(
-                            TaskRunOrigin::Send
-                            | TaskRunOrigin::ScheduleFire
-                            | TaskRunOrigin::Rerun
-                            | TaskRunOrigin::WorkflowStep
-                            | TaskRunOrigin::SentByDurableFunction,
-                        ) => decode_value_with_codec(codec, &raw_input, role, codec_root)?,
-                        None => panic!(
-                            "task run {task_run_id} has origin {origin_raw}, outside its CHECK"
-                        ),
+                        StoredInputForm::SubjectReference => {
+                            let input =
+                                hook_input_in(&mut tx, log, &raw_input, codec, deadline).await?;
+                            (input, codec_root_override.unwrap_or(owner.tree_root()))
+                        }
                     };
                     roll_back(tx, deadline).await?;
                     return Ok(TaskReadOutcome::Found(TaskInputRead {

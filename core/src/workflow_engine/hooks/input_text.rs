@@ -13,8 +13,10 @@
 //! that the codec gives, byte for byte. The members, in this order:
 //!
 //! - Run end: `end_hook_input` (the format version, 2), `subject`
-//!   (`"RUN_END"`), `run_id`, `workflow_name`, `workflow_version`, `input`,
-//!   `end_kind` (`COMPLETED`, `FAILED`, `CANCELLED`, `DEADLINE_PASSED`),
+//!   (`"RUN_END"`), `run_id`, `workflow_name`, `workflow_version`, `input`
+//!   (the run's input; for a run that is itself a hook run, its own end hook
+//!   input text, nested), `end_kind` (`COMPLETED`, `FAILED`, `CANCELLED`,
+//!   `DEADLINE_PASSED`),
 //!   `end_cause`, `outcome`, `ended_at` (RFC 3339, microseconds, UTC),
 //!   `end_request` (`{"kind":"NOT_REQUESTED"}` or
 //!   `{"kind":"REQUESTED","window_ends_at":..}`).
@@ -57,8 +59,8 @@ use crate::core::value_codec::{
 use crate::workflow_engine::args_merge::decode_step_error_envelope;
 use crate::workflow_engine::hooks::end_cause::{ResolvedEndCause, ResolvedStepEndCause};
 use crate::workflow_engine::hooks::resolve::{
-    ResolvedEndHookInput, ResolvedEndRequest, ResolvedRunEnd, ResolvedStepEnd, ResolvedStepOutcome,
-    ResolvedStepState, ResolvedStepWork,
+    ResolvedEndHookInput, ResolvedEndRequest, ResolvedRunEnd, ResolvedRunInput, ResolvedStepEnd,
+    ResolvedStepOutcome, ResolvedStepState, ResolvedStepWork, HOOK_SUBJECT_CHAIN_MAXIMUM,
 };
 
 /// The format version that the text names in `end_hook_input`.
@@ -95,19 +97,61 @@ pub enum EndHookInputTextError {
     },
 }
 
-/// The JSON text of `resolved`, its values decoded with `codec`.
+/// The JSON text of `resolved`, its values decoded with `codec`. A run end
+/// whose input is another end holds that end's text as its `input`; the
+/// texts are built from the innermost end out.
+///
+/// Panics (a defect) on a chain of run ends deeper than
+/// [`HOOK_SUBJECT_CHAIN_MAXIMUM`], which the resolve never builds.
 pub fn end_hook_input_text(
     resolved: &ResolvedEndHookInput,
     codec: Option<&dyn ValueCodec>,
 ) -> Result<Vec<u8>, EndHookInputTextError> {
+    let mut hook_subjects: Vec<&ResolvedRunEnd> = Vec::new();
+    let mut current = resolved;
+    let innermost = loop {
+        match current {
+            ResolvedEndHookInput::Step(end) => break step_end_text(end, codec)?,
+            ResolvedEndHookInput::Run(end) => match &end.input {
+                ResolvedRunInput::Value { stored, context } => {
+                    let values = Values {
+                        codec,
+                        root: end.root_workflow_run_id,
+                    };
+                    let input = values.plain_in(EndHookInputValue::Input, stored, *context)?;
+                    break run_end_text(end, &input, codec)?;
+                }
+                ResolvedRunInput::EndHookInput(inner) => {
+                    assert!(
+                        hook_subjects.len() < HOOK_SUBJECT_CHAIN_MAXIMUM,
+                        "end hook input of run {}: the chain of run ends passes \
+                         {HOOK_SUBJECT_CHAIN_MAXIMUM} levels",
+                        resolved_run_id(resolved)
+                    );
+                    hook_subjects.push(end);
+                    current = inner;
+                }
+            },
+        }
+    };
+    hook_subjects
+        .into_iter()
+        .rev()
+        .try_fold(innermost, |input, end| run_end_text(end, &input, codec))
+}
+
+/// The run whose end `resolved` is. Pure.
+fn resolved_run_id(resolved: &ResolvedEndHookInput) -> Uuid {
     match resolved {
-        ResolvedEndHookInput::Run(end) => run_end_text(end, codec),
-        ResolvedEndHookInput::Step(end) => step_end_text(end, codec),
+        ResolvedEndHookInput::Run(end) => end.run.workflow_run_id,
+        ResolvedEndHookInput::Step(end) => end.run.workflow_run_id,
     }
 }
 
+/// The text of a run end whose `input` member is the JSON `input`.
 fn run_end_text(
     end: &ResolvedRunEnd,
+    input: &[u8],
     codec: Option<&dyn ValueCodec>,
 ) -> Result<Vec<u8>, EndHookInputTextError> {
     let values = Values {
@@ -121,14 +165,7 @@ fn run_end_text(
         "workflow_version",
         end.workflow_version.to_string().as_bytes(),
     );
-    text.raw_member(
-        "input",
-        &values.plain_in(
-            EndHookInputValue::Input,
-            &end.stored_input,
-            end.input_context,
-        )?,
-    );
+    text.raw_member("input", input);
     text.text_member("end_kind", end.end.as_str());
     text.raw_member("end_cause", end_cause_json(&end.end_cause).as_bytes());
     let outcome = run_outcome(end, &values)?;

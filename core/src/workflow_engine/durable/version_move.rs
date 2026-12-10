@@ -15,9 +15,12 @@
 //! The next wake-up that runs the body runs the code of the pending version
 //! and replays the current segment with it (`replay`): every call matches, and
 //! one transaction moves the run; or the first difference refuses the move,
-//! and nothing of the replay is written. A move never quarantines its run. The
-//! move to ending clears a pending move and writes the refused event with the
-//! difference "entered ending".
+//! and nothing of the replay is written. The transaction that moves the run
+//! checks the buffered signals again under lock X(R): a signal that arrived
+//! after the move was recorded and whose name the version does not accept
+//! refuses the move (a move is final only when its replay commits). A move
+//! never quarantines its run. The move to ending clears a pending move and
+//! writes the refused event with the difference "entered ending".
 
 #![deny(
     clippy::too_many_lines,
@@ -155,9 +158,15 @@ pub(crate) async fn move_to_version_locked_in(
     let nothing = |answer| Ok(CommandOutcome::NothingWritten(answer));
     let decision = match decide_version_move(version, &target.versions, named) {
         MoveDecision::Apply(MoveTransition::Record { to_version_id }) => {
-            let buffered =
-                read_signal_not_accepted_in(tx, log, command, target, to_version_id, deadline)
-                    .await?;
+            let buffered = read_signal_not_accepted_in(
+                tx,
+                log,
+                &target.leaves.signals,
+                command.target,
+                to_version_id,
+                deadline,
+            )
+            .await?;
             refuse_dropped_signal(version, to_version_id, buffered)
         }
         other @ (MoveDecision::Apply(MoveTransition::ClearPending)
@@ -187,7 +196,7 @@ pub(crate) enum BufferedSignals {
     /// or the run buffers none.
     AllAccepted,
     /// The oldest buffered signal whose name the version does not accept.
-    NotAccepted { signal: String },
+    NotAccepted { signal_name_id: i32, signal: String },
 }
 
 /// The decision of a move to another version: recorded, or refused when the
@@ -202,27 +211,27 @@ pub(crate) fn refuse_dropped_signal(
         BufferedSignals::AllAccepted => {
             MoveDecision::Apply(MoveTransition::Record { to_version_id })
         }
-        BufferedSignals::NotAccepted { signal } => {
+        BufferedSignals::NotAccepted { signal, .. } => {
             MoveDecision::Refuse(CommandRefusal::VersionMoveDropsBufferedSignal { version, signal })
         }
     }
 }
 
-/// Reads the oldest signal that the run buffers (not consumed by a wait)
-/// whose name the version `to_version_id` does not accept
-/// (`signal_name_ids` of its registry row). Under the run's lock X, so no
-/// signal arrives during the read.
+/// Reads the oldest signal that `run` buffers in `signals_leaf` (not
+/// consumed by a wait) whose name the version `to_version_id` does not
+/// accept (`signal_name_ids` of its registry row). The caller holds the
+/// run's lock X, so no signal arrives during the read.
 async fn read_signal_not_accepted_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
-    command: &WorkflowRunCommand,
-    target: &CommandTarget,
+    signals_leaf: &str,
+    run: WorkflowRunLocation,
     to_version_id: i32,
     deadline: WorkDeadline,
 ) -> Result<BufferedSignals, BrokerError> {
     let sql = format!(
-        "SELECT sn.name \
-         FROM {signals} s \
+        "SELECT s.signal_name_id, sn.name \
+         FROM {signals_leaf} s \
          JOIN horsies_signal_names sn ON sn.signal_name_id = s.signal_name_id \
          JOIN horsies_workflow_versions wv ON wv.workflow_version_id = $3 \
          WHERE s.workflow_run_id = $1 AND s.retention_class_id = $2 \
@@ -230,9 +239,7 @@ async fn read_signal_not_accepted_in(
            AND NOT (s.signal_name_id = ANY (coalesce(wv.signal_name_ids, '{{}}'::integer[]))) \
          ORDER BY s.signal_seq \
          LIMIT 1",
-        signals = target.leaves.signals,
     );
-    let location = command.target;
     let rows = query_unnamed_in(
         tx,
         log,
@@ -244,8 +251,8 @@ async fn read_signal_not_accepted_in(
             ParameterType::Int4,
         ],
         &[
-            &location.workflow_run_id,
-            &location.retention_class_id,
+            &run.workflow_run_id,
+            &run.retention_class_id,
             &to_version_id,
         ],
         deadline,
@@ -254,14 +261,23 @@ async fn read_signal_not_accepted_in(
     let Some(row) = first_row(rows) else {
         return Ok(BufferedSignals::AllAccepted);
     };
-    let signal: String = row
-        .try_get("name")
-        .map_err(|cause| RowDecodeError::Column {
+    Ok(BufferedSignals::NotAccepted {
+        signal_name_id: signal_column(&row, "signal_name_id")?,
+        signal: signal_column(&row, "name")?,
+    })
+}
+
+fn signal_column<'row, T: tokio_postgres::types::FromSql<'row>>(
+    row: &'row Row,
+    name: &'static str,
+) -> Result<T, BrokerError> {
+    row.try_get(name).map_err(|cause| {
+        BrokerError::from(RowDecodeError::Column {
             statement: "version_move_read_signal_not_accepted",
-            column: "name",
+            column: name,
             cause,
-        })?;
-    Ok(BufferedSignals::NotAccepted { signal })
+        })
+    })
 }
 
 /// Reads the registry row of `version` of the run's workflow.
@@ -425,6 +441,10 @@ pub enum MoveDifference {
     StepInputChanged { step_seq: i32 },
     /// The run entered ending before a wake-up replayed the move.
     EnteredEnding,
+    /// The replay matched, and the run buffers a signal whose name the
+    /// pending version does not accept (it arrived after the move was
+    /// recorded): the move would drop it.
+    BufferedSignalNotAccepted { signal_name_id: i32 },
 }
 
 impl MoveDifference {
@@ -434,6 +454,7 @@ impl MoveDifference {
             Self::JournalMismatch { .. } => 1,
             Self::StepInputChanged { .. } => 2,
             Self::EnteredEnding => 3,
+            Self::BufferedSignalNotAccepted { .. } => 4,
         }
     }
 
@@ -443,6 +464,19 @@ impl MoveDifference {
             Self::JournalMismatch { step_seq } | Self::StepInputChanged { step_seq } => {
                 Some(step_seq)
             }
+            Self::EnteredEnding | Self::BufferedSignalNotAccepted { .. } => None,
+        }
+    }
+
+    /// The fact of the difference that the event data adds after the two
+    /// version ids: the step of a step difference, the signal name id of a
+    /// buffered signal. Pure.
+    const fn data_fact(self) -> Option<i32> {
+        match self {
+            Self::JournalMismatch { step_seq } | Self::StepInputChanged { step_seq } => {
+                Some(step_seq)
+            }
+            Self::BufferedSignalNotAccepted { signal_name_id } => Some(signal_name_id),
             Self::EnteredEnding => None,
         }
     }
@@ -482,9 +516,10 @@ impl VersionMoveEvent {
 
 /// The event data of a version move: the run's version id, then the moved-to
 /// (or refused) version id, 4 bytes each, big-endian; a refusal at a step adds
-/// the step number (4 bytes). The difference kind is the event's `code`. Pure.
+/// the step number (4 bytes), a refusal for a buffered signal the signal's
+/// name id (4 bytes). The difference kind is the event's `code`. Pure.
 pub(crate) fn encode_version_move_event_data(event: &VersionMoveEvent) -> Vec<u8> {
-    let (from, to, step) = match *event {
+    let (from, to, fact) = match *event {
         VersionMoveEvent::Moved {
             from_version_id,
             to_version_id,
@@ -493,13 +528,13 @@ pub(crate) fn encode_version_move_event_data(event: &VersionMoveEvent) -> Vec<u8
             from_version_id,
             to_version_id,
             difference,
-        } => (from_version_id, to_version_id, difference.step_seq()),
+        } => (from_version_id, to_version_id, difference.data_fact()),
     };
     let mut bytes = Vec::with_capacity(12);
     bytes.extend_from_slice(&from.to_be_bytes());
     bytes.extend_from_slice(&to.to_be_bytes());
-    if let Some(step_seq) = step {
-        bytes.extend_from_slice(&step_seq.to_be_bytes());
+    if let Some(fact) = fact {
+        bytes.extend_from_slice(&fact.to_be_bytes());
     }
     bytes
 }

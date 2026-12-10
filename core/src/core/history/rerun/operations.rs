@@ -92,7 +92,10 @@ pub enum TaskRerunAnswer {
 }
 
 /// Loads the source task run and (when `request.input_override` is `None`) its
-/// decoded stored input from PostgreSQL using leaf-named by-id reads.
+/// decoded stored input from PostgreSQL using leaf-named by-id reads. The
+/// input is decoded under the context of the source's stored input (a
+/// scheduled source under its schedule's synthetic root), with the root of
+/// `request.source_codec_root_override` when the caller names one.
 pub(crate) async fn read_rerun_source_on_pool(
     pool: &CorePool,
     log: StatementLog,
@@ -141,9 +144,7 @@ pub(crate) async fn read_rerun_source_on_pool(
             detail.run.task_run_id,
             Some(detail.run.retention_class_id),
             config.codec,
-            request
-                .source_codec_root_override
-                .or_else(|| Some(detail.run.default_codec_root())),
+            request.source_codec_root_override,
         )
         .await?;
         match input_read {

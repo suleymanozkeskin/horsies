@@ -1,7 +1,8 @@
 //! Live PostgreSQL tests of the input that a host receives for a hook run (the
-//! begin of a hook task run's attempt, each wake-up of a hook workflow run),
-//! of the maximum on end hook target rows, and of a hook target whose run
-//! limit is keyed by an input field.
+//! begin of a hook task run's attempt, each wake-up of a hook workflow run;
+//! a subject that is itself a hook run with its own input text), of the
+//! maximum on end hook target rows, and of a hook target whose run limit is
+//! keyed by an input field.
 
 #![deny(
     clippy::too_many_lines,
@@ -28,7 +29,7 @@ use super::tests::{
 };
 use crate::broker::claims::{ClaimAttemptsRequest, SkippedTaskNameIds};
 use crate::broker::core_rows::StatementLog;
-use crate::broker::registries::{ExecutionMode, RegistrationError};
+use crate::broker::registries::{ExecutionMode, HookTargetSpec, RegistrationError, WorkflowForm};
 use crate::catalog::QuarantineReason;
 use crate::worker::claim_pass::{
     run_claim_and_begin_pass, PreparedBegunAttempt, RegisteredTaskBodies,
@@ -440,6 +441,106 @@ async fn a_hook_target_whose_run_limit_is_keyed_by_an_input_field_is_refused_at_
             Err(RegistrationError::EndHookTargetRunLimitKeyedByInputField { .. })
         ),
         "{registered:?}"
+    );
+    h.teardown().await;
+}
+
+/// A durable function `name` with the run hooks `hooks`.
+fn durable_with_run_hooks(name: &str, hooks: Vec<HookTargetSpec>) -> WorkflowSpecConfig {
+    let mut spec = WorkflowSpecConfig {
+        form: WorkflowForm::DurableFunction,
+        ..WorkflowSpecConfig::graph(name)
+    };
+    for hook in hooks {
+        spec = spec.with_run_hook(hook);
+    }
+    spec
+}
+
+/// A code that records its input and completes with `result`.
+fn completes_recording(
+    sink: Inputs,
+    result: &'static [u8],
+) -> impl for<'a> FnOnce(&'a mut DurableContext) -> BodyFuture<'a> {
+    move |ctx: &mut DurableContext| -> BodyFuture<'_> {
+        Box::pin(async move {
+            sink.lock().expect("inputs").push(ctx.input().to_vec());
+            Ok(DurableBodyResult::Completed(result.to_vec()))
+        })
+    }
+}
+
+/// Runs the next due wake-up with a code that records its input and
+/// completes with `result`: the run's id.
+async fn complete_recording(h: &GraphTestHarness, sink: &Inputs, result: &'static [u8]) -> Uuid {
+    let begun = begin_durable(h).await;
+    let body = completes_recording(Arc::clone(sink), result);
+    let report = run_durable_wake_up(
+        Arc::clone(&h.pool),
+        StatementLog::Off,
+        &begun,
+        &DurableRunOptions::default(),
+        body,
+    )
+    .await
+    .expect("wake-up");
+    assert!(
+        matches!(report.outcome, DurableTurnOutcome::Completed { .. }),
+        "{report:?}"
+    );
+    begun.workflow_run_id
+}
+
+#[tokio::test]
+async fn a_run_hook_of_a_hook_run_gives_its_task_and_workflow_targets_the_hook_runs_own_input_text_as_the_subjects_input(
+) {
+    let cfg = harness_config()
+        .with_workflow(durable_with_run_hooks(
+            "dur.chain_first",
+            vec![workflow_target("dur.chain_middle")],
+        ))
+        .with_workflow(durable_with_run_hooks(
+            "dur.chain_middle",
+            vec![
+                task_target("t.hook", None),
+                workflow_target("dur.chain_last"),
+            ],
+        ))
+        .with_workflow(durable_with_run_hooks("dur.chain_last", vec![]));
+    let h = GraphTestHarness::new(cfg).await;
+    let first = h.start_graph("dur.chain_first", 1, br#"{"n":1}"#).await;
+    let inputs: Inputs = Arc::default();
+    let _first = complete_recording(&h, &inputs, b"7").await;
+    let middle = complete_recording(&h, &inputs, b"8").await;
+    let middle_input = parsed(&inputs.lock().expect("inputs")[1]);
+    assert_eq!(middle_input["run_id"], first.to_string());
+    assert_eq!(middle_input["input"], serde_json::json!({"n": 1}));
+
+    let begun_attempts = begin_hook_attempts(&h).await;
+    assert_eq!(begun_attempts.len(), 1, "{begun_attempts:?}");
+    let task_text = parsed(
+        begun_attempts[0]
+            .decoded_input
+            .as_deref()
+            .expect("an input"),
+    );
+    assert_eq!(task_text["subject"], "RUN_END");
+    assert_eq!(task_text["run_id"], middle.to_string());
+    assert_eq!(task_text["workflow_name"], "dur.chain_middle");
+    assert_eq!(
+        task_text["input"], middle_input,
+        "the subject's input is the hook run's own input text"
+    );
+    assert_eq!(
+        task_text["outcome"],
+        serde_json::json!({"kind": "VALUE", "value": 8})
+    );
+
+    let _last = complete_recording(&h, &inputs, b"9").await;
+    let last_input = parsed(&inputs.lock().expect("inputs")[2]);
+    assert_eq!(
+        last_input, task_text,
+        "the workflow target receives the same text"
     );
     h.teardown().await;
 }

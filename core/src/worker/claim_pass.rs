@@ -40,14 +40,12 @@ use crate::broker::pools::OpenPools;
 use crate::broker::registries::{ExecutionMode, WorkflowForm};
 use crate::catalog::WorkflowRunState;
 use crate::core::defaults::NO_BODY_RELEASE_DELAY_SECS;
-use crate::core::history::identity::fingerprint::schedule_codec_root;
 use crate::core::task::TaskRunOrigin;
-use crate::core::value_codec::{
-    decode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError,
-};
+use crate::core::value_codec::{decode_stored_bytes, CodecContext, ValueCodec, ValueCodecError};
 use crate::db::CorePool;
 use crate::workflow_engine::hooks::input_text::EndHookInputTextError;
 use crate::workflow_engine::hooks::resolve::resolve_end_hook_input_text;
+use crate::workflow_engine::stored_input::{StoredInputForm, StoredTaskInputOwner};
 use crate::workflow_engine::wake_up::{
     begin_wake_up, release_wake_up_unhosted, BeginWakeUpOutcome, BeginWakeUpRequest,
 };
@@ -387,16 +385,17 @@ enum ClaimedInput {
     NotDecoded(String),
 }
 
-/// The input of `entry` from its stored input. A hook task run (origins 5
-/// and 6) stores a reference to its subject: its input is the end hook input
+/// The input of `entry` from its stored input, by the one rule of
+/// [`crate::workflow_engine::stored_input`]. A hook task run (origins 5 and
+/// 6) stores a reference to its subject: its input is the end hook input
 /// text that the reference resolves to, each value decoded with `codec`
 /// ([`crate::workflow_engine::hooks::input_text`]). A scheduled task run
 /// (origin 2) stores its schedule's input, decoded under the schedule's
 /// synthetic root. Any other task run's input is its stored value decoded
 /// under its tree's root. Reads only.
 ///
-/// Panics on a scheduled task run with no schedule name (its CHECK pairs
-/// origin 2 with its schedule).
+/// Panics on an origin outside its CHECK, and on a scheduled task run with
+/// no schedule name (its CHECK pairs origin 2 with its schedule).
 async fn claimed_input(
     pool: &CorePool,
     log: StatementLog,
@@ -411,8 +410,14 @@ async fn claimed_input(
             entry.task_run_id, entry.origin
         );
     };
-    match origin {
-        TaskRunOrigin::StepHook | TaskRunOrigin::RunHook => {
+    let owner = StoredTaskInputOwner {
+        task_run_id: entry.task_run_id,
+        origin,
+        workflow_run_id: entry.workflow_run_id,
+        schedule_name: input_row.schedule_name.as_deref(),
+    };
+    match owner.input_form() {
+        StoredInputForm::SubjectReference => {
             let text = resolve_end_hook_input_text(pool, log, stored, codec).await?;
             Ok(match text {
                 Ok(text) => ClaimedInput::Decoded(text),
@@ -422,27 +427,7 @@ async fn claimed_input(
                 }
             })
         }
-        TaskRunOrigin::ScheduleFire => {
-            let Some(schedule_name) = input_row.schedule_name.as_deref() else {
-                panic!(
-                    "task run {} has origin 2 and no schedule name, outside its CHECK",
-                    entry.task_run_id
-                );
-            };
-            let ctx = CodecContext::new(
-                CodecRole::StoredScheduleInput,
-                schedule_codec_root(schedule_name),
-            );
-            Ok(decoded_claimed_input(codec, stored, &ctx))
-        }
-        TaskRunOrigin::Send
-        | TaskRunOrigin::Rerun
-        | TaskRunOrigin::WorkflowStep
-        | TaskRunOrigin::SentByDurableFunction => {
-            let root_id = entry.workflow_run_id.unwrap_or(entry.task_run_id);
-            let ctx = CodecContext::new(CodecRole::Input, root_id);
-            Ok(decoded_claimed_input(codec, stored, &ctx))
-        }
+        StoredInputForm::Value(ctx) => Ok(decoded_claimed_input(codec, stored, &ctx)),
     }
 }
 
