@@ -279,3 +279,28 @@ pub(super) async fn count(client: &Client, sql: &str, params: &[&(dyn ToSql + Sy
         .unwrap_or_else(|error| panic!("{sql}: {error}"))
         .get(0)
 }
+
+/// The in-flight tables of the lock order: a transaction takes every
+/// advisory lock that it needs before its first write to one of them.
+const IN_FLIGHT_TABLES: &str = "^horsies_(attempt_queue|wake_up_queue|workflow_run_inbox|\
+workflow_run_open_waits|workflow_run_ready_steps|route_priorities|idempotency_keys|\
+run_limit_keys|run_limit_places|run_limit_waiters)";
+
+/// The in-flight tables (and their leaves) that the backend `pid` holds a
+/// write lock on: the tables its open transaction wrote so far.
+pub(super) async fn in_flight_tables_written(observer: &Client, pid: i32) -> Vec<String> {
+    observer
+        .query(
+            "SELECT DISTINCT c.relname::text FROM pg_locks l \
+             JOIN pg_class c ON c.oid = l.relation \
+             WHERE l.pid = $1 AND l.locktype = 'relation' AND l.mode = 'RowExclusiveLock' \
+               AND c.relname ~ $2 \
+             ORDER BY 1",
+            &[&pid, &IN_FLIGHT_TABLES],
+        )
+        .await
+        .expect("read the write locks of a backend")
+        .iter()
+        .map(|row| row.get(0))
+        .collect()
+}

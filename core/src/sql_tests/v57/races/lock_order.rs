@@ -17,7 +17,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use super::harness::{run_lock_key, wait_until_blocked_count, Holder, LockWait};
-use super::support::{at, signals_fixture, DURABLE, GO};
+use super::support::{at, declared, signals_fixture, until_hour, APPROVAL, DURABLE, GO};
 use crate::broker::core_rows::StatementLog;
 use crate::core::history::identity::uuid7::mint_workflow_id;
 use crate::workflow_engine::durable::recorded_calls::RecordedSignal;
@@ -28,7 +28,9 @@ use crate::workflow_engine::port_tests::support::{DurableBodyFuture, GraphTestHa
 use crate::workflow_engine::signals::{SignalDedup, SignalMatchKey, SignalSendRequest};
 use crate::workflow_engine::wake_up::BegunWakeUp;
 
-/// A body that signals `peer` once (a recorded signal) and completes.
+/// A body that signals `peer` once (a recorded signal), then waits for
+/// [`APPROVAL`]: its run stays open, so the peer's signal to it never meets
+/// an ended run, whichever frontier commits first.
 fn signals(
     h: &GraphTestHarness,
     peer: Uuid,
@@ -49,6 +51,7 @@ fn signals(
                 matches!(sent, RecordedSignal::Accepted { .. }),
                 "the recorded signal: {sent:?}"
             );
+            ctx.wait_first(&[declared(APPROVAL)], until_hour()).await?;
             Ok(DurableBodyResult::Completed(b"null".to_vec()))
         })
     }
@@ -106,7 +109,7 @@ async fn two_frontiers_that_signal_each_other_at_once_take_lock_x_in_key_order_a
     );
     for report in [&report_a, &report_b] {
         assert!(
-            matches!(report.outcome, DurableTurnOutcome::Completed { .. }),
+            matches!(report.outcome, DurableTurnOutcome::Suspend { .. }),
             "got {:?}",
             report.outcome
         );

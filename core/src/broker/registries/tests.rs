@@ -2176,3 +2176,186 @@ async fn registration_writes_the_signals_that_a_version_accepts_once_and_refuses
         Err(RegistrationError::InvalidDeclaration(_))
     ));
 }
+
+// ---------------------------------------------------------------------------
+// The cycle check against an uncommitted start of a version that is not the
+// newest
+// ---------------------------------------------------------------------------
+
+/// The limits of the cycle race: `wf.cyc_b` v1 holds a place of
+/// `lim.cyc_1` and creates runs of `wf.cyc_a` from its v1; `wf.cyc_a` v2
+/// holds a place of `lim.cyc_2` and observes every version of `wf.cyc_b`.
+/// Both versions as sources close the cycle `lim.cyc_1` <-> `lim.cyc_2`.
+const CYCLE_LIMIT_OF_B: &str = "lim.cyc_1";
+const CYCLE_LIMIT_OF_A: &str = "lim.cyc_2";
+
+fn cycle_limit(name: &str) -> RunLimitDeclaration {
+    RunLimitDeclaration {
+        name: name.to_owned(),
+        initial_max_open: 4,
+        place_reuse_after: None,
+        when_full: RunLimitWhenFull::Wait,
+    }
+}
+
+fn limited_version(workflow: &str, version: i16, limit: &str) -> WorkflowVersionDeclaration {
+    let mut declared = simple_version(workflow, version, "default", ExecutionMode::Isolated);
+    declared.run_limit = Some(RunLimitBinding {
+        limit_name: limit.to_owned(),
+        scope: RunLimitScope::WholeLimit,
+    });
+    declared
+}
+
+/// `wf.cyc_b` v1, which creates runs of `wf.cyc_a`.
+fn b_v1() -> WorkflowVersionDeclaration {
+    let mut b_v1 = limited_version("wf.cyc_b", 1, CYCLE_LIMIT_OF_B);
+    b_v1.step_definitions
+        .push(WaitTarget::Workflow("wf.cyc_a".to_owned()));
+    b_v1
+}
+
+/// `wf.cyc_a` v2, which observes every version of `wf.cyc_b`.
+fn a_v2() -> WorkflowVersionDeclaration {
+    let mut a_v2 = limited_version("wf.cyc_a", 2, CYCLE_LIMIT_OF_A);
+    a_v2.observed_definitions
+        .push(WaitTarget::Workflow("wf.cyc_b".to_owned()));
+    a_v2
+}
+
+/// A request of worker `name` that serves `versions`.
+fn serving(name: &str, versions: Vec<WorkflowVersionDeclaration>) -> RegistrationRequest {
+    let mut request = empty_request(name);
+    request.workflow_versions = versions;
+    request
+}
+
+/// Registers `wf.cyc_a` v1 (no limit, no edges) and `wf.cyc_b` v1 by a
+/// worker that is then reaped, then `wf.cyc_b` v2 (no limit, no edges) and
+/// `wf.cyc_a` v2: `wf.cyc_b` v1 is retired (not the newest, served by no
+/// worker). Returns the workflow retention class.
+async fn retired_b_v1(client: &mut tokio_postgres::Client) -> i16 {
+    let class = RetentionClassDeclaration {
+        family: RetentionFamily::Workflow,
+        kind: RetentionKind::Period { days: 14 },
+    };
+    let mut first = serving(
+        "cycle-w1",
+        vec![
+            simple_version("wf.cyc_a", 1, "default", ExecutionMode::Isolated),
+            b_v1(),
+        ],
+    );
+    first.queues.push(uncapped_queue("default", 50));
+    first.retention_classes.push(class);
+    first.run_limits.push(cycle_limit(CYCLE_LIMIT_OF_B));
+    first.run_limits.push(cycle_limit(CYCLE_LIMIT_OF_A));
+    for name in ["wf.cyc_a", "wf.cyc_b"] {
+        first
+            .workflows
+            .push(simple_workflow(name, WorkflowForm::DurableFunction));
+    }
+    let ids = register_worker(client, &first)
+        .await
+        .expect("register wf.cyc_b v1");
+    client
+        .execute(
+            "DELETE FROM horsies_worker_workflow_versions WHERE worker_id = $1",
+            &[&ids.worker_id],
+        )
+        .await
+        .expect("reap the worker of wf.cyc_b v1");
+    let newer = serving(
+        "cycle-w2",
+        vec![
+            simple_version("wf.cyc_b", 2, "default", ExecutionMode::Isolated),
+            a_v2(),
+        ],
+    );
+    let _newer = register_worker(client, &newer)
+        .await
+        .expect("wf.cyc_b v1 is no source: no cycle");
+    ids.retention_classes[&class]
+}
+
+/// A start of a run of `wf.cyc_b` v1 by its explicit version.
+fn start_of_b_v1(class: i16) -> crate::workflow_engine::start::PreparedWorkflowStart {
+    use crate::core::history::enqueue::DeclaredRunLimit;
+    use crate::workflow_engine::start::{
+        prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
+    };
+    let mut item = WorkflowStartItem::new("wf.cyc_b", Some(1), class, b"{}".to_vec());
+    item.declared_run_limit = Some(DeclaredRunLimit::whole(CYCLE_LIMIT_OF_B));
+    prepare_workflow_start(&item, &PrepareWorkflowStartConfig::default()).expect("a start")
+}
+
+#[tokio::test]
+async fn a_registration_does_not_wait_for_an_uncommitted_start_of_a_retired_version_and_its_run_adds_no_source(
+) {
+    use crate::broker::core_rows::{checkout_batch, StatementLog};
+    use crate::broker::partition_maintenance::ensure_partition_coverage;
+    use crate::broker::pools::session_core_pool_for_test_url;
+    use crate::core::history::commands::CoverageOptions;
+    use crate::db::IsolationLevel;
+    use crate::workflow_engine::start_statement::{apply_start_items_on_tx, StartMode};
+
+    /// The longest time a registration beside the held start may take.
+    const NO_WAIT: Duration = Duration::from_secs(10);
+
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+    let class = retired_b_v1(&mut client).await;
+    let core = session_core_pool_for_test_url(db.url(), 4);
+    let _covered = ensure_partition_coverage(&core, StatementLog::Off, &CoverageOptions::default())
+        .await
+        .expect("partition coverage");
+    let start = start_of_b_v1(class);
+    let deadline = core.caller_work_deadline();
+    let mut conn = checkout_batch(&core, &REGISTRATION_TEST_CHECKOUT, deadline)
+        .await
+        .expect("a connection");
+    let mut tx = conn
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .expect("begin");
+    let _started = apply_start_items_on_tx(
+        &mut tx,
+        StatementLog::Off,
+        std::slice::from_ref(&start),
+        StartMode::Fresh,
+        deadline,
+    )
+    .await
+    .expect("the start of a run of wf.cyc_b v1");
+    let beside = tokio::time::timeout(
+        NO_WAIT,
+        register_worker(&mut client, &serving("cycle-w3", vec![a_v2()])),
+    )
+    .await
+    .expect("the registration waits for no start");
+    let _registered = beside.expect("registered beside the uncommitted start");
+    tx.commit(deadline).await.expect("commit the start");
+    assert!(
+        matches!(
+            register_worker(&mut client, &serving("cycle-w4", vec![b_v1()])).await,
+            Err(RegistrationError::RunLimitWaitCycle { .. })
+        ),
+        "a worker that serves wf.cyc_b v1 makes it a source: the cycle"
+    );
+    let _only_a = register_worker(&mut client, &serving("cycle-w5", vec![a_v2()]))
+        .await
+        .expect("the open run of wf.cyc_b v1 makes it no source");
+    let open_runs: i64 = client
+        .query_one(
+            "SELECT count(*) FROM horsies_workflow_runs WHERE id = $1 AND ended_at IS NULL",
+            &[&start.workflow_run_id],
+        )
+        .await
+        .expect("read the run")
+        .get(0);
+    assert_eq!(open_runs, 1);
+}
+
+/// The statement that the cycle race checks out its start connection with.
+static REGISTRATION_TEST_CHECKOUT: crate::db::TypedStatement =
+    crate::db::TypedStatement::new("registration_test_checkout", "SELECT 1", &[]);

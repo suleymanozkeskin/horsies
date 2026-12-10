@@ -1,6 +1,6 @@
 //! Races of the start of a graph run: two schedulers that fire one fire time
-//! of a graph schedule, and a cancel that commits before the first wake-up
-//! of the run begins and builds it.
+//! of a graph schedule, a cancel that commits before the first wake-up of
+//! the run begins and builds it, and a cancel that waits for the build.
 
 #![deny(
     clippy::too_many_lines,
@@ -26,19 +26,21 @@ use crate::broker::schedules::{
     create_data_schedule, fire_schedule_slot, CreateDataScheduleOutcome, CreateDataScheduleRequest,
     FireScheduleSlotOutcome, FireSlotOutcome, ScheduleError, ScheduleTarget,
 };
+use crate::broker::workflow_reads::GraphShapeReadOutcome;
 use crate::catalog::{EndingTaskPolicy, WorkflowRunState};
 use crate::core::config::{IntervalSchedule, SchedulePattern};
+use crate::core::defaults::LOCK_NS_SHAPE;
 use crate::core::history::identity::uuid7::mint_workflow_id;
 use crate::db::IsolationLevel;
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
 use crate::workflow_engine::lifecycle::{
-    run_command_locked_in_tx, CommandIssuer, CommandOutcome, WorkflowRunCommand,
-    WorkflowRunCommandAction,
+    run_command_locked_in_tx, run_workflow_run_command, CommandAnswer, CommandIssuer,
+    CommandOutcome, WorkflowRunCommand, WorkflowRunCommandAction,
 };
 use crate::workflow_engine::port_tests::support::GraphTestHarness;
-use crate::workflow_engine::steps::execute_graph_wake_up;
+use crate::workflow_engine::steps::{execute_graph_wake_up, GraphWakeUpOutcome};
 use crate::workflow_engine::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
 
 async fn graph_schedule(h: &GraphTestHarness) -> (i32, DateTime<Utc>) {
@@ -277,4 +279,126 @@ async fn claim_the_wake_up(h: &GraphTestHarness, run: Uuid) -> BeginWakeUpReques
         served_version_ids: None,
         crash_limit: None,
     }
+}
+
+/// The most wake-ups that the drain of a cancelled graph run takes.
+const DRAIN_WAKE_UPS: usize = 8;
+
+/// An operator's cancel of `run` that ends its running steps too.
+fn operator_cancel(h: &GraphTestHarness, run: Uuid) -> WorkflowRunCommand {
+    WorkflowRunCommand {
+        target: at(h, run),
+        command_id: mint_workflow_id().expect("a command id"),
+        operator_reason: "a race test".to_owned(),
+        issuer: CommandIssuer::Operator,
+        action: WorkflowRunCommandAction::Cancel {
+            running_steps: EndingTaskPolicy::IncludeRunning,
+        },
+    }
+}
+
+/// A graph of two task nodes: `a`, then `b` after it.
+fn two_task_graph() -> GraphBlueprint {
+    GraphBlueprint {
+        nodes: vec![
+            GraphNodeSpec::task(0, "a", GraphTaskNodeSpec::new("t.a"), vec![]),
+            GraphNodeSpec::task(
+                1,
+                "b",
+                GraphTaskNodeSpec::new("t.b"),
+                vec![GraphEdge::succeeded(0)],
+            ),
+        ],
+        end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+    }
+}
+
+/// Runs the first wake-up of `run`, whose build waits for a gate on the
+/// lock of a new shape after it holds the run row, and an operator's cancel
+/// that waits for the build's run row; the gate opens once the cancel
+/// waits. Returns the wake-up's and the cancel's answers.
+async fn build_while_a_cancel_waits(
+    h: &GraphTestHarness,
+    run: Uuid,
+) -> (
+    Result<GraphWakeUpOutcome, crate::broker::BrokerError>,
+    Result<CommandAnswer, crate::workflow_engine::lifecycle::CommandError>,
+) {
+    let begin_request = claim_the_wake_up(h, run).await;
+    let begun = match begin_wake_up(&h.pool, StatementLog::Off, &begin_request)
+        .await
+        .expect("the begin")
+    {
+        BeginWakeUpOutcome::Begun(begun) => begun,
+        other @ (BeginWakeUpOutcome::AlreadyBegun(_)
+        | BeginWakeUpOutcome::EndedOwedE2 { .. }
+        | BeginWakeUpOutcome::StoppedNoWakeUp { .. }
+        | BeginWakeUpOutcome::QuarantinedAtCrashLimit { .. }
+        | BeginWakeUpOutcome::ReleasedToVersionRoute { .. }
+        | BeginWakeUpOutcome::LostClaim
+        | BeginWakeUpOutcome::RunAbsent
+        | BeginWakeUpOutcome::Defect) => panic!("expected a begun wake-up, got {other:?}"),
+    };
+    let observer = h.db.connect().await;
+    let gate = Holder::connect(h.db.url()).await;
+    gate.begin().await;
+    let _gate_locked = gate
+        .query("SELECT pg_advisory_xact_lock($1, 0)", &[&LOCK_NS_SHAPE])
+        .await;
+    let cancel = operator_cancel(h, run);
+    tokio::join!(
+        execute_graph_wake_up(
+            &h.pool,
+            StatementLog::Off,
+            None,
+            &begun,
+            &h.builders,
+            h.wake_up_options.clone(),
+            None,
+        ),
+        async {
+            let builder = wait_until_blocked_by(&observer, gate.pid(), LockWait::Advisory).await;
+            let (answer, ()) = tokio::join!(
+                run_workflow_run_command(&h.pool, StatementLog::Off, None, &cancel),
+                async {
+                    let _cancel_waits =
+                        wait_until_blocked_by(&observer, builder, LockWait::Row).await;
+                    gate.rollback().await;
+                }
+            );
+            answer
+        }
+    )
+}
+
+#[tokio::test]
+async fn a_cancel_that_waits_for_a_held_graph_build_ends_the_built_run_cancelled() {
+    let mut h = signals_fixture().await;
+    h.register_builder(GRAPH, 1, |_| Ok(two_task_graph()));
+    let run = h.start_graph(GRAPH, 1, b"{}").await;
+    let (built, cancelled) = build_while_a_cancel_waits(&h, run).await;
+    let _built = built.expect("the build wake-up");
+    assert!(
+        matches!(cancelled, Ok(CommandAnswer::Applied { .. })),
+        "the cancel applies to the built run: {cancelled:?}"
+    );
+    assert!(
+        matches!(h.read_shape(run).await, GraphShapeReadOutcome::Found(_)),
+        "the build committed its shape before the cancel"
+    );
+    let observer = h.db.connect().await;
+    let steps = count(
+        &observer,
+        "SELECT count(*) FROM horsies_workflow_run_steps WHERE workflow_run_id = $1",
+        &[&run],
+    )
+    .await;
+    assert_eq!(steps, 2, "every node of the graph has its step");
+    for _ in 0..DRAIN_WAKE_UPS {
+        if h.pump_one_wake_up(None).await.is_none() {
+            break;
+        }
+    }
+    let end = h.read_run(run, None).await;
+    assert_eq!(end.run.state, WorkflowRunState::Cancelled);
 }

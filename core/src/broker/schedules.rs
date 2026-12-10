@@ -3962,7 +3962,10 @@ pub(crate) async fn fire_schedule_slot(
     }
 }
 
-async fn fire_schedule_slot_in_tx(
+/// The fire of [`fire_schedule_slot`] inside the caller's transaction: the
+/// state row lock, the due fire times and their runs. Returns the outcome,
+/// whether the caller commits, and whether it pokes the notice pump.
+pub(crate) async fn fire_schedule_slot_in_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     schedule_name_id: i32,
