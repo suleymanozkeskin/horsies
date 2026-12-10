@@ -6180,17 +6180,6 @@ async fn load_signal_payload_in(
     Ok(Some(payload))
 }
 
-/// Evaluates whether a join over `edges` with `rule` is met, impossible, or pending.
-#[allow(dead_code)]
-pub(crate) fn evaluate_join_counters(
-    rule: GraphJoinRule,
-    edges: &[GraphEdge],
-    succeeded_deps: usize,
-    remaining_deps: usize,
-) -> bool {
-    succeeded_deps >= rule.needed(edges.len()) && remaining_deps <= edges.len()
-}
-
 mod step_flush;
 
 #[cfg(test)]

@@ -9,6 +9,8 @@ mod class_coverage_log;
 // pub mod cli;
 pub mod config;
 pub mod connection_fit;
+#[cfg(test)]
+mod database_step_fault_tests;
 pub(crate) mod doorbells;
 pub mod end_write_span;
 pub mod error;
@@ -30,6 +32,8 @@ pub mod recovery;
 pub mod relay;
 #[cfg(test)]
 mod repeat_fault_tests;
+#[cfg(test)]
+mod reply_fault_tests;
 pub mod retry;
 pub mod run_end;
 pub mod runner_beats;
@@ -37,7 +41,7 @@ pub mod scheduler;
 pub(crate) mod stop_bounds;
 mod supervision;
 #[cfg(test)]
-mod task_path_fault_tests;
+pub(crate) mod task_path_fault_tests;
 mod thread_dispatch;
 #[cfg(test)]
 mod wake_up_fault_tests;

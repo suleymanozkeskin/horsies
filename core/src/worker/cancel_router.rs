@@ -91,17 +91,6 @@ impl StopCause {
         }
     }
 
-    /// Encodes as `horsies_attempt_queue.stop_cause` when applicable (`None` for `ClaimLost`).
-    pub const fn as_db_stop_cause(self) -> Option<i16> {
-        match self {
-            Self::OperatorCancel => Some(3),
-            Self::WorkflowEnding => Some(4),
-            Self::WorkflowStopSteps => Some(6),
-            Self::RunCancel => Some(7),
-            Self::ClaimLost => None,
-        }
-    }
-
     /// Maps this stop cause onto the Protocol v11 `cancel_run` frame cause.
     pub const fn as_cancel_run_cause(self) -> CancelRunCause {
         match self {

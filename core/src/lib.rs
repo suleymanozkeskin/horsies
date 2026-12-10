@@ -68,14 +68,14 @@ pub use crate::core::{
     DeclaredErrorCode, DeclaredErrorCodes, EnqueueFailureCause, EnqueueRetention, ErrorCodeLabel,
     Execution, ExecutionClass, ExplicitExecutionMode, HorsiesErrorCategory, HorsiesErrorCode,
     HourlySchedule, IntervalSchedule, InvocationKind, JoinType, MissingExecutionMode, Month,
-    MonthlySchedule, NodeKey, OnError, OperationalCode, OutcomeCode, PayloadPolicy, PostgresConfig,
+    MonthlySchedule, NodeKey, OperationalCode, OutcomeCode, PayloadPolicy, PostgresConfig,
     PostgresConfigError, ProcessLossRetryCoverage, QueueMode, RecoveryConfig, RecoveryConfigError,
     ResultSlot, RetentionChoice, RetentionClassKeyRefused, RetentionConfig, RetentionConfigError,
     RetrievalCode, RetryConfig, RetryConfigError, RetryPolicy, RetryPolicyError, RunState,
     ScheduleConfig, SchedulePattern, SendOnce, SendOnceError, SentKey, SubWorkflowFailure,
-    SubWorkflowParameters, SubWorkflowSummary, SuccessCase, SuccessPolicy, SupersededAttemptFacts,
-    TaskAttemptInfo, TaskAttemptOutcome, TaskEndFacts, TaskError, TaskErrorCode, TaskErrorKind,
-    TaskInfo, TaskOptions, TaskRegistry, TaskResult, TaskRunOrigin, TaskSchedule, TaskSendError,
+    SubWorkflowParameters, SubWorkflowSummary, SupersededAttemptFacts, TaskAttemptInfo,
+    TaskAttemptOutcome, TaskEndFacts, TaskError, TaskErrorCode, TaskErrorKind, TaskInfo,
+    TaskOptions, TaskRegistry, TaskResult, TaskRunOrigin, TaskSchedule, TaskSendError,
     TaskSendErrorCode, TaskSendPayload, TaskSendResult, TaskStatus, ValidationReport, Weekday,
     WeeklySchedule, WorkflowContext, WorkflowMetadata, WorkflowNodeStatus, WorkflowSpec,
     DEFAULT_CANCEL_GRACE_MS, DEFAULT_FIXED_JITTER_PERCENT, MAX_MAX_ATTEMPTS, MIN_MAX_ATTEMPTS,
@@ -263,19 +263,16 @@ pub use crate::core::history::rerun::{
     StatementValue, TaskRerunAnswer, TaskRerunError, TaskRerunRefusal, TaskRerunRequest,
     OPERATOR_ANSWER_RUN_CREATED, OPERATOR_COMMAND_TASK_RERUN, RERUN_FIELD_PROVENANCE,
 };
-pub use crate::core::task::send_in::{
-    app_outbox_insert_statement, classify_send_in_failure, held_caller_command_statement,
-    statement_retry, AppOutbox, AppliedCommandOutcome, BatchAppliedItem, CallAnswerOutcome,
-    CallRefusedAtApply, CallerBatchOutcome, CallerCommandAnswerCode, CallerCommandKind,
-    CallerSendOutcome, CallerStatementFailure, CallerTransactionAfter, CommandId, CommandIdInvalid,
-    CommandReadError, CommandReadErrorCode, CommandReadHandleError, CommandResult,
-    DeferredCallRecord, DeferredCallStorage, FoundInstallation, HeldSignalCallError,
-    LineAdvanceSeen, LineReadFailure, OutboxError, OutboxNotice, OutcomeUnknowableReason,
-    SendInFailure, SendInHandleError, SendInRefusal, SendInRetry, SignalRefusedAtApply,
-    TaskSendApplied, TaskSendInError, TaskSendInErrorCode, TaskSendRefused,
-    TransactionNotUsableReason, APP_OUTBOX_INSERT_COLUMNS, APP_OUTBOX_NOTICE_CHANNEL,
-    APP_OUTBOX_TABLE, CALLER_COMMAND_PAYLOAD_MAXIMUM, HELD_CALLER_COMMAND_COLUMNS,
-    HELD_CALLER_COMMAND_INSERT, SWEEP_MARK_CALLER_COMMANDS,
+// The calls of a caller's transaction, the separate app database outbox and
+// the answers of held calls.
+pub use crate::broker::outbox::{
+    app_outbox_insert_statement, held_caller_command_statement, AppOutbox, AppliedCommandOutcome,
+    BatchAppliedItem, CallAnswerOutcome, CallRefusedAtApply, CallerBatchOutcome,
+    CallerCommandAnswerCode, CallerCommandKind, CallerSendOutcome, DeferredCallRecord,
+    DeferredCallStorage, HeldSignalCallError, OutboxError, OutboxNotice, OutcomeUnknowableReason,
+    SignalRefusedAtApply, APP_OUTBOX_INSERT_COLUMNS, APP_OUTBOX_NOTICE_CHANNEL, APP_OUTBOX_TABLE,
+    CALLER_COMMAND_PAYLOAD_MAXIMUM, HELD_CALLER_COMMAND_COLUMNS, HELD_CALLER_COMMAND_INSERT,
+    SWEEP_MARK_CALLER_COMMANDS,
 };
 pub use crate::core::workflow::{
     WorkflowCancelGrace, WorkflowDefinitionDecl, WorkflowDefinitionError, WorkflowEndWindow,
@@ -284,6 +281,21 @@ pub use crate::core::workflow::{
     MIN_WORKFLOW_VERSION,
 };
 pub use crate::failure_cause::{FailureCause, ServerErrorFacts};
+// The worker entry: one worker process from its manifest and the app's
+// definitions. The client bridges and the CLI call it.
+pub use crate::worker::from_manifest::{
+    run_worker, AppCodec, AppDefinitions, BootStep, RegistrationRefused, StoppedDuringBoot,
+    WakeUpPolicyRefused, WorkerRunEnd, WorkerStart, WorkerStartRefused, WorkerStopped, WORKER_BOOT,
+};
+pub use crate::worker::runner_beats::{ProcessExitSelfStopHook, SelfStopHook, SelfStopTrigger};
+// The registration input of the worker entry (`AppDefinitions`).
+pub use crate::broker::registries::{
+    ClusterSettingsDeclaration, CodeScheduleDeclaration, EndHookDeadline, ExecutionMode,
+    HookTargetSpec, RetentionClassDeclaration, RetentionFamily, RetentionKind, RunLimitBinding,
+    RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, ScheduleTargetSpec, SignalDeclaration,
+    TaskDeclaration, TaskKind, TaskOptionsSpec, WaitTarget, WorkflowDeclaration, WorkflowForm,
+    WorkflowRunDeadline, WorkflowVersionDeclaration,
+};
 pub use crate::worker::probation::{
     classify_child_exit, encode_incident_suspects, needs_fresh_isolated_process,
     ChildExitClassification, ChildExitTrigger, ChildOccupantFacts, ChildProcessIncidentDraft,

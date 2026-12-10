@@ -3,23 +3,13 @@
 //! tables.
 
 use crate::broker::registries::RetentionFamily;
-use crate::db::{LeafStorageProfile, MAX_IDENTIFIER_BYTES};
+use crate::db::LeafStorageProfile;
 
-/// PostgreSQL `NAMEDATALEN - 1`. Longer names are silently truncated.
-pub const POSTGRES_IDENTIFIER_LIMIT: usize = MAX_IDENTIFIER_BYTES;
-
-/// Retention catalog and queue table names.
-pub const RETENTION_CLASSES: &str = "horsies_retention_classes";
-pub const PARTITION_RANGES: &str = "horsies_partition_ranges";
-pub const ATTEMPT_QUEUE: &str = "horsies_attempt_queue";
-pub const WAKE_UP_QUEUE: &str = "horsies_wake_up_queue";
+/// The workflow run table name.
 pub const WORKFLOW_RUNS_TABLE: &str = "horsies_workflow_runs";
 
-/// Sequenced event feed table names.
+/// The sequenced event feed table name.
 pub const FEED_EVENTS: &str = "horsies_feed_events";
-pub const FEED_LEAVES: &str = "horsies_feed_leaves";
-pub const FEED_COUNTER: &str = "horsies_feed_counter";
-pub const FEED_READERS: &str = "horsies_feed_readers";
 
 /// Specification of one partitioned fact table: its parent relation name,
 /// UUID range partition key column, and leaf storage parameter profile.

@@ -214,26 +214,6 @@ impl<S: LockStatement> LockSession<S> {
         }
     }
 
-    /// Runs one more statement on the session, `sql` with `parameters`,
-    /// within `bound`, and returns its rows. `statement` names it in a
-    /// failure. The lock statement of the session does not change.
-    ///
-    /// Errors: [`SessionLockFailure::Statement`],
-    /// [`SessionLockFailure::TimedOut`].
-    pub(crate) async fn query_within(
-        &self,
-        statement: &'static str,
-        sql: &'static str,
-        parameters: &[&(dyn ToSql + Sync)],
-        bound: Duration,
-    ) -> Result<Vec<Row>, SessionLockFailure> {
-        match tokio::time::timeout(bound, self.client.query(sql, parameters)).await {
-            Err(_elapsed) => Err(SessionLockFailure::TimedOut { statement, bound }),
-            Ok(Err(error)) => Err(SessionLockFailure::Statement { statement, error }),
-            Ok(Ok(rows)) => Ok(rows),
-        }
-    }
-
     /// Resolves once, when the connection ends. A call after that never
     /// resolves: the connection does not end twice, and every later
     /// statement of the session fails.

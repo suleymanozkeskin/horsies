@@ -33,10 +33,8 @@ pub const TRANSIENT_SQLSTATE_CLASSES: [&str; 5] = ["08", "40", "53", "55", "57"]
 /// state of the server clears, with no change to the statement, the schema
 /// or the configuration. The one table of every catalog:
 /// [`sqlstate_code_transience`] reads each of them as transient (so the
-/// start of a claimed task reads them as unconfirmed, not refused), a pool
-/// discards a connection whose server takes no writes, and a statement of a
-/// caller's transaction that meets one of them runs the whole transaction
-/// again (`statement_retry` of the send in the caller's transaction).
+/// start of a claimed task reads them as unconfirmed, not refused), and a
+/// pool discards a connection whose server takes no writes.
 ///
 /// A refused login (`28000`, `28P01`) is not in the table: the connection
 /// plan reads the password and the TLS files once, when the process

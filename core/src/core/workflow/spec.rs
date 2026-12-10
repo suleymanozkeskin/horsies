@@ -1,6 +1,4 @@
 use crate::core::workflow::node::AnyNode;
-use crate::core::workflow::policy::SuccessPolicy;
-use crate::core::workflow::status::OnError;
 
 /// The most nodes that one workflow spec holds. A larger workflow splits its nodes into sub-workflows; each
 /// child workflow has its own limit.
@@ -24,12 +22,6 @@ pub struct WorkflowSpec {
     /// Ordered list of type-erased task nodes.
     pub tasks: Vec<AnyNode>,
 
-    /// Error handling policy.
-    pub on_error: OnError,
-
     /// Index of the task whose result becomes the workflow output.
     pub output_index: Option<usize>,
-
-    /// Custom success criteria.
-    pub success_policy: Option<SuccessPolicy>,
 }

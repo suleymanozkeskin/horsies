@@ -26,9 +26,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::broker::core_rows::{
-    column, first_row, query_in, query_on, RowDecodeError, StatementLog,
-};
+use crate::broker::core_rows::{column, first_row, query_in, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::registries::{HookTargetSpec, RESERVED_END_REQUEST_SIGNAL};
 use crate::catalog::WorkflowOrigin;
@@ -37,7 +35,7 @@ use crate::core::defaults::{
 };
 use crate::core::history::identity::uuid7::{try_mint_engine_v8_id, uuid_time_birth_at};
 use crate::core::workflow::definition::{MAX_WAKE_UP_PRIORITY, MIN_WAKE_UP_PRIORITY};
-use crate::db::{ParameterType, PooledConnection, Transaction, TypedStatement, WorkDeadline};
+use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
 use crate::workflow_engine::args_merge::{static_json_object_keys, NodeInputBinding};
 use crate::workflow_engine::hooks::model::DeclaredEndHooks;
 use crate::workflow_engine::hooks::target_ids::check_end_hook_declaration;
@@ -1682,23 +1680,6 @@ pub async fn load_graph_shape_in(
 ) -> Result<Option<DecodedGraphShape>, BrokerError> {
     let rows = query_in(
         tx,
-        log,
-        &LOAD_GRAPH_SHAPE_BY_ID.bind().value(&shape_id).finish(),
-        deadline,
-    )
-    .await?;
-    decode_graph_shape_row(first_row(rows))
-}
-
-/// Loads and decodes one `horsies_graph_shapes` row on a pooled connection.
-pub async fn load_graph_shape_on(
-    conn: &mut PooledConnection,
-    log: StatementLog,
-    shape_id: i32,
-    deadline: WorkDeadline,
-) -> Result<Option<DecodedGraphShape>, BrokerError> {
-    let rows = query_on(
-        conn,
         log,
         &LOAD_GRAPH_SHAPE_BY_ID.bind().value(&shape_id).finish(),
         deadline,

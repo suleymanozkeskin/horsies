@@ -167,17 +167,6 @@ impl std::fmt::Display for WorkflowNodeStatus {
     }
 }
 
-/// Error handling policy for workflows when a task fails.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum OnError {
-    /// Continue DAG resolution but mark workflow as will-fail.
-    /// Skip tasks without allow_failed_dependencies.
-    Fail,
-    /// Pause workflow immediately. No new tasks enqueued until resume().
-    Pause,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -260,14 +249,5 @@ mod tests {
         {
             assert_eq!(status.to_string(), value);
         }
-    }
-
-    #[test]
-    fn on_error_serde() {
-        let policy = OnError::Pause;
-        let json = serde_json::to_string(&policy).unwrap();
-        assert_eq!(json, "\"pause\"");
-        let back: OnError = serde_json::from_str(&json).unwrap();
-        assert_eq!(back, policy);
     }
 }

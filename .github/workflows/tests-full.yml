@@ -511,10 +511,14 @@ jobs:
         run: docker compose -f clients/python/tests/fixtures/pgbouncer/compose.yaml up -d --wait
 
       # src/broker/pgbouncer_contract_tests.rs: each test creates its own
-      # database through HORSIES_TEST_DATABASE_URL. tests/db_statement_layer.rs:
-      # its two PgBouncer tests use HORSIES_TEST_DATABASE_URL_STATEMENT and
+      # database through HORSIES_TEST_DATABASE_URL. src/worker/relay/wake_tests.rs:
+      # its PgBouncer test creates its database through HORSIES_TEST_DATABASE_URL
+      # and reaches it through HORSIES_TEST_DATABASE_URL_TRANSACTION.
+      # tests/db_statement_layer.rs: its two PgBouncer tests use
+      # HORSIES_TEST_DATABASE_URL_STATEMENT and
       # HORSIES_TEST_DATABASE_URL_TRANSACTION; its other tests create their
-      # databases on the server of HORSIES_TEST_DATABASE_URL.
+      # databases on the server of HORSIES_TEST_DATABASE_URL. Each lib test that
+      # the feature pgbouncer-fixture-tests turns on is named by its own filter.
       - name: Test the core on the PgBouncer pools
         env:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:15432/horsies
@@ -522,7 +526,9 @@ jobs:
           HORSIES_TEST_DATABASE_URL_SESSION: postgresql://postgres:testpassword@localhost:16433/horsies
           HORSIES_TEST_DATABASE_URL_STATEMENT: postgresql://postgres:testpassword@localhost:16434/horsies
         run: |
-          cargo test -p horsies-core --features pgbouncer-fixture-tests --lib pgbouncer_contract_tests
+          cargo test -p horsies-core --features pgbouncer-fixture-tests --lib -- \
+            broker::pgbouncer_contract_tests:: \
+            worker::relay::wake_tests::a_worker_refuses_to_start_when_its_relay_listens_on_a_database_url_through_a_transaction_pooler
           cargo test -p horsies-core --features pgbouncer-fixture-tests --test db_statement_layer
 
       - name: Test the end-to-end crates through the transaction pool

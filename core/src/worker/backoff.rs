@@ -140,7 +140,7 @@ pub(crate) enum DatabaseStart<Connection> {
 /// Why the database start failed. No connection is open; an install that
 /// committed before a later step failed stays committed.
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum DatabaseStartFailed {
+pub enum DatabaseStartFailed {
     /// Attempt `attempt` failed with a cause that a later connect with the
     /// same build and settings cannot pass: the start is not retried.
     #[error("the database start failed at attempt {attempt} and is not retried: {cause}")]

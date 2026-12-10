@@ -11,13 +11,7 @@ fn sample() -> Value {
         "data_version": 1,
         "name": "nightly",
         "definition_key": {"kind": "KEYED", "key": "tests.nightly.v1"},
-        "on_error": "PAUSE",
         "output": {"kind": "NODE", "index": 2},
-        "success_policy": {
-            "kind": "CASES",
-            "cases": [{"required": [0, 2]}],
-            "optional": [1],
-        },
         "queue_classes": {"default": "standard_30d", "bulk": "forever"},
         "nodes": [
             {
@@ -91,17 +85,7 @@ fn a_spec_reads_into_the_core_spec_and_its_queue_classes() {
     let spec = client.spec();
     assert_eq!(spec.name, "nightly");
     assert_eq!(spec.definition_key.as_deref(), Some("tests.nightly.v1"));
-    assert_eq!(spec.on_error, OnError::Pause);
     assert_eq!(spec.output_index, Some(2));
-    assert_eq!(
-        spec.success_policy,
-        Some(SuccessPolicy {
-            cases: vec![SuccessCase {
-                required_indices: vec![0, 2],
-            }],
-            optional_indices: Some(vec![1]),
-        })
-    );
     assert_eq!(
         client.queue_classes,
         BTreeMap::from([
@@ -146,28 +130,13 @@ fn a_spec_reads_into_the_core_spec_and_its_queue_classes() {
 }
 
 #[test]
-fn an_unkeyed_spec_with_no_output_and_no_policy_reads_as_none() {
+fn an_unkeyed_spec_with_no_output_reads_as_none() {
     let mut document = sample();
     document["definition_key"] = json!({"kind": "UNKEYED"});
     document["output"] = json!({"kind": "NO_OUTPUT"});
-    document["success_policy"] =
-        json!({"kind": "CASES", "cases": [{"required": [2]}], "optional": []});
     let client = parsed(&document).expect("the spec parses");
     assert_eq!(client.spec().definition_key, None);
     assert_eq!(client.spec().output_index, None);
-    assert_eq!(
-        client
-            .spec()
-            .success_policy
-            .as_ref()
-            .and_then(|policy| policy.optional_indices.clone()),
-        None
-    );
-    document["success_policy"] = json!({"kind": "NO_POLICY"});
-    assert_eq!(
-        parsed(&document).expect("parses").spec().success_policy,
-        None
-    );
 }
 
 #[test]
@@ -176,6 +145,21 @@ fn an_unknown_field_is_refused_with_its_path() {
     document["nodes"][1]["queue"] = json!("default");
     let refused = refusal(&document);
     assert_eq!(refused.field_path, "nodes[1].queue");
+}
+
+/// The spec data has no member of the error policy or of the success
+/// policy: a graph reacts to a failed node by its edges, and a pause is its
+/// own command.
+#[test]
+fn a_spec_with_an_on_error_or_a_success_policy_member_is_refused() {
+    for (member, value) in [
+        ("on_error", json!("PAUSE")),
+        ("success_policy", json!({"kind": "NO_POLICY"})),
+    ] {
+        let mut document = sample();
+        document[member] = value;
+        assert_eq!(refusal(&document).field_path, member);
+    }
 }
 
 #[test]
@@ -207,9 +191,6 @@ fn an_index_that_names_no_node_is_refused_with_its_path() {
     let mut document = sample();
     document["output"] = json!({"kind": "NODE", "index": 3});
     assert_eq!(refusal(&document).field_path, "output.index");
-    let mut document = sample();
-    document["success_policy"]["optional"] = json!([9]);
-    assert_eq!(refusal(&document).field_path, "success_policy.optional[0]");
 }
 
 #[test]

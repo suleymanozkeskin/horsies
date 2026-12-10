@@ -91,7 +91,7 @@ const PG_CLIENT_COMMIT_BYTES: &[u8] = b"COMMIT";
 
 /// One-shot wire-level fault rule armed on [`TaskFaultProxy`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum WireFaultRule {
+pub(crate) enum WireFaultRule {
     PassThrough,
     /// Intercept the next `CommandComplete("COMMIT")` reply from PostgreSQL and
     /// drop the TCP socket before forwarding it to the client.
@@ -118,14 +118,14 @@ struct ProxySharedState {
 }
 
 /// In-process TCP fault proxy sitting between a [`CorePool`] and PostgreSQL.
-pub(super) struct TaskFaultProxy {
+pub(crate) struct TaskFaultProxy {
     addr: SocketAddr,
     shared: Arc<ProxySharedState>,
     cancel: CancellationToken,
 }
 
 impl TaskFaultProxy {
-    pub(super) async fn start_for_url(db_url: &str) -> Self {
+    pub(crate) async fn start_for_url(db_url: &str) -> Self {
         let upstream_addr = resolve_upstream_addr(db_url).await;
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
@@ -175,7 +175,7 @@ impl TaskFaultProxy {
         }
     }
 
-    pub(super) fn proxy_url_for(&self, db_url: &str) -> String {
+    pub(crate) fn proxy_url_for(&self, db_url: &str) -> String {
         rewrite_url_host_port(db_url, self.addr)
     }
 
@@ -208,30 +208,30 @@ impl TaskFaultProxy {
     }
 
     /// Arms `rule` for the next `COMMIT` of any connection through the proxy.
-    pub(super) fn arm(&self, rule: WireFaultRule) {
+    pub(crate) fn arm(&self, rule: WireFaultRule) {
         let mut guard = self.shared.rule.lock().expect("proxy rule lock");
         *guard = rule;
     }
 
     /// Cut the database off: from now on every new connection is closed at
     /// once, and every open one at its next read.
-    pub(super) fn cut_connections(&self) {
+    pub(crate) fn cut_connections(&self) {
         self.shared.cut.store(true, Ordering::SeqCst);
     }
 
     /// Let connections through again.
-    pub(super) fn restore_connections(&self) {
+    pub(crate) fn restore_connections(&self) {
         self.shared.cut.store(false, Ordering::SeqCst);
     }
 
     /// The connections that the proxy closed at once while it was cut.
-    pub(super) fn refused_connections(&self) -> usize {
+    pub(crate) fn refused_connections(&self) -> usize {
         self.shared.refused_connections.load(Ordering::SeqCst)
     }
 
     /// How many times each rule fired: lost commit replies, cuts before a
     /// `COMMIT`, silenced `COMMIT`s.
-    pub(super) fn fired(&self) -> (usize, usize, usize) {
+    pub(crate) fn fired(&self) -> (usize, usize, usize) {
         (
             self.shared
                 .intercepted_commit_replies

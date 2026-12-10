@@ -78,7 +78,6 @@ pub use failure::{
     SqlStateClassification, StatementFailure, Transience, UnknownOutcomeCause,
     TRANSIENT_SQLSTATE_CLASSES,
 };
-pub(crate) use failure::{sqlstate_subject, SqlStateSubject};
 pub use listener::{
     ChannelName, ChannelNameError, Listener, ListenerClose, ListenerStartFailure, PayloadEvent,
     PayloadFilter, PayloadSubscription, PendingWake, QueueCapacity, QueueCapacityError,

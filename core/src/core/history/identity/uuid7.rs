@@ -120,10 +120,6 @@ pub fn uuid7_birth_at(value: Uuid) -> Option<DateTime<Utc>> {
     DateTime::from_timestamp_millis((value.as_u128() >> 80) as i64)
 }
 
-pub fn uuid7_birth_at_str(value: &str) -> Result<Option<DateTime<Utc>>, uuid::Error> {
-    Uuid::parse_str(value).map(uuid7_birth_at)
-}
-
 /// Mint a UUIDv7 carrying an explicit 48-bit Unix millisecond timestamp with
 /// random counter and entropy bits.
 pub fn mint_task_id_at(timestamp_ms: i64) -> Result<Uuid, Uuid7Error> {

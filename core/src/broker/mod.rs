@@ -9,12 +9,16 @@ pub mod class_coverage_reads;
 pub mod client_family;
 pub mod connect;
 pub mod core_rows;
+#[cfg(test)]
+mod end_kind_tests;
 // Deferred to task-path phase
 // #[cfg(test)]
 // mod enqueue_identity_ports;
 pub mod enqueue_task;
 pub mod error;
 pub mod expiry_and_orphans;
+#[cfg(test)]
+mod first_send_race_tests;
 // Deferred to observability phase
 // pub mod health;
 pub mod history_reads;
@@ -48,6 +52,8 @@ pub mod result_types;
 pub mod row;
 pub mod run_limits;
 pub mod schedules;
+#[cfg(test)]
+mod send_failure_tests;
 // Deferred to task-path phase
 // #[cfg(test)]
 // mod send_path_tests;
@@ -71,6 +77,8 @@ pub mod wait_limit;
 pub mod workflow_operations;
 pub mod workflow_reads;
 pub mod workflow_start;
+#[cfg(test)]
+mod workflow_start_bounds_tests;
 pub mod workflow_waits;
 
 pub use core_rows::RowDecodeError;

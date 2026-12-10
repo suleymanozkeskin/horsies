@@ -40,6 +40,10 @@ use crate::workflow_engine::graph_runtime::{
     GraphEndRule, GraphJoinRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
 
+mod loss_bodies;
+mod segment_bodies;
+mod timer_bodies;
+
 /// The exact name of the test that serves as the core test child.
 const CHILD_TEST: &str =
     "worker::from_manifest::test_child::the_core_test_child_serves_its_worker_in_child_mode";
@@ -192,6 +196,9 @@ fn test_app() -> ChildApp {
     workflows
         .register_graph(GRAPH_FLOW, 1, Arc::new(fan_in_graph))
         .expect("the graph registers");
+    loss_bodies::register(&mut registry, &mut workflows);
+    timer_bodies::register(&mut registry, &mut workflows);
+    segment_bodies::register(&mut registry, &mut workflows);
     ChildApp {
         registry: Arc::new(registry),
         hostname: "core-test-child".to_owned(),

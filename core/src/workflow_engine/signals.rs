@@ -23,6 +23,8 @@
 
 mod apply;
 #[cfg(test)]
+mod bounds_tests;
+#[cfg(test)]
 mod calls_tests;
 #[cfg(test)]
 mod command_tests;

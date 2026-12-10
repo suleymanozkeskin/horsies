@@ -20,7 +20,11 @@
 //!   in the same SQL statement.
 
 mod body_panic;
+#[cfg(test)]
+mod claim_fence_tests;
 pub mod database_step;
+#[cfg(test)]
+mod exactly_once_tests;
 pub mod frontier;
 pub mod inline_step;
 pub(crate) mod linger;
@@ -28,7 +32,11 @@ pub(crate) mod observed_definitions;
 mod origin;
 pub mod recorded_calls;
 pub mod replay;
+#[cfg(test)]
+mod run_end_tests;
 pub mod segments;
+#[cfg(test)]
+mod semantics_tests;
 mod step_deadline;
 pub(crate) mod step_definitions;
 pub(crate) mod step_hooks;

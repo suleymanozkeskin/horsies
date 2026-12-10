@@ -10,7 +10,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::vector_file;
-use crate::core::{JoinType, OnError, SubWorkflowParameters};
+use crate::core::{JoinType, SubWorkflowParameters};
 use crate::workflow_engine::spec_data::parse_workflow_spec_data;
 
 #[derive(Deserialize)]
@@ -81,42 +81,12 @@ fn each_python_text_reads_as_its_document() {
             document["definition_key"]["key"].as_str(),
             "{name}"
         );
-        let on_error = match document["on_error"].as_str() {
-            Some("FAIL") => OnError::Fail,
-            Some("PAUSE") => OnError::Pause,
-            other => panic!("{name}: on_error {other:?}"),
-        };
-        assert_eq!(spec.on_error, on_error, "{name}");
         let output = match document["output"]["kind"].as_str() {
             Some("NODE") => Some(index(&document["output"]["index"])),
             Some("NO_OUTPUT") => None,
             other => panic!("{name}: output {other:?}"),
         };
         assert_eq!(spec.output_index, output, "{name}");
-        match document["success_policy"]["kind"].as_str() {
-            Some("NO_POLICY") => assert!(spec.success_policy.is_none(), "{name}"),
-            Some("CASES") => {
-                let policy = spec.success_policy.as_ref().expect("a policy");
-                let required: Vec<Vec<usize>> = document["success_policy"]["cases"]
-                    .as_array()
-                    .expect("cases")
-                    .iter()
-                    .map(|case| indexes(&case["required"]))
-                    .collect();
-                let read: Vec<Vec<usize>> = policy
-                    .cases
-                    .iter()
-                    .map(|case| case.required_indices.clone())
-                    .collect();
-                assert_eq!(read, required, "{name}");
-                assert_eq!(
-                    policy.optional_indices.clone().unwrap_or_default(),
-                    indexes(&document["success_policy"]["optional"]),
-                    "{name}"
-                );
-            }
-            other => panic!("{name}: success_policy {other:?}"),
-        }
         let classes: BTreeMap<String, String> =
             serde_json::from_value(document["queue_classes"].clone()).expect("queue classes");
         assert_eq!(client.queue_classes, classes, "{name}");

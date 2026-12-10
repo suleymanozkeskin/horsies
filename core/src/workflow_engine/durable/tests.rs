@@ -48,7 +48,7 @@ use crate::workflow_engine::wake_up::{
     begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest, BegunWakeUp,
 };
 
-const INSTALL_TEST_CLOCK_SQL: &str = "\
+pub(super) const INSTALL_TEST_CLOCK_SQL: &str = "\
 CREATE TABLE horsies_test_clock ( \
     only_row boolean NOT NULL, \
     offset_by interval NOT NULL, \
@@ -66,7 +66,7 @@ CREATE FUNCTION horsies_test_clock_advance(p_by interval) RETURNS timestamptz LA
 $$;";
 
 /// The `step_definitions` of the children: every task of the fixture.
-fn task_steps() -> Vec<WaitTarget> {
+pub(super) fn task_steps() -> Vec<WaitTarget> {
     ["work.echo", "work.inline", "work.db"]
         .into_iter()
         .map(|name| WaitTarget::Task(name.to_owned()))
@@ -74,31 +74,31 @@ fn task_steps() -> Vec<WaitTarget> {
 }
 
 /// The `step_definitions` of `dur.parent`: every task and both children.
-fn parent_steps() -> Vec<WaitTarget> {
+pub(super) fn parent_steps() -> Vec<WaitTarget> {
     let mut steps = task_steps();
     steps.push(WaitTarget::Workflow("dur.child".to_owned()));
     steps.push(WaitTarget::Workflow("dur.child_limited".to_owned()));
     steps
 }
 
-struct DurableFixture {
-    db: TestDatabase,
-    pool: Arc<CorePool>,
-    ids: RegisteredIds,
-    wf_rc_id: i16,
-    task_rc_id: i16,
-    queue_id: i16,
-    parent_vid: i32,
-    child_vid: i32,
-    limited_child_vid: i32,
-    parent_route_id: i32,
-    child_route_id: i32,
-    limited_child_route_id: i32,
-    task_route_id: i32,
+pub(super) struct DurableFixture {
+    pub(super) db: TestDatabase,
+    pub(super) pool: Arc<CorePool>,
+    pub(super) ids: RegisteredIds,
+    pub(super) wf_rc_id: i16,
+    pub(super) task_rc_id: i16,
+    pub(super) queue_id: i16,
+    pub(super) parent_vid: i32,
+    pub(super) child_vid: i32,
+    pub(super) limited_child_vid: i32,
+    pub(super) parent_route_id: i32,
+    pub(super) child_route_id: i32,
+    pub(super) limited_child_route_id: i32,
+    pub(super) task_route_id: i32,
 }
 
 impl DurableFixture {
-    async fn new() -> Self {
+    pub(super) async fn new() -> Self {
         let db = TestDatabase::create().await;
         let mut client = crate::test_support::connect(db.url()).await;
         client
@@ -351,7 +351,7 @@ impl DurableFixture {
         }
     }
 
-    async fn start_parent(&self, input: &[u8]) -> Uuid {
+    pub(super) async fn start_parent(&self, input: &[u8]) -> Uuid {
         let item = WorkflowStartItem::new("dur.parent", Some(1), self.wf_rc_id, input.to_vec());
         let prepared =
             prepare_workflow_start(&item, &PrepareWorkflowStartConfig::default()).unwrap();
@@ -372,7 +372,11 @@ impl DurableFixture {
         }
     }
 
-    async fn claim_and_begin(&self, route_id: i32, workflow_version_id: i32) -> BegunWakeUp {
+    pub(super) async fn claim_and_begin(
+        &self,
+        route_id: i32,
+        workflow_version_id: i32,
+    ) -> BegunWakeUp {
         let claimed = claim_wake_ups(
             &self.pool,
             StatementLog::Off,
@@ -413,7 +417,7 @@ impl DurableFixture {
         }
     }
 
-    async fn complete_one_queued_task(&self, output: &[u8]) -> Uuid {
+    pub(super) async fn complete_one_queued_task(&self, output: &[u8]) -> Uuid {
         let claimed = claim_attempts(
             &self.pool,
             StatementLog::Off,
@@ -477,7 +481,7 @@ impl DurableFixture {
         item.task_run_id
     }
 
-    async fn read_run_state_and_quarantine(&self, run_id: Uuid) -> (i16, Option<i16>) {
+    pub(super) async fn read_run_state_and_quarantine(&self, run_id: Uuid) -> (i16, Option<i16>) {
         let row = self
             .db
             .client()
@@ -526,7 +530,7 @@ fn durable_step_kind_state_and_metadata_roundtrip() {
 
 /// Whether the wake-up entry of `run` waits for the due time of its one
 /// open wait: the suspend armed the entry at its least timer.
-async fn wake_up_waits_for_open_wait(fx: &DurableFixture, run: Uuid) -> bool {
+pub(super) async fn wake_up_waits_for_open_wait(fx: &DurableFixture, run: Uuid) -> bool {
     fx.db
         .client()
         .query_one(
@@ -542,7 +546,7 @@ async fn wake_up_waits_for_open_wait(fx: &DurableFixture, run: Uuid) -> bool {
 }
 
 /// A recorded `now` step of segment 2 at `step_seq`.
-fn recorded_now_step(step_seq: i32) -> RecordedStepRow {
+pub(super) fn recorded_now_step(step_seq: i32) -> RecordedStepRow {
     RecordedStepRow {
         step_seq,
         kind: DurableStepKind::RecordedValue,
@@ -1822,7 +1826,7 @@ async fn a_database_step_with_no_time_left_never_begins_its_body_and_the_wake_up
 
 /// The rows of a database step's task run: its superseded attempt rows (by
 /// attempt) and its end (attempt, seat end code, error code).
-async fn database_step_attempts(
+pub(super) async fn database_step_attempts(
     fx: &DurableFixture,
     run: Uuid,
 ) -> (Vec<i16>, (i16, i16, Option<String>)) {
@@ -2211,7 +2215,7 @@ async fn an_inline_step_retried_in_a_later_wake_up_closes_its_open_step() {
 /// Runs one database step `work.db` of `config` whose attempt n writes the
 /// ledger row `first_id + n` and fails with `FLAKY` while n is below
 /// `succeeds_at`; `tries` counts the attempts.
-async fn flaky_attempts(
+pub(super) async fn flaky_attempts(
     ctx: &mut DurableContext,
     target: &DatabaseStepTarget,
     config: DatabaseStepConfig,
@@ -2316,7 +2320,7 @@ async fn a_panicking_durable_body_quarantines_its_run_as_code_raised() {
 /// A body that starts a `work.echo` step with a deadline `deadline` after its
 /// due time, has a second start with a deadline in the past refused, and
 /// returns the first step's output.
-async fn deadline_step_body(
+pub(super) async fn deadline_step_body(
     ctx: &mut DurableContext,
     deadline: Duration,
 ) -> Result<DurableBodyResult, DurableBodyError> {

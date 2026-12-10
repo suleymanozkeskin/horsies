@@ -274,16 +274,3 @@ pub enum HookStart {
 pub struct HookStartReport {
     pub starts: Vec<HookStart>,
 }
-
-impl HookStartReport {
-    /// The runs that this end wrote.
-    pub fn started_runs(&self) -> Vec<HookRun> {
-        self.starts
-            .iter()
-            .filter_map(|start| match start {
-                HookStart::Started { run, .. } => Some(*run),
-                HookStart::AlreadyStarted { .. } | HookStart::NotStarted { .. } => None,
-            })
-            .collect()
-    }
-}

@@ -395,7 +395,7 @@ fn reading_before_lock(
 
 /// Why the check did not let the process continue. Nothing was written.
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum LineCheckError {
+pub enum LineCheckError {
     /// The line refuses the process ([`ReleaseLineRefusal`]).
     #[error("{0}")]
     Refused(ReleaseLineRefusal),

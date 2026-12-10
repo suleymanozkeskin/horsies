@@ -379,7 +379,7 @@ pub(crate) struct CoreHandle {
 
 /// What a close found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CloseOutcome {
+pub enum CloseOutcome {
     /// The handle was `Idle`: nothing to close.
     AlreadyIdle,
     /// Every write in flight ended within the bound; the pools are closed.

@@ -62,8 +62,12 @@ mod exit_tests;
 #[cfg(test)]
 mod fresh_child_tests;
 #[cfg(test)]
+mod loss_tests;
+#[cfg(test)]
 mod notice_tests;
 mod notices;
+#[cfg(test)]
+mod segment_limit_tests;
 mod serve;
 #[cfg(test)]
 mod serve_tests;
@@ -72,6 +76,8 @@ mod services;
 mod test_child;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod timer_tests;
 #[cfg(test)]
 mod wake_up_seat_tests;
 #[cfg(test)]
@@ -347,9 +353,33 @@ pub enum WorkerRunEnd {
 /// is the entry of a worker process: the client bridges and the CLI call it
 /// with the definitions of the app and the manifest of the process.
 ///
-/// Errors: [`WorkerStartRefused`], the first refusal of a boot step; what
-/// the boot opened is closed.
-pub(crate) async fn run_worker(
+/// Inputs: the manifest of the process, the app's definitions, the client
+/// family, the value codec, the self-stop hook ([`WorkerStart`]), and the
+/// stop token, which the caller owns and cancels to stop the worker.
+///
+/// Outcomes:
+/// - `Ok(`[`WorkerRunEnd::Stopped`]`)`: the worker served, then stopped
+///   gracefully; the report names how each part stopped.
+/// - `Ok(`[`WorkerRunEnd::StoppedDuringBoot`]`)`: the stop came before the
+///   worker served.
+/// - `Err(`[`WorkerStartRefused`]`)`: the first refusal of a boot step.
+///   What the boot opened is closed. After a refusal at or past the
+///   registration, the worker row stays registered with no beat, and a
+///   peer's reaper declares it dead.
+///
+/// Side effects: it connects to the horsies database (and to each declared
+/// separate app database), may install the schema, registers the worker,
+/// its definitions and its served queues, writes the beats of the worker
+/// row, spawns and replaces child processes, claims and runs task attempts
+/// and wake-ups, writes their ends, runs the recovery passes, relays the
+/// held commands and the app outboxes, and runs the scheduler when the
+/// manifest asks for it.
+///
+/// It does not end the process: only the self-stop hook of `start` runs at
+/// a liveness self-stop. It installs no signal handler. It runs on the
+/// caller's tokio runtime and starts its own threads for the beat writer,
+/// the liveness watchdog and the child spawner.
+pub async fn run_worker(
     start: WorkerStart,
     stop: CancellationToken,
 ) -> Result<WorkerRunEnd, WorkerStartRefused> {

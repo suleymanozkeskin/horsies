@@ -12,8 +12,8 @@
 //! Rules:
 //! - No field has a default, and an unknown field is refused.
 //! - Each node is at its index: `nodes[i].index == i`. Every index that the
-//!   spec names (dependencies, `args_from`, the output, the success policy)
-//!   names a node of the spec.
+//!   spec names (dependencies, `args_from`, the output) names a node of the
+//!   spec.
 //! - The task options of a task node are the client's text, with the node's
 //!   deadline already merged into them (`good_until`), as the node row stores
 //!   them.
@@ -31,9 +31,8 @@ use serde::Deserialize;
 
 use crate::core::config::bounded::BoundedU32;
 use crate::core::workflow::node::{AnyNode, JoinType, SubWorkflowParameters};
-use crate::core::workflow::policy::{SuccessCase, SuccessPolicy};
 use crate::core::workflow::spec::MAX_WORKFLOW_NODES;
-use crate::core::{OnError, WorkflowSpec};
+use crate::core::WorkflowSpec;
 use crate::manifest::parse_manifest;
 use crate::manifest_schema::{IntBound, ManifestValue, ValueType};
 use crate::scheduler_manifest::RetentionClassKey;
@@ -126,9 +125,7 @@ pub struct WorkflowSpecData {
     /// The workflow name.
     pub name: String,
     pub definition_key: SpecDefinitionKey,
-    pub on_error: SpecOnError,
     pub output: SpecOutput,
-    pub success_policy: SpecSuccessPolicy,
     /// The retention class key of each queue of the task nodes, as the
     /// client's queue mapping resolves it: `forever`, or
     /// `standard_<days>d`.
@@ -148,16 +145,6 @@ pub enum SpecDefinitionKey {
     Unkeyed,
 }
 
-/// What a failed node does to its workflow.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, horsies_core_derive::ManifestSchema)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum SpecOnError {
-    /// The workflow fails.
-    Fail,
-    /// The workflow pauses.
-    Pause,
-}
-
 /// The node whose result is the workflow's result.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, horsies_core_derive::ManifestSchema)]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
@@ -166,28 +153,6 @@ pub enum SpecOutput {
     Node { index: NodeIndex },
     /// The workflow has no output node.
     NoOutput,
-}
-
-/// When the workflow succeeds.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, horsies_core_derive::ManifestSchema)]
-#[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
-pub enum SpecSuccessPolicy {
-    /// The workflow succeeds when one case has every required node
-    /// COMPLETED; the `optional` nodes may fail.
-    Cases {
-        cases: Vec<SpecSuccessCase>,
-        optional: Vec<NodeIndex>,
-    },
-    /// The default rule: every node succeeds.
-    NoPolicy,
-}
-
-/// One case of a success policy.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, horsies_core_derive::ManifestSchema)]
-#[serde(deny_unknown_fields)]
-pub struct SpecSuccessCase {
-    /// The nodes that must be COMPLETED.
-    pub required: Vec<NodeIndex>,
 }
 
 /// One node of the spec.
@@ -298,7 +263,6 @@ impl WorkflowSpecData {
             }
             SpecOutput::NoOutput => None,
         };
-        let success_policy = success_policy(self.success_policy, node_count)?;
         let mut task_queues: BTreeMap<String, ()> = BTreeMap::new();
         let mut tasks = Vec::with_capacity(node_count);
         for (position, node) in self.nodes.into_iter().enumerate() {
@@ -316,12 +280,7 @@ impl WorkflowSpecData {
                 SpecDefinitionKey::Unkeyed => None,
             },
             tasks,
-            on_error: match self.on_error {
-                SpecOnError::Fail => OnError::Fail,
-                SpecOnError::Pause => OnError::Pause,
-            },
             output_index,
-            success_policy,
         };
         Ok(ClientSpec::new(spec, queue_classes))
     }
@@ -354,40 +313,6 @@ fn named_nodes(
         .enumerate()
         .map(|(item, index)| named_node(index, node_count, format!("{field_path}[{item}]")))
         .collect()
-}
-
-/// The core's success policy of the data. An empty `optional` list is no
-/// optional list, as the client's stored form has none.
-fn success_policy(
-    policy: SpecSuccessPolicy,
-    node_count: usize,
-) -> Result<Option<SuccessPolicy>, SpecDataRefused> {
-    match policy {
-        SpecSuccessPolicy::NoPolicy => Ok(None),
-        SpecSuccessPolicy::Cases { cases, optional } => {
-            let cases = cases
-                .into_iter()
-                .enumerate()
-                .map(|(item, case)| {
-                    Ok(SuccessCase {
-                        required_indices: named_nodes(
-                            case.required,
-                            node_count,
-                            &format!("success_policy.cases[{item}].required"),
-                        )?,
-                    })
-                })
-                .collect::<Result<Vec<SuccessCase>, SpecDataRefused>>()?;
-            let optional = named_nodes(optional, node_count, "success_policy.optional")?;
-            Ok(Some(SuccessPolicy {
-                cases,
-                optional_indices: match optional.is_empty() {
-                    true => None,
-                    false => Some(optional),
-                },
-            }))
-        }
-    }
 }
 
 /// The core node of the data node at `position`.

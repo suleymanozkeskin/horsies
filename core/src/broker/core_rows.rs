@@ -4,7 +4,7 @@
 //! the Rust type of the field.
 
 use crate::broker::error::BrokerError;
-use crate::broker::row::task::{TaskAttemptRow, TaskInfoRow};
+use crate::broker::row::task::TaskInfoRow;
 use crate::db::{
     BoundStatement, CheckoutClass, CorePool, DiscardReason, FromSql, NotSentCause, ParameterType,
     PartitionDdl, PooledConnection, RollbackOutcome, Row, SqlScript, StatementFailure, ToSql,
@@ -367,43 +367,7 @@ pub(crate) fn task_info_row(
     })
 }
 
-/// Reads a [`TaskAttemptRow`].
-pub(crate) fn task_attempt_row(
-    row: &Row,
-    statement: &TypedStatement,
-) -> Result<TaskAttemptRow, RowDecodeError> {
-    Ok(TaskAttemptRow {
-        task_id: column(row, statement, "task_id")?,
-        attempt: column(row, statement, "attempt")?,
-        outcome: column(row, statement, "outcome")?,
-        will_retry: column(row, statement, "will_retry")?,
-        started_at: column(row, statement, "started_at")?,
-        finished_at: column(row, statement, "finished_at")?,
-        error_code: column(row, statement, "error_code")?,
-        error_message: column(row, statement, "error_message")?,
-        failed_reason: column(row, statement, "failed_reason")?,
-        worker_id: column(row, statement, "worker_id")?,
-        worker_hostname: column(row, statement, "worker_hostname")?,
-        worker_pid: column(row, statement, "worker_pid")?,
-        worker_process_name: column(row, statement, "worker_process_name")?,
-    })
-}
-
 // Deferred to observability phase: `stored_worker_state` and `listed_worker_state_row`.
-
-/// Reads a closed `smallint` code column using an explicit decoder function.
-pub(crate) fn decode_smallint_code<T>(
-    row: &Row,
-    statement: &TypedStatement,
-    name: &'static str,
-    decode: fn(i16) -> Option<T>,
-) -> Result<T, RowDecodeError> {
-    let raw: i16 = column(row, statement, name)?;
-    decode(raw).ok_or_else(|| RowDecodeError::Shape {
-        statement: statement.name(),
-        reason: format!("unknown smallint code {raw} for column `{name}`"),
-    })
-}
 
 /// Reads every row with `read`; the first row that does not read is the
 /// error.

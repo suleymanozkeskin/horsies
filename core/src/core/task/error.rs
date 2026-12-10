@@ -171,7 +171,6 @@ pub enum OutcomeCode {
     TaskCancelled,
     TaskExpired,
     TaskTimeout,
-    RunPaused,
     RunExpired,
     RunFailed,
     RunCancelled,
@@ -183,11 +182,10 @@ pub enum OutcomeCode {
 }
 
 impl OutcomeCode {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 10] = [
         Self::TaskCancelled,
         Self::TaskExpired,
         Self::TaskTimeout,
-        Self::RunPaused,
         Self::RunExpired,
         Self::RunFailed,
         Self::RunCancelled,
@@ -1069,9 +1067,9 @@ mod tests {
     /// construction, also when the text is built at run time.
     #[test]
     fn a_custom_code_with_a_built_in_name_is_refused() {
-        let dynamic = format!("{}_{}", "RUN", "PAUSED");
+        let dynamic = format!("{}_{}", "RUN", "EXPIRED");
         for text in [
-            "RUN_PAUSED",
+            "RUN_EXPIRED",
             "DATABASE_ERROR",
             "RETURN_TYPE_MISMATCH",
             "RESULT_NOT_READY",

@@ -211,7 +211,7 @@ impl ProcessConnection {
 /// that the connect built are closed. Nothing was written, except by an
 /// install that committed before a later step failed.
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum ProcessConnectError {
+pub enum ProcessConnectError {
     /// The config was refused before any pool was built. Not retryable.
     #[error("the connection settings are refused: {0}")]
     SettingsRefused(PostgresConfigError),
