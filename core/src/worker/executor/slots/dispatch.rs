@@ -17,7 +17,6 @@ use crate::worker::executor::protocol::{
     BodyEnd, CancelledBody, FailureDetail, ProcessId, ResultEnvelopeText, RunEnd, TaskInputText,
     TaskTimeoutMs,
 };
-use crate::worker::executor::supervisor::ChildLost;
 use crate::worker::retry::StoredOptions;
 
 /// Where a failed attempt's retry should be placed.
@@ -335,10 +334,6 @@ pub enum AttemptEnd {
         retry: RetryPlacement,
         reason: FailureDetail,
     },
-    /// The child was lost with its exit seen, a kill at the drain deadline
-    /// included: the crash path (`WORKER_CRASHED`). The reason is built by
-    /// [`AttemptEnd::of_lost_child`].
-    Crashed { reason: FailureDetail },
     /// The child exited, with its exit seen, while the run was in it with
     /// no end of its own: the run ends with the child's exit, which the
     /// worker settles once for every occupant of the child.
@@ -370,7 +365,8 @@ pub enum TimeoutSeen {
     AtKill,
 }
 
-/// The start of the crash reason of a child lost with no result.
+/// The start of the loss text of a child lost with its exit seen: the error
+/// message of the end of each occupant of the exit ([`super::child_exit`]).
 pub const LOST_CHILD_REASON_PREFIX: &str = "Worker child lost: ";
 
 impl AttemptEnd {
@@ -392,16 +388,6 @@ impl AttemptEnd {
         match returned.end {
             BodyEnd::Result(envelope) => Self::Result { envelope, start },
             BodyEnd::WorkerFailure(detail) => Self::WorkerFailure { detail, start },
-        }
-    }
-
-    /// The crash end of a run whose child `lost` ended with no result, once
-    /// its exit was seen. The reason is Python's
-    /// `f'Worker child lost: {lost.describe()}'`; the outcome writer stores
-    /// it as the error message and as the attempt's failed reason. Pure.
-    pub fn of_lost_child(lost: &ChildLost) -> Self {
-        Self::Crashed {
-            reason: FailureDetail::cut(&format!("{LOST_CHILD_REASON_PREFIX}{lost}")),
         }
     }
 }

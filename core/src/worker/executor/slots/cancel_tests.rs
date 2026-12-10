@@ -25,9 +25,8 @@ use super::scripted::{
     Shown, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::seat_runs::{
-    end_at_loss, end_past_deadlines, CancelSend, CloseCulprit, CloseReason, LossSight, OutOfTurn,
-    RunStopReport, RunStopSent, RunWork, SeatRun, SeatRuns, SharedChildKind, StopReportFrame,
-    StopStep,
+    CancelSend, CloseCulprit, CloseReason, LossSight, OutOfTurn, RunStopReport, RunStopSent,
+    RunWork, SeatRun, SeatRuns, SharedChildKind, StopReportFrame, StopStep,
 };
 use super::shared_stop::ChildKill;
 use super::*;
@@ -356,90 +355,6 @@ fn seen_loss(cause: LossCause) -> super::seat_runs::SeenLoss {
         LossSight::Seen(seen) => seen,
         LossSight::NotSeen(lost) => panic!("a reaped exit is seen: {lost}"),
     }
-}
-
-/// Once the parent sent the cancel, a kill by the worker ends the run as
-/// killed after the cancel and any other loss as lost after it, whatever the
-/// verdict of the kill would be; a run with no cancel keeps its verdict.
-#[test]
-fn a_kill_or_a_loss_after_the_cancel_ends_the_run_cancelled() {
-    let now = tokio::time::Instant::now();
-    for report in [
-        RunStopReport::CancelRequested {
-            cause: StopCause::OperatorCancel,
-        },
-        RunStopReport::CancelReported {
-            cause: StopCause::OperatorCancel,
-        },
-        RunStopReport::CancelSecondReported {
-            cause: StopCause::OperatorCancel,
-        },
-        RunStopReport::CancelStuckReported {
-            cause: StopCause::OperatorCancel,
-        },
-    ] {
-        let cancelled_seat = seat(async_work(), report.clone());
-        assert_eq!(
-            end_at_loss(
-                &cancelled_seat,
-                &ChildKill::NoNamedKill,
-                CloseCulprit::NotNamed,
-                seen_loss(LossCause::KilledByParent),
-                now,
-            ),
-            AttemptEnd::Cancelled(CancelledEnd::ChildKilled),
-            "{report:?}"
-        );
-        assert_eq!(
-            end_at_loss(
-                &cancelled_seat,
-                &ChildKill::NoNamedKill,
-                CloseCulprit::NotNamed,
-                seen_loss(LossCause::ChildDied),
-                now,
-            ),
-            AttemptEnd::Cancelled(CancelledEnd::ChildLost),
-            "{report:?}"
-        );
-    }
-    assert!(matches!(
-        end_at_loss(
-            &seat(async_work(), RunStopReport::NotReported),
-            &ChildKill::NoNamedKill,
-            CloseCulprit::NotNamed,
-            seen_loss(LossCause::ChildDied),
-            now,
-        ),
-        AttemptEnd::Crashed { .. }
-    ));
-    assert_eq!(
-        end_past_deadlines(
-            &seat(
-                async_work(),
-                RunStopReport::CancelStuckReported {
-                    cause: StopCause::OperatorCancel
-                }
-            ),
-            SharedChildKind::Async,
-            CloseReason::SecondCancel,
-        ),
-        AttemptEnd::Cancelled(CancelledEnd::ChildKilled)
-    );
-    assert_eq!(
-        end_past_deadlines(
-            &seat(
-                thread_work(),
-                RunStopReport::CancelDeadlineReported {
-                    cause: StopCause::OperatorCancel
-                }
-            ),
-            SharedChildKind::Thread,
-            CloseReason::AtDeadline {
-                culprit: run_ref(&task(1, ExecutionClass::SharedThread), 1)
-            },
-        ),
-        AttemptEnd::Cancelled(CancelledEnd::ChildKilled)
-    );
 }
 
 // ---------------------------------------------------------------------------

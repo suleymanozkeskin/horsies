@@ -16,8 +16,8 @@
 //! - [`child_exit`]: the one report of a child that exited with seat
 //!   occupants, which the worker settles once for all of them.
 //! - [`shared_stop`] and [`seat_runs`]: the rules of shared children: the
-//!   stop report of each run, the verdict of each run at a kill, the
-//!   backstops, placement and recycle.
+//!   stop report of each run, the named cause of a kill and the deadline
+//!   state of each run at it, the backstops, placement and recycle.
 //! - [`reception_hold`]: the hold of a due backstop for the frames that the
 //!   child is writing.
 

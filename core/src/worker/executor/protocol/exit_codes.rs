@@ -22,11 +22,10 @@ pub const BOOT_FAILED_EXIT_CODE: i32 = 75;
 pub const REPARENT_FAILED_EXIT_CODE: i32 = 76;
 /// The init frame named another protocol version than the child speaks.
 pub const PROTOCOL_MISMATCH_EXIT_CODE: i32 = 78;
-/// The core of the child stopped (a panic in a core background task, or a
-/// panic of the workflow engine of a wake-up outside its body), or the
-/// process was forked after its core started (`exit_kind = 2, exit_value = 80`).
-/// A child that ends with this code while it holds no occupant is replaced;
-/// its occupants are settled by its exit.
+/// The core of the child stopped (a panic in a core background task), or
+/// the process was forked after its core started (`exit_kind = 2,
+/// exit_value = 80`). A child that ends with this code while it holds no
+/// occupant is replaced; its occupants are settled by its exit.
 pub const CORE_STOPPED_EXIT_CODE: i32 = 80;
 /// The resident memory of a shared thread child went above its
 /// `recycle_above` limit while it ran. The child ends itself.
@@ -34,6 +33,13 @@ pub const MEMORY_LIMIT_EXIT_CODE: i32 = 81;
 /// The monotonic seat occupant lease of the child expired while it held at
 /// least one occupant (`ended_how = 24`, not blamed).
 pub const RUN_LEASE_ENDED_EXIT_CODE: i32 = 83;
+/// The workflow engine of a wake-up panicked outside the wake-up's body (a
+/// defect of the core; the body's own panic is caught in the engine): the
+/// child sent no end of the wake-up, wrote its queued frames, logged the
+/// panic and ended itself. Its own code, not [`CORE_STOPPED_EXIT_CODE`]:
+/// the two causes never share one code. The worker settles the wake-up and
+/// every other occupant by the exit (`exit_kind = 3, exit_value = 84`).
+pub const ENGINE_PANICKED_EXIT_CODE: i32 = 84;
 /// A start hook of the child failed or hung.
 pub const CHILD_HOOK_FAILED_EXIT_CODE: i32 = 173;
 
@@ -50,12 +56,13 @@ pub enum ChildExitCode {
     CoreStopped,
     MemoryLimit,
     RunLeaseEnded,
+    EnginePanicked,
     ChildHookFailed,
 }
 
 impl ChildExitCode {
     /// Every code of the protocol, for checks over the whole set.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::ParentGone,
         Self::BadParentFrame,
         Self::BadArguments,
@@ -66,6 +73,7 @@ impl ChildExitCode {
         Self::CoreStopped,
         Self::MemoryLimit,
         Self::RunLeaseEnded,
+        Self::EnginePanicked,
         Self::ChildHookFailed,
     ];
 
@@ -81,6 +89,7 @@ impl ChildExitCode {
             Self::CoreStopped => CORE_STOPPED_EXIT_CODE,
             Self::MemoryLimit => MEMORY_LIMIT_EXIT_CODE,
             Self::RunLeaseEnded => RUN_LEASE_ENDED_EXIT_CODE,
+            Self::EnginePanicked => ENGINE_PANICKED_EXIT_CODE,
             Self::ChildHookFailed => CHILD_HOOK_FAILED_EXIT_CODE,
         }
     }

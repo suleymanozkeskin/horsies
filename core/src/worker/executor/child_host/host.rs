@@ -216,9 +216,11 @@ pub enum ChildHostExit {
     /// The start hook failed, panicked or ran past its bound: exit 173.
     ChildHookFailed,
     /// The core of the child stopped: a run met the stopped host core
-    /// ([`HostCoreWatch`]), or the workflow engine of a wake-up panicked
-    /// outside its body; the frames queued before are written: exit 80.
+    /// ([`HostCoreWatch`]); the frames queued before are written: exit 80.
     CoreStopped,
+    /// The workflow engine of a wake-up panicked outside its body; the
+    /// frames queued before are written: exit 84.
+    EnginePanicked,
     /// The resident memory of the child went above its `recycle_above`
     /// limit: exit 81. The worker recycles the child.
     MemoryLimit,
@@ -236,6 +238,7 @@ impl ChildHostExit {
             Self::ProtocolMismatch => ChildExitCode::ProtocolMismatch.code(),
             Self::ChildHookFailed => ChildExitCode::ChildHookFailed.code(),
             Self::CoreStopped => ChildExitCode::CoreStopped.code(),
+            Self::EnginePanicked => ChildExitCode::EnginePanicked.code(),
             Self::MemoryLimit => ChildExitCode::MemoryLimit.code(),
         }
     }
@@ -915,6 +918,7 @@ fn boot_and_serve_tasks(
         TaskServeEnd::BadParentFrame => ChildHostExit::BadParentFrame,
         TaskServeEnd::ParentGone => ChildHostExit::ParentGone,
         TaskServeEnd::CoreStopped => ChildHostExit::CoreStopped,
+        TaskServeEnd::EnginePanicked => ChildHostExit::EnginePanicked,
     }
 }
 

@@ -21,8 +21,8 @@ use super::scripted::{
     timeout_ms, until, Shown, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::seat_runs::{
-    end_at_loss, end_past_deadlines, CancelSend, ChildService, CloseCulprit, CloseReason,
-    LossSight, RunStopReport, RunStopSent, RunWork, SeatRun, SeatRuns, SharedChildKind,
+    CancelSend, ChildService, CloseCulprit, CloseReason, LossSight, RunStopReport, RunStopSent,
+    RunWork, SeatRun, SeatRuns, SharedChildKind,
 };
 use super::shared_stop::ChildKill;
 use super::*;
@@ -295,69 +295,6 @@ fn a_shared_run_keeps_the_cause_of_its_stop() {
     let report = &runs.iter().next().expect("the run is in flight").report;
     assert_eq!(*report, RunStopReport::CancelReported { cause: LOST });
     assert_eq!(report.stop_sent(), RunStopSent::Sent(LOST));
-}
-
-/// Once the parent sent the stop of a lost claim, a kill by the worker ends
-/// the run as a lost claim whose child was killed, any other loss as one
-/// whose child was lost, and a kill of a closing child past the deadlines
-/// as killed, in an async and a thread child.
-#[test]
-fn a_kill_or_a_loss_after_the_stop_ends_the_run_as_a_lost_claim() {
-    let now = tokio::time::Instant::now();
-    for report in [
-        RunStopReport::CancelRequested { cause: LOST },
-        RunStopReport::CancelReported { cause: LOST },
-        RunStopReport::CancelSecondReported { cause: LOST },
-        RunStopReport::CancelStuckReported { cause: LOST },
-    ] {
-        let stopped = seat(async_work(), report.clone());
-        assert_eq!(
-            end_at_loss(
-                &stopped,
-                &ChildKill::NoNamedKill,
-                CloseCulprit::NotNamed,
-                seen_loss(LossCause::KilledByParent),
-                now,
-            ),
-            AttemptEnd::ClaimLost(LostClaimEnd::ChildKilled),
-            "{report:?}"
-        );
-        assert_eq!(
-            end_at_loss(
-                &stopped,
-                &ChildKill::NoNamedKill,
-                CloseCulprit::NotNamed,
-                seen_loss(LossCause::ChildDied),
-                now,
-            ),
-            AttemptEnd::ClaimLost(LostClaimEnd::ChildLost),
-            "{report:?}"
-        );
-    }
-    assert_eq!(
-        end_past_deadlines(
-            &seat(
-                async_work(),
-                RunStopReport::CancelStuckReported { cause: LOST }
-            ),
-            SharedChildKind::Async,
-            CloseReason::SecondCancel,
-        ),
-        AttemptEnd::ClaimLost(LostClaimEnd::ChildKilled)
-    );
-    assert_eq!(
-        end_past_deadlines(
-            &seat(
-                thread_work(),
-                RunStopReport::CancelDeadlineReported { cause: LOST }
-            ),
-            SharedChildKind::Thread,
-            CloseReason::AtDeadline {
-                culprit: run_ref(&task(1, ExecutionClass::SharedThread), 1)
-            },
-        ),
-        AttemptEnd::ClaimLost(LostClaimEnd::ChildKilled)
-    );
 }
 
 /// The stop of a lost claim closes a thread child (a thread cannot be

@@ -478,7 +478,6 @@ async fn settle_attempt(
         | AttemptEnd::WorkerFailure { .. }
         | AttemptEnd::TimedOut { .. }
         | AttemptEnd::KilledForLoop { .. }
-        | AttemptEnd::Crashed { .. }
         | AttemptEnd::EndUnknown { .. }
         | AttemptEnd::Cancelled(_)
         | AttemptEnd::ClaimLost(_)) => paths.writer.settle(&task, own).await,

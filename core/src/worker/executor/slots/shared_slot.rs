@@ -39,8 +39,8 @@
 //!   at a loss it is an occupant of the same one report of the exit as the
 //!   runs of the child.
 //! - A slot defect (a run frame that cannot be encoded, a panic of the slot
-//!   task) kills the child; every run of it then takes the crash path, as
-//!   at a loss. Repeated defects fail the pools ([`super::defects`]).
+//!   task) kills the child; every run of it is then an occupant of the
+//!   report of the exit, as at a loss. Repeated defects fail the pools ([`super::defects`]).
 //! - An operator cancel routed to a run ([`CancelBell`]) sends `cancel_run`
 //!   for it while its stop is not reported. The child answers
 //!   `cancel_fired`, then ends the run as cancelled; the end is
@@ -1849,3 +1849,6 @@ mod replace_reason_tests {
 
 #[cfg(test)]
 mod end_path_slot_tests;
+
+#[cfg(test)]
+mod exit_end_tests;

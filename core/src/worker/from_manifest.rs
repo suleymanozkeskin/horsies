@@ -60,6 +60,8 @@ mod claimed;
 #[cfg(test)]
 mod exit_tests;
 #[cfg(test)]
+mod fresh_child_tests;
+#[cfg(test)]
 mod notice_tests;
 mod notices;
 mod serve;

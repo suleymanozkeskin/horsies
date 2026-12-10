@@ -19,7 +19,8 @@
 //! - A body that returned with work left on its loop keeps what it
 //!   returned: the deadline no longer applies, and every later end of the
 //!   child whose exit is seen writes what the body returned.
-//! - A child lost with its exit seen takes the crash path.
+//! - A child lost with its exit seen ends its run as an occupant of the one
+//!   report of the exit ([`super::child_exit`]), settled once by the worker.
 //! - A result frame that says the child ends itself (its core stopped)
 //!   answers the task, and the slot sends that child no other task: it
 //!   waits for the exit of the child, then boots a new one.
@@ -31,8 +32,8 @@
 //!   the task before it is sent: it ends `NotDispatched`, and the child is
 //!   killed.
 //! - A slot defect (a run frame that cannot be encoded, a panic of the slot
-//!   task) kills the child; its task takes the crash path once the exit is
-//!   seen (what the body returned, after a return). Repeated defects fail
+//!   task) kills the child; its task is an occupant of the report of the
+//!   exit once the exit is seen (what the body returned, after a return). Repeated defects fail
 //!   the pools ([`super::defects`]).
 //! - An operator cancel routed to the run ([`CancelBell`]) sends
 //!   `cancel_run` to the child. The child ends the run as cancelled

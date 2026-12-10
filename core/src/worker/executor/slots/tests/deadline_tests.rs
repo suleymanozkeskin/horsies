@@ -192,9 +192,10 @@ async fn the_run_frame_carries_the_claim_fields() {
 
 /// Python `TestFinalizeAfterSlotOutcome::test_lost_child_reason_names_the_exit`
 /// and `_finalize_child_loss`: a child that dies by `SIGKILL` with a task
-/// gives the crash path, its reason starts with `Worker child lost: ` and
-/// names the signal, and the write carries that reason as the attempt's
-/// message and failed reason.
+/// ends it as an occupant of the report of its exit, whose loss text starts
+/// with `Worker child lost: ` and names the signal (the end of each
+/// occupant carries it as its message: the builder test
+/// `a_task_whose_fresh_child_dies_ends_crashed_with_the_loss_of_its_child`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_lost_child_names_its_exit_in_the_crash_reason() {
     let claimed = task(ExecutionClass::Isolated, "{}");
@@ -215,24 +216,4 @@ async fn a_lost_child_names_its_exit_in_the_crash_reason() {
             .starts_with(crate::worker::executor::slots::dispatch::LOST_CHILD_REASON_PREFIX),
         "{reason}"
     );
-
-    let read = crate::worker::executor::slots::outcome::read_attempt_end(
-        &claimed,
-        AttemptEnd::Crashed {
-            reason: reason.clone(),
-        },
-        &crate::core::config::payload::PayloadPolicy::default(),
-    );
-    match read {
-        crate::worker::executor::slots::outcome::ReadEnd::Failed {
-            error_code,
-            error_message,
-            ..
-        } => {
-            assert_eq!(error_code, "ATTEMPT_CRASHED_ITS_CHILD_PROCESS");
-            assert_eq!(error_message, reason.as_str());
-            assert!(error_message.contains("signal 9 (SIGKILL)"));
-        }
-        other => panic!("expected Failed, got {other:?}"),
-    }
 }

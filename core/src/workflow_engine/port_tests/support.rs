@@ -11,7 +11,8 @@ use uuid::Uuid;
 use crate::broker::claims::{
     begin_attempt_batch, claim_attempts, claim_wake_ups, read_task_run_inputs, BeginAttemptItem,
     BeginAttemptOutcome, ClaimAttemptsRequest, ClaimRouteInput, ClaimWakeUpsRequest,
-    ClaimedAttempt, SkippedTaskNameIds, SkippedWorkflowRunIds, WakeUpClaimRouteInput,
+    ClaimedAttempt, SkippedTaskNameIds, SkippedWorkflowRunIds, TaskRunInputKey,
+    WakeUpClaimRouteInput,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::partition_maintenance::ensure_partition_coverage;
@@ -923,7 +924,7 @@ impl GraphTestHarness {
         let input_res = read_task_run_inputs(
             &self.pool,
             StatementLog::Off,
-            &[(attempt.task_run_id, attempt.retention_class_id)],
+            &[TaskRunInputKey::of_claimed(&attempt)],
         )
         .await
         .expect("read_task_run_inputs");

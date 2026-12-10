@@ -176,11 +176,22 @@ pub(super) enum TaskServeEnd {
     BadParentFrame,
     /// The control thread ended.
     ParentGone,
-    /// The core of the child stopped ([`CoreStopCause`]): a run met the
-    /// stopped host core, or the workflow engine of a wake-up panicked; the
-    /// frames queued before are written (or the flush reached its bound),
-    /// and the cause is logged.
+    /// The core of the child stopped ([`CoreStopCause::HostCore`]): a run
+    /// met the stopped host core; the frames queued before are written (or
+    /// the flush reached its bound), and the cause is logged.
     CoreStopped,
+    /// The workflow engine of a wake-up panicked outside its body
+    /// ([`CoreStopCause::WakeUpEngine`]); the frames queued before are
+    /// written (or the flush reached its bound), and the panic is logged.
+    EnginePanicked,
+}
+
+/// The end of the serve loop of a child that ends itself for `cause`. Pure.
+fn serve_end_of(cause: &CoreStopCause) -> TaskServeEnd {
+    match cause {
+        CoreStopCause::HostCore(_) => TaskServeEnd::CoreStopped,
+        CoreStopCause::WakeUpEngine(_) => TaskServeEnd::EnginePanicked,
+    }
 }
 
 /// What the child does after the frame of a run.
@@ -269,7 +280,7 @@ pub(super) async fn serve_isolated(
                     WakeUpServed::EnginePanicked(panic) => {
                         let cause = CoreStopCause::WakeUpEngine(panic);
                         end_after_core_stop(&context.writer, &cause).await;
-                        return TaskServeEnd::CoreStopped;
+                        return serve_end_of(&cause);
                     }
                 }
             }
@@ -836,7 +847,7 @@ async fn first_core_stop(seen: &mut watch::Receiver<CoreStopNotice>) -> CoreStop
 /// End the serve of a shared child whose core stopped for `end`.
 async fn end_shared_child(context: &HostContext, end: &CoreStopCause) -> TaskServeEnd {
     end_after_core_stop(&context.writer, end).await;
-    TaskServeEnd::CoreStopped
+    serve_end_of(end)
 }
 
 /// The next step of the serve loop of a shared child: a parent frame, or

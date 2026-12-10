@@ -1,13 +1,12 @@
-//! 0.9.0 worker coordinator wiring claim -> parent batch begin -> child
-//! probation & draining FSM -> live output / published values -> unified
-//! 64-item end batch -> dead-worker recovery & task maintenance passes.
+//! 0.9.0 worker coordinator wiring claim -> parent batch begin -> the one
+//! settle of a child exit (probation, incident) -> unified 64-item end batch
+//! -> dead-worker recovery & task maintenance passes.
 
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant as StdInstant};
 
-use chrono::Utc;
 use tokio::time::Instant as TokioInstant;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -25,20 +24,16 @@ use crate::broker::terminalization::{
 };
 use crate::catalog::{BuiltInCode, SeatEndCode};
 use crate::core::defaults::RELAY_BATCH;
-use crate::core::lifecycle::{decide_solo_probation, AttemptFence, ExitFacts};
-use crate::core::task::options::RetryConfig;
+use crate::core::lifecycle::{AttemptFence, ExitFacts};
 use crate::core::value_codec::ValueCodec;
 use crate::db::CorePool;
 use crate::events::SpanEndState;
 use crate::worker::cancel_router::LiveWakeUps;
 use crate::worker::claim_pass::{
-    run_claim_and_begin_pass, run_unified_claim_pass, run_wake_up_claim_and_begin_pass,
-    PreparedBegunAttempt, PreparedBegunWakeUp, RegisteredTaskBodies, RegisteredWorkflowVersions,
+    run_claim_and_begin_pass, run_wake_up_claim_and_begin_pass, PreparedBegunAttempt,
+    PreparedBegunWakeUp, RegisteredTaskBodies, RegisteredWorkflowVersions,
 };
 use crate::worker::claim_skips::LearnedSkips;
-use crate::worker::draining_child::{
-    DrainingAction, DrainingChildConfig, DrainingChildFsm, OccupantNotFound,
-};
 use crate::worker::end_write_span::{write_held_end, HeldEndWrite};
 use crate::worker::executor::slots::outcome::compute_retry_delay;
 use crate::worker::executor::slots::{ClaimedTask, WakeUpSettlement, STOPPED_AT_STOP_REQUEST_CODE};
@@ -50,9 +45,8 @@ use crate::worker::held_ends::{ClaimGate, HeldEnds};
 use crate::worker::liveness::EndPathStop;
 use crate::worker::probation::{
     classify_child_exit_with_wake_ups, record_child_process_incident, ChildExitTrigger,
-    ChildOccupantFacts, ChildProcessIncidentDraft, ProbationError, ProbationTracker,
-    ProbationVerdict, RecordedIncident, WakeUpOccupantFacts, WakeUpProbationRouting,
-    WakeUpProbationTracker,
+    ChildOccupantFacts, ChildProcessIncidentDraft, ProbationError, ProbationVerdict,
+    RecordedIncident, WakeUpOccupantFacts, WakeUpProbationRouting, WakeUpProbationTracker,
 };
 use crate::worker::recovery::{
     run_reaper_pass, OwnerDeathTracker, ReaperPassError, ReaperPassOptions, ReaperPassReport,
@@ -62,7 +56,6 @@ use crate::worker::relay::{
     log_relay_failures, relay_same_db_commands, AppOutboxListenStopped, AppOutboxRelays,
     RelayError, RelayLoopInputs, RelayPassReport, RelaySource, RELAY_LISTEN_SAFETY_PASS_EVERY,
 };
-use crate::worker::retry::{evaluate_retry_config, RetryConfigDecision};
 use crate::workflow_engine::wake_up::{
     keep_wake_up_for_fresh_confirmation, reconcile_worker_claimed_wake_ups,
     record_wake_up_crash_or_quarantine, release_wake_up_unhosted, FreshConfirmationOutcome,
@@ -102,8 +95,7 @@ pub struct WorkerCoordinatorConfig {
     pub live_wake_ups: LiveWakeUps,
 }
 
-/// Dispatchable wake-up returned by [`WorkerCoordinator::run_wake_up_claim_turn`]
-/// or [`WorkerCoordinator::run_unified_claim_turn`].
+/// Dispatchable wake-up returned by [`WorkerCoordinator::run_wake_up_claim_turn`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DispatchableWakeUp {
     pub wake_up: PreparedBegunWakeUp,
@@ -120,14 +112,6 @@ pub struct WorkerWakeUpClaimTurn {
     pub reconciled_without_dispatch: usize,
     pub worker_live: bool,
     pub cut_at_stop: bool,
-}
-
-/// Outcome of one [`WorkerCoordinator::run_unified_claim_turn`] execution
-/// (wake-ups prioritized strictly ahead of task attempts).
-#[derive(Debug, Clone, Default)]
-pub struct UnifiedWorkerClaimTurn {
-    pub wake_ups: WorkerWakeUpClaimTurn,
-    pub attempts: WorkerClaimTurn,
 }
 
 /// Dispatchable attempt returned by [`WorkerCoordinator::run_claim_turn`].
@@ -309,7 +293,7 @@ pub enum WorkerCoordinatorError {
 }
 
 /// Cohesive 0.9.0 worker parent coordinator wiring claim -> parent batch begin
-/// -> probation & draining child FSM -> unified 64-item end batch -> recovery.
+/// -> the one settle of a child exit -> unified 64-item end batch -> recovery.
 mod wake_up_ends;
 
 pub use wake_up_ends::KeptWakeUpBegin;
@@ -337,10 +321,8 @@ pub struct WorkerCoordinator {
     batcher: FinalizeBatcher<CoreEndBatchWriter>,
     releaser: TaskEndDeadWorkerReleaser,
     learned_skips: Mutex<LearnedSkips>,
-    probation: Mutex<ProbationTracker>,
     wake_up_probation: Mutex<WakeUpProbationTracker>,
     live_wake_ups: LiveWakeUps,
-    draining_children: Mutex<HashMap<i32, DrainingChildFsm>>,
     death_tracker: Mutex<OwnerDeathTracker>,
     reaper_options: ReaperPassOptions,
 }
@@ -398,10 +380,8 @@ impl WorkerCoordinator {
             batcher,
             releaser,
             learned_skips: Mutex::new(LearnedSkips::new()),
-            probation: Mutex::new(ProbationTracker::new()),
             wake_up_probation: Mutex::new(WakeUpProbationTracker::new()),
             live_wake_ups: config.live_wake_ups,
-            draining_children: Mutex::new(HashMap::new()),
             death_tracker: Mutex::new(OwnerDeathTracker::new(config.owner_death_span)),
             reaper_options: config.reaper_options,
         }
@@ -432,67 +412,6 @@ impl WorkerCoordinator {
     /// The held end store of the worker.
     pub fn held_ends(&self) -> &HeldEnds {
         &self.held_ends
-    }
-
-    /// Registers a child process FSM keyed by OS `pid`.
-    pub fn register_child(&self, pid: i32, config: DrainingChildConfig, booted_at: StdInstant) {
-        let mut children = self
-            .draining_children
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        children.insert(pid, DrainingChildFsm::new(config, booted_at));
-    }
-
-    /// Places an active occupant onto a tracked child process FSM.
-    pub fn place_child_occupant(
-        &self,
-        pid: i32,
-        occupant: ChildOccupantFacts,
-    ) -> Result<(), crate::worker::draining_child::DispatchRefused> {
-        let mut children = self
-            .draining_children
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let Some(fsm) = children.get_mut(&pid) else {
-            return Err(crate::worker::draining_child::DispatchRefused::NoFreeSeats);
-        };
-        fsm.place_occupant(occupant)
-    }
-
-    /// Marks an occupant on child `pid` as stuck, driving `Serving -> Draining`
-    /// and returning any immediate [`DrainingAction`]s (replacement spawn / kill).
-    pub fn mark_child_occupant_stuck(
-        &self,
-        pid: i32,
-        task_run_id: Uuid,
-        now: StdInstant,
-    ) -> Result<Vec<DrainingAction>, OccupantNotFound> {
-        let mut children = self
-            .draining_children
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let Some(fsm) = children.get_mut(&pid) else {
-            return Err(OccupantNotFound { task_run_id });
-        };
-        fsm.mark_occupant_stuck(task_run_id, now)
-    }
-
-    /// Advances all tracked draining child FSMs at `now`, returning `(pid, actions)`
-    /// for every child that emitted timer-driven actions (`max_drain_time` kill,
-    /// `KilledExitNotSeen` transition, or lease-bound release).
-    pub fn tick_draining_children(&self, now: StdInstant) -> Vec<(i32, Vec<DrainingAction>)> {
-        let mut children = self
-            .draining_children
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let mut out = Vec::new();
-        for (&pid, fsm) in children.iter_mut() {
-            let actions = fsm.tick(now);
-            if !actions.is_empty() {
-                out.push((pid, actions));
-            }
-        }
-        out
     }
 
     /// Executes one claim -> missing-body check -> pre-begin input decode ->
@@ -570,27 +489,16 @@ impl WorkerCoordinator {
             stopped_before_launch_settled.push((attempt.task_run_id, out));
         }
 
-        // Tag each dispatchable attempt with whether probation requires a fresh isolated child.
-        let ready_to_dispatch = {
-            let probation = self
-                .probation
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            pass.ready_to_dispatch
-                .into_iter()
-                .map(|attempt| {
-                    let requires_fresh = probation.requires_fresh_process(
-                        attempt.task_run_id,
-                        attempt.attempt,
-                        attempt.max_attempts,
-                    );
-                    DispatchableAttempt {
-                        attempt,
-                        requires_fresh_isolated_process: requires_fresh,
-                    }
-                })
-                .collect()
-        };
+        // Tag each dispatchable attempt with whether it runs alone in a fresh
+        // isolated child, by the stored seat end of the attempt it replaces.
+        let ready_to_dispatch = pass
+            .ready_to_dispatch
+            .into_iter()
+            .map(|attempt| DispatchableAttempt {
+                requires_fresh_isolated_process: attempt.needs_fresh_isolated_child(),
+                attempt,
+            })
+            .collect();
 
         Ok(WorkerClaimTurn {
             ready_to_dispatch,
@@ -604,102 +512,6 @@ impl WorkerCoordinator {
         })
     }
 
-    /// Settles a completed attempt through the unified 64-item end batcher and
-    /// clears any probation entry for the task run.
-    pub async fn settle_completed(
-        &self,
-        attempt: &PreparedBegunAttempt,
-        plain_result: Option<Vec<u8>>,
-    ) -> Result<EndTaskRunItemOutcome, WorkerCoordinatorError> {
-        let fence = attempt_fence_of(attempt)?;
-        let item =
-            EndTaskRunItem::worker_completed(fence, attempt.retention_class_id, plain_result)
-                .with_codec_root(attempt.rerun_root_task_run_id);
-
-        let outcome = self.submit_checked(attempt.task_run_id, item).await?;
-        if outcome.is_applied_or_already() {
-            let mut probation = self
-                .probation
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            probation.clear_terminal(attempt.task_run_id);
-        }
-        Ok(outcome)
-    }
-
-    /// Evaluates retry admission (`RetryConfig`) and solo-at-once probation, then
-    /// settles a failed attempt through the unified 64-item end batcher.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn settle_failed(
-        &self,
-        attempt: &PreparedBegunAttempt,
-        seat_end: SeatEndCode,
-        exit_facts: Option<ExitFacts>,
-        error_code: impl Into<String>,
-        error_message: Option<String>,
-        error_data: Option<Vec<u8>>,
-        retry_config: &RetryConfig,
-        retry_after: Option<Duration>,
-    ) -> Result<EndTaskRunItemOutcome, WorkerCoordinatorError> {
-        let fence = attempt_fence_of(attempt)?;
-        let error_code = error_code.into();
-        let current_suspect = u8::try_from(attempt.suspect_count.max(0)).unwrap_or(0);
-        let probation_decision = decide_solo_probation(current_suspect, seat_end);
-
-        let retry = match evaluate_retry_config(
-            retry_config,
-            attempt.attempt,
-            attempt.max_attempts,
-            seat_end,
-            &error_code,
-            retry_after,
-            Utc::now(),
-            attempt.deadline,
-        ) {
-            RetryConfigDecision::Retry { delay, .. } => {
-                let retry_route_id = if probation_decision.uses_isolated_route() {
-                    self.isolated_routes.get(&attempt.queue_id).copied()
-                } else {
-                    None
-                };
-                Some(EndTaskRunRetry {
-                    delay,
-                    retry_route_id,
-                    next_suspect_count: Some(i16::from(probation_decision.next_suspect_count())),
-                })
-            }
-            RetryConfigDecision::Terminal(_) => None,
-        };
-
-        let item = EndTaskRunItem::worker_failed(
-            fence,
-            attempt.retention_class_id,
-            seat_end,
-            exit_facts,
-            error_code,
-            error_message,
-            error_data,
-            retry,
-        )
-        .with_codec_root(attempt.rerun_root_task_run_id);
-
-        let outcome = self.submit_checked(attempt.task_run_id, item).await?;
-        if !outcome.is_retry() && outcome.is_applied_or_already() {
-            let mut probation = self
-                .probation
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            probation.clear_terminal(attempt.task_run_id);
-        } else if seat_end == SeatEndCode::BodyEnded {
-            let mut probation = self
-                .probation
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            let _ = probation.record_clean_solo_outcome(attempt.task_run_id);
-        }
-        Ok(outcome)
-    }
-
     /// Settles the exit of a child that ended `exit.occupants` and
     /// `exit.wake_ups`, once for all of them: classifies the exit under
     /// solo-at-once probation and the certain-culprit blame rules over the
@@ -707,11 +519,13 @@ impl WorkerCoordinator {
     /// shared child holds task attempts and wake-ups at once), records the
     /// one child process incident when 2 or more shared suspects of either
     /// kind died unexplained (`horsies_child_process_incidents`), notes each
-    /// verdict in the probation trackers (the code-16 fresh confirmation,
-    /// the solo suspects), and writes each end: an attempt's through the
-    /// held end path, with the retry that its stored retry policy admits
-    /// for its code; a wake-up's by the release statement, or the keep of
-    /// its entry for a fresh confirmation ([`WakeUpSettlement`]).
+    /// wake-up verdict in the wake-up probation tracker, and writes each
+    /// end: an attempt's through the held end path, with the retry that its
+    /// stored retry policy admits for its code (its seat end, stored on its
+    /// superseded attempt row, decides the fresh-process rule of the retry
+    /// on any worker: [`PreparedBegunAttempt::needs_fresh_isolated_child`]);
+    /// a wake-up's by the release statement, or the keep of its entry for a
+    /// fresh confirmation ([`WakeUpSettlement`]).
     ///
     /// Never fails: an incident record that could not be written is logged
     /// with its cause and reported ([`IncidentRecord::NotWritten`]); each
@@ -753,23 +567,13 @@ impl WorkerCoordinator {
         }
     }
 
-    /// Notes each attempt verdict of an exit in the probation tracker and
-    /// writes the end of each occupant by its verdict, through the held end
-    /// path; gives how each write ended.
+    /// Writes the end of each occupant of an exit by its verdict, through
+    /// the held end path; gives how each write ended.
     async fn settle_attempt_verdicts(
         &self,
         exit: &ChildExitInput<'_>,
         verdicts: Vec<ProbationVerdict>,
     ) -> Vec<(Uuid, HeldEndWrite)> {
-        {
-            let mut probation = self
-                .probation
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            for verdict in &verdicts {
-                probation.record_verdict(verdict);
-            }
-        }
         let mut handles = Vec::with_capacity(verdicts.len());
         for verdict in verdicts {
             let occupant = exited_occupant(exit.occupants, verdict.task_run_id);
@@ -923,129 +727,6 @@ impl WorkerCoordinator {
         })
     }
 
-    /// Executes one unified claim turn prioritizing workflow wake-ups ahead of
-    /// task attempts (wake-ups claim strictly into `free_seats` with zero
-    /// prefetch; remaining seats + `attempt_prefetch_buffer` serve task attempts).
-    pub async fn run_unified_claim_turn(
-        &self,
-        free_seats: usize,
-        attempt_prefetch_buffer: usize,
-        stop: &CancellationToken,
-    ) -> Result<UnifiedWorkerClaimTurn, WorkerCoordinatorError> {
-        let now_tokio = TokioInstant::now();
-        let skipped = {
-            let mut skips = self
-                .learned_skips
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            skips.current(now_tokio)
-        };
-
-        let wu_req = (!self.wake_up_routes.is_empty()).then(|| ClaimWakeUpsRequest {
-            worker_id: self.worker_id,
-            routes: self.wake_up_routes.clone(),
-            limit: free_seats,
-            skipped_workflow_run_ids: SkippedWorkflowRunIds::none(),
-        });
-        let att_req = (!self.routes.is_empty()).then(|| ClaimAttemptsRequest {
-            worker_id: self.worker_id,
-            routes: self.routes.clone(),
-            limit: self.claim_limit,
-            lease: self.claim_lease,
-            skipped_task_name_ids: skipped,
-        });
-        let crash_limit = self.wake_up_policy.map(|p| p.wake_up_crash_limit);
-
-        let unified = run_unified_claim_pass(
-            &self.main_pool,
-            self.log,
-            free_seats,
-            attempt_prefetch_buffer,
-            wu_req.as_ref(),
-            &self.registered_workflow_versions,
-            crash_limit,
-            att_req.as_ref(),
-            &self.registered_bodies,
-            self.codec.as_deref(),
-            self.notice_pump.as_ref(),
-            stop,
-        )
-        .await?;
-
-        if !unified.attempts.missing_body_task_name_ids.is_empty() {
-            let mut skips = self
-                .learned_skips
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            let _ = skips.learn_missing_bodies(
-                &unified.attempts.missing_body_task_name_ids,
-                TokioInstant::now(),
-            );
-        }
-
-        let ready_wake_ups = {
-            let probation = self
-                .wake_up_probation
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            unified
-                .wake_ups
-                .ready_to_dispatch
-                .into_iter()
-                .map(|wake_up| {
-                    let requires_fresh = probation.requires_fresh_process(wake_up.workflow_run_id);
-                    DispatchableWakeUp {
-                        wake_up,
-                        requires_fresh_isolated_process: requires_fresh,
-                    }
-                })
-                .collect()
-        };
-
-        let ready_attempts = {
-            let probation = self
-                .probation
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            unified
-                .attempts
-                .ready_to_dispatch
-                .into_iter()
-                .map(|attempt| {
-                    let requires_fresh = probation.requires_fresh_process(
-                        attempt.task_run_id,
-                        attempt.attempt,
-                        attempt.max_attempts,
-                    );
-                    DispatchableAttempt {
-                        attempt,
-                        requires_fresh_isolated_process: requires_fresh,
-                    }
-                })
-                .collect()
-        };
-
-        Ok(UnifiedWorkerClaimTurn {
-            wake_ups: WorkerWakeUpClaimTurn {
-                ready_to_dispatch: ready_wake_ups,
-                released_unserved_version_ids: unified.wake_ups.released_unserved_version_ids,
-                reconciled_without_dispatch: unified.wake_ups.reconciled_without_dispatch,
-                worker_live: unified.wake_ups.worker_live,
-                cut_at_stop: unified.wake_ups.cut_at_stop,
-            },
-            attempts: WorkerClaimTurn {
-                ready_to_dispatch: ready_attempts,
-                erased_input_settled: Vec::new(),
-                stopped_before_launch_settled: Vec::new(),
-                missing_body_task_name_ids: unified.attempts.missing_body_task_name_ids,
-                codec_refused_task_run_ids: unified.attempts.codec_refused_task_run_ids,
-                missing_leaf_task_run_ids: unified.attempts.missing_leaf_task_run_ids,
-                worker_live: unified.attempts.worker_live,
-                cut_at_stop: unified.attempts.cut_at_stop,
-            },
-        })
-    }
-
     /// Releases the begun wake-up `wake_up` that no child seat had: back to
     /// waiting, due at once on its route, with no crash or suspect count
     /// (`release_wake_up_unhosted`, seat end `WorkerLost`), held and sent by
@@ -1180,7 +861,10 @@ impl WorkerCoordinator {
     /// no retry), held and sent by the one resend rule of the end path. No
     /// child runs it.
     ///
-    /// Errors: [`WorkerCoordinatorError`] as [`Self::settle_completed`].
+    /// Errors: [`WorkerCoordinatorError::InvalidFence`] for an attempt with
+    /// no fence; the end path errors of [`Self::submit_checked`]: refused
+    /// for good, held past the self-stop, the batcher closed, or the held
+    /// end store at its bound.
     pub async fn settle_input_not_text(
         &self,
         attempt: &PreparedBegunAttempt,
@@ -1348,6 +1032,17 @@ mod tests {
     use crate::test_support::task_send_fixture::TaskSendFixture;
     use crate::worker::retry::read_stored_options;
 
+    /// The settle of a child exit writes one end per verdict, and a verdict
+    /// that names no occupant of the exit fails loud with the task run it
+    /// names: it is never skipped.
+    #[test]
+    #[should_panic(
+        expected = "the verdict of an exited child names task run 00000000-0000-0000-0000-000000000007, which no occupant of the exit is"
+    )]
+    fn a_verdict_that_names_no_occupant_of_the_exit_fails_loud() {
+        let _occupant = exited_occupant(&[], Uuid::from_u128(7));
+    }
+
     #[tokio::test]
     async fn worker_coordinator_end_to_end_claim_output_publish_probation_and_settle() {
         let fx = TaskSendFixture::new().await;
@@ -1510,16 +1205,19 @@ mod tests {
         .await
         .unwrap();
 
-        let ok0 = coord
-            .settle_completed(a0, Some(b"\"final\"".to_vec()))
-            .await
-            .unwrap();
+        let completed = EndTaskRunItem::worker_completed(
+            fence0,
+            a0.retention_class_id,
+            Some(b"\"final\"".to_vec()),
+        )
+        .with_codec_root(a0.rerun_root_task_run_id);
+        let ok0 = write_held_end(coord.batcher(), coord.held_ends(), completed).await;
         assert!(matches!(
             ok0,
-            EndTaskRunItemOutcome::Applied {
+            HeldEndWrite::Written(EndTaskRunItemOutcome::Applied {
                 next_attempt: None,
                 ..
-            }
+            })
         ));
 
         // Verify live output chunk and published value remain readable after end.
@@ -1693,7 +1391,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn worker_coordinator_unified_wake_up_claim_probation_and_reconnect() {
+    async fn worker_coordinator_wake_up_claim_probation_and_reconnect() {
         use crate::broker::partition_maintenance::ensure_partition_coverage;
         use crate::broker::registries::{
             register_worker, ClusterSettingsDeclaration, QueueDeclaration, RegistrationRequest,
@@ -1867,13 +1565,16 @@ mod tests {
         }
 
         let stop = CancellationToken::new();
-        let turn = coord.run_unified_claim_turn(3, 0, &stop).await.unwrap();
-        assert!(turn.wake_ups.worker_live);
-        assert_eq!(turn.wake_ups.ready_to_dispatch.len(), 3);
+        let modes = [ExecutionMode::Isolated, ExecutionMode::SharedAsync];
+        let turn = coord
+            .run_wake_up_claim_turn(&modes, 3, &stop)
+            .await
+            .unwrap();
+        assert!(turn.worker_live);
+        assert_eq!(turn.ready_to_dispatch.len(), 3);
 
         // Hold run 0 locally in LiveWakeUps; runs 1 & 2 suffer shared child crash -> solo ISOLATED + incident!
         let by_id: HashMap<Uuid, PreparedBegunWakeUp> = turn
-            .wake_ups
             .ready_to_dispatch
             .into_iter()
             .map(|d| (d.wake_up.workflow_run_id, d.wake_up))

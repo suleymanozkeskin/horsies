@@ -727,14 +727,23 @@ async fn read_task_run_inputs_and_missing_leaf_handling() {
         &fx.core,
         StatementLog::Off,
         &[
-            (t_live, fx.period_14d_class),
-            (t_missing_leaf, fx.period_14d_class),
+            TaskRunInputKey {
+                task_run_id: t_live,
+                retention_class_id: fx.period_14d_class,
+                attempt: 1,
+            },
+            TaskRunInputKey {
+                task_run_id: t_missing_leaf,
+                retention_class_id: fx.period_14d_class,
+                attempt: 1,
+            },
         ],
     )
     .await
     .expect("read inputs tolerates missing leaf");
 
     let live_row = read.found.get(&t_live).expect("live task input found");
+    assert_eq!(live_row.replaced_attempt, ReplacedAttempt::FirstAttempt);
     assert_eq!(
         live_row.input[0],
         crate::core::value_codec::CODEC_HEADER_PLAIN
@@ -1544,4 +1553,35 @@ async fn renew_attempt_leases_and_poll_attempt_stop_states() {
         AttemptStopState::ClaimedNotBegun
     );
     assert_eq!(polled[&(missing_id, 42)], AttemptStopState::ClaimLost);
+}
+
+#[test]
+fn a_replaced_attempt_is_the_seat_end_that_the_row_of_the_attempt_before_stores() {
+    let id = Uuid::from_u128(1);
+    assert_eq!(
+        ReplacedAttempt::of_probe(id, 1, None),
+        ReplacedAttempt::FirstAttempt
+    );
+    let reused = ReplacedAttempt::of_probe(id, 2, Some(16));
+    assert_eq!(
+        reused,
+        ReplacedAttempt::Ended {
+            seat_end: SeatEndCode::LostInReusedChildProcess
+        }
+    );
+    assert!(reused.was_lost_in_a_reused_child());
+    assert!(!ReplacedAttempt::of_probe(id, 3, Some(19)).was_lost_in_a_reused_child());
+    assert!(!ReplacedAttempt::FirstAttempt.was_lost_in_a_reused_child());
+}
+
+#[test]
+#[should_panic(expected = "has no superseded attempt row of attempt 1")]
+fn a_retry_with_no_row_of_the_attempt_before_fails_loud() {
+    let _replaced = ReplacedAttempt::of_probe(Uuid::from_u128(1), 2, None);
+}
+
+#[test]
+#[should_panic(expected = "has seat end 99, outside its CHECK")]
+fn a_replaced_attempt_with_a_seat_end_outside_its_check_fails_loud() {
+    let _replaced = ReplacedAttempt::of_probe(Uuid::from_u128(1), 2, Some(99));
 }

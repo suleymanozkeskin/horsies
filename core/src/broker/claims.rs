@@ -41,6 +41,7 @@ use crate::broker::error::BrokerError;
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
 use crate::broker::registries::ExecutionMode;
+use crate::catalog::SeatEndCode;
 use crate::core::defaults::MONITORING_LIST_CAP;
 use crate::core::history::ddl::classes::class_partition_name;
 use crate::core::history::ddl::runtime_names::period_leaf_name;
@@ -1219,10 +1220,90 @@ pub enum RetentionClassMeta {
     Period { leaf_days: u16 },
 }
 
+/// The key of the pre-begin read of one claimed attempt: its task run, the
+/// retention class of the task run's rows, and the attempt number that the
+/// claim took.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TaskRunInputKey {
+    pub task_run_id: Uuid,
+    pub retention_class_id: i16,
+    pub attempt: i16,
+}
+
+impl TaskRunInputKey {
+    /// The key of the claimed attempt `claimed`. Pure.
+    pub fn of_claimed(claimed: &ClaimedAttempt) -> Self {
+        Self {
+            task_run_id: claimed.task_run_id,
+            retention_class_id: claimed.retention_class_id,
+            attempt: claimed.attempt,
+        }
+    }
+}
+
+/// The attempt that a claimed attempt replaces, as its superseded attempt
+/// row stores it: the stored fact that decides the fresh-process rule of a
+/// retry on any worker, also after a worker restart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplacedAttempt {
+    /// The claimed attempt is attempt 1: it replaces no attempt.
+    FirstAttempt,
+    /// The attempt before ended on its seat with `seat_end`.
+    Ended { seat_end: SeatEndCode },
+}
+
+impl ReplacedAttempt {
+    /// Whether the replaced attempt was lost in a reused child process
+    /// that held only it (seat end 16): the claimed attempt is the
+    /// fresh-process confirmation and runs alone in a fresh isolated
+    /// child. Pure.
+    pub fn was_lost_in_a_reused_child(self) -> bool {
+        match self {
+            Self::FirstAttempt => false,
+            Self::Ended { seat_end } => seat_end == SeatEndCode::LostInReusedChildProcess,
+        }
+    }
+
+    /// The replaced attempt of the claimed attempt `attempt` of
+    /// `task_run_id`, from the seat end that the probe of its superseded
+    /// attempt row read (`None`: no row).
+    ///
+    /// # Panics
+    ///
+    /// When the stored facts break their invariants, a defect: an attempt
+    /// after the first with no superseded row of the attempt before (every
+    /// retry writes that row in the end that wrote the retry), a row for
+    /// attempt 1, or a seat end outside its CHECK.
+    fn of_probe(task_run_id: Uuid, attempt: i16, ended_how: Option<i16>) -> Self {
+        match (attempt, ended_how) {
+            (1, None) => Self::FirstAttempt,
+            (1, Some(code)) => panic!(
+                "attempt 1 of task run {task_run_id} reads a superseded attempt row of attempt 0 \
+                 (seat end {code}), which its CHECK refuses"
+            ),
+            (_, None) => panic!(
+                "attempt {attempt} of task run {task_run_id} has no superseded attempt row of \
+                 attempt {}: the end that wrote the retry writes that row",
+                attempt - 1
+            ),
+            (_, Some(code)) => match SeatEndCode::from_db_code(code) {
+                Some(seat_end) => Self::Ended { seat_end },
+                None => panic!(
+                    "the superseded attempt {} of task run {task_run_id} has seat end {code}, \
+                     outside its CHECK",
+                    attempt - 1
+                ),
+            },
+        }
+    }
+}
+
 /// Input and execution metadata loaded from `horsies_task_runs` before `begin`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskRunInputRow {
     pub task_run_id: Uuid,
+    /// The attempt that the claimed attempt replaces.
+    pub replaced_attempt: ReplacedAttempt,
     pub retention_class_id: i16,
     pub input: Vec<u8>,
     pub options_id: i32,
@@ -2228,133 +2309,192 @@ pub async fn claim_wake_ups(
 // ---------------------------------------------------------------------------
 
 /// Reads task run input bytes and execution options from the exact leaf
-/// partition(s) of `horsies_task_runs` before running `begin`.
+/// partition(s) of `horsies_task_runs` before running `begin`, and the seat
+/// end of the attempt that each claimed attempt replaces (one primary key
+/// probe of its superseded attempt row, attempt − 1, in the leaf of the
+/// same period: [`ReplacedAttempt`]).
 ///
 /// Every leaf query names BOTH primary-key columns (`id` and
-/// `retention_class_id`) so PostgreSQL stays on the leaf primary-key index
-/// even under `plan_cache_mode = force_generic_plan`. Missing leaves (`42P01`)
-/// are reported cleanly per task run in [`TaskRunInputReadOutcome::missing_leaves`].
+/// `retention_class_id`; `task_run_id`, `attempt` and `retention_class_id`
+/// for the superseded row) so PostgreSQL stays on the leaf primary-key
+/// indexes even under `plan_cache_mode = force_generic_plan`: the generic
+/// plan probes the task runs leaf by `id = ANY` and the superseded leaf by
+/// its whole primary key, once per claimed attempt. Missing
+/// leaves (`42P01`) are reported cleanly per task run in
+/// [`TaskRunInputReadOutcome::missing_leaves`], named by the leaf of
+/// `horsies_task_runs`: the coverage pass creates and drops the task fact
+/// tables of one period together.
+///
+/// # Panics
+///
+/// As [`ReplacedAttempt`] when a stored superseded attempt row breaks its
+/// invariants (a defect).
 pub(crate) async fn read_task_run_inputs(
     pool: &CorePool,
     log: StatementLog,
-    items: &[(Uuid, i16)],
+    keys: &[TaskRunInputKey],
 ) -> Result<TaskRunInputReadOutcome, BrokerError> {
-    if items.is_empty() {
+    if keys.is_empty() {
         return Ok(TaskRunInputReadOutcome::default());
     }
-
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(pool, &LOAD_RETENTION_CLASSES, deadline).await?;
-
-    let distinct_classes: Vec<i16> = {
-        let mut set = BTreeSet::new();
-        for &(_, class_id) in items {
-            set.insert(class_id);
-        }
-        set.into_iter().collect()
-    };
+    let distinct_classes: Vec<i16> = keys
+        .iter()
+        .map(|key| key.retention_class_id)
+        .collect::<BTreeSet<i16>>()
+        .into_iter()
+        .collect();
     let class_meta = load_retention_classes_on(&mut conn, log, &distinct_classes, deadline).await?;
-
-    let mut by_leaf: BTreeMap<(i16, String), Vec<Uuid>> = BTreeMap::new();
-    for &(task_run_id, retention_class_id) in items {
-        let meta = class_meta
-            .get(&retention_class_id)
-            .copied()
-            .ok_or_else(|| {
-                BrokerError::HistoryReadContract(format!(
-                    "retention_class_id {retention_class_id} not registered in horsies_retention_classes"
-                ))
-            })?;
-        let leaf_name =
-            retention_leaf_name("horsies_task_runs", task_run_id, retention_class_id, meta)?;
-        by_leaf
-            .entry((retention_class_id, leaf_name))
-            .or_default()
-            .push(task_run_id);
-    }
-
     let mut outcome = TaskRunInputReadOutcome::default();
-
-    for ((retention_class_id, leaf_name), ids) in by_leaf {
-        let sql = format!(
-            "SELECT \
-                 t.id, \
-                 t.retention_class_id, \
-                 t.input, \
-                 t.options_id, \
-                 o.options AS options_encoded, \
-                 t.max_attempts, \
-                 t.deadline_scope, \
-                 t.trace_id, \
-                 t.trace_carrier, \
-                 t.rerun_root_task_run_id, \
-                 t.step_seq, \
-                 t.invocation, \
-                 t.workflow_run_id, \
-                 (SELECT sn.name FROM horsies_schedule_names sn \
-                  WHERE sn.schedule_name_id = t.schedule_name_id) AS schedule_name \
-             FROM {leaf_name} t \
-             JOIN horsies_task_options o ON o.options_id = t.options_id \
-             WHERE t.id = ANY($1::uuid[]) \
-               AND t.retention_class_id = $2"
-        );
-        let result = query_unnamed_on(
-            &mut conn,
-            log,
-            "claims_read_task_run_inputs_leaf",
-            &sql,
-            &[ParameterType::UuidArray, ParameterType::Int2],
-            &[&ids, &retention_class_id],
-            deadline,
-        )
-        .await;
-
-        let rows = match result {
-            Ok(rows) => rows,
-            Err(failure) if is_undefined_table(&failure) => {
-                for id in ids {
-                    outcome.missing_leaves.insert(id, leaf_name.clone());
-                }
-                continue;
-            }
-            Err(failure) => return Err(BrokerError::from(failure)),
-        };
-
-        let mut seen = BTreeSet::new();
-        for row in &rows {
-            let task_run_id: Uuid = row.try_get("id").map_err(|cause| RowDecodeError::Column {
-                statement: "claims_read_task_run_inputs_leaf",
-                column: "id",
-                cause,
-            })?;
-            seen.insert(task_run_id);
-            let parsed = TaskRunInputRow {
-                task_run_id,
-                retention_class_id: decode_unnamed_col(row, "retention_class_id")?,
-                input: decode_unnamed_col(row, "input")?,
-                options_id: decode_unnamed_col(row, "options_id")?,
-                options_encoded: decode_unnamed_col(row, "options_encoded")?,
-                max_attempts: decode_unnamed_col(row, "max_attempts")?,
-                deadline_scope: decode_unnamed_col(row, "deadline_scope")?,
-                trace_id: decode_unnamed_col(row, "trace_id")?,
-                trace_carrier: decode_unnamed_col(row, "trace_carrier")?,
-                rerun_root_task_run_id: decode_unnamed_col(row, "rerun_root_task_run_id")?,
-                step_seq: decode_unnamed_col(row, "step_seq")?,
-                invocation: decode_unnamed_col(row, "invocation")?,
-                workflow_run_id: decode_unnamed_col(row, "workflow_run_id")?,
-                schedule_name: decode_unnamed_col(row, "schedule_name")?,
-            };
-            outcome.found.insert(task_run_id, parsed);
-        }
-
-        for id in ids {
-            if !seen.contains(&id) {
-                outcome.absent.push(id);
-            }
-        }
+    for (leaf, group) in input_keys_by_leaf(keys, &class_meta)? {
+        read_task_run_inputs_of_leaf(&mut conn, log, &leaf, &group, deadline, &mut outcome).await?;
     }
-
     Ok(outcome)
+}
+
+/// The two leaves that the pre-begin read of one retention class and
+/// period names.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct InputLeaf {
+    retention_class_id: i16,
+    task_runs: String,
+    superseded_attempts: String,
+}
+
+/// `keys` grouped by the leaves of their task runs. Pure.
+fn input_keys_by_leaf(
+    keys: &[TaskRunInputKey],
+    class_meta: &HashMap<i16, RetentionClassMeta>,
+) -> Result<BTreeMap<InputLeaf, Vec<TaskRunInputKey>>, BrokerError> {
+    let mut by_leaf: BTreeMap<InputLeaf, Vec<TaskRunInputKey>> = BTreeMap::new();
+    for key in keys {
+        let class = key.retention_class_id;
+        let meta = class_meta.get(&class).copied().ok_or_else(|| {
+            BrokerError::HistoryReadContract(format!(
+                "retention_class_id {class} not registered in horsies_retention_classes"
+            ))
+        })?;
+        let leaf = InputLeaf {
+            retention_class_id: class,
+            task_runs: retention_leaf_name("horsies_task_runs", key.task_run_id, class, meta)?,
+            superseded_attempts: retention_leaf_name(
+                "horsies_task_run_superseded_attempts",
+                key.task_run_id,
+                class,
+                meta,
+            )?,
+        };
+        by_leaf.entry(leaf).or_default().push(*key);
+    }
+    Ok(by_leaf)
+}
+
+/// Reads the inputs of the claimed attempts `group` of one `leaf` into
+/// `outcome`: each found row, each task run with no row, or each task run
+/// of a missing leaf.
+async fn read_task_run_inputs_of_leaf(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    leaf: &InputLeaf,
+    group: &[TaskRunInputKey],
+    deadline: WorkDeadline,
+    outcome: &mut TaskRunInputReadOutcome,
+) -> Result<(), BrokerError> {
+    let sql = format!(
+        "SELECT \
+             t.id, \
+             c.attempt, \
+             t.retention_class_id, \
+             t.input, \
+             t.options_id, \
+             o.options AS options_encoded, \
+             t.max_attempts, \
+             t.deadline_scope, \
+             t.trace_id, \
+             t.trace_carrier, \
+             t.rerun_root_task_run_id, \
+             t.step_seq, \
+             t.invocation, \
+             t.workflow_run_id, \
+             (SELECT sn.name FROM horsies_schedule_names sn \
+              WHERE sn.schedule_name_id = t.schedule_name_id) AS schedule_name, \
+             s.ended_how AS replaced_ended_how \
+         FROM {task_runs} t \
+         JOIN unnest($1::uuid[], $3::int2[]) AS c(id, attempt) ON c.id = t.id \
+         JOIN horsies_task_options o ON o.options_id = t.options_id \
+         LEFT JOIN {superseded} s ON s.task_run_id = c.id \
+             AND s.attempt = c.attempt - 1 AND s.retention_class_id = $2 \
+         WHERE t.id = ANY($1::uuid[]) \
+           AND t.retention_class_id = $2",
+        task_runs = leaf.task_runs,
+        superseded = leaf.superseded_attempts,
+    );
+    let ids: Vec<Uuid> = group.iter().map(|key| key.task_run_id).collect();
+    let attempts: Vec<i16> = group.iter().map(|key| key.attempt).collect();
+    let result = query_unnamed_on(
+        conn,
+        log,
+        "claims_read_task_run_inputs_leaf",
+        &sql,
+        &[
+            ParameterType::UuidArray,
+            ParameterType::Int2,
+            ParameterType::Int2Array,
+        ],
+        &[&ids, &leaf.retention_class_id, &attempts],
+        deadline,
+    )
+    .await;
+    let rows = match result {
+        Ok(rows) => rows,
+        Err(failure) if is_undefined_table(&failure) => {
+            for id in ids {
+                outcome.missing_leaves.insert(id, leaf.task_runs.clone());
+            }
+            return Ok(());
+        }
+        Err(failure) => return Err(BrokerError::from(failure)),
+    };
+    let mut seen = BTreeSet::new();
+    for row in &rows {
+        let parsed = decode_task_run_input_row(row)?;
+        let _first_read = seen.insert(parsed.task_run_id);
+        let _replaced = outcome.found.insert(parsed.task_run_id, parsed);
+    }
+    outcome
+        .absent
+        .extend(ids.into_iter().filter(|id| !seen.contains(id)));
+    Ok(())
+}
+
+/// One row of the pre-begin read.
+///
+/// # Panics
+///
+/// As [`ReplacedAttempt`] when the probed superseded attempt row breaks its
+/// invariants (a defect).
+fn decode_task_run_input_row(row: &crate::db::Row) -> Result<TaskRunInputRow, BrokerError> {
+    let task_run_id: Uuid = decode_unnamed_col(row, "id")?;
+    let attempt: i16 = decode_unnamed_col(row, "attempt")?;
+    let replaced_ended_how: Option<i16> = decode_unnamed_col(row, "replaced_ended_how")?;
+    Ok(TaskRunInputRow {
+        task_run_id,
+        replaced_attempt: ReplacedAttempt::of_probe(task_run_id, attempt, replaced_ended_how),
+        retention_class_id: decode_unnamed_col(row, "retention_class_id")?,
+        input: decode_unnamed_col(row, "input")?,
+        options_id: decode_unnamed_col(row, "options_id")?,
+        options_encoded: decode_unnamed_col(row, "options_encoded")?,
+        max_attempts: decode_unnamed_col(row, "max_attempts")?,
+        deadline_scope: decode_unnamed_col(row, "deadline_scope")?,
+        trace_id: decode_unnamed_col(row, "trace_id")?,
+        trace_carrier: decode_unnamed_col(row, "trace_carrier")?,
+        rerun_root_task_run_id: decode_unnamed_col(row, "rerun_root_task_run_id")?,
+        step_seq: decode_unnamed_col(row, "step_seq")?,
+        invocation: decode_unnamed_col(row, "invocation")?,
+        workflow_run_id: decode_unnamed_col(row, "workflow_run_id")?,
+        schedule_name: decode_unnamed_col(row, "schedule_name")?,
+    })
 }
 
 fn decode_unnamed_col<'a, T>(row: &'a crate::db::Row, col: &'static str) -> Result<T, BrokerError>

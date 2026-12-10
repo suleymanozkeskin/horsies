@@ -127,7 +127,12 @@ fn shared_async_options(retry_policy: &str) -> String {
 
 /// Sends `count` tasks of [`TASK_NAME`] of `max_attempts` attempts each,
 /// once the partitions of `class` are open.
-async fn send_tasks(pool: &CorePool, class: i16, count: usize, max_attempts: i16) -> Vec<Uuid> {
+pub(super) async fn send_tasks(
+    pool: &CorePool,
+    class: i16,
+    count: usize,
+    max_attempts: i16,
+) -> Vec<Uuid> {
     let mut sent = Vec::with_capacity(count);
     for n in 0..count {
         let mut item = TaskSendItem::new(TASK_NAME, class, format!(r#"{{"n":{n}}}"#).into_bytes());
@@ -152,7 +157,7 @@ async fn send_tasks(pool: &CorePool, class: i16, count: usize, max_attempts: i16
 }
 
 /// The pids that the children of a test appended to `pid_file`.
-fn recorded_pids(pid_file: &Path) -> Vec<libc::pid_t> {
+pub(super) fn recorded_pids(pid_file: &Path) -> Vec<libc::pid_t> {
     std::fs::read_to_string(pid_file)
         .expect("a child wrote its pid")
         .lines()
@@ -161,7 +166,7 @@ fn recorded_pids(pid_file: &Path) -> Vec<libc::pid_t> {
 }
 
 /// The count of the first column of `sql` with `ids` as `$1`.
-async fn count_of(database: &TestDatabase, sql: &str, ids: &[Uuid]) -> i64 {
+pub(super) async fn count_of(database: &TestDatabase, sql: &str, ids: &[Uuid]) -> i64 {
     database
         .client()
         .query_one(sql, &[&ids])
@@ -171,7 +176,13 @@ async fn count_of(database: &TestDatabase, sql: &str, ids: &[Uuid]) -> i64 {
 }
 
 /// Waits until `sql` with `ids` as `$1` counts `expected`.
-async fn until_count(database: &TestDatabase, what: &str, sql: &str, ids: &[Uuid], expected: i64) {
+pub(super) async fn until_count(
+    database: &TestDatabase,
+    what: &str,
+    sql: &str,
+    ids: &[Uuid],
+    expected: i64,
+) {
     until(what, STATE_WAIT, || async move {
         count_of(database, sql, ids).await == expected
     })

@@ -17,6 +17,7 @@ use uuid::Uuid;
 use super::boot::{capabilities_of, plan_of};
 use super::claimed::{child_run_of, ChildRun, QueueNames};
 use super::*;
+use crate::broker::claims::ReplacedAttempt;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, SendItemOutcome, SendMode, SendTaskError};
 use crate::broker::history_reads::read_task_run_end;
@@ -25,7 +26,7 @@ use crate::broker::registries::{
     ExecutionMode, RetentionClassDeclaration, RetentionFamily, RetentionKind, TaskKind,
     TaskOptionsSpec,
 };
-use crate::catalog::RunEndKind;
+use crate::catalog::{RunEndKind, SeatEndCode};
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::core::history::reads::detail::{DecodedValue, TaskReadOutcome};
 use crate::core::history::reads::result::TaskEndRead;
@@ -491,6 +492,9 @@ fn begun_attempt() -> PreparedBegunAttempt {
         claim_generation: 5,
         attempt: 2,
         max_attempts: 3,
+        replaced_attempt: ReplacedAttempt::Ended {
+            seat_end: SeatEndCode::BodyEnded,
+        },
         origin: 1,
         retention_class_id: 1,
         route_id: 9,
@@ -514,4 +518,30 @@ fn begun_attempt() -> PreparedBegunAttempt {
         options_encoded: br#"{"timeout_ms": 5000, "cancel_grace_ms": 500}"#.to_vec(),
         stop_requested_before_launch: None,
     }
+}
+
+/// An attempt runs alone in a fresh isolated child when the attempt that it
+/// replaces was lost in a reused child (seat end 16, stored on the
+/// superseded attempt row), or when it is the last try; any other attempt
+/// runs on any child.
+#[test]
+fn an_attempt_that_replaces_a_loss_in_a_reused_child_needs_a_fresh_isolated_child() {
+    let replaced_by = |seat_end: SeatEndCode| PreparedBegunAttempt {
+        replaced_attempt: ReplacedAttempt::Ended { seat_end },
+        ..begun_attempt()
+    };
+    assert!(replaced_by(SeatEndCode::LostInReusedChildProcess).needs_fresh_isolated_child());
+    assert!(!replaced_by(SeatEndCode::BodyEnded).needs_fresh_isolated_child());
+    assert!(!replaced_by(SeatEndCode::LostWithSharedChildProcess).needs_fresh_isolated_child());
+    let first = PreparedBegunAttempt {
+        attempt: 1,
+        replaced_attempt: ReplacedAttempt::FirstAttempt,
+        ..begun_attempt()
+    };
+    assert!(!first.needs_fresh_isolated_child());
+    let last_try = PreparedBegunAttempt {
+        attempt: 3,
+        ..begun_attempt()
+    };
+    assert!(last_try.needs_fresh_isolated_child());
 }

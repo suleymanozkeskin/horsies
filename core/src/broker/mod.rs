@@ -23,7 +23,6 @@ pub mod lifecycle_operations;
 // Deferred to task-path phase
 // #[cfg(test)]
 // pub(crate) mod lifecycle_tests;
-pub mod listener;
 pub mod migrations;
 // Deferred to observability phase
 // #[cfg(test)]

@@ -20,8 +20,8 @@ use super::scripted::{
     until, Shown, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::seat_runs::{
-    due_step_reported, end_at_loss, stuck_step_reported, CloseCulprit, LossSight, OutOfTurn,
-    RunStopReport, RunWork, SeatRun, SeatRuns, SeenLoss, StopReportFrame,
+    due_step_reported, stuck_step_reported, CloseCulprit, LossSight, OutOfTurn, RunStopReport,
+    RunWork, SeatRun, SeatRuns, SeenLoss, StopReportFrame,
 };
 use super::shared_stop::{ChildKill, LoopHolder};
 use super::RetryPlacement;
@@ -210,124 +210,6 @@ fn every_stop_report_out_of_order_is_refused_and_changes_nothing() {
             .why,
         OutOfTurn::AnotherTask
     );
-}
-
-/// Python `TestReturnedRunAtAKill::test_stuck_left_work_keeps_what_the_task_returned_at_any_kill`,
-/// `::test_an_end_the_worker_did_not_cause_keeps_what_the_task_returned`,
-/// `::test_work_in_its_cancel_rounds_keeps_what_the_task_returned_at_any_kill`
-/// and `::test_a_crash_the_worker_did_not_cause_takes_the_crash_path`.
-#[test]
-fn a_run_that_returned_keeps_what_it_returned_at_any_end_whose_exit_was_seen() {
-    let now = tokio::time::Instant::now();
-    let other_run = run_ref(&shared_task(9), 9);
-    let reports = [
-        RunStopReport::LeftoverCancelReported {
-            returned: returned(),
-        },
-        RunStopReport::LeftoverStuckReported {
-            returned: returned(),
-        },
-    ];
-    for report in reports {
-        let returned_run = seat(1, async_run_work(), report.clone());
-        let kills = [
-            ChildKill::NoNamedKill,
-            blocked_by(LoopHolder::Run(returned_run.run)),
-            blocked_by(LoopHolder::Run(other_run)),
-            blocked_by(LoopHolder::Unknown),
-        ];
-        for kill in &kills {
-            for cause in [
-                LossCause::KilledByParent,
-                LossCause::ChildDied,
-                LossCause::ChannelLost,
-                LossCause::ProtocolViolation,
-                LossCause::SlotDefect,
-            ] {
-                assert_eq!(
-                    end_at_loss(
-                        &returned_run,
-                        kill,
-                        CloseCulprit::NotNamed,
-                        seen(cause),
-                        now
-                    ),
-                    AttemptEnd::returned(returned()),
-                    "{report:?}, {kill:?}, {cause}"
-                );
-            }
-        }
-    }
-    let not_returned = seat(1, async_run_work(), RunStopReport::SecondCancelReported);
-    assert!(matches!(
-        end_at_loss(
-            &not_returned,
-            &ChildKill::NoNamedKill,
-            CloseCulprit::NotNamed,
-            seen(LossCause::ChildDied),
-            now
-        ),
-        AttemptEnd::Crashed { .. }
-    ));
-}
-
-/// Python `TestNamedCulpritAtAKill::test_a_run_reported_stuck_retries_isolated`,
-/// `::test_the_run_that_closed_a_thread_child_retries_isolated` and
-/// `::test_a_crash_the_worker_did_not_cause_isolates_no_run`.
-#[test]
-fn the_named_culprit_retries_isolated_at_a_kill_by_the_worker_only() {
-    let now = tokio::time::Instant::now();
-    let killed = seen(LossCause::KilledByParent);
-    let stuck = seat(1, async_run_work(), RunStopReport::StuckReported);
-    let other_run = run_ref(&shared_task(9), 9);
-    for kill in [
-        ChildKill::NoNamedKill,
-        blocked_by(LoopHolder::Run(other_run)),
-    ] {
-        assert_eq!(
-            end_at_loss(&stuck, &kill, CloseCulprit::NotNamed, killed, now),
-            timed_out(
-                RetryPlacement::Isolated,
-                TimeoutCancel::Ended(CancelEnd::KilledWithChild)
-            ),
-            "{kill:?}"
-        );
-    }
-    let thread_work = RunWork::ThreadTask {
-        timeout: timeout_ms(SHORT_MS),
-    };
-    let closer = seat(1, thread_work, RunStopReport::DeadlineReported);
-    let beside = seat(2, thread_work, RunStopReport::DeadlineReported);
-    assert_eq!(
-        end_at_loss(
-            &closer,
-            &ChildKill::NoNamedKill,
-            CloseCulprit::Named(closer.run),
-            killed,
-            now
-        ),
-        timed_out(RetryPlacement::Isolated, TimeoutCancel::NoSignal)
-    );
-    assert_eq!(
-        end_at_loss(
-            &beside,
-            &ChildKill::NoNamedKill,
-            CloseCulprit::Named(closer.run),
-            killed,
-            now
-        ),
-        timed_out(RetryPlacement::SameClass, TimeoutCancel::NoSignal)
-    );
-    assert!(matches!(
-        end_at_loss(
-            &stuck,
-            &ChildKill::NoNamedKill,
-            CloseCulprit::Named(stuck.run),
-            seen(LossCause::ChildDied),
-            now
-        ),
-        AttemptEnd::Crashed { .. }
-    ));
 }
 
 /// Python `TestReturnedRunAtAKill::test_a_leftover_report_answers_the_backstop`

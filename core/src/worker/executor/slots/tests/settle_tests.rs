@@ -96,9 +96,19 @@ fn reported_value() -> AttemptEnd {
     }
 }
 
-fn crashed() -> AttemptEnd {
-    AttemptEnd::Crashed {
-        reason: FailureDetail::cut("child died: signal 9 (SIGKILL)"),
+/// A failure end: the run ended at its deadline in its child
+/// (`TASK_TIMEOUT`), no retry.
+fn failed() -> AttemptEnd {
+    AttemptEnd::TimedOut {
+        timeout: crate::worker::executor::protocol::TaskTimeoutMs::new(1_000)
+            .expect("a timeout in its bounds"),
+        retry: RetryPlacement::SameClass,
+        cancel: TimeoutCancel::NoSignal,
+        seen: crate::worker::executor::slots::TimeoutSeen::ReportedByChild {
+            start: crate::events::AttemptStart::Reported {
+                started_at: chrono::DateTime::<Utc>::UNIX_EPOCH,
+            },
+        },
     }
 }
 
@@ -176,7 +186,7 @@ async fn a_release_that_cannot_reach_the_database_is_left_to_the_claim_lease() {
 async fn a_write_that_cannot_reach_the_database_is_held_until_t_self_and_stops_the_worker() {
     let capture = LogCapture::new();
     let _default = capture.set_default();
-    for end in [crashed(), reported_value()] {
+    for end in [failed(), reported_value()] {
         let label = format!("{end:?}");
         let state = liveness();
         let (writer, ends) = unreachable_writer(&state);
@@ -237,7 +247,7 @@ async fn a_write_error_that_cannot_clear_is_not_sent_again() {
     let writer = writer_on(&missing, ends.clone());
     let started = Instant::now();
 
-    let settled = writer.settle(&claimed_now(), crashed()).await;
+    let settled = writer.settle(&claimed_now(), failed()).await;
 
     assert_eq!(settled, Settlement::WriteFailed);
     assert!(
@@ -309,10 +319,10 @@ async fn a_held_end_is_sent_again_through_a_cut_database_and_written_once() {
     drop(proxy);
 }
 
-/// A crash write on a row that this claim no longer holds writes nothing:
-/// the fence refuses it.
+/// A failure write on a row that this claim no longer holds writes
+/// nothing: the fence refuses it.
 #[tokio::test]
-async fn a_crash_write_on_a_row_this_claim_does_not_hold_writes_nothing() {
+async fn a_failure_write_on_a_row_this_claim_does_not_hold_writes_nothing() {
     let fx = TaskSendFixture::new().await;
     super::super::outcome_tests::seed_codes(&fx).await;
     let mut stale = super::super::outcome_tests::make_claimed_task(&fx, 3, 1, None).await;
@@ -331,7 +341,7 @@ async fn a_crash_write_on_a_row_this_claim_does_not_hold_writes_nothing() {
         ends,
     );
 
-    let settled = writer.settle(&stale, crashed()).await;
+    let settled = writer.settle(&stale, failed()).await;
 
     assert_eq!(settled, Settlement::NotHeld);
     let (state_now, ends_count): (i16, i64) = sql::query_as(
@@ -357,5 +367,5 @@ async fn an_end_with_no_attempt_fence_fails_loud() {
         claim_generation: 0,
         ..claimed_now()
     };
-    let _settled = writer.settle(&defective, crashed()).await;
+    let _settled = writer.settle(&defective, failed()).await;
 }

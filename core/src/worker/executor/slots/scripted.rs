@@ -754,6 +754,38 @@ pub(crate) fn child_ending_its_run_at_a_cancel(pid_file: &Path) -> ChildCommand 
     ))
 }
 
+/// The file in which [`isolated_child_dying_at_its_run`] with the pid file
+/// `pid_file` writes one line `<pid> <task id>` per run frame that a child
+/// takes: the pid file with the extension `runs`. Pure.
+pub(crate) fn runs_by_child_log(pid_file: &Path) -> PathBuf {
+    pid_file.with_extension("runs")
+}
+
+/// An isolated child that appends its pid to `pid_file`, boots, then writes
+/// `<pid> <task id>` to [`runs_by_child_log`] for each run frame that it
+/// takes: it answers each run before its `dying_run`-th with the result 7,
+/// and kills itself with `SIGKILL` at its `dying_run`-th run, while it holds
+/// it. Each child of the command counts its own runs, so with `dying_run` 1
+/// a child dies alone in a fresh child, and with 2 in a reused one. It takes
+/// each `run_lease` frame, and exits 3 at any other frame or after
+/// [`ANSWERING_CHILD_FRAMES`] frames.
+pub(crate) fn isolated_child_dying_at_its_run(pid_file: &Path, dying_run: usize) -> ChildCommand {
+    let format = frame_format_for_any_task(&result_frame(&task(0, ExecutionClass::Isolated), 7));
+    shell(&format!(
+        "echo $$ >> '{pid}'; {boot}n=0; for f in {{1..{ANSWERING_CHILD_FRAMES}}}; do {next}case $meta in \
+         *'\"kind\":\"run_lease\"'*) ;; \
+         *'\"kind\":\"run\"'*) n=$((n+1)); id=${{meta#*\\\"task_id\\\":\\\"}}; id=${{id%%\\\"*}}; \
+         echo \"$$ $id\" >> '{runs}'; \
+         if [ \"$n\" -ge {dying_run} ]; then kill -9 $$; fi; \
+         printf '{format}' \"$id\" >&\"$0\";; \
+         *) exit 3;; esac; done; exit 3",
+        pid = pid_file.display(),
+        boot = boot_any_kind(),
+        next = read_frame(),
+        runs = runs_by_child_log(pid_file).display(),
+    ))
+}
+
 /// A shared child that appends its pid to `pid_file`, boots, takes `runs`
 /// shared run frames (and each `run_lease` frame between them), then kills
 /// itself with `SIGKILL` while it holds them: a shared child that dies

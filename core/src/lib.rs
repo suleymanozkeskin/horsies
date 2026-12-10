@@ -284,16 +284,11 @@ pub use crate::core::workflow::{
     MIN_WORKFLOW_VERSION,
 };
 pub use crate::failure_cause::{FailureCause, ServerErrorFacts};
-pub use crate::worker::draining_child::{
-    ChildDrainTelemetry, DispatchRefused, DrainKillTrigger, DrainingAction, DrainingChildConfig,
-    DrainingChildConfigError, DrainingChildFsm, DrainingChildState, OccupantNotFound,
-};
 pub use crate::worker::probation::{
     classify_child_exit, encode_incident_suspects, needs_fresh_isolated_process,
     ChildExitClassification, ChildExitTrigger, ChildOccupantFacts, ChildProcessIncidentDraft,
-    IncidentSuspectGroup, IncidentSuspectsPayload, ProbationError, ProbationTracker,
-    ProbationVerdict, RecordedIncident, TaskProbationState, MAX_INCIDENT_SUSPECTS,
-    MIN_INCIDENT_SUSPECTS,
+    IncidentSuspectGroup, IncidentSuspectsPayload, ProbationError, ProbationVerdict,
+    RecordedIncident, MAX_INCIDENT_SUSPECTS, MIN_INCIDENT_SUSPECTS,
 };
 pub use crate::worker::relay::{
     AppOutboxListenStopped, AppOutboxRelayRefusal, AppOutboxRelayRefused, AppOutboxRelays,

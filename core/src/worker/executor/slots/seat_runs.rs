@@ -56,24 +56,20 @@ use uuid::Uuid;
 
 use super::dispatch::RetryPlacement;
 use super::dispatch::{
-    AttemptEnd, BodyReturn, CancelEnd, CancelledEnd, LoopKillCode, SecondCancelAfterSignal,
-    TimeoutCancel, TimeoutSeen,
+    AttemptEnd, BodyReturn, CancelEnd, CancelledEnd, SecondCancelAfterSignal, TimeoutCancel,
+    TimeoutSeen,
 };
 use super::pool::{MemoryLimit, TaskLimit};
 use super::reception_hold::{hold_check, HoldVerdict, ReceptionHold};
-use super::shared_stop::{
-    culprit_retry, verdict_at_kill, ChildKill, DeadlineState, KillVerdict, KilledRunVerdict,
-    LoopHolder,
-};
+use super::shared_stop::{ChildKill, DeadlineState, LoopHolder};
 use crate::events::{AttemptStart, LostClaimEnd};
 use crate::worker::cancel_router::StopCause;
 use crate::worker::executor::protocol::{
-    CancelGraceMs, CancelledBody, DispatchNumber, EndProgressFrame, EndWork, FailureDetail,
-    LeftoverCancelFrame, LeftoverStuckFrame, LoopBlockedFrame, LoopCulprit, RssReading, RunRef,
-    RunStuckFrame, SeatEnd, SharedResultFrame, SharedWork, TaskTimeoutMs, LOOP_BLOCK_LIMIT,
-    STUCK_REPORT_DELAY,
+    CancelGraceMs, CancelledBody, DispatchNumber, EndProgressFrame, EndWork, LeftoverCancelFrame,
+    LeftoverStuckFrame, LoopBlockedFrame, LoopCulprit, RssReading, RunRef, RunStuckFrame, SeatEnd,
+    SharedResultFrame, SharedWork, TaskTimeoutMs, LOOP_BLOCK_LIMIT, STUCK_REPORT_DELAY,
 };
-use crate::worker::executor::supervisor::{ChildExit, ChildLost, LossCause, Reception};
+use crate::worker::executor::supervisor::{ChildExit, ChildLost, Reception};
 
 /// The time past the block limit that the parent leaves for the report of a
 /// blocked loop to reach it (Python `LOOP_BLOCK_REPORT_WAIT_S`).
@@ -968,16 +964,6 @@ impl LossSight {
     }
 }
 
-impl SeenLoss {
-    fn crashed(self) -> AttemptEnd {
-        AttemptEnd::of_lost_child(&self.0)
-    }
-
-    fn killed_by(self) -> String {
-        format!("pid={}, {}", self.0.pid.get(), self.0.exit)
-    }
-}
-
 /// Whether the deadline of a run had passed (Python `_deadline_state`):
 /// the child reported it, or `timeout` passed since the send. The run that
 /// closed its child at its deadline and a run reported stuck are the
@@ -1105,238 +1091,6 @@ fn cancelled_end_of(
         }
         StopCause::ClaimLost => AttemptEnd::ClaimLost(LostClaimEnd::ReportedByChild { start }),
     })
-}
-
-/// How the child of a run with a stop ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StoppedChildEnd {
-    /// The worker killed the child.
-    KilledByWorker,
-    /// The child was lost in another way: it died, or its channel broke.
-    Lost,
-}
-
-impl StoppedChildEnd {
-    fn of(cause: LossCause) -> Self {
-        match cause {
-            LossCause::KilledByParent => Self::KilledByWorker,
-            LossCause::ChildDied
-            | LossCause::ChannelLost
-            | LossCause::ProtocolViolation
-            | LossCause::ProtocolMismatch(_)
-            | LossCause::SlotDefect
-            | LossCause::SpawnerStopped => Self::Lost,
-        }
-    }
-}
-
-/// The end of a run that the parent sent a stop to, at a kill or a loss of
-/// its child: no write depends on how the child ended (the cancel recorded
-/// the attempt, or the claim is lost), so it is the end of the stop whatever
-/// ended the child. `None` for a run with no stop. Pure.
-fn stopped_at_loss(report: &RunStopReport, cause: LossCause) -> Option<AttemptEnd> {
-    match (report.stop_sent(), StoppedChildEnd::of(cause)) {
-        (RunStopSent::NotSent, _) => None,
-        (
-            RunStopSent::Sent(
-                StopCause::OperatorCancel
-                | StopCause::WorkflowEnding
-                | StopCause::WorkflowStopSteps
-                | StopCause::RunCancel,
-            ),
-            StoppedChildEnd::KilledByWorker,
-        ) => Some(AttemptEnd::Cancelled(CancelledEnd::ChildKilled)),
-        (
-            RunStopSent::Sent(
-                StopCause::OperatorCancel
-                | StopCause::WorkflowEnding
-                | StopCause::WorkflowStopSteps
-                | StopCause::RunCancel,
-            ),
-            StoppedChildEnd::Lost,
-        ) => Some(AttemptEnd::Cancelled(CancelledEnd::ChildLost)),
-        (RunStopSent::Sent(StopCause::ClaimLost), StoppedChildEnd::KilledByWorker) => {
-            Some(AttemptEnd::ClaimLost(LostClaimEnd::ChildKilled))
-        }
-        (RunStopSent::Sent(StopCause::ClaimLost), StoppedChildEnd::Lost) => {
-            Some(AttemptEnd::ClaimLost(LostClaimEnd::ChildLost))
-        }
-    }
-}
-
-/// The `TASK_TIMEOUT` end of a run with a deadline whose child the worker
-/// killed (`TimeoutSeen::AtKill`): an async run records `KilledWithChild`.
-/// The child reported no end for it. A refusal has none, and the report
-/// rules never give it one: a defect, which crashes loud.
-fn timed_out(work: RunWork, run: RunRef, retry: RetryPlacement) -> AttemptEnd {
-    match work {
-        RunWork::AsyncTask { timeout, .. } => AttemptEnd::TimedOut {
-            timeout,
-            retry,
-            cancel: TimeoutCancel::Ended(CancelEnd::KilledWithChild),
-            seen: TimeoutSeen::AtKill,
-        },
-        RunWork::ThreadTask { timeout } => AttemptEnd::TimedOut {
-            timeout,
-            retry,
-            cancel: TimeoutCancel::NoSignal,
-            seen: TimeoutSeen::AtKill,
-        },
-        RunWork::Refusal => unreachable!(
-            "the refused task {} ended at a deadline it does not have",
-            run.task_id
-        ),
-    }
-}
-
-/// The end of a killed run with a verdict.
-fn verdict_end(
-    verdict: KilledRunVerdict,
-    work: RunWork,
-    run: RunRef,
-    loss: SeenLoss,
-) -> AttemptEnd {
-    match verdict {
-        KilledRunVerdict::TimedOutAtKill { retry } => timed_out(work, run, retry),
-        KilledRunVerdict::BlockedTheLoop {
-            blocked_ms,
-            location,
-        } => AttemptEnd::KilledForLoop {
-            code: LoopKillCode::TaskBlockedLoop,
-            retry: RetryPlacement::Isolated,
-            reason: FailureDetail::cut(&format!(
-                "Task held the event loop of its shared async child for {blocked_ms} ms, past \
-                 the block limit, at {location}; the worker killed the child ({})",
-                loss.killed_by()
-            )),
-        },
-        KilledRunVerdict::BesideBlockedLoop {
-            holder_task_id,
-            blocked_ms,
-        } => AttemptEnd::KilledForLoop {
-            code: LoopKillCode::NeighbourBlockedLoop,
-            retry: RetryPlacement::SameClass,
-            reason: FailureDetail::cut(&format!(
-                "Task {holder_task_id} held the event loop of the shared async child of this \
-                 task for {blocked_ms} ms, past the block limit; the worker killed the child \
-                 ({})",
-                loss.killed_by()
-            )),
-        },
-    }
-}
-
-/// Whether the backstop of this run killed the child while the child had
-/// reported its end path: the end path reported no new work for its window
-/// past the first backstop. The run has no deadline in force then, so the
-/// deadline-based verdicts do not apply. Pure.
-fn killed_by_own_backstop_in_end_path<P>(seat: &SeatRun<P>, kill: &ChildKill) -> bool {
-    matches!(
-        (&seat.report, kill),
-        (RunStopReport::EndPathReported { .. }, ChildKill::OwnBackstop { run }) if *run == seat.run
-    )
-}
-
-/// Where the retry of a run that its own backstop killed runs: an isolated
-/// child for a run whose end path the child had reported (it ran its end path
-/// with no new work for its window, and an isolated child has no backstop and
-/// no neighbours), else its class. Pure.
-fn retry_at_own_backstop_kill(report: &RunStopReport) -> RetryPlacement {
-    match report {
-        RunStopReport::EndPathReported { .. } => RetryPlacement::Isolated,
-        RunStopReport::NotReported
-        | RunStopReport::DeadlineReported
-        | RunStopReport::SecondCancelReported
-        | RunStopReport::StuckReported
-        | RunStopReport::LeftoverCancelReported { .. }
-        | RunStopReport::LeftoverStuckReported { .. }
-        | RunStopReport::CancelRequested { .. }
-        | RunStopReport::CancelReported { .. }
-        | RunStopReport::CancelSecondReported { .. }
-        | RunStopReport::CancelStuckReported { .. }
-        | RunStopReport::CancelDeadlineReported { .. } => RetryPlacement::SameClass,
-    }
-}
-
-/// The end of a run of a lost shared child whose exit was seen (Python
-/// `_outcome_at_loss`). A run whose body returned and whose left work was
-/// reported ends with what it returned, whatever ended the child. Any other
-/// run gets the verdict of a kill by the worker; a death the worker did
-/// not cause takes the crash path.
-pub fn end_at_loss<P>(
-    seat: &SeatRun<P>,
-    kill: &ChildKill,
-    closer: CloseCulprit,
-    loss: SeenLoss,
-    now: Instant,
-) -> AttemptEnd {
-    if let Some(stopped) = stopped_at_loss(&seat.report, loss.0.cause) {
-        return stopped;
-    }
-    match (&seat.report, loss.0.cause) {
-        (
-            RunStopReport::LeftoverCancelReported { returned }
-            | RunStopReport::LeftoverStuckReported { returned },
-            _,
-        ) => return AttemptEnd::returned(returned.clone()),
-        (_, LossCause::KilledByParent) => {}
-        (
-            _,
-            LossCause::ChildDied
-            | LossCause::ChannelLost
-            | LossCause::ProtocolViolation
-            | LossCause::ProtocolMismatch(_)
-            | LossCause::SlotDefect
-            | LossCause::SpawnerStopped,
-        ) => return loss.crashed(),
-    }
-    if killed_by_own_backstop_in_end_path(seat, kill) {
-        return timed_out(
-            seat.work,
-            seat.run,
-            retry_at_own_backstop_kill(&seat.report),
-        );
-    }
-    let deadline = deadline_state(seat, closer, now);
-    match verdict_at_kill(kill, seat.run.dispatch, deadline) {
-        KillVerdict::Verdict(verdict) => verdict_end(verdict, seat.work, seat.run, loss),
-        KillVerdict::CrashPath => loss.crashed(),
-    }
-}
-
-/// The end of a run of a child killed when no run had time left, with its
-/// exit seen (Python `_killed_past_deadline`). A thread run is past its
-/// deadline, and the run that closed the child is the culprit. An async
-/// run is stuck: stuck after its deadline it is its own culprit; stuck only
-/// in the work it left after its return, it ends with what it returned. A
-/// run with time left means the kill rule did not hold: a defect.
-pub fn end_past_deadlines<P>(
-    seat: &SeatRun<P>,
-    kind: SharedChildKind,
-    reason: CloseReason,
-) -> AttemptEnd {
-    if let Some(stopped) = stopped_at_loss(&seat.report, LossCause::KilledByParent) {
-        return stopped;
-    }
-    match (kind, &seat.report, reason) {
-        (SharedChildKind::Async, RunStopReport::LeftoverStuckReported { returned }, _) => {
-            AttemptEnd::returned(returned.clone())
-        }
-        (SharedChildKind::Async, RunStopReport::StuckReported, _) => {
-            timed_out(seat.work, seat.run, RetryPlacement::Isolated)
-        }
-        (SharedChildKind::Thread, _, CloseReason::AtDeadline { culprit }) => timed_out(
-            seat.work,
-            seat.run,
-            culprit_retry(culprit, seat.run.dispatch),
-        ),
-        (SharedChildKind::Async | SharedChildKind::Thread, report, reason) => panic!(
-            "run {} (task {}) had time left when its child was killed for having none \
-             ({report:?}, {reason})",
-            seat.run.dispatch.get(),
-            seat.run.task_id
-        ),
-    }
 }
 
 // ---------------------------------------------------------------------------

@@ -392,9 +392,6 @@ fn schema_install_errors_map_cleanly_to_broker_errors() {
         },
     ));
     assert!(lock_wait.is_retryable());
-
-    let line_changed = BrokerError::from(SchemaInstallError::ReleaseLineChanged);
-    assert!(line_changed.is_retryable());
 }
 
 // ---------------------------------------------------------------------------

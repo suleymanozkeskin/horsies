@@ -304,13 +304,13 @@ impl InstallLockPlan {
     }
 }
 
-/// Release-line admission rule applied under the install lock.
+/// Release-line admission rule applied under the install lock: the first
+/// operation of a process in its role ([`line_verdict_under_install_lock`]).
+/// No code of this build requests or settles a line advance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum InstallLineRule {
-    /// First operation of a process in this role ([`line_verdict_under_install_lock`]).
+    /// First operation of a process in this role.
     FirstOperation(LineRole),
-    /// Operator upgrade invocation.
-    Upgrade,
 }
 
 /// Whether an install applied the baseline migration or found the database ready.
@@ -394,12 +394,6 @@ static RECORD_MIGRATION: TypedStatement = TypedStatement::new(
 static SETTLE_FIRST_LINE: TypedStatement = TypedStatement::new(
     "settle_first_line",
     "SELECT horsies_settle_first_line($1) AS outcome",
-    &[ParameterType::Int4],
-);
-
-pub(crate) static SETTLE_LINE_ADVANCE: TypedStatement = TypedStatement::new(
-    "settle_line_advance",
-    "SELECT horsies_settle_line_advance($1) AS outcome",
     &[ParameterType::Int4],
 );
 
@@ -554,12 +548,6 @@ pub enum SchemaInstallError {
     /// The stored release line read under the install lock refused this build.
     #[error("schema install refused: {0}")]
     ReleaseLine(ReleaseLineRefusal),
-    /// The stored release line changed while preparing the install; retryable.
-    #[error(
-        "schema install: the stored release line changed between the check before the install \
-         lock and the read under it; nothing was written"
-    )]
-    ReleaseLineChanged,
 }
 
 impl SchemaInstallError {
@@ -586,7 +574,6 @@ impl SchemaInstallError {
                 ReleaseLineRefusal::NotYetAdvanced { .. } => true,
                 ReleaseLineRefusal::Newer { .. } | ReleaseLineRefusal::Superseded { .. } => false,
             },
-            SchemaInstallError::ReleaseLineChanged => true,
         }
     }
 
@@ -612,8 +599,7 @@ impl SchemaInstallError {
             | SchemaInstallError::Lock(_)
             | SchemaInstallError::RowDecode(_)
             | SchemaInstallError::LockWaitExhausted { .. }
-            | SchemaInstallError::ReleaseLine(_)
-            | SchemaInstallError::ReleaseLineChanged => false,
+            | SchemaInstallError::ReleaseLine(_) => false,
         }
     }
 }
@@ -673,7 +659,6 @@ impl From<SchemaInstallError> for BrokerError {
                 BrokerError::Statement(failure)
             }
             SchemaInstallError::ReleaseLine(refusal) => BrokerError::ReleaseLine(refusal),
-            SchemaInstallError::ReleaseLineChanged => BrokerError::ReleaseLineChanged,
         }
     }
 }
@@ -1218,24 +1203,6 @@ fn check_line_under_lock(
                 LineVerdict::Refuse(refusal) => Err(SchemaInstallError::ReleaseLine(refusal)),
             }
         }
-        InstallLineRule::Upgrade => match reading {
-            LineReading::NoSchema | LineReading::NotSettled => Ok(()),
-            LineReading::Stored {
-                stage: LineStage::Settled { line },
-                ..
-            } if line == RELEASE_LINE => Ok(()),
-            LineReading::Stored {
-                stage: LineStage::AdvanceRequested { from, .. },
-                ..
-            } if from == RELEASE_LINE => Ok(()),
-            LineReading::Stored {
-                stage: LineStage::Migrating { to, .. },
-                ..
-            } if to == RELEASE_LINE => Ok(()),
-            LineReading::SchemaBeforeLine | LineReading::Stored { .. } => {
-                Err(SchemaInstallError::ReleaseLineChanged)
-            }
-        },
     }
 }
 

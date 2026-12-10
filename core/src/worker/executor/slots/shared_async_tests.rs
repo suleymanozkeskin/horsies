@@ -23,8 +23,8 @@ use super::scripted::{
     Shown, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::seat_runs::{
-    backstop_step, end_at_loss, place_on_shared_child, shared_recycle, Backstop, BackstopStep,
-    CloseCulprit, LossSight, OpenChildLoad, Placement, Recycle, RunStopReport, RunWork, SeatRun,
+    backstop_step, place_on_shared_child, shared_recycle, Backstop, BackstopStep, CloseCulprit,
+    LossSight, OpenChildLoad, Placement, Recycle, RunStopReport, RunWork, SeatRun,
 };
 use super::shared_stop::ChildKill;
 use super::*;
@@ -183,48 +183,6 @@ fn a_shared_child_with_no_limit_never_closes() {
         ),
         Recycle::ServeOn
     );
-}
-
-/// Python `TestBlockedLoop::test_a_frozen_child_that_holds_only_a_refusal_is_ended`:
-/// a refusal has no stop to report, so its backstop kills a child that
-/// gave no end; at the kill the refusal takes the crash path.
-#[test]
-fn a_refusal_on_a_frozen_child_is_killed_by_its_backstop_and_takes_the_crash_path() {
-    let now = tokio::time::Instant::now();
-    assert_eq!(
-        backstop_step(
-            Backstop::after_send(RunWork::Refusal, now),
-            RunWork::Refusal,
-            &RunStopReport::NotReported
-        ),
-        BackstopStep::KillChild
-    );
-    let seat = SeatRun {
-        run: run_ref(&shared_task(1), 1),
-        work: RunWork::Refusal,
-        sent_at: now,
-        report: RunStopReport::NotReported,
-        attached: (),
-    };
-    let killed = match LossSight::of(ChildLost {
-        cause: LossCause::KilledByParent,
-        exit: ChildExit::Reaped(ReapedExit::KilledBySignal(libc::SIGKILL)),
-        partial: PartialFrame::NoneAtHand,
-        pid: ProcessId::new(7).unwrap(),
-    }) {
-        LossSight::Seen(seen) => seen,
-        LossSight::NotSeen(lost) => panic!("a reaped exit is seen: {lost}"),
-    };
-    assert!(matches!(
-        end_at_loss(
-            &seat,
-            &ChildKill::NoNamedKill,
-            CloseCulprit::NotNamed,
-            killed,
-            now + Duration::from_secs(200)
-        ),
-        AttemptEnd::Crashed { .. }
-    ));
 }
 
 // ---------------------------------------------------------------------------

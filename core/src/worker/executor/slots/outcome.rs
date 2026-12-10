@@ -6,8 +6,7 @@
 //! - `horsies_release_attempt` for [`AttemptEnd::NotDispatched`];
 //! - unified 64-item [`FinalizeBatcher`] -> `horsies_end_task_run` for
 //!   [`AttemptEnd::Result`], [`AttemptEnd::WorkerFailure`],
-//!   [`AttemptEnd::TimedOut`], [`AttemptEnd::KilledForLoop`], and
-//!   [`AttemptEnd::Crashed`];
+//!   [`AttemptEnd::TimedOut`] and [`AttemptEnd::KilledForLoop`];
 //! - unified 64-item [`FinalizeBatcher`] -> `horsies_end_task_run` with the
 //!   seat end `StoppedAtStopRequest` for [`AttemptEnd::Cancelled`]: the body
 //!   stopped at a stop request (a cancel, an ending, stop steps), and the end
@@ -55,9 +54,6 @@ use crate::worker::retry::{admit_retry, RetryAdmission};
 
 /// Fallback text when a child reports a worker failure without detail.
 const WORKER_FAILURE_FALLBACK: &str = "Worker failure";
-
-/// Prefix stored on a retried crash-recovery write.
-pub const CRASH_RECOVERY_RETRY_PREFIX: &str = "Retry after future-stage finalize error: ";
 
 /// Sends of an unstarted claim release, the first included. A release
 /// that fails each time leaves the claim to its lease: the lease expiry
@@ -213,24 +209,6 @@ pub fn read_attempt_end(task: &ClaimedTask, end: AttemptEnd, policy: &PayloadPol
                 error_data: None,
                 retry_delay,
                 retry_placement: retry,
-            }
-        }
-        AttemptEnd::Crashed { reason } => {
-            let code = BuiltInCode::AttemptCrashedItsChildProcess
-                .as_str()
-                .to_owned();
-            let retry_delay = compute_retry_delay(task, Some(&code));
-            ReadEnd::Failed {
-                seat_end: SeatEndCode::CrashedAloneInFreshChildProcess,
-                exit_facts: Some(ExitFacts {
-                    kind: ChildProcessExitKind::NotSeen,
-                    value: None,
-                }),
-                error_code: code,
-                error_message: reason.as_str().to_owned(),
-                error_data: None,
-                retry_delay,
-                retry_placement: RetryPlacement::Isolated,
             }
         }
     }
@@ -751,7 +729,7 @@ mod unit_tests {
     }
 
     #[test]
-    fn reads_timeout_and_crash_ends_into_failed_records() {
+    fn reads_a_timeout_end_into_a_failed_record() {
         let task = sample_task();
         let timeout_read = read_attempt_end(
             &task,
@@ -772,35 +750,6 @@ mod unit_tests {
             } => {
                 assert_eq!(seat_end, SeatEndCode::TimeLimitAloneInOwnCode);
                 assert_eq!(error_code, "TASK_TIMEOUT");
-                assert_eq!(retry_placement, RetryPlacement::Isolated);
-            }
-            other => panic!("expected Failed, got {other:?}"),
-        }
-
-        let crash_read = read_attempt_end(
-            &task,
-            AttemptEnd::Crashed {
-                reason: FailureDetail::cut("child died"),
-            },
-            &PayloadPolicy::default(),
-        );
-        match crash_read {
-            ReadEnd::Failed {
-                seat_end,
-                exit_facts,
-                error_code,
-                retry_placement,
-                ..
-            } => {
-                assert_eq!(seat_end, SeatEndCode::CrashedAloneInFreshChildProcess);
-                assert_eq!(
-                    exit_facts,
-                    Some(ExitFacts {
-                        kind: ChildProcessExitKind::NotSeen,
-                        value: None,
-                    })
-                );
-                assert_eq!(error_code, "ATTEMPT_CRASHED_ITS_CHILD_PROCESS");
                 assert_eq!(retry_placement, RetryPlacement::Isolated);
             }
             other => panic!("expected Failed, got {other:?}"),

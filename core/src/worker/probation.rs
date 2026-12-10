@@ -145,9 +145,6 @@ pub struct ProbationVerdict {
     pub exit_facts: ExitFacts,
     pub blamed: bool,
     pub routing: SoloProbationDecision,
-    /// True when the next retry MUST execute alone in a fresh isolated child
-    /// (`occupants_done == 0`), either for code 16 confirmation or last try.
-    pub requires_fresh_process: bool,
     /// False for stop-requested (`state = 5`) attempts, which end cancelled.
     pub retry_eligible_by_state: bool,
 }
@@ -560,14 +557,6 @@ fn make_verdict(
     let built_in_code = seat_end
         .attempt_built_in_code()
         .unwrap_or(BuiltInCode::AttemptLostSeatDefect);
-    let next_attempt = occ.attempt.saturating_add(1);
-    let is_fresh_confirm = matches!(
-        routing,
-        SoloProbationDecision::IsolatedFreshConfirmation { .. }
-    );
-    let requires_fresh_process = routing.uses_isolated_route()
-        && needs_fresh_isolated_process(is_fresh_confirm, next_attempt, occ.max_attempts);
-
     ProbationVerdict {
         task_run_id: occ.task_run_id,
         seat_end,
@@ -575,7 +564,6 @@ fn make_verdict(
         exit_facts,
         blamed,
         routing,
-        requires_fresh_process,
         retry_eligible_by_state: !occ.is_stop_requested,
     }
 }
@@ -710,113 +698,6 @@ pub async fn record_child_process_incident(
     let incident_id: i64 = column(&row, &RECORD_CHILD_PROCESS_INCIDENT, "incident_id")?;
     let at: DateTime<Utc> = column(&row, &RECORD_CHILD_PROCESS_INCIDENT, "at")?;
     Ok(RecordedIncident { incident_id, at })
-}
-
-/// Lifecycle state tracked by [`ProbationTracker`] for a task run under probation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TaskProbationState {
-    /// Sent solo onto `ISOLATED` after an unexplained shared child death (`suspect_count = 1`).
-    SoloSuspect { suspect_count: u8 },
-    /// Awaiting a fresh isolated child (`occupants_done == 0`) after dying in a reused child (code 16).
-    AwaitingFreshConfirmation { suspect_count: u8 },
-    /// Confirmed guilty (crashed fresh child code 8, blocked loop 13, stuck 14, or suspect_count == 2).
-    ConfirmedIsolatedForLife,
-}
-
-/// In-memory solo-at-once probation tracker for one worker process.
-///
-/// Tracks which task runs require a fresh isolated child process (`code 16`
-/// fresh confirmation or final try) and records transitions from suspect to
-/// cleared or confirmed guilty.
-#[derive(Debug, Default, Clone)]
-pub struct ProbationTracker {
-    entries: HashMap<Uuid, TaskProbationState>,
-}
-
-impl ProbationTracker {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Inspect the current probation state of `task_run_id`, if any.
-    pub fn state_of(&self, task_run_id: Uuid) -> Option<TaskProbationState> {
-        self.entries.get(&task_run_id).copied()
-    }
-
-    /// Number of task runs currently tracked in probation.
-    pub fn active_count(&self) -> usize {
-        self.entries.len()
-    }
-
-    /// Apply a [`ProbationVerdict`] produced by [`classify_child_exit`].
-    pub fn record_verdict(&mut self, verdict: &ProbationVerdict) {
-        if !verdict.retry_eligible_by_state {
-            self.entries.remove(&verdict.task_run_id);
-            return;
-        }
-
-        match verdict.routing {
-            SoloProbationDecision::IsolatedOnce { next_suspect_count } => {
-                self.entries.insert(
-                    verdict.task_run_id,
-                    TaskProbationState::SoloSuspect {
-                        suspect_count: next_suspect_count.min(MAX_SUSPECT_COUNT),
-                    },
-                );
-            }
-            SoloProbationDecision::IsolatedFreshConfirmation { next_suspect_count } => {
-                self.entries.insert(
-                    verdict.task_run_id,
-                    TaskProbationState::AwaitingFreshConfirmation {
-                        suspect_count: next_suspect_count.min(MAX_SUSPECT_COUNT),
-                    },
-                );
-            }
-            SoloProbationDecision::IsolatedForLife { .. } => {
-                self.entries.insert(
-                    verdict.task_run_id,
-                    TaskProbationState::ConfirmedIsolatedForLife,
-                );
-            }
-            SoloProbationDecision::DeclaredRoute { .. } => {}
-        }
-    }
-
-    /// Whether dispatching `task_run_id` onto an isolated seat requires booting
-    /// a fresh child process (`occupants_done == 0`).
-    pub fn requires_fresh_process(
-        &self,
-        task_run_id: Uuid,
-        attempt: i16,
-        max_attempts: i16,
-    ) -> bool {
-        let is_fresh_confirm = matches!(
-            self.entries.get(&task_run_id),
-            Some(TaskProbationState::AwaitingFreshConfirmation { .. })
-        );
-        needs_fresh_isolated_process(is_fresh_confirm, attempt, max_attempts)
-    }
-
-    /// Called when a solo isolated attempt completes cleanly (or returns its own
-    /// body error cleanly without crashing): clears `SoloSuspect` and
-    /// `AwaitingFreshConfirmation` probation entries.
-    pub fn record_clean_solo_outcome(&mut self, task_run_id: Uuid) -> bool {
-        match self.entries.get(&task_run_id) {
-            Some(
-                TaskProbationState::SoloSuspect { .. }
-                | TaskProbationState::AwaitingFreshConfirmation { .. },
-            ) => {
-                self.entries.remove(&task_run_id);
-                true
-            }
-            Some(TaskProbationState::ConfirmedIsolatedForLife) | None => false,
-        }
-    }
-
-    /// Remove tracking for a task run once it reaches any terminal end.
-    pub fn clear_terminal(&mut self, task_run_id: Uuid) {
-        self.entries.remove(&task_run_id);
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1488,7 +1369,6 @@ mod tests {
         assert_eq!(incident.payload.groups[1].count, 9);
 
         // Every single occupant goes straight solo onto ISOLATED (suspect_count 0 -> 1), NOT blamed!
-        let mut tracker = ProbationTracker::new();
         assert_eq!(death.verdicts.len(), 10);
         for v in &death.verdicts {
             assert_eq!(v.seat_end, SeatEndCode::LostWithSharedChildProcess);
@@ -1504,21 +1384,7 @@ mod tests {
                 }
             );
             assert!(v.routing.uses_isolated_route());
-            tracker.record_verdict(v);
         }
-
-        // Phase 2: all 9 innocents run solo on ISOLATED and succeed -> 0 second kills, probation cleared!
-        let mut innocent_second_kills = 0_usize;
-        for i in 2..=10_u128 {
-            let id = Uuid::from_u128(i);
-            assert_eq!(
-                tracker.state_of(id),
-                Some(TaskProbationState::SoloSuspect { suspect_count: 1 })
-            );
-            assert!(tracker.record_clean_solo_outcome(id));
-            assert_eq!(tracker.state_of(id), None);
-        }
-        assert_eq!(innocent_second_kills, 0);
 
         // Phase 3a: guilty task runs solo on a REUSED isolated child (occupants_done = 3) and crashes ->
         // code 16 (NOT blamed yet!), scheduled for fresh-process confirmation!
@@ -1536,6 +1402,7 @@ mod tests {
         assert!(reused_crash.incident.is_none());
         assert_eq!(reused_crash.verdicts.len(), 1);
         let v16 = &reused_crash.verdicts[0];
+        assert_eq!(v16.task_run_id, guilty_id);
         assert_eq!(v16.seat_end, SeatEndCode::LostInReusedChildProcess);
         assert_eq!(
             v16.built_in_code,
@@ -1548,13 +1415,6 @@ mod tests {
                 next_suspect_count: 1
             }
         );
-        assert!(v16.requires_fresh_process);
-        tracker.record_verdict(v16);
-        assert_eq!(
-            tracker.state_of(guilty_id),
-            Some(TaskProbationState::AwaitingFreshConfirmation { suspect_count: 1 })
-        );
-        assert!(tracker.requires_fresh_process(guilty_id, 3, 4));
 
         // Phase 3b: guilty task runs solo on a FRESH isolated child (occupants_done = 0) and crashes ->
         // CONFIRMED GUILTY (code 8, blamed = true, isolated for life)!
@@ -1579,14 +1439,6 @@ mod tests {
                 next_suspect_count: 1
             }
         );
-        tracker.record_verdict(v8);
-        assert_eq!(
-            tracker.state_of(guilty_id),
-            Some(TaskProbationState::ConfirmedIsolatedForLife)
-        );
-        // Innocents were never killed a second time.
-        innocent_second_kills += 0;
-        assert_eq!(innocent_second_kills, 0);
     }
 
     #[test]

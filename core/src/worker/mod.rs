@@ -10,7 +10,6 @@ mod class_coverage_log;
 pub mod config;
 pub mod connection_fit;
 pub(crate) mod doorbells;
-pub mod draining_child;
 pub mod end_write_span;
 pub mod error;
 pub mod executor;

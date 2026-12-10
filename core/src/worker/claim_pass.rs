@@ -32,7 +32,8 @@ use uuid::Uuid;
 use crate::broker::claims::{
     begin_attempt_batch, claim_attempts, claim_wake_ups, read_task_run_inputs, release_attempt,
     BeginAttemptItem, BeginAttemptOutcome, ClaimAttemptsRequest, ClaimWakeUpsRequest,
-    ClaimedAttempt, ClaimedWakeUp, StopRequestFacts, TaskRunInputRow,
+    ClaimedAttempt, ClaimedWakeUp, ReplacedAttempt, StopRequestFacts, TaskRunInputKey,
+    TaskRunInputRow,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
@@ -43,6 +44,7 @@ use crate::core::defaults::NO_BODY_RELEASE_DELAY_SECS;
 use crate::core::task::TaskRunOrigin;
 use crate::core::value_codec::{decode_stored_bytes, CodecContext, ValueCodec, ValueCodecError};
 use crate::db::CorePool;
+use crate::worker::probation::needs_fresh_isolated_process;
 use crate::workflow_engine::hooks::input_text::EndHookInputTextError;
 use crate::workflow_engine::hooks::resolve::resolve_end_hook_input_text;
 use crate::workflow_engine::stored_input::{StoredInputForm, StoredTaskInputOwner};
@@ -93,6 +95,9 @@ pub struct PreparedBegunAttempt {
     pub claim_generation: i64,
     pub attempt: i16,
     pub max_attempts: i16,
+    /// The attempt that this attempt replaces, as its superseded attempt
+    /// row stores it.
+    pub replaced_attempt: ReplacedAttempt,
     pub origin: i16,
     pub retention_class_id: i16,
     pub route_id: i32,
@@ -117,6 +122,21 @@ pub struct PreparedBegunAttempt {
     pub options_encoded: Vec<u8>,
     /// Present when `AlreadyBegun` observed `state = 5` before launch.
     pub stop_requested_before_launch: Option<StopRequestFacts>,
+}
+
+impl PreparedBegunAttempt {
+    /// Whether this attempt runs alone in a fresh isolated child: it is the
+    /// fresh-process confirmation of an attempt lost in a reused child
+    /// (seat end 16, read from the stored superseded attempt row, so any
+    /// worker keeps the rule, also after a restart of the worker that saw
+    /// the loss), or the last try of a task with retries. Pure.
+    pub fn needs_fresh_isolated_child(&self) -> bool {
+        needs_fresh_isolated_process(
+            self.replaced_attempt.was_lost_in_a_reused_child(),
+            self.attempt,
+            self.max_attempts,
+        )
+    }
 }
 
 /// Complete outcome of one [`run_claim_and_begin_pass`] call.
@@ -215,10 +235,7 @@ pub(crate) async fn run_claim_and_begin_pass(
     }
 
     // 2. Read task run inputs & options from exact leaf partitions BEFORE begin.
-    let read_keys: Vec<(Uuid, i16)> = hosted
-        .iter()
-        .map(|c| (c.task_run_id, c.retention_class_id))
-        .collect();
+    let read_keys: Vec<TaskRunInputKey> = hosted.iter().map(TaskRunInputKey::of_claimed).collect();
     let input_read = read_task_run_inputs(pool, log, &read_keys).await?;
 
     struct ReadyForBegin {
@@ -231,6 +248,7 @@ pub(crate) async fn run_claim_and_begin_pass(
         trace_carrier: Option<String>,
         rerun_root_task_run_id: Option<Uuid>,
         step_seq: Option<i32>,
+        replaced_attempt: ReplacedAttempt,
     }
 
     let mut ready_for_begin: Vec<ReadyForBegin> = Vec::with_capacity(hosted.len());
@@ -283,6 +301,7 @@ pub(crate) async fn run_claim_and_begin_pass(
             trace_carrier: input_row.trace_carrier.clone(),
             rerun_root_task_run_id: input_row.rerun_root_task_run_id,
             step_seq: input_row.step_seq,
+            replaced_attempt: input_row.replaced_attempt,
         });
     }
 
@@ -318,6 +337,7 @@ pub(crate) async fn run_claim_and_begin_pass(
                     *begun_at,
                     *effective_deadline,
                     item.max_attempts,
+                    item.replaced_attempt,
                     item.step_seq,
                     item.trace_id,
                     item.trace_carrier,
@@ -343,6 +363,7 @@ pub(crate) async fn run_claim_and_begin_pass(
                     *begun_at,
                     *effective_deadline,
                     item.max_attempts,
+                    item.replaced_attempt,
                     item.step_seq,
                     item.trace_id,
                     item.trace_carrier,
@@ -451,6 +472,7 @@ fn build_prepared(
     begun_at: DateTime<Utc>,
     effective_deadline: Option<DateTime<Utc>>,
     max_attempts: i16,
+    replaced_attempt: ReplacedAttempt,
     step_seq: Option<i32>,
     trace_id: Option<Uuid>,
     trace_carrier: Option<String>,
@@ -465,6 +487,7 @@ fn build_prepared(
         claim_generation: claimed.claim_generation,
         attempt: claimed.attempt,
         max_attempts,
+        replaced_attempt,
         origin: claimed.origin,
         retention_class_id: claimed.retention_class_id,
         route_id: claimed.route_id,
@@ -491,7 +514,7 @@ fn build_prepared(
 }
 
 // ---------------------------------------------------------------------------
-// Wake-up claim -> version check -> begin pass & unified claim priority
+// Wake-up claim -> version check -> begin pass
 // ---------------------------------------------------------------------------
 
 /// Set of `workflow_version_id`s served by this worker process.
@@ -713,94 +736,4 @@ fn build_prepared_wake_up(
         end_window_ends_at: begun.end_window_ends_at,
         had_older_running_defect: begun.had_older_running_defect,
     }
-}
-
-/// Combined outcome of one unified wake-up-first + attempt claim pass.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct UnifiedClaimPassOutcome {
-    pub wake_ups: WakeUpClaimPassOutcome,
-    pub attempts: ClaimPassOutcome,
-}
-
-/// Runs one unified claim pass prioritizing workflow wake-ups strictly before
-/// task attempts:
-/// 1. Claims up to `free_seats` wake-ups (zero prefetch!).
-/// 2. Claims task attempts using only the remaining free seats (plus any
-///    configured attempt `attempt_prefetch_buffer`).
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn run_unified_claim_pass(
-    pool: &CorePool,
-    log: StatementLog,
-    free_seats: usize,
-    attempt_prefetch_buffer: usize,
-    wake_up_request: Option<&ClaimWakeUpsRequest>,
-    registered_versions: &RegisteredWorkflowVersions,
-    wake_up_crash_limit: Option<i16>,
-    attempt_request: Option<&ClaimAttemptsRequest>,
-    registered_bodies: &RegisteredTaskBodies,
-    codec: Option<&dyn ValueCodec>,
-    notice_pump: Option<&Arc<OpenPools>>,
-    stop: &CancellationToken,
-) -> Result<UnifiedClaimPassOutcome, BrokerError> {
-    let wake_ups = if let Some(req) = wake_up_request {
-        let mut bounded = req.clone();
-        bounded.limit = req.limit.min(free_seats);
-        run_wake_up_claim_and_begin_pass(
-            pool,
-            log,
-            &bounded,
-            registered_versions,
-            wake_up_crash_limit,
-            stop,
-        )
-        .await?
-    } else {
-        WakeUpClaimPassOutcome {
-            worker_live: true,
-            ..Default::default()
-        }
-    };
-
-    if !wake_ups.worker_live || wake_ups.cut_at_stop {
-        return Ok(UnifiedClaimPassOutcome {
-            attempts: ClaimPassOutcome {
-                worker_live: wake_ups.worker_live,
-                cut_at_stop: wake_ups.cut_at_stop,
-                ..Default::default()
-            },
-            wake_ups,
-        });
-    }
-
-    let remaining_seats = free_seats.saturating_sub(wake_ups.ready_to_dispatch.len());
-    let attempt_cap = remaining_seats.saturating_add(attempt_prefetch_buffer);
-
-    let attempts = if let Some(req) = attempt_request {
-        if attempt_cap == 0 {
-            ClaimPassOutcome {
-                worker_live: true,
-                ..Default::default()
-            }
-        } else {
-            let mut bounded = req.clone();
-            bounded.limit = req.limit.min(attempt_cap);
-            run_claim_and_begin_pass(
-                pool,
-                log,
-                &bounded,
-                registered_bodies,
-                codec,
-                notice_pump,
-                stop,
-            )
-            .await?
-        }
-    } else {
-        ClaimPassOutcome {
-            worker_live: true,
-            ..Default::default()
-        }
-    };
-
-    Ok(UnifiedClaimPassOutcome { wake_ups, attempts })
 }

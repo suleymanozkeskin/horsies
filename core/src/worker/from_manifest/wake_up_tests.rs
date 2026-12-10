@@ -362,11 +362,11 @@ const REFUSE_FIRST_RUN_END: &str = "\
 
 /// The workflow engine of a wake-up that panics outside the body (its end
 /// write fails with a permanent error, which the engine does not own)
-/// crashes its child loudly: the child sends no end, exits with the
-/// core-stopped code, and the one child exit path settles the wake-up with
-/// its exit facts: crashed alone in a fresh child (code 8, blamed) with the
-/// exit of the core stop (kind 2, value 80), never code 8 with no exit
-/// facts. The next wake-up, in a new child, ends the run.
+/// crashes its child loudly: the child sends no end, exits with the code of
+/// an engine panic (84, not the core-stopped code 80), and the one child
+/// exit path settles the wake-up with its exit facts: crashed alone in a
+/// fresh child (code 8, blamed) with the exit code 84 (kind 3), never code 8
+/// with no exit facts. The next wake-up, in a new child, ends the run.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_panic_of_the_engine_ends_its_child_and_is_settled_by_the_exit_of_the_child() {
     let database = TestDatabase::create_empty().await;
@@ -411,8 +411,8 @@ async fn a_panic_of_the_engine_ends_its_child_and_is_settled_by_the_exit_of_the_
         vec![
             (
                 SeatEndCode::CrashedAloneInFreshChildProcess.to_db_code(),
-                Some(2),
-                Some(80)
+                Some(3),
+                Some(84)
             ),
             (SeatEndCode::WorkflowRunEnded.to_db_code(), None, None),
         ],

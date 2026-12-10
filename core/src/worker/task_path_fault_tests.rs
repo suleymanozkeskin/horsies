@@ -23,8 +23,9 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::broker::claims::{
-    begin_attempt_batch, claim_attempts, BeginAttemptItem, BeginAttemptOutcome,
-    ClaimAttemptsRequest, ClaimRouteInput, SkippedTaskNameIds,
+    begin_attempt_batch, claim_attempts, read_task_run_inputs, BeginAttemptItem,
+    BeginAttemptOutcome, ClaimAttemptsRequest, ClaimRouteInput, ReplacedAttempt,
+    SkippedTaskNameIds, TaskRunInputKey,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{
@@ -73,18 +74,12 @@ use crate::db::{CorePool, IsolationLevel, StatementFailure};
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::TestDatabase;
-use crate::worker::draining_child::{
-    DispatchRefused, DrainKillTrigger, DrainingAction, DrainingChildConfig, DrainingChildFsm,
-    DrainingChildState,
-};
 use crate::worker::probation::{
     classify_child_exit, record_child_process_incident, ChildExitTrigger, ChildOccupantFacts,
-    ProbationTracker, TaskProbationState,
 };
 use crate::worker::relay::{
     apply_outbox_row_to_horsies, fetch_app_outbox_page, relay_app_outbox, PassPosition,
 };
-use crate::worker::worker_state::ChildState;
 
 /// Exact PostgreSQL wire-protocol v3 `CommandComplete("COMMIT")` frame:
 /// tag `'C'`, big-endian length `11` (`4 + len("COMMIT\0")`), payload `"COMMIT\0"`.
@@ -1240,8 +1235,7 @@ async fn fault_solo_at_once_shared_child_death_and_reused_fresh_process_confirma
     .expect("check kind-9 feed event");
     assert_eq!(kind9_count, 1);
 
-    // Track probation and retry all 3 suspects solo onto the ISOLATED route (zero local splits).
-    let mut tracker = ProbationTracker::new();
+    // Retry all 3 suspects solo onto the ISOLATED route (zero local splits).
     let fences = [culprit_fence, innocent_a_fence, innocent_b_fence];
     let mut retry_items = Vec::with_capacity(3);
     for (fence, verdict) in fences.into_iter().zip(&cls.verdicts) {
@@ -1252,11 +1246,6 @@ async fn fault_solo_at_once_shared_child_death_and_reused_fresh_process_confirma
             SoloProbationDecision::IsolatedOnce {
                 next_suspect_count: 1
             }
-        );
-        tracker.record_verdict(verdict);
-        assert_eq!(
-            tracker.state_of(fence.task_run_id),
-            Some(TaskProbationState::SoloSuspect { suspect_count: 1 })
         );
         retry_items.push(EndTaskRunItem::worker_failed(
             fence,
@@ -1332,7 +1321,6 @@ async fn fault_solo_at_once_shared_child_death_and_reused_fresh_process_confirma
         .iter()
         .filter(|c| c.task_run_id != culprit_fence.task_run_id)
         .map(|c| {
-            assert!(tracker.record_clean_solo_outcome(c.task_run_id));
             EndTaskRunItem::worker_completed(
                 AttemptFence {
                     task_run_id: c.task_run_id,
@@ -1390,13 +1378,12 @@ async fn fault_solo_at_once_shared_child_death_and_reused_fresh_process_confirma
     );
     assert_eq!(reused_verdict.seat_end.to_db_code(), 16);
     assert!(!reused_verdict.blamed);
-    assert!(reused_verdict.requires_fresh_process);
-    tracker.record_verdict(reused_verdict);
     assert_eq!(
-        tracker.state_of(culprit_att2.task_run_id),
-        Some(TaskProbationState::AwaitingFreshConfirmation { suspect_count: 1 })
+        reused_verdict.routing,
+        SoloProbationDecision::IsolatedFreshConfirmation {
+            next_suspect_count: 1
+        }
     );
-    assert!(tracker.requires_fresh_process(culprit_att2.task_run_id, 3, 3));
 
     let retry_att3 = EndTaskRunItem::worker_failed(
         AttemptFence {
@@ -1452,6 +1439,21 @@ async fn fault_solo_at_once_shared_child_death_and_reused_fresh_process_confirma
     let c3 = &claimed_att3.claimed[0];
     assert_eq!(c3.attempt, 3);
     assert_eq!(c3.suspect_count, 1);
+    // The stored seat end of attempt 2 is what makes any worker start
+    // attempt 3 alone in a fresh isolated child.
+    let att3_input = read_task_run_inputs(
+        &fx.core,
+        StatementLog::Off,
+        &[TaskRunInputKey::of_claimed(c3)],
+    )
+    .await
+    .expect("read the input of attempt 3");
+    assert_eq!(
+        att3_input.found[&c3.task_run_id].replaced_attempt,
+        ReplacedAttempt::Ended {
+            seat_end: SeatEndCode::LostInReusedChildProcess
+        }
+    );
     let _ = begin_attempt_batch(
         &fx.core,
         StatementLog::Off,
@@ -1487,11 +1489,10 @@ async fn fault_solo_at_once_shared_child_death_and_reused_fresh_process_confirma
     );
     assert_eq!(fresh_verdict.seat_end.to_db_code(), 8);
     assert!(fresh_verdict.blamed);
-    tracker.record_verdict(fresh_verdict);
-    assert_eq!(
-        tracker.state_of(c3.task_run_id),
-        Some(TaskProbationState::ConfirmedIsolatedForLife)
-    );
+    assert!(matches!(
+        fresh_verdict.routing,
+        SoloProbationDecision::IsolatedForLife { .. }
+    ));
 
     let final_end = EndTaskRunItem::worker_failed(
         AttemptFence {
@@ -1536,243 +1537,6 @@ async fn fault_solo_at_once_shared_child_death_and_reused_fresh_process_confirma
     assert_eq!(
         (ended_how, final_attempt, outcome),
         (8, 3, RunEndKind::Failed.to_db_code())
-    );
-}
-
-// ===========================================================================
-// 4. Draining child `max_drain_time` & kill-without-exit lease release bound
-// ===========================================================================
-
-#[tokio::test]
-async fn fault_draining_child_max_drain_time_and_kill_without_exit_lease_bound() {
-    let fx = TaskSendFixture::new().await;
-    seed_all_builtin_error_codes(&fx).await;
-
-    let task_name_id = fx.ids.task_names["shared_task"];
-    let (isolated_route_id, _) =
-        route_for_queue_mode(&fx, "default", ExecutionMode::Isolated).await;
-    let (stuck_fence, shared_route_id) = send_and_claim_begin(
-        &fx,
-        "shared_task",
-        "default",
-        ExecutionMode::SharedAsync,
-        b"stuck-body",
-        3,
-    )
-    .await;
-    let (neighbour_fence, _) = send_and_claim_begin(
-        &fx,
-        "shared_task",
-        "default",
-        ExecutionMode::SharedAsync,
-        b"healthy-neighbour",
-        3,
-    )
-    .await;
-
-    let t0 = Instant::now();
-    let cfg = DrainingChildConfig::new(
-        ExecutionMode::SharedAsync,
-        4,
-        Duration::from_secs(30),
-        Duration::from_secs(20),
-    )
-    .expect("valid draining config")
-    .with_child_kill_wait(Duration::from_secs(5))
-    .expect("valid kill wait");
-    let mut fsm = DrainingChildFsm::new(cfg, t0);
-    assert_eq!(fsm.child_state_code(), ChildState::Serving);
-
-    fsm.place_occupant(ChildOccupantFacts {
-        task_run_id: stuck_fence.task_run_id,
-        task_name_id,
-        task_name: "shared_task".to_owned(),
-        attempt: 1,
-        max_attempts: 3,
-        current_suspect_count: 0,
-        is_stuck: false,
-        is_stop_requested: false,
-        own_timeout_passed: false,
-    })
-    .expect("place stuck occupant");
-    fsm.place_occupant(ChildOccupantFacts {
-        task_run_id: neighbour_fence.task_run_id,
-        task_name_id,
-        task_name: "shared_task".to_owned(),
-        attempt: 1,
-        max_attempts: 3,
-        current_suspect_count: 0,
-        is_stuck: false,
-        is_stop_requested: false,
-        own_timeout_passed: false,
-    })
-    .expect("place neighbour occupant");
-
-    // 1. Stuck occupant triggers Serving -> Draining and spawns replacement child.
-    let actions = fsm
-        .mark_occupant_stuck(stuck_fence.task_run_id, t0)
-        .expect("mark occupant stuck");
-    assert_eq!(actions, vec![DrainingAction::SpawnReplacement]);
-    assert_eq!(fsm.child_state_code(), ChildState::Draining);
-    assert!(!fsm.can_accept_dispatch());
-
-    // New dispatch onto draining child MUST be refused.
-    let refused = fsm.place_occupant(ChildOccupantFacts {
-        task_run_id: mint_task_id().unwrap(),
-        task_name_id,
-        task_name: "shared_task".to_owned(),
-        attempt: 1,
-        max_attempts: 1,
-        current_suspect_count: 0,
-        is_stuck: false,
-        is_stop_requested: false,
-        own_timeout_passed: false,
-    });
-    assert_eq!(refused, Err(DispatchRefused::ChildDraining));
-
-    // Lease frames continue while draining prior to SIGKILL.
-    assert!(fsm.should_send_lease());
-    let last_lease_at = t0 + Duration::from_secs(25);
-    fsm.record_lease_sent(last_lease_at);
-
-    // 2. max_drain_time (30s) elapses while neighbour is still active -> forced SIGKILL.
-    let kill_actions = fsm.tick(t0 + Duration::from_secs(30));
-    assert_eq!(
-        kill_actions,
-        vec![DrainingAction::KillChild {
-            trigger: DrainKillTrigger::MaxDrainTimeElapsed
-        }]
-    );
-    assert!(!fsm.should_send_lease());
-
-    // 3. child_kill_wait (5s) elapses with NO exit seen -> KilledExitNotSeen, lease bound = 25s + 20s = 45s.
-    let expected_release_at = last_lease_at + Duration::from_secs(20);
-    let unseen_actions = fsm.tick(t0 + Duration::from_secs(35));
-    assert_eq!(
-        unseen_actions,
-        vec![DrainingAction::EnterKilledExitNotSeen {
-            release_ready_at: expected_release_at
-        }]
-    );
-    assert_eq!(fsm.child_state_code(), ChildState::Killed);
-    assert!(matches!(
-        fsm.state(),
-        DrainingChildState::KilledExitNotSeen {
-            released: false,
-            ..
-        }
-    ));
-
-    // Before lease_release_bound elapses (44s): ZERO verdicts emitted, claims stay held in PG!
-    assert!(fsm.tick(t0 + Duration::from_secs(44)).is_empty());
-    let still_running: i64 = sql::query_scalar(
-        "SELECT count(*) FROM horsies_attempt_queue WHERE task_run_id = ANY($1) AND state = 3",
-    )
-    .bind(&[stuck_fence.task_run_id, neighbour_fence.task_run_id][..])
-    .fetch_one(&fx.pool)
-    .await
-    .expect("verify claims held prior to lease bound");
-    assert_eq!(still_running, 2);
-
-    // 4. At lease_release_bound (45s): verdicts released cleanly (stuck = code 14 blamed, neighbour = code 21 unblamed).
-    let release_actions = fsm.tick(expected_release_at);
-    assert_eq!(release_actions.len(), 1);
-    let verdicts = match &release_actions[0] {
-        DrainingAction::EmitVerdicts {
-            verdicts,
-            forced_stop: true,
-            kill_trigger: Some(DrainKillTrigger::MaxDrainTimeElapsed),
-            ..
-        } => verdicts,
-        other => panic!("expected EmitVerdicts at lease release bound, got {other:?}"),
-    };
-    assert_eq!(verdicts.len(), 2);
-
-    let mut end_items = Vec::new();
-    for v in verdicts {
-        assert_eq!(v.exit_facts.kind, ChildProcessExitKind::NotSeen);
-        if v.task_run_id == stuck_fence.task_run_id {
-            assert_eq!(v.seat_end, SeatEndCode::StuckChildKilled);
-            assert_eq!(v.seat_end.to_db_code(), 14);
-            assert!(v.blamed);
-            end_items.push(EndTaskRunItem::worker_failed(
-                stuck_fence,
-                fx.period_14d_class,
-                v.seat_end,
-                Some(v.exit_facts),
-                v.built_in_code.as_str(),
-                Some("stuck occupant killed without observed exit".to_owned()),
-                None,
-                Some(EndTaskRunRetry {
-                    delay: Duration::ZERO,
-                    retry_route_id: Some(isolated_route_id),
-                    next_suspect_count: Some(2),
-                }),
-            ));
-        } else {
-            assert_eq!(v.task_run_id, neighbour_fence.task_run_id);
-            assert_eq!(v.seat_end, SeatEndCode::KilledAsNeighbourOfStuckOccupant);
-            assert_eq!(v.seat_end.to_db_code(), 21);
-            assert!(!v.blamed);
-            end_items.push(EndTaskRunItem::worker_failed(
-                neighbour_fence,
-                fx.period_14d_class,
-                v.seat_end,
-                Some(v.exit_facts),
-                v.built_in_code.as_str(),
-                Some("neighbour caught in max_drain_time kill".to_owned()),
-                None,
-                Some(EndTaskRunRetry {
-                    delay: Duration::ZERO,
-                    retry_route_id: Some(shared_route_id),
-                    next_suspect_count: Some(0),
-                }),
-            ));
-        }
-    }
-
-    let persisted = end_task_run_batch(
-        &fx.core,
-        StatementLog::Off,
-        None,
-        &end_items,
-        EndBatchOptions::default(),
-        None,
-    )
-    .await
-    .expect("persist post-lease-bound verdicts");
-    assert!(persisted.results.iter().all(|(_, o)| o.is_retry()));
-
-    // Verify stuck culprit isolated (route = isolated_route_id, ended_how = 14, exit_kind = 5)
-    // and innocent neighbour kept on shared route (ended_how = 21, exit_kind = 5).
-    let (stuck_route, stuck_sup_how, stuck_sup_exit): (i32, i16, i16) = sql::query_as(
-        "SELECT q.route_id, s.ended_how, s.exit_kind \
-         FROM horsies_attempt_queue q \
-         JOIN horsies_task_run_superseded_attempts s ON s.task_run_id = q.task_run_id \
-         WHERE q.task_run_id = $1",
-    )
-    .bind(stuck_fence.task_run_id)
-    .fetch_one(&fx.pool)
-    .await
-    .expect("read stuck culprit retry state");
-    assert_eq!(
-        (stuck_route, stuck_sup_how, stuck_sup_exit),
-        (isolated_route_id, 14, 5)
-    );
-
-    let (nbr_route, nbr_sup_how, nbr_sup_exit): (i32, i16, i16) = sql::query_as(
-        "SELECT q.route_id, s.ended_how, s.exit_kind \
-         FROM horsies_attempt_queue q \
-         JOIN horsies_task_run_superseded_attempts s ON s.task_run_id = q.task_run_id \
-         WHERE q.task_run_id = $1",
-    )
-    .bind(neighbour_fence.task_run_id)
-    .fetch_one(&fx.pool)
-    .await
-    .expect("read neighbour retry state");
-    assert_eq!(
-        (nbr_route, nbr_sup_how, nbr_sup_exit),
-        (shared_route_id, 21, 5)
     );
 }
 
@@ -3022,8 +2786,8 @@ async fn end_rows_of(fx: &TaskSendFixture, task_run_id: Uuid) -> i64 {
         .expect("count the end rows")
 }
 
-/// The coordinator's end path holds an end whose database the proxy cuts
-/// off and sends it again by the same rule as the slots' writer: when the
+/// The coordinator's end path (the end of an attempt whose input is not
+/// text) holds an end whose database the proxy cuts off and sends it again by the same rule as the slots' writer: when the
 /// database answers again the end is written once, and the worker is not
 /// asked to stop.
 #[tokio::test]
@@ -3049,7 +2813,7 @@ async fn fault_a_coordinator_end_is_sent_again_through_a_cut_database_and_writte
     let (settled, ()) = tokio::join!(
         tokio::time::timeout(
             HELD_END_SETTLE_BOUND,
-            coordinator.settle_completed(&attempt, Some(b"\"done\"".to_vec())),
+            coordinator.settle_input_not_text(&attempt),
         ),
         async {
             tokio::time::sleep(HELD_END_CUT_FOR).await;
@@ -3108,7 +2872,7 @@ async fn fault_a_coordinator_end_held_for_t_self_stops_the_worker_by_the_livenes
 
     let settled = tokio::time::timeout(
         HELD_END_SETTLE_BOUND,
-        coordinator.settle_completed(&attempt, Some(b"\"done\"".to_vec())),
+        coordinator.settle_input_not_text(&attempt),
     )
     .await
     .expect("the settle ends within its bound");

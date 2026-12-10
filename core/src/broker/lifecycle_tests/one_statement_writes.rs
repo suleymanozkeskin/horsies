@@ -29,7 +29,6 @@ use crate::broker::claims::{
     ClaimPassRequest, StartAttempt, StartMiss, StartOutcome, StartWindow, WindowedStart,
 };
 use crate::broker::core_rows::StatementLog;
-use crate::broker::listener::notify_task_queue;
 use crate::broker::pools::unpinged_single_connection_core_pool_for_url;
 use crate::broker::{OrphanSelfHeal, PostgresBroker, StopBeforeStart, StopMove};
 use crate::db::WorkDeadline;
@@ -362,26 +361,4 @@ async fn an_empty_capped_claim_pass_is_one_statement() {
     assert_eq!(round_trips, 1);
     assert!(pass.claimed.is_empty(), "{:?}", pass.take);
     counted.close().await;
-}
-
-/// Python `test_the_delayed_retry_wake_is_one_statement`: the wake of a
-/// queue when a retry comes due is one statement in autocommit.
-#[tokio::test]
-async fn the_delayed_retry_wake_is_one_statement() {
-    let pool = pool().await;
-    let upstream = pool.url();
-    let proxy = WireProxy::start(upstream).await;
-    let proxied = unpinged_single_connection_core_pool_for_url(&proxy.url(upstream));
-    notify_task_queue(&proxied, StatementLog::Off, QUEUE, Uuid::new_v4())
-        .await
-        .expect("warm up");
-
-    proxy.reset_round_trips();
-    notify_task_queue(&proxied, StatementLog::Off, QUEUE, Uuid::new_v4())
-        .await
-        .expect("the wake");
-    let round_trips = proxy.round_trips();
-
-    assert_eq!(round_trips, 1);
-    proxied.close();
 }

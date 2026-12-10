@@ -16,11 +16,12 @@
 //! frame, as a Python shared child does; its other runs in flight take the
 //! crashed-child path.
 //!
-//! The core of the child stops too when the workflow engine of a wake-up
-//! panics outside the wake-up's body ([`CoreStopCause::WakeUpEngine`]): the
-//! child sends no end of that wake-up, flushes its frames, logs the panic
-//! as its last line and exits with the same code; the worker settles the
-//! wake-up, and every other occupant, by the exit of the child.
+//! The child ends itself too when the workflow engine of a wake-up panics
+//! outside the wake-up's body ([`CoreStopCause::WakeUpEngine`]): it sends
+//! no end of that wake-up, flushes its frames, logs the panic as its last
+//! line and exits with its own code [`ENGINE_PANICKED_EXIT_CODE`] (84); the
+//! worker settles the wake-up, and every other occupant, by the exit of the
+//! child.
 
 use std::fmt;
 use std::sync::Arc;
@@ -29,7 +30,7 @@ use std::time::Duration;
 use uuid::Uuid;
 
 use super::link::{Flushed, FrameWriter};
-use crate::worker::executor::protocol::CORE_STOPPED_EXIT_CODE;
+use crate::worker::executor::protocol::{CORE_STOPPED_EXIT_CODE, ENGINE_PANICKED_EXIT_CODE};
 use crate::worker::executor::wake_up_host::WakeUpEnginePanic;
 
 /// The longest wait for the frames queued before the end of a child whose
@@ -119,8 +120,9 @@ impl CoreStopEnd {
     }
 }
 
-/// Why the core of a child stopped, so that the child ends itself with
-/// [`CORE_STOPPED_EXIT_CODE`].
+/// Why a child ends itself after its queued frames: its core stopped
+/// ([`CORE_STOPPED_EXIT_CODE`]), or the workflow engine of a wake-up
+/// panicked ([`ENGINE_PANICKED_EXIT_CODE`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum CoreStopCause {
     /// A run met the stopped host core.
@@ -139,17 +141,17 @@ impl CoreStopCause {
             Self::HostCore(end) => end.line(),
             Self::WakeUpEngine(panic) => format!(
                 "The workflow engine of the wake-up of workflow run {} (claim generation {}) \
-                 panicked outside its body ({}); the core of this child stopped, and the child \
-                 ends itself with exit code {CORE_STOPPED_EXIT_CODE}",
+                 panicked outside its body ({}); the child ends itself with exit code \
+                 {ENGINE_PANICKED_EXIT_CODE}",
                 panic.workflow_run_id, panic.claim_generation, panic.cause,
             ),
         }
     }
 }
 
-/// End the serve of a child whose core stopped for `end`: wait for the
+/// End the serve of a child that ends itself for `end`: wait for the
 /// frames queued before this call, at most [`CORE_STOPPED_FLUSH_BOUND`],
-/// then log the cause. The caller exits with the core-stopped code.
+/// then log the cause. The caller exits with the code of the cause.
 pub(super) async fn end_after_core_stop(writer: &FrameWriter, end: &CoreStopCause) {
     match tokio::time::timeout(CORE_STOPPED_FLUSH_BOUND, writer.flush()).await {
         Ok(Flushed::Written) => {}
@@ -212,8 +214,8 @@ mod tests {
             cause.line(),
             format!(
                 "The workflow engine of the wake-up of workflow run {run} (claim generation 3) \
-                 panicked outside its body (the durable engine failed); the core of this child \
-                 stopped, and the child ends itself with exit code 80"
+                 panicked outside its body (the durable engine failed); the child ends itself \
+                 with exit code 84"
             )
         );
     }
@@ -227,6 +229,16 @@ mod tests {
     fn a_host_core_watch_gives_the_host_read() {
         let watch = HostCoreWatch::Host(Arc::new(|| HostCoreState::Stopped(stop())));
         assert_eq!(watch.read(), HostCoreState::Stopped(stop()));
+    }
+
+    #[test]
+    fn a_child_whose_engine_panicked_exits_with_84_not_the_core_stopped_code() {
+        assert_eq!(ChildHostExit::EnginePanicked.exit_code(), 84);
+        assert_eq!(
+            ChildHostExit::EnginePanicked.exit_code(),
+            ENGINE_PANICKED_EXIT_CODE
+        );
+        assert_ne!(ENGINE_PANICKED_EXIT_CODE, CORE_STOPPED_EXIT_CODE);
     }
 
     #[test]

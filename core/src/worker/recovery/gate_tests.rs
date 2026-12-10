@@ -387,31 +387,116 @@ async fn a_short_busy_run_reports_nothing() {
     assert_eq!((run, event), (BusyRun::Free, BusyEvent::Nothing));
 }
 
+/// The keep-alive bound of the kept gate test: a keep-alive that a loaded
+/// server answers late still renews the lease before it ends.
+const LOADED_KEEPALIVE_BOUND: Duration = Duration::from_secs(2);
+
+/// The longest the kept gate test waits for its gate transaction to pass
+/// its idle bound on the server clock: the bound of a hang, never the end
+/// of the pass.
+const KEPT_GATE_WAIT_BOUND: Duration = Duration::from_secs(60);
+
+/// [`short_timing`] whose keep-alives may take [`LOADED_KEEPALIVE_BOUND`]:
+/// `T` is 5.1 s, and the lease lasts 4.8 s after each keep-alive send.
+fn loaded_timing() -> GateTiming {
+    GateTiming {
+        keepalive_bound: LOADED_KEEPALIVE_BOUND,
+        ..short_timing()
+    }
+}
+
+/// The end of `lease` while it is held; `None` once it is lost.
+fn held_lease_end(lease: &GateLease) -> Option<Instant> {
+    match &lease.record().state {
+        LeaseState::HeldUntil(end) => Some(*end),
+        LeaseState::Lost(_) => None,
+    }
+}
+
+/// Whether the transaction of the session that holds the gate began more
+/// than `bound` before now, on the server clock.
+async fn gate_transaction_older_than(pool: &sql::TestPool, bound: Duration) -> bool {
+    sql::query_scalar(
+        "SELECT coalesce(bool_or(clock_timestamp() - a.xact_start > make_interval(secs => $1::float8)), \
+                         false) \
+         FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid \
+         WHERE l.locktype = 'advisory' AND l.granted \
+           AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())",
+    )
+    .bind(bound.as_secs_f64())
+    .fetch_one(pool)
+    .await
+    .expect("read the age of the gate transaction")
+}
+
+/// A test pass that asks the fence for one unit per [`PASS_TICK`] until the
+/// keeper renewed the lease and the server clock shows the gate transaction
+/// older than `idle_bound`; it stops at the first refusal. Gives how the
+/// pass ended and the renewals of the lease that it saw.
+async fn pass_past_the_idle_bound(
+    lease: &GateLease,
+    probe: &sql::TestPool,
+    idle_bound: Duration,
+) -> (PassEnd<FenceRefusal>, usize) {
+    lease.enter(PassPlace::Step(RecoveryStep::PendingExpiry));
+    let mut renewals = 0_usize;
+    let mut seen_end = held_lease_end(lease);
+    loop {
+        if let Err(refusal) = lease.admit(PassUnit::WorkerParentWork) {
+            let end = PassEnd::StoppedAt {
+                place: lease.place(),
+                refusal,
+            };
+            return (end, renewals);
+        }
+        let end = held_lease_end(lease);
+        if end != seen_end {
+            renewals += 1;
+            seen_end = end;
+        }
+        if renewals > 0 && gate_transaction_older_than(probe, idle_bound).await {
+            return (PassEnd::Completed, renewals);
+        }
+        tokio::time::sleep(PASS_TICK).await;
+    }
+}
+
 /// A pass that runs past the idle bound of its gate keeps the gate: the
 /// keeper's keep-alives keep the gate transaction from being idle for the
-/// bound, and renew the lease, so every unit is admitted.
+/// bound, and renew the lease, so every unit is admitted. The server clock
+/// decides the length of the pass (its gate transaction is older than the
+/// idle bound `T`, which is also the server's idle timeout of the
+/// transaction), not a client sleep.
 #[tokio::test]
 async fn a_held_gate_is_kept_alive_past_its_idle_bound() {
     let pool = crate::test_support::migrated_pool().await;
     let core = session_core_pool_for_test_url(pool.url(), 2);
-    let timing = short_timing();
-    let pass_length = timing.idle_bound().saturating_mul(2);
+    let timing = loaded_timing();
+    let server_timing = timing
+        .for_server()
+        .expect("the server accepts the idle bound of the loaded timing");
+    let idle_bound = timing.idle_bound();
     let probe = &pool;
-    let gated = run_under_gate(
-        &core,
-        StatementLog::Off,
-        advisory_key_reaper(),
-        short_server_timing(),
-        move |lease| async move {
-            let end = ticking_pass(&lease, pass_length).await;
-            assert!(
-                !gate_is_free(probe).await,
-                "the gate is held during the pass"
-            );
-            end
-        },
+    let gated = tokio::time::timeout(
+        KEPT_GATE_WAIT_BOUND,
+        run_under_gate(
+            &core,
+            StatementLog::Off,
+            advisory_key_reaper(),
+            server_timing,
+            move |lease| async move {
+                let (end, renewals) = pass_past_the_idle_bound(&lease, probe, idle_bound).await;
+                assert!(renewals > 0, "the keeper renewed the lease");
+                assert!(
+                    !gate_is_free(probe).await,
+                    "the gate is held during the pass"
+                );
+                end
+            },
+        ),
     )
-    .await;
+    .await
+    .expect("the gate transaction passes its idle bound within the wait bound");
     assert!(matches!(gated, GatedPass::Held), "{gated:?}");
     assert!(gate_is_free(&pool).await, "the commit released the gate");
     core.close();

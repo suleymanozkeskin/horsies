@@ -98,7 +98,11 @@ pub enum ChildExit {
 }
 
 impl ChildExit {
-    /// Maps this observed child exit into persisted 0.9.0 [`ExitFacts`].
+    /// Maps this observed child exit into persisted 0.9.0 [`ExitFacts`]: a
+    /// signal is kind 1, [`CORE_STOPPED_EXIT_CODE`] kind 2, every other exit
+    /// code (the engine panic code
+    /// [`crate::worker::executor::protocol::ENGINE_PANICKED_EXIT_CODE`]
+    /// included) kind 3 with its code, an exit that was not seen kind 5.
     pub fn to_exit_facts(self) -> ExitFacts {
         match self {
             Self::Reaped(ReapedExit::KilledBySignal(sig)) => ExitFacts {
@@ -182,6 +186,7 @@ impl EndWithoutTask {
                 | ChildExitCode::ReparentFailed
                 | ChildExitCode::ProtocolMismatch
                 | ChildExitCode::RunLeaseEnded
+                | ChildExitCode::EnginePanicked
                 | ChildExitCode::ChildHookFailed,
             )
             | ExitMeaning::Clean

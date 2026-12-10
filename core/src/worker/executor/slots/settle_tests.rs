@@ -579,25 +579,6 @@ async fn a_run_that_returned_an_error_writes_what_it_returned() {
     }
 }
 
-/// A lost child fails its begun task run as crashed, with no retry left.
-#[tokio::test]
-async fn a_lost_child_fails_its_task_run_as_crashed() {
-    let fx = TaskSendFixture::new().await;
-    seed_codes(&fx).await;
-    settle_a_begun_run(
-        &fx,
-        None,
-        AttemptEnd::Crashed {
-            reason: FailureDetail::cut("child died: signal 9 (SIGKILL)"),
-        },
-        &Left::Ended {
-            outcome: RunEndKind::Failed,
-            code: Some("ATTEMPT_CRASHED_ITS_CHILD_PROCESS"),
-        },
-    )
-    .await;
-}
-
 /// A task that reached no child goes back to the queue: its claimed entry
 /// is waiting again with no worker.
 #[tokio::test]
