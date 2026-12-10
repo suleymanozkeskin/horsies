@@ -9,8 +9,8 @@ use chrono::Utc;
 use uuid::Uuid;
 
 use super::dispatch::{
-    AttemptEnd, ClaimedTask, ExecutionClass, LoopKillCode, NotRunCause, RetryFacts, RetryPlacement,
-    Settlement, TaskOrigin, TerminalState, WrittenEnd,
+    AttemptEnd, CancelledEnd, ClaimedTask, ExecutionClass, LoopKillCode, NotRunCause, RetryFacts,
+    RetryPlacement, Settlement, TaskOrigin, TerminalState, WrittenEnd,
 };
 use super::outcome::OutcomeWriter;
 use crate::broker::core_rows::StatementLog;
@@ -273,4 +273,80 @@ async fn outcome_writer_settles_completed_retry_isolated_release_and_state5_over
         .close(std::time::Duration::from_secs(5))
         .await;
     let _ = Uuid::nil();
+}
+
+/// A run whose stop request reached it while it ran ends cancelled once its
+/// body stopped: the writer writes the end of the stopped attempt (seat end
+/// `StoppedAtStopRequest`), whether the child reported the end or was killed
+/// or lost after the cancel, and the run ends cancelled with the stopper's
+/// cause. A writer that wrote nothing left the run stop requested for ever.
+#[tokio::test]
+async fn a_body_that_stopped_at_a_stop_request_ends_its_run_cancelled() {
+    let fx = TaskSendFixture::new().await;
+    seed_codes(&fx).await;
+    let writer = OutcomeWriter::new(
+        Arc::new(crate::broker::pools::session_core_pool_for_test_url(
+            fx.pool.url(),
+            2,
+        )),
+        StatementLog::Off,
+        fx.ids.worker_id,
+        PayloadPolicy::default(),
+        None,
+        crate::worker::held_ends::test_held_ends(),
+    );
+    for (stop_cause, end) in [
+        (3_i16, AttemptEnd::Cancelled(CancelledEnd::ChildKilled)),
+        (7_i16, AttemptEnd::Cancelled(CancelledEnd::ChildLost)),
+    ] {
+        let task = make_claimed_task(&fx, 3, 3, None).await;
+        sql::query(
+            "UPDATE horsies_attempt_queue \
+             SET state = 5, stop_cause = $2, \
+                 stop_requested_at = greatest(horsies_clock_timestamp(), begun_at) \
+             WHERE task_run_id = $1",
+        )
+        .bind(task.task_id)
+        .bind(stop_cause)
+        .execute(&fx.pool)
+        .await
+        .unwrap();
+
+        let label = format!("{end:?}");
+        assert_eq!(
+            writer.settle(&task, end).await,
+            Settlement::RecordedByCancel,
+            "{label}"
+        );
+        let (outcome, ended_by, ended_how, code): (i16, i16, Option<i16>, String) = sql::query_as(
+            "SELECT e.outcome, e.ended_by, e.ended_how, c.code \
+                 FROM horsies_task_run_ends e \
+                 JOIN horsies_error_codes c ON c.error_code_id = e.error_code_id \
+                 WHERE e.task_run_id = $1 AND e.retention_class_id = $2",
+        )
+        .bind(task.task_id)
+        .bind(fx.period_14d_class)
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap();
+        assert_eq!(outcome, RunEndKind::Cancelled.to_db_code(), "{label}");
+        assert_eq!(ended_by, stop_cause, "{label}");
+        assert_eq!(ended_how, Some(20), "{label}");
+        let expected_code = match stop_cause {
+            7 => "CANCELLED_BY_RUN",
+            _ => "TASK_CANCELLED",
+        };
+        assert_eq!(code, expected_code, "{label}");
+        let left: i64 =
+            sql::query_scalar("SELECT count(*) FROM horsies_attempt_queue WHERE task_run_id = $1")
+                .bind(task.task_id)
+                .fetch_one(&fx.pool)
+                .await
+                .unwrap();
+        assert_eq!(left, 0, "{label}: the stopped entry is gone");
+    }
+    let _closed = writer
+        .batcher()
+        .close(std::time::Duration::from_secs(5))
+        .await;
 }

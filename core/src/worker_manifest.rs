@@ -6,8 +6,10 @@
 //! payload settings of the worker's loops (`sections`), the
 //! execution class and the declared error codes of each registered task,
 //! the event handlers of the app and the worker-ended span switch (which
-//! decide the handler child), and how a child and the preload process
-//! start. The client resolves its
+//! decide the handler child), how a child and the preload process start,
+//! the app databases that the app declares (the worker relays the outbox of
+//! each separate one) and whether the process runs the scheduler. The
+//! client resolves its
 //! user config (Pydantic in Python) into it; the core picks and checks the
 //! profile ([`select_worker_profile`]), so one resolver serves every client.
 //! A client that holds the core's `AppConfig` builds the sections that the
@@ -29,6 +31,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use crate::core::config::app_databases::AppDatabasesManifest;
 use crate::core::config::bounded::BoundedU32;
 use crate::core::config::no_member_after_the_tag;
 use crate::core::config::socket::{TcpKeepalivesConfig, TcpUserTimeoutConfig};
@@ -54,6 +57,7 @@ use crate::manifest_schema::{IntBound, ItemType, ManifestValue, ValueType};
 use crate::telemetry::labels::DeclaredSource;
 use crate::telemetry::listen::{ListenAddress, ListenHost, ListenPort};
 use crate::worker::executor::protocol::{MAX_EVENT_HANDLERS, MAX_HANDLER_NAME_CHARS};
+use crate::worker::scheduler::service::{MAX_CHECK_INTERVAL_SECONDS, MIN_CHECK_INTERVAL_SECONDS};
 
 /// The one worker manifest version this core reads.
 pub const WORKER_MANIFEST_VERSION: u32 = 1;
@@ -299,6 +303,46 @@ pub struct WorkerManifest {
     /// worker ended.
     pub worker_ended_spans: WorkerEndedSpans,
     pub child_launch: ChildLaunchManifest,
+    /// The app databases that the app declares, by name; empty when it
+    /// declares none (API `Horsies.create(..., app_databases=...)`). The
+    /// worker relays the outbox of each separate one.
+    pub app_databases: AppDatabasesManifest,
+    /// Whether the process runs the scheduler (API
+    /// `Horsies.create(..., scheduler=...)`).
+    pub scheduler: SchedulerChoice,
+}
+
+/// The wait between two ticks of the scheduler, in whole seconds: the
+/// bounds of the scheduler service.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SchedulerCheckIntervalSeconds(
+    pub BoundedU32<MIN_CHECK_INTERVAL_SECONDS, MAX_CHECK_INTERVAL_SECONDS>,
+);
+
+impl ManifestValue for SchedulerCheckIntervalSeconds {
+    const VALUE_TYPE: ValueType = ValueType::Int(IntBound {
+        name: "SCHEDULER_CHECK_INTERVAL_SECONDS",
+        min: MIN_CHECK_INTERVAL_SECONDS as u64,
+        max: MAX_CHECK_INTERVAL_SECONDS as u64,
+    });
+}
+
+/// Whether the worker process runs the scheduler beside its loops. Several
+/// schedulers never fire a fire time twice.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+)]
+#[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
+pub enum SchedulerChoice {
+    /// The process runs the scheduler: one tick, then one every
+    /// `check_interval_seconds` while no schedule is left due.
+    RunScheduler {
+        check_interval_seconds: SchedulerCheckIntervalSeconds,
+    },
+    /// The process runs no scheduler.
+    #[serde(deserialize_with = "no_member_after_the_tag")]
+    NoScheduler,
 }
 
 /// The name of one event handler: 1 to [`MAX_HANDLER_NAME_CHARS`]

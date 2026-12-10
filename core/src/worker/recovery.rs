@@ -20,8 +20,8 @@ use crate::broker::core_rows::{
 };
 use crate::broker::expiry_and_orphans::{
     run_arrival_pass, run_deadline_pass, run_grow_pass, run_lease_expiry_pass,
-    run_wake_up_deadline_pass, run_workflow_arrival_pass, ArrivalPassReport, DeadlinePassReport,
-    GrowPassReport, WakeUpDeadlinePassReport, DEFAULT_GROW_BATCH,
+    run_wake_up_deadline_pass, run_workflow_arrival_pass, sweep_idle_limit_keys, ArrivalPassReport,
+    DeadlinePassReport, GrowPassReport, WakeUpDeadlinePassReport, DEFAULT_GROW_BATCH,
 };
 use crate::broker::partition_maintenance::run_partition_maintenance_pass;
 use crate::broker::pools::OpenPools;
@@ -594,6 +594,10 @@ pub struct ReaperPassOptions {
     pub workflow_arrival_batch: i32,
     pub run_grow_pass: bool,
     pub grow_batch: usize,
+    /// The sweep of the run limit keys whose `idle_from` passed, oldest
+    /// first, at most `idle_key_sweep_batch` keys a turn.
+    pub run_idle_key_sweep: bool,
+    pub idle_key_sweep_batch: i32,
     pub run_partition_maintenance: bool,
     /// The bounded relay of the held commands of the horsies database. The
     /// outbox of each separate app database has its own relay, woken as its
@@ -624,6 +628,8 @@ impl Default for ReaperPassOptions {
             workflow_arrival_batch: DEFAULT_TASK_MAINTENANCE_BATCH,
             run_grow_pass: true,
             grow_batch: DEFAULT_GROW_BATCH,
+            run_idle_key_sweep: true,
+            idle_key_sweep_batch: DEFAULT_TASK_MAINTENANCE_BATCH,
             run_partition_maintenance: true,
             run_relay: true,
             relay_batch: RELAY_BATCH,
@@ -647,6 +653,8 @@ pub struct ReaperPassReport {
     pub arrival_pass: Option<ArrivalPassReport>,
     pub workflow_arrival_pass: Option<ArrivalPassReport>,
     pub grow_pass: Option<GrowPassReport>,
+    /// The idle run limit keys that the sweep deleted.
+    pub idle_keys_swept: Option<usize>,
     pub partition_maintenance: Option<MaintenancePassReport>,
     pub operational_sweep: OperationalSweepReport,
     pub relay: Option<RelayPassReport>,
@@ -680,7 +688,8 @@ pub struct ReaperRelayInputs<'a> {
 /// 3. Claim-lease expiry (`run_lease_expiry_pass`)
 /// 4. Pre-attempt deadline expiry (`run_deadline_pass`)
 /// 5. Delayed/transactional state-7 run-limit arrival (`run_arrival_pass`)
-/// 6. Run-limit grow pass (`run_grow_pass`)
+/// 6. Run-limit grow pass (`run_grow_pass`), then the sweep of idle run
+///    limit keys (`sweep_idle_limit_keys`)
 /// 7. Partition maintenance (`run_partition_maintenance_pass`) when enabled
 /// 8. Operational table retention sweeps ([`sweep_operational_tables`])
 /// 9. Bounded relay of the held caller commands of the horsies database
@@ -735,6 +744,10 @@ pub async fn run_reaper_pass(
     } else {
         None
     };
+    let idle_keys_swept = match options.run_idle_key_sweep {
+        true => Some(sweep_idle_limit_keys(main_pool, log, options.idle_key_sweep_batch).await?),
+        false => None,
+    };
 
     let partition_maintenance = if options.run_partition_maintenance {
         Some(
@@ -782,6 +795,7 @@ pub async fn run_reaper_pass(
         arrival_pass,
         workflow_arrival_pass,
         grow_pass,
+        idle_keys_swept,
         partition_maintenance,
         operational_sweep,
         relay,
@@ -1338,5 +1352,74 @@ mod dead_worker_releaser_tests {
 
         pool.close();
         db.drop().await;
+    }
+
+    /// The recovery turn deletes a run limit key once its `idle_from`
+    /// passed: no holder, no waiter, and the place reuse delay over.
+    #[tokio::test]
+    async fn a_recovery_turn_sweeps_a_run_limit_key_whose_idle_time_passed() {
+        use crate::core::history::enqueue::DeclaredRunLimit;
+
+        let fx = TaskSendFixture::new().await;
+        let mut item = TaskSendItem::new("wait_reuse_task", fx.period_14d_class, b"w".to_vec());
+        item.declared_run_limit = Some(DeclaredRunLimit::whole("wait_reuse"));
+        let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).unwrap();
+        let sent = send_task(
+            &fx.core,
+            StatementLog::Off,
+            None,
+            &prepared,
+            SendMode::Fresh,
+        )
+        .await
+        .unwrap();
+        let SendItemOutcome::Sent { task_run_id, .. } = sent.item else {
+            panic!("expected Sent, got {:?}", sent.item);
+        };
+        fx.end_task_run_completed(task_run_id, fx.period_14d_class)
+            .await;
+        let options = ReaperPassOptions {
+            run_partition_maintenance: false,
+            run_relay: false,
+            ..ReaperPassOptions::default()
+        };
+        let turn = |at: Instant| {
+            let mut tracker = OwnerDeathTracker::new(Duration::from_secs(30));
+            let fx = &fx;
+            let options = &options;
+            async move {
+                run_reaper_pass(
+                    &fx.core,
+                    &fx.core,
+                    StatementLog::Off,
+                    &mut tracker,
+                    at,
+                    Some(fx.ids.worker_id),
+                    options,
+                    None,
+                    ReaperRelayInputs { codec: None },
+                )
+                .await
+                .unwrap()
+            }
+        };
+
+        let before = turn(Instant::now()).await;
+        assert_eq!(
+            before.idle_keys_swept,
+            Some(0),
+            "the reuse delay holds the key"
+        );
+        fx.advance_clock(Duration::from_secs(65)).await;
+        let after = turn(Instant::now()).await;
+        assert_eq!(after.idle_keys_swept, Some(1));
+        let keys: i64 = sql::query_scalar(
+            "SELECT count(*) FROM horsies_run_limit_places WHERE run_limit_id = $1",
+        )
+        .bind(fx.ids.run_limits["wait_reuse"])
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap();
+        assert_eq!(keys, 0, "the key's free places went with it");
     }
 }

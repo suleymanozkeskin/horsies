@@ -52,9 +52,10 @@ use crate::worker_manifest::{
     IsolatedPoolManifest, IsolatedRecycleManifest, MaxDrainTimeChoice, MemoryLimit,
     MetricsEndpoint, ParentPoolManifest, PayloadLimit, PayloadManifest, PoolMaxSize, Preload,
     PreloadLaunch, QueueConcurrency, QueueRetention, Queues, RecoveryManifest, RetentionManifest,
-    SharedAsync, SharedPoolManifest, SharedRecycleManifest, SharedThread, TaskLimit, TaskManifest,
-    WakeUpCrashLimitChoice, WorkerClaimManifest, WorkerDatabaseManifest, WorkerEndedSpans,
-    WorkerLogLevel, WorkerManifest, WorkerProfileManifest, WORKER_MANIFEST_VERSION,
+    SchedulerChoice, SharedAsync, SharedPoolManifest, SharedRecycleManifest, SharedThread,
+    TaskLimit, TaskManifest, WakeUpCrashLimitChoice, WorkerClaimManifest, WorkerDatabaseManifest,
+    WorkerEndedSpans, WorkerLogLevel, WorkerManifest, WorkerProfileManifest,
+    WORKER_MANIFEST_VERSION,
 };
 use crate::workflow_engine::spec_data::{
     SpecDefinitionKey, SpecJoin, SpecNode, SpecNodeBody, SpecOnError, SpecOutput,
@@ -439,6 +440,9 @@ pub const WORKER_MANIFEST: ManifestModule = ManifestModule {
         <ChildProgram as ManifestItem>::ITEM,
         <WorkerLogLevel as ManifestItem>::ITEM,
         <ChildLaunchManifest as ManifestItem>::ITEM,
+        <RelayWakeManifest as ManifestItem>::ITEM,
+        <AppDatabaseManifest as ManifestItem>::ITEM,
+        <SchedulerChoice as ManifestItem>::ITEM,
         <WorkerManifest as ManifestItem>::ITEM,
     ],
 };
@@ -996,6 +1000,8 @@ mod tests {
                 "SWEEP_INTERVAL_SECONDS",
                 "DELETE_BATCH_SIZE",
                 "PAYLOAD_BYTES",
+                "RELAY_POLL_EVERY_MS",
+                "SCHEDULER_CHECK_INTERVAL_SECONDS",
                 "MANIFEST_VERSION",
                 "KEY_HORIZON_MICROS",
             ]

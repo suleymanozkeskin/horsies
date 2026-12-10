@@ -39,6 +39,7 @@ use crate::worker::draining_child::{
     DrainingAction, DrainingChildConfig, DrainingChildFsm, OccupantNotFound,
 };
 use crate::worker::end_write_span::{write_held_end, HeldEndWrite};
+use crate::worker::executor::slots::STOPPED_AT_STOP_REQUEST_CODE;
 use crate::worker::finalize_batch::{
     CloseReport, CoreEndBatchWriter, EndBatchWriteError, FinalizeBatcher,
     FINALIZE_BATCH_CLOSE_TIMEOUT,
@@ -60,9 +61,9 @@ use crate::worker::relay::{
 use crate::worker::retry::{evaluate_retry_config, RetryConfigDecision};
 use crate::workflow_engine::wake_up::{
     keep_wake_up_for_fresh_confirmation, reconcile_worker_claimed_wake_ups,
-    record_wake_up_crash_or_quarantine, FreshConfirmationOutcome, FreshConfirmationRequest,
-    ReconciledWorkerWakeUps, WakeUpCrashRecordRequest, WakeUpExitFacts, WakeUpFailureKind,
-    WakeUpPolicy, WakeUpReleaseOutcome,
+    record_wake_up_crash_or_quarantine, release_wake_up_unhosted, FreshConfirmationOutcome,
+    FreshConfirmationRequest, ReconciledWorkerWakeUps, WakeUpCrashRecordRequest, WakeUpExitFacts,
+    WakeUpFailureKind, WakeUpPolicy, WakeUpReleaseOutcome,
 };
 
 /// Configuration for constructing a [`WorkerCoordinator`].
@@ -469,7 +470,7 @@ impl WorkerCoordinator {
                 attempt.retention_class_id,
                 SeatEndCode::StoppedAtStopRequest,
                 None,
-                "TASK_CANCELLED",
+                STOPPED_AT_STOP_REQUEST_CODE,
                 None,
                 None,
                 None,
@@ -717,14 +718,22 @@ impl WorkerCoordinator {
         Ok(ChildExitSettlement { outcomes, incident })
     }
 
-    /// Executes one wake-up claim -> version check -> begin pass strictly up to
-    /// `free_seats` (zero prefetch).
+    /// Executes one wake-up claim -> version check -> begin pass on the
+    /// wake-up routes whose execution mode is one of `modes` (the routes that
+    /// one seat budget serves), strictly up to `free_seats` (zero prefetch).
     pub async fn run_wake_up_claim_turn(
         &self,
+        modes: &[ExecutionMode],
         free_seats: usize,
         stop: &CancellationToken,
     ) -> Result<WorkerWakeUpClaimTurn, WorkerCoordinatorError> {
-        if free_seats == 0 || self.wake_up_routes.is_empty() {
+        let routes: Vec<WakeUpClaimRouteInput> = self
+            .wake_up_routes
+            .iter()
+            .filter(|route| modes.contains(&route.execution_mode))
+            .cloned()
+            .collect();
+        if free_seats == 0 || routes.is_empty() {
             return Ok(WorkerWakeUpClaimTurn {
                 worker_live: true,
                 cut_at_stop: stop.is_cancelled(),
@@ -733,7 +742,7 @@ impl WorkerCoordinator {
         }
         let req = ClaimWakeUpsRequest {
             worker_id: self.worker_id,
-            routes: self.wake_up_routes.clone(),
+            routes,
             limit: free_seats,
             skipped_workflow_run_ids: SkippedWorkflowRunIds::none(),
         };
@@ -1007,6 +1016,30 @@ impl WorkerCoordinator {
         }
 
         Ok(WakeUpChildExitSettlement { outcomes, incident })
+    }
+
+    /// Releases the begun wake-up `wake_up` that no child seat had: back to
+    /// waiting, due at once on its route, with no crash or suspect count
+    /// (`release_wake_up_unhosted`, seat end `WorkerLost`).
+    ///
+    /// Errors: [`WorkerCoordinatorError::Broker`] when the statement failed;
+    /// the entry stays claimed by this worker for the reaper.
+    pub async fn release_unhosted_wake_up(
+        &self,
+        wake_up: &PreparedBegunWakeUp,
+    ) -> Result<WakeUpReleaseOutcome, WorkerCoordinatorError> {
+        release_wake_up_unhosted(
+            &self.main_pool,
+            self.log,
+            wake_up.workflow_run_id,
+            wake_up.retention_class_id,
+            self.worker_id,
+            wake_up.claim_generation,
+            None,
+            None,
+        )
+        .await
+        .map_err(WorkerCoordinatorError::from)
     }
 
     /// Reconciles `horsies_wake_up_queue` rows claimed by this worker after a

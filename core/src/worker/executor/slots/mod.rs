@@ -133,7 +133,7 @@ pub use dispatch::{
 };
 #[cfg(test)]
 pub use dispatch::{CancelEnd, TimeoutCancel};
-pub use outcome::OutcomeWriter;
+pub use outcome::{OutcomeWriter, STOPPED_AT_STOP_REQUEST_CODE};
 pub(crate) use pool::watched_placement;
 pub use pool::{
     ChildOfRun, ChildPlacement, ClaimRead, IsolatedPool, IsolatedPoolConfig, IsolatedRunPlan,

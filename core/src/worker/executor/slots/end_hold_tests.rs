@@ -170,8 +170,8 @@ async fn the_write_of_an_end_holds_it_with_the_bytes_of_its_item_until_the_write
     assert_eq!(ends.held(), (0, ByteSize::from_bytes(0)));
 }
 
-/// An end that writes nothing (its exit not seen, a cancel that recorded
-/// it, a lost claim) is never held and sends nothing.
+/// An end that writes nothing (its exit not seen, a lost claim) is never
+/// held and sends nothing.
 #[tokio::test]
 async fn an_end_that_writes_nothing_is_not_held() {
     let state = liveness();
@@ -198,10 +198,6 @@ async fn an_end_that_writes_nothing_is_not_held() {
                 pid: ProcessId::new(7).expect("a pid above zero"),
             },
             Settlement::LeftToRecovery,
-        ),
-        (
-            AttemptEnd::Cancelled(CancelledEnd::ChildKilled),
-            Settlement::RecordedByCancel,
         ),
         (
             AttemptEnd::ClaimLost(crate::events::LostClaimEnd::ChildKilled),

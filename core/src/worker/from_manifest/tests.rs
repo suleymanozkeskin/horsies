@@ -42,25 +42,26 @@ use crate::worker::executor::supervisor::{ChildCommand, SpawnerStopReport};
 use crate::worker::retry::StoredOptions;
 use crate::worker::runner_beats::FnSelfStopHook;
 use crate::worker::worker::EndsAtStop;
-use crate::worker_manifest::tests::{manifest, named, parsed};
+pub(super) use crate::worker_manifest::tests::parsed;
+use crate::worker_manifest::tests::{manifest, named};
 
 /// The longest wait for the worker to register and open its partitions.
-const BOOT_WAIT: Duration = Duration::from_secs(60);
+pub(super) const BOOT_WAIT: Duration = Duration::from_secs(60);
 /// The longest wait for the end of the sent task.
-const END_WAIT: Duration = Duration::from_secs(60);
+pub(super) const END_WAIT: Duration = Duration::from_secs(60);
 /// The longest wait for the stop of the worker.
-const STOP_WAIT: Duration = Duration::from_secs(60);
+pub(super) const STOP_WAIT: Duration = Duration::from_secs(60);
 /// The longest wait for the server to drop the connections of a stopped
 /// worker.
-const CONNECTIONS_GONE_WAIT: Duration = Duration::from_secs(10);
+pub(super) const CONNECTIONS_GONE_WAIT: Duration = Duration::from_secs(10);
 /// The pause between two reads of a polled state.
-const POLL: Duration = Duration::from_millis(50);
+pub(super) const POLL: Duration = Duration::from_millis(50);
 
-const TASK_NAME: &str = "app.tasks.echo";
+pub(super) const TASK_NAME: &str = "app.tasks.echo";
 const PROFILE_NAME: &str = "one_isolated";
 
 /// A profile of one isolated child with no recycle limit.
-fn one_isolated_child() -> Value {
+pub(super) fn one_isolated_child() -> Value {
     json!({
         "isolated": {
             "kind": "CHILDREN",
@@ -84,7 +85,13 @@ fn one_isolated_child() -> Value {
 
 /// The manifest of a worker of [`one_isolated_child`] on `url` that serves
 /// the default queue, whose children run `command`.
-fn worker_manifest_on(url: &str, command: &ChildCommand) -> WorkerManifest {
+pub(super) fn worker_manifest_on(url: &str, command: &ChildCommand) -> WorkerManifest {
+    parsed(&worker_document_on(url, command))
+}
+
+/// The manifest text of [`worker_manifest_on`], as JSON, for a test that
+/// changes a section.
+pub(super) fn worker_document_on(url: &str, command: &ChildCommand) -> Value {
     let mut document = manifest(
         &json!({ PROFILE_NAME: one_isolated_child() }),
         &named(PROFILE_NAME),
@@ -104,10 +111,10 @@ fn worker_manifest_on(url: &str, command: &ChildCommand) -> WorkerManifest {
         "program": {"kind": "HOST"},
         "log_level": "INFO"
     });
-    parsed(&document)
+    document
 }
 
-fn task_class() -> RetentionClassDeclaration {
+pub(super) fn task_class() -> RetentionClassDeclaration {
     RetentionClassDeclaration {
         family: RetentionFamily::Task,
         kind: RetentionKind::Period { days: 14 },
@@ -115,7 +122,7 @@ fn task_class() -> RetentionClassDeclaration {
 }
 
 /// The definitions of an app of one isolated task on the default queue.
-fn definitions() -> AppDefinitions {
+pub(super) fn definitions() -> AppDefinitions {
     AppDefinitions {
         retention_classes: vec![task_class()],
         error_codes: Vec::new(),
@@ -145,7 +152,7 @@ fn definitions() -> AppDefinitions {
 }
 
 /// The start of a worker of `manifest`, whose self-stop sets `stopped`.
-fn start_of(manifest: WorkerManifest, stopped: &Arc<AtomicBool>) -> WorkerStart {
+pub(super) fn start_of(manifest: WorkerManifest, stopped: &Arc<AtomicBool>) -> WorkerStart {
     let stopped = Arc::clone(stopped);
     WorkerStart {
         manifest,
@@ -160,7 +167,7 @@ fn start_of(manifest: WorkerManifest, stopped: &Arc<AtomicBool>) -> WorkerStart 
 
 /// Polls `reached` every [`POLL`] until it holds; fails the test after
 /// `bound`.
-async fn until<F, Fut>(what: &str, bound: Duration, mut reached: F)
+pub(super) async fn until<F, Fut>(what: &str, bound: Duration, mut reached: F)
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = bool>,
@@ -176,7 +183,7 @@ where
 
 /// The id of the registered task retention class, once the worker
 /// registered it.
-async fn registered_class(database: &TestDatabase) -> i16 {
+pub(super) async fn registered_class(database: &TestDatabase) -> i16 {
     tokio::time::timeout(BOOT_WAIT, async {
         loop {
             let row = database
@@ -198,7 +205,7 @@ async fn registered_class(database: &TestDatabase) -> i16 {
 }
 
 /// The end of the task run `task_run_id`, once it ended.
-async fn ended_run(
+pub(super) async fn ended_run(
     pool: &CorePool,
     task_run_id: Uuid,
 ) -> crate::core::history::reads::detail::TaskRunEndRecord {
@@ -221,7 +228,7 @@ async fn ended_run(
 /// Sends one task of [`TASK_NAME`] with `input` once the partitions of its
 /// class are open (the send is refused `IdRangeNotOpen` until the worker's
 /// coverage pass ran).
-async fn send_when_open(pool: &CorePool, class: i16, input: &[u8]) -> Uuid {
+pub(super) async fn send_when_open(pool: &CorePool, class: i16, input: &[u8]) -> Uuid {
     let item = TaskSendItem::new(TASK_NAME, class, input.to_vec());
     let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepare");
     let sent = tokio::time::timeout(BOOT_WAIT, async {
@@ -241,7 +248,7 @@ async fn send_when_open(pool: &CorePool, class: i16, input: &[u8]) -> Uuid {
 }
 
 /// The connections to the test database besides the one of the test.
-async fn other_connections(database: &TestDatabase) -> i64 {
+pub(super) async fn other_connections(database: &TestDatabase) -> i64 {
     database
         .client()
         .query_one(
@@ -254,7 +261,7 @@ async fn other_connections(database: &TestDatabase) -> i64 {
         .get(0)
 }
 
-fn recorded_pid(pid_file: &Path) -> libc::pid_t {
+pub(super) fn recorded_pid(pid_file: &Path) -> libc::pid_t {
     std::fs::read_to_string(pid_file)
         .expect("the child wrote its pid")
         .trim()
@@ -317,7 +324,8 @@ async fn a_worker_built_from_a_manifest_runs_a_sent_task_in_a_child_and_stops_cl
 
 /// The boot runs its steps in their order: the memory fit, the database
 /// start, the connection fit, the registration, the beats, the coverage
-/// pass, the children, then the worker serves.
+/// pass, the relays, the stop notice subscription, the children, then the
+/// worker serves.
 #[tokio::test]
 async fn the_boot_runs_its_steps_in_their_order() {
     let capture = LogCapture::new();
@@ -359,6 +367,8 @@ async fn the_boot_runs_its_steps_in_their_order() {
         BootStep::Registration,
         BootStep::BeatRuntime,
         BootStep::PartitionCoverage,
+        BootStep::AppOutboxRelays,
+        BootStep::StopNotices,
         BootStep::Children,
         BootStep::Serving,
     ]

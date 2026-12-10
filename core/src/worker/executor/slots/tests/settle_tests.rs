@@ -1,8 +1,8 @@
 //! The write of each attempt end where the database cannot be reached, and
 //! the ends that send no statement:
 //!
-//! - an end that writes nothing (a cancel that recorded it, a lost claim,
-//!   an exit not seen) sends no statement and is never held;
+//! - an end that writes nothing (a lost claim, an exit not seen) sends no
+//!   statement and is never held;
 //! - a release that cannot reach the database is tried three times and
 //!   left to the claim lease;
 //! - an end write that cannot reach the database is held and sent again
@@ -100,29 +100,6 @@ fn crashed() -> AttemptEnd {
     AttemptEnd::Crashed {
         reason: FailureDetail::cut("child died: signal 9 (SIGKILL)"),
     }
-}
-
-/// An end of a run whose task an operator cancelled sends no statement and
-/// is not held: the cancel statement recorded the attempt. On a database
-/// that cannot be reached, a statement would hold the end to `T_self`.
-#[tokio::test]
-async fn a_cancelled_end_sends_no_statement() {
-    let state = liveness();
-    let (writer, ends) = unreachable_writer(&state);
-    let started = Instant::now();
-    for end in [
-        AttemptEnd::Cancelled(CancelledEnd::ChildKilled),
-        AttemptEnd::Cancelled(CancelledEnd::ChildLost),
-    ] {
-        let label = format!("{end:?}");
-        assert_eq!(
-            writer.settle(&claimed_now(), end).await,
-            Settlement::RecordedByCancel,
-            "{label}"
-        );
-        assert_eq!(ends.ends_in_flight(), 0, "{label}");
-    }
-    assert!(started.elapsed() < END_RESEND_FIRST_WAIT);
 }
 
 /// An end of a run whose claim was lost sends no statement: the worker owes

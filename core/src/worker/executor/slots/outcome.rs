@@ -8,8 +8,12 @@
 //!   [`AttemptEnd::Result`], [`AttemptEnd::WorkerFailure`],
 //!   [`AttemptEnd::TimedOut`], [`AttemptEnd::KilledForLoop`], and
 //!   [`AttemptEnd::Crashed`];
-//! - no database write for [`AttemptEnd::EndUnknown`],
-//!   [`AttemptEnd::Cancelled`], and [`AttemptEnd::ClaimLost`].
+//! - unified 64-item [`FinalizeBatcher`] -> `horsies_end_task_run` with the
+//!   seat end `StoppedAtStopRequest` for [`AttemptEnd::Cancelled`]: the body
+//!   stopped at a stop request (a cancel, an ending, stop steps), and the end
+//!   statement ends the run cancelled with the stopper's cause;
+//! - no database write for [`AttemptEnd::EndUnknown`] and
+//!   [`AttemptEnd::ClaimLost`].
 //!
 //! Every end write is held in the worker's held end store and sent by the
 //! one resend rule of the end path ([`write_held_end`]): sent again while
@@ -72,6 +76,12 @@ const DEFAULT_OUTCOME_QUEUE_CAP: usize = 1_024;
 /// Signal number recorded for a worker kill (`SIGKILL`).
 const SIGKILL_VALUE: i32 = 9;
 
+/// The error code of the end of an attempt that stopped at a stop request.
+/// The end statement of a stop-requested row writes the code of its stopper
+/// in its place (`CANCELLED_BY_RUN` for a cancel by a run), so the code the
+/// worker sends is never stored for another stopper.
+pub const STOPPED_AT_STOP_REQUEST_CODE: &str = "TASK_CANCELLED";
+
 /// The stage of an outcome write, for log lines and retry metrics.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WriteStage {
@@ -116,7 +126,9 @@ pub enum ReadEnd {
     },
     /// The child exit was not seen; leave the row for lease/reaper recovery.
     EndUnknown,
-    /// The run was cancelled; the stopper already owns the terminal state.
+    /// The body stopped at a stop request (its row is stop requested): the
+    /// worker writes the end with the seat end `StoppedAtStopRequest`, and
+    /// the end statement ends the run cancelled with the stopper's cause.
     Cancelled,
     /// The claim was lost while running; no worker write is owed.
     ClaimLost,
@@ -406,7 +418,7 @@ impl OutcomeWriter {
     pub async fn write_end(&self, task: &ClaimedTask, read: ReadEnd) -> Settlement {
         match read {
             ReadEnd::EndUnknown => Settlement::LeftToRecovery,
-            ReadEnd::Cancelled => Settlement::RecordedByCancel,
+            ReadEnd::Cancelled => self.write_stopped_at_stop_request(task).await,
             ReadEnd::ClaimLost => Settlement::NotHeld,
             ReadEnd::NotDispatched(_) => self.release_not_dispatched(task).await,
             ReadEnd::Completed { result_bytes } => {
@@ -456,6 +468,34 @@ impl OutcomeWriter {
                 );
                 self.submit_item(task, item, false).await
             }
+        }
+    }
+
+    /// Writes the end of an attempt whose body stopped at a stop request:
+    /// seat end `StoppedAtStopRequest`, no retry. A written end settles as
+    /// [`Settlement::RecordedByCancel`]; every other settlement is the
+    /// write's own.
+    async fn write_stopped_at_stop_request(&self, task: &ClaimedTask) -> Settlement {
+        let item = EndTaskRunItem::worker_failed(
+            self.attempt_fence(task),
+            task.retention_class_id,
+            SeatEndCode::StoppedAtStopRequest,
+            None,
+            STOPPED_AT_STOP_REQUEST_CODE,
+            None,
+            None,
+            None,
+        );
+        match self.submit_item(task, item, false).await {
+            Settlement::Written(_) => Settlement::RecordedByCancel,
+            other @ (Settlement::NothingOwed
+            | Settlement::NotHeld
+            | Settlement::LeftToRecovery
+            | Settlement::RecordedByCancel
+            | Settlement::EndWriteSpanEnded(_)
+            | Settlement::EndBatcherClosed(_)
+            | Settlement::HeldEndsAtBound
+            | Settlement::WriteFailed) => other,
         }
     }
 

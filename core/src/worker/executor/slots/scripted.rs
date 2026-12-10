@@ -589,6 +589,68 @@ pub(crate) fn child_answering_every_run(pid_file: &Path, value: u32) -> ChildCom
     ))
 }
 
+/// The printf format of the encoded `frame` of the scripted task 0, with
+/// `%s` in place of its task id. Pure.
+///
+/// Panics: the frame does not name the task id of task 0 as text.
+fn frame_format_for_any_task(frame: &ChildFrame) -> String {
+    let bytes = encode_child_frame(frame).unwrap().to_bytes();
+    let at = bytes
+        .windows(PLACEHOLDER_TASK_ID.len())
+        .position(|window| window == PLACEHOLDER_TASK_ID.as_bytes())
+        .expect("the frame names its task id as text");
+    format!(
+        "{}%s{}",
+        printf_bytes(&bytes[..at]),
+        printf_bytes(&bytes[at + PLACEHOLDER_TASK_ID.len()..])
+    )
+}
+
+/// The file in which [`child_ending_its_run_at_a_cancel`] with the pid
+/// file `pid_file` writes the task id of each run frame that it takes, one
+/// line each: the pid file with the extension `runs`. Pure.
+pub(crate) fn taken_runs_log(pid_file: &Path) -> PathBuf {
+    pid_file.with_extension("runs")
+}
+
+/// The file in which [`child_ending_its_run_at_a_cancel`] with the pid
+/// file `pid_file` writes the task id of each `cancel_run` frame that it
+/// answered, one line each: the pid file with the extension `cancels`.
+/// Pure.
+pub(crate) fn answered_cancels_log(pid_file: &Path) -> PathBuf {
+    pid_file.with_extension("cancels")
+}
+
+/// A child of any kind that writes its pid to `pid_file`, boots, then holds
+/// each run frame that it takes (its task id goes to [`taken_runs_log`])
+/// until a `cancel_run` frame comes: it answers that the run was cancelled
+/// after its body ran ([`answered_cancels_log`] gets the task id), as a
+/// body that stopped at its stop request. It takes each `run_lease` frame,
+/// exits 0 at the stop frame, and 3 at any other frame or after
+/// [`ANSWERING_CHILD_FRAMES`] frames.
+pub(crate) fn child_ending_its_run_at_a_cancel(pid_file: &Path) -> ChildCommand {
+    let cancelled = run_cancelled(
+        &task(0, ExecutionClass::Isolated),
+        CancelledBody::Ran,
+        CancelledLoop::NoLeftWork(NoLeftWork::NoTaskLoop),
+    );
+    let format = frame_format_for_any_task(&cancelled);
+    shell(&format!(
+        "echo $$ > '{pid}'; {boot}for n in {{1..{ANSWERING_CHILD_FRAMES}}}; do {next}case $meta in \
+         *'\"kind\":\"run_lease\"'*) ;; \
+         *'\"kind\":\"cancel_run\"'*) echo \"$id\" >> '{cancels}'; \
+         printf '{format}' \"$id\" >&\"$0\";; \
+         *'\"kind\":\"run\"'*) id=${{meta#*\\\"task_id\\\":\\\"}}; id=${{id%%\\\"*}}; \
+         echo \"$id\" >> '{runs}';; \
+         *) exit 3;; esac; done; exit 3",
+        pid = pid_file.display(),
+        boot = boot_any_kind(),
+        next = read_frame(),
+        runs = taken_runs_log(pid_file).display(),
+        cancels = answered_cancels_log(pid_file).display(),
+    ))
+}
+
 /// Children of any kind whose ready frame reports an RSS by boot order: the
 /// n-th child to boot reports `readings[n - 1]`, a later child the last
 /// reading. Each then serves nothing: it exits at the stop frame. The boot

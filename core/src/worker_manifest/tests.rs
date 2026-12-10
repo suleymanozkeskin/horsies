@@ -138,7 +138,9 @@ pub(crate) fn manifest(profiles: &Value, request: &Value) -> Value {
                 "parent_argv": ["horsies", "worker", "app.main:app", "--profile", "batch"]
             },
             "log_level": "INFO"
-        }
+        },
+        "app_databases": {},
+        "scheduler": {"kind": "NO_SCHEDULER"}
     })
 }
 

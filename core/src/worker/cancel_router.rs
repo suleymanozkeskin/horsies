@@ -556,7 +556,7 @@ pub trait AttemptStopPoller: Send + Sync {
 
 /// Production [`AttemptStopPoller`] backed by [`CorePool`] and [`poll_attempt_stop_states`].
 pub(crate) struct PoolAttemptStopPoller {
-    pub(crate) pool: CorePool,
+    pub(crate) pool: Arc<CorePool>,
     pub(crate) log: StatementLog,
     pub(crate) worker_id: i32,
 }

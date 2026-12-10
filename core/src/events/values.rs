@@ -365,9 +365,9 @@ pub enum AttemptRecord {
     NothingOwed,
     /// The task is no longer held by this claim; nothing was written.
     NotHeld,
-    /// An operator cancelled the task while it ran: the cancel statement
-    /// recorded the attempt as `CANCELLED` and moved the task to history.
-    /// The worker owed no write.
+    /// A stop request (a cancel, an ending, stop steps) reached the task
+    /// while it ran, and its body stopped: the worker wrote the end, and the
+    /// task is `CANCELLED` with the stopper's cause.
     RecordedByCancel,
     /// Nothing was written: stale recovery or the claim lease decides the
     /// task.

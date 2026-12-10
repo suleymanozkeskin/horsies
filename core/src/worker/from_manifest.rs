@@ -17,24 +17,28 @@
 //!    on, so a slow child boot cannot let a peer declare it dead;
 //! 7. the early partition coverage pass: sends are refused `IdRangeNotOpen`
 //!    until it runs;
-//! 8. the child pools of the profile and the wait for their first
-//!    generation;
-//! 9. the coordinator: the held ends of the profile, one end batcher for
-//!    the coordinator and the slots, the claim routes of the registration.
+//! 8. the relays of the outboxes of the separate app databases: their
+//!    pools, outboxes and wakes;
+//! 9. the subscription of the stop notice channel;
+//! 10. the child pools of the profile and the wait for their first
+//!     generation, then the stop notice router;
+//! 11. the coordinator: the held ends of the profile, one end batcher for
+//!     the coordinator and the slots, the task and wake-up claim routes of
+//!     the registration, the wake-up policy, the relays.
 //!
-//! It then serves: the task claim loop and the recovery turn (with the
-//! relay of the held commands of the horsies database), until `stop` is
-//! cancelled or an operator asks the drain. The graceful stop stops the
-//! pools by their drain timeout, waits for the attempt ends in flight
-//! before the end batcher closes, and closes every pool and connection.
+//! It then serves until `stop` is cancelled or an operator asks the drain:
+//! the claim loop (the wake-ups of each budget into its free seats, then
+//! the tasks), the recovery turn (the reaper, the expiry, deadline,
+//! arrival, grow and idle key passes, the partition maintenance, the relay
+//! of the held commands of the horsies database, the change-waiter pass),
+//! the relays of the separate app databases and, when the manifest asks
+//! for it, the scheduler. The graceful stop releases the begun wake-ups
+//! that no seat took, stops the pools by their drain timeout, stops the
+//! stop notice router, waits for the attempt ends in flight before the end
+//! batcher closes, closes the relays, and closes every pool and connection.
 //!
 //! Each boot step logs one INFO record on the target [`WORKER_BOOT`] with
 //! the field `step` ([`BootStep`]).
-//!
-//! Not built here yet: the wake-up claim path and the workflow passes, the
-//! scheduler service, the relays of separate app databases, the end hook
-//! target caches and the cancel router subscription. The worker registers
-//! its workflow versions; the coordinator's wake-up routes stay empty.
 
 #![deny(
     clippy::too_many_lines,
@@ -49,7 +53,15 @@ mod boot;
 mod claimed;
 mod serve;
 #[cfg(test)]
+mod serve_tests;
+mod services;
+#[cfg(test)]
 mod tests;
+mod wake_ups;
+mod workflows;
+
+pub use services::{AppOutboxRelaysEnd, StartRelaysRefused};
+pub use wake_ups::WakeUpsAtStop;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -59,6 +71,7 @@ use tokio_util::sync::CancellationToken;
 use crate::broker::client_family::ClientFamily;
 use crate::broker::connect::ProcessConnectError;
 use crate::broker::pools::{CloseOutcome, PoolSettingsError};
+use crate::broker::process_listener::ListenError;
 use crate::broker::registries::{
     ClusterSettingsDeclaration, CodeScheduleDeclaration, RegistrationError,
     RetentionClassDeclaration, RunLimitDeclaration, TaskDeclaration, WorkflowDeclaration,
@@ -77,8 +90,10 @@ use crate::worker::executor::slots::ChildrenStartFailed;
 use crate::worker::executor::supervisor::{SpawnerStartError, SpawnerStopReport};
 use crate::worker::liveness::LivenessTimingError;
 use crate::worker::runner_beats::SelfStopHook;
+use crate::worker::scheduler::service::SchedulerConfigError;
 use crate::worker::worker::CoordinatorStopped;
 use crate::worker_manifest::WorkerManifest;
+use crate::workflow_engine::wake_up::WakeUpPolicyError;
 
 /// The log target of the boot step records.
 pub const WORKER_BOOT: &str = "horsies::worker::boot";
@@ -141,6 +156,8 @@ pub enum BootStep {
     Registration,
     BeatRuntime,
     PartitionCoverage,
+    AppOutboxRelays,
+    StopNotices,
     Children,
     Serving,
 }
@@ -155,6 +172,8 @@ impl BootStep {
             Self::Registration => "registration",
             Self::BeatRuntime => "beat_runtime",
             Self::PartitionCoverage => "partition_coverage",
+            Self::AppOutboxRelays => "app_outbox_relays",
+            Self::StopNotices => "stop_notices",
             Self::Children => "children",
             Self::Serving => "serving",
         }
@@ -177,6 +196,21 @@ pub enum RegistrationRefused {
     Refused(RegistrationError),
 }
 
+/// Why the wake-up policy of a worker that serves workflows is refused.
+#[derive(Debug, thiserror::Error)]
+pub enum WakeUpPolicyRefused {
+    /// The definitions declare `versions` workflow versions and the
+    /// recovery settings set no wake-up crash limit.
+    #[error(
+        "the definitions declare {versions} workflow versions and the recovery settings set no \
+         wake-up crash limit"
+    )]
+    CrashLimitNotSet { versions: usize },
+    /// The wake-up timing of the recovery settings is refused.
+    #[error("the wake-up policy is refused: {0}")]
+    Policy(WakeUpPolicyError),
+}
+
 /// Why a worker did not start. Each variant names the boot step and its
 /// cause. After a refusal at or past the registration, the worker row
 /// stays registered with no beat: a peer's reaper declares it dead.
@@ -195,6 +229,12 @@ pub enum WorkerStartRefused {
     /// The recovery settings give no valid liveness timing.
     #[error("the liveness timing of the recovery settings is refused: {0}")]
     LivenessTiming(LivenessTimingError),
+    /// The worker serves workflows and its wake-up policy is refused.
+    #[error("{0}")]
+    WakeUpPolicy(WakeUpPolicyRefused),
+    /// The scheduler settings are outside the bounds of the scheduler.
+    #[error("the scheduler settings are refused: {0}")]
+    Scheduler(SchedulerConfigError),
     /// The database start failed: not retryable, or the retries were used.
     #[error("{0}")]
     DatabaseStart(DatabaseStartFailed),
@@ -210,6 +250,12 @@ pub enum WorkerStartRefused {
     /// The early partition coverage pass failed.
     #[error("the partition coverage pass failed: {0}")]
     PartitionCoverage(HistoryError),
+    /// The relay of a separate app database did not start.
+    #[error("{0}")]
+    AppOutboxRelays(StartRelaysRefused),
+    /// The listener refused the subscription of the stop notice channel.
+    #[error("the stop notice channel could not be subscribed: {0}")]
+    StopNotices(ListenError),
     /// The spawner thread of the children did not start.
     #[error("the child spawner did not start: {0}")]
     Spawner(SpawnerStartError),
@@ -234,6 +280,10 @@ pub enum StoppedDuringBoot {
 /// What the stop of a serving worker did.
 #[derive(Debug)]
 pub struct WorkerStopped {
+    /// The begun wake-ups that no seat took, released at the stop.
+    pub wake_ups: WakeUpsAtStop,
+    /// How the relays of the separate app databases ended.
+    pub app_outbox_relays: AppOutboxRelaysEnd,
     /// The stop of the pools by their drain timeout.
     pub children: ChildrenStopped,
     /// The wait for the ends in flight and the close of the end batcher.

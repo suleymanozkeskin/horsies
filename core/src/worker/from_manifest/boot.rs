@@ -20,6 +20,14 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 use super::claimed::{execution_of, QueueNames};
+use super::services::{
+    start_app_outbox_relays, subscribe_stop_notices, RelayStart, RouterStart, SchedulerPlan,
+    SchedulerRun, StopNoticeRouter,
+};
+use super::wake_ups::AwaitingSeats;
+use super::workflows::{
+    wake_up_claim_setup_of, wake_up_policy_of, WakeUpClaimSetup, WakeUpSetupInputs,
+};
 use super::{
     log_boot_step, AppDefinitions, BootStep, RegistrationRefused, StoppedDuringBoot, WorkerStart,
     WorkerStartRefused,
@@ -30,16 +38,18 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::partition_maintenance::ensure_partition_coverage;
 use crate::broker::pools::OpenPools;
 use crate::broker::pools::PoolSettingsError;
+use crate::broker::process_listener::ProcessListener;
 use crate::broker::registries::{
     register_worker, ExecutionMode, RegisteredIds, RegistrationRequest, TaskKind, WorkerIdentity,
 };
 use crate::broker::terminalization::EndBatchOptions;
+use crate::core::config::app_databases::AppDatabases;
 use crate::core::config::payload::PayloadPolicy;
 use crate::core::config::recovery::RecoveryConfig;
 use crate::core::config::worker_profile::SelectedProfile;
 use crate::core::history::commands::CoverageOptions;
 use crate::core::PostgresConfig;
-use crate::db::{CheckoutClass, ConnectionEnvironment, CorePool, LoopWork};
+use crate::db::{CheckoutClass, ConnectionEnvironment, CorePool, LoopWork, PayloadSubscription};
 use crate::process_exit::ProcessExit;
 use crate::telemetry::worker::WorkerTelemetry;
 use crate::worker::backoff::{start_database, DatabaseStart, StartRetrySchedule};
@@ -48,7 +58,7 @@ use crate::worker::children::{
     child_layout, claim_budget, finalize_queue_bound, pending_task_limit, plan_placement,
     ChildLaunch, PoolFacts, PreloadProgram, WorkerChildren,
 };
-use crate::worker::claim_pass::{RegisteredTaskBodies, RegisteredWorkflowVersions};
+use crate::worker::claim_pass::RegisteredTaskBodies;
 use crate::worker::config::ServedQueues;
 use crate::worker::connection_fit::WorkerWorkloadKind;
 use crate::worker::executor::placement::WorkerThreads;
@@ -67,11 +77,13 @@ use crate::worker::relay::AppOutboxRelays;
 use crate::worker::runner_beats::{
     worker_beat_pool, SelfStopHook, WorkerBeatRuntime, WorkerBeatRuntimeConfig,
 };
+use crate::worker::scheduler::service::SchedulerConfig;
 use crate::worker::worker::{WorkerCoordinator, WorkerCoordinatorConfig};
 use crate::worker_manifest::{
     ChildCommandManifest, ChildProgram as ManifestChildProgram, ClaimLease, PreloadLaunch,
-    WorkerLogLevel, WorkerManifest,
+    SchedulerChoice, WorkerLogLevel, WorkerManifest,
 };
+use crate::workflow_engine::wake_up::WakeUpPolicy;
 
 /// The process name of a worker in `horsies_workers`.
 pub(super) const WORKER_PROCESS_NAME: &str = "horsies-worker";
@@ -100,6 +112,10 @@ pub(super) struct BootPlan {
     pub(super) prefetch_buffer: u32,
     pub(super) claim_lease: Duration,
     pub(super) workload: WorkerWorkloadKind,
+    /// The wake-up policy: none for a worker of no workflow version.
+    pub(super) wake_up_policy: Option<WakeUpPolicy>,
+    pub(super) scheduler: SchedulerPlan,
+    pub(super) app_databases: AppDatabases,
 }
 
 /// The plan of `manifest` for a worker of `definitions`. Pure.
@@ -107,7 +123,8 @@ pub(super) struct BootPlan {
 /// Errors: [`WorkerStartRefused::Profile`],
 /// [`WorkerStartRefused::ServedQueues`],
 /// [`WorkerStartRefused::ChildConnectionSettings`],
-/// [`WorkerStartRefused::LivenessTiming`].
+/// [`WorkerStartRefused::LivenessTiming`],
+/// [`WorkerStartRefused::WakeUpPolicy`].
 pub(super) fn plan_of(
     manifest: &WorkerManifest,
     definitions: &AppDefinitions,
@@ -122,7 +139,12 @@ pub(super) fn plan_of(
     let recovery = manifest.recovery.to_config();
     let timing = WorkerLivenessTiming::from_recovery_config(&recovery)
         .map_err(WorkerStartRefused::LivenessTiming)?;
+    let wake_up_policy =
+        wake_up_policy_of(&recovery, definitions).map_err(WorkerStartRefused::WakeUpPolicy)?;
     Ok(BootPlan {
+        wake_up_policy,
+        scheduler: scheduler_plan_of(manifest.scheduler),
+        app_databases: manifest.app_databases.app_databases(),
         process_config: manifest.worker_process_config(&selected),
         launch: launch_of(manifest, connection),
         claim_lease: claim_lease_of(manifest.claim.claim_lease, &recovery),
@@ -134,6 +156,20 @@ pub(super) fn plan_of(
         timing,
         recovery,
     })
+}
+
+/// The scheduler of the manifest's choice: its check interval, the other
+/// settings of the service its own. Pure.
+fn scheduler_plan_of(choice: SchedulerChoice) -> SchedulerPlan {
+    match choice {
+        SchedulerChoice::NoScheduler => SchedulerPlan::NoScheduler,
+        SchedulerChoice::RunScheduler {
+            check_interval_seconds,
+        } => SchedulerPlan::RunScheduler(SchedulerConfig {
+            check_interval_seconds: check_interval_seconds.0.get(),
+            ..SchedulerConfig::default()
+        }),
+    }
 }
 
 /// What the children serve: workflows when the definitions hold a
@@ -283,13 +319,16 @@ async fn register(
 /// The claim routes of a worker: each attempt route of the registration
 /// whose mode the children of the plan serve, with the priority of its
 /// queue; the `ISOLATED` route of each queue, by id and by name; the bodies
-/// of the queued tasks of the definitions; the names of the queues. Pure.
+/// of the queued tasks of the definitions; the names of the queues; the
+/// wake-up claims; the budgets of the children. Pure.
 pub(super) struct ClaimSetup {
     pub(super) routes: Vec<ClaimRouteInput>,
     pub(super) isolated_routes: HashMap<i16, i32>,
     pub(super) isolated_routes_by_name: HashMap<String, i32>,
     pub(super) bodies: RegisteredTaskBodies,
     pub(super) queue_names: QueueNames,
+    pub(super) wake_up: WakeUpClaimSetup,
+    pub(super) plan: ClaimPlan,
 }
 
 /// The claim setup of `ids` for a worker of `plan` with `definitions`.
@@ -300,9 +339,9 @@ pub(super) fn claim_setup_of(
     definitions: &AppDefinitions,
 ) -> ClaimSetup {
     let layout = child_layout(&plan.selected.profile);
-    let served_classes =
-        ClaimPlan::for_children(layout.isolated, layout.shared_async, layout.shared_thread)
-            .served_classes();
+    let claim_plan =
+        ClaimPlan::for_children(layout.isolated, layout.shared_async, layout.shared_thread);
+    let served_classes = claim_plan.served_classes();
     let priorities: HashMap<String, i16> = plan
         .served
         .declarations()
@@ -310,12 +349,23 @@ pub(super) fn claim_setup_of(
         .map(|queue| (queue.name, queue.priority))
         .collect();
     let queue_names = QueueNames::of_registered(&ids.queues);
+    let wake_up = wake_up_claim_setup_of(
+        ids,
+        &WakeUpSetupInputs {
+            plan: claim_plan,
+            queue_names: &queue_names,
+            priorities: &priorities,
+            definitions,
+        },
+    );
     let mut setup = ClaimSetup {
         routes: Vec::new(),
         isolated_routes: HashMap::new(),
         isolated_routes_by_name: HashMap::new(),
         bodies: bodies_of(ids, definitions),
         queue_names: queue_names.clone(),
+        wake_up,
+        plan: claim_plan,
     };
     for (&(queue_id, mode), &route_id) in &ids.attempt_routes {
         let Some(name) = queue_names.get(queue_id) else {
@@ -441,16 +491,20 @@ struct BootContext<'a> {
     start: &'a WorkerStart,
     plan: &'a BootPlan,
     pools: &'a Arc<OpenPools>,
+    /// The listener of the process, for the stop notice subscription.
+    listener: &'a ProcessListener,
     log: StatementLog,
 }
 
 /// The coordinator of a worker registered as `ids`, with the claim setup
-/// `setup` and the held ends `held_ends`, on the pools of `context`.
+/// `setup`, the held ends `held_ends` and the relays `relays`, on the pools
+/// of `context`.
 fn coordinator_of(
     context: &BootContext<'_>,
     ids: &RegisteredIds,
     setup: &ClaimSetup,
     held_ends: HeldEnds,
+    relays: AppOutboxRelays,
 ) -> WorkerCoordinator {
     let plan = context.plan;
     let profile = &plan.selected.profile;
@@ -460,16 +514,16 @@ fn coordinator_of(
         context.log,
         context.start.codec.as_coordinator_codec(),
         Some(Arc::clone(context.pools)),
-        AppOutboxRelays::none(),
+        relays,
         WorkerCoordinatorConfig {
             worker_id: ids.worker_id,
             routes: setup.routes.clone(),
             isolated_routes: setup.isolated_routes.clone(),
             registered_bodies: setup.bodies.clone(),
-            wake_up_routes: Vec::new(),
-            wake_up_isolated_routes: HashMap::new(),
-            registered_workflow_versions: RegisteredWorkflowVersions::default(),
-            wake_up_policy: None,
+            wake_up_routes: setup.wake_up.routes.clone(),
+            wake_up_isolated_routes: setup.wake_up.isolated_routes.clone(),
+            registered_workflow_versions: setup.wake_up.versions.clone(),
+            wake_up_policy: plan.wake_up_policy,
             claim_limit: claim_budget(profile, plan.prefetch_buffer).get(),
             claim_lease: plan.claim_lease,
             end_batch_flushers: END_BATCH_FLUSHERS,
@@ -482,9 +536,11 @@ fn coordinator_of(
     )
 }
 
-/// The serving parts of a booted worker: the coordinator, the outcome
-/// writer of the slots (on the coordinator's end batcher), the pools of the
-/// children and their spawner, the held ends and the queue names.
+/// The serving parts of a booted worker: the coordinator (with the relays
+/// of the separate app databases), the outcome writer of the slots (on the
+/// coordinator's end batcher), the pools of the children and their spawner,
+/// the held ends, the queue names, the budgets of the children, the begun
+/// wake-ups that wait for a seat, the scheduler and the stop notice router.
 pub(crate) struct ServingParts {
     pub(super) coordinator: Arc<WorkerCoordinator>,
     pub(super) writer: OutcomeWriter,
@@ -492,6 +548,10 @@ pub(crate) struct ServingParts {
     pub(super) spawner: Spawner,
     pub(super) held_ends: HeldEnds,
     pub(super) queue_names: QueueNames,
+    pub(super) claim_plan: ClaimPlan,
+    pub(super) wake_ups: Arc<AwaitingSeats>,
+    pub(super) scheduler: SchedulerRun,
+    pub(super) router: StopNoticeRouter,
     pub(super) drain_timeout: Duration,
     pub(super) recovery_every: Duration,
 }
@@ -606,6 +666,7 @@ async fn boot_connected(
         start,
         plan,
         pools: &pools,
+        listener: connection.listener(),
         log,
     };
     match boot_serving(&context, &ids, &beats, stop).await {
@@ -618,13 +679,15 @@ async fn boot_connected(
 }
 
 /// The steps after the beat runtime: the early partition coverage pass,
-/// the child pools and their first generation, the held ends, the
-/// coordinator and the outcome writer of the slots.
+/// the scheduler, the relays, the stop notice subscription, the child pools
+/// and their first generation with the stop notice router, then the serving
+/// parts ([`serving_parts_of`]).
 ///
 /// Errors: [`WorkerStartRefused::PartitionCoverage`],
-/// [`WorkerStartRefused::Spawner`], [`WorkerStartRefused::Placement`],
-/// [`WorkerStartRefused::ChildrenStart`]; started pools and the spawner
-/// are stopped.
+/// [`WorkerStartRefused::Scheduler`], [`WorkerStartRefused::AppOutboxRelays`],
+/// [`WorkerStartRefused::StopNotices`], [`WorkerStartRefused::Spawner`],
+/// [`WorkerStartRefused::Placement`], [`WorkerStartRefused::ChildrenStart`];
+/// started relays, pools and the spawner are closed and stopped.
 async fn boot_serving(
     context: &BootContext<'_>,
     ids: &RegisteredIds,
@@ -639,12 +702,99 @@ async fn boot_serving(
     )
     .await
     .map_err(WorkerStartRefused::PartitionCoverage)?;
+    let scheduler = SchedulerRun::of_plan(context.plan.scheduler, context.pools, context.log)
+        .map_err(WorkerStartRefused::Scheduler)?;
+    let (relays, subscription) = start_relays_and_stop_notices(context).await?;
     log_boot_step(BootStep::Children);
     let (children, spawner, started) =
-        start_children(context.plan, ids.worker_id, beats, stop).await?;
+        match start_children(context.plan, ids.worker_id, beats, stop).await {
+            Ok(started) => started,
+            Err(refused) => {
+                relays.close();
+                return Err(refused);
+            }
+        };
+    let router = StopNoticeRouter::start(RouterStart {
+        subscription,
+        live: beats.live.clone(),
+        main_pool: context.pools.pools().main_shared(),
+        log: context.log,
+        worker_id: ids.worker_id,
+    });
+    let running = RunningParts {
+        relays,
+        children,
+        spawner,
+        scheduler,
+        router,
+    };
+    let serving = serving_parts_of(context, ids, beats, running);
+    Ok(match started {
+        FirstGeneration::Started => ServingStart::Serving(serving),
+        FirstGeneration::Stopped => ServingStart::StoppedDuringStart(serving),
+    })
+}
+
+/// Starts the relays of the separate app databases, then subscribes to the
+/// stop notice channel.
+///
+/// Errors: [`WorkerStartRefused::AppOutboxRelays`],
+/// [`WorkerStartRefused::StopNotices`]; the relays that started are closed.
+async fn start_relays_and_stop_notices(
+    context: &BootContext<'_>,
+) -> Result<(AppOutboxRelays, PayloadSubscription), WorkerStartRefused> {
+    let plan = context.plan;
+    log_boot_step(BootStep::AppOutboxRelays);
+    let relays = start_app_outbox_relays(&RelayStart {
+        app_databases: &plan.app_databases,
+        process_config: &plan.process_config,
+        profile: &plan.selected.profile,
+        workload: plan.workload,
+        loops: LoopWork::WorkerParent {
+            beat_interval: plan.timing.beat_interval,
+        },
+        log: context.log,
+    })
+    .await
+    .map_err(WorkerStartRefused::AppOutboxRelays)?;
+    log_boot_step(BootStep::StopNotices);
+    match subscribe_stop_notices(context.listener).await {
+        Ok(subscription) => Ok((relays, subscription)),
+        Err(refused) => {
+            relays.close();
+            Err(WorkerStartRefused::StopNotices(refused))
+        }
+    }
+}
+
+/// The parts of a booting worker that run before its coordinator exists.
+struct RunningParts {
+    relays: AppOutboxRelays,
+    children: WorkerChildren,
+    spawner: Spawner,
+    scheduler: SchedulerRun,
+    router: StopNoticeRouter,
+}
+
+/// The serving parts of a worker registered as `ids`: the held ends, the
+/// claim setup, the coordinator (which takes the relays), the outcome
+/// writer of the slots on its end batcher, and the parts of `running`.
+fn serving_parts_of(
+    context: &BootContext<'_>,
+    ids: &RegisteredIds,
+    beats: &StartedBeats,
+    running: RunningParts,
+) -> ServingParts {
+    let profile = &context.plan.selected.profile;
     let held_ends = held_ends_of(context.plan, beats);
     let setup = claim_setup_of(ids, context.plan, &context.start.definitions);
-    let coordinator = Arc::new(coordinator_of(context, ids, &setup, held_ends.clone()));
+    let coordinator = Arc::new(coordinator_of(
+        context,
+        ids,
+        &setup,
+        held_ends.clone(),
+        running.relays,
+    ));
     let writer = OutcomeWriter::new(
         context.pools.pools().main_shared(),
         context.log,
@@ -654,20 +804,20 @@ async fn boot_serving(
         held_ends.clone(),
     )
     .with_batcher(coordinator.batcher().clone(), setup.isolated_routes_by_name);
-    let serving = ServingParts {
+    ServingParts {
         coordinator,
         writer,
-        children,
-        spawner,
+        children: running.children,
+        spawner: running.spawner,
         held_ends,
         queue_names: setup.queue_names,
-        drain_timeout: context.plan.selected.profile.drain_timeout.get(),
+        claim_plan: setup.plan,
+        wake_ups: Arc::new(AwaitingSeats::of_profile(profile)),
+        scheduler: running.scheduler,
+        router: running.router,
+        drain_timeout: profile.drain_timeout.get(),
         recovery_every: Duration::from_millis(context.plan.recovery.check_interval_ms),
-    };
-    Ok(match started {
-        FirstGeneration::Started => ServingStart::Serving(serving),
-        FirstGeneration::Stopped => ServingStart::StoppedDuringStart(serving),
-    })
+    }
 }
 
 /// Whether the first generation of the children started.

@@ -440,9 +440,10 @@ pub enum Settlement {
     NotHeld,
     /// Nothing was written: stale recovery or the lease decides the row.
     LeftToRecovery,
-    /// An operator cancelled the task while it ran: the cancel statement
-    /// recorded the attempt as `CANCELLED` and moved the row; nothing was
-    /// owed.
+    /// A stop request (a cancel, an ending, stop steps) reached the task
+    /// while it ran, and its body stopped: the worker wrote the end, and the
+    /// end statement recorded the run as `CANCELLED` with the stopper's
+    /// cause.
     RecordedByCancel,
     /// The end was held for the worker's self-stop bound `T_self` and no
     /// send applied (each failed in a way that may clear): the worker stops
