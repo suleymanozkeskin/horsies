@@ -1,10 +1,12 @@
 //! Two workers that relay the outbox of one separate app database at the same
-//! time. Both read the same rows oldest first; for each row each inserts the
-//! command's slot row on the horsies database, so the later insert waits for
-//! the earlier transaction and then answers "already applied". The measure:
-//! the time to relay the same number of rows with one relay and with two,
-//! the rows each relay applied, and the share of samples in which a session
-//! of the horsies database waited for a lock.
+//! time. Both read the same rows oldest first; the transaction that applies a
+//! row tries the relay lock of the app database first, so one relay applies
+//! at a time, and a relay that meets the lock held ends its pass at once and
+//! waits for its next wake (here a pause of [`NEXT_WAKE_PAUSE`]). The
+//! measure: the time to relay the same number of rows with one relay and
+//! with two, the rows each relay applied, the passes that met the lock held,
+//! and the share of samples in which a session of the horsies database
+//! waited for a lock.
 
 #![deny(
     clippy::too_many_lines,
@@ -32,7 +34,9 @@ use crate::core::history::identity::uuid7::mint_task_id_at;
 use crate::db::{CorePool, IsolationLevel};
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::TestDatabase;
-use crate::worker::relay::{fetch_app_outbox_page, relay_app_outbox, PassPosition};
+use crate::worker::relay::{
+    fetch_app_outbox_page, relay_app_outbox, PassPosition, RelayLockMeeting,
+};
 
 /// The rows that each window relays.
 const OUTBOX_ROWS: usize = 256;
@@ -40,8 +44,12 @@ const OUTBOX_ROWS: usize = 256;
 const ROW_TASK: &str = "plain_task";
 /// The connections of each app database pool.
 const APP_POOL_SIZE: u32 = 6;
-/// The passes of one relay loop at most (each answers up to `RELAY_BATCH`).
-const RELAY_PASSES: usize = 64;
+/// The passes of one relay loop at most (each answers up to `RELAY_BATCH`,
+/// or ends at the relay lock held by the other relay).
+const RELAY_PASSES: usize = 10_000;
+/// The pause of a relay loop after a pass that met the relay lock held: the
+/// wait for its next wake.
+const NEXT_WAKE_PAUSE: Duration = Duration::from_millis(2);
 /// The interval of the lock wait samples.
 const SAMPLE_EVERY: Duration = Duration::from_millis(2);
 
@@ -64,6 +72,7 @@ impl Relay {
 #[derive(Debug, Default, Clone, Copy)]
 struct RelayTally {
     passes: usize,
+    passes_at_the_lock: usize,
     applied: usize,
     already_applied: usize,
     deferred: usize,
@@ -74,6 +83,7 @@ impl RelayTally {
     fn as_json(&self) -> Value {
         json!({
             "passes": self.passes,
+            "passes_at_the_lock": self.passes_at_the_lock,
             "applied": self.applied,
             "already_applied": self.already_applied,
             "deferred": self.deferred,
@@ -145,6 +155,13 @@ async fn relay_until_empty(relay: &Relay, outbox: &AppOutbox) -> RelayTally {
         if outbox_is_empty(relay, outbox).await {
             return tally;
         }
+        match report.relay_lock {
+            RelayLockMeeting::HeldByAnotherRelay { .. } => {
+                tally.passes_at_the_lock += 1;
+                tokio::time::sleep(NEXT_WAKE_PAUSE).await;
+            }
+            RelayLockMeeting::NotMet => {}
+        }
     }
     panic!("the outbox kept rows after {RELAY_PASSES} passes");
 }
@@ -205,7 +222,7 @@ async fn relay_at_once(relays: Vec<Arc<Relay>>, outbox: &AppOutbox, horsies_url:
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "a measure: run alone with --ignored --nocapture"]
-async fn two_workers_that_relay_one_outbox_wait_on_the_same_oldest_row() {
+async fn two_workers_that_relay_one_outbox_take_turns_under_its_relay_lock() {
     let fx = TaskSendFixture::new().await;
     let app_db = TestDatabase::create_empty().await;
     let outbox = AppOutbox::in_public_schema_without_notice(

@@ -13,6 +13,16 @@
 //!   primary-key `INSERT ... ON CONFLICT (command_id) DO NOTHING` placeholder
 //!   for separate app-DB outbox rows), before any apply advisory locks or
 //!   in-flight rows.
+//! - The relay lock of a separate app database (`LOCK_NS_APP_OUTBOX_RELAY`,
+//!   second key `hashtext(<app database name>)`): the transaction that
+//!   applies an outbox row tries it in the statement of its slot claim,
+//!   before the claim's insert. A relay that does not get it writes nothing,
+//!   waits for nothing, and ends its pass over that app database: another
+//!   relay applies a row of the same outbox now. So one relay applies the
+//!   rows of an outbox at a time, oldest first, and no relay waits for
+//!   another's slot row. A tried lock never waits, so it stays outside the
+//!   lock order. Two app databases whose names share a hash share one relay
+//!   lock: more skipped passes, never a wrong result.
 //! - Applies task sends (`kind = 3`), task reruns (`kind = 4`) and task send
 //!   batches (`kind = 7`) using [`SendMode::Repeat`], held workflow starts
 //!   (`kind = 1`) and start batches (`kind = 6`) in the root start's repeat
@@ -77,6 +87,8 @@ use crate::db::{
 
 mod app_databases;
 mod pass;
+#[cfg(test)]
+mod relay_lock_tests;
 mod signal_apply;
 mod wake;
 #[cfg(test)]
@@ -149,15 +161,35 @@ static COMPLETE_CALLER_COMMAND: TypedStatement = TypedStatement::new(
     ],
 );
 
+/// Tries the relay lock of the app database `$4` (namespace `$3`), then, when
+/// the lock is held by this transaction, inserts the placeholder command row
+/// of an outbox row (`$1`, kind `$2`). One row: whether this transaction
+/// holds the relay lock, and whether it inserted the placeholder (a
+/// committed row with the id, or one of another transaction, keeps it from
+/// the insert). The lock is evaluated once, before the insert.
 static CLAIM_OUTBOX_COMMAND_SLOT: TypedStatement = TypedStatement::new(
     "relay_claim_outbox_command_slot",
-    "INSERT INTO horsies_caller_commands ( \
-         command_id, queued_at, applied_at, kind, state, answer, payload, answer_detail \
+    "WITH relay_lock AS ( \
+         SELECT pg_try_advisory_xact_lock($3, hashtext($4)) AS held \
+     ), claimed AS ( \
+         INSERT INTO horsies_caller_commands ( \
+             command_id, queued_at, applied_at, kind, state, answer, payload, answer_detail \
+         ) \
+         SELECT $1, horsies_now(), NULL, $2, 1::smallint, NULL, '\\x00'::bytea, NULL \
+         FROM relay_lock \
+         WHERE relay_lock.held \
+         ON CONFLICT (command_id) DO NOTHING \
+         RETURNING command_id \
      ) \
-     VALUES ($1, horsies_now(), NULL, $2, 1::smallint, NULL, '\\x00'::bytea, NULL) \
-     ON CONFLICT (command_id) DO NOTHING \
-     RETURNING command_id",
-    &[ParameterType::Uuid, ParameterType::Int2],
+     SELECT relay_lock.held AS relay_lock_held, \
+            EXISTS (SELECT 1 FROM claimed) AS slot_claimed \
+     FROM relay_lock",
+    &[
+        ParameterType::Uuid,
+        ParameterType::Int2,
+        ParameterType::Int4,
+        ParameterType::Text,
+    ],
 );
 
 static READ_EXISTING_COMMAND_STATE: TypedStatement = TypedStatement::new(
@@ -251,6 +283,10 @@ pub enum OutboxApplyOutcome {
     /// the command yet, a key moved in every try, or the command row exists
     /// in another state. Keep the app-database outbox row for the next pass.
     TransientDeferred,
+    /// Another relay holds the relay lock of the app database: it applies a
+    /// row of the same outbox now. Nothing was written and nothing waited;
+    /// the outbox row stays, and the pass over that app database ends.
+    RelayLockHeldByAnotherRelay,
 }
 
 impl OutboxApplyOutcome {
@@ -262,6 +298,19 @@ impl OutboxApplyOutcome {
             Self::Applied | Self::KeyReplayed | Self::Refused | Self::AlreadyApplied
         )
     }
+}
+
+/// Whether a relay pass over the outbox of a separate app database met the
+/// relay lock of that app database held by another relay.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RelayLockMeeting {
+    /// The pass took the relay lock at every row it reached (always so for
+    /// the held commands of the horsies database, which take no relay lock).
+    #[default]
+    NotMet,
+    /// Another relay held the lock at the outbox row `command_id`: the pass
+    /// ended there without waiting, and the row stays for that relay.
+    HeldByAnotherRelay { command_id: Uuid },
 }
 
 /// Counters and failures of one bounded relay pass over one source.
@@ -285,6 +334,9 @@ pub struct RelayPassReport {
     /// The retryable failure that stopped the pass, when one did. Its command
     /// stays queued and is counted in `transient_deferred`.
     pub stopped_by_retryable_failure: Option<RelayFailure>,
+    /// Whether the pass ended at the relay lock of its app database, held by
+    /// another relay.
+    pub relay_lock: RelayLockMeeting,
 }
 
 impl RelayPassReport {
@@ -1363,10 +1415,16 @@ mod tests {
         .into_rows();
         assert_eq!(fetched.len(), 1);
         assert_eq!(fetched[0].command_id, id1);
-        let first_apply =
-            apply_outbox_row_to_horsies(&fx.core, StatementLog::Off, None, None, &fetched[0])
-                .await
-                .expect("apply row 1 before simulated crash");
+        let first_apply = apply_outbox_row_to_horsies(
+            &fx.core,
+            outbox.database(),
+            StatementLog::Off,
+            None,
+            None,
+            &fetched[0],
+        )
+        .await
+        .expect("apply row 1 before simulated crash");
         assert_eq!(first_apply, OutboxApplyOutcome::Applied);
 
         // Verify horsies_app_outbox STILL has row 1 (crash before delete), and

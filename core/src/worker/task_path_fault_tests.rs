@@ -1837,6 +1837,7 @@ async fn fault_separate_app_db_outbox_relay_crash_recovery_and_call_lock() {
     proxy.arm_reset_next_commit_reply();
     let crashed = apply_outbox_row_to_horsies(
         &proxy_horsies,
+        outbox.database(),
         StatementLog::Off,
         None,
         None,

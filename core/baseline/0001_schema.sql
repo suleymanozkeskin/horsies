@@ -91,6 +91,8 @@
 --   1213354829 (0x4852534D) registry order lock  key2: 0 (exclusive; registration transactions only)
 --   1213354830 (0x4852534E) call lock            key2: hashtext(command_id::text) (app database only)
 --   1213354831 (0x4852534F) feed sequencer lock  key2: 0 (try-exclusive by sequencer; writers never take it)
+--   1213354832 (0x48525350) app outbox relay lock key2: hashtext(app database name) (try-exclusive, first, by the
+--                                                apply of an outbox row of a separate app database; never waited for)
 --
 -- Transaction lock order:
 --   At most one first row (a workflow run row or a schedule state row), then
@@ -99,6 +101,8 @@
 --   namespace; registry order lock is sole advisory lock in registration txns),
 --   then in-flight rows in table and key order. Newly inserted rows with fresh
 --   ids and shared id-range locks (never waited on by writers) do not contend.
+--   A tried lock never waits (the close's id range lock, the feed sequencer
+--   lock, the app outbox relay lock), so it stays outside this order.
 ------------------------------------------------------------------------------------------------------------------------
 -- Sequences
 ------------------------------------------------------------------------------------------------------------------------

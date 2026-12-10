@@ -388,6 +388,12 @@ pub const LOCK_NS_APP_OUTBOX_CALL: i32 = 1_213_354_830;
 /// Advisory lock namespace for the non-blocking feed sequencer leader lock (`0x4852534F`).
 pub const LOCK_NS_FEED_SEQUENCER: i32 = 1_213_354_831;
 
+/// Advisory lock namespace for the relay lock of a separate app database's
+/// outbox, in the horsies database (`0x48525350`); second key:
+/// `hashtext(<app database name>)`. Tried first in the transaction that
+/// applies an outbox row, and never waited for.
+pub const LOCK_NS_APP_OUTBOX_RELAY: i32 = 1_213_354_832;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -438,9 +444,10 @@ mod tests {
             LOCK_NS_REGISTRY_ORDER,
             LOCK_NS_APP_OUTBOX_CALL,
             LOCK_NS_FEED_SEQUENCER,
+            LOCK_NS_APP_OUTBOX_RELAY,
         ];
         assert_eq!(namespaces[0], 0x4852_5347);
-        assert_eq!(namespaces[namespaces.len() - 1], 0x4852_534F);
+        assert_eq!(namespaces[namespaces.len() - 1], 0x4852_5350);
         for pair in namespaces.windows(2) {
             assert_eq!(pair[1], pair[0] + 1);
         }

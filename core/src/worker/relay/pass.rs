@@ -28,6 +28,12 @@
 //! first and deletes the outbox row after. A failed delete leaves the outbox
 //! row; the next pass finds the applied command and deletes the row without
 //! applying it again.
+//!
+//! The transaction that applies an outbox row tries the relay lock of its app
+//! database first, in the statement of its slot claim. A relay that does not
+//! get it ends its pass over that app database at once: another relay applies
+//! a row of the same outbox, oldest first, and the skipped relay waits for its
+//! next wake. No relay waits for another relay's command row.
 
 #![deny(
     clippy::too_many_lines,
@@ -47,18 +53,20 @@ use uuid::Uuid;
 
 use super::{
     apply_command_inside_locked_tx, delete_app_outbox_row, AppOutboxRow, InnerTxApplyResult,
-    OutboxApplyOutcome, RelayError, RelayPassReport, CLAIM_OUTBOX_COMMAND_SLOT,
+    OutboxApplyOutcome, RelayError, RelayLockMeeting, RelayPassReport, CLAIM_OUTBOX_COMMAND_SLOT,
     COMPLETE_CALLER_COMMAND, LOCK_FIRST_QUEUED_CALLER_COMMAND, LOCK_NEXT_QUEUED_CALLER_COMMAND,
     READ_EXISTING_COMMAND_STATE,
 };
 use crate::broker::core_rows::{
-    checkout_batch, column, execute_in, first_row, query_in, query_on, RowDecodeError, StatementLog,
+    checkout_batch, column, execute_in, first_row, one_row, query_in, query_on, RowDecodeError,
+    StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::outbox::{AppOutbox, CallerCommandAnswerCode, OutboxError};
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
-use crate::core::defaults::RELAY_BATCH;
+use crate::core::config::app_databases::AppDatabaseName;
+use crate::core::defaults::{LOCK_NS_APP_OUTBOX_RELAY, RELAY_BATCH};
 use crate::core::value_codec::ValueCodec;
 use crate::db::{
     BoundStatement, CorePool, DiscardReason, IsolationLevel, RollbackOutcome, Transaction,
@@ -211,6 +219,9 @@ enum CommandEnd {
     Deferred,
     /// The command stays queued after a failure.
     Failed(RelayFailure),
+    /// Another relay holds the relay lock of the outbox's app database: the
+    /// outbox row `command_id` stays for it, and the pass ends.
+    RelayLockHeld { command_id: Uuid },
 }
 
 /// Whether a pass goes on after a command.
@@ -231,6 +242,10 @@ impl RelayPassReport {
             CommandEnd::AlreadyApplied => self.already_applied_cleaned += 1,
             CommandEnd::Deferred => {
                 self.transient_deferred += 1;
+                return PassStep::Stop;
+            }
+            CommandEnd::RelayLockHeld { command_id } => {
+                self.relay_lock = RelayLockMeeting::HeldByAnotherRelay { command_id };
                 return PassStep::Stop;
             }
             CommandEnd::Failed(failure) => match failure.cause.is_retryable() {
@@ -721,6 +736,7 @@ async fn relay_outbox_row(
     };
     let applied = apply_outbox_row_to_horsies(
         horsies_pool,
+        outbox.database(),
         inputs.log,
         inputs.notice_pump,
         inputs.codec,
@@ -735,6 +751,11 @@ async fn relay_outbox_row(
         Ok(OutboxApplyOutcome::Refused) => CommandEnd::Answered(CallerCommandAnswerCode::Refused),
         Ok(OutboxApplyOutcome::AlreadyApplied) => CommandEnd::AlreadyApplied,
         Ok(OutboxApplyOutcome::TransientDeferred) => return CommandEnd::Deferred,
+        Ok(OutboxApplyOutcome::RelayLockHeldByAnotherRelay) => {
+            return CommandEnd::RelayLockHeld {
+                command_id: row.command_id,
+            }
+        }
         Err(cause) => return failed(RelayFailedStep::Apply, cause),
     };
     match delete_app_outbox_row(app_pool, outbox, inputs.log, row.command_id).await {
@@ -746,10 +767,41 @@ async fn relay_outbox_row(
 
 /// Whether the command slot of an outbox row was free.
 enum SlotClaim {
-    /// This transaction inserted the placeholder command row: apply.
+    /// This transaction holds the relay lock and inserted the placeholder
+    /// command row: apply.
     Claimed,
-    /// A command row with this id exists (the insert waited for its writer).
+    /// This transaction holds the relay lock; a command row with this id
+    /// exists.
     Taken(ExistingCommand),
+    /// Another relay holds the relay lock of the app database: nothing was
+    /// inserted.
+    RelayLockHeld,
+}
+
+/// The answer of the slot claim statement before the read of an existing
+/// command row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClaimAnswer {
+    Claimed,
+    /// The lock is held by this transaction and the insert met a row.
+    SlotTaken,
+    RelayLockHeld,
+}
+
+/// The claim answer of the statement's two columns. Pure.
+///
+/// Errors: an inserted placeholder without the relay lock, which the
+/// statement's `WHERE relay_lock.held` excludes.
+fn claim_answer_of(relay_lock_held: bool, slot_claimed: bool) -> Result<ClaimAnswer, BrokerError> {
+    match (relay_lock_held, slot_claimed) {
+        (true, true) => Ok(ClaimAnswer::Claimed),
+        (true, false) => Ok(ClaimAnswer::SlotTaken),
+        (false, false) => Ok(ClaimAnswer::RelayLockHeld),
+        (false, true) => Err(BrokerError::RowDecode(RowDecodeError::Shape {
+            statement: CLAIM_OUTBOX_COMMAND_SLOT.name(),
+            reason: "the slot was claimed without the relay lock".to_owned(),
+        })),
+    }
 }
 
 /// The committed command row that holds the id of an outbox row.
@@ -768,8 +820,13 @@ enum ExistingCommand {
 ///
 /// If `horsies_caller_commands` already holds a committed `state = 2` record
 /// for `row.command_id` (crash replay after the horsies commit and before
-/// the app-DB delete, or a concurrent worker on the same outbox row), nothing
-/// is applied again and [`OutboxApplyOutcome::AlreadyApplied`] is returned.
+/// the app-DB delete, or another worker that applied the row), nothing is
+/// applied again and [`OutboxApplyOutcome::AlreadyApplied`] is returned.
+///
+/// The transaction first tries the relay lock of `database` (in the slot
+/// claim's statement); when another relay holds it, nothing is written, the
+/// transaction ends at once, and
+/// [`OutboxApplyOutcome::RelayLockHeldByAnotherRelay`] is returned.
 ///
 /// Errors: every failure, retryable or not; the relay pass applies its one
 /// rule. Nothing committed, except after a commit failure whose outcome is
@@ -777,6 +834,7 @@ enum ExistingCommand {
 /// ([`OutboxApplyOutcome::AlreadyApplied`]) or applies it.
 pub(crate) async fn apply_outbox_row_to_horsies(
     horsies_pool: &CorePool,
+    database: &AppDatabaseName,
     log: StatementLog,
     notice_pump: Option<&Arc<OpenPools>>,
     codec: Option<&dyn ValueCodec>,
@@ -793,22 +851,26 @@ pub(crate) async fn apply_outbox_row_to_horsies(
         .begin(IsolationLevel::ReadCommitted, deadline)
         .await
         .map_err(BrokerError::from)?;
-    // The command row is the first lock of the transaction.
-    let claim = match claim_command_slot(&mut tx, log, row, deadline).await {
+    // The tried relay lock, then the command row: the first locks of the
+    // transaction.
+    let claim = match claim_command_slot(&mut tx, log, database, row, deadline).await {
         Ok(claim) => claim,
         Err(error) => {
             end_without_commit(tx, deadline).await;
             return Err(error);
         }
     };
-    if let SlotClaim::Taken(existing) = claim {
+    let not_claimed = match claim {
+        SlotClaim::Claimed => None,
+        SlotClaim::Taken(ExistingCommand::Applied) => Some(OutboxApplyOutcome::AlreadyApplied),
+        SlotClaim::Taken(ExistingCommand::Queued | ExistingCommand::Absent) => {
+            Some(OutboxApplyOutcome::TransientDeferred)
+        }
+        SlotClaim::RelayLockHeld => Some(OutboxApplyOutcome::RelayLockHeldByAnotherRelay),
+    };
+    if let Some(outcome) = not_claimed {
         end_without_commit(tx, deadline).await;
-        return Ok(match existing {
-            ExistingCommand::Applied => OutboxApplyOutcome::AlreadyApplied,
-            ExistingCommand::Queued | ExistingCommand::Absent => {
-                OutboxApplyOutcome::TransientDeferred
-            }
-        });
+        return Ok(outcome);
     }
     let payload = Some(row.payload.as_slice());
     let applied = apply_command_inside_locked_tx(
@@ -833,24 +895,36 @@ pub(crate) async fn apply_outbox_row_to_horsies(
     )
 }
 
-/// Inserts the placeholder command row of `row` (its primary key is the
-/// transaction's first lock), or reads the committed row that holds its id.
+/// Tries the relay lock of `database`, then inserts the placeholder command
+/// row of `row` (its primary key is the transaction's first row lock), or
+/// reads the committed row that holds its id.
 async fn claim_command_slot(
     tx: &mut Transaction<'_>,
     log: StatementLog,
+    database: &AppDatabaseName,
     row: &AppOutboxRow,
     deadline: WorkDeadline,
 ) -> Result<SlotClaim, RelayError> {
+    let database_name = database.as_str();
     let claim = CLAIM_OUTBOX_COMMAND_SLOT
         .bind()
         .value(&row.command_id)
         .value(&row.kind)
+        .value(&LOCK_NS_APP_OUTBOX_RELAY)
+        .value(&database_name)
         .finish();
-    let inserted = query_in(tx, log, &claim, deadline)
+    let rows = query_in(tx, log, &claim, deadline)
         .await
         .map_err(BrokerError::from)?;
-    if !inserted.is_empty() {
-        return Ok(SlotClaim::Claimed);
+    let answer = one_row(rows, &CLAIM_OUTBOX_COMMAND_SLOT).map_err(BrokerError::from)?;
+    let held: bool = column(&answer, &CLAIM_OUTBOX_COMMAND_SLOT, "relay_lock_held")
+        .map_err(BrokerError::from)?;
+    let claimed: bool =
+        column(&answer, &CLAIM_OUTBOX_COMMAND_SLOT, "slot_claimed").map_err(BrokerError::from)?;
+    match claim_answer_of(held, claimed)? {
+        ClaimAnswer::Claimed => return Ok(SlotClaim::Claimed),
+        ClaimAnswer::RelayLockHeld => return Ok(SlotClaim::RelayLockHeld),
+        ClaimAnswer::SlotTaken => {}
     }
     let read = READ_EXISTING_COMMAND_STATE
         .bind()
@@ -943,6 +1017,44 @@ mod pure_tests {
             report.already_applied_cleaned,
         );
         assert_eq!(counts, (1, 1, 1, 1));
+    }
+
+    #[test]
+    fn a_relay_lock_held_by_another_relay_ends_the_pass_and_names_its_row() {
+        let mut report = RelayPassReport::default();
+        assert_eq!(report.relay_lock, RelayLockMeeting::NotMet);
+        let command_id = Uuid::from_u128(9);
+        assert_eq!(
+            report.record(CommandEnd::RelayLockHeld { command_id }),
+            PassStep::Stop
+        );
+        assert_eq!(
+            report.relay_lock,
+            RelayLockMeeting::HeldByAnotherRelay { command_id }
+        );
+        assert_eq!(report.total_processed(), 0);
+        assert_eq!(report.transient_deferred, 0);
+        assert!(report.failed.is_empty() && report.stopped_by_retryable_failure.is_none());
+    }
+
+    #[test]
+    fn the_slot_claim_reads_its_answer_from_the_lock_and_the_insert() {
+        assert!(matches!(
+            claim_answer_of(true, true),
+            Ok(ClaimAnswer::Claimed)
+        ));
+        assert!(matches!(
+            claim_answer_of(true, false),
+            Ok(ClaimAnswer::SlotTaken)
+        ));
+        assert!(matches!(
+            claim_answer_of(false, false),
+            Ok(ClaimAnswer::RelayLockHeld)
+        ));
+        assert!(matches!(
+            claim_answer_of(false, true),
+            Err(BrokerError::RowDecode(RowDecodeError::Shape { .. }))
+        ));
     }
 
     #[test]
