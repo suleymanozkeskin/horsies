@@ -22,18 +22,25 @@
     clippy::unused_result_ok
 )]
 
+mod change_notices;
 mod change_waits;
 mod commands;
 mod end_request;
 mod end_window;
 mod graph_start;
 mod harness;
+mod held_keyed_calls;
 mod limit_places;
 mod limited_runs;
 mod lock_order;
+mod max_open;
+mod output_writes;
+mod published_values;
+mod queue_pause;
 mod range_close;
 mod registration_route;
 mod schedule_pause;
+mod schedule_rows;
 mod send_order;
 mod signal_identity;
 mod signal_or_start;

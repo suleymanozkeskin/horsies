@@ -77,13 +77,18 @@ static PEEK_CANCEL_LOCKS: TypedStatement = TypedStatement::new(
     &[ParameterType::Uuid],
 );
 
+/// The entry lock of a cancel. `FOR NO KEY UPDATE`: a stop request changes
+/// no key column of the entry, so it does not wait for a live output write of
+/// the attempt (`FOR KEY SHARE`), and every other writer of the entry still
+/// waits for it. A cancel that deletes the entry takes the stronger lock at
+/// its delete.
 static LOCK_ATTEMPT_FOR_CANCEL: TypedStatement = TypedStatement::new(
     "lifecycle_lock_attempt_for_cancel",
     "SELECT state, retention_class_id, worker_id, claim_generation, \
             stop_cause, stop_requested_at \
      FROM horsies_attempt_queue \
      WHERE task_run_id = $1 \
-     FOR UPDATE",
+     FOR NO KEY UPDATE",
     &[ParameterType::Uuid],
 );
 

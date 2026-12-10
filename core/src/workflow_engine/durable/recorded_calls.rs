@@ -671,9 +671,7 @@ impl DurableContext {
             .recorded_call(DurableStepKind::SignalReply, &target_text, digest)
             .await?
         {
-            ReplayDecision::Replayed(row) => {
-                return decode_record(row.step_seq, &self.replayed_record(&row)?)
-            }
+            ReplayDecision::Replayed(row) => return self.replayed_reply(&row),
             ReplayDecision::NewStep { step_seq } => step_seq,
         };
         let stored_value = encode_stored_bytes(
@@ -731,6 +729,28 @@ impl DurableContext {
         };
         self.finish_recorded_call(tx, write, deadline).await?;
         Ok(recorded)
+    }
+
+    /// The answer of a replayed reply step. A completed step is the reply:
+    /// its outcome holds the reply value, not a record. A failed step holds
+    /// the record of the earlier reply. A reply step is written ended, so any
+    /// other state is an unreadable record.
+    fn replayed_reply(&self, row: &RecordedStepRow) -> Result<RecordedReply, DurableBodyError> {
+        match row.state {
+            DurableStepState::Succeeded => Ok(RecordedReply::Replied),
+            DurableStepState::Failed => decode_record(row.step_seq, &self.replayed_record(row)?),
+            other @ (DurableStepState::Pending
+            | DurableStepState::Ready
+            | DurableStepState::Started
+            | DurableStepState::Skipped
+            | DurableStepState::Cancelled
+            | DurableStepState::Released) => Err(DurableBodyError::Quarantine(
+                QuarantineDetail::record_unreadable(
+                    UnreadableRecord::RecordedCall,
+                    &format!("reply step {} is in state {other:?}", row.step_seq),
+                ),
+            )),
+        }
     }
 
     /// The run that sent a signal by a recorded call, located; `None` for a caller's signal.

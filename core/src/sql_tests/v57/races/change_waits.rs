@@ -35,10 +35,11 @@ use crate::workflow_engine::lifecycle::{
 use crate::workflow_engine::port_tests::support::GraphTestHarness;
 use crate::workflow_engine::signals::{lock_runs_in_key_order_in, RunLockMode};
 
-/// The body of a wait's registration in the waiter's frontier: lock S of the
-/// watched run, the fact read against the token, and the waiter row when
+/// The body of a wait's registration in the waiter's frontier: lock S of a
+/// watched workflow run (the fact read locks a watched task run's entry
+/// `FOR SHARE`), the fact read against the token, and the waiter row when
 /// nothing changed past the token.
-async fn register_in(
+pub(super) async fn register_in(
     tx: &mut Transaction<'_>,
     watched: WatchedFact,
     token: SeenToken,
@@ -46,15 +47,16 @@ async fn register_in(
     h: &GraphTestHarness,
     deadline: WorkDeadline,
 ) -> MemberFactRead {
-    let target = watched.target_id();
-    lock_runs_in_key_order_in(
-        tx,
-        StatementLog::Off,
-        &[(target, RunLockMode::Shared)],
-        deadline,
-    )
-    .await
-    .expect("lock S of the watched run");
+    if let Some(run) = watched.workflow_run() {
+        lock_runs_in_key_order_in(
+            tx,
+            StatementLog::Off,
+            &[(run.workflow_run_id, RunLockMode::Shared)],
+            deadline,
+        )
+        .await
+        .expect("lock S of the watched run");
+    }
     let read = read_change_fact_in_tx(tx, StatementLog::Off, watched, token, deadline)
         .await
         .expect("the fact read");
@@ -73,7 +75,7 @@ async fn register_in(
 }
 
 /// A registration in its own transaction, as a frontier commits it.
-async fn register(
+pub(super) async fn register(
     h: &GraphTestHarness,
     watched: WatchedFact,
     token: SeenToken,
@@ -92,7 +94,7 @@ async fn register(
     read
 }
 
-fn command(
+pub(super) fn command(
     h: &GraphTestHarness,
     run: Uuid,
     action: WorkflowRunCommandAction,
@@ -106,7 +108,7 @@ fn command(
     }
 }
 
-fn watched(h: &GraphTestHarness, run: Uuid, fact: WorkflowRunFact) -> WatchedFact {
+pub(super) fn watched(h: &GraphTestHarness, run: Uuid, fact: WorkflowRunFact) -> WatchedFact {
     WatchedFact::WorkflowRun {
         run: at(h, run),
         fact,
@@ -114,7 +116,11 @@ fn watched(h: &GraphTestHarness, run: Uuid, fact: WorkflowRunFact) -> WatchedFac
 }
 
 /// Counts of one target: waiter rows, change notices of `fact_kind`.
-async fn waiters_and_notices(h: &GraphTestHarness, target: Uuid, fact_kind: i16) -> (i64, i64) {
+pub(super) async fn waiters_and_notices(
+    h: &GraphTestHarness,
+    target: Uuid,
+    fact_kind: i16,
+) -> (i64, i64) {
     let observer = h.db.connect().await;
     let params: [&(dyn ToSql + Sync); 2] = [&target, &fact_kind];
     let waiters = count(
@@ -133,7 +139,11 @@ async fn waiters_and_notices(h: &GraphTestHarness, target: Uuid, fact_kind: i16)
 }
 
 /// Runs one change-waiter pass and counts the items it gave `waiter`.
-async fn pass_delivers(h: &GraphTestHarness, waiter: Uuid, fact_kind: i16) -> (usize, i64) {
+pub(super) async fn pass_delivers(
+    h: &GraphTestHarness,
+    waiter: Uuid,
+    fact_kind: i16,
+) -> (usize, i64) {
     let report = run_change_waiter_pass(&h.pool, StatementLog::Off)
         .await
         .expect("the pass");
@@ -149,13 +159,15 @@ async fn pass_delivers(h: &GraphTestHarness, waiter: Uuid, fact_kind: i16) -> (u
 }
 
 /// Holds a registration of `watched` on `token`, runs `change` while it
-/// waits for the registration's lock S, and commits the registration.
-async fn registration_first<F, T>(
+/// waits for the registration's lock of kind `held` (lock S of a workflow
+/// run, the entry row of a task run), and commits the registration.
+pub(super) async fn registration_first<F, T>(
     h: &GraphTestHarness,
     watched: WatchedFact,
     token: SeenToken,
     waiter: Uuid,
     change: F,
+    held: LockWait,
 ) -> T
 where
     F: std::future::Future<Output = T>,
@@ -173,7 +185,7 @@ where
     let read = register_in(&mut tx, watched, token, waiter, h, deadline).await;
     assert!(matches!(read, MemberFactRead::Unchanged(_)), "got {read:?}");
     let (changed, ()) = tokio::join!(change, async {
-        let _change_waits = wait_until_blocked_by(&observer, registrar, LockWait::Advisory).await;
+        let _change_waits = wait_until_blocked_by(&observer, registrar, held).await;
         tx.commit(deadline).await.expect("commit the registration");
     });
     changed
@@ -192,6 +204,7 @@ async fn a_pause_that_waits_for_a_state_wait_registration_writes_the_notice_and_
         SeenToken::State(WorkflowRunState::Active),
         waiter,
         run_workflow_run_command(&h.pool, StatementLog::Off, None, &pause),
+        LockWait::Advisory,
     )
     .await;
     assert!(
@@ -251,7 +264,9 @@ async fn a_state_wait_registration_that_waits_for_a_resume_answers_the_change_an
     h.teardown().await;
 }
 
-async fn end_in(h: &GraphTestHarness, holder: &Holder, run: Uuid) {
+/// Runs the run end function of `run` (completed) in `holder`'s open
+/// transaction.
+pub(super) async fn end_in(h: &GraphTestHarness, holder: &Holder, run: Uuid) {
     let class = h.workflow_class_id;
     let params: [&(dyn ToSql + Sync); 2] = [&run, &class];
     let status: String = holder
@@ -280,6 +295,7 @@ async fn a_run_end_that_waits_for_an_end_wait_registration_writes_the_notice_and
         SeenToken::NotSeenYet,
         waiter,
         end_in(&h, &ender, target),
+        LockWait::Advisory,
     )
     .await;
     ender.commit().await;

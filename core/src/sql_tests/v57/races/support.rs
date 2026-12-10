@@ -12,6 +12,7 @@
 
 use std::time::Duration;
 
+use tokio::sync::oneshot;
 use tokio_postgres::Client;
 use uuid::Uuid;
 
@@ -178,4 +179,30 @@ pub(super) async fn accept_answers(observer: &Client, run: Uuid) -> Vec<i16> {
         .iter()
         .map(|row| row.get(0))
         .collect()
+}
+
+/// The point in the code of a wake-up where the test takes its locks: after
+/// the wake-up's first phase (which takes lock X of the run) and before the
+/// next frontier of the code.
+pub(super) struct HandOff {
+    ready: oneshot::Sender<()>,
+    go: oneshot::Receiver<()>,
+}
+
+impl HandOff {
+    /// Tells the test that the code is at the hand-off and waits for its go.
+    pub(super) async fn meet(self) {
+        self.ready
+            .send(())
+            .expect("the test waits for the hand-off");
+        self.go.await.expect("the test lets the code go on");
+    }
+}
+
+/// A [`HandOff`] for the code, with the test's ends: the receiver that the
+/// code's arrival completes, and the sender of the go.
+pub(super) fn hand_off() -> (HandOff, oneshot::Receiver<()>, oneshot::Sender<()>) {
+    let (ready, ready_seen) = oneshot::channel();
+    let (go_sent, go) = oneshot::channel();
+    (HandOff { ready, go }, ready_seen, go_sent)
 }

@@ -30,6 +30,8 @@ pub mod probation;
 pub(crate) mod reconnect_flush;
 pub mod recovery;
 pub mod relay;
+#[cfg(test)]
+mod repeat_fault_tests;
 pub mod retry;
 pub mod run_end;
 pub mod runner_beats;

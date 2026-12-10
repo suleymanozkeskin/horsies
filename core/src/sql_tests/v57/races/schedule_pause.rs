@@ -124,6 +124,10 @@ async fn a_pause_that_waits_for_a_held_fire_applies_after_it_and_the_schedule_na
         "the pause comes after the fire"
     );
     assert_eq!(record.fire_count, 1);
+    assert_eq!(
+        record.skipped_since_fire, 0,
+        "the fire that held the row skipped nothing"
+    );
     let runs = count(
         &observer,
         "SELECT count(*) FROM horsies_task_runs WHERE schedule_name_id = $1",

@@ -1,7 +1,7 @@
 //! Races of the workflow run commands: a repeat of one command id, a
 //! recorded cancel from a durable function against an operator pause of the
 //! same run in both orders, and a version move against the begin of a
-//! wake-up claimed before it.
+//! wake-up claimed before it and against a frontier of a running wake-up.
 
 #![deny(
     clippy::too_many_lines,
@@ -18,7 +18,7 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use super::harness::{count, wait_until_blocked_by, Holder, LockWait};
-use super::support::{at, checkout_statement, durable, pid_in};
+use super::support::{at, checkout_statement, durable, hand_off, pid_in, HandOff};
 use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest, SkippedWorkflowRunIds};
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::registries::WaitTarget;
@@ -26,13 +26,18 @@ use crate::catalog::{EndingTaskPolicy, WorkflowRunState};
 use crate::core::history::identity::uuid7::mint_workflow_id;
 use crate::db::IsolationLevel;
 use crate::workflow_engine::durable::recorded_calls::RecordedWorkflowCommand;
-use crate::workflow_engine::durable::{DurableBodyResult, DurableTurnOutcome};
+use crate::workflow_engine::durable::{
+    run_durable_wake_up, DurableBodyError, DurableBodyResult, DurableContext, DurableRunOptions,
+    DurableTurnOutcome,
+};
 use crate::workflow_engine::lifecycle::{
     run_command_locked_in_tx, run_workflow_run_command, CommandAnswer, CommandError, CommandIssuer,
     CommandOutcome, CommandRefusal, WorkflowRunCommand, WorkflowRunCommandAction,
 };
 use crate::workflow_engine::port_tests::support::{GraphTestHarness, HarnessConfig};
-use crate::workflow_engine::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
+use crate::workflow_engine::wake_up::{
+    begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest, BegunWakeUp,
+};
 
 /// The durable function that commands [`PEER`] runs.
 const BOSS: &str = "dur.boss";
@@ -343,5 +348,109 @@ async fn a_begin_that_waits_for_a_version_move_releases_the_wake_up_to_the_new_v
         matches!(begun, BeginWakeUpOutcome::Begun(_)),
         "a worker of version 3 begins it: {begun:?}"
     );
+    h.teardown().await;
+}
+
+/// The code of the moved run in its running wake-up: the hand-off, two
+/// recorded values, each its own frontier, then a yield.
+async fn records_twice(
+    ctx: &mut DurableContext,
+    hand_off: HandOff,
+) -> Result<DurableBodyResult, DurableBodyError> {
+    hand_off.meet().await;
+    let _one = ctx.record("one", || b"1".to_vec()).await?;
+    let _two = ctx.record("two", || b"2".to_vec()).await?;
+    Ok(DurableBodyResult::Yield)
+}
+
+/// Claims and begins the one due wake-up of a run of version 2.
+async fn begun_on_version_2(h: &GraphTestHarness) -> BegunWakeUp {
+    let claimed = claim_on_version(h, 2).await;
+    match begin_wake_up(&h.pool, StatementLog::Off, &begin_request(h, claimed, 2))
+        .await
+        .expect("the begin")
+    {
+        BeginWakeUpOutcome::Begun(begun) => begun,
+        other @ (BeginWakeUpOutcome::AlreadyBegun(_)
+        | BeginWakeUpOutcome::EndedOwedE2 { .. }
+        | BeginWakeUpOutcome::StoppedNoWakeUp { .. }
+        | BeginWakeUpOutcome::QuarantinedAtCrashLimit { .. }
+        | BeginWakeUpOutcome::ReleasedToVersionRoute { .. }
+        | BeginWakeUpOutcome::LostClaim
+        | BeginWakeUpOutcome::RunAbsent
+        | BeginWakeUpOutcome::Defect) => panic!("expected a begun wake-up, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_version_move_that_waits_for_a_frontier_of_a_running_wake_up_is_recorded_and_the_wake_up_runs_on(
+) {
+    let h = fixture().await;
+    let run = h.start_graph(MOVED, 2, b"{}").await;
+    let observer = h.db.connect().await;
+    let begun = begun_on_version_2(&h).await;
+    let gate = Holder::connect(h.db.url()).await;
+    let (hand_off, ready, go) = hand_off();
+    let move_to_3 = operator_command(
+        &h,
+        run,
+        WorkflowRunCommandAction::MoveToVersion { version: 3 },
+    );
+    let options = DurableRunOptions::default();
+    let (turn, moved) = tokio::join!(
+        run_durable_wake_up(
+            Arc::clone(&h.pool),
+            StatementLog::Off,
+            &begun,
+            &options,
+            |ctx| { Box::pin(records_twice(ctx, hand_off)) }
+        ),
+        async {
+            ready.await.expect("the code reached its first frontier");
+            gate.begin().await;
+            gate.lock_run_exclusive(run).await;
+            go.send(()).expect("the code waits");
+            let frontier = wait_until_blocked_by(&observer, gate.pid(), LockWait::Advisory).await;
+            let (moved, ()) = tokio::join!(
+                run_workflow_run_command(&h.pool, StatementLog::Off, None, &move_to_3),
+                async {
+                    let _move_waits_for_the_run_row =
+                        wait_until_blocked_by(&observer, frontier, LockWait::Row).await;
+                    gate.rollback().await;
+                }
+            );
+            moved
+        }
+    );
+    assert!(
+        matches!(
+            moved,
+            Ok(CommandAnswer::VersionMoveRecorded { version: 3, .. })
+        ),
+        "got {moved:?}"
+    );
+    let turn = turn.expect("the wake-up");
+    assert!(
+        matches!(turn.outcome, DurableTurnOutcome::Yield { .. }),
+        "the frontier after the move commits too: {:?}",
+        turn.outcome
+    );
+    let steps = count(
+        &observer,
+        "SELECT count(*) FROM horsies_workflow_run_steps WHERE workflow_run_id = $1",
+        &[&run],
+    )
+    .await;
+    assert_eq!(steps, 2, "both frontiers of the running wake-up committed");
+    let record = h.read_run(run, None).await.run;
+    assert_eq!(record.pending_version_id, Some(version_id(&h, 3)));
+    let move_items = count(
+        &observer,
+        "SELECT count(*) FROM horsies_workflow_run_inbox \
+         WHERE workflow_run_id = $1 AND kind = 4 AND command = 6",
+        &[&run],
+    )
+    .await;
+    assert_eq!(move_items, 1);
     h.teardown().await;
 }

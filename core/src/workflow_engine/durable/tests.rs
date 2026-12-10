@@ -1672,6 +1672,80 @@ async fn a_database_step_commits_its_sql_and_sends_once_rolls_both_back_on_a_dec
     );
 }
 
+/// The longest time a wake-up with no time left may take: far below the
+/// body's sleep, which runs with no statement time limit when it begins.
+const NO_TIME_LEFT_TURN_BOUND: Duration = Duration::from_secs(1);
+
+#[tokio::test]
+async fn a_database_step_with_no_time_left_never_begins_its_body_and_the_wake_up_stops_at_its_limit(
+) {
+    let fx = DurableFixture::new().await;
+    let target = DatabaseStepTarget {
+        pool: Arc::clone(&fx.pool),
+        app_database: AppDatabaseName::parse("main_db").unwrap(),
+    };
+    let run = fx.start_parent(b"{}").await;
+    let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let body_runs = Arc::new(AtomicUsize::new(0));
+    let runs = Arc::clone(&body_runs);
+    let no_time_left = DurableRunOptions {
+        wake_up_time_limit: Duration::ZERO,
+        ..DurableRunOptions::default()
+    };
+    let started = std::time::Instant::now();
+    let report = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &begun,
+        &no_time_left,
+        move |ctx| {
+            Box::pin(async move {
+                let _ = ctx
+                    .database_step(
+                        &target,
+                        "work.db",
+                        b"\"late\"".to_vec(),
+                        DatabaseStepConfig::default(),
+                        &[],
+                        move |mut db_tx| {
+                            Box::pin(async move {
+                                runs.fetch_add(1, Ordering::SeqCst);
+                                db_tx
+                                    .execute_sql("sleep", "SELECT pg_sleep(1.5)", &[], &[])
+                                    .await?;
+                                Ok(b"\"slept\"".to_vec())
+                            })
+                        },
+                    )
+                    .await?;
+                Ok(DurableBodyResult::Completed(b"ok".to_vec()))
+            })
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        started.elapsed() < NO_TIME_LEFT_TURN_BOUND,
+        "a step with no time left must not run with no statement limit"
+    );
+    assert!(matches!(
+        report.outcome,
+        DurableTurnOutcome::WakeUpTimeLimit { .. }
+    ));
+    assert_eq!(body_runs.load(Ordering::SeqCst), 0, "the body never begins");
+    let steps: i64 = fx
+        .db
+        .client()
+        .query_one(
+            "SELECT count(*) FROM horsies_workflow_run_steps WHERE workflow_run_id = $1",
+            &[&run],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(steps, 0, "no step row");
+}
+
 #[tokio::test]
 async fn durable_stop_steps_cancels_step_1_while_step_2_completes() {
     let fx = DurableFixture::new().await;

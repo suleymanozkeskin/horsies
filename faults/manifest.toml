@@ -2915,6 +2915,17 @@ kind = "LINK"
 note = "Wire faults at the relay's apply of a held workflow start (lost commit reply, cut before COMMIT, silent peer at COMMIT): the next pass starts the run once and the call answer names it"
 
 [[entry]]
+cell = "workflow-start-once/lost-reply"
+guarantee = "workflow-start-once"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact worker::repeat_fault_tests::a_start_whose_commit_reply_is_lost_answers_outcome_unknown_and_its_repeat_from_the_text_returns_the_first_run"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "A start whose commit reply is lost on the wire answers OutcomeUnknown; the repeat of its parsed text returns Repaired with the first call committed and the first start's run, and writes no second run"
+
+[[entry]]
 cell = "workflow-start-once/after-retention"
 guarantee = "workflow-start-once"
 client = "core"
@@ -2986,6 +2997,28 @@ cargo_target = "lib"
 requires = ["postgres-createdb"]
 kind = "LINK"
 note = "Wire faults at the begin of a wake-up: a committed begin is found again (AlreadyBegun), a rolled-back one begins once; the body runs once and one wake-up record is written"
+
+[[entry]]
+cell = "node-advance-once/wire-faults"
+guarantee = "node-advance-once"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact worker::wake_up_fault_tests::a_lost_reply_a_cut_and_a_silent_peer_at_a_reply_frontier_leave_one_reply_that_every_read_answers"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "Wire faults at the commit of a durable function's reply to a signal (lost commit reply, cut before COMMIT, silent peer at COMMIT): the same wake-up again replays or writes the reply, one reply row, and two reads of the caller's wait answer the reply"
+
+[[entry]]
+cell = "node-advance-once/lost-reply"
+guarantee = "node-advance-once"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact worker::repeat_fault_tests::a_signal_whose_commit_reply_is_lost_answers_outcome_unknown_and_its_repeat_returns_the_first_answer"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "A signal whose commit reply is lost on the wire answers OutcomeUnknown; its repeat with the same request id answers the first send's signal and writes no second signal row"
 
 [[entry]]
 cell = "node-advance-once/logic"
@@ -3183,6 +3216,17 @@ runner = "pytest"
 id = "crossclient/parity/test_parity.py::test_the_candidate_leaves_what_the_python_client_leaves[typescript-bun-workflow_pause_resume_cancel]"
 requires = ["postgres-createdb", "native-addon"]
 kind = "LINK"
+
+[[entry]]
+cell = "pause-resume/lost-reply"
+guarantee = "pause-resume"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact worker::repeat_fault_tests::a_run_command_whose_commit_reply_is_lost_answers_outcome_unknown_and_its_repeat_answers_already_applied"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "A pause and a resume whose commit replies are lost on the wire answer OutcomeUnknown; each repeat with the same command id answers AlreadyApplied, and each command id has one command row"
 
 # === workflow-cancel ===
 

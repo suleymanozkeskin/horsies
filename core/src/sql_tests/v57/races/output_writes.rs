@@ -1,0 +1,217 @@
+//! Races of a live output write of a running attempt against the end of the
+//! attempt and against a stop request. The write locks the attempt's entry
+//! `FOR KEY SHARE` in the statement that inserts its chunk:
+//!
+//! - an end deletes the entry, so it waits for a write in flight, and a write
+//!   that waits for an end in flight finds no entry and writes nothing: a
+//!   reader that sees the end sees every chunk;
+//! - a stop request changes no key column of the entry, so it does not wait
+//!   for a write in flight, and the body may still write after it.
+//!
+//! A session's uncommitted chunk row of the same key stands in as the gate
+//! that holds the write after its entry lock.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use tokio_postgres::Client;
+use uuid::Uuid;
+
+use super::harness::{finishes_without_waiting, wait_until_blocked_by, Holder, LockWait};
+use super::support::{checkout_statement, pid_in};
+use super::task_support::{entry_state, plain_item, sent, take_entry};
+use crate::broker::core_rows::{checkout_batch, StatementLog};
+use crate::broker::output_chunks::{
+    append_output_chunk, read_output_chunks, AppendOutputChunkRequest, AppendOutputOutcome,
+    ReadOutputChunksRequest, ReadOutputOutcome,
+};
+use crate::broker::task_run_cancel::test_cancels::cancel_of;
+use crate::broker::task_run_cancel::{
+    cancel_task_run, CancelScope, CancelTaskRunCause, CancelTaskRunOutcome,
+};
+use crate::broker::terminalization::{
+    end_task_run, end_task_run_batch_in_tx, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome,
+};
+use crate::core::lifecycle::AttemptFence;
+use crate::db::IsolationLevel;
+use crate::test_support::task_send_fixture::TaskSendFixture;
+
+/// A begun first attempt of a new plain task run.
+async fn begun_attempt(fx: &TaskSendFixture, observer: &Client) -> AttemptFence {
+    let (task_run, _limit) = sent(fx, &plain_item(fx, "output")).await;
+    take_entry(fx, observer, task_run, 3).await
+}
+
+/// Writes chunk `seq` of the attempt of `fence`.
+async fn write(fx: &TaskSendFixture, fence: AttemptFence, seq: i32) -> AppendOutputOutcome {
+    let request = AppendOutputChunkRequest {
+        fence,
+        retention_class_id: fx.period_14d_class,
+        seq,
+        data: seq.to_string().into_bytes(),
+        codec_root: None,
+    };
+    append_output_chunk(&fx.core, StatementLog::Off, &request, None)
+        .await
+        .expect("the write")
+}
+
+/// The chunk numbers after `after` of the first attempt of `task_run`, and
+/// whether the attempt has ended, in one snapshot.
+async fn read_after(fx: &TaskSendFixture, task_run: Uuid, after: i32) -> (Vec<i32>, bool) {
+    let request = ReadOutputChunksRequest::new(task_run, fx.period_14d_class, 1, after);
+    match read_output_chunks(&fx.core, StatementLog::Off, &request, None)
+        .await
+        .expect("the read")
+    {
+        ReadOutputOutcome::Chunks {
+            chunks,
+            attempt_ended,
+            ..
+        } => (
+            chunks.iter().map(|chunk| chunk.seq).collect(),
+            attempt_ended,
+        ),
+        other @ ReadOutputOutcome::MissingLeaf { .. } => panic!("got {other:?}"),
+    }
+}
+
+/// A session that holds an uncommitted chunk row of key `seq` of the first
+/// attempt of `task_run`: a write of that chunk waits for it after it locked
+/// the entry.
+async fn gate_on_chunk(fx: &TaskSendFixture, task_run: Uuid, seq: i32) -> Holder {
+    let gate = Holder::connect(fx.pool.url()).await;
+    gate.begin().await;
+    let bytes_through = i64::from(seq);
+    let written = gate
+        .execute(
+            "INSERT INTO horsies_task_run_output \
+             (task_run_id, written_at, bytes_through, seq, attempt, retention_class_id, kind, data) \
+             VALUES ($1, horsies_now(), $2, $3, 1, $4, 1, '\\x30')",
+            &[&task_run, &bytes_through, &seq, &fx.period_14d_class],
+        )
+        .await;
+    assert_eq!(written, 1);
+    gate
+}
+
+fn appended(outcome: &AppendOutputOutcome, seq: i32) -> bool {
+    matches!(outcome, AppendOutputOutcome::Appended { seq: written, .. } if *written == seq)
+}
+
+#[tokio::test]
+async fn an_end_that_waits_for_a_write_in_flight_ends_after_it_and_a_reader_of_the_end_sees_every_chunk(
+) {
+    let fx = TaskSendFixture::new().await;
+    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let fence = begun_attempt(&fx, &observer).await;
+    let task_run = fence.task_run_id;
+    assert!(appended(&write(&fx, fence, 1).await, 1));
+    let gate = gate_on_chunk(&fx, task_run, 2).await;
+    let end = EndTaskRunItem::worker_completed(fence, fx.period_14d_class, Some(b"{}".to_vec()));
+    let (second, (during, ended)) = tokio::join!(write(&fx, fence, 2), async {
+        let writer = wait_until_blocked_by(&observer, gate.pid(), LockWait::Row).await;
+        let during = read_after(&fx, task_run, 0).await;
+        let (ended, ()) = tokio::join!(
+            end_task_run(
+                &fx.core,
+                StatementLog::Off,
+                None,
+                &end,
+                EndBatchOptions::default(),
+                None
+            ),
+            async {
+                let _end_waits = wait_until_blocked_by(&observer, writer, LockWait::Row).await;
+                gate.rollback().await;
+            }
+        );
+        (during, ended)
+    });
+    assert_eq!(
+        during,
+        (vec![1], false),
+        "no part of the open write is seen"
+    );
+    assert!(appended(&second, 2), "got {second:?}");
+    assert!(
+        matches!(ended, Ok(EndTaskRunItemOutcome::Applied { .. })),
+        "got {ended:?}"
+    );
+    assert_eq!(read_after(&fx, task_run, 2).await, (vec![], true));
+    assert_eq!(read_after(&fx, task_run, 0).await, (vec![1, 2], true));
+}
+
+#[tokio::test]
+async fn a_write_that_waits_for_an_end_in_flight_finds_no_running_attempt_and_writes_nothing() {
+    let fx = TaskSendFixture::new().await;
+    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let fence = begun_attempt(&fx, &observer).await;
+    let end = EndTaskRunItem::worker_completed(fence, fx.period_14d_class, Some(b"{}".to_vec()));
+    let deadline = fx.core.caller_work_deadline();
+    let mut conn = checkout_batch(&fx.core, checkout_statement(), deadline)
+        .await
+        .expect("a connection");
+    let mut tx = conn
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .expect("begin");
+    let ender = pid_in(&mut tx, deadline).await;
+    let _written = end_task_run_batch_in_tx(
+        &mut tx,
+        StatementLog::Off,
+        None,
+        std::slice::from_ref(&end),
+        EndBatchOptions::default(),
+        deadline,
+    )
+    .await
+    .expect("the end");
+    let (late, ()) = tokio::join!(write(&fx, fence, 1), async {
+        let _write_waits = wait_until_blocked_by(&observer, ender, LockWait::Row).await;
+        tx.commit(deadline).await.expect("commit the end");
+    });
+    assert_eq!(late, AppendOutputOutcome::AttemptNotRunning);
+    assert_eq!(read_after(&fx, fence.task_run_id, 0).await, (vec![], true));
+}
+
+#[tokio::test]
+async fn a_stop_request_does_not_wait_for_a_write_in_flight_and_the_body_writes_after_it() {
+    let fx = TaskSendFixture::new().await;
+    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let fence = begun_attempt(&fx, &observer).await;
+    let task_run = fence.task_run_id;
+    let gate = gate_on_chunk(&fx, task_run, 1).await;
+    let stop = cancel_of(
+        task_run,
+        Some(fx.period_14d_class),
+        CancelTaskRunCause::Operator,
+        CancelScope::StopIfRunning,
+    );
+    let (first, stopped) = tokio::join!(write(&fx, fence, 1), async {
+        let _writer = wait_until_blocked_by(&observer, gate.pid(), LockWait::Row).await;
+        let stopped = finishes_without_waiting(
+            "the stop request",
+            cancel_task_run(&fx.core, StatementLog::Off, &stop, None),
+        )
+        .await;
+        gate.rollback().await;
+        stopped
+    });
+    assert!(
+        matches!(stopped, Ok(CancelTaskRunOutcome::CancelRequested { .. })),
+        "got {stopped:?}"
+    );
+    assert!(appended(&first, 1), "got {first:?}");
+    assert_eq!(entry_state(&observer, task_run).await, Some(5));
+    assert!(
+        appended(&write(&fx, fence, 2).await, 2),
+        "a body that a stop request reached may still write"
+    );
+}

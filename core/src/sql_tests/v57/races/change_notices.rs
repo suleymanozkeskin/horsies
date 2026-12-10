@@ -1,0 +1,357 @@
+//! Races of the change notice with the paths around it: the end of a task
+//! run (by its worker's end and by the deadline pass) against an end wait's
+//! registration on its entry, the change-waiter pass against the end of its
+//! waiter in both orders, and the pass against a new registration and a
+//! second change of the same fact.
+//!
+//! A task run's end writes its notice in a statement after its entry delete,
+//! so a waiter row that commits while the end waits for the entry is seen. A
+//! pass deletes a notice only when no waiter row of its fact is left.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::time::{Duration, Instant};
+
+use uuid::Uuid;
+
+use super::change_waits::{
+    command, end_in, pass_delivers, register, registration_first, waiters_and_notices, watched,
+};
+use super::harness::{
+    count, finishes_without_waiting, wait_until_blocked_by, Holder, LockWait, BLOCKED_POLL_INTERVAL,
+};
+use super::support::{signals_fixture, DURABLE};
+use crate::broker::core_rows::StatementLog;
+use crate::broker::enqueue_task::{send_task, SendItemOutcome, SendMode};
+use crate::broker::expiry_and_orphans::run_deadline_pass;
+use crate::catalog::WorkflowRunState;
+use crate::core::history::enqueue::{
+    prepare_task_send, PrepareSendConfig, TaskSendDeadline, TaskSendItem,
+};
+use crate::core::task::DeadlineScope;
+use crate::workflow_engine::change_waiters::{
+    run_change_waiter_pass, MemberFactRead, SeenToken, TaskRunFact, TaskRunLocation, WatchedFact,
+    WorkflowRunFact,
+};
+use crate::workflow_engine::lifecycle::{
+    run_workflow_run_command, CommandAnswer, WorkflowRunCommandAction,
+};
+use crate::workflow_engine::port_tests::support::{GraphTestHarness, TaskHandlerOutcome};
+
+/// The task of the task run targets.
+const TASK: &str = "t.echo";
+
+/// The deadline of a task run whose deadline pass races: just after its due
+/// time, so the pass finds it expired at once.
+const SHORT_DEADLINE: Duration = Duration::from_millis(1);
+
+/// The longest time a test waits for the database clock to pass a deadline.
+const DEADLINE_WAIT_LIMIT: Duration = Duration::from_secs(5);
+
+/// The deadline pass batch of these races.
+const DEADLINE_PASS_BATCH: i32 = 16;
+
+/// The fact kind of an end (`fact_kind` 1) and of a state (`fact_kind` 2).
+const END_FACT: i16 = 1;
+const STATE_FACT: i16 = 2;
+
+/// Sends one task run of [`TASK`] with `deadline`; returns its location.
+async fn sent_task(h: &GraphTestHarness, deadline: Option<TaskSendDeadline>) -> TaskRunLocation {
+    let mut item = TaskSendItem::new(TASK, h.task_class_id, b"\"x\"".to_vec());
+    item.deadline = deadline;
+    let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("a valid send");
+    let answer = send_task(&h.pool, StatementLog::Off, None, &prepared, SendMode::Fresh)
+        .await
+        .expect("the send");
+    match answer.item {
+        SendItemOutcome::Sent { task_run_id, .. } => TaskRunLocation {
+            task_run_id,
+            retention_class_id: h.task_class_id,
+        },
+        other @ SendItemOutcome::Replayed { .. } => {
+            panic!("expected a new task run, got {other:?}")
+        }
+    }
+}
+
+const fn task_end(run: TaskRunLocation) -> WatchedFact {
+    WatchedFact::TaskRun {
+        run,
+        fact: TaskRunFact::End,
+    }
+}
+
+/// The error code of the end of `task_run`.
+async fn end_code(h: &GraphTestHarness, task_run: Uuid) -> Option<String> {
+    let observer = h.db.connect().await;
+    observer
+        .query_one(
+            "SELECT c.code FROM horsies_task_run_ends e \
+             LEFT JOIN horsies_error_codes c ON c.error_code_id = e.error_code_id \
+             WHERE e.task_run_id = $1",
+            &[&task_run],
+        )
+        .await
+        .expect("read the end")
+        .get(0)
+}
+
+/// Waits until the database clock passes the deadline of `task_run`'s entry.
+async fn until_deadline_passed(h: &GraphTestHarness, task_run: Uuid) {
+    let observer = h.db.connect().await;
+    let started = Instant::now();
+    loop {
+        let passed: bool = observer
+            .query_one(
+                "SELECT deadline <= now() FROM horsies_attempt_queue WHERE task_run_id = $1",
+                &[&task_run],
+            )
+            .await
+            .expect("read the entry's deadline")
+            .get(0);
+        if passed {
+            return;
+        }
+        assert!(
+            started.elapsed() < DEADLINE_WAIT_LIMIT,
+            "the deadline of {task_run} did not pass within {DEADLINE_WAIT_LIMIT:?}"
+        );
+        tokio::time::sleep(BLOCKED_POLL_INTERVAL).await;
+    }
+}
+
+#[tokio::test]
+async fn a_task_run_end_that_waits_for_an_end_wait_registration_writes_the_notice_and_the_pass_wakes_the_waiter(
+) {
+    let h = signals_fixture().await;
+    let waiter = h.start_graph(DURABLE, 1, b"{}").await;
+    let target = sent_task(&h, None).await;
+    let running = h.claim_and_begin_one_task().await.expect("the task runs");
+    assert_eq!(running.claimed.task_run_id, target.task_run_id);
+    let finished = TaskHandlerOutcome::Completed(b"1".to_vec());
+    registration_first(
+        &h,
+        task_end(target),
+        SeenToken::NotSeenYet,
+        waiter,
+        h.finish_running_attempt(&running, finished, None),
+        LockWait::Row,
+    )
+    .await;
+    assert_eq!(end_code(&h, target.task_run_id).await, None, "completed");
+    assert_eq!(
+        waiters_and_notices(&h, target.task_run_id, END_FACT).await,
+        (1, 1),
+        "the end's notice statement saw the waiter row that committed during its wait"
+    );
+    assert_eq!(pass_delivers(&h, waiter, END_FACT).await, (1, 1));
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_deadline_pass_that_waits_for_an_end_wait_registration_writes_the_notice_and_the_pass_wakes_the_waiter(
+) {
+    let h = signals_fixture().await;
+    let waiter = h.start_graph(DURABLE, 1, b"{}").await;
+    let deadline = TaskSendDeadline::AfterDue {
+        duration: SHORT_DEADLINE,
+        scope: DeadlineScope::BeforeFirstAttempt,
+    };
+    let target = sent_task(&h, Some(deadline)).await;
+    until_deadline_passed(&h, target.task_run_id).await;
+    let report = registration_first(
+        &h,
+        task_end(target),
+        SeenToken::NotSeenYet,
+        waiter,
+        run_deadline_pass(&h.pool, StatementLog::Off, DEADLINE_PASS_BATCH),
+        LockWait::Row,
+    )
+    .await
+    .expect("the deadline pass");
+    assert_eq!(report.expired_before_attempt, 1);
+    assert_eq!(
+        end_code(&h, target.task_run_id).await.as_deref(),
+        Some("DEADLINE_PASSED_BEFORE_ATTEMPT")
+    );
+    assert_eq!(
+        waiters_and_notices(&h, target.task_run_id, END_FACT).await,
+        (1, 1)
+    );
+    assert_eq!(pass_delivers(&h, waiter, END_FACT).await, (1, 1));
+    h.teardown().await;
+}
+
+/// A waiter with one waiter row on the end of a target run, and the target
+/// ended: one notice owes the waiter an item. Returns (waiter, target).
+async fn waiter_owed_an_end(h: &GraphTestHarness) -> (Uuid, Uuid) {
+    let target = h.start_graph(DURABLE, 1, b"{}").await;
+    let waiter = h.start_graph(DURABLE, 1, b"{}").await;
+    let end = watched(h, target, WorkflowRunFact::End);
+    let read = register(h, end, SeenToken::NotSeenYet, waiter).await;
+    assert!(matches!(read, MemberFactRead::Unchanged(_)), "got {read:?}");
+    let ender = Holder::connect(h.db.url()).await;
+    ender.begin().await;
+    end_in(h, &ender, target).await;
+    ender.commit().await;
+    assert_eq!(waiters_and_notices(h, target, END_FACT).await, (1, 1));
+    (waiter, target)
+}
+
+/// A session that holds the wake-up entry of `run` with a row lock: a pass
+/// that wakes `run` waits for it after its lock S of `run`, its waiter row
+/// delete and its item.
+async fn gate_on_wake_up_entry(h: &GraphTestHarness, run: Uuid) -> Holder {
+    let gate = Holder::connect(h.db.url()).await;
+    gate.begin().await;
+    let held = gate
+        .query(
+            "SELECT 1 FROM horsies_wake_up_queue WHERE workflow_run_id = $1 FOR KEY SHARE",
+            &[&run],
+        )
+        .await;
+    assert_eq!(held.len(), 1, "the run has its wake-up entry");
+    gate
+}
+
+async fn waiter_rows_of(h: &GraphTestHarness, waiter: Uuid) -> i64 {
+    let observer = h.db.connect().await;
+    count(
+        &observer,
+        "SELECT count(*) FROM horsies_run_change_waiters WHERE waiter_run_id = $1",
+        &[&waiter],
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_waiters_end_that_waits_for_a_held_change_waiter_pass_finds_no_waiter_row_of_its_own() {
+    let h = signals_fixture().await;
+    let (waiter, target) = waiter_owed_an_end(&h).await;
+    let observer = h.db.connect().await;
+    let gate = gate_on_wake_up_entry(&h, waiter).await;
+    let ender = Holder::connect(h.db.url()).await;
+    ender.begin().await;
+    let (report, ()) = tokio::join!(run_change_waiter_pass(&h.pool, StatementLog::Off), async {
+        let pass = wait_until_blocked_by(&observer, gate.pid(), LockWait::Row).await;
+        let ((), ()) = tokio::join!(end_in(&h, &ender, waiter), async {
+            let _end_waits = wait_until_blocked_by(&observer, pass, LockWait::Advisory).await;
+            gate.rollback().await;
+        });
+        ender.commit().await;
+    });
+    let report = report.expect("the pass");
+    assert_eq!(
+        (report.waiters_woken, report.notices_deleted),
+        (1, 1),
+        "the pass wrote the item while the waiter was open"
+    );
+    assert_eq!(waiter_rows_of(&h, waiter).await, 0);
+    assert_eq!(waiters_and_notices(&h, target, END_FACT).await, (0, 0));
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_change_waiter_pass_that_waits_for_the_waiters_end_writes_no_item_and_deletes_the_spent_notice(
+) {
+    let h = signals_fixture().await;
+    let (waiter, target) = waiter_owed_an_end(&h).await;
+    let observer = h.db.connect().await;
+    let ender = Holder::connect(h.db.url()).await;
+    ender.begin().await;
+    end_in(&h, &ender, waiter).await;
+    let (report, ()) = tokio::join!(run_change_waiter_pass(&h.pool, StatementLog::Off), async {
+        let _pass_waits = wait_until_blocked_by(&observer, ender.pid(), LockWait::Advisory).await;
+        ender.commit().await;
+    });
+    let report = report.expect("the pass");
+    assert_eq!(
+        (report.waiters_woken, report.notices_deleted),
+        (0, 1),
+        "the waiter's end deleted its own waiter row"
+    );
+    let items = count(
+        &observer,
+        "SELECT count(*) FROM horsies_workflow_run_inbox WHERE workflow_run_id = $1 AND kind = 5",
+        &[&waiter],
+    )
+    .await;
+    assert_eq!(items, 0, "no item for the ended waiter");
+    assert_eq!(waiters_and_notices(&h, target, END_FACT).await, (0, 0));
+    h.teardown().await;
+}
+
+/// The target is paused while `first` waits on its state: one notice owes
+/// `first` an item.
+async fn paused_with_a_waiter(h: &GraphTestHarness, target: Uuid, first: Uuid) {
+    let state = watched(h, target, WorkflowRunFact::State);
+    let read = register(h, state, SeenToken::State(WorkflowRunState::Active), first).await;
+    assert!(matches!(read, MemberFactRead::Unchanged(_)), "got {read:?}");
+    let pause = command(h, target, WorkflowRunCommandAction::Pause);
+    let paused = run_workflow_run_command(&h.pool, StatementLog::Off, None, &pause).await;
+    assert!(
+        matches!(paused, Ok(CommandAnswer::Applied { .. })),
+        "got {paused:?}"
+    );
+    assert_eq!(waiters_and_notices(h, target, STATE_FACT).await, (1, 1));
+}
+
+/// Registers `second` on the state of `target` with the token `paused` and
+/// resumes `target`; neither waits for the held pass.
+async fn register_and_resume(h: &GraphTestHarness, target: Uuid, second: Uuid) {
+    let state = watched(h, target, WorkflowRunFact::State);
+    let paused = SeenToken::State(WorkflowRunState::Paused);
+    let read = finishes_without_waiting(
+        "the second registration",
+        register(h, state, paused, second),
+    )
+    .await;
+    assert!(matches!(read, MemberFactRead::Unchanged(_)), "got {read:?}");
+    let resume = command(h, target, WorkflowRunCommandAction::Resume);
+    let resumed = finishes_without_waiting(
+        "the resume",
+        run_workflow_run_command(&h.pool, StatementLog::Off, None, &resume),
+    )
+    .await;
+    assert!(
+        matches!(resumed, Ok(CommandAnswer::Applied { .. })),
+        "got {resumed:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_pass_beside_a_new_registration_and_a_second_change_keeps_the_notice_and_the_next_pass_wakes_the_new_waiter(
+) {
+    let h = signals_fixture().await;
+    let target = h.start_graph(DURABLE, 1, b"{}").await;
+    let first = h.start_graph(DURABLE, 1, b"{}").await;
+    let second = h.start_graph(DURABLE, 1, b"{}").await;
+    paused_with_a_waiter(&h, target, first).await;
+    let observer = h.db.connect().await;
+    let gate = gate_on_wake_up_entry(&h, first).await;
+    let (report, ()) = tokio::join!(run_change_waiter_pass(&h.pool, StatementLog::Off), async {
+        let _pass = wait_until_blocked_by(&observer, gate.pid(), LockWait::Row).await;
+        register_and_resume(&h, target, second).await;
+        gate.rollback().await;
+    });
+    let report = report.expect("the pass");
+    assert_eq!(
+        (report.waiters_woken, report.notices_deleted),
+        (1, 0),
+        "the notice stays: a waiter row of its fact is left"
+    );
+    assert_eq!(
+        waiters_and_notices(&h, target, STATE_FACT).await,
+        (1, 1),
+        "the resume added no notice beside the kept one"
+    );
+    assert_eq!(pass_delivers(&h, second, STATE_FACT).await, (1, 1));
+    h.teardown().await;
+}

@@ -2,8 +2,9 @@
 //! commit reply, a connection cut before `COMMIT`, and a silent peer at
 //! `COMMIT` (the shared proxy of the task-path fault tests). Each fault meets
 //! one write of the workflow engine: the begin of a wake-up, a frontier
-//! commit of a durable function, the end of a durable function run with its
-//! run hook start, and the relay's apply of a held workflow start. After
+//! commit of a durable function, the reply of a durable function to a
+//! signal, the end of a durable function run with its run hook start, and the
+//! relay's apply of a held workflow start. After
 //! each fault the same call runs again on a healthy connection, and the
 //! write exists exactly once: a committed write is found, a rolled-back one
 //! is made.
@@ -18,6 +19,7 @@
 )]
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use uuid::Uuid;
 
@@ -29,15 +31,27 @@ use crate::broker::outbox::{
 };
 use crate::broker::pools::session_core_pool_for_test_url_with_timeout;
 use crate::broker::registries::{EndHookDeadline, HookTargetSpec, WorkflowForm};
+use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::defaults::RELAY_BATCH;
+use crate::core::history::identity::uuid7::mint_workflow_id;
 use crate::db::{CheckoutClass, CorePool, IsolationLevel, TypedStatement};
 use crate::worker::relay::relay_same_db_commands;
-use crate::workflow_engine::durable::{
-    run_durable_wake_up, DurableBodyResult, DurableContext, DurableRunOptions, DurableTurnOutcome,
+use crate::workflow_engine::durable::recorded_calls::RecordedReply;
+use crate::workflow_engine::durable::waits::{
+    ReceivedSignal, SignalArrival, WaitFirstAnswer, WaitMember, WaitUntil,
 };
+use crate::workflow_engine::durable::{
+    run_durable_wake_up, DurableBodyError, DurableBodyResult, DurableContext, DurableRunOptions,
+    DurableTurnOutcome,
+};
+use crate::workflow_engine::graph_runtime::GraphTimerTarget;
 use crate::workflow_engine::port_tests::support::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
+};
+use crate::workflow_engine::signals::{
+    prepare_signal, send_signal, wait_for_reply, ReplyWaitAnswer, SentSignalRef, SignalDedup,
+    SignalMatchKey, SignalSendRequest, SignalSender,
 };
 use crate::workflow_engine::start::{prepare_workflow_start, WorkflowStartItem};
 use crate::workflow_engine::wake_up::{
@@ -50,6 +64,17 @@ const PLAIN: &str = "dur.fault";
 const HOOKED: &str = "dur.fault_hooked";
 /// The task that the run hook of [`HOOKED`] starts.
 const HOOK_TASK: &str = "t.echo";
+/// A durable function that replies to the signal [`ASK`].
+const REPLIER: &str = "dur.fault_replier";
+/// The signal of [`REPLIER`], and the signals of it that a run buffers.
+const ASK: &str = "ask";
+const ASK_BUFFER: i32 = 4;
+/// The reply of [`REPLIER`].
+const REPLY: &[u8] = b"\"pong\"";
+/// The time bound of a wait of [`REPLIER`] for [`ASK`].
+const ASK_WAIT_BOUND: Duration = Duration::from_secs(3_600);
+/// The bound of a caller's read of a stored reply.
+const REPLY_READ_BOUND: Duration = Duration::from_secs(5);
 
 /// The caller deadline of the proxied pool: a call that meets a silent peer
 /// ends at this bound.
@@ -152,7 +177,8 @@ async fn fixture() -> GraphTestHarness {
     };
     let cfg = HarnessConfig::default()
         .with_workflow(durable(PLAIN))
-        .with_workflow(durable(HOOKED).with_run_hook(hook));
+        .with_workflow(durable(HOOKED).with_run_hook(hook))
+        .with_workflow(durable(REPLIER).with_signal(ASK, ASK_BUFFER));
     GraphTestHarness::new(cfg).await
 }
 
@@ -478,6 +504,138 @@ async fn a_lost_reply_a_cut_and_a_silent_peer_at_the_relay_apply_start_the_held_
             }),
             "{fault:?}"
         );
+    }
+    assert_eq!(p.proxy.fired(), (1, 1, 1));
+    p.pool.close();
+    h.teardown().await;
+}
+
+const REPLIES: &str =
+    "SELECT count(*) FROM horsies_workflow_run_signal_replies WHERE workflow_run_id = $1";
+
+/// A caller's signal [`ASK`] to `run`; returns the reference of its reply.
+async fn asked(h: &GraphTestHarness, run: Uuid) -> SentSignalRef {
+    let receiver = WorkflowRunLocation {
+        workflow_run_id: run,
+        retention_class_id: h.workflow_class_id,
+    };
+    let prepared = prepare_signal(
+        SignalSendRequest {
+            target: receiver,
+            expected_workflow_name: REPLIER.to_owned(),
+            signal_name: ASK.to_owned(),
+            payload: b"1".to_vec(),
+            match_key: SignalMatchKey::NoKey,
+            dedup: SignalDedup::ByRequestId,
+            request_id: mint_workflow_id().expect("a request id"),
+        },
+        SignalSender::Caller,
+    )
+    .expect("a valid signal");
+    let _sent = send_signal(&h.pool, StatementLog::Off, None, None, &prepared)
+        .await
+        .expect("the caller's signal");
+    SentSignalRef {
+        receiver,
+        dedup_digest: prepared.dedup_digest(),
+    }
+}
+
+/// The wait of [`REPLIER`] that takes the caller's [`ASK`].
+async fn takes_the_ask(ctx: &mut DurableContext) -> Result<ReceivedSignal, DurableBodyError> {
+    let ask = WaitMember::Signal(SignalArrival::Declared {
+        name: ASK.to_owned(),
+        match_key: SignalMatchKey::NoKey,
+    });
+    let until = WaitUntil::Bound(GraphTimerTarget::after_duration(ASK_WAIT_BOUND));
+    let answer = ctx.wait_first(&[ask], until).await?;
+    let WaitFirstAnswer::SignalReceived { signal, .. } = answer else {
+        panic!("expected the caller's signal, got {answer:?}");
+    };
+    Ok(signal)
+}
+
+/// Takes the signal, arms `fault` on the proxy for the next commit, which is
+/// the commit of the reply's frontier, and replies.
+fn faults_the_reply(
+    proxy: &Arc<TaskFaultProxy>,
+    fault: WireFault,
+) -> impl for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a> {
+    let proxy = Arc::clone(proxy);
+    move |ctx| {
+        Box::pin(async move {
+            let signal = takes_the_ask(ctx).await?;
+            proxy.arm(fault.rule());
+            let _replied = ctx.reply(&signal, REPLY).await?;
+            Ok(DurableBodyResult::Completed(b"null".to_vec()))
+        })
+    }
+}
+
+/// Takes the signal, replies (a replay reads a stored reply), then completes.
+fn replies_then_completes(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
+    Box::pin(async move {
+        let signal = takes_the_ask(ctx).await?;
+        let replied = ctx.reply(&signal, REPLY).await?;
+        assert_eq!(replied, RecordedReply::Replied);
+        Ok(DurableBodyResult::Completed(b"null".to_vec()))
+    })
+}
+
+/// Two reads of the reply of `sent` answer the one stored reply.
+async fn every_read_answers_the_reply(h: &GraphTestHarness, sent: SentSignalRef) {
+    for _read in 0..2 {
+        let answer = wait_for_reply(&h.pool, StatementLog::Off, None, sent, REPLY_READ_BOUND)
+            .await
+            .expect("the caller's read");
+        assert_eq!(answer, ReplyWaitAnswer::Replied(REPLY.to_vec()));
+    }
+}
+
+#[tokio::test]
+async fn a_lost_reply_a_cut_and_a_silent_peer_at_a_reply_frontier_leave_one_reply_that_every_read_answers(
+) {
+    let h = fixture().await;
+    let p = proxied(&h).await;
+    for fault in WireFault::ALL {
+        let run = h.start_graph(REPLIER, 1, b"{}").await;
+        let sent = asked(&h, run).await;
+        let begun = begin_on_direct_pool(&h, REPLIER).await;
+        p.warm().await;
+        let options = DurableRunOptions::default();
+        let faulted = run_durable_wake_up(
+            Arc::clone(&p.pool),
+            StatementLog::Off,
+            &begun,
+            &options,
+            faults_the_reply(&p.proxy, fault),
+        )
+        .await;
+        assert!(
+            faulted.is_err(),
+            "{fault:?}: the wake-up answered {faulted:?}"
+        );
+        let expected_before = match fault.server_outcome() {
+            ServerOutcome::Committed => 1,
+            ServerOutcome::RolledBack => 0,
+        };
+        assert_eq!(count(&h, REPLIES, run).await, expected_before, "{fault:?}");
+        let again = run_durable_wake_up(
+            Arc::clone(&h.pool),
+            StatementLog::Off,
+            &begun,
+            &options,
+            replies_then_completes,
+        )
+        .await
+        .expect("the same wake-up on a healthy connection");
+        assert!(
+            matches!(again.outcome, DurableTurnOutcome::Completed { .. }),
+            "{fault:?}: {:?}",
+            again.outcome
+        );
+        assert_eq!(count(&h, REPLIES, run).await, 1, "{fault:?}: one reply");
+        every_read_answers_the_reply(&h, sent).await;
     }
     assert_eq!(p.proxy.fired(), (1, 1, 1));
     p.pool.close();
