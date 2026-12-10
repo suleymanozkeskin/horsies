@@ -26,8 +26,8 @@ use crate::core::config::recovery::{
 };
 use crate::core::config::retention::CLUSTER_WINDOW_MIN_DAYS;
 use crate::core::config::{
-    HeldResultsBudget, HeldResultsBudgetOverride, OutageDuration, OutageTolerance, PayloadPolicy,
-    RecoveryConfig, RetentionConfig, WorkerResilienceConfig,
+    HeldResultsBudget, OutageDuration, OutageTolerance, PayloadPolicy, RecoveryConfig,
+    RetentionConfig, WorkerResilienceConfig,
 };
 use crate::core::defaults::CLUSTER_WINDOW_MAX_DAYS;
 use crate::core::history::periods::{MAX_RETENTION_DAYS, MIN_RETENTION_DAYS};
@@ -453,38 +453,6 @@ impl OutageToleranceManifest {
                 held_results_budget_bytes: held_results_budget,
             },
             OutageTolerance::None => Self::NoTolerance,
-        }
-    }
-}
-
-/// The replacement that a worker profile gives for the app's held results
-/// budget.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
-)]
-#[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
-pub enum HeldResultsBudgetChoice {
-    /// The workers of the profile hold at most `bytes` bytes of results.
-    Budget { bytes: HeldResultsBudget },
-    /// The profile keeps the app's budget. A member after the tag is refused.
-    #[serde(deserialize_with = "no_member_after_the_tag")]
-    NoOverride,
-}
-
-impl HeldResultsBudgetChoice {
-    /// The choice as the config type. Total. Pure.
-    pub fn to_config(self) -> HeldResultsBudgetOverride {
-        match self {
-            Self::Budget { bytes } => HeldResultsBudgetOverride::Budget { bytes },
-            Self::NoOverride => HeldResultsBudgetOverride::NoOverride,
-        }
-    }
-
-    /// The manifest form of an override. Total. Pure.
-    pub fn of_config(choice: HeldResultsBudgetOverride) -> Self {
-        match choice {
-            HeldResultsBudgetOverride::Budget { bytes } => Self::Budget { bytes },
-            HeldResultsBudgetOverride::NoOverride => Self::NoOverride,
         }
     }
 }

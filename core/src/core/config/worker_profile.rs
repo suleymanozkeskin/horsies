@@ -50,7 +50,6 @@ use super::child_sizing::{
     DEFAULT_TASK_SEND_POOL_CONNECTIONS, FINALIZE_BATCH_FLUSHERS, PARENT_POOL_CLAIM_CONNECTIONS,
     PARENT_POOL_MIN_CONNECTIONS, PARENT_POOL_RESERVE,
 };
-use super::outage_tolerance::HeldResultsBudgetOverride;
 use crate::core::error::{HorsiesError, HorsiesErrorCode};
 
 pub mod input;
@@ -818,8 +817,6 @@ impl ParentCpu {
 /// - `preload`: what a Linux worker imports once before it forks children.
 ///   Default `NoPreload` ([`ChildPreload`]).
 /// - `parent_cpu`: where the worker process runs.
-/// - `held_results_budget`: the held results budget that replaces the app's
-///   for the workers of this profile ([`HeldResultsBudgetOverride`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkerProfile {
@@ -839,8 +836,6 @@ pub struct WorkerProfile {
     pub preload: ChildPreload,
     #[serde(default)]
     pub parent_cpu: ParentCpu,
-    #[serde(default)]
-    pub held_results_budget: HeldResultsBudgetOverride,
 }
 
 impl Default for WorkerProfile {
@@ -854,7 +849,6 @@ impl Default for WorkerProfile {
             drain_timeout: default_drain_timeout(),
             preload: ChildPreload::default(),
             parent_cpu: ParentCpu::default(),
-            held_results_budget: HeldResultsBudgetOverride::NoOverride,
         }
     }
 }

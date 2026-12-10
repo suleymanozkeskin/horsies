@@ -1,267 +1,222 @@
-//! The accounting of the held ends: one test per answer of the reservation
-//! and per variant of the claim gate (the liveness lock held and not held
-//! included), and the gauge of the held bytes.
+//! The held end store: one test per answer of a hold (held, at the count
+//! bound, at the byte bound), per variant of the claim gate, the hand-over
+//! of an attempt, and the self-stop bound of a held end.
+
+use tokio_util::sync::CancellationToken;
 
 use super::*;
-use crate::telemetry::catalog::MetricId;
-use crate::telemetry::registry::SampleValue;
-use crate::test_support::telemetry::{series_of, WatchedTelemetry};
+use crate::worker::liveness::{EndPathStopSeen, LivenessState};
 
 const MIB: u64 = 1_048_576;
 
-fn capacity(count: usize) -> HeldEndsCapacity {
-    HeldEndsCapacity::of_count(NonZeroUsize::new(count).expect("a capacity above zero"))
-}
-
-fn budget(bytes: u64) -> HeldResultsBudget {
-    HeldResultsBudget::new(ByteSize::from_bytes(bytes)).expect("a budget in its bound")
-}
-
-/// A registry of `count` ends and a budget of `bytes`, with telemetry off.
-fn registry(count: usize, bytes: u64) -> HeldEnds {
-    HeldEnds::new(
-        capacity(count),
-        ResolvedHeldResults::Budget(budget(bytes)),
-        crate::worker::reconnect_flush::LockRegains::new(),
-        WorkerTelemetry::Off,
-    )
-}
-
-fn held(reservation: Reservation) -> HeldEndTicket {
-    match reservation {
-        Reservation::Held(ticket) => ticket,
-        other => panic!("the end was not held: {other:?}"),
-    }
+fn seats(count: usize) -> NonZeroUsize {
+    NonZeroUsize::new(count).expect("a seat count above zero")
 }
 
 fn bytes(count: u64) -> ByteSize {
     ByteSize::from_bytes(count)
 }
 
-/// A held end charges one count and its bytes; its ticket gives both back
-/// when it drops.
+fn liveness() -> LivenessState {
+    LivenessState::new(CancellationToken::new())
+}
+
+/// A store of `seat_count` seats, at most `count` ends and `byte_bound`
+/// bytes, on `liveness`.
+fn store(liveness: &LivenessState, seat_count: usize, count: usize, byte_bound: u64) -> HeldEnds {
+    test_held_ends_bounded(
+        seats(seat_count),
+        HeldEndsBounds::of(seats(count), bytes(byte_bound)),
+        liveness.gate(),
+    )
+}
+
+fn held(ends: &HeldEnds, needed: u64) -> HeldEnd {
+    ends.hold(Uuid::new_v4(), bytes(needed))
+        .expect("the end fits the store")
+}
+
+/// The library's bounds are the named constants.
 #[test]
-fn a_held_end_charges_its_count_and_bytes_until_its_ticket_drops() {
-    let ends = registry(4, 1_000);
-    let first = held(ends.reserve(bytes(300)));
-    let second = held(ends.reserve(bytes(200)));
+fn the_library_bounds_are_the_named_constants() {
+    assert_eq!(
+        HeldEndsBounds::LIBRARY,
+        HeldEndsBounds::of(HELD_ENDS_COUNT_BOUND, HELD_ENDS_BYTE_BOUND)
+    );
+    assert_eq!(HELD_ENDS_COUNT_BOUND.get(), 131_072);
+    assert_eq!(HELD_ENDS_BYTE_BOUND.size_bytes(), 512 * MIB);
+}
+
+/// A held end charges one count and its bytes until it drops.
+#[test]
+fn a_held_end_charges_its_count_and_bytes_until_it_drops() {
+    let state = liveness();
+    let ends = store(&state, 4, 4, 1_000);
+    let first = held(&ends, 300);
+    let second = held(&ends, 200);
     assert_eq!(ends.held(), (2, bytes(500)));
-    assert!(ends.holds_any());
+    assert_eq!(ends.ends_in_flight(), 2);
 
     drop(first);
     assert_eq!(ends.held(), (1, bytes(200)));
     drop(second);
     assert_eq!(ends.held(), (0, bytes(0)));
-    assert!(!ends.holds_any());
+    assert_eq!(ends.ends_in_flight(), 0);
+    assert_eq!(state.end_path_stop(), EndPathStopSeen::NotRequested);
 }
 
-/// The byte bound: ends that fill the budget exactly are held; one byte
-/// more does not fit, and the refused reservation changes nothing.
+/// Ends that fill the byte bound exactly are held; one byte more is not
+/// held, changes nothing, and asks the worker to stop by the liveness rule:
+/// the claim gate closes at once and the cause names the bytes.
 #[test]
-fn an_end_past_the_free_bytes_does_not_fit_and_holds_nothing() {
-    let ends = registry(4, 1_000);
-    let _first = held(ends.reserve(bytes(600)));
-    let _second = held(ends.reserve(bytes(400)));
-    assert_eq!(ends.held(), (2, bytes(1_000)));
+fn an_end_past_the_byte_bound_is_not_held_and_asks_the_worker_to_stop() {
+    let state = liveness();
+    let ends = store(&state, 4, 4, 1_000);
+    let _full = held(&ends, 1_000);
+    let task_run_id = Uuid::new_v4();
 
-    match ends.reserve(bytes(1)) {
-        Reservation::DoesNotFit { free, needed } => {
-            assert_eq!((free, needed), (bytes(0), bytes(1)));
+    let refused = ends
+        .hold(task_run_id, bytes(1))
+        .expect_err("one byte more does not fit");
+
+    let expected = HeldEndsAtBound::Bytes {
+        held_bytes: bytes(1_000),
+        needed: bytes(1),
+        bound: bytes(1_000),
+    };
+    assert_eq!(refused, expected);
+    assert_eq!(ends.held(), (1, bytes(1_000)));
+    assert_eq!(
+        state.end_path_stop(),
+        EndPathStopSeen::Requested(expected.stop_of(task_run_id))
+    );
+    assert!(!state.is_claim_allowed());
+    assert_eq!(ends.claim_gate(), ClaimGate::LivenessClosed);
+}
+
+/// The count bound is checked first: the count at its bound refuses even an
+/// end of 0 bytes, and the first stop cause is the one the watchdog reads.
+#[test]
+fn an_end_past_the_count_bound_is_not_held_and_the_first_stop_is_kept() {
+    let state = liveness();
+    let ends = store(&state, 8, 2, 1_000);
+    let _first = held(&ends, 1);
+    let _second = held(&ends, 1);
+    let task_run_id = Uuid::new_v4();
+
+    let refused = ends
+        .hold(task_run_id, bytes(0))
+        .expect_err("the count is at its bound");
+    assert_eq!(
+        refused,
+        HeldEndsAtBound::Count {
+            held: 2,
+            bound: seats(2),
         }
-        other => panic!("a byte past the budget was answered {other:?}"),
-    }
-    assert_eq!(ends.held(), (2, bytes(1_000)));
-}
+    );
+    let first_stop = refused.stop_of(task_run_id);
+    assert_eq!(
+        state.end_path_stop(),
+        EndPathStopSeen::Requested(first_stop)
+    );
 
-/// A result larger than the whole budget is never held, also in an empty
-/// registry.
-#[test]
-fn a_result_larger_than_the_budget_does_not_fit_an_empty_registry() {
-    let ends = registry(4, 1_000);
-    match ends.reserve(bytes(1_001)) {
-        Reservation::DoesNotFit { free, needed } => {
-            assert_eq!((free, needed), (bytes(1_000), bytes(1_001)));
-        }
-        other => panic!("a result above the budget was answered {other:?}"),
-    }
-    assert_eq!(ends.held(), (0, bytes(0)));
-    assert!(!ends.holds_any());
-}
-
-/// The count bound: at the capacity, a reservation is refused even when its
-/// bytes fit, and nothing changes.
-#[test]
-fn an_end_past_the_capacity_is_refused_with_the_capacity() {
-    let ends = registry(2, 1_000);
-    let _first = held(ends.reserve(bytes(1)));
-    let _second = held(ends.reserve(bytes(1)));
-
-    match ends.reserve(bytes(1)) {
-        Reservation::HeldEndsFull { capacity: refused } => assert_eq!(refused, capacity(2)),
-        other => panic!("an end past the capacity was answered {other:?}"),
-    }
+    let _again = ends
+        .hold(Uuid::new_v4(), bytes(5_000))
+        .expect_err("the store is still full");
+    assert_eq!(
+        state.end_path_stop(),
+        EndPathStopSeen::Requested(first_stop)
+    );
     assert_eq!(ends.held(), (2, bytes(2)));
 }
 
-/// A worker with no budget holds no end: every reservation is `NoBudget`.
-#[test]
-fn a_worker_with_no_budget_holds_no_end() {
-    let ends = HeldEnds::new(
-        capacity(4),
-        ResolvedHeldResults::NotHeld,
-        crate::worker::reconnect_flush::LockRegains::new(),
-        WorkerTelemetry::Off,
-    );
-    assert!(matches!(ends.reserve(bytes(1)), Reservation::NoBudget));
-    assert_eq!(ends.held(), (0, bytes(0)));
-    assert_eq!(ends.claim_gate(), ClaimGate::Open);
-}
-
-/// The gate is open while the count is below the capacity and the free
-/// bytes are at least one share of the budget.
+/// The gate is open while the count is below the seats and the free bytes
+/// are at least one share of the byte bound.
 #[test]
 fn the_gate_is_open_with_room_for_one_share() {
     // Share: 1,000 / 4 = 250 bytes.
-    let ends = registry(4, 1_000);
+    let state = liveness();
+    let ends = store(&state, 4, 100, 1_000);
     assert_eq!(ends.claim_gate(), ClaimGate::Open);
-    let _held = held(ends.reserve(bytes(750)));
+    let _held = held(&ends, 750);
     // Free: 250 bytes, exactly one share.
     assert_eq!(ends.claim_gate(), ClaimGate::Open);
 }
 
-/// The gate closes on the count at the capacity, whatever the bytes.
+/// The gate closes on the count at the seats, whatever the bytes, and opens
+/// when an end drops.
 #[test]
-fn the_gate_closes_when_the_held_ends_reach_the_capacity() {
-    let ends = registry(2, 1_000);
-    let _first = held(ends.reserve(bytes(1)));
+fn the_gate_closes_when_the_held_ends_reach_the_seat_count() {
+    let state = liveness();
+    let ends = store(&state, 2, 100, 1_000);
+    let _first = held(&ends, 1);
     assert_eq!(ends.claim_gate(), ClaimGate::Open);
-    let second = held(ends.reserve(bytes(1)));
+    let second = held(&ends, 1);
     assert_eq!(
         ends.claim_gate(),
-        ClaimGate::HeldEndsFull {
-            held: NonZeroUsize::new(2).expect("two"),
-        },
+        ClaimGate::HeldEndsFull { held: seats(2) }
     );
     drop(second);
     assert_eq!(ends.claim_gate(), ClaimGate::Open);
 }
 
-/// The gate closes on the bytes when the free part of the budget is below
-/// one share, before the count is full: 16 seats, 32 MiB, results of 4 MiB
-/// close it at the 8th held end.
+/// The gate closes on the bytes when the free bytes are below one share,
+/// before the count is full: 16 seats, 32 MiB, ends of 4 MiB close it at
+/// the 8th held end; one byte below one share is enough.
 #[test]
 fn the_gate_closes_when_the_free_bytes_are_below_one_share() {
-    let ends = registry(16, 32 * MIB);
-    let mut tickets = Vec::new();
+    let state = liveness();
+    let ends = store(&state, 16, 100, 32 * MIB);
+    let mut kept = Vec::new();
     for _ in 0..7 {
-        tickets.push(held(ends.reserve(bytes(4 * MIB))));
+        kept.push(held(&ends, 4 * MIB));
     }
     // Free: 4 MiB, above the share of 2 MiB.
     assert_eq!(ends.claim_gate(), ClaimGate::Open);
-    tickets.push(held(ends.reserve(bytes(4 * MIB))));
+    kept.push(held(&ends, 4 * MIB));
     assert_eq!(
         ends.claim_gate(),
         ClaimGate::HeldBytesFull {
             held_bytes: bytes(32 * MIB),
-            budget: budget(32 * MIB),
-        },
+        }
     );
-    // One byte below one share is enough to close it.
-    drop(tickets.pop());
-    let _filler = held(ends.reserve(bytes(2 * MIB + 1)));
+    drop(kept.pop());
+    let _filler = held(&ends, 2 * MIB + 1);
     assert_eq!(
         ends.claim_gate(),
         ClaimGate::HeldBytesFull {
             held_bytes: bytes(30 * MIB + 1),
-            budget: budget(32 * MIB),
-        },
+        }
     );
 }
 
-/// With the liveness lock confirmed held, the claim gate is the gate of the
-/// held ends: open with room, closed on a full count.
+/// A closed liveness gate closes the claim gate, also when the held ends
+/// leave room; an open liveness gate leaves the gate to the held ends.
 #[test]
-fn a_held_liveness_lock_leaves_the_gate_to_the_held_ends() {
-    let lock = LockHoldView::held_for_test();
-    let ends = registry(1, 1_000);
-    assert_eq!(claim_gate(&lock, &ends), ClaimGate::Open);
-    let _held = held(ends.reserve(bytes(1)));
-    assert_eq!(
-        claim_gate(&lock, &ends),
-        ClaimGate::HeldEndsFull {
-            held: NonZeroUsize::new(1).expect("one"),
-        },
-    );
-}
-
-/// With the liveness lock not confirmed held, the claim gate is closed for
-/// the lock, also when the held ends leave room, and it names the lock when
-/// the held ends are full too.
-#[test]
-fn a_liveness_lock_not_held_closes_the_gate() {
-    let lock = LockHoldView::lost_for_test("the session ended");
-    let ends = registry(1, 1_000);
+fn a_closed_liveness_gate_closes_the_claim_gate() {
+    let state = liveness();
+    let ends = store(&state, 1, 100, 1_000);
     assert_eq!(ends.claim_gate(), ClaimGate::Open);
-    assert_eq!(claim_gate(&lock, &ends), ClaimGate::LivenessNotHeld);
-    let _held = held(ends.reserve(bytes(1)));
-    assert_eq!(claim_gate(&lock, &ends), ClaimGate::LivenessNotHeld);
-}
-
-/// The gauge of the held bytes follows each reservation and each ticket
-/// drop, from 0 at the start.
-#[test]
-fn the_held_bytes_gauge_follows_the_reservations() {
-    let watched = WatchedTelemetry::new();
-    let gauge = || match series_of(&watched.registry, MetricId::FinalizeHeldBytes).as_slice() {
-        [(labels, SampleValue::Gauge(value))] if labels.is_empty() => *value,
-        other => panic!("the held bytes gauge has the series {other:?}"),
-    };
-    let ends = HeldEnds::new(
-        capacity(4),
-        ResolvedHeldResults::Budget(budget(1_000)),
-        crate::worker::reconnect_flush::LockRegains::new(),
-        watched.telemetry.clone(),
+    let held_one = held(&ends, 1);
+    assert_eq!(
+        ends.claim_gate(),
+        ClaimGate::HeldEndsFull { held: seats(1) }
     );
-    assert_eq!(gauge(), 0.0);
-    let first = held(ends.reserve(bytes(300)));
-    let second = held(ends.reserve(bytes(200)));
-    assert_eq!(gauge(), 500.0);
-    let _refused = ends.reserve(bytes(501));
-    assert_eq!(gauge(), 500.0);
-    drop(first);
-    assert_eq!(gauge(), 200.0);
-    drop(second);
-    assert_eq!(gauge(), 0.0);
+    drop(held_one);
+    state.close_claim_gate();
+    assert_eq!(ends.claim_gate(), ClaimGate::LivenessClosed);
 }
 
-/// Threads that reserve and drop at once never take the held ends past
-/// their count or their budget, and the ledger is empty after the last
-/// ticket drops.
+/// Threads that hold and drop at once never take the store past its
+/// bounds, and the ledger is empty after the last end drops.
 #[test]
-fn reserves_and_drops_on_many_threads_stay_in_the_bounds_and_end_at_zero() {
+fn holds_and_drops_on_many_threads_stay_in_the_bounds_and_end_at_zero() {
     const THREADS: usize = 8;
     const ROUNDS: usize = 2_000;
-    const SEATS: usize = 3;
-    const BUDGET_BYTES: u64 = 1_000;
-    let ends = registry(SEATS, BUDGET_BYTES);
-    let watcher_stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let watcher = {
-        let ends = ends.clone();
-        let stop = std::sync::Arc::clone(&watcher_stop);
-        std::thread::spawn(move || {
-            let mut reads: u64 = 0;
-            while !stop.load(std::sync::atomic::Ordering::Acquire) {
-                let (count, held_bytes) = ends.held();
-                assert!(count <= SEATS, "{count} ends held");
-                assert!(
-                    held_bytes.size_bytes() <= BUDGET_BYTES,
-                    "{held_bytes:?} held"
-                );
-                reads += 1;
-            }
-            reads
-        })
-    };
+    const COUNT: usize = 3;
+    const BYTE_BOUND: u64 = 1_000;
+    let state = liveness();
+    let ends = store(&state, COUNT, COUNT, BYTE_BOUND);
     let workers: Vec<std::thread::JoinHandle<()>> = (0..THREADS)
         .map(|thread| {
             let ends = ends.clone();
@@ -270,14 +225,11 @@ fn reserves_and_drops_on_many_threads_stay_in_the_bounds_and_end_at_zero() {
                     // 1 to 600 bytes: some fit, some do not.
                     let needed =
                         u64::try_from((thread * 97 + round * 31) % 600 + 1).expect("a small size");
-                    let reservation = ends.reserve(bytes(needed));
+                    let hold = ends.hold(Uuid::new_v4(), bytes(needed));
                     let (count, held_bytes) = ends.held();
-                    assert!(count <= SEATS, "{count} ends held");
-                    assert!(
-                        held_bytes.size_bytes() <= BUDGET_BYTES,
-                        "{held_bytes:?} held"
-                    );
-                    drop(reservation);
+                    assert!(count <= COUNT, "{count} ends held");
+                    assert!(held_bytes.size_bytes() <= BYTE_BOUND, "{held_bytes:?} held");
+                    drop(hold);
                 }
             })
         })
@@ -285,42 +237,39 @@ fn reserves_and_drops_on_many_threads_stay_in_the_bounds_and_end_at_zero() {
     for worker in workers {
         worker
             .join()
-            .expect("a reserving thread ends without a panic");
+            .expect("a holding thread ends without a panic");
     }
-    watcher_stop.store(true, std::sync::atomic::Ordering::Release);
-    let reads = watcher.join().expect("the watcher ends without a panic");
-    assert!(reads > 0);
     assert_eq!(ends.held(), (0, bytes(0)));
-    assert_eq!(ends.claim_gate(), ClaimGate::Open);
 }
 
-/// A hand-over whose slot holds the run counts the attempt for liveness
-/// only: it charges no count and no bytes, and the gate stays open, so a
-/// worker whose seats all run tasks still claims ahead.
+/// A hand-over whose slot holds the run counts the attempt in flight only:
+/// it charges no count and no bytes, and the gate stays open, so a worker
+/// whose seats all run tasks still claims ahead.
 #[test]
-fn a_hand_over_counts_for_liveness_only_while_the_slot_holds_the_run() {
-    let ends = registry(1, 1_000);
+fn a_hand_over_counts_in_flight_only_while_the_slot_holds_the_run() {
+    let state = liveness();
+    let ends = store(&state, 1, 100, 1_000);
     let (hand_over, slot_guard) = ends.hand_over();
-    assert!(ends.holds_any());
+    assert_eq!(ends.ends_in_flight(), 1);
     assert_eq!(ends.handed_over(), 1);
     assert_eq!(ends.in_transit(), 0);
     assert_eq!(ends.held(), (0, bytes(0)));
     assert_eq!(ends.claim_gate(), ClaimGate::Open);
     drop(hand_over);
     drop(slot_guard);
-    assert!(!ends.holds_any());
-    assert_eq!(ends.handed_over(), 0);
+    assert_eq!(ends.ends_in_flight(), 0);
     assert_eq!(ends.in_transit(), 0);
     assert_eq!(ends.claim_gate(), ClaimGate::Open);
 }
 
 /// An end in transit counts in the claim gate as a held end: from the drop
-/// of the slot guard (the slot let go of the run) to the drop of the
-/// hand-over (after the read). With one seat, the gate is closed in that
-/// window, so no claim passes before the end is read and held.
+/// of the slot guard to the drop of the hand-over, which comes after the
+/// writer held the end. With one seat the gate stays closed until the end
+/// was written.
 #[test]
-fn an_end_in_transit_counts_in_the_claim_gate_until_its_read() {
-    let ends = registry(1, 1_000);
+fn an_end_in_transit_counts_in_the_claim_gate_until_it_is_held() {
+    let state = liveness();
+    let ends = store(&state, 1, 100, 1_000);
     let (hand_over, slot_guard) = ends.hand_over();
     drop(slot_guard);
     assert_eq!(ends.in_transit(), 1);
@@ -330,8 +279,7 @@ fn an_end_in_transit_counts_in_the_claim_gate_until_its_read() {
             held: NonZeroUsize::MIN,
         }
     );
-    // The read: the end is held before its hand-over drops.
-    let ticket = held(ends.reserve(bytes(10)));
+    let held_end = held(&ends, 10);
     drop(hand_over);
     assert_eq!(ends.in_transit(), 0);
     assert_eq!(ends.handed_over(), 0);
@@ -341,7 +289,7 @@ fn an_end_in_transit_counts_in_the_claim_gate_until_its_read() {
             held: NonZeroUsize::MIN,
         }
     );
-    drop(ticket);
+    drop(held_end);
     assert_eq!(ends.claim_gate(), ClaimGate::Open);
 }
 
@@ -349,80 +297,54 @@ fn an_end_in_transit_counts_in_the_claim_gate_until_its_read() {
 /// nothing in transit when the slot guard drops later.
 #[test]
 fn a_hand_over_that_ended_before_its_slot_let_go_puts_nothing_in_transit() {
-    let ends = registry(1, 1_000);
+    let state = liveness();
+    let ends = store(&state, 1, 100, 1_000);
     let (hand_over, slot_guard) = ends.hand_over();
     drop(hand_over);
     drop(slot_guard);
     assert_eq!(ends.in_transit(), 0);
     assert_eq!(ends.handed_over(), 0);
-    assert!(!ends.holds_any());
+    assert_eq!(ends.ends_in_flight(), 0);
     assert_eq!(ends.claim_gate(), ClaimGate::Open);
 }
 
-/// An end that is not held counts for liveness while its one send runs; it
-/// charges no count and no bytes, and the gate does not read it.
-#[test]
-fn an_unheld_send_counts_for_liveness_only() {
-    let ends = registry(1, 1_000);
-    let send = ends.unheld_send();
-    assert!(ends.holds_any());
-    assert_eq!(ends.unheld_sends(), 1);
-    assert_eq!(ends.held(), (0, bytes(0)));
-    assert_eq!(ends.claim_gate(), ClaimGate::Open);
-    drop(send);
-    assert!(!ends.holds_any());
-    assert_eq!(ends.unheld_sends(), 0);
-}
-
-/// The gauge of the held ends follows each reservation and each ticket
-/// drop, from 0 at the start.
-#[test]
-fn the_held_ends_gauge_follows_the_reservations() {
-    let watched = WatchedTelemetry::new();
-    let gauge = || match series_of(&watched.registry, MetricId::FinalizeHeldEnds).as_slice() {
-        [(labels, SampleValue::Gauge(value))] if labels.is_empty() => *value,
-        other => panic!("the held ends gauge has the series {other:?}"),
-    };
-    let ends = HeldEnds::new(
-        capacity(4),
-        ResolvedHeldResults::Budget(budget(1_000)),
-        crate::worker::reconnect_flush::LockRegains::new(),
-        watched.telemetry.clone(),
+/// A held end has `T_self` from its hold: time is left before, none at and
+/// after the bound; its stop asks the worker to stop with the time it was
+/// held.
+#[tokio::test(start_paused = true)]
+async fn a_held_end_reaches_its_self_stop_bound_after_t_self_and_asks_the_stop() {
+    let state = liveness();
+    let ends = test_held_ends_on(state.gate(), LockRegains::new(), Duration::from_secs(10));
+    let task_run_id = Uuid::new_v4();
+    let held_end = ends
+        .hold(task_run_id, bytes(64))
+        .expect("the end fits the store");
+    assert_eq!(
+        held_end.time_left(Instant::now()),
+        HoldTimeLeft::Left(Duration::from_secs(10))
     );
-    assert_eq!(gauge(), 0.0);
-    let first = held(ends.reserve(bytes(300)));
-    let second = held(ends.reserve(bytes(200)));
-    assert_eq!(gauge(), 2.0);
-    drop(first);
-    assert_eq!(gauge(), 1.0);
-    drop(second);
-    assert_eq!(gauge(), 0.0);
-}
+    tokio::time::advance(Duration::from_secs(4)).await;
+    assert_eq!(
+        held_end.time_left(Instant::now()),
+        HoldTimeLeft::Left(Duration::from_secs(6))
+    );
+    tokio::time::advance(Duration::from_secs(6)).await;
+    assert_eq!(
+        held_end.time_left(Instant::now()),
+        HoldTimeLeft::ReachedSelfStop
+    );
+    assert_eq!(state.end_path_stop(), EndPathStopSeen::NotRequested);
 
-/// A confirmation of the liveness lock after a loss wakes every waiter, and
-/// only the waiters that wait at that moment.
-#[tokio::test]
-async fn a_lock_regain_wakes_every_waiting_end() {
-    let ends = registry(4, 1_000);
-    let first = tokio::spawn({
-        let ends = ends.clone();
-        async move { ends.lock_regained().await }
-    });
-    let second = tokio::spawn({
-        let ends = ends.clone();
-        async move { ends.lock_regained().await }
-    });
-    for _ in 0..10 {
-        tokio::task::yield_now().await;
-    }
-    ends.note_lock_regained();
-    let wait = std::time::Duration::from_secs(5);
-    tokio::time::timeout(wait, first)
-        .await
-        .expect("the first waiter wakes")
-        .expect("the first waiter ends");
-    tokio::time::timeout(wait, second)
-        .await
-        .expect("the second waiter wakes")
-        .expect("the second waiter ends");
+    let stop = held_end.stop_past_self_stop();
+
+    assert_eq!(
+        stop,
+        EndPathStop::PastSelfStop {
+            task_run_id,
+            held_for: Duration::from_secs(10),
+            self_stop_after: Duration::from_secs(10),
+        }
+    );
+    assert_eq!(state.end_path_stop(), EndPathStopSeen::Requested(stop));
+    assert_eq!(ends.claim_gate(), ClaimGate::LivenessClosed);
 }

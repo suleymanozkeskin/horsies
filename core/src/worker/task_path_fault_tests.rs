@@ -11,7 +11,7 @@
 //! fault tests of the workflow engine share the proxy.
 
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -116,6 +116,10 @@ struct ProxySharedState {
     intercepted_commit_replies: AtomicUsize,
     intercepted_before_commits: AtomicUsize,
     silenced_commits: AtomicUsize,
+    /// While set, the proxy closes each new connection at once and each
+    /// open connection at its next read: the database cannot be reached.
+    cut: AtomicBool,
+    refused_connections: AtomicUsize,
 }
 
 /// In-process TCP fault proxy sitting between a [`CorePool`] and PostgreSQL.
@@ -137,6 +141,8 @@ impl TaskFaultProxy {
             intercepted_commit_replies: AtomicUsize::new(0),
             intercepted_before_commits: AtomicUsize::new(0),
             silenced_commits: AtomicUsize::new(0),
+            cut: AtomicBool::new(false),
+            refused_connections: AtomicUsize::new(0),
         });
         let cancel = CancellationToken::new();
 
@@ -152,6 +158,13 @@ impl TaskFaultProxy {
                 let Ok((client, _peer)) = accepted else {
                     return;
                 };
+                if accept_shared.cut.load(Ordering::SeqCst) {
+                    accept_shared
+                        .refused_connections
+                        .fetch_add(1, Ordering::SeqCst);
+                    drop(client);
+                    continue;
+                }
                 let conn_shared = Arc::clone(&accept_shared);
                 let conn_cancel = accept_cancel.clone();
                 drop(tokio::spawn(async move {
@@ -203,6 +216,22 @@ impl TaskFaultProxy {
     pub(super) fn arm(&self, rule: WireFaultRule) {
         let mut guard = self.shared.rule.lock().expect("proxy rule lock");
         *guard = rule;
+    }
+
+    /// Cut the database off: from now on every new connection is closed at
+    /// once, and every open one at its next read.
+    pub(super) fn cut_connections(&self) {
+        self.shared.cut.store(true, Ordering::SeqCst);
+    }
+
+    /// Let connections through again.
+    pub(super) fn restore_connections(&self) {
+        self.shared.cut.store(false, Ordering::SeqCst);
+    }
+
+    /// The connections that the proxy closed at once while it was cut.
+    pub(super) fn refused_connections(&self) -> usize {
+        self.shared.refused_connections.load(Ordering::SeqCst)
     }
 
     /// How many times each rule fired: lost commit replies, cuts before a
@@ -299,7 +328,7 @@ async fn handle_connection(
             () = cancel.cancelled() => return,
             read_c = client.read(&mut c2u_buf) => {
                 let Ok(n) = read_c else { return };
-                if n == 0 {
+                if n == 0 || shared.cut.load(Ordering::SeqCst) {
                     return;
                 }
                 if silent {
@@ -344,7 +373,7 @@ async fn handle_connection(
             }
             read_u = upstream.read(&mut u2c_buf) => {
                 let Ok(n) = read_u else { return };
-                if n == 0 {
+                if n == 0 || shared.cut.load(Ordering::SeqCst) {
                     return;
                 }
                 if silent {
@@ -2882,4 +2911,224 @@ async fn fault_lost_send_and_batch_reply_repair_via_repeat_text() {
 
     proxy_pool.close();
     race_pool.close();
+}
+
+// ===========================================================================
+// The held end of the coordinator through a cut database
+// ===========================================================================
+
+/// How long the proxy keeps the database cut off in the held end tests.
+const HELD_END_CUT_FOR: Duration = Duration::from_millis(1_200);
+
+/// The longest the end of a held end test may take.
+const HELD_END_SETTLE_BOUND: Duration = Duration::from_secs(30);
+
+/// A coordinator of the fixture's worker for `plain_task` on the isolated
+/// route of the `default` queue, whose main pool is `main_pool`, holding its
+/// ends in `held_ends`.
+fn held_end_coordinator(
+    fx: &TaskSendFixture,
+    main_pool: CorePool,
+    held_ends: crate::worker::held_ends::HeldEnds,
+) -> crate::worker::worker::WorkerCoordinator {
+    let queue_id = fx.ids.queues["default"];
+    let route_id = fx.ids.attempt_routes[&(queue_id, ExecutionMode::Isolated)];
+    crate::worker::worker::WorkerCoordinator::new(
+        Arc::new(main_pool),
+        Arc::new(session_core_pool_for_test_url(fx.pool.url(), 1)),
+        StatementLog::Off,
+        None,
+        None,
+        crate::worker::relay::AppOutboxRelays::none(),
+        crate::worker::worker::WorkerCoordinatorConfig {
+            worker_id: fx.ids.worker_id,
+            routes: vec![ClaimRouteInput {
+                route_id,
+                queue_id,
+                queue_priority: 50,
+                execution_mode: ExecutionMode::Isolated,
+            }],
+            isolated_routes: std::collections::HashMap::new(),
+            registered_bodies: crate::worker::claim_pass::RegisteredTaskBodies::from_ids([(
+                fx.ids.task_names["plain_task"],
+                ExecutionMode::Isolated,
+            )]),
+            wake_up_routes: Vec::new(),
+            wake_up_isolated_routes: std::collections::HashMap::new(),
+            registered_workflow_versions:
+                crate::worker::claim_pass::RegisteredWorkflowVersions::default(),
+            wake_up_policy: None,
+            claim_limit: 4,
+            claim_lease: Duration::from_secs(60),
+            end_batch_flushers: std::num::NonZeroUsize::MIN,
+            end_batch_queue_capacity: 64,
+            end_batch_options: crate::broker::terminalization::EndBatchOptions::default(),
+            held_ends,
+            owner_death_span: Duration::from_secs(30),
+            reaper_options: crate::worker::recovery::ReaperPassOptions::default(),
+        },
+    )
+}
+
+/// Send one `plain_task` and claim and begin it through `coordinator`.
+async fn begun_through(
+    fx: &TaskSendFixture,
+    coordinator: &crate::worker::worker::WorkerCoordinator,
+) -> crate::worker::claim_pass::PreparedBegunAttempt {
+    let prepared = prepare_plain_send(
+        fx,
+        "plain_task",
+        b"{}",
+        1,
+        None,
+        TaskSendDue::Immediate,
+        None,
+    )
+    .await;
+    let sent = send_task(
+        &fx.core,
+        StatementLog::Off,
+        None,
+        &prepared,
+        SendMode::Fresh,
+    )
+    .await
+    .expect("send task");
+    let task_run_id = match sent.item {
+        SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
+        other => panic!("expected Sent, got {other:?}"),
+    };
+    let turn = coordinator
+        .run_claim_turn(&CancellationToken::new())
+        .await
+        .expect("the claim turn runs");
+    turn.ready_to_dispatch
+        .into_iter()
+        .map(|dispatchable| dispatchable.attempt)
+        .find(|attempt| attempt.task_run_id == task_run_id)
+        .expect("the sent task is claimed and begun")
+}
+
+/// The end rows of a task run.
+async fn end_rows_of(fx: &TaskSendFixture, task_run_id: Uuid) -> i64 {
+    sql::query_scalar("SELECT count(*) FROM horsies_task_run_ends WHERE task_run_id = $1")
+        .bind(task_run_id)
+        .fetch_one(&fx.pool)
+        .await
+        .expect("count the end rows")
+}
+
+/// The coordinator's end path holds an end whose database the proxy cuts
+/// off and sends it again by the same rule as the slots' writer: when the
+/// database answers again the end is written once, and the worker is not
+/// asked to stop.
+#[tokio::test]
+async fn fault_a_coordinator_end_is_sent_again_through_a_cut_database_and_written_once() {
+    let fx = TaskSendFixture::new().await;
+    seed_all_builtin_error_codes(&fx).await;
+    let proxy = TaskFaultProxy::start_for_url(fx.pool.url()).await;
+    let liveness = crate::worker::liveness::LivenessState::new(CancellationToken::new());
+    let held_ends = crate::worker::held_ends::test_held_ends_on(
+        liveness.gate(),
+        crate::worker::reconnect_flush::LockRegains::new(),
+        HELD_END_SETTLE_BOUND,
+    );
+    let coordinator = held_end_coordinator(
+        &fx,
+        proxy.open_warm_pool(fx.pool.url()).await,
+        held_ends.clone(),
+    );
+    let attempt = begun_through(&fx, &coordinator).await;
+    proxy.cut_connections();
+    let started = Instant::now();
+
+    let (settled, ()) = tokio::join!(
+        tokio::time::timeout(
+            HELD_END_SETTLE_BOUND,
+            coordinator.settle_completed(&attempt, Some(b"\"done\"".to_vec())),
+        ),
+        async {
+            tokio::time::sleep(HELD_END_CUT_FOR).await;
+            proxy.restore_connections();
+        },
+    );
+
+    let outcome = settled
+        .expect("the settle ends within its bound")
+        .expect("the end is written once the database answers");
+    assert!(outcome.is_applied_or_already(), "{outcome:?}");
+    assert!(started.elapsed() >= HELD_END_CUT_FOR);
+    // The warm connection breaks at the first send; a later send meets a
+    // refused connect.
+    assert!(
+        proxy.refused_connections() >= 1,
+        "{}",
+        proxy.refused_connections()
+    );
+    assert_eq!(end_rows_of(&fx, attempt.task_run_id).await, 1);
+    assert_eq!(
+        liveness.end_path_stop(),
+        crate::worker::liveness::EndPathStopSeen::NotRequested
+    );
+    assert_eq!(held_ends.ends_in_flight(), 0);
+    let _closed = coordinator.shutdown().await;
+}
+
+/// A coordinator end whose database stays cut off is held until `T_self`
+/// (2 s here): the settle answers the held end past the self-stop with its
+/// task run, the worker is asked to stop by the liveness rule, its claim
+/// gate is closed, and nothing was written.
+#[tokio::test]
+async fn fault_a_coordinator_end_held_for_t_self_stops_the_worker_by_the_liveness_rule() {
+    const SELF_STOP_AFTER: Duration = Duration::from_secs(2);
+    let fx = TaskSendFixture::new().await;
+    seed_all_builtin_error_codes(&fx).await;
+    let proxy = TaskFaultProxy::start_for_url(fx.pool.url()).await;
+    let liveness = crate::worker::liveness::LivenessState::new(CancellationToken::new());
+    let held_ends = crate::worker::held_ends::test_held_ends_on(
+        liveness.gate(),
+        crate::worker::reconnect_flush::LockRegains::new(),
+        SELF_STOP_AFTER,
+    );
+    let coordinator = held_end_coordinator(
+        &fx,
+        proxy.open_warm_pool(fx.pool.url()).await,
+        held_ends.clone(),
+    );
+    let attempt = begun_through(&fx, &coordinator).await;
+    assert_eq!(
+        coordinator.claim_gate(),
+        crate::worker::held_ends::ClaimGate::Open
+    );
+    proxy.cut_connections();
+
+    let settled = tokio::time::timeout(
+        HELD_END_SETTLE_BOUND,
+        coordinator.settle_completed(&attempt, Some(b"\"done\"".to_vec())),
+    )
+    .await
+    .expect("the settle ends within its bound");
+
+    match settled {
+        Err(crate::worker::worker::WorkerCoordinatorError::EndHeldPastSelfStop {
+            task_run_id,
+            stop,
+            ..
+        }) => {
+            assert_eq!(task_run_id, attempt.task_run_id);
+            assert_eq!(
+                liveness.end_path_stop(),
+                crate::worker::liveness::EndPathStopSeen::Requested(stop)
+            );
+        }
+        other => panic!("expected the held end past the self-stop, got {other:?}"),
+    }
+    assert_eq!(
+        coordinator.claim_gate(),
+        crate::worker::held_ends::ClaimGate::LivenessClosed
+    );
+    assert_eq!(held_ends.ends_in_flight(), 0);
+    proxy.restore_connections();
+    assert_eq!(end_rows_of(&fx, attempt.task_run_id).await, 0);
+    let _closed = coordinator.shutdown().await;
 }

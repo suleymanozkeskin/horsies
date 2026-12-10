@@ -34,17 +34,20 @@ mod tests;
 pub use line_watch::RELEASE_LINE_SUPERSEDED_EXIT_CODE;
 pub(crate) use line_watch::{LineSeen, LineWatch, LineWatcher};
 
+use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 
 use crate::broker::core_rows::{column, first_row, RowDecodeError, StatementLog};
 use crate::broker::error::is_retryable_statement_failure;
 use crate::broker::release_line::{LineStage, ReleaseLine, RELEASE_LINE};
 use crate::core::config::recovery::RecoveryConfig;
+use crate::core::config::ByteSize;
 use crate::core::defaults::{
     CHILD_KILL_WAIT_MS, DEFAULT_BEAT_INTERVAL_MS, DEFAULT_LIVENESS_MARGIN_MS,
     DEFAULT_SELF_STOP_AFTER_MS,
@@ -196,6 +199,96 @@ impl WorkerLivenessTiming {
             .saturating_add(self.child_kill_wait)
             .saturating_add(self.liveness_margin)
     }
+}
+
+/// Why the end path of the worker asks the worker to stop by the liveness
+/// rule: an attempt end that the worker cannot keep or cannot write within
+/// its self-stop bound. The worker then stops as at a beat silence (claim
+/// gate closed, children killed, exit 5), and the reaper recovers the row
+/// strictly after the stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndPathStop {
+    /// The end of `task_run_id` was held for `held_for`, at least
+    /// `self_stop_after` (`T_self`), and no send of it applied.
+    PastSelfStop {
+        task_run_id: Uuid,
+        held_for: Duration,
+        self_stop_after: Duration,
+    },
+    /// The end of `task_run_id` would pass the count bound of the held end
+    /// store: `held` ends are held, and `bound` is the most.
+    StoreCountAtBound {
+        task_run_id: Uuid,
+        held: usize,
+        bound: NonZeroUsize,
+    },
+    /// The end of `task_run_id`, of `needed` bytes, would pass the byte
+    /// bound of the held end store: `held_bytes` are held, and `bound` is
+    /// the most.
+    StoreBytesAtBound {
+        task_run_id: Uuid,
+        held_bytes: ByteSize,
+        needed: ByteSize,
+        bound: ByteSize,
+    },
+}
+
+impl std::fmt::Display for EndPathStop {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::PastSelfStop {
+                task_run_id,
+                held_for,
+                self_stop_after,
+            } => write!(
+                formatter,
+                "the end of task run {task_run_id} was held for {:.3}s, past self_stop_after \
+                 {:.3}s, and no send of it applied",
+                held_for.as_secs_f64(),
+                self_stop_after.as_secs_f64(),
+            ),
+            Self::StoreCountAtBound {
+                task_run_id,
+                held,
+                bound,
+            } => write!(
+                formatter,
+                "the end of task run {task_run_id} does not fit the held end store: {held} ends \
+                 are held, the most is {bound}",
+            ),
+            Self::StoreBytesAtBound {
+                task_run_id,
+                held_bytes,
+                needed,
+                bound,
+            } => write!(
+                formatter,
+                "the end of task run {task_run_id} ({} bytes) does not fit the held end store: \
+                 {} bytes are held, the most is {} bytes",
+                needed.size_bytes(),
+                held_bytes.size_bytes(),
+                bound.size_bytes(),
+            ),
+        }
+    }
+}
+
+/// Whether an [`EndPathStop`] was requested on this worker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndPathStopSeen {
+    /// The end path asked for no stop.
+    NotRequested,
+    /// The end path asked for a stop; the first request is kept.
+    Requested(EndPathStop),
+}
+
+/// The answer to [`LivenessGate::request_end_path_stop`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndPathStopRequest {
+    /// This request is the first: its cause is the one the watchdog reads.
+    First,
+    /// An earlier request is kept, with its own cause.
+    AlreadyRequested(EndPathStop),
 }
 
 /// Result of a single worker beat statement against `horsies_workers`.
@@ -352,6 +445,7 @@ struct LivenessInner {
     drain_requested_at: OnceLock<DateTime<Utc>>,
     drain_token: CancellationToken,
     line_watcher: LineWatcher,
+    end_path_stop: OnceLock<EndPathStop>,
 }
 
 impl LivenessInner {
@@ -370,6 +464,7 @@ impl LivenessInner {
             drain_requested_at: OnceLock::new(),
             drain_token,
             line_watcher,
+            end_path_stop: OnceLock::new(),
         }
     }
 
@@ -426,6 +521,24 @@ impl LivenessInner {
 
     fn is_declared_dead(&self) -> bool {
         self.declared_dead.load(Ordering::Acquire)
+    }
+
+    fn request_end_path_stop(&self, cause: EndPathStop) -> EndPathStopRequest {
+        self.close_claim_gate();
+        match self.end_path_stop.set(cause) {
+            Ok(()) => EndPathStopRequest::First,
+            Err(_not_first) => match self.end_path_stop.get() {
+                Some(kept) => EndPathStopRequest::AlreadyRequested(*kept),
+                None => unreachable!("a OnceLock that refused a value holds one"),
+            },
+        }
+    }
+
+    fn end_path_stop(&self) -> EndPathStopSeen {
+        match self.end_path_stop.get() {
+            Some(cause) => EndPathStopSeen::Requested(*cause),
+            None => EndPathStopSeen::NotRequested,
+        }
     }
 }
 
@@ -529,6 +642,12 @@ impl LivenessState {
         self.0.is_declared_dead()
     }
 
+    /// Whether the end path asked the worker to stop by the liveness rule
+    /// ([`LivenessGate::request_end_path_stop`]). Read by the watchdog.
+    pub fn end_path_stop(&self) -> EndPathStopSeen {
+        self.0.end_path_stop()
+    }
+
     /// Returns the shared release-line watcher.
     pub(crate) fn line_watcher(&self) -> &LineWatcher {
         &self.0.line_watcher
@@ -585,5 +704,28 @@ impl LivenessGate {
     /// Whether a beat observed zero rows (`BeatOutcome::DeclaredDead`).
     pub fn is_declared_dead(&self) -> bool {
         self.0.is_declared_dead()
+    }
+
+    /// Ask the worker to stop by the liveness rule for `cause`: closes the
+    /// claim gate now and records the first cause; the watchdog reads it at
+    /// its next tick and stops the worker with exit 5. Never waits.
+    pub fn request_end_path_stop(&self, cause: EndPathStop) -> EndPathStopRequest {
+        self.0.request_end_path_stop(cause)
+    }
+
+    /// Whether the end path asked the worker to stop by the liveness rule.
+    pub fn end_path_stop(&self) -> EndPathStopSeen {
+        self.0.end_path_stop()
+    }
+}
+
+impl std::fmt::Debug for LivenessGate {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("LivenessGate")
+            .field("claim_allowed", &self.is_claim_allowed())
+            .field("declared_dead", &self.is_declared_dead())
+            .field("end_path_stop", &self.end_path_stop())
+            .finish_non_exhaustive()
     }
 }

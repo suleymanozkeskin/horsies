@@ -5,7 +5,6 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::ops::Range;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -36,6 +35,7 @@ use crate::worker::executor::supervisor::{
     ChildChannel, ChildCommand, ChildId, ChildSource, ExitState, RunLeaseLine, SpawnerHandle,
     WorkerKillMark, CHILD_KILL_WAIT,
 };
+use crate::worker::held_ends::{EndHandOver, HandOverSlotGuard, HeldEnds};
 
 /// Monotonic + wall-clock timestamp recorded when a claim result was read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,43 +52,6 @@ impl ClaimRead {
         }
     }
 }
-
-/// Lightweight tracker for attempt ends handed over from a slot to an outcome
-/// writer. Replaced by the full held-ends budget registry in the finalize batch phase.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct HeldEnds {
-    in_transit: Arc<AtomicUsize>,
-}
-
-impl HeldEnds {
-    pub(crate) fn hand_over(&self) -> (EndHandOver, HandOverSlotGuard) {
-        let _prev = self.in_transit.fetch_add(1, Ordering::AcqRel);
-        (
-            EndHandOver {
-                in_transit: Arc::clone(&self.in_transit),
-            },
-            HandOverSlotGuard,
-        )
-    }
-
-    pub(crate) fn in_transit_count(&self) -> usize {
-        self.in_transit.load(Ordering::Acquire)
-    }
-}
-
-#[derive(Debug)]
-pub(crate) struct EndHandOver {
-    in_transit: Arc<AtomicUsize>,
-}
-
-impl Drop for EndHandOver {
-    fn drop(&mut self) {
-        let _prev = self.in_transit.fetch_sub(1, Ordering::AcqRel);
-    }
-}
-
-#[derive(Debug)]
-pub(crate) struct HandOverSlotGuard;
 
 /// Lease-renewal write bound for forwarding updated seat leases to children.
 const LEASE_RENEWAL_WRITE_BOUND: Duration = Duration::from_secs(2);
@@ -307,7 +270,7 @@ pub(crate) fn watched_placement(ends: &HeldEnds) -> (PlacementWatch, PlacementRe
 /// the tests that do not read the hand-over.
 #[cfg(test)]
 pub(crate) fn test_watched_placement() -> (PlacementWatch, PlacementReceipt) {
-    watched_placement(&HeldEnds::default())
+    watched_placement(&crate::worker::held_ends::test_held_ends())
 }
 
 /// Where the placement of one task goes, once its pool knows the execution

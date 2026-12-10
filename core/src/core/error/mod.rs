@@ -363,10 +363,6 @@ pub enum HorsiesErrorCode {
     /// An outage duration or a held results budget is outside its bound.
     #[code_catalog(value = "HRS-230")]
     OutageToleranceInvalid,
-    /// A worker profile sets `held_results_budget` while the app declares no
-    /// outage tolerance.
-    #[code_catalog(value = "HRS-231")]
-    HeldResultsBudgetWithoutTolerance,
     /// The live check could not read the installation id of the database
     /// after the connection check passed: the statement failed, or the row
     /// does not decode.
@@ -497,7 +493,6 @@ impl HorsiesErrorCode {
             | Self::OutageToleranceAboveMaximum
             | Self::WindowBelowRegainFloor
             | Self::OutageToleranceInvalid
-            | Self::HeldResultsBudgetWithoutTolerance
             | Self::CheckInstallationReadFailed
             | Self::KeyHorizonInvalid
             | Self::KeyHorizonAboveRetention

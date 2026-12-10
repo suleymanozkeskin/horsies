@@ -25,7 +25,7 @@ use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::worker::executor::protocol::{FailureDetail, ResultEnvelopeText};
 use crate::worker::retry::read_stored_options;
 
-async fn seed_codes(fx: &TaskSendFixture) {
+pub(super) async fn seed_codes(fx: &TaskSendFixture) {
     let mut codes: Vec<&str> = BuiltInCode::ALL.iter().map(|c| c.as_str()).collect();
     codes.push("TASK_CANCELLED");
     codes.push("CUSTOM_ERR");
@@ -42,7 +42,7 @@ async fn seed_codes(fx: &TaskSendFixture) {
     }
 }
 
-async fn make_claimed_task(
+pub(super) async fn make_claimed_task(
     fx: &TaskSendFixture,
     state: i16,
     max_attempts: i16,
@@ -146,6 +146,7 @@ async fn outcome_writer_settles_completed_retry_isolated_release_and_state5_over
         fx.ids.worker_id,
         PayloadPolicy::default(),
         None,
+        crate::worker::held_ends::test_held_ends(),
     )
     .with_codec_and_routes(None, routes);
 

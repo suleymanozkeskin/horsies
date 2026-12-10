@@ -51,8 +51,7 @@ fn task(execution: ExecutionClass, stored: &str) -> ClaimedTask {
 }
 
 mod deadline_tests;
-// Deferred to unified end-batcher and finalize path:
-// mod settle_tests;
+mod settle_tests;
 
 const RETRY_ON_TIMEOUT: &str = r#"{"timeout_ms": 1000, "retry_policy": {"max_retries": 2,
     "intervals_seconds": [5, 5], "backoff_strategy": "fixed", "jitter": false,
@@ -495,13 +494,6 @@ fn unserved_classes_get_one_line_and_a_full_plan_none() {
 // ---------------------------------------------------------------------------
 // The writes of each end
 // ---------------------------------------------------------------------------
-
-/// The `TASK_TIMEOUT` write hands over to its crash-recovery form after its
-/// first send and 3 more.
-#[test]
-fn the_timeout_write_hands_over_after_four_sends() {
-    assert_eq!(super::outcome::TIMEOUT_WRITE_SENDS.get(), 4);
-}
 
 #[test]
 fn every_task_gets_exactly_one_answer() {

@@ -237,7 +237,7 @@ fn worker_config(h: &GraphTestHarness) -> WorkerCoordinatorConfig {
         end_batch_flushers: NonZeroUsize::MIN,
         end_batch_queue_capacity: 16,
         end_batch_options: EndBatchOptions::default(),
-        end_write_span: Duration::from_secs(30),
+        held_ends: crate::worker::held_ends::test_held_ends(),
         owner_death_span: Duration::from_secs(30),
         reaper_options: ReaperPassOptions::default(),
     }

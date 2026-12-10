@@ -224,8 +224,8 @@ pub enum AppConfigError {
     InvalidKeepalive(String),
     #[error("{0}")]
     InvalidRecovery(String),
-    /// An outage tolerance refusal of the config: a worker profile sets
-    /// `held_results_budget` while the app declares no tolerance.
+    /// An outage tolerance refusal of the config: the declared outage
+    /// duration is above the maximum of the worker.
     #[error("{0}")]
     InvalidOutageTolerance(RecoveryConfigError),
     #[error("{0}")]
@@ -701,12 +701,6 @@ impl AppConfig {
             }
         }
 
-        // A profile override of the held results budget needs a budget to
-        // replace.
-        for refusal in self.profile_budget_without_tolerance() {
-            errors.push(AppConfigError::InvalidOutageTolerance(refusal));
-        }
-
         // Every worker profile is checked, not only the one that a worker
         // starts with, so a worker with a valid profile does not start from
         // a config with an invalid one.
@@ -723,26 +717,6 @@ impl AppConfig {
         }
 
         errors
-    }
-}
-
-impl AppConfig {
-    /// The profiles that set `held_results_budget` while the app declares
-    /// [`OutageTolerance::None`], in name order. Pure.
-    fn profile_budget_without_tolerance(&self) -> Vec<RecoveryConfigError> {
-        match self.database_outage_tolerance {
-            OutageTolerance::Tolerate { .. } => Vec::new(),
-            OutageTolerance::None => self
-                .worker_profiles
-                .iter()
-                .filter(|(_, profile)| profile.held_results_budget.is_some())
-                .map(
-                    |(name, _)| RecoveryConfigError::HeldResultsBudgetWithoutTolerance {
-                        profile: name.clone(),
-                    },
-                )
-                .collect(),
-        }
     }
 }
 
@@ -2506,102 +2480,6 @@ EXTRA
         let error = config_refusal(&collected);
         assert_eq!(error.code, Some(HorsiesErrorCode::ConfigInvalidRetention));
         assert_eq!(error.notes.len(), 2);
-    }
-
-    fn profile_with_budget() -> WorkerProfile {
-        WorkerProfile {
-            isolated: crate::core::config::worker_profile::input::IsolatedChildren::new(1).into(),
-            held_results_budget: Some(crate::ByteSize::from_mebibytes(64)),
-            ..WorkerProfile::default()
-        }
-    }
-
-    /// A profile budget with `OutageTolerance::None` is refused, in profile
-    /// name order, with the code of the refusal; the same profile is valid
-    /// with `Tolerate`.
-    #[test]
-    fn a_profile_budget_without_a_tolerance_is_refused_with_its_code() {
-        use crate::core::error::HorsiesErrorCode;
-
-        let mut config = default_config();
-        config
-            .worker_profiles
-            .insert("web".to_owned(), profile_with_budget());
-        config
-            .worker_profiles
-            .insert("batch".to_owned(), profile_with_budget());
-        config.worker_profiles.insert(
-            "plain".to_owned(),
-            WorkerProfile {
-                held_results_budget: None,
-                ..profile_with_budget()
-            },
-        );
-
-        let refusals: Vec<_> = config
-            .validate()
-            .into_iter()
-            .filter_map(|error| match error {
-                AppConfigError::InvalidOutageTolerance(
-                    RecoveryConfigError::HeldResultsBudgetWithoutTolerance { profile },
-                ) => Some(profile),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(refusals, ["batch", "web"]);
-        let error = config_refusal(&config);
-        assert_eq!(
-            error.code,
-            Some(HorsiesErrorCode::HeldResultsBudgetWithoutTolerance)
-        );
-
-        config.database_outage_tolerance = crate::OutageTolerance::tolerate(
-            std::time::Duration::from_secs(60),
-            crate::ByteSize::from_mebibytes(256),
-        )
-        .expect("60 s and 256 MiB are inside their bounds");
-        assert!(config.validate().is_empty(), "{:?}", config.validate());
-    }
-
-    /// A profile budget outside its bound is refused with its path and the
-    /// code of the outage tolerance bound, in the shape errors of the profile.
-    #[test]
-    fn a_profile_budget_outside_its_bound_is_refused_with_its_path() {
-        use crate::core::error::HorsiesErrorCode;
-
-        for size in [
-            crate::ByteSize::from_bytes(0),
-            crate::ByteSize::from_bytes(
-                crate::core::config::outage_tolerance::HELD_RESULTS_BUDGET_MAX_BYTES + 1,
-            ),
-        ] {
-            let mut config = default_config();
-            config.database_outage_tolerance = crate::OutageTolerance::tolerate(
-                std::time::Duration::from_secs(60),
-                crate::ByteSize::from_mebibytes(256),
-            )
-            .expect("60 s and 256 MiB are inside their bounds");
-            config.worker_profiles.insert(
-                "web".to_owned(),
-                WorkerProfile {
-                    held_results_budget: Some(size),
-                    ..profile_with_budget()
-                },
-            );
-
-            let refusals = config.validate();
-
-            assert_eq!(refusals.len(), 1, "{refusals:?}");
-            let error = refusals[0].to_horsies_error();
-            assert_eq!(error.code, Some(HorsiesErrorCode::OutageToleranceInvalid));
-            assert!(
-                error
-                    .message
-                    .starts_with("worker_profiles['web'].held_results_budget"),
-                "{}",
-                error.message
-            );
-        }
     }
 
     /// The JSON config requires the outage tolerance: a document without it

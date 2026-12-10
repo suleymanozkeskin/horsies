@@ -630,6 +630,87 @@ async fn beat_runtime_self_stops_immediately_when_declared_dead_by_reaper() {
     runtime.stop();
 }
 
+/// A held end store at its bound asks the worker to stop: the watchdog
+/// reads the request at its next tick, closes the claim gate, kills the
+/// children and stops the worker with exit 5, naming the end path cause.
+/// The beats cannot land (no server), but `self_stop_after` is far: the
+/// stop comes from the end path.
+#[tokio::test]
+async fn an_end_path_stop_request_stops_the_worker_by_the_liveness_rule_with_exit_5() {
+    const NO_SERVER_URL: &str = "postgresql://horsies@127.0.0.1:1/horsies";
+    const STOP_SEEN_WITHIN: Duration = Duration::from_secs(5);
+    let beat_pool = Arc::new(test_beat_pool(NO_SERVER_URL));
+    let liveness = LivenessState::new(CancellationToken::new());
+    let (stop_tx, stop_rx) = mpsc::sync_channel::<SelfStopTrigger>(1);
+    let timing = WorkerLivenessTiming::new(
+        Duration::from_millis(80),
+        Duration::from_secs(30),
+        Duration::from_secs(5),
+        Duration::from_millis(100),
+    )
+    .expect("valid timing");
+    let runtime = WorkerBeatRuntime::start(
+        beat_pool,
+        liveness.clone(),
+        WorkerBeatRuntimeConfig {
+            worker_id: 1,
+            timing,
+            watch_interval: Duration::from_millis(25),
+            statement_log: StatementLog::Off,
+            watch_release_line: false,
+            lease_sink: Arc::new(FnLeaseSink(|_| {})),
+            child_kill_hook: Arc::new(FnChildKillHook(
+                |_reason: &SelfStopReason, _wait: Duration| ChildKillOutcome::AllExited {
+                    killed: 1,
+                },
+            )),
+            self_stop_hook: Arc::new(FnSelfStopHook(move |trigger| {
+                let _ = stop_tx.try_send(trigger);
+            })),
+            suspend_watch: None,
+        },
+    )
+    .expect("start beat runtime");
+    let ends = crate::worker::held_ends::test_held_ends_bounded(
+        std::num::NonZeroUsize::MIN,
+        crate::worker::held_ends::HeldEndsBounds::of(
+            std::num::NonZeroUsize::MIN,
+            crate::core::config::ByteSize::from_bytes(1_024),
+        ),
+        runtime.gate(),
+    );
+    let _first = ends
+        .hold(
+            uuid::Uuid::new_v4(),
+            crate::core::config::ByteSize::from_bytes(8),
+        )
+        .expect("the first end fits");
+    let task_run_id = uuid::Uuid::new_v4();
+    let refused = ends
+        .hold(task_run_id, crate::core::config::ByteSize::from_bytes(8))
+        .expect_err("the second end passes the count bound");
+
+    let trigger = tokio::task::spawn_blocking(move || {
+        stop_rx
+            .recv_timeout(STOP_SEEN_WITHIN)
+            .expect("the watchdog stops the worker for the end path")
+    })
+    .await
+    .expect("recv task joins");
+
+    assert_eq!(trigger.exit_code, SELF_STOPPED_BY_LIVENESS_EXIT_CODE);
+    assert_eq!(
+        trigger.reason,
+        SelfStopReason::EndPath(refused.stop_of(task_run_id))
+    );
+    assert_eq!(
+        trigger.child_kill_outcome,
+        ChildKillOutcome::AllExited { killed: 1 }
+    );
+    assert!(!runtime.gate().is_claim_allowed());
+    runtime.stop();
+}
+
 #[tokio::test]
 async fn beat_runtime_self_stops_with_code_82_when_release_line_advances_while_running() {
     let db = TestDatabase::create().await;

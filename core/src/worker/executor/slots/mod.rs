@@ -49,9 +49,8 @@ mod child_rss_tests;
 mod claim_lost_stop_tests;
 #[cfg(test)]
 mod claim_plan_tests;
-// Deferred to unified end-batcher and finalize path:
-// #[cfg(test)]
-// mod end_hold_tests;
+#[cfg(test)]
+mod end_hold_tests;
 #[cfg(test)]
 mod end_path_clock_seen;
 #[cfg(test)]
@@ -62,9 +61,8 @@ mod exit_not_seen_tests;
 mod held_dispatch_tests;
 #[cfg(test)]
 mod held_exits;
-// Deferred to unified end-batcher and finalize path:
-// #[cfg(test)]
-// mod held_result_copy_tests;
+#[cfg(test)]
+mod held_result_copy_tests;
 #[cfg(test)]
 mod isolated_end_path_tests;
 #[cfg(test)]
@@ -88,9 +86,8 @@ mod ready_wake_tests;
 mod run_lease_tests;
 #[cfg(test)]
 pub(crate) mod scripted;
-// Deferred to unified end-batcher and finalize path:
-// #[cfg(test)]
-// mod settle_tests;
+#[cfg(test)]
+mod settle_tests;
 #[cfg(test)]
 mod shared_async_end_tests;
 #[cfg(test)]

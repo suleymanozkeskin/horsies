@@ -1,69 +1,109 @@
-//! The ends of attempts that the worker holds while their writes wait: a
-//! registry bounded by a count and by bytes.
+//! The ends of attempts that the worker holds while their writes run: a
+//! store bounded by a count and by bytes, and the claim gate that reads it.
 //!
-//! - The slot of an attempt is free once its end is read. The end then
-//!   waits for its write outside the slot. A held end takes a
-//!   [`HeldEndTicket`] from [`HeldEnds::reserve`]; the ticket gives its
-//!   count and its bytes back when it drops.
-//! - Two bounds, both checked in one critical section: the count bound
-//!   [`HeldEndsCapacity`] (`H`, the seats of the profile) and the byte bound
-//!   `M`, the resolved `held_results_budget` of the worker
-//!   ([`ResolvedHeldResults`]). A worker with no budget holds no end.
-//! - The claim pass reads [`claim_gate`]: it claims nothing while the
-//!   liveness lock of the worker is not confirmed held, while the held ends
-//!   and the ends in transit (below) are at `H`, or while the free bytes are
-//!   below one share of the budget, `floor(M / H)`.
-//! - The liveness watchdog counts a held end as a task at risk. The runner
-//!   beats, the stop routing and the fail-closed kill never read this
-//!   registry: a held end has no child and no beat.
-//! - An attempt is handed over from its slot to its end writer with an
-//!   [`EndHandOver`]: it is taken when a child takes the run, before the
-//!   dispatch guard of the run can drop, and it drops after the writer read
-//!   the end and took its hold. The slot keeps the [`HandOverSlotGuard`] of
-//!   the hand-over while it holds the run; when the guard drops, the end is
-//!   in transit to its writer, and the claim gate counts it as a held end
-//!   until the hand-over drops. A hand-over charges no bytes.
-//! - An end that the writer does not hold (no budget, the held ends full, a
-//!   payload larger than the free bytes) keeps an [`UnheldEndSend`] while
-//!   its one send runs. It counts for liveness only: it charges no count and
-//!   no bytes, and the claim gate does not read it.
-//! - So the liveness watchdog sees the attempt held at every moment from its
-//!   dispatch to the end of its write, held or not.
-//! - A confirmation of the liveness lock after a loss wakes the ends that
-//!   wait between two sends ([`HeldEnds::lock_regained`]), starts their
-//!   waits between sends again ([`HeldEnds::last_lock_regain`]), and starts
-//!   the reconnect ramp of the finalize batcher: all read one
-//!   [`LockRegains`].
-//! - Each change of the held count and bytes sets the gauges
-//!   `horsies.finalize.held_ends` and `horsies.finalize.held_bytes`, inside
-//!   the same critical section, so the gauges hold the last state.
+//! - Every attempt end that the worker writes is held from the start of its
+//!   write to the end of its write ([`HeldEnds::hold`] gives a [`HeldEnd`];
+//!   dropping it gives its count and its bytes back). The resend rule of
+//!   the end path ([`crate::worker::end_write_span`]) sends it again until
+//!   a send applies, a send is refused for good, or the end was held for the
+//!   self-stop bound `T_self`.
+//! - Two bounds, the library's own ([`HeldEndsBounds::LIBRARY`]): at most
+//!   [`HELD_ENDS_COUNT_BOUND`] ends and [`HELD_ENDS_BYTE_BOUND`] bytes,
+//!   checked and charged in one critical section. An end that would pass a
+//!   bound is not held, and the store asks the worker to stop by the
+//!   liveness rule ([`LivenessGate::request_end_path_stop`]): the worker
+//!   fails closed, and the reaper recovers the row after the stop.
+//! - An end held for `T_self` with no send applied asks the same stop
+//!   ([`HeldEnd::stop_past_self_stop`]). No end is dropped silently.
+//! - The claim gate ([`HeldEnds::claim_gate`]) lets no claim start while
+//!   the liveness gate of the worker is closed, while the held ends and the
+//!   ends in transit reach the seat count of the worker
+//!   ([`HeldEndsCapacity`], `H`), or while the free bytes are below one
+//!   share of the byte bound (the byte bound divided by `H`).
+//! - An attempt is handed over from its slot to its writer with an
+//!   [`EndHandOver`]: it is taken when a child takes the run, while the slot
+//!   still holds the dispatch, and it drops after the writer held the end.
+//!   The slot keeps the [`HandOverSlotGuard`] while it holds the run; when
+//!   the guard drops, the end is in transit to its writer, and the claim
+//!   gate counts it as a held end until the hand-over drops. A hand-over
+//!   charges no bytes.
+//! - The store shares the [`LockRegains`] of the worker's end batcher: a
+//!   confirmation of liveness after a loss wakes the ends that wait between
+//!   two sends, and starts the reconnect ramp of the batcher.
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
 
 use std::fmt;
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
-use tokio::sync::futures::Notified;
+use tokio::time::Instant;
+use uuid::Uuid;
 
-use crate::core::config::{ByteSize, HeldResultsBudget, ResolvedHeldResults, WorkerProfile};
-use crate::telemetry::worker::WorkerTelemetry;
-use crate::worker::liveness::{LockHold, LockHoldView};
-use crate::worker::reconnect_flush::{JitterFraction, LastRegain, LockRegains};
+use crate::core::config::{ByteSize, WorkerProfile};
+use crate::worker::liveness::{EndPathStop, EndPathStopRequest, LivenessGate};
+use crate::worker::reconnect_flush::LockRegains;
 
 #[cfg(test)]
 mod tests;
 
-/// The most ends that the worker holds at once: the tasks that its children
-/// run at once (one per isolated child, the seats of each shared child).
-/// Built only by [`HeldEndsCapacity::of_profile`].
+/// The most attempt ends that one worker holds at once. A worker holds one
+/// end per attempt it ran, and its claim gate closes at its seat count, so
+/// the count stays near the seats plus the claim budget of its profile. The
+/// bound guards the fixed memory of each held end (its item, its queued
+/// row and its waiting send, about 1 KiB): at the bound about 128 MiB.
+pub const HELD_ENDS_COUNT_BOUND: NonZeroUsize = match NonZeroUsize::new(131_072) {
+    Some(count) => count,
+    None => panic!("131,072 is not zero"),
+};
+
+/// The most bytes of attempt ends that one worker holds at once
+/// ([`held_bytes_of`] of each end). Two values of the largest stored size
+/// (`STORED_VALUE_MAXIMUM`, 256 MiB) fit, so one end of that size is held
+/// beside any ends below it.
+pub const HELD_ENDS_BYTE_BOUND: ByteSize = ByteSize::from_mebibytes(512);
+
+/// The two bounds of a held end store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct HeldEndsCapacity(NonZeroUsize);
+pub struct HeldEndsBounds {
+    count: NonZeroUsize,
+    bytes: ByteSize,
+}
+
+impl HeldEndsBounds {
+    /// The library's bounds: [`HELD_ENDS_COUNT_BOUND`] and
+    /// [`HELD_ENDS_BYTE_BOUND`].
+    pub const LIBRARY: HeldEndsBounds = HeldEndsBounds {
+        count: HELD_ENDS_COUNT_BOUND,
+        bytes: HELD_ENDS_BYTE_BOUND,
+    };
+
+    /// Bounds of `count` ends and `bytes` bytes, for the tests that reach a
+    /// bound.
+    #[cfg(test)]
+    pub(crate) const fn of(count: NonZeroUsize, bytes: ByteSize) -> HeldEndsBounds {
+        HeldEndsBounds { count, bytes }
+    }
+}
+
+/// `H`: the seat count of the worker, the held ends at which its claim gate
+/// closes. Built only by [`HeldEndsCapacity::of_profile`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeldEndsCapacity(NonZeroUsize);
 
 impl HeldEndsCapacity {
     /// The capacity of a worker of `profile`: its seat count. Pure.
     ///
     /// Panics on a profile with no seat: the app config refuses a profile
     /// with no child, so a validated profile has a seat.
-    pub(crate) fn of_profile(profile: &WorkerProfile) -> Self {
+    pub fn of_profile(profile: &WorkerProfile) -> Self {
         let seats = usize::try_from(profile.seat_count()).unwrap_or(usize::MAX);
         match NonZeroUsize::new(seats) {
             Some(seats) => Self(seats),
@@ -71,72 +111,92 @@ impl HeldEndsCapacity {
         }
     }
 
-    /// The capacity of `count` ends, for the tests of the registry.
+    /// The capacity of `count` ends, for the tests of the store.
     #[cfg(test)]
     pub(crate) const fn of_count(count: NonZeroUsize) -> Self {
         Self(count)
     }
 
     /// The count.
-    pub(crate) const fn get(self) -> NonZeroUsize {
+    pub const fn get(self) -> NonZeroUsize {
         self.0
     }
 }
 
-/// Whether a claim pass may claim, with the liveness lock and the held
-/// ends counted.
+/// Whether a claim pass may claim now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ClaimGate {
+pub enum ClaimGate {
     /// The pass may claim.
     Open,
-    /// The liveness lock of the worker is not confirmed held: lost, or
-    /// taken again with no confirmation yet. A task claimed now has no lock
-    /// that keeps a peer from recovering its row, so the pass claims
-    /// nothing.
-    LivenessNotHeld,
+    /// The liveness gate of the worker is closed (a drain, a declared
+    /// death, a release line change, a self-stop, or an end path stop).
+    LivenessClosed,
     /// The held ends and the ends in transit to their writer reached
-    /// [`HeldEndsCapacity`]: the pass claims nothing. `held` is their sum.
+    /// [`HeldEndsCapacity`]: `held` is their sum.
     HeldEndsFull { held: NonZeroUsize },
-    /// The free bytes are below one share of the budget: the pass claims
-    /// nothing.
-    HeldBytesFull {
+    /// The free bytes of the store are below one share of its byte bound.
+    HeldBytesFull { held_bytes: ByteSize },
+}
+
+/// Why an end was not held: it would pass a bound of the store. The store
+/// asked the worker to stop by the liveness rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeldEndsAtBound {
+    /// `held` ends are held: the count bound is reached.
+    Count { held: usize, bound: NonZeroUsize },
+    /// `held_bytes` are held and the end needs `needed` more: the byte
+    /// bound would be passed.
+    Bytes {
         held_bytes: ByteSize,
-        budget: HeldResultsBudget,
+        needed: ByteSize,
+        bound: ByteSize,
     },
 }
 
-/// The answer of the reservation that an end asks for when its writer reads
-/// it.
-#[derive(Debug)]
-pub(crate) enum Reservation {
-    /// The end fits: it is held, and its count and bytes count until the
-    /// ticket drops.
-    Held(HeldEndTicket),
-    /// Held ends are at [`HeldEndsCapacity`]: nothing is held.
-    HeldEndsFull { capacity: HeldEndsCapacity },
-    /// The end does not fit the free bytes: nothing is held.
-    DoesNotFit { free: ByteSize, needed: ByteSize },
-    /// The worker has no budget (`OutageTolerance::None`): nothing is held.
-    NoBudget,
+impl HeldEndsAtBound {
+    /// The liveness stop of this refusal for the end of `task_run_id`. Pure.
+    pub const fn stop_of(self, task_run_id: Uuid) -> EndPathStop {
+        match self {
+            Self::Count { held, bound } => EndPathStop::StoreCountAtBound {
+                task_run_id,
+                held,
+                bound,
+            },
+            Self::Bytes {
+                held_bytes,
+                needed,
+                bound,
+            } => EndPathStop::StoreBytesAtBound {
+                task_run_id,
+                held_bytes,
+                needed,
+                bound,
+            },
+        }
+    }
 }
 
-/// The count and the bytes of the held ends, the attempts in hand-over,
-/// and the ends that are not held while their one send runs.
+/// The time an end may still be held before its self-stop bound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HoldTimeLeft {
+    /// The bound is this far ahead.
+    Left(Duration),
+    /// The end was held for `T_self`.
+    ReachedSelfStop,
+}
+
+/// The count and the bytes of the held ends, and the attempts in hand-over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Ledger {
     held_count: usize,
-    /// At most the budget: [`HeldEnds::reserve`] checks it.
+    /// At most the byte bound: [`HeldEnds::hold`] checks it.
     held_bytes: ByteSize,
-    /// The attempts between the dispatch to their child and the read of
-    /// their end ([`EndHandOver`]). Read by the liveness watchdog.
+    /// The attempts between the dispatch to their child and the hold of
+    /// their end ([`EndHandOver`]).
     handed_over: usize,
     /// Of `handed_over`: the attempts whose slot let go of the run, so their
-    /// end is in transit to its writer ([`HandOverStage::InTransit`]). Read
-    /// by the claim gate.
+    /// end is in transit to its writer. Read by the claim gate.
     in_transit: usize,
-    /// The ends that are not held, while their one send runs
-    /// ([`UnheldEndSend`]). Read by the liveness watchdog only.
-    unheld_sends: usize,
 }
 
 /// Where one hand-over is. Read and changed only under the ledger lock, so
@@ -147,60 +207,83 @@ enum HandOverStage {
     WithSlot,
     /// The slot let go of the run; its end is on its way to the writer.
     InTransit,
-    /// The hand-over dropped: the writer read the end, or the submitter left.
+    /// The hand-over dropped: the writer held the end, or the submitter
+    /// left.
     Ended,
 }
 
 struct Shared {
     capacity: HeldEndsCapacity,
-    budget: ResolvedHeldResults,
-    ledger: Mutex<Ledger>,
-    telemetry: WorkerTelemetry,
-    /// The confirmations of the liveness lock after a loss, shared with the
-    /// finalize batcher of the worker.
+    bounds: HeldEndsBounds,
+    /// `T_self`: how long an end may be held with no send applied.
+    self_stop_after: Duration,
+    liveness: LivenessGate,
     regains: LockRegains,
+    ledger: Mutex<Ledger>,
 }
 
-/// The ends that this worker holds while their writes wait. Clones share
-/// one registry. One lock guards every read and write; no caller holds it
-/// across I/O.
+/// The ends that this worker holds while their writes run. Clones share one
+/// store. One lock guards every read and write; no caller holds it across
+/// an await.
 #[derive(Clone)]
-pub(crate) struct HeldEnds(Arc<Shared>);
+pub struct HeldEnds(Arc<Shared>);
 
 impl fmt::Debug for HeldEnds {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("HeldEnds")
             .field("capacity", &self.0.capacity)
-            .field("budget", &self.0.budget)
+            .field("bounds", &self.0.bounds)
+            .field("self_stop_after", &self.0.self_stop_after)
             .field("ledger", &*self.lock())
             .finish()
     }
 }
 
 /// One held end. Dropping it gives its count and its bytes back. Built only
-/// by a [`Reservation::Held`] answer.
-#[must_use = "dropping the ticket ends the hold at once"]
-pub(crate) struct HeldEndTicket {
+/// by [`HeldEnds::hold`].
+#[must_use = "dropping the held end ends its hold at once"]
+pub struct HeldEnd {
     ends: HeldEnds,
+    task_run_id: Uuid,
     bytes: ByteSize,
+    held_at: Instant,
 }
 
-/// One attempt between the dispatch to its child and the read of its end.
-/// While it lives the liveness watchdog counts the attempt as held; while it
-/// is in transit ([`HandOverSlotGuard`]) the claim gate counts it as a held
-/// end. It charges no bytes. Built only by [`HeldEnds::hand_over`].
+impl fmt::Debug for HeldEnd {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("HeldEnd")
+            .field("task_run_id", &self.task_run_id)
+            .field("bytes", &self.bytes)
+            .field("held_at", &self.held_at)
+            .finish()
+    }
+}
+
+/// One attempt between the dispatch to its child and the hold of its end.
+/// While it is in transit ([`HandOverSlotGuard`] dropped) the claim gate
+/// counts it as a held end. It charges no bytes. Built only by
+/// [`HeldEnds::hand_over`].
 #[must_use = "dropping the hand-over ends it at once"]
-pub(crate) struct EndHandOver {
+pub struct EndHandOver {
     ends: HeldEnds,
     stage: Arc<Mutex<HandOverStage>>,
+}
+
+impl fmt::Debug for EndHandOver {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("EndHandOver")
+            .finish_non_exhaustive()
+    }
 }
 
 /// The slot's side of one hand-over: the slot keeps it while it holds the
 /// run. Dropping it puts the end in transit to its writer, unless the
 /// hand-over already ended. Built only by [`HeldEnds::hand_over`].
 #[must_use = "dropping the slot guard puts the end in transit at once"]
-pub(crate) struct HandOverSlotGuard {
+pub struct HandOverSlotGuard {
     ends: HeldEnds,
     stage: Arc<Mutex<HandOverStage>>,
 }
@@ -213,143 +296,114 @@ impl fmt::Debug for HandOverSlotGuard {
     }
 }
 
-/// One end that the writer does not hold, while its one send runs. While it
-/// lives the liveness watchdog counts the end as held; it charges no count
-/// and no bytes, and the claim gate does not read it. Built only by
-/// [`HeldEnds::unheld_send`].
-#[must_use = "dropping it ends the liveness count of the send at once"]
-pub(crate) struct UnheldEndSend {
-    ends: HeldEnds,
-}
-
-impl fmt::Debug for UnheldEndSend {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("UnheldEndSend")
-            .finish_non_exhaustive()
-    }
-}
-
-impl fmt::Debug for EndHandOver {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("EndHandOver")
-            .finish_non_exhaustive()
-    }
-}
-
-impl fmt::Debug for HeldEndTicket {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("HeldEndTicket")
-            .field("bytes", &self.bytes)
-            .finish()
-    }
+/// The bytes that an end charges in the store: the estimated bytes of its
+/// item (its payload and a fixed overhead). Pure.
+pub fn held_bytes_of(item: &crate::broker::terminalization::EndTaskRunItem) -> ByteSize {
+    let estimated = crate::worker::finalize_batch::estimated_item_bytes(item);
+    ByteSize::from_bytes(u64::try_from(estimated).unwrap_or(u64::MAX))
 }
 
 impl HeldEnds {
-    /// An empty registry with `capacity` and `budget`, whose count and byte
-    /// changes go to `telemetry`, and whose lock confirmations after a loss
-    /// go to `regains`. Sets `horsies.finalize.held_ends` and
-    /// `horsies.finalize.held_bytes` to 0.
-    pub(crate) fn new(
+    /// An empty store with the library's bounds, the claim gate capacity
+    /// `capacity`, and the self-stop bound `self_stop_after` (`T_self`) of
+    /// each held end. `liveness` is the gate of the worker, which the claim
+    /// gate reads and which a bound asks to stop; `regains` is shared with
+    /// the end batcher of the worker.
+    pub fn new(
         capacity: HeldEndsCapacity,
-        budget: ResolvedHeldResults,
+        self_stop_after: Duration,
+        liveness: LivenessGate,
         regains: LockRegains,
-        telemetry: WorkerTelemetry,
     ) -> Self {
-        let empty = Ledger {
-            held_count: 0,
-            held_bytes: ByteSize::from_bytes(0),
-            handed_over: 0,
-            in_transit: 0,
-            unheld_sends: 0,
-        };
-        telemetry.held_ends_changed(empty.held_count, empty.held_bytes);
+        Self::with_bounds(
+            capacity,
+            HeldEndsBounds::LIBRARY,
+            self_stop_after,
+            liveness,
+            regains,
+        )
+    }
+
+    fn with_bounds(
+        capacity: HeldEndsCapacity,
+        bounds: HeldEndsBounds,
+        self_stop_after: Duration,
+        liveness: LivenessGate,
+        regains: LockRegains,
+    ) -> Self {
         Self(Arc::new(Shared {
             capacity,
-            budget,
-            ledger: Mutex::new(empty),
-            telemetry,
+            bounds,
+            self_stop_after,
+            liveness,
             regains,
+            ledger: Mutex::new(Ledger {
+                held_count: 0,
+                held_bytes: ByteSize::from_bytes(0),
+                handed_over: 0,
+                in_transit: 0,
+            }),
         }))
     }
 
     fn lock(&self) -> MutexGuard<'_, Ledger> {
-        // A poisoned lock means a panic while the ledger was held; its two
-        // counts are still valid values, so they are used as they are.
+        // A poisoned lock means a panic while the ledger was held; its counts
+        // are still valid values, so they are used as they are.
         self.0.ledger.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Hold an end whose stored payload is `needed` bytes: the count and
-    /// the bytes are checked and charged in one critical section. The
-    /// count is checked first.
+    /// Hold the end of `task_run_id`, of `needed` bytes: the count and the
+    /// bytes are checked and charged in one critical section, the count
+    /// first. The hold starts now: its self-stop bound is `T_self` from now.
     ///
-    /// Outcomes: [`Reservation::Held`] (count and bytes charged, the gauge
-    /// set); [`Reservation::HeldEndsFull`], [`Reservation::DoesNotFit`],
-    /// [`Reservation::NoBudget`] (nothing changed). Never waits.
-    pub(crate) fn reserve(&self, needed: ByteSize) -> Reservation {
-        let budget = match self.0.budget {
-            ResolvedHeldResults::NotHeld => return Reservation::NoBudget,
-            ResolvedHeldResults::Budget(budget) => budget,
-        };
-        let mut ledger = self.lock();
-        let free = free_bytes(budget, ledger.held_bytes);
-        match (
-            ledger.held_count < self.0.capacity.get().get(),
-            needed <= free,
-        ) {
-            (false, _) => Reservation::HeldEndsFull {
-                capacity: self.0.capacity,
-            },
-            (true, false) => Reservation::DoesNotFit { free, needed },
-            (true, true) => {
-                ledger.held_count += 1;
-                ledger.held_bytes =
-                    ByteSize::from_bytes(ledger.held_bytes.size_bytes() + needed.size_bytes());
-                self.0
-                    .telemetry
-                    .held_ends_changed(ledger.held_count, ledger.held_bytes);
-                Reservation::Held(HeldEndTicket {
-                    ends: self.clone(),
-                    bytes: needed,
-                })
+    /// Errors: [`HeldEndsAtBound`] when the end would pass a bound; nothing
+    /// is charged, and the store has asked the worker to stop by the
+    /// liveness rule (the claim gate is closed at once). Never waits.
+    pub fn hold(&self, task_run_id: Uuid, needed: ByteSize) -> Result<HeldEnd, HeldEndsAtBound> {
+        let refused = {
+            let mut ledger = self.lock();
+            match bound_reached(self.0.bounds, *ledger, needed) {
+                Some(refused) => refused,
+                None => {
+                    ledger.held_count += 1;
+                    ledger.held_bytes =
+                        ByteSize::from_bytes(ledger.held_bytes.size_bytes() + needed.size_bytes());
+                    return Ok(HeldEnd {
+                        ends: self.clone(),
+                        task_run_id,
+                        bytes: needed,
+                        held_at: Instant::now(),
+                    });
+                }
             }
+        };
+        self.request_stop(refused.stop_of(task_run_id));
+        Err(refused)
+    }
+
+    /// Whether a claim pass may claim now: [`ClaimGate::LivenessClosed`]
+    /// while the liveness gate is closed, else the gate of the held ends
+    /// ([`gate_of`]). Reads the two shared records, one after the other;
+    /// never waits.
+    pub fn claim_gate(&self) -> ClaimGate {
+        match self.0.liveness.is_claim_allowed() {
+            false => ClaimGate::LivenessClosed,
+            true => gate_of(self.0.capacity, self.0.bounds, *self.lock()),
         }
     }
 
-    /// Whether a claim pass may claim now, with the held ends counted
-    /// ([`gate_of`]). The claim loop reads [`claim_gate`], which also counts
-    /// the liveness lock.
-    pub(crate) fn claim_gate(&self) -> ClaimGate {
+    /// The ends whose write has not ended now: held, or handed over to
+    /// their writer and not held yet. The worker stop reads it.
+    pub fn ends_in_flight(&self) -> usize {
         let ledger = *self.lock();
-        gate_of(self.0.capacity, self.0.budget, ledger)
+        ledger.held_count.saturating_add(ledger.handed_over)
     }
 
-    /// Whether an end is held, handed over, or in its one send now: a task
-    /// whose row a peer must not recover while its end write waits, runs, or
-    /// is about to.
-    pub(crate) fn holds_any(&self) -> bool {
-        let ledger = *self.lock();
-        ledger.held_count > 0 || ledger.handed_over > 0 || ledger.unheld_sends > 0
-    }
-
-    /// The ends whose write has not settled now: held, handed over to their
-    /// writer and not read yet, or in their one send. The worker stop reads
-    /// it when its outcome write drain ends with writes still running.
-    pub(crate) fn ends_in_flight(&self) -> usize {
-        let ledger = *self.lock();
-        ledger
-            .held_count
-            .saturating_add(ledger.handed_over)
-            .saturating_add(ledger.unheld_sends)
-    }
-
-    /// Count one attempt as held for liveness from now until the returned
+    /// Count one attempt as handed over from now until the returned
     /// hand-over drops. The slot keeps the returned guard while it holds the
     /// run; from the drop of the guard to the drop of the hand-over, the
     /// claim gate counts the end as held. Charges no bytes. Never waits.
-    pub(crate) fn hand_over(&self) -> (EndHandOver, HandOverSlotGuard) {
+    pub fn hand_over(&self) -> (EndHandOver, HandOverSlotGuard) {
         self.lock().handed_over += 1;
         let stage = Arc::new(Mutex::new(HandOverStage::WithSlot));
         (
@@ -364,37 +418,36 @@ impl HeldEnds {
         )
     }
 
-    /// Count one end that is not held as held for liveness from now until
-    /// the returned value drops: while its one send runs. Charges no count
-    /// and no bytes; the claim gate does not read it. Never waits.
-    pub(crate) fn unheld_send(&self) -> UnheldEndSend {
-        self.lock().unheld_sends += 1;
-        UnheldEndSend { ends: self.clone() }
+    /// The confirmations of liveness after a loss of this worker, shared
+    /// with its end batcher.
+    pub fn regains(&self) -> &LockRegains {
+        &self.0.regains
     }
 
-    /// The liveness lock was confirmed after a loss: record it in the
-    /// shared [`LockRegains`], which starts the reconnect ramp, and wake
-    /// every end that waits between two sends now.
-    pub(crate) fn note_lock_regained(&self) {
-        self.0.regains.note();
+    /// `T_self`: how long an end may be held with no send applied.
+    pub fn self_stop_after(&self) -> Duration {
+        self.0.self_stop_after
     }
 
-    /// A future that completes at the next [`HeldEnds::note_lock_regained`]
-    /// after this call. It listens from the call, not from its first poll.
-    pub(crate) fn lock_regained(&self) -> Notified<'_> {
-        self.0.regains.regained()
+    fn request_stop(&self, stop: EndPathStop) {
+        match self.0.liveness.request_end_path_stop(stop) {
+            EndPathStopRequest::First => tracing::error!(
+                cause = %stop,
+                "the worker stops by the liveness rule: {stop}",
+            ),
+            EndPathStopRequest::AlreadyRequested(kept) => tracing::error!(
+                cause = %stop,
+                kept = %kept,
+                "the end path asked again for the stop of the worker: {stop}",
+            ),
+        }
     }
 
-    /// The last confirmation of the liveness lock after a loss, as the
-    /// shared [`LockRegains`] records it now. Never waits.
-    pub(crate) fn last_lock_regain(&self) -> LastRegain {
-        self.0.regains.last()
-    }
-
-    /// The fraction of the reconnect jitter of an end that a lock
-    /// confirmation after a loss woke now.
-    pub(crate) fn reconnect_jitter_fraction(&self) -> JitterFraction {
-        self.0.regains.draw_jitter()
+    /// The held count and the held bytes, for the tests of the accounting.
+    #[cfg(test)]
+    pub(crate) fn held(&self) -> (usize, ByteSize) {
+        let ledger = *self.lock();
+        (ledger.held_count, ledger.held_bytes)
     }
 
     /// The attempts in hand-over, for the tests of the hand-over order.
@@ -408,27 +461,58 @@ impl HeldEnds {
     pub(crate) fn in_transit(&self) -> usize {
         self.lock().in_transit
     }
+}
 
-    /// The ends that are not held while their one send runs, for the tests
-    /// of the liveness count.
-    #[cfg(test)]
-    pub(crate) fn unheld_sends(&self) -> usize {
-        self.lock().unheld_sends
+impl HeldEnd {
+    /// The task run of the end.
+    pub fn task_run_id(&self) -> Uuid {
+        self.task_run_id
     }
 
-    /// The held count and the held bytes, for the tests of the accounting.
-    #[cfg(test)]
-    pub(crate) fn held(&self) -> (usize, ByteSize) {
-        let ledger = *self.lock();
-        (ledger.held_count, ledger.held_bytes)
+    /// The bytes that the end charges.
+    pub fn bytes(&self) -> ByteSize {
+        self.bytes
+    }
+
+    /// The instant at which the end reaches its self-stop bound: `T_self`
+    /// after its hold.
+    pub fn self_stop_at(&self) -> Instant {
+        self.held_at + self.ends.0.self_stop_after
+    }
+
+    /// The time left before the self-stop bound at `now`. Pure.
+    pub fn time_left(&self, now: Instant) -> HoldTimeLeft {
+        match self.self_stop_at().checked_duration_since(now) {
+            Some(left) if !left.is_zero() => HoldTimeLeft::Left(left),
+            Some(_) | None => HoldTimeLeft::ReachedSelfStop,
+        }
+    }
+
+    /// The confirmations of liveness after a loss that wake this end
+    /// between two sends.
+    pub fn regains(&self) -> &LockRegains {
+        self.ends.regains()
+    }
+
+    /// The end was held for `T_self` and no send of it applied: ask the
+    /// worker to stop by the liveness rule (the claim gate closes at once).
+    /// Returns the cause it asked with. Never waits.
+    pub fn stop_past_self_stop(&self) -> EndPathStop {
+        let stop = EndPathStop::PastSelfStop {
+            task_run_id: self.task_run_id,
+            held_for: self.held_at.elapsed(),
+            self_stop_after: self.ends.0.self_stop_after,
+        };
+        self.ends.request_stop(stop);
+        stop
     }
 }
 
-impl Drop for HeldEndTicket {
+impl Drop for HeldEnd {
     fn drop(&mut self) {
         let mut ledger = self.ends.lock();
-        // Only a reservation charges, and only its ticket gives back what it
-        // charged: both counts cover this ticket.
+        // Only `hold` charges, and only its held end gives back what it
+        // charged: both counts cover this end.
         let (Some(held_count), Some(held_bytes)) = (
             ledger.held_count.checked_sub(1),
             ledger
@@ -437,17 +521,15 @@ impl Drop for HeldEndTicket {
                 .checked_sub(self.bytes.size_bytes()),
         ) else {
             panic!(
-                "a held end ticket of {} bytes gives back more than the ledger holds ({:?})",
+                "the held end of task run {} ({} bytes) gives back more than the ledger holds \
+                 ({:?})",
+                self.task_run_id,
                 self.bytes.size_bytes(),
                 *ledger,
             );
         };
         ledger.held_count = held_count;
         ledger.held_bytes = ByteSize::from_bytes(held_bytes);
-        self.ends
-            .0
-            .telemetry
-            .held_ends_changed(ledger.held_count, ledger.held_bytes);
     }
 }
 
@@ -467,8 +549,8 @@ impl Drop for HandOverSlotGuard {
                 *stage = HandOverStage::InTransit;
                 ledger.in_transit += 1;
             }
-            // The writer read the end, or the submitter left, before the slot
-            // let go: nothing is in transit.
+            // The writer held the end, or the submitter left, before the
+            // slot let go: nothing is in transit.
             HandOverStage::Ended => {}
             HandOverStage::InTransit => {
                 panic!("a hand-over has one slot guard, and it drops once")
@@ -501,94 +583,109 @@ impl Drop for EndHandOver {
     }
 }
 
-impl Drop for UnheldEndSend {
-    fn drop(&mut self) {
-        let mut ledger = self.ends.lock();
-        // Only `unheld_send` counts one up, and each drops once.
-        let Some(unheld_sends) = ledger.unheld_sends.checked_sub(1) else {
-            panic!(
-                "an unheld end send gives back more than the ledger holds ({:?})",
-                *ledger
-            );
-        };
-        ledger.unheld_sends = unheld_sends;
+/// The bound that an end of `needed` bytes would pass in `ledger`, or none.
+/// The count is checked first. Pure.
+fn bound_reached(
+    bounds: HeldEndsBounds,
+    ledger: Ledger,
+    needed: ByteSize,
+) -> Option<HeldEndsAtBound> {
+    let held_bytes = ledger.held_bytes.size_bytes();
+    let count_full = ledger.held_count >= bounds.count.get();
+    let bytes_full = needed.size_bytes() > bounds.bytes.size_bytes().saturating_sub(held_bytes);
+    match (count_full, bytes_full) {
+        (true, _) => Some(HeldEndsAtBound::Count {
+            held: ledger.held_count,
+            bound: bounds.count,
+        }),
+        (false, true) => Some(HeldEndsAtBound::Bytes {
+            held_bytes: ledger.held_bytes,
+            needed,
+            bound: bounds.bytes,
+        }),
+        (false, false) => None,
     }
-}
-
-/// Held ends of 64 ends and 64 MiB with telemetry off, for the tests that
-/// need a registry and do not read it.
-#[cfg(test)]
-pub(crate) fn test_held_ends() -> HeldEnds {
-    test_held_ends_with(LockRegains::new())
-}
-
-/// [`test_held_ends`] whose lock confirmations after a loss go to `regains`.
-#[cfg(test)]
-pub(crate) fn test_held_ends_with(regains: LockRegains) -> HeldEnds {
-    const TEST_CAPACITY: NonZeroUsize = match NonZeroUsize::new(64) {
-        Some(count) => count,
-        None => panic!("64 is not zero"),
-    };
-    const TEST_BUDGET_BYTES: u64 = 64 * 1_048_576;
-    let budget = HeldResultsBudget::new(ByteSize::from_bytes(TEST_BUDGET_BYTES))
-        .expect("64 MiB is a valid held results budget");
-    HeldEnds::new(
-        HeldEndsCapacity::of_count(TEST_CAPACITY),
-        ResolvedHeldResults::Budget(budget),
-        regains,
-        WorkerTelemetry::Off,
-    )
-}
-
-/// Whether a claim pass may claim now: [`ClaimGate::LivenessNotHeld`] while
-/// `lock` is not confirmed held, else the gate of `held_ends`
-/// ([`HeldEnds::claim_gate`]). Reads the two shared records, one after the
-/// other; never waits on the database.
-pub(crate) fn claim_gate(lock: &LockHoldView, held_ends: &HeldEnds) -> ClaimGate {
-    match lock.hold() {
-        LockHold::Held => held_ends.claim_gate(),
-        LockHold::NotHeld { .. } => ClaimGate::LivenessNotHeld,
-    }
-}
-
-/// The bytes of `budget` that `held` leaves free. Pure. `held` never
-/// exceeds the budget; a ledger that did would give 0, which holds and
-/// claims nothing more.
-fn free_bytes(budget: HeldResultsBudget, held: ByteSize) -> ByteSize {
-    ByteSize::from_bytes(budget.size().size_bytes().saturating_sub(held.size_bytes()))
-}
-
-/// One share of the budget: `floor(M / H)`, the part of the budget for one
-/// seat. Pure.
-fn share_of(budget: HeldResultsBudget, capacity: HeldEndsCapacity) -> u64 {
-    let seats = u64::try_from(capacity.get().get()).unwrap_or(u64::MAX);
-    budget.size().size_bytes() / seats
 }
 
 /// The gate of a ledger. Pure.
 ///
 /// - [`ClaimGate::HeldEndsFull`] when the held count plus the ends in
-///   transit to their writer is at `capacity`: an end in transit is read
-///   and held in a moment, and its slot is free already;
-/// - else [`ClaimGate::HeldBytesFull`] when the worker has a budget and its
-///   free bytes are below one share ([`share_of`]);
+///   transit to their writer is at `capacity`: an end in transit is held in
+///   a moment, and its slot is free already;
+/// - else [`ClaimGate::HeldBytesFull`] when the free bytes are below one
+///   share of the byte bound, `bounds.bytes / capacity`;
 /// - else [`ClaimGate::Open`].
-fn gate_of(capacity: HeldEndsCapacity, budget: ResolvedHeldResults, ledger: Ledger) -> ClaimGate {
+fn gate_of(capacity: HeldEndsCapacity, bounds: HeldEndsBounds, ledger: Ledger) -> ClaimGate {
     let count_full = match NonZeroUsize::new(ledger.held_count + ledger.in_transit) {
         Some(held) if held >= capacity.get() => Some(held),
         Some(_) | None => None,
     };
-    match (count_full, budget) {
+    let seats = u64::try_from(capacity.get().get()).unwrap_or(u64::MAX);
+    let share = bounds.bytes.size_bytes() / seats;
+    let free = bounds
+        .bytes
+        .size_bytes()
+        .saturating_sub(ledger.held_bytes.size_bytes());
+    match (count_full, free < share) {
         (Some(held), _) => ClaimGate::HeldEndsFull { held },
-        (None, ResolvedHeldResults::NotHeld) => ClaimGate::Open,
-        (None, ResolvedHeldResults::Budget(budget)) => {
-            match free_bytes(budget, ledger.held_bytes).size_bytes() < share_of(budget, capacity) {
-                true => ClaimGate::HeldBytesFull {
-                    held_bytes: ledger.held_bytes,
-                    budget,
-                },
-                false => ClaimGate::Open,
-            }
-        }
+        (None, true) => ClaimGate::HeldBytesFull {
+            held_bytes: ledger.held_bytes,
+        },
+        (None, false) => ClaimGate::Open,
     }
+}
+
+/// A store of 64 seats with the library's bounds, a self-stop bound of
+/// 120 s and a liveness gate of its own, for the tests that need a store.
+#[cfg(test)]
+pub(crate) fn test_held_ends() -> HeldEnds {
+    test_held_ends_with(LockRegains::new(), Duration::from_secs(120))
+}
+
+/// [`test_held_ends`] whose confirmations after a loss go to `regains` and
+/// whose ends reach their self-stop bound after `self_stop_after`.
+#[cfg(test)]
+pub(crate) fn test_held_ends_with(regains: LockRegains, self_stop_after: Duration) -> HeldEnds {
+    test_held_ends_on(
+        crate::worker::liveness::LivenessState::new(tokio_util::sync::CancellationToken::new())
+            .gate(),
+        regains,
+        self_stop_after,
+    )
+}
+
+/// [`test_held_ends_with`] on the liveness gate `liveness`.
+#[cfg(test)]
+pub(crate) fn test_held_ends_on(
+    liveness: LivenessGate,
+    regains: LockRegains,
+    self_stop_after: Duration,
+) -> HeldEnds {
+    const TEST_SEATS: NonZeroUsize = match NonZeroUsize::new(64) {
+        Some(count) => count,
+        None => panic!("64 is not zero"),
+    };
+    HeldEnds::new(
+        HeldEndsCapacity::of_count(TEST_SEATS),
+        self_stop_after,
+        liveness,
+        regains,
+    )
+}
+
+/// A store of `seats` seats and `bounds`, on `liveness`, for the tests that
+/// reach a bound.
+#[cfg(test)]
+pub(crate) fn test_held_ends_bounded(
+    seats: NonZeroUsize,
+    bounds: HeldEndsBounds,
+    liveness: LivenessGate,
+) -> HeldEnds {
+    HeldEnds::with_bounds(
+        HeldEndsCapacity::of_count(seats),
+        bounds,
+        Duration::from_secs(120),
+        liveness,
+        LockRegains::new(),
+    )
 }

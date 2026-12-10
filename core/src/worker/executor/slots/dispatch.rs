@@ -444,11 +444,17 @@ pub enum Settlement {
     /// recorded the attempt as `CANCELLED` and moved the row; nothing was
     /// owed.
     RecordedByCancel,
-    /// The end-write span ended before a send applied: each send failed
-    /// with an error that may clear, or the one send of an end that the
-    /// worker did not hold failed. The row waits for recovery; the state
-    /// says what the last send left.
+    /// The end was held for the worker's self-stop bound `T_self` and no
+    /// send applied (each failed in a way that may clear): the worker stops
+    /// by the liveness rule, and the row waits for the reaper. The state
+    /// says what the sends left.
     EndWriteSpanEnded(SpanEndState),
+    /// The end batcher closed at the worker stop before a send applied; the
+    /// row waits for recovery. The state says what the sends left.
+    EndBatcherClosed(SpanEndState),
+    /// The end did not fit the held end store: nothing was sent, the worker
+    /// stops by the liveness rule, and the row waits for the reaper.
+    HeldEndsAtBound,
     /// The write failed with an error that no send can clear (the database
     /// refused the statement, or the value did not encode); the row waits
     /// for recovery.

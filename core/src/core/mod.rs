@@ -19,12 +19,12 @@ pub use config::{
     mask_database_url, AppConfig, AppConfigError, ByteSize, Cap, CapError, ClusterCapSetting,
     CronEnumTerm, CronNumericTerm, CronOrdinal, CronSchedule, CustomQueueConfig,
     CustomQueueConfigError, DailySchedule, DaySelector, EnqueueRetention, HeldResultsBudget,
-    HeldResultsBudgetOverride, HourlySchedule, IntervalSchedule, Month, MonthlySchedule,
-    OutageDuration, OutageLimit, OutageTolerance, OutageToleranceInvalid, PayloadPolicy,
-    PostgresConfig, PostgresConfigError, QueueMode, RecoveryConfig, RecoveryConfigError,
-    ResilienceConfigError, ResolvedHeldResults, RetentionChoice, RetentionClassKeyRefused,
-    RetentionConfig, RetentionConfigError, ScheduleConfig, SchedulePattern, SessionDatabase,
-    TaskSchedule, Weekday, WeeklySchedule, WorkerResilienceConfig,
+    HourlySchedule, IntervalSchedule, Month, MonthlySchedule, OutageDuration, OutageLimit,
+    OutageTolerance, OutageToleranceInvalid, PayloadPolicy, PostgresConfig, PostgresConfigError,
+    QueueMode, RecoveryConfig, RecoveryConfigError, ResilienceConfigError, RetentionChoice,
+    RetentionClassKeyRefused, RetentionConfig, RetentionConfigError, ScheduleConfig,
+    SchedulePattern, SessionDatabase, TaskSchedule, Weekday, WeeklySchedule,
+    WorkerResilienceConfig,
 };
 pub use error::{HorsiesError, HorsiesErrorCategory, HorsiesErrorCode, ValidationReport};
 pub use registry::TaskRegistry;

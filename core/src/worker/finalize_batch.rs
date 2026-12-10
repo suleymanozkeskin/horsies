@@ -20,6 +20,9 @@
 //! - If a multi-row batch fails with [`EndBatchWriteError::CancelledAtDeadline`],
 //!   its rows are marked [`RowBatching::AloneAfterDeadline`] so their retry
 //!   flushes individually.
+//! - A failed write and a full queue give each item back to its submitter
+//!   ([`SubmitOutcome::Failed`], [`SubmitOutcome::QueueFull`]), so a resend
+//!   of a held end needs no copy of its payload.
 
 use std::collections::{HashSet, VecDeque};
 use std::future::Future;
@@ -79,17 +82,7 @@ pub enum EndBatchError {
 impl EndBatch {
     /// Validates batch size (`1..=64`) and unique `task_run_id`s.
     pub fn new(items: Vec<EndTaskRunItem>) -> Result<Self, EndBatchError> {
-        if items.is_empty() || items.len() > END_BATCH_MAX_ROWS {
-            return Err(EndBatchError::SizeOutOfBound { size: items.len() });
-        }
-        let mut seen = HashSet::with_capacity(items.len());
-        for item in &items {
-            if !seen.insert(item.task_run_id) {
-                return Err(EndBatchError::DuplicateTaskRunId {
-                    task_run_id: item.task_run_id,
-                });
-            }
-        }
+        check_batch(&items)?;
         Ok(Self { items })
     }
 
@@ -110,6 +103,23 @@ impl EndBatch {
     }
 }
 
+/// Checks the batch size (`1..=64`) and the unique `task_run_id`s of
+/// `items`. Pure.
+fn check_batch(items: &[EndTaskRunItem]) -> Result<(), EndBatchError> {
+    if items.is_empty() || items.len() > END_BATCH_MAX_ROWS {
+        return Err(EndBatchError::SizeOutOfBound { size: items.len() });
+    }
+    let mut seen = HashSet::with_capacity(items.len());
+    for item in items {
+        if !seen.insert(item.task_run_id) {
+            return Err(EndBatchError::DuplicateTaskRunId {
+                task_run_id: item.task_run_id,
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Whether a queued row may share a batch or must flush alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum RowBatching {
@@ -120,14 +130,13 @@ pub enum RowBatching {
     AloneAfterDeadline,
 }
 
-/// Why a submitted row was not sent to PostgreSQL.
+/// Why a submitted row was not sent to PostgreSQL, and is not given back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RowNotWritten {
-    /// The row's `span_end` elapsed while waiting in the queue.
+    /// The row's `span_end` came before it was sent: at the submit, or
+    /// while it waited in the queue.
     SpanEndedInQueue,
-    /// The batcher queue reached `max_queued_rows`.
-    QueueFull,
-    /// The batcher was already closed before the item could be sent.
+    /// The batcher was closed before the item could be sent.
     Closed,
 }
 
@@ -174,11 +183,16 @@ impl EndBatchWriteError {
 pub enum SubmitOutcome {
     /// The batch transaction committed and returned this item's outcome.
     Written(EndTaskRunItemOutcome),
-    /// The batch write failed; caller may retry using `next_batching`.
+    /// The batch write failed. The item comes back for a resend, which
+    /// uses `next_batching` when the error may clear.
     Failed {
         error: EndBatchWriteError,
         next_batching: RowBatching,
+        item: EndTaskRunItem,
     },
+    /// The queue held `max_queued_rows`: the item was not queued and comes
+    /// back.
+    QueueFull { item: EndTaskRunItem },
     /// The item was never sent to PostgreSQL.
     NotWritten(RowNotWritten),
 }
@@ -199,7 +213,7 @@ pub enum CloseReport {
 pub trait EndBatchWriter: Send + Sync + 'static {
     fn write_batch(
         &self,
-        batch: EndBatch,
+        batch: &EndBatch,
         deadline: WorkDeadline,
     ) -> impl Future<Output = Result<EndTaskRunBatchOutcome, EndBatchWriteError>> + Send;
 }
@@ -337,7 +351,7 @@ impl<W: EndBatchWriter> FinalizeBatcher<W> {
                 return SubmitOutcome::NotWritten(RowNotWritten::Closed);
             }
             if guard.queue.len() >= self.shared.max_queued_rows {
-                return SubmitOutcome::NotWritten(RowNotWritten::QueueFull);
+                return SubmitOutcome::QueueFull { item };
             }
             guard.queue.push_back(QueuedRow {
                 item,
@@ -505,9 +519,13 @@ async fn flusher_loop<W: EndBatchWriter>(shared: Arc<Shared<W>>, kind: FlusherKi
             batchings.push(row.batching);
         }
 
-        let batch_result = match EndBatch::new(items) {
-            Ok(batch) => shared.writer.write_batch(batch, deadline).await,
-            Err(err) => Err(EndBatchWriteError::Validation(err.to_string())),
+        let (batch_result, items) = match check_batch(&items) {
+            Ok(()) => {
+                let batch = EndBatch { items };
+                let written = shared.writer.write_batch(&batch, deadline).await;
+                (written, batch.into_items())
+            }
+            Err(err) => (Err(EndBatchWriteError::Validation(err.to_string())), items),
         };
 
         {
@@ -521,26 +539,7 @@ async fn flusher_loop<W: EndBatchWriter>(shared: Arc<Shared<W>>, kind: FlusherKi
                     let _ = reply.send(SubmitOutcome::Written(item_outcome));
                 }
             }
-            Err(error) => {
-                tracing::warn!(
-                    rows = batch_len,
-                    error = %error,
-                    "the finalize batch write failed: {error}",
-                );
-                let demote =
-                    batch_len > 1 && matches!(error, EndBatchWriteError::CancelledAtDeadline);
-                for (reply, prev_batching) in replies.into_iter().zip(batchings) {
-                    let next_batching = if demote {
-                        RowBatching::AloneAfterDeadline
-                    } else {
-                        prev_batching
-                    };
-                    let _ = reply.send(SubmitOutcome::Failed {
-                        error: error.clone(),
-                        next_batching,
-                    });
-                }
-            }
+            Err(error) => answer_failed_batch(&error, replies, batchings, items),
         }
     }
 
@@ -548,6 +547,37 @@ async fn flusher_loop<W: EndBatchWriter>(shared: Arc<Shared<W>>, kind: FlusherKi
     match kind {
         FlusherKind::Steady => guard.steady_running = guard.steady_running.saturating_sub(1),
         FlusherKind::Surge => guard.surge_running = guard.surge_running.saturating_sub(1),
+    }
+}
+
+/// Answer each row of a batch whose write failed with `error`, giving each
+/// its item back. A multi-row batch cancelled at its deadline sends its rows
+/// alone next time.
+fn answer_failed_batch(
+    error: &EndBatchWriteError,
+    replies: Vec<oneshot::Sender<SubmitOutcome>>,
+    batchings: Vec<RowBatching>,
+    items: Vec<EndTaskRunItem>,
+) {
+    let batch_len = replies.len();
+    tracing::warn!(
+        rows = batch_len,
+        error = %error,
+        "the finalize batch write failed: {error}",
+    );
+    let demote = batch_len > 1 && matches!(error, EndBatchWriteError::CancelledAtDeadline);
+    for ((reply, prev_batching), item) in replies.into_iter().zip(batchings).zip(items) {
+        let next_batching = if demote {
+            RowBatching::AloneAfterDeadline
+        } else {
+            prev_batching
+        };
+        // The submitter may have gone away; its item is then not needed.
+        let _ = reply.send(SubmitOutcome::Failed {
+            error: error.clone(),
+            next_batching,
+            item,
+        });
     }
 }
 

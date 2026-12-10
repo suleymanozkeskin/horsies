@@ -229,15 +229,6 @@ pub enum RecoveryConfigError {
         maximum: Duration,
         limit: OutageLimit,
     },
-
-    /// A worker profile sets `held_results_budget` while the app declares
-    /// `OutageTolerance::none()`: no budget exists to replace.
-    #[error(
-        "HELD_RESULTS_BUDGET_WITHOUT_TOLERANCE: worker profile {profile:?} sets \
-         held_results_budget, but the app declares OutageTolerance::none(), which holds no \
-         result; declare OutageTolerance::tolerate(..), or remove the override"
-    )]
-    HeldResultsBudgetWithoutTolerance { profile: String },
 }
 
 impl RecoveryConfigError {
@@ -248,9 +239,6 @@ impl RecoveryConfigError {
         match self {
             Self::OutageToleranceAboveMaximum { .. } => {
                 Some(HorsiesErrorCode::OutageToleranceAboveMaximum)
-            }
-            Self::HeldResultsBudgetWithoutTolerance { .. } => {
-                Some(HorsiesErrorCode::HeldResultsBudgetWithoutTolerance)
             }
             Self::BelowMinimum { .. }
             | Self::AboveMaximum { .. }
@@ -778,14 +766,6 @@ mod tests {
             Some(HorsiesErrorCode::OutageToleranceAboveMaximum)
         );
         assert!(above.to_string().contains("self_stop_after_ms"));
-
-        let without = RecoveryConfigError::HeldResultsBudgetWithoutTolerance {
-            profile: "web".to_owned(),
-        };
-        assert_eq!(
-            without.outage_code(),
-            Some(HorsiesErrorCode::HeldResultsBudgetWithoutTolerance)
-        );
 
         let bound = RecoveryConfigError::BelowMinimum {
             field: "check_interval_ms",

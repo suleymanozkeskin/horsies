@@ -161,8 +161,8 @@ pub use config_sections::{
 };
 pub use sections::{
     BeatIntervalMs, CheckIntervalMs, ClaimLeaseMs, ClusterWindowDays, DeleteBatchSize,
-    HeldResultsBudgetChoice, LivenessMarginMs, MaintenanceIntervalSeconds, OutageToleranceManifest,
-    PayloadBytes, PayloadLimit, PayloadManifest, PollIntervalMs, QueueRetention, RecoveryManifest,
+    LivenessMarginMs, MaintenanceIntervalSeconds, OutageToleranceManifest, PayloadBytes,
+    PayloadLimit, PayloadManifest, PollIntervalMs, QueueRetention, RecoveryManifest,
     ResilienceManifest, RetentionManifest, RetentionPeriodDays, RetryAttemptCount,
     RetryAttemptLimit, RetryInitialMs, RetryMaxMs, SelfStopAfterMs, ShutdownWaitLimitMs,
     SnapshotIntervalMs, SweepIntervalSeconds, WakeUpCrashLimit, WakeUpCrashLimitChoice,
@@ -816,9 +816,6 @@ pub struct WorkerProfileManifest {
     pub drain_timeout_ms: DrainTimeoutMs,
     pub preload: Preload,
     pub parent_cpu: ParentCpu,
-    /// The held results budget of this profile's workers: a replacement of
-    /// the app's budget, or none.
-    pub held_results_budget: HeldResultsBudgetChoice,
 }
 
 /// The most RUNNING tasks of one custom queue.
@@ -1240,7 +1237,6 @@ impl WorkerProfileManifest {
             drain_timeout: self.drain_timeout_ms.drain_timeout(),
             preload: self.preload.setting(),
             parent_cpu: self.parent_cpu,
-            held_results_budget: self.held_results_budget.to_config(),
         }
     }
 }

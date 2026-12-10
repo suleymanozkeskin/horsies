@@ -15,7 +15,6 @@
 use std::collections::BTreeMap;
 
 use crate::core::config::bounded::BoundedU32;
-use crate::core::config::outage_tolerance::HELD_RESULTS_BUDGET_MAX_BYTES;
 use crate::core::config::worker_profile::{
     checked_worker_profiles, input, ChildPreload, DrainTimeout, ExecutorThreadsSetting,
     IsolatedSetting, MemoryLimitSetting, PoolSizeSetting, SharedAsyncSetting, SharedPool,
@@ -345,14 +344,6 @@ fn profile_refusal(refusal: &input::ProfileValueRefused) -> ManifestBoundRefused
             wire::MIN_DRAIN_TIMEOUT_MS,
             wire::MAX_DRAIN_TIMEOUT_MS,
         ),
-        input::ProfileValueRefused::HeldResultsBudget { profile, .. } => refused(
-            ConfigField::WorkerProfile {
-                name: profile.clone(),
-                field: input::HELD_RESULTS_BUDGET_FIELD.to_owned(),
-            },
-            1,
-            HELD_RESULTS_BUDGET_MAX_BYTES,
-        ),
         input::ProfileValueRefused::MaxDrainTimeZero { profile, field } => refused(
             ConfigField::WorkerProfile {
                 name: profile.clone(),
@@ -381,7 +372,6 @@ fn profile_manifest(profile: &WorkerProfile) -> wire::WorkerProfileManifest {
         drain_timeout_ms: drain_timeout_ms(profile.drain_timeout),
         preload: preload(profile.preload),
         parent_cpu: profile.parent_cpu,
-        held_results_budget: wire::HeldResultsBudgetChoice::of_config(profile.held_results_budget),
     }
 }
 

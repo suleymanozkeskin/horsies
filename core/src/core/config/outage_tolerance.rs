@@ -6,9 +6,6 @@
 //!   or [`OutageTolerance::Tolerate`] (the worker rides through an outage of
 //!   `duration` and holds finished results up to `held_results_budget`
 //!   bytes).
-//! - A worker profile may replace the budget ([`HeldResultsBudgetOverride`]).
-//!   [`ResolvedHeldResults`] is the budget of one worker after both values
-//!   are read.
 //! - The values are built only by their constructors, which refuse a value
 //!   outside its bound with [`OutageToleranceInvalid`]. The JSON form
 //!   reads through the same constructors.
@@ -313,50 +310,6 @@ impl OutageTolerance {
     }
 }
 
-/// The replacement that a worker profile gives for the app's held results
-/// budget. The JSON form is a number of bytes for
-/// [`HeldResultsBudgetOverride::Budget`] and `null` for
-/// [`HeldResultsBudgetOverride::NoOverride`], as the config form of the
-/// profile writes it (`Option<ByteSize>`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum HeldResultsBudgetOverride {
-    /// The workers of the profile hold at most this budget.
-    Budget { bytes: HeldResultsBudget },
-    /// The profile keeps the app's budget.
-    #[default]
-    NoOverride,
-}
-
-impl Serialize for HeldResultsBudgetOverride {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        match self {
-            Self::Budget { bytes } => serializer.serialize_u64(bytes.size().size_bytes()),
-            Self::NoOverride => serializer.serialize_none(),
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for HeldResultsBudgetOverride {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        match Option::<u64>::deserialize(deserializer)? {
-            None => Ok(Self::NoOverride),
-            Some(bytes) => HeldResultsBudget::try_from(bytes)
-                .map(|bytes| Self::Budget { bytes })
-                .map_err(serde::de::Error::custom),
-        }
-    }
-}
-
-/// The held results budget of one worker, after the app's tolerance and the
-/// profile's override are read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ResolvedHeldResults {
-    /// The worker holds no result through an outage.
-    NotHeld,
-    /// The worker holds at most this budget of results.
-    Budget(HeldResultsBudget),
-}
-
 /// The term that sets the largest outage duration of a worker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutageLimit {
@@ -528,32 +481,5 @@ mod tests {
             serde_json::from_str::<OutageTolerance>(r#"{"kind":"tolerate","duration_ms":1}"#)
                 .is_err()
         );
-    }
-}
-
-#[cfg(test)]
-mod override_tests {
-    use super::*;
-
-    #[test]
-    fn the_override_json_form_is_a_number_of_bytes_or_null() {
-        let budget = HeldResultsBudgetOverride::Budget {
-            bytes: HeldResultsBudget::new(ByteSize::from_mebibytes(64))
-                .expect("64 MiB is inside the bound"),
-        };
-        assert_eq!(serde_json::to_string(&budget).unwrap(), "67108864");
-        assert_eq!(
-            serde_json::to_string(&HeldResultsBudgetOverride::NoOverride).unwrap(),
-            "null"
-        );
-        assert_eq!(
-            serde_json::from_str::<HeldResultsBudgetOverride>("67108864").unwrap(),
-            budget
-        );
-        assert_eq!(
-            serde_json::from_str::<HeldResultsBudgetOverride>("null").unwrap(),
-            HeldResultsBudgetOverride::NoOverride
-        );
-        assert!(serde_json::from_str::<HeldResultsBudgetOverride>("0").is_err());
     }
 }

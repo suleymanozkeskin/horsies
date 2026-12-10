@@ -7,9 +7,7 @@ use serde_json::{json, Value};
 
 use super::*;
 use crate::core::config::child_sizing::parent_pool_connections;
-use crate::core::config::{
-    ByteSize, HeldResultsBudget, HeldResultsBudgetOverride, OutageTolerance,
-};
+use crate::core::config::{ByteSize, OutageTolerance};
 use crate::core::error::{HorsiesError, HorsiesErrorCode};
 
 /// A profile with every setting of every kind of child.
@@ -47,8 +45,7 @@ pub(crate) fn full_profile() -> Value {
         },
         "drain_timeout_ms": 1500,
         "preload": "NO_PRELOAD",
-        "parent_cpu": "SHARED",
-        "held_results_budget": {"kind": "NO_OVERRIDE"}
+        "parent_cpu": "SHARED"
     })
 }
 
@@ -291,7 +288,6 @@ fn a_profile_maps_to_the_config_profile_field_by_field() {
             .expect("1.5 s is a drain timeout"),
         preload: ChildPreload::NoPreload,
         parent_cpu: ParentCpu::Shared,
-        held_results_budget: HeldResultsBudgetOverride::NoOverride,
     };
     assert_eq!(profile, expected);
 }
@@ -1120,30 +1116,23 @@ fn the_key_horizon_maps_to_the_config_and_refuses_each_bound() {
     }
 }
 
-/// A profile's budget override maps to the config, and a budget outside its
-/// bound is refused with its path.
+/// The retired profile field `held_results_budget` is an unknown field: a
+/// profile that sets it is refused at its path. The held end store of the
+/// worker has the library's own bounds.
 #[test]
-fn a_profile_budget_override_maps_to_the_config_and_refuses_each_bound() {
-    let mut profile = full_profile();
-    profile["held_results_budget"] = json!({"kind": "BUDGET", "bytes": 67_108_864});
-    let document = manifest(&json!({"batch": profile}), &named("batch"));
-    assert_eq!(
-        parsed(&document).profiles["batch"]
-            .to_profile()
-            .held_results_budget,
-        HeldResultsBudgetOverride::Budget {
-            bytes: HeldResultsBudget::new(ByteSize::from_mebibytes(64))
-                .expect("64 MiB is inside the bound"),
-        },
-    );
-    for bytes in [0_u64, 17_179_869_185] {
+fn a_profile_that_sets_the_retired_held_results_budget_is_refused() {
+    for choice in [
+        json!({"kind": "BUDGET", "bytes": 67_108_864}),
+        json!({"kind": "NO_OVERRIDE"}),
+    ] {
         let mut profile = full_profile();
-        profile["held_results_budget"] = json!({"kind": "BUDGET", "bytes": bytes});
+        profile["held_results_budget"] = choice;
         let document = manifest(&json!({"batch": profile}), &named("batch"));
+        let refusal = parse_worker_manifest(&document.to_string())
+            .expect_err("an unknown profile field is refused");
         assert!(
-            refused_path(&document).starts_with("profiles.batch.held_results_budget"),
-            "{}",
-            refused_path(&document)
+            refusal.field_path.starts_with("profiles.batch"),
+            "{refusal}"
         );
     }
 }

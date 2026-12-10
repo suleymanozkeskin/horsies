@@ -507,7 +507,7 @@ static FINALIZE_HELD_BYTES: MetricSpec = MetricSpec {
     kind: MetricKind::Gauge,
     unit: MetricUnit::Bytes,
     recorder: Recorder::Worker,
-    help: "Bytes of finished results that the worker holds while their end writes wait, at most held_results_budget.",
+    help: "Bytes of attempt ends that the worker holds while their writes run, at most the byte bound of its held end store.",
     labels: &[],
 };
 
@@ -516,7 +516,7 @@ static FINALIZE_HELD_ENDS: MetricSpec = MetricSpec {
     kind: MetricKind::Gauge,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
-    help: "Attempt ends that the worker holds while their writes wait, at most its seat count.",
+    help: "Attempt ends that the worker holds while their writes run, at most the count bound of its held end store.",
     labels: &[],
 };
 

@@ -89,13 +89,13 @@ horsies.finalize.held_bytes
   kind: gauge
   unit: By
   recorder: worker
-  help: Bytes of finished results that the worker holds while their end writes wait, at most held_results_budget.
+  help: Bytes of attempt ends that the worker holds while their writes run, at most the byte bound of its held end store.
 horsies.finalize.held_ends
   prometheus: horsies_finalize_held_ends
   kind: gauge
   unit: 1
   recorder: worker
-  help: Attempt ends that the worker holds while their writes wait, at most its seat count.
+  help: Attempt ends that the worker holds while their writes run, at most the count bound of its held end store.
 horsies.finalize.unheld_ends
   prometheus: horsies_finalize_unheld_ends_total
   kind: counter

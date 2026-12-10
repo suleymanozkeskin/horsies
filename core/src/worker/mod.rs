@@ -10,13 +10,13 @@ mod class_coverage_log;
 // pub mod config;
 pub mod connection_fit;
 pub mod draining_child;
-// pub(crate) mod end_write_span;
+pub mod end_write_span;
 pub mod error;
 pub mod executor;
 pub mod finalize_batch;
 // Deferred to task-path phase
 // pub mod from_manifest;
-// pub(crate) mod held_ends;
+pub mod held_ends;
 pub mod liveness;
 pub mod memory_fit;
 // Deferred to observability phase

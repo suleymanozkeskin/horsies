@@ -44,7 +44,7 @@ impl MockWriter {
 impl EndBatchWriter for MockWriter {
     async fn write_batch(
         &self,
-        batch: EndBatch,
+        batch: &EndBatch,
         _deadline: WorkDeadline,
     ) -> Result<EndTaskRunBatchOutcome, EndBatchWriteError> {
         let now_active = self.active_flushers.fetch_add(1, Ordering::SeqCst) + 1;
@@ -62,8 +62,8 @@ impl EndBatchWriter for MockWriter {
         } else {
             let now = Utc::now();
             let results = batch
-                .into_items()
-                .into_iter()
+                .items()
+                .iter()
                 .map(|item| {
                     (
                         item.task_run_id,
@@ -203,14 +203,16 @@ async fn oversized_item_flushes_alone_and_deadline_demotes_multi_row_batch() {
         r1,
         SubmitOutcome::Failed {
             error: EndBatchWriteError::CancelledAtDeadline,
-            next_batching: RowBatching::AloneAfterDeadline
+            next_batching: RowBatching::AloneAfterDeadline,
+            ..
         }
     ));
     assert!(matches!(
         r2,
         SubmitOutcome::Failed {
             error: EndBatchWriteError::CancelledAtDeadline,
-            next_batching: RowBatching::AloneAfterDeadline
+            next_batching: RowBatching::AloneAfterDeadline,
+            ..
         }
     ));
 

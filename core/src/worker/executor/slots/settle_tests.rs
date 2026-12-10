@@ -1,42 +1,28 @@
-//! The worker side of shared tasks: the
-//! route of a shared row, the capacity of a worker with shared children,
-//! and the write of each end of a run (`OutcomeWriter::settle`) on the
-//! database.
+//! The worker side of shared tasks: the route of a shared row, the capacity
+//! of a worker with shared children, and the write of each end of a run
+//! (`OutcomeWriter::settle`) on the 0.9.0 rows: one test per outcome of the
+//! settle (completed, retried at the placement of its end, failed with its
+//! code, released, refused by the fence).
 
+use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Utc};
-use uuid::Uuid;
-
-use super::scripted::{ok_envelope, task, timeout_ms, WORKER_ID};
+use super::outcome_tests::{make_claimed_task, seed_codes};
+use super::scripted::timeout_ms;
 use super::*;
-use crate::broker::attempt_writes::RetryPlacement;
-use crate::broker::PostgresBroker;
+use crate::broker::core_rows::StatementLog;
+use crate::catalog::RunEndKind;
 use crate::core::config::payload::PayloadPolicy;
-use crate::core::history::archive::attempts::decode_attempt_snapshot;
-use crate::core::history::archive::versions::{JSON_CONTENT_TYPE, JSON_UTF8_CODEC};
 use crate::core::task::error::TaskError;
 use crate::core::task::result::TaskResult;
 use crate::events::AttemptStart;
-use crate::test_support::sql::{self, TestPool, TestPoolOptions};
-use crate::test_support::{CapturedEvent, LogCapture};
+use crate::test_support::sql;
+use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::worker::executor::protocol::{
-    CancelGraceMs, FailureDetail, IsolatedWork, ResultEnvelopeText, SharedWork, StopReason,
+    CancelGraceMs, FailureDetail, IsolatedWork, ResultEnvelopeText, SharedWork,
     StoredOptionsRefusal,
 };
 use crate::worker::retry::read_stored_options;
-
-/// The end of a run that reported `envelope`. The writer does not read its
-/// start.
-fn reported_result(envelope: ResultEnvelopeText) -> AttemptEnd {
-    AttemptEnd::Result {
-        envelope,
-        start: AttemptStart::Reported {
-            started_at: DateTime::<Utc>::UNIX_EPOCH,
-        },
-    }
-}
 
 // ---------------------------------------------------------------------------
 // Routes
@@ -182,965 +168,6 @@ fn a_worker_with_only_shared_children_has_their_seats_as_its_capacity() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// The writes of each end
-// ---------------------------------------------------------------------------
-
-/// How the seeded row is held by [`WORKER_ID`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Held {
-    Claimed,
-    Running,
-}
-
-/// A plain task row of `execution` on `queue`, held by [`WORKER_ID`].
-/// Returns the id and the claim generation.
-async fn seed(
-    pool: &TestPool,
-    queue: &str,
-    execution: ExecutionClass,
-    held: Held,
-    task_options: Option<&str>,
-    max_retries: i32,
-) -> (Uuid, DateTime<Utc>) {
-    let id = Uuid::new_v4();
-    let statement = match held {
-        Held::Running => {
-            "INSERT INTO horsies_tasks (
-                id, task_name, queue_name, priority, input, task_options, execution,
-                retention_class_key, sent_at, created_at,
-                command_fingerprint_version, command_fingerprint, idempotency_key_digest,
-                status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
-                started_at, finalizing_at, finalizing_by_worker_id,
-                worker_pid, worker_hostname, worker_process_name,
-                retry_count, max_retries, next_retry_at, good_until, task_origin,
-                updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
-             ) VALUES (
-                $1, 'app.tasks.scripted', $2, 100, '{}', $3, $4,
-                'forever', date_trunc('milliseconds', NOW()) - interval '31 minutes',
-                NOW() - interval '31 minutes',
-                1, decode(repeat('05', 32), 'hex'), NULL,
-                'RUNNING', NOW() - interval '31 minutes',
-                date_trunc('milliseconds', NOW()) - interval '30 minutes', $5, NULL,
-                NOW() - interval '30 minutes', NULL, NULL,
-                4242, 'slots-host', 'slots-process',
-                0, $6, NULL, NULL, 'PLAIN',
-                NOW(), FALSE, NULL, NULL
-             ) RETURNING claimed_at"
-        }
-        Held::Claimed => {
-            "INSERT INTO horsies_tasks (
-                id, task_name, queue_name, priority, input, task_options, execution,
-                retention_class_key, sent_at, created_at,
-                command_fingerprint_version, command_fingerprint, idempotency_key_digest,
-                status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
-                started_at, finalizing_at, finalizing_by_worker_id,
-                worker_pid, worker_hostname, worker_process_name,
-                retry_count, max_retries, next_retry_at, good_until, task_origin,
-                updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
-             ) VALUES (
-                $1, 'app.tasks.scripted', $2, 100, '{}', $3, $4,
-                'forever', NOW(), NOW(),
-                1, decode(repeat('05', 32), 'hex'), NULL,
-                'CLAIMED', NOW(), date_trunc('milliseconds', NOW()), $5,
-                NOW() + interval '1 minute',
-                NULL, NULL, NULL,
-                NULL, NULL, NULL,
-                0, $6, NULL, NULL, 'PLAIN',
-                NOW(), FALSE, NULL, NULL
-             ) RETURNING claimed_at"
-        }
-    };
-    let generation = sql::query_scalar(statement)
-        .bind(id)
-        .bind(queue)
-        .bind(task_options)
-        .bind(execution.as_str())
-        .bind(WORKER_ID)
-        .bind(max_retries)
-        .fetch_one(pool)
-        .await
-        .expect("seed a task row");
-    (id, generation)
-}
-
-async fn live_row(pool: &TestPool, task_id: Uuid) -> Option<serde_json::Value> {
-    sql::query_scalar("SELECT to_jsonb(t) FROM horsies_tasks t WHERE id = $1")
-        .bind(task_id)
-        .fetch_optional(pool)
-        .await
-        .expect("read the live row")
-}
-
-async fn history_row(pool: &TestPool, task_id: Uuid) -> serde_json::Value {
-    sql::query_scalar("SELECT to_jsonb(h) FROM horsies_task_history h WHERE task_id = $1")
-        .bind(task_id)
-        .fetch_one(pool)
-        .await
-        .expect("read the history row")
-}
-
-async fn remove_task(pool: &TestPool, task_id: Uuid) {
-    for statement in [
-        "DELETE FROM horsies_task_attempts WHERE task_id = $1",
-        "DELETE FROM horsies_heartbeats WHERE task_id = $1",
-        "DELETE FROM horsies_tasks WHERE id = $1",
-        "DELETE FROM horsies_task_history WHERE task_id = $1",
-    ] {
-        sql::query(statement)
-            .bind(task_id)
-            .execute(pool)
-            .await
-            .expect("remove the test task");
-    }
-}
-
-fn test_queue() -> String {
-    format!("settle_{}", &Uuid::new_v4().simple().to_string()[..8])
-}
-
-fn writer(pool: &TestPool) -> OutcomeWriter {
-    let broker = Arc::new(PostgresBroker::from_test_url(
-        pool.url(),
-        crate::ClientFamily::Rust,
-    ));
-    let successes = super::outcome::test_successes(&broker, WORKER_ID);
-    OutcomeWriter::new(
-        broker,
-        crate::test_support::child_specs::no_child_specs(),
-        WORKER_ID.to_owned(),
-        PayloadPolicy::default(),
-        successes,
-        crate::worker::executor::slots::outcome::test_holding(),
-        crate::worker::executor::slots::outcome::test_claim_holder(),
-    )
-}
-
-/// The claimed task of a seeded row.
-fn claimed_row(
-    task_id: Uuid,
-    queue: &str,
-    generation: DateTime<Utc>,
-    execution: ExecutionClass,
-    options: Option<&str>,
-    max_retries: i32,
-) -> ClaimedTask {
-    ClaimedTask {
-        task_id,
-        queue_name: queue.to_owned(),
-        claimed_at: generation,
-        execution,
-        retry: RetryFacts {
-            retry_count: 0,
-            max_retries,
-        },
-        options: read_stored_options(options),
-        ..task(1, execution)
-    }
-}
-
-const RETRY_ON_TIMEOUT: &str = r#"{"timeout_ms": 1000, "cancel_grace_ms": 500, "retry_policy": {
-    "max_retries": 2, "intervals_seconds": [5, 5], "backoff_strategy": "fixed", "jitter": false,
-    "max_delay_seconds": null, "retry_for": ["TASK_TIMEOUT"]}}"#;
-
-/// A reported result of a shared run completes its row.
-#[tokio::test]
-async fn a_reported_result_of_a_shared_run_completes_the_row() {
-    let pool = crate::test_support::migrated_pool().await;
-    let queue = test_queue();
-    let (task_id, generation) = seed(
-        &pool,
-        &queue,
-        ExecutionClass::SharedAsync,
-        Held::Running,
-        None,
-        0,
-    )
-    .await;
-    let claimed = claimed_row(
-        task_id,
-        &queue,
-        generation,
-        ExecutionClass::SharedAsync,
-        None,
-        0,
-    );
-
-    let settled = writer(&pool)
-        .settle(&claimed, reported_result(ok_envelope(7)))
-        .await;
-
-    assert!(matches!(settled, Settlement::Written(_)), "{:?}", settled);
-    assert_eq!(history_row(&pool, task_id).await["status"], "COMPLETED");
-    remove_task(&pool, task_id).await;
-}
-
-/// The timeout retries by the policy at the placement of the end; an
-/// isolated placement moves the row to the `ISOLATED` class. The attempt
-/// records `TASK_TIMEOUT` and will retry.
-#[tokio::test]
-async fn a_timeout_retries_the_row_at_the_placement_of_its_end() {
-    let pool = crate::test_support::migrated_pool().await;
-    for (execution, placement, cancel, class_after) in [
-        (
-            ExecutionClass::SharedAsync,
-            RetryPlacement::Isolated,
-            TimeoutCancel::Ended(CancelEnd::DroppedAfterGrace),
-            "ISOLATED",
-        ),
-        (
-            ExecutionClass::SharedAsync,
-            RetryPlacement::SameClass,
-            TimeoutCancel::Ended(CancelEnd::ReturnedAfterSignal),
-            "SHARED_ASYNC",
-        ),
-        (
-            ExecutionClass::SharedThread,
-            RetryPlacement::Isolated,
-            TimeoutCancel::NoSignal,
-            "ISOLATED",
-        ),
-    ] {
-        let queue = test_queue();
-        let (task_id, generation) = seed(
-            &pool,
-            &queue,
-            execution,
-            Held::Running,
-            Some(RETRY_ON_TIMEOUT),
-            2,
-        )
-        .await;
-        let claimed = claimed_row(
-            task_id,
-            &queue,
-            generation,
-            execution,
-            Some(RETRY_ON_TIMEOUT),
-            2,
-        );
-
-        let settled = writer(&pool)
-            .settle(
-                &claimed,
-                AttemptEnd::TimedOut {
-                    timeout: timeout_ms(1_000),
-                    retry: placement,
-                    cancel,
-                    seen: crate::worker::executor::slots::TimeoutSeen::AtKill,
-                },
-            )
-            .await;
-
-        assert!(
-            matches!(settled, Settlement::Written(_)),
-            "{execution} {placement:?}"
-        );
-        let row = live_row(&pool, task_id)
-            .await
-            .expect("a retried row stays live");
-        assert_eq!(row["status"], "PENDING", "{execution} {placement:?}");
-        assert_eq!(row["execution"], class_after, "{execution} {placement:?}");
-        assert_eq!(row["retry_count"], 1, "{execution} {placement:?}");
-        let attempts: Vec<(bool, Option<String>)> = sql::query_as(
-            "SELECT will_retry, error_code FROM horsies_task_attempts WHERE task_id = $1",
-        )
-        .bind(task_id)
-        .fetch_all(&pool)
-        .await
-        .expect("read the attempt rows");
-        assert_eq!(
-            attempts,
-            vec![(true, Some("TASK_TIMEOUT".to_owned()))],
-            "{execution} {placement:?}"
-        );
-        remove_task(&pool, task_id).await;
-    }
-}
-
-/// A timeout with no retry fails the row with `TASK_TIMEOUT`.
-#[tokio::test]
-async fn a_timeout_with_no_retry_fails_the_row_with_task_timeout() {
-    let pool = crate::test_support::migrated_pool().await;
-    let queue = test_queue();
-    let (task_id, generation) = seed(
-        &pool,
-        &queue,
-        ExecutionClass::SharedThread,
-        Held::Running,
-        None,
-        0,
-    )
-    .await;
-    let claimed = claimed_row(
-        task_id,
-        &queue,
-        generation,
-        ExecutionClass::SharedThread,
-        None,
-        0,
-    );
-
-    let settled = writer(&pool)
-        .settle(
-            &claimed,
-            AttemptEnd::TimedOut {
-                timeout: timeout_ms(1_000),
-                retry: RetryPlacement::SameClass,
-                cancel: TimeoutCancel::NoSignal,
-                seen: crate::worker::executor::slots::TimeoutSeen::AtKill,
-            },
-        )
-        .await;
-
-    assert!(matches!(settled, Settlement::Written(_)), "{:?}", settled);
-    let history = history_row(&pool, task_id).await;
-    assert_eq!(history["status"], "FAILED");
-    assert_eq!(history["error_code"], "TASK_TIMEOUT");
-    remove_task(&pool, task_id).await;
-}
-
-/// Each run
-/// of a child killed for a blocked loop fails with its own code.
-#[tokio::test]
-async fn a_loop_kill_fails_the_row_with_its_code() {
-    let pool = crate::test_support::migrated_pool().await;
-    for (code, retry, name) in [
-        (
-            LoopKillCode::TaskBlockedLoop,
-            RetryPlacement::Isolated,
-            "TASK_BLOCKED_LOOP",
-        ),
-        (
-            LoopKillCode::NeighbourBlockedLoop,
-            RetryPlacement::SameClass,
-            "NEIGHBOUR_BLOCKED_LOOP",
-        ),
-    ] {
-        let queue = test_queue();
-        let (task_id, generation) = seed(
-            &pool,
-            &queue,
-            ExecutionClass::SharedAsync,
-            Held::Running,
-            None,
-            0,
-        )
-        .await;
-        let claimed = claimed_row(
-            task_id,
-            &queue,
-            generation,
-            ExecutionClass::SharedAsync,
-            None,
-            0,
-        );
-
-        let settled = writer(&pool)
-            .settle(
-                &claimed,
-                AttemptEnd::KilledForLoop {
-                    code,
-                    retry,
-                    reason: FailureDetail::cut("app.py:7 in fetch"),
-                },
-            )
-            .await;
-
-        assert!(matches!(settled, Settlement::Written(_)), "{name}");
-        let history = history_row(&pool, task_id).await;
-        assert_eq!(history["status"], "FAILED", "{name}");
-        assert_eq!(history["error_code"], name);
-        remove_task(&pool, task_id).await;
-    }
-}
-
-/// The stored options of a shared async task whose policy retries `code`
-/// twice, 5 s apart.
-fn retrying(code: &str) -> String {
-    format!(
-        r#"{{"timeout_ms": 1000, "cancel_grace_ms": 500, "retry_policy": {{
-    "max_retries": 2, "intervals_seconds": [5, 5], "backoff_strategy": "fixed", "jitter": false,
-    "max_delay_seconds": null, "retry_for": ["{code}"]}}}}"#
-    )
-}
-
-/// What one settle of a seeded RUNNING `SHARED_ASYNC` row must leave.
-#[derive(Debug)]
-enum Left {
-    /// The row is PENDING again with retry count 1 in `class`; its attempt
-    /// will retry and records `code`.
-    Retried {
-        class: &'static str,
-        code: &'static str,
-    },
-    /// The row failed with `code`; its one attempt does not retry.
-    Failed { code: &'static str },
-}
-
-/// The live attempt rows of a task: will_retry and error code.
-async fn live_attempts(pool: &TestPool, task_id: Uuid) -> Vec<(bool, Option<String>)> {
-    sql::query_as(
-        "SELECT will_retry, error_code FROM horsies_task_attempts
-         WHERE task_id = $1 ORDER BY attempt",
-    )
-    .bind(task_id)
-    .fetch_all(pool)
-    .await
-    .expect("read the attempt rows")
-}
-
-/// The archived attempts of a task that moved to history: number,
-/// will_retry and error code.
-async fn archived_attempts(pool: &TestPool, task_id: Uuid) -> Vec<(i32, bool, Option<String>)> {
-    let (version, payload, digest): (i16, Vec<u8>, Vec<u8>) = sql::query_as(
-        "SELECT attempt_archive_version, attempt_snapshot, attempt_snapshot_digest
-         FROM horsies_task_history WHERE task_id = $1",
-    )
-    .bind(task_id)
-    .fetch_one(pool)
-    .await
-    .expect("read the archived attempt snapshot");
-    decode_attempt_snapshot(
-        version,
-        JSON_UTF8_CODEC,
-        JSON_CONTENT_TYPE,
-        &payload,
-        &digest,
-    )
-    .expect("decode the archived attempt snapshot")
-    .iter()
-    .map(|record| {
-        (
-            record.attempt(),
-            record.will_retry(),
-            record.error_code().map(str::to_owned),
-        )
-    })
-    .collect()
-}
-
-/// Seed a RUNNING `SHARED_ASYNC` row whose policy retries `retried_code`,
-/// settle `end` on it, and check what it left.
-async fn settle_a_shared_run(pool: &TestPool, retried_code: &str, end: AttemptEnd, left: &Left) {
-    let options = retrying(retried_code);
-    let queue = test_queue();
-    let (task_id, generation) = seed(
-        pool,
-        &queue,
-        ExecutionClass::SharedAsync,
-        Held::Running,
-        Some(options.as_str()),
-        2,
-    )
-    .await;
-    let claimed = claimed_row(
-        task_id,
-        &queue,
-        generation,
-        ExecutionClass::SharedAsync,
-        Some(options.as_str()),
-        2,
-    );
-
-    let settled = writer(pool).settle(&claimed, end).await;
-
-    assert!(matches!(settled, Settlement::Written(_)), "{left:?}");
-    match left {
-        Left::Retried { class, code } => {
-            let row = live_row(pool, task_id)
-                .await
-                .expect("a retried row stays live");
-            assert_eq!(row["status"], "PENDING", "{left:?}");
-            assert_eq!(row["retry_count"], 1, "{left:?}");
-            assert_eq!(row["execution"], *class, "{left:?}");
-            assert_eq!(
-                live_attempts(pool, task_id).await,
-                vec![(true, Some((*code).to_owned()))],
-                "{left:?}"
-            );
-        }
-        Left::Failed { code } => {
-            let history = history_row(pool, task_id).await;
-            assert_eq!(history["status"], "FAILED", "{left:?}");
-            assert_eq!(history["error_code"], *code, "{left:?}");
-            assert_eq!(
-                archived_attempts(pool, task_id).await,
-                vec![(1, false, Some((*code).to_owned()))],
-                "{left:?}"
-            );
-        }
-    }
-    remove_task(pool, task_id).await;
-}
-
-fn loop_kill(code: LoopKillCode, retry: RetryPlacement) -> AttemptEnd {
-    AttemptEnd::KilledForLoop {
-        code,
-        retry,
-        reason: FailureDetail::cut("app.py:3 in fetch"),
-    }
-}
-
-/// The writes of a kill for a blocked loop (the verdict of each run at the kill is
-/// `shared_rules_tests::a_run_of_a_lost_child_gets_the_verdict_of_its_kill`):
-/// the run that blocked the loop retries in an isolated child when its
-/// policy names `TASK_BLOCKED_LOOP`; a neighbour fails with
-/// `NEIGHBOUR_BLOCKED_LOOP` when its policy retries timeouts only, and
-/// retries in its class when its policy names its code.
-#[tokio::test]
-async fn the_runs_of_a_child_killed_for_a_blocked_loop_retry_by_their_own_code() {
-    let pool = crate::test_support::migrated_pool().await;
-    for (retried_code, end, left) in [
-        (
-            "TASK_BLOCKED_LOOP",
-            loop_kill(LoopKillCode::TaskBlockedLoop, RetryPlacement::Isolated),
-            Left::Retried {
-                class: "ISOLATED",
-                code: "TASK_BLOCKED_LOOP",
-            },
-        ),
-        (
-            "TASK_TIMEOUT",
-            loop_kill(
-                LoopKillCode::NeighbourBlockedLoop,
-                RetryPlacement::SameClass,
-            ),
-            Left::Failed {
-                code: "NEIGHBOUR_BLOCKED_LOOP",
-            },
-        ),
-        (
-            "NEIGHBOUR_BLOCKED_LOOP",
-            loop_kill(
-                LoopKillCode::NeighbourBlockedLoop,
-                RetryPlacement::SameClass,
-            ),
-            Left::Retried {
-                class: "SHARED_ASYNC",
-                code: "NEIGHBOUR_BLOCKED_LOOP",
-            },
-        ),
-    ] {
-        settle_a_shared_run(&pool, retried_code, end, &left).await;
-    }
-}
-
-/// The writes of a run that returned before the kill (a run that returned
-/// before the kill ends with what it returned:
-/// `shared_rules_tests::a_death_the_worker_did_not_cause_takes_the_crash_path`,
-/// `::a_kill_past_deadlines_isolates_only_the_culprit`): the run returned
-/// `UPSTREAM_DOWN`. A policy that retries timeouts only fails it with that
-/// code and one attempt that does not retry; a policy that names the code
-/// retries it in its class, not in an isolated child.
-#[tokio::test]
-async fn a_run_that_returned_before_the_kill_writes_what_it_returned() {
-    let pool = crate::test_support::migrated_pool().await;
-    let error =
-        TaskError::custom("UPSTREAM_DOWN", "upstream down").expect("a code of the task's own");
-    let returned = || {
-        reported_result(ResultEnvelopeText::new(
-            serde_json::to_string(&TaskResult::<serde_json::Value>::Err(error.clone()))
-                .expect("the error envelope encodes"),
-        ))
-    };
-    for (retried_code, left) in [
-        (
-            "TASK_TIMEOUT",
-            Left::Failed {
-                code: "UPSTREAM_DOWN",
-            },
-        ),
-        (
-            "UPSTREAM_DOWN",
-            Left::Retried {
-                class: "SHARED_ASYNC",
-                code: "UPSTREAM_DOWN",
-            },
-        ),
-    ] {
-        settle_a_shared_run(&pool, retried_code, returned(), &left).await;
-    }
-}
-
-#[tokio::test]
-async fn a_task_that_reached_no_child_goes_back_to_the_queue() {
-    let pool = crate::test_support::migrated_pool().await;
-    let queue = test_queue();
-    let (task_id, generation) = seed(
-        &pool,
-        &queue,
-        ExecutionClass::SharedAsync,
-        Held::Claimed,
-        None,
-        0,
-    )
-    .await;
-    let claimed = claimed_row(
-        task_id,
-        &queue,
-        generation,
-        ExecutionClass::SharedAsync,
-        None,
-        0,
-    );
-
-    let settled = writer(&pool)
-        .settle(
-            &claimed,
-            AttemptEnd::NotDispatched(NotRunCause::PoolStopping),
-        )
-        .await;
-
-    assert!(matches!(settled, Settlement::Written(_)), "{:?}", settled);
-    let row = live_row(&pool, task_id).await.expect("the row stays live");
-    assert_eq!(row["status"], "PENDING");
-    assert_eq!(row["claimed_by_worker_id"], serde_json::Value::Null);
-    remove_task(&pool, task_id).await;
-}
-
-/// At the stop, a row that waited for its queue cap goes back to the queue
-/// with the claim fence (`worker::worker::return_held_rows` settles each
-/// held row so).
-#[tokio::test]
-async fn a_row_held_for_its_queue_cap_goes_back_to_the_queue_at_the_stop() {
-    let pool = crate::test_support::migrated_pool().await;
-    let queue = test_queue();
-    let (task_id, generation) = seed(
-        &pool,
-        &queue,
-        ExecutionClass::Isolated,
-        Held::Claimed,
-        None,
-        0,
-    )
-    .await;
-    let held = claimed_row(
-        task_id,
-        &queue,
-        generation,
-        ExecutionClass::Isolated,
-        None,
-        0,
-    );
-
-    let settled = writer(&pool)
-        .settle(
-            &held,
-            AttemptEnd::NotDispatched(NotRunCause::HeldForQueueCap),
-        )
-        .await;
-
-    assert!(matches!(settled, Settlement::Written(_)), "{:?}", settled);
-    let row = live_row(&pool, task_id).await.expect("the row stays live");
-    assert_eq!(row["status"], "PENDING");
-    assert_eq!(row["claimed_by_worker_id"], serde_json::Value::Null);
-    assert_eq!(row["execution"], "ISOLATED");
-    remove_task(&pool, task_id).await;
-}
-
-/// The number of attempt rows of a task.
-async fn attempt_count(pool: &TestPool, task_id: Uuid) -> i64 {
-    sql::query_scalar("SELECT count(*) FROM horsies_task_attempts WHERE task_id = $1")
-        .bind(task_id)
-        .fetch_one(pool)
-        .await
-        .expect("count the attempt rows")
-}
-
-/// A child killed before it set its row RUNNING (each unreported end:
-/// a crash, a loop kill, a timeout): the failed-attempt statement under the
-/// claimed-row rule `RELEASE` puts the CLAIMED row back in the queue in its
-/// class, with no attempt row (Python `_write_ended_attempt`, which sends
-/// the release as its own statement).
-#[tokio::test]
-async fn an_unreported_end_of_a_row_still_claimed_puts_it_back_with_no_attempt_row() {
-    let pool = crate::test_support::migrated_pool().await;
-    let ends = [
-        AttemptEnd::Crashed {
-            reason: FailureDetail::cut("the child was lost"),
-        },
-        AttemptEnd::KilledForLoop {
-            code: LoopKillCode::TaskBlockedLoop,
-            retry: RetryPlacement::Isolated,
-            reason: FailureDetail::cut("app.py:7 in fetch"),
-        },
-        AttemptEnd::TimedOut {
-            timeout: timeout_ms(1_000),
-            retry: RetryPlacement::SameClass,
-            cancel: TimeoutCancel::Ended(CancelEnd::KilledWithChild),
-            seen: crate::worker::executor::slots::TimeoutSeen::AtKill,
-        },
-    ];
-    for end in ends {
-        let queue = test_queue();
-        let (task_id, generation) = seed(
-            &pool,
-            &queue,
-            ExecutionClass::SharedAsync,
-            Held::Claimed,
-            Some(RETRY_ON_TIMEOUT),
-            2,
-        )
-        .await;
-        let claimed = claimed_row(
-            task_id,
-            &queue,
-            generation,
-            ExecutionClass::SharedAsync,
-            Some(RETRY_ON_TIMEOUT),
-            2,
-        );
-        let label = format!("{end:?}");
-
-        let settled = writer(&pool).settle(&claimed, end).await;
-
-        assert!(matches!(settled, Settlement::Written(_)), "{label}");
-        let row = live_row(&pool, task_id).await.expect("the row stays live");
-        assert_eq!(row["status"], "PENDING", "{label}");
-        assert_eq!(row["execution"], "SHARED_ASYNC", "{label}");
-        assert_eq!(row["retry_count"], 0, "{label}");
-        assert_eq!(
-            row["claimed_by_worker_id"],
-            serde_json::Value::Null,
-            "{label}"
-        );
-        assert_eq!(attempt_count(&pool, task_id).await, 0, "{label}");
-        remove_task(&pool, task_id).await;
-    }
-}
-
-/// A task that reached no child, on a row that another claim generation
-/// holds now: the release leaves the row as it is.
-#[tokio::test]
-async fn a_task_that_reached_no_child_leaves_a_row_of_another_claim_alone() {
-    let pool = crate::test_support::migrated_pool().await;
-    let queue = test_queue();
-    let (task_id, generation) = seed(
-        &pool,
-        &queue,
-        ExecutionClass::Isolated,
-        Held::Claimed,
-        None,
-        0,
-    )
-    .await;
-    let earlier_claim = claimed_row(
-        task_id,
-        &queue,
-        generation - chrono::Duration::seconds(5),
-        ExecutionClass::Isolated,
-        None,
-        0,
-    );
-    let before = live_row(&pool, task_id).await;
-
-    let settled = writer(&pool)
-        .settle(
-            &earlier_claim,
-            AttemptEnd::NotDispatched(NotRunCause::QueueFull),
-        )
-        .await;
-
-    assert_eq!(settled, Settlement::NotHeld);
-    assert_eq!(live_row(&pool, task_id).await, before);
-    remove_task(&pool, task_id).await;
-}
-
-// ---------------------------------------------------------------------------
-// The retries of a write
-// ---------------------------------------------------------------------------
-
-/// A CLAIMED workflow task held by [`WORKER_ID`] with no workflow node
-/// linked to it. Returns the claimed task. A workflow task row has no
-/// command fingerprint (baseline `horsies_tasks_command_fingerprint_by_origin`).
-async fn seed_unlinked_workflow_task(pool: &TestPool, queue: &str) -> ClaimedTask {
-    let (task_id, generation) = seed(
-        pool,
-        queue,
-        ExecutionClass::Isolated,
-        Held::Claimed,
-        None,
-        0,
-    )
-    .await;
-    sql::query(
-        "UPDATE horsies_tasks
-         SET task_origin = 'GRAPH_NODE',
-             command_fingerprint = NULL,
-             command_fingerprint_version = NULL
-         WHERE id = $1",
-    )
-    .bind(task_id)
-    .execute(pool)
-    .await
-    .expect("mark the row a workflow task");
-    ClaimedTask {
-        task_origin: TaskOrigin::GraphNode,
-        ..claimed_row(
-            task_id,
-            queue,
-            generation,
-            ExecutionClass::Isolated,
-            None,
-            0,
-        )
-    }
-}
-
-/// A child reports `NODE_NOT_LINKED` only when its stop before start left
-/// the orphan, with the self-heal off; the worker writes nothing, and the
-/// row stays CLAIMED by this claim. The cancel with the self-heal on runs in
-/// the child (`child_host::start_node_tests`).
-#[tokio::test]
-async fn a_task_whose_node_is_not_linked_stays_claimed() {
-    let pool = crate::test_support::migrated_pool().await;
-    let queue = test_queue();
-    let claimed = seed_unlinked_workflow_task(&pool, &queue).await;
-
-    let settled = writer(&pool)
-        .settle(
-            &claimed,
-            AttemptEnd::StoppedBeforeRunning(StopReason::NodeNotLinked),
-        )
-        .await;
-
-    assert_eq!(settled, Settlement::NothingOwed);
-    let row = live_row(&pool, claimed.task_id)
-        .await
-        .expect("the row stays live");
-    assert_eq!(row["status"], "CLAIMED");
-    assert_eq!(row["claimed_by_worker_id"], WORKER_ID);
-    remove_task(&pool, claimed.task_id).await;
-}
-
-/// No server listens on port 1, so every write fails with a retryable pool
-/// timeout after 100 ms.
-fn unreachable_writer() -> OutcomeWriter {
-    let pool = TestPoolOptions::new()
-        .max_connections(1)
-        .acquire_timeout(Duration::from_millis(100))
-        .connect_lazy("postgresql://horsies@127.0.0.1:1/horsies");
-    writer(&pool)
-}
-
-/// The longest a settlement runs past its end-write span: the last send,
-/// which may start just before the span ends.
-const PAST_THE_SPAN: Duration = Duration::from_secs(1);
-
-/// The write and its log lines (the order is
-/// `exit_not_seen_tests::a_deadline_kill_gives_no_end_before_the_exit_is_seen`):
-/// a write that keeps failing is sent again until its end-write span ends; a
-/// timeout runs its crash recovery stage after the sends of its own write,
-/// within the same span; a loop kill or a crash has one stage only. Each
-/// settles as a span that ended with the row unchanged. Each failed send of
-/// the `TASK_TIMEOUT` write that is sent again is logged with the task and
-/// the stage, and the hand-over at error with the task.
-#[tokio::test]
-async fn a_failing_timeout_write_runs_crash_recovery_after_its_own_retries() {
-    let claimed = task(1, ExecutionClass::SharedAsync);
-    let writer = unreachable_writer();
-    let capture = LogCapture::new();
-    let _default = capture.set_default();
-
-    let started = Instant::now();
-    let loop_kill = writer
-        .settle(
-            &claimed,
-            AttemptEnd::KilledForLoop {
-                code: LoopKillCode::TaskBlockedLoop,
-                retry: RetryPlacement::Isolated,
-                reason: FailureDetail::cut("app.py:7 in fetch"),
-            },
-        )
-        .await;
-    let one_stage = started.elapsed();
-    let started = Instant::now();
-    let timed_out = writer
-        .settle(
-            &claimed,
-            AttemptEnd::TimedOut {
-                timeout: timeout_ms(1_000),
-                retry: RetryPlacement::Isolated,
-                cancel: TimeoutCancel::Ended(CancelEnd::DroppedAfterGrace),
-                seen: crate::worker::executor::slots::TimeoutSeen::AtKill,
-            },
-        )
-        .await;
-    let two_stages = started.elapsed();
-
-    let span = super::outcome::TEST_END_WRITE_SPAN;
-    let ended = Settlement::EndWriteSpanEnded(crate::events::SpanEndState::RowUnchanged);
-    assert_eq!(loop_kill, ended);
-    assert_eq!(timed_out, ended);
-    assert!(one_stage >= span, "{one_stage:?}");
-    assert!(one_stage < span + PAST_THE_SPAN, "{one_stage:?}");
-    assert!(two_stages >= span, "{two_stages:?}");
-    assert!(two_stages < span + PAST_THE_SPAN, "{two_stages:?}");
-    let timeout_write_retries = capture.lines_starting(
-        tracing::Level::WARN,
-        &format!(
-            "Finalize retry scheduled for task {} stage=timeout_write",
-            claimed.task_id
-        ),
-    );
-    assert_eq!(
-        timeout_write_retries.len(),
-        usize::try_from(super::outcome::TIMEOUT_WRITE_SENDS.get() - 1).unwrap(),
-        "{timeout_write_retries:?}"
-    );
-    let task_id = claimed.task_id.to_string();
-    let spent: Vec<CapturedEvent> = capture.lines_starting(
-        tracing::Level::ERROR,
-        "every retry of the TASK_TIMEOUT write failed",
-    );
-    assert_eq!(spent.len(), 1, "{spent:?}");
-    assert_eq!(spent[0].field("task_id"), Some(task_id.as_str()));
-}
-
-/// The text that the result of [`a_failed_success_write_logs_the_task_and_not_the_result`]
-/// carries, to find it in any log line.
-const RESULT_MARKER: &str = "result-marker-7f3c";
-
-/// Python `test_worker_helpers.py::TestFinalizeErrorLogOmitsResult::test_log_line_has_result_length_not_result`
-/// (case `retries_exhausted`; the line of a write that is not tried again
-/// has the same form): the success write of a plain task fails on every
-/// send of its span, and its log lines name the task and leave out the
-/// result text.
-/// The length of the result has no counterpart: Python logs the `data` dict
-/// of its finalize error with the result replaced by its length; the core's
-/// error is typed and carries no result.
-#[tokio::test]
-async fn a_failed_success_write_logs_the_task_and_not_the_result() {
-    let claimed = task(1, ExecutionClass::Isolated);
-    let writer = unreachable_writer();
-    let capture = LogCapture::new();
-    let _default = capture.set_default();
-    let envelope = format!(r#"{{"__h_task_result__":true,"ok":"{RESULT_MARKER}","err":null}}"#);
-
-    let settled = writer
-        .settle(&claimed, reported_result(ResultEnvelopeText::new(envelope)))
-        .await;
-
-    assert_eq!(
-        settled,
-        Settlement::EndWriteSpanEnded(crate::events::SpanEndState::RowUnchanged)
-    );
-    let task_id = claimed.task_id.to_string();
-    let exhausted = capture.lines_starting(
-        tracing::Level::ERROR,
-        &format!("the end-write span of task {task_id} ended"),
-    );
-    assert_eq!(exhausted.len(), 1, "{exhausted:?}");
-    assert_eq!(exhausted[0].field("task_id"), Some(task_id.as_str()));
-    for event in capture.events() {
-        assert!(!event.message.contains(RESULT_MARKER), "{event:?}");
-        for (name, value) in &event.fields {
-            assert!(!value.contains(RESULT_MARKER), "{name}: {event:?}");
-        }
-    }
-}
-
 /// The work of a shared async run with its stored timeout and grace, as
 /// the route reads it (Python `TestRoute::test_a_row_of_the_shared_async_budget_runs_on_a_seat`
 /// with the grace of `SHARED_OPTIONS`).
@@ -1220,4 +247,425 @@ fn a_seat_timeout_out_of_its_bounds_cannot_be_built() {
     assert!(
         crate::worker::executor::protocol::TaskTimeoutMs::new(u64::from(u32::MAX) + 1).is_none()
     );
+}
+
+// ---------------------------------------------------------------------------
+// The write of each end
+// ---------------------------------------------------------------------------
+
+/// The `ISOLATED` route of the `default` queue of the fixture.
+async fn isolated_route(fx: &TaskSendFixture) -> i32 {
+    sql::query_scalar(
+        "SELECT route_id FROM horsies_claim_routes WHERE queue_id = $1 AND execution_mode = 1",
+    )
+    .bind(fx.ids.queues["default"])
+    .fetch_one(&fx.pool)
+    .await
+    .expect("the default queue has an isolated route")
+}
+
+/// The outcome writer of the fixture's worker, with the isolated route of
+/// the `default` queue for a retry placed in an isolated child.
+async fn writer(fx: &TaskSendFixture) -> OutcomeWriter {
+    let mut routes = HashMap::new();
+    routes.insert("default".to_owned(), isolated_route(fx).await);
+    OutcomeWriter::new(
+        Arc::new(crate::broker::pools::session_core_pool_for_test_url(
+            fx.pool.url(),
+            4,
+        )),
+        StatementLog::Off,
+        fx.ids.worker_id,
+        PayloadPolicy::default(),
+        None,
+        crate::worker::held_ends::test_held_ends(),
+    )
+    .with_codec_and_routes(None, routes)
+}
+
+/// The outcome and the error code of the end row of a task run.
+async fn end_row(fx: &TaskSendFixture, task_id: uuid::Uuid) -> (i16, Option<String>) {
+    sql::query_as(
+        "SELECT e.outcome, c.code FROM horsies_task_run_ends e \
+         LEFT JOIN horsies_error_codes c ON c.error_code_id = e.error_code_id \
+         WHERE e.task_run_id = $1",
+    )
+    .bind(task_id)
+    .fetch_one(&fx.pool)
+    .await
+    .expect("the task run has its end row")
+}
+
+/// The queue entry of a task run: state, attempt and route.
+async fn queue_entry(fx: &TaskSendFixture, task_id: uuid::Uuid) -> Option<(i16, i16, i32)> {
+    sql::query_as(
+        "SELECT state, attempt, route_id FROM horsies_attempt_queue WHERE task_run_id = $1",
+    )
+    .bind(task_id)
+    .fetch_optional(&fx.pool)
+    .await
+    .expect("read the queue entry")
+}
+
+/// The superseded attempts of a task run: attempt and error code.
+async fn superseded(fx: &TaskSendFixture, task_id: uuid::Uuid) -> Vec<(i16, String)> {
+    sql::query_as(
+        "SELECT s.attempt, c.code FROM horsies_task_run_superseded_attempts s \
+         JOIN horsies_error_codes c ON c.error_code_id = s.error_code_id \
+         WHERE s.task_run_id = $1 ORDER BY s.attempt",
+    )
+    .bind(task_id)
+    .fetch_all(&fx.pool)
+    .await
+    .expect("read the superseded attempts")
+}
+
+fn reported(envelope: ResultEnvelopeText) -> AttemptEnd {
+    AttemptEnd::Result {
+        envelope,
+        start: AttemptStart::Reported {
+            started_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
+        },
+    }
+}
+
+/// The stored options of a task whose policy retries `code` twice.
+fn retrying(code: &str) -> String {
+    format!(
+        r#"{{"timeout_ms": 1000, "cancel_grace_ms": 500, "retry_policy": {{
+    "max_retries": 2, "intervals_seconds": [5, 5], "backoff_strategy": "fixed", "jitter": false,
+    "max_delay_seconds": null, "retry_for": ["{code}"]}}}}"#
+    )
+}
+
+/// What one settle of a begun row must leave.
+#[derive(Debug)]
+enum Left {
+    /// The task run waits for attempt 2 on the isolated route, or on the
+    /// route it had; attempt 1 is superseded with `code`.
+    Retried { isolated: bool, code: &'static str },
+    /// The task run ended with `outcome` and `code`.
+    Ended {
+        outcome: RunEndKind,
+        code: Option<&'static str>,
+    },
+}
+
+/// Seed a begun row whose policy retries `retried_code` (no retry when
+/// `None`), settle `end` on it, and check what it left.
+async fn settle_a_begun_run(
+    fx: &TaskSendFixture,
+    retried_code: Option<&str>,
+    end: AttemptEnd,
+    left: &Left,
+) {
+    let options = retried_code.map(retrying);
+    let max_attempts = match retried_code {
+        Some(_) => 3,
+        None => 1,
+    };
+    let claimed = make_claimed_task(fx, 3, max_attempts, options.as_deref()).await;
+    let (_, _, route_before) = queue_entry(fx, claimed.task_id)
+        .await
+        .expect("a begun row has its entry");
+
+    let settled = writer(fx).await.settle(&claimed, end).await;
+
+    match left {
+        Left::Retried { isolated, code } => {
+            assert!(
+                matches!(
+                    settled,
+                    Settlement::Written(WrittenEnd::RetryScheduled { retry_count: 1, .. })
+                ),
+                "{left:?}: {settled:?}"
+            );
+            let route = match isolated {
+                true => isolated_route(fx).await,
+                false => route_before,
+            };
+            assert_eq!(
+                queue_entry(fx, claimed.task_id).await,
+                Some((1, 2, route)),
+                "{left:?}"
+            );
+            assert_eq!(
+                superseded(fx, claimed.task_id).await,
+                vec![(1, (*code).to_owned())],
+                "{left:?}"
+            );
+        }
+        Left::Ended { outcome, code } => {
+            let terminal = match outcome {
+                RunEndKind::Completed => TerminalState::Completed,
+                RunEndKind::Failed | RunEndKind::Cancelled | RunEndKind::DeadlinePassed => {
+                    TerminalState::Failed
+                }
+            };
+            assert_eq!(
+                settled,
+                Settlement::Written(WrittenEnd::Terminal(terminal)),
+                "{left:?}"
+            );
+            assert_eq!(
+                end_row(fx, claimed.task_id).await,
+                (outcome.to_db_code(), code.map(str::to_owned)),
+                "{left:?}"
+            );
+            assert_eq!(queue_entry(fx, claimed.task_id).await, None, "{left:?}");
+        }
+    }
+}
+
+fn loop_kill(code: LoopKillCode, retry: RetryPlacement) -> AttemptEnd {
+    AttemptEnd::KilledForLoop {
+        code,
+        retry,
+        reason: FailureDetail::cut("app.py:3 in fetch"),
+    }
+}
+
+fn timed_out(retry: RetryPlacement, cancel: TimeoutCancel) -> AttemptEnd {
+    AttemptEnd::TimedOut {
+        timeout: timeout_ms(1_000),
+        retry,
+        cancel,
+        seen: TimeoutSeen::AtKill,
+    }
+}
+
+/// A reported result of a run completes the task run with no error code.
+#[tokio::test]
+async fn a_reported_result_completes_the_task_run() {
+    let fx = TaskSendFixture::new().await;
+    seed_codes(&fx).await;
+    settle_a_begun_run(
+        &fx,
+        None,
+        reported(super::scripted::ok_envelope(7)),
+        &Left::Ended {
+            outcome: RunEndKind::Completed,
+            code: None,
+        },
+    )
+    .await;
+}
+
+/// A timeout retries by the policy at the placement of its end: an isolated
+/// placement moves the next attempt to the isolated route, the same class
+/// keeps its route; attempt 1 records `TASK_TIMEOUT`.
+#[tokio::test]
+async fn a_timeout_retries_the_task_run_at_the_placement_of_its_end() {
+    let fx = TaskSendFixture::new().await;
+    seed_codes(&fx).await;
+    for (placement, cancel, isolated) in [
+        (
+            RetryPlacement::Isolated,
+            TimeoutCancel::Ended(CancelEnd::DroppedAfterGrace),
+            true,
+        ),
+        (
+            RetryPlacement::SameClass,
+            TimeoutCancel::Ended(CancelEnd::ReturnedAfterSignal),
+            false,
+        ),
+    ] {
+        settle_a_begun_run(
+            &fx,
+            Some("TASK_TIMEOUT"),
+            timed_out(placement, cancel),
+            &Left::Retried {
+                isolated,
+                code: "TASK_TIMEOUT",
+            },
+        )
+        .await;
+    }
+}
+
+/// A timeout with no retry fails the task run with `TASK_TIMEOUT`.
+#[tokio::test]
+async fn a_timeout_with_no_retry_fails_the_task_run_with_task_timeout() {
+    let fx = TaskSendFixture::new().await;
+    seed_codes(&fx).await;
+    settle_a_begun_run(
+        &fx,
+        None,
+        timed_out(RetryPlacement::SameClass, TimeoutCancel::NoSignal),
+        &Left::Ended {
+            outcome: RunEndKind::Failed,
+            code: Some("TASK_TIMEOUT"),
+        },
+    )
+    .await;
+}
+
+/// The runs of a child killed for a blocked loop end by their own code: the
+/// run that blocked the loop retries in an isolated child when its policy
+/// names `TASK_BLOCKED_EVENT_LOOP`; a neighbour fails with
+/// `NEIGHBOUR_BLOCKED_LOOP` when its policy retries timeouts only, and
+/// retries in its class when its policy names its code.
+#[tokio::test]
+async fn the_runs_of_a_child_killed_for_a_blocked_loop_end_by_their_own_code() {
+    let fx = TaskSendFixture::new().await;
+    seed_codes(&fx).await;
+    for (retried_code, end, left) in [
+        (
+            Some("TASK_BLOCKED_EVENT_LOOP"),
+            loop_kill(LoopKillCode::TaskBlockedLoop, RetryPlacement::Isolated),
+            Left::Retried {
+                isolated: true,
+                code: "TASK_BLOCKED_EVENT_LOOP",
+            },
+        ),
+        (
+            Some("TASK_TIMEOUT"),
+            loop_kill(
+                LoopKillCode::NeighbourBlockedLoop,
+                RetryPlacement::SameClass,
+            ),
+            Left::Ended {
+                outcome: RunEndKind::Failed,
+                code: Some("NEIGHBOUR_BLOCKED_LOOP"),
+            },
+        ),
+        (
+            Some("NEIGHBOUR_BLOCKED_LOOP"),
+            loop_kill(
+                LoopKillCode::NeighbourBlockedLoop,
+                RetryPlacement::SameClass,
+            ),
+            Left::Retried {
+                isolated: false,
+                code: "NEIGHBOUR_BLOCKED_LOOP",
+            },
+        ),
+    ] {
+        settle_a_begun_run(&fx, retried_code, end, &left).await;
+    }
+}
+
+/// A run that returned an error of its own code writes what it returned: a
+/// policy that retries timeouts only fails it with its code; a policy that
+/// names the code retries it in its class.
+#[tokio::test]
+async fn a_run_that_returned_an_error_writes_what_it_returned() {
+    let fx = TaskSendFixture::new().await;
+    seed_codes(&fx).await;
+    let error = TaskError::custom("CUSTOM_ERR", "upstream down").expect("a code of the task's own");
+    let returned = || {
+        reported(ResultEnvelopeText::new(
+            serde_json::to_string(&TaskResult::<serde_json::Value>::Err(error.clone()))
+                .expect("the error envelope encodes"),
+        ))
+    };
+    for (retried_code, left) in [
+        (
+            "TASK_TIMEOUT",
+            Left::Ended {
+                outcome: RunEndKind::Failed,
+                code: Some("CUSTOM_ERR"),
+            },
+        ),
+        (
+            "CUSTOM_ERR",
+            Left::Retried {
+                isolated: false,
+                code: "CUSTOM_ERR",
+            },
+        ),
+    ] {
+        settle_a_begun_run(&fx, Some(retried_code), returned(), &left).await;
+    }
+}
+
+/// A lost child fails its begun task run as crashed, with no retry left.
+#[tokio::test]
+async fn a_lost_child_fails_its_task_run_as_crashed() {
+    let fx = TaskSendFixture::new().await;
+    seed_codes(&fx).await;
+    settle_a_begun_run(
+        &fx,
+        None,
+        AttemptEnd::Crashed {
+            reason: FailureDetail::cut("child died: signal 9 (SIGKILL)"),
+        },
+        &Left::Ended {
+            outcome: RunEndKind::Failed,
+            code: Some("ATTEMPT_CRASHED_ITS_CHILD_PROCESS"),
+        },
+    )
+    .await;
+}
+
+/// A task that reached no child goes back to the queue: its claimed entry
+/// is waiting again with no worker.
+#[tokio::test]
+async fn a_task_that_reached_no_child_goes_back_to_the_queue() {
+    let fx = TaskSendFixture::new().await;
+    seed_codes(&fx).await;
+    let claimed = make_claimed_task(&fx, 2, 1, None).await;
+
+    let settled = writer(&fx)
+        .await
+        .settle(
+            &claimed,
+            AttemptEnd::NotDispatched(NotRunCause::PoolStopping),
+        )
+        .await;
+
+    assert_eq!(settled, Settlement::Written(WrittenEnd::ClaimReleased));
+    let (state, worker): (i16, Option<i32>) =
+        sql::query_as("SELECT state, worker_id FROM horsies_attempt_queue WHERE task_run_id = $1")
+            .bind(claimed.task_id)
+            .fetch_one(&fx.pool)
+            .await
+            .expect("the entry stays");
+    assert_eq!((state, worker), (1, None));
+}
+
+/// A task that reached no child, on an entry that another claim generation
+/// holds now: the release writes nothing and the entry is as it was.
+#[tokio::test]
+async fn a_task_that_reached_no_child_leaves_an_entry_of_another_claim_alone() {
+    let fx = TaskSendFixture::new().await;
+    seed_codes(&fx).await;
+    let mut earlier_claim = make_claimed_task(&fx, 2, 1, None).await;
+    earlier_claim.claim_generation -= 1;
+    let before = queue_entry(&fx, earlier_claim.task_id).await;
+
+    let settled = writer(&fx)
+        .await
+        .settle(
+            &earlier_claim,
+            AttemptEnd::NotDispatched(NotRunCause::QueueFull),
+        )
+        .await;
+
+    assert_eq!(settled, Settlement::NotHeld);
+    assert_eq!(queue_entry(&fx, earlier_claim.task_id).await, before);
+}
+
+/// A result of a run whose claim moved on is refused by the fence: nothing
+/// is written, and the end is not held.
+#[tokio::test]
+async fn a_result_of_a_run_whose_claim_moved_on_is_refused_by_the_fence() {
+    let fx = TaskSendFixture::new().await;
+    seed_codes(&fx).await;
+    let mut stale = make_claimed_task(&fx, 3, 1, None).await;
+    stale.claim_generation += 999;
+
+    let settled = writer(&fx)
+        .await
+        .settle(&stale, reported(super::scripted::ok_envelope(1)))
+        .await;
+
+    assert_eq!(settled, Settlement::NotHeld);
+    let ends: i64 =
+        sql::query_scalar("SELECT count(*) FROM horsies_task_run_ends WHERE task_run_id = $1")
+            .bind(stale.task_id)
+            .fetch_one(&fx.pool)
+            .await
+            .expect("count the end rows");
+    assert_eq!(ends, 0);
 }

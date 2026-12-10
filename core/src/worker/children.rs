@@ -63,6 +63,7 @@ use crate::worker::executor::slots::{
 use crate::worker::executor::supervisor::{
     ChildCommand, PreloadMode, PreloadPlan, SpawnerHandle, CHILD_KILL_WAIT,
 };
+use crate::worker::held_ends::HeldEndsCapacity;
 
 #[cfg(test)]
 mod tests;
@@ -81,6 +82,10 @@ const PENDING_TASKS_PER_CLAIM_BUDGET: NonZeroUsize = match NonZeroUsize::new(2) 
     Some(count) => count,
     None => panic!("2 is not zero"),
 };
+
+/// The rows of the end batch queue above the most rows that can wait in
+/// it: one, so the bound is strictly above them.
+const FINALIZE_QUEUE_MARGIN_ROWS: usize = 1;
 
 /// What every child of the worker runs, from the host: the program to
 /// start, what it loads, its log level, and the database that a child of a
@@ -178,6 +183,26 @@ pub fn claim_budget(profile: &WorkerProfile, prefetch_buffer: u32) -> NonZeroUsi
 /// claim budget of the worker ([`claim_budget`]). Pure.
 pub fn pending_task_limit(profile: &WorkerProfile, prefetch_buffer: u32) -> NonZeroUsize {
     claim_budget(profile, prefetch_buffer).saturating_mul(PENDING_TASKS_PER_CLAIM_BUDGET)
+}
+
+/// The bound of the end batch queue of the worker (`Q`):
+/// `max(2·B, H + B + 1)`. Pure.
+///
+/// Each held end has at most one row in the queue, and submits again only
+/// after its answer. The claim gate closes when the held ends and the ends
+/// in transit reach `H` (the seats of the profile,
+/// [`HeldEndsCapacity::of_profile`]), and at most `B` attempts are in
+/// flight (the claim budget, [`claim_budget`]); so `Q` is strictly above
+/// the rows that can wait, and never below the pending task limit `2·B`
+/// ([`pending_task_limit`]). A submit on a full queue gets its item back
+/// and is sent again by the resend rule of the end path.
+pub fn finalize_queue_bound(profile: &WorkerProfile, prefetch_buffer: u32) -> NonZeroUsize {
+    let held_ends = HeldEndsCapacity::of_profile(profile).get();
+    let in_flight = claim_budget(profile, prefetch_buffer);
+    let above_held_and_in_flight = held_ends
+        .saturating_add(in_flight.get())
+        .saturating_add(FINALIZE_QUEUE_MARGIN_ROWS);
+    pending_task_limit(profile, prefetch_buffer).max(above_held_and_in_flight)
 }
 
 /// The children of each kind of the profile, on the board. Pure.

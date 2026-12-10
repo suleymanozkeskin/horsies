@@ -59,7 +59,7 @@ impl CoreEndBatchWriter {
 impl EndBatchWriter for CoreEndBatchWriter {
     async fn write_batch(
         &self,
-        batch: EndBatch,
+        batch: &EndBatch,
         deadline: WorkDeadline,
     ) -> Result<EndTaskRunBatchOutcome, EndBatchWriteError> {
         let mut conn = self

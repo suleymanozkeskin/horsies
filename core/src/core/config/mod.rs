@@ -16,8 +16,8 @@ pub mod worker_profile;
 pub use app::{mask_database_url, AppConfig, AppConfigError, ClusterCapSetting};
 pub use broker::{PostgresConfig, PostgresConfigError, SessionDatabase};
 pub use outage_tolerance::{
-    ByteSize, HeldResultsBudget, HeldResultsBudgetOverride, OutageDuration, OutageLimit,
-    OutageTolerance, OutageToleranceInvalid, ResolvedHeldResults,
+    ByteSize, HeldResultsBudget, OutageDuration, OutageLimit, OutageTolerance,
+    OutageToleranceInvalid,
 };
 pub use payload::PayloadPolicy;
 pub use queue::{Cap, CapError, CustomQueueConfig, CustomQueueConfigError, QueueMode};

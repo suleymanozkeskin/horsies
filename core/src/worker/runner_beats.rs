@@ -47,8 +47,8 @@ use crate::db::{
 use crate::process_exit::ProcessExit;
 use crate::worker::liveness::{
     check_release_line_stage, compute_seat_occupant_lease, write_worker_beat, BeatOutcome,
-    LineSeen, LivenessGate, LivenessState, WorkerLivenessTiming, DEFAULT_WATCH_INTERVAL,
-    RELEASE_LINE_SUPERSEDED_EXIT_CODE, SELF_STOPPED_BY_LIVENESS_EXIT_CODE,
+    EndPathStop, EndPathStopSeen, LineSeen, LivenessGate, LivenessState, WorkerLivenessTiming,
+    DEFAULT_WATCH_INTERVAL, RELEASE_LINE_SUPERSEDED_EXIT_CODE, SELF_STOPPED_BY_LIVENESS_EXIT_CODE,
 };
 use crate::worker::runner_beats::suspend::{SuspendObservation, SuspendWatch};
 use crate::worker::thread_dispatch::with_starter_dispatch;
@@ -175,6 +175,9 @@ pub enum SelfStopReason {
     ReleaseLineSuperseded { stored: LineStage },
     /// The dedicated beat writer OS thread terminated unexpectedly.
     BeatWriterDied,
+    /// The end path asked for the stop: an attempt end that the worker
+    /// cannot keep, or cannot write within its self-stop bound.
+    EndPath(EndPathStop),
 }
 
 impl SelfStopReason {
@@ -186,7 +189,8 @@ impl SelfStopReason {
             Self::BeatSilenceElapsed { .. }
             | Self::HostSuspendElapsed { .. }
             | Self::DeclaredDead { .. }
-            | Self::BeatWriterDied => SELF_STOPPED_BY_LIVENESS_EXIT_CODE,
+            | Self::BeatWriterDied
+            | Self::EndPath(_) => SELF_STOPPED_BY_LIVENESS_EXIT_CODE,
         }
     }
 }
@@ -228,6 +232,7 @@ impl std::fmt::Display for SelfStopReason {
             Self::BeatWriterDied => {
                 formatter.write_str("dedicated worker beat writer thread exited unexpectedly")
             }
+            Self::EndPath(cause) => write!(formatter, "{cause}"),
         }
     }
 }
@@ -831,6 +836,14 @@ fn evaluate_watchdog_tick(
             now,
             monotonic_elapsed,
         ));
+    }
+
+    // Priority 2b: the end path asked for the stop (exit 5).
+    match args.liveness.end_path_stop() {
+        EndPathStopSeen::Requested(cause) => {
+            return Some((SelfStopReason::EndPath(cause), now, monotonic_elapsed));
+        }
+        EndPathStopSeen::NotRequested => {}
     }
 
     // Handle suspend observation side-effects (waking beat writer or logging unread boot clock).

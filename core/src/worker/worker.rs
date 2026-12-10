@@ -28,6 +28,7 @@ use crate::core::lifecycle::{decide_solo_probation, AttemptFence, ExitFacts};
 use crate::core::task::options::RetryConfig;
 use crate::core::value_codec::ValueCodec;
 use crate::db::CorePool;
+use crate::events::SpanEndState;
 use crate::worker::cancel_router::LiveWakeUps;
 use crate::worker::claim_pass::{
     run_claim_and_begin_pass, run_unified_claim_pass, run_wake_up_claim_and_begin_pass,
@@ -37,16 +38,18 @@ use crate::worker::claim_skips::LearnedSkips;
 use crate::worker::draining_child::{
     DrainingAction, DrainingChildConfig, DrainingChildFsm, OccupantNotFound,
 };
+use crate::worker::end_write_span::{write_held_end, HeldEndWrite};
 use crate::worker::finalize_batch::{
-    CloseReport, CoreEndBatchWriter, EndBatchWriteError, FinalizeBatcher, RowBatching,
-    RowNotWritten, SubmitOutcome, FINALIZE_BATCH_CLOSE_TIMEOUT,
+    CloseReport, CoreEndBatchWriter, EndBatchWriteError, FinalizeBatcher,
+    FINALIZE_BATCH_CLOSE_TIMEOUT,
 };
+use crate::worker::held_ends::{ClaimGate, HeldEnds};
+use crate::worker::liveness::EndPathStop;
 use crate::worker::probation::{
     classify_child_exit, classify_wake_up_child_exit, record_child_process_incident,
     ChildExitTrigger, ChildOccupantFacts, ProbationError, ProbationTracker, RecordedIncident,
     WakeUpOccupantFacts, WakeUpProbationRouting, WakeUpProbationTracker,
 };
-use crate::worker::reconnect_flush::LockRegains;
 use crate::worker::recovery::{
     run_reaper_pass, OwnerDeathTracker, ReaperPassError, ReaperPassOptions, ReaperPassReport,
     ReaperRelayInputs, TaskEndDeadWorkerReleaser,
@@ -83,7 +86,10 @@ pub struct WorkerCoordinatorConfig {
     pub end_batch_flushers: NonZeroUsize,
     pub end_batch_queue_capacity: usize,
     pub end_batch_options: EndBatchOptions,
-    pub end_write_span: Duration,
+    /// The held end store of the worker: every end write of the coordinator
+    /// is held in it and sent by the one resend rule of the end path; its
+    /// confirmations of liveness after a loss are the end batcher's.
+    pub held_ends: HeldEnds,
     pub owner_death_span: Duration,
     pub reaper_options: ReaperPassOptions,
 }
@@ -143,8 +149,8 @@ pub struct DispatchableAttempt {
 #[derive(Debug, Clone, Default)]
 pub struct WorkerClaimTurn {
     pub ready_to_dispatch: Vec<DispatchableAttempt>,
-    pub erased_input_settled: Vec<(Uuid, SubmitOutcome)>,
-    pub stopped_before_launch_settled: Vec<(Uuid, SubmitOutcome)>,
+    pub erased_input_settled: Vec<(Uuid, HeldEndWrite)>,
+    pub stopped_before_launch_settled: Vec<(Uuid, HeldEndWrite)>,
     pub missing_body_task_name_ids: Vec<i32>,
     pub codec_refused_task_run_ids: Vec<Uuid>,
     pub missing_leaf_task_run_ids: Vec<(Uuid, String)>,
@@ -156,7 +162,7 @@ pub struct WorkerClaimTurn {
 /// [`WorkerCoordinator::settle_child_exit`].
 #[derive(Debug, Clone)]
 pub struct ChildExitSettlement {
-    pub outcomes: Vec<(Uuid, SubmitOutcome)>,
+    pub outcomes: Vec<(Uuid, HeldEndWrite)>,
     pub incident: Option<RecordedIncident>,
 }
 
@@ -171,15 +177,46 @@ pub enum WorkerCoordinatorError {
     Reaper(#[from] ReaperPassError),
     #[error("invalid attempt fence for task_run_id {task_run_id}: {detail}")]
     InvalidFence { task_run_id: Uuid, detail: String },
-    #[error("end write failed for task_run_id {task_run_id}: {error}")]
+    /// A send of the end failed with an error that no resend can clear;
+    /// the row waits for recovery.
+    #[error(
+        "the end write of task_run_id {task_run_id} was refused after {sends} sends \
+         ({left:?}): {error}"
+    )]
     EndWriteFailed {
         task_run_id: Uuid,
         error: EndBatchWriteError,
+        sends: u32,
+        left: SpanEndState,
     },
-    #[error("end write not sent for task_run_id {task_run_id}: {reason:?}")]
-    EndNotWritten {
+    /// The end was held for `T_self` and no send applied: the worker stops
+    /// by the liveness rule, and the reaper recovers the row.
+    #[error(
+        "the end of task_run_id {task_run_id} was not written after {sends} sends ({left:?}); \
+         the worker stops: {stop}"
+    )]
+    EndHeldPastSelfStop {
         task_run_id: Uuid,
-        reason: RowNotWritten,
+        stop: EndPathStop,
+        sends: u32,
+        left: SpanEndState,
+    },
+    /// The end batcher closed at the worker stop before a send applied.
+    #[error(
+        "the end batcher closed before the end of task_run_id {task_run_id} was written \
+         ({sends} sends, {left:?})"
+    )]
+    EndBatcherClosed {
+        task_run_id: Uuid,
+        sends: u32,
+        left: SpanEndState,
+    },
+    /// The end did not fit the held end store: nothing was sent, and the
+    /// worker stops by the liveness rule.
+    #[error("the end of task_run_id {task_run_id} was not held; the worker stops: {stop}")]
+    HeldEndsAtBound {
+        task_run_id: Uuid,
+        stop: EndPathStop,
     },
 }
 
@@ -204,7 +241,7 @@ pub struct WorkerCoordinator {
     wake_up_policy: Option<WakeUpPolicy>,
     claim_limit: usize,
     claim_lease: Duration,
-    end_write_span: Duration,
+    held_ends: HeldEnds,
     batcher: FinalizeBatcher<CoreEndBatchWriter>,
     releaser: TaskEndDeadWorkerReleaser,
     learned_skips: Mutex<LearnedSkips>,
@@ -232,7 +269,7 @@ impl WorkerCoordinator {
         app_outboxes: AppOutboxRelays,
         config: WorkerCoordinatorConfig,
     ) -> Self {
-        let regains = LockRegains::new();
+        let regains = config.held_ends.regains().clone();
         let writer = CoreEndBatchWriter::new(
             Arc::clone(&main_pool),
             log,
@@ -265,7 +302,7 @@ impl WorkerCoordinator {
             wake_up_policy: config.wake_up_policy,
             claim_limit: config.claim_limit.max(1),
             claim_lease: config.claim_lease,
-            end_write_span: config.end_write_span,
+            held_ends: config.held_ends,
             batcher,
             releaser,
             learned_skips: Mutex::new(LearnedSkips::new()),
@@ -293,9 +330,23 @@ impl WorkerCoordinator {
     }
 
     /// Notes that beat liveness recovered after a transient outage, activating
-    /// the [`crate::worker::reconnect_flush::RECONNECT_RAMP`] on the end batcher.
+    /// the [`crate::worker::reconnect_flush::RECONNECT_RAMP`] on the end batcher
+    /// and waking the held ends that wait between two sends.
     pub fn note_liveness_regained(&self) {
-        self.batcher.regains().note();
+        self.held_ends.regains().note();
+    }
+
+    /// Whether a claim turn may claim now: closed while the liveness gate
+    /// is closed or the held ends reach the worker's bounds
+    /// ([`HeldEnds::claim_gate`]). The claim loop reads it before each
+    /// turn. Never waits.
+    pub fn claim_gate(&self) -> ClaimGate {
+        self.held_ends.claim_gate()
+    }
+
+    /// The held end store of the worker.
+    pub fn held_ends(&self) -> &HeldEnds {
+        &self.held_ends
     }
 
     /// Registers a child process FSM keyed by OS `pid`.
@@ -417,14 +468,7 @@ impl WorkerCoordinator {
                 None,
                 None,
             );
-            let out = self
-                .batcher
-                .submit(
-                    item,
-                    TokioInstant::now() + self.end_write_span,
-                    RowBatching::Batchable,
-                )
-                .await;
+            let out = write_held_end(&self.batcher, &self.held_ends, item).await;
             erased_input_settled.push((attempt.task_run_id, out));
         }
 
@@ -443,14 +487,7 @@ impl WorkerCoordinator {
                 None,
                 None,
             );
-            let out = self
-                .batcher
-                .submit(
-                    item,
-                    TokioInstant::now() + self.end_write_span,
-                    RowBatching::Batchable,
-                )
-                .await;
+            let out = write_held_end(&self.batcher, &self.held_ends, item).await;
             stopped_before_launch_settled.push((attempt.task_run_id, out));
         }
 
@@ -618,7 +655,6 @@ impl WorkerCoordinator {
             }
         }
 
-        let span_end = TokioInstant::now() + self.end_write_span;
         let mut handles = Vec::with_capacity(classification.verdicts.len());
         for verdict in classification.verdicts {
             let Some(attempt) = attempts_by_id.get(&verdict.task_run_id) else {
@@ -673,17 +709,21 @@ impl WorkerCoordinator {
             .with_codec_root(attempt.rerun_root_task_run_id);
 
             let batcher = self.batcher.clone();
+            let held_ends = self.held_ends.clone();
             let id = verdict.task_run_id;
             handles.push(tokio::spawn(async move {
-                let out = batcher.submit(item, span_end, RowBatching::Batchable).await;
+                let out = write_held_end(&batcher, &held_ends, item).await;
                 (id, out)
             }));
         }
 
         let mut outcomes = Vec::with_capacity(handles.len());
         for h in handles {
-            if let Ok(pair) = h.await {
-                outcomes.push(pair);
+            match h.await {
+                Ok(pair) => outcomes.push(pair),
+                Err(join) => {
+                    panic!("the end write of an occupant of an exited child did not finish: {join}")
+                }
             }
         }
 
@@ -1074,25 +1114,42 @@ impl WorkerCoordinator {
         closed
     }
 
+    /// Hold `item` and send it by the one resend rule of the end path
+    /// ([`write_held_end`]); every outcome but a written one is an error
+    /// with the task run and its cause.
     async fn submit_checked(
         &self,
         task_run_id: Uuid,
         item: EndTaskRunItem,
     ) -> Result<EndTaskRunItemOutcome, WorkerCoordinatorError> {
-        let span_end = TokioInstant::now() + self.end_write_span;
-        match self
-            .batcher
-            .submit(item, span_end, RowBatching::Batchable)
-            .await
-        {
-            SubmitOutcome::Written(outcome) => Ok(outcome),
-            SubmitOutcome::Failed { error, .. } => {
-                Err(WorkerCoordinatorError::EndWriteFailed { task_run_id, error })
+        match write_held_end(&self.batcher, &self.held_ends, item).await {
+            HeldEndWrite::Written(outcome) => Ok(outcome),
+            HeldEndWrite::Refused { error, sends, left } => {
+                Err(WorkerCoordinatorError::EndWriteFailed {
+                    task_run_id,
+                    error,
+                    sends,
+                    left,
+                })
             }
-            SubmitOutcome::NotWritten(reason) => Err(WorkerCoordinatorError::EndNotWritten {
-                task_run_id,
-                reason,
-            }),
+            HeldEndWrite::ReachedSelfStop { stop, sends, left } => {
+                Err(WorkerCoordinatorError::EndHeldPastSelfStop {
+                    task_run_id,
+                    stop,
+                    sends,
+                    left,
+                })
+            }
+            HeldEndWrite::BatcherClosed { sends, left } => {
+                Err(WorkerCoordinatorError::EndBatcherClosed {
+                    task_run_id,
+                    sends,
+                    left,
+                })
+            }
+            HeldEndWrite::StoreAtBound(stop) => {
+                Err(WorkerCoordinatorError::HeldEndsAtBound { task_run_id, stop })
+            }
         }
     }
 }
@@ -1210,7 +1267,7 @@ mod tests {
                 end_batch_flushers: NonZeroUsize::new(2).unwrap(),
                 end_batch_queue_capacity: 128,
                 end_batch_options: EndBatchOptions::default(),
-                end_write_span: Duration::from_secs(30),
+                held_ends: crate::worker::held_ends::test_held_ends(),
                 owner_death_span: Duration::from_secs(30),
                 reaper_options: ReaperPassOptions::default(),
             },
@@ -1410,7 +1467,7 @@ mod tests {
         for (_, out) in &exit_settle.outcomes {
             assert!(matches!(
                 out,
-                SubmitOutcome::Written(EndTaskRunItemOutcome::Applied {
+                HeldEndWrite::Written(EndTaskRunItemOutcome::Applied {
                     next_attempt: Some(2),
                     ..
                 })
@@ -1596,7 +1653,7 @@ mod tests {
                 end_batch_flushers: NonZeroUsize::new(1).unwrap(),
                 end_batch_queue_capacity: 64,
                 end_batch_options: EndBatchOptions::default(),
-                end_write_span: Duration::from_secs(30),
+                held_ends: crate::worker::held_ends::test_held_ends(),
                 owner_death_span: Duration::from_secs(30),
                 reaper_options: ReaperPassOptions::default(),
             },
