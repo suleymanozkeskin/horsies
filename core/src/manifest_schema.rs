@@ -50,10 +50,9 @@ use crate::worker_manifest::{
     ChildCommandManifest, ChildLaunchManifest, ChildProgram, ClaimLease, ClaimLimitsManifest,
     ClusterWideCap, CustomQueueManifest, DefaultExecutor, EventHandlers, HandlerManifest, Isolated,
     IsolatedPoolManifest, IsolatedRecycleManifest, MaxDrainTimeChoice, MemoryLimit,
-    MetricsEndpoint, OutageToleranceManifest, ParentPoolManifest, PayloadLimit, PayloadManifest,
-    PoolMaxSize, Preload, PreloadLaunch, QueueConcurrency, QueueRetention, Queues,
-    RecoveryManifest, ResilienceManifest, RetentionManifest, RetryAttemptLimit, SharedAsync,
-    SharedPoolManifest, SharedRecycleManifest, SharedThread, TaskLimit, TaskManifest,
+    MetricsEndpoint, ParentPoolManifest, PayloadLimit, PayloadManifest, PoolMaxSize, Preload,
+    PreloadLaunch, QueueConcurrency, QueueRetention, Queues, RecoveryManifest, RetentionManifest,
+    SharedAsync, SharedPoolManifest, SharedRecycleManifest, SharedThread, TaskLimit, TaskManifest,
     WakeUpCrashLimitChoice, WorkerClaimManifest, WorkerDatabaseManifest, WorkerEndedSpans,
     WorkerLogLevel, WorkerManifest, WorkerProfileManifest, WORKER_MANIFEST_VERSION,
 };
@@ -427,11 +426,8 @@ pub const WORKER_MANIFEST: ManifestModule = ManifestModule {
         <RecoveryManifest as ManifestItem>::ITEM,
         <QueueRetention as ManifestItem>::ITEM,
         <RetentionManifest as ManifestItem>::ITEM,
-        <RetryAttemptLimit as ManifestItem>::ITEM,
-        <ResilienceManifest as ManifestItem>::ITEM,
         <PayloadLimit as ManifestItem>::ITEM,
         <PayloadManifest as ManifestItem>::ITEM,
-        <OutageToleranceManifest as ManifestItem>::ITEM,
         <Execution as ManifestItem>::ITEM,
         <TaskManifest as ManifestItem>::ITEM,
         <EventTypeName as ManifestItem>::ITEM,
@@ -459,8 +455,6 @@ pub const SCHEDULER_MANIFEST: ManifestModule = ManifestModule {
         <ScheduleSendManifest as ManifestItem>::ITEM,
         <ScheduleActivation as ManifestItem>::ITEM,
         <ScheduleManifest as ManifestItem>::ITEM,
-        <RetryAttemptLimit as ManifestItem>::ITEM,
-        <ResilienceManifest as ManifestItem>::ITEM,
         <SchedulerManifest as ManifestItem>::ITEM,
     ],
 };
@@ -1001,13 +995,7 @@ mod tests {
                 "MAINTENANCE_INTERVAL_SECONDS",
                 "SWEEP_INTERVAL_SECONDS",
                 "DELETE_BATCH_SIZE",
-                "RETRY_ATTEMPTS",
-                "RETRY_INITIAL_MS",
-                "RETRY_MAX_MS",
-                "POLL_INTERVAL_MS",
                 "PAYLOAD_BYTES",
-                "OUTAGE_DURATION_MS",
-                "HELD_RESULTS_BUDGET_BYTES",
                 "MANIFEST_VERSION",
                 "KEY_HORIZON_MICROS",
             ]
@@ -1026,10 +1014,6 @@ mod tests {
             [
                 "QUEUE_PRIORITY",
                 "MAX_CATCH_UP_RUNS",
-                "RETRY_ATTEMPTS",
-                "RETRY_INITIAL_MS",
-                "RETRY_MAX_MS",
-                "POLL_INTERVAL_MS",
                 "MANIFEST_VERSION",
                 "CHECK_INTERVAL_SECONDS",
             ]
@@ -1451,12 +1435,6 @@ mod tests {
             "manifest_version": SCHEDULER_MANIFEST_VERSION,
             "enabled": true,
             "check_interval_seconds": 5,
-            "resilience": {
-                "database_retry_initial_ms": 500,
-                "database_retry_max_ms": 30_000,
-                "database_retry_max_attempts": {"kind": "NO_LIMIT"},
-                "notify_poll_interval_ms": 5_000
-            },
             "schedules": [{
                 "name": "pattern",
                 "activation": {

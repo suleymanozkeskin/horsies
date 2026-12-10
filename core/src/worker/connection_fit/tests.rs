@@ -280,7 +280,6 @@ async fn no_profile_or_transaction_mode_reads_nothing() {
     let pool = unreachable_pool();
     let mut config = AppConfig::from_database_url(
         "postgresql://postgres:none@127.0.0.1:1/none",
-        crate::OutageTolerance::none(),
         crate::test_support::TEST_KEY_HORIZON,
     );
     assert!(
@@ -315,7 +314,6 @@ async fn invalid_profile_is_refused_before_querying_server() {
     let pool = unreachable_pool();
     let mut config = AppConfig::from_database_url(
         "postgresql://postgres:none@127.0.0.1:1/none",
-        crate::OutageTolerance::none(),
         crate::test_support::TEST_KEY_HORIZON,
     );
     let invalid = input::WorkerProfile {
@@ -353,7 +351,6 @@ async fn live_server_connection_limit_and_profile_comparison() {
     };
     let mut config = AppConfig::from_database_url(
         test_pool.url().to_owned(),
-        crate::OutageTolerance::none(),
         crate::test_support::TEST_KEY_HORIZON,
     );
     config.worker_profiles = BTreeMap::from([

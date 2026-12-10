@@ -627,34 +627,6 @@ fn a_kill_past_deadlines_of_a_run_with_time_left_is_a_defect() {
     let _ = end_past_deadlines(&run, SharedChildKind::Async, CloseReason::SecondCancel);
 }
 
-#[test]
-fn a_late_exit_after_the_first_backstop_is_a_timeout_or_a_crash() {
-    let killed = seen(LossCause::KilledByParent);
-    assert_eq!(
-        end_at_late_backstop_exit(
-            thread_work(),
-            run_ref(1),
-            &RunStopReport::NotReported,
-            killed
-        ),
-        AttemptEnd::TimedOut {
-            timeout: timeout(),
-            retry: RetryPlacement::SameClass,
-            cancel: TimeoutCancel::NoSignal,
-            seen: crate::worker::executor::slots::TimeoutSeen::AtKill,
-        }
-    );
-    assert!(matches!(
-        end_at_late_backstop_exit(
-            RunWork::Refusal,
-            run_ref(2),
-            &RunStopReport::NotReported,
-            killed
-        ),
-        AttemptEnd::Crashed { .. }
-    ));
-}
-
 // ---------------------------------------------------------------------------
 // Backstops
 // ---------------------------------------------------------------------------

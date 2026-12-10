@@ -30,7 +30,6 @@ fn fixture() -> wire::WorkerManifest {
 fn config() -> AppConfig {
     AppConfig::from_database_url(
         "postgresql://app@db.example/horsies",
-        crate::OutageTolerance::none(),
         crate::test_support::TEST_KEY_HORIZON,
     )
 }
@@ -243,21 +242,6 @@ fn wake_up_crash_limit_maps_both_variants() {
         wire::WakeUpCrashLimitChoice::Limit { limit } => assert_eq!(limit.0.get(), 5),
         wire::WakeUpCrashLimitChoice::NotSet => panic!("Some(5) maps to Limit"),
     }
-}
-
-/// Every field of the resilience section comes from its config field; 0
-/// attempts is no limit.
-#[test]
-fn the_resilience_section_is_the_config_and_zero_attempts_is_no_limit() {
-    let fixture = fixture();
-    let mut config = config();
-    config.resilience = fixture.resilience.to_config();
-    assert_eq!(sections(&config).resilience, fixture.resilience);
-    config.resilience.database_retry_max_attempts = 0;
-    assert_eq!(
-        sections(&config).resilience.database_retry_max_attempts,
-        wire::RetryAttemptLimit::NoLimit
-    );
 }
 
 /// A threshold is its bytes and no threshold is no limit.
@@ -514,36 +498,9 @@ fn retention_period_cases() -> Vec<BoundCase> {
     ]
 }
 
-/// The cases of the resilience and payload sections. 0 attempts is no
-/// limit, so the attempt case has no `u32` form.
-fn resilience_and_payload_cases() -> Vec<BoundCase> {
+/// The cases of the payload section.
+fn payload_cases() -> Vec<BoundCase> {
     vec![
-        (
-            Box::new(|config: &mut AppConfig| config.resilience.database_retry_initial_ms = 0),
-            ConfigField::Resilience(ResilienceField::DatabaseRetryInitialMs),
-            "resilience.database_retry_initial_ms",
-            bound_of!(wire::RetryInitialMs),
-        ),
-        (
-            Box::new(|config: &mut AppConfig| config.resilience.database_retry_max_ms = 0),
-            ConfigField::Resilience(ResilienceField::DatabaseRetryMaxMs),
-            "resilience.database_retry_max_ms",
-            bound_of!(wire::RetryMaxMs),
-        ),
-        (
-            Box::new(|config: &mut AppConfig| {
-                config.resilience.database_retry_max_attempts = u64::MAX;
-            }),
-            ConfigField::Resilience(ResilienceField::DatabaseRetryMaxAttempts),
-            "resilience.database_retry_max_attempts",
-            bound_of!(wire::RetryAttemptCount),
-        ),
-        (
-            Box::new(|config: &mut AppConfig| config.resilience.notify_poll_interval_ms = 0),
-            ConfigField::Resilience(ResilienceField::NotifyPollIntervalMs),
-            "resilience.notify_poll_interval_ms",
-            bound_of!(wire::PollIntervalMs),
-        ),
         (
             Box::new(|config: &mut AppConfig| config.payload.warn_bytes = Some(0)),
             ConfigField::Payload(PayloadField::WarnBytes),
@@ -570,7 +527,7 @@ fn a_value_outside_its_manifest_bound_is_refused_with_its_field_and_bound() {
         .chain(recovery_interval_cases())
         .chain(retention_window_cases())
         .chain(retention_period_cases())
-        .chain(resilience_and_payload_cases());
+        .chain(payload_cases());
     for (change, field, path, (min, max)) in cases {
         let mut config = config();
         change(&mut config);
@@ -651,27 +608,4 @@ fn a_position_and_a_map_key_are_segments_of_their_own() {
             FieldSegment::Key("a.b"),
         ]
     );
-}
-
-/// The outage tolerance of the config is the manifest section in both
-/// variants, and the section reads back as the same config value.
-#[test]
-fn the_outage_tolerance_of_the_config_is_its_manifest_section() {
-    let mut config = config();
-    assert_eq!(
-        sections(&config).outage_tolerance,
-        wire::OutageToleranceManifest::NoTolerance
-    );
-
-    config.database_outage_tolerance = crate::OutageTolerance::tolerate(
-        std::time::Duration::from_secs(60),
-        crate::ByteSize::from_mebibytes(256),
-    )
-    .expect("60 s and 256 MiB are inside their bounds");
-    let section = sections(&config).outage_tolerance;
-    assert!(matches!(
-        section,
-        wire::OutageToleranceManifest::Tolerate { .. }
-    ));
-    assert_eq!(section.to_config(), config.database_outage_tolerance);
 }

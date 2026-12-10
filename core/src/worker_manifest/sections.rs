@@ -1,7 +1,6 @@
 //! The sections of the worker manifest that configure the worker's own loops:
-//! recovery (`RecoveryConfig`), retention (`RetentionConfig`), resilience
-//! (`WorkerResilienceConfig`), payload guardrails (`PayloadPolicy`), and
-//! outage tolerance (`OutageTolerance`).
+//! recovery (`RecoveryConfig`), retention (`RetentionConfig`) and payload
+//! guardrails (`PayloadPolicy`).
 //!
 //! Each field is given explicitly without defaults. An optional setting is a
 //! tagged choice enum with its own variant for unset. Cross-field ordering
@@ -25,10 +24,7 @@ use crate::core::config::recovery::{
     WAKE_UP_TIME_SLICE_MIN_MS, WORKER_STATE_SNAPSHOT_INTERVAL_MAX_MS,
 };
 use crate::core::config::retention::CLUSTER_WINDOW_MIN_DAYS;
-use crate::core::config::{
-    HeldResultsBudget, OutageDuration, OutageTolerance, PayloadPolicy, RecoveryConfig,
-    RetentionConfig, WorkerResilienceConfig,
-};
+use crate::core::config::{PayloadPolicy, RecoveryConfig, RetentionConfig};
 use crate::core::defaults::CLUSTER_WINDOW_MAX_DAYS;
 use crate::core::history::periods::{MAX_RETENTION_DAYS, MIN_RETENTION_DAYS};
 use crate::manifest_schema::{IntBound, ManifestValue, ValueType};
@@ -129,22 +125,6 @@ bounded_count!(
     /// Rows of one retention delete.
     DeleteBatchSize(BoundedU32<50, 10_000>) as "DELETE_BATCH_SIZE"
 );
-bounded_count!(
-    /// The first wait of the backoff after a database error, in milliseconds.
-    RetryInitialMs(BoundedU32<100, 60_000>) as "RETRY_INITIAL_MS"
-);
-bounded_count!(
-    /// The longest wait of the backoff after a database error, in milliseconds.
-    RetryMaxMs(BoundedU32<500, 300_000>) as "RETRY_MAX_MS"
-);
-bounded_count!(
-    /// Attempts of the backoff after a database error.
-    RetryAttemptCount(BoundedU32<1, 10_000>) as "RETRY_ATTEMPTS"
-);
-bounded_count!(
-    /// Milliseconds between two claim passes when no notification comes.
-    PollIntervalMs(BoundedU32<1_000, 300_000>) as "POLL_INTERVAL_MS"
-);
 
 /// A payload threshold in bytes of UTF-8 text: 1 to [`MAX_PAYLOAD_BYTES`].
 /// Only the parser constructs it.
@@ -244,30 +224,6 @@ pub struct RetentionManifest {
     pub partition_maintenance_interval_seconds: MaintenanceIntervalSeconds,
     pub retention_sweep_interval_seconds: SweepIntervalSeconds,
     pub retention_delete_batch_size: DeleteBatchSize,
-}
-
-/// How often the backoff after a database error tries again.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
-)]
-#[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
-pub enum RetryAttemptLimit {
-    /// At most `attempts` attempts.
-    Attempts { attempts: RetryAttemptCount },
-    /// No limit on the attempts.
-    NoLimit,
-}
-
-/// Retry and backoff after database errors, and the poll interval.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
-)]
-#[serde(deny_unknown_fields)]
-pub struct ResilienceManifest {
-    pub database_retry_initial_ms: RetryInitialMs,
-    pub database_retry_max_ms: RetryMaxMs,
-    pub database_retry_max_attempts: RetryAttemptLimit,
-    pub notify_poll_interval_ms: PollIntervalMs,
 }
 
 /// A payload size threshold.
@@ -373,22 +329,6 @@ impl RetentionManifest {
     }
 }
 
-impl ResilienceManifest {
-    /// The section as the config type, whose 0 attempts means no limit.
-    /// Total. Pure.
-    pub fn to_config(&self) -> WorkerResilienceConfig {
-        WorkerResilienceConfig {
-            database_retry_initial_ms: u64::from(self.database_retry_initial_ms.0.get()),
-            database_retry_max_ms: u64::from(self.database_retry_max_ms.0.get()),
-            database_retry_max_attempts: match self.database_retry_max_attempts {
-                RetryAttemptLimit::Attempts { attempts } => u64::from(attempts.0.get()),
-                RetryAttemptLimit::NoLimit => 0,
-            },
-            notify_poll_interval_ms: u64::from(self.notify_poll_interval_ms.0.get()),
-        }
-    }
-}
-
 impl PayloadLimit {
     fn threshold(self) -> Option<u64> {
         match self {
@@ -404,55 +344,6 @@ impl PayloadManifest {
         PayloadPolicy {
             warn_bytes: self.warn_bytes.threshold(),
             reject_bytes: self.reject_bytes.threshold(),
-        }
-    }
-}
-
-/// What the workers of the app do while the database is away
-/// (`AppConfig.database_outage_tolerance`).
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
-)]
-#[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
-pub enum OutageToleranceManifest {
-    /// The worker rides through an outage of `duration_ms` milliseconds and
-    /// holds finished results up to `held_results_budget_bytes` bytes.
-    Tolerate {
-        duration_ms: OutageDuration,
-        held_results_budget_bytes: HeldResultsBudget,
-    },
-    /// The worker holds no result through an outage. A member after the tag
-    /// is refused.
-    #[serde(deserialize_with = "no_member_after_the_tag")]
-    NoTolerance,
-}
-
-impl OutageToleranceManifest {
-    /// The tolerance as the config type. Total. Pure.
-    pub fn to_config(self) -> OutageTolerance {
-        match self {
-            Self::Tolerate {
-                duration_ms,
-                held_results_budget_bytes,
-            } => OutageTolerance::Tolerate {
-                duration: duration_ms,
-                held_results_budget: held_results_budget_bytes,
-            },
-            Self::NoTolerance => OutageTolerance::None,
-        }
-    }
-
-    /// The manifest form of a tolerance. Total. Pure.
-    pub fn of_config(tolerance: OutageTolerance) -> Self {
-        match tolerance {
-            OutageTolerance::Tolerate {
-                duration,
-                held_results_budget,
-            } => Self::Tolerate {
-                duration_ms: duration,
-                held_results_budget_bytes: held_results_budget,
-            },
-            OutageTolerance::None => Self::NoTolerance,
         }
     }
 }

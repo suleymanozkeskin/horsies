@@ -725,31 +725,6 @@ fn a_run_whose_own_backstop_killed_the_child_in_its_end_path_times_out_and_retri
     }
 }
 
-/// The exit of the child is seen only after the bounded wait: the late end
-/// gives the same retry placement.
-#[test]
-fn a_late_exit_after_the_own_backstop_in_the_end_path_retries_isolated() {
-    let killed = seen(LossCause::KilledByParent);
-    for (work, _) in kinds() {
-        assert_eq!(
-            end_at_late_backstop_exit(work, run_ref(1), &end_path(10), killed),
-            timed_out_isolated(work),
-            "{work:?}"
-        );
-        let mut others = every_report_but_the_end_path_and_the_cancel_request();
-        others.push(RunStopReport::NotReported);
-        others.push(RunStopReport::CancelRequested { cause: OPERATOR });
-        for report in others {
-            match end_at_late_backstop_exit(work, run_ref(1), &report, killed) {
-                AttemptEnd::TimedOut { retry, .. } => {
-                    assert_eq!(retry, RetryPlacement::SameClass, "{work:?} {report:?}");
-                }
-                other => panic!("expected a timeout, got {other:?}"),
-            }
-        }
-    }
-}
-
 /// A user hook in the end path held the loop: the run held it, before any
 /// deadline. `TASK_BLOCKED_LOOP`, retried isolated.
 #[test]

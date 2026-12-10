@@ -7,7 +7,7 @@ pub mod claim_pass;
 pub(crate) mod claim_skips;
 mod class_coverage_log;
 // pub mod cli;
-// pub mod config;
+pub mod config;
 pub mod connection_fit;
 pub mod draining_child;
 pub mod end_write_span;

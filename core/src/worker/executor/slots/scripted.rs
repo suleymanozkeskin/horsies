@@ -21,9 +21,7 @@ use uuid::Uuid;
 
 use super::board::{ChildLayout, PoolBoard, SlotPhase};
 use super::dispatch::{AttemptEnd, ClaimedTask, ExecutionClass, RetryFacts, TaskOrigin};
-use super::pool::{
-    ExitNotSeen, IsolatedPool, IsolatedPoolConfig, MemoryLimit, Submitted, TaskLimit,
-};
+use super::pool::{IsolatedPool, IsolatedPoolConfig, MemoryLimit, Submitted, TaskLimit};
 use super::route::{IsolatedCancelStop, IsolatedDeadline};
 use super::shared::{SharedPool, SharedPoolConfig};
 use crate::worker::cancel_router::LiveDispatches;
@@ -696,7 +694,6 @@ pub(super) fn isolated_config(command: ChildCommand) -> IsolatedPoolConfig {
         pending_limit: NonZeroUsize::new(16).unwrap(),
         tasks_per_child: TaskLimit::Off,
         memory_per_child: MemoryLimit::Off,
-        exit_not_seen: ExitNotSeen::LeaveToRecovery,
         child_cpus: ChildCpus::Inherited,
         kill_wait: CHILD_KILL_WAIT,
     }
@@ -710,7 +707,6 @@ pub(super) fn shared_config(command: ChildCommand, init: InitFrame) -> SharedPoo
         pending_limit: NonZeroUsize::new(16).unwrap(),
         tasks_per_seat: TaskLimit::Off,
         memory_per_child: MemoryLimit::Off,
-        exit_not_seen: ExitNotSeen::LeaveToRecovery,
         child_cpus: ChildCpus::Inherited,
         kill_wait: CHILD_KILL_WAIT,
     }

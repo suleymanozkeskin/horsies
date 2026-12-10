@@ -1,13 +1,13 @@
 //! The retries of the worker's database start: the connect of the worker
 //! process ([`connect_process`]) again after a failure that can clear.
 //!
-//! - The waits come from the resilience section of the worker manifest
-//!   ([`StartRetrySchedule::of_manifest`]): the wait before retry `n` is
-//!   `min(longest, first · 2^(n − 1))`, moved by a jitter of up to
-//!   [`START_RETRY_JITTER_SHARE`] up or down, and never below
-//!   [`START_RETRY_WAIT_FLOOR`].
-//! - The retries are as many as the manifest's limit, or without a limit
-//!   when the manifest says `NO_LIMIT`.
+//! - The rule is the library's own ([`StartRetrySchedule::WORKER_START`]):
+//!   no client sets it. The wait before retry `n` is
+//!   `min(longest, first · 2^(n − 1))`, with the first wait
+//!   [`START_RETRY_FIRST_WAIT`] and the longest [`START_RETRY_LONGEST_WAIT`],
+//!   moved by a jitter of up to [`START_RETRY_JITTER_SHARE`] up or down, and
+//!   never below [`START_RETRY_WAIT_FLOOR`].
+//! - The retries after the first attempt are at most [`START_RETRY_LIMIT`].
 //! - A failure that cannot clear ([`ProcessConnectError::is_retryable`])
 //!   ends the start at once with its cause; no retry follows it.
 //! - A stop during a wait ends the start with no connection. It is not a
@@ -38,7 +38,6 @@ use crate::broker::connect::{
 };
 use crate::core::PostgresConfig;
 use crate::worker::reconnect_flush::JitterFraction;
-use crate::worker_manifest::{ResilienceManifest, RetryAttemptLimit};
 
 #[cfg(test)]
 mod tests;
@@ -51,49 +50,47 @@ pub(crate) const START_RETRY_JITTER_SHARE: f64 = 0.25;
 /// The shortest wait between two attempts, after the jitter.
 pub(crate) const START_RETRY_WAIT_FLOOR: Duration = Duration::from_millis(100);
 
-/// How many times the database start tries again after its first attempt.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum StartRetryLimit {
-    /// At most this many retries: the start makes at most one attempt more.
-    Retries(NonZeroU32),
-    /// Retries until a connect passes, a failure cannot clear, or a stop.
-    NoLimit,
-}
+/// The wait before the first retry, before its jitter.
+pub(crate) const START_RETRY_FIRST_WAIT: Duration = Duration::from_millis(500);
+
+/// The longest wait between two attempts, before its jitter: the doubling
+/// stops here.
+pub(crate) const START_RETRY_LONGEST_WAIT: Duration = Duration::from_secs(30);
+
+/// The most retries after the first attempt. With the waits above, the
+/// retries wait 331.5 s in all before their jitter (0.5 + 1 + 2 + 4 + 8 +
+/// 16 s, then 10 waits of 30 s). A start that still fails ends with its
+/// last cause; the process supervisor decides the next start.
+pub(crate) const START_RETRY_LIMIT: NonZeroU32 = match NonZeroU32::new(16) {
+    Some(limit) => limit,
+    None => panic!("the start retry limit is above 0"),
+};
 
 /// The retry rule of the database start: the first wait, the longest
-/// wait, and the retry limit.
+/// wait, and the most retries after the first attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct StartRetrySchedule {
     first_wait: Duration,
     longest_wait: Duration,
-    retries: StartRetryLimit,
+    retries: NonZeroU32,
 }
 
 impl StartRetrySchedule {
-    /// The rule of the resilience section of a worker manifest. Pure.
-    pub(crate) fn of_manifest(resilience: &ResilienceManifest) -> StartRetrySchedule {
-        StartRetrySchedule {
-            first_wait: Duration::from_millis(u64::from(
-                resilience.database_retry_initial_ms.0.get(),
-            )),
-            longest_wait: Duration::from_millis(u64::from(
-                resilience.database_retry_max_ms.0.get(),
-            )),
-            retries: match resilience.database_retry_max_attempts {
-                RetryAttemptLimit::Attempts { attempts } => {
-                    StartRetryLimit::Retries(NonZeroU32::from(attempts.0))
-                }
-                RetryAttemptLimit::NoLimit => StartRetryLimit::NoLimit,
-            },
-        }
-    }
+    /// The rule of every worker start: [`START_RETRY_FIRST_WAIT`] doubled up
+    /// to [`START_RETRY_LONGEST_WAIT`], at most [`START_RETRY_LIMIT`]
+    /// retries.
+    pub(crate) const WORKER_START: StartRetrySchedule = StartRetrySchedule {
+        first_wait: START_RETRY_FIRST_WAIT,
+        longest_wait: START_RETRY_LONGEST_WAIT,
+        retries: START_RETRY_LIMIT,
+    };
 
     /// A rule of these values, for the tests of the retries.
     #[cfg(test)]
     pub(crate) const fn of_values(
         first_wait: Duration,
         longest_wait: Duration,
-        retries: StartRetryLimit,
+        retries: NonZeroU32,
     ) -> StartRetrySchedule {
         StartRetrySchedule {
             first_wait,
@@ -104,10 +101,7 @@ impl StartRetrySchedule {
 
     /// Whether the rule allows retry number `retry`. Pure.
     fn allows(&self, retry: NonZeroU64) -> bool {
-        match self.retries {
-            StartRetryLimit::Retries(limit) => retry.get() <= u64::from(limit.get()),
-            StartRetryLimit::NoLimit => true,
-        }
+        retry.get() <= u64::from(self.retries.get())
     }
 }
 

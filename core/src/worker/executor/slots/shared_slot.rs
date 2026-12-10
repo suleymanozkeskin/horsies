@@ -23,8 +23,8 @@
 //!   the child, and the run ends `TASK_TIMEOUT`, retried isolated.
 //! - The runner beats of every run of a child end when a kill is sent.
 //! - At a loss whose exit was seen, each run gets its verdict. When the
-//!   exit is not seen, the end is not known (stale recovery on), or a task
-//!   waits for the exit and the runs then take the crash path (off).
+//!   exit is not seen, the end is not known and the slot writes nothing:
+//!   the seat occupant lease bound or the claim lease decides the row.
 //! - A slot defect (a run frame that cannot be encoded, a panic of the slot
 //!   task) kills the child; every run of it then takes the crash path, as
 //!   at a loss. Repeated defects fail the pools ([`super::defects`]).
@@ -45,7 +45,6 @@
 
 use std::sync::Arc;
 
-use tokio::sync::watch;
 use tokio::time::Instant;
 
 use super::board::SlotPhase;
@@ -54,13 +53,13 @@ use super::defects::{
     count_defect, AfterDefect, CatchPanic, GenerationEnd, Served, SlotDefect, SlotDefects,
 };
 use super::dispatch::{AttemptEnd, AttemptLog, CancelledEnd, NotRunCause};
-use super::pool::{Answer, ExitNotSeen, SlotHeldChild};
+use super::pool::{Answer, SlotHeldChild};
 use super::replacement::{reason_of_loss, tell_replaced, ChildLeave, GenerationChild};
 use super::seat_runs::{
-    check_due_backstop, end_at_late_backstop_exit, end_at_loss, end_past_deadlines, shared_recycle,
-    Backstop, CancelSend, ChildService, CloseReason, DueCheck, FirstRearm, FrameOutOfTurn,
-    LoopBlockStep, LossSight, RunStopReport, RunStopSent, RunWork, SeatRun, SeatRuns,
-    SharedChildKind, StopReportFrame, StopStep,
+    check_due_backstop, end_at_loss, end_past_deadlines, shared_recycle, Backstop, CancelSend,
+    ChildService, CloseReason, DueCheck, FirstRearm, FrameOutOfTurn, LoopBlockStep, LossSight,
+    RunStopReport, RunStopSent, RunWork, SeatRun, SeatRuns, SharedChildKind, StopReportFrame,
+    StopStep,
 };
 use super::shared::{Accepting, QueuedSeatRun, SharedPoolShared, Take};
 use crate::events::LostClaimEnd;
@@ -73,8 +72,8 @@ use crate::worker::executor::protocol::{
     SharedResultFrame,
 };
 use crate::worker::executor::supervisor::{
-    log_core_stopped_child, ChildChannel, ChildExit, ChildLost, EndWithoutTask, ExitState,
-    FrameWait, LossCause, MailboxBound, SendFailure,
+    log_core_stopped_child, ChildChannel, ChildExit, ChildLost, EndWithoutTask, FrameWait,
+    LossCause, MailboxBound, SendFailure,
 };
 
 /// Whether the runner beats of a run go on.
@@ -314,7 +313,7 @@ async fn serve_generation(
                 None => lost,
             };
             let reason = reason_of_shared_loss(generation.kill, &lost);
-            lose_child(pool, generation, lost).await;
+            lose_child(generation, lost).await;
             ChildLeave::For(reason)
         }
         Flow::Continue => unreachable!("the serve loop ends only with an end of the generation"),
@@ -1135,7 +1134,6 @@ async fn kill_past_deadlines(
     );
     send_kill(&mut generation, KillReason::PastDeadlines).await;
     let lost = read_until_exit(&mut generation).await;
-    let exit = generation.channel.exit_watch();
     let seats = generation.runs.drain();
     match LossSight::of(lost) {
         LossSight::Seen(_) => {
@@ -1145,7 +1143,7 @@ async fn kill_past_deadlines(
             }
         }
         LossSight::NotSeen(lost) => {
-            answer_without_seen_exit(pool, seats, lost, generation.kill, exit);
+            answer_without_seen_exit(seats, lost, generation.kill);
         }
     }
     let _ = generation.channel.dispose_lost().await;
@@ -1178,7 +1176,7 @@ async fn read_until_exit(generation: &mut Generation) -> ChildLost {
 /// [`ChildExitCode::CoreStopped`](crate::worker::executor::protocol::ChildExitCode)
 /// is logged at error level once its exit is seen; every other loss logs a
 /// warning.
-async fn lose_child(pool: &SharedPoolShared, mut generation: Generation, lost: ChildLost) {
+async fn lose_child(mut generation: Generation, lost: ChildLost) {
     let pid = generation.channel.pid();
     let held = generation.runs.count();
     match held {
@@ -1187,7 +1185,6 @@ async fn lose_child(pool: &SharedPoolShared, mut generation: Generation, lost: C
     }
     let closer = generation.service.close_culprit();
     let kill = generation.runs.kill().clone();
-    let exit = generation.channel.exit_watch();
     let seats = generation.runs.drain();
     match LossSight::of(lost) {
         LossSight::Seen(loss) => {
@@ -1198,7 +1195,7 @@ async fn lose_child(pool: &SharedPoolShared, mut generation: Generation, lost: C
             }
         }
         LossSight::NotSeen(lost) => {
-            answer_without_seen_exit(pool, seats, lost, generation.kill, exit);
+            answer_without_seen_exit(seats, lost, generation.kill);
         }
     }
     let exit = generation.channel.dispose_lost().await;
@@ -1219,18 +1216,11 @@ fn warn_lost_shared_child(pid: ProcessId, held: usize, lost: &ChildLost) {
     );
 }
 
-/// The runs of a child whose exit was not seen after a kill: the end is
-/// not known (stale recovery on), or a task waits for the exit as long as
-/// the pools live (off). After a late exit, the run whose backstop killed
-/// the child gets the late backstop end, and every other run the crash
-/// path (Python `_wait_for_unseen_exit`, `_outcome_at_late_backstop_exit`).
-fn answer_without_seen_exit(
-    pool: &SharedPoolShared,
-    seats: Vec<SeatRun<RunHold>>,
-    lost: ChildLost,
-    kill: KillSent,
-    exit: watch::Receiver<ExitState>,
-) {
+/// The runs of a child whose exit was not seen after a kill. A run that
+/// the parent sent a stop to ends at once by its stop; every other run's
+/// end is not known, and the slot writes nothing for it: the seat occupant
+/// lease bound or the claim lease decides its row.
+fn answer_without_seen_exit(seats: Vec<SeatRun<RunHold>>, lost: ChildLost, kill: KillSent) {
     // A run that the parent sent a stop to ends at once: the cancel recorded
     // its attempt, or its claim is lost, so no write waits for the exit.
     let (stopped, seats): (Vec<SeatRun<RunHold>>, Vec<SeatRun<RunHold>>) = seats
@@ -1269,60 +1259,8 @@ fn answer_without_seen_exit(
         finish(seat, end);
     }
     let unknown = AttemptEnd::EndUnknown { pid: lost.pid };
-    match pool.config.exit_not_seen {
-        ExitNotSeen::LeaveToRecovery => {
-            for seat in seats {
-                finish(seat, unknown.clone());
-            }
-        }
-        ExitNotSeen::WaitForExit => {
-            // A kill was sent to the child, so no beat covers its runs.
-            let seats: Vec<SeatRun<RunHold>> = seats
-                .into_iter()
-                .map(|mut seat| {
-                    seat.attached.beats = Beats::Ended;
-                    seat
-                })
-                .collect();
-            let stop = pool.board.stop.clone();
-            tokio::spawn(answer_after_exit(seats, lost, kill, exit, stop));
-        }
-    }
-}
-
-async fn answer_after_exit(
-    seats: Vec<SeatRun<RunHold>>,
-    lost: ChildLost,
-    kill: KillSent,
-    mut exit: watch::Receiver<ExitState>,
-    stop: tokio_util::sync::CancellationToken,
-) {
-    let seen = tokio::select! {
-        state = exit.wait_for(|state| *state != ExitState::Running) => match state.map(|state| *state) {
-            Ok(ExitState::Reaped(reaped)) => ChildExit::Reaped(reaped),
-            Ok(ExitState::ReapedElsewhere) => ChildExit::ReapedElsewhere,
-            Ok(ExitState::Running) | Err(_) => ChildExit::ExitUnknown,
-        },
-        () = stop.cancelled() => ChildExit::ExitUnknown,
-    };
-    let late = ChildLost { exit: seen, ..lost };
-    let loss = match LossSight::of(late) {
-        LossSight::Seen(loss) => loss,
-        LossSight::NotSeen(_) => {
-            for seat in seats {
-                finish(seat, AttemptEnd::EndUnknown { pid: lost.pid });
-            }
-            return;
-        }
-    };
     for seat in seats {
-        let end = match kill {
-            KillSent::Sent(KillReason::Backstop { run }) if run == seat.run => {
-                end_at_late_backstop_exit(seat.work, seat.run, &seat.report, loss)
-            }
-            KillSent::Sent(_) | KillSent::NotSent => AttemptEnd::of_lost_child(&late),
-        };
-        finish(seat, end);
+        finish(seat, unknown.clone());
     }
 }
 

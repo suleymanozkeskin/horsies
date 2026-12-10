@@ -24,8 +24,8 @@ use super::budgets::PoolTaken;
 use super::budgets::SharedSlotService;
 use super::dispatch::{AttemptEnd, AttemptLog, ClaimedTask, ExecutionClass, NotRunCause};
 use super::pool::{
-    not_run_cause, stop_slots, Answer, DrainKills, ExitNotSeen, MemoryLimit, PlacementWatch,
-    PoolStopReport, Submitted, TaskLimit,
+    not_run_cause, stop_slots, Answer, DrainKills, MemoryLimit, PlacementWatch, PoolStopReport,
+    Submitted, TaskLimit,
 };
 use super::seat_runs::{place_on_shared_child, OpenChildLoad, Placement, SharedChildKind};
 use super::shared_slot::run_shared_slot;
@@ -54,7 +54,6 @@ pub struct SharedPoolConfig {
     /// seat.
     pub tasks_per_seat: TaskLimit,
     pub memory_per_child: MemoryLimit,
-    pub exit_not_seen: ExitNotSeen,
     /// The CPUs of each child, set before its init frame.
     pub child_cpus: ChildCpus,
     /// The longest wait for the exit of a child after a `SIGKILL`:

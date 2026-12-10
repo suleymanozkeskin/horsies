@@ -277,9 +277,6 @@ pub enum HorsiesErrorCode {
     /// The worker locator is not valid.
     #[code_catalog(value = "HRS-207")]
     WorkerInvalidLocator,
-    /// The resilience config is not valid.
-    #[code_catalog(value = "HRS-208")]
-    ConfigInvalidResilience,
     /// An exception mapper is not valid.
     #[code_catalog(value = "HRS-209")]
     ConfigInvalidExceptionMapper,
@@ -352,17 +349,6 @@ pub enum HorsiesErrorCode {
     /// A payload size bound (`warn_bytes` or `reject_bytes`) is not valid.
     #[code_catalog(value = "HRS-227")]
     ConfigInvalidPayload,
-    /// The declared outage duration is above the largest value that the
-    /// worker's heartbeat window and liveness regain bound allow.
-    #[code_catalog(value = "HRS-228")]
-    OutageToleranceAboveMaximum,
-    /// The fail-closed window (half of `running_stale_threshold_ms`) is below
-    /// the regain overhead of the worker: no outage tolerance is valid.
-    #[code_catalog(value = "HRS-229")]
-    WindowBelowRegainFloor,
-    /// An outage duration or a held results budget is outside its bound.
-    #[code_catalog(value = "HRS-230")]
-    OutageToleranceInvalid,
     /// The live check could not read the installation id of the database
     /// after the connection check passed: the statement failed, or the row
     /// does not decode.
@@ -470,7 +456,6 @@ impl HorsiesErrorCode {
             | Self::ConfigInvalidSchedule
             | Self::CliInvalidArgs
             | Self::WorkerInvalidLocator
-            | Self::ConfigInvalidResilience
             | Self::ConfigInvalidExceptionMapper
             | Self::ModuleImportError
             | Self::DatabaseInitFailed
@@ -490,9 +475,6 @@ impl HorsiesErrorCode {
             | Self::EventHandlerInvalidName
             | Self::EventHandlerLimit
             | Self::ConfigInvalidPayload
-            | Self::OutageToleranceAboveMaximum
-            | Self::WindowBelowRegainFloor
-            | Self::OutageToleranceInvalid
             | Self::CheckInstallationReadFailed
             | Self::KeyHorizonInvalid
             | Self::KeyHorizonAboveRetention
@@ -762,11 +744,6 @@ mod tests {
             HorsiesErrorCategory::Config,
         );
         assert!(HorsiesErrorCode::ConfigInvalidRetention.is_config_error());
-        assert_eq!(
-            HorsiesErrorCode::ConfigInvalidResilience.to_string(),
-            "HRS-208"
-        );
-        assert!(HorsiesErrorCode::ConfigInvalidResilience.is_config_error());
         assert_eq!(
             HorsiesErrorCode::CheckWorkerConnections.to_string(),
             "HRS-219"

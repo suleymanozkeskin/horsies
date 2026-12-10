@@ -42,13 +42,14 @@ use crate::db::{
     ConnectPurpose, CorePool, MaskedUrl, PayloadFilter, SocketSettings, StatementFailure,
     WakeEvent, WakeSubscription,
 };
+use crate::worker::config::CLAIM_POLL_INTERVAL;
 
 /// The longest a listening relay waits after its last pass before it reads
 /// the outbox again with no notice: the bound of the relay delay of a call
-/// whose notice was lost. It is the default poll of a listener that reads no
-/// notice (`notify_poll_interval_ms`), so a call through an app database
-/// waits no longer than a claim does.
-pub const RELAY_LISTEN_SAFETY_PASS_EVERY: Duration = Duration::from_secs(5);
+/// whose notice was lost. It is the claim poll of a worker
+/// ([`CLAIM_POLL_INTERVAL`]), so a call through an app database waits no
+/// longer than a claim does.
+pub const RELAY_LISTEN_SAFETY_PASS_EVERY: Duration = CLAIM_POLL_INTERVAL;
 
 /// Why the relay of one separate app database cannot start. Nothing of the
 /// relay stays open.

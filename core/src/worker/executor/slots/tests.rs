@@ -599,7 +599,6 @@ fn pool_config(command: ChildCommand) -> IsolatedPoolConfig {
         pending_limit: NonZeroUsize::new(4).unwrap(),
         tasks_per_child: TaskLimit::Off,
         memory_per_child: MemoryLimit::Off,
-        exit_not_seen: ExitNotSeen::LeaveToRecovery,
         child_cpus: ChildCpus::Inherited,
         kill_wait: CHILD_KILL_WAIT,
     }

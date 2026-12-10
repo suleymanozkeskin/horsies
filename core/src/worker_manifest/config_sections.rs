@@ -1,6 +1,6 @@
 //! The sections of a worker manifest that the app config gives: every
-//! profile, the queue and claim settings, and the recovery, retention,
-//! resilience and payload sections ([`config_sections`]). Each client builds
+//! profile, the queue and claim settings, and the recovery, retention and
+//! payload sections ([`config_sections`]). Each client builds
 //! them here from the core's [`AppConfig`]. The database and send sections,
 //! the profile request, the tasks, the handlers, the span switch, the
 //! metrics endpoint and the child launch stay with each client.
@@ -22,7 +22,7 @@ use crate::core::config::worker_profile::{
 };
 use crate::core::config::{
     AppConfig, ClusterCapSetting, CustomQueueConfig, PayloadPolicy, QueueMode, RecoveryConfig,
-    RetentionConfig, WorkerResilienceConfig,
+    RetentionConfig,
 };
 use crate::core::history::periods::RetentionDays;
 use crate::worker_manifest as wire;
@@ -41,9 +41,7 @@ pub struct ConfigSections {
     pub claim: wire::WorkerClaimManifest,
     pub recovery: wire::RecoveryManifest,
     pub retention: wire::RetentionManifest,
-    pub resilience: wire::ResilienceManifest,
     pub payload: wire::PayloadManifest,
-    pub outage_tolerance: wire::OutageToleranceManifest,
 }
 
 /// A config value outside the bound of its worker manifest field.
@@ -73,7 +71,6 @@ pub enum ConfigField {
     },
     Recovery(RecoveryField),
     Retention(RetentionField),
-    Resilience(ResilienceField),
     Payload(PayloadField),
     /// A value of the worker profile `name`. `field` is the path of the
     /// value inside the profile, with `.` between the members
@@ -127,15 +124,6 @@ pub enum RetentionField {
     RetentionDeleteBatchSize,
 }
 
-/// A field of the resilience section (`WorkerResilienceConfig`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ResilienceField {
-    DatabaseRetryInitialMs,
-    DatabaseRetryMaxMs,
-    DatabaseRetryMaxAttempts,
-    NotifyPollIntervalMs,
-}
-
 /// A field of the payload section (`PayloadPolicy`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PayloadField {
@@ -174,10 +162,6 @@ impl ConfigField {
                 FieldSegment::Member(field.config_name()),
             ],
             Self::Retention(field) => field.segments(),
-            Self::Resilience(field) => vec![
-                FieldSegment::Member("resilience"),
-                FieldSegment::Member(field.config_name()),
-            ],
             Self::Payload(field) => vec![
                 FieldSegment::Member("payload"),
                 FieldSegment::Member(field.config_name()),
@@ -249,17 +233,6 @@ impl RetentionField {
     }
 }
 
-impl ResilienceField {
-    const fn config_name(self) -> &'static str {
-        match self {
-            Self::DatabaseRetryInitialMs => "database_retry_initial_ms",
-            Self::DatabaseRetryMaxMs => "database_retry_max_ms",
-            Self::DatabaseRetryMaxAttempts => "database_retry_max_attempts",
-            Self::NotifyPollIntervalMs => "notify_poll_interval_ms",
-        }
-    }
-}
-
 impl PayloadField {
     const fn config_name(self) -> &'static str {
         match self {
@@ -283,13 +256,12 @@ impl PayloadField {
 /// manifest bound, in this order: the claim values (`prefetch_buffer`,
 /// `claim_lease_ms`, `max_claim_renew_age_ms`, `cluster_wide_cap`, each
 /// custom queue in config order), then the recovery, retention (each mapped
-/// queue in name order), resilience and payload sections, then the
-/// profiles (in name order, then in field order).
+/// queue in name order) and payload sections, then the profiles (in name
+/// order, then in field order).
 pub fn config_sections(config: &AppConfig) -> Result<ConfigSections, ManifestBoundRefused> {
     let claim = claim_manifest(config)?;
     let recovery = recovery_manifest(&config.recovery)?;
     let retention = retention_manifest(&config.retention)?;
-    let resilience = resilience_manifest(&config.resilience)?;
     let payload = payload_manifest(&config.payload)?;
     let profiles = checked_profiles(&config.worker_profiles)?;
     Ok(ConfigSections {
@@ -300,11 +272,7 @@ pub fn config_sections(config: &AppConfig) -> Result<ConfigSections, ManifestBou
         claim,
         recovery,
         retention,
-        resilience,
         payload,
-        outage_tolerance: wire::OutageToleranceManifest::of_config(
-            config.database_outage_tolerance,
-        ),
     })
 }
 
@@ -722,37 +690,6 @@ fn period_days(
         .ok()
         .map(|days| u32::from(days.get()));
     Ok(wire::RetentionPeriodDays(within(days, field)?))
-}
-
-/// The resilience section (Python `resilience_manifest`): 0 attempts is no
-/// limit.
-fn resilience_manifest(
-    config: &WorkerResilienceConfig,
-) -> Result<wire::ResilienceManifest, ManifestBoundRefused> {
-    let field = ConfigField::Resilience;
-    Ok(wire::ResilienceManifest {
-        database_retry_initial_ms: wire::RetryInitialMs(bounded_wide(
-            config.database_retry_initial_ms,
-            field(ResilienceField::DatabaseRetryInitialMs),
-        )?),
-        database_retry_max_ms: wire::RetryMaxMs(bounded_wide(
-            config.database_retry_max_ms,
-            field(ResilienceField::DatabaseRetryMaxMs),
-        )?),
-        database_retry_max_attempts: match config.database_retry_max_attempts {
-            0 => wire::RetryAttemptLimit::NoLimit,
-            attempts => wire::RetryAttemptLimit::Attempts {
-                attempts: wire::RetryAttemptCount(bounded_wide(
-                    attempts,
-                    field(ResilienceField::DatabaseRetryMaxAttempts),
-                )?),
-            },
-        },
-        notify_poll_interval_ms: wire::PollIntervalMs(bounded_wide(
-            config.notify_poll_interval_ms,
-            field(ResilienceField::NotifyPollIntervalMs),
-        )?),
-    })
 }
 
 /// The payload section (Python `payload_manifest`): no threshold is no

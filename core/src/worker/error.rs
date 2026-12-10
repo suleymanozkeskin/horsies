@@ -2,7 +2,6 @@ use crate::broker::registries::RegistrationError;
 use crate::broker::{
     is_retryable_statement_failure, BrokerError, ListenError, SessionCheckFailure,
 };
-use crate::core::config::RecoveryConfigError;
 use crate::worker::liveness::{BeatError, LivenessTimingError};
 use crate::worker::worker_state::WorkerStateError;
 
@@ -109,10 +108,6 @@ pub enum WorkerError {
     /// The broker's listener refused a notification subscription.
     #[error("listener subscription failed: {0}")]
     Listener(ListenError),
-
-    /// The declared outage tolerance does not fit this worker's configuration.
-    #[error("outage tolerance refused: {0}")]
-    OutageTolerance(RecoveryConfigError),
 }
 
 impl WorkerError {
@@ -141,7 +136,6 @@ impl WorkerError {
             | Self::BaselineOverLimit(_) => false,
             Self::SessionCheck(failure) => failure.is_retryable(),
             Self::Listener(refused) => refused.is_retryable(),
-            Self::OutageTolerance(_) => false,
         }
     }
 }

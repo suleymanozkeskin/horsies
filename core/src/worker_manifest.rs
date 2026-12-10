@@ -2,8 +2,8 @@
 //!
 //! One manifest holds everything the worker needs: the database settings,
 //! every worker profile of the app with the profile that the start asks for,
-//! the queues and claim settings of the app, the recovery, retention,
-//! resilience and payload settings of the worker's loops (`sections`), the
+//! the queues and claim settings of the app, the recovery, retention and
+//! payload settings of the worker's loops (`sections`), the
 //! execution class and the declared error codes of each registered task,
 //! the event handlers of the app and the worker-ended span switch (which
 //! decide the handler child), and how a child and the preload process
@@ -157,16 +157,15 @@ mod sections;
 
 pub use config_sections::{
     config_sections, ConfigField, ConfigSections, CustomQueueField, FieldSegment,
-    ManifestBoundRefused, PayloadField, RecoveryField, ResilienceField, RetentionField,
+    ManifestBoundRefused, PayloadField, RecoveryField, RetentionField,
 };
 pub use sections::{
     BeatIntervalMs, CheckIntervalMs, ClaimLeaseMs, ClusterWindowDays, DeleteBatchSize,
-    LivenessMarginMs, MaintenanceIntervalSeconds, OutageToleranceManifest, PayloadBytes,
-    PayloadLimit, PayloadManifest, PollIntervalMs, QueueRetention, RecoveryManifest,
-    ResilienceManifest, RetentionManifest, RetentionPeriodDays, RetryAttemptCount,
-    RetryAttemptLimit, RetryInitialMs, RetryMaxMs, SelfStopAfterMs, ShutdownWaitLimitMs,
-    SnapshotIntervalMs, SweepIntervalSeconds, WakeUpCrashLimit, WakeUpCrashLimitChoice,
-    WakeUpLingerMs, WakeUpTimeLimitMs, WakeUpTimeSliceMs, MAX_PAYLOAD_BYTES,
+    LivenessMarginMs, MaintenanceIntervalSeconds, PayloadBytes, PayloadLimit, PayloadManifest,
+    QueueRetention, RecoveryManifest, RetentionManifest, RetentionPeriodDays, SelfStopAfterMs,
+    ShutdownWaitLimitMs, SnapshotIntervalMs, SweepIntervalSeconds, WakeUpCrashLimit,
+    WakeUpCrashLimitChoice, WakeUpLingerMs, WakeUpTimeLimitMs, WakeUpTimeSliceMs,
+    MAX_PAYLOAD_BYTES,
 };
 
 /// The manifest version. Only the parser constructs it, and it accepts only
@@ -286,10 +285,7 @@ pub struct WorkerManifest {
     pub claim: WorkerClaimManifest,
     pub recovery: RecoveryManifest,
     pub retention: RetentionManifest,
-    pub resilience: ResilienceManifest,
     pub payload: PayloadManifest,
-    /// What the workers do while the database is away.
-    pub outage_tolerance: OutageToleranceManifest,
     /// The app's idempotency key horizon (`AppConfig.idempotency_key_horizon`),
     /// in microseconds. The worker sends no keyed task; the field keeps the
     /// worker's app config whole.

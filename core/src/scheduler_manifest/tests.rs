@@ -35,23 +35,11 @@ fn enabled_schedule(name: &str) -> Value {
     })
 }
 
-/// The resilience section of the default config: a first wait of 500 ms,
-/// at most 30 s, no limit on the attempts.
-fn resilience() -> Value {
-    json!({
-        "database_retry_initial_ms": 500,
-        "database_retry_max_ms": 30_000,
-        "database_retry_max_attempts": {"kind": "NO_LIMIT"},
-        "notify_poll_interval_ms": 5_000
-    })
-}
-
 fn manifest(schedules: &Value) -> Value {
     json!({
         "manifest_version": 1,
         "enabled": true,
         "check_interval_seconds": 5,
-        "resilience": resilience(),
         "schedules": schedules
     })
 }
@@ -176,47 +164,20 @@ fn an_unknown_field_is_refused_with_its_path() {
     assert_refused_in_first_activation(&manifest(&json!([schedule])));
 }
 
+/// The retired section `resilience` is an unknown field: a manifest that
+/// sets it is refused. The scheduler start retries by the library's own
+/// rule.
 #[test]
-fn the_resilience_section_is_read_as_the_backoff_config() {
+fn a_manifest_that_sets_the_retired_resilience_section_is_refused() {
     let mut document = manifest(&json!([]));
-    document["resilience"]["database_retry_max_attempts"] =
-        json!({"kind": "ATTEMPTS", "attempts": 3});
-
-    let config = parsed(&document).resilience.to_config();
-
-    assert_eq!(config.database_retry_initial_ms, 500);
-    assert_eq!(config.database_retry_max_ms, 30_000);
-    assert_eq!(config.database_retry_max_attempts, 3);
-    assert_eq!(
-        parsed(&manifest(&json!([])))
-            .resilience
-            .to_config()
-            .database_retry_max_attempts,
-        0,
-        "NO_LIMIT is the config's 0: no limit",
-    );
-}
-
-#[test]
-fn a_manifest_without_the_resilience_section_is_refused() {
-    let mut document = manifest(&json!([]));
-    let _removed = document
-        .as_object_mut()
-        .expect("the manifest is an object")
-        .remove("resilience");
-    // A missing member of the root is refused at the root.
-    assert_eq!(refused_path(&document), ".");
-}
-
-#[test]
-fn a_retry_wait_outside_its_bound_is_refused_with_its_path() {
-    let mut document = manifest(&json!([]));
-    document["resilience"]["database_retry_initial_ms"] = json!(99);
-    let path = refused_path(&document);
-    assert!(
-        path.starts_with("resilience.database_retry_initial_ms"),
-        "{path}"
-    );
+    let _ = parsed(&document);
+    document["resilience"] = json!({
+        "database_retry_initial_ms": 500,
+        "database_retry_max_ms": 30_000,
+        "database_retry_max_attempts": {"kind": "NO_LIMIT"},
+        "notify_poll_interval_ms": 5_000
+    });
+    assert!(parse_scheduler_manifest(&document.to_string()).is_err());
 }
 
 #[test]

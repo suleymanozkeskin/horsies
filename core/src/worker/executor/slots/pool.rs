@@ -118,18 +118,6 @@ pub enum TaskLimit {
     After(NonZeroU64),
 }
 
-/// What the slot does when a killed child's exit is not seen within the
-/// wait after `SIGKILL`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ExitNotSeen {
-    /// Stale RUNNING recovery is on: write nothing; recovery or the claim
-    /// lease decides the row.
-    LeaveToRecovery,
-    /// Stale RUNNING recovery is off: wait for the exit with no bound but
-    /// the life of the pool, then write as at a seen exit.
-    WaitForExit,
-}
-
 /// The fixed facts of an isolated pool. The number of its slots is on the
 /// board.
 #[derive(Debug, Clone)]
@@ -145,7 +133,6 @@ pub struct IsolatedPoolConfig {
     pub pending_limit: NonZeroUsize,
     pub tasks_per_child: TaskLimit,
     pub memory_per_child: MemoryLimit,
-    pub exit_not_seen: ExitNotSeen,
     /// The CPUs of each child, set before its init frame.
     pub child_cpus: ChildCpus,
     /// The longest wait for the exit of a child after a `SIGKILL`:

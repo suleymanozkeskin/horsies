@@ -348,7 +348,7 @@ impl Slot {
 
     /// End every run of a lost child, as the slot does, and stop the spawner.
     async fn end_and_stop(self, lost: ChildLost) {
-        lose_child(&self.pool, self.generation, lost).await;
+        lose_child(self.generation, lost).await;
         assert_eq!(self.spawner.stop(REAL_WAIT), SpawnerStopReport::AllReaped);
     }
 

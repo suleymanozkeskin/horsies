@@ -4,11 +4,8 @@
 //! the exit that the spawner published (Python tests use a process double
 //! that never ends).
 //!
-//! - Stale RUNNING recovery on: the attempt ends `EndUnknown` and nothing
-//!   is written.
-//! - Stale RUNNING recovery off: the slot waits for the exit as long as the
-//!   pool lives, then answers as at a seen exit; a stop first ends the
-//!   attempt `EndUnknown`.
+//! An exit not seen ends the attempt `EndUnknown`, and nothing is written:
+//! the seat occupant lease bound or the claim lease decides the row.
 
 use std::num::NonZeroU64;
 use std::sync::Arc;
@@ -36,16 +33,9 @@ use crate::worker::retry::MIN_TASK_TIMEOUT_MS;
 
 /// The kill wait of the pools of these tests, in place of 30 s.
 const SHORT_KILL_WAIT: Duration = Duration::from_millis(500);
-/// Longer than the kill wait and the grace of a lost channel: the slot has
-/// passed the kill wait by then.
-const PAST_THE_KILL_WAIT: Duration = Duration::from_millis(1_500);
 /// The deadline of the tasks that a deadline ends: the shortest timeout a
 /// task can have (Python `MIN_TASK_TIMEOUT_MS`).
 const SHORT_DEADLINE_MS: u64 = MIN_TASK_TIMEOUT_MS;
-/// Past the deadline, then past the kill wait: the slot whose child the
-/// deadline killed has passed the kill wait by then.
-const PAST_THE_DEADLINE_KILL_WAIT: Duration =
-    PAST_THE_KILL_WAIT.saturating_add(Duration::from_millis(SHORT_DEADLINE_MS));
 /// A kill wait that the tests of an exit seen within it never pass: the
 /// test releases the held exit long before.
 const LONG_KILL_WAIT: Duration = Duration::from_secs(20);
@@ -53,18 +43,16 @@ const LONG_KILL_WAIT: Duration = Duration::from_secs(20);
 /// child, within [`LONG_KILL_WAIT`].
 const WATCHED_IN_THE_KILL_WAIT: Duration = Duration::from_millis(500);
 
-fn isolated(script: &str, exit_not_seen: ExitNotSeen, kill_wait: Duration) -> IsolatedPoolConfig {
+fn isolated(script: &str, kill_wait: Duration) -> IsolatedPoolConfig {
     IsolatedPoolConfig {
         kill_wait,
-        exit_not_seen,
         ..isolated_config(shell(script))
     }
 }
 
-fn shared(script: &str, init: InitFrame, exit_not_seen: ExitNotSeen) -> SharedPoolConfig {
+fn shared(script: &str, init: InitFrame) -> SharedPoolConfig {
     SharedPoolConfig {
         kill_wait: SHORT_KILL_WAIT,
-        exit_not_seen,
         ..shared_config(shell(script), init)
     }
 }
@@ -78,18 +66,18 @@ struct HeldPool {
 }
 
 impl HeldPool {
-    fn start(script: &str, exit_not_seen: ExitNotSeen) -> Self {
-        Self::start_with_kill_wait(script, exit_not_seen, SHORT_KILL_WAIT)
+    fn start(script: &str) -> Self {
+        Self::start_with_kill_wait(script, SHORT_KILL_WAIT)
     }
 
-    fn start_with_kill_wait(script: &str, exit_not_seen: ExitNotSeen, kill_wait: Duration) -> Self {
+    fn start_with_kill_wait(script: &str, kill_wait: Duration) -> Self {
         let spawner = Spawner::start().unwrap();
         let source = HeldExits::new(spawner.handle(), ExitRelease::Held);
         let (pool, board) = start_isolated_from(
             &spawner,
             &source,
             1,
-            isolated(script, exit_not_seen, kill_wait),
+            isolated(script, kill_wait),
             LiveDispatches::default(),
         );
         Self {
@@ -131,13 +119,6 @@ fn still_waiting(receiver: &mut oneshot::Receiver<AttemptEnd>) {
     );
 }
 
-fn crash_reason(end: AttemptEnd) -> String {
-    match end {
-        AttemptEnd::Crashed { reason } => reason.into_string(),
-        other => panic!("expected the crash path, got {other:?}"),
-    }
-}
-
 /// Boot, read one run frame, then run `after`.
 fn after_one_run(after: &str) -> String {
     format!("{}{}{after}", boot(&isolated_init()), read_frame())
@@ -158,14 +139,14 @@ fn deadline(milliseconds: u64) -> IsolatedDeadline {
 }
 
 // ---------------------------------------------------------------------------
-// Isolated, stale RUNNING recovery on
+// Isolated children
 // ---------------------------------------------------------------------------
 
 /// Python `TestLossWithNoExitSeen::test_a_lost_channel` (the slot half): the
 /// child dies with no frame and its exit is not seen; the end is not known.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_lost_channel_with_no_exit_seen_ends_unknown() {
-    let held = HeldPool::start(&after_one_run("exit 0"), ExitNotSeen::LeaveToRecovery);
+    let held = HeldPool::start(&after_one_run("exit 0"));
     let child = serving(&held.board, 0).await;
 
     let end = answer_within(held.submit(
@@ -186,7 +167,7 @@ async fn a_bad_frame_with_no_exit_seen_ends_unknown() {
         r#"printf '{}' >&"$0"; exec sleep 60"#,
         printf_bytes(&[0; 12])
     ));
-    let held = HeldPool::start(&script, ExitNotSeen::LeaveToRecovery);
+    let held = HeldPool::start(&script);
     let child = serving(&held.board, 0).await;
 
     let end = answer_within(held.submit(
@@ -203,7 +184,7 @@ async fn a_bad_frame_with_no_exit_seen_ends_unknown() {
 /// slot defect kills the child; its exit is not seen.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_slot_defect_with_no_exit_seen_ends_unknown() {
-    let held = HeldPool::start(&idle_child(&isolated_init()), ExitNotSeen::LeaveToRecovery);
+    let held = HeldPool::start(&idle_child(&isolated_init()));
     let child = serving(&held.board, 0).await;
     let unsendable = ClaimedTask {
         task_name: "x".repeat(2 << 20),
@@ -225,10 +206,7 @@ async fn a_slot_defect_with_no_exit_seen_ends_unknown() {
 /// nothing (`stop_and_loss_tests.rs`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_deadline_kill_with_no_exit_seen_ends_unknown() {
-    let held = HeldPool::start(
-        &after_one_run("exec sleep 60"),
-        ExitNotSeen::LeaveToRecovery,
-    );
+    let held = HeldPool::start(&after_one_run("exec sleep 60"));
     let child = serving(&held.board, 0).await;
 
     let end = answer_within(held.submit(
@@ -241,18 +219,14 @@ async fn a_deadline_kill_with_no_exit_seen_ends_unknown() {
     held.stop().await;
 }
 
-/// With stale RUNNING recovery on: at the deadline the slot kills the child (the spawner reaps
-/// it), and while its exit is not seen, within the kill wait, the task has no
-/// end. The worker writes an end only after the answer
+/// At the deadline the slot kills the child (the spawner reaps it), and
+/// while its exit is not seen, within the kill wait, the task has no end.
+/// The worker writes an end only after the answer
 /// (`worker::worker`, `Worker::dispatch`), so nothing is written while the
 /// child may run. Once the exit is seen, the end is the timeout.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_deadline_kill_gives_no_end_before_the_exit_is_seen() {
-    let held = HeldPool::start_with_kill_wait(
-        &after_one_run("exec sleep 60"),
-        ExitNotSeen::LeaveToRecovery,
-        LONG_KILL_WAIT,
-    );
+    let held = HeldPool::start_with_kill_wait(&after_one_run("exec sleep 60"), LONG_KILL_WAIT);
     let child = serving(&held.board, 0).await;
     let mut answer = held.submit(
         &task(1, ExecutionClass::Isolated),
@@ -309,8 +283,7 @@ async fn a_result_that_reaches_the_socket_after_the_deadline_is_not_read() {
         r#"( exec perl -MPOSIX -e 'defined POSIX::setsid() or die "setsid: $!"; exec @ARGV or die "exec: $!"' {shell} "{late_writer}" "$0" ) & exec sleep 60"#,
         shell = crate::test_support::SCRIPT_SHELL,
     ));
-    let held =
-        HeldPool::start_with_kill_wait(&script, ExitNotSeen::LeaveToRecovery, LONG_KILL_WAIT);
+    let held = HeldPool::start_with_kill_wait(&script, LONG_KILL_WAIT);
     let child = serving(&held.board, 0).await;
     let mut answer = held.submit(&first, deadline(SHORT_DEADLINE_MS));
 
@@ -345,112 +318,13 @@ async fn a_result_that_reaches_the_socket_after_the_deadline_is_not_read() {
 async fn a_loss_after_a_return_with_no_exit_seen_ends_unknown() {
     let first = task(1, ExecutionClass::Isolated);
     let script = after_one_run(&format!("{}exit 0", send(&[body_returned(&first, 4)])));
-    let held = HeldPool::start(&script, ExitNotSeen::LeaveToRecovery);
+    let held = HeldPool::start(&script);
     let child = serving(&held.board, 0).await;
 
     let end = answer_within(held.submit(&first, IsolatedDeadline::NoDeadline)).await;
 
     assert_eq!(end, AttemptEnd::EndUnknown { pid: child });
     held.stop().await;
-}
-
-// ---------------------------------------------------------------------------
-// Isolated, stale RUNNING recovery off
-// ---------------------------------------------------------------------------
-
-/// Python `TestLossWithStaleRecoveryOff::test_the_row_is_recovered_once_the_exit_is_seen`:
-/// the slot waits for the exit past the kill wait; once it is seen, the
-/// task takes the crash path.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_lost_channel_waits_for_the_exit_with_recovery_off() {
-    let held = HeldPool::start(&after_one_run("exit 0"), ExitNotSeen::WaitForExit);
-    let _ = serving(&held.board, 0).await;
-    let mut answer = held.submit(
-        &task(1, ExecutionClass::Isolated),
-        IsolatedDeadline::NoDeadline,
-    );
-
-    tokio::time::sleep(PAST_THE_KILL_WAIT).await;
-    still_waiting(&mut answer);
-    held.source.release();
-    let reason = crash_reason(answer_within(answer).await);
-
-    assert!(reason.contains("channel to the child was lost"), "{reason}");
-    held.stop().await;
-}
-
-/// Python `TestNoExitSeen::test_with_stale_recovery_off_the_timeout_waits_for_the_late_exit`
-/// and `TestKillAndWait::test_an_exit_after_the_bounded_wait_is_still_seen`:
-/// an exit seen after the kill wait still gives the timeout.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_deadline_kill_waits_for_the_late_exit_with_recovery_off() {
-    let held = HeldPool::start(&after_one_run("exec sleep 60"), ExitNotSeen::WaitForExit);
-    let _ = serving(&held.board, 0).await;
-    let mut answer = held.submit(
-        &task(1, ExecutionClass::Isolated),
-        deadline(SHORT_DEADLINE_MS),
-    );
-
-    tokio::time::sleep(PAST_THE_DEADLINE_KILL_WAIT).await;
-    still_waiting(&mut answer);
-    held.source.release();
-    let end = answer_within(answer).await;
-
-    assert_eq!(
-        end,
-        AttemptEnd::TimedOut {
-            timeout: timeout_ms(SHORT_DEADLINE_MS),
-            retry: RetryPlacement::SameClass,
-            cancel: TimeoutCancel::NoSignal,
-            seen: crate::worker::executor::slots::TimeoutSeen::AtKill,
-        }
-    );
-    held.stop().await;
-}
-
-/// After a return with work left and a loss whose exit came late, the task
-/// ends with what its body returned.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_loss_after_a_return_ends_with_the_return_once_the_late_exit_is_seen() {
-    let first = task(1, ExecutionClass::Isolated);
-    let script = after_one_run(&format!("{}exit 0", send(&[body_returned(&first, 4)])));
-    let held = HeldPool::start(&script, ExitNotSeen::WaitForExit);
-    let _ = serving(&held.board, 0).await;
-    let mut answer = held.submit(&first, IsolatedDeadline::NoDeadline);
-
-    tokio::time::sleep(PAST_THE_KILL_WAIT).await;
-    still_waiting(&mut answer);
-    held.source.release();
-
-    assert_eq!(answer_within(answer).await, reported(4));
-    held.stop().await;
-}
-
-/// A stop while the slot waits for the exit ends the attempt unknown.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_stop_before_the_late_exit_ends_the_attempt_unknown() {
-    let held = HeldPool::start(&after_one_run("exec sleep 60"), ExitNotSeen::WaitForExit);
-    let child = serving(&held.board, 0).await;
-    let mut answer = held.submit(
-        &task(1, ExecutionClass::Isolated),
-        deadline(SHORT_DEADLINE_MS),
-    );
-    tokio::time::sleep(PAST_THE_DEADLINE_KILL_WAIT).await;
-    still_waiting(&mut answer);
-
-    let HeldPool {
-        spawner,
-        source,
-        pool,
-        board: _,
-    } = held;
-    let stopping = tokio::spawn(async move { pool.stop(Duration::from_secs(5)).await });
-    let end = answer_within(answer).await;
-
-    assert_eq!(end, AttemptEnd::EndUnknown { pid: child });
-    source.release();
-    let _ = stopping.await;
-    let _ = spawner.stop(SPAWNER_STOP_WAIT);
 }
 
 // ---------------------------------------------------------------------------
@@ -472,7 +346,7 @@ async fn a_parent_short_of_descriptors_takes_only_the_replacing_slot_down() {
     let source = HeldExits::new(spawner.handle(), ExitRelease::Released);
     let config = IsolatedPoolConfig {
         tasks_per_child: TaskLimit::After(NonZeroU64::MIN),
-        ..isolated(&script, ExitNotSeen::LeaveToRecovery, SHORT_KILL_WAIT)
+        ..isolated(&script, SHORT_KILL_WAIT)
     };
     let (pool, board) =
         start_isolated_from(&spawner, &source, 2, config, LiveDispatches::default());
@@ -576,7 +450,7 @@ async fn a_thread_child_killed_past_its_deadlines_with_no_exit_seen_ends_unknown
         send(&[ChildFrame::DeadlineFired(run_ref(&late, 1))]),
     );
     let held = HeldSharedPool::start(
-        shared(&script, init, ExitNotSeen::LeaveToRecovery),
+        shared(&script, init),
         ExecutionClass::SharedThread,
         ExitRelease::Held,
         LiveDispatches::default(),
@@ -607,7 +481,7 @@ async fn a_returned_run_on_a_child_lost_with_no_exit_seen_ends_unknown() {
         send(&[leftover_cancel(run_ref(&returned, 1), 4)]),
     );
     let held = HeldSharedPool::start(
-        shared(&script, init, ExitNotSeen::LeaveToRecovery),
+        shared(&script, init),
         ExecutionClass::SharedAsync,
         ExitRelease::Held,
         LiveDispatches::default(),
@@ -622,47 +496,6 @@ async fn a_returned_run_on_a_child_lost_with_no_exit_seen_ends_unknown() {
     .await;
 
     assert_eq!(end, AttemptEnd::EndUnknown { pid: child });
-    held.stop().await;
-}
-
-/// The backstop kills a frozen thread child; its exit is
-/// seen only after the kill wait, and the run then ends at its timeout.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_late_exit_after_the_backstop_kill_gives_the_timeout_with_recovery_off() {
-    let frozen = task(1, ExecutionClass::SharedThread);
-    let init = shared_thread_init(1);
-    let script = format!("{}{}exec sleep 60", boot(&init), read_frame());
-    let held = HeldSharedPool::start(
-        shared(&script, init, ExitNotSeen::WaitForExit),
-        ExecutionClass::SharedThread,
-        ExitRelease::Held,
-        LiveDispatches::default(),
-    );
-    let first_child = serving(&held.board, 0).await;
-    let mut answer = submit_shared(&held.pool, &frozen, thread_work(SHORT_DEADLINE_MS));
-
-    // The backstop comes the deadline plus its margin after the send; the
-    // slot then boots a new child while a task waits for the late exit.
-    until(
-        "the backstop killed the child",
-        Duration::from_secs(40),
-        &[Shown::Board(&held.board)],
-        || serving_pid(&held.board, 0).is_some_and(|child| child != first_child),
-    )
-    .await;
-    still_waiting(&mut answer);
-    held.source.release();
-    let end = answer_within(answer).await;
-
-    assert_eq!(
-        end,
-        AttemptEnd::TimedOut {
-            timeout: timeout_ms(SHORT_DEADLINE_MS),
-            retry: RetryPlacement::SameClass,
-            cancel: TimeoutCancel::NoSignal,
-            seen: crate::worker::executor::slots::TimeoutSeen::AtKill,
-        }
-    );
     held.stop().await;
 }
 
@@ -699,7 +532,7 @@ async fn every_run_of_a_shared_child_is_held_while_it_runs() {
         );
         let live = LiveDispatches::default();
         let held = HeldSharedPool::start(
-            shared(&script, init, ExitNotSeen::LeaveToRecovery),
+            shared(&script, init),
             class,
             ExitRelease::Released,
             live.clone(),

@@ -56,9 +56,9 @@ use crate::worker::executor::protocol::{
 use crate::worker::executor::slots::{
     dispatch_route, start_children, AttemptEnd, BaselineLimits, ChildLayout, ChildRss,
     ChildrenStart, ChildrenStartFailed, Claimed, DispatchRoute, DownState, ExecutionClass,
-    ExitNotSeen, FreeCapacity, IsolatedPool, IsolatedPoolConfig, MemoryLimit, NotRunCause,
-    PlacementWatch, PoolBoard, PoolService, PoolStopReport, SharedPool, SharedPoolConfig,
-    SharedSlotService, SlotPhase, Submitted, TaskLimit,
+    FreeCapacity, IsolatedPool, IsolatedPoolConfig, MemoryLimit, NotRunCause, PlacementWatch,
+    PoolBoard, PoolService, PoolStopReport, SharedPool, SharedPoolConfig, SharedSlotService,
+    SlotPhase, Submitted, TaskLimit,
 };
 use crate::worker::executor::supervisor::{
     ChildCommand, PreloadMode, PreloadPlan, SpawnerHandle, CHILD_KILL_WAIT,
@@ -70,12 +70,6 @@ mod tests;
 
 /// The process name of every child (Python `process_name='horsies-child'`).
 pub const CHILD_PROCESS_NAME: &str = "horsies-child";
-
-/// What a slot does when the exit of a child that it killed is not seen
-/// within the kill wait: it ends the attempts of the child as unknown and
-/// writes nothing, so the seat occupant lease bound of the child decides
-/// them. No slot waits for such an exit without a bound.
-const EXIT_NOT_SEEN: ExitNotSeen = ExitNotSeen::LeaveToRecovery;
 
 /// The tasks that may wait in one pool per task of the claim budget.
 const PENDING_TASKS_PER_CLAIM_BUDGET: NonZeroUsize = match NonZeroUsize::new(2) {
@@ -413,7 +407,6 @@ fn isolated_pool_config(
         pending_limit: facts.pending_limit,
         tasks_per_child: task_limit(children.recycle.after),
         memory_per_child: memory_limit(children.recycle.above),
-        exit_not_seen: EXIT_NOT_SEEN,
         child_cpus: facts.placement.child_cpus(),
         kill_wait: CHILD_KILL_WAIT,
     })
@@ -435,7 +428,6 @@ fn shared_pool_config(
         pending_limit: facts.pending_limit,
         tasks_per_seat: task_limit(tasks_per_seat),
         memory_per_child: memory_limit(memory_per_child),
-        exit_not_seen: EXIT_NOT_SEEN,
         child_cpus: facts.placement.child_cpus(),
         kill_wait: CHILD_KILL_WAIT,
     }

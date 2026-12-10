@@ -41,6 +41,7 @@ use crate::db::{
     CheckoutClass, CorePool, ParameterType, StatementFailure, TypedStatement, WorkDeadline,
 };
 use crate::process_runtime::spawn_on_process_runtime;
+use crate::worker::config::CLAIM_POLL_INTERVAL;
 
 /// The most bytes that the notices of one drain hold in the backend's
 /// memory until its commit.
@@ -62,9 +63,9 @@ pub(crate) const OUTBOX_ROW_BOUND: u32 = 65_536;
 /// it ends; the next poke starts a new run.
 pub(crate) const DRAINS_PER_RUN: u32 = OUTBOX_ROW_BOUND.div_ceil(DRAIN_ROW_LIMIT as u32) + 1;
 
-/// The longest the pump watches one caller's transaction: the default of
-/// `notify_poll_interval_ms`, the poll of a listener that reads no notice.
-pub(crate) const COMMIT_WATCH_SPAN: Duration = Duration::from_secs(5);
+/// The longest the pump watches one caller's transaction: the claim poll of
+/// a worker that reads no doorbell ([`CLAIM_POLL_INTERVAL`]).
+pub(crate) const COMMIT_WATCH_SPAN: Duration = CLAIM_POLL_INTERVAL;
 
 /// The shortest delay between two reads of a watched transaction.
 pub(crate) const COMMIT_WATCH_SHORTEST_DELAY: Duration = Duration::from_millis(1);

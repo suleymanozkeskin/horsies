@@ -1,10 +1,7 @@
 //! Worker liveness, claim lease, and workflow wake-up timing configuration.
 
-use std::time::Duration;
-
 use serde::{Deserialize, Serialize};
 
-use super::outage_tolerance::OutageLimit;
 use crate::core::defaults::{
     CHILD_KILL_WAIT_MS, DEFAULT_BEAT_INTERVAL_MS, DEFAULT_CLAIM_LEASE_MS,
     DEFAULT_LIVENESS_MARGIN_MS, DEFAULT_SELF_STOP_AFTER_MS, DEFAULT_SHUTDOWN_WAIT_LIMIT_MS,
@@ -215,38 +212,6 @@ pub enum RecoveryConfigError {
         wake_up_linger_ms: u64,
         slice_plus_linger_ms: u64,
     },
-
-    /// The declared outage duration exceeds the maximum allowed by the worker's
-    /// `self_stop_after_ms` liveness bound.
-    #[error(
-        "OUTAGE_TOLERANCE_ABOVE_MAXIMUM: the declared outage duration {declared:?} is above the \
-         maximum {maximum:?} for this worker ({limit_text}); declare at most {maximum:?}, or \
-         raise self_stop_after_ms",
-        limit_text = limit.describe()
-    )]
-    OutageToleranceAboveMaximum {
-        declared: Duration,
-        maximum: Duration,
-        limit: OutageLimit,
-    },
-}
-
-impl RecoveryConfigError {
-    /// The catalog code of the refusal when it carries a dedicated outage code.
-    /// Field bound and relational refusals report through `CONFIG_INVALID_RECOVERY`.
-    pub fn outage_code(&self) -> Option<crate::core::error::HorsiesErrorCode> {
-        use crate::core::error::HorsiesErrorCode;
-        match self {
-            Self::OutageToleranceAboveMaximum { .. } => {
-                Some(HorsiesErrorCode::OutageToleranceAboveMaximum)
-            }
-            Self::BelowMinimum { .. }
-            | Self::AboveMaximum { .. }
-            | Self::SnapshotIntervalAboveLiveWindowCap { .. }
-            | Self::SelfStopNotAboveBeatInterval { .. }
-            | Self::WakeUpTimeLimitNotAboveSlicePlusLinger { .. } => None,
-        }
-    }
 }
 
 impl RecoveryConfig {
@@ -393,7 +358,6 @@ fn check_bounds(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::error::HorsiesErrorCode;
 
     #[test]
     fn defaults_match_engine_constants_and_validate() {
@@ -752,26 +716,5 @@ mod tests {
                 "retired field must be rejected: {retired}"
             );
         }
-    }
-
-    #[test]
-    fn outage_error_variants_expose_dedicated_catalog_codes() {
-        let above = RecoveryConfigError::OutageToleranceAboveMaximum {
-            declared: Duration::from_secs(200),
-            maximum: Duration::from_secs(120),
-            limit: OutageLimit::RegainWithinWindow,
-        };
-        assert_eq!(
-            above.outage_code(),
-            Some(HorsiesErrorCode::OutageToleranceAboveMaximum)
-        );
-        assert!(above.to_string().contains("self_stop_after_ms"));
-
-        let bound = RecoveryConfigError::BelowMinimum {
-            field: "check_interval_ms",
-            value: 0,
-            min: 1_000,
-        };
-        assert_eq!(bound.outage_code(), None);
     }
 }

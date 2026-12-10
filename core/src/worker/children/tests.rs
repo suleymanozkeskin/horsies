@@ -278,7 +278,6 @@ fn the_pool_config_carries_what_a_child_needs() {
         isolated.memory_per_child,
         MemoryLimit::AtMb(NonZeroU64::new(512).expect("512"))
     );
-    assert_eq!(isolated.exit_not_seen, ExitNotSeen::LeaveToRecovery);
     assert_eq!(isolated.child_cpus, ChildCpus::Inherited);
     assert_eq!(isolated.kill_wait, CHILD_KILL_WAIT);
 
@@ -289,14 +288,12 @@ fn the_pool_config_carries_what_a_child_needs() {
         shared_async.memory_per_child,
         MemoryLimit::AtMb(NonZeroU64::new(900).expect("900"))
     );
-    assert_eq!(shared_async.exit_not_seen, ExitNotSeen::LeaveToRecovery);
     let shared_thread = shared_thread_pool_config(&profile, &launch, &facts).expect("thread");
     assert_eq!(
         shared_thread.tasks_per_seat,
         TaskLimit::After(NonZeroU64::new(100).expect("the default recycle"))
     );
     assert_eq!(shared_thread.memory_per_child, MemoryLimit::Off);
-    assert_eq!(shared_thread.exit_not_seen, ExitNotSeen::LeaveToRecovery);
 
     assert_eq!(
         baseline_limits(&profile),

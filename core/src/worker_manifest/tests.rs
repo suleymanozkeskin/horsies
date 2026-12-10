@@ -7,7 +7,6 @@ use serde_json::{json, Value};
 
 use super::*;
 use crate::core::config::child_sizing::parent_pool_connections;
-use crate::core::config::{ByteSize, OutageTolerance};
 use crate::core::error::{HorsiesError, HorsiesErrorCode};
 
 /// A profile with every setting of every kind of child.
@@ -103,20 +102,9 @@ pub(crate) fn manifest(profiles: &Value, request: &Value) -> Value {
         },
         "recovery": recovery_section(),
         "retention": retention_section(),
-        "resilience": {
-            "database_retry_initial_ms": 250,
-            "database_retry_max_ms": 20_000,
-            "database_retry_max_attempts": {"kind": "ATTEMPTS", "attempts": 7},
-            "notify_poll_interval_ms": 4_000
-        },
         "payload": {
             "warn_bytes": {"kind": "BYTES", "bytes": 1_048_576},
             "reject_bytes": {"kind": "NO_LIMIT"}
-        },
-        "outage_tolerance": {
-            "kind": "TOLERATE",
-            "duration_ms": 60_000,
-            "held_results_budget_bytes": 268_435_456
         },
         "idempotency_key_horizon": 86_400_000_000_u64,
         "tasks": {
@@ -916,29 +904,6 @@ fn a_retention_value_outside_its_bounds_is_refused() {
     }
 }
 
-/// The resilience section reaches the config type; no attempt limit is the
-/// config's 0.
-#[test]
-fn the_resilience_section_maps_to_the_config_and_no_limit_is_zero() {
-    let mut document = manifest(&json!({"batch": full_profile()}), &named("batch"));
-    let config = parsed(&document).resilience.to_config();
-    assert_eq!(config.database_retry_initial_ms, 250);
-    assert_eq!(config.database_retry_max_ms, 20_000);
-    assert_eq!(config.database_retry_max_attempts, 7);
-    assert_eq!(config.notify_poll_interval_ms, 4_000);
-    document["resilience"]["database_retry_max_attempts"] = json!({"kind": "NO_LIMIT"});
-    assert_eq!(
-        parsed(&document)
-            .resilience
-            .to_config()
-            .database_retry_max_attempts,
-        0
-    );
-    document["resilience"]["database_retry_max_attempts"] =
-        json!({"kind": "ATTEMPTS", "attempts": 0});
-    assert!(refused_path(&document).starts_with("resilience.database_retry_max_attempts"));
-}
-
 /// Each payload threshold maps to the config's `Option`; a threshold of 0
 /// bytes is refused.
 #[test]
@@ -964,9 +929,7 @@ fn a_missing_section_is_refused() {
     for section in [
         "recovery",
         "retention",
-        "resilience",
         "payload",
-        "outage_tolerance",
         "idempotency_key_horizon",
     ] {
         let mut document = manifest(&json!({"batch": full_profile()}), &named("batch"));
@@ -1064,39 +1027,6 @@ fn self_stop_after_maps_inside_its_bounds_and_refuses_outside() {
     }
 }
 
-/// The outage tolerance section maps to the config in both variants, and
-/// each value outside its bound is refused with its path.
-#[test]
-fn the_outage_tolerance_section_maps_to_the_config_and_refuses_each_bound() {
-    let mut document = manifest(&json!({"batch": full_profile()}), &named("batch"));
-    assert_eq!(
-        parsed(&document).outage_tolerance.to_config(),
-        OutageTolerance::tolerate(Duration::from_secs(60), ByteSize::from_mebibytes(256))
-            .expect("60 s and 256 MiB are inside their bounds"),
-    );
-    document["outage_tolerance"] = json!({"kind": "NO_TOLERANCE"});
-    assert_eq!(
-        parsed(&document).outage_tolerance.to_config(),
-        OutageTolerance::None
-    );
-    document["outage_tolerance"] = json!({"kind": "NO_TOLERANCE", "duration_ms": 1});
-    assert!(parse_worker_manifest(&document.to_string()).is_err());
-    for (duration_ms, budget_bytes, field) in [
-        (0, 1, "duration_ms"),
-        (3_600_001, 1, "duration_ms"),
-        (1, 0, "held_results_budget_bytes"),
-        (1, 17_179_869_185_u64, "held_results_budget_bytes"),
-    ] {
-        document["outage_tolerance"] = json!({
-            "kind": "TOLERATE",
-            "duration_ms": duration_ms,
-            "held_results_budget_bytes": budget_bytes
-        });
-        let path = refused_path(&document);
-        assert!(path.starts_with("outage_tolerance"), "{path} ({field})");
-    }
-}
-
 /// The app's key horizon reaches the worker's config, and a horizon outside
 /// 1 microsecond to 1825 days is refused with its path.
 #[test]
@@ -1133,6 +1063,34 @@ fn a_profile_that_sets_the_retired_held_results_budget_is_refused() {
         assert!(
             refusal.field_path.starts_with("profiles.batch"),
             "{refusal}"
+        );
+    }
+}
+
+/// The retired sections `resilience` and `outage_tolerance` are unknown
+/// fields: a manifest that sets either is refused, and the same manifest
+/// without it parses. The worker start retries by the library's own rule,
+/// and the held end store has the library's own bounds.
+#[test]
+fn a_manifest_that_sets_a_retired_resilience_or_outage_tolerance_section_is_refused() {
+    for (section, value) in [
+        (
+            "resilience",
+            json!({
+                "database_retry_initial_ms": 500,
+                "database_retry_max_ms": 30_000,
+                "database_retry_max_attempts": {"kind": "NO_LIMIT"},
+                "notify_poll_interval_ms": 5_000
+            }),
+        ),
+        ("outage_tolerance", json!({"kind": "NO_TOLERANCE"})),
+    ] {
+        let mut document = manifest(&json!({"batch": full_profile()}), &named("batch"));
+        let _ = parsed(&document);
+        document[section] = value;
+        assert!(
+            parse_worker_manifest(&document.to_string()).is_err(),
+            "a manifest that sets {section} is refused"
         );
     }
 }

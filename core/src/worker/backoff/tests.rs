@@ -1,5 +1,5 @@
-//! The retries of the worker's database start: the rule of the manifest,
-//! the waits (pure), the retry loop over a scripted attempt on paused time,
+//! The retries of the worker's database start: the library rule, the
+//! waits (pure), the retry loop over a scripted attempt on paused time,
 //! and the start of a worker against a refused connect.
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -7,33 +7,23 @@ use std::sync::Arc;
 
 use super::*;
 use crate::broker::release_line::LineCheckError;
-use crate::core::config::bounded::BoundedU32;
 use crate::db::LoopWork;
-use crate::worker_manifest::{RetryAttemptCount, RetryInitialMs, RetryMaxMs};
 
 /// The longest a live start of these tests takes: three refused connects
 /// and two waits of at most 250 ms.
 const LIVE_START_BOUND: Duration = Duration::from_secs(30);
 
-fn bounded<const MIN: u32, const MAX: u32>(value: u32) -> BoundedU32<MIN, MAX> {
-    BoundedU32::try_from(value).expect("a test value inside its bounds")
-}
-
-fn resilience(attempts: RetryAttemptLimit) -> ResilienceManifest {
-    ResilienceManifest {
-        database_retry_initial_ms: RetryInitialMs(bounded(500)),
-        database_retry_max_ms: RetryMaxMs(bounded(30_000)),
-        database_retry_max_attempts: attempts,
-        notify_poll_interval_ms: crate::worker_manifest::PollIntervalMs(bounded(5_000)),
-    }
-}
-
 fn retry(number: u64) -> NonZeroU64 {
     NonZeroU64::new(number).expect("a retry number above 0")
 }
 
-fn retries(limit: u32) -> StartRetryLimit {
-    StartRetryLimit::Retries(NonZeroU32::new(limit).expect("a retry limit above 0"))
+fn retries(limit: u32) -> NonZeroU32 {
+    NonZeroU32::new(limit).expect("a retry limit above 0")
+}
+
+/// More retries than any scripted attempt of these tests fails.
+fn many_retries() -> NonZeroU32 {
+    retries(1_000)
 }
 
 /// The cause of one scripted failed attempt.
@@ -57,7 +47,7 @@ fn no_jitter() -> JitterFraction {
 }
 
 /// A schedule of 1 s, doubling up to 3 s, with `limit`.
-fn one_second_schedule(limit: StartRetryLimit) -> StartRetrySchedule {
+fn one_second_schedule(limit: NonZeroU32) -> StartRetrySchedule {
     StartRetrySchedule::of_values(Duration::from_secs(1), Duration::from_secs(3), limit)
 }
 
@@ -82,41 +72,33 @@ fn scripted_attempt(
 // Pure
 // ---------------------------------------------------------------------------
 
-/// The rule takes the first wait, the longest wait and the retry limit of
-/// the manifest; `NO_LIMIT` is no limit.
+/// The worker start waits half a second first, doubles each wait up to 30
+/// seconds, and allows 16 retries: about 5.5 minutes of waits in all before
+/// the jitter.
 #[test]
-fn the_schedule_of_a_manifest_takes_its_first_wait_longest_wait_and_retry_limit() {
-    let limited = resilience(RetryAttemptLimit::Attempts {
-        attempts: RetryAttemptCount(bounded(7)),
-    });
+fn the_worker_start_rule_waits_half_a_second_doubled_up_to_thirty_seconds_for_sixteen_retries() {
+    let rule = StartRetrySchedule::WORKER_START;
     assert_eq!(
-        StartRetrySchedule::of_manifest(&limited),
+        rule,
         StartRetrySchedule::of_values(
             Duration::from_millis(500),
             Duration::from_secs(30),
-            retries(7)
+            retries(16)
         )
     );
-    let unlimited = resilience(RetryAttemptLimit::NoLimit);
-    assert_eq!(
-        StartRetrySchedule::of_manifest(&unlimited),
-        StartRetrySchedule::of_values(
-            Duration::from_millis(500),
-            Duration::from_secs(30),
-            StartRetryLimit::NoLimit
-        )
-    );
+    assert!(rule.allows(retry(16)));
+    assert!(!rule.allows(retry(17)));
+    let all_waits: Duration = (1..=16)
+        .map(|number| doubled_wait(&rule, retry(number)))
+        .sum();
+    assert_eq!(all_waits, Duration::from_millis(331_500));
 }
 
 /// The wait doubles from the first wait and stops at the longest wait; a
 /// retry number far past the range of the clock is the longest wait.
 #[test]
 fn each_wait_doubles_from_the_first_wait_up_to_the_longest_wait() {
-    let schedule = StartRetrySchedule::of_values(
-        Duration::from_millis(500),
-        Duration::from_secs(30),
-        StartRetryLimit::NoLimit,
-    );
+    let schedule = StartRetrySchedule::WORKER_START;
     let waits: Vec<u64> = (1..=8)
         .map(|number| {
             u64::try_from(doubled_wait(&schedule, retry(number)).as_millis())
@@ -191,7 +173,7 @@ async fn a_failure_that_cannot_clear_ends_the_start_at_once_with_its_cause() {
     let started = tokio::time::Instant::now();
 
     let failed = run_with_retries(
-        &one_second_schedule(StartRetryLimit::NoLimit),
+        &one_second_schedule(many_retries()),
         &CancellationToken::new(),
         no_jitter,
         scripted_attempt(vec![can_clear as Cause, cannot_clear], Arc::clone(&calls)),
@@ -255,7 +237,7 @@ async fn a_stop_during_a_wait_ends_the_start_with_no_connection_and_the_last_cau
     let started = tokio::time::Instant::now();
 
     let start = run_with_retries(
-        &one_second_schedule(StartRetryLimit::NoLimit),
+        &one_second_schedule(many_retries()),
         &stop,
         no_jitter,
         scripted_attempt(vec![can_clear as Cause; 10], Arc::clone(&calls)),
@@ -345,7 +327,7 @@ async fn a_worker_start_with_refused_settings_is_not_retried() {
             &config,
             ClientFamily::Rust,
             worker_process(),
-            &one_second_schedule(StartRetryLimit::NoLimit),
+            &one_second_schedule(many_retries()),
             &CancellationToken::new(),
         ),
     )

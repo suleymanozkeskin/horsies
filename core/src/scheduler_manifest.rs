@@ -1,8 +1,7 @@
 //! The typed manifest that a client passes to the core to run one
 //! scheduler.
 //!
-//! The manifest holds the scheduler switches, the resilience section of the
-//! app config (the backoff of the start) and every configured schedule.
+//! The manifest holds the scheduler switches and every configured schedule.
 //! An enabled schedule holds its pattern, its timezone, its catch-up rule and
 //! its send facts, which the client resolved: the task, the queue and its
 //! priority, the input text, the task's options text, the retention class
@@ -38,7 +37,7 @@ use crate::core::config::schedule::{MAX_CATCH_UP_RUNS_MAX, MAX_CATCH_UP_RUNS_MIN
 use crate::core::config::{EnqueueRetention, SchedulePattern};
 use crate::manifest::{parse_manifest, ManifestRefused};
 use crate::manifest_schema::{IntBound, ManifestValue, ValueType};
-use crate::worker_manifest::{QueuePriority, ResilienceManifest};
+use crate::worker_manifest::QueuePriority;
 
 /// The one scheduler manifest version this core reads.
 pub const SCHEDULER_MANIFEST_VERSION: u32 = 1;
@@ -264,10 +263,6 @@ pub struct SchedulerManifest {
     pub enabled: bool,
     /// The wait between two ticks.
     pub check_interval_seconds: CheckIntervalSeconds,
-    /// The backoff of the scheduler start after a database error that can
-    /// clear: the resilience section of the app config, with the rule of
-    /// the worker start.
-    pub resilience: ResilienceManifest,
     /// Every configured schedule, in the order of the config.
     pub schedules: Vec<ScheduleManifest>,
 }

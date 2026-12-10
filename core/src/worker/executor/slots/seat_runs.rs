@@ -1330,26 +1330,6 @@ pub fn end_past_deadlines<P>(
     }
 }
 
-/// The end of a run whose child its own backstop killed, when its exit was
-/// seen only after the bounded wait (Python
-/// `_outcome_at_late_backstop_exit`): `TASK_TIMEOUT`, retried isolated for a
-/// run whose end path the child had reported and in its class for every
-/// other run; a refusal has none and takes the crash path. `report` is the
-/// report of the run at the kill.
-pub fn end_at_late_backstop_exit(
-    work: RunWork,
-    run: RunRef,
-    report: &RunStopReport,
-    loss: SeenLoss,
-) -> AttemptEnd {
-    match work {
-        RunWork::AsyncTask { .. } | RunWork::ThreadTask { .. } => {
-            timed_out(work, run, retry_at_own_backstop_kill(report))
-        }
-        RunWork::Refusal => loss.crashed(),
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Backstops
 // ---------------------------------------------------------------------------
