@@ -58,6 +58,11 @@ impl JitterFraction {
         JitterFraction(rand::rng().random_range(0.0..=1.0))
     }
 
+    /// The fraction, from 0 to 1.
+    pub(crate) const fn get(self) -> f64 {
+        self.0
+    }
+
     /// The fraction `fraction`, for the tests of the jitter.
     ///
     /// Panics outside 0 to 1: a defect of the test.

@@ -1,208 +1,236 @@
-use crate::core::config::resilience::WorkerResilienceConfig;
-use rand::RngExt;
+//! The retries of the worker's database start: the connect of the worker
+//! process ([`connect_process`]) again after a failure that can clear.
+//!
+//! - The waits come from the resilience section of the worker manifest
+//!   ([`StartRetrySchedule::of_manifest`]): the wait before retry `n` is
+//!   `min(longest, first · 2^(n − 1))`, moved by a jitter of up to
+//!   [`START_RETRY_JITTER_SHARE`] up or down, and never below
+//!   [`START_RETRY_WAIT_FLOOR`].
+//! - The retries are as many as the manifest's limit, or without a limit
+//!   when the manifest says `NO_LIMIT`.
+//! - A failure that cannot clear ([`ProcessConnectError::is_retryable`])
+//!   ends the start at once with its cause; no retry follows it.
+//! - A stop during a wait ends the start with no connection. It is not a
+//!   failure. A connect that runs is not cut: each of its statements has
+//!   its own bound.
+//!
+//! Each failed attempt that is retried is logged as a warning with its
+//! cause and its wait.
 
-/// Stateful exponential backoff tracker with jitter.
-///
-/// Mirrors Python's `_RetryBackoff` class. Computes delays as
-/// `min(max_ms, initial_ms * 2^(attempts-1))` with ±25% jitter,
-/// floored at 0.1 seconds.
-pub struct RetryBackoff {
-    initial_ms: u64,
-    max_ms: u64,
-    max_attempts: u64,
-    attempts: u64,
-}
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
 
-impl RetryBackoff {
-    /// Create a backoff tracker from resilience config.
-    pub fn from_config(config: &WorkerResilienceConfig) -> Self {
-        Self {
-            initial_ms: config.database_retry_initial_ms,
-            max_ms: config.database_retry_max_ms,
-            max_attempts: config.database_retry_max_attempts,
-            attempts: 0,
-        }
-    }
+use std::future::Future;
+use std::num::{NonZeroU32, NonZeroU64};
+use std::time::Duration;
 
-    /// Reset the attempt counter (call after a successful operation).
-    pub fn reset(&mut self) {
-        self.attempts = 0;
-    }
+use tokio_util::sync::CancellationToken;
 
-    /// Whether another retry is allowed.
-    ///
-    /// Always returns `true` when `max_attempts` is 0 (infinite retries).
-    pub fn can_retry(&self) -> bool {
-        self.max_attempts == 0 || self.attempts < self.max_attempts
-    }
-
-    /// Compute the next delay in seconds, incrementing the attempt counter.
-    ///
-    /// Formula: `min(max_ms, initial_ms * 2^(attempts-1))` with ±25% jitter,
-    /// floored at 0.1 seconds.
-    pub fn next_delay_seconds(&mut self) -> f64 {
-        self.attempts += 1;
-
-        let exponent = (self.attempts - 1).min(63) as u32;
-        let multiplier = 1u64.checked_shl(exponent).unwrap_or(u64::MAX);
-        let base_ms = self.initial_ms.saturating_mul(multiplier);
-        let capped_ms = base_ms.min(self.max_ms);
-
-        // Apply ±25% jitter.
-        let jitter_factor = {
-            let mut rng = rand::rng();
-            rng.random_range(0.75..=1.25)
-        };
-        let jittered_ms = (capped_ms as f64) * jitter_factor;
-
-        // Floor at 100ms (0.1s).
-        let floored_ms = jittered_ms.max(100.0);
-
-        floored_ms / 1000.0
-    }
-
-    /// Current number of attempts.
-    pub fn attempts(&self) -> u64 {
-        self.attempts
-    }
-}
+use crate::broker::client_family::ClientFamily;
+use crate::broker::connect::{
+    connect_process, ConnectingProcess, ProcessConnectError, ProcessConnection,
+};
+use crate::core::PostgresConfig;
+use crate::worker::reconnect_flush::JitterFraction;
+use crate::worker_manifest::{ResilienceManifest, RetryAttemptLimit};
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+mod tests;
 
-    fn default_config() -> WorkerResilienceConfig {
-        WorkerResilienceConfig::default()
-    }
+/// The share of a wait by which its jitter moves it, up or down: a wait
+/// `w` becomes a wait from `0.75 · w` to `1.25 · w`. It spreads the
+/// retries of the workers that one outage stopped.
+pub(crate) const START_RETRY_JITTER_SHARE: f64 = 0.25;
 
-    #[test]
-    fn from_config_uses_defaults() {
-        let backoff = RetryBackoff::from_config(&default_config());
-        assert_eq!(backoff.initial_ms, 500);
-        assert_eq!(backoff.max_ms, 30_000);
-        assert_eq!(backoff.max_attempts, 0);
-        assert_eq!(backoff.attempts, 0);
-    }
+/// The shortest wait between two attempts, after the jitter.
+pub(crate) const START_RETRY_WAIT_FLOOR: Duration = Duration::from_millis(100);
 
-    #[test]
-    fn can_retry_infinite_when_max_zero() {
-        let backoff = RetryBackoff::from_config(&default_config());
-        assert!(backoff.can_retry());
-    }
+/// How many times the database start tries again after its first attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StartRetryLimit {
+    /// At most this many retries: the start makes at most one attempt more.
+    Retries(NonZeroU32),
+    /// Retries until a connect passes, a failure cannot clear, or a stop.
+    NoLimit,
+}
 
-    #[test]
-    fn can_retry_limited() {
-        let config = WorkerResilienceConfig {
-            database_retry_max_attempts: 3,
-            ..default_config()
-        };
-        let mut backoff = RetryBackoff::from_config(&config);
-        assert!(backoff.can_retry());
-        backoff.next_delay_seconds();
-        assert!(backoff.can_retry());
-        backoff.next_delay_seconds();
-        assert!(backoff.can_retry());
-        backoff.next_delay_seconds();
-        assert!(!backoff.can_retry());
-    }
+/// The retry rule of the database start: the first wait, the longest
+/// wait, and the retry limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct StartRetrySchedule {
+    first_wait: Duration,
+    longest_wait: Duration,
+    retries: StartRetryLimit,
+}
 
-    #[test]
-    fn reset_clears_attempts() {
-        let config = WorkerResilienceConfig {
-            database_retry_max_attempts: 2,
-            ..default_config()
-        };
-        let mut backoff = RetryBackoff::from_config(&config);
-        backoff.next_delay_seconds();
-        backoff.next_delay_seconds();
-        assert!(!backoff.can_retry());
-        backoff.reset();
-        assert_eq!(backoff.attempts(), 0);
-        assert!(backoff.can_retry());
-    }
-
-    #[test]
-    fn delays_increase_exponentially() {
-        let config = WorkerResilienceConfig {
-            database_retry_initial_ms: 1_000,
-            database_retry_max_ms: 300_000,
-            ..default_config()
-        };
-        let mut backoff = RetryBackoff::from_config(&config);
-
-        // Attempt 1: base = 1000ms * 2^0 = 1000ms
-        let d1 = backoff.next_delay_seconds();
-        // Attempt 2: base = 1000ms * 2^1 = 2000ms
-        let d2 = backoff.next_delay_seconds();
-        // Attempt 3: base = 1000ms * 2^2 = 4000ms
-        let d3 = backoff.next_delay_seconds();
-
-        // With ±25% jitter, d1 in [0.75, 1.25], d2 in [1.5, 2.5], d3 in [3.0, 5.0]
-        assert!((0.75..=1.25).contains(&d1), "d1={}", d1);
-        assert!((1.5..=2.5).contains(&d2), "d2={}", d2);
-        assert!((3.0..=5.0).contains(&d3), "d3={}", d3);
-    }
-
-    #[test]
-    fn delays_capped_at_max() {
-        let config = WorkerResilienceConfig {
-            database_retry_initial_ms: 10_000,
-            database_retry_max_ms: 15_000,
-            ..default_config()
-        };
-        let mut backoff = RetryBackoff::from_config(&config);
-
-        // Attempt 1: base = 10000ms, capped at 15000ms -> 10000ms
-        let _d1 = backoff.next_delay_seconds();
-        // Attempt 2: base = 20000ms, capped at 15000ms -> 15000ms
-        let d2 = backoff.next_delay_seconds();
-        // Attempt 3: base = 40000ms, capped at 15000ms -> 15000ms
-        let d3 = backoff.next_delay_seconds();
-
-        // d2 and d3 should both be capped: [15000 * 0.75, 15000 * 1.25] = [11.25, 18.75]
-        assert!((11.25..=18.75).contains(&d2), "d2={}", d2);
-        assert!((11.25..=18.75).contains(&d3), "d3={}", d3);
-    }
-
-    #[test]
-    fn floor_at_100ms() {
-        let config = WorkerResilienceConfig {
-            database_retry_initial_ms: 100,
-            database_retry_max_ms: 500,
-            ..default_config()
-        };
-        let mut backoff = RetryBackoff::from_config(&config);
-
-        let d = backoff.next_delay_seconds();
-        // base = 100ms, jitter [75ms, 125ms], floor 100ms -> [0.1, 0.125]
-        assert!(d >= 0.1, "delay should be >= 0.1s, got {}", d);
-    }
-
-    #[test]
-    fn attempts_counter_increments() {
-        let mut backoff = RetryBackoff::from_config(&default_config());
-        assert_eq!(backoff.attempts(), 0);
-        backoff.next_delay_seconds();
-        assert_eq!(backoff.attempts(), 1);
-        backoff.next_delay_seconds();
-        assert_eq!(backoff.attempts(), 2);
-    }
-
-    #[test]
-    fn large_exponent_does_not_overflow() {
-        let config = WorkerResilienceConfig {
-            database_retry_initial_ms: 500,
-            database_retry_max_ms: 30_000,
-            database_retry_max_attempts: 0,
-            ..default_config()
-        };
-        let mut backoff = RetryBackoff::from_config(&config);
-
-        // Simulate many retries — should not panic from overflow.
-        for _ in 0..100 {
-            let d = backoff.next_delay_seconds();
-            assert!(d >= 0.1, "delay must be >= 0.1s");
-            assert!(d <= 37.5, "delay must be <= max_ms * 1.25 = 37.5s");
+impl StartRetrySchedule {
+    /// The rule of the resilience section of a worker manifest. Pure.
+    pub(crate) fn of_manifest(resilience: &ResilienceManifest) -> StartRetrySchedule {
+        StartRetrySchedule {
+            first_wait: Duration::from_millis(u64::from(
+                resilience.database_retry_initial_ms.0.get(),
+            )),
+            longest_wait: Duration::from_millis(u64::from(
+                resilience.database_retry_max_ms.0.get(),
+            )),
+            retries: match resilience.database_retry_max_attempts {
+                RetryAttemptLimit::Attempts { attempts } => {
+                    StartRetryLimit::Retries(NonZeroU32::from(attempts.0))
+                }
+                RetryAttemptLimit::NoLimit => StartRetryLimit::NoLimit,
+            },
         }
+    }
+
+    /// A rule of these values, for the tests of the retries.
+    #[cfg(test)]
+    pub(crate) const fn of_values(
+        first_wait: Duration,
+        longest_wait: Duration,
+        retries: StartRetryLimit,
+    ) -> StartRetrySchedule {
+        StartRetrySchedule {
+            first_wait,
+            longest_wait,
+            retries,
+        }
+    }
+
+    /// Whether the rule allows retry number `retry`. Pure.
+    fn allows(&self, retry: NonZeroU64) -> bool {
+        match self.retries {
+            StartRetryLimit::Retries(limit) => retry.get() <= u64::from(limit.get()),
+            StartRetryLimit::NoLimit => true,
+        }
+    }
+}
+
+/// The wait before retry `retry` (1 for the first retry), before its
+/// jitter: `min(longest, first · 2^(retry − 1))`. A doubling past the
+/// range of the clock is the longest wait. Pure.
+pub(crate) fn doubled_wait(schedule: &StartRetrySchedule, retry: NonZeroU64) -> Duration {
+    let doublings = u32::try_from(retry.get() - 1).unwrap_or(u32::MAX);
+    let doubled = 2_u32
+        .checked_pow(doublings)
+        .and_then(|factor| schedule.first_wait.checked_mul(factor));
+    match doubled {
+        Some(wait) if wait < schedule.longest_wait => wait,
+        Some(_) | None => schedule.longest_wait,
+    }
+}
+
+/// The wait `doubled` with the jitter `fraction`: from
+/// `(1 − share) · doubled` at fraction 0 to `(1 + share) · doubled` at
+/// fraction 1 ([`START_RETRY_JITTER_SHARE`]), and at least
+/// [`START_RETRY_WAIT_FLOOR`]. Pure.
+pub(crate) fn jittered_wait(doubled: Duration, fraction: JitterFraction) -> Duration {
+    let factor = 1.0 - START_RETRY_JITTER_SHARE + 2.0 * START_RETRY_JITTER_SHARE * fraction.get();
+    doubled.mul_f64(factor).max(START_RETRY_WAIT_FLOOR)
+}
+
+/// How the database start ended, when it did not fail.
+pub(crate) enum DatabaseStart<Connection> {
+    /// An attempt connected.
+    Connected(Connection),
+    /// The stop came during the wait after a failure that can clear: no
+    /// connection is open. `last` is the cause of the last attempt.
+    StoppedDuringWait { last: ProcessConnectError },
+}
+
+/// Why the database start failed. No connection is open; an install that
+/// committed before a later step failed stays committed.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum DatabaseStartFailed {
+    /// Attempt `attempt` failed with a cause that a later connect with the
+    /// same build and settings cannot pass: the start is not retried.
+    #[error("the database start failed at attempt {attempt} and is not retried: {cause}")]
+    NotRetryable {
+        attempt: NonZeroU64,
+        cause: ProcessConnectError,
+    },
+    /// `attempts` attempts failed with causes that can clear, and the retry
+    /// limit allows no more.
+    #[error("the database start failed {attempts} times, the retry limit; the last cause: {last}")]
+    RetriesUsed {
+        attempts: NonZeroU64,
+        last: ProcessConnectError,
+    },
+}
+
+/// Connects the worker process `process` of family `family` with `config`
+/// ([`connect_process`]) and tries again by `schedule` after each failure
+/// that can clear. A failure that cannot clear ends the start at once.
+/// `stop` ends a wait between two attempts. Writes only through the
+/// connects (the install of the schema, the session check's NOTIFY).
+///
+/// The worker builder calls it at the worker start, after the memory fit
+/// log and before the connection fit log.
+///
+/// Errors: [`DatabaseStartFailed`]; no connection is open.
+pub(crate) async fn start_database(
+    config: &PostgresConfig,
+    family: ClientFamily,
+    process: ConnectingProcess,
+    schedule: &StartRetrySchedule,
+    stop: &CancellationToken,
+) -> Result<DatabaseStart<ProcessConnection>, DatabaseStartFailed> {
+    run_with_retries(schedule, stop, JitterFraction::random, || {
+        connect_process(config, family, process)
+    })
+    .await
+}
+
+/// The retry loop of [`start_database`] over the attempt `attempt`, with
+/// the jitter fractions of `draw`.
+///
+/// Errors: as [`start_database`].
+pub(crate) async fn run_with_retries<Connection, Attempt, Connecting>(
+    schedule: &StartRetrySchedule,
+    stop: &CancellationToken,
+    draw: fn() -> JitterFraction,
+    mut attempt: Attempt,
+) -> Result<DatabaseStart<Connection>, DatabaseStartFailed>
+where
+    Attempt: FnMut() -> Connecting,
+    Connecting: Future<Output = Result<Connection, ProcessConnectError>>,
+{
+    let mut attempts = NonZeroU64::MIN;
+    loop {
+        let cause = match attempt().await {
+            Ok(connection) => return Ok(DatabaseStart::Connected(connection)),
+            Err(cause) => cause,
+        };
+        if !cause.is_retryable() {
+            return Err(DatabaseStartFailed::NotRetryable {
+                attempt: attempts,
+                cause,
+            });
+        }
+        let retry = attempts;
+        if !schedule.allows(retry) {
+            return Err(DatabaseStartFailed::RetriesUsed {
+                attempts,
+                last: cause,
+            });
+        }
+        let wait = jittered_wait(doubled_wait(schedule, retry), draw());
+        tracing::warn!(
+            attempt = attempts.get(),
+            wait_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX),
+            "the database start failed ({cause}); it tries again in {wait:?}"
+        );
+        tokio::select! {
+            () = tokio::time::sleep(wait) => {}
+            () = stop.cancelled() => {
+                return Ok(DatabaseStart::StoppedDuringWait { last: cause });
+            }
+        }
+        attempts = attempts.saturating_add(1);
     }
 }

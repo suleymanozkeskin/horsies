@@ -119,9 +119,8 @@ mod tests;
 // Deferred to unified end-batcher and finalize path:
 // #[cfg(test)]
 // mod timeout_order_tests;
-// Deferred to worker-children assembly phase:
-// #[cfg(test)]
-// mod worker_children_tests;
+#[cfg(test)]
+mod worker_children_tests;
 
 #[cfg(test)]
 pub use board::{ChildBaseline, PoolHealth, ReadyChild, StartEnd};

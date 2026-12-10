@@ -1,7 +1,8 @@
 //! The pools of a worker from its profile: the init frame of each child
-//! kind, the recycle limits, the pending limit and the layout of the board.
+//! kind, the database of a child by the workload, the recycle limits, the
+//! pending limit, the layout of the board, the spawn path and the join of
+//! the stop reports. Pure.
 
-use std::num::NonZeroU32;
 use std::path::PathBuf;
 
 use super::*;
@@ -10,10 +11,20 @@ use crate::core::config::child_sizing::{
     DEFAULT_TASK_SEND_POOL_CONNECTIONS,
 };
 use crate::worker::executor::placement::ChildCpus;
-use crate::worker::executor::protocol::PythonProgram;
+use crate::worker::executor::protocol::{ChildConnection, DatabaseUrl, PythonProgram};
+
+/// The worker id of every pool config of these tests.
+const WORKER_ID: i32 = 7;
 
 fn profile(document: serde_json::Value) -> WorkerProfile {
     serde_json::from_value(document).expect("a valid test profile")
+}
+
+fn database() -> ChildDatabaseInit {
+    ChildDatabaseInit {
+        database_url: DatabaseUrl::new("postgresql://u:p@localhost/db".to_owned()),
+        connection: ChildConnection::default(),
+    }
 }
 
 fn launch() -> ChildLaunch {
@@ -22,7 +33,7 @@ fn launch() -> ChildLaunch {
             program: PathBuf::from("/usr/bin/python3"),
             args: vec!["-m".into(), "horsies.core.worker.child_main".into()],
         },
-        preload: crate::worker::children::PreloadProgram::NoPreloadProgram,
+        preload: PreloadProgram::NoPreloadProgram,
         program: ChildProgram::Python(PythonProgram {
             app_locator: "app.main:app".to_owned(),
             imports: vec!["app.tasks".to_owned()],
@@ -31,20 +42,22 @@ fn launch() -> ChildLaunch {
             parent_argv: vec!["horsies".to_owned(), "worker".to_owned()],
         }),
         log_level: ChildLogLevel::Info,
-        database_url: DatabaseUrl::new("postgresql://u:p@localhost/db".to_owned()),
-        connection: ChildConnection::default(),
+        database: database(),
+    }
+}
+
+fn facts_of(pending: usize, workload: WorkerWorkloadKind) -> PoolFacts {
+    PoolFacts {
+        worker_id: WORKER_ID,
+        pending_limit: NonZeroUsize::new(pending).expect("a test pending limit above 0"),
+        placement: CpuPlacement::SharedCpus,
+        workload,
+        telemetry: WorkerTelemetry::Off,
     }
 }
 
 fn facts(pending: usize) -> PoolFacts {
-    PoolFacts {
-        worker_id: "worker-1".to_owned(),
-        orphan_self_heal: crate::broker::OrphanSelfHeal::Off,
-        pending_limit: NonZeroUsize::new(pending).expect("a test pending limit above 0"),
-        exit_not_seen: ExitNotSeen::LeaveToRecovery,
-        placement: CpuPlacement::SharedCpus,
-        telemetry: crate::telemetry::worker::WorkerTelemetry::Off,
-    }
+    facts_of(pending, WorkerWorkloadKind::TasksOnly)
 }
 
 fn pool(min_size: u64, max_size: u64, check: bool) -> ChildPool {
@@ -72,26 +85,38 @@ const ALL_KINDS: &str = r#"{
     "shared_thread": {"kind": "shared_thread_children", "count": 1, "seats": 8}
 }"#;
 
+fn all_kinds() -> WorkerProfile {
+    profile(serde_json::from_str(ALL_KINDS).expect("test JSON"))
+}
+
+/// The init frames of the three pools of `profile` with `facts`.
+fn init_frames(profile: &WorkerProfile, facts: &PoolFacts) -> [InitFrame; 3] {
+    [
+        isolated_pool_config(profile, &launch(), facts)
+            .expect("isolated children")
+            .init,
+        shared_async_pool_config(profile, &launch(), facts)
+            .expect("shared async children")
+            .init,
+        shared_thread_pool_config(profile, &launch(), facts)
+            .expect("shared thread children")
+            .init,
+    ]
+}
+
 #[test]
 fn each_kind_gets_the_resolved_pool_of_its_setting() {
-    let profile = profile(serde_json::from_str(ALL_KINDS).expect("test JSON"));
-    let facts = facts(8);
-
-    let isolated = isolated_pool_config(&profile, &launch(), &facts).expect("isolated children");
-    let shared_async =
-        shared_async_pool_config(&profile, &launch(), &facts).expect("shared async children");
-    let shared_thread =
-        shared_thread_pool_config(&profile, &launch(), &facts).expect("shared thread children");
+    let [isolated, shared_async, shared_thread] = init_frames(&all_kinds(), &facts(8));
 
     assert_eq!(
-        isolated.init.child_kind,
+        isolated.child_kind,
         ChildKind::Isolated(IsolatedChild {
             pool: pool(1, 3, false),
             task_send_pool: task_send(u64::from(DEFAULT_TASK_SEND_POOL_CONNECTIONS)),
         })
     );
     assert_eq!(
-        shared_async.init.child_kind,
+        shared_async.child_kind,
         ChildKind::SharedAsync(SharedAsyncChild {
             seats: AsyncSeats::new(25).expect("25 seats"),
             pool: pool(
@@ -104,7 +129,7 @@ fn each_kind_gets_the_resolved_pool_of_its_setting() {
         })
     );
     assert_eq!(
-        shared_thread.init.child_kind,
+        shared_thread.child_kind,
         ChildKind::SharedThread(SharedThreadChild {
             seats: ThreadSeats::new(8).expect("8 seats"),
             pool: pool(
@@ -118,7 +143,8 @@ fn each_kind_gets_the_resolved_pool_of_its_setting() {
     );
 }
 
-/// One pool config per kind, whose init frame every slot of the kind sends.
+/// One pool config per kind, whose init frame every slot of the kind sends;
+/// a kind with no children has no pool.
 #[test]
 fn every_child_of_a_kind_gets_the_same_pool() {
     let profile = profile(serde_json::json!({
@@ -191,24 +217,38 @@ fn each_kind_gets_the_task_send_pool_of_its_setting() {
         "shared_thread": {"kind": "shared_thread_children", "count": 1, "seats": 2,
                           "task_send_pool": {"connections": 7}}
     }));
-    let facts = facts(8);
-    let sends = [
-        isolated_pool_config(&profile, &launch(), &facts).map(|config| config.init.child_kind),
-        shared_async_pool_config(&profile, &launch(), &facts).map(|config| config.init.child_kind),
-        shared_thread_pool_config(&profile, &launch(), &facts).map(|config| config.init.child_kind),
-    ]
-    .map(|kind| match kind {
-        Some(ChildKind::Isolated(child)) => child.task_send_pool.get(),
-        Some(ChildKind::SharedAsync(child)) => child.task_send_pool.get(),
-        Some(ChildKind::SharedThread(child)) => child.task_send_pool.get(),
-        Some(ChildKind::Handler(_)) => panic!("a slot pool builds a task child"),
-        None => panic!("each kind has a pool"),
+    let sends = init_frames(&profile, &facts(8)).map(|init| match init.child_kind {
+        ChildKind::Isolated(child) => child.task_send_pool.get(),
+        ChildKind::SharedAsync(child) => child.task_send_pool.get(),
+        ChildKind::SharedThread(child) => child.task_send_pool.get(),
+        ChildKind::Handler(_) => panic!("a slot pool builds a task child"),
     });
     assert_eq!(sends, [3, 5, 7]);
 }
 
+/// A child of a worker that serves workflows gets the database of the
+/// launch in its init frame; a child of a worker of tasks only gets none,
+/// so it opens no database connection. Every kind follows the one rule.
+#[test]
+fn a_child_gets_the_database_only_when_its_worker_serves_workflows() {
+    let tasks_only = init_frames(&all_kinds(), &facts_of(8, WorkerWorkloadKind::TasksOnly));
+    let with_workflows = init_frames(
+        &all_kinds(),
+        &facts_of(8, WorkerWorkloadKind::WithWorkflows),
+    );
+
+    for init in &tasks_only {
+        assert_eq!(init.database, None, "{:?}", init.child_kind);
+    }
+    for init in &with_workflows {
+        assert_eq!(init.database, Some(database()), "{:?}", init.child_kind);
+    }
+}
+
 /// Each pool config carries the launch of the host, the worker id, the
-/// recycle limits of its kind, the pending limit and the kill wait.
+/// recycle limits of its kind, the pending limit, the kill wait, and the
+/// rule that an unseen exit after a kill is left to the seat occupant lease
+/// bound.
 #[test]
 fn the_pool_config_carries_what_a_child_needs() {
     let profile = profile(serde_json::json!({
@@ -227,10 +267,8 @@ fn the_pool_config_carries_what_a_child_needs() {
     assert_eq!(isolated.command, launch.command);
     assert_eq!(isolated.init.program, launch.program);
     assert_eq!(isolated.init.log_level, ChildLogLevel::Info);
-    assert_eq!(isolated.init.database_url, launch.database_url);
-    assert_eq!(isolated.init.connection, launch.connection);
     assert_eq!(isolated.init.process_name, CHILD_PROCESS_NAME);
-    assert_eq!(isolated.worker_id, "worker-1");
+    assert_eq!(isolated.worker_id, WORKER_ID);
     assert_eq!(isolated.pending_limit.get(), 32);
     assert_eq!(
         isolated.tasks_per_child,
@@ -245,17 +283,20 @@ fn the_pool_config_carries_what_a_child_needs() {
     assert_eq!(isolated.kill_wait, CHILD_KILL_WAIT);
 
     let shared_async = shared_async_pool_config(&profile, &launch, &facts).expect("async");
+    assert_eq!(shared_async.worker_id, WORKER_ID);
     assert_eq!(shared_async.tasks_per_seat, TaskLimit::Off);
     assert_eq!(
         shared_async.memory_per_child,
         MemoryLimit::AtMb(NonZeroU64::new(900).expect("900"))
     );
+    assert_eq!(shared_async.exit_not_seen, ExitNotSeen::LeaveToRecovery);
     let shared_thread = shared_thread_pool_config(&profile, &launch, &facts).expect("thread");
     assert_eq!(
         shared_thread.tasks_per_seat,
         TaskLimit::After(NonZeroU64::new(100).expect("the default recycle"))
     );
     assert_eq!(shared_thread.memory_per_child, MemoryLimit::Off);
+    assert_eq!(shared_thread.exit_not_seen, ExitNotSeen::LeaveToRecovery);
 
     assert_eq!(
         baseline_limits(&profile),
@@ -267,12 +308,14 @@ fn the_pool_config_carries_what_a_child_needs() {
     );
 }
 
-/// The pending limit: `2 * max(seats + prefetch_buffer, claimed_per_worker)`.
+/// The claim budget is `max(seats + prefetch_buffer, claimed_per_worker)`,
+/// and the pending limit twice the claim budget.
 #[test]
-fn the_pending_limit_covers_the_claim_budget() {
+fn the_pending_limit_is_twice_the_claim_budget() {
     let isolated = profile(serde_json::json!({
         "isolated": {"kind": "isolated_children", "count": 4}
     }));
+    assert_eq!(claim_budget(&isolated, 0).get(), 4);
     assert_eq!(pending_task_limit(&isolated, 0).get(), 8);
     assert_eq!(pending_task_limit(&isolated, 3).get(), 14);
 
@@ -280,6 +323,7 @@ fn the_pending_limit_covers_the_claim_budget() {
         "isolated": {"kind": "isolated_children", "count": 4},
         "claim": {"claimed_per_worker": {"kind": "task_limit", "tasks": 20}}
     }));
+    assert_eq!(claim_budget(&claimed_limit, 3).get(), 20);
     assert_eq!(pending_task_limit(&claimed_limit, 3).get(), 40);
 
     let shared = profile(serde_json::json!({
@@ -288,100 +332,6 @@ fn the_pending_limit_covers_the_claim_budget() {
         "shared_thread": {"kind": "shared_thread_children", "count": 1, "seats": 4}
     }));
     assert_eq!(pending_task_limit(&shared, 0).get(), 2 * (1 + 20 + 4));
-}
-
-/// The finalize batch queue bound `Q = max(2·B, H + B + 1)` is strictly
-/// above the held ends (`H`, the seats) plus the tasks in flight (`B`, the
-/// claim budget) and never below `2·B`, for every profile shape: one child
-/// kind, mixed kinds, a prefetch buffer, and a claimed limit below and above
-/// the seats.
-#[test]
-fn the_finalize_queue_bound_is_above_the_held_ends_and_the_tasks_in_flight() {
-    let shapes = [
-        (
-            "isolated",
-            serde_json::json!({"isolated": {"kind": "isolated_children", "count": 4}}),
-        ),
-        (
-            "shared async",
-            serde_json::json!({
-                "shared_async": {"kind": "shared_async_children", "count": 2, "seats": 10}
-            }),
-        ),
-        (
-            "shared thread",
-            serde_json::json!({
-                "shared_thread": {"kind": "shared_thread_children", "count": 1, "seats": 4}
-            }),
-        ),
-        (
-            "mixed",
-            serde_json::json!({
-                "isolated": {"kind": "isolated_children", "count": 1},
-                "shared_async": {"kind": "shared_async_children", "count": 2, "seats": 10},
-                "shared_thread": {"kind": "shared_thread_children", "count": 1, "seats": 4}
-            }),
-        ),
-        (
-            "claimed limit below the seats",
-            serde_json::json!({
-                "isolated": {"kind": "isolated_children", "count": 16},
-                "claim": {"claimed_per_worker": {"kind": "task_limit", "tasks": 8}}
-            }),
-        ),
-        (
-            "claimed limit above the seats",
-            serde_json::json!({
-                "isolated": {"kind": "isolated_children", "count": 4},
-                "claim": {"claimed_per_worker": {"kind": "task_limit", "tasks": 20}}
-            }),
-        ),
-    ];
-    for (shape, document) in shapes {
-        let profile = profile(document);
-        for prefetch_buffer in [0, 3] {
-            let held_ends = HeldEndsCapacity::of_profile(&profile).get().get();
-            let in_flight = claim_budget(&profile, prefetch_buffer).get();
-            let bound = finalize_queue_bound(&profile, prefetch_buffer).get();
-            assert!(
-                bound > held_ends + in_flight,
-                "{shape}, prefetch {prefetch_buffer}: Q = {bound}, H + B = {}",
-                held_ends + in_flight,
-            );
-            assert!(
-                bound >= 2 * in_flight,
-                "{shape}, prefetch {prefetch_buffer}: Q = {bound}, 2·B = {}",
-                2 * in_flight,
-            );
-        }
-    }
-}
-
-/// The corner where `2·B` alone is not enough: no prefetch and a claimed
-/// limit at most the seats give `B = H` = 16, so `2·B = H + B` = 32, which
-/// 16 held ends and 16 tasks in flight fill. The bound is 33.
-#[test]
-fn the_finalize_queue_bound_is_one_above_the_held_ends_and_the_tasks_in_flight_at_b_equal_h() {
-    let profile = profile(serde_json::json!({
-        "isolated": {"kind": "isolated_children", "count": 16},
-        "claim": {"claimed_per_worker": {"kind": "task_limit", "tasks": 16}}
-    }));
-    assert_eq!(claim_budget(&profile, 0).get(), 16);
-    assert_eq!(pending_task_limit(&profile, 0).get(), 32);
-    assert_eq!(finalize_queue_bound(&profile, 0).get(), 33);
-}
-
-/// Stale RUNNING recovery on: a slot writes nothing for a child whose exit
-/// was not seen; off: it waits for the exit.
-#[test]
-fn the_exit_rule_follows_stale_running_recovery() {
-    let mut recovery = RecoveryConfig {
-        fail_stale_running: true,
-        ..RecoveryConfig::default()
-    };
-    assert_eq!(exit_not_seen(&recovery), ExitNotSeen::LeaveToRecovery);
-    recovery.fail_stale_running = false;
-    assert_eq!(exit_not_seen(&recovery), ExitNotSeen::WaitForExit);
 }
 
 /// Python `test_child_placement.py::test_a_refused_placement_stops_the_worker_start`
@@ -399,9 +349,8 @@ fn shared_cpus_place_nothing_and_own_core_needs_linux() {
     ));
 }
 
-/// Python `SlotPool.stop` reports the killed tasks of its one pool; the
-/// worker joins the reports of its three pools: the worst stop, with the
-/// killed tasks of every pool in pool order.
+/// The worker joins the reports of its three pools: the worst stop, with
+/// the killed tasks of every pool in pool order.
 #[test]
 fn the_stop_reports_of_the_pools_join_their_killed_tasks() {
     let isolated = Uuid::from_u128(1);
@@ -457,17 +406,31 @@ fn launch_with_preload() -> ChildLaunch {
     }
 }
 
+fn preload_of(path: ChildSpawnPath) -> PreloadPlan {
+    match path {
+        ChildSpawnPath::FromPreload(plan) => *plan,
+        ChildSpawnPath::ExecEachChild => panic!("the profile and the program have a preload"),
+    }
+}
+
 /// Python `SlotPool._start_preload`: the mode of the profile, the preload
-/// command of the child program, and the init frame of a child.
+/// command of the child program, and the init frame of the first kind of
+/// child of the profile.
 #[test]
 fn the_preload_plan_takes_the_mode_the_command_and_the_init_frame_of_the_first_kind() {
     let mut document: serde_json::Value = serde_json::from_str(ALL_KINDS).expect("test JSON");
     document["preload"] = serde_json::json!("library");
     let all_kinds = profile(document);
-    let plan = preload_plan(&all_kinds, &launch_with_preload()).expect("a library preload");
+    let workload = WorkerWorkloadKind::WithWorkflows;
+    let facts = facts_of(8, workload);
+    let plan = preload_of(child_spawn_path(
+        &all_kinds,
+        &launch_with_preload(),
+        workload,
+    ));
     assert_eq!(plan.mode, PreloadMode::Library);
     assert_eq!(plan.command, preload_command());
-    let isolated = isolated_pool_config(&all_kinds, &launch_with_preload(), &facts(8))
+    let isolated = isolated_pool_config(&all_kinds, &launch_with_preload(), &facts)
         .expect("isolated children");
     assert_eq!(plan.init, isolated.init);
 
@@ -475,25 +438,35 @@ fn the_preload_plan_takes_the_mode_the_command_and_the_init_frame_of_the_first_k
         "shared_thread": {"kind": "shared_thread_children", "count": 1, "seats": 8},
         "preload": "app",
     }));
-    let plan = preload_plan(&threads_only, &launch_with_preload()).expect("an app preload");
+    let plan = preload_of(child_spawn_path(
+        &threads_only,
+        &launch_with_preload(),
+        workload,
+    ));
     assert_eq!(plan.mode, PreloadMode::App);
-    let threads = shared_thread_pool_config(&threads_only, &launch_with_preload(), &facts(8))
+    let threads = shared_thread_pool_config(&threads_only, &launch_with_preload(), &facts)
         .expect("shared thread children");
     assert_eq!(plan.init, threads.init);
 }
 
+/// A profile that asks for no preload, or a child program with no preload
+/// process: every child starts with `exec`.
 #[test]
-fn no_preload_runs_for_a_profile_without_one_or_a_child_program_without_one() {
+fn every_child_starts_with_exec_for_a_profile_or_a_program_without_a_preload() {
     let no_preload = profile(serde_json::json!({
         "isolated": {"kind": "isolated_children", "count": 1},
         "preload": "no_preload",
     }));
-    assert!(preload_plan(&no_preload, &launch_with_preload()).is_none());
     let library = profile(serde_json::json!({
         "isolated": {"kind": "isolated_children", "count": 1},
         "preload": "library",
     }));
-    assert!(preload_plan(&library, &launch()).is_none());
+    for (profile, launch) in [(no_preload, launch_with_preload()), (library, launch())] {
+        assert!(matches!(
+            child_spawn_path(&profile, &launch, WorkerWorkloadKind::TasksOnly),
+            ChildSpawnPath::ExecEachChild
+        ));
+    }
 }
 
 /// The init frame of a shared thread child carries the `recycle.above` of
@@ -515,7 +488,10 @@ fn the_shared_thread_init_frame_carries_the_memory_limit_of_the_profile() {
             .child_kind
         {
             ChildKind::SharedThread(child) => child.recycle_above,
-            other => panic!("a shared thread pool builds a shared thread kind: {other:?}"),
+            other
+            @ (ChildKind::Isolated(_) | ChildKind::SharedAsync(_) | ChildKind::Handler(_)) => {
+                panic!("a shared thread pool builds a shared thread kind: {other:?}")
+            }
         };
 
     assert_eq!(
@@ -525,7 +501,8 @@ fn the_shared_thread_init_frame_carries_the_memory_limit_of_the_profile() {
     assert_eq!(recycle_above_of(&unlimited), MemoryLimit::Off);
 }
 
-/// The README of the crate names the three clients that run on the core.
+/// The README of the crate names the three clients that start their
+/// children through these pools.
 #[test]
 fn the_readme_names_three_clients() {
     let readme = include_str!("../../../README.md");

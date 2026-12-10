@@ -333,7 +333,9 @@ fn a_file_that_cannot_be_opened_is_unreadable() {
                 "{reason}"
             );
         }
-        other => panic!("expected an unreadable limit, got {other:?}"),
+        other @ (CgroupMemoryLimit::Limit { .. } | CgroupMemoryLimit::NoLimit) => {
+            panic!("expected an unreadable limit, got {other:?}")
+        }
     }
 }
 

@@ -675,10 +675,13 @@ pub enum BootConnectionFit {
     Compared(ConnectionFit),
 }
 
-/// Reads the server connection limit on `pool` and compares `profile` unless
+/// Reads the server connection limit on `pool` and compares the connections
+/// of one worker of `profile` that serves `workload` with it
+/// ([`compare_connections_for_workload`]), unless
 /// `broker_config.pgbouncer_transaction_mode` is enabled.
 pub async fn boot_connection_fit_on(
     profile: &WorkerProfile,
+    workload: WorkerWorkloadKind,
     broker_config: &PostgresConfig,
     pool: &CorePool,
     log: StatementLog,
@@ -686,9 +689,12 @@ pub async fn boot_connection_fit_on(
     match broker_config.pgbouncer_transaction_mode {
         true => BootConnectionFit::NotComparedThroughPooler,
         false => match read_connection_limit_on(pool, log).await {
-            Ok(limit) => {
-                BootConnectionFit::Compared(compare_connections(profile, broker_config, limit))
-            }
+            Ok(limit) => BootConnectionFit::Compared(compare_connections_for_workload(
+                profile,
+                broker_config,
+                workload,
+                limit,
+            )),
             Err(cause) => BootConnectionFit::LimitUnreadable(cause),
         },
     }

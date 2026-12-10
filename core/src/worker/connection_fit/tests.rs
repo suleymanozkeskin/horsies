@@ -301,6 +301,7 @@ async fn no_profile_or_transaction_mode_reads_nothing() {
 
     let boot = boot_connection_fit_on(
         &isolated_only(1),
+        WorkerWorkloadKind::TasksOnly,
         &config.database,
         &pool,
         StatementLog::Off,
@@ -394,6 +395,7 @@ async fn live_server_connection_limit_and_profile_comparison() {
 
     let fit = boot_connection_fit_on(
         &isolated_only(1),
+        WorkerWorkloadKind::WithWorkflows,
         &config.database,
         &pool,
         StatementLog::Off,

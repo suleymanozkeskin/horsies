@@ -1,45 +1,66 @@
-//! The fit of the worker's profile at boot (Python `clients/python/horsies/core/cli.py`,
-//! `_log_memory_fit` before the schema step and `_log_connection_fit` after
-//! it, before any child starts or any row is claimed).
+//! The fit of the worker's profile at boot: two logs that refuse nothing.
+//! The worker starts in every case; a deployment can move between machine
+//! sizes and servers.
 //!
-//! Both log and never refuse: the worker starts in every case.
-//! - Memory ([`crate::worker::memory_fit`]): the sum of the per-child memory
-//!   limits against the container limit or the host RAM.
-//! - Connections ([`crate::worker::connection_fit`]): the connections of one
-//!   worker of the profile against the server's usable slots.
+//! - Memory ([`crate::worker::memory_fit`]), before the database start: the
+//!   sum of the per-child memory limits against the container limit or the
+//!   host RAM.
+//! - Connections ([`crate::worker::connection_fit`]), after the database
+//!   start (the schema step) and before any child starts: the connections
+//!   of one worker of the profile, for what its children serve, against the
+//!   usable slots of the server. Nothing is read through a transaction
+//!   pooler.
+//!
+//! The worker builder calls them in this order.
 
-use crate::broker::PostgresBroker;
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use crate::broker::core_rows::StatementLog;
 use crate::core::config::worker_profile::SelectedProfile;
 use crate::core::config::PostgresConfig;
+use crate::db::CorePool;
 use crate::worker::connection_fit::{
-    boot_connection_fit, boot_connection_log, log_boot_connection_fit, BootConnectionLog,
+    boot_connection_fit_on, boot_connection_log, log_boot_connection_fit, BootConnectionLog,
+    WorkerWorkloadKind,
 };
 use crate::worker::memory_fit::{
     boot_memory_log, log_boot_memory_fit, read_boot_memory_fit, BootMemoryLog,
 };
 
-/// Read the memory fit of `selected` and log it. Reads two or three small
-/// files; never refuses. Returns the records it logged.
-pub fn log_memory_fit_at_boot(selected: &SelectedProfile) -> Vec<BootMemoryLog> {
+#[cfg(test)]
+mod tests;
+
+/// Reads the memory fit of `selected` and logs it. Reads two or three
+/// small files; writes nothing; never refuses. Returns the records it
+/// logged.
+pub(crate) fn log_memory_fit_at_boot(selected: &SelectedProfile) -> Vec<BootMemoryLog> {
     let records = boot_memory_log(&selected.name, &read_boot_memory_fit(&selected.profile));
     log_boot_memory_fit(&records);
     records
 }
 
-/// Read the server connection limit through `broker` (nothing through a
-/// transaction pooler), compare `selected` with it, and log the result.
-/// Writes nothing; never refuses: an unreadable limit is a warning. Returns
-/// the record it logged.
-pub async fn log_connection_fit_at_boot(
+/// Reads the server connection limit on `main`, the main pool of the
+/// connected worker process ([`crate::broker::connect::ProcessConnection`]),
+/// compares one worker of `selected` that serves `workload` with it, and
+/// logs the result. With `config.pgbouncer_transaction_mode` nothing is
+/// read. Writes nothing; never refuses: an unreadable limit is a warning.
+/// Returns the record it logged.
+pub(crate) async fn log_connection_fit_at_boot(
     selected: &SelectedProfile,
-    broker_config: &PostgresConfig,
-    broker: &PostgresBroker,
+    workload: WorkerWorkloadKind,
+    config: &PostgresConfig,
+    main: &CorePool,
+    log: StatementLog,
 ) -> BootConnectionLog {
-    let fit = boot_connection_fit(&selected.profile, broker_config, broker).await;
+    let fit = boot_connection_fit_on(&selected.profile, workload, config, main, log).await;
     let record = boot_connection_log(&selected.name, &fit);
     log_boot_connection_fit(&record);
     record
 }
-
-#[cfg(test)]
-mod tests;

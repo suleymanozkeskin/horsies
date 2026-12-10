@@ -1,9 +1,8 @@
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
-// Deferred to task-path phase
-// pub mod backoff;
+pub mod backoff;
 pub mod cancel_router;
-// pub mod children;
+pub mod children;
 pub mod claim_pass;
 pub(crate) mod claim_skips;
 mod class_coverage_log;
@@ -19,14 +18,13 @@ pub mod finalize_batch;
 // pub mod from_manifest;
 // pub(crate) mod held_ends;
 pub mod liveness;
-// pub mod memory_fit;
+pub mod memory_fit;
 // Deferred to observability phase
 // pub(crate) mod metrics_endpoint;
 // #[cfg(feature = "metrics-endpoint")]
 // pub(crate) mod probes;
 pub mod probation;
-// Deferred to task-path phase
-// pub mod profile_fit;
+pub mod profile_fit;
 pub(crate) mod reconnect_flush;
 pub mod recovery;
 pub mod relay;

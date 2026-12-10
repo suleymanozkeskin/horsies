@@ -13,6 +13,18 @@
 //!
 //! The readers do bounded file I/O and return a closed outcome; the
 //! comparisons and the log records are pure.
+//!
+//! The per-child limit is the `recycle.above` of each mode of the worker
+//! manifest (`MemoryLimit::Megabytes { mb }`), in whole MB.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
 
 use std::fs::File;
 use std::io::{ErrorKind, Read};
@@ -191,10 +203,11 @@ fn read_bounded(path: &Path, bound: usize) -> FileRead {
     let file = match File::open(path) {
         Ok(file) => file,
         Err(error) => {
-            return match error.kind() {
-                ErrorKind::NotFound => FileRead::Absent,
-                kind => FileRead::Failed(format!("{}: {kind:?}: {error}", path.display())),
-            }
+            let kind = error.kind();
+            return match kind == ErrorKind::NotFound {
+                true => FileRead::Absent,
+                false => FileRead::Failed(format!("{}: {kind:?}: {error}", path.display())),
+            };
         }
     };
     let limit = u64::try_from(bound).unwrap_or(u64::MAX).saturating_add(1);
@@ -589,7 +602,15 @@ pub fn boot_memory_log(name: &str, fit: &BootMemoryFit) -> Vec<BootMemoryLog> {
         }),
         CgroupMemoryLimit::Limit { .. } | CgroupMemoryLimit::NoLimit => {}
     }
-    records.push(match &fit.comparison {
+    records.push(comparison_record(&profile, &fit.comparison));
+    records
+}
+
+/// The record of the comparison of the boot memory fit of the profile
+/// `profile` (quoted): a warning for a sum above the usable memory or an
+/// unreadable memory, info for a fitting sum and for no sum. Pure.
+fn comparison_record(profile: &str, comparison: &MemoryComparison) -> BootMemoryLog {
+    match comparison {
         MemoryComparison::MemoryUnreadable(unreadable) => BootMemoryLog {
             level: BootLogLevel::Warning,
             message: format!(
@@ -639,8 +660,7 @@ pub fn boot_memory_log(name: &str, fit: &BootMemoryFit) -> Vec<BootMemoryLog> {
                  compare with the memory"
             ),
         },
-    });
-    records
+    }
 }
 
 /// Writes each record to the log at its level.

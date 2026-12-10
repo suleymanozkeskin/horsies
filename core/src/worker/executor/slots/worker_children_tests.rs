@@ -1,42 +1,58 @@
-//! The pools of a worker from its profile, with scripted children: the
-//! budgets of a claim pass from the board, and the route of each claimed
-//! row to the pool of its kind (Python
+//! The pools of a worker from its profile, with scripted children (real
+//! processes): the start and the stop of the child processes of a profile,
+//! the claim plan from the board, the free capacity of each kind, and the
+//! route of each claimed attempt to the pool of its kind (Python
 //! `clients/python/tests/unit/test_claim_plan.py::TestClaimPassWithClasses::test_the_pass_sends_the_budgets_and_the_routes`).
 
 use super::scripted::{
-    act_on_runs, boot_any_kind, idle_child_of_any_kind, reported, result_frame, run_ref, send,
-    shared_result, shell, task, ANSWER_WAIT, SPAWNER_STOP_WAIT, STATE_WAIT, WORKER_ID,
+    act_on_runs, boot_any_kind, ended, idle_child_of_any_kind, process_ended, read_frame, reported,
+    result_frame, run_ref, send, serving, shared_result, shell, task, until, Shown, TestDir,
+    ANSWER_WAIT, SPAWNER_STOP_WAIT, STATE_WAIT, WORKER_ID,
 };
 use super::*;
-use crate::broker::claims::TakenPerBudget;
 use crate::core::config::worker_profile::WorkerProfile;
-use crate::worker::children::{ChildLaunch, PoolFacts, WorkerChildren};
-use crate::worker::executor::placement::CpuPlacement;
-use crate::worker::executor::protocol::{
-    ChildConnection, ChildLogLevel, ChildProgram, DatabaseUrl, TaskInputText,
+use crate::worker::cancel_router::LiveDispatches;
+use crate::worker::children::{
+    attempt_end, ChildLaunch, ChildrenStopped, PoolFacts, PreloadProgram, WorkerChildren,
 };
-use crate::worker::executor::supervisor::{ChildCommand, Spawner};
+use crate::worker::connection_fit::WorkerWorkloadKind;
+use crate::worker::executor::placement::{CpuPlacement, WorkerThreads};
+use crate::worker::executor::protocol::{
+    ChildConnection, ChildDatabaseInit, ChildLogLevel, ChildProgram, DatabaseUrl, TaskInputText,
+};
+use crate::worker::executor::supervisor::{ChildCommand, Spawner, SpawnerStopReport};
 use crate::worker::retry::read_stored_options;
-use crate::worker::runner_beats::LiveDispatches;
+
+/// The drain timeout of a stop whose children run no task, or whose tasks
+/// the test lets the drain deadline kill.
+const SHORT_DRAIN: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The longest a stop of the pools of these tests takes: its drain timeout
+/// (at most [`STATE_WAIT`]) and the bound of a pool stop past its drain
+/// deadline, with a margin for the scheduler of the test host.
+const CHILDREN_STOP_BOUND: std::time::Duration = STATE_WAIT
+    .saturating_add(pool::POOL_STOP_AFTER_DRAIN_DEADLINE)
+    .saturating_add(std::time::Duration::from_secs(10));
 
 fn launch(command: ChildCommand) -> ChildLaunch {
     ChildLaunch {
         command,
-        preload: crate::worker::children::PreloadProgram::NoPreloadProgram,
+        preload: PreloadProgram::NoPreloadProgram,
         program: ChildProgram::Host,
         log_level: ChildLogLevel::Info,
-        database_url: DatabaseUrl::new("postgresql://u@h/db".to_owned()),
-        connection: ChildConnection::default(),
+        database: ChildDatabaseInit {
+            database_url: DatabaseUrl::new("postgresql://u@h/db".to_owned()),
+            connection: ChildConnection::default(),
+        },
     }
 }
 
 fn facts() -> PoolFacts {
     PoolFacts {
-        worker_id: WORKER_ID.to_owned(),
-        orphan_self_heal: crate::broker::OrphanSelfHeal::Off,
+        worker_id: WORKER_ID,
         pending_limit: std::num::NonZeroUsize::new(16).unwrap(),
-        exit_not_seen: ExitNotSeen::LeaveToRecovery,
         placement: CpuPlacement::SharedCpus,
+        workload: WorkerWorkloadKind::TasksOnly,
         telemetry: crate::telemetry::worker::WorkerTelemetry::Off,
     }
 }
@@ -45,24 +61,102 @@ fn profile(document: serde_json::Value) -> WorkerProfile {
     serde_json::from_value(document).expect("a valid test profile")
 }
 
+fn start(profile: &WorkerProfile, command: ChildCommand, spawner: &Spawner) -> WorkerChildren {
+    WorkerChildren::start(
+        profile,
+        &launch(command),
+        &facts(),
+        &spawner.handle(),
+        &LiveDispatches::default(),
+    )
+}
+
+/// Submits `task` with an empty input and a placement watch that no one
+/// reads.
+fn submit(children: &WorkerChildren, task: &ClaimedTask) -> Submitted {
+    let (watch, _receipt) = pool::test_watched_placement();
+    children.submit_watched(
+        Claimed {
+            task: task.clone(),
+            input: TaskInputText::new("{}".to_owned()),
+        },
+        watch,
+    )
+}
+
+/// Stops the pools with `drain_timeout`, within [`CHILDREN_STOP_BOUND`],
+/// then the spawner.
+async fn stop(
+    children: WorkerChildren,
+    spawner: Spawner,
+    drain_timeout: std::time::Duration,
+) -> ChildrenStopped {
+    let stopped = tokio::time::timeout(CHILDREN_STOP_BOUND, children.stop(drain_timeout))
+        .await
+        .expect("the pools stop within their bound");
+    let _spawner_stopped: SpawnerStopReport = spawner.stop(SPAWNER_STOP_WAIT);
+    stopped
+}
+
+/// A profile of one child of each kind starts one process per child: the
+/// first generation comes with a baseline per slot, each child runs until
+/// the stop, and the stop drains every pool and ends every process.
+#[tokio::test]
+async fn the_children_of_a_profile_start_one_process_each_and_end_at_the_stop() {
+    let spawner = Spawner::start().unwrap();
+    let dir = TestDir::new();
+    let pids = dir.file("pids");
+    let command = shell(&format!(
+        "echo $$ >> '{pids}'; {}{}exit 3",
+        boot_any_kind(),
+        read_frame()
+    ));
+    let profile = profile(serde_json::json!({
+        "isolated": {"kind": "isolated_children", "count": 1},
+        "shared_async": {"kind": "shared_async_children", "count": 1, "seats": 2},
+        "shared_thread": {"kind": "shared_thread_children", "count": 1, "seats": 2}
+    }));
+    let children = start(&profile, command, &spawner);
+
+    let started = tokio::time::timeout(
+        STATE_WAIT,
+        children.wait_first_generation(&WorkerThreads::of_this_process()),
+    )
+    .await
+    .expect("the first generation comes within the bound")
+    .expect("every child of the profile starts");
+    match started {
+        ChildrenStart::Started { baselines } => assert_eq!(baselines.len(), 3),
+        ChildrenStart::Stopped => panic!("no stop was asked"),
+    }
+    let pids: Vec<libc::pid_t> = dir
+        .lines("pids")
+        .iter()
+        .map(|line| line.parse().expect("a pid line"))
+        .collect();
+    assert_eq!(pids.len(), 3, "one process per child: {pids:?}");
+    assert!(pids.iter().all(|pid| !process_ended(*pid)), "{pids:?}");
+
+    let stopped = stop(children, spawner, SHORT_DRAIN).await;
+
+    assert_eq!(stopped.report, PoolStopReport::Drained);
+    for pid in pids {
+        ended(pid).await;
+    }
+}
+
 /// Python `TestClaimPassWithClasses::test_the_pass_sends_the_budgets_and_the_routes`,
-/// through the board: a worker of one isolated child sends the budget
+/// through the board: a worker of one isolated child plans the budget
 /// `{ISOLATED: 1}` and routes every class into it, before and after its
 /// child is ready.
 #[tokio::test]
-async fn the_budgets_and_routes_of_a_pass_come_from_the_board() {
+async fn the_claim_plan_of_a_worker_of_one_isolated_child_routes_every_class_to_it() {
     let spawner = Spawner::start().unwrap();
     let profile = profile(serde_json::json!({
         "isolated": {"kind": "isolated_children", "count": 1}
     }));
-    let children = WorkerChildren::start(
-        &profile,
-        &launch(idle_child_of_any_kind()),
-        &facts(),
-        &spawner.handle(),
-        &LiveDispatches::default(),
-    );
-    let expected = crate::broker::claims::ClaimClasses::new(
+    let children = start(&profile, idle_child_of_any_kind(), &spawner);
+    let expected = ClaimClasses::new(
         [(ExecutionClass::Isolated, 1)].into_iter().collect(),
         ExecutionClass::ALL
             .into_iter()
@@ -71,18 +165,19 @@ async fn the_budgets_and_routes_of_a_pass_come_from_the_board() {
     )
     .unwrap();
 
-    assert_eq!(children.service().claim_classes(), expected);
-    super::scripted::serving(children.board(), 0).await;
-    assert_eq!(children.service().claim_classes(), expected);
-    assert!(children.down_slots().is_empty());
+    assert_eq!(children.view().service().claim_classes(), expected);
+    let _pid = serving(children.board(), 0).await;
+    assert_eq!(children.view().service().claim_classes(), expected);
+    assert!(children.view().down_slots().is_empty());
 
-    let _ = children.stop(STATE_WAIT).await;
-    let _ = spawner.stop(SPAWNER_STOP_WAIT);
+    assert_eq!(
+        stop(children, spawner, SHORT_DRAIN).await.report,
+        PoolStopReport::Drained
+    );
 }
 
-/// Each row goes to the pool of
-/// the budget that claimed it, and its end comes back from that pool. One
-/// child of each kind answers only the task of its kind.
+/// Each attempt goes to the pool of its kind, and its end comes back from
+/// that pool. One child of each kind answers only the task of its kind.
 #[tokio::test]
 async fn each_route_goes_to_the_pool_of_its_kind() {
     let spawner = Spawner::start().unwrap();
@@ -112,67 +207,51 @@ async fn each_route_goes_to_the_pool_of_its_kind() {
         ),
     ];
     let script = format!("{}{}", boot_any_kind(), act_on_runs(&answers, 1));
-    let children = WorkerChildren::start(
-        &profile,
-        &launch(shell(&script)),
-        &facts(),
-        &spawner.handle(),
-        &LiveDispatches::default(),
-    );
+    let children = start(&profile, shell(&script), &spawner);
 
     for (task, value) in [(&isolated, 1), (&shared_async, 2), (&shared_thread, 3)] {
-        let submitted = children.submit(Claimed {
-            task: task.clone(),
-            input: TaskInputText::new("{}".to_owned()),
-        });
-        let end =
-            tokio::time::timeout(ANSWER_WAIT, crate::worker::children::attempt_end(submitted))
-                .await
-                .expect("the end of the task comes within the bound");
+        let end = tokio::time::timeout(ANSWER_WAIT, attempt_end(submit(&children, task)))
+            .await
+            .expect("the end of the task comes within the bound");
         assert_eq!(end, reported(value), "{}", task.execution);
     }
 
-    let _ = children.stop(STATE_WAIT).await;
-    let _ = spawner.stop(SPAWNER_STOP_WAIT);
+    assert_eq!(
+        stop(children, spawner, SHORT_DRAIN).await.report,
+        PoolStopReport::Drained
+    );
 }
 
-/// A row of a class that the worker does not serve never reaches a child:
-/// a worker of shared async children only takes no `ISOLATED` row.
+/// An attempt of a class that the worker does not serve never reaches a
+/// child: a worker of shared async children only takes no `ISOLATED`
+/// attempt.
 #[tokio::test]
-async fn a_row_of_an_unserved_class_never_reaches_a_child() {
+async fn an_attempt_of_an_unserved_class_never_reaches_a_child() {
     let spawner = Spawner::start().unwrap();
     let profile = profile(serde_json::json!({
         "shared_async": {"kind": "shared_async_children", "count": 1, "seats": 2}
     }));
-    let children = WorkerChildren::start(
-        &profile,
-        &launch(idle_child_of_any_kind()),
-        &facts(),
-        &spawner.handle(),
-        &LiveDispatches::default(),
-    );
+    let children = start(&profile, idle_child_of_any_kind(), &spawner);
 
-    let submitted = children.submit(Claimed {
-        task: task(4, ExecutionClass::Isolated),
-        input: TaskInputText::new("{}".to_owned()),
-    });
+    let end = attempt_end(submit(&children, &task(4, ExecutionClass::Isolated))).await;
 
     assert_eq!(
-        crate::worker::children::attempt_end(submitted).await,
+        end,
         AttemptEnd::NotDispatched(NotRunCause::NoChildOfItsKind)
     );
-    let _ = children.stop(STATE_WAIT).await;
-    let _ = spawner.stop(SPAWNER_STOP_WAIT);
+    assert_eq!(
+        stop(children, spawner, SHORT_DRAIN).await.report,
+        PoolStopReport::Drained
+    );
 }
 
-/// What is taken on a worker, for its claim: an isolated child that runs a
-/// task takes its slot, a run on a seat of a shared child takes the seat,
-/// and both tasks are live; each row held for its queue cap takes a slot
-/// or a seat of its budget too. The rows of these runs are in no database:
-/// the counts come from the children alone, as after stale recovery moved
-/// the rows of runs that still go on.
+/// The free capacity of each kind, for the claim: an isolated child that
+/// waits for a task and each free seat of an open shared child; a kind
+/// with no pool has none. A run takes its child or its seat until it ends;
+/// the drain deadline of the stop kills the isolated child of the run that
+/// does not end.
 #[tokio::test]
-async fn the_local_taken_counts_the_children_and_seats_that_tasks_take() {
+async fn the_free_capacity_counts_the_waiting_children_and_the_free_seats_of_each_kind() {
     let spawner = Spawner::start().unwrap();
     let profile = profile(serde_json::json!({
         "isolated": {"kind": "isolated_children", "count": 1},
@@ -202,59 +281,45 @@ async fn the_local_taken_counts_the_children_and_seats_that_tasks_take() {
         &spawner.handle(),
         &live,
     );
-    let no_held_rows = TakenPerBudget::default();
-    assert_eq!(
-        children.local_taken(no_held_rows),
-        crate::broker::claims::LocalTaken::none(),
-        "a worker with no run and no held row takes nothing"
-    );
+    let all_free = FreeCapacity {
+        isolated: 1,
+        shared_async: 2,
+        shared_thread: 0,
+    };
+    until(
+        "every child serves",
+        STATE_WAIT,
+        &[Shown::Board(children.board())],
+        || children.free_capacity() == all_free,
+    )
+    .await;
 
-    let _ends: Vec<Submitted> = [&isolated, &shared_async]
+    let _runs: Vec<Submitted> = [&isolated, &shared_async]
         .into_iter()
-        .map(|task| {
-            children.submit(Claimed {
-                task: task.clone(),
-                input: TaskInputText::new("{}".to_owned()),
-            })
-        })
+        .map(|task| submit(&children, task))
         .collect();
-    super::scripted::until(
+    until(
         "both children hold their run",
         STATE_WAIT,
-        &[super::scripted::Shown::Board(children.board())],
+        &[Shown::Board(children.board())],
         || live.held_task_ids().len() == 2,
     )
     .await;
 
-    let taken = children.local_taken(no_held_rows);
     assert_eq!(
-        taken.taken(),
-        TakenPerBudget {
-            isolated: 1,
+        children.free_capacity(),
+        FreeCapacity {
+            isolated: 0,
             shared_async: 1,
             shared_thread: 0,
         }
     );
-    let mut live_ids = taken.live_task_ids().to_vec();
-    live_ids.sort();
-    let mut expected = vec![isolated.task_id, shared_async.task_id];
-    expected.sort();
-    assert_eq!(live_ids, expected);
-    let held_rows = TakenPerBudget {
-        isolated: 2,
-        shared_async: 1,
-        shared_thread: 0,
-    };
-    assert_eq!(
-        children.local_taken(held_rows).taken(),
-        TakenPerBudget {
-            isolated: 3,
-            shared_async: 2,
-            shared_thread: 0,
-        },
-        "each row held for its queue cap takes a slot or a seat of its budget"
-    );
-
-    let _ = children.stop(STATE_WAIT).await;
-    let _ = spawner.stop(SPAWNER_STOP_WAIT);
+    match stop(children, spawner, SHORT_DRAIN).await.report {
+        PoolStopReport::KilledAtDrainDeadline { killed } => {
+            assert!(killed.contains(&isolated.task_id), "{killed:?}");
+        }
+        report @ (PoolStopReport::Drained | PoolStopReport::AbortedAfterDrain { .. }) => {
+            panic!("the drain deadline kills the isolated run: {report:?}")
+        }
+    }
 }

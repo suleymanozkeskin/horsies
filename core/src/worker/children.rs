@@ -1,67 +1,90 @@
 //! The children of a worker: one pool of each kind of child that the
-//! worker's profile names, on one board, started through the spawner thread.
+//! worker's profile names (isolated, shared async, shared thread), on one
+//! board, started through the spawner thread.
 //!
 //! - [`ChildLaunch`]: what every child runs, from the host.
-//! - [`preload_plan`]: the preload process of the profile, when its children
-//!   fork from one.
-//! - [`WorkerChildren::start`]: the pools of the profile, booting at once.
-//! - [`WorkerChildren::submit_watched`]: the route of a claimed row and its submit
-//!   to the pool of its kind.
-//! - [`WorkerChildren::service`]: the capacity in service of each budget, for
-//!   the claim; [`WorkerChildren::down_slots`] for the worker snapshot.
-//! - [`WorkerChildren::free_capacity`]: the children or seats of each budget
-//!   that take a task at once, for the soft-cap start check.
-//! - [`WorkerChildren::local_taken`]: the children or seats of each budget
-//!   that are taken, and the live tasks, for the claim.
+//! - [`child_spawn_path`]: whether the children fork from a preload process.
+//! - [`WorkerChildren::start`]: the pools of the profile, booting at once;
+//!   [`WorkerChildren::wait_first_generation`]: the wait for the first
+//!   child of every slot, the placement of the worker's threads and the
+//!   memory baseline guard.
+//! - [`WorkerChildren::free_capacity`]: the children or seats of each kind
+//!   that take a task at once, for the claim; [`ChildrenView`]: the service
+//!   state, the down slots and the RSS of every slot, for the claim plan
+//!   and the worker snapshot.
+//! - [`WorkerChildren::submit_watched`]: the route of a claimed attempt to
+//!   the pool of its kind.
 //! - [`WorkerChildren::stop`]: every pool stops with the drain timeout.
 //!
-//! The pools never run user code in the worker process: every task runs in a
-//! child. The Python client, the Rust client and the TypeScript client start
+//! The pools never run user code in the worker process: every task runs in
+//! a child. A child opens a database pool only when the worker serves
+//! workflows ([`WorkerWorkloadKind::WithWorkflows`]); a child of a worker of
+//! tasks only opens none. The Python, Rust and TypeScript clients start
 //! their children through these pools.
 
-use std::num::{NonZeroU64, NonZeroUsize};
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-use crate::broker::claims::{LocalTaken, TakenPerBudget};
-use crate::broker::OrphanSelfHeal;
-use crate::core::config::recovery::RecoveryConfig;
 use crate::core::config::worker_profile::{
-    ChildPreload, IsolatedSetting, MemoryLimitSetting, ParentCpu, SharedAsyncSetting,
-    SharedThreadSetting, TaskLimitSetting, WorkerProfile,
+    ChildPreload, IsolatedSetting, MemoryLimitSetting, ParentCpu, PoolMinAboveMax, ResolvedPool,
+    SharedAsyncSetting, SharedThreadSetting, TaskLimitSetting, WorkerProfile,
 };
 use crate::telemetry::worker::WorkerTelemetry;
-use crate::worker::executor::handler_child::{
-    HandlerChildBounds, HandlerChildConfig, HANDLER_CHILD_PROCESS_NAME,
-    HANDLER_TASK_SEND_CONNECTIONS,
+use crate::worker::cancel_router::LiveDispatches;
+use crate::worker::connection_fit::WorkerWorkloadKind;
+use crate::worker::executor::placement::{
+    plan_own_core, CpuPlacement, PlacementRefused, WorkerThreads,
 };
-use crate::worker::executor::placement::{plan_own_core, CpuPlacement, PlacementRefused};
 use crate::worker::executor::protocol::{
-    AsyncSeats, ChildConnection, ChildKind, ChildLogLevel, ChildPool, ChildProgram, DatabaseUrl,
-    ExecutorThreads, HandlerChild, InitFrame, IsolatedChild, PoolMaxSize, PoolMinSize,
-    SharedAsyncChild, SharedThreadChild, TaskSendPool, ThreadSeats,
+    AsyncSeats, ChildDatabaseInit, ChildKind, ChildLogLevel, ChildPool, ChildProgram,
+    ExecutorThreads, InitFrame, IsolatedChild, PoolMaxSize, PoolMinSize, SharedAsyncChild,
+    SharedThreadChild, TaskSendPool, ThreadSeats,
 };
 use crate::worker::executor::slots::{
-    dispatch_route, AttemptEnd, BaselineLimits, ChildLayout, ChildRss, Claimed, DispatchRoute,
-    DownState, ExecutionClass, ExitNotSeen, FreeCapacity, IsolatedPool, IsolatedPoolConfig,
-    MemoryLimit, NotRunCause, PlacementWatch, PoolBoard, PoolService, PoolStopReport, PoolTaken,
-    SharedPool, SharedPoolConfig, SharedSlotService, SlotPhase, Submitted, TaskLimit,
+    dispatch_route, start_children, AttemptEnd, BaselineLimits, ChildLayout, ChildRss,
+    ChildrenStart, ChildrenStartFailed, Claimed, DispatchRoute, DownState, ExecutionClass,
+    ExitNotSeen, FreeCapacity, IsolatedPool, IsolatedPoolConfig, MemoryLimit, NotRunCause,
+    PlacementWatch, PoolBoard, PoolService, PoolStopReport, SharedPool, SharedPoolConfig,
+    SharedSlotService, SlotPhase, Submitted, TaskLimit,
 };
 use crate::worker::executor::supervisor::{
     ChildCommand, PreloadMode, PreloadPlan, SpawnerHandle, CHILD_KILL_WAIT,
 };
-use crate::worker::held_ends::HeldEndsCapacity;
-use crate::worker::runner_beats::{LiveDispatches, StaleRunningRecovery};
+
+#[cfg(test)]
+mod tests;
 
 /// The process name of every child (Python `process_name='horsies-child'`).
 pub const CHILD_PROCESS_NAME: &str = "horsies-child";
 
+/// What a slot does when the exit of a child that it killed is not seen
+/// within the kill wait: it ends the attempts of the child as unknown and
+/// writes nothing, so the seat occupant lease bound of the child decides
+/// them. No slot waits for such an exit without a bound.
+const EXIT_NOT_SEEN: ExitNotSeen = ExitNotSeen::LeaveToRecovery;
+
+/// The tasks that may wait in one pool per task of the claim budget.
+const PENDING_TASKS_PER_CLAIM_BUDGET: NonZeroUsize = match NonZeroUsize::new(2) {
+    Some(count) => count,
+    None => panic!("2 is not zero"),
+};
+
 /// What every child of the worker runs, from the host: the program to
-/// start, what it loads, its log level, its database URL and the connection
-/// settings of the app's config.
+/// start, what it loads, its log level, and the database that a child of a
+/// worker that serves workflows connects to.
 #[derive(Debug, Clone)]
 pub struct ChildLaunch {
     /// The program of each child. The spawner appends the socket descriptor
@@ -70,16 +93,14 @@ pub struct ChildLaunch {
     /// How the preload process starts, for a profile whose children fork
     /// from one.
     pub preload: PreloadProgram,
-    /// The Python app to import, or the tasks of the app program started again
-    /// in child mode.
+    /// The Python app to import, or the tasks of the app program started
+    /// again in child mode.
     pub program: ChildProgram,
     pub log_level: ChildLogLevel,
-    /// The URL that a child connects with.
-    pub database_url: DatabaseUrl,
-    /// The settings of each connection of a child
-    /// ([`ChildConnection::of_config`] of the app's broker config; Python
-    /// `WorkerConfig.child_connect_kwargs`).
-    pub connection: ChildConnection,
+    /// The URL and the connection settings of the app's broker config
+    /// ([`crate::worker::executor::protocol::ChildConnection::of_config`]).
+    /// Only a child of a worker that serves workflows gets them.
+    pub database: ChildDatabaseInit,
 }
 
 /// How the preload process of the children starts (Linux).
@@ -93,34 +114,54 @@ pub enum PreloadProgram {
     NoPreloadProgram,
 }
 
-/// The preload process of `profile`: `None` when the profile asks for none
-/// or the child program has none. Its init frame is the init frame of the
-/// first kind of child of the profile, in the order isolated, shared async,
-/// shared thread (Python sends the isolated init frame). Pure.
-pub fn preload_plan(profile: &WorkerProfile, launch: &ChildLaunch) -> Option<PreloadPlan> {
+/// How the children of a worker start.
+#[derive(Debug, Clone)]
+pub enum ChildSpawnPath {
+    /// Each child forks from the preload process of this plan
+    /// ([`SpawnerHandle::start_preload`]). Boxed: a plan holds an init
+    /// frame.
+    FromPreload(Box<PreloadPlan>),
+    /// Each child starts with `exec`: the profile asks for no preload, or
+    /// the child program has no preload process.
+    ExecEachChild,
+}
+
+/// How the children of `profile` start with `launch`: from a preload
+/// process when the profile asks for one and the child program has one.
+/// The init frame of the preload process is the init frame of the first
+/// kind of child of the profile, in the order isolated, shared async, shared
+/// thread (Python sends the isolated init frame). Pure.
+pub fn child_spawn_path(
+    profile: &WorkerProfile,
+    launch: &ChildLaunch,
+    workload: WorkerWorkloadKind,
+) -> ChildSpawnPath {
     let mode = match profile.preload {
         ChildPreload::Library => PreloadMode::Library,
         ChildPreload::App => PreloadMode::App,
-        ChildPreload::NoPreload => return None,
+        ChildPreload::NoPreload => return ChildSpawnPath::ExecEachChild,
     };
     let command = match &launch.preload {
         PreloadProgram::Command(command) => command.clone(),
-        PreloadProgram::NoPreloadProgram => return None,
+        PreloadProgram::NoPreloadProgram => return ChildSpawnPath::ExecEachChild,
     };
-    let child_kind = isolated_kind(profile)
+    let first_kind = isolated_kind(profile)
         .or_else(|| shared_async_kind(profile))
-        .or_else(|| shared_thread_kind(profile))?;
-    Some(PreloadPlan {
-        command,
-        mode,
-        init: init_frame(launch, child_kind),
-    })
+        .or_else(|| shared_thread_kind(profile));
+    match first_kind {
+        Some(child_kind) => ChildSpawnPath::FromPreload(Box::new(PreloadPlan {
+            command,
+            mode,
+            init: init_frame(launch, child_kind, workload),
+        })),
+        None => panic!("a selected worker profile has a child of at least one kind"),
+    }
 }
 
 /// The claim budget of the worker (`B`): `max(seats + prefetch_buffer,
 /// claimed_per_worker)`, with no claimed limit as 0. One claim pass claims
-/// at most this many rows.
-pub(crate) fn claim_budget(profile: &WorkerProfile, prefetch_buffer: u32) -> NonZeroUsize {
+/// at most this many attempts. Pure.
+pub fn claim_budget(profile: &WorkerProfile, prefetch_buffer: u32) -> NonZeroUsize {
     let claimed_per_worker = match profile.claim.claimed_per_worker {
         TaskLimitSetting::TaskLimit { tasks } => u64::from(tasks.get()),
         TaskLimitSetting::NoTaskLimit {} => 0,
@@ -129,48 +170,17 @@ pub(crate) fn claim_budget(profile: &WorkerProfile, prefetch_buffer: u32) -> Non
         (u64::from(profile.seat_count()) + u64::from(prefetch_buffer)).max(claimed_per_worker);
     match NonZeroUsize::new(usize::try_from(budget).unwrap_or(usize::MAX)) {
         Some(budget) => budget,
-        // AppConfig validation refuses a profile with no child, so every
-        // validated profile has a seat.
-        None => panic!("a validated worker profile has at least one seat"),
+        None => panic!("a selected worker profile has at least one seat"),
     }
 }
 
 /// The most tasks that may wait for a slot or a seat in one pool: twice the
-/// claim budget of the worker ([`claim_budget`]).
+/// claim budget of the worker ([`claim_budget`]). Pure.
 pub fn pending_task_limit(profile: &WorkerProfile, prefetch_buffer: u32) -> NonZeroUsize {
     claim_budget(profile, prefetch_buffer).saturating_mul(PENDING_TASKS_PER_CLAIM_BUDGET)
 }
 
-/// The tasks that may wait in one pool per task of the claim budget.
-const PENDING_TASKS_PER_CLAIM_BUDGET: NonZeroUsize = match NonZeroUsize::new(2) {
-    Some(count) => count,
-    None => panic!("2 is not zero"),
-};
-
-/// The rows of the finalize batch queue above the most rows that can wait in
-/// it: one, so the bound is strictly above them.
-const FINALIZE_QUEUE_MARGIN_ROWS: usize = 1;
-
-/// The bound of the finalize batch queue of the worker (`Q`):
-/// `max(2·B, H + B + 1)`. Pure.
-///
-/// Each end submits one row and submits again only after its answer, so
-/// the queue holds at most one row per held end (`H`, the held ends
-/// capacity: the seats of the profile) plus one per task in flight (`B`,
-/// the claim budget, [`claim_budget`]). `Q` is strictly above `H + B` and
-/// never below the pending task limit `2·B` ([`pending_task_limit`]). Only
-/// ends whose rows recovery or a cancel moved away while their send ran can
-/// fill it; a submit on a full queue is answered `QueueFull`.
-pub(crate) fn finalize_queue_bound(profile: &WorkerProfile, prefetch_buffer: u32) -> NonZeroUsize {
-    let held_ends = HeldEndsCapacity::of_profile(profile).get();
-    let in_flight = claim_budget(profile, prefetch_buffer);
-    let above_held_and_in_flight = held_ends
-        .saturating_add(in_flight.get())
-        .saturating_add(FINALIZE_QUEUE_MARGIN_ROWS);
-    pending_task_limit(profile, prefetch_buffer).max(above_held_and_in_flight)
-}
-
-/// The children of each kind of the profile, on the board.
+/// The children of each kind of the profile, on the board. Pure.
 pub fn child_layout(profile: &WorkerProfile) -> ChildLayout {
     let count = |children: u32| usize::try_from(children).unwrap_or(usize::MAX);
     ChildLayout {
@@ -180,28 +190,29 @@ pub fn child_layout(profile: &WorkerProfile) -> ChildLayout {
     }
 }
 
-/// The recycle limit of a task count.
+/// The recycle limit of a task count. Pure.
 fn task_limit(setting: TaskLimitSetting) -> TaskLimit {
     match setting {
         TaskLimitSetting::TaskLimit { tasks } => {
-            TaskLimit::After(NonZeroU64::from(std::num::NonZeroU32::from(tasks)))
+            TaskLimit::After(NonZeroU64::from(NonZeroU32::from(tasks)))
         }
         TaskLimitSetting::NoTaskLimit {} => TaskLimit::Off,
     }
 }
 
-/// The recycle limit of the RSS of a child.
+/// The recycle limit of the RSS of a child: the `recycle.above` of its
+/// mode, in whole MB. Pure.
 fn memory_limit(setting: MemoryLimitSetting) -> MemoryLimit {
     match setting {
         MemoryLimitSetting::MemoryLimit { mb } => {
-            MemoryLimit::AtMb(NonZeroU64::from(std::num::NonZeroU32::from(mb)))
+            MemoryLimit::AtMb(NonZeroU64::from(NonZeroU32::from(mb)))
         }
         MemoryLimitSetting::NoMemoryLimit {} => MemoryLimit::Off,
     }
 }
 
 /// The memory limit of each kind, for the baseline guard (Python
-/// `_check_memory_baseline`).
+/// `_check_memory_baseline`). Pure.
 pub fn baseline_limits(profile: &WorkerProfile) -> BaselineLimits {
     BaselineLimits {
         isolated: match profile.isolated {
@@ -223,18 +234,10 @@ pub fn baseline_limits(profile: &WorkerProfile) -> BaselineLimits {
     }
 }
 
-/// What a slot does when a killed child's exit is not seen: stale RUNNING
-/// recovery decides the row when it is on (Python
-/// `stale_running_recovery`).
-pub fn exit_not_seen(recovery: &RecoveryConfig) -> ExitNotSeen {
-    match StaleRunningRecovery::from_config(recovery) {
-        StaleRunningRecovery::On { .. } => ExitNotSeen::LeaveToRecovery,
-        StaleRunningRecovery::Off => ExitNotSeen::WaitForExit,
-    }
-}
-
 /// The CPUs of the worker and its children. `OWN_CORE` that the machine
 /// cannot give fails the start before any child starts.
+///
+/// Errors: [`PlacementRefused`].
 pub fn plan_placement(parent_cpu: ParentCpu) -> Result<CpuPlacement, PlacementRefused> {
     match parent_cpu {
         ParentCpu::Shared => Ok(CpuPlacement::SharedCpus),
@@ -251,77 +254,42 @@ fn protocol_count<T>(value: u32, convert: fn(u64) -> Option<T>, field: &str) -> 
     }
 }
 
-fn child_pool(pool: crate::core::config::worker_profile::ResolvedPool) -> ChildPool {
-    ChildPool {
-        min_size: protocol_count(pool.min_size().get(), PoolMinSize::new, "pool min_size"),
-        max_size: protocol_count(pool.max_size().get(), PoolMaxSize::new, "pool max_size"),
-        check: pool.pre_ping(),
-    }
-}
-
-fn resolved_pool(
-    resolved: Result<
-        crate::core::config::worker_profile::ResolvedPool,
-        crate::core::config::worker_profile::PoolMinAboveMax,
-    >,
-) -> ChildPool {
+/// The child pool of a resolved pool of the profile. A pool whose
+/// `min_size` is above its resolved `max_size` is a defect: the profile
+/// check refuses it.
+fn child_pool(resolved: Result<ResolvedPool, PoolMinAboveMax>) -> ChildPool {
     match resolved {
-        Ok(pool) => child_pool(pool),
-        // AppConfig validation refuses a pool whose min_size is above its
-        // resolved max_size.
+        Ok(pool) => ChildPool {
+            min_size: protocol_count(pool.min_size().get(), PoolMinSize::new, "pool min_size"),
+            max_size: protocol_count(pool.max_size().get(), PoolMaxSize::new, "pool max_size"),
+            check: pool.pre_ping(),
+        },
         Err(refused) => panic!(
-            "a validated worker profile has a pool with min_size {} above max_size {}",
+            "a selected worker profile has a pool with min_size {} above max_size {}",
             refused.min_size.get(),
             refused.max_size.get()
         ),
     }
 }
 
-fn init_frame(launch: &ChildLaunch, child_kind: ChildKind) -> InitFrame {
+/// The first frame of a child of kind `child_kind`: the launch of the host,
+/// and the database settings only for a worker that serves workflows.
+/// Pure.
+fn init_frame(
+    launch: &ChildLaunch,
+    child_kind: ChildKind,
+    workload: WorkerWorkloadKind,
+) -> InitFrame {
     InitFrame {
         program: launch.program.clone(),
         log_level: launch.log_level,
-        database_url: launch.database_url.clone(),
-        connection: launch.connection.clone(),
+        database: match workload {
+            WorkerWorkloadKind::TasksOnly => None,
+            WorkerWorkloadKind::WithWorkflows => Some(launch.database.clone()),
+        },
         process_name: CHILD_PROCESS_NAME.to_owned(),
         child_kind,
     }
-}
-
-/// The handler child of a worker: the child program of `launch` with the
-/// handler kind and its process name, on the CPUs of the children of
-/// `placement`, with the bounds of a worker. Pure.
-pub fn handler_child_config(launch: &ChildLaunch, placement: &CpuPlacement) -> HandlerChildConfig {
-    let Some(task_send_pool) = TaskSendPool::new(HANDLER_TASK_SEND_CONNECTIONS) else {
-        panic!("HANDLER_TASK_SEND_CONNECTIONS is within the bounds of a task send pool")
-    };
-    HandlerChildConfig {
-        command: launch.command.clone(),
-        init: InitFrame {
-            program: launch.program.clone(),
-            log_level: launch.log_level,
-            database_url: launch.database_url.clone(),
-            connection: launch.connection.clone(),
-            process_name: HANDLER_CHILD_PROCESS_NAME.to_owned(),
-            child_kind: ChildKind::Handler(HandlerChild { task_send_pool }),
-        },
-        cpus: placement.child_cpus(),
-        kill_wait: CHILD_KILL_WAIT,
-        bounds: HandlerChildBounds::WORKER,
-    }
-}
-
-/// The fixed facts that every pool of the worker shares.
-#[derive(Debug, Clone)]
-pub struct PoolFacts {
-    pub worker_id: String,
-    /// The orphan self-heal of the app's recovery config, for each run frame.
-    pub orphan_self_heal: OrphanSelfHeal,
-    pub pending_limit: NonZeroUsize,
-    pub exit_not_seen: ExitNotSeen,
-    pub placement: CpuPlacement,
-    /// Where the boots of the slots are told.
-    pub telemetry: WorkerTelemetry,
 }
 
 /// The child kind of the isolated children of the profile, when it has
@@ -331,7 +299,7 @@ fn isolated_kind(profile: &WorkerProfile) -> Option<ChildKind> {
         return None;
     };
     Some(ChildKind::Isolated(IsolatedChild {
-        pool: resolved_pool(children.resolved_pool()),
+        pool: child_pool(children.resolved_pool()),
         task_send_pool: protocol_count(
             children.task_send_pool.connections.get(),
             TaskSendPool::new,
@@ -348,7 +316,7 @@ fn shared_async_kind(profile: &WorkerProfile) -> Option<ChildKind> {
     };
     Some(ChildKind::SharedAsync(SharedAsyncChild {
         seats: protocol_count(children.seats.get(), AsyncSeats::new, "shared async seats"),
-        pool: resolved_pool(children.resolved_pool()),
+        pool: child_pool(children.resolved_pool()),
         executor_threads: protocol_count(
             children.resolved_executor_threads().get(),
             ExecutorThreads::new,
@@ -374,7 +342,7 @@ fn shared_thread_kind(profile: &WorkerProfile) -> Option<ChildKind> {
             ThreadSeats::new,
             "shared thread seats",
         ),
-        pool: resolved_pool(children.resolved_pool()),
+        pool: child_pool(children.resolved_pool()),
         task_send_pool: protocol_count(
             children.task_send_pool.connections.get(),
             TaskSendPool::new,
@@ -384,9 +352,27 @@ fn shared_thread_kind(profile: &WorkerProfile) -> Option<ChildKind> {
     }))
 }
 
+/// The fixed facts that every pool of the worker shares.
+#[derive(Debug, Clone)]
+pub struct PoolFacts {
+    /// The id of the worker in `horsies_workers`, which every run frame
+    /// carries.
+    pub worker_id: i32,
+    /// Tasks that may wait in one pool ([`pending_task_limit`]).
+    pub pending_limit: NonZeroUsize,
+    /// The CPUs of the worker and its children ([`plan_placement`]).
+    pub placement: CpuPlacement,
+    /// What the children serve: it decides whether a child opens a
+    /// database pool.
+    pub workload: WorkerWorkloadKind,
+    /// Where the boots of the slots are told.
+    pub telemetry: WorkerTelemetry,
+}
+
 /// The config of the isolated pool of the profile, when it has isolated
 /// children (Python `_slot_pool_config`, `child_kind=IsolatedChild(...)`).
-pub fn isolated_pool_config(
+/// Pure.
+fn isolated_pool_config(
     profile: &WorkerProfile,
     launch: &ChildLaunch,
     facts: &PoolFacts,
@@ -397,21 +383,42 @@ pub fn isolated_pool_config(
     let kind = isolated_kind(profile)?;
     Some(IsolatedPoolConfig {
         command: launch.command.clone(),
-        init: init_frame(launch, kind),
-        worker_id: facts.worker_id.clone(),
-        orphan_self_heal: facts.orphan_self_heal,
+        init: init_frame(launch, kind, facts.workload),
+        worker_id: facts.worker_id,
         pending_limit: facts.pending_limit,
         tasks_per_child: task_limit(children.recycle.after),
         memory_per_child: memory_limit(children.recycle.above),
-        exit_not_seen: facts.exit_not_seen,
+        exit_not_seen: EXIT_NOT_SEEN,
         child_cpus: facts.placement.child_cpus(),
         kill_wait: CHILD_KILL_WAIT,
     })
 }
 
+/// The config of a shared pool of children of `kind` with the recycle
+/// limits `tasks_per_seat` and `memory_per_child`. Pure.
+fn shared_pool_config(
+    kind: ChildKind,
+    recycle: (TaskLimitSetting, MemoryLimitSetting),
+    launch: &ChildLaunch,
+    facts: &PoolFacts,
+) -> SharedPoolConfig {
+    let (tasks_per_seat, memory_per_child) = recycle;
+    SharedPoolConfig {
+        command: launch.command.clone(),
+        init: init_frame(launch, kind, facts.workload),
+        worker_id: facts.worker_id,
+        pending_limit: facts.pending_limit,
+        tasks_per_seat: task_limit(tasks_per_seat),
+        memory_per_child: memory_limit(memory_per_child),
+        exit_not_seen: EXIT_NOT_SEEN,
+        child_cpus: facts.placement.child_cpus(),
+        kill_wait: CHILD_KILL_WAIT,
+    }
+}
+
 /// The config of the shared async pool of the profile, when it has shared
-/// async children.
-pub fn shared_async_pool_config(
+/// async children. Pure.
+fn shared_async_pool_config(
     profile: &WorkerProfile,
     launch: &ChildLaunch,
     facts: &PoolFacts,
@@ -420,23 +427,13 @@ pub fn shared_async_pool_config(
         return None;
     };
     let kind = shared_async_kind(profile)?;
-    Some(SharedPoolConfig {
-        command: launch.command.clone(),
-        init: init_frame(launch, kind),
-        worker_id: facts.worker_id.clone(),
-        orphan_self_heal: facts.orphan_self_heal,
-        pending_limit: facts.pending_limit,
-        tasks_per_seat: task_limit(children.recycle.after_per_seat),
-        memory_per_child: memory_limit(children.recycle.above),
-        exit_not_seen: facts.exit_not_seen,
-        child_cpus: facts.placement.child_cpus(),
-        kill_wait: CHILD_KILL_WAIT,
-    })
+    let recycle = (children.recycle.after_per_seat, children.recycle.above);
+    Some(shared_pool_config(kind, recycle, launch, facts))
 }
 
 /// The config of the shared thread pool of the profile, when it has shared
-/// thread children.
-pub fn shared_thread_pool_config(
+/// thread children. Pure.
+fn shared_thread_pool_config(
     profile: &WorkerProfile,
     launch: &ChildLaunch,
     facts: &PoolFacts,
@@ -445,18 +442,8 @@ pub fn shared_thread_pool_config(
         return None;
     };
     let kind = shared_thread_kind(profile)?;
-    Some(SharedPoolConfig {
-        command: launch.command.clone(),
-        init: init_frame(launch, kind),
-        worker_id: facts.worker_id.clone(),
-        orphan_self_heal: facts.orphan_self_heal,
-        pending_limit: facts.pending_limit,
-        tasks_per_seat: task_limit(children.recycle.after_per_seat),
-        memory_per_child: memory_limit(children.recycle.above),
-        exit_not_seen: facts.exit_not_seen,
-        child_cpus: facts.placement.child_cpus(),
-        kill_wait: CHILD_KILL_WAIT,
-    })
+    let recycle = (children.recycle.after_per_seat, children.recycle.above);
+    Some(shared_pool_config(kind, recycle, launch, facts))
 }
 
 /// The seats of one child of each shared kind (0 for a kind with no
@@ -468,7 +455,7 @@ pub struct SeatsPerChild {
 }
 
 impl SeatsPerChild {
-    /// The seats of each shared kind of `profile`.
+    /// The seats of each shared kind of `profile`. Pure.
     pub fn of_profile(profile: &WorkerProfile) -> Self {
         Self {
             shared_async: match profile.shared_async {
@@ -493,13 +480,9 @@ pub struct ChildrenView {
 }
 
 impl ChildrenView {
-    pub fn new(board: Arc<PoolBoard>, seats: SeatsPerChild) -> Self {
-        Self { board, seats }
-    }
-
-    /// The service state of every slot, for the budgets of a claim pass
-    /// (Python `_claim_capacity`): an isolated slot counts unless it is down;
-    /// a shared slot counts its seats while it boots, serves or retires, the
+    /// The service state of every slot, for the claim plan of the worker
+    /// ([`PoolService::plan`]): an isolated slot counts unless it is down; a
+    /// shared slot counts its seats while it boots, serves or retires, the
     /// runs of a closing child, nothing when down.
     pub fn service(&self) -> PoolService {
         let shared = |class: ExecutionClass, seats: u32| -> Vec<SharedSlotService> {
@@ -554,16 +537,19 @@ pub struct ChildrenStopped {
 pub struct WorkerChildren {
     board: Arc<PoolBoard>,
     view: ChildrenView,
-    live: LiveDispatches,
+    placement: CpuPlacement,
+    limits: BaselineLimits,
     isolated: Option<IsolatedPool>,
     shared_async: Option<SharedPool>,
     shared_thread: Option<SharedPool>,
 }
 
 impl WorkerChildren {
-    /// Start one pool per kind of child of the profile on a new board, on the
-    /// current runtime. Each slot boots its child at once; the caller waits
-    /// for the first generation with `start_children` on [`Self::board`].
+    /// Starts one pool per kind of child of `profile` on a new board, on the
+    /// current runtime, through `spawner`. Each slot boots its child at
+    /// once; [`WorkerChildren::wait_first_generation`] waits for them.
+    /// A child that holds a dispatch registers it in `live`, where the
+    /// cancel router finds it.
     pub fn start(
         profile: &WorkerProfile,
         launch: &ChildLaunch,
@@ -583,16 +569,34 @@ impl WorkerChildren {
             SharedPool::start(config, Arc::clone(&board), spawner.clone(), live.clone())
         });
         Self {
-            view: ChildrenView::new(Arc::clone(&board), SeatsPerChild::of_profile(profile)),
+            view: ChildrenView {
+                board: Arc::clone(&board),
+                seats: SeatsPerChild::of_profile(profile),
+            },
             board,
-            live: live.clone(),
+            placement: facts.placement.clone(),
+            limits: baseline_limits(profile),
             isolated,
             shared_async,
             shared_thread,
         }
     }
 
-    /// A read view of the slots, for the claim and the snapshot.
+    /// Waits for the first child of every slot, places the threads of the
+    /// worker process `threads` by the placement of the pools, then runs the
+    /// memory baseline guard of each kind ([`start_children`]).
+    ///
+    /// Errors: [`ChildrenStartFailed`]: the pools failed, the worker could
+    /// not be placed, or a baseline is at or above the limit of its kind.
+    /// The pools keep running; the caller stops them.
+    pub async fn wait_first_generation(
+        &self,
+        threads: &WorkerThreads,
+    ) -> Result<ChildrenStart, ChildrenStartFailed> {
+        start_children(&self.board, &self.placement, threads, &self.limits).await
+    }
+
+    /// A read view of the slots, for the claim plan and the snapshot.
     pub fn view(&self) -> ChildrenView {
         self.view.clone()
     }
@@ -603,18 +607,7 @@ impl WorkerChildren {
         &self.board
     }
 
-    /// The service state of every slot, for the budgets of a claim pass.
-    pub fn service(&self) -> PoolService {
-        self.view.service()
-    }
-
-    /// Every slot that is down, with its board index, for the snapshot.
-    #[cfg(test)]
-    pub fn down_slots(&self) -> Vec<(usize, DownState)> {
-        self.view.down_slots()
-    }
-
-    /// The children or seats of each budget that take a task at once (Python
+    /// The children or seats of each kind that take a task at once (Python
     /// `Worker._free_children`): the isolated children that wait for a task
     /// and the free seats of the open shared children, less the tasks that
     /// wait for one. A kind with no pool has 0. Each pool is read under its
@@ -630,75 +623,24 @@ impl WorkerChildren {
         }
     }
 
-    /// What is taken on this worker now, for one claim pass, with
-    /// `held_rows`, the rows that wait for the start check of their queue
-    /// cap ([`crate::worker::queue_cap_hold::QueueCapHold`]):
-    /// - the children or seats of each budget that a task takes: a busy
-    ///   isolated child, a run on a seat of a shared child (closing or
-    ///   killed), a task that waits for a child or a seat, a held row, and a
-    ///   child whose exit is not seen yet with the task it left with;
-    /// - the live tasks: the tasks that a held dispatch runs (its stop
-    ///   included) and the tasks that a child of a pool runs or may still
-    ///   run.
-    ///
-    /// Each pool and the registry are read under their own lock. The claim
-    /// counts a budget as taken by the greater of these and its rows in
-    /// flight, so a run whose row stale recovery or another claim moved
-    /// keeps its child or seat taken until the child can no longer run it;
-    /// and it takes no row of a live task.
-    pub(crate) fn local_taken(&self, held_rows: TakenPerBudget) -> LocalTaken {
-        let isolated = self
-            .isolated
-            .as_ref()
-            .map_or_else(PoolTaken::default, IsolatedPool::taken);
-        let shared_async = self
-            .shared_async
-            .as_ref()
-            .map_or_else(PoolTaken::default, SharedPool::taken);
-        let shared_thread = self
-            .shared_thread
-            .as_ref()
-            .map_or_else(PoolTaken::default, SharedPool::taken);
-        let taken = TakenPerBudget {
-            isolated: isolated.taken,
-            shared_async: shared_async.taken,
-            shared_thread: shared_thread.taken,
-        }
-        .and(held_rows);
-        let live = self
-            .live
-            .live_task_ids()
-            .into_iter()
-            .chain(isolated.live_task_ids)
-            .chain(shared_async.live_task_ids)
-            .chain(shared_thread.live_task_ids);
-        LocalTaken::of_children(taken, live).unwrap_or_else(|too_many| {
-            panic!(
-                "the live tasks of a worker are its runs and the children whose exit is not \
-                 seen; {too_many}"
-            )
-        })
-    }
-
-    /// Route one claimed row (Python `_dispatch_one`) and submit it to the
-    /// pool of its kind. The end of the attempt comes on the receiver of
-    /// `Submitted::Queued`, exactly once. A row of a class this worker does
-    /// not serve, or a route to a kind with no pool, never reaches a child:
-    /// `NotDispatched(NoChildOfItsKind)`; its claim goes back to the queue.
-    #[cfg(test)]
-    pub fn submit(&self, claimed: Claimed) -> Submitted {
-        let (watch, _receipt) = crate::worker::executor::slots::pool::test_watched_placement();
-        self.submit_watched(claimed, watch)
-    }
-
-    /// As `WorkerChildren::submit`; `watch` is told when a child takes the
-    /// task. A task that reaches no child drops `watch` untold.
+    /// Routes one claimed attempt (Python `_dispatch_one`) and submits it to
+    /// the pool of its kind; `watch` is told when a child takes it. The end
+    /// of the attempt comes on the receiver of [`Submitted::Queued`],
+    /// exactly once. An attempt of a class this worker does not serve, or a
+    /// route to a kind with no pool, never reaches a child:
+    /// `NotDispatched(NoChildOfItsKind)`, and `watch` drops untold.
     pub fn submit_watched(&self, claimed: Claimed, watch: PlacementWatch) -> Submitted {
         let Claimed { task, input } = claimed;
-        let route = match dispatch_route(task.execution, self.service().plan(), &task.options) {
+        let route = match dispatch_route(task.execution, self.view.service().plan(), &task.options)
+        {
             Ok(route) => route,
             Err(unserved) => {
-                tracing::error!(task_id = %task.task_id, attempt = task.retry.attempt().get(), trace_id = task.trace_id.log_field(), "{unserved}; the row goes back to the queue");
+                tracing::error!(
+                    task_id = %task.task_id,
+                    attempt = task.retry.attempt().get(),
+                    trace_id = task.trace_id.log_field(),
+                    "{unserved}; the attempt goes back to the queue"
+                );
                 return Submitted::NotDispatched(NotRunCause::NoChildOfItsKind);
             }
         };
@@ -735,18 +677,19 @@ impl WorkerChildren {
         }
     }
 
-    /// Stop every pool with `drain_timeout` (Python `SlotPool.stop`): no new
-    /// task; waiting tasks end `NotDispatched(PoolStopping)`; running tasks
-    /// get until the drain timeout, then their children are killed. The
-    /// pools stop together, on the one drain deadline of the board.
+    /// Stops every pool with `drain_timeout` (Python `SlotPool.stop`): no
+    /// new task; waiting tasks end `NotDispatched(PoolStopping)`; running
+    /// tasks get until the drain timeout, then their children are killed.
+    /// The pools stop together, on the one drain deadline of the board; the
+    /// stop ends within `drain_timeout` plus the bound of a pool stop past
+    /// its drain deadline.
     pub async fn stop(self, drain_timeout: Duration) -> ChildrenStopped {
         let WorkerChildren {
             board,
-            view: _,
-            live: _,
             isolated,
             shared_async,
             shared_thread,
+            ..
         } = self;
         board.begin_stop();
         let isolated = async move {
@@ -755,23 +698,22 @@ impl WorkerChildren {
                 None => PoolStopReport::Drained,
             }
         };
-        let shared_async = async move {
-            match shared_async {
-                Some(pool) => pool.stop(drain_timeout).await,
-                None => PoolStopReport::Drained,
-            }
-        };
-        let shared_thread = async move {
-            match shared_thread {
-                Some(pool) => pool.stop(drain_timeout).await,
-                None => PoolStopReport::Drained,
-            }
-        };
+        let shared_async = stop_shared(shared_async, drain_timeout);
+        let shared_thread = stop_shared(shared_thread, drain_timeout);
         let (isolated, shared_async, shared_thread) =
             tokio::join!(isolated, shared_async, shared_thread);
         ChildrenStopped {
             report: join_stop_reports([isolated, shared_async, shared_thread]),
         }
+    }
+}
+
+/// Stops the shared pool `pool` with `drain_timeout`; a kind with no pool
+/// is drained.
+async fn stop_shared(pool: Option<SharedPool>, drain_timeout: Duration) -> PoolStopReport {
+    match pool {
+        Some(pool) => pool.stop(drain_timeout).await,
+        None => PoolStopReport::Drained,
     }
 }
 
@@ -784,8 +726,7 @@ enum StopReach {
 }
 
 /// One report for the pools: the worst of `reports`, with the killed tasks
-/// of every pool in pool order (Python joins one list of the one pool).
-/// Pure.
+/// of every pool in pool order. Pure.
 fn join_stop_reports(reports: [PoolStopReport; 3]) -> PoolStopReport {
     let mut reach = StopReach::Drained;
     let mut killed: Vec<Uuid> = Vec::new();
@@ -806,7 +747,7 @@ fn join_stop_reports(reports: [PoolStopReport; 3]) -> PoolStopReport {
 }
 
 /// The end of one submitted attempt: the end the pool sent, or at once for
-/// a task that never reached a child.
+/// an attempt that never reached a child.
 pub async fn attempt_end(submitted: Submitted) -> AttemptEnd {
     match submitted {
         Submitted::NotDispatched(cause) => AttemptEnd::NotDispatched(cause),
@@ -819,9 +760,6 @@ pub async fn attempt_end(submitted: Submitted) -> AttemptEnd {
 async fn receive_end(receiver: oneshot::Receiver<AttemptEnd>) -> AttemptEnd {
     match receiver.await {
         Ok(end) => end,
-        Err(closed) => panic!("a submitted task got no end from its pool: {closed}"),
+        Err(closed) => panic!("a submitted attempt got no end from its pool: {closed}"),
     }
 }
-
-#[cfg(test)]
-mod tests;
