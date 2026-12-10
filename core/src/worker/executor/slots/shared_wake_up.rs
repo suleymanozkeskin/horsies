@@ -1,0 +1,554 @@
+//! The wake-ups on the seats of one shared child: each takes one seat, as
+//! a task run does, and follows the seat rules of the shared slot.
+//!
+//! - The send: the slot holds the wake-up in the registry of held
+//!   wake-ups (its lease, the kill of a self-stop, its linger signals) and
+//!   sends `shared_run_wake_up` with its dispatch number and the lease.
+//! - The end: `wake_up_ended` (the child committed the end) and
+//!   `wake_up_end_not_written` (the worker writes the end) free the seat
+//!   and count one occupant of the child toward its recycle limit.
+//! - A stuck wake-up (`wake_up_stuck`, or no report within the worker's
+//!   bound: its time limit, its cancel grace and the report margin) keeps
+//!   its seat and makes the child drain: the child takes no new occupant
+//!   and is killed when only stuck occupants remain, or at the
+//!   `max_drain_time` of its pool. The wake-up is then a certain culprit of
+//!   the exit (code 14).
+//! - The linger signals that the worker routes to a wake-up of the child go
+//!   to the child as frames; the stop of the pools sends `cancel_wake_up`
+//!   once to each running wake-up.
+//! - A child exit ends every wake-up of it through the one child exit
+//!   path: each is an occupant of the one report of the exit, beside the
+//!   task runs; a kill whose exit is not seen leaves its end unknown.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::time::Instant;
+use uuid::Uuid;
+
+use super::child_exit::{ChildExitReport, WakeUpSlotOccupant};
+use super::dispatch::{ExecutionClass, NotRunCause};
+use super::isolated_wake_up::{linger_frame, WAKE_UP_REPORT_MARGIN};
+use super::shared::QueuedSeatWakeUp;
+use super::wake_up_end::{WakeUpAnswer, WakeUpEnd};
+use crate::worker::cancel_router::{
+    CancelBell, HeldChildControl, HeldWakeUp, LiveWakeUps, RegistryClosed, WakeUpFenceKey,
+};
+use crate::worker::executor::protocol::{
+    ChildAfterFrame, DispatchNumber, ParentFrame, ProcessId, RssReading, WakeUpCancelCause,
+    WakeUpEndNotWrittenFrame, WakeUpEndedFrame, WakeUpFrame, WakeUpStuckFrame,
+};
+use crate::worker::executor::supervisor::{ChildChannel, SendFailure};
+
+/// Whether a wake-up on a seat still runs, as the worker sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OnSeat {
+    Running,
+    /// It did not stop within its cancel grace (its own report, or the
+    /// worker's bound of its report passed): it keeps its seat until the
+    /// child is killed.
+    Stuck,
+}
+
+/// One wake-up on a seat of the child.
+pub(super) struct SeatWakeUp {
+    key: WakeUpFenceKey,
+    dispatch: DispatchNumber,
+    answer: WakeUpAnswer,
+    /// The entry of the registry of held wake-ups, until a kill is sent.
+    held: Option<HeldWakeUp>,
+    /// When its time limit passes, from the send of its frame.
+    time_limit_at: Instant,
+    /// The worker's bound of its report, from the send of its frame.
+    report_by: Instant,
+    on_seat: OnSeat,
+}
+
+impl SeatWakeUp {
+    /// The run of the wake-up.
+    pub(super) fn workflow_run_id(&self) -> Uuid {
+        self.key.workflow_run_id
+    }
+
+    /// Answers the wake-up with `end`.
+    pub(super) fn finish(self, end: WakeUpEnd) {
+        let SeatWakeUp { answer, held, .. } = self;
+        drop(held);
+        answer.send(end);
+    }
+
+    /// The wake-up as an occupant of a child exit at `now`: stuck when it
+    /// did not stop within its cancel grace; past its own time limit when
+    /// that passed. Pure.
+    pub(super) fn occupant(&self, now: Instant) -> WakeUpSlotOccupant {
+        let is_stuck = self.on_seat == OnSeat::Stuck;
+        WakeUpSlotOccupant {
+            workflow_run_id: self.key.workflow_run_id,
+            is_stuck,
+            own_time_limit_passed: is_stuck || now >= self.time_limit_at,
+        }
+    }
+}
+
+/// The seat that takes a wake-up: the budget of its pool, the control of
+/// its child, and the child's pid.
+pub(super) struct HeldSeat {
+    pub(super) budget: ExecutionClass,
+    pub(super) child: Arc<dyn HeldChildControl>,
+    pub(super) pid: ProcessId,
+}
+
+/// A wake-up frame of a shared child that names no wake-up that the child
+/// holds on that seat.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "a {frame} frame of workflow run {workflow_run_id} generation {claim_generation} \
+     (dispatch {dispatch:?}) names no wake-up that the shared child holds"
+)]
+pub(super) struct WakeUpOutOfTurn {
+    frame: &'static str,
+    workflow_run_id: Uuid,
+    claim_generation: i64,
+    dispatch: Option<DispatchNumber>,
+}
+
+/// One report of a wake-up by its shared child.
+pub(super) enum WakeUpReport {
+    Ended(WakeUpEndedFrame),
+    EndNotWritten(WakeUpEndNotWrittenFrame),
+    Stuck(WakeUpStuckFrame),
+}
+
+impl WakeUpReport {
+    /// The wake-up that the report names, the dispatch it gives, and its
+    /// frame kind. Pure.
+    fn names(&self) -> (WakeUpFenceKey, Option<DispatchNumber>, &'static str) {
+        match self {
+            Self::Ended(frame) => (
+                WakeUpFenceKey::new(frame.workflow_run_id, frame.claim_generation),
+                frame.dispatch,
+                "wake_up_ended",
+            ),
+            Self::EndNotWritten(frame) => (
+                WakeUpFenceKey::new(frame.workflow_run_id, frame.claim_generation),
+                frame.dispatch,
+                "wake_up_end_not_written",
+            ),
+            Self::Stuck(frame) => (
+                WakeUpFenceKey::new(frame.workflow_run_id, frame.claim_generation),
+                frame.dispatch,
+                "wake_up_stuck",
+            ),
+        }
+    }
+}
+
+/// What a report of a wake-up did to the child.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum WakeUpStep {
+    /// The wake-up ended and freed its seat: one more finished occupant of
+    /// the child, with the RSS and the service of its frame.
+    Ended {
+        rss: RssReading,
+        child: ChildAfterFrame,
+    },
+    /// The wake-up is stuck: the child drains.
+    Stuck { workflow_run_id: Uuid },
+}
+
+/// The wake-ups on the seats of one shared child.
+pub(super) struct SeatWakeUps {
+    wake_ups: Vec<SeatWakeUp>,
+    /// Rung when the worker routes a linger signal to a wake-up of the
+    /// child.
+    bell: CancelBell,
+    /// The cancel of the worker's stop went to the running wake-ups.
+    stop_sent: bool,
+}
+
+impl SeatWakeUps {
+    pub(super) fn new() -> Self {
+        Self {
+            wake_ups: Vec::new(),
+            bell: CancelBell::default(),
+            stop_sent: false,
+        }
+    }
+
+    pub(super) fn count(&self) -> usize {
+        self.wake_ups.len()
+    }
+
+    /// The bell of the linger signals of the child's wake-ups.
+    pub(super) fn bell(&self) -> CancelBell {
+        self.bell.clone()
+    }
+
+    /// How many wake-ups are stuck.
+    pub(super) fn stuck_count(&self) -> usize {
+        self.wake_ups
+            .iter()
+            .filter(|wake_up| wake_up.on_seat == OnSeat::Stuck)
+            .count()
+    }
+
+    /// Whether every wake-up of the child is stuck (true with none).
+    pub(super) fn all_stuck(&self) -> bool {
+        self.wake_ups
+            .iter()
+            .all(|wake_up| wake_up.on_seat == OnSeat::Stuck)
+    }
+
+    /// The earliest report bound of a wake-up that is not stuck.
+    pub(super) fn next_bound(&self) -> Option<Instant> {
+        self.wake_ups
+            .iter()
+            .filter(|wake_up| wake_up.on_seat == OnSeat::Running)
+            .map(|wake_up| wake_up.report_by)
+            .min()
+    }
+
+    /// Holds `queued` on the child `pid` in `live`, with `child` as its
+    /// control, and gives the frame that sends it.
+    ///
+    /// Errors: [`RegistryClosed`]: the runner beats failed closed; the
+    /// wake-up is answered `NotDispatched` and the slot kills the child.
+    pub(super) fn hold(
+        &mut self,
+        live: &LiveWakeUps,
+        seat: HeldSeat,
+        queued: QueuedSeatWakeUp,
+    ) -> Result<ParentFrame, RegistryClosed> {
+        let HeldSeat { budget, child, pid } = seat;
+        let QueuedSeatWakeUp {
+            dispatch,
+            frame,
+            mut answer,
+        } = queued;
+        let key = WakeUpFenceKey::new(frame.workflow_run_id, frame.claim_generation);
+        let held = match live.hold(budget, key, self.bell.clone(), Some(child)) {
+            Ok(held) => held,
+            Err(RegistryClosed) => {
+                answer.send(WakeUpEnd::NotDispatched(
+                    NotRunCause::RunnerBeatsFailedClosed,
+                ));
+                return Err(RegistryClosed);
+            }
+        };
+        answer.child_took_it(pid);
+        let sent_at = Instant::now();
+        let run_lease = held.run_lease();
+        self.wake_ups.push(SeatWakeUp {
+            key,
+            dispatch,
+            answer,
+            held: Some(held),
+            time_limit_at: sent_at + Duration::from_millis(frame.wake_up_time_limit_ms),
+            report_by: sent_at + report_bound(&frame),
+            on_seat: OnSeat::Running,
+        });
+        Ok(ParentFrame::SharedRunWakeUp {
+            dispatch,
+            wake_up: frame,
+            run_lease,
+        })
+    }
+
+    /// Applies `report` of the child to the wake-up that it names.
+    ///
+    /// Errors: [`WakeUpOutOfTurn`] when the report names no wake-up that
+    /// the child holds on that seat: a protocol violation.
+    pub(super) fn on_report(
+        &mut self,
+        report: WakeUpReport,
+    ) -> Result<WakeUpStep, WakeUpOutOfTurn> {
+        let (key, dispatch, frame) = report.names();
+        let at = self
+            .wake_ups
+            .iter()
+            .position(|wake_up| wake_up.key == key && Some(wake_up.dispatch) == dispatch);
+        let Some(at) = at else {
+            return Err(WakeUpOutOfTurn {
+                frame,
+                workflow_run_id: key.workflow_run_id,
+                claim_generation: key.claim_generation,
+                dispatch,
+            });
+        };
+        match report {
+            WakeUpReport::Ended(ended) => {
+                let step = WakeUpStep::Ended {
+                    rss: ended.rss,
+                    child: ended.child,
+                };
+                self.wake_ups
+                    .swap_remove(at)
+                    .finish(WakeUpEnd::Ended(ended));
+                Ok(step)
+            }
+            WakeUpReport::EndNotWritten(not_written) => {
+                self.wake_ups
+                    .swap_remove(at)
+                    .finish(WakeUpEnd::EndNotWritten(not_written));
+                Ok(WakeUpStep::Ended {
+                    rss: RssReading::Unreadable,
+                    child: ChildAfterFrame::ServesOn,
+                })
+            }
+            WakeUpReport::Stuck(_) => {
+                self.wake_ups[at].on_seat = OnSeat::Stuck;
+                Ok(WakeUpStep::Stuck {
+                    workflow_run_id: key.workflow_run_id,
+                })
+            }
+        }
+    }
+
+    /// Marks stuck each running wake-up whose report bound passed at
+    /// `now`, and gives their runs.
+    pub(super) fn note_bounds(&mut self, now: Instant) -> Vec<Uuid> {
+        self.wake_ups
+            .iter_mut()
+            .filter(|wake_up| wake_up.on_seat == OnSeat::Running && wake_up.report_by <= now)
+            .map(|wake_up| {
+                wake_up.on_seat = OnSeat::Stuck;
+                wake_up.key.workflow_run_id
+            })
+            .collect()
+    }
+
+    /// Sends, to the child of `channel`, the linger signal that waits for
+    /// each held wake-up.
+    ///
+    /// Errors: [`SendFailure`] of the first frame that failed; the slot
+    /// handles it as for a run frame.
+    pub(super) async fn forward_signals(
+        &self,
+        channel: &mut ChildChannel,
+    ) -> Result<(), SendFailure> {
+        for wake_up in &self.wake_ups {
+            let Some(held) = &wake_up.held else {
+                continue;
+            };
+            if let Some(signal) = held.take_signal() {
+                channel.send(&linger_frame(wake_up.key, signal)).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Sends `cancel_wake_up` for the worker's stop once to each running
+    /// wake-up of the child of `channel`.
+    ///
+    /// Errors: [`SendFailure`] of the first frame that failed.
+    pub(super) async fn cancel_at_stop(
+        &mut self,
+        channel: &mut ChildChannel,
+    ) -> Result<(), SendFailure> {
+        if self.stop_sent {
+            return Ok(());
+        }
+        self.stop_sent = true;
+        for wake_up in &self.wake_ups {
+            let cancel = ParentFrame::CancelWakeUp {
+                workflow_run_id: wake_up.key.workflow_run_id,
+                claim_generation: wake_up.key.claim_generation,
+                cause: WakeUpCancelCause::WorkerStop,
+            };
+            channel.send(&cancel).await?;
+        }
+        Ok(())
+    }
+
+    /// At a kill of the child: the held entries end (no lease, no signal).
+    pub(super) fn end_holds(&mut self) {
+        for wake_up in &mut self.wake_ups {
+            drop(wake_up.held.take());
+        }
+    }
+
+    /// Takes every wake-up, for the end of a lost child.
+    pub(super) fn drain(&mut self) -> Vec<SeatWakeUp> {
+        std::mem::take(&mut self.wake_ups)
+    }
+}
+
+/// The worker's bound of the report of a wake-up of `frame`, from the send
+/// of its frame: its time limit, its cancel grace and
+/// [`WAKE_UP_REPORT_MARGIN`]. Pure.
+fn report_bound(frame: &WakeUpFrame) -> Duration {
+    Duration::from_millis(frame.wake_up_time_limit_ms)
+        .saturating_add(Duration::from_millis(frame.cancel_grace_ms))
+        .saturating_add(WAKE_UP_REPORT_MARGIN)
+}
+
+/// Answers each wake-up of `wake_ups` with its share of `report`, the one
+/// report of the exit of their child.
+pub(super) fn finish_with_exit(wake_ups: Vec<SeatWakeUp>, report: &Arc<ChildExitReport>) {
+    for wake_up in wake_ups {
+        let share = ChildExitReport::wake_up_share_of(report, wake_up.workflow_run_id());
+        wake_up.finish(WakeUpEnd::LostWithChild(share));
+    }
+}
+
+/// Answers each wake-up of `wake_ups`, whose child was killed and whose
+/// exit was not seen, with an unknown end: the child may still run it.
+pub(super) fn finish_unknown(wake_ups: Vec<SeatWakeUp>, pid: ProcessId) {
+    for wake_up in wake_ups {
+        wake_up.finish(WakeUpEnd::EndUnknown { pid });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::broker::registries::WorkflowForm;
+    use crate::catalog::{SeatEndCode, WorkflowRunState};
+    use crate::worker::executor::protocol::WakeUpPhase;
+    use tokio::sync::oneshot;
+
+    struct NoChild;
+
+    impl HeldChildControl for NoChild {
+        fn update_seat_lease(&self, _lease: Option<Duration>) {}
+        fn kill_for_self_stop(&self) -> bool {
+            false
+        }
+    }
+
+    fn frame(run: u128) -> WakeUpFrame {
+        WakeUpFrame {
+            workflow_run_id: Uuid::from_u128(run),
+            retention_class_id: 2,
+            workflow_version_id: 11,
+            pending_version_id: None,
+            workflow_name: "app.flows.order".to_owned(),
+            workflow_version: 1,
+            form: WorkflowForm::DurableFunction,
+            run_state: WorkflowRunState::Active,
+            wake_up_placement: 1,
+            wake_up_crash_count: 0,
+            wake_up_suspect_count: 0,
+            deadline: None,
+            end_window_ends_at: None,
+            had_older_running_defect: false,
+            worker_id: 5,
+            claim_generation: 3,
+            began_at: chrono::Utc::now(),
+            wake_up_time_limit_ms: 30_000,
+            wake_up_time_slice_ms: 10_000,
+            wake_up_linger_ms: 2_000,
+            cancel_grace_ms: 1_000,
+            wake_up_crash_limit: 3,
+            trace: crate::events::RunTrace::NoCarrier,
+        }
+    }
+
+    fn queued(run: u128, dispatch: u64) -> (QueuedSeatWakeUp, oneshot::Receiver<WakeUpEnd>) {
+        let (sender, receiver) = oneshot::channel();
+        let queued = QueuedSeatWakeUp {
+            dispatch: DispatchNumber::new(dispatch).expect("a dispatch number"),
+            frame: frame(run),
+            answer: WakeUpAnswer::new(sender),
+        };
+        (queued, receiver)
+    }
+
+    fn seat() -> HeldSeat {
+        HeldSeat {
+            budget: ExecutionClass::SharedAsync,
+            child: Arc::new(NoChild),
+            pid: ProcessId::new(42).expect("a pid"),
+        }
+    }
+
+    fn stuck_work() -> crate::worker::executor::protocol::StuckWork {
+        let name = crate::worker::executor::protocol::LeftoverName::cut("wake_up_body");
+        crate::worker::executor::protocol::StuckWork::new(1, 0, vec![name]).expect("stuck work")
+    }
+
+    /// A held wake-up takes a seat and is in the registry; its end frame on
+    /// its dispatch frees the seat and answers it; a stuck report keeps the
+    /// seat; a frame of another dispatch is out of turn.
+    #[tokio::test]
+    async fn a_wake_up_on_a_seat_ends_by_its_own_frame_only() {
+        let live = LiveWakeUps::new();
+        let mut wake_ups = SeatWakeUps::new();
+        let (first, first_end) = queued(7, 4);
+        let sent = wake_ups.hold(&live, seat(), first);
+        assert!(matches!(sent, Ok(ParentFrame::SharedRunWakeUp { .. })));
+        let (second, _second_end) = queued(8, 5);
+        assert!(wake_ups.hold(&live, seat(), second).is_ok());
+        assert_eq!((wake_ups.count(), live.len()), (2, 2));
+        let wrong = WakeUpReport::Stuck(WakeUpStuckFrame {
+            dispatch: DispatchNumber::new(5),
+            workflow_run_id: Uuid::from_u128(7),
+            claim_generation: 3,
+            phase: WakeUpPhase::ReplayOrUserCode,
+            work: stuck_work(),
+        });
+        assert!(wake_ups.on_report(wrong).is_err());
+        let stuck = WakeUpReport::Stuck(WakeUpStuckFrame {
+            dispatch: DispatchNumber::new(5),
+            workflow_run_id: Uuid::from_u128(8),
+            claim_generation: 3,
+            phase: WakeUpPhase::ReplayOrUserCode,
+            work: stuck_work(),
+        });
+        assert_eq!(
+            wake_ups.on_report(stuck),
+            Ok(WakeUpStep::Stuck {
+                workflow_run_id: Uuid::from_u128(8)
+            })
+        );
+        assert_eq!(wake_ups.stuck_count(), 1);
+        let ended = WakeUpEndedFrame {
+            dispatch: DispatchNumber::new(4),
+            workflow_run_id: Uuid::from_u128(7),
+            claim_generation: 3,
+            ended_how: SeatEndCode::Suspended.to_db_code(),
+            steps_recorded: 1,
+            phase_at_end: WakeUpPhase::FinalCommit,
+            body_dropped_before_commit: true,
+            rss: RssReading::Unreadable,
+            child: ChildAfterFrame::ServesOn,
+        };
+        assert!(matches!(
+            wake_ups.on_report(WakeUpReport::Ended(ended)),
+            Ok(WakeUpStep::Ended { .. })
+        ));
+        assert!(matches!(first_end.await, Ok(WakeUpEnd::Ended(_))));
+        assert_eq!((wake_ups.count(), live.len()), (1, 1));
+        assert!(wake_ups.all_stuck());
+    }
+
+    /// A running wake-up whose report bound passed is stuck; one whose
+    /// bound is ahead is not.
+    #[test]
+    fn a_wake_up_past_its_report_bound_is_stuck() {
+        let live = LiveWakeUps::new();
+        let mut wake_ups = SeatWakeUps::new();
+        let (first, _end) = queued(7, 4);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("a runtime");
+        runtime.block_on(async {
+            assert!(wake_ups.hold(&live, seat(), first).is_ok());
+            let now = Instant::now();
+            assert!(wake_ups.note_bounds(now).is_empty());
+            let bound = wake_ups.next_bound().expect("a running wake-up");
+            assert_eq!(wake_ups.note_bounds(bound), vec![Uuid::from_u128(7)]);
+            assert_eq!(wake_ups.next_bound(), None);
+        });
+    }
+}

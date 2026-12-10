@@ -20,7 +20,10 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 use super::claimed::{execution_of, QueueNames};
-use super::notices::{served_route_ids, subscribe_worker_notices, ServingNotices, WorkerNotices};
+use super::notices::{
+    served_route_ids, served_wake_up_route_ids, subscribe_worker_notices, ServingNotices,
+    WorkerNotices,
+};
 use super::services::{
     start_app_outbox_relays, RelayStart, RouterStart, SchedulerPlan, SchedulerRun, StopNoticeRouter,
 };
@@ -627,7 +630,7 @@ pub(crate) struct BootedWorker {
 /// How the boot ended, when no step refused.
 pub(super) enum Booted {
     Serving(Box<BootedWorker>),
-    StoppedDuringBoot(StoppedDuringBoot),
+    StoppedDuringBoot(Box<StoppedDuringBoot>),
 }
 
 /// Runs the boot steps of `start`: the plan, the memory fit log, the
@@ -654,9 +657,9 @@ pub(super) async fn boot_worker(
     let connection = match connected {
         DatabaseStart::Connected(connection) => connection,
         DatabaseStart::StoppedDuringWait { last } => {
-            return Ok(Booted::StoppedDuringBoot(
+            return Ok(Booted::StoppedDuringBoot(Box::new(
                 StoppedDuringBoot::DatabaseStart { last },
-            ));
+            )));
         }
     };
     match boot_connected(&start, &plan, &connection, stop).await {
@@ -674,8 +677,8 @@ pub(super) async fn boot_worker(
                 serving,
             };
             let stopped = super::serve::stop_worker(booted).await;
-            Ok(Booted::StoppedDuringBoot(StoppedDuringBoot::Children(
-                stopped,
+            Ok(Booted::StoppedDuringBoot(Box::new(
+                StoppedDuringBoot::Children(stopped),
             )))
         }
         Err(refused) => {
@@ -825,7 +828,10 @@ async fn start_relays_and_notices(
     .await
     .map_err(WorkerStartRefused::AppOutboxRelays)?;
     log_boot_step(BootStep::Notices);
-    match subscribe_worker_notices(context.listener, &served_route_ids(setup)).await {
+    let wake_up_routes = served_wake_up_route_ids(setup);
+    match subscribe_worker_notices(context.listener, &served_route_ids(setup), &wake_up_routes)
+        .await
+    {
         Ok(notices) => Ok((relays, notices)),
         Err(refused) => {
             relays.close();

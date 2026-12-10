@@ -2,10 +2,11 @@
 //!
 //! - The claim loop: before each claim turn it reads the claim gate (the
 //!   liveness gate and the held ends) and the free capacity of the pools.
-//!   It claims and begins the due wake-ups of the routes that the isolated
-//!   budget serves, strictly into its free seats, and dispatches each begun
-//!   wake-up to an isolated child at once ([`dispatch_wake_up`]); the pool
-//!   counts it against its free seats. Then it claims tasks into the free
+//!   For each budget it claims and begins the due wake-ups of the routes
+//!   that the budget serves, strictly into its free seats, and dispatches
+//!   each begun wake-up to the pool of the budget at once
+//!   ([`dispatch_wake_up`]); the pool counts it against its free seats.
+//!   Then it claims tasks into the free
 //!   seats that are left; each begun attempt goes to the pool of its
 //!   class with a watched placement, and its end is written by the outcome
 //!   writer of the slots on the coordinator's end batcher. With no work it
@@ -50,9 +51,12 @@ use super::child_exits::{settle_exit_share, Dispatched, DispatchedAttempt};
 use super::claimed::{child_run_of, ChildRun, QueueNames};
 use super::notices::{relay_held_commands_at_notices, HeldCommandRelayEnd, ServingNotices};
 use super::services::{run_relays, AppOutboxRelaysEnd};
-use super::wake_ups::{dispatch_wake_up, UnhostedWakeUps, WakeUpService, WakeUpServiceParts};
+use super::wake_ups::{
+    dispatch_wake_up, UnhostedWakeUps, WakeUpDispatch, WakeUpService, WakeUpServiceParts,
+};
 use super::workflows::modes_of_budget;
 use super::WorkerStopped;
+use crate::worker::cancel_router::LiveWakeUps;
 use crate::worker::children::{attempt_end, WorkerChildren};
 use crate::worker::config::{CLAIM_POLL_INTERVAL, DOORBELLS_TAKEN_PER_WAKE};
 use crate::worker::doorbells::{ClaimWake, ClaimWakes};
@@ -62,6 +66,7 @@ use crate::worker::executor::slots::{
     OutcomeWriter, PlacementReceipt, Settlement, Submitted,
 };
 use crate::worker::held_ends::{ClaimGate, HeldEnds};
+use crate::worker::linger_wakes::{route_linger_wakes, LingerWakeEnd};
 use crate::worker::worker::{DispatchableAttempt, WorkerClaimTurn, WorkerCoordinator};
 
 /// What the serve loops share.
@@ -75,7 +80,7 @@ struct Serving<'a> {
     /// The attempts that the worker claims ahead of its free seats (the
     /// profile's claim-ahead option); they wait in the pools.
     claim_ahead: u32,
-    /// The dispatch of the begun wake-ups to the isolated children.
+    /// The dispatch of the begun wake-ups to the children.
     wake_ups: &'a WakeUpService,
     /// The task of each dispatched attempt and wake-up, until its end was
     /// written.
@@ -86,12 +91,15 @@ struct Serving<'a> {
     /// Notified when the end of an attempt came back from its pool: a seat
     /// may be free.
     freed: &'a Arc<Notify>,
+    /// The wake-ups that the children hold, by the budget of their seat.
+    live_wake_ups: &'a LiveWakeUps,
 }
 
 /// How the services beside the claim loop ended.
 struct ServicesEnd {
     app_outbox_relays: AppOutboxRelaysEnd,
     held_command_relay: HeldCommandRelayEnd,
+    linger_wakes: LingerWakeEnd,
 }
 
 /// Serves `booted` until `stop` is cancelled or an operator asks the drain
@@ -118,6 +126,7 @@ pub(super) async fn serve_until_stopped(
         let ServingNotices {
             claim_wakes,
             held_commands,
+            linger_wakes,
         } = &mut parts.notices;
         let serving = Serving {
             coordinator: &parts.coordinator,
@@ -131,6 +140,7 @@ pub(super) async fn serve_until_stopped(
             attempts: &attempts,
             dispatched: &dispatched,
             freed: &freed,
+            live_wake_ups: &booted.beats.wake_ups,
         };
         let serve_stop = stop.child_token();
         let ended = async {
@@ -140,17 +150,19 @@ pub(super) async fn serve_until_stopped(
             }
             serve_stop.cancel();
         };
-        let ((), (), (), app_outbox_relays, held_command_relay, ()) = tokio::join!(
+        let ((), (), (), app_outbox_relays, held_command_relay, (), linger_wakes) = tokio::join!(
             ended,
             claim_loop(&serving, claim_wakes, &serve_stop),
             recovery_loop(&parts.coordinator, parts.recovery_every, &serve_stop),
             run_relays(&parts.coordinator, &serve_stop),
             relay_held_commands_at_notices(&parts.coordinator, held_commands, &serve_stop),
             parts.scheduler.run_until(&serve_stop),
+            route_linger_wakes(linger_wakes, &booted.beats.wake_ups, &serve_stop),
         );
         ServicesEnd {
             app_outbox_relays,
             held_command_relay,
+            linger_wakes,
         }
     };
     stop_serving(booted, attempts, services, &wake_ups).await
@@ -197,9 +209,21 @@ async fn claim_once(serving: &Serving<'_>, stop: &CancellationToken) -> ClaimSte
             }
         },
     };
+    preempt_lingering_wake_ups(serving);
     match (begun, dispatched) {
         (0, 0) => ClaimStep::WaitForWork,
         _ => ClaimStep::ClaimAgain,
+    }
+}
+
+/// For each budget whose pool holds attempts that wait for a seat, asks the
+/// wake-ups of that budget to suspend at once if they linger: a lingering
+/// wake-up must not keep a seat that an attempt of its budget needs.
+fn preempt_lingering_wake_ups(serving: &Serving<'_>) {
+    for budget in serving.claim_plan.budgets() {
+        if serving.children.waiting_past_free_of(budget) > 0 {
+            let _signalled: usize = serving.live_wake_ups.preempt_lingering_of(budget);
+        }
     }
 }
 
@@ -231,11 +255,10 @@ pub(super) fn claim_ahead_room(claim_ahead: u32, waiting: u32) -> usize {
     usize::try_from(claim_ahead.saturating_sub(waiting)).unwrap_or(usize::MAX)
 }
 
-/// Claims and begins the due wake-ups of the routes that the isolated
-/// budget serves, strictly into its open seats (zero prefetch), and
-/// dispatches each to an isolated child. Returns how many it began. A
-/// worker with no isolated children claims none. A failed turn is logged;
-/// the next step claims again.
+/// Claims and begins, for each budget of the claim plan, the due wake-ups
+/// of the routes that the budget serves, strictly into its open seats (zero
+/// prefetch), and dispatches each to the pool of the budget. Returns how
+/// many it began.
 async fn claim_wake_ups(
     serving: &Serving<'_>,
     free: FreeCapacity,
@@ -243,9 +266,27 @@ async fn claim_wake_ups(
 ) -> usize {
     let dispatch = match serving.wake_ups {
         WakeUpService::Dispatching(dispatch) => dispatch,
-        WakeUpService::NoIsolatedChildren => return 0,
+        WakeUpService::NotServed => return 0,
     };
-    let budget = ExecutionClass::Isolated;
+    let mut begun = 0_usize;
+    for budget in serving.claim_plan.budgets() {
+        begun =
+            begun.saturating_add(claim_wake_ups_of(serving, dispatch, budget, free, stop).await);
+    }
+    begun
+}
+
+/// Claims and begins the due wake-ups of the routes that `budget` serves,
+/// strictly into its open seats, and dispatches each to the pool of the
+/// budget. Returns how many it began. A failed turn is logged; the next
+/// step claims again.
+async fn claim_wake_ups_of(
+    serving: &Serving<'_>,
+    dispatch: &WakeUpDispatch,
+    budget: ExecutionClass,
+    free: FreeCapacity,
+    stop: &CancellationToken,
+) -> usize {
     let open = open_seats(free, budget);
     if open == 0 {
         return 0;
@@ -271,7 +312,7 @@ async fn claim_wake_ups(
             true => ChildOfRun::FreshChild,
             false => ChildOfRun::AnyChild,
         };
-        dispatch_wake_up(dispatch, dispatchable.wake_up, child);
+        dispatch_wake_up(dispatch, budget, dispatchable.wake_up, child);
     }
     begun
 }
@@ -495,6 +536,7 @@ async fn stop_serving(
         wake_ups,
         app_outbox_relays: services.app_outbox_relays,
         held_command_relay: services.held_command_relay,
+        linger_wakes: services.linger_wakes,
         stop_routes,
         children,
         end_path,
@@ -509,12 +551,13 @@ pub(super) async fn stop_worker(booted: BootedWorker) -> WorkerStopped {
     let services = ServicesEnd {
         app_outbox_relays: AppOutboxRelaysEnd::NotRun,
         held_command_relay: HeldCommandRelayEnd::NotRun,
+        linger_wakes: LingerWakeEnd::NotRun,
     };
     stop_serving(
         booted,
         TaskTracker::new(),
         services,
-        &WakeUpService::NoIsolatedChildren,
+        &WakeUpService::NotServed,
     )
     .await
 }

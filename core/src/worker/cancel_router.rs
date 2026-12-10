@@ -28,6 +28,7 @@ use crate::db::{CorePool, PayloadEvent, PayloadSubscription};
 use crate::worker::executor::protocol::{
     BoundedText, CancelRunCause, ProcessId, RunLease, RunLeaseMs,
 };
+use crate::worker::executor::slots::ExecutionClass;
 use crate::worker::runner_beats::{ChildKillHook, ChildKillOutcome, LeaseSink, SelfStopReason};
 
 #[cfg(test)]
@@ -880,15 +881,31 @@ impl WakeUpFenceKey {
     }
 }
 
-/// Control signal routed from the worker parent to a held wake-up seat.
+/// Linger signal routed from the worker parent to a held wake-up seat. The
+/// stop of a running wake-up is not a signal: the worker's stop is sent by
+/// the slot itself, and a command reaches the wake-up at its next record
+/// call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WakeUpSignal {
-    /// New inbox/change work arrived while the wake-up is lingering.
+    /// New inbox work (an awaited end, a signal, a command) arrived for the
+    /// run: a lingering wake-up runs on in the same wake-up.
     LingerWake,
-    /// Preempt linger immediately so another due wake-up can use this seat.
+    /// An attempt of the same budget waits on this worker for a seat: a
+    /// lingering wake-up suspends at once.
     SuspendLingerNow,
-    /// Stop the wake-up immediately for `cause`.
-    Cancel(StopCause),
+}
+
+impl WakeUpSignal {
+    /// The signal that waits after `signal` came to a held wake-up whose
+    /// pending signal is `pending`: a suspend-now outranks a wake. Pure.
+    const fn merged(pending: Option<Self>, signal: Self) -> Self {
+        match (pending, signal) {
+            (Some(Self::SuspendLingerNow), _) | (_, Self::SuspendLingerNow) => {
+                Self::SuspendLingerNow
+            }
+            (None | Some(Self::LingerWake), Self::LingerWake) => Self::LingerWake,
+        }
+    }
 }
 
 /// Result of calling [`LiveWakeUps::route_signal`].
@@ -899,6 +916,8 @@ pub enum WakeUpSignalRouting {
 }
 
 struct WakeUpEntry {
+    /// The budget of the seat that holds the wake-up.
+    budget: ExecutionClass,
     bell: CancelBell,
     pending_signal: Option<WakeUpSignal>,
     child: Option<Arc<dyn HeldChildControl>>,
@@ -939,10 +958,12 @@ impl LiveWakeUps {
         Self::default()
     }
 
-    /// Registers `key` as held on a child wake-up seat, returning an RAII
-    /// [`HeldWakeUp`] guard that unregisters on drop.
+    /// Registers `key` as held on a child wake-up seat of the budget
+    /// `budget`, returning an RAII [`HeldWakeUp`] guard that unregisters on
+    /// drop.
     pub fn hold(
         &self,
+        budget: ExecutionClass,
         key: WakeUpFenceKey,
         bell: CancelBell,
         child: Option<Arc<dyn HeldChildControl>>,
@@ -957,6 +978,7 @@ impl LiveWakeUps {
         guard.entries.insert(
             key,
             WakeUpEntry {
+                budget,
                 bell,
                 pending_signal: None,
                 child,
@@ -968,57 +990,90 @@ impl LiveWakeUps {
         })
     }
 
-    /// Routes a [`WakeUpSignal`] to the held wake-up matching `key`.
-    ///
-    /// A `Cancel` signal always supersedes a pending linger signal.
+    /// Routes a [`WakeUpSignal`] to the held wake-up matching `key`. A
+    /// pending suspend-now is never downgraded to a wake.
+    #[cfg(test)]
     pub fn route_signal(&self, key: WakeUpFenceKey, signal: WakeUpSignal) -> WakeUpSignalRouting {
-        let bell_to_wake = {
-            let mut guard = self
-                .inner
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let Some(entry) = guard.entries.get_mut(&key) else {
-                return WakeUpSignalRouting::NotHeld;
-            };
-            match (entry.pending_signal, signal) {
-                (
-                    Some(WakeUpSignal::Cancel(_)),
-                    WakeUpSignal::LingerWake | WakeUpSignal::SuspendLingerNow,
-                ) => {
-                    // Cancel already pending; do not downgrade it.
-                }
-                _ => {
-                    entry.pending_signal = Some(signal);
-                }
-            }
-            entry.bell.clone()
-        };
-        bell_to_wake.notify();
-        WakeUpSignalRouting::Routed
+        self.signal_where(|_, held| held == key, signal)
     }
 
-    /// Broadcasts `SuspendLingerNow` to every currently held wake-up so waiting
-    /// work preempts any lingering seats promptly.
-    pub fn preempt_all_lingering(&self) -> usize {
-        let bells: Vec<CancelBell> = {
-            let mut guard = self
-                .inner
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let mut out = Vec::new();
-            for entry in guard.entries.values_mut() {
-                if !matches!(entry.pending_signal, Some(WakeUpSignal::Cancel(_))) {
-                    entry.pending_signal = Some(WakeUpSignal::SuspendLingerNow);
-                    out.push(entry.bell.clone());
+    /// Routes a linger wake to the held wake-up of `workflow_run_id`, at
+    /// whatever generation this worker holds it: the notice of an armed
+    /// claimed entry names the run only, and a worker holds at most one
+    /// wake-up of a run.
+    pub fn wake_run(&self, workflow_run_id: Uuid) -> WakeUpSignalRouting {
+        self.signal_where(
+            |_, held| held.workflow_run_id == workflow_run_id,
+            WakeUpSignal::LingerWake,
+        )
+    }
+
+    /// Routes a linger wake to every held wake-up: notices may have been
+    /// lost (a reconnect of the listener, an overflow of its queue), so each
+    /// lingering wake-up reads its inbox again. Returns how many it woke.
+    pub fn wake_all(&self) -> usize {
+        self.signal_all(|_| true, WakeUpSignal::LingerWake)
+    }
+
+    /// Routes `SuspendLingerNow` to every held wake-up of the budget
+    /// `budget`: an attempt of that budget waits on this worker for a seat,
+    /// so a lingering wake-up suspends at once and frees its seat, and a
+    /// running one does not linger at its next suspend. Returns how many it
+    /// signalled.
+    pub fn preempt_lingering_of(&self, budget: ExecutionClass) -> usize {
+        self.signal_all(|held| held == budget, WakeUpSignal::SuspendLingerNow)
+    }
+
+    /// Routes `signal` to the held wake-ups whose budget and key `matches`;
+    /// returns whether any was held.
+    fn signal_where(
+        &self,
+        matches: impl Fn(ExecutionClass, WakeUpFenceKey) -> bool,
+        signal: WakeUpSignal,
+    ) -> WakeUpSignalRouting {
+        let bells = self.pend(matches, signal);
+        match bells.is_empty() {
+            true => WakeUpSignalRouting::NotHeld,
+            false => {
+                for bell in bells {
+                    bell.notify();
                 }
+                WakeUpSignalRouting::Routed
             }
-            out
-        };
+        }
+    }
+
+    /// Routes `signal` to every held wake-up whose budget `matches`;
+    /// returns how many.
+    fn signal_all(&self, matches: impl Fn(ExecutionClass) -> bool, signal: WakeUpSignal) -> usize {
+        let bells = self.pend(|budget, _| matches(budget), signal);
         let count = bells.len();
         for bell in bells {
             bell.notify();
         }
         count
+    }
+
+    /// Merges `signal` into the pending signal of each held wake-up whose
+    /// budget and key `matches`, and gives their bells.
+    fn pend(
+        &self,
+        matches: impl Fn(ExecutionClass, WakeUpFenceKey) -> bool,
+        signal: WakeUpSignal,
+    ) -> Vec<CancelBell> {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard
+            .entries
+            .iter_mut()
+            .filter(|(key, entry)| matches(entry.budget, **key))
+            .map(|(_, entry)| {
+                entry.pending_signal = Some(WakeUpSignal::merged(entry.pending_signal, signal));
+                entry.bell.clone()
+            })
+            .collect()
     }
 
     /// Returns the set of `(workflow_run_id, claim_generation)` currently hosted

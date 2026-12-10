@@ -39,7 +39,7 @@ use uuid::Uuid;
 use super::booting::lost_after_kill;
 use super::child_exit::{exit_facts_of, trigger_of_loss, ChildExitReport, WakeUpSlotOccupant};
 use super::defects::{CatchPanic, SlotDefect, TasksFinished};
-use super::dispatch::NotRunCause;
+use super::dispatch::{ExecutionClass, NotRunCause};
 use super::isolated::AfterRun;
 use super::pool::{PoolShared, QueuedWakeUp, SlotHeldChild};
 use super::replacement::reason_of_loss;
@@ -47,7 +47,9 @@ use super::seat_runs::SHARED_BACKSTOP_MARGIN;
 use super::wake_up_end::{WakeUpAnswer, WakeUpEnd};
 use crate::broker::registries::ExecutionMode;
 use crate::telemetry::labels::ReplaceReason;
-use crate::worker::cancel_router::{CancelBell, HeldWakeUp, RegistryClosed, WakeUpFenceKey};
+use crate::worker::cancel_router::{
+    CancelBell, HeldWakeUp, RegistryClosed, WakeUpFenceKey, WakeUpSignal,
+};
 use crate::worker::executor::child_host::CHILD_POOL_CHECKOUT_WAIT_SECONDS;
 use crate::worker::executor::protocol::{
     ChildAfterFrame, ChildFrame, ParentFrame, ProcessId, RssReading, WakeUpCancelCause,
@@ -183,26 +185,28 @@ async fn run_wake_up(
 ) -> AfterRun {
     let key = WakeUpFenceKey::new(frame.workflow_run_id, frame.claim_generation);
     let control = SlotHeldChild::of(channel, &shared.spawner);
-    let held = match shared
-        .wake_ups
-        .hold(key, CancelBell::default(), Some(control))
-    {
-        Ok(held) => held,
-        Err(RegistryClosed) => {
-            tracing::error!(
-                workflow_run_id = %key.workflow_run_id,
-                pid = channel.pid().get(),
-                "the runner heartbeats failed closed; the wake-up is not sent",
-            );
-            answer.send(WakeUpEnd::NotDispatched(
-                NotRunCause::RunnerBeatsFailedClosed,
-            ));
-            return AfterRun::ChildGone {
-                finished: TasksFinished::NoTask,
-                reason: ReplaceReason::KilledByParent,
-            };
-        }
-    };
+    let bell = CancelBell::default();
+    let held =
+        match shared
+            .wake_ups
+            .hold(ExecutionClass::Isolated, key, bell.clone(), Some(control))
+        {
+            Ok(held) => held,
+            Err(RegistryClosed) => {
+                tracing::error!(
+                    workflow_run_id = %key.workflow_run_id,
+                    pid = channel.pid().get(),
+                    "the runner heartbeats failed closed; the wake-up is not sent",
+                );
+                answer.send(WakeUpEnd::NotDispatched(
+                    NotRunCause::RunnerBeatsFailedClosed,
+                ));
+                return AfterRun::ChildGone {
+                    finished: TasksFinished::NoTask,
+                    reason: ReplaceReason::KilledByParent,
+                };
+            }
+        };
     answer.child_took_it(channel.pid());
     let until = Instant::now() + report_bound(&frame);
     let sent = channel
@@ -214,7 +218,11 @@ async fn run_wake_up(
     if let Err(failure) = sent {
         return after_unsent(channel, failure, answer).await;
     }
-    let wait = wait_for_end(shared, channel, key, until).await;
+    let signals = HeldSignals {
+        held: &held,
+        bell: &bell,
+    };
+    let wait = wait_for_end(shared, channel, &signals, until).await;
     let after = end_of(channel, key, wait, answer).await;
     drop::<HeldWakeUp>(held);
     after
@@ -273,15 +281,23 @@ enum WakeUpWait {
     DrainDeadline,
 }
 
-/// Waits for the report of the wake-up `key` until `until`, the drain
+/// The held wake-up of a slot and the bell of its linger signals.
+pub(super) struct HeldSignals<'a> {
+    pub(super) held: &'a HeldWakeUp,
+    pub(super) bell: &'a CancelBell,
+}
+
+/// Waits for the report of the held wake-up until `until`, the drain
 /// deadline, or a loss of the child. At the stop of the pools it sends
-/// `cancel_wake_up` once and waits on.
+/// `cancel_wake_up` once and waits on; each linger signal that the worker
+/// routes to the wake-up goes to the child as its frame.
 async fn wait_for_end(
     shared: &PoolShared,
     channel: &mut ChildChannel,
-    key: WakeUpFenceKey,
+    signals: &HeldSignals<'_>,
     until: Instant,
 ) -> WakeUpWait {
+    let key = signals.held.key();
     let mut cancel_sent = false;
     loop {
         let bound = Some(until.saturating_duration_since(Instant::now()));
@@ -297,6 +313,10 @@ async fn wait_for_end(
             () = stopping => {
                 cancel_sent = true;
                 send_cancel(channel, key).await;
+                continue;
+            }
+            () = signals.bell.rung() => {
+                send_linger_signal(channel, signals.held).await;
                 continue;
             }
         };
@@ -323,6 +343,40 @@ async fn send_cancel(channel: &mut ChildChannel, key: WakeUpFenceKey) {
             "the cancel of the wake-up at the worker's stop could not be sent ({failure}); the \
              drain deadline ends its child"
         );
+    }
+}
+
+/// Sends the linger signal that waits for the held wake-up, if any, as its
+/// frame. A send that fails is logged: a lost wake costs at most the linger
+/// time, and a lost suspend-now ends at the linger time.
+pub(super) async fn send_linger_signal(channel: &mut ChildChannel, held: &HeldWakeUp) {
+    let Some(signal) = held.take_signal() else {
+        return;
+    };
+    let key = held.key();
+    let frame = linger_frame(key, signal);
+    if let Err(failure) = channel.send(&frame).await {
+        tracing::warn!(
+            workflow_run_id = %key.workflow_run_id,
+            %failure,
+            "the linger signal {signal:?} of the wake-up could not be sent ({failure})"
+        );
+    }
+}
+
+/// The frame of the linger signal `signal` to the wake-up `key`. The run
+/// and its generation name the wake-up in any child, isolated or shared.
+/// Pure.
+pub(super) fn linger_frame(key: WakeUpFenceKey, signal: WakeUpSignal) -> ParentFrame {
+    match signal {
+        WakeUpSignal::LingerWake => ParentFrame::WakeUpLingerWake {
+            workflow_run_id: key.workflow_run_id,
+            claim_generation: key.claim_generation,
+        },
+        WakeUpSignal::SuspendLingerNow => ParentFrame::SuspendLingerNow {
+            workflow_run_id: key.workflow_run_id,
+            claim_generation: key.claim_generation,
+        },
     }
 }
 

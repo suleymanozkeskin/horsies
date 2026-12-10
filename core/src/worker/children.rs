@@ -52,9 +52,11 @@ use crate::worker::executor::protocol::{
     AsyncSeats, ChildDatabaseInit, ChildKind, ChildLogLevel, ChildPool, ChildProgram,
     DatabaseStepConnections, ExecutorThreads, InitFrame, IsolatedChild, MaxDrainTimeMs,
     PoolMaxSize, PoolMinSize, SharedAsyncChild, SharedThreadChild, StartHookLimit,
-    StoredValueLimitBytes, TaskSendPool, ThreadSeats,
+    StoredValueLimitBytes, TaskSendPool, ThreadSeats, WakeUpFrame,
 };
 use crate::worker::executor::slots::pool::IsolatedWakeUpSeats;
+use crate::worker::executor::slots::shared::SharedWakeUpSeats;
+use crate::worker::executor::slots::SubmittedWakeUp;
 use crate::worker::executor::slots::{
     dispatch_route, start_children, AttemptEnd, BaselineLimits, ChildLayout, ChildOfRun, ChildRss,
     ChildrenStart, ChildrenStartFailed, Claimed, DispatchRoute, DownState, ExecutionClass,
@@ -578,14 +580,46 @@ pub struct ChildrenStopped {
     pub report: PoolStopReport,
 }
 
-/// The seats of a worker that run its wake-ups.
+/// The seats of a worker that run its wake-ups: the pool of each kind of
+/// child that the profile has. A wake-up goes to the pool of the budget
+/// that claimed it, or to a fresh isolated child.
 #[derive(Clone)]
-pub enum WakeUpSeats {
-    /// The isolated children run the wake-ups.
-    IsolatedChildren(IsolatedWakeUpSeats),
-    /// The worker has no isolated children: it claims no wake-up (the shared
-    /// seats run task attempts only).
-    NoIsolatedChildren,
+pub struct WakeUpSeats {
+    isolated: Option<IsolatedWakeUpSeats>,
+    shared_async: Option<SharedWakeUpSeats>,
+    shared_thread: Option<SharedWakeUpSeats>,
+}
+
+impl WakeUpSeats {
+    /// Queues the begun wake-up `frame` that the budget `budget` claimed:
+    /// on a fresh isolated child when `child` asks for one, else on a seat
+    /// of the pool of the budget. Its end comes on the receiver of
+    /// [`SubmittedWakeUp::Queued`], exactly once. A pool that the profile
+    /// does not have takes none: `NotDispatched(NoChildOfItsKind)`.
+    pub fn submit(
+        &self,
+        budget: ExecutionClass,
+        frame: WakeUpFrame,
+        child: ChildOfRun,
+    ) -> SubmittedWakeUp {
+        let not_served = SubmittedWakeUp::NotDispatched(NotRunCause::NoChildOfItsKind);
+        match (child, budget) {
+            (ChildOfRun::FreshChild, _) | (ChildOfRun::AnyChild, ExecutionClass::Isolated) => {
+                match &self.isolated {
+                    Some(seats) => seats.submit(frame, child),
+                    None => not_served,
+                }
+            }
+            (ChildOfRun::AnyChild, ExecutionClass::SharedAsync) => match &self.shared_async {
+                Some(seats) => seats.submit(frame),
+                None => not_served,
+            },
+            (ChildOfRun::AnyChild, ExecutionClass::SharedThread) => match &self.shared_thread {
+                Some(seats) => seats.submit(frame),
+                None => not_served,
+            },
+        }
+    }
 }
 
 /// The pools of a worker on one board, and the registry of the dispatches
@@ -627,10 +661,22 @@ impl WorkerChildren {
             )
         });
         let shared_async = shared_async_pool_config(profile, launch, facts).map(|config| {
-            SharedPool::start(config, Arc::clone(&board), spawner.clone(), live.clone())
+            SharedPool::start_with_wake_ups(
+                config,
+                Arc::clone(&board),
+                spawner.clone(),
+                live.clone(),
+                wake_ups.clone(),
+            )
         });
         let shared_thread = shared_thread_pool_config(profile, launch, facts).map(|config| {
-            SharedPool::start(config, Arc::clone(&board), spawner.clone(), live.clone())
+            SharedPool::start_with_wake_ups(
+                config,
+                Arc::clone(&board),
+                spawner.clone(),
+                live.clone(),
+                wake_ups.clone(),
+            )
         });
         Self {
             view: ChildrenView {
@@ -701,6 +747,25 @@ impl WorkerChildren {
             .map(SharedPool::waiting_past_free_seats)
             .fold(0_u32, u32::saturating_add);
         isolated.saturating_add(shared)
+    }
+
+    /// The occupants that wait in the pool of `budget` with no free seat
+    /// for them; 0 for a budget with no pool.
+    pub fn waiting_past_free_of(&self, budget: ExecutionClass) -> u32 {
+        match budget {
+            ExecutionClass::Isolated => self
+                .isolated
+                .as_ref()
+                .map_or(0, IsolatedPool::waiting_past_free_slots),
+            ExecutionClass::SharedAsync => self
+                .shared_async
+                .as_ref()
+                .map_or(0, SharedPool::waiting_past_free_seats),
+            ExecutionClass::SharedThread => self
+                .shared_thread
+                .as_ref()
+                .map_or(0, SharedPool::waiting_past_free_seats),
+        }
     }
 
     /// Routes one claimed attempt (Python `_dispatch_one`) and submits it to
@@ -778,12 +843,13 @@ impl WorkerChildren {
         }
     }
 
-    /// The seats that run the wake-ups of this worker: the isolated pool
-    /// (its claim loop claims wake-ups into the isolated budget only).
+    /// The seats that run the wake-ups of this worker: every pool, each
+    /// for the wake-ups that its budget claims.
     pub fn wake_up_seats(&self) -> WakeUpSeats {
-        match &self.isolated {
-            Some(pool) => WakeUpSeats::IsolatedChildren(pool.wake_up_seats()),
-            None => WakeUpSeats::NoIsolatedChildren,
+        WakeUpSeats {
+            isolated: self.isolated.as_ref().map(IsolatedPool::wake_up_seats),
+            shared_async: self.shared_async.as_ref().map(SharedPool::wake_up_seats),
+            shared_thread: self.shared_thread.as_ref().map(SharedPool::wake_up_seats),
         }
     }
 

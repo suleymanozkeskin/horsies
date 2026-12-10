@@ -77,6 +77,7 @@ mod run;
 mod run_lease;
 mod run_work;
 mod seats;
+mod shared_wake_ups;
 mod wake_up_seat;
 mod workflows;
 
@@ -152,4 +153,4 @@ pub use run_work::{
     RunCancelState, RunHandle, RunHandleRefused, RunSignalRefused, RunSpawnRefused, TestRunCancel,
     TestRunFacts, WorkStopCause, MAX_RUN_WORK,
 };
-pub use workflows::{ChildWorkflows, DurableBody, DurableBodyFuture, DurableBodyRefused};
+pub use workflows::{ChildWorkflows, DurableBody, DurableBodyFuture, WorkflowCodeRefused};

@@ -17,6 +17,7 @@ pub mod executor;
 pub mod finalize_batch;
 pub mod from_manifest;
 pub mod held_ends;
+pub mod linger_wakes;
 pub mod liveness;
 pub mod memory_fit;
 // Deferred to observability phase

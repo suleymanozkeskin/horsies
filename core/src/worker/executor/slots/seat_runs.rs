@@ -838,6 +838,11 @@ pub enum CloseReason {
     AtDeadline {
         culprit: RunRef,
     },
+    /// The wake-up of `workflow_run_id` did not stop within its cancel
+    /// grace: it is stuck, and the child drains.
+    WakeUpStuck {
+        workflow_run_id: Uuid,
+    },
 }
 
 impl fmt::Display for CloseReason {
@@ -859,6 +864,10 @@ impl fmt::Display for CloseReason {
             Self::AtDeadline { culprit } => {
                 write!(f, "task {} closed it at its deadline", culprit.task_id)
             }
+            Self::WakeUpStuck { workflow_run_id } => write!(
+                f,
+                "the wake-up of workflow run {workflow_run_id} did not stop within its cancel grace"
+            ),
         }
     }
 }

@@ -33,8 +33,7 @@ use crate::worker::claim_pass::PreparedBegunWakeUp;
 use crate::worker::executor::protocol::{WakeUpEndNotWrittenFrame, WakeUpFrame};
 use crate::worker::executor::slots::WakeUpSettlement;
 use crate::worker::probation::{
-    classify_wake_up_child_exit, WakeUpOccupantFacts, WakeUpProbationRouting,
-    WakeUpProbationVerdict,
+    WakeUpOccupantFacts, WakeUpProbationRouting, WakeUpProbationVerdict,
 };
 use crate::workflow_engine::wake_up::{
     begin_wake_up, keep_wake_up_for_fresh_confirmation, record_wake_up_crash_or_quarantine,
@@ -66,44 +65,30 @@ enum NotWrittenEnd {
 }
 
 impl WorkerCoordinator {
-    /// [`WorkerCoordinator::settle_child_exit`] for an exit whose occupants
-    /// are wake-ups.
-    pub(super) async fn settle_wake_ups_of_exit(
+    /// Notes each wake-up verdict of an exit in the wake-up probation and
+    /// writes the end of each wake-up by its verdict; gives how each write
+    /// ended.
+    pub(super) async fn settle_wake_up_verdicts(
         &self,
         exit: &ChildExitInput<'_>,
-    ) -> ChildExitSettlement {
-        let facts: Vec<WakeUpOccupantFacts> = exit
-            .wake_ups
-            .iter()
-            .map(|wake_up| wake_up.facts.clone())
-            .collect();
-        let classification = classify_wake_up_child_exit(
-            exit.execution_mode,
-            exit.occupants_done,
-            exit.trigger,
-            &facts,
-        );
-        let incident = self.record_incident(classification.incident.as_ref()).await;
+        verdicts: &[WakeUpProbationVerdict],
+    ) -> Vec<(Uuid, WakeUpSettlement)> {
         {
             let mut probation = self
                 .wake_up_probation
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            for verdict in &classification.verdicts {
+            for verdict in verdicts {
                 probation.record_verdict(verdict);
             }
         }
-        let mut wake_up_outcomes = Vec::with_capacity(classification.verdicts.len());
-        for verdict in &classification.verdicts {
+        let mut wake_up_outcomes = Vec::with_capacity(verdicts.len());
+        for verdict in verdicts {
             let exited = exited_wake_up(exit.wake_ups, verdict.workflow_run_id);
             let settlement = self.apply_wake_up_verdict(&exited.wake_up, verdict).await;
             wake_up_outcomes.push((verdict.workflow_run_id, settlement));
         }
-        ChildExitSettlement {
-            outcomes: Vec::new(),
-            wake_up_outcomes,
-            incident,
-        }
+        wake_up_outcomes
     }
 
     /// Writes the end of `wake_up` by `verdict`. A write that fails is

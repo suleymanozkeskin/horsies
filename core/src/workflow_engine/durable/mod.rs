@@ -22,6 +22,7 @@
 pub mod database_step;
 pub mod frontier;
 pub mod inline_step;
+pub(crate) mod linger;
 pub(crate) mod observed_definitions;
 pub mod recorded_calls;
 pub mod replay;
@@ -59,7 +60,7 @@ pub(crate) use database_step::{
 pub use database_step::{
     DatabaseStepBodyError, DatabaseStepConfig, DatabaseStepOutcome, DatabaseStepRequest,
 };
-pub(crate) use frontier::{run_durable_wake_up, DurableContext, DurableRunOptions};
+pub(crate) use frontier::{run_durable_wake_up, DurableContext, DurableRunOptions, DurableTurnEnd};
 pub use frontier::{
     DurableChildRequest, DurableSleepRequest, DurableTaskRequest, DurableWakeUpReport,
 };
@@ -68,6 +69,7 @@ pub use inline_step::{
     InlineStepBodyError, InlineStepConfig, InlineStepOutcome, InlineStepRequest,
     LostInlineRecoveryReport,
 };
+pub(crate) use linger::{LingerWait, LingerWindow};
 pub use replay::{
     compute_durable_input_digest, compute_sleep_input_digest, decode_patch_decision,
     decode_recorded_id, decode_recorded_now, encode_patch_decision, encode_recorded_id,
@@ -527,10 +529,19 @@ pub enum DurableBodyResult {
 /// Top-level result produced by [`run_durable_wake_up`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DurableTurnOutcome {
+    /// The engine committed the suspend: the claim is gone.
     Suspend {
         steps_recorded: i32,
         next_due_at: Option<DateTime<Utc>>,
-        linger_eligible: bool,
+    },
+    /// The body suspended at awaited steps and the engine kept the claim:
+    /// nothing of the end is committed. The host lingers for `wait`, then
+    /// runs the engine again in the same wake-up, or commits the suspend
+    /// with `next_due_at` at the end of its linger time.
+    Lingering {
+        steps_recorded: i32,
+        next_due_at: Option<DateTime<Utc>>,
+        wait: LingerWait,
     },
     Yield {
         steps_recorded: i32,

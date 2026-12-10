@@ -38,6 +38,7 @@ pub mod seat_runs;
 pub mod shared;
 mod shared_slot;
 pub mod shared_stop;
+mod shared_wake_up;
 pub mod start;
 pub mod wake_up_end;
 

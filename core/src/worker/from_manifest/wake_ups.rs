@@ -1,13 +1,13 @@
-//! The begun wake-ups of a worker: their dispatch to a seat of the isolated
+//! The begun wake-ups of a worker: their dispatch to a seat of its
 //! children, and the settlement of each end.
 //!
 //! - The claim loop claims and begins wake-ups strictly into the free seats
-//!   of the isolated budget (zero prefetch) and dispatches each at once
+//!   of each budget (zero prefetch) and dispatches each at once
 //!   ([`dispatch_wake_up`]): the worker builds its run frame (its begin, its
 //!   workflow code, the timing of the wake-up policy) and submits it to the
-//!   isolated pool, which counts it against its free seats from then on.
-//!   The isolated children run the wake-ups of this worker; a worker with
-//!   no isolated children claims none ([`WakeUpSeats::NoIsolatedChildren`]).
+//!   pool of the budget that claimed it, which counts it against its free
+//!   seats from then on. A wake-up of a fresh confirmation goes to a fresh
+//!   isolated child.
 //! - Each dispatched wake-up has one task that settles its end: an end that
 //!   the child committed is noted in the wake-up probation; an end that the
 //!   child could not commit is written by the worker; a wake-up whose child
@@ -39,10 +39,9 @@ use crate::catalog::SeatEndCode;
 use crate::worker::children::WakeUpSeats;
 use crate::worker::claim_pass::PreparedBegunWakeUp;
 use crate::worker::executor::protocol::{WakeUpEndNotWrittenFrame, WakeUpEndedFrame};
-use crate::worker::executor::slots::pool::IsolatedWakeUpSeats;
 use crate::worker::executor::slots::{
-    wake_up_end, ChildOfRun, NotRunCause, SubmittedWakeUp, WakeUpEnd, WakeUpExitShare,
-    WakeUpSettlement,
+    wake_up_end, ChildOfRun, ExecutionClass, NotRunCause, SubmittedWakeUp, WakeUpEnd,
+    WakeUpExitShare, WakeUpSettlement,
 };
 use crate::worker::worker::{KeptWakeUpBegin, WorkerCoordinator, WorkerCoordinatorError};
 use crate::workflow_engine::wake_up::WakeUpReleaseOutcome;
@@ -67,7 +66,7 @@ pub struct UnhostedWakeUps {
 #[derive(Clone)]
 pub(super) struct WakeUpDispatch {
     pub(super) coordinator: Arc<WorkerCoordinator>,
-    pub(super) seats: IsolatedWakeUpSeats,
+    pub(super) seats: WakeUpSeats,
     pub(super) dispatched: Arc<Dispatched>,
     /// Notified when the end of a wake-up came back from its pool: a seat
     /// may be free.
@@ -79,26 +78,23 @@ pub(super) struct WakeUpDispatch {
 
 /// How a worker serves wake-ups.
 pub(super) enum WakeUpService {
-    /// Its isolated children run its wake-ups.
+    /// Its children run its wake-ups.
     Dispatching(WakeUpDispatch),
-    /// It has no isolated children: it claims no wake-up.
-    NoIsolatedChildren,
+    /// The worker stopped before it served: it claimed no wake-up.
+    NotServed,
 }
 
 impl WakeUpService {
     /// The service of a worker whose children give `seats`.
     pub(super) fn of(seats: WakeUpSeats, shared: WakeUpServiceParts) -> Self {
-        match seats {
-            WakeUpSeats::IsolatedChildren(seats) => Self::Dispatching(WakeUpDispatch {
-                coordinator: shared.coordinator,
-                seats,
-                dispatched: shared.dispatched,
-                freed: shared.freed,
-                unhosted: Arc::new(Mutex::new(UnhostedWakeUps::default())),
-                tasks: shared.tasks,
-            }),
-            WakeUpSeats::NoIsolatedChildren => Self::NoIsolatedChildren,
-        }
+        Self::Dispatching(WakeUpDispatch {
+            coordinator: shared.coordinator,
+            seats,
+            dispatched: shared.dispatched,
+            freed: shared.freed,
+            unhosted: Arc::new(Mutex::new(UnhostedWakeUps::default())),
+            tasks: shared.tasks,
+        })
     }
 
     /// The wake-ups released unhosted until now.
@@ -108,7 +104,7 @@ impl WakeUpService {
                 .unhosted
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner),
-            Self::NoIsolatedChildren => UnhostedWakeUps::default(),
+            Self::NotServed => UnhostedWakeUps::default(),
         }
     }
 }
@@ -121,16 +117,18 @@ pub(super) struct WakeUpServiceParts {
     pub(super) tasks: TaskTracker,
 }
 
-/// Dispatches the begun `wake_up` to a seat on the child `child`, and
-/// starts the task that settles its end.
+/// Dispatches the begun `wake_up` that the budget `budget` claimed to a
+/// seat of that budget on the child `child`, and starts the task that
+/// settles its end.
 pub(super) fn dispatch_wake_up(
     dispatch: &WakeUpDispatch,
+    budget: ExecutionClass,
     wake_up: PreparedBegunWakeUp,
     child: ChildOfRun,
 ) {
     let frame = dispatch.coordinator.wake_up_frame(&wake_up);
     dispatch.dispatched.wake_ups.keep(wake_up.clone());
-    let submitted = dispatch.seats.submit(frame, child);
+    let submitted = dispatch.seats.submit(budget, frame, child);
     let _task = dispatch
         .tasks
         .spawn(settle_wake_up(dispatch.clone(), wake_up, submitted));
@@ -158,7 +156,12 @@ async fn settle_wake_up(
     match after {
         AfterWakeUp::Settled => {}
         AfterWakeUp::FreshConfirmation(kept) => {
-            dispatch_wake_up(&dispatch, kept, ChildOfRun::FreshChild);
+            dispatch_wake_up(
+                &dispatch,
+                ExecutionClass::Isolated,
+                kept,
+                ChildOfRun::FreshChild,
+            );
         }
     }
 }

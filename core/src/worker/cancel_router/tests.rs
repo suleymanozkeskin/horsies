@@ -8,6 +8,7 @@ use uuid::Uuid;
 
 use super::*;
 use crate::broker::claims::StopRequestFacts;
+use crate::worker::executor::slots::ExecutionClass;
 
 #[test]
 fn parse_cancel_notice_accepts_two_and_three_field_forms_and_rejects_bad_payloads() {
@@ -214,6 +215,7 @@ fn live_wake_ups_routes_signals_forwards_leases_and_tracks_held_keys() {
     let key = WakeUpFenceKey::new(Uuid::from_u128(42), 7);
     let held = live
         .hold(
+            ExecutionClass::Isolated,
             key,
             CancelBell::default(),
             Some(Arc::clone(&ctrl) as Arc<dyn HeldChildControl>),
@@ -223,28 +225,38 @@ fn live_wake_ups_routes_signals_forwards_leases_and_tracks_held_keys() {
     assert_eq!(live.len(), 1);
     assert!(live.held_keys().contains(&(key.workflow_run_id, 7)));
 
-    // Linger wake -> SuspendLingerNow -> Cancel (Cancel cannot be downgraded).
+    // Linger wake -> SuspendLingerNow (a wake cannot downgrade it); the
+    // wake of a run reaches its held wake-up at any generation.
     assert_eq!(
         live.route_signal(key, WakeUpSignal::LingerWake),
         WakeUpSignalRouting::Routed
     );
     assert_eq!(held.take_signal(), Some(WakeUpSignal::LingerWake));
 
-    assert_eq!(live.preempt_all_lingering(), 1);
-    assert_eq!(held.take_signal(), Some(WakeUpSignal::SuspendLingerNow));
-
+    assert_eq!(live.preempt_lingering_of(ExecutionClass::SharedAsync), 0);
     assert_eq!(
-        live.route_signal(key, WakeUpSignal::Cancel(StopCause::WorkflowEnding)),
-        WakeUpSignalRouting::Routed
+        held.take_signal(),
+        None,
+        "another budget's wake-up is not preempted"
     );
+    assert_eq!(live.preempt_lingering_of(ExecutionClass::Isolated), 1);
     assert_eq!(
         live.route_signal(key, WakeUpSignal::LingerWake),
         WakeUpSignalRouting::Routed
     );
+    assert_eq!(held.take_signal(), Some(WakeUpSignal::SuspendLingerNow));
+
     assert_eq!(
-        held.take_signal(),
-        Some(WakeUpSignal::Cancel(StopCause::WorkflowEnding))
+        live.wake_run(key.workflow_run_id),
+        WakeUpSignalRouting::Routed
     );
+    assert_eq!(held.take_signal(), Some(WakeUpSignal::LingerWake));
+    assert_eq!(
+        live.wake_run(Uuid::from_u128(43)),
+        WakeUpSignalRouting::NotHeld
+    );
+    assert_eq!(live.wake_all(), 1);
+    assert_eq!(held.take_signal(), Some(WakeUpSignal::LingerWake));
 
     live.on_lease_updated(Some(Duration::from_secs(30)));
     assert_eq!(ctrl.lease_updates.load(Ordering::SeqCst), 1);
@@ -259,7 +271,9 @@ fn live_wake_ups_routes_signals_forwards_leases_and_tracks_held_keys() {
     );
     assert_eq!(kill_out, ChildKillOutcome::AllExited { killed: 1 });
     assert!(ctrl.killed.load(Ordering::SeqCst));
-    assert!(live.hold(key, CancelBell::default(), None).is_err());
+    assert!(live
+        .hold(ExecutionClass::Isolated, key, CancelBell::default(), None)
+        .is_err());
 
     drop(held);
     assert!(live.is_empty());

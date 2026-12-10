@@ -1,7 +1,7 @@
 //! The core test child: the test binary of this crate started again in
-//! child mode, as a Rust worker binary starts itself. Its app registers one
-//! task body and the durable function bodies of the wake-up tests, written
-//! in Rust, by name and version.
+//! child mode, as a Rust worker binary starts itself. Its app registers the
+//! task bodies, the durable function bodies and the graph builder of the
+//! wake-up tests, written in Rust, by name and version.
 //!
 //! The worker of a test runs [`core_test_child_command`]: the test binary
 //! with the exact name of [`the_core_test_child_serves_its_worker_in_child_mode`]
@@ -35,6 +35,10 @@ use crate::workflow_engine::durable::{
     DurableBodyError, DurableBodyResult, DurableContext, DurableSleepRequest, DurableStepOutcome,
     DurableTaskRequest,
 };
+use crate::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphBuildContext, GraphBuildUserError, GraphChildNodeSpec, GraphEdge,
+    GraphEndRule, GraphJoinRule, GraphNodeSpec, GraphTaskNodeSpec,
+};
 
 /// The exact name of the test that serves as the core test child.
 const CHILD_TEST: &str =
@@ -52,8 +56,34 @@ pub(super) const CRASH_ONCE_FLOW: &str = "app.flows.crash_once";
 pub(super) const STEP_INPUT: &[u8] = br#"{"n":1}"#;
 /// The sleep of [`DURABLE_FLOW`] between its task step and its record.
 pub(super) const FLOW_SLEEP: Duration = Duration::from_secs(1);
-/// The output of both durable functions.
+/// The output of the durable functions.
 pub(super) const FLOW_OUTPUT: &[u8] = br#"{"done":true}"#;
+/// The task that pauses for the milliseconds that its input names
+/// (`{"ms": n}`), then returns its input.
+pub(super) const PAUSE_TASK: &str = "app.tasks.pause";
+/// The task that ends its child process while the file that its input
+/// names exists (`{"ms": n, "abort_flag": "<path>"}`): it removes the file,
+/// pauses, and aborts; with no file it returns its input.
+pub(super) const ABORT_ONCE_TASK: &str = "app.tasks.abort_once";
+/// The durable function that starts a [`PAUSE_TASK`] step with its own
+/// input, pauses [`CLAIM_PAUSE`], waits for the step, and returns
+/// [`FLOW_OUTPUT`].
+pub(super) const LINGER_FLOW: &str = "app.flows.linger";
+/// The durable function that starts an [`ABORT_ONCE_TASK`] step with its
+/// own input, pauses [`CLAIM_PAUSE`], waits for the step, and returns
+/// [`FLOW_OUTPUT`] whatever the step's end.
+pub(super) const NEIGHBOUR_FLOW: &str = "app.flows.neighbour";
+/// The durable function that returns [`FLOW_OUTPUT`] at once: the child
+/// workflow of [`GRAPH_FLOW`].
+pub(super) const LEAF_FLOW: &str = "app.flows.leaf";
+/// The graph of two echo task nodes, a join over both and a child workflow
+/// node of [`LEAF_FLOW`] after the join; its output is the child's output.
+pub(super) const GRAPH_FLOW: &str = "app.graphs.fan_in";
+/// The pause of [`LINGER_FLOW`] and [`NEIGHBOUR_FLOW`] between the start
+/// of their step and the wait for it: the worker claims and begins the
+/// step meanwhile, and a wake-up lingers only while the entries of its
+/// awaited steps are claimed or begun.
+pub(super) const CLAIM_PAUSE: Duration = Duration::from_millis(300);
 
 /// The command of a core test child whose processes record their pids in
 /// `pid_directory`.
@@ -130,22 +160,44 @@ fn record_pid(arguments: &[OsString]) {
 /// The app of the core test child.
 fn test_app() -> ChildApp {
     let mut registry = TaskRegistry::new();
-    registry
-        .register(
-            ECHO_TASK,
-            RegisteredTask::Async {
-                task: Arc::new(Echo),
-                metadata: TaskMetadata::default(),
-            },
-        )
-        .expect("the echo task registers");
+    let tasks: [(&str, Arc<dyn AsyncTaskFn>); 3] = [
+        (ECHO_TASK, Arc::new(Echo)),
+        (PAUSE_TASK, Arc::new(Pause)),
+        (ABORT_ONCE_TASK, Arc::new(AbortOnce)),
+    ];
+    for (name, task) in tasks {
+        registry
+            .register(
+                name,
+                RegisteredTask::Async {
+                    task,
+                    metadata: TaskMetadata::default(),
+                },
+            )
+            .expect("the task registers");
+    }
     let mut workflows = ChildWorkflows::none();
+    let bodies = [
+        (DURABLE_FLOW, durable_flow()),
+        (CRASH_ONCE_FLOW, crash_once_flow()),
+        (
+            LINGER_FLOW,
+            step_then_wait_flow(PAUSE_TASK, StepEnd::MustSucceed),
+        ),
+        (
+            NEIGHBOUR_FLOW,
+            step_then_wait_flow(ABORT_ONCE_TASK, StepEnd::Any),
+        ),
+        (LEAF_FLOW, leaf_flow()),
+    ];
+    for (name, body) in bodies {
+        workflows
+            .register_durable(name, 1, body)
+            .expect("the durable function registers");
+    }
     workflows
-        .register_durable(DURABLE_FLOW, 1, durable_flow())
-        .expect("the durable flow registers");
-    workflows
-        .register_durable(CRASH_ONCE_FLOW, 1, crash_once_flow())
-        .expect("the crash-once flow registers");
+        .register_graph(GRAPH_FLOW, 1, Arc::new(fan_in_graph))
+        .expect("the graph registers");
     ChildApp {
         registry: Arc::new(registry),
         hostname: "core-test-child".to_owned(),
@@ -170,6 +222,123 @@ impl AsyncTaskFn for Echo {
         let output = args.to_vec();
         Box::pin(async move { RawTaskResult::Ok(ResultBlocks::from_vec(output)) })
     }
+}
+
+/// The JSON object of a task input, or `Null` for an input that is not
+/// JSON (the echo inputs of the graph are `{}` or the step envelope).
+fn input_value(input: &[u8]) -> Value {
+    match serde_json::from_slice::<Value>(input) {
+        Ok(value) => value,
+        Err(_not_json) => Value::Null,
+    }
+}
+
+/// The milliseconds that a task input `{"ms": n}` names; 0 when it names
+/// none.
+fn pause_of(input: &[u8]) -> Duration {
+    let millis = input_value(input)
+        .get("ms")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    Duration::from_millis(millis)
+}
+
+/// The pause task: pauses for its input's milliseconds, then returns its
+/// input.
+struct Pause;
+
+impl AsyncTaskFn for Pause {
+    fn execute(&self, args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+        let output = args.to_vec();
+        Box::pin(async move {
+            tokio::time::sleep(pause_of(&output)).await;
+            RawTaskResult::Ok(ResultBlocks::from_vec(output))
+        })
+    }
+}
+
+/// The abort-once task: while the file that its input names exists, it
+/// removes it, pauses for its input's milliseconds and ends the process;
+/// else it returns its input.
+struct AbortOnce;
+
+impl AsyncTaskFn for AbortOnce {
+    fn execute(&self, args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+        let output = args.to_vec();
+        Box::pin(async move {
+            let flag = input_value(&output)
+                .get("abort_flag")
+                .and_then(Value::as_str)
+                .map(PathBuf::from);
+            if let Some(flag) = flag {
+                if std::fs::remove_file(&flag).is_ok() {
+                    tokio::time::sleep(pause_of(&output)).await;
+                    std::process::abort();
+                }
+            }
+            RawTaskResult::Ok(ResultBlocks::from_vec(output))
+        })
+    }
+}
+
+/// What a step-then-wait flow requires of its step's end.
+#[derive(Clone, Copy)]
+enum StepEnd {
+    MustSucceed,
+    Any,
+}
+
+/// A durable function that starts `task` as a step with the run's input,
+/// pauses [`CLAIM_PAUSE`] (outside the record: the pause is the same in
+/// every replay), waits for the step, and returns [`FLOW_OUTPUT`].
+fn step_then_wait_flow(task: &'static str, end: StepEnd) -> DurableBody {
+    Arc::new(move |ctx: &mut DurableContext| -> DurableBodyFuture<'_> {
+        Box::pin(async move {
+            let input = ctx.input().to_vec();
+            let handle = ctx.start_task(DurableTaskRequest::new(task, input)).await?;
+            tokio::time::sleep(CLAIM_PAUSE).await;
+            let outcome = ctx.await_step(handle)?;
+            match end {
+                StepEnd::MustSucceed => {
+                    let _output = succeeded("the paused step", outcome)?;
+                }
+                StepEnd::Any => {}
+            }
+            Ok(DurableBodyResult::Completed(FLOW_OUTPUT.to_vec()))
+        })
+    })
+}
+
+/// The leaf durable function: returns [`FLOW_OUTPUT`] at once.
+fn leaf_flow() -> DurableBody {
+    Arc::new(|_ctx: &mut DurableContext| -> DurableBodyFuture<'_> {
+        Box::pin(async { Ok(DurableBodyResult::Completed(FLOW_OUTPUT.to_vec())) })
+    })
+}
+
+/// The graph of [`GRAPH_FLOW`]: echo nodes 0 and 1 (roots), the join 2 over
+/// both, the child node 3 of [`LEAF_FLOW`] after the join; the run
+/// completes with the child's output when node 3 succeeds.
+fn fan_in_graph(_ctx: &GraphBuildContext) -> Result<GraphBlueprint, GraphBuildUserError> {
+    Ok(GraphBlueprint {
+        nodes: vec![
+            GraphNodeSpec::task(0, "left", GraphTaskNodeSpec::new(ECHO_TASK), vec![]),
+            GraphNodeSpec::task(1, "right", GraphTaskNodeSpec::new(ECHO_TASK), vec![]),
+            GraphNodeSpec::join(
+                2,
+                "both",
+                GraphJoinRule::AllOf,
+                vec![GraphEdge::succeeded(0), GraphEdge::succeeded(1)],
+            ),
+            GraphNodeSpec::child(
+                3,
+                "leaf",
+                GraphChildNodeSpec::new(LEAF_FLOW),
+                vec![GraphEdge::succeeded(2)],
+            ),
+        ],
+        end: GraphEndRule::all_of(Some(3), vec![GraphEdge::succeeded(3)]),
+    })
 }
 
 /// The durable function of the end-to-end test: it starts the echo task as

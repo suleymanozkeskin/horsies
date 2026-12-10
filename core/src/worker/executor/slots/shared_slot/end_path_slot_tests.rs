@@ -161,6 +161,7 @@ impl Slot {
             channel,
             cancel_bell: CancelBell::default(),
             runs: SeatRuns::new(pool.seats),
+            wake_ups: super::SeatWakeUps::new(),
             service: super::ChildService::Open,
             child_after: ChildAfterFrame::ServesOn,
             kill: KillSent::NotSent,

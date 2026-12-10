@@ -51,11 +51,11 @@ use crate::worker::executor::supervisor::ChildCommand;
 /// a sleep, a recorded value.
 const FLOW_STEP_KINDS: [i16; 3] = [1, 5, 9];
 /// The stored state of a step that succeeded.
-const STEP_SUCCEEDED: i16 = 4;
+pub(super) const STEP_SUCCEEDED: i16 = 4;
 
 /// The version 1 of the durable function `name`: its wake-ups run on the
 /// default queue in the isolated mode, and its steps may run the echo task.
-fn durable_version(name: &str) -> WorkflowVersionDeclaration {
+pub(super) fn durable_version(name: &str) -> WorkflowVersionDeclaration {
     WorkflowVersionDeclaration {
         workflow_name: name.to_owned(),
         version: 1,
@@ -100,7 +100,7 @@ fn durable_definitions() -> AppDefinitions {
 }
 
 /// The id of the registered workflow class, once the worker registered it.
-async fn workflow_class(database: &TestDatabase) -> i16 {
+pub(super) async fn workflow_class(database: &TestDatabase) -> i16 {
     tokio::time::timeout(BOOT_WAIT, async {
         loop {
             let row = database
@@ -122,7 +122,12 @@ async fn workflow_class(database: &TestDatabase) -> i16 {
 
 /// Starts one run of version 1 of `workflow` with `input` once the
 /// partitions of its class are open.
-async fn start_when_open(pool: &CorePool, workflow: &str, class: i16, input: &[u8]) -> Uuid {
+pub(super) async fn start_when_open(
+    pool: &CorePool,
+    workflow: &str,
+    class: i16,
+    input: &[u8],
+) -> Uuid {
     let item = WorkflowStartItem::new(workflow, Some(1), class, input.to_vec());
     let prepared = prepare_workflow_start(&item, &Default::default()).expect("prepare");
     let started = tokio::time::timeout(BOOT_WAIT, async {
@@ -144,7 +149,7 @@ async fn start_when_open(pool: &CorePool, workflow: &str, class: i16, input: &[u
 }
 
 /// The run `run` once it ended.
-async fn ended_workflow_run(pool: &CorePool, run: Uuid) -> WorkflowRunDetail {
+pub(super) async fn ended_workflow_run(pool: &CorePool, run: Uuid) -> WorkflowRunDetail {
     tokio::time::timeout(END_WAIT, async {
         loop {
             let read = read_workflow_run(pool, StatementLog::Off, run, None, None)
@@ -166,7 +171,7 @@ async fn ended_workflow_run(pool: &CorePool, run: Uuid) -> WorkflowRunDetail {
 
 /// The kind, the state and the task run of each step of `run`, in step
 /// order.
-async fn steps_of(database: &TestDatabase, run: Uuid) -> Vec<(i16, i16, Option<Uuid>)> {
+pub(super) async fn steps_of(database: &TestDatabase, run: Uuid) -> Vec<(i16, i16, Option<Uuid>)> {
     database
         .client()
         .query(
@@ -183,7 +188,10 @@ async fn steps_of(database: &TestDatabase, run: Uuid) -> Vec<(i16, i16, Option<U
 
 /// The seat end code and the exit kind of each wake-up record of `run`, in
 /// generation order.
-async fn wake_up_records(database: &TestDatabase, run: Uuid) -> Vec<(SeatEndCode, Option<i16>)> {
+pub(super) async fn wake_up_records(
+    database: &TestDatabase,
+    run: Uuid,
+) -> Vec<(SeatEndCode, Option<i16>)> {
     database
         .client()
         .query(
@@ -204,7 +212,7 @@ async fn wake_up_records(database: &TestDatabase, run: Uuid) -> Vec<(SeatEndCode
 
 /// Every child of `pid_directory` ended, and no connection of the worker is
 /// left on `database`. Returns how many children ran.
-async fn assert_nothing_left(pid_directory: &Path, database: &TestDatabase) -> usize {
+pub(super) async fn assert_nothing_left(pid_directory: &Path, database: &TestDatabase) -> usize {
     let pids = recorded_child_pids(pid_directory);
     for pid in &pids {
         assert!(process_ended(*pid), "the child {pid} ended");

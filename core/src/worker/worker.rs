@@ -49,10 +49,10 @@ use crate::worker::finalize_batch::{
 use crate::worker::held_ends::{ClaimGate, HeldEnds};
 use crate::worker::liveness::EndPathStop;
 use crate::worker::probation::{
-    classify_child_exit, classify_wake_up_child_exit, record_child_process_incident,
-    ChildExitTrigger, ChildOccupantFacts, ChildProcessIncidentDraft, ProbationError,
-    ProbationTracker, ProbationVerdict, RecordedIncident, WakeUpOccupantFacts,
-    WakeUpProbationRouting, WakeUpProbationTracker,
+    classify_child_exit_with_wake_ups, record_child_process_incident, ChildExitTrigger,
+    ChildOccupantFacts, ChildProcessIncidentDraft, ProbationError, ProbationTracker,
+    ProbationVerdict, RecordedIncident, WakeUpOccupantFacts, WakeUpProbationRouting,
+    WakeUpProbationTracker,
 };
 use crate::worker::recovery::{
     run_reaper_pass, OwnerDeathTracker, ReaperPassError, ReaperPassOptions, ReaperPassReport,
@@ -670,15 +670,16 @@ impl WorkerCoordinator {
 
     /// Settles the exit of a child that ended `exit.occupants` and
     /// `exit.wake_ups`, once for all of them: classifies the exit under
-    /// solo-at-once probation and the certain-culprit blame rules
-    /// ([`classify_child_exit`], [`classify_wake_up_child_exit`]), records
-    /// the child process incident when 2 or more shared suspects died
-    /// unexplained (`horsies_child_process_incidents`), notes each verdict in
-    /// the probation trackers (the code-16 fresh confirmation, the solo
-    /// suspects), and writes each end: an attempt's through the held end
-    /// path, with the retry that its stored retry policy admits for its
-    /// code; a wake-up's by the release statement, or the keep of its entry
-    /// for a fresh confirmation ([`WakeUpSettlement`]).
+    /// solo-at-once probation and the certain-culprit blame rules over the
+    /// occupants of both kinds ([`classify_child_exit_with_wake_ups`]: a
+    /// shared child holds task attempts and wake-ups at once), records the
+    /// one child process incident when 2 or more shared suspects of either
+    /// kind died unexplained (`horsies_child_process_incidents`), notes each
+    /// verdict in the probation trackers (the code-16 fresh confirmation,
+    /// the solo suspects), and writes each end: an attempt's through the
+    /// held end path, with the retry that its stored retry policy admits
+    /// for its code; a wake-up's by the release statement, or the keep of
+    /// its entry for a fresh confirmation ([`WakeUpSettlement`]).
     ///
     /// Never fails: an incident record that could not be written is logged
     /// with its cause and reported ([`IncidentRecord::NotWritten`]); each
@@ -686,50 +687,59 @@ impl WorkerCoordinator {
     ///
     /// # Panics
     ///
-    /// When a verdict names no occupant of `exit`, and when `exit` holds
-    /// both task attempts and wake-ups: only an isolated child runs
-    /// wake-ups in this build, one occupant at a time, so such an exit is a
-    /// defect of the slots.
+    /// When a verdict names no occupant of `exit`: the classification gives
+    /// one verdict per occupant.
     pub async fn settle_child_exit(&self, exit: &ChildExitInput<'_>) -> ChildExitSettlement {
-        match (exit.occupants.is_empty(), exit.wake_ups.is_empty()) {
-            (_, true) => self.settle_attempts_of_exit(exit).await,
-            (true, false) => self.settle_wake_ups_of_exit(exit).await,
-            (false, false) => panic!(
-                "an exit of a {:?} child holds {} task attempts and {} wake-ups: only isolated \
-                 children run wake-ups, one occupant at a time",
-                exit.execution_mode,
-                exit.occupants.len(),
-                exit.wake_ups.len()
-            ),
-        }
-    }
-
-    /// [`WorkerCoordinator::settle_child_exit`] for an exit whose occupants
-    /// are task attempts.
-    async fn settle_attempts_of_exit(&self, exit: &ChildExitInput<'_>) -> ChildExitSettlement {
-        let facts: Vec<ChildOccupantFacts> = exit
+        let attempts: Vec<ChildOccupantFacts> = exit
             .occupants
             .iter()
             .map(|occupant| occupant.facts.clone())
             .collect();
-        let classification = classify_child_exit(
+        let wake_ups: Vec<WakeUpOccupantFacts> = exit
+            .wake_ups
+            .iter()
+            .map(|wake_up| wake_up.facts.clone())
+            .collect();
+        let classification = classify_child_exit_with_wake_ups(
             exit.execution_mode,
             exit.occupants_done,
             exit.trigger,
-            &facts,
+            &attempts,
+            &wake_ups,
         );
         let incident = self.record_incident(classification.incident.as_ref()).await;
+        let outcomes = self
+            .settle_attempt_verdicts(exit, classification.attempts)
+            .await;
+        let wake_up_outcomes = self
+            .settle_wake_up_verdicts(exit, &classification.wake_ups)
+            .await;
+        ChildExitSettlement {
+            outcomes,
+            wake_up_outcomes,
+            incident,
+        }
+    }
+
+    /// Notes each attempt verdict of an exit in the probation tracker and
+    /// writes the end of each occupant by its verdict, through the held end
+    /// path; gives how each write ended.
+    async fn settle_attempt_verdicts(
+        &self,
+        exit: &ChildExitInput<'_>,
+        verdicts: Vec<ProbationVerdict>,
+    ) -> Vec<(Uuid, HeldEndWrite)> {
         {
             let mut probation = self
                 .probation
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            for verdict in &classification.verdicts {
+            for verdict in &verdicts {
                 probation.record_verdict(verdict);
             }
         }
-        let mut handles = Vec::with_capacity(classification.verdicts.len());
-        for verdict in classification.verdicts {
+        let mut handles = Vec::with_capacity(verdicts.len());
+        for verdict in verdicts {
             let occupant = exited_occupant(exit.occupants, verdict.task_run_id);
             let item = self.child_exit_end_item(occupant, &verdict, exit.loss);
             let batcher = self.batcher.clone();
@@ -748,11 +758,7 @@ impl WorkerCoordinator {
                 }
             }
         }
-        ChildExitSettlement {
-            outcomes,
-            wake_up_outcomes: Vec::new(),
-            incident,
-        }
+        outcomes
     }
 
     /// Records the incident `draft` of a child exit, when the exit owes one.
@@ -1844,6 +1850,7 @@ mod tests {
         let held_0 = coord
             .live_wake_ups()
             .hold(
+                crate::worker::executor::slots::ExecutionClass::Isolated,
                 WakeUpFenceKey::new(run_ids[0], by_id[&run_ids[0]].claim_generation),
                 CancelBell::default(),
                 None,

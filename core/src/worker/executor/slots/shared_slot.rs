@@ -34,6 +34,10 @@
 //!   cause of the loss ([`super::child_exit`]). When the exit is not seen,
 //!   the end is not known and the slot writes nothing: the seat occupant
 //!   lease bound or the claim lease decides the row.
+//! - A wake-up takes one seat as a run does ([`super::shared_wake_up`]):
+//!   its end frame frees the seat; a stuck wake-up makes the child drain;
+//!   at a loss it is an occupant of the same one report of the exit as the
+//!   runs of the child.
 //! - A slot defect (a run frame that cannot be encoded, a panic of the slot
 //!   task) kills the child; every run of it then takes the crash path, as
 //!   at a loss. Repeated defects fail the pools ([`super::defects`]).
@@ -71,8 +75,15 @@ use super::seat_runs::{
     RunStopReport, RunStopSent, RunWork, SeatRun, SeatRuns, SharedChildKind, StopReportFrame,
     StopStep,
 };
-use super::shared::{Accepting, QueuedSeatRun, SharedPoolShared, Take};
+use super::shared::{
+    Accepting, QueuedSeatOccupant, QueuedSeatRun, QueuedSeatWakeUp, SeatOccupants,
+    SharedPoolShared, Take,
+};
 use super::shared_stop::{ChildKill, DeadlineState, LoopHolder};
+use super::shared_wake_up::{
+    finish_unknown, finish_with_exit, HeldSeat, SeatWakeUps, WakeUpOutOfTurn, WakeUpReport,
+    WakeUpStep,
+};
 use crate::broker::registries::ExecutionMode;
 use crate::events::LostClaimEnd;
 use crate::telemetry::labels::ReplaceReason;
@@ -80,8 +91,8 @@ use crate::worker::cancel_router::{
     AttemptFenceKey, CancelBell, HeldDispatch, RegistryClosed, StopCause, StopTake,
 };
 use crate::worker::executor::protocol::{
-    CancelTarget, ChildAfterFrame, ChildFrame, EndProgressFrame, ParentFrame, ProcessId, RunRef,
-    SharedResultFrame,
+    CancelTarget, ChildAfterFrame, ChildFrame, EndProgressFrame, ParentFrame, ProcessId,
+    RssReading, RunRef, SharedResultFrame,
 };
 use crate::worker::executor::supervisor::{
     log_core_stopped_child, ChildChannel, ChildExit, ChildLost, EndWithoutTask, FrameWait,
@@ -150,6 +161,8 @@ struct Generation {
     /// Rung when a stop is routed to a run of this child.
     cancel_bell: CancelBell,
     runs: SeatRuns<RunHold>,
+    /// The wake-ups on the seats of this child.
+    wake_ups: SeatWakeUps,
     service: ChildService,
     /// What the child said it does after its result frames: once one said
     /// `EndsItself`, the child takes no new run.
@@ -160,6 +173,34 @@ struct Generation {
     defect: Option<SlotDefect>,
     ready: ReadyNotice,
     drain: DrainClock,
+}
+
+impl Generation {
+    /// The occupants of the child: its runs and its wake-ups.
+    fn occupant_count(&self) -> usize {
+        self.runs.count().saturating_add(self.wake_ups.count())
+    }
+
+    /// Whether a seat of the child is free: its runs and its wake-ups take
+    /// one seat each.
+    fn has_free_seat(&self, seats: std::num::NonZeroUsize) -> bool {
+        self.occupant_count() < seats.get()
+    }
+
+    /// The occupants of the child as placement and the claim see them.
+    fn occupants(&self) -> SeatOccupants {
+        SeatOccupants {
+            task_ids: self.runs.task_ids(),
+            wake_ups: self.wake_ups.count(),
+        }
+    }
+
+    /// Whether the child holds an occupant and none has time left: every
+    /// run is out of time and every wake-up is stuck.
+    fn all_out_of_time(&self, kind: SharedChildKind) -> bool {
+        let runs_out = self.runs.count() == 0 || self.runs.all_out_of_time(kind);
+        self.occupant_count() > 0 && runs_out && self.wake_ups.all_stuck()
+    }
 }
 
 /// Whether the child drains: a run of it is stuck, so it takes no new run,
@@ -183,6 +224,8 @@ enum SlotEvent {
     DrainDeadline,
     /// The child drained for the `max_drain_time` of its pool.
     DrainTimeLimit,
+    /// The worker routed a linger signal to a wake-up of the child.
+    WakeUpSignal,
 }
 
 /// Whether the generation goes on, and how it ends.
@@ -227,7 +270,7 @@ pub(super) async fn run_shared_slot(pool: Arc<SharedPoolShared>, local: usize) {
                 )
             }
         };
-        pool.publish_load(local, Accepting::NotOpen, Vec::new());
+        pool.publish_load(local, Accepting::NotOpen, SeatOccupants::default());
         if let Some(defect) = defect {
             match count_defect(&pool.board, index, &mut defects, defect) {
                 AfterDefect::BootAgain => {}
@@ -285,6 +328,7 @@ async fn serve_generation(
         channel,
         cancel_bell: CancelBell::default(),
         runs: SeatRuns::new(pool.seats),
+        wake_ups: SeatWakeUps::new(),
         service: ChildService::Open,
         child_after: ChildAfterFrame::ServesOn,
         kill: KillSent::NotSent,
@@ -313,8 +357,8 @@ async fn serve_generation(
     // The runs of the child stay taken and live until its exit is seen: a
     // kill that was not delivered, or a loss whose exit is not seen, leaves
     // a child that may still run them.
-    let task_ids = generation.runs.task_ids();
-    pool.publish_load(local, Accepting::NotOpen, task_ids.clone());
+    let occupants = generation.occupants();
+    pool.publish_load(local, Accepting::NotOpen, occupants.clone());
     let exit = generation.channel.exit_watch();
     let defect = generation.defect.take();
     let leave = match flow {
@@ -346,7 +390,7 @@ async fn serve_generation(
         }
         Flow::Continue => unreachable!("the serve loop ends only with an end of the generation"),
     };
-    pool.release_after_exit(local, task_ids, exit);
+    pool.release_after_exit(local, occupants, exit);
     match defect {
         Some(defect) => GenerationEnd::Defect(defect),
         None => GenerationEnd::Ended(leave),
@@ -363,7 +407,9 @@ fn leave_at_close(reason: CloseReason) -> ChildLeave {
         CloseReason::LoopBlocked => ChildLeave::For(ReplaceReason::LoopBlocked),
         CloseReason::LeftoverWork => ChildLeave::For(ReplaceReason::LeftoverWork),
         CloseReason::ClaimLost { .. } => ChildLeave::For(ReplaceReason::ClaimLost),
-        CloseReason::AtDeadline { .. } => ChildLeave::For(ReplaceReason::AtDeadline),
+        CloseReason::AtDeadline { .. } | CloseReason::WakeUpStuck { .. } => {
+            ChildLeave::For(ReplaceReason::AtDeadline)
+        }
     }
 }
 
@@ -386,6 +432,7 @@ fn reason_of_shared_loss(kill: KillSent, lost: &ChildLost) -> ReplaceReason {
 /// One step of a generation: take runs, decide its end, or act on the next
 /// event.
 async fn serve_step(pool: &SharedPoolShared, local: usize, generation: &mut Generation) -> Flow {
+    cancel_wake_ups_at_stop(pool, generation).await;
     pull_runs(pool, local, generation).await;
     publish(pool, local, generation);
     note_ready(pool, generation);
@@ -398,6 +445,10 @@ async fn serve_step(pool: &SharedPoolShared, local: usize, generation: &mut Gene
         SlotEvent::Wake => Flow::Continue,
         SlotEvent::CancelRequest => {
             send_cancels(pool.kind, generation).await;
+            Flow::Continue
+        }
+        SlotEvent::WakeUpSignal => {
+            forward_wake_up_signals(generation).await;
             Flow::Continue
         }
         SlotEvent::PoolStopping => {
@@ -442,7 +493,7 @@ async fn kill_at_defect(generation: &mut Generation, defect: SlotDefect) -> Chil
 /// Publish the slot's phase on the board and its load to placement.
 fn publish(pool: &SharedPoolShared, local: usize, generation: &Generation) {
     let pid = generation.channel.pid();
-    let runs = generation.runs.count();
+    let runs = generation.occupant_count();
     let accepting = match (generation.service, generation.kill, generation.child_after) {
         (ChildService::Open, KillSent::NotSent, ChildAfterFrame::ServesOn) => Accepting::Open,
         (ChildService::Open, KillSent::NotSent, ChildAfterFrame::EndsItself)
@@ -457,7 +508,7 @@ fn publish(pool: &SharedPoolShared, local: usize, generation: &Generation) {
         },
     };
     pool.board.set(pool.first + local, phase);
-    pool.publish_load(local, accepting, generation.runs.task_ids());
+    pool.publish_load(local, accepting, generation.occupants());
 }
 
 /// The first time in a generation that the child is open with a free seat,
@@ -467,7 +518,7 @@ fn note_ready(pool: &SharedPoolShared, generation: &mut Generation) {
     let open_with_free_seat = generation.service == ChildService::Open
         && generation.kill == KillSent::NotSent
         && generation.child_after == ChildAfterFrame::ServesOn
-        && generation.runs.has_free_seat();
+        && generation.has_free_seat(pool.seats);
     match (generation.ready, open_with_free_seat) {
         (ReadyNotice::Pending, true) => {
             pool.board.note_child_ready();
@@ -488,11 +539,13 @@ async fn next_event(
         .runs
         .iter()
         .filter_map(|seat| seat.attached.backstop.due_at())
+        .chain(generation.wake_ups.next_bound())
         .min()
         .map(|due| due.saturating_duration_since(Instant::now()));
     let open = matches!(generation.service, ChildService::Open);
-    let drain_kill = generation.kill == KillSent::NotSent && generation.runs.count() > 0;
+    let drain_kill = generation.kill == KillSent::NotSent && generation.occupant_count() > 0;
     let cancel_bell = generation.cancel_bell.clone();
+    let wake_up_bell = generation.wake_ups.bell();
     let drain_kill_at = match generation.drain {
         DrainClock::Draining { kill_at } => Some(kill_at),
         DrainClock::NotDraining => None,
@@ -501,6 +554,7 @@ async fn next_event(
     tokio::select! {
         wait = generation.channel.await_frame(bound) => SlotEvent::Frame(wait),
         () = cancel_bell.rung(), if drain_kill => SlotEvent::CancelRequest,
+        () = wake_up_bell.rung(), if drain_kill => SlotEvent::WakeUpSignal,
         () = pool.wakes[local].notified(), if open => SlotEvent::Wake,
         () = pool.board.stop.cancelled(), if open => SlotEvent::PoolStopping,
         () = pool.board.failed.cancelled(), if open => SlotEvent::PoolStopping,
@@ -520,7 +574,7 @@ fn after_change(pool: &SharedPoolShared, generation: &mut Generation) -> Flow {
     }
     note_drain(pool, generation);
     let ends_with_no_run =
-        generation.child_after == ChildAfterFrame::EndsItself && generation.runs.count() == 0;
+        generation.child_after == ChildAfterFrame::EndsItself && generation.occupant_count() == 0;
     if ends_with_no_run {
         return Flow::AwaitOwnEnd;
     }
@@ -529,9 +583,9 @@ fn after_change(pool: &SharedPoolShared, generation: &mut Generation) -> Flow {
         ChildService::Closing(reason) => reason,
     };
     match (
-        generation.runs.count(),
+        generation.occupant_count(),
         generation.kill,
-        generation.runs.all_out_of_time(pool.kind),
+        generation.all_out_of_time(pool.kind),
     ) {
         (0, _, _) => Flow::Retire(reason),
         (_, KillSent::NotSent, true) => Flow::KillPastDeadlines(reason),
@@ -548,7 +602,8 @@ fn note_drain(pool: &SharedPoolShared, generation: &mut Generation) {
         .runs
         .iter()
         .filter(|seat| seat.report.out_of_time(pool.kind))
-        .count();
+        .count()
+        .saturating_add(generation.wake_ups.stuck_count());
     match (generation.drain, stuck) {
         (DrainClock::NotDraining, 1..) => {
             let max_drain_time = pool.max_drain_time();
@@ -608,13 +663,18 @@ async fn pull_runs(pool: &SharedPoolShared, local: usize, generation: &mut Gener
             && generation.child_after == ChildAfterFrame::ServesOn
             && !generation.channel.has_exited()
             && !generation.channel.channel_closed()
-            && generation.runs.has_free_seat();
+            && generation.has_free_seat(pool.seats);
         if !can_take {
             return;
         }
         publish(pool, local, generation);
         match pool.take_for(local) {
-            Take::Run(queued) => send_run(pool, generation, *queued).await,
+            Take::Run(queued) => match *queued {
+                QueuedSeatOccupant::Attempt(run) => send_run(pool, generation, run).await,
+                QueuedSeatOccupant::WakeUp(wake_up) => {
+                    send_wake_up(pool, generation, wake_up).await;
+                }
+            },
             Take::WakeOther(slot) => {
                 pool.wakes[slot].notify_one();
                 return;
@@ -713,6 +773,102 @@ async fn send_run(pool: &SharedPoolShared, generation: &mut Generation, queued: 
     }
 }
 
+/// Hold the wake-up `queued` in the registry of held wake-ups, add it to
+/// the seats, and send its frame. A closed registry refuses it and kills
+/// the child; a frame that cannot be encoded is a defect; a failed send
+/// kills the child.
+async fn send_wake_up(
+    pool: &SharedPoolShared,
+    generation: &mut Generation,
+    queued: QueuedSeatWakeUp,
+) {
+    let workflow_run_id = queued.frame.workflow_run_id;
+    let pid = generation.channel.pid();
+    let seat = HeldSeat {
+        budget: pool.class,
+        child: SlotHeldChild::of(&generation.channel, &pool.spawner),
+        pid,
+    };
+    let frame = match generation.wake_ups.hold(&pool.wake_ups, seat, queued) {
+        Ok(frame) => frame,
+        Err(RegistryClosed) => {
+            tracing::error!(
+                workflow_run_id = %workflow_run_id,
+                pid = pid.get(),
+                "the runner heartbeats failed closed; the wake-up is not sent, and its child is \
+                 killed",
+            );
+            send_kill(generation, KillReason::RegistryClosed).await;
+            return;
+        }
+    };
+    let sent = generation.channel.send(&frame).await;
+    after_wake_up_send(generation, sent, WakeUpFrames::Run { workflow_run_id }).await;
+}
+
+/// The wake-up frames that the slot sent to its child.
+#[derive(Debug, Clone, Copy)]
+enum WakeUpFrames {
+    /// The run frame of the wake-up of `workflow_run_id`.
+    Run { workflow_run_id: uuid::Uuid },
+    /// The linger signals that the worker routed.
+    LingerSignals,
+    /// The cancels of the worker's stop.
+    StopCancels,
+}
+
+/// After wake-up frames (`frames`) went to the child: an encode failure is
+/// a defect of the slot; a failed write kills the child.
+async fn after_wake_up_send(
+    generation: &mut Generation,
+    sent: Result<(), SendFailure>,
+    frames: WakeUpFrames,
+) {
+    match sent {
+        Ok(()) => {}
+        Err(SendFailure::Encode(error)) => {
+            tracing::error!(
+                frames = ?frames,
+                error = %error,
+                "a wake-up frame for a shared child could not be encoded: {error}",
+            );
+            generation.defect = Some(SlotDefect::frame_not_encoded(&error));
+            send_kill(generation, KillReason::SlotDefect).await;
+        }
+        Err(failure @ (SendFailure::Write(_) | SendFailure::TimedOut)) => {
+            tracing::warn!(
+                frames = ?frames,
+                failure = %failure,
+                "a wake-up frame for a shared child could not be sent; killing the child",
+            );
+            send_kill(generation, KillReason::SendFailed).await;
+        }
+    }
+}
+
+/// Send the linger signals that the worker routed to the wake-ups of the
+/// child, as frames.
+async fn forward_wake_up_signals(generation: &mut Generation) {
+    let sent = generation
+        .wake_ups
+        .forward_signals(&mut generation.channel)
+        .await;
+    after_wake_up_send(generation, sent, WakeUpFrames::LingerSignals).await;
+}
+
+/// Once the pools stop, send `cancel_wake_up` for the worker's stop once to
+/// each running wake-up of the child: the child ends each and reports it.
+async fn cancel_wake_ups_at_stop(pool: &SharedPoolShared, generation: &mut Generation) {
+    if !pool.board.not_serving() || generation.kill != KillSent::NotSent {
+        return;
+    }
+    let sent = generation
+        .wake_ups
+        .cancel_at_stop(&mut generation.channel)
+        .await;
+    after_wake_up_send(generation, sent, WakeUpFrames::StopCancels).await;
+}
+
 /// Kill the child once: end the runner beats of every run, stop the
 /// backstops, and send `SIGKILL` to its session. The loss that follows
 /// ends every run.
@@ -735,6 +891,7 @@ async fn send_kill(generation: &mut Generation, reason: KillReason) {
         hold.beats = Beats::Ended;
         hold.backstop = Backstop::Done;
     }
+    generation.wake_ups.end_holds();
     let _ = generation.channel.kill_for_caller().await;
 }
 
@@ -907,9 +1064,26 @@ async fn on_wait(
         },
         FrameWait::Lost(lost) => Flow::Lost(lost),
         FrameWait::Expired => {
+            note_wake_up_bounds(generation);
             run_backstops(generation).await;
             Flow::Continue
         }
+    }
+}
+
+/// Mark stuck each wake-up of the child whose report bound passed, and
+/// close the child: it drains.
+fn note_wake_up_bounds(generation: &mut Generation) {
+    for workflow_run_id in generation.wake_ups.note_bounds(Instant::now()) {
+        tracing::error!(
+            workflow_run_id = %workflow_run_id,
+            pid = generation.channel.pid().get(),
+            "a wake-up of a shared child sent no end within its time limit, its cancel grace and \
+             the report margin; it is stuck, and its child drains",
+        );
+        generation
+            .service
+            .close_for_stop(CloseReason::WakeUpStuck { workflow_run_id });
     }
 }
 
@@ -919,6 +1093,8 @@ async fn on_wait(
 enum BadFrame {
     #[error(transparent)]
     OutOfTurn(FrameOutOfTurn),
+    #[error(transparent)]
+    WakeUpOutOfTurn(WakeUpOutOfTurn),
     #[error("a shared child sent a {0} frame")]
     WrongKind(&'static str),
 }
@@ -1029,10 +1205,79 @@ async fn on_frame(
         ChildFrame::RunCancelled(_) => Err(BadFrame::WrongKind("run_cancelled")),
         ChildFrame::IsolatedEndPath(_) => Err(BadFrame::WrongKind("isolated_end_path")),
         ChildFrame::HandlerStats(_) => Err(BadFrame::WrongKind("handler_stats")),
-        ChildFrame::WakeUpEnded(_) => Err(BadFrame::WrongKind("wake_up_ended")),
-        ChildFrame::WakeUpEndNotWritten(_) => Err(BadFrame::WrongKind("wake_up_end_not_written")),
-        ChildFrame::WakeUpStuck(_) => Err(BadFrame::WrongKind("wake_up_stuck")),
+        ChildFrame::WakeUpEnded(ended) => {
+            on_wake_up_report(pool, local, generation, WakeUpReport::Ended(ended))
+        }
+        ChildFrame::WakeUpEndNotWritten(not_written) => on_wake_up_report(
+            pool,
+            local,
+            generation,
+            WakeUpReport::EndNotWritten(not_written),
+        ),
+        ChildFrame::WakeUpStuck(stuck) => {
+            on_wake_up_report(pool, local, generation, WakeUpReport::Stuck(stuck))
+        }
     }
+}
+
+/// Apply a report of a wake-up of the child: an end frees its seat and
+/// counts as a finished occupant, as a run's end does; a stuck wake-up
+/// closes the child, which drains.
+fn on_wake_up_report(
+    pool: &SharedPoolShared,
+    local: usize,
+    generation: &mut Generation,
+    report: WakeUpReport,
+) -> Result<(), BadFrame> {
+    let step = generation
+        .wake_ups
+        .on_report(report)
+        .map_err(BadFrame::WakeUpOutOfTurn)?;
+    match step {
+        WakeUpStep::Ended { rss, child } => {
+            pool.board
+                .note_rss(pool.first + local, generation.channel.pid(), rss);
+            note_occupant_finished(pool, generation, rss, child);
+        }
+        WakeUpStep::Stuck { workflow_run_id } => {
+            tracing::error!(
+                workflow_run_id = %workflow_run_id,
+                pid = generation.channel.pid().get(),
+                "a wake-up of a shared child did not stop within its cancel grace; its child \
+                 drains",
+            );
+            generation
+                .service
+                .close_for_stop(CloseReason::WakeUpStuck { workflow_run_id });
+        }
+    }
+    Ok(())
+}
+
+/// One occupant of the child finished, with the RSS and the service of its
+/// end frame: note a child that ends itself, count the occupant, and close
+/// the child at a recycle limit.
+fn note_occupant_finished(
+    pool: &SharedPoolShared,
+    generation: &mut Generation,
+    rss: RssReading,
+    child: ChildAfterFrame,
+) {
+    generation.child_after = match (generation.child_after, child) {
+        (ChildAfterFrame::EndsItself, _) | (_, ChildAfterFrame::EndsItself) => {
+            ChildAfterFrame::EndsItself
+        }
+        (ChildAfterFrame::ServesOn, ChildAfterFrame::ServesOn) => ChildAfterFrame::ServesOn,
+    };
+    generation.tasks_done = generation.tasks_done.saturating_add(1);
+    let recycle = shared_recycle(
+        pool.config.tasks_per_seat,
+        pool.config.memory_per_child,
+        pool.seats,
+        generation.tasks_done,
+        rss,
+    );
+    generation.service.close_after_task(recycle);
 }
 
 /// Record the end-path progress of a run, and move its first backstop.
@@ -1078,21 +1323,7 @@ fn on_result(
         .end_run(result)
         .map_err(BadFrame::OutOfTurn)?;
     finish(seat, end);
-    generation.child_after = match (generation.child_after, child) {
-        (ChildAfterFrame::EndsItself, _) | (_, ChildAfterFrame::EndsItself) => {
-            ChildAfterFrame::EndsItself
-        }
-        (ChildAfterFrame::ServesOn, ChildAfterFrame::ServesOn) => ChildAfterFrame::ServesOn,
-    };
-    generation.tasks_done = generation.tasks_done.saturating_add(1);
-    let recycle = shared_recycle(
-        pool.config.tasks_per_seat,
-        pool.config.memory_per_child,
-        pool.seats,
-        generation.tasks_done,
-        rss,
-    );
-    generation.service.close_after_task(recycle);
+    note_occupant_finished(pool, generation, rss, child);
     Ok(())
 }
 
@@ -1228,6 +1459,11 @@ async fn read_until_exit(generation: &mut Generation) -> ChildLost {
                     finish(seat, end);
                 }
             }
+            FrameWait::Frame(ChildFrame::WakeUpEnded(ended)) => {
+                // The child committed the end before the kill reached it.
+                let _ended: Result<WakeUpStep, WakeUpOutOfTurn> =
+                    generation.wake_ups.on_report(WakeUpReport::Ended(ended));
+            }
             FrameWait::Frame(_) => {}
             FrameWait::Lost(lost) => return lost,
             FrameWait::Expired => return generation.channel.lost_for(LossCause::KilledByParent),
@@ -1245,7 +1481,7 @@ async fn read_until_exit(generation: &mut Generation) -> ChildLost {
 /// warning.
 async fn lose_child(pool: &SharedPoolShared, mut generation: Generation, lost: ChildLost) {
     let pid = generation.channel.pid();
-    let held = generation.runs.count();
+    let held = generation.occupant_count();
     match held {
         0 => {}
         _ => warn_lost_shared_child(pid, held, &lost),
@@ -1261,9 +1497,11 @@ async fn lose_child(pool: &SharedPoolShared, mut generation: Generation, lost: C
         occupants_done: generation.tasks_done,
     };
     let seats = generation.runs.drain();
+    let wake_ups = generation.wake_ups.drain();
     match LossSight::of(lost) {
-        LossSight::Seen(_) => end_with_exit(pool, &exit, seats, &lost),
+        LossSight::Seen(_) => end_with_exit(pool, &exit, (seats, wake_ups), &lost),
         LossSight::NotSeen(lost) => {
+            finish_unknown(wake_ups, lost.pid);
             answer_without_seen_exit(seats, lost, generation.kill);
         }
     }
@@ -1333,15 +1571,18 @@ const fn mode_of(kind: SharedChildKind) -> ExecutionMode {
     }
 }
 
-/// End the runs `seats` of a shared child lost by `lost`, whose exit `exit`
-/// was seen: a run
-/// whose end is its own (a body that returned, a lost claim) ends with it;
-/// every other run is an occupant of the exit, and each gets its share of
-/// one report of the exit.
+/// End the runs `seats` and the wake-ups `wake_ups` of a shared child lost
+/// by `lost`, whose exit `exit` was seen: a run whose end is its own (a
+/// body that returned, a lost claim) ends with it; every other run and
+/// every wake-up is an occupant of the exit, and each gets its share of one
+/// report of the exit.
 fn end_with_exit(
     pool: &SharedPoolShared,
     exit: &SharedExit,
-    seats: Vec<SeatRun<RunHold>>,
+    (seats, wake_ups): (
+        Vec<SeatRun<RunHold>>,
+        Vec<super::shared_wake_up::SeatWakeUp>,
+    ),
     lost: &ChildLost,
 ) {
     let now = Instant::now();
@@ -1356,21 +1597,26 @@ fn end_with_exit(
             }
         }
     }
-    if occupant_seats.is_empty() {
+    if occupant_seats.is_empty() && wake_ups.is_empty() {
         return;
     }
+    let wake_up_occupants = wake_ups
+        .iter()
+        .map(|wake_up| wake_up.occupant(now))
+        .collect();
     let report = ChildExitReport::new(
         mode_of(pool.kind),
         exit.occupants_done,
         exit.trigger,
         occupants,
-        Vec::new(),
+        wake_up_occupants,
         lost,
     );
     for seat in occupant_seats {
         let share = ChildExitReport::share_of(&report, seat.run.task_id);
         finish(seat, AttemptEnd::LostWithChild(share));
     }
+    finish_with_exit(wake_ups, &report);
 }
 
 /// The end of a run at the exit of its child that is its own, if it has

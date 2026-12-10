@@ -114,6 +114,7 @@ use super::run_work::{
     in_end_path, left_report, millis_since, stuck_report, Alive, CancelCause, Fire, PollsNow,
     RoundsEnd, RunCancelSignal, RunPolls, RunScope, SignalState, WorkWait, ISOLATED_LEFTOVER_GRACE,
 };
+use super::shared_wake_ups::{SeatStart, SeatWakeUpHosts};
 use super::wake_up_seat::{serve_isolated_wake_up, WakeUpServed};
 use crate::core::task::error::{OperationalCode, TaskError};
 use crate::core::task::fn_trait::{AsyncTaskFn, RawTaskResult, RegisteredTask, TaskModule};
@@ -127,6 +128,7 @@ use crate::worker::executor::protocol::{
     SharedRunFrame, SharedWork, StoredOptionsRefusal, TaskInputText, TaskTimeoutMs,
     LOOP_BLOCK_LIMIT,
 };
+use crate::worker::executor::wake_up_host::WakeUpControlSignal;
 use crate::Execution;
 
 /// How often the poll watch reads the polls in progress.
@@ -736,7 +738,7 @@ fn run_ref_of(run: &SharedRunFrame) -> RunRef {
 }
 
 /// Count a run in flight; `false` when the parent sent more than `seats`.
-fn take_seat(in_flight: &AtomicUsize, seats: usize) -> bool {
+pub(super) fn take_seat(in_flight: &AtomicUsize, seats: usize) -> bool {
     in_flight
         .fetch_update(Ordering::AcqRel, Ordering::Acquire, |held| {
             (held < seats).then_some(held + 1)
@@ -972,6 +974,7 @@ pub(super) async fn serve_shared_async(
     // The seats in use are the runs that the run lease watch reads.
     let in_flight = context.held_runs.counter();
     let cancels: InFlightRuns<RunCancelSignal> = InFlightRuns::new();
+    let wake_ups = SeatWakeUpHosts::new();
     let core_stop = CoreStopWatch::new();
     let mut seen = core_stop.subscribe();
     loop {
@@ -996,6 +999,46 @@ pub(super) async fn serve_shared_async(
                 }
                 continue;
             }
+            Some(ParentFrame::SharedRunWakeUp {
+                dispatch, wake_up, ..
+            }) => match wake_ups.start(&context, &in_flight, seats, dispatch, wake_up) {
+                SeatStart::Started => continue,
+                SeatStart::Refused => return TaskServeEnd::BadParentFrame,
+            },
+            Some(ParentFrame::WakeUpLingerWake {
+                workflow_run_id,
+                claim_generation,
+            }) => {
+                wake_ups.route(
+                    workflow_run_id,
+                    claim_generation,
+                    WakeUpControlSignal::LingerWake,
+                );
+                continue;
+            }
+            Some(ParentFrame::SuspendLingerNow {
+                workflow_run_id,
+                claim_generation,
+            }) => {
+                wake_ups.route(
+                    workflow_run_id,
+                    claim_generation,
+                    WakeUpControlSignal::SuspendLingerNow,
+                );
+                continue;
+            }
+            Some(ParentFrame::CancelWakeUp {
+                workflow_run_id,
+                claim_generation,
+                cause,
+            }) => {
+                wake_ups.route(
+                    workflow_run_id,
+                    claim_generation,
+                    WakeUpControlSignal::Cancel(cause),
+                );
+                continue;
+            }
             Some(
                 ParentFrame::CancelRun {
                     target: CancelTarget::Isolated { .. },
@@ -1004,10 +1047,6 @@ pub(super) async fn serve_shared_async(
                 | ParentFrame::Init(_)
                 | ParentFrame::Run { .. }
                 | ParentFrame::RunWakeUp { .. }
-                | ParentFrame::SharedRunWakeUp { .. }
-                | ParentFrame::WakeUpLingerWake { .. }
-                | ParentFrame::SuspendLingerNow { .. }
-                | ParentFrame::CancelWakeUp { .. }
                 | ParentFrame::RunLease(_)
                 | ParentFrame::Events(_),
             ) => return TaskServeEnd::BadParentFrame,
@@ -1606,6 +1645,7 @@ pub(super) async fn serve_shared_thread(
     // The seats in use are the runs that the run lease watch reads.
     let in_flight = context.held_runs.counter();
     let cancels: InFlightRuns<ThreadSeatCancel> = InFlightRuns::new();
+    let wake_ups = SeatWakeUpHosts::new();
     let runtime = tokio::runtime::Handle::current();
     let core_stop = CoreStopWatch::new();
     let mut seen = core_stop.subscribe();
@@ -1625,6 +1665,46 @@ pub(super) async fn serve_shared_thread(
                 cancel_thread_run(&context, &cancels, target, cause).await;
                 continue;
             }
+            Some(ParentFrame::SharedRunWakeUp {
+                dispatch, wake_up, ..
+            }) => match wake_ups.start(&context, &in_flight, seats, dispatch, wake_up) {
+                SeatStart::Started => continue,
+                SeatStart::Refused => return TaskServeEnd::BadParentFrame,
+            },
+            Some(ParentFrame::WakeUpLingerWake {
+                workflow_run_id,
+                claim_generation,
+            }) => {
+                wake_ups.route(
+                    workflow_run_id,
+                    claim_generation,
+                    WakeUpControlSignal::LingerWake,
+                );
+                continue;
+            }
+            Some(ParentFrame::SuspendLingerNow {
+                workflow_run_id,
+                claim_generation,
+            }) => {
+                wake_ups.route(
+                    workflow_run_id,
+                    claim_generation,
+                    WakeUpControlSignal::SuspendLingerNow,
+                );
+                continue;
+            }
+            Some(ParentFrame::CancelWakeUp {
+                workflow_run_id,
+                claim_generation,
+                cause,
+            }) => {
+                wake_ups.route(
+                    workflow_run_id,
+                    claim_generation,
+                    WakeUpControlSignal::Cancel(cause),
+                );
+                continue;
+            }
             Some(
                 ParentFrame::CancelRun {
                     target: CancelTarget::Isolated { .. },
@@ -1633,10 +1713,6 @@ pub(super) async fn serve_shared_thread(
                 | ParentFrame::Init(_)
                 | ParentFrame::Run { .. }
                 | ParentFrame::RunWakeUp { .. }
-                | ParentFrame::SharedRunWakeUp { .. }
-                | ParentFrame::WakeUpLingerWake { .. }
-                | ParentFrame::SuspendLingerNow { .. }
-                | ParentFrame::CancelWakeUp { .. }
                 | ParentFrame::RunLease(_)
                 | ParentFrame::Events(_),
             ) => return TaskServeEnd::BadParentFrame,

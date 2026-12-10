@@ -45,7 +45,7 @@ use crate::worker::executor::protocol::{
     ChildAfterFrame, DispatchNumber, RssReading, StuckWork, WakeUpCancelCause, WakeUpEndedFrame,
     WakeUpPhase, WakeUpStuckFrame,
 };
-use crate::workflow_engine::durable::cancel_pg_backend;
+use crate::workflow_engine::durable::{cancel_pg_backend, LingerWait, LingerWindow};
 use crate::workflow_engine::wake_up::{
     is_transient_wake_up_db_error, rearm_wake_up, reconcile_lost_wake_up_reply,
     record_wake_up_crash_or_quarantine, suspend_wake_up, yield_wake_up, LostReplyResolution,
@@ -225,16 +225,27 @@ impl WakeUpCursorHandle {
 // Body decision, signals, and committer abstraction
 // ---------------------------------------------------------------------------
 
-/// Outcome returned by one invocation of a wake-up body future.
+/// What the host does at a clean suspend before its commit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SuspendLinger {
+    /// Commit the suspend now: the body committed it already, or no awaited
+    /// end may arrive within the linger time.
+    CommitNow,
+    /// The body kept the claim: linger for the wait, then run the body
+    /// again in the same wake-up or commit the suspend.
+    Linger(LingerWait),
+}
+
+/// Outcome returned by one invocation of a wake-up body future. Each
+/// `steps_recorded` counts the steps that the whole wake-up recorded so
+/// far, across the runs of its body: the host keeps the largest.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WakeUpBodyDecision {
-    /// Clean suspend (`ended_how = 1`). When `linger_eligible` is true and
-    /// `next_due_at` is `None` (or in the future), the seat may linger briefly
-    /// waiting for a new inbox notice before committing suspend.
+    /// Clean suspend (`ended_how = 1`), committed now or after a linger.
     Suspend {
         steps_recorded: i32,
         next_due_at: Option<DateTime<Utc>>,
-        linger_eligible: bool,
+        linger: SuspendLinger,
     },
     /// Clean re-arm (`ended_how = 2`) for an explicit next due time.
     ReArm {
@@ -595,6 +606,10 @@ pub struct WakeUpTurnContext {
     pub turn_index: u32,
     pub wake_up_deadline: Instant,
     pub active_db_backend: ActiveDbBackendSlot,
+    /// Whether this run of the body may keep the claim at a suspend.
+    pub linger: LingerWindow,
+    /// The steps that the earlier runs of the body in this wake-up recorded.
+    pub steps_recorded_before: i32,
 }
 
 impl WakeUpTurnContext {
@@ -686,6 +701,8 @@ impl WakeUpHost {
         let mut turn_index: u32 = 0;
         let mut total_steps_recorded: i32 = 0;
         let mut linger_wakes_handled: u32 = 0;
+        // The parent's control channel is open until it reads `None`.
+        let mut control_open = true;
 
         let (ended_how, phase_at_end, next_due_at, is_transient_db_error, body_dropped_flag) = loop {
             let remaining = time_limit.saturating_sub(turn_started.elapsed());
@@ -710,6 +727,8 @@ impl WakeUpHost {
                 turn_index,
                 wake_up_deadline,
                 active_db_backend: active_db_backend.clone(),
+                linger: linger_window_of(&hosted.policy, turn_started.elapsed()),
+                steps_recorded_before: total_steps_recorded,
             };
             let raw_fut = body_factory(ctx);
             let mut body_handle: Option<tokio::task::JoinHandle<WakeUpBodyDecision>> =
@@ -728,6 +747,9 @@ impl WakeUpHost {
                 ExternalCancel(WakeUpCancelCause),
             }
 
+            // The linger signals that come while the body runs apply to the
+            // linger after it.
+            let mut pending = PendingLinger::Nothing;
             let step_exit = loop {
                 let Some(handle_ref) = body_handle.as_mut() else {
                     break StepExit::Panicked;
@@ -744,17 +766,19 @@ impl WakeUpHost {
                     () = &mut deadline_sleep => {
                         break StepExit::TimeLimitFired;
                     }
-                    maybe_sig = control_rx.recv() => {
+                    maybe_sig = control_rx.recv(), if control_open => {
                         match maybe_sig {
                             Some(WakeUpControlSignal::Cancel(cause)) => {
                                 break StepExit::ExternalCancel(cause);
                             }
-                            Some(WakeUpControlSignal::LingerWake | WakeUpControlSignal::SuspendLingerNow) => {
-                                // Ignored while body is actively executing; applies during linger.
+                            Some(WakeUpControlSignal::LingerWake) => pending = pending.with_wake(),
+                            Some(WakeUpControlSignal::SuspendLingerNow) => {
+                                pending = PendingLinger::SuspendNow;
                             }
                             None => {
-                                // Control channel closed (parent stopped listening); keep running until body or deadline.
-                                std::future::pending::<()>().await;
+                                // The parent stopped sending: the body runs to
+                                // its end or its time limit.
+                                control_open = false;
                             }
                         }
                     }
@@ -769,83 +793,46 @@ impl WakeUpHost {
                         WakeUpBodyDecision::Suspend {
                             steps_recorded,
                             next_due_at,
-                            linger_eligible,
+                            linger,
                         } => {
-                            total_steps_recorded =
-                                total_steps_recorded.saturating_add(steps_recorded.max(0));
-
-                            let remaining_for_linger =
-                                time_limit.saturating_sub(turn_started.elapsed());
-                            if linger_eligible
-                                && !linger_window.is_zero()
-                                && remaining_for_linger > Duration::ZERO
-                            {
-                                let wait_for = linger_window.min(remaining_for_linger);
-                                let linger_sleep = tokio::time::sleep(wait_for);
-                                tokio::pin!(linger_sleep);
-
-                                enum LingerExit {
-                                    WakeAgain,
-                                    SuspendNow,
-                                    Cancelled(WakeUpCancelCause),
+                            total_steps_recorded = total_steps_recorded.max(steps_recorded);
+                            let after = match linger {
+                                SuspendLinger::CommitNow => LingerEnd::Suspend,
+                                SuspendLinger::Linger(wait) => {
+                                    let start = LingerStart {
+                                        wait,
+                                        pending,
+                                        window: linger_window,
+                                        remaining: time_limit
+                                            .saturating_sub(turn_started.elapsed()),
+                                    };
+                                    linger_after_suspend(start, control_rx, &mut control_open).await
                                 }
-
-                                let linger_exit = tokio::select! {
-                                    biased;
-                                    maybe_sig = control_rx.recv() => match maybe_sig {
-                                        Some(WakeUpControlSignal::LingerWake) => LingerExit::WakeAgain,
-                                        Some(WakeUpControlSignal::SuspendLingerNow) => LingerExit::SuspendNow,
-                                        Some(WakeUpControlSignal::Cancel(cause)) => LingerExit::Cancelled(cause),
-                                        None => LingerExit::SuspendNow,
-                                    },
-                                    () = &mut linger_sleep => LingerExit::SuspendNow,
-                                };
-
-                                match linger_exit {
-                                    LingerExit::WakeAgain => {
-                                        turn_index = turn_index.saturating_add(1);
-                                        linger_wakes_handled =
-                                            linger_wakes_handled.saturating_add(1);
-                                        continue;
-                                    }
-                                    LingerExit::SuspendNow => {
-                                        cursor.seal();
-                                        break (
-                                            SeatEndCode::Suspended,
-                                            phase.current(),
-                                            next_due_at,
-                                            false,
-                                            body_dropped,
-                                        );
-                                    }
-                                    LingerExit::Cancelled(_cause) => {
-                                        cursor.seal();
-                                        break (
-                                            SeatEndCode::Suspended,
-                                            phase.current(),
-                                            next_due_at,
-                                            false,
-                                            body_dropped,
-                                        );
-                                    }
+                            };
+                            match after {
+                                LingerEnd::RunAgain(cause) => {
+                                    turn_index = turn_index.saturating_add(1);
+                                    linger_wakes_handled =
+                                        linger_wakes_handled.saturating_add(cause.wakes());
+                                    continue;
+                                }
+                                LingerEnd::Suspend => {
+                                    cursor.seal();
+                                    break (
+                                        SeatEndCode::Suspended,
+                                        phase.current(),
+                                        next_due_at,
+                                        false,
+                                        body_dropped,
+                                    );
                                 }
                             }
-
-                            cursor.seal();
-                            break (
-                                SeatEndCode::Suspended,
-                                phase.current(),
-                                next_due_at,
-                                false,
-                                body_dropped,
-                            );
                         }
                         WakeUpBodyDecision::ReArm {
                             steps_recorded,
                             next_due_at,
                         } => {
-                            total_steps_recorded =
-                                total_steps_recorded.saturating_add(steps_recorded.max(0));
+                            total_steps_recorded = total_steps_recorded.max(steps_recorded);
                             cursor.seal();
                             break (
                                 SeatEndCode::ReArmed,
@@ -856,8 +843,7 @@ impl WakeUpHost {
                             );
                         }
                         WakeUpBodyDecision::Yield { steps_recorded } => {
-                            total_steps_recorded =
-                                total_steps_recorded.saturating_add(steps_recorded.max(0));
+                            total_steps_recorded = total_steps_recorded.max(steps_recorded);
                             cursor.seal();
                             break (
                                 SeatEndCode::Yielded,
@@ -868,8 +854,7 @@ impl WakeUpHost {
                             );
                         }
                         WakeUpBodyDecision::WorkflowRunEnded { steps_recorded } => {
-                            total_steps_recorded =
-                                total_steps_recorded.saturating_add(steps_recorded.max(0));
+                            total_steps_recorded = total_steps_recorded.max(steps_recorded);
                             cursor.seal();
                             break (
                                 SeatEndCode::WorkflowRunEnded,
@@ -880,8 +865,7 @@ impl WakeUpHost {
                             );
                         }
                         WakeUpBodyDecision::QuarantinedWorkflowRun { steps_recorded } => {
-                            total_steps_recorded =
-                                total_steps_recorded.saturating_add(steps_recorded.max(0));
+                            total_steps_recorded = total_steps_recorded.max(steps_recorded);
                             cursor.seal();
                             break (
                                 SeatEndCode::QuarantinedWorkflowRun,
@@ -892,8 +876,7 @@ impl WakeUpHost {
                             );
                         }
                         WakeUpBodyDecision::NewSegment { steps_recorded } => {
-                            total_steps_recorded =
-                                total_steps_recorded.saturating_add(steps_recorded.max(0));
+                            total_steps_recorded = total_steps_recorded.max(steps_recorded);
                             cursor.seal();
                             break (
                                 SeatEndCode::NewSegment,
@@ -907,8 +890,7 @@ impl WakeUpHost {
                             steps_recorded,
                             retry_due_at,
                         } => {
-                            total_steps_recorded =
-                                total_steps_recorded.saturating_add(steps_recorded.max(0));
+                            total_steps_recorded = total_steps_recorded.max(steps_recorded);
                             cursor.seal();
                             break (
                                 SeatEndCode::TimeLimitInDatabaseCall,
@@ -1043,6 +1025,115 @@ impl WakeUpHost {
             reconciled_after_outcome_unknown,
             linger_wakes_handled,
         })
+    }
+}
+
+/// Whether a run of the body that starts `elapsed` into the wake-up may
+/// keep the claim at a suspend: only while the time slice has time left and
+/// the linger time is above zero, so the wake-up's time limit (above the
+/// time slice and the linger time) is never reached by a linger. Pure.
+fn linger_window_of(policy: &WakeUpPolicy, elapsed: Duration) -> LingerWindow {
+    match !policy.wake_up_linger.is_zero() && elapsed < policy.wake_up_time_slice {
+        true => LingerWindow::Open,
+        false => LingerWindow::Closed,
+    }
+}
+
+/// The linger signal of the parent that came while the body ran. A
+/// suspend-now outranks a wake: an attempt waits for the seat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PendingLinger {
+    Nothing,
+    Wake,
+    SuspendNow,
+}
+
+impl PendingLinger {
+    /// The pending signal after a wake came: a suspend-now stays. Pure.
+    const fn with_wake(self) -> Self {
+        match self {
+            Self::SuspendNow => Self::SuspendNow,
+            Self::Nothing | Self::Wake => Self::Wake,
+        }
+    }
+}
+
+/// The facts of a linger after a suspend that kept the claim.
+struct LingerStart {
+    wait: LingerWait,
+    pending: PendingLinger,
+    /// The linger time of the wake-up.
+    window: Duration,
+    /// The time left before the wake-up's time limit.
+    remaining: Duration,
+}
+
+/// Why the host runs the body again in the same wake-up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RunAgainCause {
+    /// The worker routed the wake of an awaited end.
+    Woken,
+    /// The run's inbox held an item at the suspend.
+    InboxHasItems,
+}
+
+impl RunAgainCause {
+    /// The linger wakes that this cause counts. Pure.
+    const fn wakes(self) -> u32 {
+        match self {
+            Self::Woken => 1,
+            Self::InboxHasItems => 0,
+        }
+    }
+}
+
+/// What a suspend that kept the claim does next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LingerEnd {
+    RunAgain(RunAgainCause),
+    /// Commit the suspend.
+    Suspend,
+}
+
+/// The linger after a suspend that kept the claim: a wake that came while
+/// the body ran, or an inbox item, runs the body again at once; a
+/// suspend-now commits at once; otherwise the seat waits up to the linger
+/// time (and the time left) for a wake. A cancel, a suspend-now or the end
+/// of the window commits the suspend; a closed control channel commits at
+/// once (no wake can come).
+async fn linger_after_suspend(
+    start: LingerStart,
+    control_rx: &mut mpsc::Receiver<WakeUpControlSignal>,
+    control_open: &mut bool,
+) -> LingerEnd {
+    let wait_for = start.window.min(start.remaining);
+    if wait_for.is_zero() {
+        return LingerEnd::Suspend;
+    }
+    match (start.pending, start.wait) {
+        (PendingLinger::SuspendNow, _) => return LingerEnd::Suspend,
+        (PendingLinger::Wake, _) => return LingerEnd::RunAgain(RunAgainCause::Woken),
+        (PendingLinger::Nothing, LingerWait::InboxHasItems) => {
+            return LingerEnd::RunAgain(RunAgainCause::InboxHasItems)
+        }
+        (PendingLinger::Nothing, LingerWait::AwaitedInFlight) => {}
+    }
+    if !*control_open {
+        return LingerEnd::Suspend;
+    }
+    tokio::select! {
+        biased;
+        signal = control_rx.recv() => match signal {
+            Some(WakeUpControlSignal::LingerWake) => LingerEnd::RunAgain(RunAgainCause::Woken),
+            Some(WakeUpControlSignal::SuspendLingerNow | WakeUpControlSignal::Cancel(_)) => {
+                LingerEnd::Suspend
+            }
+            None => {
+                *control_open = false;
+                LingerEnd::Suspend
+            }
+        },
+        () = tokio::time::sleep(wait_for) => LingerEnd::Suspend,
     }
 }
 
@@ -1441,7 +1532,7 @@ mod tests {
                 WakeUpBodyDecision::Suspend {
                     steps_recorded: 2,
                     next_due_at: None,
-                    linger_eligible: false,
+                    linger: SuspendLinger::CommitNow,
                 }
             }
         })
@@ -1502,7 +1593,7 @@ mod tests {
                     WakeUpBodyDecision::Suspend {
                         steps_recorded: 0,
                         next_due_at: None,
-                        linger_eligible: false,
+                        linger: SuspendLinger::CommitNow,
                     }
                 }
             })
@@ -1554,9 +1645,9 @@ mod tests {
             async move {
                 let _recorder = recorder;
                 WakeUpBodyDecision::Suspend {
-                    steps_recorded: (ctx.turn_index + 1) as i32,
+                    steps_recorded: ctx.steps_recorded_before + 1,
                     next_due_at: None,
-                    linger_eligible: true,
+                    linger: SuspendLinger::Linger(LingerWait::AwaitedInFlight),
                 }
             }
         })
@@ -1571,12 +1662,99 @@ mod tests {
                 ..
             } => {
                 assert_eq!(linger_wakes_handled, 1);
-                assert_eq!(frame.steps_recorded, 3); // 1 + 2 across two turns
+                // Each run counts the steps of the whole wake-up: 1, then 2.
+                assert_eq!(frame.steps_recorded, 2);
                 assert!(frame.body_dropped_before_commit);
                 assert!(observed.load(Ordering::SeqCst));
             }
             other => panic!("expected Ended after linger, got {other:?}"),
         }
+    }
+
+    /// A linger wake that comes while the body runs is kept: the body that
+    /// then suspends with its claim runs again at once, with no wait for
+    /// the linger time; an inbox item at the suspend does the same.
+    #[tokio::test]
+    async fn a_wake_that_comes_while_the_body_runs_runs_the_body_again_at_once() {
+        let body_dropped = Arc::new(AtomicBool::new(false));
+        let committer = MockCommitter {
+            body_dropped_flag: Arc::clone(&body_dropped),
+            observed_body_dropped_at_commit: Arc::new(AtomicBool::new(false)),
+            commit_calls: Arc::new(AtomicUsize::new(0)),
+            reconcile_calls: Arc::new(AtomicUsize::new(0)),
+            fail_first_with_outcome_unknown: false,
+            reconcile_resolution: LostReplyResolution::RunAbsent,
+        };
+        // A linger time far above the test's bound: a wait for it would fail.
+        let hosted = test_hosted(WakeUpSeatKind::Alone, 30_000, 20_000, 100);
+        let (tx, mut rx) = mpsc::channel(4);
+        let started = Instant::now();
+        let out = WakeUpHost::run_turn(&hosted, &committer, &mut rx, move |ctx| {
+            let tx = tx.clone();
+            let recorder = DropRecorder(Arc::clone(&body_dropped));
+            async move {
+                let _recorder = recorder;
+                match ctx.turn_index {
+                    0 => {
+                        tx.send(WakeUpControlSignal::LingerWake).await.unwrap();
+                        WakeUpBodyDecision::Suspend {
+                            steps_recorded: 1,
+                            next_due_at: None,
+                            linger: SuspendLinger::Linger(LingerWait::AwaitedInFlight),
+                        }
+                    }
+                    1 => WakeUpBodyDecision::Suspend {
+                        steps_recorded: 2,
+                        next_due_at: None,
+                        linger: SuspendLinger::Linger(LingerWait::InboxHasItems),
+                    },
+                    _ => WakeUpBodyDecision::WorkflowRunEnded { steps_recorded: 3 },
+                }
+            }
+        })
+        .await
+        .expect("the wake-up ends");
+        assert!(started.elapsed() < Duration::from_secs(5), "no linger wait");
+        match out {
+            WakeUpTurnOutcome::Ended {
+                frame,
+                linger_wakes_handled,
+                ..
+            } => {
+                assert_eq!(linger_wakes_handled, 1);
+                assert_eq!(frame.ended_how, SeatEndCode::WorkflowRunEnded.to_db_code());
+                assert_eq!(frame.steps_recorded, 3);
+            }
+            other => panic!("expected Ended, got {other:?}"),
+        }
+    }
+
+    /// A run of the body may keep the claim only while the time slice has
+    /// time left and the linger time is above zero.
+    #[test]
+    fn the_linger_window_is_open_only_within_the_time_slice() {
+        let policy = |linger_ms: u64| {
+            WakeUpPolicy::new(
+                Duration::from_millis(30_000),
+                Duration::from_millis(10_000),
+                Duration::from_millis(linger_ms),
+                Duration::from_millis(1_000),
+                3,
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            linger_window_of(&policy(2_000), Duration::from_secs(1)),
+            LingerWindow::Open
+        );
+        assert_eq!(
+            linger_window_of(&policy(2_000), Duration::from_secs(10)),
+            LingerWindow::Closed
+        );
+        assert_eq!(
+            linger_window_of(&policy(0), Duration::ZERO),
+            LingerWindow::Closed
+        );
     }
 
     #[tokio::test]
@@ -1608,7 +1786,7 @@ mod tests {
                 WakeUpBodyDecision::Suspend {
                     steps_recorded: 1,
                     next_due_at: None,
-                    linger_eligible: false,
+                    linger: SuspendLinger::CommitNow,
                 }
             }
         })
@@ -1651,7 +1829,7 @@ mod tests {
                 WakeUpBodyDecision::Suspend {
                     steps_recorded: 1,
                     next_due_at: None,
-                    linger_eligible: false,
+                    linger: SuspendLinger::CommitNow,
                 }
             }
         })
@@ -1818,7 +1996,7 @@ mod tests {
             WakeUpBodyDecision::Suspend {
                 steps_recorded: 4,
                 next_due_at: None,
-                linger_eligible: false,
+                linger: SuspendLinger::CommitNow,
             }
         })
         .await

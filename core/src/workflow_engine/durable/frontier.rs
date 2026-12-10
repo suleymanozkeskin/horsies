@@ -63,7 +63,9 @@ use crate::db::{
     CorePool, IsolationLevel, ParameterType, Transaction, TypedStatement, WorkDeadline,
 };
 use crate::worker::executor::protocol::WakeUpPhase;
-use crate::worker::executor::wake_up_host::{WakeUpBodyDecision, WakeUpPhaseTracker};
+use crate::worker::executor::wake_up_host::{
+    SuspendLinger, WakeUpBodyDecision, WakeUpPhaseTracker,
+};
 use crate::workflow_engine::args_merge::encode_step_error_envelope;
 use crate::workflow_engine::durable::database_step::{
     execute_database_step, DatabaseStepBodyError, DatabaseStepConfig, DatabaseStepOutcome,
@@ -73,6 +75,7 @@ use crate::workflow_engine::durable::inline_step::{
     execute_inline_step, reconcile_lost_inline_steps_in_tx, InlineStepBodyError, InlineStepConfig,
     InlineStepOutcome, InlineStepRequest,
 };
+use crate::workflow_engine::durable::linger::{read_linger, LingerReading, LingerWindow};
 use crate::workflow_engine::durable::replay::{
     compute_durable_input_digest, compute_sleep_input_digest, decode_patch_decision,
     decode_recorded_id, decode_recorded_now, encode_patch_decision, encode_recorded_id,
@@ -119,7 +122,8 @@ use crate::workflow_engine::quarantine::{
 use crate::workflow_engine::steps::child_entry_deadline;
 use crate::workflow_engine::stored_input::{StoredInputForm, StoredInputOwner};
 use crate::workflow_engine::wake_up::{
-    suspend_wake_up, yield_wake_up, BegunWakeUp, SuspendWakeUpRequest, YieldWakeUpRequest,
+    suspend_wake_up, yield_wake_up, BegunWakeUp, SuspendWakeUpRequest, WakeUpReleaseOutcome,
+    YieldWakeUpRequest,
 };
 
 // ---------------------------------------------------------------------------
@@ -679,6 +683,13 @@ pub struct DurableRunOptions {
     pub(crate) notice_pump: Option<Arc<OpenPools>>,
     /// The worker's hook target ids for this database, shared by its wake-ups.
     pub hook_targets: Arc<HookTargetCache>,
+    /// Whether a suspend at awaited steps in flight keeps the claim
+    /// ([`LingerWindow::Open`]) or commits ([`LingerWindow::Closed`]).
+    pub linger: LingerWindow,
+    /// The steps that the earlier turns of this wake-up recorded: a wake-up
+    /// that lingered runs the engine again, and every count that this turn
+    /// reports and writes is the count of the whole wake-up.
+    pub steps_recorded_before: i32,
 }
 
 impl Default for DurableRunOptions {
@@ -691,6 +702,8 @@ impl Default for DurableRunOptions {
             cancel: CancellationToken::new(),
             notice_pump: None,
             hook_targets: Arc::new(HookTargetCache::new()),
+            linger: LingerWindow::Closed,
+            steps_recorded_before: 0,
         }
     }
 }
@@ -785,52 +798,77 @@ pub struct DurableWakeUpReport {
     pub segment_first_seq: i32,
 }
 
-impl DurableTurnOutcome {
-    /// Converts a durable turn outcome into the corresponding
-    /// [`WakeUpBodyDecision`] for [`crate::worker::executor::wake_up_host::WakeUpHost`].
-    ///
-    /// Every outcome that gives a decision was committed by
-    /// [`run_durable_wake_up`] as the wake-up's last transaction (the
+/// Who owes the last transaction of a durable turn, with the host's
+/// decision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum DurableTurnEnd {
+    /// [`run_durable_wake_up`] committed the wake-up's last transaction (the
     /// suspend, the yield, the end, the quarantine, the new segment): the
-    /// host commits none of them again. A committed suspend left the claim,
-    /// so the host never lingers after it (`linger_eligible` is false).
-    /// `None`: the engine committed no end, because the wake-up's time limit
-    /// stopped it, or its claim or its run was gone.
-    pub(crate) fn to_wake_up_body_decision(&self) -> Option<WakeUpBodyDecision> {
+    /// host commits none of it again.
+    CommittedByEngine(WakeUpBodyDecision),
+    /// The engine kept the claim at a suspend: the host lingers, and
+    /// commits the suspend itself unless it runs the engine again.
+    Lingering(WakeUpBodyDecision),
+    /// The engine committed no end: the wake-up's time limit stopped it, or
+    /// its claim or its run was gone.
+    NotReached,
+}
+
+impl DurableTurnOutcome {
+    /// Who owes the last transaction of this outcome, and the host's
+    /// decision for [`crate::worker::executor::wake_up_host::WakeUpHost`].
+    /// A committed suspend left the claim, so the host never lingers after
+    /// it. Pure.
+    pub(crate) fn to_turn_end(&self) -> DurableTurnEnd {
+        let committed = |decision| DurableTurnEnd::CommittedByEngine(decision);
         match self {
             Self::Suspend {
                 steps_recorded,
                 next_due_at,
-                linger_eligible: _,
-            } => Some(WakeUpBodyDecision::Suspend {
+            } => committed(WakeUpBodyDecision::Suspend {
                 steps_recorded: *steps_recorded,
                 next_due_at: *next_due_at,
-                linger_eligible: false,
+                linger: SuspendLinger::CommitNow,
+            }),
+            Self::Lingering {
+                steps_recorded,
+                next_due_at,
+                wait,
+            } => DurableTurnEnd::Lingering(WakeUpBodyDecision::Suspend {
+                steps_recorded: *steps_recorded,
+                next_due_at: *next_due_at,
+                linger: SuspendLinger::Linger(*wait),
             }),
             Self::Yield { steps_recorded }
             | Self::VersionMoveRefused { steps_recorded, .. }
-            | Self::VersionMoveSuperseded { steps_recorded } => Some(WakeUpBodyDecision::Yield {
-                steps_recorded: *steps_recorded,
-            }),
-            Self::Completed { steps_recorded }
-            | Self::Failed { steps_recorded }
-            | Self::Cancelled { steps_recorded } => Some(WakeUpBodyDecision::WorkflowRunEnded {
-                steps_recorded: *steps_recorded,
-            }),
-            Self::Ending { steps_recorded, .. } => Some(WakeUpBodyDecision::Suspend {
-                steps_recorded: *steps_recorded,
-                next_due_at: None,
-                linger_eligible: false,
-            }),
-            Self::Quarantined { steps_recorded, .. } => {
-                Some(WakeUpBodyDecision::QuarantinedWorkflowRun {
+            | Self::VersionMoveSuperseded { steps_recorded } => {
+                committed(WakeUpBodyDecision::Yield {
                     steps_recorded: *steps_recorded,
                 })
             }
-            Self::NewSegment { steps_recorded, .. } => Some(WakeUpBodyDecision::NewSegment {
+            Self::Completed { steps_recorded }
+            | Self::Failed { steps_recorded }
+            | Self::Cancelled { steps_recorded } => {
+                committed(WakeUpBodyDecision::WorkflowRunEnded {
+                    steps_recorded: *steps_recorded,
+                })
+            }
+            Self::Ending { steps_recorded, .. } => committed(WakeUpBodyDecision::Suspend {
+                steps_recorded: *steps_recorded,
+                next_due_at: None,
+                linger: SuspendLinger::CommitNow,
+            }),
+            Self::Quarantined { steps_recorded, .. } => {
+                committed(WakeUpBodyDecision::QuarantinedWorkflowRun {
+                    steps_recorded: *steps_recorded,
+                })
+            }
+            Self::NewSegment { steps_recorded, .. } => committed(WakeUpBodyDecision::NewSegment {
                 steps_recorded: *steps_recorded,
             }),
-            Self::WakeUpTimeLimit { .. } | Self::LostClaim | Self::RunAbsent => None,
+            Self::WakeUpTimeLimit { .. } | Self::LostClaim | Self::RunAbsent => {
+                DurableTurnEnd::NotReached
+            }
         }
     }
 }
@@ -981,6 +1019,18 @@ impl DurableContext {
 
     pub fn cursor(&self) -> &ReplayCursor {
         &self.cursor
+    }
+
+    /// Notes that a committed frontier owes notices, and starts the notice
+    /// pump at once: the doorbell of the new work rings while the body runs
+    /// on, so a step can be claimed and begun when the body waits for it
+    /// (the linger of the wake-up keeps the claim only for awaited steps in
+    /// flight). The end of the body pokes the pump again.
+    pub(super) fn note_owed_notices(&mut self) {
+        self.emitted_notices = true;
+        if let Some(open_pools) = &self.notice_pump {
+            NoticePump::poke(open_pools);
+        }
     }
 
     /// Starts a durable queued task step (`kind = 1`, `origin = 4`, `invocation = 1`)
@@ -1428,7 +1478,7 @@ impl DurableContext {
             Ok((step_row, outcome_row, notice)) => {
                 tx.commit(deadline).await.map_err(BrokerError::from)?;
                 if notice {
-                    self.emitted_notices = true;
+                    self.note_owed_notices();
                 }
                 if step_row.state == DurableStepState::Started {
                     self.open_steps += 1;
@@ -2041,7 +2091,7 @@ impl DurableContext {
             Ok((step_row, outcome_row, notice)) => {
                 tx.commit(deadline).await.map_err(BrokerError::from)?;
                 if notice {
-                    self.emitted_notices = true;
+                    self.note_owed_notices();
                 }
                 if step_row.state == DurableStepState::Started {
                     self.open_steps += 1;
@@ -3191,7 +3241,7 @@ impl DurableContext {
             Ok((pub_out, envelope, noticed, db_now, rank, is_failed)) => {
                 tx.commit(deadline).await.map_err(BrokerError::from)?;
                 if noticed {
-                    self.emitted_notices = true;
+                    self.note_owed_notices();
                 }
                 self.next_ended_rank += 1;
                 if is_failed {
@@ -4318,6 +4368,11 @@ where
         }
     };
 
+    // Every count of this turn is the count of the whole wake-up.
+    let phase1_steps_recorded = options
+        .steps_recorded_before
+        .saturating_add(phase1_steps_recorded);
+
     if !child_cascades.is_empty() {
         deliver_child_cascades(
             &mut conn,
@@ -4389,7 +4444,6 @@ where
             outcome: DurableTurnOutcome::Suspend {
                 steps_recorded: phase1_steps_recorded,
                 next_due_at: earliest_due(open_wait_due, end_window_ends_at),
-                linger_eligible: false,
             },
             loaded_segment_steps,
             segment: active_segment,
@@ -4504,33 +4558,24 @@ where
 
     // Phase 3: settle the wake-up turn based on body result.
     match body_res {
-        Err(DurableBodyError::Suspend(sig)) => {
-            let next_due_at = earliest_due(sig.next_due_at, end_window_ends_at);
-            let _ = suspend_wake_up(
+        Err(DurableBodyError::Suspend(sig)) => Ok(DurableWakeUpReport {
+            outcome: suspend_or_linger(
                 &pool,
                 log,
-                &SuspendWakeUpRequest {
-                    workflow_run_id: begun.workflow_run_id,
-                    retention_class_id: begun.retention_class_id,
-                    worker_id: begun.worker_id,
-                    claim_generation: begun.claim_generation,
+                &leaves.steps_leaf,
+                begun,
+                options.linger,
+                &sig,
+                SuspendFacts {
                     steps_recorded: total_steps_recorded,
-                    next_due_at,
-                    next_route_id: None,
+                    next_due_at: earliest_due(sig.next_due_at, end_window_ends_at),
                 },
             )
-            .await?;
-            Ok(DurableWakeUpReport {
-                outcome: DurableTurnOutcome::Suspend {
-                    steps_recorded: total_steps_recorded,
-                    next_due_at,
-                    linger_eligible: next_due_at.is_none(),
-                },
-                loaded_segment_steps,
-                segment: active_segment,
-                segment_first_seq: active_segment_first_seq,
-            })
-        }
+            .await?,
+            loaded_segment_steps,
+            segment: active_segment,
+            segment_first_seq: active_segment_first_seq,
+        }),
         Err(DurableBodyError::Quarantine(detail)) => {
             quarantine_durable_run(
                 &pool,
@@ -7152,6 +7197,58 @@ fn return_end_cause(intended_end: i16) -> WorkflowStateChangeCause {
 }
 
 /// The earliest of a wait's due time and the run's end window: the next timer.
+/// The facts of a suspend: the steps the wake-up recorded and its next
+/// timer.
+struct SuspendFacts {
+    steps_recorded: i32,
+    next_due_at: Option<DateTime<Utc>>,
+}
+
+/// The end of a turn whose body suspended at `sig`: with the window
+/// `linger` open, the linger reading decides whether the wake-up keeps its
+/// claim (nothing is committed); otherwise the suspend commits now.
+async fn suspend_or_linger(
+    pool: &CorePool,
+    log: StatementLog,
+    steps_leaf: &str,
+    begun: &BegunWakeUp,
+    linger: LingerWindow,
+    sig: &DurableSuspendSignal,
+    facts: SuspendFacts,
+) -> Result<DurableTurnOutcome, BrokerError> {
+    let reading = match linger {
+        LingerWindow::Open => read_linger(pool, log, steps_leaf, begun, sig.step_seq).await?,
+        LingerWindow::Closed => LingerReading::Suspend,
+    };
+    match reading {
+        LingerReading::Linger(wait) => Ok(DurableTurnOutcome::Lingering {
+            steps_recorded: facts.steps_recorded,
+            next_due_at: facts.next_due_at,
+            wait,
+        }),
+        LingerReading::Suspend => {
+            let _released: WakeUpReleaseOutcome = suspend_wake_up(
+                pool,
+                log,
+                &SuspendWakeUpRequest {
+                    workflow_run_id: begun.workflow_run_id,
+                    retention_class_id: begun.retention_class_id,
+                    worker_id: begun.worker_id,
+                    claim_generation: begun.claim_generation,
+                    steps_recorded: facts.steps_recorded,
+                    next_due_at: facts.next_due_at,
+                    next_route_id: None,
+                },
+            )
+            .await?;
+            Ok(DurableTurnOutcome::Suspend {
+                steps_recorded: facts.steps_recorded,
+                next_due_at: facts.next_due_at,
+            })
+        }
+    }
+}
+
 fn earliest_due(
     wait_due: Option<DateTime<Utc>>,
     end_window_ends_at: Option<DateTime<Utc>>,

@@ -260,6 +260,132 @@ pub fn classify_child_exit(
     trigger: ChildExitTrigger,
     occupants: &[ChildOccupantFacts],
 ) -> ChildExitClassification {
+    let scope = ExitScope::of(trigger, occupants, &[]);
+    classify_attempts_in(scope, execution_mode, occupants_done, trigger, occupants)
+}
+
+/// What the classification of one kind of occupant of a child exit reads
+/// of the whole exit: a child of a shared mode holds task attempts and
+/// wake-ups at once, and the rules count the occupants of both kinds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExitScope {
+    /// The occupants of the exit that were not stuck, of both kinds.
+    pub non_stuck: usize,
+    /// Whether the culprit that a blocked event loop names is an occupant
+    /// of the exit, of either kind.
+    pub culprit_in_exit: bool,
+}
+
+impl ExitScope {
+    /// The scope of an exit by `trigger` whose occupants are `attempts` and
+    /// `wake_ups`. Pure.
+    pub fn of(
+        trigger: ChildExitTrigger,
+        attempts: &[ChildOccupantFacts],
+        wake_ups: &[WakeUpOccupantFacts],
+    ) -> Self {
+        let non_stuck = attempts
+            .iter()
+            .filter(|occupant| !occupant.is_stuck)
+            .count()
+            .saturating_add(
+                wake_ups
+                    .iter()
+                    .filter(|occupant| !occupant.is_stuck)
+                    .count(),
+            );
+        let culprit_in_exit = match trigger {
+            ChildExitTrigger::BlockedEventLoop {
+                culprit: Some(culprit),
+                ..
+            } => {
+                attempts
+                    .iter()
+                    .any(|occupant| occupant.task_run_id == culprit)
+                    || wake_ups
+                        .iter()
+                        .any(|occupant| occupant.workflow_run_id == culprit)
+            }
+            ChildExitTrigger::BlockedEventLoop { culprit: None, .. }
+            | ChildExitTrigger::UnexpectedDeath { .. }
+            | ChildExitTrigger::SeatLeaseExpired { .. }
+            | ChildExitTrigger::WorkerShutdown { .. }
+            | ChildExitTrigger::SeatDefect { .. }
+            | ChildExitTrigger::DrainingKill { .. } => false,
+        };
+        Self {
+            non_stuck,
+            culprit_in_exit,
+        }
+    }
+}
+
+/// The classification of an exit whose occupants are task attempts and
+/// wake-ups: one verdict per occupant of each kind, and one incident whose
+/// suspects are of both kinds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MixedExitClassification {
+    pub attempts: Vec<ProbationVerdict>,
+    pub wake_ups: Vec<WakeUpProbationVerdict>,
+    pub incident: Option<ChildProcessIncidentDraft>,
+}
+
+/// Classifies every occupant of a dead or killed child process that held
+/// task attempts and wake-ups, by the rules of [`classify_child_exit`] and
+/// [`classify_wake_up_child_exit`] over the occupants of both kinds: an
+/// unexplained death of 2 or more non-stuck occupants makes every one of
+/// them a suspect with one incident; a blocked loop names its culprit among
+/// both kinds, and every other occupant is its neighbour. Pure.
+pub fn classify_child_exit_with_wake_ups(
+    execution_mode: ExecutionMode,
+    occupants_done: u64,
+    trigger: ChildExitTrigger,
+    attempts: &[ChildOccupantFacts],
+    wake_ups: &[WakeUpOccupantFacts],
+) -> MixedExitClassification {
+    let scope = ExitScope::of(trigger, attempts, wake_ups);
+    let of_attempts =
+        classify_attempts_in(scope, execution_mode, occupants_done, trigger, attempts);
+    let of_wake_ups =
+        classify_wake_ups_in(scope, execution_mode, occupants_done, trigger, wake_ups);
+    MixedExitClassification {
+        attempts: of_attempts.verdicts,
+        wake_ups: of_wake_ups.verdicts,
+        incident: merged_incident(of_attempts.incident, of_wake_ups.incident),
+    }
+}
+
+/// One incident of the suspects of both kinds of an exit, from the part of
+/// each kind. Pure.
+fn merged_incident(
+    attempts: Option<ChildProcessIncidentDraft>,
+    wake_ups: Option<ChildProcessIncidentDraft>,
+) -> Option<ChildProcessIncidentDraft> {
+    match (attempts, wake_ups) {
+        (None, None) => None,
+        (Some(part), None) | (None, Some(part)) => Some(part),
+        (Some(attempts), Some(wake_ups)) => Some(ChildProcessIncidentDraft {
+            execution_mode: attempts.execution_mode,
+            exit_facts: attempts.exit_facts,
+            suspect_count: attempts
+                .suspect_count
+                .saturating_add(wake_ups.suspect_count),
+            payload: IncidentSuspectsPayload {
+                groups: attempts.payload.groups,
+                workflow_groups: wake_ups.payload.workflow_groups,
+            },
+        }),
+    }
+}
+
+/// [`classify_child_exit`] of the attempts of an exit of `scope`.
+fn classify_attempts_in(
+    scope: ExitScope,
+    execution_mode: ExecutionMode,
+    occupants_done: u64,
+    trigger: ChildExitTrigger,
+    occupants: &[ChildOccupantFacts],
+) -> ChildExitClassification {
     if occupants.is_empty() {
         return ChildExitClassification {
             verdicts: Vec::new(),
@@ -303,7 +429,7 @@ pub fn classify_child_exit(
         ChildExitTrigger::BlockedEventLoop {
             culprit: Some(culprit_id),
             exit_facts,
-        } if occupants.iter().any(|o| o.task_run_id == culprit_id) => {
+        } if scope.culprit_in_exit => {
             let verdicts = occupants
                 .iter()
                 .map(|occ| {
@@ -333,7 +459,7 @@ pub fn classify_child_exit(
             exit_facts,
         }
         | ChildExitTrigger::UnexpectedDeath { exit_facts } => {
-            classify_unexplained_death(execution_mode, occupants_done, exit_facts, occupants)
+            classify_unexplained_death(scope, execution_mode, occupants_done, exit_facts, occupants)
         }
     }
 }
@@ -354,6 +480,7 @@ fn uniform_unblamed(
 }
 
 fn classify_unexplained_death(
+    scope: ExitScope,
     execution_mode: ExecutionMode,
     occupants_done: u64,
     exit_facts: ExitFacts,
@@ -365,7 +492,7 @@ fn classify_unexplained_death(
         ExecutionMode::SharedAsync | ExecutionMode::SharedThread
     );
 
-    if non_stuck.len() >= MIN_INCIDENT_SUSPECTS && is_shared_mode {
+    if scope.non_stuck >= MIN_INCIDENT_SUSPECTS && is_shared_mode {
         let verdicts = occupants
             .iter()
             .map(|occ| {
@@ -383,7 +510,7 @@ fn classify_unexplained_death(
             .collect();
 
         let incident = if exit_facts.kind != ChildProcessExitKind::NotSeen {
-            build_incident_draft(execution_mode, exit_facts, &non_stuck)
+            build_incident_draft(scope, execution_mode, exit_facts, &non_stuck)
         } else {
             None
         };
@@ -453,12 +580,19 @@ fn make_verdict(
     }
 }
 
+/// The attempt part of the incident of an exit of `scope`: the bound of
+/// the suspects applies to the suspects of both kinds; none when this part
+/// has no suspect.
 fn build_incident_draft(
+    scope: ExitScope,
     execution_mode: ExecutionMode,
     exit_facts: ExitFacts,
     suspects: &[&ChildOccupantFacts],
 ) -> Option<ChildProcessIncidentDraft> {
-    if suspects.len() < MIN_INCIDENT_SUSPECTS || suspects.len() > MAX_INCIDENT_SUSPECTS {
+    if suspects.is_empty()
+        || scope.non_stuck < MIN_INCIDENT_SUSPECTS
+        || scope.non_stuck > MAX_INCIDENT_SUSPECTS
+    {
         return None;
     }
 
@@ -874,6 +1008,18 @@ pub fn classify_wake_up_child_exit(
     trigger: ChildExitTrigger,
     occupants: &[WakeUpOccupantFacts],
 ) -> WakeUpExitClassification {
+    let scope = ExitScope::of(trigger, &[], occupants);
+    classify_wake_ups_in(scope, execution_mode, occupants_done, trigger, occupants)
+}
+
+/// [`classify_wake_up_child_exit`] of the wake-ups of an exit of `scope`.
+fn classify_wake_ups_in(
+    scope: ExitScope,
+    execution_mode: ExecutionMode,
+    occupants_done: u64,
+    trigger: ChildExitTrigger,
+    occupants: &[WakeUpOccupantFacts],
+) -> WakeUpExitClassification {
     if occupants.is_empty() {
         return WakeUpExitClassification {
             verdicts: Vec::new(),
@@ -922,7 +1068,7 @@ pub fn classify_wake_up_child_exit(
         ChildExitTrigger::BlockedEventLoop {
             culprit: Some(culprit_id),
             exit_facts,
-        } if occupants.iter().any(|o| o.workflow_run_id == culprit_id) => {
+        } if scope.culprit_in_exit => {
             let verdicts = occupants
                 .iter()
                 .map(|occ| {
@@ -962,6 +1108,7 @@ pub fn classify_wake_up_child_exit(
             exit_facts,
         }
         | ChildExitTrigger::UnexpectedDeath { exit_facts } => classify_unexplained_wake_up_death(
+            scope,
             execution_mode,
             occupants_done,
             exit_facts,
@@ -986,6 +1133,7 @@ fn uniform_wake_up_unblamed(
 }
 
 fn classify_unexplained_wake_up_death(
+    scope: ExitScope,
     execution_mode: ExecutionMode,
     occupants_done: u64,
     exit_facts: ExitFacts,
@@ -997,7 +1145,7 @@ fn classify_unexplained_wake_up_death(
         ExecutionMode::SharedAsync | ExecutionMode::SharedThread
     );
 
-    if non_stuck.len() >= MIN_INCIDENT_SUSPECTS && is_shared_mode {
+    if scope.non_stuck >= MIN_INCIDENT_SUSPECTS && is_shared_mode {
         let verdicts = occupants
             .iter()
             .map(|occ| {
@@ -1015,7 +1163,7 @@ fn classify_unexplained_wake_up_death(
             .collect();
 
         let incident = if exit_facts.kind != ChildProcessExitKind::NotSeen {
-            build_wake_up_incident_draft(execution_mode, exit_facts, &non_stuck)
+            build_wake_up_incident_draft(scope, execution_mode, exit_facts, &non_stuck)
         } else {
             None
         };
@@ -1074,12 +1222,19 @@ fn make_wake_up_verdict(
     }
 }
 
+/// The wake-up part of the incident of an exit of `scope`: the bound of
+/// the suspects applies to the suspects of both kinds; none when this part
+/// has no suspect.
 fn build_wake_up_incident_draft(
+    scope: ExitScope,
     execution_mode: ExecutionMode,
     exit_facts: ExitFacts,
     suspects: &[&WakeUpOccupantFacts],
 ) -> Option<ChildProcessIncidentDraft> {
-    if suspects.len() < MIN_INCIDENT_SUSPECTS || suspects.len() > MAX_INCIDENT_SUSPECTS {
+    if suspects.is_empty()
+        || scope.non_stuck < MIN_INCIDENT_SUSPECTS
+        || scope.non_stuck > MAX_INCIDENT_SUSPECTS
+    {
         return None;
     }
 
@@ -1227,6 +1382,79 @@ mod tests {
             is_stop_requested: false,
             own_timeout_passed: false,
         }
+    }
+
+    fn sample_wake_up(id: u128) -> WakeUpOccupantFacts {
+        WakeUpOccupantFacts {
+            workflow_run_id: Uuid::from_u128(id),
+            workflow_version_id: 30,
+            workflow_name: "app.flows.order".to_owned(),
+            current_suspect_count: 0,
+            current_placement: 1,
+            is_stuck: false,
+            own_time_limit_passed: false,
+        }
+    }
+
+    /// A shared child that held one attempt and one wake-up and died with
+    /// no culprit is an unexplained death of two occupants: both are
+    /// suspects, with one incident of both kinds; a blocked loop whose
+    /// culprit is the attempt makes the wake-up its neighbour; the same
+    /// occupants classified by kind alone would each be a lone crash.
+    #[test]
+    fn an_exit_of_an_attempt_and_a_wake_up_counts_both_kinds() {
+        let sigkill = ExitFacts::new(ChildProcessExitKind::OsSignal, Some(9)).unwrap();
+        let attempts = [sample_occ(1, 10, "task", 0)];
+        let wake_ups = [sample_wake_up(2)];
+        let death = ChildExitTrigger::UnexpectedDeath {
+            exit_facts: sigkill,
+        };
+        let mixed = classify_child_exit_with_wake_ups(
+            ExecutionMode::SharedAsync,
+            3,
+            death,
+            &attempts,
+            &wake_ups,
+        );
+        assert_eq!(
+            mixed.attempts[0].seat_end,
+            SeatEndCode::LostWithSharedChildProcess
+        );
+        assert_eq!(
+            mixed.wake_ups[0].seat_end,
+            SeatEndCode::LostWithSharedChildProcess
+        );
+        let incident = mixed.incident.expect("two suspects owe an incident");
+        assert_eq!(incident.suspect_count, 2);
+        assert_eq!(incident.payload.groups.len(), 1);
+        assert_eq!(incident.payload.workflow_groups.len(), 1);
+        let alone = classify_child_exit(ExecutionMode::SharedAsync, 3, death, &attempts);
+        assert_eq!(
+            alone.verdicts[0].seat_end,
+            SeatEndCode::LostInReusedChildProcess
+        );
+        assert_eq!(alone.incident, None);
+
+        let blocked = ChildExitTrigger::BlockedEventLoop {
+            culprit: Some(Uuid::from_u128(1)),
+            exit_facts: sigkill,
+        };
+        let mixed = classify_child_exit_with_wake_ups(
+            ExecutionMode::SharedAsync,
+            3,
+            blocked,
+            &attempts,
+            &wake_ups,
+        );
+        assert_eq!(
+            mixed.attempts[0].seat_end,
+            SeatEndCode::BlockedSharedEventLoop
+        );
+        assert_eq!(
+            mixed.wake_ups[0].seat_end,
+            SeatEndCode::KilledAsNeighbourOfBlockedLoop
+        );
+        assert_eq!(mixed.incident, None);
     }
 
     #[test]

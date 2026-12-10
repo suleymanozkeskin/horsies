@@ -12,7 +12,10 @@
 //!   `command`): each held call of a caller's transaction owes it, and the
 //!   relay loop of the held commands passes at each notice and at each
 //!   reconnect of the listener. The recovery turn relays the same commands
-//!   at its interval, which catches a notice lost otherwise.
+//!   at its interval, which catches a notice lost otherwise;
+//! - the linger wakes ([`LingerWakeNotices`]): the payloads of each served
+//!   wake-up route, whose run ids the linger wake router routes to the
+//!   seats that hold the wake-ups.
 //!
 //! A reconnect of the listener reads as a gap on every subscription, so each
 //! of them reads its state again: one claim turn, one stop poll, one relay
@@ -39,6 +42,7 @@ use crate::core::defaults::{RELAY_BATCH, RELAY_NOTICE_CHANNEL, RELAY_NOTICE_PAYL
 use crate::db::{PayloadFilter, PayloadSubscription, WakeEvent, WakeSubscription};
 use crate::worker::cancel_router::CANCEL_CHANNEL;
 use crate::worker::doorbells::ClaimWakes;
+use crate::worker::linger_wakes::LingerWakeNotices;
 use crate::worker::worker::WorkerCoordinator;
 
 /// The subscriptions that the serve loops of a worker own.
@@ -47,6 +51,8 @@ pub(crate) struct ServingNotices {
     pub(super) claim_wakes: ClaimWakes,
     /// The relay notice of the horsies database.
     pub(super) held_commands: WakeSubscription,
+    /// The notices of the served wake-up routes, for the linger wakes.
+    pub(super) linger_wakes: LingerWakeNotices,
 }
 
 /// Every subscription of a worker: the stop notices go to the stop notice
@@ -63,20 +69,35 @@ pub(super) fn served_route_ids(setup: &ClaimSetup) -> BTreeSet<i32> {
         .routes
         .iter()
         .map(|route| route.route_id)
-        .chain(setup.wake_up.routes.iter().map(|route| route.route_id))
+        .chain(served_wake_up_route_ids(setup))
+        .collect()
+}
+
+/// The wake-up routes of `setup` that the children serve: the routes of
+/// the wake-ups that this worker claims, whose linger wakes it routes.
+/// Pure.
+pub(super) fn served_wake_up_route_ids(setup: &ClaimSetup) -> BTreeSet<i32> {
+    setup
+        .wake_up
+        .routes
+        .iter()
+        .map(|route| route.route_id)
         .collect()
 }
 
 /// Subscribes, on `listener`, to the claim wakes of the routes `route_ids`,
-/// the stop notices and the relay notice of the horsies database.
+/// the linger wakes of the wake-up routes `wake_up_route_ids`, the stop
+/// notices and the relay notice of the horsies database.
 ///
 /// Errors: [`ChannelSubscriptionRefused`] of the first channel that the
 /// listener refuses; every subscription made before it is dropped.
 pub(super) async fn subscribe_worker_notices(
     listener: &ProcessListener,
     route_ids: &BTreeSet<i32>,
+    wake_up_route_ids: &BTreeSet<i32>,
 ) -> Result<WorkerNotices, ChannelSubscriptionRefused> {
     let claim_wakes = ClaimWakes::subscribe(listener, route_ids).await?;
+    let linger_wakes = LingerWakeNotices::subscribe(listener, wake_up_route_ids).await?;
     let stop_channel = fixed_channel(CANCEL_CHANNEL);
     let stop_notices = listener
         .subscribe_payloads(stop_channel.clone(), default_payload_capacity())
@@ -100,6 +121,7 @@ pub(super) async fn subscribe_worker_notices(
         serving: ServingNotices {
             claim_wakes,
             held_commands,
+            linger_wakes,
         },
         stop_notices,
     })

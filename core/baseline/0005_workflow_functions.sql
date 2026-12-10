@@ -206,6 +206,9 @@ BEGIN
                 END IF;
                 RETURN 'ALREADY_ARMED';
             ELSIF v_entry.state = 2 THEN
+                -- a claimed entry owes its worker a notice on the entry's route: the worker
+                -- routes it to the seat that holds the wake-up, which may linger for this work
+                PERFORM horsies_owe_notice('horsies_route_' || v_entry.route_id, p_workflow_run_id::text);
                 RETURN 'ALREADY_CLAIMED';
             ELSE
                 RETURN 'PARKED_FOR_LIMIT';

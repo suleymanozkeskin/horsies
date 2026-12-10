@@ -1,12 +1,16 @@
-//! The workflow code of a child app: the durable function bodies that its
-//! wake-ups run, by workflow name and version, and the value codec of the
-//! app that the workflow engine reads and writes the stored values with.
+//! The workflow code of a child app: the durable function bodies and the
+//! graph builders that its wake-ups run, by workflow name and version, and
+//! the value codec of the app that the workflow engine reads and writes the
+//! stored values with.
 //!
 //! The worker registers the workflow versions of the app's definitions; the
-//! child of the same app registers their bodies here. A wake-up of a
-//! version whose body the child does not have is a defect of the client
-//! (the definitions and the bodies come from one app): the child fails
-//! loud.
+//! child of the same app registers their code here. A wake-up of a durable
+//! function version whose body the child does not have is a defect of the
+//! client (the definitions and the bodies come from one app): the child
+//! fails loud. A graph version with no builder is a state that the design
+//! names: the graph engine quarantines the run at its first wake-up
+//! (`GRAPH_BUILDER_NOT_ON_WORKER`); the later wake-ups of a built graph
+//! need no builder.
 
 #![deny(
     clippy::too_many_lines,
@@ -22,9 +26,11 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use crate::broker::registries::WorkflowForm;
 use crate::core::value_codec::{NoValueCodec, ValueCodec};
 use crate::worker::from_manifest::AppCodec;
 use crate::workflow_engine::durable::{DurableBodyError, DurableBodyResult, DurableContext};
+use crate::workflow_engine::graph_runtime::GraphBuilder;
 
 /// The future of one run of a durable function body.
 pub type DurableBodyFuture<'a> =
@@ -35,19 +41,31 @@ pub type DurableBodyFuture<'a> =
 pub type DurableBody =
     Arc<dyn for<'a> Fn(&'a mut DurableContext) -> DurableBodyFuture<'a> + Send + Sync>;
 
-/// Why a durable function body was not registered.
+/// Why the code of a workflow version was not registered.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum DurableBodyRefused {
-    #[error("durable function '{name}' version {version} has a body already")]
+pub enum WorkflowCodeRefused {
+    #[error("workflow '{name}' version {version} has its code already")]
     Duplicate { name: String, version: i16 },
-    #[error("durable function '{name}' version {version} is not a version (versions start at 1)")]
+    #[error("workflow '{name}' version {version} is not a version (versions start at 1)")]
     VersionNotPositive { name: String, version: i16 },
 }
 
-/// The workflow code of a child app.
+/// The code that a wake-up of one workflow version runs.
+#[derive(Clone)]
+pub(super) enum WorkflowCode {
+    /// The body of a durable function.
+    Durable(DurableBody),
+    /// The builder of a graph, or none: the graph engine quarantines the
+    /// run at its first wake-up, and a built graph needs none.
+    Graph(Option<Arc<dyn GraphBuilder>>),
+}
+
+/// The workflow code of a child app. A name and version has one form of
+/// code.
 pub struct ChildWorkflows {
     codec: AppCodec,
     durable: HashMap<(String, i16), DurableBody>,
+    graphs: HashMap<(String, i16), Arc<dyn GraphBuilder>>,
 }
 
 impl ChildWorkflows {
@@ -56,6 +74,7 @@ impl ChildWorkflows {
         Self {
             codec,
             durable: HashMap::new(),
+            graphs: HashMap::new(),
         }
     }
 
@@ -67,30 +86,70 @@ impl ChildWorkflows {
 
     /// Registers `body` as the durable function `name` version `version`.
     ///
-    /// Errors: [`DurableBodyRefused::Duplicate`] when that version has a
-    /// body already; [`DurableBodyRefused::VersionNotPositive`] for a
-    /// version below 1. Nothing is registered then.
+    /// Errors: [`WorkflowCodeRefused::Duplicate`] when that version has its
+    /// code already (a body or a builder);
+    /// [`WorkflowCodeRefused::VersionNotPositive`] for a version below 1.
+    /// Nothing is registered then.
     pub fn register_durable(
         &mut self,
         name: &str,
         version: i16,
         body: DurableBody,
-    ) -> Result<(), DurableBodyRefused> {
+    ) -> Result<(), WorkflowCodeRefused> {
+        let key = self.free_key(name, version)?;
+        let _absent = self.durable.insert(key, body);
+        Ok(())
+    }
+
+    /// Registers `builder` as the graph builder of `name` version `version`.
+    ///
+    /// Errors: as [`ChildWorkflows::register_durable`]; nothing is
+    /// registered then.
+    pub fn register_graph(
+        &mut self,
+        name: &str,
+        version: i16,
+        builder: Arc<dyn GraphBuilder>,
+    ) -> Result<(), WorkflowCodeRefused> {
+        let key = self.free_key(name, version)?;
+        let _absent = self.graphs.insert(key, builder);
+        Ok(())
+    }
+
+    /// The key of `name` version `version`, when the version is a version
+    /// and has no code yet.
+    fn free_key(&self, name: &str, version: i16) -> Result<(String, i16), WorkflowCodeRefused> {
         if version < 1 {
-            return Err(DurableBodyRefused::VersionNotPositive {
+            return Err(WorkflowCodeRefused::VersionNotPositive {
                 name: name.to_owned(),
                 version,
             });
         }
         let key = (name.to_owned(), version);
-        if self.durable.contains_key(&key) {
-            return Err(DurableBodyRefused::Duplicate {
+        match self.durable.contains_key(&key) || self.graphs.contains_key(&key) {
+            true => Err(WorkflowCodeRefused::Duplicate {
                 name: name.to_owned(),
                 version,
-            });
+            }),
+            false => Ok(key),
         }
-        let _absent = self.durable.insert(key, body);
-        Ok(())
+    }
+
+    /// The code that a wake-up of `name` version `version`, of the form
+    /// `form`, runs.
+    ///
+    /// # Panics
+    ///
+    /// When a durable function version has no body ([`Self::durable_body`]).
+    pub(super) fn code_of(&self, name: &str, version: i16, form: WorkflowForm) -> WorkflowCode {
+        match form {
+            WorkflowForm::DurableFunction => {
+                WorkflowCode::Durable(self.durable_body(name, version))
+            }
+            WorkflowForm::Graph => {
+                WorkflowCode::Graph(self.graphs.get(&(name.to_owned(), version)).cloned())
+            }
+        }
     }
 
     /// The body of durable function `name` version `version`.
@@ -100,7 +159,7 @@ impl ChildWorkflows {
     /// When the child has no body for it: the worker registers only the
     /// versions of the app's definitions, and the child of the same app
     /// registers their bodies, so a missing body is a defect of the client.
-    pub(super) fn durable_body(&self, name: &str, version: i16) -> DurableBody {
+    fn durable_body(&self, name: &str, version: i16) -> DurableBody {
         match self.durable.get(&(name.to_owned(), version)) {
             Some(body) => Arc::clone(body),
             None => panic!(
@@ -146,19 +205,50 @@ mod tests {
         );
         assert_eq!(
             workflows.register_durable("app.flows.order", 1, completes()),
-            Err(DurableBodyRefused::Duplicate {
+            Err(WorkflowCodeRefused::Duplicate {
                 name: "app.flows.order".to_owned(),
                 version: 1,
             })
         );
         assert_eq!(
             workflows.register_durable("app.flows.order", 0, completes()),
-            Err(DurableBodyRefused::VersionNotPositive {
+            Err(WorkflowCodeRefused::VersionNotPositive {
                 name: "app.flows.order".to_owned(),
                 version: 0,
             })
         );
         let _body = workflows.durable_body("app.flows.order", 2);
+        let builder: Arc<dyn GraphBuilder> = Arc::new(no_graph);
+        assert_eq!(
+            workflows.register_graph("app.flows.order", 2, Arc::clone(&builder)),
+            Err(WorkflowCodeRefused::Duplicate {
+                name: "app.flows.order".to_owned(),
+                version: 2,
+            }),
+            "a version has one form of code"
+        );
+        assert_eq!(
+            workflows.register_graph("app.graphs.order", 1, builder),
+            Ok(())
+        );
+        assert!(matches!(
+            workflows.code_of("app.graphs.order", 1, WorkflowForm::Graph),
+            WorkflowCode::Graph(Some(_))
+        ));
+        assert!(matches!(
+            workflows.code_of("app.graphs.order", 2, WorkflowForm::Graph),
+            WorkflowCode::Graph(None)
+        ));
+    }
+
+    /// A graph builder that refuses every build.
+    fn no_graph(
+        _ctx: &crate::workflow_engine::graph_runtime::GraphBuildContext,
+    ) -> Result<
+        crate::workflow_engine::graph_runtime::GraphBlueprint,
+        crate::workflow_engine::graph_runtime::GraphBuildUserError,
+    > {
+        Err(crate::workflow_engine::graph_runtime::GraphBuildUserError::new("no graph"))
     }
 
     /// A wake-up of a version with no body is a defect of the client.

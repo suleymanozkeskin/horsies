@@ -71,6 +71,8 @@ mod test_child;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod wake_up_seat_tests;
+#[cfg(test)]
 mod wake_up_tests;
 mod wake_ups;
 mod workflows;
@@ -105,6 +107,7 @@ use crate::worker::config::ServedQueuesRefused;
 use crate::worker::executor::placement::PlacementRefused;
 use crate::worker::executor::slots::ChildrenStartFailed;
 use crate::worker::executor::supervisor::{SpawnerStartError, SpawnerStopReport};
+use crate::worker::linger_wakes::LingerWakeEnd;
 use crate::worker::liveness::LivenessTimingError;
 use crate::worker::runner_beats::SelfStopHook;
 use crate::worker::scheduler::service::SchedulerConfigError;
@@ -314,6 +317,8 @@ pub struct WorkerStopped {
     pub app_outbox_relays: AppOutboxRelaysEnd,
     /// How the relay of the held commands at the relay notices ended.
     pub held_command_relay: HeldCommandRelayEnd,
+    /// How the router of the linger wakes ended, with the notices it routed.
+    pub linger_wakes: LingerWakeEnd,
     /// The stops that the stop notice router routed, by what found each.
     pub stop_routes: StopRoutes,
     /// The stop of the pools by their drain timeout.
@@ -360,7 +365,7 @@ async fn run_worker_with(
     let booted = match boot::boot_worker(start, schedule, &stop).await? {
         boot::Booted::Serving(booted) => booted,
         boot::Booted::StoppedDuringBoot(stopped) => {
-            return Ok(WorkerRunEnd::StoppedDuringBoot(stopped));
+            return Ok(WorkerRunEnd::StoppedDuringBoot(*stopped));
         }
     };
     log_boot_step(BootStep::Serving);

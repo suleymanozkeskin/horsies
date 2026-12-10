@@ -1,0 +1,517 @@
+//! The wake-ups of a worker on every kind of seat, on PostgreSQL 18.2 with
+//! the core test child (real processes): a graph runs end to end in the
+//! child host; a durable function runs end to end on the seats of a shared
+//! child; a wake-up whose awaited step ends within its linger time goes on
+//! in the same wake-up, and one whose step is slower suspends at the end
+//! of its linger time; a shared child that dies while it holds a wake-up
+//! and a task attempt is settled once for both. Each graceful stop leaves
+//! no child process and no connection of the worker.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::path::Path;
+use std::time::Duration;
+
+use serde_json::{json, Value};
+use uuid::Uuid;
+
+use super::serve_tests::{assert_stopped_clean, RunningWorker};
+use super::test_child::{
+    core_test_child_command, ABORT_ONCE_TASK, ECHO_TASK, FLOW_OUTPUT, GRAPH_FLOW, LEAF_FLOW,
+    LINGER_FLOW, NEIGHBOUR_FLOW, PAUSE_TASK,
+};
+use super::tests::{definitions, parsed, task_class, worker_document_on};
+use super::wake_up_tests::{
+    assert_nothing_left, ended_workflow_run, start_when_open, steps_of, wake_up_records,
+    workflow_class, STEP_SUCCEEDED,
+};
+use super::*;
+use crate::broker::pools::session_core_pool_for_test_url;
+use crate::broker::registries::{
+    ExecutionMode, RetentionClassDeclaration, RetentionFamily, RetentionKind, TaskDeclaration,
+    TaskKind, TaskOptionsSpec, WaitTarget, WorkflowDeclaration, WorkflowForm, WorkflowRunDeadline,
+    WorkflowVersionDeclaration,
+};
+use crate::catalog::{SeatEndCode, WorkflowRunState};
+use crate::core::history::reads::detail::DecodedValue;
+use crate::test_support::TestDatabase;
+use crate::worker::executor::slots::scripted::TestDir;
+use crate::worker::linger_wakes::LingerWakeEnd;
+
+/// The step kinds of [`GRAPH_FLOW`], in node order: two task nodes, a join
+/// node, a child workflow node.
+const GRAPH_STEP_KINDS: [i16; 4] = [1, 1, 17, 4];
+/// The linger time of the test workers (the recovery default).
+const LINGER: Duration = Duration::from_millis(2_000);
+/// The pause of the step of the linger run that ends within the linger.
+const FAST_STEP_MS: u64 = 1_000;
+/// The pause of the step of the linger run that ends after the linger.
+const SLOW_STEP_MS: u64 = 4_000;
+/// The pause of the abort-once task before it ends its child: the
+/// wake-up that awaits it lingers on the same child meanwhile.
+const ABORT_AFTER_MS: u64 = 1_000;
+
+/// One workflow of a test app: its name, its form, the mode of its
+/// wake-ups, and the targets that its steps may run.
+struct Workflow {
+    name: &'static str,
+    form: WorkflowForm,
+    mode: ExecutionMode,
+    steps: Vec<WaitTarget>,
+}
+
+/// The definitions of [`definitions`] with the tasks `tasks` (name and
+/// mode, on the default queue), the workflows `workflows` (version 1 each,
+/// on the default queue) and the workflow class.
+fn app_definitions(tasks: &[(&str, ExecutionMode)], workflows: Vec<Workflow>) -> AppDefinitions {
+    let mut app = definitions();
+    app.retention_classes = vec![
+        task_class(),
+        RetentionClassDeclaration {
+            family: RetentionFamily::Workflow,
+            kind: RetentionKind::Period { days: 14 },
+        },
+    ];
+    app.tasks = tasks
+        .iter()
+        .map(|&(name, mode)| TaskDeclaration {
+            name: name.to_owned(),
+            kind: TaskKind::Queued,
+            queue_name: Some("default".to_owned()),
+            execution_mode: Some(mode),
+            options: TaskOptionsSpec::from_encoded(options_of(mode).to_vec()),
+            run_limit: None,
+            published_value_names: Vec::new(),
+        })
+        .collect();
+    app.workflows = workflows
+        .iter()
+        .map(|workflow| WorkflowDeclaration {
+            name: workflow.name.to_owned(),
+            form: workflow.form,
+            signals: Vec::new(),
+            published_value_names: Vec::new(),
+        })
+        .collect();
+    app.workflow_versions = workflows.into_iter().map(version_of).collect();
+    app
+}
+
+/// The stored options of a task of `mode`: a task on a shared seat needs
+/// its timeout, and an async one its cancel grace. Pure.
+const fn options_of(mode: ExecutionMode) -> &'static [u8] {
+    match mode {
+        ExecutionMode::Isolated => b"{}",
+        ExecutionMode::SharedAsync => br#"{"timeout_ms": 30000, "cancel_grace_ms": 1000}"#,
+        ExecutionMode::SharedThread => br#"{"timeout_ms": 30000}"#,
+    }
+}
+
+/// The version 1 of `workflow` on the default queue.
+fn version_of(workflow: Workflow) -> WorkflowVersionDeclaration {
+    WorkflowVersionDeclaration {
+        workflow_name: workflow.name.to_owned(),
+        version: 1,
+        wake_up_queue: "default".to_owned(),
+        wake_up_priority: 50,
+        execution_mode: workflow.mode,
+        run_limit: None,
+        run_deadline: WorkflowRunDeadline::NoDeadline,
+        run_hooks: Vec::new(),
+        step_definitions: workflow.steps,
+        observed_definitions: Vec::new(),
+        sent_definitions: Vec::new(),
+        signals: Vec::new(),
+    }
+}
+
+/// The wire name of a mode in a manifest. Pure.
+const fn mode_text(mode: ExecutionMode) -> &'static str {
+    match mode {
+        ExecutionMode::Isolated => "ISOLATED",
+        ExecutionMode::SharedAsync => "SHARED_ASYNC",
+        ExecutionMode::SharedThread => "SHARED_THREAD",
+    }
+}
+
+/// The children of a test profile.
+struct Children {
+    isolated: u32,
+    /// Shared async children of two seats each.
+    shared_async: u32,
+}
+
+/// The manifest of a worker on `database` whose children run `command`,
+/// with `children` and the tasks `tasks`.
+fn manifest_of(
+    database: &TestDatabase,
+    command: &crate::worker::executor::supervisor::ChildCommand,
+    children: &Children,
+    tasks: &[(&str, ExecutionMode)],
+) -> crate::worker_manifest::WorkerManifest {
+    let mut document = worker_document_on(database.url(), command);
+    let profile = &mut document["profiles"]["one_isolated"];
+    profile["isolated"] = match children.isolated {
+        0 => json!({"kind": "NO_CHILDREN"}),
+        count => {
+            let mut isolated = profile["isolated"].clone();
+            isolated["count"] = json!(count);
+            isolated
+        }
+    };
+    if children.shared_async > 0 {
+        profile["shared_async"] = shared_async_children(children.shared_async);
+    }
+    let seats = children.isolated + 2 * children.shared_async;
+    profile["claim"]["per_queue_per_pass"] = json!({"kind": "TASKS", "tasks": seats});
+    let mut manifest_tasks = serde_json::Map::new();
+    for &(name, mode) in tasks {
+        let _absent = manifest_tasks.insert(
+            name.to_owned(),
+            json!({"execution": mode_text(mode), "error_codes": []}),
+        );
+    }
+    document["tasks"] = Value::Object(manifest_tasks);
+    parsed(&document)
+}
+
+/// `count` shared async children of two seats, with a pool of one
+/// connection per seat and no database step connections.
+fn shared_async_children(count: u32) -> Value {
+    json!({
+        "kind": "CHILDREN",
+        "count": count,
+        "seats": 2,
+        "recycle": {"after_per_seat": {"kind": "NO_LIMIT"}, "above": {"kind": "NO_LIMIT"}},
+        "pool": {"min_size": 0, "max_size": {"kind": "FROM_SEATS"}, "pre_ping": false},
+        "executor": {"kind": "THREADS", "threads": 2},
+        "task_send_pool": 1,
+        "max_drain_time_ms": 5000,
+        "database_step_connections": 0
+    })
+}
+
+/// A worker of the core test child on a new database, with `children`, the
+/// tasks `tasks` and the workflows `workflows`.
+struct TestWorker {
+    database: TestDatabase,
+    pid_directory: TestDir,
+    worker: RunningWorker,
+    class: i16,
+    pool: crate::db::CorePool,
+}
+
+impl TestWorker {
+    async fn start(
+        children: &Children,
+        tasks: &[(&str, ExecutionMode)],
+        workflows: Vec<Workflow>,
+    ) -> Self {
+        let database = TestDatabase::create_empty().await;
+        let pid_directory = TestDir::new();
+        let command = core_test_child_command(pid_directory.path());
+        let manifest = manifest_of(&database, &command, children, tasks);
+        let worker = RunningWorker::start(manifest, app_definitions(tasks, workflows));
+        let class = workflow_class(&database).await;
+        let pool = session_core_pool_for_test_url(database.url(), 2);
+        Self {
+            database,
+            pid_directory,
+            worker,
+            class,
+            pool,
+        }
+    }
+
+    /// Stops the worker cleanly, checks that nothing is left, drops the
+    /// database and gives the stop and the count of children that ran.
+    async fn stop(self) -> (WorkerStopped, usize) {
+        self.pool.close();
+        let stopped = self.worker.stop().await;
+        assert_stopped_clean(&stopped);
+        let children = assert_nothing_left(self.pid_directory.path(), &self.database).await;
+        self.database.drop().await;
+        (stopped, children)
+    }
+}
+
+/// A graph of two echo task nodes, a join over both and a child workflow
+/// node (a durable function) runs end to end through a worker: the child
+/// host builds it with the graph builder of the child app at its first
+/// wake-up, the graph engine advances it in the next wake-ups, and the run
+/// completes with the output of its child node.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_graph_with_a_task_a_join_and_a_child_node_runs_end_to_end_through_a_worker() {
+    let tasks = [(ECHO_TASK, ExecutionMode::Isolated)];
+    let workflows = vec![
+        Workflow {
+            name: GRAPH_FLOW,
+            form: WorkflowForm::Graph,
+            mode: ExecutionMode::Isolated,
+            steps: vec![
+                WaitTarget::Task(ECHO_TASK.to_owned()),
+                WaitTarget::Workflow(LEAF_FLOW.to_owned()),
+            ],
+        },
+        Workflow {
+            name: LEAF_FLOW,
+            form: WorkflowForm::DurableFunction,
+            mode: ExecutionMode::Isolated,
+            steps: Vec::new(),
+        },
+    ];
+    let children = Children {
+        isolated: 2,
+        shared_async: 0,
+    };
+    let worker = TestWorker::start(&children, &tasks, workflows).await;
+    let run = start_when_open(&worker.pool, GRAPH_FLOW, worker.class, b"{}").await;
+
+    let detail = ended_workflow_run(&worker.pool, run).await;
+    assert_eq!(detail.run.state, WorkflowRunState::Completed);
+    assert_eq!(
+        detail.result_or_error,
+        Some(DecodedValue::Decoded(FLOW_OUTPUT.to_vec()))
+    );
+    let steps = steps_of(&worker.database, run).await;
+    let kinds: Vec<i16> = steps.iter().map(|(kind, _, _)| *kind).collect();
+    assert_eq!(kinds, GRAPH_STEP_KINDS);
+    assert!(
+        steps.iter().all(|(_, state, _)| *state == STEP_SUCCEEDED),
+        "{steps:?}"
+    );
+    let records = wake_up_records(&worker.database, run).await;
+    assert_eq!(
+        records.last().map(|(ended_how, _)| *ended_how),
+        Some(SeatEndCode::WorkflowRunEnded)
+    );
+    let (_stopped, children) = worker.stop().await;
+    assert!(children >= 2);
+}
+
+/// A durable function whose wake-ups run on shared async seats runs end to
+/// end on a worker that has no isolated child: each wake-up and its echo
+/// step take a seat of the shared child, and the run completes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_durable_function_runs_end_to_end_on_the_seats_of_a_shared_child() {
+    let tasks = [(ECHO_TASK, ExecutionMode::SharedAsync)];
+    let workflows = vec![Workflow {
+        name: super::test_child::DURABLE_FLOW,
+        form: WorkflowForm::DurableFunction,
+        mode: ExecutionMode::SharedAsync,
+        steps: vec![WaitTarget::Task(ECHO_TASK.to_owned())],
+    }];
+    let children = Children {
+        isolated: 0,
+        shared_async: 1,
+    };
+    let worker = TestWorker::start(&children, &tasks, workflows).await;
+    let run = start_when_open(
+        &worker.pool,
+        super::test_child::DURABLE_FLOW,
+        worker.class,
+        b"{}",
+    )
+    .await;
+
+    let detail = ended_workflow_run(&worker.pool, run).await;
+    assert_eq!(detail.run.state, WorkflowRunState::Completed);
+    assert_eq!(
+        detail.result_or_error,
+        Some(DecodedValue::Decoded(FLOW_OUTPUT.to_vec()))
+    );
+    let records = wake_up_records(&worker.database, run).await;
+    let (last, earlier) = records.split_last().expect("records");
+    assert_eq!(last.0, SeatEndCode::WorkflowRunEnded);
+    assert!(
+        earlier.iter().all(|(ended_how, _)| matches!(
+            ended_how,
+            SeatEndCode::Suspended | SeatEndCode::ReArmed
+        )),
+        "{records:?}"
+    );
+    let (_stopped, children) = worker.stop().await;
+    assert_eq!(children, 1, "the one shared child ran every occupant");
+}
+
+/// The linger workflows of a worker of two isolated children: the linger
+/// run and its pause task, both isolated.
+fn linger_app() -> (Vec<(&'static str, ExecutionMode)>, Vec<Workflow>) {
+    (
+        vec![(PAUSE_TASK, ExecutionMode::Isolated)],
+        vec![Workflow {
+            name: LINGER_FLOW,
+            form: WorkflowForm::DurableFunction,
+            mode: ExecutionMode::Isolated,
+            steps: vec![WaitTarget::Task(PAUSE_TASK.to_owned())],
+        }],
+    )
+}
+
+/// The time that the wake-up records of `run` held, in generation order.
+async fn wake_up_lengths(database: &TestDatabase, run: Uuid) -> Vec<Duration> {
+    database
+        .client()
+        .query(
+            "SELECT extract(epoch FROM ended_at - began_at)::float8 FROM \
+             horsies_workflow_run_wake_ups WHERE workflow_run_id = $1 \
+             ORDER BY wake_up_generation",
+            &[&run],
+        )
+        .await
+        .expect("read the wake-up records")
+        .into_iter()
+        .map(|row| Duration::from_secs_f64(row.get::<_, f64>(0)))
+        .collect()
+}
+
+/// A wake-up that suspends at a step whose entry is begun keeps its claim
+/// and its seat: the step's end arms the claimed entry, whose notice the
+/// worker routes to the seat, and the body goes on in the same wake-up. The
+/// run ends in one wake-up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_step_that_ends_within_the_linger_time_goes_on_in_the_same_wake_up() {
+    let (tasks, workflows) = linger_app();
+    let children = Children {
+        isolated: 2,
+        shared_async: 0,
+    };
+    let worker = TestWorker::start(&children, &tasks, workflows).await;
+    let input = json!({ "ms": FAST_STEP_MS }).to_string();
+    let run = start_when_open(&worker.pool, LINGER_FLOW, worker.class, input.as_bytes()).await;
+
+    let detail = ended_workflow_run(&worker.pool, run).await;
+    assert_eq!(detail.run.state, WorkflowRunState::Completed);
+    let records = wake_up_records(&worker.database, run).await;
+    assert_eq!(
+        records,
+        vec![(SeatEndCode::WorkflowRunEnded, None)],
+        "one wake-up ran the run"
+    );
+    let (stopped, _children) = worker.stop().await;
+    match stopped.linger_wakes {
+        LingerWakeEnd::RanUntilTheStop(routes) => {
+            assert!(routes.routed >= 1, "the step's end was routed: {routes:?}");
+        }
+        other @ (LingerWakeEnd::NotRun | LingerWakeEnd::ListenerStopped(_)) => {
+            panic!("the linger wake router ran until the stop: {other:?}")
+        }
+    }
+}
+
+/// A wake-up whose awaited step does not end within the linger time
+/// suspends at the end of it: its record holds at least the linger time,
+/// and the step's end starts the next wake-up, which ends the run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_step_slower_than_the_linger_time_suspends_the_wake_up_at_the_linger_time() {
+    let (tasks, workflows) = linger_app();
+    let children = Children {
+        isolated: 2,
+        shared_async: 0,
+    };
+    let worker = TestWorker::start(&children, &tasks, workflows).await;
+    let input = json!({ "ms": SLOW_STEP_MS }).to_string();
+    let run = start_when_open(&worker.pool, LINGER_FLOW, worker.class, input.as_bytes()).await;
+
+    let detail = ended_workflow_run(&worker.pool, run).await;
+    assert_eq!(detail.run.state, WorkflowRunState::Completed);
+    let records = wake_up_records(&worker.database, run).await;
+    assert_eq!(
+        records,
+        vec![
+            (SeatEndCode::Suspended, None),
+            (SeatEndCode::WorkflowRunEnded, None)
+        ]
+    );
+    let lengths = wake_up_lengths(&worker.database, run).await;
+    let first = lengths.first().copied().expect("the first record");
+    assert!(
+        first >= LINGER && first < Duration::from_millis(SLOW_STEP_MS),
+        "the first wake-up lingered for its linger time: {lengths:?}"
+    );
+    let _stopped = worker.stop().await;
+}
+
+/// A shared child that dies while it holds a lingering wake-up and the
+/// attempt of its step (the task ends the process) is an unexplained death
+/// of two occupants: the one child exit path writes one incident, the
+/// wake-up and the attempt are suspects (code 11), the run moves to its
+/// isolated route for one solo wake-up, which ends it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shared_child_that_dies_with_a_wake_up_and_a_task_is_settled_once_for_both() {
+    let tasks = [(ABORT_ONCE_TASK, ExecutionMode::SharedAsync)];
+    let workflows = vec![Workflow {
+        name: NEIGHBOUR_FLOW,
+        form: WorkflowForm::DurableFunction,
+        mode: ExecutionMode::SharedAsync,
+        steps: vec![WaitTarget::Task(ABORT_ONCE_TASK.to_owned())],
+    }];
+    let children = Children {
+        isolated: 1,
+        shared_async: 1,
+    };
+    let flags = TestDir::new();
+    let flag = flags.file("abort-once");
+    std::fs::write(&flag, b"").expect("write the abort flag");
+    let worker = TestWorker::start(&children, &tasks, workflows).await;
+    let input = json!({ "ms": ABORT_AFTER_MS, "abort_flag": flag }).to_string();
+    let run = start_when_open(&worker.pool, NEIGHBOUR_FLOW, worker.class, input.as_bytes()).await;
+
+    let detail = ended_workflow_run(&worker.pool, run).await;
+    assert_eq!(detail.run.state, WorkflowRunState::Completed);
+    assert!(!Path::new(&flag).exists(), "the task took the flag");
+    let records = wake_up_records(&worker.database, run).await;
+    assert_eq!(
+        records.first().map(|(ended_how, _)| *ended_how),
+        Some(SeatEndCode::LostWithSharedChildProcess),
+        "{records:?}"
+    );
+    let client = worker.database.client();
+    let incident = client
+        .query_one(
+            "SELECT count(*), coalesce(sum(suspect_count), 0)::int8 \
+             FROM horsies_child_process_incidents",
+            &[],
+        )
+        .await
+        .expect("count the incidents");
+    assert_eq!(
+        (incident.get::<_, i64>(0), incident.get::<_, i64>(1)),
+        (1, 2),
+        "one incident with the wake-up and the attempt as its suspects"
+    );
+    let attempt_codes: Vec<Option<i16>> = client
+        .query(
+            "SELECT e.ended_how FROM horsies_task_run_ends e \
+             JOIN horsies_workflow_run_steps s ON s.task_run_id = e.task_run_id \
+             WHERE s.workflow_run_id = $1",
+            &[&run],
+        )
+        .await
+        .expect("read the step's end")
+        .into_iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert_eq!(
+        attempt_codes,
+        vec![Some(SeatEndCode::LostWithSharedChildProcess.to_db_code())]
+    );
+    let suspect: i16 = client
+        .query_one(
+            "SELECT wake_up_suspect_count FROM horsies_workflow_runs WHERE id = $1",
+            &[&run],
+        )
+        .await
+        .expect("read the suspect count")
+        .get(0);
+    assert_eq!(suspect, 1, "one unexplained death: one solo wake-up");
+    let (_stopped, children) = worker.stop().await;
+    assert!(children >= 3, "the dead shared child was replaced");
+}

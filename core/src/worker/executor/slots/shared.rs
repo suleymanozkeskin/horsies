@@ -1,5 +1,6 @@
 //! The pool of one kind of shared children, async or thread: the FIFO of
-//! tasks, the placement of each task on a seat, and the stop.
+//! tasks and wake-ups (the seat occupants), the placement of each on a
+//! seat, and the stop. A wake-up takes one seat, as a task does.
 //!
 //! Placement runs when a task is submitted, when a seat frees and when a
 //! child opens: the open child with the fewest runs and a free seat takes
@@ -29,11 +30,12 @@ use super::pool::{
 };
 use super::seat_runs::{place_on_shared_child, OpenChildLoad, Placement, SharedChildKind};
 use super::shared_slot::run_shared_slot;
+use super::wake_up_end::{SubmittedWakeUp, WakeUpAnswer, WakeUpEnd};
 use crate::events::QueueName;
-use crate::worker::cancel_router::LiveDispatches;
+use crate::worker::cancel_router::{LiveDispatches, LiveWakeUps};
 use crate::worker::executor::placement::ChildCpus;
 use crate::worker::executor::protocol::{
-    ChildKind, DispatchNumber, InitFrame, SharedRunFrame, SharedWork, TaskInputText,
+    ChildKind, DispatchNumber, InitFrame, SharedRunFrame, SharedWork, TaskInputText, WakeUpFrame,
 };
 use crate::worker::executor::supervisor::{ChildCommand, ChildSource, ExitState, SpawnerHandle};
 
@@ -96,6 +98,49 @@ pub(super) struct QueuedSeatRun {
     pub(super) log: AttemptLog,
 }
 
+/// One begun wake-up that waits for a seat. Its dispatch number is set at
+/// the submit.
+pub(super) struct QueuedSeatWakeUp {
+    pub(super) dispatch: DispatchNumber,
+    pub(super) frame: WakeUpFrame,
+    pub(super) answer: WakeUpAnswer,
+}
+
+/// One seat occupant that waits for a seat: a task attempt or a wake-up.
+pub(super) enum QueuedSeatOccupant {
+    Attempt(QueuedSeatRun),
+    WakeUp(QueuedSeatWakeUp),
+}
+
+impl QueuedSeatOccupant {
+    /// Answers an occupant that never reached a child, for `cause`.
+    fn answer_not_run(self, cause: NotRunCause) {
+        match self {
+            Self::Attempt(queued) => queued.answer.send(AttemptEnd::NotDispatched(cause)),
+            Self::WakeUp(queued) => queued.answer.send(WakeUpEnd::NotDispatched(cause)),
+        }
+    }
+}
+
+/// The occupants of one child: the task runs of its attempts (which the
+/// claim takes no row of) and the count of its wake-ups. Each takes a seat.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct SeatOccupants {
+    pub(super) task_ids: Vec<Uuid>,
+    pub(super) wake_ups: usize,
+}
+
+impl SeatOccupants {
+    /// The seats that the occupants take. Pure.
+    fn seats(&self) -> usize {
+        self.task_ids.len().saturating_add(self.wake_ups)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.seats() == 0
+    }
+}
+
 /// Whether a slot's child takes new tasks, as placement sees it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Accepting {
@@ -104,12 +149,11 @@ pub(super) enum Accepting {
 }
 
 /// The load of one slot as placement and the claim see it: whether its
-/// child takes new tasks, its runs, and the tasks of those runs.
+/// child takes new occupants, and its occupants.
 #[derive(Debug, Clone)]
 struct SlotLoad {
     accepting: Accepting,
-    runs: usize,
-    task_ids: Vec<Uuid>,
+    occupants: SeatOccupants,
 }
 
 impl SlotLoad {
@@ -117,15 +161,14 @@ impl SlotLoad {
     fn no_run() -> SlotLoad {
         SlotLoad {
             accepting: Accepting::NotOpen,
-            runs: 0,
-            task_ids: Vec::new(),
+            occupants: SeatOccupants::default(),
         }
     }
 }
 
 /// What a slot got from the FIFO.
 pub(super) enum Take {
-    Run(Box<QueuedSeatRun>),
+    Run(Box<QueuedSeatOccupant>),
     /// The rule picks another slot: wake it.
     WakeOther(usize),
     Nothing,
@@ -134,12 +177,12 @@ pub(super) enum Take {
 /// The FIFO, the load of each slot, the runs of children whose exit is not
 /// seen yet, and the run numbers, under one lock.
 struct Placer {
-    queue: VecDeque<QueuedSeatRun>,
+    queue: VecDeque<QueuedSeatOccupant>,
     loads: Vec<SlotLoad>,
-    /// The tasks of the runs of a child that left its slot before its exit
-    /// was seen, by the ticket of their [`LingeringRuns`]: the child may
-    /// still run them.
-    lingering: BTreeMap<u64, Vec<Uuid>>,
+    /// The occupants of a child that left its slot before its exit was
+    /// seen, by the ticket of their [`LingeringRuns`]: the child may still
+    /// run them.
+    lingering: BTreeMap<u64, SeatOccupants>,
     /// The ticket of the next [`LingeringRuns`].
     next_lingering: u64,
     last_dispatch: u64,
@@ -153,7 +196,7 @@ impl Placer {
             .filter(|(_, load)| load.accepting == Accepting::Open)
             .map(|(slot, load)| OpenChildLoad {
                 slot,
-                runs: load.runs,
+                runs: load.occupants.seats(),
                 seats,
             })
             .collect()
@@ -182,7 +225,7 @@ impl Placer {
         self.loads
             .iter()
             .filter(|load| load.accepting == Accepting::Open)
-            .map(|load| seats.get().saturating_sub(load.runs))
+            .map(|load| seats.get().saturating_sub(load.occupants.seats()))
             .sum()
     }
 
@@ -191,18 +234,22 @@ impl Placer {
     /// runs of children whose exit is not seen yet, and the tasks that wait
     /// for a seat.
     fn taken(&self) -> PoolTaken {
-        let lingering = self.lingering.values().map(Vec::len);
+        let lingering = self.lingering.values().map(SeatOccupants::seats);
         let taken = self
             .loads
             .iter()
-            .map(|load| load.runs)
+            .map(|load| load.occupants.seats())
             .chain(lingering)
             .fold(self.queue.len(), usize::saturating_add);
         let live_task_ids = self
             .loads
             .iter()
-            .flat_map(|load| load.task_ids.iter())
-            .chain(self.lingering.values().flatten())
+            .flat_map(|load| load.occupants.task_ids.iter())
+            .chain(
+                self.lingering
+                    .values()
+                    .flat_map(|occupants| occupants.task_ids.iter()),
+            )
             .copied()
             .collect();
         PoolTaken {
@@ -227,6 +274,10 @@ pub(super) struct SharedPoolShared {
     pub(super) source: Arc<dyn ChildSource>,
     pub(super) spawner: SpawnerHandle,
     pub(super) live: LiveDispatches,
+    /// The registry of the wake-ups that the children of the pool hold:
+    /// the beats renew their leases, a self-stop kills their children, and
+    /// the worker routes their linger signals.
+    pub(super) wake_ups: LiveWakeUps,
     pub(super) board: Arc<PoolBoard>,
     /// The board index of this pool's first slot.
     pub(super) first: usize,
@@ -269,6 +320,19 @@ impl SharedPoolShared {
         source: Arc<dyn ChildSource>,
         live: LiveDispatches,
     ) -> Arc<Self> {
+        Self::build_with_wake_ups(config, board, spawner, source, live, LiveWakeUps::new())
+    }
+
+    /// As [`SharedPoolShared::build`], whose children hold the wake-ups that
+    /// the worker submits in `wake_ups`.
+    fn build_with_wake_ups(
+        config: SharedPoolConfig,
+        board: Arc<PoolBoard>,
+        spawner: SpawnerHandle,
+        source: Arc<dyn ChildSource>,
+        live: LiveDispatches,
+        wake_ups: LiveWakeUps,
+    ) -> Arc<Self> {
         let (kind, class, seats) = shared_kind_of(&config.init);
         let indices = board.slots_of(class);
         let count = indices.len();
@@ -280,6 +344,7 @@ impl SharedPoolShared {
             source,
             spawner,
             live,
+            wake_ups,
             first: indices.start,
             board,
             placer: Mutex::new(Placer {
@@ -294,16 +359,20 @@ impl SharedPoolShared {
         })
     }
 
-    /// Publish the load of slot `local`: whether its child takes new tasks,
-    /// and the tasks of its runs. Wake the slot that placement picks for the
-    /// next task.
-    pub(super) fn publish_load(&self, local: usize, accepting: Accepting, task_ids: Vec<Uuid>) {
+    /// Publish the load of slot `local`: whether its child takes new
+    /// occupants, and its occupants. Wake the slot that placement picks for
+    /// the next occupant.
+    pub(super) fn publish_load(
+        &self,
+        local: usize,
+        accepting: Accepting,
+        occupants: SeatOccupants,
+    ) {
         let chosen = {
             let mut placer = lock(&self.placer);
             placer.loads[local] = SlotLoad {
                 accepting,
-                runs: task_ids.len(),
-                task_ids,
+                occupants,
             };
             placer.choose(self.seats)
         };
@@ -320,9 +389,15 @@ impl SharedPoolShared {
             Placement::OnSlot(slot) if slot != local => Take::WakeOther(slot),
             Placement::OnSlot(_) => match placer.queue.pop_front() {
                 Some(queued) => {
-                    let load = &mut placer.loads[local];
-                    load.runs += 1;
-                    load.task_ids.push(queued.frame.task_id);
+                    let occupants = &mut placer.loads[local].occupants;
+                    match &queued {
+                        QueuedSeatOccupant::Attempt(run) => {
+                            occupants.task_ids.push(run.frame.task_id);
+                        }
+                        QueuedSeatOccupant::WakeUp(_) => {
+                            occupants.wake_ups = occupants.wake_ups.saturating_add(1);
+                        }
+                    }
                     Take::Run(Box::new(queued))
                 }
                 None => Take::Nothing,
@@ -330,28 +405,28 @@ impl SharedPoolShared {
         }
     }
 
-    /// Slot `local` ends its child, which ran `task_ids` when it left: its
-    /// slot takes no task now. The tasks stay taken and live until `exit`
-    /// shows the child's exit, at the latest until the pool stops: a kill
-    /// that was not delivered, or an exit that was not seen, leaves a child
-    /// that may still run them. The wait does not hold the slot, which
-    /// boots its next child meanwhile.
+    /// Slot `local` ends its child, which held `occupants` when it left:
+    /// its slot takes no occupant now. The occupants stay taken (and the
+    /// tasks live) until `exit` shows the child's exit, at the latest until
+    /// the pool stops: a kill that was not delivered, or an exit that was
+    /// not seen, leaves a child that may still run them. The wait does not
+    /// hold the slot, which boots its next child meanwhile.
     pub(super) fn release_after_exit(
         self: &Arc<Self>,
         local: usize,
-        task_ids: Vec<Uuid>,
+        occupants: SeatOccupants,
         exit: watch::Receiver<ExitState>,
     ) {
         let exited = *exit.borrow() != ExitState::Running;
         let lingering = {
             let mut placer = lock(&self.placer);
             placer.loads[local] = SlotLoad::no_run();
-            match (exited, task_ids.is_empty()) {
+            match (exited, occupants.is_empty()) {
                 (true, _) | (false, true) => None,
                 (false, false) => {
                     let ticket = placer.next_lingering;
                     placer.next_lingering += 1;
-                    let _first = placer.lingering.insert(ticket, task_ids);
+                    let _first = placer.lingering.insert(ticket, occupants);
                     Some(LingeringRuns {
                         pool: Arc::clone(self),
                         ticket,
@@ -366,10 +441,39 @@ impl SharedPoolShared {
     }
 
     fn answer_waiting(&self, cause: NotRunCause) {
-        let waiting: Vec<QueuedSeatRun> = lock(&self.placer).queue.drain(..).collect();
+        let waiting: Vec<QueuedSeatOccupant> = lock(&self.placer).queue.drain(..).collect();
         for queued in waiting {
-            queued.answer.send(AttemptEnd::NotDispatched(cause));
+            queued.answer_not_run(cause);
         }
+    }
+
+    /// Queues the begun wake-up `frame` for a seat, with the next dispatch
+    /// number of the pool, and wakes the slot that placement picks.
+    fn submit_wake_up(&self, frame: WakeUpFrame) -> SubmittedWakeUp {
+        let (sender, receiver) = oneshot::channel();
+        let chosen = {
+            let mut placer = lock(&self.placer);
+            // Read under the placer lock, as for a task.
+            if let Some(cause) = not_run_cause(&self.board.health()) {
+                return SubmittedWakeUp::NotDispatched(cause);
+            }
+            if placer.queue.len() >= self.config.pending_limit.get() {
+                return SubmittedWakeUp::NotDispatched(NotRunCause::QueueFull);
+            }
+            let dispatch = placer.next_dispatch();
+            placer
+                .queue
+                .push_back(QueuedSeatOccupant::WakeUp(QueuedSeatWakeUp {
+                    dispatch,
+                    frame,
+                    answer: WakeUpAnswer::new(sender),
+                }));
+            placer.choose(self.seats)
+        };
+        if let Placement::OnSlot(slot) = chosen {
+            self.wakes[slot].notify_one();
+        }
+        SubmittedWakeUp::Queued(receiver)
     }
 }
 
@@ -421,6 +525,22 @@ fn work_fits(kind: SharedChildKind, work: &SharedWork) -> bool {
     }
 }
 
+/// The seats of a shared pool that take wake-ups. Cloned into each task
+/// that settles a wake-up; a submit after the pool stopped is answered
+/// `NotDispatched(PoolStopping)`.
+#[derive(Clone)]
+pub struct SharedWakeUpSeats {
+    shared: Arc<SharedPoolShared>,
+}
+
+impl SharedWakeUpSeats {
+    /// Queues the begun wake-up `frame` for a seat of the pool. Its end
+    /// comes on the receiver of [`SubmittedWakeUp::Queued`], exactly once.
+    pub fn submit(&self, frame: WakeUpFrame) -> SubmittedWakeUp {
+        self.shared.submit_wake_up(frame)
+    }
+}
+
 /// The shared children of one kind of a worker.
 pub struct SharedPool {
     shared: Arc<SharedPoolShared>,
@@ -430,6 +550,7 @@ pub struct SharedPool {
 impl SharedPool {
     /// Start one slot task per slot of the pool's class on `board`. Each
     /// boots its child at once.
+    #[cfg(test)]
     pub fn start(
         config: SharedPoolConfig,
         board: Arc<PoolBoard>,
@@ -437,7 +558,22 @@ impl SharedPool {
         live: LiveDispatches,
     ) -> Self {
         let source: Arc<dyn ChildSource> = Arc::new(spawner.clone());
-        Self::start_with(config, board, spawner, source, live)
+        Self::start_with(config, board, spawner, source, live, LiveWakeUps::new())
+    }
+
+    /// As `SharedPool::start`, whose children run the wake-ups that the
+    /// worker submits: each held wake-up registers in `wake_ups`, where the
+    /// beats renew its lease, a self-stop kills its child, and the worker
+    /// routes its linger signals.
+    pub fn start_with_wake_ups(
+        config: SharedPoolConfig,
+        board: Arc<PoolBoard>,
+        spawner: SpawnerHandle,
+        live: LiveDispatches,
+        wake_ups: LiveWakeUps,
+    ) -> Self {
+        let source: Arc<dyn ChildSource> = Arc::new(spawner.clone());
+        Self::start_with(config, board, spawner, source, live, wake_ups)
     }
 
     /// Start the pool with its children from `source`, a source over
@@ -450,7 +586,7 @@ impl SharedPool {
         source: Arc<dyn ChildSource>,
         live: LiveDispatches,
     ) -> Self {
-        Self::start_with(config, board, spawner, source, live)
+        Self::start_with(config, board, spawner, source, live, LiveWakeUps::new())
     }
 
     fn start_with(
@@ -459,8 +595,10 @@ impl SharedPool {
         spawner: SpawnerHandle,
         source: Arc<dyn ChildSource>,
         live: LiveDispatches,
+        wake_ups: LiveWakeUps,
     ) -> Self {
-        let shared = SharedPoolShared::build(config, board, spawner, source, live);
+        let shared =
+            SharedPoolShared::build_with_wake_ups(config, board, spawner, source, live, wake_ups);
         let count = shared.wakes.len();
         let mut slots = JoinSet::new();
         for local in 0..count {
@@ -506,26 +644,28 @@ impl SharedPool {
                 return Submitted::NotDispatched(NotRunCause::QueueFull);
             }
             let dispatch = placer.next_dispatch();
-            placer.queue.push_back(QueuedSeatRun {
-                frame: SharedRunFrame {
-                    dispatch,
-                    task_id: task.task_id,
-                    task_name: task.task_name.clone(),
-                    queue_name: QueueName::cut(&task.queue_name),
-                    attempt: task.retry.attempt(),
-                    max_retries: task.retry.max_retries_allowed(),
-                    worker_id: self.shared.config.worker_id,
-                    claim_generation: task.claim_generation,
-                    begun_at: task.begun_at,
-                    retention_class_id: task.retention_class_id,
-                    origin: task.origin,
-                    work,
-                    trace: task.trace.clone(),
-                    input,
-                },
-                answer: Answer::watched(sender, watch, self.shared.class),
-                log: task.log(),
-            });
+            placer
+                .queue
+                .push_back(QueuedSeatOccupant::Attempt(QueuedSeatRun {
+                    frame: SharedRunFrame {
+                        dispatch,
+                        task_id: task.task_id,
+                        task_name: task.task_name.clone(),
+                        queue_name: QueueName::cut(&task.queue_name),
+                        attempt: task.retry.attempt(),
+                        max_retries: task.retry.max_retries_allowed(),
+                        worker_id: self.shared.config.worker_id,
+                        claim_generation: task.claim_generation,
+                        begun_at: task.begun_at,
+                        retention_class_id: task.retention_class_id,
+                        origin: task.origin,
+                        work,
+                        trace: task.trace.clone(),
+                        input,
+                    },
+                    answer: Answer::watched(sender, watch, self.shared.class),
+                    log: task.log(),
+                }));
             placer.choose(self.shared.seats)
         };
         if let Placement::OnSlot(slot) = chosen {
@@ -543,6 +683,14 @@ impl SharedPool {
         match self.shared.board.not_serving() {
             true => 0,
             false => u32::try_from(placer.free_seats(self.shared.seats)).unwrap_or(u32::MAX),
+        }
+    }
+
+    /// The seats of the pool that take wake-ups: a handle that the tasks of
+    /// the worker keep.
+    pub fn wake_up_seats(&self) -> SharedWakeUpSeats {
+        SharedWakeUpSeats {
+            shared: Arc::clone(&self.shared),
         }
     }
 

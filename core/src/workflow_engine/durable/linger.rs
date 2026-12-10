@@ -1,0 +1,234 @@
+//! The linger of a durable wake-up: a wake-up whose body suspends at an
+//! awaited step keeps its claim and its seat, for up to its linger time,
+//! while every awaited step's entry is claimed or begun. It holds no
+//! database connection while it lingers. The end of an awaited step arms
+//! the claimed wake-up entry, which owes a notice on the entry's route; the
+//! worker routes that notice to the seat that holds the wake-up, and the
+//! seat runs the engine again in the same wake-up. A lost notice costs at
+//! most the linger time: the suspend at its end tests the inbox.
+//!
+//! At a suspend, the engine reads one statement ([`read_linger`]):
+//! - the inbox of the run holds an item: an awaited end (or a signal, or a
+//!   command) arrived; the wake-up goes on at once, as a wake-up whose last
+//!   transaction finds new inbox items does;
+//! - every open awaited step is a queued task step whose entry is claimed,
+//!   begun or stop-requested: the wake-up keeps its claim and lingers;
+//! - otherwise (an entry that waits, is parked or waits for a limit place;
+//!   an awaited step with no entry: a child, a sleep, an inline retry; a
+//!   wait with no step member): the wake-up suspends.
+//!
+//! The host opens the window ([`LingerWindow`]) only while the wake-up's
+//! time slice has time left and its linger time is above zero, so the
+//! wake-up's time limit stays above its time slice and its linger time.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use crate::broker::claims::is_undefined_table;
+use crate::broker::core_rows::{checkout_batch, query_unnamed_on, StatementLog};
+use crate::broker::error::BrokerError;
+use crate::core::lifecycle::AttemptQueueState;
+use crate::db::{CorePool, ParameterType, TypedStatement};
+use crate::workflow_engine::durable::{DurableStepKind, DurableStepState};
+use crate::workflow_engine::wake_up::BegunWakeUp;
+
+/// Whether the host lets a turn of a wake-up linger at its suspend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LingerWindow {
+    /// The wake-up's time slice has time left and its linger time is above
+    /// zero: a suspend at awaited steps in flight keeps the claim.
+    Open,
+    /// The time slice passed, or the linger time is zero: every suspend
+    /// commits.
+    Closed,
+}
+
+/// What a wake-up that keeps its claim at a suspend waits for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LingerWait {
+    /// Every awaited step's entry is claimed or begun: the seat waits for
+    /// the wake that the worker routes, up to the linger time.
+    AwaitedInFlight,
+    /// The inbox of the run holds an item: the seat runs the engine again
+    /// at once.
+    InboxHasItems,
+}
+
+/// The reading of the linger statement at a suspend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LingerReading {
+    /// The wake-up keeps its claim, and waits for `LingerWait`.
+    Linger(LingerWait),
+    /// The wake-up suspends: its last transaction commits now.
+    Suspend,
+}
+
+/// The statement name of the linger reading.
+const READ_LINGER: &str = "durable_read_linger";
+
+/// Statement used only for the checkout of a connection by name: the
+/// reading itself names the steps leaf of the run.
+static READ_LINGER_CHECKOUT: TypedStatement = TypedStatement::new(READ_LINGER, "SELECT 1", &[]);
+
+/// The linger statement over the steps leaf `steps_leaf`. Parameters: the
+/// run, its class, the step the body suspended at, the kinds whose members
+/// are the awaited steps (the waits and stop steps), the started step
+/// state, the queued task step kind, the entry states in flight.
+fn read_linger_sql(steps_leaf: &str) -> String {
+    format!(
+        "WITH waiter AS ( \
+             SELECT kind, step_seq, wait_member_step_seqs FROM {steps_leaf} \
+             WHERE workflow_run_id = $1 AND retention_class_id = $2 AND step_seq = $3), \
+         awaited AS ( \
+             SELECT member AS step_seq \
+             FROM waiter CROSS JOIN LATERAL unnest(waiter.wait_member_step_seqs) AS member \
+             WHERE waiter.kind = ANY ($4) \
+             UNION ALL \
+             SELECT step_seq FROM waiter WHERE NOT (waiter.kind = ANY ($4))), \
+         open_awaited AS ( \
+             SELECT s.kind, q.state AS entry_state \
+             FROM awaited a \
+             JOIN {steps_leaf} s ON s.workflow_run_id = $1 AND s.retention_class_id = $2 \
+                                AND s.step_seq = a.step_seq \
+             LEFT JOIN horsies_attempt_queue q ON q.task_run_id = s.task_run_id \
+             WHERE s.state = $5) \
+         SELECT EXISTS (SELECT 1 FROM horsies_workflow_run_inbox WHERE workflow_run_id = $1) \
+                    AS has_inbox_items, \
+                (SELECT count(*) FROM open_awaited) AS open_awaited, \
+                (SELECT count(*) FROM open_awaited \
+                 WHERE kind = $6 AND entry_state = ANY ($7)) AS in_flight"
+    )
+}
+
+/// The step kinds whose members are the awaited steps of a suspend.
+const MEMBER_KINDS: [DurableStepKind; 3] = [
+    DurableStepKind::WaitFirst,
+    DurableStepKind::WaitAll,
+    DurableStepKind::StopSteps,
+];
+
+/// The entry states of an awaited step whose end may arrive while the
+/// wake-up lingers.
+const IN_FLIGHT_STATES: [AttemptQueueState; 3] = [
+    AttemptQueueState::Claimed,
+    AttemptQueueState::Begun,
+    AttemptQueueState::StopRequested,
+];
+
+/// Reads, after the body of `begun` suspended at step `awaited_step_seq`,
+/// whether the wake-up keeps its claim. One statement on one pooled
+/// connection, which goes back to the pool before the wake-up lingers.
+///
+/// Errors: [`BrokerError`] of the checkout or the statement; nothing was
+/// written. A steps leaf that does not exist reads as a suspend.
+pub(super) async fn read_linger(
+    pool: &CorePool,
+    log: StatementLog,
+    steps_leaf: &str,
+    begun: &BegunWakeUp,
+    awaited_step_seq: i32,
+) -> Result<LingerReading, BrokerError> {
+    let deadline = pool.worker_parent_work_deadline();
+    let mut conn = checkout_batch(pool, &READ_LINGER_CHECKOUT, deadline).await?;
+    let member_kinds: Vec<i16> = MEMBER_KINDS.iter().map(|kind| kind.to_db_code()).collect();
+    let in_flight_states: Vec<i16> = IN_FLIGHT_STATES
+        .iter()
+        .map(|state| state.to_db_code())
+        .collect();
+    let started = DurableStepState::Started.to_db_code();
+    let queued_task = DurableStepKind::QueuedTask.to_db_code();
+    let rows = match query_unnamed_on(
+        &mut conn,
+        log,
+        READ_LINGER,
+        &read_linger_sql(steps_leaf),
+        &[
+            ParameterType::Uuid,
+            ParameterType::Int2,
+            ParameterType::Int4,
+            ParameterType::Int2Array,
+            ParameterType::Int2,
+            ParameterType::Int2,
+            ParameterType::Int2Array,
+        ],
+        &[
+            &begun.workflow_run_id,
+            &begun.retention_class_id,
+            &awaited_step_seq,
+            &member_kinds,
+            &started,
+            &queued_task,
+            &in_flight_states,
+        ],
+        deadline,
+    )
+    .await
+    {
+        Ok(rows) => rows,
+        Err(failure) if is_undefined_table(&failure) => return Ok(LingerReading::Suspend),
+        Err(failure) => return Err(BrokerError::from(failure)),
+    };
+    let Some(row) = rows.first() else {
+        return Err(BrokerError::HistoryReadContract(format!(
+            "the linger reading of workflow run {} returned no row",
+            begun.workflow_run_id
+        )));
+    };
+    let read = |column: &'static str| -> Result<i64, BrokerError> {
+        row.try_get(column).map_err(|cause| {
+            BrokerError::HistoryReadContract(format!(
+                "{READ_LINGER}: column {column} is not readable: {cause}"
+            ))
+        })
+    };
+    let has_inbox_items: bool = row.try_get("has_inbox_items").map_err(|cause| {
+        BrokerError::HistoryReadContract(format!(
+            "{READ_LINGER}: column has_inbox_items is not readable: {cause}"
+        ))
+    })?;
+    Ok(linger_of(
+        has_inbox_items,
+        read("open_awaited")?,
+        read("in_flight")?,
+    ))
+}
+
+/// The linger reading of the statement's facts. Pure.
+fn linger_of(has_inbox_items: bool, open_awaited: i64, in_flight: i64) -> LingerReading {
+    match (
+        has_inbox_items,
+        open_awaited > 0 && in_flight == open_awaited,
+    ) {
+        (true, _) => LingerReading::Linger(LingerWait::InboxHasItems),
+        (false, true) => LingerReading::Linger(LingerWait::AwaitedInFlight),
+        (false, false) => LingerReading::Suspend,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An item in the inbox runs the engine again; awaited entries that are
+    /// all in flight linger; any other mix, or no open awaited step,
+    /// suspends.
+    #[test]
+    fn the_linger_reading_follows_the_inbox_and_the_awaited_entries() {
+        assert_eq!(
+            linger_of(true, 0, 0),
+            LingerReading::Linger(LingerWait::InboxHasItems)
+        );
+        assert_eq!(
+            linger_of(false, 2, 2),
+            LingerReading::Linger(LingerWait::AwaitedInFlight)
+        );
+        assert_eq!(linger_of(false, 2, 1), LingerReading::Suspend);
+        assert_eq!(linger_of(false, 0, 0), LingerReading::Suspend);
+    }
+}

@@ -432,7 +432,7 @@ impl DurableContext {
         tx.commit(deadline).await.map_err(BrokerError::from)?;
         self.next_ended_rank = rank + 1;
         self.failed_steps = failed_steps;
-        self.emitted_notices = true;
+        self.note_owed_notices();
         self.cursor.register_persisted_step(row, Some(outcome));
         Ok(())
     }
