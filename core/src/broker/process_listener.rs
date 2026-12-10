@@ -247,6 +247,26 @@ impl ListenProbeFailure {
     }
 }
 
+/// The session check of a worker fails with the cause of its LISTEN probe.
+impl From<ListenProbeFailure> for SessionCheckFailure {
+    fn from(failure: ListenProbeFailure) -> Self {
+        match failure {
+            ListenProbeFailure::NotDelivered {
+                session_url,
+                waited,
+            } => SessionCheckFailure::NotCapable {
+                session_url,
+                waited,
+            },
+            ListenProbeFailure::Subscribe(refused) => SessionCheckFailure::Subscribe(refused),
+            ListenProbeFailure::Notify(failure) => SessionCheckFailure::Notify(failure),
+            ListenProbeFailure::Interrupted(interruption) => {
+                SessionCheckFailure::Interrupted(interruption)
+            }
+        }
+    }
+}
+
 /// The session URL text. `Debug` does not show it: the URL can hold a
 /// password.
 #[derive(Clone)]

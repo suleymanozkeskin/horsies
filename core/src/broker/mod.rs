@@ -7,6 +7,7 @@ pub mod class_coverage;
 mod class_coverage_read_tests;
 pub mod class_coverage_reads;
 pub mod client_family;
+pub mod connect;
 pub mod core_rows;
 // Deferred to task-path phase
 // #[cfg(test)]
@@ -33,9 +34,8 @@ pub mod outbox;
 pub mod output_chunks;
 pub(crate) mod owed_notices;
 pub mod partition_maintenance;
-// Deferred to task-path phase
-// #[cfg(test)]
-// mod pgbouncer_contract_tests;
+#[cfg(test)]
+mod pgbouncer_contract_tests;
 pub mod pools;
 // Deferred to task-path phase
 // pub mod postgres;
@@ -52,8 +52,9 @@ pub mod schedules;
 // Deferred to task-path phase
 // #[cfg(test)]
 // mod send_path_tests;
-// #[cfg(test)]
-// mod session_url_tests;
+#[cfg(test)]
+mod session_url_tests;
+// Deferred to task-path phase
 // #[cfg(test)]
 // mod start_deadline_tests;
 #[cfg(test)]

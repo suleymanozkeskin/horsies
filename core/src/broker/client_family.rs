@@ -8,10 +8,12 @@
 //! stored data: it is refused with [`BrokerError::UnknownStoredFamily`], not
 //! retryable, and nothing is written. Reads are not checked.
 
-use crate::broker::core_rows::RowDecodeError;
+use crate::broker::core_rows::{column, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::pools::PoolSettingsError;
-use crate::db::{ParameterType, StatementFailure, Transience, TypedStatement};
+use crate::db::{
+    CheckoutClass, CorePool, ParameterType, StatementFailure, Transience, TypedStatement,
+};
 
 /// The client library that installed a database.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, horsies_core_derive::CodeCatalog)]
@@ -160,6 +162,11 @@ pub(crate) enum FamilyCheckError {
 
 pub(crate) const READ_FAMILY_SQL: &str = "SELECT family FROM horsies_client_family";
 
+/// The family row of the database ([`READ_FAMILY_SQL`]). No parameter; zero
+/// or one row (the table holds one row at most).
+pub(crate) static READ_CLIENT_FAMILY: TypedStatement =
+    TypedStatement::new("read_client_family", READ_FAMILY_SQL, &[]);
+
 /// Writes `$1` as the family row when the table has none (Python
 /// `_INSERT_FAMILY_SQL`). The schema install runs it.
 pub(crate) static RECORD_CLIENT_FAMILY: TypedStatement = TypedStatement::new(
@@ -198,6 +205,41 @@ pub(crate) fn admit_family(
             own,
         }),
     }
+}
+
+/// Reads the family row once on `pool` (caller work, with the pool's caller
+/// deadline) and admits a handle of family `own` ([`admit_family`]). Reads
+/// only.
+///
+/// Errors: [`FamilyCheckError::Mismatch`] for a database of another family
+/// or with no family row; [`FamilyCheckError::UnknownStoredFamily`] for a
+/// stored value that is not a family;
+/// [`FamilyCheckError::ReadFailed`] with
+/// [`FamilyCheckFailure::Statement`] or
+/// [`FamilyCheckFailure::FamilyColumnUndecodable`] for a read that failed.
+pub(crate) async fn admit_family_on(
+    pool: &CorePool,
+    own: ClientFamily,
+    log: StatementLog,
+) -> Result<(), FamilyCheckError> {
+    let statement = &READ_CLIENT_FAMILY;
+    log.log(statement);
+    let rows = pool
+        .query(
+            CheckoutClass::Batch,
+            &statement.bind().finish(),
+            pool.caller_work_deadline(),
+        )
+        .await
+        .map_err(|failure| FamilyCheckError::ReadFailed(FamilyCheckFailure::Statement(failure)))?;
+    let stored: Option<String> = match rows.first() {
+        Some(row) => Some(column(row, statement, "family").map_err(|error| {
+            FamilyCheckError::ReadFailed(FamilyCheckFailure::FamilyColumnUndecodable(error))
+        })?),
+        None => None,
+    };
+    let recorded = recorded_family_from(stored).map_err(FamilyCheckError::UnknownStoredFamily)?;
+    admit_family(recorded, own).map_err(FamilyCheckError::Mismatch)
 }
 
 #[cfg(test)]

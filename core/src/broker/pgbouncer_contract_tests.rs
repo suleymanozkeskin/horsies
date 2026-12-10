@@ -1,11 +1,8 @@
-//! PgBouncer contracts of the broker, against the fixture of
-//! `clients/python/tests/fixtures/pgbouncer/` (PostgreSQL direct, and PgBouncer in
-//! transaction, session and statement mode, each pool with
+//! PgBouncer contracts of the connect path
+//! ([`crate::broker::connect::connect_process`]), against the fixture of
+//! `clients/python/tests/fixtures/pgbouncer/` (PostgreSQL direct, and
+//! PgBouncer in transaction, session and statement mode, each pool with
 //! `max_prepared_statements = 0`).
-//!
-//! Python specification: `clients/python/tests/integration/test_pgbouncer_contract.py` and
-//! `test_pgbouncer_prepared_statements.py` (baseline versions on
-//! `program/0.8.0`).
 //!
 //! The tests are ignored unless the feature `pgbouncer-fixture-tests` is on.
 //! Run them with the fixture up (the `rust-pgbouncer` job of
@@ -25,26 +22,47 @@
 //! `src/test_support/database.rs`); every PgBouncer pool routes any database
 //! name to the server.
 
-use chrono::Utc;
-use uuid::Uuid;
+use std::time::Duration;
 
-use crate::broker::{BrokerError, PostgresBroker, SendKind};
-use crate::core::config::{EnqueueRetention, PostgresConfig};
-use crate::core::history::identity::uuid7::mint_task_id;
-use crate::core::task::send_types::{send_error_from_enqueue, TaskSendErrorCode, TaskSendPayload};
-use crate::db::{CheckoutClass, ParameterType, PooledConnection, TypedStatement};
+use crate::broker::connect::{
+    check_worker_session, connect_process, ConnectingProcess, ProcessConnectError,
+    ProcessConnection,
+};
+use crate::broker::core_rows::StatementLog;
+use crate::broker::enqueue_task::{send_task, SendItemOutcome, SendMode};
+use crate::broker::partition_maintenance::ensure_partition_coverage;
+use crate::broker::pools::{CoreHandle, PoolProfile};
+use crate::broker::process_listener::ProcessListener;
+use crate::broker::registries::{
+    register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration,
+    RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
+    TaskDeclaration, TaskKind, TaskOptionsSpec, WorkerIdentity,
+};
+use crate::core::config::PostgresConfig;
+use crate::core::history::commands::CoverageOptions;
+use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use crate::db::{CheckoutClass, LoopWork, ParameterType, PooledConnection, TypedStatement};
 use crate::test_support::new_test_database_name;
 use crate::test_support::sql::{self, TestConnection, TestPool, TestPoolOptions};
+use crate::ClientFamily;
 
-/// Enqueues of the transaction-pool test: enough statements to meet a
-/// prepared-statement collision if the broker used named statements.
-const REPEATED_ENQUEUES: usize = 30;
+/// Sends of the transaction-pool test: enough statements to meet a
+/// prepared-statement collision if the main pool used named statements.
+const REPEATED_SENDS: usize = 30;
 
 /// Statements on one session connection that must all run on one backend.
 const SESSION_STATEMENTS: usize = 8;
 
 /// The advisory lock key of the session test (Python's key).
 const SESSION_LOCK_KEY: i64 = 918_273_645;
+
+/// The task that the probe registration declares and the probes send.
+const PROBE_TASK: &str = "pgbouncer_probe_task";
+
+/// The loops of a worker parent, as the worker builder passes them.
+const WORKER_LOOPS: LoopWork = LoopWork::WorkerParent {
+    beat_interval: Duration::from_secs(5),
+};
 
 /// The backend of a core connection.
 static BACKEND_PID: TypedStatement =
@@ -176,51 +194,115 @@ impl PgbouncerUrls {
     }
 }
 
-/// Python's pool settings of these tests: two connections, no overflow.
+/// Python's pool settings of these tests, with the two connections of the
+/// worker profile pool's reserve on top: four connections, no overflow.
 fn sized(mut config: PostgresConfig) -> PostgresConfig {
-    config.pool_size = 2;
+    config.pool_size = 4;
     config.max_overflow = 0;
     config
 }
 
-fn probe_payload(task_name: &str) -> TaskSendPayload {
-    TaskSendPayload {
-        task_name: task_name.to_owned(),
-        queue: "default".to_owned(),
-        priority: 100,
-        input_json: "{}".to_owned(),
-        sent_at: Utc::now(),
-        good_until: None,
-        enqueue_delay_seconds: None,
-        task_options: None,
-        idempotency_key: None,
-        retention: EnqueueRetention::Forever,
+/// The connect of a worker with `config`, as the worker builder calls it.
+async fn connect_worker(config: &PostgresConfig) -> Result<ProcessConnection, ProcessConnectError> {
+    connect_process(
+        config,
+        ClientFamily::Rust,
+        ConnectingProcess::Worker {
+            loops: WORKER_LOOPS,
+        },
+    )
+    .await
+}
+
+/// A registration of one queue, one task and one retention class (kept
+/// forever): what a send of [`PROBE_TASK`] needs.
+fn probe_registration() -> RegistrationRequest {
+    RegistrationRequest {
+        worker: WorkerIdentity {
+            pid: 1,
+            hostname: "pgbouncer-contract".to_owned(),
+            process_name: "pgbouncer-contract".to_owned(),
+            capabilities: vec![1, 2, 3],
+        },
+        prefetch_buffer: 0,
+        retention_classes: vec![forever_class()],
+        error_codes: vec![],
+        queues: vec![QueueDeclaration {
+            name: "default".to_owned(),
+            priority: 50,
+            permit_limit: None,
+            stripe_count: None,
+        }],
+        run_limits: vec![],
+        tasks: vec![TaskDeclaration {
+            name: PROBE_TASK.to_owned(),
+            kind: TaskKind::Queued,
+            queue_name: Some("default".to_owned()),
+            execution_mode: Some(ExecutionMode::Isolated),
+            options: TaskOptionsSpec::from_encoded(b"opts:pgbouncer_probe_task".to_vec()),
+            run_limit: None,
+            published_value_names: vec![],
+        }],
+        workflows: vec![],
+        workflow_versions: vec![],
+        code_schedules: vec![],
+        cluster_settings: ClusterSettingsDeclaration {
+            stored_value_limit: 1_048_576,
+            cluster_cap: None,
+            cluster_cap_stripes: None,
+            worker_snapshot_days: 7,
+            incident_record_days: 30,
+            request_record_days: 7,
+            batches_at_once: 4,
+        },
     }
 }
 
-async fn enqueue_probe(
-    broker: &PostgresBroker,
-    task_id: Uuid,
-    payload: &TaskSendPayload,
-) -> Result<Uuid, BrokerError> {
-    broker
-        .enqueue(
-            &payload.task_name,
-            &payload.input_json,
-            &payload.queue,
-            payload.priority,
-            Some(payload.sent_at),
-            None,
-            None,
-            None,
-            Some(task_id),
-            None,
-            crate::SendKey::Unkeyed,
-            payload.retention,
-            None,
-            SendKind::First,
-        )
+fn forever_class() -> RetentionClassDeclaration {
+    RetentionClassDeclaration {
+        family: RetentionFamily::Task,
+        kind: RetentionKind::Forever,
+    }
+}
+
+/// Registers [`probe_registration`] through `direct_url` and covers the
+/// partitions on the session-work pool of `connection`, as the worker start
+/// does. Returns the id of the retention class.
+async fn register_and_cover(direct_url: &str, connection: &ProcessConnection) -> i16 {
+    let mut client = crate::test_support::connect(direct_url).await;
+    let ids = register_worker(&mut client, &probe_registration())
         .await
+        .expect("register the probe task");
+    let open = connection.core().pools().expect("the connect's pools");
+    let _report = ensure_partition_coverage(
+        open.pools().session_work(),
+        StatementLog::Off,
+        &CoverageOptions::default(),
+    )
+    .await
+    .expect("cover the partitions");
+    ids.retention_classes[&forever_class()]
+}
+
+/// One send of [`PROBE_TASK`] on the main pool of `connection`.
+async fn send_probe(connection: &ProcessConnection, retention_class: i16) -> uuid::Uuid {
+    let item = TaskSendItem::new(PROBE_TASK, retention_class, b"{}".to_vec());
+    let prepared =
+        prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepare the send");
+    let open = connection.core().pools().expect("the connect's pools");
+    let answer = send_task(
+        open.main(),
+        StatementLog::Off,
+        None,
+        &prepared,
+        SendMode::Fresh,
+    )
+    .await
+    .expect("a send through the main pool");
+    match answer.item {
+        SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
+        other => panic!("an unkeyed first send is sent, not {other:?}"),
+    }
 }
 
 async fn direct_pool(url: &str) -> TestPool {
@@ -231,42 +313,12 @@ async fn direct_pool(url: &str) -> TestPool {
         .expect("connect the direct pool")
 }
 
-/// Python `test_pgbouncer_contract.py::test_transaction_pool_uses_pooled_runtime_and_direct_session`
-/// and `test_pgbouncer_prepared_statements.py::test_horsies_transaction_mode_disables_psycopg_prepared_statements`:
-/// a transaction-pooled runtime URL with a direct session URL installs the
-/// schema, passes the health and session checks, keeps one backend for a
-/// session lock on the session pool, and takes repeated enqueues through a
-/// pool that tracks no prepared statements.
-#[tokio::test]
-#[cfg_attr(
-    not(feature = "pgbouncer-fixture-tests"),
-    ignore = "needs the PgBouncer fixture of clients/python/tests/fixtures/pgbouncer and the feature pgbouncer-fixture-tests"
-)]
-async fn a_transaction_pool_with_a_direct_session_installs_checks_locks_and_enqueues() {
-    let urls = PgbouncerUrls::create().await;
-    let broker = PostgresBroker::connect_with(
-        &sized(PostgresConfig::from_pgbouncer_urls(
-            urls.transaction.clone(),
-            urls.direct.clone(),
-        )),
-        crate::ClientFamily::Rust,
-    )
-    .await
-    .expect("connect the broker");
-
-    broker.migrate().await.expect("install the schema");
-    broker.health_check().await.expect("the health check");
-    broker
-        .check_worker_session()
-        .await
-        .expect("the session URL delivers a NOTIFY");
-
-    // A connection of the broker's core session pool keeps its server
-    // session: a session lock and the backend hold across its statements.
-    let pools = broker
-        .core_pools_for_read()
-        .expect("the broker's core pools");
-    let mut session = pools
+/// Holds a session lock on a connection of the session-work pool of
+/// `connection` across [`SESSION_STATEMENTS`] statements, which must all run
+/// on one backend, then releases it.
+async fn session_lock_holds_one_backend(connection: &ProcessConnection) {
+    let open = connection.core().pools().expect("the connect's pools");
+    let mut session = open
         .pools()
         .session_work()
         .checkout(CheckoutClass::Reserved)
@@ -293,37 +345,52 @@ async fn a_transaction_pool_with_a_direct_session_installs_checks_locks_and_enqu
         .expect("release the session lock");
     let released: bool = unlocked.first().expect("the unlock returns one row").get(0);
     assert!(released, "the session lock was not held at the unlock");
-    drop(session);
-    drop(pools);
+}
 
-    let mut task_ids = Vec::with_capacity(REPEATED_ENQUEUES);
-    for index in 0..REPEATED_ENQUEUES {
-        let payload = probe_payload(&format!("pgbouncer_transaction_probe_{index}"));
-        let task_id = mint_task_id().expect("mint a task id");
-        task_ids.push(
-            enqueue_probe(&broker, task_id, &payload)
-                .await
-                .expect("an enqueue through the transaction pool"),
-        );
+/// Python `test_pgbouncer_contract.py::test_transaction_pool_uses_pooled_runtime_and_direct_session`
+/// and `test_pgbouncer_prepared_statements.py::test_horsies_transaction_mode_disables_psycopg_prepared_statements`:
+/// the worker connect with a transaction-pooled runtime URL and a direct
+/// session URL installs the schema and passes the session check; a session
+/// lock on the session pool keeps one backend; repeated sends go through a
+/// pool that tracks no prepared statements.
+#[tokio::test]
+#[cfg_attr(
+    not(feature = "pgbouncer-fixture-tests"),
+    ignore = "needs the PgBouncer fixture of clients/python/tests/fixtures/pgbouncer and the feature pgbouncer-fixture-tests"
+)]
+async fn a_transaction_pool_with_a_direct_session_installs_checks_locks_and_sends() {
+    let urls = PgbouncerUrls::create().await;
+    let connection = connect_worker(&sized(PostgresConfig::from_pgbouncer_urls(
+        urls.transaction.clone(),
+        urls.direct.clone(),
+    )))
+    .await
+    .expect("the worker connects: install, family, installation id, session check");
+    session_lock_holds_one_backend(&connection).await;
+    let retention_class = register_and_cover(&urls.direct, &connection).await;
+
+    let mut task_run_ids = Vec::with_capacity(REPEATED_SENDS);
+    for _ in 0..REPEATED_SENDS {
+        task_run_ids.push(send_probe(&connection, retention_class).await);
     }
+
     let direct = direct_pool(&urls.direct).await;
     let stored: i64 =
-        sql::query_scalar("SELECT count(*) FROM horsies_tasks WHERE id = ANY($1::uuid[])")
-            .bind(&task_ids)
+        sql::query_scalar("SELECT count(*) FROM horsies_task_runs WHERE id = ANY($1::uuid[])")
+            .bind(&task_run_ids)
             .fetch_one(&direct)
             .await
-            .expect("count the enqueued rows");
-
-    assert_eq!(stored, REPEATED_ENQUEUES as i64);
+            .expect("count the sent rows");
+    assert_eq!(stored, REPEATED_SENDS as i64);
     direct.close().await;
-    broker.close().await;
+    let _closed = connection.close().await;
     urls.drop().await;
 }
 
 /// Python `test_pgbouncer_contract.py::test_transaction_pool_session_behavior_is_rejected`:
 /// a session URL that reaches the transaction pool keeps no session, so
-/// the worker's session check refuses it. The same URL is refused again, so
-/// the refusal is not retryable.
+/// the worker session check of the connect path refuses it. The same URL is
+/// refused again, so the refusal is not retryable.
 #[tokio::test]
 #[cfg_attr(
     not(feature = "pgbouncer-fixture-tests"),
@@ -335,111 +402,87 @@ async fn a_session_url_on_the_transaction_pool_fails_the_worker_session_check() 
         &urls.transaction,
         "application_name=horsies_bad_session_probe",
     );
-    let broker = PostgresBroker::connect_with(
-        &sized(PostgresConfig::from_pgbouncer_urls(
-            urls.transaction.clone(),
-            session_url,
-        )),
-        crate::ClientFamily::Rust,
-    )
-    .await
-    .expect("connect the broker");
+    let config = sized(PostgresConfig::from_pgbouncer_urls(
+        urls.transaction.clone(),
+        session_url.clone(),
+    ));
+    let core = CoreHandle::open(&config, PoolProfile::Worker, WORKER_LOOPS)
+        .expect("the pools of the worker");
+    let listener = ProcessListener::on_session_url(
+        &session_url,
+        config.socket_settings(),
+        PoolProfile::Worker.connect_purpose(),
+    );
+    let open = core.pools().expect("the pools of the worker");
 
-    let refused = broker
-        .check_worker_session()
+    let refused = check_worker_session(&open, &listener, StatementLog::Off)
         .await
         .expect_err("the transaction pool keeps no session");
 
     assert!(!refused.is_retryable(), "{refused}");
-    broker.close().await;
+    drop(open);
+    let _closed = core.close().await;
     urls.drop().await;
 }
 
 /// Python `test_pgbouncer_contract.py::test_session_pool_works_without_transaction_mode`:
-/// a session-pooled URL, with no transaction mode, installs the schema,
-/// takes an enqueue and delivers a NOTIFY to a LISTEN.
+/// the worker connect with a session-pooled URL and no transaction mode
+/// installs the schema and passes the session check (its LISTEN receives
+/// the NOTIFY), and a send goes through it.
 #[tokio::test]
 #[cfg_attr(
     not(feature = "pgbouncer-fixture-tests"),
     ignore = "needs the PgBouncer fixture of clients/python/tests/fixtures/pgbouncer and the feature pgbouncer-fixture-tests"
 )]
-async fn a_session_pooled_url_installs_enqueues_and_delivers_a_notify() {
+async fn a_session_pooled_url_installs_delivers_a_notify_and_sends() {
     let urls = PgbouncerUrls::create().await;
-    let broker = PostgresBroker::connect_with(
-        &sized(PostgresConfig::from_database_url(urls.session.clone())),
-        crate::ClientFamily::Rust,
-    )
+    let connection = connect_worker(&sized(PostgresConfig::from_database_url(
+        urls.session.clone(),
+    )))
     .await
-    .expect("connect the broker");
-    broker.migrate().await.expect("install the schema");
-    let task_id = mint_task_id().expect("mint a task id");
+    .expect("the worker connects through the session pool");
+    let retention_class = register_and_cover(&urls.direct, &connection).await;
 
-    let enqueued = enqueue_probe(&broker, task_id, &probe_payload("pgbouncer_session_probe"))
-        .await
-        .expect("an enqueue through the session pool");
-    broker
-        .check_worker_session()
-        .await
-        .expect("the session pool delivers a NOTIFY");
+    let task_run_id = send_probe(&connection, retention_class).await;
 
-    assert_eq!(enqueued, task_id);
     let direct = direct_pool(&urls.direct).await;
-    let stored: i64 = sql::query_scalar("SELECT count(*) FROM horsies_tasks WHERE id = $1")
-        .bind(task_id)
+    let stored: i64 = sql::query_scalar("SELECT count(*) FROM horsies_task_runs WHERE id = $1")
+        .bind(task_run_id)
         .fetch_one(&direct)
         .await
-        .expect("count the enqueued row");
+        .expect("count the sent row");
     assert_eq!(stored, 1);
     direct.close().await;
-    broker.close().await;
+    let _closed = connection.close().await;
     urls.drop().await;
 }
 
 /// Python `test_pgbouncer_contract.py::test_statement_pool_fails_loudly_for_runtime_transactions`,
 /// with the decided flag: a statement-pooled runtime URL cannot keep a
-/// transaction, so the first send through it fails as `ENQUEUE_FAILED`
-/// that is not retryable (decision "Public API changes forced by earlier
-/// decisions": a statement-pooled URL answers `retryable = false`).
+/// transaction. The worker connect installs through the direct session URL,
+/// and its first statement on the main URL (the installation id read) is
+/// refused by the statement-pooling check of the main pool, not retryable.
 #[tokio::test]
 #[cfg_attr(
     not(feature = "pgbouncer-fixture-tests"),
     ignore = "needs the PgBouncer fixture of clients/python/tests/fixtures/pgbouncer and the feature pgbouncer-fixture-tests"
 )]
-async fn a_statement_pooled_runtime_url_fails_the_send_as_not_retryable() {
+async fn a_statement_pooled_runtime_url_fails_the_connect_as_not_retryable() {
     let urls = PgbouncerUrls::create().await;
-    let broker = PostgresBroker::connect_with(
-        &sized(PostgresConfig::from_pgbouncer_urls(
-            urls.statement.clone(),
-            urls.direct.clone(),
-        )),
-        crate::ClientFamily::Rust,
-    )
+
+    let refused = connect_worker(&sized(PostgresConfig::from_pgbouncer_urls(
+        urls.statement.clone(),
+        urls.direct.clone(),
+    )))
     .await
-    .expect("connect the broker");
-    broker
-        .migrate()
-        .await
-        .expect("install the schema on the direct session URL");
-    let task_id = mint_task_id().expect("mint a task id");
-    let payload = probe_payload("pgbouncer_statement_probe");
+    .err()
+    .expect("a statement pool keeps no transaction");
 
-    let refused = enqueue_probe(&broker, task_id, &payload)
-        .await
-        .expect_err("a statement pool keeps no transaction");
-
+    assert!(
+        matches!(refused, ProcessConnectError::InstallationReadFailed(_)),
+        "{refused:?}"
+    );
     assert!(!refused.is_retryable(), "{refused}");
-    let send_error = send_error_from_enqueue(task_id, payload, &refused);
-    assert_eq!(send_error.code(), TaskSendErrorCode::EnqueueFailed);
-    assert!(!send_error.retryable());
-    let direct = direct_pool(&urls.direct).await;
-    let stored: i64 = sql::query_scalar("SELECT count(*) FROM horsies_tasks WHERE id = $1")
-        .bind(task_id)
-        .fetch_one(&direct)
-        .await
-        .expect("count the refused row");
-    assert_eq!(stored, 0);
-    direct.close().await;
-    broker.close().await;
     urls.drop().await;
 }
 

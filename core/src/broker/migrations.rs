@@ -44,7 +44,7 @@ use crate::broker::core_rows::{
 use crate::broker::error::{BrokerError, InstallLockFailure};
 use crate::broker::release_line::{
     line_verdict_under_install_lock, read_line_in, read_line_on, LineReadError, LineReading,
-    LineRole, LineStage, LockedLineReadError, LockedLineVerdict, ReleaseLine, ReleaseLineRefusal,
+    LineRole, LineStage, LineVerdict, LockedLineReadError, ReleaseLine, ReleaseLineRefusal,
     RELEASE_LINE,
 };
 use crate::db::{
@@ -563,6 +563,33 @@ pub enum SchemaInstallError {
 }
 
 impl SchemaInstallError {
+    /// Whether a later install can succeed with the same build and
+    /// settings: the rule of its broker error
+    /// ([`BrokerError::is_retryable`]). A refusal of the database, of its
+    /// family or of its stored line as newer or superseded does not clear;
+    /// a held or lost install lock, a line that is not admitted yet and a
+    /// line that changed do; a failed statement by its cause (a lock wait met
+    /// on every run of the install is SQLSTATE `55P03`, transient).
+    pub(crate) fn is_retryable(&self) -> bool {
+        match self {
+            SchemaInstallError::Refused(_)
+            | SchemaInstallError::OtherFamily { .. }
+            | SchemaInstallError::UnknownStoredFamily(_)
+            | SchemaInstallError::RowDecode(_) => false,
+            SchemaInstallError::Lock(failure) => failure.is_retryable(),
+            SchemaInstallError::Statement(failure)
+            | SchemaInstallError::InMigration { failure, .. }
+            | SchemaInstallError::LockWaitExhausted { failure, .. } => {
+                crate::broker::error::is_retryable_statement_failure(failure)
+            }
+            SchemaInstallError::ReleaseLine(refusal) => match refusal {
+                ReleaseLineRefusal::NotYetAdvanced { .. } => true,
+                ReleaseLineRefusal::Newer { .. } | ReleaseLineRefusal::Superseded { .. } => false,
+            },
+            SchemaInstallError::ReleaseLineChanged => true,
+        }
+    }
+
     fn is_deadlock(&self) -> bool {
         match self {
             SchemaInstallError::Statement(StatementFailure::StatementRefused { cause, .. }) => {
@@ -777,7 +804,6 @@ pub(crate) fn later_migrations_admission(
         } if from == own => LaterMigrationsAdmission::OwnLine,
         LineReading::NoSchema
         | LineReading::SchemaBeforeLine
-        | LineReading::FirstUpgradeStopped { .. }
         | LineReading::NotSettled
         | LineReading::Stored { .. } => LaterMigrationsAdmission::NotAdmitted,
     }
@@ -1188,9 +1214,8 @@ fn check_line_under_lock(
     match rule {
         InstallLineRule::FirstOperation(role) => {
             match line_verdict_under_install_lock(reading, RELEASE_LINE, role) {
-                LockedLineVerdict::Continue => Ok(()),
-                LockedLineVerdict::Refuse(refusal) => Err(SchemaInstallError::ReleaseLine(refusal)),
-                LockedLineVerdict::Changed => Err(SchemaInstallError::ReleaseLineChanged),
+                LineVerdict::Current => Ok(()),
+                LineVerdict::Refuse(refusal) => Err(SchemaInstallError::ReleaseLine(refusal)),
             }
         }
         InstallLineRule::Upgrade => match reading {
@@ -1207,9 +1232,9 @@ fn check_line_under_lock(
                 stage: LineStage::Migrating { to, .. },
                 ..
             } if to == RELEASE_LINE => Ok(()),
-            LineReading::SchemaBeforeLine
-            | LineReading::FirstUpgradeStopped { .. }
-            | LineReading::Stored { .. } => Err(SchemaInstallError::ReleaseLineChanged),
+            LineReading::SchemaBeforeLine | LineReading::Stored { .. } => {
+                Err(SchemaInstallError::ReleaseLineChanged)
+            }
         },
     }
 }

@@ -7,7 +7,6 @@ use uuid::Uuid;
 
 use super::*;
 use crate::broker::pools::core_pool_for_test_url;
-use crate::broker::release_line::AdvanceHolder;
 use crate::test_support::TestDatabase;
 
 fn rule_other() -> InstallLineRule {
@@ -286,7 +285,6 @@ fn later_migrations_admission_and_chain_beside_later_rows() {
         later_migrations_admission(
             LineReading::Stored {
                 stage: LineStage::Settled { line: own },
-                holder: AdvanceHolder::Abandoned,
             },
             own,
         ),
@@ -299,7 +297,6 @@ fn later_migrations_admission_and_chain_beside_later_rows() {
                     from: own,
                     to: next
                 },
-                holder: AdvanceHolder::Live,
             },
             own,
         ),
@@ -312,7 +309,6 @@ fn later_migrations_admission_and_chain_beside_later_rows() {
                     from: own,
                     to: next
                 },
-                holder: AdvanceHolder::Live,
             },
             own,
         ),
@@ -870,7 +866,6 @@ async fn install_waits_for_held_lock_and_respects_wait_bound() {
         reading,
         LineReading::Stored {
             stage: LineStage::Settled { line: RELEASE_LINE },
-            holder: AdvanceHolder::Abandoned,
         }
     );
 
