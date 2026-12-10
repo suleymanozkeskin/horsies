@@ -199,8 +199,10 @@ async fn a_write_that_cannot_reach_the_database_is_held_until_t_self_and_stops_t
         assert!(
             matches!(
                 state.end_path_stop(),
-                EndPathStopSeen::Requested(EndPathStop::PastSelfStop { task_run_id, .. })
-                    if task_run_id == claimed.task_id
+                EndPathStopSeen::Requested(EndPathStop::PastSelfStop {
+                    subject: crate::worker::held_ends::EndSubject::TaskRun(task_run_id),
+                    ..
+                }) if task_run_id == claimed.task_id
             ),
             "{label}: {:?}",
             state.end_path_stop()

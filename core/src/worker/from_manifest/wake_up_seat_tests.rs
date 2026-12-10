@@ -2,10 +2,12 @@
 //! the core test child (real processes): a graph runs end to end in the
 //! child host; a durable function runs end to end on the seats of a shared
 //! child; a wake-up whose awaited step ends within its linger time goes on
-//! in the same wake-up, and one whose step is slower suspends at the end
-//! of its linger time; a shared child that dies while it holds a wake-up
-//! and a task attempt is settled once for both. Each graceful stop leaves
-//! no child process and no connection of the worker.
+//! in the same wake-up (the body waits for its step at once, with no
+//! pause), one whose step is slower suspends at the end of its linger time,
+//! and one whose step finds no free seat of its mode suspends at once; a
+//! shared child that dies while it holds a wake-up and a task attempt is
+//! settled once for both. Each graceful stop leaves no child process and no
+//! connection of the worker.
 
 #![deny(
     clippy::too_many_lines,
@@ -372,10 +374,12 @@ async fn wake_up_lengths(database: &TestDatabase, run: Uuid) -> Vec<Duration> {
         .collect()
 }
 
-/// A wake-up that suspends at a step whose entry is begun keeps its claim
-/// and its seat: the step's end arms the claimed entry, whose notice the
-/// worker routes to the seat, and the body goes on in the same wake-up. The
-/// run ends in one wake-up.
+/// A wake-up that suspends at a step that it just sent (its entry waiting
+/// and due, the body waits at once with no pause) keeps its claim and its
+/// seat: a free seat of the step's mode claims the step at its doorbell,
+/// the step's end arms the claimed entry, whose notice the worker routes to
+/// the seat, and the body goes on in the same wake-up. The run ends in one
+/// wake-up.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_step_that_ends_within_the_linger_time_goes_on_in_the_same_wake_up() {
     let (tasks, workflows) = linger_app();
@@ -435,6 +439,43 @@ async fn a_step_slower_than_the_linger_time_suspends_the_wake_up_at_the_linger_t
     assert!(
         first >= LINGER && first < Duration::from_millis(SLOW_STEP_MS),
         "the first wake-up lingered for its linger time: {lengths:?}"
+    );
+    let _stopped = worker.stop().await;
+}
+
+/// A wake-up that holds the one isolated seat of its worker and suspends
+/// at a step of the isolated mode (the body waits at once) would linger on
+/// a step that no seat can take: the claim of the step's route at its
+/// doorbell finds no free seat, and the worker sends `suspend_linger_now`,
+/// so the wake-up suspends at once, not at the end of its linger time. The
+/// step then runs on the freed seat, and its end starts the next wake-up,
+/// which ends the run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_step_with_no_free_seat_of_its_mode_suspends_the_wake_up_at_once() {
+    let (tasks, workflows) = linger_app();
+    let children = Children {
+        isolated: 1,
+        shared_async: 0,
+    };
+    let worker = TestWorker::start(&children, &tasks, workflows).await;
+    let input = json!({ "ms": FAST_STEP_MS }).to_string();
+    let run = start_when_open(&worker.pool, LINGER_FLOW, worker.class, input.as_bytes()).await;
+
+    let detail = ended_workflow_run(&worker.pool, run).await;
+    assert_eq!(detail.run.state, WorkflowRunState::Completed);
+    let records = wake_up_records(&worker.database, run).await;
+    assert_eq!(
+        records,
+        vec![
+            (SeatEndCode::Suspended, None),
+            (SeatEndCode::WorkflowRunEnded, None)
+        ]
+    );
+    let lengths = wake_up_lengths(&worker.database, run).await;
+    let first = lengths.first().copied().expect("the first record");
+    assert!(
+        first < LINGER / 2,
+        "the first wake-up suspended at once, not at its linger time: {lengths:?}"
     );
     let _stopped = worker.stop().await;
 }

@@ -1,11 +1,13 @@
-//! The ends of attempts that the worker holds while their writes run: a
-//! store bounded by a count and by bytes, and the claim gate that reads it.
+//! The ends of attempts and of wake-ups that the worker holds while their
+//! writes run: a store bounded by a count and by bytes, and the claim gate
+//! that reads it.
 //!
-//! - Every attempt end that the worker writes is held from the start of its
-//!   write to the end of its write ([`HeldEnds::hold`] gives a [`HeldEnd`];
-//!   dropping it gives its count and its bytes back). The resend rule of
-//!   the end path ([`crate::worker::end_write_span`]) sends it again until
-//!   a send applies, a send is refused for good, or the end was held for the
+//! - Every attempt end and every wake-up end that the worker writes is held
+//!   from the start of its write to the end of its write ([`HeldEnds::hold`]
+//!   gives a [`HeldEnd`] of its [`EndSubject`]; dropping it gives its count
+//!   and its bytes back). The resend rule of the end path
+//!   ([`crate::worker::end_write_span`]) sends it again until a send
+//!   applies, a send is refused for good, or the end was held for the
 //!   self-stop bound `T_self`.
 //! - Two bounds ([`HeldEndsBounds::of_worker`]): at most the seats plus the
 //!   claim budget of the worker's profile in ends (the most ends the worker
@@ -60,6 +62,26 @@ mod tests;
 /// (`STORED_VALUE_MAXIMUM`, 256 MiB) fit, so one end of that size is held
 /// beside any ends below it.
 pub const HELD_ENDS_BYTE_BOUND: ByteSize = ByteSize::from_mebibytes(512);
+
+/// Whose end the store holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndSubject {
+    /// The end of an attempt of this task run.
+    TaskRun(Uuid),
+    /// The end of a wake-up of this workflow run.
+    WakeUp(Uuid),
+}
+
+impl fmt::Display for EndSubject {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TaskRun(task_run_id) => write!(formatter, "task run {task_run_id}"),
+            Self::WakeUp(workflow_run_id) => {
+                write!(formatter, "the wake-up of workflow run {workflow_run_id}")
+            }
+        }
+    }
+}
 
 /// The two bounds of a held end store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -162,11 +184,11 @@ pub enum HeldEndsAtBound {
 }
 
 impl HeldEndsAtBound {
-    /// The liveness stop of this refusal for the end of `task_run_id`. Pure.
-    pub const fn stop_of(self, task_run_id: Uuid) -> EndPathStop {
+    /// The liveness stop of this refusal for the end of `subject`. Pure.
+    pub const fn stop_of(self, subject: EndSubject) -> EndPathStop {
         match self {
             Self::Count { held, bound } => EndPathStop::StoreCountAtBound {
-                task_run_id,
+                subject,
                 held,
                 bound,
             },
@@ -175,7 +197,7 @@ impl HeldEndsAtBound {
                 needed,
                 bound,
             } => EndPathStop::StoreBytesAtBound {
-                task_run_id,
+                subject,
                 held_bytes,
                 needed,
                 bound,
@@ -253,7 +275,7 @@ impl fmt::Debug for HeldEnds {
 #[must_use = "dropping the held end ends its hold at once"]
 pub struct HeldEnd {
     ends: HeldEnds,
-    task_run_id: Uuid,
+    subject: EndSubject,
     bytes: ByteSize,
     held_at: Instant,
 }
@@ -262,7 +284,7 @@ impl fmt::Debug for HeldEnd {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("HeldEnd")
-            .field("task_run_id", &self.task_run_id)
+            .field("subject", &self.subject)
             .field("bytes", &self.bytes)
             .field("held_at", &self.held_at)
             .finish()
@@ -355,14 +377,14 @@ impl HeldEnds {
         self.0.ledger.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Hold the end of `task_run_id`, of `needed` bytes: the count and the
+    /// Hold the end of `subject`, of `needed` bytes: the count and the
     /// bytes are checked and charged in one critical section, the count
     /// first. The hold starts now: its self-stop bound is `T_self` from now.
     ///
     /// Errors: [`HeldEndsAtBound`] when the end would pass a bound; nothing
     /// is charged, and the store has asked the worker to stop by the
     /// liveness rule (the claim gate is closed at once). Never waits.
-    pub fn hold(&self, task_run_id: Uuid, needed: ByteSize) -> Result<HeldEnd, HeldEndsAtBound> {
+    pub fn hold(&self, subject: EndSubject, needed: ByteSize) -> Result<HeldEnd, HeldEndsAtBound> {
         let refused = {
             let mut ledger = self.lock();
             match bound_reached(self.0.bounds, *ledger, needed) {
@@ -373,14 +395,14 @@ impl HeldEnds {
                         ByteSize::from_bytes(ledger.held_bytes.size_bytes() + needed.size_bytes());
                     return Ok(HeldEnd {
                         ends: self.clone(),
-                        task_run_id,
+                        subject,
                         bytes: needed,
                         held_at: Instant::now(),
                     });
                 }
             }
         };
-        self.request_stop(refused.stop_of(task_run_id));
+        self.request_stop(refused.stop_of(subject));
         Err(refused)
     }
 
@@ -467,9 +489,9 @@ impl HeldEnds {
 }
 
 impl HeldEnd {
-    /// The task run of the end.
-    pub fn task_run_id(&self) -> Uuid {
-        self.task_run_id
+    /// Whose end it is.
+    pub fn subject(&self) -> EndSubject {
+        self.subject
     }
 
     /// The bytes that the end charges.
@@ -502,7 +524,7 @@ impl HeldEnd {
     /// Returns the cause it asked with. Never waits.
     pub fn stop_past_self_stop(&self) -> EndPathStop {
         let stop = EndPathStop::PastSelfStop {
-            task_run_id: self.task_run_id,
+            subject: self.subject,
             held_for: self.held_at.elapsed(),
             self_stop_after: self.ends.0.self_stop_after,
         };
@@ -524,9 +546,8 @@ impl Drop for HeldEnd {
                 .checked_sub(self.bytes.size_bytes()),
         ) else {
             panic!(
-                "the held end of task run {} ({} bytes) gives back more than the ledger holds \
-                 ({:?})",
-                self.task_run_id,
+                "the held end of {} ({} bytes) gives back more than the ledger holds ({:?})",
+                self.subject,
                 self.bytes.size_bytes(),
                 *ledger,
             );

@@ -41,7 +41,6 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use tokio_util::sync::CancellationToken;
-use uuid::Uuid;
 
 use crate::broker::core_rows::{column, first_row, RowDecodeError, StatementLog};
 use crate::broker::error::is_retryable_statement_failure;
@@ -56,6 +55,7 @@ use crate::db::{
     CheckoutClass, CorePool, ParameterType, StatementFailure, TypedStatement, WorkDeadline,
 };
 use crate::worker::executor::protocol::{RunLeaseMs, MAX_RUN_LEASE_MS};
+use crate::worker::held_ends::EndSubject;
 
 /// Public worker exit code when the liveness watchdog triggers a self-stop
 /// (beat silence past `self_stop_after`, host suspend past `self_stop_after`,
@@ -202,31 +202,31 @@ impl WorkerLivenessTiming {
 }
 
 /// Why the end path of the worker asks the worker to stop by the liveness
-/// rule: an attempt end that the worker cannot keep or cannot write within
-/// its self-stop bound. The worker then stops as at a beat silence (claim
-/// gate closed, children killed, exit 5), and the reaper recovers the row
-/// strictly after the stop.
+/// rule: an attempt end or a wake-up end that the worker cannot keep or
+/// cannot write within its self-stop bound. The worker then stops as at a
+/// beat silence (claim gate closed, children killed, exit 5), and the
+/// reaper recovers the row strictly after the stop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EndPathStop {
-    /// The end of `task_run_id` was held for `held_for`, at least
+    /// The end of `subject` was held for `held_for`, at least
     /// `self_stop_after` (`T_self`), and no send of it applied.
     PastSelfStop {
-        task_run_id: Uuid,
+        subject: EndSubject,
         held_for: Duration,
         self_stop_after: Duration,
     },
-    /// The end of `task_run_id` would pass the count bound of the held end
+    /// The end of `subject` would pass the count bound of the held end
     /// store: `held` ends are held, and `bound` is the most.
     StoreCountAtBound {
-        task_run_id: Uuid,
+        subject: EndSubject,
         held: usize,
         bound: NonZeroUsize,
     },
-    /// The end of `task_run_id`, of `needed` bytes, would pass the byte
-    /// bound of the held end store: `held_bytes` are held, and `bound` is
-    /// the most.
+    /// The end of `subject`, of `needed` bytes, would pass the byte bound
+    /// of the held end store: `held_bytes` are held, and `bound` is the
+    /// most.
     StoreBytesAtBound {
-        task_run_id: Uuid,
+        subject: EndSubject,
         held_bytes: ByteSize,
         needed: ByteSize,
         bound: ByteSize,
@@ -237,34 +237,34 @@ impl std::fmt::Display for EndPathStop {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::PastSelfStop {
-                task_run_id,
+                subject,
                 held_for,
                 self_stop_after,
             } => write!(
                 formatter,
-                "the end of task run {task_run_id} was held for {:.3}s, past self_stop_after \
-                 {:.3}s, and no send of it applied",
+                "the end of {subject} was held for {:.3}s, past self_stop_after {:.3}s, and no \
+                 send of it applied",
                 held_for.as_secs_f64(),
                 self_stop_after.as_secs_f64(),
             ),
             Self::StoreCountAtBound {
-                task_run_id,
+                subject,
                 held,
                 bound,
             } => write!(
                 formatter,
-                "the end of task run {task_run_id} does not fit the held end store: {held} ends \
-                 are held, the most is {bound}",
+                "the end of {subject} does not fit the held end store: {held} ends are held, \
+                 the most is {bound}",
             ),
             Self::StoreBytesAtBound {
-                task_run_id,
+                subject,
                 held_bytes,
                 needed,
                 bound,
             } => write!(
                 formatter,
-                "the end of task run {task_run_id} ({} bytes) does not fit the held end store: \
-                 {} bytes are held, the most is {} bytes",
+                "the end of {subject} ({} bytes) does not fit the held end store: {} bytes are \
+                 held, the most is {} bytes",
                 needed.size_bytes(),
                 held_bytes.size_bytes(),
                 bound.size_bytes(),

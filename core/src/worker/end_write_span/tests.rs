@@ -289,7 +289,7 @@ async fn an_end_held_for_t_self_asks_the_worker_to_stop_and_no_send_starts_after
     let written = write_held_end(&batcher, &ends, end).await;
 
     let stop = EndPathStop::PastSelfStop {
-        task_run_id,
+        subject: EndSubject::TaskRun(task_run_id),
         held_for: SELF_STOP_AFTER,
         self_stop_after: SELF_STOP_AFTER,
     };
@@ -413,7 +413,8 @@ async fn an_end_that_does_not_fit_the_store_is_not_sent_and_asks_the_stop() {
     assert!(
         matches!(
             stop,
-            EndPathStop::StoreBytesAtBound { task_run_id: id, .. } if id == task_run_id
+            EndPathStop::StoreBytesAtBound { subject: EndSubject::TaskRun(id), .. }
+                if id == task_run_id
         ),
         "{stop:?}"
     );

@@ -7,7 +7,9 @@
 //! relay's apply of a held workflow start. After
 //! each fault the same call runs again on a healthy connection, and the
 //! write exists exactly once: a committed write is found, a rolled-back one
-//! is made.
+//! is made. A wake-up end that the worker writes while its database is cut
+//! off is held and sent again until the database answers, or until it was
+//! held for the self-stop bound, which stops the worker.
 
 #![deny(
     clippy::too_many_lines,
@@ -36,6 +38,10 @@ use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::defaults::RELAY_BATCH;
 use crate::core::history::identity::uuid7::mint_workflow_id;
 use crate::db::{CheckoutClass, CorePool, IsolationLevel, TypedStatement};
+use crate::worker::end_write_span::{write_held_wake_up_end, HeldWakeUpEndWrite};
+use crate::worker::held_ends::{test_held_ends_on, ClaimGate, EndSubject};
+use crate::worker::liveness::{EndPathStop, EndPathStopSeen, LivenessState};
+use crate::worker::reconnect_flush::LockRegains;
 use crate::worker::relay::relay_same_db_commands;
 use crate::workflow_engine::durable::recorded_calls::RecordedReply;
 use crate::workflow_engine::durable::waits::{
@@ -55,7 +61,8 @@ use crate::workflow_engine::signals::{
 };
 use crate::workflow_engine::start::{prepare_workflow_start, WorkflowStartItem};
 use crate::workflow_engine::wake_up::{
-    begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest, BegunWakeUp,
+    begin_wake_up, yield_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest, BegunWakeUp,
+    WakeUpReleaseOutcome, YieldWakeUpRequest,
 };
 
 /// A durable function with no hooks.
@@ -638,6 +645,121 @@ async fn a_lost_reply_a_cut_and_a_silent_peer_at_a_reply_frontier_leave_one_repl
         every_read_answers_the_reply(&h, sent).await;
     }
     assert_eq!(p.proxy.fired(), (1, 1, 1));
+    p.pool.close();
+    h.teardown().await;
+}
+
+/// How long the database stays cut off while a held wake-up end is sent
+/// again: at least two failed sends (the first wait is 500 ms, the second
+/// 1 s).
+const CUT_OFF_FOR: Duration = Duration::from_millis(1_800);
+/// The self-stop bound of the held end store of the test whose database
+/// never answers again.
+const SHORT_SELF_STOP: Duration = Duration::from_millis(2_500);
+
+/// The state of the wake-up entry of `run`, or none when it has no entry.
+async fn entry_state(h: &GraphTestHarness, run: Uuid) -> Option<i16> {
+    let client = crate::test_support::connect(h.db.url()).await;
+    client
+        .query_opt(
+            "SELECT state FROM horsies_wake_up_queue WHERE workflow_run_id = $1",
+            &[&run],
+        )
+        .await
+        .expect("read the wake-up entry")
+        .map(|row| row.get(0))
+}
+
+/// The yield that the worker writes for the begun wake-up `begun` whose
+/// child could not commit its end.
+fn yield_of(begun: &BegunWakeUp) -> YieldWakeUpRequest {
+    YieldWakeUpRequest {
+        workflow_run_id: begun.workflow_run_id,
+        retention_class_id: begun.retention_class_id,
+        worker_id: begun.worker_id,
+        claim_generation: begun.claim_generation,
+        steps_recorded: 0,
+        next_route_id: None,
+    }
+}
+
+/// A wake-up end that the worker writes while its database is cut off
+/// (every send fails: the open connection at its read, each new one at
+/// once) is held in the held end store and sent again by the resend rule
+/// of the end path; once the database answers again the next send applies,
+/// so the entry goes back to waiting at once and never waits for the
+/// reaper, and the store holds nothing after. An end whose database never
+/// answers again within the self-stop bound stops the worker by the
+/// liveness rule (the claim gate closes) and writes nothing.
+#[tokio::test]
+async fn a_wake_up_end_whose_database_is_cut_off_is_held_and_sent_again_until_it_is_written() {
+    let h = fixture().await;
+    let p = proxied(&h).await;
+
+    let _run = h.start_graph(PLAIN, 1, b"{}").await;
+    let begun = begin_on_direct_pool(&h, PLAIN).await;
+    let run = begun.workflow_run_id;
+    let state = LivenessState::new(tokio_util::sync::CancellationToken::new());
+    let ends = test_held_ends_on(state.gate(), LockRegains::new(), Duration::from_secs(60));
+    p.warm().await;
+    p.proxy.cut_connections();
+    let request = yield_of(&begun);
+    let (pool, request_ref) = (Arc::clone(&p.pool), &request);
+    let restore = async {
+        tokio::time::sleep(CUT_OFF_FOR).await;
+        p.proxy.restore_connections();
+    };
+    let (written, ()) = tokio::join!(
+        write_held_wake_up_end(&ends, run, move || {
+            let pool = Arc::clone(&pool);
+            async move { yield_wake_up(&pool, StatementLog::Off, request_ref).await }
+        }),
+        restore,
+    );
+    assert!(
+        matches!(
+            written,
+            HeldWakeUpEndWrite::Written(WakeUpReleaseOutcome::Released)
+        ),
+        "{written:?}"
+    );
+    assert!(p.proxy.refused_connections() >= 1, "the cut met the sends");
+    assert_eq!(entry_state(&h, run).await, Some(1), "the entry waits again");
+    assert_eq!(ends.ends_in_flight(), 0, "the store holds nothing after");
+    assert_eq!(state.end_path_stop(), EndPathStopSeen::NotRequested);
+
+    let _second = h.start_graph(PLAIN, 1, b"{}").await;
+    let stuck = begin_on_direct_pool(&h, PLAIN).await;
+    let never = stuck.workflow_run_id;
+    let short = test_held_ends_on(state.gate(), LockRegains::new(), SHORT_SELF_STOP);
+    p.proxy.cut_connections();
+    let request = yield_of(&stuck);
+    let (pool, request_ref) = (Arc::clone(&p.pool), &request);
+    let refused = write_held_wake_up_end(&short, never, move || {
+        let pool = Arc::clone(&pool);
+        async move { yield_wake_up(&pool, StatementLog::Off, request_ref).await }
+    })
+    .await;
+    let HeldWakeUpEndWrite::ReachedSelfStop { stop, sends } = refused else {
+        panic!("the end reaches its self-stop bound: {refused:?}");
+    };
+    assert!(sends >= 2, "{sends} sends");
+    assert!(matches!(
+        stop,
+        EndPathStop::PastSelfStop {
+            subject: EndSubject::WakeUp(subject),
+            ..
+        } if subject == never
+    ));
+    assert_eq!(state.end_path_stop(), EndPathStopSeen::Requested(stop));
+    assert_eq!(short.claim_gate(), ClaimGate::LivenessClosed);
+    assert_eq!(short.ends_in_flight(), 0);
+    assert_eq!(
+        entry_state(&h, never).await,
+        Some(2),
+        "nothing was written: the entry stays claimed by its worker"
+    );
+    p.proxy.restore_connections();
     p.pool.close();
     h.teardown().await;
 }

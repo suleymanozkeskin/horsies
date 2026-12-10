@@ -22,9 +22,11 @@ pub const BOOT_FAILED_EXIT_CODE: i32 = 75;
 pub const REPARENT_FAILED_EXIT_CODE: i32 = 76;
 /// The init frame named another protocol version than the child speaks.
 pub const PROTOCOL_MISMATCH_EXIT_CODE: i32 = 78;
-/// The core of the child stopped (a panic in a core background task), or
-/// the process was forked after its core started (`exit_kind = 2, exit_value = 80`).
-/// A child that ends with this code while it holds no occupant is replaced.
+/// The core of the child stopped (a panic in a core background task, or a
+/// panic of the workflow engine of a wake-up outside its body), or the
+/// process was forked after its core started (`exit_kind = 2, exit_value = 80`).
+/// A child that ends with this code while it holds no occupant is replaced;
+/// its occupants are settled by its exit.
 pub const CORE_STOPPED_EXIT_CODE: i32 = 80;
 /// The resident memory of a shared thread child went above its
 /// `recycle_above` limit while it ran. The child ends itself.

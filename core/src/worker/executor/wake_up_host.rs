@@ -647,6 +647,22 @@ pub enum WakeUpTurnOutcome {
     /// Wake-up did not stop within `cancel_grace`; child must report stuck so
     /// the parent kills the child process (`SeatEndCode::StuckChildKilled`, `14`).
     Stuck(WakeUpStuckFrame),
+    /// The engine panicked outside the body (the body's own panic is caught
+    /// in the engine and quarantines the run): a defect of the core. Nothing
+    /// was committed for the end; the child must end itself, and the worker
+    /// settles the wake-up as an occupant of the exit of the child, with its
+    /// exit facts.
+    EnginePanicked(WakeUpEnginePanic),
+}
+
+/// A panic of the engine of one wake-up outside its body: what failed and
+/// why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WakeUpEnginePanic {
+    pub workflow_run_id: Uuid,
+    pub claim_generation: i64,
+    /// The panic message, or a fixed text for a payload that is not text.
+    pub cause: String,
 }
 
 /// Error returned if final commit or reconciliation fails with a non-recoverable error.
@@ -742,7 +758,8 @@ impl WakeUpHost {
 
             enum StepExit {
                 Completed(WakeUpBodyDecision),
-                Panicked,
+                /// The engine's task panicked with this message.
+                Panicked(String),
                 TimeLimitFired,
                 ExternalCancel(WakeUpCancelCause),
             }
@@ -752,7 +769,11 @@ impl WakeUpHost {
             let mut pending = PendingLinger::Nothing;
             let step_exit = loop {
                 let Some(handle_ref) = body_handle.as_mut() else {
-                    break StepExit::Panicked;
+                    panic!(
+                        "the engine task of the wake-up of workflow run {} is awaited after it \
+                         ended",
+                        hosted.workflow_run_id
+                    );
                 };
                 tokio::select! {
                     biased;
@@ -760,7 +781,7 @@ impl WakeUpHost {
                         let _ = body_handle.take();
                         match res {
                             Ok(decision) => break StepExit::Completed(decision),
-                            Err(_) => break StepExit::Panicked,
+                            Err(join) => break StepExit::Panicked(engine_panic_text(join)),
                         }
                     }
                     () = &mut deadline_sleep => {
@@ -902,19 +923,15 @@ impl WakeUpHost {
                         }
                     }
                 }
-                StepExit::Panicked => {
+                StepExit::Panicked(cause) => {
+                    // No end is committed: the child ends itself, and the
+                    // worker settles the wake-up by the exit of the child.
                     cursor.seal();
-                    // Ensure body drop sentinel completed.
-                    while !body_dropped.load(Ordering::SeqCst) {
-                        tokio::task::yield_now().await;
-                    }
-                    break (
-                        SeatEndCode::CrashedAloneInFreshChildProcess,
-                        phase.current(),
-                        None,
-                        false,
-                        body_dropped,
-                    );
+                    return Ok(WakeUpTurnOutcome::EnginePanicked(WakeUpEnginePanic {
+                        workflow_run_id: hosted.workflow_run_id,
+                        claim_generation: hosted.claim_generation,
+                        cause,
+                    }));
                 }
                 StepExit::TimeLimitFired => {
                     let phase_when_fired = phase.current();
@@ -1025,6 +1042,23 @@ impl WakeUpHost {
             reconciled_after_outcome_unknown,
             linger_wakes_handled,
         })
+    }
+}
+
+/// The message of the panic that ended the engine task of a wake-up
+/// (`join`). The task is never aborted, so its join fails only by a panic;
+/// a payload that is not text gives a fixed text.
+fn engine_panic_text(join: tokio::task::JoinError) -> String {
+    match join.try_into_panic() {
+        Ok(payload) => match (
+            payload.downcast_ref::<&str>(),
+            payload.downcast_ref::<String>(),
+        ) {
+            (Some(text), _) => (*text).to_owned(),
+            (None, Some(text)) => text.clone(),
+            (None, None) => "the panic payload is not text".to_owned(),
+        },
+        Err(join) => format!("the engine task ended without a result: {join}"),
     }
 }
 
@@ -1504,6 +1538,50 @@ mod tests {
                 SeatEndCode::InlineStepStoppedByWakeUpTimeLimit,
                 BuiltInCode::InlineStepStoppedByWakeUpTimeLimit
             )
+        );
+    }
+
+    /// A panic of the engine outside the body (the body's own panic is
+    /// caught in the engine) commits no end of the wake-up and gives the
+    /// panic to the child, which ends itself: the worker settles the
+    /// wake-up by the exit of the child, with its exit facts, never as code
+    /// 8 with no exit facts. The panic is raised with `resume_unwind`, which
+    /// runs no panic hook, so the test prints nothing.
+    #[tokio::test]
+    async fn a_panic_of_the_engine_commits_no_end_and_asks_the_child_to_end() {
+        let commit_calls = Arc::new(AtomicUsize::new(0));
+        let committer = MockCommitter {
+            body_dropped_flag: Arc::new(AtomicBool::new(false)),
+            observed_body_dropped_at_commit: Arc::new(AtomicBool::new(false)),
+            commit_calls: Arc::clone(&commit_calls),
+            reconcile_calls: Arc::new(AtomicUsize::new(0)),
+            fail_first_with_outcome_unknown: false,
+            reconcile_resolution: LostReplyResolution::RunAbsent,
+        };
+        let hosted = test_hosted(WakeUpSeatKind::Alone, 5_000, 0, 100);
+        let (_tx, mut rx) = mpsc::channel(4);
+
+        let out = WakeUpHost::run_turn(&hosted, &committer, &mut rx, |_ctx| async {
+            if std::hint::black_box(true) {
+                std::panic::resume_unwind(Box::new("the engine failed the wake-up"));
+            }
+            WakeUpBodyDecision::Yield { steps_recorded: 0 }
+        })
+        .await
+        .expect("a panic of the engine is an outcome, not a commit failure");
+
+        assert_eq!(
+            out,
+            WakeUpTurnOutcome::EnginePanicked(WakeUpEnginePanic {
+                workflow_run_id: hosted.workflow_run_id,
+                claim_generation: 42,
+                cause: "the engine failed the wake-up".to_owned(),
+            })
+        );
+        assert_eq!(
+            commit_calls.load(Ordering::SeqCst),
+            0,
+            "no end is committed"
         );
     }
 

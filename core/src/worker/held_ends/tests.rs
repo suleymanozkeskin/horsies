@@ -32,7 +32,7 @@ fn store(liveness: &LivenessState, seat_count: usize, count: usize, byte_bound: 
 }
 
 fn held(ends: &HeldEnds, needed: u64) -> HeldEnd {
-    ends.hold(Uuid::new_v4(), bytes(needed))
+    ends.hold(EndSubject::TaskRun(Uuid::new_v4()), bytes(needed))
         .expect("the end fits the store")
 }
 
@@ -80,7 +80,7 @@ fn an_end_past_the_byte_bound_is_not_held_and_asks_the_worker_to_stop() {
     let task_run_id = Uuid::new_v4();
 
     let refused = ends
-        .hold(task_run_id, bytes(1))
+        .hold(EndSubject::TaskRun(task_run_id), bytes(1))
         .expect_err("one byte more does not fit");
 
     let expected = HeldEndsAtBound::Bytes {
@@ -92,7 +92,7 @@ fn an_end_past_the_byte_bound_is_not_held_and_asks_the_worker_to_stop() {
     assert_eq!(ends.held(), (1, bytes(1_000)));
     assert_eq!(
         state.end_path_stop(),
-        EndPathStopSeen::Requested(expected.stop_of(task_run_id))
+        EndPathStopSeen::Requested(expected.stop_of(EndSubject::TaskRun(task_run_id)))
     );
     assert!(!state.is_claim_allowed());
     assert_eq!(ends.claim_gate(), ClaimGate::LivenessClosed);
@@ -109,7 +109,7 @@ fn an_end_past_the_count_bound_is_not_held_and_the_first_stop_is_kept() {
     let task_run_id = Uuid::new_v4();
 
     let refused = ends
-        .hold(task_run_id, bytes(0))
+        .hold(EndSubject::TaskRun(task_run_id), bytes(0))
         .expect_err("the count is at its bound");
     assert_eq!(
         refused,
@@ -118,14 +118,14 @@ fn an_end_past_the_count_bound_is_not_held_and_the_first_stop_is_kept() {
             bound: seats(2),
         }
     );
-    let first_stop = refused.stop_of(task_run_id);
+    let first_stop = refused.stop_of(EndSubject::TaskRun(task_run_id));
     assert_eq!(
         state.end_path_stop(),
         EndPathStopSeen::Requested(first_stop)
     );
 
     let _again = ends
-        .hold(Uuid::new_v4(), bytes(5_000))
+        .hold(EndSubject::TaskRun(Uuid::new_v4()), bytes(5_000))
         .expect_err("the store is still full");
     assert_eq!(
         state.end_path_stop(),
@@ -229,7 +229,7 @@ fn holds_and_drops_on_many_threads_stay_in_the_bounds_and_end_at_zero() {
                     // 1 to 600 bytes: some fit, some do not.
                     let needed =
                         u64::try_from((thread * 97 + round * 31) % 600 + 1).expect("a small size");
-                    let hold = ends.hold(Uuid::new_v4(), bytes(needed));
+                    let hold = ends.hold(EndSubject::TaskRun(Uuid::new_v4()), bytes(needed));
                     let (count, held_bytes) = ends.held();
                     assert!(count <= COUNT, "{count} ends held");
                     assert!(held_bytes.size_bytes() <= BYTE_BOUND, "{held_bytes:?} held");
@@ -321,7 +321,7 @@ async fn a_held_end_reaches_its_self_stop_bound_after_t_self_and_asks_the_stop()
     let ends = test_held_ends_on(state.gate(), LockRegains::new(), Duration::from_secs(10));
     let task_run_id = Uuid::new_v4();
     let held_end = ends
-        .hold(task_run_id, bytes(64))
+        .hold(EndSubject::TaskRun(task_run_id), bytes(64))
         .expect("the end fits the store");
     assert_eq!(
         held_end.time_left(Instant::now()),
@@ -344,7 +344,7 @@ async fn a_held_end_reaches_its_self_stop_bound_after_t_self_and_asks_the_stop()
     assert_eq!(
         stop,
         EndPathStop::PastSelfStop {
-            task_run_id,
+            subject: EndSubject::TaskRun(task_run_id),
             held_for: Duration::from_secs(10),
             self_stop_after: Duration::from_secs(10),
         }

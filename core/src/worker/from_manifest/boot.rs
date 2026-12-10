@@ -21,7 +21,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::claimed::{execution_of, QueueNames};
 use super::notices::{
-    served_route_ids, served_wake_up_route_ids, subscribe_worker_notices, ServingNotices,
+    served_route_demands, served_wake_up_route_ids, subscribe_worker_notices, ServingNotices,
     WorkerNotices,
 };
 use super::services::{
@@ -829,8 +829,12 @@ async fn start_relays_and_notices(
     .map_err(WorkerStartRefused::AppOutboxRelays)?;
     log_boot_step(BootStep::Notices);
     let wake_up_routes = served_wake_up_route_ids(setup);
-    match subscribe_worker_notices(context.listener, &served_route_ids(setup), &wake_up_routes)
-        .await
+    match subscribe_worker_notices(
+        context.listener,
+        &served_route_demands(setup),
+        &wake_up_routes,
+    )
+    .await
     {
         Ok(notices) => Ok((relays, notices)),
         Err(refused) => {

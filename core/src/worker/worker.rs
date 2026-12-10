@@ -274,6 +274,38 @@ pub enum WorkerCoordinatorError {
         task_run_id: Uuid,
         stop: EndPathStop,
     },
+    /// A send of a wake-up end failed with an error that no resend can
+    /// clear; the entry stays claimed by this worker for the reaper.
+    #[error(
+        "the end write of the wake-up of workflow run {workflow_run_id} was refused after \
+         {sends} sends: {error}"
+    )]
+    WakeUpEndRefused {
+        workflow_run_id: Uuid,
+        error: BrokerError,
+        sends: u32,
+    },
+    /// The wake-up end was held for `T_self` and no send applied: the
+    /// worker stops by the liveness rule, and the reaper recovers the entry.
+    #[error(
+        "the end of the wake-up of workflow run {workflow_run_id} was not written after \
+         {sends} sends; the worker stops: {stop}"
+    )]
+    WakeUpEndHeldPastSelfStop {
+        workflow_run_id: Uuid,
+        stop: EndPathStop,
+        sends: u32,
+    },
+    /// The wake-up end did not fit the held end store: nothing was sent,
+    /// and the worker stops by the liveness rule.
+    #[error(
+        "the end of the wake-up of workflow run {workflow_run_id} was not held; the worker \
+         stops: {stop}"
+    )]
+    WakeUpEndNotHeld {
+        workflow_run_id: Uuid,
+        stop: EndPathStop,
+    },
 }
 
 /// Cohesive 0.9.0 worker parent coordinator wiring claim -> parent batch begin
@@ -1016,26 +1048,25 @@ impl WorkerCoordinator {
 
     /// Releases the begun wake-up `wake_up` that no child seat had: back to
     /// waiting, due at once on its route, with no crash or suspect count
-    /// (`release_wake_up_unhosted`, seat end `WorkerLost`).
+    /// (`release_wake_up_unhosted`, seat end `WorkerLost`), held and sent by
+    /// the resend rule of the end path.
     ///
-    /// Errors: [`WorkerCoordinatorError::Broker`] when the statement failed;
-    /// the entry stays claimed by this worker for the reaper.
+    /// Errors: the errors of the held wake-up end write; the entry stays
+    /// claimed by this worker for the reaper.
     pub async fn release_unhosted_wake_up(
         &self,
         wake_up: &PreparedBegunWakeUp,
     ) -> Result<WakeUpReleaseOutcome, WorkerCoordinatorError> {
-        release_wake_up_unhosted(
-            &self.main_pool,
-            self.log,
+        let (pool, log, worker_id) = (&self.main_pool, self.log, self.worker_id);
+        let (run, class, generation) = (
             wake_up.workflow_run_id,
             wake_up.retention_class_id,
-            self.worker_id,
             wake_up.claim_generation,
-            None,
-            None,
-        )
+        );
+        self.held_wake_up_end(run, move || {
+            release_wake_up_unhosted(pool, log, run, class, worker_id, generation, None, None)
+        })
         .await
-        .map_err(WorkerCoordinatorError::from)
     }
 
     /// Reconciles `horsies_wake_up_queue` rows claimed by this worker after a
@@ -1996,7 +2027,7 @@ mod tests {
         let held = coordinator
             .held_ends()
             .hold(
-                Uuid::from_u128(1),
+                crate::worker::held_ends::EndSubject::TaskRun(Uuid::from_u128(1)),
                 crate::core::config::ByteSize::from_bytes(16),
             )
             .expect("the end fits the store");
@@ -2024,7 +2055,7 @@ mod tests {
         let _held = coordinator
             .held_ends()
             .hold(
-                Uuid::from_u128(2),
+                crate::worker::held_ends::EndSubject::TaskRun(Uuid::from_u128(2)),
                 crate::core::config::ByteSize::from_bytes(16),
             )
             .expect("the end fits the store");

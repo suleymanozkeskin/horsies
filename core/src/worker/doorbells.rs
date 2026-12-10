@@ -7,6 +7,11 @@
 //!   makes an entry of the route claimable owes a notice on it: a send, a
 //!   retry, a workflow start, an armed wake-up, a queue resume. The payload
 //!   names the entry or the cause; the claim loop reads none of it.
+//! - Each subscription knows what its ring asks beside a claim turn
+//!   ([`RingDemand`]): the doorbell of a task route tells that an attempt
+//!   of the budget that claims the route waits. The claim loop keeps the
+//!   budgets that rang ([`RungBudgets`]); a budget with no free seat asks
+//!   its lingering wake-ups to suspend at once.
 //! - The queue pause notice ([`QUEUE_PAUSE_NOTICE_CHANNEL`], payload
 //!   `<queue_id>:paused` or `<queue_id>:resumed`) wakes one claim turn. The
 //!   claim gate of a paused queue is in every claim statement, so that turn
@@ -35,7 +40,7 @@
     clippy::unused_result_ok
 )]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::num::NonZeroUsize;
 use std::pin::Pin;
@@ -44,6 +49,7 @@ use std::task::Poll;
 use crate::broker::process_listener::{fixed_channel, ChannelSubscriptionRefused, ProcessListener};
 use crate::broker::queue_pauses::QUEUE_PAUSE_NOTICE_CHANNEL;
 use crate::db::{ChannelName, PayloadFilter, PendingWake, WakeEvent, WakeSubscription};
+use crate::worker::executor::slots::ExecutionClass;
 
 #[cfg(test)]
 mod tests;
@@ -58,11 +64,46 @@ pub(crate) fn route_doorbell_channel(route_id: i32) -> ChannelName {
     fixed_channel(&format!("{ROUTE_DOORBELL_PREFIX}{route_id}"))
 }
 
+/// What the ring of one claim wake subscription tells the claim loop
+/// beside the claim turn that it wakes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RingDemand {
+    /// The doorbell of a task route that the budget claims: an attempt of
+    /// that budget waits to be claimed (a send, a retry, a queue resume).
+    AttemptOf(ExecutionClass),
+    /// The doorbell of a wake-up route (a due wake-up, or the linger notice
+    /// of a claimed one), or the queue pause notice: no attempt waits.
+    NoAttempt,
+}
+
+/// The budgets whose task route doorbells rang since the last claim step:
+/// at most the three budgets.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct RungBudgets(BTreeSet<ExecutionClass>);
+
+impl RungBudgets {
+    /// Notes the ring of a subscription of `demand`.
+    fn note(&mut self, demand: RingDemand) {
+        match demand {
+            RingDemand::AttemptOf(budget) => {
+                let _new: bool = self.0.insert(budget);
+            }
+            RingDemand::NoAttempt => {}
+        }
+    }
+
+    /// Whether a doorbell of a task route of `budget` rang. Pure.
+    pub(crate) fn rang(&self, budget: ExecutionClass) -> bool {
+        self.0.contains(&budget)
+    }
+}
+
 /// What woke the claim loop from its claim wakes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ClaimWake {
-    /// A doorbell of a served route, or a queue pause notice, rang.
-    Rang,
+    /// A doorbell of a served route, or a queue pause notice, rang; what
+    /// its ring tells.
+    Rang(RingDemand),
     /// The listener reconnected: notices may have been lost.
     Reconnected,
     /// The listener stopped: no claim wake comes again.
@@ -70,50 +111,64 @@ pub(crate) enum ClaimWake {
 }
 
 impl ClaimWake {
-    /// The claim wake of a listener event. Pure.
-    const fn of_event(event: WakeEvent) -> Self {
+    /// The claim wake of a listener event on a subscription of `demand`.
+    /// Pure.
+    const fn of_event(event: WakeEvent, demand: RingDemand) -> Self {
         match event {
-            WakeEvent::Notified => Self::Rang,
+            WakeEvent::Notified => Self::Rang(demand),
             WakeEvent::Gap => Self::Reconnected,
             WakeEvent::Stopped => Self::ListenerStopped,
         }
     }
 }
 
-/// One pending wait of [`ClaimWakes::next`].
-type ChannelWait<'a> = Pin<Box<dyn Future<Output = WakeEvent> + Send + 'a>>;
+/// One pending wait of [`ClaimWakes::next`], with what its ring tells.
+type ChannelWait<'a> = Pin<Box<dyn Future<Output = (WakeEvent, RingDemand)> + Send + 'a>>;
+
+/// One wake subscription of the claim wakes and what its ring tells.
+pub(crate) struct ClaimWakeSubscription {
+    subscription: WakeSubscription,
+    demand: RingDemand,
+}
 
 /// The claim wakes of a worker.
 pub(crate) enum ClaimWakes {
     /// One wake subscription per channel: the doorbells of the served
     /// routes, then the queue pause notice.
-    Listening(Vec<WakeSubscription>),
+    Listening(Vec<ClaimWakeSubscription>),
     /// The listener stopped: the claim loop claims at its safety poll alone.
     ListenerStopped,
 }
 
 impl ClaimWakes {
-    /// Subscribes, on `listener`, to the doorbell of each route of
-    /// `route_ids` and to the queue pause notice.
+    /// Subscribes, on `listener`, to the doorbell of each route of `routes`
+    /// (by route id, with what its ring tells) and to the queue pause
+    /// notice.
     ///
     /// Errors: [`ChannelSubscriptionRefused`] of the first channel that the
     /// listener refuses (for example past its subscription limit); the
     /// channels subscribed before it are unsubscribed.
     pub(crate) async fn subscribe(
         listener: &ProcessListener,
-        route_ids: &BTreeSet<i32>,
+        routes: &BTreeMap<i32, RingDemand>,
     ) -> Result<Self, ChannelSubscriptionRefused> {
-        let channels = route_ids
+        let channels = routes
             .iter()
-            .map(|&route_id| route_doorbell_channel(route_id))
-            .chain(std::iter::once(fixed_channel(QUEUE_PAUSE_NOTICE_CHANNEL)));
-        let mut subscriptions = Vec::with_capacity(route_ids.len().saturating_add(1));
-        for channel in channels {
+            .map(|(&route_id, &demand)| (route_doorbell_channel(route_id), demand))
+            .chain(std::iter::once((
+                fixed_channel(QUEUE_PAUSE_NOTICE_CHANNEL),
+                RingDemand::NoAttempt,
+            )));
+        let mut subscriptions = Vec::with_capacity(routes.len().saturating_add(1));
+        for (channel, demand) in channels {
             match listener
                 .subscribe_wake(channel.clone(), PayloadFilter::AnyPayload)
                 .await
             {
-                Ok(subscription) => subscriptions.push(subscription),
+                Ok(subscription) => subscriptions.push(ClaimWakeSubscription {
+                    subscription,
+                    demand,
+                }),
                 Err(cause) => return Err(ChannelSubscriptionRefused { channel, cause }),
             }
         }
@@ -131,11 +186,12 @@ impl ClaimWakes {
     }
 
     /// Takes at most `bound` signals that are already pending, with no wait,
-    /// and returns how many it took: the doorbells that rang, and the gaps of
-    /// a reconnect, that the next claim turn answers too.
-    pub(crate) fn take_pending(&self, bound: NonZeroUsize) -> usize {
+    /// notes the budgets of the task route doorbells among them in `rung`,
+    /// and returns how many it took: the doorbells that rang, and the gaps
+    /// of a reconnect, that the next claim turn answers too.
+    pub(crate) fn take_pending(&self, bound: NonZeroUsize, rung: &mut RungBudgets) -> usize {
         match self {
-            Self::Listening(subscriptions) => take_pending_of(subscriptions, bound),
+            Self::Listening(subscriptions) => take_pending_of(subscriptions, bound, rung),
             Self::ListenerStopped => 0,
         }
     }
@@ -147,34 +203,54 @@ impl ClaimWakes {
     }
 }
 
+/// Notes in `rung` the demand of `wake`. Pure.
+pub(crate) fn note_wake(rung: &mut RungBudgets, wake: ClaimWake) {
+    match wake {
+        ClaimWake::Rang(demand) => rung.note(demand),
+        ClaimWake::Reconnected | ClaimWake::ListenerStopped => {}
+    }
+}
+
 /// The first event of any of `subscriptions`. With none it never returns.
-async fn next_of(subscriptions: &[WakeSubscription]) -> ClaimWake {
+async fn next_of(subscriptions: &[ClaimWakeSubscription]) -> ClaimWake {
     let mut waits: Vec<ChannelWait<'_>> = subscriptions
         .iter()
-        .map(|subscription| Box::pin(subscription.recv()) as ChannelWait<'_>)
+        .map(|wake| {
+            let demand = wake.demand;
+            Box::pin(async move { (wake.subscription.recv().await, demand) }) as ChannelWait<'_>
+        })
         .collect();
-    let event = std::future::poll_fn(|context| {
+    let (event, demand) = std::future::poll_fn(|context| {
         for wait in &mut waits {
-            if let Poll::Ready(event) = wait.as_mut().poll(context) {
-                return Poll::Ready(event);
+            if let Poll::Ready(ready) = wait.as_mut().poll(context) {
+                return Poll::Ready(ready);
             }
         }
         Poll::Pending
     })
     .await;
-    ClaimWake::of_event(event)
+    ClaimWake::of_event(event, demand)
 }
 
 /// Takes at most `bound` pending signals of `subscriptions`, in their
-/// order, with no wait; a stopped subscription counts none.
-fn take_pending_of(subscriptions: &[WakeSubscription], bound: NonZeroUsize) -> usize {
+/// order, with no wait, noting in `rung` the budget of each doorbell of a
+/// task route; a stopped subscription counts none.
+fn take_pending_of(
+    subscriptions: &[ClaimWakeSubscription],
+    bound: NonZeroUsize,
+    rung: &mut RungBudgets,
+) -> usize {
     let mut taken = 0_usize;
-    for subscription in subscriptions {
+    for wake in subscriptions {
         if taken >= bound.get() {
             break;
         }
-        match subscription.take_pending() {
-            PendingWake::Taken(WakeEvent::Notified | WakeEvent::Gap) => taken += 1,
+        match wake.subscription.take_pending() {
+            PendingWake::Taken(WakeEvent::Notified) => {
+                rung.note(wake.demand);
+                taken += 1;
+            }
+            PendingWake::Taken(WakeEvent::Gap) => taken += 1,
             PendingWake::Taken(WakeEvent::Stopped) | PendingWake::NothingPending => {}
         }
     }

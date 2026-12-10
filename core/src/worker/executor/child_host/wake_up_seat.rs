@@ -23,12 +23,15 @@
 //!   wake-up that it runs to its end (the suspend, the yield, the end of the
 //!   run, the quarantine, the new segment); the host commits only the ends
 //!   that the engine did not reach (the time limit, a cancel of the worker,
-//!   a transient database failure, a panic of the body). One commit per
-//!   wake-up ([`LastTransaction`]).
+//!   a transient database failure). One commit per wake-up
+//!   ([`LastTransaction`]).
 //! - The report: `wake_up_ended` after a committed end, `wake_up_stuck`
 //!   when the body did not stop within its cancel grace, and
 //!   `wake_up_end_not_written` when the host's commit failed: the worker
-//!   then writes the end it names.
+//!   then writes the end it names. A panic of the engine outside the body
+//!   (a defect of the core; the body's own panic is caught in the engine)
+//!   sends no report: the child ends itself, and the worker settles the
+//!   wake-up by the exit of the child, with its exit facts.
 //! - The frames that the parent sends while a wake-up runs: `cancel_wake_up`
 //!   and the linger frames of this wake-up go to its host; the same frames of
 //!   another wake-up are ignored (that wake-up ended); any other frame is
@@ -68,8 +71,9 @@ use crate::worker::executor::protocol::{
 };
 use crate::worker::executor::wake_up_host::{
     HostedWakeUp, PostgresWakeUpCommitter, SuspendLinger, WakeUpBodyDecision, WakeUpCommitError,
-    WakeUpCommitOutcome, WakeUpCommitRequest, WakeUpCommitter, WakeUpControlSignal, WakeUpHost,
-    WakeUpHostError, WakeUpPhaseTracker, WakeUpSeatKind, WakeUpTurnContext, WakeUpTurnOutcome,
+    WakeUpCommitOutcome, WakeUpCommitRequest, WakeUpCommitter, WakeUpControlSignal,
+    WakeUpEnginePanic, WakeUpHost, WakeUpHostError, WakeUpPhaseTracker, WakeUpSeatKind,
+    WakeUpTurnContext, WakeUpTurnOutcome,
 };
 use crate::workflow_engine::durable::{
     run_durable_wake_up, DurableRunOptions, DurableTurnEnd, DurableTurnOutcome, DurableWakeUpReport,
@@ -151,6 +155,18 @@ pub(super) enum WakeUpServed {
     ParentGone,
     /// The child has no database: a wake-up is a bad parent frame.
     NoDatabase,
+    /// The engine of the wake-up panicked outside its body: no end frame
+    /// was sent, and the child ends itself (its core stopped).
+    EnginePanicked(WakeUpEnginePanic),
+}
+
+/// How a wake-up on a seat ended for the child.
+pub(super) enum TurnEnd {
+    /// The frame that reports the end to the worker.
+    Report(ChildFrame),
+    /// The engine panicked outside the body: the child ends itself, and
+    /// the worker settles the wake-up by the exit of the child.
+    EnginePanicked(WakeUpEnginePanic),
 }
 
 /// Runs the wake-up `frame` on the seat of an isolated child, routes the
@@ -189,8 +205,13 @@ pub(super) async fn serve_isolated_wake_up(
             },
         }
     };
-    context.writer.send(end).await;
-    next
+    match end {
+        TurnEnd::Report(frame) => {
+            context.writer.send(frame).await;
+            next
+        }
+        TurnEnd::EnginePanicked(panic) => WakeUpServed::EnginePanicked(panic),
+    }
 }
 
 /// The seat that runs a wake-up.
@@ -329,14 +350,15 @@ pub(super) fn give_signal(
     }
 }
 
-/// Runs one wake-up on `seat` and gives its end frame.
+/// Runs one wake-up on `seat` and gives its end: the frame of its end, or
+/// the panic of its engine.
 pub(super) async fn run_wake_up_turn(
     core: &Arc<ChildWakeUpCore>,
     workflows: &ChildWorkflows,
     frame: WakeUpFrame,
     seat: WakeUpSeat,
     control: &mut mpsc::Receiver<WakeUpControlSignal>,
-) -> ChildFrame {
+) -> TurnEnd {
     let hosted = hosted_of(&frame, seat);
     let last = LastTransaction::default();
     let committer = TurnCommitter {
@@ -357,10 +379,21 @@ pub(super) async fn run_wake_up_turn(
     match WakeUpHost::run_turn(&hosted, &committer, control, factory).await {
         Ok(WakeUpTurnOutcome::Ended { mut frame, .. }) => {
             frame.rss = read_rss();
-            ChildFrame::WakeUpEnded(frame)
+            TurnEnd::Report(ChildFrame::WakeUpEnded(frame))
         }
-        Ok(WakeUpTurnOutcome::Stuck(frame)) => ChildFrame::WakeUpStuck(frame),
-        Err(error) => not_written(&hosted, &last, &error),
+        Ok(WakeUpTurnOutcome::Stuck(frame)) => TurnEnd::Report(ChildFrame::WakeUpStuck(frame)),
+        Ok(WakeUpTurnOutcome::EnginePanicked(panic)) => {
+            tracing::error!(
+                workflow_run_id = %panic.workflow_run_id,
+                claim_generation = panic.claim_generation,
+                cause = panic.cause.as_str(),
+                "the workflow engine of the wake-up panicked outside its body ({}); no end is \
+                 sent, and the child ends itself",
+                panic.cause
+            );
+            TurnEnd::EnginePanicked(panic)
+        }
+        Err(error) => TurnEnd::Report(not_written(&hosted, &last, &error)),
     }
 }
 

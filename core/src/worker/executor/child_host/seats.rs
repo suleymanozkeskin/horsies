@@ -101,7 +101,7 @@ use super::end_path::{
 };
 use super::event_loop::{HostCulprit, HostLoopWatched, HostPass};
 use super::host_core::{
-    end_after_core_stop, CoreStopEnd, CoreStopMoment, HostCoreState, HostCoreStop,
+    end_after_core_stop, CoreStopCause, CoreStopEnd, CoreStopMoment, HostCoreState, HostCoreStop,
 };
 use super::link::FrameWriter;
 use super::panic::PanicRecord;
@@ -128,7 +128,7 @@ use crate::worker::executor::protocol::{
     SharedRunFrame, SharedWork, StoredOptionsRefusal, TaskInputText, TaskTimeoutMs,
     LOOP_BLOCK_LIMIT,
 };
-use crate::worker::executor::wake_up_host::WakeUpControlSignal;
+use crate::worker::executor::wake_up_host::{WakeUpControlSignal, WakeUpEnginePanic};
 use crate::Execution;
 
 /// How often the poll watch reads the polls in progress.
@@ -176,8 +176,10 @@ pub(super) enum TaskServeEnd {
     BadParentFrame,
     /// The control thread ended.
     ParentGone,
-    /// A run met the stopped host core: its frame is written (or the flush
-    /// reached its bound), and the cause is logged.
+    /// The core of the child stopped ([`CoreStopCause`]): a run met the
+    /// stopped host core, or the workflow engine of a wake-up panicked; the
+    /// frames queued before are written (or the flush reached its bound),
+    /// and the cause is logged.
     CoreStopped,
 }
 
@@ -253,7 +255,7 @@ pub(super) async fn serve_isolated(
                     AfterIsolatedRun::Held(frame) => held = Some(*frame),
                     AfterIsolatedRun::ParentGone => return TaskServeEnd::ParentGone,
                     AfterIsolatedRun::CoreStopped(end) => {
-                        end_after_core_stop(&context.writer, &end).await;
+                        end_after_core_stop(&context.writer, &CoreStopCause::HostCore(end)).await;
                         return TaskServeEnd::CoreStopped;
                     }
                 }
@@ -264,6 +266,11 @@ pub(super) async fn serve_isolated(
                     WakeUpServed::Held(frame) => held = Some(*frame),
                     WakeUpServed::ParentGone => return TaskServeEnd::ParentGone,
                     WakeUpServed::NoDatabase => return TaskServeEnd::BadParentFrame,
+                    WakeUpServed::EnginePanicked(panic) => {
+                        let cause = CoreStopCause::WakeUpEngine(panic);
+                        end_after_core_stop(&context.writer, &cause).await;
+                        return TaskServeEnd::CoreStopped;
+                    }
                 }
             }
             Some(ParentFrame::CancelRun {
@@ -760,21 +767,23 @@ fn stop_end(in_flight: &AtomicUsize) -> TaskServeEnd {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum CoreStopNotice {
     NotSeen,
-    /// The first run that met it: its frame is queued.
-    Seen(CoreStopEnd),
+    /// The first seat that met it: a run whose frame is queued, or a
+    /// wake-up whose engine panicked.
+    Seen(CoreStopCause),
 }
 
-/// The notice of the first seat of a shared child that met the stopped host
-/// core, for its serve loop. Later notices change nothing: the child ends
-/// after the first frame that says `ends_itself` (Python
-/// `shared_child._end_after_written`).
+/// The notice of the first seat of a shared child whose core stopped (a run
+/// that met the stopped host core, or a wake-up whose engine panicked), for
+/// its serve loop. Later notices change nothing: the child ends after the
+/// first frame that says `ends_itself` (Python
+/// `shared_child._end_after_written`), or after the first engine panic.
 #[derive(Clone)]
-struct CoreStopWatch {
+pub(super) struct CoreStopWatch {
     notice: Arc<watch::Sender<CoreStopNotice>>,
 }
 
 impl CoreStopWatch {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let (notice, _first_receiver) = watch::channel(CoreStopNotice::NotSeen);
         Self {
             notice: Arc::new(notice),
@@ -787,9 +796,19 @@ impl CoreStopWatch {
         let RunAfter::EndsItself(end) = after else {
             return;
         };
+        self.note_cause(CoreStopCause::HostCore(end));
+    }
+
+    /// The engine of a wake-up on a seat panicked: the child ends. Never
+    /// blocks.
+    pub(super) fn note_engine_panic(&self, panic: WakeUpEnginePanic) {
+        self.note_cause(CoreStopCause::WakeUpEngine(panic));
+    }
+
+    fn note_cause(&self, cause: CoreStopCause) {
         let _changed = self.notice.send_if_modified(|notice| match notice {
             CoreStopNotice::NotSeen => {
-                *notice = CoreStopNotice::Seen(end);
+                *notice = CoreStopNotice::Seen(cause);
                 true
             }
             CoreStopNotice::Seen(_) => false,
@@ -801,9 +820,9 @@ impl CoreStopWatch {
     }
 }
 
-/// Wait until a seat noted the stopped host core; give the end of the first
-/// run that met it. Cancel safe.
-async fn first_core_stop(seen: &mut watch::Receiver<CoreStopNotice>) -> CoreStopEnd {
+/// Wait until a seat noted that the core stopped; give the cause that the
+/// first seat noted. Cancel safe.
+async fn first_core_stop(seen: &mut watch::Receiver<CoreStopNotice>) -> CoreStopCause {
     loop {
         if let CoreStopNotice::Seen(end) = &*seen.borrow_and_update() {
             return end.clone();
@@ -814,8 +833,8 @@ async fn first_core_stop(seen: &mut watch::Receiver<CoreStopNotice>) -> CoreStop
     }
 }
 
-/// End the serve of a shared child whose seat met the stopped host core.
-async fn end_shared_child(context: &HostContext, end: &CoreStopEnd) -> TaskServeEnd {
+/// End the serve of a shared child whose core stopped for `end`.
+async fn end_shared_child(context: &HostContext, end: &CoreStopCause) -> TaskServeEnd {
     end_after_core_stop(&context.writer, end).await;
     TaskServeEnd::CoreStopped
 }
@@ -825,7 +844,7 @@ async fn end_shared_child(context: &HostContext, end: &CoreStopEnd) -> TaskServe
 enum SharedNext {
     /// Boxed: a parent frame is much larger than a core stop end.
     Frame(Option<Box<ParentFrame>>),
-    CoreStopped(CoreStopEnd),
+    CoreStopped(CoreStopCause),
 }
 
 async fn shared_next(
@@ -974,8 +993,8 @@ pub(super) async fn serve_shared_async(
     // The seats in use are the runs that the run lease watch reads.
     let in_flight = context.held_runs.counter();
     let cancels: InFlightRuns<RunCancelSignal> = InFlightRuns::new();
-    let wake_ups = SeatWakeUpHosts::new();
     let core_stop = CoreStopWatch::new();
+    let wake_ups = SeatWakeUpHosts::new(core_stop.clone());
     let mut seen = core_stop.subscribe();
     loop {
         let next = match shared_next(frames, &mut seen).await {
@@ -1645,9 +1664,9 @@ pub(super) async fn serve_shared_thread(
     // The seats in use are the runs that the run lease watch reads.
     let in_flight = context.held_runs.counter();
     let cancels: InFlightRuns<ThreadSeatCancel> = InFlightRuns::new();
-    let wake_ups = SeatWakeUpHosts::new();
     let runtime = tokio::runtime::Handle::current();
     let core_stop = CoreStopWatch::new();
+    let wake_ups = SeatWakeUpHosts::new(core_stop.clone());
     let mut seen = core_stop.subscribe();
     loop {
         let next = match shared_next(frames, &mut seen).await {

@@ -215,8 +215,9 @@ pub enum ChildHostExit {
     ProtocolMismatch,
     /// The start hook failed, panicked or ran past its bound: exit 173.
     ChildHookFailed,
-    /// A run met the stopped host core ([`HostCoreWatch`]); its frame is
-    /// written: exit 80.
+    /// The core of the child stopped: a run met the stopped host core
+    /// ([`HostCoreWatch`]), or the workflow engine of a wake-up panicked
+    /// outside its body; the frames queued before are written: exit 80.
     CoreStopped,
     /// The resident memory of the child went above its `recycle_above`
     /// limit: exit 81. The worker recycles the child.

@@ -510,10 +510,17 @@ pub enum ReplaceReason {
     /// A run needed a child that ran no task, and the slot's child ran
     /// one: the slot retired it for a fresh child.
     FreshChild,
+    /// A draining shared child reached the `max_drain_time` of its pool:
+    /// the worker killed it with the runs that it still held.
+    DrainTimeReached,
+    /// A wake-up on the child did not stop within its cancel grace, or sent
+    /// no end within the worker's bound of its time limit: the worker
+    /// replaced the child.
+    WakeUpStuck,
 }
 
 impl ReplaceReason {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 18] = [
         Self::ChildDied,
         Self::ChannelLost,
         Self::ProtocolViolation,
@@ -530,6 +537,8 @@ impl ReplaceReason {
         Self::CoreStopped,
         Self::ClaimLost,
         Self::FreshChild,
+        Self::DrainTimeReached,
+        Self::WakeUpStuck,
     ];
 }
 
@@ -551,6 +560,8 @@ impl LabelValue for ReplaceReason {
         "core_stopped",
         "claim_lost",
         "fresh_child",
+        "drain_time_reached",
+        "wake_up_stuck",
     ])]);
 
     fn position(self) -> u32 {
@@ -571,6 +582,8 @@ impl LabelValue for ReplaceReason {
             Self::CoreStopped => 13,
             Self::ClaimLost => 14,
             Self::FreshChild => 15,
+            Self::DrainTimeReached => 16,
+            Self::WakeUpStuck => 17,
         }
     }
 }

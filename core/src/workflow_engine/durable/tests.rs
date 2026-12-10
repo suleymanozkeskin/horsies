@@ -32,7 +32,7 @@ use crate::broker::workflow_start::{
     prepare_workflow_start, start_workflow, PrepareWorkflowStartConfig, StartMode,
     StartWorkflowItemOutcome, WorkflowStartItem,
 };
-use crate::catalog::{BuiltInCode, QuarantineReason, SeatEndCode};
+use crate::catalog::{BuiltInCode, QuarantineReason, SeatEndCode, WorkflowRunState};
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::history::commands::CoverageOptions;
 use crate::core::history::enqueue::{
@@ -2112,6 +2112,100 @@ async fn each_attempt_of_a_database_step_has_its_own_transaction_and_attempt_row
         .unwrap()
         .get(0);
     assert_eq!(ending_started, None, "the run ended with no open step");
+}
+
+/// An inline step whose first attempt fails with a retry due 60 s later
+/// commits the started step and suspends the function to the retry's due
+/// time; the wake-up at that time runs the second attempt, which succeeds,
+/// and the step's end closes its open step in the wake-up's count: the
+/// return ends the run with no open step, not through an ending.
+#[tokio::test]
+async fn an_inline_step_retried_in_a_later_wake_up_closes_its_open_step() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let tries = Arc::new(AtomicUsize::new(0));
+    let mut outcomes = Vec::new();
+    for _wake_up in 0..2 {
+        let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+        let counted = Arc::clone(&tries);
+        let report = run_durable_wake_up(
+            Arc::clone(&fx.pool),
+            StatementLog::Off,
+            &begun,
+            &DurableRunOptions::default(),
+            move |ctx| {
+                Box::pin(async move {
+                    let config = InlineStepConfig {
+                        max_attempts: 2,
+                        retry_delay: Duration::from_secs(60),
+                        ..InlineStepConfig::default()
+                    };
+                    let outcome = ctx
+                        .inline_step("work.inline", b"{}".to_vec(), config, &[], move |_input| {
+                            let n = counted.fetch_add(1, Ordering::SeqCst) + 1;
+                            async move {
+                                match n {
+                                    1 => Err(InlineStepBodyError::Declared {
+                                        error_code: "FLAKY".to_owned(),
+                                        error_message: None,
+                                        error_data: None,
+                                        retryable: true,
+                                    }),
+                                    _ => Ok(b"\"done\"".to_vec()),
+                                }
+                            }
+                        })
+                        .await?;
+                    assert_eq!(outcome, DurableStepOutcome::Succeeded(b"\"done\"".to_vec()));
+                    Ok(DurableBodyResult::Completed(b"\"ok\"".to_vec()))
+                })
+            },
+        )
+        .await
+        .unwrap();
+        outcomes.push(report.outcome);
+        fx.db
+            .client()
+            .query_one(
+                "SELECT horsies_test_clock_advance(interval '61 seconds')",
+                &[],
+            )
+            .await
+            .unwrap();
+    }
+    assert!(
+        matches!(
+            outcomes[0],
+            DurableTurnOutcome::Suspend {
+                next_due_at: Some(_),
+                ..
+            }
+        ),
+        "the first wake-up suspends to the retry: {:?}",
+        outcomes[0]
+    );
+    assert!(
+        matches!(outcomes[1], DurableTurnOutcome::Completed { .. }),
+        "{:?}",
+        outcomes[1]
+    );
+    assert_eq!(tries.load(Ordering::SeqCst), 2);
+    let row = fx
+        .db
+        .client()
+        .query_one(
+            "SELECT ending_started_at, open_steps, state FROM horsies_workflow_runs WHERE id = $1",
+            &[&run],
+        )
+        .await
+        .unwrap();
+    let ending_started: Option<chrono::DateTime<chrono::Utc>> = row.get(0);
+    assert_eq!(ending_started, None, "the run ended with no open step");
+    assert_eq!(row.get::<_, i32>(1), 0);
+    assert_eq!(
+        row.get::<_, i16>(2),
+        WorkflowRunState::Completed.to_db_code()
+    );
 }
 
 /// Runs one database step `work.db` of `config` whose attempt n writes the

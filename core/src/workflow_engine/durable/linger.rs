@@ -1,21 +1,30 @@
 //! The linger of a durable wake-up: a wake-up whose body suspends at an
 //! awaited step keeps its claim and its seat, for up to its linger time,
-//! while every awaited step's entry is claimed or begun. It holds no
-//! database connection while it lingers. The end of an awaited step arms
-//! the claimed wake-up entry, which owes a notice on the entry's route; the
-//! worker routes that notice to the seat that holds the wake-up, and the
-//! seat runs the engine again in the same wake-up. A lost notice costs at
-//! most the linger time: the suspend at its end tests the inbox.
+//! while every awaited step's entry is claimed, begun, or waiting and due.
+//! It holds no database connection while it lingers. The end of an awaited
+//! step arms the claimed wake-up entry, which owes a notice on the entry's
+//! route; the worker routes that notice to the seat that holds the wake-up,
+//! and the seat runs the engine again in the same wake-up. A lost notice
+//! costs at most the linger time: the suspend at its end tests the inbox.
+//!
+//! A due waiting entry lingers because a worker with a free seat of the
+//! step's mode claims it at the doorbell of its send. The worker decides
+//! the rest: when the claim of the step's route finds no free seat in its
+//! budget, the worker sends `suspend_linger_now` to the wake-ups on the
+//! seats of that budget, so a lingering wake-up never holds the seat that
+//! its own step needs. A lost signal costs at most the linger time.
 //!
 //! At a suspend, the engine reads one statement ([`read_linger`]):
 //! - the inbox of the run holds an item: an awaited end (or a signal, or a
 //!   command) arrived; the wake-up goes on at once, as a wake-up whose last
 //!   transaction finds new inbox items does;
 //! - every open awaited step is a queued task step whose entry is claimed,
-//!   begun or stop-requested: the wake-up keeps its claim and lingers;
-//! - otherwise (an entry that waits, is parked or waits for a limit place;
-//!   an awaited step with no entry: a child, a sleep, an inline retry; a
-//!   wait with no step member): the wake-up suspends.
+//!   begun, stop-requested, or waiting and due: the wake-up keeps its claim
+//!   and lingers;
+//! - otherwise (an entry that waits for a later due time, is parked, waits
+//!   for a limit place or arrives when due; an awaited step with no entry:
+//!   a child, a sleep, an inline retry; a wait with no step member): the
+//!   wake-up suspends.
 //!
 //! The host opens the window ([`LingerWindow`]) only while the wake-up's
 //! time slice has time left and its linger time is above zero, so the
@@ -34,7 +43,7 @@ use crate::broker::claims::is_undefined_table;
 use crate::broker::core_rows::{checkout_batch, query_unnamed_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::core::lifecycle::AttemptQueueState;
-use crate::db::{CorePool, ParameterType, TypedStatement};
+use crate::db::{CorePool, ParameterType, Row, TypedStatement};
 use crate::workflow_engine::durable::{DurableStepKind, DurableStepState};
 use crate::workflow_engine::wake_up::BegunWakeUp;
 
@@ -52,8 +61,9 @@ pub enum LingerWindow {
 /// What a wake-up that keeps its claim at a suspend waits for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LingerWait {
-    /// Every awaited step's entry is claimed or begun: the seat waits for
-    /// the wake that the worker routes, up to the linger time.
+    /// Every awaited step's entry is claimed, begun, or waiting and due:
+    /// the seat waits for the wake that the worker routes, up to the linger
+    /// time.
     AwaitedInFlight,
     /// The inbox of the run holds an item: the seat runs the engine again
     /// at once.
@@ -79,7 +89,8 @@ static READ_LINGER_CHECKOUT: TypedStatement = TypedStatement::new(READ_LINGER, "
 /// The linger statement over the steps leaf `steps_leaf`. Parameters: the
 /// run, its class, the step the body suspended at, the kinds whose members
 /// are the awaited steps (the waits and stop steps), the started step
-/// state, the queued task step kind, the entry states in flight.
+/// state, the queued task step kind, the entry states in flight, the
+/// waiting entry state (in flight once due).
 fn read_linger_sql(steps_leaf: &str) -> String {
     format!(
         "WITH waiter AS ( \
@@ -92,7 +103,7 @@ fn read_linger_sql(steps_leaf: &str) -> String {
              UNION ALL \
              SELECT step_seq FROM waiter WHERE NOT (waiter.kind = ANY ($4))), \
          open_awaited AS ( \
-             SELECT s.kind, q.state AS entry_state \
+             SELECT s.kind, q.state AS entry_state, q.due_at \
              FROM awaited a \
              JOIN {steps_leaf} s ON s.workflow_run_id = $1 AND s.retention_class_id = $2 \
                                 AND s.step_seq = a.step_seq \
@@ -102,7 +113,9 @@ fn read_linger_sql(steps_leaf: &str) -> String {
                     AS has_inbox_items, \
                 (SELECT count(*) FROM open_awaited) AS open_awaited, \
                 (SELECT count(*) FROM open_awaited \
-                 WHERE kind = $6 AND entry_state = ANY ($7)) AS in_flight"
+                 WHERE kind = $6 \
+                   AND (entry_state = ANY ($7) \
+                        OR (entry_state = $8 AND due_at <= horsies_now()))) AS in_flight"
     )
 }
 
@@ -114,12 +127,18 @@ const MEMBER_KINDS: [DurableStepKind; 3] = [
 ];
 
 /// The entry states of an awaited step whose end may arrive while the
-/// wake-up lingers.
+/// wake-up lingers. A waiting entry is in flight too once it is due
+/// ([`DUE_WAITING_STATE`]): a worker with a free seat of its mode claims it
+/// at the doorbell of its send.
 const IN_FLIGHT_STATES: [AttemptQueueState; 3] = [
     AttemptQueueState::Claimed,
     AttemptQueueState::Begun,
     AttemptQueueState::StopRequested,
 ];
+
+/// The entry state of an awaited step that is in flight once its due time
+/// passed.
+const DUE_WAITING_STATE: AttemptQueueState = AttemptQueueState::Waiting;
 
 /// Reads, after the body of `begun` suspended at step `awaited_step_seq`,
 /// whether the wake-up keeps its claim. One statement on one pooled
@@ -143,6 +162,7 @@ pub(super) async fn read_linger(
         .collect();
     let started = DurableStepState::Started.to_db_code();
     let queued_task = DurableStepKind::QueuedTask.to_db_code();
+    let due_waiting = DUE_WAITING_STATE.to_db_code();
     let rows = match query_unnamed_on(
         &mut conn,
         log,
@@ -156,6 +176,7 @@ pub(super) async fn read_linger(
             ParameterType::Int2,
             ParameterType::Int2,
             ParameterType::Int2Array,
+            ParameterType::Int2,
         ],
         &[
             &begun.workflow_run_id,
@@ -165,6 +186,7 @@ pub(super) async fn read_linger(
             &started,
             &queued_task,
             &in_flight_states,
+            &due_waiting,
         ],
         deadline,
     )
@@ -180,6 +202,14 @@ pub(super) async fn read_linger(
             begun.workflow_run_id
         )));
     };
+    reading_of_row(row)
+}
+
+/// The linger reading of the one row of the linger statement.
+///
+/// Errors: [`BrokerError::HistoryReadContract`] for a column that is not
+/// readable.
+fn reading_of_row(row: &Row) -> Result<LingerReading, BrokerError> {
     let read = |column: &'static str| -> Result<i64, BrokerError> {
         row.try_get(column).map_err(|cause| {
             BrokerError::HistoryReadContract(format!(

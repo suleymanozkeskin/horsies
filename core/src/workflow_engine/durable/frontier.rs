@@ -1017,6 +1017,17 @@ pub struct DurableContext {
     root_origin: WorkflowRunOrigin,
 }
 
+/// Where the step of an inline or database step call was when the call
+/// came.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StepAtCall {
+    /// The step was started in an earlier wake-up and has a retry (or a
+    /// recovered attempt) to run: the run row counts it open.
+    OpenBefore,
+    /// The call makes the step.
+    New,
+}
+
 impl DurableContext {
     /// Decoded plain input bytes for the active segment (initial run input for
     /// segment 1, or carried state passed to `new_segment` for segment `>= 2`).
@@ -1554,6 +1565,17 @@ impl DurableContext {
                 let _ = roll_back(tx, deadline).await;
                 Err(err)
             }
+        }
+    }
+
+    /// Closes, in the run's count of open steps, the step of a call that
+    /// ended it: a step that was open before the call (a retry of an
+    /// earlier wake-up) was counted in the run row that the wake-up read; a
+    /// step that the call made and ended was never counted.
+    fn close_open_step(&mut self, step: StepAtCall) {
+        match step {
+            StepAtCall::OpenBefore => self.open_steps -= 1,
+            StepAtCall::New => {}
         }
     }
 
@@ -3371,24 +3393,24 @@ impl DurableContext {
             task_name: task_name.to_owned(),
             input_digest,
         };
-        let step_seq = match self.advance_cursor(&op).await? {
-            ReplayDecision::Replayed(row) => {
-                if row.state.is_ended() {
-                    let decoded = self
-                        .cursor
-                        .decode_outcome(
-                            row.step_seq,
-                            self.codec.as_ref(),
-                            self.root_workflow_run_id,
-                            CodecRole::Output,
-                        )
-                        .map_err(|m| DurableBodyError::Quarantine(m.detail))?;
-                    return Ok(decoded.unwrap_or(DurableStepOutcome::Cancelled));
-                }
-                // Step is still in state 3 (e.g. recovered for retry): execute next attempt!
-                row.step_seq
+        let (step_seq, open_before_this_call) = match self.advance_cursor(&op).await? {
+            ReplayDecision::Replayed(row) if row.state.is_ended() => {
+                let decoded = self
+                    .cursor
+                    .decode_outcome(
+                        row.step_seq,
+                        self.codec.as_ref(),
+                        self.root_workflow_run_id,
+                        CodecRole::Output,
+                    )
+                    .map_err(|m| DurableBodyError::Quarantine(m.detail))?;
+                return Ok(decoded.unwrap_or(DurableStepOutcome::Cancelled));
             }
-            ReplayDecision::NewStep { step_seq } => step_seq,
+            // A started step has a retry due (or a lost attempt that a
+            // later wake-up recovered): its next attempt runs now, and its
+            // end closes one of the run's open steps.
+            ReplayDecision::Replayed(row) => (row.step_seq, StepAtCall::OpenBefore),
+            ReplayDecision::NewStep { step_seq } => (step_seq, StepAtCall::New),
         };
 
         let end_hooks = self
@@ -3432,6 +3454,7 @@ impl DurableContext {
                 ended_at,
                 ended_rank,
             } => {
+                self.close_open_step(open_before_this_call);
                 self.next_ended_rank = ended_rank + 1;
                 let step_row = RecordedStepRow {
                     step_seq,
@@ -3474,6 +3497,7 @@ impl DurableContext {
                 ended_rank,
                 ..
             } => {
+                self.close_open_step(open_before_this_call);
                 self.failed_steps += 1;
                 self.next_ended_rank = ended_rank + 1;
                 let step_row = RecordedStepRow {
@@ -3519,6 +3543,7 @@ impl DurableContext {
                 retry_scheduled,
             } => {
                 if !retry_scheduled {
+                    self.close_open_step(open_before_this_call);
                     self.failed_steps += 1;
                     if let Some(rank) = ended_rank {
                         self.next_ended_rank = rank + 1;
@@ -3620,8 +3645,8 @@ impl DurableContext {
             }
             // A started step has a retry due: its next attempt runs when due,
             // and its end closes one of the run's open steps.
-            ReplayDecision::Replayed(row) => (row.step_seq, true),
-            ReplayDecision::NewStep { step_seq } => (step_seq, false),
+            ReplayDecision::Replayed(row) => (row.step_seq, StepAtCall::OpenBefore),
+            ReplayDecision::NewStep { step_seq } => (step_seq, StepAtCall::New),
         };
 
         let end_hooks = self
@@ -3665,9 +3690,7 @@ impl DurableContext {
                 ended_rank,
                 ..
             } => {
-                if open_before_this_call {
-                    self.open_steps -= 1;
-                }
+                self.close_open_step(open_before_this_call);
                 self.next_ended_rank = ended_rank + 1;
                 let step_row = RecordedStepRow {
                     step_seq,
@@ -3710,9 +3733,7 @@ impl DurableContext {
                 ended_rank,
                 ..
             } => {
-                if open_before_this_call {
-                    self.open_steps -= 1;
-                }
+                self.close_open_step(open_before_this_call);
                 self.failed_steps += 1;
                 self.next_ended_rank = ended_rank + 1;
                 let step_row = RecordedStepRow {

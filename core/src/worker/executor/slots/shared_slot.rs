@@ -407,9 +407,8 @@ fn leave_at_close(reason: CloseReason) -> ChildLeave {
         CloseReason::LoopBlocked => ChildLeave::For(ReplaceReason::LoopBlocked),
         CloseReason::LeftoverWork => ChildLeave::For(ReplaceReason::LeftoverWork),
         CloseReason::ClaimLost { .. } => ChildLeave::For(ReplaceReason::ClaimLost),
-        CloseReason::AtDeadline { .. } | CloseReason::WakeUpStuck { .. } => {
-            ChildLeave::For(ReplaceReason::AtDeadline)
-        }
+        CloseReason::AtDeadline { .. } => ChildLeave::For(ReplaceReason::AtDeadline),
+        CloseReason::WakeUpStuck { .. } => ChildLeave::For(ReplaceReason::WakeUpStuck),
     }
 }
 
@@ -418,9 +417,10 @@ fn leave_at_close(reason: CloseReason) -> ChildLeave {
 fn reason_of_shared_loss(kill: KillSent, lost: &ChildLost) -> ReplaceReason {
     match kill {
         KillSent::Sent(KillReason::BlockedLoop) => ReplaceReason::LoopBlocked,
-        KillSent::Sent(
-            KillReason::Backstop { .. } | KillReason::PastDeadlines | KillReason::MaxDrainTime,
-        ) => ReplaceReason::AtDeadline,
+        KillSent::Sent(KillReason::Backstop { .. } | KillReason::PastDeadlines) => {
+            ReplaceReason::AtDeadline
+        }
+        KillSent::Sent(KillReason::MaxDrainTime) => ReplaceReason::DrainTimeReached,
         KillSent::Sent(KillReason::SlotDefect) => ReplaceReason::SlotDefect,
         KillSent::Sent(
             KillReason::DrainDeadline | KillReason::RegistryClosed | KillReason::SendFailed,
@@ -1794,6 +1794,12 @@ mod replace_reason_tests {
                 CloseReason::ClaimLost { run: run() },
                 ChildLeave::For(ReplaceReason::ClaimLost),
             ),
+            (
+                CloseReason::WakeUpStuck {
+                    workflow_run_id: uuid::Uuid::from_u128(9),
+                },
+                ChildLeave::For(ReplaceReason::WakeUpStuck),
+            ),
         ];
         for (reason, leave) in cases {
             assert_eq!(leave_at_close(reason), leave, "{reason:?}");
@@ -1810,6 +1816,7 @@ mod replace_reason_tests {
                 ReplaceReason::AtDeadline,
             ),
             (KillReason::PastDeadlines, ReplaceReason::AtDeadline),
+            (KillReason::MaxDrainTime, ReplaceReason::DrainTimeReached),
             (KillReason::SlotDefect, ReplaceReason::SlotDefect),
             (KillReason::DrainDeadline, ReplaceReason::KilledByParent),
             (KillReason::RegistryClosed, ReplaceReason::KilledByParent),

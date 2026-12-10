@@ -407,11 +407,7 @@ async fn end_of(
                 "the child sent no end of the wake-up within its time limit, its cancel grace and \
                  the report margin; the child is killed and the wake-up is stuck"
             );
-            kill_stuck(channel, answer).await;
-            AfterRun::ChildGone {
-                finished: TasksFinished::NoTask,
-                reason: ReplaceReason::AtDeadline,
-            }
+            kill_stuck(channel, answer).await
         }
         WakeUpWait::DrainDeadline => {
             let lost = lost_after_kill(channel).await;
@@ -510,11 +506,7 @@ async fn stuck_by_child(
         phase = stuck.phase.as_str(),
         "the wake-up did not stop within its cancel grace; its child is killed"
     );
-    kill_stuck(channel, answer).await;
-    AfterRun::ChildGone {
-        finished: TasksFinished::NoTask,
-        reason: ReplaceReason::KilledByParent,
-    }
+    kill_stuck(channel, answer).await
 }
 
 /// The child sent `frame` out of turn while it ran the wake-up `key`: a
@@ -551,13 +543,18 @@ fn is_of(key: WakeUpFenceKey, workflow_run_id: Uuid, claim_generation: i64) -> b
 }
 
 /// Kills the child of a stuck wake-up and answers the wake-up as the stuck
-/// occupant of the exit, a certain culprit.
-async fn kill_stuck(channel: &mut ChildChannel, answer: &mut WakeUpSeatAnswer) {
+/// occupant of the exit, a certain culprit. The child is replaced for the
+/// stuck wake-up ([`ReplaceReason::WakeUpStuck`]).
+async fn kill_stuck(channel: &mut ChildChannel, answer: &mut WakeUpSeatAnswer) -> AfterRun {
     let lost = lost_after_kill(channel).await;
     let trigger = ChildExitTrigger::DrainingKill {
         exit_facts: exit_facts_of(&lost),
     };
     answer.lost_at(channel, &lost, trigger, OccupantAtExit::Stuck);
+    AfterRun::ChildGone {
+        finished: TasksFinished::NoTask,
+        reason: ReplaceReason::WakeUpStuck,
+    }
 }
 
 /// Kills the child of a slot that hit a defect, waits for its exit, and

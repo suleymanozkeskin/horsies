@@ -1,5 +1,9 @@
 //! The resend rule of every attempt end write: one rule for both end paths
-//! (the slots' `OutcomeWriter` and the `WorkerCoordinator`).
+//! (the slots' `OutcomeWriter` and the `WorkerCoordinator`), and for the
+//! wake-up ends that the worker writes ([`write_held_wake_up_end`]: the
+//! end of a wake-up whose child exited, an end that the child could not
+//! commit, the begin of a wake-up kept for its fresh confirmation, the
+//! release of a wake-up that no child took).
 //!
 //! - The end is held in the worker's held end store ([`HeldEnds::hold`])
 //!   before its first send and until its write ends. An end that does not
@@ -28,6 +32,15 @@
 //!
 //! The sends are bounded by time: every send carries the self-stop instant
 //! of the end, and the batcher answers a send at or past it with no send.
+//!
+//! A wake-up end is one statement of its own, sent on the main pool with the
+//! pool's statement deadline, not through the end batcher. It is held in the
+//! same store ([`EndSubject::WakeUp`], [`WAKE_UP_END_HELD_BYTES`]) and sent
+//! again by the same waits: a send whose error may clear is sent again; an
+//! error that no resend can clear ends the sends; an end held for `T_self`
+//! asks the worker to stop by the liveness rule. Each wake-up statement is
+//! fenced by the claim generation of its entry, so a send after one that
+//! committed with a lost reply finds the entry moved and writes nothing.
 #![deny(
     clippy::too_many_lines,
     clippy::too_many_arguments,
@@ -37,16 +50,20 @@
     clippy::unused_result_ok
 )]
 
+use std::future::Future;
 use std::time::Duration;
 
 use tokio::time::Instant;
+use uuid::Uuid;
 
+use crate::broker::error::BrokerError;
 use crate::broker::terminalization::{EndTaskRunItem, EndTaskRunItemOutcome};
+use crate::core::config::ByteSize;
 use crate::events::SpanEndState;
 use crate::worker::finalize_batch::{
     EndBatchWriteError, EndBatchWriter, FinalizeBatcher, RowBatching, RowNotWritten, SubmitOutcome,
 };
-use crate::worker::held_ends::{held_bytes_of, HeldEnd, HeldEnds, HoldTimeLeft};
+use crate::worker::held_ends::{held_bytes_of, EndSubject, HeldEnd, HeldEnds, HoldTimeLeft};
 use crate::worker::liveness::EndPathStop;
 use crate::worker::reconnect_flush::{reconnect_jitter, LastRegain};
 
@@ -163,10 +180,10 @@ pub async fn write_held_end<W: EndBatchWriter>(
     ends: &HeldEnds,
     item: EndTaskRunItem,
 ) -> HeldEndWrite {
-    let task_run_id = item.task_run_id;
-    let held = match ends.hold(task_run_id, held_bytes_of(&item)) {
+    let subject = EndSubject::TaskRun(item.task_run_id);
+    let held = match ends.hold(subject, held_bytes_of(&item)) {
         Ok(held) => held,
-        Err(at_bound) => return HeldEndWrite::StoreAtBound(at_bound.stop_of(task_run_id)),
+        Err(at_bound) => return HeldEndWrite::StoreAtBound(at_bound.stop_of(subject)),
     };
     send_held(batcher, &held, item).await
 }
@@ -239,22 +256,101 @@ fn reached_self_stop(held: &HeldEnd, so_far: SendsSoFar) -> HeldEndWrite {
 /// cause. Later ones are logged at debug: one held end makes one warning per
 /// outage.
 fn note_resend(held: &HeldEnd, so_far: SendsSoFar, cause: &ResendCause) {
-    let sends = so_far.sends;
-    match so_far.may_clear {
+    note_failed_send(held, so_far.may_clear, so_far.sends, cause);
+}
+
+/// Log a failed send of `held`, the `may_clear`-th that may clear, with its
+/// subject and cause: the first as a warning, the later ones at debug.
+fn note_failed_send(held: &HeldEnd, may_clear: u32, sends: u32, cause: &dyn std::fmt::Display) {
+    let subject = held.subject();
+    match may_clear {
         1 => tracing::warn!(
-            task_run_id = %held.task_run_id(),
+            subject = %subject,
             cause = %cause,
-            "the end write of task run {} failed ({cause}); the end is held and sent again \
-             until a send applies or it was held for self_stop_after",
-            held.task_run_id(),
+            "the end write of {subject} failed ({cause}); the end is held and sent again until \
+             a send applies or it was held for self_stop_after",
         ),
         _ => tracing::debug!(
-            task_run_id = %held.task_run_id(),
+            subject = %subject,
             sends,
             cause = %cause,
-            "the end write of task run {} failed again ({cause})",
-            held.task_run_id(),
+            "the end write of {subject} failed again ({cause})",
         ),
+    }
+}
+
+/// The bytes that a wake-up end charges in the held end store: its write
+/// holds ids, counts and exit facts, and no stored value, so one fixed
+/// charge covers it.
+pub const WAKE_UP_END_HELD_BYTES: ByteSize = ByteSize::from_bytes(512);
+
+/// What the sends of one held wake-up end came to.
+#[derive(Debug)]
+pub enum HeldWakeUpEndWrite<T> {
+    /// A send gave its answer (applied, or the fence found the entry moved).
+    Written(T),
+    /// A send failed with an error that no resend can clear. `sends`
+    /// counts every send of the end.
+    Refused { error: BrokerError, sends: u32 },
+    /// The end was held for `T_self` and no send applied: the worker stops
+    /// by the liveness rule for `stop`, and the reaper recovers the entry.
+    ReachedSelfStop { stop: EndPathStop, sends: u32 },
+    /// The end did not fit the held end store: nothing was sent, and the
+    /// worker stops by the liveness rule for this cause.
+    StoreAtBound(EndPathStop),
+}
+
+/// Hold the end of the wake-up of `workflow_run_id` in `ends` and send it
+/// with `send` (one call of its statement) by the resend rule (module doc)
+/// until a send gives an answer, a send fails with an error that no resend
+/// can clear, or the end is held for `T_self`.
+///
+/// Effects: the end is held in `ends` while the sends run; at
+/// [`HeldWakeUpEndWrite::ReachedSelfStop`] and
+/// [`HeldWakeUpEndWrite::StoreAtBound`] the worker was asked to stop by the
+/// liveness rule. Writes only through `send`; does not log the final
+/// outcome (the caller does, with its subject).
+pub async fn write_held_wake_up_end<T, F, Fut>(
+    ends: &HeldEnds,
+    workflow_run_id: Uuid,
+    mut send: F,
+) -> HeldWakeUpEndWrite<T>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<T, BrokerError>>,
+{
+    let subject = EndSubject::WakeUp(workflow_run_id);
+    let held = match ends.hold(subject, WAKE_UP_END_HELD_BYTES) {
+        Ok(held) => held,
+        Err(at_bound) => return HeldWakeUpEndWrite::StoreAtBound(at_bound.stop_of(subject)),
+    };
+    let mut sends: u32 = 0;
+    let mut since_regain = FailedSinceRegain::start(held.regains().last());
+    loop {
+        match held.time_left(Instant::now()) {
+            HoldTimeLeft::Left(_) => {}
+            HoldTimeLeft::ReachedSelfStop => {
+                return HeldWakeUpEndWrite::ReachedSelfStop {
+                    stop: held.stop_past_self_stop(),
+                    sends,
+                }
+            }
+        }
+        sends = sends.saturating_add(1);
+        match send().await {
+            Ok(answer) => return HeldWakeUpEndWrite::Written(answer),
+            Err(error) if error.is_retryable() => note_failed_send(&held, sends, sends, &error),
+            Err(error) => return HeldWakeUpEndWrite::Refused { error, sends },
+        }
+        since_regain = match wait_before_resend(&held, since_regain).await {
+            ResendWait::SendNow(since) => since,
+            ResendWait::ReachedSelfStop => {
+                return HeldWakeUpEndWrite::ReachedSelfStop {
+                    stop: held.stop_past_self_stop(),
+                    sends,
+                }
+            }
+        };
     }
 }
 

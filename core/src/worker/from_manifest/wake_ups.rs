@@ -57,7 +57,8 @@ pub struct UnhostedWakeUps {
     /// The release found the entry or its run no longer held by this claim
     /// (lost claim, entry or run absent, run ended): nothing was owed.
     pub not_held: usize,
-    /// The release statement failed; the reaper releases the entry once a
+    /// The release statement was refused for good, or held for `T_self`;
+    /// the reaper releases the entry once a
     /// peer declares this worker dead.
     pub left_to_the_reaper: usize,
 }
@@ -329,9 +330,11 @@ async fn release_unhosted(
     }
 }
 
-/// Logs a wake-up end that the worker could not write.
+/// Logs a wake-up end that the worker could not write: its sends were
+/// refused for good, or the worker stops by the liveness rule (the end was
+/// held for `T_self`, or did not fit the held end store).
 fn log_left_to_the_reaper(run: Uuid, error: &WorkerCoordinatorError) {
-    tracing::warn!(
+    tracing::error!(
         workflow_run_id = %run,
         %error,
         "the end of the wake-up of workflow run {run} was not written ({error}); the reaper \

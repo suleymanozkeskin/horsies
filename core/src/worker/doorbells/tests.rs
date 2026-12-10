@@ -1,8 +1,9 @@
 //! The claim wakes of a worker: the doorbell channel of a route fits the
 //! channel limit; on a real listener (PostgreSQL 18.2), a burst of notices
 //! on several doorbells and the queue pause notice wakes once and a wake
-//! takes at most its bound of the pending ones; a listener that stopped
-//! wakes once as stopped, and then never again.
+//! takes at most its bound of the pending ones, noting the budget of each
+//! task route that rang; a listener that stopped wakes once as stopped,
+//! and then never again.
 
 #![deny(
     clippy::too_many_lines,
@@ -13,7 +14,7 @@
     clippy::unused_result_ok
 )]
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::time::Duration;
 
@@ -76,12 +77,23 @@ async fn notify_then_mark(database: &TestDatabase, channels: &[&str], marker: &W
     );
 }
 
+/// The routes of the burst test: two task routes, one of each of two
+/// budgets, and a wake-up route.
+fn burst_routes() -> BTreeMap<i32, RingDemand> {
+    [
+        (3, RingDemand::AttemptOf(ExecutionClass::Isolated)),
+        (5, RingDemand::AttemptOf(ExecutionClass::SharedAsync)),
+        (8, RingDemand::NoAttempt),
+    ]
+    .into_iter()
+    .collect()
+}
+
 #[tokio::test]
 async fn a_burst_on_several_doorbells_wakes_once_and_a_wake_takes_at_most_its_bound() {
     let database = TestDatabase::create_empty().await;
     let listener = listener_on(&database);
-    let routes: BTreeSet<i32> = [3, 5, 8].into_iter().collect();
-    let wakes = ClaimWakes::subscribe(&listener, &routes)
+    let wakes = ClaimWakes::subscribe(&listener, &burst_routes())
         .await
         .expect("subscribe the claim wakes");
     let marker = listener
@@ -96,17 +108,33 @@ async fn a_burst_on_several_doorbells_wakes_once_and_a_wake_takes_at_most_its_bo
         QUEUE_PAUSE_NOTICE_CHANNEL,
     ];
     notify_then_mark(&database, &channels, &marker).await;
+    let first = tokio::time::timeout(NOTICE_WAIT, wakes.next())
+        .await
+        .expect("a wake comes");
+    assert!(matches!(first, ClaimWake::Rang(_)), "{first:?}");
+    let mut rung = RungBudgets::default();
+    note_wake(&mut rung, first);
     assert_eq!(
-        tokio::time::timeout(NOTICE_WAIT, wakes.next()).await,
-        Ok(ClaimWake::Rang)
+        wakes.take_pending(bound(1), &mut rung),
+        1,
+        "the bound holds"
     );
-    assert_eq!(wakes.take_pending(bound(1)), 1, "the bound holds");
     assert_eq!(
-        wakes.take_pending(bound(10)),
+        wakes.take_pending(bound(10), &mut rung),
         2,
         "each channel held one pending signal for its two notices"
     );
-    assert_eq!(wakes.take_pending(bound(10)), 0, "nothing is left");
+    assert_eq!(
+        wakes.take_pending(bound(10), &mut rung),
+        0,
+        "nothing is left"
+    );
+    assert!(rung.rang(ExecutionClass::Isolated));
+    assert!(rung.rang(ExecutionClass::SharedAsync));
+    assert!(
+        !rung.rang(ExecutionClass::SharedThread),
+        "a wake-up route and the pause notice note no budget"
+    );
 
     drop((wakes, marker, listener));
     database.drop().await;
@@ -116,7 +144,7 @@ async fn a_burst_on_several_doorbells_wakes_once_and_a_wake_takes_at_most_its_bo
 async fn a_stopped_listener_wakes_once_as_stopped_and_then_never_again() {
     let database = TestDatabase::create_empty().await;
     let listener = listener_on(&database);
-    let routes: BTreeSet<i32> = [1].into_iter().collect();
+    let routes: BTreeMap<i32, RingDemand> = [(1, RingDemand::NoAttempt)].into_iter().collect();
     let mut wakes = ClaimWakes::subscribe(&listener, &routes)
         .await
         .expect("subscribe the claim wakes");
@@ -133,7 +161,10 @@ async fn a_stopped_listener_wakes_once_as_stopped_and_then_never_again() {
             .is_err(),
         "a stopped listener never wakes the claim loop again"
     );
-    assert_eq!(wakes.take_pending(bound(10)), 0);
+    assert_eq!(
+        wakes.take_pending(bound(10), &mut RungBudgets::default()),
+        0
+    );
 
     database.drop().await;
 }

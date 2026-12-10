@@ -685,13 +685,13 @@ async fn an_end_path_stop_request_stops_the_worker_by_the_liveness_rule_with_exi
     );
     let _first = ends
         .hold(
-            uuid::Uuid::new_v4(),
+            EndSubject::TaskRun(uuid::Uuid::new_v4()),
             crate::core::config::ByteSize::from_bytes(8),
         )
         .expect("the first end fits");
-    let task_run_id = uuid::Uuid::new_v4();
+    let subject = EndSubject::TaskRun(uuid::Uuid::new_v4());
     let refused = ends
-        .hold(task_run_id, crate::core::config::ByteSize::from_bytes(8))
+        .hold(subject, crate::core::config::ByteSize::from_bytes(8))
         .expect_err("the second end passes the count bound");
 
     let trigger = tokio::task::spawn_blocking(move || {
@@ -705,7 +705,7 @@ async fn an_end_path_stop_request_stops_the_worker_by_the_liveness_rule_with_exi
     assert_eq!(trigger.exit_code, SELF_STOPPED_BY_LIVENESS_EXIT_CODE);
     assert_eq!(
         trigger.reason,
-        SelfStopReason::EndPath(refused.stop_of(task_run_id))
+        SelfStopReason::EndPath(refused.stop_of(subject))
     );
     assert_eq!(
         trigger.child_kill_outcome,

@@ -15,6 +15,13 @@
 //!   [`CLAIM_POLL_INTERVAL`], the safety poll of a lost notice. After a claim
 //!   wake it takes at most [`DOORBELLS_TAKEN_PER_WAKE`] more pending wakes,
 //!   which the next claim turn answers too.
+//! - Linger preemption: after the claims, each budget whose pool holds
+//!   attempts past its free seats, and each budget with no free seat whose
+//!   task route doorbell rang since the last claim step (an attempt of the
+//!   budget waits and its claim finds no seat), asks its wake-ups to
+//!   suspend at once if they linger ([`LiveWakeUps::preempt_lingering_of`]):
+//!   a lingering wake-up never holds the seat that its own step needs. A
+//!   lost doorbell costs at most the linger time.
 //! - The recovery turn, every `check_interval_ms`: the reaper pass of the
 //!   coordinator, with its expiry, deadline, arrival, grow, idle key and
 //!   change-waiter passes and the relay of the held commands of the horsies
@@ -59,7 +66,7 @@ use super::WorkerStopped;
 use crate::worker::cancel_router::LiveWakeUps;
 use crate::worker::children::{attempt_end, WorkerChildren};
 use crate::worker::config::{CLAIM_POLL_INTERVAL, DOORBELLS_TAKEN_PER_WAKE};
-use crate::worker::doorbells::{ClaimWake, ClaimWakes};
+use crate::worker::doorbells::{note_wake, ClaimWake, ClaimWakes, RungBudgets};
 use crate::worker::executor::slots::route::ClaimPlan;
 use crate::worker::executor::slots::{
     watched_placement, AttemptEnd, ChildOfRun, ClaimedTask, ExecutionClass, FreeCapacity,
@@ -170,10 +177,11 @@ pub(super) async fn serve_until_stopped(
 
 /// Claims wake-ups and attempts until `stop` is cancelled.
 async fn claim_loop(serving: &Serving<'_>, wakes: &mut ClaimWakes, stop: &CancellationToken) {
+    let mut rung = RungBudgets::default();
     while !stop.is_cancelled() {
-        match claim_once(serving, stop).await {
+        match claim_once(serving, &std::mem::take(&mut rung), stop).await {
             ClaimStep::ClaimAgain => {}
-            ClaimStep::WaitForWork => wait_for_work(serving, wakes, stop).await,
+            ClaimStep::WaitForWork => rung = wait_for_work(serving, wakes, stop).await,
         }
     }
 }
@@ -188,9 +196,14 @@ enum ClaimStep {
 
 /// One step of the claim loop: the claim gate, the free capacity, the
 /// wake-up claims of each budget, then one task claim turn of at most the
-/// free seats that no waiting wake-up holds, and the dispatch of each
-/// attempt.
-async fn claim_once(serving: &Serving<'_>, stop: &CancellationToken) -> ClaimStep {
+/// free seats that no waiting wake-up holds, the dispatch of each attempt,
+/// and the linger preemption of the budgets that need a seat (`rung`: the
+/// budgets whose task route doorbells rang before this step).
+async fn claim_once(
+    serving: &Serving<'_>,
+    rung: &RungBudgets,
+    stop: &CancellationToken,
+) -> ClaimStep {
     match serving.coordinator.claim_gate() {
         ClaimGate::Open => {}
         ClaimGate::LivenessClosed
@@ -209,20 +222,71 @@ async fn claim_once(serving: &Serving<'_>, stop: &CancellationToken) -> ClaimSte
             }
         },
     };
-    preempt_lingering_wake_ups(serving);
+    preempt_lingering_wake_ups(serving, free, rung);
     match (begun, dispatched) {
         (0, 0) => ClaimStep::WaitForWork,
         _ => ClaimStep::ClaimAgain,
     }
 }
 
-/// For each budget whose pool holds attempts that wait for a seat, asks the
-/// wake-ups of that budget to suspend at once if they linger: a lingering
-/// wake-up must not keep a seat that an attempt of its budget needs.
-fn preempt_lingering_wake_ups(serving: &Serving<'_>) {
+/// Asks the wake-ups of each budget that needs a seat to suspend at once if
+/// they linger: a lingering wake-up must not keep a seat that an attempt of
+/// its budget needs. A budget needs a seat when its pool holds attempts
+/// past its free seats, or when it had no free seat (`free`, read before
+/// the claims of this step) and a doorbell of one of its task routes rang
+/// (`rung`): the claim of that route found no seat.
+fn preempt_lingering_wake_ups(serving: &Serving<'_>, free: FreeCapacity, rung: &RungBudgets) {
     for budget in serving.claim_plan.budgets() {
-        if serving.children.waiting_past_free_of(budget) > 0 {
-            let _signalled: usize = serving.live_wake_ups.preempt_lingering_of(budget);
+        let demand = SeatDemand {
+            waiting_past_free: serving.children.waiting_past_free_of(budget),
+            open_seats: open_seats(free, budget),
+            doorbell: match rung.rang(budget) {
+                true => Doorbell::Rang,
+                false => Doorbell::Quiet,
+            },
+        };
+        match demand.needs_a_seat() {
+            NeedsASeat::Yes => {
+                let _signalled: usize = serving.live_wake_ups.preempt_lingering_of(budget);
+            }
+            NeedsASeat::No => {}
+        }
+    }
+}
+
+/// Whether a doorbell of a task route of a budget rang before a claim step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Doorbell {
+    Rang,
+    Quiet,
+}
+
+/// Whether the attempts of a budget need a seat that a lingering wake-up
+/// holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum NeedsASeat {
+    Yes,
+    No,
+}
+
+/// The seat demand of one budget at a claim step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct SeatDemand {
+    /// The attempts that wait in the pool past its free seats.
+    pub(super) waiting_past_free: u32,
+    /// The free seats before the claims of the step.
+    pub(super) open_seats: usize,
+    pub(super) doorbell: Doorbell,
+}
+
+impl SeatDemand {
+    /// The budget needs a seat when attempts wait in its pool past its
+    /// free seats, or when it had no free seat and a doorbell of one of its
+    /// task routes rang. Pure.
+    pub(super) const fn needs_a_seat(self) -> NeedsASeat {
+        match (self.waiting_past_free, self.open_seats, self.doorbell) {
+            (1.., _, _) | (0, 0, Doorbell::Rang) => NeedsASeat::Yes,
+            (0, 1.., _) | (0, 0, Doorbell::Quiet) => NeedsASeat::No,
         }
     }
 }
@@ -458,8 +522,13 @@ enum WorkWake {
 /// [`CLAIM_POLL_INTERVAL`] or `stop`. After a doorbell or a reconnect it
 /// takes at most [`DOORBELLS_TAKEN_PER_WAKE`] more pending wakes, which the
 /// next claim turn answers too. A listener that stopped is logged once; the
-/// loop then claims at the safety poll alone.
-async fn wait_for_work(serving: &Serving<'_>, wakes: &mut ClaimWakes, stop: &CancellationToken) {
+/// loop then claims at the safety poll alone. Gives the budgets whose task
+/// route doorbells rang.
+async fn wait_for_work(
+    serving: &Serving<'_>,
+    wakes: &mut ClaimWakes,
+    stop: &CancellationToken,
+) -> RungBudgets {
     let woke = tokio::select! {
         () = stop.cancelled() => WorkWake::Other,
         () = serving.freed.notified() => WorkWake::Other,
@@ -467,10 +536,12 @@ async fn wait_for_work(serving: &Serving<'_>, wakes: &mut ClaimWakes, stop: &Can
         () = tokio::time::sleep(CLAIM_POLL_INTERVAL) => WorkWake::Other,
         wake = wakes.next() => WorkWake::Claim(wake),
     };
+    let mut rung = RungBudgets::default();
     match woke {
         WorkWake::Other => {}
-        WorkWake::Claim(ClaimWake::Rang | ClaimWake::Reconnected) => {
-            let _taken: usize = wakes.take_pending(DOORBELLS_TAKEN_PER_WAKE);
+        WorkWake::Claim(wake @ (ClaimWake::Rang(_) | ClaimWake::Reconnected)) => {
+            note_wake(&mut rung, wake);
+            let _taken: usize = wakes.take_pending(DOORBELLS_TAKEN_PER_WAKE, &mut rung);
         }
         WorkWake::Claim(ClaimWake::ListenerStopped) => {
             tracing::error!(
@@ -480,6 +551,7 @@ async fn wait_for_work(serving: &Serving<'_>, wakes: &mut ClaimWakes, stop: &Can
             wakes.note_listener_stopped();
         }
     }
+    rung
 }
 
 /// Runs one recovery turn every `every` until `stop` is cancelled.

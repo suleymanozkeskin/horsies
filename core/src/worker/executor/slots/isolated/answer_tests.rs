@@ -110,11 +110,14 @@ fn a_loss_after_the_return_keeps_what_the_body_returned() {
     }
 }
 
-/// After the slot sent the cancel, a defect or a loss before the body
-/// returned ends the task as killed after the cancel; a return that came
-/// first keeps what the body returned.
+/// After the slot sent the cancel of a stop request, a defect or a loss
+/// before the body returned ends the task as the stop-requested occupant of
+/// the exit of its child, with the trigger of the loss (the end of its row
+/// then cancels it with the code of the loss, never with seat end 20); a
+/// return that came first keeps what the body returned.
 #[test]
-fn a_loss_after_the_cancel_is_a_cancelled_end_unless_the_body_returned_first() {
+fn a_loss_after_the_cancel_is_the_stop_requested_occupant_of_the_exit_unless_the_body_returned_first(
+) {
     let killed = lost(
         LossCause::SlotDefect,
         ChildExit::Reaped(ReapedExit::KilledBySignal(9)),
@@ -124,7 +127,15 @@ fn a_loss_after_the_cancel_is_a_cancelled_end_unless_the_body_returned_first() {
     let (_answer, end) = cancelled
         .open_at_loss(&killed)
         .expect("the answer is still open");
-    assert_eq!(end, AttemptEnd::Cancelled(CancelledEnd::ChildKilled));
+    let AttemptEnd::LostWithChild(share) = end else {
+        panic!("a stopped run of a lost child is an occupant of its exit: {end:?}");
+    };
+    let exit = share.exit();
+    assert!(exit.occupants[0].is_stop_requested);
+    assert!(matches!(
+        exit.trigger,
+        crate::worker::probation::ChildExitTrigger::SeatDefect { .. }
+    ));
 
     let returned = AttemptEnd::returned(BodyReturn {
         end: BodyEnd::Result(ok_envelope(7)),
@@ -137,6 +148,87 @@ fn a_loss_after_the_cancel_is_a_cancelled_end_unless_the_body_returned_first() {
         .open_at_loss(&killed)
         .expect("the answer is still open");
     assert_eq!(end, returned);
+}
+
+/// A stopped run whose child died before the child reported the end is the
+/// stop-requested occupant of the exit with the trigger of the death (an
+/// unexplained death of a reused child: code 16, cancelled by its row's
+/// end); with the exit not seen it ends cancelled at once; the stop of a
+/// lost claim ends as a lost claim whatever the exit.
+#[test]
+fn a_stopped_run_whose_child_died_ends_with_the_code_of_the_death() {
+    let occupant = IsolatedOccupant {
+        task_id: uuid::Uuid::from_u128(7),
+        occupants_done: 2,
+    };
+    let died = lost(
+        LossCause::ChildDied,
+        ChildExit::Reaped(ReapedExit::KilledBySignal(11)),
+    );
+    let end = super::stopped_run_at_loss(
+        occupant,
+        StopCause::OperatorCancel,
+        super::trigger_of_loss(&died),
+        &died,
+        LostClaimEnd::ChildLost,
+    );
+    let AttemptEnd::LostWithChild(share) = end else {
+        panic!("a stopped run of a dead child is an occupant of its exit: {end:?}");
+    };
+    let exit = share.exit();
+    assert_eq!(exit.occupants_done, 2);
+    assert!(exit.occupants[0].is_stop_requested);
+    assert!(matches!(
+        exit.trigger,
+        crate::worker::probation::ChildExitTrigger::UnexpectedDeath { .. }
+    ));
+    let classified = crate::worker::probation::classify_child_exit(
+        exit.execution_mode,
+        exit.occupants_done,
+        exit.trigger,
+        &[crate::worker::probation::ChildOccupantFacts {
+            task_run_id: occupant.task_id,
+            task_name_id: 1,
+            task_name: "app.tasks.stopped".to_owned(),
+            attempt: 1,
+            max_attempts: 3,
+            current_suspect_count: 0,
+            is_stuck: false,
+            is_stop_requested: true,
+            own_timeout_passed: false,
+        }],
+    );
+    let verdict = &classified.verdicts[0];
+    assert_eq!(
+        verdict.seat_end,
+        crate::catalog::SeatEndCode::LostInReusedChildProcess
+    );
+    assert!(
+        !verdict.retry_eligible_by_state,
+        "a stopped run never retries"
+    );
+
+    let unseen = lost(LossCause::ChildDied, ChildExit::ExitUnknown);
+    assert_eq!(
+        super::stopped_run_at_loss(
+            occupant,
+            StopCause::RunCancel,
+            super::trigger_of_loss(&unseen),
+            &unseen,
+            LostClaimEnd::ChildLost,
+        ),
+        AttemptEnd::Cancelled(CancelledEnd::ChildLost)
+    );
+    assert_eq!(
+        super::stopped_run_at_loss(
+            occupant,
+            StopCause::ClaimLost,
+            super::trigger_of_loss(&died),
+            &died,
+            LostClaimEnd::ChildLost,
+        ),
+        AttemptEnd::ClaimLost(LostClaimEnd::ChildLost)
+    );
 }
 
 /// After the slot sent the stop of a lost claim, a defect or a loss before

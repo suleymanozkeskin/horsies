@@ -66,12 +66,11 @@ pub(super) const PAUSE_TASK: &str = "app.tasks.pause";
 /// pauses, and aborts; with no file it returns its input.
 pub(super) const ABORT_ONCE_TASK: &str = "app.tasks.abort_once";
 /// The durable function that starts a [`PAUSE_TASK`] step with its own
-/// input, pauses [`CLAIM_PAUSE`], waits for the step, and returns
-/// [`FLOW_OUTPUT`].
+/// input, waits for the step at once, and returns [`FLOW_OUTPUT`].
 pub(super) const LINGER_FLOW: &str = "app.flows.linger";
 /// The durable function that starts an [`ABORT_ONCE_TASK`] step with its
-/// own input, pauses [`CLAIM_PAUSE`], waits for the step, and returns
-/// [`FLOW_OUTPUT`] whatever the step's end.
+/// own input, waits for the step at once, and returns [`FLOW_OUTPUT`]
+/// whatever the step's end.
 pub(super) const NEIGHBOUR_FLOW: &str = "app.flows.neighbour";
 /// The durable function that returns [`FLOW_OUTPUT`] at once: the child
 /// workflow of [`GRAPH_FLOW`].
@@ -79,11 +78,6 @@ pub(super) const LEAF_FLOW: &str = "app.flows.leaf";
 /// The graph of two echo task nodes, a join over both and a child workflow
 /// node of [`LEAF_FLOW`] after the join; its output is the child's output.
 pub(super) const GRAPH_FLOW: &str = "app.graphs.fan_in";
-/// The pause of [`LINGER_FLOW`] and [`NEIGHBOUR_FLOW`] between the start
-/// of their step and the wait for it: the worker claims and begins the
-/// step meanwhile, and a wake-up lingers only while the entries of its
-/// awaited steps are claimed or begun.
-pub(super) const CLAIM_PAUSE: Duration = Duration::from_millis(300);
 
 /// The command of a core test child whose processes record their pids in
 /// `pid_directory`.
@@ -289,14 +283,13 @@ enum StepEnd {
 }
 
 /// A durable function that starts `task` as a step with the run's input,
-/// pauses [`CLAIM_PAUSE`] (outside the record: the pause is the same in
-/// every replay), waits for the step, and returns [`FLOW_OUTPUT`].
+/// waits for the step at once (the step's entry is waiting and due when the
+/// wake-up suspends), and returns [`FLOW_OUTPUT`].
 fn step_then_wait_flow(task: &'static str, end: StepEnd) -> DurableBody {
     Arc::new(move |ctx: &mut DurableContext| -> DurableBodyFuture<'_> {
         Box::pin(async move {
             let input = ctx.input().to_vec();
             let handle = ctx.start_task(DurableTaskRequest::new(task, input)).await?;
-            tokio::time::sleep(CLAIM_PAUSE).await;
             let outcome = ctx.await_step(handle)?;
             match end {
                 StepEnd::MustSucceed => {

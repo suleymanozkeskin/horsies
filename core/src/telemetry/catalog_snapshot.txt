@@ -161,7 +161,7 @@ horsies.worker.children.replaced
   recorder: worker
   help: Child processes that ended and were replaced, by execution class and reason.
   label execution (horsies.child.execution): "ISOLATED" "SHARED_ASYNC" "SHARED_THREAD"
-  label reason (horsies.reason): "child_died" "channel_lost" "protocol_violation" "protocol_mismatch" "killed_by_parent" "slot_defect" "spawner_stopped" "task_count" "memory_limit" "second_cancel" "loop_blocked" "leftover_work" "at_deadline" "core_stopped" "claim_lost" "fresh_child"
+  label reason (horsies.reason): "child_died" "channel_lost" "protocol_violation" "protocol_mismatch" "killed_by_parent" "slot_defect" "spawner_stopped" "task_count" "memory_limit" "second_cancel" "loop_blocked" "leftover_work" "at_deadline" "core_stopped" "claim_lost" "fresh_child" "drain_time_reached" "wake_up_stuck"
 horsies.worker.child.boot.duration
   prometheus: horsies_worker_child_boot_duration_seconds
   kind: histogram

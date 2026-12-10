@@ -3,8 +3,9 @@
 //! at the stop before the connection closes:
 //!
 //! - the claim wakes ([`ClaimWakes`]): the doorbell of each claim route that
-//!   the worker serves, task routes and wake-up routes, and the queue pause
-//!   notice; the claim loop owns them;
+//!   the worker serves, task routes (each with the budget that claims it)
+//!   and wake-up routes, and the queue pause notice; the claim loop owns
+//!   them;
 //! - the stop notices (`horsies_task_cancel`): the stop notice router reads
 //!   them and polls the stop states of the held attempts at a reconnect and
 //!   after each beat;
@@ -30,18 +31,20 @@
     clippy::unused_result_ok
 )]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use tokio_util::sync::CancellationToken;
 
 use super::boot::ClaimSetup;
+use super::claimed::execution_of;
 use crate::broker::process_listener::{
     default_payload_capacity, fixed_channel, ChannelSubscriptionRefused, ProcessListener,
 };
 use crate::core::defaults::{RELAY_BATCH, RELAY_NOTICE_CHANNEL, RELAY_NOTICE_PAYLOAD};
 use crate::db::{PayloadFilter, PayloadSubscription, WakeEvent, WakeSubscription};
 use crate::worker::cancel_router::CANCEL_CHANNEL;
-use crate::worker::doorbells::ClaimWakes;
+use crate::worker::doorbells::{ClaimWakes, RingDemand};
+use crate::worker::executor::slots::route::ClaimRoute;
 use crate::worker::linger_wakes::LingerWakeNotices;
 use crate::worker::worker::WorkerCoordinator;
 
@@ -62,15 +65,20 @@ pub(super) struct WorkerNotices {
     pub(super) stop_notices: PayloadSubscription,
 }
 
-/// The claim routes of `setup` whose doorbells the worker hears: each task
-/// route and each wake-up route that its children serve. Pure.
-pub(super) fn served_route_ids(setup: &ClaimSetup) -> BTreeSet<i32> {
-    setup
-        .routes
-        .iter()
-        .map(|route| route.route_id)
-        .chain(served_wake_up_route_ids(setup))
-        .collect()
+/// The claim routes of `setup` whose doorbells the worker hears, with what
+/// the ring of each tells: each task route, with the budget that claims
+/// it, and each wake-up route that its children serve. Pure.
+pub(super) fn served_route_demands(setup: &ClaimSetup) -> BTreeMap<i32, RingDemand> {
+    let task_routes = setup.routes.iter().filter_map(|route| {
+        match setup.plan.route(execution_of(route.execution_mode)) {
+            ClaimRoute::ServedBy(budget) => Some((route.route_id, RingDemand::AttemptOf(budget))),
+            ClaimRoute::NotServed => None,
+        }
+    });
+    let wake_up_routes = served_wake_up_route_ids(setup)
+        .into_iter()
+        .map(|route_id| (route_id, RingDemand::NoAttempt));
+    task_routes.chain(wake_up_routes).collect()
 }
 
 /// The wake-up routes of `setup` that the children serve: the routes of
@@ -85,18 +93,19 @@ pub(super) fn served_wake_up_route_ids(setup: &ClaimSetup) -> BTreeSet<i32> {
         .collect()
 }
 
-/// Subscribes, on `listener`, to the claim wakes of the routes `route_ids`,
-/// the linger wakes of the wake-up routes `wake_up_route_ids`, the stop
-/// notices and the relay notice of the horsies database.
+/// Subscribes, on `listener`, to the claim wakes of the routes `routes`
+/// (with what the ring of each tells), the linger wakes of the wake-up
+/// routes `wake_up_route_ids`, the stop notices and the relay notice of the
+/// horsies database.
 ///
 /// Errors: [`ChannelSubscriptionRefused`] of the first channel that the
 /// listener refuses; every subscription made before it is dropped.
 pub(super) async fn subscribe_worker_notices(
     listener: &ProcessListener,
-    route_ids: &BTreeSet<i32>,
+    routes: &BTreeMap<i32, RingDemand>,
     wake_up_route_ids: &BTreeSet<i32>,
 ) -> Result<WorkerNotices, ChannelSubscriptionRefused> {
-    let claim_wakes = ClaimWakes::subscribe(listener, route_ids).await?;
+    let claim_wakes = ClaimWakes::subscribe(listener, routes).await?;
     let linger_wakes = LingerWakeNotices::subscribe(listener, wake_up_route_ids).await?;
     let stop_channel = fixed_channel(CANCEL_CHANNEL);
     let stop_notices = listener

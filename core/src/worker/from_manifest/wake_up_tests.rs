@@ -345,6 +345,90 @@ async fn a_child_that_dies_during_a_wake_up_is_settled_once_and_the_next_wake_up
     database.drop().await;
 }
 
+/// The trigger of the engine panic test: the first insert of a wake-up
+/// record of a run that ended (seat end code 4) raises, every later one
+/// passes. A sequence counts across the rolled-back transaction.
+const REFUSE_FIRST_RUN_END: &str = "\
+    CREATE SEQUENCE test_run_end_inserts; \
+    CREATE FUNCTION test_refuse_first_run_end() RETURNS trigger LANGUAGE plpgsql AS $$ \
+    BEGIN \
+        IF NEW.ended_how = 4 AND nextval('test_run_end_inserts') = 1 THEN \
+            RAISE EXCEPTION 'the test refuses the first end of a run'; \
+        END IF; \
+        RETURN NEW; \
+    END $$; \
+    CREATE TRIGGER test_refuse_first_run_end BEFORE INSERT ON horsies_workflow_run_wake_ups \
+        FOR EACH ROW EXECUTE FUNCTION test_refuse_first_run_end();";
+
+/// The workflow engine of a wake-up that panics outside the body (its end
+/// write fails with a permanent error, which the engine does not own)
+/// crashes its child loudly: the child sends no end, exits with the
+/// core-stopped code, and the one child exit path settles the wake-up with
+/// its exit facts: crashed alone in a fresh child (code 8, blamed) with the
+/// exit of the core stop (kind 2, value 80), never code 8 with no exit
+/// facts. The next wake-up, in a new child, ends the run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_panic_of_the_engine_ends_its_child_and_is_settled_by_the_exit_of_the_child() {
+    let database = TestDatabase::create_empty().await;
+    let pid_directory = TestDir::new();
+    let flags = TestDir::new();
+    let command = core_test_child_command(pid_directory.path());
+    let manifest = parsed(&worker_document_on(database.url(), &command));
+    let worker = RunningWorker::start(manifest, durable_definitions());
+    let class = workflow_class(&database).await;
+    database
+        .client()
+        .batch_execute(REFUSE_FIRST_RUN_END)
+        .await
+        .expect("install the trigger that refuses the first run end");
+    let pool = session_core_pool_for_test_url(database.url(), 2);
+    // No flag file: the flow records its value and returns at once.
+    let input = json!({ "crash_flag": flags.file("never-written") }).to_string();
+    let run = start_when_open(&pool, CRASH_ONCE_FLOW, class, input.as_bytes()).await;
+
+    let detail = ended_workflow_run(&pool, run).await;
+    assert_eq!(detail.run.state, WorkflowRunState::Completed);
+    let client = database.client();
+    let first = client
+        .query(
+            "SELECT ended_how, exit_kind, exit_value FROM horsies_workflow_run_wake_ups \
+             WHERE workflow_run_id = $1 ORDER BY wake_up_generation",
+            &[&run],
+        )
+        .await
+        .expect("read the wake-up records")
+        .into_iter()
+        .map(|row| {
+            (
+                row.get::<_, i16>(0),
+                row.get::<_, Option<i16>>(1),
+                row.get::<_, Option<i32>>(2),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        first,
+        vec![
+            (
+                SeatEndCode::CrashedAloneInFreshChildProcess.to_db_code(),
+                Some(2),
+                Some(80)
+            ),
+            (SeatEndCode::WorkflowRunEnded.to_db_code(), None, None),
+        ],
+        "the crashed wake-up is settled by the exit of its child"
+    );
+    pool.close();
+
+    let stopped = worker.stop().await;
+    assert_stopped_clean(&stopped);
+    assert!(
+        assert_nothing_left(pid_directory.path(), &database).await >= 2,
+        "the child that ended itself was replaced"
+    );
+    database.drop().await;
+}
+
 /// A worker whose definitions declare a workflow version needs the wake-up
 /// crash limit of the recovery settings: with none, the start is refused
 /// before any I/O. Pure.

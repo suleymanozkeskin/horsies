@@ -11,6 +11,9 @@
 //!   generation; a frame of a wake-up that ended is ignored.
 //! - A child whose init frame gave no database runs no wake-up: the frame
 //!   is a bad parent frame.
+//! - A wake-up whose engine panicked outside its body sends no end: its
+//!   seat notes the panic on the core stop watch of the child, whose serve
+//!   loop then ends the child (the core of the child stopped).
 
 #![deny(
     clippy::too_many_lines,
@@ -29,9 +32,9 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use super::run::HostContext;
-use super::seats::take_seat;
+use super::seats::{take_seat, CoreStopWatch};
 use super::wake_up_seat::{
-    give_signal, run_wake_up_turn, ChildWakeUpCore, WakeUpDatabase, WakeUpKey, WakeUpSeat,
+    give_signal, run_wake_up_turn, ChildWakeUpCore, TurnEnd, WakeUpDatabase, WakeUpKey, WakeUpSeat,
     WAKE_UP_CONTROL_SIGNALS,
 };
 use crate::worker::executor::protocol::{DispatchNumber, WakeUpFrame};
@@ -52,12 +55,15 @@ pub(super) enum SeatStart {
 #[derive(Clone)]
 pub(super) struct SeatWakeUpHosts {
     hosts: Arc<Mutex<HashMap<WakeUpKey, mpsc::Sender<WakeUpControlSignal>>>>,
+    /// The watch that a seat whose engine panicked tells.
+    core_stop: CoreStopWatch,
 }
 
 impl SeatWakeUpHosts {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(core_stop: CoreStopWatch) -> Self {
         Self {
             hosts: Arc::new(Mutex::new(HashMap::new())),
+            core_stop,
         }
     }
 
@@ -137,7 +143,8 @@ struct WakeUpOnSeat {
 
 impl WakeUpOnSeat {
     /// Runs the wake-up `frame` with its control signals `control`, frees
-    /// its seat, then queues its end frame.
+    /// its seat, then queues its end frame. A panic of its engine frees no
+    /// seat and sends no frame: the child ends.
     async fn run(self, frame: WakeUpFrame, mut control: mpsc::Receiver<WakeUpControlSignal>) {
         let end = run_wake_up_turn(
             &self.core,
@@ -148,7 +155,12 @@ impl WakeUpOnSeat {
         )
         .await;
         self.hosts.leave(self.key);
-        let _held_before = self.in_flight.fetch_sub(1, Ordering::AcqRel);
-        self.context.writer.send(end).await;
+        match end {
+            TurnEnd::Report(frame) => {
+                let _held_before = self.in_flight.fetch_sub(1, Ordering::AcqRel);
+                self.context.writer.send(frame).await;
+            }
+            TurnEnd::EnginePanicked(panic) => self.hosts.core_stop.note_engine_panic(panic),
+        }
     }
 }

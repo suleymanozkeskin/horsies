@@ -15,6 +15,12 @@
 //! [`CORE_STOPPED_EXIT_CODE`] (80). A shared child ends after the first such
 //! frame, as a Python shared child does; its other runs in flight take the
 //! crashed-child path.
+//!
+//! The core of the child stops too when the workflow engine of a wake-up
+//! panics outside the wake-up's body ([`CoreStopCause::WakeUpEngine`]): the
+//! child sends no end of that wake-up, flushes its frames, logs the panic
+//! as its last line and exits with the same code; the worker settles the
+//! wake-up, and every other occupant, by the exit of the child.
 
 use std::fmt;
 use std::sync::Arc;
@@ -24,6 +30,7 @@ use uuid::Uuid;
 
 use super::link::{Flushed, FrameWriter};
 use crate::worker::executor::protocol::CORE_STOPPED_EXIT_CODE;
+use crate::worker::executor::wake_up_host::WakeUpEnginePanic;
 
 /// The longest wait for the frames queued before the end of a child whose
 /// host core stopped. The frames go to a local socket; the bound keeps a
@@ -112,10 +119,38 @@ impl CoreStopEnd {
     }
 }
 
-/// End the serve of a child whose run met the stopped host core: wait for
-/// the frames queued before this call, at most [`CORE_STOPPED_FLUSH_BOUND`],
+/// Why the core of a child stopped, so that the child ends itself with
+/// [`CORE_STOPPED_EXIT_CODE`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum CoreStopCause {
+    /// A run met the stopped host core.
+    HostCore(CoreStopEnd),
+    /// The workflow engine of a wake-up panicked outside the wake-up's body
+    /// (the body's own panic is caught in the engine): a defect of the
+    /// core. No end of the wake-up was committed or sent; the worker
+    /// settles it as an occupant of the exit of the child.
+    WakeUpEngine(WakeUpEnginePanic),
+}
+
+impl CoreStopCause {
+    /// The last log line of the child. Pure.
+    pub(super) fn line(&self) -> String {
+        match self {
+            Self::HostCore(end) => end.line(),
+            Self::WakeUpEngine(panic) => format!(
+                "The workflow engine of the wake-up of workflow run {} (claim generation {}) \
+                 panicked outside its body ({}); the core of this child stopped, and the child \
+                 ends itself with exit code {CORE_STOPPED_EXIT_CODE}",
+                panic.workflow_run_id, panic.claim_generation, panic.cause,
+            ),
+        }
+    }
+}
+
+/// End the serve of a child whose core stopped for `end`: wait for the
+/// frames queued before this call, at most [`CORE_STOPPED_FLUSH_BOUND`],
 /// then log the cause. The caller exits with the core-stopped code.
-pub(super) async fn end_after_core_stop(writer: &FrameWriter, end: &CoreStopEnd) {
+pub(super) async fn end_after_core_stop(writer: &FrameWriter, end: &CoreStopCause) {
     match tokio::time::timeout(CORE_STOPPED_FLUSH_BOUND, writer.flush()).await {
         Ok(Flushed::Written) => {}
         // The writer thread exits the process when its write fails.
@@ -163,6 +198,24 @@ mod tests {
         assert!(after
             .line()
             .starts_with(&format!("After the body of task {task_id}: ")));
+    }
+
+    #[test]
+    fn the_last_line_of_an_engine_panic_names_the_wake_up_and_the_panic() {
+        let run = Uuid::from_u128(7);
+        let cause = CoreStopCause::WakeUpEngine(WakeUpEnginePanic {
+            workflow_run_id: run,
+            claim_generation: 3,
+            cause: "the durable engine failed".to_owned(),
+        });
+        assert_eq!(
+            cause.line(),
+            format!(
+                "The workflow engine of the wake-up of workflow run {run} (claim generation 3) \
+                 panicked outside its body (the durable engine failed); the core of this child \
+                 stopped, and the child ends itself with exit code 80"
+            )
+        );
     }
 
     #[test]

@@ -157,6 +157,16 @@ struct TaskAnswer {
     occupant: IsolatedOccupant,
 }
 
+/// Whether a stop request reached the task of an isolated child when its
+/// child was lost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StopAtLoss {
+    /// The slot sent the stop of a stop request (an operator cancel, a
+    /// workflow ending, stop steps, a run cancel).
+    StopRequested,
+    NoStop,
+}
+
 /// The task of an isolated child as an occupant of the child, for the
 /// report of an exit of the child.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -171,8 +181,18 @@ impl IsolatedOccupant {
     /// `lost`), with no
     /// end of its own: its share of the report of the exit, of which it is
     /// the one occupant. An isolated child does not drain, so the task is
-    /// not stuck; a task that the worker sent a stop ends by its stop.
-    fn lost_with_child(self, trigger: ChildExitTrigger, lost: &ChildLost) -> AttemptEnd {
+    /// not stuck. A task that a stop request reached (`stop`) ends with the
+    /// code of the loss and is cancelled by the end of its row.
+    fn lost_with_child(
+        self,
+        trigger: ChildExitTrigger,
+        lost: &ChildLost,
+        stop: StopAtLoss,
+    ) -> AttemptEnd {
+        let is_stop_requested = match stop {
+            StopAtLoss::StopRequested => true,
+            StopAtLoss::NoStop => false,
+        };
         let exit = ChildExitReport::new(
             ExecutionMode::Isolated,
             self.occupants_done,
@@ -180,7 +200,7 @@ impl IsolatedOccupant {
             vec![SlotOccupant {
                 task_run_id: self.task_id,
                 is_stuck: false,
-                is_stop_requested: false,
+                is_stop_requested,
                 own_timeout_passed: false,
             }],
             Vec::new(),
@@ -239,9 +259,16 @@ impl TaskAnswer {
         let answer = self.answer.take()?;
         let seen_end = match (&self.returned, self.cancel) {
             (IsolatedReturn::Seen(returned), _) => returned.clone(),
-            (IsolatedReturn::NotSeen, CancelSent::Sent(cause)) => killed_after_stop(cause),
+            (IsolatedReturn::NotSeen, CancelSent::Sent(cause)) => stopped_run_at_loss(
+                self.occupant,
+                cause,
+                trigger_of_loss(lost),
+                lost,
+                LostClaimEnd::ChildKilled,
+            ),
             (IsolatedReturn::NotSeen, CancelSent::NotSent) => {
-                self.occupant.lost_with_child(trigger_of_loss(lost), lost)
+                self.occupant
+                    .lost_with_child(trigger_of_loss(lost), lost, StopAtLoss::NoStop)
             }
         };
         Some((answer, seen_end))
@@ -1115,15 +1142,36 @@ fn killed_after_stop(cause: StopCause) -> AttemptEnd {
     }
 }
 
-/// The end of a stopped run whose child was lost before it reported the
-/// end. Pure.
-fn lost_after_stop(cause: StopCause) -> AttemptEnd {
-    match cause {
-        StopCause::OperatorCancel
-        | StopCause::WorkflowEnding
-        | StopCause::WorkflowStopSteps
-        | StopCause::RunCancel => AttemptEnd::Cancelled(CancelledEnd::ChildLost),
-        StopCause::ClaimLost => AttemptEnd::ClaimLost(LostClaimEnd::ChildLost),
+/// The end of the run of `occupant`, which the slot sent a stop for
+/// `cause`, whose child was lost by `lost` (by `trigger`) before the child
+/// reported the end. A stop request: once the exit is seen, the run is the
+/// stop-requested occupant of the exit, so its end carries the code of the
+/// loss and the end of its row cancels it; with the exit not seen it ends
+/// cancelled at once (the cancel recorded its attempt, so no write waits
+/// for the exit). A lost claim ends as `claim_lost`. Pure.
+fn stopped_run_at_loss(
+    occupant: IsolatedOccupant,
+    cause: StopCause,
+    trigger: ChildExitTrigger,
+    lost: &ChildLost,
+    claim_lost: LostClaimEnd,
+) -> AttemptEnd {
+    match (cause, &lost.exit) {
+        (
+            StopCause::OperatorCancel
+            | StopCause::WorkflowEnding
+            | StopCause::WorkflowStopSteps
+            | StopCause::RunCancel,
+            ChildExit::Reaped(_) | ChildExit::ReapedElsewhere,
+        ) => occupant.lost_with_child(trigger, lost, StopAtLoss::StopRequested),
+        (
+            StopCause::OperatorCancel
+            | StopCause::WorkflowEnding
+            | StopCause::WorkflowStopSteps
+            | StopCause::RunCancel,
+            ChildExit::ExitUnknown,
+        ) => AttemptEnd::Cancelled(CancelledEnd::ChildLost),
+        (StopCause::ClaimLost, _) => AttemptEnd::ClaimLost(claim_lost),
     }
 }
 
@@ -1208,8 +1256,14 @@ async fn end_after_stop(
                 "the cancel frame could not be encoded: {error}",
             );
             drop(held);
-            let _lost = defect_kill(channel).await;
-            answer.send(killed_after_stop(cause));
+            let lost = defect_kill(channel).await;
+            answer.send(stopped_run_at_loss(
+                answer.occupant,
+                cause,
+                trigger_of_loss(&lost),
+                &lost,
+                LostClaimEnd::ChildKilled,
+            ));
             return AfterRun::Defect(SlotDefect::frame_not_encoded(&error));
         }
         Err(failure @ (SendFailure::Write(_) | SendFailure::TimedOut)) => {
@@ -1220,7 +1274,17 @@ async fn end_after_stop(
             );
             drop(held);
             let lost = lost_after_kill(channel).await;
-            answer.send(killed_after_stop(cause));
+            // The child no longer read its socket: an unexplained death.
+            let trigger = ChildExitTrigger::UnexpectedDeath {
+                exit_facts: exit_facts_of(&lost),
+            };
+            answer.send(stopped_run_at_loss(
+                answer.occupant,
+                cause,
+                trigger,
+                &lost,
+                LostClaimEnd::ChildKilled,
+            ));
             return AfterRun::ChildGone {
                 finished: TasksFinished::NoTask,
                 reason: reason_of_loss(&lost),
@@ -1272,7 +1336,13 @@ async fn end_after_stop(
             tracing::error!(task_id = %task_id, attempt = log.attempt.get(), trace_id = log.trace_id.log_field(), frame = ?other, "an isolated child sent a frame out of turn after a stop");
             drop(held);
             let lost = channel.discard_violating_child().await;
-            answer.send(killed_after_stop(cause));
+            answer.send(stopped_run_at_loss(
+                answer.occupant,
+                cause,
+                trigger_of_loss(&lost),
+                &lost,
+                LostClaimEnd::ChildKilled,
+            ));
             AfterRun::ChildGone {
                 finished: TasksFinished::NoTask,
                 reason: reason_of_loss(&lost),
@@ -1280,7 +1350,13 @@ async fn end_after_stop(
         }
         FirstAnswer::Wait(FrameWait::Lost(lost)) => {
             drop(held);
-            answer.send(lost_after_stop(cause));
+            answer.send(stopped_run_at_loss(
+                answer.occupant,
+                cause,
+                trigger_of_loss(&lost),
+                &lost,
+                LostClaimEnd::ChildLost,
+            ));
             AfterRun::ChildGone {
                 finished: TasksFinished::NoTask,
                 reason: reason_of_loss(&lost),
@@ -1368,9 +1444,10 @@ async fn end_after_kill(channel: &mut ChildChannel, seen_end: AttemptEnd) -> Att
 /// end of the task's own: the exit of the child, by the trigger of the
 /// loss, once its exit is seen ([`exit_not_seen`] otherwise).
 fn end_of_loss(channel: &ChildChannel, lost: ChildLost, answer: &TaskAnswer) -> AttemptEnd {
-    let lost_with_child = answer
-        .occupant
-        .lost_with_child(trigger_of_loss(&lost), &lost);
+    let lost_with_child =
+        answer
+            .occupant
+            .lost_with_child(trigger_of_loss(&lost), &lost, StopAtLoss::NoStop);
     end_once_seen(channel, lost, lost_with_child)
 }
 
@@ -1385,7 +1462,9 @@ fn end_of_unwritable_child(
     let trigger = ChildExitTrigger::UnexpectedDeath {
         exit_facts: exit_facts_of(&lost),
     };
-    let lost_with_child = answer.occupant.lost_with_child(trigger, &lost);
+    let lost_with_child = answer
+        .occupant
+        .lost_with_child(trigger, &lost, StopAtLoss::NoStop);
     end_once_seen(channel, lost, lost_with_child)
 }
 
