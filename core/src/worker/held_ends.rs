@@ -7,8 +7,9 @@
 //!   the end path ([`crate::worker::end_write_span`]) sends it again until
 //!   a send applies, a send is refused for good, or the end was held for the
 //!   self-stop bound `T_self`.
-//! - Two bounds, the library's own ([`HeldEndsBounds::LIBRARY`]): at most
-//!   [`HELD_ENDS_COUNT_BOUND`] ends and [`HELD_ENDS_BYTE_BOUND`] bytes,
+//! - Two bounds ([`HeldEndsBounds::of_worker`]): at most the seats plus the
+//!   claim budget of the worker's profile in ends (the most ends the worker
+//!   can hold), and [`HELD_ENDS_BYTE_BOUND`] bytes, the library's own;
 //!   checked and charged in one critical section. An end that would pass a
 //!   bound is not held, and the store asks the worker to stop by the
 //!   liveness rule ([`LivenessGate::request_end_path_stop`]): the worker
@@ -54,16 +55,6 @@ use crate::worker::reconnect_flush::LockRegains;
 #[cfg(test)]
 mod tests;
 
-/// The most attempt ends that one worker holds at once. A worker holds one
-/// end per attempt it ran, and its claim gate closes at its seat count, so
-/// the count stays near the seats plus the claim budget of its profile. The
-/// bound guards the fixed memory of each held end (its item, its queued
-/// row and its waiting send, about 1 KiB): at the bound about 128 MiB.
-pub const HELD_ENDS_COUNT_BOUND: NonZeroUsize = match NonZeroUsize::new(131_072) {
-    Some(count) => count,
-    None => panic!("131,072 is not zero"),
-};
-
 /// The most bytes of attempt ends that one worker holds at once
 /// ([`held_bytes_of`] of each end). Two values of the largest stored size
 /// (`STORED_VALUE_MAXIMUM`, 256 MiB) fit, so one end of that size is held
@@ -78,12 +69,29 @@ pub struct HeldEndsBounds {
 }
 
 impl HeldEndsBounds {
-    /// The library's bounds: [`HELD_ENDS_COUNT_BOUND`] and
-    /// [`HELD_ENDS_BYTE_BOUND`].
-    pub const LIBRARY: HeldEndsBounds = HeldEndsBounds {
-        count: HELD_ENDS_COUNT_BOUND,
-        bytes: HELD_ENDS_BYTE_BOUND,
-    };
+    /// The bounds of a worker whose claim gate closes at `capacity` and
+    /// whose claim pass claims at most `claim_budget` attempts: at most
+    /// `capacity + claim_budget` ends, the most the worker can hold (each
+    /// seat holds one end while the claimed attempts are in flight), and
+    /// [`HELD_ENDS_BYTE_BOUND`] bytes. Each held end costs a fixed memory
+    /// of about 1 KiB (its item, its queued row and its waiting send) beside
+    /// its bytes. Pure.
+    pub fn of_worker(capacity: HeldEndsCapacity, claim_budget: NonZeroUsize) -> HeldEndsBounds {
+        HeldEndsBounds {
+            count: capacity.get().saturating_add(claim_budget.get()),
+            bytes: HELD_ENDS_BYTE_BOUND,
+        }
+    }
+
+    /// The most ends.
+    pub const fn count(self) -> NonZeroUsize {
+        self.count
+    }
+
+    /// The most bytes.
+    pub const fn bytes(self) -> ByteSize {
+        self.bytes
+    }
 
     /// Bounds of `count` ends and `bytes` bytes, for the tests that reach a
     /// bound.
@@ -304,24 +312,19 @@ pub fn held_bytes_of(item: &crate::broker::terminalization::EndTaskRunItem) -> B
 }
 
 impl HeldEnds {
-    /// An empty store with the library's bounds, the claim gate capacity
-    /// `capacity`, and the self-stop bound `self_stop_after` (`T_self`) of
-    /// each held end. `liveness` is the gate of the worker, which the claim
-    /// gate reads and which a bound asks to stop; `regains` is shared with
-    /// the end batcher of the worker.
+    /// An empty store with the claim gate capacity `capacity`, the bounds
+    /// `bounds` ([`HeldEndsBounds::of_worker`]), and the self-stop bound
+    /// `self_stop_after` (`T_self`) of each held end. `liveness` is the gate
+    /// of the worker, which the claim gate reads and which a bound asks to
+    /// stop; `regains` is shared with the end batcher of the worker.
     pub fn new(
         capacity: HeldEndsCapacity,
+        bounds: HeldEndsBounds,
         self_stop_after: Duration,
         liveness: LivenessGate,
         regains: LockRegains,
     ) -> Self {
-        Self::with_bounds(
-            capacity,
-            HeldEndsBounds::LIBRARY,
-            self_stop_after,
-            liveness,
-            regains,
-        )
+        Self::with_bounds(capacity, bounds, self_stop_after, liveness, regains)
     }
 
     fn with_bounds(
@@ -667,6 +670,7 @@ pub(crate) fn test_held_ends_on(
     };
     HeldEnds::new(
         HeldEndsCapacity::of_count(TEST_SEATS),
+        HeldEndsBounds::of_worker(HeldEndsCapacity::of_count(TEST_SEATS), TEST_SEATS),
         self_stop_after,
         liveness,
         regains,

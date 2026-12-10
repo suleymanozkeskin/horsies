@@ -37,9 +37,12 @@ async fn a_watched_task_is_placed_once_on_the_child_that_took_it() {
     let answer = queued(pool.submit_watched(
         &routed,
         input(),
-        IsolatedWork::Run,
-        IsolatedDeadline::NoDeadline,
-        IsolatedCancelStop::CooperativeOnly,
+        IsolatedRunPlan {
+            work: IsolatedWork::Run,
+            deadline: IsolatedDeadline::NoDeadline,
+            cancel_stop: IsolatedCancelStop::CooperativeOnly,
+            child: ChildOfRun::AnyChild,
+        },
         watch,
     ));
     let placement = tokio::time::timeout(ANSWER_WAIT, receipt.placement())
@@ -76,9 +79,12 @@ async fn a_task_that_reaches_no_child_is_not_placed() {
     let submitted = pool.submit_watched(
         &refused,
         input(),
-        IsolatedWork::Run,
-        IsolatedDeadline::NoDeadline,
-        IsolatedCancelStop::CooperativeOnly,
+        IsolatedRunPlan {
+            work: IsolatedWork::Run,
+            deadline: IsolatedDeadline::NoDeadline,
+            cancel_stop: IsolatedCancelStop::CooperativeOnly,
+            child: ChildOfRun::AnyChild,
+        },
         watch,
     );
     let placement = tokio::time::timeout(ANSWER_WAIT, receipt.placement())

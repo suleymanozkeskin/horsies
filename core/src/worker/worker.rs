@@ -329,13 +329,6 @@ impl WorkerCoordinator {
         &self.live_wake_ups
     }
 
-    /// Notes that beat liveness recovered after a transient outage, activating
-    /// the [`crate::worker::reconnect_flush::RECONNECT_RAMP`] on the end batcher
-    /// and waking the held ends that wait between two sends.
-    pub fn note_liveness_regained(&self) {
-        self.held_ends.regains().note();
-    }
-
     /// Whether a claim turn may claim now: closed while the liveness gate
     /// is closed or the held ends reach the worker's bounds
     /// ([`HeldEnds::claim_gate`]). The claim loop reads it before each
@@ -413,9 +406,13 @@ impl WorkerCoordinator {
     /// Executes one claim -> missing-body check -> pre-begin input decode ->
     /// parent batch begin pass, immediately finalizing erased-input and
     /// stopped-before-launch attempts through the unified 64-item end batcher.
+    /// The pass claims at most `room` attempts, and never more than the
+    /// claim limit of the coordinator: the claim loop gives the seats that
+    /// take a task at once.
     pub async fn run_claim_turn(
         &self,
         stop: &CancellationToken,
+        room: NonZeroUsize,
     ) -> Result<WorkerClaimTurn, WorkerCoordinatorError> {
         let now_tokio = TokioInstant::now();
         let skipped = {
@@ -429,7 +426,7 @@ impl WorkerCoordinator {
         let request = ClaimAttemptsRequest {
             worker_id: self.worker_id,
             routes: self.routes.clone(),
-            limit: self.claim_limit,
+            limit: self.claim_limit.min(room.get()),
             lease: self.claim_lease,
             skipped_task_name_ids: skipped,
         };
@@ -457,17 +454,7 @@ impl WorkerCoordinator {
         // Immediately finalize erased-input attempts (ended_how = 23, non-retryable).
         let mut erased_input_settled = Vec::with_capacity(pass.erased_input_begun.len());
         for attempt in pass.erased_input_begun {
-            let fence = attempt_fence_of(&attempt)?;
-            let item = EndTaskRunItem::worker_failed(
-                fence,
-                attempt.retention_class_id,
-                SeatEndCode::StoredInputUnreadable,
-                None,
-                BuiltInCode::StoredInputUnreadable.as_str(),
-                Some("stored task input was erased before execution".to_owned()),
-                None,
-                None,
-            );
+            let item = stored_input_unreadable_item(&attempt, StoredInputUnreadable::Erased)?;
             let out = write_held_end(&self.batcher, &self.held_ends, item).await;
             erased_input_settled.push((attempt.task_run_id, out));
         }
@@ -1105,13 +1092,48 @@ impl WorkerCoordinator {
         &self.app_outboxes
     }
 
-    /// Gracefully drains and closes the unified end batcher, then closes the
-    /// relay pools of the separate app databases: a later checkout on them
-    /// fails with `PoolClosed`.
-    pub async fn shutdown(&self) -> CloseReport {
-        let closed = self.batcher.close(FINALIZE_BATCH_CLOSE_TIMEOUT).await;
+    /// Ends a begun attempt whose decoded input is not the text that a
+    /// child takes (not UTF-8) as `STORED_INPUT_UNREADABLE` (seat end 23,
+    /// no retry), held and sent by the one resend rule of the end path. No
+    /// child runs it.
+    ///
+    /// Errors: [`WorkerCoordinatorError`] as [`Self::settle_completed`].
+    pub async fn settle_input_not_text(
+        &self,
+        attempt: &PreparedBegunAttempt,
+    ) -> Result<EndTaskRunItemOutcome, WorkerCoordinatorError> {
+        let item = stored_input_unreadable_item(attempt, StoredInputUnreadable::NotText)?;
+        self.submit_checked(attempt.task_run_id, item).await
+    }
+
+    /// Gracefully stops the end path: waits until no attempt end is in
+    /// flight ([`HeldEnds::ends_in_flight`]: held, or handed over to its
+    /// writer) or until `T_self` ([`HeldEnds::self_stop_after`]) passed,
+    /// polling every [`ENDS_IN_FLIGHT_POLL`]; then drains and closes the
+    /// unified end batcher, then closes the relay pools of the separate app
+    /// databases: a later checkout on them fails with `PoolClosed`. Each held
+    /// end is resent at most until `T_self` after its hold, so the wait ends
+    /// with every end written, refused, or past its self-stop bound.
+    pub async fn shutdown(&self) -> CoordinatorStopped {
+        let ends = self.wait_for_ends_in_flight().await;
+        let batcher = self.batcher.close(FINALIZE_BATCH_CLOSE_TIMEOUT).await;
         self.app_outboxes.close();
-        closed
+        CoordinatorStopped { ends, batcher }
+    }
+
+    /// Waits until no end is in flight, at most `T_self`.
+    async fn wait_for_ends_in_flight(&self) -> EndsAtStop {
+        let deadline = TokioInstant::now() + self.held_ends.self_stop_after();
+        loop {
+            let in_flight = self.held_ends.ends_in_flight();
+            if in_flight == 0 {
+                return EndsAtStop::AllSettled;
+            }
+            if TokioInstant::now() >= deadline {
+                return EndsAtStop::StillInFlight { count: in_flight };
+            }
+            tokio::time::sleep(ENDS_IN_FLIGHT_POLL).await;
+        }
     }
 
     /// Hold `item` and send it by the one resend rule of the end path
@@ -1152,6 +1174,61 @@ impl WorkerCoordinator {
             }
         }
     }
+}
+
+/// How often the graceful stop reads the ends in flight.
+pub const ENDS_IN_FLIGHT_POLL: Duration = Duration::from_millis(20);
+
+/// The attempt ends at the graceful stop of the end path, before the
+/// batcher closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndsAtStop {
+    /// No end was in flight: every end was written, refused, or past its
+    /// self-stop bound (which asked the liveness self-stop).
+    AllSettled,
+    /// `T_self` passed with `count` ends still in flight; the closed batcher
+    /// ends their sends, and their rows wait for recovery.
+    StillInFlight { count: usize },
+}
+
+/// What the graceful stop of the end path did.
+#[derive(Debug)]
+pub struct CoordinatorStopped {
+    pub ends: EndsAtStop,
+    pub batcher: CloseReport,
+}
+
+/// Why the stored input of a begun attempt cannot reach a child.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StoredInputUnreadable {
+    /// The value codec reported the stored input erased.
+    Erased,
+    /// The decoded input is not UTF-8 text.
+    NotText,
+}
+
+/// The `STORED_INPUT_UNREADABLE` end of `attempt` (seat end 23, no retry),
+/// with the message of `cause`.
+///
+/// Errors: [`WorkerCoordinatorError::InvalidFence`].
+fn stored_input_unreadable_item(
+    attempt: &PreparedBegunAttempt,
+    cause: StoredInputUnreadable,
+) -> Result<EndTaskRunItem, WorkerCoordinatorError> {
+    let message = match cause {
+        StoredInputUnreadable::Erased => "stored task input was erased before execution",
+        StoredInputUnreadable::NotText => "stored task input is not UTF-8 text",
+    };
+    Ok(EndTaskRunItem::worker_failed(
+        attempt_fence_of(attempt)?,
+        attempt.retention_class_id,
+        SeatEndCode::StoredInputUnreadable,
+        None,
+        BuiltInCode::StoredInputUnreadable.as_str(),
+        Some(message.to_owned()),
+        None,
+        None,
+    ))
 }
 
 fn attempt_fence_of(
@@ -1302,7 +1379,10 @@ mod tests {
         }
 
         let stop = CancellationToken::new();
-        let turn = coord.run_claim_turn(&stop).await.unwrap();
+        let turn = coord
+            .run_claim_turn(&stop, NonZeroUsize::new(16).unwrap())
+            .await
+            .unwrap();
         assert!(turn.worker_live);
         assert_eq!(turn.ready_to_dispatch.len(), 3);
 
@@ -1501,7 +1581,7 @@ mod tests {
         .unwrap();
         assert_eq!(end0_outcome, RunEndKind::Completed.to_db_code());
 
-        assert_eq!(coord.shutdown().await, CloseReport::FlushersDrained);
+        assert_eq!(coord.shutdown().await.batcher, CloseReport::FlushersDrained);
     }
 
     #[tokio::test]
@@ -1770,8 +1850,97 @@ mod tests {
         assert_eq!(recon2.kept_hosted, 0);
         assert_eq!(recon2.released_unhosted, 1);
 
-        assert_eq!(coord.shutdown().await, CloseReport::FlushersDrained);
+        assert_eq!(coord.shutdown().await.batcher, CloseReport::FlushersDrained);
         main_pool.close();
         db.drop().await;
+    }
+
+    /// A coordinator on a database that is never reached, whose held ends
+    /// reach their self-stop bound after `self_stop_after`.
+    fn unreached_coordinator(self_stop_after: Duration) -> WorkerCoordinator {
+        let pool = || {
+            Arc::new(session_core_pool_for_test_url(
+                "postgresql://horsies@127.0.0.1:1/horsies",
+                1,
+            ))
+        };
+        WorkerCoordinator::new(
+            pool(),
+            pool(),
+            StatementLog::Off,
+            None,
+            None,
+            AppOutboxRelays::none(),
+            WorkerCoordinatorConfig {
+                worker_id: 1,
+                routes: Vec::new(),
+                isolated_routes: HashMap::new(),
+                registered_bodies: RegisteredTaskBodies::default(),
+                wake_up_routes: Vec::new(),
+                wake_up_isolated_routes: HashMap::new(),
+                registered_workflow_versions: RegisteredWorkflowVersions::default(),
+                wake_up_policy: None,
+                claim_limit: 1,
+                claim_lease: Duration::from_secs(60),
+                end_batch_flushers: NonZeroUsize::new(1).unwrap(),
+                end_batch_queue_capacity: 8,
+                end_batch_options: EndBatchOptions::default(),
+                held_ends: crate::worker::held_ends::test_held_ends_with(
+                    crate::worker::reconnect_flush::LockRegains::new(),
+                    self_stop_after,
+                ),
+                owner_death_span: Duration::from_secs(30),
+                reaper_options: ReaperPassOptions::default(),
+            },
+        )
+    }
+
+    /// The graceful stop waits for an end in flight before the end batcher
+    /// closes: the stop ends once the end's write ended.
+    #[tokio::test]
+    async fn the_graceful_stop_waits_for_the_ends_in_flight_before_the_batcher_closes() {
+        let coordinator = unreached_coordinator(Duration::from_secs(60));
+        let held = coordinator
+            .held_ends()
+            .hold(
+                Uuid::from_u128(1),
+                crate::core::config::ByteSize::from_bytes(16),
+            )
+            .expect("the end fits the store");
+        let released = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            drop(held);
+        });
+
+        let stopped = coordinator.shutdown().await;
+
+        assert_eq!(stopped.ends, EndsAtStop::AllSettled);
+        assert_eq!(stopped.batcher, CloseReport::FlushersDrained);
+        assert!(
+            released.is_finished(),
+            "the stop ended after the write ended"
+        );
+        assert_eq!(coordinator.held_ends().ends_in_flight(), 0);
+    }
+
+    /// An end still in flight at `T_self` after the stop began does not hold
+    /// the stop: the batcher closes and the stop names the ends left.
+    #[tokio::test]
+    async fn the_graceful_stop_closes_the_batcher_at_t_self_with_the_ends_still_in_flight() {
+        let coordinator = unreached_coordinator(Duration::from_millis(200));
+        let _held = coordinator
+            .held_ends()
+            .hold(
+                Uuid::from_u128(2),
+                crate::core::config::ByteSize::from_bytes(16),
+            )
+            .expect("the end fits the store");
+        let began = std::time::Instant::now();
+
+        let stopped = coordinator.shutdown().await;
+
+        assert_eq!(stopped.ends, EndsAtStop::StillInFlight { count: 1 });
+        assert_eq!(stopped.batcher, CloseReport::FlushersDrained);
+        assert!(began.elapsed() >= Duration::from_millis(200));
     }
 }

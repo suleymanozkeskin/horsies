@@ -1303,6 +1303,22 @@ impl PooledConnection {
         &self.pooled().client
     }
 
+    /// The driver client, mutable: the registration of a worker runs its
+    /// statements in one driver transaction on it
+    /// ([`crate::broker::registries::register_worker`]). The caller bounds
+    /// the work and discards the connection when the work was cut.
+    ///
+    /// # Panics
+    ///
+    /// When the guard holds no connection: only its drop takes it, and no
+    /// method runs after the drop.
+    pub(crate) fn client_mut(&mut self) -> &mut tokio_postgres::Client {
+        match &mut self.object {
+            Some(object) => &mut object.client,
+            None => panic!("a checkout guard ran a method after its drop took its connection"),
+        }
+    }
+
     /// The pooled connection of the guard.
     ///
     /// # Panics

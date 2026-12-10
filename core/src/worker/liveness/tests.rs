@@ -336,6 +336,7 @@ async fn beat_runtime_advances_beats_emits_leases_and_triggers_drain_token() {
                 self_stopped_clone.store(true, Ordering::Release);
             })),
             suspend_watch: None,
+            regains: crate::worker::reconnect_flush::LockRegains::new(),
         },
     )
     .expect("start beat runtime");
@@ -446,6 +447,7 @@ async fn watchdog_self_stops_when_beats_blocked_while_main_pool_remains_healthy(
                 let _ = stop_tx.try_send((trigger, kills_before_stop));
             })),
             suspend_watch: None,
+            regains: crate::worker::reconnect_flush::LockRegains::new(),
         },
     )
     .expect("start beat runtime");
@@ -578,6 +580,7 @@ async fn beat_runtime_self_stops_immediately_when_declared_dead_by_reaper() {
                 let _ = stop_tx.try_send(trigger);
             })),
             suspend_watch: None,
+            regains: crate::worker::reconnect_flush::LockRegains::new(),
         },
     )
     .expect("start beat runtime");
@@ -668,6 +671,7 @@ async fn an_end_path_stop_request_stops_the_worker_by_the_liveness_rule_with_exi
                 let _ = stop_tx.try_send(trigger);
             })),
             suspend_watch: None,
+            regains: crate::worker::reconnect_flush::LockRegains::new(),
         },
     )
     .expect("start beat runtime");
@@ -751,6 +755,7 @@ async fn beat_runtime_self_stops_with_code_82_when_release_line_advances_while_r
                 let _ = stop_tx.try_send(trigger);
             })),
             suspend_watch: None,
+            regains: crate::worker::reconnect_flush::LockRegains::new(),
         },
     )
     .expect("start beat runtime");
@@ -871,6 +876,7 @@ async fn watchdog_self_stops_on_host_suspend_jump() {
                 let _ = stop_tx.try_send(trigger);
             })),
             suspend_watch: Some(suspend_watch),
+            regains: crate::worker::reconnect_flush::LockRegains::new(),
         },
     )
     .expect("start beat runtime");

@@ -50,6 +50,7 @@ use crate::worker::liveness::{
     EndPathStop, EndPathStopSeen, LineSeen, LivenessGate, LivenessState, WorkerLivenessTiming,
     DEFAULT_WATCH_INTERVAL, RELEASE_LINE_SUPERSEDED_EXIT_CODE, SELF_STOPPED_BY_LIVENESS_EXIT_CODE,
 };
+use crate::worker::reconnect_flush::LockRegains;
 use crate::worker::runner_beats::suspend::{SuspendObservation, SuspendWatch};
 use crate::worker::thread_dispatch::with_starter_dispatch;
 
@@ -344,6 +345,11 @@ pub struct WorkerBeatRuntimeConfig {
     pub self_stop_hook: Arc<dyn SelfStopHook>,
     /// Optional suspend clock watch override (defaults to [`SuspendWatch::system`]).
     pub suspend_watch: Option<SuspendWatch>,
+    /// The confirmations of liveness after a loss: the writer notes one at
+    /// each committed beat that follows a failed one. The held ends and the
+    /// end batcher of the worker share it: a note wakes the ends that wait
+    /// between two sends and starts the reconnect ramp of the batcher.
+    pub regains: LockRegains,
 }
 
 impl WorkerBeatRuntimeConfig {
@@ -364,6 +370,7 @@ impl WorkerBeatRuntimeConfig {
             child_kill_hook: Arc::new(NoopChildKillHook),
             self_stop_hook: Arc::new(ProcessExitSelfStopHook(exit)),
             suspend_watch: None,
+            regains: LockRegains::new(),
         }
     }
 }
@@ -472,6 +479,7 @@ impl WorkerBeatRuntime {
         let writer_wake_clone = Arc::clone(&writer_wake);
         let writer_watchdog_tx = watchdog_tx.clone();
         let writer_lease_sink = Arc::clone(&config.lease_sink);
+        let writer_regains = config.regains.clone();
         let worker_id = config.worker_id;
         let timing = config.timing;
         let statement_log = config.statement_log;
@@ -509,6 +517,7 @@ impl WorkerBeatRuntime {
                     liveness: writer_liveness,
                     leases_open: writer_leases_open,
                     lease_sink: writer_lease_sink,
+                    regains: writer_regains,
                     stopping: writer_stopping,
                     cancel: writer_cancel_clone,
                     wake_now: writer_wake_clone,
@@ -616,6 +625,7 @@ struct BeatWriterArgs {
     liveness: LivenessState,
     leases_open: Arc<AtomicBool>,
     lease_sink: Arc<dyn LeaseSink>,
+    regains: LockRegains,
     stopping: Arc<AtomicBool>,
     cancel: CancellationToken,
     wake_now: Arc<Notify>,
@@ -651,8 +661,13 @@ async fn run_beat_writer_loop(args: BeatWriterArgs) {
 
         let wait_duration = match outcome {
             Ok(BeatOutcome::Alive { drain_requested_at }) => {
-                consecutive_failures = 0;
                 args.liveness.record_committed_beat(beat_sent_at);
+                if consecutive_failures > 0 {
+                    // A beat committed after a failed one: liveness was
+                    // confirmed again after a loss.
+                    args.regains.note();
+                }
+                consecutive_failures = 0;
 
                 if args.leases_open.load(Ordering::Acquire) {
                     let lease = compute_seat_occupant_lease(

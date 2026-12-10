@@ -1,0 +1,723 @@
+//! The boot steps of the worker builder, in their order (the module root
+//! names them). Each step is one function; [`boot_worker`] runs them.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::collections::HashMap;
+use std::ffi::OsString;
+use std::num::NonZeroUsize;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use tokio_util::sync::CancellationToken;
+
+use super::claimed::{execution_of, QueueNames};
+use super::{
+    log_boot_step, AppDefinitions, BootStep, RegistrationRefused, StoppedDuringBoot, WorkerStart,
+    WorkerStartRefused,
+};
+use crate::broker::claims::ClaimRouteInput;
+use crate::broker::connect::{ConnectingProcess, ProcessConnection};
+use crate::broker::core_rows::StatementLog;
+use crate::broker::partition_maintenance::ensure_partition_coverage;
+use crate::broker::pools::OpenPools;
+use crate::broker::pools::PoolSettingsError;
+use crate::broker::registries::{
+    register_worker, ExecutionMode, RegisteredIds, RegistrationRequest, TaskKind, WorkerIdentity,
+};
+use crate::broker::terminalization::EndBatchOptions;
+use crate::core::config::payload::PayloadPolicy;
+use crate::core::config::recovery::RecoveryConfig;
+use crate::core::config::worker_profile::SelectedProfile;
+use crate::core::history::commands::CoverageOptions;
+use crate::core::PostgresConfig;
+use crate::db::{CheckoutClass, ConnectionEnvironment, CorePool, LoopWork};
+use crate::process_exit::ProcessExit;
+use crate::telemetry::worker::WorkerTelemetry;
+use crate::worker::backoff::{start_database, DatabaseStart, StartRetrySchedule};
+use crate::worker::cancel_router::LiveDispatches;
+use crate::worker::children::{
+    child_layout, claim_budget, finalize_queue_bound, pending_task_limit, plan_placement,
+    ChildLaunch, PoolFacts, PreloadProgram, WorkerChildren,
+};
+use crate::worker::claim_pass::{RegisteredTaskBodies, RegisteredWorkflowVersions};
+use crate::worker::config::ServedQueues;
+use crate::worker::connection_fit::WorkerWorkloadKind;
+use crate::worker::executor::placement::WorkerThreads;
+use crate::worker::executor::protocol::{
+    ChildConnection, ChildDatabaseInit, ChildLogLevel, ChildProgram, DatabaseUrl, PythonProgram,
+};
+use crate::worker::executor::slots::route::ClaimPlan;
+use crate::worker::executor::slots::{ChildrenStart, OutcomeWriter};
+use crate::worker::executor::supervisor::{ChildCommand, Spawner, SpawnerStopReport};
+use crate::worker::held_ends::{HeldEnds, HeldEndsBounds, HeldEndsCapacity};
+use crate::worker::liveness::{LivenessState, WorkerLivenessTiming};
+use crate::worker::profile_fit::{log_connection_fit_at_boot, log_memory_fit_at_boot};
+use crate::worker::reconnect_flush::LockRegains;
+use crate::worker::recovery::ReaperPassOptions;
+use crate::worker::relay::AppOutboxRelays;
+use crate::worker::runner_beats::{
+    worker_beat_pool, SelfStopHook, WorkerBeatRuntime, WorkerBeatRuntimeConfig,
+};
+use crate::worker::worker::{WorkerCoordinator, WorkerCoordinatorConfig};
+use crate::worker_manifest::{
+    ChildCommandManifest, ChildProgram as ManifestChildProgram, ClaimLease, PreloadLaunch,
+    WorkerLogLevel, WorkerManifest,
+};
+
+/// The process name of a worker in `horsies_workers`.
+pub(super) const WORKER_PROCESS_NAME: &str = "horsies-worker";
+
+/// The longest the stop of the spawner waits for the exits of its
+/// children, after their pools stopped.
+pub(super) const SPAWNER_STOP_BOUND: Duration = Duration::from_secs(10);
+
+/// The end batch flushers of a worker: the 64-row batches that run at once.
+const END_BATCH_FLUSHERS: NonZeroUsize = match NonZeroUsize::new(4) {
+    Some(flushers) => flushers,
+    None => panic!("4 is not zero"),
+};
+
+/// The plan of a manifest: every value that the boot reads from it, read
+/// once, before any I/O.
+pub(super) struct BootPlan {
+    pub(super) selected: SelectedProfile,
+    pub(super) served: ServedQueues,
+    /// The broker config of the worker process.
+    pub(super) process_config: PostgresConfig,
+    pub(super) launch: ChildLaunch,
+    pub(super) timing: WorkerLivenessTiming,
+    pub(super) recovery: RecoveryConfig,
+    pub(super) payload: PayloadPolicy,
+    pub(super) prefetch_buffer: u32,
+    pub(super) claim_lease: Duration,
+    pub(super) workload: WorkerWorkloadKind,
+}
+
+/// The plan of `manifest` for a worker of `definitions`. Pure.
+///
+/// Errors: [`WorkerStartRefused::Profile`],
+/// [`WorkerStartRefused::ServedQueues`],
+/// [`WorkerStartRefused::ChildConnectionSettings`],
+/// [`WorkerStartRefused::LivenessTiming`].
+pub(super) fn plan_of(
+    manifest: &WorkerManifest,
+    definitions: &AppDefinitions,
+) -> Result<BootPlan, WorkerStartRefused> {
+    let selected = manifest
+        .selected_profile()
+        .map_err(WorkerStartRefused::Profile)?;
+    let served = ServedQueues::of_manifest(&manifest.claim.queues)
+        .map_err(WorkerStartRefused::ServedQueues)?;
+    let connection = ChildConnection::of_config(&manifest.app_broker_config(&selected))
+        .map_err(WorkerStartRefused::ChildConnectionSettings)?;
+    let recovery = manifest.recovery.to_config();
+    let timing = WorkerLivenessTiming::from_recovery_config(&recovery)
+        .map_err(WorkerStartRefused::LivenessTiming)?;
+    Ok(BootPlan {
+        process_config: manifest.worker_process_config(&selected),
+        launch: launch_of(manifest, connection),
+        claim_lease: claim_lease_of(manifest.claim.claim_lease, &recovery),
+        prefetch_buffer: manifest.claim.prefetch_buffer.0.get(),
+        payload: manifest.payload.to_config(),
+        workload: workload_of(definitions),
+        selected,
+        served,
+        timing,
+        recovery,
+    })
+}
+
+/// What the children serve: workflows when the definitions hold a
+/// workflow version. Pure.
+fn workload_of(definitions: &AppDefinitions) -> WorkerWorkloadKind {
+    match definitions.workflow_versions.is_empty() {
+        true => WorkerWorkloadKind::TasksOnly,
+        false => WorkerWorkloadKind::WithWorkflows,
+    }
+}
+
+/// The claim lease of the manifest: the app's lease, or the worker's
+/// recovery lease. Pure.
+fn claim_lease_of(lease: ClaimLease, recovery: &RecoveryConfig) -> Duration {
+    match lease {
+        ClaimLease::WorkerDefault => Duration::from_millis(recovery.claim_lease_ms),
+        ClaimLease::Milliseconds { ms } => Duration::from_millis(u64::from(ms.0.get())),
+    }
+}
+
+/// A command of the manifest as the spawner's command. Pure.
+fn command_of(command: &ChildCommandManifest) -> ChildCommand {
+    ChildCommand {
+        program: PathBuf::from(&command.program),
+        args: command.args.iter().map(OsString::from).collect(),
+    }
+}
+
+/// The child log level of a manifest level. Pure.
+const fn child_log_level(level: WorkerLogLevel) -> ChildLogLevel {
+    match level {
+        WorkerLogLevel::Debug => ChildLogLevel::Debug,
+        WorkerLogLevel::Info => ChildLogLevel::Info,
+        WorkerLogLevel::Warning => ChildLogLevel::Warning,
+        WorkerLogLevel::Error => ChildLogLevel::Error,
+        WorkerLogLevel::Critical => ChildLogLevel::Critical,
+    }
+}
+
+/// What every child of `manifest` runs, with the connection settings
+/// `connection`. Pure.
+fn launch_of(manifest: &WorkerManifest, connection: ChildConnection) -> ChildLaunch {
+    let launch = &manifest.child_launch;
+    ChildLaunch {
+        command: command_of(&launch.command),
+        preload: match &launch.preload {
+            PreloadLaunch::Command { command } => PreloadProgram::Command(command_of(command)),
+            PreloadLaunch::NoPreloadProgram => PreloadProgram::NoPreloadProgram,
+        },
+        program: match &launch.program {
+            ManifestChildProgram::Python {
+                app_locator,
+                imports,
+                sys_path_roots,
+                parent_sys_path,
+                parent_argv,
+            } => ChildProgram::Python(PythonProgram {
+                app_locator: app_locator.clone(),
+                imports: imports.clone(),
+                sys_path_roots: sys_path_roots.clone(),
+                parent_sys_path: parent_sys_path.clone(),
+                parent_argv: parent_argv.clone(),
+            }),
+            ManifestChildProgram::Host => ChildProgram::Host,
+        },
+        log_level: child_log_level(launch.log_level),
+        database: ChildDatabaseInit {
+            database_url: DatabaseUrl::new(manifest.database.database_url.expose().to_owned()),
+            connection,
+        },
+    }
+}
+
+/// The registration of a worker of `plan`, with `definitions` and the
+/// served queues of the plan. Pure but for the process facts it reads (pid,
+/// host name).
+///
+/// # Panics
+///
+/// When the process id is above `i32::MAX`: a process id is a `pid_t`.
+fn registration_of(definitions: &AppDefinitions, plan: &BootPlan) -> RegistrationRequest {
+    let pid = match i32::try_from(std::process::id()) {
+        Ok(pid) => pid,
+        Err(refused) => panic!("the process id is above the pid_t range: {refused}"),
+    };
+    RegistrationRequest {
+        worker: WorkerIdentity {
+            pid,
+            hostname: gethostname::gethostname().to_string_lossy().into_owned(),
+            process_name: WORKER_PROCESS_NAME.to_owned(),
+            capabilities: capabilities_of(&plan.selected),
+        },
+        prefetch_buffer: plan.prefetch_buffer,
+        retention_classes: definitions.retention_classes.clone(),
+        error_codes: definitions.error_codes.clone(),
+        queues: plan.served.declarations(),
+        run_limits: definitions.run_limits.clone(),
+        tasks: definitions.tasks.clone(),
+        workflows: definitions.workflows.clone(),
+        workflow_versions: definitions.workflow_versions.clone(),
+        code_schedules: definitions.code_schedules.clone(),
+        cluster_settings: definitions.cluster_settings.clone(),
+    }
+}
+
+/// The capabilities of a worker of `selected`: the stored code of each
+/// execution mode of its child processes, one byte each, in the order
+/// isolated, shared async, shared thread. Its task names and workflow
+/// versions are registered in their own rows. Pure.
+pub(super) fn capabilities_of(selected: &SelectedProfile) -> Vec<u8> {
+    let layout = child_layout(&selected.profile);
+    [
+        (layout.isolated, ExecutionMode::Isolated),
+        (layout.shared_async, ExecutionMode::SharedAsync),
+        (layout.shared_thread, ExecutionMode::SharedThread),
+    ]
+    .into_iter()
+    .filter(|(children, _)| *children > 0)
+    .map(|(_, mode)| u8::try_from(mode.as_i16()).unwrap_or(u8::MAX))
+    .collect()
+}
+
+/// Registers the worker with `request` on a connection of `main`, in one
+/// transaction, within the caller work bound of the pool.
+///
+/// Errors: [`RegistrationRefused`]; nothing was committed.
+async fn register(
+    main: &CorePool,
+    request: &RegistrationRequest,
+) -> Result<RegisteredIds, RegistrationRefused> {
+    let bound = main.caller_work_bound();
+    let mut connection = main
+        .checkout(CheckoutClass::Batch)
+        .await
+        .map_err(RegistrationRefused::Checkout)?;
+    match tokio::time::timeout(bound, register_worker(connection.client_mut(), request)).await {
+        Ok(Ok(ids)) => Ok(ids),
+        Ok(Err(error)) => Err(RegistrationRefused::Refused(error)),
+        Err(_elapsed) => {
+            // The cut may leave the transaction open on the connection.
+            connection.discard();
+            Err(RegistrationRefused::TimeLimitPassed { bound })
+        }
+    }
+}
+
+/// The claim routes of a worker: each attempt route of the registration
+/// whose mode the children of the plan serve, with the priority of its
+/// queue; the `ISOLATED` route of each queue, by id and by name; the bodies
+/// of the queued tasks of the definitions; the names of the queues. Pure.
+pub(super) struct ClaimSetup {
+    pub(super) routes: Vec<ClaimRouteInput>,
+    pub(super) isolated_routes: HashMap<i16, i32>,
+    pub(super) isolated_routes_by_name: HashMap<String, i32>,
+    pub(super) bodies: RegisteredTaskBodies,
+    pub(super) queue_names: QueueNames,
+}
+
+/// The claim setup of `ids` for a worker of `plan` with `definitions`.
+/// Pure.
+pub(super) fn claim_setup_of(
+    ids: &RegisteredIds,
+    plan: &BootPlan,
+    definitions: &AppDefinitions,
+) -> ClaimSetup {
+    let layout = child_layout(&plan.selected.profile);
+    let served_classes =
+        ClaimPlan::for_children(layout.isolated, layout.shared_async, layout.shared_thread)
+            .served_classes();
+    let priorities: HashMap<String, i16> = plan
+        .served
+        .declarations()
+        .into_iter()
+        .map(|queue| (queue.name, queue.priority))
+        .collect();
+    let queue_names = QueueNames::of_registered(&ids.queues);
+    let mut setup = ClaimSetup {
+        routes: Vec::new(),
+        isolated_routes: HashMap::new(),
+        isolated_routes_by_name: HashMap::new(),
+        bodies: bodies_of(ids, definitions),
+        queue_names: queue_names.clone(),
+    };
+    for (&(queue_id, mode), &route_id) in &ids.attempt_routes {
+        let Some(name) = queue_names.get(queue_id) else {
+            continue;
+        };
+        if mode == ExecutionMode::Isolated {
+            let _first = setup.isolated_routes.insert(queue_id, route_id);
+            let _first = setup
+                .isolated_routes_by_name
+                .insert(name.to_owned(), route_id);
+        }
+        if let (true, Some(&queue_priority)) = (
+            served_classes.contains(&execution_of(mode)),
+            priorities.get(name),
+        ) {
+            setup.routes.push(ClaimRouteInput {
+                route_id,
+                queue_id,
+                queue_priority,
+                execution_mode: mode,
+            });
+        }
+    }
+    setup.routes.sort_by_key(|route| route.route_id);
+    setup
+}
+
+/// The registered bodies: each queued task of the definitions with its
+/// declared mode. Pure.
+fn bodies_of(ids: &RegisteredIds, definitions: &AppDefinitions) -> RegisteredTaskBodies {
+    RegisteredTaskBodies::from_ids(definitions.tasks.iter().filter_map(|task| {
+        match (
+            task.kind,
+            task.execution_mode,
+            ids.task_names.get(&task.name),
+        ) {
+            (TaskKind::Queued, Some(mode), Some(&task_name_id)) => Some((task_name_id, mode)),
+            (TaskKind::Queued | TaskKind::DatabaseStep, _, _) => None,
+        }
+    }))
+}
+
+/// The beat runtime of a booting worker and what it shares with the rest
+/// of the worker: the liveness state (its gate closes the claim gate), the
+/// held dispatches of the children (the lease frames and the kills of a
+/// self-stop), and the regains of the end path.
+pub(super) struct StartedBeats {
+    pub(super) runtime: WorkerBeatRuntime,
+    pub(super) pool: Arc<CorePool>,
+    pub(super) liveness: LivenessState,
+    pub(super) live: LiveDispatches,
+    pub(super) regains: LockRegains,
+}
+
+impl StartedBeats {
+    /// The beat writer and the watchdog of worker `worker_id`, on a beat
+    /// pool of its own; `self_stop` ends the worker at a self-stop.
+    ///
+    /// Errors: [`WorkerStartRefused::BeatPool`],
+    /// [`WorkerStartRefused::BeatThreads`].
+    fn start(
+        plan: &BootPlan,
+        worker_id: i32,
+        self_stop: &Arc<dyn SelfStopHook>,
+        log: StatementLog,
+    ) -> Result<StartedBeats, WorkerStartRefused> {
+        let environment = ConnectionEnvironment::capture()
+            .map_err(|cause| WorkerStartRefused::BeatPool(PoolSettingsError::Environment(cause)))?;
+        let pool = Arc::new(
+            worker_beat_pool(&plan.process_config, &environment)
+                .map_err(WorkerStartRefused::BeatPool)?,
+        );
+        let liveness = LivenessState::new(CancellationToken::new());
+        let live = LiveDispatches::default();
+        let regains = LockRegains::new();
+        let config = WorkerBeatRuntimeConfig {
+            lease_sink: Arc::new(live.clone()),
+            child_kill_hook: Arc::new(live.clone()),
+            self_stop_hook: Arc::clone(self_stop),
+            regains: regains.clone(),
+            ..WorkerBeatRuntimeConfig::production(
+                worker_id,
+                plan.timing,
+                log,
+                ProcessExit::Standard,
+            )
+        };
+        let runtime = WorkerBeatRuntime::start(Arc::clone(&pool), liveness.clone(), config)
+            .map_err(WorkerStartRefused::BeatThreads)?;
+        Ok(StartedBeats {
+            runtime,
+            pool,
+            liveness,
+            live,
+            regains,
+        })
+    }
+
+    /// Stops the beat threads, then closes the beat pool.
+    pub(super) fn stop(self) {
+        self.runtime.stop();
+        self.pool.close();
+    }
+}
+
+/// The held ends of a worker of `plan` on `beats`: the claim gate closes
+/// at its seats; at most its seats plus its claim budget are held; each end
+/// is held at most `T_self`.
+fn held_ends_of(plan: &BootPlan, beats: &StartedBeats) -> HeldEnds {
+    let capacity = HeldEndsCapacity::of_profile(&plan.selected.profile);
+    let budget = claim_budget(&plan.selected.profile, plan.prefetch_buffer);
+    HeldEnds::new(
+        capacity,
+        HeldEndsBounds::of_worker(capacity, budget),
+        plan.timing.self_stop_after,
+        beats.liveness.gate(),
+        beats.regains.clone(),
+    )
+}
+
+/// What the boot steps after the database start read.
+struct BootContext<'a> {
+    start: &'a WorkerStart,
+    plan: &'a BootPlan,
+    pools: &'a Arc<OpenPools>,
+    log: StatementLog,
+}
+
+/// The coordinator of a worker registered as `ids`, with the claim setup
+/// `setup` and the held ends `held_ends`, on the pools of `context`.
+fn coordinator_of(
+    context: &BootContext<'_>,
+    ids: &RegisteredIds,
+    setup: &ClaimSetup,
+    held_ends: HeldEnds,
+) -> WorkerCoordinator {
+    let plan = context.plan;
+    let profile = &plan.selected.profile;
+    WorkerCoordinator::new(
+        context.pools.pools().main_shared(),
+        context.pools.pools().session_work_shared(),
+        context.log,
+        context.start.codec.as_coordinator_codec(),
+        Some(Arc::clone(context.pools)),
+        AppOutboxRelays::none(),
+        WorkerCoordinatorConfig {
+            worker_id: ids.worker_id,
+            routes: setup.routes.clone(),
+            isolated_routes: setup.isolated_routes.clone(),
+            registered_bodies: setup.bodies.clone(),
+            wake_up_routes: Vec::new(),
+            wake_up_isolated_routes: HashMap::new(),
+            registered_workflow_versions: RegisteredWorkflowVersions::default(),
+            wake_up_policy: None,
+            claim_limit: claim_budget(profile, plan.prefetch_buffer).get(),
+            claim_lease: plan.claim_lease,
+            end_batch_flushers: END_BATCH_FLUSHERS,
+            end_batch_queue_capacity: finalize_queue_bound(profile, plan.prefetch_buffer).get(),
+            end_batch_options: EndBatchOptions::default(),
+            held_ends,
+            owner_death_span: plan.timing.death_span(),
+            reaper_options: ReaperPassOptions::default(),
+        },
+    )
+}
+
+/// The serving parts of a booted worker: the coordinator, the outcome
+/// writer of the slots (on the coordinator's end batcher), the pools of the
+/// children and their spawner, the held ends and the queue names.
+pub(crate) struct ServingParts {
+    pub(super) coordinator: Arc<WorkerCoordinator>,
+    pub(super) writer: OutcomeWriter,
+    pub(super) children: WorkerChildren,
+    pub(super) spawner: Spawner,
+    pub(super) held_ends: HeldEnds,
+    pub(super) queue_names: QueueNames,
+    pub(super) drain_timeout: Duration,
+    pub(super) recovery_every: Duration,
+}
+
+/// A worker that booted: its connection, its beats and its serving parts.
+pub(crate) struct BootedWorker {
+    pub(super) connection: ProcessConnection,
+    pub(super) beats: StartedBeats,
+    pub(super) serving: ServingParts,
+}
+
+/// How the boot ended, when no step refused.
+pub(super) enum Booted {
+    Serving(Box<BootedWorker>),
+    StoppedDuringBoot(StoppedDuringBoot),
+}
+
+/// Runs the boot steps of `start`: the plan, the memory fit log, the
+/// database start by `schedule`, then [`boot_connected`].
+///
+/// Errors: [`WorkerStartRefused`] of the first step that refuses; what the
+/// boot opened is closed.
+pub(super) async fn boot_worker(
+    start: WorkerStart,
+    schedule: &StartRetrySchedule,
+    stop: &CancellationToken,
+) -> Result<Booted, WorkerStartRefused> {
+    let plan = plan_of(&start.manifest, &start.definitions)?;
+    log_boot_step(BootStep::MemoryFit);
+    let _memory = log_memory_fit_at_boot(&plan.selected);
+    log_boot_step(BootStep::DatabaseStart);
+    let loops = LoopWork::WorkerParent {
+        beat_interval: plan.timing.beat_interval,
+    };
+    let process = ConnectingProcess::Worker { loops };
+    let connected = start_database(&plan.process_config, start.family, process, schedule, stop)
+        .await
+        .map_err(WorkerStartRefused::DatabaseStart)?;
+    let connection = match connected {
+        DatabaseStart::Connected(connection) => connection,
+        DatabaseStart::StoppedDuringWait { last } => {
+            return Ok(Booted::StoppedDuringBoot(
+                StoppedDuringBoot::DatabaseStart { last },
+            ));
+        }
+    };
+    match boot_connected(&start, &plan, &connection, stop).await {
+        Ok((beats, ServingStart::Serving(serving))) => {
+            Ok(Booted::Serving(Box::new(BootedWorker {
+                connection,
+                beats,
+                serving,
+            })))
+        }
+        Ok((beats, ServingStart::StoppedDuringStart(serving))) => {
+            let booted = BootedWorker {
+                connection,
+                beats,
+                serving,
+            };
+            let stopped = super::serve::stop_worker(booted).await;
+            Ok(Booted::StoppedDuringBoot(StoppedDuringBoot::Children(
+                stopped,
+            )))
+        }
+        Err(refused) => {
+            let _closed = connection.close().await;
+            Err(refused)
+        }
+    }
+}
+
+/// How the start of the serving parts ended, when no step refused.
+enum ServingStart {
+    Serving(ServingParts),
+    /// The stop came while the first generation of the children booted.
+    StoppedDuringStart(ServingParts),
+}
+
+/// The steps after the database start: the connection fit log, the
+/// registration, the beat runtime, then [`boot_serving`].
+///
+/// Errors: [`WorkerStartRefused`] of the first step that refuses; a beat
+/// runtime that started is stopped.
+async fn boot_connected(
+    start: &WorkerStart,
+    plan: &BootPlan,
+    connection: &ProcessConnection,
+    stop: &CancellationToken,
+) -> Result<(StartedBeats, ServingStart), WorkerStartRefused> {
+    let log = connection.statement_log();
+    let pools = connection
+        .core()
+        .pools()
+        .map_err(WorkerStartRefused::BeatPool)?;
+    log_boot_step(BootStep::ConnectionFit);
+    let _fit = log_connection_fit_at_boot(
+        &plan.selected,
+        plan.workload,
+        &plan.process_config,
+        pools.main(),
+        log,
+    )
+    .await;
+    log_boot_step(BootStep::Registration);
+    let ids = register(pools.main(), &registration_of(&start.definitions, plan))
+        .await
+        .map_err(WorkerStartRefused::Registration)?;
+    log_boot_step(BootStep::BeatRuntime);
+    let beats = StartedBeats::start(plan, ids.worker_id, &start.self_stop, log)?;
+    let context = BootContext {
+        start,
+        plan,
+        pools: &pools,
+        log,
+    };
+    match boot_serving(&context, &ids, &beats, stop).await {
+        Ok(serving) => Ok((beats, serving)),
+        Err(refused) => {
+            beats.stop();
+            Err(refused)
+        }
+    }
+}
+
+/// The steps after the beat runtime: the early partition coverage pass,
+/// the child pools and their first generation, the held ends, the
+/// coordinator and the outcome writer of the slots.
+///
+/// Errors: [`WorkerStartRefused::PartitionCoverage`],
+/// [`WorkerStartRefused::Spawner`], [`WorkerStartRefused::Placement`],
+/// [`WorkerStartRefused::ChildrenStart`]; started pools and the spawner
+/// are stopped.
+async fn boot_serving(
+    context: &BootContext<'_>,
+    ids: &RegisteredIds,
+    beats: &StartedBeats,
+    stop: &CancellationToken,
+) -> Result<ServingStart, WorkerStartRefused> {
+    log_boot_step(BootStep::PartitionCoverage);
+    let _covered = ensure_partition_coverage(
+        context.pools.pools().session_work(),
+        context.log,
+        &CoverageOptions::default(),
+    )
+    .await
+    .map_err(WorkerStartRefused::PartitionCoverage)?;
+    log_boot_step(BootStep::Children);
+    let (children, spawner, started) =
+        start_children(context.plan, ids.worker_id, beats, stop).await?;
+    let held_ends = held_ends_of(context.plan, beats);
+    let setup = claim_setup_of(ids, context.plan, &context.start.definitions);
+    let coordinator = Arc::new(coordinator_of(context, ids, &setup, held_ends.clone()));
+    let writer = OutcomeWriter::new(
+        context.pools.pools().main_shared(),
+        context.log,
+        ids.worker_id,
+        context.plan.payload.clone(),
+        Some(Arc::clone(context.pools)),
+        held_ends.clone(),
+    )
+    .with_batcher(coordinator.batcher().clone(), setup.isolated_routes_by_name);
+    let serving = ServingParts {
+        coordinator,
+        writer,
+        children,
+        spawner,
+        held_ends,
+        queue_names: setup.queue_names,
+        drain_timeout: context.plan.selected.profile.drain_timeout.get(),
+        recovery_every: Duration::from_millis(context.plan.recovery.check_interval_ms),
+    };
+    Ok(match started {
+        FirstGeneration::Started => ServingStart::Serving(serving),
+        FirstGeneration::Stopped => ServingStart::StoppedDuringStart(serving),
+    })
+}
+
+/// Whether the first generation of the children started.
+enum FirstGeneration {
+    Started,
+    /// The stop came during the start.
+    Stopped,
+}
+
+/// Starts the spawner and the pools of the profile of `plan` for worker
+/// `worker_id`, and waits for their first generation, or for `stop`.
+///
+/// Errors: [`WorkerStartRefused::Spawner`], [`WorkerStartRefused::Placement`],
+/// [`WorkerStartRefused::ChildrenStart`]; started pools and the spawner
+/// are stopped.
+async fn start_children(
+    plan: &BootPlan,
+    worker_id: i32,
+    beats: &StartedBeats,
+    stop: &CancellationToken,
+) -> Result<(WorkerChildren, Spawner, FirstGeneration), WorkerStartRefused> {
+    let profile = &plan.selected.profile;
+    let placement = plan_placement(profile.parent_cpu).map_err(WorkerStartRefused::Placement)?;
+    let spawner = Spawner::start().map_err(WorkerStartRefused::Spawner)?;
+    let facts = PoolFacts {
+        worker_id,
+        pending_limit: pending_task_limit(profile, plan.prefetch_buffer),
+        placement,
+        workload: plan.workload,
+        telemetry: WorkerTelemetry::Off,
+    };
+    let children = WorkerChildren::start(
+        profile,
+        &plan.launch,
+        &facts,
+        &spawner.handle(),
+        &beats.live,
+    );
+    let threads = WorkerThreads::of_this_process();
+    let first = tokio::select! {
+        first = children.wait_first_generation(&threads) => first,
+        () = stop.cancelled() => Ok(ChildrenStart::Stopped),
+    };
+    match first {
+        Ok(ChildrenStart::Started { .. }) => Ok((children, spawner, FirstGeneration::Started)),
+        Ok(ChildrenStart::Stopped) => Ok((children, spawner, FirstGeneration::Stopped)),
+        Err(failed) => {
+            let _stopped = children.stop(profile.drain_timeout.get()).await;
+            let _spawner: SpawnerStopReport = spawner.stop(SPAWNER_STOP_BOUND);
+            Err(WorkerStartRefused::ChildrenStart(failed))
+        }
+    }
+}

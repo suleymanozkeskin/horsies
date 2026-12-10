@@ -69,7 +69,10 @@ use super::dispatch::{
     AttemptEnd, AttemptLog, BodyReturn, CancelledEnd, NotRunCause, RetryPlacement,
     SecondCancelAfterSignal, TimeoutCancel, TimeoutSeen,
 };
-use super::pool::{Answer, BusySlot, MemoryLimit, PoolShared, QueuedRun, SlotHeldChild, TaskLimit};
+use super::pool::{
+    Answer, BusySlot, ChildHistory, MemoryLimit, PoolShared, QueuedRun, SlotHeldChild, Taken,
+    TaskLimit,
+};
 use super::replacement::{reason_of_loss, tell_replaced, ChildLeave, GenerationChild};
 use super::route::{IsolatedCancelStop, IsolatedClaimLostStop, IsolatedDeadline};
 use super::seat_runs::SHARED_BACKSTOP_MARGIN;
@@ -405,6 +408,9 @@ enum IdleEnd {
     ChildEnded,
     /// The exit watch of the child closed: no exit of it can be seen.
     ExitWatchClosed,
+    /// The first waiting task needs a fresh child, and this child ran a
+    /// task: the slot retires it and boots a fresh one.
+    FreshChildAsked,
 }
 
 /// What the wait for work gave.
@@ -454,7 +460,11 @@ async fn serve_generation(
     let mut tasks_done: u64 = 0;
     let mut notice = ReadyNotice::AtFirstWait;
     let (leaves, leaving) = loop {
-        let (run, busy) = match next_run(shared, &channel, notice).await {
+        let history = match tasks_done {
+            0 => ChildHistory::NoTaskRun,
+            _ => ChildHistory::RanTasks,
+        };
+        let (run, busy) = match next_run(shared, &channel, notice, history).await {
             NextRun::Run(run, busy) => (*run, busy),
             NextRun::NoRun(idle) => break (ChildLeaves::Idle(idle), LeavingTask::NoTask),
         };
@@ -464,6 +474,7 @@ async fn serve_generation(
             frame,
             deadline,
             cancel_stop,
+            child: _,
             answer,
             log,
         } = run;
@@ -579,7 +590,10 @@ async fn leave_slot(mut channel: ChildChannel, leaves: ChildLeaves) -> ChildLeav
                     channel.has_exited()
                 }
                 (IdleEnd::ChildEnded, true)
-                | (IdleEnd::PoolNotServing | IdleEnd::ExitWatchClosed, _) => exited,
+                | (
+                    IdleEnd::PoolNotServing | IdleEnd::ExitWatchClosed | IdleEnd::FreshChildAsked,
+                    _,
+                ) => exited,
             };
             let exit = channel.dispose_lost().await;
             log_end_without_task(pid, exit);
@@ -611,6 +625,7 @@ fn idle_leave(idle: IdleEnd, exited: bool, exit: ChildExit) -> ChildLeave {
     match (idle, EndWithoutTask::of(exit), exited) {
         (IdleEnd::PoolNotServing, _, _) => ChildLeave::AtPoolStop,
         (IdleEnd::ExitWatchClosed, _, _) => ChildLeave::For(ReplaceReason::SpawnerStopped),
+        (IdleEnd::FreshChildAsked, _, _) => ChildLeave::For(ReplaceReason::FreshChild),
         (IdleEnd::ChildEnded, EndWithoutTask::CoreStopped, _) => {
             ChildLeave::For(ReplaceReason::CoreStopped)
         }
@@ -666,6 +681,7 @@ async fn next_run(
     shared: &Arc<PoolShared>,
     channel: &ChildChannel,
     mut notice: ReadyNotice,
+    history: ChildHistory,
 ) -> NextRun {
     let mut exit = channel.exit_watch();
     let mut idle = shared.idle_slot();
@@ -676,8 +692,10 @@ async fn next_run(
             (false, true) => return NextRun::NoRun(IdleEnd::ChildEnded),
             (false, false) => {}
         }
-        if let Some((run, busy)) = idle.take() {
-            return NextRun::Run(Box::new(run), busy);
+        match idle.take(history) {
+            Taken::Run(run, busy) => return NextRun::Run(run, busy),
+            Taken::NeedsFreshChild => return NextRun::NoRun(IdleEnd::FreshChildAsked),
+            Taken::Nothing => {}
         }
         match notice {
             ReadyNotice::AtFirstWait => {

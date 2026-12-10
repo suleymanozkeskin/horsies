@@ -551,6 +551,44 @@ pub(crate) fn child_holding_its_first_run(pid_file: &Path) -> ChildCommand {
     ))
 }
 
+/// The most parent frames that [`child_answering_every_run`] takes: its run
+/// frames and the `run_lease` frames between them. No test sends this many.
+const ANSWERING_CHILD_FRAMES: usize = 600;
+
+/// The text of the task id in the encoded frames of the scripted task 0.
+const PLACEHOLDER_TASK_ID: &str = "00000000-0000-0000-0000-000000000000";
+
+/// A child of any kind that writes its pid to `pid_file`, boots, then
+/// answers each run frame with the result `value` of the task that the
+/// frame names, and takes each `run_lease` frame: the child of a worker
+/// that claims its tasks from the database, whose task ids a test does not
+/// know before the run. It exits 0 at the stop frame; 3 at any other frame
+/// or after [`ANSWERING_CHILD_FRAMES`] frames.
+pub(crate) fn child_answering_every_run(pid_file: &Path, value: u32) -> ChildCommand {
+    let bytes = encode_child_frame(&result_frame(&task(0, ExecutionClass::Isolated), value))
+        .unwrap()
+        .to_bytes();
+    let at = bytes
+        .windows(PLACEHOLDER_TASK_ID.len())
+        .position(|window| window == PLACEHOLDER_TASK_ID.as_bytes())
+        .expect("the result frame names its task id as text");
+    let format = format!(
+        "{}%s{}",
+        printf_bytes(&bytes[..at]),
+        printf_bytes(&bytes[at + PLACEHOLDER_TASK_ID.len()..])
+    );
+    shell(&format!(
+        "echo $$ > '{pid}'; {boot}for n in {{1..{ANSWERING_CHILD_FRAMES}}}; do {next}case $meta in \
+         *'\"kind\":\"run_lease\"'*) ;; \
+         *'\"kind\":\"run\"'*) id=${{meta#*\\\"task_id\\\":\\\"}}; id=${{id%%\\\"*}}; \
+         printf '{format}' \"$id\" >&\"$0\";; \
+         *) exit 3;; esac; done; exit 3",
+        pid = pid_file.display(),
+        boot = boot_any_kind(),
+        next = read_frame(),
+    ))
+}
+
 /// Children of any kind whose ready frame reports an RSS by boot order: the
 /// n-th child to boot reports `readings[n - 1]`, a later child the last
 /// reading. Each then serves nothing: it exits at the stop frame. The boot
@@ -967,7 +1005,7 @@ pub(super) async fn serving(board: &PoolBoard, index: usize) -> ProcessId {
 }
 
 /// Whether `pid` names no process, or a zombie that no one reaped yet.
-pub(super) fn process_ended(pid: libc::pid_t) -> bool {
+pub(crate) fn process_ended(pid: libc::pid_t) -> bool {
     // SAFETY: signal 0 checks the process and sends nothing.
     let alive = unsafe { libc::kill(pid, 0) } == 0;
     match alive {

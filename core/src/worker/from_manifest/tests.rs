@@ -1,525 +1,495 @@
-//! The worker plan of a worker manifest (Python `cli.py`, `worker_command`
-//! and `run_worker`).
+//! The worker builder on PostgreSQL 18.2 with scripted children (real
+//! processes): a task sent to a worker built from a manifest and the app's
+//! definitions runs in a child and ends completed with its output; the boot
+//! runs its steps in their order; a database that refuses the connect is
+//! tried again and the start ends with its typed refusal. Pure tests of the
+//! conversion of a begun attempt and of the worker's capabilities.
 
-use std::collections::HashMap;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
 
-use serde_json::json;
+use serde_json::{json, Value};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 
+use super::boot::{capabilities_of, plan_of};
+use super::claimed::{child_run_of, ChildRun, QueueNames};
 use super::*;
-use crate::core::config::worker_profile::ProfileSelectionRefused;
+use crate::broker::core_rows::StatementLog;
+use crate::broker::enqueue_task::{send_task, SendItemOutcome, SendMode, SendTaskError};
+use crate::broker::history_reads::read_task_run_end;
+use crate::broker::pools::session_core_pool_for_test_url;
+use crate::broker::registries::{
+    ExecutionMode, RetentionClassDeclaration, RetentionFamily, RetentionKind, TaskKind,
+    TaskOptionsSpec,
+};
+use crate::catalog::RunEndKind;
+use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use crate::core::history::reads::detail::{DecodedValue, TaskReadOutcome};
+use crate::core::history::reads::result::TaskEndRead;
+use crate::db::CorePool;
+use crate::test_support::LogCapture;
 use crate::test_support::TestDatabase;
-use crate::worker_manifest::parse_worker_manifest;
-use crate::worker_manifest::tests::{full_profile, manifest, named, parsed};
+use crate::worker::backoff::StartRetrySchedule;
+use crate::worker::claim_pass::PreparedBegunAttempt;
+use crate::worker::executor::slots::scripted::{
+    child_answering_every_run, idle_child_recording_pid, process_ended, TestDir,
+};
+use crate::worker::executor::slots::{ExecutionClass, PoolStopReport, TaskOrigin};
+use crate::worker::executor::supervisor::{ChildCommand, SpawnerStopReport};
+use crate::worker::retry::StoredOptions;
+use crate::worker::runner_beats::FnSelfStopHook;
+use crate::worker::worker::EndsAtStop;
+use crate::worker_manifest::tests::{manifest, named, parsed};
 
-fn batch_plan() -> WorkerPlan {
-    let manifest = parsed(&manifest(
-        &json!({"batch": full_profile()}),
-        &named("batch"),
-    ));
-    match WorkerPlan::of_manifest(&manifest) {
-        Ok(plan) => plan,
-        Err(refused) => panic!("the batch manifest gives a plan: {refused}"),
-    }
+/// The longest wait for the worker to register and open its partitions.
+const BOOT_WAIT: Duration = Duration::from_secs(60);
+/// The longest wait for the end of the sent task.
+const END_WAIT: Duration = Duration::from_secs(60);
+/// The longest wait for the stop of the worker.
+const STOP_WAIT: Duration = Duration::from_secs(60);
+/// The longest wait for the server to drop the connections of a stopped
+/// worker.
+const CONNECTIONS_GONE_WAIT: Duration = Duration::from_secs(10);
+/// The pause between two reads of a polled state.
+const POLL: Duration = Duration::from_millis(50);
+
+const TASK_NAME: &str = "app.tasks.echo";
+const PROFILE_NAME: &str = "one_isolated";
+
+/// A profile of one isolated child with no recycle limit.
+fn one_isolated_child() -> Value {
+    json!({
+        "isolated": {
+            "kind": "CHILDREN",
+            "count": 1,
+            "recycle": {"after": {"kind": "NO_LIMIT"}, "above": {"kind": "NO_LIMIT"}},
+            "pool": {"min_size": 0, "max_size": 1, "pre_ping": false},
+            "task_send_pool": 1
+        },
+        "shared_async": {"kind": "NO_CHILDREN"},
+        "shared_thread": {"kind": "NO_CHILDREN"},
+        "pool": {"max_size": {"kind": "FROM_SEATS"}},
+        "claim": {
+            "per_queue_per_pass": {"kind": "TASKS", "tasks": 1},
+            "claimed_per_worker": {"kind": "NO_LIMIT"}
+        },
+        "drain_timeout_ms": 5000,
+        "preload": "NO_PRELOAD",
+        "parent_cpu": "SHARED"
+    })
 }
 
-#[test]
-fn the_plan_takes_the_queues_and_claim_settings_of_the_claim_section() {
-    let plan = batch_plan();
-    let app = &plan.app_config;
-    assert_eq!(app.queue_mode, QueueMode::Custom);
-    let queues = app.custom_queues.as_ref().expect("custom queues");
-    assert_eq!(
-        queues
-            .iter()
-            .map(|queue| (queue.name.as_str(), queue.priority, queue.max_concurrency))
-            .collect::<Vec<_>>(),
-        vec![("high", 1, Some(0)), ("low", 100, None)]
+/// The manifest of a worker of [`one_isolated_child`] on `url` that serves
+/// the default queue, whose children run `command`.
+fn worker_manifest_on(url: &str, command: &ChildCommand) -> WorkerManifest {
+    let mut document = manifest(
+        &json!({ PROFILE_NAME: one_isolated_child() }),
+        &named(PROFILE_NAME),
     );
-    assert_eq!(
-        app.cluster_wide_cap,
-        crate::core::config::ClusterCapSetting::ClusterCap { tasks: 20 }
-    );
-    assert_eq!(app.prefetch_buffer, 0);
-    assert_eq!(app.claim_lease_ms, None);
-    assert_eq!(app.max_claim_renew_age_ms, 180_000);
-    assert_eq!(plan.worker_config.queues, vec!["high", "low"]);
-    assert_eq!(
-        plan.worker_config.queue_priorities,
-        HashMap::from([("high".to_owned(), 1), ("low".to_owned(), 100)])
-    );
-    assert_eq!(
-        plan.worker_config.queue_max_concurrency,
-        HashMap::from([("high".to_owned(), 0)])
-    );
-}
-
-#[test]
-fn the_plan_takes_the_child_launch_and_the_registered_classes() {
-    let plan = batch_plan();
-    let launch = &plan.launch;
-    assert_eq!(
-        launch.command,
-        ChildCommand {
-            program: PathBuf::from("/usr/bin/python3"),
-            args: ["-X", "dev", "-m", "horsies.core.worker.child_main"]
-                .map(OsString::from)
-                .to_vec(),
-        }
-    );
-    assert_eq!(
-        launch.preload,
-        PreloadProgram::Command(ChildCommand {
-            program: PathBuf::from("/usr/bin/python3"),
-            args: ["-X", "dev", "-m", "horsies.core.worker.preload_main"]
-                .map(OsString::from)
-                .to_vec(),
-        })
-    );
-    match &launch.program {
-        ChildProgram::Python(program) => {
-            assert_eq!(program.app_locator, "app.main:app");
-            assert_eq!(program.imports, vec!["app.tasks"]);
-        }
-        ChildProgram::Host => panic!("the manifest names a Python child"),
-    }
-    assert_eq!(launch.log_level, ChildLogLevel::Info);
-    let mut names: Vec<&str> = plan.registered.task_names().collect();
-    names.sort_unstable();
-    assert_eq!(
-        names,
-        vec!["app.tasks.add", "app.tasks.fetch", "app.tasks.resize"]
-    );
-    assert_eq!(plan.profile.name, "batch");
-}
-
-/// The worker process pool keeps the worker pre-ping; the children and the
-/// runner heartbeat pool read the app's settings.
-#[test]
-fn the_worker_process_and_the_app_broker_configs_differ_only_where_python_does() {
-    let plan = batch_plan();
-    assert!(!plan.broker_config.pool_pre_ping);
-    assert!(plan.app_config.database.pool_pre_ping);
-    assert_eq!(plan.broker_config.max_overflow, 0);
-    assert_eq!(
-        plan.broker_config.database_url,
-        plan.app_config.database.database_url
-    );
-}
-
-#[test]
-fn the_default_queue_mode_serves_the_one_default_queue() {
-    let mut document = manifest(&json!({"batch": full_profile()}), &named("batch"));
+    document["database"]["database_url"] = json!(url);
+    document["database"]["pool_timeout_seconds"] = json!(10);
     document["claim"]["queues"] = json!({"kind": "DEFAULT"});
-    let plan = WorkerPlan::of_manifest(&parsed(&document)).expect("a plan");
-    assert_eq!(plan.app_config.queue_mode, QueueMode::Default);
-    assert!(plan.app_config.custom_queues.is_none());
-    assert_eq!(plan.worker_config.queues, vec!["default"]);
+    document["claim"]["cluster_wide_cap"] = json!({"kind": "NO_LIMIT"});
+    document["retention"]["queue_retention"] = json!({});
+    document["tasks"] = json!({TASK_NAME: {"execution": "ISOLATED", "error_codes": []}});
+    document["child_launch"] = json!({
+        "command": {
+            "program": command.program.to_string_lossy(),
+            "args": command.args.iter().map(|arg| arg.to_string_lossy()).collect::<Vec<_>>(),
+        },
+        "preload": {"kind": "NO_PRELOAD_PROGRAM"},
+        "program": {"kind": "HOST"},
+        "log_level": "INFO"
+    });
+    parsed(&document)
 }
 
-#[test]
-fn an_unknown_profile_gives_no_plan() {
-    let manifest = parsed(&manifest(
-        &json!({"batch": full_profile()}),
-        &named("other"),
-    ));
-    assert!(matches!(
-        WorkerPlan::of_manifest(&manifest),
-        Err(WorkerPlanRefused::Profile(
-            ProfileSelectionRefused::Unknown { .. }
-        ))
-    ));
-}
-
-#[test]
-fn transaction_mode_with_no_session_url_is_a_refused_connection_setting() {
-    let mut document = manifest(&json!({"batch": full_profile()}), &named("batch"));
-    document["database"]["pgbouncer_transaction_mode"] = json!(true);
-    let manifest = parse_worker_manifest(&document.to_string()).expect("the manifest parses");
-    assert!(matches!(
-        WorkerPlan::of_manifest(&manifest),
-        Err(WorkerPlanRefused::ConnectionSettings { .. })
-    ));
-}
-
-/// The broker of the worker process belongs to the client family of its
-/// caller: the Python CLI's worker records and checks `PYTHON`, the Rust
-/// client's `RUST`. Nothing connects.
-#[tokio::test]
-async fn the_worker_broker_is_of_the_family_of_its_caller() {
-    let plan = batch_plan();
-    for family in [ClientFamily::Python, ClientFamily::Rust] {
-        let broker = match worker_broker(&plan.broker_config, LoopWork::NoLoops, family).await {
-            Ok(broker) => broker,
-            Err(refused) => panic!("the batch plan's broker config is valid: {refused}"),
-        };
-        assert_eq!(broker.client_family(), family);
+fn task_class() -> RetentionClassDeclaration {
+    RetentionClassDeclaration {
+        family: RetentionFamily::Task,
+        kind: RetentionKind::Period { days: 14 },
     }
 }
 
-/// The install of the worker process's broker on an empty database records
-/// the family of its caller: `PYTHON` for the Python CLI's worker, `RUST` for
-/// the Rust client's. A worker broker that took a default family instead
-/// recorded `RUST` for the Python worker.
-#[tokio::test]
-async fn the_install_of_the_worker_broker_records_the_family_of_its_caller() {
-    for family in [ClientFamily::Python, ClientFamily::Rust] {
-        let database = TestDatabase::create_empty().await;
-        let broker = match worker_broker(
-            &PostgresConfig::from_database_url(database.url()),
-            LoopWork::NoLoops,
-            family,
+/// The definitions of an app of one isolated task on the default queue.
+fn definitions() -> AppDefinitions {
+    AppDefinitions {
+        retention_classes: vec![task_class()],
+        error_codes: Vec::new(),
+        run_limits: Vec::new(),
+        tasks: vec![TaskDeclaration {
+            name: TASK_NAME.to_owned(),
+            kind: TaskKind::Queued,
+            queue_name: Some("default".to_owned()),
+            execution_mode: Some(ExecutionMode::Isolated),
+            options: TaskOptionsSpec::from_encoded(b"{}".to_vec()),
+            run_limit: None,
+            published_value_names: Vec::new(),
+        }],
+        workflows: Vec::new(),
+        workflow_versions: Vec::new(),
+        code_schedules: Vec::new(),
+        cluster_settings: ClusterSettingsDeclaration {
+            stored_value_limit: 1_048_576,
+            cluster_cap: None,
+            cluster_cap_stripes: None,
+            worker_snapshot_days: 7,
+            incident_record_days: 30,
+            request_record_days: 7,
+            batches_at_once: 4,
+        },
+    }
+}
+
+/// The start of a worker of `manifest`, whose self-stop sets `stopped`.
+fn start_of(manifest: WorkerManifest, stopped: &Arc<AtomicBool>) -> WorkerStart {
+    let stopped = Arc::clone(stopped);
+    WorkerStart {
+        manifest,
+        definitions: definitions(),
+        family: ClientFamily::Rust,
+        codec: AppCodec::PlainValues,
+        self_stop: Arc::new(FnSelfStopHook(move |_trigger| {
+            stopped.store(true, Ordering::Release);
+        })),
+    }
+}
+
+/// Polls `reached` every [`POLL`] until it holds; fails the test after
+/// `bound`.
+async fn until<F, Fut>(what: &str, bound: Duration, mut reached: F)
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    let waited = tokio::time::timeout(bound, async {
+        while !reached().await {
+            tokio::time::sleep(POLL).await;
+        }
+    })
+    .await;
+    assert!(waited.is_ok(), "{what} within {bound:?}");
+}
+
+/// The id of the registered task retention class, once the worker
+/// registered it.
+async fn registered_class(database: &TestDatabase) -> i16 {
+    tokio::time::timeout(BOOT_WAIT, async {
+        loop {
+            let row = database
+                .client()
+                .query_opt(
+                    "SELECT retention_class_id FROM horsies_retention_classes \
+                     WHERE family = 1 AND kind = 1 AND period_days = 14",
+                    &[],
+                )
+                .await;
+            match row {
+                Ok(Some(row)) => break row.get::<_, i16>(0),
+                Ok(None) | Err(_) => tokio::time::sleep(POLL).await,
+            }
+        }
+    })
+    .await
+    .expect("the worker registers its definitions within the boot wait")
+}
+
+/// The end of the task run `task_run_id`, once it ended.
+async fn ended_run(
+    pool: &CorePool,
+    task_run_id: Uuid,
+) -> crate::core::history::reads::detail::TaskRunEndRecord {
+    tokio::time::timeout(END_WAIT, async {
+        loop {
+            let read = read_task_run_end(pool, StatementLog::Off, task_run_id, None, None, None)
+                .await
+                .expect("read the end");
+            match read {
+                TaskReadOutcome::Found(TaskEndRead::Ended(record)) => break *record,
+                TaskReadOutcome::Found(TaskEndRead::Pending { .. })
+                | TaskReadOutcome::Absent { .. } => tokio::time::sleep(POLL).await,
+            }
+        }
+    })
+    .await
+    .expect("the task run ends within the end wait")
+}
+
+/// Sends one task of [`TASK_NAME`] with `input` once the partitions of its
+/// class are open (the send is refused `IdRangeNotOpen` until the worker's
+/// coverage pass ran).
+async fn send_when_open(pool: &CorePool, class: i16, input: &[u8]) -> Uuid {
+    let item = TaskSendItem::new(TASK_NAME, class, input.to_vec());
+    let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepare");
+    let sent = tokio::time::timeout(BOOT_WAIT, async {
+        loop {
+            match send_task(pool, StatementLog::Off, None, &prepared, SendMode::Fresh).await {
+                Err(SendTaskError::IdRangeNotOpen { .. }) => tokio::time::sleep(POLL).await,
+                other => break other.expect("the send writes"),
+            }
+        }
+    })
+    .await
+    .expect("the partitions open within the boot wait");
+    match sent.item {
+        SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
+        other => panic!("expected Sent, got {other:?}"),
+    }
+}
+
+/// The connections to the test database besides the one of the test.
+async fn other_connections(database: &TestDatabase) -> i64 {
+    database
+        .client()
+        .query_one(
+            "SELECT count(*) FROM pg_stat_activity \
+             WHERE datname = current_database() AND pid <> pg_backend_pid()",
+            &[],
         )
         .await
-        {
-            Ok(broker) => broker,
-            Err(refused) => panic!("the config of a test database is valid: {refused}"),
-        };
-        if let Err(error) = broker.migrate().await {
-            panic!("the install on an empty database: {error}");
-        }
-        let recorded: String = database
-            .client()
-            .query_one("SELECT family FROM horsies_client_family", &[])
-            .await
-            .expect("the install wrote one family row")
-            .get(0);
-        assert_eq!(recorded, family.as_str());
-        broker.close().await;
-        drop(broker);
-        database.drop().await;
-    }
+        .expect("read the connections")
+        .get(0)
 }
 
-/// A manifest of the batch profile whose app has `handlers` and the span
-/// switch `spans`.
-fn plan_with(handlers: serde_json::Value, spans: &str) -> WorkerPlan {
-    let mut document = manifest(&json!({"batch": full_profile()}), &named("batch"));
-    document["handlers"] = handlers;
-    document["worker_ended_spans"] = json!(spans);
-    WorkerPlan::of_manifest(&parsed(&document)).expect("a plan")
+fn recorded_pid(pid_file: &Path) -> libc::pid_t {
+    std::fs::read_to_string(pid_file)
+        .expect("the child wrote its pid")
+        .trim()
+        .parse()
+        .expect("a pid")
 }
 
-/// No handler and no worker-ended span: no handler child.
-#[test]
-fn no_handler_and_no_span_plan_no_handler_child() {
-    assert_eq!(
-        batch_plan().telemetry.handler_child,
-        HandlerChildPlan::NoHandlerChild
-    );
-}
+/// A worker built from a manifest and definitions on a fresh database runs
+/// a sent task in a real child process: the task run ends completed with
+/// the output of the child, and the graceful stop leaves no child process,
+/// no connection of the worker and no end in flight.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worker_built_from_a_manifest_runs_a_sent_task_in_a_child_and_stops_clean() {
+    let database = TestDatabase::create_empty().await;
+    let dir = TestDir::new();
+    let pid_file = dir.file("child.pid");
+    let command = child_answering_every_run(Path::new(&pid_file), 7);
+    let self_stopped = Arc::new(AtomicBool::new(false));
+    let start = start_of(worker_manifest_on(database.url(), &command), &self_stopped);
+    let stop = CancellationToken::new();
+    let worker = tokio::spawn(run_worker(start, stop.clone()));
 
-/// The handlers plan one child, sent the event type of each handler and
-/// no other; their names are the handler label values, in order.
-#[test]
-fn the_handlers_plan_one_child_sent_their_types() {
-    let plan = plan_with(
-        json!({"kind": "HANDLERS", "handlers": [
-            {"name": "app.hooks.on_end", "event_type": "AttemptEnded"},
-            {"name": "app.hooks.on_claim", "event_type": "TaskClaimed"},
-            {"name": "app.hooks.on_claim_audit", "event_type": "TaskClaimed"}
-        ]}),
-        "NO_SPANS",
-    );
+    let class = registered_class(&database).await;
+    let pool = session_core_pool_for_test_url(database.url(), 2);
+    let task_run_id = send_when_open(&pool, class, br#"{"n":1}"#).await;
+    let record = ended_run(&pool, task_run_id).await;
+    pool.close();
+    assert_eq!(record.outcome, RunEndKind::Completed);
+    assert_eq!(record.result, Some(DecodedValue::Decoded(b"7".to_vec())));
+    let child_pid = recorded_pid(Path::new(&pid_file));
 
-    assert_eq!(
-        plan.telemetry.handler_child,
-        HandlerChildPlan::HandlerChild {
-            sent: SentEventTypes::of([EventTypeName::AttemptEnded, EventTypeName::TaskClaimed]),
-            handlers: vec![
-                "app.hooks.on_end".to_owned(),
-                "app.hooks.on_claim".to_owned(),
-                "app.hooks.on_claim_audit".to_owned(),
-            ],
-        }
-    );
-}
-
-/// Worker-ended spans plan a child also with no handler: it gets the
-/// `AttemptEnded` events, with or without a handler of that type.
-#[test]
-fn worker_ended_spans_plan_a_child_sent_attempt_ended() {
-    let spans_only = plan_with(json!({"kind": "NO_HANDLERS"}), "MAKE_SPANS");
-    let with_a_handler = plan_with(
-        json!({"kind": "HANDLERS", "handlers": [
-            {"name": "app.hooks.on_claim", "event_type": "TaskClaimed"}
-        ]}),
-        "MAKE_SPANS",
-    );
-
-    assert_eq!(
-        spans_only.telemetry.handler_child,
-        HandlerChildPlan::HandlerChild {
-            sent: SentEventTypes::of([EventTypeName::AttemptEnded]),
-            handlers: Vec::new(),
-        }
-    );
-    assert_eq!(
-        with_a_handler.telemetry.handler_child,
-        HandlerChildPlan::HandlerChild {
-            sent: SentEventTypes::of([EventTypeName::TaskClaimed, EventTypeName::AttemptEnded]),
-            handlers: vec!["app.hooks.on_claim".to_owned()],
-        }
-    );
-}
-
-/// The label names of the plan: every registered task, every queue, and
-/// the declared codes of each task.
-#[test]
-fn the_label_names_are_the_tasks_the_queues_and_the_declared_codes() {
-    let plan = batch_plan();
-
-    let mut tasks = plan.telemetry.task_names.clone();
-    tasks.sort();
-    assert_eq!(
-        tasks,
-        ["app.tasks.add", "app.tasks.fetch", "app.tasks.resize"]
-    );
-    assert_eq!(plan.telemetry.queue_names, ["high", "low"]);
-    let fetch: Vec<&str> = plan.telemetry.declared_codes["app.tasks.fetch"]
-        .iter()
-        .map(|code| code.as_str())
-        .collect();
-    assert_eq!(fetch, ["NOT_FOUND", "RATE_LIMITED"]);
-}
-
-/// The worker keeps the exit that its client gives: the Python bridge and
-/// the Rust client give `Standard`; a host whose runtime must not run its
-/// exit handlers gives `Immediate`.
-#[tokio::test]
-async fn the_worker_of_a_plan_keeps_the_exit_of_its_client() {
-    let immediate = ProcessExit::Immediate(crate::process_exit::ExitDrain::OutputOnly);
-    for (exit, is_immediate) in [(ProcessExit::Standard, false), (immediate, true)] {
-        let worker = Worker::from_plan(
-            batch_plan(),
-            crate::test_support::child_specs::no_child_specs(),
-            ClientFamily::Rust,
-            exit,
-        )
+    stop.cancel();
+    let run = tokio::time::timeout(STOP_WAIT, worker)
         .await
-        .expect("the batch plan gives a worker");
-        assert_eq!(
-            matches!(worker.process_exit(), ProcessExit::Immediate(_)),
-            is_immediate,
-            "{:?}",
-            worker.process_exit()
-        );
-    }
-}
-
-/// The broker of a worker built from its plan carries the loops of the
-/// worker parent: a unit of the parent's work on its main pool ends within
-/// one runner heartbeat interval, and caller work keeps
-/// `pool_timeout_seconds`. Nothing connects.
-#[tokio::test]
-async fn the_worker_of_a_plan_bounds_parent_work_by_the_runner_heartbeat_interval() {
-    let plan = batch_plan();
-    let interval =
-        std::time::Duration::from_millis(plan.app_config.recovery.runner_heartbeat_interval_ms);
-    let pool_timeout =
-        std::time::Duration::from_secs(u64::from(plan.broker_config.pool_timeout_seconds));
-    assert_ne!(
-        interval, pool_timeout,
-        "the plan tells the two bounds apart"
-    );
-    let worker = Worker::from_plan(
-        plan,
-        crate::test_support::child_specs::no_child_specs(),
-        ClientFamily::Rust,
-        ProcessExit::Standard,
-    )
-    .await
-    .expect("the batch plan gives a worker");
-    let open = worker
-        .broker()
-        .core_pools_for_read()
-        .expect("the pools build without I/O");
-    assert_eq!(open.main().worker_parent_work_deadline().bound(), interval);
-    assert_eq!(open.main().end_write_deadline().bound(), interval);
-    assert_eq!(open.main().caller_work_deadline().bound(), pool_timeout);
-}
-
-/// Telemetry off: with no handler and no worker-ended span, the worker
-/// has no telemetry value, so no event queue, and no handler child.
-#[tokio::test]
-async fn with_no_handler_and_no_span_the_worker_has_no_queue_and_no_child() {
-    let worker = Worker::from_plan(
-        batch_plan(),
-        crate::test_support::child_specs::no_child_specs(),
-        ClientFamily::Rust,
-        ProcessExit::Standard,
-    )
-    .await
-    .expect("the batch plan gives a worker");
-
-    let (telemetry, handler_child) = worker.telemetry_setup();
-
-    assert!(matches!(
-        telemetry,
-        crate::telemetry::worker::WorkerTelemetry::Off
-    ));
-    assert!(matches!(
-        handler_child,
-        crate::worker::worker::HandlerChildSetup::NoHandlerChild
-    ));
-}
-
-/// A handler gives the worker its telemetry value with an event queue, a
-/// registry that declares the handler's name, and the handler child.
-#[tokio::test]
-async fn a_handler_gives_the_worker_a_queue_a_child_and_its_label() {
-    let plan = plan_with(
-        json!({"kind": "HANDLERS", "handlers": [
-            {"name": "app.hooks.on_end", "event_type": "AttemptEnded"}
-        ]}),
-        "NO_SPANS",
-    );
-    let worker = Worker::from_plan(
-        plan,
-        crate::test_support::child_specs::no_child_specs(),
-        ClientFamily::Rust,
-        ProcessExit::Standard,
-    )
-    .await
-    .expect("the plan gives a worker");
-
-    let (telemetry, handler_child) = worker.telemetry_setup();
-
-    let crate::telemetry::worker::WorkerTelemetry::On(on) = telemetry else {
-        panic!("a worker with a handler records its telemetry");
+        .expect("the worker stops within its bound")
+        .expect("the worker task ends")
+        .expect("the worker started");
+    let WorkerRunEnd::Stopped(stopped) = run else {
+        panic!("the worker served before its stop: {run:?}");
     };
-    assert_eq!(
-        on.registry().labels().handlers.names(),
-        ["app.hooks.on_end".to_owned()]
-    );
-    assert!(matches!(
-        handler_child,
-        crate::worker::worker::HandlerChildSetup::HandlerChild(_)
-    ));
-}
-
-/// The manifest of the batch profile with the metrics endpoint `endpoint`.
-fn manifest_with_endpoint(endpoint: serde_json::Value) -> serde_json::Value {
-    let mut document = manifest(&json!({"batch": full_profile()}), &named("batch"));
-    document["metrics_endpoint"] = endpoint;
-    document
-}
-
-#[test]
-fn no_metrics_endpoint_plans_none() {
-    assert_eq!(
-        batch_plan().metrics_endpoint,
-        MetricsEndpointPlan::NoMetricsEndpoint
-    );
-}
-
-#[test]
-fn a_listen_address_plans_the_endpoint_with_the_codes_of_each_task() {
-    let document = manifest_with_endpoint(json!({
-        "kind": "LISTEN_ADDRESS", "host": "::1", "port": 9100
-    }));
-    let manifest = parsed(&document);
-    let plan = WorkerPlan::of_manifest(&manifest).expect("a plan");
-    let MetricsEndpointPlan::ListenAddress {
-        address,
-        task_codes,
-    } = plan.metrics_endpoint
-    else {
-        panic!("an address plans an endpoint");
-    };
-    assert_eq!(address.to_string(), "[::1]:9100");
-    assert_eq!(
-        task_codes,
-        manifest
-            .tasks
-            .iter()
-            .map(|(name, task)| (name.clone(), task.error_codes.clone()))
-            .collect::<BTreeMap<String, DeclaredErrorCodes>>()
-    );
-    assert_eq!(task_codes["app.tasks.fetch"].iter().count(), 2);
-}
-
-/// With an endpoint, the worker of the plan builds the registry of its
-/// tasks and queues. A queue named as the fallback of the `queue` label is
-/// not refused: the worker builds, and one WARNING line that names the flag
-/// names the queue and its reason. Nothing connects.
-#[cfg(feature = "metrics-endpoint")]
-#[tokio::test]
-async fn the_worker_of_an_endpoint_plan_builds_and_a_fallback_queue_name_is_one_warning() {
-    let capture = crate::test_support::LogCapture::new();
-    let _default = capture.set_default();
-    let endpoint = json!({"kind": "LISTEN_ADDRESS", "host": "127.0.0.1", "port": 9100});
-    let start = "--metrics-listen 127.0.0.1:9100: ";
-
-    let plan = WorkerPlan::of_manifest(&parsed(&manifest_with_endpoint(endpoint.clone())))
-        .expect("a plan");
-    let built = Worker::from_plan(
-        plan,
-        crate::test_support::child_specs::no_child_specs(),
-        ClientFamily::Rust,
-        ProcessExit::Standard,
+    assert_eq!(stopped.children.report, PoolStopReport::Drained);
+    assert_eq!(stopped.end_path.ends, EndsAtStop::AllSettled);
+    assert_eq!(stopped.spawner, SpawnerStopReport::AllReaped);
+    assert!(process_ended(child_pid), "the child {child_pid} ended");
+    until(
+        "the worker's connections are gone",
+        CONNECTIONS_GONE_WAIT,
+        || {
+            let database = &database;
+            async move { other_connections(database).await == 0 }
+        },
     )
     .await;
-    assert!(built.is_ok(), "{:?}", built.err());
-    assert_eq!(
-        capture.lines_starting(tracing::Level::WARN, start),
-        Vec::new()
-    );
-
-    let mut document = manifest_with_endpoint(endpoint);
-    document["claim"]["queues"]["queues"][0]["name"] = json!("(unknown)");
-    let plan = WorkerPlan::of_manifest(&parsed(&document)).expect("a plan");
-    let built = Worker::from_plan(
-        plan,
-        crate::test_support::child_specs::no_child_specs(),
-        ClientFamily::Rust,
-        ProcessExit::Standard,
-    )
-    .await;
-    assert!(built.is_ok(), "{:?}", built.err());
-    let warnings = capture.lines_starting(tracing::Level::WARN, start);
-    assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(
-        warnings[0]
-            .message
-            .ends_with("\"(unknown)\" in the queue names (the fallback text of the label)"),
-        "{}",
-        warnings[0].message
+        !self_stopped.load(Ordering::Acquire),
+        "no liveness self-stop"
+    );
+    database.drop().await;
+}
+
+/// The boot runs its steps in their order: the memory fit, the database
+/// start, the connection fit, the registration, the beats, the coverage
+/// pass, the children, then the worker serves.
+#[tokio::test]
+async fn the_boot_runs_its_steps_in_their_order() {
+    let capture = LogCapture::new();
+    let _guard = capture.set_default();
+    let database = TestDatabase::create_empty().await;
+    let dir = TestDir::new();
+    let command = idle_child_recording_pid(Path::new(&dir.file("child.pid")));
+    let self_stopped = Arc::new(AtomicBool::new(false));
+    let start = start_of(worker_manifest_on(database.url(), &command), &self_stopped);
+    let stop = CancellationToken::new();
+    let worker = tokio::spawn(run_worker(start, stop.clone()));
+    let steps = || -> Vec<String> {
+        capture
+            .events()
+            .into_iter()
+            .filter(|event| event.target == WORKER_BOOT)
+            .filter_map(|event| event.field("step").map(str::to_owned))
+            .collect()
+    };
+    until("the worker serves", BOOT_WAIT, || {
+        let served = steps()
+            .iter()
+            .any(|step| step == BootStep::Serving.as_str());
+        async move { served }
+    })
+    .await;
+
+    stop.cancel();
+    let run = tokio::time::timeout(STOP_WAIT, worker)
+        .await
+        .expect("the worker stops within its bound")
+        .expect("the worker task ends")
+        .expect("the worker started");
+    assert!(matches!(run, WorkerRunEnd::Stopped(_)), "{run:?}");
+    let expected: Vec<&str> = [
+        BootStep::MemoryFit,
+        BootStep::DatabaseStart,
+        BootStep::ConnectionFit,
+        BootStep::Registration,
+        BootStep::BeatRuntime,
+        BootStep::PartitionCoverage,
+        BootStep::Children,
+        BootStep::Serving,
+    ]
+    .into_iter()
+    .map(BootStep::as_str)
+    .collect();
+    assert_eq!(steps(), expected);
+    database.drop().await;
+}
+
+/// A database that refuses the connect is tried again by the start rule,
+/// and the start ends with its typed refusal once the retries are used.
+#[tokio::test]
+async fn a_database_that_refuses_the_connect_is_tried_again_and_the_start_is_refused() {
+    let command = idle_child_recording_pid(Path::new("/nonexistent/child.pid"));
+    let manifest = worker_manifest_on("postgresql://horsies@127.0.0.1:1/horsies", &command);
+    let self_stopped = Arc::new(AtomicBool::new(false));
+    let schedule = StartRetrySchedule::of_values(
+        Duration::from_millis(10),
+        Duration::from_millis(20),
+        std::num::NonZeroU32::new(2).expect("2 is not zero"),
+    );
+
+    let refused = tokio::time::timeout(
+        STOP_WAIT,
+        run_worker_with(
+            start_of(manifest, &self_stopped),
+            &schedule,
+            CancellationToken::new(),
+        ),
+    )
+    .await
+    .expect("the start ends within its bound")
+    .expect_err("the start is refused");
+
+    let WorkerStartRefused::DatabaseStart(DatabaseStartFailed::RetriesUsed { attempts, last }) =
+        refused
+    else {
+        panic!("expected the retries used, got {refused}");
+    };
+    assert_eq!(attempts.get(), 3, "the first connect and two retries");
+    assert!(last.is_retryable(), "{last}");
+}
+
+/// A begun attempt reaches the pools as its claimed task and input text;
+/// an input that is not UTF-8 reaches no child.
+#[test]
+fn a_begun_attempt_becomes_the_claimed_task_of_its_queue_and_class() {
+    let attempt = begun_attempt();
+    let queues = QueueNames::of_registered(&[("default".to_owned(), 3_i16)].into_iter().collect());
+
+    let ChildRun::Ready(claimed) = child_run_of(&attempt, br#"{"n":1}"#, &queues) else {
+        panic!("a UTF-8 input reaches a child");
+    };
+    assert_eq!(claimed.input.as_str(), r#"{"n":1}"#);
+    assert_eq!(claimed.task.task_id, attempt.task_run_id);
+    assert_eq!(claimed.task.queue_name, "default");
+    assert_eq!(claimed.task.execution, ExecutionClass::SharedAsync);
+    assert_eq!(claimed.task.task_origin, TaskOrigin::Plain);
+    assert_eq!(claimed.task.retry.retry_count, 1);
+    assert_eq!(claimed.task.retry.max_retries, 2);
+    assert!(matches!(
+        claimed.task.options,
+        StoredOptions::Readable { .. }
+    ));
+    assert_eq!(
+        child_run_of(&attempt, &[0xff, 0xfe], &queues),
+        ChildRun::InputNotText
     );
 }
 
-/// A handler and an endpoint: one telemetry value for both. The endpoint
-/// sets the telemetry of the worker last, and its registry is the one of
-/// the handler child: it declares the handler.
-#[cfg(feature = "metrics-endpoint")]
-#[tokio::test]
-async fn a_handler_and_an_endpoint_share_one_telemetry_value() {
-    let mut document = manifest_with_endpoint(json!({
-        "kind": "LISTEN_ADDRESS", "host": "127.0.0.1", "port": 9100
-    }));
-    document["handlers"] = json!({"kind": "HANDLERS", "handlers": [
-        {"name": "app.hooks.on_end", "event_type": "AttemptEnded"}
-    ]});
-    let plan = WorkerPlan::of_manifest(&parsed(&document)).expect("a plan");
-    let worker = Worker::from_plan(
-        plan,
-        crate::test_support::child_specs::no_child_specs(),
-        ClientFamily::Rust,
-        ProcessExit::Standard,
-    )
-    .await
-    .expect("the plan gives a worker");
-
-    let (telemetry, handler_child) = worker.telemetry_setup();
-
-    let crate::telemetry::worker::WorkerTelemetry::On(on) = telemetry else {
-        panic!("a worker with a handler and an endpoint records its telemetry");
+/// Options that are not UTF-8 read as unreadable, so the child refuses the
+/// task with no task code run.
+#[test]
+fn options_that_are_not_text_read_as_unreadable() {
+    let attempt = PreparedBegunAttempt {
+        options_encoded: vec![0xff],
+        ..begun_attempt()
     };
-    assert_eq!(
-        on.registry().labels().handlers.names(),
-        ["app.hooks.on_end".to_owned()]
-    );
+    let queues = QueueNames::of_registered(&[("default".to_owned(), 3_i16)].into_iter().collect());
+    let ChildRun::Ready(claimed) = child_run_of(&attempt, b"{}", &queues) else {
+        panic!("a UTF-8 input reaches a child");
+    };
     assert!(matches!(
-        handler_child,
-        crate::worker::worker::HandlerChildSetup::HandlerChild(_)
+        claimed.task.options,
+        StoredOptions::Unreadable { .. }
     ));
+}
+
+/// The capabilities name the execution modes of the worker's children, one
+/// stored code each.
+#[test]
+fn the_capabilities_name_the_modes_of_the_children() {
+    let command = idle_child_recording_pid(Path::new("/nonexistent/child.pid"));
+    let plan = plan_of(
+        &worker_manifest_on("postgresql://horsies@127.0.0.1:1/horsies", &command),
+        &definitions(),
+    )
+    .unwrap_or_else(|refused| panic!("the manifest plans: {refused}"));
+    assert_eq!(capabilities_of(&plan.selected), vec![1]);
+}
+
+fn begun_attempt() -> PreparedBegunAttempt {
+    let at = chrono::DateTime::<chrono::Utc>::UNIX_EPOCH;
+    PreparedBegunAttempt {
+        task_run_id: Uuid::from_u128(42),
+        worker_id: 1,
+        claim_generation: 5,
+        attempt: 2,
+        max_attempts: 3,
+        origin: 1,
+        retention_class_id: 1,
+        route_id: 9,
+        queue_id: 3,
+        execution_mode: ExecutionMode::SharedAsync,
+        task_name_id: 4,
+        task_name: TASK_NAME.to_owned(),
+        priority: 50,
+        claims: 1,
+        suspect_count: 0,
+        claimed_at: at,
+        begun_at: at,
+        lease_until: at,
+        deadline: None,
+        workflow_run_id: None,
+        step_seq: None,
+        trace_id: None,
+        trace_carrier: None,
+        rerun_root_task_run_id: None,
+        decoded_input: Some(b"{}".to_vec()),
+        options_encoded: br#"{"timeout_ms": 5000, "cancel_grace_ms": 500}"#.to_vec(),
+        stop_requested_before_launch: None,
+    }
 }

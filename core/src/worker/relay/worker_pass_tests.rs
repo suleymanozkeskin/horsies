@@ -777,7 +777,10 @@ async fn shutting_down_the_worker_closes_the_relay_pools_of_its_app_databases() 
     let reports = app_outbox_pass(&world).await;
     assert_eq!(orders_relay(&reports).total_processed(), 0);
 
-    assert_eq!(world.worker.shutdown().await, CloseReport::FlushersDrained);
+    assert_eq!(
+        world.worker.shutdown().await.batcher,
+        CloseReport::FlushersDrained
+    );
     let reports = app_outbox_pass(&world).await;
     let [only] = reports.as_slice() else {
         panic!("one relay of `orders` expected");

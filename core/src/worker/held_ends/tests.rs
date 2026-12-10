@@ -36,14 +36,18 @@ fn held(ends: &HeldEnds, needed: u64) -> HeldEnd {
         .expect("the end fits the store")
 }
 
-/// The library's bounds are the named constants.
+/// The count bound of a worker is its seats plus its claim budget, the most
+/// ends it can hold; the byte bound is the named constant.
 #[test]
-fn the_library_bounds_are_the_named_constants() {
+fn the_count_bound_of_a_worker_is_its_seats_plus_its_claim_budget() {
+    let seats = HeldEndsCapacity::of_count(NonZeroUsize::new(8).unwrap());
+    let bounds = HeldEndsBounds::of_worker(seats, NonZeroUsize::new(12).unwrap());
     assert_eq!(
-        HeldEndsBounds::LIBRARY,
-        HeldEndsBounds::of(HELD_ENDS_COUNT_BOUND, HELD_ENDS_BYTE_BOUND)
+        bounds,
+        HeldEndsBounds::of(NonZeroUsize::new(20).unwrap(), HELD_ENDS_BYTE_BOUND)
     );
-    assert_eq!(HELD_ENDS_COUNT_BOUND.get(), 131_072);
+    assert_eq!(bounds.count().get(), 20);
+    assert_eq!(bounds.bytes(), HELD_ENDS_BYTE_BOUND);
     assert_eq!(HELD_ENDS_BYTE_BOUND.size_bytes(), 512 * MIB);
 }
 

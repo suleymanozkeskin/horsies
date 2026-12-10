@@ -74,12 +74,18 @@ fn start(profile: &WorkerProfile, command: ChildCommand, spawner: &Spawner) -> W
 /// Submits `task` with an empty input and a placement watch that no one
 /// reads.
 fn submit(children: &WorkerChildren, task: &ClaimedTask) -> Submitted {
+    submit_on(children, task, ChildOfRun::AnyChild)
+}
+
+/// As [`submit`], on the child `child`.
+fn submit_on(children: &WorkerChildren, task: &ClaimedTask, child: ChildOfRun) -> Submitted {
     let (watch, _receipt) = pool::test_watched_placement();
     children.submit_watched(
         Claimed {
             task: task.clone(),
             input: TaskInputText::new("{}".to_owned()),
         },
+        child,
         watch,
     )
 }
@@ -322,4 +328,95 @@ async fn the_free_capacity_counts_the_waiting_children_and_the_free_seats_of_eac
             panic!("the drain deadline kills the isolated run: {report:?}")
         }
     }
+}
+
+/// A run that must start alone in a fresh child never starts on a child
+/// that ran a task: the isolated slot retires its used child and runs it on
+/// a new process. A run of a shared class that must start fresh goes to the
+/// isolated pool.
+#[tokio::test]
+async fn a_run_that_needs_a_fresh_child_starts_on_a_new_process_of_the_isolated_pool() {
+    let spawner = Spawner::start().unwrap();
+    let dir = TestDir::new();
+    let pids = dir.file("pids");
+    let first = task(1, ExecutionClass::Isolated);
+    let fresh = task(2, ExecutionClass::SharedAsync);
+    let answers = [
+        (&first, send(&[result_frame(&first, 1)])),
+        (&fresh, send(&[result_frame(&fresh, 2)])),
+    ];
+    let script = format!(
+        "echo $$ >> '{pids}'; {}{}",
+        boot_any_kind(),
+        act_on_runs(&answers, 1)
+    );
+    let profile = profile(serde_json::json!({
+        "isolated": {"kind": "isolated_children", "count": 1}
+    }));
+    let children = start(&profile, shell(&script), &spawner);
+
+    let first_end = tokio::time::timeout(ANSWER_WAIT, attempt_end(submit(&children, &first)))
+        .await
+        .expect("the first run ends within the bound");
+    let fresh_end = tokio::time::timeout(
+        ANSWER_WAIT,
+        attempt_end(submit_on(&children, &fresh, ChildOfRun::FreshChild)),
+    )
+    .await
+    .expect("the fresh run ends within the bound");
+
+    assert_eq!(first_end, reported(1));
+    assert_eq!(fresh_end, reported(2));
+    let pids: Vec<libc::pid_t> = dir
+        .lines("pids")
+        .iter()
+        .map(|line| line.parse().expect("a pid line"))
+        .collect();
+    assert_eq!(
+        pids.len(),
+        2,
+        "the fresh run started on a second process: {pids:?}"
+    );
+    assert!(
+        process_ended(pids[0]),
+        "the used child was retired: {pids:?}"
+    );
+    assert_eq!(
+        stop(children, spawner, SHORT_DRAIN).await.report,
+        PoolStopReport::Drained
+    );
+    ended(pids[1]).await;
+}
+
+/// A run that must start fresh starts at once on a child that ran no task.
+#[tokio::test]
+async fn a_run_that_needs_a_fresh_child_starts_on_a_child_that_ran_no_task() {
+    let spawner = Spawner::start().unwrap();
+    let dir = TestDir::new();
+    let pids = dir.file("pids");
+    let fresh = task(3, ExecutionClass::Isolated);
+    let answers = [(&fresh, send(&[result_frame(&fresh, 3)]))];
+    let script = format!(
+        "echo $$ >> '{pids}'; {}{}",
+        boot_any_kind(),
+        act_on_runs(&answers, 1)
+    );
+    let profile = profile(serde_json::json!({
+        "isolated": {"kind": "isolated_children", "count": 1}
+    }));
+    let children = start(&profile, shell(&script), &spawner);
+
+    let end = tokio::time::timeout(
+        ANSWER_WAIT,
+        attempt_end(submit_on(&children, &fresh, ChildOfRun::FreshChild)),
+    )
+    .await
+    .expect("the fresh run ends within the bound");
+
+    assert_eq!(end, reported(3));
+    assert_eq!(dir.lines("pids").len(), 1, "no child was retired for it");
+    assert_eq!(
+        stop(children, spawner, SHORT_DRAIN).await.report,
+        PoolStopReport::Drained
+    );
 }

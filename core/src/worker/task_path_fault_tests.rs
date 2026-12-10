@@ -2999,7 +2999,10 @@ async fn begun_through(
         other => panic!("expected Sent, got {other:?}"),
     };
     let turn = coordinator
-        .run_claim_turn(&CancellationToken::new())
+        .run_claim_turn(
+            &CancellationToken::new(),
+            std::num::NonZeroUsize::new(16).expect("16 is not zero"),
+        )
         .await
         .expect("the claim turn runs");
     turn.ready_to_dispatch

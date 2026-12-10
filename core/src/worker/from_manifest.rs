@@ -1,619 +1,293 @@
-//! A worker from a worker manifest: the inputs of [`Worker::of_child_specs`] resolved
-//! from one [`WorkerManifest`] (Python `cli.py`, `worker_command` and
-//! `run_worker`: `WorkerConfig`, the app's config sections, the profile, the
-//! child program).
+//! The worker builder: one worker process from its manifest (the process
+//! settings) and the app's definitions (the registration input).
 //!
-//! - [`WorkerPlan::of_manifest`]: pure; picks and checks the profile and
-//!   builds every config value. No I/O and no runtime.
-//! - [`Worker::from_plan`]: builds the broker of the worker process (its
-//!   pools are lazy, so nothing connects) for the client family of the
-//!   caller, and the worker, whose workflow steps build sub-workflow children
-//!   with the client's child spec source. With a handler child
-//!   ([`HandlerChildPlan`]) or `--metrics-listen`, it also builds the
-//!   telemetry of the worker: one metric registry, the event queue of its
-//!   points and the child that reads it, and the metrics endpoint.
+//! [`run_worker`] boots the worker, serves until its stop, and stops it.
+//! The boot runs these steps in order, and stops at the first refusal
+//! ([`WorkerStartRefused`]):
 //!
-//! The manifest holds values only, each inside its bounds, so every mapping
-//! here is total except the profile choice and the broker config check.
+//! 1. the plan of the manifest, with no I/O: the selected profile, the
+//!    served queues, the child launch, the liveness timing;
+//! 2. the memory fit log of the profile;
+//! 3. the database start: the connect of the worker process, tried again
+//!    by the library's start rule ([`crate::worker::backoff`]);
+//! 4. the connection fit log of the profile;
+//! 5. the registration of the worker, its definitions and its served
+//!    queues, in one transaction;
+//! 6. the beat and liveness runtime: the worker row stays alive from here
+//!    on, so a slow child boot cannot let a peer declare it dead;
+//! 7. the early partition coverage pass: sends are refused `IdRangeNotOpen`
+//!    until it runs;
+//! 8. the child pools of the profile and the wait for their first
+//!    generation;
+//! 9. the coordinator: the held ends of the profile, one end batcher for
+//!    the coordinator and the slots, the claim routes of the registration.
+//!
+//! It then serves: the task claim loop and the recovery turn (with the
+//! relay of the held commands of the horsies database), until `stop` is
+//! cancelled or an operator asks the drain. The graceful stop stops the
+//! pools by their drain timeout, waits for the attempt ends in flight
+//! before the end batcher closes, and closes every pool and connection.
+//!
+//! Each boot step logs one INFO record on the target [`WORKER_BOOT`] with
+//! the field `step` ([`BootStep`]).
+//!
+//! Not built here yet: the wake-up claim path and the workflow passes, the
+//! scheduler service, the relays of separate app databases, the end hook
+//! target caches and the cancel router subscription. The worker registers
+//! its workflow versions; the coordinator's wake-up routes stay empty.
 
-use std::collections::{BTreeMap, HashMap};
-use std::ffi::OsString;
-use std::path::PathBuf;
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+mod boot;
+mod claimed;
+mod serve;
+#[cfg(test)]
+mod tests;
+
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::events::EventTypeName;
-use crate::telemetry::declared::warn_folded_names;
-use crate::telemetry::worker::{SentEventTypes, TelemetryOn, EVENT_QUEUE_CAPACITY};
-use crate::telemetry::worker_registry::{worker_registry_with_handlers, WorkerRegistry};
-use crate::worker::executor::handler_child::HandlerChildMetrics;
+use tokio_util::sync::CancellationToken;
 
 use crate::broker::client_family::ClientFamily;
-use crate::broker::{BrokerError, PostgresBroker};
-use crate::core::config::app::AppConfig;
-use crate::core::config::queue::{CustomQueueConfig, QueueMode};
-use crate::core::config::worker_profile::{ProfileSelectionRefused, SelectedProfile};
-use crate::core::task::DeclaredErrorCodes;
-use crate::core::PostgresConfig;
-use crate::db::LoopWork;
-use crate::process_exit::ProcessExit;
-use crate::telemetry::listen::ListenAddress;
-use crate::worker::children::{ChildLaunch, PreloadProgram};
-use crate::worker::claim_pass::RegisteredClasses;
-use crate::worker::cli::LogLevel;
-use crate::worker::config::WorkerConfig;
-use crate::worker::error::WorkerError;
-use crate::worker::executor::protocol::{
-    ChildConnection, ChildLogLevel, ChildProgram, DatabaseUrl, PythonProgram,
+use crate::broker::connect::ProcessConnectError;
+use crate::broker::pools::{CloseOutcome, PoolSettingsError};
+use crate::broker::registries::{
+    ClusterSettingsDeclaration, CodeScheduleDeclaration, RegistrationError,
+    RetentionClassDeclaration, RunLimitDeclaration, TaskDeclaration, WorkflowDeclaration,
+    WorkflowVersionDeclaration,
 };
-use crate::worker::executor::supervisor::ChildCommand;
-use crate::worker::worker::Worker;
-use crate::worker_manifest::{
-    ChildCommandManifest, ChildProgram as ManifestChildProgram, ClaimLease, ClusterWideCap,
-    EventHandlers, MetricsEndpoint, PreloadLaunch, QueueConcurrency, Queues, TaskManifest,
-    WorkerEndedSpans, WorkerLogLevel, WorkerManifest,
-};
-use crate::workflow_engine::child_spec::ChildSpecSource;
+use crate::core::config::worker_profile::ProfileSelectionRefused;
+use crate::core::history::errors::HistoryError;
+use crate::core::value_codec::ValueCodec;
+use crate::core::PostgresConfigError;
+use crate::db::CheckoutFailure;
+use crate::worker::backoff::{DatabaseStartFailed, StartRetrySchedule};
+use crate::worker::children::ChildrenStopped;
+use crate::worker::config::ServedQueuesRefused;
+use crate::worker::executor::placement::PlacementRefused;
+use crate::worker::executor::slots::ChildrenStartFailed;
+use crate::worker::executor::supervisor::{SpawnerStartError, SpawnerStopReport};
+use crate::worker::liveness::LivenessTimingError;
+use crate::worker::runner_beats::SelfStopHook;
+use crate::worker::worker::CoordinatorStopped;
+use crate::worker_manifest::WorkerManifest;
 
-/// Everything [`Worker::of_child_specs`] takes but the broker and where the child
-/// specs come from, resolved from a worker manifest.
+/// The log target of the boot step records.
+pub const WORKER_BOOT: &str = "horsies::worker::boot";
+
+/// The app's definitions that a worker registers, besides its served
+/// queues and its process: the registration input. The client bridges
+/// build it from their `Definitions`; the API passes them at run time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppDefinitions {
+    pub retention_classes: Vec<RetentionClassDeclaration>,
+    pub error_codes: Vec<String>,
+    pub run_limits: Vec<RunLimitDeclaration>,
+    pub tasks: Vec<TaskDeclaration>,
+    pub workflows: Vec<WorkflowDeclaration>,
+    pub workflow_versions: Vec<WorkflowVersionDeclaration>,
+    pub code_schedules: Vec<CodeScheduleDeclaration>,
+    pub cluster_settings: ClusterSettingsDeclaration,
+}
+
+/// How the app stores its values.
 #[derive(Clone)]
-pub struct WorkerPlan {
-    /// The app's config as the worker reads it: queues, claim settings and
-    /// the recovery, retention, resilience and payload sections.
-    pub app_config: AppConfig,
-    /// Every queue of the app, with its priority and cap.
-    pub worker_config: WorkerConfig,
-    pub profile: SelectedProfile,
-    pub launch: ChildLaunch,
-    pub registered: RegisteredClasses,
-    /// The broker config of the worker process: the resolved parent pool of
-    /// the profile with no overflow, and the worker pre-ping.
-    pub broker_config: PostgresConfig,
-    /// The telemetry of the worker: its handler child and the names of its
-    /// metric labels.
-    pub telemetry: TelemetryPlan,
-    /// The metrics endpoint that the start asks for.
-    pub metrics_endpoint: MetricsEndpointPlan,
+pub enum AppCodec {
+    /// The values are stored as the client encoded them.
+    PlainValues,
+    /// The values pass this codec (for example an encryption) on their way
+    /// to and from the database.
+    Codec(Arc<dyn ValueCodec>),
 }
 
-/// The metrics endpoint of a plan.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MetricsEndpointPlan {
-    /// No `--metrics-listen`: no registry, no endpoint.
-    NoMetricsEndpoint,
-    /// `--metrics-listen`: the address, and the declared error codes of each
-    /// registered task, which give the `task` and `error_code` labels of the
-    /// registry.
-    ListenAddress {
-        address: ListenAddress,
-        task_codes: BTreeMap<String, DeclaredErrorCodes>,
-    },
-}
-
-/// The handler child that a worker manifest asks for.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum HandlerChildPlan {
-    /// The app has no event handler and worker-ended spans are off: no
-    /// handler child and no event queue.
-    NoHandlerChild,
-    /// One handler child. The worker sends it the events of the types
-    /// `sent`; `handlers` are the values of the `handler` label of its
-    /// metrics, in the order of the manifest.
-    HandlerChild {
-        sent: SentEventTypes,
-        handlers: Vec<String>,
-    },
-}
-
-impl HandlerChildPlan {
-    /// The handler child of `handlers` and `spans`: one child when the app
-    /// has a handler or when the child makes the worker-ended spans. The
-    /// child gets the event types of the handlers, and `AttemptEnded` for
-    /// the spans. Pure.
-    pub fn of(handlers: &EventHandlers, spans: WorkerEndedSpans) -> Self {
-        let span_types: &[EventTypeName] = match spans {
-            WorkerEndedSpans::MakeSpans => &[EventTypeName::AttemptEnded],
-            WorkerEndedSpans::NoSpans => &[],
-        };
-        match (handlers, spans) {
-            (EventHandlers::NoHandlers, WorkerEndedSpans::NoSpans) => Self::NoHandlerChild,
-            (EventHandlers::NoHandlers, WorkerEndedSpans::MakeSpans) => Self::HandlerChild {
-                sent: SentEventTypes::of(span_types.iter().copied()),
-                handlers: Vec::new(),
-            },
-            (EventHandlers::Handlers { handlers }, _) => Self::HandlerChild {
-                sent: SentEventTypes::of(
-                    handlers
-                        .handlers()
-                        .iter()
-                        .map(|handler| handler.event_type)
-                        .chain(span_types.iter().copied()),
-                ),
-                handlers: handlers
-                    .handlers()
-                    .iter()
-                    .map(|handler| handler.name.as_str().to_owned())
-                    .collect(),
-            },
+impl AppCodec {
+    /// The codec in the form of the coordinator. Pure.
+    fn as_coordinator_codec(&self) -> Option<Arc<dyn ValueCodec>> {
+        match self {
+            Self::PlainValues => None,
+            Self::Codec(codec) => Some(Arc::clone(codec)),
         }
     }
 }
 
-/// The telemetry of a worker from its manifest.
-#[derive(Debug, Clone)]
-pub struct TelemetryPlan {
-    pub handler_child: HandlerChildPlan,
-    /// The values of the `task` label: every registered task.
-    pub task_names: Vec<String>,
-    /// The values of the `queue` label: every queue of the app.
-    pub queue_names: Vec<String>,
-    /// The custom error codes that each task declares, for the `error_code`
-    /// label.
-    pub declared_codes: BTreeMap<String, DeclaredErrorCodes>,
+/// Everything a worker process starts from.
+pub struct WorkerStart {
+    pub manifest: WorkerManifest,
+    pub definitions: AppDefinitions,
+    /// The client family of the caller: the schema step records it in a
+    /// new database and refuses a database of another family.
+    pub family: ClientFamily,
+    pub codec: AppCodec,
+    /// What the liveness watchdog does at a self-stop, after it killed the
+    /// children: a production worker ends its process
+    /// ([`crate::worker::runner_beats::ProcessExitSelfStopHook`]).
+    pub self_stop: Arc<dyn SelfStopHook>,
 }
 
-impl TelemetryPlan {
-    /// The telemetry of `manifest`, whose queues are `queue_names`. Pure.
-    fn of_manifest(manifest: &WorkerManifest, queue_names: Vec<String>) -> Self {
-        Self {
-            handler_child: HandlerChildPlan::of(&manifest.handlers, manifest.worker_ended_spans),
-            task_names: manifest.tasks.keys().cloned().collect(),
-            queue_names,
-            declared_codes: manifest
-                .tasks
-                .iter()
-                .map(|(name, task)| (name.clone(), task.error_codes.clone()))
-                .collect(),
+/// One step of the worker boot, in its order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BootStep {
+    MemoryFit,
+    DatabaseStart,
+    ConnectionFit,
+    Registration,
+    BeatRuntime,
+    PartitionCoverage,
+    Children,
+    Serving,
+}
+
+impl BootStep {
+    /// The `step` field of the boot record.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::MemoryFit => "memory_fit",
+            Self::DatabaseStart => "database_start",
+            Self::ConnectionFit => "connection_fit",
+            Self::Registration => "registration",
+            Self::BeatRuntime => "beat_runtime",
+            Self::PartitionCoverage => "partition_coverage",
+            Self::Children => "children",
+            Self::Serving => "serving",
         }
     }
 }
 
-/// Why a manifest gives no worker plan.
-#[derive(Debug, Clone, thiserror::Error)]
-pub enum WorkerPlanRefused {
+/// Why the registration of the worker failed. The transaction committed
+/// nothing.
+#[derive(Debug, thiserror::Error)]
+pub enum RegistrationRefused {
+    /// No connection of the main pool was free within its checkout wait.
+    #[error("no connection for the registration: {0}")]
+    Checkout(CheckoutFailure),
+    /// The registration ran longer than the caller work bound of the main
+    /// pool (`pool_timeout_seconds`); its connection was discarded.
+    #[error("the registration ran longer than its bound of {bound:?}")]
+    TimeLimitPassed { bound: Duration },
+    /// The registry refused the definitions, or a statement failed.
+    #[error("the registration was refused: {0}")]
+    Refused(RegistrationError),
+}
+
+/// Why a worker did not start. Each variant names the boot step and its
+/// cause. After a refusal at or past the registration, the worker row
+/// stays registered with no beat: a peer's reaper declares it dead.
+#[derive(Debug, thiserror::Error)]
+pub enum WorkerStartRefused {
     /// The profile set fails its checks, or the start names no profile or
-    /// an unknown one (Python `_profile_selection_error`).
-    #[error("the worker profile is refused")]
+    /// an unknown one; [`ProfileSelectionRefused::errors`] gives each cause.
+    #[error("the worker profile is refused: {0:?}")]
     Profile(ProfileSelectionRefused),
-    /// The connection settings of the manifest fail the broker config check
-    /// (for example PgBouncer transaction mode with no session URL).
-    #[error("the connection settings are refused: {cause}")]
-    ConnectionSettings { cause: String },
+    /// The manifest's queues cannot be served.
+    #[error("the queues of the manifest cannot be served: {0}")]
+    ServedQueues(ServedQueuesRefused),
+    /// The connection settings that the children take are refused.
+    #[error("the connection settings of the children are refused: {0}")]
+    ChildConnectionSettings(PostgresConfigError),
+    /// The recovery settings give no valid liveness timing.
+    #[error("the liveness timing of the recovery settings is refused: {0}")]
+    LivenessTiming(LivenessTimingError),
+    /// The database start failed: not retryable, or the retries were used.
+    #[error("{0}")]
+    DatabaseStart(DatabaseStartFailed),
+    /// The registration failed.
+    #[error("{0}")]
+    Registration(RegistrationRefused),
+    /// The pool of the beat writer could not be built.
+    #[error("the beat pool could not be built: {0}")]
+    BeatPool(PoolSettingsError),
+    /// The beat writer or the watchdog thread did not start.
+    #[error("the beat threads did not start: {0}")]
+    BeatThreads(std::io::Error),
+    /// The early partition coverage pass failed.
+    #[error("the partition coverage pass failed: {0}")]
+    PartitionCoverage(HistoryError),
+    /// The spawner thread of the children did not start.
+    #[error("the child spawner did not start: {0}")]
+    Spawner(SpawnerStartError),
+    /// The CPUs that the profile asks for cannot be given.
+    #[error("the worker could not be placed: {0}")]
+    Placement(PlacementRefused),
+    /// The first generation of the children did not start.
+    #[error("{0}")]
+    ChildrenStart(ChildrenStartFailed),
 }
 
-impl WorkerPlan {
-    /// The plan of `manifest`. Pure.
-    ///
-    /// Errors: [`WorkerPlanRefused::Profile`],
-    /// [`WorkerPlanRefused::ConnectionSettings`].
-    pub fn of_manifest(manifest: &WorkerManifest) -> Result<Self, WorkerPlanRefused> {
-        let profile = manifest
-            .selected_profile()
-            .map_err(WorkerPlanRefused::Profile)?;
-        let app_broker = manifest.app_broker_config(&profile);
-        let connection = ChildConnection::of_config(&app_broker).map_err(|error| {
-            WorkerPlanRefused::ConnectionSettings {
-                cause: error.to_string(),
-            }
-        })?;
-        let app_config = app_config_of(manifest, app_broker);
-        let worker_config = worker_config_of(manifest, &app_config);
-        let telemetry = TelemetryPlan::of_manifest(manifest, worker_config.queues.clone());
-        Ok(Self {
-            launch: launch_of(manifest, connection),
-            registered: registered_of(&manifest.tasks),
-            metrics_endpoint: metrics_endpoint_of(manifest),
-            broker_config: manifest.worker_process_config(&profile),
-            app_config,
-            worker_config,
-            profile,
-            telemetry,
-        })
-    }
+/// The step during which a stop ended the boot.
+#[derive(Debug)]
+pub enum StoppedDuringBoot {
+    /// The stop came during a wait between two connects: no connection was
+    /// open. `last` is the cause of the last connect.
+    DatabaseStart { last: ProcessConnectError },
+    /// The stop came while the first generation of the children booted.
+    Children(WorkerStopped),
 }
 
-impl Worker {
-    /// The worker of `plan` for a client of `family`. The broker of the
-    /// worker process is built with lazy pools, so nothing connects here; the
-    /// run's start steps connect, with the resilience retry. The schema step
-    /// of the start records `family` in a new database, and the family step
-    /// refuses a database of the other family. The workflow steps of the
-    /// worker (the parent advances of phase 2, workflow recovery, phase-2
-    /// recovery) build each sub-workflow child with `child_specs`: the child
-    /// spec source of the client, which builds each child in its own
-    /// language (the `build_with` of the Python client, the registry of the Rust
-    /// client).
-    ///
-    /// With [`MetricsEndpointPlan::ListenAddress`] or
-    /// [`HandlerChildPlan::HandlerChild`], the worker gets its telemetry
-    /// ([`with_planned_telemetry`]): one registry of its tasks, queues and
-    /// handlers, the metrics endpoint of the address
-    /// (`Worker::with_metrics_endpoint`) and the handler child
-    /// (`Worker::with_handler_child`). The endpoint binds when the run
-    /// starts. A task, queue or handler name that cannot be a label value of
-    /// its own (empty, the fallback text of its label, or past the bound of
-    /// names) is not declared: its samples count in the fallback series, and
-    /// one WARNING line names it.
-    ///
-    /// The liveness and runner heartbeat watches of the worker end the
-    /// process through `exit` when they fail closed (exits 79 and 77): a
-    /// Rust binary and the Python bridge give [`ProcessExit::Standard`].
-    ///
-    /// Errors: [`WorkerError::Broker`] when the broker config or the core
-    /// handle is refused; [`WorkerError::Config`] as [`Worker::of_child_specs`],
-    /// and with an endpoint when the core is built without the feature
-    /// `metrics-endpoint`.
-    pub async fn from_plan(
-        plan: WorkerPlan,
-        child_specs: Arc<dyn ChildSpecSource>,
-        family: ClientFamily,
-        exit: ProcessExit,
-    ) -> Result<Self, WorkerError> {
-        let loops = LoopWork::WorkerParent {
-            runner_heartbeat_interval: Duration::from_millis(
-                plan.app_config.recovery.runner_heartbeat_interval_ms,
-            ),
-        };
-        let broker = worker_broker(&plan.broker_config, loops, family).await?;
-        let worker = Worker::of_child_specs(
-            Arc::new(broker),
-            child_specs,
-            plan.app_config,
-            plan.worker_config,
-            plan.profile,
-            plan.launch,
-            plan.registered,
-        )?
-        .with_process_exit(exit);
-        with_planned_telemetry(worker, &plan.telemetry, plan.metrics_endpoint)
-    }
+/// What the stop of a serving worker did.
+#[derive(Debug)]
+pub struct WorkerStopped {
+    /// The stop of the pools by their drain timeout.
+    pub children: ChildrenStopped,
+    /// The wait for the ends in flight and the close of the end batcher.
+    pub end_path: CoordinatorStopped,
+    /// The stop of the spawner thread.
+    pub spawner: SpawnerStopReport,
+    /// The close of the core pools.
+    pub pools: CloseOutcome,
 }
 
-/// `worker` with the registry of `task_codes` and `queues`, and the metrics
-/// endpoint of `address`. The endpoint thread starts with the run. Logs one
-/// WARNING line that names each task or queue name that the registry does
-/// not declare.
+/// How a worker run ended.
+#[derive(Debug)]
+pub enum WorkerRunEnd {
+    /// The stop came before the worker served.
+    StoppedDuringBoot(StoppedDuringBoot),
+    /// The worker served, then stopped.
+    Stopped(WorkerStopped),
+}
+
+/// Boots the worker of `start`, serves until `stop` is cancelled (or an
+/// operator asks the drain of the worker), and stops it gracefully. This
+/// is the entry of a worker process: the client bridges and the CLI call it
+/// with the definitions of the app and the manifest of the process.
 ///
-/// Errors: none in this build; the signature is the one of a build without
-/// the feature `metrics-endpoint`.
-#[cfg(feature = "metrics-endpoint")]
-fn serve_metrics(
-    worker: Worker,
-    address: ListenAddress,
-    task_codes: &BTreeMap<String, DeclaredErrorCodes>,
-    queues: &[String],
-) -> Result<Worker, WorkerError> {
-    use crate::telemetry::worker_registry::worker_registry;
-
-    let WorkerRegistry {
-        registry,
-        codes,
-        folded,
-    } = worker_registry(task_codes, queues, worker.worker_facts());
-    warn_folded_names(&format!("--metrics-listen {address}"), &folded);
-    let telemetry = match TelemetryOn::metrics_only(registry, codes) {
-        Ok(telemetry) => telemetry,
-        // `worker_registry` builds the registry of every worker metric.
-        Err(refused) => panic!("the telemetry of a worker registry was refused: {refused}"),
-    };
-    Ok(worker.with_metrics_endpoint(address, Arc::new(telemetry)))
+/// Errors: [`WorkerStartRefused`], the first refusal of a boot step; what
+/// the boot opened is closed.
+pub(crate) async fn run_worker(
+    start: WorkerStart,
+    stop: CancellationToken,
+) -> Result<WorkerRunEnd, WorkerStartRefused> {
+    run_worker_with(start, &StartRetrySchedule::WORKER_START, stop).await
 }
 
-/// A core built without the feature `metrics-endpoint` has no endpoint.
+/// [`run_worker`] with the retry rule `schedule` of the database start.
 ///
-/// Errors: [`WorkerError::Config`], always.
-#[cfg(not(feature = "metrics-endpoint"))]
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "the build with the feature `metrics-endpoint` takes the address by value; both builds \
-              have one signature"
-)]
-fn serve_metrics(
-    worker: Worker,
-    address: ListenAddress,
-    _task_codes: &BTreeMap<String, DeclaredErrorCodes>,
-    _queues: &[String],
-) -> Result<Worker, WorkerError> {
-    drop(worker);
-    Err(no_endpoint_in_this_build(&address))
-}
-
-/// The metrics endpoint of `manifest`, with the declared codes of each task
-/// for an address. Pure.
-fn metrics_endpoint_of(manifest: &WorkerManifest) -> MetricsEndpointPlan {
-    match &manifest.metrics_endpoint {
-        MetricsEndpoint::NoMetricsEndpoint => MetricsEndpointPlan::NoMetricsEndpoint,
-        MetricsEndpoint::ListenAddress { host, port } => MetricsEndpointPlan::ListenAddress {
-            address: ListenAddress::new(host.clone(), *port),
-            task_codes: manifest
-                .tasks
-                .iter()
-                .map(|(name, task)| (name.clone(), task.error_codes.clone()))
-                .collect(),
-        },
-    }
-}
-
-/// `worker` with the telemetry of `telemetry` and `endpoint`:
-///
-/// - no handler child and no endpoint: `worker` as it is, with no registry,
-///   no event queue and no child;
-/// - an endpoint only: the registry of the tasks and queues, and the
-///   endpoint ([`serve_metrics`]);
-/// - a handler child: one registry of the tasks, the queues and the
-///   handlers, the telemetry value of the points with an event queue of the
-///   sent types, and the child that reads the queue. With an endpoint too,
-///   the endpoint serves that registry (one telemetry value for both).
-///
-/// A name that cannot be a label value of its own (empty, the fallback text
-/// of its label, or past the bound of names) is not declared: its samples
-/// count in the fallback series, and one WARNING line names it. No label
-/// value stops a worker.
-///
-/// Errors: [`WorkerError::Config`] for an endpoint when the core is built
-/// without the feature `metrics-endpoint`.
-fn with_planned_telemetry(
-    worker: Worker,
-    telemetry: &TelemetryPlan,
-    endpoint: MetricsEndpointPlan,
-) -> Result<Worker, WorkerError> {
-    let (sent, handlers) = match &telemetry.handler_child {
-        HandlerChildPlan::NoHandlerChild => {
-            return match endpoint {
-                MetricsEndpointPlan::NoMetricsEndpoint => Ok(worker),
-                MetricsEndpointPlan::ListenAddress {
-                    address,
-                    task_codes,
-                } => serve_metrics(worker, address, &task_codes, &telemetry.queue_names),
-            };
-        }
-        HandlerChildPlan::HandlerChild { sent, handlers } => (*sent, handlers),
-    };
-    let WorkerRegistry {
-        registry,
-        codes,
-        folded,
-    } = worker_registry_with_handlers(
-        &telemetry.declared_codes,
-        &telemetry.queue_names,
-        handlers,
-        worker.worker_facts(),
-    );
-    warn_folded_names(&folded_names_subject(&endpoint), &folded);
-    let (on, queue) = match TelemetryOn::with_event_queue(
-        Arc::clone(&registry),
-        codes,
-        EVENT_QUEUE_CAPACITY,
-        sent,
-    ) {
-        Ok(built) => built,
-        Err(refused) => panic!("a worker registry holds the metrics of the points: {refused}"),
-    };
-    let metrics = match HandlerChildMetrics::of(&registry) {
-        Ok(metrics) => metrics,
-        Err(refused) => {
-            panic!("a worker registry holds the metrics of the handler child: {refused}")
+/// Errors: as [`run_worker`].
+async fn run_worker_with(
+    start: WorkerStart,
+    schedule: &StartRetrySchedule,
+    stop: CancellationToken,
+) -> Result<WorkerRunEnd, WorkerStartRefused> {
+    let booted = match boot::boot_worker(start, schedule, &stop).await? {
+        boot::Booted::Serving(booted) => booted,
+        boot::Booted::StoppedDuringBoot(stopped) => {
+            return Ok(WorkerRunEnd::StoppedDuringBoot(stopped));
         }
     };
-    let on = Arc::new(on);
-    let worker = worker.with_handler_child(Arc::clone(&on), queue, metrics);
-    match endpoint {
-        MetricsEndpointPlan::NoMetricsEndpoint => Ok(worker),
-        MetricsEndpointPlan::ListenAddress { address, .. } => serve_registry(worker, address, on),
-    }
-}
-
-/// The subject of the WARNING line that names the label names that the
-/// registry of a worker with a handler child does not declare. Pure.
-fn folded_names_subject(endpoint: &MetricsEndpointPlan) -> String {
-    match endpoint {
-        MetricsEndpointPlan::NoMetricsEndpoint => "the handler child".to_owned(),
-        MetricsEndpointPlan::ListenAddress { address, .. } => format!("--metrics-listen {address}"),
-    }
-}
-
-/// `worker` with the metrics endpoint of `address`, which serves the
-/// registry of `telemetry`, the telemetry value of its handler child.
-///
-/// Errors: none in this build; the signature is the one of a build without
-/// the feature `metrics-endpoint`.
-#[cfg(feature = "metrics-endpoint")]
-fn serve_registry(
-    worker: Worker,
-    address: ListenAddress,
-    telemetry: Arc<TelemetryOn>,
-) -> Result<Worker, WorkerError> {
-    Ok(worker.with_metrics_endpoint(address, telemetry))
-}
-
-/// A core built without the feature `metrics-endpoint` has no endpoint.
-///
-/// Errors: [`WorkerError::Config`], always.
-#[cfg(not(feature = "metrics-endpoint"))]
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "the build with the feature `metrics-endpoint` takes the address by value; both builds \
-              have one signature"
-)]
-fn serve_registry(
-    worker: Worker,
-    address: ListenAddress,
-    _telemetry: Arc<TelemetryOn>,
-) -> Result<Worker, WorkerError> {
-    drop(worker);
-    Err(no_endpoint_in_this_build(&address))
-}
-
-/// The refusal of an endpoint by a core built without the feature
-/// `metrics-endpoint`. Pure.
-#[cfg(not(feature = "metrics-endpoint"))]
-fn no_endpoint_in_this_build(address: &ListenAddress) -> WorkerError {
-    WorkerError::Config(format!(
-        "--metrics-listen {address}: this build has no metrics endpoint; build horsies-core with \
-         its feature metrics-endpoint (the horsies feature cli turns it on)"
+    log_boot_step(BootStep::Serving);
+    Ok(WorkerRunEnd::Stopped(
+        serve::serve_until_stopped(*booted, &stop).await,
     ))
 }
 
-/// The broker of the worker process for a client of `family`, with lazy
-/// pools: nothing connects.
-///
-/// Errors: [`BrokerError`] when the broker config is refused.
-async fn worker_broker(
-    config: &PostgresConfig,
-    loops: LoopWork,
-    family: ClientFamily,
-) -> Result<PostgresBroker, BrokerError> {
-    PostgresBroker::connect_worker_with_loops(config, loops, family).await
+/// Logs that the boot reached `step`.
+fn log_boot_step(step: BootStep) {
+    tracing::info!(target: WORKER_BOOT, step = step.as_str(), "worker boot: {}", step.as_str());
 }
-
-/// The app config of the worker: the queue mode and the claim settings of
-/// the claim section, the four config sections, every profile, and the
-/// database config of the app's connection settings. Pure.
-fn app_config_of(manifest: &WorkerManifest, database: PostgresConfig) -> AppConfig {
-    let claim = &manifest.claim;
-    let (queue_mode, custom_queues) = match &claim.queues {
-        Queues::Default => (QueueMode::Default, None),
-        Queues::Custom { queues } => (
-            QueueMode::Custom,
-            Some(
-                queues
-                    .iter()
-                    .map(|queue| CustomQueueConfig {
-                        name: queue.name.clone(),
-                        priority: queue.priority.0.get(),
-                        max_concurrency: match queue.max_concurrency {
-                            QueueConcurrency::Tasks { tasks } => Some(tasks.0.get()),
-                            QueueConcurrency::NoLimit => None,
-                        },
-                    })
-                    .collect(),
-            ),
-        ),
-    };
-    AppConfig {
-        queue_mode,
-        custom_queues,
-        database,
-        // The manifest keeps its own tags (`TASKS`, `NO_LIMIT`) for the two
-        // config states.
-        cluster_wide_cap: match claim.cluster_wide_cap {
-            ClusterWideCap::Tasks { tasks } => crate::core::config::ClusterCapSetting::ClusterCap {
-                tasks: tasks.0.get(),
-            },
-            ClusterWideCap::NoLimit => crate::core::config::ClusterCapSetting::NoClusterCap,
-        },
-        prefetch_buffer: claim.prefetch_buffer.0.get(),
-        claim_lease_ms: match claim.claim_lease {
-            ClaimLease::WorkerDefault => None,
-            ClaimLease::Milliseconds { ms } => Some(ms.0.get()),
-        },
-        max_claim_renew_age_ms: claim.max_claim_renew_age_ms.0.get(),
-        payload: manifest.payload.to_config(),
-        recovery: manifest.recovery.to_config(),
-        retention: manifest.retention.to_config(),
-        resilience: manifest.resilience.to_config(),
-        database_outage_tolerance: manifest.outage_tolerance.to_config(),
-        idempotency_key_horizon: manifest.idempotency_key_horizon,
-        worker_profiles: manifest.config_profiles(),
-        schedule: None,
-        resend_on_transient_error: false,
-        // The worker parent sends nothing in a caller's transaction; a task
-        // body sends through the producer manifest of its child, which
-        // carries the app's declared set.
-        app_databases: crate::core::config::app_databases::AppDatabases::none(),
-    }
-}
-
-/// The worker config: every queue of the app (a worker serves all of
-/// them), the custom queues' priorities and caps, and the log level of the
-/// children. Pure.
-fn worker_config_of(manifest: &WorkerManifest, app_config: &AppConfig) -> WorkerConfig {
-    let queues = match &manifest.claim.queues {
-        Queues::Default => vec!["default".to_owned()],
-        Queues::Custom { queues } => queues.iter().map(|queue| queue.name.clone()).collect(),
-    };
-    let mut config = WorkerConfig {
-        queues,
-        log_level: worker_log_level(manifest.child_launch.log_level),
-        ..WorkerConfig::default()
-    };
-    config.apply_queue_config(app_config);
-    config
-}
-
-/// The core log level of a manifest level. The worker logs `CRITICAL` as
-/// `ERROR`: the core level has no higher step. Pure.
-fn worker_log_level(level: WorkerLogLevel) -> LogLevel {
-    match level {
-        WorkerLogLevel::Debug => LogLevel::Debug,
-        WorkerLogLevel::Info => LogLevel::Info,
-        WorkerLogLevel::Warning => LogLevel::Warning,
-        WorkerLogLevel::Error | WorkerLogLevel::Critical => LogLevel::Error,
-    }
-}
-
-/// The child log level of a manifest level. Pure.
-fn child_log_level(level: WorkerLogLevel) -> ChildLogLevel {
-    match level {
-        WorkerLogLevel::Debug => ChildLogLevel::Debug,
-        WorkerLogLevel::Info => ChildLogLevel::Info,
-        WorkerLogLevel::Warning => ChildLogLevel::Warning,
-        WorkerLogLevel::Error => ChildLogLevel::Error,
-        WorkerLogLevel::Critical => ChildLogLevel::Critical,
-    }
-}
-
-/// A command of the manifest as the spawner's command. Pure.
-fn command_of(command: &ChildCommandManifest) -> ChildCommand {
-    ChildCommand {
-        program: PathBuf::from(&command.program),
-        args: command.args.iter().map(OsString::from).collect(),
-    }
-}
-
-/// What every child runs: the child command, the preload command, the
-/// program, the log level, the database URL and the connection settings.
-/// Pure.
-fn launch_of(manifest: &WorkerManifest, connection: ChildConnection) -> ChildLaunch {
-    let launch = &manifest.child_launch;
-    ChildLaunch {
-        command: command_of(&launch.command),
-        preload: match &launch.preload {
-            PreloadLaunch::Command { command } => PreloadProgram::Command(command_of(command)),
-            PreloadLaunch::NoPreloadProgram => PreloadProgram::NoPreloadProgram,
-        },
-        program: match &launch.program {
-            ManifestChildProgram::Python {
-                app_locator,
-                imports,
-                sys_path_roots,
-                parent_sys_path,
-                parent_argv,
-            } => ChildProgram::Python(PythonProgram {
-                app_locator: app_locator.clone(),
-                imports: imports.clone(),
-                sys_path_roots: sys_path_roots.clone(),
-                parent_sys_path: parent_sys_path.clone(),
-                parent_argv: parent_argv.clone(),
-            }),
-            ManifestChildProgram::Host => ChildProgram::Host,
-        },
-        log_level: child_log_level(launch.log_level),
-        database_url: DatabaseUrl::new(manifest.database.database_url.expose().to_owned()),
-        connection,
-    }
-}
-
-/// The class of each registered task. Pure.
-fn registered_of(tasks: &BTreeMap<String, TaskManifest>) -> RegisteredClasses {
-    RegisteredClasses::new(
-        tasks
-            .iter()
-            .map(|(name, task)| (name.clone(), task.execution))
-            .collect::<HashMap<_, _>>(),
-    )
-}
-
-#[cfg(test)]
-mod tests;

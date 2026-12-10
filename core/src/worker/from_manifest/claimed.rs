@@ -1,0 +1,171 @@
+//! A begun attempt as the child pools take it: the conversion of the claim
+//! pass's [`PreparedBegunAttempt`] into the pools' [`Claimed`] (the claimed
+//! task and its input text).
+//!
+//! The conversion reads each stored value once: the stored options text
+//! into [`crate::worker::retry::StoredOptions`], the trace carrier into a
+//! [`RunTrace`], the trace id into a [`StoredTraceId`]. A decoded input that
+//! is not UTF-8 text cannot reach a child ([`ChildRun::InputNotText`]); the
+//! claim loop ends that attempt.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::collections::HashMap;
+
+use crate::broker::registries::ExecutionMode;
+use crate::events::{RunTrace, TraceCarrierText};
+use crate::telemetry::trace_carrier::StoredTraceId;
+use crate::worker::claim_pass::PreparedBegunAttempt;
+use crate::worker::executor::protocol::is_carrier_object;
+use crate::worker::executor::protocol::TaskInputText;
+use crate::worker::executor::slots::{
+    Claimed, ClaimedTask, ExecutionClass, RetryFacts, TaskOrigin,
+};
+use crate::worker::retry::{read_stored_options, StoredOptions};
+
+/// The names of the queues that the worker registered, by queue id. Only
+/// the builder builds it, from the registration.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct QueueNames(HashMap<i16, String>);
+
+impl QueueNames {
+    /// The names of `ids` (queue name to queue id, as the registration
+    /// returns them). Pure.
+    pub(crate) fn of_registered(ids: &HashMap<String, i16>) -> QueueNames {
+        QueueNames(
+            ids.iter()
+                .map(|(name, queue_id)| (*queue_id, name.clone()))
+                .collect(),
+        )
+    }
+
+    /// The name of the queue `queue_id`, when the worker registered it.
+    pub(crate) fn get(&self, queue_id: i16) -> Option<&str> {
+        self.0.get(&queue_id).map(String::as_str)
+    }
+
+    /// The name of the queue `queue_id`.
+    ///
+    /// # Panics
+    ///
+    /// When the worker registered no queue of that id: the claim reads only
+    /// the routes of the worker's own queues, so such an id is a defect.
+    fn name_of(&self, queue_id: i16, attempt: &PreparedBegunAttempt) -> String {
+        match self.0.get(&queue_id) {
+            Some(name) => name.clone(),
+            None => panic!(
+                "the claimed attempt of task run {} names queue id {queue_id}, which this worker \
+                 did not register",
+                attempt.task_run_id
+            ),
+        }
+    }
+}
+
+/// A begun attempt, read for the child pools.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum ChildRun {
+    /// The task and its input text, for the pool of its class.
+    Ready(Box<Claimed>),
+    /// The decoded input is not UTF-8 text: no child can take it.
+    InputNotText,
+}
+
+/// The child run of `attempt`, whose decoded input is `input`, with the
+/// queue names `queues`. Pure.
+pub(crate) fn child_run_of(
+    attempt: &PreparedBegunAttempt,
+    input: &[u8],
+    queues: &QueueNames,
+) -> ChildRun {
+    let Ok(text) = std::str::from_utf8(input) else {
+        return ChildRun::InputNotText;
+    };
+    ChildRun::Ready(Box::new(Claimed {
+        task: claimed_task_of(attempt, queues),
+        input: TaskInputText::new(text.to_owned()),
+    }))
+}
+
+/// The claimed task of `attempt`. Pure.
+fn claimed_task_of(attempt: &PreparedBegunAttempt, queues: &QueueNames) -> ClaimedTask {
+    ClaimedTask {
+        task_id: attempt.task_run_id,
+        task_name: attempt.task_name.clone(),
+        queue_name: queues.name_of(attempt.queue_id, attempt),
+        claimed_at: attempt.claimed_at,
+        claim_generation: attempt.claim_generation,
+        begun_at: attempt.begun_at,
+        retention_class_id: attempt.retention_class_id,
+        origin: attempt.origin,
+        execution: execution_of(attempt.execution_mode),
+        task_origin: task_origin_of(attempt),
+        retry: RetryFacts {
+            retry_count: i32::from(attempt.attempt) - 1,
+            max_retries: i32::from(attempt.max_attempts) - 1,
+        },
+        options: options_of(&attempt.options_encoded),
+        trace: trace_of(attempt),
+        trace_id: match attempt.trace_id {
+            Some(trace_id) => StoredTraceId::TraceId(*trace_id.as_bytes()),
+            None => StoredTraceId::NoTraceId,
+        },
+    }
+}
+
+/// The execution class of a claim route's mode. Pure.
+pub(crate) const fn execution_of(mode: ExecutionMode) -> ExecutionClass {
+    match mode {
+        ExecutionMode::Isolated => ExecutionClass::Isolated,
+        ExecutionMode::SharedAsync => ExecutionClass::SharedAsync,
+        ExecutionMode::SharedThread => ExecutionClass::SharedThread,
+    }
+}
+
+/// Whether the attempt is a step of a workflow run: a task run that names
+/// a workflow run is a graph node. Pure.
+fn task_origin_of(attempt: &PreparedBegunAttempt) -> TaskOrigin {
+    match attempt.workflow_run_id {
+        Some(_) => TaskOrigin::GraphNode,
+        None => TaskOrigin::Plain,
+    }
+}
+
+/// The stored options of the encoded options text: unreadable when the
+/// bytes are not UTF-8. Pure.
+fn options_of(encoded: &[u8]) -> StoredOptions {
+    match std::str::from_utf8(encoded) {
+        Ok(text) => read_stored_options(Some(text)),
+        Err(refused) => StoredOptions::Unreadable {
+            reason: format!("stored task_options are not UTF-8 text: {refused}"),
+        },
+    }
+}
+
+/// The trace carrier of the run frame: the stored carrier when it is one
+/// JSON object of texts within the frame's bound, else none. A stored
+/// carrier that the frame cannot carry is logged with the task run: the run
+/// goes on without it.
+fn trace_of(attempt: &PreparedBegunAttempt) -> RunTrace {
+    let Some(stored) = &attempt.trace_carrier else {
+        return RunTrace::NoCarrier;
+    };
+    match TraceCarrierText::new(stored.clone()) {
+        Ok(text) if is_carrier_object(text.as_str()) => RunTrace::Carrier { text },
+        Ok(_) | Err(_) => {
+            tracing::warn!(
+                task_run_id = %attempt.task_run_id,
+                "the stored trace carrier of the task run is not one JSON object of texts \
+                 within the frame's bound; the attempt runs without it"
+            );
+            RunTrace::NoCarrier
+        }
+    }
+}

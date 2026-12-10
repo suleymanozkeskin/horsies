@@ -172,6 +172,7 @@ pub use header::{
     FrameSizes, HEADER_BYTES, MAX_BODY_BYTES, MAX_META_BYTES, MIN_META_BYTES,
 };
 pub use metadata::{ExpectedType, MalformedFrame, ProtocolMismatch, ReceivedProtocol};
+pub(crate) use parent_frames::is_carrier_object;
 pub use parent_frames::{
     decode_parent_frame, encode_parent_frame, CancelRunCause, CancelTarget, ChildConnection,
     ChildDatabaseInit, ChildKind, ChildLogLevel, ChildPool, ChildProgram, DatabaseUrl, EventsFrame,

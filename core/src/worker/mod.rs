@@ -14,8 +14,7 @@ pub mod end_write_span;
 pub mod error;
 pub mod executor;
 pub mod finalize_batch;
-// Deferred to task-path phase
-// pub mod from_manifest;
+pub mod from_manifest;
 pub mod held_ends;
 pub mod liveness;
 pub mod memory_fit;

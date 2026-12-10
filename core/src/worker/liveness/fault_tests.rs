@@ -592,6 +592,7 @@ async fn fault_beat_blackhole_self_stops_before_reaper_death_span() {
                     stop_tx.try_send((trigger, stop_instant, killed_instant, kills_before_stop));
             })),
             suspend_watch: None,
+            regains: crate::worker::reconnect_flush::LockRegains::new(),
         },
     )
     .expect("start beat runtime");
@@ -845,6 +846,7 @@ async fn fault_table_lock_on_workers_triggers_self_stop_before_reaper_death_span
                     stop_tx.try_send((trigger, stop_instant, killed_instant, kills_before_stop));
             })),
             suspend_watch: None,
+            regains: crate::worker::reconnect_flush::LockRegains::new(),
         },
     )
     .expect("start beat runtime");
@@ -1088,6 +1090,7 @@ async fn fault_claim_gate_stays_closed_when_main_pool_healthy_and_beats_blackhol
                 let _ = stop_tx.try_send(trigger);
             })),
             suspend_watch: None,
+            regains: crate::worker::reconnect_flush::LockRegains::new(),
         },
     )
     .expect("start beat runtime");
@@ -1222,6 +1225,7 @@ async fn fault_silent_peer_and_socket_reset_self_stops_and_reaps_cleanly() {
                 let _ = stop_tx.try_send((trigger, Instant::now(), kills));
             })),
             suspend_watch: None,
+            regains: crate::worker::reconnect_flush::LockRegains::new(),
         },
     )
     .expect("start beat runtime");
@@ -1415,6 +1419,7 @@ async fn fault_short_beat_outage_below_self_stop_recovers_without_false_stop() {
                 stop_calls_clone.fetch_add(1, Ordering::AcqRel);
             })),
             suspend_watch: None,
+            regains: crate::worker::reconnect_flush::LockRegains::new(),
         },
     )
     .expect("start beat runtime");
@@ -1453,6 +1458,74 @@ async fn fault_short_beat_outage_below_self_stop_recovers_without_false_stop() {
         "claim gate must stay open after transient outage"
     );
 
+    runtime.stop();
+}
+
+/// A beat that commits after a failed one notes a regain on the regains of
+/// the end path: the held ends that wait between two sends wake, and the
+/// end batcher ramps. A beat that commits after a committed one notes none.
+#[tokio::test]
+async fn fault_a_beat_that_commits_after_a_failed_one_notes_a_regain() {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+    let ids = register_worker(&mut client, &minimal_worker_request("fault-regain"))
+        .await
+        .expect("register worker");
+    let upstream = resolve_pg_addr(db.url()).await;
+    let proxy = TcpFaultProxy::start(upstream).await;
+    let beat_pool = Arc::new(test_beat_pool(&proxy.proxy_url_for(db.url())));
+    let timing = WorkerLivenessTiming::new(
+        Duration::from_millis(120),
+        Duration::from_millis(900),
+        Duration::from_millis(300),
+        Duration::from_millis(150),
+    )
+    .expect("valid timing");
+    let regains = crate::worker::reconnect_flush::LockRegains::new();
+    let runtime = WorkerBeatRuntime::start(
+        beat_pool,
+        LivenessState::new(CancellationToken::new()),
+        WorkerBeatRuntimeConfig {
+            watch_interval: Duration::from_millis(25),
+            watch_release_line: false,
+            self_stop_hook: Arc::new(FnSelfStopHook(|_| {})),
+            regains: regains.clone(),
+            ..WorkerBeatRuntimeConfig::production(
+                ids.worker_id,
+                timing,
+                StatementLog::Off,
+                crate::process_exit::ProcessExit::Standard,
+            )
+        },
+    )
+    .expect("start beat runtime");
+
+    let count_before =
+        wait_for_db_beat_count(&client, ids.worker_id, 2, Duration::from_secs(5)).await;
+    assert_eq!(
+        regains.last(),
+        crate::worker::reconnect_flush::LastRegain::NotRegained,
+        "committed beats after committed beats note no regain"
+    );
+    proxy.set_mode(ProxyMode::ResetPeer);
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    proxy.set_mode(ProxyMode::PassThrough);
+    let _count_after = wait_for_db_beat_count(
+        &client,
+        ids.worker_id,
+        count_before + 3,
+        Duration::from_secs(5),
+    )
+    .await;
+
+    assert!(
+        matches!(
+            regains.last(),
+            crate::worker::reconnect_flush::LastRegain::Regained { .. }
+        ),
+        "the first beat after the failed ones noted a regain: {:?}",
+        regains.last()
+    );
     runtime.stop();
 }
 
@@ -1532,6 +1605,7 @@ async fn fault_db_clock_step_forward_does_not_kill_live_worker() {
                 stop_calls_clone.fetch_add(1, Ordering::AcqRel);
             })),
             suspend_watch: None,
+            regains: crate::worker::reconnect_flush::LockRegains::new(),
         },
     )
     .expect("start live beat runtime");

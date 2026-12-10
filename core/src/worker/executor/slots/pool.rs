@@ -361,11 +361,53 @@ impl Drop for Answer {
     }
 }
 
+/// Which child of its pool an isolated run may start on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChildOfRun {
+    /// Any child that waits for a task.
+    AnyChild,
+    /// A child that ran no task before: the run starts alone in a fresh
+    /// child process (the fresh-process confirmation of a suspect of an
+    /// unexplained child death, or its last try). A slot whose child ran a
+    /// task retires it and boots a fresh one for the run.
+    FreshChild,
+}
+
+/// How an isolated run is sent: its work, its deadline, the stop of an
+/// operator cancel, and the child it may start on.
+#[derive(Debug, Clone)]
+pub struct IsolatedRunPlan {
+    pub work: IsolatedWork,
+    pub deadline: IsolatedDeadline,
+    pub cancel_stop: IsolatedCancelStop,
+    pub child: ChildOfRun,
+}
+
+/// Whether the child of a slot ran a task before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ChildHistory {
+    NoTaskRun,
+    RanTasks,
+}
+
+/// What an idle slot found in the queue.
+pub(super) enum Taken {
+    /// The first task, now busy on this slot.
+    Run(Box<QueuedRun>, BusySlot),
+    /// The first task needs a fresh child, and this slot's child ran a
+    /// task: the task stays first in the queue.
+    NeedsFreshChild,
+    /// No task waits.
+    Nothing,
+}
+
 /// One task that waits for a slot.
 pub(super) struct QueuedRun {
     pub(super) frame: RunFrame,
     pub(super) deadline: IsolatedDeadline,
     pub(super) cancel_stop: IsolatedCancelStop,
+    /// The child the task may start on.
+    pub(super) child: ChildOfRun,
     pub(super) answer: Answer,
     /// The log fields of the attempt.
     pub(super) log: AttemptLog,
@@ -491,12 +533,27 @@ pub(super) struct IdleSlot<'a> {
 }
 
 impl IdleSlot<'_> {
-    /// Take the next waiting task. A slot that takes one leaves the idle
-    /// count and adds the task to the busy tasks under the same lock; the
-    /// task stays busy until the returned [`BusySlot`] drops.
-    pub(super) fn take(&mut self) -> Option<(QueuedRun, BusySlot)> {
+    /// Take the next waiting task, unless it needs a fresh child and this
+    /// slot's child (of `history`) ran a task. A slot that takes one leaves
+    /// the idle count and adds the task to the busy tasks under the same
+    /// lock; the task stays busy until the returned [`BusySlot`] drops.
+    pub(super) fn take(&mut self, history: ChildHistory) -> Taken {
         let mut queue = lock(&self.shared.queue);
-        let run = queue.runs.pop_front()?;
+        let fresh_needed = match queue.runs.front() {
+            None => return Taken::Nothing,
+            Some(first) => match (first.child, history) {
+                (ChildOfRun::FreshChild, ChildHistory::RanTasks) => true,
+                (ChildOfRun::FreshChild, ChildHistory::NoTaskRun) | (ChildOfRun::AnyChild, _) => {
+                    false
+                }
+            },
+        };
+        if fresh_needed {
+            return Taken::NeedsFreshChild;
+        }
+        let Some(run) = queue.runs.pop_front() else {
+            return Taken::Nothing;
+        };
         match self.counted {
             IdleCount::Counted => {
                 queue.idle -= 1;
@@ -508,13 +565,13 @@ impl IdleSlot<'_> {
         let ticket = queue.next_busy;
         queue.next_busy += 1;
         let _first = queue.busy.insert(ticket, run.frame.task_id);
-        Some((
-            run,
+        Taken::Run(
+            Box::new(run),
             BusySlot {
                 shared: Arc::clone(self.shared),
                 ticket,
             },
-        ))
+        )
     }
 }
 
@@ -734,22 +791,32 @@ impl IsolatedPool {
         cancel_stop: IsolatedCancelStop,
     ) -> Submitted {
         let (watch, _receipt) = test_watched_placement();
-        self.submit_watched(task, input, work, deadline, cancel_stop, watch)
+        let plan = IsolatedRunPlan {
+            work,
+            deadline,
+            cancel_stop,
+            child: ChildOfRun::AnyChild,
+        };
+        self.submit_watched(task, input, plan, watch)
     }
 
-    /// Queue one task for the next idle slot, with its deadline and the
-    /// stop of an operator cancel; `watch` is told when a child takes the
-    /// task, with the kind `ISOLATED`. The input is dropped once the frame
-    /// is sent.
+    /// Queue one task for the next idle slot of the child that `plan`
+    /// names, with its deadline and the stop of an operator cancel; `watch`
+    /// is told when a child takes the task, with the kind `ISOLATED`. The
+    /// input is dropped once the frame is sent.
     pub fn submit_watched(
         &self,
         task: &ClaimedTask,
         input: TaskInputText,
-        work: IsolatedWork,
-        deadline: IsolatedDeadline,
-        cancel_stop: IsolatedCancelStop,
+        plan: IsolatedRunPlan,
         watch: PlacementWatch,
     ) -> Submitted {
+        let IsolatedRunPlan {
+            work,
+            deadline,
+            cancel_stop,
+            child,
+        } = plan;
         let (sender, receiver) = oneshot::channel();
         {
             let mut queue = lock(&self.shared.queue);
@@ -779,6 +846,7 @@ impl IsolatedPool {
                 },
                 deadline,
                 cancel_stop,
+                child,
                 answer: Answer::watched(sender, watch, ExecutionClass::Isolated),
                 log: task.log(),
             });

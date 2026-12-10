@@ -54,11 +54,11 @@ use crate::worker::executor::protocol::{
     SharedThreadChild, TaskSendPool, ThreadSeats,
 };
 use crate::worker::executor::slots::{
-    dispatch_route, start_children, AttemptEnd, BaselineLimits, ChildLayout, ChildRss,
+    dispatch_route, start_children, AttemptEnd, BaselineLimits, ChildLayout, ChildOfRun, ChildRss,
     ChildrenStart, ChildrenStartFailed, Claimed, DispatchRoute, DownState, ExecutionClass,
-    FreeCapacity, IsolatedPool, IsolatedPoolConfig, MemoryLimit, NotRunCause, PlacementWatch,
-    PoolBoard, PoolService, PoolStopReport, SharedPool, SharedPoolConfig, SharedSlotService,
-    SlotPhase, Submitted, TaskLimit,
+    FreeCapacity, IsolatedPool, IsolatedPoolConfig, IsolatedRunPlan, MemoryLimit, NotRunCause,
+    PlacementWatch, PoolBoard, PoolService, PoolStopReport, SharedPool, SharedPoolConfig,
+    SharedSlotService, SlotPhase, Submitted, TaskLimit,
 };
 use crate::worker::executor::supervisor::{
     ChildCommand, PreloadMode, PreloadPlan, SpawnerHandle, CHILD_KILL_WAIT,
@@ -641,15 +641,26 @@ impl WorkerChildren {
     }
 
     /// Routes one claimed attempt (Python `_dispatch_one`) and submits it to
-    /// the pool of its kind; `watch` is told when a child takes it. The end
-    /// of the attempt comes on the receiver of [`Submitted::Queued`],
-    /// exactly once. An attempt of a class this worker does not serve, or a
-    /// route to a kind with no pool, never reaches a child:
-    /// `NotDispatched(NoChildOfItsKind)`, and `watch` drops untold.
-    pub fn submit_watched(&self, claimed: Claimed, watch: PlacementWatch) -> Submitted {
+    /// the pool of its kind; `watch` is told when a child takes it. An
+    /// attempt that must run alone in a fresh child ([`ChildOfRun::FreshChild`])
+    /// goes to the isolated pool whatever its class, as an isolated run of
+    /// its options. The end of the attempt comes on the receiver of
+    /// [`Submitted::Queued`], exactly once. An attempt of a class this
+    /// worker does not serve, or a route to a kind with no pool, never
+    /// reaches a child: `NotDispatched(NoChildOfItsKind)`, and `watch` drops
+    /// untold.
+    pub fn submit_watched(
+        &self,
+        claimed: Claimed,
+        child: ChildOfRun,
+        watch: PlacementWatch,
+    ) -> Submitted {
         let Claimed { task, input } = claimed;
-        let route = match dispatch_route(task.execution, self.view.service().plan(), &task.options)
-        {
+        let class = match child {
+            ChildOfRun::AnyChild => task.execution,
+            ChildOfRun::FreshChild => ExecutionClass::Isolated,
+        };
+        let route = match dispatch_route(class, self.view.service().plan(), &task.options) {
             Ok(route) => route,
             Err(unserved) => {
                 tracing::error!(
@@ -676,7 +687,17 @@ impl WorkerChildren {
                 Some(pool),
                 _,
                 _,
-            ) => pool.submit_watched(&task, input, work, deadline, cancel_stop, watch),
+            ) => pool.submit_watched(
+                &task,
+                input,
+                IsolatedRunPlan {
+                    work,
+                    deadline,
+                    cancel_stop,
+                    child,
+                },
+                watch,
+            ),
             (DispatchRoute::SharedAsync(work), _, Some(pool), _) => {
                 pool.submit_watched(&task, input, work, watch)
             }

@@ -102,12 +102,14 @@ pub(crate) enum SessionPool {
     /// it: session work uses the main pool.
     SameAsMain,
     /// A pool of its own on the URL of a separate session database.
-    Separate { pool: CorePool },
+    Separate { pool: Arc<CorePool> },
 }
 
-/// The core pools of one broker.
+/// The core pools of one broker. Each pool is shared: the worker
+/// coordinator and the outcome writers of a worker hold the same pools as
+/// the connection of its process.
 pub(crate) struct BrokerPools {
-    main: CorePool,
+    main: Arc<CorePool>,
     session: SessionPool,
 }
 
@@ -220,15 +222,36 @@ impl BrokerPools {
                 )?
                 .with_loop_work(loop_work)
                 .counting_evictions_in(Arc::clone(evictions));
-                SessionPool::Separate { pool }
+                SessionPool::Separate {
+                    pool: Arc::new(pool),
+                }
             }
         };
-        Ok(BrokerPools { main, session })
+        Ok(BrokerPools {
+            main: Arc::new(main),
+            session,
+        })
     }
 
     /// The pool on `database_url`.
     pub(crate) fn main(&self) -> &CorePool {
         &self.main
+    }
+
+    /// The pool on `database_url`, shared: the worker coordinator and the
+    /// outcome writers of a worker hold it.
+    pub(crate) fn main_shared(&self) -> Arc<CorePool> {
+        Arc::clone(&self.main)
+    }
+
+    /// The pool that session work checks out from
+    /// ([`BrokerPools::session_work`]), shared: the recovery turn of a
+    /// worker runs its partition maintenance on it.
+    pub(crate) fn session_work_shared(&self) -> Arc<CorePool> {
+        match &self.session {
+            SessionPool::SameAsMain => Arc::clone(&self.main),
+            SessionPool::Separate { pool, .. } => Arc::clone(pool),
+        }
     }
 
     /// The pool for session work.
@@ -835,7 +858,10 @@ pub(crate) fn worker_main_pool_for_test_url(
         &Arc::new(OversizedEvictions::default()),
     )
     .expect("the settings of a test worker pool are accepted by the statement layer");
-    pools.main
+    match Arc::try_unwrap(pools.main) {
+        Ok(main) => main,
+        Err(_) => panic!("the main pool of new broker pools has one handle"),
+    }
 }
 
 /// The checkout wait of [`unpinged_single_connection_core_pool_for_url`].

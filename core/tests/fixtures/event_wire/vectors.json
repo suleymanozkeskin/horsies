@@ -1,5 +1,5 @@
 {
-  "contract_version": 16,
+  "contract_version": 17,
   "vectors": [
     {
       "name": "task_claimed",

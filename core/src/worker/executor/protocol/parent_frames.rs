@@ -1520,7 +1520,7 @@ fn decode_trace(trace: &Fields<'_>) -> Result<RunTrace, MalformedFrame> {
 }
 
 /// Whether `text` is one strict JSON object whose values are texts. Pure.
-fn is_carrier_object(text: &str) -> bool {
+pub(crate) fn is_carrier_object(text: &str) -> bool {
     check_json_text(text).is_ok() && serde_json::from_str::<BTreeMap<String, String>>(text).is_ok()
 }
 

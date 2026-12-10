@@ -136,8 +136,8 @@ pub use dispatch::{CancelEnd, TimeoutCancel};
 pub use outcome::OutcomeWriter;
 pub(crate) use pool::watched_placement;
 pub use pool::{
-    ChildPlacement, ClaimRead, IsolatedPool, IsolatedPoolConfig, MemoryLimit, Placed,
-    PlacementReceipt, PlacementWatch, PoolStopReport, Submitted, TaskLimit,
+    ChildOfRun, ChildPlacement, ClaimRead, IsolatedPool, IsolatedPoolConfig, IsolatedRunPlan,
+    MemoryLimit, Placed, PlacementReceipt, PlacementWatch, PoolStopReport, Submitted, TaskLimit,
 };
 pub use route::{
     describe_claim_plan, dispatch_route, unserved_classes_line, ClaimRoute, DispatchRoute,
