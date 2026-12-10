@@ -28,6 +28,7 @@ pub mod child_exit;
 pub mod defects;
 pub mod dispatch;
 pub mod isolated;
+mod isolated_wake_up;
 pub mod outcome;
 pub mod pool;
 pub mod reception_hold;
@@ -38,6 +39,7 @@ pub mod shared;
 mod shared_slot;
 pub mod shared_stop;
 pub mod start;
+pub mod wake_up_end;
 
 // Deferred to unified end-batcher and finalize path:
 // #[cfg(test)]
@@ -129,7 +131,10 @@ pub(crate) use budgets::PoolTaken;
 #[cfg(test)]
 pub use budgets::{isolated_capacity, shared_capacity, BudgetCapacity, SlotService};
 pub use budgets::{ClaimClasses, FreeCapacity, PoolService, SharedSlotService};
-pub use child_exit::{ChildExitReport, ChildExitShare, SettledChildExit, SlotOccupant};
+pub use child_exit::{
+    ChildExitReport, ChildExitShare, SettledChildExit, SlotOccupant, WakeUpExitShare,
+    WakeUpSettlement, WakeUpSlotOccupant,
+};
 pub use dispatch::{
     AttemptEnd, AttemptLog, CancelledEnd, Claimed, ClaimedTask, ExecutionClass, LoopKillCode,
     NotRunCause, RetryFacts, RetryPlacement, Settlement, TaskOrigin, TerminalState, TimeoutSeen,
@@ -155,3 +160,4 @@ pub use start::{
     guard_new_kind_baselines, start_children, BaselineLimits, BaselineOverLimit, ChildrenStart,
     ChildrenStartFailed,
 };
+pub use wake_up_end::{wake_up_end, SubmittedWakeUp, WakeUpEnd};

@@ -1,0 +1,733 @@
+//! The wake-ups of a task child: a child whose
+//! init frame gives it a database runs each wake-up that the worker began
+//! and sent to its seat. The child runs the workflow engine of the
+//! wake-up's form on its own pool, inside the wake-up host
+//! ([`WakeUpHost::run_turn`]), and reports the end with one frame.
+//!
+//! - The database of the child ([`WakeUpDatabase`]): one pool and one
+//!   cache of hook target ids, shared by its wake-ups. A child whose init
+//!   frame gives no database runs task attempts only; a wake-up sent to it
+//!   is a bad parent frame.
+//! - The last transaction: the durable engine commits the end of each
+//!   wake-up that it runs to its end (the suspend, the yield, the end of the
+//!   run, the quarantine, the new segment); the host commits only the ends
+//!   that the engine did not reach (the time limit, a cancel of the worker,
+//!   a transient database failure, a panic of the body). One commit per
+//!   wake-up ([`LastTransaction`]).
+//! - The report: `wake_up_ended` after a committed end, `wake_up_stuck`
+//!   when the body did not stop within its cancel grace, and
+//!   `wake_up_end_not_written` when the host's commit failed: the worker
+//!   then writes the end it names.
+//! - The frames that the parent sends while a wake-up runs: `cancel_wake_up`
+//!   and the linger frames of this wake-up go to its host; the same frames of
+//!   another wake-up are ignored (that wake-up ended); any other frame is
+//!   served after the wake-up ends.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use tokio::sync::mpsc;
+use uuid::Uuid;
+
+use super::rss::read_rss;
+use super::run::HostContext;
+use super::workflows::{ChildWorkflows, DurableBody};
+use crate::broker::core_rows::StatementLog;
+use crate::broker::error::BrokerError;
+use crate::broker::pools::{CoreHandle, OpenPools, PoolProfile, PoolSettingsError};
+use crate::broker::registries::WorkflowForm;
+use crate::catalog::SeatEndCode;
+use crate::core::defaults::DEFAULT_MAX_STEPS_PER_SEGMENT;
+use crate::core::PostgresConfig;
+use crate::db::{CorePool, KeptOpen, LoopWork};
+use crate::worker::executor::protocol::{
+    ChildFrame, FailureDetail, ParentFrame, WakeUpEndNotWrittenFrame, WakeUpFrame,
+};
+use crate::worker::executor::wake_up_host::{
+    HostedWakeUp, PostgresWakeUpCommitter, WakeUpBodyDecision, WakeUpCommitError,
+    WakeUpCommitOutcome, WakeUpCommitRequest, WakeUpCommitter, WakeUpControlSignal, WakeUpHost,
+    WakeUpHostError, WakeUpSeatKind, WakeUpTurnContext, WakeUpTurnOutcome,
+};
+use crate::workflow_engine::durable::{
+    run_durable_wake_up, DurableRunOptions, DurableTurnOutcome, DurableWakeUpReport,
+};
+use crate::workflow_engine::hooks::HookTargetCache;
+use crate::workflow_engine::wake_up::{
+    is_transient_wake_up_db_error, BegunWakeUp, LostReplyResolution, WakeUpPolicy,
+};
+
+/// The most control signals of the parent that wait for the host of one
+/// wake-up: a cancel and the linger frames of one wake-up. A signal past
+/// the bound is dropped with a warning; the host's own time limit still
+/// ends the wake-up.
+const WAKE_UP_CONTROL_SIGNALS: usize = 8;
+
+/// The database of a task child.
+#[derive(Clone)]
+pub(super) enum WakeUpDatabase {
+    /// The init frame gave no database: the child runs task attempts only.
+    NoDatabase,
+    /// The pool of the child's wake-ups.
+    Open(Arc<ChildWakeUpCore>),
+}
+
+/// The core that the wake-ups of one child share: its pool, the pump of the
+/// notices that their writes owe, and the hook target ids of its database
+/// (one cache per child database, shared across its wake-ups).
+pub(super) struct ChildWakeUpCore {
+    /// Holds the pools of the child.
+    _handle: CoreHandle,
+    pools: Arc<OpenPools>,
+    pool: Arc<CorePool>,
+    log: StatementLog,
+    hook_targets: Arc<HookTargetCache>,
+}
+
+/// Builds the pool of the wake-ups of a child from `config`, keeping
+/// `kept_open` connections open and pinging each at checkout with `check`.
+/// Must run inside the child's runtime when it keeps connections open.
+///
+/// Errors: [`PoolSettingsError`] when the settings are refused; no
+/// connection is open then.
+pub(super) fn open_wake_up_database(
+    config: &PostgresConfig,
+    kept_open: KeptOpen,
+    check: bool,
+) -> Result<WakeUpDatabase, PoolSettingsError> {
+    let handle = CoreHandle::open(
+        config,
+        PoolProfile::Child { kept_open, check },
+        LoopWork::NoLoops,
+    )?;
+    let pools = handle.pools()?;
+    let pool = pools.pools().main_shared();
+    Ok(WakeUpDatabase::Open(Arc::new(ChildWakeUpCore {
+        _handle: handle,
+        pools,
+        pool,
+        log: StatementLog::from_echo(config.echo),
+        hook_targets: Arc::new(HookTargetCache::new()),
+    })))
+}
+
+/// How the serve loop of an isolated child goes on after a wake-up.
+pub(super) enum WakeUpServed {
+    /// Read the next frame.
+    ReadOn,
+    /// A frame that is not about this wake-up came while it ran: it is
+    /// served now.
+    Held(Box<ParentFrame>),
+    /// The control thread ended while the wake-up ran.
+    ParentGone,
+    /// The child has no database: a wake-up is a bad parent frame.
+    NoDatabase,
+}
+
+/// Runs the wake-up `frame` on the seat of an isolated child, routes the
+/// parent frames about it to its host while it runs, and queues its end
+/// frame.
+pub(super) async fn serve_isolated_wake_up(
+    context: &HostContext,
+    frame: WakeUpFrame,
+    frames: &mut mpsc::Receiver<ParentFrame>,
+) -> WakeUpServed {
+    let core = match &context.wake_ups {
+        WakeUpDatabase::NoDatabase => return WakeUpServed::NoDatabase,
+        WakeUpDatabase::Open(core) => Arc::clone(core),
+    };
+    // The wake-up counts for the run lease until its end frame is queued.
+    let _held = context.held_runs.hold_one();
+    let key = WakeUpKey::of(&frame);
+    let (signals, mut control) = mpsc::channel(WAKE_UP_CONTROL_SIGNALS);
+    let turn = run_wake_up_turn(&core, &context.app.workflows, frame, &mut control);
+    tokio::pin!(turn);
+    let (end, next) = loop {
+        tokio::select! {
+            end = &mut turn => break (end, WakeUpServed::ReadOn),
+            parent = frames.recv() => match route_frame(parent, key, &signals) {
+                FrameRoute::Routed => {}
+                FrameRoute::Held(held) => {
+                    break (turn.as_mut().await, WakeUpServed::Held(held))
+                }
+                FrameRoute::ParentGone => break (turn.as_mut().await, WakeUpServed::ParentGone),
+            },
+        }
+    };
+    context.writer.send(end).await;
+    next
+}
+
+/// The wake-up that a control frame names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct WakeUpKey {
+    workflow_run_id: Uuid,
+    claim_generation: i64,
+}
+
+impl WakeUpKey {
+    fn of(frame: &WakeUpFrame) -> Self {
+        Self {
+            workflow_run_id: frame.workflow_run_id,
+            claim_generation: frame.claim_generation,
+        }
+    }
+
+    fn is(self, workflow_run_id: Uuid, claim_generation: i64) -> bool {
+        self.workflow_run_id == workflow_run_id && self.claim_generation == claim_generation
+    }
+}
+
+/// What the serve loop does with one parent frame while a wake-up runs.
+enum FrameRoute {
+    /// The frame went to the host of the wake-up, or was ignored.
+    Routed,
+    /// The frame is served after the wake-up.
+    Held(Box<ParentFrame>),
+    ParentGone,
+}
+
+/// Routes `parent`, read while the wake-up `key` runs.
+fn route_frame(
+    parent: Option<ParentFrame>,
+    key: WakeUpKey,
+    signals: &mpsc::Sender<WakeUpControlSignal>,
+) -> FrameRoute {
+    let (run, generation, signal) = match parent {
+        None => return FrameRoute::ParentGone,
+        Some(ParentFrame::CancelWakeUp {
+            workflow_run_id,
+            claim_generation,
+            cause,
+        }) => (
+            workflow_run_id,
+            claim_generation,
+            WakeUpControlSignal::Cancel(cause),
+        ),
+        Some(ParentFrame::WakeUpLingerWake {
+            workflow_run_id,
+            claim_generation,
+        }) => (
+            workflow_run_id,
+            claim_generation,
+            WakeUpControlSignal::LingerWake,
+        ),
+        Some(ParentFrame::SuspendLingerNow {
+            workflow_run_id,
+            claim_generation,
+        }) => (
+            workflow_run_id,
+            claim_generation,
+            WakeUpControlSignal::SuspendLingerNow,
+        ),
+        Some(
+            other @ (ParentFrame::Init(_)
+            | ParentFrame::Run { .. }
+            | ParentFrame::SharedRun { .. }
+            | ParentFrame::RunWakeUp { .. }
+            | ParentFrame::SharedRunWakeUp { .. }
+            | ParentFrame::CancelRun { .. }
+            | ParentFrame::RunLease(_)
+            | ParentFrame::Events(_)
+            | ParentFrame::Stop),
+        ) => return FrameRoute::Held(Box::new(other)),
+    };
+    match key.is(run, generation) {
+        true => give_signal(signals, signal, key),
+        false => tracing::debug!(
+            workflow_run_id = %run,
+            claim_generation = generation,
+            "a wake-up control frame names a wake-up that this child does not run; it is ignored"
+        ),
+    }
+    FrameRoute::Routed
+}
+
+/// Gives `signal` to the host of wake-up `key`. A full queue drops it with
+/// a warning: the host's own time limit still ends the wake-up.
+fn give_signal(
+    signals: &mpsc::Sender<WakeUpControlSignal>,
+    signal: WakeUpControlSignal,
+    key: WakeUpKey,
+) {
+    if let Err(refused) = signals.try_send(signal) {
+        tracing::warn!(
+            workflow_run_id = %key.workflow_run_id,
+            claim_generation = key.claim_generation,
+            "the control signal {signal:?} of the running wake-up was dropped ({refused}); its \
+             time limit ends it"
+        );
+    }
+}
+
+/// Runs one wake-up turn and gives its end frame.
+async fn run_wake_up_turn(
+    core: &Arc<ChildWakeUpCore>,
+    workflows: &ChildWorkflows,
+    frame: WakeUpFrame,
+    control: &mut mpsc::Receiver<WakeUpControlSignal>,
+) -> ChildFrame {
+    let hosted = hosted_of(&frame);
+    let last = LastTransaction::default();
+    let committer = TurnCommitter {
+        inner: PostgresWakeUpCommitter::new(Arc::clone(&core.pool), core.log),
+        last: last.clone(),
+    };
+    let turn = DurableTurn {
+        core: Arc::clone(core),
+        begun: begun_of(&frame),
+        body: durable_body_of(&frame, workflows),
+        max_steps_per_segment: i32::try_from(DEFAULT_MAX_STEPS_PER_SEGMENT).unwrap_or(i32::MAX),
+        codec: workflows.engine_codec(),
+        last: last.clone(),
+    };
+    let factory = |context: WakeUpTurnContext| durable_turn(turn.clone(), context);
+    match WakeUpHost::run_turn(&hosted, &committer, control, factory).await {
+        Ok(WakeUpTurnOutcome::Ended { mut frame, .. }) => {
+            frame.rss = read_rss();
+            ChildFrame::WakeUpEnded(frame)
+        }
+        Ok(WakeUpTurnOutcome::Stuck(frame)) => ChildFrame::WakeUpStuck(frame),
+        Err(error) => not_written(&hosted, &last, &error),
+    }
+}
+
+/// The host facts of the wake-up `frame`: an isolated seat, the policy of
+/// the frame.
+///
+/// # Panics
+///
+/// When the frame's timing is refused: the worker sends the policy that it
+/// checked at its start, and the frame decode checks the same rules.
+fn hosted_of(frame: &WakeUpFrame) -> HostedWakeUp {
+    let policy = match WakeUpPolicy::new(
+        Duration::from_millis(frame.wake_up_time_limit_ms),
+        Duration::from_millis(frame.wake_up_time_slice_ms),
+        Duration::from_millis(frame.wake_up_linger_ms),
+        Duration::from_millis(frame.cancel_grace_ms),
+        frame.wake_up_crash_limit,
+    ) {
+        Ok(policy) => policy,
+        Err(refused) => panic!(
+            "the wake-up of workflow run {} came with a policy that the worker checked at its \
+             start and the child refuses: {refused}",
+            frame.workflow_run_id
+        ),
+    };
+    HostedWakeUp {
+        dispatch: None,
+        workflow_run_id: frame.workflow_run_id,
+        retention_class_id: frame.retention_class_id,
+        worker_id: frame.worker_id,
+        claim_generation: frame.claim_generation,
+        seat_kind: WakeUpSeatKind::Alone,
+        policy,
+    }
+}
+
+/// The begun wake-up of `frame`, as the worker's begin gave it. Pure.
+fn begun_of(frame: &WakeUpFrame) -> BegunWakeUp {
+    BegunWakeUp {
+        workflow_run_id: frame.workflow_run_id,
+        retention_class_id: frame.retention_class_id,
+        worker_id: frame.worker_id,
+        claim_generation: frame.claim_generation,
+        began_at: frame.began_at,
+        run_state: frame.run_state,
+        workflow_version_id: frame.workflow_version_id,
+        pending_version_id: frame.pending_version_id,
+        form: frame.form,
+        wake_up_placement: frame.wake_up_placement,
+        wake_up_crash_count: frame.wake_up_crash_count,
+        wake_up_suspect_count: frame.wake_up_suspect_count,
+        deadline: frame.deadline,
+        end_window_ends_at: frame.end_window_ends_at,
+        had_older_running_defect: frame.had_older_running_defect,
+    }
+}
+
+/// The durable function body of the wake-up `frame`.
+///
+/// # Panics
+///
+/// When the wake-up is of a graph: the worker of this build claims no
+/// graph wake-up (the child host runs the durable engine only), so such a
+/// frame is a defect of the worker. Also when the child has no body for
+/// the version ([`ChildWorkflows`]).
+fn durable_body_of(frame: &WakeUpFrame, workflows: &ChildWorkflows) -> DurableBody {
+    match frame.form {
+        WorkflowForm::DurableFunction => {
+            workflows.durable_body(&frame.workflow_name, frame.workflow_version)
+        }
+        WorkflowForm::Graph => panic!(
+            "the worker sent the wake-up of graph workflow '{}' version {} (run {}) to a child \
+             that runs durable functions only",
+            frame.workflow_name, frame.workflow_version, frame.workflow_run_id
+        ),
+    }
+}
+
+/// Who commits the last transaction of the running wake-up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LastTransactionState {
+    /// No end was reached yet.
+    NotReached,
+    /// The engine committed the end of the wake-up.
+    CommittedByEngine,
+    /// The host owes the end `ended_how`, with `steps_recorded`.
+    OwedByHost {
+        ended_how: SeatEndCode,
+        steps_recorded: i32,
+    },
+}
+
+/// The one record of who commits the end of a wake-up, shared by its body
+/// and its committer.
+#[derive(Debug, Clone)]
+struct LastTransaction(Arc<Mutex<LastTransactionState>>);
+
+impl Default for LastTransaction {
+    fn default() -> Self {
+        Self(Arc::new(Mutex::new(LastTransactionState::NotReached)))
+    }
+}
+
+impl LastTransaction {
+    fn lock(&self) -> MutexGuard<'_, LastTransactionState> {
+        // A panic while the lock was held leaves a whole state.
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn committed_by_engine(&self) {
+        *self.lock() = LastTransactionState::CommittedByEngine;
+    }
+
+    fn state(&self) -> LastTransactionState {
+        *self.lock()
+    }
+
+    fn owed_by_host(&self, request: &WakeUpCommitRequest) {
+        *self.lock() = LastTransactionState::OwedByHost {
+            ended_how: request.ended_how,
+            steps_recorded: request.steps_recorded,
+        };
+    }
+}
+
+/// The committer of a wake-up whose engine may have committed its end: an
+/// end that the engine committed is not committed again; any other end is
+/// committed by the release statements of the wake-up host.
+struct TurnCommitter {
+    inner: PostgresWakeUpCommitter,
+    last: LastTransaction,
+}
+
+type CommitFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<WakeUpCommitOutcome, WakeUpCommitError>> + Send + 'a>>;
+type ReconcileFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<LostReplyResolution, BrokerError>> + Send + 'a>>;
+
+impl WakeUpCommitter for TurnCommitter {
+    fn commit<'a>(&'a self, request: &'a WakeUpCommitRequest) -> CommitFuture<'a> {
+        match self.last.state() {
+            LastTransactionState::CommittedByEngine => {
+                Box::pin(async { Ok(WakeUpCommitOutcome::AlreadyCommittedByBody) })
+            }
+            LastTransactionState::NotReached | LastTransactionState::OwedByHost { .. } => {
+                self.last.owed_by_host(request);
+                self.inner.commit(request)
+            }
+        }
+    }
+
+    fn reconcile_outcome_unknown<'a>(
+        &'a self,
+        request: &'a WakeUpCommitRequest,
+    ) -> ReconcileFuture<'a> {
+        self.inner.reconcile_outcome_unknown(request)
+    }
+}
+
+/// What one run of the durable engine for a wake-up needs.
+#[derive(Clone)]
+struct DurableTurn {
+    core: Arc<ChildWakeUpCore>,
+    begun: BegunWakeUp,
+    body: DurableBody,
+    max_steps_per_segment: i32,
+    codec: Arc<dyn crate::core::value_codec::ValueCodec>,
+    last: LastTransaction,
+}
+
+/// Runs the durable engine for the wake-up of `turn` within the time,
+/// the phase tracker and the cancel of `context`, and gives the host its
+/// decision.
+async fn durable_turn(turn: DurableTurn, context: WakeUpTurnContext) -> WakeUpBodyDecision {
+    let options = DurableRunOptions {
+        max_steps_per_segment: turn.max_steps_per_segment,
+        codec: Arc::clone(&turn.codec),
+        wake_up_time_limit: context.remaining_wake_up_time(),
+        phase: context.phase.clone(),
+        cancel: context.cancel.clone(),
+        notice_pump: Some(Arc::clone(&turn.core.pools)),
+        hook_targets: Arc::clone(&turn.core.hook_targets),
+    };
+    let body = Arc::clone(&turn.body);
+    let report = run_durable_wake_up(
+        Arc::clone(&turn.core.pool),
+        turn.core.log,
+        &turn.begun,
+        &options,
+        move |durable| body(durable),
+    )
+    .await;
+    decision_of(report, &turn, &context).await
+}
+
+/// The host's decision for the engine's `report`.
+///
+/// # Panics
+///
+/// When the engine failed with an error that is not a transient database
+/// failure: a defect of the engine, with its subject and cause.
+async fn decision_of(
+    report: Result<DurableWakeUpReport, BrokerError>,
+    turn: &DurableTurn,
+    context: &WakeUpTurnContext,
+) -> WakeUpBodyDecision {
+    let report = match report {
+        Ok(report) => report,
+        Err(error) => match is_transient_wake_up_db_error(&error) {
+            true => {
+                return WakeUpBodyDecision::TransientDbFailure {
+                    steps_recorded: 0,
+                    retry_due_at: None,
+                }
+            }
+            false => panic!(
+                "the durable engine failed the wake-up of workflow run {} generation {}: {error}",
+                turn.begun.workflow_run_id, turn.begun.claim_generation
+            ),
+        },
+    };
+    match report.outcome.to_wake_up_body_decision() {
+        Some(decision) => {
+            turn.last.committed_by_engine();
+            decision
+        }
+        None => decision_without_end(&report.outcome, context).await,
+    }
+}
+
+/// The decision for an outcome whose end the engine did not commit.
+///
+/// - The time limit stopped the engine: the body waits for the host's own
+///   time limit, which ends the wake-up with the code of its phase and drops
+///   this decision.
+/// - The claim or the run was gone: the host's yield finds it gone and
+///   writes nothing.
+async fn decision_without_end(
+    outcome: &DurableTurnOutcome,
+    context: &WakeUpTurnContext,
+) -> WakeUpBodyDecision {
+    match outcome {
+        DurableTurnOutcome::WakeUpTimeLimit { steps_recorded } => {
+            context.cancel.cancelled().await;
+            WakeUpBodyDecision::Yield {
+                steps_recorded: *steps_recorded,
+            }
+        }
+        DurableTurnOutcome::LostClaim | DurableTurnOutcome::RunAbsent => {
+            WakeUpBodyDecision::Yield { steps_recorded: 0 }
+        }
+        committed @ (DurableTurnOutcome::Suspend { .. }
+        | DurableTurnOutcome::Yield { .. }
+        | DurableTurnOutcome::Completed { .. }
+        | DurableTurnOutcome::Failed { .. }
+        | DurableTurnOutcome::Cancelled { .. }
+        | DurableTurnOutcome::Ending { .. }
+        | DurableTurnOutcome::Quarantined { .. }
+        | DurableTurnOutcome::NewSegment { .. }
+        | DurableTurnOutcome::VersionMoveRefused { .. }
+        | DurableTurnOutcome::VersionMoveSuperseded { .. }) => {
+            panic!("the durable outcome {committed:?} gives a host decision, and none was given")
+        }
+    }
+}
+
+/// The `wake_up_end_not_written` frame of a wake-up whose host could not
+/// commit its end.
+///
+/// # Panics
+///
+/// When the host failed with no end owed by it: the host fails only in
+/// the commit of the end that it owes.
+fn not_written(
+    hosted: &HostedWakeUp,
+    last: &LastTransaction,
+    error: &WakeUpHostError,
+) -> ChildFrame {
+    let (ended_how, steps_recorded) = match last.state() {
+        LastTransactionState::OwedByHost {
+            ended_how,
+            steps_recorded,
+        } => (ended_how, steps_recorded),
+        state @ (LastTransactionState::NotReached | LastTransactionState::CommittedByEngine) => {
+            panic!(
+                "the wake-up host of workflow run {} failed ({error}) with no end that it owed \
+                 ({state:?})",
+                hosted.workflow_run_id
+            )
+        }
+    };
+    tracing::error!(
+        workflow_run_id = %hosted.workflow_run_id,
+        claim_generation = hosted.claim_generation,
+        %error,
+        "the end of the wake-up was not committed ({error}); the worker writes it"
+    );
+    ChildFrame::WakeUpEndNotWritten(WakeUpEndNotWrittenFrame {
+        dispatch: hosted.dispatch,
+        workflow_run_id: hosted.workflow_run_id,
+        claim_generation: hosted.claim_generation,
+        ended_how: ended_how.to_db_code(),
+        steps_recorded: steps_recorded.max(0),
+        detail: FailureDetail::cut(&format!(
+            "the last transaction of the wake-up was not committed: {error}"
+        )),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::WorkflowRunState;
+    use crate::worker::executor::protocol::WakeUpCancelCause;
+
+    fn frame() -> WakeUpFrame {
+        WakeUpFrame {
+            workflow_run_id: Uuid::from_u128(7),
+            retention_class_id: 2,
+            workflow_version_id: 11,
+            pending_version_id: None,
+            workflow_name: "app.flows.order".to_owned(),
+            workflow_version: 1,
+            form: WorkflowForm::DurableFunction,
+            run_state: WorkflowRunState::Active,
+            wake_up_placement: 1,
+            wake_up_crash_count: 0,
+            wake_up_suspect_count: 0,
+            deadline: None,
+            end_window_ends_at: None,
+            had_older_running_defect: false,
+            worker_id: 5,
+            claim_generation: 3,
+            began_at: chrono::Utc::now(),
+            wake_up_time_limit_ms: 30_000,
+            wake_up_time_slice_ms: 10_000,
+            wake_up_linger_ms: 2_000,
+            cancel_grace_ms: 1_000,
+            wake_up_crash_limit: 3,
+            trace: crate::events::RunTrace::NoCarrier,
+        }
+    }
+
+    /// The begun wake-up of a frame is the one that the worker's begin
+    /// gave, field by field.
+    #[test]
+    fn the_begun_wake_up_of_a_frame_keeps_every_fact_of_the_begin() {
+        let frame = frame();
+        let begun = begun_of(&frame);
+        assert_eq!(begun.workflow_run_id, frame.workflow_run_id);
+        assert_eq!(begun.claim_generation, 3);
+        assert_eq!(begun.workflow_version_id, 11);
+        assert_eq!(begun.form, WorkflowForm::DurableFunction);
+        assert_eq!(begun.run_state, WorkflowRunState::Active);
+        let hosted = hosted_of(&frame);
+        assert_eq!(hosted.seat_kind, WakeUpSeatKind::Alone);
+        assert_eq!(hosted.policy.wake_up_crash_limit, 3);
+    }
+
+    /// The cancel of the running wake-up goes to its host; the cancel of
+    /// another wake-up is ignored; another frame is held for after the
+    /// wake-up; a closed control thread ends the serve.
+    #[test]
+    fn the_frames_of_the_running_wake_up_go_to_its_host_and_others_wait() {
+        let frame = frame();
+        let key = WakeUpKey::of(&frame);
+        let (signals, mut control) = mpsc::channel(WAKE_UP_CONTROL_SIGNALS);
+        let cancel = ParentFrame::CancelWakeUp {
+            workflow_run_id: frame.workflow_run_id,
+            claim_generation: 3,
+            cause: WakeUpCancelCause::WorkerStop,
+        };
+        assert!(matches!(
+            route_frame(Some(cancel), key, &signals),
+            FrameRoute::Routed
+        ));
+        assert!(matches!(
+            control.try_recv(),
+            Ok(WakeUpControlSignal::Cancel(WakeUpCancelCause::WorkerStop))
+        ));
+        let older = ParentFrame::CancelWakeUp {
+            workflow_run_id: frame.workflow_run_id,
+            claim_generation: 2,
+            cause: WakeUpCancelCause::WorkerStop,
+        };
+        assert!(matches!(
+            route_frame(Some(older), key, &signals),
+            FrameRoute::Routed
+        ));
+        assert!(
+            control.try_recv().is_err(),
+            "an older generation is ignored"
+        );
+        assert!(matches!(
+            route_frame(Some(ParentFrame::Stop), key, &signals),
+            FrameRoute::Held(_)
+        ));
+        assert!(matches!(
+            route_frame(None, key, &signals),
+            FrameRoute::ParentGone
+        ));
+    }
+
+    /// An end that the engine committed is not committed again; the end
+    /// that the host owes names its code for the report of a failed commit.
+    #[test]
+    fn the_last_transaction_names_who_commits_the_end() {
+        let last = LastTransaction::default();
+        assert_eq!(last.state(), LastTransactionState::NotReached);
+        last.owed_by_host(&WakeUpCommitRequest {
+            workflow_run_id: Uuid::from_u128(7),
+            retention_class_id: 2,
+            worker_id: 5,
+            claim_generation: 3,
+            ended_how: SeatEndCode::TimeLimitInDatabaseCall,
+            steps_recorded: 2,
+            next_due_at: None,
+            next_route_id: None,
+            crash_limit: 3,
+            is_transient_db_error: true,
+        });
+        assert_eq!(
+            last.state(),
+            LastTransactionState::OwedByHost {
+                ended_how: SeatEndCode::TimeLimitInDatabaseCall,
+                steps_recorded: 2,
+            }
+        );
+        last.committed_by_engine();
+        assert_eq!(last.state(), LastTransactionState::CommittedByEngine);
+    }
+}

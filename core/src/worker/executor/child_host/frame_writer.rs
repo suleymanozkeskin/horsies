@@ -98,6 +98,10 @@ fn route(frame: ChildFrame) -> Routed {
             Some(dispatch) => Place::Body(FrameOf::Run(dispatch)),
             None => Place::Body(FrameOf::IsolatedRun),
         },
+        ChildFrame::WakeUpEndNotWritten(not_written) => match not_written.dispatch {
+            Some(dispatch) => Place::Body(FrameOf::Run(dispatch)),
+            None => Place::Body(FrameOf::IsolatedRun),
+        },
         ChildFrame::WakeUpStuck(stuck) => match stuck.dispatch {
             Some(dispatch) => Place::Control(dispatch),
             None => Place::Body(FrameOf::IsolatedRun),

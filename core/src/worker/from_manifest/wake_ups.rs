@@ -1,20 +1,23 @@
-//! The begun wake-ups of a worker that wait for a seat of their budget: the
-//! hand-off between the claim loop and the dispatch of a wake-up to a child
-//! seat.
+//! The begun wake-ups of a worker: their dispatch to a seat of the isolated
+//! children, and the settlement of each end.
 //!
 //! - The claim loop claims and begins wake-ups strictly into the free seats
-//!   of a budget that no waiting wake-up holds (zero prefetch), and hands
-//!   each begun wake-up here ([`AwaitingSeats::hand_off`]) with the budget
-//!   whose seat runs it and the child it needs ([`WakeUpHandOff`]).
-//! - A waiting wake-up holds one seat of its budget: the claim loop counts
-//!   it against the free seats of both the wake-up claim and the task claim.
-//! - The dispatch of a wake-up to a child seat (the wake-up run frames)
-//!   takes the waiting wake-ups from here. A wake-up that no seat took by
-//!   the graceful stop is released unhosted ([`release_waiting_at_stop`]):
-//!   no child ever had it, so its run is due again at once for any worker.
-//! - The waiting wake-ups of a budget never pass the wake-up seats of the
-//!   profile's children of that budget ([`wake_up_seat_sizing`]); a hand-off
-//!   past them is a defect of the claim loop and fails loud.
+//!   of the isolated budget (zero prefetch) and dispatches each at once
+//!   ([`dispatch_wake_up`]): the worker builds its run frame (its begin, its
+//!   workflow code, the timing of the wake-up policy) and submits it to the
+//!   isolated pool, which counts it against its free seats from then on.
+//!   The isolated children run the wake-ups of this worker; a worker with
+//!   no isolated children claims none ([`WakeUpSeats::NoIsolatedChildren`]).
+//! - Each dispatched wake-up has one task that settles its end: an end that
+//!   the child committed is noted in the wake-up probation; an end that the
+//!   child could not commit is written by the worker; a wake-up whose child
+//!   exited is settled once with every occupant of the exit
+//!   ([`settle_wake_up_exit_share`]), and a wake-up kept for its fresh
+//!   confirmation is begun again and dispatched to a fresh child; a wake-up
+//!   that never reached a child (the stop of the pools) is released
+//!   unhosted, due again at once for any worker ([`UnhostedWakeUps`]); a
+//!   wake-up whose child was killed and whose exit was not seen is left to
+//!   the reaper.
 
 #![deny(
     clippy::too_many_lines,
@@ -25,138 +28,30 @@
     clippy::unused_result_ok
 )]
 
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
+use tokio::sync::Notify;
+use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
-use crate::core::config::worker_profile::WorkerProfile;
+use super::child_exits::{settle_wake_up_exit_share, Dispatched};
+use crate::catalog::SeatEndCode;
+use crate::worker::children::WakeUpSeats;
 use crate::worker::claim_pass::PreparedBegunWakeUp;
-use crate::worker::connection_fit::{wake_up_seat_sizing, ChildMode};
-use crate::worker::executor::slots::{ChildOfRun, ExecutionClass};
-use crate::worker::worker::{WorkerCoordinator, WorkerCoordinatorError};
+use crate::worker::executor::protocol::{WakeUpEndNotWrittenFrame, WakeUpEndedFrame};
+use crate::worker::executor::slots::pool::IsolatedWakeUpSeats;
+use crate::worker::executor::slots::{
+    wake_up_end, ChildOfRun, NotRunCause, SubmittedWakeUp, WakeUpEnd, WakeUpExitShare,
+    WakeUpSettlement,
+};
+use crate::worker::worker::{KeptWakeUpBegin, WorkerCoordinator, WorkerCoordinatorError};
 use crate::workflow_engine::wake_up::WakeUpReleaseOutcome;
 
-/// One wake-up that the worker claimed and began, handed to the seats of
-/// its budget: what the dispatch to a child seat needs.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct WakeUpHandOff {
-    /// The begun wake-up: its run, its claim generation, its version.
-    pub(crate) wake_up: PreparedBegunWakeUp,
-    /// The budget whose seat runs it: the class of its route, or the
-    /// isolated budget for a shared class that the worker runs no children
-    /// of.
-    pub(crate) budget: ExecutionClass,
-    /// Any child of the budget, or a fresh isolated child when the wake-up
-    /// probation asks that the wake-up run alone in a new process.
-    pub(crate) child: ChildOfRun,
-}
-
-/// The wake-up seats of one worker, by budget: the most wake-ups that wait
-/// in each.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct WakeUpSeats {
-    isolated: u32,
-    shared_async: u32,
-    shared_thread: u32,
-}
-
-impl WakeUpSeats {
-    /// The wake-up seats of the children of `profile`. Pure.
-    fn of_profile(profile: &WorkerProfile) -> Self {
-        let mut seats = Self {
-            isolated: 0,
-            shared_async: 0,
-            shared_thread: 0,
-        };
-        for sizing in wake_up_seat_sizing(profile) {
-            let total = sizing.total_wake_up_seats();
-            match sizing.mode {
-                ChildMode::Isolated => seats.isolated = total,
-                ChildMode::SharedAsync => seats.shared_async = total,
-                ChildMode::SharedThread => seats.shared_thread = total,
-            }
-        }
-        seats
-    }
-
-    /// The wake-up seats of `budget`. Pure.
-    const fn of(self, budget: ExecutionClass) -> u32 {
-        match budget {
-            ExecutionClass::Isolated => self.isolated,
-            ExecutionClass::SharedAsync => self.shared_async,
-            ExecutionClass::SharedThread => self.shared_thread,
-        }
-    }
-}
-
-/// The begun wake-ups that wait for a seat of their budget, oldest first.
-#[derive(Debug)]
-pub(crate) struct AwaitingSeats {
-    seats: WakeUpSeats,
-    waiting: Mutex<Vec<WakeUpHandOff>>,
-}
-
-impl AwaitingSeats {
-    /// No waiting wake-up, bounded by the wake-up seats of `profile`.
-    pub(crate) fn of_profile(profile: &WorkerProfile) -> Self {
-        Self {
-            seats: WakeUpSeats::of_profile(profile),
-            waiting: Mutex::new(Vec::new()),
-        }
-    }
-
-    /// The wake-ups that wait for a seat of `budget`.
-    pub(crate) fn waiting_in(&self, budget: ExecutionClass) -> u32 {
-        let waiting = self.lock();
-        let count = waiting
-            .iter()
-            .filter(|hand_off| hand_off.budget == budget)
-            .count();
-        u32::try_from(count).unwrap_or(u32::MAX)
-    }
-
-    /// Keeps `hand_off` until a seat of its budget takes it, or until the
-    /// stop.
-    ///
-    /// # Panics
-    ///
-    /// When the budget already holds as many waiting wake-ups as it has
-    /// wake-up seats: the claim loop claims only into the seats that no
-    /// waiting wake-up holds, so such a hand-off is a defect.
-    pub(crate) fn hand_off(&self, hand_off: WakeUpHandOff) {
-        let mut waiting = self.lock();
-        let budget = hand_off.budget;
-        let held = waiting.iter().filter(|held| held.budget == budget).count();
-        let seats = self.seats.of(budget);
-        assert!(
-            u32::try_from(held).is_ok_and(|held| held < seats),
-            "the begun wake-up of workflow run {} was handed to the {budget} budget, whose {seats} \
-             wake-up seats already hold {held} waiting wake-ups",
-            hand_off.wake_up.workflow_run_id,
-        );
-        waiting.push(hand_off);
-    }
-
-    /// Takes every waiting wake-up, oldest first.
-    fn take_all(&self) -> Vec<WakeUpHandOff> {
-        std::mem::take(&mut *self.lock())
-    }
-
-    /// The waiting wake-ups, oldest first, left in place.
-    #[cfg(test)]
-    pub(crate) fn waiting(&self) -> Vec<WakeUpHandOff> {
-        self.lock().clone()
-    }
-
-    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<WakeUpHandOff>> {
-        // A panic while the lock was held leaves a list of whole hand-offs.
-        self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-}
-
-/// What the graceful stop did with the wake-ups that waited for a seat.
+/// What the worker did with the begun wake-ups that no child took (the
+/// stop or the failure of the pools), each released unhosted: its run is
+/// due again at once for any worker.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct WakeUpsAtStop {
+pub struct UnhostedWakeUps {
     /// The release applied: the entry left this worker's claim (back to
     /// waiting, or settled by the release statement).
     pub release_applied: usize,
@@ -168,59 +63,275 @@ pub struct WakeUpsAtStop {
     pub left_to_the_reaper: usize,
 }
 
-/// Releases unhosted every wake-up that still waits in `awaiting`, through
-/// `coordinator`. Each failure is logged with the run and its cause.
+/// What the dispatch of wake-ups shares with the tasks that settle them.
+#[derive(Clone)]
+pub(super) struct WakeUpDispatch {
+    pub(super) coordinator: Arc<WorkerCoordinator>,
+    pub(super) seats: IsolatedWakeUpSeats,
+    pub(super) dispatched: Arc<Dispatched>,
+    /// Notified when the end of a wake-up came back from its pool: a seat
+    /// may be free.
+    pub(super) freed: Arc<Notify>,
+    pub(super) unhosted: Arc<Mutex<UnhostedWakeUps>>,
+    /// The tasks that settle the ends, waited for at the stop.
+    pub(super) tasks: TaskTracker,
+}
+
+/// How a worker serves wake-ups.
+pub(super) enum WakeUpService {
+    /// Its isolated children run its wake-ups.
+    Dispatching(WakeUpDispatch),
+    /// It has no isolated children: it claims no wake-up.
+    NoIsolatedChildren,
+}
+
+impl WakeUpService {
+    /// The service of a worker whose children give `seats`.
+    pub(super) fn of(seats: WakeUpSeats, shared: WakeUpServiceParts) -> Self {
+        match seats {
+            WakeUpSeats::IsolatedChildren(seats) => Self::Dispatching(WakeUpDispatch {
+                coordinator: shared.coordinator,
+                seats,
+                dispatched: shared.dispatched,
+                freed: shared.freed,
+                unhosted: Arc::new(Mutex::new(UnhostedWakeUps::default())),
+                tasks: shared.tasks,
+            }),
+            WakeUpSeats::NoIsolatedChildren => Self::NoIsolatedChildren,
+        }
+    }
+
+    /// The wake-ups released unhosted until now.
+    pub(super) fn unhosted(&self) -> UnhostedWakeUps {
+        match self {
+            Self::Dispatching(dispatch) => *dispatch
+                .unhosted
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+            Self::NoIsolatedChildren => UnhostedWakeUps::default(),
+        }
+    }
+}
+
+/// What the wake-up service shares with the rest of the serve loops.
+pub(super) struct WakeUpServiceParts {
+    pub(super) coordinator: Arc<WorkerCoordinator>,
+    pub(super) dispatched: Arc<Dispatched>,
+    pub(super) freed: Arc<Notify>,
+    pub(super) tasks: TaskTracker,
+}
+
+/// Dispatches the begun `wake_up` to a seat on the child `child`, and
+/// starts the task that settles its end.
+pub(super) fn dispatch_wake_up(
+    dispatch: &WakeUpDispatch,
+    wake_up: PreparedBegunWakeUp,
+    child: ChildOfRun,
+) {
+    let frame = dispatch.coordinator.wake_up_frame(&wake_up);
+    dispatch.dispatched.wake_ups.keep(wake_up.clone());
+    let submitted = dispatch.seats.submit(frame, child);
+    let _task = dispatch
+        .tasks
+        .spawn(settle_wake_up(dispatch.clone(), wake_up, submitted));
+}
+
+/// What the worker does after the end of a wake-up was settled.
+enum AfterWakeUp {
+    Settled,
+    /// The wake-up was kept and begun again for its fresh confirmation: it
+    /// runs alone in a fresh child.
+    FreshConfirmation(PreparedBegunWakeUp),
+}
+
+/// Waits for the end of the submitted `wake_up` and settles it; a wake-up
+/// begun again for its fresh confirmation is dispatched to a fresh child.
+async fn settle_wake_up(
+    dispatch: WakeUpDispatch,
+    wake_up: PreparedBegunWakeUp,
+    submitted: SubmittedWakeUp,
+) {
+    let end = wake_up_end(submitted).await;
+    dispatch.freed.notify_one();
+    let after = settle_end(&dispatch, &wake_up, end).await;
+    dispatch.dispatched.wake_ups.forget(wake_up.workflow_run_id);
+    match after {
+        AfterWakeUp::Settled => {}
+        AfterWakeUp::FreshConfirmation(kept) => {
+            dispatch_wake_up(&dispatch, kept, ChildOfRun::FreshChild);
+        }
+    }
+}
+
+/// Settles `end`, the end of `wake_up`.
+async fn settle_end(
+    dispatch: &WakeUpDispatch,
+    wake_up: &PreparedBegunWakeUp,
+    end: WakeUpEnd,
+) -> AfterWakeUp {
+    match end {
+        WakeUpEnd::Ended(ended) => {
+            note_ended(&dispatch.coordinator, wake_up, &ended);
+            AfterWakeUp::Settled
+        }
+        WakeUpEnd::EndNotWritten(not_written) => {
+            write_not_written(&dispatch.coordinator, wake_up, &not_written).await;
+            AfterWakeUp::Settled
+        }
+        WakeUpEnd::LostWithChild(share) => settle_exit(dispatch, wake_up, &share).await,
+        WakeUpEnd::NotDispatched(cause) => {
+            release_unhosted(dispatch, wake_up, cause).await;
+            AfterWakeUp::Settled
+        }
+        WakeUpEnd::EndUnknown { pid } => {
+            tracing::error!(
+                workflow_run_id = %wake_up.workflow_run_id,
+                pid = pid.get(),
+                "the child of the wake-up was killed and its exit was not seen; it may still run \
+                 the wake-up, so nothing is written, and the reaper releases its entry once the \
+                 worker is declared dead"
+            );
+            AfterWakeUp::Settled
+        }
+    }
+}
+
+/// Notes the end that the child of `wake_up` committed.
+///
+/// # Panics
+///
+/// When the frame's code is not a seat end code: the frame decode checked
+/// it.
+fn note_ended(
+    coordinator: &WorkerCoordinator,
+    wake_up: &PreparedBegunWakeUp,
+    ended: &WakeUpEndedFrame,
+) {
+    let Some(code) = SeatEndCode::from_db_code(ended.ended_how) else {
+        panic!(
+            "the end frame of the wake-up of workflow run {} names the code {}, which the frame \
+             decode checked",
+            wake_up.workflow_run_id, ended.ended_how
+        );
+    };
+    coordinator.note_wake_up_ended(wake_up, code);
+}
+
+/// Writes the end that the child of `wake_up` could not commit. A failed
+/// write is logged with its cause.
+async fn write_not_written(
+    coordinator: &WorkerCoordinator,
+    wake_up: &PreparedBegunWakeUp,
+    not_written: &WakeUpEndNotWrittenFrame,
+) {
+    tracing::warn!(
+        workflow_run_id = %wake_up.workflow_run_id,
+        detail = not_written.detail.as_str(),
+        "the child could not commit the end of the wake-up ({}); the worker writes it",
+        not_written.detail.as_str()
+    );
+    if let Err(error) = coordinator
+        .write_wake_up_end_not_written(wake_up, not_written)
+        .await
+    {
+        log_left_to_the_reaper(wake_up.workflow_run_id, &error);
+    }
+}
+
+/// Settles the exit of the child of `wake_up` (`share`), and begins a
+/// wake-up kept for its fresh confirmation.
+async fn settle_exit(
+    dispatch: &WakeUpDispatch,
+    wake_up: &PreparedBegunWakeUp,
+    share: &WakeUpExitShare,
+) -> AfterWakeUp {
+    let settlement =
+        settle_wake_up_exit_share(&dispatch.coordinator, &dispatch.dispatched, share).await;
+    match settlement {
+        WakeUpSettlement::KeptForFreshConfirmation {
+            new_claim_generation,
+        } => begin_kept(&dispatch.coordinator, wake_up, new_claim_generation).await,
+        WakeUpSettlement::Released(_)
+        | WakeUpSettlement::NotKept(_)
+        | WakeUpSettlement::NotWritten => AfterWakeUp::Settled,
+    }
+}
+
+/// Begins the kept `wake_up` under `new_claim_generation`.
+async fn begin_kept(
+    coordinator: &WorkerCoordinator,
+    wake_up: &PreparedBegunWakeUp,
+    new_claim_generation: i64,
+) -> AfterWakeUp {
+    match coordinator
+        .begin_kept_wake_up(wake_up, new_claim_generation)
+        .await
+    {
+        Ok(KeptWakeUpBegin::Begun(kept)) => AfterWakeUp::FreshConfirmation(kept),
+        Ok(KeptWakeUpBegin::NothingToRun(outcome)) => {
+            tracing::info!(
+                workflow_run_id = %wake_up.workflow_run_id,
+                outcome = ?outcome,
+                "the wake-up kept for its fresh confirmation has nothing to run"
+            );
+            AfterWakeUp::Settled
+        }
+        Err(error) => {
+            log_left_to_the_reaper(wake_up.workflow_run_id, &error);
+            AfterWakeUp::Settled
+        }
+    }
+}
+
+/// Releases unhosted the `wake_up` that no child took for `cause`, and
+/// counts the release.
 ///
 /// # Panics
 ///
 /// When the release statement answers `Defect` (a newer generation of the
 /// run began, or another worker holds this generation): this worker began
-/// the wake-up and no child had it, so the answer is a defect.
-pub(crate) async fn release_waiting_at_stop(
-    awaiting: &AwaitingSeats,
-    coordinator: &WorkerCoordinator,
-) -> WakeUpsAtStop {
-    let mut report = WakeUpsAtStop::default();
-    for hand_off in awaiting.take_all() {
-        let run = hand_off.wake_up.workflow_run_id;
-        match coordinator
-            .release_unhosted_wake_up(&hand_off.wake_up)
-            .await
-        {
-            Ok(outcome) => count_release(&mut report, run, outcome),
-            Err(error) => {
-                log_release_failure(run, &error);
-                report.left_to_the_reaper += 1;
-            }
+/// the wake-up and no child had it.
+async fn release_unhosted(
+    dispatch: &WakeUpDispatch,
+    wake_up: &PreparedBegunWakeUp,
+    cause: NotRunCause,
+) {
+    let run = wake_up.workflow_run_id;
+    let released = dispatch.coordinator.release_unhosted_wake_up(wake_up).await;
+    let mut unhosted = dispatch
+        .unhosted
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    match released {
+        Ok(
+            WakeUpReleaseOutcome::Released
+            | WakeUpReleaseOutcome::Suspended
+            | WakeUpReleaseOutcome::Quarantined,
+        ) => unhosted.release_applied += 1,
+        Ok(
+            WakeUpReleaseOutcome::AlreadyEnded
+            | WakeUpReleaseOutcome::LostClaim
+            | WakeUpReleaseOutcome::WakeUpAbsent
+            | WakeUpReleaseOutcome::RunAbsent,
+        ) => unhosted.not_held += 1,
+        Ok(WakeUpReleaseOutcome::Defect) => panic!(
+            "the unhosted release of the begun wake-up of workflow run {run} ({cause:?}) answered \
+             Defect: a newer generation began or another worker holds this one, yet no child had \
+             the wake-up"
+        ),
+        Err(error) => {
+            log_left_to_the_reaper(run, &error);
+            unhosted.left_to_the_reaper += 1;
         }
     }
-    report
 }
 
-/// Counts the release `outcome` of the wake-up of run `run` into `report`.
-fn count_release(report: &mut WakeUpsAtStop, run: Uuid, outcome: WakeUpReleaseOutcome) {
-    match outcome {
-        WakeUpReleaseOutcome::Released
-        | WakeUpReleaseOutcome::Suspended
-        | WakeUpReleaseOutcome::Quarantined => report.release_applied += 1,
-        WakeUpReleaseOutcome::AlreadyEnded
-        | WakeUpReleaseOutcome::LostClaim
-        | WakeUpReleaseOutcome::WakeUpAbsent
-        | WakeUpReleaseOutcome::RunAbsent => report.not_held += 1,
-        WakeUpReleaseOutcome::Defect => panic!(
-            "the unhosted release of the begun wake-up of workflow run {run} at the worker stop \
-             answered Defect: a newer generation began or another worker holds this one, yet no \
-             child had the wake-up"
-        ),
-    }
-}
-
-/// Logs a failed release of the wake-up of run `run` at the stop.
-fn log_release_failure(run: Uuid, error: &WorkerCoordinatorError) {
+/// Logs a wake-up end that the worker could not write.
+fn log_left_to_the_reaper(run: Uuid, error: &WorkerCoordinatorError) {
     tracing::warn!(
         workflow_run_id = %run,
         %error,
-        "the release of the begun wake-up of workflow run {run} at the worker stop failed \
-         ({error}); the reaper releases it once the worker is declared dead"
+        "the end of the wake-up of workflow run {run} was not written ({error}); the reaper \
+         releases its entry once the worker is declared dead"
     );
 }

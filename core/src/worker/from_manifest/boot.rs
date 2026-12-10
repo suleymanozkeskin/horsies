@@ -24,7 +24,6 @@ use super::notices::{served_route_ids, subscribe_worker_notices, ServingNotices,
 use super::services::{
     start_app_outbox_relays, RelayStart, RouterStart, SchedulerPlan, SchedulerRun, StopNoticeRouter,
 };
-use super::wake_ups::AwaitingSeats;
 use super::workflows::{
     wake_up_claim_setup_of, wake_up_policy_of, WakeUpClaimSetup, WakeUpSetupInputs,
 };
@@ -54,7 +53,9 @@ use crate::db::{CheckoutClass, ConnectionEnvironment, CorePool, LoopWork};
 use crate::process_exit::ProcessExit;
 use crate::telemetry::worker::WorkerTelemetry;
 use crate::worker::backoff::{start_database, DatabaseStart, StartRetrySchedule};
-use crate::worker::cancel_router::{BeatBell, HeldAttemptsAfterBeat, LiveDispatches};
+use crate::worker::cancel_router::{
+    BeatBell, HeldOccupants, HeldOccupantsAfterBeat, LiveDispatches, LiveWakeUps,
+};
 use crate::worker::children::{
     child_layout, claim_budget, finalize_queue_bound, pending_task_limit, plan_placement,
     ChildLaunch, PoolFacts, PreloadProgram, WorkerChildren,
@@ -464,6 +465,9 @@ pub(super) struct StartedBeats {
     pub(super) pool: Arc<CorePool>,
     pub(super) liveness: LivenessState,
     pub(super) live: LiveDispatches,
+    /// The wake-ups that the children hold (their lease frames and the
+    /// kills of a self-stop).
+    pub(super) wake_ups: LiveWakeUps,
     pub(super) beat_bell: BeatBell,
     pub(super) regains: LockRegains,
 }
@@ -487,12 +491,12 @@ impl StartedBeats {
                 .map_err(WorkerStartRefused::BeatPool)?,
         );
         let liveness = LivenessState::new(CancellationToken::new());
-        let live = LiveDispatches::default();
+        let held = HeldOccupants::default();
         let beat_bell = BeatBell::new();
         let regains = LockRegains::new();
         let config = WorkerBeatRuntimeConfig {
-            lease_sink: Arc::new(HeldAttemptsAfterBeat::new(live.clone(), beat_bell.clone())),
-            child_kill_hook: Arc::new(live.clone()),
+            lease_sink: Arc::new(HeldOccupantsAfterBeat::new(held.clone(), beat_bell.clone())),
+            child_kill_hook: Arc::new(held.clone()),
             self_stop_hook: Arc::clone(self_stop),
             regains: regains.clone(),
             ..WorkerBeatRuntimeConfig::production(
@@ -508,7 +512,8 @@ impl StartedBeats {
             runtime,
             pool,
             liveness,
-            live,
+            live: held.attempts,
+            wake_ups: held.wake_ups,
             beat_bell,
             regains,
         })
@@ -547,14 +552,16 @@ struct BootContext<'a> {
 }
 
 /// The coordinator of a worker registered as `ids`, with the claim setup
-/// `setup`, the held ends `held_ends` and the relays `relays`, on the pools
-/// of `context`.
+/// `setup`, the held ends `held_ends`, the relays `relays` and the registry
+/// of the wake-ups that its children hold `live_wake_ups`, on the pools of
+/// `context`.
 fn coordinator_of(
     context: &BootContext<'_>,
     ids: &RegisteredIds,
     setup: &ClaimSetup,
     held_ends: HeldEnds,
     relays: AppOutboxRelays,
+    live_wake_ups: LiveWakeUps,
 ) -> WorkerCoordinator {
     let plan = context.plan;
     let profile = &plan.selected.profile;
@@ -582,6 +589,7 @@ fn coordinator_of(
             held_ends,
             owner_death_span: plan.timing.death_span(),
             reaper_options: ReaperPassOptions::default(),
+            live_wake_ups,
         },
     )
 }
@@ -602,7 +610,6 @@ pub(crate) struct ServingParts {
     pub(super) claim_plan: ClaimPlan,
     /// The attempts that the worker claims ahead of its free seats.
     pub(super) claim_ahead: u32,
-    pub(super) wake_ups: Arc<AwaitingSeats>,
     pub(super) scheduler: SchedulerRun,
     pub(super) router: StopNoticeRouter,
     pub(super) notices: ServingNotices,
@@ -856,6 +863,7 @@ fn serving_parts_of(
         &setup,
         held_ends.clone(),
         running.relays,
+        beats.wake_ups.clone(),
     ));
     let writer = OutcomeWriter::new(
         context.pools.pools().main_shared(),
@@ -875,7 +883,6 @@ fn serving_parts_of(
         queue_names: setup.queue_names,
         claim_plan: setup.plan,
         claim_ahead: context.plan.prefetch_buffer,
-        wake_ups: Arc::new(AwaitingSeats::of_profile(profile)),
         scheduler: running.scheduler,
         router: running.router,
         notices: running.notices,
@@ -920,6 +927,7 @@ async fn start_children(
         &facts,
         &spawner.handle(),
         &beats.live,
+        &beats.wake_ups,
     );
     let threads = WorkerThreads::of_this_process();
     let first = tokio::select! {

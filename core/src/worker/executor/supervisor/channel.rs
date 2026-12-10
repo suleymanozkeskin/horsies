@@ -254,6 +254,7 @@ fn dispatch_of(frame: &ChildFrame) -> Option<DispatchNumber> {
         ChildFrame::LeftoverStuck(stuck) => Some(stuck.run.dispatch),
         ChildFrame::EndProgress(progress) => Some(progress.run.dispatch),
         ChildFrame::WakeUpEnded(ended) => ended.dispatch,
+        ChildFrame::WakeUpEndNotWritten(not_written) => not_written.dispatch,
         ChildFrame::WakeUpStuck(stuck) => stuck.dispatch,
         ChildFrame::Ready(_)
         | ChildFrame::BootFailed(_)

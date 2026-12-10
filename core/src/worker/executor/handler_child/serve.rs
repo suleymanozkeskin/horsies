@@ -163,6 +163,7 @@ fn frame_step(
             | ChildFrame::IsolatedEndPath(_)
             | ChildFrame::LoopBlocked(_)
             | ChildFrame::WakeUpEnded(_)
+            | ChildFrame::WakeUpEndNotWritten(_)
             | ChildFrame::WakeUpStuck(_),
         ) => {
             tracing::error!(

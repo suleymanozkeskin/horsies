@@ -42,7 +42,7 @@ use crate::broker::error::BrokerError;
 use crate::catalog::{BuiltInCode, SeatEndCode};
 use crate::db::{CorePool, StatementFailure};
 use crate::worker::executor::protocol::{
-    CancelRunCause, ChildAfterFrame, DispatchNumber, RssReading, StuckWork, WakeUpEndedFrame,
+    ChildAfterFrame, DispatchNumber, RssReading, StuckWork, WakeUpCancelCause, WakeUpEndedFrame,
     WakeUpPhase, WakeUpStuckFrame,
 };
 use crate::workflow_engine::durable::cancel_pg_backend;
@@ -266,7 +266,7 @@ pub enum WakeUpControlSignal {
     /// Preempt linger immediately so another due wake-up can use this seat.
     SuspendLingerNow,
     /// Stop the wake-up immediately for `cause`.
-    Cancel(CancelRunCause),
+    Cancel(WakeUpCancelCause),
 }
 
 /// Identity and configuration of one begun wake-up turn hosted in a child seat.
@@ -725,7 +725,7 @@ impl WakeUpHost {
                 Completed(WakeUpBodyDecision),
                 Panicked,
                 TimeLimitFired,
-                ExternalCancel(CancelRunCause),
+                ExternalCancel(WakeUpCancelCause),
             }
 
             let step_exit = loop {
@@ -787,7 +787,7 @@ impl WakeUpHost {
                                 enum LingerExit {
                                     WakeAgain,
                                     SuspendNow,
-                                    Cancelled(CancelRunCause),
+                                    Cancelled(WakeUpCancelCause),
                                 }
 
                                 let linger_exit = tokio::select! {
@@ -1154,9 +1154,9 @@ mod tests {
     use crate::test_support::TestDatabase;
     use crate::worker::executor::protocol::{
         decode_child_frame, decode_parent_frame, encode_child_frame, encode_parent_frame,
-        CancelRunCause, ChildAfterFrame, ChildFrame, DispatchNumber, LeftoverName, ParentFrame,
-        RssReading, RunLease, RunLeaseMs, StuckWork, WakeUpEndedFrame, WakeUpFrame, WakeUpPhase,
-        WakeUpStuckFrame, HEADER_BYTES,
+        ChildAfterFrame, ChildFrame, DispatchNumber, FailureDetail, LeftoverName, ParentFrame,
+        RssReading, RunLease, RunLeaseMs, StuckWork, WakeUpCancelCause, WakeUpEndNotWrittenFrame,
+        WakeUpEndedFrame, WakeUpFrame, WakeUpPhase, WakeUpStuckFrame, HEADER_BYTES,
     };
     use crate::workflow_engine::wake_up::{
         begin_wake_up, claim_wake_ups, BeginWakeUpOutcome, BeginWakeUpRequest, ClaimWakeUpsRequest,
@@ -1251,6 +1251,16 @@ mod tests {
             retention_class_id: 2,
             workflow_version_id: 11,
             pending_version_id: Some(12),
+            workflow_name: "app.flows.durable".to_owned(),
+            workflow_version: 2,
+            form: crate::broker::registries::WorkflowForm::DurableFunction,
+            run_state: crate::catalog::WorkflowRunState::Active,
+            wake_up_placement: 1,
+            wake_up_crash_count: 0,
+            wake_up_suspect_count: 1,
+            deadline: Some(Utc::now()),
+            end_window_ends_at: None,
+            had_older_running_defect: false,
             worker_id: 5,
             claim_generation: 99,
             began_at: Utc::now(),
@@ -1286,7 +1296,7 @@ mod tests {
             ParentFrame::CancelWakeUp {
                 workflow_run_id: wu.workflow_run_id,
                 claim_generation: wu.claim_generation,
-                cause: CancelRunCause::WorkflowEnding,
+                cause: WakeUpCancelCause::WorkerStop,
             },
         ];
 
@@ -1312,6 +1322,14 @@ mod tests {
                 body_dropped_before_commit: true,
                 rss: RssReading::Unreadable,
                 child: ChildAfterFrame::ServesOn,
+            }),
+            ChildFrame::WakeUpEndNotWritten(WakeUpEndNotWrittenFrame {
+                dispatch: None,
+                workflow_run_id: wu.workflow_run_id,
+                claim_generation: wu.claim_generation,
+                ended_how: SeatEndCode::TimeLimitInDatabaseCall.to_db_code(),
+                steps_recorded: 2,
+                detail: FailureDetail::cut("the commit of the release failed: connection lost"),
             }),
             ChildFrame::WakeUpStuck(WakeUpStuckFrame {
                 dispatch: None,

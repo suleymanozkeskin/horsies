@@ -415,9 +415,11 @@ fn context_with_core(task: RegisteredTask, host_core: HostCoreWatch) -> (HostCon
             event_loop: super::EventLoopWatch::RuntimeOnly,
             exit: ProcessExit::Standard,
             host_core,
+            workflows: super::ChildWorkflows::none(),
         }),
         writer,
         held_runs: super::run_lease::HeldRuns::default(),
+        wake_ups: super::wake_up_seat::WakeUpDatabase::NoDatabase,
     };
     (context, ChildFrames::start(theirs))
 }

@@ -560,6 +560,7 @@ fn child_host_probe(fast_return: bool) {
         event_loop: super::EventLoopWatch::RuntimeOnly,
         exit: ProcessExit::Immediate(ExitDrain::OutputOnly),
         host_core: HostCoreWatch::NoHostCore,
+        workflows: super::ChildWorkflows::none(),
     };
     let args = ChildArgs {
         socket_fd: fd,

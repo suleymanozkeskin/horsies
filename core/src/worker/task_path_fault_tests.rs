@@ -2966,6 +2966,7 @@ fn held_end_coordinator(
             held_ends,
             owner_death_span: Duration::from_secs(30),
             reaper_options: crate::worker::recovery::ReaperPassOptions::default(),
+            live_wake_ups: crate::worker::cancel_router::LiveWakeUps::new(),
         },
     )
 }

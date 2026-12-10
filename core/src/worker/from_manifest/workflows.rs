@@ -1,6 +1,10 @@
 //! The workflow parts of a worker's plan and claim setup: the wake-up policy
 //! of the recovery settings, the wake-up claim routes of the registration,
 //! and the workflow versions that the worker serves. Pure.
+//!
+//! The worker serves the versions of its durable functions: its children
+//! run the durable engine. It claims no wake-up of a graph version; the
+//! graph engine runs in the child host of a later build.
 
 #![deny(
     clippy::too_many_lines,
@@ -17,7 +21,7 @@ use std::time::Duration;
 use super::claimed::{execution_of, QueueNames};
 use super::{AppDefinitions, WakeUpPolicyRefused};
 use crate::broker::claims::WakeUpClaimRouteInput;
-use crate::broker::registries::{ExecutionMode, RegisteredIds};
+use crate::broker::registries::{ExecutionMode, RegisteredIds, WorkflowForm};
 use crate::core::config::recovery::RecoveryConfig;
 use crate::worker::claim_pass::RegisteredWorkflowVersions;
 use crate::worker::executor::slots::route::ClaimPlan;
@@ -97,6 +101,9 @@ pub(super) fn wake_up_claim_setup_of(
         ..WakeUpClaimSetup::default()
     };
     for (&(queue_id, version_id, mode), &route_id) in &ids.wake_up_routes {
+        if !setup.versions.contains(version_id) {
+            continue;
+        }
         if mode == ExecutionMode::Isolated {
             let _first = setup.isolated_routes.insert(version_id, route_id);
         }
@@ -120,19 +127,36 @@ pub(super) fn wake_up_claim_setup_of(
     setup
 }
 
-/// The workflow versions of `definitions` that the registration recorded,
-/// each with its declared mode. Pure.
+/// The durable function versions of `definitions` that the registration
+/// recorded, each with its declared mode. Pure.
 fn served_versions(
     ids: &RegisteredIds,
     definitions: &AppDefinitions,
 ) -> RegisteredWorkflowVersions {
-    RegisteredWorkflowVersions::from_ids(definitions.workflow_versions.iter().filter_map(
-        |version| {
-            ids.workflow_versions
-                .get(&(version.workflow_name.clone(), version.version))
-                .map(|&version_id| (version_id, version.execution_mode))
-        },
-    ))
+    RegisteredWorkflowVersions::from_ids(
+        definitions
+            .workflow_versions
+            .iter()
+            .filter(|version| runs_on_this_worker(definitions, &version.workflow_name))
+            .filter_map(|version| {
+                ids.workflow_versions
+                    .get(&(version.workflow_name.clone(), version.version))
+                    .map(|&version_id| (version_id, version.execution_mode))
+            }),
+    )
+}
+
+/// Whether the wake-ups of workflow `name` of `definitions` run on this
+/// worker: a durable function's do; a graph's do not. Pure.
+fn runs_on_this_worker(definitions: &AppDefinitions, name: &str) -> bool {
+    definitions
+        .workflows
+        .iter()
+        .find(|workflow| workflow.name == name)
+        .is_some_and(|workflow| match workflow.form {
+            WorkflowForm::DurableFunction => true,
+            WorkflowForm::Graph => false,
+        })
 }
 
 /// The execution modes whose routes the budget `budget` of `plan` claims,

@@ -43,7 +43,7 @@ use crate::core::config::worker_profile::{
     SharedAsyncSetting, SharedThreadSetting, TaskLimitSetting, WorkerProfile,
 };
 use crate::telemetry::worker::WorkerTelemetry;
-use crate::worker::cancel_router::LiveDispatches;
+use crate::worker::cancel_router::{LiveDispatches, LiveWakeUps};
 use crate::worker::connection_fit::WorkerWorkloadKind;
 use crate::worker::executor::placement::{
     plan_own_core, CpuPlacement, PlacementRefused, WorkerThreads,
@@ -54,6 +54,7 @@ use crate::worker::executor::protocol::{
     PoolMaxSize, PoolMinSize, SharedAsyncChild, SharedThreadChild, StartHookLimit,
     StoredValueLimitBytes, TaskSendPool, ThreadSeats,
 };
+use crate::worker::executor::slots::pool::IsolatedWakeUpSeats;
 use crate::worker::executor::slots::{
     dispatch_route, start_children, AttemptEnd, BaselineLimits, ChildLayout, ChildOfRun, ChildRss,
     ChildrenStart, ChildrenStartFailed, Claimed, DispatchRoute, DownState, ExecutionClass,
@@ -577,6 +578,16 @@ pub struct ChildrenStopped {
     pub report: PoolStopReport,
 }
 
+/// The seats of a worker that run its wake-ups.
+#[derive(Clone)]
+pub enum WakeUpSeats {
+    /// The isolated children run the wake-ups.
+    IsolatedChildren(IsolatedWakeUpSeats),
+    /// The worker has no isolated children: it claims no wake-up (the shared
+    /// seats run task attempts only).
+    NoIsolatedChildren,
+}
+
 /// The pools of a worker on one board, and the registry of the dispatches
 /// that their children hold.
 pub struct WorkerChildren {
@@ -594,18 +605,26 @@ impl WorkerChildren {
     /// current runtime, through `spawner`. Each slot boots its child at
     /// once; [`WorkerChildren::wait_first_generation`] waits for them.
     /// A child that holds a dispatch registers it in `live`, where the
-    /// cancel router finds it.
+    /// cancel router finds it; a child that holds a wake-up registers it in
+    /// `wake_ups`, where the beats renew its lease.
     pub fn start(
         profile: &WorkerProfile,
         launch: &ChildLaunch,
         facts: &PoolFacts,
         spawner: &SpawnerHandle,
         live: &LiveDispatches,
+        wake_ups: &LiveWakeUps,
     ) -> Self {
         let board =
             Arc::new(PoolBoard::new(child_layout(profile)).with_telemetry(facts.telemetry.clone()));
         let isolated = isolated_pool_config(profile, launch, facts).map(|config| {
-            IsolatedPool::start(config, Arc::clone(&board), spawner.clone(), live.clone())
+            IsolatedPool::start_with_wake_ups(
+                config,
+                Arc::clone(&board),
+                spawner.clone(),
+                live.clone(),
+                wake_ups.clone(),
+            )
         });
         let shared_async = shared_async_pool_config(profile, launch, facts).map(|config| {
             SharedPool::start(config, Arc::clone(&board), spawner.clone(), live.clone())
@@ -756,6 +775,15 @@ impl WorkerChildren {
                 _,
                 _,
             ) => Submitted::NotDispatched(NotRunCause::NoChildOfItsKind),
+        }
+    }
+
+    /// The seats that run the wake-ups of this worker: the isolated pool
+    /// (its claim loop claims wake-ups into the isolated budget only).
+    pub fn wake_up_seats(&self) -> WakeUpSeats {
+        match &self.isolated {
+            Some(pool) => WakeUpSeats::IsolatedChildren(pool.wake_up_seats()),
+            None => WakeUpSeats::NoIsolatedChildren,
         }
     }
 

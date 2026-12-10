@@ -77,6 +77,8 @@ mod run;
 mod run_lease;
 mod run_work;
 mod seats;
+mod wake_up_seat;
+mod workflows;
 
 #[cfg(test)]
 mod cancel_tests;
@@ -127,6 +129,7 @@ pub use handlers::{
     HANDLER_ERROR_LOG_EVERY, HANDLER_LAST_STATS_BOUND, HANDLER_QUEUE_EVENTS,
     HANDLER_STATISTICS_INTERVAL,
 };
+pub(crate) use host::CHILD_POOL_CHECKOUT_WAIT_SECONDS;
 pub use host::{
     child_command, run_child_host, ChildApp, ChildHookFailure, ChildHostExit, ChildLogSetup,
     ChildStartFacts, ChildStartFuture, ChildStartHook, NamedChildStartHook, CHILD_START_HOOK_BOUND,
@@ -138,6 +141,8 @@ pub use host_link::{
     start_host_frame_link, HostFrameLink, HostLinkEnd, HostLinkItem, NoItemWithin, NoRunHeld,
     HOST_LINK_FRAME_BOUND,
 };
+#[cfg(test)]
+pub(crate) use producer::test_producer_manifest;
 pub use producer::{child_producer, ChildProducer, ChildProducerConfig};
 pub use role::{process_role, thread_role, wait_inside_task_message, ProcessRole, ThreadRole};
 pub use run_work::{
@@ -147,3 +152,4 @@ pub use run_work::{
     RunCancelState, RunHandle, RunHandleRefused, RunSignalRefused, RunSpawnRefused, TestRunCancel,
     TestRunFacts, WorkStopCause, MAX_RUN_WORK,
 };
+pub use workflows::{ChildWorkflows, DurableBody, DurableBodyFuture, DurableBodyRefused};

@@ -2,11 +2,11 @@
 //!
 //! - The claim loop: before each claim turn it reads the claim gate (the
 //!   liveness gate and the held ends) and the free capacity of the pools.
-//!   For each budget of the children it claims and begins the due wake-ups
-//!   of the routes that the budget serves, strictly into its free seats
-//!   that no waiting wake-up holds, and hands each begun wake-up to the
-//!   seats of its budget ([`AwaitingSeats`]). Then it claims tasks into the
-//!   free seats that are left; each begun attempt goes to the pool of its
+//!   It claims and begins the due wake-ups of the routes that the isolated
+//!   budget serves, strictly into its free seats, and dispatches each begun
+//!   wake-up to an isolated child at once ([`dispatch_wake_up`]); the pool
+//!   counts it against its free seats. Then it claims tasks into the free
+//!   seats that are left; each begun attempt goes to the pool of its
 //!   class with a watched placement, and its end is written by the outcome
 //!   writer of the slots on the coordinator's end batcher. With no work it
 //!   waits for a claim wake (a doorbell of a served route, a queue pause
@@ -21,8 +21,9 @@
 //! - Beside them: the relay of the held commands of the horsies database at
 //!   each relay notice, the relays of the separate app databases and, when
 //!   the manifest asks for it, the scheduler, until the serve stop.
-//! - The stop: the begun wake-ups that no seat took are released, the
-//!   pools stop by their drain timeout, the stop notice router stops, the
+//! - The stop: the pools stop by their drain timeout (a running wake-up is
+//!   cancelled and ends; a wake-up that no child took is released
+//!   unhosted), the stop notice router stops, the
 //!   subscriptions are dropped, the end path waits for the ends in flight
 //!   before the end batcher closes and the relays close, the attempt tasks
 //!   end, the beats stop, the spawner stops, the pools close.
@@ -45,11 +46,11 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use super::boot::{BootedWorker, ServingParts, SPAWNER_STOP_BOUND};
-use super::child_exits::{settle_exit_share, DispatchedAttempt, DispatchedAttempts};
+use super::child_exits::{settle_exit_share, Dispatched, DispatchedAttempt};
 use super::claimed::{child_run_of, ChildRun, QueueNames};
 use super::notices::{relay_held_commands_at_notices, HeldCommandRelayEnd, ServingNotices};
 use super::services::{run_relays, AppOutboxRelaysEnd};
-use super::wake_ups::{release_waiting_at_stop, AwaitingSeats, WakeUpHandOff};
+use super::wake_ups::{dispatch_wake_up, UnhostedWakeUps, WakeUpService, WakeUpServiceParts};
 use super::workflows::modes_of_budget;
 use super::WorkerStopped;
 use crate::worker::children::{attempt_end, WorkerChildren};
@@ -61,9 +62,7 @@ use crate::worker::executor::slots::{
     OutcomeWriter, PlacementReceipt, Settlement, Submitted,
 };
 use crate::worker::held_ends::{ClaimGate, HeldEnds};
-use crate::worker::worker::{
-    DispatchableAttempt, DispatchableWakeUp, WorkerClaimTurn, WorkerCoordinator,
-};
+use crate::worker::worker::{DispatchableAttempt, WorkerClaimTurn, WorkerCoordinator};
 
 /// What the serve loops share.
 struct Serving<'a> {
@@ -76,13 +75,14 @@ struct Serving<'a> {
     /// The attempts that the worker claims ahead of its free seats (the
     /// profile's claim-ahead option); they wait in the pools.
     claim_ahead: u32,
-    /// The begun wake-ups that wait for a seat of their budget.
-    wake_ups: &'a AwaitingSeats,
-    /// The task of each dispatched attempt, until its end was written.
+    /// The dispatch of the begun wake-ups to the isolated children.
+    wake_ups: &'a WakeUpService,
+    /// The task of each dispatched attempt and wake-up, until its end was
+    /// written.
     attempts: &'a TaskTracker,
-    /// The dispatched attempts, until each end is written: the facts of the
-    /// occupants of a child exit.
-    dispatched: &'a Arc<DispatchedAttempts>,
+    /// The dispatched attempts and wake-ups, until each end is written: the
+    /// facts of the occupants of a child exit.
+    dispatched: &'a Arc<Dispatched>,
     /// Notified when the end of an attempt came back from its pool: a seat
     /// may be free.
     freed: &'a Arc<Notify>,
@@ -102,8 +102,17 @@ pub(super) async fn serve_until_stopped(
 ) -> WorkerStopped {
     let drain = booted.beats.liveness.drain_token();
     let attempts = TaskTracker::new();
-    let dispatched = Arc::new(DispatchedAttempts::default());
+    let dispatched = Arc::new(Dispatched::default());
     let freed = Arc::new(Notify::new());
+    let wake_ups = WakeUpService::of(
+        booted.serving.children.wake_up_seats(),
+        WakeUpServiceParts {
+            coordinator: Arc::clone(&booted.serving.coordinator),
+            dispatched: Arc::clone(&dispatched),
+            freed: Arc::clone(&freed),
+            tasks: attempts.clone(),
+        },
+    );
     let services = {
         let parts = &mut booted.serving;
         let ServingNotices {
@@ -118,7 +127,7 @@ pub(super) async fn serve_until_stopped(
             queue_names: &parts.queue_names,
             claim_plan: parts.claim_plan,
             claim_ahead: parts.claim_ahead,
-            wake_ups: &parts.wake_ups,
+            wake_ups: &wake_ups,
             attempts: &attempts,
             dispatched: &dispatched,
             freed: &freed,
@@ -144,7 +153,7 @@ pub(super) async fn serve_until_stopped(
             held_command_relay,
         }
     };
-    stop_serving(booted, attempts, services).await
+    stop_serving(booted, attempts, services, &wake_ups).await
 }
 
 /// Claims wake-ups and attempts until `stop` is cancelled.
@@ -194,24 +203,22 @@ async fn claim_once(serving: &Serving<'_>, stop: &CancellationToken) -> ClaimSte
     }
 }
 
-/// The free seats of `budget` that no waiting wake-up holds.
-fn open_seats(serving: &Serving<'_>, free: FreeCapacity, budget: ExecutionClass) -> usize {
-    let open = free
-        .of(budget)
-        .saturating_sub(serving.wake_ups.waiting_in(budget));
-    usize::try_from(open).unwrap_or(usize::MAX)
+/// The free seats of `budget`: the pools count the wake-ups and the tasks
+/// that wait for a seat against them.
+fn open_seats(free: FreeCapacity, budget: ExecutionClass) -> usize {
+    usize::try_from(free.of(budget)).unwrap_or(usize::MAX)
 }
 
-/// The room of the task claim: the free seats of every budget that no
-/// waiting wake-up holds, and the claim-ahead room that the tasks waiting
-/// in the pools past their free seats leave. The claim turn takes at most
-/// the claim budget of the worker.
+/// The room of the task claim: the free seats of every budget, and the
+/// claim-ahead room that the tasks waiting in the pools past their free
+/// seats leave. The claim turn takes at most the claim budget of the
+/// worker.
 fn task_room(serving: &Serving<'_>, free: FreeCapacity) -> usize {
     let free_seats = serving
         .claim_plan
         .budgets()
         .into_iter()
-        .map(|budget| open_seats(serving, free, budget))
+        .map(|budget| open_seats(free, budget))
         .fold(0_usize, usize::saturating_add);
     let ahead = claim_ahead_room(serving.claim_ahead, serving.children.tasks_claimed_ahead());
     free_seats.saturating_add(ahead)
@@ -224,52 +231,49 @@ pub(super) fn claim_ahead_room(claim_ahead: u32, waiting: u32) -> usize {
     usize::try_from(claim_ahead.saturating_sub(waiting)).unwrap_or(usize::MAX)
 }
 
-/// Claims and begins the due wake-ups of each budget strictly into its open
-/// seats (zero prefetch) and hands each to the seats of its budget. Returns
-/// how many it began. A failed turn is logged; the next step claims again.
+/// Claims and begins the due wake-ups of the routes that the isolated
+/// budget serves, strictly into its open seats (zero prefetch), and
+/// dispatches each to an isolated child. Returns how many it began. A
+/// worker with no isolated children claims none. A failed turn is logged;
+/// the next step claims again.
 async fn claim_wake_ups(
     serving: &Serving<'_>,
     free: FreeCapacity,
     stop: &CancellationToken,
 ) -> usize {
-    let mut begun = 0_usize;
-    for budget in serving.claim_plan.budgets() {
-        let open = open_seats(serving, free, budget);
-        if open == 0 {
-            continue;
-        }
-        let modes = modes_of_budget(serving.claim_plan, budget);
-        let turn = serving
-            .coordinator
-            .run_wake_up_claim_turn(&modes, open, stop)
-            .await;
-        match turn {
-            Ok(turn) => {
-                for dispatchable in turn.ready_to_dispatch {
-                    serving.wake_ups.hand_off(hand_off_of(dispatchable, budget));
-                    begun += 1;
-                }
-            }
-            Err(error) => tracing::warn!(
-                %error,
-                budget = %budget,
-                "a wake-up claim turn of the worker failed ({error}); it claims again"
-            ),
-        }
+    let dispatch = match serving.wake_ups {
+        WakeUpService::Dispatching(dispatch) => dispatch,
+        WakeUpService::NoIsolatedChildren => return 0,
+    };
+    let budget = ExecutionClass::Isolated;
+    let open = open_seats(free, budget);
+    if open == 0 {
+        return 0;
     }
-    begun
-}
-
-/// The hand-off of a begun wake-up to the seats of `budget`. Pure.
-fn hand_off_of(dispatchable: DispatchableWakeUp, budget: ExecutionClass) -> WakeUpHandOff {
-    WakeUpHandOff {
-        wake_up: dispatchable.wake_up,
-        budget,
-        child: match dispatchable.requires_fresh_isolated_process {
+    let modes = modes_of_budget(serving.claim_plan, budget);
+    let turn = match serving
+        .coordinator
+        .run_wake_up_claim_turn(&modes, open, stop)
+        .await
+    {
+        Ok(turn) => turn,
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                "a wake-up claim turn of the worker failed ({error}); it claims again"
+            );
+            return 0;
+        }
+    };
+    let begun = turn.ready_to_dispatch.len();
+    for dispatchable in turn.ready_to_dispatch {
+        let child = match dispatchable.requires_fresh_isolated_process {
             true => ChildOfRun::FreshChild,
             false => ChildOfRun::AnyChild,
-        },
+        };
+        dispatch_wake_up(dispatch, dispatchable.wake_up, child);
     }
+    begun
 }
 
 /// Dispatches each attempt of `turn`; returns how many it dispatched.
@@ -300,7 +304,7 @@ fn dispatch(serving: &Serving<'_>, dispatchable: DispatchableAttempt) {
     match child_run_of(attempt, input, serving.queue_names) {
         ChildRun::Ready(claimed) => {
             let task = claimed.task.clone();
-            serving.dispatched.keep(DispatchedAttempt {
+            serving.dispatched.attempts.keep(DispatchedAttempt {
                 attempt: dispatchable.attempt.clone(),
                 task: task.clone(),
             });
@@ -344,7 +348,7 @@ fn dispatch(serving: &Serving<'_>, dispatchable: DispatchableAttempt) {
 struct EndPaths {
     writer: OutcomeWriter,
     coordinator: Arc<WorkerCoordinator>,
-    dispatched: Arc<DispatchedAttempts>,
+    dispatched: Arc<Dispatched>,
     freed: Arc<Notify>,
 }
 
@@ -375,7 +379,7 @@ async fn settle_attempt(
         | AttemptEnd::ClaimLost(_)) => paths.writer.settle(&task, own).await,
     };
     drop(placement);
-    paths.dispatched.forget(task.task_id);
+    paths.dispatched.attempts.forget(task.task_id);
     log_settlement(&task, settlement);
 }
 
@@ -450,15 +454,17 @@ async fn recovery_loop(coordinator: &WorkerCoordinator, every: Duration, stop: &
     }
 }
 
-/// Stops a serving worker whose services ended as `services`: the begun
-/// wake-ups that no seat took are released, the pools stop by their drain
-/// timeout, the stop notice router stops, the subscriptions are dropped,
-/// the end path stops after its ends in flight (and closes the relays), the
-/// attempt tasks end, then the beats, the spawner and the pools.
+/// Stops a serving worker whose services ended as `services`: the pools
+/// stop by their drain timeout (a running wake-up is cancelled; a wake-up
+/// that no child took is released unhosted by its task), the stop notice
+/// router stops, the subscriptions are dropped, the end path stops after
+/// its ends in flight (and closes the relays), the tasks of the attempts
+/// and the wake-ups end, then the beats, the spawner and the pools.
 async fn stop_serving(
     booted: BootedWorker,
     attempts: TaskTracker,
     services: ServicesEnd,
+    wake_ups: &WakeUpService,
 ) -> WorkerStopped {
     let BootedWorker {
         connection,
@@ -470,18 +476,17 @@ async fn stop_serving(
         children,
         spawner,
         drain_timeout,
-        wake_ups,
         router,
         notices,
         ..
     } = serving;
-    let wake_ups = release_waiting_at_stop(&wake_ups, &coordinator).await;
     let children = children.stop(drain_timeout).await;
     let stop_routes = router.stop().await;
     drop(notices);
     let end_path = coordinator.shutdown().await;
     attempts.close();
     attempts.wait().await;
+    let wake_ups = wake_ups.unhosted();
     beats.stop();
     let spawner = spawner.stop(SPAWNER_STOP_BOUND);
     drop(coordinator);
@@ -505,5 +510,11 @@ pub(super) async fn stop_worker(booted: BootedWorker) -> WorkerStopped {
         app_outbox_relays: AppOutboxRelaysEnd::NotRun,
         held_command_relay: HeldCommandRelayEnd::NotRun,
     };
-    stop_serving(booted, TaskTracker::new(), services).await
+    stop_serving(
+        booted,
+        TaskTracker::new(),
+        services,
+        &WakeUpService::NoIsolatedChildren,
+    )
+    .await
 }

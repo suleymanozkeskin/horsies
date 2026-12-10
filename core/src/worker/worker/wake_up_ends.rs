@@ -1,0 +1,556 @@
+//! The ends of the wake-ups that the worker dispatched to its children:
+//!
+//! - an exit of a child that held wake-ups: one classification of the exit
+//!   under solo-at-once probation, the incident when one is owed, and the
+//!   end of each wake-up by its verdict: the release statement, or the keep
+//!   of its entry for a fresh confirmation (code 16);
+//! - an end that the child committed: the probation tracker notes it;
+//! - an end that the child could not commit: the worker runs the release
+//!   statement for it;
+//! - a kept wake-up: the worker begins it under its new claim generation,
+//!   to run alone in a fresh child;
+//! - the run frame of a begun wake-up.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::sync::PoisonError;
+
+use uuid::Uuid;
+
+use super::{
+    ChildExitInput, ChildExitSettlement, ExitedWakeUp, WorkerCoordinator, WorkerCoordinatorError,
+};
+use crate::catalog::SeatEndCode;
+use crate::events::RunTrace;
+use crate::worker::claim_pass::PreparedBegunWakeUp;
+use crate::worker::executor::protocol::{WakeUpEndNotWrittenFrame, WakeUpFrame};
+use crate::worker::executor::slots::WakeUpSettlement;
+use crate::worker::probation::{
+    classify_wake_up_child_exit, WakeUpOccupantFacts, WakeUpProbationRouting,
+    WakeUpProbationVerdict,
+};
+use crate::workflow_engine::wake_up::{
+    begin_wake_up, keep_wake_up_for_fresh_confirmation, record_wake_up_crash_or_quarantine,
+    yield_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest, FreshConfirmationOutcome,
+    FreshConfirmationRequest, WakeUpCrashRecordRequest, WakeUpExitFacts, WakeUpFailureKind,
+    WakeUpReleaseOutcome, YieldWakeUpRequest,
+};
+
+/// What the begin of a kept wake-up gave.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeptWakeUpBegin {
+    /// The wake-up began under its new claim generation: it runs alone in a
+    /// fresh child.
+    Begun(PreparedBegunWakeUp),
+    /// The begin took another case of its closed set (the run ended, was
+    /// quarantined at its crash limit, the claim was lost, ...): no wake-up
+    /// runs, and the begin wrote what its case owes.
+    NothingToRun(BeginWakeUpOutcome),
+}
+
+/// What the worker writes for an end that a child could not commit.
+enum NotWrittenEnd {
+    /// The end of a wake-up that ran clean (a suspend, a re-arm, a yield):
+    /// the worker does not know its next timer, so it yields the run, which
+    /// is due again at once; its next wake-up computes the timer.
+    Yield,
+    /// A failure end: the release statement records it with its blame.
+    Failure(WakeUpFailureKind),
+}
+
+impl WorkerCoordinator {
+    /// [`WorkerCoordinator::settle_child_exit`] for an exit whose occupants
+    /// are wake-ups.
+    pub(super) async fn settle_wake_ups_of_exit(
+        &self,
+        exit: &ChildExitInput<'_>,
+    ) -> ChildExitSettlement {
+        let facts: Vec<WakeUpOccupantFacts> = exit
+            .wake_ups
+            .iter()
+            .map(|wake_up| wake_up.facts.clone())
+            .collect();
+        let classification = classify_wake_up_child_exit(
+            exit.execution_mode,
+            exit.occupants_done,
+            exit.trigger,
+            &facts,
+        );
+        let incident = self.record_incident(classification.incident.as_ref()).await;
+        {
+            let mut probation = self
+                .wake_up_probation
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            for verdict in &classification.verdicts {
+                probation.record_verdict(verdict);
+            }
+        }
+        let mut wake_up_outcomes = Vec::with_capacity(classification.verdicts.len());
+        for verdict in &classification.verdicts {
+            let exited = exited_wake_up(exit.wake_ups, verdict.workflow_run_id);
+            let settlement = self.apply_wake_up_verdict(&exited.wake_up, verdict).await;
+            wake_up_outcomes.push((verdict.workflow_run_id, settlement));
+        }
+        ChildExitSettlement {
+            outcomes: Vec::new(),
+            wake_up_outcomes,
+            incident,
+        }
+    }
+
+    /// Writes the end of `wake_up` by `verdict`. A write that fails is
+    /// logged with its cause: the entry stays claimed by this worker.
+    async fn apply_wake_up_verdict(
+        &self,
+        wake_up: &PreparedBegunWakeUp,
+        verdict: &WakeUpProbationVerdict,
+    ) -> WakeUpSettlement {
+        let exit = exit_facts_of_verdict(verdict);
+        let written = match verdict.routing {
+            WakeUpProbationRouting::KeepForFreshConfirmation { .. } => {
+                self.keep_for_fresh_confirmation(wake_up, exit).await
+            }
+            WakeUpProbationRouting::DeclaredRoute { .. }
+            | WakeUpProbationRouting::IsolatedOnce { .. }
+            | WakeUpProbationRouting::IsolatedForLife { .. } => {
+                let failure =
+                    failure_of_verdict(verdict, exit, self.isolated_route_of(wake_up, verdict));
+                self.release_with(wake_up, failure)
+                    .await
+                    .map(WakeUpSettlement::Released)
+            }
+        };
+        match written {
+            Ok(settlement) => settlement,
+            Err(error) => {
+                log_end_not_written(wake_up.workflow_run_id, verdict.seat_end, &error);
+                WakeUpSettlement::NotWritten
+            }
+        }
+    }
+
+    /// Keeps the entry of `wake_up` claimed by this worker under a new
+    /// claim generation, for its fresh confirmation (code 16).
+    async fn keep_for_fresh_confirmation(
+        &self,
+        wake_up: &PreparedBegunWakeUp,
+        exit: WakeUpExitFacts,
+    ) -> Result<WakeUpSettlement, WorkerCoordinatorError> {
+        let kept = keep_wake_up_for_fresh_confirmation(
+            &self.main_pool,
+            self.log,
+            &FreshConfirmationRequest {
+                workflow_run_id: wake_up.workflow_run_id,
+                retention_class_id: wake_up.retention_class_id,
+                worker_id: self.worker_id,
+                claim_generation: wake_up.claim_generation,
+                exit,
+                steps_recorded: 0,
+            },
+        )
+        .await?;
+        Ok(match kept {
+            FreshConfirmationOutcome::Kept {
+                new_claim_generation,
+            } => WakeUpSettlement::KeptForFreshConfirmation {
+                new_claim_generation,
+            },
+            not_kept @ (FreshConfirmationOutcome::AlreadyEnded
+            | FreshConfirmationOutcome::LostClaim
+            | FreshConfirmationOutcome::RunAbsent) => WakeUpSettlement::NotKept(not_kept),
+        })
+    }
+
+    /// The `ISOLATED` wake-up route that the next wake-up of `wake_up`
+    /// takes by `verdict`, or none when it stays on its route.
+    fn isolated_route_of(
+        &self,
+        wake_up: &PreparedBegunWakeUp,
+        verdict: &WakeUpProbationVerdict,
+    ) -> Option<i32> {
+        match verdict.routing.uses_isolated_route() {
+            true => self
+                .wake_up_isolated_routes
+                .get(&wake_up.workflow_version_id)
+                .copied(),
+            false => None,
+        }
+    }
+
+    /// Runs the release statement of `wake_up` for `failure`, with the crash
+    /// limit of the worker's wake-up policy.
+    async fn release_with(
+        &self,
+        wake_up: &PreparedBegunWakeUp,
+        failure: WakeUpFailureKind,
+    ) -> Result<WakeUpReleaseOutcome, WorkerCoordinatorError> {
+        let released = record_wake_up_crash_or_quarantine(
+            &self.main_pool,
+            self.log,
+            &WakeUpCrashRecordRequest {
+                workflow_run_id: wake_up.workflow_run_id,
+                retention_class_id: wake_up.retention_class_id,
+                worker_id: self.worker_id,
+                claim_generation: wake_up.claim_generation,
+                crash_limit: self.wake_up_crash_limit(),
+                failure,
+            },
+        )
+        .await?;
+        Ok(released)
+    }
+
+    /// Notes the end `ended_how` that the child of `wake_up` committed: a
+    /// wake-up that ran to its end in its child clears its fresh
+    /// confirmation or solo turn; a run that ended leaves the tracker.
+    pub fn note_wake_up_ended(&self, wake_up: &PreparedBegunWakeUp, ended_how: SeatEndCode) {
+        let mut probation = self
+            .wake_up_probation
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match ended_how == SeatEndCode::WorkflowRunEnded {
+            true => probation.clear_terminal(wake_up.workflow_run_id),
+            false => {
+                let _was_on_probation: bool =
+                    probation.record_clean_solo_turn(wake_up.workflow_run_id);
+            }
+        }
+    }
+
+    /// Writes the end that the child of `wake_up` could not commit
+    /// (`not_written`): a clean end as a yield, a failure end by the
+    /// release statement with its blame.
+    ///
+    /// Errors: [`WorkerCoordinatorError::Broker`] when the statement failed;
+    /// the entry stays claimed by this worker for the reaper.
+    ///
+    /// # Panics
+    ///
+    /// When the frame names an end that the engine commits itself (the end
+    /// of the run, a quarantine, a new segment): the child host never owes
+    /// those.
+    pub async fn write_wake_up_end_not_written(
+        &self,
+        wake_up: &PreparedBegunWakeUp,
+        not_written: &WakeUpEndNotWrittenFrame,
+    ) -> Result<WakeUpReleaseOutcome, WorkerCoordinatorError> {
+        let Some(code) = SeatEndCode::from_db_code(not_written.ended_how) else {
+            panic!(
+                "the frame of a wake-up end that was not written names the code {}, which the \
+                 frame decode checked",
+                not_written.ended_how
+            );
+        };
+        match not_written_end(code, not_written.steps_recorded) {
+            NotWrittenEnd::Yield => {
+                let yielded = yield_wake_up(
+                    &self.main_pool,
+                    self.log,
+                    &YieldWakeUpRequest {
+                        workflow_run_id: wake_up.workflow_run_id,
+                        retention_class_id: wake_up.retention_class_id,
+                        worker_id: self.worker_id,
+                        claim_generation: wake_up.claim_generation,
+                        steps_recorded: not_written.steps_recorded,
+                        next_route_id: None,
+                    },
+                )
+                .await?;
+                Ok(yielded)
+            }
+            NotWrittenEnd::Failure(failure) => self.release_with(wake_up, failure).await,
+        }
+    }
+
+    /// Begins the kept wake-up `wake_up` under `new_claim_generation`, its
+    /// fresh confirmation.
+    ///
+    /// Errors: [`WorkerCoordinatorError::Broker`] when the begin failed; the
+    /// entry stays claimed by this worker for the reaper.
+    pub async fn begin_kept_wake_up(
+        &self,
+        wake_up: &PreparedBegunWakeUp,
+        new_claim_generation: i64,
+    ) -> Result<KeptWakeUpBegin, WorkerCoordinatorError> {
+        let begun = begin_wake_up(
+            &self.main_pool,
+            self.log,
+            &BeginWakeUpRequest {
+                workflow_run_id: wake_up.workflow_run_id,
+                retention_class_id: wake_up.retention_class_id,
+                worker_id: self.worker_id,
+                claim_generation: new_claim_generation,
+                served_version_ids: Some(self.registered_workflow_versions.version_ids()),
+                crash_limit: Some(self.wake_up_crash_limit()),
+            },
+        )
+        .await?;
+        Ok(match begun {
+            BeginWakeUpOutcome::Begun(begun) | BeginWakeUpOutcome::AlreadyBegun(begun) => {
+                KeptWakeUpBegin::Begun(PreparedBegunWakeUp {
+                    claim_generation: new_claim_generation,
+                    workflow_version_id: begun.workflow_version_id,
+                    pending_version_id: begun.pending_version_id,
+                    form: begun.form,
+                    run_state: begun.run_state,
+                    began_at: begun.began_at,
+                    wake_up_placement: begun.wake_up_placement,
+                    wake_up_crash_count: begun.wake_up_crash_count,
+                    wake_up_suspect_count: begun.wake_up_suspect_count,
+                    deadline: begun.deadline,
+                    end_window_ends_at: begun.end_window_ends_at,
+                    had_older_running_defect: begun.had_older_running_defect,
+                    ..wake_up.clone()
+                })
+            }
+            other @ (BeginWakeUpOutcome::EndedOwedE2 { .. }
+            | BeginWakeUpOutcome::StoppedNoWakeUp { .. }
+            | BeginWakeUpOutcome::QuarantinedAtCrashLimit { .. }
+            | BeginWakeUpOutcome::ReleasedToVersionRoute { .. }
+            | BeginWakeUpOutcome::LostClaim
+            | BeginWakeUpOutcome::RunAbsent
+            | BeginWakeUpOutcome::Defect) => KeptWakeUpBegin::NothingToRun(other),
+        })
+    }
+
+    /// The run frame of the begun wake-up `wake_up`: its begin, its
+    /// workflow code, and the timing of the worker's wake-up policy.
+    pub fn wake_up_frame(&self, wake_up: &PreparedBegunWakeUp) -> WakeUpFrame {
+        let Some(policy) = self.wake_up_policy else {
+            panic!(
+                "the worker began the wake-up of workflow run {} with no wake-up policy: a \
+                 worker that registers workflow versions is refused without one",
+                wake_up.workflow_run_id
+            );
+        };
+        WakeUpFrame {
+            workflow_run_id: wake_up.workflow_run_id,
+            retention_class_id: wake_up.retention_class_id,
+            workflow_version_id: wake_up.workflow_version_id,
+            pending_version_id: wake_up.pending_version_id,
+            workflow_name: wake_up.workflow_name.clone(),
+            workflow_version: wake_up.workflow_version,
+            form: wake_up.form,
+            run_state: wake_up.run_state,
+            wake_up_placement: wake_up.wake_up_placement,
+            wake_up_crash_count: wake_up.wake_up_crash_count,
+            wake_up_suspect_count: wake_up.wake_up_suspect_count,
+            deadline: wake_up.deadline,
+            end_window_ends_at: wake_up.end_window_ends_at,
+            had_older_running_defect: wake_up.had_older_running_defect,
+            worker_id: wake_up.worker_id,
+            claim_generation: wake_up.claim_generation,
+            began_at: wake_up.began_at,
+            wake_up_time_limit_ms: millis_of(policy.wake_up_time_limit),
+            wake_up_time_slice_ms: millis_of(policy.wake_up_time_slice),
+            wake_up_linger_ms: millis_of(policy.wake_up_linger),
+            cancel_grace_ms: millis_of(policy.cancel_grace),
+            wake_up_crash_limit: policy.wake_up_crash_limit,
+            trace: RunTrace::NoCarrier,
+        }
+    }
+
+    /// The crash limit of the worker's wake-up policy.
+    ///
+    /// # Panics
+    ///
+    /// When the worker has no wake-up policy: a worker that registers
+    /// workflow versions is refused without one, and only such a worker
+    /// begins wake-ups.
+    fn wake_up_crash_limit(&self) -> i16 {
+        match self.wake_up_policy {
+            Some(policy) => policy.wake_up_crash_limit,
+            None => panic!(
+                "a wake-up end is written by a worker with no wake-up policy: a worker that \
+                 registers workflow versions is refused without one"
+            ),
+        }
+    }
+}
+
+/// The wake-up `workflow_run_id` of `wake_ups`.
+///
+/// # Panics
+///
+/// When no wake-up has that run: the classification gives one verdict per
+/// wake-up it was given.
+fn exited_wake_up(wake_ups: &[ExitedWakeUp], workflow_run_id: Uuid) -> &ExitedWakeUp {
+    match wake_ups
+        .iter()
+        .find(|wake_up| wake_up.facts.workflow_run_id == workflow_run_id)
+    {
+        Some(wake_up) => wake_up,
+        None => panic!(
+            "the verdict of an exited child names workflow run {workflow_run_id}, which no \
+             wake-up of the exit is"
+        ),
+    }
+}
+
+/// The exit facts of `verdict` in the form of the wake-up statements.
+///
+/// # Panics
+///
+/// When the facts are refused: the classification takes them from a real
+/// exit, whose kind and value agree.
+fn exit_facts_of_verdict(verdict: &WakeUpProbationVerdict) -> WakeUpExitFacts {
+    match WakeUpExitFacts::new(verdict.exit_facts.kind, verdict.exit_facts.value) {
+        Ok(exit) => exit,
+        Err(refused) => panic!(
+            "the exit facts of the verdict of workflow run {} are refused: {refused}",
+            verdict.workflow_run_id
+        ),
+    }
+}
+
+/// The failure that the release statement records for `verdict`, with its
+/// `exit` and the route of the next wake-up. Pure.
+fn failure_of_verdict(
+    verdict: &WakeUpProbationVerdict,
+    exit: WakeUpExitFacts,
+    next_route_id: Option<i32>,
+) -> WakeUpFailureKind {
+    match verdict.blamed {
+        true => WakeUpFailureKind::BlamedCrash {
+            ended_how: verdict.seat_end,
+            exit: Some(exit),
+            steps_recorded: 0,
+            next_due_at: None,
+            next_route_id,
+        },
+        false => WakeUpFailureKind::UnblamedSeatEnd {
+            ended_how: verdict.seat_end,
+            exit: Some(exit),
+            steps_recorded: 0,
+            next_due_at: None,
+            next_route_id,
+        },
+    }
+}
+
+/// What the worker writes for the end `code` that a child could not
+/// commit, with `steps_recorded`. Pure.
+///
+/// # Panics
+///
+/// For an end that the engine commits itself (the end of the run, a
+/// quarantine, a new segment): the child host never owes those.
+fn not_written_end(code: SeatEndCode, steps_recorded: i32) -> NotWrittenEnd {
+    let failure = |ended_how: SeatEndCode| match ended_how.is_blamed() {
+        true => WakeUpFailureKind::BlamedCrash {
+            ended_how,
+            exit: None,
+            steps_recorded,
+            next_due_at: None,
+            next_route_id: None,
+        },
+        false => WakeUpFailureKind::UnblamedSeatEnd {
+            ended_how,
+            exit: None,
+            steps_recorded,
+            next_due_at: None,
+            next_route_id: None,
+        },
+    };
+    match code {
+        SeatEndCode::Suspended | SeatEndCode::ReArmed | SeatEndCode::Yielded => {
+            NotWrittenEnd::Yield
+        }
+        SeatEndCode::WorkflowRunEnded
+        | SeatEndCode::QuarantinedWorkflowRun
+        | SeatEndCode::NewSegment => panic!(
+            "a child reported the end {} as not written, which the engine commits itself",
+            code.as_str()
+        ),
+        SeatEndCode::WorkerShutdownDrainBound
+        | SeatEndCode::CrashedAloneInFreshChildProcess
+        | SeatEndCode::TimeLimitAloneInOwnCode
+        | SeatEndCode::WorkerLost
+        | SeatEndCode::LostWithSharedChildProcess
+        | SeatEndCode::KilledAsNeighbourOfBlockedLoop
+        | SeatEndCode::BlockedSharedEventLoop
+        | SeatEndCode::StuckChildKilled
+        | SeatEndCode::EndNotRecorded
+        | SeatEndCode::LostInReusedChildProcess
+        | SeatEndCode::TimeLimitOnSharedSeat
+        | SeatEndCode::TimeLimitInDatabaseCall
+        | SeatEndCode::BodyEnded
+        | SeatEndCode::StoppedAtStopRequest
+        | SeatEndCode::KilledAsNeighbourOfStuckOccupant
+        | SeatEndCode::InlineStepStoppedByWakeUpTimeLimit
+        | SeatEndCode::StoredInputUnreadable
+        | SeatEndCode::SeatOccupantLeaseExpired
+        | SeatEndCode::SeatDefect => NotWrittenEnd::Failure(failure(code)),
+    }
+}
+
+/// Logs a wake-up end that the worker could not write.
+fn log_end_not_written(
+    workflow_run_id: Uuid,
+    ended_how: SeatEndCode,
+    error: &WorkerCoordinatorError,
+) {
+    tracing::error!(
+        workflow_run_id = %workflow_run_id,
+        ended_how = ended_how.as_str(),
+        %error,
+        "the end {} of the wake-up of workflow run {workflow_run_id} was not written ({error}); \
+         its entry stays claimed by this worker until the reaper releases it",
+        ended_how.as_str()
+    );
+}
+
+/// `duration` in whole milliseconds, at most `u64::MAX`. Pure.
+fn millis_of(duration: std::time::Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A clean end that a child could not commit is written as a yield; a
+    /// failure end keeps its blame.
+    #[test]
+    fn an_end_that_a_child_could_not_commit_is_a_yield_or_its_failure() {
+        assert!(matches!(
+            not_written_end(SeatEndCode::Suspended, 2),
+            NotWrittenEnd::Yield
+        ));
+        assert!(matches!(
+            not_written_end(SeatEndCode::Yielded, 0),
+            NotWrittenEnd::Yield
+        ));
+        assert!(matches!(
+            not_written_end(SeatEndCode::TimeLimitAloneInOwnCode, 1),
+            NotWrittenEnd::Failure(WakeUpFailureKind::BlamedCrash {
+                ended_how: SeatEndCode::TimeLimitAloneInOwnCode,
+                steps_recorded: 1,
+                ..
+            })
+        ));
+        assert!(matches!(
+            not_written_end(SeatEndCode::TimeLimitInDatabaseCall, 0),
+            NotWrittenEnd::Failure(WakeUpFailureKind::UnblamedSeatEnd {
+                ended_how: SeatEndCode::TimeLimitInDatabaseCall,
+                ..
+            })
+        ));
+    }
+
+    /// The engine commits the end of the run itself: a report of it as not
+    /// written is a defect.
+    #[test]
+    #[should_panic(expected = "which the engine commits itself")]
+    fn an_end_that_the_engine_commits_is_never_owed_by_the_worker() {
+        let _end = not_written_end(SeatEndCode::WorkflowRunEnded, 0);
+    }
+}

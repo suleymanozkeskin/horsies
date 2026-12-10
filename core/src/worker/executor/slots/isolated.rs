@@ -1,5 +1,6 @@
-//! One isolated slot: boot a child, serve tasks on it one at a time, hold
-//! the deadline of each, recycle or replace the child.
+//! One isolated slot: boot a child, serve its occupants on it one at a time
+//! (task attempts here, wake-ups in [`super::isolated_wake_up`]), hold the
+//! deadline of each, recycle or replace the child.
 //!
 //! Rules of one task:
 //! - The deadline starts when the run frame is sent. At the deadline the
@@ -70,9 +71,10 @@ use super::dispatch::{
     AttemptEnd, AttemptLog, BodyReturn, CancelledEnd, NotRunCause, RetryPlacement,
     SecondCancelAfterSignal, TimeoutCancel, TimeoutSeen,
 };
+use super::isolated_wake_up::serve_wake_up;
 use super::pool::{
-    Answer, BusySlot, ChildHistory, MemoryLimit, PoolShared, QueuedRun, SlotHeldChild, Taken,
-    TaskLimit,
+    Answer, BusySlot, ChildHistory, MemoryLimit, PoolShared, QueuedOccupant, QueuedRun,
+    SlotHeldChild, Taken, TaskLimit,
 };
 use super::replacement::{reason_of_loss, tell_replaced, ChildLeave, GenerationChild};
 use super::route::{IsolatedCancelStop, IsolatedClaimLostStop, IsolatedDeadline};
@@ -107,8 +109,8 @@ pub const LONGEST_LEFTOVER_END: Duration =
 pub const ISOLATED_LEFTOVER_BACKSTOP: Duration =
     LONGEST_LEFTOVER_END.saturating_add(SHARED_BACKSTOP_MARGIN);
 
-/// What the slot does after one task.
-enum AfterRun {
+/// What the slot does after one occupant.
+pub(super) enum AfterRun {
     /// The task finished; the child serves on, and `rss` decides a
     /// recycle.
     Serve { rss: RssReading },
@@ -181,6 +183,7 @@ impl IsolatedOccupant {
                 is_stop_requested: false,
                 own_timeout_passed: false,
             }],
+            Vec::new(),
             lost,
         );
         AttemptEnd::LostWithChild(ChildExitReport::share_of(&exit, self.task_id))
@@ -454,8 +457,8 @@ enum IdleEnd {
 
 /// What the wait for work gave.
 enum NextRun {
-    /// A task, and its place in the busy tasks of the pool.
-    Run(Box<QueuedRun>, BusySlot),
+    /// An occupant, and its place in the busy occupants of the pool.
+    Run(Box<QueuedOccupant>, BusySlot),
     /// The child takes no task.
     NoRun(IdleEnd),
 }
@@ -509,37 +512,13 @@ async fn serve_generation(
         };
         notice = ReadyNotice::Quiet;
         tasks_done = tasks_done.saturating_add(1);
-        let QueuedRun {
-            frame,
-            deadline,
-            cancel_stop,
-            child: _,
-            answer,
-            log,
-        } = run;
-        let occupant = IsolatedOccupant {
-            task_id: frame.task_id,
-            occupants_done: tasks_done.saturating_sub(1),
-        };
-        let mut answer = TaskAnswer::new(answer, occupant);
-        let ran = CatchPanic::new(run_one(
-            shared,
-            &mut channel,
-            frame,
-            log,
-            RunBounds {
-                deadline,
-                cancel_stop,
-            },
-            &mut answer,
-        ))
-        .await;
-        let after = match ran {
-            Ok(after) => after,
-            Err(payload) => {
-                let defect = SlotDefect::panicked(payload.as_ref());
-                end_at_defect(&mut channel, &mut answer).await;
-                AfterRun::Defect(defect)
+        let occupants_done = tasks_done.saturating_sub(1);
+        let after = match run {
+            QueuedOccupant::Attempt(run) => {
+                serve_attempt(shared, &mut channel, run, occupants_done).await
+            }
+            QueuedOccupant::WakeUp(wake_up) => {
+                serve_wake_up(shared, &mut channel, wake_up, occupants_done).await
             }
         };
         match after {
@@ -598,6 +577,50 @@ async fn serve_generation(
     let leave = leave_slot(channel, leaves).await;
     leaving.release_after_exit(exit);
     GenerationEnd::Ended(leave)
+}
+
+/// Run the task attempt `run` on the child of `channel`, which finished
+/// `occupants_done` occupants before it, and answer it. A panic while it
+/// runs is a defect: the child is killed and the task answered here.
+async fn serve_attempt(
+    shared: &PoolShared,
+    channel: &mut ChildChannel,
+    run: QueuedRun,
+    occupants_done: u64,
+) -> AfterRun {
+    let QueuedRun {
+        frame,
+        deadline,
+        cancel_stop,
+        child: _,
+        answer,
+        log,
+    } = run;
+    let occupant = IsolatedOccupant {
+        task_id: frame.task_id,
+        occupants_done,
+    };
+    let mut answer = TaskAnswer::new(answer, occupant);
+    let ran = CatchPanic::new(run_one(
+        shared,
+        channel,
+        frame,
+        log,
+        RunBounds {
+            deadline,
+            cancel_stop,
+        },
+        &mut answer,
+    ))
+    .await;
+    match ran {
+        Ok(after) => after,
+        Err(payload) => {
+            let defect = SlotDefect::panicked(payload.as_ref());
+            end_at_defect(channel, &mut answer).await;
+            AfterRun::Defect(defect)
+        }
+    }
 }
 
 /// End a child that takes no more tasks as `leaves` says, and give why it

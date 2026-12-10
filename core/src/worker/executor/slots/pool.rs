@@ -1,5 +1,5 @@
-//! The pool of isolated children: the FIFO of tasks, the answer of each
-//! task, and the stop. The state of each slot, the failure and the stop live on
+//! The pool of isolated children: the FIFO of tasks and wake-ups (the seat
+//! occupants), the answer of each, and the stop. The state of each slot, the failure and the stop live on
 //! the [`PoolBoard`], which every pool of the worker shares.
 
 use std::collections::{BTreeMap, VecDeque};
@@ -23,13 +23,16 @@ use super::budgets::SlotService;
 use super::dispatch::{AttemptEnd, AttemptLog, ClaimedTask, ExecutionClass, NotRunCause};
 use super::isolated::run_slot;
 use super::route::{IsolatedCancelStop, IsolatedDeadline};
+use super::wake_up_end::{SubmittedWakeUp, WakeUpAnswer, WakeUpEnd};
 use crate::core::lifecycle::{AttemptPlacement, SlotWait};
 use crate::events::QueueName;
-use crate::worker::cancel_router::{duration_to_run_lease, HeldChildControl, LiveDispatches};
+use crate::worker::cancel_router::{
+    duration_to_run_lease, HeldChildControl, LiveDispatches, LiveWakeUps,
+};
 use crate::worker::executor::placement::ChildCpus;
 pub use crate::worker::executor::protocol::MemoryLimit;
 use crate::worker::executor::protocol::{
-    InitFrame, IsolatedWork, ProcessId, RunFrame, TaskInputText,
+    InitFrame, IsolatedWork, ProcessId, RunFrame, TaskInputText, WakeUpFrame,
 };
 use crate::worker::executor::supervisor::{
     ChildChannel, ChildCommand, ChildId, ChildSource, ExitState, RunLeaseLine, SpawnerHandle,
@@ -392,8 +395,8 @@ pub(super) enum ChildHistory {
 
 /// What an idle slot found in the queue.
 pub(super) enum Taken {
-    /// The first task, now busy on this slot.
-    Run(Box<QueuedRun>, BusySlot),
+    /// The first occupant, now busy on this slot.
+    Run(Box<QueuedOccupant>, BusySlot),
     /// The first task needs a fresh child, and this slot's child ran a
     /// task: the task stays first in the queue.
     NeedsFreshChild,
@@ -413,13 +416,62 @@ pub(super) struct QueuedRun {
     pub(super) log: AttemptLog,
 }
 
+/// One wake-up that waits for a slot: the worker began it, and a child of
+/// the pool runs it.
+pub(super) struct QueuedWakeUp {
+    pub(super) frame: WakeUpFrame,
+    /// The child the wake-up may start on.
+    pub(super) child: ChildOfRun,
+    pub(super) answer: WakeUpAnswer,
+}
+
+/// One occupant that waits for a slot: a task attempt or a wake-up.
+pub(super) enum QueuedOccupant {
+    Attempt(QueuedRun),
+    WakeUp(QueuedWakeUp),
+}
+
+impl QueuedOccupant {
+    /// The child the occupant may start on.
+    fn child(&self) -> ChildOfRun {
+        match self {
+            Self::Attempt(run) => run.child,
+            Self::WakeUp(wake_up) => wake_up.child,
+        }
+    }
+
+    /// The occupant as the busy occupants of the pool name it.
+    fn busy(&self) -> BusyOccupant {
+        match self {
+            Self::Attempt(run) => BusyOccupant::Attempt(run.frame.task_id),
+            Self::WakeUp(wake_up) => BusyOccupant::WakeUp(wake_up.frame.workflow_run_id),
+        }
+    }
+
+    /// Answers an occupant that never reached a child, for `cause`.
+    fn answer_not_run(self, cause: NotRunCause) {
+        match self {
+            Self::Attempt(run) => run.answer.send(AttemptEnd::NotDispatched(cause)),
+            Self::WakeUp(wake_up) => wake_up.answer.send(WakeUpEnd::NotDispatched(cause)),
+        }
+    }
+}
+
+/// A busy occupant of the pool: the task run of an attempt, or the
+/// workflow run of a wake-up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BusyOccupant {
+    Attempt(Uuid),
+    WakeUp(Uuid),
+}
+
 /// The tasks that wait for a slot, the slot tasks that wait for a task, and
 /// the tasks that a child of the pool runs or may still run, under one
 /// lock: a slot that takes a task leaves the idle count and adds the task
 /// to the busy tasks in the same step, so the free and the taken slots read
 /// under the lock are exact.
 struct SlotQueue {
-    runs: VecDeque<QueuedRun>,
+    runs: VecDeque<QueuedOccupant>,
     /// The slot tasks that wait in `isolated::next_run`: their child is
     /// ready and holds no task.
     idle: usize,
@@ -427,7 +479,7 @@ struct SlotQueue {
     /// slot took, until the slot ended it and, when the child left with it,
     /// until the child's exit is seen. One per slot, and one more for each
     /// child whose exit is not seen yet.
-    busy: BTreeMap<u64, Uuid>,
+    busy: BTreeMap<u64, BusyOccupant>,
     /// The ticket of the next task that a slot takes.
     next_busy: u64,
 }
@@ -459,6 +511,9 @@ pub(super) struct PoolShared {
     pub(super) source: Arc<dyn ChildSource>,
     pub(super) spawner: SpawnerHandle,
     pub(super) live: LiveDispatches,
+    /// The registry of the wake-ups that the children of the pool hold: the
+    /// beats renew their leases, and a self-stop kills their children.
+    pub(super) wake_ups: LiveWakeUps,
     pub(super) board: Arc<PoolBoard>,
     queue: Mutex<SlotQueue>,
     pub(super) queued: Notify,
@@ -492,7 +547,14 @@ impl PoolShared {
         let taken = queue.busy.len().saturating_add(queue.runs.len());
         PoolTaken {
             taken: u32::try_from(taken).unwrap_or(u32::MAX),
-            live_task_ids: queue.busy.values().copied().collect(),
+            live_task_ids: queue
+                .busy
+                .values()
+                .filter_map(|busy| match busy {
+                    BusyOccupant::Attempt(task_run_id) => Some(*task_run_id),
+                    BusyOccupant::WakeUp(_) => None,
+                })
+                .collect(),
         }
     }
 
@@ -517,9 +579,9 @@ impl PoolShared {
     }
 
     fn answer_waiting(&self, cause: NotRunCause) {
-        let waiting: Vec<QueuedRun> = lock(&self.queue).runs.drain(..).collect();
-        for run in waiting {
-            run.answer.send(AttemptEnd::NotDispatched(cause));
+        let waiting: Vec<QueuedOccupant> = lock(&self.queue).runs.drain(..).collect();
+        for occupant in waiting {
+            occupant.answer_not_run(cause);
         }
     }
 }
@@ -548,7 +610,7 @@ impl IdleSlot<'_> {
         let mut queue = lock(&self.shared.queue);
         let fresh_needed = match queue.runs.front() {
             None => return Taken::Nothing,
-            Some(first) => match (first.child, history) {
+            Some(first) => match (first.child(), history) {
                 (ChildOfRun::FreshChild, ChildHistory::RanTasks) => true,
                 (ChildOfRun::FreshChild, ChildHistory::NoTaskRun) | (ChildOfRun::AnyChild, _) => {
                     false
@@ -571,7 +633,7 @@ impl IdleSlot<'_> {
         }
         let ticket = queue.next_busy;
         queue.next_busy += 1;
-        let _first = queue.busy.insert(ticket, run.frame.task_id);
+        let _first = queue.busy.insert(ticket, run.busy());
         Taken::Run(
             Box::new(run),
             BusySlot {
@@ -705,6 +767,40 @@ impl PoolStopReport {
     }
 }
 
+/// The seats of an isolated pool that take wake-ups. Cloned into each task
+/// that settles a wake-up; a submit after the pool stopped is answered
+/// `NotDispatched(PoolStopping)`.
+#[derive(Clone)]
+pub struct IsolatedWakeUpSeats {
+    shared: Arc<PoolShared>,
+}
+
+impl IsolatedWakeUpSeats {
+    /// Queues the begun wake-up `frame` for the next idle slot of the child
+    /// `child`. Its end comes on the receiver of [`SubmittedWakeUp::Queued`],
+    /// exactly once.
+    pub fn submit(&self, frame: WakeUpFrame, child: ChildOfRun) -> SubmittedWakeUp {
+        let (sender, receiver) = oneshot::channel();
+        {
+            let mut queue = lock(&self.shared.queue);
+            // Read under the queue lock, as for a task.
+            if let Some(cause) = not_run_cause(&self.shared.board.health()) {
+                return SubmittedWakeUp::NotDispatched(cause);
+            }
+            if queue.runs.len() >= self.shared.config.pending_limit.get() {
+                return SubmittedWakeUp::NotDispatched(NotRunCause::QueueFull);
+            }
+            queue.runs.push_back(QueuedOccupant::WakeUp(QueuedWakeUp {
+                frame,
+                child,
+                answer: WakeUpAnswer::new(sender),
+            }));
+        }
+        self.shared.queued.notify_one();
+        SubmittedWakeUp::Queued(receiver)
+    }
+}
+
 /// The isolated children of a worker.
 pub struct IsolatedPool {
     shared: Arc<PoolShared>,
@@ -714,6 +810,7 @@ pub struct IsolatedPool {
 impl IsolatedPool {
     /// Start one slot task per isolated slot of `board` on the current
     /// runtime. Each boots its child at once.
+    #[cfg(test)]
     pub fn start(
         config: IsolatedPoolConfig,
         board: Arc<PoolBoard>,
@@ -721,7 +818,21 @@ impl IsolatedPool {
         live: LiveDispatches,
     ) -> Self {
         let source: Arc<dyn ChildSource> = Arc::new(spawner.clone());
-        Self::start_with(config, board, spawner, source, live)
+        Self::start_with(config, board, spawner, source, live, LiveWakeUps::new())
+    }
+
+    /// As [`IsolatedPool::start`], whose children run the wake-ups that the
+    /// worker submits: each held wake-up registers in `wake_ups`, where the
+    /// beats renew its lease and a self-stop kills its child.
+    pub fn start_with_wake_ups(
+        config: IsolatedPoolConfig,
+        board: Arc<PoolBoard>,
+        spawner: SpawnerHandle,
+        live: LiveDispatches,
+        wake_ups: LiveWakeUps,
+    ) -> Self {
+        let source: Arc<dyn ChildSource> = Arc::new(spawner.clone());
+        Self::start_with(config, board, spawner, source, live, wake_ups)
     }
 
     /// Start the pool with its children from `source`, a source over
@@ -734,7 +845,7 @@ impl IsolatedPool {
         source: Arc<dyn ChildSource>,
         live: LiveDispatches,
     ) -> Self {
-        Self::start_with(config, board, spawner, source, live)
+        Self::start_with(config, board, spawner, source, live, LiveWakeUps::new())
     }
 
     fn start_with(
@@ -743,6 +854,7 @@ impl IsolatedPool {
         spawner: SpawnerHandle,
         source: Arc<dyn ChildSource>,
         live: LiveDispatches,
+        wake_ups: LiveWakeUps,
     ) -> Self {
         let indices: Range<usize> = board.slots_of(ExecutionClass::Isolated);
         let shared = Arc::new(PoolShared {
@@ -750,6 +862,7 @@ impl IsolatedPool {
             source,
             spawner,
             live,
+            wake_ups,
             board,
             queue: Mutex::new(SlotQueue {
                 runs: VecDeque::new(),
@@ -835,7 +948,7 @@ impl IsolatedPool {
             if queue.runs.len() >= self.shared.config.pending_limit.get() {
                 return Submitted::NotDispatched(NotRunCause::QueueFull);
             }
-            queue.runs.push_back(QueuedRun {
+            queue.runs.push_back(QueuedOccupant::Attempt(QueuedRun {
                 frame: RunFrame {
                     task_id: task.task_id,
                     task_name: task.task_name.clone(),
@@ -856,10 +969,18 @@ impl IsolatedPool {
                 child,
                 answer: Answer::watched(sender, watch, ExecutionClass::Isolated),
                 log: task.log(),
-            });
+            }));
         }
         self.shared.queued.notify_one();
         Submitted::Queued(receiver)
+    }
+
+    /// The seats of the pool that take wake-ups: a handle that the tasks of
+    /// the worker keep, to submit a wake-up again (a fresh confirmation).
+    pub fn wake_up_seats(&self) -> IsolatedWakeUpSeats {
+        IsolatedWakeUpSeats {
+            shared: Arc::clone(&self.shared),
+        }
     }
 
     /// The isolated slots that take a task at once: the slots whose child

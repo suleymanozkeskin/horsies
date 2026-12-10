@@ -1030,6 +1030,7 @@ async fn on_frame(
         ChildFrame::IsolatedEndPath(_) => Err(BadFrame::WrongKind("isolated_end_path")),
         ChildFrame::HandlerStats(_) => Err(BadFrame::WrongKind("handler_stats")),
         ChildFrame::WakeUpEnded(_) => Err(BadFrame::WrongKind("wake_up_ended")),
+        ChildFrame::WakeUpEndNotWritten(_) => Err(BadFrame::WrongKind("wake_up_end_not_written")),
         ChildFrame::WakeUpStuck(_) => Err(BadFrame::WrongKind("wake_up_stuck")),
     }
 }
@@ -1363,6 +1364,7 @@ fn end_with_exit(
         exit.occupants_done,
         exit.trigger,
         occupants,
+        Vec::new(),
         lost,
     );
     for seat in occupant_seats {

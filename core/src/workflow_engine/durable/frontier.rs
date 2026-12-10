@@ -788,16 +788,24 @@ pub struct DurableWakeUpReport {
 impl DurableTurnOutcome {
     /// Converts a durable turn outcome into the corresponding
     /// [`WakeUpBodyDecision`] for [`crate::worker::executor::wake_up_host::WakeUpHost`].
+    ///
+    /// Every outcome that gives a decision was committed by
+    /// [`run_durable_wake_up`] as the wake-up's last transaction (the
+    /// suspend, the yield, the end, the quarantine, the new segment): the
+    /// host commits none of them again. A committed suspend left the claim,
+    /// so the host never lingers after it (`linger_eligible` is false).
+    /// `None`: the engine committed no end, because the wake-up's time limit
+    /// stopped it, or its claim or its run was gone.
     pub(crate) fn to_wake_up_body_decision(&self) -> Option<WakeUpBodyDecision> {
         match self {
             Self::Suspend {
                 steps_recorded,
                 next_due_at,
-                linger_eligible,
+                linger_eligible: _,
             } => Some(WakeUpBodyDecision::Suspend {
                 steps_recorded: *steps_recorded,
                 next_due_at: *next_due_at,
-                linger_eligible: *linger_eligible,
+                linger_eligible: false,
             }),
             Self::Yield { steps_recorded }
             | Self::VersionMoveRefused { steps_recorded, .. }

@@ -631,24 +631,59 @@ impl BeatBell {
     }
 }
 
-/// What the beat writer of a worker does for its held attempts after each
-/// committed beat: it gives their children the new seat lease, then rings
-/// the stop poll of the router, so a stop request whose notice was lost
-/// reaches its body within one beat interval (`T_beat`).
-pub struct HeldAttemptsAfterBeat {
-    live: LiveDispatches,
-    bell: BeatBell,
+/// The seat occupants that the children of a worker hold: the dispatched
+/// attempts and the wake-ups. The beats renew the lease of both; a
+/// self-stop kills the children of both.
+#[derive(Clone, Default)]
+pub struct HeldOccupants {
+    pub attempts: LiveDispatches,
+    pub wake_ups: LiveWakeUps,
 }
 
-impl HeldAttemptsAfterBeat {
-    pub fn new(live: LiveDispatches, bell: BeatBell) -> Self {
-        Self { live, bell }
+impl ChildKillHook for HeldOccupants {
+    fn kill_held_children(&self, reason: &SelfStopReason, kill_wait: Duration) -> ChildKillOutcome {
+        let attempts = self.attempts.kill_held_children(reason, kill_wait);
+        let wake_ups = self.wake_ups.kill_held_children(reason, kill_wait);
+        joined_kill_outcome(attempts, wake_ups)
     }
 }
 
-impl LeaseSink for HeldAttemptsAfterBeat {
+/// One kill outcome of two registries: the kills of both, and the children
+/// of either whose exit was not seen. Pure.
+fn joined_kill_outcome(first: ChildKillOutcome, second: ChildKillOutcome) -> ChildKillOutcome {
+    let counts = |outcome: ChildKillOutcome| match outcome {
+        ChildKillOutcome::AllExited { killed } => (killed, 0),
+        ChildKillOutcome::ExitNotSeen { killed, not_seen } => (killed, not_seen),
+    };
+    let (first_killed, first_not_seen) = counts(first);
+    let (second_killed, second_not_seen) = counts(second);
+    let killed = first_killed.saturating_add(second_killed);
+    match first_not_seen.saturating_add(second_not_seen) {
+        0 => ChildKillOutcome::AllExited { killed },
+        not_seen => ChildKillOutcome::ExitNotSeen { killed, not_seen },
+    }
+}
+
+/// What the beat writer of a worker does for its held occupants after each
+/// committed beat: it gives the children of its attempts and of its
+/// wake-ups the new seat lease, then rings the stop poll of the router, so
+/// a stop request whose notice was lost reaches its body within one beat
+/// interval (`T_beat`).
+pub struct HeldOccupantsAfterBeat {
+    held: HeldOccupants,
+    bell: BeatBell,
+}
+
+impl HeldOccupantsAfterBeat {
+    pub fn new(held: HeldOccupants, bell: BeatBell) -> Self {
+        Self { held, bell }
+    }
+}
+
+impl LeaseSink for HeldOccupantsAfterBeat {
     fn on_lease_updated(&self, lease: Option<Duration>) {
-        self.live.on_lease_updated(lease);
+        self.held.attempts.on_lease_updated(lease);
+        self.held.wake_ups.on_lease_updated(lease);
         self.bell.ring();
     }
 }

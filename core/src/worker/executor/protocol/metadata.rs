@@ -425,6 +425,19 @@ impl<'a> Fields<'a> {
         i16::try_from(raw).map_err(|_| self.out_of_bounds(key))
     }
 
+    /// A non-negative signed 16-bit integer (`>= 0`).
+    pub(super) fn non_negative_i16(&self, key: &str) -> Result<i16, MalformedFrame> {
+        i16::try_from(self.whole(key)?).map_err(|_| self.out_of_bounds(key))
+    }
+
+    /// An optional RFC 3339 time (`null` or a time).
+    pub(super) fn optional_time(&self, key: &str) -> Result<Option<DateTime<Utc>>, MalformedFrame> {
+        match self.value(key)? {
+            Value::Null => Ok(None),
+            _ => Ok(Some(self.time(key)?)),
+        }
+    }
+
     /// A non-negative signed 32-bit integer (`>= 0`).
     pub(super) fn non_negative_i32(&self, key: &str) -> Result<i32, MalformedFrame> {
         i32::try_from(self.whole(key)?).map_err(|_| self.out_of_bounds(key))

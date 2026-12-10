@@ -500,6 +500,7 @@ async fn boot_reply(
             | ChildFrame::LoopBlocked(_)
             | ChildFrame::HandlerStats(_)
             | ChildFrame::WakeUpEnded(_)
+            | ChildFrame::WakeUpEndNotWritten(_)
             | ChildFrame::WakeUpStuck(_),
         ) => {
             let lost = channel.discard_violating_child().await;

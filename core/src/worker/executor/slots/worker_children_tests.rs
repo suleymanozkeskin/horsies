@@ -73,6 +73,7 @@ fn start(profile: &WorkerProfile, command: ChildCommand, spawner: &Spawner) -> W
         &facts(),
         &spawner.handle(),
         &LiveDispatches::default(),
+        &crate::worker::cancel_router::LiveWakeUps::new(),
     )
 }
 
@@ -291,6 +292,7 @@ async fn the_free_capacity_counts_the_waiting_children_and_the_free_seats_of_eac
         &facts(),
         &spawner.handle(),
         &live,
+        &crate::worker::cancel_router::LiveWakeUps::new(),
     );
     let all_free = FreeCapacity {
         isolated: 1,

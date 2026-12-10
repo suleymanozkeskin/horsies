@@ -9,6 +9,11 @@
 //! ([`crate::worker::probation::classify_child_exit`]). An occupant whose
 //! run ended by its own facts (a body that returned, a lost claim) is not
 //! an occupant of the exit: its slot answers it with its own end.
+//!
+//! A wake-up on a seat of the child is an occupant too
+//! ([`WakeUpSlotOccupant`]): its pool answers it with its share of the same
+//! report ([`WakeUpExitShare`]), and the one settlement of the exit writes
+//! its end ([`WakeUpSettlement`]).
 
 #![deny(
     clippy::too_many_lines,
@@ -33,6 +38,7 @@ use crate::core::lifecycle::ExitFacts;
 use crate::worker::executor::protocol::FailureDetail;
 use crate::worker::executor::supervisor::{ChildLost, LossCause};
 use crate::worker::probation::ChildExitTrigger;
+use crate::workflow_engine::wake_up::{FreshConfirmationOutcome, WakeUpReleaseOutcome};
 
 /// One occupant of an exited child, as its slot saw it at the exit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,10 +53,43 @@ pub struct SlotOccupant {
     pub own_timeout_passed: bool,
 }
 
+/// One wake-up on a seat of an exited child, as its slot saw it at the
+/// exit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WakeUpSlotOccupant {
+    pub workflow_run_id: Uuid,
+    /// The wake-up was stuck: it did not stop within its cancel grace, or
+    /// it passed the worker's bound of its time limit with no report.
+    pub is_stuck: bool,
+    /// The wake-up's own time limit had passed at the exit.
+    pub own_time_limit_passed: bool,
+}
+
+/// What the settlement of a child exit wrote for one wake-up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WakeUpSettlement {
+    /// The release statement applied the verdict of the exit (the entry back
+    /// to waiting on its route, or the run quarantined at its crash limit),
+    /// or found nothing this claim held.
+    Released(WakeUpReleaseOutcome),
+    /// The wake-up died in a reused child (code 16): its entry stays
+    /// claimed by this worker under `new_claim_generation`, to run alone in
+    /// a fresh child.
+    KeptForFreshConfirmation { new_claim_generation: i64 },
+    /// The keep for the fresh confirmation found the run ended, the claim
+    /// lost or the run absent: no wake-up is owed.
+    NotKept(FreshConfirmationOutcome),
+    /// The write failed: the entry stays claimed by this worker, and the
+    /// reaper releases it once the worker is declared dead.
+    NotWritten,
+}
+
 /// What the settlement of one child exit wrote, for each occupant.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettledChildExit {
     pub ends: HashMap<Uuid, Settlement>,
+    /// The end written for each wake-up occupant, by workflow run.
+    pub wake_up_ends: HashMap<Uuid, WakeUpSettlement>,
 }
 
 /// The exit of a child, with the occupants that it ended and the trigger
@@ -63,6 +102,8 @@ pub struct ChildExitReport {
     pub occupants_done: u64,
     pub trigger: ChildExitTrigger,
     pub occupants: Vec<SlotOccupant>,
+    /// The wake-ups on the seats of the child at the exit.
+    pub wake_ups: Vec<WakeUpSlotOccupant>,
     /// What the worker saw of the loss of the child (its cause, its exit
     /// and a partial frame), stored as the error message of each
     /// occupant's end.
@@ -73,12 +114,13 @@ pub struct ChildExitReport {
 impl ChildExitReport {
     /// The report of an exit of a child of `execution_mode` that finished
     /// `occupants_done` occupants, ended by `trigger` and lost by `lost`,
-    /// with `occupants`.
+    /// with the attempts `occupants` and the wake-ups `wake_ups`.
     pub fn new(
         execution_mode: ExecutionMode,
         occupants_done: u64,
         trigger: ChildExitTrigger,
         occupants: Vec<SlotOccupant>,
+        wake_ups: Vec<WakeUpSlotOccupant>,
         lost: &ChildLost,
     ) -> Arc<ChildExitReport> {
         Arc::new(ChildExitReport {
@@ -86,9 +128,19 @@ impl ChildExitReport {
             occupants_done,
             trigger,
             occupants,
+            wake_ups,
             loss: FailureDetail::cut(&format!("{LOST_CHILD_REASON_PREFIX}{lost}")),
             settled: OnceCell::new(),
         })
+    }
+
+    /// The share of the wake-up of `workflow_run_id`, one of the wake-ups
+    /// of `exit`.
+    pub fn wake_up_share_of(exit: &Arc<ChildExitReport>, workflow_run_id: Uuid) -> WakeUpExitShare {
+        WakeUpExitShare {
+            exit: Arc::clone(exit),
+            workflow_run_id,
+        }
     }
 
     /// The share of `task_run_id`, one of the occupants of `exit`.
@@ -138,6 +190,34 @@ impl PartialEq for ChildExitShare {
 }
 
 impl Eq for ChildExitShare {}
+
+/// One wake-up's share of a child exit: the report and the wake-up.
+#[derive(Debug, Clone)]
+pub struct WakeUpExitShare {
+    exit: Arc<ChildExitReport>,
+    workflow_run_id: Uuid,
+}
+
+impl WakeUpExitShare {
+    /// The exit that ended the wake-up.
+    pub fn exit(&self) -> &Arc<ChildExitReport> {
+        &self.exit
+    }
+
+    /// The workflow run of the wake-up.
+    pub const fn workflow_run_id(&self) -> Uuid {
+        self.workflow_run_id
+    }
+}
+
+impl PartialEq for WakeUpExitShare {
+    /// Two shares are equal when they are of the same report and wake-up.
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.exit, &other.exit) && self.workflow_run_id == other.workflow_run_id
+    }
+}
+
+impl Eq for WakeUpExitShare {}
 
 /// The exit facts of a lost child whose exit was seen: a protocol
 /// violation is its own exit kind, with no value; every other loss is the
@@ -249,6 +329,7 @@ mod tests {
             3,
             trigger_of_loss(&killed),
             Vec::new(),
+            Vec::new(),
             &killed,
         );
         assert!(exit.loss.as_str().starts_with(LOST_CHILD_REASON_PREFIX));
@@ -260,6 +341,7 @@ mod tests {
                     (first, Settlement::NotHeld),
                     (second, Settlement::LeftToRecovery),
                 ]),
+                wake_up_ends: HashMap::new(),
             }
         };
         let one = exit.settle_once(settle).await.clone();

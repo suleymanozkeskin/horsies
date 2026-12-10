@@ -41,7 +41,7 @@ use crate::worker::draining_child::{
 };
 use crate::worker::end_write_span::{write_held_end, HeldEndWrite};
 use crate::worker::executor::slots::outcome::compute_retry_delay;
-use crate::worker::executor::slots::{ClaimedTask, STOPPED_AT_STOP_REQUEST_CODE};
+use crate::worker::executor::slots::{ClaimedTask, WakeUpSettlement, STOPPED_AT_STOP_REQUEST_CODE};
 use crate::worker::finalize_batch::{
     CloseReport, CoreEndBatchWriter, EndBatchWriteError, FinalizeBatcher,
     FINALIZE_BATCH_CLOSE_TIMEOUT,
@@ -97,6 +97,9 @@ pub struct WorkerCoordinatorConfig {
     pub held_ends: HeldEnds,
     pub owner_death_span: Duration,
     pub reaper_options: ReaperPassOptions,
+    /// The wake-ups that the children of the worker hold, the registry that
+    /// the beats renew the leases of.
+    pub live_wake_ups: LiveWakeUps,
 }
 
 /// Dispatchable wake-up returned by [`WorkerCoordinator::run_wake_up_claim_turn`]
@@ -125,20 +128,6 @@ pub struct WorkerWakeUpClaimTurn {
 pub struct UnifiedWorkerClaimTurn {
     pub wake_ups: WorkerWakeUpClaimTurn,
     pub attempts: WorkerClaimTurn,
-}
-
-/// Per-occupant outcome of settling a dead or killed wake-up child process.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum WakeUpExitOutcome {
-    Released(WakeUpReleaseOutcome),
-    KeptForFreshConfirmation(FreshConfirmationOutcome),
-}
-
-/// Outcome of settling a dead or killed child process holding wake-up occupants.
-#[derive(Debug, Clone)]
-pub struct WakeUpChildExitSettlement {
-    pub outcomes: Vec<(Uuid, WakeUpExitOutcome)>,
-    pub incident: Option<RecordedIncident>,
 }
 
 /// Dispatchable attempt returned by [`WorkerCoordinator::run_claim_turn`].
@@ -173,15 +162,25 @@ pub struct ExitedOccupant {
     pub task: ClaimedTask,
 }
 
+/// One wake-up of an exited child: its facts for the probation and the
+/// begun wake-up that the worker dispatched.
+#[derive(Debug, Clone)]
+pub struct ExitedWakeUp {
+    pub facts: WakeUpOccupantFacts,
+    pub wake_up: PreparedBegunWakeUp,
+}
+
 /// The exit of one child, as [`WorkerCoordinator::settle_child_exit`]
 /// takes it: the execution mode of the child, the occupants it finished
-/// before, the trigger of the exit, and every occupant that it ended.
+/// before, the trigger of the exit, and every occupant that it ended: the
+/// task attempts and the wake-ups.
 #[derive(Debug, Clone, Copy)]
 pub struct ChildExitInput<'a> {
     pub execution_mode: ExecutionMode,
     pub occupants_done: u64,
     pub trigger: ChildExitTrigger,
     pub occupants: &'a [ExitedOccupant],
+    pub wake_ups: &'a [ExitedWakeUp],
     /// What the worker saw of the loss of the child: the error message of
     /// each occupant's end.
     pub loss: &'a str,
@@ -198,11 +197,12 @@ pub enum IncidentRecord {
 }
 
 /// Outcome of settling a dead or killed child process via
-/// [`WorkerCoordinator::settle_child_exit`]: each occupant's end write, and
-/// the incident record.
+/// [`WorkerCoordinator::settle_child_exit`]: each attempt's end write, each
+/// wake-up's end, and the incident record.
 #[derive(Debug)]
 pub struct ChildExitSettlement {
     pub outcomes: Vec<(Uuid, HeldEndWrite)>,
+    pub wake_up_outcomes: Vec<(Uuid, WakeUpSettlement)>,
     pub incident: IncidentRecord,
 }
 
@@ -278,6 +278,10 @@ pub enum WorkerCoordinatorError {
 
 /// Cohesive 0.9.0 worker parent coordinator wiring claim -> parent batch begin
 /// -> probation & draining child FSM -> unified 64-item end batch -> recovery.
+mod wake_up_ends;
+
+pub use wake_up_ends::KeptWakeUpBegin;
+
 pub struct WorkerCoordinator {
     worker_id: i32,
     main_pool: Arc<CorePool>,
@@ -364,7 +368,7 @@ impl WorkerCoordinator {
             learned_skips: Mutex::new(LearnedSkips::new()),
             probation: Mutex::new(ProbationTracker::new()),
             wake_up_probation: Mutex::new(WakeUpProbationTracker::new()),
-            live_wake_ups: LiveWakeUps::new(),
+            live_wake_ups: config.live_wake_ups,
             draining_children: Mutex::new(HashMap::new()),
             death_tracker: Mutex::new(OwnerDeathTracker::new(config.owner_death_span)),
             reaper_options: config.reaper_options,
@@ -664,20 +668,45 @@ impl WorkerCoordinator {
         Ok(outcome)
     }
 
-    /// Settles the exit of a child that ended `exit.occupants`, once for all
-    /// of them: classifies the exit under solo-at-once probation and the
-    /// certain-culprit blame rules ([`classify_child_exit`]), records the
-    /// child process incident when 2 or more shared suspects died
+    /// Settles the exit of a child that ended `exit.occupants` and
+    /// `exit.wake_ups`, once for all of them: classifies the exit under
+    /// solo-at-once probation and the certain-culprit blame rules
+    /// ([`classify_child_exit`], [`classify_wake_up_child_exit`]), records
+    /// the child process incident when 2 or more shared suspects died
     /// unexplained (`horsies_child_process_incidents`), notes each verdict in
-    /// the probation tracker (the code-16 fresh confirmation, the solo
-    /// suspects), and writes each occupant's end through the held end path,
-    /// with the retry that its stored retry policy admits for its code.
+    /// the probation trackers (the code-16 fresh confirmation, the solo
+    /// suspects), and writes each end: an attempt's through the held end
+    /// path, with the retry that its stored retry policy admits for its
+    /// code; a wake-up's by the release statement, or the keep of its entry
+    /// for a fresh confirmation ([`WakeUpSettlement`]).
     ///
     /// Never fails: an incident record that could not be written is logged
     /// with its cause and reported ([`IncidentRecord::NotWritten`]); each
-    /// end write reports how its sends ended. A verdict for no occupant of
-    /// `exit` is a defect: it crashes loud.
+    /// end write reports how its sends ended.
+    ///
+    /// # Panics
+    ///
+    /// When a verdict names no occupant of `exit`, and when `exit` holds
+    /// both task attempts and wake-ups: only an isolated child runs
+    /// wake-ups in this build, one occupant at a time, so such an exit is a
+    /// defect of the slots.
     pub async fn settle_child_exit(&self, exit: &ChildExitInput<'_>) -> ChildExitSettlement {
+        match (exit.occupants.is_empty(), exit.wake_ups.is_empty()) {
+            (_, true) => self.settle_attempts_of_exit(exit).await,
+            (true, false) => self.settle_wake_ups_of_exit(exit).await,
+            (false, false) => panic!(
+                "an exit of a {:?} child holds {} task attempts and {} wake-ups: only isolated \
+                 children run wake-ups, one occupant at a time",
+                exit.execution_mode,
+                exit.occupants.len(),
+                exit.wake_ups.len()
+            ),
+        }
+    }
+
+    /// [`WorkerCoordinator::settle_child_exit`] for an exit whose occupants
+    /// are task attempts.
+    async fn settle_attempts_of_exit(&self, exit: &ChildExitInput<'_>) -> ChildExitSettlement {
         let facts: Vec<ChildOccupantFacts> = exit
             .occupants
             .iter()
@@ -719,7 +748,11 @@ impl WorkerCoordinator {
                 }
             }
         }
-        ChildExitSettlement { outcomes, incident }
+        ChildExitSettlement {
+            outcomes,
+            wake_up_outcomes: Vec::new(),
+            incident,
+        }
     }
 
     /// Records the incident `draft` of a child exit, when the exit owes one.
@@ -973,118 +1006,6 @@ impl WorkerCoordinator {
                 cut_at_stop: unified.attempts.cut_at_stop,
             },
         })
-    }
-
-    /// Classifies a dead or killed child process holding workflow wake-ups under
-    /// solo-at-once probation, persists `horsies_child_process_incidents` +
-    /// kind-9 feed event when `>= 2` shared suspects died unexpectedly, updates
-    /// [`WakeUpProbationTracker`], and settles each wake-up via
-    /// `horsies_keep_wake_up_for_fresh_confirmation` (code `16`) or
-    /// `record_wake_up_crash_or_quarantine`.
-    pub async fn settle_wake_up_child_exit(
-        &self,
-        execution_mode: ExecutionMode,
-        occupants_done: u64,
-        trigger: ChildExitTrigger,
-        occupants: &[WakeUpOccupantFacts],
-        wake_ups_by_id: &HashMap<Uuid, PreparedBegunWakeUp>,
-    ) -> Result<WakeUpChildExitSettlement, WorkerCoordinatorError> {
-        let classification =
-            classify_wake_up_child_exit(execution_mode, occupants_done, trigger, occupants);
-
-        let incident = match &classification.incident {
-            Some(draft) => Some(
-                record_child_process_incident(&self.main_pool, self.log, self.worker_id, draft)
-                    .await?,
-            ),
-            None => None,
-        };
-
-        {
-            let mut probation = self
-                .wake_up_probation
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            for verdict in &classification.verdicts {
-                probation.record_verdict(verdict);
-            }
-        }
-
-        let crash_limit = self
-            .wake_up_policy
-            .map_or(3, |p| p.wake_up_crash_limit.max(1));
-        let mut outcomes = Vec::with_capacity(classification.verdicts.len());
-
-        for verdict in classification.verdicts {
-            let Some(wu) = wake_ups_by_id.get(&verdict.workflow_run_id) else {
-                continue;
-            };
-            let exit = WakeUpExitFacts::new(verdict.exit_facts.kind, verdict.exit_facts.value)?;
-            if matches!(
-                verdict.routing,
-                WakeUpProbationRouting::KeepForFreshConfirmation { .. }
-            ) {
-                let kept = keep_wake_up_for_fresh_confirmation(
-                    &self.main_pool,
-                    self.log,
-                    &FreshConfirmationRequest {
-                        workflow_run_id: wu.workflow_run_id,
-                        retention_class_id: wu.retention_class_id,
-                        worker_id: self.worker_id,
-                        claim_generation: wu.claim_generation,
-                        exit,
-                        steps_recorded: 0,
-                    },
-                )
-                .await?;
-                outcomes.push((
-                    wu.workflow_run_id,
-                    WakeUpExitOutcome::KeptForFreshConfirmation(kept),
-                ));
-                continue;
-            }
-
-            let next_route_id = if verdict.routing.uses_isolated_route() {
-                self.wake_up_isolated_routes
-                    .get(&wu.workflow_version_id)
-                    .copied()
-            } else {
-                None
-            };
-            let failure = if verdict.blamed {
-                WakeUpFailureKind::BlamedCrash {
-                    ended_how: verdict.seat_end,
-                    exit: Some(exit),
-                    steps_recorded: 0,
-                    next_due_at: None,
-                    next_route_id,
-                }
-            } else {
-                WakeUpFailureKind::UnblamedSeatEnd {
-                    ended_how: verdict.seat_end,
-                    exit: Some(exit),
-                    steps_recorded: 0,
-                    next_due_at: None,
-                    next_route_id,
-                }
-            };
-            let settled = record_wake_up_crash_or_quarantine(
-                &self.main_pool,
-                self.log,
-                &WakeUpCrashRecordRequest {
-                    workflow_run_id: wu.workflow_run_id,
-                    retention_class_id: wu.retention_class_id,
-                    worker_id: self.worker_id,
-                    claim_generation: wu.claim_generation,
-                    crash_limit,
-                    failure,
-                },
-            )
-            .await?;
-            outcomes.push((wu.workflow_run_id, WakeUpExitOutcome::Released(settled)));
-        }
-
-        Ok(WakeUpChildExitSettlement { outcomes, incident })
     }
 
     /// Releases the begun wake-up `wake_up` that no child seat had: back to
@@ -1473,6 +1394,7 @@ mod tests {
                 held_ends: crate::worker::held_ends::test_held_ends(),
                 owner_death_span: Duration::from_secs(30),
                 reaper_options: ReaperPassOptions::default(),
+                live_wake_ups: LiveWakeUps::new(),
             },
         );
 
@@ -1687,6 +1609,7 @@ mod tests {
                     exit_facts: sigsegv,
                 },
                 occupants: &exited,
+                wake_ups: &[],
                 loss: "Worker child lost: child died: killed by signal 11",
             })
             .await;
@@ -1884,6 +1807,7 @@ mod tests {
                 held_ends: crate::worker::held_ends::test_held_ends(),
                 owner_death_span: Duration::from_secs(30),
                 reaper_options: ReaperPassOptions::default(),
+                live_wake_ups: LiveWakeUps::new(),
             },
         );
 
@@ -1947,20 +1871,33 @@ mod tests {
                 own_time_limit_passed: false,
             },
         ];
+        let exited: Vec<ExitedWakeUp> = occs
+            .into_iter()
+            .map(|facts| ExitedWakeUp {
+                wake_up: by_id[&facts.workflow_run_id].clone(),
+                facts,
+            })
+            .collect();
         let settled = coord
-            .settle_wake_up_child_exit(
-                ExecutionMode::SharedAsync,
-                5,
-                ChildExitTrigger::UnexpectedDeath {
+            .settle_child_exit(&ChildExitInput {
+                execution_mode: ExecutionMode::SharedAsync,
+                occupants_done: 5,
+                trigger: ChildExitTrigger::UnexpectedDeath {
                     exit_facts: sigsegv,
                 },
-                &occs,
-                &by_id,
-            )
-            .await
-            .unwrap();
-        assert!(settled.incident.is_some());
-        assert_eq!(settled.outcomes.len(), 2);
+                occupants: &[],
+                wake_ups: &exited,
+                loss: "Worker child lost: child died: killed by signal 11",
+            })
+            .await;
+        assert!(matches!(settled.incident, IncidentRecord::Recorded(_)));
+        assert_eq!(settled.wake_up_outcomes.len(), 2);
+        for (_, settlement) in &settled.wake_up_outcomes {
+            assert_eq!(
+                *settlement,
+                WakeUpSettlement::Released(WakeUpReleaseOutcome::Released)
+            );
+        }
 
         // Verify runs 1 & 2 moved onto ISOLATED wake-up route with wake_up_suspect_count = 1!
         for id in [run_ids[1], run_ids[2]] {
@@ -2039,6 +1976,7 @@ mod tests {
                 ),
                 owner_death_span: Duration::from_secs(30),
                 reaper_options: ReaperPassOptions::default(),
+                live_wake_ups: LiveWakeUps::new(),
             },
         )
     }

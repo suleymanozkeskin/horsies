@@ -24,6 +24,8 @@ use super::metadata::{
 };
 use super::values::{DispatchNumber, MemoryLimit, RefusalReason, TaskInputText};
 use super::PROTOCOL_VERSION;
+use crate::broker::registries::WorkflowForm;
+use crate::catalog::WorkflowRunState;
 use crate::core::codec::check_json_text;
 use crate::core::config::socket::{TcpKeepalivesConfig, TcpUserTimeoutConfig};
 use crate::core::config::{PostgresConfig, PostgresConfigError, SessionDatabase};
@@ -443,6 +445,31 @@ impl CancelRunCause {
     }
 }
 
+/// Why the worker stops a running wake-up (`cancel_wake_up`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WakeUpCancelCause {
+    /// The worker stops serving (its graceful stop or an operator's drain
+    /// request): the wake-up ends at once and its run is due again for any
+    /// worker.
+    WorkerStop,
+}
+
+impl WakeUpCancelCause {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::WorkerStop => "worker_stop",
+        }
+    }
+}
+
+/// The wire text of a workflow form. Pure.
+fn workflow_form_text(form: WorkflowForm) -> &'static str {
+    match form {
+        WorkflowForm::Graph => "graph",
+        WorkflowForm::DurableFunction => "durable_function",
+    }
+}
+
 /// How long a child may run the runs it holds without a newer confirmation
 /// of their claims by the parent. The parent sends it with each run frame
 /// and renews it after each covered beat pass (`run_lease`). The child
@@ -478,6 +505,21 @@ pub struct WakeUpFrame {
     pub retention_class_id: i16,
     pub workflow_version_id: i32,
     pub pending_version_id: Option<i32>,
+    /// The workflow whose code the child runs: the version that the wake-up
+    /// runs (the pending version of a move, else the run's version).
+    pub workflow_name: String,
+    pub workflow_version: i16,
+    /// The form of the workflow: the engine that the child runs.
+    pub form: WorkflowForm,
+    /// The facts that the begin of the wake-up read under the run's row lock.
+    pub run_state: WorkflowRunState,
+    pub wake_up_placement: i16,
+    pub wake_up_crash_count: i16,
+    pub wake_up_suspect_count: i16,
+    pub deadline: Option<DateTime<Utc>>,
+    pub end_window_ends_at: Option<DateTime<Utc>>,
+    /// The begin closed an older generation that had not recorded its end.
+    pub had_older_running_defect: bool,
     pub worker_id: i32,
     pub claim_generation: i64,
     pub began_at: DateTime<Utc>,
@@ -530,7 +572,7 @@ pub enum ParentFrame {
     CancelWakeUp {
         workflow_run_id: Uuid,
         claim_generation: i64,
-        cause: CancelRunCause,
+        cause: WakeUpCancelCause,
     },
     /// Stop the run `target` for `cause`: an operator cancelled its task, or
     /// its claim is lost. The child gives the cancel, with its cause, to the
@@ -631,6 +673,16 @@ enum ParentWire<'a> {
         retention_class_id: i16,
         workflow_version_id: i32,
         pending_version_id: Option<i32>,
+        workflow_name: &'a str,
+        workflow_version: i16,
+        form: &'static str,
+        run_state: &'static str,
+        wake_up_placement: i16,
+        wake_up_crash_count: i16,
+        wake_up_suspect_count: i16,
+        deadline: Option<String>,
+        end_window_ends_at: Option<String>,
+        had_older_running_defect: bool,
         worker_id: i32,
         claim_generation: i64,
         begun_at: String,
@@ -648,6 +700,16 @@ enum ParentWire<'a> {
         retention_class_id: i16,
         workflow_version_id: i32,
         pending_version_id: Option<i32>,
+        workflow_name: &'a str,
+        workflow_version: i16,
+        form: &'static str,
+        run_state: &'static str,
+        wake_up_placement: i16,
+        wake_up_crash_count: i16,
+        wake_up_suspect_count: i16,
+        deadline: Option<String>,
+        end_window_ends_at: Option<String>,
+        had_older_running_defect: bool,
         worker_id: i32,
         claim_generation: i64,
         begun_at: String,
@@ -1053,6 +1115,16 @@ pub fn encode_parent_frame(frame: &ParentFrame) -> Result<EncodedFrame<'_>, Fram
                 retention_class_id: wake_up.retention_class_id,
                 workflow_version_id: wake_up.workflow_version_id,
                 pending_version_id: wake_up.pending_version_id,
+                workflow_name: &wake_up.workflow_name,
+                workflow_version: wake_up.workflow_version,
+                form: workflow_form_text(wake_up.form),
+                run_state: wake_up.run_state.as_str(),
+                wake_up_placement: wake_up.wake_up_placement,
+                wake_up_crash_count: wake_up.wake_up_crash_count,
+                wake_up_suspect_count: wake_up.wake_up_suspect_count,
+                deadline: wake_up.deadline.as_ref().map(time_text),
+                end_window_ends_at: wake_up.end_window_ends_at.as_ref().map(time_text),
+                had_older_running_defect: wake_up.had_older_running_defect,
                 worker_id: wake_up.worker_id,
                 claim_generation: wake_up.claim_generation,
                 begun_at: time_text(&wake_up.began_at),
@@ -1077,6 +1149,16 @@ pub fn encode_parent_frame(frame: &ParentFrame) -> Result<EncodedFrame<'_>, Fram
                 retention_class_id: wake_up.retention_class_id,
                 workflow_version_id: wake_up.workflow_version_id,
                 pending_version_id: wake_up.pending_version_id,
+                workflow_name: &wake_up.workflow_name,
+                workflow_version: wake_up.workflow_version,
+                form: workflow_form_text(wake_up.form),
+                run_state: wake_up.run_state.as_str(),
+                wake_up_placement: wake_up.wake_up_placement,
+                wake_up_crash_count: wake_up.wake_up_crash_count,
+                wake_up_suspect_count: wake_up.wake_up_suspect_count,
+                deadline: wake_up.deadline.as_ref().map(time_text),
+                end_window_ends_at: wake_up.end_window_ends_at.as_ref().map(time_text),
+                had_older_running_defect: wake_up.had_older_running_defect,
                 worker_id: wake_up.worker_id,
                 claim_generation: wake_up.claim_generation,
                 begun_at: time_text(&wake_up.began_at),
@@ -1203,7 +1285,7 @@ pub fn decode_parent_frame(meta: &[u8], body: Vec<u8>) -> Result<ParentFrame, Pa
             Ok(ParentFrame::CancelWakeUp {
                 workflow_run_id: fields.task_id("workflow_run_id")?,
                 claim_generation: fields.positive_i64("claim_generation")?,
-                cause: decode_cancel_run_cause(&fields)?,
+                cause: decode_wake_up_cancel_cause(&fields)?,
             })
         }
         "cancel_run" => {
@@ -1275,6 +1357,26 @@ fn decode_run_lease(lease: &Fields<'_>) -> Result<RunLease, MalformedFrame> {
 }
 
 /// The `cause` of a `cancel_run` frame.
+fn decode_wake_up_cancel_cause(fields: &Fields<'_>) -> Result<WakeUpCancelCause, MalformedFrame> {
+    match fields.text("cause")? {
+        "worker_stop" => Ok(WakeUpCancelCause::WorkerStop),
+        _ => Err(fields.broken_rule("cause", "is not worker_stop")),
+    }
+}
+
+fn decode_run_state(fields: &Fields<'_>) -> Result<WorkflowRunState, MalformedFrame> {
+    WorkflowRunState::from_str_code(fields.text("run_state")?)
+        .ok_or_else(|| fields.broken_rule("run_state", "is not a workflow run state"))
+}
+
+fn decode_workflow_form(fields: &Fields<'_>) -> Result<WorkflowForm, MalformedFrame> {
+    match fields.text("form")? {
+        "graph" => Ok(WorkflowForm::Graph),
+        "durable_function" => Ok(WorkflowForm::DurableFunction),
+        _ => Err(fields.broken_rule("form", "is not one of graph, durable_function")),
+    }
+}
+
 fn decode_cancel_run_cause(fields: &Fields<'_>) -> Result<CancelRunCause, MalformedFrame> {
     match fields.text("cause")? {
         "operator" => Ok(CancelRunCause::Operator),
@@ -1696,6 +1798,16 @@ fn decode_wake_up(fields: &Fields<'_>, with_dispatch: bool) -> Result<WakeUpFram
             "retention_class_id",
             "workflow_version_id",
             "pending_version_id",
+            "workflow_name",
+            "workflow_version",
+            "form",
+            "run_state",
+            "wake_up_placement",
+            "wake_up_crash_count",
+            "wake_up_suspect_count",
+            "deadline",
+            "end_window_ends_at",
+            "had_older_running_defect",
             "worker_id",
             "claim_generation",
             "begun_at",
@@ -1714,6 +1826,16 @@ fn decode_wake_up(fields: &Fields<'_>, with_dispatch: bool) -> Result<WakeUpFram
             "retention_class_id",
             "workflow_version_id",
             "pending_version_id",
+            "workflow_name",
+            "workflow_version",
+            "form",
+            "run_state",
+            "wake_up_placement",
+            "wake_up_crash_count",
+            "wake_up_suspect_count",
+            "deadline",
+            "end_window_ends_at",
+            "had_older_running_defect",
             "worker_id",
             "claim_generation",
             "begun_at",
@@ -1747,6 +1869,16 @@ fn decode_wake_up(fields: &Fields<'_>, with_dispatch: bool) -> Result<WakeUpFram
         retention_class_id: fields.positive_i16("retention_class_id")?,
         workflow_version_id: fields.positive_i32("workflow_version_id")?,
         pending_version_id: fields.optional_positive_i32("pending_version_id")?,
+        workflow_name: fields.owned_text("workflow_name")?,
+        workflow_version: fields.positive_i16("workflow_version")?,
+        form: decode_workflow_form(fields)?,
+        run_state: decode_run_state(fields)?,
+        wake_up_placement: fields.positive_i16("wake_up_placement")?,
+        wake_up_crash_count: fields.non_negative_i16("wake_up_crash_count")?,
+        wake_up_suspect_count: fields.non_negative_i16("wake_up_suspect_count")?,
+        deadline: fields.optional_time("deadline")?,
+        end_window_ends_at: fields.optional_time("end_window_ends_at")?,
+        had_older_running_defect: fields.flag("had_older_running_defect")?,
         worker_id: fields.positive_i32("worker_id")?,
         claim_generation: fields.positive_i64("claim_generation")?,
         began_at: fields.time("begun_at")?,

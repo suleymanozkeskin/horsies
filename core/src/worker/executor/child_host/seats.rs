@@ -114,6 +114,7 @@ use super::run_work::{
     in_end_path, left_report, millis_since, stuck_report, Alive, CancelCause, Fire, PollsNow,
     RoundsEnd, RunCancelSignal, RunPolls, RunScope, SignalState, WorkWait, ISOLATED_LEFTOVER_GRACE,
 };
+use super::wake_up_seat::{serve_isolated_wake_up, WakeUpServed};
 use crate::core::task::error::{OperationalCode, TaskError};
 use crate::core::task::fn_trait::{AsyncTaskFn, RawTaskResult, RegisteredTask, TaskModule};
 use crate::events::AttemptStart;
@@ -255,6 +256,14 @@ pub(super) async fn serve_isolated(
                     }
                 }
             }
+            Some(ParentFrame::RunWakeUp { wake_up, .. }) => {
+                match serve_isolated_wake_up(&context, wake_up, frames).await {
+                    WakeUpServed::ReadOn => {}
+                    WakeUpServed::Held(frame) => held = Some(*frame),
+                    WakeUpServed::ParentGone => return TaskServeEnd::ParentGone,
+                    WakeUpServed::NoDatabase => return TaskServeEnd::BadParentFrame,
+                }
+            }
             Some(ParentFrame::CancelRun {
                 target: CancelTarget::Isolated { task_id },
                 ..
@@ -266,17 +275,30 @@ pub(super) async fn serve_isolated(
                 );
             }
             Some(
+                ParentFrame::WakeUpLingerWake {
+                    workflow_run_id, ..
+                }
+                | ParentFrame::SuspendLingerNow {
+                    workflow_run_id, ..
+                }
+                | ParentFrame::CancelWakeUp {
+                    workflow_run_id, ..
+                },
+            ) => {
+                tracing::debug!(
+                    workflow_run_id = %workflow_run_id,
+                    "a wake-up control frame came with no wake-up in flight; the wake-up ended \
+                     first, and the frame is ignored",
+                );
+            }
+            Some(
                 ParentFrame::CancelRun {
                     target: CancelTarget::Shared(_),
                     ..
                 }
                 | ParentFrame::Init(_)
                 | ParentFrame::SharedRun { .. }
-                | ParentFrame::RunWakeUp { .. }
                 | ParentFrame::SharedRunWakeUp { .. }
-                | ParentFrame::WakeUpLingerWake { .. }
-                | ParentFrame::SuspendLingerNow { .. }
-                | ParentFrame::CancelWakeUp { .. }
                 | ParentFrame::RunLease(_)
                 | ParentFrame::Events(_),
             ) => return TaskServeEnd::BadParentFrame,

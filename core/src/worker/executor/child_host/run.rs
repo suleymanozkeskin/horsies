@@ -47,6 +47,9 @@ pub(super) struct HostContext {
     pub(super) writer: FrameWriter,
     /// The runs that the child holds now, which the run lease watch reads.
     pub(super) held_runs: HeldRuns,
+    /// The database of the child's wake-ups, or none for a child that runs
+    /// task attempts only.
+    pub(super) wake_ups: super::wake_up_seat::WakeUpDatabase,
 }
 
 /// The facts of one already-begun run, from its Protocol v11 run frame.

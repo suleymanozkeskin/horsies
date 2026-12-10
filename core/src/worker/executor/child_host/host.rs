@@ -29,6 +29,8 @@ use super::run_lease::{start_lease_watch, HeldRuns, LeaseEndLog, RunLeaseClock};
 use super::seats::{
     serve_isolated, serve_shared_async, serve_shared_thread, PollWatch, TaskServeEnd,
 };
+use super::wake_up_seat::{open_wake_up_database, WakeUpDatabase};
+use super::workflows::ChildWorkflows;
 use crate::broker::client_family::ClientFamily;
 use crate::core::config::{PostgresConfig, SessionDatabase};
 use crate::core::TaskRegistry;
@@ -62,7 +64,7 @@ const CHILD_MAX_BLOCKING_THREADS: NonZeroUsize = match NonZeroUsize::new(512) {
 };
 /// The checkout wait of the child's pool, in seconds (Python
 /// `CHILD_POOL_CONNECTION_WAIT_S`).
-pub(super) const CHILD_POOL_CHECKOUT_WAIT_SECONDS: u32 = 30;
+pub(crate) const CHILD_POOL_CHECKOUT_WAIT_SECONDS: u32 = 30;
 /// The age at which the child's pool replaces a connection (Python
 /// `CHILD_POOL_MAX_LIFETIME_S`).
 pub(super) const CHILD_POOL_MAX_AGE: PoolRecycle = PoolRecycle::after_seconds(300);
@@ -108,6 +110,10 @@ pub struct ChildApp {
     /// of its core ([`HostCoreWatch`]). A Rust binary gives
     /// [`HostCoreWatch::NoHostCore`]. A handler child does not read it.
     pub host_core: HostCoreWatch,
+    /// The workflow code that the wake-ups of a task child run, and the
+    /// app's value codec ([`ChildWorkflows`]). A handler child does not read
+    /// it.
+    pub workflows: ChildWorkflows,
 }
 
 /// What a child does with the log level of its init frame (the worker's
@@ -582,15 +588,26 @@ pub(super) fn kept_open_of(pool: ChildPool) -> KeptOpen {
     }
 }
 
-/// Validate the child's optional database settings without opening any
-/// connections on the plain task path.
-fn validate_optional_database(init: &InitFrame, kind: TaskChild) -> Result<(), String> {
+/// The database of the child's wake-ups: none on the plain task path (the
+/// init frame gives no database), else the pool of the child's kind on the
+/// database of the init frame, built inside `runtime` (a pool that keeps
+/// connections open starts its open there).
+///
+/// Errors: the text of the refused settings; no connection is open then.
+fn wake_up_database_of(
+    runtime: &tokio::runtime::Runtime,
+    init: &InitFrame,
+    kind: TaskChild,
+) -> Result<WakeUpDatabase, String> {
     let Some(database) = &init.database else {
-        return Ok(());
+        return Ok(WakeUpDatabase::NoDatabase);
     };
     let pool = task_pool_of(kind);
     let config = child_broker_config(database.database_url.as_str(), &database.connection, pool);
-    config.validate().map_err(|error| error.to_string())
+    config.validate().map_err(|error| error.to_string())?;
+    let _entered = runtime.enter();
+    open_wake_up_database(&config, kept_open_of(pool), pool.check)
+        .map_err(|error| error.to_string())
 }
 
 /// What the serve loop of a child kind needs beyond the shared context.
@@ -842,14 +859,17 @@ fn boot_and_serve_tasks(
             return boot_failed(socket, cause, "RuntimeStartFailed", &detail);
         }
     };
-    if let Err(detail) = validate_optional_database(init, kind) {
-        return boot_failed(
-            socket,
-            ReportedBootCause::ChildPoolSetupFailed,
-            "DatabaseError",
-            &detail,
-        );
-    }
+    let wake_ups = match wake_up_database_of(runtime, init, kind) {
+        Ok(database) => database,
+        Err(detail) => {
+            return boot_failed(
+                socket,
+                ReportedBootCause::ChildPoolSetupFailed,
+                "DatabaseError",
+                &detail,
+            );
+        }
+    };
     let start_hook = std::mem::replace(&mut app.start_hook, ChildStartHook::NoHook);
     if let Err(exit) = run_task_start_hook(runtime, start_hook, init.start_hook, kind) {
         return exit;
@@ -874,6 +894,7 @@ fn boot_and_serve_tasks(
         app: Arc::new(app),
         writer,
         held_runs,
+        wake_ups,
     };
     let end = runtime.block_on(async move {
         match serving {

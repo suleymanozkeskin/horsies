@@ -58,9 +58,11 @@ pub(crate) async fn run_isolated_in_process_scoped(
             event_loop: super::EventLoopWatch::RuntimeOnly,
             exit: ProcessExit::Standard,
             host_core: HostCoreWatch::NoHostCore,
+            workflows: super::ChildWorkflows::none(),
         }),
         writer,
         held_runs: super::run_lease::HeldRuns::default(),
+        wake_ups: super::wake_up_seat::WakeUpDatabase::NoDatabase,
     };
     let scope = RunScope::new(run.task_attempt());
     let after = run_isolated(&context, run, &scope).await;

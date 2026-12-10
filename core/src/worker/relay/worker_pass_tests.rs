@@ -240,6 +240,7 @@ fn worker_config(h: &GraphTestHarness) -> WorkerCoordinatorConfig {
         held_ends: crate::worker::held_ends::test_held_ends(),
         owner_death_span: Duration::from_secs(30),
         reaper_options: ReaperPassOptions::default(),
+        live_wake_ups: crate::worker::cancel_router::LiveWakeUps::new(),
     }
 }
 

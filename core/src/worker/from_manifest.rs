@@ -67,13 +67,17 @@ mod serve;
 mod serve_tests;
 mod services;
 #[cfg(test)]
+mod test_child;
+#[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod wake_up_tests;
 mod wake_ups;
 mod workflows;
 
 pub use notices::HeldCommandRelayEnd;
 pub use services::{AppOutboxRelaysEnd, StartRelaysRefused};
-pub use wake_ups::WakeUpsAtStop;
+pub use wake_ups::UnhostedWakeUps;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -303,8 +307,9 @@ pub enum StoppedDuringBoot {
 /// What the stop of a serving worker did.
 #[derive(Debug)]
 pub struct WorkerStopped {
-    /// The begun wake-ups that no seat took, released at the stop.
-    pub wake_ups: WakeUpsAtStop,
+    /// The begun wake-ups that no child took (the stop or the failure of
+    /// the pools), released unhosted.
+    pub wake_ups: UnhostedWakeUps,
     /// How the relays of the separate app databases ended.
     pub app_outbox_relays: AppOutboxRelaysEnd,
     /// How the relay of the held commands at the relay notices ended.

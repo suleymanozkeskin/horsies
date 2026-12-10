@@ -3,10 +3,8 @@
 //! fires a due schedule and its run ends; a send held in a separate app
 //! database is relayed by the worker whose relay listens, and by one whose
 //! relay polls; a cancel of a running task reaches its child and the run
-//! ends cancelled; a workflow start is claimed and begun, and its wake-up
-//! waits for a seat of its budget until the stop releases it. Each graceful
-//! stop leaves no child process and no connection of the worker on any
-//! database.
+//! ends cancelled. Each graceful stop leaves no child process and no
+//! connection of the worker on any database.
 
 #![deny(
     clippy::too_many_lines,
@@ -34,7 +32,6 @@ use super::tests::{
     send_when_open, start_of, task_class, until, worker_document_on, BOOT_WAIT, END_WAIT, POLL,
     STOP_WAIT, TASK_NAME,
 };
-use super::wake_ups::WakeUpsAtStop;
 use super::*;
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::outbox::{
@@ -87,8 +84,6 @@ const APP_DATABASE: &str = "orders";
 const RELAY_POLL_EVERY_MS: u64 = 100;
 /// The schedule of the scheduler test.
 const SCHEDULE: &str = "app.schedules.every_second";
-/// The workflow of the wake-up test.
-const WORKFLOW: &str = "app.flows.graph";
 
 /// A worker run of a test: the task of `run_worker`, its stop, its self
 /// stop flag, and the pid file of its child.
@@ -451,164 +446,6 @@ async fn a_cancel_of_a_running_task_reaches_its_child_and_the_run_ends_cancelled
     database.drop().await;
 }
 
-/// The definitions of [`definitions`] with one graph workflow whose version
-/// 1 wakes up on the default queue in the isolated mode, and its class.
-fn definitions_with_a_workflow() -> AppDefinitions {
-    let mut definitions = definitions();
-    definitions.retention_classes = vec![
-        task_class(),
-        RetentionClassDeclaration {
-            family: RetentionFamily::Workflow,
-            kind: RetentionKind::Period { days: 14 },
-        },
-    ];
-    definitions.workflows = vec![crate::broker::registries::WorkflowDeclaration {
-        name: WORKFLOW.to_owned(),
-        form: WorkflowForm::Graph,
-        signals: Vec::new(),
-        published_value_names: Vec::new(),
-    }];
-    definitions.workflow_versions = vec![crate::broker::registries::WorkflowVersionDeclaration {
-        workflow_name: WORKFLOW.to_owned(),
-        version: 1,
-        wake_up_queue: "default".to_owned(),
-        wake_up_priority: 50,
-        execution_mode: ExecutionMode::Isolated,
-        run_limit: None,
-        run_deadline: WorkflowRunDeadline::NoDeadline,
-        run_hooks: Vec::new(),
-        step_definitions: Vec::new(),
-        observed_definitions: Vec::new(),
-        sent_definitions: Vec::new(),
-        signals: Vec::new(),
-    }];
-    definitions
-}
-
-/// Starts one run of [`WORKFLOW`] once the partitions of its class are
-/// open.
-async fn start_when_open(pool: &CorePool, class: i16) -> Uuid {
-    let item = WorkflowStartItem::new(WORKFLOW, Some(1), class, b"{}".to_vec());
-    let prepared = prepare_workflow_start(&item, &Default::default()).expect("prepare");
-    let started = tokio::time::timeout(BOOT_WAIT, async {
-        loop {
-            match start_workflow(pool, StatementLog::Off, None, &prepared, StartMode::Fresh).await {
-                Err(StartWorkflowError::IdRangeNotOpen { .. }) => tokio::time::sleep(POLL).await,
-                other => break other.expect("the start writes"),
-            }
-        }
-    })
-    .await
-    .expect("the partitions open within the boot wait");
-    match started.item {
-        StartWorkflowItemOutcome::Started {
-            workflow_run_id, ..
-        } => workflow_run_id,
-        other => panic!("expected Started, got {other:?}"),
-    }
-}
-
-/// The wake-up state, wake-up worker and entry state of `run`.
-async fn wake_up_row(database: &TestDatabase, run: Uuid) -> (i16, Option<i32>, i16) {
-    let row = database
-        .client()
-        .query_one(
-            "SELECT r.wake_up_state, r.wake_up_worker_id, q.state \
-             FROM horsies_workflow_runs r \
-             JOIN horsies_wake_up_queue q ON q.workflow_run_id = r.id \
-             WHERE r.id = $1",
-            &[&run],
-        )
-        .await
-        .expect("read the wake-up");
-    (row.get(0), row.get(1), row.get(2))
-}
-
-/// The id of the registered workflow retention class.
-async fn workflow_class(database: &TestDatabase) -> i16 {
-    database
-        .client()
-        .query_one(
-            "SELECT retention_class_id FROM horsies_retention_classes WHERE family = $1",
-            &[&RetentionFamily::Workflow.as_i16()],
-        )
-        .await
-        .expect("the worker registered the workflow class")
-        .get(0)
-}
-
-/// A workflow start is claimed and begun by a worker built from a manifest
-/// that registers its version: the begun wake-up is handed to the seats of
-/// the isolated budget (where the dispatch of wake-ups to child seats takes
-/// it), its run records the begin by this worker, and the graceful stop
-/// releases it unhosted, back to waiting.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_workflow_start_is_claimed_and_begun_and_waits_at_the_seats_of_its_budget() {
-    let database = TestDatabase::create_empty().await;
-    let dir = TestDir::new();
-    let pid_file = dir.file("child.pid");
-    let command = idle_child_recording_pid(Path::new(&pid_file));
-    let self_stopped = Arc::new(AtomicBool::new(false));
-    let start = WorkerStart {
-        definitions: definitions_with_a_workflow(),
-        ..start_of(
-            parsed(&worker_document_on(database.url(), &command)),
-            &self_stopped,
-        )
-    };
-    let stop = CancellationToken::new();
-    let booted = match boot_worker(start, &StartRetrySchedule::WORKER_START, &stop).await {
-        Ok(Booted::Serving(booted)) => booted,
-        Ok(Booted::StoppedDuringBoot(stopped)) => panic!("stopped during the boot: {stopped:?}"),
-        Err(refused) => panic!("the worker starts: {refused}"),
-    };
-    let seats = Arc::clone(&booted.serving.wake_ups);
-    let serve_stop = stop.clone();
-    let served = tokio::spawn(async move { serve_until_stopped(*booted, &serve_stop).await });
-
-    let pool = session_core_pool_for_test_url(database.url(), 2);
-    let run = start_when_open(&pool, workflow_class(&database).await).await;
-    pool.close();
-    until("the wake-up waits for a seat", END_WAIT, || {
-        let waiting = seats.waiting().len();
-        async move { waiting == 1 }
-    })
-    .await;
-    let hand_off = seats.waiting().remove(0);
-    assert_eq!(hand_off.wake_up.workflow_run_id, run);
-    assert_eq!(hand_off.wake_up.form, WorkflowForm::Graph);
-    assert_eq!(hand_off.budget, ExecutionClass::Isolated);
-    assert_eq!(hand_off.child, ChildOfRun::AnyChild);
-    assert_eq!(
-        wake_up_row(&database, run).await,
-        (2, Some(hand_off.wake_up.worker_id), 2),
-        "the run records the begin by this worker; its entry is claimed"
-    );
-
-    stop.cancel();
-    let stopped = tokio::time::timeout(STOP_WAIT, served)
-        .await
-        .expect("the worker stops within its bound")
-        .expect("the serve task ends");
-    assert_eq!(
-        stopped.wake_ups,
-        WakeUpsAtStop {
-            release_applied: 1,
-            not_held: 0,
-            left_to_the_reaper: 0,
-        }
-    );
-    assert_stopped_clean(&stopped);
-    let (_state, _worker, entry_state) = wake_up_row(&database, run).await;
-    assert_eq!(entry_state, 1, "the released entry waits again");
-    assert!(
-        !self_stopped.load(Ordering::Acquire),
-        "no liveness self-stop"
-    );
-    assert_nothing_left(Path::new(&pid_file), &[&database]).await;
-    database.drop().await;
-}
-
 /// A worker of a manifest that does not run the scheduler is built with no
 /// scheduler; one that runs it takes its check interval. Pure.
 #[test]
@@ -627,29 +464,4 @@ fn the_scheduler_of_the_manifest_is_planned_with_its_check_interval() {
         panic!("the manifest runs the scheduler");
     };
     assert_eq!(config.check_interval_seconds, 7);
-}
-
-/// A worker whose definitions declare a workflow version needs the wake-up
-/// crash limit of the recovery settings: with none, the start is refused
-/// before any I/O. Pure.
-#[test]
-fn a_worker_of_workflows_without_a_wake_up_crash_limit_is_refused() {
-    let command = ChildCommand {
-        program: "/bin/true".into(),
-        args: Vec::new(),
-    };
-    let url = "postgresql://horsies@127.0.0.1:1/horsies";
-    let mut document = worker_document_on(url, &command);
-    document["recovery"]["wake_up_crash_limit"] = json!({"kind": "NOT_SET"});
-    let refused = super::boot::plan_of(&parsed(&document), &definitions_with_a_workflow())
-        .err()
-        .expect("the plan is refused");
-    assert!(
-        matches!(
-            refused,
-            WorkerStartRefused::WakeUpPolicy(WakeUpPolicyRefused::CrashLimitNotSet { versions: 1 })
-        ),
-        "{refused}"
-    );
-    assert!(super::boot::plan_of(&parsed(&document), &definitions()).is_ok());
 }

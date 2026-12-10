@@ -578,6 +578,21 @@ pub struct WakeUpEndedFrame {
     pub child: ChildAfterFrame,
 }
 
+/// A workflow wake-up turn ended, and the child could not commit its last
+/// transaction: the worker runs the release statement of `ended_how` (the
+/// end that the child owed) for it. The body was dropped before the commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WakeUpEndNotWrittenFrame {
+    pub dispatch: Option<DispatchNumber>,
+    pub workflow_run_id: Uuid,
+    pub claim_generation: i64,
+    /// Database `SeatEndCode` value of the end that the child owed.
+    pub ended_how: i16,
+    pub steps_recorded: i32,
+    /// Why the commit failed: what failed, and the database's answer.
+    pub detail: FailureDetail,
+}
+
 /// A workflow wake-up turn did not stop within cancel grace after time limit or cancel.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WakeUpStuckFrame {
@@ -621,6 +636,9 @@ pub enum ChildFrame {
     HandlerStats(HandlerStatsFrame),
     /// A workflow wake-up turn ended on a child seat.
     WakeUpEnded(WakeUpEndedFrame),
+    /// A workflow wake-up turn ended and its last transaction was not
+    /// committed: the worker writes it.
+    WakeUpEndNotWritten(WakeUpEndNotWrittenFrame),
     /// A workflow wake-up turn remained stuck after cancel grace.
     WakeUpStuck(WakeUpStuckFrame),
 }
@@ -763,6 +781,14 @@ enum ChildWire<'a> {
         body_dropped_before_commit: bool,
         rss_mb: Option<f64>,
         child: &'static str,
+    },
+    WakeUpEndNotWritten {
+        dispatch: Option<u64>,
+        workflow_run_id: Uuid,
+        claim_generation: i64,
+        ended_how: i16,
+        steps_recorded: i32,
+        detail: &'a str,
     },
     WakeUpStuck {
         dispatch: Option<u64>,
@@ -1147,6 +1173,17 @@ pub fn encode_child_frame(frame: &ChildFrame) -> Result<EncodedFrame<'_>, FrameE
             },
             NO_BODY,
         ),
+        ChildFrame::WakeUpEndNotWritten(not_written) => pack(
+            &ChildWire::WakeUpEndNotWritten {
+                dispatch: not_written.dispatch.map(DispatchNumber::get),
+                workflow_run_id: not_written.workflow_run_id,
+                claim_generation: not_written.claim_generation,
+                ended_how: not_written.ended_how,
+                steps_recorded: not_written.steps_recorded,
+                detail: not_written.detail.as_str(),
+            },
+            NO_BODY,
+        ),
         ChildFrame::WakeUpStuck(stuck) => pack(
             &ChildWire::WakeUpStuck {
                 dispatch: stuck.dispatch.map(DispatchNumber::get),
@@ -1199,6 +1236,9 @@ pub fn decode_child_frame(meta: &[u8], body: Vec<u8>) -> Result<ChildFrame, Chil
         "loop_blocked" => ChildFrame::LoopBlocked(decode_loop_blocked(&fields, &body)?),
         "handler_stats" => ChildFrame::HandlerStats(decode_handler_stats(&fields, &body)?),
         "wake_up_ended" => ChildFrame::WakeUpEnded(decode_wake_up_ended(&fields, &body)?),
+        "wake_up_end_not_written" => {
+            ChildFrame::WakeUpEndNotWritten(decode_wake_up_end_not_written(&fields, &body)?)
+        }
         "wake_up_stuck" => ChildFrame::WakeUpStuck(decode_wake_up_stuck(&fields, &body)?),
         other => return Err(fields.unknown_kind(other).into()),
     };
@@ -1736,6 +1776,36 @@ fn decode_wake_up_ended(
         body_dropped_before_commit: fields.flag("body_dropped_before_commit")?,
         rss: fields.rss("rss_mb")?,
         child: decode_child_after(fields)?,
+    })
+}
+
+fn decode_wake_up_end_not_written(
+    fields: &Fields<'_>,
+    body: &[u8],
+) -> Result<WakeUpEndNotWrittenFrame, MalformedFrame> {
+    fields.only(&[
+        "kind",
+        "dispatch",
+        "workflow_run_id",
+        "claim_generation",
+        "ended_how",
+        "steps_recorded",
+        "detail",
+    ])?;
+    no_body("wake_up_end_not_written", body)?;
+    let ended_how = fields.positive_i16("ended_how")?;
+    let valid_code = crate::catalog::SeatEndCode::from_db_code(ended_how)
+        .is_some_and(crate::catalog::SeatEndCode::is_wake_up_code);
+    if !valid_code {
+        return Err(fields.out_of_bounds("ended_how"));
+    }
+    Ok(WakeUpEndNotWrittenFrame {
+        dispatch: fields.optional_dispatch("dispatch")?,
+        workflow_run_id: fields.task_id("workflow_run_id")?,
+        claim_generation: fields.positive_i64("claim_generation")?,
+        ended_how,
+        steps_recorded: fields.non_negative_i32("steps_recorded")?,
+        detail: fields.bounded_text("detail")?,
     })
 }
 
