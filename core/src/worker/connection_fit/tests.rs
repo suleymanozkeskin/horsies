@@ -39,14 +39,22 @@ fn shared_async(
             ..SharedPool::default()
         },
         database_step_connections: bounded(database_step_connections),
-        ..SharedAsyncChildren::new(bounded(children), bounded(seats))
+        ..SharedAsyncChildren::new(
+            bounded(children),
+            bounded(seats),
+            std::num::NonZeroU64::new(15_000).expect("15 s"),
+        )
     })
 }
 
 fn shared_thread(children: u32, seats: u32, database_step_connections: u32) -> SharedThreadSetting {
     SharedThreadSetting::SharedThreadChildren(SharedThreadChildren {
         database_step_connections: bounded(database_step_connections),
-        ..SharedThreadChildren::new(bounded(children), bounded(seats))
+        ..SharedThreadChildren::new(
+            bounded(children),
+            bounded(seats),
+            std::num::NonZeroU64::new(15_000).expect("15 s"),
+        )
     })
 }
 

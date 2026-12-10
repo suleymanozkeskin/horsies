@@ -2094,7 +2094,7 @@ EXTRA
 
         let config = with_profiles(
             r#"{"default": {"isolated": {"kind": "isolated_children", "count": 4}},
-                "io": {"shared_async": {"kind": "shared_async_children", "count": 1, "seats": 4}}}"#,
+                "io": {"shared_async": {"kind": "shared_async_children", "max_drain_time_ms": 15000, "count": 1, "seats": 4}}}"#,
         );
         assert!(config.validate().is_empty());
         let names: Vec<&str> = config.worker_profiles.keys().map(String::as_str).collect();
@@ -2170,7 +2170,7 @@ EXTRA
     fn a_profile_value_outside_its_bound_in_the_json_text_is_refused_with_its_path() {
         let config = with_profiles(
             r#"{"web": {"isolated": {"kind": "isolated_children", "count": 0},
-                "shared_async": {"kind": "shared_async_children", "count": 1, "seats": 1001}}}"#,
+                "shared_async": {"kind": "shared_async_children", "max_drain_time_ms": 15000, "count": 1, "seats": 1001}}}"#,
         );
 
         let errors = config.validate();
@@ -2349,7 +2349,7 @@ EXTRA
     #[test]
     fn shared_database_step_connections_validated_against_database_pool_size() {
         let mut config = with_profiles(
-            r#"{"io": {"shared_async": {"kind": "shared_async_children", "count": 1, "seats": 4,
+            r#"{"io": {"shared_async": {"kind": "shared_async_children", "max_drain_time_ms": 15000, "count": 1, "seats": 4,
                 "database_step_connections": 5}}}"#,
         );
         config.database.pool_size = 5;

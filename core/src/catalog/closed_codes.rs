@@ -344,6 +344,48 @@ impl CancelCause {
 impl_str_code_boilerplate!(CancelCause, "CancelCause");
 
 // ---------------------------------------------------------------------------
+// Engine-written error codes
+// ---------------------------------------------------------------------------
+
+/// The error code of the end of an attempt that a stop request reached,
+/// for every stopper but a run (a run's stop writes
+/// [`CancelCause::CancelledByRun`]): the end statement writes it in place of
+/// the code that the worker sends.
+pub const TASK_CANCELLED_CODE: &str = "TASK_CANCELLED";
+
+/// The most codes of [`engine_written_error_codes`]: every member of the
+/// catalogs that it joins, before the repeats are dropped.
+const ENGINE_WRITTEN_CODES_BOUND: usize = BuiltInCode::ALL.len()
+    + CancelCause::ALL.len()
+    + DeadlineCause::ALL.len()
+    + WorkflowFailureCause::ALL.len()
+    + 1;
+
+/// Every error code that the engine itself writes in `horsies_error_codes`
+/// references: the built-in codes of attempts, steps and losses
+/// ([`BuiltInCode`]), the cancel causes ([`CancelCause`]), the deadline
+/// causes ([`DeadlineCause`]), the workflow failure causes
+/// ([`WorkflowFailureCause`]) and [`TASK_CANCELLED_CODE`]. Each code once,
+/// in that order. A worker registration declares them all, so no app
+/// declares a code that only the engine writes. Pure.
+pub fn engine_written_error_codes() -> Vec<&'static str> {
+    let every = BuiltInCode::ALL
+        .iter()
+        .map(|code| code.as_str())
+        .chain(CancelCause::ALL.iter().map(|cause| cause.as_str()))
+        .chain(DeadlineCause::ALL.iter().map(|cause| cause.as_str()))
+        .chain(WorkflowFailureCause::ALL.iter().map(|cause| cause.as_str()))
+        .chain(std::iter::once(TASK_CANCELLED_CODE));
+    let mut codes: Vec<&'static str> = Vec::with_capacity(ENGINE_WRITTEN_CODES_BOUND);
+    for code in every {
+        if !codes.contains(&code) {
+            codes.push(code);
+        }
+    }
+    codes
+}
+
+// ---------------------------------------------------------------------------
 // 4. DeadlineCause (6 variants)
 // ---------------------------------------------------------------------------
 
@@ -2954,5 +2996,29 @@ mod tests {
         assert!(WorkflowRunStateCode::Ended
             .allowed_commands(true)
             .is_empty());
+    }
+
+    #[test]
+    fn the_engine_written_codes_name_each_code_of_the_engine_catalogs_once() {
+        let codes = engine_written_error_codes();
+        let mut seen = std::collections::HashSet::new();
+        for code in &codes {
+            assert!(seen.insert(*code), "{code} is listed twice");
+        }
+        for code in BuiltInCode::ALL {
+            assert!(codes.contains(&code.as_str()), "{code}");
+        }
+        for cause in CancelCause::ALL {
+            assert!(codes.contains(&cause.as_str()), "{cause}");
+        }
+        for cause in DeadlineCause::ALL {
+            assert!(codes.contains(&cause.as_str()), "{cause}");
+        }
+        for cause in WorkflowFailureCause::ALL {
+            assert!(codes.contains(&cause.as_str()), "{cause}");
+        }
+        assert!(codes.contains(&TASK_CANCELLED_CODE));
+        assert!(codes.contains(&"CANCELLED_BY_RUN"));
+        assert_eq!(codes.len(), 43);
     }
 }

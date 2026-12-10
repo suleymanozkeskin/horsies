@@ -80,7 +80,7 @@ const SIGKILL_VALUE: i32 = 9;
 /// The end statement of a stop-requested row writes the code of its stopper
 /// in its place (`CANCELLED_BY_RUN` for a cancel by a run), so the code the
 /// worker sends is never stored for another stopper.
-pub const STOPPED_AT_STOP_REQUEST_CODE: &str = "TASK_CANCELLED";
+pub const STOPPED_AT_STOP_REQUEST_CODE: &str = crate::catalog::TASK_CANCELLED_CODE;
 
 /// The stage of an outcome write, for log lines and retry metrics.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -136,8 +136,19 @@ pub enum ReadEnd {
 
 /// Read an [`AttemptEnd`] once into a [`ReadEnd`] ready for 0.9.0 settlement,
 /// enforcing [`PayloadPolicy`] and evaluating retry admission from `task.options`.
+///
+/// # Panics
+///
+/// At [`AttemptEnd::LostWithChild`]: the end of an occupant of an exited
+/// child is settled once for the whole exit (the worker coordinator's
+/// `settle_child_exit`), never by the outcome writer of one attempt.
 pub fn read_attempt_end(task: &ClaimedTask, end: AttemptEnd, policy: &PayloadPolicy) -> ReadEnd {
     match end {
+        AttemptEnd::LostWithChild(share) => panic!(
+            "the end of task run {} is the exit of its child, which is settled once for every \
+             occupant of the child, not by the outcome writer",
+            share.task_run_id()
+        ),
         AttemptEnd::NotDispatched(cause) => ReadEnd::NotDispatched(cause),
         AttemptEnd::EndUnknown { .. } => ReadEnd::EndUnknown,
         AttemptEnd::Cancelled(_) => ReadEnd::Cancelled,
@@ -274,7 +285,13 @@ fn decode_result_envelope(task: &ClaimedTask, text: &str, policy: &PayloadPolicy
     }
 }
 
-fn compute_retry_delay(task: &ClaimedTask, error_code: Option<&str>) -> Option<Duration> {
+/// The delay of the retry that the stored retry policy of `task` admits
+/// after an end with `error_code`; none when the policy admits no retry.
+/// Pure but for the jitter of the policy.
+pub(crate) fn compute_retry_delay(
+    task: &ClaimedTask,
+    error_code: Option<&str>,
+) -> Option<Duration> {
     let admission = admit_retry(
         task.retry.retry_count,
         task.retry.max_retries,
@@ -600,7 +617,7 @@ fn log_release_failure(task: &ClaimedTask, send: u32, err: &BrokerError, after: 
 
 /// The settlement of what the sends of a held end came to; every outcome
 /// but a written one is logged with the task and its cause.
-fn settlement_of(
+pub(crate) fn settlement_of(
     task: &ClaimedTask,
     written: HeldEndWrite,
     completed_requested: bool,

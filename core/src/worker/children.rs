@@ -50,8 +50,9 @@ use crate::worker::executor::placement::{
 };
 use crate::worker::executor::protocol::{
     AsyncSeats, ChildDatabaseInit, ChildKind, ChildLogLevel, ChildPool, ChildProgram,
-    ExecutorThreads, InitFrame, IsolatedChild, PoolMaxSize, PoolMinSize, SharedAsyncChild,
-    SharedThreadChild, TaskSendPool, ThreadSeats,
+    DatabaseStepConnections, ExecutorThreads, InitFrame, IsolatedChild, MaxDrainTimeMs,
+    PoolMaxSize, PoolMinSize, SharedAsyncChild, SharedThreadChild, StartHookLimit,
+    StoredValueLimitBytes, TaskSendPool, ThreadSeats,
 };
 use crate::worker::executor::slots::{
     dispatch_route, start_children, AttemptEnd, BaselineLimits, ChildLayout, ChildOfRun, ChildRss,
@@ -96,6 +97,9 @@ pub struct ChildLaunch {
     /// again in child mode.
     pub program: ChildProgram,
     pub log_level: ChildLogLevel,
+    /// The start hook that each child runs before it takes work, with its
+    /// time limit, or none.
+    pub start_hook: StartHookLimit,
     /// The URL and the connection settings of the app's broker config
     /// ([`crate::worker::executor::protocol::ChildConnection::of_config`]).
     /// Only a child of a worker that serves workflows gets them.
@@ -133,7 +137,7 @@ pub enum ChildSpawnPath {
 pub fn child_spawn_path(
     profile: &WorkerProfile,
     launch: &ChildLaunch,
-    workload: WorkerWorkloadKind,
+    facts: &PoolFacts,
 ) -> ChildSpawnPath {
     let mode = match profile.preload {
         ChildPreload::Library => PreloadMode::Library,
@@ -151,7 +155,7 @@ pub fn child_spawn_path(
         Some(child_kind) => ChildSpawnPath::FromPreload(Box::new(PreloadPlan {
             command,
             mode,
-            init: init_frame(launch, child_kind, workload),
+            init: init_frame(launch, child_kind, facts),
         })),
         None => panic!("a selected worker profile has a child of at least one kind"),
     }
@@ -294,20 +298,18 @@ fn child_pool(resolved: Result<ResolvedPool, PoolMinAboveMax>) -> ChildPool {
 /// The first frame of a child of kind `child_kind`: the launch of the host,
 /// and the database settings only for a worker that serves workflows.
 /// Pure.
-fn init_frame(
-    launch: &ChildLaunch,
-    child_kind: ChildKind,
-    workload: WorkerWorkloadKind,
-) -> InitFrame {
+fn init_frame(launch: &ChildLaunch, child_kind: ChildKind, facts: &PoolFacts) -> InitFrame {
     InitFrame {
         program: launch.program.clone(),
         log_level: launch.log_level,
-        database: match workload {
+        database: match facts.workload {
             WorkerWorkloadKind::TasksOnly => None,
             WorkerWorkloadKind::WithWorkflows => Some(launch.database.clone()),
         },
         process_name: CHILD_PROCESS_NAME.to_owned(),
         child_kind,
+        start_hook: launch.start_hook,
+        stored_value_limit: facts.stored_value_limit,
     }
 }
 
@@ -346,6 +348,12 @@ fn shared_async_kind(profile: &WorkerProfile) -> Option<ChildKind> {
             TaskSendPool::new,
             "shared async task_send_pool",
         ),
+        max_drain_time: drain_time_of(children.max_drain_time_ms),
+        database_step_connections: protocol_count(
+            children.database_step_connections.get(),
+            DatabaseStepConnections::new,
+            "shared async database_step_connections",
+        ),
     }))
 }
 
@@ -368,7 +376,24 @@ fn shared_thread_kind(profile: &WorkerProfile) -> Option<ChildKind> {
             "shared thread task_send_pool",
         ),
         recycle_above: memory_limit(children.recycle.above),
+        max_drain_time: drain_time_of(children.max_drain_time_ms),
+        database_step_connections: protocol_count(
+            children.database_step_connections.get(),
+            DatabaseStepConnections::new,
+            "shared thread database_step_connections",
+        ),
     }))
+}
+
+/// The drain time of a shared group of the profile, in the frame's type:
+/// both hold every value from 1 ms up. Pure.
+fn drain_time_of(max_drain_time_ms: NonZeroU64) -> MaxDrainTimeMs {
+    match MaxDrainTimeMs::new(max_drain_time_ms.get()) {
+        Some(drain) => drain,
+        None => panic!(
+            "the profile's max_drain_time_ms {max_drain_time_ms} is outside the frame's bounds"
+        ),
+    }
 }
 
 /// The fixed facts that every pool of the worker shares.
@@ -386,6 +411,9 @@ pub struct PoolFacts {
     pub workload: WorkerWorkloadKind,
     /// Where the boots of the slots are told.
     pub telemetry: WorkerTelemetry,
+    /// The registered stored value limit of the cluster, which every init
+    /// frame carries.
+    pub stored_value_limit: StoredValueLimitBytes,
 }
 
 /// The config of the isolated pool of the profile, when it has isolated
@@ -402,7 +430,7 @@ fn isolated_pool_config(
     let kind = isolated_kind(profile)?;
     Some(IsolatedPoolConfig {
         command: launch.command.clone(),
-        init: init_frame(launch, kind, facts.workload),
+        init: init_frame(launch, kind, facts),
         worker_id: facts.worker_id,
         pending_limit: facts.pending_limit,
         tasks_per_child: task_limit(children.recycle.after),
@@ -423,7 +451,7 @@ fn shared_pool_config(
     let (tasks_per_seat, memory_per_child) = recycle;
     SharedPoolConfig {
         command: launch.command.clone(),
-        init: init_frame(launch, kind, facts.workload),
+        init: init_frame(launch, kind, facts),
         worker_id: facts.worker_id,
         pending_limit: facts.pending_limit,
         tasks_per_seat: task_limit(tasks_per_seat),
@@ -638,6 +666,22 @@ impl WorkerChildren {
                 .as_ref()
                 .map_or(0, SharedPool::free_seats),
         }
+    }
+
+    /// The tasks that wait in the pools with no free seat for them: the
+    /// tasks that the worker claimed ahead of its free seats, summed over
+    /// its pools. Each pool is read under its own lock.
+    pub fn tasks_claimed_ahead(&self) -> u32 {
+        let isolated = self
+            .isolated
+            .as_ref()
+            .map_or(0, IsolatedPool::waiting_past_free_slots);
+        let shared = [&self.shared_async, &self.shared_thread]
+            .into_iter()
+            .flatten()
+            .map(SharedPool::waiting_past_free_seats)
+            .fold(0_u32, u32::saturating_add);
+        isolated.saturating_add(shared)
     }
 
     /// Routes one claimed attempt (Python `_dispatch_one`) and submits it to

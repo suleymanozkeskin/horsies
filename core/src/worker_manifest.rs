@@ -161,7 +161,7 @@ mod sections;
 
 pub use config_sections::{
     config_sections, ConfigField, ConfigSections, CustomQueueField, FieldSegment,
-    ManifestBoundRefused, PayloadField, RecoveryField, RetentionField,
+    ManifestBoundRefused, PayloadField, RecoveryField, RefusedValue, RetentionField,
 };
 pub use sections::{
     BeatIntervalMs, CheckIntervalMs, ClaimLeaseMs, ClusterWindowDays, DeleteBatchSize,
@@ -691,8 +691,9 @@ pub enum Isolated {
 /// Largest shared-child `max_drain_time_ms` accepted by the manifest.
 pub const MAX_DRAIN_TIME_MS: u64 = u64::MAX;
 
-/// Maximum time a closing shared child waits to drain running seats, in
-/// milliseconds: `1..=MAX_DRAIN_TIME_MS`.
+/// The most time that a draining shared child runs before the worker kills
+/// it, in milliseconds: `1..=MAX_DRAIN_TIME_MS`. Required: it has no
+/// built-in value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "u64", into = "u64")]
 pub struct MaxDrainTimeMs(NonZeroU64);
@@ -731,37 +732,6 @@ impl ManifestValue for MaxDrainTimeMs {
     });
 }
 
-/// Optional maximum time a closing shared child waits to drain running seats.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
-)]
-#[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
-pub enum MaxDrainTimeChoice {
-    /// Wait at most `ms` milliseconds before stopping the child.
-    Milliseconds { ms: MaxDrainTimeMs },
-    /// Not set.
-    #[serde(deserialize_with = "no_member_after_the_tag")]
-    NotSet,
-}
-
-impl MaxDrainTimeChoice {
-    pub const fn to_config(self) -> Option<NonZeroU64> {
-        match self {
-            Self::Milliseconds { ms } => Some(ms.non_zero()),
-            Self::NotSet => None,
-        }
-    }
-
-    pub const fn of_config(value: Option<NonZeroU64>) -> Self {
-        match value {
-            Some(ms) => Self::Milliseconds {
-                ms: MaxDrainTimeMs(ms),
-            },
-            None => Self::NotSet,
-        }
-    }
-}
-
 /// The shared async children of a profile.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
@@ -777,7 +747,7 @@ pub enum SharedAsync {
         pool: SharedPoolManifest,
         executor: DefaultExecutor,
         task_send_pool: ChildPoolConnections,
-        max_drain_time: MaxDrainTimeChoice,
+        max_drain_time_ms: MaxDrainTimeMs,
         database_step_connections: DatabaseStepConnections,
     },
     /// The profile starts no shared async children.
@@ -798,7 +768,7 @@ pub enum SharedThread {
         recycle: SharedRecycleManifest,
         pool: SharedPoolManifest,
         task_send_pool: ChildPoolConnections,
-        max_drain_time: MaxDrainTimeChoice,
+        max_drain_time_ms: MaxDrainTimeMs,
         database_step_connections: DatabaseStepConnections,
     },
     /// The profile starts no shared thread children.
@@ -1009,6 +979,63 @@ pub struct ChildLaunchManifest {
     pub preload: PreloadLaunch,
     pub program: ChildProgram,
     pub log_level: WorkerLogLevel,
+    /// The start hook that each child runs before it takes work, with its
+    /// time limit (the worker's child process start), or none.
+    pub start_hook: ChildStartHookManifest,
+}
+
+/// Largest start hook time limit accepted by the manifest, in milliseconds:
+/// the `u64` of the init frame.
+pub const MAX_CHILD_START_HOOK_MS: u64 = u64::MAX;
+
+/// The time limit of a child's start hook, in milliseconds:
+/// `1..=MAX_CHILD_START_HOOK_MS`. Required with a hook: it has no built-in
+/// value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "u64", into = "u64")]
+pub struct ChildStartHookMs(NonZeroU64);
+
+impl ChildStartHookMs {
+    pub const fn non_zero(self) -> NonZeroU64 {
+        self.0
+    }
+}
+
+impl TryFrom<u64> for ChildStartHookMs {
+    type Error = String;
+
+    fn try_from(value: u64) -> Result<Self, Self::Error> {
+        NonZeroU64::new(value)
+            .map(Self)
+            .ok_or_else(|| "max_duration_ms must be at least 1 millisecond".to_owned())
+    }
+}
+
+impl From<ChildStartHookMs> for u64 {
+    fn from(value: ChildStartHookMs) -> Self {
+        value.0.get()
+    }
+}
+
+impl ManifestValue for ChildStartHookMs {
+    const VALUE_TYPE: ValueType = ValueType::Int(IntBound {
+        name: "MAX_CHILD_START_HOOK_MS",
+        min: 1,
+        max: MAX_CHILD_START_HOOK_MS,
+    });
+}
+
+/// Whether each child runs a start hook before it takes work.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+)]
+#[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
+pub enum ChildStartHookManifest {
+    /// Each child runs the app's start hook, for at most `max_duration_ms`.
+    StartHook { max_duration_ms: ChildStartHookMs },
+    /// The children run no start hook.
+    #[serde(deserialize_with = "no_member_after_the_tag")]
+    NoStartHook,
 }
 
 /// Parse a worker manifest from its JSON text.
@@ -1207,7 +1234,7 @@ impl SharedAsync {
                 pool,
                 executor,
                 task_send_pool,
-                max_drain_time,
+                max_drain_time_ms,
                 database_step_connections,
             } => SharedAsyncSetting::SharedAsyncChildren(SharedAsyncChildren {
                 count: count.0,
@@ -1216,7 +1243,7 @@ impl SharedAsync {
                 pool: pool.setting(),
                 executor: executor.setting(),
                 task_send_pool: PoolSize::new(task_send_pool.0),
-                max_drain_time_ms: max_drain_time.to_config(),
+                max_drain_time_ms: max_drain_time_ms.non_zero(),
                 database_step_connections: database_step_connections.0,
             }),
             Self::NoChildren => SharedAsyncSetting::NoSharedAsyncChildren {},
@@ -1233,7 +1260,7 @@ impl SharedThread {
                 recycle,
                 pool,
                 task_send_pool,
-                max_drain_time,
+                max_drain_time_ms,
                 database_step_connections,
             } => SharedThreadSetting::SharedThreadChildren(SharedThreadChildren {
                 count: count.0,
@@ -1241,7 +1268,7 @@ impl SharedThread {
                 recycle: recycle.setting(),
                 pool: pool.setting(),
                 task_send_pool: PoolSize::new(task_send_pool.0),
-                max_drain_time_ms: max_drain_time.to_config(),
+                max_drain_time_ms: max_drain_time_ms.non_zero(),
                 database_step_connections: database_step_connections.0,
             }),
             Self::NoChildren => SharedThreadSetting::NoSharedThreadChildren {},

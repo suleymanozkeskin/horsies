@@ -71,9 +71,7 @@ use crate::worker::executor::slots::scripted::{
     answered_cancels_log, child_answering_every_run, child_ending_its_run_at_a_cancel,
     idle_child_recording_pid, process_ended, taken_runs_log, TestDir,
 };
-use crate::worker::executor::slots::{
-    ChildOfRun, ExecutionClass, PoolStopReport, STOPPED_AT_STOP_REQUEST_CODE,
-};
+use crate::worker::executor::slots::{ChildOfRun, ExecutionClass, PoolStopReport};
 use crate::worker::executor::supervisor::{ChildCommand, SpawnerStopReport};
 use crate::worker::worker::EndsAtStop;
 use crate::workflow_engine::lifecycle::CommandIssuer;
@@ -94,7 +92,7 @@ const WORKFLOW: &str = "app.flows.graph";
 
 /// A worker run of a test: the task of `run_worker`, its stop, its self
 /// stop flag, and the pid file of its child.
-struct RunningWorker {
+pub(super) struct RunningWorker {
     worker: tokio::task::JoinHandle<Result<WorkerRunEnd, WorkerStartRefused>>,
     stop: CancellationToken,
     self_stopped: Arc<AtomicBool>,
@@ -102,7 +100,7 @@ struct RunningWorker {
 
 impl RunningWorker {
     /// Runs a worker of `manifest` with `definitions`.
-    fn start(manifest: WorkerManifest, definitions: AppDefinitions) -> Self {
+    pub(super) fn start(manifest: WorkerManifest, definitions: AppDefinitions) -> Self {
         let self_stopped = Arc::new(AtomicBool::new(false));
         let start = WorkerStart {
             definitions,
@@ -118,7 +116,7 @@ impl RunningWorker {
     }
 
     /// Stops the worker and returns what its stop did.
-    async fn stop(self) -> WorkerStopped {
+    pub(super) async fn stop(self) -> WorkerStopped {
         self.stop.cancel();
         let run = tokio::time::timeout(STOP_WAIT, self.worker)
             .await
@@ -397,16 +395,6 @@ fn operator_cancel(task_run_id: Uuid, class: i16) -> TaskRunCancel {
     }
 }
 
-/// The definitions of [`definitions`] with the error code that the end of
-/// an operator's cancel stores: the registration writes the codes that its
-/// input names.
-fn definitions_with_the_cancel_code() -> AppDefinitions {
-    AppDefinitions {
-        error_codes: vec![STOPPED_AT_STOP_REQUEST_CODE.to_owned()],
-        ..definitions()
-    }
-}
-
 /// A cancel of a task that runs in a child of a worker built from a
 /// manifest reaches the child through the stop notice channel (its owed
 /// notice sent as the cancelling handle's pump sends it): the child answers
@@ -419,7 +407,7 @@ async fn a_cancel_of_a_running_task_reaches_its_child_and_the_run_ends_cancelled
     let pid_file = dir.file("child.pid");
     let command = child_ending_its_run_at_a_cancel(Path::new(&pid_file));
     let manifest = parsed(&worker_document_on(database.url(), &command));
-    let worker = RunningWorker::start(manifest, definitions_with_the_cancel_code());
+    let worker = RunningWorker::start(manifest, definitions());
 
     let class = registered_class(&database).await;
     let pool = session_core_pool_for_test_url(database.url(), 2);

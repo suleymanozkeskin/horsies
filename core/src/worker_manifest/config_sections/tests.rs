@@ -88,7 +88,7 @@ fn each_profile_of_the_config_is_its_manifest_profile() {
         "recycle": {"after_per_seat": {"kind": "NO_LIMIT"}, "above": {"kind": "NO_LIMIT"}},
         "pool": {"min_size": 0, "max_size": {"kind": "FROM_SEATS"}, "pre_ping": true},
         "task_send_pool": 1,
-        "max_drain_time": {"kind": "MILLISECONDS", "ms": 15_000},
+        "max_drain_time_ms": 15_000,
         "database_step_connections": 2
     });
     other["pool"] = json!({"max_size": {"kind": "CONNECTIONS", "connections": 5}});
@@ -129,6 +129,7 @@ fn a_profile_value_outside_its_bound_is_refused_with_its_field_and_bound() {
             },
             min: 1,
             max: 1024,
+            refused: RefusedValue::OutsideBound,
         }),
     );
 }
@@ -153,6 +154,7 @@ fn a_zero_drain_timeout_is_refused_with_the_manifest_bound() {
             },
             min: wire::MIN_DRAIN_TIMEOUT_MS,
             max: wire::MAX_DRAIN_TIMEOUT_MS,
+            refused: RefusedValue::OutsideBound,
         }),
     );
 }
@@ -533,7 +535,16 @@ fn a_value_outside_its_manifest_bound_is_refused_with_its_field_and_bound() {
         change(&mut config);
         let refused = config_sections(&config).expect_err(path);
         assert_eq!(dotted(&refused.field), path);
-        assert_eq!(refused, ManifestBoundRefused { field, min, max }, "{path}");
+        assert_eq!(
+            refused,
+            ManifestBoundRefused {
+                field,
+                min,
+                max,
+                refused: RefusedValue::OutsideBound,
+            },
+            "{path}"
+        );
     }
 }
 

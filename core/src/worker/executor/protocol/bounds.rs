@@ -82,3 +82,18 @@ pub type PoolMinSize = BoundedCount<0, MAX_CHILD_POOL_CONNECTIONS>;
 pub type PoolMaxSize = BoundedCount<1, MAX_CHILD_POOL_CONNECTIONS>;
 /// The connections of the pool that task code opens when it sends.
 pub type TaskSendPool = BoundedCount<1, MAX_CHILD_POOL_CONNECTIONS>;
+/// The connections of the pool of a shared child for the bodies of its
+/// database steps; 0 opens no such pool.
+pub type DatabaseStepConnections = BoundedCount<0, MAX_CHILD_POOL_CONNECTIONS>;
+/// The most time that a draining shared child runs before the worker kills
+/// it, in milliseconds (the `u64` of the worker manifest).
+pub type MaxDrainTimeMs = BoundedCount<1, { u64::MAX }>;
+/// The most time of a child's start hook, in milliseconds (the `u64` of the
+/// worker manifest).
+pub type StartHookMs = BoundedCount<1, { u64::MAX }>;
+/// The registered stored value limit of the cluster, in bytes: the bounds
+/// of `horsies_cluster_settings.stored_value_limit`.
+pub type StoredValueLimitBytes = BoundedCount<
+    { crate::broker::registries::STORED_VALUE_MIN_BYTES.unsigned_abs() },
+    { crate::broker::registries::STORED_VALUE_MAXIMUM.unsigned_abs() },
+>;

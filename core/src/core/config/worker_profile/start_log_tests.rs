@@ -21,9 +21,9 @@ fn parsed(document: Value) -> WorkerProfile {
 fn the_log_line_states_the_resolved_sizes_of_each_kind() {
     let profile = parsed(json!({
         "isolated": {"kind": "isolated_children", "count": 2},
-        "shared_async": {"kind": "shared_async_children", "count": 1, "seats": 25},
+        "shared_async": {"kind": "shared_async_children", "max_drain_time_ms": 15000, "count": 1, "seats": 25},
         "shared_thread": {
-            "kind": "shared_thread_children",
+            "kind": "shared_thread_children", "max_drain_time_ms": 15000,
             "count": 1,
             "seats": 8,
             "pool": {"max_size": {"kind": "pool_size", "connections": 5}, "pre_ping": true},

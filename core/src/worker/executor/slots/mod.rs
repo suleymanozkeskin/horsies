@@ -13,6 +13,8 @@
 //! - [`start`]: the wait for the first generation, and the memory baseline
 //!   guard of each kind of child.
 //! - [`outcome`]: the hand-off of each end to the existing outcome writers.
+//! - [`child_exit`]: the one report of a child that exited with seat
+//!   occupants, which the worker settles once for all of them.
 //! - [`shared_stop`] and [`seat_runs`]: the rules of shared children: the
 //!   stop report of each run, the verdict of each run at a kill, the
 //!   backstops, placement and recycle.
@@ -22,6 +24,7 @@
 pub mod board;
 pub(crate) mod booting;
 pub mod budgets;
+pub mod child_exit;
 pub mod defects;
 pub mod dispatch;
 pub mod isolated;
@@ -126,6 +129,7 @@ pub(crate) use budgets::PoolTaken;
 #[cfg(test)]
 pub use budgets::{isolated_capacity, shared_capacity, BudgetCapacity, SlotService};
 pub use budgets::{ClaimClasses, FreeCapacity, PoolService, SharedSlotService};
+pub use child_exit::{ChildExitReport, ChildExitShare, SettledChildExit, SlotOccupant};
 pub use dispatch::{
     AttemptEnd, AttemptLog, CancelledEnd, Claimed, ClaimedTask, ExecutionClass, LoopKillCode,
     NotRunCause, RetryFacts, RetryPlacement, Settlement, TaskOrigin, TerminalState, TimeoutSeen,

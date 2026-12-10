@@ -2,6 +2,8 @@
 //! so the first deadline closes its child, and the child is killed once no
 //! run in it has time left.
 
+use super::scripted::seat_end_of;
+use crate::catalog::SeatEndCode;
 use std::collections::HashMap;
 use std::num::NonZeroU64;
 use std::sync::Arc;
@@ -84,7 +86,7 @@ async fn stop_shared(pool: SharedPool, spawner: Spawner) {
 
 fn crash_reason(end: AttemptEnd) -> String {
     match end {
-        AttemptEnd::Crashed { reason } => reason.into_string(),
+        AttemptEnd::LostWithChild(share) => share.exit().loss.as_str().to_owned(),
         other => panic!("expected the crash path, got {other:?}"),
     }
 }
@@ -435,8 +437,8 @@ async fn a_deadline_closes_the_thread_child_and_its_neighbour_finishes_first() {
     assert!(not_answered(&mut later_answer));
     assert_eq!(answer_of(neighbour_answer).await, reported(2));
     assert_eq!(
-        answer_of(late_answer).await,
-        timed_out(SHORT_MS, RetryPlacement::Isolated)
+        seat_end_of(&answer_of(late_answer).await, &late),
+        SeatEndCode::StuckChildKilled
     );
     assert_eq!(answer_of(later_answer).await, reported(3));
     ended(first_child.as_pid_t()).await;
@@ -475,12 +477,12 @@ async fn the_kill_waits_for_the_last_deadline_in_the_thread_child() {
     let second_answer = submit_shared(&pool, &second, thread_work(2_500));
 
     assert_eq!(
-        answer_of(first_answer).await,
-        timed_out(SHORT_MS, RetryPlacement::Isolated)
+        seat_end_of(&answer_of(first_answer).await, &first),
+        SeatEndCode::StuckChildKilled
     );
     assert_eq!(
-        answer_of(second_answer).await,
-        timed_out(2_500, RetryPlacement::SameClass)
+        seat_end_of(&answer_of(second_answer).await, &second),
+        SeatEndCode::StuckChildKilled
     );
     assert!(started.elapsed() >= Duration::from_millis(2_500));
     stop_shared(pool, spawner).await;
@@ -580,9 +582,10 @@ async fn a_refusal_on_a_thread_seat_ends_with_its_result_and_keeps_the_child_ope
 
 /// Python `TestDeadline::test_the_backstop_kills_a_child_frozen_by_the_gil`:
 /// a child that reports nothing is killed by the backstop of the run past
-/// its deadline; its neighbour, with time left, takes the crash path.
+/// its deadline: that run is stuck, and its neighbour, with time left, ends
+/// as the neighbour of a stuck run.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_backstop_kills_a_frozen_thread_child_and_its_neighbour_takes_the_crash_path() {
+async fn the_backstop_kills_a_frozen_thread_child_and_its_neighbour_ends_as_a_neighbour() {
     let frozen = thread_task(1);
     let neighbour = thread_task(2);
     let script = format!(
@@ -602,21 +605,23 @@ async fn the_backstop_kills_a_frozen_thread_child_and_its_neighbour_takes_the_cr
     let neighbour_answer = submit_shared(&pool, &neighbour, long_work());
 
     assert_eq!(
-        answer_of(frozen_answer).await,
-        timed_out(SHORT_MS, RetryPlacement::SameClass)
+        seat_end_of(&answer_of(frozen_answer).await, &frozen),
+        SeatEndCode::StuckChildKilled
     );
-    let _ = crash_reason(answer_of(neighbour_answer).await);
+    assert_eq!(
+        seat_end_of(&answer_of(neighbour_answer).await, &neighbour),
+        SeatEndCode::KilledAsNeighbourOfStuckOccupant
+    );
     stop_shared(pool, spawner).await;
 }
 
 /// Python `TestDeadline::test_the_backstop_leaves_a_child_that_reported_the_deadline`
 /// and `TestStop::test_the_task_that_closed_the_child_retries_isolated_at_the_drain`:
 /// the backstop passes a child that reported the deadline; the drain
-/// deadline of the stop kills it, the run that closed it keeps its
-/// isolated retry, and the neighbour takes the crash path.
+/// deadline of the stop kills it, and both runs end lost at the worker's
+/// stop (never blamed).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_child_that_reported_the_deadline_survives_the_backstop_and_the_drain_kill_isolates_the_closer(
-) {
+async fn a_child_that_reported_the_deadline_survives_the_backstop_and_ends_at_the_drain_kill() {
     let closer = thread_task(1);
     let neighbour = thread_task(2);
     let script = format!(
@@ -650,10 +655,13 @@ async fn a_child_that_reported_the_deadline_survives_the_backstop_and_the_drain_
         }
     );
     assert_eq!(
-        answer_of(closer_answer).await,
-        timed_out(SHORT_MS, RetryPlacement::Isolated)
+        seat_end_of(&answer_of(closer_answer).await, &closer),
+        SeatEndCode::WorkerShutdownDrainBound
     );
-    let _ = crash_reason(answer_of(neighbour_answer).await);
+    assert_eq!(
+        seat_end_of(&answer_of(neighbour_answer).await, &neighbour),
+        SeatEndCode::WorkerShutdownDrainBound
+    );
     let _ = spawner.stop(SPAWNER_STOP_WAIT);
 }
 

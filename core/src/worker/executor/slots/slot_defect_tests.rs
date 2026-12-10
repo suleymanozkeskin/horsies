@@ -25,7 +25,7 @@ fn unsendable(number: u128) -> ClaimedTask {
 
 fn crash_reason(end: AttemptEnd) -> String {
     match end {
-        AttemptEnd::Crashed { reason } => reason.into_string(),
+        AttemptEnd::LostWithChild(share) => share.exit().loss.as_str().to_owned(),
         other => panic!("expected the crash path, got {other:?}"),
     }
 }

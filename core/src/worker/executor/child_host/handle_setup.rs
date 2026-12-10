@@ -114,6 +114,11 @@ mod tests {
             log_level: ChildLogLevel::Info,
             database,
             process_name: "horsies-child".to_owned(),
+            start_hook: crate::worker::executor::protocol::StartHookLimit::NoStartHook,
+            stored_value_limit: crate::worker::executor::protocol::StoredValueLimitBytes::new(
+                1_048_576,
+            )
+            .expect("1 MiB is a stored value limit"),
             child_kind,
         }
     }
@@ -189,6 +194,11 @@ mod tests {
                 seats: ThreadSeats::new(4).expect("thread seats"),
                 pool: pool(0, 2, false),
                 task_send_pool: TaskSendPool::new(1).expect("a task-send pool"),
+                max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMs::new(15_000)
+                    .expect("15 s is a drain time"),
+                database_step_connections:
+                    crate::worker::executor::protocol::DatabaseStepConnections::new(0)
+                        .expect("0 is a database step pool size"),
                 recycle_above: MemoryLimit::Off,
             }),
             Some(db(connection)),

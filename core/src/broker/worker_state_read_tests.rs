@@ -477,7 +477,7 @@ async fn the_class_capacity_a_worker_of_each_profile_writes_reads_back() {
             "isolated-and-shared",
             json!({
                 "isolated": {"kind": "isolated_children", "count": 2},
-                "shared_async": {"kind": "shared_async_children", "count": 3, "seats": 5},
+                "shared_async": {"kind": "shared_async_children", "max_drain_time_ms": 15000, "count": 3, "seats": 5},
             }),
             vec![
                 (
@@ -491,7 +491,7 @@ async fn the_class_capacity_a_worker_of_each_profile_writes_reads_back() {
         (
             "shared-only",
             json!({
-                "shared_async": {"kind": "shared_async_children", "count": 1, "seats": 4},
+                "shared_async": {"kind": "shared_async_children", "max_drain_time_ms": 15000, "count": 1, "seats": 4},
             }),
             vec![(Execution::SharedAsync, 4, vec![Execution::SharedAsync])],
         ),
@@ -514,7 +514,7 @@ async fn the_class_capacity_a_worker_of_each_profile_writes_reads_back() {
             "thread",
             json!({
                 "isolated": {"kind": "isolated_children", "count": 1},
-                "shared_thread": {"kind": "shared_thread_children", "count": 2, "seats": 3},
+                "shared_thread": {"kind": "shared_thread_children", "max_drain_time_ms": 15000, "count": 2, "seats": 3},
             }),
             vec![
                 (

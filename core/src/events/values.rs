@@ -55,9 +55,10 @@ pub const MAX_ATTEMPT: u32 = i32::MAX as u32 + 1;
 /// The largest retry count: the largest Postgres `integer`.
 pub const MAX_RETRY_COUNT: u32 = i32::MAX as u32;
 
-/// The largest retry budget of a task: `max_retries` of a task row is held
-/// from 0 to this number by the table (`horsies_tasks_retry_range`).
-pub const MAX_TASK_RETRIES: u32 = 20;
+/// The largest retry budget of a task: its attempts are at most 32,767 (the
+/// `smallint` attempt columns), so its retries after the first attempt are
+/// at most [`crate::core::task::options::MAX_RETRIES`].
+pub const MAX_TASK_RETRIES: u32 = crate::core::task::options::MAX_RETRIES;
 
 /// The largest slot index. Slots are numbered from 0 across kinds: the
 /// isolated slots, then the shared async slots, then the shared thread

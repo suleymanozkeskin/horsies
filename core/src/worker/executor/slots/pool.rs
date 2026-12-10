@@ -509,6 +509,13 @@ impl PoolShared {
         }
     }
 
+    /// The tasks that wait with no idle slot for them.
+    fn waiting_past_idle(&self) -> u32 {
+        let queue = lock(&self.queue);
+        let past = queue.runs.len().saturating_sub(queue.idle);
+        u32::try_from(past).unwrap_or(u32::MAX)
+    }
+
     fn answer_waiting(&self, cause: NotRunCause) {
         let waiting: Vec<QueuedRun> = lock(&self.queue).runs.drain(..).collect();
         for run in waiting {
@@ -860,6 +867,12 @@ impl IsolatedPool {
     /// 0 once the pools stop or failed (Python `SlotPool.free_slots`).
     pub fn free_slots(&self) -> u32 {
         self.shared.free_slots()
+    }
+
+    /// The tasks that wait in the pool with no idle slot for them: the
+    /// tasks that the worker claimed ahead of its free slots.
+    pub fn waiting_past_free_slots(&self) -> u32 {
+        self.shared.waiting_past_idle()
     }
 
     /// The isolated slots that are taken now, and the tasks that a child of

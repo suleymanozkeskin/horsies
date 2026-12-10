@@ -58,6 +58,11 @@ fn handler_init() -> crate::worker::executor::protocol::InitFrame {
         child_kind: ChildKind::Handler(HandlerChild {
             task_send_pool: TaskSendPool::new(1).unwrap(),
         }),
+        start_hook: crate::worker::executor::protocol::StartHookLimit::NoStartHook,
+        stored_value_limit: crate::worker::executor::protocol::StoredValueLimitBytes::new(
+            1_048_576,
+        )
+        .unwrap(),
     }
 }
 

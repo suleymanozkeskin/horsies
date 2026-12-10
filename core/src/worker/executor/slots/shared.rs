@@ -169,13 +169,21 @@ impl Placer {
     /// The seats that take a task at once: the free seats of the open
     /// children, less the tasks that wait for a seat.
     fn free_seats(&self, seats: NonZeroUsize) -> usize {
-        let open_free: usize = self
-            .loads
+        self.open_free_seats(seats).saturating_sub(self.queue.len())
+    }
+
+    /// The tasks that wait with no free seat of an open child for them.
+    fn waiting_past_free(&self, seats: NonZeroUsize) -> usize {
+        self.queue.len().saturating_sub(self.open_free_seats(seats))
+    }
+
+    /// The free seats of the open children.
+    fn open_free_seats(&self, seats: NonZeroUsize) -> usize {
+        self.loads
             .iter()
             .filter(|load| load.accepting == Accepting::Open)
             .map(|load| seats.get().saturating_sub(load.runs))
-            .sum();
-        open_free.saturating_sub(self.queue.len())
+            .sum()
     }
 
     /// The seats that are taken now, and the tasks that a child of the pool
@@ -235,6 +243,23 @@ fn lock(placer: &Mutex<Placer>) -> MutexGuard<'_, Placer> {
 }
 
 impl SharedPoolShared {
+    /// The `max_drain_time` of the children of this pool, from its init
+    /// frame.
+    ///
+    /// # Panics
+    ///
+    /// When the init frame is not of a shared child: a shared pool is
+    /// built from a shared init frame ([`shared_kind_of`]).
+    pub(super) fn max_drain_time(&self) -> Duration {
+        match self.config.init.child_kind {
+            ChildKind::SharedAsync(child) => Duration::from_millis(child.max_drain_time.get()),
+            ChildKind::SharedThread(child) => Duration::from_millis(child.max_drain_time.get()),
+            ChildKind::Isolated(_) | ChildKind::Handler(_) => {
+                panic!("a shared pool has the init frame of a shared child")
+            }
+        }
+    }
+
     /// The state of a pool with no slot task: its slots are started by
     /// [`SharedPool`], or driven by a test.
     pub(super) fn build(
@@ -519,6 +544,13 @@ impl SharedPool {
             true => 0,
             false => u32::try_from(placer.free_seats(self.shared.seats)).unwrap_or(u32::MAX),
         }
+    }
+
+    /// The tasks that wait in the pool with no free seat for them: the
+    /// tasks that the worker claimed ahead of its free seats.
+    pub fn waiting_past_free_seats(&self) -> u32 {
+        let placer = lock(&self.shared.placer);
+        u32::try_from(placer.waiting_past_free(self.shared.seats)).unwrap_or(u32::MAX)
     }
 
     /// The seats that are taken now, and the tasks that a child of the pool

@@ -40,6 +40,7 @@ fn launch(command: ChildCommand) -> ChildLaunch {
         preload: PreloadProgram::NoPreloadProgram,
         program: ChildProgram::Host,
         log_level: ChildLogLevel::Info,
+        start_hook: crate::worker::executor::protocol::StartHookLimit::NoStartHook,
         database: ChildDatabaseInit {
             database_url: DatabaseUrl::new("postgresql://u@h/db".to_owned()),
             connection: ChildConnection::default(),
@@ -54,6 +55,10 @@ fn facts() -> PoolFacts {
         placement: CpuPlacement::SharedCpus,
         workload: WorkerWorkloadKind::TasksOnly,
         telemetry: crate::telemetry::worker::WorkerTelemetry::Off,
+        stored_value_limit: crate::worker::executor::protocol::StoredValueLimitBytes::new(
+            1_048_576,
+        )
+        .unwrap(),
     }
 }
 
@@ -119,8 +124,8 @@ async fn the_children_of_a_profile_start_one_process_each_and_end_at_the_stop() 
     ));
     let profile = profile(serde_json::json!({
         "isolated": {"kind": "isolated_children", "count": 1},
-        "shared_async": {"kind": "shared_async_children", "count": 1, "seats": 2},
-        "shared_thread": {"kind": "shared_thread_children", "count": 1, "seats": 2}
+        "shared_async": {"kind": "shared_async_children", "max_drain_time_ms": 15000, "count": 1, "seats": 2},
+        "shared_thread": {"kind": "shared_thread_children", "max_drain_time_ms": 15000, "count": 1, "seats": 2}
     }));
     let children = start(&profile, command, &spawner);
 
@@ -189,8 +194,8 @@ async fn each_route_goes_to_the_pool_of_its_kind() {
     let spawner = Spawner::start().unwrap();
     let profile = profile(serde_json::json!({
         "isolated": {"kind": "isolated_children", "count": 1},
-        "shared_async": {"kind": "shared_async_children", "count": 1, "seats": 2},
-        "shared_thread": {"kind": "shared_thread_children", "count": 1, "seats": 2}
+        "shared_async": {"kind": "shared_async_children", "max_drain_time_ms": 15000, "count": 1, "seats": 2},
+        "shared_thread": {"kind": "shared_thread_children", "max_drain_time_ms": 15000, "count": 1, "seats": 2}
     }));
     let isolated = task(1, ExecutionClass::Isolated);
     let shared_async = ClaimedTask {
@@ -235,7 +240,7 @@ async fn each_route_goes_to_the_pool_of_its_kind() {
 async fn an_attempt_of_an_unserved_class_never_reaches_a_child() {
     let spawner = Spawner::start().unwrap();
     let profile = profile(serde_json::json!({
-        "shared_async": {"kind": "shared_async_children", "count": 1, "seats": 2}
+        "shared_async": {"kind": "shared_async_children", "max_drain_time_ms": 15000, "count": 1, "seats": 2}
     }));
     let children = start(&profile, idle_child_of_any_kind(), &spawner);
 
@@ -261,7 +266,7 @@ async fn the_free_capacity_counts_the_waiting_children_and_the_free_seats_of_eac
     let spawner = Spawner::start().unwrap();
     let profile = profile(serde_json::json!({
         "isolated": {"kind": "isolated_children", "count": 1},
-        "shared_async": {"kind": "shared_async_children", "count": 1, "seats": 2}
+        "shared_async": {"kind": "shared_async_children", "max_drain_time_ms": 15000, "count": 1, "seats": 2}
     }));
     let isolated = task(1, ExecutionClass::Isolated);
     let shared_async = ClaimedTask {

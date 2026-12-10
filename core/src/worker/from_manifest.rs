@@ -50,7 +50,10 @@
 )]
 
 mod boot;
+mod child_exits;
 mod claimed;
+#[cfg(test)]
+mod exit_tests;
 mod serve;
 #[cfg(test)]
 mod serve_tests;
@@ -232,6 +235,14 @@ pub enum WorkerStartRefused {
     /// The worker serves workflows and its wake-up policy is refused.
     #[error("{0}")]
     WakeUpPolicy(WakeUpPolicyRefused),
+    /// The cluster settings of the definitions name a stored value limit
+    /// outside the bounds of `horsies_cluster_settings.stored_value_limit`.
+    #[error(
+        "the stored value limit {bytes} of the cluster settings is outside {}..={} bytes",
+        crate::broker::registries::STORED_VALUE_MIN_BYTES,
+        crate::broker::registries::STORED_VALUE_MAXIMUM
+    )]
+    StoredValueLimit { bytes: i64 },
     /// The scheduler settings are outside the bounds of the scheduler.
     #[error("the scheduler settings are refused: {0}")]
     Scheduler(SchedulerConfigError),

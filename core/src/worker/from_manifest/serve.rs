@@ -40,6 +40,7 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use super::boot::{BootedWorker, ServingParts, SPAWNER_STOP_BOUND};
+use super::child_exits::{settle_exit_share, DispatchedAttempt, DispatchedAttempts};
 use super::claimed::{child_run_of, ChildRun, QueueNames};
 use super::services::{run_relays, AppOutboxRelaysEnd};
 use super::wake_ups::{release_waiting_at_stop, AwaitingSeats, WakeUpHandOff};
@@ -49,8 +50,8 @@ use crate::worker::children::{attempt_end, WorkerChildren};
 use crate::worker::config::CLAIM_POLL_INTERVAL;
 use crate::worker::executor::slots::route::ClaimPlan;
 use crate::worker::executor::slots::{
-    watched_placement, ChildOfRun, ClaimedTask, ExecutionClass, FreeCapacity, OutcomeWriter,
-    PlacementReceipt, Settlement, Submitted,
+    watched_placement, AttemptEnd, ChildOfRun, ClaimedTask, ExecutionClass, FreeCapacity,
+    OutcomeWriter, PlacementReceipt, Settlement, Submitted,
 };
 use crate::worker::held_ends::{ClaimGate, HeldEnds};
 use crate::worker::worker::{
@@ -65,10 +66,16 @@ struct Serving<'a> {
     held_ends: &'a HeldEnds,
     queue_names: &'a QueueNames,
     claim_plan: ClaimPlan,
+    /// The attempts that the worker claims ahead of its free seats (the
+    /// profile's claim-ahead option); they wait in the pools.
+    claim_ahead: u32,
     /// The begun wake-ups that wait for a seat of their budget.
     wake_ups: &'a AwaitingSeats,
     /// The task of each dispatched attempt, until its end was written.
     attempts: &'a TaskTracker,
+    /// The dispatched attempts, until each end is written: the facts of the
+    /// occupants of a child exit.
+    dispatched: &'a Arc<DispatchedAttempts>,
     /// Notified when the end of an attempt came back from its pool: a seat
     /// may be free.
     freed: &'a Arc<Notify>,
@@ -82,6 +89,7 @@ pub(super) async fn serve_until_stopped(
 ) -> WorkerStopped {
     let drain = booted.beats.liveness.drain_token();
     let attempts = TaskTracker::new();
+    let dispatched = Arc::new(DispatchedAttempts::default());
     let freed = Arc::new(Notify::new());
     let relays = {
         let parts = &booted.serving;
@@ -92,8 +100,10 @@ pub(super) async fn serve_until_stopped(
             held_ends: &parts.held_ends,
             queue_names: &parts.queue_names,
             claim_plan: parts.claim_plan,
+            claim_ahead: parts.claim_ahead,
             wake_ups: &parts.wake_ups,
             attempts: &attempts,
+            dispatched: &dispatched,
             freed: &freed,
         };
         let serve_stop = stop.child_token();
@@ -172,14 +182,25 @@ fn open_seats(serving: &Serving<'_>, free: FreeCapacity, budget: ExecutionClass)
 }
 
 /// The room of the task claim: the free seats of every budget that no
-/// waiting wake-up holds.
+/// waiting wake-up holds, and the claim-ahead room that the tasks waiting
+/// in the pools past their free seats leave. The claim turn takes at most
+/// the claim budget of the worker.
 fn task_room(serving: &Serving<'_>, free: FreeCapacity) -> usize {
-    serving
+    let free_seats = serving
         .claim_plan
         .budgets()
         .into_iter()
         .map(|budget| open_seats(serving, free, budget))
-        .fold(0_usize, usize::saturating_add)
+        .fold(0_usize, usize::saturating_add);
+    let ahead = claim_ahead_room(serving.claim_ahead, serving.children.tasks_claimed_ahead());
+    free_seats.saturating_add(ahead)
+}
+
+/// The attempts that the claim may take ahead of the free seats: the
+/// claim-ahead option `claim_ahead` less the tasks `waiting` that already
+/// wait in the pools past their free seats. Pure.
+pub(super) fn claim_ahead_room(claim_ahead: u32, waiting: u32) -> usize {
+    usize::try_from(claim_ahead.saturating_sub(waiting)).unwrap_or(usize::MAX)
 }
 
 /// Claims and begins the due wake-ups of each budget strictly into its open
@@ -258,19 +279,25 @@ fn dispatch(serving: &Serving<'_>, dispatchable: DispatchableAttempt) {
     match child_run_of(attempt, input, serving.queue_names) {
         ChildRun::Ready(claimed) => {
             let task = claimed.task.clone();
+            serving.dispatched.keep(DispatchedAttempt {
+                attempt: dispatchable.attempt.clone(),
+                task: task.clone(),
+            });
             let (watch, receipt) = watched_placement(serving.held_ends);
             let child = match dispatchable.requires_fresh_isolated_process {
                 true => ChildOfRun::FreshChild,
                 false => ChildOfRun::AnyChild,
             };
             let submitted = serving.children.submit_watched(*claimed, child, watch);
-            let _task = serving.attempts.spawn(settle_attempt(
-                serving.writer.clone(),
-                task,
-                submitted,
-                receipt,
-                Arc::clone(serving.freed),
-            ));
+            let paths = EndPaths {
+                writer: serving.writer.clone(),
+                coordinator: Arc::clone(serving.coordinator),
+                dispatched: Arc::clone(serving.dispatched),
+                freed: Arc::clone(serving.freed),
+            };
+            let _task = serving
+                .attempts
+                .spawn(settle_attempt(paths, task, submitted, receipt));
         }
         ChildRun::InputNotText => {
             let coordinator = Arc::clone(serving.coordinator);
@@ -288,19 +315,46 @@ fn dispatch(serving: &Serving<'_>, dispatchable: DispatchableAttempt) {
     }
 }
 
-/// Waits for the end of one submitted attempt and writes it; the placement
-/// (with its hand-over of the held ends) is kept until the end is written.
-async fn settle_attempt(
+/// The two end paths of a dispatched attempt and what its task shares with
+/// the claim loop: the outcome writer of the slots (the ends that one
+/// attempt owns), the coordinator (the exit of a child, settled once for
+/// its occupants), the dispatched attempts, and the notice of a freed
+/// seat.
+struct EndPaths {
     writer: OutcomeWriter,
+    coordinator: Arc<WorkerCoordinator>,
+    dispatched: Arc<DispatchedAttempts>,
+    freed: Arc<Notify>,
+}
+
+/// Waits for the end of one submitted attempt and writes it: the exit of
+/// its child through the one settlement of that exit, every other end
+/// through the outcome writer. The placement (with its hand-over of the
+/// held ends) is kept until the end is written.
+async fn settle_attempt(
+    paths: EndPaths,
     task: ClaimedTask,
     submitted: Submitted,
     receipt: PlacementReceipt,
-    freed: Arc<Notify>,
 ) {
     let (placement, end) = tokio::join!(receipt.placement(), attempt_end(submitted));
-    freed.notify_one();
-    let settlement = writer.settle(&task, end).await;
+    paths.freed.notify_one();
+    let settlement = match end {
+        AttemptEnd::LostWithChild(share) => {
+            settle_exit_share(&paths.coordinator, &paths.dispatched, &share).await
+        }
+        own @ (AttemptEnd::NotDispatched(_)
+        | AttemptEnd::Result { .. }
+        | AttemptEnd::WorkerFailure { .. }
+        | AttemptEnd::TimedOut { .. }
+        | AttemptEnd::KilledForLoop { .. }
+        | AttemptEnd::Crashed { .. }
+        | AttemptEnd::EndUnknown { .. }
+        | AttemptEnd::Cancelled(_)
+        | AttemptEnd::ClaimLost(_)) => paths.writer.settle(&task, own).await,
+    };
     drop(placement);
+    paths.dispatched.forget(task.task_id);
     log_settlement(&task, settlement);
 }
 

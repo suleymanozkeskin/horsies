@@ -7,6 +7,9 @@
 //! as the cancel router does, and the child answers the `cancel_run` frame
 //! that the slot sends.
 
+use super::scripted::{exit_of, seat_end_of};
+use crate::catalog::SeatEndCode;
+use crate::worker::probation::ChildExitTrigger;
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -809,7 +812,8 @@ async fn an_async_run_alive_after_the_grace_ends_dropped() {
 
 /// A `cancelled` end with no `cancel_fired` first breaks the frame rules:
 /// the child is killed, and the run, which the parent sent the cancel to,
-/// ends as lost after the cancel.
+/// is an occupant of the unexplained death of its child, with its stop
+/// request.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_cancelled_end_without_cancel_fired_is_a_violation() {
     let first = task(1, ExecutionClass::SharedAsync);
@@ -835,16 +839,21 @@ async fn a_cancelled_end_without_cancel_fired_is_a_violation() {
     let receiver = submit_shared(&pool, &first, work_of(ExecutionClass::SharedAsync));
     route_cancel_when_held(&live, &first).await;
 
-    assert_eq!(
-        answer_of(receiver).await,
-        AttemptEnd::Cancelled(CancelledEnd::ChildLost)
+    let end = answer_of(receiver).await;
+    let (exit, occupant) = exit_of(&end, &first);
+    assert!(
+        matches!(exit.trigger, ChildExitTrigger::UnexpectedDeath { .. }),
+        "{:?}",
+        exit.trigger
     );
+    assert!(occupant.is_stop_requested);
     stop_shared(pool, spawner).await;
 }
 
 /// A neighbour of a cancelled async run that does not stop is not killed
 /// before it ends: the child is killed only once no run in it has time
-/// left, and the stuck cancelled run then ends as killed after the cancel.
+/// left, and the stuck cancelled run then ends as a stuck occupant with its
+/// stop request (the end statement ends it cancelled).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_neighbour_of_a_stuck_cancelled_run_ends_in_its_own_time() {
     let stuck_task = task(1, ExecutionClass::SharedAsync);
@@ -891,9 +900,15 @@ async fn a_neighbour_of_a_stuck_cancelled_run_ends_in_its_own_time() {
     );
 
     assert_eq!(answer_of(neighbour_answer).await, reported(2));
+    let end = answer_of(stuck_answer).await;
+    let (_exit, occupant) = exit_of(&end, &stuck_task);
+    assert!(
+        occupant.is_stuck && occupant.is_stop_requested,
+        "{occupant:?}"
+    );
     assert_eq!(
-        answer_of(stuck_answer).await,
-        AttemptEnd::Cancelled(CancelledEnd::ChildKilled)
+        seat_end_of(&end, &stuck_task),
+        SeatEndCode::StuckChildKilled
     );
     stop_shared(pool, spawner).await;
 }

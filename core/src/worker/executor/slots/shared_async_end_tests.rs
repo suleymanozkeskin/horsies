@@ -2,6 +2,8 @@
 //! shared async child end when the child ends, the capacity, the start and
 //! the stop of a shared pool, and the second backstop.
 
+use super::scripted::seat_end_of;
+use crate::catalog::SeatEndCode;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -74,7 +76,7 @@ async fn stop_shared(pool: SharedPool, spawner: Spawner) {
 
 fn crash_reason(end: AttemptEnd) -> String {
     match end {
-        AttemptEnd::Crashed { reason } => reason.into_string(),
+        AttemptEnd::LostWithChild(share) => share.exit().loss.as_str().to_owned(),
         other => panic!("expected the crash path, got {other:?}"),
     }
 }
@@ -687,11 +689,8 @@ async fn the_stuck_backstop_kills_a_child_frozen_after_its_last_cancel() {
     let returned_answer = submit_shared(&pool, &returned_task, short_work());
 
     assert_eq!(
-        answer_of(second_answer).await,
-        timed_out(
-            RetryPlacement::SameClass,
-            TimeoutCancel::Ended(CancelEnd::KilledWithChild)
-        )
+        seat_end_of(&answer_of(second_answer).await, &second),
+        SeatEndCode::StuckChildKilled
     );
     assert!(started.elapsed() >= Duration::from_secs(21));
     assert_eq!(answer_of(returned_answer).await, reported(2));
@@ -742,12 +741,12 @@ async fn a_stuck_run_keeps_its_seat_at_the_stuck_backstop() {
         }
     );
     assert_eq!(
-        answer_of(stuck_answer).await,
-        timed_out(
-            RetryPlacement::Isolated,
-            TimeoutCancel::Ended(CancelEnd::KilledWithChild)
-        )
+        seat_end_of(&answer_of(stuck_answer).await, &stuck),
+        SeatEndCode::WorkerShutdownDrainBound
     );
-    let _ = crash_reason(answer_of(neighbour_answer).await);
+    assert_eq!(
+        seat_end_of(&answer_of(neighbour_answer).await, &neighbour),
+        SeatEndCode::WorkerShutdownDrainBound
+    );
     let _ = spawner.stop(SPAWNER_STOP_WAIT);
 }

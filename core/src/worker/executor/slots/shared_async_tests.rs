@@ -5,6 +5,8 @@
 //! scripts here send those reports, so each test checks what the parent
 //! does with them.
 
+use super::scripted::seat_end_of;
+use crate::catalog::SeatEndCode;
 use std::collections::HashMap;
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::sync::Arc;
@@ -101,7 +103,7 @@ async fn stop_shared(pool: SharedPool, spawner: Spawner) {
 
 fn crash_reason(end: AttemptEnd) -> String {
     match end {
-        AttemptEnd::Crashed { reason } => reason.into_string(),
+        AttemptEnd::LostWithChild(share) => share.exit().loss.as_str().to_owned(),
         other => panic!("expected the crash path, got {other:?}"),
     }
 }
@@ -654,10 +656,10 @@ async fn a_refusal_on_a_shared_seat_ends_with_its_result() {
 /// Python `TestDeadline::test_the_backstop_kills_a_frozen_child` and
 /// `TestBlockedLoop::test_a_block_that_holds_the_gil_names_no_culprit`: a
 /// child that reports nothing is killed by the backstop of the run past
-/// its deadline; that run times out in its class, and its neighbour, with
-/// time left and no named cause, takes the crash path.
+/// its deadline; that run is stuck (seat end 14), and its neighbour, with
+/// time left, ends as the neighbour of a stuck run (seat end 21).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_backstop_kills_a_frozen_async_child_and_its_neighbour_takes_the_crash_path() {
+async fn the_backstop_kills_a_frozen_async_child_and_its_neighbour_ends_as_a_neighbour() {
     let frozen = shared_task(1);
     let neighbour = shared_task(2);
     let script = format!(
@@ -678,24 +680,24 @@ async fn the_backstop_kills_a_frozen_async_child_and_its_neighbour_takes_the_cra
     let neighbour_answer = submit_shared(&pool, &neighbour, long_work());
 
     assert_eq!(
-        answer_of(frozen_answer).await,
-        timed_out(
-            RetryPlacement::SameClass,
-            TimeoutCancel::Ended(CancelEnd::KilledWithChild)
-        )
+        seat_end_of(&answer_of(frozen_answer).await, &frozen),
+        SeatEndCode::StuckChildKilled
     );
     assert!(started.elapsed() >= Duration::from_secs(11));
-    let _ = crash_reason(answer_of(neighbour_answer).await);
+    assert_eq!(
+        seat_end_of(&answer_of(neighbour_answer).await, &neighbour),
+        SeatEndCode::KilledAsNeighbourOfStuckOccupant
+    );
     stop_shared(pool, spawner).await;
 }
 
 /// Python `TestDeadline::test_the_backstop_leaves_a_live_child_whose_task_is_stuck`
 /// and `TestNamedCulpritAtAKill::test_a_stuck_task_killed_at_the_drain_deadline_retries_isolated`:
 /// a child that reported a run stuck is alive, so the backstops pass it;
-/// the drain deadline of the stop kills it, the stuck run keeps its
-/// isolated retry, and the neighbour takes the crash path.
+/// the drain deadline of the stop kills it before its `max_drain_time`, and
+/// both runs end lost at the worker's stop (never blamed).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_child_that_reported_a_run_stuck_survives_the_backstops_and_the_drain_kill_isolates_it() {
+async fn a_child_that_reported_a_run_stuck_survives_the_backstops_and_ends_at_the_drain_kill() {
     let stuck = shared_task(1);
     let neighbour = shared_task(2);
     let stuck_run = run_ref(&stuck, 1);
@@ -741,13 +743,13 @@ async fn a_child_that_reported_a_run_stuck_survives_the_backstops_and_the_drain_
         }
     );
     assert_eq!(
-        answer_of(stuck_answer).await,
-        timed_out(
-            RetryPlacement::Isolated,
-            TimeoutCancel::Ended(CancelEnd::KilledWithChild)
-        )
+        seat_end_of(&answer_of(stuck_answer).await, &stuck),
+        SeatEndCode::WorkerShutdownDrainBound
     );
-    let _ = crash_reason(answer_of(neighbour_answer).await);
+    assert_eq!(
+        seat_end_of(&answer_of(neighbour_answer).await, &neighbour),
+        SeatEndCode::WorkerShutdownDrainBound
+    );
     let _ = spawner.stop(SPAWNER_STOP_WAIT);
 }
 
@@ -776,13 +778,13 @@ async fn the_backstop_kills_a_child_that_reported_only_the_deadline() {
     let neighbour_answer = submit_shared(&pool, &neighbour, long_work());
 
     assert_eq!(
-        answer_of(frozen_answer).await,
-        timed_out(
-            RetryPlacement::SameClass,
-            TimeoutCancel::Ended(CancelEnd::KilledWithChild)
-        )
+        seat_end_of(&answer_of(frozen_answer).await, &frozen),
+        SeatEndCode::StuckChildKilled
     );
-    let _ = crash_reason(answer_of(neighbour_answer).await);
+    assert_eq!(
+        seat_end_of(&answer_of(neighbour_answer).await, &neighbour),
+        SeatEndCode::KilledAsNeighbourOfStuckOccupant
+    );
     stop_shared(pool, spawner).await;
 }
 
@@ -874,11 +876,8 @@ async fn a_stuck_run_waits_for_its_neighbour_then_the_child_is_killed() {
     assert!(not_answered(&mut stuck_answer));
     assert_eq!(answer_of(neighbour_answer).await, reported(1));
     assert_eq!(
-        answer_of(stuck_answer).await,
-        timed_out(
-            RetryPlacement::Isolated,
-            TimeoutCancel::Ended(CancelEnd::KilledWithChild)
-        )
+        seat_end_of(&answer_of(stuck_answer).await, &stuck),
+        SeatEndCode::StuckChildKilled,
     );
     ended(first_child.as_pid_t()).await;
     assert_eq!(
@@ -961,13 +960,7 @@ async fn a_run_stuck_alone_is_killed_at_once_and_retries_isolated() {
 
     let answer = answer_of(submit_shared(&pool, &first, short_work())).await;
 
-    assert_eq!(
-        answer,
-        timed_out(
-            RetryPlacement::Isolated,
-            TimeoutCancel::Ended(CancelEnd::KilledWithChild)
-        )
-    );
+    assert_eq!(seat_end_of(&answer, &first), SeatEndCode::StuckChildKilled);
     ended(pid.as_pid_t()).await;
     stop_shared(pool, spawner).await;
 }
@@ -1197,20 +1190,14 @@ async fn a_blocked_loop_names_the_culprit_and_its_neighbour() {
     let neighbour_answer = submit_shared(&pool, &neighbour, long_work());
     let culprit_answer = submit_shared(&pool, &culprit, long_work());
 
-    match answer_of(culprit_answer).await {
-        AttemptEnd::KilledForLoop { code, retry, .. } => {
-            assert_eq!(code, LoopKillCode::TaskBlockedLoop);
-            assert_eq!(retry, RetryPlacement::Isolated);
-        }
-        other => panic!("expected the blocked-loop verdict, got {other:?}"),
-    }
-    match answer_of(neighbour_answer).await {
-        AttemptEnd::KilledForLoop { code, retry, .. } => {
-            assert_eq!(code, LoopKillCode::NeighbourBlockedLoop);
-            assert_eq!(retry, RetryPlacement::SameClass);
-        }
-        other => panic!("expected the neighbour verdict, got {other:?}"),
-    }
+    assert_eq!(
+        seat_end_of(&answer_of(culprit_answer).await, &culprit),
+        SeatEndCode::BlockedSharedEventLoop
+    );
+    assert_eq!(
+        seat_end_of(&answer_of(neighbour_answer).await, &neighbour),
+        SeatEndCode::KilledAsNeighbourOfBlockedLoop
+    );
     stop_shared(pool, spawner).await;
 }
 
@@ -1246,12 +1233,9 @@ async fn a_result_written_before_the_kill_ends_its_run_with_the_result() {
     let culprit_answer = submit_shared(&pool, &culprit, long_work());
 
     assert_eq!(answer_of(neighbour_answer).await, reported(1));
-    match answer_of(culprit_answer).await {
-        AttemptEnd::KilledForLoop { code, retry, .. } => {
-            assert_eq!(code, LoopKillCode::TaskBlockedLoop);
-            assert_eq!(retry, RetryPlacement::Isolated);
-        }
-        other => panic!("expected the blocked-loop verdict, got {other:?}"),
-    }
+    assert_eq!(
+        seat_end_of(&answer_of(culprit_answer).await, &culprit),
+        SeatEndCode::BlockedSharedEventLoop
+    );
     stop_shared(pool, spawner).await;
 }

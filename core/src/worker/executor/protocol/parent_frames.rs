@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::bounds::{
-    AsyncSeats, CancelGraceMs, ExecutorThreads, PoolMaxSize, PoolMinSize, RunLeaseMs, TaskSendPool,
+    AsyncSeats, CancelGraceMs, DatabaseStepConnections, ExecutorThreads, MaxDrainTimeMs,
+    PoolMaxSize, PoolMinSize, RunLeaseMs, StartHookMs, StoredValueLimitBytes, TaskSendPool,
     TaskTimeoutMs, ThreadSeats,
 };
 use super::child_frames::RunRef;
@@ -146,6 +147,12 @@ pub struct SharedAsyncChild {
     pub pool: ChildPool,
     pub executor_threads: ExecutorThreads,
     pub task_send_pool: TaskSendPool,
+    /// The most time that the child runs once it drains (a seat occupant
+    /// is stuck) before the worker kills it.
+    pub max_drain_time: MaxDrainTimeMs,
+    /// The connections of the child's pool for the bodies of its database
+    /// steps.
+    pub database_step_connections: DatabaseStepConnections,
 }
 
 /// A child that runs up to `seats` blocking tasks at once, each on a thread.
@@ -159,6 +166,10 @@ pub struct SharedThreadChild {
     pub pool: ChildPool,
     pub task_send_pool: TaskSendPool,
     pub recycle_above: MemoryLimit,
+    /// As [`SharedAsyncChild::max_drain_time`].
+    pub max_drain_time: MaxDrainTimeMs,
+    /// As [`SharedAsyncChild::database_step_connections`].
+    pub database_step_connections: DatabaseStepConnections,
 }
 
 /// A child that runs the event handlers of the app. It runs no task: it
@@ -256,6 +267,22 @@ pub struct InitFrame {
     pub database: Option<ChildDatabaseInit>,
     pub process_name: String,
     pub child_kind: ChildKind,
+    /// The start hook that the child runs before it takes work, with its
+    /// time limit, or none.
+    pub start_hook: StartHookLimit,
+    /// The registered stored value limit of the cluster: the largest value
+    /// that the child sends to be stored.
+    pub stored_value_limit: StoredValueLimitBytes,
+}
+
+/// Whether a child runs the app's start hook before it takes work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartHookLimit {
+    /// The child runs the app's start hook, for at most this long; a hook
+    /// that runs longer ends the child with exit code 173.
+    Within(StartHookMs),
+    /// The child runs no start hook.
+    NoStartHook,
 }
 
 /// Stored options of a claimed row that the worker cannot use. The child
@@ -561,6 +588,8 @@ enum ParentWire<'a> {
         database: Option<DatabaseInitWire<'a>>,
         process_name: &'a str,
         child_kind: ChildKindWire,
+        start_hook: StartHookWire,
+        stored_value_limit_bytes: u64,
     },
     Run {
         task_id: Uuid,
@@ -738,16 +767,27 @@ enum ChildKindWire {
         pool: PoolWire,
         executor_threads: u64,
         task_send_pool: u64,
+        max_drain_time_ms: u64,
+        database_step_connections: u64,
     },
     SharedThread {
         seats: u64,
         pool: PoolWire,
         task_send_pool: u64,
         recycle_above: MemoryLimitWire,
+        max_drain_time_ms: u64,
+        database_step_connections: u64,
     },
     Handler {
         task_send_pool: u64,
     },
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum StartHookWire {
+    Within { max_ms: u64 },
+    NoStartHook,
 }
 
 #[derive(Serialize)]
@@ -857,16 +897,27 @@ fn child_kind_wire(kind: ChildKind) -> ChildKindWire {
             pool: pool_wire(child.pool),
             executor_threads: child.executor_threads.get(),
             task_send_pool: child.task_send_pool.get(),
+            max_drain_time_ms: child.max_drain_time.get(),
+            database_step_connections: child.database_step_connections.get(),
         },
         ChildKind::SharedThread(child) => ChildKindWire::SharedThread {
             seats: child.seats.get(),
             pool: pool_wire(child.pool),
             task_send_pool: child.task_send_pool.get(),
             recycle_above: memory_limit_wire(child.recycle_above),
+            max_drain_time_ms: child.max_drain_time.get(),
+            database_step_connections: child.database_step_connections.get(),
         },
         ChildKind::Handler(child) => ChildKindWire::Handler {
             task_send_pool: child.task_send_pool.get(),
         },
+    }
+}
+
+fn start_hook_wire(limit: StartHookLimit) -> StartHookWire {
+    match limit {
+        StartHookLimit::Within(max) => StartHookWire::Within { max_ms: max.get() },
+        StartHookLimit::NoStartHook => StartHookWire::NoStartHook,
     }
 }
 
@@ -954,6 +1005,8 @@ pub fn encode_parent_frame(frame: &ParentFrame) -> Result<EncodedFrame<'_>, Fram
                 }),
                 process_name: &init.process_name,
                 child_kind: child_kind_wire(init.child_kind),
+                start_hook: start_hook_wire(init.start_hook),
+                stored_value_limit_bytes: init.stored_value_limit.get(),
             },
             NO_BODY,
         ),
@@ -1253,6 +1306,8 @@ fn decode_init(fields: &Fields<'_>) -> Result<InitFrame, MalformedFrame> {
         "database",
         "process_name",
         "child_kind",
+        "start_hook",
+        "stored_value_limit_bytes",
     ])?;
     let database = match fields.optional_object("database")? {
         Some(db_fields) => Some(decode_database_init(&db_fields)?),
@@ -1264,7 +1319,23 @@ fn decode_init(fields: &Fields<'_>) -> Result<InitFrame, MalformedFrame> {
         database,
         process_name: fields.owned_text("process_name")?,
         child_kind: decode_child_kind(&fields.object("child_kind")?)?,
+        start_hook: decode_start_hook(&fields.object("start_hook")?)?,
+        stored_value_limit: fields.bounded_count("stored_value_limit_bytes")?,
     })
+}
+
+fn decode_start_hook(hook: &Fields<'_>) -> Result<StartHookLimit, MalformedFrame> {
+    match hook.kind()? {
+        "within" => {
+            hook.only(&["kind", "max_ms"])?;
+            Ok(StartHookLimit::Within(hook.bounded_count("max_ms")?))
+        }
+        "no_start_hook" => {
+            hook.only(&["kind"])?;
+            Ok(StartHookLimit::NoStartHook)
+        }
+        other => Err(hook.unknown_kind(other)),
+    }
 }
 
 fn decode_program(program: &Fields<'_>) -> Result<ChildProgram, MalformedFrame> {
@@ -1413,21 +1484,35 @@ fn decode_child_kind(kind: &Fields<'_>) -> Result<ChildKind, MalformedFrame> {
                 "pool",
                 "executor_threads",
                 "task_send_pool",
+                "max_drain_time_ms",
+                "database_step_connections",
             ])?;
             Ok(ChildKind::SharedAsync(SharedAsyncChild {
                 seats: kind.bounded_count("seats")?,
                 pool: decode_pool(&kind.object("pool")?)?,
                 executor_threads: kind.bounded_count("executor_threads")?,
                 task_send_pool: kind.bounded_count("task_send_pool")?,
+                max_drain_time: kind.bounded_count("max_drain_time_ms")?,
+                database_step_connections: kind.bounded_count("database_step_connections")?,
             }))
         }
         "shared_thread" => {
-            kind.only(&["kind", "seats", "pool", "task_send_pool", "recycle_above"])?;
+            kind.only(&[
+                "kind",
+                "seats",
+                "pool",
+                "task_send_pool",
+                "recycle_above",
+                "max_drain_time_ms",
+                "database_step_connections",
+            ])?;
             Ok(ChildKind::SharedThread(SharedThreadChild {
                 seats: kind.bounded_count("seats")?,
                 pool: decode_pool(&kind.object("pool")?)?,
                 task_send_pool: kind.bounded_count("task_send_pool")?,
                 recycle_above: decode_memory_limit(&kind.object("recycle_above")?)?,
+                max_drain_time: kind.bounded_count("max_drain_time_ms")?,
+                database_step_connections: kind.bounded_count("database_step_connections")?,
             }))
         }
         "handler" => {

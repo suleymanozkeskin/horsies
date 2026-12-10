@@ -4,8 +4,8 @@
 use tokio::sync::oneshot;
 
 use super::{
-    Answer, AttemptEnd, BodyReturn, CancelledEnd, ChildExit, ChildLost, LossCause, ProcessId,
-    TaskAnswer,
+    Answer, AttemptEnd, BodyReturn, CancelledEnd, ChildExit, ChildLost, IsolatedOccupant,
+    LossCause, ProcessId, TaskAnswer,
 };
 use crate::events::LostClaimEnd;
 use crate::worker::cancel_router::StopCause;
@@ -25,23 +25,49 @@ fn lost(cause: LossCause, exit: ChildExit) -> ChildLost {
 /// The answer of a task in flight, not answered yet.
 fn open_answer() -> TaskAnswer {
     let (sender, _receiver) = oneshot::channel();
-    TaskAnswer::new(Answer::new(sender))
+    TaskAnswer::new(
+        Answer::new(sender),
+        IsolatedOccupant {
+            task_id: uuid::Uuid::from_u128(7),
+            occupants_done: 2,
+        },
+    )
 }
 
-/// Python `TestHandle::test_a_loss_before_the_return_is_the_loss`: a child
-/// lost before the body returned gives the crash path of the loss.
+/// A child lost before the body returned ends the task with the exit of
+/// its child: one report with the task as its one occupant, the child's
+/// finished tasks, and the trigger of the loss.
 #[test]
-fn a_loss_before_the_return_takes_the_crash_path_of_the_loss() {
-    let killed = lost(
-        LossCause::KilledByParent,
-        ChildExit::Reaped(ReapedExit::KilledBySignal(9)),
+fn a_loss_before_the_return_ends_the_task_with_the_exit_of_its_child() {
+    let died = lost(
+        LossCause::ChildDied,
+        ChildExit::Reaped(ReapedExit::KilledBySignal(11)),
     );
 
     let (_answer, end) = open_answer()
-        .open_at_loss(&killed)
+        .open_at_loss(&died)
         .expect("the answer is still open");
 
-    assert_eq!(end, AttemptEnd::of_lost_child(&killed));
+    let AttemptEnd::LostWithChild(share) = end else {
+        panic!("the end of a lost child is its exit: {end:?}");
+    };
+    let exit = share.exit();
+    assert_eq!(share.task_run_id(), uuid::Uuid::from_u128(7));
+    assert_eq!(
+        exit.execution_mode,
+        crate::broker::registries::ExecutionMode::Isolated
+    );
+    assert_eq!(exit.occupants_done, 2);
+    assert_eq!(
+        exit.trigger,
+        crate::worker::probation::ChildExitTrigger::UnexpectedDeath {
+            exit_facts: crate::core::lifecycle::ExitFacts {
+                kind: crate::catalog::ChildProcessExitKind::OsSignal,
+                value: Some(11),
+            },
+        }
+    );
+    assert_eq!(exit.occupants.len(), 1);
 }
 
 /// Python `TestHandle::test_a_loss_after_the_return_keeps_what_the_body_returned`

@@ -63,7 +63,7 @@ async fn a_slot_that_goes_down_holds_no_task() {
 
     let lost_end = answer_of(submit_isolated(&pool, &lost, IsolatedDeadline::NoDeadline)).await;
     assert!(
-        matches!(lost_end, AttemptEnd::Crashed { .. }),
+        matches!(lost_end, AttemptEnd::LostWithChild(_)),
         "{lost_end:?}"
     );
     until(

@@ -6,6 +6,7 @@ use std::fmt;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use super::child_exit::ChildExitShare;
 use crate::core::task::error::OperationalCode;
 use crate::events::{
     AttemptNumber, AttemptStart, LostClaimEnd, MaxRetries, OperatorCancelEnd, RunTrace,
@@ -54,8 +55,8 @@ impl RetryFacts {
 }
 
 impl RetryFacts {
-    /// The retry budget of the row: `max_retries`, which the table holds
-    /// from 0 to 20 (`horsies_tasks_retry_range`).
+    /// The retry budget of the row: `max_retries`, from 0 to
+    /// `MAX_TASK_RETRIES` (the attempts of a row are at most 32,767).
     pub fn max_retries_allowed(&self) -> MaxRetries {
         match u32::try_from(self.max_retries)
             .ok()
@@ -63,7 +64,7 @@ impl RetryFacts {
         {
             Some(budget) => budget,
             None => unreachable!(
-                "the table holds max_retries from 0 to MAX_TASK_RETRIES: {}",
+                "a claimed row holds max_retries from 0 to MAX_TASK_RETRIES: {}",
                 self.max_retries
             ),
         }
@@ -338,6 +339,10 @@ pub enum AttemptEnd {
     /// included: the crash path (`WORKER_CRASHED`). The reason is built by
     /// [`AttemptEnd::of_lost_child`].
     Crashed { reason: FailureDetail },
+    /// The child exited, with its exit seen, while the run was in it with
+    /// no end of its own: the run ends with the child's exit, which the
+    /// worker settles once for every occupant of the child.
+    LostWithChild(ChildExitShare),
     /// The child was killed and its exit was not seen. Nothing is written:
     /// stale recovery or the claim lease decides the row.
     EndUnknown { pid: ProcessId },
@@ -460,4 +465,33 @@ pub enum Settlement {
     /// refused the statement, or the value did not encode); the row waits
     /// for recovery.
     WriteFailed,
+}
+
+#[cfg(test)]
+mod retry_budget_tests {
+    use super::RetryFacts;
+
+    /// A row of 100 attempts (above the 21 attempts that the run frame once
+    /// held) gives the run frame its retry budget: no claimed row's budget
+    /// is outside the frame's bound.
+    #[test]
+    fn a_row_of_one_hundred_attempts_gives_the_run_frame_its_retry_budget() {
+        let last = RetryFacts {
+            retry_count: 99,
+            max_retries: 99,
+        };
+        assert_eq!(last.max_retries_allowed().get(), 99);
+        assert_eq!(last.attempt().get(), 100);
+    }
+
+    /// The largest budget of a row (32,767 attempts) is in the frame's
+    /// bound.
+    #[test]
+    fn the_largest_retry_budget_of_a_row_is_in_the_frame_bound() {
+        let largest = RetryFacts {
+            retry_count: 0,
+            max_retries: 32_766,
+        };
+        assert_eq!(largest.max_retries_allowed().get(), 32_766);
+    }
 }

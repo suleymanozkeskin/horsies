@@ -531,6 +531,11 @@ fn init_frame() -> InitFrame {
         log_level: ChildLogLevel::Info,
         database: None,
         process_name: "horsies-test-child".to_owned(),
+        start_hook: crate::worker::executor::protocol::StartHookLimit::NoStartHook,
+        stored_value_limit: crate::worker::executor::protocol::StoredValueLimitBytes::new(
+            1_048_576,
+        )
+        .expect("1 MiB is a stored value limit"),
         child_kind: ChildKind::Isolated(IsolatedChild {
             pool: ChildPool {
                 min_size: PoolMinSize::new(0).unwrap(),
@@ -742,7 +747,8 @@ async fn the_deadline_kills_the_child_and_ends_the_task_as_timed_out() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_child_that_dies_with_a_task_takes_the_crash_path() {
     match run_through_pool("exit 3", IsolatedDeadline::NoDeadline).await {
-        AttemptEnd::Crashed { reason } => {
+        AttemptEnd::LostWithChild(share) => {
+            let reason = share.exit().loss.clone();
             assert!(reason.as_str().contains("exit code 3"), "{reason}");
         }
         other => panic!("expected the crash path, got {other:?}"),

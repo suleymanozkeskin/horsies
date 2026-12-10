@@ -18,6 +18,11 @@ fn init_frame_round_trips_with_database_none_for_plain_task_child() {
         log_level: ChildLogLevel::Info,
         database: None,
         process_name: "horsies-plain-child".to_owned(),
+        start_hook: crate::worker::executor::protocol::StartHookLimit::NoStartHook,
+        stored_value_limit: crate::worker::executor::protocol::StoredValueLimitBytes::new(
+            1_048_576,
+        )
+        .expect("1 MiB is a stored value limit"),
         child_kind: ChildKind::Isolated(IsolatedChild {
             pool: ChildPool {
                 min_size: PoolMinSize::new(0).unwrap(),

@@ -1,6 +1,8 @@
 //! Tests of the board of every slot, and of shared pools driven by
 //! scripted children (bash scripts that write frames with `printf`).
 
+use super::scripted::own_seat_end;
+use crate::catalog::SeatEndCode;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
@@ -161,11 +163,25 @@ fn init_frame(kind: SharedChildKindOfTest) -> InitFrame {
             pool: child_pool(),
             executor_threads: ExecutorThreads::new(2).unwrap(),
             task_send_pool: TaskSendPool::new(1).unwrap(),
+            max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMs::new(
+                super::scripted::SCRIPTED_MAX_DRAIN_TIME_MS,
+            )
+            .expect("a drain time"),
+            database_step_connections:
+                crate::worker::executor::protocol::DatabaseStepConnections::new(0)
+                    .expect("0 is a database step pool size"),
         }),
         SharedChildKindOfTest::Thread => ChildKind::SharedThread(SharedThreadChild {
             seats: ThreadSeats::new(2).unwrap(),
             pool: child_pool(),
             task_send_pool: TaskSendPool::new(1).unwrap(),
+            max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMs::new(
+                super::scripted::SCRIPTED_MAX_DRAIN_TIME_MS,
+            )
+            .expect("a drain time"),
+            database_step_connections:
+                crate::worker::executor::protocol::DatabaseStepConnections::new(0)
+                    .expect("0 is a database step pool size"),
             recycle_above: MemoryLimit::Off,
         }),
     };
@@ -174,6 +190,11 @@ fn init_frame(kind: SharedChildKindOfTest) -> InitFrame {
         log_level: ChildLogLevel::Info,
         database: None,
         process_name: "horsies-test-shared".to_owned(),
+        start_hook: crate::worker::executor::protocol::StartHookLimit::NoStartHook,
+        stored_value_limit: crate::worker::executor::protocol::StoredValueLimitBytes::new(
+            1_048_576,
+        )
+        .expect("1 MiB is a stored value limit"),
         child_kind,
     }
 }
@@ -400,11 +421,10 @@ async fn a_blocked_loop_kills_the_child_and_names_its_holder() {
     )
     .await
     {
-        AttemptEnd::KilledForLoop { code, retry, .. } => {
-            assert_eq!(code, LoopKillCode::TaskBlockedLoop);
-            assert_eq!(retry, RetryPlacement::Isolated);
+        end @ AttemptEnd::LostWithChild(_) => {
+            assert_eq!(own_seat_end(&end), SeatEndCode::BlockedSharedEventLoop);
         }
-        other => panic!("expected the blocked-loop verdict, got {other:?}"),
+        other => panic!("expected the exit of a blocked loop, got {other:?}"),
     }
 }
 
@@ -420,7 +440,8 @@ async fn a_report_out_of_order_kills_the_child() {
     )
     .await
     {
-        AttemptEnd::Crashed { reason } => {
+        AttemptEnd::LostWithChild(share) => {
+            let reason = share.exit().loss.clone();
             assert!(reason.as_str().contains("bad frame"), "{reason}");
         }
         other => panic!("expected the crash path, got {other:?}"),
@@ -428,45 +449,40 @@ async fn a_report_out_of_order_kills_the_child() {
 }
 
 /// Python `test_shared_thread_tasks.py`: the first deadline closes a thread
-/// child; with no run left that has time, the child is killed and the
-/// culprit retries isolated.
+/// child; with no run left that has time (the run past its deadline is
+/// stuck: a thread cannot be stopped), the child is killed and the run is
+/// blamed as stuck.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_thread_child_is_killed_once_no_run_has_time_left() {
     assert_eq!(
-        run_one(
-            SharedChildKindOfTest::Thread,
-            &[ChildFrame::DeadlineFired(run_ref())],
-            "exec sleep 60",
-            Duration::from_secs(30),
-        )
-        .await,
-        AttemptEnd::TimedOut {
-            timeout: timeout(),
-            retry: RetryPlacement::Isolated,
-            cancel: TimeoutCancel::NoSignal,
-            seen: crate::worker::executor::slots::TimeoutSeen::AtKill,
-        }
+        own_seat_end(
+            &run_one(
+                SharedChildKindOfTest::Thread,
+                &[ChildFrame::DeadlineFired(run_ref())],
+                "exec sleep 60",
+                Duration::from_secs(30),
+            )
+            .await
+        ),
+        SeatEndCode::StuckChildKilled
     );
 }
 
 /// A frozen thread child reports nothing: the backstop at `timeout + 10 s`
-/// kills it, and the run, past its deadline, ends at its timeout.
+/// kills it, and the run, frozen past its deadline, is stuck.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_backstop_kills_a_frozen_child() {
     assert_eq!(
-        run_one(
-            SharedChildKindOfTest::Thread,
-            &[],
-            "exec sleep 60",
-            Duration::from_secs(40),
-        )
-        .await,
-        AttemptEnd::TimedOut {
-            timeout: timeout(),
-            retry: RetryPlacement::SameClass,
-            cancel: TimeoutCancel::NoSignal,
-            seen: crate::worker::executor::slots::TimeoutSeen::AtKill,
-        }
+        own_seat_end(
+            &run_one(
+                SharedChildKindOfTest::Thread,
+                &[],
+                "exec sleep 60",
+                Duration::from_secs(40),
+            )
+            .await
+        ),
+        SeatEndCode::StuckChildKilled
     );
 }
 

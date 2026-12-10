@@ -253,7 +253,7 @@ async fn a_count_that_does_not_grow_takes_the_crash_path() {
     ))
     .await;
 
-    assert!(matches!(answer, AttemptEnd::Crashed { .. }), "{answer:?}");
+    assert!(matches!(answer, AttemptEnd::LostWithChild(_)), "{answer:?}");
     stop_pool(pool, spawner).await;
 }
 

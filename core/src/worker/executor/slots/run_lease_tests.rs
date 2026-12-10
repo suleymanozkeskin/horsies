@@ -116,12 +116,23 @@ async fn a_child_whose_lease_ended_gives_the_crash_end_that_names_the_lease() {
         start_isolated_with_live(&spawner, 1, isolated_config(shell(&script)), live);
     let answer = submit_isolated(&pool, &job, IsolatedDeadline::NoDeadline);
     match answer_of(answer).await {
-        AttemptEnd::Crashed { reason } => assert!(
-            reason.as_str().contains(&format!(
-                "child died: exit code {RUN_LEASE_ENDED_EXIT_CODE} ({RUN_LEASE_ENDED_TEXT})"
-            )),
-            "{reason}",
-        ),
+        AttemptEnd::LostWithChild(share) => {
+            let reason = &share.exit().loss;
+            assert!(
+                reason.as_str().contains(&format!(
+                    "child died: exit code {RUN_LEASE_ENDED_EXIT_CODE} ({RUN_LEASE_ENDED_TEXT})"
+                )),
+                "{reason}",
+            );
+            assert!(
+                matches!(
+                    share.exit().trigger,
+                    crate::worker::probation::ChildExitTrigger::SeatLeaseExpired { .. }
+                ),
+                "a child that exits with the lease code is a lease end: {:?}",
+                share.exit().trigger
+            );
+        }
         other => panic!("expected the crash path, got {other:?}"),
     }
     stop_isolated(pool, spawner).await;

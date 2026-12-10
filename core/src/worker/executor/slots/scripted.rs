@@ -40,6 +40,11 @@ use crate::worker::executor::protocol::{
 use crate::worker::executor::supervisor::{ChildCommand, Spawner, CHILD_KILL_WAIT};
 use crate::worker::retry::read_stored_options;
 
+/// The `max_drain_time` of every scripted shared child: longer than every
+/// wait of the tests of the slot rules, so only a test that names its own
+/// drain time sees the drain kill.
+pub(crate) const SCRIPTED_MAX_DRAIN_TIME_MS: u64 = 120_000;
+
 /// The worker id of every scripted pool and run frame.
 pub(super) const WORKER_ID: i32 = 1;
 /// The longest wait of a test for the answer of one task.
@@ -137,6 +142,11 @@ fn init_of(child_kind: ChildKind) -> InitFrame {
         log_level: ChildLogLevel::Info,
         database: None,
         process_name: "horsies-scripted-child".to_owned(),
+        start_hook: crate::worker::executor::protocol::StartHookLimit::NoStartHook,
+        stored_value_limit: crate::worker::executor::protocol::StoredValueLimitBytes::new(
+            1_048_576,
+        )
+        .expect("1 MiB is a stored value limit"),
         child_kind,
     }
 }
@@ -154,6 +164,14 @@ pub(super) fn shared_async_init(seats: u64) -> InitFrame {
         pool: child_pool(),
         executor_threads: ExecutorThreads::new(2).unwrap(),
         task_send_pool: TaskSendPool::new(1).unwrap(),
+        max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMs::new(
+            SCRIPTED_MAX_DRAIN_TIME_MS,
+        )
+        .expect("a drain time"),
+        database_step_connections: crate::worker::executor::protocol::DatabaseStepConnections::new(
+            0,
+        )
+        .expect("0 is a database step pool size"),
     }))
 }
 
@@ -162,6 +180,14 @@ pub(super) fn shared_thread_init(seats: u64) -> InitFrame {
         seats: ThreadSeats::new(seats).unwrap(),
         pool: child_pool(),
         task_send_pool: TaskSendPool::new(1).unwrap(),
+        max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMs::new(
+            SCRIPTED_MAX_DRAIN_TIME_MS,
+        )
+        .expect("a drain time"),
+        database_step_connections: crate::worker::executor::protocol::DatabaseStepConnections::new(
+            0,
+        )
+        .expect("0 is a database step pool size"),
         recycle_above: MemoryLimit::Off,
     }))
 }
@@ -230,6 +256,83 @@ pub(super) fn reported(value: u32) -> AttemptEnd {
 }
 
 /// The result frame of a shared run that finished.
+/// The seat end of each occupant of `exit` by the classification of the
+/// worker ([`crate::worker::probation::classify_child_exit`]), each
+/// occupant a first attempt of one with no suspect count.
+pub(crate) fn seat_ends_of(
+    exit: &super::child_exit::ChildExitReport,
+) -> std::collections::HashMap<Uuid, crate::catalog::SeatEndCode> {
+    let facts: Vec<crate::worker::probation::ChildOccupantFacts> = exit
+        .occupants
+        .iter()
+        .map(|occupant| crate::worker::probation::ChildOccupantFacts {
+            task_run_id: occupant.task_run_id,
+            task_name_id: 1,
+            task_name: "app.tasks.scripted".to_owned(),
+            attempt: 1,
+            max_attempts: 1,
+            current_suspect_count: 0,
+            is_stuck: occupant.is_stuck,
+            is_stop_requested: occupant.is_stop_requested,
+            own_timeout_passed: occupant.own_timeout_passed,
+        })
+        .collect();
+    crate::worker::probation::classify_child_exit(
+        exit.execution_mode,
+        exit.occupants_done,
+        exit.trigger,
+        &facts,
+    )
+    .verdicts
+    .into_iter()
+    .map(|verdict| (verdict.task_run_id, verdict.seat_end))
+    .collect()
+}
+
+/// The seat end of the occupant that `end`, an end with the exit of its
+/// child, names.
+pub(crate) fn own_seat_end(end: &AttemptEnd) -> crate::catalog::SeatEndCode {
+    let AttemptEnd::LostWithChild(share) = end else {
+        panic!("expected the exit of a child, got {end:?}");
+    };
+    seat_ends_of(share.exit())[&share.task_run_id()]
+}
+
+/// The seat end of `task` in the exit of its child that `end` names.
+pub(crate) fn seat_end_of(end: &AttemptEnd, task: &ClaimedTask) -> crate::catalog::SeatEndCode {
+    let (exit, _) = exit_of(end, task);
+    seat_ends_of(&exit)[&task.task_id]
+}
+
+/// The exit report of `end`, an end with the exit of its child, and the
+/// occupant of `task` in it.
+///
+/// Panics: `end` is another end, or the report has no occupant of `task`
+/// (a defect of the test or of the slot).
+pub(crate) fn exit_of(
+    end: &AttemptEnd,
+    task: &ClaimedTask,
+) -> (
+    Arc<super::child_exit::ChildExitReport>,
+    super::child_exit::SlotOccupant,
+) {
+    let AttemptEnd::LostWithChild(share) = end else {
+        panic!(
+            "expected the exit of the child of {}, got {end:?}",
+            task.task_id
+        );
+    };
+    assert_eq!(share.task_run_id(), task.task_id);
+    let occupant = share
+        .exit()
+        .occupants
+        .iter()
+        .find(|occupant| occupant.task_run_id == task.task_id)
+        .copied()
+        .unwrap_or_else(|| panic!("the exit names no occupant {}", task.task_id));
+    (Arc::clone(share.exit()), occupant)
+}
+
 pub(super) fn shared_result(run: RunRef, value: u32) -> ChildFrame {
     shared_result_with_rss(run, value, RssReading::Unreadable)
 }
@@ -648,6 +751,64 @@ pub(crate) fn child_ending_its_run_at_a_cancel(pid_file: &Path) -> ChildCommand 
         next = read_frame(),
         runs = taken_runs_log(pid_file).display(),
         cancels = answered_cancels_log(pid_file).display(),
+    ))
+}
+
+/// A shared child that appends its pid to `pid_file`, boots, takes `runs`
+/// shared run frames (and each `run_lease` frame between them), then kills
+/// itself with `SIGKILL` while it holds them: a shared child that dies
+/// with `runs` occupants. A later child of the same command takes no run
+/// and exits 0 at the stop frame; 3 at any other frame or after
+/// [`ANSWERING_CHILD_FRAMES`] frames.
+pub(crate) fn shared_child_dying_with_its_runs(pid_file: &Path, runs: usize) -> ChildCommand {
+    shell(&format!(
+        "echo $$ >> '{pid}'; {boot}n=0; for f in {{1..{ANSWERING_CHILD_FRAMES}}}; do {next}case $meta in \
+         *'\"kind\":\"run_lease\"'*) ;; \
+         *'\"kind\":\"shared_run\"'*) n=$((n+1)); if [ \"$n\" -ge {runs} ]; then kill -9 $$; fi;; \
+         *) exit 3;; esac; done; exit 3",
+        pid = pid_file.display(),
+        boot = boot_any_kind(),
+        next = read_frame(),
+    ))
+}
+
+/// The file in which [`shared_child_with_a_stuck_run`] with the pid file
+/// `pid_file` writes the task id of the run that it reports stuck: the pid
+/// file with the extension `stuck`. Pure.
+pub(crate) fn stuck_run_log(pid_file: &Path) -> PathBuf {
+    pid_file.with_extension("stuck")
+}
+
+/// A shared async child that appends its pid to `pid_file`, boots, takes
+/// two shared run frames, then reports the first run (dispatch 1) stuck
+/// after its cancel rounds (`deadline_fired`, `second_cancel`, `run_stuck`;
+/// its task id goes to [`stuck_run_log`]) and holds both runs, taking each
+/// `run_lease` frame: a draining child with a stuck run and a neighbour
+/// that has time left. A later child of the same command takes no run and
+/// exits 0 at the stop frame; 3 at any other frame or after
+/// [`ANSWERING_CHILD_FRAMES`] frames.
+pub(crate) fn shared_child_with_a_stuck_run(pid_file: &Path) -> ChildCommand {
+    let run = run_ref(&task(0, ExecutionClass::SharedAsync), 1);
+    let format: String = [
+        ChildFrame::DeadlineFired(run),
+        ChildFrame::SecondCancel(run),
+        run_stuck(run),
+    ]
+    .iter()
+    .map(frame_format_for_any_task)
+    .collect();
+    shell(&format!(
+        "echo $$ >> '{pid}'; {boot}n=0; for f in {{1..{ANSWERING_CHILD_FRAMES}}}; do {next}case $meta in \
+         *'\"kind\":\"run_lease\"'*) ;; \
+         *'\"kind\":\"shared_run\"'*) n=$((n+1)); \
+         if [ \"$n\" -eq 1 ]; then id=${{meta#*\\\"task_id\\\":\\\"}}; id=${{id%%\\\"*}}; fi; \
+         if [ \"$n\" -eq 2 ]; then echo \"$id\" > '{stuck}'; \
+         printf '{format}' \"$id\" \"$id\" \"$id\" >&\"$0\"; fi;; \
+         *) exit 3;; esac; done; exit 3",
+        pid = pid_file.display(),
+        boot = boot_any_kind(),
+        next = read_frame(),
+        stuck = stuck_run_log(pid_file).display(),
     ))
 }
 

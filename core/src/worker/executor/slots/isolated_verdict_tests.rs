@@ -34,7 +34,7 @@ async fn stop_pool(pool: IsolatedPool, spawner: Spawner) {
 /// The reason of a task that took the crash path.
 fn crash_reason(end: AttemptEnd) -> String {
     match end {
-        AttemptEnd::Crashed { reason } => reason.into_string(),
+        AttemptEnd::LostWithChild(share) => share.exit().loss.as_str().to_owned(),
         other => panic!("expected the crash path, got {other:?}"),
     }
 }
@@ -266,7 +266,7 @@ async fn a_task_for_a_child_that_exits_after_its_result_runs_or_takes_the_crash_
 
     assert_eq!(answer_of(first_answer).await, reported(1));
     match answer_of(second_answer).await {
-        AttemptEnd::Crashed { .. } => {}
+        AttemptEnd::LostWithChild(_) => {}
         other => assert_eq!(other, reported(2)),
     }
     stop_pool(pool, spawner).await;

@@ -213,6 +213,11 @@ fn init() -> InitFrame {
         database_url: DatabaseUrl::new("postgresql://preload@localhost/test".to_owned()),
         connection: ChildConnection::default(),
         process_name: "horsies-child".to_owned(),
+        start_hook: crate::worker::executor::protocol::StartHookLimit::NoStartHook,
+        stored_value_limit: crate::worker::executor::protocol::StoredValueLimitBytes::new(
+            1_048_576,
+        )
+        .expect("1 MiB is a stored value limit"),
         child_kind: ChildKind::Isolated(IsolatedChild {
             pool: ChildPool {
                 min_size: PoolMinSize::new(0).unwrap(),

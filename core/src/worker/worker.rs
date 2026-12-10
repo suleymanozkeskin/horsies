@@ -39,7 +39,8 @@ use crate::worker::draining_child::{
     DrainingAction, DrainingChildConfig, DrainingChildFsm, OccupantNotFound,
 };
 use crate::worker::end_write_span::{write_held_end, HeldEndWrite};
-use crate::worker::executor::slots::STOPPED_AT_STOP_REQUEST_CODE;
+use crate::worker::executor::slots::outcome::compute_retry_delay;
+use crate::worker::executor::slots::{ClaimedTask, STOPPED_AT_STOP_REQUEST_CODE};
 use crate::worker::finalize_batch::{
     CloseReport, CoreEndBatchWriter, EndBatchWriteError, FinalizeBatcher,
     FINALIZE_BATCH_CLOSE_TIMEOUT,
@@ -48,8 +49,9 @@ use crate::worker::held_ends::{ClaimGate, HeldEnds};
 use crate::worker::liveness::EndPathStop;
 use crate::worker::probation::{
     classify_child_exit, classify_wake_up_child_exit, record_child_process_incident,
-    ChildExitTrigger, ChildOccupantFacts, ProbationError, ProbationTracker, RecordedIncident,
-    WakeUpOccupantFacts, WakeUpProbationRouting, WakeUpProbationTracker,
+    ChildExitTrigger, ChildOccupantFacts, ChildProcessIncidentDraft, ProbationError,
+    ProbationTracker, ProbationVerdict, RecordedIncident, WakeUpOccupantFacts,
+    WakeUpProbationRouting, WakeUpProbationTracker,
 };
 use crate::worker::recovery::{
     run_reaper_pass, OwnerDeathTracker, ReaperPassError, ReaperPassOptions, ReaperPassReport,
@@ -159,12 +161,63 @@ pub struct WorkerClaimTurn {
     pub cut_at_stop: bool,
 }
 
-/// Outcome of settling a dead or killed child process via
-/// [`WorkerCoordinator::settle_child_exit`].
+/// One occupant of an exited child: the facts of the exit about it, its
+/// begun attempt, and its claimed task (its retry facts and stored retry
+/// policy).
 #[derive(Debug, Clone)]
+pub struct ExitedOccupant {
+    pub facts: ChildOccupantFacts,
+    pub attempt: PreparedBegunAttempt,
+    pub task: ClaimedTask,
+}
+
+/// The exit of one child, as [`WorkerCoordinator::settle_child_exit`]
+/// takes it: the execution mode of the child, the occupants it finished
+/// before, the trigger of the exit, and every occupant that it ended.
+#[derive(Debug, Clone, Copy)]
+pub struct ChildExitInput<'a> {
+    pub execution_mode: ExecutionMode,
+    pub occupants_done: u64,
+    pub trigger: ChildExitTrigger,
+    pub occupants: &'a [ExitedOccupant],
+    /// What the worker saw of the loss of the child: the error message of
+    /// each occupant's end.
+    pub loss: &'a str,
+}
+
+/// Whether the settlement of a child exit recorded its incident.
+#[derive(Debug)]
+pub enum IncidentRecord {
+    /// The exit owes no incident: fewer than 2 shared suspects.
+    NotOwed,
+    Recorded(RecordedIncident),
+    /// The record failed; the ends were written all the same.
+    NotWritten(ProbationError),
+}
+
+/// Outcome of settling a dead or killed child process via
+/// [`WorkerCoordinator::settle_child_exit`]: each occupant's end write, and
+/// the incident record.
+#[derive(Debug)]
 pub struct ChildExitSettlement {
     pub outcomes: Vec<(Uuid, HeldEndWrite)>,
-    pub incident: Option<RecordedIncident>,
+    pub incident: IncidentRecord,
+}
+
+/// The occupant `task_run_id` of `occupants`.
+///
+/// # Panics
+///
+/// When no occupant has that id: the classification gives one verdict per
+/// occupant it was given, so a verdict for another task run is a defect.
+fn exited_occupant(occupants: &[ExitedOccupant], task_run_id: Uuid) -> &ExitedOccupant {
+    match occupants
+        .iter()
+        .find(|occupant| occupant.facts.task_run_id == task_run_id)
+    {
+        Some(occupant) => occupant,
+        None => panic!("the verdict of an exited child names task run {task_run_id}, which no occupant of the exit is"),
+    }
 }
 
 /// Errors returned by [`WorkerCoordinator`] operations.
@@ -609,30 +662,32 @@ impl WorkerCoordinator {
         Ok(outcome)
     }
 
-    /// Classifies a dead/killed child process under solo-at-once probation,
-    /// persists `horsies_child_process_incidents` when `>= 2` shared suspects
-    /// died unexpectedly, updates [`ProbationTracker`], and submits every
-    /// occupant's end/retry concurrently into the unified 64-item end batcher.
-    pub async fn settle_child_exit(
-        &self,
-        execution_mode: ExecutionMode,
-        occupants_done: u64,
-        trigger: ChildExitTrigger,
-        occupants: &[ChildOccupantFacts],
-        attempts_by_id: &HashMap<Uuid, PreparedBegunAttempt>,
-        retry_configs: &HashMap<Uuid, RetryConfig>,
-    ) -> Result<ChildExitSettlement, WorkerCoordinatorError> {
-        let classification =
-            classify_child_exit(execution_mode, occupants_done, trigger, occupants);
-
-        let incident = match &classification.incident {
-            Some(draft) => Some(
-                record_child_process_incident(&self.main_pool, self.log, self.worker_id, draft)
-                    .await?,
-            ),
-            None => None,
-        };
-
+    /// Settles the exit of a child that ended `exit.occupants`, once for all
+    /// of them: classifies the exit under solo-at-once probation and the
+    /// certain-culprit blame rules ([`classify_child_exit`]), records the
+    /// child process incident when 2 or more shared suspects died
+    /// unexplained (`horsies_child_process_incidents`), notes each verdict in
+    /// the probation tracker (the code-16 fresh confirmation, the solo
+    /// suspects), and writes each occupant's end through the held end path,
+    /// with the retry that its stored retry policy admits for its code.
+    ///
+    /// Never fails: an incident record that could not be written is logged
+    /// with its cause and reported ([`IncidentRecord::NotWritten`]); each
+    /// end write reports how its sends ended. A verdict for no occupant of
+    /// `exit` is a defect: it crashes loud.
+    pub async fn settle_child_exit(&self, exit: &ChildExitInput<'_>) -> ChildExitSettlement {
+        let facts: Vec<ChildOccupantFacts> = exit
+            .occupants
+            .iter()
+            .map(|occupant| occupant.facts.clone())
+            .collect();
+        let classification = classify_child_exit(
+            exit.execution_mode,
+            exit.occupants_done,
+            exit.trigger,
+            &facts,
+        );
+        let incident = self.record_incident(classification.incident.as_ref()).await;
         {
             let mut probation = self
                 .probation
@@ -642,80 +697,92 @@ impl WorkerCoordinator {
                 probation.record_verdict(verdict);
             }
         }
-
         let mut handles = Vec::with_capacity(classification.verdicts.len());
         for verdict in classification.verdicts {
-            let Some(attempt) = attempts_by_id.get(&verdict.task_run_id) else {
-                continue;
-            };
-            let fence = attempt_fence_of(attempt)?;
-            let retry_cfg = retry_configs
-                .get(&verdict.task_run_id)
-                .cloned()
-                .unwrap_or(RetryConfig::None);
-            let retry = if verdict.retry_eligible_by_state {
-                match evaluate_retry_config(
-                    &retry_cfg,
-                    attempt.attempt,
-                    attempt.max_attempts,
-                    verdict.seat_end,
-                    verdict.built_in_code.as_str(),
-                    None,
-                    Utc::now(),
-                    attempt.deadline,
-                ) {
-                    RetryConfigDecision::Retry { delay, .. } => {
-                        let retry_route_id = if verdict.routing.uses_isolated_route() {
-                            self.isolated_routes.get(&attempt.queue_id).copied()
-                        } else {
-                            None
-                        };
-                        Some(EndTaskRunRetry {
-                            delay,
-                            retry_route_id,
-                            next_suspect_count: Some(i16::from(
-                                verdict.routing.next_suspect_count(),
-                            )),
-                        })
-                    }
-                    RetryConfigDecision::Terminal(_) => None,
-                }
-            } else {
-                None
-            };
-
-            let item = EndTaskRunItem::worker_failed(
-                fence,
-                attempt.retention_class_id,
-                verdict.seat_end,
-                Some(verdict.exit_facts),
-                verdict.built_in_code.as_str(),
-                Some(format!("child process exited ({})", verdict.seat_end)),
-                None,
-                retry,
-            )
-            .with_codec_root(attempt.rerun_root_task_run_id);
-
+            let occupant = exited_occupant(exit.occupants, verdict.task_run_id);
+            let item = self.child_exit_end_item(occupant, &verdict, exit.loss);
             let batcher = self.batcher.clone();
             let held_ends = self.held_ends.clone();
             let id = verdict.task_run_id;
             handles.push(tokio::spawn(async move {
-                let out = write_held_end(&batcher, &held_ends, item).await;
-                (id, out)
+                (id, write_held_end(&batcher, &held_ends, item).await)
             }));
         }
-
         let mut outcomes = Vec::with_capacity(handles.len());
-        for h in handles {
-            match h.await {
+        for handle in handles {
+            match handle.await {
                 Ok(pair) => outcomes.push(pair),
                 Err(join) => {
                     panic!("the end write of an occupant of an exited child did not finish: {join}")
                 }
             }
         }
+        ChildExitSettlement { outcomes, incident }
+    }
 
-        Ok(ChildExitSettlement { outcomes, incident })
+    /// Records the incident `draft` of a child exit, when the exit owes one.
+    /// A failed record is logged with its cause.
+    async fn record_incident(&self, draft: Option<&ChildProcessIncidentDraft>) -> IncidentRecord {
+        let Some(draft) = draft else {
+            return IncidentRecord::NotOwed;
+        };
+        match record_child_process_incident(&self.main_pool, self.log, self.worker_id, draft).await
+        {
+            Ok(recorded) => IncidentRecord::Recorded(recorded),
+            Err(error) => {
+                tracing::error!(
+                    worker_id = self.worker_id,
+                    suspects = draft.suspect_count,
+                    %error,
+                    "the child process incident of {} suspects was not recorded ({error}); \
+                     their ends are written",
+                    draft.suspect_count
+                );
+                IncidentRecord::NotWritten(error)
+            }
+        }
+    }
+
+    /// The end of `occupant` of an exited child by `verdict`: its seat end,
+    /// the exit facts, its built-in code, and the retry that its stored
+    /// retry policy admits for the code (on the queue's `ISOLATED` route
+    /// when the probation routes it there), unless a stop request reached
+    /// it. Its error message is `loss`.
+    fn child_exit_end_item(
+        &self,
+        occupant: &ExitedOccupant,
+        verdict: &ProbationVerdict,
+        loss: &str,
+    ) -> EndTaskRunItem {
+        let attempt = &occupant.attempt;
+        let fence = match attempt_fence_of(attempt) {
+            Ok(fence) => fence,
+            Err(refused) => panic!("a begun attempt of an exited child has no fence: {refused}"),
+        };
+        let code = verdict.built_in_code.as_str();
+        let delay = match verdict.retry_eligible_by_state {
+            true => compute_retry_delay(&occupant.task, Some(code)),
+            false => None,
+        };
+        let retry = delay.map(|delay| EndTaskRunRetry {
+            delay,
+            retry_route_id: match verdict.routing.uses_isolated_route() {
+                true => self.isolated_routes.get(&attempt.queue_id).copied(),
+                false => None,
+            },
+            next_suspect_count: Some(i16::from(verdict.routing.next_suspect_count())),
+        });
+        EndTaskRunItem::worker_failed(
+            fence,
+            attempt.retention_class_id,
+            verdict.seat_end,
+            Some(verdict.exit_facts),
+            code,
+            Some(loss.to_owned()),
+            None,
+            retry,
+        )
+        .with_codec_root(attempt.rerun_root_task_run_id)
     }
 
     /// Executes one wake-up claim -> version check -> begin pass on the
@@ -1296,6 +1363,7 @@ mod tests {
     use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
     use crate::test_support::sql;
     use crate::test_support::task_send_fixture::TaskSendFixture;
+    use crate::worker::retry::read_stored_options;
 
     #[tokio::test]
     async fn worker_coordinator_end_to_end_claim_output_publish_probation_and_settle() {
@@ -1527,7 +1595,7 @@ mod tests {
 
         // Tasks 1 & 2: unexplained shared child process SIGSEGV -> incident row + both retry solo on ISOLATED!
         let sigsegv = ExitFacts::new(ChildProcessExitKind::OsSignal, Some(11)).unwrap();
-        let occs = vec![
+        let occs = [
             ChildOccupantFacts {
                 task_run_id: ids[1],
                 task_name_id: plain_task_id,
@@ -1551,31 +1619,53 @@ mod tests {
                 own_timeout_passed: false,
             },
         ];
-        let retry_cfg = RetryConfig::fixed(
-            vec![1, 2],
-            vec![BuiltInCode::AttemptLostWithSharedChildProcess
-                .as_str()
-                .to_owned()],
-        )
-        .unwrap();
-        let mut retry_map = HashMap::new();
-        retry_map.insert(ids[1], retry_cfg.clone());
-        retry_map.insert(ids[2], retry_cfg);
+        // Each suspect's stored retry policy names the code of a suspect.
+        let options = read_stored_options(Some(
+            r#"{"retry_policy":{"max_retries":2,"intervals_seconds":[1,2],"backoff_strategy":"fixed","jitter":false,"retry_for":["ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS"]}}"#,
+        ));
+        let exited: Vec<ExitedOccupant> = occs
+            .iter()
+            .map(|facts| {
+                let attempt = by_id[&facts.task_run_id].clone();
+                let task = ClaimedTask {
+                    task_id: attempt.task_run_id,
+                    task_name: attempt.task_name.clone(),
+                    queue_name: "default".to_owned(),
+                    claimed_at: attempt.claimed_at,
+                    claim_generation: attempt.claim_generation,
+                    begun_at: attempt.begun_at,
+                    retention_class_id: attempt.retention_class_id,
+                    origin: attempt.origin,
+                    execution: crate::core::task::Execution::SharedAsync,
+                    task_origin: crate::worker::executor::slots::TaskOrigin::Plain,
+                    retry: crate::worker::executor::slots::RetryFacts {
+                        retry_count: 0,
+                        max_retries: 2,
+                    },
+                    options: options.clone(),
+                    trace: crate::events::RunTrace::NoCarrier,
+                    trace_id: crate::telemetry::trace_carrier::StoredTraceId::NoTraceId,
+                };
+                ExitedOccupant {
+                    facts: facts.clone(),
+                    attempt,
+                    task,
+                }
+            })
+            .collect();
 
         let exit_settle = coord
-            .settle_child_exit(
-                ExecutionMode::SharedAsync,
-                5,
-                ChildExitTrigger::UnexpectedDeath {
+            .settle_child_exit(&ChildExitInput {
+                execution_mode: ExecutionMode::SharedAsync,
+                occupants_done: 5,
+                trigger: ChildExitTrigger::UnexpectedDeath {
                     exit_facts: sigsegv,
                 },
-                &occs,
-                &by_id,
-                &retry_map,
-            )
-            .await
-            .unwrap();
-        assert!(exit_settle.incident.is_some());
+                occupants: &exited,
+                loss: "Worker child lost: child died: killed by signal 11",
+            })
+            .await;
+        assert!(matches!(exit_settle.incident, IncidentRecord::Recorded(_)));
         assert_eq!(exit_settle.outcomes.len(), 2);
         for (_, out) in &exit_settle.outcomes {
             assert!(matches!(

@@ -43,6 +43,7 @@ use crate::broker::registries::{
     register_worker, ExecutionMode, RegisteredIds, RegistrationRequest, TaskKind, WorkerIdentity,
 };
 use crate::broker::terminalization::EndBatchOptions;
+use crate::catalog::engine_written_error_codes;
 use crate::core::config::app_databases::AppDatabases;
 use crate::core::config::payload::PayloadPolicy;
 use crate::core::config::recovery::RecoveryConfig;
@@ -64,6 +65,7 @@ use crate::worker::connection_fit::WorkerWorkloadKind;
 use crate::worker::executor::placement::WorkerThreads;
 use crate::worker::executor::protocol::{
     ChildConnection, ChildDatabaseInit, ChildLogLevel, ChildProgram, DatabaseUrl, PythonProgram,
+    StartHookLimit, StartHookMs, StoredValueLimitBytes,
 };
 use crate::worker::executor::slots::route::ClaimPlan;
 use crate::worker::executor::slots::{ChildrenStart, OutcomeWriter};
@@ -80,8 +82,8 @@ use crate::worker::runner_beats::{
 use crate::worker::scheduler::service::SchedulerConfig;
 use crate::worker::worker::{WorkerCoordinator, WorkerCoordinatorConfig};
 use crate::worker_manifest::{
-    ChildCommandManifest, ChildProgram as ManifestChildProgram, ClaimLease, PreloadLaunch,
-    SchedulerChoice, WorkerLogLevel, WorkerManifest,
+    ChildCommandManifest, ChildProgram as ManifestChildProgram, ChildStartHookManifest, ClaimLease,
+    PreloadLaunch, SchedulerChoice, WorkerLogLevel, WorkerManifest,
 };
 use crate::workflow_engine::wake_up::WakeUpPolicy;
 
@@ -116,6 +118,9 @@ pub(super) struct BootPlan {
     pub(super) wake_up_policy: Option<WakeUpPolicy>,
     pub(super) scheduler: SchedulerPlan,
     pub(super) app_databases: AppDatabases,
+    /// The stored value limit of the cluster settings, which every init
+    /// frame carries.
+    pub(super) stored_value_limit: StoredValueLimitBytes,
 }
 
 /// The plan of `manifest` for a worker of `definitions`. Pure.
@@ -124,7 +129,8 @@ pub(super) struct BootPlan {
 /// [`WorkerStartRefused::ServedQueues`],
 /// [`WorkerStartRefused::ChildConnectionSettings`],
 /// [`WorkerStartRefused::LivenessTiming`],
-/// [`WorkerStartRefused::WakeUpPolicy`].
+/// [`WorkerStartRefused::WakeUpPolicy`],
+/// [`WorkerStartRefused::StoredValueLimit`].
 pub(super) fn plan_of(
     manifest: &WorkerManifest,
     definitions: &AppDefinitions,
@@ -141,7 +147,12 @@ pub(super) fn plan_of(
         .map_err(WorkerStartRefused::LivenessTiming)?;
     let wake_up_policy =
         wake_up_policy_of(&recovery, definitions).map_err(WorkerStartRefused::WakeUpPolicy)?;
+    let bytes = definitions.cluster_settings.stored_value_limit;
+    let Ok(Some(stored_value_limit)) = u64::try_from(bytes).map(StoredValueLimitBytes::new) else {
+        return Err(WorkerStartRefused::StoredValueLimit { bytes });
+    };
     Ok(BootPlan {
+        stored_value_limit,
         wake_up_policy,
         scheduler: scheduler_plan_of(manifest.scheduler),
         app_databases: manifest.app_databases.app_databases(),
@@ -236,10 +247,28 @@ fn launch_of(manifest: &WorkerManifest, connection: ChildConnection) -> ChildLau
             ManifestChildProgram::Host => ChildProgram::Host,
         },
         log_level: child_log_level(launch.log_level),
+        start_hook: start_hook_of(launch.start_hook),
         database: ChildDatabaseInit {
             database_url: DatabaseUrl::new(manifest.database.database_url.expose().to_owned()),
             connection,
         },
+    }
+}
+
+/// The start hook of the children of a manifest, in the init frame's type:
+/// both hold every time limit from 1 ms up. Pure.
+fn start_hook_of(hook: ChildStartHookManifest) -> StartHookLimit {
+    match hook {
+        ChildStartHookManifest::StartHook { max_duration_ms } => {
+            match StartHookMs::new(max_duration_ms.non_zero().get()) {
+                Some(limit) => StartHookLimit::Within(limit),
+                None => panic!(
+                    "the manifest's start hook limit {} ms is outside the frame's bounds",
+                    max_duration_ms.non_zero()
+                ),
+            }
+        }
+        ChildStartHookManifest::NoStartHook => StartHookLimit::NoStartHook,
     }
 }
 
@@ -250,7 +279,10 @@ fn launch_of(manifest: &WorkerManifest, connection: ChildConnection) -> ChildLau
 /// # Panics
 ///
 /// When the process id is above `i32::MAX`: a process id is a `pid_t`.
-fn registration_of(definitions: &AppDefinitions, plan: &BootPlan) -> RegistrationRequest {
+pub(super) fn registration_of(
+    definitions: &AppDefinitions,
+    plan: &BootPlan,
+) -> RegistrationRequest {
     let pid = match i32::try_from(std::process::id()) {
         Ok(pid) => pid,
         Err(refused) => panic!("the process id is above the pid_t range: {refused}"),
@@ -264,7 +296,7 @@ fn registration_of(definitions: &AppDefinitions, plan: &BootPlan) -> Registratio
         },
         prefetch_buffer: plan.prefetch_buffer,
         retention_classes: definitions.retention_classes.clone(),
-        error_codes: definitions.error_codes.clone(),
+        error_codes: error_codes_of(definitions),
         queues: plan.served.declarations(),
         run_limits: definitions.run_limits.clone(),
         tasks: definitions.tasks.clone(),
@@ -273,6 +305,20 @@ fn registration_of(definitions: &AppDefinitions, plan: &BootPlan) -> Registratio
         code_schedules: definitions.code_schedules.clone(),
         cluster_settings: definitions.cluster_settings.clone(),
     }
+}
+
+/// The error codes of a worker's registration: the codes that the app
+/// declares, then each code that the engine writes and the app does not
+/// declare ([`engine_written_error_codes`]), so no app declares a code that
+/// only the engine writes. Pure.
+fn error_codes_of(definitions: &AppDefinitions) -> Vec<String> {
+    let mut codes = definitions.error_codes.clone();
+    for code in engine_written_error_codes() {
+        if !codes.iter().any(|declared| declared == code) {
+            codes.push(code.to_owned());
+        }
+    }
+    codes
 }
 
 /// The capabilities of a worker of `selected`: the stored code of each
@@ -549,6 +595,8 @@ pub(crate) struct ServingParts {
     pub(super) held_ends: HeldEnds,
     pub(super) queue_names: QueueNames,
     pub(super) claim_plan: ClaimPlan,
+    /// The attempts that the worker claims ahead of its free seats.
+    pub(super) claim_ahead: u32,
     pub(super) wake_ups: Arc<AwaitingSeats>,
     pub(super) scheduler: SchedulerRun,
     pub(super) router: StopNoticeRouter,
@@ -812,6 +860,7 @@ fn serving_parts_of(
         held_ends,
         queue_names: setup.queue_names,
         claim_plan: setup.plan,
+        claim_ahead: context.plan.prefetch_buffer,
         wake_ups: Arc::new(AwaitingSeats::of_profile(profile)),
         scheduler: running.scheduler,
         router: running.router,
@@ -848,6 +897,7 @@ async fn start_children(
         placement,
         workload: plan.workload,
         telemetry: WorkerTelemetry::Off,
+        stored_value_limit: plan.stored_value_limit,
     };
     let children = WorkerChildren::start(
         profile,

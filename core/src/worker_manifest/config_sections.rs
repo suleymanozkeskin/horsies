@@ -44,15 +44,28 @@ pub struct ConfigSections {
     pub payload: wire::PayloadManifest,
 }
 
-/// A config value outside the bound of its worker manifest field.
+/// A config value that its worker manifest field refuses: outside the
+/// field's bound, or missing where the field has no built-in value.
 ///
 /// - `field`: the config field of the value. The value is not kept.
 /// - `min`, `max`: the bound of the manifest field; both are inside it.
+/// - `refused`: why the value is refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ManifestBoundRefused {
     pub field: ConfigField,
     pub min: u64,
     pub max: u64,
+    pub refused: RefusedValue,
+}
+
+/// Why a config value is refused by its worker manifest field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefusedValue {
+    /// The value is outside the bound of the field.
+    OutsideBound,
+    /// The field is required and has no built-in value; the config gives
+    /// none.
+    Missing,
 }
 
 /// A field of the app config whose value has a tighter bound in the worker
@@ -320,6 +333,17 @@ fn profile_refusal(refusal: &input::ProfileValueRefused) -> ManifestBoundRefused
             1,
             wire::MAX_DRAIN_TIME_MS,
         ),
+        input::ProfileValueRefused::MaxDrainTimeMissing { profile, field } => {
+            ManifestBoundRefused {
+                field: ConfigField::WorkerProfile {
+                    name: profile.clone(),
+                    field: field.clone(),
+                },
+                min: 1,
+                max: wire::MAX_DRAIN_TIME_MS,
+                refused: RefusedValue::Missing,
+            }
+        }
     }
 }
 
@@ -380,7 +404,7 @@ fn shared_async_manifest(setting: &SharedAsyncSetting) -> wire::SharedAsync {
                 }
             },
             task_send_pool: wire::ChildPoolConnections(children.task_send_pool.connections),
-            max_drain_time: wire::MaxDrainTimeChoice::of_config(children.max_drain_time_ms),
+            max_drain_time_ms: wire::MaxDrainTimeMs(children.max_drain_time_ms),
             database_step_connections: wire::DatabaseStepConnections(
                 children.database_step_connections,
             ),
@@ -397,7 +421,7 @@ fn shared_thread_manifest(setting: &SharedThreadSetting) -> wire::SharedThread {
             recycle: shared_recycle(&children.recycle),
             pool: shared_pool(&children.pool),
             task_send_pool: wire::ChildPoolConnections(children.task_send_pool.connections),
-            max_drain_time: wire::MaxDrainTimeChoice::of_config(children.max_drain_time_ms),
+            max_drain_time_ms: wire::MaxDrainTimeMs(children.max_drain_time_ms),
             database_step_connections: wire::DatabaseStepConnections(
                 children.database_step_connections,
             ),
@@ -747,7 +771,12 @@ fn within<const MIN: u32, const MAX: u32>(
 }
 
 fn refused(field: ConfigField, min: u64, max: u64) -> ManifestBoundRefused {
-    ManifestBoundRefused { field, min, max }
+    ManifestBoundRefused {
+        field,
+        min,
+        max,
+        refused: RefusedValue::OutsideBound,
+    }
 }
 
 #[cfg(test)]

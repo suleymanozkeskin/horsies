@@ -499,6 +499,11 @@ async fn an_init_frame_after_the_boot_ends_the_service_as_a_bad_frame() {
         log_level: ChildLogLevel::Info,
         database: None,
         process_name: "horsies-child-handler".to_owned(),
+        start_hook: crate::worker::executor::protocol::StartHookLimit::NoStartHook,
+        stored_value_limit: crate::worker::executor::protocol::StoredValueLimitBytes::new(
+            1_048_576,
+        )
+        .expect("1 MiB is a stored value limit"),
         child_kind: ChildKind::Handler(HandlerChild {
             task_send_pool: TaskSendPool::new(1).unwrap(),
         }),

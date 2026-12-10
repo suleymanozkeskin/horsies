@@ -44,7 +44,7 @@ use crate::worker::executor::protocol::{
     ChildExitCode, ChildFrame, ChildKind, ChildLogLevel, ChildPool, ChildProgram, FrameReader,
     InitFrame, IsolatedChild, MemoryLimit, ParentFrame, ParentFrameRefusal, ProcessId, ReadyFrame,
     ReportedBootCause, ServerSessions, SharedAsyncChild, SharedThreadChild, ShortageErrno,
-    TaskSendPool, ThreadSeats,
+    StartHookLimit, TaskSendPool, ThreadSeats,
 };
 use crate::worker::executor::supervisor::{ChildCommand, MailboxBound};
 
@@ -66,7 +66,9 @@ pub(super) const CHILD_POOL_CHECKOUT_WAIT_SECONDS: u32 = 30;
 /// The age at which the child's pool replaces a connection (Python
 /// `CHILD_POOL_MAX_LIFETIME_S`).
 pub(super) const CHILD_POOL_MAX_AGE: PoolRecycle = PoolRecycle::after_seconds(300);
-/// The longest run of each start hook (Python `CHILD_HOOK_TIMEOUT_SECONDS`).
+/// The longest run of each start hook of a handler child (Python
+/// `CHILD_HOOK_TIMEOUT_SECONDS`). A task child takes the time limit of its
+/// init frame.
 pub const CHILD_START_HOOK_BOUND: Duration = Duration::from_secs(10);
 
 /// What a worker binary gives its child mode: its tasks and the settings a
@@ -136,7 +138,8 @@ pub type ChildStartFuture = Pin<Box<dyn Future<Output = Result<(), ChildHookFail
 /// replacement child included, on the child's runtime: after the child
 /// connected its pool, before it reports ready, one after the other in
 /// registration order, each with the child's [`ChildStartFacts`] and for at
-/// most [`CHILD_START_HOOK_BOUND`]. A hook that returns an error, panics or
+/// most the start hook time limit of the init frame of a task child
+/// ([`CHILD_START_HOOK_BOUND`] in a handler child). A hook that returns an error, panics or
 /// runs longer ends the child with exit code 173 and runs no later hook,
 /// and the worker stops with `ChildHookFailed`. The logged cause names the
 /// hook. Work that a hook starts and leaves running is not the work of any
@@ -761,6 +764,46 @@ fn run_one_start_hook(
     }
 }
 
+/// Run the start hook of a task child of `kind` for at most the time
+/// limit of its init frame `limit` ([`run_start_hook`]).
+///
+/// # Panics
+///
+/// When the init frame and the app disagree: the frame names a start hook
+/// and the app has none, or the app has a start hook and the frame names
+/// none. The client builds both from one worker profile, so a difference is
+/// a defect of the client.
+fn run_task_start_hook(
+    runtime: &tokio::runtime::Runtime,
+    hook: ChildStartHook,
+    limit: StartHookLimit,
+    kind: TaskChild,
+) -> Result<(), ChildHostExit> {
+    let has_hook = match &hook {
+        ChildStartHook::NoHook => false,
+        ChildStartHook::Run(hooks) => !hooks.is_empty(),
+    };
+    let bound = match (limit, has_hook) {
+        (StartHookLimit::Within(max), true) => Duration::from_millis(max.get()),
+        (StartHookLimit::NoStartHook, false) => return Ok(()),
+        (StartHookLimit::Within(max), false) => panic!(
+            "the init frame names a start hook of at most {} ms, and the app of this child \
+             has none",
+            max.get()
+        ),
+        (StartHookLimit::NoStartHook, true) => {
+            panic!("the app of this child has a start hook, and its init frame names none")
+        }
+    };
+    run_start_hook(
+        runtime,
+        hook,
+        task_start_facts(kind),
+        bound,
+        AfterHookFailure::WorkerStops,
+    )
+}
+
 fn boot_and_serve(
     mut app: ChildApp,
     socket: &UnixStream,
@@ -808,13 +851,7 @@ fn boot_and_serve_tasks(
         );
     }
     let start_hook = std::mem::replace(&mut app.start_hook, ChildStartHook::NoHook);
-    if let Err(exit) = run_start_hook(
-        runtime,
-        start_hook,
-        task_start_facts(kind),
-        CHILD_START_HOOK_BOUND,
-        AfterHookFailure::WorkerStops,
-    ) {
+    if let Err(exit) = run_task_start_hook(runtime, start_hook, init.start_hook, kind) {
         return exit;
     }
     let held_runs = HeldRuns::default();
@@ -869,7 +906,7 @@ mod tests {
     use crate::db::{Keepalives, SocketSettings, TcpUserTimeout};
     use crate::worker::executor::protocol::{
         AsyncSeats, DatabaseUrl, ExecutorThreads, HandlerChild, PoolMaxSize, PoolMinSize,
-        TaskSendPool, ThreadSeats,
+        StartHookMs, TaskSendPool, ThreadSeats,
     };
 
     const URL: &str = "postgresql://user:secret@localhost:5432/db";
@@ -991,6 +1028,65 @@ mod tests {
             assert_eq!(ChildHostExit::ChildHookFailed.exit_code(), 173);
         }
         runtime.shutdown_background();
+    }
+
+    /// An isolated task child for the tests of the start hook limit.
+    fn isolated_task_child() -> TaskChild {
+        TaskChild::Isolated(IsolatedChild {
+            pool: child_pool(1, false),
+            task_send_pool: TaskSendPool::new(1).expect("1 connection"),
+        })
+    }
+
+    /// A task child runs its start hook for the time limit of its init
+    /// frame: a hook within the limit lets the child start, a hook past it
+    /// ends the child with 173, and a child with no hook and a frame that
+    /// names none starts.
+    #[test]
+    fn a_task_child_runs_its_start_hook_for_the_limit_of_its_init_frame() {
+        let runtime = small_runtime();
+        let limit = StartHookLimit::Within(StartHookMs::new(1_000).expect("1 s"));
+        let quick = hook(|| async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            Ok(())
+        });
+        assert_eq!(
+            run_task_start_hook(&runtime, quick, limit, isolated_task_child()),
+            Ok(())
+        );
+        let short = StartHookLimit::Within(StartHookMs::new(100).expect("100 ms"));
+        let slow = hook(|| async {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            Ok(())
+        });
+        assert_eq!(
+            run_task_start_hook(&runtime, slow, short, isolated_task_child()),
+            Err(ChildHostExit::ChildHookFailed)
+        );
+        assert_eq!(
+            run_task_start_hook(
+                &runtime,
+                ChildStartHook::NoHook,
+                StartHookLimit::NoStartHook,
+                isolated_task_child()
+            ),
+            Ok(())
+        );
+        runtime.shutdown_background();
+    }
+
+    /// An init frame that names no start hook for an app that has one is a
+    /// defect of the client: the child fails loud.
+    #[test]
+    #[should_panic(expected = "the app of this child has a start hook")]
+    fn a_hook_with_no_limit_in_the_init_frame_fails_loud() {
+        let runtime = small_runtime();
+        let _ended = run_task_start_hook(
+            &runtime,
+            hook(|| async { Ok(()) }),
+            StartHookLimit::NoStartHook,
+            isolated_task_child(),
+        );
     }
 
     /// #656, Python `on_shared_async_child_start`: each hook has the bound
@@ -1155,6 +1251,11 @@ mod tests {
             pool: child_pool(3, true),
             executor_threads: ExecutorThreads::new(4).expect("4 executor threads"),
             task_send_pool,
+            max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMs::new(15_000)
+                .expect("15 s is a drain time"),
+            database_step_connections:
+                crate::worker::executor::protocol::DatabaseStepConnections::new(0)
+                    .expect("0 is a database step pool size"),
         });
         let four = ThreadSeats::new(4).expect("4 thread seats");
         let shared_thread_send_pool = TaskSendPool::new(3).expect("3 is a task-send pool");
@@ -1164,6 +1265,11 @@ mod tests {
                 seats: four,
                 pool: child_pool(3, true),
                 task_send_pool: shared_thread_send_pool,
+                max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMs::new(15_000)
+                    .expect("15 s is a drain time"),
+                database_step_connections:
+                    crate::worker::executor::protocol::DatabaseStepConnections::new(0)
+                        .expect("0 is a database step pool size"),
                 recycle_above,
             })
         };
@@ -1263,6 +1369,11 @@ mod tests {
             pool: child_pool(3, true),
             executor_threads: ExecutorThreads::new(4).expect("4 executor threads"),
             task_send_pool,
+            max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMs::new(15_000)
+                .expect("15 s is a drain time"),
+            database_step_connections:
+                crate::worker::executor::protocol::DatabaseStepConnections::new(0)
+                    .expect("0 is a database step pool size"),
         };
         let HostedChild::Task(kind) = hosted_child(ChildKind::SharedAsync(shared)) else {
             panic!("a shared async child runs task bodies");
@@ -1289,11 +1400,21 @@ mod tests {
             pool: child_pool(3, true),
             executor_threads: ExecutorThreads::new(4).expect("4 executor threads"),
             task_send_pool,
+            max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMs::new(15_000)
+                .expect("15 s is a drain time"),
+            database_step_connections:
+                crate::worker::executor::protocol::DatabaseStepConnections::new(0)
+                    .expect("0 is a database step pool size"),
         });
         let shared_thread = TaskChild::SharedThread(SharedThreadChild {
             seats: ThreadSeats::new(4).expect("4 thread seats"),
             pool: child_pool(3, true),
             task_send_pool,
+            max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMs::new(15_000)
+                .expect("15 s is a drain time"),
+            database_step_connections:
+                crate::worker::executor::protocol::DatabaseStepConnections::new(0)
+                    .expect("0 is a database step pool size"),
             recycle_above: MemoryLimit::Off,
         });
         let host = Arc::new(super::super::HostLoop::new());

@@ -109,7 +109,8 @@ pub(super) fn worker_document_on(url: &str, command: &ChildCommand) -> Value {
         },
         "preload": {"kind": "NO_PRELOAD_PROGRAM"},
         "program": {"kind": "HOST"},
-        "log_level": "INFO"
+        "log_level": "INFO",
+        "start_hook": {"kind": "NO_START_HOOK"}
     });
     document
 }

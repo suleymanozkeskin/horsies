@@ -33,7 +33,7 @@ pub(crate) fn full_profile() -> Value {
             "pool": {"min_size": 1, "max_size": {"kind": "FROM_SEATS"}, "pre_ping": false},
             "executor": {"kind": "THREADS", "threads": 4},
             "task_send_pool": 3,
-            "max_drain_time": {"kind": "NOT_SET"},
+            "max_drain_time_ms": 15000,
             "database_step_connections": 0
         },
         "shared_thread": {"kind": "NO_CHILDREN"},
@@ -137,7 +137,8 @@ pub(crate) fn manifest(profiles: &Value, request: &Value) -> Value {
                 "parent_sys_path": ["/srv/app", "/usr/lib/python3.13"],
                 "parent_argv": ["horsies", "worker", "app.main:app", "--profile", "batch"]
             },
-            "log_level": "INFO"
+            "log_level": "INFO",
+            "start_hook": {"kind": "NO_START_HOOK"}
         },
         "app_databases": {},
         "scheduler": {"kind": "NO_SCHEDULER"}
@@ -263,7 +264,7 @@ fn a_profile_maps_to_the_config_profile_field_by_field() {
                 threads: bounded(4),
             },
             task_send_pool: PoolSize::new(bounded(3)),
-            max_drain_time_ms: None,
+            max_drain_time_ms: std::num::NonZeroU64::new(15_000).expect("15 s"),
             database_step_connections: bounded(0),
         }),
         shared_thread: SharedThreadSetting::NoSharedThreadChildren {},

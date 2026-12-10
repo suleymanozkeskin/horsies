@@ -429,6 +429,11 @@ fn the_init_frame_of_a_host_child() {
                 connection: ChildConnection::default(),
             }),
             process_name: "horsies-child".to_owned(),
+            start_hook: crate::worker::executor::protocol::StartHookLimit::NoStartHook,
+            stored_value_limit: crate::worker::executor::protocol::StoredValueLimitBytes::new(
+                1_048_576,
+            )
+            .expect("1 MiB is a stored value limit"),
             child_kind: isolated_kind(),
         }),
         &framed_at_this_version(
@@ -440,7 +445,8 @@ fn the_init_frame_of_a_host_child() {
                 r#""milliseconds":30000},"server_sessions":{"kind":"kept"}}},"#,
                 r#""process_name":"horsies-child","#,
                 r#""child_kind":{"kind":"isolated","pool":{"min_size":0,"max_size":1,"#,
-                r#""check":true},"task_send_pool":2}}"#,
+                r#""check":true},"task_send_pool":2},"#,
+                r#""start_hook":{"kind":"no_start_hook"},"stored_value_limit_bytes":1048576}"#,
             ),
             b"",
         ),
@@ -464,11 +470,21 @@ fn the_init_frame_of_a_python_child() {
                 connection: ChildConnection::default(),
             }),
             process_name: "horsies-child".to_owned(),
+            start_hook: crate::worker::executor::protocol::StartHookLimit::NoStartHook,
+            stored_value_limit: crate::worker::executor::protocol::StoredValueLimitBytes::new(
+                1_048_576,
+            )
+            .expect("1 MiB is a stored value limit"),
             child_kind: ChildKind::SharedAsync(SharedAsyncChild {
                 seats: AsyncSeats::new(100).unwrap(),
                 pool: pool(),
                 executor_threads: ExecutorThreads::new(32).unwrap(),
                 task_send_pool: TaskSendPool::new(2).unwrap(),
+                max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMs::new(15_000)
+                    .expect("15 s is a drain time"),
+                database_step_connections:
+                    crate::worker::executor::protocol::DatabaseStepConnections::new(0)
+                        .expect("0 is a database step pool size"),
             }),
         }),
         &framed_at_this_version(
@@ -482,7 +498,9 @@ fn the_init_frame_of_a_python_child() {
                 r#""milliseconds":30000},"server_sessions":{"kind":"kept"}}},"#,
                 r#""process_name":"horsies-child","child_kind":{"kind":"shared_async","#,
                 r#""seats":100,"pool":{"min_size":0,"max_size":1,"check":true},"#,
-                r#""executor_threads":32,"task_send_pool":2}}"#,
+                r#""executor_threads":32,"task_send_pool":2,"max_drain_time_ms":15000,"#,
+                r#""database_step_connections":0},"#,
+                r#""start_hook":{"kind":"no_start_hook"},"stored_value_limit_bytes":1048576}"#,
             ),
             b"",
         ),
@@ -498,10 +516,20 @@ fn shared_thread_init(recycle_above: MemoryLimit) -> ParentFrame {
             connection: ChildConnection::default(),
         }),
         process_name: "horsies-child".to_owned(),
+        start_hook: crate::worker::executor::protocol::StartHookLimit::NoStartHook,
+        stored_value_limit: crate::worker::executor::protocol::StoredValueLimitBytes::new(
+            1_048_576,
+        )
+        .expect("1 MiB is a stored value limit"),
         child_kind: ChildKind::SharedThread(SharedThreadChild {
             seats: ThreadSeats::new(4).unwrap(),
             pool: pool(),
             task_send_pool: TaskSendPool::new(3).unwrap(),
+            max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMs::new(15_000)
+                .expect("15 s is a drain time"),
+            database_step_connections:
+                crate::worker::executor::protocol::DatabaseStepConnections::new(0)
+                    .expect("0 is a database step pool size"),
             recycle_above,
         }),
     })
@@ -523,7 +551,9 @@ fn shared_thread_init_bytes(recycle_above: Option<&str>) -> Vec<u8> {
                 r#""milliseconds":30000}},"server_sessions":{{"kind":"kept"}}}}}},"#,
                 r#""process_name":"horsies-child","child_kind":{{"kind":"shared_thread","#,
                 r#""seats":4,"pool":{{"min_size":0,"max_size":1,"check":true}},"#,
-                r#""task_send_pool":3{limit}}}}}"#,
+                r#""task_send_pool":3{limit},"max_drain_time_ms":15000,"#,
+                r#""database_step_connections":0}},"#,
+                r#""start_hook":{{"kind":"no_start_hook"}},"stored_value_limit_bytes":1048576}}"#,
             ),
             limit = limit,
         ),
@@ -590,6 +620,11 @@ fn init_with(connection: ChildConnection) -> InitFrame {
             connection,
         }),
         process_name: "horsies-child".to_owned(),
+        start_hook: crate::worker::executor::protocol::StartHookLimit::NoStartHook,
+        stored_value_limit: crate::worker::executor::protocol::StoredValueLimitBytes::new(
+            1_048_576,
+        )
+        .expect("1 MiB is a stored value limit"),
         child_kind: isolated_kind(),
     }
 }
@@ -608,7 +643,8 @@ fn the_init_frame_carries_keepalives_off_and_transaction_mode() {
                 r#""session_database_url":"postgresql://u@direct/db"}}},"#,
                 r#""process_name":"horsies-child","#,
                 r#""child_kind":{"kind":"isolated","pool":{"min_size":0,"max_size":1,"#,
-                r#""check":true},"task_send_pool":2}}"#,
+                r#""check":true},"task_send_pool":2},"#,
+                r#""start_hook":{"kind":"no_start_hook"},"stored_value_limit_bytes":1048576}"#,
             ),
             b"",
         ),
@@ -655,7 +691,8 @@ fn init_bytes_with_connection(connection: &str) -> Vec<u8> {
                 r#""log_level":"info","database":{{"database_url":"postgresql://u@h/db","#,
                 r#""connection":{}}},"process_name":"c","#,
                 r#""child_kind":{{"kind":"isolated","pool":{{"min_size":0,"max_size":1,"#,
-                r#""check":true}},"task_send_pool":2}}}}"#,
+                r#""check":true}},"task_send_pool":2}},"#,
+                r#""start_hook":{{"kind":"no_start_hook"}},"stored_value_limit_bytes":1048576}}"#,
             ),
             connection
         ),
@@ -700,7 +737,8 @@ fn an_init_frame_without_its_connection_settings_is_refused() {
             r#"{"kind":"init","protocol":<this version>,"program":{"kind":"host"},"log_level":"info","#,
             r#""database":{"database_url":"postgresql://u@h/db"},"process_name":"c","#,
             r#""child_kind":{"kind":"isolated","pool":{"min_size":0,"max_size":1,"#,
-            r#""check":true},"task_send_pool":2}}"#,
+            r#""check":true},"task_send_pool":2},"#,
+            r#""start_hook":{"kind":"no_start_hook"},"stored_value_limit_bytes":1048576}"#,
         ),
         b"",
     );
@@ -1464,6 +1502,11 @@ fn metadata_over_its_bound_is_not_sent() {
             connection: ChildConnection::default(),
         }),
         process_name: "c".to_owned(),
+        start_hook: crate::worker::executor::protocol::StartHookLimit::NoStartHook,
+        stored_value_limit: crate::worker::executor::protocol::StoredValueLimitBytes::new(
+            1_048_576,
+        )
+        .expect("1 MiB is a stored value limit"),
         child_kind: isolated_kind(),
     });
     assert!(matches!(

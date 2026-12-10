@@ -149,7 +149,8 @@ async fn a_queued_task_waits_for_the_busy_child_and_runs_on_the_next() {
     let second_answer = submit_isolated(&pool, &second, IsolatedDeadline::NoDeadline);
 
     match answer_of(first_answer).await {
-        AttemptEnd::Crashed { reason } => {
+        AttemptEnd::LostWithChild(share) => {
+            let reason = share.exit().loss.clone();
             assert!(reason.as_str().contains("exit code 9"), "{reason}");
         }
         other => panic!("expected the crash path, got {other:?}"),

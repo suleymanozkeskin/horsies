@@ -182,7 +182,8 @@ async fn the_run_frame_carries_the_claim_fields() {
     )
     .await
     {
-        AttemptEnd::Crashed { reason } => {
+        AttemptEnd::LostWithChild(share) => {
+            let reason = share.exit().loss.clone();
             assert!(reason.as_str().contains("exit code 9"), "{reason}");
         }
         other => panic!("expected the frame of another generation to differ, got {other:?}"),
@@ -204,7 +205,7 @@ async fn a_lost_child_names_its_exit_in_the_crash_reason() {
     )
     .await
     {
-        AttemptEnd::Crashed { reason } => reason,
+        AttemptEnd::LostWithChild(share) => share.exit().loss.clone(),
         other => panic!("expected the crash path, got {other:?}"),
     };
     assert!(reason.as_str().contains("signal 9 (SIGKILL)"), "{reason}");

@@ -253,9 +253,9 @@ pub struct SharedAsyncChildren {
 }
 
 impl SharedAsyncChildren {
-    /// `count` children of `seats` seats with the default recycle, pools and
-    /// executor.
-    pub fn new(count: u32, seats: u32) -> Self {
+    /// `count` children of `seats` seats that drain for at most
+    /// `max_drain_time_ms`, with the default recycle, pools and executor.
+    pub fn new(count: u32, seats: u32, max_drain_time_ms: u64) -> Self {
         Self {
             count,
             seats,
@@ -263,7 +263,7 @@ impl SharedAsyncChildren {
             pool: SharedPool::default(),
             executor: executor_threads_from_seats(),
             task_send_pool: default_task_send_pool(),
-            max_drain_time_ms: None,
+            max_drain_time_ms: Some(max_drain_time_ms),
             database_step_connections: DEFAULT_DATABASE_STEP_CONNECTIONS,
         }
     }
@@ -291,15 +291,16 @@ pub struct SharedThreadChildren {
 }
 
 impl SharedThreadChildren {
-    /// `count` children of `seats` seats with the default recycle and pools.
-    pub fn new(count: u32, seats: u32) -> Self {
+    /// `count` children of `seats` seats that drain for at most
+    /// `max_drain_time_ms`, with the default recycle and pools.
+    pub fn new(count: u32, seats: u32, max_drain_time_ms: u64) -> Self {
         Self {
             count,
             seats,
             recycle: SharedRecycle::default(),
             pool: SharedPool::default(),
             task_send_pool: default_task_send_pool(),
-            max_drain_time_ms: None,
+            max_drain_time_ms: Some(max_drain_time_ms),
             database_step_connections: DEFAULT_DATABASE_STEP_CONNECTIONS,
         }
     }
@@ -518,6 +519,9 @@ pub enum ProfileValueRefused {
     },
     /// A shared-child `max_drain_time_ms` of 0.
     MaxDrainTimeZero { profile: String, field: String },
+    /// A shared-child group with no `max_drain_time_ms`: the value is
+    /// required, with no built-in value.
+    MaxDrainTimeMissing { profile: String, field: String },
 }
 
 /// The field of a profile that holds the drain timeout.
@@ -533,7 +537,8 @@ impl ProfileValueRefused {
             Self::DrainTimeout { profile, .. } => {
                 format!("{}.{DRAIN_TIMEOUT_FIELD}", profile_path(profile))
             }
-            Self::MaxDrainTimeZero { profile, field } => {
+            Self::MaxDrainTimeZero { profile, field }
+            | Self::MaxDrainTimeMissing { profile, field } => {
                 format!("{}.{field}", profile_path(profile))
             }
         }
@@ -549,14 +554,18 @@ impl ProfileValueRefused {
             Self::DrainTimeout { .. } => {
                 format!("set a drain timeout above 0 and at most {MAX_DRAIN_TIMEOUT:?}")
             }
-            Self::MaxDrainTimeZero { .. } => {
-                "set max_drain_time_ms to at least 1 ms, or omit it".to_owned()
+            Self::MaxDrainTimeZero { .. } => "set max_drain_time_ms to at least 1 ms".to_owned(),
+            Self::MaxDrainTimeMissing { .. } => {
+                "set max_drain_time_ms: the most time a draining shared child process runs \
+                 before it is killed"
+                    .to_owned()
             }
         };
         match self {
             Self::OutOfBounds { .. }
             | Self::DrainTimeout { .. }
-            | Self::MaxDrainTimeZero { .. } => profile_error(self.to_string(), &[], help),
+            | Self::MaxDrainTimeZero { .. }
+            | Self::MaxDrainTimeMissing { .. } => profile_error(self.to_string(), &[], help),
         }
     }
 }
@@ -587,6 +596,10 @@ impl fmt::Display for ProfileValueRefused {
             Self::MaxDrainTimeZero { .. } => {
                 write!(formatter, "{path}: max_drain_time_ms must be > 0")
             }
+            Self::MaxDrainTimeMissing { .. } => write!(
+                formatter,
+                "{path}: max_drain_time_ms is required for shared child processes"
+            ),
         }
     }
 }
@@ -710,21 +723,22 @@ impl ProfileCheck {
         }
     }
 
-    /// Optional shared-child `max_drain_time_ms` (`> 0` when set).
-    fn max_drain_time_ms(&mut self, field: &str, value: Option<u64>) -> Option<Option<NonZeroU64>> {
-        match value {
-            None => Some(None),
-            Some(ms) => match NonZeroU64::new(ms) {
-                Some(nz) => Some(Some(nz)),
-                None => {
-                    self.refusals.push(ProfileValueRefused::MaxDrainTimeZero {
-                        profile: self.profile.clone(),
-                        field: field.to_owned(),
-                    });
-                    None
-                }
+    /// The required shared-child `max_drain_time_ms` (`> 0`): a value that
+    /// is missing or 0 is refused.
+    fn max_drain_time_ms(&mut self, field: &str, value: Option<u64>) -> Option<NonZeroU64> {
+        let refusal = match value.map(NonZeroU64::new) {
+            Some(Some(ms)) => return Some(ms),
+            Some(None) => ProfileValueRefused::MaxDrainTimeZero {
+                profile: self.profile.clone(),
+                field: field.to_owned(),
             },
-        }
+            None => ProfileValueRefused::MaxDrainTimeMissing {
+                profile: self.profile.clone(),
+                field: field.to_owned(),
+            },
+        };
+        self.refusals.push(refusal);
+        None
     }
 }
 
@@ -1111,7 +1125,7 @@ impl From<super::SharedAsyncChildren> for SharedAsyncChildren {
             pool: children.pool.into(),
             executor: children.executor.into(),
             task_send_pool: children.task_send_pool.into(),
-            max_drain_time_ms: children.max_drain_time_ms.map(NonZeroU64::get),
+            max_drain_time_ms: Some(children.max_drain_time_ms.get()),
             database_step_connections: children.database_step_connections.get(),
         }
     }
@@ -1125,7 +1139,7 @@ impl From<super::SharedThreadChildren> for SharedThreadChildren {
             recycle: children.recycle.into(),
             pool: children.pool.into(),
             task_send_pool: children.task_send_pool.into(),
-            max_drain_time_ms: children.max_drain_time_ms.map(NonZeroU64::get),
+            max_drain_time_ms: Some(children.max_drain_time_ms.get()),
             database_step_connections: children.database_step_connections.get(),
         }
     }

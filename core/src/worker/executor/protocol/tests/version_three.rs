@@ -78,7 +78,8 @@ fn a_version_two_init_frame_is_a_protocol_mismatch() {
             r#""tcp_user_timeout":{"kind":"system_default"},"server_sessions":{"kind":"kept"}},"#,
             r#""process_name":"horsies-child","#,
             r#""child_kind":{"kind":"isolated","pool":{"min_size":0,"max_size":1,"#,
-            r#""check":true},"task_send_pool":2}}"#,
+            r#""check":true},"task_send_pool":2},"#,
+            r#""start_hook":{"kind":"no_start_hook"},"stored_value_limit_bytes":1048576}"#,
         ),
         b"",
     );
@@ -474,7 +475,7 @@ fn each_malformed_max_retries_is_refused_with_its_field() {
         &[
             (None, MalformedFrame::MissingField { field: field() }),
             (
-                Some(json!(21)),
+                Some(json!(u64::from(crate::events::MAX_TASK_RETRIES) + 1)),
                 MalformedFrame::OutOfBounds { field: field() },
             ),
             (
@@ -742,6 +743,11 @@ fn handler_init() -> InitFrame {
             connection: ChildConnection::default(),
         }),
         process_name: "horsies-handlers".to_owned(),
+        start_hook: crate::worker::executor::protocol::StartHookLimit::NoStartHook,
+        stored_value_limit: crate::worker::executor::protocol::StoredValueLimitBytes::new(
+            1_048_576,
+        )
+        .expect("1 MiB is a stored value limit"),
         child_kind: ChildKind::Handler(HandlerChild {
             task_send_pool: TaskSendPool::new(2).unwrap(),
         }),
@@ -760,7 +766,8 @@ fn the_init_frame_of_a_handler_child() {
                 r#""interval_seconds":10,"probes":3},"tcp_user_timeout":{"kind":"after","#,
                 r#""milliseconds":30000},"server_sessions":{"kind":"kept"}}},"#,
                 r#""process_name":"horsies-handlers","#,
-                r#""child_kind":{"kind":"handler","task_send_pool":2}}"#,
+                r#""child_kind":{"kind":"handler","task_send_pool":2},"#,
+                r#""start_hook":{"kind":"no_start_hook"},"stored_value_limit_bytes":1048576}"#,
             ),
             b"",
         ),

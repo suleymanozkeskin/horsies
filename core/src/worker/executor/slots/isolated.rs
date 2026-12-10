@@ -61,6 +61,7 @@ use tokio::time::Instant;
 
 use super::board::SlotPhase;
 use super::booting::{boot_child, lost_after_kill, BootSlot, Booted};
+use super::child_exit::{exit_facts_of, trigger_of_loss, ChildExitReport, SlotOccupant};
 use super::defects::{
     count_defect, AfterDefect, CatchPanic, GenerationEnd, Served, SlotDefect, SlotDefects,
     TasksFinished,
@@ -76,6 +77,7 @@ use super::pool::{
 use super::replacement::{reason_of_loss, tell_replaced, ChildLeave, GenerationChild};
 use super::route::{IsolatedCancelStop, IsolatedClaimLostStop, IsolatedDeadline};
 use super::seat_runs::SHARED_BACKSTOP_MARGIN;
+use crate::broker::registries::ExecutionMode;
 use crate::events::{AttemptStart, LostClaimEnd};
 use crate::telemetry::labels::ReplaceReason;
 use crate::worker::cancel_router::{
@@ -90,6 +92,7 @@ use crate::worker::executor::supervisor::{
     log_core_stopped_child, ChildChannel, ChildExit, ChildLost, EndWithoutTask, ExitState,
     FrameWait, LossCause, MailboxBound, SendFailure, CHANNEL_LOST_GRACE,
 };
+use crate::worker::probation::ChildExitTrigger;
 
 /// After a body returned with work left on its loop, the longest time until
 /// a child reports how that work ended: the grace ([`ISOLATED_LEFTOVER_GRACE`],
@@ -149,14 +152,48 @@ struct TaskAnswer {
     answer: Option<Answer>,
     returned: IsolatedReturn,
     cancel: CancelSent,
+    occupant: IsolatedOccupant,
+}
+
+/// The task of an isolated child as an occupant of the child, for the
+/// report of an exit of the child.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct IsolatedOccupant {
+    task_id: uuid::Uuid,
+    /// The tasks that the child finished before this one.
+    occupants_done: u64,
+}
+
+impl IsolatedOccupant {
+    /// The end of the task at an exit of its child by `trigger` (lost by
+    /// `lost`), with no
+    /// end of its own: its share of the report of the exit, of which it is
+    /// the one occupant. An isolated child does not drain, so the task is
+    /// not stuck; a task that the worker sent a stop ends by its stop.
+    fn lost_with_child(self, trigger: ChildExitTrigger, lost: &ChildLost) -> AttemptEnd {
+        let exit = ChildExitReport::new(
+            ExecutionMode::Isolated,
+            self.occupants_done,
+            trigger,
+            vec![SlotOccupant {
+                task_run_id: self.task_id,
+                is_stuck: false,
+                is_stop_requested: false,
+                own_timeout_passed: false,
+            }],
+            lost,
+        );
+        AttemptEnd::LostWithChild(ChildExitReport::share_of(&exit, self.task_id))
+    }
 }
 
 impl TaskAnswer {
-    fn new(answer: Answer) -> Self {
+    fn new(answer: Answer, occupant: IsolatedOccupant) -> Self {
         Self {
             answer: Some(answer),
             returned: IsolatedReturn::NotSeen,
             cancel: CancelSent::NotSent,
+            occupant,
         }
     }
 
@@ -200,7 +237,9 @@ impl TaskAnswer {
         let seen_end = match (&self.returned, self.cancel) {
             (IsolatedReturn::Seen(returned), _) => returned.clone(),
             (IsolatedReturn::NotSeen, CancelSent::Sent(cause)) => killed_after_stop(cause),
-            (IsolatedReturn::NotSeen, CancelSent::NotSent) => AttemptEnd::of_lost_child(lost),
+            (IsolatedReturn::NotSeen, CancelSent::NotSent) => {
+                self.occupant.lost_with_child(trigger_of_loss(lost), lost)
+            }
         };
         Some((answer, seen_end))
     }
@@ -478,7 +517,11 @@ async fn serve_generation(
             answer,
             log,
         } = run;
-        let mut answer = TaskAnswer::new(answer);
+        let occupant = IsolatedOccupant {
+            task_id: frame.task_id,
+            occupants_done: tasks_done.saturating_sub(1),
+        };
+        let mut answer = TaskAnswer::new(answer, occupant);
         let ran = CatchPanic::new(run_one(
             shared,
             &mut channel,
@@ -921,14 +964,16 @@ async fn run_one(
             );
             drop(held);
             let lost = defect_kill(channel).await;
-            answer.send(end_of_loss(channel, lost));
+            let end = end_of_loss(channel, lost, answer);
+            answer.send(end);
             return AfterRun::Defect(SlotDefect::frame_not_encoded(&error));
         }
         Err(failure @ (SendFailure::Write(_) | SendFailure::TimedOut)) => {
             tracing::warn!(task_id = %task_id, attempt = log.attempt.get(), trace_id = log.trace_id.log_field(), failure = %failure, "the run frame could not be sent");
             drop(held);
             let lost = lost_after_kill(channel).await;
-            answer.send(end_of_loss(channel, lost));
+            let end = end_of_unwritable_child(channel, lost, answer);
+            answer.send(end);
             return AfterRun::ChildGone {
                 finished: TasksFinished::NoTask,
                 reason: reason_of_loss(&lost),
@@ -964,7 +1009,8 @@ async fn run_one(
             tracing::error!(task_id = %task_id, attempt = log.attempt.get(), trace_id = log.trace_id.log_field(), frame = ?other, "an isolated child sent a frame out of turn");
             drop(held);
             let lost = channel.discard_violating_child().await;
-            answer.send(end_of_loss(channel, lost));
+            let end = end_of_loss(channel, lost, answer);
+            answer.send(end);
             AfterRun::ChildGone {
                 finished: TasksFinished::NoTask,
                 reason: reason_of_loss(&lost),
@@ -972,7 +1018,8 @@ async fn run_one(
         }
         FirstAnswer::Wait(FrameWait::Lost(lost)) => {
             drop(held);
-            answer.send(end_of_loss(channel, lost));
+            let end = end_of_loss(channel, lost, answer);
+            answer.send(end);
             AfterRun::ChildGone {
                 finished: TasksFinished::NoTask,
                 reason: reason_of_loss(&lost),
@@ -994,7 +1041,8 @@ async fn run_one(
             drop(held);
             shared.drain_kills.note([task_id]);
             let lost = lost_after_kill(channel).await;
-            answer.send(end_of_loss(channel, lost));
+            let end = end_of_loss(channel, lost, answer);
+            answer.send(end);
             AfterRun::ChildGone {
                 finished: TasksFinished::NoTask,
                 reason: reason_of_loss(&lost),
@@ -1293,10 +1341,29 @@ async fn end_after_kill(channel: &mut ChildChannel, seen_end: AttemptEnd) -> Att
     }
 }
 
-/// A lost child: the crash path once its exit is seen.
-fn end_of_loss(channel: &ChildChannel, lost: ChildLost) -> AttemptEnd {
-    let crashed = AttemptEnd::of_lost_child(&lost);
-    end_once_seen(channel, lost, crashed)
+/// The end of the task of `answer`, whose child was lost by `lost` with no
+/// end of the task's own: the exit of the child, by the trigger of the
+/// loss, once its exit is seen ([`exit_not_seen`] otherwise).
+fn end_of_loss(channel: &ChildChannel, lost: ChildLost, answer: &TaskAnswer) -> AttemptEnd {
+    let lost_with_child = answer
+        .occupant
+        .lost_with_child(trigger_of_loss(&lost), &lost);
+    end_once_seen(channel, lost, lost_with_child)
+}
+
+/// The end of the task of `answer`, whose run frame could not be written to
+/// its child, which the worker then killed (`lost`): the child no longer
+/// read its socket, an unexplained death, once its exit is seen.
+fn end_of_unwritable_child(
+    channel: &ChildChannel,
+    lost: ChildLost,
+    answer: &TaskAnswer,
+) -> AttemptEnd {
+    let trigger = ChildExitTrigger::UnexpectedDeath {
+        exit_facts: exit_facts_of(&lost),
+    };
+    let lost_with_child = answer.occupant.lost_with_child(trigger, &lost);
+    end_once_seen(channel, lost, lost_with_child)
 }
 
 /// The end of a task whose child was lost by `lost`: `seen_end` when the

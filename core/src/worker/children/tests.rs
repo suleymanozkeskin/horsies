@@ -42,6 +42,7 @@ fn launch() -> ChildLaunch {
             parent_argv: vec!["horsies".to_owned(), "worker".to_owned()],
         }),
         log_level: ChildLogLevel::Info,
+        start_hook: crate::worker::executor::protocol::StartHookLimit::NoStartHook,
         database: database(),
     }
 }
@@ -53,6 +54,10 @@ fn facts_of(pending: usize, workload: WorkerWorkloadKind) -> PoolFacts {
         placement: CpuPlacement::SharedCpus,
         workload,
         telemetry: WorkerTelemetry::Off,
+        stored_value_limit: crate::worker::executor::protocol::StoredValueLimitBytes::new(
+            1_048_576,
+        )
+        .expect("1 MiB is a stored value limit"),
     }
 }
 
@@ -79,10 +84,10 @@ fn seats(seats: u32) -> NonZeroU32 {
 const ALL_KINDS: &str = r#"{
     "isolated": {"kind": "isolated_children", "count": 1,
                  "pool": {"min_size": 1, "max_size": {"kind": "pool_size", "connections": 3}}},
-    "shared_async": {"kind": "shared_async_children", "count": 1, "seats": 25,
+    "shared_async": {"kind": "shared_async_children", "max_drain_time_ms": 15000, "count": 1, "seats": 25,
                      "pool": {"min_size": 1},
                      "executor": {"kind": "executor_threads", "threads": 6}},
-    "shared_thread": {"kind": "shared_thread_children", "count": 1, "seats": 8}
+    "shared_thread": {"kind": "shared_thread_children", "max_drain_time_ms": 15000, "count": 1, "seats": 8}
 }"#;
 
 fn all_kinds() -> WorkerProfile {
@@ -126,6 +131,11 @@ fn each_kind_gets_the_resolved_pool_of_its_setting() {
             ),
             executor_threads: ExecutorThreads::new(6).expect("6 threads"),
             task_send_pool: task_send(u64::from(DEFAULT_TASK_SEND_POOL_CONNECTIONS)),
+            max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMs::new(15_000)
+                .expect("15 s is a drain time"),
+            database_step_connections:
+                crate::worker::executor::protocol::DatabaseStepConnections::new(0)
+                    .expect("0 is a database step pool size"),
         })
     );
     assert_eq!(
@@ -138,6 +148,11 @@ fn each_kind_gets_the_resolved_pool_of_its_setting() {
                 false
             ),
             task_send_pool: task_send(u64::from(DEFAULT_TASK_SEND_POOL_CONNECTIONS)),
+            max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMs::new(15_000)
+                .expect("15 s is a drain time"),
+            database_step_connections:
+                crate::worker::executor::protocol::DatabaseStepConnections::new(0)
+                    .expect("0 is a database step pool size"),
             recycle_above: MemoryLimit::Off,
         })
     );
@@ -148,8 +163,8 @@ fn each_kind_gets_the_resolved_pool_of_its_setting() {
 #[test]
 fn every_child_of_a_kind_gets_the_same_pool() {
     let profile = profile(serde_json::json!({
-        "shared_async": {"kind": "shared_async_children", "count": 3, "seats": 40},
-        "shared_thread": {"kind": "shared_thread_children", "count": 2, "seats": 4,
+        "shared_async": {"kind": "shared_async_children", "max_drain_time_ms": 15000, "count": 3, "seats": 40},
+        "shared_thread": {"kind": "shared_thread_children", "max_drain_time_ms": 15000, "count": 2, "seats": 4,
                           "pool": {"max_size": {"kind": "pool_size", "connections": 7}}}
     }));
     let facts = facts(8);
@@ -171,6 +186,11 @@ fn every_child_of_a_kind_gets_the_same_pool() {
             ))
             .expect("derived threads"),
             task_send_pool: task_send(u64::from(DEFAULT_TASK_SEND_POOL_CONNECTIONS)),
+            max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMs::new(15_000)
+                .expect("15 s is a drain time"),
+            database_step_connections:
+                crate::worker::executor::protocol::DatabaseStepConnections::new(0)
+                    .expect("0 is a database step pool size"),
         })
     );
     assert_eq!(
@@ -179,6 +199,11 @@ fn every_child_of_a_kind_gets_the_same_pool() {
             seats: ThreadSeats::new(4).expect("4 seats"),
             pool: pool(0, 7, false),
             task_send_pool: task_send(u64::from(DEFAULT_TASK_SEND_POOL_CONNECTIONS)),
+            max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMs::new(15_000)
+                .expect("15 s is a drain time"),
+            database_step_connections:
+                crate::worker::executor::protocol::DatabaseStepConnections::new(0)
+                    .expect("0 is a database step pool size"),
             recycle_above: MemoryLimit::Off,
         })
     );
@@ -212,9 +237,9 @@ fn the_isolated_default_is_a_pool_of_one_without_a_check() {
 fn each_kind_gets_the_task_send_pool_of_its_setting() {
     let profile = profile(serde_json::json!({
         "isolated": {"kind": "isolated_children", "count": 1, "task_send_pool": {"connections": 3}},
-        "shared_async": {"kind": "shared_async_children", "count": 1, "seats": 4,
+        "shared_async": {"kind": "shared_async_children", "max_drain_time_ms": 15000, "count": 1, "seats": 4,
                          "task_send_pool": {"connections": 5}},
-        "shared_thread": {"kind": "shared_thread_children", "count": 1, "seats": 2,
+        "shared_thread": {"kind": "shared_thread_children", "max_drain_time_ms": 15000, "count": 1, "seats": 2,
                           "task_send_pool": {"connections": 7}}
     }));
     let sends = init_frames(&profile, &facts(8)).map(|init| match init.child_kind {
@@ -255,10 +280,10 @@ fn the_pool_config_carries_what_a_child_needs() {
         "isolated": {"kind": "isolated_children", "count": 2,
                      "recycle": {"after": {"kind": "task_limit", "tasks": 50},
                                  "above": {"kind": "memory_limit", "mb": 512}}},
-        "shared_async": {"kind": "shared_async_children", "count": 1, "seats": 10,
+        "shared_async": {"kind": "shared_async_children", "max_drain_time_ms": 15000, "count": 1, "seats": 10,
                          "recycle": {"after_per_seat": {"kind": "no_task_limit"},
                                      "above": {"kind": "memory_limit", "mb": 900}}},
-        "shared_thread": {"kind": "shared_thread_children", "count": 1, "seats": 4}
+        "shared_thread": {"kind": "shared_thread_children", "max_drain_time_ms": 15000, "count": 1, "seats": 4}
     }));
     let facts = facts(32);
     let launch = launch();
@@ -325,8 +350,8 @@ fn the_pending_limit_is_twice_the_claim_budget() {
 
     let shared = profile(serde_json::json!({
         "isolated": {"kind": "isolated_children", "count": 1},
-        "shared_async": {"kind": "shared_async_children", "count": 2, "seats": 10},
-        "shared_thread": {"kind": "shared_thread_children", "count": 1, "seats": 4}
+        "shared_async": {"kind": "shared_async_children", "max_drain_time_ms": 15000, "count": 2, "seats": 10},
+        "shared_thread": {"kind": "shared_thread_children", "max_drain_time_ms": 15000, "count": 1, "seats": 4}
     }));
     assert_eq!(pending_task_limit(&shared, 0).get(), 2 * (1 + 20 + 4));
 }
@@ -420,11 +445,7 @@ fn the_preload_plan_takes_the_mode_the_command_and_the_init_frame_of_the_first_k
     let all_kinds = profile(document);
     let workload = WorkerWorkloadKind::WithWorkflows;
     let facts = facts_of(8, workload);
-    let plan = preload_of(child_spawn_path(
-        &all_kinds,
-        &launch_with_preload(),
-        workload,
-    ));
+    let plan = preload_of(child_spawn_path(&all_kinds, &launch_with_preload(), &facts));
     assert_eq!(plan.mode, PreloadMode::Library);
     assert_eq!(plan.command, preload_command());
     let isolated = isolated_pool_config(&all_kinds, &launch_with_preload(), &facts)
@@ -432,13 +453,13 @@ fn the_preload_plan_takes_the_mode_the_command_and_the_init_frame_of_the_first_k
     assert_eq!(plan.init, isolated.init);
 
     let threads_only = profile(serde_json::json!({
-        "shared_thread": {"kind": "shared_thread_children", "count": 1, "seats": 8},
+        "shared_thread": {"kind": "shared_thread_children", "max_drain_time_ms": 15000, "count": 1, "seats": 8},
         "preload": "app",
     }));
     let plan = preload_of(child_spawn_path(
         &threads_only,
         &launch_with_preload(),
-        workload,
+        &facts,
     ));
     assert_eq!(plan.mode, PreloadMode::App);
     let threads = shared_thread_pool_config(&threads_only, &launch_with_preload(), &facts)
@@ -460,7 +481,11 @@ fn every_child_starts_with_exec_for_a_profile_or_a_program_without_a_preload() {
     }));
     for (profile, launch) in [(no_preload, launch_with_preload()), (library, launch())] {
         assert!(matches!(
-            child_spawn_path(&profile, &launch, WorkerWorkloadKind::TasksOnly),
+            child_spawn_path(
+                &profile,
+                &launch,
+                &facts_of(8, WorkerWorkloadKind::TasksOnly)
+            ),
             ChildSpawnPath::ExecEachChild
         ));
     }
@@ -471,11 +496,11 @@ fn every_child_starts_with_exec_for_a_profile_or_a_program_without_a_preload() {
 #[test]
 fn the_shared_thread_init_frame_carries_the_memory_limit_of_the_profile() {
     let limited = profile(serde_json::json!({
-        "shared_thread": {"kind": "shared_thread_children", "count": 1, "seats": 4,
+        "shared_thread": {"kind": "shared_thread_children", "max_drain_time_ms": 15000, "count": 1, "seats": 4,
                           "recycle": {"above": {"kind": "memory_limit", "mb": 700}}}
     }));
     let unlimited = profile(serde_json::json!({
-        "shared_thread": {"kind": "shared_thread_children", "count": 1, "seats": 4,
+        "shared_thread": {"kind": "shared_thread_children", "max_drain_time_ms": 15000, "count": 1, "seats": 4,
                           "recycle": {"above": {"kind": "no_memory_limit"}}}
     }));
     let recycle_above_of =
@@ -527,21 +552,21 @@ fn the_finalize_queue_bound_is_above_the_held_ends_and_the_tasks_in_flight() {
         (
             "shared async",
             serde_json::json!({
-                "shared_async": {"kind": "shared_async_children", "count": 2, "seats": 10}
+                "shared_async": {"kind": "shared_async_children", "max_drain_time_ms": 15000, "count": 2, "seats": 10}
             }),
         ),
         (
             "shared thread",
             serde_json::json!({
-                "shared_thread": {"kind": "shared_thread_children", "count": 1, "seats": 4}
+                "shared_thread": {"kind": "shared_thread_children", "max_drain_time_ms": 15000, "count": 1, "seats": 4}
             }),
         ),
         (
             "mixed",
             serde_json::json!({
                 "isolated": {"kind": "isolated_children", "count": 1},
-                "shared_async": {"kind": "shared_async_children", "count": 2, "seats": 10},
-                "shared_thread": {"kind": "shared_thread_children", "count": 1, "seats": 4}
+                "shared_async": {"kind": "shared_async_children", "max_drain_time_ms": 15000, "count": 2, "seats": 10},
+                "shared_thread": {"kind": "shared_thread_children", "max_drain_time_ms": 15000, "count": 1, "seats": 4}
             }),
         ),
         (

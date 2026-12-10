@@ -22,9 +22,18 @@
 //!   end path with no new work for that window past its first backstop kills
 //!   the child, and the run ends `TASK_TIMEOUT`, retried isolated.
 //! - The runner beats of every run of a child end when a kill is sent.
-//! - At a loss whose exit was seen, each run gets its verdict. When the
-//!   exit is not seen, the end is not known and the slot writes nothing:
-//!   the seat occupant lease bound or the claim lease decides the row.
+//! - A run that is stuck (it did not stop after its cancel rounds, or a
+//!   thread seat ran it past its limit) makes its child drain: the child
+//!   takes no new run, and the worker kills it when only stuck runs remain
+//!   in it, or at the `max_drain_time` of its pool after it began to drain,
+//!   whichever comes first.
+//! - At a loss whose exit was seen, a run whose end is its own (a body that
+//!   returned, a lost claim) ends with it; every other run is an occupant
+//!   of the child's exit, and each gets its share of one report of the
+//!   exit, with the trigger of the exit by the kill the worker sent or the
+//!   cause of the loss ([`super::child_exit`]). When the exit is not seen,
+//!   the end is not known and the slot writes nothing: the seat occupant
+//!   lease bound or the claim lease decides the row.
 //! - A slot defect (a run frame that cannot be encoded, a panic of the slot
 //!   task) kills the child; every run of it then takes the crash path, as
 //!   at a loss. Repeated defects fail the pools ([`super::defects`]).
@@ -49,6 +58,7 @@ use tokio::time::Instant;
 
 use super::board::SlotPhase;
 use super::booting::{boot_child, BootSlot, Booted};
+use super::child_exit::{exit_facts_of, trigger_of_loss, ChildExitReport, SlotOccupant};
 use super::defects::{
     count_defect, AfterDefect, CatchPanic, GenerationEnd, Served, SlotDefect, SlotDefects,
 };
@@ -56,12 +66,14 @@ use super::dispatch::{AttemptEnd, AttemptLog, CancelledEnd, NotRunCause};
 use super::pool::{Answer, SlotHeldChild};
 use super::replacement::{reason_of_loss, tell_replaced, ChildLeave, GenerationChild};
 use super::seat_runs::{
-    check_due_backstop, end_at_loss, end_past_deadlines, shared_recycle, Backstop, CancelSend,
-    ChildService, CloseReason, DueCheck, FirstRearm, FrameOutOfTurn, LoopBlockStep, LossSight,
+    check_due_backstop, deadline_state, shared_recycle, Backstop, CancelSend, ChildService,
+    CloseCulprit, CloseReason, DueCheck, FirstRearm, FrameOutOfTurn, LoopBlockStep, LossSight,
     RunStopReport, RunStopSent, RunWork, SeatRun, SeatRuns, SharedChildKind, StopReportFrame,
     StopStep,
 };
 use super::shared::{Accepting, QueuedSeatRun, SharedPoolShared, Take};
+use super::shared_stop::{ChildKill, DeadlineState, LoopHolder};
+use crate::broker::registries::ExecutionMode;
 use crate::events::LostClaimEnd;
 use crate::telemetry::labels::ReplaceReason;
 use crate::worker::cancel_router::{
@@ -75,6 +87,7 @@ use crate::worker::executor::supervisor::{
     log_core_stopped_child, ChildChannel, ChildExit, ChildLost, EndWithoutTask, FrameWait,
     LossCause, MailboxBound, SendFailure,
 };
+use crate::worker::probation::ChildExitTrigger;
 
 /// Whether the runner beats of a run go on.
 enum Beats {
@@ -103,8 +116,10 @@ enum KillReason {
         run: RunRef,
     },
     DrainDeadline,
-    /// No run in the closing child had time left.
+    /// No run in the closing child had time left: only stuck runs remain.
     PastDeadlines,
+    /// The child drained for the `max_drain_time` of its pool.
+    MaxDrainTime,
     RegistryClosed,
     SendFailed,
     /// The slot hit a defect.
@@ -144,6 +159,16 @@ struct Generation {
     /// The defect that ended this generation, when one did.
     defect: Option<SlotDefect>,
     ready: ReadyNotice,
+    drain: DrainClock,
+}
+
+/// Whether the child drains: a run of it is stuck, so it takes no new run,
+/// and the worker kills it when only stuck runs remain in it, or at
+/// `kill_at`, the `max_drain_time` of its pool after it began to drain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DrainClock {
+    NotDraining,
+    Draining { kill_at: Instant },
 }
 
 /// What woke the slot.
@@ -156,6 +181,8 @@ enum SlotEvent {
     /// The pools stop or failed.
     PoolStopping,
     DrainDeadline,
+    /// The child drained for the `max_drain_time` of its pool.
+    DrainTimeLimit,
 }
 
 /// Whether the generation goes on, and how it ends.
@@ -264,6 +291,7 @@ async fn serve_generation(
         tasks_done: 0,
         defect: None,
         ready: ReadyNotice::Pending,
+        drain: DrainClock::NotDraining,
     };
     let mut finished_seen: u64 = 0;
     let flow = loop {
@@ -313,7 +341,7 @@ async fn serve_generation(
                 None => lost,
             };
             let reason = reason_of_shared_loss(generation.kill, &lost);
-            lose_child(generation, lost).await;
+            lose_child(pool, generation, lost).await;
             ChildLeave::For(reason)
         }
         Flow::Continue => unreachable!("the serve loop ends only with an end of the generation"),
@@ -344,9 +372,9 @@ fn leave_at_close(reason: CloseReason) -> ChildLeave {
 fn reason_of_shared_loss(kill: KillSent, lost: &ChildLost) -> ReplaceReason {
     match kill {
         KillSent::Sent(KillReason::BlockedLoop) => ReplaceReason::LoopBlocked,
-        KillSent::Sent(KillReason::Backstop { .. } | KillReason::PastDeadlines) => {
-            ReplaceReason::AtDeadline
-        }
+        KillSent::Sent(
+            KillReason::Backstop { .. } | KillReason::PastDeadlines | KillReason::MaxDrainTime,
+        ) => ReplaceReason::AtDeadline,
         KillSent::Sent(KillReason::SlotDefect) => ReplaceReason::SlotDefect,
         KillSent::Sent(
             KillReason::DrainDeadline | KillReason::RegistryClosed | KillReason::SendFailed,
@@ -385,6 +413,16 @@ async fn serve_step(pool: &SharedPoolShared, local: usize, generation: &mut Gene
             );
             pool.drain_kills.note(task_ids);
             send_kill(generation, KillReason::DrainDeadline).await;
+            Flow::Continue
+        }
+        SlotEvent::DrainTimeLimit => {
+            tracing::warn!(
+                pid = generation.channel.pid().get(),
+                tasks = ?generation.runs.task_ids(),
+                "killing a draining shared child at its max_drain_time; the tasks that are not \
+                 stuck end as its neighbours",
+            );
+            send_kill(generation, KillReason::MaxDrainTime).await;
             Flow::Continue
         }
     }
@@ -455,6 +493,11 @@ async fn next_event(
     let open = matches!(generation.service, ChildService::Open);
     let drain_kill = generation.kill == KillSent::NotSent && generation.runs.count() > 0;
     let cancel_bell = generation.cancel_bell.clone();
+    let drain_kill_at = match generation.drain {
+        DrainClock::Draining { kill_at } => Some(kill_at),
+        DrainClock::NotDraining => None,
+    };
+    let drain_limit = drain_kill && drain_kill_at.is_some();
     tokio::select! {
         wait = generation.channel.await_frame(bound) => SlotEvent::Frame(wait),
         () = cancel_bell.rung(), if drain_kill => SlotEvent::CancelRequest,
@@ -462,6 +505,9 @@ async fn next_event(
         () = pool.board.stop.cancelled(), if open => SlotEvent::PoolStopping,
         () = pool.board.failed.cancelled(), if open => SlotEvent::PoolStopping,
         () = pool.board.drain_deadline.cancelled(), if drain_kill => SlotEvent::DrainDeadline,
+        () = tokio::time::sleep_until(drain_kill_at.unwrap_or_else(Instant::now)), if drain_limit => {
+            SlotEvent::DrainTimeLimit
+        }
     }
 }
 
@@ -472,6 +518,7 @@ fn after_change(pool: &SharedPoolShared, generation: &mut Generation) -> Flow {
     if pool.board.not_serving() {
         generation.service.close_for_pool_stop();
     }
+    note_drain(pool, generation);
     let ends_with_no_run =
         generation.child_after == ChildAfterFrame::EndsItself && generation.runs.count() == 0;
     if ends_with_no_run {
@@ -489,6 +536,35 @@ fn after_change(pool: &SharedPoolShared, generation: &mut Generation) -> Flow {
         (0, _, _) => Flow::Retire(reason),
         (_, KillSent::NotSent, true) => Flow::KillPastDeadlines(reason),
         (_, KillSent::NotSent, false) | (_, KillSent::Sent(_), _) => Flow::Continue,
+    }
+}
+
+/// Start the drain clock of the child once a run of it is stuck (out of
+/// time): from now, the child is killed at the `max_drain_time` of its pool
+/// at the latest. The clock never moves: a second stuck run does not extend
+/// it.
+fn note_drain(pool: &SharedPoolShared, generation: &mut Generation) {
+    let stuck = generation
+        .runs
+        .iter()
+        .filter(|seat| seat.report.out_of_time(pool.kind))
+        .count();
+    match (generation.drain, stuck) {
+        (DrainClock::NotDraining, 1..) => {
+            let max_drain_time = pool.max_drain_time();
+            generation.drain = DrainClock::Draining {
+                kill_at: Instant::now() + max_drain_time,
+            };
+            tracing::warn!(
+                pid = generation.channel.pid().get(),
+                stuck,
+                tasks = generation.runs.count(),
+                max_drain_time_ms = max_drain_time.as_millis(),
+                "a shared child drains: a task of it is stuck; it takes no new task and is \
+                 killed when only stuck tasks remain, or at its max_drain_time",
+            );
+        }
+        (DrainClock::NotDraining, 0) | (DrainClock::Draining { .. }, _) => {}
     }
 }
 
@@ -650,6 +726,7 @@ async fn send_kill(generation: &mut Generation, reason: KillReason) {
         KillReason::BlockedLoop
         | KillReason::DrainDeadline
         | KillReason::PastDeadlines
+        | KillReason::MaxDrainTime
         | KillReason::RegistryClosed
         | KillReason::SendFailed
         | KillReason::SlotDefect => {}
@@ -1119,9 +1196,9 @@ fn log_backstop_kill(generation: &Generation, run: RunRef, log: AttemptLog, end_
 // Ends of a child
 // ---------------------------------------------------------------------------
 
-/// Kill a closing child once no run in it has time left, read what it
-/// wrote until its exit, and end each run past its deadline (Python
-/// `_kill_past_deadlines`).
+/// Kill a closing child once no run in it has time left (only stuck runs
+/// remain), read what it wrote until its exit, and end its runs with the
+/// exit ([`lose_child`]).
 async fn kill_past_deadlines(
     pool: &SharedPoolShared,
     mut generation: Generation,
@@ -1134,19 +1211,7 @@ async fn kill_past_deadlines(
     );
     send_kill(&mut generation, KillReason::PastDeadlines).await;
     let lost = read_until_exit(&mut generation).await;
-    let seats = generation.runs.drain();
-    match LossSight::of(lost) {
-        LossSight::Seen(_) => {
-            for seat in seats {
-                let end = end_past_deadlines(&seat, pool.kind, reason);
-                finish(seat, end);
-            }
-        }
-        LossSight::NotSeen(lost) => {
-            answer_without_seen_exit(seats, lost, generation.kill);
-        }
-    }
-    let _ = generation.channel.dispose_lost().await;
+    lose_child(pool, generation, lost).await;
 }
 
 /// Read the frames of a killed child until its loss, at most
@@ -1170,30 +1235,33 @@ async fn read_until_exit(generation: &mut Generation) -> ChildLost {
 }
 
 /// End every run of a lost child (Python `_lose_shared_child`,
-/// `_end_all_runs`).
+/// `_end_all_runs`): with the exit of the child once its exit is seen
+/// ([`end_with_exit`]), else by [`answer_without_seen_exit`].
 ///
 /// A child that held no run and ended with
 /// [`ChildExitCode::CoreStopped`](crate::worker::executor::protocol::ChildExitCode)
 /// is logged at error level once its exit is seen; every other loss logs a
 /// warning.
-async fn lose_child(mut generation: Generation, lost: ChildLost) {
+async fn lose_child(pool: &SharedPoolShared, mut generation: Generation, lost: ChildLost) {
     let pid = generation.channel.pid();
     let held = generation.runs.count();
     match held {
         0 => {}
         _ => warn_lost_shared_child(pid, held, &lost),
     }
-    let closer = generation.service.close_culprit();
-    let kill = generation.runs.kill().clone();
+    let exit = SharedExit {
+        closer: generation.service.close_culprit(),
+        trigger: trigger_of_shared_exit(generation.kill, generation.runs.kill(), &lost),
+        backstop: match generation.kill {
+            KillSent::Sent(KillReason::Backstop { run }) => Some(run),
+            KillSent::Sent(_) | KillSent::NotSent => None,
+        },
+        killed: generation.kill,
+        occupants_done: generation.tasks_done,
+    };
     let seats = generation.runs.drain();
     match LossSight::of(lost) {
-        LossSight::Seen(loss) => {
-            let now = Instant::now();
-            for seat in seats {
-                let end = end_at_loss(&seat, &kill, closer, loss, now);
-                finish(seat, end);
-            }
-        }
+        LossSight::Seen(_) => end_with_exit(pool, &exit, seats, &lost),
         LossSight::NotSeen(lost) => {
             answer_without_seen_exit(seats, lost, generation.kill);
         }
@@ -1203,6 +1271,166 @@ async fn lose_child(mut generation: Generation, lost: ChildLost) {
         (0, EndWithoutTask::CoreStopped) => log_core_stopped_child(pid),
         (0, EndWithoutTask::Other) => warn_lost_shared_child(pid, held, &lost),
         (_, EndWithoutTask::CoreStopped | EndWithoutTask::MemoryLimit | EndWithoutTask::Other) => {}
+    }
+}
+
+/// What the end of the runs of an exited shared child reads of it.
+struct SharedExit {
+    /// The run that closed the child at its deadline, if one did.
+    closer: CloseCulprit,
+    trigger: ChildExitTrigger,
+    /// The run whose backstop killed the frozen child, if one did: it is
+    /// stuck.
+    backstop: Option<RunRef>,
+    killed: KillSent,
+    /// The runs that ended on the child before the exit.
+    occupants_done: u64,
+}
+
+/// The trigger of the exit of a shared child lost by `lost`, by the kill
+/// that the worker sent to it (`killed`, with the named cause `kill` of a
+/// blocked loop), else by the cause of the loss. Pure.
+fn trigger_of_shared_exit(
+    killed: KillSent,
+    kill: &ChildKill,
+    lost: &ChildLost,
+) -> ChildExitTrigger {
+    let exit_facts = exit_facts_of(lost);
+    match killed {
+        KillSent::Sent(KillReason::BlockedLoop) => ChildExitTrigger::BlockedEventLoop {
+            culprit: match kill {
+                ChildKill::BlockedLoop {
+                    holder: LoopHolder::Run(run),
+                    ..
+                } => Some(run.task_id),
+                ChildKill::BlockedLoop {
+                    holder: LoopHolder::Unknown,
+                    ..
+                }
+                | ChildKill::NoNamedKill
+                | ChildKill::OwnBackstop { .. } => None,
+            },
+            exit_facts,
+        },
+        KillSent::Sent(
+            KillReason::Backstop { .. } | KillReason::PastDeadlines | KillReason::MaxDrainTime,
+        ) => ChildExitTrigger::DrainingKill { exit_facts },
+        KillSent::Sent(KillReason::DrainDeadline | KillReason::RegistryClosed) => {
+            ChildExitTrigger::WorkerShutdown { exit_facts }
+        }
+        KillSent::Sent(KillReason::SlotDefect) => ChildExitTrigger::SeatDefect { exit_facts },
+        KillSent::Sent(KillReason::SendFailed) => ChildExitTrigger::UnexpectedDeath { exit_facts },
+        KillSent::NotSent => trigger_of_loss(lost),
+    }
+}
+
+/// The execution mode of the children of a shared pool of `kind`. Pure.
+const fn mode_of(kind: SharedChildKind) -> ExecutionMode {
+    match kind {
+        SharedChildKind::Async => ExecutionMode::SharedAsync,
+        SharedChildKind::Thread => ExecutionMode::SharedThread,
+    }
+}
+
+/// End the runs `seats` of a shared child lost by `lost`, whose exit `exit`
+/// was seen: a run
+/// whose end is its own (a body that returned, a lost claim) ends with it;
+/// every other run is an occupant of the exit, and each gets its share of
+/// one report of the exit.
+fn end_with_exit(
+    pool: &SharedPoolShared,
+    exit: &SharedExit,
+    seats: Vec<SeatRun<RunHold>>,
+    lost: &ChildLost,
+) {
+    let now = Instant::now();
+    let mut occupants = Vec::with_capacity(seats.len());
+    let mut occupant_seats = Vec::with_capacity(seats.len());
+    for seat in seats {
+        match own_end_at_exit(&seat.report, exit.killed) {
+            Some(end) => finish(seat, end),
+            None => {
+                occupants.push(slot_occupant(&seat, pool.kind, exit, now));
+                occupant_seats.push(seat);
+            }
+        }
+    }
+    if occupant_seats.is_empty() {
+        return;
+    }
+    let report = ChildExitReport::new(
+        mode_of(pool.kind),
+        exit.occupants_done,
+        exit.trigger,
+        occupants,
+        lost,
+    );
+    for seat in occupant_seats {
+        let share = ChildExitReport::share_of(&report, seat.run.task_id);
+        finish(seat, AttemptEnd::LostWithChild(share));
+    }
+}
+
+/// The end of a run at the exit of its child that is its own, if it has
+/// one: what a body returned before its left work was reported, or the end
+/// of a lost claim that the parent sent the stop of (no write depends on
+/// it). Pure.
+fn own_end_at_exit(report: &RunStopReport, killed: KillSent) -> Option<AttemptEnd> {
+    match (report, report.stop_sent(), killed) {
+        (
+            RunStopReport::LeftoverCancelReported { returned }
+            | RunStopReport::LeftoverStuckReported { returned },
+            _,
+            _,
+        ) => Some(AttemptEnd::returned(returned.clone())),
+        (_, RunStopSent::Sent(StopCause::ClaimLost), KillSent::Sent(_)) => {
+            Some(AttemptEnd::ClaimLost(LostClaimEnd::ChildKilled))
+        }
+        (_, RunStopSent::Sent(StopCause::ClaimLost), KillSent::NotSent) => {
+            Some(AttemptEnd::ClaimLost(LostClaimEnd::ChildLost))
+        }
+        (
+            _,
+            RunStopSent::NotSent
+            | RunStopSent::Sent(
+                StopCause::OperatorCancel
+                | StopCause::WorkflowEnding
+                | StopCause::WorkflowStopSteps
+                | StopCause::RunCancel,
+            ),
+            _,
+        ) => None,
+    }
+}
+
+/// The run `seat` of a shared child of `kind` as an occupant of the exit
+/// `exit` at `now`: stuck when it is out of time or its backstop killed
+/// the frozen child; stop requested when the parent sent it the stop of a
+/// stop request; past its own timeout when its deadline passed. Pure.
+fn slot_occupant(
+    seat: &SeatRun<RunHold>,
+    kind: SharedChildKind,
+    exit: &SharedExit,
+    now: Instant,
+) -> SlotOccupant {
+    let is_stop_requested = match seat.report.stop_sent() {
+        RunStopSent::Sent(
+            StopCause::OperatorCancel
+            | StopCause::WorkflowEnding
+            | StopCause::WorkflowStopSteps
+            | StopCause::RunCancel,
+        ) => true,
+        RunStopSent::Sent(StopCause::ClaimLost) | RunStopSent::NotSent => false,
+    };
+    let own_timeout_passed = match deadline_state(seat, exit.closer, now) {
+        DeadlineState::Passed | DeadlineState::Culprit => true,
+        DeadlineState::Pending => false,
+    };
+    SlotOccupant {
+        task_run_id: seat.run.task_id,
+        is_stuck: seat.report.out_of_time(kind) || exit.backstop == Some(seat.run),
+        is_stop_requested,
+        own_timeout_passed,
     }
 }
 

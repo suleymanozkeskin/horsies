@@ -12,6 +12,8 @@
 //! way. The clock is resumed before a step that kills the child, because the
 //! exit of a real process takes real time.
 
+use crate::catalog::SeatEndCode;
+use crate::worker::executor::slots::scripted::own_seat_end;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -121,15 +123,6 @@ fn end_work(report: &RunStopReport) -> Option<u64> {
     }
 }
 
-fn timed_out_isolated() -> AttemptEnd {
-    AttemptEnd::TimedOut {
-        timeout: TaskTimeoutMs::new(TIMEOUT_MS).unwrap(),
-        retry: RetryPlacement::Isolated,
-        cancel: TimeoutCancel::Ended(CancelEnd::KilledWithChild),
-        seen: TimeoutSeen::AtKill,
-    }
-}
-
 /// One shared async slot with its generation, its pool state and its spawner.
 struct Slot {
     spawner: Spawner,
@@ -174,6 +167,7 @@ impl Slot {
             tasks_done: 0,
             defect: None,
             ready: super::ReadyNotice::Pending,
+            drain: super::DrainClock::NotDraining,
         };
         Self {
             spawner,
@@ -348,7 +342,7 @@ impl Slot {
 
     /// End every run of a lost child, as the slot does, and stop the spawner.
     async fn end_and_stop(self, lost: ChildLost) {
-        lose_child(self.generation, lost).await;
+        lose_child(&self.pool, self.generation, lost).await;
         assert_eq!(self.spawner.stop(REAL_WAIT), SpawnerStopReport::AllReaped);
     }
 
@@ -402,7 +396,10 @@ async fn an_end_path_whose_work_grows_keeps_its_seat_and_a_stopped_end_path_is_k
     );
     assert_eq!(lost.cause, LossCause::KilledByParent);
     slot.end_and_stop(lost).await;
-    assert_eq!(answer.try_recv().unwrap(), timed_out_isolated());
+    assert_eq!(
+        own_seat_end(&answer.try_recv().unwrap()),
+        SeatEndCode::StuckChildKilled
+    );
 }
 
 /// A frame of another seat is in reception when the backstop of the run `1`
