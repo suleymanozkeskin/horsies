@@ -2523,7 +2523,7 @@ async fn fault_multi_scheduler_lost_commit_repeat_slot_and_manual_fire() {
         .await
         .expect("repeat fire_schedule_now reconciles AlreadyApplied");
     let manual_run_id = match reconciled_manual {
-        FireScheduleNowOutcome::AlreadyApplied { task_run_id, .. } => task_run_id,
+        FireScheduleNowOutcome::AlreadyApplied { run, .. } => run.id(),
         other => panic!("expected AlreadyApplied on manual fire repeat, got {other:?}"),
     };
 
@@ -2538,7 +2538,7 @@ async fn fault_multi_scheduler_lost_commit_repeat_slot_and_manual_fire() {
         .expect("second operator sees AlreadyFired");
     assert!(matches!(
         already_fired,
-        FireScheduleNowOutcome::AlreadyFired { task_run_id, .. } if task_run_id == manual_run_id
+        FireScheduleNowOutcome::AlreadyFired { run, .. } if run.id() == manual_run_id
     ));
 
     let total_sched_runs: i64 =

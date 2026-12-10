@@ -91,6 +91,7 @@ fn simple_version(
         step_definitions: vec![],
         observed_definitions: vec![],
         sent_definitions: vec![],
+        signals: vec![],
     }
 }
 
@@ -402,6 +403,7 @@ async fn full_registration_round_trip_populates_every_registry_table() {
                 step_definitions: vec![WaitTarget::Task("task.shared_thread".to_owned())],
                 observed_definitions: vec![],
                 sent_definitions: vec![],
+                signals: vec![],
             },
             WorkflowVersionDeclaration {
                 workflow_name: "wf.durable".to_owned(),
@@ -415,6 +417,7 @@ async fn full_registration_round_trip_populates_every_registry_table() {
                 step_definitions: vec![WaitTarget::Task("task.db_step".to_owned())],
                 observed_definitions: vec![],
                 sent_definitions: vec![WaitTarget::Task("task.isolated".to_owned())],
+                signals: vec![],
             },
         ],
         code_schedules: vec![
@@ -2074,6 +2077,102 @@ async fn registration_writes_the_run_deadline_of_a_version_and_refuses_another_f
     zero.workflow_versions[1].run_deadline = WorkflowRunDeadline::AfterDue(Duration::ZERO);
     assert!(matches!(
         validate_registration_request(&zero),
+        Err(RegistrationError::InvalidDeclaration(_))
+    ));
+}
+
+#[tokio::test]
+async fn registration_writes_the_signals_that_a_version_accepts_once_and_refuses_another_list_for_it(
+) {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+    let mut base = empty_request("signals-worker");
+    base.queues.push(uncapped_queue("default", 50));
+    let mut workflow = simple_workflow("wf.signals", WorkflowForm::DurableFunction);
+    for name in ["approve", "reject"] {
+        workflow.signals.push(SignalDeclaration {
+            name: name.to_owned(),
+            buffer_limit: 4,
+        });
+    }
+    base.workflows.push(workflow);
+    let mut both = simple_version("wf.signals", 1, "default", ExecutionMode::SharedAsync);
+    both.signals = vec!["reject".to_owned(), "approve".to_owned()];
+    let mut only_approve = simple_version("wf.signals", 2, "default", ExecutionMode::SharedAsync);
+    only_approve.signals = vec!["approve".to_owned()];
+    base.workflow_versions.push(both);
+    base.workflow_versions.push(only_approve);
+    let _ids = register_worker(&mut client, &base).await.expect("register");
+
+    let name_ids: Vec<(String, i32)> = client
+        .query(
+            "SELECT name, signal_name_id FROM horsies_signal_names ORDER BY signal_name_id",
+            &[],
+        )
+        .await
+        .expect("names")
+        .iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect();
+    let id_of = |name: &str| {
+        name_ids
+            .iter()
+            .find(|(stored, _)| stored == name)
+            .map(|(_, id)| *id)
+            .expect("a signal name row")
+    };
+    let mut accepted_by_both = vec![
+        id_of("approve"),
+        id_of("reject"),
+        id_of(RESERVED_END_REQUEST_SIGNAL),
+    ];
+    accepted_by_both.sort_unstable();
+    let mut accepted_by_second = vec![id_of("approve"), id_of(RESERVED_END_REQUEST_SIGNAL)];
+    accepted_by_second.sort_unstable();
+    let stored: Vec<Option<Vec<i32>>> = client
+        .query(
+            "SELECT signal_name_ids FROM horsies_workflow_versions ORDER BY version",
+            &[],
+        )
+        .await
+        .expect("versions")
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert_eq!(
+        stored,
+        vec![Some(accepted_by_both), Some(accepted_by_second)],
+        "ascending ids, with the end request of a durable function"
+    );
+
+    let _again = register_worker(&mut client, &base)
+        .await
+        .expect("the same list in another order registers again");
+    let mut changed = base.clone();
+    changed.workflow_versions[1].signals = vec!["reject".to_owned()];
+    assert!(matches!(
+        register_worker(&mut client, &changed).await,
+        Err(RegistrationError::VersionDefinitionConflict {
+            field: "signal_name_ids",
+            ..
+        })
+    ));
+    let mut undeclared = base.clone();
+    undeclared.workflow_versions[1].signals = vec!["escalate".to_owned()];
+    assert!(matches!(
+        register_worker(&mut client, &undeclared).await,
+        Err(RegistrationError::InvalidDeclaration(_))
+    ));
+    let mut reserved = base.clone();
+    reserved.workflow_versions[1].signals = vec![RESERVED_END_REQUEST_SIGNAL.to_owned()];
+    assert!(matches!(
+        validate_registration_request(&reserved),
+        Err(RegistrationError::ReservedSignalName { .. })
+    ));
+    let mut twice = base.clone();
+    twice.workflow_versions[1].signals = vec!["approve".to_owned(), "approve".to_owned()];
+    assert!(matches!(
+        validate_registration_request(&twice),
         Err(RegistrationError::InvalidDeclaration(_))
     ));
 }

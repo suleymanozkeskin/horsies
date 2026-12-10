@@ -412,6 +412,11 @@ impl WorkflowDefinitionDecl {
             step_definitions: self.step_definitions.clone(),
             observed_definitions: self.observed_definitions.clone(),
             sent_definitions: self.sent_definitions.clone(),
+            signals: self
+                .signal_names
+                .iter()
+                .map(|signal| signal.name.clone())
+                .collect(),
         })
     }
 }

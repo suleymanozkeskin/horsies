@@ -522,6 +522,7 @@ fn registration_request(
                 every
             }
         };
+        let version_signals: Vec<String> = wf.signals.iter().map(|s| s.name.clone()).collect();
         if let Some(&idx) = seen_wf.get(&wf.name) {
             for s in wf.signals {
                 if !wf_decls[idx].signals.iter().any(|x| x.name == s.name) {
@@ -554,6 +555,7 @@ fn registration_request(
             step_definitions,
             observed_definitions: wf.observed_definitions,
             sent_definitions: Vec::new(),
+            signals: version_signals,
         });
     }
 

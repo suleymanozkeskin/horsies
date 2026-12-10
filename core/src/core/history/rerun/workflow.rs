@@ -32,6 +32,7 @@ use crate::broker::core_rows::{
     checkout_batch, first_row, query_in, query_unnamed_in, roll_back, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
+use crate::broker::outbox::OutboxError;
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
 use crate::broker::registries::RunLimitScope;
@@ -46,7 +47,7 @@ use crate::core::history::enqueue::DeclaredRunLimit;
 use crate::core::history::identity::fingerprint::workflow_rerun_request_digest;
 use crate::core::history::identity::uuid7::is_client_uuid7;
 use crate::core::task::send_types::SendOnce;
-use crate::core::value_codec::{decode_stored_bytes, CodecContext, CodecRole, ValueCodec};
+use crate::core::value_codec::{decode_stored_bytes, ValueCodec};
 use crate::core::value_codec::{ValueCodecError, ValueErased};
 use crate::db::{
     CorePool, FailedTransactionOutcome, IsolationLevel, ParameterType, RefusalCause, Row,
@@ -62,6 +63,13 @@ use crate::workflow_engine::start::{
 use crate::workflow_engine::start_statement::{
     apply_start_items_with_lineage_on_tx, StartLimitDisposition, StartLineage, StartMode,
     StartWorkflowError, StartWorkflowItemOutcome,
+};
+use crate::workflow_engine::stored_input::{StoredInputForm, StoredInputOwner};
+
+mod caller;
+
+pub(crate) use caller::{
+    outbox_rerun_workflow_in_tx, rerun_workflow_in_caller_tx, CallerWorkflowRerunOutcome,
 };
 
 /// `horsies_operator_commands.kind` of a workflow run rerun.
@@ -184,6 +192,10 @@ pub enum WorkflowRerunError {
         statement: &'static str,
         source: StatementFailure,
     },
+    /// The held write (same database, keyed) or the outbox write (a
+    /// separate app database) of a rerun in a caller's transaction failed.
+    #[error("the held write of the rerun failed: {0}")]
+    Held(OutboxError),
     #[error(transparent)]
     Broker(#[from] BrokerError),
 }
@@ -212,6 +224,10 @@ struct RerunSource {
     workflow_name: String,
     version: i16,
     stored_input: Vec<u8>,
+    /// `None` for a graph run; the segment of a durable function run.
+    segment: Option<i32>,
+    /// The name of the schedule that fired the source (origin 2).
+    schedule_name: Option<String>,
     run_limit: SourceRunLimit,
 }
 
@@ -382,12 +398,13 @@ async fn read_source_row_in(
 ) -> Result<Option<Row>, BrokerError> {
     let sql = format!(
         "SELECT w.origin, w.state, w.root_workflow_run_id, w.rerun_root_workflow_run_id, \
-                w.input, w.limit_key_digest, wv.version, wf.name AS workflow_name, \
-                rl.name AS run_limit_name, wv.run_limit_scope \
+                w.input, w.segment, w.limit_key_digest, wv.version, wf.name AS workflow_name, \
+                rl.name AS run_limit_name, wv.run_limit_scope, sn.name AS schedule_name \
          FROM {run_leaf} w \
          JOIN horsies_workflow_versions wv ON wv.workflow_version_id = w.workflow_version_id \
          JOIN horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
          LEFT JOIN horsies_run_limits rl ON rl.run_limit_id = wv.run_limit_id \
+         LEFT JOIN horsies_schedule_names sn ON sn.schedule_name_id = w.schedule_name_id \
          WHERE w.id = $1 AND w.retention_class_id = $2"
     );
     let rows = query_unnamed_in(
@@ -449,13 +466,17 @@ fn decode_source(row: &Row, location: WorkflowRunLocation) -> Result<RerunSource
         workflow_name: source_value(row, "workflow_name")?,
         version: source_value(row, "version")?,
         stored_input: source_value(row, "input")?,
+        segment: source_value(row, "segment")?,
+        schedule_name: source_value(row, "schedule_name")?,
         run_limit,
     })
 }
 
-/// The plain input of the source: its stored input decoded under its run
-/// tree's root, or, for a hook workflow run, the end hook input text that its
-/// stored reference resolves to (the rerun stores it as its own input).
+/// The plain input of the source: its stored input decoded under its
+/// context (a scheduled source's first segment: its schedule's synthetic
+/// root; otherwise its tree's root), or, for a hook workflow run, the end
+/// hook input text that its stored reference resolves to (the rerun stores
+/// it as its own input).
 async fn source_plain_input(
     pool: &CorePool,
     log: StatementLog,
@@ -465,8 +486,15 @@ async fn source_plain_input(
     let source_run = source.location.workflow_run_id;
     let not_decoded =
         |cause: String| WorkflowRerunError::SourceInputNotDecoded { source_run, cause };
-    match source.origin {
-        WorkflowOrigin::EndHook => {
+    let owner = StoredInputOwner {
+        workflow_run_id: source_run,
+        root_workflow_run_id: source.root_workflow_run_id,
+        origin: source.origin,
+        segment: source.segment,
+        schedule_name: source.schedule_name.as_deref(),
+    };
+    match owner.input_form() {
+        StoredInputForm::SubjectReference => {
             match resolve_end_hook_input_text(pool, log, &source.stored_input, codec).await? {
                 Ok(text) => Ok(text),
                 Err(EndHookInputTextError::ValueErased { erased, .. }) => Err(
@@ -475,12 +503,7 @@ async fn source_plain_input(
                 Err(other) => Err(not_decoded(other.to_string())),
             }
         }
-        WorkflowOrigin::CallerStart
-        | WorkflowOrigin::ScheduleFire
-        | WorkflowOrigin::ChildStart
-        | WorkflowOrigin::Rerun
-        | WorkflowOrigin::DurableStart => {
-            let context = CodecContext::new(CodecRole::Input, source.root_workflow_run_id);
+        StoredInputForm::Value(context) => {
             match decode_stored_bytes(codec, &source.stored_input, &context) {
                 Ok(plain) => Ok(plain),
                 Err(ValueCodecError::Erased(erased)) => Err(WorkflowRerunError::Refused(
@@ -647,7 +670,9 @@ fn rerun_root(lineage: StartLineage) -> Uuid {
             rerun_root_workflow_run_id,
             ..
         } => rerun_root_workflow_run_id,
-        StartLineage::Caller | StartLineage::StartedByDurableRun { .. } => {
+        StartLineage::Caller
+        | StartLineage::ScheduleFire(_)
+        | StartLineage::StartedByDurableRun { .. } => {
             panic!("a workflow rerun committed with the lineage {lineage:?}")
         }
     }
@@ -821,5 +846,7 @@ fn rerun_detail_run(detail: Option<&[u8]>) -> Option<Uuid> {
     Some(Uuid::from_bytes(run))
 }
 
+#[cfg(test)]
+mod caller_tests;
 #[cfg(test)]
 mod tests;

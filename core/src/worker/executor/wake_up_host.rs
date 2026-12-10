@@ -1700,6 +1700,7 @@ mod tests {
                     step_definitions: vec![],
                     observed_definitions: vec![],
                     sent_definitions: vec![],
+                    signals: vec![],
                 }],
                 code_schedules: vec![],
                 cluster_settings: ClusterSettingsDeclaration {

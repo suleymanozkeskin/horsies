@@ -37,6 +37,10 @@ use crate::workflow_engine::lifecycle::{
 use crate::workflow_engine::port_tests::support::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
+use crate::workflow_engine::signals::{
+    prepare_signal, send_signal, SignalDedup, SignalDelivery, SignalMatchKey, SignalSendAnswer,
+    SignalSendRequest, SignalSender,
+};
 
 type BodyFuture<'a> = DurableBodyFuture<'a>;
 
@@ -594,5 +598,193 @@ async fn the_state_read_lists_the_version_move_for_a_durable_run_only_and_shows_
     let pending_read = h.read_run(run, None).await.run;
     assert_eq!(pending_read.pending_version_id, Some(version_id(&h, 2)));
     assert_eq!(pending_read.workflow_version_id, version_id(&h, 1));
+    h.teardown().await;
+}
+
+/// `dur.sg` version 1 accepts `approve` and `reject`, version 2 only
+/// `approve`, version 3 both again.
+async fn signals_fixture() -> GraphTestHarness {
+    let cfg = HarnessConfig::default()
+        .with_workflow(
+            durable("dur.sg", 1)
+                .with_signal("approve", 4)
+                .with_signal("reject", 4),
+        )
+        .with_workflow(durable("dur.sg", 2).with_signal("approve", 4))
+        .with_workflow(
+            durable("dur.sg", 3)
+                .with_signal("approve", 4)
+                .with_signal("reject", 4),
+        );
+    GraphTestHarness::new(cfg).await
+}
+
+async fn buffer_signal(h: &GraphTestHarness, run: Uuid, name: &str) {
+    let request = SignalSendRequest {
+        target: at(h, run),
+        expected_workflow_name: "dur.sg".to_owned(),
+        signal_name: name.to_owned(),
+        payload: b"{}".to_vec(),
+        match_key: SignalMatchKey::NoKey,
+        dedup: SignalDedup::ByRequestId,
+        request_id: mint_workflow_id().expect("request id"),
+    };
+    let prepared = prepare_signal(request, SignalSender::Caller).expect("a valid signal");
+    let answer = send_signal(&h.pool, StatementLog::Off, None, None, &prepared)
+        .await
+        .expect("the signal is accepted");
+    assert!(
+        matches!(
+            answer,
+            SignalSendAnswer::Accepted {
+                delivery: SignalDelivery::Buffered,
+                ..
+            }
+        ),
+        "no wait is open: {answer:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_move_to_a_version_that_does_not_accept_a_buffered_signal_is_refused_and_writes_nothing()
+{
+    let h = signals_fixture().await;
+    let run = h.start_graph("dur.sg", 1, b"{}").await;
+    let first = h.durable_turn_of("dur.sg", records_the_time).await;
+    assert!(matches!(first.outcome, DurableTurnOutcome::Yield { .. }));
+    buffer_signal(&h, run, "approve").await;
+    buffer_signal(&h, run, "reject").await;
+
+    assert_eq!(
+        move_to(&h, run, 2).await.map_err(|error| match error {
+            CommandError::Refused(refusal) => refusal,
+            other @ (CommandError::Absent(_)
+            | CommandError::Invalid(_)
+            | CommandError::OutcomeUnknown { .. }
+            | CommandError::Broker(_)) => panic!("expected a refusal, got {other:?}"),
+        }),
+        Err(CommandRefusal::VersionMoveDropsBufferedSignal {
+            version: 2,
+            signal: "reject".to_owned(),
+        })
+    );
+    let version_of = |version: i16| h.ids.workflow_versions[&("dur.sg".to_owned(), version)];
+    assert_eq!(versions_of(&h, run).await, (version_of(1), None));
+    assert_eq!(count(&h, VERSION_MOVE_COMMAND_ROWS, run).await, 0);
+    assert_eq!(count(&h, VERSION_MOVE_INBOX_ROWS, run).await, 0);
+
+    assert!(matches!(
+        move_to(&h, run, 3).await,
+        Ok(CommandAnswer::VersionMoveRecorded { version: 3, .. })
+    ));
+    assert!(
+        matches!(move_to(&h, run, 1).await, Ok(CommandAnswer::Applied { .. })),
+        "a move to the run's own version clears the pending move with no signal check"
+    );
+    assert_eq!(versions_of(&h, run).await, (version_of(1), None));
+    assert_eq!(count(&h, VERSION_MOVE_COMMAND_ROWS, run).await, 2);
+    h.teardown().await;
+}
+
+/// Sends `action` to `run` as an operator command.
+async fn command_run(
+    h: &GraphTestHarness,
+    run: Uuid,
+    action: WorkflowRunCommandAction,
+) -> CommandAnswer {
+    let command = WorkflowRunCommand {
+        action,
+        ..command(h, run, 1)
+    };
+    send(&h.pool, &command).await.expect("the command applies")
+}
+
+/// Writes one event row of `kind` for `run` with its `code`, step and data.
+async fn write_event(
+    h: &GraphTestHarness,
+    run: Uuid,
+    kind: i16,
+    code: Option<i16>,
+    step_seq: Option<i32>,
+    data: &[u8],
+) {
+    let born = crate::core::history::identity::uuid7::uuid7_birth_at(run).expect("a uuid7 run id");
+    let _covered =
+        crate::test_support::partitions::covered_workflow_range(&h.pool, h.workflow_class_id, born)
+            .await;
+    let client = crate::test_support::connect(h.db.url()).await;
+    let written = client
+        .execute(
+            "INSERT INTO horsies_workflow_run_events (workflow_run_id, seq, at, step_seq, kind, \
+                 code, retention_class_id, data, operator_reason) \
+             VALUES ($1, nextval('horsies_workflow_run_event_seq'), horsies_now(), $2, $3, $4, \
+                 $5, $6, NULL)",
+            &[&run, &step_seq, &kind, &code, &h.workflow_class_id, &data],
+        )
+        .await
+        .expect("an event row");
+    assert_eq!(written, 1);
+}
+
+#[tokio::test]
+async fn the_history_of_one_run_reads_every_one_of_the_eleven_event_kinds_in_order() {
+    use crate::broker::workflow_reads::{read_workflow_run_events, WorkflowReadOutcome};
+    use crate::catalog::WorkflowEventKind;
+
+    let h = fixture().await;
+    let run = h.start_graph("dur.mv", 1, b"{}").await;
+    let _first = turn(&h, records_the_time).await;
+    let paused = command_run(&h, run, WorkflowRunCommandAction::Pause).await;
+    assert!(matches!(paused, CommandAnswer::Applied { .. }));
+    let _resumed = command_run(&h, run, WorkflowRunCommandAction::Resume).await;
+    let _refused_move = move_to(&h, run, 2).await.expect("recorded");
+    let _refused = turn(&h, starts_a_task).await;
+    let _moved_move = move_to(&h, run, 2).await.expect("recorded");
+    let moved = turn(&h, records_two_times).await;
+    assert!(matches!(moved.outcome, DurableTurnOutcome::Yield { .. }));
+    // The kinds that no path of this run writes: one row of each, as their
+    // writers store them (their own tests cover the writers).
+    write_event(&h, run, 2, Some(4), None, &[0, 3, 0, 3]).await;
+    write_event(&h, run, 3, Some(2), Some(1), &7_i64.to_be_bytes()).await;
+    write_event(&h, run, 4, None, None, &[1, 2, 3]).await;
+    write_event(&h, run, 5, Some(6), None, &[]).await;
+    write_event(&h, run, 6, None, Some(1), &[]).await;
+    write_event(&h, run, 10, Some(1), None, &[1]).await;
+    write_event(&h, run, 11, None, Some(2), &[9, 9]).await;
+
+    let events = match read_workflow_run_events(&h.pool, StatementLog::Off, run, None)
+        .await
+        .expect("the history")
+    {
+        WorkflowReadOutcome::Found(events) => events,
+        WorkflowReadOutcome::Absent(reason) => panic!("the run is absent: {reason:?}"),
+    };
+    let seqs: Vec<i64> = events.iter().map(|event| event.seq).collect();
+    let mut ordered = seqs.clone();
+    ordered.sort_unstable();
+    assert_eq!(seqs, ordered, "the history is in seq order");
+    let kinds: std::collections::BTreeSet<i16> =
+        events.iter().map(|event| event.kind.to_db_code()).collect();
+    let all: std::collections::BTreeSet<i16> = WorkflowEventKind::ALL
+        .iter()
+        .map(|kind| kind.to_db_code())
+        .collect();
+    assert_eq!(kinds, all, "one history holds all 11 kinds: {events:?}");
+    let consumed = events
+        .iter()
+        .find(|event| event.kind == WorkflowEventKind::SignalConsumed)
+        .expect("kind 11");
+    assert_eq!(
+        (consumed.code, consumed.step_seq, consumed.data.as_deref()),
+        (None, Some(2), Some([9_u8, 9].as_slice()))
+    );
+    let moved_event = events
+        .iter()
+        .find(|event| event.kind == WorkflowEventKind::VersionMoved)
+        .expect("kind 9");
+    assert_eq!(
+        moved_event.data.as_deref(),
+        Some(pair_data(version_id(&h, 1), version_id(&h, 2)).as_slice())
+    );
     h.teardown().await;
 }

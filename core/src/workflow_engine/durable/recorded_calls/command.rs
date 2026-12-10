@@ -58,7 +58,7 @@ use crate::workflow_engine::lifecycle::{
 };
 
 /// The recorded answer of a command from this run to another workflow run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RecordedWorkflowCommand {
     /// The command applied, or found its target in the state that it sets.
     Answered(CommandAnswer),

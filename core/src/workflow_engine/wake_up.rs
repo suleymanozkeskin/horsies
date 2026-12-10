@@ -1867,6 +1867,7 @@ mod tests {
                     step_definitions: vec![],
                     observed_definitions: vec![],
                     sent_definitions: vec![],
+                    signals: vec![],
                 },
                 WorkflowVersionDeclaration {
                     workflow_name: "wu.capped".to_owned(),
@@ -1880,6 +1881,7 @@ mod tests {
                     step_definitions: vec![],
                     observed_definitions: vec![],
                     sent_definitions: vec![],
+                    signals: vec![],
                 },
                 WorkflowVersionDeclaration {
                     workflow_name: "wu.unlimited".to_owned(),
@@ -1893,6 +1895,7 @@ mod tests {
                     step_definitions: vec![],
                     observed_definitions: vec![],
                     sent_definitions: vec![],
+                    signals: vec![],
                 },
                 WorkflowVersionDeclaration {
                     workflow_name: "wu.limited".to_owned(),
@@ -1909,6 +1912,7 @@ mod tests {
                     step_definitions: vec![],
                     observed_definitions: vec![],
                     sent_definitions: vec![],
+                    signals: vec![],
                 },
             ],
             code_schedules: vec![],

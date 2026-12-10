@@ -210,6 +210,12 @@ CREATE TABLE horsies_workflow_versions (
                                           -- (horsies_hook_targets: a task with its written deadline, or a workflow),
                                           -- in hook index order (1 to HOOKS_PER_SUBJECT_MAXIMUM); NULL: no run hook.
                                           -- A version is immutable, so a change of run hooks is a new version
+    signal_name_ids integer[] NULL,       -- the signals that the version accepts (horsies_signal_names), ascending:
+                                          -- its declared signals (at most 1,000, the maximum of a version's
+                                          -- definition list) and, for a durable function, the end request; NULL:
+                                          -- no signal. Written once with the version; a registration that names
+                                          -- other signals for it is refused. A version move of a run that buffers
+                                          -- a signal that the new version does not accept is refused
     CONSTRAINT horsies_workflow_versions_pkey PRIMARY KEY (workflow_version_id),
     CONSTRAINT horsies_workflow_versions_identity UNIQUE (workflow_id, version),
     CONSTRAINT horsies_workflow_versions_version_positive CHECK (version >= 1),
@@ -231,6 +237,14 @@ CREATE TABLE horsies_workflow_versions (
         OR (array_ndims(hook_target_ids) = 1 AND array_lower(hook_target_ids, 1) = 1
             AND cardinality(hook_target_ids) BETWEEN 1 AND 8
             AND array_position(hook_target_ids, NULL) IS NULL)
+    ),
+    -- the accepted signal list: one dimension from 1, 1 to 1,001 elements (the declared signals and the end
+    -- request), no NULL
+    CONSTRAINT horsies_workflow_versions_signals_shape CHECK (
+        signal_name_ids IS NULL
+        OR (array_ndims(signal_name_ids) = 1 AND array_lower(signal_name_ids, 1) = 1
+            AND cardinality(signal_name_ids) BETWEEN 1 AND 1001
+            AND array_position(signal_name_ids, NULL) IS NULL)
     )
 );
 

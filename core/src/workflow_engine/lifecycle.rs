@@ -163,7 +163,7 @@ impl WrittenAnswer {
 }
 
 /// A command that the run refuses; nothing is written.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CommandRefusal {
     /// The run's state does not allow the command.
     NotAllowedInState { state: WorkflowRunState },
@@ -188,6 +188,9 @@ pub enum CommandRefusal {
     /// A version move to a version whose run limit facts differ from the
     /// run's version: a run's limit place cannot change.
     VersionMoveChangesRunLimit { version: i16 },
+    /// A version move to a version that does not accept `signal`, the name
+    /// of the oldest signal that the run buffers: the move would drop it.
+    VersionMoveDropsBufferedSignal { version: i16, signal: String },
 }
 
 /// A command that the client boundary refuses.
@@ -311,7 +314,7 @@ async fn commit_command(tx: Transaction<'_>, deadline: WorkDeadline) -> Result<(
 }
 
 /// What the locked command did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CommandOutcome {
     /// Written: the caller commits.
     Written(WrittenAnswer),
@@ -320,7 +323,7 @@ pub(crate) enum CommandOutcome {
 }
 
 /// The answer of a command that wrote nothing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum NoWriteAnswer {
     Answer(CommandAnswer),
     Refused(CommandRefusal),

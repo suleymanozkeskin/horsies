@@ -1441,6 +1441,18 @@ SELECT ddl_case('H', 'version: no run hook', 'ACCEPT',
     $q$INSERT INTO horsies_workflow_versions VALUES (202, 2, NULL, NULL, 1, 50, 2, 1, NULL, 2, NULL)$q$);
 SELECT ddl_case('H', 'version: 9 run hook targets', 'REFUSE horsies_workflow_versions_hooks_shape',
     $q$INSERT INTO horsies_workflow_versions VALUES (203, 2, NULL, NULL, 1, 50, 3, 1, NULL, 2, '{1,2,3,4,5,6,7,8,9}')$q$);
+-- the signals that a version accepts: NULL (none) or 1 to 1,001 ids, one dimension from 1, no NULL element
+SELECT ddl_case('H', 'version: two accepted signals', 'ACCEPT',
+    $q$INSERT INTO horsies_workflow_versions VALUES (206, 2, NULL, NULL, 1, 50, 6, 1, NULL, 2, NULL, '{3,7}')$q$);
+SELECT ddl_case('H', 'version: an empty signal list (no signal is NULL)', 'REFUSE horsies_workflow_versions_signals_shape',
+    $q$INSERT INTO horsies_workflow_versions VALUES (207, 2, NULL, NULL, 1, 50, 7, 1, NULL, 2, NULL, '{}')$q$);
+SELECT ddl_case('H', 'version: a signal list with a NULL element', 'REFUSE horsies_workflow_versions_signals_shape',
+    $q$INSERT INTO horsies_workflow_versions VALUES (208, 2, NULL, NULL, 1, 50, 8, 1, NULL, 2, NULL, '{3,NULL}')$q$);
+SELECT ddl_case('H', 'version: 1,002 accepted signals', 'REFUSE horsies_workflow_versions_signals_shape',
+    $q$INSERT INTO horsies_workflow_versions VALUES (209, 2, NULL, NULL, 1, 50, 9, 1, NULL, 2, NULL,
+    (SELECT array_agg(g) FROM generate_series(1, 1002) AS g))$q$);
+SELECT ddl_case('H', 'version: a signal list of two dimensions', 'REFUSE horsies_workflow_versions_signals_shape',
+    $q$INSERT INTO horsies_workflow_versions VALUES (210, 2, NULL, NULL, 1, 50, 10, 1, NULL, 2, NULL, '{{3},{7}}')$q$);
 -- (7): the written deadline of each hook is stored with its list, element by element
 SELECT ddl_case('H', 'step: a hook target list', 'ACCEPT',
     ddl_step53_sql(1, 3, p_task => true, p_hooks => $x$'{11}'$x$, p_deadlines => 'NULL'));

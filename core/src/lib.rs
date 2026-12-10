@@ -122,7 +122,7 @@ pub use crate::broker::queue_pauses::{
 pub use crate::broker::schedules::{
     CodeScheduleInput, CreateDataScheduleOutcome, CreateDataScheduleRequest,
     FireScheduleNowOutcome, FireScheduleNowRequest, FireScheduleSlotOutcome, FireSlotOutcome,
-    PauseScheduleOutcome, PauseScheduleRequest, RemoveDataScheduleOutcome,
+    FiredRun, PauseScheduleOutcome, PauseScheduleRequest, RemoveDataScheduleOutcome,
     RemoveDataScheduleRequest, ResumeScheduleOutcome, ResumeScheduleRequest, ScheduleError,
     ScheduleFireEntry, ScheduleFireEntryKind, ScheduleFiredBy, ScheduleFiresCursor,
     ScheduleFiresPage, ScheduleFiresPageRequest, ScheduleFiringState, ScheduleListCursor,

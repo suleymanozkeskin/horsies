@@ -915,7 +915,10 @@ async fn manual_fire_now_idempotency_paused_fire_and_completed_no_refire() {
     .await
     .expect("manual fire succeeds");
     let run_id = match fired {
-        FireScheduleNowOutcome::Fired { task_run_id, .. } => task_run_id,
+        FireScheduleNowOutcome::Fired {
+            run: FiredRun::Task { task_run_id },
+            ..
+        } => task_run_id,
         other => panic!("expected Fired, got {other:?}"),
     };
 
@@ -972,8 +975,13 @@ async fn manual_fire_now_idempotency_paused_fire_and_completed_no_refire() {
     .await
     .expect("repeat fire_slot");
     match repeat_same {
-        FireScheduleNowOutcome::AlreadyApplied { task_run_id, .. } => {
-            assert_eq!(task_run_id, run_id);
+        FireScheduleNowOutcome::AlreadyApplied { run, .. } => {
+            assert_eq!(
+                run,
+                FiredRun::Task {
+                    task_run_id: run_id
+                }
+            );
         }
         other => panic!("expected AlreadyApplied, got {other:?}"),
     }
@@ -1001,7 +1009,9 @@ async fn manual_fire_now_idempotency_paused_fire_and_completed_no_refire() {
         FireScheduleNowOutcome::AlreadyFired {
             schedule_name_id: sched_id,
             fire_time: slot1,
-            task_run_id: run_id,
+            run: FiredRun::Task {
+                task_run_id: run_id
+            },
         }
     );
     let cmd2_exists: bool = sql::query_scalar(
@@ -1037,7 +1047,9 @@ async fn manual_fire_now_idempotency_paused_fire_and_completed_no_refire() {
                 slots[0],
                 FireSlotOutcome::AlreadyFired {
                     fire_time: slot1,
-                    task_run_id: run_id,
+                    run: FiredRun::Task {
+                        task_run_id: run_id
+                    },
                 }
             );
         }
@@ -1530,11 +1542,7 @@ async fn approved_bounds_interval_1s_deadline_400d_catch_up_50000_and_value_code
         FireScheduleSlotOutcome::Processed { slots, .. } => {
             assert!(slots.len() >= 3);
             match slots[0] {
-                FireSlotOutcome::Fired {
-                    task_run_id,
-                    fire_time,
-                    ..
-                } => (task_run_id, fire_time),
+                FireSlotOutcome::Fired { run, fire_time, .. } => (run.id(), fire_time),
                 other => panic!("expected Fired, got {other:?}"),
             }
         }

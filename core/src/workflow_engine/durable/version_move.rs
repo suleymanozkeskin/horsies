@@ -7,8 +7,10 @@
 //! command row (kind 6), the inbox item of command 6 and the wake on the route
 //! of the pending version. A move to the run's current version clears a
 //! pending move. The checks refuse a version that is not registered for the
-//! run's workflow and a version whose run limit facts differ (a run's limit
-//! place cannot change); the state decision refuses a graph run.
+//! run's workflow, a version whose run limit facts differ (a run's limit
+//! place cannot change) and, for a move to another version, a version that
+//! does not accept a signal that the run buffers (the move would drop it);
+//! the state decision refuses a graph run.
 //!
 //! The next wake-up that runs the body runs the code of the pending version
 //! and replays the current segment with it (`replay`): every call matches, and
@@ -28,7 +30,9 @@
 
 mod replay;
 
-use crate::broker::core_rows::{column, first_row, query_in, query_unnamed_in, StatementLog};
+use crate::broker::core_rows::{
+    column, first_row, query_in, query_unnamed_in, RowDecodeError, StatementLog,
+};
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::WorkflowEventKind;
@@ -93,7 +97,7 @@ pub(crate) enum MoveTransition {
 }
 
 /// The decision of a version move from its static facts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum MoveDecision {
     Apply(MoveTransition),
     /// A move to that version is pending, or the run is on it with no move
@@ -149,7 +153,18 @@ pub(crate) async fn move_to_version_locked_in(
 ) -> Result<CommandOutcome, CommandError> {
     let named = read_target_version_in(tx, log, target.wake.workflow_id, version, deadline).await?;
     let nothing = |answer| Ok(CommandOutcome::NothingWritten(answer));
-    match decide_version_move(version, &target.versions, named) {
+    let decision = match decide_version_move(version, &target.versions, named) {
+        MoveDecision::Apply(MoveTransition::Record { to_version_id }) => {
+            let buffered =
+                read_signal_not_accepted_in(tx, log, command, target, to_version_id, deadline)
+                    .await?;
+            refuse_dropped_signal(version, to_version_id, buffered)
+        }
+        other @ (MoveDecision::Apply(MoveTransition::ClearPending)
+        | MoveDecision::AlreadyInTargetState
+        | MoveDecision::Refuse(_)) => other,
+    };
+    match decision {
         MoveDecision::Apply(transition) => {
             let written =
                 apply_version_move_in(tx, log, command, target, transition, version, deadline)
@@ -163,6 +178,90 @@ pub(crate) async fn move_to_version_locked_in(
         }
         MoveDecision::Refuse(refusal) => nothing(NoWriteAnswer::Refused(refusal)),
     }
+}
+
+/// Whether a run buffers a signal that a version does not accept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum BufferedSignals {
+    /// The version accepts the name of every signal that the run buffers,
+    /// or the run buffers none.
+    AllAccepted,
+    /// The oldest buffered signal whose name the version does not accept.
+    NotAccepted { signal: String },
+}
+
+/// The decision of a move to another version: recorded, or refused when the
+/// run buffers a signal that the version does not accept (the move would
+/// drop it). Pure.
+pub(crate) fn refuse_dropped_signal(
+    version: i16,
+    to_version_id: i32,
+    buffered: BufferedSignals,
+) -> MoveDecision {
+    match buffered {
+        BufferedSignals::AllAccepted => {
+            MoveDecision::Apply(MoveTransition::Record { to_version_id })
+        }
+        BufferedSignals::NotAccepted { signal } => {
+            MoveDecision::Refuse(CommandRefusal::VersionMoveDropsBufferedSignal { version, signal })
+        }
+    }
+}
+
+/// Reads the oldest signal that the run buffers (not consumed by a wait)
+/// whose name the version `to_version_id` does not accept
+/// (`signal_name_ids` of its registry row). Under the run's lock X, so no
+/// signal arrives during the read.
+async fn read_signal_not_accepted_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    command: &WorkflowRunCommand,
+    target: &CommandTarget,
+    to_version_id: i32,
+    deadline: WorkDeadline,
+) -> Result<BufferedSignals, BrokerError> {
+    let sql = format!(
+        "SELECT sn.name \
+         FROM {signals} s \
+         JOIN horsies_signal_names sn ON sn.signal_name_id = s.signal_name_id \
+         JOIN horsies_workflow_versions wv ON wv.workflow_version_id = $3 \
+         WHERE s.workflow_run_id = $1 AND s.retention_class_id = $2 \
+           AND s.consumed_by_step_seq IS NULL \
+           AND NOT (s.signal_name_id = ANY (coalesce(wv.signal_name_ids, '{{}}'::integer[]))) \
+         ORDER BY s.signal_seq \
+         LIMIT 1",
+        signals = target.leaves.signals,
+    );
+    let location = command.target;
+    let rows = query_unnamed_in(
+        tx,
+        log,
+        "version_move_read_signal_not_accepted",
+        &sql,
+        &[
+            ParameterType::Uuid,
+            ParameterType::Int2,
+            ParameterType::Int4,
+        ],
+        &[
+            &location.workflow_run_id,
+            &location.retention_class_id,
+            &to_version_id,
+        ],
+        deadline,
+    )
+    .await?;
+    let Some(row) = first_row(rows) else {
+        return Ok(BufferedSignals::AllAccepted);
+    };
+    let signal: String = row
+        .try_get("name")
+        .map_err(|cause| RowDecodeError::Column {
+            statement: "version_move_read_signal_not_accepted",
+            column: "name",
+            cause,
+        })?;
+    Ok(BufferedSignals::NotAccepted { signal })
 }
 
 /// Reads the registry row of `version` of the run's workflow.

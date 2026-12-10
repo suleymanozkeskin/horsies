@@ -283,3 +283,131 @@ async fn claim_pass_handles_codec_refusal_unstarted_and_erased_input_after_begin
         .get(0);
     assert_eq!(state_after_erased, 3);
 }
+
+/// A codec whose bytes depend on the role and the root of their context.
+struct ContextKeyedCodec;
+
+impl ContextKeyedCodec {
+    fn mask(context: &CodecContext) -> u8 {
+        let root = context.root.as_bytes();
+        root[0] ^ root[15] ^ context.role.as_str().as_bytes()[0] ^ 0x3c
+    }
+}
+
+impl ValueCodec for ContextKeyedCodec {
+    fn encode(&self, data: &[u8], context: &CodecContext) -> Vec<u8> {
+        let mask = Self::mask(context);
+        data.iter().map(|byte| byte ^ mask).collect()
+    }
+
+    fn decode(&self, data: &[u8], context: &CodecContext) -> Option<Vec<u8>> {
+        let mask = Self::mask(context);
+        Some(data.iter().map(|byte| byte ^ mask).collect())
+    }
+}
+
+#[tokio::test]
+async fn a_scheduled_task_runs_input_is_decoded_at_its_claim_under_the_schedules_synthetic_root() {
+    use crate::broker::schedules::{
+        create_data_schedule, fire_schedule_now, CreateDataScheduleOutcome,
+        CreateDataScheduleRequest, FireScheduleNowOutcome, FireScheduleNowRequest, FiredRun,
+        ScheduleTarget,
+    };
+    use crate::core::config::{IntervalSchedule, SchedulePattern};
+
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let plain = br#"{"scheduled":true}"#.to_vec();
+    let create = CreateDataScheduleRequest {
+        name: "claimed.schedule".to_owned(),
+        command_id: fx.mint_id_at_db_now().await,
+        operator_reason: "a scheduled task".to_owned(),
+        pattern: SchedulePattern::Interval(IntervalSchedule {
+            every: Duration::from_secs(60),
+        }),
+        timezone: "UTC".to_owned(),
+        target: ScheduleTarget::Task {
+            task_name: "plain_task".to_owned(),
+            priority: None,
+            deadline_after: None,
+        },
+        plain_input: plain.clone(),
+        retention_class_id: fx.period_14d_class,
+        catch_up: 1,
+    };
+    let next_fire_at = match create_data_schedule(
+        &fx.core,
+        StatementLog::Off,
+        &create,
+        Some(&ContextKeyedCodec),
+    )
+    .await
+    .expect("create")
+    {
+        CreateDataScheduleOutcome::Applied { next_fire_at, .. } => next_fire_at,
+        other @ CreateDataScheduleOutcome::AlreadyApplied { .. } => {
+            panic!("expected a new schedule, got {other:?}")
+        }
+    };
+    let fire = FireScheduleNowRequest {
+        name: "claimed.schedule".to_owned(),
+        fire_time: next_fire_at,
+        command_id: fx.mint_id_at_db_now().await,
+        operator_reason: "fire by hand".to_owned(),
+    };
+    let task_run_id = match fire_schedule_now(&fx.core, StatementLog::Off, None, &fire)
+        .await
+        .expect("fire")
+    {
+        FireScheduleNowOutcome::Fired {
+            run: FiredRun::Task { task_run_id },
+            ..
+        } => task_run_id,
+        other => panic!("expected a fired task run, got {other:?}"),
+    };
+
+    let default_qid = fx.ids.queues["default"];
+    let default_route: i32 = client
+        .query_one(
+            "SELECT route_id FROM horsies_claim_routes WHERE kind = 1 AND queue_id = $1 AND execution_mode = 1",
+            &[&default_qid],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let req = ClaimAttemptsRequest {
+        worker_id: fx.ids.worker_id,
+        routes: vec![ClaimRouteInput {
+            route_id: default_route,
+            queue_id: default_qid,
+            queue_priority: 50,
+            execution_mode: ExecutionMode::Isolated,
+        }],
+        limit: 4,
+        lease: Duration::from_secs(60),
+        skipped_task_name_ids: SkippedTaskNameIds::none(),
+    };
+    let bodies = RegisteredTaskBodies::from_ids([(
+        fx.ids.task_names["plain_task"],
+        ExecutionMode::Isolated,
+    )]);
+    let out = run_claim_and_begin_pass(
+        &fx.core,
+        StatementLog::Off,
+        &req,
+        &bodies,
+        Some(&ContextKeyedCodec),
+        None,
+        &CancellationToken::new(),
+    )
+    .await
+    .expect("claim pass");
+    assert!(out.codec_refused_task_run_ids.is_empty());
+    assert_eq!(out.ready_to_dispatch.len(), 1);
+    assert_eq!(out.ready_to_dispatch[0].task_run_id, task_run_id);
+    assert_eq!(
+        out.ready_to_dispatch[0].decoded_input.as_deref(),
+        Some(plain.as_slice()),
+        "the input that the schedule's create encoded"
+    );
+}

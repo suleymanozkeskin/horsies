@@ -85,8 +85,11 @@ use crate::worker::scheduler::calculator::{
 };
 use crate::worker::scheduler::config_digest::config_digest;
 
+mod fire_targets;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod workflow_target_tests;
 
 // ---------------------------------------------------------------------------
 // Schema codes and constants
@@ -156,8 +159,12 @@ const SCHEDULE_FIRES_CURSOR_LIST_TAG: u8 = 3;
 const FIRE_ENTRY_KIND_FIRED: u8 = 0;
 const FIRE_ENTRY_KIND_REFUSED: u8 = 1;
 
-const FIRE_SLOT_ANSWER_DETAIL_VERSION: u8 = 1;
-const FIRE_SLOT_ANSWER_DETAIL_LEN: usize = 1 + 16 + 2;
+/// The layout of a fire_slot answer detail: the version, the kind of the run
+/// (1 a task run, 2 a workflow run), its 16 id bytes and its 2 class bytes.
+const FIRE_SLOT_ANSWER_DETAIL_VERSION: u8 = 2;
+const FIRE_SLOT_ANSWER_DETAIL_LEN: usize = 1 + 1 + 16 + 2;
+const FIRE_SLOT_ANSWER_RUN_TASK: u8 = 1;
+const FIRE_SLOT_ANSWER_RUN_WORKFLOW: u8 = 2;
 
 // ---------------------------------------------------------------------------
 // Domain enums
@@ -608,20 +615,81 @@ pub struct ScheduleListPage {
     pub has_more: bool,
 }
 
+/// The run that a fire made: a task run of a task target or a root workflow
+/// run of a workflow target. Its id is the fixed fire id of its fire time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FiredRun {
+    Task { task_run_id: Uuid },
+    Workflow { workflow_run_id: Uuid },
+}
+
+impl FiredRun {
+    /// The run's id: the fixed fire id. Pure.
+    pub const fn id(self) -> Uuid {
+        match self {
+            Self::Task { task_run_id } => task_run_id,
+            Self::Workflow { workflow_run_id } => workflow_run_id,
+        }
+    }
+
+    /// The run of `target_kind` with the fixed fire id `fire_id`. Pure.
+    const fn of_target(target_kind: FireTargetKind, fire_id: Uuid) -> Self {
+        match target_kind {
+            FireTargetKind::Task => Self::Task {
+                task_run_id: fire_id,
+            },
+            FireTargetKind::Workflow => Self::Workflow {
+                workflow_run_id: fire_id,
+            },
+        }
+    }
+}
+
+/// The kind of a schedule's target: `horsies_schedule_definitions.target_kind`
+/// 1 (a task) or 2 (a workflow).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FireTargetKind {
+    Task,
+    Workflow,
+}
+
+impl FireTargetKind {
+    /// The kind of a stored `target_kind`. Panics on another code: the
+    /// definitions table's CHECK keeps it to 1 and 2.
+    fn of_stored(target_kind: i16, schedule: &str) -> Self {
+        match target_kind {
+            SCHEDULE_TARGET_TASK => Self::Task,
+            SCHEDULE_TARGET_WORKFLOW => Self::Workflow,
+            other => panic!(
+                "schedule {schedule:?} has target_kind {other}, outside its definition CHECK"
+            ),
+        }
+    }
+
+    /// The retention family of the runs that a fire makes. Pure.
+    const fn family(self) -> RetentionFamily {
+        match self {
+            Self::Task => RetentionFamily::Task,
+            Self::Workflow => RetentionFamily::Workflow,
+        }
+    }
+}
+
 /// Outcome of one slot evaluated inside [`fire_schedule_slot`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FireSlotOutcome {
-    /// A new task run was inserted and enqueued.
+    /// A new run was inserted and enqueued: a task run, or a root workflow
+    /// run with its wake-up entry.
     Fired {
         fire_time: DateTime<Utc>,
-        task_run_id: Uuid,
+        run: FiredRun,
         skipped_before: i32,
         route_id: i32,
     },
     /// The slot's fixed `fire_id` already existed with the same `request_digest`.
     AlreadyFired {
         fire_time: DateTime<Utc>,
-        task_run_id: Uuid,
+        run: FiredRun,
     },
     /// The slot could not be fired; a row in `horsies_schedule_fire_refusals` and
     /// feed event kind `10` were committed.
@@ -667,17 +735,17 @@ pub struct FireScheduleNowRequest {
 /// Outcome of [`fire_schedule_now`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FireScheduleNowOutcome {
-    /// A new task run was created for `fire_time` and operator command kind `16` was recorded.
+    /// A new run was created for `fire_time` and operator command kind `16` was recorded.
     Fired {
         schedule_name_id: i32,
         fire_time: DateTime<Utc>,
-        task_run_id: Uuid,
+        run: FiredRun,
         route_id: i32,
     },
     /// This `command_id` had already fired the slot earlier.
     AlreadyApplied {
         schedule_name_id: i32,
-        task_run_id: Uuid,
+        run: FiredRun,
         applied_at: DateTime<Utc>,
     },
     /// Another fire already created the run with the same `request_digest`; no operator
@@ -685,7 +753,7 @@ pub enum FireScheduleNowOutcome {
     AlreadyFired {
         schedule_name_id: i32,
         fire_time: DateTime<Utc>,
-        task_run_id: Uuid,
+        run: FiredRun,
     },
 }
 
@@ -951,13 +1019,13 @@ pub enum ScheduleError {
     },
 
     #[error(
-        "fire time {fire_time} of schedule {name:?} is already held by run {existing_task_run_id} \
+        "fire time {fire_time} of schedule {name:?} is already held by run {existing_run:?} \
          with a different request digest"
     )]
     FireTimeHeldByAnotherRun {
         name: String,
         fire_time: DateTime<Utc>,
-        existing_task_run_id: Uuid,
+        existing_run: FiredRun,
     },
 
     #[error("partition id range for fire time {fire_time} of schedule {name:?} is not open")]
@@ -997,14 +1065,11 @@ pub enum ScheduleError {
         deleted_below: DateTime<Utc>,
     },
 
-    #[error("workflow-targeted schedule {name:?} firing is not supported yet")]
-    WorkflowTargetNotSupported { name: String },
-
     #[error(
-        "task {task_name:?} uses an InputField run limit, which cannot be fired from an opaque \
-         stored schedule input"
+        "target {target_name:?} uses an InputField run limit, which cannot be fired from an \
+         opaque stored schedule input"
     )]
-    InputFieldRunLimitNotSupported { task_name: String },
+    InputFieldRunLimitNotSupported { target_name: String },
 
     #[error(transparent)]
     Page(#[from] PageRequestError),
@@ -1561,13 +1626,13 @@ static LOAD_TASK_FIRE_METADATA: TypedStatement = TypedStatement::new(
     &[ParameterType::Int4],
 );
 
-static LOAD_TASK_RETENTION_CLASSES: TypedStatement = TypedStatement::new(
-    "schedules_load_task_retention_classes",
+static LOAD_FAMILY_RETENTION_CLASSES: TypedStatement = TypedStatement::new(
+    "schedules_load_family_retention_classes",
     "SELECT retention_class_id, kind, leaf_days \
      FROM horsies_retention_classes \
-     WHERE family = 1 \
+     WHERE family = $1 \
      ORDER BY retention_class_id ASC",
-    &[],
+    &[ParameterType::Int2],
 );
 
 static LOAD_TASK_PERIOD_LEAVES: TypedStatement = TypedStatement::new(
@@ -1887,28 +1952,44 @@ fn check_cluster_value_limit(
     Ok(())
 }
 
-fn encode_fire_slot_answer_detail(task_run_id: Uuid, retention_class_id: i16) -> Vec<u8> {
+fn encode_fire_slot_answer_detail(run: FiredRun, retention_class_id: i16) -> Vec<u8> {
+    let kind = match run {
+        FiredRun::Task { .. } => FIRE_SLOT_ANSWER_RUN_TASK,
+        FiredRun::Workflow { .. } => FIRE_SLOT_ANSWER_RUN_WORKFLOW,
+    };
     let mut out = Vec::with_capacity(FIRE_SLOT_ANSWER_DETAIL_LEN);
     out.push(FIRE_SLOT_ANSWER_DETAIL_VERSION);
-    out.extend_from_slice(task_run_id.as_bytes());
+    out.push(kind);
+    out.extend_from_slice(run.id().as_bytes());
     out.extend_from_slice(&retention_class_id.to_be_bytes());
     out
 }
 
-fn decode_fire_slot_answer_detail(bytes: &[u8]) -> Result<(Uuid, i16), BrokerError> {
-    if bytes.len() != FIRE_SLOT_ANSWER_DETAIL_LEN || bytes[0] != FIRE_SLOT_ANSWER_DETAIL_VERSION {
-        return Err(BrokerError::RowDecode(RowDecodeError::Shape {
+fn decode_fire_slot_answer_detail(bytes: &[u8]) -> Result<(FiredRun, i16), BrokerError> {
+    let malformed = || {
+        BrokerError::RowDecode(RowDecodeError::Shape {
             statement: PROBE_SCHEDULE_OPERATOR_COMMAND.name(),
             reason: format!(
                 "invalid fire_slot answer_detail payload (len={})",
                 bytes.len()
             ),
-        }));
+        })
+    };
+    if bytes.len() != FIRE_SLOT_ANSWER_DETAIL_LEN || bytes[0] != FIRE_SLOT_ANSWER_DETAIL_VERSION {
+        return Err(malformed());
     }
     let mut id_bytes = [0_u8; 16];
-    id_bytes.copy_from_slice(&bytes[1..17]);
-    let retention_class_id = i16::from_be_bytes([bytes[17], bytes[18]]);
-    Ok((Uuid::from_bytes(id_bytes), retention_class_id))
+    id_bytes.copy_from_slice(&bytes[2..18]);
+    let id = Uuid::from_bytes(id_bytes);
+    let run = match bytes[1] {
+        FIRE_SLOT_ANSWER_RUN_TASK => FiredRun::Task { task_run_id: id },
+        FIRE_SLOT_ANSWER_RUN_WORKFLOW => FiredRun::Workflow {
+            workflow_run_id: id,
+        },
+        _ => return Err(malformed()),
+    };
+    let retention_class_id = i16::from_be_bytes([bytes[18], bytes[19]]);
+    Ok((run, retention_class_id))
 }
 
 // ---------------------------------------------------------------------------
@@ -3674,34 +3755,40 @@ struct ExistingFireRun {
     request_digest: Option<Uuid>,
 }
 
-async fn load_task_retention_classes_in_tx(
+/// The retention classes of `family` (task or workflow runs), ascending.
+async fn load_family_retention_classes_in_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
+    family: RetentionFamily,
     deadline: WorkDeadline,
 ) -> Result<Vec<(i16, RetentionClassMeta)>, ScheduleError> {
+    let family_code = family.as_i16();
     let rows = query_in(
         tx,
         log,
-        &LOAD_TASK_RETENTION_CLASSES.bind().finish(),
+        &LOAD_FAMILY_RETENTION_CLASSES
+            .bind()
+            .value(&family_code)
+            .finish(),
         deadline,
     )
     .await
     .map_err(BrokerError::from)?;
     let mut out = Vec::with_capacity(rows.len());
     for row in &rows {
-        let class_id: i16 = column(row, &LOAD_TASK_RETENTION_CLASSES, "retention_class_id")
+        let class_id: i16 = column(row, &LOAD_FAMILY_RETENTION_CLASSES, "retention_class_id")
             .map_err(BrokerError::from)?;
         let kind: i16 =
-            column(row, &LOAD_TASK_RETENTION_CLASSES, "kind").map_err(BrokerError::from)?;
+            column(row, &LOAD_FAMILY_RETENTION_CLASSES, "kind").map_err(BrokerError::from)?;
         let leaf_days: Option<i16> =
-            column(row, &LOAD_TASK_RETENTION_CLASSES, "leaf_days").map_err(BrokerError::from)?;
+            column(row, &LOAD_FAMILY_RETENTION_CLASSES, "leaf_days").map_err(BrokerError::from)?;
         let meta = match kind {
             1 => {
                 let days = leaf_days
                     .and_then(|d| u16::try_from(d).ok())
                     .ok_or_else(|| {
                         BrokerError::RowDecode(RowDecodeError::Shape {
-                            statement: LOAD_TASK_RETENTION_CLASSES.name(),
+                            statement: LOAD_FAMILY_RETENTION_CLASSES.name(),
                             reason: format!(
                                 "period class {class_id} has invalid leaf_days {leaf_days:?}"
                             ),
@@ -3712,7 +3799,7 @@ async fn load_task_retention_classes_in_tx(
             2 => RetentionClassMeta::Forever,
             other => {
                 return Err(BrokerError::RowDecode(RowDecodeError::Shape {
-                    statement: LOAD_TASK_RETENTION_CLASSES.name(),
+                    statement: LOAD_FAMILY_RETENTION_CLASSES.name(),
                     reason: format!("unknown retention class kind {other}"),
                 })
                 .into());
@@ -3723,17 +3810,23 @@ async fn load_task_retention_classes_in_tx(
     Ok(out)
 }
 
-/// Probe `horsies_task_runs_<leaf>` across task retention classes (current class
+/// Probe the run table of `family` (`horsies_task_runs_<leaf>` or
+/// `horsies_workflow_runs_<leaf>`) across its retention classes (current class
 /// first) using leaf-named PK queries (`(id, retention_class_id)`) guarded by a
 /// `SAVEPOINT` for `42P01` safety.
 async fn probe_existing_fire_run_in_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
+    family: RetentionFamily,
     fire_id: Uuid,
     preferred_class_id: i16,
     classes: &[(i16, RetentionClassMeta)],
     deadline: WorkDeadline,
 ) -> Result<Option<ExistingFireRun>, ScheduleError> {
+    let runs_table = match family {
+        RetentionFamily::Task => "horsies_task_runs",
+        RetentionFamily::Workflow => "horsies_workflow_runs",
+    };
     // Check preferred_class_id first, then remaining task retention classes.
     let ordered = classes
         .iter()
@@ -3741,7 +3834,7 @@ async fn probe_existing_fire_run_in_tx(
         .chain(classes.iter().filter(|(cid, _)| *cid != preferred_class_id));
 
     for &(class_id, meta) in ordered {
-        let leaf_name = retention_leaf_name("horsies_task_runs", fire_id, class_id, meta)?;
+        let leaf_name = retention_leaf_name(runs_table, fire_id, class_id, meta)?;
         let sql = format!(
             "SELECT origin, schedule_name_id, request_digest \
              FROM {leaf_name} \
@@ -3851,7 +3944,9 @@ async fn load_task_fire_metadata_in_tx(
             Some(DeclaredRunLimit::creating_run(limit_name, None))
         }
         (Some(_), Some(2), Some(_)) => {
-            return Err(ScheduleError::InputFieldRunLimitNotSupported { task_name });
+            return Err(ScheduleError::InputFieldRunLimitNotSupported {
+                target_name: task_name,
+            });
         }
         _ => {
             return Err(BrokerError::RowDecode(RowDecodeError::Shape {
@@ -3874,6 +3969,7 @@ struct StoredScheduleDefRow {
     name: String,
     target_kind: i16,
     task_name_id: Option<i32>,
+    workflow_id: Option<i32>,
     priority: Option<i16>,
     deadline_after_us: Option<i64>,
     catch_up: i32,
@@ -3910,6 +4006,8 @@ async fn read_schedule_definition_row_in_tx(
         column(&row, &READ_SCHEDULE_DEFINITION_BY_ID, "target_kind").map_err(BrokerError::from)?;
     let task_name_id: Option<i32> =
         column(&row, &READ_SCHEDULE_DEFINITION_BY_ID, "task_name_id").map_err(BrokerError::from)?;
+    let workflow_id: Option<i32> =
+        column(&row, &READ_SCHEDULE_DEFINITION_BY_ID, "workflow_id").map_err(BrokerError::from)?;
     let priority: Option<i16> =
         column(&row, &READ_SCHEDULE_DEFINITION_BY_ID, "priority").map_err(BrokerError::from)?;
     let deadline_after_us: Option<i64> =
@@ -3939,6 +4037,7 @@ async fn read_schedule_definition_row_in_tx(
         name,
         target_kind,
         task_name_id,
+        workflow_id,
         priority,
         deadline_after_us,
         catch_up,
@@ -4220,21 +4319,7 @@ async fn fire_schedule_slot_in_tx(
         ));
     }
 
-    if def.target_kind != SCHEDULE_TARGET_TASK {
-        return Err(ScheduleError::WorkflowTargetNotSupported {
-            name: def.name.clone(),
-        });
-    }
-    let Some(task_name_id) = def.task_name_id else {
-        return Err(BrokerError::RowDecode(RowDecodeError::Shape {
-            statement: READ_SCHEDULE_DEFINITION_BY_ID.name(),
-            reason: format!("task schedule {:?} missing task_name_id", def.name),
-        })
-        .into());
-    };
-
-    let task_meta = load_task_fire_metadata_in_tx(tx, log, task_name_id, deadline).await?;
-    let task_classes = load_task_retention_classes_in_tx(tx, log, deadline).await?;
+    let target = fire_targets::load_fire_target_in_tx(tx, log, &def, deadline).await?;
 
     let mut slot_outcomes = Vec::with_capacity(plan.slots_to_fire.len());
     let mut created_count: i32 = 0;
@@ -4249,27 +4334,44 @@ async fn fire_schedule_slot_in_tx(
                 def.name
             ))
         })?;
-
-        // Probe across all task retention classes before attempting insert.
-        if let Some(existing) = probe_existing_fire_run_in_tx(
-            tx,
-            log,
+        let slot = fire_targets::SlotToFire {
+            schedule_name_id,
             fire_id,
-            def.retention_class_id,
-            &task_classes,
-            deadline,
-        )
-        .await?
-        {
-            if existing.origin == 2
-                && existing.schedule_name_id == Some(schedule_name_id)
-                && existing.request_digest == Some(def.request_digest)
-            {
-                slot_outcomes.push(FireSlotOutcome::AlreadyFired {
+            fire_time,
+            db_now,
+            lineage: ScheduleFireLineage {
+                schedule_name_id,
+                fired_by: SCHEDULE_FIRED_BY_SCHEDULER,
+                fire_command_id: None,
+                skipped_before: pending_skipped,
+            },
+        };
+        let fired =
+            fire_targets::fire_slot_of_scheduler_in_tx(tx, log, &def, &target, &slot, deadline)
+                .await?;
+        match fired {
+            fire_targets::SlotFired::Fired {
+                run,
+                route_id,
+                poke_notices,
+            } => {
+                should_poke_notice = should_poke_notice || poke_notices;
+                let skipped_for_run = pending_skipped;
+                pending_skipped = 0;
+                created_count = created_count.saturating_add(1);
+                last_created_fire_time = Some(fire_time);
+                last_created_run_id = Some(run.id());
+                slot_outcomes.push(FireSlotOutcome::Fired {
                     fire_time,
-                    task_run_id: fire_id,
+                    run,
+                    skipped_before: skipped_for_run,
+                    route_id,
                 });
-            } else {
+            }
+            fire_targets::SlotFired::AlreadyFired { run } => {
+                slot_outcomes.push(FireSlotOutcome::AlreadyFired { fire_time, run });
+            }
+            fire_targets::SlotFired::Refused(cause) => {
                 let skipped_for_row = pending_skipped;
                 record_refused_fire_in_tx(
                     tx,
@@ -4278,144 +4380,17 @@ async fn fire_schedule_slot_in_tx(
                     fire_time,
                     db_now,
                     skipped_for_row,
-                    ScheduleRefusalCause::FireTimeHeldByAnotherRun,
+                    cause,
                     deadline,
                 )
                 .await?;
                 pending_skipped = 0;
                 slot_outcomes.push(FireSlotOutcome::Refused {
                     fire_time,
-                    cause: ScheduleRefusalCause::FireTimeHeldByAnotherRun,
+                    cause,
                     skipped_before: skipped_for_row,
                     refused_at: db_now,
                 });
-            }
-            continue;
-        }
-
-        let prepared_send = build_prepared_fire_send(&def, &task_meta, fire_id, fire_time, db_now);
-        let lineage = ScheduleFireLineage {
-            schedule_name_id,
-            fired_by: SCHEDULE_FIRED_BY_SCHEDULER,
-            fire_command_id: None,
-            skipped_before: pending_skipped,
-        };
-
-        log.log_script(&SAVEPOINT_FIRE_SLOT);
-        tx.run_script(&SAVEPOINT_FIRE_SLOT, deadline)
-            .await
-            .map_err(BrokerError::from)?;
-
-        let apply_res =
-            apply_schedule_fire_item_on_tx(tx, log, &prepared_send, lineage, deadline).await;
-
-        match apply_res {
-            Ok(applied) => {
-                log.log_script(&RELEASE_SAVEPOINT_FIRE_SLOT);
-                tx.run_script(&RELEASE_SAVEPOINT_FIRE_SLOT, deadline)
-                    .await
-                    .map_err(BrokerError::from)?;
-
-                let route_id = match applied.answer.items.first() {
-                    Some(SendItemOutcome::Sent { route_id, .. }) => *route_id,
-                    _ => 0,
-                };
-                if !applied.notice_routes.is_empty() || applied.state7_drained > 0 {
-                    should_poke_notice = true;
-                }
-                let skipped_for_run = pending_skipped;
-                pending_skipped = 0;
-                created_count = created_count.saturating_add(1);
-                last_created_fire_time = Some(fire_time);
-                last_created_run_id = Some(fire_id);
-                slot_outcomes.push(FireSlotOutcome::Fired {
-                    fire_time,
-                    task_run_id: fire_id,
-                    skipped_before: skipped_for_run,
-                    route_id,
-                });
-            }
-            Err(send_err) => {
-                log.log_script(&ROLLBACK_SAVEPOINT_FIRE_SLOT);
-                tx.rollback_to_savepoint(&ROLLBACK_SAVEPOINT_FIRE_SLOT, deadline)
-                    .await
-                    .map_err(BrokerError::from)?;
-                log.log_script(&RELEASE_SAVEPOINT_FIRE_SLOT);
-                tx.run_script(&RELEASE_SAVEPOINT_FIRE_SLOT, deadline)
-                    .await
-                    .map_err(BrokerError::from)?;
-
-                let maybe_refusal = match send_err {
-                    SendTaskError::IdRangeNotOpen { .. } => {
-                        Some(ScheduleRefusalCause::IdRangeClosed)
-                    }
-                    SendTaskError::RunLimitFull { .. } => Some(ScheduleRefusalCause::RunLimitFull),
-                    SendTaskError::QueueNotServedForTaskMode { .. } => {
-                        Some(ScheduleRefusalCause::QueueNotServedForTaskMode)
-                    }
-                    SendTaskError::ValueOverRegisteredLimit { .. }
-                    | SendTaskError::BatchTooLarge { .. } => {
-                        Some(ScheduleRefusalCause::ValueOverRegisteredLimit)
-                    }
-                    SendTaskError::TaskRunIdConflict { .. } => {
-                        // Re-probe after conflict to distinguish AlreadyFired vs HeldByAnotherRun.
-                        if let Some(existing) = probe_existing_fire_run_in_tx(
-                            tx,
-                            log,
-                            fire_id,
-                            def.retention_class_id,
-                            &task_classes,
-                            deadline,
-                        )
-                        .await?
-                        {
-                            if existing.origin == 2
-                                && existing.schedule_name_id == Some(schedule_name_id)
-                                && existing.request_digest == Some(def.request_digest)
-                            {
-                                slot_outcomes.push(FireSlotOutcome::AlreadyFired {
-                                    fire_time,
-                                    task_run_id: fire_id,
-                                });
-                                None
-                            } else {
-                                Some(ScheduleRefusalCause::FireTimeHeldByAnotherRun)
-                            }
-                        } else {
-                            Some(ScheduleRefusalCause::FireTimeHeldByAnotherRun)
-                        }
-                    }
-                    SendTaskError::Broker(b) => return Err(ScheduleError::Broker(b)),
-                    other => {
-                        return Err(BrokerError::HistoryReadContract(format!(
-                            "unexpected send refusal firing schedule {:?} at {fire_time}: {other}",
-                            def.name
-                        ))
-                        .into());
-                    }
-                };
-
-                if let Some(cause) = maybe_refusal {
-                    let skipped_for_row = pending_skipped;
-                    record_refused_fire_in_tx(
-                        tx,
-                        log,
-                        schedule_name_id,
-                        fire_time,
-                        db_now,
-                        skipped_for_row,
-                        cause,
-                        deadline,
-                    )
-                    .await?;
-                    pending_skipped = 0;
-                    slot_outcomes.push(FireSlotOutcome::Refused {
-                        fire_time,
-                        cause,
-                        skipped_before: skipped_for_row,
-                        refused_at: db_now,
-                    });
-                }
             }
         }
     }
@@ -4575,11 +4550,11 @@ async fn fire_schedule_now_in_tx(
                 reason: "fire_slot operator command missing answer_detail".to_owned(),
             })
         })?;
-        let (task_run_id, _) = decode_fire_slot_answer_detail(&detail_bytes)?;
+        let (run, _) = decode_fire_slot_answer_detail(&detail_bytes)?;
         return Ok((
             FireScheduleNowOutcome::AlreadyApplied {
                 schedule_name_id,
-                task_run_id,
+                run,
                 applied_at,
             },
             false,
@@ -4622,136 +4597,45 @@ async fn fire_schedule_now_in_tx(
         });
     }
 
-    if def.target_kind != SCHEDULE_TARGET_TASK {
-        return Err(ScheduleError::WorkflowTargetNotSupported {
-            name: def.name.clone(),
-        });
-    }
-    let Some(task_name_id) = def.task_name_id else {
-        return Err(BrokerError::RowDecode(RowDecodeError::Shape {
-            statement: READ_SCHEDULE_DEFINITION_BY_ID.name(),
-            reason: format!("task schedule {:?} missing task_name_id", def.name),
-        })
-        .into());
-    };
-
     let fire_id = try_mint_schedule_fire_id(&def.name, request.fire_time).map_err(|err| {
         BrokerError::HistoryReadContract(format!(
             "cannot mint fire_id for schedule {:?} at {}: {err}",
             def.name, request.fire_time
         ))
     })?;
-
-    let task_classes = load_task_retention_classes_in_tx(tx, log, deadline).await?;
-    if let Some(existing) = probe_existing_fire_run_in_tx(
-        tx,
-        log,
-        fire_id,
-        def.retention_class_id,
-        &task_classes,
-        deadline,
-    )
-    .await?
-    {
-        if existing.origin == 2
-            && existing.schedule_name_id == Some(schedule_name_id)
-            && existing.request_digest == Some(def.request_digest)
-        {
-            return Ok((
-                FireScheduleNowOutcome::AlreadyFired {
-                    schedule_name_id,
-                    fire_time: request.fire_time,
-                    task_run_id: fire_id,
-                },
-                false,
-                false,
-            ));
-        }
-        return Err(ScheduleError::FireTimeHeldByAnotherRun {
-            name: request.name.clone(),
-            fire_time: request.fire_time,
-            existing_task_run_id: fire_id,
-        });
-    }
-
-    let task_meta = load_task_fire_metadata_in_tx(tx, log, task_name_id, deadline).await?;
-    let prepared_send =
-        build_prepared_fire_send(&def, &task_meta, fire_id, request.fire_time, db_now);
-    let lineage = ScheduleFireLineage {
+    let slot = fire_targets::SlotToFire {
         schedule_name_id,
-        fired_by: SCHEDULE_FIRED_BY_COMMAND,
-        fire_command_id: Some(request.command_id),
-        skipped_before: 0,
+        fire_id,
+        fire_time: request.fire_time,
+        db_now,
+        lineage: ScheduleFireLineage {
+            schedule_name_id,
+            fired_by: SCHEDULE_FIRED_BY_COMMAND,
+            fire_command_id: Some(request.command_id),
+            skipped_before: 0,
+        },
     };
-
-    let applied =
-        match apply_schedule_fire_item_on_tx(tx, log, &prepared_send, lineage, deadline).await {
-            Ok(applied) => applied,
-            Err(SendTaskError::IdRangeNotOpen { .. }) => {
-                return Err(ScheduleError::IdRangeClosed {
-                    name: request.name.clone(),
-                    fire_time: request.fire_time,
-                });
-            }
-            Err(SendTaskError::RunLimitFull { limit_name, .. }) => {
-                return Err(ScheduleError::RunLimitFull {
-                    name: request.name.clone(),
-                    fire_time: request.fire_time,
-                    limit_name,
-                });
-            }
-            Err(SendTaskError::QueueNotServedForTaskMode { .. }) => {
-                return Err(ScheduleError::QueueNotServedForTaskMode {
-                    name: request.name.clone(),
-                    fire_time: request.fire_time,
-                });
-            }
-            Err(SendTaskError::ValueOverRegisteredLimit {
-                actual_bytes,
-                limit_bytes,
-                ..
-            }) => {
-                return Err(ScheduleError::ValueOverRegisteredLimit {
-                    actual_bytes,
-                    limit_bytes,
-                });
-            }
-            Err(SendTaskError::BatchTooLarge {
-                total_bytes,
-                limit_bytes,
-            }) => {
-                return Err(ScheduleError::ValueOverRegisteredLimit {
-                    actual_bytes: total_bytes,
-                    limit_bytes,
-                });
-            }
-            Err(SendTaskError::TaskRunIdConflict { .. }) => {
-                return Err(ScheduleError::FireTimeHeldByAnotherRun {
-                    name: request.name.clone(),
-                    fire_time: request.fire_time,
-                    existing_task_run_id: fire_id,
-                });
-            }
-            Err(SendTaskError::Broker(b)) => return Err(ScheduleError::Broker(b)),
-            Err(other) => {
-                return Err(BrokerError::HistoryReadContract(format!(
-                    "unexpected send refusal on fire_slot for {:?} at {}: {other}",
-                    request.name, request.fire_time
-                ))
-                .into());
+    let (run, route_id, should_poke_notice) =
+        match fire_targets::fire_slot_of_command_in_tx(tx, log, &def, &slot, deadline).await? {
+            fire_targets::CommandFired::Fired {
+                run,
+                route_id,
+                poke_notices,
+            } => (run, route_id, poke_notices),
+            fire_targets::CommandFired::AlreadyFired { run } => {
+                return Ok((
+                    FireScheduleNowOutcome::AlreadyFired {
+                        schedule_name_id,
+                        fire_time: request.fire_time,
+                        run,
+                    },
+                    false,
+                    false,
+                ));
             }
         };
 
-    let route_id = match applied.answer.items.first() {
-        Some(SendItemOutcome::Sent { route_id, .. }) => *route_id,
-        _ => 0,
-    };
-    let should_poke_notice = !applied.notice_routes.is_empty() || applied.state7_drained > 0;
-
-    let answer_detail = Some(encode_fire_slot_answer_detail(
-        fire_id,
-        def.retention_class_id,
-    ));
+    let answer_detail = Some(encode_fire_slot_answer_detail(run, def.retention_class_id));
     let _ = execute_in(
         tx,
         log,
@@ -4774,7 +4658,7 @@ async fn fire_schedule_now_in_tx(
         FireScheduleNowOutcome::Fired {
             schedule_name_id,
             fire_time: request.fire_time,
-            task_run_id: fire_id,
+            run,
             route_id,
         },
         true,
@@ -4974,7 +4858,8 @@ async fn list_fires_in_tx(
         leaves.push((class_id, runs_leaf, ends_leaf));
     }
 
-    let classes = load_task_retention_classes_in_tx(tx, log, deadline).await?;
+    let classes =
+        load_family_retention_classes_in_tx(tx, log, RetentionFamily::Task, deadline).await?;
     for &(class_id, meta) in &classes {
         if matches!(meta, RetentionClassMeta::Forever) {
             let runs_leaf = class_partition_name("horsies_task_runs", class_id)

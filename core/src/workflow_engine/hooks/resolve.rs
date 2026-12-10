@@ -18,8 +18,8 @@ use crate::broker::core_rows::{
 };
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::{AttemptEndedBy, RunEndKind, WorkflowRunState};
-use crate::core::value_codec::ValueCodec;
+use crate::catalog::{AttemptEndedBy, RunEndKind, WorkflowOrigin, WorkflowRunState};
+use crate::core::value_codec::{CodecContext, CodecRole, ValueCodec};
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, Row, Transaction, TypedStatement, WorkDeadline,
 };
@@ -31,6 +31,7 @@ use crate::workflow_engine::hooks::input_text::{end_hook_input_text, EndHookInpu
 use crate::workflow_engine::hooks::model::HookSubject;
 use crate::workflow_engine::hooks::reference::EndHookReference;
 use crate::workflow_engine::signals::{workflow_run_leaves_in, WorkflowRunLeaves};
+use crate::workflow_engine::stored_input::{StoredInputForm, StoredInputOwner};
 
 static RESOLVE_CHECKOUT: TypedStatement =
     TypedStatement::new("end_hooks_resolve_checkout", "SELECT 1", &[]);
@@ -54,6 +55,11 @@ pub struct ResolvedRunEnd {
     pub workflow_version: i16,
     /// The run's input, stored form.
     pub stored_input: Vec<u8>,
+    /// The codec context of `stored_input`: a scheduled run's first segment
+    /// is under its schedule's synthetic root, any other input under the
+    /// tree's root. A subject that is itself a hook run stores a reference,
+    /// which the text decodes under the tree's root.
+    pub input_context: CodecContext,
     pub end: RunEndKind,
     /// Why the run ended so: from its ending event.
     pub end_cause: ResolvedEndCause,
@@ -268,10 +274,12 @@ async fn read_run_end_in(
     let sql = format!(
         "SELECT r.root_workflow_run_id, r.workflow_version_id, wf.name AS workflow_name, \
                 wv.version AS workflow_version, r.input, r.state, r.result_or_error, \
-                r.ended_at, r.end_window_ends_at \
+                r.ended_at, r.end_window_ends_at, r.origin, r.segment, \
+                sn.name AS schedule_name \
          FROM {} r \
          JOIN horsies_workflow_versions wv ON wv.workflow_version_id = r.workflow_version_id \
          JOIN horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
+         LEFT JOIN horsies_schedule_names sn ON sn.schedule_name_id = r.schedule_name_id \
          WHERE r.id = $1 AND r.retention_class_id = $2 AND r.ended_at IS NOT NULL",
         leaves.run
     );
@@ -297,9 +305,11 @@ async fn read_run_end_in(
     };
     let event = read_run_ending_event_in(tx, log, &leaves.events, run, deadline).await?;
     let window: Option<DateTime<Utc>> = get(&row, "end_window_ends_at");
+    let root_workflow_run_id: Uuid = get(&row, "root_workflow_run_id");
     Ok(Some(ResolvedRunEnd {
         run,
-        root_workflow_run_id: get(&row, "root_workflow_run_id"),
+        root_workflow_run_id,
+        input_context: run_input_context(run.workflow_run_id, root_workflow_run_id, &row),
         workflow_version_id: get(&row, "workflow_version_id"),
         workflow_name: get(&row, "workflow_name"),
         workflow_version: get(&row, "workflow_version"),
@@ -313,6 +323,30 @@ async fn read_run_end_in(
             ResolvedEndRequest::WindowEndsAt,
         ),
     }))
+}
+
+/// The codec context of the stored input of the ended run of `row`. Pure.
+///
+/// Panics on an origin outside the run table's CHECK.
+fn run_input_context(run: Uuid, root_workflow_run_id: Uuid, row: &Row) -> CodecContext {
+    let origin_code: i16 = get(row, "origin");
+    let origin = WorkflowOrigin::from_db_code(origin_code).unwrap_or_else(|| {
+        panic!("end hook resolve: run {run} has origin {origin_code}, outside its CHECK")
+    });
+    let schedule_name: Option<String> = get(row, "schedule_name");
+    let owner = StoredInputOwner {
+        workflow_run_id: run,
+        root_workflow_run_id,
+        origin,
+        segment: get(row, "segment"),
+        schedule_name: schedule_name.as_deref(),
+    };
+    match owner.input_form() {
+        StoredInputForm::Value(context) => context,
+        StoredInputForm::SubjectReference => {
+            CodecContext::new(CodecRole::Input, root_workflow_run_id)
+        }
+    }
 }
 
 /// The read of a step end: the end, or why the reference names no ended step

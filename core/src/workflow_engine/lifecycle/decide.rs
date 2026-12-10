@@ -315,7 +315,7 @@ impl Transition {
 }
 
 /// The decision of a command.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CommandDecision {
     Apply(Transition),
     AlreadyInTargetState(WorkflowRunState),

@@ -117,6 +117,7 @@ use crate::workflow_engine::quarantine::{
     QuarantineWrite, StepCallKind, StepDefinitionMiss, UnreadableRecord, WakeUpFence,
 };
 use crate::workflow_engine::steps::child_entry_deadline;
+use crate::workflow_engine::stored_input::{StoredInputForm, StoredInputOwner};
 use crate::workflow_engine::wake_up::{
     suspend_wake_up, yield_wake_up, BegunWakeUp, SuspendWakeUpRequest, YieldWakeUpRequest,
 };
@@ -858,6 +859,8 @@ pub(super) struct DurableRunRow {
     pub(super) input: Vec<u8>,
     pub(super) result_or_error: Option<Vec<u8>>,
     pub(super) end_window_ends_at: Option<DateTime<Utc>>,
+    /// The name of the schedule that fired the run (origin 2).
+    pub(super) schedule_name: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -6688,8 +6691,10 @@ pub(super) async fn load_durable_run_row_in(
              coalesce(segment_first_seq, 0) AS segment_first_seq, \
              wake_up_state, wake_up_worker_id, wake_up_generation, \
              wake_up_placement, run_limit_id, limit_key_digest, \
-             input, result_or_error, end_window_ends_at \
-         FROM {run_leaf} \
+             input, result_or_error, end_window_ends_at, \
+             (SELECT sn.name FROM horsies_schedule_names sn \
+              WHERE sn.schedule_name_id = r.schedule_name_id) AS schedule_name \
+         FROM {run_leaf} r \
          WHERE id = $1 AND retention_class_id = $2{suffix}"
     );
     let rows = match query_unnamed_in(
@@ -6739,34 +6744,35 @@ pub(super) async fn load_durable_run_row_in(
         input: get_col(row, "durable_load_run_row", "input")?,
         result_or_error: get_col(row, "durable_load_run_row", "result_or_error")?,
         end_window_ends_at: get_col(row, "durable_load_run_row", "end_window_ends_at")?,
+        schedule_name: get_col(row, "durable_load_run_row", "schedule_name")?,
     }))
 }
 
 /// The input that the body of `run` receives: the stored input decoded with
-/// `codec`; for a hook workflow run (origin 6), the end hook input text that
-/// its stored reference resolves to, in a snapshot of its own (each wake-up
-/// resolves it again). Errors: a failed statement (outer); a value that cannot
-/// be read, with its cause (inner).
+/// `codec` under its context (a scheduled run's first segment: its schedule's
+/// synthetic root); for a hook workflow run (origin 6), the end hook input
+/// text that its stored reference resolves to, in a snapshot of its own (each
+/// wake-up resolves it again). Errors: a failed statement (outer); a value
+/// that cannot be read, with its cause (inner).
 async fn durable_run_input(
     pool: &CorePool,
     log: StatementLog,
     run: &DurableRunRow,
     codec: &dyn ValueCodec,
 ) -> Result<Result<Vec<u8>, String>, BrokerError> {
-    match run.origin {
-        WorkflowOrigin::EndHook => {
+    let owner = StoredInputOwner {
+        workflow_run_id: run.id,
+        root_workflow_run_id: run.root_workflow_run_id,
+        origin: run.origin,
+        segment: Some(run.segment),
+        schedule_name: run.schedule_name.as_deref(),
+    };
+    match owner.input_form() {
+        StoredInputForm::SubjectReference => {
             let text = resolve_end_hook_input_text(pool, log, &run.input, Some(codec)).await?;
             Ok(text.map_err(|cause| cause.to_string()))
         }
-        WorkflowOrigin::CallerStart
-        | WorkflowOrigin::ScheduleFire
-        | WorkflowOrigin::ChildStart
-        | WorkflowOrigin::Rerun
-        | WorkflowOrigin::DurableStart => {
-            let context = CodecContext {
-                root: run.root_workflow_run_id,
-                role: CodecRole::Input,
-            };
+        StoredInputForm::Value(context) => {
             Ok(decode_stored_bytes(Some(codec), &run.input, &context)
                 .map_err(|cause| cause.to_string()))
         }

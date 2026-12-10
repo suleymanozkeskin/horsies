@@ -1235,6 +1235,9 @@ pub struct TaskRunInputRow {
     pub step_seq: Option<i32>,
     pub invocation: i16,
     pub workflow_run_id: Option<Uuid>,
+    /// The name of the schedule that fired the task run (origin 2): its
+    /// stored input is under the schedule's synthetic codec root.
+    pub schedule_name: Option<String>,
 }
 
 /// Result of [`read_task_run_inputs`] over a batch of `(task_run_id, retention_class_id)` pairs.
@@ -2287,7 +2290,9 @@ pub(crate) async fn read_task_run_inputs(
                  t.rerun_root_task_run_id, \
                  t.step_seq, \
                  t.invocation, \
-                 t.workflow_run_id \
+                 t.workflow_run_id, \
+                 (SELECT sn.name FROM horsies_schedule_names sn \
+                  WHERE sn.schedule_name_id = t.schedule_name_id) AS schedule_name \
              FROM {leaf_name} t \
              JOIN horsies_task_options o ON o.options_id = t.options_id \
              WHERE t.id = ANY($1::uuid[]) \
@@ -2337,6 +2342,7 @@ pub(crate) async fn read_task_run_inputs(
                 step_seq: decode_unnamed_col(row, "step_seq")?,
                 invocation: decode_unnamed_col(row, "invocation")?,
                 workflow_run_id: decode_unnamed_col(row, "workflow_run_id")?,
+                schedule_name: decode_unnamed_col(row, "schedule_name")?,
             };
             outcome.found.insert(task_run_id, parsed);
         }

@@ -123,7 +123,11 @@ fn run_end_text(
     );
     text.raw_member(
         "input",
-        &values.plain(EndHookInputValue::Input, &end.stored_input)?,
+        &values.plain_in(
+            EndHookInputValue::Input,
+            &end.stored_input,
+            end.input_context,
+        )?,
     );
     text.text_member("end_kind", end.end.as_str());
     text.raw_member("end_cause", end_cause_json(&end.end_cause).as_bytes());
@@ -256,7 +260,7 @@ struct Values<'a> {
 }
 
 impl Values<'_> {
-    /// The plain JSON of one stored value.
+    /// The plain JSON of one stored value of the tree.
     fn plain(
         &self,
         value: EndHookInputValue,
@@ -267,7 +271,17 @@ impl Values<'_> {
             EndHookInputValue::Result => CodecRole::Output,
             EndHookInputValue::ErrorData => CodecRole::ErrorData,
         };
-        match decode_stored_bytes(self.codec, stored, &CodecContext::new(role, self.root)) {
+        self.plain_in(value, stored, CodecContext::new(role, self.root))
+    }
+
+    /// The plain JSON of one stored value, decoded under `context`.
+    fn plain_in(
+        &self,
+        value: EndHookInputValue,
+        stored: &[u8],
+        context: CodecContext,
+    ) -> Result<Vec<u8>, EndHookInputTextError> {
+        match decode_stored_bytes(self.codec, stored, &context) {
             Ok(plain) => Ok(plain),
             Err(ValueCodecError::Erased(erased)) => {
                 Err(EndHookInputTextError::ValueErased { value, erased })

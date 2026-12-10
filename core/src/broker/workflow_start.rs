@@ -160,6 +160,7 @@ mod tests {
                     step_definitions: vec![],
                     observed_definitions: vec![],
                     sent_definitions: vec![],
+                    signals: vec![],
                 },
                 WorkflowVersionDeclaration {
                     workflow_name: "wf.durable".to_owned(),
@@ -173,6 +174,7 @@ mod tests {
                     step_definitions: vec![],
                     observed_definitions: vec![],
                     sent_definitions: vec![],
+                    signals: vec![],
                 },
                 WorkflowVersionDeclaration {
                     workflow_name: "wf.durable".to_owned(),
@@ -186,6 +188,7 @@ mod tests {
                     step_definitions: vec![],
                     observed_definitions: vec![],
                     sent_definitions: vec![],
+                    signals: vec![],
                 },
                 WorkflowVersionDeclaration {
                     workflow_name: "wf.wait_limited".to_owned(),
@@ -202,6 +205,7 @@ mod tests {
                     step_definitions: vec![],
                     observed_definitions: vec![],
                     sent_definitions: vec![],
+                    signals: vec![],
                 },
                 WorkflowVersionDeclaration {
                     workflow_name: "wf.refuse_limited".to_owned(),
@@ -218,6 +222,7 @@ mod tests {
                     step_definitions: vec![],
                     observed_definitions: vec![],
                     sent_definitions: vec![],
+                    signals: vec![],
                 },
             ],
             code_schedules: vec![],

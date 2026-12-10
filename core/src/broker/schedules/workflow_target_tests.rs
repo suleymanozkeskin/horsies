@@ -1,0 +1,402 @@
+//! Live PostgreSQL tests of the schedules whose target is a workflow: one
+//! root run per fire time with origin 2 and its fire facts, the stored input
+//! decoded under the schedule's synthetic root by the durable frontier, the
+//! graph build and the read, the manual fire and its repeat, and the refused
+//! fire time that another run holds.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use super::*;
+use crate::broker::registries::WorkflowForm;
+use crate::broker::workflow_reads::{read_workflow_run_input, WorkflowReadOutcome};
+use crate::catalog::WorkflowOrigin;
+use crate::core::config::IntervalSchedule;
+use crate::core::history::identity::uuid7::mint_workflow_id;
+use crate::core::history::reads::DecodedValue;
+use crate::workflow_engine::durable::{
+    run_durable_wake_up, DurableBodyResult, DurableContext, DurableRunOptions, DurableTurnOutcome,
+};
+use crate::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
+};
+use crate::workflow_engine::port_tests::support::{
+    DurableBodyFuture, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
+};
+
+const PLAIN_INPUT: &[u8] = br#"{"n":5}"#;
+
+/// A codec whose bytes depend on the role and the root of their context: a
+/// value decoded under another context than its encode reads as other bytes.
+struct ContextKeyedCodec;
+
+impl ContextKeyedCodec {
+    fn mask(ctx: &CodecContext) -> u8 {
+        let root = ctx.root.as_bytes();
+        root[0] ^ root[15] ^ ctx.role.as_str().as_bytes()[0] ^ 0x5a
+    }
+}
+
+impl ValueCodec for ContextKeyedCodec {
+    fn encode(&self, data: &[u8], ctx: &CodecContext) -> Vec<u8> {
+        let mask = Self::mask(ctx);
+        data.iter().map(|byte| byte ^ mask).collect()
+    }
+
+    fn decode(&self, data: &[u8], ctx: &CodecContext) -> Option<Vec<u8>> {
+        let mask = Self::mask(ctx);
+        Some(data.iter().map(|byte| byte ^ mask).collect())
+    }
+}
+
+async fn fixture() -> GraphTestHarness {
+    let cfg = HarnessConfig::default()
+        .with_workflow(WorkflowSpecConfig {
+            form: WorkflowForm::DurableFunction,
+            ..WorkflowSpecConfig::graph("dur.sched")
+        })
+        .with_workflow(WorkflowSpecConfig::graph("wf.sched"));
+    GraphTestHarness::new(cfg).await
+}
+
+fn every_minute() -> SchedulePattern {
+    SchedulePattern::Interval(IntervalSchedule {
+        every: Duration::from_secs(60),
+    })
+}
+
+/// Creates the data schedule `name` of `workflow` with [`PLAIN_INPUT`],
+/// encoded by [`ContextKeyedCodec`].
+async fn create(
+    h: &GraphTestHarness,
+    name: &str,
+    workflow: &str,
+    input: &[u8],
+) -> (i32, DateTime<Utc>) {
+    let request = CreateDataScheduleRequest {
+        name: name.to_owned(),
+        command_id: mint_workflow_id().expect("command id"),
+        operator_reason: "a workflow schedule".to_owned(),
+        pattern: every_minute(),
+        timezone: "UTC".to_owned(),
+        target: ScheduleTarget::Workflow {
+            workflow_name: workflow.to_owned(),
+        },
+        plain_input: input.to_vec(),
+        retention_class_id: h.workflow_class_id,
+        catch_up: 1,
+    };
+    match create_data_schedule(
+        &h.pool,
+        StatementLog::Off,
+        &request,
+        Some(&ContextKeyedCodec),
+    )
+    .await
+    .expect("create")
+    {
+        CreateDataScheduleOutcome::Applied {
+            schedule_name_id,
+            next_fire_at,
+            ..
+        } => (schedule_name_id, next_fire_at),
+        other @ CreateDataScheduleOutcome::AlreadyApplied { .. } => {
+            panic!("expected a new schedule, got {other:?}")
+        }
+    }
+}
+
+/// Moves the schedule's next fire time to `at`, so that it is due.
+async fn make_due(h: &GraphTestHarness, schedule_name_id: i32, at: DateTime<Utc>) {
+    let client = crate::test_support::connect(h.db.url()).await;
+    let changed = client
+        .execute(
+            "UPDATE horsies_schedule_state SET next_fire_at = $2 WHERE schedule_name_id = $1",
+            &[&schedule_name_id, &at],
+        )
+        .await
+        .expect("make due");
+    assert_eq!(changed, 1);
+}
+
+/// A fire time of the every-minute pattern in the past.
+fn past_fire_time(next_fire_at: DateTime<Utc>) -> DateTime<Utc> {
+    next_fire_at - ChronoDuration::minutes(10)
+}
+
+/// The origin, the root origin and the plain input that a graph build saw.
+type BuildSeen = (WorkflowOrigin, WorkflowOrigin, Option<Vec<u8>>);
+
+/// Origin, schedule, fired_by, fire command, skipped_before of a run.
+type FireFacts = (i16, Option<i32>, Option<i16>, Option<Uuid>, Option<i32>);
+
+async fn fire_facts(h: &GraphTestHarness, run: Uuid) -> FireFacts {
+    let client = crate::test_support::connect(h.db.url()).await;
+    let row = client
+        .query_one(
+            "SELECT origin, schedule_name_id, fired_by, fire_command_id, skipped_before \
+             FROM horsies_workflow_runs WHERE id = $1",
+            &[&run],
+        )
+        .await
+        .expect("fire facts");
+    (row.get(0), row.get(1), row.get(2), row.get(3), row.get(4))
+}
+
+fn the_fired_run(outcome: &FireScheduleSlotOutcome) -> (DateTime<Utc>, Uuid) {
+    match outcome {
+        FireScheduleSlotOutcome::Processed { slots, .. } => match slots.as_slice() {
+            [FireSlotOutcome::Fired {
+                fire_time,
+                run: FiredRun::Workflow { workflow_run_id },
+                ..
+            }] => (*fire_time, *workflow_run_id),
+            other => panic!("expected one fired workflow run, got {other:?}"),
+        },
+        other @ (FireScheduleSlotOutcome::NotFoundOrRemoved
+        | FireScheduleSlotOutcome::NotDueYet { .. }
+        | FireScheduleSlotOutcome::PausedSkipped { .. }) => {
+            panic!("expected a processed fire, got {other:?}")
+        }
+    }
+}
+
+fn reads_its_input(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
+    Box::pin(async move {
+        assert_eq!(ctx.input(), PLAIN_INPUT, "the scheduled input, decoded");
+        Ok(DurableBodyResult::Completed(b"null".to_vec()))
+    })
+}
+
+#[tokio::test]
+async fn a_durable_function_schedule_fires_one_root_run_per_fire_time_that_decodes_its_scheduled_input(
+) {
+    let h = fixture().await;
+    let (schedule, next_fire_at) = create(&h, "nightly.durable", "dur.sched", PLAIN_INPUT).await;
+    make_due(&h, schedule, past_fire_time(next_fire_at)).await;
+    let fired = fire_schedule_slot(&h.pool, StatementLog::Off, None, schedule, 32)
+        .await
+        .expect("fire");
+    let (fire_time, run) = the_fired_run(&fired);
+    assert_eq!(
+        run,
+        try_mint_schedule_fire_id("nightly.durable", fire_time).expect("fire id")
+    );
+    let facts = fire_facts(&h, run).await;
+    assert_eq!(
+        (facts.0, facts.1, facts.2, facts.3),
+        (2, Some(schedule), Some(1), None)
+    );
+    assert!(facts.4.is_some_and(|skipped| skipped >= 0));
+
+    let begun = h.begin_next_wake_up_of("dur.sched").await;
+    let options = DurableRunOptions {
+        codec: Arc::new(ContextKeyedCodec),
+        ..DurableRunOptions::default()
+    };
+    let report = run_durable_wake_up(
+        Arc::clone(&h.pool),
+        StatementLog::Off,
+        &begun,
+        &options,
+        reads_its_input,
+    )
+    .await
+    .expect("wake-up");
+    assert!(matches!(
+        report.outcome,
+        DurableTurnOutcome::Completed { .. }
+    ));
+    match read_workflow_run_input(
+        &h.pool,
+        StatementLog::Off,
+        run,
+        None,
+        Some(&ContextKeyedCodec),
+    )
+    .await
+    .expect("read")
+    {
+        WorkflowReadOutcome::Found(read) => {
+            assert_eq!(read.input, DecodedValue::Decoded(PLAIN_INPUT.to_vec()));
+        }
+        WorkflowReadOutcome::Absent(reason) => panic!("the run is absent: {reason:?}"),
+    }
+
+    let again = FireScheduleNowRequest {
+        name: "nightly.durable".to_owned(),
+        fire_time,
+        command_id: mint_workflow_id().expect("command id"),
+        operator_reason: "fire it again".to_owned(),
+    };
+    assert_eq!(
+        fire_schedule_now(&h.pool, StatementLog::Off, None, &again)
+            .await
+            .expect("the repeat of the fire time"),
+        FireScheduleNowOutcome::AlreadyFired {
+            schedule_name_id: schedule,
+            fire_time,
+            run: FiredRun::Workflow {
+                workflow_run_id: run
+            },
+        }
+    );
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_manual_fire_of_a_graph_schedule_starts_a_run_that_its_first_wake_up_builds_with_the_scheduled_input(
+) {
+    let mut h = fixture().await;
+    let seen: Arc<Mutex<Vec<BuildSeen>>> = Arc::default();
+    let record = Arc::clone(&seen);
+    h.register_builder("wf.sched", 1, move |ctx| {
+        record
+            .lock()
+            .expect("record")
+            .push((ctx.origin, ctx.root_origin, ctx.plain_input.clone()));
+        Ok(GraphBlueprint {
+            nodes: vec![GraphNodeSpec::task(
+                0,
+                "a",
+                GraphTaskNodeSpec::new("t.a"),
+                vec![],
+            )],
+            end: GraphEndRule::all_of(None, vec![GraphEdge::succeeded(0)]),
+        })
+    });
+    let (schedule, next_fire_at) = create(&h, "hourly.graph", "wf.sched", PLAIN_INPUT).await;
+    let request = FireScheduleNowRequest {
+        name: "hourly.graph".to_owned(),
+        fire_time: next_fire_at,
+        command_id: mint_workflow_id().expect("command id"),
+        operator_reason: "fire by hand".to_owned(),
+    };
+    let run = match fire_schedule_now(&h.pool, StatementLog::Off, None, &request)
+        .await
+        .expect("fire")
+    {
+        FireScheduleNowOutcome::Fired {
+            run: FiredRun::Workflow { workflow_run_id },
+            ..
+        } => workflow_run_id,
+        other @ (FireScheduleNowOutcome::Fired { .. }
+        | FireScheduleNowOutcome::AlreadyApplied { .. }
+        | FireScheduleNowOutcome::AlreadyFired { .. }) => {
+            panic!("expected a fired workflow run, got {other:?}")
+        }
+    };
+    assert_eq!(
+        fire_facts(&h, run).await,
+        (
+            2,
+            Some(schedule),
+            Some(2),
+            Some(request.command_id),
+            Some(0)
+        )
+    );
+    assert!(matches!(
+        fire_schedule_now(&h.pool, StatementLog::Off, None, &request)
+            .await
+            .expect("repeat"),
+        FireScheduleNowOutcome::AlreadyApplied {
+            run: FiredRun::Workflow { workflow_run_id },
+            ..
+        } if workflow_run_id == run
+    ));
+
+    let built = h.pump_one_wake_up(Some(&ContextKeyedCodec)).await;
+    assert!(matches!(built, Some((id, _)) if id == run));
+    assert_eq!(
+        seen.lock().expect("seen").as_slice(),
+        [(
+            WorkflowOrigin::ScheduleFire,
+            WorkflowOrigin::ScheduleFire,
+            Some(PLAIN_INPUT.to_vec())
+        )]
+    );
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_fire_time_that_another_definitions_run_holds_is_refused_by_both_fires_and_writes_its_refused_fire(
+) {
+    let h = fixture().await;
+    let (schedule, next_fire_at) = create(&h, "held.slot", "dur.sched", PLAIN_INPUT).await;
+    let slot = past_fire_time(next_fire_at);
+    make_due(&h, schedule, slot).await;
+    let (fire_time, run) = the_fired_run(
+        &fire_schedule_slot(&h.pool, StatementLog::Off, None, schedule, 32)
+            .await
+            .expect("fire"),
+    );
+    let update = UpdateDataScheduleRequest {
+        name: "held.slot".to_owned(),
+        command_id: mint_workflow_id().expect("command id"),
+        operator_reason: "another input".to_owned(),
+        pattern: every_minute(),
+        timezone: "UTC".to_owned(),
+        target: ScheduleTarget::Workflow {
+            workflow_name: "dur.sched".to_owned(),
+        },
+        plain_input: br#"{"n":6}"#.to_vec(),
+        retention_class_id: h.workflow_class_id,
+        catch_up: 1,
+    };
+    let _changed = update_data_schedule(&h.pool, StatementLog::Off, &update, None)
+        .await
+        .expect("change the input");
+    let manual = FireScheduleNowRequest {
+        name: "held.slot".to_owned(),
+        fire_time,
+        command_id: mint_workflow_id().expect("command id"),
+        operator_reason: "fire the held slot".to_owned(),
+    };
+    assert!(matches!(
+        fire_schedule_now(&h.pool, StatementLog::Off, None, &manual).await,
+        Err(ScheduleError::FireTimeHeldByAnotherRun {
+            existing_run: FiredRun::Workflow { workflow_run_id },
+            ..
+        }) if workflow_run_id == run
+    ));
+    make_due(&h, schedule, fire_time).await;
+    match fire_schedule_slot(&h.pool, StatementLog::Off, None, schedule, 32)
+        .await
+        .expect("fire")
+    {
+        FireScheduleSlotOutcome::Processed { slots, .. } => assert!(matches!(
+            slots.first(),
+            Some(FireSlotOutcome::Refused {
+                cause: ScheduleRefusalCause::FireTimeHeldByAnotherRun,
+                ..
+            })
+        )),
+        other @ (FireScheduleSlotOutcome::NotFoundOrRemoved
+        | FireScheduleSlotOutcome::NotDueYet { .. }
+        | FireScheduleSlotOutcome::PausedSkipped { .. }) => {
+            panic!("expected a processed fire, got {other:?}")
+        }
+    }
+    let client = crate::test_support::connect(h.db.url()).await;
+    let refusals: i64 = client
+        .query_one(
+            "SELECT count(*) FROM horsies_schedule_fire_refusals \
+             WHERE schedule_name_id = $1 AND fire_time = $2 AND refusal_cause = 5",
+            &[&schedule, &fire_time],
+        )
+        .await
+        .expect("refusals")
+        .get(0);
+    assert_eq!(refusals, 1);
+    h.teardown().await;
+}

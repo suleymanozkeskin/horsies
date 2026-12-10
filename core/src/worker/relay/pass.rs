@@ -252,7 +252,7 @@ impl RelayPassReport {
 
 /// Relays the queued held commands of the horsies database
 /// (`horsies_caller_commands` with `applied_at IS NULL` and
-/// `kind IN (1, 2, 3, 4, 5, 6, 7)`), oldest first, one command per engine
+/// `kind IN (1, 2, 3, 4, 5, 6, 7, 8)`), oldest first, one command per engine
 /// transaction, until `batch_limit` (at most [`RELAY_BATCH`]) commands are
 /// answered. A command that fails for good is reported and passed over; the
 /// pass reads each command at most once, only the commands queued when it
@@ -621,7 +621,7 @@ impl OutboxPage {
 }
 
 /// Reads the page of `outbox` at `position`: at most `limit` (at most
-/// [`RELAY_BATCH`]) rows of caller command kinds 1 to 7, oldest first. Reads
+/// [`RELAY_BATCH`]) rows of caller command kinds 1 to 8, oldest first. Reads
 /// only.
 ///
 /// Errors: the checkout, the statement, or a column of a row failed.

@@ -684,6 +684,12 @@ pub struct WorkflowVersionDeclaration {
     pub step_definitions: Vec<WaitTarget>,
     pub observed_definitions: Vec<WaitTarget>,
     pub sent_definitions: Vec<WaitTarget>,
+    /// The names of the signals that this version accepts (its workflow
+    /// declares each). A durable function version also accepts the built-in
+    /// end request, which the registration adds. Stored once with the
+    /// version as `signal_name_ids`; a move of a run to a version that does
+    /// not accept a signal that the run buffers is refused.
+    pub signals: Vec<String>,
 }
 
 impl WorkflowVersionDeclaration {
@@ -1517,6 +1523,7 @@ fn validate_registration_request(req: &RegistrationRequest) -> Result<(), Regist
                 )?;
             }
         }
+        validate_version_signals(wv)?;
         if !version_keys.insert((wv.workflow_name.as_str(), wv.version)) {
             return Err(RegistrationError::InvalidDeclaration(format!(
                 "duplicate workflow version declaration (`{}`, {})",
@@ -2043,6 +2050,79 @@ async fn lookup_workflow_version_id(
         )));
     };
     Ok(row.get(0))
+}
+
+/// Checks the signal names of one version declaration: each 1 to
+/// `REGISTRY_NAME_MAX_BYTES` bytes, not the reserved end request name (the
+/// registration adds it to a durable function version), no name twice, and
+/// at most `WORKFLOW_DEFINITION_LIST_MAXIMUM` names (the bound of a version's
+/// definition lists). Pure.
+fn validate_version_signals(wv: &WorkflowVersionDeclaration) -> Result<(), RegistrationError> {
+    if wv.signals.len() > WORKFLOW_DEFINITION_LIST_MAXIMUM {
+        return Err(RegistrationError::InvalidDeclaration(format!(
+            "workflow `{}` version {} `signals` has {} entries (maximum {WORKFLOW_DEFINITION_LIST_MAXIMUM})",
+            wv.workflow_name,
+            wv.version,
+            wv.signals.len()
+        )));
+    }
+    let mut seen = HashSet::new();
+    for name in &wv.signals {
+        validate_non_empty_text("version signal name", name, REGISTRY_NAME_MAX_BYTES)?;
+        if name == RESERVED_END_REQUEST_SIGNAL {
+            return Err(RegistrationError::ReservedSignalName {
+                workflow_name: wv.workflow_name.clone(),
+                signal_name: name.clone(),
+            });
+        }
+        if !seen.insert(name.as_str()) {
+            return Err(RegistrationError::InvalidDeclaration(format!(
+                "workflow `{}` version {} names signal `{name}` twice",
+                wv.workflow_name, wv.version
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// The signal name ids that one workflow version accepts, ascending: the
+/// rows of its declared signal names and, for a durable function, of the
+/// built-in end request. `None`: the version accepts no signal. Reads only;
+/// the signal name rows of the request's workflows are written before.
+///
+/// Errors: `InvalidDeclaration` when the version names a signal that its
+/// workflow does not declare; a failed statement.
+async fn version_signal_name_ids(
+    tx: &Transaction<'_>,
+    wv: &WorkflowVersionDeclaration,
+    workflow_id: i32,
+    form: WorkflowForm,
+) -> Result<Option<Vec<i32>>, RegistrationError> {
+    let mut names: Vec<&str> = wv.signals.iter().map(String::as_str).collect();
+    match form {
+        WorkflowForm::DurableFunction => names.push(RESERVED_END_REQUEST_SIGNAL),
+        WorkflowForm::Graph => {}
+    }
+    if names.is_empty() {
+        return Ok(None);
+    }
+    let rows = tx
+        .query(
+            "SELECT signal_name_id, name FROM horsies_signal_names \
+             WHERE workflow_id = $1 AND name = ANY($2::text[]) \
+             ORDER BY signal_name_id",
+            &[&workflow_id, &names],
+        )
+        .await?;
+    let found: HashSet<String> = rows.iter().map(|row| row.get::<_, String>(1)).collect();
+    if let Some(missing) = names.iter().find(|name| !found.contains(**name)) {
+        return Err(RegistrationError::InvalidDeclaration(format!(
+            "workflow `{}` version {} accepts signal `{missing}`, which its workflow does not \
+             declare",
+            wv.workflow_name, wv.version
+        )));
+    }
+    Ok(Some(rows.iter().map(|row| row.get::<_, i32>(0)).collect()))
 }
 
 async fn ensure_signal_name(
@@ -2784,13 +2864,15 @@ async fn register_worker_in_tx(
             .run_deadline
             .stored()
             .map_err(|cause| RegistrationError::InvalidDeclaration(cause.to_string()))?;
+        let signal_name_ids = version_signal_name_ids(tx, wv, workflow_id, workflow_form).await?;
 
         let existing = tx
             .query_opt(
                 "SELECT workflow_version_id, run_limit_id, wake_up_queue_id, \
                         wake_up_priority, execution_mode, run_limit_scope, hook_target_ids, \
                         run_deadline_kind, \
-                        (EXTRACT(EPOCH FROM run_deadline_length) * 1000000)::int8 \
+                        (EXTRACT(EPOCH FROM run_deadline_length) * 1000000)::int8, \
+                        signal_name_ids \
                  FROM horsies_workflow_versions \
                  WHERE workflow_id = $1 AND version = $2",
                 &[&workflow_id, &wv.version],
@@ -2807,6 +2889,7 @@ async fn register_worker_in_tx(
                 let stored_scope: Option<i16> = row.get(5);
                 let stored_hooks: Option<Vec<i32>> = row.get(6);
                 let stored_deadline: (i16, Option<i64>) = (row.get(7), row.get(8));
+                let stored_signal_ids: Option<Vec<i32>> = row.get(9);
 
                 if stored_queue_id != wake_up_queue_id {
                     return Err(RegistrationError::VersionDefinitionConflict {
@@ -2860,6 +2943,16 @@ async fn register_worker_in_tx(
                         ),
                     });
                 }
+                if stored_signal_ids != signal_name_ids {
+                    return Err(RegistrationError::VersionDefinitionConflict {
+                        workflow_name: wv.workflow_name.clone(),
+                        version: wv.version,
+                        field: "signal_name_ids",
+                        detail: format!(
+                            "stored {stored_signal_ids:?}, declared {signal_name_ids:?}"
+                        ),
+                    });
+                }
 
                 RegisteredVersionPass1 {
                     workflow_version_id,
@@ -2875,9 +2968,9 @@ async fn register_worker_in_tx(
                     "INSERT INTO horsies_workflow_versions ( \
                          workflow_version_id, workflow_id, run_deadline_length, run_limit_id, \
                          wake_up_queue_id, wake_up_priority, version, execution_mode, \
-                         run_limit_scope, run_deadline_kind, hook_target_ids \
+                         run_limit_scope, run_deadline_kind, hook_target_ids, signal_name_ids \
                      ) VALUES ($1, $2, $9::int8 * interval '1 microsecond', $3, $4, $5, $6, $7, \
-                               $8, $10, NULL)",
+                               $8, $10, NULL, $11)",
                     &[
                         &new_id,
                         &workflow_id,
@@ -2889,6 +2982,7 @@ async fn register_worker_in_tx(
                         &run_limit_scope,
                         &run_deadline_micros,
                         &run_deadline_kind,
+                        &signal_name_ids,
                     ],
                 )
                 .await?;

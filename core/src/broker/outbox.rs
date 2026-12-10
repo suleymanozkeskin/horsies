@@ -88,6 +88,7 @@ mod app_outbox;
 mod held_signal_answers;
 mod held_signal_calls;
 mod held_workflow_calls;
+mod held_workflow_reruns;
 
 pub(crate) use app_outbox::AppOutboxStatements;
 pub use app_outbox::{AppOutbox, OutboxNotice, APP_OUTBOX_NOTICE_CHANNEL};
@@ -107,6 +108,10 @@ pub(crate) use held_workflow_calls::{
     decode_held_workflow_payload, encode_workflow_applied_answer, outbox_start_batch_in_tx,
     outbox_start_in_tx, start_batch_in_caller_tx, start_in_caller_tx, HeldWorkflowCall,
     HeldWorkflowCommand, HeldWorkflowKind,
+};
+pub(crate) use held_workflow_reruns::{
+    decode_workflow_rerun_payload, encode_workflow_rerun_answer, outbox_workflow_rerun_in_tx,
+    workflow_rerun_in_caller_tx, WorkflowRerunCommand,
 };
 
 /// Table name installed on separate app databases for caller-transaction
@@ -493,6 +498,13 @@ pub enum AppliedCommandOutcome {
         workflow_run_id: Uuid,
         end_kind: Option<i16>,
         kept_until: Option<DateTime<Utc>>,
+    },
+    /// Workflow rerun of a caller's transaction (kind 8, or its inline form):
+    /// the new root run, with its source and the first run of its rerun chain.
+    WorkflowRerunApplied {
+        workflow_run_id: Uuid,
+        rerun_of_workflow_run_id: Uuid,
+        rerun_root_workflow_run_id: Uuid,
     },
     /// Held workflow start batch (kind 6) committed atomically; `items` is set
     /// when the batch fits the answer detail bound (`<= 58` items).
@@ -1603,6 +1615,10 @@ pub(crate) fn decode_command_answer(
             CallerCommandAnswerCode::Applied,
             held_workflow_calls::ANSWER_TAG_WORKFLOW_BATCH_APPLIED,
         ) => held_workflow_calls::read_workflow_batch_applied(&mut reader)?,
+        (
+            CallerCommandAnswerCode::Applied,
+            held_workflow_reruns::ANSWER_TAG_WORKFLOW_RERUN_STARTED,
+        ) => held_workflow_reruns::read_workflow_rerun_started(&mut reader)?,
         (CallerCommandAnswerCode::Applied, held_signal_answers::ANSWER_TAG_SIGNAL_SENT) => {
             held_signal_answers::read_signal_sent(&mut reader)?
         }
@@ -2622,12 +2638,24 @@ pub(crate) async fn call_answer_horsies(
         });
     }
 
-    match call.storage {
-        DeferredCallStorage::SameDbInline => {
-            call_answer_horsies_inline(horsies_pool, log, call).await
+    match (call.storage, call.kind) {
+        (DeferredCallStorage::SameDbInline, CallerCommandKind::WorkflowRerun) => {
+            held_workflow_reruns::call_answer_inline_workflow_rerun(horsies_pool, log, call).await
         }
-        DeferredCallStorage::SameDbHeld => call_answer_horsies_held(horsies_pool, log, call).await,
-        DeferredCallStorage::SeparateAppOutbox => Err(OutboxError::CallStorageMismatch {
+        (
+            DeferredCallStorage::SameDbInline,
+            CallerCommandKind::WorkflowStart
+            | CallerCommandKind::Signal
+            | CallerCommandKind::TaskSend
+            | CallerCommandKind::TaskRerun
+            | CallerCommandKind::SignalOrStart
+            | CallerCommandKind::WorkflowStartBatch
+            | CallerCommandKind::TaskSendBatch,
+        ) => call_answer_horsies_inline(horsies_pool, log, call).await,
+        (DeferredCallStorage::SameDbHeld, _) => {
+            call_answer_horsies_held(horsies_pool, log, call).await
+        }
+        (DeferredCallStorage::SeparateAppOutbox, _) => Err(OutboxError::CallStorageMismatch {
             expected: DeferredCallStorage::SameDbHeld,
             actual: DeferredCallStorage::SeparateAppOutbox,
         }),

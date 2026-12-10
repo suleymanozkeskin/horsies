@@ -16,8 +16,10 @@
 //! - Applies task sends (`kind = 3`), task reruns (`kind = 4`) and task send
 //!   batches (`kind = 7`) using [`SendMode::Repeat`], held workflow starts
 //!   (`kind = 1`) and start batches (`kind = 6`) in the root start's repeat
-//!   mode, and held signals (`kind = 2`) and signal-or-start calls
-//!   (`kind = 5`, its start in repeat mode), so commands that sat queued past
+//!   mode, held workflow reruns (`kind = 8`, a root start with the rerun
+//!   lineage in repeat mode), and held signals (`kind = 2`) and
+//!   signal-or-start calls (`kind = 5`, its start in repeat mode), so commands
+//!   that sat queued past
 //!   `MAX_CLIENT_CLOCK_SKEW_SECS` still apply cleanly. Every kind comes from
 //!   either source: a held row on the horsies database or an outbox row of a
 //!   separate app database.
@@ -103,7 +105,7 @@ static LOCK_FIRST_QUEUED_CALLER_COMMAND: TypedStatement = TypedStatement::new(
     "SELECT command_id, queued_at, kind, payload, horsies_now() AS read_at \
      FROM horsies_caller_commands \
      WHERE applied_at IS NULL \
-       AND kind IN (1, 2, 3, 4, 5, 6, 7) \
+       AND kind IN (1, 2, 3, 4, 5, 6, 7, 8) \
      ORDER BY queued_at ASC, command_id ASC \
      LIMIT 1 \
      FOR UPDATE SKIP LOCKED",
@@ -118,7 +120,7 @@ static LOCK_NEXT_QUEUED_CALLER_COMMAND: TypedStatement = TypedStatement::new(
     "SELECT command_id, queued_at, kind, payload \
      FROM horsies_caller_commands \
      WHERE applied_at IS NULL \
-       AND kind IN (1, 2, 3, 4, 5, 6, 7) \
+       AND kind IN (1, 2, 3, 4, 5, 6, 7, 8) \
        AND (queued_at, command_id) > ($1, $2) \
        AND queued_at <= $3 \
      ORDER BY queued_at ASC, command_id ASC \
@@ -352,6 +354,7 @@ pub(crate) async fn delete_app_outbox_row(
 /// The apply path of a caller command kind.
 enum ApplyPath {
     HeldWorkflow(HeldWorkflowKind),
+    HeldWorkflowRerun,
     HeldSignal(HeldSignalKind),
     /// Task sends, reruns and send batches.
     TaskCommand,
@@ -365,10 +368,10 @@ const fn apply_path_of(kind: CallerCommandKind) -> ApplyPath {
         }
         CallerCommandKind::Signal => ApplyPath::HeldSignal(HeldSignalKind::Signal),
         CallerCommandKind::SignalOrStart => ApplyPath::HeldSignal(HeldSignalKind::SignalOrStart),
+        CallerCommandKind::WorkflowRerun => ApplyPath::HeldWorkflowRerun,
         CallerCommandKind::TaskSend
         | CallerCommandKind::TaskRerun
-        | CallerCommandKind::TaskSendBatch
-        | CallerCommandKind::WorkflowRerun => ApplyPath::TaskCommand,
+        | CallerCommandKind::TaskSendBatch => ApplyPath::TaskCommand,
     }
 }
 
@@ -417,6 +420,10 @@ async fn apply_command_inside_locked_tx(
                 deadline,
             )
             .await;
+        }
+        ApplyPath::HeldWorkflowRerun => {
+            return workflow_apply::apply_held_workflow_rerun(tx, log, payload_bytes, deadline)
+                .await;
         }
         ApplyPath::TaskCommand => {}
     }

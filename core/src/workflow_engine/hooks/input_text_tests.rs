@@ -104,6 +104,7 @@ fn run_end_with(
         workflow_name: "wf.orders".to_owned(),
         workflow_version: 2,
         stored_input: input,
+        input_context: CodecContext::new(CodecRole::Input, root),
         end,
         end_cause,
         stored_result_or_error: stored,

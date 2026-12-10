@@ -39,6 +39,7 @@ use crate::broker::core_rows::{
     checkout_batch, column, execute_in, one_row, query_in, query_on, roll_back, RowDecodeError,
     StatementLog,
 };
+use crate::broker::enqueue_task::ScheduleFireLineage;
 use crate::broker::error::BrokerError;
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
@@ -266,7 +267,7 @@ static INSERT_WORKFLOW_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
          SELECT \
              u.id, u.id, NULL, u.request_digest, u.key_digest, \
              u.limit_key_digest, u.rerun_of_workflow_run_id, u.rerun_root_workflow_run_id, \
-             u.started_by_workflow_run_id, NULL, NULL, u.trace_id, \
+             u.started_by_workflow_run_id, u.fire_command_id, NULL, u.trace_id, \
              u.started_at, u.due_at, NULL, NULL, u.deadline, NULL, \
              NULL, NULL, NULL, NULL, \
              NULL, NULL, u.workflow_version_id, NULL, \
@@ -274,25 +275,27 @@ static INSERT_WORKFLOW_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
              CASE WHEN u.form = 2 THEN 1 ELSE NULL END, \
              CASE WHEN u.form = 2 THEN 0 ELSE NULL END, \
              NULL, NULL, u.run_limit_id, \
-             u.started_by_step_seq, NULL, NULL, NULL, 1::smallint, \
+             u.started_by_step_seq, NULL, u.schedule_name_id, u.skipped_before, 1::smallint, \
              NULL, NULL, NULL, u.form, 0::smallint, 1::smallint, \
              0::smallint, 0::smallint, 1::smallint, \
              CASE WHEN u.form = 1 THEN 2::smallint ELSE NULL END, \
-             u.origin, NULL, NULL, NULL, u.retention_class_id, u.input, \
+             u.origin, NULL, u.fired_by, NULL, u.retention_class_id, u.input, \
              NULL, u.key_text, NULL, u.trace_carrier \
          FROM unnest( \
              $1::uuid[], $2::uuid[], $3::uuid[], $4::uuid[], $5::uuid[], \
              $6::timestamptz[], $7::timestamptz[], $8::timestamptz[], \
              $9::integer[], $10::integer[], $11::smallint[], $12::smallint[], \
              $13::bytea[], $14::bytea[], $15::text[], \
-             $16::smallint[], $17::uuid[], $18::integer[], $19::uuid[], $20::uuid[] \
+             $16::smallint[], $17::uuid[], $18::integer[], $19::uuid[], $20::uuid[], \
+             $21::integer[], $22::smallint[], $23::uuid[], $24::integer[] \
          ) AS u( \
              id, request_digest, key_digest, limit_key_digest, trace_id, \
              started_at, due_at, deadline, \
              workflow_version_id, run_limit_id, form, retention_class_id, \
              input, key_text, trace_carrier, \
              origin, started_by_workflow_run_id, started_by_step_seq, \
-             rerun_of_workflow_run_id, rerun_root_workflow_run_id \
+             rerun_of_workflow_run_id, rerun_root_workflow_run_id, \
+             schedule_name_id, fired_by, fire_command_id, skipped_before \
          ) \
          ORDER BY u.id \
          RETURNING id, origin, form, workflow_version_id, started_at, rerun_of_workflow_run_id \
@@ -339,6 +342,10 @@ static INSERT_WORKFLOW_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
         ParameterType::Int4Array,
         ParameterType::UuidArray,
         ParameterType::UuidArray,
+        ParameterType::Int4Array,
+        ParameterType::Int2Array,
+        ParameterType::UuidArray,
+        ParameterType::Int4Array,
     ],
 );
 
@@ -404,12 +411,16 @@ pub enum StartMode {
     Repeat,
 }
 
-/// Who started a root workflow run: a caller (origin 1), a durable function
-/// run by a recorded start or signal-or-start (origin 5), or a rerun of an
-/// ended root run that did not complete (origin 4).
+/// Who started a root workflow run: a caller (origin 1), a schedule fire
+/// (origin 2), a durable function run by a recorded start or
+/// signal-or-start (origin 5), or a rerun of an ended root run that did not
+/// complete (origin 4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartLineage {
     Caller,
+    /// The fire of a schedule: its schedule, who fired it and the fire times
+    /// that the schedule skipped before it.
+    ScheduleFire(ScheduleFireLineage),
     StartedByDurableRun {
         started_by_workflow_run_id: Uuid,
         started_by_step_seq: i32,
@@ -427,6 +438,7 @@ impl StartLineage {
     const fn columns(self) -> (i16, Option<Uuid>, Option<i32>) {
         match self {
             Self::Caller => (1, None, None),
+            Self::ScheduleFire(_) => (2, None, None),
             Self::StartedByDurableRun {
                 started_by_workflow_run_id,
                 started_by_step_seq,
@@ -449,9 +461,41 @@ impl StartLineage {
                 Some(rerun_of_workflow_run_id),
                 Some(rerun_root_workflow_run_id),
             ),
-            Self::Caller | Self::StartedByDurableRun { .. } => (None, None),
+            Self::Caller | Self::ScheduleFire(_) | Self::StartedByDurableRun { .. } => (None, None),
         }
     }
+
+    /// The run's fire facts: its schedule, who fired it, the fire_slot
+    /// command of a manual fire, and the fire times skipped before it.
+    const fn fire_columns(self) -> (Option<i32>, Option<i16>, Option<Uuid>, Option<i32>) {
+        match self {
+            Self::ScheduleFire(fire) => (
+                Some(fire.schedule_name_id),
+                Some(fire.fired_by),
+                fire.fire_command_id,
+                Some(fire.skipped_before),
+            ),
+            Self::Caller | Self::StartedByDurableRun { .. } | Self::RerunOf { .. } => {
+                (None, None, None, None)
+            }
+        }
+    }
+}
+
+/// Where a root start runs: in an engine transaction, or inline in a
+/// caller's open transaction on the horsies database.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StartTxPolicy {
+    /// An app start, a relay apply, a fire or a recorded start: takes the
+    /// root start id lock and the limit key lock of an immediate limited
+    /// run, writes the route priority pair and the key row.
+    EngineTransaction,
+    /// The unkeyed rerun of a workflow run in a caller's transaction: no
+    /// root start id lock (its id is fresh and has no resend), no limit key
+    /// lock (a limited run arrives when due, in state 7), no route priority
+    /// write (the client writes the pair before the caller's statements), no
+    /// key (a keyed call is held).
+    InlineCallerTransaction,
 }
 
 /// Run-limit admission outcome for a newly inserted workflow run.
@@ -889,8 +933,8 @@ pub(crate) async fn apply_start_items_on_tx(
     apply_start_items_with_lineage_on_tx(tx, log, items, StartLineage::Caller, mode, deadline).await
 }
 
-/// Applies root starts inside an open transaction; `lineage` names who
-/// started them. The caller owns the commit.
+/// Applies root starts inside an open engine transaction; `lineage` names
+/// who started them. The caller owns the commit.
 pub(crate) async fn apply_start_items_with_lineage_on_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -899,6 +943,63 @@ pub(crate) async fn apply_start_items_with_lineage_on_tx(
     mode: StartMode,
     deadline: WorkDeadline,
 ) -> Result<AppliedStartBatch, StartWorkflowError> {
+    apply_start_items_under_policy(
+        tx,
+        log,
+        items,
+        lineage,
+        mode,
+        StartTxPolicy::EngineTransaction,
+        deadline,
+    )
+    .await
+}
+
+/// Applies unkeyed root starts inline in a caller's open transaction on the
+/// horsies database (`StartTxPolicy::InlineCallerTransaction`), with the
+/// clock skew check of a fresh id. The caller owns the commit; the route
+/// priority pairs of the items exist before.
+///
+/// Panics on a keyed item: a keyed call is held, never inline.
+pub(crate) async fn apply_start_items_inline_on_tx(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    items: &[PreparedWorkflowStart],
+    lineage: StartLineage,
+    deadline: WorkDeadline,
+) -> Result<AppliedStartBatch, StartWorkflowError> {
+    if let Some(keyed) = items.iter().find(|item| item.once.is_some()) {
+        panic!(
+            "the keyed start of workflow run {} reached the inline form of a caller's \
+             transaction; a keyed call is held",
+            keyed.workflow_run_id
+        );
+    }
+    apply_start_items_under_policy(
+        tx,
+        log,
+        items,
+        lineage,
+        StartMode::Fresh,
+        StartTxPolicy::InlineCallerTransaction,
+        deadline,
+    )
+    .await
+}
+
+async fn apply_start_items_under_policy(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    items: &[PreparedWorkflowStart],
+    lineage: StartLineage,
+    mode: StartMode,
+    policy: StartTxPolicy,
+    deadline: WorkDeadline,
+) -> Result<AppliedStartBatch, StartWorkflowError> {
+    let engine_transaction = match policy {
+        StartTxPolicy::EngineTransaction => true,
+        StartTxPolicy::InlineCallerTransaction => false,
+    };
     // Re-verify intra-batch key uniqueness.
     {
         let mut seen: HashMap<Uuid, usize> = HashMap::new();
@@ -1276,7 +1377,8 @@ pub(crate) async fn apply_start_items_with_lineage_on_tx(
     }
 
     // 4a. Advisory lock 1: LOCK_NS_ROOT_START_ID (1213354826) in ascending hash order.
-    {
+    //     The inline form takes none: its id is fresh and has no resend.
+    if engine_transaction {
         let root_ids: Vec<Uuid> = items.iter().map(|i| i.workflow_run_id).collect();
         let ns = LOCK_NS_ROOT_START_ID;
         let _ = query_in(
@@ -1326,7 +1428,8 @@ pub(crate) async fn apply_start_items_with_lineage_on_tx(
 
     // 4c. Advisory lock 3: LOCK_NS_LIMIT_KEY (1213354828) in ascending lock-key
     //     order for non-delayed limited items BEFORE any in-flight row lock/write.
-    {
+    //     The inline form takes none: its limited runs arrive when due.
+    if engine_transaction {
         let mut direct_limit_ids: Vec<i32> = Vec::new();
         let mut direct_limit_keys: Vec<Uuid> = Vec::new();
         for r in &resolved {
@@ -1356,8 +1459,9 @@ pub(crate) async fn apply_start_items_with_lineage_on_tx(
     }
 
     // 5. Upsert horsies_route_priorities ascending (route_id, priority) BEFORE
-    //    locking any horsies_idempotency_keys row.
-    {
+    //    locking any horsies_idempotency_keys row. The inline form's client
+    //    wrote its pairs before the caller's statements.
+    if engine_transaction {
         let route_priority_pairs: BTreeSet<(i32, i16)> =
             resolved.iter().map(|r| (r.route_id, r.priority)).collect();
         let rp_routes: Vec<i32> = route_priority_pairs.iter().map(|(r, _)| *r).collect();
@@ -1545,7 +1649,7 @@ pub(crate) async fn apply_start_items_with_lineage_on_tx(
     // 8. Drain due state-7 entries for each touched non-delayed limit key, then
     //    arrive every non-replayed item in batch order.
     let mut state7_drained: usize = 0;
-    {
+    if engine_transaction {
         let mut touched_direct_keys: BTreeSet<(i32, Uuid)> = BTreeSet::new();
         for r in &resolved {
             if !replayed_outcomes.contains_key(&r.index) && !r.is_delayed {
@@ -1584,7 +1688,9 @@ pub(crate) async fn apply_start_items_with_lineage_on_tx(
                     disposition: StartLimitDisposition::Unlimited,
                 });
             }
-            (Some(run_limit_id), Some(_limit_key_digest)) if r.is_delayed => {
+            (Some(run_limit_id), Some(_limit_key_digest))
+                if r.is_delayed || !engine_transaction =>
+            {
                 to_insert.push(PreparedInsertRow {
                     item_index: r.index,
                     entry_due_at: r.due_at,
@@ -1780,6 +1886,11 @@ pub(crate) async fn apply_start_items_with_lineage_on_tx(
     let (rerun_of, rerun_root) = lineage.rerun_columns();
     let wr_rerun_ofs = vec![rerun_of; wr_ids.len()];
     let wr_rerun_roots = vec![rerun_root; wr_ids.len()];
+    let (schedule_name_id, fired_by, fire_command_id, skipped_before) = lineage.fire_columns();
+    let wr_schedule_name_ids = vec![schedule_name_id; wr_ids.len()];
+    let wr_fired_bys = vec![fired_by; wr_ids.len()];
+    let wr_fire_command_ids = vec![fire_command_id; wr_ids.len()];
+    let wr_skipped_befores = vec![skipped_before; wr_ids.len()];
     let insert_runs_res = execute_in(
         tx,
         log,
@@ -1805,6 +1916,10 @@ pub(crate) async fn apply_start_items_with_lineage_on_tx(
             .value(&wr_started_by_steps)
             .value(&wr_rerun_ofs)
             .value(&wr_rerun_roots)
+            .value(&wr_schedule_name_ids)
+            .value(&wr_fired_bys)
+            .value(&wr_fire_command_ids)
+            .value(&wr_skipped_befores)
             .finish(),
         deadline,
     )

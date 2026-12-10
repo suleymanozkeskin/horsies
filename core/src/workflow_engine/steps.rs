@@ -55,9 +55,7 @@ use crate::core::history::identity::fingerprint::workflow_request_digest;
 use crate::core::history::identity::keys::{
     creating_run_limit_key_digest, input_field_limit_key_digest, whole_limit_key_digest,
 };
-use crate::core::value_codec::{
-    decode_stored_bytes, CodecContext, CodecRole, ValueCodec, CODEC_HEADER_PLAIN,
-};
+use crate::core::value_codec::{decode_stored_bytes, CodecContext, ValueCodec, CODEC_HEADER_PLAIN};
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, PooledConnection, Transaction, TypedStatement,
     WorkDeadline,
@@ -91,6 +89,7 @@ use crate::workflow_engine::quarantine::{
     self, quarantine_run_in, CodePlace, DetailProblem, DetailText, QuarantineDetail,
     QuarantineRequest, QuarantineWrite, StepCallKind, UnreadableRecord, WakeUpFence,
 };
+use crate::workflow_engine::stored_input::{StoredInputForm, StoredInputOwner};
 use crate::workflow_engine::wake_up::{
     rearm_wake_up, suspend_wake_up, yield_wake_up, BegunWakeUp, RearmWakeUpRequest,
     SuspendWakeUpRequest, WakeUpReleaseOutcome, YieldWakeUpRequest,
@@ -804,6 +803,8 @@ struct WorkflowRunLeafRow {
     limit_key_digest: Option<Uuid>,
     input: Vec<u8>,
     result_or_error: Option<Vec<u8>>,
+    /// The name of the schedule that fired the run (origin 2).
+    schedule_name: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -4820,6 +4821,7 @@ fn decode_run_row(row: &crate::db::Row) -> Result<WorkflowRunLeafRow, BrokerErro
         result_or_error: row
             .try_get("result_or_error")
             .map_err(col("result_or_error"))?,
+        schedule_name: row.try_get("schedule_name").map_err(col("schedule_name"))?,
     })
 }
 
@@ -4831,8 +4833,10 @@ fn build_run_select_sql(leaf: &str, for_update: bool) -> String {
              pending_version_id, shape_id, open_steps, failed_steps, next_ended_rank, \
              state, form, depth, build_stage, origin, wake_up_state, wake_up_generation, \
              wake_up_worker_id, wake_up_placement, intended_end, ending_task_policy, \
-             run_limit_id, limit_key_digest, input, result_or_error \
-         FROM {leaf} \
+             run_limit_id, limit_key_digest, input, result_or_error, \
+             (SELECT sn.name FROM horsies_schedule_names sn \
+              WHERE sn.schedule_name_id = r.schedule_name_id) AS schedule_name \
+         FROM {leaf} r \
          WHERE id = $1 AND retention_class_id = $2{lock_suffix}"
     )
 }
@@ -4978,34 +4982,37 @@ async fn build_input_on(
             run.id, run.origin
         );
     };
-    match origin {
-        WorkflowOrigin::EndHook => {
+    let owner = StoredInputOwner {
+        workflow_run_id: run.id,
+        root_workflow_run_id: run.root_workflow_run_id,
+        origin,
+        segment: None,
+        schedule_name: run.schedule_name.as_deref(),
+    };
+    match owner.input_form() {
+        StoredInputForm::SubjectReference => {
             let mut tx = conn.begin(IsolationLevel::RepeatableRead, deadline).await?;
             let text =
                 resolve_end_hook_input_text_in(&mut tx, log, &run.input, codec, deadline).await;
             roll_back(tx, deadline).await?;
             Ok(text?.map_err(|cause| cause.to_string()))
         }
-        WorkflowOrigin::CallerStart
-        | WorkflowOrigin::ScheduleFire
-        | WorkflowOrigin::ChildStart
-        | WorkflowOrigin::Rerun
-        | WorkflowOrigin::DurableStart => Ok(decode_build_input(codec, run)),
+        StoredInputForm::Value(context) => Ok(decode_build_input(codec, &run.input, &context)),
     }
 }
 
 fn decode_build_input(
     codec: Option<&dyn ValueCodec>,
-    run: &WorkflowRunLeafRow,
+    input: &[u8],
+    context: &CodecContext,
 ) -> Result<Vec<u8>, String> {
-    if run.input.is_empty() {
+    if input.is_empty() {
         return Err("stored workflow input is empty".to_owned());
     }
-    if run.input[0] == CODEC_HEADER_PLAIN {
-        return Ok(run.input[1..].to_vec());
+    if input[0] == CODEC_HEADER_PLAIN {
+        return Ok(input[1..].to_vec());
     }
-    let ctx = CodecContext::new(CodecRole::Input, run.root_workflow_run_id);
-    decode_stored_bytes(codec, &run.input, &ctx)
+    decode_stored_bytes(codec, input, context)
         .map_err(|err| format!("failed to decode workflow input: {err}"))
 }
 

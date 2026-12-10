@@ -1,6 +1,9 @@
-//! The relay's apply of a held workflow start (caller command kind 1) and a
-//! held start batch (kind 6), inside the relay's engine transaction that holds
-//! the caller command row.
+//! The relay's apply of a held workflow start (caller command kind 1), a
+//! held start batch (kind 6) and a held workflow rerun (kind 8: a root start
+//! with the rerun lineage), inside the relay's engine transaction that holds
+//! the caller command row. A rerun's source was read before the caller's
+//! statements and had ended; an ended run never changes, so the apply does
+//! not read it again.
 //!
 //! The starts run the root start path in [`StartMode::Repeat`] (a held command
 //! can sit queued past the clock skew bound; admission by range stays), under
@@ -25,12 +28,14 @@ use super::{
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
 use crate::broker::outbox::{
-    decode_held_workflow_payload, encode_refused_answer, encode_workflow_applied_answer,
-    CallRefusedAtApply, HeldWorkflowKind,
+    decode_held_workflow_payload, decode_workflow_rerun_payload, encode_refused_answer,
+    encode_workflow_applied_answer, encode_workflow_rerun_answer, CallRefusedAtApply,
+    HeldWorkflowKind,
 };
 use crate::db::{Transaction, WorkDeadline};
 use crate::workflow_engine::start_statement::{
-    apply_start_items_on_tx, StartMode, StartWorkflowError,
+    apply_start_items_on_tx, apply_start_items_with_lineage_on_tx, StartLineage, StartMode,
+    StartWorkflowError,
 };
 
 /// How the relay treats a start that did not apply.
@@ -66,6 +71,61 @@ pub(super) async fn apply_held_workflow_command(
             release_savepoint(tx, log, deadline).await?;
             let (answer_code, answer_detail) =
                 encode_workflow_applied_answer(kind, &applied.answer)?;
+            Ok(InnerTxApplyResult::Applied {
+                answer_code,
+                answer_detail,
+                poke_notices: !applied.notice_routes.is_empty() || applied.state7_drained > 0,
+            })
+        }
+        Err(error) => match classify_start_failure(error) {
+            StartApplyFailure::Refused(refusal) => {
+                log.log_script(&ROLLBACK_SAVEPOINT_RELAY_APPLY);
+                tx.rollback_to_savepoint(&ROLLBACK_SAVEPOINT_RELAY_APPLY, deadline)
+                    .await
+                    .map_err(BrokerError::from)?;
+                release_savepoint(tx, log, deadline).await?;
+                refused(&refusal)
+            }
+            StartApplyFailure::RangeNotYetCovered => Ok(InnerTxApplyResult::Transient),
+            StartApplyFailure::Database(error) => Err(RelayError::Broker(error)),
+        },
+    }
+}
+
+/// Applies one held workflow rerun (kind 8) with its payload: the root start
+/// of the new run with the rerun lineage, in the start's repeat mode, under
+/// the savepoint of every apply.
+pub(super) async fn apply_held_workflow_rerun(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    payload: &[u8],
+    deadline: WorkDeadline,
+) -> Result<InnerTxApplyResult, RelayError> {
+    let Ok(command) = decode_workflow_rerun_payload(payload) else {
+        return refused(&CallRefusedAtApply::PayloadMalformed);
+    };
+    let lineage = StartLineage::RerunOf {
+        rerun_of_workflow_run_id: command.source.workflow_run_id,
+        rerun_root_workflow_run_id: command.rerun_root_workflow_run_id,
+    };
+    log.log_script(&SAVEPOINT_RELAY_APPLY);
+    tx.run_script(&SAVEPOINT_RELAY_APPLY, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+    let items = std::slice::from_ref(&command.start);
+    let applied =
+        apply_start_items_with_lineage_on_tx(tx, log, items, lineage, StartMode::Repeat, deadline)
+            .await;
+    match applied {
+        Ok(applied) => {
+            release_savepoint(tx, log, deadline).await?;
+            let Some(outcome) = applied.answer.items.first() else {
+                panic!(
+                    "the relay's apply of workflow rerun {} returned no item outcome",
+                    command.start.workflow_run_id
+                );
+            };
+            let (answer_code, answer_detail) = encode_workflow_rerun_answer(&command, outcome);
             Ok(InnerTxApplyResult::Applied {
                 answer_code,
                 answer_detail,

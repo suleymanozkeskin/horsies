@@ -19,6 +19,7 @@ pub mod start;
 pub(crate) mod start_fingerprint;
 pub(crate) mod start_statement;
 pub mod steps;
+pub(crate) mod stored_input;
 pub mod wake_up;
 
 pub use error::WorkflowError;

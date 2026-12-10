@@ -211,6 +211,7 @@ impl DurableFixture {
                         step_definitions: parent_steps(),
                         observed_definitions: vec![],
                         sent_definitions: vec![],
+                        signals: vec![],
                     },
                     WorkflowVersionDeclaration {
                         workflow_name: "dur.parent".to_owned(),
@@ -224,6 +225,7 @@ impl DurableFixture {
                         step_definitions: parent_steps(),
                         observed_definitions: vec![],
                         sent_definitions: vec![],
+                        signals: vec![],
                     },
                     WorkflowVersionDeclaration {
                         workflow_name: "dur.child".to_owned(),
@@ -237,6 +239,7 @@ impl DurableFixture {
                         step_definitions: task_steps(),
                         observed_definitions: vec![],
                         sent_definitions: vec![],
+                        signals: vec![],
                     },
                     WorkflowVersionDeclaration {
                         workflow_name: "dur.child_limited".to_owned(),
@@ -253,6 +256,7 @@ impl DurableFixture {
                         step_definitions: task_steps(),
                         observed_definitions: vec![],
                         sent_definitions: vec![],
+                        signals: vec![],
                     },
                 ],
                 code_schedules: vec![],

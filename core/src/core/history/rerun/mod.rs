@@ -27,6 +27,9 @@ pub use steps::{
     prepare_task_rerun_from_source, validate_operator_reason, PrepareTaskRerunOutcome,
     PreparedTaskRerun, RerunSourceSnapshot, TaskRerunError, TaskRerunRefusal, TaskRerunRequest,
 };
+pub(crate) use workflow::{
+    outbox_rerun_workflow_in_tx, rerun_workflow_in_caller_tx, CallerWorkflowRerunOutcome,
+};
 pub use workflow::{
     rerun_workflow_run, validate_rerun, RerunKey, WorkflowRerunAnswer, WorkflowRerunError,
     WorkflowRerunRefusal, WorkflowRerunRequest, OPERATOR_COMMAND_WORKFLOW_RERUN,

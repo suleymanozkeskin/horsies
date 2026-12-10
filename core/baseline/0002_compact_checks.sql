@@ -39,7 +39,7 @@ ALTER TABLE horsies_workflows
     ADD CONSTRAINT horsies_workflows_form_known CHECK (form = ANY ('{1,2}'::smallint[]));
 COMMENT ON CONSTRAINT horsies_workflows_form_known ON horsies_workflows IS 'readable form: form IN (1, 2)';
 
--- horsies_workflow_versions: 3 of 6 CHECKs in form A
+-- horsies_workflow_versions: 3 of 7 CHECKs in form A
 ALTER TABLE horsies_workflow_versions
     DROP CONSTRAINT horsies_workflow_versions_mode_known,
     DROP CONSTRAINT horsies_workflow_versions_run_limit_shape,

@@ -1139,6 +1139,7 @@ async fn begin_attempt_batch_group_b_workflow_states() {
                 step_definitions: vec![WaitTarget::Task("wf_step_task".to_owned())],
                 observed_definitions: Vec::new(),
                 sent_definitions: Vec::new(),
+                signals: vec![],
             }],
             code_schedules: Vec::new(),
             cluster_settings: ClusterSettingsDeclaration {

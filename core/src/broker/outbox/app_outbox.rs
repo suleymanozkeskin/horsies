@@ -231,7 +231,7 @@ fn statements_of(schema: &OutboxSchema, notice: OutboxNotice) -> AppOutboxStatem
 }
 
 /// The first page read of a relay pass on `table`: the oldest rows of caller
-/// command kinds 1 to 7 (`$1`: the page size), and the database time of the
+/// command kinds 1 to 8 (`$1`: the page size), and the database time of the
 /// read (`read_at`). Pure.
 fn fetch_first_page_statement(table: &str) -> TypedStatement {
     TypedStatement::with_text(
@@ -239,7 +239,7 @@ fn fetch_first_page_statement(table: &str) -> TypedStatement {
         format!(
             "SELECT command_id, queued_at, kind, payload, now() AS read_at \
              FROM {table} \
-             WHERE kind IN (1, 2, 3, 4, 5, 6, 7) \
+             WHERE kind IN (1, 2, 3, 4, 5, 6, 7, 8) \
              ORDER BY queued_at ASC, command_id ASC \
              LIMIT $1"
         ),
@@ -256,7 +256,7 @@ fn fetch_page_after_statement(table: &str) -> TypedStatement {
         format!(
             "SELECT command_id, queued_at, kind, payload \
              FROM {table} \
-             WHERE kind IN (1, 2, 3, 4, 5, 6, 7) \
+             WHERE kind IN (1, 2, 3, 4, 5, 6, 7, 8) \
                AND (queued_at, command_id) > ($2, $3) \
                AND queued_at <= $4 \
              ORDER BY queued_at ASC, command_id ASC \

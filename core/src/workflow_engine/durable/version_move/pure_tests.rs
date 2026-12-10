@@ -283,3 +283,25 @@ fn a_body_end_decides_the_move_only_at_the_end_of_the_recorded_steps() {
         ReplayEnd::Undecided
     );
 }
+
+#[test]
+fn a_move_that_would_drop_a_buffered_signal_is_refused_with_its_name_and_one_that_drops_none_is_recorded(
+) {
+    assert_eq!(
+        refuse_dropped_signal(2, 11, BufferedSignals::AllAccepted),
+        MoveDecision::Apply(MoveTransition::Record { to_version_id: 11 })
+    );
+    assert_eq!(
+        refuse_dropped_signal(
+            2,
+            11,
+            BufferedSignals::NotAccepted {
+                signal: "reject".to_owned()
+            }
+        ),
+        MoveDecision::Refuse(CommandRefusal::VersionMoveDropsBufferedSignal {
+            version: 2,
+            signal: "reject".to_owned(),
+        })
+    );
+}

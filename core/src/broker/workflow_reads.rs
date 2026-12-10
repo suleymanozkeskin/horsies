@@ -51,6 +51,9 @@ use crate::db::{
 };
 use crate::workflow_engine::args_merge::{decode_step_error_envelope, is_step_error_envelope};
 use crate::workflow_engine::graph_runtime::{load_graph_shape_in, DecodedGraphShape};
+use crate::workflow_engine::hooks::input_text::EndHookInputTextError;
+use crate::workflow_engine::hooks::resolve::resolve_end_hook_input_text_in;
+use crate::workflow_engine::stored_input::{StoredInputForm, StoredInputOwner};
 
 const WORKFLOW_LIST_CURSOR_VERSION: u8 = 1;
 const WORKFLOW_LIST_CURSOR_LIST_TAG: u8 = 4;
@@ -743,8 +746,10 @@ pub(crate) fn build_workflow_run_by_id_sql(leaf_name: &str) -> String {
 /// Names both PK columns `(id, retention_class_id)` for generic-plan safety.
 pub(crate) fn build_workflow_run_input_by_id_sql(leaf_name: &str) -> String {
     format!(
-        "SELECT w.id, w.root_workflow_run_id, w.retention_class_id, w.input \
+        "SELECT w.id, w.root_workflow_run_id, w.retention_class_id, w.input, w.origin, \
+                w.segment, sn.name AS schedule_name \
          FROM {leaf_name} w \
+         LEFT JOIN horsies_schedule_names sn ON sn.schedule_name_id = w.schedule_name_id \
          WHERE w.id = $1 AND w.retention_class_id = $2"
     )
 }
@@ -1110,9 +1115,8 @@ pub async fn read_workflow_run_input(
         }
     }
 
-    roll_back(tx, deadline).await?;
-
     let Some(row) = matched else {
+        roll_back(tx, deadline).await?;
         let reason = classify_workflow_absence(
             &mut conn,
             log,
@@ -1129,9 +1133,8 @@ pub async fn read_workflow_run_input(
         row_col(&row, "workflow_reads_input_by_id", "root_workflow_run_id")?;
     let retention_class_id: i16 =
         row_col(&row, "workflow_reads_input_by_id", "retention_class_id")?;
-    let raw_input: Vec<u8> = row_col(&row, "workflow_reads_input_by_id", "input")?;
-    let ctx = CodecContext::new(CodecRole::Input, root_workflow_run_id);
-    let input = decode_value_with_erasure(codec, &raw_input, &ctx)?;
+    let input = run_input_in(&mut tx, log, &row, codec, deadline).await?;
+    roll_back(tx, deadline).await?;
 
     Ok(WorkflowReadOutcome::Found(WorkflowRunInputRead {
         workflow_run_id,
@@ -1139,6 +1142,49 @@ pub async fn read_workflow_run_input(
         retention_class_id,
         input,
     }))
+}
+
+/// The input of the run of `row` (`build_workflow_run_input_by_id_sql`): its
+/// stored value decoded under its context (a scheduled run's first segment:
+/// its schedule's synthetic root), or for a hook run the end hook input text
+/// that its reference resolves to in the read's snapshot. A destroyed key is
+/// `Erased`.
+async fn run_input_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    row: &Row,
+    codec: Option<&dyn ValueCodec>,
+    deadline: WorkDeadline,
+) -> Result<DecodedValue, WorkflowReadError> {
+    const STATEMENT: &str = "workflow_reads_input_by_id";
+    let workflow_run_id: Uuid = row_col(row, STATEMENT, "id")?;
+    let origin_code: i16 = row_col(row, STATEMENT, "origin")?;
+    let Some(origin) = WorkflowOrigin::from_db_code(origin_code) else {
+        panic!("workflow run {workflow_run_id} has origin {origin_code}, outside its CHECK");
+    };
+    let schedule_name: Option<String> = row_col(row, STATEMENT, "schedule_name")?;
+    let owner = StoredInputOwner {
+        workflow_run_id,
+        root_workflow_run_id: row_col(row, STATEMENT, "root_workflow_run_id")?,
+        origin,
+        segment: row_col(row, STATEMENT, "segment")?,
+        schedule_name: schedule_name.as_deref(),
+    };
+    let stored: Vec<u8> = row_col(row, STATEMENT, "input")?;
+    match owner.input_form() {
+        StoredInputForm::Value(context) => decode_value_with_erasure(codec, &stored, &context),
+        StoredInputForm::SubjectReference => {
+            match resolve_end_hook_input_text_in(tx, log, &stored, codec, deadline).await? {
+                Ok(text) => Ok(DecodedValue::Decoded(text)),
+                Err(EndHookInputTextError::ValueErased { erased, .. }) => {
+                    Ok(DecodedValue::Erased(erased))
+                }
+                Err(EndHookInputTextError::ValueNotDecoded { cause, .. }) => {
+                    Err(WorkflowReadError::Codec(cause))
+                }
+            }
+        }
+    }
 }
 
 /// Reads all stored events of a workflow run in ascending `seq` order using
@@ -2805,6 +2851,7 @@ mod tests {
                     step_definitions: vec![],
                     observed_definitions: vec![],
                     sent_definitions: vec![],
+                    signals: vec![],
                 },
                 WorkflowVersionDeclaration {
                     workflow_name: "reads.durable".to_owned(),
@@ -2818,6 +2865,7 @@ mod tests {
                     step_definitions: vec![],
                     observed_definitions: vec![],
                     sent_definitions: vec![],
+                    signals: vec![],
                 },
             ],
             code_schedules: vec![],

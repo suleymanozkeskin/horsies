@@ -32,7 +32,7 @@ use uuid::Uuid;
 use crate::broker::claims::{
     begin_attempt_batch, claim_attempts, claim_wake_ups, read_task_run_inputs, release_attempt,
     BeginAttemptItem, BeginAttemptOutcome, ClaimAttemptsRequest, ClaimWakeUpsRequest,
-    ClaimedAttempt, ClaimedWakeUp, StopRequestFacts,
+    ClaimedAttempt, ClaimedWakeUp, StopRequestFacts, TaskRunInputRow,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
@@ -40,6 +40,7 @@ use crate::broker::pools::OpenPools;
 use crate::broker::registries::{ExecutionMode, WorkflowForm};
 use crate::catalog::WorkflowRunState;
 use crate::core::defaults::NO_BODY_RELEASE_DELAY_SECS;
+use crate::core::history::identity::fingerprint::schedule_codec_root;
 use crate::core::task::TaskRunOrigin;
 use crate::core::value_codec::{
     decode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError,
@@ -250,7 +251,7 @@ pub(crate) async fn run_claim_and_begin_pass(
             continue;
         };
 
-        let decoded_input = match claimed_input(pool, log, &entry, &input_row.input, codec).await? {
+        let decoded_input = match claimed_input(pool, log, &entry, input_row, codec).await? {
             ClaimedInput::Decoded(plain) => Some(plain),
             ClaimedInput::Erased => None,
             ClaimedInput::NotDecoded(err) => {
@@ -389,15 +390,21 @@ enum ClaimedInput {
 /// The input of `entry` from its stored input. A hook task run (origins 5
 /// and 6) stores a reference to its subject: its input is the end hook input
 /// text that the reference resolves to, each value decoded with `codec`
-/// ([`crate::workflow_engine::hooks::input_text`]). Any other task run's input
-/// is its stored value decoded with `codec`. Reads only.
+/// ([`crate::workflow_engine::hooks::input_text`]). A scheduled task run
+/// (origin 2) stores its schedule's input, decoded under the schedule's
+/// synthetic root. Any other task run's input is its stored value decoded
+/// under its tree's root. Reads only.
+///
+/// Panics on a scheduled task run with no schedule name (its CHECK pairs
+/// origin 2 with its schedule).
 async fn claimed_input(
     pool: &CorePool,
     log: StatementLog,
     entry: &ClaimedAttempt,
-    stored: &[u8],
+    input_row: &TaskRunInputRow,
     codec: Option<&dyn ValueCodec>,
 ) -> Result<ClaimedInput, BrokerError> {
+    let stored = input_row.input.as_slice();
     let Some(origin) = TaskRunOrigin::from_db_code(entry.origin) else {
         panic!(
             "claimed task run {} has origin {}, outside its CHECK",
@@ -415,19 +422,40 @@ async fn claimed_input(
                 }
             })
         }
+        TaskRunOrigin::ScheduleFire => {
+            let Some(schedule_name) = input_row.schedule_name.as_deref() else {
+                panic!(
+                    "task run {} has origin 2 and no schedule name, outside its CHECK",
+                    entry.task_run_id
+                );
+            };
+            let ctx = CodecContext::new(
+                CodecRole::StoredScheduleInput,
+                schedule_codec_root(schedule_name),
+            );
+            Ok(decoded_claimed_input(codec, stored, &ctx))
+        }
         TaskRunOrigin::Send
-        | TaskRunOrigin::ScheduleFire
         | TaskRunOrigin::Rerun
         | TaskRunOrigin::WorkflowStep
         | TaskRunOrigin::SentByDurableFunction => {
             let root_id = entry.workflow_run_id.unwrap_or(entry.task_run_id);
             let ctx = CodecContext::new(CodecRole::Input, root_id);
-            Ok(match decode_stored_bytes(codec, stored, &ctx) {
-                Ok(plain) => ClaimedInput::Decoded(plain),
-                Err(ValueCodecError::Erased(_)) => ClaimedInput::Erased,
-                Err(err) => ClaimedInput::NotDecoded(err.to_string()),
-            })
+            Ok(decoded_claimed_input(codec, stored, &ctx))
         }
+    }
+}
+
+/// The claimed input of a stored value decoded under `ctx`. Pure.
+fn decoded_claimed_input(
+    codec: Option<&dyn ValueCodec>,
+    stored: &[u8],
+    ctx: &CodecContext,
+) -> ClaimedInput {
+    match decode_stored_bytes(codec, stored, ctx) {
+        Ok(plain) => ClaimedInput::Decoded(plain),
+        Err(ValueCodecError::Erased(_)) => ClaimedInput::Erased,
+        Err(err) => ClaimedInput::NotDecoded(err.to_string()),
     }
 }
 
