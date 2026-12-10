@@ -9,18 +9,23 @@
 //!   free seats that are left; each begun attempt goes to the pool of its
 //!   class with a watched placement, and its end is written by the outcome
 //!   writer of the slots on the coordinator's end batcher. With no work it
-//!   waits for a freed seat, a ready child or [`CLAIM_POLL_INTERVAL`].
+//!   waits for a claim wake (a doorbell of a served route, a queue pause
+//!   notice, a reconnect of the listener), a freed seat, a ready child or
+//!   [`CLAIM_POLL_INTERVAL`], the safety poll of a lost notice. After a claim
+//!   wake it takes at most [`DOORBELLS_TAKEN_PER_WAKE`] more pending wakes,
+//!   which the next claim turn answers too.
 //! - The recovery turn, every `check_interval_ms`: the reaper pass of the
 //!   coordinator, with its expiry, deadline, arrival, grow, idle key and
 //!   change-waiter passes and the relay of the held commands of the horsies
 //!   database. A failed turn is logged; the next turn runs.
-//! - Beside them: the relays of the separate app databases and, when the
-//!   manifest asks for it, the scheduler, until the serve stop.
+//! - Beside them: the relay of the held commands of the horsies database at
+//!   each relay notice, the relays of the separate app databases and, when
+//!   the manifest asks for it, the scheduler, until the serve stop.
 //! - The stop: the begun wake-ups that no seat took are released, the
 //!   pools stop by their drain timeout, the stop notice router stops, the
-//!   end path waits for the ends in flight before the end batcher closes
-//!   and the relays close, the attempt tasks end, the beats stop, the
-//!   spawner stops, the pools close.
+//!   subscriptions are dropped, the end path waits for the ends in flight
+//!   before the end batcher closes and the relays close, the attempt tasks
+//!   end, the beats stop, the spawner stops, the pools close.
 
 #![deny(
     clippy::too_many_lines,
@@ -42,12 +47,14 @@ use tokio_util::task::TaskTracker;
 use super::boot::{BootedWorker, ServingParts, SPAWNER_STOP_BOUND};
 use super::child_exits::{settle_exit_share, DispatchedAttempt, DispatchedAttempts};
 use super::claimed::{child_run_of, ChildRun, QueueNames};
+use super::notices::{relay_held_commands_at_notices, HeldCommandRelayEnd, ServingNotices};
 use super::services::{run_relays, AppOutboxRelaysEnd};
 use super::wake_ups::{release_waiting_at_stop, AwaitingSeats, WakeUpHandOff};
 use super::workflows::modes_of_budget;
 use super::WorkerStopped;
 use crate::worker::children::{attempt_end, WorkerChildren};
-use crate::worker::config::CLAIM_POLL_INTERVAL;
+use crate::worker::config::{CLAIM_POLL_INTERVAL, DOORBELLS_TAKEN_PER_WAKE};
+use crate::worker::doorbells::{ClaimWake, ClaimWakes};
 use crate::worker::executor::slots::route::ClaimPlan;
 use crate::worker::executor::slots::{
     watched_placement, AttemptEnd, ChildOfRun, ClaimedTask, ExecutionClass, FreeCapacity,
@@ -81,18 +88,28 @@ struct Serving<'a> {
     freed: &'a Arc<Notify>,
 }
 
+/// How the services beside the claim loop ended.
+struct ServicesEnd {
+    app_outbox_relays: AppOutboxRelaysEnd,
+    held_command_relay: HeldCommandRelayEnd,
+}
+
 /// Serves `booted` until `stop` is cancelled or an operator asks the drain
 /// of the worker, then stops it gracefully ([`stop_serving`]).
 pub(super) async fn serve_until_stopped(
-    booted: BootedWorker,
+    mut booted: BootedWorker,
     stop: &CancellationToken,
 ) -> WorkerStopped {
     let drain = booted.beats.liveness.drain_token();
     let attempts = TaskTracker::new();
     let dispatched = Arc::new(DispatchedAttempts::default());
     let freed = Arc::new(Notify::new());
-    let relays = {
-        let parts = &booted.serving;
+    let services = {
+        let parts = &mut booted.serving;
+        let ServingNotices {
+            claim_wakes,
+            held_commands,
+        } = &mut parts.notices;
         let serving = Serving {
             coordinator: &parts.coordinator,
             writer: &parts.writer,
@@ -114,24 +131,28 @@ pub(super) async fn serve_until_stopped(
             }
             serve_stop.cancel();
         };
-        let ((), (), (), relays, ()) = tokio::join!(
+        let ((), (), (), app_outbox_relays, held_command_relay, ()) = tokio::join!(
             ended,
-            claim_loop(&serving, &serve_stop),
+            claim_loop(&serving, claim_wakes, &serve_stop),
             recovery_loop(&parts.coordinator, parts.recovery_every, &serve_stop),
             run_relays(&parts.coordinator, &serve_stop),
+            relay_held_commands_at_notices(&parts.coordinator, held_commands, &serve_stop),
             parts.scheduler.run_until(&serve_stop),
         );
-        relays
+        ServicesEnd {
+            app_outbox_relays,
+            held_command_relay,
+        }
     };
-    stop_serving(booted, attempts, relays).await
+    stop_serving(booted, attempts, services).await
 }
 
 /// Claims wake-ups and attempts until `stop` is cancelled.
-async fn claim_loop(serving: &Serving<'_>, stop: &CancellationToken) {
+async fn claim_loop(serving: &Serving<'_>, wakes: &mut ClaimWakes, stop: &CancellationToken) {
     while !stop.is_cancelled() {
         match claim_once(serving, stop).await {
             ClaimStep::ClaimAgain => {}
-            ClaimStep::WaitForWork => wait_for_work(serving, stop).await,
+            ClaimStep::WaitForWork => wait_for_work(serving, wakes, stop).await,
         }
     }
 }
@@ -380,13 +401,39 @@ fn log_settlement(task: &ClaimedTask, settlement: Settlement) {
     }
 }
 
-/// Waits for a freed seat, a ready child, [`CLAIM_POLL_INTERVAL`] or `stop`.
-async fn wait_for_work(serving: &Serving<'_>, stop: &CancellationToken) {
-    tokio::select! {
-        () = stop.cancelled() => {}
-        () = serving.freed.notified() => {}
-        () = serving.children.board().child_ready() => {}
-        () = tokio::time::sleep(CLAIM_POLL_INTERVAL) => {}
+/// What ended a wait of the claim loop.
+enum WorkWake {
+    /// A stop, a freed seat, a ready child or the safety poll.
+    Other,
+    /// A claim wake of the listener.
+    Claim(ClaimWake),
+}
+
+/// Waits for a claim wake of `wakes`, a freed seat, a ready child,
+/// [`CLAIM_POLL_INTERVAL`] or `stop`. After a doorbell or a reconnect it
+/// takes at most [`DOORBELLS_TAKEN_PER_WAKE`] more pending wakes, which the
+/// next claim turn answers too. A listener that stopped is logged once; the
+/// loop then claims at the safety poll alone.
+async fn wait_for_work(serving: &Serving<'_>, wakes: &mut ClaimWakes, stop: &CancellationToken) {
+    let woke = tokio::select! {
+        () = stop.cancelled() => WorkWake::Other,
+        () = serving.freed.notified() => WorkWake::Other,
+        () = serving.children.board().child_ready() => WorkWake::Other,
+        () = tokio::time::sleep(CLAIM_POLL_INTERVAL) => WorkWake::Other,
+        wake = wakes.next() => WorkWake::Claim(wake),
+    };
+    match woke {
+        WorkWake::Other => {}
+        WorkWake::Claim(ClaimWake::Rang | ClaimWake::Reconnected) => {
+            let _taken: usize = wakes.take_pending(DOORBELLS_TAKEN_PER_WAKE);
+        }
+        WorkWake::Claim(ClaimWake::ListenerStopped) => {
+            tracing::error!(
+                "the listener of the claim wakes stopped; the worker claims at its safety poll \
+                 of {CLAIM_POLL_INTERVAL:?} alone"
+            );
+            wakes.note_listener_stopped();
+        }
     }
 }
 
@@ -403,15 +450,15 @@ async fn recovery_loop(coordinator: &WorkerCoordinator, every: Duration, stop: &
     }
 }
 
-/// Stops a serving worker whose relays ended as `relays`: the begun
+/// Stops a serving worker whose services ended as `services`: the begun
 /// wake-ups that no seat took are released, the pools stop by their drain
-/// timeout, the stop notice router stops, the end path stops after its ends
-/// in flight (and closes the relays), the attempt tasks end, then the
-/// beats, the spawner and the pools.
+/// timeout, the stop notice router stops, the subscriptions are dropped,
+/// the end path stops after its ends in flight (and closes the relays), the
+/// attempt tasks end, then the beats, the spawner and the pools.
 async fn stop_serving(
     booted: BootedWorker,
     attempts: TaskTracker,
-    relays: AppOutboxRelaysEnd,
+    services: ServicesEnd,
 ) -> WorkerStopped {
     let BootedWorker {
         connection,
@@ -425,11 +472,13 @@ async fn stop_serving(
         drain_timeout,
         wake_ups,
         router,
+        notices,
         ..
     } = serving;
     let wake_ups = release_waiting_at_stop(&wake_ups, &coordinator).await;
     let children = children.stop(drain_timeout).await;
-    router.stop().await;
+    let stop_routes = router.stop().await;
+    drop(notices);
     let end_path = coordinator.shutdown().await;
     attempts.close();
     attempts.wait().await;
@@ -439,7 +488,9 @@ async fn stop_serving(
     let pools = connection.close().await;
     WorkerStopped {
         wake_ups,
-        app_outbox_relays: relays,
+        app_outbox_relays: services.app_outbox_relays,
+        held_command_relay: services.held_command_relay,
+        stop_routes,
         children,
         end_path,
         spawner,
@@ -450,5 +501,9 @@ async fn stop_serving(
 /// Stops a worker whose first generation of children did not finish
 /// booting: no wake-up was begun, no attempt was dispatched, no relay ran.
 pub(super) async fn stop_worker(booted: BootedWorker) -> WorkerStopped {
-    stop_serving(booted, TaskTracker::new(), AppOutboxRelaysEnd::NotRun).await
+    let services = ServicesEnd {
+        app_outbox_relays: AppOutboxRelaysEnd::NotRun,
+        held_command_relay: HeldCommandRelayEnd::NotRun,
+    };
+    stop_serving(booted, TaskTracker::new(), services).await
 }

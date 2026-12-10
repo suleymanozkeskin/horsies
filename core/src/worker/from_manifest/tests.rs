@@ -230,7 +230,18 @@ pub(super) async fn ended_run(
 /// class are open (the send is refused `IdRangeNotOpen` until the worker's
 /// coverage pass ran).
 pub(super) async fn send_when_open(pool: &CorePool, class: i16, input: &[u8]) -> Uuid {
-    let item = TaskSendItem::new(TASK_NAME, class, input.to_vec());
+    send_named_when_open(pool, TASK_NAME, class, input).await
+}
+
+/// Sends one task of `task_name` with `input` once the partitions of its
+/// class are open, as [`send_when_open`] does.
+pub(super) async fn send_named_when_open(
+    pool: &CorePool,
+    task_name: &str,
+    class: i16,
+    input: &[u8],
+) -> Uuid {
+    let item = TaskSendItem::new(task_name, class, input.to_vec());
     let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepare");
     let sent = tokio::time::timeout(BOOT_WAIT, async {
         loop {
@@ -369,7 +380,7 @@ async fn the_boot_runs_its_steps_in_their_order() {
         BootStep::BeatRuntime,
         BootStep::PartitionCoverage,
         BootStep::AppOutboxRelays,
-        BootStep::StopNotices,
+        BootStep::Notices,
         BootStep::Children,
         BootStep::Serving,
     ]

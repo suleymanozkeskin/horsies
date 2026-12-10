@@ -80,7 +80,7 @@ static TEST_CHECKOUT: TypedStatement =
     TypedStatement::new("from_manifest_serve_tests_checkout", "SELECT 1", &[]);
 
 /// The value that the answering child returns for every run.
-const ANSWER: u32 = 7;
+pub(super) const ANSWER: u32 = 7;
 /// The name of the separate app database of the relay tests.
 const APP_DATABASE: &str = "orders";
 /// The interval of the polling relay.
@@ -138,7 +138,7 @@ impl RunningWorker {
 
 /// The child of the worker ended, and no connection of the worker is left
 /// on any of `databases`.
-async fn assert_nothing_left(child_pid_file: &Path, databases: &[&TestDatabase]) {
+pub(super) async fn assert_nothing_left(child_pid_file: &Path, databases: &[&TestDatabase]) {
     let child_pid = recorded_pid(child_pid_file);
     assert!(process_ended(child_pid), "the child {child_pid} ended");
     for database in databases {
@@ -151,8 +151,9 @@ async fn assert_nothing_left(child_pid_file: &Path, databases: &[&TestDatabase])
     }
 }
 
-/// The stop of the pools, the end path and the spawner ended clean.
-fn assert_stopped_clean(stopped: &WorkerStopped) {
+/// The stop of the pools, the end path, the spawner and the relays ended
+/// clean.
+pub(super) fn assert_stopped_clean(stopped: &WorkerStopped) {
     assert_eq!(stopped.children.report, PoolStopReport::Drained);
     assert_eq!(stopped.end_path.ends, EndsAtStop::AllSettled);
     assert_eq!(stopped.spawner, SpawnerStopReport::AllReaped);
@@ -163,6 +164,10 @@ fn assert_stopped_clean(stopped: &WorkerStopped) {
         ),
         "{:?}",
         stopped.app_outbox_relays
+    );
+    assert_eq!(
+        stopped.held_command_relay,
+        HeldCommandRelayEnd::RanUntilTheStop
     );
 }
 
@@ -363,7 +368,7 @@ async fn a_held_send_in_a_separate_app_database_is_relayed_by_a_worker_whose_rel
 }
 
 /// The lines of `log`, or none while it does not exist.
-fn lines_of(log: &Path) -> Vec<String> {
+pub(super) fn lines_of(log: &Path) -> Vec<String> {
     match std::fs::read_to_string(log) {
         Ok(text) => text.lines().map(str::to_owned).collect(),
         Err(_) => Vec::new(),
@@ -372,7 +377,7 @@ fn lines_of(log: &Path) -> Vec<String> {
 
 /// Sends the owed notices of every committed write, as the pump of the
 /// handle that wrote them does after its write.
-async fn send_owed_notices(database: &TestDatabase) {
+pub(super) async fn send_owed_notices(database: &TestDatabase) {
     let _sent = database
         .client()
         .query_one(
@@ -384,7 +389,7 @@ async fn send_owed_notices(database: &TestDatabase) {
 }
 
 /// An operator's cancel of `task_run_id` that stops its body if it runs.
-fn operator_cancel(task_run_id: Uuid, class: i16) -> TaskRunCancel {
+pub(super) fn operator_cancel(task_run_id: Uuid, class: i16) -> TaskRunCancel {
     TaskRunCancel {
         task_run_id,
         retention_class_id: Some(class),

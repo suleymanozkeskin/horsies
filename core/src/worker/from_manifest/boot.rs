@@ -20,9 +20,9 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 use super::claimed::{execution_of, QueueNames};
+use super::notices::{served_route_ids, subscribe_worker_notices, ServingNotices, WorkerNotices};
 use super::services::{
-    start_app_outbox_relays, subscribe_stop_notices, RelayStart, RouterStart, SchedulerPlan,
-    SchedulerRun, StopNoticeRouter,
+    start_app_outbox_relays, RelayStart, RouterStart, SchedulerPlan, SchedulerRun, StopNoticeRouter,
 };
 use super::wake_ups::AwaitingSeats;
 use super::workflows::{
@@ -50,11 +50,11 @@ use crate::core::config::recovery::RecoveryConfig;
 use crate::core::config::worker_profile::SelectedProfile;
 use crate::core::history::commands::CoverageOptions;
 use crate::core::PostgresConfig;
-use crate::db::{CheckoutClass, ConnectionEnvironment, CorePool, LoopWork, PayloadSubscription};
+use crate::db::{CheckoutClass, ConnectionEnvironment, CorePool, LoopWork};
 use crate::process_exit::ProcessExit;
 use crate::telemetry::worker::WorkerTelemetry;
 use crate::worker::backoff::{start_database, DatabaseStart, StartRetrySchedule};
-use crate::worker::cancel_router::LiveDispatches;
+use crate::worker::cancel_router::{BeatBell, HeldAttemptsAfterBeat, LiveDispatches};
 use crate::worker::children::{
     child_layout, claim_budget, finalize_queue_bound, pending_task_limit, plan_placement,
     ChildLaunch, PoolFacts, PreloadProgram, WorkerChildren,
@@ -457,12 +457,14 @@ fn bodies_of(ids: &RegisteredIds, definitions: &AppDefinitions) -> RegisteredTas
 /// The beat runtime of a booting worker and what it shares with the rest
 /// of the worker: the liveness state (its gate closes the claim gate), the
 /// held dispatches of the children (the lease frames and the kills of a
-/// self-stop), and the regains of the end path.
+/// self-stop), the bell of the stop poll after each beat, and the regains of
+/// the end path.
 pub(super) struct StartedBeats {
     pub(super) runtime: WorkerBeatRuntime,
     pub(super) pool: Arc<CorePool>,
     pub(super) liveness: LivenessState,
     pub(super) live: LiveDispatches,
+    pub(super) beat_bell: BeatBell,
     pub(super) regains: LockRegains,
 }
 
@@ -486,9 +488,10 @@ impl StartedBeats {
         );
         let liveness = LivenessState::new(CancellationToken::new());
         let live = LiveDispatches::default();
+        let beat_bell = BeatBell::new();
         let regains = LockRegains::new();
         let config = WorkerBeatRuntimeConfig {
-            lease_sink: Arc::new(live.clone()),
+            lease_sink: Arc::new(HeldAttemptsAfterBeat::new(live.clone(), beat_bell.clone())),
             child_kill_hook: Arc::new(live.clone()),
             self_stop_hook: Arc::clone(self_stop),
             regains: regains.clone(),
@@ -506,6 +509,7 @@ impl StartedBeats {
             pool,
             liveness,
             live,
+            beat_bell,
             regains,
         })
     }
@@ -537,7 +541,7 @@ struct BootContext<'a> {
     start: &'a WorkerStart,
     plan: &'a BootPlan,
     pools: &'a Arc<OpenPools>,
-    /// The listener of the process, for the stop notice subscription.
+    /// The listener of the process, for the subscriptions of the worker.
     listener: &'a ProcessListener,
     log: StatementLog,
 }
@@ -586,7 +590,8 @@ fn coordinator_of(
 /// of the separate app databases), the outcome writer of the slots (on the
 /// coordinator's end batcher), the pools of the children and their spawner,
 /// the held ends, the queue names, the budgets of the children, the begun
-/// wake-ups that wait for a seat, the scheduler and the stop notice router.
+/// wake-ups that wait for a seat, the scheduler, the stop notice router and
+/// the subscriptions of the serve loops.
 pub(crate) struct ServingParts {
     pub(super) coordinator: Arc<WorkerCoordinator>,
     pub(super) writer: OutcomeWriter,
@@ -600,6 +605,7 @@ pub(crate) struct ServingParts {
     pub(super) wake_ups: Arc<AwaitingSeats>,
     pub(super) scheduler: SchedulerRun,
     pub(super) router: StopNoticeRouter,
+    pub(super) notices: ServingNotices,
     pub(super) drain_timeout: Duration,
     pub(super) recovery_every: Duration,
 }
@@ -727,15 +733,16 @@ async fn boot_connected(
 }
 
 /// The steps after the beat runtime: the early partition coverage pass,
-/// the scheduler, the relays, the stop notice subscription, the child pools
-/// and their first generation with the stop notice router, then the serving
-/// parts ([`serving_parts_of`]).
+/// the scheduler, the claim setup, the relays, the subscriptions of the
+/// listener, the child pools and their first generation with the stop
+/// notice router, then the serving parts ([`serving_parts_of`]).
 ///
 /// Errors: [`WorkerStartRefused::PartitionCoverage`],
 /// [`WorkerStartRefused::Scheduler`], [`WorkerStartRefused::AppOutboxRelays`],
-/// [`WorkerStartRefused::StopNotices`], [`WorkerStartRefused::Spawner`],
+/// [`WorkerStartRefused::Notices`], [`WorkerStartRefused::Spawner`],
 /// [`WorkerStartRefused::Placement`], [`WorkerStartRefused::ChildrenStart`];
-/// started relays, pools and the spawner are closed and stopped.
+/// started relays, pools and the spawner are closed and stopped, and the
+/// subscriptions are dropped.
 async fn boot_serving(
     context: &BootContext<'_>,
     ids: &RegisteredIds,
@@ -752,7 +759,8 @@ async fn boot_serving(
     .map_err(WorkerStartRefused::PartitionCoverage)?;
     let scheduler = SchedulerRun::of_plan(context.plan.scheduler, context.pools, context.log)
         .map_err(WorkerStartRefused::Scheduler)?;
-    let (relays, subscription) = start_relays_and_stop_notices(context).await?;
+    let setup = claim_setup_of(ids, context.plan, &context.start.definitions);
+    let (relays, notices) = start_relays_and_notices(context, &setup).await?;
     log_boot_step(BootStep::Children);
     let (children, spawner, started) =
         match start_children(context.plan, ids.worker_id, beats, stop).await {
@@ -763,11 +771,12 @@ async fn boot_serving(
             }
         };
     let router = StopNoticeRouter::start(RouterStart {
-        subscription,
+        subscription: notices.stop_notices,
         live: beats.live.clone(),
         main_pool: context.pools.pools().main_shared(),
         log: context.log,
         worker_id: ids.worker_id,
+        beats: beats.beat_bell.clone(),
     });
     let running = RunningParts {
         relays,
@@ -775,22 +784,25 @@ async fn boot_serving(
         spawner,
         scheduler,
         router,
+        notices: notices.serving,
     };
-    let serving = serving_parts_of(context, ids, beats, running);
+    let serving = serving_parts_of(context, ids, beats, running, setup);
     Ok(match started {
         FirstGeneration::Started => ServingStart::Serving(serving),
         FirstGeneration::Stopped => ServingStart::StoppedDuringStart(serving),
     })
 }
 
-/// Starts the relays of the separate app databases, then subscribes to the
-/// stop notice channel.
+/// Starts the relays of the separate app databases, then subscribes, on the
+/// listener of the process, to the claim wakes of the routes of `setup`,
+/// the stop notices and the relay notice.
 ///
 /// Errors: [`WorkerStartRefused::AppOutboxRelays`],
-/// [`WorkerStartRefused::StopNotices`]; the relays that started are closed.
-async fn start_relays_and_stop_notices(
+/// [`WorkerStartRefused::Notices`]; the relays that started are closed.
+async fn start_relays_and_notices(
     context: &BootContext<'_>,
-) -> Result<(AppOutboxRelays, PayloadSubscription), WorkerStartRefused> {
+    setup: &ClaimSetup,
+) -> Result<(AppOutboxRelays, WorkerNotices), WorkerStartRefused> {
     let plan = context.plan;
     log_boot_step(BootStep::AppOutboxRelays);
     let relays = start_app_outbox_relays(&RelayStart {
@@ -805,12 +817,12 @@ async fn start_relays_and_stop_notices(
     })
     .await
     .map_err(WorkerStartRefused::AppOutboxRelays)?;
-    log_boot_step(BootStep::StopNotices);
-    match subscribe_stop_notices(context.listener).await {
-        Ok(subscription) => Ok((relays, subscription)),
+    log_boot_step(BootStep::Notices);
+    match subscribe_worker_notices(context.listener, &served_route_ids(setup)).await {
+        Ok(notices) => Ok((relays, notices)),
         Err(refused) => {
             relays.close();
-            Err(WorkerStartRefused::StopNotices(refused))
+            Err(WorkerStartRefused::Notices(refused))
         }
     }
 }
@@ -822,20 +834,22 @@ struct RunningParts {
     spawner: Spawner,
     scheduler: SchedulerRun,
     router: StopNoticeRouter,
+    notices: ServingNotices,
 }
 
-/// The serving parts of a worker registered as `ids`: the held ends, the
-/// claim setup, the coordinator (which takes the relays), the outcome
-/// writer of the slots on its end batcher, and the parts of `running`.
+/// The serving parts of a worker registered as `ids` with the claim setup
+/// `setup`: the held ends, the coordinator (which takes the relays), the
+/// outcome writer of the slots on its end batcher, and the parts of
+/// `running`.
 fn serving_parts_of(
     context: &BootContext<'_>,
     ids: &RegisteredIds,
     beats: &StartedBeats,
     running: RunningParts,
+    setup: ClaimSetup,
 ) -> ServingParts {
     let profile = &context.plan.selected.profile;
     let held_ends = held_ends_of(context.plan, beats);
-    let setup = claim_setup_of(ids, context.plan, &context.start.definitions);
     let coordinator = Arc::new(coordinator_of(
         context,
         ids,
@@ -864,6 +878,7 @@ fn serving_parts_of(
         wake_ups: Arc::new(AwaitingSeats::of_profile(profile)),
         scheduler: running.scheduler,
         router: running.router,
+        notices: running.notices,
         drain_timeout: profile.drain_timeout.get(),
         recovery_every: Duration::from_millis(context.plan.recovery.check_interval_ms),
     }

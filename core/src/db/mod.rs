@@ -81,9 +81,9 @@ pub use failure::{
 pub(crate) use failure::{sqlstate_subject, SqlStateSubject};
 pub use listener::{
     ChannelName, ChannelNameError, Listener, ListenerClose, ListenerStartFailure, PayloadEvent,
-    PayloadFilter, PayloadSubscription, QueueCapacity, QueueCapacityError, SubscribeError,
-    WakeEvent, WakeSubscription, DEFAULT_PAYLOAD_QUEUE_CAPACITY, MAX_CHANNEL_NAME_BYTES,
-    MAX_SUBSCRIPTIONS,
+    PayloadFilter, PayloadSubscription, PendingWake, QueueCapacity, QueueCapacityError,
+    SubscribeError, WakeEvent, WakeSubscription, DEFAULT_PAYLOAD_QUEUE_CAPACITY,
+    MAX_CHANNEL_NAME_BYTES, MAX_SUBSCRIPTIONS,
 };
 pub(crate) use payload::OversizedEvictions;
 pub(crate) use pool::LoopWork;

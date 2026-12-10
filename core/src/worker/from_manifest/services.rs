@@ -10,10 +10,11 @@
 //!   closes their pools at its shutdown.
 //! - The stop notice router reads the payloads of the stop notice channel
 //!   (`horsies_task_cancel`) and rings the seat of the running attempt that
-//!   a notice names; a gap, an overflow or an unreadable notice polls the
-//!   stop states of every held attempt. It runs from the start of the
-//!   children until after they stopped, so a stop request during the drain
-//!   still reaches its child.
+//!   a notice names; a reconnect of the listener, an overflow, an unreadable
+//!   notice and each committed beat poll the stop states of every held
+//!   attempt, so a lost notice delays a stop by at most one beat interval.
+//!   It runs from the start of the children until after they stopped, so a
+//!   stop request during the drain still reaches its child.
 
 #![deny(
     clippy::too_many_lines,
@@ -31,15 +32,12 @@ use tokio_util::sync::CancellationToken;
 
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::OpenPools;
-use crate::broker::process_listener::{
-    default_payload_capacity, fixed_channel, ListenError, ProcessListener,
-};
 use crate::core::config::app_databases::AppDatabases;
 use crate::core::config::worker_profile::WorkerProfile;
 use crate::core::PostgresConfig;
 use crate::db::{ConnectionEnvironment, CorePool, LoopWork, PayloadSubscription};
 use crate::worker::cancel_router::{
-    spawn_cancel_router, LiveDispatches, PoolAttemptStopPoller, CANCEL_CHANNEL,
+    spawn_cancel_router, BeatBell, LiveDispatches, PoolAttemptStopPoller, StopRoutes,
 };
 use crate::worker::connection_fit::{worker_connection_need_for_workload, WorkerWorkloadKind};
 use crate::worker::relay::{AppOutboxListenStopped, AppOutboxRelayRefused, AppOutboxRelays};
@@ -182,21 +180,10 @@ pub(super) async fn run_relays(
     }
 }
 
-/// Subscribes to the payloads of the stop notice channel on `listener`.
-///
-/// Errors: [`ListenError`] when the listener refuses the subscription.
-pub(super) async fn subscribe_stop_notices(
-    listener: &ProcessListener,
-) -> Result<PayloadSubscription, ListenError> {
-    listener
-        .subscribe_payloads(fixed_channel(CANCEL_CHANNEL), default_payload_capacity())
-        .await
-}
-
 /// The running router of the stop notices of a worker.
 pub(super) struct StopNoticeRouter {
     stop: CancellationToken,
-    task: JoinHandle<()>,
+    task: JoinHandle<StopRoutes>,
 }
 
 /// What the stop notice router of a worker reads.
@@ -207,6 +194,8 @@ pub(super) struct RouterStart {
     pub(super) main_pool: Arc<CorePool>,
     pub(super) log: StatementLog,
     pub(super) worker_id: i32,
+    /// Rung by the beat writer after each committed beat.
+    pub(super) beats: BeatBell,
 }
 
 impl StopNoticeRouter {
@@ -222,21 +211,22 @@ impl StopNoticeRouter {
             start.subscription,
             start.live,
             Arc::new(poller),
+            start.beats,
             stop.clone(),
         );
         Self { stop, task }
     }
 
     /// Stops the router and waits for its task; its subscription ends with
-    /// it.
+    /// it. Returns the stops that it routed.
     ///
     /// # Panics
     ///
     /// When the router task panicked: its panic is resumed here.
-    pub(super) async fn stop(self) {
+    pub(super) async fn stop(self) -> StopRoutes {
         self.stop.cancel();
         match self.task.await {
-            Ok(()) => {}
+            Ok(routes) => routes,
             Err(join_error) => match join_error.try_into_panic() {
                 Ok(panic) => std::panic::resume_unwind(panic),
                 Err(cancelled) => unreachable!(

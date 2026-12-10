@@ -1,0 +1,167 @@
+//! The LISTEN subscriptions of a worker, all on the one process listener of
+//! its session URL, opened at the boot after the database start and dropped
+//! at the stop before the connection closes:
+//!
+//! - the claim wakes ([`ClaimWakes`]): the doorbell of each claim route that
+//!   the worker serves, task routes and wake-up routes, and the queue pause
+//!   notice; the claim loop owns them;
+//! - the stop notices (`horsies_task_cancel`): the stop notice router reads
+//!   them and polls the stop states of the held attempts at a reconnect and
+//!   after each beat;
+//! - the relay notice of the horsies database (`horsies_relay`, payload
+//!   `command`): each held call of a caller's transaction owes it, and the
+//!   relay loop of the held commands passes at each notice and at each
+//!   reconnect of the listener. The recovery turn relays the same commands
+//!   at its interval, which catches a notice lost otherwise.
+//!
+//! A reconnect of the listener reads as a gap on every subscription, so each
+//! of them reads its state again: one claim turn, one stop poll, one relay
+//! pass.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::collections::BTreeSet;
+
+use tokio_util::sync::CancellationToken;
+
+use super::boot::ClaimSetup;
+use crate::broker::process_listener::{
+    default_payload_capacity, fixed_channel, ChannelSubscriptionRefused, ProcessListener,
+};
+use crate::core::defaults::{RELAY_BATCH, RELAY_NOTICE_CHANNEL, RELAY_NOTICE_PAYLOAD};
+use crate::db::{PayloadFilter, PayloadSubscription, WakeEvent, WakeSubscription};
+use crate::worker::cancel_router::CANCEL_CHANNEL;
+use crate::worker::doorbells::ClaimWakes;
+use crate::worker::worker::WorkerCoordinator;
+
+/// The subscriptions that the serve loops of a worker own.
+pub(crate) struct ServingNotices {
+    /// The claim wakes of the claim loop.
+    pub(super) claim_wakes: ClaimWakes,
+    /// The relay notice of the horsies database.
+    pub(super) held_commands: WakeSubscription,
+}
+
+/// Every subscription of a worker: the stop notices go to the stop notice
+/// router, the others to the serve loops.
+pub(super) struct WorkerNotices {
+    pub(super) serving: ServingNotices,
+    pub(super) stop_notices: PayloadSubscription,
+}
+
+/// The claim routes of `setup` whose doorbells the worker hears: each task
+/// route and each wake-up route that its children serve. Pure.
+pub(super) fn served_route_ids(setup: &ClaimSetup) -> BTreeSet<i32> {
+    setup
+        .routes
+        .iter()
+        .map(|route| route.route_id)
+        .chain(setup.wake_up.routes.iter().map(|route| route.route_id))
+        .collect()
+}
+
+/// Subscribes, on `listener`, to the claim wakes of the routes `route_ids`,
+/// the stop notices and the relay notice of the horsies database.
+///
+/// Errors: [`ChannelSubscriptionRefused`] of the first channel that the
+/// listener refuses; every subscription made before it is dropped.
+pub(super) async fn subscribe_worker_notices(
+    listener: &ProcessListener,
+    route_ids: &BTreeSet<i32>,
+) -> Result<WorkerNotices, ChannelSubscriptionRefused> {
+    let claim_wakes = ClaimWakes::subscribe(listener, route_ids).await?;
+    let stop_channel = fixed_channel(CANCEL_CHANNEL);
+    let stop_notices = listener
+        .subscribe_payloads(stop_channel.clone(), default_payload_capacity())
+        .await
+        .map_err(|cause| ChannelSubscriptionRefused {
+            channel: stop_channel,
+            cause,
+        })?;
+    let relay_channel = fixed_channel(RELAY_NOTICE_CHANNEL);
+    let held_commands = listener
+        .subscribe_wake(
+            relay_channel.clone(),
+            PayloadFilter::Payload(RELAY_NOTICE_PAYLOAD.to_owned()),
+        )
+        .await
+        .map_err(|cause| ChannelSubscriptionRefused {
+            channel: relay_channel,
+            cause,
+        })?;
+    Ok(WorkerNotices {
+        serving: ServingNotices {
+            claim_wakes,
+            held_commands,
+        },
+        stop_notices,
+    })
+}
+
+/// How the relay loop of the held commands of the horsies database ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeldCommandRelayEnd {
+    /// The stop came before the worker served: the loop did not run.
+    NotRun,
+    /// The loop ran until the serve stop.
+    RanUntilTheStop,
+    /// The listener stopped while the loop ran (it was closed): the loop
+    /// ended, and the recovery turn relayed the held commands alone at its
+    /// interval.
+    ListenerStopped,
+}
+
+/// Relays the held commands of the horsies database at each relay notice
+/// of `notices` and at each reconnect of the listener, until `stop`. A pass
+/// that ended at its bound of [`RELAY_BATCH`] answers runs the next pass at
+/// once; any other pass waits for the next notice, so commands that fail at
+/// every pass never keep the loop busy. A failed pass is logged.
+pub(super) async fn relay_held_commands_at_notices(
+    coordinator: &WorkerCoordinator,
+    notices: &WakeSubscription,
+    stop: &CancellationToken,
+) -> HeldCommandRelayEnd {
+    loop {
+        let event = tokio::select! {
+            biased;
+            () = stop.cancelled() => return HeldCommandRelayEnd::RanUntilTheStop,
+            event = notices.recv() => event,
+        };
+        match event {
+            WakeEvent::Notified | WakeEvent::Gap => relay_until_answered(coordinator, stop).await,
+            WakeEvent::Stopped => {
+                tracing::error!(
+                    "the listener of the relay notice stopped; the held commands of the horsies \
+                     database are relayed by the recovery turn alone"
+                );
+                return HeldCommandRelayEnd::ListenerStopped;
+            }
+        }
+    }
+}
+
+/// Runs relay passes of the held commands until a pass answers fewer than
+/// [`RELAY_BATCH`] commands, fails, or `stop` is cancelled.
+async fn relay_until_answered(coordinator: &WorkerCoordinator, stop: &CancellationToken) {
+    while !stop.is_cancelled() {
+        match coordinator.relay_held_commands().await {
+            Ok(report) if report.total_processed() >= RELAY_BATCH => {}
+            Ok(_report) => return,
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    "a relay pass of the held commands of the horsies database failed ({error}); \
+                     the next notice or recovery turn relays them"
+                );
+                return;
+            }
+        }
+    }
+}

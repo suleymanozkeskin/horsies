@@ -172,6 +172,15 @@ pub enum WakeEvent {
     Stopped,
 }
 
+/// What [`WakeSubscription::take_pending`] took, with no wait.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PendingWake {
+    /// The event that was pending; it is taken.
+    Taken(WakeEvent),
+    /// No event was pending.
+    NothingPending,
+}
+
 /// What a [`PayloadSubscription`] reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PayloadEvent {
@@ -304,20 +313,25 @@ impl WakeSlot {
     async fn recv(&self) -> WakeEvent {
         loop {
             let notified = self.notify.notified();
-            let current = {
-                let mut state = lock(&self.state);
-                let current = *state;
-                if let WakeState::Pending(_) = current {
-                    *state = WakeState::Empty;
-                }
-                current
-            };
-            match current {
-                WakeState::Pending(WakeSignal::Notified) => return WakeEvent::Notified,
-                WakeState::Pending(WakeSignal::Gap) => return WakeEvent::Gap,
-                WakeState::Stopped => return WakeEvent::Stopped,
-                WakeState::Empty => notified.await,
+            match self.take() {
+                PendingWake::Taken(event) => return event,
+                PendingWake::NothingPending => notified.await,
             }
+        }
+    }
+
+    /// Takes the pending event, with no wait. A stopped slot stays stopped.
+    fn take(&self) -> PendingWake {
+        let mut state = lock(&self.state);
+        let current = *state;
+        if let WakeState::Pending(_) = current {
+            *state = WakeState::Empty;
+        }
+        match current {
+            WakeState::Pending(WakeSignal::Notified) => PendingWake::Taken(WakeEvent::Notified),
+            WakeState::Pending(WakeSignal::Gap) => PendingWake::Taken(WakeEvent::Gap),
+            WakeState::Stopped => PendingWake::Taken(WakeEvent::Stopped),
+            WakeState::Empty => PendingWake::NothingPending,
         }
     }
 }
@@ -828,6 +842,12 @@ impl WakeSubscription {
     /// Waits for the next event.
     pub async fn recv(&self) -> WakeEvent {
         self.slot.recv().await
+    }
+
+    /// Takes the pending event, if one is pending, with no wait: the same
+    /// event that [`WakeSubscription::recv`] returns at once.
+    pub fn take_pending(&self) -> PendingWake {
+        self.slot.take()
     }
 }
 

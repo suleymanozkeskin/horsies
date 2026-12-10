@@ -1,0 +1,498 @@
+//! The LISTEN connection of a worker built from a manifest, on PostgreSQL
+//! 18.2 with scripted children (real processes). Each owed notice is sent
+//! as the pump of the handle that wrote it sends it, and each claim or
+//! relay time is read on the database clock against the safety poll:
+//!
+//! - a send is claimed at its doorbell, well before the safety poll;
+//! - a send to a paused queue waits while another queue claims, and the
+//!   resume claims it at its notice;
+//! - a held send of a caller's transaction is relayed at its relay notice,
+//!   well before the recovery turn;
+//! - the stop of a running task reaches its child by its notice; with the
+//!   notice lost by a cut of the listener's connection, by the stop poll at
+//!   the reconnect; with the notice never sent, by the stop poll after the
+//!   next beat.
+//!
+//! Each graceful stop leaves no child process and no connection of the
+//! worker.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::path::Path;
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use serde_json::{json, Value};
+use uuid::Uuid;
+
+use super::serve_tests::{
+    assert_nothing_left, assert_stopped_clean, lines_of, operator_cancel, send_owed_notices,
+    RunningWorker, ANSWER,
+};
+use super::tests::{
+    definitions, ended_run, parsed, registered_class, send_named_when_open, send_when_open, until,
+    worker_document_on, END_WAIT, TASK_NAME,
+};
+use super::*;
+use crate::broker::core_rows::{checkout_batch, StatementLog};
+use crate::broker::enqueue_task::SendMode;
+use crate::broker::outbox::{send_in_caller_tx, CallerSendOutcome};
+use crate::broker::pools::session_core_pool_for_test_url;
+use crate::broker::queue_pauses::{
+    pause_queue, resume_queue, QueuePauseOutcome, QueuePauseRequest, QueueResumeOutcome,
+    QueueResumeRequest,
+};
+use crate::broker::registries::{ExecutionMode, TaskKind, TaskOptionsSpec};
+use crate::broker::task_run_cancel::{cancel_task_run, CancelTaskRunOutcome};
+use crate::catalog::RunEndKind;
+use crate::core::config::app_databases::AppDatabaseName;
+use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use crate::core::history::identity::uuid7::mint_task_id;
+use crate::core::task::SendOnce;
+use crate::db::{CorePool, IsolationLevel, TypedStatement};
+use crate::test_support::TestDatabase;
+use crate::worker::cancel_router::StopRoutes;
+use crate::worker::config::CLAIM_POLL_INTERVAL;
+use crate::worker::executor::slots::scripted::{
+    child_answering_every_run, child_ending_its_run_at_a_cancel, taken_runs_log, TestDir,
+};
+use crate::worker::executor::supervisor::ChildCommand;
+use crate::worker::task_path_fault_tests::TaskFaultProxy;
+
+static TEST_CHECKOUT: TypedStatement =
+    TypedStatement::new("from_manifest_notice_tests_checkout", "SELECT 1", &[]);
+
+/// A beat interval past the length of a test: no stop poll after a beat
+/// runs while a task is held (the first beat runs before any claim).
+const BEAT_PAST_THE_TEST_MS: u32 = 60_000;
+/// The shortest beat interval of a manifest.
+const SHORTEST_BEAT_MS: u32 = 1_000;
+/// The queue that a test pauses, claimed first.
+const PAUSED_QUEUE: &str = "paused";
+/// The queue that a test leaves open, claimed second.
+const OPEN_QUEUE: &str = "open";
+const PAUSED_QUEUE_TASK: &str = "app.tasks.on_paused";
+const OPEN_QUEUE_TASK: &str = "app.tasks.on_open";
+
+/// The longest delay from a notice to the claim or the relay that it
+/// wakes: a quarter of the safety poll, so a claim at the safety poll fails
+/// it.
+fn notice_bound() -> Duration {
+    CLAIM_POLL_INTERVAL / 4
+}
+
+/// The time of the database clock.
+async fn database_now(database: &TestDatabase) -> DateTime<Utc> {
+    database
+        .client()
+        .query_one("SELECT horsies_now()", &[])
+        .await
+        .expect("read the database clock")
+        .get(0)
+}
+
+/// The time from `from` to the claim of the final attempt of the ended
+/// `task_run_id`, on the database clock.
+async fn claim_delay(database: &TestDatabase, task_run_id: Uuid, from: DateTime<Utc>) -> Duration {
+    let claimed_at: DateTime<Utc> = database
+        .client()
+        .query_one(
+            "SELECT claimed_at FROM horsies_task_run_ends WHERE task_run_id = $1",
+            &[&task_run_id],
+        )
+        .await
+        .expect("read the claim time")
+        .get(0);
+    (claimed_at - from)
+        .to_std()
+        .expect("the claim follows the send")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_is_claimed_at_its_doorbell_well_before_the_safety_poll() {
+    let database = TestDatabase::create_empty().await;
+    let dir = TestDir::new();
+    let pid_file = dir.file("child.pid");
+    let command = child_answering_every_run(Path::new(&pid_file), ANSWER);
+    let manifest = parsed(&worker_document_on(database.url(), &command));
+    let worker = RunningWorker::start(manifest, definitions());
+    let class = registered_class(&database).await;
+    let pool = session_core_pool_for_test_url(database.url(), 2);
+    let first = send_when_open(&pool, class, br#"{"n":1}"#).await;
+    send_owed_notices(&database).await;
+    let _first = ended_run(&pool, first).await;
+
+    // The end of the first run freed its seat: the claim loop claimed once,
+    // found nothing, and waits for its safety poll from about now.
+    let sent_from = database_now(&database).await;
+    let second = send_when_open(&pool, class, br#"{"n":2}"#).await;
+    send_owed_notices(&database).await;
+    let record = ended_run(&pool, second).await;
+    pool.close();
+    assert_eq!(record.outcome, RunEndKind::Completed);
+    let delay = claim_delay(&database, second, sent_from).await;
+    assert!(
+        delay < notice_bound(),
+        "claimed {delay:?} after the send; the safety poll is {CLAIM_POLL_INTERVAL:?}"
+    );
+
+    let stopped = worker.stop().await;
+    assert_stopped_clean(&stopped);
+    assert_eq!(stopped.stop_routes, StopRoutes::default());
+    assert_nothing_left(Path::new(&pid_file), &[&database]).await;
+    database.drop().await;
+}
+
+/// The declaration of the isolated task `name` on `queue`.
+fn task_on(name: &str, queue: &str) -> TaskDeclaration {
+    TaskDeclaration {
+        name: name.to_owned(),
+        kind: TaskKind::Queued,
+        queue_name: Some(queue.to_owned()),
+        execution_mode: Some(ExecutionMode::Isolated),
+        options: TaskOptionsSpec::from_encoded(b"{}".to_vec()),
+        run_limit: None,
+        published_value_names: Vec::new(),
+    }
+}
+
+/// The manifest of a worker on `url` whose children run `command` and that
+/// serves [`PAUSED_QUEUE`] (claimed first) and [`OPEN_QUEUE`].
+fn two_queue_document(url: &str, command: &ChildCommand) -> Value {
+    let mut document = worker_document_on(url, command);
+    let queue = |name: &str, priority: u32| json!({"name": name, "priority": priority, "max_concurrency": {"kind": "NO_LIMIT"}});
+    document["claim"]["queues"] = json!({
+        "kind": "CUSTOM",
+        "queues": [queue(PAUSED_QUEUE, 1), queue(OPEN_QUEUE, 2)],
+    });
+    let task = json!({"execution": "ISOLATED", "error_codes": []});
+    document["tasks"] = json!({PAUSED_QUEUE_TASK: task.clone(), OPEN_QUEUE_TASK: task});
+    document
+}
+
+/// The state and the claim time of the attempt entry of `task_run_id`.
+async fn attempt_entry(database: &TestDatabase, task_run_id: Uuid) -> (i16, Option<DateTime<Utc>>) {
+    let row = database
+        .client()
+        .query_one(
+            "SELECT state, claimed_at FROM horsies_attempt_queue WHERE task_run_id = $1",
+            &[&task_run_id],
+        )
+        .await
+        .expect("read the attempt entry");
+    (row.get(0), row.get(1))
+}
+
+/// Pauses [`PAUSED_QUEUE`] with its notice owed, then sends it.
+async fn pause_the_queue(pool: &CorePool, database: &TestDatabase) {
+    let request = QueuePauseRequest {
+        queue_name: PAUSED_QUEUE.to_owned(),
+        command_id: mint_task_id().expect("a command id"),
+        operator_reason: "a pause of the claims".to_owned(),
+    };
+    let paused = pause_queue(pool, StatementLog::Off, &request, None)
+        .await
+        .expect("the pause");
+    assert!(
+        matches!(paused, QueuePauseOutcome::Applied { .. }),
+        "{paused:?}"
+    );
+    send_owed_notices(database).await;
+}
+
+/// Resumes [`PAUSED_QUEUE`] with its notices owed, then sends them.
+async fn resume_the_queue(pool: &CorePool, database: &TestDatabase) {
+    let request = QueueResumeRequest {
+        queue_name: PAUSED_QUEUE.to_owned(),
+        command_id: mint_task_id().expect("a command id"),
+        operator_reason: "a resume of the claims".to_owned(),
+    };
+    let resumed = resume_queue(pool, StatementLog::Off, &request, None)
+        .await
+        .expect("the resume");
+    assert!(
+        matches!(resumed, QueueResumeOutcome::Applied { .. }),
+        "{resumed:?}"
+    );
+    send_owed_notices(database).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_to_a_paused_queue_waits_while_another_queue_claims_and_its_resume_claims_it() {
+    let database = TestDatabase::create_empty().await;
+    let dir = TestDir::new();
+    let pid_file = dir.file("child.pid");
+    let command = child_answering_every_run(Path::new(&pid_file), ANSWER);
+    let mut two_queue_definitions = definitions();
+    two_queue_definitions.tasks = vec![
+        task_on(PAUSED_QUEUE_TASK, PAUSED_QUEUE),
+        task_on(OPEN_QUEUE_TASK, OPEN_QUEUE),
+    ];
+    let manifest = parsed(&two_queue_document(database.url(), &command));
+    let worker = RunningWorker::start(manifest, two_queue_definitions);
+    let class = registered_class(&database).await;
+    let pool = session_core_pool_for_test_url(database.url(), 2);
+    pause_the_queue(&pool, &database).await;
+
+    let waiting = send_named_when_open(&pool, PAUSED_QUEUE_TASK, class, br#"{"n":1}"#).await;
+    send_owed_notices(&database).await;
+    let passing = send_named_when_open(&pool, OPEN_QUEUE_TASK, class, br#"{"n":2}"#).await;
+    send_owed_notices(&database).await;
+    assert_eq!(
+        ended_run(&pool, passing).await.outcome,
+        RunEndKind::Completed
+    );
+    assert_eq!(
+        attempt_entry(&database, waiting).await,
+        (1, None),
+        "the claim of the later send of the open queue passed over the paused queue"
+    );
+
+    let resumed_from = database_now(&database).await;
+    resume_the_queue(&pool, &database).await;
+    let record = ended_run(&pool, waiting).await;
+    pool.close();
+    assert_eq!(record.outcome, RunEndKind::Completed);
+    let delay = claim_delay(&database, waiting, resumed_from).await;
+    assert!(
+        delay < notice_bound(),
+        "claimed {delay:?} after the resume; the safety poll is {CLAIM_POLL_INTERVAL:?}"
+    );
+
+    let stopped = worker.stop().await;
+    assert_stopped_clean(&stopped);
+    assert_nothing_left(Path::new(&pid_file), &[&database]).await;
+    database.drop().await;
+}
+
+/// Holds one keyed send of [`TASK_NAME`] in a caller's transaction on the
+/// horsies database and commits it; returns its task run.
+async fn commit_held_send(pool: &CorePool, class: i16) -> Uuid {
+    let mut item = TaskSendItem::new(TASK_NAME, class, br#"{"held":1}"#.to_vec());
+    item.once = Some(SendOnce::forever("a-held-send").expect("a key"));
+    let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepare");
+    let deadline = pool.caller_work_deadline();
+    let mut connection = checkout_batch(pool, &TEST_CHECKOUT, deadline)
+        .await
+        .expect("checkout");
+    let mut transaction = connection
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .expect("begin");
+    let held = send_in_caller_tx(
+        &mut transaction,
+        StatementLog::Off,
+        AppDatabaseName::parse("main").expect("a name"),
+        &prepared,
+        SendMode::Fresh,
+        deadline,
+    )
+    .await
+    .expect("the held send");
+    assert!(
+        matches!(held, CallerSendOutcome::Deferred { .. }),
+        "a keyed send is held"
+    );
+    transaction.commit(deadline).await.expect("commit");
+    prepared.task_run_id
+}
+
+/// The apply time of the held command `command_id`.
+async fn applied_at(database: &TestDatabase, command_id: Uuid) -> DateTime<Utc> {
+    database
+        .client()
+        .query_one(
+            "SELECT applied_at FROM horsies_caller_commands WHERE command_id = $1",
+            &[&command_id],
+        )
+        .await
+        .expect("read the held command")
+        .get(0)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_send_is_relayed_at_its_relay_notice_well_before_the_recovery_turn() {
+    let database = TestDatabase::create_empty().await;
+    let dir = TestDir::new();
+    let pid_file = dir.file("child.pid");
+    let command = child_answering_every_run(Path::new(&pid_file), ANSWER);
+    let manifest = parsed(&worker_document_on(database.url(), &command));
+    let worker = RunningWorker::start(manifest, definitions());
+    let class = registered_class(&database).await;
+    let pool = session_core_pool_for_test_url(database.url(), 2);
+    let opened = send_when_open(&pool, class, br#"{"n":1}"#).await;
+    send_owed_notices(&database).await;
+    let _opened = ended_run(&pool, opened).await;
+
+    let held_from = database_now(&database).await;
+    let task_run_id = commit_held_send(&pool, class).await;
+    send_owed_notices(&database).await;
+    let record = ended_run(&pool, task_run_id).await;
+    pool.close();
+    assert_eq!(record.outcome, RunEndKind::Completed);
+    let relayed_after = (applied_at(&database, task_run_id).await - held_from)
+        .to_std()
+        .expect("the relay follows the hold");
+    assert!(
+        relayed_after < notice_bound(),
+        "relayed {relayed_after:?} after the hold; the recovery turn relays every 30 s"
+    );
+
+    let stopped = worker.stop().await;
+    assert_stopped_clean(&stopped);
+    assert_nothing_left(Path::new(&pid_file), &[&database]).await;
+    database.drop().await;
+}
+
+/// The manifest of a worker on `url` whose child (pid in `pid_file`) holds
+/// each run until its cancel, with beats every `beat_ms`.
+fn cancel_ending_document(url: &str, pid_file: &str, beat_ms: u32) -> Value {
+    let command = child_ending_its_run_at_a_cancel(Path::new(pid_file));
+    let mut document = worker_document_on(url, &command);
+    document["recovery"]["beat_interval_ms"] = json!(beat_ms);
+    document
+}
+
+/// Sends one task with its doorbell and waits until the child of the
+/// worker (pid in `pid_file`) took its run.
+async fn send_until_taken(
+    database: &TestDatabase,
+    pool: &CorePool,
+    class: i16,
+    pid_file: &str,
+) -> Uuid {
+    let task_run_id = send_when_open(pool, class, br#"{"n":1}"#).await;
+    send_owed_notices(database).await;
+    let runs = taken_runs_log(Path::new(pid_file));
+    until("the child takes the run", END_WAIT, || {
+        let taken = lines_of(&runs).contains(&task_run_id.to_string());
+        async move { taken }
+    })
+    .await;
+    task_run_id
+}
+
+/// Requests the stop of the running `task_run_id`; its stop notice is owed,
+/// not sent.
+async fn request_stop(pool: &CorePool, class: i16, task_run_id: Uuid) {
+    let cancelled = cancel_task_run(
+        pool,
+        StatementLog::Off,
+        &operator_cancel(task_run_id, class),
+        None,
+    )
+    .await
+    .expect("the cancel");
+    assert!(
+        matches!(cancelled, CancelTaskRunOutcome::CancelRequested { .. }),
+        "{cancelled:?}"
+    );
+}
+
+/// The stop of the run held by the worker of `document` on `database`
+/// (its child's pid in `pid_file`): `between` runs after the stop request
+/// and before the wait for the end. The run ends cancelled; returns what
+/// the stop notice router routed.
+async fn stop_a_held_run<F, Fut>(
+    database: &TestDatabase,
+    document: &Value,
+    pid_file: &str,
+    between: F,
+) -> StopRoutes
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let worker = RunningWorker::start(parsed(document), definitions());
+    let class = registered_class(database).await;
+    let pool = session_core_pool_for_test_url(database.url(), 2);
+    let task_run_id = send_until_taken(database, &pool, class, pid_file).await;
+    request_stop(&pool, class, task_run_id).await;
+    between().await;
+    let record = ended_run(&pool, task_run_id).await;
+    pool.close();
+    assert_eq!(record.outcome, RunEndKind::Cancelled);
+    let stopped = worker.stop().await;
+    assert_stopped_clean(&stopped);
+    assert_nothing_left(Path::new(pid_file), &[database]).await;
+    stopped.stop_routes
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_stop_of_a_running_task_reaches_its_child_by_its_notice() {
+    let database = TestDatabase::create_empty().await;
+    let dir = TestDir::new();
+    let pid_file = dir.file("child.pid");
+    let document = cancel_ending_document(database.url(), &pid_file, BEAT_PAST_THE_TEST_MS);
+    let routes = stop_a_held_run(&database, &document, &pid_file, || {
+        send_owed_notices(&database)
+    })
+    .await;
+    assert_eq!(
+        routes,
+        StopRoutes {
+            by_notice: 1,
+            ..StopRoutes::default()
+        }
+    );
+    database.drop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_whose_notice_the_listener_lost_is_found_by_the_stop_poll_at_the_reconnect() {
+    let database = TestDatabase::create_empty().await;
+    let proxy = TaskFaultProxy::start_for_url(database.url()).await;
+    let dir = TestDir::new();
+    let pid_file = dir.file("child.pid");
+    let mut document = cancel_ending_document(database.url(), &pid_file, BEAT_PAST_THE_TEST_MS);
+    document["database"]["session_database"] =
+        json!({"kind": "SEPARATE", "url": proxy.proxy_url_for(database.url())});
+    let routes = stop_a_held_run(&database, &document, &pid_file, || async {
+        proxy.cut_connections();
+        send_owed_notices(&database).await;
+        until(
+            "the listener lost its connection and connects again",
+            END_WAIT,
+            || {
+                let refused = proxy.refused_connections();
+                async move { refused >= 1 }
+            },
+        )
+        .await;
+        proxy.restore_connections();
+    })
+    .await;
+    assert_eq!(
+        routes,
+        StopRoutes {
+            at_reconnect: 1,
+            ..StopRoutes::default()
+        }
+    );
+    drop(proxy);
+    database.drop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_whose_notice_is_never_sent_is_found_by_the_stop_poll_after_the_next_beat() {
+    let database = TestDatabase::create_empty().await;
+    let dir = TestDir::new();
+    let pid_file = dir.file("child.pid");
+    let document = cancel_ending_document(database.url(), &pid_file, SHORTEST_BEAT_MS);
+    let routes = stop_a_held_run(&database, &document, &pid_file, || async {}).await;
+    assert_eq!(
+        routes,
+        StopRoutes {
+            after_beat: 1,
+            ..StopRoutes::default()
+        }
+    );
+    database.drop().await;
+}

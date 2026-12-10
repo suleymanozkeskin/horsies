@@ -5,8 +5,11 @@
 //! arriving from:
 //! - PostgreSQL `LISTEN` notices on [`CANCEL_CHANNEL`] (`<task_run_id> <claim_generation>`
 //!   or `<task_run_id> <claim_generation> <stop_cause_code>`).
-//! - Recovery polling (`poll_attempt_stop_states`) triggered on listener gaps,
-//!   overflows, malformed payloads, or explicit reconciliation ticks.
+//! - The stop poll (`poll_attempt_stop_states`, by key) at a reconnect of the
+//!   listener, at an overflow of the notice queue, at a notice that cannot be
+//!   read, and after each committed beat ([`BeatBell`]): a stop notice is sent
+//!   after its commit and can be lost, so a stop reaches its body within one
+//!   beat interval with no notice.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -27,6 +30,8 @@ use crate::worker::executor::protocol::{
 };
 use crate::worker::runner_beats::{ChildKillHook, ChildKillOutcome, LeaseSink, SelfStopReason};
 
+#[cfg(test)]
+mod router_tests;
 #[cfg(test)]
 mod tests;
 
@@ -603,56 +608,226 @@ pub async fn reconcile_held_dispatches<P: AttemptStopPoller>(
     Ok(routed)
 }
 
-/// Spawns the cancel router task listening to `subscription` until `stop` triggers.
+/// Rung by the beat writer after each committed beat. The stop notice
+/// router polls the stop states of its held attempts once per ring; rings
+/// that come while it polls count as one.
+#[derive(Debug, Clone, Default)]
+pub struct BeatBell {
+    notify: Arc<Notify>,
+}
+
+impl BeatBell {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Rings the bell: one stop poll is due.
+    pub fn ring(&self) {
+        self.notify.notify_one();
+    }
+
+    async fn rung(&self) {
+        self.notify.notified().await;
+    }
+}
+
+/// What the beat writer of a worker does for its held attempts after each
+/// committed beat: it gives their children the new seat lease, then rings
+/// the stop poll of the router, so a stop request whose notice was lost
+/// reaches its body within one beat interval (`T_beat`).
+pub struct HeldAttemptsAfterBeat {
+    live: LiveDispatches,
+    bell: BeatBell,
+}
+
+impl HeldAttemptsAfterBeat {
+    pub fn new(live: LiveDispatches, bell: BeatBell) -> Self {
+        Self { live, bell }
+    }
+}
+
+impl LeaseSink for HeldAttemptsAfterBeat {
+    fn on_lease_updated(&self, lease: Option<Duration>) {
+        self.live.on_lease_updated(lease);
+        self.bell.ring();
+    }
+}
+
+/// What made the router poll the stop states of its held attempts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopPollTrigger {
+    /// The listener reconnected: stop notices may have been lost.
+    Reconnect,
+    /// The beat writer committed a beat (the bound `T_beat` of a lost
+    /// notice).
+    Beat,
+    /// The notice queue overflowed and dropped notices.
+    Overflow,
+    /// A notice could not be read.
+    UnreadableNotice,
+}
+
+/// The stops that the router routed to held attempts, counted by what
+/// found each: a stop notice, or the stop poll and its trigger.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StopRoutes {
+    pub by_notice: u64,
+    pub at_reconnect: u64,
+    pub after_beat: u64,
+    pub after_overflow: u64,
+    pub after_unreadable_notice: u64,
+}
+
+impl StopRoutes {
+    /// Counts `routed` stops that a poll of `trigger` found.
+    fn add_polled(&mut self, trigger: StopPollTrigger, routed: usize) {
+        let routed = u64::try_from(routed).unwrap_or(u64::MAX);
+        let count = match trigger {
+            StopPollTrigger::Reconnect => &mut self.at_reconnect,
+            StopPollTrigger::Beat => &mut self.after_beat,
+            StopPollTrigger::Overflow => &mut self.after_overflow,
+            StopPollTrigger::UnreadableNotice => &mut self.after_unreadable_notice,
+        };
+        *count = count.saturating_add(routed);
+    }
+}
+
+/// Where the router reads its stop notices.
+enum NoticeSource {
+    Listening(PayloadSubscription),
+    /// The listener stopped (it was closed): the router routes the stops
+    /// that the stop poll after each beat finds, and no notice.
+    ListenerStopped,
+}
+
+/// What the router does next.
+enum RouterEvent {
+    Stop,
+    Notice(PayloadEvent),
+    BeatRung,
+}
+
+/// The routing state of the router task.
+struct StopRouter<P> {
+    live: LiveDispatches,
+    poller: Arc<P>,
+    routes: StopRoutes,
+}
+
+impl<P: AttemptStopPoller> StopRouter<P> {
+    /// Polls the stop states of every held attempt that has no stop yet and
+    /// routes each stop it finds. A failed poll is logged; the next trigger
+    /// polls again.
+    async fn poll(&mut self, trigger: StopPollTrigger) {
+        match reconcile_held_dispatches(&self.live, self.poller.as_ref()).await {
+            Ok(routed) => self.routes.add_polled(trigger, routed),
+            Err(error) => tracing::warn!(
+                %error,
+                trigger = ?trigger,
+                "the stop poll of the held attempts failed ({error}); the next beat polls again"
+            ),
+        }
+    }
+
+    /// Routes the stop that a notice names, or polls when the notice cannot
+    /// be read or notices may have been lost. Returns how the notice source
+    /// goes on.
+    async fn on_notice(&mut self, event: PayloadEvent) -> NoticeSourceStep {
+        match event {
+            PayloadEvent::Payload(payload) => match parse_cancel_notice(&payload) {
+                Ok(notice) => {
+                    if let StopRouting::Routed = self.live.request_stop(notice.key, notice.cause) {
+                        self.routes.by_notice = self.routes.by_notice.saturating_add(1);
+                    }
+                }
+                Err(refusal) => {
+                    tracing::warn!(
+                        error = %refusal,
+                        "a stop notice could not be read ({refusal}); the held attempts are polled"
+                    );
+                    self.poll(StopPollTrigger::UnreadableNotice).await;
+                }
+            },
+            PayloadEvent::Gap => self.poll(StopPollTrigger::Reconnect).await,
+            PayloadEvent::Overflowed => self.poll(StopPollTrigger::Overflow).await,
+            PayloadEvent::Stopped => return NoticeSourceStep::ListenerStopped,
+        }
+        NoticeSourceStep::Listening
+    }
+}
+
+/// Whether the notice source still listens after one notice event.
+enum NoticeSourceStep {
+    Listening,
+    ListenerStopped,
+}
+
+/// The next event of the router: the stop first, then a notice, then a
+/// beat ring.
+async fn next_router_event(
+    notices: &NoticeSource,
+    beats: &BeatBell,
+    stop: &CancellationToken,
+) -> RouterEvent {
+    match notices {
+        NoticeSource::Listening(subscription) => tokio::select! {
+            biased;
+            () = stop.cancelled() => RouterEvent::Stop,
+            event = subscription.recv() => RouterEvent::Notice(event),
+            () = beats.rung() => RouterEvent::BeatRung,
+        },
+        NoticeSource::ListenerStopped => tokio::select! {
+            biased;
+            () = stop.cancelled() => RouterEvent::Stop,
+            () = beats.rung() => RouterEvent::BeatRung,
+        },
+    }
+}
+
+/// Spawns the stop notice router: until `stop` it routes the stop that each
+/// notice of `subscription` names to its held attempt in `live`, and polls
+/// the stop states of the held attempts through `poller` at a reconnect of
+/// the listener, at an overflow or an unreadable notice, and at each ring of
+/// `beats` (after each committed beat). A listener that stopped is logged;
+/// the router then routes what the polls after each beat find. The task
+/// returns the stops it routed.
 pub fn spawn_cancel_router<P: AttemptStopPoller + 'static>(
     subscription: PayloadSubscription,
     live: LiveDispatches,
     poller: Arc<P>,
+    beats: BeatBell,
     stop: CancellationToken,
-) -> JoinHandle<()> {
+) -> JoinHandle<StopRoutes> {
     tokio::spawn(async move {
+        let mut router = StopRouter {
+            live,
+            poller,
+            routes: StopRoutes::default(),
+        };
+        let mut notices = NoticeSource::Listening(subscription);
         loop {
-            let event = tokio::select! {
-                biased;
-                () = stop.cancelled() => break,
-                ev = subscription.recv() => ev,
-            };
-
-            match event {
-                PayloadEvent::Payload(payload) => match parse_cancel_notice(&payload) {
-                    Ok(notice) => {
-                        let _ = live.request_stop(notice.key, notice.cause);
-                    }
-                    Err(refusal) => {
-                        tracing::warn!(
-                            error = %refusal,
-                            "malformed cancel notice received ({refusal}); reconciling held dispatches"
+            match next_router_event(&notices, &beats, &stop).await {
+                RouterEvent::Stop => break,
+                RouterEvent::BeatRung => router.poll(StopPollTrigger::Beat).await,
+                RouterEvent::Notice(event) => match router.on_notice(event).await {
+                    NoticeSourceStep::Listening => {}
+                    NoticeSourceStep::ListenerStopped => {
+                        tracing::error!(
+                            "the listener of the stop notices stopped; stop requests reach the \
+                             held attempts by the stop poll after each beat alone"
                         );
-                        if let Err(err) = reconcile_held_dispatches(&live, poller.as_ref()).await {
-                            tracing::warn!(error = %err, "cancel router reconciliation poll failed: {err}");
-                        }
+                        notices = NoticeSource::ListenerStopped;
                     }
                 },
-                PayloadEvent::Gap | PayloadEvent::Overflowed => {
-                    if let Err(err) = reconcile_held_dispatches(&live, poller.as_ref()).await {
-                        tracing::warn!(
-                            error = %err,
-                            "cancel router gap/overflow reconciliation poll failed: {err}"
-                        );
-                    }
-                }
-                PayloadEvent::Stopped => break,
             }
         }
+        router.routes
     })
 }
 
 // ---------------------------------------------------------------------------
 // Held workflow wake-up registry & control signal routing
 // ---------------------------------------------------------------------------
-
-/// PostgreSQL `NOTIFY` channel for wake-up linger/cancel routing.
-pub const WAKE_UP_SIGNAL_CHANNEL: &str = "horsies_wake_up_signal";
 
 /// Fencing key identifying one claimed/begun workflow wake-up held on a child seat.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]

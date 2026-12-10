@@ -24,6 +24,7 @@ use crate::broker::terminalization::{
     EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry,
 };
 use crate::catalog::{BuiltInCode, SeatEndCode};
+use crate::core::defaults::RELAY_BATCH;
 use crate::core::lifecycle::{decide_solo_probation, AttemptFence, ExitFacts};
 use crate::core::task::options::RetryConfig;
 use crate::core::value_codec::ValueCodec;
@@ -58,7 +59,8 @@ use crate::worker::recovery::{
     ReaperRelayInputs, TaskEndDeadWorkerReleaser,
 };
 use crate::worker::relay::{
-    AppOutboxListenStopped, AppOutboxRelays, RelayLoopInputs, RELAY_LISTEN_SAFETY_PASS_EVERY,
+    log_relay_failures, relay_same_db_commands, AppOutboxListenStopped, AppOutboxRelays,
+    RelayError, RelayLoopInputs, RelayPassReport, RelaySource, RELAY_LISTEN_SAFETY_PASS_EVERY,
 };
 use crate::worker::retry::{evaluate_retry_config, RetryConfigDecision};
 use crate::workflow_engine::wake_up::{
@@ -1158,6 +1160,29 @@ impl WorkerCoordinator {
             *guard = tracker_snapshot;
         }
 
+        Ok(report)
+    }
+
+    /// One bounded relay pass of the held commands of the horsies database
+    /// (at most [`RELAY_BATCH`] answers): the pass that a relay notice or a
+    /// reconnect of the listener wakes. The notices that the applied
+    /// commands owe (the doorbells of their sends and starts) are sent after
+    /// their commits by the pump of the worker. Each failed command is logged
+    /// and stays queued. The recovery turn relays the same commands at its
+    /// interval, which catches a notice lost otherwise.
+    ///
+    /// Errors: [`RelayError`] when the pass failed before a command row was
+    /// locked; each command answered before it is committed.
+    pub async fn relay_held_commands(&self) -> Result<RelayPassReport, RelayError> {
+        let report = relay_same_db_commands(
+            &self.main_pool,
+            self.log,
+            self.notice_pump.as_ref(),
+            self.codec.as_deref(),
+            RELAY_BATCH,
+        )
+        .await?;
+        log_relay_failures(RelaySource::HorsiesDatabase, &report);
         Ok(report)
     }
 

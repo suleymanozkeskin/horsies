@@ -129,6 +129,15 @@ impl ListenError {
     }
 }
 
+/// The listener refused the subscription of one channel: the channel and
+/// the cause. Nothing of that channel is subscribed.
+#[derive(Debug, thiserror::Error)]
+#[error("the channel {} could not be subscribed: {cause}", .channel.as_str())]
+pub struct ChannelSubscriptionRefused {
+    pub channel: ChannelName,
+    pub cause: ListenError,
+}
+
 /// What ended the session check before its NOTIFY arrived.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CheckInterruption {

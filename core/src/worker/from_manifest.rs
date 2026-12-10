@@ -19,7 +19,9 @@
 //!    until it runs;
 //! 8. the relays of the outboxes of the separate app databases: their
 //!    pools, outboxes and wakes;
-//! 9. the subscription of the stop notice channel;
+//! 9. the subscriptions of the process listener: the doorbell of each
+//!    served claim route and the queue pause notice (the claim wakes), the
+//!    stop notices, and the relay notice of the horsies database;
 //! 10. the child pools of the profile and the wait for their first
 //!     generation, then the stop notice router;
 //! 11. the coordinator: the held ends of the profile, one end batcher for
@@ -28,14 +30,17 @@
 //!
 //! It then serves until `stop` is cancelled or an operator asks the drain:
 //! the claim loop (the wake-ups of each budget into its free seats, then
-//! the tasks), the recovery turn (the reaper, the expiry, deadline,
-//! arrival, grow and idle key passes, the partition maintenance, the relay
-//! of the held commands of the horsies database, the change-waiter pass),
-//! the relays of the separate app databases and, when the manifest asks
-//! for it, the scheduler. The graceful stop releases the begun wake-ups
-//! that no seat took, stops the pools by their drain timeout, stops the
-//! stop notice router, waits for the attempt ends in flight before the end
-//! batcher closes, closes the relays, and closes every pool and connection.
+//! the tasks; woken by a doorbell, a freed seat, a ready child or the safety
+//! poll), the recovery turn (the reaper, the expiry, deadline, arrival,
+//! grow and idle key passes, the partition maintenance, the relay of the
+//! held commands of the horsies database, the change-waiter pass), the
+//! relay of the held commands at each relay notice, the relays of the
+//! separate app databases and, when the manifest asks for it, the
+//! scheduler. The graceful stop releases the begun wake-ups that no seat
+//! took, stops the pools by their drain timeout, stops the stop notice
+//! router, drops the subscriptions, waits for the attempt ends in flight
+//! before the end batcher closes, closes the relays, and closes every pool
+//! and connection.
 //!
 //! Each boot step logs one INFO record on the target [`WORKER_BOOT`] with
 //! the field `step` ([`BootStep`]).
@@ -54,6 +59,9 @@ mod child_exits;
 mod claimed;
 #[cfg(test)]
 mod exit_tests;
+#[cfg(test)]
+mod notice_tests;
+mod notices;
 mod serve;
 #[cfg(test)]
 mod serve_tests;
@@ -63,6 +71,7 @@ mod tests;
 mod wake_ups;
 mod workflows;
 
+pub use notices::HeldCommandRelayEnd;
 pub use services::{AppOutboxRelaysEnd, StartRelaysRefused};
 pub use wake_ups::WakeUpsAtStop;
 
@@ -74,7 +83,7 @@ use tokio_util::sync::CancellationToken;
 use crate::broker::client_family::ClientFamily;
 use crate::broker::connect::ProcessConnectError;
 use crate::broker::pools::{CloseOutcome, PoolSettingsError};
-use crate::broker::process_listener::ListenError;
+use crate::broker::process_listener::ChannelSubscriptionRefused;
 use crate::broker::registries::{
     ClusterSettingsDeclaration, CodeScheduleDeclaration, RegistrationError,
     RetentionClassDeclaration, RunLimitDeclaration, TaskDeclaration, WorkflowDeclaration,
@@ -86,6 +95,7 @@ use crate::core::value_codec::ValueCodec;
 use crate::core::PostgresConfigError;
 use crate::db::CheckoutFailure;
 use crate::worker::backoff::{DatabaseStartFailed, StartRetrySchedule};
+use crate::worker::cancel_router::StopRoutes;
 use crate::worker::children::ChildrenStopped;
 use crate::worker::config::ServedQueuesRefused;
 use crate::worker::executor::placement::PlacementRefused;
@@ -160,7 +170,7 @@ pub enum BootStep {
     BeatRuntime,
     PartitionCoverage,
     AppOutboxRelays,
-    StopNotices,
+    Notices,
     Children,
     Serving,
 }
@@ -176,7 +186,7 @@ impl BootStep {
             Self::BeatRuntime => "beat_runtime",
             Self::PartitionCoverage => "partition_coverage",
             Self::AppOutboxRelays => "app_outbox_relays",
-            Self::StopNotices => "stop_notices",
+            Self::Notices => "notices",
             Self::Children => "children",
             Self::Serving => "serving",
         }
@@ -264,9 +274,11 @@ pub enum WorkerStartRefused {
     /// The relay of a separate app database did not start.
     #[error("{0}")]
     AppOutboxRelays(StartRelaysRefused),
-    /// The listener refused the subscription of the stop notice channel.
-    #[error("the stop notice channel could not be subscribed: {0}")]
-    StopNotices(ListenError),
+    /// The listener refused the subscription of one of its channels: a
+    /// doorbell of a served route, the queue pause notice, the stop notices
+    /// or the relay notice.
+    #[error("{0}")]
+    Notices(ChannelSubscriptionRefused),
     /// The spawner thread of the children did not start.
     #[error("the child spawner did not start: {0}")]
     Spawner(SpawnerStartError),
@@ -295,6 +307,10 @@ pub struct WorkerStopped {
     pub wake_ups: WakeUpsAtStop,
     /// How the relays of the separate app databases ended.
     pub app_outbox_relays: AppOutboxRelaysEnd,
+    /// How the relay of the held commands at the relay notices ended.
+    pub held_command_relay: HeldCommandRelayEnd,
+    /// The stops that the stop notice router routed, by what found each.
+    pub stop_routes: StopRoutes,
     /// The stop of the pools by their drain timeout.
     pub children: ChildrenStopped,
     /// The wait for the ends in flight and the close of the end batcher.
