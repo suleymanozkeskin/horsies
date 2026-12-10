@@ -111,17 +111,18 @@ def test_real_manifest_loads_with_expected_guarantee_and_cell_counts() -> None:
     assert 'send-in' in manifest.guarantees
     assert 'type-contract' in manifest.guarantees
 
-    # Every cell in the 0.9.0 matrix (182 distinct cells after retiring the 17
-    # 0.8.2 rows L14, L18*, L23, L29-L35 and adding core baseline and task-path
-    # fault proof cells), deriving each cell's kind from every entry in that cell.
+    # Every cell in the 0.9.0 matrix (183 distinct cells after retiring the 17
+    # 0.8.2 rows L14, L18*, L23, L29-L35 and adding core baseline, task-path
+    # and wake-up fault proof cells), deriving each cell's kind from every
+    # entry in that cell.
     cell_kind_by_cell = cell_kinds_by_cell(manifest.entries)
 
-    assert len(cell_kind_by_cell) == 182
+    assert len(cell_kind_by_cell) == 183
     kind_counts = Counter(cell_kind_by_cell.values())
     assert kind_counts[CellKind.ROW] == 78
     assert kind_counts[CellKind.ROW_CALIBRATION] == 3
-    assert kind_counts[CellKind.LINK] == 68
-    assert kind_counts[CellKind.SUITE_GAP] == 30
+    assert kind_counts[CellKind.LINK] == 76
+    assert kind_counts[CellKind.SUITE_GAP] == 23
     assert kind_counts[CellKind.UNMAPPED] == 3
 
     # Cells that are fully LINK stay LINK; cells with any deferred missing
@@ -142,6 +143,10 @@ def test_real_manifest_loads_with_expected_guarantee_and_cell_counts() -> None:
     assert cell_kind_by_cell['caps-and-priority/run-limit-concurrency-and-grow'] is CellKind.LINK
     assert cell_kind_by_cell['task-end-survives-outage/kill-in-finalize'] is CellKind.ROW
     assert cell_kind_by_cell['workflow-cancel/crash-while-draining'] is CellKind.LINK
+    assert cell_kind_by_cell['node-advance-once/wire-faults'] is CellKind.LINK
+    assert cell_kind_by_cell['node-advance-once/reply-reset'] is CellKind.ROW
+    assert cell_kind_by_cell['workflow-terminates/reconcile'] is CellKind.LINK
+    assert cell_kind_by_cell['workflow-start-once/lost-reply'] is CellKind.SUITE_GAP
 
     # Retired monolithic L1 id and retired 0.8.2 rows must not linger on any entry.
     assert all(e.id != 'L1' for e in manifest.entries)

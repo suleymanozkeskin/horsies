@@ -1,0 +1,318 @@
+//! Races of a change wait's registration against the change it waits for:
+//! the state of a workflow run against a pause and a resume, and its end
+//! against the run end, in both orders. Each order gives the wake: a
+//! registration first is followed by a change notice that the change-waiter
+//! pass delivers; a change first is read by the registration, which then
+//! answers at once and leaves no waiter row.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use tokio_postgres::types::ToSql;
+use uuid::Uuid;
+
+use super::harness::{count, wait_until_blocked_by, Holder, LockWait};
+use super::support::{at, checkout_statement, pid_in, signals_fixture, DURABLE};
+use crate::broker::core_rows::{checkout_batch, StatementLog};
+use crate::catalog::WorkflowRunState;
+use crate::core::history::identity::uuid7::mint_workflow_id;
+use crate::db::{IsolationLevel, Transaction, WorkDeadline};
+use crate::workflow_engine::change_waiters::{
+    read_change_fact_in_tx, register_change_waiter_in_tx, run_change_waiter_pass,
+    ChangeWaiterRegistration, MemberFactRead, ObservedFact, SeenToken, WatchedFact,
+    WorkflowRunFact,
+};
+use crate::workflow_engine::lifecycle::{
+    run_command_locked_in_tx, run_workflow_run_command, CommandAnswer, CommandIssuer,
+    CommandOutcome, WorkflowRunCommand, WorkflowRunCommandAction,
+};
+use crate::workflow_engine::port_tests::support::GraphTestHarness;
+use crate::workflow_engine::signals::{lock_runs_in_key_order_in, RunLockMode};
+
+/// The body of a wait's registration in the waiter's frontier: lock S of the
+/// watched run, the fact read against the token, and the waiter row when
+/// nothing changed past the token.
+async fn register_in(
+    tx: &mut Transaction<'_>,
+    watched: WatchedFact,
+    token: SeenToken,
+    waiter: Uuid,
+    h: &GraphTestHarness,
+    deadline: WorkDeadline,
+) -> MemberFactRead {
+    let target = watched.target_id();
+    lock_runs_in_key_order_in(
+        tx,
+        StatementLog::Off,
+        &[(target, RunLockMode::Shared)],
+        deadline,
+    )
+    .await
+    .expect("lock S of the watched run");
+    let read = read_change_fact_in_tx(tx, StatementLog::Off, watched, token, deadline)
+        .await
+        .expect("the fact read");
+    if let MemberFactRead::Unchanged(seen) = read {
+        let registration = ChangeWaiterRegistration {
+            watched,
+            token: seen,
+            waiter: at(h, waiter),
+            waiter_step_seq: 1,
+        };
+        register_change_waiter_in_tx(tx, StatementLog::Off, &registration, deadline)
+            .await
+            .expect("the waiter row");
+    }
+    read
+}
+
+/// A registration in its own transaction, as a frontier commits it.
+async fn register(
+    h: &GraphTestHarness,
+    watched: WatchedFact,
+    token: SeenToken,
+    waiter: Uuid,
+) -> MemberFactRead {
+    let deadline = h.pool.caller_work_deadline();
+    let mut conn = checkout_batch(&h.pool, checkout_statement(), deadline)
+        .await
+        .expect("a connection");
+    let mut tx = conn
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .expect("begin");
+    let read = register_in(&mut tx, watched, token, waiter, h, deadline).await;
+    tx.commit(deadline).await.expect("commit the registration");
+    read
+}
+
+fn command(
+    h: &GraphTestHarness,
+    run: Uuid,
+    action: WorkflowRunCommandAction,
+) -> WorkflowRunCommand {
+    WorkflowRunCommand {
+        target: at(h, run),
+        command_id: mint_workflow_id().expect("a command id"),
+        operator_reason: "a race test".to_owned(),
+        issuer: CommandIssuer::Operator,
+        action,
+    }
+}
+
+fn watched(h: &GraphTestHarness, run: Uuid, fact: WorkflowRunFact) -> WatchedFact {
+    WatchedFact::WorkflowRun {
+        run: at(h, run),
+        fact,
+    }
+}
+
+/// Counts of one target: waiter rows, change notices of `fact_kind`.
+async fn waiters_and_notices(h: &GraphTestHarness, target: Uuid, fact_kind: i16) -> (i64, i64) {
+    let observer = h.db.connect().await;
+    let params: [&(dyn ToSql + Sync); 2] = [&target, &fact_kind];
+    let waiters = count(
+        &observer,
+        "SELECT count(*) FROM horsies_run_change_waiters WHERE target_id = $1 AND fact_kind = $2",
+        &params,
+    )
+    .await;
+    let notices = count(
+        &observer,
+        "SELECT count(*) FROM horsies_run_change_notices WHERE target_id = $1 AND fact_kind = $2",
+        &params,
+    )
+    .await;
+    (waiters, notices)
+}
+
+/// Runs one change-waiter pass and counts the items it gave `waiter`.
+async fn pass_delivers(h: &GraphTestHarness, waiter: Uuid, fact_kind: i16) -> (usize, i64) {
+    let report = run_change_waiter_pass(&h.pool, StatementLog::Off)
+        .await
+        .expect("the pass");
+    let observer = h.db.connect().await;
+    let items = count(
+        &observer,
+        "SELECT count(*) FROM horsies_workflow_run_inbox \
+         WHERE workflow_run_id = $1 AND kind = 5 AND fact_kind = $2",
+        &[&waiter, &fact_kind],
+    )
+    .await;
+    (report.waiters_woken, items)
+}
+
+/// Holds a registration of `watched` on `token`, runs `change` while it
+/// waits for the registration's lock S, and commits the registration.
+async fn registration_first<F, T>(
+    h: &GraphTestHarness,
+    watched: WatchedFact,
+    token: SeenToken,
+    waiter: Uuid,
+    change: F,
+) -> T
+where
+    F: std::future::Future<Output = T>,
+{
+    let observer = h.db.connect().await;
+    let deadline = h.pool.caller_work_deadline();
+    let mut conn = checkout_batch(&h.pool, checkout_statement(), deadline)
+        .await
+        .expect("a connection");
+    let mut tx = conn
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .expect("begin");
+    let registrar = pid_in(&mut tx, deadline).await;
+    let read = register_in(&mut tx, watched, token, waiter, h, deadline).await;
+    assert!(matches!(read, MemberFactRead::Unchanged(_)), "got {read:?}");
+    let (changed, ()) = tokio::join!(change, async {
+        let _change_waits = wait_until_blocked_by(&observer, registrar, LockWait::Advisory).await;
+        tx.commit(deadline).await.expect("commit the registration");
+    });
+    changed
+}
+
+#[tokio::test]
+async fn a_pause_that_waits_for_a_state_wait_registration_writes_the_notice_and_the_pass_wakes_the_waiter(
+) {
+    let h = signals_fixture().await;
+    let target = h.start_graph(DURABLE, 1, b"{}").await;
+    let waiter = h.start_graph(DURABLE, 1, b"{}").await;
+    let pause = command(&h, target, WorkflowRunCommandAction::Pause);
+    let paused = registration_first(
+        &h,
+        watched(&h, target, WorkflowRunFact::State),
+        SeenToken::State(WorkflowRunState::Active),
+        waiter,
+        run_workflow_run_command(&h.pool, StatementLog::Off, None, &pause),
+    )
+    .await;
+    assert!(
+        matches!(paused, Ok(CommandAnswer::Applied { .. })),
+        "got {paused:?}"
+    );
+    assert_eq!(waiters_and_notices(&h, target, 2).await, (1, 1));
+    assert_eq!(pass_delivers(&h, waiter, 2).await, (1, 1));
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_state_wait_registration_that_waits_for_a_resume_answers_the_change_and_leaves_no_row() {
+    let h = signals_fixture().await;
+    let target = h.start_graph(DURABLE, 1, b"{}").await;
+    let waiter = h.start_graph(DURABLE, 1, b"{}").await;
+    let pause = command(&h, target, WorkflowRunCommandAction::Pause);
+    let _paused = run_workflow_run_command(&h.pool, StatementLog::Off, None, &pause)
+        .await
+        .expect("the pause");
+    let observer = h.db.connect().await;
+    let resume = command(&h, target, WorkflowRunCommandAction::Resume);
+    let deadline = h.pool.caller_work_deadline();
+    let mut conn = checkout_batch(&h.pool, checkout_statement(), deadline)
+        .await
+        .expect("a connection");
+    let mut tx = conn
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .expect("begin");
+    let resumer = pid_in(&mut tx, deadline).await;
+    let resumed = run_command_locked_in_tx(&mut tx, StatementLog::Off, &resume, deadline)
+        .await
+        .expect("the resume");
+    assert!(
+        matches!(resumed, CommandOutcome::Written(_)),
+        "got {resumed:?}"
+    );
+    let state = watched(&h, target, WorkflowRunFact::State);
+    let paused_token = SeenToken::State(WorkflowRunState::Paused);
+    let (read, ()) = tokio::join!(register(&h, state, paused_token, waiter), async {
+        let _registration_waits =
+            wait_until_blocked_by(&observer, resumer, LockWait::Advisory).await;
+        tx.commit(deadline).await.expect("commit the resume");
+    });
+    assert!(
+        matches!(
+            read,
+            MemberFactRead::Changed(ObservedFact::WorkflowState {
+                state: WorkflowRunState::Active,
+                ..
+            })
+        ),
+        "got {read:?}"
+    );
+    assert_eq!(waiters_and_notices(&h, target, 2).await, (0, 0));
+    h.teardown().await;
+}
+
+async fn end_in(h: &GraphTestHarness, holder: &Holder, run: Uuid) {
+    let class = h.workflow_class_id;
+    let params: [&(dyn ToSql + Sync); 2] = [&run, &class];
+    let status: String = holder
+        .query(
+            "SELECT write_status FROM horsies_end_workflow_run($1, $2, 7::smallint)",
+            &params,
+        )
+        .await
+        .first()
+        .map(|row| row.get(0))
+        .expect("a status");
+    assert_eq!(status, "ENDED");
+}
+
+#[tokio::test]
+async fn a_run_end_that_waits_for_an_end_wait_registration_writes_the_notice_and_the_pass_wakes_the_waiter(
+) {
+    let h = signals_fixture().await;
+    let target = h.start_graph(DURABLE, 1, b"{}").await;
+    let waiter = h.start_graph(DURABLE, 1, b"{}").await;
+    let ender = Holder::connect(h.db.url()).await;
+    ender.begin().await;
+    registration_first(
+        &h,
+        watched(&h, target, WorkflowRunFact::End),
+        SeenToken::NotSeenYet,
+        waiter,
+        end_in(&h, &ender, target),
+    )
+    .await;
+    ender.commit().await;
+    assert_eq!(waiters_and_notices(&h, target, 1).await, (1, 1));
+    assert_eq!(pass_delivers(&h, waiter, 1).await, (1, 1));
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn an_end_wait_registration_that_waits_for_the_run_end_answers_the_end_and_leaves_no_row() {
+    let h = signals_fixture().await;
+    let target = h.start_graph(DURABLE, 1, b"{}").await;
+    let waiter = h.start_graph(DURABLE, 1, b"{}").await;
+    let observer = h.db.connect().await;
+    let ender = Holder::connect(h.db.url()).await;
+    ender.begin().await;
+    end_in(&h, &ender, target).await;
+    let end = watched(&h, target, WorkflowRunFact::End);
+    let (read, ()) = tokio::join!(register(&h, end, SeenToken::NotSeenYet, waiter), async {
+        let _registration_waits =
+            wait_until_blocked_by(&observer, ender.pid(), LockWait::Advisory).await;
+        ender.commit().await;
+    });
+    assert!(
+        matches!(
+            read,
+            MemberFactRead::Changed(ObservedFact::WorkflowEnded {
+                state: WorkflowRunState::Completed,
+                ..
+            })
+        ),
+        "got {read:?}"
+    );
+    assert_eq!(waiters_and_notices(&h, target, 1).await, (0, 0));
+    h.teardown().await;
+}

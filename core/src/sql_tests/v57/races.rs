@@ -1,0 +1,33 @@
+//! Two-session race tests of the 0.9.0 write paths on live PostgreSQL.
+//!
+//! Each test runs one production path in one session while a second session
+//! holds the lock that the race is about, in a fixed order: the holder takes
+//! its lock first, the test sees the production backend wait for it in
+//! `pg_stat_activity` ([`harness::wait_until_blocked_by`]), and only then
+//! does the holder commit or roll back. A path that must not wait for a held
+//! lock runs under a bound ([`harness::finishes_without_waiting`]). The
+//! assertions are the outcomes that the data design states for each order.
+//!
+//! The holder runs a production statement where one exists (for example the
+//! run end function in its own transaction), or a production in-transaction
+//! path whose commit the test delays; a bare row or advisory lock stands in
+//! only for a lock that no single production statement takes alone.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+mod change_waits;
+mod commands;
+mod end_request;
+mod graph_start;
+mod harness;
+mod lock_order;
+mod signal_identity;
+mod signal_or_start;
+mod support;

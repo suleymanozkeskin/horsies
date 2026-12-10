@@ -15,6 +15,8 @@ use tokio_postgres::SimpleQueryMessage;
 use super::harness::{describe, Session};
 use crate::test_support::TestDatabase;
 
+mod races;
+
 const SCHEMA_SQL: &str = include_str!("../../baseline/0001_schema.sql");
 const COMPACT_CHECKS_SQL: &str = include_str!("../../baseline/0002_compact_checks.sql");
 

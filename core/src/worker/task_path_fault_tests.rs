@@ -2,9 +2,13 @@
 //!
 //! Uses an in-process PostgreSQL wire-protocol v3 fault proxy (`TaskFaultProxy`)
 //! capable of pass-through, peer reset, pre-commit disconnect (before `COMMIT`
-//! reaches PostgreSQL), and post-commit reply interception (immediately after
+//! reaches PostgreSQL), post-commit reply interception (immediately after
 //! PostgreSQL emits `CommandComplete("COMMIT")` so the transaction is durably
-//! committed in WAL while the client observes an interrupted connection).
+//! committed in WAL while the client observes an interrupted connection), and
+//! a silent peer at `COMMIT` (the proxy holds the `COMMIT` and every later
+//! byte, sends no FIN or RST, and closes the server side only when the client
+//! closes its socket, so PostgreSQL rolls the transaction back). The wake-up
+//! fault tests of the workflow engine share the proxy.
 
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -92,7 +96,7 @@ const PG_CLIENT_COMMIT_BYTES: &[u8] = b"COMMIT";
 
 /// One-shot wire-level fault rule armed on [`TaskFaultProxy`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum WireFaultRule {
+pub(super) enum WireFaultRule {
     PassThrough,
     /// Intercept the next `CommandComplete("COMMIT")` reply from PostgreSQL and
     /// drop the TCP socket before forwarding it to the client.
@@ -100,23 +104,29 @@ enum WireFaultRule {
     /// Drop the TCP socket when the client sends `COMMIT`, before forwarding
     /// `COMMIT` to PostgreSQL (so PostgreSQL rolls back the open transaction).
     ResetBeforeNextCommitSend,
+    /// When the client sends `COMMIT`, forward nothing more in either
+    /// direction and send no FIN or RST: the client waits for a reply that
+    /// never comes until its own deadline closes its socket; then the proxy
+    /// closes the server side and PostgreSQL rolls the transaction back.
+    SilentFromNextCommitSend,
 }
 
 struct ProxySharedState {
     rule: Mutex<WireFaultRule>,
     intercepted_commit_replies: AtomicUsize,
     intercepted_before_commits: AtomicUsize,
+    silenced_commits: AtomicUsize,
 }
 
 /// In-process TCP fault proxy sitting between a [`CorePool`] and PostgreSQL.
-struct TaskFaultProxy {
+pub(super) struct TaskFaultProxy {
     addr: SocketAddr,
     shared: Arc<ProxySharedState>,
     cancel: CancellationToken,
 }
 
 impl TaskFaultProxy {
-    async fn start_for_url(db_url: &str) -> Self {
+    pub(super) async fn start_for_url(db_url: &str) -> Self {
         let upstream_addr = resolve_upstream_addr(db_url).await;
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
@@ -126,6 +136,7 @@ impl TaskFaultProxy {
             rule: Mutex::new(WireFaultRule::PassThrough),
             intercepted_commit_replies: AtomicUsize::new(0),
             intercepted_before_commits: AtomicUsize::new(0),
+            silenced_commits: AtomicUsize::new(0),
         });
         let cancel = CancellationToken::new();
 
@@ -156,7 +167,7 @@ impl TaskFaultProxy {
         }
     }
 
-    fn proxy_url_for(&self, db_url: &str) -> String {
+    pub(super) fn proxy_url_for(&self, db_url: &str) -> String {
         rewrite_url_host_port(db_url, self.addr)
     }
 
@@ -186,6 +197,26 @@ impl TaskFaultProxy {
         self.shared
             .intercepted_before_commits
             .load(Ordering::SeqCst)
+    }
+
+    /// Arms `rule` for the next `COMMIT` of any connection through the proxy.
+    pub(super) fn arm(&self, rule: WireFaultRule) {
+        let mut guard = self.shared.rule.lock().expect("proxy rule lock");
+        *guard = rule;
+    }
+
+    /// How many times each rule fired: lost commit replies, cuts before a
+    /// `COMMIT`, silenced `COMMIT`s.
+    pub(super) fn fired(&self) -> (usize, usize, usize) {
+        (
+            self.shared
+                .intercepted_commit_replies
+                .load(Ordering::SeqCst),
+            self.shared
+                .intercepted_before_commits
+                .load(Ordering::SeqCst),
+            self.shared.silenced_commits.load(Ordering::SeqCst),
+        )
     }
 }
 
@@ -228,6 +259,9 @@ fn try_trigger_rule(shared: &ProxySharedState, expected: WireFaultRule) -> bool 
                     .intercepted_before_commits
                     .fetch_add(1, Ordering::SeqCst);
             }
+            WireFaultRule::SilentFromNextCommitSend => {
+                shared.silenced_commits.fetch_add(1, Ordering::SeqCst);
+            }
             WireFaultRule::PassThrough => {}
         }
         true
@@ -257,6 +291,7 @@ async fn handle_connection(
     let mut u2c_buf = [0u8; 8192];
     let mut c2u_pending: Vec<u8> = Vec::new();
     let mut u2c_pending: Vec<u8> = Vec::new();
+    let mut silent = false;
 
     loop {
         tokio::select! {
@@ -267,12 +302,25 @@ async fn handle_connection(
                 if n == 0 {
                     return;
                 }
+                if silent {
+                    // A silent peer: read and drop, so the client's close is seen.
+                    continue;
+                }
                 let rule = *shared.rule.lock().expect("proxy rule lock");
-                if rule == WireFaultRule::ResetBeforeNextCommitSend {
+                if matches!(
+                    rule,
+                    WireFaultRule::ResetBeforeNextCommitSend
+                        | WireFaultRule::SilentFromNextCommitSend
+                ) {
                     c2u_pending.extend_from_slice(&c2u_buf[..n]);
                     if find_subslice(&c2u_pending, PG_CLIENT_COMMIT_BYTES).is_some()
-                        && try_trigger_rule(&shared, WireFaultRule::ResetBeforeNextCommitSend)
+                        && try_trigger_rule(&shared, rule)
                     {
+                        if rule == WireFaultRule::SilentFromNextCommitSend {
+                            silent = true;
+                            c2u_pending.clear();
+                            continue;
+                        }
                         // Drop both sockets immediately without forwarding COMMIT.
                         return;
                     }
@@ -298,6 +346,9 @@ async fn handle_connection(
                 let Ok(n) = read_u else { return };
                 if n == 0 {
                     return;
+                }
+                if silent {
+                    continue;
                 }
                 let rule = *shared.rule.lock().expect("proxy rule lock");
                 if rule == WireFaultRule::ResetOnNextCommitReply {

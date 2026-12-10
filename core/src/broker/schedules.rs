@@ -84,6 +84,8 @@ use crate::worker::scheduler::config_digest::config_digest;
 mod fire_list;
 mod fire_targets;
 #[cfg(test)]
+mod target_change_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod workflow_target_tests;
@@ -662,6 +664,16 @@ impl FireTargetKind {
             other => panic!(
                 "schedule {schedule:?} has target_kind {other}, outside its definition CHECK"
             ),
+        }
+    }
+
+    /// The kind of the other run family: a schedule's target can change
+    /// between a task and a workflow, so a fire time's fixed id is probed in
+    /// both. Pure.
+    const fn other(self) -> Self {
+        match self {
+            Self::Task => Self::Workflow,
+            Self::Workflow => Self::Task,
         }
     }
 

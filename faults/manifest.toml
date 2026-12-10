@@ -1742,11 +1742,22 @@ cell = "cancel/cas"
 guarantee = "cancel"
 client = "core"
 runner = "cargo"
-id = "horsies-core --exact broker::lifecycle_operations::tests::cancel_task_run_covers_waiting_claimed_running_cancelling_ended_and_absent"
+id = "horsies-core --exact broker::task_run_cancel::tests::a_cancel_of_a_running_task_run_requests_its_stop_owes_the_notice_and_its_end_is_cancelled"
 cargo_target = "lib"
 requires = ["postgres-createdb"]
 kind = "LINK"
-note = "Cancel transitions waiting, claimed, running (state 5), cancelling, ended, and absent task runs cleanly"
+note = "A cancel of a running task run requests its stop under the entry lock, owes the notice, and the end is cancelled once"
+
+[[entry]]
+cell = "cancel/cas"
+guarantee = "cancel"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact broker::task_run_cancel::tests::a_cancel_of_an_absent_task_run_answers_absent_and_a_waiting_one_ends_cancelled_once"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "A cancel of an absent task run answers absent; a waiting one ends cancelled once"
 
 [[entry]]
 cell = "cancel/cas"
@@ -2798,21 +2809,12 @@ note = "TypeScript postgres.js (postgresTransaction): downstream reset_peer on C
 cell = "workflow-start-once/concurrent"
 guarantee = "workflow-start-once"
 client = "core"
-runner = "missing"
-id = "core:workflow_engine::port_tests::start_rows::two_concurrent_starts_with_one_id_make_one_workflow"
-requires = []
-kind = "SUITE-GAP"
-note = "Deferred until this core module is ported to the 0.9.0 baseline"
-
-[[entry]]
-cell = "workflow-start-once/concurrent"
-guarantee = "workflow-start-once"
-client = "core"
-runner = "missing"
-id = "core:workflow_engine::port_tests::start_rows::two_concurrent_starts_with_one_id_and_two_commands_make_one_workflow"
-requires = []
-kind = "SUITE-GAP"
-note = "Deferred until this core module is ported to the 0.9.0 baseline"
+runner = "cargo"
+id = "horsies-core --exact broker::workflow_start::tests::keyed_workflow_start_once_zero_positive_forever_conflict_and_six_way_concurrent_race"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "Six concurrent keyed starts of one key make one workflow run; keep 0, a positive keep and forever answer the replay or the key conflict"
 
 [[entry]]
 cell = "workflow-start-once/concurrent"
@@ -2891,14 +2893,36 @@ requires = ["postgres-createdb", "native-addon"]
 kind = "LINK"
 
 [[entry]]
+cell = "workflow-start-once/lost-reply"
+guarantee = "workflow-start-once"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact broker::workflow_start::tests::workflow_repeat_lost_reply_repair_and_outcome_unknown_round_trip"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "A lost start reply answers OutcomeUnknown; its repeat returns the first start's run and writes no second run"
+
+[[entry]]
+cell = "workflow-start-once/lost-reply"
+guarantee = "workflow-start-once"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact worker::wake_up_fault_tests::a_lost_reply_a_cut_and_a_silent_peer_at_the_relay_apply_start_the_held_run_once"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "Wire faults at the relay's apply of a held workflow start (lost commit reply, cut before COMMIT, silent peer at COMMIT): the next pass starts the run once and the call answer names it"
+
+[[entry]]
 cell = "workflow-start-once/after-retention"
 guarantee = "workflow-start-once"
 client = "core"
 runner = "missing"
-id = "core:workflow_engine/port_tests/start_rows.rs"
+id = "core:broker/workflow_start.rs"
 requires = []
 kind = "SUITE-GAP"
-note = "Missing suite proof planned in core:workflow_engine/port_tests/start_rows.rs"
+note = "No core test yet starts a root workflow run whose id range is closed; the closed-range refusal is tested for a held signal-or-start start (workflow_engine::signals::held_calls_tests) and a schedule fire (broker::schedules::tests)"
 
 [[entry]]
 cell = "workflow-start-once/async-failover"
@@ -2942,24 +2966,48 @@ kind = "ROW"
 note = "Downstream reset_peer on workflow phase-2 replies across ISOLATED, SHARED_ASYNC, and SHARED_THREAD diamonds"
 
 [[entry]]
-cell = "node-advance-once/logic"
+cell = "node-advance-once/wire-faults"
 guarantee = "node-advance-once"
 client = "core"
-runner = "missing"
-id = "core:workflow_engine::port_tests::node_finalize::a_lost_reply_is_retried_and_the_replay_runs_phase_two"
-requires = []
-kind = "SUITE-GAP"
-note = "Deferred until this core module is ported to the 0.9.0 baseline"
+runner = "cargo"
+id = "horsies-core --exact worker::wake_up_fault_tests::a_lost_reply_a_cut_and_a_silent_peer_at_a_frontier_commit_record_the_step_once"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "Wire faults at a durable frontier commit (lost commit reply, cut before COMMIT, silent peer at COMMIT): the same wake-up on a healthy connection records the step once and completes the run"
+
+[[entry]]
+cell = "node-advance-once/wire-faults"
+guarantee = "node-advance-once"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact worker::wake_up_fault_tests::a_lost_reply_a_cut_and_a_silent_peer_at_the_begin_of_a_wake_up_begin_it_once"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "Wire faults at the begin of a wake-up: a committed begin is found again (AlreadyBegun), a rolled-back one begins once; the body runs once and one wake-up record is written"
 
 [[entry]]
 cell = "node-advance-once/logic"
 guarantee = "node-advance-once"
 client = "core"
-runner = "missing"
-id = "core:workflow_engine::phase2_recovery::tests::recovery_contains_retaining_row_advances_healthy_row_and_quarantines_at_bound"
-requires = []
-kind = "SUITE-GAP"
-note = "Deferred until this core module is ported to the 0.9.0 baseline"
+runner = "cargo"
+id = "horsies-core --exact workflow_engine::wake_up::tests::reconnect_reconciliation_recovers_lost_replies_and_unhosted_claims"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "After a reconnect the worker reconciles lost wake-up replies and its claimed wake-ups that no host runs"
+
+[[entry]]
+cell = "node-advance-once/logic"
+guarantee = "node-advance-once"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact workflow_engine::port_tests::completion_path::origin_4_step_end_atomically_writes_single_store_outcome_inbox_and_arms_wake_up"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "A step task's end writes its one outcome, its inbox item and the wake of its run in one transaction"
 
 [[entry]]
 cell = "node-advance-once/logic"
@@ -3006,61 +3054,66 @@ note = "db.refuse on worker proxies longer than workflow_recovery_failure_limit 
 cell = "workflow-terminates/limit-logic"
 guarantee = "workflow-terminates"
 client = "core"
-runner = "missing"
-id = "core:workflow_engine::port_tests::recovery_limit_pass::a_transient_raise_never_counts"
-requires = []
-kind = "SUITE-GAP"
-note = "Deferred until this core module is ported to the 0.9.0 baseline"
+runner = "cargo"
+id = "horsies-core --exact workflow_engine::wake_up::tests::blamed_crashes_quarantine_at_crash_limit_while_transient_db_errors_never_count"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "Blamed crashes quarantine a run at the wake-up crash limit; transient database errors never count"
 
 [[entry]]
 cell = "workflow-terminates/limit-logic"
 guarantee = "workflow-terminates"
 client = "core"
-runner = "missing"
-id = "core:workflow_engine::port_tests::recovery_limit_pass::a_connection_loss_counts_no_candidate_of_the_pass"
-requires = []
-kind = "SUITE-GAP"
-note = "Deferred until this core module is ported to the 0.9.0 baseline"
+runner = "cargo"
+id = "horsies-core --exact workflow_engine::quarantine::tests::the_begin_and_the_release_at_the_crash_limit_store_the_typed_detail_and_its_event_data"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "The begin and the release at the crash limit quarantine the run with its typed detail and event data"
 
 [[entry]]
 cell = "workflow-terminates/limit-logic"
 guarantee = "workflow-terminates"
 client = "core"
-runner = "missing"
-id = "core:workflow_engine::port_tests::recovery_limit_pass::the_limit_bounds_case_0"
-requires = []
-kind = "SUITE-GAP"
-note = "Deferred until this core module is ported to the 0.9.0 baseline"
+runner = "cargo"
+id = "horsies-core --exact workflow_engine::lifecycle::tests::a_cancel_or_a_fail_of_a_run_stopped_at_the_crash_limit_sets_the_crash_count_to_0_and_its_ending_runs_to_the_end"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "A cancel or a fail of a run stopped at the crash limit resets the crash count, so its ending always runs to the end"
 
 [[entry]]
 cell = "workflow-terminates/reconcile"
 guarantee = "workflow-terminates"
 client = "core"
-runner = "missing"
-id = "core:workflow_engine::port_tests::recovery_cases::recovery_completes_a_workflow_whose_node_completed_and_stores_its_result"
-requires = []
-kind = "SUITE-GAP"
-note = "Deferred until this core module is ported to the 0.9.0 baseline"
+runner = "cargo"
+id = "horsies-core --exact worker::wake_up_fault_tests::a_lost_reply_a_cut_and_a_silent_peer_at_the_end_of_a_durable_run_end_it_and_start_its_hook_once"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "Wire faults at the end of a durable function run: the same wake-up on a healthy connection ends the run once and starts its run hook task run once"
 
 [[entry]]
 cell = "workflow-terminates/reconcile"
 guarantee = "workflow-terminates"
 client = "core"
-runner = "missing"
-id = "core:workflow_engine::port_tests::recovery_cases::a_crashed_task_fails_its_node_and_skips_the_dependent"
-requires = []
-kind = "SUITE-GAP"
-note = "Deferred until this core module is ported to the 0.9.0 baseline"
+runner = "cargo"
+id = "horsies-core --exact workflow_engine::port_tests::error_handling::failed_graph_drains_running_sibling_before_terminal_failed_with_no_output"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "A failed graph drains its running sibling step before it ends failed with no output"
 
 [[entry]]
 cell = "workflow-terminates/synthesized-results"
 guarantee = "workflow-terminates"
 client = "core"
 runner = "missing"
-id = "core:workflow_engine/port_tests/recovery_cases.rs"
+id = "core:worker/recovery/owner_gone.rs"
 requires = []
 kind = "SUITE-GAP"
-note = "Missing suite proof planned in core:workflow_engine/port_tests/recovery_cases.rs"
+note = "No core test yet reaps a step task attempt of a dead worker and checks the failed outcome that its graph step reads"
 
 # === pause-resume ===
 
@@ -3077,11 +3130,12 @@ kind = "LINK"
 cell = "pause-resume/abandon"
 guarantee = "pause-resume"
 client = "core"
-runner = "missing"
-id = "core:workflow_engine::port_tests::error_handling::a_ready_node_of_a_paused_workflow_is_not_enqueued"
-requires = []
-kind = "SUITE-GAP"
-note = "Deferred until this core module is ported to the 0.9.0 baseline"
+runner = "cargo"
+id = "horsies-core --exact workflow_engine::port_tests::error_handling::step_retries_park_when_workflow_paused_and_succeed_after_resume"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "The step retries of a paused graph park and succeed after its resume"
 
 [[entry]]
 cell = "pause-resume/resume"
@@ -3096,11 +3150,12 @@ kind = "LINK"
 cell = "pause-resume/resume"
 guarantee = "pause-resume"
 client = "core"
-runner = "missing"
-id = "core:workflow_engine::port_tests::pause_resume_cancel::the_batch_abandon_refuses_after_a_committed_resume"
-requires = []
-kind = "SUITE-GAP"
-note = "Deferred until this core module is ported to the 0.9.0 baseline"
+runner = "cargo"
+id = "horsies-core --exact workflow_engine::port_tests::pause_resume_cancel::a_paused_run_resumes_to_completion_and_a_fail_ends_a_quarantined_run_with_the_operator_cause"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "A paused graph run resumes to completion; a fail ends a quarantined run with the operator cause"
 
 [[entry]]
 cell = "pause-resume/resume"
@@ -3173,11 +3228,12 @@ kind = "LINK"
 cell = "workflow-limits/depth-nodes"
 guarantee = "workflow-limits"
 client = "core"
-runner = "missing"
-id = "core:workflow_engine::port_tests::subworkflow_rows::a_root_nesting_stops_at_the_depth_limit"
-requires = []
-kind = "SUITE-GAP"
-note = "Deferred until this core module is ported to the 0.9.0 baseline"
+runner = "cargo"
+id = "horsies-core --exact workflow_engine::port_tests::subworkflow_matrix::child_depth_exceeding_32_fails_step_with_child_depth_limit_reached"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "A child run past depth 32 fails its step with CHILD_DEPTH_LIMIT_REACHED"
 
 [[entry]]
 cell = "workflow-limits/depth-nodes"
@@ -3888,10 +3944,10 @@ cell = "retention-horizons/start-after-retention"
 guarantee = "retention-horizons"
 client = "core"
 runner = "missing"
-id = "core:workflow_engine/port_tests/start_rows.rs"
+id = "core:broker/workflow_start.rs"
 requires = []
 kind = "SUITE-GAP"
-note = "Missing suite proof planned in core:workflow_engine/port_tests/start_rows.rs"
+note = "No core test yet starts a root workflow run whose id range is closed; the closed-range refusal is tested for a held signal-or-start start (workflow_engine::signals::held_calls_tests) and a schedule fire (broker::schedules::tests)"
 
 [[entry]]
 cell = "retention-horizons/operational-sweeps-and-bounds"

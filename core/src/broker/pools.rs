@@ -775,7 +775,26 @@ pub(crate) fn worker_core_pool_for_test_url(url: &str, size: u32) -> CorePool {
 /// of a broker. Connects to nothing until the first checkout.
 #[cfg(test)]
 pub(crate) fn session_core_pool_for_test_url(url: &str, size: u32) -> CorePool {
+    let config = PostgresConfig::from_database_url(url);
+    session_core_pool_for_test_config(config, size)
+}
+
+/// As [`session_core_pool_for_test_url`], with every caller deadline of the
+/// pool `pool_timeout_seconds` long: a test that waits for a silent peer
+/// ends its call at that bound.
+#[cfg(test)]
+pub(crate) fn session_core_pool_for_test_url_with_timeout(
+    url: &str,
+    size: u32,
+    pool_timeout_seconds: u32,
+) -> CorePool {
     let mut config = PostgresConfig::from_database_url(url);
+    config.pool_timeout_seconds = pool_timeout_seconds;
+    session_core_pool_for_test_config(config, size)
+}
+
+#[cfg(test)]
+fn session_core_pool_for_test_config(mut config: PostgresConfig, size: u32) -> CorePool {
     config.pool_size = size;
     config.max_overflow = 0;
     let plan = pool_plan(

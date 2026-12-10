@@ -2,7 +2,9 @@
 //! its run. One transaction under the run row and lock X(R): the command id
 //! probe, the compare-and-swap that writes the end window, the end request
 //! signal through the send path, the operator command row (kind 11) and the
-//! wake. A graph run refuses it with nothing written.
+//! wake. A graph run refuses it with nothing written and no lock taken: the
+//! run's form, read with no lock, never changes, so the refusal waits for no
+//! writer of the run.
 
 #![deny(
     clippy::too_many_lines,
@@ -362,8 +364,12 @@ pub(crate) async fn request_end_locked_in_tx(
         )))
     };
     let (leaves, facts) = match read_and_lock_target(tx, log, command.target, deadline).await? {
-        Ok(found) => found,
-        Err(reason) => {
+        LockedTarget::Found(locked) => {
+            let LockedRun { leaves, facts } = *locked;
+            (leaves, facts)
+        }
+        LockedTarget::FormRefuses(refusal) => return refuse(refusal),
+        LockedTarget::Absent(reason) => {
             return Ok(EndRequestOutcome::NothingWritten(Err(
                 EndRequestError::Absent(reason),
             )));
@@ -411,28 +417,62 @@ pub(crate) async fn request_end_locked_in_tx(
     })
 }
 
+/// A target whose run row is locked FOR UPDATE and whose lock X(R) is
+/// held; `facts` were read under the row lock.
+struct LockedRun {
+    leaves: WorkflowRunLeaves,
+    facts: TargetRunFacts,
+}
+
+/// What the read of the target and its locks found.
+enum LockedTarget {
+    Found(Box<LockedRun>),
+    /// The run's form refuses an end request; read with no lock, nothing
+    /// locked.
+    FormRefuses(EndRequestRefusal),
+    Absent(WorkflowAbsenceReason),
+}
+
+/// Reads the target's form with no lock (a graph run is refused here and
+/// waits for no writer of the run), then locks the run row and takes lock
+/// X(R), in the lock order of a run command.
 async fn read_and_lock_target(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     location: WorkflowRunLocation,
     deadline: WorkDeadline,
-) -> Result<Result<(WorkflowRunLeaves, TargetRunFacts), WorkflowAbsenceReason>, EndRequestError> {
+) -> Result<LockedTarget, EndRequestError> {
     let absent_id = (location.workflow_run_id, location.retention_class_id);
     let Some(leaves) = workflow_run_leaves_in(tx, log, location, deadline).await? else {
         let reason =
             classify_absent_run_in(tx, log, absent_id, LeafPresence::Missing, deadline).await?;
-        return Ok(Err(reason));
+        return Ok(LockedTarget::Absent(reason));
     };
+    let unlocked =
+        read_target_run_facts_in(tx, log, &leaves, location, RunRowLock::NoRowLock, deadline)
+            .await?;
+    if let Some(refusal) = unlocked.and_then(|facts| form_refusal(facts.form)) {
+        return Ok(LockedTarget::FormRefuses(refusal));
+    }
     let facts =
         read_target_run_facts_in(tx, log, &leaves, location, RunRowLock::ForUpdate, deadline)
             .await?;
     let Some(facts) = facts else {
         let reason =
             classify_absent_run_in(tx, log, absent_id, LeafPresence::Present, deadline).await?;
-        return Ok(Err(reason));
+        return Ok(LockedTarget::Absent(reason));
     };
     lock_run_exclusive_in(tx, log, location.workflow_run_id, deadline).await?;
-    Ok(Ok((leaves, facts)))
+    Ok(LockedTarget::Found(Box::new(LockedRun { leaves, facts })))
+}
+
+/// The refusal that a run's form gives an end request: a graph run takes
+/// none (a graph's graceful stop is a cancel). Pure.
+const fn form_refusal(form: WorkflowForm) -> Option<EndRequestRefusal> {
+    match form {
+        WorkflowForm::Graph => Some(EndRequestRefusal::GraphRunRefusesEndRequest),
+        WorkflowForm::DurableFunction => None,
+    }
 }
 
 /// The refusals that the run's form, state and the issuer give. Pure.
@@ -448,9 +488,8 @@ fn static_refusal(
             return Some(EndRequestRefusal::CommandOnOwnRun);
         }
     }
-    match facts.form {
-        WorkflowForm::Graph => return Some(EndRequestRefusal::GraphRunRefusesEndRequest),
-        WorkflowForm::DurableFunction => {}
+    if let Some(refusal) = form_refusal(facts.form) {
+        return Some(refusal);
     }
     match facts.state {
         WorkflowRunState::Active => None,

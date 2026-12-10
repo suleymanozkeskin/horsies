@@ -1,0 +1,485 @@
+//! Wake-up fault tests against live PostgreSQL with wire-level faults: a lost
+//! commit reply, a connection cut before `COMMIT`, and a silent peer at
+//! `COMMIT` (the shared proxy of the task-path fault tests). Each fault meets
+//! one write of the workflow engine: the begin of a wake-up, a frontier
+//! commit of a durable function, the end of a durable function run with its
+//! run hook start, and the relay's apply of a held workflow start. After
+//! each fault the same call runs again on a healthy connection, and the
+//! write exists exactly once: a committed write is found, a rolled-back one
+//! is made.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::sync::Arc;
+
+use uuid::Uuid;
+
+use super::task_path_fault_tests::{TaskFaultProxy, WireFaultRule};
+use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest, SkippedWorkflowRunIds};
+use crate::broker::core_rows::{checkout_batch, StatementLog};
+use crate::broker::outbox::{
+    call_answer_horsies, start_in_caller_tx, AppliedCommandOutcome, CallAnswerOutcome,
+};
+use crate::broker::pools::session_core_pool_for_test_url_with_timeout;
+use crate::broker::registries::{EndHookDeadline, HookTargetSpec, WorkflowForm};
+use crate::core::config::app_databases::AppDatabaseName;
+use crate::core::defaults::RELAY_BATCH;
+use crate::db::{CheckoutClass, CorePool, IsolationLevel, TypedStatement};
+use crate::worker::relay::relay_same_db_commands;
+use crate::workflow_engine::durable::{
+    run_durable_wake_up, DurableBodyResult, DurableContext, DurableRunOptions, DurableTurnOutcome,
+};
+use crate::workflow_engine::port_tests::support::{
+    DurableBodyFuture, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
+};
+use crate::workflow_engine::start::{prepare_workflow_start, WorkflowStartItem};
+use crate::workflow_engine::wake_up::{
+    begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest, BegunWakeUp,
+};
+
+/// A durable function with no hooks.
+const PLAIN: &str = "dur.fault";
+/// A durable function whose run end starts one run hook task run.
+const HOOKED: &str = "dur.fault_hooked";
+/// The task that the run hook of [`HOOKED`] starts.
+const HOOK_TASK: &str = "t.echo";
+
+/// The caller deadline of the proxied pool: a call that meets a silent peer
+/// ends at this bound.
+const SILENT_PEER_CALL_BOUND_SECONDS: u32 = 2;
+
+/// Connections of the proxied pool: a wake-up's own connection and the one
+/// of its frontier calls.
+const PROXIED_POOL_CONNECTIONS: u32 = 2;
+
+static TEST_CHECKOUT: TypedStatement =
+    TypedStatement::new("wake_up_fault_tests_checkout", "SELECT 1", &[]);
+
+/// One wire fault at a `COMMIT`.
+#[derive(Debug, Clone, Copy)]
+enum WireFault {
+    /// PostgreSQL commits; the reply never reaches the client.
+    LostCommitReply,
+    /// The connection is cut before the `COMMIT` reaches PostgreSQL.
+    CutBeforeCommit,
+    /// The `COMMIT` meets a silent peer until the client's deadline.
+    SilentPeerAtCommit,
+}
+
+/// What the server did with the transaction that met the fault.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ServerOutcome {
+    Committed,
+    RolledBack,
+}
+
+impl WireFault {
+    const ALL: [Self; 3] = [
+        Self::LostCommitReply,
+        Self::CutBeforeCommit,
+        Self::SilentPeerAtCommit,
+    ];
+
+    const fn rule(self) -> WireFaultRule {
+        match self {
+            Self::LostCommitReply => WireFaultRule::ResetOnNextCommitReply,
+            Self::CutBeforeCommit => WireFaultRule::ResetBeforeNextCommitSend,
+            Self::SilentPeerAtCommit => WireFaultRule::SilentFromNextCommitSend,
+        }
+    }
+
+    const fn server_outcome(self) -> ServerOutcome {
+        match self {
+            Self::LostCommitReply => ServerOutcome::Committed,
+            Self::CutBeforeCommit | Self::SilentPeerAtCommit => ServerOutcome::RolledBack,
+        }
+    }
+}
+
+/// The proxy and a pool whose connections go through it.
+struct Proxied {
+    proxy: Arc<TaskFaultProxy>,
+    pool: Arc<CorePool>,
+}
+
+impl Proxied {
+    /// Opens every connection of the pool before a fault is armed: a new
+    /// connection's own setup transaction never meets the fault, so the
+    /// armed `COMMIT` is the one of the write under test.
+    async fn warm(&self) {
+        let deadline = self.pool.caller_work_deadline();
+        let mut open = Vec::new();
+        for _connection in 0..PROXIED_POOL_CONNECTIONS {
+            open.push(
+                self.pool
+                    .checkout_before(CheckoutClass::Batch, deadline)
+                    .await
+                    .expect("open a proxied connection"),
+            );
+        }
+        drop(open);
+    }
+}
+
+async fn proxied(h: &GraphTestHarness) -> Proxied {
+    let proxy = Arc::new(TaskFaultProxy::start_for_url(h.db.url()).await);
+    let pool = session_core_pool_for_test_url_with_timeout(
+        &proxy.proxy_url_for(h.db.url()),
+        PROXIED_POOL_CONNECTIONS,
+        SILENT_PEER_CALL_BOUND_SECONDS,
+    );
+    Proxied {
+        proxy,
+        pool: Arc::new(pool),
+    }
+}
+
+async fn fixture() -> GraphTestHarness {
+    let durable = |name: &str| WorkflowSpecConfig {
+        form: WorkflowForm::DurableFunction,
+        ..WorkflowSpecConfig::graph(name)
+    };
+    let hook = HookTargetSpec::Task {
+        task_name: HOOK_TASK.to_owned(),
+        deadline: EndHookDeadline::NoDeadline,
+    };
+    let cfg = HarnessConfig::default()
+        .with_workflow(durable(PLAIN))
+        .with_workflow(durable(HOOKED).with_run_hook(hook));
+    GraphTestHarness::new(cfg).await
+}
+
+/// Claims the one due wake-up of `workflow` on the direct pool.
+async fn claim_one(h: &GraphTestHarness, workflow: &str) -> BeginWakeUpRequest {
+    let version = h.ids.workflow_versions[&(workflow.to_owned(), 1)];
+    let routes = h
+        .all_wake_up_routes()
+        .into_iter()
+        .filter(|route| route.workflow_version_id == version)
+        .collect();
+    let claimed = claim_wake_ups(
+        &h.pool,
+        StatementLog::Off,
+        &ClaimWakeUpsRequest {
+            worker_id: h.ids.worker_id,
+            routes,
+            limit: 1,
+            skipped_workflow_run_ids: SkippedWorkflowRunIds::none(),
+        },
+    )
+    .await
+    .expect("claim")
+    .claimed
+    .into_iter()
+    .next()
+    .unwrap_or_else(|| panic!("no wake-up of {workflow} is due"));
+    BeginWakeUpRequest {
+        workflow_run_id: claimed.workflow_run_id,
+        retention_class_id: claimed.retention_class_id,
+        worker_id: h.ids.worker_id,
+        claim_generation: claimed.claim_generation,
+        served_version_ids: None,
+        crash_limit: None,
+    }
+}
+
+async fn begin_on_direct_pool(h: &GraphTestHarness, workflow: &str) -> BegunWakeUp {
+    let request = claim_one(h, workflow).await;
+    match begin_wake_up(&h.pool, StatementLog::Off, &request)
+        .await
+        .expect("begin")
+    {
+        BeginWakeUpOutcome::Begun(begun) => begun,
+        other @ (BeginWakeUpOutcome::AlreadyBegun(_)
+        | BeginWakeUpOutcome::EndedOwedE2 { .. }
+        | BeginWakeUpOutcome::StoppedNoWakeUp { .. }
+        | BeginWakeUpOutcome::QuarantinedAtCrashLimit { .. }
+        | BeginWakeUpOutcome::ReleasedToVersionRoute { .. }
+        | BeginWakeUpOutcome::LostClaim
+        | BeginWakeUpOutcome::RunAbsent
+        | BeginWakeUpOutcome::Defect) => panic!("expected a begin, got {other:?}"),
+    }
+}
+
+async fn count(h: &GraphTestHarness, sql: &str, run: Uuid) -> i64 {
+    let client = crate::test_support::connect(h.db.url()).await;
+    client
+        .query_one(sql, &[&run])
+        .await
+        .unwrap_or_else(|error| panic!("{sql}: {error}"))
+        .get(0)
+}
+
+fn completes(_ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
+    Box::pin(async move { Ok(DurableBodyResult::Completed(b"null".to_vec())) })
+}
+
+/// Records the time (one frontier commit), then completes.
+fn records_the_time_then_completes(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
+    Box::pin(async move {
+        let _now = ctx.now().await?;
+        Ok(DurableBodyResult::Completed(b"null".to_vec()))
+    })
+}
+
+/// Arms `fault` on the proxy for the next commit, which is the frontier
+/// commit of the recorded time.
+fn faults_the_time_record(
+    proxy: &Arc<TaskFaultProxy>,
+    fault: WireFault,
+) -> impl for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a> {
+    let proxy = Arc::clone(proxy);
+    move |ctx| {
+        Box::pin(async move {
+            proxy.arm(fault.rule());
+            let _now = ctx.now().await?;
+            Ok(DurableBodyResult::Completed(b"null".to_vec()))
+        })
+    }
+}
+
+/// Arms `fault` on the proxy for the next commit, which is the commit of the
+/// run's end.
+fn faults_the_end(
+    proxy: &Arc<TaskFaultProxy>,
+    fault: WireFault,
+) -> impl for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a> {
+    let proxy = Arc::clone(proxy);
+    move |_ctx| {
+        Box::pin(async move {
+            proxy.arm(fault.rule());
+            Ok(DurableBodyResult::Completed(b"null".to_vec()))
+        })
+    }
+}
+
+const WAKE_UP_RECORDS: &str =
+    "SELECT count(*) FROM horsies_workflow_run_wake_ups WHERE workflow_run_id = $1";
+const STEPS: &str = "SELECT count(*) FROM horsies_workflow_run_steps WHERE workflow_run_id = $1";
+const COMPLETED: &str = "SELECT count(*) FROM horsies_workflow_runs WHERE id = $1 AND state = 7";
+const RUN_HOOK_TASK_RUNS: &str =
+    "SELECT count(*) FROM horsies_task_runs WHERE workflow_run_id = $1 AND origin = 6";
+
+#[tokio::test]
+async fn a_lost_reply_a_cut_and_a_silent_peer_at_the_begin_of_a_wake_up_begin_it_once() {
+    let h = fixture().await;
+    let p = proxied(&h).await;
+    for fault in WireFault::ALL {
+        let run = h.start_graph(PLAIN, 1, b"{}").await;
+        let request = claim_one(&h, PLAIN).await;
+        p.warm().await;
+        p.proxy.arm(fault.rule());
+        let faulted = begin_wake_up(&p.pool, StatementLog::Off, &request).await;
+        assert!(
+            faulted.is_err(),
+            "{fault:?}: the begin answered {faulted:?}"
+        );
+        let again = begin_wake_up(&h.pool, StatementLog::Off, &request)
+            .await
+            .expect("the begin on a healthy connection");
+        let begun = match (fault.server_outcome(), again) {
+            (ServerOutcome::Committed, BeginWakeUpOutcome::AlreadyBegun(begun))
+            | (ServerOutcome::RolledBack, BeginWakeUpOutcome::Begun(begun)) => begun,
+            (outcome, other) => panic!("{fault:?} ({outcome:?}): the begin again gave {other:?}"),
+        };
+        let report = run_durable_wake_up(
+            Arc::clone(&h.pool),
+            StatementLog::Off,
+            &begun,
+            &DurableRunOptions::default(),
+            completes,
+        )
+        .await
+        .expect("the wake-up");
+        assert!(
+            matches!(report.outcome, DurableTurnOutcome::Completed { .. }),
+            "{fault:?}: {:?}",
+            report.outcome
+        );
+        assert_eq!(count(&h, WAKE_UP_RECORDS, run).await, 1, "{fault:?}");
+    }
+    assert_eq!(p.proxy.fired(), (1, 1, 1));
+    p.pool.close();
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_lost_reply_a_cut_and_a_silent_peer_at_a_frontier_commit_record_the_step_once() {
+    let h = fixture().await;
+    let p = proxied(&h).await;
+    for fault in WireFault::ALL {
+        let run = h.start_graph(PLAIN, 1, b"{}").await;
+        let begun = begin_on_direct_pool(&h, PLAIN).await;
+        p.warm().await;
+        let faulted = run_durable_wake_up(
+            Arc::clone(&p.pool),
+            StatementLog::Off,
+            &begun,
+            &DurableRunOptions::default(),
+            faults_the_time_record(&p.proxy, fault),
+        )
+        .await;
+        assert!(
+            faulted.is_err(),
+            "{fault:?}: the wake-up answered {faulted:?}"
+        );
+        let expected_before = match fault.server_outcome() {
+            ServerOutcome::Committed => 1,
+            ServerOutcome::RolledBack => 0,
+        };
+        assert_eq!(count(&h, STEPS, run).await, expected_before, "{fault:?}");
+        let again = run_durable_wake_up(
+            Arc::clone(&h.pool),
+            StatementLog::Off,
+            &begun,
+            &DurableRunOptions::default(),
+            records_the_time_then_completes,
+        )
+        .await
+        .expect("the same wake-up on a healthy connection");
+        assert!(
+            matches!(again.outcome, DurableTurnOutcome::Completed { .. }),
+            "{fault:?}: {:?}",
+            again.outcome
+        );
+        assert_eq!(
+            count(&h, STEPS, run).await,
+            1,
+            "{fault:?}: one recorded time"
+        );
+        assert_eq!(count(&h, COMPLETED, run).await, 1, "{fault:?}");
+    }
+    assert_eq!(p.proxy.fired(), (1, 1, 1));
+    p.pool.close();
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_lost_reply_a_cut_and_a_silent_peer_at_the_end_of_a_durable_run_end_it_and_start_its_hook_once(
+) {
+    let h = fixture().await;
+    let p = proxied(&h).await;
+    for fault in WireFault::ALL {
+        let run = h.start_graph(HOOKED, 1, b"{}").await;
+        let begun = begin_on_direct_pool(&h, HOOKED).await;
+        p.warm().await;
+        let faulted = run_durable_wake_up(
+            Arc::clone(&p.pool),
+            StatementLog::Off,
+            &begun,
+            &DurableRunOptions::default(),
+            faults_the_end(&p.proxy, fault),
+        )
+        .await;
+        assert!(
+            faulted.is_err(),
+            "{fault:?}: the wake-up answered {faulted:?}"
+        );
+        let ended_before = match fault.server_outcome() {
+            ServerOutcome::Committed => 1,
+            ServerOutcome::RolledBack => 0,
+        };
+        assert_eq!(count(&h, COMPLETED, run).await, ended_before, "{fault:?}");
+        assert_eq!(
+            count(&h, RUN_HOOK_TASK_RUNS, run).await,
+            ended_before,
+            "{fault:?}"
+        );
+        let again = run_durable_wake_up(
+            Arc::clone(&h.pool),
+            StatementLog::Off,
+            &begun,
+            &DurableRunOptions::default(),
+            completes,
+        )
+        .await;
+        assert!(again.is_ok(), "{fault:?}: {again:?}");
+        assert_eq!(count(&h, COMPLETED, run).await, 1, "{fault:?}");
+        assert_eq!(
+            count(&h, RUN_HOOK_TASK_RUNS, run).await,
+            1,
+            "{fault:?}: one hook run"
+        );
+    }
+    assert_eq!(p.proxy.fired(), (1, 1, 1));
+    p.pool.close();
+    h.teardown().await;
+}
+
+/// Holds one workflow start in a committed caller transaction; returns the
+/// call and the run id that its apply makes.
+async fn held_start(
+    h: &GraphTestHarness,
+    database: &AppDatabaseName,
+) -> (crate::broker::outbox::DeferredCallRecord, Uuid) {
+    let item = WorkflowStartItem::new(PLAIN, Some(1), h.workflow_class_id, b"{}".to_vec());
+    let prepared = prepare_workflow_start(&item, &Default::default()).expect("a start");
+    let deadline = h.pool.caller_work_deadline();
+    let mut conn = checkout_batch(&h.pool, &TEST_CHECKOUT, deadline)
+        .await
+        .expect("a connection");
+    let mut tx = conn
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .expect("begin");
+    let held = start_in_caller_tx(
+        &mut tx,
+        StatementLog::Off,
+        database.clone(),
+        &prepared,
+        deadline,
+    )
+    .await
+    .expect("the held start");
+    tx.commit(deadline).await.expect("the caller's commit");
+    (held.call, prepared.workflow_run_id)
+}
+
+#[tokio::test]
+async fn a_lost_reply_a_cut_and_a_silent_peer_at_the_relay_apply_start_the_held_run_once() {
+    let h = fixture().await;
+    let p = proxied(&h).await;
+    let database = AppDatabaseName::parse("main").expect("a database name");
+    for fault in WireFault::ALL {
+        let (call, run) = held_start(&h, &database).await;
+        p.warm().await;
+        p.proxy.arm(fault.rule());
+        let faulted =
+            relay_same_db_commands(&p.pool, StatementLog::Off, None, None, RELAY_BATCH).await;
+        let applied_through_fault = faulted.as_ref().map_or(0, |report| report.applied);
+        assert_eq!(applied_through_fault, 0, "{fault:?}: {faulted:?}");
+        let _healthy = relay_same_db_commands(&h.pool, StatementLog::Off, None, None, RELAY_BATCH)
+            .await
+            .expect("the relay on a healthy connection");
+        assert_eq!(
+            count(
+                &h,
+                "SELECT count(*) FROM horsies_workflow_runs WHERE id = $1",
+                run
+            )
+            .await,
+            1,
+            "{fault:?}: one run"
+        );
+        let answer = call_answer_horsies(&h.pool, StatementLog::Off, &database, &call)
+            .await
+            .expect("the call answer");
+        assert_eq!(
+            answer,
+            CallAnswerOutcome::Applied(AppliedCommandOutcome::WorkflowStarted {
+                workflow_run_id: run
+            }),
+            "{fault:?}"
+        );
+    }
+    assert_eq!(p.proxy.fired(), (1, 1, 1));
+    p.pool.close();
+    h.teardown().await;
+}

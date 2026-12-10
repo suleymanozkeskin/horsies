@@ -4,9 +4,12 @@
 //! wake-up, so the scheduler runs no user code).
 //!
 //! One fire rule for every target: the run's id is the fixed fire id of
-//! (schedule name, fire time); the probe of the run row comes first (a run of
-//! this schedule with the definition's request digest: already fired; any
-//! other run: the fire time is held by another run); the run stores the
+//! (schedule name, fire time); the probe of the run row comes first, in both
+//! run families (a run of the target's family of this schedule with the
+//! definition's request digest: already fired; any other run, also a run of
+//! the other family that the fire time made before the schedule's target
+//! changed between a task and a workflow: the fire time is held by another
+//! run, so one fire time never makes two runs); the run stores the
 //! definition's input as stored (the scheduler never decodes it: it stays
 //! under the schedule's synthetic codec root), origin 2 with its schedule,
 //! who fired it and the fire times skipped before it. A task target takes its
@@ -83,10 +86,12 @@ enum TargetRuns {
 }
 
 /// Where the probe of a fixed fire id looks: the run table of the target's
-/// family, in each of its retention classes.
+/// family and the run table of the other family, each in every retention
+/// class of its family.
 struct ProbeScope {
     kind: FireTargetKind,
-    classes: Vec<(i16, RetentionClassMeta)>,
+    target_classes: Vec<(i16, RetentionClassMeta)>,
+    other_classes: Vec<(i16, RetentionClassMeta)>,
 }
 
 /// The target of a schedule's fires, read once per scheduler transaction
@@ -134,11 +139,14 @@ pub(super) enum CommandFired {
 /// Who holds a fire time's fixed id.
 enum FireHolder {
     Free,
-    /// A run of this schedule with the definition's request digest.
+    /// A run of the target's family of this schedule with the definition's
+    /// request digest.
     ThisFire,
-    /// Any other run: another schedule's, or this schedule's with another
-    /// definition (a remove and a new create keep the fire ids).
-    AnotherRun,
+    /// Any other run, named with its family: another schedule's, this
+    /// schedule's with another definition (a remove and a new create keep the
+    /// fire ids), or a run of the other family (the target changed between a
+    /// task and a workflow after the fire time fired).
+    AnotherRun(FiredRun),
 }
 
 /// A refusal of a fire time, with the facts that ‹fire_slot› returns.
@@ -222,8 +230,15 @@ async fn load_probe_scope_in_tx(
     deadline: WorkDeadline,
 ) -> Result<ProbeScope, ScheduleError> {
     let kind = FireTargetKind::of_stored(def.target_kind, &def.name);
-    let classes = load_family_retention_classes_in_tx(tx, log, kind.family(), deadline).await?;
-    Ok(ProbeScope { kind, classes })
+    let target_classes =
+        load_family_retention_classes_in_tx(tx, log, kind.family(), deadline).await?;
+    let other_classes =
+        load_family_retention_classes_in_tx(tx, log, kind.other().family(), deadline).await?;
+    Ok(ProbeScope {
+        kind,
+        target_classes,
+        other_classes,
+    })
 }
 
 /// Reads what a fire of `def` makes runs of: the task's fire metadata, or
@@ -350,12 +365,14 @@ fn prepared_workflow_fire(
     }
 }
 
-/// Whether a found run is this schedule's fire of this definition. Pure.
+/// Whether a found run of the target's family `kind` is this schedule's fire
+/// of this definition. Pure.
 ///
 /// Panics on an origin outside the run table's CHECK.
 fn holder_of(
     kind: FireTargetKind,
     existing: &ExistingFireRun,
+    fire_id: Uuid,
     schedule_name_id: i32,
     request_digest: Uuid,
 ) -> FireHolder {
@@ -396,10 +413,13 @@ fn holder_of(
     if this_fire {
         FireHolder::ThisFire
     } else {
-        FireHolder::AnotherRun
+        FireHolder::AnotherRun(FiredRun::of_target(kind, fire_id))
     }
 }
 
+/// Reads who holds the fixed fire id of `slot`: the run table of the
+/// target's family first, then the other family's. Two leaf-named primary
+/// key probes per retention class at most; writes nothing.
 async fn probe_holder_in_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -408,24 +428,39 @@ async fn probe_holder_in_tx(
     slot: &SlotToFire,
     deadline: WorkDeadline,
 ) -> Result<FireHolder, ScheduleError> {
-    let existing = probe_existing_fire_run_in_tx(
+    let in_target_family = probe_existing_fire_run_in_tx(
         tx,
         log,
         scope.kind.family(),
         slot.fire_id,
         def.retention_class_id,
-        &scope.classes,
+        &scope.target_classes,
         deadline,
     )
     .await?;
-    Ok(match existing {
-        None => FireHolder::Free,
-        Some(found) => holder_of(
+    if let Some(found) = in_target_family {
+        return Ok(holder_of(
             scope.kind,
             &found,
+            slot.fire_id,
             slot.schedule_name_id,
             def.request_digest,
-        ),
+        ));
+    }
+    let other = scope.kind.other();
+    let in_other_family = probe_existing_fire_run_in_tx(
+        tx,
+        log,
+        other.family(),
+        slot.fire_id,
+        def.retention_class_id,
+        &scope.other_classes,
+        deadline,
+    )
+    .await?;
+    Ok(match in_other_family {
+        None => FireHolder::Free,
+        Some(_) => FireHolder::AnotherRun(FiredRun::of_target(other, slot.fire_id)),
     })
 }
 
@@ -634,7 +669,7 @@ pub(super) async fn fire_slot_of_scheduler_in_tx(
     match probe_holder_in_tx(tx, log, def, &target.scope, slot, deadline).await? {
         FireHolder::Free => {}
         FireHolder::ThisFire => return Ok(SlotFired::AlreadyFired { run }),
-        FireHolder::AnotherRun => {
+        FireHolder::AnotherRun(_) => {
             return Ok(SlotFired::Refused(
                 ScheduleRefusalCause::FireTimeHeldByAnotherRun,
             ))
@@ -663,7 +698,7 @@ pub(super) async fn fire_slot_of_scheduler_in_tx(
         FireFailure::RunIdTaken => {
             match probe_holder_in_tx(tx, log, def, &target.scope, slot, deadline).await? {
                 FireHolder::ThisFire => Ok(SlotFired::AlreadyFired { run }),
-                FireHolder::Free | FireHolder::AnotherRun => Ok(SlotFired::Refused(
+                FireHolder::Free | FireHolder::AnotherRun(_) => Ok(SlotFired::Refused(
                     ScheduleRefusalCause::FireTimeHeldByAnotherRun,
                 )),
             }
@@ -673,8 +708,10 @@ pub(super) async fn fire_slot_of_scheduler_in_tx(
 }
 
 /// The ‹fire_slot› fire of one fire time, in the command's transaction: the
-/// probe of its fixed id first (a fire time fired before answers so even if
-/// its target changed since), then the target's read and the run's write.
+/// probe of its fixed id in both run families first (a fire time fired
+/// before answers so even if its target changed since: the holder of the
+/// other family is named in the refusal), then the target's read and the
+/// run's write.
 ///
 /// Errors: `FireTimeHeldByAnotherRun`, `IdRangeClosed`, `RunLimitFull`,
 /// `QueueNotServedForTaskMode`, `ValueOverRegisteredLimit` (nothing written;
@@ -688,15 +725,15 @@ pub(super) async fn fire_slot_of_command_in_tx(
 ) -> Result<CommandFired, ScheduleError> {
     let scope = load_probe_scope_in_tx(tx, log, def, deadline).await?;
     let run = FiredRun::of_target(scope.kind, slot.fire_id);
-    let held = || ScheduleError::FireTimeHeldByAnotherRun {
+    let held = |existing_run: FiredRun| ScheduleError::FireTimeHeldByAnotherRun {
         name: def.name.clone(),
         fire_time: slot.fire_time,
-        existing_run: run,
+        existing_run,
     };
     match probe_holder_in_tx(tx, log, def, &scope, slot, deadline).await? {
         FireHolder::Free => {}
         FireHolder::ThisFire => return Ok(CommandFired::AlreadyFired { run }),
-        FireHolder::AnotherRun => return Err(held()),
+        FireHolder::AnotherRun(holder) => return Err(held(holder)),
     }
     let runs = load_target_runs_in_tx(tx, log, def, scope.kind, deadline).await?;
     match write_fire_run_in_tx(tx, log, def, &runs, slot, deadline).await {
@@ -706,7 +743,7 @@ pub(super) async fn fire_slot_of_command_in_tx(
             poke_notices: written.poke_notices,
         }),
         Err(FireFailure::Refused(refusal)) => Err(refusal.into_error(&def.name, slot.fire_time)),
-        Err(FireFailure::RunIdTaken) => Err(held()),
+        Err(FireFailure::RunIdTaken) => Err(held(run)),
         Err(FireFailure::Error(error)) => Err(error),
     }
 }
@@ -739,15 +776,24 @@ mod pure_tests {
     #[test]
     fn a_found_run_is_this_fire_only_with_origin_2_this_schedule_and_this_digest() {
         let digest = Uuid::from_u128(7);
+        let fire_id = Uuid::from_u128(9);
         for kind in [FireTargetKind::Task, FireTargetKind::Workflow] {
-            let this = holder_of(kind, &found(2, Some(4), Some(digest)), 4, digest);
+            let held = FiredRun::of_target(kind, fire_id);
+            let this = holder_of(kind, &found(2, Some(4), Some(digest)), fire_id, 4, digest);
             assert!(matches!(this, FireHolder::ThisFire));
-            let other_digest = holder_of(kind, &found(2, Some(4), Some(Uuid::nil())), 4, digest);
-            assert!(matches!(other_digest, FireHolder::AnotherRun));
-            let other_schedule = holder_of(kind, &found(2, Some(5), Some(digest)), 4, digest);
-            assert!(matches!(other_schedule, FireHolder::AnotherRun));
-            let a_send = holder_of(kind, &found(1, None, Some(digest)), 4, digest);
-            assert!(matches!(a_send, FireHolder::AnotherRun));
+            let other_digest = holder_of(
+                kind,
+                &found(2, Some(4), Some(Uuid::nil())),
+                fire_id,
+                4,
+                digest,
+            );
+            assert!(matches!(other_digest, FireHolder::AnotherRun(run) if run == held));
+            let other_schedule =
+                holder_of(kind, &found(2, Some(5), Some(digest)), fire_id, 4, digest);
+            assert!(matches!(other_schedule, FireHolder::AnotherRun(run) if run == held));
+            let a_send = holder_of(kind, &found(1, None, Some(digest)), fire_id, 4, digest);
+            assert!(matches!(a_send, FireHolder::AnotherRun(run) if run == held));
         }
     }
 

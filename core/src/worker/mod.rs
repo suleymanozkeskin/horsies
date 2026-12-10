@@ -39,6 +39,8 @@ mod supervision;
 #[cfg(test)]
 mod task_path_fault_tests;
 mod thread_dispatch;
+#[cfg(test)]
+mod wake_up_fault_tests;
 #[allow(clippy::module_inception)]
 pub mod worker;
 pub mod worker_state;
